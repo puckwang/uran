@@ -9,6 +9,7 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
 | 登入 | | 帳號、密碼；嘗試太多次 (429) 時依 `Retry-After` 倒數，期間停用登入鈕 |
 | 總覽 | `#/`、`#/?task=<id>` | 看系統狀態、各 Agent 在做什麼、哪裡要你處理 |
 | 新增對話 | `#/chats/new[?agent=]` | 選 Agent、輸入第一句 (左側導覽的「新增對話」) |
+| 流程 | `#/flows`、`#/flows/new`、`#/flows/<id>`、`#/flows/run-<id>` | [自訂流程與執行](flows.md#畫布) |
 | 排程 | `#/schedules` | [定期排程](schedules.md#排程頁) |
 | 全部對話 | `#/chats` | 所有對話的清單 (搜尋、篩選) |
 | 對話 | `#/chats/<id>[?side=<Thread id>]` | 與 Agent 對話、回答權限詢問；`side` 為右分割的 Thread |
@@ -18,7 +19,7 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
 | GitLab | `#/gitlab[?kind=&state=&project=&q=&item=]` | 讀寫 MR、Issue 與留言，指派給 Agent，見 [GitLab 頁](gitlab.md) |
 | 核准 | `#/approvals[?status=&kind=&agent=&q=]` | 處理 agent 的核准請求 |
 | 環境 | `#/environments` | 環境清單、listen 的 port、轉送 (設定 → 管理環境) |
-| 環境頁 | `#/environments/<名稱>` | 一個環境的網域、套件、容器、SSH 登入、環境元件、Claude 設定 |
+| 環境頁 | `#/environments/<名稱>` | 一個環境的網域、套件、容器、Agent 的 Secret、SSH 登入、環境元件、Claude 設定 |
 | | `#/environments/_new` | 新增環境 |
 | 稽核紀錄 | `#/audit/<分頁>[?q=<關鍵字>]` | 主機稽核、Prospero 紀錄、log |
 | 設定 | `#/settings/<分頁>` | 設定鍵、權限、白名單、Secret、Claude 設定、維護 |
@@ -37,7 +38,7 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
     - 訂閱配額：5 小時與 7 天各一個圓餅圖，各自為一顆與旁邊圖示同大小的按鈕，中間為已用的百分比，顏色為級數 (藍、黃、紅，門檻同總覽齒輪的設定，預設 70%、85%)；hover 時提示該窗口的已用、剩多久與重置時刻，點了回總覽
     - 使用者選單：稽核紀錄、用量分析、系統、設定 | 登出；瀏覽器通知 (待核准、Agent 發的) 在「設定 → 一般」的「這個瀏覽器」
     - 窄螢幕：不顯示 uran 標誌，改顯示目前的頁名；圓餅圖縮小。400 px 以下不顯示頁名
-- **左側導覽**：上方為總覽、新增對話、全部對話、任務 (一律顯示)、排程、GitLab
+- **左側導覽**：上方為總覽、新增對話、全部對話、任務 (一律顯示)、流程、排程、GitLab
     - 下方為對話清單 (最近有活動的在前，捲到底再載入 40 段)，分未封存與已封存兩群；已封存預設收起 (與全部對話頁共用開合，存在這個瀏覽器)
     - 篩選收在標題列的漏斗按鈕，點了以選單選：顯示 Thread (預設不列)、Agent (所有或一個)；套用中按鈕標示 (存在這個瀏覽器)
     - 狀態以 Agent 頭像的外框顏色表示：綠為待審查、藍為執行中、琥珀為等你回答、黑 (深色主題為白) 為閒置、紅為失敗、灰為已封存 (顏色為共用的狀態色 `--st-*`)；等你回答的另標「等你」並排在最上面。有[計畫](chats.md#計畫)的對話，外框為進度環 (長度為完成比例，顏色仍為狀態)，完成數在 title 與螢幕閱讀器
@@ -111,7 +112,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 
 ### Agent
 
-- 從「設定 → 管理 Agent」進入；麵包屑為「設定 › Agent」。
+- 從「設定 → 管理 Agent」進入；麵包屑為「設定 › 管理 Agent」。
 - 卡片：狀態、session 數、目前任務、Environment、CPU 與 RAM。
 - 新增 Agent：輸入名稱、Environment。
 - 已從設定移除、但仍有 session、claim 中的任務或待核准的 Agent，標「已移除」，收在卡片下方的「已移除」(預設收合)。在任務面板「釋放任務」取消它 claim 的任務。
@@ -134,7 +135,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
   - 模型：選單為預設、`opus`、`sonnet`、`haiku`、其他 (另一欄輸入 model ID)，格式見 [`model`](../configuration.md#agents名稱)。
   - Permission mode：沿用 settings.json、`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`，見 [`permission_mode`](../configuration.md#agents名稱)。改成較寬鬆的 mode 時稽核記 `loosening`。選 `plan` 時以 `!` 提示任務做不完 (只能提出計畫)。
 - Context：自動壓縮 (開啟、關閉，見 `compact`)、壓縮的 context 容量 (預設 400k、100k–500k、1M)、1M context、大檔分段讀 (預設、關閉、10k–100k bytes)，見 [`agents.<名稱>`](../configuration.md#agents名稱)。
-- Tool：勾選要從這個 Agent 拿掉的 Claude Code 內建 tool，見 [`disabled_tools`](../configuration.md#agents名稱)。重新打開時稽核記 `loosening`。
+- Tool：勾選這個 Agent 可用的 Claude Code 內建 tool，預設全部可用。取消勾選的存進 [`disabled_tools`](../configuration.md#agents名稱)，Claude Code 之後新增的 tool 因此預設可用。重新打開時稽核記 `loosening`。
     - 交接檔案：可以把檔案交給誰 (不行、勾選的、全部，最多 16 個)，見 [`handoff_to`](../configuration.md#agents名稱)。多了對象時先確認，稽核記 `loosening`；只在改過時送出
 - 模式、執行、Context、Tool 共用一個「儲存 Agent 設定」。
 - 編輯 `/workspace/<agent>/CLAUDE.md` 與 Tool 權限 `settings.json`。儲存時帶開頁時內容的 SHA-256；之後檔案被改過 (例如 Agent 自己修改) 就拒絕，不蓋掉別人的修改。
@@ -159,14 +160,14 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
     - tool 呼叫預設隱藏，只顯示執行中的一個 (名稱與經過時間，每秒更新)；連續的 tool 呼叫與 Thread 操作折疊成一列，例如「3 個 tool 呼叫」，點了展開。正常的回合結束不顯示，失敗的顯示原因。Agent 的文字只有表情，或表情加「收到」這類沒有資訊的短句時不顯示為回覆，改以表情標在使用者 (或主對話) 最後一則訊息的右下角。
     - 標題列下方為[計畫](chats.md#計畫)：完成數、進度條與進行中的項目，點了列出所有項目 (勾選清單)。
     - Agent 以頭像 (名稱的第一個字或設定的圖示，顏色由名稱決定) 與名稱區分。
-    - 輸入框：Enter 送出，Shift+Enter 換行，輸入法組字中的 Enter 不送出。回合進行中仍可輸入，送出的排入 (最多 5 則)，顯示在輸入框上方，可逐則取消；回合結束後合併送出。[等配額重置](../tasks.md#配額用完後續跑)時，輸入框上方顯示區間、續跑時間、次數與 Agent 的交接 (純文字)，可「立即續跑」或「取消」；這時送出的同樣排入，續跑時接在固定訊息後面。還沒送出的文字換頁後仍在 (新對話的第一句也是)，只留在記憶體，登出或重新整理時清除。
+    - 輸入框：Enter 送出，Shift+Enter 換行，輸入法組字中的 Enter 不送出。回合進行中仍可輸入，送出的排入 (最多 5 則)，顯示在輸入框上方，Agent 做完目前這一步就收到；⌘Enter (Ctrl+Enter) 或那一列的「立即送出」[中斷並立刻處理](chats.md#回合進行中的訊息)，✕ 取消。「+」、貼上、拖曳[附加檔案](chats.md#附加檔案)；輸入 `/` 列出[流程與 Skill](chats.md#-指令)。[等配額重置](../tasks.md#配額用完後續跑)時，輸入框上方顯示區間、續跑時間、次數與 Agent 的交接 (純文字)，可「立即續跑」或「取消」；這時送出的同樣排入，續跑時接在固定訊息後面。還沒送出的文字換頁後仍在 (新對話的第一句也是)，只留在記憶體，登出或重新整理時清除；附加的檔案不保留。
     - 已封存的對話沒有輸入框，原位置為「取消封存」。
     - 權限詢問列在對話最後，按「允許」或「拒絕」，並顯示剩餘時間；兩個以上時可以「全部允許」，見[一次回答多個](chats.md#一次回答多個)。回答後回到對話中原本的位置。
     - 鍵盤焦點：送出後離開輸入框，失敗時回到輸入框；回答權限詢問後在那張卡片 (已移到對話中)；開啟右分割時在 Thread 的標題，關閉後回到原來的卡片。
     - 捲動：在底部時跟著最新內容；往上看時不捲，右下角顯示「回到最新」，有新內容時為「有新內容」，有權限詢問時為「等你回答」。往上看時新內容不移走正在看的。送出訊息後回到最新；展開內容時停在原處。
     - 訊息清單為 `role="log"`，螢幕閱讀器讀出新加入的內容 (載入與「顯示較早的」不讀)。
 - **主對話與 Thread**：主對話中開出的 Thread 為卡片 (頭像、標題、「任務 #N · Agent · model · effort」、狀態、計畫的勾選清單；執行中的預設展開，其他收起只顯示「n/m」)。主對話右側為 Thread 面板 (預設收起，有等你處理的 Thread 時自動打開；卡片只顯示進行中的那一項與「還有 n 項 · 展開」)；點 Thread 時以左右分割在右側開啟 (`?side=`)，中間的分隔線可拖曳或以方向鍵調整寬度 (320–960 px，存在這個瀏覽器；主對話至少留 480 px，不夠寬時各一半)，「⋯ → 開成整頁」切換成整頁。Thread 的頁面左上角有「< 主對話」。見 [Thread](threads.md#對話頁)。
-- **待確認側欄**：與 Thread 面板、右分割一次只顯示一個，見[待確認的介面](confirmations.md#介面)。
+- **待確認側欄**：與 Thread 面板、右分割一次只顯示一個 (在右邊的瀏覽器畫面移到對話上方)，見[待確認的介面](confirmations.md#介面)。
 - 窄螢幕，或對話區窄於 640 px (平板開著左側導覽)：沒有右分割，點 Thread 開成整頁；不顯示 Thread 面板。
 
 ### 任務
@@ -232,6 +233,10 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 <!-- -->
 
 - GitLab 連結只用 `gitlab.url` 之下的 https 網址。
+
+### 流程
+
+見[畫布](flows.md#畫布)。
 
 ### 排程
 
@@ -300,17 +305,21 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
   - 停止或到期時，已建立的連線 (WebSocket、HMR 等) 也一併中斷。
   - 永久：確認後寫進設定，重啟後仍轉送。停止前確認，一併從設定移除。
 - 新增 Environment。
-- 從「設定 → 管理環境」進入；麵包屑為「設定 › 環境」。
+- 從「設定 → 管理環境」進入；麵包屑為「設定 › 管理環境」。
 - Environment 頁：使用中的 Agent 以連結顯示，點了到 Agent 頁。
 
 ### Environment 頁
 
-- 頂端的區段導覽：網域、套件、容器、SSH 登入、環境元件、Claude 設定 (新增時沒有)。
+- 頂端的區段導覽：網域、套件、容器、Agent 的 Secret、SSH 登入、環境元件、Claude 設定 (新增時沒有)。
 - 設定：網域、套件、清單外的套件請求、容器的生命週期與閒置分鐘數。名稱只在新增時設定，不能與既有的同名。有未儲存的變更時，儲存列固定在底部。不含 CLAUDE.md，它在 Claude 設定區段另外儲存。
 - 新增含子網域或 `*` 的項目，或由「只用自己的」改成也用全域白名單時，儲存前先確認。
 - 繼承全域時清單停用，不檢查，不合格的清單不送出。生命週期為「一直執行」時閒置分鐘數停用、不檢查。
 - 改名：規則同 [`uran env rename`](../cli/agents.md#uran-env)。`default` 不能改名，暫時轉送與對話跟著改名。
-- 刪除：輸入 Environment 名稱確認，永久與暫時轉送、`~/.uran/environments/<名稱>/` 一併移除。規則同 [`uran env remove`](../cli/agents.md#uran-env)：`default`、有 Agent 使用、被誘餌鎖住的不能刪除。
+- 刪除：輸入 Environment 名稱確認，永久與暫時轉送、`~/.uran/environments/<名稱>/` 與 Agent 的 Secret 一併移除。規則同 [`uran env remove`](../cli/agents.md#uran-env)：`default`、有 Agent 使用、被誘餌鎖住的不能刪除。
+- Agent 的 Secret：建立後才有，修改立即儲存，下一個 session 或回合生效。表格列出名稱、說明，可修改、移除；值存入後不顯示。
+  - 新增與修改的對話框直接寫出 Agent 讀得到值。修改時值留空表示不換；名稱不能改。
+  - 名稱或值看起來是 GitLab、GitHub 的 token 時，提醒 Agent 可以不經過 uran 直接呼叫 API。
+  - 主機上讀不到值時標示，這個環境的回合不會開始，直到重新輸入或移除。
 - SSH 登入：建立後才有，加入與移除立即生效，不必按「儲存環境設定」。表格列出名稱、能登入的主機、公鑰指紋，可看公鑰、移除。
   - 加入主機分三步：填帳號、主機、port、名稱；核對 uran 抓到的主機指紋；把顯示的公鑰加到主機的 `authorized_keys`。第二步按「指紋相同，加入」才產生 key，之前取消不留下任何東西。
   - 主機是設定的 GitLab 時，第二步提醒 push 不經過秘密掃描與核准。
@@ -357,23 +366,25 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 
 ### 設定
 
-從使用者選單進入。所有區塊都以左側選單切換 (沒有頁內的分頁或區段導覽)：一般、工作模式 (`modes`)、任務佇列 (`queue`)、Agent、GitLab (子項目：MR、Issue (`gitlab-mr`)；Push 與留言 (`gitlab-push`))、權限 (子項目：內建規則 (`rules`))、資料庫、WebUI、網路白名單、套件白名單、私有 registry、管理 Agent、管理環境 (各自的頁面，進去後左側選單仍在)、Secret、Claude、維護、版本。
+從使用者選單進入。所有區塊都以左側選單切換 (沒有頁內的分頁或區段導覽)：一般、工作模式 (`modes`)、任務佇列 (`queue`)、Agent 共用設定 (`agent`)、GitLab (子項目：MR、Issue (`gitlab-mr`)；Push 與留言 (`gitlab-push`))、GitHub、權限 (子項目：內建規則 (`rules`))、資料庫、WebUI、網路白名單、套件白名單、私有 registry、管理 Agent、管理環境 (各自的頁面，進去後左側選單仍在)、Secret、Claude、維護、版本。
 
 - 工作模式：Agent × 模式的表，三種模式的說明在標題的 ⓘ (對話一律勾選；指揮 (其他 Agent／層數)；任務佇列 (同時執行))。每列連到該 Agent 頁的模式 (`?section=modes`)。表上的勾選直接儲存那個 Agent (其他欄位維持原值)；開啟指揮或任務佇列時先確認「放寬工作模式」，稽核記 `loosening`。層數、其他 Agent、同時執行數在 Agent 頁修改。讀不到的 Agent 顯示「—」與「重試」，不影響其他列。
 - 任務佇列：頂部列出開著任務佇列的 Agent (連到 Agent 頁)；沒有 Agent 開著時寫明不輪詢 GitLab To-Do (GitLab tool 照常可用)。下方為「從 GitLab 建任務」的設定 (鍵名同 `gitlab.*`，只是換位置)：MR 審查、Issue 處理的開關、觸發種類與觸發 label；可觸發的人 (`gitlab.trigger_users`，MR、Issue 各自的)；不受信任的建立者；輪詢間隔；接手未指派的任務 (`gitlab.perm.claim`)。
 - GitLab：連線、範圍與信任的使用者；MR、Issue 子項目為變更檔案上限、相關 MR 上限、留言先存 draft 與各自信任的使用者；Push 與留言子項目為分支前綴、force push 的分支、留言可見度、前後綴、狀態 label。
+- GitHub：App ID、範圍 (擁有者、repo、排除)、公開 repo 的規則、分支前綴與 push 的檢查，鍵名同 [`github.*`](../github/configuration.md)。
 
 - 一般：另有「這個瀏覽器」的核准通知、[Agent 通知](components.md)與「通知顯示內容」(預設顯示)，存在這個瀏覽器，不寫進設定。
 
-- 每個設定鍵旁的 ⓘ：第一行寫做什麼與預設，之後才是例外與副作用。會降低防護的值，直接寫出後果 (存檔時不另外確認)；「要重啟」由橫幅說明。
-- 唯讀的鍵以純文字顯示。待確認的鍵旁顯示「待確認：<提議的值>」(恢復預設時為「恢復預設」)、ⓘ (在終端機執行 `uran confirm` 才套用) 與「取消」；輸入框仍是目前的值，見[設定](README.md#設定)。取消只重讀設定，其他未儲存的修改留著。
-- 要重啟才生效的鍵 (包括所有 `gitlab.*` 與 Secret)，儲存後的通知說明，並立即顯示下述的重啟橫幅；`gitlab.*` 的通知另寫明[收緊的立即生效](../gitlab/configuration.md)。
+- 每個設定鍵旁的 ⓘ：第一行寫做什麼與預設，之後才是例外與副作用。「要套用」由橫幅說明。
+- 選到會降低防護的值時，欄位下方顯示一行後果，改回來就消失 (例如 Force push 選「允許」：「遠端的 commit 可能遺失」)。存檔時不另外確認。
+- 唯讀的鍵以純文字顯示。有[待確認的提案](README.md#設定)的鍵旁顯示「要在終端機確認」、ⓘ (提議的值，恢復預設時為「恢復預設」；執行 `uran confirm` 才套用) 與「取消」；輸入框仍是目前的值，見[設定](README.md#設定)。取消只重讀設定，其他未儲存的修改留著。
+- 要套用才生效的鍵 (包括所有 `gitlab.*`、`github.*` 與 Secret)，儲存後的通知說明，並立即顯示下述的橫幅；`gitlab.*` 的通知另寫明[收緊的立即生效](../gitlab/configuration.md)。
 - 儲存前先重讀設定：同一個設定在編輯期間已在別處 (CLI、其他分頁) 改成其他值時，列出兩邊的值再確認。
 - 儲存列在有變更時顯示「N 項變更」。有未儲存的變更時，換分頁或離開設定先確認 (見[版面](#版面))。
 - 邊輸入邊檢查：記憶體 (數字加 k、m、g，至少 512m)、CPU (大於 0、最多 1024)、名稱、JSON (錯誤時標行號)。輸入框有長度上限。
 - 觸發者 (任務佇列) 與信任的使用者 (GitLab) 分開設定，ⓘ 說明差別：觸發者可觸發任務、@bot 的留言是指示；信任的使用者只讓內容可信、只當參考。
 - 任務佇列的三個觸發者下方顯示[條款提示](components.md#顯示與操作)；條款提示與待處理的「前往設定」連到任務佇列。GitLab 的三個項目與任務佇列儲存前先以 `config.check` 檢查，會停止處理 GitLab 任務時先確認「停止處理 GitLab 任務」(列出名單與條款連結)。只是警告，不擋儲存。
-- 資料庫：「轉送到主機」，主機 port 預設 15432，暫時 (選分鐘) 或永久 (確認)；轉送中的可停止，永久的先確認。資料庫未啟用時轉送區停用 (變淡)，標題旁的 `!` 說明要先啟用並套用重啟；不顯示密碼。
+- 資料庫：「轉送到主機」，主機 port 預設 15432，暫時 (選分鐘) 或永久 (確認)；轉送中的可停止，永久的先確認。資料庫未啟用時轉送區停用 (變淡)，標題旁的 `!` 說明要先啟用並套用；不顯示密碼。
 - `agent.lsp` 勾選 C# 時顯示會執行 repo 程式的警告，稽核記 `loosening: true`。
 - 白名單：加入含子網域或 `*` 時先確認範圍；移除前先確認並列出名稱，移除後仍被其他含子網域的項目允許時說明是哪一筆；逐筆送出，中途失敗時停止並說明已移除幾個、哪個失敗。Claude Code 必要的網域不能勾選。加入對話框的 ⓘ 以輸入的網域舉例符合哪些主機。網路白名單沒有萬用字元：輸入 `*.` 開頭時即時提示改輸入網域並勾選「含子網域」(也包含網域本身)。`host:port` 加入前說明範圍，移除、暫停前確認，並說明會重建 egress、中斷連線。
 - 網路白名單、套件白名單、維護的欄位標題可排序 (再按反向)；預設照伺服器的順序。
@@ -382,14 +393,15 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - Secret：已設定的只顯示「設定於 YYYY-MM-DD」，未設定的為「未設定」；不回填、不顯示輸入的值。每個 Secret 的 ⓘ 說明用途與刪除方式 (WebUI 不能刪除，用終端機的 `uran secret unset`)。
 - 建立 token 的連結 (新分頁)：
     - `github`：GitHub fine-grained PAT 的範本網址，帶入名稱、說明與 Contents 讀寫 (agent 只以 git over HTTPS clone、push)；repository 由使用者在 GitHub 頁面選。
+    - 「設定 → GitHub」的「建立 App」：GitHub App 的建立頁，帶入[需要的權限](../github/README.md#建立-github-app)；名稱、App ID 與安裝的 repo 由使用者處理。
     - `gitlab-bot-token` 與「設定 → GitLab」的 Bot 帳號列：`<gitlab.url>/-/user_settings/personal_access_tokens`，帶入名稱與說明。GitLab 設定頁依輸入中的網址產生。
     - `gitlab.url` 未設定或不是單純的 https 網址 (帳密、query、fragment、其他 scheme) 時不產生連結。GitLab 的連結只帶入名稱與說明，預設用 fine-grained token：沒有預填權限的網址，要勾的權限顯示在提示裡；太舊的 GitLab 改用 legacy token 的 `api` scope。
 - 設定的表單第一次載入時顯示骨架列，不顯示空白的值。
 - 私有 registry：依生態系分組的清單 (放不下時一筆兩行)、新增、移除、調整順序，規則同 [`uran package upstream`](../cli/policy.md#私有套件-registry)。新增與 CLI 要 `--yes` 的移除、順序先確認。私有 registry 的選項「轉向公有時查下一個」(`public_redirect`) 預設關閉，ⓘ 說明 dependency confusion，開啟先確認。憑證只能寫入，更換時移除後重新新增；憑證的 ⓘ 依生態系與認證方式說明格式與取得方式 (以 Nexus 為例：Basic 為 `帳號:密碼`，npm 的 Bearer 以 `npm login` 取得 token)。
-- 有設定要重啟才生效時，設定頁與系統頁上方顯示橫幅：「套用並重啟」先開確認對話框，列出執行中的回合數與會中斷什麼；等待中可「立即重啟」或「取消重啟」；重啟失敗時顯示原因。規則見[重啟](README.md#重啟)。
+- 有設定還沒套用時，設定頁與系統頁上方顯示橫幅：不必重啟的按「套用」就開始，會登出或中斷連線時才先確認；要重啟的按「套用並重啟」，先開確認對話框，列出執行中的回合數與會中斷什麼；等待中可「立即重啟」或「取消重啟」；失敗時顯示原因。規則見[套用設定](README.md#套用設定)。
 - 等待確認的設定遷移在待處理 (鈴鐺) 套用。確認對話框列出放寬的項目。
 - WebUI：登出其他 session (完成後顯示登出幾個)，看最近 30 天的最新 20 筆登入紀錄。除了 `web.idle_minutes`、`web.max_hours`、`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.self_wakes`、`web.watch_wakes_per_day` 都唯讀，密碼只顯示最後變更時間。
-- 權限：每個 GitLab 操作一列 (接手未指派的任務在任務佇列)，選允許、詢問、拒絕，見 [GitLab 設定](../gitlab/configuration.md)；「Bash 指令」有兩列規則的[權限模式](../configuration.md#權限模式) (定義 alias 等、臨時換套件來源)，逐條設成不同時顯示「各規則不同」。放寬時確認，稽核記 `loosening`。
+- 權限：每個 GitLab、GitHub 操作一列 (接手未指派的任務在任務佇列)，選允許、詢問、拒絕，見 [GitLab 設定](../gitlab/configuration.md) 與 [GitHub 設定](../github/configuration.md#操作的權限)；「Bash 指令」有兩列規則的[權限模式](../configuration.md#權限模式) (定義 alias 等、臨時換套件來源)，逐條設成不同時顯示「各規則不同」。放寬時確認，稽核記 `loosening`。
 - 內建規則：要核准的動作與每條內建規則的模式，可依關鍵字、分類、模式 (含「改過的」) 篩選；逐條改、勾選後整批改、恢復預設。放寬先確認，列出變化與風險，收緊直接存。動作立即生效，規則在重建 agent 容器後生效。
 - 維護：每個 mirror 的專案、大小、最後 fetch 時間、使用的 repo 數。沒有 repo 使用的可刪除 (先確認)，登記已移除但資料夾還在的 repo 也算使用；10 分鐘內 fetch 過的不能刪。大小一次最多走訪 200,000 個項目、2 秒，超過時是下限；最後 fetch 時間沒變時沿用 10 分鐘內算過的值。
 - 版本：uran 與 agent 容器內的 Claude Code、Playwright、Chromium。Playwright、Chromium 安裝超過 `agent.image_max_age_days` 天時標「建議重建」，旁邊是重建指令 `uran start --rebuild` 與複製鈕。Claude Code 或 uran 有新版時標「新版 x.y.z」：Claude Code 旁是「更新」(確認後在背景更新，進行中顯示「更新中」，失敗時顯示原因)，uran 旁是更新指令與複製鈕；image 已更新、容器還沒換上時說明 session 結束後換上。最下方的「上次檢查新版」是最後一次檢查的時間。

@@ -27,26 +27,28 @@ flowchart LR
 
 ### 對外連線
 
-agent 容器只在 internal network，對外一律經 egress 或 portia。GitLab 與 GitHub 各有自己的 egress，白名單只有那個 host。每個 egress 的 access log 都送到稽核。
+agent 容器只在 internal network，對外一律經 egress 或 portia。GitLab 與 GitHub 各有自己的 egress，白名單只有那個服務。每個 egress 的 access log 都送到稽核。
 
 ```mermaid
 flowchart LR
   subgraph IN["internal network"]
     AG["agent 容器"]
     OB["oberon<br/>選用"]
-    OBG["oberon-github<br/>一次性"]
+    OBG["oberon-github<br/>選用"]
+    GF["github-fetch<br/>一次性"]
   end
   subgraph GATE["把關"]
     EG["egress<br/>Environment 的網域與 host:port 白名單"]
     PO["portia<br/>Environment 的套件白名單"]
     EGO["egress-oberon<br/>只有 GitLab host"]
-    EGG["egress-github<br/>只有 github.com"]
+    EGG["egress-github<br/>github.com、api.github.com"]
+    EGF["egress-github-fetch<br/>只有 github.com"]
   end
   subgraph EXT["外部"]
     WEB["api.anthropic.com<br/>白名單網站"]
     REG["npm、NuGet、PyPI"]
     GL["GitLab"]
-    GH["github.com"]
+    GH["GitHub"]
   end
   AUD["audit (Prospero)"]
 
@@ -54,9 +56,11 @@ flowchart LR
   AG --> PO --> REG
   OB --> EGO --> GL
   OBG --> EGG --> GH
+  GF --> EGF --> GH
   EG -- "access log" --> AUD
   EGO -- "access log" --> AUD
   EGG -- "access log" --> AUD
+  EGF -- "access log" --> AUD
 ```
 
 各 network 的成員見[網路](#網路)。
@@ -73,7 +77,8 @@ flowchart LR
     MIR["miranda<br/>agent 的 MCP、hook"]
     OB["oberon<br/>GitLab"]
     TI["titania<br/>WebUI，無網路"]
-    OBG["oberon-github<br/>一次性"]
+    OBG["oberon-github<br/>GitHub"]
+    GF["github-fetch<br/>一次性"]
   end
   AG["agent 容器"]
 
@@ -82,7 +87,8 @@ flowchart LR
   CORE -- "exec -i" --> OB
   BR -- "HTTPS：loopback" --> CORE
   CORE -- "exec -i：轉送連線" --> TI
-  CORE -- "compose run" --> OBG
+  CORE -- "exec -i" --> OBG
+  CORE -- "compose run" --> GF
 ```
 
 ### 資料
@@ -95,10 +101,13 @@ flowchart LR
     DATA[("~/.uran<br/>設定、秘密、agent home")]
     WS[("workspace<br/>每個 agent 一個資料夾")]
     MRR[("~/.uran/mirrors<br/>GitLab 的 bare mirror")]
+    MRG[("~/.uran/mirrors-github<br/>GitHub 的 bare mirror")]
     HO[("~/.uran/handoff<br/>Agent 之間交接的檔案")]
+    UP[("~/.uran/uploads<br/>使用者附加的檔案")]
   end
   AG["agent 容器"]
   OB["oberon"]
+  OBG["oberon-github"]
   subgraph AUDIT["稽核"]
     VOL[("稽核 volume")]
     REP["audit-report<br/>無網路、唯讀"]
@@ -107,9 +116,13 @@ flowchart LR
   DATA -. "home 可寫；Claude 設定唯讀" .-> AG
   WS -. "/workspace 可寫" .-> AG
   MRR -. "/mirrors 唯讀" .-> AG
+  MRG -. "/mirrors-github 唯讀" .-> AG
   HO -. "/handoff 唯讀" .-> AG
+  UP -. "/uploads 唯讀" .-> AG
   OB -. "寫入 repo" .-> WS
   OB -. "fetch" .-> MRR
+  OBG -. "寫入 repo" .-> WS
+  OBG -. "fetch" .-> MRG
   VOL -. "唯讀" .-> REP
 ```
 
@@ -125,11 +138,12 @@ flowchart LR
 | | | 執行對話與任務回合的 headless agent，停止閒置的 Environment 容器 |
 | | | Agent 工作時阻止 macOS 閒置休眠，見[工作中不休眠](configuration.md#工作中不休眠) |
 | miranda | [`moons/miranda`](../moons/miranda) | 以 MCP over HTTP 提供 Task List 給 agent |
-| | | 接收 hook 的用量回報，轉給 core |
+| | | 接收 hook 的用量回報，轉給 core；回合進行中等著的訊息由 hook 來拿 |
 | titania | [`moons/titania`](../moons/titania) | 選用的 WebUI，資料與操作都經 core，見 [WebUI](web/README.md) |
 | oberon | [`moons/oberon`](../moons/oberon) | 選用的 GitLab connector，唯一持有 bot token 的元件 |
 | | | 有 Agent 開了任務佇列時輪詢 bot 的 To-Do 寫入 Task List (core 以 `init` 的 `poll`、`set_poll` 開關)，clone MR／Issue 並發留言 |
-| oberon-github | [`moons/oberon`](../moons/oberon)：`oberon github-fetch` | `uran claude add github:…` 時的一次性容器，不持有 token |
+| oberon-github | [`moons/oberon`](../moons/oberon)：`oberon serve-github` | 選用的 [GitHub connector](#github-connector-oberon-github)：以 GitHub App 的身分 clone、push、開 PR |
+| github-fetch | [`moons/oberon`](../moons/oberon)：`oberon github-fetch` | `uran claude add github:…` 時的一次性容器，不持有 token |
 | agent image、compose、設定 | [`runtime/`](../runtime) | 內嵌在 binary，寫到 `~/.uran/build` |
 | egress | [`moons/ariel`](../moons/ariel) | 網域白名單 (Squid)，access log 送稽核 |
 | `uran-ssh-<Environment>` | agent image 的 `ssh-agent` | 持有 SSH 私鑰，只替指定的帳號與主機簽章，見 [`uran ssh`](cli/ssh.md#運作) |
@@ -169,6 +183,9 @@ flowchart LR
 - `handoff/`：權限 0700，不可是 symlink
     - 只有 core daemon 寫入：[`share_files`](mcp-tools.md#交接檔案) 在來源 Agent 的容器內以 agent 的身分讀檔，檢查後寫成 `<id>/<檔名>`
     - 不在主機上讀 workspace：agent 可以在檢查後把目錄換成 symlink，讓主機讀到 workspace 以外的檔案
+- `uploads/`：權限 0700，不可是 symlink
+    - 只有 core daemon 寫入：使用者在 WebUI [附加的檔案](web/chats.md#附加檔案)，每個 Environment 一個目錄，只掛給它的 agent 容器
+    - 目錄以 Environment 的編號命名；編號分給新的 Environment 之前先清空
 - **`agent/home` 內建目錄**：每一層都不可是 symlink，實際位置要在 `agent/home` 內
     - 遇到競態時拒絕
 - **workspace 檢查**：設定時與每次 `uran start`、`uran agent` 前都檢查，設定方式見 [configuration.md](configuration.md#workspace)
@@ -206,6 +223,7 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
     - WebUI [對話](web/chats.md)的每一回合也是一個 session，由 core daemon 啟動
     - 主對話開的 [Thread](web/threads.md) 也是對話，在 Thread Agent 的 Environment 執行；Agent 之間只經 core 交換文字
     - [排程](web/schedules.md)：core daemon 到時間開始新對話 (定期排程) 或在原本的對話開喚醒回合 (稍後喚醒、盯的 MR 有變動)；等待期間沒有程序在執行
+    - [流程](web/flows.md)：core daemon 依你畫的步驟與連線開始每一步的對話，收齊結果後選下一步；步驟之間沒有程序在執行
     - [待確認](web/confirmations.md)：回合中以 `confirm_later` 記到 `tasks.db`；你的「改成…」由 core daemon 送回原對話開新回合
     - 每段 Thread 都有一個任務 (MR、Issue 或自訂)：core 在開始 Thread 前建立 (MR、Issue 經 oberon 讀取並檢查範圍與信任)，由 Thread claim；Thread 封存時結束。Thread 在層數上限內可以再開 Thread
     - 每個 Agent 的[工作模式](web/modes.md) (對話、指揮、任務佇列) 決定它能不能開 Thread、從佇列接單；miranda 的 tool 清單向 core 問模式
@@ -226,8 +244,8 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
     - 仍有該 Environment 的 session 時只警告
     - 但掛載配置或 managed 設定不符 (隔 1、2、4 秒再檢查都不符，排除主機忙碌等暫時的失敗) 時，拒絕開新 session，並寫主機稽核 `agent_container_mismatch`。排入的回合留著，session 結束後重建並[自動開始](web/chats.md#回合)
     - 依賴的服務都在執行時，只建立這個 Environment 的容器，不重建其他服務
-- **其他服務的重建** (`uran start`、`uran agent`)：只重建設定改變的服務；miranda 只在 uran 的版本改變時重建
-    - 只換了版本而仍有回合執行中時，服務與 core daemon 都沿用舊版，回合結束後再執行 `uran start` 才換
+- **其他服務的重建** (`uran start`、`uran agent`)：只重建設定改變的服務，開關 db 或 connector 時不動其他的；miranda 只在 uran 的版本改變時重建
+    - 只換了版本而仍有回合執行中時，服務與 core daemon 都沿用舊版，回合結束後再執行 `uran start`，或在 WebUI [套用並重啟](web/README.md#重啟)才換
 - **Claude Code、Playwright 版本**：不鎖定，建置時經 npm registry 安裝 `latest`，見 [CLI](cli/README.md#uran-start---rebuild-與-claude-code-版本)
     - 版本字串只接受完整的 `latest` 或 x.y.z
     - Claude Code 裝在費時的步驟之後，`uran update claude` 只重跑它與之後的步驟，見 [CLI](cli/README.md#uran-update)
@@ -315,23 +333,48 @@ flowchart LR
 
 ## GitHub connector (oberon-github)
 
+使用方式見 [github/README.md](github/README.md)，oberon 內部見 [oberon 架構](../moons/oberon/docs/architecture.md#github)。
+
+```
+core daemon ─ 簽 JWT ─ exec -i ─▶ oberon-github ─▶ egress-github ─▶ api.github.com、github.com
+                                       ├─ ~/.uran/mirrors-github/<id>.git (bare mirror；agent 唯讀)
+                                       └─ ~/uran-workspace/<agent>/… (agent 的 repo)
+```
+
+一次請求的憑證分三層，越靠近外部的越短命：
+
+| 憑證 | 在哪裡 | 有效時間 |
+|---|---|---|
+| App 的私鑰 | 主機的 `~/.uran/secrets`，只有 core 讀取 | 直到你在 GitHub 刪除 |
+| JWT | core 每個請求簽一次，交給 oberon-github | 最多 10 分鐘 |
+| installation token | oberon-github 的記憶體，請求結束即丟棄 | 1 小時；只含一個 repo 與這次需要的權限 |
+
+- **與 oberon 分開**：同一個 image，另一個容器、網路、egress 與 mirror 目錄。兩邊拿不到對方的憑證與 mirror
+- **啟動條件**：`github.enabled`、`github.app_id` 與 `github-app-key` 都有
+- **專案 id**：GitHub 的 repo id 加上 2^52，不會和 GitLab 的 id 相同。登記的 repo、核准與 mirror 都以它區分
+- **改名與轉移**：不跟隨 redirect，並以 id 核對。同名的另一個 repo 不能頂替
+- **公開的 repo**：oberon 在每次 push 與開 PR 前重查。變成公開而沒有核准時拒絕
+- **PAT**：`github.enabled` 時 agent 容器不再拿到 `github` 這個秘密
+
+## Claude 設定的 GitHub 來源 (github-fetch)
+
 `uran claude add` 的來源是 GitHub 時才執行：網址、`github:<owner>/<repo>@<commit SHA>` 或 `:<分支或 tag>`、marketplace 的 plugin。指令見 [CLI](cli/claude.md#uran-claude)。oberon 內部見 [oberon 架構](../moons/oberon/docs/architecture.md#github-fetch)。
 
 ```
-core ─ compose run --rm oberon-github github-fetch <spec> ─▶ oberon-github ─▶ egress-github ─▶ github.com
-                                                                   │ 只寫一般檔案
-                                                                   ▼
+core ─ compose run --rm github-fetch <spec> ─▶ github-fetch ─▶ egress-github-fetch ─▶ github.com
+                                                    │ 只寫一般檔案
+                                                    ▼
 core ◀─ 讀取、列出內容、使用者確認 ── ~/.uran/github/<隨機>/ (讀完即刪除)
 ```
 
 - **容器**：與 oberon 同一個 image，一次性執行，結束即移除
-    - egress-github 用完由 core 移除
+    - egress-github-fetch 用完由 core 移除
     - 不放任何 token，不掛 workspace、mirror、Claude 設定
     - 只把 0700 的空輸出目錄 `~/.uran/github/<隨機>/` 掛為 `/out`
     - 根檔案系統唯讀、`/tmp` 為 tmpfs、cap_drop ALL、非 root
-- **網路**：只在 internal 的 `github-net`，對外只經 egress-github
-    - egress-github 的白名單固定只有 `github.com`
-    - 與 agent、oberon 的 egress 分開，access log 送稽核
+- **網路**：只在 internal 的 `github-fetch-net`，對外只經 egress-github-fetch
+    - egress-github-fetch 的白名單固定只有 `github.com`
+    - 與 agent、oberon、oberon-github 的 egress 分開，access log 送稽核
 - **參數**：spec 不經 shell，core 與 oberon 各檢查一次
     - `@<commit SHA>`：只接受完整的 40 位小寫 SHA
     - `:<分支或 tag>`：先解析成 commit SHA，之後同 `@`，core 確認與記錄解析出的 SHA
@@ -342,7 +385,7 @@ core ◀─ 讀取、列出內容、使用者確認 ── ~/.uran/github/<隨�
 - **寫入 Claude 設定**：之後同本機路徑：core 檢查、列出內容，使用者確認才寫入 `~/.uran/claude/`
     - 含 hook 或 MCP server 時要完整輸入來源的 `owner/repo`
 - **稽核**：主機稽核 `claude_github_fetch`：`source`、`ok`
-    - egress-github 的連線記在 Squid access log
+    - egress-github-fetch 的連線記在 Squid access log
 
 ## Claude 設定的 GitLab 來源
 
@@ -403,17 +446,20 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
         - 固定 IP 以外從 `10.231.0.128/25` 動態分配
     - 對外：無，internal
 - `outbound`
-    - 成員：egress、portia、egress-oberon、egress-github、egress-components
+    - 成員：egress、portia、egress-oberon、egress-github、egress-github-fetch、egress-components
     - 對外：有
         - portia 另連到使用者以 `uran package upstream add` 設定的私有 registry，可在區域網路
 - `audit`
-    - 成員：egress、egress-oberon、egress-github、egress-components、audit
+    - 成員：egress、egress-oberon、egress-github、egress-github-fetch、egress-components、audit
     - 對外：無，internal
 - `oberon-net`
     - 成員：oberon、egress-oberon
     - 對外：無，internal
-- `github-net`
-    - 成員：oberon-github、egress-github，只在 `uran claude add github:…` 時
+- `oberon-github-net`
+    - 成員：oberon-github、egress-github，只在 GitHub connector 啟用時
+    - 對外：無，internal
+- `github-fetch-net`
+    - 成員：github-fetch、egress-github-fetch，只在 `uran claude add github:…` 時
     - 對外：無，internal
 - `components-net`
     - 成員：env-tags (查版本)、env-rust (補裝 Rust 元件)、egress-components，都是一次性的

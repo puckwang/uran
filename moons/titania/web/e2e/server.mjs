@@ -110,6 +110,7 @@ function initialEnvironments() {
     components_job: null,
     crates_io: false,
     ssh: [],
+    secrets: [],
     container: "running",
     forwards: [],
     ...extra,
@@ -130,6 +131,7 @@ const CONFIG_DEFAULTS = {
   "agent.npm_min_age_days": 3,
   "agent.telemetry": false,
   "agent.lsp": [],
+  "agent.audit_source": "otel",
   "agent.git_discard": "ask",
   "agent.prevent_sleep": true,
   "gitlab.enabled": true,
@@ -183,6 +185,7 @@ const CONFIG_DEFAULTS = {
   "gitlab.force_push": "ask",
   "gitlab.force_push_branches": [],
   "gitlab.push_secrets": "ask",
+  "gitlab.push_key_shapes": "block",
   "gitlab.push_ci_merge_base": [],
   "gitlab.push_merge_own_only": [],
   "gitlab.repo_claude.keep": ["claude_md", "claude_rules"],
@@ -265,6 +268,52 @@ function initialPending() {
   return new Map([["workspace", "/Volumes/Data/uran-workspace"]]);
 }
 
+/** 流程 (docs/web/flows.md)：一個存好的流程；執行由 `/__e2e/flow-run` 加入 */
+function initialFlow() {
+  const node = (id, name, agents, x, y, more = {}) => ({ id, name, agents, text: `${name} <b>`, outcomes: [], need: null, all: false, fresh: false, x, y, ...more });
+  return {
+    start: "plan",
+    max_runs: 3,
+    nodes: [
+      node("plan", "計畫", ["main"], 0, 0),
+      node("dev", "實作", ["reviewer"], 210, 0),
+      node("review", "委員會", ["main", "reviewer"], 420, 0, { outcomes: ["通過", "退回"], need: 2, fresh: true }),
+      node("me", "你確認", [], 630, 0),
+    ],
+    edges: [
+      { from: "plan", to: "dev", when: null },
+      { from: "dev", to: "review", when: null },
+      { from: "review", to: "me", when: "通過" },
+      { from: "review", to: "dev", when: "退回" },
+      { from: "me", to: "end", when: "yes" },
+      { from: "me", to: "dev", when: "no" },
+    ],
+  };
+}
+
+const initialFlows = () => [{ id: 1, rev: 1, name: "標準開發", def: initialFlow(), updated_ms: Date.now() - 3_600_000 }];
+
+/** 走到人審的一次執行：審查退回過一次 */
+function sampleRun(id, text) {
+  const at = Date.now() - 600_000;
+  const chat = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  const seat = (agent, t, outcome = null) => ({ agent, chat, chat_state: "idle", done: true, outcome, text: t, cut: false, error: null });
+  const step = (node, name, nth, seats, from, more = {}) => ({ node, name, nth, state: "done", outcome: null, note: "", from, seats, started_ms: at + nth * 60_000, ended_ms: at, ...more });
+  return {
+    run: { id, flow: 1, name: "標準開發", text, status: "waiting", created_ms: at, updated_ms: at },
+    def: initialFlow(),
+    steps: [
+      step("plan", "計畫", 1, [seat("main", "改 login.ts 的逾時")], []),
+      step("dev", "實作", 1, [seat("reviewer", "改好了")], ["plan"]),
+      step("review", "委員會", 1, [seat("main", "沒有測試 <script>", "退回"), seat("reviewer", "可以", "通過")], ["dev"], { outcome: "退回" }),
+      step("dev", "實作", 2, [seat("reviewer", "補了 3 個測試")], ["review"]),
+      step("review", "委員會", 2, [seat("main", "測試都過", "通過"), seat("reviewer", "可以", "通過")], ["dev"], { outcome: "通過" }),
+      step("me", "你確認", 1, [], ["review"], { state: "wait", ended_ms: null }),
+    ],
+    ended: [],
+  };
+}
+
 /** 排程 (docs/web/schedules.md)：啟用、暫停、等你啟用 (Agent 提出)；對話的稍後喚醒由 `/__e2e/wakes` 加入 */
 function initialSchedules() {
   const base = { kind: "recurring", on: null, chat: null, same_chat: false, catch_up: true, by_agent: false, created_ms: Date.now(), next_ms: null, last_ms: null, last_result: null, note: null, last_chat: null, last_chat_state: null };
@@ -283,6 +332,12 @@ const state = {
   /** 前端的 build id (`/__e2e/build` 換掉，模擬更新 uran) */
   build: "0123456789abcdef",
   schedules: initialSchedules(),
+  flows: initialFlows(),
+  flowRuns: [],
+  /** 上傳的檔案 (id → 內容) */
+  uploads: new Map(),
+  /** /api/flows/* 收到的 body */
+  flowCalls: [],
   /** SSH 登入的 key (environment 是它的環境) */
   ssh: [],
   /** /api/schedules/save、act 收到的 body */
@@ -297,7 +352,7 @@ const state = {
   // GitLab 設定或秘密改了、daemon 還沒重啟 (`uran start`)
   startNeeded: false,
   /** 重啟：階段、執行中的回合數、會不會重建所有服務、上次的結果、收到的動作 */
-  restart: { phase: "idle", turns: 0, services: false, web: false, last: null, acts: [] },
+  restart: { restart: false, phase: "idle", turns: 0, services: false, web: false, last: null, acts: [] },
   claudeUpdate: { running: false, error: null, done: false },
   /** 條款風險：測試打開時才依設定計算 (預設 none，不影響其他測試)；missing 為沒有 API key 的容器 */
   terms: { live: false, missing: [] },
@@ -921,6 +976,8 @@ function chatTurn(c, text) {
   }, 300);
 }
 
+/** 瀏覽器畫面的一張 (32×20 的 JPEG) */
+const FRAME = "/9j/4AAQSkZJRgABAQAAAQABAAD/4gHYSUNDX1BST0ZJTEUAAQEAAAHIAAAAAAQwAABtbnRyUkdCIFhZWiAH4AABAAEAAAAAAABhY3NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAA9tYAAQAAAADTLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlkZXNjAAAA8AAAACRyWFlaAAABFAAAABRnWFlaAAABKAAAABRiWFlaAAABPAAAABR3dHB0AAABUAAAABRyVFJDAAABZAAAAChnVFJDAAABZAAAAChiVFJDAAABZAAAAChjcHJ0AAABjAAAADxtbHVjAAAAAAAAAAEAAAAMZW5VUwAAAAgAAAAcAHMAUgBHAEJYWVogAAAAAAAAb6IAADj1AAADkFhZWiAAAAAAAABimQAAt4UAABjaWFlaIAAAAAAAACSgAAAPhAAAts9YWVogAAAAAAAA9tYAAQAAAADTLXBhcmEAAAAAAAQAAAACZmYAAPKnAAANWQAAE9AAAApbAAAAAAAAAABtbHVjAAAAAAAAAAEAAAAMZW5VUwAAACAAAAAcAEcAbwBvAGcAbABlACAASQBuAGMALgAgADIAMAAxADb/2wBDAFA3PEY8MlBGQUZaVVBfeMiCeG5uePWvuZHI////////////////////////////////////////////////////2wBDAVVaWnhpeOuCguv/////////////////////////////////////////////////////////////////////////wAARCAAUACADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAT/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/ALQAAAAAAAf/2Q==";
 /** 測試用的圖片：320×180 的漸層 PNG */
 const SHOT_SIZE = [320, 180];
 const SHOT = (() => {
@@ -1017,11 +1074,34 @@ function seedCoordinator() {
   return all;
 }
 
+const SLASH = [
+  { name: "code-review", description: "檢查目前的變更有沒有錯", hint: "[low|medium|high]" },
+  { name: "concise:concise", description: "把文字寫得簡單扼要" },
+  { name: "simplify" },
+];
+
+/** core 在訊息後面附上的檔案 */
+function withFiles(b) {
+  if (!b.files?.length) return b.text;
+  const list = b.files.map((id) => {
+    const u = state.uploads.get(id);
+    return `- /uploads/${id}/${u.name} (${u.mime || "file"}, ${u.bytes} bytes)`;
+  });
+  return `${b.text ? `${b.text}\n\n` : ""}Attached files (from the user, read-only):\n${list.join("\n")}`;
+}
+
+/** 立即送出：中斷回合 (詢問作廢)，Agent 接著收到這一則 */
+function chatNow(c, text) {
+  chatPush(c, c.view.permits.map((p) => ({ kind: "permit", tool: p.tool, allow: false, request_id: p.request_id, text: "interrupted by a message sent now" })));
+  chatPush(c, [{ kind: "user", text }, { kind: "text", text: "收到，改做這個。" }]);
+  Object.assign(c.view, { state: "running", permits: [] });
+}
+
 async function chatsApi(path, method, url, req, res) {
   if (path === "/api/chats" && method === "GET") {
     const all = url.searchParams.get("status") === "all";
     const list = state.chats.map((c) => c.view).filter((v) => all || v.state !== "closed").sort((a, b) => b.updated_ms - a.updated_ms);
-    return send(res, 200, { chats: list.slice(0, 200), truncated: list.length > 200 });
+    return send(res, 200, { chats: list.slice(0, 200), truncated: list.length > 200, runs: state.flowRuns.map((r) => r.run).filter((r) => !["done", "stopped"].includes(r.status)) });
   }
   if (path === "/api/chats/threads" && method === "GET") {
     const c = chatOf(url.searchParams.get("id"));
@@ -1052,6 +1132,23 @@ async function chatsApi(path, method, url, req, res) {
     const raw = [SHOT.subarray(0, 100), SHOT.subarray(100)];
     return send(res, 200, { mime: "image/png", data: raw[Number(url.searchParams.get("part"))].toString("base64"), parts: 2 });
   }
+  if (path === "/api/chats/commands" && method === "GET") return send(res, 200, { commands: SLASH });
+  if (path === "/api/chats/upload-part" && method === "GET") {
+    const u = state.uploads.get(url.searchParams.get("id"));
+    return send(res, 200, u ? { mime: u.mime, data: u.data.toString("base64"), parts: 1 } : { mime: "", data: "", parts: 0 });
+  }
+  if (path === "/api/chats/browser" && method === "GET") {
+    if (!chatOf(url.searchParams.get("id"))) return send(res, 409, { error: "no such chat" });
+    const fresh = url.searchParams.get("after") !== "5";
+    const [A, B] = ["A".repeat(32), "B".repeat(32)];
+    const tab = url.searchParams.get("tab");
+    if (tab) state.browserTab = tab === "latest" ? null : tab;
+    const tabs = [
+      { id: A, url: "http://localhost:3000/orders?token=x", title: "訂單" },
+      { id: B, url: "http://localhost:3000/cart", title: "購物車" },
+    ];
+    return send(res, 200, { seq: 5, open: true, tabs, shown: state.browserTab ?? A, picked: !!state.browserTab, width: 32, height: 20, data: fresh ? FRAME : null });
+  }
   if (path === "/api/chats/diff" && method === "GET") {
     const c = chatOf(url.searchParams.get("id"));
     if (!c) return send(res, 409, { error: "no such chat" });
@@ -1061,7 +1158,19 @@ async function chatsApi(path, method, url, req, res) {
     return send(res, 200, { repos, diff: CHAT_DIFF, truncated: false, running: true });
   }
   if (method !== "POST") return null;
-  const b = await readBody(req);
+  const b = await readBody(req, path === "/api/chats/upload" ? 704 * 1024 : undefined);
+  if (path === "/api/chats/upload") {
+    const id = b.id ?? randomUUID();
+    const u = state.uploads.get(id) ?? { name: b.name, bytes: b.bytes, data: Buffer.alloc(0), parts: 0 };
+    if (/\.(pem|key)$/i.test(u.name)) return send(res, 409, { error: `${u.name} is not accepted: agents may not read files with this name (credentials or environment)` });
+    if (b.offset !== u.data.length) return send(res, 409, { error: "the upload was interrupted; attach the file again" });
+    u.data = Buffer.concat([u.data, Buffer.from(b.data, "base64")]);
+    u.parts += 1;
+    u.mime = u.data.subarray(1, 4).toString() === "PNG" ? "image/png" : "";
+    state.uploads.set(id, u);
+    return send(res, 200, { id, done: u.data.length === u.bytes });
+  }
+  if (path === "/api/chats/start" || path === "/api/chats/send") b.text = withFiles(b);
   if (path === "/api/chats/start") {
     const agent = state.agents[b.agent];
     if (!agent) return send(res, 409, { error: `agent ${b.agent} does not exist` });
@@ -1094,12 +1203,21 @@ async function chatsApi(path, method, url, req, res) {
   if (!c) return send(res, 409, { error: "no such chat" });
   if (path === "/api/chats/send") {
     // 等你回答時送出的排入 (這裡只模擬顯示與停止時清除，回合結束後不會自動送出)
-    if (c.view.state === "waiting") {
+    const active = c.view.state === "waiting" || c.view.state === "running";
+    if (active && b.now === true) return chatNow(c, b.text), send(res, 200, {});
+    if (active) {
       c.view.queued = [...(c.view.queued ?? []), { id: (c.view.queued?.length ?? 0) + 1, text: b.text, created_ms: Date.now() }];
       return send(res, 200, {});
     }
     if (c.view.state !== "idle" && c.view.state !== "failed") return send(res, 409, { error: "the chat has a running turn; stop it first" });
     chatTurn(c, b.text);
+    return send(res, 200, {});
+  }
+  if (path === "/api/chats/send-now" || path === "/api/chats/unqueue") {
+    const q = c.view.queued?.find((m) => m.id === b.queue_id);
+    if (!q) return send(res, 409, { error: "the message has already been sent or canceled" });
+    c.view.queued = c.view.queued.filter((m) => m !== q);
+    if (path === "/api/chats/send-now") chatNow(c, q.text);
     return send(res, 200, {});
   }
   if (path === "/api/chats/stop") {
@@ -1500,7 +1618,7 @@ async function handleApi(req, res, url) {
     if (b.create && prev) return send(res, 409, { error: "name: already exists" });
     const memory = b.memory ?? prev?.memory ?? "";
     if ("forwards" in b) return send(res, 400, { error: "unknown field forwards" });
-    const next = { name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, settings: prev?.settings ?? "{}\n", claude_edit: prev?.claude_edit ?? null, container: prev?.container ?? "stopped", forwards: prev?.forwards ?? [], components: prev?.components ?? [], components_job: prev?.components_job ?? null, crates_io: prev?.crates_io ?? false, ssh: prev?.ssh ?? [] };
+    const next = { name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, settings: prev?.settings ?? "{}\n", claude_edit: prev?.claude_edit ?? null, container: prev?.container ?? "stopped", forwards: prev?.forwards ?? [], components: prev?.components ?? [], components_job: prev?.components_job ?? null, crates_io: prev?.crates_io ?? false, ssh: prev?.ssh ?? [], secrets: prev?.secrets ?? [] };
     if (prev) Object.assign(prev, next);
     else state.environments.push(next);
     return send(res, 200, {});
@@ -1576,7 +1694,7 @@ async function handleApi(req, res, url) {
   }
   if (path === "/api/system/restart/status") {
     const { acts: _, ...r } = state.restart;
-    return send(res, 200, { needed: state.startNeeded, ...r });
+    return send(res, 200, { needed: state.startNeeded, updated: false, ...r });
   }
   if (path === "/api/system/restart" && method === "POST") {
     const b = await readBody(req);
@@ -1601,6 +1719,23 @@ async function handleApi(req, res, url) {
     const waiting = state.outdated.filter((o) => o.sessions > 0).map((o) => o.environment);
     state.outdated = state.outdated.filter((o) => o.sessions > 0);
     return send(res, 200, { applied, waiting });
+  }
+  if (path === "/api/environments/secrets/set" && method === "POST") {
+    const b = await readBody(req);
+    if (Object.keys(b).sort().join() !== "about,create,environment,name,value") return send(res, 400, { error: "unknown field" });
+    if (b.name === "PATH") return send(res, 400, { error: "this name is used by the system, uran or the container engine; choose another one", field: "name" });
+    const e = state.environments.find((x) => x.name === b.environment);
+    const old = e.secrets.find((s) => s.name === b.name);
+    if (b.create ? old : !old) return send(res, 409, { error: b.create ? `${b.name} already exists in ${e.name}; replace its value instead` : `no secret ${b.name} in ${e.name}` });
+    e.secrets = [...e.secrets.filter((s) => s !== old), { name: b.name, about: b.about, ready: true }].sort((x, y) => (x.name < y.name ? -1 : 1));
+    return send(res, 200, {});
+  }
+  if (path === "/api/environments/secrets/unset" && method === "POST") {
+    const b = await readBody(req);
+    const e = state.environments.find((x) => x.name === b.environment);
+    if (!e.secrets.some((s) => s.name === b.name)) return send(res, 409, { error: `no secret ${b.name} in ${e.name}` });
+    e.secrets = e.secrets.filter((s) => s.name !== b.name);
+    return send(res, 200, {});
   }
   if (path === "/api/environments/ssh/scan" && method === "POST") {
     const b = await readBody(req);
@@ -2087,6 +2222,67 @@ async function handleApi(req, res, url) {
     for (const [c, text] of list) Object.assign(c, { state: "sending", answer: text, note: null, updated_ms: Date.now() });
     return send(res, 200, { chat: b.agent ? "00000000-0000-4000-8000-000000000001" : list[0][0].chat });
   }
+  if (path === "/api/flows" && method === "GET") {
+    const flows = state.flows.map((f) => ({ id: f.id, rev: f.rev, name: f.name, steps: f.def.nodes.length, updated_ms: f.updated_ms }));
+    return send(res, 200, { flows, runs: state.flowRuns.map((r) => r.run) });
+  }
+  if (path === "/api/flows/flow" && method === "GET") {
+    const f = state.flows.find((x) => x.id === Number(url.searchParams.get("id")));
+    return f ? send(res, 200, f) : send(res, 409, { error: "flow 9 does not exist" });
+  }
+  if (path === "/api/flows/run" && method === "GET") {
+    const r = state.flowRuns.find((x) => x.run.id === Number(url.searchParams.get("id")));
+    return r ? send(res, 200, r) : send(res, 409, { error: "run 9 does not exist" });
+  }
+  if (path.startsWith("/api/flows/") && method === "POST") {
+    const b = await readBody(req);
+    const op = path.slice("/api/flows/".length);
+    state.flowCalls.push({ op, ...b });
+    if (op === "save") {
+      const old = state.flows.find((f) => f.id === b.id);
+      if (old && old.rev !== b.rev) return send(res, 409, { error: "this flow was changed or removed in the meantime; reload it" });
+      const f = { id: old?.id ?? 10 + state.flows.length, rev: (old?.rev ?? 0) + 1, name: b.name, def: b.def, updated_ms: Date.now() };
+      state.flows = old ? state.flows.map((x) => (x === old ? f : x)) : [...state.flows, f];
+      return send(res, 200, { id: f.id, rev: f.rev });
+    }
+    if (op === "remove") state.flows = state.flows.filter((f) => f.id !== b.id);
+    if (op === "start") {
+      const r = sampleRun(5, b.text);
+      state.flowRuns.unshift(r);
+      const c = b.chat && chatOf(b.chat);
+      if (c) {
+        r.run.chat = b.chat;
+        chatPush(c, [{ kind: "notice", text: `flowrun:5:start:${r.run.name}` }]);
+        const step = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        state.chats = state.chats.filter((x) => x.view.id !== step);
+        const s = { view: { ...c.view, id: step, agent: "reviewer", origin: "flow", state: "idle", title: "標準開發：實作", task_id: null, threads: 0, plan: null, permits: [], flow: { run: 5, chat: b.chat } }, events: [] };
+        state.chats.push(s);
+        chatPush(s, [{ kind: "notice", text: "flow:標準開發" }, { kind: "text", text: "補了 3 個測試" }, { kind: "turn_end", text: "ok", duration_ms: 1000 }]);
+      }
+      return send(res, 200, { id: 5 });
+    }
+    if (op === "act") {
+      const r = state.flowRuns.find((x) => x.run.id === b.id);
+      const last = r.steps.at(-1);
+      const now = Date.now();
+      if (b.do.action === "decide") {
+        Object.assign(last, { state: "done", outcome: b.do.yes ? "yes" : "no", note: b.do.note, ended_ms: now });
+        if (b.do.yes) (r.run.status = "done"), r.ended.push("me");
+        else {
+          r.run.status = "limit";
+          r.steps.push({ ...last, node: "dev", name: "實作", nth: 4, state: "limit", outcome: null, note: "", from: ["me"], seats: [], ended_ms: null });
+        }
+      }
+      if (b.do.action === "retry") {
+        r.run.status = "running";
+        Object.assign(last, { state: "run", seats: [{ agent: "reviewer", chat: null, chat_state: null, done: false, outcome: null, text: "", cut: false, error: null }] });
+      }
+      if (b.do.action === "stop") r.run.status = "stopped";
+      if (b.do.action === "resume") r.run.status = "running";
+      if (b.do.action === "edit") r.def = b.do.def;
+    }
+    return send(res, 200, { ok: true });
+  }
   if (path === "/api/schedules" && method === "GET") return send(res, 200, state.schedules);
   if (path === "/api/schedules/save" && method === "POST") {
     const b = await readBody(req);
@@ -2347,6 +2543,7 @@ const server = createServer(async (req, res) => {
       return send(res, 200, { main: main.view.id, thread: thread.view.id });
     }
     // 測試用：排程頁收到的 body；替第一段閒置的對話加兩個稍後喚醒與一個喚醒開始的回合
+    if (url.pathname === "/__e2e/flow-calls") return send(res, 200, state.flowCalls);
     if (url.pathname === "/__e2e/schedule-calls") return send(res, 200, state.scheduleCalls);
     if (url.pathname === "/__e2e/wakes") {
       const c = state.chats.find((x) => x.view.state === "idle" && !x.view.parent);
@@ -2364,8 +2561,12 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/__e2e/reset") {
       state.build = "0123456789abcdef";
+      state.browserTab = null;
       state.drafts = initialDrafts();
       state.schedules = initialSchedules();
+      state.flows = initialFlows();
+      state.flowRuns = [];
+      state.flowCalls = [];
       state.ssh = [];
       state.scheduleCalls = [];
       state.confirmations = [];
@@ -2374,6 +2575,7 @@ const server = createServer(async (req, res) => {
       state.failDraft = false;
       state.draftsPending = false;
       state.decided = [];
+      state.approvals = structuredClone(INITIAL.approvals);
       // 設定值與待確認的提案：前一個測試存的值 (例如 Image 過舊提醒 14) 不留給下一個測試
       state.config = new Map(Object.entries(CONFIG_DEFAULTS));
       state.pending = initialPending();
@@ -2387,7 +2589,7 @@ const server = createServer(async (req, res) => {
       state.chats = [];
       state.notices = [];
       state.startNeeded = false;
-      state.restart = { phase: "idle", turns: 0, services: false, web: false, last: null, acts: [] };
+      state.restart = { restart: false, phase: "idle", turns: 0, services: false, web: false, last: null, acts: [] };
       state.claudeUpdate = { running: false, error: null, done: false };
       state.terms = { live: false, missing: [] };
       state.upstreams = initialUpstreams();
@@ -2435,6 +2637,14 @@ const server = createServer(async (req, res) => {
       if (more > 0) chatPush(c, Array.from({ length: more }, (_, i) => ({ kind: "text", text: `新的 ${c.events.length + i + 1}` })));
       return send(res, 200, { id: c.view.id });
     }
+    // 測試用：Agent 在第一段對話呼叫 show_browser
+    if (url.pathname === "/__e2e/show-browser") {
+      chatPush(state.chats[0], [
+        { kind: "tool_use", tool: "mcp__uran__show_browser", input: "{}", tool_use_id: "b1" },
+        { kind: "tool_result", text: '{"shown":true}', tool_use_id: "b1" },
+      ]);
+      return send(res, 200, {});
+    }
     // 測試用：tool 結果帶圖片 (一張可顯示、一張已清除、一張太大) 的對話
     if (url.pathname === "/__e2e/images") {
       const view = { id: "20000000-0000-4000-8000-000000000002", agent: "main", environment: "default", origin: "web", state: "idle", task_id: null, title: "截圖", turn: 1, created_ms: Date.now(), updated_ms: Date.now(), permits: [], parent: null, threads: 0 };
@@ -2463,6 +2673,15 @@ const server = createServer(async (req, res) => {
         add({ kind: "turn_end", text: "ok", duration_ms: 1000 });
       }
       return send(res, 200, { main: state.chats[0].view.id });
+    }
+    if (url.pathname === "/__e2e/flow-gone") {
+      state.flowRuns = [];
+      return send(res, 200, {});
+    }
+    // 流程的步驟等你回答權限詢問
+    if (url.pathname === "/__e2e/flow-asks") {
+      for (const c of state.chats) if (c.view.origin === "flow") c.view.state = "waiting";
+      return send(res, 200, {});
     }
     // 測試用：收到的私有 registry 新增、repo 刪除、遷移套用
     // Thread 的任務：封存的 Thread「調查 CI 變慢的原因」的任務 #40 (done)；Thread「審 MR !42」帶任務 #41、model、effort

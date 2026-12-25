@@ -1,9 +1,9 @@
-//! `uran claude add github:<owner>/<repo>@<commit SHA>[/<path>]`：以 oberon-github 取得 github.com 公開 repo 的
+//! `uran claude add github:<owner>/<repo>@<commit SHA>[/<path>]`：以 github-fetch 取得 github.com 公開 repo 的
 //! 子目錄，之後與本機路徑相同 (`claude_cmd`：檢查、列出內容、確認才寫入)。
 //!
-//! - oberon-github 是一次性容器 (`compose run --rm`)：不放任何 token，只經 egress-github (白名單只有 github.com)
+//! - github-fetch 是一次性容器 (`compose run --rm`)：不放任何 token，只經 egress-github-fetch (白名單只有 github.com)
 //! - 輸出目錄 `~/.uran/github/<隨機>/` (0700) 只掛給這一次的容器；讀完即刪除
-//! - `@<SHA>` 為固定的 commit；`:<branch 或 tag>` 由 oberon-github 以 `git ls-remote` 解析成當下的 commit，
+//! - `@<SHA>` 為固定的 commit；`:<branch 或 tag>` 由 github-fetch 以 `git ls-remote` 解析成當下的 commit，
 //!   之後一律以固定的 commit 顯示與記錄 (分支與 tag 會移動，確認過的內容與之後取得的可能不同)
 //! - 格式在這裡只做粗略檢查 (當成單一參數交給容器，不經 shell)；完整的檢查在 oberon (`moons/oberon/src/github.rs`)
 
@@ -21,9 +21,9 @@ pub const PREFIX: &str = "github:";
 /// 資料目錄下的暫存位置
 pub const DIR: &str = "github";
 const LOCK: &str = "state/github-fetch.lock";
-use super::GITHUB_PROFILE as PROFILE;
-const SERVICE: &str = "oberon-github";
-const EGRESS: &str = "egress-github";
+use super::GITHUB_FETCH_PROFILE as PROFILE;
+const SERVICE: &str = "github-fetch";
+const EGRESS: &str = "egress-github-fetch";
 
 /// 取得的內容 (結束時刪除)
 pub struct Fetched {
@@ -36,7 +36,7 @@ pub struct Fetched {
     pub repo: String,
     /// 固定 commit 的來源 (`github:<o>/<r>@<SHA>[/<path>]`、`gitlab:<專案>@<SHA>[/<path>]`)：預覽顯示、記錄的來源
     pub pinned: String,
-    /// GitHub 的取得：持有到用完 (drop 時先刪除輸出目錄再釋放)，其他取得不會清掉或移除使用中的目錄與 egress-github
+    /// GitHub 的取得：持有到用完 (drop 時先刪除輸出目錄再釋放)，其他取得不會清掉或移除使用中的目錄與 egress-github-fetch
     pub(super) _lock: Option<crate::lock::Lock>,
 }
 
@@ -97,7 +97,7 @@ pub fn default_name(repo: &str, path: &str) -> String {
     if n.is_empty() { last(repo) } else { n }
 }
 
-/// oberon-github 的結果 (stdout 最後一行 JSON) 中固定的 commit 與路徑 (格式不合時錯誤)
+/// github-fetch 的結果 (stdout 最後一行 JSON) 中固定的 commit 與路徑 (格式不合時錯誤)
 fn summary_pin(stdout: &str) -> Result<(String, String)> {
     let v = stdout
         .lines()
@@ -119,31 +119,31 @@ fn summary_pin(stdout: &str) -> Result<(String, String)> {
     });
     match (sha, path) {
         (Some(s), Some(p)) => Ok((s.to_string(), p.to_string())),
-        _ => Err(Error::new("invalid result from oberon-github")),
+        _ => Err(Error::new("invalid result from github-fetch")),
     }
 }
 
-/// 固定 commit 的 spec (`@`)：結果的 commit 與路徑必須與要求的相同 (oberon-github 不應改變它們)
+/// 固定 commit 的 spec (`@`)：結果的 commit 與路徑必須與要求的相同 (github-fetch 不應改變它們)
 fn check_pin(spec: &str, sha: &str, path: &str) -> Result<()> {
     if let Some((_, rest)) = spec.split_once('@') {
         let (want_sha, want_path) = rest.split_once('/').unwrap_or((rest, ""));
         if want_sha != sha || want_path.trim_end_matches('/') != path {
-            return Err(Error::new("oberon-github returned a different commit or path"));
+            return Err(Error::new("github-fetch returned a different commit or path"));
         }
     }
     Ok(())
 }
 
-/// oberon-github 的參數 (容器名稱之後只有固定的子指令與 spec)
+/// github-fetch 的參數 (容器名稱之後只有固定的子指令與 spec)
 pub fn run_args(spec: &str) -> [&str; 7] {
     ["--profile", PROFILE, "run", "--rm", SERVICE, "github-fetch", spec]
 }
 
-/// 取得 `spec`：需要 `uran start` 過 (image 與稽核服務)。egress-github 用完即移除。
+/// 取得 `spec`：需要 `uran start` 過 (image 與稽核服務)。egress-github-fetch 用完即移除。
 pub fn fetch(ctx: &Context, spec: &str) -> Result<Fetched> {
     let repo = check_spec(spec)?;
     services::require_services(ctx).map_err(|e| Error::new(format!("{} (run `uran start` first)", e.0)))?;
-    // 一次只有一個取得 (CLI、WebUI 的各個請求)：清理與移除 egress-github 不影響進行中的取得
+    // 一次只有一個取得 (CLI、WebUI 的各個請求)：清理與移除 egress-github-fetch 不影響進行中的取得
     let lock = crate::lock::Lock::wait_at(&ctx.home.path(LOCK), "another GitHub fetch is running", 600)?;
     let base = ctx.home.path(DIR);
     home::ensure_private_dir(&base)?;
@@ -159,7 +159,7 @@ pub fn fetch(ctx: &Context, spec: &str) -> Result<Fetched> {
         pinned: String::new(),
         _lock: Some(lock),
     };
-    eprintln!("[uran] fetching github.com/{repo} (oberon-github, only github.com)");
+    eprintln!("[uran] fetching github.com/{repo} (github-fetch, only github.com)");
     let engine = ctx.engine()?;
     let mut cmd = engine.compose();
     cmd.env("URAN_GITHUB_OUT", &fetched.dir).args(run_args(spec));
@@ -185,7 +185,7 @@ pub fn fetch(ctx: &Context, spec: &str) -> Result<Fetched> {
     Ok(fetched)
 }
 
-/// oberon-github 的結果 (stdout 的最後一行 JSON) 是否表示路徑是單一檔案；解析不了時視為目錄
+/// github-fetch 的結果 (stdout 的最後一行 JSON) 是否表示路徑是單一檔案；解析不了時視為目錄
 fn summary_single_file(stdout: &str) -> bool {
     stdout
         .lines()
@@ -195,7 +195,7 @@ fn summary_single_file(stdout: &str) -> bool {
         .is_some_and(|v| v["single_file"] == true)
 }
 
-/// 前一次中斷 (Ctrl-C) 留下的輸出目錄與 egress-github (持有取得的鎖時呼叫：不會有使用中的)
+/// 前一次中斷 (Ctrl-C) 留下的輸出目錄與 egress-github-fetch (持有取得的鎖時呼叫：不會有使用中的)
 fn cleanup_stale(ctx: &Context, base: &Path) {
     if let Ok(entries) = std::fs::read_dir(base) {
         for e in entries.flatten() {
@@ -269,10 +269,10 @@ mod tests {
             a,
             [
                 "--profile",
-                "github",
+                "github-fetch",
                 "run",
                 "--rm",
-                "oberon-github",
+                "github-fetch",
                 "github-fetch",
                 "o/r@x"
             ]

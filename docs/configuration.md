@@ -16,7 +16,9 @@
 ├── environments/<名稱>/     Environment 的 CLAUDE.md 與 settings.json
 ├── claude/                  全域的 Claude 設定 (agent 唯讀)
 ├── handoff/                 Agent 之間交接的檔案 (`<id>/`，只有 core 寫入，agent 唯讀，7 天後刪除)
+├── uploads/                 使用者在對話附加的檔案 (`<Environment 的編號>/<id>/`，只有 core 寫入，那個 Environment 的 agent 唯讀)
 ├── mirrors/                 GitLab 專案的 bare mirror (oberon 可寫、agent 唯讀)
+├── mirrors-github/          GitHub repo 的 bare mirror (oberon-github 可寫、agent 唯讀)
 └── build/                   由 binary 寫出的 compose、設定與衛星原始碼
 
 ~/uran-workspace/            agent 的工作區，掛在容器的 /workspace，見 workspace
@@ -39,7 +41,7 @@
 
 ## auto_restart
 
-- `auto_restart` (預設 `false`)：設定要重啟才生效時，由 core daemon 自動重啟，條件見 [WebUI 的重啟](web/README.md#重啟)
+- `auto_restart` (預設 `false`)：改了要套用才生效的設定時，由 core daemon 自動套用，必要時重啟，條件見[自動套用](web/README.md#自動套用)
     - CLI 與 WebUI 的修改都適用；只在 daemon 執行時
     - 開啟要 `--yes`：之後放寬的設定會自動生效
     - 立即生效，不需重啟
@@ -80,28 +82,31 @@
 
 ## 掛載
 
-| 資料目錄、workspace | agent | 編輯容器 | oberon | oberon-github |
-|---|---|---|---|---|
-| workspace → `/workspace` | 可寫 | 空的專用目錄 | 可寫 | — |
-| `agent/home`、`agent/claude` | 可寫 | 可寫 | — | — |
-| `claude/` 的使用者設定 | 唯讀 | 複本，可寫 | — | — |
-| `agents/`、自己 Environment 的 CLAUDE.md 與 settings.json | 唯讀 | — | — | — |
-| `mirrors/` → `/mirrors` | 唯讀 | — | 可寫 | — |
-| `handoff/` → `/handoff` | 唯讀 | — | — | — |
-| `github/` 的暫存目錄 → `/out` | — | — | — | 可寫，只在執行的那一次 |
+| 資料目錄、workspace | agent | 編輯容器 | oberon | oberon-github | github-fetch |
+|---|---|---|---|---|---|
+| workspace → `/workspace` | 可寫 | 空的專用目錄 | 可寫 | 可寫 | — |
+| `agent/home`、`agent/claude` | 可寫 | 可寫 | — | — | — |
+| `claude/` 的使用者設定 | 唯讀 | 複本，可寫 | — | — | — |
+| `agents/`、自己 Environment 的 CLAUDE.md 與 settings.json | 唯讀 | — | — | — | — |
+| `mirrors/` → `/mirrors` | 唯讀 | — | 可寫 | — | — |
+| `mirrors-github/` → `/mirrors-github` | 唯讀 | — | — | 可寫 | — |
+| `handoff/` → `/handoff` | 唯讀 | — | — | — | — |
+| 自己 Environment 的 `uploads/<編號>/` → `/uploads` | 唯讀 | — | — | — | — |
+| `github/` 的暫存目錄 → `/out` | — | — | — | — | 可寫，只在執行的那一次 |
 
 | `build/` 產生的設定 | 掛給 |
 |---|---|
 | 網域白名單：預設只有 `api.anthropic.com`、`platform.claude.com` | egress |
 | GitLab 白名單：由 `gitlab.url` 產生 | egress-oberon |
-| GitHub 白名單：固定只有 `github.com` | egress-github |
+| GitHub 白名單：固定只有 `github.com`、`api.github.com` | egress-github |
+| github-fetch 的白名單：固定只有 `github.com` | egress-github-fetch |
 | 官方 image 的 registry 與 Rust 元件的白名單：固定 | egress-components |
 | 套件白名單、私有 registry 的憑證與 CA | 只有 portia，唯讀 |
 | managed 設定、規則、hook、Portia 的 CA 公開憑證 | agent，唯讀 |
 | workspace 根目錄的 `CLAUDE.md`、`CLAUDE.local.md`、`.claude` | agent，以唯讀空檔佔住 |
 
 - 「讓 Agent 修改」生效中的掛載見[Claude 設定的層級](claude-settings.md#讓-agent-修改-environment-的-claude-設定)。
-- agent 與編輯容器的掛載建立後以 mountinfo 驗證。`/mirrors`、`/handoff` 要恰好各一筆且唯讀，編輯容器不可有這兩個。
+- agent 與編輯容器的掛載建立後以 mountinfo 驗證。`/mirrors`、`/mirrors-github`、`/handoff`、`/uploads` 要恰好各一筆且唯讀，編輯容器不可有這四個。
 
 | volume | 掛給 |
 |---|---|
@@ -141,8 +146,8 @@
 ## agent 容器
 
 - `agent.memory`、`agent.cpus` (預設 `8g`、`4`)：`agent.memory` 需單位 (`k`、`m`、`g`)，至少 `512m`；`agent.cpus` 超過可用的 CPU 數時自動調降並警告
-    - 下次 `uran start` 重建 agent 容器並重啟 core daemon 後生效
-- `agent.git_user_name`、`agent.git_user_email` (預設 `Claude Agent`、`claude-agent@localhost`)：下次 `uran start` 重建 agent 容器並重啟 core daemon 後生效
+    - 下次 `uran start` 重建 agent 容器後生效，不中斷執行中的回合
+- `agent.git_user_name`、`agent.git_user_email` (預設 `Claude Agent`、`claude-agent@localhost`)：同上
 - `agent.image_max_age_days` (預設 `7`)：0..365，`0` 不提醒
     - image 的 Playwright、Chromium 安裝超過這個天數時提醒 `uran start --rebuild` ([CLI](cli/README.md#uran-start---rebuild-與-claude-code-版本))
     - `uran update claude` 不重裝它們，天數繼續計算
@@ -391,6 +396,8 @@ flowchart LR
     - 有永久轉送的 Environment 不因閒置停止
     - 增加是放寬：`uran env set` 要 `--yes`，WebUI 要確認
     - agent 以 `request_forward` 經核准加入
+- `secrets` (預設 空)：給 agent 的 secret，`<環境變數名稱> = "<說明>"`，最多 32 個
+    - 以 [`uran env secret`](cli/agents.md#uran-env-secret) 或 WebUI 的環境頁修改；值不在 `settings.toml`，存在 `~/.uran/secrets/env-<Environment>.<名稱>`
 - `slot` (預設 自動分配)：固定 IP 的編號，`default` 為 0，其他為 1..=32
     - 之後不變，不要手動修改
 
@@ -492,7 +499,7 @@ flowchart LR
 <!-- -->
 
 - `web.enabled = true` 且已執行 `uran web passwd` 時，`uran start` 啟動 WebUI。
-- 改變後執行 `uran start` 套用，會重啟 core daemon；`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.self_wakes`、`web.watch_wakes_per_day` 不用，下一個回合、下一次設定喚醒、下一次檢查時生效。
+- 改變後執行 `uran start` 套用，會重啟 core daemon；`web.idle_minutes`、`web.max_hours` 不重啟。`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.self_wakes`、`web.watch_wakes_per_day` 不用套用，下一個回合、下一次設定喚醒、下一次檢查時生效。
 - 手動改出錯誤值時所有 uran 指令都拒絕，`uran config` 也是，要手動修正 `settings.toml`。
 
 WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#設定)。
@@ -536,7 +543,8 @@ WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#
 - **Claude Code**：tool 與參數、拒絕、prompt
 - **egress**：每個連線的 host、放行或封鎖
 - **egress-oberon**：oberon 連 GitLab 的 host、放行或封鎖
-- **egress-github**：oberon-github 連 `github.com` 的 host、放行或封鎖
+- **egress-github**：oberon-github 連 GitHub 的 host、放行或封鎖
+- **egress-github-fetch**：github-fetch 連 `github.com` 的 host、放行或封鎖
 - **Portia**：套件、版本、決策
 - **uran：`state/audit/`**：設定變更、Task List 的狀態轉換、GitLab 操作
     - WebUI 的操作，見 [WebUI](web/README.md#webui-的稽核)

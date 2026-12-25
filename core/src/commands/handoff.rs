@@ -32,6 +32,7 @@ const READ_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
 /// `note` 的長度 (字元)
 const MAX_NOTE: usize = 500;
 
+const CREDENTIALS: &str = "credentials or environment";
 /// 不交接的名稱 (路徑的任何一段，不分大小寫)：會被當成設定或指示載入的，與 managed 設定禁讀的
 const REFUSED_NAMES: &[(&str, &str)] = &[
     ("claude.md", "instructions"),
@@ -39,13 +40,13 @@ const REFUSED_NAMES: &[(&str, &str)] = &[
     (".claude", "Claude settings"),
     (".mcp.json", "Claude settings"),
     (".git", "git data"),
-    (".envrc", "credentials or environment"),
-    (".netrc", "credentials or environment"),
-    (".npmrc", "credentials or environment"),
-    (".pypirc", "credentials or environment"),
-    (".git-credentials", "credentials or environment"),
-    ("nuget.config", "credentials or environment"),
-    ("secrets.json", "credentials or environment"),
+    (".envrc", CREDENTIALS),
+    (".netrc", CREDENTIALS),
+    (".npmrc", CREDENTIALS),
+    (".pypirc", CREDENTIALS),
+    (".git-credentials", CREDENTIALS),
+    ("nuget.config", CREDENTIALS),
+    ("secrets.json", CREDENTIALS),
 ];
 /// 不交接的副檔名 (同 managed 設定的 `Read(//workspace/**/*.<副檔名>)`)
 const REFUSED_EXTENSIONS: &[&str] = &["pem", "key", "p12", "pfx", "snk", "lic", "pubxml", "publishsettings"];
@@ -110,6 +111,26 @@ fn fold(s: &str) -> String {
     s.to_uppercase().to_lowercase()
 }
 
+/// 不交接的名稱 (路徑的一段) 的類別
+fn refused(part: &str) -> Option<&'static str> {
+    let name = fold(part);
+    REFUSED_NAMES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, why)| *why)
+        .or_else(|| (name == ".env" || name.starts_with(".env.")).then_some(CREDENTIALS))
+        .or_else(|| {
+            name.rsplit_once('.')
+                .is_some_and(|(_, e)| REFUSED_EXTENSIONS.contains(&e))
+                .then_some(CREDENTIALS)
+        })
+}
+
+/// 憑證或環境變數的檔名：agent 的 Read 也被 managed 設定擋下
+pub(super) fn is_credentials(name: &str) -> bool {
+    refused(name) == Some(CREDENTIALS)
+}
+
 /// 檢查來源路徑 (相對於 Agent 自己的資料夾)，回傳檔名
 fn check_path(path: &str) -> Result<&str> {
     let bad = |why: &str| Error::new(format!("{path:?} was not shared: {why}"));
@@ -128,18 +149,7 @@ fn check_path(path: &str) -> Result<&str> {
         ));
     }
     for part in path.split('/') {
-        let name = fold(part);
-        let refused = REFUSED_NAMES
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map(|(_, why)| *why)
-            .or_else(|| (name == ".env" || name.starts_with(".env.")).then_some("credentials or environment"))
-            .or_else(|| {
-                name.rsplit_once('.')
-                    .is_some_and(|(_, e)| REFUSED_EXTENSIONS.contains(&e))
-                    .then_some("credentials or environment")
-            });
-        if let Some(why) = refused {
+        if let Some(why) = refused(part) {
             return Err(bad(&format!("{part} is never handed over ({why})")));
         }
     }

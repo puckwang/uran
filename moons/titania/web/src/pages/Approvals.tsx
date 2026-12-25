@@ -202,7 +202,7 @@ function PendingCard({ a, now, scheduled, busy, paused, deciding, onDecide }: { 
         <Warnings list={warnings} />
       </div>
       <div className="ap-f">
-        <DecideButtons label={a.action === "reply" ? "審查並核准" : needsReading(a) ? "看全文後核准" : r.risk === "high" ? "核准…" : "核准"} deciding={deciding} paused={paused} disabled={busy} onDecide={onDecide} />
+        <DecideButtons label={a.action === "reply" ? "審查並核准" : needsReading(a) ? "看全文後核准" : r.risk === "high" ? "核准…" : "核准"} high={r.risk === "high"} deciding={deciding} paused={paused} disabled={busy} onDecide={onDecide} />
       </div>
     </article>
   );

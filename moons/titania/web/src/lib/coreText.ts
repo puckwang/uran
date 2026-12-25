@@ -87,8 +87,11 @@ const TOOL: Record<string, string> = {
   report: "回報進度",
   approve_request: "代為核准",
   set_title: "改標題",
+  show_browser: "打開瀏覽器畫面",
   notify_user: "發通知",
   schedule: "排程",
+  flow_result: "交出步驟的結果",
+  start_flow: "提出執行流程",
   confirm_later: "記下待確認",
   tune_self: "調整自己的設定",
   resume_after_reset: "預約配額重置後續跑",
@@ -152,6 +155,13 @@ const SCHEDULE_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
   [new RegExp(`^${AGENT} (proposed|added) watch [0-9]+: (.+)$`, "s"), (m) => `${m[1]} ${m[2] === "added" ? "開始盯 MR" : "想盯 MR"} (${m[3]})${m[2] === "added" ? "" : "：到「排程」頁啟用"}`],
   [new RegExp(`^${AGENT} (proposed|added) schedule [0-9]+ "(.*)" \\((.+)\\)$`, "s"), (m) => `${m[1]} ${m[2] === "added" ? "新增了排程" : "想新增排程"}「${m[3]}」(${m[4]})${m[2] === "added" ? "" : "：到「排程」頁啟用"}`],
 ];
+const FLOW_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
+  [/^flow run [0-9]+ "(.*)" waits for you at step "(.*)"$/s, (m) => `流程「${m[1]}」等你確認：${m[2]}`],
+  [/^flow run [0-9]+ "(.*)" stopped at step "(.*)": it reached its limit$/s, (m) => `流程「${m[1]}」停在「${m[2]}」：到次數上限`],
+  [/^flow run [0-9]+ "(.*)" failed at step "(.*)"$/s, (m) => `流程「${m[1]}」在「${m[2]}」失敗`],
+  [/^flow run [0-9]+ "(.*)" is stuck: no step can start$/s, (m) => `流程「${m[1]}」停住了：沒有步驟能開始`],
+  [/^flow run [0-9]+ "(.*)" finished$/s, (m) => `流程「${m[1]}」完成`],
+];
 const WAKE_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^(?:(.+?): )?the wake "(.*)" could not start and was dropped: (.+)$/s, (m) => `${m[1] ? `${m[1]}：` : ""}喚醒「${m[2]}」無法開始，已取消：${errorText(m[3]!) ?? m[3]}`],
 ];
@@ -193,6 +203,7 @@ const TUNED_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
 /** 種類 (core 的 `notices.kind`) → 它的規則：通知含 Agent 寫的標題與內容，不可套用到別種的規則而看起來像另一件事 */
 const NOTICE = new Map([
   ["schedule", SCHEDULE_NOTICE],
+  ["flow", FLOW_NOTICE],
   ["wake", WAKE_NOTICE],
   ["held", HELD_NOTICE],
   ["background", BACKGROUND_NOTICE],
@@ -258,17 +269,17 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
     (m) => `Environment 的容器要重建，正等執行中的 session 結束${m[1] ? `。原因：${m[1]}` : ""}`,
   ],
   [/^the environment is not ready: (.+)$/s, (m) => `Environment 的容器起不來：${m[1]}`],
-  // 重啟 (restart.rs)
+  // 套用設定與重啟 (restart.rs)
   [/^uran is about to restart to apply settings, so no new turn can start; .*$/, () => "正在等待重啟來套用設定，不能開始新的回合：重啟後再試，或在系統頁取消重啟"],
   [/^uran is restarting to apply settings; try again in a minute$/, () => "正在重啟來套用設定，請稍後再試"],
-  [/^no settings are waiting for a restart$/, () => "沒有設定要重啟才生效 (可能已經套用)"],
+  [/^no settings are waiting for a restart$/, () => "沒有待套用的設定 (可能已經套用)"],
   [/^a restart is already running$/, () => "重啟已在進行中"],
   [/^the restart has already started and cannot be canceled$/, () => "重啟已開始，不能取消"],
   // 更新 Claude Code (update.rs)
   [/^Claude Code is already being updated$/, () => "已經在更新 Claude Code"],
   [/^a restart is waiting or running; update Claude Code after it$/, () => "正在等待或進行重啟，重啟後再更新"],
   [/^uran was updated; run `uran start` in a terminal first$/, () => "uran 已換成新版，先在終端機執行 uran start"],
-  [/^the settings need a full image rebuild; run `uran start` first$/, () => "有設定要重建整個 image 才生效，先在系統頁「套用並重啟」，或在終端機執行 uran start"],
+  [/^the settings need a full image rebuild; run `uran start` first$/, () => "有設定要重建整個 image 才生效，先在系統頁按「套用」，或在終端機執行 uran start"],
   [/^no restart is waiting$/, () => "沒有等待中的重啟 (可能已完成或取消)"],
   [/^`uran start` failed \(.*\); see the daemon log$/, () => "uran start 執行失敗"],
   [/^the uran executable was moved or removed; run `uran start` in a terminal$/, () => "uran 的執行檔已移走或刪除，請在終端機執行 uran start"],
@@ -288,8 +299,9 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^port ([0-9]+) is uran's WebUI port and cannot be forwarded$/, (m) => `主機的 port ${m[1]} 由 uran 的 WebUI 使用，不能轉送`],
   [/^port ([0-9]+) is already forwarded$/, (m) => `主機的 port ${m[1]} 已在轉送`],
   [/^(?:host )?ports below 1024 cannot be (?:forwarded to the host|used; give a host_port of 1024 or above)$/, () => "主機的 port 要 1024 以上"],
+  [/^[0-9]+ browser views are already open; close one first$/, () => "同時看的瀏覽器畫面太多，請先關閉一個"],
   [/^too many requests(?:; try again in a minute)?$/, () => "請求太頻繁，請稍後再試"],
-  [/^too many pending changes \(at most ([0-9]+)\); confirm or cancel some first$/, (m) => `待確認的變更太多 (最多 ${m[1]} 個)，請先確認或取消`],
+  [/^too many pending changes \(at most ([0-9]+)\); confirm or cancel some first$/, (m) => `等你在終端機確認的設定變更太多 (最多 ${m[1]} 個)，請先確認或取消`],
   [/^another installation is running for this environment; wait for it to finish$/, () => "這個環境正在安裝，等完成後再試"],
   [/^the components of this environment changed; reload and try again$/, () => "清單已在別處改變，重新整理後再試"],
   [/^(\S+): the official image was built ([0-9]+) day\(s\) ago; uran waits ([0-9]+) days .*$/, (m) => `${m[1]} 的官方 image 在 ${m[2]} 天前建立，未滿 ${m[3]} 天：過幾天再試，或勾選放行`],
@@ -312,6 +324,9 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   // oberon 的固定訊息：GitLab 上的內容在讀取之後改過
   [/^changed on GitLab since it was opened; reload$/, () => "GitLab 上已有更新 (例如新的留言)，沒有儲存；已重新讀取，確認後再儲存"],
   [/^new commits were pushed; reload(?: \(.*\))?$/, () => "已有新的 commit，沒有送出；已重新讀取，確認後再操作"],
+  // GitLab 的 job 清單與重新執行要 Pipeline 權限 (docs/gitlab/README.md)
+  [/^GET \/projects\/[0-9]+\/pipelines\/[0-9]+\/jobs(?:\?\S*)?: HTTP 403$/, () => "讀不到 job (HTTP 403)：確認 bot token 有 Pipeline 讀取權限，且 bot 在這個專案看得到 CI"],
+  [/^POST \/projects\/[0-9]+\/pipelines\/[0-9]+\/retry: HTTP 403$/, () => "不能重新執行 (HTTP 403)：確認 bot token 有 Pipeline 更新權限，且 bot 在這個專案能執行 CI"],
   [/^(?:POST|PUT|DELETE) \S+: (?:.*\b)?HTTP ([0-9]{3}) \((?:.*, not retried: |after a retry: )?may have been applied\)$/, (m) => `GitLab 回應 HTTP ${m[1]}，但操作可能已生效：${CHECK_FIRST}`],
   [/^(?:POST|PUT|DELETE) .*\(may have been applied\)$/, () => `GitLab 的回應中斷，但操作可能已生效：${CHECK_FIRST}`],
   [/^oberon (?:did not answer in time|disconnected)$/, () => `GitLab connector 沒有及時回應；剛才若是送出操作，可能已生效：${CHECK_FIRST}`],
@@ -334,6 +349,16 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^this chat has reached its size limit; start a new chat$/, () => "這段對話已達大小上限：請開一段新對話"],
   [/^the permission prompt was already answered or expired$/, () => "這個權限詢問已回答過或已過期"],
   [/^the message has already been sent or canceled$/, () => "這則訊息已送出或已取消"],
+  [/^the agent is already receiving the message$/, () => "Agent 正在收這則訊息，不能取消"],
+  [/^no turn is running to interrupt; the message is sent as soon as the agent can start$/, () => "沒有進行中的回合：可以開始時就會送出"],
+  [/^only your own messages can be sent now$/, () => "只能立即送出你自己的訊息"],
+  // 附加的檔案 (uploads.rs)
+  [/^an attached file is no longer there or belongs to another chat; attach it again$/, () => "附加的檔案已過期：再送一次會重新上傳"],
+  [/^the upload is no longer there; attach the file again$|^the upload was interrupted; attach the file again$/, () => "上傳中斷了：請再送一次"],
+  [/^the file is empty$/, () => "這是空的檔案"],
+  [/^the file is larger than ([0-9]+) MiB$/, (m) => `檔案超過 ${m[1]} MB`],
+  [/^(.+) is not accepted: agents may not read files with this name \(credentials or environment\)$/, (m) => `不收 ${m[1]}：Agent 不能讀這種檔名 (憑證或環境變數)`],
+  [/^the upload area is full \(([0-9]+) of ([0-9]+) MiB, ([0-9]+) files\); .*$/, (m) => `上傳的檔案已滿 (${m[1]} / ${m[2]} MB，${m[3]} 個)：封存不需要的對話後再試`],
   [/^the core daemon is busy; try again$/, () => "core daemon 忙碌中，請再試一次"],
   // 待確認 (confirmations.rs)
   [/^confirmation ([0-9]+) does not exist$/, (m) => `待確認 #${m[1]} 已不存在：重新整理`],
@@ -350,6 +375,29 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^the previous answer of confirmation ([0-9]+) has a uran secret, shown as \[secret\]; replace that mark and send it again$/, (m) => `待確認 #${m[1]} 上次寫的內容含 uran 的秘密，顯示為 [secret]：換掉這個記號再送`],
   [/^you answered the same question in another item$/, () => "你在另一筆回答過相同的問題，Agent 照那個答案做"],
   [/^the approach changed; see the other item for this question$/, () => "Agent 換了作法，看同一個問題的另一筆"],
+  // 流程 (commands/flows.rs、flows.rs)
+  [/^this flow was changed or removed in the meantime; reload it$/, () => "流程剛才被改過或刪除了：重新整理再改"],
+  [/^there are already ([0-9]+) flows; remove some first$/, (m) => `流程已達上限 (${m[1]} 個)：先刪除一些`],
+  [/^there are already ([0-9]+) runs going; stop some first$/, (m) => `進行中的執行已達上限 (${m[1]} 次)：先停止一些`],
+  [/^(flow|run) [0-9]+ does not exist$/, (m) => (m[1] === "flow" ? "流程已不存在" : "這次執行的紀錄已不存在")],
+  [new RegExp(`^step "(.*)": agent ${AGENT} does not exist$`, "s"), (m) => `步驟「${m[1]}」的 Agent ${m[2]} 不存在：換一個`],
+  [/^step "(.*)" is still going, so it cannot be removed or change hands between you and an agent$/s, (m) => `步驟「${m[1]}」還沒做完：不能刪除，也不能改由你或 Agent 來做`],
+  [/^step "(.*)" already has a result, so its outcomes cannot change until it is over$/s, (m) => `步驟「${m[1]}」已經交出結果：做完之後才能改它的結果選項`],
+  [/^this step is not waiting for you$/, () => "這一步已經不在等你確認"],
+  [/^this step did not fail or reach its limit$/, () => "這一步已經沒有失敗，也沒有到次數上限"],
+  [/^the step to go to is still going$/, () => "要跳到的步驟還在進行"],
+  [/^this run is (already over|stopped; resume it first|not stopped|not stuck)$/, () => "這次執行的狀態已經改變"],
+  [/^it ended without a result$/, () => "沒有交出結果就結束了"],
+  [/^its turn failed; open the chat to see why$/, () => "回合失敗：開啟對話看原因"],
+  [/^you stopped it$/, () => "你停止了它"],
+  [/^its chat was (archived|deleted)$/, (m) => `對話已${m[1] === "archived" ? "封存" : "刪除"}`],
+  [/^it handled an untrusted task, so its result is not used$/, () => "處理過不受信任的任務，結果不採用"],
+  [/^the core daemon restarted twice during this step$/, () => "進行中 uran 重啟了兩次"],
+  [/^this chat is archived$/, () => "對話已封存：先取消封存"],
+  [/^a flow cannot be started from a thread; start it from the main chat$/, () => "Thread 裡不能開始流程：到主對話開始"],
+  [/^a step of a flow cannot start a flow$/, () => "流程的步驟裡不能再開始流程"],
+  [/^the flow was changed or removed after the request; ask again$/, () => "提出之後流程被改過或刪除了：請 Agent 重新提出"],
+  [/^the chat that asked (no longer exists|handled an untrusted task)$/, (m) => (m[1] === "no longer exists" ? "提出的對話已不存在" : "提出的對話處理過不受信任的任務，不能開始流程")],
   // 排程 (schedules.rs、proto 的 schedules.rs)
   [/^must be 5 fields: minute hour day month weekday \(.*\)$/, () => "格式或範圍不對：分 0–59、時 0–23、日 1–31、月 1–12、星期 0–7"],
   [/^(?:schedule [0-9]+: )?(?:cron )?never matches a date$/, () => "這個 cron 永遠不會執行 (例如 2 月 30 日)"],
@@ -377,6 +425,11 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^no SSH key (\S+)$/, (m) => `${m[1]} 已經移除`],
   [/^removed, but the private key file is still there; run `uran ssh remove (\S+)`$/, (m) => `已移除，但私鑰的檔案刪不掉：在終端機執行 uran ssh remove ${m[1]}`],
   [/^removed, but the key may stay usable for up to 30 seconds$/, () => "已移除，但這把 key 最多 30 秒內可能還能使用"],
+  // 給 Agent 的 secret (env_secrets.rs)
+  [/this name is used by the system, uran or the container engine; choose another one/, () => "系統、uran 或容器引擎已使用這個名稱，請換一個"],
+  [/^(\S+) already exists in (\S+); replace its value instead$/, (m) => `已有 ${m[1]}：請改用「修改」`],
+  [/^no secret (\S+) in (\S+)$/, (m) => `${m[1]} 已經移除`],
+  [/^at most ([0-9]+) secrets$/, (m) => `每個環境最多 ${m[1]} 個 Secret`],
   [/^already exists$/, () => "已存在"],
   [/^must not be blank$/, () => "不可空白"],
   [/^too long$/, () => "太長"],
@@ -388,7 +441,7 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^the (event has no such image|image has no such part)$/, () => "找不到這張圖片"],
   [/^not found$/, () => "找不到 (可能已刪除)"],
   [/^is not running$/, () => "沒有在執行"],
-  [/^the file was changed after the page was loaded \(for example by the agent\); reload the page and apply your edits again$/, () => "檔案在開頁之後被改過 (例如 Agent 自己修改)，沒有儲存：重新載入頁面後再修改"],
+  [/^the file was changed after the page was loaded \(for example by the agent\); reload the page and apply your edits again$/, () => "檔案在開頁之後被改過 (例如 Agent 自己修改)，沒有儲存：重新整理頁面後再修改"],
   [/^no such (agent|chat|question|branch or tag)$/, (m) => `找不到${({ agent: " Agent", chat: "對話 (可能已刪除：封存後保留 30 天)", question: "提問", "branch or tag": "分支或 tag" } as Record<string, string>)[m[1]!]}`],
   [/^unknown (field|setting|parameter|task)$/, (m) => `不認得的${({ field: "欄位", setting: "設定", parameter: "參數", task: "任務" } as Record<string, string>)[m[1]!]}`],
 ];

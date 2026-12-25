@@ -32,7 +32,7 @@ import type {
 import { Icon, type IconName } from "../components/Icon";
 import { POLL } from "../components/OverviewContext";
 import { BadText, Btn, Confirm, Dot, Dropdown, Ii, LoadBar, LoadFailed, SearchBox, SkeletonRows, Tip, Txt, useInert, type Tone } from "../components/ui";
-import { actionLabel, approvalTask } from "../lib/approvals";
+import { actionLabel, approvalRisk, approvalTask } from "../lib/approvals";
 import { approvalLine } from "../lib/approvalText";
 import {
   compact,
@@ -582,7 +582,7 @@ function ApprovalBtn({ verb, a, s, paused, disabled }: { verb: Verb; a: Approval
   const text = verb === "approve" ? "核准" : "拒絕";
   const { inert, props } = useInert(paused || s.board.act.busy, disabled);
   return (
-    <button {...props} type="button" className={verb === "approve" ? "apb ok" : "apb no"} aria-label={`${text} ${clean(a.agent)} 的 ${clean(actionLabel(a.action))}`} onClick={() => !inert && s.board.act.onDecide(a, verb)}>
+    <button {...props} type="button" className={verb === "deny" ? "apb" : approvalRisk(a.action, a.summary).risk === "high" ? "apb allow high" : "apb allow"} aria-label={`${text} ${clean(a.agent)} 的 ${clean(actionLabel(a.action))}`} onClick={() => !inert && s.board.act.onDecide(a, verb)}>
       {text}
     </button>
   );

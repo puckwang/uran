@@ -437,6 +437,9 @@ pub enum EnvCmd {
         #[command(subcommand)]
         cmd: EnvComponentsCmd,
     },
+    /// 給 agent 的 secret：指令以環境變數使用，下一個回合或 session 生效
+    #[command(subcommand)]
+    Secret(EnvSecretCmd),
     /// 把 Agent 移到 Environment (下一個 session 生效)；新的 Environment 能連到更多網域或套件時需 --yes
     Assign {
         agent: String,
@@ -482,6 +485,23 @@ pub enum EnvComponentsCmd {
         #[arg(long)]
         yes: bool,
     },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum EnvSecretCmd {
+    /// 列出名稱與說明 (不顯示值)
+    List { env: String },
+    /// 新增或換值；值從 stdin 或提示輸入，不放在參數
+    Set {
+        env: String,
+        /// 環境變數的名稱，例如 SENTRY_TOKEN
+        name: String,
+        /// 給 agent 看的說明 (用途、權限)；省略時不變
+        #[arg(long)]
+        about: Option<String>,
+    },
+    /// 移除 (已啟動的程式仍保有值)
+    Unset { env: String, name: String },
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
@@ -871,7 +891,7 @@ impl LogSource {
             }
             _ => Err(format!(
                 "unknown log source {s:?}: daemon, tasks, a service (egress, portia, audit, telemetry, miranda, oberon, \
-                 egress-oberon, titania, agent, db) or agent-env-<environment>"
+                 egress-oberon, oberon-github, egress-github, titania, agent, db) or agent-env-<environment>"
             )),
         }
     }
@@ -890,6 +910,8 @@ impl ValueEnum for LogSource {
             LogSource::Service(Service::Miranda),
             LogSource::Service(Service::Oberon),
             LogSource::Service(Service::EgressOberon),
+            LogSource::Service(Service::OberonGithub),
+            LogSource::Service(Service::EgressGithub),
             LogSource::Service(Service::Titania),
             LogSource::Service(Service::Agent),
         ]
@@ -923,6 +945,10 @@ pub enum Service {
     Oberon,
     /// oberon 專用的 egress (只放行 GitLab host)
     EgressOberon,
+    /// GitHub connector (github.enabled 時；與 oberon 同一個 image)
+    OberonGithub,
+    /// oberon-github 專用的 egress (只放行 github.com 與 api.github.com)
+    EgressGithub,
     /// agent 容器
     Agent,
     /// WebUI (web.enabled 時)
@@ -950,6 +976,8 @@ impl Service {
             Service::Miranda => "miranda",
             Service::Oberon => "oberon",
             Service::EgressOberon => "egress-oberon",
+            Service::OberonGithub => "oberon-github",
+            Service::EgressGithub => "egress-github",
             Service::Agent => "agent",
             Service::Titania => "titania",
         }

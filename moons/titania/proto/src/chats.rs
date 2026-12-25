@@ -124,6 +124,8 @@ pub struct ChatStart {
     pub agent: Name,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<ChatText>,
+    #[serde(skip_serializing_if = "Files::is_empty")]
+    pub files: Files,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_id: Option<Id>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -140,6 +142,8 @@ struct RawStart {
     #[serde(default)]
     text: Option<ChatText>,
     #[serde(default)]
+    files: Files,
+    #[serde(default)]
     task_id: Option<Id>,
     #[serde(default)]
     chat_id: Option<ChatId>,
@@ -150,35 +154,189 @@ struct RawStart {
 impl<'de> Deserialize<'de> for ChatStart {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let r = RawStart::deserialize(d)?;
-        // 文字與任務恰好一個；接續的對話只能與任務一起
-        match (&r.text, &r.task_id, &r.chat_id) {
-            (Some(_), None, None) if !r.untrusted_ok => Ok(ChatStart {
+        // 訊息 (文字、檔案或兩者) 與任務恰好一個；接續的對話只能與任務一起
+        let message = r.text.is_some() || !r.files.is_empty();
+        match (message, &r.task_id, &r.chat_id) {
+            (true, None, None) if !r.untrusted_ok => Ok(ChatStart {
                 agent: r.agent,
                 text: r.text,
+                files: r.files,
                 task_id: None,
                 chat_id: None,
                 untrusted_ok: false,
             }),
-            (None, Some(_), _) => Ok(ChatStart {
+            (false, Some(_), _) => Ok(ChatStart {
                 agent: r.agent,
-                text: r.text,
+                text: None,
+                files: Files::default(),
                 task_id: r.task_id,
                 chat_id: r.chat_id,
                 untrusted_ok: r.untrusted_ok,
             }),
             _ => Err(serde::de::Error::custom(
-                "give either text, or task_id with an optional chat_id",
+                "give either text or files, or task_id with an optional chat_id",
             )),
         }
     }
 }
 
-/// `chats.send`：下一句
+/// 一則訊息最多附幾個檔案
+pub const MAX_FILES: usize = 10;
+/// 上傳的一個檔案的上限 (bytes)
+pub const MAX_UPLOAD: u64 = 20 * 1024 * 1024;
+/// 上傳一段的上限 (bytes)：base64 後仍在 [`crate::wire::MAX_LINE`] 以內
+pub const UPLOAD_PART: usize = 512 * 1024;
+/// 上傳的檔名的長度 (bytes)
+pub const MAX_FILE_NAME: usize = 200;
+
+/// 訊息附的檔案：上傳完成的 id，最多 [`MAX_FILES`] 個、不重複
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Files(Vec<ChatId>);
+
+impl Files {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(ChatId::as_str)
+    }
+}
+
+impl<'de> Deserialize<'de> for Files {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Vec::<ChatId>::deserialize(d)?;
+        if v.len() > MAX_FILES {
+            return Err(serde::de::Error::custom("too many files"));
+        }
+        if (1..v.len()).any(|i| v[..i].contains(&v[i])) {
+            return Err(serde::de::Error::custom("a file is listed twice"));
+        }
+        Ok(Self(v))
+    }
+}
+
+/// 上傳的檔名：單行，1..=200 bytes，沒有路徑、控制或看不見的字元
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct FileName(String);
+
+impl FileName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for FileName {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        check_text("name", &s, false).map_err(serde::de::Error::custom)?;
+        let bad = s.trim() != s || s.len() > MAX_FILE_NAME || s.contains(['/', '\\']);
+        if bad || matches!(s.as_str(), "" | "." | "..") {
+            return Err(serde::de::Error::custom("not a file name"));
+        }
+        Ok(Self(s))
+    }
+}
+
+/// `chats.upload`：上傳檔案的一段。沒有 `id` 時是新的檔案，要有 `agent`、`name`、`bytes`；
+/// `offset` 必須等於已收到的長度
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+pub struct ChatUpload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<ChatId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<Name>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<FileName>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    pub offset: u64,
+    /// 標準 base64，解碼後最多 [`UPLOAD_PART`]
+    pub data: String,
+}
+
+/// `chats.upload` 的結果。`done`：檔案完整了，可以附在訊息
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatUploaded {
+    pub id: String,
+    pub done: bool,
+}
+
+/// `chats.upload_read`：上傳的圖片的第 `part` 段 (從 0)；結果為 [`ImagePart`]
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatUploadRead {
+    pub id: ChatId,
+    #[serde(deserialize_with = "small")]
+    pub part: u64,
+}
+
+/// `chats.send`：下一句 (文字、檔案或兩者)。`now`：回合進行中時中斷它、立即送出 (預設排入)
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(try_from = "RawSend")]
 pub struct ChatSend {
     pub id: ChatId,
-    pub text: ChatText,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<ChatText>,
+    #[serde(skip_serializing_if = "Files::is_empty")]
+    pub files: Files,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub now: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSend {
+    id: ChatId,
+    #[serde(default)]
+    text: Option<ChatText>,
+    #[serde(default)]
+    files: Files,
+    #[serde(default)]
+    now: bool,
+}
+
+impl TryFrom<RawSend> for ChatSend {
+    type Error = &'static str;
+
+    fn try_from(r: RawSend) -> Result<Self, Self::Error> {
+        if r.text.is_none() && r.files.is_empty() {
+            return Err("give text, files or both");
+        }
+        let RawSend { id, text, files, now } = r;
+        Ok(Self { id, text, files, now })
+    }
+}
+
+/// `chats.commands`：這個 Agent 的對話可以用的 `/名稱`
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatCommands {
+    pub agent: Name,
+}
+
+/// `chats.commands` 的結果 (依名稱排序)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SlashCommands {
+    pub commands: Vec<SlashCommand>,
+}
+
+/// 一個 Skill 或指令；內建與專案的只有名稱
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SlashCommand {
+    /// 不含 `/`
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// 參數的說明 (`argument-hint`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 /// `chats.stop`、`chats.close`
@@ -196,7 +354,7 @@ pub struct ChatRename {
     pub title: TaskTitle,
 }
 
-/// `chats.unqueue`：取消回合進行中排入的訊息 (還沒開始的)
+/// `chats.unqueue`：取消回合進行中排入的訊息 (還沒送達的)；`chats.send_now`：中斷回合、立即送出它
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ChatUnqueue {
@@ -243,6 +401,50 @@ pub struct ChatImageRead {
     pub n: u64,
     #[serde(deserialize_with = "small")]
     pub part: u64,
+}
+
+/// `chats.browser`：這段對話的 Agent 正在用的瀏覽器畫面。`after` 為手上畫面的 `seq` (沒有時為 1)
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserRead {
+    pub id: ChatId,
+    pub after: Id,
+    /// 換分頁：只在選的那一次帶
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<TabPick>,
+}
+
+/// 要看的分頁：`latest` (最後開的)，或分頁的 id (Chromium 的 target id：32 個大寫 hex)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct TabPick(String);
+
+impl TabPick {
+    pub fn parse(s: &str) -> Result<Self, Invalid> {
+        if s == "latest" || is_tab_id(s) {
+            Ok(Self(s.to_string()))
+        } else {
+            Err(Invalid {
+                field: "tab",
+                reason: "must be latest or a tab id",
+            })
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for TabPick {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        TabPick::parse(&String::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
+
+/// 分頁的 id：32 個大寫 hex
+pub fn is_tab_id(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
 }
 
 /// 圖片的編號與段數：0..=99
@@ -320,6 +522,19 @@ pub struct ChatView {
     /// 等配額重置後續跑 (`docs/tasks.md`「配額用完後續跑」)；沒有等待時為 None
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_wait: Option<QuotaWaitView>,
+    /// 流程的步驟：哪次執行 (只有事件頁帶上)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<ChatFlow>,
+}
+
+/// 對話是哪次執行的步驟
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatFlow {
+    pub run: u64,
+    /// 從哪段對話開始的
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<String>,
 }
 
 /// 對話在等配額重置
@@ -374,6 +589,9 @@ pub struct PlanStep {
 pub struct QueuedView {
     pub id: u64,
     pub text: String,
+    /// 主對話排入的 (`message_thread`)：它的 Agent；使用者的省略
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
     pub created_ms: i64,
 }
 
@@ -404,6 +622,9 @@ pub struct ChatList {
     pub chats: Vec<ChatView>,
     /// 還有更舊的對話沒有列出 (超過清單的上限)
     pub truncated: bool,
+    /// 還沒結束的流程 (步驟的對話不在清單上逐一顯示)
+    #[serde(default)]
+    pub runs: Vec<crate::flows::RunView>,
 }
 
 /// 對話中的一個事件
@@ -484,6 +705,34 @@ pub struct ImagePart {
     pub parts: u32,
 }
 
+/// 瀏覽器的一個分頁
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserTab {
+    pub id: String,
+    pub url: String,
+    pub title: String,
+}
+
+/// `chats.browser` 的結果。`data` 只在有比 `after` 新的畫面時才有
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserView {
+    pub seq: u64,
+    /// 有開著的瀏覽器
+    pub open: bool,
+    /// 開著的分頁，新的在前 (最多 20 個)；網址不含參數
+    pub tabs: Vec<BrowserTab>,
+    /// 畫面是哪一個分頁
+    pub shown: String,
+    /// 使用者選了這個分頁；否則是最後開的
+    pub picked: bool,
+    pub width: u32,
+    pub height: u32,
+    /// JPEG 的標準 base64
+    pub data: Option<String>,
+}
+
 /// `chats.events` 的結果
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -536,6 +785,64 @@ mod tests {
             "０f8fad5b-d9cb-469f-a165-7086772895",
         ] {
             assert!(ChatId::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn upload_names_and_file_lists_are_strict() {
+        let name = |s: &str| serde_json::from_value::<FileName>(serde_json::json!(s)).is_ok();
+        for good in ["a.png", "螢幕截圖 2026.png", ".gitignore", "a..b", &"x".repeat(200)] {
+            assert!(name(good), "{good}");
+        }
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../a",
+            "a/b",
+            "/a",
+            "a\\b",
+            "a\nb",
+            "a\0",
+            " a",
+            "a ",
+            "a\u{202e}gnp.exe",
+            "a\u{200b}",
+            "e\u{301}.txt",
+            &"x".repeat(201),
+        ] {
+            assert!(!name(bad), "{bad:?}");
+        }
+        let files = |v: serde_json::Value| serde_json::from_value::<Files>(v).is_ok();
+        let id = |n: usize| format!("0f8fad5b-d9cb-469f-a165-7086772895{n:02}");
+        let many = |n: usize| serde_json::json!((0..n).map(id).collect::<Vec<_>>());
+        assert!(files(many(0)) && files(many(MAX_FILES)));
+        assert!(!files(many(MAX_FILES + 1)), "too many");
+        assert!(!files(serde_json::json!([ID, ID])), "twice");
+        assert!(!files(serde_json::json!(["../x"])));
+        let start = |s: String| serde_json::from_str::<ChatStart>(&s).is_ok();
+        assert!(start(format!(r#"{{"agent":"main","files":["{ID}"]}}"#)));
+        assert!(!start(format!(r#"{{"agent":"main","task_id":3,"files":["{ID}"]}}"#)));
+    }
+
+    #[test]
+    fn tab_is_latest_or_a_target_id() {
+        let id = "8D6F0A3C5E7B9124D0C1E2F3A4B5C6D7";
+        for ok in ["latest", id] {
+            assert_eq!(TabPick::parse(ok).unwrap().as_str(), ok);
+        }
+        for bad in [
+            "",
+            "Latest",
+            "latest\n",
+            &id.to_lowercase(),
+            &id[1..],
+            &format!("{id}0"),
+            &format!("{}\n", &id[1..]),
+            "８D6F0A3C5E7B9124D0C1E2F3A4B5C6",
+            "../../../../../../../../etc/passw",
+        ] {
+            assert!(TabPick::parse(bad).is_err(), "{bad:?}");
         }
     }
 

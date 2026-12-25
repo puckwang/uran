@@ -216,20 +216,21 @@ services:
     volumes:
       - ./config/allowlist-oberon.txt:/etc/squid/allowlist.txt:ro
 
-  # oberon-github：GitHub connector (一次性；`uran claude add github:…` 時以 `compose run --rm` 執行，結束即移除)
-  # 與 oberon 同一個 image，但不放任何 token、不掛 workspace 與 mirror；只掛輸出目錄 (~/.uran/github/<隨機>，空目錄)。
-  # 依 commit SHA 取得公開 repo 的子目錄，只寫出一般檔案。不在 agents、oberon-net；對外只經 egress-github。
+  # Oberon-GitHub：GitHub connector (選用，github.enabled 且已設定 github-app-key 時啟動)。與 oberon 同一個 image、同樣的限制，
+  # 但各自的容器、網路、egress 與 mirror：一邊被攻破時拿不到另一邊的憑證，也連不到另一邊的服務。
+  # App 的私鑰留在主機：core 每個請求帶 10 分鐘內有效的 JWT，這裡換成只限一個 repo 的 token，用完即丟。
   oberon-github:
     <<: *hardened
     profiles: [github]
-    restart: "no"
     image: localhost/uran-oberon:latest
-    networks: [github-net]             # internal：只有 egress-github 在上面
+    container_name: uran-oberon-github # core daemon 以此名稱 exec
+    command: ["serve-github"]
+    networks: [oberon-github-net]      # internal：只有 egress-github 在上面
     user: "${URAN_UID:-1000}:${URAN_GID:-1000}"
     read_only: true
-    tmpfs: ["/tmp:size=1g"]            # git 的暫存區 (完成後刪除)
-    pids_limit: 256
-    mem_limit: 2g
+    tmpfs: ["/tmp:size=2g"]
+    pids_limit: 512
+    mem_limit: 3g
     depends_on:
       egress-github:
         condition: service_started
@@ -237,18 +238,25 @@ services:
       HOME: /tmp
       HTTPS_PROXY: http://egress-github:3128
       https_proxy: http://egress-github:3128
-      OBERON_GITHUB_OUT: /out
-      OBERON_GITHUB_WORK: /tmp/github
+      OBERON_WORKSPACE: /workspace
+      OBERON_STAGE: /tmp/stage
+      OBERON_MIRRORS: /mirrors-github
     volumes:
-      - ${URAN_GITHUB_OUT:-/nonexistent}:/out
-    command: ["health"]                # 正式的參數由 uran 在 compose run 時指定
+      - ${URAN_WORKSPACE:-/nonexistent}:/workspace
+      # repo 的 bare mirror (~/.uran/mirrors-github)：只有 oberon-github 寫入；agent 唯讀掛在同一路徑
+      - ${URAN_MIRRORS_GITHUB:-/nonexistent}:/mirrors-github
+    healthcheck:
+      test: ["CMD", "/oberon", "health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
-  # oberon-github 專用的 egress (Ariel)：白名單固定只有 github.com，與 agent、oberon 的 egress 分開
+  # oberon-github 專用的 egress (Ariel)：白名單固定只有 github.com 與 api.github.com
   egress-github:
     <<: *hardened
     profiles: [github]
     image: localhost/uran-ariel:latest
-    networks: [outbound, audit, github-net]
+    networks: [outbound, audit, oberon-github-net]
     depends_on:
       audit:
         condition: service_healthy
@@ -256,6 +264,47 @@ services:
     tmpfs: [/tmp]
     volumes:
       - ./config/allowlist-github.txt:/etc/squid/allowlist.txt:ro
+
+  # github-fetch：GitHub 的下載 (一次性；`uran claude add github:…` 時以 `compose run --rm` 執行，結束即移除)
+  # 與 oberon 同一個 image，但不放任何 token、不掛 workspace 與 mirror；只掛輸出目錄 (~/.uran/github/<隨機>，空目錄)。
+  # 依 commit SHA 取得公開 repo 的子目錄，只寫出一般檔案。不在 agents、oberon-net；對外只經 egress-github-fetch。
+  github-fetch:
+    <<: *hardened
+    profiles: [github-fetch]
+    restart: "no"
+    image: localhost/uran-oberon:latest
+    networks: [github-fetch-net]       # internal：只有 egress-github-fetch 在上面
+    user: "${URAN_UID:-1000}:${URAN_GID:-1000}"
+    read_only: true
+    tmpfs: ["/tmp:size=1g"]            # git 的暫存區 (完成後刪除)
+    pids_limit: 256
+    mem_limit: 2g
+    depends_on:
+      egress-github-fetch:
+        condition: service_started
+    environment:
+      HOME: /tmp
+      HTTPS_PROXY: http://egress-github-fetch:3128
+      https_proxy: http://egress-github-fetch:3128
+      OBERON_GITHUB_OUT: /out
+      OBERON_GITHUB_WORK: /tmp/github
+    volumes:
+      - ${URAN_GITHUB_OUT:-/nonexistent}:/out
+    command: ["health"]                # 正式的參數由 uran 在 compose run 時指定
+
+  # github-fetch 專用的 egress (Ariel)：白名單固定只有 github.com，與 agent、oberon 的 egress 分開
+  egress-github-fetch:
+    <<: *hardened
+    profiles: [github-fetch]
+    image: localhost/uran-ariel:latest
+    networks: [outbound, audit, github-fetch-net]
+    depends_on:
+      audit:
+        condition: service_healthy
+    read_only: true
+    tmpfs: [/tmp]
+    volumes:
+      - ./config/allowlist-github-fetch.txt:/etc/squid/allowlist.txt:ro
 
   # 環境元件 (`uran env components`；docs/architecture.md「環境元件」)：以下四個都是一次性，用完即移除。
   # env-store：把官方 image 取出的檔案寫進 env-components volume (唯一可寫的掛載)。沒有網路、沒有 capability，
@@ -460,8 +509,13 @@ services:
       # oberon 的 mirror (~/.uran/mirrors)：agent 的 repo 以 alternates 讀取物件、`git fetch origin` 更新；唯讀
       # (建立容器後以 mountinfo 確認)。編輯容器不掛載
       - ${URAN_MIRRORS:-/nonexistent}:/mirrors:ro
+      # oberon-github 的 mirror (~/.uran/mirrors-github)：同上
+      - ${URAN_MIRRORS_GITHUB:-/nonexistent}:/mirrors-github:ro
       # Agent 之間交接的檔案 (~/.uran/handoff；share_files)：只有 core 寫入，唯讀。編輯容器不掛載
       - ${URAN_HANDOFF:-/nonexistent}:/handoff:ro
+      # 使用者在對話中上傳的檔案 (~/.uran/uploads/<Environment 的編號>)：只有 core 寫入，唯讀，看不到其他 Environment 的
+      # (其他 Environment 的掛載在 compose.environments.yml)。編輯容器不掛載
+      - ${URAN_UPLOADS:-/nonexistent}/0:/uploads:ro
       # ~/.claude (對話紀錄、登入狀態；~/.uran/agent/claude，不在 agent home 裡，agent 換不掉掛載來源) 是獨立的
       # 掛載點：容器內不能改名或刪除它，下面的唯讀掛載就搬不走 (否則 agent 可以 `mv ~/.claude` 後重建一份可寫的設定)
       - ${URAN_AGENT_CLAUDE:-/nonexistent}:/home/agent/.claude
@@ -561,7 +615,10 @@ networks:
   oberon-net:
     internal: true
   # oberon-github 與它的 egress；agent、oberon 不在此網路
-  github-net:
+  oberon-github-net:
+    internal: true
+  # github-fetch 與它的 egress；其他服務不在此網路
+  github-fetch-net:
     internal: true
   # env-tags、env-rust 與它們的 egress；agent 不在此網路
   components-net:

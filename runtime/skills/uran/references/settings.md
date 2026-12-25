@@ -1,6 +1,6 @@
 # 調整設定
 
-1. `uran_info` 看目前值；預設值不列，查 `docs/configuration.md` 與 `docs/gitlab/configuration.md`。
+1. `uran_info` 看目前值；預設值不列，查 `docs/configuration.md`、`docs/gitlab/configuration.md` 與 `docs/github/configuration.md`。
 2. 說明這個設定做什麼、改了有什麼影響；放寬的要說會多允許什麼。使用者同意後再提出。
 3. 依下表選方式。
 

@@ -1437,6 +1437,8 @@ pub struct EnvironmentView {
     pub forwards: Vec<u16>,
     /// SSH 金鑰 (以 `ssh.add`、`ssh.remove` 或 `uran ssh` 變更)
     pub ssh: Vec<crate::ssh::SshKeyView>,
+    /// 給 agent 的 secret，不含值 (以 `env_secrets.set`、`env_secrets.unset` 或 `uran env secret` 變更)
+    pub secrets: Vec<crate::env_secrets::EnvSecretView>,
     /// Environment 的 settings.json (與全域合併後成為容器內的 `~/.claude/settings.json`)
     pub settings: String,
     /// 「讓 Agent 修改 Claude 設定」：`pending_on`、`on`、`pending_off`、`review`；沒有時為 null

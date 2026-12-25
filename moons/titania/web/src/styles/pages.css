@@ -384,6 +384,14 @@
   line-height: 20px;
 }
 
+/* 選到會降低防護的值：一行後果，換到控制項下方 */
+.frow-w {
+  flex-basis: 100%;
+  color: var(--warn);
+  font-size: 12px;
+  line-height: 20px;
+}
+
 .frow-c .inp,
 .frow-c .sel {
   width: 320px;
@@ -1835,24 +1843,6 @@
   background: color-mix(in srgb, var(--hover) 70%, var(--surface));
 }
 
-.ap-card .ap-f .btn.danger {
-  border-color: var(--input-line);
-  background: none;
-  color: var(--fg);
-}
-
-.ap-card .ap-f .btn.ok {
-  border-color: var(--fg);
-  background: var(--fg);
-  color: var(--surface);
-}
-
-.ap-card.ap-high .ap-f .btn.ok {
-  border-color: var(--bad);
-  background: none;
-  color: var(--bad);
-}
-
 /* 依清單的寬度排 (對話頁的右分割也用)。放得下：按鈕在內容右側、貼齊底部，不另占一列 */
 @container aplist (min-width: 621px) {
   .ap-card {
@@ -2906,17 +2896,6 @@ a.bd-tk-n {
   text-decoration: underline;
 }
 
-/* 看板的拒絕：紅框紅字，不用紅色底 (核准是唯一的實心按鈕) */
-.bd-tk .btn.danger {
-  background: transparent;
-  color: var(--bad);
-}
-
-.bd-tk .btn.danger:hover:not(:is(:disabled, [aria-disabled="true"])) {
-  filter: none;
-  box-shadow: inset 0 0 0 1px var(--bad);
-}
-
 .bd-tk-sum {
   overflow: hidden;
   color: var(--dim);
@@ -3835,17 +3814,12 @@ button.bd-tk-a {
   text-decoration: none;
 }
 
-.apb.ok {
-  border-color: var(--ok);
-  color: var(--ok);
+/* 核准：中性色，高風險為紅框 (同 .btn.allow) */
+.apb.allow {
+  border-color: var(--fg);
 }
 
-.apb.ok:hover:not(:is(:disabled, [aria-disabled="true"])) {
-  background: var(--ok);
-  color: var(--ok-fg);
-}
-
-.apb.no:hover:not(:is(:disabled, [aria-disabled="true"])) {
+.apb.allow.high {
   border-color: var(--bad);
   color: var(--bad);
 }
@@ -4373,21 +4347,6 @@ a.ov-plain:hover {
 .ch-wrap.split > .co-board {
   border-left: 1px solid var(--line);
 }
-/* 分隔線：寬 0 的欄，本體跨在右分割的左框上 */
-.ch-sep {
-  position: relative;
-  z-index: 2;
-  width: 8px;
-  margin-left: -4px;
-  cursor: col-resize;
-  touch-action: none;
-}
-.ch-sep:hover,
-.ch-sep:focus-visible {
-  background: var(--pri);
-  opacity: 0.5;
-  outline: none;
-}
 /* 對話內容的寬度 (⋯ → 內容寬度) */
 .ch-main {
   --ch-content-w: 820px;
@@ -4812,6 +4771,92 @@ a.ov-plain:hover {
   margin: 0;
   font-size: 12px;
 }
+/* 瀏覽器畫面：在對話上方 */
+.ch-browser {
+  position: relative;
+  flex: none;
+  display: grid;
+  gap: 6px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ch-browser > .sep {
+  position: absolute;
+  right: 0;
+  bottom: -4px;
+  left: 0;
+}
+
+/* 在對話右邊：標題列與對話的對齊，畫面用剩下的高度 */
+.ch-browser.ch-side {
+  display: flex;
+  padding: 12px 16px;
+  gap: 12px;
+  border-bottom: 0;
+}
+
+.ch-browser.ch-side .ch-browser-h {
+  min-height: 32px;
+}
+
+.ch-browser.ch-side .ch-browser-v {
+  align-self: center;
+  min-height: 0;
+}
+
+.ch-browser.ch-side .ch-browser-v img {
+  max-height: calc(100vh - 160px);
+}
+
+.ch-browser-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.ch-browser-url {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ch-browser-tabs {
+  flex: 1;
+  min-width: 0;
+}
+
+.ch-browser-v {
+  justify-self: center;
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  cursor: zoom-in;
+}
+
+.ch-browser-v.off {
+  opacity: 0.6;
+}
+
+.ch-browser-v img {
+  display: block;
+  max-width: 100%;
+  max-height: min(var(--ch-browser-h, 360px), 70vh);
+}
+
+@media (max-width: 720px) {
+  .ch-browser-v img {
+    max-height: 40vh;
+  }
+}
+
 .ch-imgs {
   display: grid;
   gap: 6px;
@@ -5009,7 +5054,7 @@ a.ov-plain:hover {
   margin: 0 auto;
   color: var(--dim);
 }
-/* 回合進行中排入的訊息 (回合結束後送出) */
+/* 回合進行中排入的訊息 (Agent 做完這一步就收到) */
 .ch-quota {
   display: flex;
   align-items: center;
@@ -5036,7 +5081,8 @@ a.ov-plain:hover {
 }
 .ch-queue {
   list-style: none;
-  margin: 0 0 6px;
+  max-width: var(--ch-content-w, 820px);
+  margin: 0 auto 6px;
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -5259,6 +5305,81 @@ a.ov-plain:hover {
 }
 .cmp textarea:disabled {
   cursor: not-allowed;
+}
+.cmp.over {
+  border-color: var(--pri);
+  border-style: dashed;
+}
+/* 要附加的檔案 */
+.cmp-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cmp-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 240px;
+  padding: 5px 4px 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: 12px;
+}
+.cmp-file > img {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
+  object-fit: cover;
+}
+.cmp-file-t {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.35;
+}
+.cmp-file-n {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 送出的檔案 */
+.ch-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ch-files > li {
+  max-width: 100%;
+}
+.ch-files .ch-img.on img {
+  max-width: 100%;
+  max-height: 220px;
+}
+.ch-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 12px;
+}
+.ch-file-n {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .cmp-bar {
   display: flex;
@@ -7452,12 +7573,15 @@ a.mode-chip:hover {
   position: relative;
 }
 
+/* 同 Shell 的 confirmRoom */
 .wrap.cf-on {
-  grid-template-columns: 248px minmax(0, 1fr) clamp(320px, 30vw, 420px);
+  --cf-now: max(320px, min(var(--cf-w, 400px), 34vw));
+  --nav-now: min(var(--nav-w, 248px), max(200px, 100vw - var(--cf-now) - 400px));
+  grid-template-columns: var(--nav-now) minmax(0, 1fr) var(--cf-now);
 }
 
 .wrap.col.cf-on {
-  grid-template-columns: 52px minmax(0, 1fr) clamp(320px, 30vw, 420px);
+  grid-template-columns: 52px minmax(0, 1fr) var(--cf-now);
 }
 
 /* 總覽浮著的側邊欄 (fixed) 讓開，不蓋住待確認 */
@@ -7467,8 +7591,15 @@ a.mode-chip:hover {
 }
 
 .wrap.cf-on .ov-split > .blade {
-  right: clamp(320px, 30vw, 420px);
-  max-width: calc(100vw - 52px - clamp(320px, 30vw, 420px));
+  right: var(--cf-now);
+  max-width: calc(100vw - 52px - var(--cf-now));
+}
+
+.cf-sep {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: calc(var(--cf-now) - 4px);
 }
 
 .cf {
@@ -7730,5 +7861,614 @@ a.mode-chip:hover {
   .cf-noted {
     min-height: 44px;
     align-items: center;
+  }
+}
+
+/* 流程頁 (docs/web/flows.md)：清單、畫布、面板 */
+.fl-page {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+.fl-cols {
+  display: flex;
+  flex: 1;
+  gap: 16px;
+  min-height: 0;
+  padding: 8px 20px 20px;
+}
+.fl-list {
+  display: flex;
+  flex: 0 0 220px;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.fl-list h2 {
+  margin: 16px 8px 4px;
+  font-size: 13px;
+  color: var(--dim);
+}
+.fl-list > a {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 7px 8px;
+  border-radius: var(--radius);
+  color: var(--fg);
+  text-decoration: none;
+}
+.fl-list > a > :first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fl-list > a:hover {
+  background: var(--hover);
+}
+.fl-list > a[aria-current] {
+  background: var(--sel);
+}
+.fl-list > p {
+  padding: 0 8px;
+}
+.fl-sub {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  font-size: 12px;
+}
+.fl-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.fl-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.fl-bar h2 {
+  margin: 0;
+  font-size: 16px;
+}
+.fl-problem {
+  display: flex;
+  align-items: center;
+  margin: 0;
+  color: var(--warn);
+}
+.fl-problem .ic {
+  margin-right: 6px;
+}
+.fl-work {
+  display: flex;
+  flex: 1;
+  min-height: 420px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.fl-canvas {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+.fl-scroll {
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--surface2);
+  border-radius: var(--radius) 0 0 var(--radius);
+}
+.fl-scroll > svg {
+  display: block;
+  font-family: var(--font);
+}
+.fl-zoom {
+  position: absolute;
+  bottom: 12px;
+  left: 12px;
+  display: flex;
+  gap: 4px;
+}
+.fl-panel {
+  flex: 0 0 min(var(--fl-panel-w, 300px), 50%);
+  min-width: 0;
+  padding: 12px 16px;
+  overflow: auto;
+  border-left: 1px solid var(--line);
+}
+.fl-panel textarea,
+.fl-panel .field input {
+  width: 100%;
+}
+.fl-h {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+
+.fl-node {
+  cursor: pointer;
+  outline: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.fl-node.edit {
+  cursor: grab;
+}
+/* 觸控：選取的步驟才能拖，其他地方滑動時捲動畫布 */
+.fl-node.edit.on,
+.fl-port {
+  touch-action: none;
+}
+.fl-box {
+  fill: var(--surface);
+  stroke: var(--input-line);
+}
+.fl-node:hover .fl-box {
+  stroke: var(--dim);
+}
+.fl-node.on .fl-box,
+.fl-node:focus-visible .fl-box,
+.fl-node.drop .fl-box {
+  stroke: var(--pri);
+  stroke-width: 2;
+}
+.fl-node.later .fl-box {
+  stroke-dasharray: 4 3;
+}
+.fl-name {
+  fill: var(--fg);
+  font-size: 14px;
+  font-weight: 600;
+}
+.fl-who {
+  fill: var(--dim);
+  font-size: 12px;
+}
+.fl-start {
+  fill: var(--pri);
+}
+.fl-port {
+  fill: var(--surface);
+  stroke: var(--pri);
+  stroke-width: 2;
+  cursor: crosshair;
+}
+.fl-port:hover {
+  fill: var(--pri);
+}
+.fl-dot {
+  fill: var(--off);
+}
+.fl-node.ok .fl-dot {
+  fill: var(--ok);
+}
+.fl-node.bad .fl-dot {
+  fill: var(--bad);
+}
+.fl-node.warn .fl-dot {
+  fill: var(--warn-dot);
+}
+.fl-node.run .fl-dot {
+  fill: var(--run);
+}
+.fl-line {
+  fill: none;
+  stroke: var(--off);
+  stroke-width: 1.5;
+}
+.fl-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 16;
+}
+.fl-edge.done .fl-line {
+  stroke: var(--dim);
+  stroke-width: 3;
+}
+.fl-edge.on .fl-line {
+  stroke: var(--pri);
+  stroke-width: 2.5;
+}
+.fl-arrow {
+  fill: var(--dim);
+}
+.fl-edge rect {
+  fill: var(--surface2);
+}
+.fl-edge text {
+  fill: var(--fg);
+  font-size: 12px;
+}
+.fl-new {
+  fill: none;
+  stroke: var(--pri);
+  stroke-width: 2;
+  stroke-dasharray: 5 4;
+  pointer-events: none;
+}
+.fl-end rect {
+  fill: var(--pill);
+  stroke: var(--input-line);
+}
+.fl-end.drop rect {
+  stroke: var(--pri);
+  stroke-width: 2;
+}
+.fl-end.done rect {
+  stroke: var(--ok);
+  stroke-width: 2;
+}
+.fl-end text {
+  fill: var(--fg);
+  font-size: 13px;
+}
+
+.fl-who-f {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 12px 0;
+  padding: 0;
+  border: 0;
+}
+.fl-who-f legend {
+  margin-bottom: 4px;
+  padding: 0;
+}
+.fl-who-f label,
+.fl-check,
+.fl-check label,
+.fl-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.fl-check {
+  margin: 8px 0;
+}
+.fl-outs {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.fl-outs > .fl-row {
+  width: 100%;
+}
+.fl-outs .sel,
+.fl-outs input {
+  flex: 1;
+  min-width: 0;
+}
+.fl-panel > .btn.danger {
+  margin-top: 12px;
+}
+.fl-path {
+  margin-top: 0;
+  font-weight: 600;
+}
+.fl-fix {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.fl-decide {
+  margin-bottom: 12px;
+}
+.fl-decide .fl-text {
+  margin-bottom: 12px;
+}
+.fl-text {
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.fl-step {
+  padding: 10px 0;
+  border-top: 1px solid var(--line2);
+}
+.fl-step h3 {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 6px;
+  font-size: 13px;
+}
+.fl-step h3 .dim {
+  margin-left: auto;
+  font-weight: 400;
+}
+.fl-seat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+.fl-seat a {
+  margin-left: auto;
+}
+.fl-bad {
+  color: var(--bad);
+}
+
+.fl-tpls {
+  display: grid;
+  flex: 1;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+  align-content: start;
+}
+.fl-tpl {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.fl-tpl:hover:not(:disabled) {
+  border-color: var(--pri);
+}
+
+@media (max-width: 1100px) {
+  .fl-work {
+    flex-direction: column;
+  }
+  .fl-canvas {
+    flex: 0 0 340px;
+  }
+  .fl-work > .sep {
+    display: none;
+  }
+  .fl-panel {
+    flex: 1 1 auto;
+    border-top: 1px solid var(--line);
+    border-left: 0;
+  }
+}
+@media (max-width: 720px) {
+  .fl-cols {
+    padding: 8px 12px 12px;
+  }
+  .fl-list {
+    flex: 1;
+  }
+}
+
+/* 對話中的流程進度卡 (FlowCard.tsx) */
+.fc {
+  align-self: stretch;
+  max-width: 640px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface2, var(--bg));
+  font-size: 13px;
+}
+.fc-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 12px;
+}
+.fc-h > a {
+  overflow: hidden;
+  color: var(--fg);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fc-h > a:not(:hover) {
+  text-decoration: none;
+}
+.fc-h .sp {
+  flex: 1;
+}
+.fc-h .icon,
+.fc-h .st,
+.fc-h .btn {
+  flex: none;
+}
+.fc-task {
+  display: -webkit-box;
+  padding: 0 12px 10px;
+  overflow: hidden;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+.fc-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.fc-steps > li {
+  border-top: 1px solid var(--line2);
+}
+.fc-s {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 4px 12px;
+  color: var(--fg);
+  text-decoration: none;
+}
+a.fc-s:hover {
+  text-decoration: none;
+  background: var(--hover);
+}
+.fc-s .plan-s {
+  flex: none;
+  padding: 0;
+}
+.fc-s .plan-i {
+  transform: none;
+}
+.fc-s > strong {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fc-s > strong.dim {
+  font-weight: 400;
+}
+.fc-s > .st {
+  flex: none;
+  white-space: nowrap;
+}
+.fc-sum {
+  display: flex;
+  flex: 1;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dim);
+  white-space: nowrap;
+}
+.fc-sum > :last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fc-n {
+  flex: none;
+  color: var(--dim);
+  font-size: 12px;
+}
+.fc-seats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 0 12px 8px 34px;
+}
+.fc-seats > * {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--dim);
+  font-size: 12px;
+}
+.fc-do,
+.fc-last {
+  padding: 10px 12px;
+  border-top: 1px solid var(--line2);
+}
+.fc-do {
+  margin: 0;
+}
+.fc-do .fl-decide {
+  margin: 0;
+}
+.fc-do > .fl-row {
+  flex-wrap: wrap;
+}
+.fc-do > strong {
+  display: block;
+  margin-bottom: 8px;
+}
+.fc-last {
+  display: block;
+  max-height: 240px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.plan-s.need .plan-i {
+  border-color: var(--st-wait);
+  background: var(--st-wait);
+}
+.plan-s.bad .plan-i {
+  border-color: var(--bad);
+  background: var(--bad);
+}
+.navc-flow {
+  display: inline-flex;
+  flex: none;
+  justify-content: center;
+  width: 24px;
+  color: var(--dim);
+}
+/* 輸入框的流程選單：在輸入框裡、文字的上方 */
+.fm {
+  max-height: 220px;
+  margin: 0;
+  padding: 0 0 6px;
+  overflow: auto;
+  border-bottom: 1px solid var(--line2);
+  list-style: none;
+  font-size: 13px;
+}
+.fm > li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.fm > li > span:first-of-type {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fm > li > .dim {
+  flex: none;
+}
+.fm > li > .fm-hint {
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fm > li > .fm-about {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fm > li:hover,
+.fm > li[aria-selected="true"] {
+  background: var(--hover);
+}
+@media (max-width: 720px) {
+  .fc-s {
+    flex-wrap: wrap;
+    min-height: 44px;
+  }
+  .fc-s > .fc-sum:not(:empty) {
+    flex: 0 0 100%;
+    order: 9;
+    padding-left: 22px;
+  }
+  .fc-s > strong {
+    flex: 1;
+    max-width: none;
+  }
+  .fc-seats > a,
+  .fm > li {
+    min-height: 44px;
   }
 }

@@ -1,7 +1,8 @@
 //! 跨程序協定測試：真實的 miranda、oberon binary 與 core 的控制通道對接 (不使用容器)。
 //!
 //! 正式環境以 `exec -i uran-miranda /miranda control` 接上控制通道；這裡直接啟動同一個 binary 的
-//! `control` 子指令，core 端用的是與正式相同的 [`daemon::miranda_channel`]、[`daemon::oberon_channel`]。
+//! `control` 子指令，core 端用的是與正式相同的 [`daemon::miranda_channel`]、[`daemon::oberon_channel`]、
+//! [`daemon::github_channel`]。
 //!
 //! 需要事先編譯的 binary (路徑以環境變數指定)：
 //!
@@ -10,6 +11,7 @@
 //! | `URAN_TEST_MIRANDA_BIN` | `moons/miranda` 的 `miranda` |
 //! | `URAN_TEST_OBERON_BIN` | `moons/oberon` 以 `--features insecure-test-transport` 編譯的 `oberon` |
 //! | `URAN_TEST_FAKE_GITLAB_BIN` | `moons/oberon` 的 example `fake_gitlab` |
+//! | `URAN_TEST_FAKE_GITHUB_BIN` | `moons/oberon` 的 example `fake_github` |
 //! | `URAN_TEST_TITANIA_BIN` | `moons/titania` 的 `titania` (WebUI；以 curl 走 HTTPS) |
 //!
 //! 沒有設定時略過並印出原因；`URAN_REQUIRE_PROTOCOL_TESTS=1` (CI) 時改為失敗，不會默默略過。
@@ -25,6 +27,7 @@ use serde_json::{Value, json};
 use uran::commands::daemon::{self, Env};
 use uran::commands::oberon::Oberon;
 use uran::config::{GitlabConfig, IssueConfig, MrConfig, ProjectRef};
+use uran::github::{GithubConfig, ID_BASE};
 use uran::home::Home;
 use uran::tasks::{Status, Store};
 
@@ -361,6 +364,7 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
         "request_component",
         "report",
         "set_title",
+        "show_browser",
         "notify_user",
         "schedule",
         "confirm_later",
@@ -369,6 +373,8 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
     }
     // main 沒開指揮 (設定裡沒有)：指揮的 tool 不列
     for hidden in [
+        // 只在流程的步驟列出
+        "flow_result",
         "spawn_thread",
         "message_thread",
         "read_thread",
@@ -643,6 +649,255 @@ fn gitlab_cfg(url: &str) -> GitlabConfig {
         },
         ..Default::default()
     }
+}
+
+/// GitHub：同一個 oberon binary 的 `serve-github`。私有 repo 直接 push、開 PR；公開 repo 的每次寫入都先核准，
+/// 核准的範圍只有當時的 commit。JWT 由 core 每次簽，不寫進 agent 的 repo
+#[test]
+fn github_repos_flow_from_core_through_oberon_github() {
+    let (Some(miranda), Some(oberon), Some(fake)) = (
+        binary("URAN_TEST_MIRANDA_BIN"),
+        binary("URAN_TEST_OBERON_BIN"),
+        binary("URAN_TEST_FAKE_GITHUB_BIN"),
+    ) else {
+        return;
+    };
+    let (tmp, home) = new_home();
+    let dir = tmp.path().canonicalize().unwrap();
+
+    let src = dir.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    sh(&src, &["init", "-q", "-b", "main"]);
+    std::fs::write(src.join("README.md"), "hello\n").unwrap();
+    sh(&src, &["add", "."]);
+    sh(&src, &["commit", "-q", "-m", "init"]);
+    let state = dir.join("github");
+    for name in ["acme/app", "acme/open", "other/app"] {
+        let bare = state.join(format!("repos/{name}.git"));
+        std::fs::create_dir_all(bare.parent().unwrap()).unwrap();
+        sh(
+            &dir,
+            &["clone", "-q", "--bare", src.to_str().unwrap(), bare.to_str().unwrap()],
+        );
+        sh(&bare, &["config", "http.receivepack", "true"]);
+    }
+    let scenario = json!({"app_id": 42, "slug": "uran-app", "repos": [
+        {"id": 7, "full_name": "acme/app", "private": true, "default_branch": "main"},
+        {"id": 8, "full_name": "acme/open", "private": false, "default_branch": "main"},
+        {"id": 9, "full_name": "other/app", "private": true, "default_branch": "main"},
+    ]});
+    std::fs::write(state.join("scenario.json"), scenario.to_string()).unwrap();
+    let mut fake_proc = Command::new(&fake)
+        .args(["--listen", "127.0.0.1:0", "--state"])
+        .arg(&state)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(fake_proc.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let _fake = Proc(fake_proc);
+    let gh_addr = line.trim().strip_prefix("listening ").unwrap().to_string();
+
+    let cfg = GithubConfig {
+        enabled: true,
+        app_id: 42,
+        owners: vec!["acme".into()],
+        ..Default::default()
+    };
+    let workspace = dir.join("workspace");
+    let mirrors = dir.join("mirrors-github");
+    std::fs::create_dir_all(workspace.join("main")).unwrap();
+    std::fs::create_dir_all(&mirrors).unwrap();
+    let socket = dir.join("oberon-github/control.sock");
+    let _serve = Proc(
+        Command::new(&oberon)
+            .arg("serve-github")
+            .env("OBERON_SOCKET", &socket)
+            .env("OBERON_WORKSPACE", &workspace)
+            .env("OBERON_STAGE", dir.join("stage"))
+            .env("OBERON_MIRRORS", &mirrors)
+            .env("OBERON_INSECURE_TEST_TRANSPORT", "1")
+            .env("HOME", &dir)
+            .spawn()
+            .unwrap(),
+    );
+    wait_for("oberon-github control socket", Duration::from_secs(10), || {
+        socket.exists()
+    });
+    let signed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = signed.clone();
+    let link = Arc::new(Oberon::github(Box::new(move || {
+        let n = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(format!("head.claims{n}.sig"))
+    })));
+    {
+        let (link, cfg, home, socket, url) = (
+            link.clone(),
+            cfg.clone(),
+            home.clone(),
+            socket.clone(),
+            format!("http://{gh_addr}"),
+        );
+        let control = Command::new(&oberon)
+            .arg("control")
+            .env("OBERON_SOCKET", &socket)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::thread::spawn(move || {
+            let store = Store::open(&Home::open_at(&home).unwrap()).unwrap();
+            let _ = daemon::github_channel(control, &link, &store, &cfg, Some(&url));
+        });
+    }
+    wait_for("oberon-github init", Duration::from_secs(10), || link.connected_now());
+
+    let env = Env {
+        github: cfg,
+        oberon_github: Some(link.clone()),
+        ..Default::default()
+    };
+    let mut m = start_miranda(&miranda, &dir, &home, env);
+    let mcp = &mut m.mcp;
+    let cli = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_uran"))
+            .args(args)
+            .env("HOME", home.parent().unwrap())
+            .env_remove("URAN_HOME")
+            .env("PATH", "/nonexistent-uran-test")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+
+    // 範圍外、GitLab 沒有啟用、還不支援的操作
+    for (tool, args, why) in [
+        (
+            "clone",
+            json!({"project": "github:other/app"}),
+            "not in the github scope",
+        ),
+        ("clone", json!({"project": "acme/app"}), "GitLab"),
+        ("gitlab_list", json!({"kind": "mrs", "project": "github:acme/app"}), ""),
+    ] {
+        let e = mcp.tool("main", tool, args).unwrap_err();
+        assert!(e.contains(why), "{tool}: {e}");
+    }
+
+    // 私有 repo：clone、push、開 PR 都不用核准
+    let cloned = mcp
+        .tool("main", "clone", json!({"project": "github:acme/app"}))
+        .unwrap();
+    assert_eq!(cloned["repo"], "/workspace/main/github/acme/app/-/repo", "{cloned}");
+    let work = |rel: &str, branch: &str| {
+        let repo = workspace.join("main").join(rel);
+        sh(&repo, &["checkout", "-q", "-b", branch]);
+        std::fs::write(repo.join("new.txt"), "new\n").unwrap();
+        sh(&repo, &["add", "--sparse", "new.txt"]);
+        sh(&repo, &["commit", "-q", "-m", "add a file"]);
+        sh(&repo, &["rev-parse", "HEAD"])
+    };
+    let rel = "github/acme/app/-/repo";
+    let head = work(rel, "uran/one");
+    let git_config = std::fs::read_to_string(workspace.join("main").join(rel).join(".git/config")).unwrap();
+    assert!(
+        !git_config.contains("ghs_") && !git_config.contains("claims") && !git_config.contains("extraHeader"),
+        "{git_config}"
+    );
+    assert!(
+        mcp.tool("main", "push", json!({"repo": rel, "branch": "main"}))
+            .is_err()
+    );
+    let pushed = mcp
+        .tool("main", "push", json!({"repo": rel, "branch": "uran/one"}))
+        .unwrap();
+    assert_eq!(pushed["head"], head, "{pushed}");
+    let bare = state.join("repos/acme/app.git");
+    assert_eq!(sh(&bare, &["rev-parse", "refs/heads/uran/one"]), head);
+    let id = pushed["id"].as_i64().expect("task id");
+    let description = "Fixes #12\n\nsee other/app#3 and @someone";
+    mcp.tool(
+        "main",
+        "create_mr",
+        json!({"id": id, "branch": "uran/one", "title": "Add a file", "description": description}),
+    )
+    .unwrap();
+    let opened = |repo: &str| {
+        fake_log(&gh_addr)
+            .into_iter()
+            .rev()
+            .find(|e| e["method"] == "POST" && e["path"] == format!("/repos/{repo}/pulls"))
+    };
+    let pr = opened("acme/app").expect("opened pull request")["body"].clone();
+    assert_eq!((&pr["head"], &pr["base"]), (&json!("uran/one"), &json!("main")));
+    let text = pr["body"].as_str().unwrap();
+    assert!(text.contains("Fixes #12") && text.contains("uran agent"), "{text}");
+    assert!(!text.contains("app#3") && !text.contains("@someone"), "{text}");
+
+    // 公開 repo：push 與開 PR 都要核准，核准前什麼都沒有送出；核准後又改了就不算
+    mcp.tool("main", "clone", json!({"project": "github:acme/open"}))
+        .unwrap();
+    let rel = "github/acme/open/-/repo";
+    let bare = state.join("repos/acme/open.git");
+    let head = work(rel, "uran/two");
+    let push = json!({"repo": rel, "branch": "uran/two"});
+    let with = |v: &Value, id: i64| {
+        let mut v = v.clone();
+        v["approval_id"] = json!(id);
+        v
+    };
+    let ask = |mcp: &mut Mcp, tool: &str, args: &Value| {
+        let p = mcp.tool("main", tool, args.clone()).unwrap();
+        p["pending_approval"].as_i64().unwrap_or_else(|| panic!("{tool}: {p}"))
+    };
+    let first = ask(mcp, "push", &push);
+    assert!(sh(&bare, &["branch", "--list", "uran/two"]).is_empty());
+    assert!(cli(&["approval", "list"]).contains("PUBLIC"));
+    let repo = workspace.join("main").join(rel);
+    sh(&repo, &["commit", "-q", "--allow-empty", "-m", "sneak"]);
+    cli(&["approval", "approve", &first.to_string()]);
+    let e = mcp.tool("main", "push", with(&push, first)).unwrap_err();
+    assert!(e.contains("changed after approval"), "{e}");
+    assert!(sh(&bare, &["branch", "--list", "uran/two"]).is_empty());
+    sh(&repo, &["reset", "-q", "--hard", &head]);
+    let again = ask(mcp, "push", &push);
+    cli(&["approval", "approve", &again.to_string()]);
+    let pushed = mcp.tool("main", "push", with(&push, again)).unwrap();
+    assert_eq!(sh(&bare, &["rev-parse", "refs/heads/uran/two"]), head);
+    let id = pushed["id"].as_i64().expect("task id");
+    let create = json!({"id": id, "branch": "uran/two", "title": "Add a file", "description": "d"});
+    let ap = ask(mcp, "create_mr", &create);
+    assert!(opened("acme/open").is_none(), "nothing is posted before approval");
+    cli(&["approval", "approve", &ap.to_string()]);
+    mcp.tool("main", "create_mr", with(&create, ap)).unwrap();
+    assert_eq!(
+        opened("acme/open").expect("opened pull request")["body"]["head"],
+        "uran/two"
+    );
+
+    // token 只含那次操作的 repo 與權限，不碰範圍外的 repo；每個請求各簽一次
+    let log = fake_log(&gh_addr);
+    let tokens: Vec<&Value> = log
+        .iter()
+        .filter(|e| e["path"].as_str().unwrap_or("").ends_with("/access_tokens"))
+        .collect();
+    assert!(!tokens.is_empty());
+    assert!(
+        tokens
+            .iter()
+            .all(|t| t["body"]["repository_ids"] != json!([9]) && t["body"]["permissions"]["administration"].is_null())
+    );
+    assert!(signed.load(std::sync::atomic::Ordering::SeqCst) > 5);
+    let store = Store::open(&Home::open_at(&home).unwrap()).unwrap();
+    assert_eq!(
+        store.repo("main", rel).unwrap().unwrap().project_id,
+        ID_BASE + 8,
+        "GitHub ids never collide with GitLab ids"
+    );
 }
 
 /// `uran claude add gitlab:` 從 CLI、佇列、oberon 到 git smart HTTP。回報過裝不起來的三種資料夾都要能裝完：

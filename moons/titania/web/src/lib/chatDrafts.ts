@@ -1,7 +1,8 @@
 // 還沒送出的文字：對話輸入框依對話 id (新對話為 NEW)，GitLab 的留言與回覆、任務的回答依各自的 key，留在記憶體，換頁再回來還在；session 到期後同一個帳號重新登入也還在，登出或換帳號時清除。
-// 不寫入瀏覽器；唯一的例外是「重新載入」(components/StaleBar)：stashDrafts 暫存到這個分頁的 sessionStorage，新的頁面一載入就讀回並刪除。
+// 不寫入瀏覽器；唯一的例外是「重新整理」(components/StaleBar)：stashDrafts 暫存到這個分頁的 sessionStorage，新的頁面一載入就讀回並刪除。
 
 import { useSyncExternalStore } from "react";
+import { clearAttachments, hasAttachments } from "./attachments";
 
 /** 新對話的第一句 */
 export const NEW = "new";
@@ -34,7 +35,7 @@ export function setDraftOwner(user: string | null): void {
 
 /** 正在送出、成功後才清除的草稿：不暫存 (伺服器可能已收到，讀回來會讓人再送一次) */
 const sending = new Set<string>();
-/** 已按下「重新載入」，正在等瀏覽器離開 */
+/** 已按下「重新整理」，正在等瀏覽器離開 */
 let leaving = false;
 /** 離開時被中斷的送出 (同樣可能已送到)：還原前的文字。使用者再改這份草稿時移除 */
 const aborted = new Map<string, string>();
@@ -67,10 +68,11 @@ export function stashDrafts(): boolean {
   // 先刪掉上一次的 (那次重新載入沒有完成)：不把已送出或清掉的讀回來
   dropStash();
   const list = keptDrafts();
-  if (list.length === 0) return true;
+  // 附加的檔案放不進 sessionStorage，重新載入後要再選一次
+  if (list.length === 0) return !hasAttachments();
   try {
     globalThis.sessionStorage.setItem(STASH_KEY, JSON.stringify({ owner, drafts: list }));
-    return true;
+    return !hasAttachments();
   } catch {
     return false;
   }
@@ -144,6 +146,7 @@ export function takeChatDraft(key: string): () => void {
 export function clearChatDrafts(): void {
   drafts.clear();
   aborted.clear();
+  clearAttachments();
   cleared += 1;
   notify();
 }

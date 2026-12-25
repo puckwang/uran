@@ -93,7 +93,7 @@ export interface NoticeView {
   id: number;
   created: string;
   agent: string;
-  kind: "action" | "rule" | "parent" | "grant" | "secret" | "secret_allowed" | "secret_pushed" | "key_shape" | "draft" | "dispatch" | "dispatch_dropped" | "schedule" | "wake" | "held" | "background" | string;
+  kind: "action" | "rule" | "parent" | "grant" | "secret" | "secret_allowed" | "secret_pushed" | "key_shape" | "draft" | "dispatch" | "dispatch_dropped" | "schedule" | "flow" | "wake" | "held" | "background" | string;
   text: string;
   approval_id?: number;
   /** 相關核准的狀態 (主對話的核准在 `pending` 時可取消) */
@@ -417,6 +417,11 @@ export interface Responses {
   "GET /api/chats/events": ChatEventsPage;
   "GET /api/chats/diff": DiffView;
   "GET /api/chats/image": ImagePart;
+  "GET /api/chats/upload-part": ImagePart;
+  "POST /api/chats/upload": ChatUploaded;
+  "GET /api/chats/commands": SlashCommands;
+  "POST /api/chats/send-now": Record<string, never>;
+  "GET /api/chats/browser": BrowserView;
   "POST /api/chats/start": ChatStarted;
   "POST /api/chats/send": Record<string, never>;
   "POST /api/chats/stop": Record<string, never>;
@@ -473,18 +478,22 @@ export interface SystemApplied {
   failed?: { environment: string; reason: string }[];
 }
 
-/** GET /api/system/restart/status：重啟 core daemon 來套用設定 */
+/** GET /api/system/restart/status：套用設定，必要時重啟 core daemon */
 export interface RestartView {
-  /** 有設定要重啟才生效 */
+  /** 有設定或新版的 uran 還沒套用 */
   needed: boolean;
+  /** uran 已換成新版，執行中的還是舊版 */
+  updated: boolean;
+  /** 要重啟 core daemon 才能套用 (中斷執行中的回合)；false 為直接換上 */
+  restart: boolean;
   phase: "idle" | "waiting" | "running";
   /** 執行中的回合數 (立即重啟會中斷) */
   turns: number;
-  /** 會重建所有服務 (WebUI 登出、session 的對外連線中斷) */
+  /** 會重建共用的服務 (WebUI 登出、session 的對外連線中斷) */
   services: boolean;
   /** WebUI 的登入方式改變 (開關、網址、帳號或密碼)：要重新登入 */
   web: boolean;
-  /** 最近一次重啟；成功時 error 為 null */
+  /** 最近一次套用；成功時 error 為 null */
   last: { at_ms: number; auto: boolean; error: string | null } | null;
 }
 
@@ -644,6 +653,8 @@ export interface EnvironmentView {
   forwards: number[];
   /** SSH 登入的 key (以 /api/environments/ssh/add、remove 變更) */
   ssh: SshKeyView[];
+  /** 給 Agent 的 secret，不含值 (以 /api/environments/secrets/set、unset 變更) */
+  secrets: EnvSecretView[];
   /** Environment 層的 settings.json (與全域合併後成為容器內的 ~/.claude/settings.json) */
   settings?: string;
   /** 「讓 Agent 修改」的狀態；沒有時為 null */
@@ -677,6 +688,14 @@ export interface EnvComponentsSet {
   update: boolean;
   crates_io: boolean;
   allow_recent: boolean;
+}
+
+export interface EnvSecretView {
+  /** 環境變數的名稱 */
+  name: string;
+  about: string;
+  /** 值讀得到；false 時這個環境的回合不會開始 */
+  ready: boolean;
 }
 
 export interface SshKeyView {
@@ -724,7 +743,7 @@ export interface ClaudeProposal {
 }
 
 /** POST /api/environments/save (不含永久轉送：由轉送的 API 變更) */
-export type EnvironmentSave = Omit<EnvironmentView, "components" | "components_job" | "crates_io" | "effective_domains" | "effective_packages" | "agents" | "container" | "forwards" | "ssh" | "settings" | "claude_edit">;
+export type EnvironmentSave = Omit<EnvironmentView, "components" | "components_job" | "crates_io" | "effective_domains" | "effective_packages" | "agents" | "container" | "forwards" | "ssh" | "secrets" | "settings" | "claude_edit">;
 
 export interface AutoRunView {
   run_id: number;
@@ -1320,7 +1339,9 @@ export interface ChatView {
   report?: ChatReport | null;
   /** 這段對話開過的 Thread 數 (含已封存的) */
   threads?: number;
-  /** 回合進行中排入的訊息 (回合結束後合併成下一個回合；只有事件頁帶上) */
+  /** 流程的步驟：哪次執行、從哪段對話開始 (只有事件頁帶上) */
+  flow?: { run: number; chat?: string | null } | null;
+  /** 回合進行中排入的訊息 (Agent 做完目前這一步就收到，來不及的成為下一個回合；只有事件頁帶上) */
   queued?: QueuedView[];
   /** agent 以 Task 工具列出的計畫 (文字是 agent 寫的，core 已遮蔽、截斷，只以純文字顯示) */
   plan?: PlanView | null;
@@ -1365,6 +1386,25 @@ export interface QueuedView {
   id: number;
   text: string;
   created_ms: number;
+  /** 主對話送給這個 Thread 的：主對話的 Agent；你自己的省略 */
+  from?: string;
+}
+
+/** `POST /api/chats/upload`：一段的結果；`done`：檔案完整了 */
+export interface ChatUploaded {
+  id: string;
+  done: boolean;
+}
+
+/** `GET /api/chats/commands`：這個 Agent 的對話可以用的 `/名稱` */
+export interface SlashCommands {
+  commands: SlashCommand[];
+}
+export interface SlashCommand {
+  name: string;
+  description?: string;
+  /** 參數的說明 */
+  hint?: string;
 }
 
 /** `/api/chats/threads` */
@@ -1428,6 +1468,27 @@ export interface ImagePart {
   parts: number;
 }
 
+export interface BrowserTab {
+  id: string;
+  url: string;
+  title: string;
+}
+
+/** `GET /api/chats/browser`：Agent 正在用的瀏覽器最新的畫面；`data` (JPEG 的 base64) 只在有新的畫面時才有 */
+export interface BrowserView {
+  seq: number;
+  open: boolean;
+  /** 開著的分頁，新的在前 */
+  tabs: BrowserTab[];
+  /** 畫面是哪一個分頁 */
+  shown: string;
+  /** 你選了這個分頁；否則是最後開的 */
+  picked: boolean;
+  width: number;
+  height: number;
+  data: string | null;
+}
+
 export interface ChatEventsPage {
   chat: ChatView;
   events: ChatEvent[];
@@ -1450,6 +1511,8 @@ export interface ChatList {
   chats: ChatView[];
   /** 還有更舊的對話沒有列出 */
   truncated: boolean;
+  /** 還沒結束的流程 */
+  runs?: FlowRun[];
 }
 
 export interface ChatStarted {
@@ -1461,6 +1524,103 @@ export type UpstreamEcosystem = "npm" | "nuget";
 export const UPSTREAM_ECOSYSTEMS: readonly UpstreamEcosystem[] = ["npm", "nuget"];
 /** 上游把套件 redirect 到公有 registry 時：拒絕，或視為沒有這個套件而改查下一個上游 */
 export type PublicRedirect = "deny" | "next";
+
+/** 流程的一個步驟 (proto 的 flows.rs)；agents 空的是使用者做 */
+export interface FlowNode {
+  id: string;
+  name: string;
+  agents: string[];
+  text: string;
+  outcomes: string[];
+  /** 多個 Agent：選第一個結果的人數達到這個數字時為第一個結果 */
+  need: number | null;
+  /** 等每個連進來的步驟都做完 */
+  all: boolean;
+  /** 再做一次時用新的對話 */
+  fresh: boolean;
+  x: number;
+  y: number;
+}
+export interface FlowEdge {
+  from: string;
+  /** 步驟的 id 或 `end` */
+  to: string;
+  /** 只在選了這個結果時走；null 為每次都走 */
+  when: string | null;
+}
+export interface FlowDef {
+  start: string;
+  max_runs: number;
+  nodes: FlowNode[];
+  edges: FlowEdge[];
+}
+export interface FlowBrief {
+  id: number;
+  rev: number;
+  name: string;
+  steps: number;
+  updated_ms: number;
+}
+/** GET /api/flows/flow */
+export interface FlowView {
+  id: number;
+  rev: number;
+  name: string;
+  def: FlowDef;
+  updated_ms: number;
+}
+export type RunStatus = "running" | "waiting" | "limit" | "failed" | "stuck" | "done" | "stopped";
+export interface FlowRun {
+  id: number;
+  flow: number;
+  name: string;
+  text: string;
+  status: RunStatus | string;
+  created_ms: number;
+  updated_ms: number;
+  /** 從哪段對話開始的 */
+  chat?: string | null;
+  /** 由哪個 Agent 提出；你自己開始的沒有 */
+  agent?: string | null;
+  /** 在等你回答權限詢問的步驟對話 */
+  asks?: string | null;
+}
+/** GET /api/flows */
+export interface FlowList {
+  flows: FlowBrief[];
+  runs: FlowRun[];
+}
+export interface FlowSeat {
+  agent: string;
+  chat: string | null;
+  chat_state: string | null;
+  done: boolean;
+  outcome: string | null;
+  text: string;
+  /** 結果太多，較舊的不帶內容 */
+  cut: boolean;
+  error: string | null;
+}
+export interface FlowStep {
+  node: string;
+  name: string;
+  nth: number;
+  /** `run`、`wait` (等你)、`limit`、`failed`、`done`、`left` (跳過) */
+  state: string;
+  outcome: string | null;
+  note: string;
+  from: string[];
+  seats: FlowSeat[];
+  started_ms: number;
+  ended_ms: number | null;
+}
+/** GET /api/flows/run */
+export interface FlowRunDetail {
+  run: FlowRun;
+  def: FlowDef;
+  steps: FlowStep[];
+  ended: string[];
+}
 
 /** GET /api/schedules：一個定期排程 (`recurring`)、對話的稍後喚醒 (`wake`) 或盯的 MR (`watch`) */
 export interface ScheduleView {

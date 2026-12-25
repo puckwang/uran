@@ -76,6 +76,8 @@ pub enum Route {
     SshScan,
     SshAdd,
     SshRemove,
+    EnvSecretsSet,
+    EnvSecretsUnset,
     EnvClaudeSave,
     EnvClaudeEdit,
     EnvClaudeEditStop,
@@ -113,6 +115,7 @@ pub enum Route {
     ChatsEvents,
     ChatsDiff,
     ChatsImage,
+    ChatsBrowser,
     ChatsThreads,
     ChatsStart,
     ChatsSend,
@@ -123,7 +126,19 @@ pub enum Route {
     ChatsReopen,
     ChatsRename,
     ChatsUnqueue,
+    ChatsSendNow,
+    ChatsCommands,
+    ChatsUpload,
+    ChatsUploadRead,
     ChatsPermit,
+    /// 流程 (`docs/web/flows.md`)：清單、一個流程、一次執行、儲存、刪除、開始、執行的動作
+    Flows,
+    FlowsGet,
+    FlowsRun,
+    FlowsSave,
+    FlowsRemove,
+    FlowsStart,
+    FlowsAct,
     /// 排程 (`docs/web/schedules.md`)：清單、新增與修改、暫停等動作
     Schedules,
     SchedulesSave,
@@ -180,6 +195,8 @@ pub const TASK_BODY: usize = 192 * 1024;
 pub const CSP_BODY: usize = 8 * 1024;
 /// Secret：值 4095 bytes + 名稱與 JSON (跳脫後最多約兩倍)
 pub const SECRET_BODY: usize = 8 * 1024;
+/// 給 agent 的 secret：值與說明
+pub const ENV_SECRET_BODY: usize = 12 * 1024;
 /// 儲存設定：最多 64 個鍵，清單最多 100 項
 pub const CONFIG_BODY: usize = 64 * 1024;
 /// 學習模式的勾選：最多 500 個套件 (名稱最長 254 bytes)
@@ -188,8 +205,12 @@ pub const LEARN_BODY: usize = 160 * 1024;
 pub const DOCUMENT_BODY: usize = 192 * 1024;
 /// 批次分派：50 項 (專案最長 255 bytes) 與內文 16 KiB (跳脫後最多約兩倍)
 pub const DISPATCH_BODY: usize = 64 * 1024;
+/// 流程：30 個步驟，每個 4 KiB 的文字 (跳脫後最多約兩倍) 加上名稱、Agent、結果與連線
+pub const FLOW_BODY: usize = 320 * 1024;
 /// Environment：4 個清單各最多 500 項 (每項 ≤ 254 bytes) 與 CLAUDE.md
 pub const ENVIRONMENT_BODY: usize = 1024 * 1024;
+/// 上傳檔案的一段
+pub const UPLOAD_BODY: usize = 704 * 1024;
 /// 使用者層級的 CLAUDE.md、settings.json (256 KB)
 pub const CLAUDE_BODY: usize = 640 * 1024;
 /// Agent 的設定：最多 20 條規則 (每條 200 個專案或群組)
@@ -207,13 +228,13 @@ impl Route {
             | MarketBrowse | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview | SystemApply
             | ForwardStart | ForwardDb | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck
             | SessionsRevoke | Stream | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend
-            | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsUnqueue | ChatsPermit | UpstreamsAdd
-            | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | PermissionsSet | ReposRemove | MirrorsDelete
-            | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct | SshScan
-            | SshAdd | SshRemove | SystemRestart | EnvComponentsSave | EnvComponentVersions | EnvComponentsCheck
-            | ConfirmationsAct | ConfirmationsChange | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude => {
-                Method::POST
-            }
+            | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsUnqueue | ChatsSendNow | ChatsUpload
+            | ChatsPermit | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | PermissionsSet
+            | ReposRemove | MirrorsDelete | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen
+            | SchedulesSave | SchedulesAct | SshScan | FlowsSave | FlowsRemove | FlowsStart | FlowsAct | SshAdd
+            | SshRemove | EnvSecretsSet | EnvSecretsUnset | SystemRestart | EnvComponentsSave
+            | EnvComponentVersions | EnvComponentsCheck | ConfirmationsAct | ConfirmationsChange | ChatsResumeNow
+            | ChatsResumeCancel | SystemUpdateClaude => Method::POST,
             _ => Method::GET,
         }
     }
@@ -229,6 +250,8 @@ impl Route {
             Route::AddTask => TASK_BODY,
             Route::CspReport => CSP_BODY,
             Route::SecretsSet => SECRET_BODY,
+            // 值 4095 bytes 與說明 200 字元 (跳脫後)
+            Route::EnvSecretsSet => ENV_SECRET_BODY,
             Route::ConfigSave | Route::ConfigCheck => CONFIG_BODY,
             // 批次移除套件：同學習模式的勾選，最多 500 筆
             Route::LearnApply | Route::PackagesRemove | Route::PermissionsSet => LEARN_BODY,
@@ -239,6 +262,8 @@ impl Route {
             Route::ChatsStart | Route::ChatsSend => DOCUMENT_BODY,
             // 排程的文字 8 KiB
             Route::SchedulesSave => DISPATCH_BODY,
+            Route::FlowsSave | Route::FlowsAct => FLOW_BODY,
+            Route::FlowsStart => DISPATCH_BODY,
             // 20 筆 × 2000 bytes (跳脫後最多約兩倍)
             Route::ConfirmationsChange => DOCUMENT_BODY,
             // 私有 registry：CA 64 KiB (換行跳脫後最多約兩倍) 與憑證
@@ -248,6 +273,8 @@ impl Route {
             // GitLab 的留言與描述 64 KiB (跳脫後最多約兩倍)
             Route::GitLabUpdate => DOCUMENT_BODY,
             Route::EnvironmentSave => ENVIRONMENT_BODY,
+            // 一段 512 KiB，base64 後約 683 KiB
+            Route::ChatsUpload => UPLOAD_BODY,
             Route::ClaudeSave | Route::EnvClaudeSave => CLAUDE_BODY,
             Route::AgentSave => AGENT_BODY,
             r if r.method() == Method::POST => SMALL_BODY,
@@ -312,6 +339,8 @@ impl Route {
                 | GitLabWatchList
                 | ChatsThreads
                 | Schedules
+                | Flows
+                | FlowsRun
                 | Confirmations
         )
     }
@@ -326,6 +355,7 @@ impl Route {
             Route::AuditRecords => Some(&["kind", "days", "q", "agent", "page", "size"]),
             Route::AuditHost => Some(&["days", "q", "category", "origin", "event", "page", "size"]),
             Route::Logs => Some(&["service", "lines"]),
+            Route::FlowsGet | Route::FlowsRun => Some(&["id"]),
             Route::AgentDetail => Some(&["name"]),
             Route::Dashboard => Some(&["range"]),
             Route::Usage => Some(&["range"]),
@@ -334,6 +364,9 @@ impl Route {
             Route::ChatsEvents => Some(&["id", "after", "before"]),
             Route::ChatsDiff => Some(&["id", "repo"]),
             Route::ChatsImage => Some(&["id", "seq", "n", "part"]),
+            Route::ChatsCommands => Some(&["agent"]),
+            Route::ChatsUploadRead => Some(&["id", "part"]),
+            Route::ChatsBrowser => Some(&["id", "after", "tab"]),
             Route::GitLabList => Some(&[
                 "kind",
                 "state",
@@ -365,7 +398,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 121] = [
+pub const FIXED: [(&str, Route); 135] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -401,6 +434,8 @@ pub const FIXED: [(&str, Route); 121] = [
     ("/api/environments/ssh/scan", Route::SshScan),
     ("/api/environments/ssh/add", Route::SshAdd),
     ("/api/environments/ssh/remove", Route::SshRemove),
+    ("/api/environments/secrets/set", Route::EnvSecretsSet),
+    ("/api/environments/secrets/unset", Route::EnvSecretsUnset),
     ("/api/agents/rename", Route::AgentRename),
     ("/api/tasks/mr", Route::TaskMr),
     ("/api/tasks/dispatch", Route::TaskDispatch),
@@ -454,6 +489,7 @@ pub const FIXED: [(&str, Route); 121] = [
     ("/api/chats/events", Route::ChatsEvents),
     ("/api/chats/diff", Route::ChatsDiff),
     ("/api/chats/image", Route::ChatsImage),
+    ("/api/chats/browser", Route::ChatsBrowser),
     ("/api/chats/threads", Route::ChatsThreads),
     ("/api/chats/start", Route::ChatsStart),
     ("/api/chats/send", Route::ChatsSend),
@@ -464,7 +500,18 @@ pub const FIXED: [(&str, Route); 121] = [
     ("/api/chats/reopen", Route::ChatsReopen),
     ("/api/chats/rename", Route::ChatsRename),
     ("/api/chats/unqueue", Route::ChatsUnqueue),
+    ("/api/chats/send-now", Route::ChatsSendNow),
+    ("/api/chats/commands", Route::ChatsCommands),
+    ("/api/chats/upload", Route::ChatsUpload),
+    ("/api/chats/upload-part", Route::ChatsUploadRead),
     ("/api/chats/permit", Route::ChatsPermit),
+    ("/api/flows", Route::Flows),
+    ("/api/flows/flow", Route::FlowsGet),
+    ("/api/flows/run", Route::FlowsRun),
+    ("/api/flows/save", Route::FlowsSave),
+    ("/api/flows/remove", Route::FlowsRemove),
+    ("/api/flows/start", Route::FlowsStart),
+    ("/api/flows/act", Route::FlowsAct),
     ("/api/schedules", Route::Schedules),
     ("/api/schedules/save", Route::SchedulesSave),
     ("/api/schedules/act", Route::SchedulesAct),

@@ -23,8 +23,8 @@ import { formatDuration, secondsLeft } from "../lib/usage";
 import { FORWARD_MAX, forwardable, forwardPeriod, stopBody } from "../lib/forwards";
 import { matchText, useFilteredPage } from "../lib/paging";
 import { href, type SettingsSection } from "../lib/router";
-import { GITHUB_TOKEN_URL, GITLAB_FINE_GRAINED, gitlabTokenUrl } from "../lib/tokens";
-import { buildChanges, changedRows, checkSecret, configClash, draftOf, draftText, FORMS, HELP, MAX_TEXT, pendingTip, PERM_OPTIONS, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
+import { GITHUB_APP_URL, GITHUB_TOKEN_URL, GITLAB_FINE_GRAINED, gitlabTokenUrl } from "../lib/tokens";
+import { buildChanges, secretValue, changedRows, checkSecret, configClash, draftOf, draftText, FORMS, HELP, MAX_TEXT, pendingTip, PERM_OPTIONS, riskOf, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
 import { rebase, type ServerDraft } from "../lib/serverDraft";
 import { useTick } from "../lib/stamp";
 import { useTight } from "../lib/viewport";
@@ -42,10 +42,11 @@ const SECTIONS: { id: SettingsSection; label: string; sub?: boolean }[] = [
   { id: "general", label: "一般" },
   { id: "modes", label: "工作模式" },
   { id: "queue", label: "任務佇列" },
-  { id: "agent", label: "Agent" },
+  { id: "agent", label: "Agent 共用設定" },
   { id: "gitlab", label: "GitLab" },
   { id: "gitlab-mr", label: "MR、Issue", sub: true },
   { id: "gitlab-push", label: "Push 與留言", sub: true },
+  { id: "github", label: "GitHub" },
   { id: "permissions", label: "權限" },
   { id: "rules", label: "內建規則", sub: true },
   { id: "db", label: "資料庫" },
@@ -939,8 +940,8 @@ function entryOf(r: Row, entries: ReadonlyMap<string, ConfigEntry>): ConfigEntry
 /** GitLab 的設定 (GitLab 的三個項目與任務佇列)：儲存前檢查會不會停止處理 GitLab 任務、觸發者旁顯示條款風險 */
 const GITLAB_FORMS: readonly FormSection[] = ["gitlab", "gitlab-mr", "gitlab-push", "queue"];
 
-/** GitLab 的列名 (startNeeded 加的前綴)：收緊由執行中的 daemon 立即採用，其他在 uran start 後生效 */
-const gitlabKey = (item: string) => item.startsWith("GitLab ");
+/** GitLab、GitHub 的列名 (startNeeded 加的前綴)：收緊由執行中的 daemon 立即採用，其他在 uran start 後生效 */
+const gitlabKey = (item: string) => item.startsWith("GitLab ") || item.startsWith("GitHub ");
 
 /** 設定讀取失敗：原因與重試，取代整個表單 */
 function FormFailed({ error, onRetry }: { error: string; onRetry: () => void }) {
@@ -1005,7 +1006,7 @@ function ConfigForm({ section, head, onSaved }: { section: FormSection; head?: R
   const write = async (changes: ConfigChange[]) => {
     const need = startNeeded(changed);
     const commit = async () => {
-      const ok = await save.run(() => api<ConfigSaved>("/api/settings/config", { method: "POST", body: { changes } }), need.length === 0 ? "已儲存" : need.some(gitlabKey) ? "已儲存；收緊的立即生效，其他重啟後生效" : "已儲存；重啟後才會生效");
+      const ok = await save.run(() => api<ConfigSaved>("/api/settings/config", { method: "POST", body: { changes } }), need.length === 0 ? "已儲存" : need.some(gitlabKey) ? "已儲存；收緊的立即生效，其他套用後生效" : "已儲存；套用後才會生效");
       if (ok) {
         stored();
         setForm((f) => ({ ...f, base: draft }));
@@ -1063,6 +1064,7 @@ function ConfigForm({ section, head, onSaved }: { section: FormSection; head?: R
             {!data && loading && <FormSkeleton rows={g.rows.length} />}
             {(data || !loading) && g.rows.map((r) => {
               const e = entryOf(r, entries);
+              const risk = e === undefined ? null : riskOf(r.key, draft[r.key] ?? "");
               const row = (
                 <FormRow key={r.key} label={r.label} labelId={rowId(r.key)} error={errors[r.key] ?? live[r.key]} help={HELP[r.key]}>
                   <Control row={r} entry={e} value={draft[r.key] ?? ""} onChange={(v) => setForm((f) => ({ ...f, draft: { ...f.draft, [r.key]: v } }))} />
@@ -1071,11 +1073,21 @@ function ConfigForm({ section, head, onSaved }: { section: FormSection; head?: R
                       <GitLabTokenLink base={typeof draft["gitlab.url"] === "string" ? draft["gitlab.url"] : null} />
                     </span>
                   )}
+                  {r.key === "github.app_id" && (
+                    <span className="frow-t">
+                      <TokenLink href={GITHUB_APP_URL} label="建立 App" tip={APP_TIP} />
+                    </span>
+                  )}
+                  {risk !== null && (
+                    <span className="frow-w" role="status">
+                      {risk}
+                    </span>
+                  )}
                   {e?.pending && (
                     <>
                       <span className="pend">
                         <Icon name="refresh" />
-                        待確認
+                        要在終端機確認
                         <Tip tone="info" text={pendingTip(e.proposed)} />
                       </span>
                       <PlainBtn className="linkbtn" busy={cancel.busy} onClick={() => void onCancel(r)}>
@@ -1158,7 +1170,7 @@ const DB_FORWARD_HELP =
   "把內建的 PostgreSQL 轉到主機的 127.0.0.1，用 TablePlus、DBeaver 或 psql 開啟。\n帳號 agent_db_user，資料庫 agent_db；密碼用終端機的 uran db url 取得。\n暫時轉送到期後停止；永久轉送在重啟後仍會轉送。停用資料庫時一併移除。";
 
 /** 資料庫未啟用時轉送區停用 (標題旁的 `!`) */
-export const DB_OFF_HELP = "先啟用資料庫並重啟，才能轉送。";
+export const DB_OFF_HELP = "先啟用資料庫並套用，才能轉送。";
 
 /** 資料庫分頁：轉送到主機 (暫時或永久；預設關閉) */
 function DbForward({ enabled }: { enabled: boolean }) {
@@ -1273,14 +1285,17 @@ const SECRET_HELP: Record<string, string> = {
   "claude-oauth-token": "Claude 訂閱的 OAuth token，也可以在容器內 /login。\n只能更換；刪除用終端機的 uran secret unset。",
   github: "Agent 用的 GitHub fine-grained PAT，只給 https://github.com。\n只能更換；刪除用終端機的 uran secret unset。",
   "gitlab-bot-token": "GitLab bot 的 token，Agent 拿不到。\n只能更換；刪除用終端機的 uran secret unset。",
+  "github-app-key": "GitHub App 的私鑰，貼上下載的 .pem 檔全文。只留在主機，Agent 拿不到。\n只能更換；刪除用終端機的 uran secret unset。",
 };
 
+const APP_TIP = "在 GitHub 建立 App，需要的權限已經選好；名稱要改成沒人用過的。\n建立後：\n1. 把 App ID 填到這裡。\n2. 產生 private key，貼到「Secret」頁的 github-app-key。\n3. 把 App 安裝到要用的 repo。";
+
 /** 建立 token 的外部連結 (新分頁) */
-function TokenLink({ href, tip }: { href: string; tip: string }) {
+function TokenLink({ href, tip, label = "建立 token" }: { href: string; tip: string; label?: string }) {
   return (
     <span className="tok-link">
       <a href={href} target="_blank" rel="noopener noreferrer">
-        建立 token
+        {label}
       </a>
       <Tip tone="info" text={tip} />
     </span>
@@ -1314,7 +1329,7 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
   const onSave = async () => {
     const local: Record<string, string> = {};
     for (const n of SECRET_NAMES) {
-      const v = draft[n]!;
+      const v = secretValue(n, draft[n]!);
       const e = v === "" ? null : checkSecret(v);
       if (e) local[n] = e;
     }
@@ -1323,7 +1338,7 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
     await save.run(async () => {
       try {
         for (const n of SECRET_NAMES) {
-          const value = draft[n]!;
+          const value = secretValue(n, draft[n]!);
           if (value === "") continue;
           await api("/api/settings/secrets", { method: "POST", body: { name: n, value } });
           // 寫入成功的立即清掉 (記憶體中也不留)
@@ -1333,7 +1348,7 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
         reload();
         onSaved();
       }
-    }, "已儲存；重啟後才會生效");
+    }, "已儲存；套用後才會生效");
   };
 
   return (
@@ -1354,7 +1369,7 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
                   aria-labelledby={rowId(n)}
                   name={n}
                   value={draft[n]}
-                  maxLength={4095}
+                  maxLength={n === "github-app-key" ? 8192 : 4095}
                   placeholder={st?.set ? "輸入新值以更換" : "輸入新值"}
                   autoComplete="new-password"
                   spellCheck={false}

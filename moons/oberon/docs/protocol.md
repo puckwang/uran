@@ -2,7 +2,7 @@
 
 core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/tmp/oberon/control.sock`，0600。
 
-oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命令列引數，結果是 stdout 的一行 JSON 與 exit code，見 [github-fetch](architecture.md#github-fetch)。
+`github-fetch` 不使用控制通道：參數是唯一的命令列引數，結果是 stdout 的一行 JSON 與 exit code，見 [github-fetch](architecture.md#github-fetch)。
 
 - **連線**：一次只有一條
     - 已有連線時，新的連線直接關閉
@@ -186,7 +186,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
         - `failed_job_count`、`failed_jobs` (`id`、`name`、`stage`、`reason`、`allow_failure`，最多 20 個)、`job_logs` (以 job id 為鍵；前 3 個不允許失敗的，最後 40 行、約 4 KiB、每行 ≤ 512 位元組)、`jobs_note` (讀不到的原因) 只在 `offset` 為 0 時
         - `pipeline`、`tests` (`total`、`success`、`failed`、`skipped`、`error`)、`suites` (最多 100 個、合計約 8 KiB) 只在 `offset` 為 0 時
         - `failure_count`、`failures`：`failed` 或 `error` 的測試，`output` ≤ 2 KiB；`next_offset`
-        - 來源為 pipeline 的 `test_report`
+        - 來源為 pipeline 的 `test_report`；讀不到時 (`offset` 為 0) 原因在 `tests_note`，沒有 `tests`、`suites`、`failure_count`、`failures`
         - pipeline 在 fork 執行 (`project_id` 不同) 時不讀 report 與 job：只有 `pipeline` 與說明的 `note`
         - 需要 `allow.review_mr`
 - `search_code` (`project`、`query`)：`query` 2..=200 字元，不可有控制字元
@@ -287,7 +287,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
         - 保留其他既有的 reviewer
 - `push` (`agent`、`project_id`、`branch`)
     - `repo`：agent 資料夾內的相對路徑，core 確認是這個 agent 登記的 repo
-    - `secret_digests`：`len`、`rk`、`sha256`，最多 1000 筆
+    - `secret_digests`：`len`、`rk`、`sha256`，最多 6000 筆
         - `rk` 為 mod 2^32、base 257 的 rolling hash
     - `allow_ci`：必填，改到 CI 已核准
     - `allow_large`：選用，使用者已核准空專案的第一次 push 或超過一般上限
@@ -364,7 +364,7 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - `labels`：專案可用的 label (含上層群組的) 的名稱、顏色、說明，最多 200 個；`search` (1..=100 字元) 只取符合的，`more` 表示可能還有更多
     - `overview`：描述、屬性 (assignee、reviewer、label、milestone、到期日)、討論串 (`discussion_id`、`resolvable`、`resolved`、留言的 `note_id`、`author`、`created_at`、`body`、`internal`、`file`、`line`)；MR 另有 `source_branch`、`target_branch`、`sha`、`detailed_merge_status`、`head_pipeline`、核准數與核准者、`force_remove_source_branch`
         - `description_stripped`：描述有不可見的字元被移除 (例如組合 emoji 的 ZWJ)；以這份描述 `edit` 會從 GitLab 移除它們
-    - `pipelines`：`jobs` 最多 100 個，`jobs_more` 表示可能還有更多；在 fork 執行的 pipeline 標 `fork`，不讀它的 job，`retry_pipeline` 也拒絕
+    - `pipelines`：`jobs` 最多 100 個，`jobs_more` 表示可能還有更多；讀不到 job 時原因在 `jobs_error`，`items` 照列；在 fork 執行的 pipeline 標 `fork`，不讀它的 job，`retry_pipeline` 也拒絕
 - `web_milestones` (`project_id`、`search`)：專案可用的 milestone (含上層群組的)，只列進行中的，最多 100 個；`search` (1..=100 字元) 只取符合的
     - `result`：`items` (`id`、`title`、`group`：是群組的)、`more` (可能還有更多)、`project_id`、`path` (core 再確認範圍)
 - `web_mine` (`tab`)：`review`、`mine`、`assigned`、`mention`，每個最多 50 筆，欄位同 `web_list`
@@ -380,6 +380,26 @@ oberon-github 的 `github-fetch` 不使用控制通道：參數是唯一的命�
     - `labels` 的 `add` 先確認專案有這個 label，不存在時拒絕 (GitLab 會自動建立)
     - `edit` 帶 `updated_at`，GitLab 上較新時回 `conflict`
     - `result`：`ok`，或 GitLab 的錯誤 (狀態碼與訊息，≤ 500 字元)
+
+### GitHub 的請求
+
+`oberon serve-github` 使用同樣的連線、格式與回覆，沒有事件中的 `new_task`、`poll`。只有下列 op。
+
+除了 `mirror_remove`，每個請求都帶 `jwt` (core 剛簽的 JWT)。以 `project_id` 操作的另帶 `path` (`owner/repo`)。`project_id` 是 GitHub 的 repo id 加 2^52。
+
+- `init` (`jwt`、`app_id`、`scope`、`allow`、`branch_prefix`、`extra_branch_prefixes`、`force_push_branches`、`keep_repo_claude`)
+    - `scope`：`groups` 為擁有者，`project_paths` 為 `owner/repo`；不接受 `project_ids`
+    - `allow`：`clone`、`push`、`create_mr`，缺一就拒絕
+    - 先以 `GET /app` 確認 JWT 屬於 `app_id`
+    - `result`：`{"app": "<App 名稱>"}`
+- `resolve_project` (`project`、選用 `purpose`：`link`、`create_mr`)
+    - `result`：`{"project_id", "path": "github:<owner>/<repo>", "public"}`
+- `clone`、`push`：參數與結果同上面的同名 op
+    - `push` 另有選用的 `allow_public` (預設 `false`)：repo 是公開的而沒有它時，不推送，回報需要核准
+- `create_mr` (`project_id`、`branch`、`title`、`description`、選用 `target_branch`、`allow_public`)
+    - 公開的 repo 沒有 `allow_public` 時拒絕
+    - `result`：`{"iid", "web_url"}`；已有相同的 PR 時加上 `"existing": true`
+- `mirror_remove` (`project_id`)：同上
 
 ## 事件
 

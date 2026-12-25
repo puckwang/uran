@@ -1,4 +1,4 @@
-// hash 路由：#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system、#/usage、#/agents[/<名稱>[?section=<區塊>]]、#/chats (全部對話)[/<對話 id>[?side=<Thread id>|approvals (右分割)]|/new[?agent=<名稱>]]、#/tasks[?id=<id> (右側面板)&status=&q=]、#/schedules、#/approvals、#/environments[/<名稱>|/_new]、
+// hash 路由：#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system、#/usage、#/flows[/<id>|/new|/run-<id>]、#/agents[/<名稱>[?section=<區塊>]]、#/chats (全部對話)[/<對話 id>[?side=<Thread id>|approvals (右分割)]|/new[?agent=<名稱>]]、#/tasks[?id=<id> (右側面板)&status=&q=]、#/schedules、#/approvals、#/environments[/<名稱>|/_new]、
 // #/approvals[?status=&kind=&agent=&q=]、#/gitlab[?kind=&state=&project=&q=&item=&tab=]、#/audit/<分頁>[?q=關鍵字]、#/settings/<分頁> (預設 general)、#/settings/claude/<memory|settings|statusline> (整頁編輯)
 
 import { useEffect, useState } from "react";
@@ -7,7 +7,7 @@ import { CHAT_ID_RE } from "./chat";
 import { holdLeave, takeDiscarded } from "./unsaved";
 import { gitlabQuery, gitlabSearch, type GitLabQuery } from "./gitlab";
 
-export type SettingsSection = "general" | "modes" | "queue" | "agent" | "gitlab" | "gitlab-mr" | "gitlab-push" | "permissions" | "rules" | "db" | "webui" | "network" | "packages" | "registries" | "secrets" | "claude" | "mirror" | "version";
+export type SettingsSection = "general" | "modes" | "queue" | "agent" | "gitlab" | "gitlab-mr" | "gitlab-push" | "github" | "permissions" | "rules" | "db" | "webui" | "network" | "packages" | "registries" | "secrets" | "claude" | "mirror" | "version";
 
 export type AuditTab = "summary" | "host" | "tasks" | "tools" | "rejected" | "hosts" | "packages" | "runs" | "daemon";
 
@@ -20,6 +20,8 @@ export type Route =
   | { page: "system" }
   /** 用量分析 (#/usage) */
   | { page: "usage" }
+  /** 流程 (#/flows[/<id>|/new|/run-<執行 id>])：open 為 null 時只有清單 */
+  | { page: "flows"; open: FlowOpen | null }
   /** 排程 (#/schedules) */
   | { page: "schedules" }
   | { page: "agents" }
@@ -42,6 +44,8 @@ export type Route =
   | { page: "claudeFile"; file: ClaudeFile }
   /** GitLab 頁 (`?kind=&state=&project=&q=&item=`) */
   | { page: "gitlab"; query: GitLabQuery };
+
+export type FlowOpen = { kind: "flow"; id: number } | { kind: "new" } | { kind: "run"; id: number };
 
 export type ClaudeFile = ClaudeUserFile;
 
@@ -141,7 +145,7 @@ function taskSearch(id: number | null, f: TaskQuery | undefined): string {
 
 export type Page = Route["page"];
 
-export const SECTIONS: readonly SettingsSection[] = ["general", "modes", "queue", "agent", "gitlab", "gitlab-mr", "gitlab-push", "permissions", "rules", "db", "webui", "network", "packages", "registries", "secrets", "claude", "mirror", "version"];
+export const SECTIONS: readonly SettingsSection[] = ["general", "modes", "queue", "agent", "gitlab", "gitlab-mr", "gitlab-push", "github", "permissions", "rules", "db", "webui", "network", "packages", "registries", "secrets", "claude", "mirror", "version"];
 export const AUDIT_TABS: readonly AuditTab[] = ["summary", "host", "tasks", "tools", "rejected", "hosts", "packages", "runs", "daemon"];
 /** 帶入的關鍵字上限 (與稽核查詢相同) */
 const MAX_Q = 100;
@@ -196,6 +200,13 @@ export function parseRoute(hash: string): Route {
     case "usage":
     case "schedules":
       return sub === "" ? { page } : { page: "overview" };
+    case "flows": {
+      if (sub === "") return { page, open: null };
+      if (sub === "new") return { page, open: { kind: "new" } };
+      const m = /^(run-)?(.+)$/.exec(sub);
+      if (!m || !ID_RE.test(m[2]!)) return { page: "overview" };
+      return { page, open: { kind: m[1] ? "run" : "flow", id: Number(m[2]) } };
+    }
     // 舊的 Auto 頁 (已移除)：任務頁
     case "auto":
       return sub === "" ? { page: "tasks", id: null, filter: { ...TASK_QUERY } } : { page: "overview" };
@@ -269,6 +280,8 @@ export function href(route: Route): string {
       return `#/approvals${approvalSearch(route.filter)}`;
     case "tasks":
       return `#/tasks${taskSearch(route.id, route.filter)}`;
+    case "flows":
+      return route.open === null ? "#/flows" : `#/flows/${route.open.kind === "new" ? "new" : route.open.kind === "run" ? `run-${route.open.id}` : route.open.id}`;
     case "chats":
       return route.id === null ? "#/chats" : `#/chats/${route.id}${route.side ? `?side=${route.side}` : ""}`;
     case "newChat":

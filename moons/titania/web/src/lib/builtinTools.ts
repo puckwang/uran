@@ -32,5 +32,5 @@ export const BUILTIN_TOOLS: readonly string[] = [
   "Write",
 ];
 
-export const DISABLED_TOOLS_HELP =
-  "勾選的 tool，這個 Agent 不能用，也省下說明的 token。下一個 session 或回合生效。\nuran 已禁止的 tool 不能在這裡打開。";
+export const TOOLS_HELP =
+  "取消勾選後，這個 Agent 就不能用，也省下說明的 token。預設全部可用；下一個 session 或回合生效。\nuran 已禁止的 tool，勾選了也不能用。";

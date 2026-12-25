@@ -2,13 +2,13 @@
 
 `settings.toml` 中 `gitlab.*` 的設定鍵與 oberon 容器。其他設定見 [configuration.md](../configuration.md)。
 
-執行中的 core daemon 以「啟動時的設定」與「目前存檔的設定」中較嚴格的一方處理請求：
+執行中的 core daemon 以「套用中的設定」與「目前存檔的設定」中較嚴格的一方處理請求：
 
 | 變更 | 生效 |
 |---|---|
 | 收緊：關閉 `enabled`、`allow.*`、`allow_untrusted_creators`；移除觸發者、信任的使用者、範圍；加入排除；`approval.*` 改回 `ask`；`force_push`、`comment_any`、`read_mr_out_of_scope`、`large_mr`、`push_foreign`、`push_key_shapes`、`push_secrets`、`comment_filters` 變嚴；移除 `push_ci_merge_base`、`push_merge_own_only` 的專案；`max_changed_files` 變小；開啟 `mr.comment_draft`；`comment_visibility` 改回 `internal` | 存檔後立即生效：新任務、已排入與進行中的任務 (claim、checkout、留言、push) 都依新的設定檢查，不再符合的任務留在佇列 |
-| 改變 `url` | 立即停止處理 GitLab，下次 `uran start` 以新的值啟動 |
-| 放寬與其他欄位 (含 `repo_claude.keep` 移除項目) | 下次 `uran start` 生效 |
+| 改變 `url` | 立即停止處理 GitLab，下次 `uran start` 重啟 core daemon 並以新的值啟動 |
+| 放寬與其他欄位 (含 `repo_claude.keep` 移除項目) | 下次 `uran start` 生效，不重啟 core daemon；執行中的回合之後的操作也依新的設定 |
 | 設定讀不到 | 停止處理 GitLab |
 
 - `gitlab.enabled` (預設 `false`)：為 `true` 且已設定 `gitlab-bot-token` 時，`uran start` 才啟動 oberon 與 egress-oberon
@@ -54,7 +54,7 @@
 - `gitlab.since` (預設 第一次啟用時自動寫入)：例：`2026-11-27T00:00:00.000Z`
     - 之前建立的 To-Do、加上的 label 不處理
 - `gitlab.poll_interval` (預設 `60`)：輪詢間隔，60..3600 秒
-- `gitlab.mirror_retention_days` (預設 `30`)：沒有 repo 使用、超過這麼多天沒有 fetch 的 mirror，daemon 自動刪除，0..3650，`0` 為不自動刪除 ([mirror](#agent-的-repo))
+- `gitlab.mirror_retention_days` (預設 `30`)：沒有 repo 使用、超過這麼多天沒有 fetch 的 mirror，daemon 自動刪除，0..3650，`0` 為不自動刪除 ([mirror](#agent-的-repo))；也用於 GitHub 的 mirror
 - `gitlab.branch_prefix` (預設 `uran/`)：這個前綴或 `gitlab.extra_branch_prefixes` 開頭的既有分支視為 uran 的，可直接推
     - 小寫，以 `/` 或 `-` 結尾；改變需 `--yes`
     - 例外是別人開的 MR 的來源分支

@@ -633,6 +633,23 @@ async fn control_channel_init_comment_and_events() {
         let v = call(&mut cw, &mut cr, bad).await;
         assert_eq!((v["id"].as_u64(), v["ok"].as_bool()), (Some(4), Some(false)), "{bad}");
     }
+    // 給 agent 的 secret 很多時 push 仍可用 (一行放得下)；超過時說明原因
+    let digest = json!({"len": 4095, "rk": u32::MAX, "sha256": "a".repeat(64)});
+    for (n, refused) in [(6000, false), (6001, true)] {
+        let v = call(
+            &mut cw,
+            &mut cr,
+            &json!({"id": 4, "op": "push", "args": {"agent": "main", "project_id": 7, "repo": "r", "branch": "uran/x",
+                "secret_digests": vec![&digest; n], "allow_ci": false}})
+            .to_string(),
+        )
+        .await;
+        let e = v["error"].as_str().unwrap();
+        assert!(
+            e != "invalid arguments" && e.contains("too many secrets") == refused,
+            "{n}: {e}"
+        );
+    }
     let v = call(
         &mut cw,
         &mut cr,
@@ -5441,6 +5458,7 @@ async fn up_to_date_branches_need_no_approval() {
             allow_force: false,
             expect_replaces: None,
             allow_foreign,
+            allow_public: false,
             own_head: None,
             confirm,
             notify_shapes: false,
@@ -5519,6 +5537,7 @@ async fn pushes_reuse_the_mirror_without_skipping_checks() {
             allow_force: false,
             expect_replaces: None,
             allow_foreign: false,
+            allow_public: false,
             own_head: None,
             confirm: true,
             notify_shapes: false,
@@ -5600,6 +5619,7 @@ async fn secrets_from_a_merged_branch_are_refused_and_marked() {
         allow_force: false,
         expect_replaces: None,
         allow_foreign: false,
+        allow_public: false,
         own_head: None,
         confirm: false,
         notify_shapes: false,
@@ -5661,6 +5681,7 @@ async fn secrets_outside_the_diff_are_refused() {
             allow_force: false,
             expect_replaces: None,
             allow_foreign: false,
+            allow_public: false,
             own_head: None,
             confirm: true,
             notify_shapes: true,
@@ -5778,6 +5799,7 @@ async fn configured_secrets_are_pushed_only_with_an_approval_of_the_same_places(
             allow_force: false,
             expect_replaces: None,
             allow_foreign: false,
+            allow_public: false,
             own_head: None,
             confirm: false,
             notify_shapes: false,
@@ -6003,6 +6025,7 @@ async fn fork_mrs_do_not_block_branches_of_the_same_name() {
                 allow_force: false,
                 expect_replaces: None,
                 allow_foreign: false,
+                allow_public: false,
                 own_head: None,
                 confirm: false,
                 notify_shapes: false,
@@ -6028,6 +6051,66 @@ async fn fork_mrs_do_not_block_branches_of_the_same_name() {
             None => assert_eq!(v["result"]["iid"], 13, "{v}"),
             Some(e) => assert!(v["error"].as_str().unwrap_or_default().contains(e), "{mrs}: {v}"),
         }
+    }
+}
+
+/// 讀不到 test report (token 沒有 Pipeline 權限)：第一頁照樣回傳 pipeline 與 job，不寫成 0 個失敗；之後的頁為錯誤
+#[tokio::test]
+async fn reports_without_the_test_report_keep_the_pipeline() {
+    for jobs_ok in [true, false] {
+        let s = MockServer::start().await;
+        project7(&s).await;
+        mount(
+            &s,
+            "GET",
+            "/api/v4/projects/7/merge_requests/3",
+            ok(json!({"iid": 3, "title": "t", "state": "opened",
+                "author": {"id": 1, "username": "alice"}, "sha": null, "source_branch": "f", "target_branch": "main",
+                "head_pipeline": {"id": 50, "project_id": 7, "status": "failed", "sha": "e".repeat(40),
+                    "yaml_errors": "token: glpat-abcdefghijklmnopqrst"}})),
+        )
+        .await;
+        let forbidden = || ResponseTemplate::new(403);
+        mount(&s, "GET", "/api/v4/projects/7/pipelines/50/test_report", forbidden()).await;
+        let jobs = if jobs_ok {
+            ok(json!([{"id": 61, "name": "lint", "stage": "test", "status": "failed", "allow_failure": true}]))
+        } else {
+            forbidden()
+        };
+        mount(&s, "GET", "/api/v4/projects/7/pipelines/50/jobs", jobs).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let link = link(tmp.path());
+        let (mut w, mut r) = connect(&link, &s, cfg(&s.uri())).await;
+        let req = |offset: u64| {
+            json!({"id": 2, "op": "read_reports",
+                "args": {"kind": "mr", "project_id": 7, "iid": 3, "offset": offset}})
+            .to_string()
+        };
+        let v = call(&mut w, &mut r, &req(0)).await;
+        let out = &v["result"];
+        assert_eq!(out["pipeline"]["status"], "failed", "{v}");
+        assert!(
+            out["tests_note"].as_str().unwrap().contains("test_report: HTTP 403"),
+            "{v}"
+        );
+        for k in ["failure_count", "failures", "tests", "suites"] {
+            assert_eq!(out.get(k), None, "no made-up zero: {v}");
+        }
+        assert_eq!(out["redacted"], json!([{"at": "yaml_errors:1", "kind": "glpat-"}]));
+        assert!(!v.to_string().contains("abcdefghij"), "{v}");
+        if jobs_ok {
+            assert_eq!(out["failed_jobs"][0]["id"], 61, "{v}");
+        } else {
+            assert!(out["jobs_note"].as_str().unwrap().contains("HTTP 403"), "{v}");
+        }
+        let v = call(&mut w, &mut r, &req(1)).await;
+        assert!(
+            v["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("test_report: HTTP 403"),
+            "{v}"
+        );
     }
 }
 
@@ -6294,6 +6377,7 @@ impl Lab {
             allow_force: false,
             expect_replaces: None,
             allow_foreign: false,
+            allow_public: false,
             own_head: None,
             confirm: true,
             notify_shapes: false,

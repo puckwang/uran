@@ -21,6 +21,7 @@ use uran_web_proto::admin::{
     WebSuppressed, WebView,
 };
 use uran_web_proto::dashboard::{DashboardView, QuotaView};
+use uran_web_proto::env_secrets::{EnvSecretSet, check_name};
 use uran_web_proto::registry::UpstreamView;
 use uran_web_proto::review::{
     ApprovalFull, DraftDelete, DraftIds, DraftList, DraftPublish, KeyWarning, Published, ReplyText, ReplyView,
@@ -39,6 +40,7 @@ use uran_web_proto::{Ecosystem, Invalid, Password, TaskBody, TaskTitle, Username
 
 use uran_web_proto::agents as ag;
 use uran_web_proto::chats;
+use uran_web_proto::flows;
 use uran_web_proto::gitlab as gl;
 use uran_web_proto::gitlab_view as gv;
 use uran_web_proto::ssh;
@@ -1118,6 +1120,9 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             }
         }
         Route::SshRemove => write_op!(Op::SshRemove(try_parse!(structure(body)))),
+        // 值只在這個請求的記憶體中：不記錄、不回傳
+        Route::EnvSecretsSet => write_op!(Op::EnvSecretsSet(try_parse!(env_secret_set(body)))),
+        Route::EnvSecretsUnset => write_op!(Op::EnvSecretsUnset(try_parse!(structure(body)))),
         Route::EnvClaudeSave => {
             let args: ag::EnvClaudeSet = try_parse!(structure(body));
             match core.call::<ag::ClaudeSaved>(user, Op::EnvClaudeSet(args)).await {
@@ -1333,6 +1338,17 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             ));
             view!(chats::ImagePart, Op::ChatsImage(args))
         }
+        Route::ChatsBrowser => {
+            let args: chats::BrowserRead = try_parse!(optional_args(
+                json!({"id": "00000000-0000-4000-8000-000000000000", "after": 1}),
+                &[
+                    ("id", json!(param(q, "id"))),
+                    ("after", num(q, "after")),
+                    ("tab", json!(param(q, "tab")))
+                ]
+            ));
+            view!(chats::BrowserView, Op::ChatsBrowser(args))
+        }
         Route::ChatsThreads => {
             let args: chats::ChatById = try_parse!(query_args(
                 json!({"id": "00000000-0000-4000-8000-000000000000"}),
@@ -1357,7 +1373,50 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::ChatsReopen => write_op!(Op::ChatsReopen(try_parse!(structure(body)))),
         Route::ChatsRename => write_op!(Op::ChatsRename(try_parse!(structure(body)))),
         Route::ChatsUnqueue => write_op!(Op::ChatsUnqueue(try_parse!(structure(body)))),
+        Route::ChatsUpload => {
+            let args: chats::ChatUpload = try_parse!(structure(body));
+            view!(chats::ChatUploaded, Op::ChatsUpload(args))
+        }
+        Route::ChatsUploadRead => {
+            let part = if param(q, "part") == "0" {
+                json!(0)
+            } else {
+                num(q, "part")
+            };
+            let args: chats::ChatUploadRead = try_parse!(query_args(
+                json!({"id": "00000000-0000-4000-8000-000000000000", "part": 0}),
+                &[("id", json!(param(q, "id"))), ("part", part)]
+            ));
+            view!(chats::ImagePart, Op::ChatsUploadRead(args))
+        }
+        Route::ChatsSendNow => write_op!(Op::ChatsSendNow(try_parse!(structure(body)))),
+        Route::ChatsCommands => {
+            let args: chats::ChatCommands = try_parse!(query_args(
+                json!({"agent": "main"}),
+                &[("agent", json!(param(q, "agent")))]
+            ));
+            view!(chats::SlashCommands, Op::ChatsCommands(args))
+        }
         Route::ChatsPermit => write_op!(Op::ChatsPermit(try_parse!(structure(body)))),
+        Route::Flows => view!(flows::FlowList, Op::FlowsList(Empty {})),
+        Route::FlowsGet => {
+            let args: flows::FlowById = try_parse!(query_args(json!({"id": 1}), &[("id", num(q, "id"))]));
+            view!(flows::FlowView, Op::FlowsGet(args))
+        }
+        Route::FlowsRun => {
+            let args: flows::FlowById = try_parse!(query_args(json!({"id": 1}), &[("id", num(q, "id"))]));
+            view!(flows::RunDetail, Op::FlowsRun(args))
+        }
+        Route::FlowsSave => {
+            let args: flows::FlowSave = try_parse!(structure(body));
+            view!(flows::FlowSaved, Op::FlowsSave(args))
+        }
+        Route::FlowsRemove => write_op!(Op::FlowsRemove(try_parse!(structure(body)))),
+        Route::FlowsStart => {
+            let args: flows::FlowStart = try_parse!(structure(body));
+            view!(Created, Op::FlowsStart(args))
+        }
+        Route::FlowsAct => write_op!(Op::FlowsAct(try_parse!(structure(body)))),
         Route::Schedules => list!(uran_web_proto::schedules::ScheduleView, Op::SchedulesList(Empty {})),
         Route::SchedulesSave => write_op!(Op::SchedulesSave(try_parse!(structure(body)))),
         Route::SchedulesAct => write_op!(Op::SchedulesAct(try_parse!(structure(body)))),
@@ -1691,6 +1750,21 @@ struct RawConfigSet {
 struct RawChange {
     key: String,
     value: serde_json::Value,
+}
+
+/// 格式不符時另外檢查名稱，說明系統保留的名稱；接受與否仍以嚴格解析為準。錯誤不含輸入的內容
+fn env_secret_set(body: &[u8]) -> Result<EnvSecretSet, Invalid> {
+    #[derive(Deserialize)]
+    struct Named {
+        name: String,
+    }
+    structure(body).map_err(|e| {
+        let name = structure::<Named>(body).ok();
+        match name.map(|n| check_name(&n.name)) {
+            Some(Err(reason)) => Invalid { field: "name", reason },
+            _ => e,
+        }
+    })
 }
 
 /// `{"changes":[{"key","value"}]}`：先逐欄交給 proto 找出錯的欄位 (鍵 → `key`、值 → `value`)，

@@ -586,6 +586,7 @@ pub(super) fn environments_list(ctx: &Context, mask: &Masker) -> OpResult {
                 .collect(),
             forwards: e.forwards.clone(),
             ssh: crate::ssh::views(&cfg, &ctx.home, &name),
+            secrets: super::env_secrets::views(&ctx.home, &name, &e, mask),
             settings: mask.editable(&crate::env_claude::read_settings(&ctx.home, &name).unwrap_or_default()),
             claude_edit: claude_edit_view(ctx, mask, &name),
             container: match &running {
@@ -994,11 +995,13 @@ pub(super) fn environment_save(ctx: &Context, mask: &Masker, actor: &Username, a
         slot: 0,
         forwards: Vec::new(),
         components: Vec::new(),
+        secrets: Default::default(),
     };
     let mut new = new;
-    // 永久轉送與環境元件不在這個表單 (各有自己的操作)：沿用
+    // 永久轉送、環境元件與 secret 不在這個表單 (各有自己的操作)：沿用
     new.forwards = old.as_ref().map(|o| o.forwards.clone()).unwrap_or_default();
     new.components = old.as_ref().map(|o| o.components.clone()).unwrap_or_default();
+    new.secrets = old.as_ref().map(|o| o.secrets.clone()).unwrap_or_default();
     if name != agents::DEFAULT_ENV {
         new.slot = match &old {
             Some(o) => o.slot,
@@ -1009,6 +1012,9 @@ pub(super) fn environment_save(ctx: &Context, mask: &Masker, actor: &Username, a
         envs::check_no_stale_lock(&ctx.home, &name).map_err(safe)?;
     }
     new.check(&name).map_err(safe)?;
+    if old.is_none() {
+        super::uploads::clear(&ctx.home, new.slot).map_err(safe)?;
+    }
     let loosening = old.as_ref().is_none_or(|o| envs::loosened(&cfg, o, &new));
     audit_first(
         ctx,
@@ -1085,7 +1091,7 @@ pub(super) fn environment_rename(ctx: &Context, actor: &Username, a: &Rename) ->
         super::envs::revert_rename(&ctx.home, old, new);
         return saved.map(|_| json!({}));
     }
-    super::envs::rename_chats(&store, old, new);
+    super::envs::finish_rename(&ctx.home, &store, old, new);
     rename_forwards(old, new);
     saved.map(|_| json!({}))
 }
@@ -1518,10 +1524,10 @@ pub(super) fn tasks_transfer(ctx: &Context, store: &Store, actor: &Username, a: 
 
 /// `~/.uran/mirrors` 底下的 mirror：`(專案 id, 路徑, 最後一次 fetch 的時間 (ms))`。只取 `<數字>.git` 的目錄 (不跟隨 symlink)
 fn scan_mirrors(home: &crate::home::Home) -> Vec<(u64, std::path::PathBuf, Option<i64>)> {
-    let Ok(entries) = std::fs::read_dir(agent::mirrors_path(home)) else {
-        return Vec::new();
-    };
     let mut out = Vec::new();
+    // GitLab 的與 GitHub 的 (id 不會相同)
+    let dirs = [agent::mirrors_path(home), agent::github_mirrors_path(home)];
+    let entries = dirs.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten();
     for e in entries.flatten() {
         let name = e.file_name();
         let Some(id) = name
@@ -1985,7 +1991,14 @@ fn environment_ports(engine: &crate::engine::Engine, env: &str) -> Vec<Listening
                 .find_map(|(_, i)| owners.get(i).cloned())
                 .unwrap_or_default(),
         })
+        // Playwright 的 Chromium 為瀏覽器畫面開的 DevTools port (docs/web/chats.md)：不是服務，轉送出去等於交出瀏覽器
+        .filter(|p| !is_chromium(&p.process))
         .collect()
+}
+
+/// image 內 Chromium 的程序名稱 (Linux 只留前 15 bytes)
+fn is_chromium(process: &str) -> bool {
+    ["chrome", "chrome.real", "chrome-headless"].contains(&process)
 }
 
 /// 讀 LISTEN 的表 (固定的指令)：主機核心停用 IPv6 時沒有 `tcp6`，仍要讀得到 `tcp`

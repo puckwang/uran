@@ -1382,11 +1382,16 @@ impl Store {
 
     /// 同 [`Store::wake_add`]，另存給使用者看的形式 (`thread:<id>:<狀態>`)
     pub fn wake_add_shown(&self, chat: &str, text: &str, shown: Option<&str>) -> Result<()> {
+        self.note_add(chat, text, shown, false)
+    }
+
+    /// `quiet`：不為它喚醒對話，附在下一個回合
+    pub fn note_add(&self, chat: &str, text: &str, shown: Option<&str>, quiet: bool) -> Result<()> {
         self.immediate(|| {
             self.conn
                 .execute(
-                    "INSERT INTO chat_wakes (chat, text, created_ms, shown) VALUES (?1, ?2, ?3, ?4)",
-                    params![chat, text, time::now_ms(), shown],
+                    "INSERT INTO chat_wakes (chat, text, created_ms, shown, quiet) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![chat, text, time::now_ms(), shown, quiet],
                 )
                 .map_err(|e| self.db(e))?;
             self.conn
@@ -1424,11 +1429,11 @@ impl Store {
         rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
     }
 
-    /// 有通知還沒送達的對話
+    /// 有通知還沒送達、要喚醒的對話 (只有 `quiet` 的不算)
     pub fn wake_chats(&self) -> Result<Vec<String>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT DISTINCT chat FROM chat_wakes WHERE delivered_ms IS NULL ORDER BY chat")
+            .prepare("SELECT DISTINCT chat FROM chat_wakes WHERE delivered_ms IS NULL AND quiet = 0 ORDER BY chat")
             .map_err(|e| self.db(e))?;
         let rows = stmt.query_map([], |r| r.get(0)).map_err(|e| self.db(e))?;
         rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
@@ -2222,6 +2227,17 @@ pub fn init_model(line: &str) -> Option<String> {
         .then(|| m.to_string())
 }
 
+/// init 列出的 Skill 名稱 (含專案、plugin 與內建的)；格式不符的略過
+pub fn init_skills(line: &str) -> Option<Vec<String>> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    let list = v.get("skills")?.as_array()?;
+    let names = list.iter().filter_map(Value::as_str).filter(|n| n.len() <= 128);
+    Some(names.take(MAX_AGENT_SKILLS).map(str::to_string).collect())
+}
+
+/// 每個 Agent 最多記幾個 Skill 名稱
+const MAX_AGENT_SKILLS: usize = 300;
+
 pub fn is_init(line: &str) -> bool {
     // 先以字串篩選 (每行都會呼叫，大部分不是 system)
     if !line.contains("\"init\"") {
@@ -2379,6 +2395,105 @@ impl Store {
                 params![chat, -time::now_ms()],
             )
             .map(drop)
+            .map_err(|e| self.db(e))
+    }
+}
+
+/// 回合進行中排入的訊息，每段對話最多幾則 (使用者與主對話分開計)
+pub const MAX_INBOX: usize = 5;
+
+/// 回合進行中排入的訊息 (`chat_inbox`)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Queued {
+    pub id: i64,
+    pub chat: String,
+    pub text: String,
+    /// 主對話以 `message_thread` 排入時為它的 Agent；使用者的為 `None`
+    pub sender: Option<String>,
+    pub created_ms: i64,
+}
+
+impl Store {
+    /// 排入一則訊息 (Agent 做完目前這一步時交給它，來不及時回合結束後自動開始)；最多 [`MAX_INBOX`] 則。
+    /// `sender`：主對話的 Agent，使用者的為 `None`
+    pub fn inbox_add(&self, chat: &str, text: &str, sender: Option<&str>) -> Result<i64> {
+        self.immediate(|| {
+            let mine = |m: &&Queued| m.sender.is_some() == sender.is_some();
+            if self.inbox(chat)?.iter().filter(mine).count() >= MAX_INBOX {
+                return Err(Error::new(format!(
+                    "{MAX_INBOX} messages are already waiting for this turn to end"
+                )));
+            }
+            self.conn
+                .execute(
+                    "INSERT INTO chat_inbox (chat, text, created_ms, sender) VALUES (?1, ?2, ?3, ?4)",
+                    params![chat, text, time::now_ms(), sender],
+                )
+                .map_err(|e| self.db(e))?;
+            Ok(self.conn.last_insert_rowid())
+        })
+    }
+
+    fn inbox_rows(&self, sql: &str, p: &[&dyn rusqlite::ToSql]) -> Result<Vec<Queued>> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT id, chat, text, created_ms, sender FROM chat_inbox {sql} ORDER BY id"
+            ))
+            .map_err(|e| self.db(e))?;
+        let rows = stmt
+            .query_map(p, |r| {
+                Ok(Queued {
+                    id: r.get(0)?,
+                    chat: r.get(1)?,
+                    text: r.get(2)?,
+                    created_ms: r.get(3)?,
+                    sender: r.get(4)?,
+                })
+            })
+            .map_err(|e| self.db(e))?;
+        rows.collect::<std::result::Result<_, _>>().map_err(|e| self.db(e))
+    }
+
+    /// Agent 上一個回合回報的 Skill 名稱 (對話的 `/` 選單)
+    pub fn agent_skills(&self, agent: &str) -> Result<Vec<String>> {
+        use rusqlite::OptionalExtension;
+        let json: Option<String> = self
+            .conn
+            .query_row("SELECT skills FROM agent_skills WHERE agent = ?1", [agent], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(|e| self.db(e))?;
+        Ok(json.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default())
+    }
+
+    pub fn set_agent_skills(&self, agent: &str, skills: &[String]) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO agent_skills (agent, skills) VALUES (?1, ?2)
+                    ON CONFLICT (agent) DO UPDATE SET skills = excluded.skills",
+                params![agent, serde_json::to_string(skills).unwrap_or_default()],
+            )
+            .map(drop)
+            .map_err(|e| self.db(e))
+    }
+
+    /// 這段對話排入的訊息 (先到的在前)
+    pub fn inbox(&self, chat: &str) -> Result<Vec<Queued>> {
+        self.inbox_rows("WHERE chat = ?1", &[&chat])
+    }
+
+    /// 所有排入的訊息 (先到的在前)
+    pub fn inbox_all(&self) -> Result<Vec<Queued>> {
+        self.inbox_rows("", &[])
+    }
+
+    /// 刪除排入的訊息 (只限這段對話的)；回傳是否有刪除
+    pub fn inbox_remove(&self, chat: &str, id: i64) -> Result<bool> {
+        self.conn
+            .execute("DELETE FROM chat_inbox WHERE id = ?1 AND chat = ?2", params![id, chat])
+            .map(|n| n > 0)
             .map_err(|e| self.db(e))
     }
 }
@@ -3966,75 +4081,5 @@ mod tests {
         let (s, cut) = clean(&"é".repeat(MAX_FIELD), &no_mask);
         assert!(cut);
         assert!(s.len() <= MAX_FIELD);
-    }
-}
-
-/// 回合進行中排入的訊息，每段對話最多幾則
-pub const MAX_INBOX: usize = 5;
-
-/// 回合進行中排入的訊息 (`chat_inbox`)
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Queued {
-    pub id: i64,
-    pub chat: String,
-    pub text: String,
-    pub created_ms: i64,
-}
-
-impl Store {
-    /// 排入一則訊息 (回合結束後自動開始)；最多 [`MAX_INBOX`] 則
-    pub fn inbox_add(&self, chat: &str, text: &str) -> Result<i64> {
-        self.immediate(|| {
-            if self.inbox(chat)?.len() >= MAX_INBOX {
-                return Err(Error::new(format!(
-                    "{MAX_INBOX} messages are already waiting for this turn to end"
-                )));
-            }
-            self.conn
-                .execute(
-                    "INSERT INTO chat_inbox (chat, text, created_ms) VALUES (?1, ?2, ?3)",
-                    params![chat, text, time::now_ms()],
-                )
-                .map_err(|e| self.db(e))?;
-            Ok(self.conn.last_insert_rowid())
-        })
-    }
-
-    fn inbox_rows(&self, sql: &str, p: &[&dyn rusqlite::ToSql]) -> Result<Vec<Queued>> {
-        let mut stmt = self
-            .conn
-            .prepare(&format!(
-                "SELECT id, chat, text, created_ms FROM chat_inbox {sql} ORDER BY id"
-            ))
-            .map_err(|e| self.db(e))?;
-        let rows = stmt
-            .query_map(p, |r| {
-                Ok(Queued {
-                    id: r.get(0)?,
-                    chat: r.get(1)?,
-                    text: r.get(2)?,
-                    created_ms: r.get(3)?,
-                })
-            })
-            .map_err(|e| self.db(e))?;
-        rows.collect::<std::result::Result<_, _>>().map_err(|e| self.db(e))
-    }
-
-    /// 這段對話排入的訊息 (先到的在前)
-    pub fn inbox(&self, chat: &str) -> Result<Vec<Queued>> {
-        self.inbox_rows("WHERE chat = ?1", &[&chat])
-    }
-
-    /// 所有排入的訊息 (先到的在前)
-    pub fn inbox_all(&self) -> Result<Vec<Queued>> {
-        self.inbox_rows("", &[])
-    }
-
-    /// 刪除排入的訊息 (只限這段對話的)；回傳是否有刪除
-    pub fn inbox_remove(&self, chat: &str, id: i64) -> Result<bool> {
-        self.conn
-            .execute("DELETE FROM chat_inbox WHERE id = ?1 AND chat = ?2", params![id, chat])
-            .map(|n| n > 0)
-            .map_err(|e| self.db(e))
     }
 }

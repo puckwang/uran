@@ -230,7 +230,7 @@ test("設定遷移：在待處理 (鈴鐺) 顯示名稱 (不能略過)，套用�
   await login(page);
   const bell = page.locator("button.bell");
   const panel = page.getByRole("region", { name: "待處理" });
-  const row = panel.locator(".bell-list li").filter({ hasText: "設定遷移待確認" });
+  const row = panel.locator(".bell-list li").filter({ hasText: "設定遷移等你套用" });
   await bell.click();
   await expect(row).toHaveCount(0);
   await page.keyboard.press("Escape");
@@ -238,7 +238,7 @@ test("設定遷移：在待處理 (鈴鐺) 顯示名稱 (不能略過)，套用�
   await page.goto("/#/settings/network");
   await expect(page.locator(".side-main .callout")).toHaveCount(0);
   await bell.click();
-  await expect(row).toContainText("設定遷移待確認：2026120101_gitlab_scope");
+  await expect(row).toContainText("設定遷移等你套用：2026120101_gitlab_scope");
   await expect(row.getByRole("button", { name: /^略過/ })).toHaveCount(0);
 
   // 等待確認時其他寫入被拒絕 (409)：照常顯示錯誤
@@ -262,9 +262,9 @@ test("設定遷移：在待處理 (鈴鐺) 顯示名稱 (不能略過)，套用�
 
   await row.getByRole("button", { name: "套用" }).click();
   await dialog.getByRole("button", { name: "套用" }).click();
-  await expect(page.locator("#toasts")).toContainText("已套用；重啟後才會生效");
+  await expect(page.locator("#toasts")).toContainText("已寫入設定；套用後才會生效");
   await expect(row).toHaveCount(0);
-  await expect(panel).toContainText("重啟後才會生效");
+  await expect(panel).toContainText("有設定還沒套用");
   expect(((await (await request.get("/__e2e/upkeep")).json()) as Upkeep).applied).toEqual(["2026120101_gitlab_scope"]);
   await settle(page);
   await done();

@@ -26,9 +26,9 @@ test("分頁標題帶頁名；頁首的頁名只在窄螢幕顯示 (詳細頁為
   const name = page.locator("header .hdr-page");
   await expect(name).toBeHidden();
   await page.goto("/#/environments");
-  await expect(page).toHaveTitle(/^(\(\d+\) )?環境 · uran$/);
+  await expect(page).toHaveTitle(/^(\(\d+\) )?管理環境 · uran$/);
   await page.setViewportSize({ width: 390, height: 800 });
-  await expect(name).toHaveText("環境");
+  await expect(name).toHaveText("管理環境");
   await page.goto("/#/agents/main");
   await expect(name).toHaveText("Agent");
   // 頁名只是視覺提示：螢幕閱讀器讀頁面的 h1

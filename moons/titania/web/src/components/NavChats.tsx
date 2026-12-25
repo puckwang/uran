@@ -3,8 +3,9 @@
 // 篩選 (Thread、Agent) 收在漏斗按鈕的選單。
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ChatList, ChatView } from "../api/types";
+import type { ChatList, ChatView, FlowRun } from "../api/types";
 import { openByChat, useConfirmations } from "../lib/confirmations";
+import { runNeedsYou, runState } from "../lib/flows";
 import { chatLabel } from "../lib/labels";
 import { planFraction, planText } from "../lib/plan";
 import { archivedOpen, navAgentFilter, navThreadsShown } from "../lib/prefs";
@@ -71,13 +72,50 @@ export function navChats<T extends { id?: string; parent?: string | null; state:
   return { open: waitingFirst(shown.filter((c) => c.state !== "closed"), first), archived: shown.filter((c) => c.state === "closed") };
 }
 
+/** 清單上的執行與對話：流程的步驟不逐一列出，從對話開始的執行收在那段對話，其他的各一列，依最後活動排在對話之間 */
+export function withRuns(open: readonly ChatView[], runs: readonly FlowRun[]): (ChatView | FlowRun)[] {
+  const own = runs.filter((r) => !open.some((c) => c.id === r.chat));
+  const first = own.filter(runNeedsYou);
+  const rest = own.filter((r) => !runNeedsYou(r));
+  const out: (ChatView | FlowRun)[] = [...first];
+  for (const c of open) {
+    while (rest.length > 0 && c.state !== "waiting" && rest[0]!.updated_ms > c.updated_ms) out.push(rest.shift()!);
+    out.push(c);
+  }
+  return [...out, ...rest];
+}
+
+/** 流程的 id 是數字，對話的是 UUID */
+const isRun = (x: ChatView | FlowRun): x is FlowRun => typeof x.id === "number";
+
+/** 有流程在等你的對話 */
+export const flowsWaiting = (runs: readonly FlowRun[]): ReadonlySet<string> => new Set(runs.filter((r) => (r.chat ?? null) !== null && runNeedsYou(r)).map((r) => r.chat!));
+
+function RunRow({ r, onPick }: { r: FlowRun; onPick: () => void }) {
+  const needs = runNeedsYou(r);
+  const label = `${clean(r.text)}，流程「${clean(r.name)}」，${needs ? "等你" : runState(r.status).label}`;
+  return (
+    <li className="navc-li">
+      <a href={href({ page: "flows", open: { kind: "run", id: r.id } })} className="navc-row" aria-label={label} title={label} onClick={onPick}>
+        <span className="navc-flow">
+          <Icon name="flow" size={16} />
+        </span>
+        <span className="navc-row-t">
+          <Txt value={r.text} />
+        </span>
+        {needs && <span className="navc-wait">等你</span>}
+      </a>
+    </li>
+  );
+}
+
 /** 篩選的 Agent：已經沒有它的對話 (刪除、改名) 時當成全部 (同全部對話頁) */
 export const navAgent = (agents: readonly string[], agent: string): string => (agents.includes(agent) ? agent : "");
 
-function Row({ c, current, unread = false, threadWaits = false, confirms = 0, onPick, onRename, onChanged }: { c: ChatView; current: string | null; unread?: boolean; threadWaits?: boolean; confirms?: number; onPick: () => void; onRename: (c: ChatView) => void; onChanged: () => void }) {
+function Row({ c, current, unread = false, threadWaits = false, flowWaits = false, confirms = 0, onPick, onRename, onChanged }: { c: ChatView; current: string | null; unread?: boolean; threadWaits?: boolean; flowWaits?: boolean; confirms?: number; onPick: () => void; onRename: (c: ChatView) => void; onChanged: () => void }) {
   const on = c.id === current;
   const l = chatLabel(c.state);
-  const status = [unread ? `${l.text}，未讀` : l.text, threadWaits ? "有 Thread 等你回答" : "", confirms > 0 ? `${confirms} 筆待確認` : "", planText(c.plan)].filter(Boolean).join("，");
+  const status = [unread ? `${l.text}，未讀` : l.text, threadWaits ? "有 Thread 等你回答" : "", flowWaits ? "流程等你" : "", confirms > 0 ? `${confirms} 筆待確認` : "", planText(c.plan)].filter(Boolean).join("，");
   return (
     <li className="navc-li">
       <a href={href({ page: "chats", id: c.id })} className={`navc-row${on ? " on" : ""}${unread ? " unread" : ""}`} aria-current={on ? "page" : undefined} aria-label={[clean(c.title), clean(c.agent), status].join("，")} title={`${clean(c.title)} (${status})`} onClick={onPick}>
@@ -86,7 +124,7 @@ function Row({ c, current, unread = false, threadWaits = false, confirms = 0, on
           {(c.parent ?? null) !== null && <Icon name="branch" size={12} />}
           <Txt value={c.title} />
         </span>
-        {(c.state === "waiting" || threadWaits) && <span className="navc-wait">{c.state === "waiting" ? "等你" : "Thread 等你"}</span>}
+        {(c.state === "waiting" || threadWaits || flowWaits) && <span className="navc-wait">{c.state === "waiting" ? "等你" : threadWaits ? "Thread 等你" : "流程等你"}</span>}
         {confirms > 0 && <span className="navc-cf num">{confirms}</span>}
         {unread && <span className={c.state === "failed" ? "navc-dot bad" : "navc-dot done"} aria-hidden="true" />}
       </a>
@@ -153,12 +191,15 @@ export function NavChats({ current, onPick }: { current: string | null; onPick: 
   const [threads] = navThreadsShown.use();
   const [picked] = navAgentFilter.use();
   const [arch, setArch] = archivedOpen.use();
-  const all = list.data?.chats ?? [];
+  const all = (list.data?.chats ?? []).filter((c) => c.origin !== "flow");
+  const runs = list.data?.runs ?? [];
+  const flowWaits = flowsWaiting(runs);
   const agents = [...new Set(all.map((c) => c.agent))].sort();
   const agent = navAgent(agents, picked);
   // Thread 顯示時它自己排在前面；隱藏時標在主對話那列
   const waits = threads === "shown" ? new Set<string>() : threadsWaiting(all);
-  const { open, archived } = navChats(all, threads === "shown", agent, waits);
+  const { open: chats, archived } = navChats(all, threads === "shown", agent, new Set([...waits, ...flowWaits]));
+  const open = withRuns(chats, agent === "" ? runs : []);
   const cf = useConfirmations().list;
   const confirms = useMemo(() => openByChat(cf, threads === "shown"), [cf, threads]);
   const openMore = useMore(open.length);
@@ -175,9 +216,13 @@ export function NavChats({ current, onPick }: { current: string | null; onPick: 
       </div>
       <ul className="navc-rows">
         {list.data && open.length === 0 && <li className="navc-empty">{agent ? "沒有符合的對話" : "沒有對話"}</li>}
-        {open.slice(0, openMore.count).map((c) => (
-          <Row key={c.id} c={c} current={current} unread={isUnread(c, seen, current)} threadWaits={waits.has(c.id)} confirms={confirms.get(c.id)} onPick={onPick} onRename={setRenaming} onChanged={list.reload} />
-        ))}
+        {open.slice(0, openMore.count).map((c) =>
+          isRun(c) ? (
+            <RunRow key={`run-${c.id}`} r={c} onPick={onPick} />
+          ) : (
+            <Row key={c.id} c={c} current={current} unread={isUnread(c, seen, current)} threadWaits={waits.has(c.id)} flowWaits={flowWaits.has(c.id)} confirms={confirms.get(c.id)} onPick={onPick} onRename={setRenaming} onChanged={list.reload} />
+          ),
+        )}
         {openMore.end}
       </ul>
       {archived.length > 0 && (

@@ -1,0 +1,163 @@
+// 對話輸入框附加的檔案 (docs/web/chats.md「附加檔案」)：選好時留在瀏覽器，按下送出才分段上傳，拿到 id 後附在訊息。
+// 依對話 id 留在記憶體 (同 chatDrafts)：換頁再回來還在，登出時清除，重新載入後不在。
+
+import { useSyncExternalStore } from "react";
+import { api } from "../api/client";
+import type { ChatUploaded } from "../api/types";
+import { base64 } from "./base64";
+import { unsafeToUnderscore } from "./text";
+
+export const MAX_FILES = 10;
+export const MAX_FILE_BYTES = 20 * 1024 * 1024;
+/** 一段 (同 proto 的 UPLOAD_PART) */
+export const PART = 512 * 1024;
+const MAX_NAME_BYTES = 200;
+/** 有預覽的圖片 (同 core 認得的)；其他類型只顯示檔名 */
+const IMAGES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+
+export interface Attachment {
+  key: number;
+  file: File;
+  name: string;
+  /** 圖片的預覽 (data: 網址；CSP 只允許 data: 的圖片) */
+  preview: string | null;
+  /** 上傳完成的 id，與傳給哪個 Agent (換 Agent 時重傳) */
+  sent: { id: string; agent: string } | null;
+  /** 上傳中：0 到 1 */
+  progress: number | null;
+}
+
+const NONE: readonly Attachment[] = [];
+const lists = new Map<string, readonly Attachment[]>();
+const listeners = new Set<() => void>();
+let nextKey = 1;
+
+function set(chat: string, list: readonly Attachment[]): void {
+  if (list.length === 0) lists.delete(chat);
+  else lists.set(chat, list);
+  for (const l of listeners) l();
+}
+
+const patch = (chat: string, key: number, change: Partial<Attachment>) => set(chat, attachments(chat).map((a) => (a.key === key ? { ...a, ...change } : a)));
+
+export const attachments = (chat: string): readonly Attachment[] => lists.get(chat) ?? NONE;
+export const hasAttachments = (): boolean => lists.size > 0;
+
+export function clearAttachments(chat?: string): void {
+  if (chat !== undefined) return set(chat, NONE);
+  lists.clear();
+  for (const ctl of sending.values()) ctl.abort();
+  sending.clear();
+  for (const l of listeners) l();
+}
+
+/** 正在送出的對話：離開再回來時仍在送，不能再按一次；移除檔案時中止上傳 */
+const sending = new Map<string, AbortController>();
+
+/** 開始送出；已經在送時為 null */
+export function beginSend(chat: string): { signal: AbortSignal; end: () => void } | null {
+  if (sending.has(chat)) return null;
+  const ctl = new AbortController();
+  sending.set(chat, ctl);
+  for (const l of listeners) l();
+  return {
+    signal: ctl.signal,
+    end: () => {
+      if (sending.get(chat) === ctl) sending.delete(chat);
+      for (const l of listeners) l();
+    },
+  };
+}
+
+export function removeAttachment(chat: string, key: number): void {
+  sending.get(chat)?.abort();
+  set(chat, attachments(chat).filter((a) => a.key !== key));
+}
+
+/** core 接受的檔名：NFC，路徑分隔與看不見的字元換成 `_`，太長時留住副檔名 */
+export function fileName(raw: string): string {
+  const name = unsafeToUnderscore(raw.normalize("NFC")).replace(/[/\\]/g, "_").trim();
+  if (name === "" || name === "." || name === "..") return "file";
+  const bytes = (s: string) => new TextEncoder().encode(s).length;
+  if (bytes(name) <= MAX_NAME_BYTES) return name;
+  const dot = name.lastIndexOf(".");
+  const ext = dot > 0 && bytes(name.slice(dot)) <= 20 ? name.slice(dot) : "";
+  const stem = [...name.slice(0, name.length - ext.length)];
+  while (bytes(stem.join("")) + bytes(ext) > MAX_NAME_BYTES) stem.pop();
+  return stem.join("").trimEnd() + ext;
+}
+
+/** 加入檔案；不收的說明原因 (其他的照常加入) */
+export function addAttachments(chat: string, files: readonly File[]): string | null {
+  const have = attachments(chat);
+  const added: Attachment[] = [];
+  const why: string[] = [];
+  for (const file of files) {
+    const name = fileName(file.name);
+    if (have.length + added.length >= MAX_FILES) {
+      why.push(`一次最多 ${MAX_FILES} 個檔案`);
+      break;
+    }
+    if (file.size > MAX_FILE_BYTES) why.push(`${name} 超過 20 MB`);
+    // 拖進來的資料夾也是 0
+    else if (file.size === 0) why.push(`${name} 是空的檔案或資料夾`);
+    else added.push({ key: nextKey++, file, name, preview: null, sent: null, progress: null });
+  }
+  if (added.length > 0) set(chat, [...have, ...added]);
+  for (const a of added.filter((x) => IMAGES.has(x.file.type))) void readPreview(chat, a);
+  return why.length > 0 ? `${why.join("；")}，沒有加入` : null;
+}
+
+async function readPreview(chat: string, a: Attachment): Promise<void> {
+  const preview = await new Promise<string | null>((done) => {
+    const r = new FileReader();
+    r.onload = () => done(typeof r.result === "string" ? r.result : null);
+    r.onerror = () => done(null);
+    r.readAsDataURL(a.file);
+  });
+  patch(chat, a.key, { preview });
+}
+
+/** 上傳還沒傳的，回傳全部的 id (依顯示的順序)；失敗時丟出，已傳完的下次不重傳 */
+export async function uploadAll(chat: string, agent: string, signal: AbortSignal): Promise<string[]> {
+  const ids: string[] = [];
+  for (const a of attachments(chat)) {
+    if (a.sent?.agent === agent) {
+      ids.push(a.sent.id);
+      continue;
+    }
+    patch(chat, a.key, { progress: 0 });
+    try {
+      const id = await upload(a, agent, signal, (progress) => patch(chat, a.key, { progress }));
+      patch(chat, a.key, { sent: { id, agent } });
+      ids.push(id);
+    } finally {
+      patch(chat, a.key, { progress: null });
+    }
+  }
+  return ids;
+}
+
+async function upload(a: Attachment, agent: string, signal: AbortSignal, onProgress: (p: number) => void): Promise<string> {
+  let id: string | null = null;
+  for (let offset = 0; offset < a.file.size; offset += PART) {
+    const data = base64(new Uint8Array(await a.file.slice(offset, offset + PART).arrayBuffer()));
+    const body = id === null ? { agent, name: a.name, bytes: a.file.size, offset, data } : { id, offset, data };
+    const r: ChatUploaded = await api<ChatUploaded>("/api/chats/upload", { method: "POST", body, signal });
+    id = r.id;
+    onProgress(Math.min(1, (offset + PART) / a.file.size));
+  }
+  return id!;
+}
+
+/** 送出失敗：core 說檔案已不在 (放太久) 時下次重傳；其他原因時用已上傳的 */
+export function sendFailed(chat: string, error: unknown): void {
+  if (error instanceof Error && error.message.includes("attach it again")) set(chat, attachments(chat).map((a) => ({ ...a, sent: null })));
+}
+
+const subscribe = (l: () => void) => {
+  listeners.add(l);
+  return () => void listeners.delete(l);
+};
+export const useSending = (chat: string): boolean => useSyncExternalStore(subscribe, () => sending.has(chat));
+export const useAttachments = (chat: string): readonly Attachment[] => useSyncExternalStore(subscribe, () => attachments(chat));

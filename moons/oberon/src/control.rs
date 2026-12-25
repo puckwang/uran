@@ -24,6 +24,7 @@ use crate::checkout::{self, Env, Request as CheckoutRequest};
 use crate::config::Init;
 use crate::git::{self, Git};
 use crate::gitlab::{DiffRefs, DraftAt, DraftGone, GitLab, Kind, LineRef, listing_complete};
+use crate::host::RepoHost;
 use crate::mirror::Mirrors;
 use crate::poll::NewTask;
 use crate::push::{self, SecretDigest};
@@ -97,7 +98,7 @@ struct ResolveArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CloneArgs {
+pub(crate) struct CloneArgs {
     agent: String,
     project_id: u64,
     /// agent 資料夾內的相對路徑
@@ -773,13 +774,13 @@ pub const MAX_REVIEWERS: usize = 10;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct MirrorRemoveArgs {
-    project_id: u64,
+pub(crate) struct MirrorRemoveArgs {
+    pub(crate) project_id: u64,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PushArgs {
+pub(crate) struct PushArgs {
     agent: String,
     project_id: u64,
     repo: String,
@@ -799,6 +800,9 @@ struct PushArgs {
     /// 推到別人的分支 (使用者已核准或設定為允許)
     #[serde(default)]
     allow_foreign: bool,
+    /// 推到公開的 repo (使用者已核准或 `github.public_repos = "allow"`)；GitLab 用不到
+    #[serde(default)]
+    allow_public: bool,
     /// uran 建立的分支最後一次由 uran 推上的 commit (core 的紀錄；格式不對時忽略)
     #[serde(default)]
     own_head: Option<String>,
@@ -872,7 +876,7 @@ pub const MAX_DRAFTS_SHOWN: usize = 20;
 const MAX_DRAFT_TEXT: usize = 10_000;
 
 /// 未初始化 (core 尚未交付設定)：沒有呼叫 GitLab
-const NOT_INITIALIZED: &str = "not initialized";
+pub(crate) const NOT_INITIALIZED: &str = "not initialized";
 
 /// 寫入 GitLab 的 op：其中所有 API 呼叫共用一個總期限 [`crate::gitlab::SEND_BUDGET`] (core 以 `COMMENT_TIMEOUT` 等待，較長)
 const SHARED_DEADLINE_OPS: [&str; 11] = [
@@ -925,12 +929,6 @@ fn reply_line(id: u64, op: &str, reply: Result<Value, String>) -> String {
         return json!({"id": id, "ok": false, "error": "the result is too large"}).to_string();
     }
     line
-}
-
-/// 確認沒有公開之後，拿掉錯誤中的 [`crate::gitlab::MAY_HAVE`]
-fn unmarked(e: &str) -> String {
-    e.replace(&format!(" ({})", crate::gitlab::MAY_HAVE), "")
-        .replace(&format!(": {})", crate::gitlab::MAY_HAVE), ")")
 }
 
 /// `draft_publish` 的 id：1..=[`MAX_DRAFTS_SHOWN`] 個正整數，不重複 (重複的視為格式錯誤，不自動去重)
@@ -1143,6 +1141,8 @@ async fn named_thread(r: &Ready, kind: Kind, a: &CommentArgs, id: &str) -> Resul
     Ok(d.id)
 }
 
+/// push 要比對的秘密指紋：每個秘密 3 筆。32 個 Environment 各 32 個給 agent 的 secret，加上換掉的舊值，仍在一行以內
+const MAX_DIGESTS: usize = 6000;
 /// 重送的判斷範圍：最新的留言是 bot 在這段時間內發出的同樣內容
 pub const RESEND_WINDOW_MS: i64 = 10 * 60 * 1000;
 
@@ -1222,6 +1222,9 @@ pub struct Link {
     seq: AtomicU64,
     /// core 交付的設定；連線中斷時清除 (重新連線後 core 會再 init)
     pub ready: RwLock<Option<Arc<Ready>>>,
+    /// GitHub 的 connector (`oberon serve-github`)：只處理 [`crate::github_control`] 的 op
+    github: bool,
+    pub(crate) github_ready: RwLock<Option<Arc<crate::github_control::Ready>>>,
     pub workspace: PathBuf,
     /// oberon 私有的暫存目錄 (git 在這裡執行；agent 碰不到)
     pub stage: PathBuf,
@@ -1266,10 +1269,34 @@ pub async fn read_line<R: AsyncBufRead + Unpin>(reader: &mut R, limit: usize) ->
 
 impl Link {
     pub fn new(workspace: PathBuf, stage: PathBuf, mirrors: PathBuf, git: Git, insecure_for_tests: bool) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new(Self::build(workspace, stage, mirrors, git, insecure_for_tests, false))
+    }
+
+    /// 同 [`Link::new`]，但連 GitHub
+    pub fn new_github(
+        workspace: PathBuf,
+        stage: PathBuf,
+        mirrors: PathBuf,
+        git: Git,
+        insecure_for_tests: bool,
+    ) -> Arc<Self> {
+        Arc::new(Self::build(workspace, stage, mirrors, git, insecure_for_tests, true))
+    }
+
+    fn build(
+        workspace: PathBuf,
+        stage: PathBuf,
+        mirrors: PathBuf,
+        git: Git,
+        insecure_for_tests: bool,
+        github: bool,
+    ) -> Self {
+        Self {
             conn: Mutex::new(Conn::default()),
             seq: AtomicU64::new(1),
             ready: RwLock::new(None),
+            github,
+            github_ready: RwLock::new(None),
             workspace,
             stage,
             mirrors: Mirrors::new(mirrors),
@@ -1278,7 +1305,7 @@ impl Link {
             fetched: Mutex::new(Default::default()),
             insecure_for_tests,
             polling: std::sync::atomic::AtomicBool::new(false),
-        })
+        }
     }
 
     /// 啟動時清掉刪除到一半的 mirror ([`Mirrors::sweep`])
@@ -1391,7 +1418,94 @@ impl Link {
         }
     }
 
+    /// `clone` (GitLab 與 GitHub 共用)
+    pub(crate) async fn clone_repo<H: RepoHost>(&self, gl: &H, cfg: &Init, a: CloneArgs) -> Result<Value, String> {
+        if !valid_agent(&a.agent) || !push::valid_rel(&a.repo) {
+            return Err("invalid agent or repo path".into());
+        }
+        cfg.require(cfg.allow.clone, "clone")?;
+        let keys = vec![repo_key(&a.agent, &a.repo)];
+        if !self.claim(&keys).await {
+            return Err("this clone is already running".into());
+        }
+        let out = checkout::clone_project(
+            gl,
+            cfg,
+            &self.env(),
+            &checkout::CloneRequest {
+                agent: &a.agent,
+                project: a.project_id,
+                repo: &a.repo,
+            },
+        )
+        .await
+        .map(|c| json!(c));
+        self.release(&keys).await;
+        out
+    }
+
+    /// `push` (GitLab 與 GitHub 共用)
+    pub(crate) async fn push_branch<H: RepoHost>(&self, gl: &H, cfg: &Init, a: PushArgs) -> Result<Value, String> {
+        if !valid_agent(&a.agent) {
+            return Err("invalid arguments".into());
+        }
+        if a.secret_digests.len() > MAX_DIGESTS {
+            return Err(
+                "too many secrets to scan the push for; remove unused ones, then run `uran down` and `uran start`"
+                    .into(),
+            );
+        }
+        if a.expect_head.as_deref().is_some_and(|h| !git::valid_sha(h)) {
+            return Err("invalid expect_head".into());
+        }
+        if a.expect_replaces.as_deref().is_some_and(|h| !git::valid_sha(h)) {
+            return Err("invalid expect_replaces".into());
+        }
+        cfg.require(cfg.allow.push, "push")?;
+        // 同一個分支、同一個 repo (與 checkout、clone 共用) 同時只有一個
+        let keys = vec![
+            format!("push/{}/{}/{}", a.agent, a.project_id, a.branch),
+            repo_key(&a.agent, &a.repo),
+        ];
+        if !self.claim(&keys).await {
+            return Err("a push of this branch is already running".into());
+        }
+        let out = push::run(
+            gl,
+            cfg,
+            &self.env(),
+            &push::Request {
+                agent: &a.agent,
+                project: a.project_id,
+                repo: &a.repo,
+                branch: &a.branch,
+                digests: &a.secret_digests,
+                allow_ci: a.allow_ci,
+                allow_large: a.allow_large,
+                expect_head: a.expect_head.as_deref(),
+                allow_force: a.allow_force,
+                expect_replaces: a.expect_replaces.as_deref(),
+                allow_foreign: a.allow_foreign,
+                allow_public: a.allow_public,
+                own_head: a.own_head.as_deref().filter(|h| crate::git::valid_sha(h)),
+                confirm: a.confirm,
+                notify_shapes: a.notify_shapes,
+                secrets: a.secrets,
+                allow_secrets: a.allow_secrets.as_deref(),
+                allow_unscannable: a.allow_unscannable.as_deref(),
+                ci_merge_base: a.ci_merge_base,
+                merge_own_only: a.merge_own_only,
+            },
+        )
+        .await;
+        self.release(&keys).await;
+        out
+    }
+
     async fn handle(self: &Arc<Self>, req: Request) -> Result<Value, String> {
+        if self.github {
+            return self.handle_github(&req.op, req.args).await;
+        }
         match req.op.as_str() {
             "init" => {
                 let cfg: Init = serde_json::from_value(req.args).map_err(|_| "invalid init arguments".to_string())?;
@@ -1501,30 +1615,9 @@ impl Link {
                 Ok(json!({"project_id": p.id, "path": clean(&p.path_with_namespace, 255, true)}))
             }
             "clone" => {
-                let a: CloneArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
-                if !valid_agent(&a.agent) || !push::valid_rel(&a.repo) {
-                    return Err("invalid agent or repo path".into());
-                }
+                let a = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
                 let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
-                r.cfg.require(r.cfg.allow.clone, "clone")?;
-                let keys = vec![repo_key(&a.agent, &a.repo)];
-                if !self.claim(&keys).await {
-                    return Err("this clone is already running".into());
-                }
-                let out = checkout::clone_project(
-                    &r.gl,
-                    &r.cfg,
-                    &self.env(),
-                    &checkout::CloneRequest {
-                        agent: &a.agent,
-                        project: a.project_id,
-                        repo: &a.repo,
-                    },
-                )
-                .await
-                .map(|c| json!(c));
-                self.release(&keys).await;
-                out
+                self.clone_repo(&r.gl, &r.cfg, a).await
             }
             // WebUI 的 GitLab 頁 (使用者本人的操作；不檢查 gitlab.allow.*)
             "web_list" | "web_item" | "web_milestones" | "web_mine" | "web_watch" | "web_update" => {
@@ -1926,7 +2019,21 @@ impl Link {
                     found.put(&mut out);
                     return Ok(out);
                 }
-                let report = r.gl.test_report(a.project_id, p.id).await?;
+                // 讀不到 test report (GitLab 另需 Pipeline 權限)：第一頁照樣回傳 pipeline 與 job，不寫成 0 個失敗
+                let report = match r.gl.test_report(a.project_id, p.id).await {
+                    Ok(t) => t,
+                    Err(e) if a.offset == 0 => {
+                        let mut out = json!({"pipeline": pipeline,
+                            "tests_note": format!("could not read the test report: {e}"), "truncated": yaml_cut});
+                        for m in marks {
+                            found.add(format!("yaml_errors:{}", m.row + 1), m.kind);
+                        }
+                        failed_jobs(&r.gl, a.project_id, p.id, &mut out, &mut found).await;
+                        found.put(&mut out);
+                        return Ok(out);
+                    }
+                    Err(e) => return Err(e),
+                };
                 let failed: Vec<_> = report
                     .test_suites
                     .iter()
@@ -2298,7 +2405,7 @@ impl Link {
                         let draft = r.gl.draft_note(a.project_id, a.iid, body).await.map_err(|e| {
                             format!(
                                 "creating the draft note failed, nothing was published: {}",
-                                unmarked(&e)
+                                crate::rest::unmarked(&e)
                             )
                         })?;
                         let sent = if a.keep_drafts {
@@ -2318,7 +2425,10 @@ impl Link {
                                     ));
                                 }
                                 Ok(_) => {
-                                    return Err(format!("{} (the draft note was removed; retry)", unmarked(&e)));
+                                    return Err(format!(
+                                        "{} (the draft note was removed; retry)",
+                                        crate::rest::unmarked(&e)
+                                    ));
                                 }
                                 Err(d) if sent => {
                                     return Err(format!(
@@ -2327,7 +2437,10 @@ impl Link {
                                     ));
                                 }
                                 Err(d) => {
-                                    return Err(format!("{e}; removing the draft note also failed: {}", unmarked(&d)));
+                                    return Err(format!(
+                                        "{e}; removing the draft note also failed: {}",
+                                        crate::rest::unmarked(&d)
+                                    ));
                                 }
                             }
                         }
@@ -2517,55 +2630,9 @@ impl Link {
                 Ok(json!({"reviewers": ids.len()}))
             }
             "push" => {
-                let a: PushArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
-                if !valid_agent(&a.agent) || a.secret_digests.len() > 1000 {
-                    return Err("invalid arguments".into());
-                }
-                if a.expect_head.as_deref().is_some_and(|h| !git::valid_sha(h)) {
-                    return Err("invalid expect_head".into());
-                }
-                if a.expect_replaces.as_deref().is_some_and(|h| !git::valid_sha(h)) {
-                    return Err("invalid expect_replaces".into());
-                }
+                let a = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
                 let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
-                r.cfg.require(r.cfg.allow.push, "push")?;
-                // 同一個分支、同一個 repo (與 checkout、clone 共用) 同時只有一個
-                let keys = vec![
-                    format!("push/{}/{}/{}", a.agent, a.project_id, a.branch),
-                    repo_key(&a.agent, &a.repo),
-                ];
-                if !self.claim(&keys).await {
-                    return Err("a push of this branch is already running".into());
-                }
-                let out = push::run(
-                    &r.gl,
-                    &r.cfg,
-                    &self.env(),
-                    &push::Request {
-                        agent: &a.agent,
-                        project: a.project_id,
-                        repo: &a.repo,
-                        branch: &a.branch,
-                        digests: &a.secret_digests,
-                        allow_ci: a.allow_ci,
-                        allow_large: a.allow_large,
-                        expect_head: a.expect_head.as_deref(),
-                        allow_force: a.allow_force,
-                        expect_replaces: a.expect_replaces.as_deref(),
-                        allow_foreign: a.allow_foreign,
-                        own_head: a.own_head.as_deref().filter(|h| crate::git::valid_sha(h)),
-                        confirm: a.confirm,
-                        notify_shapes: a.notify_shapes,
-                        secrets: a.secrets,
-                        allow_secrets: a.allow_secrets.as_deref(),
-                        allow_unscannable: a.allow_unscannable.as_deref(),
-                        ci_merge_base: a.ci_merge_base,
-                        merge_own_only: a.merge_own_only,
-                    },
-                )
-                .await;
-                self.release(&keys).await;
-                out
+                self.push_branch(&r.gl, &r.cfg, a).await
             }
             "create_mr" => {
                 let a: CreateMrArgs =
@@ -2716,6 +2783,7 @@ impl Link {
             // 設定與 token、輪詢與否只在連線期間有效
             self.polling.store(false, Ordering::SeqCst);
             *self.ready.write().await = None;
+            *self.github_ready.write().await = None;
             self.fetched.lock().await.clear();
         }
         true

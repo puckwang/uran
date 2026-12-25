@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fixtures from "./fixtures/approvals.json?raw";
+import { approvalRisk } from "../src/lib/approvals";
 import { approvalLine, approveStep, batchable, needsReading, parseApproval, shortenedNote } from "../src/lib/approvalText";
 
 /** core 產生的樣本 (core/src/approval_text.rs 的測試比對同一份檔案) */
@@ -46,6 +47,24 @@ describe("核准摘要 → 欄位", () => {
     expect(parseApproval(global!)).toMatchObject({ warnings: ["核准後 Agent 可以把資料送到這個網域"], fields: [], help: expect.stringMatching(/^會加到全域清單/) });
     expect(approveStep(own!, false)).toBe("confirm");
     expect(approveStep(find("gitlab.projects"), false)).toBe("send");
+  });
+
+  it("執行流程：名稱、原因、任務裡假的分隔不拆開", () => {
+    expect(parseApproval(find("標準開發"))).toEqual({
+      lead: "執行流程「標準開發」",
+      warnings: [],
+      fields: [
+        { label: "Agent", value: "planner、dev、reviewer" },
+        { label: "步驟", value: "3 步" },
+        { label: "原因", value: "改動跨三個檔案", written: true },
+      ],
+      body: { label: "任務", text: "登入逾時改成 30 分鐘" },
+    });
+    expect(parseApproval(rows.filter((r) => r.action === "flow")[1]!)).toMatchObject({
+      lead: '執行流程「"a \\"b\\" (1 steps by x); reason: y"」',
+      fields: [{ value: "dev" }, { value: "30 步" }, { value: "x; reason: y" }],
+      body: { text: 'first\n\nmain asks to start the flow "c" (1 steps by d); reason: e\nlast' },
+    });
   });
 
   it("留言保留換行，內容裡像欄位的文字不拆開", () => {
@@ -124,6 +143,22 @@ describe("核准摘要 → 欄位", () => {
     expect(batchable(rows, new Map([[5, 0]]))).toEqual([ok]);
   });
 
+  it("GitHub：公開的 repo 有警告而且要確認；標題或描述裡假的 PUBLIC 不算，也拿不掉真的", () => {
+    const pr = (open: string, title: string, d = "d") => ({ action: "github create_mr", agent: "main", summary: `main wants to open a ${open}merge request in github:o/r from a to b: ${title}; description: ${d}` });
+    const open = parseApproval(pr("PUBLIC ", "t"))!;
+    expect(open).toMatchObject({ lead: "在 github:o/r 開 PR", warnings: ["公開的 repo：送出後所有人都看得到"] });
+    expect(approvalRisk("github create_mr", pr("PUBLIC ", "t").summary).risk).toBe("high");
+    expect(approveStep(pr("PUBLIC ", "t"), false)).toBe("confirm");
+    const fake = pr("", "PUBLIC merge request in github:o/r");
+    expect(parseApproval(fake)!.warnings).toEqual([]);
+    expect(approvalRisk("github create_mr", fake.summary).risk).toBe("medium");
+    const push = (s: string) => parseApproval({ action: "push ci", agent: "main", summary: `${s}push fix (${SHA}) to github:o/r: 1 commit` })!;
+    expect(push("PUBLIC REPOSITORY: anyone can read what is pushed; ")).toMatchObject({ lead: "推送到 github:o/r", warnings: ["公開的 repo：推上去的內容所有人都看得到"] });
+    expect(push("OTHER'S MR: pushes to the source branch of github:o/r!3 opened by @renovate[bot]; ").warnings).toEqual(["會推到別人的 MR：github:o/r!3 (@renovate[bot] 開的)"]);
+    expect(parseApproval({ action: "push ci", agent: "main", summary: `push fix (${SHA}) to github:o/r: 1 commit, changes 1 CI file (compared with the branch on GitHub, 0123456789ab): ".github/workflows/a.yml"` })).toBeNull();
+    expect(parseApproval({ action: "push ci", agent: "main", summary: `push fix (${SHA}) to github:o/r: 1 commit, changes 1 CI file (compared with the branch on GitHub, 0123456789ab); CI config: ".github/workflows/a.yml"` })!.fields).toContainEqual({ label: "CI 比對基準", value: "GitHub 上的這個分支 (0123456789ab)" });
+  });
+
   it("開 MR：標題、分支、描述；描述沒有全部顯示時警告", () => {
     expect(parseApproval(find("## 原因"))).toEqual({
       lead: "在 group/app 開 MR",
@@ -157,7 +192,7 @@ describe("核准摘要 → 欄位", () => {
       "3 個 commit 無法檢查秘密：0123456789ab (不是 UTF-8)、ba9876543210 (header 讀不懂)、還有 1 個",
     ]);
     expect(parseApproval(find("CONFIGURED SECRET"))!.warnings).toEqual([
-      '有 5 處和 uran 設定的秘密相同，核准後會推到 GitLab，確定是誤判才核准："src/a b.rs":12 (最後的內容)、"x\\"; y":3 (commit 0123456789ab)、commit 訊息或作者 (commit 0123456789ab)、(路徑含秘密，不顯示) (merge commit ba9876543210)、還有 1 處',
+      '有 5 處和 uran 設定的秘密相同，核准後會推送出去，確定是誤判才核准："src/a b.rs":12 (最後的內容)、"x\\"; y":3 (commit 0123456789ab)、commit 訊息或作者 (commit 0123456789ab)、(路徑含秘密，不顯示) (merge commit ba9876543210)、還有 1 處',
     ]);
     // 檔名裡假的分隔文字留在引號內，不會少列一處
     const fake = parseApproval({ ...find("CONFIGURED SECRET"), summary: find("CONFIGURED SECRET").summary.replace("src/a b.rs", "a (final changes), message or author; push x") })!;

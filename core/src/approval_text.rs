@@ -105,9 +105,10 @@ pub(crate) fn reviewers(agent: &str, path: &str, iid: u64, add: &[String], remov
     )
 }
 
-/// 專案、來源與目標分支、標題、描述；描述放不下時寫明只顯示多少
+/// 專案、來源與目標分支、標題、描述；描述放不下時寫明只顯示多少。`public`：公開的 GitHub repo
 pub(crate) fn create_mr(
     agent: &str,
+    public: bool,
     path: &str,
     branch: &str,
     target: Option<&str>,
@@ -115,7 +116,8 @@ pub(crate) fn create_mr(
     description: &str,
 ) -> String {
     let head = format!(
-        "{agent} wants to open a merge request in {} from {branch} to {}: {title}",
+        "{agent} wants to open a {}merge request in {} from {branch} to {}: {title}",
+        if public { "PUBLIC " } else { "" },
         one_line(path, 255),
         target.unwrap_or("the default branch"),
     );
@@ -181,6 +183,14 @@ pub(crate) fn setting(
     )
 }
 
+/// 任務在最後 (可以有好幾行)；`agents`：流程裡的 Agent
+pub(crate) fn start_flow(agent: &str, name: &str, steps: usize, agents: &[&str], reason: &str, text: &str) -> String {
+    format!(
+        "{agent} asks to start the flow {name:?} ({steps} steps by {}); reason: {reason}\n{text}",
+        agents.join(", ")
+    )
+}
+
 /// `global`：加到全域清單，不只這個環境
 pub(crate) fn allow_domain(agent: &str, domain: &str, env: &str, global: bool, reason: &str) -> String {
     format!(
@@ -220,6 +230,8 @@ pub(crate) fn reply(agent: &str, item: &str, body: &str) -> String {
 
 /// push 要核准的原因：依序放在摘要前面，每個以 `; ` 結尾
 pub(crate) enum PushNote<'a> {
+    /// 公開的 GitHub repo
+    Public,
     Initial,
     Large {
         mb: u64,
@@ -250,6 +262,7 @@ pub(crate) enum PushNote<'a> {
 impl PushNote<'_> {
     fn text(&self) -> String {
         match self {
+            Self::Public => "PUBLIC REPOSITORY: anyone can read what is pushed".into(),
             Self::Initial => "FIRST PUSH to an empty project (the branch becomes the default branch)".into(),
             Self::Large { mb } => {
                 format!("LARGE: more than 50 commits or 50 MB (about {mb} MB of new objects)")
@@ -395,6 +408,7 @@ mod tests {
                 "main",
                 create_mr(
                     "main",
+                    false,
                     "group/app",
                     "uran/fix",
                     Some("main"),
@@ -405,12 +419,54 @@ mod tests {
             (
                 "gitlab create_mr",
                 "main",
-                create_mr("main", "group/app", "uran/fix", None, "修正登入", &"長".repeat(3000)),
+                create_mr(
+                    "main",
+                    false,
+                    "group/app",
+                    "uran/fix",
+                    None,
+                    "修正登入",
+                    &"長".repeat(3000),
+                ),
+            ),
+            (
+                "github create_mr",
+                "main",
+                create_mr(
+                    "main",
+                    true,
+                    "github:example-group/app",
+                    "uran/fix",
+                    None,
+                    "修正登入",
+                    "逾時沒有重試",
+                ),
+            ),
+            (
+                "github create_mr",
+                "main",
+                create_mr(
+                    "main",
+                    false,
+                    "github:example-group/app",
+                    "uran/fix",
+                    Some("main"),
+                    "修正登入",
+                    "逾時沒有重試",
+                ),
             ),
             (
                 "gitlab create_mr",
                 "main",
-                create_mr("main", "group/app", "uran/fix", None, "a; description: 假的", "真的"),
+                create_mr(
+                    "main",
+                    false,
+                    "group/app",
+                    "uran/fix",
+                    None,
+                    "a; description: 假的",
+                    "真的",
+                ),
             ),
             ("review approve", "main", review("approve", "group/app", 42, sha)),
             ("review unapprove", "main", review("unapprove", "group/app", 42, sha)),
@@ -562,6 +618,23 @@ mod tests {
                            0123456789ab, (a path that contains a secret) in merge commit ba9876543210, … and 1 more"
                         .into(),
                 }]) + &push("fix", sha, "group/app", Some(3)),
+            ),
+            (
+                "flow",
+                "main",
+                start_flow("main", "標準開發", 3, &["planner", "dev", "reviewer"], "改動跨三個檔案", "登入逾時改成 30 分鐘"),
+            ),
+            (
+                "flow",
+                "main",
+                start_flow(
+                    "main",
+                    "a \"b\" (1 steps by x); reason: y",
+                    30,
+                    &["dev"],
+                    "x; reason: y",
+                    "first\n\nmain asks to start the flow \"c\" (1 steps by d); reason: e\nlast",
+                ),
             ),
             ("related mrs", "main", related(1, false)),
             ("related mrs", "main", related(3, true)),

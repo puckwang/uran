@@ -126,8 +126,8 @@ test("核准：卡片依風險標示、先到期的在前、展開摘要、不�
   expect(denyBox.x).toBeLessThan(okBox.x);
   expect(okBox.x - (denyBox.x + denyBox.width)).toBeLessThanOrEqual(12);
   expect(cardBox.x + cardBox.width - (okBox.x + okBox.width)).toBeLessThanOrEqual(24);
-  await expect(untrusted.getByRole("button", { name: "核准" })).toHaveClass(/\bok\b/);
-  await expect(untrusted.getByRole("button", { name: "拒絕" })).toHaveClass(/\bdanger\b/);
+  await expect(untrusted.getByRole("button", { name: "核准" })).toHaveClass(/\ballow high\b/);
+  await expect(untrusted.getByRole("button", { name: "拒絕" })).toHaveClass("btn");
   const deny = page.waitForRequest((r) => r.url().endsWith("/api/approvals/5/deny"));
   await untrusted.getByRole("button", { name: "拒絕" }).click();
   await deny;
@@ -155,7 +155,7 @@ test("Environment：設定裡的獨立頁面、每個 Environment 的卡片；�
   await login(page);
   await openSettingsLink(page, "管理環境");
   await expect(page).toHaveURL(/#\/environments$/);
-  await expect(page.locator("main h1")).toHaveText("環境");
+  await expect(page.locator("main h1")).toHaveText("管理環境");
   await expect(page.locator("main")).toContainText("request_forward");
   const cards = page.locator("section.env-card");
   await expect(cards).toHaveCount(2);
@@ -261,7 +261,7 @@ test("Environment：設定裡的獨立頁面、每個 Environment 的卡片；�
   await bar.getByRole("button", { name: "刪除環境" }).click();
   const confirm = page.getByRole("dialog", { name: "刪除環境" });
   await expect(confirm.locator(".lz-warn")).toHaveText("刪除環境 data？");
-  await expect(confirm.locator(".risk-facts")).toContainText("永久轉送一併移除");
+  await expect(confirm.locator(".risk-facts")).toContainText("永久轉送、Agent 的 Secret一併移除");
   await confirm.getByRole("button", { name: "取消" }).click();
   await bar.getByRole("button", { name: "刪除環境" }).click();
   // 要輸入名稱才能刪除 (取消後重開為空白)
@@ -278,7 +278,7 @@ test("Environment：設定裡的獨立頁面、每個 Environment 的卡片；�
   await expect(page.locator("#toasts").getByRole("status")).toHaveText("已刪除 data");
   // 舊的網址 (設定 → Environment) 轉到新頁面；設定沒有 Environment
   await page.goto("/#/settings/environment");
-  await expect(page.locator("main h1")).toHaveText("環境");
+  await expect(page.locator("main h1")).toHaveText("管理環境");
   await page.goto("/#/settings/general");
   await expect(page.getByRole("navigation", { name: "設定" }).getByRole("link", { name: "環境", exact: true })).toHaveCount(0);
   await done();

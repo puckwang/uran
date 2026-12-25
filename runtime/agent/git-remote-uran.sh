@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # git remote helper：容器內的 `git push` 改由 uran 的 MCP tool `push` 推送，`git fetch`、`git pull` 先以 `fetch_repo`
-# 請 uran 從 GitLab 更新 mirror 再讀 mirror (agent 容器不持有 GitLab token、不連外)。
-# entrypoint 以 `url.uran::.insteadOf /mirrors/` 把 origin (唯讀的 mirror) 的 URL 換成 `uran::<mirror>`。
+# 請 uran 從 GitLab 或 GitHub 更新 mirror 再讀 mirror (agent 容器不持有 token、不連外)。
+# entrypoint 以 insteadOf 把 origin (唯讀的 mirror) 的 URL 換成 `uran::<mirror>`：`/mirrors/` 是 GitLab 的，
+# `/mirrors-github/` 是 GitHub 的 (`uran::github/<mirror>`)。
 # fetch 不搬資料：repo 以 alternates 借用 mirror 的物件，只列出 mirror 的 ref。
 # 只支援推本機分支到同名的分支 (`git push origin <分支>`、`git push -u origin HEAD`)：刪除、tag、改名、
 # 不是 refs/heads/ 的 ref 都拒絕；分支規則、核准、秘密掃描都由 uran (core 與 oberon) 判斷，這裡不放寬任何檢查。
@@ -24,6 +25,12 @@ top="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a git repo
 mirrors="${URAN_MIRRORS_DIR:-/mirrors}"
 id="${2#uran::}"
 id="${id#"$mirrors"/}"
+forge=GitLab
+if [[ "$id" == github/* || "$id" == "$mirrors-github"/* ]]; then
+  forge=GitHub
+  id="${id##*/}"
+  mirrors="$mirrors-github"
+fi
 [[ "$id" =~ ^[0-9]+\.git$ ]] || die "origin must be the uran mirror ($mirrors/<id>.git)"
 mirror="$mirrors/$id"
 
@@ -49,7 +56,7 @@ list_refs() {
   else
     text="$(jq -r '.error.message // .result.content[0].text // empty' <<<"$resp" 2>/dev/null)" || text=""
     text="${text:-$resp}"
-    printf 'uran: could not update from GitLab (showing the last fetched state): %s\n' "${text%%$'\n'*}" >&2
+    printf 'uran: could not update from %s (showing the last fetched state): %s\n' "$forge" "${text%%$'\n'*}" >&2
   fi
   local head
   head="$(git --git-dir="$mirror" symbolic-ref -q HEAD 2>/dev/null)" && printf '@%s HEAD\n' "$head"
@@ -127,7 +134,7 @@ while IFS= read -r line; do
       fetching=1
       ;;
     "push "*)
-      ((agent_ok)) || die "git push to GitLab works only inside a uran agent session"
+      ((agent_ok)) || die "git push works only inside a uran agent session"
       refs+=("${line#push }")
       ;;
     "")

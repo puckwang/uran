@@ -13,6 +13,7 @@ macro_rules! dlog {
 
 mod agent;
 mod audit;
+mod browser_view;
 mod build;
 mod chat;
 mod chat_images;
@@ -20,17 +21,21 @@ pub(crate) mod claude_cmd;
 mod claude_edit;
 mod claude_market;
 mod claude_url;
+mod clock;
 mod confirm;
 mod confirmations;
 pub mod daemon;
 pub(crate) mod decoy;
 pub mod env_components;
+pub mod env_secrets;
 pub mod envs;
+pub(crate) mod flows;
 mod forward;
 mod github;
 mod gitlab_src;
 mod handoff;
 mod hold;
+mod interject;
 mod keep_awake;
 mod learn;
 mod monitor;
@@ -38,16 +43,19 @@ mod notify;
 pub mod oberon;
 mod policy;
 mod quota_resume;
+mod reload;
 mod restart;
 pub(crate) mod schedules;
 mod self_tune;
 mod services;
 mod settings;
+mod slash;
 mod ssh;
 mod task;
 pub mod task_run;
 mod threads;
 mod update;
+mod uploads;
 mod uran_skill;
 mod watches;
 pub mod web;
@@ -67,7 +75,7 @@ pub use gitlab_src::serve_queue as serve_gitlab_adds;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::cli::{Command, Service};
 use crate::config::Config;
@@ -80,8 +88,10 @@ pub const DB_PROFILE: &str = "db";
 pub const GITLAB_PROFILE: &str = "gitlab";
 /// 編輯容器 (`uran agent --edit-claude`)：`compose up` 不指定時不啟動
 pub const EDIT_PROFILE: &str = "edit";
-/// oberon-github 與 egress-github (一次性；`uran claude add github:…`)
+/// GitHub connector (oberon-github 與 egress-github)：github.enabled 且私鑰已設定時
 pub const GITHUB_PROFILE: &str = "github";
+/// github-fetch 與 egress-github-fetch (一次性；`uran claude add github:…`)
+pub const GITHUB_FETCH_PROFILE: &str = "github-fetch";
 /// 環境元件的一次性容器 (env-store、env-tags、env-rust) 與 egress-components (`uran env components`)
 pub const COMPONENTS_PROFILE: &str = "components";
 /// WebUI (titania)：web.enabled 時
@@ -89,8 +99,16 @@ pub const WEB_PROFILE: &str = "web";
 
 pub struct Context {
     pub home: Home,
+    /// 讀入時的設定。daemon 執行中換過設定時 ([`reload`])，目前套用的在 [`Context::applied`]
     pub cfg: Config,
     engine: OnceLock<Engine>,
+    applied: RwLock<Option<Applied>>,
+}
+
+/// daemon 執行中換上的設定 ([`Context::apply`])
+struct Applied {
+    cfg: Arc<Config>,
+    engine: Engine,
 }
 
 impl Context {
@@ -101,11 +119,7 @@ impl Context {
         assets::write_build_dir(&home.build_dir(), &cfg, learn::portia_until(&home))?;
         // 私有 registry 的憑證 (只給 portia)；缺少的在啟動服務時報錯 (`agent::prepare`)
         assets::write_registry_credentials(&home, &cfg)?;
-        Ok(Self {
-            home,
-            cfg,
-            engine: OnceLock::new(),
-        })
+        Ok(Self::with(home, cfg))
     }
 
     /// 取得全域鎖之後重讀設定 (等鎖期間其他指令或 WebUI 可能改過)；改變時重寫 `build/`，容器引擎的變數也重新產生。
@@ -132,6 +146,7 @@ impl Context {
             home,
             cfg,
             engine: OnceLock::new(),
+            applied: RwLock::new(None),
         }
     }
 
@@ -139,11 +154,7 @@ impl Context {
     #[cfg(test)]
     pub fn for_test(home: Home, cfg: Config) -> Self {
         assets::write_build_dir(&home.build_dir(), &cfg, None).unwrap();
-        Self {
-            home,
-            cfg,
-            engine: OnceLock::new(),
-        }
+        Self::with(home, cfg)
     }
 
     /// 容器引擎；compose 的所有變數在這裡一次設定。
@@ -156,7 +167,13 @@ impl Context {
             return Err(crate::error::Error::new("no container engine in unit tests"));
         }
         let kind = detect_engine(&self.home, self.cfg.engine, probe_engine)?;
-        let mut env = compose_env(&self.home, &self.cfg)?;
+        let engine = self.engine_with(kind, &self.cfg)?;
+        Ok(self.engine.get_or_init(|| engine))
+    }
+
+    /// 以 `cfg` 的 compose 變數建立 `kind` 引擎
+    fn engine_with(&self, kind: engine::Kind, cfg: &Config) -> Result<Engine> {
+        let mut env = compose_env(&self.home, cfg)?;
         // agent.cpus 超過引擎 (Podman machine、Docker Desktop VM) 的 CPU 數時，容器會建立失敗：調降並警告
         if let Some((_, v)) = env.iter_mut().find(|(k, _)| k == "URAN_AGENT_CPUS") {
             let (cpus, warning) = clamp_cpus(v, engine_cpus(kind));
@@ -165,9 +182,31 @@ impl Context {
             }
             *v = cpus;
         }
-        Ok(self
-            .engine
-            .get_or_init(|| Engine::new(kind, &self.home.build_dir()).with_env(env)))
+        Ok(Engine::new(kind, &self.home.build_dir()).with_env(env))
+    }
+
+    /// 目前套用的設定：daemon 執行中換過 ([`Context::apply`]) 時是新的，否則是 `cfg`
+    pub fn applied(&self) -> Arc<Config> {
+        match &*self.applied.read().unwrap_or_else(|e| e.into_inner()) {
+            Some(a) => a.cfg.clone(),
+            None => Arc::new(self.cfg.clone()),
+        }
+    }
+
+    /// 換上新的設定。`engine` 帶新的 compose 變數，種類不變 (換引擎要重啟 daemon)
+    fn apply(&self, cfg: Config, engine: Engine) {
+        *self.applied.write().unwrap_or_else(|e| e.into_inner()) = Some(Applied {
+            cfg: Arc::new(cfg),
+            engine,
+        });
+    }
+
+    /// 已偵測的引擎，帶目前套用的 compose 變數；還沒偵測時為 `None`
+    fn applied_engine(&self) -> Option<Engine> {
+        match &*self.applied.read().unwrap_or_else(|e| e.into_inner()) {
+            Some(a) => Some(a.engine.clone()),
+            None => self.engine.get().cloned(),
+        }
     }
 
     /// 含選用 profile (`db`、`gitlab`、`edit`) 的 compose 指令 (status、down、logs 需涵蓋它們)。
@@ -208,6 +247,10 @@ pub fn services_for(home: &Home, cfg: &Config) -> Vec<Service> {
     if cfg.gitlab.enabled && secrets::is_set(home, "gitlab-bot-token").unwrap_or(false) {
         out.extend([Service::EgressOberon, Service::Oberon]);
     }
+    // GitHub connector：啟用且 App 的私鑰已設定時
+    if crate::github::ready(home, cfg) {
+        out.extend([Service::EgressGithub, Service::OberonGithub]);
+    }
     // WebUI：啟用且已設定密碼時 (未設定時 daemon 會記錄原因)
     if cfg.web.enabled && secrets::is_set(home, web::PASSWORD_SECRET).unwrap_or(false) {
         out.push(Service::Titania);
@@ -229,6 +272,8 @@ pub fn compose_all_of(engine: &Engine) -> std::process::Command {
         WEB_PROFILE,
         "--profile",
         GITHUB_PROFILE,
+        "--profile",
+        GITHUB_FETCH_PROFILE,
         "--profile",
         COMPONENTS_PROFILE,
     ]);
@@ -255,7 +300,12 @@ pub fn compose_env(home: &Home, cfg: &Config) -> Result<Vec<(String, String)>> {
         ("URAN_WORKSPACE", agent::workspace_path(cfg)?.display().to_string()),
         ("URAN_AGENT_HOME", agent_home.display().to_string()),
         ("URAN_MIRRORS", agent::mirrors_path(home).display().to_string()),
+        (
+            "URAN_MIRRORS_GITHUB",
+            agent::github_mirrors_path(home).display().to_string(),
+        ),
         ("URAN_HANDOFF", handoff::dir(home).display().to_string()),
+        ("URAN_UPLOADS", uploads::dir(home).display().to_string()),
         (
             "URAN_AGENT_CLAUDE",
             agent::agent_claude_path(home).display().to_string(),
@@ -277,7 +327,7 @@ pub fn compose_env(home: &Home, cfg: &Config) -> Result<Vec<(String, String)>> {
             "URAN_CLAUDE_EDIT_WORKSPACE",
             claude_edit::workspace_path(home).display().to_string(),
         ),
-        // oberon-github 的輸出目錄：`uran claude add github:…` 執行時才指定 (平常不掛載任何東西)
+        // github-fetch 的輸出目錄：`uran claude add github:…` 執行時才指定 (平常不掛載任何東西)
         ("URAN_GITHUB_OUT", "/nonexistent".to_string()),
         // 環境元件的 Rust：安裝時才指定官方 image 的 digest
         ("URAN_ENV_RUST_IMAGE", "localhost/uran-none".to_string()),
@@ -292,7 +342,15 @@ pub fn compose_env(home: &Home, cfg: &Config) -> Result<Vec<(String, String)>> {
                 uid.to_string()
             },
         ),
-        ("URAN_GITHUB_TOKEN", secret("github")?),
+        // GitHub connector 啟用時 agent 不需要、也不再拿到 PAT (以 PAT 直接 push 會略過掃描與核准)
+        (
+            "URAN_GITHUB_TOKEN",
+            if cfg.github.enabled {
+                String::new()
+            } else {
+                secret("github")?
+            },
+        ),
         ("ANTHROPIC_API_KEY", secret("anthropic-api-key")?),
         ("CLAUDE_CODE_OAUTH_TOKEN", secret("claude-oauth-token")?),
         ("POSTGRES_PASSWORD", db_secret("db-password")?),

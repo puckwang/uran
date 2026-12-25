@@ -91,7 +91,7 @@ uran start
 | | 輸入中的 Secret、私有 registry 憑證立即從頁面與記憶體清掉，重新登入的畫面會說明 |
 | | 同一個帳號登入後接著編輯，焦點回到原本的欄位；換帳號時清除。留言與對話的草稿相同 |
 | | 一個分頁登入後，其他停在登入畫面的分頁一起恢復 (先確認是同一個帳號) |
-| | 不延長 session，草稿不寫入瀏覽器的儲存空間 (按[重新載入](#前端是舊版時)時暫存除外) |
+| | 不延長 session，草稿不寫入瀏覽器的儲存空間 (按[重新整理](#前端是舊版時)時暫存除外) |
 | | 以 wall clock 計時，主機睡眠的時間也算 |
 | | 時鐘倒退到登入或最後操作之前時失效 |
 | 背景請求 | 帶 `X-Uran-Poll: 1`，不算操作 |
@@ -104,13 +104,15 @@ uran start
 
 ### 前端是舊版時
 
-更新 uran 後，還開著的分頁與安裝成 app 的視窗 (PWA) 仍是舊的前端。頁面與每個回應都帶 build id，兩者不同時，頁首與登入畫面顯示「uran 已更新，這個頁面是舊版」與「重新載入」。
+更新 uran 後，還開著的分頁與安裝成 app 的視窗 (PWA) 仍是舊的前端。頁面與每個回應都帶 build id，兩者不同時，頁首與登入畫面顯示「這是舊版畫面，請重新整理」與「重新整理」按鈕。
 
 - **build id**：`index.html` 與所有前端檔案的 SHA-256 前 16 個 hex。前端沒有改變的更新不提示。
-- **不自動重新載入**：按下才載入，不打斷輸入。按下後先確認 uran 有回應 (最多等 10 秒)，沒有回應時留在原頁並說明。
+- **uran 已換成新版而服務還是舊版時**：重新整理仍是舊的前端。例如有回合執行中時執行 `uran start`，服務會沿用舊版。系統頁、設定頁與鈴鐺顯示「uran 已更新」，按[套用並重啟](#重啟)後才換
+- **何時發現**：任何回應都會比對。另外，切回視窗時問一次 (10 秒內收到過回應就不問)；登入畫面沒有即時更新，看得到時每分鐘問一次。一直開著、沒有操作的視窗因此也會提示
+- **不自動重新整理**：按下才載入，不打斷輸入。按下後先確認 uran 有回應 (最多等 10 秒)，沒有回應時留在原頁並說明。
 - **草稿**：留言、對話與任務回答的草稿保留，新對話連同選的 Agent。離開頁面時暫存在這個分頁的 `sessionStorage`，新的頁面一載入就讀回並刪除；以別的帳號登入時清除。確認有回應之後才停止而載入失敗時，暫存留到這個分頁下次載入或關閉，在別的分頁登出不會清除。
-- **其他未儲存的修改**：不保留 (含選到一半的回答、學習模式與 GitLab 清單的勾選、設定頁填到一半的欄位、開著的對話框、正在送出的內容)，先確認才重新載入。Secret 與憑證不暫存。
-- 寫入還沒收到結果，或草稿放不進 `sessionStorage` 時，也先確認才重新載入。
+- **其他未儲存的修改**：不保留 (含選到一半的回答、學習模式與 GitLab 清單的勾選、設定頁填到一半的欄位、開著的對話框、正在送出的內容)，先確認才重新整理。Secret 與憑證不暫存。
+- 寫入還沒收到結果，或草稿放不進 `sessionStorage` 時，也先確認才重新整理。
 - **多個分頁**：一個分頁發現後，同一個瀏覽器的其他分頁一起提示。
 
 ### 即時更新
@@ -140,7 +142,7 @@ uran start
 - **topic**：下表 `GET` API 的路徑加查詢字串，例如 `/api/logs?service=egress&lines=100`
     - 查詢參數的檢查同該 API
     - 每條 1–32 個，完全相同的重複時 400
-- **抓取間隔**：`/api/approvals`、`/api/notices`、`/api/pending`、`/api/tasks`、`/api/chats`、`/api/chats/events`、`/api/chats/threads`、`/api/schedules`、`/api/system/restart/status`、`/api/confirmations`：3 秒
+- **抓取間隔**：`/api/approvals`、`/api/notices`、`/api/pending`、`/api/tasks`、`/api/chats`、`/api/chats/events`、`/api/chats/threads`、`/api/schedules`、`/api/flows`、`/api/flows/run`、`/api/system/restart/status`、`/api/confirmations`：3 秒
     - `/api/gitlab/mine`、`/api/gitlab/watch`：60 秒
     - 其他：10 秒
     - WebUI 的寫入成功或逾時 (504) 後，所有 topic 立即重取；逾時或瀏覽器斷線後 core 才完成的，完成時再重取
@@ -155,7 +157,7 @@ uran start
 
 | API | 查詢參數 |
 |---|---|
-| `/api/overview`、`/api/agents`、`/api/agents/usage`、`/api/system`、`/api/system/restart/status`、`/api/settings/version`、`/api/auto`、`/api/environments`、`/api/forwards`、`/api/forwards/ports`、`/api/mirrors`、`/api/pending`、`/api/quota`、`/api/learn`、`/api/terms`、`/api/notices`、`/api/schedules`、`/api/confirmations` | 無 |
+| `/api/overview`、`/api/agents`、`/api/agents/usage`、`/api/system`、`/api/system/restart/status`、`/api/settings/version`、`/api/auto`、`/api/environments`、`/api/forwards`、`/api/forwards/ports`、`/api/mirrors`、`/api/pending`、`/api/quota`、`/api/learn`、`/api/terms`、`/api/notices`、`/api/schedules`、`/api/flows`、`/api/confirmations` | 無 |
 | `/api/tasks` | `status`、`q` |
 | `/api/approvals`、`/api/chats` | `status` |
 | `/api/chats/events` | `id`、`after` |
@@ -233,14 +235,14 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 
 ### 設定
 
-每個鍵的級別由 core 的級別表決定，表外的鍵一律拒絕。用 `null` 恢復預設也走同一張表。要重啟才生效的設定，由[套用並重啟](#重啟)或下次 `uran start` 套用。
+每個鍵的級別由 core 的級別表決定，表外的鍵一律拒絕。用 `null` 恢復預設也走同一張表。其中不會立即生效的設定，由[套用](#套用設定)或下次 `uran start` 套用。
 
 | 級別 | 鍵 | 儲存時 |
 |---|---|---|
 | 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.audit_source`、`agent.git_discard`、`agent.lsp`、`agent.decoys`、`agent.decoy_locations`、`agent.prevent_sleep`、`updates.check` | 直接寫入，放寬的也不另外確認 |
 | | `gitlab.*`，`gitlab.url` 除外 | |
 | | `db.enabled`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.self_wakes`、`web.watch_wakes_per_day`、`permissions.redefine`、`permissions.package_source`、`auto_restart` | |
-| 待確認 | `workspace`、`gitlab.url` | 存成提案，在終端機執行 [`uran confirm`](../cli/README.md#uran-confirm) 才套用；`config.get` 回傳提議的值 (遮蔽秘密) |
+| 要在終端機確認 | `workspace`、`gitlab.url` | 存成提案，在終端機執行 [`uran confirm`](../cli/README.md#uran-confirm) 才套用；`config.get` 回傳提議的值 (遮蔽秘密) |
 | | | 與目前值相同時不建提案，包括未設定時恢復預設 |
 | 唯讀 | `web.enabled`、`web.port`、`web.hostname`、`web.user`、`agent.apt_packages` | 只顯示目前值 |
 
@@ -262,7 +264,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
     - 綁定提出時該鍵的有效值 (套用預設值後)，之後該鍵改變就作廢；其他設定的變更、預設值的寫出不影響
     - 套用或拒絕後刪除
     - 不含 Secret
-- **Secret**：只接受 `anthropic-api-key`、`claude-oauth-token`、`github`、`gitlab-bot-token`，`db-*`、`web-password` 拒絕
+- **Secret**：只接受 `anthropic-api-key`、`claude-oauth-token`、`github`、`gitlab-bot-token`、`github-app-key`，`db-*`、`web-password` 拒絕
     - 私有 registry 的憑證 `registry-<名稱>` 只在新增 registry 時寫入
     - 已設定的也直接覆蓋
     - 不能刪除、不能讀出
@@ -270,13 +272,32 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
     - 稽核只記名稱
     - titania 不記錄、不回傳值
 
-### 重啟
+### 套用設定
 
-執行中的 core daemon 讀入的設定與現在的不同時，系統頁與設定頁顯示「套用並重啟」。按下後 daemon 以獨立的程序執行 `uran start`，由它停止舊的 daemon、啟動新的。
+執行中的 core daemon 讀入的設定與現在的不同，或 uran 已換成新版時，系統頁與設定頁顯示橫幅。按下後 daemon 以獨立的程序執行 `uran start`，只重啟有變更的部分：
+
+| 變更 | 套用時 | 執行中的回合 |
+|---|---|---|
+| `gitlab.*`、`github.*` (下一列的除外)、Secret 的值、`web.idle_minutes`、`web.max_hours` | daemon 直接換上，重新連線到 oberon 或 titania | 繼續，立刻用新設定 |
+| `agent.*` 的資源、git 作者、套件、LSP、`db.enabled` | 同上，另重建 image、db 或 agent 容器 | 繼續；容器等 session 結束後才重建 |
+| `gitlab.enabled`、`gitlab.url`、`github.enabled`、`github.app_id`、GitHub App 私鑰、設定或移除 `gitlab-bot-token` | 重啟 daemon，重建 connector | 等它結束，或中斷 |
+| `web.enabled`、`port`、`hostname`、`user`、設定或移除 WebUI 密碼、`workspace`、`engine`、uran 換版 | 重啟 daemon | 等它結束，或中斷 |
+
+- 不必重啟的按「套用」就開始；會登出 WebUI 或中斷對外連線時先確認。同時有要重啟的變更時，整批都以重啟套用
+- 換上設定前，先等進行中的 GitLab、GitHub 寫入送完；期間超過 1 分鐘時暫時不接新的，再過 1 分鐘仍沒送完就放棄，原本的設定照舊
+    - 自動套用的，10 分鐘後再試；`uran agent` 只等 5 秒，沒換上時照樣開始 session
+- 按下之後設定又改成要重啟的，這次就失敗並說明，不會中斷回合
+- 換掉的 Secret，舊值在 daemon 重啟前仍算秘密：留言與 push 含有它時照樣擋下
+- 在終端機執行 `uran start`、`uran agent` 也依同一張表
+
+#### 重啟
+
+要重啟的顯示「套用並重啟」，由 `uran start` 停止舊的 daemon、啟動新的。
 
 ```mermaid
 stateDiagram-v2
     [*] --> 待套用: 設定改變
+    [*] --> 待套用: uran 換成新版
     待套用 --> 等待: 等回合結束後重啟
     待套用 --> 重啟中: 立即重啟
     等待 --> 待套用: 取消重啟
@@ -290,6 +311,7 @@ stateDiagram-v2
     - 排入的訊息、任務佇列、排程與喚醒留著，重啟後繼續；等待期間到時間的排程在重啟後執行一次，不算錯過 (原本就算[錯過](schedules.md#錯過)的除外)
     - 其他 uran 正在建置或啟動服務時，等它完成才開始
     - 等待期間把設定改回原樣，就不重啟並恢復
+    - 只把要重啟的設定改回時，其餘的立刻套用，不再等回合
     - 等待不落地：daemon 在等待時停止的話，等待就取消
 - **立即重啟**：中斷執行中的回合，標為失敗，不自動重跑；正在送出的 GitLab 留言與更新也會中斷，結果不明，先到 GitLab 確認
 - **GitLab 的寫入**：等待時先送完進行中的留言與更新 (取得 Skill 等的內容時也是)，包括 agent 以 MCP tool 做的；重啟開始後的請求回錯誤，稍後再試；已核准、還沒送的回覆在重啟後送出
@@ -297,22 +319,29 @@ stateDiagram-v2
 - **`uran-bg` 的程式**：要重建環境容器時會停止
 - **中斷的範圍**：WebUI 短暫斷線；暫時的轉送停止，主對話排定的代核准取消 (改由你決定)，詢問時選的暫時允許失效；`uran agent` 的 session 不中斷
     - WebUI 的開關、網址、帳號或密碼有變更時，頁面不會自動恢復，要以新的設定重新登入，確認對話框會寫明
-    - `db.enabled`、`gitlab.enabled` 等會重建所有服務的變更，另外登出 WebUI，session 的對外連線短暫中斷，確認對話框會寫明
-- **拒絕**：沒有設定要套用、有等待確認的設定遷移、重啟已在進行中
+    - `workspace`、`engine` 與換版會重建所有服務，另外登出 WebUI，session 的對外連線短暫中斷，確認對話框會寫明
+- **拒絕**：沒有設定或新版要套用、有等待確認的設定遷移、重啟已在進行中
 - **不略過確認**：`workspace`、`gitlab.url` 仍要先在終端機執行 `uran confirm`
 - **放寬立即生效**：存檔的放寬在按下後生效，不必再到終端機執行 `uran start`
 - **失敗**：橫幅顯示原因，最多 1 小時，之後重啟成功或設定改回原樣就不再顯示，詳細在 daemon log。舊的 daemon 已停止而新的沒有啟動時 WebUI 連不上，要在終端機執行 `uran start`
-- agent 沒有重啟的 MCP tool
+- agent 沒有套用或重啟的 MCP tool
 
-**自動重啟** ([`auto_restart`](../configuration.md#auto_restart)，預設關閉)：最後一次修改 2 分鐘後，沒有執行中的回合時重啟。不擋下新的回合來等待。下列情況不自動重啟，仍可自己按：
+#### 自動套用
 
-- 會重建 image、所有服務或執行中的 agent 容器的變更 (例如 `agent.lsp`、`db.enabled`、`agent.memory`)
+[`auto_restart`](../configuration.md#auto_restart) (預設關閉) 開啟時，最後一次修改 2 分鐘後自動套用。不必重啟的不等回合；要重啟的，沒有執行中的回合時才開始，也不擋下新的回合來等待。
+
+下列情況一律不自動套用，仍可自己按：
+
+- 會重建 image、服務或執行中的 agent 容器的變更 (例如 `agent.lsp`、`db.enabled`、`agent.memory`)
 - 改變 WebUI 的開關、網址、帳號或密碼
-- 有開著的 `uran agent` session
 - uran 的執行檔換過
-- 有暫時的轉送 (含 `uran forward`)、主對話排定的代核准、還沒到期的暫時允許，或還沒確認的 Skill 等的預覽
-- 同一份設定已自動重啟失敗，或你取消過
+- 同一份設定已自動套用失敗，或你取消過
 - 有等待確認的設定遷移
+
+要重啟的，下列情況也不自動進行：
+
+- 有開著的 `uran agent` session
+- 有暫時的轉送 (含 `uran forward`)、主對話排定的代核准、還沒到期的暫時允許，或還沒確認的 Skill 等的預覽
 
 ### 更新 Claude Code
 
@@ -330,10 +359,12 @@ stateDiagram-v2
 |---|---|
 | 各頁的內容與操作 | [畫面](screens.md) |
 | 各頁共用的元件與顯示 | [共用元件](components.md) |
+| 設計規範與檢查流程 | [設計規範](design.md) |
 | 對話的行為、API、稽核與限制 | [對話](chats.md) |
 | GitLab 頁與總覽的 GitLab widget | [GitLab 頁](gitlab.md) |
 | 主對話指揮 Thread、喚醒與上限 | [Thread](threads.md) |
 | 定期排程、Agent 自己的稍後喚醒、盯 MR | [排程](schedules.md) |
+| 自訂 Agent 的工作流程：接續、迴圈、委員會、分頭進行、由你確認 | [流程](flows.md) |
 | Agent 先做、之後請你追認的決定 | [待確認](confirmations.md) |
 | 前端 API、core 與 titania 的控制通道 | [API](api.md) |
 
@@ -351,7 +382,7 @@ stateDiagram-v2
 | 送出看過的、刪除一則 bot 的 draft note | `tasks.draft_publish`、`tasks.draft_delete` |
 | 加入、移除網路與套件白名單，包括子網域、`*` | `network.allow`、`network.remove`、`packages.allow`、`packages.remove` |
 | 暫停、恢復網路白名單上的網域 | `network.pause` |
-| 修改直接改的設定，提出、取消待確認的提案 | `config.set`、`config.cancel` |
+| 修改直接改的設定，提出、取消要在終端機確認的提案 | `config.set`、`config.cancel` |
 | 寫入 4 個 Secret | `secrets.set` |
 | 查看系統、Agent 的資源與程序 | `system.stats`、`agents.usage` |
 | 查看任務詳情、任務回合的狀態 | `tasks.detail`、`auto.status` |
@@ -364,9 +395,10 @@ stateDiagram-v2
 | 查看總覽的 widget 資料、訂閱配額 | `dashboard.get`、`quota.get` |
 | 查看用量分析與 session 的時間軸 | `usage.get`、`usage.session` |
 | 解除誘餌檔的鎖 | `decoy.ack` |
-| 查看對話、事件、Thread 與 repo 的變更 | `chats.list`、`chats.events`、`chats.threads`、`chats.diff`、`chats.image` |
-| 開始對話、送出下一句 (回合中排入)、取消排入、停止、封存、取消封存、改名 | `chats.start`、`chats.send`、`chats.unqueue`、`chats.stop`、`chats.close`、`chats.reopen`、`chats.rename` |
+| 查看對話、事件、Thread 與 repo 的變更 | `chats.list`、`chats.events`、`chats.threads`、`chats.diff`、`chats.image`、`chats.browser`、`chats.upload_read`、`chats.commands` |
+| 開始對話、送出下一句 (回合中排入)、立即送出、附加檔案、取消排入、停止、封存、取消封存、改名 | `chats.start`、`chats.send`、`chats.send_now`、`chats.upload`、`chats.unqueue`、`chats.stop`、`chats.close`、`chats.reopen`、`chats.rename` |
 | 查看排程；新增、修改；啟用、暫停、立即執行、刪除 | `schedules.list`、`schedules.save`、`schedules.act` |
+| 查看流程與執行；新增、修改、刪除、執行；同意、退回、再試、跳步、停止、繼續、修改這次的流程 | `flows.list`、`flows.get`、`flows.run`、`flows.save`、`flows.remove`、`flows.start`、`flows.act` |
 | 查看待確認；同意、之後再說、移回；改成… | `confirmations.list`、`confirmations.act`、`confirmations.change` |
 | 回答 Agent 的權限詢問 | `chats.permit` |
 | 查看範圍內的 MR、Issue、我的 GitLab、追蹤 | `gitlab.list`、`gitlab.item`、`gitlab.milestones`、`gitlab.mine`、`gitlab.watch_list` |
@@ -379,6 +411,7 @@ stateDiagram-v2
 | 新增、修改、改名、刪除 Agent | `agents.save`、`agents.rename`、`agents.delete` |
 | 寫入 Agent 的 `CLAUDE.md` 與 Tool 權限 | `agents.file` |
 | 新增、修改、改名、刪除 Environment | `environments.save`、`environments.rename`、`environments.delete` |
+| 新增、換值、改說明、移除給 agent 的 secret | `env_secrets.set`、`env_secrets.unset` |
 | 抓取 SSH 主機的指紋；加入、移除 SSH 登入 | `ssh.scan`；`ssh.add`、`ssh.remove` |
 | 寫入使用者層級的 `CLAUDE.md`、`settings.json` | `claude.set` |
 | 從 GitHub、範圍內的 GitLab 或 marketplace 加入、更新 Skill、Rule、Plugin 等，先預覽再確認 | `claude.add`、`claude.update`、`claude.add_confirm` |
@@ -388,12 +421,12 @@ stateDiagram-v2
 | 讓 Agent 修改、結束、檢視後套用或捨棄 | `environments.claude_edit`、`environments.claude_edit_stop`、`environments.claude_review` |
 | 重建設定已變更的 Environment 容器，即系統頁的「套用」 | `system.apply` |
 | 更新 Claude Code，即版本頁的「更新」 | `system.update_claude` |
-| 套用設定並重啟：等回合結束、立即、取消；查看重啟的狀態 | `system.restart`、`system.restart_status` |
+| 套用設定，必要時重啟：等回合結束、立即、取消；查看狀態 | `system.restart`、`system.restart_status` |
 | 開始暫時或永久的轉送、停止轉送 | `forward.start`、`forward.db`、`forward.stop` |
 | 學習模式的開始、結束、加入勾選的套件 | `learn.start`、`learn.stop`、`learn.apply` |
 | titania 自動送出：登入失敗、CSP 回報、登入、登出、查看、未送出的事件數 | `login.failed`、`csp.report`、`session.login`、`session.logout`、`web.view`、`web.suppressed` |
 
-- 放寬的操作：重新開啟任務、讓 Agent 修改、加入 SSH 登入、開始轉送、開始學習模式、解除誘餌檔的鎖、開始對話、送出下一句、新增與修改排程、啟用與立即執行排程、送出待確認的修改、允許權限詢問、新增可指揮的 Agent、恢復暫停的網域、重新打開 Agent 關掉的內建 tool、調高 Agent 等待中的核准上限、GitLab 的 approve、merge、設為機密、新增私有 registry、把 `public` 排到私有 registry 之前、套用設定遷移、開啟 `auto_restart`。
+- 放寬的操作：重新開啟任務、讓 Agent 修改、加入 SSH 登入、新增給 agent 的 secret、開始轉送、開始學習模式、解除誘餌檔的鎖、開始對話、送出下一句、新增與修改排程、啟用與立即執行排程、新增與修改流程、執行流程與接續執行、送出待確認的修改、允許權限詢問、新增可指揮的 Agent、恢復暫停的網域、重新打開 Agent 關掉的內建 tool、調高 Agent 等待中的核准上限、GitLab 的 approve、merge、設為機密、新增私有 registry、把 `public` 排到私有 registry 之前、套用設定遷移、開啟 `auto_restart`。
 - 放寬的 Environment 修改，稽核記 `loosening: true`。
 - 沒有套用提案的 op。
 - 只在 CLI 的操作：匯入既有的 SSH 私鑰、讓一把 key 登入多台主機、停止整套服務、沒有設定要套用時的重啟、套用提案、刪除秘密、WebUI 與 db 的密碼、WebUI 的自備憑證 `uran web cert`、唯讀的鍵、從主機上的路徑加入 skill、rule、plugin 等、終端機…
@@ -403,8 +436,10 @@ stateDiagram-v2
 所有操作都寫主機稽核，帶 `via: web`、`actor`。
 
 - `settings_changed`：設定、白名單、Secret、Agent、Environment、Claude 設定、轉送、SSH 登入、學習模式的變更，以及系統的套用
+    - 給 agent 的 secret 記 `key: environments.<名稱>.secrets`、secret 的名稱與有沒有換值，不記值
     - 加入 SSH 登入記 `key: ssh.<名稱>`、`environment`、目的地與核對過的 `host_key` 指紋
-    - 重啟：`key: core`、`op: restart`、`mode` 為 `wait`、`now`、`cancel` (你按的) 與 `start`、`auto` (真正開始時由 daemon 記，`via: daemon`)，要套用的設定含放寬時 `loosening: true`。先寫入，寫不進去就不重啟
+    - 套用與重啟：`key: core`、`op: restart`、`mode` 為 `wait`、`now`、`reload` (不必重啟)、`cancel` (你按的) 與 `start`、`auto` (真正開始時由 daemon 記，`via: daemon`)，要套用的設定含放寬時 `loosening: true`。先寫入，寫不進去就不重啟
+    - 不重啟就換上設定：`key: core`、`op: reload`、`via: daemon`、`loosening`，含由終端機的 `uran start` 觸發的。先寫入，寫不進去就不換
     - 更新 Claude Code：`key: agent.image`、`op: update_claude`。先寫入，寫不進去就不更新
 - `web`：任務與核准，以及抓取 SSH 主機的指紋 (`op: ssh.scan`，連線前先寫，寫不進去就不連線)
     - 回覆的核准記 `reply`：`original_sha256`、`final_sha256`、`edited`，不記內容

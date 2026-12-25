@@ -21,6 +21,7 @@ import { ClaudeFilePage } from "./pages/ClaudeSettings";
 import { Audit } from "./pages/Audit";
 import { Chats } from "./pages/Chats";
 import { EnvironmentPage, Environments } from "./pages/Environments";
+import { Flows } from "./pages/Flows";
 import { GitLab } from "./pages/GitLab";
 import { Login, Relogin } from "./pages/Login";
 import { Overview } from "./pages/Overview";
@@ -54,6 +55,8 @@ function PageFor({ route }: { route: Route }) {
       return <EnvironmentPage key={route.name ?? "_new"} name={route.name} />;
     case "tasks":
       return <Tasks id={route.id} filter={route.filter} />;
+    case "flows":
+      return <Flows open={route.open} />;
     case "schedules":
       return <Schedules />;
     case "approvals":

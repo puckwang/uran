@@ -6,6 +6,8 @@ describe("服務的說明", () => {
     expect(serviceAbout("egress")).toContain("Squid");
     expect(serviceAbout("portia")).toContain("npm、NuGet、PyPI");
     expect(serviceAbout("egress-oberon")).toContain("GitLab");
+    expect(serviceAbout("oberon-github")).toContain("GitHub App");
+    expect(serviceAbout("egress-github")).toContain("api.github.com");
     expect(serviceAbout("telemetry")).toBe(serviceAbout("audit"));
     expect(serviceAbout("agent")).toContain("Claude Code 在這裡執行");
     expect(serviceAbout("agent-env-web")).toBe(serviceAbout("agent"));

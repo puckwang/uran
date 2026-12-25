@@ -7,7 +7,8 @@ use serde::Serialize;
 
 use crate::checkout::{Delivered, Env, HEADS, Target, deliver, existing_repo, repo_target, resolve_project};
 use crate::config::Init;
-use crate::gitlab::{GitLab, Project};
+use crate::gitlab::Project;
+use crate::host::{Ci, RepoHost};
 
 /// 巢狀的層數上限 (1：只有第一層)
 pub const MAX_DEPTH: usize = 2;
@@ -124,15 +125,15 @@ fn listed(project: &Project, rel: &str, repo: String, head: &str) -> Sub {
         rel: rel.to_string(),
         repo,
         project_id: project.id,
-        project: crate::clean(&project.path_with_namespace, 255, true),
+        project: project.label(),
         head: head.to_string(),
     }
 }
 
 /// [`deliver_all`] 的錯誤 (讀不到上層 repo 的 gitlink 等) 不讓上層的交付失敗：記成略過
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn deliver_or_skip(
-    gl: &GitLab,
+pub(crate) async fn deliver_or_skip<H: RepoHost>(
+    gl: &H,
     cfg: &Init,
     env: &Env<'_>,
     project: &Project,
@@ -154,8 +155,8 @@ pub(crate) async fn deliver_or_skip(
 /// `created` 為 false (repo 已存在)：工作目錄可能是別的 commit，只補仍是空目錄的，已交付的照常列出，其他不動也不列。
 /// 遞迴到 [`MAX_DEPTH`] 層；略過的寫進 `out.skipped`。只有讀不到上層 repo 時錯誤
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn deliver_all<'a>(
-    gl: &'a GitLab,
+pub(crate) fn deliver_all<'a, H: RepoHost>(
+    gl: &'a H,
     cfg: &'a Init,
     env: &'a Env<'a>,
     project: &'a Project,
@@ -214,15 +215,21 @@ pub(crate) fn deliver_all<'a>(
             let target = match project_path(url, &cfg.url, &project.path_with_namespace) {
                 Ok(p) => p,
                 Err(e) => {
-                    skip!(e.into());
+                    skip!(e.replace("GitLab", H::NAME));
                     continue;
                 }
             };
+            // 先看路徑：範圍外的 repo 不查詢，訊息不透露 App 裝在哪些 repo (GitLab 可以用 id 設定範圍，要查了才知道)
+            if H::CI == Ci::GitHub && !cfg.scope.contains(0, &target) {
+                skip!(format!("{target} is outside the {} scope", H::NAME));
+                continue;
+            }
             let sub = match resolve_project(gl, cfg, &target).await {
                 Ok(p) => p,
                 Err(e) => {
                     skip!(format!(
-                        "{target} is outside the GitLab scope or not found ({})",
+                        "{target} is outside the {} scope or not found ({})",
+                        H::NAME,
                         crate::clean(&e, 120, true)
                     ));
                     continue;
@@ -268,7 +275,7 @@ pub(crate) fn deliver_all<'a>(
                 placeholder: at.exists,
                 open_mrs: None,
             };
-            match deliver(cfg, env, &sub, agent, &sub_rel, &t).await {
+            match deliver(gl, cfg, env, &sub, agent, &sub_rel, &t).await {
                 Ok(d) => {
                     out.submodules.push(listed(&sub, &sub_rel, d.repo, &d.head));
                     if let Err(e) =

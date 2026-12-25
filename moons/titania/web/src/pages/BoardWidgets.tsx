@@ -317,7 +317,7 @@ function ApprovalFooter({ a, more, showSummary, act, now }: { a: ApprovalView; m
           </a>
         )}
         <span className="sp" />
-        <DecideButtons small deciding={deciding} paused={act.paused} disabled={act.busy || left === 0} onDecide={(v) => act.onDecide(a, v)} />
+        <DecideButtons small high={high} deciding={deciding} paused={act.paused} disabled={act.busy || left === 0} onDecide={(v) => act.onDecide(a, v)} />
       </div>
     </footer>
   );

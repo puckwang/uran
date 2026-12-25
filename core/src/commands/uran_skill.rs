@@ -144,7 +144,7 @@ fn check_key(key: &str) -> Result<()> {
             "{key} can only be changed by the user in a terminal: give them `uran config set {key} <value>`"
         ))),
         None => Err(Error::new(format!(
-            "unknown setting {shown:?}; see docs/configuration.md and docs/gitlab/configuration.md in the uran skill"
+            "unknown setting {shown:?}; see docs/configuration.md, docs/gitlab/configuration.md and docs/github/configuration.md in the uran skill"
         ))),
     }
 }
@@ -484,14 +484,16 @@ pub fn info(store: &Store, env: &Env, agent: &str, session: &str, source: Option
             "package_requests": e.package_requests,
             "packages": packages,
             "forwards": e.forwards,
+            "secrets": e.secrets.iter().map(|(name, about)| json!({"name": name, "about": about})).collect::<Vec<_>>(),
         },
         "gitlab": cfg.gitlab.enabled,
+        "github": cfg.github.enabled,
     });
     if from.untrusted {
         out["note"] =
             json!("this session handled an untrusted task: settings are not listed and propose_setting is refused");
     } else {
-        out["settings"] = changed_settings(&cfg, env.secrets()?);
+        out["settings"] = changed_settings(&cfg, &env.secrets()?);
         out["note"] = json!(
             "settings lists only the settings you may propose that differ from the default (defaults are in the uran skill's docs). restart_needed: the user must run `uran start` to apply saved settings."
         );
@@ -1032,11 +1034,14 @@ mod tests {
             c.agent.decoys = false;
             c.agent.memory = "6g".into();
             c.gitlab.comment_suffix = "sup3r-s3cret-value".into();
+            let own = c.environments.entry(DEFAULT_ENV.into()).or_default();
+            own.secrets.insert("SENTRY_TOKEN".into(), "read-only".into());
             c.environments.insert(
                 "hidden-env".into(),
                 EnvironmentConfig {
                     slot: 1,
                     domains: vec!["hidden.example.com".into()],
+                    secrets: [("HIDDEN_TOKEN".to_string(), "hidden".to_string())].into(),
                     ..Default::default()
                 },
             );
@@ -1047,10 +1052,14 @@ mod tests {
         let i = get(&env);
         assert_eq!(i["uran"], env!("CARGO_PKG_VERSION"));
         assert_eq!(i["environment"]["name"], DEFAULT_ENV);
+        assert_eq!(
+            i["environment"]["secrets"],
+            json!([{"name": "SENTRY_TOKEN", "about": "read-only"}])
+        );
         assert_eq!(i["settings"], json!({"agent.memory": "6g"}));
         assert_eq!(i["services"][0]["state"], "unknown");
         let text = i.to_string();
-        for hidden in ["decoy", "hidden", "sup3r"] {
+        for hidden in ["decoy", "hidden", "HIDDEN", "sup3r"] {
             assert!(!text.contains(hidden), "{hidden}: {text}");
         }
         env.services = Some(std::sync::Arc::new(|| Some(vec!["egress".into()])));

@@ -69,11 +69,11 @@ test("頂列的狀態：寬螢幕五個連結 (待核准醒目)，窄螢幕併�
   await done();
 });
 
-test("導覽：上面為總覽、全部對話、任務、排程、GitLab，下面為對話清單；新增對話、狀態、配額在頁首，設定、系統、稽核紀錄在使用者選單", async ({ page }) => {
+test("導覽：上面為總覽、全部對話、任務、流程、排程、GitLab，下面為對話清單；新增對話、狀態、配額在頁首，設定、系統、稽核紀錄在使用者選單", async ({ page }) => {
   const done = await guard(page);
   await login(page);
   const nav = page.getByRole("navigation", { name: "主要" });
-  await expect(nav.locator(":scope > a")).toHaveText(["總覽", "新增對話", "全部對話", "任務", "排程", "GitLab"]);
+  await expect(nav.locator(":scope > a")).toHaveText(["總覽", "新增對話", "全部對話", "任務", "流程", "排程", "GitLab"]);
   await expect(nav.locator(".navc-t")).toHaveText("對話");
   // 左側不顯示等待的提示 (改在對話列以點標示)
   await expect(nav.getByText(/格詢問|等你/)).toHaveCount(0);
@@ -730,9 +730,9 @@ test("Claude 檔案的整頁編輯：ⓘ 在編輯欄的標籤旁；Agent 的 To
   }
   await page.screenshot({ path: "test-results/claude-full.png" });
   await page.goto("/#/agents/main?section=tools");
-  const legend = page.getByRole("group", { name: "關掉的內建 tool" }).locator("legend");
+  const legend = page.getByRole("group", { name: "可用的內建 tool" }).locator("legend");
   await expect(legend).toHaveClass("sr-only");
-  await expect(page.getByRole("heading", { name: /^關掉的內建 tool/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /^可用的內建 tool/ })).toBeVisible();
   await page.screenshot({ path: "test-results/agent-tools.png" });
 });
 

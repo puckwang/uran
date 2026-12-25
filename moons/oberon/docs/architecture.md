@@ -248,6 +248,33 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - 從 workspace 起逐層以 fd 開啟，任何一層是 symlink 即失敗；`.git`、`.git/refs` 必須已是目錄
     - 以 `<分支>.lock` 寫好再改名；lock 已存在 (git 正在更新) 時不寫；ref 是 symlink 時只取代連結
 
+## GitHub
+
+oberon-github 容器的 `oberon serve-github`。mirror、checkout、push 的流程與上面相同，由 `RepoHost` 換掉 GitLab 與 GitHub 不同的部分。系統層級的設計見 [docs/architecture.md](../../../docs/architecture.md#github-connector-oberon-github)。
+
+- **認證**：core 每個請求附上 JWT。oberon 以它查 App 在那個 repo 的 installation，再換 installation token
+    - token 指定恰好一個 repo，權限依用途：
+
+    | 用途 | 權限 (都含 Metadata 讀取) |
+    |---|---|
+    | clone、fetch、查詢 | Contents 讀、Pull requests 讀 |
+    | push | Contents 寫 |
+    | push 改到 `.github/workflows/`，且已核准 | Contents 寫、Workflows 寫 |
+    | 開 PR | Contents 讀、Pull requests 寫 |
+
+    - JWT 與 token 只在記憶體，請求結束即丟棄；不寫 log、不出現在錯誤訊息
+    - git 以環境變數的 `http.extraHeader` 傳送，只送到這個 repo 的網址
+- **repo 的身分**：core 送來專案 id 與 `owner/repo`，取得 repo 後以 id 核對
+    - 不跟隨 redirect：改名或轉移後要重新登記
+    - 每次都重新檢查範圍與是否公開；回應沒有寫明時視為公開
+- **受保護的分支**：branch protection，或套用到這個分支的 ruleset 有限制推送的規則
+    - 只檢查內容的規則 (例如 commit 訊息的格式) 不算，由 GitHub 自己拒絕
+    - 不認得的規則視為受保護
+- **CI 設定**：`.github/workflows/`、`.github/actions/`，與 workflow 以 `uses: ./<路徑>` 引用的整個目錄
+    - 推送前後的版本引用的都算
+    - 讀不懂引用的寫法，或設定檔超過 200 個時，所有 `action.yml` 所在的目錄都算
+- **開 PR**：App 已從這個分支開過同一個目標的 PR 時回傳既有的；別人從這個分支開過時拒絕
+
 ## GitLab API 的限流與重試
 
 | 回應 | 處理 |
@@ -285,13 +312,13 @@ oberon 把每個 API 請求記在記憶體的佇列，含失敗與分頁，每 5
 
 ## github-fetch
 
-oberon-github 容器的一次性子指令 `oberon github-fetch <owner>/<repo>@<commit SHA>[/<路徑>]` 或 `<owner>/<repo>:<分支或 tag>[/<路徑>]` (`src/github.rs`)。系統層級的設計見 [docs/architecture.md](../../../docs/architecture.md#github-connector-oberon-github)。
+github-fetch 容器的一次性子指令 `oberon github-fetch <owner>/<repo>@<commit SHA>[/<路徑>]` 或 `<owner>/<repo>:<分支或 tag>[/<路徑>]` (`src/github.rs`)。系統層級的設計見 [docs/architecture.md](../../../docs/architecture.md#claude-設定的-github-來源-github-fetch)。
 
 ```
-github.com ◀─ egress-github (只放行 github.com) ◀─ oberon-github ─▶ /out (~/.uran/github/<隨機>/)
+github.com ◀─ egress-github-fetch (只放行 github.com) ◀─ github-fetch ─▶ /out (~/.uran/github/<隨機>/)
 ```
 
-- **啟動**：core 以 `compose --profile github run --rm oberon-github github-fetch <spec>` 執行，結束即移除
+- **啟動**：core 以 `compose --profile github-fetch run --rm github-fetch <spec>` 執行，結束即移除
     - 不持有 token、沒有控制通道；不掛 workspace 與 mirror
     - 可寫的只有 `/out` (`OBERON_GITHUB_OUT`) 與 tmpfs 的 git 暫存區 `/tmp/github` (`OBERON_GITHUB_WORK`，結束時刪除)
 - **spec**：owner：英數與 `-`，1..=39 字元，不以 `-` 開頭或結尾

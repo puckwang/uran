@@ -27,6 +27,7 @@ use crate::error::{Error, Result};
 use crate::tasks::{External, MAX_TITLE, Status, Store};
 
 pub const CONTAINER: &str = "uran-oberon";
+pub const GITHUB_CONTAINER: &str = "uran-oberon-github";
 pub const CHECKOUT_TIMEOUT: Duration = Duration::from_secs(600);
 pub const COMMENT_TIMEOUT: Duration = Duration::from_secs(60);
 pub const PUSH_TIMEOUT: Duration = Duration::from_secs(1200);
@@ -96,6 +97,8 @@ impl CallError {
     }
 }
 type Writer = Box<dyn Write + Send>;
+/// 每個請求當下簽的 JWT
+pub type Signer = Box<dyn Fn() -> Result<String> + Send + Sync>;
 
 #[derive(Default)]
 pub struct Oberon {
@@ -114,6 +117,9 @@ pub struct Oberon {
     replays: Replays,
     /// 已貼出、`reply_sent` 事件還沒寫進資料庫的回覆 (任務 id, 核准 id)
     posted: Mutex<Vec<(i64, i64)>>,
+    /// GitHub connector (oberon-github) 的連線：每個請求帶剛簽的 JWT。`None` 為 GitLab
+    signer: Option<Signer>,
+    pub(super) reconnect: super::reload::Reconnect,
 }
 
 /// 寫入 GitLab 的 op：同樣的請求 (op 與送給 oberon 的參數都相同) 在 [`REPLAY_TTL`] 內不再送一次。
@@ -757,7 +763,45 @@ pub fn process_holds(
     Ok(())
 }
 
+static GITHUB: std::sync::OnceLock<std::sync::Arc<Oberon>> = std::sync::OnceLock::new();
+
+/// daemon 的 GitHub connector 連線 (WebUI 刪除 mirror 用)
+pub fn set_github(link: std::sync::Arc<Oberon>) {
+    let _ = GITHUB.set(link);
+}
+
+pub fn github_web_link() -> Result<std::sync::Arc<Oberon>> {
+    GITHUB
+        .get()
+        .cloned()
+        .ok_or_else(|| Error::new("GitHub is not connected (github.enabled and github-app-key)"))
+}
+
 impl Oberon {
+    /// 剛簽的 JWT (GitHub 的連線才有)
+    pub fn sign(&self) -> Result<String> {
+        self.signer
+            .as_ref()
+            .ok_or_else(|| Error::new("not a GitHub connection"))?()
+    }
+
+    /// GitHub connector 的連線
+    pub fn github(signer: Signer) -> Oberon {
+        Oberon {
+            signer: Some(signer),
+            ..Default::default()
+        }
+    }
+
+    /// 錯誤訊息中的名稱
+    fn name(&self) -> &'static str {
+        if self.signer.is_some() {
+            "oberon-github (GitHub connector)"
+        } else {
+            "oberon (GitLab connector)"
+        }
+    }
+
     /// 控制通道連線中。
     pub fn connected_now(&self) -> bool {
         self.writer.lock().is_ok_and(|w| w.is_some())
@@ -851,7 +895,7 @@ impl Oberon {
             .map_err(|_| (Error::new("oberon: lock poisoned"), true))?;
         let w = g
             .as_mut()
-            .ok_or_else(|| (Error::new("oberon (GitLab connector) is not connected"), true))?;
+            .ok_or_else(|| (Error::new(format!("{} is not connected", self.name())), true))?;
         w.write_all(line.as_bytes())
             .map_err(|e| (Error::io("oberon control channel", e), true))?;
         w.write_all(b"\n")
@@ -903,6 +947,11 @@ impl Oberon {
         };
         if timeout.is_zero() {
             return Err(CallError::NotSent(Error::new("oberon: out of time; try again")));
+        }
+        // JWT 不在重送保護的鍵裡 (每次都不同)；刪除 mirror 不連 GitHub，不需要
+        let mut args = std::borrow::Cow::Borrowed(args);
+        if let Some(sign) = self.signer.as_ref().filter(|_| op != "mirror_remove") {
+            args.to_mut()["jwt"] = json!(sign().map_err(CallError::NotSent)?);
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = mpsc::channel();
@@ -973,13 +1022,22 @@ impl Oberon {
         let a = crate::audit::Audit::open_host(&root)?;
         for c in &ev.calls {
             a.record(
-                "gitlab_api",
+                if self.signer.is_some() {
+                    "github_api"
+                } else {
+                    "gitlab_api"
+                },
                 json!({"at": crate::time::rfc3339(c.ts_ms), "method": c.method, "path": c.path,
                     "status": c.status, "ms": c.ms}),
             );
         }
         if ev.dropped > 0 {
-            a.record("gitlab_api_dropped", json!({"count": ev.dropped}));
+            let event = if self.signer.is_some() {
+                "github_api_dropped"
+            } else {
+                "gitlab_api_dropped"
+            };
+            a.record(event, json!({"count": ev.dropped}));
         }
         Ok(())
     }
@@ -1060,6 +1118,10 @@ impl Oberon {
                     serde_json::from_value(value).map_err(|_| Error::new("oberon: invalid API call report"))?;
                 self.record_api(&ev)?;
                 continue;
+            }
+            // GitHub connector 不輪詢、不建立任務
+            if self.signer.is_some() && value.get("event").is_some() {
+                return Err(Error::new("oberon-github: unexpected event"));
             }
             if value.get("event").and_then(Value::as_str) == Some("poll") {
                 let ev: PollEvent =
@@ -1328,7 +1390,7 @@ mod tests {
     /// (`COMMENT_TIMEOUT`) 一定比它長，逾時時 oberon 已不再發出請求
     #[test]
     fn comment_timeout_outlasts_the_oberon_deadline() {
-        let src = include_str!("../../../moons/oberon/src/gitlab.rs");
+        let src = include_str!("../../../moons/oberon/src/rest.rs");
         let line = src
             .lines()
             .find(|l| l.starts_with("pub const SEND_BUDGET: Duration = Duration::from_secs("))

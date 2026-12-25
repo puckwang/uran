@@ -1,0 +1,16 @@
+#!/bin/sh
+# Playwright 的 Chromium 啟動程式 (Containerfile 把原本的執行檔改名為 `<名稱>.real`，原處換成指到這支的 symlink)：
+# 多開一個只聽容器內 127.0.0.1、隨機 port 的 DevTools 連線，使用者在 WebUI 打開「瀏覽器畫面」時
+# browser-view.cjs 才接上去看。Playwright 自己的連線 (--remote-debugging-pipe) 不變。
+# 只有 Playwright 啟動的 (帶 --remote-debugging-pipe) 才加：直接執行的 (例如 --screenshot，不能與 DevTools 並用)、
+# 子程序與已自己指定 port 的原樣執行。
+real="$0.real"
+pipe=
+for a; do
+	case "$a" in
+	--type=* | --remote-debugging-port*) exec "$real" "$@" ;;
+	--remote-debugging-pipe*) pipe=1 ;;
+	esac
+done
+[ -z "$pipe" ] || set -- --remote-debugging-port=0 "$@"
+exec "$real" "$@"

@@ -31,7 +31,7 @@ export interface ApprovalText {
 type Source = { action: string; agent: string; summary: string };
 
 /** MR、Issue 的完整參照 */
-const REF = "((?:(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+|project [0-9]+)[!#][0-9]+)";
+const REF = "((?:(?:github:)?(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+|project [0-9]+)[!#][0-9]+)";
 const NAME = "([A-Za-z0-9_.-]+)";
 const BRANCH = "([A-Za-z0-9_./-]+)";
 const SHA = "([0-9a-f]{40})";
@@ -58,6 +58,9 @@ const LOOSENS: Record<string, string> = {
   "allows more force pushes or discarding of git changes": "核准後 Agent 更容易 force push 或捨棄 git 的修改",
   "makes the bot's comments visible to everyone who can see the merge request or issue (not only project members)": "核准後看得到 MR 或 Issue 的人都看得到 bot 的留言，不限專案成員",
   "widens what the GitLab connector may read or post": "核准後 bot 在 GitLab 能讀取或發出的內容會變多",
+  "gives the stored `github` token (if any) back to the agents, whose pushes with it are not scanned or approved": "核准後 Agent 會拿到你存的 GitHub token (有設定的話)，用它 push 不會掃描，也不會問你",
+  "lets agents push and open pull requests in public GitHub repositories without asking (everyone can see them at once)": "核准後 Agent 推送或開 PR 到公開的 repo 都不會再問你，所有人馬上看得到",
+  "widens what the GitHub connector may read or write": "核准後 Agent 在 GitHub 能讀取或寫入的內容會變多",
   "allows agents to do more than before": "核准後 Agent 能做的事會變多",
 };
 const loosensText = (v: string) => (Object.hasOwn(LOOSENS, v) ? LOOSENS[v]! : `核准後會放寬限制：${v}`);
@@ -124,9 +127,9 @@ const BY_AGENT: readonly Rule[] = [
         { label: "移除", value: remove! },
       ].filter((f) => f.value !== ""),
     })),
-  rule(`wants to open a merge request in ([^ ]+) from ${BRANCH} to (the default branch|${BRANCH.slice(1, -1)}): ([^\\n]*?); description${PART}: (.*)`, (path, from, to, title, part, total, t) =>
-    text(`在 ${path} 開 MR`, {
-      warnings: partial("描述", part, total),
+  rule(`wants to open a (PUBLIC )?merge request in ([^ ]+) from ${BRANCH} to (the default branch|${BRANCH.slice(1, -1)}): ([^\\n]*?); description${PART}: (.*)`, (open, path, from, to, title, part, total, t) =>
+    text(`在 ${path} 開 ${path!.startsWith("github:") ? "PR" : "MR"}`, {
+      warnings: [...(open === undefined ? [] : ["公開的 repo：送出後所有人都看得到"]), ...partial("描述", part, total)],
       fields: [
         { label: "標題", value: title!, written: true },
         { label: "分支", value: `${from} → ${to === "the default branch" ? "預設分支" : to}`, code: true, bare: true },
@@ -172,6 +175,15 @@ const BY_AGENT: readonly Rule[] = [
       help: "這個環境的所有 Agent 都能用。",
       fields: [{ label: "環境", value: env! }],
       body: body("原因", why!),
+    })),
+  rule(`asks to start the flow (${QUOTED}) \\(([0-9]+) steps by ([^)\\n]*)\\); reason: ([^\\n]*)\\n(.*)`, (name, steps, agents, why, task) =>
+    text(`執行流程「${unquote(name!)}」`, {
+      fields: [
+        { label: "Agent", value: agents!.split(", ").join("、") },
+        { label: "步驟", value: `${steps} 步` },
+        { label: "原因", value: why!, written: true },
+      ],
+      body: body("任務", task!),
     })),
   rule("asks: (.*)", (q) => text("想確認一件事", { body: body("提問", q!) })),
   rule(`proposes a reply on ${REF} \\(([0-9]+) bytes; review and edit it in the WebUI\\): ([^\\n]*)`, (ref, bytes, first) =>
@@ -235,9 +247,10 @@ function secretPlaces(list: string): string {
 
 /** push 前面的原因 (依序，各以 `; ` 結尾) */
 const PUSH_NOTES: readonly (readonly [RegExp, (...g: string[]) => string])[] = [
+  [/^PUBLIC REPOSITORY: anyone can read what is pushed; /, () => "公開的 repo：推上去的內容所有人都看得到"],
   [/^FIRST PUSH to an empty project \(the branch becomes the default branch\); /, () => "空專案的第一次推送：這個分支會變成預設分支"],
   [/^LARGE: more than 50 commits or 50 MB \(about ([0-9]+) MB of new objects\); /, (mb) => `推送很大：超過 50 個 commit 或 50 MB (約 ${mb} MB)`],
-  [new RegExp(`^OTHER'S MR: pushes to the source branch of ${REF} opened by @${NAME}; `), (ref, who) => `會推到別人的 MR：${ref} (@${who} 開的)`],
+  [new RegExp(`^OTHER'S MR: pushes to the source branch of ${REF} opened by @(${NAME.slice(1, -1)}(?:\\[bot\\])?); `), (ref, who) => `會推到別人的 MR：${ref} (@${who} 開的)`],
   [new RegExp(`^EXISTING BRANCH: ${BRANCH} was not created by uran \\(fast-forward only\\); `), () => "這個分支不是 uran 建立的，只會加 commit，不會覆寫"],
   [new RegExp(`^FORCE PUSH: replaces ${SHA} \\(commits after it on the branch are lost\\); `), (sha) => `會覆寫 ${short(sha!)}，它之後的 commit 會不見`],
   [
@@ -251,13 +264,15 @@ const PUSH_NOTES: readonly (readonly [RegExp, (...g: string[]) => string])[] = [
   ],
   [
     new RegExp(`^CONFIGURED SECRET: ([0-9]+) place\\(s\\) match a secret set in uran: ((?:${SECRET_PLACE}(?:, |(?=; )))+(?:… and [0-9]+ more)?); `),
-    (n, list) => `有 ${n} 處和 uran 設定的秘密相同，核准後會推到 GitLab，確定是誤判才核准：${secretPlaces(list!)}`,
+    (n, list) => `有 ${n} 處和 uran 設定的秘密相同，核准後會推送出去，確定是誤判才核准：${secretPlaces(list!)}`,
   ],
 ];
 
 /** CI 檔案比對的基準 (core 的 `ci_base_text`) */
 const CI_BASES: Record<string, string> = {
   "the branch on GitLab": "GitLab 上的這個分支",
+  "the branch on GitHub": "GitHub 上的這個分支",
+  "both the branch on GitHub and the merge base with the default branch": "GitHub 上的這個分支，以及與預設分支的 merge base",
   "the latest default branch": "預設分支的最新版本",
   "the merge base with the default branch": "與預設分支的 merge base",
   "both the branch on GitLab and the merge base with the default branch": "GitLab 上的這個分支，以及與預設分支的 merge base",
@@ -282,7 +297,7 @@ function push(summary: string): ApprovalText | null {
     warnings.push(make(...(m.slice(1) as string[])));
     rest = rest.slice(m[0].length);
   }
-  const m = new RegExp(`^push ${BRANCH} \\(${SHA}\\) to ([^\\n:;]+): ([0-9]+|\\?) commits?(?:, changes ([0-9]+) CI files?(?: \\(compared with ([^()]+)\\))?)?`).exec(rest);
+  const m = new RegExp(`^push ${BRANCH} \\(${SHA}\\) to ((?:github:)?[^\\n:;]+): ([0-9]+|\\?) commits?(?:, changes ([0-9]+) CI files?(?: \\(compared with ([^()]+)\\))?)?`).exec(rest);
   if (!m) return null;
   const [all, branch, sha, project, commits, total, base] = m as unknown as [string, string, string, string, string, string | undefined, string | undefined];
   rest = rest.slice(all.length);
@@ -359,7 +374,7 @@ export function parseApproval(a: Source): ApprovalText | null {
   const by = `${a.agent} `;
   if (a.agent === "" || !s.startsWith(by)) return first(OTHERS, s);
   const rest = s.slice(by.length);
-  if (rest.startsWith("wants to open a merge request ") && !splitOnce(rest)) return null;
+  if (/^wants to open a (?:PUBLIC )?merge request /.test(rest) && !splitOnce(rest)) return null;
   return first(BY_AGENT, rest);
 }
 

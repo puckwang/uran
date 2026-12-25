@@ -117,7 +117,7 @@ fn agent_has_no_outbound_route_and_no_escalation() {
         on_agent_net,
         ["agent", "agent-edit", "db", "egress", "miranda", "portia", "telemetry"]
     );
-    // 只有 egress、portia 與 oberon、oberon-github、環境元件專用的 egress 有對外網路
+    // 只有 egress、portia 與 oberon、oberon-github、github-fetch、環境元件專用的 egress 有對外網路
     for (name, block) in &svc {
         if block
             .iter()
@@ -129,6 +129,7 @@ fn agent_has_no_outbound_route_and_no_escalation() {
                     "portia",
                     "egress-oberon",
                     "egress-github",
+                    "egress-github-fetch",
                     "egress-components"
                 ]
                 .contains(&name.as_str()),
@@ -322,8 +323,34 @@ fn the_agent_path_keeps_uran_first() {
     );
 }
 
-/// oberon-github (一次性的 GitHub 取得)：不放任何 token、不掛 workspace、mirror 與 Claude 設定，只掛輸出目錄；
-/// 只在 github-net (internal)，對外只經 egress-github (白名單固定只有 github.com)。agent、oberon 都不在 github-net。
+/// 白名單檔的內容 (不含註解)
+fn allowlist(name: &str) -> Vec<String> {
+    read(&format!("config/{name}"))
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(String::from)
+        .collect()
+}
+
+/// 接在這個網路上的服務 (名稱完全相同：`oberon-net` 不含 `oberon-github-net`)
+fn on_network(svc: &HashMap<String, Vec<String>>, net: &str) -> Vec<String> {
+    let mut on: Vec<String> = svc
+        .iter()
+        .filter(|(_, b)| {
+            b.iter()
+                .filter_map(|l| l.strip_prefix("networks: ["))
+                .flat_map(|l| l.split(']').next().unwrap_or_default().split(','))
+                .any(|n| n.trim() == net)
+        })
+        .map(|(n, _)| n.clone())
+        .collect();
+    on.sort();
+    on
+}
+
+/// oberon-github (GitHub connector)：與 oberon、agent 都不同網路，對外只經自己的 egress (github.com 與 api.github.com)；
+/// App 的私鑰不在容器裡 (環境變數、掛載、secret 都沒有)，只掛 workspace 與自己的 mirror。
 #[test]
 fn oberon_github_is_isolated() {
     let compose = read("compose.yml");
@@ -332,11 +359,102 @@ fn oberon_github_is_isolated() {
     for want in [
         "<<: *hardened",
         "profiles: [github]",
-        "restart: \"no\"",
-        "networks: [github-net]",
+        "container_name: uran-oberon-github",
+        "command: [\"serve-github\"]",
+        "networks: [oberon-github-net]",
         "read_only: true",
         "user: \"${URAN_UID:-1000}:${URAN_GID:-1000}\"",
         "HTTPS_PROXY: http://egress-github:3128",
+        "https_proxy: http://egress-github:3128",
+        "image: localhost/uran-oberon:latest",
+        "OBERON_MIRRORS: /mirrors-github",
+    ] {
+        assert!(has(gh, want), "{want}");
+    }
+    assert_eq!(
+        volumes(gh),
+        [
+            "${URAN_WORKSPACE:-/nonexistent}:/workspace",
+            "${URAN_MIRRORS_GITHUB:-/nonexistent}:/mirrors-github"
+        ]
+    );
+    for word in FORBIDDEN.iter().chain(&[
+        "ports:",
+        "TOKEN",
+        "token",
+        "KEY",
+        "github-app-key",
+        "secrets:",
+        "agents",
+        "oberon-net",
+        "egress-oberon",
+        "URAN_MIRRORS:",
+        "URAN_AGENT_HOME",
+        "URAN_AGENT_CLAUDE",
+        "URAN_CLAUDE_DIR",
+        "URAN_CLAUDE_EDIT",
+    ]) {
+        assert!(
+            !gh.iter().any(|l| l.contains(word)),
+            "oberon-github must not use {word}"
+        );
+    }
+    let egress = &svc["egress-github"];
+    assert!(has(egress, "networks: [outbound, audit, oberon-github-net]"));
+    assert_eq!(
+        volumes(egress),
+        ["./config/allowlist-github.txt:/etc/squid/allowlist.txt:ro"]
+    );
+    assert!(has(egress, "profiles: [github]"));
+    assert!(compose.contains("  oberon-github-net:\n    internal: true\n"));
+    assert_eq!(
+        on_network(&svc, "oberon-github-net"),
+        ["egress-github", "oberon-github"]
+    );
+    // 兩個 connector 不共用網路：一邊被攻破時連不到另一邊
+    assert_eq!(on_network(&svc, "oberon-net"), ["egress-oberon", "oberon"]);
+    // 兩邊的 mirror：各自的 connector 可寫，agent 唯讀，其他服務都沒有
+    for (name, block) in &svc {
+        if !["oberon-github", "agent"].contains(&name.as_str()) {
+            assert!(!block.iter().any(|l| l.contains("mirrors-github")), "{name}");
+        }
+    }
+    // 白名單只有這兩個 host：子網域、job log 與附件的網域、相似的名稱都不行；agent 的白名單沒有它們
+    let list = allowlist("allowlist-github.txt");
+    assert_eq!(list, ["github.com", "api.github.com"]);
+    for host in ["github.com", "GitHub.com.", "api.github.com"] {
+        assert!(squid_allows(&list, host), "{host}");
+    }
+    for host in [
+        "gist.github.com",
+        "uploads.github.com",
+        "raw.githubusercontent.com",
+        "codeload.github.com",
+        "productionresultssa0.blob.core.windows.net",
+        "github.com.evil.example",
+        "evilgithub.com",
+        "api.github.com.evil.example",
+    ] {
+        assert!(!squid_allows(&list, host), "{host}");
+    }
+    assert!(!squid_allows(&allowlist("allowlist.txt"), "api.github.com"));
+}
+
+/// github-fetch (一次性的 GitHub 下載)：不放任何 token、不掛 workspace、mirror 與 Claude 設定，只掛輸出目錄；
+/// 只在 github-fetch-net (internal)，對外只經 egress-github-fetch (白名單固定只有 github.com)。
+#[test]
+fn github_fetch_is_isolated() {
+    let compose = read("compose.yml");
+    let svc = services(&compose);
+    let gh = &svc["github-fetch"];
+    for want in [
+        "<<: *hardened",
+        "profiles: [github-fetch]",
+        "restart: \"no\"",
+        "networks: [github-fetch-net]",
+        "read_only: true",
+        "user: \"${URAN_UID:-1000}:${URAN_GID:-1000}\"",
+        "HTTPS_PROXY: http://egress-github-fetch:3128",
         "image: localhost/uran-oberon:latest",
     ] {
         assert!(has(gh, want), "{want}");
@@ -349,6 +467,7 @@ fn oberon_github_is_isolated() {
         "secrets:",
         "agents",
         "oberon-net",
+        "oberon-github-net",
         "URAN_WORKSPACE",
         "URAN_MIRRORS",
         "URAN_AGENT_HOME",
@@ -356,34 +475,22 @@ fn oberon_github_is_isolated() {
         "URAN_CLAUDE_EDIT",
         "container_name",
     ]) {
-        assert!(
-            !gh.iter().any(|l| l.contains(word)),
-            "oberon-github must not use {word}"
-        );
+        assert!(!gh.iter().any(|l| l.contains(word)), "github-fetch must not use {word}");
     }
-    let egress = &svc["egress-github"];
-    assert!(has(egress, "networks: [outbound, audit, github-net]"));
-    assert!(has(
-        egress,
-        "- ./config/allowlist-github.txt:/etc/squid/allowlist.txt:ro"
-    ));
-    assert!(has(egress, "profiles: [github]"));
-    assert!(compose.contains("  github-net:\n    internal: true\n"));
-    let mut on: Vec<&str> = svc
-        .iter()
-        .filter(|(_, b)| b.iter().any(|l| l.starts_with("networks:") && l.contains("github-net")))
-        .map(|(n, _)| n.as_str())
-        .collect();
-    on.sort();
-    assert_eq!(on, ["egress-github", "oberon-github"]);
+    let egress = &svc["egress-github-fetch"];
+    assert!(has(egress, "networks: [outbound, audit, github-fetch-net]"));
+    assert_eq!(
+        volumes(egress),
+        ["./config/allowlist-github-fetch.txt:/etc/squid/allowlist.txt:ro"]
+    );
+    assert!(has(egress, "profiles: [github-fetch]"));
+    assert!(compose.contains("  github-fetch-net:\n    internal: true\n"));
+    assert_eq!(
+        on_network(&svc, "github-fetch-net"),
+        ["egress-github-fetch", "github-fetch"]
+    );
     // 白名單只有 github.com (子網域、其他 host 都沒有)
-    let entries: Vec<String> = read("config/allowlist-github.txt")
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(String::from)
-        .collect();
-    assert_eq!(entries, ["github.com"]);
+    assert_eq!(allowlist("allowlist-github-fetch.txt"), ["github.com"]);
 }
 
 #[test]
@@ -1104,9 +1211,15 @@ fn agent_mounts_are_read_only_except_workspace_and_home() {
     assert!(read("config/empty.md").is_empty());
     // 編輯用的複本不掛給 agent
     assert!(!mounts.iter().any(|m| m.contains("URAN_CLAUDE_EDIT")));
-    // oberon 的 mirror：唯讀、與 oberon 相同的路徑 (alternates 兩邊都有效)，只此一筆
+    // oberon、oberon-github 的 mirror：唯讀、與它們相同的路徑 (alternates 兩邊都有效)，各一筆
     let mirrors: Vec<&&str> = mounts.iter().filter(|m| m.contains("URAN_MIRRORS")).collect();
-    assert_eq!(mirrors, [&"${URAN_MIRRORS:-/nonexistent}:/mirrors:ro"]);
+    assert_eq!(
+        mirrors,
+        [
+            &"${URAN_MIRRORS:-/nonexistent}:/mirrors:ro",
+            &"${URAN_MIRRORS_GITHUB:-/nonexistent}:/mirrors-github:ro"
+        ]
+    );
     // 交接的檔案：agent 唯讀，只此一筆，其他服務都沒有
     let handoff: Vec<&&str> = mounts
         .iter()
@@ -1118,7 +1231,18 @@ fn agent_mounts_are_read_only_except_workspace_and_home() {
             assert!(!block.iter().any(|l| l.contains("URAN_HANDOFF")), "{name}");
         }
     }
-    // workspace 禁讀的憑證檔在 /handoff 一樣禁讀
+    // 使用者上傳的檔案：agent 唯讀，只掛自己 Environment 的那個目錄
+    let uploads: Vec<&&str> = mounts
+        .iter()
+        .filter(|m| m.contains("ploads") || m.contains("UPLOADS"))
+        .collect();
+    assert_eq!(uploads, [&"${URAN_UPLOADS:-/nonexistent}/0:/uploads:ro"]);
+    for (name, block) in &svc {
+        if name != "agent" {
+            assert!(!block.iter().any(|l| l.contains("URAN_UPLOADS")), "{name}");
+        }
+    }
+    // workspace 禁讀的憑證檔在 /handoff、/uploads 一樣禁讀
     let settings: serde_json::Value = serde_json::from_str(&read("config/managed-settings.json")).unwrap();
     let deny: Vec<&str> = settings["permissions"]["deny"]
         .as_array()
@@ -1129,8 +1253,10 @@ fn agent_mounts_are_read_only_except_workspace_and_home() {
     let under: Vec<&&str> = deny.iter().filter(|r| r.starts_with("Read(//workspace/")).collect();
     assert!(!under.is_empty());
     for r in under {
-        let twin = r.replace("//workspace/", "//handoff/");
-        assert!(deny.contains(&twin.as_str()), "{twin}");
+        for area in ["//handoff/", "//uploads/"] {
+            let twin = r.replace("//workspace/", area);
+            assert!(deny.contains(&twin.as_str()), "{twin}");
+        }
     }
 }
 
@@ -1186,9 +1312,9 @@ fn edit_container_is_as_isolated_as_the_agent() {
     }
     let under: Vec<&&str> = mounts.iter().filter(|m| m.contains(":/home/agent/.claude/")).collect();
     assert_eq!(under.len(), CLAUDE_USER_ITEMS.len(), "{under:?}");
-    // mirror 只掛給 oberon (可寫) 與 agent (唯讀)，編輯容器沒有
+    // mirror 只掛給 oberon、oberon-github (可寫) 與 agent (唯讀)，編輯容器沒有
     for (name, block) in &svc {
-        if !["oberon", "agent"].contains(&name.as_str()) {
+        if !["oberon", "oberon-github", "agent"].contains(&name.as_str()) {
             assert!(
                 !block
                     .iter()
@@ -1514,9 +1640,9 @@ fn podman_override_only_sets_userns() {
         svc["env-store"],
         ["userns_mode: \"keep-id:uid=1000,gid=1000\"", "user: \"0:0\""]
     );
-    // agent、編輯容器、oberon (寫入 workspace) 與 oberon-github (寫入輸出目錄)：容器內 uid 對應主機使用者
-    assert_eq!(svc.len(), 5);
-    for name in ["agent", "agent-edit", "oberon", "oberon-github"] {
+    // agent、編輯容器、oberon 與 oberon-github (寫入 workspace)、github-fetch (寫入輸出目錄)：容器內 uid 對應主機使用者
+    assert_eq!(svc.len(), 6);
+    for name in ["agent", "agent-edit", "oberon", "oberon-github", "github-fetch"] {
         assert_eq!(
             svc[name],
             ["userns_mode: \"keep-id:uid=1000,gid=1000\"", "user: \"1000:1000\""],
@@ -1801,6 +1927,8 @@ fn managed_settings_deny_disabling_sparse_checkout() {
     for rule in [
         "Edit(//workspace/*/gitlab/**/.git/info/**)",
         "Edit(//workspace/*/gitlab/**/.git/config)",
+        "Edit(//workspace/*/github/**/.git/info/**)",
+        "Edit(//workspace/*/github/**/.git/config)",
     ] {
         assert!(rules.iter().any(|r| r == rule), "missing deny rule {rule}");
     }
@@ -2253,10 +2381,13 @@ fn managed_status_line_and_hooks_are_fixed_scripts() {
             commands(event),
             [
                 "sh /opt/uran/hooks/report",
-                "python3 -I /opt/uran/hooks/package-denied.py"
+                "sh /opt/uran/hooks/inbox",
+                "python3 -I /opt/uran/hooks/package-denied.py",
+                "[ -z \"$URAN_SECRETS$ANTHROPIC_API_KEY$CLAUDE_CODE_OAUTH_TOKEN$GITHUB_TOKEN\" ] || /usr/bin/python3 -I /opt/uran/hooks/mask-secrets.py"
             ]
         );
         assert_eq!(v["hooks"][event][1]["matcher"], "Bash");
+        assert_eq!(v["hooks"][event][2]["matcher"], "*");
     }
     assert!(v["hooks"].get("UserPromptSubmit").is_none());
     assert_eq!(
@@ -2272,11 +2403,168 @@ fn managed_status_line_and_hooks_are_fixed_scripts() {
     for c in [
         "statusline",
         "report",
+        "inbox",
         "read-gate",
         "bash-rules.py",
         "package-denied.py",
+        "mask-secrets.py",
     ] {
         assert!(Path::new(&format!("{}/../runtime/config/hooks/{c}", env!("CARGO_MANIFEST_DIR"))).exists());
+    }
+}
+
+/// 給 agent 的 secret：名稱含 deny 規則擋下的字時，agent 的指令一律用不了，所以不收
+#[test]
+fn secret_names_blocked_in_commands_are_refused() {
+    let managed: serde_json::Value = serde_json::from_str(&read("config/managed-settings.json")).unwrap();
+    let words: Vec<String> = managed["permissions"]["deny"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| {
+            let word = r.as_str()?.strip_prefix("Bash(*")?.split('*').next()?;
+            (word.len() > 3 && word.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')).then(|| word.to_string())
+        })
+        .collect();
+    assert!(
+        words.len() > 10 && words.contains(&"GITHUB_TOKEN".to_string()),
+        "{words:?}"
+    );
+    for w in &words {
+        let name = format!("MY_{w}_X");
+        assert!(uran_web_proto::env_secrets::check_name(&name).is_err(), "{name}");
+    }
+}
+
+/// mask-secrets hook：tool 結果中的 secret 換成名稱，形狀與其他內容不變。變形 (base64 的各種位置與折行、hex、URL、JSON 跳脫、
+/// 巢狀的 MCP 結果) 都換掉；沒有命中、壞的輸入不輸出；失敗的結果只提醒。輸出不含值。需要 python3
+#[test]
+fn mask_secrets_hook_replaces_values_before_the_model() {
+    use std::io::Write;
+    if linux_only("mask_secrets_hook_replaces_values_before_the_model") {
+        return;
+    }
+    const VALUE: &str = "s3cr3t/+Va\"lue&0123456789";
+    const LONG: &str = "s3cr3t/+Va\"lue&0123456789-and-the-longer-one-that-base64-wraps-over-two-lines-0123456789";
+    let hook = format!("{}/../runtime/config/hooks/mask-secrets.py", env!("CARGO_MANIFEST_DIR"));
+    let run = |input: &serde_json::Value| -> Option<serde_json::Value> {
+        let mut c = Command::new("python3")
+            .args(["-I", &hook])
+            .env("URAN_SECRETS", "API_TOKEN,LONG_TOKEN,SHORT,MISSING")
+            .env("API_TOKEN", VALUE)
+            .env("LONG_TOKEN", LONG)
+            .env("SHORT", "abc")
+            .env("GITHUB_TOKEN", "ghp_loginloginlogin")
+            .env_remove("ANTHROPIC_API_KEY")
+            .env_remove("CLAUDE_CODE_OAUTH_TOKEN")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        c.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+        let out = c.wait_with_output().unwrap();
+        assert!(out.status.success());
+        let out = String::from_utf8(out.stdout).unwrap();
+        (!out.is_empty())
+            .then(|| serde_json::from_str::<serde_json::Value>(&out).unwrap()["hookSpecificOutput"].clone())
+    };
+    let sh = |script: &str| {
+        let out = Command::new("sh")
+            .args(["-c", script])
+            .env("V", VALUE)
+            .env("L", LONG)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let bash = |stdout: &str| {
+        serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "Bash",
+            "tool_response": {"stdout": stdout, "stderr": "", "interrupted": false, "isImage": false}})
+    };
+    let text = |stdout: &str| -> String {
+        let out = run(&bash(stdout)).unwrap_or_else(|| panic!("not masked: {stdout}"));
+        let new = &out["updatedToolOutput"];
+        assert_eq!((&new["stderr"], &new["interrupted"]), (&"".into(), &false.into()));
+        assert!(!out["additionalContext"].as_str().unwrap().contains("s3cr3t"));
+        new["stdout"].as_str().unwrap().to_string()
+    };
+    assert_eq!(text(&format!("a {VALUE} b\n")), "a [secret:API_TOKEN] b\n");
+    assert_eq!(
+        text(&format!("{LONG}|{VALUE}")),
+        "[secret:LONG_TOKEN]|[secret:API_TOKEN]",
+        "longest first"
+    );
+    assert_eq!(text("x ghp_loginloginlogin"), "x [secret:GITHUB_TOKEN]");
+    assert_eq!(text("k=s3cr3t%2F%2BVa%22lue%260123456789"), "k=[secret:API_TOKEN]");
+    assert_eq!(
+        text(r#"{"k":"s3cr3t/+Va\"lue&0123456789"}"#),
+        r#"{"k":"[secret:API_TOKEN]"}"#
+    );
+    // 各工具的 URL 編碼：小寫 hex、只編一部分的字元；`encodeURIComponent` 與 `quote` 的寫法
+    for url in [
+        "s3cr3t%2f%2bVa%22lue%260123456789",
+        "s3cr3t/%2BVa%22lue%260123456789",
+        "s3cr3t%2F+Va%22lue&0123456789",
+    ] {
+        assert_eq!(text(&format!("GET /?k={url}")), "GET /?k=[secret:API_TOKEN]", "{url}");
+    }
+    assert!(run(&bash("100% s3cr3t%2F%2BVa")).is_none(), "a part of the value");
+    for (what, script) in [
+        ("base64", r#"printf %s "$V" | base64"#),
+        ("base64 with a newline", r#"echo "$V" | base64"#),
+        ("basic auth", r#"printf 'user:%s' "$V" | base64"#),
+        ("basic auth, other offset", r#"printf 'me:%s:x' "$V" | base64"#),
+        ("base64url", r#"printf %s "$V" | base64 | tr '+/' '-_'"#),
+        ("wrapped base64", r#"printf %s "$L" | base64"#),
+        ("hex", r#"printf %s "$V" | od -An -v -tx1 | tr -d ' \n'"#),
+        (
+            "upper-case hex",
+            r#"printf %s "$V" | od -An -v -tx1 | tr -d ' \n' | tr a-f A-F"#,
+        ),
+        ("wrapped hex", r#"printf %s "$L" | od -An -v -tx1 | tr -d ' '"#),
+    ] {
+        assert!(text(&sh(script)).contains("[secret:"), "{what}");
+    }
+    // Read、MCP 的結果：巢狀的字串都換，型別與鍵不變
+    let read = run(
+        &serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "Read",
+        "tool_response": {"type": "text", "file": {"content": format!("k={VALUE}"), "numLines": 1}}}),
+    );
+    assert_eq!(
+        read.unwrap()["updatedToolOutput"],
+        serde_json::json!({"type": "text", "file": {"content": "k=[secret:API_TOKEN]", "numLines": 1}})
+    );
+    let mcp = run(
+        &serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "mcp__x__y",
+        "tool_response": [{"type": "text", "text": VALUE}]}),
+    );
+    assert_eq!(
+        mcp.unwrap()["updatedToolOutput"],
+        serde_json::json!([{"type": "text", "text": "[secret:API_TOKEN]"}])
+    );
+    let key = run(
+        &serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "mcp__x__y",
+        "tool_response": {VALUE: 1}}),
+    );
+    assert_eq!(
+        key.unwrap()["updatedToolOutput"],
+        serde_json::json!({"[secret:API_TOKEN]": 1})
+    );
+    // 失敗：Claude Code 不接受替換，只提醒是哪一個
+    let failed = run(
+        &serde_json::json!({"hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
+        "error": format!("Exit code 1\n{VALUE}")}),
+    )
+    .unwrap();
+    assert!(failed["additionalContext"].as_str().unwrap().contains("$API_TOKEN"));
+    assert!(failed.get("updatedToolOutput").is_none() && !failed.to_string().contains("s3cr3t"));
+    // 沒有命中、太短的值、壞的輸入：不輸出
+    for quiet in [
+        bash("abc $API_TOKEN s3cr3t"),
+        serde_json::json!([]),
+        serde_json::json!({"tool_response": VALUE}),
+    ] {
+        assert_eq!(run(&quiet), None, "{quiet}");
     }
 }
 
@@ -3387,6 +3675,78 @@ fn audit_hook_handles_large_inputs() {
     for a in &got {
         assert!(a["tool_input"].contains("/workspace/a") || a["tool_input"].ends_with('…'));
         assert!(a["tool_input"].chars().count() <= 8193);
+    }
+}
+
+/// 等著的訊息的 hook：只在主要 agent 的 tool 做完時拿，原樣放進 additionalContext；subagent、別的事件、不在 uran 的回合裡、
+/// core 連不上或回覆不是文字時都不輸出，也不影響 tool。需要 sh、jq
+#[test]
+fn inbox_hook_only_hands_over_text_to_the_main_agent() {
+    let Some(h) = AuditHook::new() else { return };
+    let reply = h.bin.path().join("reply");
+    std::fs::write(
+        h.bin.path().join("curl"),
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncat '{}'\n",
+            h.sent.display(),
+            reply.display()
+        ),
+    )
+    .unwrap();
+    let run = |session: &str, v: serde_json::Value| -> String {
+        use std::io::Write as _;
+        let mut c = Command::new("sh")
+            .arg(format!("{}/../runtime/config/hooks/inbox", env!("CARGO_MANIFEST_DIR")))
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", h.bin.path().display()))
+            .env("URAN_AGENT", "main")
+            .env("URAN_SESSION", session)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = c.stdin.take().unwrap().write_all(v.to_string().as_bytes());
+        let out = c.wait_with_output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    const SESSION: &str = "0123456789abcdef";
+    let done = |event: &str| serde_json::json!({"hook_event_name": event, "tool_name": "Bash", "session_id": "s"});
+    let text = "a \"b\"\n{\"decision\": \"block\"} $(id) `id`";
+    std::fs::write(&reply, serde_json::json!({"text": text}).to_string()).unwrap();
+    for event in ["PostToolUse", "PostToolUseFailure"] {
+        let v: serde_json::Value = serde_json::from_str(&run(SESSION, done(event))).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}})
+        );
+    }
+    let sent = std::fs::read_to_string(&h.sent).unwrap();
+    assert!(sent.contains("http://miranda:8080/hook/inbox") && sent.contains("X-Uran-Session: 0123456789abcdef"));
+    // 不拿的
+    std::fs::remove_file(&h.sent).unwrap();
+    let mut sub = done("PostToolUse");
+    sub["agent_id"] = "a1".into();
+    for (session, v) in [
+        (SESSION, sub),
+        (SESSION, done("PreToolUse")),
+        (SESSION, "x".into()),
+        ("", done("PostToolUse")),
+    ] {
+        assert_eq!(run(session, v.clone()), "", "{session} {v}");
+    }
+    assert!(!h.sent.exists());
+    // 拿不到、不是文字的
+    for bad in [
+        "",
+        "not json",
+        r#"{"text":null}"#,
+        r#"{"text":""}"#,
+        r#"{"text":{"a":1}}"#,
+        "{}",
+    ] {
+        std::fs::write(&reply, bad).unwrap();
+        assert_eq!(run(SESSION, done("PostToolUse")), "", "{bad}");
     }
 }
 

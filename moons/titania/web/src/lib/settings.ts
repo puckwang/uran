@@ -6,7 +6,7 @@ import type { Clash } from "../components/Conflict";
 import { conflicts, type ServerDraft } from "./serverDraft";
 import { checkText, type Check } from "./validate";
 
-export type FormSection = "general" | "agent" | "queue" | "gitlab" | "gitlab-mr" | "gitlab-push" | "permissions" | "db" | "webui";
+export type FormSection = "general" | "agent" | "queue" | "gitlab" | "gitlab-mr" | "gitlab-push" | "github" | "permissions" | "db" | "webui";
 
 export type Kind = { t: "bool" } | { t: "int" } | { t: "text"; mono?: boolean; check?: (s: string) => Check } | { t: "choice"; options: readonly { value: string; label: string }[] } | { t: "list"; inherit?: boolean }
   /** 選項的子集合 (勾選框)；warn 的選項勾選時顯示警告 */
@@ -60,7 +60,7 @@ const PERM3 = choice(["allow", "允許"], ["ask", "詢問"], ["deny", "拒絕"])
 const RULE_MODE = choice(["silent", "執行，不通知"], ["notify", "執行並通知"], ["ask", "詢問"], ["deny", "拒絕"]);
 /** 規則各自不同時的顯示 (伺服器的 `mixed`) */
 export const MIXED_LABEL = "各規則不同";
-const perm = (op: string, withSwitch = true): Kind => ({ t: "perm", allow: withSwitch ? `gitlab.allow.${op}` : null, approval: `gitlab.approval.${op}` });
+const perm = (op: string, withSwitch = true, forge = "gitlab"): Kind => ({ t: "perm", allow: withSwitch ? `${forge}.allow.${op}` : null, approval: `${forge}.approval.${op}` });
 /** 三態權限的選項 */
 export const PERM_OPTIONS = [
   { value: "allow", label: "允許" },
@@ -97,8 +97,8 @@ export const FORMS: Record<FormSection, Group[]> = {
       ],
     },
     {
-      title: "重啟",
-      rows: [{ key: "auto_restart", label: "改設定後自動重啟", kind: BOOL }],
+      title: "套用設定",
+      rows: [{ key: "auto_restart", label: "改設定後自動套用", kind: BOOL }],
     },
   ],
   agent: [
@@ -250,6 +250,35 @@ export const FORMS: Record<FormSection, Group[]> = {
       ],
     },
   ],
+  github: [
+    {
+      title: "連線",
+      rows: [
+        { key: "github.enabled", label: "啟用", kind: BOOL },
+        { key: "github.app_id", label: "App ID", kind: INT },
+      ],
+    },
+    {
+      title: "範圍",
+      rows: [
+        { key: "github.repos", label: "Repo", kind: LIST },
+        { key: "github.owners", label: "擁有者", kind: LIST },
+        { key: "github.exclude", label: "排除的 repo", kind: LIST },
+      ],
+    },
+    {
+      title: "Push 的分支",
+      rows: [
+        { key: "github.branch_prefix", label: "分支前綴", kind: MONO },
+        { key: "github.extra_branch_prefixes", label: "其他分支前綴", kind: LIST },
+        { key: "github.force_push_branches", label: "可 force push 的分支", kind: LIST },
+      ],
+    },
+    {
+      title: "Clone",
+      rows: [{ key: "github.repo_claude.keep", label: "保留的 Claude 設定", kind: LIST }],
+    },
+  ],
   permissions: [
     {
       title: "GitLab 的操作",
@@ -265,7 +294,21 @@ export const FORMS: Record<FormSection, Group[]> = {
       ],
     },
     {
-      title: "例外",
+      title: "GitHub 的操作",
+      rows: [
+        { key: "github.perm.clone", label: "Clone、Pull", kind: perm("clone", true, "github") },
+        { key: "github.perm.push", label: "Push", kind: perm("push", true, "github") },
+        { key: "github.perm.push_ci", label: "Push 改到 GitHub Actions", kind: perm("push_ci", false, "github") },
+        { key: "github.perm.create_pr", label: "開 PR", kind: perm("create_pr", true, "github") },
+        { key: "github.public_repos", label: "寫到公開的 repo", kind: choice(["allow", "同私有 repo"], ["ask", "詢問"]) },
+        { key: "github.push_foreign", label: "Push 到別人的分支", kind: PERM3 },
+        { key: "github.force_push", label: "Force push", kind: PERM3 },
+        { key: "github.push_key_shapes", label: "Push 含 key 形狀", kind: choice(["block", "擋下"], ["notify", "通知"]) },
+        { key: "github.push_secrets", label: "Push 含已設定的秘密", kind: choice(["block", "擋下"], ["ask", "詢問"], ["notify", "執行並通知"]) },
+      ],
+    },
+    {
+      title: "GitLab 的例外",
       rows: [
         { key: "gitlab.push_foreign", label: "Push 到別人的分支", kind: PERM3 },
         { key: "gitlab.push_key_shapes", label: "Push 含 key 形狀", kind: choice(["block", "擋下"], ["notify", "通知"]) },
@@ -316,7 +359,7 @@ export const FORMS: Record<FormSection, Group[]> = {
 /** 每個設定的說明 (第一行寫做什麼與預設，之後才是例外與副作用；依 docs/configuration.md)。所有表單的鍵都要有 */
 export const HELP: Record<string, string> = {
   engine: "auto：自動偵測 Podman 或 Docker。",
-  auto_restart: "設定要重啟才生效時自動重啟，之後放寬的設定也會跟著生效。預設關閉。\n最後一次修改 2 分鐘後，沒有回合、session、暫時的轉送與排定的代核准時才重啟。\n要重建 image、服務或環境容器的設定 (例如記憶體、Secret、資料庫) 仍要自己按「套用並重啟」。",
+  auto_restart: "最後一次修改 2 分鐘後自動套用，之後放寬的設定也會跟著生效。預設關閉。\n不必重啟的設定，執行中的回合也立刻改用。要重啟的，等沒有回合、session、暫時的轉送與排定的代核准時才套用。\n要重建 image、服務或環境容器的設定 (例如記憶體、Secret、資料庫) 仍要自己按「套用」。",
   workspace: "Agent 的工作區，填主機上的絕對路徑；在容器內是 /workspace。\n儲存後要在終端機確認。舊資料不會搬過去。",
   "agent.memory": "agent 容器最多用多少記憶體，至少 512m；單位 k、m、g。預設 8g。",
   "agent.cpus": "agent 容器最多用幾個 CPU。預設 4；超過主機可用的數量時自動調降。",
@@ -324,11 +367,11 @@ export const HELP: Record<string, string> = {
   "agent.git_user_email": "Agent commit 的作者 email。預設 claude-agent@localhost。",
   "agent.image_max_age_days": "Playwright、Chromium 安裝超過這麼多天時，提醒你重建 image。預設 7；0 為不提醒。",
   "updates.check": "每天查一次 Claude Code 與 uran 有沒有新版，只通知，不自動更新。\nClaude Code 經 Portia 查 npm registry；uran 由主機連 github.com 查。",
-  "agent.npm_min_age_days": "建置 image 時，Claude Code、Playwright 與相依套件只用發佈超過這麼多天的版本。預設 3。\n越短，越可能裝到剛發佈的惡意版本；0 為不等。",
+  "agent.npm_min_age_days": "建置 image 時，Claude Code、Playwright 與相依套件只用發佈超過這麼多天的版本。預設 3。\n0 為不等。",
   "agent.apt_packages": "image 額外安裝的 Ubuntu 套件，安裝時以 root 執行套件的腳本。只能在終端機改。",
   "agent.lsp": "讓 Agent 查定義、引用與型別。預設不載入。\nC# 會執行 repo 的程式。",
-  "agent.decoys": "在執行中的環境放假的憑證檔。有程式碰到就停止整個環境並通知你，解除後才能再啟動。\n關閉後，憑證檔被讀取時不會發現。",
-  "agent.decoy_locations": "預設全部。\n系統目錄：/opt/backup、/srv/deploy、/var/backups。\nagent home：~/.ssh 的私鑰與 ~/.kube/config。所有環境共用，碰到時執行中的環境全部停止。\n/root：提權後才讀得到。\n沒選的位置被讀取時，不會發現。",
+  "agent.decoys": "在執行中的環境放假的憑證檔。有程式碰到就停止整個環境並通知你，解除後才能再啟動。",
+  "agent.decoy_locations": "預設全部。\n系統目錄：/opt/backup、/srv/deploy、/var/backups。\nagent home：~/.ssh 的私鑰與 ~/.kube/config。所有環境共用，碰到時執行中的環境全部停止。\n/root：提權後才讀得到。",
   "agent.prevent_sleep": "Agent 執行時 Mac 不會閒置休眠，用電池時也一樣；結束約 2 分鐘後恢復。預設開啟。\n終端機開著 session 時，約 30 分鐘沒有動作才恢復。\n螢幕照常關閉；闔上筆電仍會休眠。",
   "agent.telemetry": "把 Claude Code 的使用統計傳給 Anthropic。預設關閉。\n關閉時不能用 Anthropic 分批開放的功能 (例如 Advisor)。下一個 session 生效。",
   "gitlab.enabled": "讓 uran 連到 GitLab。預設關閉；還要設定 bot token。",
@@ -340,7 +383,7 @@ export const HELP: Record<string, string> = {
   "gitlab.groups": "bot 能處理的群組，含子群組，最多 100 個。",
   "gitlab.exclude.projects": "在上面的群組內也不處理的專案，填路徑或 id，最多 100 個。",
   "gitlab.exclude.groups": "在範圍內也不處理的群組，含子群組，最多 100 個。",
-  "gitlab.comment_any": "Agent 沒接手任務，也能對範圍內的 MR、Issue 留言。預設詢問；允許時直接送出，不再問你。\n「留言」為拒絕時不能用。留言照常檢查秘密。",
+  "gitlab.comment_any": "Agent 沒接手任務，也能對範圍內的 MR、Issue 留言。預設詢問。\n「留言」為拒絕時不能用。留言照常檢查秘密。",
   "gitlab.read_mr_out_of_scope": "Agent 要讀範圍外的 MR 時，每次詢問你，或一律拒絕。",
   "gitlab.trigger_users": "這些人 @bot、加觸發 label、指定 reviewer 或指派時會建立任務，最多 100 人。\nAgent 會照他們 @bot 的留言做事，也信任他們寫的內容。預設空白，沒有人能觸發。",
   "gitlab.trusted_users": "他們寫的 MR、Issue 與留言，Agent 當作可信的參考資料，最多 100 人。\nAgent 不會照著做，他們也不能觸發任務。",
@@ -348,24 +391,24 @@ export const HELP: Record<string, string> = {
   "gitlab.allow.process_issue": "從 GitLab 的 Issue 建立任務。預設開啟。",
   "gitlab.perm.claim": "Agent 能不能接沒指派給它的任務。預設允許。\n指派給它的不受影響；不受信任的任務一律要你核准。",
   "gitlab.perm.clone": "clone 與 fetch 範圍內的 repo 與 submodule。預設允許。",
-  "gitlab.perm.push": "push 到新分支或 bot 的分支，含容器內的 git push。預設允許。\n推到預設分支一律拒絕；推到別人的分支看「例外」。",
+  "gitlab.perm.push": "push 到新分支或 bot 的分支，含容器內的 git push。預設允許。\n推到預設分支一律拒絕；推到別人的分支看「GitLab 的例外」。",
   "gitlab.perm.push_ci": "push 改到 CI 設定檔 (例如 .gitlab-ci.yml) 時怎麼辦。預設詢問。\n「Push」為拒絕時不能用。",
   "gitlab.perm.create_mr": "預設允許。「Push」為拒絕時不能用。",
   "gitlab.perm.comment": "在接手的 MR、Issue 留言、回覆、resolve 討論串與送出審查。預設允許。\n發出前會檢查秘密、清掉不安全的語法。",
   "gitlab.perm.issue_update": "改接手的 Issue 的 label 與狀態。預設允許。",
   "gitlab.perm.mr_update": "改接手的 MR，例如 reviewer。預設詢問。",
   "gitlab.perm.approve": "approve 或取消 approve 接手的 MR。預設詢問。",
-  "gitlab.comment_filters.mentions": "留言可以 @ 誰，含你從 uran 發的。\n只有信任名單 (預設)：觸發者與信任的使用者，最多 3 個。\n任何使用者：最多 3 個，@all、@here 與子群組仍會擋。\n不限：可能一次通知很多人。",
+  "gitlab.comment_filters.mentions": "留言可以 @ 誰，含你從 uran 發的。\n只有信任名單 (預設)：觸發者與信任的使用者，最多 3 個。\n任何使用者：最多 3 個，@all、@here 與子群組仍會擋。\n不限：@all 也可以。",
   "gitlab.comment_filters.refs": "proj#1、group/proj!2 不變成連結，避免在其他專案留下紀錄。",
   "gitlab.comment_filters.links": "把 GitLab 網址寫成 gitlab[.]example[.]com，不變成連結。\n關閉後，「跳脫跨專案引用」開著時 Issue、MR 的網址仍不會變成連結。",
-  "gitlab.comment_filters.embeds": "擋下由伺服器產生的內容，例如圖片、影音、HTML、PlantUML。它們會連到外部，可能夾帶資料。\n關閉後，其他清洗規則開著時 HTML 仍會擋。行首的 quick action (例如 /merge) 與秘密一律處理。",
+  "gitlab.comment_filters.embeds": "擋下由伺服器產生的內容，例如圖片、影音、HTML、PlantUML。\n關閉後，其他清洗規則開著時 HTML 仍會擋。行首的 quick action (例如 /merge) 與秘密一律處理。",
   "gitlab.push_key_shapes": "內容有像金鑰的字串 (例如 glpat-、PRIVATE KEY) 時怎麼辦。\n擋下 (預設)。\n通知：照常 push，通知你並寫稽核。",
-  "gitlab.push_secrets": "內容和「Secret」頁的秘密相同時怎麼辦。\n詢問 (預設)：列出檔案與行號，核准只放行這一次。\n執行並通知：照常 push，秘密會留在 GitLab 上；通知你並寫稽核。\n分支名稱含秘密或掃描不完整時一律擋下。",
-  "gitlab.push_ci_merge_base": "這些專案只看 Agent 自己有沒有改 CI，不算別人之後在預設分支上的修改。填路徑或 id，* 為全部，最多 100 個。\n從舊 commit 開的分支會不經核准，用當時的舊 CI 設定執行。預設空白，和預設分支最新的 commit 比對。",
-  "gitlab.push_merge_own_only": "這些專案 push 時，不再掃描 merge 進來、GitLab 上已有的內容，其中的秘密不會發現。填路徑或 id，* 為全部，最多 100 個。\nmerge commit 只查與每個 parent 都不同的部分；Agent 自己的 commit 照樣全掃。預設空白，全部掃描秘密與 LFS。",
-  "gitlab.push_foreign": "push 到別人既有的分支，例如 MR 作者的。預設詢問；允許時直接推，不再問你。\n只接受 fast-forward。",
+  "gitlab.push_secrets": "內容和「Secret」頁的秘密相同時怎麼辦。\n詢問 (預設)：列出檔案與行號，核准只放行這一次。\n執行並通知：照常 push，通知你並寫稽核。\n分支名稱含秘密或掃描不完整時一律擋下。",
+  "gitlab.push_ci_merge_base": "這些專案只看 Agent 自己有沒有改 CI，不算別人之後在預設分支上的修改。填路徑或 id，* 為全部，最多 100 個。\n預設空白，和預設分支最新的 commit 比對。",
+  "gitlab.push_merge_own_only": "這些專案 push 時，不再掃描 merge 進來、GitLab 上已有的內容。填路徑或 id，* 為全部，最多 100 個。\nmerge commit 只查與每個 parent 都不同的部分；Agent 自己的 commit 照樣全掃。預設空白，全部掃描秘密與 LFS。",
+  "gitlab.push_foreign": "push 到別人既有的分支，例如 MR 作者的。預設詢問。\n只接受 fast-forward。",
   "permissions.redefine": "Agent 用 alias、hash -p 或 git -c include.path，讓之後的指令代表別的。預設執行並通知。\n看得懂的內容仍照其他規則，例如 alias 成 git push --force。\n重建 agent 容器後生效。",
-  "permissions.package_source": "指令臨時換套件來源，例如 npx --registry、yarn --registry、UV_EXTRA_INDEX_URL 或另一份 npm、pip、uv、NuGet 設定檔。換了就不經過 uran 的套件代理。\n預設詢問；不受信任的任務一律拒絕。npm --registry、pip --index-url 不受這裡影響，一律拒絕。\n重建 agent 容器後生效。",
+  "permissions.package_source": "指令臨時換套件來源，例如 npx --registry、yarn --registry、UV_EXTRA_INDEX_URL 或另一份 npm、pip、uv、NuGet 設定檔。\n預設詢問；不受信任的任務一律拒絕。npm --registry、pip --index-url 不受這裡影響，一律拒絕。\n重建 agent 容器後生效。",
   "gitlab.mr.triggers": "把 bot 指定為 reviewer，或在 MR、留言 @bot 時建立任務。預設都開。\n都關掉時，只能用觸發 label 或手動建立。",
   "gitlab.issue.triggers": "把 Issue 指派給 bot，或在 Issue、留言 @bot 時建立任務。預設都開。\n都關掉時，只能用觸發 label 或手動建立。",
   "gitlab.mr.label": "有這個 label 的 MR 會建立任務，不用 @bot。預設 ai-review；空白為關閉。",
@@ -381,17 +424,35 @@ export const HELP: Record<string, string> = {
   "gitlab.issue.allow_untrusted_creators": "建立者不在觸發者或信任的使用者名單時也處理，任務標為不受信任。預設關閉。",
   "gitlab.issue.trigger_users": "只用在 Issue，取代上面的觸發者。空白為沿用；要設成沒有人，在終端機設為空字串。",
   "gitlab.issue.trusted_users": "只用在 Issue，取代 GitLab 頁的「信任的使用者」。空白為沿用。",
-  "gitlab.force_push": "Agent 要覆蓋遠端的 commit 時怎麼辦，含容器內的 git push --force。預設詢問。\n允許時直接覆蓋，遠端的 commit 可能遺失。\n詢問時，每次核准只放行那一次的新舊 commit。",
+  "gitlab.force_push": "Agent 要覆蓋遠端的 commit 時怎麼辦，含容器內的 git push --force。預設詢問。\n詢問時，每次核准只放行那一次的新舊 commit。",
   "gitlab.force_push_branches": "* 為萬用字元，不限於分支前綴。\n空白時，只有符合「分支前綴」與「其他分支前綴」的分支可以。",
   "agent.audit_source": "Tool、Prompt 與拒絕的操作由誰記錄。預設 OpenTelemetry。\n公司的 Claude Code 設定蓋掉 uran 的 OpenTelemetry 時，改用 Hook。Hook 的拒絕是推得的，你拒絕的要到下一個 prompt 才記錄。\n重建 agent 容器後生效。",
   "agent.git_discard": "Agent 要丟棄還沒提交的變更時怎麼辦。預設詢問；不受信任的任務一律禁止。\n重建 agent 容器後生效。",
   "gitlab.branch_prefix": "Agent 可以直接 push 到這個前綴的既有分支。預設 uran/。\n新分支的名稱不受限；其他既有分支看「權限」的「Push 到別人的分支」。",
-  "gitlab.extra_branch_prefixes": "規則同「分支前綴」，一行一個，最多 10 個。例：fix/、feat-\nAgent 可以直接推到這些開頭的既有分支，別人建立的也算。",
+  "gitlab.extra_branch_prefixes": "規則同「分支前綴」，一行一個，最多 10 個。例：fix/、feat-",
   "gitlab.comment_visibility": "內部 (預設)：只有專案成員看得到。",
   "gitlab.comment_prefix": "加在 Agent 的留言、回覆、審查總結與 MR 描述之前，一行，最多 255 字。\n例：<sub>此內容由 {agent} 產生。</sub>\n{agent} 會換成 Agent 名稱；標籤可用 sub、sup、b、i、em、strong、small、br。不能以 / 開頭，不能有 @mention 與圖片。",
   "gitlab.comment_suffix": "加在同樣內容之後，規則同「留言前綴」。\n空白時，MR 描述仍以「由 uran agent 產生」結尾。",
-  "gitlab.repo_claude.keep": "clone 的 repo 保留哪些 Claude 設定。預設 claude_md、claude_rules。\nclaude_rules：.claude/rules/\nclaude_dir：整個 .claude/\n另有 mcp。保留越多，repo 越能改變 Agent 的行為。",
+  "gitlab.repo_claude.keep": "clone 的 repo 保留哪些 Claude 設定。預設 claude_md、claude_rules。\nclaude_rules：.claude/rules/\nclaude_dir：整個 .claude/\n另有 mcp。",
   "gitlab.state_labels": "在 GitLab 以 agent:: 開頭的 label 顯示任務狀態。預設開啟。",
+  "github.enabled": "讓 Agent 透過你的 GitHub App clone、push、開 PR，憑證不會交給它。預設關閉；還要設定 App ID、範圍與「Secret」頁的 github-app-key。\n啟用後 Agent 拿不到 Secret 頁的 github token，之前自己 clone 的私有 repo 要重新 clone。",
+  "github.app_id": "GitHub App 設定頁上方的 App ID，是數字。",
+  "github.repos": "Agent 能使用的 repo，寫成 owner/repo，一行一個，最多 100 個。\nApp 也要安裝到這些 repo。",
+  "github.owners": "App 在這些使用者或組織安裝到的 repo 都能使用，最多 100 個。",
+  "github.exclude": "在上面兩項的範圍內也不使用的 repo，寫成 owner/repo，最多 100 個。",
+  "github.branch_prefix": "Agent 可以直接 push 到這個前綴的既有分支。預設 uran/。\n新分支的名稱不受限。",
+  "github.extra_branch_prefixes": "規則同「分支前綴」，一行一個，最多 10 個。例：fix/、feat-",
+  "github.force_push_branches": "* 為萬用字元，不限於分支前綴。\n空白時，只有符合「分支前綴」與「其他分支前綴」的分支可以。",
+  "github.repo_claude.keep": "clone 的 repo 保留哪些 Claude 設定。預設 claude_md、claude_rules。\nclaude_rules：.claude/rules/\nclaude_dir：整個 .claude/\n另有 mcp。",
+  "github.perm.clone": "clone 與 fetch 範圍內的 repo 與 submodule。預設允許。",
+  "github.perm.push": "push 到新分支或 uran 的分支，含容器內的 git push。預設允許。\n推到預設分支一律拒絕。",
+  "github.perm.push_ci": "push 改到 GitHub Actions 的檔案 (例如 .github/workflows/) 時怎麼辦。預設詢問。\n「Push」為拒絕時不能用。",
+  "github.perm.create_pr": "預設允許。「Push」為拒絕時不能用。",
+  "github.public_repos": "push 到公開的 repo 或在那裡開 PR 時怎麼辦。預設每次詢問。\n同私有 repo：照這裡其他列的規則。",
+  "github.push_foreign": "push 到別人既有的分支。預設詢問。\n只接受 fast-forward。",
+  "github.force_push": "Agent 要覆蓋遠端的 commit 時怎麼辦，含容器內的 git push --force。預設詢問。\n詢問時，每次核准只放行那一次的新舊 commit。",
+  "github.push_key_shapes": "內容有像金鑰的字串 (例如 ghp_、PRIVATE KEY) 時怎麼辦。\n擋下 (預設)。\n通知：照常 push，通知你並寫稽核。",
+  "github.push_secrets": "內容和「Secret」頁的秘密相同時怎麼辦。\n詢問 (預設)：列出檔案與行號，核准只放行這一次。\n執行並通知：照常 push，通知你並寫稽核。\n分支名稱含秘密或掃描不完整時一律擋下。",
   "db.enabled": "啟動 PostgreSQL 給 Agent 用。預設關閉。",
   "web.enabled": "只能在終端機改。",
   "web.port": "預設 1781。只能在終端機改。",
@@ -406,8 +467,58 @@ export const HELP: Record<string, string> = {
   "web.chat_images": "保存 Agent 讀到的圖片 (例如截圖)，在對話中顯示。預設開啟。\n圖片裡的秘密不會遮蔽。圖片存在 ~/.uran/state/chats，對話刪除時一併刪除。下一個回合生效。",
 };
 
+type Risk = readonly [when: (v: string | boolean) => boolean, text: string];
+const is = (...values: (string | boolean)[]) => (v: string | boolean) => values.includes(v);
+const filled = (v: string | boolean) => splitList(String(v)).length > 0;
+const has = (...items: string[]) => (v: string | boolean) => splitList(String(v)).some((x) => items.includes(x));
+
+/** 會降低防護的值 → 選到時顯示在欄位下方的後果 (docs/web/design.md 的 B5)；不在 HELP 重複 */
+const RISKS: Record<string, readonly Risk[]> = {
+  "agent.npm_min_age_days": [[(v) => /^[0-9]+$/.test(String(v)) && Number(v) < 3, "比較可能裝到剛發佈的惡意版本"]],
+  "agent.git_discard": [[is("allow"), "沒提交的變更會直接丟掉，救不回來"]],
+  "agent.decoys": [[is(false), "憑證檔被讀取時不會發現"]],
+  "agent.decoy_locations": [[(v) => DECOY_LOCATIONS.t === "subset" && splitList(String(v)).length < DECOY_LOCATIONS.options.length, "沒選的位置被讀取時不會發現"]],
+  "gitlab.mr.allow_untrusted_creators": [[is(true), "任何人寫的 MR 都會交給 Agent 處理，可能夾帶要它做壞事的指示"]],
+  "gitlab.issue.allow_untrusted_creators": [[is(true), "任何人寫的 Issue 都會交給 Agent 處理，可能夾帶要它做壞事的指示"]],
+  "gitlab.perm.push_ci": [[is("allow"), "Agent 改的 CI 設定會直接在 GitLab 執行"]],
+  "gitlab.perm.mr_update": [[is("allow"), "Agent 會直接改 MR 的 reviewer，不再問你"]],
+  "gitlab.perm.approve": [[is("allow"), "Agent 的 approve 會算進合併的條件，不再問你"]],
+  "gitlab.push_foreign": [[is("allow"), "Agent 會直接推到別人的分支，不再問你"]],
+  "gitlab.push_key_shapes": [[is("notify"), "如果是真的金鑰，會留在 GitLab 上"]],
+  "gitlab.push_secrets": [[is("notify"), "秘密會留在 GitLab 上"]],
+  "gitlab.force_push": [[is("allow"), "遠端的 commit 可能遺失"]],
+  "gitlab.comment_any": [[is("allow"), "Agent 會直接在沒接手的 MR、Issue 留言，不再問你"]],
+  "permissions.redefine": [[is("silent"), "指令被換成別的時，不會通知你"]],
+  "permissions.package_source": [[is("silent", "notify"), "套件會從別的來源安裝，不經過 uran 的檢查"]],
+  "gitlab.comment_filters.mentions": [
+    [is("users"), "可能通知到名單外的人"],
+    [is("any"), "可能一次通知很多人"],
+  ],
+  "gitlab.comment_filters.refs": [[is(false), "會在其他專案留下引用紀錄"]],
+  "gitlab.comment_filters.links": [[is(false), "留言裡的 GitLab 網址會變成連結"]],
+  "gitlab.comment_filters.embeds": [[is(false), "圖片會連到外部，可能夾帶資料"]],
+  "gitlab.comment_visibility": [[is("public"), "看得到這個 MR、Issue 的人都看得到留言"]],
+  "gitlab.extra_branch_prefixes": [[filled, "這些開頭的既有分支，別人建立的也會直接推"]],
+  "gitlab.push_ci_merge_base": [[filled, "從舊 commit 開的分支，不經核准就會用當時的舊 CI 設定執行"]],
+  "gitlab.push_merge_own_only": [[filled, "merge 進來的內容含秘密時不會發現"]],
+  "github.extra_branch_prefixes": [[filled, "這些開頭的既有分支，別人建立的也會直接推"]],
+  "github.repo_claude.keep": [[has("claude_dir", "mcp"), "repo 可以改變 Agent 的行為"]],
+  "github.perm.push_ci": [[is("allow"), "Agent 改的 workflow 會直接在 GitHub Actions 執行"]],
+  "github.public_repos": [[is("allow"), "送出後所有人都看得到，刪除後仍可能留有副本"]],
+  "github.push_foreign": [[is("allow"), "Agent 會直接推到別人的分支，不再問你"]],
+  "github.force_push": [[is("allow"), "遠端的 commit 可能遺失"]],
+  "github.push_key_shapes": [[is("notify"), "如果是真的金鑰，會留在 GitHub 上"]],
+  "github.push_secrets": [[is("notify"), "秘密會留在 GitHub 上"]],
+  "gitlab.repo_claude.keep": [[has("claude_dir", "mcp"), "repo 可以改變 Agent 的行為"]],
+};
+
+/** 草稿的值會降低防護時的後果；不會時為 null */
+export function riskOf(key: string, value: string | boolean): string | null {
+  return RISKS[key]?.find(([when]) => when(value))?.[1] ?? null;
+}
+
 /**
- * 儲存後要在終端機執行 `uran start` 才生效的鍵 (重建 agent image、以新的資源限制或位置重建容器、重啟 core daemon)；
+ * 儲存後要按「套用」(或執行 `uran start`) 才生效的鍵 (重建 agent image 或容器、core daemon 換上設定或重啟)；
  * 依 HELP 的說明。其他鍵 (例如環境的 Claude 設定) 由系統頁的「套用」重建環境容器
  */
 export const START_KEYS: ReadonlySet<string> = new Set([
@@ -425,14 +536,14 @@ export const START_KEYS: ReadonlySet<string> = new Set([
   "web.max_hours",
 ]);
 
-/** 需要 uran start 的鍵：[`START_KEYS`] 與所有 `gitlab.*` (core daemon 與 oberon 啟動時讀入，uran start 時依設定的 hash 重啟) */
+/** 需要 uran start 的鍵：[`START_KEYS`] 與所有 `gitlab.*`、`github.*` (core daemon 與 oberon 在套用時換上) */
 export function needsStart(key: string): boolean {
-  return START_KEYS.has(key) || key.startsWith("gitlab.");
+  return START_KEYS.has(key) || key.startsWith("gitlab.") || key.startsWith("github.");
 }
 
-/** 這次變更中需要 uran start 的列的名稱 (GitLab 的加上「GitLab」以免與其他分頁的同名欄位混淆) */
+/** 這次變更中需要 uran start 的列的名稱 (GitLab、GitHub 的加上名稱以免與其他分頁的同名欄位混淆) */
 export function startNeeded(rows: readonly Row[]): string[] {
-  return rows.filter((r) => needsStart(r.key)).map((r) => (r.key.startsWith("gitlab.") ? `GitLab ${r.label}` : r.label));
+  return rows.filter((r) => needsStart(r.key)).map((r) => (r.key.startsWith("gitlab.") ? `GitLab ${r.label}` : r.key.startsWith("github.") ? `GitHub ${r.label}` : r.label));
 }
 
 /** 表單的草稿：開關為布林，其他為輸入框的文字 */
@@ -589,8 +700,15 @@ export function buildChanges(rows: Row[], draft: Draft): { changes: ConfigChange
 }
 
 /** 網頁可寫入的 Secret (與 proto 的 SecretName 相同) */
-export const SECRET_NAMES = ["anthropic-api-key", "claude-oauth-token", "github", "gitlab-bot-token"] as const;
+export const SECRET_NAMES = ["anthropic-api-key", "claude-oauth-token", "github", "gitlab-bot-token", "github-app-key"] as const;
 export type SecretName = (typeof SECRET_NAMES)[number];
+
+/** 送出的值：GitHub App 的私鑰檔 (PEM) 去掉頭尾兩行與換行，其他照原樣。core 收到後再檢查是不是 RSA 私鑰 */
+export function secretValue(name: string, v: string): string {
+  if (name !== "github-app-key") return v;
+  const m = /^-----BEGIN (RSA PRIVATE KEY|PRIVATE KEY)-----([\s\S]*)-----END \1-----$/.exec(v.trim());
+  return (m ? m[2]! : v).replace(/\s+/g, "");
+}
 
 /** Secret 的值：1..=4095 個可見 ASCII (不含空白) */
 export function checkSecret(s: string): Check {
@@ -598,7 +716,7 @@ export function checkSecret(s: string): Check {
   return /^[\x21-\x7e]+$/.test(s) ? null : "只能用可見的 ASCII 字元 (不含空白)";
 }
 
-/** 待確認的提案的說明 (ⓘ)：提議的值 (恢復預設時為「恢復預設」) 與套用方式；輸入框仍是目前的值 */
+/** 要在終端機確認的提案的說明 (ⓘ)：提議的值 (恢復預設時為「恢復預設」) 與套用方式；輸入框仍是目前的值 */
 export function pendingTip(proposed: string | null | undefined): string {
   const v = proposed == null ? "恢復預設" : proposed === "" ? "(空白)" : proposed;
   return `提議的值：${v}。在終端機執行 uran confirm 才套用 (輸入框是目前的值)`;

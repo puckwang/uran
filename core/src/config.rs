@@ -43,6 +43,9 @@ pub struct Config {
     /// GitLab connector (oberon)
     #[serde(default)]
     pub gitlab: GitlabConfig,
+    /// GitHub connector (oberon-github)
+    #[serde(default)]
+    pub github: crate::github::GithubConfig,
     /// WebUI (titania)
     #[serde(default)]
     pub web: WebConfig,
@@ -473,6 +476,9 @@ pub struct GitlabConfig {
     pub push_ci_merge_base: Vec<ProjectRef>,
     /// push 的秘密與 LFS 掃描略過 merge 進來、已在 GitLab 上的內容的專案 (同上)。其他專案全部掃
     pub push_merge_own_only: Vec<ProjectRef>,
+    /// 這份設定由 `[github]` 轉成 ([`crate::github::GithubConfig::view`])：只含 GitHub 的專案。`[gitlab]` 為 `None`
+    #[serde(skip)]
+    pub github: Option<crate::github::App>,
 }
 
 /// `[gitlab.exclude]`：排除的專案 (id 或 `group/project`) 與群組 (含子群組)。core 與 oberon 都檢查
@@ -602,6 +608,20 @@ impl Default for RepoClaudeConfig {
         Self {
             keep: vec!["claude_md".into(), "claude_rules".into()],
         }
+    }
+}
+
+impl RepoClaudeConfig {
+    pub fn check(&self) -> Result<()> {
+        let keep = &self.keep;
+        if !keep.iter().all(|l| REPO_CLAUDE_LAYERS.contains(&l.as_str()))
+            || keep.iter().enumerate().any(|(i, l)| keep[..i].contains(l))
+        {
+            return Err(Error::new(
+                "repo_claude.keep must list claude_md, claude_rules, claude_dir or mcp (each once)",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -840,6 +860,7 @@ impl Default for GitlabConfig {
             push_ci_merge_base: Vec::new(),
             push_merge_own_only: Vec::new(),
             comment_filters: CommentFiltersConfig::default(),
+            github: None,
         }
     }
 }
@@ -1153,7 +1174,13 @@ impl GitlabConfig {
         }
         let names = |a: &String, b: &String| a.eq_ignore_ascii_case(b);
         let same = |a: &String, b: &String| a == b;
-        g.enabled = self.enabled && now.enabled && self.url == now.url;
+        g.enabled = self.enabled
+            && now.enabled
+            && self.url == now.url
+            && self.github.as_ref().map(|a| a.id) == now.github.as_ref().map(|a| a.id);
+        if let (Some(a), Some(b)) = (&mut g.github, &now.github) {
+            a.public_allow &= b.public_allow;
+        }
         g.trigger_users = both(&self.trigger_users, &now.trigger_users, names);
         g.mr.trigger_users = Some(both(self.trigger_list("mr"), now.trigger_list("mr"), names));
         g.issue.trigger_users = Some(both(self.trigger_list("issue"), now.trigger_list("issue"), names));
@@ -1295,9 +1322,31 @@ impl GitlabConfig {
         if on {
             Ok(())
         } else {
-            Err(Error::new(format!(
-                "gitlab.allow.{name} is off (uran config set gitlab.allow.{name} true --yes)"
-            )))
+            let key = self.key("allow", name);
+            Err(Error::new(format!("{key} is off (uran config set {key} true --yes)")))
+        }
+    }
+
+    /// 設定鍵所屬的區段
+    pub fn section(&self) -> &'static str {
+        if self.github.is_some() { "github" } else { "gitlab" }
+    }
+
+    /// 操作的設定鍵 (`gitlab.allow.create_mr`、`github.allow.create_pr`)
+    pub fn key(&self, group: &str, name: &str) -> String {
+        let name = match (&self.github, name) {
+            (Some(_), "create_mr") => "create_pr",
+            _ => name,
+        };
+        format!("{}.{group}.{name}", self.section())
+    }
+
+    /// 這份設定管的專案路徑 (`[github]` 為去掉 `github:` 的路徑)；id 或路徑屬於另一邊時為 `None`
+    fn own_path<'a>(&self, id: u64, path: &'a str) -> Option<&'a str> {
+        match (&self.github, crate::github::is_id(id)) {
+            (Some(_), true) => crate::github::repo_of(path),
+            (None, false) => Some(path),
+            _ => None,
         }
     }
 
@@ -1307,6 +1356,9 @@ impl GitlabConfig {
 
     /// 專案在範圍內：id 或路徑相同，或路徑在設定的群組底下 (不分大小寫)。core 沒有 token，路徑以 oberon 回報的為準。
     pub fn contains(&self, id: u64, path: &str) -> bool {
+        let Some(path) = self.own_path(id, path) else {
+            return false;
+        };
         if !valid_gitlab_path(path, 2) || self.excluded(id, path) {
             return false;
         }
@@ -1318,6 +1370,10 @@ impl GitlabConfig {
 
     /// 排除的專案 (`gitlab.exclude`)：id 相同、路徑相同，或路徑在排除的群組底下 (不分大小寫)
     pub fn excluded(&self, id: u64, path: &str) -> bool {
+        let path = match &self.github {
+            Some(_) => path.strip_prefix(crate::github::PREFIX).unwrap_or(path),
+            None => path,
+        };
         self.exclude.projects.iter().any(|p| match p {
             ProjectRef::Id(n) => *n == id,
             ProjectRef::Path(s) => s.eq_ignore_ascii_case(path),
@@ -1531,11 +1587,8 @@ impl GitlabConfig {
         if !(1..=20).contains(&self.mr.max_related) {
             return bad("mr.max_related must be 1..=20");
         }
-        let keep = &self.repo_claude.keep;
-        if !keep.iter().all(|l| REPO_CLAUDE_LAYERS.contains(&l.as_str()))
-            || keep.iter().enumerate().any(|(i, l)| keep[..i].contains(l))
-        {
-            return bad("repo_claude.keep must list claude_md, claude_rules, claude_dir or mcp (each once)");
+        if let Err(e) = self.repo_claude.check() {
+            return bad(&e.0);
         }
         if self.allow.create_mr && !self.allow.push {
             return bad("allow.create_mr needs allow.push");
@@ -1751,7 +1804,8 @@ impl Config {
             }
         }
         self.package.upstreams.check()?;
-        self.gitlab.check()
+        self.gitlab.check()?;
+        self.github.check()
     }
 }
 

@@ -1,4 +1,6 @@
-//! 從 WebUI 套用設定並重啟 (`system.restart`) 與選用的自動重啟 (`auto_restart`)；見 docs/web/README.md「重啟」。
+//! 從 WebUI 套用設定 (`system.restart`) 與選用的自動套用 (`auto_restart`)；見 docs/web/README.md「套用設定」。
+//!
+//! 能不重啟的設定由執行中的 daemon 換上 ([`reload`])，不擋回合；以下是要重啟的。
 //!
 //! daemon 停不了自己之後再啟動自己：啟動獨立的 `uran start` 程序，由它停止舊的 daemon、啟動新的。
 //! 等待重啟期間關上 [`Gate`]：不再開始新的回合，排入的留在 `tasks.db`，由新的 daemon 開始。
@@ -14,7 +16,7 @@ use uran_web_proto::Username;
 use uran_web_proto::admin::{RestartAct, RestartDo, RestartLast, RestartPhase, RestartView};
 
 use super::web::{Masker, OpResult, audit_first, fresh, internal, load_cfg, to_value};
-use super::{Context, daemon, services};
+use super::{Context, daemon, reload, services};
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::home::{self, Home};
@@ -27,6 +29,8 @@ const RESULT_FILE: &str = "state/restart.json";
 pub const RESULT_ENV: &str = "URAN_RESTART_RESULT";
 /// 由重啟啟動的 daemon 才有：有 session 而沒重建的容器，等 session 結束後套用
 pub const AFTER_ENV: &str = "URAN_RESTARTED";
+/// 自動套用因為 GitLab 還在寫入而失敗後，隔多久再試
+const BUSY_RETRY: Duration = Duration::from_secs(10 * 60);
 /// 自動重啟：最後一次修改之後多久
 const QUIET: Duration = Duration::from_secs(120);
 const TICK: Duration = Duration::from_secs(1);
@@ -47,26 +51,50 @@ struct Plan {
     auto: bool,
     /// `uran start` 已啟動 (不能再取消)
     running: bool,
+    /// 不重啟 daemon，只換設定：不擋回合與 GitLab 的寫入
+    reload: bool,
 }
 
 #[derive(Debug, Default)]
 struct State {
     /// 有值時不開始新的回合
     plan: Option<Plan>,
-    /// 正在開始的回合數 (檢查到登記完成之間)，與進行中的 GitLab 寫入 ([`hold`])
+    /// 正在開始的回合數 (檢查到登記完成之間)
     entering: usize,
+    /// 進行中的 GitLab 寫入 ([`hold`])
+    writing: usize,
+    /// 正在換設定 ([`quiesce`])：不接新的 GitLab 寫入
+    quiet: bool,
 }
 
 #[derive(Debug, Default)]
 pub struct Gate(Mutex<State>);
 
-/// 開始回合或寫入 GitLab 期間持有；重啟等它放開
+/// 開始回合或寫入 GitLab (`writes`) 期間持有；重啟等它放開
 #[derive(Debug)]
-pub struct Pass<'a>(&'a Gate);
+pub struct Pass<'a> {
+    gate: &'a Gate,
+    writes: bool,
+}
 
 impl Drop for Pass<'_> {
     fn drop(&mut self) {
-        self.0.state().entering -= 1;
+        let mut s = self.gate.state();
+        if self.writes {
+            s.writing -= 1;
+        } else {
+            s.entering -= 1;
+        }
+    }
+}
+
+/// 換設定期間持有 ([`quiesce`])
+#[derive(Debug)]
+pub struct Quiet<'a>(&'a Gate);
+
+impl Drop for Quiet<'_> {
+    fn drop(&mut self) {
+        self.0.state().quiet = false;
     }
 }
 
@@ -77,15 +105,75 @@ impl Gate {
 
     fn enter(&self) -> Option<Pass<'_>> {
         let mut s = self.state();
-        if s.plan.is_some() {
+        if s.plan.is_some_and(|p| !p.reload) {
             return None;
         }
         s.entering += 1;
-        Some(Pass(self))
+        Some(Pass {
+            gate: self,
+            writes: false,
+        })
+    }
+
+    /// GitLab 的寫入：重啟已開始或正在換設定時為 `None`
+    fn hold(&self) -> Option<Pass<'_>> {
+        let mut s = self.state();
+        if s.quiet || s.plan.is_some_and(|p| p.running && !p.reload) {
+            return None;
+        }
+        s.writing += 1;
+        Some(Pass {
+            gate: self,
+            writes: true,
+        })
+    }
+
+    /// 等進行中的 GitLab 寫入完成，並擋下新的：`open` 內只找空檔，之後的 `closed` 不接新的。等不到時為 `None`
+    fn quiesce(&self, open: Duration, closed: Duration) -> Option<Quiet<'_>> {
+        let started = Instant::now();
+        loop {
+            {
+                let mut s = self.state();
+                if s.writing == 0 {
+                    s.quiet = true;
+                    return Some(Quiet(self));
+                }
+                if started.elapsed() >= open + closed {
+                    s.quiet = false;
+                    return None;
+                }
+                if started.elapsed() >= open {
+                    s.quiet = true;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     fn plan(&self) -> Option<Plan> {
         self.state().plan
+    }
+
+    /// 要求換設定 (不重啟)：已在等待重啟時改成這個，不再擋回合
+    fn request_reload(&self) -> std::result::Result<(), String> {
+        let mut s = self.state();
+        if s.plan.is_some_and(|p| p.running) {
+            return Err("a restart is already running".into());
+        }
+        s.plan = Some(Plan {
+            now: true,
+            auto: false,
+            running: false,
+            reload: true,
+        });
+        Ok(())
+    }
+
+    /// 等待重啟期間，要重啟的設定改回了原樣：剩下的直接換上，不再擋回合
+    fn relax(&self) {
+        if let Some(p) = self.state().plan.as_mut().filter(|p| !p.running) {
+            (p.now, p.reload) = (true, true);
+        }
     }
 
     /// 要求重啟：已在等待時只能改成立即；已開始時拒絕
@@ -93,6 +181,11 @@ impl Gate {
         let mut s = self.state();
         match &mut s.plan {
             Some(p) if p.running => Err("a restart is already running".into()),
+            // 按了套用之後又改了要重啟的設定：重新決定要不要等
+            Some(p) if p.reload => {
+                (p.now, p.reload) = (now, false);
+                Ok(())
+            }
             Some(p) => {
                 p.now |= now;
                 Ok(())
@@ -102,6 +195,7 @@ impl Gate {
                     now,
                     auto: false,
                     running: false,
+                    reload: false,
                 });
                 Ok(())
             }
@@ -123,15 +217,35 @@ impl Gate {
     /// 等待中的重啟可以開始了就標為進行中。`busy` 在關卡關上之後才檢查：之後不會再有新的回合
     fn take_due(&self, busy: impl Fn() -> bool) -> Option<Plan> {
         let p = self.plan().filter(|p| !p.running)?;
-        if !p.now && (self.state().entering > 0 || busy()) {
+        if !p.now && (self.starting() || busy()) {
             return None;
         }
         let mut s = self.state();
         // 檢查期間可能取消了，或剛開始寫入 GitLab ([`hold`])
-        let writing = s.entering > 0;
+        let writing = s.entering + s.writing > 0;
         let p = s.plan.as_mut().filter(|p| p.now || !writing)?;
         p.running = true;
         Some(*p)
+    }
+
+    fn starting(&self) -> bool {
+        let s = self.state();
+        s.entering + s.writing > 0
+    }
+
+    /// 自動換設定：不擋回合，隨時可以開始
+    fn take_reload(&self) -> Option<Plan> {
+        let mut s = self.state();
+        if s.plan.is_some() {
+            return None;
+        }
+        s.plan = Some(Plan {
+            now: true,
+            auto: true,
+            running: true,
+            reload: true,
+        });
+        s.plan
     }
 
     /// 自動重啟只在剛好沒有回合時開始，不擋住新的回合等待：有回合時馬上放開
@@ -140,10 +254,11 @@ impl Gate {
             now: false,
             auto: true,
             running: true,
+            reload: false,
         };
         {
             let mut s = self.state();
-            if s.plan.is_some() || s.entering > 0 {
+            if s.plan.is_some() || s.entering + s.writing > 0 {
                 return None;
             }
             s.plan = Some(p);
@@ -180,14 +295,12 @@ pub fn enter() -> Option<Pass<'static>> {
 
 /// GitLab 的寫入期間持有：等待重啟時照常進行，重啟等它完成；重啟已開始時為 `None` (送到一半會被中斷)
 pub fn hold() -> Option<Pass<'static>> {
-    let g = gate();
-    let mut s = g.state();
-    if s.plan.is_some_and(|p| p.running) {
-        return None;
-    }
-    s.entering += 1;
-    drop(s);
-    Some(Pass(g))
+    gate().hold()
+}
+
+/// 換設定 ([`reload`])：等進行中的 GitLab 寫入完成，持有期間不接新的
+pub fn quiesce(open: Duration, closed: Duration) -> Option<Quiet<'static>> {
+    gate().quiesce(open, closed)
 }
 
 /// 測試用：開始等待重啟，或取消
@@ -241,9 +354,19 @@ fn store(home: &Home, r: &Record) -> Result<()> {
     home::write_atomic(&home.path(RESULT_FILE), &text)
 }
 
+/// 這個程序是 daemon 啟動的 `uran start` (見 [`RESULT_ENV`])
+pub fn launched() -> bool {
+    std::env::var_os(RESULT_ENV).is_some()
+}
+
+/// 使用者從 WebUI 選擇了重啟 (不是只換設定)：執行中的回合已等完，或同意中斷
+pub fn chosen() -> bool {
+    launched() && std::env::var_os(reload::ONLY_ENV).is_none()
+}
+
 /// 由 daemon 啟動的 `uran start` (見 [`RESULT_ENV`]) 開始時記下自己的 pid：新的 daemon 據此知道它還沒結束
 pub fn begin(home: &Home) {
-    if std::env::var_os(RESULT_ENV).is_none() {
+    if !launched() {
         return;
     }
     if let Some(mut r) = load(home).filter(|r| r.state == Outcome::Running) {
@@ -255,7 +378,7 @@ pub fn begin(home: &Home) {
 
 /// `uran start` 結束時 (只有 daemon 啟動的，見 [`RESULT_ENV`])：記下結果，給新的或沒被換掉的 daemon 顯示
 pub fn finish(home: &Home, result: &Result<()>) {
-    if std::env::var_os(RESULT_ENV).is_some() {
+    if launched() {
         settle(home, result.as_ref().err().map(|e| e.0.as_str()));
     }
 }
@@ -279,12 +402,17 @@ fn settle(home: &Home, error: Option<&str>) {
 
 // ---------------------------------------------------------------- 重啟
 
-/// 重建 agent 以外的所有服務 (WebUI 登出、session 的對外連線中斷)。判斷不了時當作會
+/// 重建 egress 等共用的服務 (WebUI 登出、session 的對外連線中斷)。判斷不了時當作會
 fn rebuilds_services(ctx: &Context, cfg: &Config) -> bool {
-    let old = &ctx.cfg;
-    cfg.engine != old.engine
-        || cfg.workspace != old.workspace
-        || cfg.gitlab.url != old.gitlab.url
+    cfg.engine != ctx.cfg.engine
+        || cfg.workspace != ctx.cfg.workspace
+        || services::shared_services_changed(&fresh(ctx, cfg.clone())).unwrap_or(true)
+}
+
+/// 要重建或啟動任何服務 (含只有 db 或 connector)。判斷不了時當作要
+fn touches_services(ctx: &Context, cfg: &Config) -> bool {
+    rebuilds_services(ctx, cfg)
+        || cfg.gitlab.url != ctx.cfg.gitlab.url
         || services::services_changed(&fresh(ctx, cfg.clone())).unwrap_or(true)
 }
 
@@ -296,7 +424,7 @@ fn moves_web(ctx: &Context, cfg: &Config) -> bool {
 }
 
 /// daemon 啟動之後改過 WebUI 的密碼 (沒有設定密碼時不算)
-fn password_changed(home: &Home) -> Option<bool> {
+pub(super) fn password_changed(home: &Home) -> Option<bool> {
     let at = match std::fs::metadata(crate::secrets::path(home, super::web::PASSWORD_SECRET).ok()?) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(false),
         m => m.ok()?.modified().ok()?,
@@ -337,7 +465,7 @@ pub(super) fn detached(ctx: &Context, exe: &Path, args: &[&str], result_env: &st
 /// 執行 `cmd` 並等它結束。成功時這個 daemon 通常在途中就被停止；回來表示失敗，或設定又改回原樣而不必重啟
 fn launch(ctx: &Context, auto: bool, cmd: Result<Command>) {
     dlog!(
-        "restart: running `uran start`{}",
+        "settings: running `uran start`{}",
         if auto { " (auto_restart)" } else { "" }
     );
     let rec = Record {
@@ -380,9 +508,14 @@ fn launch(ctx: &Context, auto: bool, cmd: Result<Command>) {
     settle(&ctx.home, result.err().map(|e| e.0).as_deref());
 }
 
-/// `exe` 為 daemon 啟動時的路徑：執行檔換過之後，Linux 的 `current_exe` 會多出 ` (deleted)`
-fn start_command(ctx: &Context, exe: &Path) -> Result<Command> {
-    detached(ctx, exe, &["start"], RESULT_ENV)
+/// `exe` 為 daemon 啟動時的路徑：執行檔換過之後，Linux 的 `current_exe` 會多出 ` (deleted)`。
+/// `reload`：只換設定，期間又改成要重啟的話就失敗，不中斷回合
+fn start_command(ctx: &Context, exe: &Path, reload: bool) -> Result<Command> {
+    let mut cmd = detached(ctx, exe, &["start"], RESULT_ENV)?;
+    if reload {
+        cmd.env(reload::ONLY_ENV, "1");
+    }
+    Ok(cmd)
 }
 
 /// 重啟開始時的稽核：等待期間設定可能又改了，`loosening` 以這時的為準。寫不進去就不重啟
@@ -417,10 +550,12 @@ pub fn serve(ctx: &Context) -> ! {
         let mut plan = gate().take_due(|| turns(&ctx.home) > 0);
         if plan.is_none() && checked.elapsed() >= AUTO_EVERY {
             checked = Instant::now();
-            plan = auto.tick(ctx, Instant::now(), || idle(ctx));
+            plan = auto.tick(ctx, Instant::now(), |reload| {
+                if reload { !recreates_agents(ctx) } else { idle(ctx) }
+            });
         }
         if let Some(p) = plan {
-            let cmd = audit_start(ctx, p.auto).and_then(|()| start_command(ctx, &exe));
+            let cmd = audit_start(ctx, p.auto).and_then(|()| start_command(ctx, &exe, p.reload));
             launch(ctx, p.auto, cmd);
             gate().open();
         }
@@ -432,8 +567,15 @@ fn drop_unneeded(home: &Home) {
     if gate().plan().is_none_or(|p| p.running) {
         return;
     }
-    if Config::load_readonly(home).is_ok_and(|c| !daemon::start_needed(home, &c)) && gate().cancel().is_ok() {
-        dlog!("restart: no longer needed (the settings were changed back)");
+    let Ok(cfg) = Config::load_readonly(home) else {
+        return;
+    };
+    if !daemon::restart_needed(home, &cfg) {
+        if gate().cancel().is_ok() {
+            dlog!("restart: no longer needed (the settings were changed back)");
+        }
+    } else if daemon::reloads(home, &cfg) {
+        gate().relax();
     }
 }
 
@@ -452,11 +594,7 @@ fn recreates_agents(ctx: &Context) -> bool {
         return true;
     };
     // 不沿用 daemon 的引擎：它的 compose 變數 (agent.memory、Secret 等) 是啟動時的值
-    let saved = Context {
-        home: ctx.home.clone(),
-        cfg,
-        engine: std::sync::OnceLock::new(),
-    };
+    let saved = Context::with(ctx.home.clone(), cfg);
     services::outdated_environments(&saved).map_or(true, |l| !l.is_empty())
 }
 
@@ -481,7 +619,8 @@ struct Auto {
 }
 
 impl Auto {
-    fn tick(&mut self, ctx: &Context, now: Instant, idle: impl Fn() -> bool) -> Option<Plan> {
+    /// `ready(reload)`：現在開始不會中斷什麼 (`reload` 為不重啟就能換上)
+    fn tick(&mut self, ctx: &Context, now: Instant, ready: impl Fn(bool) -> bool) -> Option<Plan> {
         let config = match wanted(ctx) {
             Some(c) => c,
             None => {
@@ -501,10 +640,14 @@ impl Auto {
             }
         }
         // 先看再關關卡：忙碌時不會有片刻擋下使用者送出的訊息
-        if !idle() {
+        let reload = Config::load_readonly(&ctx.home).is_ok_and(|c| daemon::reloads(&ctx.home, &c));
+        if !ready(reload) {
             return None;
         }
-        gate().take_idle(|| !idle())
+        if reload {
+            return gate().take_reload();
+        }
+        gate().take_idle(|| !ready(false))
     }
 }
 
@@ -527,7 +670,7 @@ fn wanted(ctx: &Context) -> Option<String> {
         }
         super::settings::write_build(&ctx.home, &now).ok()?;
     }
-    (!rebuilds_services(ctx, &cfg) && !moves_web(ctx, &cfg) && !images_changed(ctx, &cfg)).then_some(config)
+    (!touches_services(ctx, &cfg) && !moves_web(ctx, &cfg) && !images_changed(ctx, &cfg)).then_some(config)
 }
 
 /// 等著自動套用的設定；沒有開啟、不必重啟、讀不到或要先確認遷移時為 `None`
@@ -536,9 +679,13 @@ fn waiting(home: &Home) -> Option<Config> {
     (cfg.auto_restart && cfg.pending_migration.is_none() && daemon::start_needed(home, &cfg)).then_some(cfg)
 }
 
-/// 同一份設定不再自動試：取消過，或自動重啟過。成功後設定又經過別的 daemon (改走再改回來) 的不算
+/// 同一份設定不再自動試：取消過，或自動重啟過。成功後設定又經過別的 daemon (改走再改回來) 的不算；
+/// 只是 GitLab 還在寫入的，過 [`BUSY_RETRY`] 再試
 fn already_tried(home: &Home, r: &Record) -> bool {
     match r.state {
+        Outcome::Failed if r.error.as_deref().is_some_and(reload::busy) => {
+            time::now_ms() - r.at_ms < BUSY_RETRY.as_millis() as i64
+        }
         Outcome::Cancelled => true,
         Outcome::Failed | Outcome::Running => r.auto,
         Outcome::Done => r.auto && daemon::stamped_ms(home).is_none_or(|at| at <= r.at_ms),
@@ -547,7 +694,7 @@ fn already_tried(home: &Home, r: &Record) -> bool {
 
 /// 套用的設定比這個 daemon 用的寬 (稽核)；讀不到時當作是
 fn loosens(ctx: &Context) -> bool {
-    Config::load_readonly(&ctx.home).map_or(true, |new| super::settings::loosening(&ctx.cfg, &new))
+    Config::load_readonly(&ctx.home).map_or(true, |new| super::settings::loosening(&ctx.applied(), &new))
 }
 
 // ---------------------------------------------------------------- WebUI
@@ -595,13 +742,14 @@ pub fn in_progress(home: &Home) -> bool {
 /// `system.restart_status`
 pub fn status(ctx: &Context, mask: &Masker) -> OpResult {
     let plan = gate().plan();
-    // 設定檔改壞時仍要看得到等待中的重啟，才能取消
+    let updated = daemon::binary_replaced();
+    // 設定檔改壞時仍要看得到等待中的重啟，才能取消；新版可能已遷移設定，舊的 daemon 讀不了，仍要能換版
     let cfg = match load_cfg(ctx) {
         Ok(c) => Some(c),
-        Err(_) if plan.is_some() => None,
+        Err(_) if plan.is_some() || updated => None,
         Err(e) => return Err(e),
     };
-    let needed = cfg.as_ref().is_none_or(|c| daemon::start_needed(&ctx.home, c));
+    let needed = updated || cfg.as_ref().is_none_or(|c| daemon::start_needed(&ctx.home, c));
     let rec = load(&ctx.home);
     // 新的 daemon 已啟動，`uran start` 還在收尾
     let running = plan.is_some_and(|p| p.running) || rec.as_ref().is_some_and(running);
@@ -625,12 +773,16 @@ pub fn status(ctx: &Context, mask: &Masker) -> OpResult {
             error,
         })
     });
+    let reload = needed && cfg.as_ref().is_some_and(|c| daemon::reloads(&ctx.home, c));
     to_value(RestartView {
         needed,
+        updated,
+        // 進行中的以按下時的為準：`uran start` 換完設定之後就不再是待套用
+        restart: plan.map_or(needed && !reload, |p| !p.reload),
         phase,
         turns: turns(&ctx.home) as u32,
         // 執行檔換過：新版的 image 與服務都可能不同
-        services: needed && (daemon::binary_replaced() || cfg.as_ref().is_none_or(|c| rebuilds_services(ctx, c))),
+        services: needed && (updated || cfg.as_ref().is_none_or(|c| rebuilds_services(ctx, c))),
         web: needed && cfg.is_some_and(|c| moves_web(ctx, &c)),
         last,
     })
@@ -673,19 +825,34 @@ pub fn act(ctx: &Context, actor: &Username, a: &RestartAct) -> OpResult {
         .map_err(internal)?;
         return Ok(json!({}));
     }
-    let cfg = load_cfg(ctx)?;
-    if cfg.pending_migration.is_some() {
+    let cfg = match load_cfg(ctx) {
+        Ok(c) => Some(c),
+        // 新版已遷移設定，這個 daemon 讀不了：由新版的 `uran start` 檢查設定
+        Err(_) if daemon::binary_replaced() => None,
+        Err(e) => return Err(e),
+    };
+    if cfg.as_ref().is_some_and(|c| c.pending_migration.is_some()) {
         return Err("settings.toml needs a confirmed migration first; run `uran config migrate --yes`".into());
     }
-    if gate().plan().is_none() && !daemon::start_needed(&ctx.home, &cfg) {
+    if gate().plan().is_none() && cfg.as_ref().is_some_and(|c| !daemon::restart_needed(&ctx.home, c)) {
         return Err("no settings are waiting for a restart".into());
     }
     if gate().plan().is_some_and(|p| p.running) {
         return Err("a restart is already running".into());
     }
     let now = a.action == RestartDo::Now;
-    audit(if now { "now" } else { "wait" }, loosens(ctx))?;
-    gate().request(now)?;
+    let reload = cfg.is_some_and(|c| daemon::reloads(&ctx.home, &c));
+    let mode = match (reload, now) {
+        (true, _) => "reload",
+        (_, true) => "now",
+        _ => "wait",
+    };
+    audit(mode, loosens(ctx))?;
+    if reload {
+        gate().request_reload()?;
+    } else {
+        gate().request(now)?;
+    }
     Ok(json!({}))
 }
 
@@ -710,6 +877,13 @@ mod tests {
     fn changed() -> Config {
         let mut c = Config::default();
         c.gitlab.comment_suffix = "x".into();
+        c
+    }
+
+    /// 要重啟才能套用的
+    fn cold() -> Config {
+        let mut c = changed();
+        c.web.port = 1999;
         c
     }
 
@@ -778,8 +952,7 @@ mod tests {
         g.request(false).unwrap();
         let held = std::cell::RefCell::new(None);
         let due = g.take_due(|| {
-            g.state().entering += 1;
-            held.replace(Some(Pass(&g)));
+            held.replace(g.hold());
             false
         });
         assert_eq!(due, None);
@@ -819,9 +992,14 @@ mod tests {
     fn starts_the_original_path_and_records_what_is_applied() {
         let (_t, c) = setup(Config::default(), &changed());
         let exe = c.path("state/uran");
-        assert!(start_command(&c, &exe).unwrap_err().0.contains("moved or removed"));
+        assert!(
+            start_command(&c, &exe, false)
+                .unwrap_err()
+                .0
+                .contains("moved or removed")
+        );
         std::fs::write(&exe, "").unwrap();
-        assert_eq!(start_command(&c, &exe).unwrap().get_program(), exe.as_os_str());
+        assert_eq!(start_command(&c, &exe, false).unwrap().get_program(), exe.as_os_str());
         let mut loose = changed();
         loose.auto_restart = true;
         loose.save(&c.home).unwrap();
@@ -845,6 +1023,138 @@ mod tests {
         assert!(g.enter().is_none());
     }
 
+    /// uran 換了新版而 daemon 還是舊的：設定沒變也列出、可以重啟，等待時不因此取消；不自動重啟
+    #[test]
+    fn a_replaced_binary_can_be_applied() {
+        let auto = Config {
+            auto_restart: true,
+            ..Config::default()
+        };
+        let (_t, c) = setup(auto.clone(), &auto);
+        let v = view(&c);
+        assert_eq!((&v["needed"], &v["updated"]), (&json!(false), &json!(false)));
+        let kinds = || -> Vec<String> {
+            let v = super::super::web_admin::pending(&c).unwrap();
+            let kind = |p: &Value| p["kind"].as_str().unwrap().to_string();
+            v.as_array().unwrap().iter().map(kind).collect()
+        };
+        assert!(!kinds().contains(&"uran_restart".to_string()));
+
+        daemon::REPLACED_FOR_TEST.set(true);
+        let v = view(&c);
+        assert_eq!(
+            (&v["needed"], &v["updated"], &v["restart"], &v["services"]),
+            (&json!(true), &json!(true), &json!(true), &json!(true))
+        );
+        assert!(kinds().contains(&"uran_restart".to_string()));
+        assert_eq!(wanted(&c), None, "never automatic");
+        let r = call(&c, "system.restart", r#"{"action":"wait"}"#);
+        assert_eq!(r["result"], json!({}), "{r}");
+        drop_unneeded(&c.home);
+        assert!(gate().plan().is_some());
+        // 設定也改了：只列一項
+        changed().save(&c.home).unwrap();
+        assert!(!kinds().contains(&"start_needed".to_string()));
+        gate().open();
+
+        // 新版已遷移 settings.toml，舊的 daemon 讀不了：仍列出、可以重啟；沒有換版時照舊回錯誤
+        std::fs::write(c.path("settings.toml"), "config_version = 999999999999\n").unwrap();
+        assert!(Config::load_readonly(&c.home).is_err());
+        let v = view(&c);
+        assert_eq!((&v["needed"], &v["restart"]), (&json!(true), &json!(true)));
+        assert_eq!(kinds(), ["uran_restart"]);
+        let r = call(&c, "system.restart", r#"{"action":"now"}"#);
+        assert_eq!(r["result"], json!({}), "{r}");
+        gate().open();
+        daemon::REPLACED_FOR_TEST.set(false);
+        assert!(call(&c, "system.restart_status", "{}")["error"].is_string());
+        assert!(call(&c, "system.restart", r#"{"action":"now"}"#)["error"].is_string());
+        assert_eq!(gate().plan(), None);
+    }
+
+    /// 不必重啟的設定：不論選哪個動作都直接換上，不擋回合與 GitLab 的寫入；按下後才改成要重啟的，仍要重新決定
+    #[test]
+    fn reloading_does_not_hold_back_turns() {
+        let (_t, c) = setup(Config::default(), &changed());
+        assert_eq!(
+            (&view(&c)["needed"], &view(&c)["restart"]),
+            (&json!(true), &json!(false))
+        );
+        for action in ["wait", "now"] {
+            let r = call(&c, "system.restart", &json!({ "action": action }).to_string());
+            assert_eq!(r["result"], json!({}), "{r}");
+            assert!(gate().plan().unwrap().reload, "{action}");
+            assert!(enter().is_some() && hold().is_some(), "{action}");
+        }
+        let turn = enter();
+        let p = gate().take_due(|| true).expect("does not wait for turns");
+        assert!(p.reload && p.running);
+        assert!(enter().is_some() && hold().is_some(), "running");
+        assert_eq!(view(&c)["restart"], false);
+        drop(turn);
+        let exe = std::env::current_exe().unwrap();
+        for reload in [true, false] {
+            let cmd = start_command(&c, &exe, reload).unwrap();
+            assert_eq!(cmd.get_envs().any(|(k, _)| k == reload::ONLY_ENV), reload);
+        }
+        gate().open();
+        assert!(audit_log(&c).contains(r#""mode":"reload""#));
+
+        call(&c, "system.restart", r#"{"action":"now"}"#);
+        cold().save(&c.home).unwrap();
+        assert_eq!(view(&c)["restart"], false, "the change that was asked for");
+        call(&c, "system.restart", r#"{"action":"wait"}"#);
+        assert_eq!(view(&c)["restart"], true);
+        assert!(enter().is_none(), "waiting for turns to end");
+        gate().open();
+        // 自動：有回合時仍可換上，但不蓋掉使用者按的
+        assert!(gate().take_reload().unwrap().auto);
+        assert_eq!(gate().take_reload(), None);
+        gate().open();
+    }
+
+    /// 只是 GitLab 還在寫入的失敗，之後會再自動試
+    #[test]
+    fn busy_reloads_are_retried() {
+        let (_t, c) = setup(Config::default(), &changed());
+        let failed = |error: &str, ago: Duration| Record {
+            state: Outcome::Failed,
+            auto: true,
+            config: String::new(),
+            started_ms: 0,
+            at_ms: time::now_ms() - ago.as_millis() as i64,
+            pid: None,
+            error: Some(error.into()),
+        };
+        let busy = "the new settings were not applied: a GitLab or GitHub operation is still running; try again";
+        assert!(already_tried(&c.home, &failed(busy, Duration::ZERO)));
+        assert!(!already_tried(&c.home, &failed(busy, BUSY_RETRY)));
+        assert!(already_tried(&c.home, &failed("boom", BUSY_RETRY)));
+    }
+
+    /// 換設定等進行中的 GitLab 寫入送完：先不擋新的，等太久才擋；等不到就放棄並放開
+    #[test]
+    fn reloading_waits_for_gitlab_writes() {
+        const MS: Duration = Duration::from_millis(1);
+        let g = Gate::default();
+        let turn = g.enter();
+        let quiet = g.quiesce(MS, MS).expect("turns are not waited for");
+        assert!(g.hold().is_none() && g.enter().is_some());
+        drop((quiet, turn));
+        let held = g.hold().expect("released");
+        assert!(g.quiesce(MS, MS).is_none());
+        assert!(g.hold().is_some(), "given up: released");
+        std::thread::scope(|s| {
+            let waiting = s.spawn(|| g.quiesce(MS, Duration::from_secs(30)).is_some());
+            while g.hold().is_some() {
+                std::thread::sleep(MS);
+            }
+            drop(held);
+            assert!(waiting.join().unwrap());
+        });
+        assert!(g.hold().is_some());
+    }
+
     #[test]
     fn restart_needs_a_pending_change_and_can_be_canceled() {
         let (_t, c) = setup(Config::default(), &Config::default());
@@ -852,7 +1162,7 @@ mod tests {
         assert!(r["error"].as_str().unwrap().contains("no settings"), "{r}");
         assert_eq!(gate().plan(), None);
 
-        let (_t, c) = setup(Config::default(), &changed());
+        let (_t, c) = setup(Config::default(), &cold());
         assert_eq!(view(&c)["needed"], true);
         assert_eq!(view(&c)["phase"], "idle");
         let r = call(&c, "system.restart", r#"{"action":"wait"}"#);
@@ -866,6 +1176,14 @@ mod tests {
             json!({})
         );
         assert_eq!(view(&c)["phase"], "idle");
+        // 等待時只把要重啟的改回：剩下的直接換上，不再擋回合
+        call(&c, "system.restart", r#"{"action":"wait"}"#);
+        changed().save(&c.home).unwrap();
+        assert!(enter().is_none());
+        drop_unneeded(&c.home);
+        assert!(gate().plan().unwrap().reload && enter().is_some());
+        gate().open();
+        cold().save(&c.home).unwrap();
         // 等待時改回原樣：放開，不必重啟
         call(&c, "system.restart", r#"{"action":"wait"}"#);
         drop_unneeded(&c.home);
@@ -873,7 +1191,7 @@ mod tests {
         Config::default().save(&c.home).unwrap();
         drop_unneeded(&c.home);
         assert_eq!(gate().plan(), None);
-        changed().save(&c.home).unwrap();
+        cold().save(&c.home).unwrap();
         // 設定檔改壞時仍可取消
         call(&c, "system.restart", r#"{"action":"wait"}"#);
         let good = std::fs::read(c.path("settings.toml")).unwrap();
@@ -927,7 +1245,7 @@ mod tests {
         // 啟動的一律是 `<執行檔> start`
         let exe = c.path("state/uran");
         std::fs::write(&exe, "").unwrap();
-        let cmd = start_command(&c, &exe).unwrap();
+        let cmd = start_command(&c, &exe, false).unwrap();
         assert_eq!(cmd.get_program(), exe.as_os_str());
         assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["start"]);
     }
@@ -996,7 +1314,7 @@ mod tests {
         same(&c);
         let t0 = Instant::now();
         let mut auto = Auto::default();
-        let mut tick = |c: &Context, at: Instant| auto.tick(c, at, || true);
+        let mut tick = |c: &Context, at: Instant| auto.tick(c, at, |_| true);
         assert_eq!(tick(&c, t0), None);
         assert_eq!(tick(&c, t0 + QUIET - Duration::from_secs(1)), None);
         // 又改了：重新計時
@@ -1005,9 +1323,9 @@ mod tests {
         same(&c);
         assert_eq!(tick(&c, t0 + QUIET), None);
         assert_eq!(tick(&c, t0 + QUIET * 2 - Duration::from_secs(1)), None);
-        assert_eq!(auto.tick(&c, t0 + QUIET * 2, || false), None, "something is running");
+        assert_eq!(auto.tick(&c, t0 + QUIET * 2, |_| false), None, "something is running");
         assert!(enter().is_some(), "new turns are not held back");
-        let mut tick = |c: &Context, at: Instant| auto.tick(c, at, || true);
+        let mut tick = |c: &Context, at: Instant| auto.tick(c, at, |_| true);
         let p = tick(&c, t0 + QUIET * 2).expect("due");
         assert!(p.auto && p.running);
         launch(&c, true, sh("exit 1"));
@@ -1025,7 +1343,7 @@ mod tests {
             (Outcome::Done, true, true, true),
             (Outcome::Cancelled, false, true, false),
         ] {
-            (r.state, r.auto) = (state, auto);
+            (r.state, r.auto, r.error) = (state, auto, None);
             r.at_ms = daemon::stamped_ms(&c.home).unwrap() + if stamp_after { -5000 } else { 5000 };
             store(&c.home, &r).unwrap();
             assert_eq!(wanted(&c).is_some(), want, "{state:?} {auto} {stamp_after}");

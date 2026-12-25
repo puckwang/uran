@@ -940,7 +940,7 @@ pub fn spawn(
             },
         );
     }
-    let fresh = super::web::fresh(ctx, ctx.cfg.clone());
+    let fresh = super::web::fresh(ctx, (*ctx.applied()).clone());
     let env = env.to_string();
     std::thread::spawn(move || {
         // panic 時也要結束，否則這個 Environment 一直顯示進行中

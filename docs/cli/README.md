@@ -37,6 +37,15 @@
 
 **Podman machine**：執行中刪除再重建 `~/.uran` 或 workspace 時，會出現 `making volume mountpoint … no such file or directory`。要 `podman machine stop` 再 `start`。
 
+### 容器引擎的時鐘
+
+建置 image 前 (`uran start`、`uran start --rebuild`、`uran update claude`，與自動啟動時的建置) 比對這台電腦與容器引擎的時間：Podman 看使用中的 machine，Docker 看 daemon。
+
+- 相差超過 5 分鐘時警告並說明修法，仍繼續建置；建置失敗時在錯誤後再說明一次
+    - 原因通常是電腦休眠後虛擬機沒有重新校時：apt 出現 `Release file … is not valid yet`，或 TLS 憑證被當成無效
+- uran 不會自己重新啟動虛擬機，因為會停掉裡面所有容器；Podman 執行 `podman machine stop` 再 `start`，Docker 重新啟動 Docker Desktop
+- 查不到時間時略過，不影響建置；Podman 不是連到 machine 時 (例如 Linux 上直接執行、設了 `CONTAINER_HOST`) 也不檢查
+
 ## 命令一覽
 
 - `uran start [--rebuild]`：啟動 egress、portia、稽核、miranda、agent 容器與背景的 core daemon
@@ -98,13 +107,15 @@
     - [說明](agents.md#uran-forward)
 - `uran env list|add|remove|rename|set|assign`、`claude <名稱> show|edit|stop|review`、`components <名稱> list|add|remove|update`：Environment：agent 容器、網域與套件白名單、生命週期、Claude 設定、環境元件
     - [說明](agents.md#uran-env)
+- `uran env secret list <環境>|set <環境> <名稱> [--about 說明]|unset <環境> <名稱>`：以環境變數給 agent 的 secret
+    - [說明](agents.md#uran-env-secret)
 - `uran status`：容器狀態、開著的 session 數
     - portia 為 `unhealthy`：稽核寫不進去，套件請求全部拒絕；清出磁碟空間後自動恢復，否則 `uran down` 後 `uran start`
     - agent image 的建置時間與 Claude Code、Playwright 版本與 Chromium build 編號
     - 有設定時：`agent.apt_packages`、`agent.lsp`
     - npm 冷卻期
     - 使用者層級 Claude 設定的位置與掛載檢查：`mounted read-only` 或 `WARNING: …`
-    - core daemon 是否執行；binary、設定或容器引擎在它啟動後改變時標示要再執行 `uran start` (設定的改變也可在 WebUI [套用並重啟](../web/README.md#重啟))
+    - core daemon 是否執行；binary、設定或容器引擎在它啟動後改變時標示要再執行 `uran start` (binary 與設定的改變也可在 WebUI [套用](../web/README.md#套用設定))
     - 啟用時：WebUI 的網址，或沒有啟動的原因 (`uran start` 也會警告)
     - 等你回答的提問、待核准的數量 (不論 GitLab 是否啟用)
     - 啟用時：GitLab 輪詢狀態
@@ -191,7 +202,7 @@
 
 ## GitLab (oberon)
 
-設定與觸發見 [gitlab/README.md](../gitlab/README.md)，agent 可用的 tool 見 [mcp-tools.md](../mcp-tools.md)。
+設定與觸發見 [gitlab/README.md](../gitlab/README.md)，GitHub 見 [github/README.md](../github/README.md)，agent 可用的 tool 見 [mcp-tools.md](../mcp-tools.md)。
 
 ## `uran web`
 
@@ -237,6 +248,9 @@ uran secret list
     - `unset anthropic-api-key` 後會停止處理 GitLab 任務時印出警告 (仍會移除)
 - `github`：agent 的 GitHub fine-grained PAT，只對 `https://github.com` 提供
     - `github.com` 需另加入白名單
+    - 啟用 [GitHub connector](../github/README.md) 後不再提供給 agent
+- `github-app-key`：GitHub App 的私鑰：只留在主機，任何容器都拿不到
+    - 從檔案讀入：`uran secret set github-app-key < <檔案>.pem`，不能在終端機貼上
 - `gitlab-bot-token`：GitLab bot 的 token：只交給 oberon，agent 拿不到
 - `db-password`、`db-agent-password`：自動產生，不需要自己設定
     - 只在第一次建立資料庫的 volume 時寫進資料庫；之後 `set`、`unset` 會警告：資料庫內仍是舊密碼，要另外以 `ALTER ROLE` 改

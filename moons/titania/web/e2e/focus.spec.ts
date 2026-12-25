@@ -184,7 +184,7 @@ test("瀏覽器分頁標題含目前的區、Agent 與對話；設定頁有目�
   await title("網路白名單 · 設定");
   await expect(page.getByRole("heading", { level: 2, name: "網路白名單" })).toBeAttached();
   await page.goto("/#/agents");
-  await title("Agent");
+  await title("管理 Agent");
   await page.goto("/#/agents/main");
   await title("main · Agent");
   await page.goto("/#/tasks");

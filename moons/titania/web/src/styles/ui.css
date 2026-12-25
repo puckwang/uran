@@ -863,7 +863,30 @@ div.empty {
   filter: brightness(0.92);
 }
 
-/* 核准、套用：綠色 */
+/* 核准 (DecideButtons)：中性色，顏色只表示風險 */
+.btn.allow {
+  background: var(--fg);
+  border-color: var(--fg);
+  color: var(--surface);
+}
+
+.btn.allow:is(:hover, :active):not(:is(:disabled, [aria-disabled="true"])) {
+  background: color-mix(in srgb, var(--fg) 85%, var(--surface));
+  border-color: var(--fg);
+}
+
+.btn.allow.high {
+  background: none;
+  border-color: var(--bad);
+  color: var(--bad);
+}
+
+.btn.allow.high:is(:hover, :active):not(:is(:disabled, [aria-disabled="true"])) {
+  background: color-mix(in srgb, var(--bad) 10%, var(--surface));
+  border-color: var(--bad);
+}
+
+/* 套用：綠色 */
 .btn.ok {
   background: var(--ok);
   border-color: var(--ok);
@@ -1225,6 +1248,38 @@ div.empty {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+}
+
+/* 分割的區塊之間的分隔線 (components/Splitter)：不佔空間，跨在區塊的邊線上 */
+.sep {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  width: 8px;
+  margin: 0 -4px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.sep.sep-y {
+  width: auto;
+  height: 8px;
+  margin: 0;
+  cursor: row-resize;
+}
+
+.nav-sep.sep,
+.cf-sep.sep {
+  position: absolute;
+  margin: 0;
+}
+
+.sep:hover,
+.sep:active,
+.sep:focus-visible {
+  background: var(--pri);
+  opacity: 0.5;
+  outline: none;
 }
 
 /* 右側面板：寬度 = --blade-w (拖曳後的 px，constructable stylesheet) 或預設 55%；

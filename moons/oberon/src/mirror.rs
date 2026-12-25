@@ -73,13 +73,16 @@ pub fn made_by_oberon(mirror: &Path) -> Result<(), String> {
     if ok {
         return Ok(());
     }
-    let name = mirror
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let named = |p: Option<&Path>| {
+        p.and_then(Path::file_name)
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    // 容器內與主機的資料夾同名 (`mirrors`、`mirrors-github`)
+    let (name, root) = (named(Some(mirror)), named(mirror.parent()));
     Err(format!(
         "the mirror {name} was not created by oberon (not a bare repository with oberon's settings); \
-         remove ~/.uran/mirrors/{name} on the host and retry"
+         remove ~/.uran/{root}/{name} on the host and retry"
     ))
 }
 

@@ -54,7 +54,7 @@ fn skipped(reason: &str) -> ChatImage {
 }
 
 /// 類型與大小只看檔頭；不是支援的格式或寬高讀不到時為 `None`
-fn sniff(b: &[u8]) -> Option<(&'static str, u32, u32)> {
+pub(super) fn sniff(b: &[u8]) -> Option<(&'static str, u32, u32)> {
     let be = |i: usize| Some(u32::from_be_bytes(b.get(i..i + 4)?.try_into().ok()?));
     let le16 = |i: usize| Some(u32::from(u16::from_le_bytes(b.get(i..i + 2)?.try_into().ok()?)));
     let le24 = |i: usize| b.get(i..i + 3).map(|x| u32::from_le_bytes([x[0], x[1], x[2], 0]));

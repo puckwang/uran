@@ -19,7 +19,8 @@
     - `state` 為 `waiting`、`working`、`session`、`idle`、`off`
 - `GET /api/agents/detail?name=`：`AgentDetail`：`{name, environment, model, permission_mode, coordinates, modes, thread_depth, effort, approves, icon, parallel, compact, disabled_tools, compact_tokens, context_1m, subagent_model, read_gate, pending_approvals?, pending_per_action?, quota_resume?, memory, settings, memory_sha256, settings_sha256, usage: {tools: [{name, count, failures}], skills: [{name, count}], tokens: [{model, input, output, cache_read, cache_creation, turns}], last_ms, hook_warning}}`
     - `model` 為 `null` 時用 Claude Code 的預設；`permission_mode` 為 `null` 時沿用 settings.json
-- `GET /api/environments`：`EnvironmentView[]`：`{name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, effective_domains, effective_packages, agents, container, forwards, ssh, settings, claude_edit}`
+- `GET /api/environments`：`EnvironmentView[]`：`{name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, effective_domains, effective_packages, agents, container, forwards, ssh, secrets, settings, claude_edit}`
+    - `secrets`：`[{name, about, ready}]`，不含值
     - `ssh`：`[{name, destinations, fingerprint, authorized_key}]`；私鑰讀不到時後兩個為 `null`
     - `container` 為 `running`、`stopped`、`unknown`
     - `forwards` 為永久轉送的 port
@@ -71,6 +72,8 @@
 - `POST /api/settings/claude/save` `{file, text, confirmed}`、`/api/environments/claude/save` `{name, file, text, confirmed}`：`{saved, needs_confirm}`
     - 有未確認的高風險欄位時 `saved: false`，不寫入
     - `needs_confirm` 列出這些欄位
+- `POST /api/environments/secrets/set` `{environment, name, about, value, create}`：`{}`；body 上限 12 KiB (`EnvSecretSet`)。名稱不合規時 400 的 `field` 為 `name`；錯誤不含輸入的內容
+- `POST /api/environments/secrets/unset` `{environment, name}`：`{}` (`EnvSecretUnset`)
 - `POST /api/environments/ssh/scan` `{host}`：`{host_key, fingerprint, gitlab}`；`host` 為小寫的 `host:port` (`SshScan`)
 - `POST /api/environments/ssh/add` `{name, environment, user, host, host_key}`：`{key, start}`；`key` 同 `EnvironmentView` 的 `ssh` (`SshAdd`)
 - `POST /api/environments/ssh/remove` `{name}`：`{}` (`SshRemove`)
@@ -160,7 +163,7 @@
 - `POST /api/agents/file` `{name, file, text, base}`：`{text, sha256}` (存好的內容，遮蔽後；`sha256` 為接著儲存的 `base`)；`base` 為 64 個小寫 hex，與目前檔案 (遮蔽後) 的 SHA-256 不符時 409 (op `agents.file`)
 - `POST /api/system/update-claude` `{}`：`{}`；在背景執行 `uran update claude` (op `system.update_claude`)
 - `POST /api/system/apply`：`{applied, waiting}`：立即重建的、等 session 結束後重建的 Environment
-- `GET /api/system/restart/status`：`{needed, phase, turns, services, web, last}`；`phase` 為 `idle`、`waiting`、`running`，`last` 為 `{at_ms, auto, error}` 或 `null` (op `system.restart_status`)
+- `GET /api/system/restart/status`：`{needed, updated, restart, phase, turns, services, web, last}`；`phase` 為 `idle`、`waiting`、`running`，`last` 為 `{at_ms, auto, error}` 或 `null` (op `system.restart_status`)
 - `POST /api/system/restart` `{action}`：`{}`；`action` 為 `wait`、`now`、`cancel` (op `system.restart`)
 - `GET /api/sessions`：`[{current, created_ms, last_ms}]`
     - 新登入的在前，不含 id 與 token

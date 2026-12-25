@@ -2118,7 +2118,7 @@ pub fn write_environment_memory(home: &Home, env: &str, text: &str) -> Result<()
 }
 
 /// 一般檔案 (不跟隨 symlink)、UTF-8、不超過 `max` bytes
-fn read_regular(path: &Path, max: u64) -> Result<String> {
+pub fn read_regular(path: &Path, max: u64) -> Result<String> {
     use std::io::Read;
     let f = home::open_nofollow(path)?;
     let meta = f.metadata().map_err(|e| Error::io(path.display(), e))?;

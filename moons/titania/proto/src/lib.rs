@@ -10,6 +10,8 @@ pub mod components;
 pub mod confirmations;
 pub mod dashboard;
 pub mod domain;
+pub mod env_secrets;
+pub mod flows;
 pub mod gitlab;
 pub mod gitlab_view;
 pub mod json;

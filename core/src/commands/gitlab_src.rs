@@ -118,7 +118,7 @@ fn valid_rel(p: &str) -> bool {
         })
 }
 
-/// oberon 列出的檔案的相對路徑 (同 oberon-github 的規則)：可以有中文與空白；每段非空、不是 `.`、`..`，
+/// oberon 列出的檔案的相對路徑 (同 github-fetch 的規則)：可以有中文與空白；每段非空、不是 `.`、`..`，
 /// 不含 `\`、控制字元與看不見的字元 (bidi、零寬等)
 fn check_file_path(p: &str) -> Result<()> {
     let bad = |why: &str| {
@@ -337,7 +337,7 @@ pub fn web_link() -> Result<std::sync::Arc<Oberon>> {
 /// WebUI：經 daemon 的 oberon 連線取得 (GitLab 沒有啟用或沒有 token 時錯誤)
 pub fn web_fetch(ctx: &Context, spec: &str) -> Result<Fetched> {
     // 啟動後收緊的範圍立即生效 (同 CLI 的 serve_queue)
-    fetch(&ctx.home, &ctx.cfg.gitlab.current(&ctx.home), &*web_link()?, spec)
+    fetch(&ctx.home, &ctx.applied().gitlab.current(&ctx.home), &*web_link()?, spec)
 }
 
 /// 佇列的項目 id (16 個小寫 hex)

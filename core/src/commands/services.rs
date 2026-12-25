@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::{Context, agent, build, daemon};
+use super::{Context, agent, build, clock, daemon};
 use crate::assets::{self, SERVICES_STAMP};
 use crate::cli::Service;
 use crate::config;
@@ -89,10 +89,17 @@ fn start_inner(ctx: &mut Context, rebuild: bool) -> Result<()> {
         require_no_sessions(&ctx.path(home::STATE), rebuild_note)?;
         rebuild_agent(ctx)?;
     }
+    if std::env::var_os(super::reload::ONLY_ENV).is_some()
+        && daemon::start_needed(&ctx.home, &ctx.cfg)
+        && !daemon::will_reload(ctx)
+    {
+        // 動任何服務之前先確認：不能等到重啟 daemon 時才發現
+        super::reload::refuse_restart()?;
+    }
     let failed = start_locked(ctx)?;
     // core daemon：接上 miranda (與啟用時的 oberon) 的控制通道；失敗時 `uran start` 失敗。
     // daemon 啟動時讀入 GitLab 設定與秘密：改變時重啟 daemon
-    let deferred = daemon::restart_if_changed(ctx)?;
+    let deferred = daemon::restart_if_changed(ctx, false)?;
     if !deferred {
         update_kept_services(ctx)?;
     }
@@ -170,7 +177,7 @@ fn require_no_sessions(state: &Path, why: &str) -> Result<()> {
 /// 建置失敗時舊的 image 與容器不動。
 fn rebuild_agent(ctx: &Context) -> Result<()> {
     eprintln!("[uran] rebuilding the agent image without cache (latest Claude Code; this can take several minutes)");
-    build::rebuild_agent(ctx)?;
+    clock::checked(ctx, || build::rebuild_agent(ctx))?;
     super::update::unpin(&ctx.home)
 }
 
@@ -189,7 +196,7 @@ pub(super) fn update_claude(ctx: &mut Context, version: &str) -> Result<()> {
     eprintln!("[uran] updating the agent image to Claude Code {version}");
     // 先記下版本：建置完成後才被中斷時，之後的建置也不會退回舊的 latest (裝不了時改裝 latest)
     super::update::pin(ctx, version)?;
-    build::update_claude(ctx, version)
+    clock::checked(ctx, || build::update_claude(ctx, version))
 }
 
 /// `image inspect --format '{{json .Created}}'` 的輸出 → epoch 毫秒。Docker 與 Podman 都是帶引號的 RFC 3339；
@@ -505,7 +512,7 @@ pub fn start_locked(ctx: &Context) -> Result<Vec<String>> {
 /// `uran agent` 用：GitLab 設定或秘密改變時重啟 daemon (與 `uran start` 相同)，再確認它在執行；
 /// 失敗時只警告 (Task List 是選用功能，不影響對話)。呼叫端持有全域鎖。
 pub fn ensure_daemon_or_warn(ctx: &Context) {
-    let ready = daemon::restart_if_changed(ctx).and_then(|deferred| {
+    let ready = daemon::restart_if_changed(ctx, true).and_then(|deferred| {
         if !deferred {
             update_kept_services(ctx)?;
         }
@@ -589,14 +596,17 @@ fn ensure_images(ctx: &Context) -> Result<()> {
     eprintln!("[uran] building images (first run or after an update; this can take several minutes)");
     // 建置中斷時下次一定重建
     clear_stamp(ctx, BUILD_STAMP)?;
+    clock::checked(ctx, || build_images(ctx))?;
+    write_stamp(ctx, BUILD_STAMP, &want)
+}
+
+/// 建置所有 image：先用固定的 Claude Code 版本，裝不了才改裝 latest
+fn build_images(ctx: &Context) -> Result<()> {
     match super::update::pinned(ctx) {
         // 固定的版本可能已從 npm 撤下：改裝 latest，不讓 uran 起不來
-        Some(v) if build::run(ctx, Some(&v)).is_ok() => return write_stamp(ctx, BUILD_STAMP, &want),
+        Some(v) if build::run(ctx, Some(&v)).is_ok() => return Ok(()),
         // agent image 裝得了這個版本：失敗的是別的，不能因此換版本
-        Some(v) if build::update_claude(ctx, &v).is_ok() => {
-            build::run(ctx, Some(&v))?;
-            return write_stamp(ctx, BUILD_STAMP, &want);
-        }
+        Some(v) if build::update_claude(ctx, &v).is_ok() => return build::run(ctx, Some(&v)),
         Some(v) => {
             eprintln!("[uran] the build with Claude Code {v} failed; trying the latest version");
             build::run(ctx, None)?;
@@ -606,8 +616,7 @@ fn ensure_images(ctx: &Context) -> Result<()> {
         None => build::run(ctx, None)?,
     }
     // 裝了 latest：不合目前冷卻期的紀錄也刪掉，之後改回原本的冷卻期時不會退回舊版
-    super::update::unpin(&ctx.home)?;
-    write_stamp(ctx, BUILD_STAMP, &want)
+    super::update::unpin(&ctx.home)
 }
 
 fn hash_files(ctx: &Context, buf: &mut Vec<u8>, files: &[&str]) -> Result<()> {
@@ -621,21 +630,26 @@ fn hash_files(ctx: &Context, buf: &mut Vec<u8>, files: &[&str]) -> Result<()> {
 }
 
 /// agent 以外的服務設定的 hash，每行一個 (`<名稱> <hash>`)：`release` 為 image 的輸入與 compose (只隨 uran 的版本改變)；
-/// `base` 為啟用的服務、oberon 的白名單與 workspace 的位置 (oberon 掛載它；agent 的部分在 compose 變數裡)；`egress`、`portia` 為可單獨套用的服務
-/// ([`apply`]、[`recreate`]) 自己的設定檔。分開記錄：只套用其中一個時，其他還沒套用的變更仍由 `uran start` 套用
+/// `base` 為 workspace 的位置 (oberon 掛載它；agent 的部分在 compose 變數裡)；`db`、`titania`、`oberon`、`github` 為選用的服務有沒有啟用
+/// (`oberon` 另含它的白名單)；`egress`、`portia` 為可單獨套用的服務 ([`apply`]、[`recreate`]) 自己的設定檔。
+/// 分開記錄：只重建有變的，只套用其中一個時，其他還沒套用的變更仍由 `uran start` 套用
 fn services_hash(ctx: &Context) -> Result<String> {
     let mut buf = assets::image_inputs_hash().into_bytes();
     hash_files(ctx, &mut buf, &["compose.yml", "compose.podman.yml"])?;
     let mut lines = vec![format!("{RELEASE_LINE} {}", assets::sha256_hex(&buf))];
-    let mut buf = Vec::new();
-    for s in ctx.services() {
-        buf.extend_from_slice(s.name().as_bytes());
-        buf.push(0);
+    let workspace = agent::workspace_path(&ctx.cfg)?;
+    lines.push(format!(
+        "base {}",
+        assets::sha256_hex(workspace.as_os_str().as_encoded_bytes())
+    ));
+    let enabled = ctx.services();
+    for s in [Service::Db, Service::Titania, Service::OberonGithub, Service::Oberon] {
+        let mut buf = vec![u8::from(enabled.contains(&s))];
+        if s == Service::Oberon {
+            hash_files(ctx, &mut buf, &[assets::ALLOWLIST_OBERON])?;
+        }
+        lines.push(format!("{} {}", optional_line(s), assets::sha256_hex(&buf)));
     }
-    buf.extend_from_slice(agent::workspace_path(&ctx.cfg)?.as_os_str().as_encoded_bytes());
-    buf.push(0);
-    hash_files(ctx, &mut buf, &[assets::ALLOWLIST_OBERON])?;
-    lines.push(format!("base {}", assets::sha256_hex(&buf)));
     for s in [Service::Egress, Service::Portia] {
         lines.push(format!("{} {}", s.name(), service_hash(ctx, s)?));
     }
@@ -643,6 +657,15 @@ fn services_hash(ctx: &Context) -> Result<String> {
 }
 
 const RELEASE_LINE: &str = "release";
+
+/// 服務自己的設定在 [`services_hash`] 的哪一行 (connector 與它的 egress 同一行)
+fn optional_line(s: Service) -> &'static str {
+    match s {
+        Service::EgressOberon => Service::Oberon.name(),
+        Service::OberonGithub | Service::EgressGithub => "github",
+        s => s.name(),
+    }
+}
 
 /// 上次套用的紀錄 (`old`) 與現在 (`want`，[`services_hash`]) 不同的行；有任何一行對不上 (舊版的紀錄、沒有紀錄) 時為 `None`
 fn changed_lines<'a>(old: &str, want: &'a str) -> Option<Vec<&'a str>> {
@@ -668,13 +691,30 @@ fn to_recreate(changed: Option<&[&str]>, services: &[Service]) -> Vec<Service> {
     services
         .iter()
         .copied()
-        .filter(|s| *s != Service::Miranda && (all || changed.contains(&s.name())))
+        .filter(|s| *s != Service::Miranda && (all || changed.contains(&optional_line(*s))))
+        .collect()
+}
+
+/// 要 `up` 的服務：改變的 (見 [`to_recreate`]) 與沒在執行的。設定都沒變時照舊全部交給 compose 判斷
+fn targets(changed: Option<&[&str]>, services: &[Service], stopped: &[Service]) -> Vec<Service> {
+    let recreate = to_recreate(changed, services);
+    services
+        .iter()
+        .copied()
+        .filter(|s| recreate.contains(s) || stopped.contains(s))
         .collect()
 }
 
 /// agent 以外的服務與上次啟動時的設定不同：下次 [`ensure_services`] 會重建它們
 pub(super) fn services_changed(ctx: &Context) -> Result<bool> {
     Ok(read_stamp(ctx, SERVICES_STAMP) != services_hash(ctx)?)
+}
+
+/// 同 [`services_changed`]，但不含只影響 db、connector 或 WebUI 自己的：這些會中斷 agent 的對外連線
+pub(super) fn shared_services_changed(ctx: &Context) -> Result<bool> {
+    let want = services_hash(ctx)?;
+    let changed = changed_lines(&read_stamp(ctx, SERVICES_STAMP), &want);
+    Ok(changed.is_none_or(|c| c.iter().any(|l| [RELEASE_LINE, "base", "egress", "portia"].contains(l))))
 }
 
 /// image 的輸入與上次建置時不同：下次 [`ensure_images`] 會重建
@@ -763,8 +803,12 @@ const CLAUDE_HOME: &str = "/home/agent/.claude";
 const MANAGED_DIR: &str = "/etc/claude-code";
 /// oberon 的 mirror (`~/.uran/mirrors`)：agent 唯讀，編輯容器不掛載
 const MIRRORS: &str = "/mirrors";
+/// oberon-github 的 mirror (`~/.uran/mirrors-github`)：同上
+const MIRRORS_GITHUB: &str = "/mirrors-github";
 /// 交接的檔案 (`~/.uran/handoff`)：agent 唯讀，編輯容器不掛載
 const HANDOFF: &str = super::handoff::MOUNT;
+/// 使用者上傳的檔案 (`~/.uran/uploads/<slot>`)：同上
+const UPLOADS: &str = super::uploads::MOUNT;
 const ENV_COMPONENTS: &str = "/opt/env";
 
 /// 預期的掛載點與讀寫方式 (`runtime/compose.yml` 的 agent、agent-edit)。
@@ -797,7 +841,9 @@ fn expected_mounts(layout: Layout) -> Vec<(String, Want)> {
     }
     if layout != Layout::Edit {
         out.push((MIRRORS.to_string(), Want::Ro));
+        out.push((MIRRORS_GITHUB.to_string(), Want::Ro));
         out.push((HANDOFF.to_string(), Want::Ro));
+        out.push((UPLOADS.to_string(), Want::Ro));
         // 環境元件：只有 env-store 寫入
         out.push((ENV_COMPONENTS.to_string(), Want::Ro));
         // Agent 的 Tool 權限、全域的 CLAUDE.md：主機管理、唯讀
@@ -813,7 +859,7 @@ fn expected_mounts(layout: Layout) -> Vec<(String, Want)> {
 
 /// mountinfo (`ID 上層 主:次 root 掛載點 選項 …`) 是否符合預期的掛載配置：
 /// - 每個預期的掛載點恰好一筆、讀寫方式正確，來源檔案沒有被刪除 (`//deleted`)
-/// - `~/.claude` 底下、`/etc/claude-code`、`/mirrors`、`/handoff` 與 `/opt/env` (含本身) 沒有其他掛載點 (編輯容器沒有後三個)
+/// - `~/.claude` 底下、`/etc/claude-code`、`/mirrors`、`/mirrors-github`、`/handoff`、`/uploads` 與 `/opt/env` (含本身) 沒有其他掛載點 (編輯容器沒有後五個)
 /// - 預期掛載點的上層 (`/`、預期的掛載點本身以外) 不是掛載點
 ///
 /// 主機上的掛載點被換成 symlink 時，掛載會落在 symlink 指向的位置 (例如蓋住 managed-settings)：
@@ -856,9 +902,17 @@ pub fn check_mounts(mountinfo: &str, layout: Layout) -> std::result::Result<(), 
                 .strip_prefix(base)
                 .is_some_and(|r| r.is_empty() || r.starts_with('/'))
         };
-        if [CLAUDE_HOME, MANAGED_DIR, MIRRORS, HANDOFF, ENV_COMPONENTS]
-            .iter()
-            .any(|b| under(b))
+        if [
+            CLAUDE_HOME,
+            MANAGED_DIR,
+            MIRRORS,
+            MIRRORS_GITHUB,
+            HANDOFF,
+            UPLOADS,
+            ENV_COMPONENTS,
+        ]
+        .iter()
+        .any(|b| under(b))
             && !is_expected(point)
         {
             return Err(format!("{point}: unexpected mount"));
@@ -999,12 +1053,6 @@ pub(super) fn running_in(engine: &crate::engine::Engine) -> Result<Vec<String>> 
         .collect())
 }
 
-/// 這些服務都在執行。
-fn all_running(ctx: &Context, services: &[Service]) -> Result<bool> {
-    let running = running_services(ctx)?;
-    Ok(services.iter().all(|s| running.iter().any(|r| r == s.name())))
-}
-
 /// 需要的服務都在執行 (稽核不在時不啟動 agent，fail closed)。
 pub fn require_services(ctx: &Context) -> Result<()> {
     let running = running_services(ctx)?;
@@ -1047,7 +1095,13 @@ fn ensure_services(ctx: &Context) -> Result<Vec<String>> {
     check_previous_engine(ctx)?;
     let services = non_agent(ctx);
     let want = services_hash(ctx)?;
-    let running = all_running(ctx, &services)?;
+    let up_now = running_services(ctx)?;
+    let stopped: Vec<Service> = services
+        .iter()
+        .copied()
+        .filter(|s| !up_now.iter().any(|r| r == s.name()))
+        .collect();
+    let running = stopped.is_empty();
     let old = read_stamp(ctx, SERVICES_STAMP);
     let changed = changed_lines(&old, &want);
     if running && changed.as_deref() == Some(&[RELEASE_LINE]) && daemon::keeps_old_version(ctx)? {
@@ -1055,17 +1109,17 @@ fn ensure_services(ctx: &Context) -> Result<Vec<String>> {
         // 不中斷執行中的 agent 的 MCP 與對外連線。紀錄不更新，回合結束後的 `uran start` 再重建
         eprintln!("[uran] the services keep the old version until the running task or chat turns finish");
     } else if let Some(force) = up_plan(running, old != want) {
-        // 服務都在執行時才只重建改變的；有停止的就照舊全部處理
-        let targets = if running {
-            to_recreate(changed.as_deref(), &services)
-        } else {
-            services
-        };
-        up_stamped(ctx, &targets, force, &want)?;
+        // 只重建改變的，並啟動停止的 (含剛啟用的)
+        up_stamped(ctx, &targets(changed.as_deref(), &services, &stopped), force, &want)?;
     }
+    // core daemon 不重啟就換設定時，執行中的 agent 容器由它重建 (`web_agents::apply_pending`)：
+    // 只有它知道哪些回合正要開始，而且它還以舊的 compose 變數判斷容器是不是最新
+    let reloads = daemon::will_reload(ctx);
+    let keep = |env: &str| reloads && up_now.contains(&crate::agents::service(env));
     // 誘餌檔鎖住的 default 不啟動 (其他服務與 Environment 照常，require_services 不要求它；
     // default 的 session 與 Auto 在 ensure_environment 拒絕)
     match super::decoy::check_unlocked(&ctx.home, crate::agents::DEFAULT_ENV) {
+        Ok(()) if keep(crate::agents::DEFAULT_ENV) => {}
         Ok(()) => ensure_agent_container(ctx, crate::agents::DEFAULT_ENV)?,
         Err(e) => eprintln!("warning: {}", e.0),
     }
@@ -1078,6 +1132,9 @@ fn ensure_services(ctx: &Context) -> Result<Vec<String>> {
     let failed = start_each(always, |env| {
         if let Err(e) = super::decoy::check_unlocked(&ctx.home, env) {
             eprintln!("warning: {}", e.0);
+            return Ok(());
+        }
+        if keep(env) {
             return Ok(());
         }
         ensure_agent_container(ctx, env)
@@ -1898,6 +1955,10 @@ fn up(ctx: &Context, services: &[Service], recreate: bool) -> Result<()> {
         cmd.args(services.iter().map(|s| s.name()));
         process::run(&mut cmd)
     };
+    // 只停用了服務時沒有要啟動的 (不帶名稱的 `up` 會啟動全部)
+    if services.is_empty() {
+        return remove_disabled(ctx);
+    }
     if let Err(e) = run(recreate) {
         if recreate {
             return Err(e);
@@ -1905,28 +1966,32 @@ fn up(ctx: &Context, services: &[Service], recreate: bool) -> Result<()> {
         eprintln!("[uran] {}; recreating the containers and retrying once", e.0);
         run(true)?;
     }
+    remove_disabled(ctx)?;
     if services.contains(&Service::Egress) {
-        // 停用的 db 不留在執行中
-        if !ctx.cfg.db.enabled {
-            process::run(ctx.compose_all()?.args(["rm", "-s", "-f", Service::Db.name()]))?;
-        }
-        // 停用的 WebUI (或沒有密碼) 不留在執行中：titania 記憶體中仍有舊的密碼雜湊與 TLS 私鑰
-        if !ctx.services().contains(&Service::Titania) {
-            process::run(ctx.compose_all()?.args(["rm", "-s", "-f", Service::Titania.name()]))?;
-        }
-        // 停用的 GitLab (或移除了 token) 不留在執行中：egress-oberon 仍有對外路由
-        if !ctx.services().contains(&Service::Oberon) {
-            process::run(ctx.compose_all()?.args([
-                "rm",
-                "-s",
-                "-f",
-                Service::Oberon.name(),
-                Service::EgressOberon.name(),
-            ]))?;
-        }
         verify_egress(ctx)?;
     }
     Ok(())
+}
+
+/// 停用的服務不留在執行中：titania 記憶體中仍有舊的密碼雜湊與 TLS 私鑰，connector 的 egress 仍有對外路由
+fn remove_disabled(ctx: &Context) -> Result<()> {
+    let enabled = ctx.services();
+    let disabled: Vec<&str> = [
+        Service::Db,
+        Service::Titania,
+        Service::Oberon,
+        Service::EgressOberon,
+        Service::OberonGithub,
+        Service::EgressGithub,
+    ]
+    .into_iter()
+    .filter(|s| !enabled.contains(s))
+    .map(Service::name)
+    .collect();
+    if disabled.is_empty() {
+        return Ok(());
+    }
+    process::run(ctx.compose_all()?.args(["rm", "-s", "-f"]).args(disabled))
 }
 
 fn up_args(force: bool) -> &'static [&'static str] {
@@ -2379,7 +2444,38 @@ pub fn status(ctx: &Context) -> Result<()> {
     } else {
         println!("gitlab: disabled");
     }
+    println!("{}", github_status(&ctx.home, &ctx.cfg));
     Ok(())
+}
+
+/// `uran status` 的 GitHub connector
+fn github_status(home: &crate::home::Home, cfg: &crate::config::Config) -> String {
+    let g = &cfg.github;
+    if !g.enabled {
+        return "github: disabled".into();
+    }
+    let off: Vec<&str> = [
+        ("clone", g.allow.clone),
+        ("push", g.allow.push),
+        ("create_pr", g.allow.create_pr),
+    ]
+    .into_iter()
+    .filter(|(_, on)| !on)
+    .map(|(k, _)| k)
+    .collect();
+    format!(
+        "github: enabled (App {}; {} repos, {} owners; public repositories: {}; off: {}){}",
+        g.app_id,
+        g.repos.len(),
+        g.owners.len(),
+        g.public_repos,
+        if off.is_empty() { "none".into() } else { off.join(", ") },
+        if crate::github::ready(home, cfg) {
+            ""
+        } else {
+            "; github-app-key is not set, oberon-github does not start"
+        }
+    )
 }
 
 /// `uran status` 等使用者處理的項目 (不論 GitLab 是否啟用)：agent 的提問、待核准 (含保留中的大 MR)
@@ -3095,11 +3191,7 @@ mod tests {
         let home = home::Home::open_at(&tmp.path().join("u")).unwrap();
         let mut cfg = Config::default();
         cfg.agent.apt_packages = vec!["-oDpkg::Pre-Invoke=id".into()];
-        let ctx = Context {
-            home,
-            cfg,
-            engine: std::sync::OnceLock::new(),
-        };
+        let ctx = Context::with(home, cfg);
         assert!(build_hash(&ctx).is_err());
     }
 
@@ -3414,20 +3506,20 @@ mod tests {
     fn mirrors_are_read_only_for_the_agent_and_absent_from_the_edit_container() {
         let agent = mountinfo(Layout::Agent);
         let edit = mountinfo(Layout::Edit);
-        // 交接的檔案：同樣的規則
-        let h = "/handoff";
-        assert!(!ok(&without(&agent, h), Layout::Agent), "missing");
-        assert!(
-            !ok(
-                &with(
-                    &without(&agent, h),
-                    &format!("99 1 0:9 /x {h} rw,relatime - virtiofs a rw")
-                ),
-                Layout::Agent
-            ),
-            "writable"
-        );
-        for extra in ["/handoff rw", "/handoff/7 rw", "/handoff/7 ro"] {
+        // 交接的檔案、上傳的檔案：同樣的規則
+        for h in ["/handoff", "/uploads"] {
+            assert!(!ok(&without(&agent, h), Layout::Agent), "{h} missing");
+            let rw = format!("99 1 0:9 /x {h} rw,relatime - virtiofs a rw");
+            assert!(!ok(&with(&without(&agent, h), &rw), Layout::Agent), "{h} writable");
+        }
+        for extra in [
+            "/handoff rw",
+            "/handoff/7 rw",
+            "/handoff/7 ro",
+            "/uploads rw",
+            "/uploads/x rw",
+            "/uploads/x ro",
+        ] {
             let line = format!("99 1 0:9 /x {extra} - virtiofs a rw");
             assert!(!ok(&with(&agent, &line), Layout::Agent), "{extra}");
             assert!(!ok(&with(&edit, &line), Layout::Edit), "{extra}");
@@ -3705,7 +3797,7 @@ mod tests {
                 with_domain(c).save(&c.home).unwrap();
                 assert!(c.reload().unwrap());
             }),
-            ("gitlab host", "base", |c| {
+            ("gitlab host", "oberon", |c| {
                 let mut cfg = c.cfg.clone();
                 cfg.gitlab.enabled = true;
                 cfg.gitlab.url = "https://gitlab.example.com".into();
@@ -3911,7 +4003,10 @@ mod tests {
         // 沒有真的 egress：最後的驗證失敗 (不影響這裡要看的移除)
         let _ = up(&ctx, &non_agent(&ctx), true);
         let log = std::fs::read_to_string(t.path().join("log")).unwrap();
-        assert!(log.contains("rm -s -f oberon egress-oberon"), "{log}");
+        assert!(
+            log.contains("rm -s -f db titania oberon egress-oberon oberon-github egress-github"),
+            "{log}"
+        );
     }
 
     /// 檢查暫時失敗 (exec 逾時等)：之後成功就算相符；每次都不符才算不符，錯誤為最後一次的
@@ -4012,6 +4107,46 @@ mod tests {
             assert_eq!(plan(old), all, "{old:?}");
         }
         assert_eq!(changed_lines(want, want), Some(vec![]));
+    }
+
+    /// 選用的服務各自一行：開關 db 或 connector 不重建 egress、portia；停止的才另外啟動
+    #[test]
+    fn optional_services_do_not_recreate_the_shared_ones() {
+        use Service::*;
+        let all = [Egress, Portia, Miranda, Db, Oberon, EgressOberon, Titania];
+        let of = |changed: &[&str], stopped: &[Service]| targets(Some(changed), &all, stopped);
+        assert_eq!(of(&["db"], &[Db]), [Db]);
+        assert_eq!(of(&["oberon"], &[]), [Oberon, EgressOberon]);
+        assert_eq!(of(&["titania"], &[Miranda]), [Miranda, Titania]);
+        assert_eq!(of(&[], &[]), all, "compose compares the containers");
+        // 停用了 GitHub：沒有要啟動的
+        assert_eq!(of(&["github"], &[]), []);
+        assert_eq!(targets(None, &all, &[]), all);
+
+        let (_t, ctx) = fake_docker("true", "true");
+        let base = services_hash(&ctx).unwrap();
+        let lines = |f: fn(&mut Config)| {
+            let mut cfg = ctx.cfg.clone();
+            f(&mut cfg);
+            let c = Context::for_test(ctx.home.clone(), cfg);
+            changed_lines(&base, &services_hash(&c).unwrap())
+                .unwrap()
+                .into_iter()
+                .map(String::from)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(lines(|c| c.db.enabled = !c.db.enabled), ["db"]);
+        assert_eq!(lines(|c| c.gitlab.comment_suffix = "x".into()), [""; 0]);
+        assert_eq!(lines(|c| c.agent.memory = "3g".into()), [""; 0]);
+    }
+
+    /// 只停用了服務：移除它的容器，不以沒有名稱的 `up` 啟動全部
+    #[test]
+    fn nothing_to_start_does_not_start_everything() {
+        let (t, ctx) = fake_docker("true", "echo \"$*\" >> $DIR/log");
+        up(&ctx, &[], false).unwrap();
+        let log = std::fs::read_to_string(t.path().join("log")).unwrap();
+        assert!(log.contains(" rm -s -f ") && !log.contains(" up "), "{log}");
     }
 
     /// 一個常駐的 Environment 失敗時，後面的照樣啟動

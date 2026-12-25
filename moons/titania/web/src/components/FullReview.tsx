@@ -9,7 +9,8 @@ import { unansweredFor, useConfirmations, waitingFacts } from "../lib/confirmati
 import { clean } from "../lib/text";
 import { useApi } from "../lib/useApi";
 import { ApprovalSummary, approvalFacts } from "./ApprovalSummary";
-import { Btn, Dialog, FormSkeleton, InlineError, RiskNote, Txt } from "./ui";
+import { DecideButtons } from "./DecideButtons";
+import { Dialog, FormSkeleton, InlineError, RiskNote, Txt } from "./ui";
 
 /** 要送出的全文 (純文字，不渲染 markdown)；沒有另外的全文，或拆不出欄位 (上方沒有列出) 時為完整的摘要 */
 function FullText({ a, full }: { a: ApprovalView; full: ApprovalFull }) {
@@ -75,12 +76,7 @@ export function FullReview({ a, busy, onClose, onDecide }: { a: ApprovalView | n
         {a && full && <FullText a={a} full={full} />}
       </div>
       <div className="dialog-f">
-        <Btn className="danger" busy={busy && denying} disabled={busy || !a} onClick={() => decide("deny")}>
-          拒絕
-        </Btn>
-        <Btn success busy={busy && !denying} disabled={busy || !full} onClick={() => decide("approve")}>
-          核准
-        </Btn>
+        <DecideButtons high={a !== null && approvalRisk(a.action, a.summary).risk === "high"} deciding={busy ? (denying ? "deny" : "approve") : null} disabled={busy || !a} unread={!full} onDecide={decide} />
       </div>
     </Dialog>
   );

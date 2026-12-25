@@ -31,6 +31,7 @@ const ROUTES = [
   "#/settings/gitlab",
   "#/settings/gitlab-mr",
   "#/settings/gitlab-push",
+  "#/settings/github",
   "#/settings/permissions",
   "#/settings/rules",
   "#/settings/db",
@@ -346,7 +347,7 @@ test("核准：卡片 (核准後移到已處理、導覽的待核准數)", async
   // 拆不出欄位的核准先看全文；關閉不送出
   await card.getByRole("button", { name: "看全文後核准" }).click();
   const dlg = page.getByRole("dialog", { name: "看全文後核准" });
-  await expect(dlg).toContainText("GitLab 可能會跑 CI");
+  await expect(dlg).toContainText("推送後可能會跑 CI");
   await expect(dlg).toContainText("allow_failure: true");
   await page.keyboard.press("Escape");
   await expect(card).toBeVisible();
@@ -964,7 +965,7 @@ test("即時更新：每個分頁一條串流 (帶 X-Uran-Poll: 1)，不再輪�
   expect((await requests(page)).filter((r) => r.method === "GET")).toEqual([]);
   // 使用者按「重新整理」(Agent 頁) 不帶；換頁時訂閱改變，重新連線一次
   await page.goto("/#/agents");
-  await expect(page.getByRole("heading", { name: "Agent" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "管理 Agent" })).toBeVisible();
   await page.clock.runFor(100);
   await requests(page, true);
   await page.getByRole("button", { name: "重新整理" }).click();
@@ -1342,13 +1343,13 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   // 預設為一般
   await expect(page).toHaveURL(/#\/settings\/general$/);
   const sub = page.getByRole("navigation", { name: "設定" });
-  await expect(sub.getByRole("link")).toHaveText(["一般", "工作模式", "任務佇列", "Agent", "GitLab", "MR、Issue", "Push 與留言", "權限", "內建規則", "資料庫", "WebUI", "網路白名單", "套件白名單", "私有 registry", "管理 Agent", "管理環境", "Secret", "Claude", "維護", "版本"]);
+  await expect(sub.getByRole("link")).toHaveText(["一般", "工作模式", "任務佇列", "Agent 共用設定", "GitLab", "MR、Issue", "Push 與留言", "GitHub", "權限", "內建規則", "資料庫", "WebUI", "網路白名單", "套件白名單", "私有 registry", "管理 Agent", "管理環境", "Secret", "Claude", "維護", "版本"]);
   await expect(sub.getByRole("link", { name: "一般" })).toHaveAttribute("aria-current", "page");
   // 不提 CLI 指令、設定鍵與級別
   await expect(page.locator("main")).not.toContainText(/uran (?=[a-z])/);
   await expect(page.locator("main")).not.toContainText("agent.memory");
 
-  await sub.getByRole("link", { name: "Agent", exact: true }).click();
+  await sub.getByRole("link", { name: "Agent 共用設定", exact: true }).click();
   const save = page.locator(".savebar").getByRole("button", { name: "儲存" });
   const reset = page.locator(".savebar").getByRole("button", { name: "復原" });
   const memory = page.getByLabel("記憶體", { exact: true });
@@ -1424,13 +1425,13 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   expect(await trusted.evaluate((e) => e.tagName)).toBe("TEXTAREA");
   await trusted.fill("alice bob carol");
   await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
-  // 儲存成功：GitLab 的設定由 core daemon 啟動時讀入，提示重啟 (收緊的立即生效)
-  await expect(page.getByRole("status")).toHaveText("已儲存；收緊的立即生效，其他重啟後生效");
-  await expect(page.getByRole("region", { name: "套用並重啟" })).toContainText("有設定要重啟才會生效");
+  // 儲存成功：GitLab 的設定由 core daemon 啟動時讀入，提示套用 (收緊的立即生效)
+  await expect(page.getByRole("status")).toHaveText("已儲存；收緊的立即生效，其他套用後生效");
+  await expect(page.getByRole("region", { name: "套用設定" })).toContainText("有設定還沒套用");
   await expect(trusted).toHaveValue("alice\nbob\ncarol");
   // 鈴鐺的待處理也列出 (core 比對執行中的 daemon 讀入的設定)；「套用」到系統頁
   await page.getByRole("banner").getByRole("button", { name: /^待處理/ }).click();
-  const startRow = page.getByRole("region", { name: "待處理" }).locator("li", { hasText: "設定已變更：重啟後才會生效" });
+  const startRow = page.getByRole("region", { name: "待處理" }).locator("li", { hasText: "有設定還沒套用" });
   await expect(startRow).toBeVisible();
   await expect(startRow.getByRole("link", { name: "套用" })).toHaveAttribute("href", "#/system");
   await page.keyboard.press("Escape");
@@ -1446,9 +1447,9 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   await expect(idle).toHaveValue("30");
   await idle.fill("60");
   await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
-  // 重啟 core daemon 才生效：提示重啟
-  await expect(page.getByRole("status")).toHaveText("已儲存；重啟後才會生效");
-  await expect(page.getByRole("region", { name: "套用並重啟" })).toContainText("有設定要重啟才會生效");
+  // 套用後才生效：橫幅提示
+  await expect(page.getByRole("status")).toHaveText("已儲存；套用後才會生效");
+  await expect(page.getByRole("region", { name: "套用設定" })).toContainText("有設定還沒套用");
   await expect(idle).toHaveValue("60");
   await expectClean(page, w);
 });
@@ -1459,7 +1460,7 @@ test("設定：待確認的鍵存成提案，可取消", async ({ page }) => {
   await page.goto("/#/settings/general");
   const ws = page.locator(".frow", { hasText: "Workspace" });
   // 既有的提案：ⓘ 顯示提議的值與套用方式 (uran confirm)
-  await expect(ws.locator(".pend")).toHaveText("待確認");
+  await expect(ws.locator(".pend")).toHaveText("要在終端機確認");
   await expect(ws.locator(".pend").getByRole("img")).toHaveAttribute("aria-label", "提議的值：/Volumes/Data/uran-workspace。在終端機執行 uran confirm 才套用 (輸入框是目前的值)");
   await expect(ws.getByRole("textbox")).toHaveValue("/home/uran/uran-workspace");
   await ws.getByRole("button", { name: "取消" }).click();
@@ -1585,13 +1586,13 @@ test("高度與垂直置中：輸入框、下拉、按鈕、開關 32px；同一
   await expectClean(page, w);
 });
 
-test("Secret：只寫、不回填、不顯示輸入的值；只有 4 個名稱", async ({ page }) => {
+test("Secret：只寫、不回填、不顯示輸入的值；只有 5 個名稱", async ({ page }) => {
   const w = await watch(page);
   await login(page);
   await page.goto("/#/settings/secrets");
   await expect(page.locator("main h1")).toHaveText("設定");
   const rows = page.locator(".frow");
-  await expect(rows.locator(".frow-k")).toHaveText([/^anthropic-api-key/, /^claude-oauth-token/, /^github/, /^gitlab-bot-token/]);
+  await expect(rows.locator(".frow-k")).toHaveText([/^anthropic-api-key/, /^claude-oauth-token/, /^github/, /^gitlab-bot-token/, /^github-app-key/]);
   await expect(page.locator("main")).not.toContainText("web-password");
   await expect(page.locator("main")).not.toContainText("db-password");
   const gh = page.getByLabel("github", { exact: true });
@@ -1599,7 +1600,7 @@ test("Secret：只寫、不回填、不顯示輸入的值；只有 4 個名稱",
   await expect(gh).toHaveAttribute("placeholder", "輸入新值");
   await expect(gh).toHaveValue("");
   await expect(page.getByLabel("claude-oauth-token")).toHaveAttribute("placeholder", "輸入新值以更換");
-  await expect(rows.locator(".sec-at")).toHaveText(["未設定", /^設定於 \d{4}-\d{2}-\d{2}$/, "未設定建立 token", /^設定於 \d{4}-\d{2}-\d{2}建立 token$/]);
+  await expect(rows.locator(".sec-at")).toHaveText(["未設定", /^設定於 \d{4}-\d{2}-\d{2}$/, "未設定建立 token", /^設定於 \d{4}-\d{2}-\d{2}建立 token$/, "未設定"]);
   const save = page.locator(".savebar").getByRole("button", { name: "儲存" });
   await expect(save).toBeDisabled();
   // 前端檢查
@@ -1615,9 +1616,9 @@ test("Secret：只寫、不回填、不顯示輸入的值；只有 4 個名稱",
   await expect(gh).toHaveAttribute("placeholder", "輸入新值以更換");
   await expect(page.locator(".frow", { has: gh }).locator(".sec-at")).toHaveText(/^設定於 \d{4}-\d{2}-\d{2}建立 token$/);
   await expect(save).toBeDisabled();
-  // agent 容器與 core daemon 在重啟後才拿到新值：橫幅提示
-  await expect(page.getByRole("status")).toHaveText("已儲存；重啟後才會生效");
-  await expect(page.getByRole("region", { name: "套用並重啟" })).toContainText("有設定要重啟才會生效");
+  // agent 容器與 core daemon 在套用後才拿到新值：橫幅提示
+  await expect(page.getByRole("status")).toHaveText("已儲存；套用後才會生效");
+  await expect(page.getByRole("region", { name: "套用設定" })).toContainText("有設定還沒套用");
   expect(await page.content()).not.toContain(secret);
   expect(await (await page.request.get("/__e2e/secret-writes")).json()).toEqual(expect.arrayContaining(["github", "claude-oauth-token"]));
   // 任何 API 回應都不含值

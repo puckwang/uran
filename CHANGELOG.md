@@ -9,12 +9,48 @@
 
 ### 升級注意
 - 以 Homebrew 安裝的要換一次 tap，否則 `brew upgrade uran` 不會再有新版：依序執行 `brew update`、`brew tap puckwang/tap`、`brew trust puckwang/tap/uran`、`brew reinstall uran`、`brew untap puckwang/uran`，再執行 `uran start`
+- 升級後第一次 `uran start` 會重建 agent image 與容器 (多了唯讀掛載 `/uploads`)；`tasks.db` 有遷移，自動套用
+- 啟用新的 GitHub connector (`github.enabled`，預設關閉) 後，agent 不再拿到 `github` 這個 PAT：之前自己 clone 的私有 repo 要重新 `clone`，或以 `link_repo` 登記
+
+- **放寬**：不必重啟就能套用的設定 (見 Changed)，按下「套用」或執行 `uran start` 後，執行中的回合也立刻依新的設定，不等回合結束。開著 `auto_restart` 時，這些設定在有回合或 session 時也會自動套用
+
+### Added
+- GitHub connector：agent 以 `github:<owner>/<repo>` clone、push、開 PR，由 uran 以你的 GitHub App 執行，agent 拿不到 token。分支規則、秘密掃描與 CI 的核准同 GitLab；公開的 repo 預設每次 push、開 PR 都要核准 (`github.public_repos`)。設定見 [docs/github](docs/github/README.md)
+- uran 已換成新版而執行中的還是舊版時 (例如有回合執行中就執行了 `uran start`)，WebUI 的鈴鐺、系統頁與設定頁會說明，可以直接「套用並重啟」，不必再到終端機執行 `uran start`
+- WebUI「流程」頁：在畫布上自訂 Agent 的工作流程，由 uran 依序執行
+    - 可以接續、退回重做、讓幾個 Agent 投票、分頭進行，或停下來等你確認；附 4 種範本
+    - 執行時看每一步的狀態與結果，可以停止、繼續、跳到別的步驟，或只改這一次的流程
+    - 每一步有次數上限 (預設 3 次)，到了停下來問你
+    - 在對話輸入 `/流程 <名稱> <任務>` 開始，進度與要你確認的步驟顯示在對話中的卡片
+    - Agent 可以用 `start_flow` 提出執行流程，你核准後才開始；完成時結果送回那段對話
+- 對話可以附加檔案與圖片：按「+」、貼上或拖曳，每個 20 MiB、一則 10 個。Agent 從唯讀的 `/uploads` 讀取。內容不掃描秘密，同一個 Environment 的 Agent 都讀得到
+- 對話的「立即送出」(⌘Enter、Ctrl+Enter，或排入那一列的按鈕)：中斷 Agent 目前的動作，立刻處理你的訊息
+- 對話輸入 `/` 時列出 Agent 可用的 Skill 與指令，選了就執行；另有 `/compact`
+- `uran start` 建置 image 前先比對這台電腦與容器引擎的時鐘，相差超過 5 分鐘時說明原因與修法；建置失敗時再顯示一次。Mac 休眠後 Podman machine 的時鐘可能變慢，apt 會因此出現 `Release file … is not valid yet`
+- 對話的「⋯ → 瀏覽器畫面」：即時看 Agent 用 Playwright 操作的頁面，預設在對話右邊，可換到上方；開著多個分頁時可以選要看哪一個。只能看，打開時才傳。也可以跟 Agent 說「給我看畫面」，由它打開 (`show_browser`)
+- 給 Agent 的 secret：在環境頁的「Agent 的 Secret」或以 `uran env secret set` 設定，Agent 的指令用環境變數讀取 (例如 `$SENTRY_TOKEN`)，下一個回合生效，不重啟
+    - Agent 讀得到值，處理不受信任的 MR、Issue 時也一樣：請用權限最小、可以撤銷的 token
+    - tool 結果中的值自動換成 `[secret:<名稱>]` 再交給模型，對話與 log 遮蔽，push 與留言也會掃描。擋不住刻意編碼或直接送出，見[已知風險](docs/security.md#已知風險)
 
 ### Changed
 - Homebrew 的 formula 移到 `puckwang/homebrew-tap`，安裝指令改為 `brew install puckwang/tap/uran`
+- 回合進行中送出的訊息，Agent 做完目前這一步就收到，不必等回合結束；主對話給 Thread、Thread 的通知與 Thread 互傳的也一樣
+- WebUI 分割的區塊都能拖曳調整大小：新增左側導覽、待確認、流程右側的面板；大小會記住，雙擊分隔線回到預設
+- 改設定後只重啟必要的部分：多數設定 (`gitlab.*`、`github.*`、Secret 的值、登入時限、agent 容器的資源與套件、資料庫) 由執行中的 core daemon 直接換上，不中斷對話、Thread 與任務。connector 的開關與網址、WebUI 的開關與網址、`workspace`、`engine` 與換版仍要重啟；WebUI 分成「套用」與「套用並重啟」
+- 開關資料庫、GitLab 或 GitHub connector 時，不再重建其他服務：agent 的對外連線不中斷，WebUI 不登出
+- WebUI 舊畫面的提示改為「這是舊版畫面，請重新整理」並更明顯；一直開著、停在登入畫面的視窗也會提示，不必先操作
+- WebUI 設定：選到會降低防護的值時，欄位下方直接顯示後果，改回來就消失
+- WebUI 的 Agent 頁：「關掉的內建 tool」改成「可用的內建 tool」，勾選代表可以用；設定檔仍存 `disabled_tools`
+- WebUI 的核准與拒絕按鈕在總覽、看全文與回覆的對話框也用中性色，高風險的核准為紅框，與核准頁相同
+- WebUI 設定選單的「Agent」改名「Agent 共用設定」；「管理 Agent」「管理環境」的頁名與選單相同
+- WebUI 的「待確認」只指 Agent 先做的決定；設定變更改寫「要在終端機確認」，設定遷移改寫「等你套用」
 
 ### Fixed
 - Homebrew 6.0 以上依安裝說明執行 `brew install uran` 時，因 tap 未受信任而拒絕安裝
+- WebUI 在手機上，待處理 (鈴鐺) 的面板左邊超出畫面
+- GitLab MR 的 Pipelines 分頁：讀不到 job 時照樣列出 pipeline，並說明原因；之前整個分頁只剩錯誤
+- `read_reports` 讀不到測試報告時，照樣回傳 pipeline 與失敗的 job
+- 建立 GitLab bot token 的說明補上 Fine-grained token 缺漏的權限 (Pipeline、Job 等)。已建立的 token 看不到 job 時，要補上 Pipeline 讀取權限
 
 ## [0.7.0] - 2026-12-24
 
