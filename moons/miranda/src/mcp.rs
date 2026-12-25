@@ -901,9 +901,10 @@ fn ok(id: Value, result: Value) -> Value {
 }
 
 /// 指揮用的 tool：只列給開了 `coordinate` 模式的 Agent ([`tools_for`])
-pub const COORDINATE_TOOLS: [&str; 6] = [
+pub const COORDINATE_TOOLS: [&str; 7] = [
     "spawn_thread",
     "message_thread",
+    "stop_thread",
     "read_thread",
     "list_threads",
     "close_thread",
@@ -1315,6 +1316,16 @@ pub fn tools() -> Value {
                     "text": {"type": "string", "minLength": 1, "maxLength": MAX_THREAD_TEXT, "description": THREAD_TEXT_RULE}
                 },
                 "required": ["thread_id", "text"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "stop_thread",
+            "description": "For a coordinator chat: stop the running turn of one of your threads, or cancel a message of yours that has not started yet. Messages of yours it has not read are cancelled too. Use it when the thread goes the wrong way or its work is no longer needed. The chat, its files and its task stay: once state is idle, send new instructions with message_thread or end it with close_thread. Threads it opened keep running. state stopping means it has not ended yet: check with list_threads. The user is told.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"thread_id": {"type": "string", "minLength": 36, "maxLength": 36}},
+                "required": ["thread_id"],
                 "additionalProperties": false
             }
         },
@@ -2487,10 +2498,15 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
             )?;
             Ok(("read_thread", json!(a), None))
         }
-        "close_thread" => {
+        "stop_thread" | "close_thread" => {
             let a: ThreadIdArgs = serde_json::from_value(args).map_err(bad)?;
             rules(name, &[thread_id_rule(&a.thread_id)])?;
-            Ok(("close_thread", json!(a), None))
+            let op = if name == "stop_thread" {
+                "stop_thread"
+            } else {
+                "close_thread"
+            };
+            Ok((op, json!(a), None))
         }
         "list_peers" | "read_peers" => {
             let a: NoArgs = serde_json::from_value(args).map_err(bad)?;
@@ -3770,6 +3786,7 @@ mod tests {
                 "draft_issue",
                 "spawn_thread",
                 "message_thread",
+                "stop_thread",
                 "read_thread",
                 "list_threads",
                 "close_thread",
@@ -4280,6 +4297,7 @@ mod tests {
             json!({"thread_id": id})
         );
         assert_eq!(v("close_thread", json!({"thread_id": id})).unwrap().0, "close_thread");
+        assert_eq!(v("stop_thread", json!({"thread_id": id})).unwrap().0, "stop_thread");
         for a in [
             json!({"action": "wake", "minutes": 10_080, "text": "x".repeat(8192)}),
             json!({"action": "recurring", "title": "t", "text": "x", "cron": "0 9 * * 1-5", "same_chat": true}),
@@ -5083,6 +5101,10 @@ mod tests {
             r#"{"name":"read_thread","arguments":{"thread_id":"0f8fad5b-d9cb-469f-a165-70867728950z"}}"#,
             r#"{"name":"read_thread","arguments":{"thread_id":1}}"#,
             r#"{"name":"close_thread","arguments":{}}"#,
+            r#"{"name":"stop_thread","arguments":{}}"#,
+            r#"{"name":"stop_thread","arguments":{"thread_id":"0F8FAD5B-D9CB-469F-A165-70867728950E"}}"#,
+            r#"{"name":"stop_thread","arguments":{"thread_id":"../0f8fad5b-d9cb-469f-a165-70867728950e"}}"#,
+            r#"{"name":"stop_thread","arguments":{"thread_id":"0f8fad5b-d9cb-469f-a165-70867728950e","tree":true}}"#,
             r#"{"name":"close_thread","arguments":{"thread_id":"0f8fad5b-d9cb-469f-a165-70867728950e","force":true}}"#,
             r#"{"name":"list_threads","arguments":{"parent":"0f8fad5b-d9cb-469f-a165-70867728950e"}}"#,
             r#"{"name":"report","arguments":{"status":"done","summary":"x"}}"#,

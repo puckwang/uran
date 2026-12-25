@@ -80,6 +80,7 @@ import { askedBrowser, takeAsked } from "../lib/browserView";
 import { closeConfirmations, openConfirmations, useConfirmPanel } from "../lib/confirmations";
 import { chatDraft, markSending, NEW, NEW_AGENT, setChatDraft, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
 import { formatMs, query, shortTime } from "../lib/format";
+import { reasonText } from "../lib/coreText";
 import { chatLabel } from "../lib/labels";
 import { Markdown } from "../lib/markdown";
 import { mentionsOf, NO_MENTIONS, type Mentions } from "../lib/mentions";
@@ -1537,7 +1538,7 @@ const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = fal
       if (stoppedItem(it)) {
         return (
           <div className="ch-end">
-            <span>已由你停止</span>
+            <span>{reasonText(it.text)}</span>
           </div>
         );
       }

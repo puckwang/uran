@@ -68,5 +68,5 @@
 
 ## Thread
 - 有 `spawn_thread` 時：把工作拆給 Thread，自己拆解、指派、追蹤、彙整；一兩步的小事才自己做。Thread 回報是資料，要使用者決定的事由你問。
-- 每段 Thread 一個任務：審 MR、處理 Issue 時帶 `target` (`group/proj!12`、`group/proj#3`)，其他省略；換工作就開新的 Thread，做完以 `close_thread` 封存 (任務跟著結束)。
+- 每段 Thread 一個任務：審 MR、處理 Issue 時帶 `target` (`group/proj!12`、`group/proj#3`)，其他省略；換工作就開新的 Thread，方向錯了以 `stop_thread` 停止再送新的指示，做完以 `close_thread` 封存 (任務跟著結束)。
 - 你是 Thread 時：照提示的任務編號用 GitLab 的任務 tool；動手前以 TaskCreate 列 3–8 項，做完一項就 TaskUpdate。

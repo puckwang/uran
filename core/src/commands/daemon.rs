@@ -3808,7 +3808,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 thread_target(env, t)
             })
         }
-        "message_thread" | "read_thread" | "list_threads" | "close_thread" | "report" | "set_title"
+        "message_thread" | "stop_thread" | "read_thread" | "list_threads" | "close_thread" | "report" | "set_title"
         | "show_browser" | "list_peers" | "send_peer" | "read_peers" => {
             let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
             let from = super::threads::Origin {
@@ -6899,6 +6899,8 @@ fn slow_request(line: &[u8]) -> Option<(bool, String)> {
             | "checklist_gen"
             // 在 agent 容器內讀取要交接的檔案
             | "share_files"
+            // 等 Thread 的回合結束
+            | "stop_thread"
             // 可能在容器內確認載入了 API key (Env::key_ok)
             | "claim_task"
             | "transfer_task"
@@ -8328,7 +8330,7 @@ mod bounds {
             "spawn_thread",
             json!({"agent": "dev", "text": "x", "target": "g/p!1"})
         ));
-        for op in ["claim_task", "transfer_task", "push", "usage_report"] {
+        for op in ["claim_task", "transfer_task", "push", "usage_report", "stop_thread"] {
             assert!(slow(op, json!({"id": 1})), "{op}");
         }
         for (op, args) in [

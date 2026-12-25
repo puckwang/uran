@@ -445,13 +445,13 @@ export const canClose = (state: string) => state === "idle" || state === "review
 export const canReopen = (state: string) => state === "closed";
 
 /** 主對話查看、指揮 Thread 的 tool (`spawn_thread` 不算：它的結果下方有 Thread 的連結) */
-const THREAD_OPS = new Set(["mcp__uran__read_thread", "mcp__uran__message_thread", "mcp__uran__list_threads", "mcp__uran__close_thread", "mcp__uran__list_peers", "mcp__uran__send_peer", "mcp__uran__read_peers"]);
+const THREAD_OPS = new Set(["mcp__uran__read_thread", "mcp__uran__message_thread", "mcp__uran__stop_thread", "mcp__uran__list_threads", "mcp__uran__close_thread", "mcp__uran__list_peers", "mcp__uran__send_peer", "mcp__uran__read_peers"]);
 
 /** 主對話中預設折疊的項目：成功的 Thread 操作 tool */
 export const quietItem = (it: Item): boolean => it.kind === "tool" && THREAD_OPS.has(it.tool) && !it.result?.error;
 
-/** core 記的使用者停止 (chat.rs 的 `STOPPED_BY_USER`)；claude 自己寫的回合結束一定有時間，不會誤認 */
-export const stoppedItem = (it: Item | undefined): boolean => it?.kind === "end" && !it.error && it.durationMs === null && it.text === "stopped by the user";
+/** core 記的使用者、主對話停止 (chat.rs 的 `STOPPED_BY_USER`、`STOPPED_BY_COORDINATOR`)；claude 自己寫的回合結束一定有時間，不會誤認 */
+export const stoppedItem = (it: Item | undefined): boolean => it?.kind === "end" && !it.error && it.durationMs === null && (it.text === "stopped by the user" || it.text === "stopped by the coordinator chat");
 
 /** 不顯示的項目：正常的「回合結束」(失敗與你停止的回合照常顯示) */
 export const hiddenItem = (it: Item): boolean => it.kind === "end" && !it.error && !stoppedItem(it);

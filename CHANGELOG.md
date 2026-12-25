@@ -30,6 +30,7 @@
 - 對話輸入 `/` 時列出 Agent 可用的 Skill 與指令，選了就執行；另有 `/compact`
 - `uran start` 建置 image 前先比對這台電腦與容器引擎的時鐘，相差超過 5 分鐘時說明原因與修法；建置失敗時再顯示一次。Mac 休眠後 Podman machine 的時鐘可能變慢，apt 會因此出現 `Release file … is not valid yet`
 - 對話的「⋯ → 瀏覽器畫面」：即時看 Agent 用 Playwright 操作的頁面，預設在對話右邊，可換到上方；開著多個分頁時可以選要看哪一個。只能看，打開時才傳。也可以跟 Agent 說「給我看畫面」，由它打開 (`show_browser`)
+- 主對話的 Agent 可以用 `stop_thread` 停止自己開的 Thread：對話與任務保留，可以接著送新的指示；你會收到通知，你排入的訊息照常送出
 - WebUI：審查套件時，點套件名稱在新分頁開啟 npm、NuGet 或 PyPI 的套件頁。核准、學到的套件、套件白名單與稽核都適用
 - 給 Agent 的 secret：在環境頁的「Agent 的 Secret」或以 `uran env secret set` 設定，Agent 的指令用環境變數讀取 (例如 `$SENTRY_TOKEN`)，下一個回合生效，不重啟
     - Agent 讀得到值，處理不受信任的 MR、Issue 時也一樣：請用權限最小、可以撤銷的 token
