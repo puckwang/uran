@@ -514,21 +514,28 @@ pub fn render_compose_environments_with(
     } else {
         for name in &names {
             let edit = editing.contains(name);
-            let mut volumes = String::new();
-            if name != crate::agents::DEFAULT_ENV {
-                volumes.push_str(&format!(
-                    "      - ${{URAN_ENVIRONMENTS_DIR:-/nonexistent}}/{name}/CLAUDE.md:/home/agent/.claude/CLAUDE.md:ro\n      \
-                     - ./claude/{name}/settings.json:/home/agent/.claude/settings.json:ro\n      \
-                     - ${{URAN_UPLOADS:-/nonexistent}}/{slot}:/uploads:ro\n",
-                    slot = crate::agents::environment(&cfg.environments, name).map_or(0, |e| e.slot),
-                ));
-            }
-            if edit {
-                volumes = format!(
+            let default = name == crate::agents::DEFAULT_ENV;
+            // 編輯期間只換掉 ~/.claude 的掛載
+            let mut volumes = if edit {
+                format!(
                     "      - ./claude/{name}/edit/CLAUDE.md:/home/agent/.claude/CLAUDE.md\n      \
                      - ./claude/{name}/edit/settings.json:/home/agent/.claude/settings.json\n      \
                      - ./{MANAGED_SETTINGS_CLAUDE_EDIT}:/etc/claude-code/managed-settings.json:ro\n"
-                );
+                )
+            } else if !default {
+                format!(
+                    "      - ${{URAN_ENVIRONMENTS_DIR:-/nonexistent}}/{name}/CLAUDE.md:/home/agent/.claude/CLAUDE.md:ro\n      \
+                     - ./claude/{name}/settings.json:/home/agent/.claude/settings.json:ro\n"
+                )
+            } else {
+                String::new()
+            };
+            // 一律寫出自己的：少了它，`extends` 會沿用 `default` 的上傳檔案
+            if !default {
+                volumes.push_str(&format!(
+                    "      - ${{URAN_UPLOADS:-/nonexistent}}/{slot}:/uploads:ro\n",
+                    slot = crate::agents::environment(&cfg.environments, name).map_or(0, |e| e.slot),
+                ));
             }
             let mut depends = String::new();
             if crate::ssh::enabled(cfg, name) {
@@ -548,7 +555,7 @@ pub fn render_compose_environments_with(
                 signers.push_str(&render_signer(name, &label));
                 signer_volumes.push_str(&format!("  {svc}: {{}}\n"));
             }
-            if name == crate::agents::DEFAULT_ENV {
+            if default {
                 if !volumes.is_empty() {
                     any = true;
                     out.push_str(&format!("  agent:\n{depends}    volumes:\n{volumes}"));
@@ -1376,11 +1383,6 @@ mod tests {
         assert!(y.contains("  agent-env-web:\n    extends: { file: compose.yml, service: agent }\n    container_name: uran-agent-web\n    networks:\n      agents:\n        ipv4_address: 10.231.0.11\n"), "{y}");
         assert!(y.contains("ipv4_address: 10.231.0.12\n"), "{y}");
         assert!(!y.contains("agent-env-default"), "{y}");
-        // 上傳的檔案：每個 Environment 只看得到自己的目錄 (依編號)，唯讀
-        let uploads: Vec<&str> = y.lines().map(str::trim).filter(|l| l.contains("ploads")).collect();
-        let want = |slot: u32| format!("- ${{URAN_UPLOADS:-/nonexistent}}/{slot}:/uploads:ro");
-        assert_eq!(uploads.len(), 2, "{y}");
-        assert!([1, 2].iter().all(|n| uploads.contains(&want(*n).as_str())), "{y}");
         assert_eq!(
             render_compose_environments(&Config::default(), false).lines().last(),
             Some("services: {}")
@@ -1390,6 +1392,43 @@ mod tests {
             p.contains("  agent-env-api:\n    userns_mode: \"keep-id:uid=1000,gid=1000\"\n"),
             "{p}"
         );
+    }
+
+    /// 上傳的檔案：每個 Environment 只看得到自己的目錄 (依編號)，唯讀。「讓 Agent 修改 Claude 設定」期間也要有：
+    /// 少了這個掛載，`extends` 會沿用 `default` 的
+    #[test]
+    fn each_environment_mounts_only_its_own_uploads() {
+        let cfg = with_envs();
+        let all = ["default", "web", "api"];
+        for bits in 0..1 << all.len() {
+            let editing: std::collections::BTreeSet<String> = all
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| bits & (1 << i) != 0)
+                .map(|(_, n)| n.to_string())
+                .collect();
+            let y = render_compose_environments_with(&cfg, false, &editing);
+            for name in &all[1..] {
+                let slot = crate::agents::environment(&cfg.environments, name).unwrap().slot;
+                assert_ne!(slot, 0);
+                let start = format!("  {}:\n", crate::agents::service(name));
+                let body: Vec<&str> = y
+                    .split_once(&start)
+                    .unwrap()
+                    .1
+                    .lines()
+                    .take_while(|l| l.starts_with("    "))
+                    .map(str::trim)
+                    .filter(|l| l.contains("/uploads"))
+                    .collect();
+                assert_eq!(
+                    body,
+                    [format!("- ${{URAN_UPLOADS:-/nonexistent}}/{slot}:/uploads:ro")],
+                    "{name} {editing:?}\n{y}"
+                );
+            }
+            assert_eq!(y.matches(":/uploads").count(), 2, "{editing:?}\n{y}");
+        }
     }
 
     /// 有 SSH 金鑰的 Environment 才有簽章容器：沒有網路、唯讀、無 capability；agent 端的 socket 與 known_hosts 唯讀
