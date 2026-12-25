@@ -594,7 +594,7 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved, onRe
           )}
           <SelectField name="permission_mode" label="Permission mode" value={mode} options={PERMISSION_MODE_OPTIONS} onChange={set("permission_mode")} help={PERMISSION_MODE_HELP} />
           {mode === "plan" && <Tip text="plan 只能提出計畫，不能改檔。開始任務前請改成其他模式" />}
-          <SelectField name="effort" label="Effort" value={effort} options={withCurrent(EFFORT_OPTIONS, effort)} onChange={set("effort")} help="越高想得越仔細，也越耗用量。主對話開 Thread 時可以另外指定。" />
+          <SelectField name="effort" label="思考深度" value={effort} options={withCurrent(EFFORT_OPTIONS, effort)} onChange={set("effort")} help="越高想得越仔細，也越耗用量。主對話開 Thread 時可以另外指定。" />
           <SelectField name="subagent_model" label="Subagent 模型" value={subagentModel} options={withCurrent([{ value: "", label: "預設" }, ...SUBAGENT_MODELS.map((m) => ({ value: m, label: m }))], subagentModel)} onChange={set("subagent_model")} help="Agent 開的 subagent 用的模型。讀大量程式時，用 sonnet 或 haiku 可省大半用量。" />
           <SelectField name="pending_approvals" label={agentFieldLabel("pending_approvals")} value={f.pending_approvals} options={withCurrent(PENDING_APPROVALS_OPTIONS, f.pending_approvals)} onChange={set("pending_approvals")} help="這個 Agent 的所有對話與 Thread 合計，最多幾筆等你核准。到上限時，新的請求會被拒絕。" />
           <SelectField name="pending_per_action" label={agentFieldLabel("pending_per_action")} value={f.pending_per_action} options={withCurrent(PENDING_PER_ACTION_OPTIONS, f.pending_per_action)} onChange={set("pending_per_action")} help={"同一種操作最多幾筆等你核准，例如留言、回覆、提問。\npush、接任務與套件只算在「等待核准上限」。"} />

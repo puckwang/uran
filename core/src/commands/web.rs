@@ -1497,6 +1497,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ChatsClose(a) => super::web_chats::close(ctx, actor, a),
         Op::ChatsReopen(a) => super::web_chats::reopen(ctx, actor, a),
         Op::ChatsRename(a) => super::web_chats::rename(ctx, actor, a),
+        Op::ChatsModel(a) => super::web_chats::model(ctx, actor, a),
         Op::ChatsUnqueue(a) => super::web_chats::unqueue(ctx, actor, a),
         Op::ChatsSendNow(a) => super::web_chats::send_now(ctx, actor, a),
         Op::ChatsCommands(a) => super::web_chats::commands(ctx, a),

@@ -1370,9 +1370,11 @@ export interface ChatView {
   queued?: QueuedView[];
   /** agent 以 Task 工具列出的計畫 (文字是 agent 寫的，core 已遮蔽、截斷，只以純文字顯示) */
   plan?: PlanView | null;
-  /** 最近一個回合實際使用的模型 (claude 的 init 回報；還沒有回合時為開 Thread 時指定的模型或 null) */
+  /** 最近一個回合實際使用的模型 (claude 的 init 回報)；還沒有回合或剛改過時為 `turn_model` */
   model?: string | null;
-  /** 開 Thread 時指定的 effort (沒指定為 null) */
+  /** 這段對話指定的模型 (在對話中選的，或開 Thread 時指定的)；沒指定為 null (Agent 的設定) */
+  turn_model?: string | null;
+  /** 這段對話指定的 effort (同上) */
   effort?: string | null;
   /** 等配額重置後續跑；沒有等待時省略 */
   quota_wait?: QuotaWaitView | null;

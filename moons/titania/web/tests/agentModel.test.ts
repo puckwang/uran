@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isCustomModel, MODEL_CUSTOM, MODEL_OPTIONS, modelOptions, parseModel, parsePermissionMode, toggle, usedModels } from "../src/lib/agentModel";
+import { isCustomModel, MODEL_CUSTOM, MODEL_OPTIONS, modelOptions, parseModel, parsePermissionMode, toggle, turnLabel, turnOptions, usedModels } from "../src/lib/agentModel";
 
 describe("模型欄位", () => {
   it("空白為預設，合法的名稱與別名照原樣 (去掉前後空白)", () => {
@@ -33,7 +33,7 @@ describe("permission mode", () => {
 
 describe("模型選單", () => {
   it("別名與預設在選單內，其他值顯示為「其他」", () => {
-    expect(MODEL_OPTIONS.map((o) => o.value)).toEqual(["", "opus", "sonnet", "haiku", MODEL_CUSTOM]);
+    expect(MODEL_OPTIONS.map((o) => o.value)).toEqual(["", "opus", "sonnet", "haiku", "fable", MODEL_CUSTOM]);
     expect(isCustomModel(null)).toBe(false);
     expect(isCustomModel("  ")).toBe(false);
     expect(isCustomModel("sonnet")).toBe(false);
@@ -41,6 +41,20 @@ describe("模型選單", () => {
     expect(isCustomModel("claude-opus-5-5")).toBe(true);
     expect(isCustomModel("opus[1m]")).toBe(true);
     expect(isCustomModel("Opus")).toBe(true);
+  });
+});
+
+describe("一段對話的模型與思考深度", () => {
+  const none = { model: null, effort: null };
+  it("按鈕：實際使用的優先，其次是對話指定的、Agent 的設定", () => {
+    expect(turnLabel(none, none, null)).toBe("預設模型");
+    expect(turnLabel(none, { model: "opus", effort: "high" }, null)).toBe("opus · high");
+    expect(turnLabel({ model: "sonnet", effort: "low" }, { model: "opus", effort: "high" }, null)).toBe("sonnet · low");
+    expect(turnLabel({ model: "sonnet", effort: null }, none, "claude-sonnet-5-5")).toBe("claude-sonnet-5-5");
+  });
+  it("選單：第一項是 Agent 的設定；目前的值不在選項中時也列出", () => {
+    expect(turnOptions(["a", "b"], null, null).map((o) => [o.value, o.label])).toEqual([[null, "Agent 的設定"], ["a", "a"], ["b", "b"]]);
+    expect(turnOptions(["a"], "x-1", "a").map((o) => [o.value, o.label])).toEqual([[null, "Agent 的設定 (a)"], ["x-1", "x-1"], ["a", "a"]]);
   });
 });
 

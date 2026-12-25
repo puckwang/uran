@@ -2033,7 +2033,7 @@ pub fn write_session_settings(home: &Home, cfg: &crate::config::Config, agent: &
     write_session_settings_for(home, cfg, agent, None)
 }
 
-/// 回合的 session 設定檔名：Thread 指定了 effort ([`crate::agents::EFFORTS`]) 時另一個檔 (env 的
+/// 回合的 session 設定檔名：對話指定了 effort ([`crate::agents::EFFORTS`]) 時另一個檔 (env 的
 /// `CLAUDE_CODE_EFFORT_LEVEL` 換成它，其他同 [`SESSION_SETTINGS`])；其他值與省略為 [`SESSION_SETTINGS`]
 pub fn session_settings_name(effort: Option<&str>) -> String {
     match effort.filter(|e| crate::agents::EFFORTS.contains(e)) {
@@ -2042,7 +2042,7 @@ pub fn session_settings_name(effort: Option<&str>) -> String {
     }
 }
 
-/// [`write_session_settings`]，`effort` 有值時寫成 [`session_settings_name`] 的檔 (Thread 的 effort 蓋過 Agent 的)
+/// [`write_session_settings`]，`effort` 有值時寫成 [`session_settings_name`] 的檔 (對話的 effort 蓋過 Agent 的)
 pub fn write_session_settings_for(
     home: &Home,
     cfg: &crate::config::Config,

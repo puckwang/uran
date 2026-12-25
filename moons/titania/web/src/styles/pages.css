@@ -5734,6 +5734,68 @@ button.ch-opt:disabled {
   border-radius: var(--radius);
   color: var(--dim);
 }
+/* 模型與思考深度：選單對齊輸入框的左緣 (按鈕的位置隨 Agent 名稱變)，窄螢幕才不超出畫面 */
+.cmp-tools {
+  position: relative;
+}
+.cmp-tools .menu-wrap {
+  position: static;
+  min-width: 0;
+}
+.cmp-tools .menu {
+  left: 0;
+  right: auto;
+  max-width: 100%;
+}
+.cmp-model {
+  max-width: 100%;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: none;
+  color: var(--dim);
+  font-size: 12px;
+  cursor: pointer;
+}
+.cmp-model > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cmp-model:hover,
+.cmp-model[aria-expanded="true"] {
+  background: var(--hover);
+  color: var(--fg);
+}
+.cmp-model-g {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+.cmp-model-g .menu-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  /* 觸控時 ⓘ 較高：兩欄的選項仍對齊 */
+  height: 28px;
+}
+/* 新對話：輸入框在可捲動的內容中間，往上開會被標題列蓋住而捲不到 */
+.ch-new-b .cmp-tools .menu.up {
+  top: calc(100% + 6px);
+  bottom: auto;
+}
+.cmp-model-o {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .cmp-send {
   flex: none;
   width: 32px;

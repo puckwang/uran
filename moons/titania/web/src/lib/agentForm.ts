@@ -179,7 +179,7 @@ const FIELD_LABEL: Record<keyof AgentForm, string> = {
   confirm_later: "記下待確認",
   quota_resume: "配額用完後",
   remote: "遠端控制",
-  effort: "Effort",
+  effort: "思考深度",
   disabled_tools: "可用的內建 tool",
   handoff_to: "可以交接檔案給",
   coordinate: "指揮",

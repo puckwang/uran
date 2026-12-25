@@ -1,7 +1,7 @@
 // Agent 的模型與 permission mode 的前端檢查與選項；core 存檔時以設定的規則再檢查一次
 
 /** 模型欄位的建議值 */
-export const MODEL_HINTS = ["opus", "sonnet", "haiku"] as const;
+export const MODEL_HINTS = ["opus", "sonnet", "haiku", "fable"] as const;
 
 /** 模型選單的「其他」：選了才顯示輸入完整 model ID 的欄位 */
 export const MODEL_CUSTOM = "*";
@@ -19,6 +19,24 @@ export function modelOptions(used: readonly string[]): readonly { value: string;
   if (used.length === 0) return MODEL_OPTIONS;
   const label = `預設 (實際：${used[0]}${used.length > 1 ? " 等" : ""})`;
   return [{ value: "", label }, ...MODEL_OPTIONS.slice(1)];
+}
+
+/** 一段對話指定的模型與思考深度；null 為 Agent 的設定 */
+export interface TurnChoice {
+  model: string | null;
+  effort: string | null;
+}
+
+/** 對話的選單：Agent 的設定 (標出是什麼)、固定的選項；目前的值不在其中時 (完整的 model ID) 也列出 */
+export function turnOptions(options: readonly string[], now: string | null, agent: string | null): { value: string | null; label: string }[] {
+  const rest = now === null || options.includes(now) ? options : [now, ...options];
+  return [{ value: null, label: agent === null ? "Agent 的設定" : `Agent 的設定 (${agent})` }, ...rest.map((o) => ({ value: o, label: o }))];
+}
+
+/** 輸入框下方的按鈕：實際使用的模型 (還沒有時為接下來要用的)，有指定思考深度時接在後面 */
+export function turnLabel(chat: TurnChoice, agent: TurnChoice, used: string | null): string {
+  const effort = chat.effort ?? agent.effort;
+  return [used ?? chat.model ?? agent.model ?? "預設模型", ...(effort === null ? [] : [effort])].join(" · ");
 }
 
 /** 存的模型不是選單裡的別名 (例如完整的 model ID)：選單顯示「其他」 */

@@ -3,7 +3,7 @@
 
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
-import type { FlowBrief, FlowList, AgentDetail, ApprovalView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, QuotaWaitView, SlashCommand, SlashCommands, TaskDetail, ThreadList } from "../api/types";
+import type { FlowBrief, FlowList, ApprovalView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, QuotaWaitView, SlashCommand, SlashCommands, TaskDetail, ThreadList } from "../api/types";
 import { ApprovalLine } from "../components/ApprovalSummary";
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
 import { errText, openStarted, useAgentList, useMounted } from "../components/ChatDialogs";
@@ -11,6 +11,8 @@ import { ChatImages, SentFiles } from "../components/ChatImages";
 import { BrowserPane } from "../components/BrowserPane";
 import { useAnnotate } from "../components/useAnnotate";
 import { RenameChatDialog } from "../components/ChatMenu";
+import { ModelMenu } from "../components/ModelMenu";
+import type { TurnChoice } from "../lib/agentModel";
 import { ChatWakes } from "../components/ChatWakes";
 import { Composer, isTouch, NOW_KEY, type ComposerFiles } from "../components/Composer";
 import { FlowCard } from "../components/FlowCard";
@@ -486,24 +488,6 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
 
 // ---------------------------------------------------------------- 新對話
 
-/** 模型：最近一個回合實際使用的 (`used`)；還沒有回合時為 Agent 設定的，沒有設定時為「預設模型」 */
-function ModelTag({ agent, used }: { agent: string; used?: string | null }) {
-  const d = useApi<AgentDetail>(agent === "" || used ? null : `/api/agents/detail${query({ name: agent })}`);
-  if (used) {
-    return (
-      <span className="tag mono" title="模型 (最近一個回合實際使用)">
-        {clean(used)}
-      </span>
-    );
-  }
-  if (!d.data || d.data.name !== agent) return null;
-  return (
-    <span className="tag mono" title="Agent 設定的模型">
-      {d.data.model === null ? "預設模型" : clean(d.data.model)}
-    </span>
-  );
-}
-
 /** 新對話：Agent 開著的工作模式 (對話以外的；例「指揮」) */
 function AgentModeMarks({ agent }: { agent: string }) {
   const m = useAgentModes("auto");
@@ -520,6 +504,8 @@ function AgentModeMarks({ agent }: { agent: string }) {
     </span>
   );
 }
+
+const AGENT_TURN: TurnChoice = { model: null, effort: null };
 
 /** 新對話：選 Agent、輸入第一句，送出後開始並開啟那段對話 */
 function NewChatPane({ want: asked, entry }: { want: string | null; entry: string }) {
@@ -546,9 +532,12 @@ function NewChatPane({ want: asked, entry }: { want: string | null; entry: strin
     setText(t);
     setChatDraft(NEW_AGENT, t === "" ? "" : to);
   };
+  /** 這段對話的模型與思考深度；換 Agent 時回到那個 Agent 的設定 */
+  const [turn, setTurn] = useState<TurnChoice>(AGENT_TURN);
   const pick = (to: string) => {
     write(text, to);
     setChosen(to);
+    setTurn(AGENT_TURN);
     // 只改網址，不換頁：重新載入後還是同一個 Agent
     window.history.replaceState(window.history.state, "", href({ page: "newChat", agent: to }));
   };
@@ -566,8 +555,9 @@ function NewChatPane({ want: asked, entry }: { want: string | null; entry: strin
     if (!run) return;
     const sent = [markSending(NEW), markSending(NEW_AGENT)];
     try {
-      const r = await api<ChatStarted>("/api/chats/start", { method: "POST", body: { agent, ...(await attach.message(first, agent, run.signal)) } });
+      const r = await api<ChatStarted>("/api/chats/start", { method: "POST", body: { agent, ...(turn.model === null ? {} : { model: turn.model }), ...(turn.effort === null ? {} : { effort: turn.effort }), ...(await attach.message(first, agent, run.signal)) } });
       write("");
+      setTurn(AGENT_TURN);
       attach.done();
       openStarted(r.id, mounted());
     } catch (x) {
@@ -628,7 +618,7 @@ function NewChatPane({ want: asked, entry }: { want: string | null; entry: strin
                 <Select name="agent" label="Agent" className="cmp-agent" value={agent} options={[...(agent === "" ? [{ value: "", label: "選擇 Agent" }] : []), ...names.map((n) => ({ value: n, label: n }))]} onChange={(v) => v !== "" && !busy && pick(v)} />
               )}
               <AgentModeMarks agent={agent} />
-              <ModelTag agent={agent} />
+              <ModelMenu id="new-model" agent={agent} value={turn} disabled={busy} onPick={(c) => setTurn((t) => ({ ...t, ...c }))} />
             </>
           }
         />
@@ -692,6 +682,9 @@ function ChatPane({ id, lead, tail, onChat, browser, sideOf, beside, side = fals
   const [tools, setTools] = chatToolsShown.use();
   const [autoImages, setAutoImages] = chatImagesAuto.use();
   const act = useAction();
+  // 改模型與思考深度：另外算 (不擋住送出)；進行中的那一次，送出要等它先存好
+  const turnAct = useAction();
+  const turning = useRef<Promise<boolean>>(Promise.resolve(true));
   const [closing, setClosing] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -896,7 +889,7 @@ function ChatPane({ id, lead, tail, onChat, browser, sideOf, beside, side = fals
       </div>
       {chat && <PlanBar plan={chat.plan} id={id} />}
       {chat && view.on && view.pane}
-      <MessageBar error={act.error ?? (missing ? null : ev.error)} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
+      <MessageBar error={act.error ?? turnAct.error ?? (missing ? null : ev.error)} notice={act.notice} onClose={act.error || turnAct.error ? () => (act.setError(null), turnAct.setError(null)) : undefined} />
       {missing ? (
         <div className="ch-body">
           <InlineError error={ev.error} onRetry={ev.refresh} />
@@ -922,9 +915,12 @@ function ChatPane({ id, lead, tail, onChat, browser, sideOf, beside, side = fals
           side={side}
           beside={beside}
           busy={act.busy}
+          turning={turnAct.busy}
           reopening={doing === "reopen"}
           onReopen={reopen}
-          onSend={(message, now) => {
+          onSend={async (message, now) => {
+            // 剛選的模型沒存成：不以舊的模型送出，文字留在輸入框
+            if (turnAct.busy && !(await turning.current)) return false;
             setDoing(null);
             setSent((n) => n + 1);
             // 送出的 (或排入的) 訊息直接出現在對話裡，不另外跳訊息
@@ -935,6 +931,9 @@ function ChatPane({ id, lead, tail, onChat, browser, sideOf, beside, side = fals
             setDoing(null);
             setSent((n) => n + 1);
             return post("/api/flows/start", { id: flow, text, chat: id });
+          }}
+          onTurn={(change) => {
+            turning.current = turnAct.run(() => api("/api/chats/model", { method: "POST", body: { id, ...change } })).then((ok) => (ev.refresh(), ok));
           }}
           onUnqueue={(queue_id) => void post("/api/chats/unqueue", { id, queue_id }, "已取消排入的訊息")}
           onResumeNow={() => void post("/api/chats/resume_now", { id }, "已排定現在續跑")}
@@ -1045,7 +1044,7 @@ function QuotaWaitBar({ wait, busy, onNow, onCancel }: { wait: QuotaWaitView; bu
   );
 }
 
-function SendBox({ chat, side, beside, busy: acting, reopening, onSend, onSendNow, onFlow, onUnqueue, onReopen, onResumeNow, onResumeCancel }: { chat: ChatView; side: boolean; beside?: ChatView; busy: boolean; reopening: boolean; onSend: (message: { text?: string; files?: string[] }, now: boolean) => Promise<boolean>; onSendNow: (id: number) => void; onFlow: (flow: number, text: string) => Promise<boolean>; onUnqueue: (id: number) => void; onReopen: () => void; onResumeNow: () => void; onResumeCancel: () => void }) {
+function SendBox({ chat, side, beside, busy: acting, turning, reopening, onSend, onSendNow, onFlow, onTurn, onUnqueue, onReopen, onResumeNow, onResumeCancel }: { chat: ChatView; side: boolean; beside?: ChatView; busy: boolean; turning: boolean; reopening: boolean; onSend: (message: { text?: string; files?: string[] }, now: boolean) => Promise<boolean>; onSendNow: (id: number) => void; onFlow: (flow: number, text: string) => Promise<boolean>; onTurn: (change: Partial<TurnChoice>) => void; onUnqueue: (id: number) => void; onReopen: () => void; onResumeNow: () => void; onResumeCancel: () => void }) {
   const [text, setText] = useChatDraft(chat.id);
   const [err, setErr] = useState<string | null>(null);
   const [failed, setFailed] = useState(0);
@@ -1160,7 +1159,7 @@ function SendBox({ chat, side, beside, busy: acting, reopening, onSend, onSendNo
         tools={
           <>
             <AgentName name={chat.agent} />
-            <ModelTag agent={chat.agent} used={chat.model} />
+            <ModelMenu id={`m-${chat.id}`} agent={chat.agent} used={chat.model} value={{ model: chat.turn_model ?? null, effort: chat.effort ?? null }} disabled={turning} onPick={onTurn} />
           </>
         }
       />

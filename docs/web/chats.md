@@ -76,7 +76,11 @@ titania 只轉送請求與顯示結果，不啟動程序，也不保存對話。
     - 對話一旦處理過不受信任 (或已刪除) 的任務就一直是不受信任：之後接著開受信任的任務，或送出下一句都一樣
 - **流程**：以 `/流程` 開始，進度顯示在對話中，見[在對話中](flows.md#在對話中)
 - **待核准**：這段對話的 Agent 有待核准時，輸入框上方以警示色列出 (最多 3 筆)，「檢視並核准」開啟核准 (寬螢幕在右分割)
-- **模型**：Agent 的 `model`
+- **模型與思考深度**：Agent 的 `model`、`effort`，或這段對話指定的
+    - 在輸入框下方選；指定的存在對話 (`chats.turn_model`、`chats.turn_effort`)，之後的每個回合 (含喚醒、續跑) 都沿用，不改 Agent 的設定
+    - 下一個回合起生效：進行中的回合，連同途中送達與「立即送出」的訊息，仍用原本的模型；Thread 也能改，蓋過 `spawn_thread` 指定的
+    - 選「Agent 的設定」取消指定，之後跟著 Agent 的設定變
+    - claude 接續 session 時會沿用上一個回合的模型。指定過 (對話或 Agent，記在 `chats.passed_model`) 又改回都沒有指定時，接續的回合帶入全域與 Environment 的 settings.json 的 `env.ANTHROPIC_MODEL` 或 `model`，都沒有時帶入 `default`；不看 repo 內的 `.claude/settings.json`
 - **claude 的 session**：claude 輸出 `system` `init` 之後才算建立：之後的回合 `--resume`，之前 (含在 init 之前就失敗的回合) 下一回合仍建立新的
 - **長度**：對話的紀錄再大也能一直接著說；每段保留最近約 256 MiB 的紀錄，見[設定與資料](#設定與資料)
     - 只影響畫面上看得到的紀錄；Agent 記得的內容由 claude 自己的對話歷史決定
@@ -87,7 +91,7 @@ titania 只轉送請求與顯示結果，不啟動程序，也不保存對話。
     - 排入的訊息顯示在輸入框上方，可逐則「立即送出」或取消；停止回合 (停止前排入的)、封存時一併清除
     - 排入的訊息存在 `tasks.db`，daemon 重啟後仍在
     - 回合結束後開始不了 (例如容器啟動失敗) 時不重試，對話中記下原因與沒送出的原文 (可以複製，超過長度時標示已截斷)
-- **模型**：輸入框下方顯示最近一個回合實際使用的模型 (claude 回報，記在 `chats.model`)；還沒有回合時為 Agent 設定的模型
+- **模型的顯示**：輸入框下方顯示最近一個回合實際使用的模型 (claude 回報，記在 `chats.model`)，有指定思考深度時接在後面；還沒有回合或剛改過時為接下來要用的模型
 - **回合結束**：對話是閒置或待審查、最後一則不是你的訊息時，對話底部顯示綠色的「回合結束，等你的下一句」與時間
 - **停止**：10 秒內停止這個回合 (含容器內的 claude)，對話回到 `idle`；回合還在啟動時也可以停止
     - 會清掉排入的訊息，或會影響任務時先確認，並列出任務目前的狀態
@@ -334,7 +338,7 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 | `GET /api/chats?status=open\|all` | 對話清單：id、Agent、任務、來源、狀態、最後活動；最近有活動的 200 段，還有更舊的時 `truncated` (以 `!` 標示，較舊的以網址開啟)；`runs` 為還沒結束的[流程](flows.md#對話清單) |
 | `GET /api/chats/events?id=&after=&before=` | `before` 空白：`after` 之後的事件，一次最多 200 筆、合計約 768 KiB (至少一筆)；還有更多時 `more`，以最後一筆的 `seq` 接著讀 |
 | | 有 `before`：`after` 之後、`before` 之前最新的事件，上限相同；前面還有時 `more`，以第一筆的 `seq` 當 `before` 往前讀 |
-| `POST /api/chats/start` | 開始：`{agent, text, files?}`，或 `{agent, task_id, chat_id?}`；回 `{id}` |
+| `POST /api/chats/start` | 開始：`{agent, text, files?, model?, effort?}` (後兩個省略為 Agent 的設定)，或 `{agent, task_id, chat_id?}`；回 `{id}` |
 | `POST /api/chats/send` | 下一句：`{id, text, files?}`，`text` 與 `files` 至少一個；回合進行中或等配額重置時排入 (最多 5 則)，見[回合進行中的訊息](#回合進行中的訊息) (等配額時接在續跑的固定訊息後面) |
 | `POST /api/chats/resume_now` | 等配額重置的對話立即續跑：`{id}` (見[配額用完後續跑](../tasks.md#配額用完後續跑)) |
 | `POST /api/chats/resume_cancel` | 取消配額重置後的續跑：`{id}` |
@@ -346,6 +350,7 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 | `POST /api/chats/stop` | 停止回合：`{id}` |
 | `POST /api/chats/close` | 封存：`{id}` |
 | `POST /api/chats/rename` | 改標題：`{id, title}`；`title` 同任務標題 (1–200 字元、一行、沒有控制與 bidi 字元、NFC)；對話不存在時 409 |
+| `POST /api/chats/model` | 改之後的回合用的模型與思考深度：`{id, model?, effort?}`；至少一個，省略為不變，`null` 為 Agent 的設定 |
 | `POST /api/chats/reopen` | 取消封存：`{id}`；Thread 的任務已結束時一併[重新開啟](../tasks.md#重新開啟)；Agent 已不在設定中或曾被刪除、改名，Thread 的主對話已封存，未封存的對話已達 200 段、Thread 的主對話未封存的 Thread 已達 `max_threads` 段，同一個 MR、Issue 已有其他進行中的任務時 409 |
 | `POST /api/chats/permit` | 回答權限詢問：`{id, request_id, allow, grant?}`；`grant` 為 `hour` (1 小時)、`chat` (這段對話)、`always` (改為通知，放寬)，只限可以暫時或永久允許的詢問 |
 | `GET /api/chats/diff?id=&repo=` | Agent 登記的 repo 相對 `HEAD` 的 diff (core 在容器內以 agent 身分執行 `git diff`，關閉 fsmonitor、hooks、external diff、textconv，不讀全域的 gitattributes；輸出 2 MiB、15 秒；遮蔽秘密)；回覆只放得下約 768 KiB，超過時留下前面完整的行並標 `truncated`。對話頁目前不顯示 |
@@ -366,13 +371,15 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 | `id`、`chat_id`、`request_id` | 小寫的 UUID |
 | `after` | 0 到 2^53−1 |
 | `before` | 空白，或 1 到 2^53−1；2^53−1 表示從最新的開始 |
+| `model` | 格式同 Agent 的 [`model`](../configuration.md#agents名稱) |
+| `effort` | `low`、`medium`、`high`、`xhigh`、`max` |
 | `repo` | 這個 Agent 登記的路徑，1 到 1024 bytes |
 | `seq` | 1 到 2^53−1 |
 | `n`、`part` | 0 到 99 |
 
 ### op
 
-`chats.list`、`chats.events`、`chats.start`、`chats.send`、`chats.stop`、`chats.unqueue`、`chats.send_now`、`chats.commands`、`chats.upload`、`chats.upload_read`、`chats.close`、`chats.reopen`、`chats.rename`、`chats.permit`、`chats.diff`、`chats.image`、`chats.browser`、`chats.browser_hold`、`chats.browser_input`、`chats.threads`。`chats.start`、`chats.send` 與接手 (`chats.browser_hold`) 屬於放寬的操作。
+`chats.list`、`chats.events`、`chats.start`、`chats.send`、`chats.stop`、`chats.unqueue`、`chats.send_now`、`chats.commands`、`chats.upload`、`chats.upload_read`、`chats.close`、`chats.reopen`、`chats.rename`、`chats.model`、`chats.permit`、`chats.diff`、`chats.image`、`chats.browser`、`chats.browser_hold`、`chats.browser_input`、`chats.threads`。`chats.start`、`chats.send` 與接手 (`chats.browser_hold`) 屬於放寬的操作。
 
 ### CLI
 
@@ -382,9 +389,10 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 
 | 事件 | 內容 |
 |---|---|
-| `chat`，`action: start`、`send` | Agent、對話 id、任務、文字的 SHA-256、附加檔案的 id，不記文字 |
+| `chat`，`action: start`、`send` | Agent、對話 id、任務、文字的 SHA-256、附加檔案的 id，不記文字；`start` 另記指定的模型與 effort |
 | `chat`，`action: send_now` | 立即送出：Agent、對話 id、`queue_id`、文字的 SHA-256 |
 | `chat`，`action: upload` | 附加檔案：id、Agent、檔名、大小、SHA-256，寫不進去就不收 |
+| `chat`，`action: model` | 對話 id、改成的模型、effort (`null` 為 Agent 的設定) |
 | `chat`，`action: stop`、`close`、`reopen` | 對話 id |
 | `chat`，`action: rename` | 對話 id、標題的 SHA-256 |
 | `chat`，`action: title`，`via: agent` | Agent 以 `set_title` 命名：對話 id、標題的 SHA-256 |

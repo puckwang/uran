@@ -142,9 +142,9 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
         | 連不上，稍後自動重試 | 附原因 |
     - 放寬 (開指揮、開任務佇列、多了可指揮的 Agent 或改成全部、加深層數、多了代你核准的請求、`conduct` 放寬；層數與範圍只在指揮開著時算) 儲存前先確認「放寬工作模式」，列出每一項與高風險的後果；代核准改成立即生效時再確認一次。稽核記 `loosening`；收窄不必確認。
     - `modes`、`thread_depth`、`approves`、`conduct`、`effort`、`pending_approvals`、`pending_per_action`、`notify`、`quota_resume`、`color`、`icon_only`、`remote` 只在改過時送出，省略時 core 保留原值 (其他欄位每次都送)。core 沒有回傳 `modes` 時，`coordinates` 有值視為開著指揮、任務佇列關著。
-- 執行：Environment、模型、permission mode、Effort (預設與 `low`、`medium`、`high`、`xhigh`、`max`，見 `effort`)、Subagent 模型、等待核准上限與同一種操作上限 (見 [`pending_approvals`](../configuration.md#agents名稱)；調高先確認)、瀏覽器通知 (見 [`notify`](../configuration.md#agents名稱))、配額用完後 (見 [`quota_resume`](../configuration.md#agents名稱)；改成自動續跑先確認)。
+- 執行：Environment、模型、permission mode、思考深度 (預設與 `low`、`medium`、`high`、`xhigh`、`max`，見 `effort`)、Subagent 模型、等待核准上限與同一種操作上限 (見 [`pending_approvals`](../configuration.md#agents名稱)；調高先確認)、瀏覽器通知 (見 [`notify`](../configuration.md#agents名稱))、配額用完後 (見 [`quota_resume`](../configuration.md#agents名稱)；改成自動續跑先確認)。
   - 換到網域或套件較多的 Environment 時先確認，並列出多了什麼。前端不讀全域白名單，新 Environment 自己的項目已在全域時也會問。
-  - 模型：選單為預設、`opus`、`sonnet`、`haiku`、其他 (另一欄輸入 model ID)，格式見 [`model`](../configuration.md#agents名稱)。
+  - 模型：選單為預設、`opus`、`sonnet`、`haiku`、`fable`、其他 (另一欄輸入 model ID)，格式見 [`model`](../configuration.md#agents名稱)。
   - Permission mode：沿用 settings.json、`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`，見 [`permission_mode`](../configuration.md#agents名稱)。改成較寬鬆的 mode 時稽核記 `loosening`。選 `plan` 時以 `!` 提示任務做不完 (只能提出計畫)。
 - Context：自動壓縮 (開啟、關閉，見 `compact`)、壓縮的 context 容量 (預設 400k、100k–500k、1M)、1M context、大檔分段讀 (預設、關閉、10k–100k bytes)，見 [`agents.<名稱>`](../configuration.md#agents名稱)。
 - Tool：勾選這個 Agent 可用的 Claude Code 內建 tool，預設全部可用。取消勾選的存進 [`disabled_tools`](../configuration.md#agents名稱)，Claude Code 之後新增的 tool 因此預設可用。重新打開時稽核記 `loosening`。
@@ -163,9 +163,10 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 行為見[對話](chats.md)。
 
 - **全部對話** (`#/chats`)：搜尋標題、依 Agent 篩選；分未封存與已封存 (預設收起) 兩群，狀態以頭像外框顏色表示 (同左側導覽)；等你回答的 (含有 Thread 等你的主對話) 排在最前；Thread 依層級縮排在開它的對話底下。最多列最近有活動的 200 段，還有更舊的時以 `!` 標示。
-- **新增對話** (`#/chats/new`，Agent 頁帶 `?agent=`)：同 Claude 網頁版，不開對話框。直接輸入第一句，輸入框下方選 Agent，旁邊標出 Agent 開著的工作模式 (指揮、任務佇列；只開對話時不標)，並顯示 Agent 設定的模型 (沒有設定時為「預設模型」)。`?agent=` 的 Agent 不存在時顯示「找不到 Agent」，不改選其他 Agent。清單讀不到時顯示錯誤與「重試」；一個 Agent 都沒有時連到「新增 Agent」。
+- **新增對話** (`#/chats/new`，Agent 頁帶 `?agent=`)：同 Claude 網頁版，不開對話框。直接輸入第一句，輸入框下方選 Agent，旁邊標出 Agent 開著的工作模式 (指揮、任務佇列；只開對話時不標)，最右邊選這段對話的模型與思考深度 (預設為 Agent 的設定，沒有設定時顯示「預設模型」；換 Agent 時回到預設)。`?agent=` 的 Agent 不存在時顯示「找不到 Agent」，不改選其他 Agent。清單讀不到時顯示錯誤與「重試」；一個 Agent 都沒有時連到「新增 Agent」。
 - **對話頁** (`#/chats/<id>`)：標題列為標題、狀態、任務、「停止」與「⋯」選單。對話不存在或已刪除時顯示原因與「全部對話」連結。
     - 頂列的「待核准」(寬螢幕)：開在右分割 (`?side=approvals`，同核准頁的待核准與篩選，篩選不寫進網址)，再按一次關閉；窄螢幕開核准頁。
+    - 輸入框下方：Agent、模型與思考深度。按下後選這段對話之後的回合要用的：Agent 的設定、固定的選項，與目前指定的 model ID。
     - 「⋯」：顯示所有 tool 呼叫、內容寬度 (窄、標準、寬、全寬，存在這個瀏覽器)、在新視窗開啟、Agent、Environment、封存 (先確認) 或取消封存。
     - 在新視窗開啟：安裝成 App 時開成另一個 App 視窗；從系統再次啟動 App 也開新視窗 (manifest 的 `launch_handler` 為 `navigate-new`)。所有視窗共用一條[即時更新](README.md#即時更新)。
     - tool 呼叫預設隱藏，只顯示執行中的一個 (名稱與經過時間，每秒更新)；連續的 tool 呼叫與 Thread 操作折疊成一列，例如「3 個 tool 呼叫」，點了展開。正常的回合結束不顯示，失敗的顯示原因。Agent 的文字只有表情，或表情加「收到」這類沒有資訊的短句時不顯示為回覆，改以表情標在使用者 (或主對話) 最後一則訊息的右下角。

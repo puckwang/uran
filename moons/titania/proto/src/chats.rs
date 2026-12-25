@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::agents::{Document, Name};
+use crate::agents::{Document, Effort, Model, Name, nullable};
 use crate::text::{Invalid, TaskTitle, check_text};
 use crate::wire::{Id, MAX_ID};
 
@@ -133,6 +133,11 @@ pub struct ChatStart {
     /// 使用者確認要開始不受信任的任務 (WebUI 的確認對話框)；只能與任務一起
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untrusted_ok: bool,
+    /// 這段對話的模型、effort；省略為 Agent 的設定。只能與文字一起
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<Model>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
 }
 
 #[derive(Deserialize)]
@@ -149,11 +154,18 @@ struct RawStart {
     chat_id: Option<ChatId>,
     #[serde(default)]
     untrusted_ok: bool,
+    #[serde(default)]
+    model: Option<Model>,
+    #[serde(default)]
+    effort: Option<Effort>,
 }
 
 impl<'de> Deserialize<'de> for ChatStart {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let r = RawStart::deserialize(d)?;
+        if r.task_id.is_some() && (r.model.is_some() || r.effort.is_some()) {
+            return Err(serde::de::Error::custom("model and effort only go with text"));
+        }
         // 訊息 (文字、檔案或兩者) 與任務恰好一個；接續的對話只能與任務一起
         let message = r.text.is_some() || !r.files.is_empty();
         match (message, &r.task_id, &r.chat_id) {
@@ -164,6 +176,8 @@ impl<'de> Deserialize<'de> for ChatStart {
                 task_id: None,
                 chat_id: None,
                 untrusted_ok: false,
+                model: r.model,
+                effort: r.effort,
             }),
             (false, Some(_), _) => Ok(ChatStart {
                 agent: r.agent,
@@ -172,6 +186,8 @@ impl<'de> Deserialize<'de> for ChatStart {
                 task_id: r.task_id,
                 chat_id: r.chat_id,
                 untrusted_ok: r.untrusted_ok,
+                model: None,
+                effort: None,
             }),
             _ => Err(serde::de::Error::custom(
                 "give either text or files, or task_id with an optional chat_id",
@@ -354,6 +370,36 @@ pub struct ChatRename {
     pub title: TaskTitle,
 }
 
+/// `chats.model`：這段對話之後的回合用的模型、effort。省略為不變，`null` 為 Agent 的設定；至少要有一個
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct ChatModel {
+    pub id: ChatId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<Option<Model>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Option<Effort>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawModel {
+    id: ChatId,
+    #[serde(default, deserialize_with = "nullable")]
+    model: Option<Option<Model>>,
+    #[serde(default, deserialize_with = "nullable")]
+    effort: Option<Option<Effort>>,
+}
+
+impl<'de> Deserialize<'de> for ChatModel {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let RawModel { id, model, effort } = RawModel::deserialize(d)?;
+        if model.is_none() && effort.is_none() {
+            return Err(serde::de::Error::custom("give model or effort"));
+        }
+        Ok(ChatModel { id, model, effort })
+    }
+}
+
 /// `chats.unqueue`：取消回合進行中排入的訊息 (還沒送達的)；`chats.send_now`：中斷回合、立即送出它
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -513,10 +559,13 @@ pub struct ChatView {
     /// agent 以 Task 工具 (TodoWrite、TaskCreate、TaskUpdate) 列出的計畫與進度
     #[serde(default)]
     pub plan: Option<PlanView>,
-    /// 最近一個回合實際使用的模型 (claude 的 init 回報；還沒有回合時為 None，Thread 為 `spawn_thread` 指定的)
+    /// 最近一個回合實際使用的模型 (claude 的 init 回報)；還沒有回合或剛改過時為 [`Self::turn_model`]
     #[serde(default)]
     pub model: Option<String>,
-    /// Thread 的 effort (`spawn_thread` 指定的；省略時為 None，用 Agent 的設定)
+    /// 這段對話指定的模型 (`chats.model`、`chats.start`、`spawn_thread`)；None 為 Agent 的設定
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_model: Option<String>,
+    /// 這段對話指定的 effort (同上)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     /// 等配額重置後續跑 (`docs/tasks.md`「配額用完後續跑」)；沒有等待時為 None
@@ -914,6 +963,35 @@ mod tests {
         ] {
             assert!(ChatId::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn model_changes_only_what_is_given() {
+        let get = |s: &str| serde_json::from_str::<ChatModel>(&format!(r#"{{"id":"{ID}"{s}}}"#));
+        let a = get(r#","model":"claude-opus-5-5""#).unwrap();
+        assert_eq!(a.model.as_ref().unwrap().as_ref().unwrap().as_str(), "claude-opus-5-5");
+        assert_eq!(a.effort, None);
+        let b = get(r#","model":null,"effort":"max""#).unwrap();
+        assert_eq!(b.model, Some(None));
+        // 轉送給 core 時，省略與 null 仍分得開
+        for x in [a, b] {
+            let text = serde_json::to_string(&x).unwrap();
+            assert_eq!(serde_json::from_str::<ChatModel>(&text).unwrap(), x);
+        }
+        for bad in [
+            "",
+            r#","model":"-m""#,
+            r#","model":"Opus""#,
+            r#","effort":"none""#,
+            r#","x":1"#,
+        ] {
+            assert!(get(bad).is_err(), "{bad}");
+        }
+        let start = |s: &str| serde_json::from_str::<ChatStart>(&format!(r#"{{"agent":"main",{s}}}"#));
+        let s = start(r#""text":"hi","model":"opus","effort":"high""#).unwrap();
+        assert_eq!(s.model.unwrap().as_str(), "opus");
+        assert_eq!(s.effort.unwrap().as_str(), "high");
+        assert!(start(r#""task_id":3,"effort":"high""#).is_err(), "task");
     }
 
     #[test]
