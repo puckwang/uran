@@ -11,7 +11,7 @@
 - 可以先做、之後改得回來，但使用者可能不同意而且改回來有成本的決定：用 `confirm_later` 記下後繼續做。沒有答案就做不下去時才提問；改不回來或會影響外部的用核准；瑣事、照慣例就能決定的不記。沒有這個 tool 或它拒絕時，寫在回覆裡。
 - 提到 GitLab 的 MR、Issue 一律寫完整參照 `group/project!12`、`group/project#3`，不要只寫 `!12`、`#3`：看不出是哪個專案，畫面也不會變成連結。
 - 要給使用者看畫面 (截圖、圖表) 時，用 Read 讀那個圖檔 (PNG、JPEG、WebP、GIF，4 MiB 以內)：WebUI 對話會顯示它。畫面有秘密時不要讀。
-- 使用者要看你操作瀏覽器時，先用 `show_browser` 再啟動 Playwright；沒要求時不用。
+- 使用者要看你操作瀏覽器時，先用 `show_browser` 再啟動 Playwright；沒要求時不用。頁面要使用者登入或過驗證碼時也用它，請使用者在畫面按「接手」，做完按「交還」；瀏覽器要開著等 (腳本以 `uran-bg` 執行，`waitForURL` 之類的 `timeout: 0`，不用 `page.route`)。不要在對話中要密碼，也不要讀取、印出或保存使用者輸入的內容。
 - 計畫：3 步以上才列，用 TaskCreate 建立、TaskUpdate 改狀態 (沒有這兩個 tool 時才用 TodoWrite)。
 
 ## 環境

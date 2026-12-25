@@ -396,6 +396,7 @@ stateDiagram-v2
 | 查看用量分析與 session 的時間軸 | `usage.get`、`usage.session` |
 | 解除誘餌檔的鎖 | `decoy.ack` |
 | 查看對話、事件、Thread 與 repo 的變更 | `chats.list`、`chats.events`、`chats.threads`、`chats.diff`、`chats.image`、`chats.browser`、`chats.upload_read`、`chats.commands` |
+| 接手瀏覽器與交還；接手時的滑鼠與鍵盤 | `chats.browser_hold`；`chats.browser_input` |
 | 開始對話、送出下一句 (回合中排入)、立即送出、附加檔案、取消排入、停止、封存、取消封存、改名 | `chats.start`、`chats.send`、`chats.send_now`、`chats.upload`、`chats.unqueue`、`chats.stop`、`chats.close`、`chats.reopen`、`chats.rename` |
 | 查看排程；新增、修改；啟用、暫停、立即執行、刪除 | `schedules.list`、`schedules.save`、`schedules.act` |
 | 查看流程與執行；新增、修改、刪除、執行；同意、退回、再試、跳步、停止、繼續、修改這次的流程 | `flows.list`、`flows.get`、`flows.run`、`flows.save`、`flows.remove`、`flows.start`、`flows.act` |
@@ -426,7 +427,7 @@ stateDiagram-v2
 | 學習模式的開始、結束、加入勾選的套件 | `learn.start`、`learn.stop`、`learn.apply` |
 | titania 自動送出：登入失敗、CSP 回報、登入、登出、查看、未送出的事件數 | `login.failed`、`csp.report`、`session.login`、`session.logout`、`web.view`、`web.suppressed` |
 
-- 放寬的操作：重新開啟任務、讓 Agent 修改、加入 SSH 登入、新增給 agent 的 secret、開始轉送、開始學習模式、解除誘餌檔的鎖、開始對話、送出下一句、新增與修改排程、啟用與立即執行排程、新增與修改流程、執行流程與接續執行、送出待確認的修改、允許權限詢問、新增可指揮的 Agent、恢復暫停的網域、重新打開 Agent 關掉的內建 tool、調高 Agent 等待中的核准上限、GitLab 的 approve、merge、設為機密、新增私有 registry、把 `public` 排到私有 registry 之前、套用設定遷移、開啟 `auto_restart`。
+- 放寬的操作：重新開啟任務、讓 Agent 修改、加入 SSH 登入、新增給 agent 的 secret、開始轉送、開始學習模式、解除誘餌檔的鎖、開始對話、送出下一句、接手瀏覽器、新增與修改排程、啟用與立即執行排程、新增與修改流程、執行流程與接續執行、送出待確認的修改、允許權限詢問、新增可指揮的 Agent、恢復暫停的網域、重新打開 Agent 關掉的內建 tool、調高 Agent 等待中的核准上限、GitLab 的 approve、merge、設為機密、新增私有 registry、把 `public` 排到私有 registry 之前、套用設定遷移、開啟 `auto_restart`。
 - 放寬的 Environment 修改，稽核記 `loosening: true`。
 - 沒有套用提案的 op。
 - 只在 CLI 的操作：匯入既有的 SSH 私鑰、讓一把 key 登入多台主機、停止整套服務、沒有設定要套用時的重啟、套用提案、刪除秘密、WebUI 與 db 的密碼、WebUI 的自備憑證 `uran web cert`、唯讀的鍵、從主機上的路徑加入 skill、rule、plugin 等、終端機…

@@ -1366,6 +1366,15 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             }
         }
         Route::ChatsSend => write_op!(Op::ChatsSend(try_parse!(structure(body)))),
+        Route::ChatsBrowserHold => write_op!(Op::ChatsBrowserHold(try_parse!(structure(body)))),
+        // 不改變總覽，也不記內容
+        Route::ChatsBrowserInput => match core
+            .call_raw(user, Op::ChatsBrowserInput(try_parse!(structure(body))))
+            .await
+        {
+            Ok(_) => ok(),
+            Err(e) => core_error(e),
+        },
         Route::ChatsStop => write_op!(Op::ChatsStop(try_parse!(structure(body)))),
         Route::ChatsResumeNow => write_op!(Op::ChatsResumeNow(try_parse!(structure(body)))),
         Route::ChatsResumeCancel => write_op!(Op::ChatsResumeCancel(try_parse!(structure(body)))),

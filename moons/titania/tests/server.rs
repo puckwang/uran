@@ -1385,8 +1385,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 152 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 152, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 154 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 154, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -4244,7 +4244,7 @@ async fn chats_are_strict() {
             "chats.image" => json!({"mime": "image/png", "data": "QQ==", "parts": 1}),
             "chats.browser" if req["args"]["after"] == 9 => json!({"seq": 9, "open": true}),
             "chats.browser" => {
-                json!({"seq": 3, "open": true, "shown": TAB, "picked": false,
+                json!({"seq": 3, "open": true, "shown": TAB, "picked": false, "held": false, "holdable": true,
                 "tabs": [{"id": TAB, "url": "http://localhost:3000/", "title": "t"}], "width": 64, "height": 48, "data": "/9j/"})
             }
             "chats.threads" if req["args"]["id"] == ID => {
@@ -4256,7 +4256,7 @@ async fn chats_are_strict() {
             "chats.threads" => json!({"threads": [], "truncated": false, "x": 1}),
             "chats.start" => json!({"id": ID}),
             "confirmations.change" => json!({"chat": ID}),
-            "chats.send" | "chats.stop" | "chats.close" | "chats.reopen" | "chats.rename" | "chats.permit" => json!({}),
+            "chats.browser_hold" | "chats.browser_input" | "chats.send" | "chats.stop" | "chats.close" | "chats.reopen" | "chats.rename" | "chats.permit" => json!({}),
             _ => return default_answer()(req),
         };
         reply_ok(req, r)
@@ -4413,6 +4413,24 @@ async fn chats_are_strict() {
         ("/api/chats/send", format!(r#"{{"id":"{upper}","text":"hi"}}"#)),
         ("/api/chats/send", format!(r#"{{"id":"{ID}"}}"#)),
         ("/api/chats/stop", format!(r#"{{"id":"{ID}","force":true}}"#)),
+        ("/api/chats/browser/hold", format!(r#"{{"id":"{ID}"}}"#)),
+        ("/api/chats/browser/hold", format!(r#"{{"id":"{ID}","hold":1}}"#)),
+        (
+            "/api/chats/browser/input",
+            format!(r#"{{"id":"{ID}","tab":"{TAB}","events":[]}}"#),
+        ),
+        (
+            "/api/chats/browser/input",
+            format!(r#"{{"id":"{ID}","tab":"{TAB}\n","events":[{{"type":"text","text":"a"}}]}}"#),
+        ),
+        (
+            "/api/chats/browser/input",
+            format!(r#"{{"id":"{ID}","tab":"{TAB}","events":[{{"type":"text","text":"a\u0000"}}]}}"#),
+        ),
+        (
+            "/api/chats/browser/input",
+            format!(r#"{{"id":"{ID}","tab":"{TAB}","events":[{{"type":"eval","text":"a"}}]}}"#),
+        ),
         ("/api/chats/resume_now", format!(r#"{{"id":"../{ID}"}}"#)),
         ("/api/chats/resume_now", format!(r#"{{"id":"{ID}","at":0}}"#)),
         ("/api/chats/resume_cancel", format!(r#"{{"id":"{upper}"}}"#)),
@@ -4650,6 +4668,16 @@ async fn chats_are_strict() {
             "chats.send",
         ),
         ("/api/chats/stop", format!(r#"{{"id":"{ID}"}}"#), "chats.stop"),
+        (
+            "/api/chats/browser/hold",
+            format!(r#"{{"id":"{ID}","hold":true}}"#),
+            "chats.browser_hold",
+        ),
+        (
+            "/api/chats/browser/input",
+            format!(r#"{{"id":"{ID}","tab":"{TAB}","events":[{{"type":"text","text":"a\nb"}}]}}"#),
+            "chats.browser_input",
+        ),
         (
             "/api/chats/resume_now",
             format!(r#"{{"id":"{ID}"}}"#),

@@ -426,6 +426,8 @@ export interface Responses {
   "GET /api/chats/commands": SlashCommands;
   "POST /api/chats/send-now": Record<string, never>;
   "GET /api/chats/browser": BrowserView;
+  "POST /api/chats/browser/hold": Record<string, never>;
+  "POST /api/chats/browser/input": Record<string, never>;
   "POST /api/chats/start": ChatStarted;
   "POST /api/chats/send": Record<string, never>;
   "POST /api/chats/stop": Record<string, never>;
@@ -1492,6 +1494,10 @@ export interface BrowserView {
   shown: string;
   /** 你選了這個分頁；否則是最後開的 */
   picked: boolean;
+  /** 你接手中，Agent 的瀏覽器操作停住 */
+  held: boolean;
+  /** 可以接手 */
+  holdable: boolean;
   width: number;
   height: number;
   data: string | null;

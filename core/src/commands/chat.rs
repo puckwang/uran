@@ -1260,6 +1260,7 @@ fn idle_since(l: &Live) -> Option<Instant> {
 }
 
 /// 清理閒置的背景工作：停止容器內這個回合的 claude (它結束時會終止自己啟動的程序)，並記下清了什麼。
+/// 使用者接手中的瀏覽器也在它之下：交還後才清理。
 /// `uran-bg` 啟動的程序不在 claude 之下，不受影響
 fn clean_background(ctx: &Context) {
     let idle: Vec<(String, String, Instant)> = rt()
@@ -1268,6 +1269,9 @@ fn clean_background(ctx: &Context) {
         .filter_map(|l| Some((l.env.clone(), l.session.clone(), idle_since(l)?)))
         .collect();
     for (env, session, since) in idle {
+        if super::browser_view::held(&session) {
+            continue;
+        }
         // 列出程序要等容器引擎：在鎖外執行，之後再確認仍閒置
         let jobs = background_jobs(ctx, &env, &session);
         let still = {

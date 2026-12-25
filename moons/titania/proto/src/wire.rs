@@ -506,6 +506,10 @@ pub enum Op {
     ChatsImage(ChatImageRead),
     /// 瀏覽器畫面：最新的一張
     ChatsBrowser(BrowserRead),
+    /// 接手瀏覽器 (放寬：以使用者的操作代替 Agent) 或交還
+    ChatsBrowserHold(crate::chats::BrowserHold),
+    /// 接手時的滑鼠與鍵盤：內容可能是密碼，不寫稽核與 log
+    ChatsBrowserInput(crate::chats::BrowserInput),
     /// 主對話的所有 Thread (`docs/web/threads.md`)
     ChatsThreads(ChatById),
     /// 開始對話、送出下一句 (放寬：在 Tool 權限內指揮 Agent)
@@ -679,6 +683,8 @@ impl Op {
             Op::ChatsDiff(_) => "chats.diff",
             Op::ChatsImage(_) => "chats.image",
             Op::ChatsBrowser(_) => "chats.browser",
+            Op::ChatsBrowserHold(_) => "chats.browser_hold",
+            Op::ChatsBrowserInput(_) => "chats.browser_input",
             Op::ChatsThreads(_) => "chats.threads",
             Op::ChatsStart(_) => "chats.start",
             Op::ChatsSend(_) => "chats.send",
@@ -783,6 +789,7 @@ impl Op {
                 | Op::TasksDraftDelete(_)
                 | Op::ChatsStart(_)
                 | Op::ChatsSend(_)
+                | Op::ChatsBrowserHold(_)
                 | Op::ChatsStop(_)
                 | Op::ChatsResumeNow(_)
                 | Op::ChatsResumeCancel(_)
@@ -962,6 +969,8 @@ impl Op {
             Op::ChatsDiff(a) => serde_json::to_value(a),
             Op::ChatsImage(a) => serde_json::to_value(a),
             Op::ChatsBrowser(a) => serde_json::to_value(a),
+            Op::ChatsBrowserHold(a) => serde_json::to_value(a),
+            Op::ChatsBrowserInput(a) => serde_json::to_value(a),
             Op::ChatsStart(a) => serde_json::to_value(a),
             Op::ChatsSend(a) => serde_json::to_value(a),
             Op::ChatsStop(a)
@@ -1171,6 +1180,8 @@ impl Request {
             "chats.diff" => Op::ChatsDiff(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.image" => Op::ChatsImage(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.browser" => Op::ChatsBrowser(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.browser_hold" => Op::ChatsBrowserHold(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.browser_input" => Op::ChatsBrowserInput(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.threads" => Op::ChatsThreads(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.start" => Op::ChatsStart(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.send" => Op::ChatsSend(args(raw.args).map_err(|e| (Some(id), e))?),
