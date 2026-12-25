@@ -211,6 +211,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
 
 - `checkout`：寫 `CONTEXT.md`：標題、描述、觸發者 @bot 的留言
     - MR 另把 repo 放到 agent 資料夾
+    - MR 另把 `uran-sinks` 對新增與修改的行的[掃描結果](code-analysis.md#自動掃描)寫入 `SINKS.md`；結果的 `static_scan` 有位置，沒有掃描時為原因 (`gitlab.static_scan`)
     - 描述只在建立者是觸發者或信任的使用者時寫入
     - Issue 的 internal note 不寫入，只寫略過的則數；觸發的 thread 是 internal 時保留那個 thread (`fetch_discussion` 相同)
     - 開關：`review_mr` 或 `process_issue`
@@ -282,6 +283,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
     - 遠端分支已是同一個 commit 時不推送，回報 `up_to_date`
     - 任何一個 commit 把 Git LFS 管理的檔案 (`.gitattributes` 的 `filter=lfs`) 改成不是 LFS pointer 的內容時拒絕 (之後改回 pointer 也一樣)：uran 不上傳 LFS 物件
     - 成功後更新 mirror 與 repo 的 `origin/<分支>`：`git fetch origin` 拿得到剛推的分支
+    - 結果與等核准時的 `static_scan`：[自動掃描](code-analysis.md#自動掃描)列出的位置 (`places`)，或沒有掃描的原因 (`error`)。只是提醒，不影響推送
     - 權限：`push`
     - 核准：改到 CI 設定，`push_ci` 為允許時免；比對的基準依 [`gitlab.push_ci_merge_base`](gitlab/configuration.md)，摘要會寫出
         - 有掃不到秘密的 commit (宣告 UTF-8 以外的 `encoding`，或 header 讀不懂)：每次，`auto` 也要，主對話不能代核准；核准綁定 commit 與這份清單。改寫成 UTF-8 就不需要

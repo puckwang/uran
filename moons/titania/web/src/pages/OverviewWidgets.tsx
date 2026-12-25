@@ -29,6 +29,7 @@ import type {
   SystemView,
   UsageView,
 } from "../api/types";
+import { ApprovalLine } from "../components/ApprovalSummary";
 import { Icon, type IconName } from "../components/Icon";
 import { POLL } from "../components/OverviewContext";
 import { BadText, Btn, Confirm, Dot, Dropdown, Ii, LoadBar, LoadFailed, SearchBox, SkeletonRows, Tip, Txt, useInert, type Tone } from "../components/ui";
@@ -634,7 +635,7 @@ function ApprovalRow({ a, s, now, paused }: { a: ApprovalView; s: Shared; now: n
           <Txt value={a.agent} />
         </b>{" "}
         <span className="dim">
-          <Txt value={summary} />
+          <ApprovalLine a={a} />
         </span>
       </span>
       {waiting.map(([k, v]) => (

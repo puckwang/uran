@@ -105,7 +105,7 @@ cd core && URAN_REQUIRE_PROTOCOL_TESTS=1 \
 | job | 內容 |
 |---|---|
 | `check` | 七個 crate 的 fmt、clippy、test，crate 清單見 [CLAUDE.md](../CLAUDE.md#commands) |
-| `sinks` | 下載與 agent image 相同版本的 ast-grep，比對 SHA-256 後跑 `core/tests/sinks.rs` |
+| `sinks` | 下載與 agent image 相同版本的 ast-grep，比對 SHA-256 後跑 `core/tests/sinks.rs` 與 oberon 的自動靜態掃描 |
 | `licenses` | 七個 crate 的 cargo-deny，用根目錄 `deny.toml` |
 | | cargo-deny 以 `cargo install --locked` 安裝，不用第三方 action |
 | `third-party-licenses` | 確認 `core/about.toml` 的 `accepted` 與 `deny.toml` 相同，離線產生 `THIRD-PARTY-LICENSES` |

@@ -185,6 +185,7 @@ const CONFIG_DEFAULTS = {
   "gitlab.force_push": "ask",
   "gitlab.force_push_branches": [],
   "gitlab.push_secrets": "ask",
+  "gitlab.static_scan": true,
   "gitlab.push_key_shapes": "block",
   "gitlab.push_ci_merge_base": [],
   "gitlab.push_merge_own_only": [],
@@ -930,7 +931,7 @@ function chatTurn(c, text) {
     // 選擇題 (AskUserQuestion)：core 直接拒絕，Agent 結束回合
     if (text.startsWith("問我")) {
       const multi = text.includes("複選");
-      const questions = [{ question: "要用哪種格式？", header: "格式", options: [{ label: "CSV", description: "Excel 可直接開" }, { label: "JSON" }], multiSelect: false }];
+      const questions = [{ question: "要用哪種格式？", header: "格式", options: [{ label: "CSV (Recommended)", description: "Excel 可直接開" }, { label: "JSON" }], multiSelect: false }];
       if (multi) questions.push({ question: "要哪些欄位？", header: "欄位", options: [{ label: "日期" }, { label: "金額" }, { label: "備註" }], multiSelect: true });
       // 「分開」：每題各呼叫一次
       const calls = text.includes("分開") ? questions.map((q) => [q]) : [questions];

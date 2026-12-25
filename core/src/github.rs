@@ -80,6 +80,7 @@ pub struct GithubConfig {
     pub push_foreign: String,
     pub push_key_shapes: String,
     pub push_secrets: String,
+    pub static_scan: bool,
     pub allow: GithubAllow,
     pub approval: GithubApproval,
     pub repo_claude: RepoClaudeConfig,
@@ -145,6 +146,7 @@ impl Default for GithubConfig {
             push_foreign: g.push_foreign,
             push_key_shapes: g.push_key_shapes,
             push_secrets: g.push_secrets,
+            static_scan: g.static_scan,
             allow: GithubAllow::default(),
             approval: GithubApproval::default(),
             repo_claude: g.repo_claude,
@@ -184,6 +186,7 @@ impl GithubConfig {
             push_foreign: self.push_foreign.clone(),
             push_key_shapes: self.push_key_shapes.clone(),
             push_secrets: self.push_secrets.clone(),
+            static_scan: self.static_scan,
             repo_claude: self.repo_claude.clone(),
             allow: AllowConfig {
                 clone: self.allow.clone,

@@ -2,6 +2,8 @@
 
 agent 容器內有兩種分析工具：LSP 讓 agent 查定義、引用與呼叫鏈，不必用 shell 搜尋；`uran-sinks` 列出程式中呼叫敏感 API 與不安全設定的位置，給 review 的 agent 逐筆審查。兩者都不連網。
 
+`uran-sinks` 另由 uran [自動執行](#自動掃描)：checkout MR 與 push 時掃描，結果給 agent 與核准的人看。
+
 ## LSP
 
 例：`uran config set agent.lsp "typescript python"` 後，下次 `uran start` 重建 agent image；之後開的 session 中，Claude Code 的 LSP tool 可以對 `.ts`、`.py` 檔查定義、找引用、看呼叫鏈。
@@ -45,16 +47,17 @@ uran-sinks --diff origin/main
 ```
 
 ```
-uran-sinks: eval 0, process 1, http 1, net 0, file 1, deserialize 0, sql 0, xss 1, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0
-[process] src/jobs/convert.py:31  subprocess.run(cmd, shell=True)
-[http] src/api/proxy.ts:18  fetch(req.query.url)
+uran-sinks: eval 0, process 1, http 1, net 0, file 1, deserialize 0, sql 0, xss 1, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0, supply 1, secret 0, hidden 0
+[supply] .github/workflows/pr.yml:9  - uses: foo/bar@main
 [file] src/api/download.ts:40  fs.createReadStream(path.join(root, name))
+[http] src/api/proxy.ts:18  fetch(req.query.url)
+[process] src/jobs/convert.py:31  subprocess.run(cmd, shell=True)
 [xss] src/web/Comment.tsx:12  <div dangerouslySetInnerHTML={{ __html: body }} />
 ```
 
 agent 對每一筆追查參數的來源，例如用 LSP 的呼叫鏈往上找。參數來自使用者輸入時，就是可能的漏洞。
 
-MR 的 `CONTEXT.md` 與 agent 的規則要求 review 前執行 `uran-sinks --diff origin/<目標分支>`，逐筆追查後，repo 旁的 `FINDINGS.md` 只寫真問題 (位置與原因)，誤報只寫類別與筆數 (逐筆寫判定最耗輸出 token)。由 agent 自己執行，uran 不檢查。
+MR 的 `CONTEXT.md` 與 agent 的規則要求 review 前執行 `uran-sinks --diff origin/<目標分支>`，逐筆追查後，repo 旁的 `FINDINGS.md` 只寫真問題 (位置與原因)，誤報只寫類別與筆數 (逐筆寫判定最耗輸出 token)。uran 不檢查 agent 有沒有逐筆追查。
 
 Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的 repo 使用：
 
@@ -69,40 +72,60 @@ Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的
 | `[路徑]` | 掃描的檔案或資料夾，預設 `.` |
 | `--diff <ref>` | 只列和 `<ref>` 的分歧點 (`git merge-base`) 相比新增或修改的行，包括還沒 commit 的修改 |
 | `--category <類別>` | 只列這個類別，可以重複 |
+| `--lines <檔案>` | 只列指定的行。檔案是 JSON：`{"路徑": [[起, 迄], …]}`；不需要 git repo，不能和 `--diff` 並用 |
+| `--json` | 輸出 JSON：各類別的數量、位置與沒有掃描的檔案，不含程式碼 |
 | `--help` | 印出用法與類別，exit code 0 |
 
 ### 類別
 
 | 類別 | TypeScript／JavaScript | Python | C# | Rust |
 |---|---|---|---|---|
-| `eval` | `eval`、`new Function`、字串形式的 `setTimeout`／`setInterval`、`vm.*` | `eval`、`exec`、`compile`、`__import__` | `CSharpScript.Evaluate*`／`RunAsync`、`Assembly.Load*`、`Activator.CreateInstance` | |
+| `eval` | `eval`、`new Function`、字串形式的 `setTimeout`／`setInterval`、`vm.*` | `eval`、`exec`、`compile`、`__import__` | `CSharpScript.Evaluate*`／`RunAsync`、`Assembly.Load*`、`Activator.CreateInstance` | `Library::new` |
 | | | `ctypes` 的 import、`CDLL`／`WinDLL`／`PyDLL`、`LoadLibrary` | `[DllImport]`、`[LibraryImport]`、`NativeLibrary.Load`／`TryLoad` | |
 | | 參數不是常值的 `require`／`import()` | | 參數不是常值的 `Type.GetType` | |
-| | 樣板引擎的 `render`／`compile` (ejs、pug、Handlebars、`_.template` 等) | | | |
-| `process` | `child_process` 的 `exec*`、`spawn*`、`fork` | `subprocess.*`、`os.system`、`os.popen`、`os.exec*`、`os.spawn*`，與它們的 `from … import`、別名 | `Process.Start`、`new ProcessStartInfo` | `Command::new` 的程式或 `.arg`／`.args` 不是常數 (全大寫常數與字串常值不列) |
-| `http` | `fetch`、`axios`、`http(s).request`／`get`、`XMLHttpRequest` | `requests`、`httpx`、`urllib.request`、`aiohttp`，與它們的 `from … import`、別名 | `HttpClient`、`WebClient`、`HttpWebRequest` | |
-| `net` | `net`、`dgram`、`tls`、`dns`、`ws`、`nodemailer` 的 import 與連線、`new WebSocket` | `socket`、`smtplib`／`ftplib`／`telnetlib`／`poplib`／`imaplib`、`websockets`、`dns.resolver` 的 import 與連線、`asyncio.open_connection`、`wrap_socket` | `TcpClient`、`UdpClient`、`Socket`、`ClientWebSocket`、`SmtpClient`、`SslStream`、`Dns.GetHost*` | |
-| `file` | `fs` 的讀、寫、刪除、搬移、`open*` | `open`、`Path.read_*`、`os.open` | `File.*`、`Directory.Delete`／`Move`、`FileStream`、`StreamReader`／`Writer` | `set_permissions` |
-| | `res.sendFile`、`res.download` | | `PhysicalFile`、`ExtractToDirectory`／`ExtractToFile` | |
-| `deserialize` | `js-yaml` 的 `load`、`unserialize`、`v8.deserialize` | `pickle.load*`、`yaml.load`、`marshal.load*`，與它們的 `from … import`、別名 | `BinaryFormatter` 等、`SimpleTypeResolver`、`TypeNameHandling` 不是 `None` | |
+| | 樣板引擎的 `render`／`compile` (ejs、pug、Handlebars、`_.template` 等) | `render_template_string`、`from_string`、`Template` | | |
+| | 網址不是常值的 `new Worker`、`process.binding`／`dlopen` | | | |
+| `process` | `child_process` 的 `exec*`、`spawn*`、`fork` | `subprocess.*`、`os.system`、`os.popen`、`os.exec*`、`os.spawn*`，與它們的 `from … import`、別名 | `Process.Start`、`new ProcessStartInfo`、指派 `StartInfo`、`ArgumentList.Add` | `Command::new` 的程式或 `.arg`／`.args` 不是常數 (全大寫常數與字串常值不列) |
+| | `execa`、`zx`、`cross-spawn`、`shelljs`、Bun 的 `$` | `asyncio.create_subprocess_*`、`pty.spawn` | | |
+| `http` | `fetch`、`axios`、`got`、`undici` 等、`http(s).request`／`get`、`XMLHttpRequest` | `requests`、`httpx`、`urllib.request`、`aiohttp`，與它們的 `from … import`、別名 | `HttpClient` 與它的 `GetAsync` 等、`WebClient`、`HttpWebRequest` | |
+| `net` | `net`、`dgram`、`tls`、`dns`、`ws`、`nodemailer` 的 import 與連線、`new WebSocket` | `socket`、`smtplib`／`ftplib`／`telnetlib`／`poplib`／`imaplib`、`websockets`、`dns.resolver` 的 import 與連線、`asyncio.open_connection`、`wrap_socket` | `TcpClient`、`UdpClient`、`Socket`、`ClientWebSocket`、`SmtpClient`、`SslStream`、`Dns.GetHost*` | `TcpStream::connect`、`UdpSocket::bind` |
+| `file` | `fs` 的讀、寫、刪除、搬移、`open*`、`mkdir`、`chmod` | `open`、`Path.read_*`／`write_*`、`os` 與 `shutil` 的刪除、搬移、改權限 | `File.*`、`Directory.Delete`／`Move`、`FileStream`、`StreamReader`／`Writer` | `set_permissions`、`remove_dir_all` |
+| | `res.sendFile`、`res.download`、目錄不是常值的 `express.static`、解壓縮 | `send_file`、`FileResponse`、`extractall`、`mktemp` | `PhysicalFile`、`ExtractToDirectory`／`ExtractToFile` | |
+| `deserialize` | `js-yaml` 的 `load`、`unserialize`、`v8.deserialize` | `pickle.load*`、`yaml.load`、`marshal.load*`，與它們的 `from … import`、別名；沒有 `weights_only=True` 的 `torch.load`、`joblib.load`、`allow_pickle=True` | `BinaryFormatter` 等、`SimpleTypeResolver`、`TypeNameHandling` 不是 `None` | |
 | `sql` | `query`／`raw`／knex 的 `*Raw` 帶字串拼接或 template literal | `execute` 帶 f-string、`%` 或 `+` 組字串，外面可包 SQLAlchemy 的 `text()` | `FromSqlRaw`、`ExecuteSqlRaw` | |
 | | NoSQL 的 `$where`，或查詢條件含 `req.body`／`query`／`params` | | Dapper、`*Command`、`CommandText` 帶字串拼接 | |
-| `xss` | 指派 `innerHTML`／`outerHTML`／`srcdoc`、`insertAdjacentHTML`、`document.write` | `mark_safe`、`Markup` | `Html.Raw`、`HtmlString`、`MarkupString`、`Response.Write` | |
+| | 以 SQL 開頭、組出來的字串，不論用在哪裡 (先存進變數也列出) | 同左 | 同左 | 同左 (`format!`) |
+| `xss` | 指派 `innerHTML`／`outerHTML`／`srcdoc`、`insertAdjacentHTML`、`document.write` | `mark_safe`、`Markup` | `Html.Raw`、`HtmlString`、`MarkupString`、`Response.Write` | 內容不是常值的 `Html`、`PreEscaped` |
 | | `.html(內容)`、`dangerouslySetInnerHTML`、`bypassSecurityTrust*`、`SafeString` | | `Content(…, "text/html")` | |
-| | `res.send`／`write`／`end` 帶組出來的字串 | | | |
-| `redirect` | `res.redirect`、指派 `location`／`location.href`、`location.assign`／`replace`、`window.open` | | `Redirect*`、`Response.Redirect`、`new RedirectResult` | |
-| `xml` | libxmljs 的 `noent: true` | | `DtdProcessing.Parse`、`ProhibitDtd = false`、`XmlUrlResolver`、啟用 script 的 XSLT | |
-| | XPath 的 `select`／`evaluate` 帶組出來的字串 | | `SelectNodes` 等 XPath 查詢帶字串拼接 | |
+| | `res.send`／`write`／`end` 帶組出來的字串，值不是常值的 `setAttribute("href"／"src"／"on…")` | | | |
+| `redirect` | `res.redirect`、指派 `location`／`location.href`、`location.assign`／`replace`、`window.open` | 目的地不是常值或 `url_for()` 的 `redirect`、`RedirectResponse` 等 | `Redirect*`、`Response.Redirect`、`new RedirectResult` | |
+| `xml` | libxmljs 的 `noent: true` | `ElementTree`、`lxml.etree`、`minidom`、`sax` 的解析 | `DtdProcessing.Parse`、`ProhibitDtd = false`、`XmlResolver` 設為 `null` 以外、啟用 script 的 XSLT | |
+| | XPath 的 `select`／`evaluate` 帶組出來的字串 | `xpath` 帶組出來的字串 | `SelectNodes` 等 XPath 查詢帶字串拼接 | |
 | `ldap` | `filter` 是組出來的字串 | | `DirectorySearcher`、`Filter` 帶字串拼接 | |
-| `regex` | `RegExp` 的 pattern 不是常值 | | `Regex` 的 pattern 不是常值 | |
+| `regex` | `RegExp` 的 pattern 不是常值 | `re.*` 的 pattern 不是常值 | `Regex` 的 pattern 不是常值 | |
 | `proto` | `_.merge`／`set`／`defaultsDeep` 等、`$.extend(true, …)`、`obj[a][b] = v` | | | |
-| `crypto` | `createHash("md5"／"sha1")`、`createCipher`、DES／RC4／ECB、`Math.random` | `hashlib` 的 `md5`／`sha1`、`DES`／`DES3`／`ARC2`／`ARC4`、`MODE_ECB` | `MD5`、`SHA1`、`DES`、`TripleDES`、`RC2`、`CipherMode.ECB`、`Random` | |
-| `config` | `rejectUnauthorized`／`httpOnly`／`secure` 等設為 `false`、`NODE_TLS_REJECT_UNAUTHORIZED` | `verify=False`、`check_hostname = False`、`ssl.CERT_NONE`、`ssl._create_unverified_context` | 憑證驗證 callback、`HttpOnly`／`Secure`／`Validate*` 設為 `false` | |
-| | Electron 的 `nodeIntegration: true`、`contextIsolation: false` | | `SameSiteMode.None`、`AllowAnyOrigin`、`SetIsOriginAllowed` | |
-| | `jwt.decode`、`algorithms` 含 `none`、`cors()`、`origin: "*"` | | `[AllowAnonymous]`、`[IgnoreAntiforgeryToken]`、`[ValidateInput(false)]` | |
+| `crypto` | `createHash("md5"／"sha1")`、`createCipher`、DES／RC4／ECB、`Math.random` | `hashlib` 的 `md5`／`sha1`、`DES`／`DES3`／`ARC2`／`ARC4`、`MODE_ECB`、`random.*` | `MD5`、`SHA1`、`DES`、`TripleDES`、`RC2`、`CipherMode.ECB`、`Random` | `Md5`、`Sha1` |
+| `config` | `rejectUnauthorized`／`httpOnly`／`secure` 等設為 `false`、`NODE_TLS_REJECT_UNAUTHORIZED` | `verify=False`、`check_hostname = False`、`ssl.CERT_NONE`、`ssl._create_unverified_context` | 憑證驗證 callback、`HttpOnly`／`Secure`／`Validate*` 設為 `false` | `danger_accept_invalid_*`、自訂的憑證驗證 |
+| | Electron 的 `nodeIntegration: true`、`contextIsolation: false` | `debug=True`、`autoescape=False`、`AutoAddPolicy`、`csrf_exempt` | `SameSiteMode.None`、`AllowAnyOrigin`、`SetIsOriginAllowed` | |
+| | `jwt.decode`、沒有 key 的 `jwt.verify`、`algorithms` 含 `none`、`cors()`、`origin: "*"` | `verify_signature: False`、來源為 `"*"` 的 CORS | `[AllowAnonymous]`、`[IgnoreAntiforgeryToken]`、`[ValidateInput(false)]` | |
 | | `postMessage(…, "*")`、`message` 事件的 listener | | | |
 | `memory` | | | | `unsafe` 區塊、`unsafe fn`、`unsafe impl`、`transmute`、`from_utf8_unchecked` |
 
+另有三類不分語言，以文字或設定檔的結構比對：
+
+| 類別 | 列出 |
+|---|---|
+| `supply` | 會在安裝、建置或 CI 執行的外部內容 |
+| | GitHub Actions：`pull_request_target`、`workflow_run`，指令中的 `${{ github.event.… }}` 與 `inputs`，沒有以 commit SHA 固定的第三方 action |
+| | GitLab CI 由其他網站引入的設定 (`include`)；`package.json` 的 `preinstall`、`postinstall`、`prepare` 等 |
+| | `Dockerfile` 沒有 checksum 的 `ADD https://…`；shell script (含沒有副檔名的)、`Dockerfile`、CI 設定、`Makefile` 中下載後直接執行 (`curl … \| sh`)，分成幾行也列出 |
+| `secret` | 名稱像密碼的欄位等於含字母與數字的值，token 與私鑰的形狀；不看 Markdown 與 lock 檔的欄位 |
+| | 沒有引號的值只看 `.env`、YAML、shell、`Dockerfile` 與 `.ini` 等設定檔 |
+| | 只顯示欄位名稱，不顯示值 |
+| `hidden` | 讓畫面與實際內容不同的字元 (bidi 控制、零寬空白、tag 字元、連續的 variation selector 等)，寫成 `<U+202E>` |
+
+- 只填入全大寫常數的 regex 與 SQL 不列，例如 `` new RegExp(`^${ID}$`) ``、`` `SELECT ${COLS} FROM t` ``。
+- shell 只有 `eval` 與下載後直接執行有規則，其餘由 agent 自己讀。
 - 呼叫的 optional chaining (`a?.f()`)、中括號 (`a["f"]()`) 與完整命名空間 (`System.IO.File.Delete`、`std::process::Command::new`) 都和一般寫法一樣列出。
 - `net` 是 `http` 以外的對外連線，可用來繞過 `http` 類別外連或外洩資料；`dns` 查詢本身也能帶出資料。
 - 列出的不一定是漏洞：例如 `Math.random` 用在畫面效果就沒問題，由 agent 判斷用途。
@@ -112,10 +135,11 @@ Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的
 | 情況 | 結果 |
 |---|---|
 | 有符合的呼叫 | 第一行是各類別的數量，之後一行一筆 |
+| 測試程式中符合的呼叫 | 排在最後，前面一行 `in test code` 寫出數量。依路徑 (`tests/`、`*.test.ts`、`test_*.py` 等) 與 Rust 的 `#[cfg(test)]` 判斷；`supply`、`hidden` 不分測試，一律照列 |
 | 超過 500 筆 | 只列前 500 筆，最後一行寫出省略的筆數 |
 | 程式碼片段 | 只取該行，最多 120 字元；控制字元換成 `�` |
 | ast-grep 略過的檔案 (例如超過 3 MB 且 20 萬行) | 最後逐一列出 `not scanned`，由 agent 自己讀；`--diff` 時只列有變更的 |
-| 沒有規則的語言 (例如 Go、Java、PHP、shell) | 最後一行列出副檔名與檔案數，由 agent 自己讀；`--diff` 時只算有變更的 |
+| 沒有專屬規則的語言 (例如 Go、Java、PHP) 與 shell | 只檢查不分語言的類別；最後一行列出副檔名與檔案數，由 agent 自己讀；`--diff` 時只算有變更的 |
 | 沒有符合的呼叫 | 只有數量那一行 |
 | 選項錯誤、`<ref>` 不存在 | 錯誤訊息，exit code 2 |
 | ast-grep 執行失敗 | 錯誤訊息，exit code 2，不印出數量 |
@@ -128,7 +152,7 @@ Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的
 ### 範圍與限制
 
 - 只解析原始碼，不執行 repo 的程式。規則是 uran 內建的，repo 加不了規則。
-- 依 `.gitignore` 略過沒有追蹤的檔案。
+- 依 `.gitignore` 略過沒有追蹤的檔案；指定的路徑本身在 `.gitignore` 時照常掃描。
 - repo 的內容不能讓結果消失：`ast-grep-ignore` 註解、`.ignore`、`.gitattributes`、`.` 開頭的檔名、列在 `.gitignore` 的已追蹤檔案都照樣掃描；不是 UTF-8 的檔案轉換後再掃描。
 - 底層的 ast-grep 也在 PATH 上，agent 可以直接用它做結構化搜尋。
 
@@ -139,9 +163,35 @@ Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的
 | C# 的 `new()` 只看宣告的型別 | `HttpClient c = new()` 涵蓋；`c = new()`、`return new()`、當參數傳入的不列出 |
 | 專案自己包裝的函式 | `HttpHelper.Get(url)` 不列出 |
 | 動態呼叫 | `obj['ev' + 'al']` 不列出 |
-| 只看單一呼叫的寫法，不追資料流 | 組好的 SQL 字串存進變數再傳入，`sql` 不列出 |
-| 只有 TypeScript／JavaScript、Python、C#、Rust 有規則 | `.go`、`.java`、`.php` 不掃描，只列出檔案數 |
+| 只看單一呼叫的寫法，不追資料流 | 路徑先存進變數再讀檔，看不出變數是否來自使用者輸入 |
+| 全大寫的名稱當成常數 | `const ID = req.query.id` 之後的 `new RegExp(ID)` 不列出 |
+| 文字比對以副檔名略過 binary | 副檔名是 `.png` 的文字檔不檢查 `secret`、`hidden` |
+| 只有 TypeScript／JavaScript、Python、C#、Rust 有專屬規則 | `.go`、`.java`、`.php` 只檢查不分語言的類別，並列出檔案數 |
 | 不解析樣板檔 | `.cshtml` 的 `@Html.Raw`、`.vue` 的 `v-html` 不列出 |
+
+### 自動掃描
+
+uran 在下列時機以同一份規則掃描新增與修改的行。只提醒，不會擋下 checkout 或 push。
+
+| 時機 | 比對的基準 | 結果 |
+|---|---|---|
+| checkout GitLab 的 MR | 與目標分支的 merge base | `CONTEXT.md` 旁的 `SINKS.md` |
+| push 到既有的分支 | 遠端的分支 | 見下方 |
+| push 新分支、force push | 與預設分支的 merge base | 見下方 |
+
+push 的結果：
+
+- **需要核准時**：核准頁列出各類別的數量與最多 8 個位置
+- **不需要核准時**：記在任務；有 `supply`、`secret`、`hidden` 或沒有掃描時另外通知你
+- **agent**：兩種情況都收到最多 100 個位置
+
+其他規則：
+
+- **執行的位置**：oberon (GitHub 為 oberon-github) 的容器內，agent 不能更改規則或結果，見[已知風險](security.md#已知風險)
+- **上限**：一次掃一個；含等待 30 秒、3000 個檔案、合計 64 MB、1.5 GB 記憶體。超過或失敗時寫明「沒有掃描」與原因
+- **沒有顯示在結果中**：沒有專屬規則的語言與以副檔名略過的 binary，見上方的限制
+- **不掃描**：submodule 的內容 (計入沒有掃描的檔案)、因秘密或 key 形狀被擋下的 push、核准之後推送的同一個 commit
+- **關閉**：[`gitlab.static_scan`](gitlab/configuration.md)、[`github.static_scan`](github/configuration.md)
 
 ## 專案地圖骨架 `uran-map`
 
