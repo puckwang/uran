@@ -141,7 +141,7 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     coordinates: ["x", "y"],
   } as unknown as AgentDetail;
   const modes = modeState(detail);
-  const same = { environment: "web", model: "opus", permission_mode: "plan", modes: { ...modes, picked: ["y", "x"] }, icon: "", compact: "", compact_tokens: "", context_1m: "", subagent_model: "", read_gate: "", pending_approvals: "", pending_per_action: "", notify: "", confirm_later: true, quota_resume: "", effort: "", handoff_to: "", disabled_tools: [] as string[] };
+  const same = { environment: "web", model: "opus", permission_mode: "plan", modes: { ...modes, picked: ["y", "x"] }, icon: "", compact: "", compact_tokens: "", context_1m: "", subagent_model: "", read_gate: "", pending_approvals: "", pending_per_action: "", notify: "", confirm_later: true, color: "", icon_only: false, quota_resume: "", effort: "", handoff_to: "", disabled_tools: [] as string[] };
   /** 表單的值 (同 Agent 頁的欄位) 與伺服器的不同 */
   const agentDirty = (d: AgentDetail, { modes, disabled_tools, ...x }: typeof same) => {
     const form: AgentForm = { ...x, model: x.model.trim(), permission_mode: parsePermissionMode(x.permission_mode) ?? "", disabled_tools: joinList(disabled_tools), ...modesForm(modes) };

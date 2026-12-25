@@ -126,6 +126,10 @@ export interface AgentView {
   configured: boolean;
   /** 頭像的圖示 (lib/agentColor 的 AGENT_ICONS)；null 為名稱的第一個字 */
   icon?: string | null;
+  /** 頭像的顏色 (lib/agentColor 的 AGENT_COLORS)；null 或省略為由名稱決定 */
+  color?: string | null;
+  /** 頭像只有圖示、沒有底色；省略為圓框 */
+  icon_only?: boolean;
   /** 開著的工作模式 (`coordinate`、`tasks`；對話一律開著)；舊版 core 沒有這個欄位 */
   modes?: string[];
 }
@@ -570,6 +574,10 @@ export interface AgentDetail {
   effort?: string | null;
   /** 頭像的圖示；null 為名稱的第一個字 */
   icon?: string | null;
+  /** 頭像的顏色 (lib/agentColor 的 AGENT_COLORS)；null 或省略為由名稱決定 */
+  color?: string | null;
+  /** 頭像只有圖示、沒有底色；省略為圓框 */
+  icon_only?: boolean;
   /** 同時執行的任務回合上限 (1 到 8) */
   parallel?: number;
   /** 自動壓縮：0 關閉；null 為開啟 */
