@@ -86,7 +86,7 @@ prospero records --kind summary|tools|rejected|hosts|packages --days N [--q TEXT
 
 - `--secrets-stdin`：必填
     - stdin 一行 `{"secrets":["…"]}`，內容是 uran 遮蔽的秘密
-    - 最多 1 MiB，只接受這個鍵與字串
+    - 最多 8 MiB，只接受這個鍵與字串
     - 每個欄位先把秘密換成 `[secret]`，長的先換
     - 換完才比對 `--q`、`--agent` 與計算 `total`，不能以關鍵字逐字探測秘密
     - 沒有或格式不符時 exit 2

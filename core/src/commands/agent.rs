@@ -517,6 +517,7 @@ pub fn run(ctx: &mut Context, name: Option<&str>, program: Program, args: &[OsSt
     }
     services::warn_if_image_stale(ctx);
     super::update::warn(ctx);
+    let secrets = super::env_secrets::values(&ctx.home, &ctx.cfg, &env)?;
     let sid = new_session_id();
     let kind = if remote {
         SessionKind::Remote
@@ -550,6 +551,7 @@ pub fn run(ctx: &mut Context, name: Option<&str>, program: Program, args: &[OsSt
             lsp: &lsp,
             plugins: &plugins,
             model: model.as_deref(),
+            secrets: &secrets,
         },
         args,
     ));
@@ -1370,6 +1372,8 @@ pub(super) struct Exec<'a> {
     pub plugins: &'a [String],
     /// Agent 的 `model` ([`model_args`])；shell 時不使用
     pub model: Option<&'a str>,
+    /// 這個 Environment 給 agent 的 (環境變數, 值) ([`super::env_secrets::values`])
+    pub secrets: &'a [(String, String)],
 }
 
 /// claude 的 `--model <模型>`：Agent 有設定，且使用者的參數沒有自己的 `--model` 時
@@ -1410,6 +1414,15 @@ pub(super) fn exec_command(engine: &Engine, x: &Exec<'_>, args: &[OsString]) -> 
     cmd.arg("-e").arg(format!("URAN_AGENT={}", x.agent));
     cmd.arg("-e").arg(format!("URAN_SESSION={}", x.session));
     cmd.arg("-e").arg(format!("URAN_ENVIRONMENT={}", x.env));
+    // 值不放在參數 (主機的 `ps` 看得到)：只給名稱，容器引擎的 CLI 由自己的環境變數取值
+    for (name, value) in x.secrets {
+        cmd.arg("-e").arg(name).env(name, value);
+    }
+    if !x.secrets.is_empty() {
+        // hook 依這份名稱遮蔽 tool 的結果 (runtime/config/hooks/mask-secrets.py)
+        let names: Vec<&str> = x.secrets.iter().map(|(n, _)| n.as_str()).collect();
+        cmd.arg("-e").arg(format!("URAN_SECRETS={}", names.join(",")));
+    }
     if x.program == Program::Remote {
         for v in remote_env(x) {
             cmd.arg("-e").arg(v);
@@ -1904,6 +1917,7 @@ mod tests {
             lsp: &[],
             plugins: &[],
             model: None,
+            secrets: &[],
         }
     }
 
@@ -1932,6 +1946,30 @@ mod tests {
         assert!(!with(Some("opus"), &[], true).contains(&"--model".to_string()));
         assert!(!with(Some("--dangerously-skip-permissions"), &[], false).contains(&"--model".to_string()));
         assert!(!with(None, &[], false).contains(&"--model".to_string()));
+    }
+
+    /// 給 agent 的 secret：參數只有名稱 (在容器名稱之前)，值只在容器引擎 CLI 的環境變數；三種程式都帶
+    #[test]
+    fn exec_passes_secrets_without_their_values() {
+        let secrets = [("SENTRY_TOKEN".to_string(), "sntrys-0123456789".to_string())];
+        for program in [Program::Claude, Program::Shell, Program::Remote] {
+            for kind in [Kind::Docker, Kind::Podman] {
+                let e = Exec {
+                    program,
+                    secrets: &secrets,
+                    ..x("web", "main", false, false, false)
+                };
+                let cmd = exec_command(&Engine::new(kind, Path::new("/r")), &e, &[]);
+                let a = args(&cmd);
+                let at = a.iter().position(|s| s == "SENTRY_TOKEN").unwrap();
+                let container = a.iter().position(|s| *s == crate::agents::container("web")).unwrap();
+                assert!(a[at - 1] == "-e" && at < container, "{a:?}");
+                assert!(!a.iter().any(|s| s.contains("sntrys")), "{a:?}");
+                assert!(a.contains(&"URAN_SECRETS=SENTRY_TOKEN".to_string()), "{a:?}");
+                let value = cmd.get_envs().find(|(k, _)| *k == "SENTRY_TOKEN").unwrap().1;
+                assert_eq!(value.unwrap(), "sntrys-0123456789");
+            }
+        }
     }
 
     /// LSP plugin 接在 --settings 之後、使用者參數之前；shell 不帶；沒有語言時不帶

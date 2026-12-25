@@ -4,6 +4,7 @@
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { FlowBrief, FlowList, AgentDetail, ApprovalView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, QuotaWaitView, SlashCommand, SlashCommands, TaskDetail, ThreadList } from "../api/types";
+import { ApprovalLine } from "../components/ApprovalSummary";
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
 import { errText, openStarted, useAgentList, useMounted } from "../components/ChatDialogs";
 import { ChatImages, SentFiles } from "../components/ChatImages";
@@ -85,7 +86,6 @@ import { mentionsOf, NO_MENTIONS, type Mentions } from "../lib/mentions";
 import { APPROVAL_QUERY, go, href, parseRoute, SIDE_APPROVALS } from "../lib/router";
 import { Approvals } from "./Approvals";
 import { actionIcon, actionLabel, chatApprovals, paneApprovals } from "../lib/approvals";
-import { approvalLine } from "../lib/approvalText";
 import { usePageDetail } from "../lib/pageTitle";
 import { clean } from "../lib/text";
 import { nfc } from "../lib/validate";
@@ -1000,7 +1000,7 @@ function ChatApprovalBar({ chat, side, beside }: { chat: ChatView; side: boolean
             <Icon name={actionIcon(a.action, a.summary)} size={14} />
             <span className="ch-appr-act">{clean(actionLabel(a.action))}</span>
             <span className="ch-appr-sum" title={clean(a.summary)}>
-              <Txt value={approvalLine(a)} />
+              <ApprovalLine a={a} />
             </span>
           </li>
         ))}

@@ -203,6 +203,28 @@ describe("核准摘要 → 欄位", () => {
     expect(cut.warnings).toEqual([`還有 ${33 - listed} 個 CI 檔案沒列出來`]);
   });
 
+  it("push：自動掃描的結果是欄位，不是警告；檔名裡的假分隔不影響", () => {
+    const p = parseApproval(find("STATIC SCAN: supply"))!;
+    expect(p.warnings).toEqual([]);
+    expect(p.lead).toBe("推送到 group/app");
+    expect(p.help).toContain("不一定有問題");
+    expect(p.fields.slice(2)).toEqual([
+      { label: "自動掃描", value: "安裝或建置時執行的外部內容 1 處、寫死的秘密 2 處、動態執行程式碼 1 處、測試程式 3 處、1 個檔案沒有掃描" },
+      { label: "掃描到的位置", value: 'package.json:7 (安裝或建置時執行的外部內容)\n"a\\"; b (eval).ts":12 (寫死的秘密)\n還有 2 處', code: true },
+    ]);
+    const clean = parseApproval(find("STATIC SCAN: nothing found"))!;
+    expect(clean.lead).toMatch(/^Force push 到 /);
+    expect(clean.warnings).toHaveLength(1);
+    expect(clean.help).toBeUndefined();
+    expect(clean.fields.at(-1)).toEqual({ label: "自動掃描", value: "沒有要注意的地方" });
+    expect(parseApproval(find("STATIC SCAN: not scanned"))!.fields.at(-1)).toEqual({ label: "自動掃描", value: "沒有掃描 (timed out after 30 s)" });
+    // 不認得的類別、多出來的文字：顯示原文，不當成沒找到
+    const s = find("STATIC SCAN: supply");
+    for (const [a, b] of [["supply 1", "other 1"], ["; push fix", "; ok; push fix"]] as const) {
+      expect(parseApproval({ ...s, summary: s.summary.replace(a, b) })).toBeNull();
+    }
+  });
+
   it("相關 MR：全部列出並標示，標題裡的假欄位不影響", () => {
     const p = parseApproval(find("take over 3"))!;
     expect(p.warnings).toEqual(["1 個 MR 的作者不受信任"]);
@@ -219,7 +241,7 @@ describe("核准摘要 → 欄位", () => {
     expect(parseApproval(find("GLOBAL"))!.warnings).toEqual([]);
     expect(parseApproval(find("GLOBAL"))!.help).toMatch(/^會加到全域清單，/);
     expect(approvalLine(find("GLOBAL"))).toContain("會加到全域清單，");
-    expect(parseApproval(find("@scope/pkg"))).toEqual({ lead: "允許 npm 套件 @scope/pkg", warnings: [], fields: [{ label: "環境", value: "web" }], body: { label: "原因", text: "需要; reason: 測試" } });
+    expect(parseApproval(find("@scope/pkg"))).toEqual({ lead: "允許 npm 套件 @scope/pkg", pkg: { eco: "npm", name: "@scope/pkg" }, warnings: [], fields: [{ label: "環境", value: "web" }], body: { label: "原因", text: "需要; reason: 測試" } });
   });
 
   it("Agent 寫的文字不能假造欄位或藏起警告", () => {

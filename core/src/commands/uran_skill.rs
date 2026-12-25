@@ -484,6 +484,7 @@ pub fn info(store: &Store, env: &Env, agent: &str, session: &str, source: Option
             "package_requests": e.package_requests,
             "packages": packages,
             "forwards": e.forwards,
+            "secrets": e.secrets.iter().map(|(name, about)| json!({"name": name, "about": about})).collect::<Vec<_>>(),
         },
         "gitlab": cfg.gitlab.enabled,
         "github": cfg.github.enabled,
@@ -1033,11 +1034,14 @@ mod tests {
             c.agent.decoys = false;
             c.agent.memory = "6g".into();
             c.gitlab.comment_suffix = "sup3r-s3cret-value".into();
+            let own = c.environments.entry(DEFAULT_ENV.into()).or_default();
+            own.secrets.insert("SENTRY_TOKEN".into(), "read-only".into());
             c.environments.insert(
                 "hidden-env".into(),
                 EnvironmentConfig {
                     slot: 1,
                     domains: vec!["hidden.example.com".into()],
+                    secrets: [("HIDDEN_TOKEN".to_string(), "hidden".to_string())].into(),
                     ..Default::default()
                 },
             );
@@ -1048,10 +1052,14 @@ mod tests {
         let i = get(&env);
         assert_eq!(i["uran"], env!("CARGO_PKG_VERSION"));
         assert_eq!(i["environment"]["name"], DEFAULT_ENV);
+        assert_eq!(
+            i["environment"]["secrets"],
+            json!([{"name": "SENTRY_TOKEN", "about": "read-only"}])
+        );
         assert_eq!(i["settings"], json!({"agent.memory": "6g"}));
         assert_eq!(i["services"][0]["state"], "unknown");
         let text = i.to_string();
-        for hidden in ["decoy", "hidden", "sup3r"] {
+        for hidden in ["decoy", "hidden", "HIDDEN", "sup3r"] {
             assert!(!text.contains(hidden), "{hidden}: {text}");
         }
         env.services = Some(std::sync::Arc::new(|| Some(vec!["egress".into()])));

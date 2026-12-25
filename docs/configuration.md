@@ -396,6 +396,8 @@ flowchart LR
     - 有永久轉送的 Environment 不因閒置停止
     - 增加是放寬：`uran env set` 要 `--yes`，WebUI 要確認
     - agent 以 `request_forward` 經核准加入
+- `secrets` (預設 空)：給 agent 的 secret，`<環境變數名稱> = "<說明>"`，最多 32 個
+    - 以 [`uran env secret`](cli/agents.md#uran-env-secret) 或 WebUI 的環境頁修改；值不在 `settings.toml`，存在 `~/.uran/secrets/env-<Environment>.<名稱>`
 - `slot` (預設 自動分配)：固定 IP 的編號，`default` 為 0，其他為 1..=32
     - 之後不變，不要手動修改
 

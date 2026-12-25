@@ -1121,7 +1121,12 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>, tail: &str) 
         chat.turn_model.as_deref().or(a.model.as_deref()),
         a.confirm_later,
     );
-    let mut cmd = command(ctx, cfg, chat, &session, &args)?;
+    let secrets = super::env_secrets::values(&ctx.home, cfg, &chat.environment)?;
+    // daemon 啟動後才加入的：回合開始前就遮蔽
+    for (_, value) in &secrets {
+        add_secret(value);
+    }
+    let mut cmd = command(ctx, cfg, chat, &session, &args, &secrets)?;
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| Error::io("exec agent", e))?;
     let record = match agent::Session::record(
@@ -1184,6 +1189,7 @@ fn command(
     chat: &Chat,
     session: &str,
     args: &[OsString],
+    secrets: &[(String, String)],
 ) -> Result<std::process::Command> {
     #[cfg(test)]
     if let Some(p) = TEST_PROGRAM.lock().unwrap_or_else(|e| e.into_inner()).clone() {
@@ -1203,6 +1209,7 @@ fn command(
             lsp: &[],
             plugins: &[],
             model: None,
+            secrets,
         },
         args,
     ))
@@ -4856,6 +4863,28 @@ exit 1"#,
         let runs: Vec<&str> = args.split("---\n").collect();
         assert!(runs[0].contains("--session-id\n") && !runs[0].contains("--resume\n"));
         assert!(runs[1].contains(&format!("--resume\n{}\n", c.id)));
+    }
+
+    /// 給 agent 的 secret 沒有值：回合不開始，對話中說明是哪一個；補上後照常，而且開始前就遮蔽
+    #[test]
+    fn a_turn_needs_its_secrets() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f = fake(OK);
+        let e = f.cfg.environments.entry("default".into()).or_default();
+        e.secrets.insert("SENTRY_TOKEN".into(), String::new());
+        let c = new_chat(&f);
+        assert!(turn(&f, &c, "go").unwrap_err().0.contains("SENTRY_TOKEN"));
+        assert!(!f.args.exists(), "claude is not started");
+        let ev = events(&f, &c.id);
+        assert!(
+            ev.last().unwrap().text.as_deref().unwrap().contains("SENTRY_TOKEN"),
+            "{ev:?}"
+        );
+        let file = crate::secrets::env_file("default", "SENTRY_TOKEN");
+        crate::secrets::set(&f.ctx.home, &file, "agent-secret-0987").unwrap();
+        turn(&f, &c, "retry").unwrap();
+        settle(&f, &c.id);
+        assert_eq!(mask_fn("x agent-secret-0987"), "x [secret]");
     }
 
     /// 使用者的文字與標題存入前遮蔽秘密

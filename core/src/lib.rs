@@ -30,6 +30,7 @@ pub mod sanitize;
 pub mod secrets;
 pub mod skill;
 pub mod ssh;
+pub(crate) mod static_scan;
 pub mod tasks;
 pub mod terms;
 pub mod time;

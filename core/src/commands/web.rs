@@ -814,7 +814,7 @@ impl OpClass {
         match op {
             Op::LoginFailed(_) => OpClass::Login,
             Op::CspReport(_) => OpClass::Report,
-            Op::SecretsSet(_) | Op::UpstreamsAdd(_) => OpClass::Secret,
+            Op::SecretsSet(_) | Op::UpstreamsAdd(_) | Op::EnvSecretsSet(_) => OpClass::Secret,
             Op::SshScan(_) => OpClass::Scan,
             Op::ChatsUpload(_) => OpClass::Upload,
             Op::ChatsBrowser(_) => OpClass::Browser,
@@ -1438,6 +1438,8 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::SshScan(a) => super::web_ssh::scan(ctx, actor, a),
         Op::SshAdd(a) => super::web_ssh::add(ctx, mask, actor, a),
         Op::SshRemove(a) => super::web_ssh::remove(ctx, actor, a),
+        Op::EnvSecretsSet(a) => super::env_secrets::set(ctx, mask, actor, a),
+        Op::EnvSecretsUnset(a) => super::env_secrets::unset(ctx, actor, a),
         Op::EnvClaudeSet(a) => super::web_agents::env_claude_set(ctx, mask, actor, a),
         Op::EnvClaudeEdit(a) => super::web_agents::env_claude_edit(ctx, actor, a),
         Op::EnvClaudeEditStop(a) => super::web_agents::env_claude_edit_stop(ctx, actor, a.name.as_str()),
