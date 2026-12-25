@@ -263,8 +263,11 @@ impl Output {
 fn settings_of(ctx: &Context, agent: &str) -> Result<String> {
     let a = entry(&ctx.cfg, agent)?;
     let text = crate::claude::session_settings_text(&ctx.home, &ctx.cfg, agent, None)?;
+    // 環境變數只在啟動時帶入；只留雜湊，不留值
+    let secrets = super::env_secrets::values(&ctx.home, &ctx.cfg, &a.environment)?;
+    let secrets = crate::assets::sha256_hex(format!("{secrets:?}").as_bytes());
     Ok(format!(
-        "{:?} {} {:?}\n{text}",
+        "{:?} {} {:?} {secrets}\n{text}",
         a.model,
         ctx.cfg.agent.telemetry,
         ctx.cfg.agent.lsp_languages(true)
@@ -440,6 +443,7 @@ fn start(ctx: &Context, name: &str) -> Result<Server> {
     let a = entry(&ctx.cfg, name)?;
     let env = a.environment.clone();
     let settings = settings_of(ctx, name)?;
+    let secrets = super::env_secrets::values(&ctx.home, &ctx.cfg, &env)?;
     crate::claude::write_session_settings(&ctx.home, &ctx.cfg, name)?;
     let id = agent::new_session_id();
     let mut cmd = agent::exec_command(
@@ -454,6 +458,7 @@ fn start(ctx: &Context, name: &str) -> Result<Server> {
             lsp: &ctx.cfg.agent.lsp_languages(true),
             plugins: &services::container_plugins(ctx, &env),
             model: a.model.as_deref(),
+            secrets: &secrets,
         },
         &[],
     );
@@ -767,6 +772,35 @@ mod tests {
         run(&ctx, &mut slots, &start);
         assert!(slots["left"].server.is_some() && !file.exists());
         finish(&ctx, "left", slots.remove("left").unwrap().server.unwrap());
+    }
+
+    /// 給 agent 的 secret 只在啟動時帶入：設定、換值、移除後要重新啟動。比對用的設定不含值；讀不到值時不啟動
+    #[test]
+    fn a_changed_agent_secret_restarts_the_server() {
+        let (_t, mut ctx) = setup("tok");
+        let before = settings_of(&ctx, "tok").unwrap();
+        let secrets = [("SENTRY_TOKEN".to_string(), "Sentry".to_string())].into();
+        ctx.cfg.environments.entry("default".into()).or_default().secrets = secrets;
+        assert!(settings_of(&ctx, "tok").is_err(), "no value yet");
+        let file = crate::secrets::env_file("default", "SENTRY_TOKEN");
+        let mut seen = vec![before];
+        for value in ["sntrys-0123456789", "sntrys-9876543210"] {
+            crate::secrets::set(&ctx.home, &file, value).unwrap();
+            let now = settings_of(&ctx, "tok").unwrap();
+            assert!(!now.contains("sntrys") && !seen.contains(&now), "{now}");
+            seen.push(now);
+        }
+
+        let mut slots = BTreeMap::new();
+        let start = fake("exec sleep 60");
+        run(&ctx, &mut slots, &start);
+        let id = slots["tok"].server.as_ref().unwrap().id.clone();
+        run(&ctx, &mut slots, &start);
+        assert_eq!(slots["tok"].server.as_ref().unwrap().id, id, "nothing changed");
+        crate::secrets::set(&ctx.home, &file, "sntrys-5555555555").unwrap();
+        run(&ctx, &mut slots, &start);
+        assert_ne!(slots["tok"].server.as_ref().unwrap().id, id);
+        finish(&ctx, "tok", slots.remove("tok").unwrap().server.unwrap());
     }
 
     /// 設定改變時重新啟動；遠端對話正在進行時先等它安靜。對話有動作時留著 session 紀錄

@@ -160,6 +160,7 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - repo 任何一層的 `.gitattributes` 有 `filter=lfs` 時，提示 LFS 的檔案只是 pointer、不要修改 (只是固定的提示，不含 repo 的內容)
     - commit 只列數量：message 的作者與 email 可偽造
     - repo 內仍可用 `git log` 查看
+- `SINKS.md`：自動靜態掃描 MR 新增與修改的行的結果，見[靜態掃描](#靜態掃描)
 - `DISCUSSION.md`、`CONTEXT-untrusted.md`：由 `fetch_discussion` 寫入
     - `DISCUSSION.md`：觸發者沒有 @bot 的留言與信任的使用者的留言 (含 @bot 的)，是背景、只當參考
     - `CONTEXT-untrusted.md`：只在 `include_untrusted` 時寫
@@ -247,6 +248,21 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - agent repo 的 `refs/remotes/origin/<分支>` 寫成推上去的 commit，不執行 git
     - 從 workspace 起逐層以 fd 開啟，任何一層是 symlink 即失敗；`.git`、`.git/refs` 必須已是目錄
     - 以 `<分支>.lock` 寫好再改名；lock 已存在 (git 正在更新) 時不寫；ref 是 symlink 時只取代連結
+
+## 靜態掃描
+
+checkout MR 與 push 時，`src/sinks.rs` 以 `uran-sinks` 掃描新增與修改的行。使用者看到的行為見[自動掃描](../../../docs/code-analysis.md#自動掃描)。
+
+```
+git diff-tree ─ 變更的檔案與行 ─┐
+git cat-file ─ 原始內容 ─▶ /tmp 的私有目錄 ─▶ uran-sinks (另一個程序) ─▶ 類別、檔名、行號
+```
+
+- **程式與規則**：ast-grep 在 image 內 (`/opt/uran/bin`)；`uran-sinks` 與規則由 compose 唯讀掛在 `/opt/uran/sinks`，和 agent 容器用同一份
+- **輸入**：直接讀 blob，不 checkout。`.gitattributes` 的轉換不生效；symlink、submodule 與檔名含控制字元的不掃，算進 `unscanned`
+- **掃描程序**：不繼承環境變數，限制時間、記憶體、輸出與暫存檔的大小，一次只掃一個；逾時停掉整個 process group
+- **oberon 的記憶體**：所有子指令啟動時先設 `PR_SET_DUMPABLE = 0`，做不到就不啟動。同 uid 的程序讀不到 token
+- **失敗**：回報原因，不影響 checkout 與 push
 
 ## GitHub
 

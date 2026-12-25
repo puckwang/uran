@@ -93,7 +93,7 @@ export interface NoticeView {
   id: number;
   created: string;
   agent: string;
-  kind: "action" | "rule" | "parent" | "grant" | "secret" | "secret_allowed" | "secret_pushed" | "key_shape" | "draft" | "dispatch" | "dispatch_dropped" | "schedule" | "flow" | "wake" | "held" | "background" | string;
+  kind: "action" | "rule" | "parent" | "grant" | "secret" | "secret_allowed" | "secret_pushed" | "key_shape" | "static_scan" | "draft" | "dispatch" | "dispatch_dropped" | "schedule" | "flow" | "wake" | "held" | "background" | string;
   text: string;
   approval_id?: number;
   /** 相關核准的狀態 (主對話的核准在 `pending` 時可取消) */
@@ -126,6 +126,10 @@ export interface AgentView {
   configured: boolean;
   /** 頭像的圖示 (lib/agentColor 的 AGENT_ICONS)；null 為名稱的第一個字 */
   icon?: string | null;
+  /** 頭像的顏色 (lib/agentColor 的 AGENT_COLORS)；null 或省略為由名稱決定 */
+  color?: string | null;
+  /** 頭像只有圖示、沒有底色；省略為圓框 */
+  icon_only?: boolean;
   /** 開著的工作模式 (`coordinate`、`tasks`；對話一律開著)；舊版 core 沒有這個欄位 */
   modes?: string[];
   /** 開著遠端控制時才有；舊版 core 沒有這個欄位 */
@@ -435,6 +439,8 @@ export interface Responses {
   "GET /api/chats/commands": SlashCommands;
   "POST /api/chats/send-now": Record<string, never>;
   "GET /api/chats/browser": BrowserView;
+  "POST /api/chats/browser/hold": Record<string, never>;
+  "POST /api/chats/browser/input": Record<string, never>;
   "POST /api/chats/start": ChatStarted;
   "POST /api/chats/send": Record<string, never>;
   "POST /api/chats/stop": Record<string, never>;
@@ -583,6 +589,10 @@ export interface AgentDetail {
   effort?: string | null;
   /** 頭像的圖示；null 為名稱的第一個字 */
   icon?: string | null;
+  /** 頭像的顏色 (lib/agentColor 的 AGENT_COLORS)；null 或省略為由名稱決定 */
+  color?: string | null;
+  /** 頭像只有圖示、沒有底色；省略為圓框 */
+  icon_only?: boolean;
   /** 同時執行的任務回合上限 (1 到 8) */
   parallel?: number;
   /** 自動壓縮：0 關閉；null 為開啟 */
@@ -668,6 +678,8 @@ export interface EnvironmentView {
   forwards: number[];
   /** SSH 登入的 key (以 /api/environments/ssh/add、remove 變更) */
   ssh: SshKeyView[];
+  /** 給 Agent 的 secret，不含值 (以 /api/environments/secrets/set、unset 變更) */
+  secrets: EnvSecretView[];
   /** Environment 層的 settings.json (與全域合併後成為容器內的 ~/.claude/settings.json) */
   settings?: string;
   /** 「讓 Agent 修改」的狀態；沒有時為 null */
@@ -701,6 +713,14 @@ export interface EnvComponentsSet {
   update: boolean;
   crates_io: boolean;
   allow_recent: boolean;
+}
+
+export interface EnvSecretView {
+  /** 環境變數的名稱 */
+  name: string;
+  about: string;
+  /** 值讀得到；false 時這個環境的回合不會開始 */
+  ready: boolean;
 }
 
 export interface SshKeyView {
@@ -748,7 +768,7 @@ export interface ClaudeProposal {
 }
 
 /** POST /api/environments/save (不含永久轉送：由轉送的 API 變更) */
-export type EnvironmentSave = Omit<EnvironmentView, "components" | "components_job" | "crates_io" | "effective_domains" | "effective_packages" | "agents" | "container" | "forwards" | "ssh" | "settings" | "claude_edit">;
+export type EnvironmentSave = Omit<EnvironmentView, "components" | "components_job" | "crates_io" | "effective_domains" | "effective_packages" | "agents" | "container" | "forwards" | "ssh" | "secrets" | "settings" | "claude_edit">;
 
 export interface AutoRunView {
   run_id: number;
@@ -1489,6 +1509,10 @@ export interface BrowserView {
   shown: string;
   /** 你選了這個分頁；否則是最後開的 */
   picked: boolean;
+  /** 你接手中，Agent 的瀏覽器操作停住 */
+  held: boolean;
+  /** 可以接手 */
+  holdable: boolean;
   width: number;
   height: number;
   data: string | null;
@@ -1980,6 +2004,8 @@ export interface UsageStatsView {
   session_count: number;
   models: { model: string; tokens: TokenCounts; cost_micro_usd: number }[];
   tools: { tool: string; count: number; failures: number }[];
+  /** 每個 Agent 的每個 skill 一筆 (最多 200)；count 含 typed (使用者輸入 /名稱) 與 failures */
+  skills: { agent: string; skill: string; count: number; typed: number; failures: number; last_ms: number }[];
 }
 
 export interface TraceView {

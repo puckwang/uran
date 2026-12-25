@@ -1,22 +1,28 @@
 //! 瀏覽器畫面 (`chats.browser`，`docs/web/chats.md`「瀏覽器畫面」)：使用者打開時，把這段對話的 Agent 正在用的
-//! Chromium 畫面從容器傳到 WebUI。只看；沒有打開時容器內沒有程式在讀。
+//! Chromium 畫面從容器傳到 WebUI；沒有打開時容器內沒有程式在讀。
 //!
 //! 每段對話一個 `exec -i <容器> node /opt/uran/browser-view.cjs <session>`，逐行輸出畫面，這裡只留最新的一張。
 //! WebUI 每次輪詢就往它的 stdin 寫一行 (空的，或使用者選的分頁)；10 秒沒有輪詢它自己結束。
+//!
+//! 接手 (`chats.browser_hold`)：容器內的程式停住操作這個瀏覽器的 Playwright，再把使用者的滑鼠與鍵盤
+//! (`chats.browser_input`) 送給畫面上的分頁。輸入的內容可能是密碼：不寫稽核、log 與對話，錯誤訊息也不帶。
 //!
 //! 畫面由容器提供 (不可信)：只收 JPEG，大小與寬高有上限，不存檔，也不寫進對話。
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
-use uran_web_proto::chats::{BrowserRead, BrowserTab, BrowserView, is_tab_id};
+use serde_json::json;
+use uran_web_proto::Username;
+use uran_web_proto::chats::{BrowserHold, BrowserInput, BrowserRead, BrowserTab, BrowserView, is_tab_id};
 
-use super::web::{OpResult, internal, to_value};
+use super::web::{OpResult, audit_first, internal, to_value};
 use super::{Context, agent, chat_images};
 use crate::error::Result;
 use crate::tasks::Store;
@@ -35,6 +41,10 @@ const MAX_TEXT: usize = 200;
 const MAX_TABS: usize = 20;
 /// 結束後 (容器沒在執行、舊的 image) 隔多久才再試
 const RETRY: Duration = Duration::from_secs(3);
+/// 還沒寫進容器的行數：容器內的程式不讀時，滿了就結束它
+const MAX_QUEUE: usize = 128;
+/// 你按「接手」後，容器要在這麼久以內回報已接手
+const GRANT: Duration = Duration::from_secs(10);
 
 /// 容器輸出的一行
 #[derive(Deserialize)]
@@ -46,6 +56,10 @@ struct Line {
     shown: String,
     #[serde(default)]
     picked: bool,
+    #[serde(default)]
+    held: bool,
+    #[serde(default)]
+    holdable: bool,
     /// 沒有時只有分頁變了，畫面不變
     #[serde(default)]
     data: Option<String>,
@@ -56,9 +70,26 @@ struct Viewer {
     started: Instant,
     /// 最近一次輪詢
     read: Instant,
-    stdin: ChildStdin,
+    /// 由另一個 thread 寫進容器：它不讀時不會卡住其他對話
+    stdin: SyncSender<String>,
+    child: Arc<Mutex<Child>>,
     latest: Arc<Mutex<BrowserView>>,
     ended: Arc<std::sync::atomic::AtomicBool>,
+    /// 你按了「接手」、容器還沒回報：沒有它時不認容器說的已接手 (容器的輸出不可信)
+    grant: Arc<Mutex<Option<Instant>>>,
+    returned: Returned,
+}
+
+/// 接手結束時呼叫 (使用者交還，或畫面、瀏覽器、回合先結束)
+type Returned = Arc<dyn Fn() + Send + Sync>;
+
+impl Viewer {
+    fn write(&self, line: String) -> std::result::Result<(), String> {
+        self.stdin.try_send(line).map_err(|_| {
+            let _ = lock(&self.child).kill();
+            "the browser view ended".to_string()
+        })
+    }
 }
 
 static VIEWERS: Mutex<BTreeMap<String, Viewer>> = Mutex::new(BTreeMap::new());
@@ -111,6 +142,8 @@ fn parse(line: &[u8], last: &BrowserView) -> Option<BrowserView> {
         return last.open.then(|| BrowserView {
             tabs,
             picked: l.picked,
+            held: l.held,
+            holdable: l.holdable,
             ..last.clone()
         });
     };
@@ -123,23 +156,42 @@ fn parse(line: &[u8], last: &BrowserView) -> Option<BrowserView> {
         tabs,
         shown: l.shown,
         picked: l.picked,
+        held: l.held,
+        holdable: l.holdable,
         width,
         height,
         data: Some(crate::sanitize::base64(&bytes)),
     })
 }
 
-fn start(mut cmd: Command, session: &str) -> std::io::Result<Viewer> {
+fn start(mut cmd: Command, session: &str, returned: impl Fn() + Send + Sync + 'static) -> std::io::Result<Viewer> {
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
-    let stdin = child.stdin.take().expect("piped");
+    let mut pipe = child.stdin.take().expect("piped");
+    let (stdin, lines) = sync_channel::<String>(MAX_QUEUE);
+    std::thread::spawn(move || {
+        for line in lines {
+            if pipe.write_all(line.as_bytes()).and_then(|()| pipe.flush()).is_err() {
+                break;
+            }
+        }
+    });
     let mut out = BufReader::new(child.stdout.take().expect("piped"));
     let latest = Arc::new(Mutex::new(BrowserView::default()));
     let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (to, done) = (latest.clone(), ended.clone());
+    let child = Arc::new(Mutex::new(child));
+    let grant = Arc::new(Mutex::new(None::<Instant>));
+    let returned: Returned = Arc::new(returned);
+    let (to, done, exec, granted, over) = (
+        latest.clone(),
+        ended.clone(),
+        child.clone(),
+        grant.clone(),
+        returned.clone(),
+    );
     std::thread::spawn(move || {
         let mut line = Vec::new();
         loop {
@@ -151,25 +203,43 @@ fn start(mut cmd: Command, session: &str) -> std::io::Result<Viewer> {
                 Ok(_) => {}
             }
             let last = lock(&to).clone();
-            if let Some(v) = parse(&line, &last) {
-                *lock(&to) = v;
+            let Some(mut v) = parse(&line, &last) else { continue };
+            // 解析時你可能剛按了交還：以現在的為準
+            let mut now = lock(&to);
+            v.held = v.held && (now.held || lock(&granted).take().is_some_and(|t| t.elapsed() < GRANT));
+            let ended = now.held && !v.held;
+            *now = v;
+            drop(now);
+            if ended {
+                over();
             }
         }
-        let _ = child.kill();
-        let _ = child.wait();
-        *lock(&to) = BrowserView {
-            seq: SEQ.fetch_add(1, Ordering::Relaxed),
-            ..BrowserView::default()
-        };
+        let mut exec = lock(&exec);
+        let _ = exec.kill();
+        let _ = exec.wait();
+        drop(exec);
+        let last = std::mem::replace(
+            &mut *lock(&to),
+            BrowserView {
+                seq: SEQ.fetch_add(1, Ordering::Relaxed),
+                ..BrowserView::default()
+            },
+        );
         done.store(true, Ordering::Relaxed);
+        if last.held {
+            over();
+        }
     });
     Ok(Viewer {
         session: session.to_string(),
         started: Instant::now(),
         read: Instant::now(),
         stdin,
+        child,
         latest,
         ended,
+        grant,
+        returned,
     })
 }
 
@@ -235,16 +305,24 @@ pub(super) fn read(ctx: &Context, a: &BrowserRead) -> OpResult {
         if all.len() >= MAX_VIEWERS {
             return Err(format!("{MAX_VIEWERS} browser views are already open; close one first"));
         }
-        let v = start(command(ctx, &chat.environment, &session).map_err(internal)?, &session)
-            .map_err(|e| internal(crate::error::Error::io("exec", e)))?;
+        let (home, chat_id) = (ctx.home.clone(), id.to_string());
+        let returned = move || {
+            if let Ok(a) = crate::audit::Audit::open_host(&home.root) {
+                a.record("chat", json!({"action": "browser_return", "chat": chat_id}));
+            }
+        };
+        let v = start(
+            command(ctx, &chat.environment, &session).map_err(internal)?,
+            &session,
+            returned,
+        )
+        .map_err(|e| internal(crate::error::Error::io("exec", e)))?;
         all.insert(id.to_string(), v);
     }
     let v = all.get_mut(id).ok_or("the browser view ended")?;
     v.read = Instant::now();
-    let _ = v
-        .stdin
-        .write_all(format!("{pick}\n").as_bytes())
-        .and_then(|()| v.stdin.flush());
+    // 滿了就會結束，下一次輪詢看得到
+    let _ = v.write(format!("{pick}\n"));
     let latest = lock(&v.latest);
     let mut view = BrowserView {
         data: None,
@@ -255,6 +333,73 @@ pub(super) fn read(ctx: &Context, a: &BrowserRead) -> OpResult {
     }
     drop(latest);
     to_value(view)
+}
+
+/// 使用者正在接手這個 session 的瀏覽器
+pub(super) fn held(session: &str) -> bool {
+    lock(&VIEWERS)
+        .values()
+        .any(|v| v.session == session && lock(&v.latest).held)
+}
+
+/// 正在看的畫面
+fn viewing<T>(id: &str, f: impl FnOnce(&Viewer) -> std::result::Result<T, String>) -> std::result::Result<T, String> {
+    let all = lock(&VIEWERS);
+    let v = all.get(id).filter(|v| !v.ended.load(Ordering::Relaxed));
+    f(v.ok_or("the browser view is not open")?)
+}
+
+/// 接手或交還。接手要等容器回報 `held`；交還立即生效，不等容器
+pub(super) fn hold(ctx: &Context, actor: &Username, a: &BrowserHold) -> OpResult {
+    let id = a.id.as_str();
+    if !a.hold {
+        return viewing(id, give_back).map(|()| json!({}));
+    }
+    let can = |v: &Viewer| {
+        if lock(&v.latest).holdable {
+            Ok(())
+        } else {
+            Err("this browser cannot be taken over: the program driving it was not found".to_string())
+        }
+    };
+    // 不能接手的不寫稽核
+    viewing(id, can)?;
+    audit_first(
+        ctx,
+        "chat",
+        Some(actor),
+        json!({"action": "browser_hold", "chat": id, "loosening": true}),
+    )?;
+    viewing(id, |v| can(v).and_then(|()| take_over(v)))?;
+    Ok(json!({}))
+}
+
+fn take_over(v: &Viewer) -> std::result::Result<(), String> {
+    *lock(&v.grant) = Some(Instant::now());
+    v.write(format!("{}\n", json!({"hold": true})))
+}
+
+fn give_back(v: &Viewer) -> std::result::Result<(), String> {
+    let mut now = lock(&v.latest);
+    *lock(&v.grant) = None;
+    let was = std::mem::take(&mut now.held);
+    drop(now);
+    if was {
+        (v.returned)();
+    }
+    v.write(format!("{}\n", json!({"hold": false})))
+}
+
+/// 接手時的操作
+pub(super) fn input(a: &BrowserInput) -> OpResult {
+    let line = serde_json::to_string(&json!({"tab": a.tab, "input": a.events})).map_err(|_| "invalid input")?;
+    viewing(a.id.as_str(), |v| {
+        if !lock(&v.latest).held {
+            return Err("take over the browser first".into());
+        }
+        v.write(format!("{line}\n"))
+    })?;
+    Ok(json!({}))
 }
 
 #[cfg(test)]
@@ -362,6 +507,100 @@ mod tests {
         assert!(parse(&l).is_none());
     }
 
+    /// 收到什麼就輸出什麼的「容器」：以 `write` 送它要回報的內容
+    fn echo() -> (Viewer, Arc<AtomicU64>) {
+        let n = Arc::new(AtomicU64::new(0));
+        let count = n.clone();
+        let v = start(Command::new("cat"), "0123456789abcdef", move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+        (v.unwrap(), n)
+    }
+
+    /// 容器回報 `held`，等 core 讀到
+    fn report(v: &Viewer, held: bool) -> bool {
+        let mut l: serde_json::Value = serde_json::from_slice(&line(JPEG)).unwrap();
+        l["held"] = held.into();
+        l["holdable"] = true.into();
+        let seq = lock(&v.latest).seq;
+        v.write(format!("{l}\n")).unwrap();
+        wait(|| lock(&v.latest).seq != seq);
+        lock(&v.latest).held
+    }
+
+    fn wait(done: impl Fn() -> bool) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < until, "timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// 容器自己說已接手的不算：要使用者按過接手，而且每按一次只算一次；結束時一定記到
+    #[test]
+    fn only_the_user_starts_a_takeover_and_its_end_is_always_reported() {
+        let (v, ended) = echo();
+        let n = || ended.load(Ordering::Relaxed);
+        for held in [true, false, true, false] {
+            assert!(!report(&v, held));
+        }
+        assert_eq!(n(), 0);
+        // 按了接手：容器回報後才算
+        take_over(&v).unwrap();
+        assert!(!report(&v, false));
+        assert!(report(&v, true) && report(&v, true));
+        // 容器回報結束後不能自己再開始
+        assert!(!report(&v, false));
+        wait(|| n() == 1);
+        assert!(!report(&v, true));
+        // 你按了交還：立即生效，容器說還在接手也不算
+        take_over(&v).unwrap();
+        assert!(report(&v, true));
+        give_back(&v).unwrap();
+        assert_eq!(n(), 2);
+        assert!(!report(&v, true));
+        // 太久以前按的不算
+        *lock(&v.grant) = Instant::now().checked_sub(GRANT);
+        assert!(!report(&v, true));
+        // 接手中程式就結束
+        take_over(&v).unwrap();
+        assert!(report(&v, true));
+        let _ = lock(&v.child).kill();
+        wait(|| v.ended.load(Ordering::Relaxed) && n() == 3);
+    }
+
+    /// 容器內的程式不讀：不卡住，滿了就結束
+    #[test]
+    fn a_stuck_program_is_ended_without_blocking() {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("60");
+        let v = start(cmd, "0123456789abcdef", || {}).unwrap();
+        let begin = Instant::now();
+        let big = "x".repeat(64 * 1024);
+        assert!((0..MAX_QUEUE + 8).any(|_| v.write(big.clone()).is_err()));
+        wait(|| v.ended.load(Ordering::Relaxed));
+        assert!(begin.elapsed() < Duration::from_secs(10));
+    }
+
+    /// 沒有打開、不能接手或沒有接手時都不送
+    #[test]
+    fn input_needs_a_takeover() {
+        let id = "0f8fad5b-d9cb-469f-a165-70867728950f";
+        let input: BrowserInput =
+            serde_json::from_value(json!({"id": id, "tab": TAB, "events": [{"type": "text", "text": "hunter2"}]}))
+                .unwrap();
+        assert_eq!(super::input(&input).unwrap_err(), "the browser view is not open");
+        let (mut v, _) = echo();
+        v.session = "00000000000000aa".into();
+        lock(&VIEWERS).insert(id.into(), v);
+        assert_eq!(super::input(&input).unwrap_err(), "take over the browser first");
+        assert!(!held("00000000000000aa"));
+        lock(&lock(&VIEWERS)[id].latest).held = true;
+        assert!(super::input(&input).is_ok());
+        assert!(held("00000000000000aa") && !held("00000000000000ab"));
+        lock(&VIEWERS).remove(id);
+    }
+
     #[test]
     fn keeps_the_latest_frame_and_ends_with_the_program() {
         let mut cmd = Command::new("/bin/sh");
@@ -372,9 +611,9 @@ mod tests {
             "sh",
             &l,
         ]);
-        let mut v = start(cmd, "0123456789abcdef").unwrap();
+        let v = start(cmd, "0123456789abcdef", || {}).unwrap();
         assert!(!lock(&v.latest).open);
-        v.stdin.write_all(b"\n").unwrap();
+        v.write("\n".into()).unwrap();
         let wait = |what: &str, ok: &dyn Fn() -> bool| {
             let t = Instant::now();
             while !ok() {
@@ -384,7 +623,7 @@ mod tests {
         };
         wait("frame", &|| lock(&v.latest).open);
         let seq = lock(&v.latest).seq;
-        v.stdin.write_all(b"\n").unwrap();
+        v.write("\n".into()).unwrap();
         wait("end", &|| v.ended.load(Ordering::Relaxed));
         // 結束後不留著舊畫面，編號仍往前
         assert!(!lock(&v.latest).open && lock(&v.latest).seq > seq);
@@ -395,7 +634,7 @@ mod tests {
     fn an_endless_line_ends_the_view() {
         let mut cmd = Command::new("/bin/sh");
         cmd.args(["-c", "exec head -c 3000000 /dev/zero"]);
-        let v = start(cmd, "0123456789abcdef").unwrap();
+        let v = start(cmd, "0123456789abcdef", || {}).unwrap();
         let t = Instant::now();
         while !v.ended.load(Ordering::Relaxed) {
             assert!(t.elapsed() < Duration::from_secs(10));

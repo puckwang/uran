@@ -88,11 +88,14 @@ pub(crate) fn resolve_thread(agent: &str, resolved: bool, discussion: &str, item
     format!("{agent} wants to {verb} the thread {discussion} on {item}")
 }
 
-/// `change`：送出的欄位 (JSON)
+/// 修改內容 (JSON) 在摘要中的字元數上限：加上 Agent 與 MR、Issue 的名稱仍在 [`MAX_SUMMARY`] 內
+const MAX_CHANGE: usize = 1500;
+
+/// `change`：送出的欄位 (JSON)；放不下時結尾標 [`crate::permits::CUT`]
 pub(crate) fn update(agent: &str, item: &str, change: &serde_json::Value) -> String {
     format!(
         "{agent} wants to update {item}: {}",
-        summary_line(&change.to_string(), 400)
+        summary_line(&change.to_string(), MAX_CHANGE)
     )
 }
 
@@ -341,6 +344,11 @@ mod tests {
             f.extend((0..n).map(|i| format!("ci/{i}-{}.gitlab-ci.yml", "x".repeat(40))));
             f
         };
+        let scan_note = |scan: serde_json::Value| {
+            crate::static_scan::StaticScan::take(&mut serde_json::json!({"static_scan": scan}), |_| None)
+                .unwrap()
+                .approval_note(MAX_SUMMARY)
+        };
         let related = |n: usize, untrusted: bool| crate::commands::daemon::related_sample(n, untrusted);
         let rows: Vec<(&str, &str, String)> = vec![
             (
@@ -396,6 +404,15 @@ mod tests {
                     "main",
                     issue,
                     &serde_json::json!({"project_id": 7, "iid": 7, "add_labels": ["bug"], "remove_labels": [], "state": "close"}),
+                ),
+            ),
+            (
+                "label",
+                "main",
+                update(
+                    "main",
+                    mr,
+                    &serde_json::json!({"add_labels": ["type::bug", "後端"], "remove_labels": ["triage"]}),
                 ),
             ),
             (
@@ -618,6 +635,28 @@ mod tests {
                            0123456789ab, (a path that contains a secret) in merge commit ba9876543210, … and 1 more"
                         .into(),
                 }]) + &push("fix", sha, "group/app", Some(3)),
+            ),
+            (
+                "push ci",
+                "main",
+                scan_note(serde_json::json!({
+                    "counts": {"supply": 1, "secret": 2, "eval": 1}, "tests": {"sql": 3}, "unscanned": 1,
+                    "hits": [{"cat": "supply", "file": "package.json", "line": 7, "test": false},
+                             {"cat": "secret", "file": "a\"; b (eval).ts", "line": 12, "test": false},
+                             {"cat": "sql", "file": "tests/a.ts", "line": 3, "test": true}],
+                })) + &push("fix", sha, "group/app", Some(3)),
+            ),
+            (
+                "push ci",
+                "main",
+                push_notes(&[PushNote::Force { old: sha }])
+                    + &scan_note(serde_json::json!({"counts": {}, "tests": {}, "unscanned": 0, "hits": []}))
+                    + &push("clean", sha, "group/app", Some(3)),
+            ),
+            (
+                "push ci",
+                "main",
+                scan_note(serde_json::json!({"error": "timed out after 30 s"})) + &push("slow", sha, "group/app", Some(3)),
             ),
             (
                 "flow",

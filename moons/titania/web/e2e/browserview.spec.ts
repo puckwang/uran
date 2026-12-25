@@ -130,3 +130,53 @@ test("瀏覽器畫面：預設在右邊，可換到上方並記住，與 Thread 
   await inside.getByRole("button", { name: "關閉瀏覽器畫面" }).click();
   await expect(main.getByRole("button", { name: "對話操作" })).toBeFocused();
 });
+
+test("接手瀏覽器：先提醒，滑鼠、鍵盤、貼上與中文都送出，交還後不再送", async ({ page }) => {
+  track(page);
+  await page.goto("/");
+  await page.getByLabel("帳號").fill("uran");
+  await page.getByLabel("密碼").fill("correct horse battery");
+  await page.getByRole("button", { name: "登入" }).click();
+  await expect(page.locator("#main")).toBeVisible();
+  const { id } = (await (await page.request.get("/__e2e/images")).json()) as { id: string };
+  const sent: { type: string; text?: string; key?: string; count?: number }[] = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/chats/browser/input")) {
+      const b = r.postDataJSON();
+      expect([b.id, b.tab]).toEqual([id, "A".repeat(32)]);
+      sent.push(...b.events);
+    }
+  });
+  await page.goto(`/#/chats/${id}`);
+  await page.getByRole("button", { name: "對話操作" }).click();
+  await page.getByRole("menuitemcheckbox", { name: "瀏覽器畫面" }).click();
+  const pane = page.getByRole("region", { name: "瀏覽器畫面" });
+  await pane.getByRole("button", { name: "接手", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "接手瀏覽器" });
+  await expect(dialog).toContainText("只用測試帳號");
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await expect(pane.getByRole("button", { name: "放大瀏覽器畫面" })).toBeVisible();
+  await pane.getByRole("button", { name: "接手", exact: true }).click();
+  await dialog.getByRole("button", { name: "接手" }).click();
+  await expect(pane).toContainText("你在操作，Agent 的瀏覽器暫停中");
+
+  const input = pane.getByRole("textbox", { name: /^操作頁面/ });
+  await expect(input).toBeFocused();
+  await input.dblclick();
+  await page.keyboard.type("a1");
+  await page.keyboard.insertText("密碼");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await page.mouse.wheel(0, 200);
+  await expect.poll(() => sent.at(-1)?.type).toBe("wheel");
+  const brief = sent.filter((e) => e.type !== "move").map((e) => e.text ?? e.key ?? `${e.type}${e.count ?? ""}`);
+  expect(brief).toEqual(["down1", "up1", "down2", "up2", "a", "1", "密碼", "Tab", "Enter", "wheel"]);
+  // 沒有留在畫面上
+  await expect(input).toHaveValue("");
+  // F6 離開到「交還」
+  await input.press("F6");
+  await expect(pane.getByRole("button", { name: "交還" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(input).toHaveCount(0);
+  await expect(pane.getByRole("button", { name: "放大瀏覽器畫面" })).toBeVisible();
+});

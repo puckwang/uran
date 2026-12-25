@@ -107,6 +107,8 @@
     - [說明](agents.md#uran-forward)
 - `uran env list|add|remove|rename|set|assign`、`claude <名稱> show|edit|stop|review`、`components <名稱> list|add|remove|update`：Environment：agent 容器、網域與套件白名單、生命週期、Claude 設定、環境元件
     - [說明](agents.md#uran-env)
+- `uran env secret list <環境>|set <環境> <名稱> [--about 說明]|unset <環境> <名稱>`：以環境變數給 agent 的 secret
+    - [說明](agents.md#uran-env-secret)
 - `uran status`：容器狀態、開著的 session 數
     - portia 為 `unhealthy`：稽核寫不進去，套件請求全部拒絕；清出磁碟空間後自動恢復，否則 `uran down` 後 `uran start`
     - agent image 的建置時間與 Claude Code、Playwright 版本與 Chromium build 編號

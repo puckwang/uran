@@ -57,3 +57,8 @@ export function takeAsked(chat: string, seq: number): boolean {
   opened.set(chat, seq);
   return true;
 }
+
+/** 要寫進訊息的網址 (不含參數)。標題是網頁寫的，不放進你的訊息：沒有網址時為 null */
+export function pageUrl(t: Pick<BrowserTab, "url">): string | null {
+  return /^https?:\/\//.test(t.url) ? pageLabel({ url: t.url, title: "" }) : null;
+}

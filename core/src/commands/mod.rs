@@ -27,6 +27,7 @@ mod confirmations;
 pub mod daemon;
 pub(crate) mod decoy;
 pub mod env_components;
+pub mod env_secrets;
 pub mod envs;
 pub(crate) mod flows;
 mod forward;

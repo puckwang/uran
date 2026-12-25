@@ -311,8 +311,8 @@ flowchart LR
     - 新增或改成 `*` 屬於放寬；在 WebUI 的 Agent 頁改，Agent 不能自己改。tool 清單下一個 session 生效
 - `thread_depth` (預設 `1`)：Thread 最多幾層，1..=3；`1` 為 Thread 不再開 Thread。以整棵樹最上層主對話的 Agent 為準 (見 [Thread 的層數](web/threads.md#層數))。變大屬於放寬
 - `effort` (省略為 Claude Code 的預設)：`low`、`medium`、`high`、`xhigh`、`max` 之一，以 `CLAUDE_CODE_EFFORT_LEVEL` 寫進 session.json 的 `env`，session 與回合都帶；可用的值依 Claude Code 的版本
-- `approves` (省略為預設：下列全部，扣掉 `push_force`、`package`、`claude_files`)：它的主對話可以代你核准 Thread 的哪些請求 ([`approve_request`](mcp-tools.md#thread))，空清單為關閉。WebUI 的 Agent 頁可改；多了名稱屬於放寬
-    - GitLab：`comment`、`create_mr`、`issue_update`、`mr_update`、`clone`、`mr_approve` (MR 的 approve)、`comment_any` (任意 MR、Issue 的留言)、`read_mr` (讀範圍外的 MR)、`related_mrs`、`reply` (以 bot 回覆)
+- `approves` (省略為預設：下列全部，扣掉 `push_force`、`label_any`、`package`、`claude_files`)：它的主對話可以代你核准 Thread 的哪些請求 ([`approve_request`](mcp-tools.md#thread))，空清單為關閉。WebUI 的 Agent 頁可改；多了名稱屬於放寬
+    - GitLab：`comment`、`create_mr`、`issue_update`、`mr_update`、`clone`、`mr_approve` (MR 的 approve)、`comment_any` (任意 MR、Issue 的留言)、`label_any` (任意 MR、Issue 的 label)、`read_mr` (讀範圍外的 MR)、`related_mrs`、`reply` (以 bot 回覆)
     - push 依要核准的原因：`push` (改 CI 檔)、`push_ask` (權限設為詢問)、`push_initial` (空專案的第一次)、`push_large` (大量變更)、`push_foreign` (別人的分支)、`push_force` (force push，含以 Bash 執行的，以及刪除或覆寫遠端分支的)；有多個原因時每個都要列
     - 其他：`claim`、`transfer`、`forward`、`package` (含 Bash 指令臨時換套件來源)、`ask` (`request_approval`)
     - 權限詢問：`bash`、`edit` (Edit、Write、NotebookEdit)、`web` (WebFetch、WebSearch)、`mcp` (MCP tool)、`tool` (其他 tool)、`claude_files` (碰到 `CLAUDE.md`、`.claude/`，或檔案路徑是相對路徑的)；只允許那一次。同時符合幾類時每一類都要列，例如 Bash 的 force push 要 `bash` 與 `push_force`。push、套件工具的指令含變數、命令替換、大括號、萬用字元或 `xargs` 時看不出選項，也分別要 `push_force`、`package`
@@ -332,7 +332,9 @@ flowchart LR
     | `peers` | 布林 | `false` | 同一棵樹的 Thread 可以[互傳訊息](web/threads.md#互傳訊息) |
 
 - `confirm_later` (省略為 `true`)：可以把先做的決定記成[待確認](web/confirmations.md)；`false` 時 tool 不列出，已記下的仍可處理。在 WebUI 的 Agent 頁改，下一個回合生效，兩個方向都不算放寬
-- `icon` (預設 無)：WebUI 頭像的圖示，`bot`、`term`、`branch`、`shield`、`doc`、`globe`、`wand`、`chart`、`server`、`key`、`star`、`bolt`、`bug`、`rocket`、`book`、`eye` 之一；無為名稱的第一個字
+- `icon` (預設 無)：WebUI 頭像的圖示，`bot`、`term`、`branch`、`shield`、`doc`、`globe`、`wand`、`chart`、`server`、`key`、`star`、`bolt`、`bug`、`rocket`、`book`、`eye`、`chat`、`home`、`box`、`sun`、`moon`、`tool`、`flow`、`diamond`、`heart`、`flame`、`leaf`、`tree`、`mountain`、`cloud`、`umbrella`、`planet`、`cat`、`paw`、`fish`、`feather`、`ghost`、`smile`、`crown`、`gift`、`cup`、`music`、`headphones`、`gamepad`、`puzzle`、`palette`、`camera`、`bulb`、`flask`、`target`、`compass`、`map`、`anchor`、`flag`、`mail`、`plane` 之一；無為名稱的第一個字
+- `color` (預設 無)：WebUI 頭像的顏色，`blue`、`violet`、`fuchsia`、`rose`、`orange`、`amber`、`green`、`teal`、`indigo`、`sky`、`cyan`、`lime`、`pink`、`red`、`brown`、`gray` 之一；無為由名稱決定
+- `icon_only` (預設 `false`)：WebUI 頭像只有圖示上色；`false` 為圓框底色加白色圖示
 - `parallel` (預設 `1`)：同時執行的任務回合上限，1..=8
     - 計入這個 Agent 所有還沒結束的任務回合 (WebUI 開始的、批次分派的)；互動的對話不算
     - 開始任務時已達上限則拒絕；[批次分派](tasks.md#批次分派)超過的排隊，前面的結束後依序開始
@@ -398,6 +400,8 @@ flowchart LR
     - 有永久轉送的 Environment 不因閒置停止
     - 增加是放寬：`uran env set` 要 `--yes`，WebUI 要確認
     - agent 以 `request_forward` 經核准加入
+- `secrets` (預設 空)：給 agent 的 secret，`<環境變數名稱> = "<說明>"`，最多 32 個
+    - 以 [`uran env secret`](cli/agents.md#uran-env-secret) 或 WebUI 的環境頁修改；值不在 `settings.toml`，存在 `~/.uran/secrets/env-<Environment>.<名稱>`
 - `slot` (預設 自動分配)：固定 IP 的編號，`default` 為 0，其他為 1..=32
     - 之後不變，不要手動修改
 

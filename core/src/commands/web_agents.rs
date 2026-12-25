@@ -118,6 +118,8 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
                 stuck_task: stuck,
                 configured: cfg.agents.contains_key(name),
                 icon: entry.and_then(|a| a.icon.clone()),
+                color: entry.and_then(|a| a.color.clone()),
+                icon_only: entry.is_some_and(|a| a.icon_only),
                 modes: entry.map(|a| a.modes.clone()).unwrap_or_default(),
                 coordinates: entry
                     .map(|a| a.coordinates.iter().map(|n| mask.field(n)).collect())
@@ -186,6 +188,8 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         approves: crate::permits::listed_approves(&a),
         conduct: a.conduct.clone(),
         icon: a.icon.clone(),
+        color: a.color.clone(),
+        icon_only: a.icon_only,
         parallel: a.parallel,
         compact: a.compact,
         disabled_tools: a.disabled_tools.clone(),
@@ -301,6 +305,12 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
             entry.conduct = c.clone();
         }
         entry.icon = a.icon.as_ref().map(|i| i.as_str().to_string());
+        if let Some(c) = &a.color {
+            entry.color = c.as_ref().map(|c| c.as_str().to_string());
+        }
+        if let Some(on) = a.icon_only {
+            entry.icon_only = on;
+        }
         entry.parallel = a.parallel.get();
         entry.compact = a.compact.map(|c| c.get());
         entry.disabled_tools = a.disabled_tools.clone().into_inner();
@@ -595,6 +605,7 @@ pub(super) fn environments_list(ctx: &Context, mask: &Masker) -> OpResult {
                 .collect(),
             forwards: e.forwards.clone(),
             ssh: crate::ssh::views(&cfg, &ctx.home, &name),
+            secrets: super::env_secrets::views(&ctx.home, &name, &e, mask),
             settings: mask.editable(&crate::env_claude::read_settings(&ctx.home, &name).unwrap_or_default()),
             claude_edit: claude_edit_view(ctx, mask, &name),
             container: match &running {
@@ -1003,11 +1014,13 @@ pub(super) fn environment_save(ctx: &Context, mask: &Masker, actor: &Username, a
         slot: 0,
         forwards: Vec::new(),
         components: Vec::new(),
+        secrets: Default::default(),
     };
     let mut new = new;
-    // 永久轉送與環境元件不在這個表單 (各有自己的操作)：沿用
+    // 永久轉送、環境元件與 secret 不在這個表單 (各有自己的操作)：沿用
     new.forwards = old.as_ref().map(|o| o.forwards.clone()).unwrap_or_default();
     new.components = old.as_ref().map(|o| o.components.clone()).unwrap_or_default();
+    new.secrets = old.as_ref().map(|o| o.secrets.clone()).unwrap_or_default();
     if name != agents::DEFAULT_ENV {
         new.slot = match &old {
             Some(o) => o.slot,
@@ -1097,7 +1110,7 @@ pub(super) fn environment_rename(ctx: &Context, actor: &Username, a: &Rename) ->
         super::envs::revert_rename(&ctx.home, old, new);
         return saved.map(|_| json!({}));
     }
-    super::envs::rename_chats(&store, old, new);
+    super::envs::finish_rename(&ctx.home, &store, old, new);
     rename_forwards(old, new);
     saved.map(|_| json!({}))
 }

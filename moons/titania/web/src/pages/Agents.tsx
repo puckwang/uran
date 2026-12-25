@@ -2,7 +2,7 @@ import { BUILTIN_TOOLS, TOOLS_HELP } from "../lib/builtinTools";
 import { editorKind, FileEditor } from "../components/FileEditor";
 import { AgentRepos } from "./AgentRepos";
 import { AgentAvatar } from "../components/AgentAvatar";
-import { AGENT_ICONS } from "../lib/agentColor";
+import { AGENT_COLOR_LABEL, AGENT_COLORS, AGENT_ICON_LABEL, AGENT_ICONS, type AgentIconName, type AgentLook } from "../lib/agentColor";
 import { formatUsd } from "../lib/board";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "../api/client";
@@ -23,7 +23,7 @@ import { checkName, checkSettingsJson, liveName, NAME_MAX, NAME_RULE, runSeconds
 import { formatMs, formatNumber, query } from "../lib/format";
 import { agentLabel, chatLabel } from "../lib/labels";
 import { agentMemLimit, cpuShare, formatBytes, formatCpu, formatDuration, percentOf } from "../lib/usage";
-import { agentBody, agentFieldLabel, agentFieldText, agentForm, disabledFrom, formModes, handoffLoosening, joinList, mergeAgent, modesForm, PENDING_DEFAULTS, pendingLoosening, QUOTA_RESUME_LABEL, quotaResumeLoosens, splitNames, usable, type AgentForm } from "../lib/agentForm";
+import { agentBody, agentFieldLabel, agentFieldText, agentForm, AUTO_COLOR_LABEL, disabledFrom, formModes, handoffLoosening, INITIAL_LABEL, joinList, mergeAgent, modesForm, PENDING_DEFAULTS, pendingLoosening, QUOTA_RESUME_LABEL, quotaResumeLoosens, splitNames, usable, type AgentForm } from "../lib/agentForm";
 import { REMOTE_HELP, REMOTE_RISK, remoteHref, remoteStep } from "../lib/remote";
 import { useServerDraft } from "../lib/serverDraft";
 import { discardUnsaved, useUnsaved } from "../lib/unsaved";
@@ -146,21 +146,49 @@ function withCurrent(options: { value: string; label: string }[], current: strin
 /** 同時執行的任務回合：1 到 8 */
 const PARALLEL_OPTIONS = Array.from({ length: 8 }, (_, i) => ({ value: String(i + 1), label: `${i + 1} 個` }));
 
-/** 頭像的圖示：名稱的第一個字或 AGENT_ICONS 之一 (radio group) */
-function IconPicker({ name, value, onChange }: { name: string; value: string; onChange: (v: string) => void }) {
+/** 單選的格子 (頭像的圖示、顏色)：原生 radio，方向鍵切換 */
+function PickGroup({ label, options, value, onChange }: { label: string; options: readonly { value: string; label: string; show: ReactNode }[]; value: string; onChange: (v: string) => void }) {
+  const group = useId();
   return (
-    <div className="ag-icons" role="radiogroup" aria-label="頭像的圖示">
-      {["", ...AGENT_ICONS].map((i) => (
-        <button key={i || "initial"} type="button" role="radio" aria-checked={value === i} aria-label={i === "" ? "名稱的第一個字" : i} title={i === "" ? "名稱的第一個字" : i} className={value === i ? "ag-icon on" : "ag-icon"} onClick={() => onChange(i)}>
-          <AgentAvatar name={name} icon={i || null} />
-        </button>
+    <div className="ag-picks" role="radiogroup" aria-label={label}>
+      {options.map((o) => (
+        <label key={o.value} className="ag-pick" title={o.label}>
+          <input type="radio" name={group} aria-label={o.label} checked={value === o.value} onChange={() => onChange(o.value)} />
+          {o.show}
+        </label>
       ))}
     </div>
   );
 }
 
+const LOOK_OPTIONS = [
+  { value: "circle", label: "圓框" },
+  { value: "plain", label: "只有圖示" },
+] as const;
+
+/** 頭像：預覽、樣式、顏色、圖示 */
+function LookPicker({ name, look, onChange }: { name: string; look: AgentLook; onChange: (v: Partial<AgentLook>) => void }) {
+  return (
+    <div className={look.plain ? "ag-look plain" : "ag-look"}>
+      <div className="ag-look-v">
+        <AgentAvatar name={name} size="lg" look={look} />
+        <Seg label="頭像的樣式" value={look.plain ? "plain" : "circle"} options={LOOK_OPTIONS} onChange={(v) => onChange({ plain: v === "plain" })} />
+      </div>
+      <h3 className="ag-h3">顏色</h3>
+      <PickGroup
+        label="頭像的顏色"
+        value={look.color ?? ""}
+        onChange={(v) => onChange({ color: v || null })}
+        options={[{ value: "", label: AUTO_COLOR_LABEL, show: <span className="ag-auto">自動</span> }, ...AGENT_COLORS.map((c, i) => ({ value: c, label: AGENT_COLOR_LABEL[c], show: <span className={`av av-sm av-${i}`} aria-hidden="true" /> }))]}
+      />
+      <h3 className="ag-h3">圖示</h3>
+      <PickGroup label="頭像的圖示" value={look.icon ?? ""} onChange={(v) => onChange({ icon: v || null })} options={["", ...AGENT_ICONS].map((i) => ({ value: i, label: i === "" ? INITIAL_LABEL : AGENT_ICON_LABEL[i as AgentIconName], show: <AgentAvatar name={name} look={{ ...look, icon: i || null }} /> }))} />
+    </div>
+  );
+}
+
 /** 表單上的區塊 (其他區塊各自儲存) */
-const FORM_SECTIONS: readonly AgentSection[] = ["modes", "run", "context", "tools"];
+const FORM_SECTIONS: readonly AgentSection[] = ["basic", "modes", "run", "context", "tools"];
 
 /** 分段切換 (三選一、層數)：aria-pressed 的按鈕組 */
 function Seg<V extends string | number>({ label, value, options, onChange, disabled }: { label: string; value: V; options: readonly { value: V; label: string }[]; onChange: (v: V) => void; disabled?: boolean }) {
@@ -292,7 +320,7 @@ function ModeCards({ name, modes, onChange, agents, chats, errors, children }: {
               {all.map((n) => (
                 <label key={n} className={modes.picked.includes(n) ? "mode-chip on" : "mode-chip"}>
                   <input type="checkbox" checked={modes.picked.includes(n)} disabled={!modes.coordinate} onChange={(e) => set({ picked: toggle(all, modes.picked, n, e.target.checked) })} />
-                  <AgentAvatar name={n} icon={agents.find((a) => a.name === n)?.icon ?? null} />
+                  <AgentAvatar name={n} />
                   <Txt value={n} />
                 </label>
               ))}
@@ -418,15 +446,15 @@ const PEERS_HELP = "同一段主對話下的 Thread 可以直接傳訊息，閒�
 
 const CONFIRM_LATER_HELP = "Agent 遇到之後改得回來的決定，先做並記一筆，你再到頂列的「待確認」回答。";
 
-/** Agent 的設定：模式、執行、Context、Tool 四個區塊共用一張表單，由底部的「儲存 Agent 設定」送出 (換區塊不會丟掉修改)。
+/** Agent 的設定：基本資料、模式、執行、Context、Tool 五個區塊共用一張表單，由底部的「儲存 Agent 設定」送出 (換區塊不會丟掉修改)。
  * 開指揮、開任務佇列、擴大指揮範圍等放寬先確認 */
-function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { detail: AgentDetail; at: number; envs: EnvironmentView[]; agents: readonly AgentView[]; chats: number | null; section: AgentSection; onSaved: () => void }) {
+function AgentSettings({ detail, at, envs, agents, chats, section, onSaved, onRename }: { detail: AgentDetail; at: number; envs: EnvironmentView[]; agents: readonly AgentView[]; chats: number | null; section: AgentSection; onSaved: () => void; onRename: () => void }) {
   const act = useAction();
   // 沒改過的欄位跟著伺服器 (重新整理、儲存後)，改過的保留
   const draft = useServerDraft(agentForm(detail), at);
   const f = draft.draft;
   const set = <K extends keyof AgentForm>(k: K) => (v: AgentForm[K]) => draft.edit({ [k]: v } as Partial<AgentForm>);
-  const { environment: env, model, permission_mode: mode, compact, compact_tokens: compactTokens, context_1m: context1m, subagent_model: subagentModel, read_gate: readGate, effort, icon } = f;
+  const { environment: env, model, permission_mode: mode, compact, compact_tokens: compactTokens, context_1m: context1m, subagent_model: subagentModel, read_gate: readGate, effort } = f;
   // 畫面勾選的是可用的；存的是關掉的 (之後新增的 tool 才會預設可用)
   const usableTools = usable(f.disabled_tools);
   // 選了「其他」：值還是別名 (或空白) 時也顯示輸入框
@@ -520,6 +548,22 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
   const show = (s: AgentSection) => (section === s ? undefined : true);
   return (
     <form ref={form} className="ag-form" aria-label="Agent 設定" onSubmit={(e) => void save(e)} noValidate>
+      <section id="ag-sec-basic" tabIndex={-1} className="dsec" aria-label="基本資料" hidden={show("basic")}>
+        <h2 className="ag-h">基本資料</h2>
+        <h3 className="ag-h3">名稱</h3>
+        <div className="ag-name">
+          <Txt className="mono" value={detail.name} />
+          <Btn className="sm" onClick={onRename}>
+            改名
+          </Btn>
+        </div>
+        <h3 className="ag-h3">頭像</h3>
+        <LookPicker
+          name={detail.name}
+          look={{ icon: f.icon || null, color: f.color || null, plain: f.icon_only }}
+          onChange={(v) => draft.edit({ ...("icon" in v ? { icon: v.icon ?? "" } : {}), ...("color" in v ? { color: v.color ?? "" } : {}), ...("plain" in v ? { icon_only: v.plain } : {}) })}
+        />
+      </section>
       <section id="ag-sec-modes" tabIndex={-1} className="ag-sec" aria-label="模式" hidden={show("modes")}>
         <h2 className="ag-h">
           模式
@@ -560,8 +604,6 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
           </Field>
           <SelectField name="quota_resume" label={agentFieldLabel("quota_resume")} value={f.quota_resume} options={withCurrent(Object.entries(QUOTA_RESUME_LABEL).map(([value, label]) => ({ value, label })), f.quota_resume)} onChange={set("quota_resume")} help={"訂閱配額用完而中斷時，在重置後 1 分鐘接著做，同一段對話最多 3 次；或只在對話中通知。\nAgent 也可以在快用完時自己預約。在終端機開的 session 不受影響。"} />
         </div>
-        <h3 className="ag-h3">頭像</h3>
-        <IconPicker name={detail.name} value={icon} onChange={set("icon")} />
       </section>
       <section id="ag-sec-context" tabIndex={-1} className="dsec" aria-label="Context" hidden={show("context")}>
         <h2 className="ag-h">Context</h2>
@@ -593,7 +635,7 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
         )}
       </section>
       {draft.conflicts.length > 0 && <StaleNote what={draft.conflicts.map(agentFieldLabel).join("、")} onReset={() => (setOtherModel(false), draft.reset())} />}
-      {/* 有未儲存的變更時固定在畫面底部 (模式、執行、Context、Tool 都由這裡儲存) */}
+      {/* 有未儲存的變更時固定在畫面底部 (基本資料、模式、執行、Context、Tool 都由這裡儲存) */}
       {/* 其他區塊 (CLAUDE.md、用量等) 只在有未儲存的變更時顯示 */}
       {(dirty || FORM_SECTIONS.includes(section)) && (
         <div className={dirty ? "ag-actions ag-save dirty" : "ag-actions ag-save"}>
@@ -885,9 +927,9 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
   const view = list.data?.find((a) => a.name === name);
   const agentUsage = usage.data?.agents.find((a) => a.name === name);
   const refreshing = detail.refreshing || list.refreshing || usage.refreshing;
-  // 程序：有資料時才出現在選單；沒有時回到模式
+  // 程序：有資料時才出現在選單；沒有時回到基本資料
   const items = agentMenu(name, agentUsage !== undefined);
-  const section: AgentSection = items.some((i) => i.key === asked) ? asked! : "modes";
+  const section: AgentSection = items.some((i) => i.key === asked) ? asked! : "basic";
   const refresh = () => {
     detail.reload();
     list.reload();
@@ -910,7 +952,6 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
       <DetailTitle parent="設定" parentHref={href({ page: "settings", section: "general" })} more={[{ label: "管理 Agent", href: href({ page: "agents" }) }]} title={<Txt value={name} />} />
       <CmdBar>
         <Cmd icon="chat" label="新對話" onClick={() => go({ page: "newChat", agent: name })} disabled={!view?.configured} />
-        <Cmd icon="edit" label="改名" onClick={() => setRenaming(true)} disabled={!d || act.busy} />
         <Cmd icon="x" label="刪除 Agent" danger onClick={() => setAsking(true)} disabled={!d || act.busy} />
         <CmdSep />
         <Cmd icon="refresh" label="重新整理" onClick={refresh} busy={refreshing} />
@@ -922,7 +963,6 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
           <div className="detail">
             {d && (
               <p className="ag-meta">
-                <AgentAvatar name={name} icon={d.icon ?? null} />
                 {view && (
                   <>
                     <Dot tone={agentLabel(view.state).tone}>{agentLabel(view.state).text}</Dot>
@@ -947,6 +987,7 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
                 agents={list.data ?? []}
                 chats={chats.data ? myChats.length : null}
                 section={section}
+                onRename={() => setRenaming(true)}
                 onSaved={() => {
                   detail.reload();
                   list.reload();
@@ -1031,6 +1072,7 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
 
 /** Agent 頁左側選單的名稱 */
 export const AGENT_SECTION_LABEL: Record<AgentSection, string> = {
+  basic: "基本資料",
   modes: "模式",
   run: "執行",
   context: "Context",
@@ -1156,7 +1198,7 @@ export function Agents() {
                   <article key={a.name} className={["acard", a.state === "off" ? "idle" : ""].filter(Boolean).join(" ")}>
                     {a.configured && <a className="ag-open" href={href({ page: "agent", name: a.name })} aria-label={`${a.name} 的詳細`} />}
                     <div className="ah">
-                      <Dot tone={l.tone} />
+                      <AgentAvatar name={a.name} size="sm" />
                       <h2 title={clean(a.name)}>
                         <Txt value={a.name} />
                       </h2>

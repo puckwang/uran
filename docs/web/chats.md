@@ -82,7 +82,7 @@ titania 只轉送請求與顯示結果，不啟動程序，也不保存對話。
     - 只影響畫面上看得到的紀錄；Agent 記得的內容由 claude 自己的對話歷史決定
 - **下一句**：`idle`、`review`、`failed` 的對話直接開始下一個回合
     - 回合進行中 (`running`、`waiting`) 送出時排入，最多 5 則，Agent [做完目前這一步就收到](#回合進行中的訊息)；回合結束前沒收到的合併成一句 (以空行分隔)，自動開始下一個回合
-    - Agent 可約好[稍後喚醒](schedules.md#稍後喚醒)這段對話，等待中的也列在輸入框上方
+    - Agent 可約好[稍後喚醒](schedules.md#稍後喚醒)這段對話，下一次的時間在標題旁，點開可立即喚醒或取消
     - Agent 可把先做的決定記成[待確認](confirmations.md)；你的「改成…」是下一個回合，回合進行中就等它結束
     - 排入的訊息顯示在輸入框上方，可逐則「立即送出」或取消；停止回合 (停止前排入的)、封存時一併清除
     - 排入的訊息存在 `tasks.db`，daemon 重啟後仍在
@@ -98,8 +98,12 @@ titania 只轉送請求與顯示結果，不啟動程序，也不保存對話。
 - **Agent 的選擇題** (Claude Code 的 `AskUserQuestion`)：只在能回答權限詢問的回合開放，其他回合與 Thread (主對話讀不到選擇題，問題要寫在回覆裡) 以 `--disallowedTools` 關掉
     - 不當成權限詢問：core 直接拒絕這個 tool 呼叫，並告訴 Agent 問題已顯示、請結束回合
     - 對話中照 tool 呼叫的內容顯示題目與選項 (純文字)；隱藏 tool 呼叫時也顯示
-    - 你的上一則訊息之後的題目都可以回答 (Agent 分成好幾次呼叫時合併成一張)，回合已結束時可以點：單選點了即送出，其他勾選後按「送出回答」；送出的是下一句「題目：選項」(多題時每題一行)
-    - 每題另有「其他」，可自行輸入回答 (最多 1000 字，換行與連續空白併成一個空格)：單選題選了「其他」取代原本的選項，複選題加在選項之後；單選的一題按 Enter 或「送出回答」送出
+    - 你的上一則訊息之後的題目都可以回答 (Agent 分成好幾次呼叫時合併成一張)，回合已結束時可以點。一次顯示一題，選項有 A、B、C 代號與說明；label 結尾的 `(Recommended)`、`(推薦)` 改成「推薦」標籤，送出的文字不含它
+    - 只有一題單選：點了即送出
+    - 其他：單選點了到下一題，複選勾好按「下一題」，`1/3` 旁的箭頭可來回看；都答了按「送出回答」，送出的是下一句「題目：選項」(多題時每題一行)
+    - 「略過」：這一題送出「略過 (不回答)」；只有一題時直接送出
+    - 有下一句之後收成一行，展開看題目與選項
+    - 每題另有「其他」，可自行輸入回答 (最多 1000 字，換行與連續空白併成一個空格)：單選題選了「其他」取代原本的選項，複選題加在選項之後；單選的一題按 Enter 或「送出回答」送出，多題時 Enter 到下一題
     - 也可以直接在輸入框回答；一次呼叫的題目超過 4 題、選項超過 6 個、文字超過 1000 字或輸入被截斷時照一般 tool 呼叫顯示
 - **任務回合** (立即開始、批次分派)：權限詢問同樣由你回答；不受信任的任務除外，一律拒絕
 - **等核准**：回合中的 tool 呼叫要核准時，回合不結束，等你決定最多 10 分鐘，見 [MCP tool](../mcp-tools.md)
@@ -158,7 +162,7 @@ titania 只轉送請求與顯示結果，不啟動程序，也不保存對話。
 |---|---|---|
 | `running` | 開始、送出下一句、排入的訊息自動送出、權限詢問回答後 | 停止、排入下一句 |
 | `waiting` | 有權限詢問還沒回答 | 允許、拒絕、停止 |
-| `idle` | 回合正常結束，或被使用者停止；取消封存 | 送出下一句、封存 |
+| `idle` | 回合正常結束，或被使用者、[主對話](threads.md#停止)停止；取消封存 | 送出下一句、封存 |
 | `review` | Thread 回報待審查後回合正常結束，見 [Thread](threads.md#狀態) | 同 `idle` |
 | `failed` | 回合逾時、claude 以非 0 結束或回報錯誤 (原因附它的第一行) | 送出下一句、封存 |
 | | daemon 重啟時回合還在執行 (新的 daemon 在開始任何回合之前，停止容器內留下的回合) | |
@@ -224,7 +228,7 @@ Agent 可以在一則訊息裡呼叫好幾個 tool。Claude Code 依 tool 決定
 | tool 結果裡的圖片 (截圖) | 標為「Agent 提供的圖片」，隱藏 tool 呼叫時也看得到，見[圖片](#圖片) |
 | subagent | 只記錄它的 tool 呼叫與結果，它的文字不當成 Agent 的回覆 |
 | 權限詢問與回答 | tool、輸入、允許或拒絕、回答的時間 |
-| 回合結束 | 正常結束不顯示；你按「停止」結束的顯示「已由你停止」；失敗時顯示原因、耗時、用量 |
+| 回合結束 | 正常結束不顯示；你按「停止」結束的顯示「已由你停止」，主對話停止的顯示「已由主對話停止」；失敗時顯示原因、耗時、用量 |
 
 - 回合進行中，所有訊息的最下面 (與訊息同一欄) 顯示「執行中」或執行中的 tool 與已執行的時間。
 - 不保存 Agent 的思考內容。
@@ -254,7 +258,7 @@ Agent 以 Read 或 MCP tool 讀到的圖片 (例如 Playwright 的截圖) 隨 to
 
 ### 瀏覽器畫面
 
-「⋯ → 瀏覽器畫面」顯示這段對話的 Agent 正在用的 Chromium。只能看，不能操作。預設不開；你要求看畫面時，Agent 也能以 [`show_browser`](../mcp-tools.md#thread) 打開，你關閉後同一次呼叫不會再打開。關閉、換到別的對話或分頁在背景時就停止讀取。
+「⋯ → 瀏覽器畫面」顯示這段對話的 Agent 正在用的 Chromium。平常只能看，要操作時[接手](#接手瀏覽器)。預設不開；你要求看畫面時，Agent 也能以 [`show_browser`](../mcp-tools.md#thread) 打開，你關閉後同一次呼叫不會再打開。關閉、換到別的對話或分頁在背景時就停止讀取。
 
 - 位置：預設在對話右邊，網址左邊的按鈕可換到對話上方，選擇存在這個瀏覽器。右邊的寬度與上方的高度都能[拖曳調整](components.md#共用元件)，與 Thread 的寬度分開記。
     - 右邊開著 Thread、核准或待確認時，畫面移到上方，關閉後回到右邊。這時按「移到對話右邊」會關閉它們。
@@ -271,6 +275,30 @@ WebUI ──GET /api/chats/browser──▶ core ──exec -i──▶ browser-
 ```
 
 image 內的 Chromium 由 `chromium-view.sh` 啟動，多開一個只聽容器內 `127.0.0.1`、隨機 port 的 DevTools 連線 (只在由 Playwright 啟動時；「轉送」的 port 清單不列)，見[已知風險](../security.md#已知風險)。同時最多看 4 段對話。
+
+### 標註畫面
+
+按畫面上的「標註」，在當時的那一張圈出位置給 Agent 看。工具有方框、箭頭與畫筆，每個標記有編號，訊息裡可以直接說「1 這個按鈕」。
+
+- Ctrl+Z (⌘Z) 或「復原」去掉最後一個標記；關閉就不保留。
+- 按「加入對話」後，圖片成為輸入框的[附加檔案](#附加檔案)，文字補上是哪一頁 (網址不含參數)。你補完要說的再送出。
+- 圖片在瀏覽器產生，送出時才上傳。畫面裡的秘密不遮蔽。
+- 對話已封存時不能標註。
+
+### 接手瀏覽器
+
+遇到登入、驗證碼時，按畫面上的「接手」由你操作，做完按「交還」，Agent 接著做。每次接手都先提醒風險。Agent 需要你時會打開畫面請你接手。
+
+- 接手中，操作這個瀏覽器的 Playwright 程式暫停，Agent 送不出操作。它啟動的其他程式照常執行。
+    - 開新的分頁或跨網站的 iframe (例如驗證碼) 時，要由 Playwright 處理才載入，所以讓它執行 0.2 秒。這段時間 Agent 可能送出操作。
+    - 腳本以 `page.route` 攔截請求時，頁面要到交還後才載入。
+- 可以點、拖曳、捲動、打字 (含中文輸入法) 與貼上；觸控為點與捲動。Ctrl+A 以外的快速鍵不送到頁面。按 F6 從頁面移到「交還」。
+- 看不到頁面以外的東西：`<select>` 的選單以方向鍵選，檔案選擇與 `alert` 之類的對話框要交還後由 Agent 處理。
+- 關閉畫面、瀏覽器關閉、開始新的回合，或 10 秒沒有讀取畫面 (例如關掉網頁) 時自動交還。切到別的瀏覽器分頁拿驗證碼不會交還；離開 5 分鐘以上時，瀏覽器會放慢背景分頁，可能因此交還。
+- 接手太久時，Agent 正在執行的指令可能逾時，瀏覽器跟著關閉。等待的腳本以 `uran-bg` 執行就不受影響；閒置的背景工作在接手時也不清理。
+- 不是由 Playwright 啟動，或找不到啟動它的程式時，不能接手。
+
+你的滑鼠與鍵盤直接送進瀏覽器，不寫進對話、稽核與 log；稽核只記接手與交還。交還後 Agent 讀得到頁面與你輸入的內容，見[已知風險](../security.md#已知風險)。
 
 ### 標題
 
@@ -322,7 +350,9 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 | `POST /api/chats/permit` | 回答權限詢問：`{id, request_id, allow, grant?}`；`grant` 為 `hour` (1 小時)、`chat` (這段對話)、`always` (改為通知，放寬)，只限可以暫時或永久允許的詢問 |
 | `GET /api/chats/diff?id=&repo=` | Agent 登記的 repo 相對 `HEAD` 的 diff (core 在容器內以 agent 身分執行 `git diff`，關閉 fsmonitor、hooks、external diff、textconv，不讀全域的 gitattributes；輸出 2 MiB、15 秒；遮蔽秘密)；回覆只放得下約 768 KiB，超過時留下前面完整的行並標 `truncated`。對話頁目前不顯示 |
 | `GET /api/chats/image?id=&seq=&n=&part=` | 事件 `seq` 的第 `n` 張圖片的第 `part` 段 (都從 0；一段 512 KiB)：`{mime, data, parts}`；已清除時 `parts` 為 0 |
-| `GET /api/chats/browser?id=&after=&tab=` | 瀏覽器最新的畫面：`{seq, open, tabs: [{id, url, title}], shown, picked, width, height, data}`；`after` 是手上畫面的 `seq` (沒有時為 1)，沒有新的時 `data` 為 `null`。`tab` 平常為空，換分頁時帶一次：分頁的 `id` 或 `latest`。網址不含參數。只收寬高 4096 以內的 JPEG |
+| `GET /api/chats/browser?id=&after=&tab=` | 瀏覽器最新的畫面：`{seq, open, tabs: [{id, url, title}], shown, picked, held, holdable, width, height, data}`；`after` 是手上畫面的 `seq` (沒有時為 1)，沒有新的時 `data` 為 `null`。`tab` 平常為空，換分頁時帶一次：分頁的 `id` 或 `latest`。網址不含參數。只收寬高 4096 以內的 JPEG |
+| `POST /api/chats/browser/hold` | 接手或交還：`{id, hold}`；要先打開畫面。實際的狀態看 `held` |
+| `POST /api/chats/browser/input` | 接手時的操作：`{id, tab, events}`，1–64 個。`tab` 不是畫面上的分頁時不做。座標為畫面寬高的萬分比 (0–10000)：`{type: move, x, y}`、`{type: down\|up, x, y, count}`、`{type: wheel, x, y, dx, dy}`、`{type: key, key, shift, ctrl}` (只限固定的按鍵)、`{type: text, text}` (最多 2000 字) |
 | `GET /api/chats/threads?id=` | 主對話的 Thread，見 [Thread](threads.md#前端-api) |
 
 `/api/chats`、`/api/chats/events` 可以訂閱。
@@ -342,7 +372,7 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 
 ### op
 
-`chats.list`、`chats.events`、`chats.start`、`chats.send`、`chats.stop`、`chats.unqueue`、`chats.send_now`、`chats.commands`、`chats.upload`、`chats.upload_read`、`chats.close`、`chats.reopen`、`chats.rename`、`chats.permit`、`chats.diff`、`chats.image`、`chats.browser`、`chats.threads`。`chats.start`、`chats.send` 屬於放寬的操作。
+`chats.list`、`chats.events`、`chats.start`、`chats.send`、`chats.stop`、`chats.unqueue`、`chats.send_now`、`chats.commands`、`chats.upload`、`chats.upload_read`、`chats.close`、`chats.reopen`、`chats.rename`、`chats.permit`、`chats.diff`、`chats.image`、`chats.browser`、`chats.browser_hold`、`chats.browser_input`、`chats.threads`。`chats.start`、`chats.send` 與接手 (`chats.browser_hold`) 屬於放寬的操作。
 
 ### CLI
 
@@ -359,10 +389,12 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 | `chat`，`action: rename` | 對話 id、標題的 SHA-256 |
 | `chat`，`action: title`，`via: agent` | Agent 以 `set_title` 命名：對話 id、標題的 SHA-256 |
 | `chat`，`action: browser`，`via: agent` | Agent 以 `show_browser` 打開瀏覽器畫面：對話 id |
+| `chat`，`action: browser_hold` | 接手瀏覽器：對話 id |
+| `chat`，`action: browser_return`，沒有 `actor` | 交還，或自動交還：對話 id |
 | `chat`，`action: permit` | 對話 id、`request_id`、tool 名稱、`allow`、`input_sha256` (完整輸入的 SHA-256，畫面顯示的同一個值)、`bind_sha256` (綁定 hash)；Agent 還沒問到就先允許的另記 `early: true` |
 | `chat`，`action: permit_expired` | 逾時視為拒絕的詢問：對話 id、tool 名稱、`input_sha256` |
 
-都帶 `via: web`、`actor`，先寫入，寫不進去就不執行。`start`、`send` 與允許的 `permit` 記 `loosening: true`。
+都帶 `via: web`、`actor`，先寫入，寫不進去就不執行。`start`、`send`、`browser_hold` 與允許的 `permit` 記 `loosening: true`。
 
 ## 設定與資料
 

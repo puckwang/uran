@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// 一筆用量：`redefine` (Bash 的 PreToolUse：定義 alias、hash 表或 git include，只用於通知)、`notify` (同上：符合權限模式 notify 的規則)、`tool` (PostToolUse)、`tool_failure` (PostToolUseFailure)、`turn` (Stop、SubagentStop 時從
+/// 一筆用量：`redefine` (Bash 的 PreToolUse：定義 alias、hash 表或 git include，只用於通知)、`notify` (同上：符合權限模式 notify 的規則)、`tool` (PostToolUse)、`tool_failure` (PostToolUseFailure)、`skill` (UserPromptExpansion：使用者輸入 `/名稱`)、`turn` (Stop、SubagentStop 時從
 /// transcript 加總的 token)。agent 可以偽造 (同一個容器)，只用於統計與工作中不休眠的判斷，不作為權限或安全決定的依據
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -11,7 +11,7 @@ pub struct HookEvent {
     /// tool 名稱 (MCP tool 為 `mcp__<server>__<tool>`)
     #[serde(default)]
     pub tool: Option<String>,
-    /// `Skill` tool 的技能名稱
+    /// `Skill` tool 或使用者輸入的 `/名稱` (`skill`) 的技能名稱
     #[serde(default)]
     pub skill: Option<String>,
     #[serde(default)]
@@ -114,6 +114,7 @@ impl HookEvent {
             "redefine" | "notify" => self.tool.is_some() && self.model.is_none() && self.target.is_some(),
             "tool_failure" => self.tool.is_some() && self.model.is_none() && self.target.is_none(),
             "turn" => self.tool.is_none() && self.skill.is_none() && self.target.is_none(),
+            "skill" => self.skill.is_some() && self.tool.is_none() && self.model.is_none() && self.target.is_none(),
             _ => false,
         };
         let session = self.claude_session.as_deref().is_none_or(valid_claude_session);
@@ -170,6 +171,18 @@ mod tests {
         assert!(parse(r#"{"kind":"tool","tool":"Bash"}"#).is_some());
         assert!(parse(r#"{"kind":"tool","tool":"Skill","skill":"pdf"}"#).is_some());
         assert!(parse(r#"{"kind":"tool","tool":"Bash","target":"tmux kill-server"}"#).is_some());
+        assert!(parse(r#"{"kind":"skill","skill":"docs:write","claude_session":"0123456789abcdef"}"#).is_some());
+        for bad in [
+            r#"{"kind":"skill"}"#,
+            r#"{"kind":"skill","skill":""}"#,
+            r#"{"kind":"skill","skill":"a b"}"#,
+            r#"{"kind":"skill","skill":"pdf","tool":"Skill"}"#,
+            r#"{"kind":"skill","skill":"pdf","model":"opus"}"#,
+            r#"{"kind":"skill","skill":"pdf","target":"secret args"}"#,
+            r#"{"kind":"skill","skill":"pdf","rule":"x"}"#,
+        ] {
+            assert!(parse(bad).is_none(), "{bad}");
+        }
         // target：控制字元、空字串、超過上限、tool_failure 與 turn 帶 target 都拒絕
         for bad in [
             r#"{"kind":"tool","tool":"Bash","target":"a\u001b[2Jb"}"#.to_string(),

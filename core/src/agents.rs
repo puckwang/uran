@@ -124,6 +124,9 @@ pub struct EnvironmentConfig {
     /// 唯讀掛載 (docs/architecture.md「環境元件」)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<String>,
+    /// 給 agent 的 secret：環境變數的名稱 → 說明。值不在這裡 (`uran env secret`、WebUI)
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub secrets: std::collections::BTreeMap<String, String>,
 }
 
 /// 每個 Environment 的永久轉送上限；只轉送 1024 以上的 port
@@ -145,12 +148,14 @@ impl Default for EnvironmentConfig {
             slot: 0,
             forwards: Vec::new(),
             components: Vec::new(),
+            secrets: Default::default(),
         }
     }
 }
 
 impl EnvironmentConfig {
     pub fn check(&self, name: &str) -> Result<()> {
+        use uran_web_proto::env_secrets::{MAX_ENV_SECRETS, check_about, check_name};
         let bad = |why: String| Err(Error::new(format!("environments.{name}: {why}")));
         if self.domains.len() > MAX_ENV_LIST {
             return bad(format!("at most {MAX_ENV_LIST} domains"));
@@ -187,6 +192,14 @@ impl EnvironmentConfig {
         }
         if let Err(why) = uran_web_proto::parse_components(&self.components) {
             return bad(format!("components: {why}"));
+        }
+        if self.secrets.len() > MAX_ENV_SECRETS {
+            return bad(format!("at most {MAX_ENV_SECRETS} secrets"));
+        }
+        for (secret, about) in &self.secrets {
+            if let Err(why) = check_name(secret).and_then(|()| check_about(about)) {
+                return bad(format!("secrets.{secret:?}: {why}"));
+            }
         }
         if !IDLE_MINUTES.contains(&self.idle_minutes) {
             return bad(format!(
@@ -281,6 +294,12 @@ pub struct AgentEntry {
     /// WebUI 頭像的圖示 (`uran_web_proto::agents::AGENT_ICONS`)；省略時顯示名稱的第一個字
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// WebUI 頭像的顏色 (`uran_web_proto::agents::AGENT_COLORS`)；省略時由名稱決定
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// WebUI 頭像只有圖示、沒有底色；省略時為圓框
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub icon_only: bool,
     /// 同時執行的任務回合上限 (1 到 [`MAX_PARALLEL`]；批次分派超過的排隊，`docs/web/screens.md`「GitLab」)
     #[serde(skip_serializing_if = "is_one")]
     pub parallel: u8,
@@ -514,6 +533,8 @@ impl Default for AgentEntry {
             approves: None,
             conduct: Conduct::default(),
             icon: None,
+            color: None,
+            icon_only: false,
             parallel: 1,
             compact: None,
             disabled_tools: Vec::new(),
@@ -624,6 +645,14 @@ pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeM
             return Err(Error::new(format!(
                 "agents.{name}.icon must be one of {}",
                 uran_web_proto::agents::AGENT_ICONS.join(", ")
+            )));
+        }
+        if let Some(c) = &a.color
+            && !uran_web_proto::agents::AGENT_COLORS.contains(&c.as_str())
+        {
+            return Err(Error::new(format!(
+                "agents.{name}.color must be one of {}",
+                uran_web_proto::agents::AGENT_COLORS.join(", ")
             )));
         }
         if a.disabled_tools.len() > uran_web_proto::agents::BUILTIN_TOOLS.len()
@@ -1008,6 +1037,24 @@ mod tests {
         for bad in ["Rocket", "rocket ", "../bot", "<svg>", "", "gear"] {
             assert!(with(Some(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    /// 頭像的顏色：只接受清單內的名稱；顏色與樣式沒設定時不寫進設定檔
+    #[test]
+    fn colors_are_checked() {
+        let envs = BTreeMap::new();
+        let with = |toml: &str| {
+            check(
+                &envs,
+                &BTreeMap::from([("main".to_string(), toml::from_str(toml).unwrap())]),
+            )
+        };
+        assert!(with("color = \"sky\"\nicon_only = true").is_ok());
+        for bad in ["Sky", "sky ", "", "#fff", "red;background:url(x)"] {
+            assert!(with(&format!("color = {bad:?}")).is_err(), "{bad:?}");
+        }
+        let text = toml::to_string(&AgentEntry::default()).unwrap();
+        assert!(!text.contains("color") && !text.contains("icon_only"), "{text}");
     }
 
     /// 自動壓縮：0 到 100；超過範圍拒絕；沒設定時不寫進設定檔
