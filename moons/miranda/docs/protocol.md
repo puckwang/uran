@@ -231,8 +231,9 @@ core 回傳 `pending_approval` 時，miranda 先不回給 agent，每秒以 `app
 | 欄位 | 規則 |
 |---|---|
 | `kind` | `tool`：PostToolUse；`tool_failure`：PostToolUseFailure；`redefine`：Bash 執行前，定義 alias、`hash -p`、`git -c include.path`，只用於通知、不算用量，要有 `target`；`notify`：Bash 執行前，指令拆開後符合權限模式 notify 的規則，同上，另要有 `rule` |
-| | 都要有 `tool`、不可有 `model` |
+| | 以上都要有 `tool`、不可有 `model` |
 | | `turn`：Stop、SubagentStop，不可有 `tool`、`skill` |
+| | `skill`：UserPromptExpansion (使用者輸入 `/名稱`)，要有 `skill`，不可有 `tool`、`model`、`target` |
 | `tool`、`skill`、`model` | 選用，1..=128 個 `[A-Za-z0-9_.:@/-]` |
 | `input_tokens`、`output_tokens`、`cache_read_tokens`、`cache_creation_tokens`、`cache_creation_1h_tokens` | 選用，0..=10^9 的整數；`cache_creation_1h_tokens` (1 小時 TTL 的 cache write) 不可大於 `cache_creation_tokens` |
 | `claude_session` | 選用，Claude Code 的 session id (hook 輸入的 `session_id`)：8..=64 個小寫 hex 與 `-` |
