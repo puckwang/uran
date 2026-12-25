@@ -15,7 +15,7 @@
 | `GET /api/dashboard?range=` | 總覽的 widget 資料，`range` 只接受 `1h`、`24h`、`7d`，位元組完全相等 |
 | | 主機稽核讀不到時 `audit_error` 為 true，`security`、`gitlab` 為空 |
 | `GET /api/quota` | 訂閱配額：5 小時、每週的已用百分比與重置時間，百分比為 0–100 的整數 |
-| `GET /api/usage?range=` | [用量分析](screens.md#用量分析)：`range` 只接受 `1h`、`5h`、`24h`、`7d`、`30d`；趨勢、session (最多 200，`session_count` 為全部的數量)、模型、tool (最多 50)；趨勢、模型與 tool 含沒列出的 session |
+| `GET /api/usage?range=` | [用量分析](screens.md#用量分析)：`range` 只接受 `1h`、`5h`、`24h`、`7d`、`30d`；趨勢、session (最多 200，`session_count` 為全部的數量)、模型、tool (最多 50)、各 Agent 的 skill (最多 200)；趨勢、模型、tool 與 skill 含沒列出的 session |
 | `GET /api/usage/session?agent=&session=` | 一個 session 的每次 API 呼叫 (最多 5000 點，超過時取樣)、大的 tool 結果、壓縮與 subagent；`session` 為小寫 hex 與 `-` (8..=64)；只讀這個 Agent 有用量紀錄的 session，其他回 `found: false` |
 | `POST /api/decoy/ack` | 解除 Environment 誘餌檔的鎖：`{name}`，放寬 |
 | | 沒有鎖時拒絕 |

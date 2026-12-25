@@ -1975,6 +1975,8 @@ export interface UsageStatsView {
   session_count: number;
   models: { model: string; tokens: TokenCounts; cost_micro_usd: number }[];
   tools: { tool: string; count: number; failures: number }[];
+  /** 每個 Agent 的每個 skill 一筆 (最多 200)；count 含 typed (使用者輸入 /名稱) 與 failures */
+  skills: { agent: string; skill: string; count: number; typed: number; failures: number; last_ms: number }[];
 }
 
 export interface TraceView {

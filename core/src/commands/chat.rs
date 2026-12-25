@@ -5845,14 +5845,19 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         );
         drop(super::super::threads::take_queue(&s));
         // Thread 的回合帶 model 與 effort (另一個 session 設定檔)；Thread 內不帶任務的 clone、push 用它的任務
+        let recorded = || {
+            let start = Instant::now();
+            while !std::fs::read_to_string(&f.args).is_ok_and(|a| a.contains("---")) {
+                assert!(start.elapsed() < Duration::from_secs(10), "the turn did not start");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        // 主對話的回合記完參數才清掉：否則它剩下的部分會寫進新的檔案
+        recorded();
         let _ = std::fs::remove_file(&f.args);
         turn(&f, &th, "review it").unwrap();
         let ts = session_of(&tid);
-        let start = Instant::now();
-        while !std::fs::read_to_string(&f.args).is_ok_and(|a| a.contains("---")) {
-            assert!(start.elapsed() < Duration::from_secs(10), "the turn did not start");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        recorded();
         let args = std::fs::read_to_string(&f.args).unwrap();
         assert!(args.contains("--model\nopus\n"), "{args}");
         assert!(args.contains("/dev/session-effort-max.json"), "{args}");

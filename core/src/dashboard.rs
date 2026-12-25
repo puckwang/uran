@@ -259,7 +259,7 @@ impl Store {
                 cache_creation_1h: n(cache_1h),
             };
             a.cost_usd += crate::pricing::cost(&model, &tokens).unwrap_or(0.0);
-            if kind != "turn" {
+            if matches!(kind.as_str(), "tool" | "tool_failure") {
                 a.tools += 1;
             }
             let failed = kind == "tool_failure";
@@ -472,6 +472,7 @@ mod tests {
         usage("a", FROM + 650_000, "tool", 10, 5);
         usage("a", FROM + 950_000, "tool_failure", 0, 0);
         usage("a", FROM + 960_000, "turn", 100, 20);
+        usage("a", FROM + 970_000, "skill", 0, 0); // 使用者輸入 `/名稱`：不是 tool 呼叫
         usage("a", FROM - 5, "tool", 1000, 1000); // 範圍外
         let run = |agent: &str, started: i64, ended: Option<i64>| {
             s.conn
