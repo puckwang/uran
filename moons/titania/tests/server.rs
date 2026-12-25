@@ -1385,8 +1385,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 145 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 145, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 150 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 150, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -4225,6 +4225,7 @@ async fn stream_and_topic_limits() {
 #[tokio::test]
 async fn chats_are_strict() {
     const ID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    const TAB: &str = "8D6F0A3C5E7B9124D0C1E2F3A4B5C6D7";
     const CHANGE: &str = r#"{"items":[{"id":7,"text":"60"}],"reopen":false}"#;
     const SCHEDULE: &str =
         r#"{"agent":"main","title":"daily","text":"hi","cron":"0 9 * * *","same_chat":false,"catch_up":true}"#;
@@ -4240,6 +4241,11 @@ async fn chats_are_strict() {
             "chats.diff" => json!({"repos": ["work/app"], "diff": "a\n", "truncated": true, "running": true}),
             "chats.image" if req["args"]["n"] == 1 => json!({"mime": "", "data": "", "parts": 0, "x": 1}),
             "chats.image" => json!({"mime": "image/png", "data": "QQ==", "parts": 1}),
+            "chats.browser" if req["args"]["after"] == 9 => json!({"seq": 9, "open": true}),
+            "chats.browser" => {
+                json!({"seq": 3, "open": true, "shown": TAB, "picked": false,
+                "tabs": [{"id": TAB, "url": "http://localhost:3000/", "title": "t"}], "width": 64, "height": 48, "data": "/9j/"})
+            }
             "chats.threads" if req["args"]["id"] == ID => {
                 let mut t = view.clone();
                 t["parent"] = json!(ID);
@@ -4321,10 +4327,34 @@ async fn chats_are_strict() {
     assert_eq!(h.core.last()["args"], json!({"id": ID, "seq": 3, "n": 0, "part": 0}));
     let r = send(h.addr, "GET", &image("seq=3&n=1&part=0"), &l.get(), "").await;
     assert_eq!(r.status, 502, "extra field from core: {}", r.body);
+    let browser = |q: &str| format!("/api/chats/browser?id={ID}&{q}");
+    let r = send(h.addr, "GET", &browser("after=1&tab="), &l.get(), "").await;
+    assert_eq!((r.status, r.json()["data"].clone()), (200, json!("/9j/")), "{}", r.body);
+    assert_eq!(h.core.last()["args"], json!({"id": ID, "after": 1}));
+    for tab in ["latest", TAB] {
+        let r = send(h.addr, "GET", &browser(&format!("after=1&tab={tab}")), &l.get(), "").await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(h.core.last()["args"], json!({"id": ID, "after": 1, "tab": tab}));
+    }
+    let r = send(h.addr, "GET", &browser("after=9&tab="), &l.get(), "").await;
+    assert_eq!(r.status, 502, "missing fields from core: {}", r.body);
     let n = h.core.ops().len();
     let upper = ID.to_uppercase();
     for path in [
         "/api/chats".to_string(),
+        browser("after=1"),
+        browser("after=0&tab="),
+        browser("after=-1&tab="),
+        browser("after=01&tab="),
+        browser("after=1&after=2&tab="),
+        browser("after=1&tab=&session=0123456789abcdef"),
+        browser(&format!("after=1&tab={}", TAB.to_lowercase())),
+        browser(&format!("after=1&tab={TAB}%0A")),
+        browser(&format!("after=1&tab={TAB}&tab=latest")),
+        browser("after=1&tab=Latest"),
+        format!("/api/chats/browser?id={ID}&tab="),
+        format!("/api/chats/browser?id={upper}&after=1&tab="),
+        format!("/api/chats/browser?id=..%2F{ID}&after=1&tab="),
         "/api/chats?status=closed".into(),
         "/api/chats?status=all&status=open".into(),
         format!("/api/chats/events?id={upper}&after=0&before="),
@@ -4391,6 +4421,32 @@ async fn chats_are_strict() {
         ("/api/chats/reopen", format!(r#"{{"id":"{ID}","id":"{ID}"}}"#)),
         ("/api/chats/reopen", r#"{}"#.into()),
         // 改名：標題同任務標題 (1-200 字元、一行、沒有控制與 bidi 字元、NFC)
+        ("/api/chats/send", format!(r#"{{"id":"{ID}","text":"a","now":1}}"#)),
+        ("/api/chats/send-now", format!(r#"{{"id":"{ID}"}}"#)),
+        (
+            "/api/chats/upload",
+            r#"{"agent":"main","name":"../../x","bytes":1,"offset":0,"data":""}"#.into(),
+        ),
+        (
+            "/api/chats/upload",
+            r#"{"agent":"main","name":"a\\b","bytes":1,"offset":0,"data":""}"#.into(),
+        ),
+        (
+            "/api/chats/upload",
+            format!(r#"{{"id":"{upper}","offset":0,"data":""}}"#),
+        ),
+        (
+            "/api/chats/upload",
+            format!(r#"{{"id":"{ID}","offset":0,"data":"","path":"/etc/x"}}"#),
+        ),
+        ("/api/chats/send", format!(r#"{{"id":"{ID}","files":["../x"]}}"#)),
+        ("/api/chats/send", format!(r#"{{"id":"{ID}","files":["{ID}","{ID}"]}}"#)),
+        ("/api/chats/send-now", format!(r#"{{"id":"{ID}","queue_id":0}}"#)),
+        (
+            "/api/chats/send-now",
+            format!(r#"{{"id":"{ID}","queue_id":1,"text":"x"}}"#),
+        ),
+        ("/api/chats/send-now", format!(r#"{{"id":"{upper}","queue_id":1}}"#)),
         ("/api/chats/rename", format!(r#"{{"id":"{ID}"}}"#)),
         ("/api/chats/rename", format!(r#"{{"id":"{ID}","title":""}}"#)),
         ("/api/chats/rename", format!(r#"{{"id":"{ID}","title":"   "}}"#)),

@@ -6,8 +6,25 @@ import type { ChatImage, ImagePart } from "../api/types";
 import { query } from "./format";
 
 const MIME = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
-/** core 的上限 (4 MiB) 以 512 KiB 一段 */
-const MAX_PARTS = 8;
+/** 一張圖片從哪裡讀 */
+export interface ImageSource {
+  key: string;
+  path: (part: number) => string;
+  /** core 的上限以 512 KiB 一段 */
+  maxParts: number;
+}
+/** Agent 提供的：tool 結果事件 `seq` 的第 `n` 張 (最大 4 MiB) */
+export const toolImage = (chat: string, seq: number, n: number): ImageSource => ({
+  key: `${chat}/${seq}/${n}`,
+  path: (part) => `/api/chats/image${query({ id: chat, seq, n, part })}`,
+  maxParts: 8,
+});
+/** 你附加的 (最大 20 MiB) */
+export const uploadedImage = (id: string): ImageSource => ({
+  key: `upload/${id}`,
+  path: (part) => `/api/chats/upload-part${query({ id, part })}`,
+  maxParts: 40,
+});
 
 /** 沒有保存的原因 (core 的 `skipped`)；`off` 是你關閉的，不顯示 */
 const SKIPPED: Record<string, string> = {
@@ -44,22 +61,28 @@ export function dataUrl(mime: string, parts: readonly string[]): string | null {
 /** 讀過的圖片 (捲動、收合再展開時不重讀)；最多 [`KEEP`] 張 */
 const KEEP = 24;
 const loaded = new Map<string, string>();
-const keyOf = (chat: string, seq: number, n: number) => `${chat}/${seq}/${n}`;
-export const cachedImage = (chat: string, seq: number, n: number): string | null => loaded.get(keyOf(chat, seq, n)) ?? null;
+/** 超過的不留 (你附加的可以到 20 MiB)：字元數 */
+const KEEP_CHARS = 6 * 1024 * 1024;
+export const cachedImage = (s: ImageSource): string | null => loaded.get(s.key) ?? null;
+export function cacheImage(s: ImageSource, url: string): void {
+  if (url.length > KEEP_CHARS) return;
+  loaded.set(s.key, url);
+  if (loaded.size > KEEP) loaded.delete(loaded.keys().next().value!);
+}
 
 /** 瀏覽器解不開的：重試時重新讀取 */
-export const dropImage = (chat: string, seq: number, n: number): void => void loaded.delete(keyOf(chat, seq, n));
+export const dropImage = (s: ImageSource): void => void loaded.delete(s.key);
 /** 登出、session 失效時清除 */
 export const clearImages = (): void => loaded.clear();
 
 /** 讀一張圖片：data: 網址；已清除時為 `gone`。讀取失敗時丟出 ApiError */
-export async function loadImage(chat: string, seq: number, n: number): Promise<{ url: string } | "gone" | "bad"> {
-  const hit = cachedImage(chat, seq, n);
+export async function loadImage(s: ImageSource): Promise<{ url: string } | "gone" | "bad"> {
+  const hit = cachedImage(s);
   if (hit !== null) return { url: hit };
-  const get = (part: number): Promise<ImagePart> => api(`/api/chats/image${query({ id: chat, seq, n, part })}`);
+  const get = (part: number): Promise<ImagePart> => api(s.path(part));
   const first = await get(0);
   if (first.parts === 0) return "gone";
-  if (first.parts > MAX_PARTS) return "bad";
+  if (first.parts > s.maxParts) return "bad";
   const data = [first.data];
   for (let part = 1; part < first.parts; part++) {
     const next = await get(part);
@@ -68,7 +91,6 @@ export async function loadImage(chat: string, seq: number, n: number): Promise<{
   }
   const url = dataUrl(first.mime, data);
   if (url === null) return "bad";
-  loaded.set(keyOf(chat, seq, n), url);
-  if (loaded.size > KEEP) loaded.delete(loaded.keys().next().value!);
+  cacheImage(s, url);
   return { url };
 }

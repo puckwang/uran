@@ -3722,8 +3722,8 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 thread_target(env, t)
             })
         }
-        "message_thread" | "read_thread" | "list_threads" | "close_thread" | "report" | "set_title" | "list_peers"
-        | "send_peer" | "read_peers" => {
+        "message_thread" | "read_thread" | "list_threads" | "close_thread" | "report" | "set_title"
+        | "show_browser" | "list_peers" | "send_peer" | "read_peers" => {
             let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
             let from = super::threads::Origin {
                 agent,
@@ -3876,6 +3876,11 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             env.request_environment(&cfg, agent, req.source.as_deref())?;
             crate::quota::record_display(home, agent, r, (crate::time::now_ms() / 1000) as u64)?;
             Ok(json!({"recorded": true}))
+        }
+        // tool 做完時的 hook (`/opt/uran/hooks/inbox`)：這個回合等著的訊息。只給執行中的回合，請求要來自它的 Environment
+        "chat_inbox" => {
+            let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
+            super::interject::op(store, home, &env.config(), agent, &req.session, req.source.as_deref())
         }
         "checklist_tag" => {
             let a: ChecklistTagArgs = args(req.args)?;
@@ -7830,9 +7835,18 @@ fn exe_id(path: &Path) -> Option<(u64, u128)> {
 
 /// 執行檔在這個程序啟動後換過 (升級) 或讀不到
 pub fn binary_replaced() -> bool {
+    #[cfg(test)]
+    if REPLACED_FOR_TEST.get() {
+        return true;
+    }
+    // WebUI 開著時每幾秒檢查一次：內嵌資源在程序執行中不變，只算一次
+    static ASSETS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let now = std::env::current_exe().ok().and_then(|p| exe_id(&p));
-    now.is_none() || binary_id_from(&crate::assets::all_assets_hash(), now) != binary_id()
+    now.is_none() || binary_id_from(ASSETS.get_or_init(crate::assets::all_assets_hash), now) != binary_id()
 }
+
+#[cfg(test)]
+thread_local!(pub static REPLACED_FOR_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 
 fn binary_id_from(assets: &str, exe: Option<(u64, u128)>) -> String {
     let exe = exe.map_or_else(|| "unknown".to_string(), |(len, mtime)| format!("{len}:{mtime}"));
@@ -7956,6 +7970,11 @@ pub fn start_needed(home: &crate::home::Home, cfg: &crate::config::Config) -> bo
     Stamp::parse(&recorded).is_some_and(|old| config_stamp_of(home, cfg).map_or(true, |now| now != old.config))
 }
 
+/// 執行檔換過，或 [`start_needed`]：WebUI 可以「套用並重啟」
+pub fn restart_needed(home: &crate::home::Home, cfg: &crate::config::Config) -> bool {
+    binary_replaced() || start_needed(home, cfg)
+}
+
 /// `cfg` 不必重啟就能換上 (設定有改變而且只改了可以換的；見 [`Stamp::reloads`])
 pub fn reloads(home: &crate::home::Home, cfg: &crate::config::Config) -> bool {
     let recorded = std::fs::read_to_string(home.path(STAMP_FILE)).unwrap_or_default();
@@ -8003,7 +8022,7 @@ pub fn restart_if_changed(ctx: &Context, opening: bool) -> Result<bool> {
     }
     super::reload::refuse_restart()?;
     let turns = super::agent::live_turns(&ctx.path(crate::home::STATE));
-    if defer_restart(&current, &recorded, turns) {
+    if !super::restart::chosen() && defer_restart(&current, &recorded, turns) {
         eprintln!(
             "[uran] warning: {reason}, but {turns} task or chat turn(s) are running, so the core daemon keeps the old \
              version; run `uran start` again when they finish (or stop them with `uran chat stop <id>`)"
@@ -8025,12 +8044,13 @@ pub fn keeps_old_version(ctx: &Context) -> Result<bool> {
     }
     let recorded = std::fs::read_to_string(ctx.path(STAMP_FILE)).unwrap_or_default();
     let turns = super::agent::live_turns(&ctx.path(crate::home::STATE));
-    Ok(defer_restart(&Stamp::current(ctx)?, &recorded, turns))
+    Ok(!super::restart::chosen() && defer_restart(&Stamp::current(ctx)?, &recorded, turns))
 }
 
 /// 只有 binary 換了而仍有回合 (任務、對話、Thread) 在執行時，延後重啟：重啟會中斷它們。
 /// 設定改變 (GitLab、秘密、workspace、WebUI)、引擎改變時照常重啟，daemon 必須讀入新的設定
 /// (例如新的秘密：沒讀入前留言與 push 的檢查比對不到它)。
+/// 從 WebUI 重啟的不延後 ([`super::restart::chosen`])：使用者已選擇等回合結束，或中斷它們。
 /// 舊版 binary 的 stamp 只有一行設定的 hash (算法相同)；讀不到時設定視為改變 (fail closed)。
 fn defer_restart(current: &Stamp, recorded: &str, turns: usize) -> bool {
     let old = Stamp::parse(recorded);

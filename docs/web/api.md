@@ -49,8 +49,8 @@
 | `POST /api/system/apply` | 重建設定已變更的 Environment 容器，即 `GET /api/system` 的 `outdated` |
 | | 有 session 的等結束後由 daemon 重建，失敗時每 30 秒重試 |
 | | 回 `{applied, waiting, failed}`；一個重建失敗時繼續其他的，`failed` 為 `{environment, reason}` |
-| `GET /api/system/restart/status` | [套用設定](README.md#套用設定)的狀態：`{needed, restart, phase, turns, services, web, last}` |
-| | `needed` 為有設定還沒套用；`restart` 為要重啟 daemon 才能套用；`phase` 為 `idle`、`waiting`、`running`；`turns` 為執行中的回合數；`services` 為會重建共用的服務 (對外連線中斷)；`web` 為 WebUI 的開關、網址、帳號或密碼有變更，要重新登入；`last` 為 `{at_ms, auto, error}` 或 `null` |
+| `GET /api/system/restart/status` | [套用設定](README.md#套用設定)的狀態：`{needed, updated, restart, phase, turns, services, web, last}` |
+| | `needed` 為有設定或新版還沒套用；`updated` 為 uran 已換成新版，執行中的還是舊版；`restart` 為要重啟 daemon 才能套用；`phase` 為 `idle`、`waiting`、`running`；`turns` 為執行中的回合數；`services` 為會重建共用的服務 (對外連線中斷)；`web` 為 WebUI 的開關、網址、帳號或密碼有變更，要重新登入；`last` 為 `{at_ms, auto, error}` 或 `null` |
 | `POST /api/system/restart` | 套用設定：`{action}`，`wait` (等回合結束)、`now` (立即)、`cancel` (取消等待)；不必重啟的，`wait` 也立即開始 |
 | `POST /api/system/update-claude` | [更新 Claude Code](README.md#更新-claude-code)：`{}`，開始後就回應，進度見 `GET /api/settings/version` |
 | `GET /api/tasks?status=open\|all&q=` | 任務：最新的 200 筆，新的在前；`q` 篩選標題 (必填，可為空) |
@@ -250,11 +250,13 @@
 | 類別 | core 的每分鐘上限 | 超過時每分鐘另記 |
 |---|---|---|
 | 讀取 | 1200 | |
+| 瀏覽器畫面：`chats.browser` | 2400 | |
 | 啟動容器或讀 GitLab 的讀取：`audit.summary`、`audit.records`、`learn.review`、`claude.market_browse`、`tasks.drafts`、`chats.diff` | 30 | |
 | 寫入 | 60 | |
 | 抓取 SSH 主機的指紋：`ssh.scan` | 10 | |
 | Secret 寫入，含私有 registry 的新增 | 5 | |
-| 開始對話、送出下一句 | 20 | |
+| 開始對話、送出下一句、立即送出 | 20 | |
+| 附加檔案 (`chats.upload`，每段一次) | 900 | |
 | GitLab 頁的讀取：`gitlab.list`、`gitlab.item`、`gitlab.milestones`、`gitlab.mine`、`gitlab.watch_list` | 120 | |
 | GitLab 頁的寫入：`gitlab.update`、`gitlab.watch` | 30 | |
 | 其他帳號登入失敗 | 30 | |

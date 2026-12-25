@@ -13,6 +13,7 @@ macro_rules! dlog {
 
 mod agent;
 mod audit;
+mod browser_view;
 mod build;
 mod chat;
 mod chat_images;
@@ -20,6 +21,7 @@ pub(crate) mod claude_cmd;
 mod claude_edit;
 mod claude_market;
 mod claude_url;
+mod clock;
 mod confirm;
 mod confirmations;
 pub mod daemon;
@@ -32,6 +34,7 @@ mod github;
 mod gitlab_src;
 mod handoff;
 mod hold;
+mod interject;
 mod keep_awake;
 mod learn;
 mod monitor;
@@ -46,11 +49,13 @@ pub(crate) mod schedules;
 mod self_tune;
 mod services;
 mod settings;
+mod slash;
 mod ssh;
 mod task;
 pub mod task_run;
 mod threads;
 mod update;
+mod uploads;
 mod uran_skill;
 mod watches;
 pub mod web;
@@ -300,6 +305,7 @@ pub fn compose_env(home: &Home, cfg: &Config) -> Result<Vec<(String, String)>> {
             agent::github_mirrors_path(home).display().to_string(),
         ),
         ("URAN_HANDOFF", handoff::dir(home).display().to_string()),
+        ("URAN_UPLOADS", uploads::dir(home).display().to_string()),
         (
             "URAN_AGENT_CLAUDE",
             agent::agent_claude_path(home).display().to_string(),

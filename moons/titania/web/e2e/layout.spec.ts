@@ -730,9 +730,9 @@ test("Claude 檔案的整頁編輯：ⓘ 在編輯欄的標籤旁；Agent 的 To
   }
   await page.screenshot({ path: "test-results/claude-full.png" });
   await page.goto("/#/agents/main?section=tools");
-  const legend = page.getByRole("group", { name: "關掉的內建 tool" }).locator("legend");
+  const legend = page.getByRole("group", { name: "可用的內建 tool" }).locator("legend");
   await expect(legend).toHaveClass("sr-only");
-  await expect(page.getByRole("heading", { name: /^關掉的內建 tool/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /^可用的內建 tool/ })).toBeVisible();
   await page.screenshot({ path: "test-results/agent-tools.png" });
 });
 

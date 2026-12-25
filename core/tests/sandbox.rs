@@ -1231,7 +1231,18 @@ fn agent_mounts_are_read_only_except_workspace_and_home() {
             assert!(!block.iter().any(|l| l.contains("URAN_HANDOFF")), "{name}");
         }
     }
-    // workspace 禁讀的憑證檔在 /handoff 一樣禁讀
+    // 使用者上傳的檔案：agent 唯讀，只掛自己 Environment 的那個目錄
+    let uploads: Vec<&&str> = mounts
+        .iter()
+        .filter(|m| m.contains("ploads") || m.contains("UPLOADS"))
+        .collect();
+    assert_eq!(uploads, [&"${URAN_UPLOADS:-/nonexistent}/0:/uploads:ro"]);
+    for (name, block) in &svc {
+        if name != "agent" {
+            assert!(!block.iter().any(|l| l.contains("URAN_UPLOADS")), "{name}");
+        }
+    }
+    // workspace 禁讀的憑證檔在 /handoff、/uploads 一樣禁讀
     let settings: serde_json::Value = serde_json::from_str(&read("config/managed-settings.json")).unwrap();
     let deny: Vec<&str> = settings["permissions"]["deny"]
         .as_array()
@@ -1242,8 +1253,10 @@ fn agent_mounts_are_read_only_except_workspace_and_home() {
     let under: Vec<&&str> = deny.iter().filter(|r| r.starts_with("Read(//workspace/")).collect();
     assert!(!under.is_empty());
     for r in under {
-        let twin = r.replace("//workspace/", "//handoff/");
-        assert!(deny.contains(&twin.as_str()), "{twin}");
+        for area in ["//handoff/", "//uploads/"] {
+            let twin = r.replace("//workspace/", area);
+            assert!(deny.contains(&twin.as_str()), "{twin}");
+        }
     }
 }
 
@@ -2368,6 +2381,7 @@ fn managed_status_line_and_hooks_are_fixed_scripts() {
             commands(event),
             [
                 "sh /opt/uran/hooks/report",
+                "sh /opt/uran/hooks/inbox",
                 "python3 -I /opt/uran/hooks/package-denied.py"
             ]
         );
@@ -2387,6 +2401,7 @@ fn managed_status_line_and_hooks_are_fixed_scripts() {
     for c in [
         "statusline",
         "report",
+        "inbox",
         "read-gate",
         "bash-rules.py",
         "package-denied.py",
@@ -3502,6 +3517,78 @@ fn audit_hook_handles_large_inputs() {
     for a in &got {
         assert!(a["tool_input"].contains("/workspace/a") || a["tool_input"].ends_with('…'));
         assert!(a["tool_input"].chars().count() <= 8193);
+    }
+}
+
+/// 等著的訊息的 hook：只在主要 agent 的 tool 做完時拿，原樣放進 additionalContext；subagent、別的事件、不在 uran 的回合裡、
+/// core 連不上或回覆不是文字時都不輸出，也不影響 tool。需要 sh、jq
+#[test]
+fn inbox_hook_only_hands_over_text_to_the_main_agent() {
+    let Some(h) = AuditHook::new() else { return };
+    let reply = h.bin.path().join("reply");
+    std::fs::write(
+        h.bin.path().join("curl"),
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncat '{}'\n",
+            h.sent.display(),
+            reply.display()
+        ),
+    )
+    .unwrap();
+    let run = |session: &str, v: serde_json::Value| -> String {
+        use std::io::Write as _;
+        let mut c = Command::new("sh")
+            .arg(format!("{}/../runtime/config/hooks/inbox", env!("CARGO_MANIFEST_DIR")))
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", h.bin.path().display()))
+            .env("URAN_AGENT", "main")
+            .env("URAN_SESSION", session)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = c.stdin.take().unwrap().write_all(v.to_string().as_bytes());
+        let out = c.wait_with_output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    const SESSION: &str = "0123456789abcdef";
+    let done = |event: &str| serde_json::json!({"hook_event_name": event, "tool_name": "Bash", "session_id": "s"});
+    let text = "a \"b\"\n{\"decision\": \"block\"} $(id) `id`";
+    std::fs::write(&reply, serde_json::json!({"text": text}).to_string()).unwrap();
+    for event in ["PostToolUse", "PostToolUseFailure"] {
+        let v: serde_json::Value = serde_json::from_str(&run(SESSION, done(event))).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}})
+        );
+    }
+    let sent = std::fs::read_to_string(&h.sent).unwrap();
+    assert!(sent.contains("http://miranda:8080/hook/inbox") && sent.contains("X-Uran-Session: 0123456789abcdef"));
+    // 不拿的
+    std::fs::remove_file(&h.sent).unwrap();
+    let mut sub = done("PostToolUse");
+    sub["agent_id"] = "a1".into();
+    for (session, v) in [
+        (SESSION, sub),
+        (SESSION, done("PreToolUse")),
+        (SESSION, "x".into()),
+        ("", done("PostToolUse")),
+    ] {
+        assert_eq!(run(session, v.clone()), "", "{session} {v}");
+    }
+    assert!(!h.sent.exists());
+    // 拿不到、不是文字的
+    for bad in [
+        "",
+        "not json",
+        r#"{"text":null}"#,
+        r#"{"text":""}"#,
+        r#"{"text":{"a":1}}"#,
+        "{}",
+    ] {
+        std::fs::write(&reply, bad).unwrap();
+        assert_eq!(run(SESSION, done("PostToolUse")), "", "{bad}");
     }
 }
 

@@ -61,7 +61,7 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
     - 隔開的方式：秘密、設定、狀態不掛給 agent
         - 可寫掛給 agent 的只有 `agent/home`、`agent/claude`
         - 「讓 Agent 修改」生效中另加 `build/claude/<Environment>/edit/` 的複本
-        - 唯讀掛給 agent 的只有 `claude/`、`agents/`、`environments/<自己的 Environment>/CLAUDE.md`、`mirrors/`、`mirrors-github/`、`handoff/`
+        - 唯讀掛給 agent 的只有 `claude/`、`agents/`、`environments/<自己的 Environment>/CLAUDE.md`、`mirrors/`、`mirrors-github/`、`handoff/`、`uploads/<自己的 Environment>/`
         - 以及 `build/` 內 uran 產生的設定
         - `agents/` 含所有 Agent 的 Tool 權限
         - 建立後以 mountinfo 驗證，見[掛載](configuration.md#掛載)
@@ -233,6 +233,11 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **`host:port` 看不到內容**：稽核只有目的地、時間與位元組數，連線結束才寫入
     - 放行資料庫、內部服務等於讓 agent 使用它們的全部功能，用權限最小的帳號
     - 名稱解析到區域網路的位址時照常放行；egress 每次連線各自解析，DNS 由他人控制的名稱可以改指向區域網路
+- **放寬：Chromium 的 DevTools 連線**：為了[瀏覽器畫面](web/chats.md#瀏覽器畫面)，Playwright 啟動的 Chromium 都多聽一個隨機 port，只在容器內的 `127.0.0.1`
+    - 同一個容器的程序可以操作它，也讀得到其中的 cookie。它們本來就是同一個使用者
+    - 網頁連不到：Chromium 拒絕帶 `Origin` 的 WebSocket 與不是 IP 或 localhost 的 Host
+    - 不要核准轉送這個 port：主機上的程式就能操作那個瀏覽器
+    - 畫面由容器提供，agent 可以偽造；core 只收寬高有上限的 JPEG，前端只放進 `<img>`
 - **SSH 主機可成為跳板**：主機允許轉發時，agent 可經它連到白名單以外的地方，且不在稽核內
     - 在 `authorized_keys` 加 `restrict,pty` 關閉；agent 在主機上能執行的程式仍可對外連線
     - agent 在那台主機上做的事不受 uran 限制，也沒有稽核
@@ -315,6 +320,14 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **Thread 互傳訊息** (`peers`，預設關)：訊息是另一段 Thread 寫的，可能帶提示注入
     - 權限較小的 Thread 可以說服權限較大的 Thread 代做，經過它的 Tool 權限與網路白名單
     - 只在同一棵樹內；訊息標為資料，寫進收到的 Thread 的對話與稽核
+- **回合進行中送達的訊息**：hook 以 agent 的身分向 miranda 拿，再以 `additionalContext` 交給 claude
+    - core 只回給進行中的回合，而且請求要來自它的 Environment 的固定 IP；其他 Environment 拿不到
+    - 同一個 Environment 的程序可以冒用 session 先拿走 (內容在同一個容器本來就讀得到)。沒有出現在 claude 的輸出就不算送達，會再交；程序知道送達碼時可以偽造 claude 的輸出，讓訊息看似已送達
+    - tool 的輸出可以寫出樣子相同的訊息冒充使用者：訊息只決定要做什麼，權限、核准與網路白名單不因此放寬
+    - 主對話、Thread 的訊息標明來源，不當成使用者的話
+- **附加的檔案** (`/uploads`)：使用者自己選的檔案，內容不掃描秘密，也可能帶提示注入
+    - 同一個 Environment 的 Agent 都讀得到，與是否為同一段對話無關
+    - 檔名是憑證檔時拒絕，類型只看檔頭，uran 不解析內容；WebUI 只預覽圖片，不能下載其他檔案
 - **交接檔案** (`handoff_to`，預設關)：檔案是另一個 Agent 寫的，可能帶提示注入
     - 權限較小的 Agent 可以用檔案內容說服權限較大的 Agent 代做；只能交給你指定的對象
     - 指定的對象只限制 tool 與清單：`/handoff` 整個唯讀掛給所有 agent 容器，其他 Agent 刻意去讀仍讀得到 (原檔在 workspace，本來就讀得到)

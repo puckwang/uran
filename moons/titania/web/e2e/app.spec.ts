@@ -965,7 +965,7 @@ test("即時更新：每個分頁一條串流 (帶 X-Uran-Poll: 1)，不再輪�
   expect((await requests(page)).filter((r) => r.method === "GET")).toEqual([]);
   // 使用者按「重新整理」(Agent 頁) 不帶；換頁時訂閱改變，重新連線一次
   await page.goto("/#/agents");
-  await expect(page.getByRole("heading", { name: "Agent" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "管理 Agent" })).toBeVisible();
   await page.clock.runFor(100);
   await requests(page, true);
   await page.getByRole("button", { name: "重新整理" }).click();
@@ -1343,13 +1343,13 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   // 預設為一般
   await expect(page).toHaveURL(/#\/settings\/general$/);
   const sub = page.getByRole("navigation", { name: "設定" });
-  await expect(sub.getByRole("link")).toHaveText(["一般", "工作模式", "任務佇列", "Agent", "GitLab", "MR、Issue", "Push 與留言", "GitHub", "權限", "內建規則", "資料庫", "WebUI", "網路白名單", "套件白名單", "私有 registry", "管理 Agent", "管理環境", "Secret", "Claude", "維護", "版本"]);
+  await expect(sub.getByRole("link")).toHaveText(["一般", "工作模式", "任務佇列", "Agent 共用設定", "GitLab", "MR、Issue", "Push 與留言", "GitHub", "權限", "內建規則", "資料庫", "WebUI", "網路白名單", "套件白名單", "私有 registry", "管理 Agent", "管理環境", "Secret", "Claude", "維護", "版本"]);
   await expect(sub.getByRole("link", { name: "一般" })).toHaveAttribute("aria-current", "page");
   // 不提 CLI 指令、設定鍵與級別
   await expect(page.locator("main")).not.toContainText(/uran (?=[a-z])/);
   await expect(page.locator("main")).not.toContainText("agent.memory");
 
-  await sub.getByRole("link", { name: "Agent", exact: true }).click();
+  await sub.getByRole("link", { name: "Agent 共用設定", exact: true }).click();
   const save = page.locator(".savebar").getByRole("button", { name: "儲存" });
   const reset = page.locator(".savebar").getByRole("button", { name: "復原" });
   const memory = page.getByLabel("記憶體", { exact: true });
@@ -1460,7 +1460,7 @@ test("設定：待確認的鍵存成提案，可取消", async ({ page }) => {
   await page.goto("/#/settings/general");
   const ws = page.locator(".frow", { hasText: "Workspace" });
   // 既有的提案：ⓘ 顯示提議的值與套用方式 (uran confirm)
-  await expect(ws.locator(".pend")).toHaveText("待確認");
+  await expect(ws.locator(".pend")).toHaveText("要在終端機確認");
   await expect(ws.locator(".pend").getByRole("img")).toHaveAttribute("aria-label", "提議的值：/Volumes/Data/uran-workspace。在終端機執行 uran confirm 才套用 (輸入框是目前的值)");
   await expect(ws.getByRole("textbox")).toHaveValue("/home/uran/uran-workspace");
   await ws.getByRole("button", { name: "取消" }).click();

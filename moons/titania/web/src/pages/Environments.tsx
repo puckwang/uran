@@ -359,7 +359,7 @@ export function Environments() {
   const rows = envs.data ?? [];
   return (
     <div className="page">
-      <DetailTitle parent="設定" parentHref={href({ page: "settings", section: "general" })} title="環境" />
+      <DetailTitle parent="設定" parentHref={href({ page: "settings", section: "general" })} title="管理環境" />
       <SettingsSide current="environments">
       <CmdBar>
         <Cmd icon="add" label="新增環境" onClick={() => go({ page: "environment", name: null })} />
@@ -482,7 +482,7 @@ export function EnvironmentPage({ name }: { name: string | null }) {
   usePageDetail(title);
   return (
     <div className="page">
-      <DetailTitle parent="設定" parentHref={href({ page: "settings", section: "general" })} more={[{ label: "環境", href: LIST }]} title={title} />
+      <DetailTitle parent="設定" parentHref={href({ page: "settings", section: "general" })} more={[{ label: "管理環境", href: LIST }]} title={title} />
       {name !== null && list.initial && (
         <div className="detail">
           <span className="skel skel-line" aria-hidden="true" />

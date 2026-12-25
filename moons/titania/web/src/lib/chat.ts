@@ -1,7 +1,7 @@
 // 對話頁的顯示邏輯 (docs/web/chats.md)：事件合併、分組 (tool 呼叫與結果、權限詢問與回答)、長內容收合、
 // 截斷標示、看不見的字元換成 �、權限詢問的狀態與剩餘時間、送出的文字檢查。全部是純函式。
 
-import type { ChatEvent, ChatImage, ChatView, PermitView } from "../api/types";
+import type { ChatEvent, ChatImage, ChatView, PermitView, SlashCommand } from "../api/types";
 import { visibleImages } from "./chatImages";
 import { noticeText } from "./coreText";
 import { clean } from "./text";
@@ -396,6 +396,8 @@ export type PermitState = "ask" | "allowed" | "denied" | "expired" | "void";
  */
 export function permitState(item: Extract<Item, { kind: "permit" }>, active: boolean, now: number, expiresMs: number | null): PermitState {
   if (item.allow === true) return "allowed";
+  // 你立即送出訊息而中斷了回合 (core/src/commands/chat.rs)
+  if (item.allow === false && item.reason === "interrupted by a message sent now") return "void";
   if (item.allow === false) return item.reason !== "" ? "expired" : "denied";
   if (!active) return "void";
   return expiresMs !== null && now >= expiresMs ? "expired" : "ask";
@@ -433,7 +435,7 @@ export function permitInput(p: PermitView): string {
 
 /** 可以送出下一句 */
 export const canSend = (state: string) => state === "idle" || state === "review" || state === "failed";
-/** 可以輸入 (回合進行中送出的排入，回合結束後自動送出) */
+/** 可以輸入 (回合進行中送出的排入，Agent 做完這一步就收到) */
 export const canType = (state: string) => canSend(state) || state === "running" || state === "waiting";
 /** 可以停止這個回合 */
 export const canStop = (state: string) => state === "running" || state === "waiting";
@@ -684,6 +686,39 @@ export function checkChatText(s: string): Check {
   return checkText(s.replace(/\t/g, " "), true);
 }
 
+/** 訊息後面附上的檔案 (core 的 `commands/uploads.rs` 要一致) */
+export interface SentFile {
+  id: string;
+  name: string;
+  /** 圖片的類型；其他檔案為 `file` */
+  mime: string;
+  bytes: number;
+}
+const FILE_LINE = "- /uploads/[0-9a-f-]{36}/[^\\n/]+ \\([a-z/]+, [0-9]+ bytes\\)";
+const FILES = new RegExp(`(?:^|\\n\\n)Attached files \\(from the user, read-only\\):((?:\\n${FILE_LINE})+)(?=\\n\\n|$)`, "g");
+
+/** 你的訊息 → 你打的文字與附加的檔案 (排入的幾則會合併，檔案可能在中間) */
+export function splitFiles(text: string): { text: string; files: SentFile[] } {
+  const files: SentFile[] = [];
+  const rest = text.replace(FILES, (_, list: string) => {
+    for (const line of list.split("\n").slice(1)) {
+      const m = /^- \/uploads\/([0-9a-f-]{36})\/(.+) \(([a-z/]+), ([0-9]+) bytes\)$/.exec(line);
+      if (m) files.push({ id: m[1]!, name: m[2]!, mime: m[3]!, bytes: Number(m[4]) });
+    }
+    return "";
+  });
+  return { text: rest.replace(/^\n+/, ""), files };
+}
+
+/** 打 `/` 時列出的 Skill 與指令：名稱開頭相同的在前；已經開始打參數就不列 */
+export function commandChoices(input: string, commands: readonly SlashCommand[]): SlashCommand[] {
+  const m = /^\/(\S*)$/.exec(input);
+  if (!m) return [];
+  const word = m[1]!.toLowerCase();
+  const at = (c: SlashCommand) => c.name.toLowerCase().indexOf(word);
+  return commands.filter((c) => at(c) >= 0).sort((a, b) => Number(at(a) > 0) - Number(at(b) > 0));
+}
+
 /** 對話 id：小寫的 UUID (同 proto 的 ChatId；大寫、大括號、URN 都不認) */
 export const CHAT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -699,8 +734,10 @@ export function chatOfTask(chats: readonly ChatView[], taskId: number): ChatView
 
 // ---------------------------------------------------------------- 右分割的寬度
 
-/** 對話頁右分割 (Thread) 的寬度 (px)：拖拉與鍵盤調整的範圍、預設值、鍵盤一步 */
-export const SIDE_WIDTH = { min: 320, max: 960, initial: 480, step: 16 } as const;
+/** 對話頁右分割 (Thread、核准) 的寬度 */
+export const SIDE_WIDTH = { min: 320, max: 960, initial: 480 } as const;
+/** 瀏覽器畫面在右邊時：頁面的字要看得清楚，預設比 Thread 寬 */
+export const BROWSER_WIDTH = { ...SIDE_WIDTH, initial: 640 } as const;
 /** 分割時主對話至少留的寬度 (同 .ch-wrap.split 的 CSS) */
 const MAIN_MIN = 480;
 
@@ -708,34 +745,6 @@ const MAIN_MIN = 480;
 export function sideRoom(total: number): number {
   if (!Number.isFinite(total) || total <= 0) return SIDE_WIDTH.max;
   return Math.min(SIDE_WIDTH.max, Math.floor(Math.max(total / 2, total - MAIN_MIN)));
-}
-
-/** 限制在範圍內並取整數；不是有限數字時用預設值 */
-export function clampSideWidth(n: number): number {
-  if (!Number.isFinite(n)) return SIDE_WIDTH.initial;
-  return Math.min(SIDE_WIDTH.max, Math.max(SIDE_WIDTH.min, Math.round(n)));
-}
-
-/** localStorage 的值：只認十進位整數，其餘用預設值 */
-export function parseSideWidth(raw: string | null): number {
-  if (raw === null || !/^[0-9]{1,4}$/.test(raw)) return SIDE_WIDTH.initial;
-  return clampSideWidth(Number(raw));
-}
-
-/** 分隔線的鍵盤操作：←→ 一步、Home 最窄、End 最寬；其他鍵回 null */
-export function stepSideWidth(width: number, key: string): number | null {
-  switch (key) {
-    case "ArrowLeft":
-      return clampSideWidth(width - SIDE_WIDTH.step);
-    case "ArrowRight":
-      return clampSideWidth(width + SIDE_WIDTH.step);
-    case "Home":
-      return SIDE_WIDTH.min;
-    case "End":
-      return SIDE_WIDTH.max;
-    default:
-      return null;
-  }
 }
 
 /** 清單的一組：對話與縮排收在它底下的 Thread (依清單原本的順序) */

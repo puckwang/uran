@@ -384,6 +384,14 @@
   line-height: 20px;
 }
 
+/* 選到會降低防護的值：一行後果，換到控制項下方 */
+.frow-w {
+  flex-basis: 100%;
+  color: var(--warn);
+  font-size: 12px;
+  line-height: 20px;
+}
+
 .frow-c .inp,
 .frow-c .sel {
   width: 320px;
@@ -1835,24 +1843,6 @@
   background: color-mix(in srgb, var(--hover) 70%, var(--surface));
 }
 
-.ap-card .ap-f .btn.danger {
-  border-color: var(--input-line);
-  background: none;
-  color: var(--fg);
-}
-
-.ap-card .ap-f .btn.ok {
-  border-color: var(--fg);
-  background: var(--fg);
-  color: var(--surface);
-}
-
-.ap-card.ap-high .ap-f .btn.ok {
-  border-color: var(--bad);
-  background: none;
-  color: var(--bad);
-}
-
 /* 依清單的寬度排 (對話頁的右分割也用)。放得下：按鈕在內容右側、貼齊底部，不另占一列 */
 @container aplist (min-width: 621px) {
   .ap-card {
@@ -2906,17 +2896,6 @@ a.bd-tk-n {
   text-decoration: underline;
 }
 
-/* 看板的拒絕：紅框紅字，不用紅色底 (核准是唯一的實心按鈕) */
-.bd-tk .btn.danger {
-  background: transparent;
-  color: var(--bad);
-}
-
-.bd-tk .btn.danger:hover:not(:is(:disabled, [aria-disabled="true"])) {
-  filter: none;
-  box-shadow: inset 0 0 0 1px var(--bad);
-}
-
 .bd-tk-sum {
   overflow: hidden;
   color: var(--dim);
@@ -3835,17 +3814,12 @@ button.bd-tk-a {
   text-decoration: none;
 }
 
-.apb.ok {
-  border-color: var(--ok);
-  color: var(--ok);
+/* 核准：中性色，高風險為紅框 (同 .btn.allow) */
+.apb.allow {
+  border-color: var(--fg);
 }
 
-.apb.ok:hover:not(:is(:disabled, [aria-disabled="true"])) {
-  background: var(--ok);
-  color: var(--ok-fg);
-}
-
-.apb.no:hover:not(:is(:disabled, [aria-disabled="true"])) {
+.apb.allow.high {
   border-color: var(--bad);
   color: var(--bad);
 }
@@ -4373,21 +4347,6 @@ a.ov-plain:hover {
 .ch-wrap.split > .co-board {
   border-left: 1px solid var(--line);
 }
-/* 分隔線：寬 0 的欄，本體跨在右分割的左框上 */
-.ch-sep {
-  position: relative;
-  z-index: 2;
-  width: 8px;
-  margin-left: -4px;
-  cursor: col-resize;
-  touch-action: none;
-}
-.ch-sep:hover,
-.ch-sep:focus-visible {
-  background: var(--pri);
-  opacity: 0.5;
-  outline: none;
-}
 /* 對話內容的寬度 (⋯ → 內容寬度) */
 .ch-main {
   --ch-content-w: 820px;
@@ -4812,6 +4771,92 @@ a.ov-plain:hover {
   margin: 0;
   font-size: 12px;
 }
+/* 瀏覽器畫面：在對話上方 */
+.ch-browser {
+  position: relative;
+  flex: none;
+  display: grid;
+  gap: 6px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ch-browser > .sep {
+  position: absolute;
+  right: 0;
+  bottom: -4px;
+  left: 0;
+}
+
+/* 在對話右邊：標題列與對話的對齊，畫面用剩下的高度 */
+.ch-browser.ch-side {
+  display: flex;
+  padding: 12px 16px;
+  gap: 12px;
+  border-bottom: 0;
+}
+
+.ch-browser.ch-side .ch-browser-h {
+  min-height: 32px;
+}
+
+.ch-browser.ch-side .ch-browser-v {
+  align-self: center;
+  min-height: 0;
+}
+
+.ch-browser.ch-side .ch-browser-v img {
+  max-height: calc(100vh - 160px);
+}
+
+.ch-browser-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.ch-browser-url {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ch-browser-tabs {
+  flex: 1;
+  min-width: 0;
+}
+
+.ch-browser-v {
+  justify-self: center;
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  cursor: zoom-in;
+}
+
+.ch-browser-v.off {
+  opacity: 0.6;
+}
+
+.ch-browser-v img {
+  display: block;
+  max-width: 100%;
+  max-height: min(var(--ch-browser-h, 360px), 70vh);
+}
+
+@media (max-width: 720px) {
+  .ch-browser-v img {
+    max-height: 40vh;
+  }
+}
+
 .ch-imgs {
   display: grid;
   gap: 6px;
@@ -5009,7 +5054,7 @@ a.ov-plain:hover {
   margin: 0 auto;
   color: var(--dim);
 }
-/* 回合進行中排入的訊息 (回合結束後送出) */
+/* 回合進行中排入的訊息 (Agent 做完這一步就收到) */
 .ch-quota {
   display: flex;
   align-items: center;
@@ -5036,7 +5081,8 @@ a.ov-plain:hover {
 }
 .ch-queue {
   list-style: none;
-  margin: 0 0 6px;
+  max-width: var(--ch-content-w, 820px);
+  margin: 0 auto 6px;
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -5259,6 +5305,81 @@ a.ov-plain:hover {
 }
 .cmp textarea:disabled {
   cursor: not-allowed;
+}
+.cmp.over {
+  border-color: var(--pri);
+  border-style: dashed;
+}
+/* 要附加的檔案 */
+.cmp-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cmp-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 240px;
+  padding: 5px 4px 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: 12px;
+}
+.cmp-file > img {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
+  object-fit: cover;
+}
+.cmp-file-t {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.35;
+}
+.cmp-file-n {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 送出的檔案 */
+.ch-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ch-files > li {
+  max-width: 100%;
+}
+.ch-files .ch-img.on img {
+  max-width: 100%;
+  max-height: 220px;
+}
+.ch-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 12px;
+}
+.ch-file-n {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .cmp-bar {
   display: flex;
@@ -7486,12 +7607,15 @@ a.mode-chip:hover {
   position: relative;
 }
 
+/* 同 Shell 的 confirmRoom */
 .wrap.cf-on {
-  grid-template-columns: 248px minmax(0, 1fr) clamp(320px, 30vw, 420px);
+  --cf-now: max(320px, min(var(--cf-w, 400px), 34vw));
+  --nav-now: min(var(--nav-w, 248px), max(200px, 100vw - var(--cf-now) - 400px));
+  grid-template-columns: var(--nav-now) minmax(0, 1fr) var(--cf-now);
 }
 
 .wrap.col.cf-on {
-  grid-template-columns: 52px minmax(0, 1fr) clamp(320px, 30vw, 420px);
+  grid-template-columns: 52px minmax(0, 1fr) var(--cf-now);
 }
 
 /* 總覽浮著的側邊欄 (fixed) 讓開，不蓋住待確認 */
@@ -7501,8 +7625,15 @@ a.mode-chip:hover {
 }
 
 .wrap.cf-on .ov-split > .blade {
-  right: clamp(320px, 30vw, 420px);
-  max-width: calc(100vw - 52px - clamp(320px, 30vw, 420px));
+  right: var(--cf-now);
+  max-width: calc(100vw - 52px - var(--cf-now));
+}
+
+.cf-sep {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: calc(var(--cf-now) - 4px);
 }
 
 .cf {
@@ -7884,7 +8015,7 @@ a.mode-chip:hover {
   gap: 4px;
 }
 .fl-panel {
-  flex: 0 0 300px;
+  flex: 0 0 min(var(--fl-panel-w, 300px), 50%);
   min-width: 0;
   padding: 12px 16px;
   overflow: auto;
@@ -8137,6 +8268,9 @@ a.mode-chip:hover {
   .fl-canvas {
     flex: 0 0 340px;
   }
+  .fl-work > .sep {
+    display: none;
+  }
   .fl-panel {
     flex: 1 1 auto;
     border-top: 1px solid var(--line);
@@ -8335,6 +8469,19 @@ a.fc-s:hover {
 }
 .fm > li > .dim {
   flex: none;
+}
+.fm > li > .fm-hint {
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fm > li > .fm-about {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .fm > li:hover,
 .fm > li[aria-selected="true"] {

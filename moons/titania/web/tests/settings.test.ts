@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ConfigEntry } from "../src/api/types";
-import { secretValue, buildChanges, changedRows, checkSecret, configClash, draftOf, draftText, FORMS, HELP, needsStart, pendingTip, permChanges, permState, rowKeys, rowsOf, splitList, toggleSubset, toValue, type Draft, type Group, type Kind } from "../src/lib/settings";
+import { secretValue, buildChanges, changedRows, checkSecret, configClash, draftOf, draftText, FORMS, HELP, needsStart, pendingTip, permChanges, permState, riskOf, rowKeys, rowsOf, splitList, toggleSubset, toValue, type Draft, type Group, type Kind } from "../src/lib/settings";
 
 const entries: ConfigEntry[] = [
   { key: "engine", value: "auto", writable: true, pending: false },
@@ -148,12 +148,47 @@ describe("設定表單", () => {
   });
 });
 
-describe("待確認的提案", () => {
+describe("要在終端機確認的提案", () => {
   it("ⓘ 列出提議的值 (恢復預設時寫恢復預設) 與 uran confirm", () => {
     expect(pendingTip("/Volumes/Work")).toBe("提議的值：/Volumes/Work。在終端機執行 uran confirm 才套用 (輸入框是目前的值)");
     expect(pendingTip(null)).toBe("提議的值：恢復預設。在終端機執行 uran confirm 才套用 (輸入框是目前的值)");
     expect(pendingTip(undefined)).toBe(pendingTip(null));
     expect(pendingTip("")).toBe("提議的值：(空白)。在終端機執行 uran confirm 才套用 (輸入框是目前的值)");
+  });
+});
+
+describe("降低防護的後果", () => {
+  const rows = Object.values(FORMS).flatMap(rowsOf);
+  const kindOf = (key: string) => rows.find((r) => r.key === key)!.kind;
+  it("選到會降低防護的值才有；改回來就沒有", () => {
+    expect(riskOf("gitlab.force_push", "allow")).toBe("遠端的 commit 可能遺失");
+    for (const v of ["ask", "deny", ""]) expect(riskOf("gitlab.force_push", v)).toBeNull();
+    expect(riskOf("agent.decoys", false)).toBe("憑證檔被讀取時不會發現");
+    expect(riskOf("agent.decoys", true)).toBeNull();
+    expect(riskOf("gitlab.comment_filters.mentions", "any")).toBe("可能一次通知很多人");
+    expect(riskOf("gitlab.comment_filters.mentions", "trusted")).toBeNull();
+    expect(riskOf("gitlab.bot_username", "x")).toBeNull();
+  });
+  it("天數、清單與子集合", () => {
+    for (const v of ["0", "1", "2", "01"]) expect(riskOf("agent.npm_min_age_days", v)).not.toBeNull();
+    for (const v of ["", "3", "7", "20", "x"]) expect(riskOf("agent.npm_min_age_days", v)).toBeNull();
+    expect(riskOf("gitlab.push_ci_merge_base", " \n")).toBeNull();
+    expect(riskOf("gitlab.push_ci_merge_base", "group/app")).not.toBeNull();
+    expect(riskOf("agent.decoy_locations", "system\nhome\nroot")).toBeNull();
+    expect(riskOf("agent.decoy_locations", "system\nhome")).not.toBeNull();
+    expect(riskOf("gitlab.repo_claude.keep", "claude_md\nclaude_rules")).toBeNull();
+    expect(riskOf("gitlab.repo_claude.keep", "claude_md\nmcp")).not.toBeNull();
+  });
+  it("選項的值都存在：每個有後果的選項列，至少一個選項有、至少一個沒有", () => {
+    const keys = rows.map((r) => r.key).filter((key) => {
+      const k = kindOf(key);
+      const values = k.t === "bool" ? [true, false] : k.t === "choice" ? k.options.map((o) => o.value) : k.t === "perm" ? ["allow", "ask", "deny"] : [];
+      const risky = values.filter((v) => riskOf(key, v) !== null);
+      if (risky.length === 0) return false;
+      expect(risky.length, key).toBeLessThan(values.length);
+      return true;
+    });
+    expect(keys).toHaveLength(25);
   });
 });
 

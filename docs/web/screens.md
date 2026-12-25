@@ -112,7 +112,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 
 ### Agent
 
-- 從「設定 → 管理 Agent」進入；麵包屑為「設定 › Agent」。
+- 從「設定 → 管理 Agent」進入；麵包屑為「設定 › 管理 Agent」。
 - 卡片：狀態、session 數、目前任務、Environment、CPU 與 RAM。
 - 新增 Agent：輸入名稱、Environment。
 - 已從設定移除、但仍有 session、claim 中的任務或待核准的 Agent，標「已移除」，收在卡片下方的「已移除」(預設收合)。在任務面板「釋放任務」取消它 claim 的任務。
@@ -144,7 +144,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
   - 模型：選單為預設、`opus`、`sonnet`、`haiku`、其他 (另一欄輸入 model ID)，格式見 [`model`](../configuration.md#agents名稱)。
   - Permission mode：沿用 settings.json、`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`，見 [`permission_mode`](../configuration.md#agents名稱)。改成較寬鬆的 mode 時稽核記 `loosening`。選 `plan` 時以 `!` 提示任務做不完 (只能提出計畫)。
 - Context：自動壓縮 (開啟、關閉，見 `compact`)、壓縮的 context 容量 (預設 400k、100k–500k、1M)、1M context、大檔分段讀 (預設、關閉、10k–100k bytes)，見 [`agents.<名稱>`](../configuration.md#agents名稱)。
-- Tool：勾選要從這個 Agent 拿掉的 Claude Code 內建 tool，見 [`disabled_tools`](../configuration.md#agents名稱)。重新打開時稽核記 `loosening`。
+- Tool：勾選這個 Agent 可用的 Claude Code 內建 tool，預設全部可用。取消勾選的存進 [`disabled_tools`](../configuration.md#agents名稱)，Claude Code 之後新增的 tool 因此預設可用。重新打開時稽核記 `loosening`。
     - 交接檔案：可以把檔案交給誰 (不行、勾選的、全部，最多 16 個)，見 [`handoff_to`](../configuration.md#agents名稱)。多了對象時先確認，稽核記 `loosening`；只在改過時送出
 - 模式、執行、Context、Tool 共用一個「儲存 Agent 設定」。
 - 編輯 `/workspace/<agent>/CLAUDE.md` 與 Tool 權限 `settings.json`。儲存時帶開頁時內容的 SHA-256；之後檔案被改過 (例如 Agent 自己修改) 就拒絕，不蓋掉別人的修改。
@@ -169,14 +169,14 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
     - tool 呼叫預設隱藏，只顯示執行中的一個 (名稱與經過時間，每秒更新)；連續的 tool 呼叫與 Thread 操作折疊成一列，例如「3 個 tool 呼叫」，點了展開。正常的回合結束不顯示，失敗的顯示原因。Agent 的文字只有表情，或表情加「收到」這類沒有資訊的短句時不顯示為回覆，改以表情標在使用者 (或主對話) 最後一則訊息的右下角。
     - 標題列下方為[計畫](chats.md#計畫)：完成數、進度條與進行中的項目，點了列出所有項目 (勾選清單)。
     - Agent 以頭像 (名稱的第一個字或設定的圖示，顏色由名稱決定) 與名稱區分。
-    - 輸入框：Enter 送出，Shift+Enter 換行，輸入法組字中的 Enter 不送出。回合進行中仍可輸入，送出的排入 (最多 5 則)，顯示在輸入框上方，可逐則取消；回合結束後合併送出。[等配額重置](../tasks.md#配額用完後續跑)時，輸入框上方顯示區間、續跑時間、次數與 Agent 的交接 (純文字)，可「立即續跑」或「取消」；這時送出的同樣排入，續跑時接在固定訊息後面。還沒送出的文字換頁後仍在 (新對話的第一句也是)，只留在記憶體，登出或重新整理時清除。
+    - 輸入框：Enter 送出，Shift+Enter 換行，輸入法組字中的 Enter 不送出。回合進行中仍可輸入，送出的排入 (最多 5 則)，顯示在輸入框上方，Agent 做完目前這一步就收到；⌘Enter (Ctrl+Enter) 或那一列的「立即送出」[中斷並立刻處理](chats.md#回合進行中的訊息)，✕ 取消。「+」、貼上、拖曳[附加檔案](chats.md#附加檔案)；輸入 `/` 列出[流程與 Skill](chats.md#-指令)。[等配額重置](../tasks.md#配額用完後續跑)時，輸入框上方顯示區間、續跑時間、次數與 Agent 的交接 (純文字)，可「立即續跑」或「取消」；這時送出的同樣排入，續跑時接在固定訊息後面。還沒送出的文字換頁後仍在 (新對話的第一句也是)，只留在記憶體，登出或重新整理時清除；附加的檔案不保留。
     - 已封存的對話沒有輸入框，原位置為「取消封存」。
     - 權限詢問列在對話最後，按「允許」或「拒絕」，並顯示剩餘時間；兩個以上時可以「全部允許」，見[一次回答多個](chats.md#一次回答多個)。回答後回到對話中原本的位置。
     - 鍵盤焦點：送出後離開輸入框，失敗時回到輸入框；回答權限詢問後在那張卡片 (已移到對話中)；開啟右分割時在 Thread 的標題，關閉後回到原來的卡片。
     - 捲動：在底部時跟著最新內容；往上看時不捲，右下角顯示「回到最新」，有新內容時為「有新內容」，有權限詢問時為「等你回答」。往上看時新內容不移走正在看的。送出訊息後回到最新；展開內容時停在原處。
     - 訊息清單為 `role="log"`，螢幕閱讀器讀出新加入的內容 (載入與「顯示較早的」不讀)。
 - **主對話與 Thread**：主對話中開出的 Thread 為卡片 (頭像、標題、「任務 #N · Agent · model · effort」、狀態、計畫的勾選清單；執行中的預設展開，其他收起只顯示「n/m」)。主對話右側為 Thread 面板 (預設收起，有等你處理的 Thread 時自動打開；卡片只顯示進行中的那一項與「還有 n 項 · 展開」)；點 Thread 時以左右分割在右側開啟 (`?side=`)，中間的分隔線可拖曳或以方向鍵調整寬度 (320–960 px，存在這個瀏覽器；主對話至少留 480 px，不夠寬時各一半)，「⋯ → 開成整頁」切換成整頁。Thread 的頁面左上角有「< 主對話」。見 [Thread](threads.md#對話頁)。
-- **待確認側欄**：與 Thread 面板、右分割一次只顯示一個，見[待確認的介面](confirmations.md#介面)。
+- **待確認側欄**：與 Thread 面板、右分割一次只顯示一個 (在右邊的瀏覽器畫面移到對話上方)，見[待確認的介面](confirmations.md#介面)。
 - 窄螢幕，或對話區窄於 640 px (平板開著左側導覽)：沒有右分割，點 Thread 開成整頁；不顯示 Thread 面板。
 
 ### 任務
@@ -314,7 +314,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
   - 停止或到期時，已建立的連線 (WebSocket、HMR 等) 也一併中斷。
   - 永久：確認後寫進設定，重啟後仍轉送。停止前確認，一併從設定移除。
 - 新增 Environment。
-- 從「設定 → 管理環境」進入；麵包屑為「設定 › 環境」。
+- 從「設定 → 管理環境」進入；麵包屑為「設定 › 管理環境」。
 - Environment 頁：使用中的 Agent 以連結顯示，點了到 Agent 頁。
 
 ### Environment 頁
@@ -371,7 +371,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 
 ### 設定
 
-從使用者選單進入。所有區塊都以左側選單切換 (沒有頁內的分頁或區段導覽)：一般、工作模式 (`modes`)、任務佇列 (`queue`)、Agent、GitLab (子項目：MR、Issue (`gitlab-mr`)；Push 與留言 (`gitlab-push`))、GitHub、權限 (子項目：內建規則 (`rules`))、資料庫、WebUI、網路白名單、套件白名單、私有 registry、管理 Agent、管理環境 (各自的頁面，進去後左側選單仍在)、Secret、Claude、維護、版本。
+從使用者選單進入。所有區塊都以左側選單切換 (沒有頁內的分頁或區段導覽)：一般、工作模式 (`modes`)、任務佇列 (`queue`)、Agent 共用設定 (`agent`)、GitLab (子項目：MR、Issue (`gitlab-mr`)；Push 與留言 (`gitlab-push`))、GitHub、權限 (子項目：內建規則 (`rules`))、資料庫、WebUI、網路白名單、套件白名單、私有 registry、管理 Agent、管理環境 (各自的頁面，進去後左側選單仍在)、Secret、Claude、維護、版本。
 
 - 工作模式：Agent × 模式的表，三種模式的說明在標題的 ⓘ (對話一律勾選；指揮 (其他 Agent／層數)；任務佇列 (同時執行))。每列連到該 Agent 頁的模式 (`?section=modes`)。表上的勾選直接儲存那個 Agent (其他欄位維持原值)；開啟指揮或任務佇列時先確認「放寬工作模式」，稽核記 `loosening`。層數、其他 Agent、同時執行數在 Agent 頁修改。讀不到的 Agent 顯示「—」與「重試」，不影響其他列。
 - 任務佇列：頂部列出開著任務佇列的 Agent (連到 Agent 頁)；沒有 Agent 開著時寫明不輪詢 GitLab To-Do (GitLab tool 照常可用)。下方為「從 GitLab 建任務」的設定 (鍵名同 `gitlab.*`，只是換位置)：MR 審查、Issue 處理的開關、觸發種類與觸發 label；可觸發的人 (`gitlab.trigger_users`，MR、Issue 各自的)；不受信任的建立者；輪詢間隔；接手未指派的任務 (`gitlab.perm.claim`)。
@@ -380,8 +380,9 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 
 - 一般：另有「這個瀏覽器」的核准通知、[Agent 通知](components.md)與「通知顯示內容」(預設顯示)，存在這個瀏覽器，不寫進設定。
 
-- 每個設定鍵旁的 ⓘ：第一行寫做什麼與預設，之後才是例外與副作用。會降低防護的值，直接寫出後果 (存檔時不另外確認)；「要套用」由橫幅說明。
-- 唯讀的鍵以純文字顯示。待確認的鍵旁顯示「待確認：<提議的值>」(恢復預設時為「恢復預設」)、ⓘ (在終端機執行 `uran confirm` 才套用) 與「取消」；輸入框仍是目前的值，見[設定](README.md#設定)。取消只重讀設定，其他未儲存的修改留著。
+- 每個設定鍵旁的 ⓘ：第一行寫做什麼與預設，之後才是例外與副作用。「要套用」由橫幅說明。
+- 選到會降低防護的值時，欄位下方顯示一行後果，改回來就消失 (例如 Force push 選「允許」：「遠端的 commit 可能遺失」)。存檔時不另外確認。
+- 唯讀的鍵以純文字顯示。有[待確認的提案](README.md#設定)的鍵旁顯示「要在終端機確認」、ⓘ (提議的值，恢復預設時為「恢復預設」；執行 `uran confirm` 才套用) 與「取消」；輸入框仍是目前的值，見[設定](README.md#設定)。取消只重讀設定，其他未儲存的修改留著。
 - 要套用才生效的鍵 (包括所有 `gitlab.*`、`github.*` 與 Secret)，儲存後的通知說明，並立即顯示下述的橫幅；`gitlab.*` 的通知另寫明[收緊的立即生效](../gitlab/configuration.md)。
 - 儲存前先重讀設定：同一個設定在編輯期間已在別處 (CLI、其他分頁) 改成其他值時，列出兩邊的值再確認。
 - 儲存列在有變更時顯示「N 項變更」。有未儲存的變更時，換分頁或離開設定先確認 (見[版面](#版面))。

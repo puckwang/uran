@@ -364,6 +364,7 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
         "request_component",
         "report",
         "set_title",
+        "show_browser",
         "notify_user",
         "schedule",
         "confirm_later",

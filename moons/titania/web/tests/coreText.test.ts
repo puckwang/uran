@@ -295,6 +295,12 @@ describe("GitLab 操作的訊息", () => {
     expect(errorText("oberon: something else")).toBeNull();
   });
 
+  it("讀不到 job、不能重新執行時說明缺的權限；其他狀態碼照原文", () => {
+    expect(errorText("GET /projects/7/pipelines/50/jobs?per_page=100: HTTP 403")).toContain("Pipeline 讀取權限");
+    expect(errorText("oberon: POST /projects/7/pipelines/50/retry: HTTP 403")).toContain("Pipeline 更新權限");
+    expect(errorText("GET /projects/7/pipelines/50/jobs?per_page=100: HTTP 404")).toBeNull();
+  });
+
   it("結果不明的說明可能已生效；確定沒有執行的不算", () => {
     for (const s of [
       "oberon: POST /projects/7/merge_requests/3/notes: HTTP 502 (temporary, not retried: may have been applied)",

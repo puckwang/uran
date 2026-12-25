@@ -41,6 +41,7 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
             }
             check_no_stale_lock(&ctx.home, &name)?;
             let slot = agents::next_slot(&cfg.environments)?;
+            super::uploads::clear(&ctx.home, slot)?;
             cfg.environments.insert(
                 name.clone(),
                 EnvironmentConfig {

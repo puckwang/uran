@@ -1,4 +1,4 @@
-import { BUILTIN_TOOLS, DISABLED_TOOLS_HELP } from "../lib/builtinTools";
+import { BUILTIN_TOOLS, TOOLS_HELP } from "../lib/builtinTools";
 import { editorKind, FileEditor } from "../components/FileEditor";
 import { AgentRepos } from "./AgentRepos";
 import { AgentAvatar } from "../components/AgentAvatar";
@@ -23,7 +23,7 @@ import { checkName, checkSettingsJson, liveName, NAME_MAX, NAME_RULE, runSeconds
 import { formatMs, formatNumber, query } from "../lib/format";
 import { agentLabel, chatLabel } from "../lib/labels";
 import { agentMemLimit, cpuShare, formatBytes, formatCpu, formatDuration, percentOf } from "../lib/usage";
-import { agentBody, agentFieldLabel, agentFieldText, agentForm, formModes, handoffLoosening, joinList, mergeAgent, modesForm, PENDING_DEFAULTS, pendingLoosening, QUOTA_RESUME_LABEL, quotaResumeLoosens, splitNames, type AgentForm } from "../lib/agentForm";
+import { agentBody, agentFieldLabel, agentFieldText, agentForm, disabledFrom, formModes, handoffLoosening, joinList, mergeAgent, modesForm, PENDING_DEFAULTS, pendingLoosening, QUOTA_RESUME_LABEL, quotaResumeLoosens, splitNames, usable, type AgentForm } from "../lib/agentForm";
 import { REMOTE_HELP, REMOTE_RISK, remoteHref, remoteStep } from "../lib/remote";
 import { useServerDraft } from "../lib/serverDraft";
 import { discardUnsaved, useUnsaved } from "../lib/unsaved";
@@ -86,7 +86,7 @@ function ProcSection({ agent, environment, sys }: { agent: AgentUsage; environme
   );
 }
 
-/** 名稱的勾選清單 (可指揮的 Agent、關掉的內建 tool)；已勾選但不在選項內的也列出 */
+/** 名稱的勾選清單 (可指揮的 Agent、可用的內建 tool)；已勾選但不在選項內的也列出 */
 function AgentChecks({ label, options, picked, onChange, empty }: { label: string; options: readonly string[]; picked: readonly string[]; onChange: (v: string[]) => void; empty: string }) {
   const all = [...options, ...picked.filter((n) => !options.includes(n))];
   return (
@@ -427,7 +427,8 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
   const f = draft.draft;
   const set = <K extends keyof AgentForm>(k: K) => (v: AgentForm[K]) => draft.edit({ [k]: v } as Partial<AgentForm>);
   const { environment: env, model, permission_mode: mode, compact, compact_tokens: compactTokens, context_1m: context1m, subagent_model: subagentModel, read_gate: readGate, effort, icon } = f;
-  const disabledTools = splitNames(f.disabled_tools);
+  // 畫面勾選的是可用的；存的是關掉的 (之後新增的 tool 才會預設可用)
+  const usableTools = usable(f.disabled_tools);
   // 選了「其他」：值還是別名 (或空白) 時也顯示輸入框
   const [otherModel, setOtherModel] = useState(false);
   const customModel = otherModel || isCustomModel(model);
@@ -573,9 +574,9 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved }: { 
       </section>
       <section id="ag-sec-tools" tabIndex={-1} className="dsec" aria-label="Tool" hidden={show("tools")}>
         <h2 className="ag-h">
-          關掉的內建 tool <InfoTip id="ag-tools-help" text={DISABLED_TOOLS_HELP} label="關掉的內建 tool 的說明" />
+          可用的內建 tool <InfoTip id="ag-tools-help" text={TOOLS_HELP} label="可用的內建 tool 的說明" />
         </h2>
-        <AgentChecks label="關掉的內建 tool" options={BUILTIN_TOOLS} picked={disabledTools} onChange={(v) => set("disabled_tools")(joinList(v))} empty="" />
+        <AgentChecks label="可用的內建 tool" options={BUILTIN_TOOLS} picked={usableTools} onChange={(v) => set("disabled_tools")(disabledFrom(v))} empty="" />
         <h2 className="ag-h">
           交接檔案 <InfoTip id="ag-handoff-help" text={HANDOFF_HELP} label="交接檔案的說明" />
         </h2>
@@ -906,7 +907,7 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
     });
   return (
     <div className="page">
-      <DetailTitle parent="設定" parentHref={href({ page: "settings", section: "general" })} more={[{ label: "Agent", href: href({ page: "agents" }) }]} title={<Txt value={name} />} />
+      <DetailTitle parent="設定" parentHref={href({ page: "settings", section: "general" })} more={[{ label: "管理 Agent", href: href({ page: "agents" }) }]} title={<Txt value={name} />} />
       <CmdBar>
         <Cmd icon="chat" label="新對話" onClick={() => go({ page: "newChat", agent: name })} disabled={!view?.configured} />
         <Cmd icon="edit" label="改名" onClick={() => setRenaming(true)} disabled={!d || act.busy} />
@@ -1209,7 +1210,7 @@ export function Agents() {
   return (
     <div className="no-blade">
       <div className="page">
-        <DetailTitle parent="設定" parentHref={href({ page: "settings", section: "general" })} title="Agent" />
+        <DetailTitle parent="設定" parentHref={href({ page: "settings", section: "general" })} title="管理 Agent" />
         <SettingsSide current="agents">
         <CmdBar>
           <Cmd icon="add" label="新增 Agent" onClick={() => setAdding(true)} />

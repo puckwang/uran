@@ -24,7 +24,7 @@ import { FORWARD_MAX, forwardable, forwardPeriod, stopBody } from "../lib/forwar
 import { matchText, useFilteredPage } from "../lib/paging";
 import { href, type SettingsSection } from "../lib/router";
 import { GITHUB_APP_URL, GITHUB_TOKEN_URL, GITLAB_FINE_GRAINED, gitlabTokenUrl } from "../lib/tokens";
-import { buildChanges, secretValue, changedRows, checkSecret, configClash, draftOf, draftText, FORMS, HELP, MAX_TEXT, pendingTip, PERM_OPTIONS, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
+import { buildChanges, secretValue, changedRows, checkSecret, configClash, draftOf, draftText, FORMS, HELP, MAX_TEXT, pendingTip, PERM_OPTIONS, riskOf, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
 import { rebase, type ServerDraft } from "../lib/serverDraft";
 import { useTick } from "../lib/stamp";
 import { useTight } from "../lib/viewport";
@@ -42,7 +42,7 @@ const SECTIONS: { id: SettingsSection; label: string; sub?: boolean }[] = [
   { id: "general", label: "一般" },
   { id: "modes", label: "工作模式" },
   { id: "queue", label: "任務佇列" },
-  { id: "agent", label: "Agent" },
+  { id: "agent", label: "Agent 共用設定" },
   { id: "gitlab", label: "GitLab" },
   { id: "gitlab-mr", label: "MR、Issue", sub: true },
   { id: "gitlab-push", label: "Push 與留言", sub: true },
@@ -1064,6 +1064,7 @@ function ConfigForm({ section, head, onSaved }: { section: FormSection; head?: R
             {!data && loading && <FormSkeleton rows={g.rows.length} />}
             {(data || !loading) && g.rows.map((r) => {
               const e = entryOf(r, entries);
+              const risk = e === undefined ? null : riskOf(r.key, draft[r.key] ?? "");
               const row = (
                 <FormRow key={r.key} label={r.label} labelId={rowId(r.key)} error={errors[r.key] ?? live[r.key]} help={HELP[r.key]}>
                   <Control row={r} entry={e} value={draft[r.key] ?? ""} onChange={(v) => setForm((f) => ({ ...f, draft: { ...f.draft, [r.key]: v } }))} />
@@ -1077,11 +1078,16 @@ function ConfigForm({ section, head, onSaved }: { section: FormSection; head?: R
                       <TokenLink href={GITHUB_APP_URL} label="建立 App" tip={APP_TIP} />
                     </span>
                   )}
+                  {risk !== null && (
+                    <span className="frow-w" role="status">
+                      {risk}
+                    </span>
+                  )}
                   {e?.pending && (
                     <>
                       <span className="pend">
                         <Icon name="refresh" />
-                        待確認
+                        要在終端機確認
                         <Tip tone="info" text={pendingTip(e.proposed)} />
                       </span>
                       <PlainBtn className="linkbtn" busy={cancel.busy} onClick={() => void onCancel(r)}>

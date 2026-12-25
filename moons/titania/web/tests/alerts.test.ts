@@ -35,6 +35,7 @@ describe("待處理 (鈴鐺)", () => {
     const [a] = allAlerts(base({ pending: [{ kind: "start_needed", count: 1 }] }), now);
     expect(a).toMatchObject({ key: "start_needed:1", tone: "warn", text: "有設定還沒套用", go: { label: "套用", to: "#/system" } });
     expect(pendingText({ kind: "start_needed", count: 1 }).to).toBe("#/system");
+    expect(pendingText({ kind: "uran_restart", count: 1 })).toEqual({ text: "uran 已更新：重啟後才會換成新版", to: "#/system" });
   });
 
   it("agent 的提問：連到最早的提問所屬的任務；沒有或不合法的任務 id 時到任務清單", () => {
@@ -109,7 +110,7 @@ describe("條款風險 (鈴鐺)", () => {
 describe("設定遷移 (鈴鐺)", () => {
   it("在待處理直接套用 (沒有連結)，不能略過；其他提醒照常可略過", () => {
     const a = allAlerts({ pending: [{ kind: "migration", count: 1 }, { kind: "proposals", count: 1 }], outdated: 0, quota: null });
-    const m = a.find((x) => x.text === "設定遷移待確認")!;
+    const m = a.find((x) => x.text === "設定遷移等你套用")!;
     expect(m).toMatchObject({ tone: "warn", go: null, migrate: true, sticky: true });
     expect(canSkip(m)).toBe(false);
     expect(canSkip(a.find((x) => x.key.startsWith("proposals"))!)).toBe(true);

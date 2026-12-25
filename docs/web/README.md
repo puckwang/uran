@@ -91,7 +91,7 @@ uran start
 | | 輸入中的 Secret、私有 registry 憑證立即從頁面與記憶體清掉，重新登入的畫面會說明 |
 | | 同一個帳號登入後接著編輯，焦點回到原本的欄位；換帳號時清除。留言與對話的草稿相同 |
 | | 一個分頁登入後，其他停在登入畫面的分頁一起恢復 (先確認是同一個帳號) |
-| | 不延長 session，草稿不寫入瀏覽器的儲存空間 (按[重新載入](#前端是舊版時)時暫存除外) |
+| | 不延長 session，草稿不寫入瀏覽器的儲存空間 (按[重新整理](#前端是舊版時)時暫存除外) |
 | | 以 wall clock 計時，主機睡眠的時間也算 |
 | | 時鐘倒退到登入或最後操作之前時失效 |
 | 背景請求 | 帶 `X-Uran-Poll: 1`，不算操作 |
@@ -104,13 +104,15 @@ uran start
 
 ### 前端是舊版時
 
-更新 uran 後，還開著的分頁與安裝成 app 的視窗 (PWA) 仍是舊的前端。頁面與每個回應都帶 build id，兩者不同時，頁首與登入畫面顯示「uran 已更新，這個頁面是舊版」與「重新載入」。
+更新 uran 後，還開著的分頁與安裝成 app 的視窗 (PWA) 仍是舊的前端。頁面與每個回應都帶 build id，兩者不同時，頁首與登入畫面顯示「這是舊版畫面，請重新整理」與「重新整理」按鈕。
 
 - **build id**：`index.html` 與所有前端檔案的 SHA-256 前 16 個 hex。前端沒有改變的更新不提示。
-- **不自動重新載入**：按下才載入，不打斷輸入。按下後先確認 uran 有回應 (最多等 10 秒)，沒有回應時留在原頁並說明。
+- **uran 已換成新版而服務還是舊版時**：重新整理仍是舊的前端。例如有回合執行中時執行 `uran start`，服務會沿用舊版。系統頁、設定頁與鈴鐺顯示「uran 已更新」，按[套用並重啟](#重啟)後才換
+- **何時發現**：任何回應都會比對。另外，切回視窗時問一次 (10 秒內收到過回應就不問)；登入畫面沒有即時更新，看得到時每分鐘問一次。一直開著、沒有操作的視窗因此也會提示
+- **不自動重新整理**：按下才載入，不打斷輸入。按下後先確認 uran 有回應 (最多等 10 秒)，沒有回應時留在原頁並說明。
 - **草稿**：留言、對話與任務回答的草稿保留，新對話連同選的 Agent。離開頁面時暫存在這個分頁的 `sessionStorage`，新的頁面一載入就讀回並刪除；以別的帳號登入時清除。確認有回應之後才停止而載入失敗時，暫存留到這個分頁下次載入或關閉，在別的分頁登出不會清除。
-- **其他未儲存的修改**：不保留 (含選到一半的回答、學習模式與 GitLab 清單的勾選、設定頁填到一半的欄位、開著的對話框、正在送出的內容)，先確認才重新載入。Secret 與憑證不暫存。
-- 寫入還沒收到結果，或草稿放不進 `sessionStorage` 時，也先確認才重新載入。
+- **其他未儲存的修改**：不保留 (含選到一半的回答、學習模式與 GitLab 清單的勾選、設定頁填到一半的欄位、開著的對話框、正在送出的內容)，先確認才重新整理。Secret 與憑證不暫存。
+- 寫入還沒收到結果，或草稿放不進 `sessionStorage` 時，也先確認才重新整理。
 - **多個分頁**：一個分頁發現後，同一個瀏覽器的其他分頁一起提示。
 
 ### 即時更新
@@ -240,7 +242,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.audit_source`、`agent.git_discard`、`agent.lsp`、`agent.decoys`、`agent.decoy_locations`、`agent.prevent_sleep`、`updates.check` | 直接寫入，放寬的也不另外確認 |
 | | `gitlab.*`，`gitlab.url` 除外 | |
 | | `db.enabled`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.self_wakes`、`web.watch_wakes_per_day`、`permissions.redefine`、`permissions.package_source`、`auto_restart` | |
-| 待確認 | `workspace`、`gitlab.url` | 存成提案，在終端機執行 [`uran confirm`](../cli/README.md#uran-confirm) 才套用；`config.get` 回傳提議的值 (遮蔽秘密) |
+| 要在終端機確認 | `workspace`、`gitlab.url` | 存成提案，在終端機執行 [`uran confirm`](../cli/README.md#uran-confirm) 才套用；`config.get` 回傳提議的值 (遮蔽秘密) |
 | | | 與目前值相同時不建提案，包括未設定時恢復預設 |
 | 唯讀 | `web.enabled`、`web.port`、`web.hostname`、`web.user`、`agent.apt_packages` | 只顯示目前值 |
 
@@ -272,7 +274,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 
 ### 套用設定
 
-執行中的 core daemon 讀入的設定與現在的不同時，系統頁與設定頁顯示橫幅。按下後 daemon 以獨立的程序執行 `uran start`，只重啟有變更的部分：
+執行中的 core daemon 讀入的設定與現在的不同，或 uran 已換成新版時，系統頁與設定頁顯示橫幅。按下後 daemon 以獨立的程序執行 `uran start`，只重啟有變更的部分：
 
 | 變更 | 套用時 | 執行中的回合 |
 |---|---|---|
@@ -295,6 +297,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 ```mermaid
 stateDiagram-v2
     [*] --> 待套用: 設定改變
+    [*] --> 待套用: uran 換成新版
     待套用 --> 等待: 等回合結束後重啟
     待套用 --> 重啟中: 立即重啟
     等待 --> 待套用: 取消重啟
@@ -317,7 +320,7 @@ stateDiagram-v2
 - **中斷的範圍**：WebUI 短暫斷線；暫時的轉送停止，主對話排定的代核准取消 (改由你決定)，詢問時選的暫時允許失效；`uran agent` 的 session 不中斷
     - WebUI 的開關、網址、帳號或密碼有變更時，頁面不會自動恢復，要以新的設定重新登入，確認對話框會寫明
     - `workspace`、`engine` 與換版會重建所有服務，另外登出 WebUI，session 的對外連線短暫中斷，確認對話框會寫明
-- **拒絕**：沒有設定要套用、有等待確認的設定遷移、重啟已在進行中
+- **拒絕**：沒有設定或新版要套用、有等待確認的設定遷移、重啟已在進行中
 - **不略過確認**：`workspace`、`gitlab.url` 仍要先在終端機執行 `uran confirm`
 - **放寬立即生效**：存檔的放寬在按下後生效，不必再到終端機執行 `uran start`
 - **失敗**：橫幅顯示原因，最多 1 小時，之後重啟成功或設定改回原樣就不再顯示，詳細在 daemon log。舊的 daemon 已停止而新的沒有啟動時 WebUI 連不上，要在終端機執行 `uran start`
@@ -356,6 +359,7 @@ stateDiagram-v2
 |---|---|
 | 各頁的內容與操作 | [畫面](screens.md) |
 | 各頁共用的元件與顯示 | [共用元件](components.md) |
+| 設計規範與檢查流程 | [設計規範](design.md) |
 | 對話的行為、API、稽核與限制 | [對話](chats.md) |
 | GitLab 頁與總覽的 GitLab widget | [GitLab 頁](gitlab.md) |
 | 主對話指揮 Thread、喚醒與上限 | [Thread](threads.md) |
@@ -378,7 +382,7 @@ stateDiagram-v2
 | 送出看過的、刪除一則 bot 的 draft note | `tasks.draft_publish`、`tasks.draft_delete` |
 | 加入、移除網路與套件白名單，包括子網域、`*` | `network.allow`、`network.remove`、`packages.allow`、`packages.remove` |
 | 暫停、恢復網路白名單上的網域 | `network.pause` |
-| 修改直接改的設定，提出、取消待確認的提案 | `config.set`、`config.cancel` |
+| 修改直接改的設定，提出、取消要在終端機確認的提案 | `config.set`、`config.cancel` |
 | 寫入 4 個 Secret | `secrets.set` |
 | 查看系統、Agent 的資源與程序 | `system.stats`、`agents.usage` |
 | 查看任務詳情、任務回合的狀態 | `tasks.detail`、`auto.status` |
@@ -391,8 +395,8 @@ stateDiagram-v2
 | 查看總覽的 widget 資料、訂閱配額 | `dashboard.get`、`quota.get` |
 | 查看用量分析與 session 的時間軸 | `usage.get`、`usage.session` |
 | 解除誘餌檔的鎖 | `decoy.ack` |
-| 查看對話、事件、Thread 與 repo 的變更 | `chats.list`、`chats.events`、`chats.threads`、`chats.diff`、`chats.image` |
-| 開始對話、送出下一句 (回合中排入)、取消排入、停止、封存、取消封存、改名 | `chats.start`、`chats.send`、`chats.unqueue`、`chats.stop`、`chats.close`、`chats.reopen`、`chats.rename` |
+| 查看對話、事件、Thread 與 repo 的變更 | `chats.list`、`chats.events`、`chats.threads`、`chats.diff`、`chats.image`、`chats.browser`、`chats.upload_read`、`chats.commands` |
+| 開始對話、送出下一句 (回合中排入)、立即送出、附加檔案、取消排入、停止、封存、取消封存、改名 | `chats.start`、`chats.send`、`chats.send_now`、`chats.upload`、`chats.unqueue`、`chats.stop`、`chats.close`、`chats.reopen`、`chats.rename` |
 | 查看排程；新增、修改；啟用、暫停、立即執行、刪除 | `schedules.list`、`schedules.save`、`schedules.act` |
 | 查看流程與執行；新增、修改、刪除、執行；同意、退回、再試、跳步、停止、繼續、修改這次的流程 | `flows.list`、`flows.get`、`flows.run`、`flows.save`、`flows.remove`、`flows.start`、`flows.act` |
 | 查看待確認；同意、之後再說、移回；改成… | `confirmations.list`、`confirmations.act`、`confirmations.change` |

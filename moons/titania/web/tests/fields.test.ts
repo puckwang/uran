@@ -9,8 +9,9 @@ import { eachInOrder } from "../src/lib/batch";
 import { amendDraft, batchError, checkAnswer, checkIid, checkProject, inScope, mrRequest } from "../src/pages/Tasks";
 import { needsHuman } from "../src/lib/taskList";
 import { buildEnvironment } from "../src/pages/Environments";
-import { agentBody, agentFieldText, agentForm, joinList, mergeAgent, modesForm, handoffLoosening, pendingLoosening, quotaResumeLoosens, type AgentForm } from "../src/lib/agentForm";
+import { agentBody, agentFieldText, agentForm, disabledFrom, joinList, mergeAgent, modesForm, handoffLoosening, pendingLoosening, quotaResumeLoosens, usable, type AgentForm } from "../src/lib/agentForm";
 import { parsePermissionMode } from "../src/lib/agentModel";
+import { BUILTIN_TOOLS } from "../src/lib/builtinTools";
 import { modeState } from "../src/lib/modes";
 import type { AgentDetail } from "../src/api/types";
 import { forwardable, forwardPeriod, forwardUrl, stopBody } from "../src/lib/forwards";
@@ -265,6 +266,19 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     // 關掉的內建 tool：沒有欄位時為空，順序不同不算修改
     expect(agentDirty(detail, { ...same, disabled_tools: ["WebFetch"] })).toBe(true);
     expect(agentDirty({ ...detail, disabled_tools: ["WebFetch", "Agent"] }, { ...same, disabled_tools: ["Agent", "WebFetch"] })).toBe(false);
+  });
+  it("可用的內建 tool：存的是關掉的，來回轉換不變", () => {
+    expect(usable("")).toEqual(BUILTIN_TOOLS);
+    expect(disabledFrom(BUILTIN_TOOLS)).toBe("");
+    const off = disabledFrom(BUILTIN_TOOLS.filter((t) => t !== "WebFetch"));
+    expect(off).toBe("WebFetch");
+    expect(usable(off)).not.toContain("WebFetch");
+    expect(usable(off)).toHaveLength(BUILTIN_TOOLS.length - 1);
+    expect(usable(disabledFrom([]))).toEqual([]);
+    const form = { ...agentForm(detail), disabled_tools: off };
+    expect(agentFieldText("disabled_tools", form)).toBe("除了 WebFetch 都可用");
+    expect(agentFieldText("disabled_tools", { ...form, disabled_tools: "" })).toBe("全部");
+    expect(agentBody(detail, form).disabled_tools).toEqual(["WebFetch"]);
   });
 });
 

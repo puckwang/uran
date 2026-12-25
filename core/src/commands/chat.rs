@@ -1,14 +1,16 @@
 //! 對話的回合 (`docs/web/chats.md`)：每個回合是 daemon 在 Environment 容器內啟動的一個 `claude -p`。
 //!
+//! - 提示由 stdin 以 stream-json 送入，立即送出的訊息也從這裡中斷並插話 ([`send_now`])；一般送出與 Agent、Thread 之間的訊息在 tool 做完時由 hook 帶入 ([`offer`])；claude 送出 `result` 後關閉 stdin，它才會結束
 //! - 回合的程序、權限詢問都只在 daemon 的記憶體 ([`RT`])；狀態與事件在 `tasks.db` 的 `chats` 與事件檔
 //! - [`serve`] 每秒收尾：程序結束、逾時、被停止的回合；逾時的權限詢問視為拒絕；每小時清理舊對話
 //! - Auto 交付任務也走這裡 ([`begin`])，任務的收尾仍由 Auto 處理 ([`take_outcome`])
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -16,6 +18,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use uran_web_proto::chats::{ChatEvent, ChatView, PermitView};
 
+use super::interject::Offer;
 use super::web::Masker;
 use super::{Context, agent, chat_images};
 
@@ -27,7 +30,7 @@ use crate::tasks::Store;
 use crate::tasks::chats::{self, Chat, Transition};
 use crate::time;
 
-/// 提示開頭的標記 (`[uran chat <URAN_SESSION> <agent>…]`)：容器內以 `pkill -f` 停止回合時比對
+/// claude 的 `--name` 與提示開頭的標記 (`[uran chat <URAN_SESSION> <agent>…]`)：容器內以 `pkill -f` 停止回合時比對前者
 pub const MARKER: &str = "uran chat";
 /// `web` 來源的回合回答權限詢問的 tool (miranda 的 `permission_prompt`)
 pub const PERMISSION_TOOL: &str = "mcp__uran__permission_prompt";
@@ -42,6 +45,8 @@ pub const QUESTION_SHOWN: &str = "The question and its options are now shown to 
 pub const PERMIT_MS: i64 = 10 * 60_000;
 /// 逾時的權限詢問給 agent 與對話紀錄的說明
 const PERMIT_EXPIRED: &str = "no answer in 10 minutes";
+/// 立即送出中斷了還沒回答的權限詢問 (WebUI 的 `lib/coreText.ts` 依此翻譯)
+const PERMIT_INTERRUPTED: &str = "interrupted by a message sent now";
 /// 每個回合最多留幾個還沒取走的回答 (回合或 tool 被中斷時 miranda 不會再來取；超過時丟掉最舊的)
 const MAX_ANSWERED: usize = 4 * MAX_ASKS;
 /// `timeout` 在回合時間之外多給的秒數 (daemon 不在時，容器內的回合也會停止)
@@ -92,6 +97,8 @@ pub struct Spec<'a> {
     pub notice: Option<&'a str>,
     /// 標記之後的提示
     pub prompt: String,
+    /// `prompt` 是 `/名稱` ([`super::slash`])：原樣送出，前後不加任何文字，claude 才會展開
+    pub command: bool,
     pub task: Option<i64>,
     /// 不受信任的任務：不載入會執行 repo 程式的 LSP
     pub untrusted: bool,
@@ -120,6 +127,239 @@ struct Output {
     /// 回合中最後一個被配額擋下的 `rate_limit_event` ([`crate::quota::rejected`])
     rejected: Arc<Mutex<Option<Rejected>>>,
 }
+
+/// 執行中的 claude 的 stdin。寫入由另一個 thread 做 ([`Input::start`])：claude 沒在讀時不會卡住 daemon
+struct Input {
+    /// `None`：已關閉 (回合要結束了)
+    lines: Option<Sender<String>>,
+    /// 立即送出、claude 還沒收下的：訊息的 uuid → 排入的 id
+    sent: BTreeMap<String, i64>,
+    /// 要求中斷後，還沒讀到被中斷的 `result` 的 (訊息的 uuid，先送的在前)：連續立即送出時各有一個
+    cuts: Vec<String>,
+    /// 交給 hook、還沒確認送達的訊息 ([`offer`])
+    offer: Option<(String, Offer, Instant)>,
+    /// 太長而只提醒過 Agent 的排入訊息
+    told_long: BTreeSet<i64>,
+}
+
+type SharedInput = Arc<Mutex<Input>>;
+
+impl Input {
+    fn start(pipe: Option<ChildStdin>, prompt: &str) -> SharedInput {
+        let (lines, rx) = std::sync::mpsc::channel::<String>();
+        let _ = lines.send(user_line(None, prompt));
+        std::thread::spawn(move || {
+            let Some(mut pipe) = pipe else { return };
+            // 寫不進去：claude 已結束，由回合的收尾處理
+            while let Ok(line) = rx.recv() {
+                if pipe.write_all(line.as_bytes()).and_then(|()| pipe.flush()).is_err() {
+                    return;
+                }
+            }
+        });
+        Arc::new(Mutex::new(Self {
+            lines: Some(lines),
+            sent: BTreeMap::new(),
+            cuts: Vec::new(),
+            offer: None,
+            told_long: BTreeSet::new(),
+        }))
+    }
+
+    /// 正在交給 claude 的排入訊息
+    fn handing(&self) -> BTreeSet<i64> {
+        let offered = self.offer.iter().filter(|(_, _, at)| at.elapsed() < OFFER_WAIT);
+        self.sent
+            .values()
+            .copied()
+            .chain(offered.flat_map(|(_, o, _)| o.queue_ids()))
+            .collect()
+    }
+}
+
+fn locked(input: &SharedInput) -> std::sync::MutexGuard<'_, Input> {
+    input.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// stdin 的一行 (stream-json 的使用者訊息)
+fn user_line(uuid: Option<&str>, text: &str) -> String {
+    let mut v = json!({"type": "user", "message": {"role": "user", "content": text}});
+    if let Some(u) = uuid {
+        v["uuid"] = json!(u);
+    }
+    format!("{v}\n")
+}
+
+/// 讀到的一行輸出對插話的意義 ([`after_input`])
+#[derive(Default)]
+struct Heard {
+    /// claude 收下的立即送出的訊息
+    said: Option<String>,
+    /// hook 已把這些訊息交給 claude
+    taken: Option<Offer>,
+    /// 立即送出而中斷的 `result`：回合還沒結束，不是失敗
+    aborted: bool,
+}
+
+/// 讀到一行輸出：claude 收下立即送出的訊息時從排入的移除；hook 的輸出含送達碼時確認送達；
+/// `result` 之後沒有還沒收下的就關閉 stdin
+fn after_input(home: &Home, chat: &str, input: &SharedInput, line: &str) -> Heard {
+    #[derive(serde::Deserialize)]
+    struct Line {
+        r#type: String,
+        #[serde(default)]
+        subtype: Option<String>,
+        #[serde(default)]
+        uuid: Option<String>,
+        #[serde(default)]
+        is_error: bool,
+        #[serde(default)]
+        output: Option<String>,
+    }
+    let mut heard = Heard::default();
+    // 先以字串篩選 (每行都會呼叫)
+    if !["\"isReplay\"", "\"result\"", "\"hook_response\""]
+        .iter()
+        .any(|k| line.contains(k))
+    {
+        return heard;
+    }
+    let Ok(l) = serde_json::from_str::<Line>(line) else {
+        return heard;
+    };
+    let mut i = locked(input);
+    let failed = l.is_error || l.subtype.as_deref() != Some("success");
+    match l.r#type.as_str() {
+        "result" if failed && !i.cuts.is_empty() && !i.sent.is_empty() => {
+            i.cuts.remove(0);
+            heard.aborted = true;
+        }
+        "result" if i.sent.is_empty() => i.lines = None,
+        "user" => {
+            let Some((uuid, id)) = l.uuid.and_then(|u| i.sent.remove_entry(&u)) else {
+                return heard;
+            };
+            // 它的中斷已處理 (剛好沒有動作可以中斷時沒有 `result`)；之後送出的仍在等
+            i.cuts.retain(|u| *u != uuid);
+            heard.said = Store::open(home)
+                .and_then(|s| {
+                    let text = s.inbox(chat)?.into_iter().find(|m| m.id == id).map(|m| m.text);
+                    s.inbox_remove(chat, id)?;
+                    Ok(text)
+                })
+                .unwrap_or_else(|e| {
+                    dlog!("chat {chat}: {}", sanitize::terminal_safe(&e.0));
+                    None
+                });
+        }
+        "system" if l.subtype.as_deref() == Some("hook_response") => {
+            let out = l.output.unwrap_or_default();
+            if i.offer.as_ref().is_some_and(|(token, ..)| out.contains(token.as_str())) {
+                heard.taken = i.offer.take().map(|(_, o, _)| o);
+            }
+        }
+        _ => {}
+    }
+    heard
+}
+
+/// 立即送出：中斷執行中的 claude，把排入的這則交給它，同一個回合接著做。
+/// `false`：沒有執行中的回合，或它正要結束 (訊息留在排入的，成為下一句)
+pub(super) fn send_now(chat: &str, queue_id: i64, text: &str, command: bool) -> Result<bool> {
+    let uuid = new_uuid()?;
+    let (input, mark) = {
+        let rt = rt();
+        let Some(l) = rt.live.iter().find(|l| l.chat == chat && l.stop.is_none()) else {
+            return Ok(false);
+        };
+        (l.input.clone(), marker(&l.session, &l.agent, l.task))
+    };
+    let mut i = locked(&input);
+    if i.handing().contains(&queue_id) {
+        return Ok(true);
+    }
+    let stop = json!({"type": "control_request", "request_id": uuid, "request": {"subtype": "interrupt"}});
+    let lines = format!("{stop}\n{}", user_line(Some(&uuid), &marked(&mark, text, command)));
+    if !i.lines.as_ref().is_some_and(|tx| tx.send(lines).is_ok()) {
+        return Ok(false);
+    }
+    i.cuts.push(uuid.clone());
+    i.sent.insert(uuid, queue_id);
+    Ok(true)
+}
+
+/// 正在交給 claude 的排入訊息的 id：不能取消
+pub(super) fn handing(chat: &str) -> BTreeSet<i64> {
+    let input = rt().live.iter().find(|l| l.chat == chat).map(|l| l.input.clone());
+    input.map_or_else(BTreeSet::new, |i| locked(&i).handing())
+}
+
+/// 交給 hook 之後這麼久還沒看到送達 (hook 逾時或被中斷)：下一次再交
+const OFFER_WAIT: Duration = Duration::from_secs(10);
+
+/// tool 做完時 hook 來拿：排入的訊息、Thread 的通知與其他 Thread 的訊息，沒有時為 `None`。
+/// 這時還不算送達：claude 的輸出出現 hook 的結果 (含送達碼) 才從排入的移除 ([`after_input`])
+pub(super) fn offer(store: &Store, home: &Home, cfg: &Config, c: &Chat) -> Result<Option<String>> {
+    let input = rt()
+        .live
+        .iter()
+        .find(|l| l.chat == c.id && l.stop.is_none())
+        .map(|l| l.input.clone());
+    let Some(input) = input else { return Ok(None) };
+    // 平行的 tool 只由一個帶；要求中斷後等立即送出的那則
+    let busy = |i: &Input| !i.cuts.is_empty() || i.offer.as_ref().is_some_and(|(_, _, at)| at.elapsed() < OFFER_WAIT);
+    let (skip, mut told) = {
+        let i = locked(&input);
+        if busy(&i) {
+            return Ok(None);
+        }
+        (i.sent.values().copied().collect(), i.told_long.clone())
+    };
+    // 收集時不持有 input 的鎖 (會用到 rt)
+    let Some(o) = Offer::collect(store, cfg, c, home, &skip, &mut told) else {
+        return Ok(None);
+    };
+    let token = new_uuid()?;
+    let text = o.text(&token);
+    let mut i = locked(&input);
+    if busy(&i) {
+        return Ok(None);
+    }
+    i.told_long = told;
+    i.offer = Some((token, o, Instant::now()));
+    Ok(Some(text))
+}
+
+/// 立即送出中斷了 claude：它正在問的權限詢問不再等回答
+fn drop_asks(home: &Home, chat: &str) {
+    let rids: Vec<(i64, String, String)> = {
+        let mut rt = rt();
+        let Some(l) = rt.live.iter_mut().find(|l| l.chat == chat) else {
+            return;
+        };
+        let open = std::mem::take(&mut l.asks_open);
+        l.clock.answered();
+        open.into_iter()
+            .filter(Ask::waiting)
+            .map(|a| (l.turn, a.tool, a.request_id))
+            .collect()
+    };
+    for (turn, tool, rid) in rids {
+        let ev = ChatEvent {
+            tool: Some(tool),
+            allow: Some(false),
+            request_id: Some(rid),
+            ..chats::event("permit", Some(PERMIT_INTERRUPTED.into()))
+        };
+        let _ = push(home, chat, turn, vec![ev]);
+    }
+    if let Err(e) = Store::open(home).and_then(|s| sync_waiting(&s, chat)) {
+        dlog!("chat {chat}: {}", sanitize::terminal_safe(&e.0));
+    }
+}
+
+/// claude 送出 `result` 之後這麼久還沒收下立即送出的訊息 (正常是立即)：關閉 stdin，訊息留在排入的
+const STEER_WAIT: Duration = Duration::from_secs(30);
 
 struct Ask {
     request_id: String,
@@ -214,6 +454,7 @@ struct Live {
     /// 可以在 WebUI 回答權限詢問：WebUI 開始、且不是不受信任的任務 ([`asks_permits`])
     asks: bool,
     child: Child,
+    input: SharedInput,
     record: PathBuf,
     output: Option<Output>,
     clock: Clock,
@@ -520,28 +761,22 @@ fn record_quota(home: &Home, agent: &str, line: &str, last: &mut Option<crate::q
     }
 }
 
-fn read_output(
-    home: &Home,
-    chat: &str,
-    agent: &str,
-    session: &str,
-    turn: i64,
-    images: bool,
-    child: &mut Child,
-) -> Output {
+fn read_output(home: &Home, c: &Chat, session: &str, images: bool, child: &mut Child, input: &SharedInput) -> Output {
+    let turn = c.turn;
     let ended = Arc::new(Mutex::new(None));
     let quiet = Arc::new(Mutex::new(None));
     let stderr_tail = Arc::new(Mutex::new(Vec::new()));
     let rejected = Arc::new(Mutex::new(None));
     let reader = {
-        let (home, chat, agent, session, ended, quiet, rejected) = (
+        let (home, chat, agent, session, ended, quiet, rejected, input) = (
             home.clone(),
-            chat.to_string(),
-            agent.to_string(),
+            c.id.clone(),
+            c.agent.clone(),
             session.to_string(),
             ended.clone(),
             quiet.clone(),
             rejected.clone(),
+            input.clone(),
         );
         let out = child.stdout.take();
         std::thread::spawn(move || {
@@ -559,8 +794,19 @@ fn read_output(
                 .unwrap_or_default();
             while let Some((line, cut)) = next_line(&mut r) {
                 let text = String::from_utf8_lossy(&line);
+                let mut aborted = false;
                 if !cut {
                     note_calls(&chat, turn, &text);
+                    let heard = after_input(&home, &chat, &input, &text);
+                    aborted = heard.aborted;
+                    if aborted {
+                        drop_asks(&home, &chat);
+                    }
+                    let mut said: Vec<ChatEvent> = heard.said.iter().map(|t| cleaned_event("user", t)).collect();
+                    said.extend(heard.taken.map(|o| o.delivered(&home, &chat)).unwrap_or_default());
+                    if let Err(e) = push(&home, &chat, turn, said) {
+                        dlog!("chat {chat}: {}", sanitize::terminal_safe(&e.0));
+                    }
                 }
                 {
                     let mut q = quiet.lock().unwrap_or_else(|e| e.into_inner());
@@ -578,6 +824,11 @@ fn read_output(
                     let model = chats::init_model(&text);
                     if let Some(m) = &model
                         && let Err(e) = Store::open(&home).and_then(|s| s.chat_set_model(&chat, m))
+                    {
+                        dlog!("chat {chat}: {}", sanitize::terminal_safe(&e.0));
+                    }
+                    if let Some(skills) = chats::init_skills(&text)
+                        && let Err(e) = Store::open(&home).and_then(|s| s.set_agent_skills(&agent, &skills))
                     {
                         dlog!("chat {chat}: {}", sanitize::terminal_safe(&e.0));
                     }
@@ -614,6 +865,9 @@ fn read_output(
                             dlog!("chat {chat}: {}", sanitize::terminal_safe(&e.0));
                         }
                     }
+                }
+                if aborted {
+                    continue;
                 }
                 let parsed = if cut { None } else { chats::parse_line(&text, &mask_fn) };
                 let mut events = match parsed {
@@ -694,13 +948,11 @@ pub fn turn_args(
     session: &str,
     minutes: u64,
     asks: bool,
-    prompt: &str,
     lsp: &[&str],
     plugins: &[String],
     model: Option<&str>,
     confirm_later: bool,
 ) -> Vec<OsString> {
-    let task = chat.task_id.map(|t| format!(" task {t}")).unwrap_or_default();
     let mut args: Vec<String> = vec![
         "/usr/bin/timeout".into(),
         "-k".into(),
@@ -723,6 +975,13 @@ pub fn turn_args(
     args.extend(crate::claude::plugin_args(plugins));
     args.extend(agent::model_args(model, &[]));
     args.extend(["--output-format".into(), "stream-json".into(), "--verbose".into()]);
+    // 提示與立即送出的訊息都從 stdin 送入；--replay-user-messages、--include-hook-events：claude 收下時回報
+    args.extend([
+        "--input-format".into(),
+        "stream-json".into(),
+        "--replay-user-messages".into(),
+        "--include-hook-events".into(),
+    ]);
     // AskUserQuestion 在 `claude -p` 會變成權限詢問：WebUI 可回答的回合由 permit_ask 拒絕並顯示選項；
     // 其他回合 (沒人回答) 與 Thread (指揮的主對話讀不到 tool 的輸入，問題要寫在回覆裡) 關掉
     // claude 內建的排程只在它的程序還在時有效，回合結束就沒了：一律關掉，改用 uran 的 `schedule`
@@ -745,11 +1004,22 @@ pub fn turn_args(
     if asks {
         args.extend(["--permission-prompt-tool".into(), PERMISSION_TOOL.into()]);
     }
-    args.extend([
-        "-p".into(),
-        format!("[{MARKER} {session} {}{task}] {prompt}", chat.agent),
-    ]);
+    args.extend(["-p".into(), "--name".into(), marker(session, &chat.agent, chat.task_id)]);
     args.into_iter().map(OsString::from).collect()
+}
+
+fn marker(session: &str, agent: &str, task: Option<i64>) -> String {
+    let task = task.map(|t| format!(" task {t}")).unwrap_or_default();
+    format!("[{MARKER} {session} {agent}{task}]")
+}
+
+/// 送給 claude 的文字：`/名稱` 原樣送出，其他接在標記之後 (使用者的文字以 `/` 開頭也不會被當成指令)
+fn marked(mark: &str, text: &str, command: bool) -> String {
+    if command {
+        text.to_string()
+    } else {
+        format!("{mark} {text}")
+    }
 }
 
 /// 開始一個回合：狀態改為 `running` (已在進行中時拒絕)、記下使用者的文字、啟動 `claude -p`。
@@ -782,7 +1052,12 @@ pub fn begin(ctx: &Context, cfg: &Config, spec: Spec<'_>) -> Result<()> {
         });
     }
     // 使用者上次之後同意的待確認：不另外喚醒，附在這個回合
-    let (told, agreed) = super::confirmations::agreed(&store, &chat.id);
+    // (`/名稱` 後面不能接文字：留到下一個回合)
+    let (told, agreed) = if spec.command {
+        Default::default()
+    } else {
+        super::confirmations::agreed(&store, &chat.id)
+    };
     // 先記：回合失敗時 (可能很快) 才會退回
     if let Err(e) = store.confirm_told(&told) {
         dlog!("chat {}: {}", chat.id, crate::sanitize::terminal_safe(&e.0));
@@ -840,7 +1115,6 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>, tail: &str) 
         &session,
         minutes,
         asks,
-        &format!("{}{tail}", spec.prompt),
         &cfg.agent.lsp_languages(!spec.untrusted),
         &plugins,
         // Thread 指定的 model 優先 (每個回合都沿用)
@@ -848,7 +1122,7 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>, tail: &str) 
         a.confirm_later,
     );
     let mut cmd = command(ctx, cfg, chat, &session, &args)?;
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| Error::io("exec agent", e))?;
     let record = match agent::Session::record(
         &ctx.path(home::STATE),
@@ -863,15 +1137,13 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>, tail: &str) 
             return Err(e);
         }
     };
-    let output = read_output(
-        &ctx.home,
-        &chat.id,
-        &chat.agent,
-        &session,
-        chat.turn,
-        cfg.web.chat_images,
-        &mut child,
+    let prompt = marked(
+        &marker(&session, &chat.agent, chat.task_id),
+        &format!("{}{tail}", spec.prompt),
+        spec.command,
     );
+    let input = Input::start(child.stdin.take(), &prompt);
+    let output = read_output(&ctx.home, chat, &session, cfg.web.chat_images, &mut child, &input);
     let mut rt = rt();
     // 登記前就按了停止：立即停止
     let stop = rt.starting.remove(&chat.id).flatten().map(|why| (why, Instant::now()));
@@ -887,6 +1159,7 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>, tail: &str) 
         task: spec.task,
         asks,
         child,
+        input,
         record,
         output: Some(output),
         clock: Clock::new(minutes, asks),
@@ -938,14 +1211,14 @@ fn command(
 #[cfg(test)]
 static TEST_PROGRAM: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-/// `pkill -f` 的樣式 (POSIX ERE，比對整行指令)：[`turn_args`] 的 `-p [<MARKER> <session> …]`。
-/// 連同 `-p [` 與 16 個 hex 的回合 session 一起比對：agent 自己執行、只含 `uran chat ` 字樣的指令
+/// `pkill -f` 的樣式 (POSIX ERE，比對整行指令)：[`turn_args`] 的 `--name [<MARKER> <session> …]`。
+/// 連同 `--name [` 與 16 個 hex 的回合 session 一起比對：agent 自己執行、只含 `uran chat ` 字樣的指令
 /// (例如 `grep -r "uran chat " .`) 不會被停止。`session` 不是 16 個小寫 hex 時不比對任何回合
 fn kill_pattern(session: Option<&str>) -> String {
     match session {
-        Some(s) if agent::valid_session(s) => format!(" -p \\[{MARKER} {s} "),
+        Some(s) if agent::valid_session(s) => format!(" --name \\[{MARKER} {s} "),
         Some(_) => "^$".into(),
-        None => format!(" -p \\[{MARKER} [0-9a-f]{{16}} "),
+        None => format!(" --name \\[{MARKER} [0-9a-f]{{16}} "),
     }
 }
 
@@ -1031,7 +1304,7 @@ const MAX_JOB_CHARS: usize = 120;
 /// `ps` 的輸出 (每行 `pid ppid 指令`) 中，`session` 的 claude 以 shell 啟動的最末端程序。claude 直接啟動的
 /// MCP、LSP server 不是背景工作，不列。指令是 agent 寫的，只用於顯示
 fn jobs_of(ps: &str, session: &str) -> Vec<String> {
-    let mark = format!(" -p [{MARKER} {session} ");
+    let mark = format!(" --name [{MARKER} {session} ");
     let rows: Vec<(u32, u32, &str)> = ps
         .lines()
         .filter_map(|l| {
@@ -1249,7 +1522,11 @@ fn finish_loop(ctx: &Context) -> ! {
     loop {
         tick(ctx);
         if pruned.is_none_or(|t| t.elapsed() >= PRUNE_EVERY) {
-            for (what, r) in [("chat", prune(&ctx.home)), ("handoff", prune_handoffs(&ctx.home))] {
+            for (what, r) in [
+                ("chat", prune(&ctx.home)),
+                ("handoff", prune_handoffs(&ctx.home)),
+                ("uploads", prune_uploads(&ctx.home)),
+            ] {
                 if let Err(e) = r {
                     dlog!("{what}: {}", sanitize::terminal_safe(&e.0));
                 }
@@ -1299,6 +1576,10 @@ fn prune(home: &Home) -> Result<()> {
 fn prune_handoffs(home: &Home) -> Result<()> {
     let cfg = Config::load_readonly(home).unwrap_or_default();
     super::handoff::prune(home, &Store::open(home)?, &cfg, time::now_ms())
+}
+
+fn prune_uploads(home: &Home) -> Result<()> {
+    super::uploads::prune(home, &Store::open(home)?, time::now_ms())
 }
 
 /// 先刪過期的對話，仍超過 `max` 才刪換下來的檔案，再超過才整段刪除
@@ -1488,6 +1769,14 @@ fn tick(ctx: &Context) {
                 {
                     l.pkilled = true;
                     kills.push((l.env.clone(), l.session.clone()));
+                } else if l.output.as_ref().is_some_and(|o| {
+                    let quiet = o.quiet.lock().unwrap_or_else(|e| e.into_inner());
+                    quiet.is_some_and(|t| t.elapsed() > STEER_WAIT)
+                }) && locked(&l.input).lines.is_some()
+                {
+                    let mut i = locked(&l.input);
+                    i.lines = None;
+                    i.sent.clear();
                 } else if l.cleaned.as_ref().is_some_and(|(_, at)| at.elapsed() > CLEAN_WAIT) {
                     let _ = l.child.kill();
                 }
@@ -2469,7 +2758,6 @@ pub(in crate::commands) mod tests {
             "0123456789abcdef",
             300,
             true,
-            "-rf hi",
             &[],
             &[],
             None,
@@ -2497,15 +2785,17 @@ pub(in crate::commands) mod tests {
                 .windows(2)
                 .any(|w| w == ["--disallowedTools", "CronCreate,CronDelete,CronList,ScheduleWakeup"])
         );
-        // 使用者的文字接在標記之後：不會被當成選項
-        assert_eq!(first.last().unwrap(), "[uran chat 0123456789abcdef main] -rf hi");
-        assert_eq!(first[first.len() - 2], "-p");
+        // 使用者的文字不在參數裡 (由 stdin 送入)；最後是找得到程序的標記
+        assert_eq!(
+            first[first.len() - 3..],
+            ["-p", "--name", "[uran chat 0123456789abcdef main]"]
+        );
+        assert!(first.windows(2).any(|w| w == ["--input-format", "stream-json"]));
         let later = strs(&turn_args(
             &chat(2, Some(7)),
             "0123456789abcdef",
             15,
             false,
-            "go",
             &[],
             &[],
             Some("opus"),
@@ -2526,7 +2816,7 @@ pub(in crate::commands) mod tests {
                 "--disallowedTools",
                 "CronCreate,CronDelete,CronList,ScheduleWakeup,AskUserQuestion"
             ]));
-        assert_eq!(later.last().unwrap(), "[uran chat 0123456789abcdef main task 7] go");
+        assert_eq!(later.last().unwrap(), "[uran chat 0123456789abcdef main task 7]");
         // 第一回合在 claude 輸出前就失敗：之後的回合仍建立 session (不 --resume 不存在的 session)
         let retry = strs(&turn_args(
             &Chat {
@@ -2536,7 +2826,6 @@ pub(in crate::commands) mod tests {
             "0123456789abcdef",
             15,
             true,
-            "again",
             &[],
             &[],
             None,
@@ -2552,7 +2841,6 @@ pub(in crate::commands) mod tests {
             "0123456789abcdef",
             15,
             true,
-            "go",
             &[],
             &[],
             None,
@@ -2639,7 +2927,8 @@ pub(in crate::commands) mod tests {
         std::fs::write(
             &prog,
             format!(
-                "#!/bin/sh\nARGS='{}'\nprintf '%s\\n' \"$@\" >> \"$ARGS\"\necho --- >> \"$ARGS\"\n{script}\n",
+                "#!/bin/sh\nARGS='{}'\nprintf '%s\\n' \"$@\" >> \"$ARGS\"\nIFS= read -r P; P=${{P#*\\\"content\\\":\\\"}}; \
+                 printf '%b\\n' \"${{P%\\\",\\\"role\\\"*}}\" | sed 's/\\\\\"/\"/g' >> \"$ARGS\"\necho --- >> \"$ARGS\"\n{script}\n",
                 args.display()
             ),
         )
@@ -2683,6 +2972,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
                 untrusted: false,
                 from: None,
                 notice: None,
+                command: false,
             },
         )
     }
@@ -2954,7 +3244,7 @@ echo '{{"type":"result","subtype":"success","is_error":true,"result":"boom"}}'"#
         settle(&f, &c.id);
         let s = Store::open(&f.ctx.home).unwrap();
         let w = s.quota_wait(&c.id).unwrap().unwrap();
-        s.inbox_add(&c.id, "also this").unwrap();
+        s.inbox_add(&c.id, "also this", None).unwrap();
         assert!(!super::super::web_chats::send_queued(&f.ctx, &f.cfg, &s, &c.id));
         assert!(!running(&c.id));
         // 還沒到期：不動
@@ -3026,6 +3316,7 @@ echo '{{"type":"result","subtype":"success","is_error":true,"result":"boom"}}'"#
                     untrusted: false,
                     from: None,
                     notice: None,
+                    command: false,
                 },
             )
             .unwrap();
@@ -3501,7 +3792,7 @@ echo '{{"type":"result","subtype":"success","is_error":true,"result":"boom"}}'"#
         );
         // 續跑還開不了 (單元測試沒有容器)：留著排入的訊息
         let q = new_chat(&f);
-        s.inbox_add(&q.id, "keep me").unwrap();
+        s.inbox_add(&q.id, "keep me", None).unwrap();
         assert!(!super::super::web_chats::send_queued_with(
             &f.ctx,
             &cfg,
@@ -3584,6 +3875,7 @@ echo '{{"type":"result","subtype":"success","is_error":true,"result":"boom"}}'"#
                 untrusted: false,
                 from: None,
                 notice: None,
+                command: false,
             },
         )
         .unwrap();
@@ -3775,7 +4067,7 @@ echo '{{"type":"result","subtype":"success","is_error":true,"result":"boom"}}'"#
         assert!(runs[0].contains("--session-id\n") && !runs[0].contains("--resume\n"));
         assert!(runs[1].contains(&format!("--resume\n{}\n", c.id)));
         // 文字以 `--resume` 開頭也只是 -p 的內容
-        assert!(runs[1].contains("-p\n[uran chat "));
+        assert!(runs[1].contains("-p\n--name\n[uran chat "));
         assert_eq!(kinds(&events(&f, &c.id))[3..], ["user", "text", "turn_end"]);
     }
 
@@ -4168,7 +4460,7 @@ exit 1"#,
         let log = fake_kill(
             &f,
             &format!(
-                "case \"$3\" in ps) echo '7 1 timeout claude -p [{MARKER} {session} main]'; echo '8 7 /bin/bash -c x'; echo '9 8 npm run sekrit-value-123' ;; pkill) kill \"$(cat '{}.pid')\" ;; esac",
+                "case \"$3\" in ps) echo '7 1 timeout claude -p --name [{MARKER} {session} main]'; echo '8 7 /bin/bash -c x'; echo '9 8 npm run sekrit-value-123' ;; pkill) kill \"$(cat '{}.pid')\" ;; esac",
                 f.args.display()
             ),
         );
@@ -4202,9 +4494,9 @@ exit 1"#,
     fn background_jobs_are_only_those_of_the_turn() {
         let s = "0123456789abcdef";
         let ps = format!(
-            "    1     0 tini\n   10     1 timeout 300m claude -p [{MARKER} {s} main]\n   11    10 claude -p [{MARKER} {s} main]\n   \
+            "    1     0 tini\n   10     1 timeout 300m claude -p --name [{MARKER} {s} main]\n   11    10 claude -p --name [{MARKER} {s} main]\n   \
 14    13 node  build.js {long}\n   12    11 node /opt/mcp.js\n   13    11 /bin/bash -c eval 'x'\n   15    11 bash -c sleep 9\n   \
-20     1 claude -p [{MARKER} fedcba9876543210 main]\n   21    20 bash -c other\n   30     1 npm run dev\nbad line\n",
+20     1 claude -p --name [{MARKER} fedcba9876543210 main]\n   21    20 bash -c other\n   30     1 npm run dev\nbad line\n",
             long = "x".repeat(300)
         );
         let got = jobs_of(&ps, s);
@@ -4501,7 +4793,6 @@ exit 1"#,
             "0123456789abcdef",
             15,
             true,
-            "hi",
             &[],
             &[],
             None,
@@ -5173,6 +5464,7 @@ exit 1"#,
                 untrusted: false,
                 from: None,
                 notice: None,
+                command: false,
             },
         )
         .unwrap();
@@ -5279,11 +5571,11 @@ exit 1"#,
         for (reason, left) in [(None, vec!["later"]), (Some("timed out"), vec!["queued", "later"])] {
             let c = new_chat(&f);
             turn(&f, &c, "go").unwrap();
-            s.inbox_add(&c.id, "queued").unwrap();
+            s.inbox_add(&c.id, "queued", None).unwrap();
             std::thread::sleep(Duration::from_millis(20));
             assert!(stop(&c.id, reason));
             std::thread::sleep(Duration::from_millis(20));
-            s.inbox_add(&c.id, "later").unwrap();
+            s.inbox_add(&c.id, "later", None).unwrap();
             settle(&f, &c.id);
             let texts: Vec<String> = s.inbox(&c.id).unwrap().into_iter().map(|m| m.text).collect();
             assert_eq!(texts, left, "{reason:?}");
@@ -5315,6 +5607,7 @@ exit 1"#,
                 untrusted: true,
                 from: None,
                 notice: None,
+                command: false,
             },
         )
         .unwrap();
@@ -5863,6 +6156,38 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         assert_eq!(s.chat(&main.id).unwrap().unwrap().title, "我的");
     }
 
+    /// `show_browser`：只有執行中的 WebUI 對話回合可以打開自己這段對話的瀏覽器畫面，不能指定別的對話
+    #[test]
+    fn show_browser_only_works_in_the_running_chat() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = coordinator_fake();
+        let s = Store::open(&f.ctx.home).unwrap();
+        let main = new_chat(&f);
+        turn(&f, &main, "show me the browser").unwrap();
+        let session = session_of(&main.id);
+        let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
+        let op = |agent: &str, session: &str, source: Option<&str>, args: Value| {
+            let from = super::super::threads::Origin { agent, session, source };
+            super::super::threads::op(&s, &f.ctx.home, &f.cfg, &from, "show_browser", args)
+        };
+        assert_eq!(
+            op("main", &session, Some(&ip), json!({})).unwrap(),
+            json!({"shown": true})
+        );
+        for (agent, sess, src, args) in [
+            ("main", "ffffffffffffffff", Some(ip.as_str()), json!({})),
+            ("main", session.as_str(), Some("10.231.0.99"), json!({})),
+            ("main", session.as_str(), None, json!({})),
+            ("dev", session.as_str(), Some(ip.as_str()), json!({})),
+            ("main", session.as_str(), Some(ip.as_str()), json!({"chat": main.id})),
+        ] {
+            assert!(
+                op(agent, sess, src, args.clone()).is_err(),
+                "{agent} {sess} {src:?} {args}"
+            );
+        }
+    }
+
     /// 指揮的範圍：沒開 coordinate 時所有指揮的 tool 都拒絕 (含自己)；開了時自己一律可以、清單內的可以、
     /// `*` 為全部；清單外、不存在的 Agent、`*` 當名稱都拒絕
     #[test]
@@ -6002,17 +6327,12 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             (t.parent.as_deref(), t.agent.as_str(), t.origin.as_str()),
             (Some(main.id.as_str()), "dev", "web")
         );
-        // 排入的回合還沒開始：不能送下一句、不能結束
-        assert!(
-            op(
-                "main",
-                &session,
-                Some(&ip),
-                "message_thread",
-                json!({"thread_id": tid, "text": "x"})
-            )
-            .is_err()
-        );
+        // 排入的回合還沒開始：再送的一句排在它後面，不能結束
+        let more = json!({"thread_id": tid, "text": "x"});
+        op("main", &session, Some(&ip), "message_thread", more).unwrap();
+        let waiting = s.inbox(&tid).unwrap();
+        assert_eq!(waiting.len(), 1);
+        s.inbox_remove(&tid, waiting[0].id).unwrap();
         assert!(op("main", &session, Some(&ip), "close_thread", json!({"thread_id": tid})).is_err());
         assert_eq!(
             super::super::threads::take_queue(&Store::open(&f.ctx.home).unwrap()),
@@ -6075,17 +6395,18 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             json!({"status": "review_ready", "summary": "2 issues\u{202e}"}),
         )
         .unwrap();
-        // 回合進行中：主對話不能送下一句、不能結束
-        assert!(
-            op(
-                "main",
-                &session,
-                Some(&ip),
-                "message_thread",
-                json!({"thread_id": tid, "text": "x"})
-            )
-            .is_err()
-        );
+        // 回合進行中：主對話送的一句先排入 (做完這一步就交給它)，標示來自主對話
+        op(
+            "main",
+            &session,
+            Some(&ip),
+            "message_thread",
+            json!({"thread_id": tid, "text": "x"}),
+        )
+        .unwrap();
+        let waiting = s.inbox(&tid).unwrap();
+        assert_eq!((waiting.len(), waiting[0].sender.as_deref()), (1, Some("main")));
+        s.inbox_remove(&tid, waiting[0].id).unwrap();
         std::fs::write(f.args.with_extension("go"), "").unwrap();
         let done = settle(&f, &tid);
         assert_eq!(done.state, State::Review);
@@ -6369,6 +6690,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
                 untrusted: false,
                 from: Some("main"),
                 notice: None,
+                command: false,
             },
         )
         .unwrap();
@@ -6400,6 +6722,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             untrusted: false,
             from: None,
             notice: None,
+            command: false,
         };
         spawn(&f.ctx, &f.cfg, &c, &spec, "").unwrap();
         settle(&f, &c.id);

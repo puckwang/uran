@@ -11,7 +11,7 @@ import "./styles/pages.css";
 
 // 最早期 (render 之前) 套用存起來的主題，初次載入不閃爍；CSP 下只能以 JS 設定屬性
 initTheme();
-// 上一個頁面「重新載入」前暫存的草稿：最先讀回並刪除
+// 上一個頁面「重新整理」前暫存的草稿：最先讀回並刪除
 restoreDrafts();
 
 const root = document.getElementById("root");

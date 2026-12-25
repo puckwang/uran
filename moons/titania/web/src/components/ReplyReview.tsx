@@ -2,11 +2,13 @@
 
 import { useEffect, useState } from "react";
 import type { ApprovalView, ReplyView } from "../api/types";
+import { approvalRisk } from "../lib/approvals";
 import { Markdown } from "../lib/markdown";
 import { replyDraft } from "../lib/reply";
 import { useApi } from "../lib/useApi";
 import { useDirtyClose } from "./DirtyClose";
-import { Btn, Dialog, FormSkeleton, InfoTip, InlineError, Txt } from "./ui";
+import { DecideButtons } from "./DecideButtons";
+import { Dialog, FormSkeleton, InfoTip, InlineError, Txt } from "./ui";
 
 const HELP =
   "核准後，bot 會把內容回在原本的討論串。\n發出前會檢查秘密、清掉不安全的語法，再加上你設定的前後綴。\n直接發出，不會存成 draft。預覽不顯示圖片與 HTML。";
@@ -73,18 +75,18 @@ export function ReplyReview({
         )}
       </div>
       <div className="dialog-f">
-        <Btn className="danger" busy={busy && denying} disabled={busy || !a} onClick={() => {
-          setDenying(true);
-          if (a) onDeny(a);
-        }}>
-          拒絕
-        </Btn>
-        <Btn success busy={busy && !denying} disabled={busy || !a || !data || draft?.error !== null} onClick={() => {
-          setDenying(false);
-          if (a && draft) onApprove(a, draft.edited ? draft.text : undefined);
-        }}>
-          {draft?.edited ? "核准編輯後的回覆" : "核准並發出"}
-        </Btn>
+        <DecideButtons
+          label={draft?.edited ? "核准編輯後的回覆" : "核准並發出"}
+          high={a !== null && approvalRisk(a.action, a.summary).risk === "high"}
+          deciding={busy ? (denying ? "deny" : "approve") : null}
+          disabled={busy || !a}
+          unread={!data || draft?.error !== null}
+          onDecide={(verb) => {
+            setDenying(verb === "deny");
+            if (a && verb === "deny") onDeny(a);
+            else if (a && draft) onApprove(a, draft.edited ? draft.text : undefined);
+          }}
+        />
       </div>
     </Dialog>
     {leave.ask}

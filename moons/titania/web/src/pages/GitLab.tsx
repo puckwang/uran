@@ -1397,7 +1397,7 @@ function PageBtns({ page, next, onPage }: { page: number; next: number | null; o
 }
 
 function Pipelines({ r, rev, busy, retrying, onRetry }: { r: ItemRef; rev: number; busy: boolean; retrying: boolean; onRetry: (id: number) => void }) {
-  const v = useApi<{ items: GitLabPipeline[]; jobs: GitLabJob[]; jobs_more: boolean }>(itemPath(r, "pipelines"));
+  const v = useApi<{ items: GitLabPipeline[]; jobs: GitLabJob[]; jobs_more: boolean; jobs_error?: string }>(itemPath(r, "pipelines"));
   useReloadOn(rev, v.reload);
   const items = v.data?.items ?? [];
   return (
@@ -1420,6 +1420,7 @@ function Pipelines({ r, rev, busy, retrying, onRetry }: { r: ItemRef; rev: numbe
           </li>
         ))}
       </ul>
+      <InlineError error={v.data?.jobs_error ?? null} onRetry={v.reload} />
       {(v.data?.jobs ?? []).length > 0 && (
         <table className="grid">
           <thead>

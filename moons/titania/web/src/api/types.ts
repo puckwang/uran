@@ -430,6 +430,11 @@ export interface Responses {
   "GET /api/chats/events": ChatEventsPage;
   "GET /api/chats/diff": DiffView;
   "GET /api/chats/image": ImagePart;
+  "GET /api/chats/upload-part": ImagePart;
+  "POST /api/chats/upload": ChatUploaded;
+  "GET /api/chats/commands": SlashCommands;
+  "POST /api/chats/send-now": Record<string, never>;
+  "GET /api/chats/browser": BrowserView;
   "POST /api/chats/start": ChatStarted;
   "POST /api/chats/send": Record<string, never>;
   "POST /api/chats/stop": Record<string, never>;
@@ -488,8 +493,10 @@ export interface SystemApplied {
 
 /** GET /api/system/restart/status：套用設定，必要時重啟 core daemon */
 export interface RestartView {
-  /** 有設定還沒套用 */
+  /** 有設定或新版的 uran 還沒套用 */
   needed: boolean;
+  /** uran 已換成新版，執行中的還是舊版 */
+  updated: boolean;
   /** 要重啟 core daemon 才能套用 (中斷執行中的回合)；false 為直接換上 */
   restart: boolean;
   phase: "idle" | "waiting" | "running";
@@ -1339,7 +1346,7 @@ export interface ChatView {
   threads?: number;
   /** 流程的步驟：哪次執行、從哪段對話開始 (只有事件頁帶上) */
   flow?: { run: number; chat?: string | null } | null;
-  /** 回合進行中排入的訊息 (回合結束後合併成下一個回合；只有事件頁帶上) */
+  /** 回合進行中排入的訊息 (Agent 做完目前這一步就收到，來不及的成為下一個回合；只有事件頁帶上) */
   queued?: QueuedView[];
   /** agent 以 Task 工具列出的計畫 (文字是 agent 寫的，core 已遮蔽、截斷，只以純文字顯示) */
   plan?: PlanView | null;
@@ -1384,6 +1391,25 @@ export interface QueuedView {
   id: number;
   text: string;
   created_ms: number;
+  /** 主對話送給這個 Thread 的：主對話的 Agent；你自己的省略 */
+  from?: string;
+}
+
+/** `POST /api/chats/upload`：一段的結果；`done`：檔案完整了 */
+export interface ChatUploaded {
+  id: string;
+  done: boolean;
+}
+
+/** `GET /api/chats/commands`：這個 Agent 的對話可以用的 `/名稱` */
+export interface SlashCommands {
+  commands: SlashCommand[];
+}
+export interface SlashCommand {
+  name: string;
+  description?: string;
+  /** 參數的說明 */
+  hint?: string;
 }
 
 /** `/api/chats/threads` */
@@ -1445,6 +1471,27 @@ export interface ImagePart {
   mime: string;
   data: string;
   parts: number;
+}
+
+export interface BrowserTab {
+  id: string;
+  url: string;
+  title: string;
+}
+
+/** `GET /api/chats/browser`：Agent 正在用的瀏覽器最新的畫面；`data` (JPEG 的 base64) 只在有新的畫面時才有 */
+export interface BrowserView {
+  seq: number;
+  open: boolean;
+  /** 開著的分頁，新的在前 */
+  tabs: BrowserTab[];
+  /** 畫面是哪一個分頁 */
+  shown: string;
+  /** 你選了這個分頁；否則是最後開的 */
+  picked: boolean;
+  width: number;
+  height: number;
+  data: string | null;
 }
 
 export interface ChatEventsPage {

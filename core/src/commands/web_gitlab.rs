@@ -81,8 +81,11 @@ fn cached_call(link: &Oberon, op: &str, args: Value) -> std::result::Result<Valu
     cached(cache(), key, || link.call(op, args, TIMEOUT).map_err(|e| e.0))
 }
 
-/// 一筆結果的快取時間 (清單與分頁沒有 merge 狀態)
+/// 一筆結果的快取時間 (清單與分頁沒有 merge 狀態)。job 讀取失敗的不快取：按「重試」要真的重讀
 fn cache_ms(v: &Value) -> u128 {
+    if v.get("jobs_error").is_some() {
+        return 0;
+    }
     match v.get("detailed_merge_status").and_then(Value::as_str) {
         Some("checking" | "unchecked" | "preparing") => PENDING_CACHE_MS,
         _ => CACHE_MS,
@@ -673,6 +676,8 @@ mod tests {
         }
         assert_eq!(cache_ms(&json!({"detailed_merge_status": "mergeable"})), 15_000);
         assert_eq!(cache_ms(&json!({"items": []})), 15_000);
+        // 讀不到 job 的結果不快取：「重試」立即重讀
+        assert_eq!(cache_ms(&json!({"items": [], "jobs_error": "x"})), 0);
         let c = Cache::default();
         let old = Instant::now()
             .checked_sub(Duration::from_secs(3))

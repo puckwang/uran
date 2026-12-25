@@ -1293,7 +1293,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "message_thread",
-            "description": "For a coordinator chat: send the next message to one of your threads whose turn has ended (idle, review or failed).",
+            "description": "For a coordinator chat: send a message to one of your threads. If its turn has ended (idle, review or failed), this starts the next one. If it is working, it reads the message as soon as its current step is done; you do not need to wait for its turn to end.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1355,7 +1355,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "send_peer",
-            "description": "For a thread: send a message to another thread of the same tree (list_peers), e.g. an interface you agreed on or a result it waits for. It reads it when its turn ends or it calls read_peers; an idle thread is woken. Use it for facts the other thread needs; decisions and progress go to the coordinator with report. text: at most 4000 characters.",
+            "description": "For a thread: send a message to another thread of the same tree (list_peers), e.g. an interface you agreed on or a result it waits for. A working thread reads it as soon as its current step is done; an idle thread is woken. Use it for facts the other thread needs; decisions and progress go to the coordinator with report. text: at most 4000 characters.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1414,6 +1414,11 @@ pub fn tools() -> Value {
                 "required": ["title"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "show_browser",
+            "description": "In a uran WebUI chat: open the live view of the browser you drive with Playwright (scripts, playwright test, Python, Playwright MCP) next to the conversation. Only when the user asks to see the browser. Call it once, before you start the browser: it stays open and shows each browser you start in this chat until the user closes it. View only. It does not start a browser. Only the image's own Chromium can be shown.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
         },
         {
             "name": "notify_user",
@@ -2549,6 +2554,10 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
                 ],
             )?;
             Ok(("set_title", json!(a), None))
+        }
+        "show_browser" => {
+            let a: NoArgs = serde_json::from_value(args).map_err(bad)?;
+            Ok(("show_browser", json!(a), None))
         }
         "notify_user" => {
             let a: NotifyArgs = serde_json::from_value(args).map_err(bad)?;
@@ -3707,6 +3716,7 @@ mod tests {
                 "list_handoffs",
                 "report",
                 "set_title",
+                "show_browser",
                 "notify_user",
                 "flow_result",
                 "start_flow",
@@ -5041,6 +5051,8 @@ mod tests {
             r#"{"name":"confirm_later","arguments":{"action":"list","id":1}}"#,
             r#"{"name":"confirm_later","arguments":{"action":"withdraw","id":1}}"#,
             r#"{"name":"confirm_later","arguments":{"action":"withdraw","id":0,"reason":"x"}}"#,
+            r#"{"name":"show_browser","arguments":{"chat":"0f8fad5b-d9cb-469f-a165-70867728950e"}}"#,
+            r#"{"name":"show_browser","arguments":{"url":"https://evil.example"}}"#,
             r#"{"name":"set_title","arguments":{}}"#,
             r#"{"name":"set_title","arguments":{"title":""}}"#,
             r#"{"name":"set_title","arguments":{"title":"   "}}"#,

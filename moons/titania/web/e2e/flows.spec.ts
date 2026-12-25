@@ -186,13 +186,13 @@ test("在對話中以 /流程 開始：進度卡、右分割看步驟、在卡�
   await login(page, `#/chats/${MAIN}`);
   const box = page.getByRole("textbox", { name: "下一句" });
   await box.fill("/");
-  await expect(page.getByRole("listbox", { name: "流程" }).getByRole("option")).toHaveCount(1);
+  await expect(page.getByRole("listbox", { name: "流程與 Skill" }).getByRole("option", { name: "標準開發" })).toHaveCount(1);
   await box.press("Escape");
-  await expect(page.getByRole("listbox", { name: "流程" })).toHaveCount(0);
+  await expect(page.getByRole("listbox", { name: "流程與 Skill" })).toHaveCount(0);
   await box.fill("/流");
   await box.press("Enter");
   await expect(box).toHaveValue("/流程 標準開發 ");
-  await expect(page.getByRole("listbox", { name: "流程" })).toHaveCount(0);
+  await expect(page.getByRole("listbox", { name: "流程與 Skill" })).toHaveCount(0);
   // 沒寫任務：不送出，內容還在
   await box.press("Enter");
   await expect(page.getByText("寫下任務")).toBeVisible();

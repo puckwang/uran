@@ -111,6 +111,14 @@ export function quotaResumeLoosens(before: AgentForm, after: AgentForm): boolean
 
 const num = (v: string) => (v === "" ? null : Number(v));
 
+/** 關掉的內建 tool → 可用的 (畫面勾選的)；`disabledFrom` 反過來 */
+export function usable(disabled: string): string[] {
+  const off = splitNames(disabled);
+  return BUILTIN_TOOLS.filter((t) => !off.includes(t));
+}
+
+export const disabledFrom = (picked: readonly string[]): string => joinList(BUILTIN_TOOLS.filter((t) => !picked.includes(t)));
+
 /** 存檔的 body：每個欄位都送 (core 會寫入每一個)；modes、thread_depth、approves、conduct、effort、交接的對象、等待中的核准上限、confirm_later、remote 改過才送 (舊版 core 不認得) */
 export function agentBody(fresh: AgentDetail, f: AgentForm): Record<string, unknown> {
   const off = splitNames(f.disabled_tools);
@@ -161,7 +169,7 @@ const FIELD_LABEL: Record<keyof AgentForm, string> = {
   quota_resume: "配額用完後",
   remote: "遠端控制",
   effort: "Effort",
-  disabled_tools: "關掉的內建 tool",
+  disabled_tools: "可用的內建 tool",
   handoff_to: "可以交接檔案給",
   coordinate: "指揮",
   tasks: "任務佇列",
@@ -192,7 +200,7 @@ export function agentFieldText(k: keyof AgentForm, f: AgentForm): string {
   if (k === "approves") return v === "" ? "沒有" : splitNames(String(v)).map(approveLabel).join("、");
   if (k === "approve_model") return APPROVE_MODEL_LABEL[String(v)] ?? String(v);
   if (k === "approve_delay") return `${v} 秒`;
-  if (k === "disabled_tools") return v === "" ? "沒有" : splitNames(String(v)).join("、");
+  if (k === "disabled_tools") return v === "" ? "全部" : `除了 ${splitNames(String(v)).join("、")} 都可用`;
   if (k === "compact") return v === "0" ? "關閉" : v === "" ? "開啟" : String(v);
   if ((k === "context_1m" || k === "notify") && v === "false") return "關閉";
   if (k === "quota_resume") return QUOTA_RESUME_LABEL[String(v)] ?? String(v);

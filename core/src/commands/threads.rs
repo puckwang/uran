@@ -393,7 +393,7 @@ pub struct Origin<'a> {
 }
 
 /// Thread 的 tool：`spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`report`，
-/// 與 WebUI 對話共用的 `set_title`
+/// 與 WebUI 對話共用的 `set_title`、`show_browser`
 pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a: Value) -> Result<Value> {
     let c = caller(store, cfg, from.agent, from.session, from.source)?;
     match name {
@@ -403,16 +403,24 @@ pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a
             coordinator(store, cfg, &c)?;
             let t = thread_of(store, &c.chat, &a.thread_id)?;
             may_direct(cfg, &c.agent, &t.agent)?;
-            if !t.state.resting() || store.thread_is_queued(&t.id)? {
-                return Err(Error::new(format!(
-                    "thread {} is {}; wait for its turn to end",
-                    t.id,
-                    t.state.as_str()
-                )));
-            }
             check_task(store, &t)?;
-            store.turn_limits(&cfg.agents, &c.chat.id)?;
             let text = a.text.as_str();
+            // 回合進行中 (含排入還沒開始的)：做完目前這一步就收到，來不及時成為下一個回合
+            if t.state.active() || store.thread_is_queued(&t.id)? {
+                audit_first(
+                    home,
+                    &c.agent,
+                    json!({"action": "message_queue", "chat": c.chat.id, "thread": t.id, "to": t.agent,
+                           "sha256": sha(text), "bytes": text.len(), "loosening": true}),
+                )?;
+                store.inbox_add(&t.id, text, Some(&c.agent))?;
+                return Ok(json!({"thread_id": t.id, "state": t.state.as_str(),
+                    "note": "The thread is working: it reads this when its current step is done, or in its next turn."}));
+            }
+            if !t.state.resting() {
+                return Err(Error::new(format!("thread {} is {}", t.id, t.state.as_str())));
+            }
+            store.turn_limits(&cfg.agents, &c.chat.id)?;
             audit_first(
                 home,
                 &c.agent,
@@ -516,7 +524,7 @@ pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a
             )?;
             store.peer_add(&c.chat.id, &t.id, &chat::masked_title(&text))?;
             Ok(json!({"thread_id": t.id, "state": t.state.as_str(),
-                "note": "Delivered when that thread's turn ends or it calls read_peers. An answer arrives the same way: do not wait for it in this turn unless you need it."}))
+                "note": "A working thread reads it when its current step is done; an idle one is woken. An answer arrives the same way: do not wait for it in this turn unless you need it."}))
         }
         "read_peers" => {
             let _: NoArgs = args(a)?;
@@ -599,6 +607,12 @@ pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a
             let applied = store.chat_set_title(&c.chat.id, &title, chats::TitleBy::Agent)?;
             // 使用者改過名時不覆蓋：告訴 agent 不必再設
             Ok(json!({"title": title, "applied": applied}))
+        }
+        // 對話頁看到這個呼叫成功就打開瀏覽器畫面 (`docs/web/chats.md`)；這裡只確認是執行中的對話回合
+        "show_browser" => {
+            let _: NoArgs = args(a)?;
+            audit_first(home, &c.agent, json!({"action": "browser", "chat": c.chat.id}))?;
+            Ok(json!({"shown": true}))
         }
         _ => Err(Error::new(format!("unknown thread tool {name}"))),
     }
@@ -1681,6 +1695,10 @@ fn dequeue_held(store: &Store, thread: &str) -> Result<bool> {
         store.thread_dequeue(q.id)?;
         any = true;
     }
+    // 主對話接著送的也不開始；使用者自己排入的留著
+    for m in store.inbox(thread)?.iter().filter(|m| m.sender.is_some()) {
+        any |= store.inbox_remove(thread, m.id)?;
+    }
     hold::done(thread);
     Ok(any)
 }
@@ -1836,6 +1854,33 @@ fn self_prompt(due: &[Schedule], now: i64) -> String {
 }
 
 /// Thread 收到主對話的一句時的提示：這段 Thread 的任務 (`task`)、計畫 (TaskCreate、TaskUpdate) 與回報
+/// 主對話在 Thread 回合進行中送的、沒趕上的訊息：成為 Thread 的下一個回合 ([`Store::thread_enqueue`]，相同的上限)。
+/// 回傳是否要等 (已排入，或上限已滿、下一秒再試)
+pub(super) fn send_late(store: &Store, cfg: &Config, t: &Chat, queued: &[chats::Queued]) -> bool {
+    let late: Vec<&chats::Queued> = queued.iter().filter(|m| m.sender.is_some()).collect();
+    let Some(from) = late.first().and_then(|m| m.sender.as_deref()) else {
+        return false;
+    };
+    let text = late.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n\n");
+    let drop_late = || late.iter().for_each(|m| drop(store.inbox_remove(&t.id, m.id)));
+    if let Err(e) = check_task(store, t) {
+        drop_late();
+        if let Some(p) = &t.parent {
+            let note = format!("Thread {} ({}) did not get your last message: {}", t.id, t.agent, e.0);
+            let _ = store.wake_add_shown(p, &note, Some(&shown(&t.id, "failed")));
+        }
+        return false;
+    }
+    match store.thread_enqueue(&cfg.agents, &t.id, &text, from) {
+        Ok(()) => {
+            drop_late();
+            true
+        }
+        // 進行中的 Thread 已達上限：使用者自己的訊息不必等它
+        Err(_) => !queued.iter().any(|m| m.sender.is_none()),
+    }
+}
+
 fn thread_prompt(from: &str, text: &str, task: Option<&crate::tasks::Task>) -> String {
     let task = match task {
         Some(t) => {
@@ -2186,6 +2231,7 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn, read
                 untrusted,
                 from: Some(&j.from),
                 notice: notice.as_deref(),
+                command: false,
             },
         )
         .map_err(|e| e.0)
@@ -2434,6 +2480,7 @@ fn deliver(ctx: &Context, cfg: &Config, store: &Store, here: &dyn Fn(&str) -> bo
                 untrusted,
                 from: None,
                 notice: notice.as_deref(),
+                command: false,
             },
         );
         // 開始了 (含開始後失敗、已記為失敗的回合) 都算送達；開始前就被拒絕 (狀態已改變) 的下一秒再試

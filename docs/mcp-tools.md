@@ -132,7 +132,7 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
         - 省略 `target`：自訂任務，標題是 Thread 的標題
     - `model`：規則同 Agent 的 [`model`](configuration.md#agents名稱)；`effort`：`low`、`medium`、`high`、`xhigh`、`max`。省略時用 Thread Agent 的設定；存在 Thread 上，之後的每個回合都沿用
     - 說明要主對話盡量把彼此獨立的工作交給 Thread，自己只做小的步驟；Thread 的提示寫明它的任務編號，要它動手前以 TaskCreate 列 3–8 項、做完一項就 TaskUpdate (WebUI 顯示[計畫](web/chats.md#計畫))
-- `message_thread`：`{thread_id, text}` 送下一句給回合已結束的 Thread
+- `message_thread`：`{thread_id, text}` 送一句給 Thread：回合已結束時開始下一個回合，進行中時它[做完目前這一步就收到](web/chats.md#回合進行中的訊息)
 - `read_thread`：`{thread_id, view?, before?, step?}` 狀態、`report` 與[執行歷程](web/threads.md#看執行歷程)；可以讀下層的任何一層。自己開的 Thread 正在等可以代答的權限詢問時另有 `prompt` (`request_id` 與輸入；輸入超過 8 KiB 時為 `null`，完整內容在通知裡)
     - `view: texts` (預設)：最後 20 段 Agent 的文字 (每段 ≤ 4000 字元)
     - `view: steps`：最多 50 步的清單，`before` 往前翻頁；`earlier_deleted` 表示更早的步驟已刪除
@@ -149,7 +149,7 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
     - 核准者記為 `agent:<名稱>`
 - `list_peers`、`send_peer`、`read_peers`：Thread [互傳訊息](web/threads.md#互傳訊息)，只列給開了 `peers` 的樹裡的 Thread
     - `list_peers`：可以傳的 Thread
-    - `send_peer`：`{thread_id, text}`，`text` ≤ 4000 字元
+    - `send_peer`：`{thread_id, text}`，`text` ≤ 4000 字元；對方回合進行中時做完目前這一步就收到
     - `read_peers`：回合中讀取還沒送達的訊息；一次最多 64 KiB，還有時 `more` 為 `true`
 - 主對話只能操作自己開的 Thread (`read_thread` 可以讀更下層的)；Thread 在[層數](web/threads.md#層數)未到上限時可以再開 Thread
 - `notify_user`：`{message}` 在你的瀏覽器跳出通知，點了開啟那段對話 (1–200 字元、一行；終端機的 session 也能用，點了到核准頁)
@@ -160,6 +160,7 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
     - 開關：[`agents.<名稱>.notify`](configuration.md#agents名稱)，關閉時 core 拒絕，`tools/list` 也不列
 - `set_title`：`{title}` 命名目前的 WebUI 對話 (1–60 字元、一行；主對話與 Thread 都能用)；你改過名後不覆蓋，回 `applied: false`
     - 新對話的提示要 Agent 命名一次，見[對話的標題](web/chats.md#標題)
+- `show_browser`：無參數，在目前的 WebUI 對話打開[瀏覽器畫面](web/chats.md#瀏覽器畫面)。tool 說明要 Agent 只在你要求時用
 
 ## 排程
 
@@ -224,7 +225,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
 - `read_reports`：MR 最新 pipeline 的狀態、coverage、CI 設定錯誤 (`yaml_errors`)、失敗的 job、失敗的測試
     - `failed_jobs`：id、名稱、stage、原因，最多 20 個；前 3 個 (不含允許失敗的) 附最後 40 行 log
     - `job`：選用，只讀這個失敗的 job 最後 300 行 log (約 20 KiB)
-    - log 去掉終端機控制碼與 Runner 的時間戳記；bot 讀不到 log 時寫在 `jobs_note`，其他照常回傳
+    - log 去掉終端機控制碼與 Runner 的時間戳記；bot 讀不到 job 或 log 時寫在 `jobs_note`，讀不到測試報告時寫在 `tests_note`，其他照常回傳
     - 不含 child pipeline 的 job；pipeline 在 fork 執行時只有狀態、coverage 與 `yaml_errors`
     - 開關：`review_mr`
 - `read_mr`：任一 MR 的描述、檔案清單、討論 (每則留言附 `discussion_id`)、diff

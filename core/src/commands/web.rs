@@ -779,10 +779,14 @@ pub enum OpClass {
     Write,
     /// `secrets.set`：另外計數，上限較低
     Secret,
+    /// 上傳檔案的一段 (`chats.upload`)
+    Upload,
     /// 對話的開始與送出 (每次啟動一個 `claude -p`)
     Turn,
     /// 讀取類
     Read,
+    /// 瀏覽器畫面：打開時每秒約 6 次，與其他讀取分開計數
+    Browser,
     /// 抓取 SSH host key：由主機連到使用者填的主機
     Scan,
     /// 要啟動報表容器或重建 Portia 的讀取 (`audit.records`、`audit.summary`、`learn.review`)
@@ -812,6 +816,8 @@ impl OpClass {
             Op::CspReport(_) => OpClass::Report,
             Op::SecretsSet(_) | Op::UpstreamsAdd(_) => OpClass::Secret,
             Op::SshScan(_) => OpClass::Scan,
+            Op::ChatsUpload(_) => OpClass::Upload,
+            Op::ChatsBrowser(_) => OpClass::Browser,
             Op::WebView(_) => OpClass::View,
             Op::GitLabUpdate(_) | Op::GitLabWatch(_) => OpClass::GitLabWrite,
             Op::GitLabList(_)
@@ -838,8 +844,12 @@ impl OpClass {
             OpClass::Write => 60,
             OpClass::Secret => 5,
             OpClass::Scan => 10,
+            // 一則訊息最多 10 個 20 MiB 的檔案，每段 512 KiB：400 段
+            OpClass::Upload => 900,
             OpClass::Turn => 20,
             OpClass::Read => 1200,
+            // 同時最多 4 段對話
+            OpClass::Browser => 2400,
             OpClass::HeavyRead => 30,
             // 登入有 titania 的退避；登出最多 session 上限的數量
             OpClass::Session => 120,
@@ -1466,6 +1476,9 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ChatsEvents(a) => super::web_chats::events(ctx, a),
         Op::ChatsDiff(a) => super::web_chats::diff(ctx, mask, a),
         Op::ChatsImage(a) => super::web_chats::image(ctx, a),
+        Op::ChatsUpload(a) => super::uploads::receive(ctx, actor, a),
+        Op::ChatsUploadRead(a) => super::uploads::image(ctx, a),
+        Op::ChatsBrowser(a) => super::browser_view::read(ctx, a),
         Op::ChatsThreads(a) => super::web_chats::threads(ctx, a),
         Op::ChatsStart(a) => super::web_chats::start(ctx, mask, actor, a),
         Op::ChatsSend(a) => super::web_chats::send(ctx, mask, actor, a),
@@ -1476,6 +1489,8 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ChatsReopen(a) => super::web_chats::reopen(ctx, actor, a),
         Op::ChatsRename(a) => super::web_chats::rename(ctx, actor, a),
         Op::ChatsUnqueue(a) => super::web_chats::unqueue(ctx, actor, a),
+        Op::ChatsSendNow(a) => super::web_chats::send_now(ctx, actor, a),
+        Op::ChatsCommands(a) => super::web_chats::commands(ctx, a),
         Op::ChatsPermit(a) => super::web_chats::permit(ctx, actor, a),
         Op::SchedulesList(_) => super::schedules::list(ctx, mask),
         Op::SchedulesSave(a) => super::schedules::save(ctx, mask, actor, a),

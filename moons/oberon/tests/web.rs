@@ -1067,6 +1067,33 @@ async fn long_job_lists_are_flagged() {
     }
 }
 
+/// 讀不到 job (token 沒有 Pipeline 權限)：pipeline 照列，說明原因
+#[tokio::test]
+async fn pipelines_are_listed_when_jobs_are_forbidden() {
+    let (s, gl, c) = server().await;
+    get(
+        &s,
+        "/projects/7/merge_requests/3/pipelines",
+        json!([{"id": 50, "status": "success"}]),
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/pipelines/50/jobs"))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&s)
+        .await;
+    let v = item(&gl, &c, "pipelines", 1).await;
+    assert_eq!(
+        (&v["items"][0]["id"], &v["items"][0]["status"]),
+        (&json!(50), &json!("success"))
+    );
+    assert_eq!((&v["jobs"], &v["jobs_more"]), (&json!([]), &json!(false)));
+    assert_eq!(
+        v["jobs_error"],
+        "GET /projects/7/pipelines/50/jobs?per_page=100: HTTP 403"
+    );
+}
+
 /// 在 fork 執行的 pipeline：照列並標示，不讀來源專案 (範圍外) 的 job，也不能重新執行
 #[tokio::test]
 async fn fork_pipelines_are_listed_without_jobs() {

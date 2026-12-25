@@ -1334,6 +1334,17 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             ));
             view!(chats::ImagePart, Op::ChatsImage(args))
         }
+        Route::ChatsBrowser => {
+            let args: chats::BrowserRead = try_parse!(optional_args(
+                json!({"id": "00000000-0000-4000-8000-000000000000", "after": 1}),
+                &[
+                    ("id", json!(param(q, "id"))),
+                    ("after", num(q, "after")),
+                    ("tab", json!(param(q, "tab")))
+                ]
+            ));
+            view!(chats::BrowserView, Op::ChatsBrowser(args))
+        }
         Route::ChatsThreads => {
             let args: chats::ChatById = try_parse!(query_args(
                 json!({"id": "00000000-0000-4000-8000-000000000000"}),
@@ -1358,6 +1369,30 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::ChatsReopen => write_op!(Op::ChatsReopen(try_parse!(structure(body)))),
         Route::ChatsRename => write_op!(Op::ChatsRename(try_parse!(structure(body)))),
         Route::ChatsUnqueue => write_op!(Op::ChatsUnqueue(try_parse!(structure(body)))),
+        Route::ChatsUpload => {
+            let args: chats::ChatUpload = try_parse!(structure(body));
+            view!(chats::ChatUploaded, Op::ChatsUpload(args))
+        }
+        Route::ChatsUploadRead => {
+            let part = if param(q, "part") == "0" {
+                json!(0)
+            } else {
+                num(q, "part")
+            };
+            let args: chats::ChatUploadRead = try_parse!(query_args(
+                json!({"id": "00000000-0000-4000-8000-000000000000", "part": 0}),
+                &[("id", json!(param(q, "id"))), ("part", part)]
+            ));
+            view!(chats::ImagePart, Op::ChatsUploadRead(args))
+        }
+        Route::ChatsSendNow => write_op!(Op::ChatsSendNow(try_parse!(structure(body)))),
+        Route::ChatsCommands => {
+            let args: chats::ChatCommands = try_parse!(query_args(
+                json!({"agent": "main"}),
+                &[("agent", json!(param(q, "agent")))]
+            ));
+            view!(chats::SlashCommands, Op::ChatsCommands(args))
+        }
         Route::ChatsPermit => write_op!(Op::ChatsPermit(try_parse!(structure(body)))),
         Route::Flows => view!(flows::FlowList, Op::FlowsList(Empty {})),
         Route::FlowsGet => {

@@ -2011,7 +2011,21 @@ impl Link {
                     found.put(&mut out);
                     return Ok(out);
                 }
-                let report = r.gl.test_report(a.project_id, p.id).await?;
+                // 讀不到 test report (GitLab 另需 Pipeline 權限)：第一頁照樣回傳 pipeline 與 job，不寫成 0 個失敗
+                let report = match r.gl.test_report(a.project_id, p.id).await {
+                    Ok(t) => t,
+                    Err(e) if a.offset == 0 => {
+                        let mut out = json!({"pipeline": pipeline,
+                            "tests_note": format!("could not read the test report: {e}"), "truncated": yaml_cut});
+                        for m in marks {
+                            found.add(format!("yaml_errors:{}", m.row + 1), m.kind);
+                        }
+                        failed_jobs(&r.gl, a.project_id, p.id, &mut out, &mut found).await;
+                        found.put(&mut out);
+                        return Ok(out);
+                    }
+                    Err(e) => return Err(e),
+                };
                 let failed: Vec<_> = report
                     .test_suites
                     .iter()
