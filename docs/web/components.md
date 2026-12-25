@@ -131,6 +131,10 @@
     - 「全部捨棄」確認後才送出
     - 到期後第一次以 `learn.review` 讀學到的套件時恢復阻擋
     - 恢復前先寫一筆 `settings_changed`：`op: end`、`reason: expired`
+- **套件名稱**：點了在新分頁開啟 npmjs.com、nuget.org 或 pypi.org 的套件頁
+    - 用於核准 (核准頁、對話、總覽)、學到的套件與疑似被仿冒的名稱、套件白名單、稽核的套件
+    - 萬用字元，以及不合套件名稱規則的，只有文字
+    - 私有 registry 的套件也連到官方網站，那裡可能沒有它，或是別人的同名套件
 - **一鍵允許：網站**：只有因不在白名單而被封鎖的列
     - port 80、443，CONNECT 為 443：去掉 port 後以網域規則檢查
     - 其他 port 的 CONNECT：以 [`host:port`](../cli/policy.md#hostport) 加入，不合規則的沒有按鈕

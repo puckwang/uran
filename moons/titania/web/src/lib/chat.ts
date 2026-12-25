@@ -580,9 +580,13 @@ export function notedConfirmation(it: Item): { id: number; question: string; ans
 export interface Question {
   question: string;
   header: string;
-  options: { label: string; description: string }[];
+  /** recommended：label 結尾標了 (Recommended) 或 (推薦)，標記已移除 */
+  options: { label: string; description: string; recommended: boolean }[];
   multiSelect: boolean;
 }
+
+/** label 結尾的推薦標記 */
+const RECOMMENDED = /\s*[(（](?:recommended|推薦|建議)[)）]$/iu;
 
 /** 選擇題的上限：題數、每題的選項數、每段文字的字元數 (超過時不顯示成選項，照一般 tool 呼叫顯示) */
 const MAX_QUESTIONS = 4;
@@ -624,7 +628,14 @@ export function askQuestions(it: Item): Question[] | null {
       const label = text((o as Record<string, unknown>).label, true);
       const description = text((o as Record<string, unknown>).description, false);
       if (label === null || description === null || opts.some((x) => x.label === label)) return null;
-      opts.push({ label, description });
+      opts.push({ label, description, recommended: false });
+    }
+    // Claude Code 請 Agent 在推薦的選項後面加 (Recommended)：改成標籤；拿掉後是空的或與別的選項相同時照原文
+    for (const o of opts) {
+      const bare = o.label.replace(RECOMMENDED, "");
+      if (bare === o.label || bare === "" || opts.some((x) => x.label === bare)) continue;
+      o.label = bare;
+      o.recommended = true;
     }
     out.push({ question: qt, header: ht, options: opts, multiSelect: multiSelect === true });
   }
@@ -667,6 +678,18 @@ export function withOther(picks: readonly string[], multiSelect: boolean, other:
   const t = clean(other.replace(/\s+/gu, " ")).trim();
   if (t === "" || Array.from(t).length > MAX_OTHER_CHARS) return multiSelect ? [...picks] : [];
   return multiSelect ? [...picks.filter((p) => p !== t), t] : [t];
+}
+
+/** 略過的題目送出的文字 */
+export const SKIPPED = "略過 (不回答)";
+
+/** 從 at 往後 (到底後從頭) 第一個還沒答的題目；其他題都答了為 null */
+export function nextOpen(answers: readonly (readonly string[])[], at: number): number | null {
+  for (let k = 1; k < answers.length; k++) {
+    const i = (at + k) % answers.length;
+    if (answers[i]!.length === 0) return i;
+  }
+  return null;
 }
 
 /** 回答的訊息：每題一行「題目：選項」(複選以「、」連接)；有題目沒選的不送 (null) */

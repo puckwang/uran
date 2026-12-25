@@ -1,4 +1,4 @@
-//! agent 的清單 tool (`list_projects`、`list_mrs`、`list_issues`、`list_branches`、`list_pipelines`) 與
+//! agent 的清單 tool (`list_projects`、`list_mrs`、`list_issues`、`list_branches`、`list_pipelines`、`list_labels`) 與
 //! `issue_info`：只讀、只限範圍內 (扣掉排除)，一次一頁。參數在組成 GitLab 網址前逐項檢查 (固定的值、
 //! 帳號與 label 的字元、長度)，值一律以 [`encode`] 編碼；回傳只挑固定欄位並清除控制字元，core 標為不可信。
 
@@ -79,6 +79,7 @@ pub enum List {
     Issues,
     Branches,
     Pipelines,
+    Labels,
 }
 
 impl List {
@@ -89,6 +90,7 @@ impl List {
             "list_issues" => Self::Issues,
             "list_branches" => Self::Branches,
             "list_pipelines" => Self::Pipelines,
+            "list_labels" => Self::Labels,
             _ => return None,
         })
     }
@@ -99,7 +101,7 @@ impl List {
             Self::Projects => &["search"],
             Self::Mrs => &["search", "state", "labels", "author", "reviewer"],
             Self::Issues => &["search", "state", "labels", "author", "assignee"],
-            Self::Branches => &["search"],
+            Self::Branches | Self::Labels => &["search"],
             Self::Pipelines => &["ref", "status"],
         }
     }
@@ -186,7 +188,7 @@ pub fn filters(kind: List, a: &ListArgs) -> Result<String, String> {
             Some(s) => SORTS.iter().find(|(k, _)| *k == s).ok_or("unknown sort")?.1.to_string(),
         }),
         List::Pipelines => q.push("order_by=id".into()),
-        List::Branches => {}
+        List::Branches | List::Labels => {}
     }
     if let Some(s) = &a.search {
         if !text_ok(s, MAX_SEARCH) {
@@ -355,6 +357,14 @@ pub fn item(kind: List, v: &Value, cfg: &Init) -> Option<Value> {
             "created_at": s(v, "created_at", 40), "updated_at": s(v, "updated_at", 40),
             "web_url": url("web_url"),
         }),
+        // 不能以 tool 加的名稱 (含逗號或控制字元) 不列
+        List::Labels => {
+            let name = v
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|n| crate::control::valid_label(n))?;
+            json!({"name": name, "description": s(v, "description", 255)})
+        }
     })
 }
 
@@ -373,6 +383,7 @@ fn path(kind: List, project: Option<&Project>, cfg: &Init) -> String {
         (List::Issues, Some(p)) => format!("/projects/{}/issues?", p.id),
         (List::Branches, Some(p)) => format!("/projects/{}/repository/branches?", p.id),
         (List::Pipelines, Some(p)) => format!("/projects/{}/pipelines?", p.id),
+        (List::Labels, Some(p)) => format!("/projects/{}/labels?", p.id),
     }
 }
 
@@ -552,6 +563,8 @@ mod tests {
             (List::Mrs, json!({"project": "g/p", "labels": ["a,b"]})),
             (List::Mrs, json!({"project": "g/p", "labels": vec!["l"; 11]})),
             (List::Branches, json!({"project": "g/p", "ref": "main"})),
+            (List::Labels, json!({"project": "g/p", "state": "all"})),
+            (List::Labels, json!({"search": "bug"})),
             (List::Pipelines, json!({"project": "g/p", "ref": "../x"})),
             (List::Pipelines, json!({"project": "g/p", "ref": "-x"})),
             (List::Pipelines, json!({"project": "g/p", "ref": "a b"})),
@@ -719,5 +732,17 @@ mod tests {
             item(List::Branches, &json!({"name": "x"}), &c).unwrap()["protected"],
             true
         );
+        // label：不能以 tool 加的名稱不列，說明清除控制字元
+        assert_eq!(
+            item(
+                List::Labels,
+                &json!({"name": "type::bug", "description": "a\u{1b}[2J"}),
+                &c
+            ),
+            Some(json!({"name": "type::bug", "description": "a[2J"}))
+        );
+        for bad in [json!("a,b"), json!("a\nb"), json!("a\u{202e}b"), json!(""), Value::Null] {
+            assert_eq!(item(List::Labels, &json!({"name": bad}), &c), None, "{bad}");
+        }
     }
 }

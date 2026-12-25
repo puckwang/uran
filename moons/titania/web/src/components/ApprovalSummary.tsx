@@ -4,11 +4,12 @@
 import { useId, useState } from "react";
 import type { ApprovalView } from "../api/types";
 import { approvalRisk, firstLines } from "../lib/approvals";
-import { BODY_LINES, parseApproval, shortenedNote } from "../lib/approvalText";
+import { approvalLine, BODY_LINES, parseApproval, shortenedNote, type ApprovalText } from "../lib/approvalText";
 import { cleanBlock } from "../lib/chat";
 import { clean } from "../lib/text";
 import { Icon } from "./Icon";
-import type { Fact } from "./ui";
+import { PackageName } from "./PackageName";
+import { Txt, type Fact } from "./ui";
 
 /** 原文 (認不得的格式) 預設顯示的行數 */
 const RAW_LINES = 5;
@@ -24,6 +25,30 @@ export function Warnings({ list }: { list: readonly string[] }) {
         </li>
       ))}
     </ul>
+  );
+}
+
+/** 要做什麼；套件名稱連到官方網站的套件頁 */
+export function ApprovalLead({ p }: { p: Pick<ApprovalText, "lead" | "pkg"> }) {
+  if (p.pkg === undefined) return <>{clean(p.lead)}</>;
+  return (
+    <>
+      {clean(p.lead.slice(0, -p.pkg.name.length))}
+      <PackageName eco={p.pkg.eco} name={p.pkg.name} />
+    </>
+  );
+}
+
+/** 一行的說明 (`approvalLine`)；套件名稱可點，所以不能放在按鈕或連結裡 */
+export function ApprovalLine({ a }: { a: Pick<ApprovalView, "action" | "agent" | "summary"> }) {
+  const line = approvalLine(a);
+  const p = parseApproval(a);
+  if (p?.pkg === undefined || !line.startsWith(p.lead)) return <Txt value={line} />;
+  return (
+    <span>
+      <ApprovalLead p={p} />
+      {clean(line.slice(p.lead.length))}
+    </span>
   );
 }
 
@@ -72,7 +97,7 @@ export function ApprovalSummary({ a, full = false, card = false }: { a: Pick<App
   return (
     <div className="ap-text">
       {!card && <Warnings list={p.warnings} />}
-      {!card && <p className="ap-lead">{clean(p.lead)}</p>}
+      {!card && <p className="ap-lead"><ApprovalLead p={p} /></p>}
       {!card && p.help !== undefined && <span className="dim">{clean(p.help)}</span>}
       {p.fields.length > 0 && (
         <dl className="ap-fields">
@@ -114,7 +139,7 @@ export function approvalFacts(a: Pick<ApprovalView, "action" | "agent" | "summar
   if (p === null) return [];
   return [
     ...(p.warnings.length > 0 ? [["注意", <strong>{clean(p.warnings.join("；"))}</strong>] satisfies Fact] : []),
-    ["操作", clean(p.lead)],
+    ["操作", <ApprovalLead p={p} />],
     ...(p.help === undefined ? [] : [["說明", clean(p.help)] satisfies Fact]),
     ...p.fields.map((f): Fact => [f.label, <span className={f.code ? "mono ap-fact" : "ap-fact"}>{clean(f.value)}</span>]),
   ];

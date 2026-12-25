@@ -57,8 +57,8 @@ pub struct Args {
     pub secrets_stdin: bool,
 }
 
-/// stdin 的秘密清單 (位元組上限)
-pub const MAX_SECRETS_INPUT: u64 = 1024 * 1024;
+/// stdin 的秘密清單 (位元組上限)：約 1000 個給 agent 的 secret (各 4095 bytes) 也放得下
+pub const MAX_SECRETS_INPUT: u64 = 8 * 1024 * 1024;
 /// 遮蔽後的替代字串 (與 uran 的 Masker 相同)
 pub const SECRET_MARK: &str = "[secret]";
 

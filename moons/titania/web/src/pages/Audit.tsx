@@ -12,6 +12,7 @@ import { LogViewer } from "./System";
 import { eventText } from "../lib/taskList";
 import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
+import { PackageName } from "../components/PackageName";
 import { checkAuditQuery, checkDomain, checkPackage, isEcosystem, splitPort } from "../lib/validate";
 
 const TAB_LABEL: Record<AuditTab, string> = {
@@ -651,7 +652,7 @@ function Records({ kind, initialQ }: { kind: RecordKind; initialQ: string }) {
                   <Txt value={r.group} />
                 </td>
                 <td>
-                  <Txt value={r.name} />
+                  <PackageName eco={r.group} name={r.name} />
                 </td>
                 <td className="dim">
                   <Txt value={versionOf(r.detail)} />

@@ -110,6 +110,7 @@ function initialEnvironments() {
     components_job: null,
     crates_io: false,
     ssh: [],
+    secrets: [],
     container: "running",
     forwards: [],
     ...extra,
@@ -181,9 +182,11 @@ const CONFIG_DEFAULTS = {
   "gitlab.approval.claim": "auto",
   "gitlab.push_foreign": "ask",
   "gitlab.comment_any": "ask",
+  "gitlab.label_any": "ask",
   "gitlab.force_push": "ask",
   "gitlab.force_push_branches": [],
   "gitlab.push_secrets": "ask",
+  "gitlab.static_scan": true,
   "gitlab.push_key_shapes": "block",
   "gitlab.push_ci_merge_base": [],
   "gitlab.push_merge_own_only": [],
@@ -929,7 +932,7 @@ function chatTurn(c, text) {
     // 選擇題 (AskUserQuestion)：core 直接拒絕，Agent 結束回合
     if (text.startsWith("問我")) {
       const multi = text.includes("複選");
-      const questions = [{ question: "要用哪種格式？", header: "格式", options: [{ label: "CSV", description: "Excel 可直接開" }, { label: "JSON" }], multiSelect: false }];
+      const questions = [{ question: "要用哪種格式？", header: "格式", options: [{ label: "CSV (Recommended)", description: "Excel 可直接開" }, { label: "JSON" }], multiSelect: false }];
       if (multi) questions.push({ question: "要哪些欄位？", header: "欄位", options: [{ label: "日期" }, { label: "金額" }, { label: "備註" }], multiSelect: true });
       // 「分開」：每題各呼叫一次
       const calls = text.includes("分開") ? questions.map((q) => [q]) : [questions];
@@ -1510,7 +1513,7 @@ async function handleApi(req, res, url) {
     if (keys !== "compact,compact_tokens,context_1m,coordinates,disabled_tools,environment,icon,model,name,parallel,permission_mode,read_gate,subagent_model") return send(res, 400, { error: "invalid arguments" });
     if (b.modes !== undefined && !(Array.isArray(b.modes) && new Set(b.modes).size === b.modes.length && b.modes.every((m) => m === "coordinate" || m === "tasks"))) return send(res, 400, { error: "invalid value", field: "modes" });
     if (b.thread_depth !== undefined && !(Number.isInteger(b.thread_depth) && b.thread_depth >= 1 && b.thread_depth <= 3)) return send(res, 400, { error: "invalid value", field: "thread_depth" });
-    const APPROVABLE = ["comment", "push", "create_mr", "issue_update", "mr_update", "clone", "claim", "transfer", "forward", "push_ask", "push_initial", "push_large", "push_foreign", "push_force", "mr_approve", "comment_any", "read_mr", "related_mrs", "reply", "package", "ask", "bash", "edit", "web", "mcp", "tool", "claude_files"];
+    const APPROVABLE = ["comment", "push", "create_mr", "issue_update", "mr_update", "clone", "claim", "transfer", "forward", "push_ask", "push_initial", "push_large", "push_foreign", "push_force", "mr_approve", "comment_any", "label_any", "read_mr", "related_mrs", "reply", "package", "ask", "bash", "edit", "web", "mcp", "tool", "claude_files"];
     if (b.conduct !== undefined && !(typeof b.conduct === "object" && b.conduct !== null && b.conduct.max_active <= b.conduct.max_tree)) return send(res, 400, { error: "invalid value", field: "conduct" });
     if (b.approves !== undefined && !(Array.isArray(b.approves) && new Set(b.approves).size === b.approves.length && b.approves.every((m) => APPROVABLE.includes(m)))) return send(res, 400, { error: "invalid value", field: "approves" });
     if (b.effort !== undefined && b.effort !== null && !["low", "medium", "high", "xhigh", "max"].includes(b.effort)) return send(res, 400, { error: "invalid value", field: "effort" });
@@ -1617,7 +1620,7 @@ async function handleApi(req, res, url) {
     if (b.create && prev) return send(res, 409, { error: "name: already exists" });
     const memory = b.memory ?? prev?.memory ?? "";
     if ("forwards" in b) return send(res, 400, { error: "unknown field forwards" });
-    const next = { name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, settings: prev?.settings ?? "{}\n", claude_edit: prev?.claude_edit ?? null, container: prev?.container ?? "stopped", forwards: prev?.forwards ?? [], components: prev?.components ?? [], components_job: prev?.components_job ?? null, crates_io: prev?.crates_io ?? false, ssh: prev?.ssh ?? [] };
+    const next = { name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, settings: prev?.settings ?? "{}\n", claude_edit: prev?.claude_edit ?? null, container: prev?.container ?? "stopped", forwards: prev?.forwards ?? [], components: prev?.components ?? [], components_job: prev?.components_job ?? null, crates_io: prev?.crates_io ?? false, ssh: prev?.ssh ?? [], secrets: prev?.secrets ?? [] };
     if (prev) Object.assign(prev, next);
     else state.environments.push(next);
     return send(res, 200, {});
@@ -1718,6 +1721,23 @@ async function handleApi(req, res, url) {
     const waiting = state.outdated.filter((o) => o.sessions > 0).map((o) => o.environment);
     state.outdated = state.outdated.filter((o) => o.sessions > 0);
     return send(res, 200, { applied, waiting });
+  }
+  if (path === "/api/environments/secrets/set" && method === "POST") {
+    const b = await readBody(req);
+    if (Object.keys(b).sort().join() !== "about,create,environment,name,value") return send(res, 400, { error: "unknown field" });
+    if (b.name === "PATH") return send(res, 400, { error: "this name is used by the system, uran or the container engine; choose another one", field: "name" });
+    const e = state.environments.find((x) => x.name === b.environment);
+    const old = e.secrets.find((s) => s.name === b.name);
+    if (b.create ? old : !old) return send(res, 409, { error: b.create ? `${b.name} already exists in ${e.name}; replace its value instead` : `no secret ${b.name} in ${e.name}` });
+    e.secrets = [...e.secrets.filter((s) => s !== old), { name: b.name, about: b.about, ready: true }].sort((x, y) => (x.name < y.name ? -1 : 1));
+    return send(res, 200, {});
+  }
+  if (path === "/api/environments/secrets/unset" && method === "POST") {
+    const b = await readBody(req);
+    const e = state.environments.find((x) => x.name === b.environment);
+    if (!e.secrets.some((s) => s.name === b.name)) return send(res, 409, { error: `no secret ${b.name} in ${e.name}` });
+    e.secrets = e.secrets.filter((s) => s.name !== b.name);
+    return send(res, 200, {});
   }
   if (path === "/api/environments/ssh/scan" && method === "POST") {
     const b = await readBody(req);
