@@ -59,6 +59,7 @@ const TOOL: Record<string, string> = {
   comment: "留言",
   propose_reply: "提出回覆",
   comment_on: "對 MR／Issue 留言",
+  label_on: "改 MR／Issue 的 label",
   review: "審查",
   resolve_thread: "解決討論串",
   issue_update: "更新 Issue",

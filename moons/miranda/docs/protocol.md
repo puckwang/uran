@@ -21,7 +21,7 @@ core 沒連線 (daemon 重啟、更新) 時，`tools/call` 先等它重新連上
 | tool | 選擇參數 | op |
 |---|---|---|
 | `checklist` | `action`：`gen`、`tag`、`list` | `checklist_gen`、`checklist_tag`、`checklist_list` |
-| `gitlab_list` | `kind`：`projects`、`mrs`、`issues`、`branches`、`pipelines` | `list_projects`、`list_mrs`、`list_issues`、`list_branches`、`list_pipelines`；只收該 kind 的篩選 |
+| `gitlab_list` | `kind`：`projects`、`mrs`、`issues`、`branches`、`pipelines`、`labels` | `list_projects`、`list_mrs`、`list_issues`、`list_branches`、`list_pipelines`、`list_labels`；只收該 kind 的篩選 |
 
 分頁：`read_threads`、`read_reports`、`mr_versions` (給 `from`、`to` 時)、`read_issue`、`search_code`、`checklist_list` (有 `checklist_id` 時) 一次回傳約 24 KiB，`offset` (選用，0..=1000000) 為起點，結果的 `next_offset` 不是 `null` 時以它再呼叫一次。`offset` 沒有作用的地方 (`mr_versions` 沒有 `from`、`to`，`checklist_list` 沒有 `checklist_id`) 拒絕。合併的 tool 的錯誤訊息以 tool 與選擇參數稱呼 (例：`checklist action tag`)。
 
@@ -155,10 +155,14 @@ core 沒連線 (daemon 重啟、更新) 時，`tools/call` 先等它重新連上
 | | `group` (只限 MR)：選用，1..=255，不可與 `project` 同時使用；`list_mrs` 的 `project` 可省略，但 `project`、`group`、`reviewer`、`author` 至少一個 | 跨專案時每筆另有 `path`、`sha`，並有 `filtered_out`、`truncated` | |
 | `list_branches` | `project`；`search`、`page` 同上 | 同上；每筆含 `protected` (讀不到時視為 `true`) | 670 秒 |
 | `list_pipelines` | `project`；`ref`、`status`：選用，1..=255；`page` 同上 | 同上 | 670 秒 |
+| `list_labels` | `project`；`search`、`page` 同上 | 同上；每筆 `name`、`description` | 670 秒 |
 | `comment_on` | `project`：id 或 `group/project`；`kind`：`mr`、`issue`；`iid` | 對範圍內任一 MR、Issue 留言 (不需 claim)，清洗同 `comment` | 130 秒 |
 | | `body`：1..=64 KiB | `gitlab.comment_any`：`deny` 時為錯誤、`ask` 時回傳 `pending_approval` (使用者核准前看得到整則)、`allow` 直接發出 | |
 | | `discussion_id`：選用，同 `comment` | | |
 | | `approval_id`：選用 | 核准綁定 agent、專案、iid、位置或 thread 與清洗後的內容 | |
+| `label_on` | `project`、`kind`、`iid`：同 `comment_on` | 加或移除範圍內任一 MR、Issue 的 label (不需 claim) | 130 秒 |
+| | `add_labels`、`remove_labels`：合計 1..=20 | `gitlab.label_any`：`deny` 時為錯誤、`ask` 時回傳 `pending_approval`、`allow` 直接送出 | |
+| | `approval_id`：選用 | 核准綁定 agent、專案、類型、iid 與 label | |
 | `ask_human` | `id`：自己 claim 中的任務 | `{question_id, task, status: waiting_for_answer}`：任務回到佇列並暫停 | |
 | | `question`：1..=4000 字元 | 使用者回答後重新排隊給同一個 agent，`claim_task` 的 `questions` 帶回答 | |
 | `request_human_takeover` | `id`：自己 claim 中的任務 | 任務標為 `failed`，結果為 `needs a human: <reason>`| |
@@ -210,7 +214,7 @@ core 回傳 `pending_approval` 時，miranda 先不回給 agent，每秒以 `app
 
 | 結果 | 回給 agent |
 |---|---|
-| `approved`，tool 有 `approval_id` 參數 (`claim_task`、`review`、`push`、`read_mr`、`comment_on`、`request_related_mrs`、`clone`、`comment`、`issue_update`、`mr_update`、`create_mr`、`resolve_thread`)，且該 tool 的上限放得進剩下的時間 | 帶 `approval_id` 以同樣的參數再呼叫一次 core，回傳那次的結果；再得到 `pending_approval` 時不再等，直接回傳 |
+| `approved`，tool 有 `approval_id` 參數 (`claim_task`、`review`、`push`、`read_mr`、`comment_on`、`label_on`、`request_related_mrs`、`clone`、`comment`、`issue_update`、`mr_update`、`create_mr`、`resolve_thread`)，且該 tool 的上限放得進剩下的時間 | 帶 `approval_id` 以同樣的參數再呼叫一次 core，回傳那次的結果；再得到 `pending_approval` 時不再等，直接回傳 |
 | `approved`，上限放不進剩下的時間 (`push`、`clone`、`request_related_mrs` 一律如此) | `{"approval_id", "approval_status": "approved", "note"}`：提示只帶 `approval_id` 再呼叫一次 |
 | `approved`、`used`，其他 tool | `{"approval_id", "approval_status"}` |
 | `denied`、`expired` | `isError: true`，訊息含核准編號與狀態 |
