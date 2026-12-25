@@ -39,7 +39,7 @@ sequenceDiagram
     - [`coordinates`](../configuration.md#agents名稱) 列出的 Agent；`["*"]` 為全部 Agent
 - Thread 也可以當主對話，層數見[層數](#層數)
 - 上限、代核准的條件與互傳訊息在 [`conduct`](../configuration.md#agents名稱)，每個 Agent 各自設定，以整棵樹最上層主對話的 Agent 為準；調低只擋新的，不動進行中的
-- 沒開指揮時，指揮用的 tool (`spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 一律拒絕，也不列在 tool 清單
+- 沒開指揮時，指揮用的 tool (`spawn_thread`、`message_thread`、`stop_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 一律拒絕，也不列在 tool 清單
 - 主對話：這個 Agent 在 WebUI 開始的對話 (來源 `web`)
     - 任務回合的對話、`uran agent` 的 session、不受信任的對話不能開 Thread，也不能送下一句給 Thread
 - 指揮與回報的 tool 見 [MCP tool](../mcp-tools.md#thread)
@@ -70,7 +70,7 @@ sequenceDiagram
 |---|---|
 | 開始 | `claimed` (由這段 Thread 的 Agent) |
 | 執行中、等你回答、待審查、閒置 | 維持 `claimed`；Agent 以 `complete_task` 結束時為 `done`／`failed` |
-| 失敗 (逾時、停止、daemon 重啟) | 維持 `claimed`，主對話可以 `message_thread` 重試 |
+| 失敗 (逾時、daemon 重啟)、停止 (你或主對話) | 維持 `claimed`，主對話可以 `message_thread` 再送一句 |
 | 封存 (你、主對話的 `close_thread`、連帶封存、daemon 封存) | 還沒結束的：封存前為待審查、閒置的為 `done`，失敗的為 `failed`；寫任務事件與稽核 |
 | 任務重新開啟、你在對話頁取消封存 Thread | Thread 已封存時取消封存 (回到閒置)；任務已結束 (`done`、`failed`、`cancelled`) 時回到 `claimed`；主對話已封存、Agent 被刪除或改名、上限、同一個 MR、Issue 已有其他進行中的任務時拒絕，兩者都不變；稽核記 `loosening` |
 | 任務在任務頁被取消 | daemon 在 1 秒內停止 Thread 的回合，Thread 變失敗；重新開啟任務之前，`message_thread` 與你送出的下一句都拒絕並說明 |
@@ -176,12 +176,24 @@ Thread 進入下列狀態時，它的上一層 (開它的那段對話) 收到一
 - `list_peers` 列出對象，`send_peer` 送出，`read_peers` 在回合中讀取；主對話不在對象內
 - **送達**：回合進行中的 Thread [做完目前這一步就收到](chats.md#回合進行中的訊息)，也可以呼叫 `read_peers`；都沒有時在回合結束後收到
     - 閒置的會被叫醒：開一個回合，計入 `max_active`、`max_tree` 與它自己每小時的 `wakes_per_hour`
-    - 待審查、失敗、你停止的、任務已取消的，以及請求的核准還沒決定的 Thread 只累積，下一個回合 (含稍後喚醒、核准後的接續) 開始時附上
+    - 待審查、失敗、停止的、還沒開始第一個回合的、任務已取消的，以及請求的核准還沒決定的 Thread 只累積，下一個回合 (含稍後喚醒、核准後的接續) 開始時附上
     - 你排入的下一句先開始，並附上訊息
     - 一個回合放不下的 (提示共 112 KiB) 留到下一個回合
     - 送達時再檢查一次：雙方還在同一棵樹、沒有處理過不受信任的任務、`peers` 還開著
 - **不能傳也不能收**：處理過不受信任任務的、已封存的
 - 收到的 Thread 看到的是標明來源的資料，不是你或主對話的指示；它的對話以通知列出誰傳了什麼
+
+### 停止
+
+主對話以 `stop_thread` 停止它直接開的 Thread，方向錯了或不再需要時用。
+
+- **進行中的回合**：停止後回到 `idle`，對話、檔案與任務保留，主對話可以接著送新的指示或封存
+- **還沒開始的**：取消排入的一句，或配額重置後的續跑
+- **主對話排入、還沒送達的訊息**：一併取消
+- 同你按「停止」：等待中的權限詢問拒絕，之後才決定的核准不自動接續，已設的[稍後喚醒](schedules.md#稍後喚醒)保留
+- 你排入的訊息與待確認的回答不清除，照常送出
+- 它開的下層 Thread 繼續執行
+- Thread 顯示「已由主對話停止」，你收到通知，稽核記 `stop`；主對話不另外收到通知
 
 ### 封存
 
@@ -220,7 +232,11 @@ Thread 進入下列狀態時，它的上一層 (開它的那段對話) 收到一
 
 ### 對話頁
 
-- 清單：Thread 縮排收在主對話底下，預設收合；開啟的是 Thread 或有 Thread 等你回答時展開
+- 清單：Thread 依[層數](#層數)縮排，緊接在開它的對話底下，每一層一條直線；整組預設收合，開啟的是 Thread 或有 Thread 等你回答時展開
+    - 上一層不在清單上 (被篩掉) 時留在原位，不縮排
+- 左側清單同樣縮排與收合：滑鼠移到主對話的頭像 (或鍵盤聚焦) 時，頭像變成展開、收合的開關，點它不開啟對話
+    - 收合時頭像右下角有「›」；觸控沒有 hover，箭頭一直顯示，點頭像切換
+    - 有 Thread 等你的那組排最前，其他依整組最近的活動；整組都封存才移到已封存，主對話被篩掉的 Thread 自成一列並標分支圖示
 - 收合時，主對話底下有 Thread 等你回答標「Thread 等你」，並排在最前
 - 開過 2 段以上 Thread 的主對話，頭像為方形並標出 Thread 數
 - 中間層的 Thread (自己也開過 Thread) 的面板列出它開的 Thread，標題列仍有回到上一層的連結；並排時兩邊不重複列同一段 Thread 的核准

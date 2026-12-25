@@ -351,6 +351,16 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -z \"$URAN_SECRETS$ANTHROPIC_API_KEY$CLAUDE_CODE_OAUTH_TOKEN$GITHUB_TOKEN\" ] || /usr/bin/python3 -I /opt/uran/hooks/mask-secrets.py",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "PostToolUseFailure": [
@@ -375,6 +385,27 @@
           {
             "type": "command",
             "command": "python3 -I /opt/uran/hooks/package-denied.py",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -z \"$URAN_SECRETS$ANTHROPIC_API_KEY$CLAUDE_CODE_OAUTH_TOKEN$GITHUB_TOKEN\" ] || /usr/bin/python3 -I /opt/uran/hooks/mask-secrets.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptExpansion": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh /opt/uran/hooks/report",
             "timeout": 5
           }
         ]

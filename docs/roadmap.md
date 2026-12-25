@@ -61,8 +61,7 @@
     - 只攔截有路徑規則的網域，agent 容器要信任 uran 的 CA
     - 限制：certificate pinning 的工具在攔截的網域會失效
 - **API gateway**：Envoy 依 method 與路徑放行，token 不交給 agent
-- **review 的強制掃描**：`checkout` MR 時由 uran 先跑 `uran-sinks --diff`
-    - `review` 缺少逐筆判定時拒絕
+- **review 的逐筆判定**：`checkout` MR 時的 `SINKS.md` 有位置沒判定時，拒絕 `review`
 - **taint 分析**：Opengrep 追蹤使用者輸入到 `uran-sinks` 的類別
     - 規則來源與授權確定後再做
 - **osv-scanner**：CI 從 github.com 下載固定版本並驗證 sha256

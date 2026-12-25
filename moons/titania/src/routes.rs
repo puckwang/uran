@@ -76,6 +76,8 @@ pub enum Route {
     SshScan,
     SshAdd,
     SshRemove,
+    EnvSecretsSet,
+    EnvSecretsUnset,
     EnvClaudeSave,
     EnvClaudeEdit,
     EnvClaudeEditStop,
@@ -195,6 +197,8 @@ pub const TASK_BODY: usize = 192 * 1024;
 pub const CSP_BODY: usize = 8 * 1024;
 /// Secret：值 4095 bytes + 名稱與 JSON (跳脫後最多約兩倍)
 pub const SECRET_BODY: usize = 8 * 1024;
+/// 給 agent 的 secret：值與說明
+pub const ENV_SECRET_BODY: usize = 12 * 1024;
 /// 儲存設定：最多 64 個鍵，清單最多 100 項
 pub const CONFIG_BODY: usize = 64 * 1024;
 /// 學習模式的勾選：最多 500 個套件 (名稱最長 254 bytes)
@@ -230,9 +234,9 @@ impl Route {
             | ChatsUnqueue | ChatsSendNow | ChatsUpload | ChatsPermit | UpstreamsAdd | UpstreamsRemove
             | UpstreamsOrder | UpstreamsRedirect | PermissionsSet | ReposRemove | MirrorsDelete | MigrationsApply
             | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct | SshScan | FlowsSave
-            | FlowsRemove | FlowsStart | FlowsAct | SshAdd | SshRemove | SystemRestart | EnvComponentsSave
-            | EnvComponentVersions | EnvComponentsCheck | ConfirmationsAct | ConfirmationsChange | ChatsResumeNow
-            | ChatsResumeCancel | SystemUpdateClaude => Method::POST,
+            | FlowsRemove | FlowsStart | FlowsAct | SshAdd | SshRemove | EnvSecretsSet | EnvSecretsUnset
+            | SystemRestart | EnvComponentsSave | EnvComponentVersions | EnvComponentsCheck | ConfirmationsAct
+            | ConfirmationsChange | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude => Method::POST,
             _ => Method::GET,
         }
     }
@@ -248,6 +252,8 @@ impl Route {
             Route::AddTask => TASK_BODY,
             Route::CspReport => CSP_BODY,
             Route::SecretsSet => SECRET_BODY,
+            // 值 4095 bytes 與說明 200 字元 (跳脫後)
+            Route::EnvSecretsSet => ENV_SECRET_BODY,
             Route::ConfigSave | Route::ConfigCheck => CONFIG_BODY,
             // 批次移除套件：同學習模式的勾選，最多 500 筆
             Route::LearnApply | Route::PackagesRemove | Route::PermissionsSet => LEARN_BODY,
@@ -398,7 +404,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 135] = [
+pub const FIXED: [(&str, Route); 137] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -434,6 +440,8 @@ pub const FIXED: [(&str, Route); 135] = [
     ("/api/environments/ssh/scan", Route::SshScan),
     ("/api/environments/ssh/add", Route::SshAdd),
     ("/api/environments/ssh/remove", Route::SshRemove),
+    ("/api/environments/secrets/set", Route::EnvSecretsSet),
+    ("/api/environments/secrets/unset", Route::EnvSecretsUnset),
     ("/api/agents/rename", Route::AgentRename),
     ("/api/tasks/mr", Route::TaskMr),
     ("/api/tasks/dispatch", Route::TaskDispatch),

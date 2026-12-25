@@ -161,7 +161,7 @@ fn resuming() -> std::sync::MutexGuard<'static, Option<HashSet<String>>> {
     RESUMING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn is_resuming(chat_id: &str) -> bool {
+pub(super) fn is_resuming(chat_id: &str) -> bool {
     resuming().as_ref().is_some_and(|r| r.contains(chat_id))
 }
 

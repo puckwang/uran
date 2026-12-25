@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answerText, askQuestions, foldRows, MAX_OTHER_CHARS, questionCards, withOther, type Item } from "../src/lib/chat";
+import { answerText, askQuestions, foldRows, MAX_OTHER_CHARS, nextOpen, questionCards, withOther, type Item } from "../src/lib/chat";
 
 const tool = (input: unknown, extra: Partial<Extract<Item, { kind: "tool" }>> = {}): Item => ({
   kind: "tool",
@@ -17,8 +17,21 @@ const one = { questions: [{ question: "用哪個？", header: "選擇", options:
 describe("選擇題 (AskUserQuestion)", () => {
   it("解析題目與選項", () => {
     expect(askQuestions(tool(one))).toEqual([
-      { question: "用哪個？", header: "選擇", options: [{ label: "A", description: "第一個" }, { label: "B", description: "" }], multiSelect: false },
+      { question: "用哪個？", header: "選擇", options: [{ label: "A", description: "第一個", recommended: false }, { label: "B", description: "", recommended: false }], multiSelect: false },
     ]);
+  });
+  it("結尾的推薦標記改成標籤；拿掉後是空的或與別的選項相同時照原文", () => {
+    const labels = (...l: string[]) => askQuestions(tool({ questions: [{ question: "Q", options: l.map((label) => ({ label })) }] }))?.[0]?.options.map((o) => [o.label, o.recommended]);
+    expect(labels("A (Recommended)", "B（推薦）", "C (recommended) x")).toEqual([["A", true], ["B", true], ["C (recommended) x", false]]);
+    expect(labels("(Recommended)", "B")).toEqual([["(Recommended)", false], ["B", false]]);
+    expect(labels("A (Recommended)", "A")).toEqual([["A (Recommended)", false], ["A", false]]);
+    expect(labels("A (Recommended)", "A (推薦)")).toEqual([["A", true], ["A (推薦)", false]]);
+  });
+  it("下一個還沒答的題目：往後找，到底後從頭", () => {
+    expect(nextOpen([[], ["x"], []], 0)).toBe(2);
+    expect(nextOpen([[], ["x"], []], 2)).toBe(0);
+    expect(nextOpen([["x"], [], ["x"]], 1)).toBeNull();
+    expect(nextOpen([[]], 0)).toBeNull();
   });
   it("其他 tool、截斷、格式不符、超過上限：不當成選擇題", () => {
     expect(askQuestions(tool(one, { tool: "askuserquestion" }))).toBeNull();

@@ -375,6 +375,78 @@ a.menu-item {
   padding: 0 12px 0 16px;
   font-size: 13px;
 }
+/* Thread：依層級縮排在開它的對話底下，每一層一條直線 */
+.navc-nested {
+  --in: 18px;
+}
+.navc-nested.lv2 {
+  --in: 36px;
+}
+.navc-nested.lv3 {
+  --in: 54px;
+}
+.nav .navc-nested > a.navc-row {
+  padding-left: calc(16px + var(--in));
+}
+.navc-nested::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  left: 27px;
+  top: 0;
+  bottom: 0;
+  width: calc(var(--in) - 17px);
+  background: repeating-linear-gradient(to right, var(--line) 0 1px, transparent 1px 18px);
+  pointer-events: none;
+}
+/* 展開、收合 Thread 的開關：蓋在主對話的頭像上 (與連結並列，點了不開啟對話)。平常只在頭像右下角標出收合著；
+ * 滑鼠移到頭像或鍵盤聚焦時蓋住整個頭像。觸控沒有 hover：一直標出箭頭，點頭像切換 */
+.navc-fold {
+  position: absolute;
+  z-index: 1;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 42px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  cursor: pointer;
+}
+.navc-fold-i {
+  position: absolute;
+  left: 26px;
+  top: calc(50% + 2px);
+  display: grid;
+  place-items: center;
+  width: 13px;
+  height: 13px;
+  border: 1px solid var(--dim);
+  border-radius: 50%;
+  background: var(--nav);
+}
+.navc-fold-i svg {
+  width: 9px;
+  height: 9px;
+  stroke-width: 2.5;
+}
+@media (hover: hover) {
+  .navc-fold:is(:hover, :focus-visible) .navc-fold-i {
+    left: 12px;
+    top: calc(50% - 14px);
+    width: 28px;
+    height: 28px;
+  }
+  .navc-fold:is(:hover, :focus-visible) svg {
+    width: 14px;
+    height: 14px;
+    stroke-width: 2;
+  }
+  .navc-fold[aria-expanded="true"]:not(:hover, :focus-visible) .navc-fold-i {
+    display: none;
+  }
+}
 .navc-row-t {
   flex: 1;
   min-width: 0;

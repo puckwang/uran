@@ -1241,7 +1241,9 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         ] {
             assert!(give(&f, &session, bad.clone()).is_err(), "{bad}");
         }
-        for s in ["", "nope", &session.to_uppercase()] {
+        // 隨機的 session 可能全是數字：轉大寫後相同，不算另一個 session
+        let upper = session.to_uppercase();
+        for s in ["", "nope", &upper].into_iter().filter(|s| *s != session) {
             assert!(give(&f, s, json!({"text": "x"})).is_err(), "{s}");
         }
         let ip = crate::agents::ip_of(&f.cfg.environments, "default")
