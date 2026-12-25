@@ -428,6 +428,7 @@ async fn foreign_repository_url_is_refused_before_cloning() {
         project: 7,
         iid: 3,
         note: None,
+        static_scan: false,
         repo: Some("gitlab/g/p/-/mr-3/repo"),
     };
     let mirrors = oberon::mirror::Mirrors::new(tmp.path().join(".mirrors"));
@@ -437,6 +438,7 @@ async fn foreign_repository_url_is_refused_before_cloning() {
         root: tmp.path(),
         stage: &stage,
         mirrors: &mirrors,
+        tools: &oberon::sinks::Tools::default(),
     };
     let err = oberon::checkout::run(&gl, &c, &env, &req).await.unwrap_err();
     assert!(err.contains("not under the configured GitLab"), "{err}");
@@ -516,6 +518,7 @@ async fn clone_resolves_only_in_scope_projects() {
         root: tmp.path(),
         stage: &stage,
         mirrors: &mirrors,
+        tools: &oberon::sinks::Tools::default(),
     };
     for (agent, project, repo, why) in [
         ("main", 8, "gitlab/g/p/-/repo", "not in the gitlab scope"),
@@ -632,6 +635,23 @@ async fn control_channel_init_comment_and_events() {
     ] {
         let v = call(&mut cw, &mut cr, bad).await;
         assert_eq!((v["id"].as_u64(), v["ok"].as_bool()), (Some(4), Some(false)), "{bad}");
+    }
+    // 給 agent 的 secret 很多時 push 仍可用 (一行放得下)；超過時說明原因
+    let digest = json!({"len": 4095, "rk": u32::MAX, "sha256": "a".repeat(64)});
+    for (n, refused) in [(6000, false), (6001, true)] {
+        let v = call(
+            &mut cw,
+            &mut cr,
+            &json!({"id": 4, "op": "push", "args": {"agent": "main", "project_id": 7, "repo": "r", "branch": "uran/x",
+                "secret_digests": vec![&digest; n], "allow_ci": false}})
+            .to_string(),
+        )
+        .await;
+        let e = v["error"].as_str().unwrap();
+        assert!(
+            e != "invalid arguments" && e.contains("too many secrets") == refused,
+            "{n}: {e}"
+        );
     }
     let v = call(
         &mut cw,
@@ -3630,6 +3650,7 @@ async fn repos_are_delivered_from_the_mirror() {
         root: &ws,
         stage: &stage,
         mirrors: &mirrors,
+        tools: &fake_sinks(tmp.path()),
     };
     let rel = "gitlab/g/p/-/mr-3/repo";
     let req = Request {
@@ -3638,6 +3659,7 @@ async fn repos_are_delivered_from_the_mirror() {
         project: 7,
         iid: 3,
         note: None,
+        static_scan: true,
         repo: Some(rel),
     };
     let out = run(&gl, &c, &env, &req).await.unwrap();
@@ -3653,6 +3675,18 @@ async fn repos_are_delivered_from_the_mirror() {
         ws.join("main/gitlab/g/p/-/mr-3/CONTEXT.md").exists(),
         "the context sits next to the repo"
     );
+    // 自動掃描：只有 MR 變更的檔案，CONTEXT.md 指向結果
+    let ctx = |f: &str| std::fs::read_to_string(ws.join("main/gitlab/g/p/-/mr-3").join(f));
+    assert_eq!(out.static_scan.as_ref().unwrap()["counts"], json!({"supply": 1}));
+    assert!(ctx("SINKS.md").unwrap().contains("[supply] src/b.rs:1\n"));
+    assert!(ctx("CONTEXT.md").unwrap().contains("`SINKS.md`"));
+    // 關閉時不掃描，前一次的結果也不留下
+    let off = Request {
+        static_scan: false,
+        ..req
+    };
+    assert!(run(&gl, &c, &env, &off).await.unwrap().static_scan.is_none());
+    assert!(ctx("SINKS.md").is_err() && !ctx("CONTEXT.md").unwrap().contains("SINKS.md"));
     // mirror：bare、不 gc、不 prune；MR 的 head 也在
     let mirror = mroot.join("7.git");
     assert_eq!(sh(&mirror, &["config", "gc.auto"]), "0");
@@ -3799,12 +3833,27 @@ async fn repos_are_delivered_from_the_mirror() {
     assert!(!again.created);
 }
 
+/// 假的 `uran-sinks`：第一個有變更的檔案列一筆 supply
+#[cfg(unix)]
+fn fake_sinks(tmp: &std::path::Path) -> oberon::sinks::Tools {
+    let script = tmp.join("fake-sinks");
+    let body = r#"f=$(grep -o '"[^"]*":' "$3" | head -n 1 | cut -d'"' -f2)
+echo "{\"counts\":{\"supply\":1},\"tests\":{},\"hits\":[{\"cat\":\"supply\",\"file\":\"$f\",\"line\":1,\"test\":false}],\"unscanned\":[]}"
+"#;
+    std::fs::write(&script, body).unwrap();
+    oberon::sinks::Tools {
+        script,
+        ..Default::default()
+    }
+}
+
 /// 交付的環境 (workspace、stage、mirror 在 `tmp` 底下)
 #[cfg(unix)]
 struct Delivery {
     ws: std::path::PathBuf,
     stage: std::path::PathBuf,
     mirrors: oberon::mirror::Mirrors,
+    tools: oberon::sinks::Tools,
 }
 
 #[cfg(unix)]
@@ -3817,6 +3866,7 @@ impl Delivery {
             ws,
             stage: tmp.join("stage"),
             mirrors: oberon::mirror::Mirrors::new(tmp.join("mirrors")),
+            tools: fake_sinks(tmp),
         }
     }
 
@@ -3826,6 +3876,7 @@ impl Delivery {
             root: &self.ws,
             stage: &self.stage,
             mirrors: &self.mirrors,
+            tools: &self.tools,
         }
     }
 }
@@ -3935,6 +3986,7 @@ async fn exact_exclusions_accumulate_across_deliveries() {
         project: 7,
         iid,
         note: None,
+        static_scan: false,
         repo: Some(rel),
     };
     assert_eq!(run(&gl, &c, &d.env(), &req(3)).await.unwrap().created, Some(true));
@@ -5450,6 +5502,7 @@ async fn up_to_date_branches_need_no_approval() {
             allow_unscannable: None,
             ci_merge_base: false,
             merge_own_only: false,
+            static_scan: false,
         };
         oberon::push::run(&gl, &c, &d.env(), &req).await
     };
@@ -5529,6 +5582,7 @@ async fn pushes_reuse_the_mirror_without_skipping_checks() {
             allow_unscannable: None,
             ci_merge_base: false,
             merge_own_only: false,
+            static_scan: true,
         };
         let before = s.received_requests().await.unwrap().len();
         let out = oberon::push::run(&gl, &c, &d.env(), &req).await;
@@ -5543,11 +5597,14 @@ async fn pushes_reuse_the_mirror_without_skipping_checks() {
     let (out, objects) = push("uran/ok").await;
     let out = out.unwrap();
     assert_eq!((&out["head"], &out["commits"]), (&json!(head), &json!(1)), "{out}");
+    // 核准前的結果帶自動掃描 (只有這次的變更)；擋下的沒有
+    assert_eq!(out["static_scan"]["hits"][0]["file"], "work.txt", "{out}");
     assert_eq!(objects, 4, "only the new commit, its two trees and the new blob");
     let (out, _) = push("uran/leak").await;
     let out = out.unwrap();
     assert_eq!(out["reasons"], json!(["secret"]), "{out}");
     assert_eq!(out["secret_hits"][0]["file"], "key.txt");
+    assert!(out.get("static_scan").is_none());
 
     // 不可信的 mirror：不借用 (agent repo 沒有 alternates 時照樣可以 push，只是全部下載)
     sh(&repo, &["repack", "-q", "-a", "-d"]);
@@ -5611,6 +5668,7 @@ async fn secrets_from_a_merged_branch_are_refused_and_marked() {
         allow_unscannable: None,
         ci_merge_base: false,
         merge_own_only: false,
+        static_scan: false,
     };
     let out = oberon::push::run(&gl, &cfg(&s.uri()), &d.env(), &req).await.unwrap();
     assert_eq!(
@@ -5673,6 +5731,7 @@ async fn secrets_outside_the_diff_are_refused() {
             allow_unscannable: None,
             ci_merge_base: false,
             merge_own_only: false,
+            static_scan: false,
         };
         oberon::push::run(&gl, &c, &d.env(), &req).await
     };
@@ -5791,6 +5850,7 @@ async fn configured_secrets_are_pushed_only_with_an_approval_of_the_same_places(
             allow_unscannable: None,
             ci_merge_base: false,
             merge_own_only: false,
+            static_scan: false,
         };
         oberon::push::run(&gl, &c, &d.env(), &req).await
     };
@@ -6017,6 +6077,7 @@ async fn fork_mrs_do_not_block_branches_of_the_same_name() {
                 allow_unscannable: None,
                 ci_merge_base: false,
                 merge_own_only: false,
+                static_scan: false,
             };
             let r = oberon::push::run(&gl, &c, &d.env(), &req).await;
             match want {
@@ -6369,6 +6430,7 @@ impl Lab {
             allow_unscannable: r.unscannable,
             ci_merge_base: r.ci,
             merge_own_only: r.merge,
+            static_scan: false,
         };
         oberon::push::run(&gl, &cfg(&self.s.uri()), &self.d.env(), &req).await
     }

@@ -437,6 +437,9 @@ pub enum EnvCmd {
         #[command(subcommand)]
         cmd: EnvComponentsCmd,
     },
+    /// 給 agent 的 secret：指令以環境變數使用，下一個回合或 session 生效
+    #[command(subcommand)]
+    Secret(EnvSecretCmd),
     /// 把 Agent 移到 Environment (下一個 session 生效)；新的 Environment 能連到更多網域或套件時需 --yes
     Assign {
         agent: String,
@@ -482,6 +485,23 @@ pub enum EnvComponentsCmd {
         #[arg(long)]
         yes: bool,
     },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum EnvSecretCmd {
+    /// 列出名稱與說明 (不顯示值)
+    List { env: String },
+    /// 新增或換值；值從 stdin 或提示輸入，不放在參數
+    Set {
+        env: String,
+        /// 環境變數的名稱，例如 SENTRY_TOKEN
+        name: String,
+        /// 給 agent 看的說明 (用途、權限)；省略時不變
+        #[arg(long)]
+        about: Option<String>,
+    },
+    /// 移除 (已啟動的程式仍保有值)
+    Unset { env: String, name: String },
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]

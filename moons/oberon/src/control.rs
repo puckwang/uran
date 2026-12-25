@@ -84,6 +84,9 @@ struct CheckoutArgs {
     /// fetch_discussion：另寫 `CONTEXT-untrusted.md`
     #[serde(default)]
     include_untrusted: bool,
+    /// MR 的 checkout：自動靜態掃描 (`gitlab.static_scan`)
+    #[serde(default)]
+    static_scan: bool,
 }
 
 #[derive(Deserialize)]
@@ -827,6 +830,9 @@ pub(crate) struct PushArgs {
     /// merge 進來、已在 GitLab 上的內容不掃 (`gitlab.push_merge_own_only`；沒有這個欄位時全部掃)
     #[serde(default)]
     merge_own_only: bool,
+    /// 自動靜態掃描 (`gitlab.static_scan`)
+    #[serde(default)]
+    static_scan: bool,
 }
 
 #[derive(Deserialize)]
@@ -1141,6 +1147,8 @@ async fn named_thread(r: &Ready, kind: Kind, a: &CommentArgs, id: &str) -> Resul
     Ok(d.id)
 }
 
+/// push 要比對的秘密指紋：每個秘密 3 筆。32 個 Environment 各 32 個給 agent 的 secret，加上換掉的舊值，仍在一行以內
+const MAX_DIGESTS: usize = 6000;
 /// 重送的判斷範圍：最新的留言是 bot 在這段時間內發出的同樣內容
 pub const RESEND_WINDOW_MS: i64 = 10 * 60 * 1000;
 
@@ -1228,6 +1236,7 @@ pub struct Link {
     pub stage: PathBuf,
     /// 唯讀 mirror (`/mirrors`：oberon 可寫、agent 唯讀)
     pub mirrors: Mirrors,
+    tools: crate::sinks::Tools,
     pub git: Git,
     /// 進行中的 checkout、clone、push (同一目的地同時只有一個)
     inflight: Mutex<std::collections::HashSet<String>>,
@@ -1298,6 +1307,7 @@ impl Link {
             workspace,
             stage,
             mirrors: Mirrors::new(mirrors),
+            tools: Default::default(),
             git,
             inflight: Mutex::new(Default::default()),
             fetched: Mutex::new(Default::default()),
@@ -1317,6 +1327,7 @@ impl Link {
             root: &self.workspace,
             stage: &self.stage,
             mirrors: &self.mirrors,
+            tools: &self.tools,
         }
     }
 
@@ -1444,8 +1455,14 @@ impl Link {
 
     /// `push` (GitLab 與 GitHub 共用)
     pub(crate) async fn push_branch<H: RepoHost>(&self, gl: &H, cfg: &Init, a: PushArgs) -> Result<Value, String> {
-        if !valid_agent(&a.agent) || a.secret_digests.len() > 1000 {
+        if !valid_agent(&a.agent) {
             return Err("invalid arguments".into());
+        }
+        if a.secret_digests.len() > MAX_DIGESTS {
+            return Err(
+                "too many secrets to scan the push for; remove unused ones, then run `uran down` and `uran start`"
+                    .into(),
+            );
         }
         if a.expect_head.as_deref().is_some_and(|h| !git::valid_sha(h)) {
             return Err("invalid expect_head".into());
@@ -1487,6 +1504,7 @@ impl Link {
                 allow_unscannable: a.allow_unscannable.as_deref(),
                 ci_merge_base: a.ci_merge_base,
                 merge_own_only: a.merge_own_only,
+                static_scan: a.static_scan,
             },
         )
         .await;
@@ -1569,6 +1587,7 @@ impl Link {
                     iid: a.iid,
                     repo: a.repo.as_deref(),
                     note: a.note_id,
+                    static_scan: a.static_scan,
                 };
                 let out = if req.op == "checkout" {
                     checkout::run(&r.gl, &r.cfg, &self.env(), &creq).await.map(|c| json!(c))
