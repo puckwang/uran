@@ -1,12 +1,12 @@
 #!/bin/sh
 # uran：把 Claude Code 的 hook 事件交給 miranda (POST /hook)：tool 與 skill 的使用 (PostToolUse、
-# PostToolUseFailure；Bash 的指令與檔案路徑的前 256 字元 (≤ 1024 位元組) 作為 target，供權限模式 notify 的通知)、每回合的 token (Stop、SubagentStop 時加總 transcript 新增、還沒送過的 API 回應，換了模型時每段各一筆)。
+# PostToolUseFailure，與使用者輸入 `/名稱` 時的 UserPromptExpansion；Bash 的指令與檔案路徑的前 256 字元 (≤ 1024 位元組) 作為 target，供權限模式 notify 的通知)、每回合的 token (Stop、SubagentStop 時加總 transcript 新增、還沒送過的 API 回應，換了模型時每段各一筆)。
 # 只用於統計與通知 (不影響是否執行)。失敗不影響 Claude Code：一律 exit 0，不輸出任何東西 (stdout 會被當成 hook 的回覆)。
 set -u
 [ -n "${URAN_AGENT:-}" ] || exit 0
 # 只留用得到的欄位 (tool 的回應可能很大；截斷原文會讓 JSON 無法解析而漏記)
 input=$(jq -c 'def cut: if type == "string" then .[0:2048] else . end;
-	{hook_event_name, session_id, transcript_path, agent_transcript_path, tool_name,
+	{hook_event_name, session_id, transcript_path, agent_transcript_path, tool_name, expansion_type, command_name,
 	 tool_input: (.tool_input | if type == "object"
 		then {skill, command, file_path, notebook_path} | map_values(cut) else {} end)}' 2>/dev/null) || exit 0
 event=$(printf '%s' "$input" | jq -r '.hook_event_name // empty' 2>/dev/null) || exit 0
@@ -153,6 +153,15 @@ PostToolUse | PostToolUseFailure)
 		+ (if $sid != "" then {claude_session: $sid} else {} end)' 2>/dev/null) || exit 0
 	[ -n "$body" ] || exit 0
 	# 背景送出，不拖慢 Claude Code
+	(post "$body") >/dev/null 2>&1 &
+	;;
+# 使用者輸入 `/名稱` 用的 skill (不經 Skill tool)：只送名稱，不送參數；MCP prompt 不算
+UserPromptExpansion)
+	body=$(printf '%s' "$input" | jq -c --arg re "$name" --arg sid "$sid" '
+		select(.expansion_type == "slash_command" and (.command_name | type) == "string" and (.command_name | test($re)))
+		| {kind: "skill", skill: .command_name}
+		+ (if $sid != "" then {claude_session: $sid} else {} end)' 2>/dev/null) || exit 0
+	[ -n "$body" ] || exit 0
 	(post "$body") >/dev/null 2>&1 &
 	;;
 Stop | SubagentStop)

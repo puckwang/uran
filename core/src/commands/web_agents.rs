@@ -118,12 +118,17 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
                 stuck_task: stuck,
                 configured: cfg.agents.contains_key(name),
                 icon: entry.and_then(|a| a.icon.clone()),
+                color: entry.and_then(|a| a.color.clone()),
+                icon_only: entry.is_some_and(|a| a.icon_only),
                 modes: entry.map(|a| a.modes.clone()).unwrap_or_default(),
                 coordinates: entry
                     .map(|a| a.coordinates.iter().map(|n| mask.field(n)).collect())
                     .unwrap_or_default(),
                 thread_depth: entry.map_or(1, |a| a.thread_depth),
                 effort: entry.and_then(|a| a.effort.clone()),
+                remote: entry
+                    .filter(|a| a.remote)
+                    .map(|_| super::remote::view(ctx, store, mask, name)),
             }
         })
         .collect();
@@ -183,6 +188,8 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         approves: crate::permits::listed_approves(&a),
         conduct: a.conduct.clone(),
         icon: a.icon.clone(),
+        color: a.color.clone(),
+        icon_only: a.icon_only,
         parallel: a.parallel,
         compact: a.compact,
         disabled_tools: a.disabled_tools.clone(),
@@ -195,6 +202,7 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         notify: a.notify,
         confirm_later: a.confirm_later,
         quota_resume: a.quota_resume.clone(),
+        remote: a.remote,
         memory_sha256: crate::assets::sha256_hex(memory.as_bytes()),
         settings_sha256: crate::assets::sha256_hex(settings.as_bytes()),
         memory,
@@ -297,6 +305,12 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
             entry.conduct = c.clone();
         }
         entry.icon = a.icon.as_ref().map(|i| i.as_str().to_string());
+        if let Some(c) = &a.color {
+            entry.color = c.as_ref().map(|c| c.as_str().to_string());
+        }
+        if let Some(on) = a.icon_only {
+            entry.icon_only = on;
+        }
         entry.parallel = a.parallel.get();
         entry.compact = a.compact.map(|c| c.get());
         entry.disabled_tools = a.disabled_tools.clone().into_inner();
@@ -319,6 +333,9 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         if let Some(q) = a.quota_resume {
             entry.quota_resume = q.map(|q| q.as_str().to_string());
         }
+        if let Some(on) = a.remote {
+            entry.remote = on;
+        }
     }
     // 開指揮或任務佇列、多了可指揮的 Agent (含改成 *)、Thread 層數變大是放寬：它的對話可以讓那個 Agent 執行回合
     // (docs/web/threads.md)。重新打開關掉的內建 tool、多了代你核准的請求、提高等待中的核准上限、重新允許發瀏覽器通知也是放寬 (稽核記 loosening)
@@ -335,7 +352,9 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
             .iter()
             .any(|t| !cfg.agents[&name].disabled_tools.contains(t))
         // 改成配額重置後自動續跑：core 會自己開回合
-        || modes_before.quota_resume_loosens(&cfg.agents[&name]);
+        || modes_before.quota_resume_loosens(&cfg.agents[&name])
+        // 開啟遠端控制：claude.ai 帳號可從別的裝置操作這個 Agent
+        || modes_before.remote_loosens(&cfg.agents[&name]);
     let after = snapshot(&cfg);
     // permission mode 改成較寬鬆的 (acceptEdits、auto) 是放寬
     let mode_before = before

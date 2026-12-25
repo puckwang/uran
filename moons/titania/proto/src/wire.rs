@@ -24,7 +24,7 @@ use crate::agents::{
     ForwardStop, MarketAdd, MarketName, Rename, TaskAnswer, TaskDispatch, TaskMr, TaskTransfer,
 };
 use crate::chats::{
-    BrowserRead, ChatById, ChatDiff, ChatEvents, ChatImageRead, ChatPermit, ChatRename, ChatSend, ChatStart,
+    BrowserRead, ChatById, ChatDiff, ChatEvents, ChatImageRead, ChatModel, ChatPermit, ChatRename, ChatSend, ChatStart,
 };
 use crate::domain::Ecosystem;
 use crate::settings::{ConfigCancel, ConfigSet, SecretSet};
@@ -506,6 +506,10 @@ pub enum Op {
     ChatsImage(ChatImageRead),
     /// 瀏覽器畫面：最新的一張
     ChatsBrowser(BrowserRead),
+    /// 接手瀏覽器 (放寬：以使用者的操作代替 Agent) 或交還
+    ChatsBrowserHold(crate::chats::BrowserHold),
+    /// 接手時的滑鼠與鍵盤：內容可能是密碼，不寫稽核與 log
+    ChatsBrowserInput(crate::chats::BrowserInput),
     /// 主對話的所有 Thread (`docs/web/threads.md`)
     ChatsThreads(ChatById),
     /// 開始對話、送出下一句 (放寬：在 Tool 權限內指揮 Agent)
@@ -520,6 +524,8 @@ pub enum Op {
     ChatsReopen(ChatById),
     /// 改標題
     ChatsRename(ChatRename),
+    /// 改之後的回合用的模型、effort
+    ChatsModel(ChatModel),
     /// 回答 Agent 的權限詢問 (允許是放寬)
     ChatsPermit(ChatPermit),
     ChatsUnqueue(crate::chats::ChatUnqueue),
@@ -679,6 +685,8 @@ impl Op {
             Op::ChatsDiff(_) => "chats.diff",
             Op::ChatsImage(_) => "chats.image",
             Op::ChatsBrowser(_) => "chats.browser",
+            Op::ChatsBrowserHold(_) => "chats.browser_hold",
+            Op::ChatsBrowserInput(_) => "chats.browser_input",
             Op::ChatsThreads(_) => "chats.threads",
             Op::ChatsStart(_) => "chats.start",
             Op::ChatsSend(_) => "chats.send",
@@ -688,6 +696,7 @@ impl Op {
             Op::ChatsClose(_) => "chats.close",
             Op::ChatsReopen(_) => "chats.reopen",
             Op::ChatsRename(_) => "chats.rename",
+            Op::ChatsModel(_) => "chats.model",
             Op::ChatsPermit(_) => "chats.permit",
             Op::ChatsUnqueue(_) => "chats.unqueue",
             Op::ChatsSendNow(_) => "chats.send_now",
@@ -783,12 +792,14 @@ impl Op {
                 | Op::TasksDraftDelete(_)
                 | Op::ChatsStart(_)
                 | Op::ChatsSend(_)
+                | Op::ChatsBrowserHold(_)
                 | Op::ChatsStop(_)
                 | Op::ChatsResumeNow(_)
                 | Op::ChatsResumeCancel(_)
                 | Op::ChatsClose(_)
                 | Op::ChatsReopen(_)
                 | Op::ChatsRename(_)
+                | Op::ChatsModel(_)
                 | Op::ChatsPermit(_)
                 | Op::ChatsUnqueue(_)
                 | Op::ChatsSendNow(_)
@@ -962,6 +973,8 @@ impl Op {
             Op::ChatsDiff(a) => serde_json::to_value(a),
             Op::ChatsImage(a) => serde_json::to_value(a),
             Op::ChatsBrowser(a) => serde_json::to_value(a),
+            Op::ChatsBrowserHold(a) => serde_json::to_value(a),
+            Op::ChatsBrowserInput(a) => serde_json::to_value(a),
             Op::ChatsStart(a) => serde_json::to_value(a),
             Op::ChatsSend(a) => serde_json::to_value(a),
             Op::ChatsStop(a)
@@ -971,6 +984,7 @@ impl Op {
             | Op::ChatsReopen(a)
             | Op::ChatsThreads(a) => serde_json::to_value(a),
             Op::ChatsRename(a) => serde_json::to_value(a),
+            Op::ChatsModel(a) => serde_json::to_value(a),
             Op::ChatsPermit(a) => serde_json::to_value(a),
             Op::ChatsUnqueue(a) | Op::ChatsSendNow(a) => serde_json::to_value(a),
             Op::ChatsCommands(a) => serde_json::to_value(a),
@@ -1171,6 +1185,8 @@ impl Request {
             "chats.diff" => Op::ChatsDiff(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.image" => Op::ChatsImage(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.browser" => Op::ChatsBrowser(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.browser_hold" => Op::ChatsBrowserHold(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.browser_input" => Op::ChatsBrowserInput(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.threads" => Op::ChatsThreads(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.start" => Op::ChatsStart(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.send" => Op::ChatsSend(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1180,6 +1196,7 @@ impl Request {
             "chats.close" => Op::ChatsClose(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.reopen" => Op::ChatsReopen(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.rename" => Op::ChatsRename(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.model" => Op::ChatsModel(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.permit" => Op::ChatsPermit(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.unqueue" => Op::ChatsUnqueue(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.send_now" => Op::ChatsSendNow(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1410,6 +1427,12 @@ pub struct AgentView {
     /// 頭像的圖示 (`agents::AGENT_ICONS`)；`None` 為名稱的第一個字
     #[serde(default)]
     pub icon: Option<String>,
+    /// 頭像的顏色 (`agents::AGENT_COLORS`)；`None` 為由名稱決定
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// 頭像只有圖示、沒有底色
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub icon_only: bool,
     /// 工作模式 (`agents::MODES`)；空為只有對話 (`configured: false` 時一律空)。工作模式總覽與「有沒有 Agent 開任務佇列」都看這個
     #[serde(default)]
     pub modes: Vec<String>,
@@ -1422,6 +1445,9 @@ pub struct AgentView {
     /// effort (`agents::EFFORTS`)；`None` 為 Claude Code 的預設
     #[serde(default)]
     pub effort: Option<String>,
+    /// 開了遠端控制 (`agents.<名稱>.remote`) 時的狀態
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<crate::agents::RemoteView>,
 }
 
 fn one_u8() -> u8 {

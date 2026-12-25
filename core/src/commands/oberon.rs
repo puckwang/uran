@@ -40,7 +40,7 @@ pub fn op_limit(op: &str) -> Duration {
         "push" | "clone" | "fetch_repo" | "request_related_mrs" => PUSH_TIMEOUT,
         "checkout" | "fetch_discussion" | "read_mr" | "read_issue" | "read_threads" | "read_reports"
         | "mr_versions" | "search_code" | "list_projects" | "list_mrs" | "list_issues" | "list_branches"
-        | "list_pipelines" => COMMENT_TIMEOUT + CHECKOUT_TIMEOUT,
+        | "list_pipelines" | "list_labels" => COMMENT_TIMEOUT + CHECKOUT_TIMEOUT,
         _ => COMMENT_TIMEOUT * 2,
     }
 }
@@ -1315,6 +1315,7 @@ mod tests {
             "comment",
             "review",
             "comment_on",
+            "label_on",
             "checkout",
         ] {
             assert!(seen.contains(&op), "{op}");
@@ -1327,6 +1328,7 @@ mod tests {
             "list_issues",
             "list_branches",
             "list_pipelines",
+            "list_labels",
         ] {
             assert!(secs("CHECKOUT_TIMEOUT") >= op_limit(op) + ten, "{op}");
         }

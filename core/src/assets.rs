@@ -52,6 +52,7 @@ pub const ASSETS: &[Asset] = &[
     asset!("agent/sinks/rules/python.yml"),
     asset!("agent/sinks/rules/csharp.yml"),
     asset!("agent/sinks/rules/rust.yml"),
+    asset!("agent/sinks/rules/files.yml"),
     asset!("agent/sinks/uran-sinks", exec),
     asset!("agent/env/shim", exec),
     asset!("agent/env/env-store.sh", exec),

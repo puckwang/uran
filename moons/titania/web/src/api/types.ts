@@ -93,7 +93,7 @@ export interface NoticeView {
   id: number;
   created: string;
   agent: string;
-  kind: "action" | "rule" | "parent" | "grant" | "secret" | "secret_allowed" | "secret_pushed" | "key_shape" | "draft" | "dispatch" | "dispatch_dropped" | "schedule" | "flow" | "wake" | "held" | "background" | string;
+  kind: "action" | "rule" | "parent" | "grant" | "secret" | "secret_allowed" | "secret_pushed" | "key_shape" | "static_scan" | "draft" | "dispatch" | "dispatch_dropped" | "schedule" | "flow" | "wake" | "held" | "background" | string;
   text: string;
   approval_id?: number;
   /** 相關核准的狀態 (主對話的核准在 `pending` 時可取消) */
@@ -126,8 +126,25 @@ export interface AgentView {
   configured: boolean;
   /** 頭像的圖示 (lib/agentColor 的 AGENT_ICONS)；null 為名稱的第一個字 */
   icon?: string | null;
+  /** 頭像的顏色 (lib/agentColor 的 AGENT_COLORS)；null 或省略為由名稱決定 */
+  color?: string | null;
+  /** 頭像只有圖示、沒有底色；省略為圓框 */
+  icon_only?: boolean;
   /** 開著的工作模式 (`coordinate`、`tasks`；對話一律開著)；舊版 core 沒有這個欄位 */
   modes?: string[];
+  /** 開著遠端控制時才有；舊版 core 沒有這個欄位 */
+  remote?: RemoteView | null;
+}
+
+/** 遠端控制的狀態與最近的遠端對話 (唯讀) */
+export interface RemoteView {
+  /** `starting`、`on`、`login`、`setup`、`terminal`、`retry` (lib/remote) */
+  state: string;
+  /** `retry` 的原因 */
+  message?: string | null;
+  /** 在 Claude 開啟的網址 (伺服器只給 https://claude.ai/code 開頭的) */
+  url?: string | null;
+  chats: { title: string; last_ms: number }[];
 }
 
 export interface AuditEntry {
@@ -422,6 +439,8 @@ export interface Responses {
   "GET /api/chats/commands": SlashCommands;
   "POST /api/chats/send-now": Record<string, never>;
   "GET /api/chats/browser": BrowserView;
+  "POST /api/chats/browser/hold": Record<string, never>;
+  "POST /api/chats/browser/input": Record<string, never>;
   "POST /api/chats/start": ChatStarted;
   "POST /api/chats/send": Record<string, never>;
   "POST /api/chats/stop": Record<string, never>;
@@ -570,6 +589,10 @@ export interface AgentDetail {
   effort?: string | null;
   /** 頭像的圖示；null 為名稱的第一個字 */
   icon?: string | null;
+  /** 頭像的顏色 (lib/agentColor 的 AGENT_COLORS)；null 或省略為由名稱決定 */
+  color?: string | null;
+  /** 頭像只有圖示、沒有底色；省略為圓框 */
+  icon_only?: boolean;
   /** 同時執行的任務回合上限 (1 到 8) */
   parallel?: number;
   /** 自動壓縮：0 關閉；null 為開啟 */
@@ -593,6 +616,8 @@ export interface AgentDetail {
   confirm_later?: boolean;
   /** 配額用完而中斷的回合：`auto` 重置後續跑 (預設)、`notify` 只通知、`off` */
   quota_resume?: string | null;
+  /** 遠端控制：用 Claude app 開對話；舊版 core 沒有這個欄位 (視為關) */
+  remote?: boolean;
   /** `/workspace/<name>/CLAUDE.md` (沒有時為空字串) */
   memory: string;
   /** Tool 權限 (settings.json) */
@@ -1345,9 +1370,11 @@ export interface ChatView {
   queued?: QueuedView[];
   /** agent 以 Task 工具列出的計畫 (文字是 agent 寫的，core 已遮蔽、截斷，只以純文字顯示) */
   plan?: PlanView | null;
-  /** 最近一個回合實際使用的模型 (claude 的 init 回報；還沒有回合時為開 Thread 時指定的模型或 null) */
+  /** 最近一個回合實際使用的模型 (claude 的 init 回報)；還沒有回合或剛改過時為 `turn_model` */
   model?: string | null;
-  /** 開 Thread 時指定的 effort (沒指定為 null) */
+  /** 這段對話指定的模型 (在對話中選的，或開 Thread 時指定的)；沒指定為 null (Agent 的設定) */
+  turn_model?: string | null;
+  /** 這段對話指定的 effort (同上) */
   effort?: string | null;
   /** 等配額重置後續跑；沒有等待時省略 */
   quota_wait?: QuotaWaitView | null;
@@ -1484,6 +1511,10 @@ export interface BrowserView {
   shown: string;
   /** 你選了這個分頁；否則是最後開的 */
   picked: boolean;
+  /** 你接手中，Agent 的瀏覽器操作停住 */
+  held: boolean;
+  /** 可以接手 */
+  holdable: boolean;
   width: number;
   height: number;
   data: string | null;
@@ -1975,6 +2006,8 @@ export interface UsageStatsView {
   session_count: number;
   models: { model: string; tokens: TokenCounts; cost_micro_usd: number }[];
   tools: { tool: string; count: number; failures: number }[];
+  /** 每個 Agent 的每個 skill 一筆 (最多 200)；count 含 typed (使用者輸入 /名稱) 與 failures */
+  skills: { agent: string; skill: string; count: number; typed: number; failures: number; last_ms: number }[];
 }
 
 export interface TraceView {

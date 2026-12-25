@@ -1930,7 +1930,7 @@ fn upgrading_to_work_modes_migrates_settings_and_tasks_db() {
     for c in ["chat_id", "parent_task"] {
         assert!(columns("tasks").iter().any(|x| x == c), "tasks.{c}");
     }
-    for c in ["turn_model", "turn_effort", "depth", "closed_from"] {
+    for c in ["turn_model", "turn_effort", "depth", "closed_from", "passed_model"] {
         assert!(columns("chats").iter().any(|x| x == c), "chats.{c}");
     }
     let tasks: Vec<TaskRow> = conn

@@ -182,9 +182,11 @@ const CONFIG_DEFAULTS = {
   "gitlab.approval.claim": "auto",
   "gitlab.push_foreign": "ask",
   "gitlab.comment_any": "ask",
+  "gitlab.label_any": "ask",
   "gitlab.force_push": "ask",
   "gitlab.force_push_branches": [],
   "gitlab.push_secrets": "ask",
+  "gitlab.static_scan": true,
   "gitlab.push_key_shapes": "block",
   "gitlab.push_ci_merge_base": [],
   "gitlab.push_merge_own_only": [],
@@ -200,7 +202,8 @@ const CONFIG_DEFAULTS = {
   "web.chat_images": true,
   "web.max_hours": 12,
 };
-const AGENT_ICONS = ["bot", "term", "branch", "shield", "doc", "globe", "wand", "chart", "server", "key", "star", "bolt", "bug", "rocket", "book", "eye"];
+const AGENT_COLORS = ["blue", "violet", "fuchsia", "rose", "orange", "amber", "green", "teal", "indigo", "sky", "cyan", "lime", "pink", "red", "brown", "gray"];
+const AGENT_ICONS = ["bot", "term", "branch", "shield", "doc", "globe", "wand", "chart", "server", "key", "star", "bolt", "bug", "rocket", "book", "eye", "chat", "home", "box", "sun", "moon", "tool", "flow", "diamond", "heart", "flame", "leaf", "tree", "mountain", "cloud", "umbrella", "planet", "cat", "paw", "fish", "feather", "ghost", "smile", "crown", "gift", "cup", "music", "headphones", "gamepad", "puzzle", "palette", "camera", "bulb", "flask", "target", "compass", "map", "anchor", "flag", "mail", "plane"];
 const READ_ONLY = new Set(["web.enabled", "web.port", "web.hostname", "web.user", "agent.apt_packages"]);
 /** 要重啟才生效的鍵 (src/lib/settings.ts 的 START_KEYS) */
 const START_KEYS = new Set(["workspace", "engine", "agent.memory", "agent.cpus", "agent.git_user_name", "agent.git_user_email", "agent.npm_min_age_days", "agent.apt_packages", "agent.lsp", "db.enabled", "web.idle_minutes", "web.max_hours"]);
@@ -328,9 +331,18 @@ function initialSchedules() {
   ];
 }
 
+/** 遠端控制的狀態與對話 (core 的 RemoteView) */
+const remoteView = (s) => ({
+  state: s,
+  ...(s === "retry" ? { message: "Error: could not reach claude.ai" } : {}),
+  ...(s === "on" ? { url: "https://claude.ai/code?environment=env_e2e", chats: [{ title: "修正登入頁在 Safari 按了沒反應的問題，順便補上測試", last_ms: Date.now() - 3 * 60_000 }, { title: XSS_TITLE, last_ms: Date.now() - 50 * 60_000 }, { title: "", last_ms: Date.now() - 26 * 3600_000 }] } : { chats: [] }),
+});
+
 const state = {
   /** 前端的 build id (`/__e2e/build` 換掉，模擬更新 uran) */
   build: "0123456789abcdef",
+  /** 遠端控制的狀態 (`/__e2e/remote?state=` 換掉)；只在開著的 Agent 出現 */
+  remote: remoteView("starting"),
   schedules: initialSchedules(),
   flows: initialFlows(),
   flowRuns: [],
@@ -604,10 +616,13 @@ const runs = () => [{ run_id: 41, agent: "auto-1", session: "3f9a2c71d04be58e", 
 /** 已從設定移除、但還有 claim 中任務的 Agent (core 以 configured: false 回報) */
 const removedAgents = () => [{ name: "old-bot", environment: "default", auto_until_ms: null, sessions: 1, state: "session", task_id: null, task_title: null, stuck_task: null, configured: false }];
 
+/** 頭像的顏色與樣式：同 core，預設值不送 */
+const lookOf = (a) => ({ ...(a.color ? { color: a.color } : {}), ...(a.icon_only ? { icon_only: true } : {}) });
+
 const agents = () => [
   ...Object.entries(state.agents).map(([name, a]) => {
     const on = autoActive(a);
-    const base = { name, environment: a.environment, auto_until_ms: on ? a.until : null, sessions: a.sessions ?? 0, stuck_task: null, configured: true, icon: a.icon ?? null, modes: a.modes ?? [] };
+    const base = { name, environment: a.environment, auto_until_ms: on ? a.until : null, sessions: a.sessions ?? 0, stuck_task: null, configured: true, icon: a.icon ?? null, ...lookOf(a), modes: a.modes ?? [], ...(a.remote ? { remote: state.remote } : {}) };
     if (name === "main") return { ...base, state: "waiting", task_id: 12, task_title: state.tasks.find((t) => t.id === 12)?.title ?? null };
     if (name === "auto-1") return { ...base, state: "working", task_id: 16, task_title: XSS_TITLE };
     return { ...base, state: on ? "idle" : "off", task_id: null, task_title: null, stuck_task: on ? null : (a.stuck ?? null) };
@@ -930,7 +945,7 @@ function chatTurn(c, text) {
     // 選擇題 (AskUserQuestion)：core 直接拒絕，Agent 結束回合
     if (text.startsWith("問我")) {
       const multi = text.includes("複選");
-      const questions = [{ question: "要用哪種格式？", header: "格式", options: [{ label: "CSV", description: "Excel 可直接開" }, { label: "JSON" }], multiSelect: false }];
+      const questions = [{ question: "要用哪種格式？", header: "格式", options: [{ label: "CSV (Recommended)", description: "Excel 可直接開" }, { label: "JSON" }], multiSelect: false }];
       if (multi) questions.push({ question: "要哪些欄位？", header: "欄位", options: [{ label: "日期" }, { label: "金額" }, { label: "備註" }], multiSelect: true });
       // 「分開」：每題各呼叫一次
       const calls = text.includes("分開") ? questions.map((q) => [q]) : [questions];
@@ -1147,7 +1162,7 @@ async function chatsApi(path, method, url, req, res) {
       { id: A, url: "http://localhost:3000/orders?token=x", title: "訂單" },
       { id: B, url: "http://localhost:3000/cart", title: "購物車" },
     ];
-    return send(res, 200, { seq: 5, open: true, tabs, shown: state.browserTab ?? A, picked: !!state.browserTab, width: 32, height: 20, data: fresh ? FRAME : null });
+    return send(res, 200, { seq: 5, open: true, tabs, shown: state.browserTab ?? A, picked: !!state.browserTab, held: state.browserHeld, holdable: true, width: 32, height: 20, data: fresh ? FRAME : null });
   }
   if (path === "/api/chats/diff" && method === "GET") {
     const c = chatOf(url.searchParams.get("id"));
@@ -1194,7 +1209,7 @@ async function chatsApi(path, method, url, req, res) {
       title = t.title;
     }
     const id = randomUUID();
-    const c = { view: { id, agent: b.agent, environment: agent.environment, origin: "web", state: "running", task_id: b.task_id ?? null, title, turn: 0, created_ms: Date.now(), updated_ms: Date.now(), permits: [] }, events: [] };
+    const c = { view: { id, agent: b.agent, environment: agent.environment, origin: "web", state: "running", task_id: b.task_id ?? null, title, turn: 0, created_ms: Date.now(), updated_ms: Date.now(), permits: [], model: b.model ?? null, turn_model: b.model ?? null, effort: b.effort ?? null }, events: [] };
     state.chats.push(c);
     chatTurn(c, typeof b.text === "string" ? b.text : `任務 #${b.task_id}`);
     return send(res, 200, { id });
@@ -1211,6 +1226,14 @@ async function chatsApi(path, method, url, req, res) {
     }
     if (c.view.state !== "idle" && c.view.state !== "failed") return send(res, 409, { error: "the chat has a running turn; stop it first" });
     chatTurn(c, b.text);
+    return send(res, 200, {});
+  }
+  if (path === "/api/chats/browser/hold") {
+    state.browserHeld = b.hold;
+    return send(res, 200, {});
+  }
+  if (path === "/api/chats/browser/input") {
+    if (!state.browserHeld) return send(res, 409, { error: "take over the browser first" });
     return send(res, 200, {});
   }
   if (path === "/api/chats/send-now" || path === "/api/chats/unqueue") {
@@ -1232,6 +1255,12 @@ async function chatsApi(path, method, url, req, res) {
     if (!["idle", "review", "failed"].includes(c.view.state)) return send(res, 409, { error: "only an idle, review or failed chat can be archived" });
     c.view.state = "closed";
     c.view.updated_ms = Date.now();
+    return send(res, 200, {});
+  }
+  if (path === "/api/chats/model") {
+    if (b.model === undefined && b.effort === undefined) return send(res, 400, { error: "invalid value" });
+    if (b.model !== undefined && b.model !== (c.view.turn_model ?? null)) Object.assign(c.view, { turn_model: b.model, model: b.model });
+    if (b.effort !== undefined) c.view.effort = b.effort;
     return send(res, 200, {});
   }
   if (path === "/api/chats/reopen") {
@@ -1490,7 +1519,7 @@ async function handleApi(req, res, url) {
     const name = url.searchParams.get("name") ?? "";
     const a = state.agents[name];
     if (!a) return send(res, 409, { error: `agent ${name} does not exist` });
-    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, coordinates: a.coordinates ?? [], handoff_to: a.handoff_to ?? [], modes: a.modes ?? [], thread_depth: a.thread_depth ?? 1, approves: a.approves ?? ["comment", "push", "create_mr"], effort: a.effort ?? null, icon: a.icon ?? null, parallel: a.parallel ?? 1, compact: a.compact ?? null, compact_tokens: a.compact_tokens ?? null, context_1m: a.context_1m ?? null, subagent_model: a.subagent_model ?? null, read_gate: a.read_gate ?? null, pending_approvals: a.pending_approvals ?? null, pending_per_action: a.pending_per_action ?? null, ...(a.notify == null ? {} : { notify: a.notify }), confirm_later: a.confirm_later ?? true, disabled_tools: a.disabled_tools ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
+    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, coordinates: a.coordinates ?? [], handoff_to: a.handoff_to ?? [], modes: a.modes ?? [], thread_depth: a.thread_depth ?? 1, approves: a.approves ?? ["comment", "push", "create_mr"], effort: a.effort ?? null, icon: a.icon ?? null, ...lookOf(a), parallel: a.parallel ?? 1, compact: a.compact ?? null, compact_tokens: a.compact_tokens ?? null, context_1m: a.context_1m ?? null, subagent_model: a.subagent_model ?? null, read_gate: a.read_gate ?? null, pending_approvals: a.pending_approvals ?? null, pending_per_action: a.pending_per_action ?? null, ...(a.notify == null ? {} : { notify: a.notify }), confirm_later: a.confirm_later ?? true, remote: a.remote ?? false, disabled_tools: a.disabled_tools ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
   }
   if (path === "/api/agents/save" && method === "POST") {
     const b = await readBody(req);
@@ -1506,12 +1535,12 @@ async function handleApi(req, res, url) {
     b.read_gate ??= null;
     b.disabled_tools ??= [];
     // 工作模式的欄位 (modes、thread_depth、approves、effort) 可省略：省略時維持原值
-    const OPTIONAL = ["approves", "conduct", "effort", "handoff_to", "modes", "notify", "pending_approvals", "pending_per_action", "confirm_later", "thread_depth"];
+    const OPTIONAL = ["approves", "color", "conduct", "effort", "handoff_to", "icon_only", "modes", "notify", "pending_approvals", "pending_per_action", "confirm_later", "remote", "thread_depth"];
     const keys = Object.keys(b).filter((k) => !OPTIONAL.includes(k)).sort().join(",");
     if (keys !== "compact,compact_tokens,context_1m,coordinates,disabled_tools,environment,icon,model,name,parallel,permission_mode,read_gate,subagent_model") return send(res, 400, { error: "invalid arguments" });
     if (b.modes !== undefined && !(Array.isArray(b.modes) && new Set(b.modes).size === b.modes.length && b.modes.every((m) => m === "coordinate" || m === "tasks"))) return send(res, 400, { error: "invalid value", field: "modes" });
     if (b.thread_depth !== undefined && !(Number.isInteger(b.thread_depth) && b.thread_depth >= 1 && b.thread_depth <= 3)) return send(res, 400, { error: "invalid value", field: "thread_depth" });
-    const APPROVABLE = ["comment", "push", "create_mr", "issue_update", "mr_update", "clone", "claim", "transfer", "forward", "push_ask", "push_initial", "push_large", "push_foreign", "push_force", "mr_approve", "comment_any", "read_mr", "related_mrs", "reply", "package", "ask", "bash", "edit", "web", "mcp", "tool", "claude_files"];
+    const APPROVABLE = ["comment", "push", "create_mr", "issue_update", "mr_update", "clone", "claim", "transfer", "forward", "push_ask", "push_initial", "push_large", "push_foreign", "push_force", "mr_approve", "comment_any", "label_any", "read_mr", "related_mrs", "reply", "package", "ask", "bash", "edit", "web", "mcp", "tool", "claude_files"];
     if (b.conduct !== undefined && !(typeof b.conduct === "object" && b.conduct !== null && b.conduct.max_active <= b.conduct.max_tree)) return send(res, 400, { error: "invalid value", field: "conduct" });
     if (b.approves !== undefined && !(Array.isArray(b.approves) && new Set(b.approves).size === b.approves.length && b.approves.every((m) => APPROVABLE.includes(m)))) return send(res, 400, { error: "invalid value", field: "approves" });
     if (b.effort !== undefined && b.effort !== null && !["low", "medium", "high", "xhigh", "max"].includes(b.effort)) return send(res, 400, { error: "invalid value", field: "effort" });
@@ -1525,6 +1554,8 @@ async function handleApi(req, res, url) {
     if (!Array.isArray(b.disabled_tools) || b.disabled_tools.length > 30 || new Set(b.disabled_tools).size !== b.disabled_tools.length || !b.disabled_tools.every((t) => typeof t === "string" && /^[A-Z][A-Za-z]{1,31}$/.test(t))) return send(res, 400, { error: "invalid value", field: "disabled_tools" });
     if (b.compact !== null && b.compact !== 0) return send(res, 400, { error: "invalid value", field: "compact" });
     if (b.icon !== null && !AGENT_ICONS.includes(b.icon)) return send(res, 400, { error: "invalid value", field: "icon" });
+    if (b.color !== undefined && b.color !== null && !AGENT_COLORS.includes(b.color)) return send(res, 400, { error: "invalid value", field: "color" });
+    if (b.icon_only !== undefined && typeof b.icon_only !== "boolean") return send(res, 400, { error: "invalid value", field: "icon_only" });
     if (!Number.isInteger(b.parallel) || b.parallel < 1 || b.parallel > 8) return send(res, 400, { error: "invalid value", field: "parallel" });
     if (b.permission_mode !== null && !["default", "acceptEdits", "plan", "auto", "dontAsk"].includes(b.permission_mode)) return send(res, 400, { error: "invalid value", field: "permission_mode" });
     if (b.model !== null && !(typeof b.model === "string" && /^[a-z0-9][a-z0-9._[\]-]{0,63}$/.test(b.model))) return send(res, 400, { error: "invalid value", field: "model" });
@@ -2559,9 +2590,15 @@ const server = createServer(async (req, res) => {
       state.build = url.searchParams.get("id") ?? "0123456789abcdef";
       return send(res, 200, {});
     }
+    if (url.pathname === "/__e2e/remote") {
+      state.remote = remoteView(url.searchParams.get("state"));
+      return send(res, 200, {});
+    }
     if (url.pathname === "/__e2e/reset") {
+      state.remote = remoteView("starting");
       state.build = "0123456789abcdef";
       state.browserTab = null;
+      state.browserHeld = false;
       state.drafts = initialDrafts();
       state.schedules = initialSchedules();
       state.flows = initialFlows();
@@ -2698,7 +2735,7 @@ const server = createServer(async (req, res) => {
         { id: 41, title: "GitLab MR team/web!42: 權限檢查", body: "", status: "claimed", source: "thread", agent: "reviewer", untrusted: false, created: iso(-60), updated: iso(-12), chat_id: mr.view.id, chat_title: lead.view.title },
       );
       Object.assign(ci.view, { task_id: 40 });
-      Object.assign(mr.view, { task_id: 41, model: "opus", effort: "high" });
+      Object.assign(mr.view, { task_id: 41, model: "opus", turn_model: "opus", effort: "high" });
       return send(res, 200, {});
     }
     // 測試用：學習模式 seconds 秒後結束 (0：關閉)
@@ -2772,6 +2809,11 @@ const server = createServer(async (req, res) => {
       const id = "00000000-0000-4000-8000-000000000090";
       state.chats.push({ view: { ...t3.view, id, title: "查 limit 的用法", agent: "auto-1", state: "waiting", parent: t3.view.id, threads: 0, report: null, task_id: 51, permits: [{ ...t1.view.permits[0], request_id: randomUUID() }] }, events: [] });
       t3.view.threads = 1;
+      // ?deep=1：第 3 層
+      if (url.searchParams.get("deep") === "1") {
+        state.chats.push({ view: { ...t3.view, id: "00000000-0000-4000-8000-000000000091", title: "列出呼叫 limit 的端點", agent: "main", state: "running", parent: id, threads: 0, report: null, task_id: 52, permits: [] }, events: [] });
+        state.chats.at(-2).view.threads = 1;
+      }
       chatPush(t3, [{ kind: "notice", turn: 2, text: `thread:${id}:waiting\nthread:${id}:approval` }, { kind: "text", turn: 2, text: "等它查完再補留言。" }]);
       t1.view.task_id = 50;
       state.approvals = [

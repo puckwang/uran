@@ -2,7 +2,7 @@
 
 use uran_web_proto::usage::{
     TokenCounts, TraceCall, TraceResult, TraceTool, TraceView, UsageModel, UsageRange, UsageSession, UsageSessionArgs,
-    UsageSessionView, UsageTool, UsageView,
+    UsageSessionView, UsageSkill, UsageTool, UsageView,
 };
 
 use super::Context;
@@ -78,6 +78,18 @@ pub(super) fn usage_get(store: &Store, mask: &Masker, range: UsageRange) -> OpRe
                 tool: name(t),
                 count: (*c).min(u32::MAX as u64) as u32,
                 failures: (*f).min(u32::MAX as u64) as u32,
+            })
+            .collect(),
+        skills: st
+            .skills
+            .iter()
+            .map(|s| UsageSkill {
+                agent: name(&s.agent),
+                skill: name(&s.skill),
+                count: s.count.min(u32::MAX as u64) as u32,
+                typed: s.typed.min(u32::MAX as u64) as u32,
+                failures: s.failures.min(u32::MAX as u64) as u32,
+                last_ms: s.last_ms.max(0) as u64,
             })
             .collect(),
     })

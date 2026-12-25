@@ -44,6 +44,7 @@ pub mod oberon;
 mod policy;
 mod quota_resume;
 mod reload;
+mod remote;
 mod restart;
 pub(crate) mod schedules;
 mod self_tune;

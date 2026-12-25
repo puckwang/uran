@@ -159,5 +159,6 @@ const subscribe = (l: () => void) => {
   listeners.add(l);
   return () => void listeners.delete(l);
 };
-export const useSending = (chat: string): boolean => useSyncExternalStore(subscribe, () => sending.has(chat));
+export const isSending = (chat: string): boolean => sending.has(chat);
+export const useSending = (chat: string): boolean => useSyncExternalStore(subscribe, () => isSending(chat));
 export const useAttachments = (chat: string): readonly Attachment[] => useSyncExternalStore(subscribe, () => attachments(chat));

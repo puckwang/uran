@@ -245,6 +245,12 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 網頁連不到：Chromium 拒絕帶 `Origin` 的 WebSocket 與不是 IP 或 localhost 的 Host
     - 不要核准轉送這個 port：主機上的程式就能操作那個瀏覽器
     - 畫面由容器提供，agent 可以偽造；core 只收寬高有上限的 JPEG，前端只放進 `<img>`
+- **放寬：接手瀏覽器**：你在 [Agent 的瀏覽器](web/chats.md#接手瀏覽器)輸入的內容，Agent 讀得到
+    - 交還後讀得到頁面、密碼欄的值與 cookie，也能用你的登入狀態操作。只用測試帳號
+    - 暫停 Playwright 只防同時操作，不是安全邊界：agent 是同一個使用者，可以解除暫停，也能在你輸入時記錄
+    - 頁面、網址與畫面都由容器提供，可能是假的登入頁
+    - 容器不能自己開始接手：你按過「接手」，core 才認容器回報的狀態，也才送出你的輸入；按「交還」立即停止送出
+    - uran 不把輸入的內容寫進對話、稽核與 log；Agent 自己讀出來再寫進回覆或指令時，uran 認不得它是密碼，不會遮蔽
 - **SSH 主機可成為跳板**：主機允許轉發時，agent 可經它連到白名單以外的地方，且不在稽核內
     - 在 `authorized_keys` 加 `restrict,pty` 關閉；agent 在主機上能執行的程式仍可對外連線
     - agent 在那台主機上做的事不受 uran 限制，也沒有稽核
@@ -368,6 +374,8 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 帳號被盜的人可以對 Agent 下指令、回答 Tool 權限的詢問；沙箱、白名單、managed 的 deny 規則與 uran 的核准不變
     - 對話、Agent 的回覆與 tool 結果存在 Anthropic 的伺服器，不經過 uran 的秘密遮蔽
     - 連線由容器往 `api.anthropic.com`，不開 port，白名單不變
+    - 在 Agent 頁打開[遠端控制](cli/agents.md#在-webui-開啟)後 server 一直開著，帳號被盜時隨時可以操作；預設關閉，開啟時稽核記 `loosening`，Agent 不能自己開
+    - server 的輸出來自容器，不可信：WebUI 的連結只接受 `https://claude.ai/code` 開頭的網址，失敗原因與對話標題先遮蔽秘密並截短
     - `--remote` 不是開關：session 內隨時可用 `/remote-control`，managed 設定沒有關閉它
     - 開啟 Anthropic 的 Trusted Devices 可限制裝置；它需要 `agent.telemetry = true`
     - `--remote` 的 session 依 OAuth 的條款 (多人可觸發時不做 GitLab 任務)，但判斷靠 `X-Uran-Session`：同一個容器的程序可以從別的回合 (`list_agents`、`/proc/<pid>/environ`) 取得同一個 Agent 其他執行中 session 的 id 冒用，在 `--remote` 的期間以訂閱處理多人的 GitLab 任務。同「agent 身分可偽造」，只防誤操作
@@ -441,7 +449,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 只有任務回合處理 `untrusted` 任務的 session 不載入 C# LSP
     - 程式以 agent 的身分在容器內執行，受容器與 egress 的限制
 - **bot 觸發自己**：`bot_username` 加入觸發者 (`trigger_users`) 時，agent 的輸出會成為下一個 agent 的可信指示
-    - 這些輸出包括留言、MR 描述、觸發 label
+    - 這些輸出包括留言、MR 描述、觸發 label (`gitlab.label_any` 為 `allow` 時，agent 能不經核准加到範圍內任一 MR、Issue)
     - 被 prompt injection 時可能沿著任務鏈傳下去
     - 鏈超過 3 層需核准
     - GitLab 不會為自己的動作建立 To-Do：bot 帳號與使用者同一個時，只有 label 觸發有效
@@ -522,6 +530,16 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
         - 分支名稱含秘密、掃描不完整、命中太多處時不能核准，一律擋下
 - **掃不到的 commit 核准後可推**：宣告 UTF-8 以外的 `encoding` 或 header 讀不懂的 commit 不能確定掃得完整，每次都由使用者核准 (`auto` 與主對話都不能代替)
     - 核准綁定 commit 與掃不到的清單；仍掃原始 bytes，找得到 key 形狀時照樣擋下，已設定的秘密依 `gitlab.push_secrets`
+- **自動靜態掃描在 oberon 內解析不可信的程式碼**：ast-grep 或它的 parser 有漏洞時，MR 的作者可能在 oberon 的容器內執行程式
+    - 能碰到：workspace、mirror、只通往 GitLab (或 GitHub) 的 egress，以及同時執行的 git 的環境變數 (含這次請求的 token)
+    - 碰不到 oberon 的記憶體：主程序設為不可 dump，同 uid 的程序讀不到 `/proc/<pid>/mem` 與 `environ`
+    - 掃描在另一個程序：不帶環境變數，一次只掃一個，限 30 秒、1.5 GB 記憶體與暫存檔的大小，結束時停掉整個 process group；規則與程式唯讀
+    - 檔案以原始內容寫到私有暫存目錄，不執行 repo 的程式、不套用 `.gitattributes`、沒有 symlink
+    - 掃描時不執行 git：檔案可以湊成一個 bare repo，它的 config 能指定要執行的程式
+    - 結果只有類別、檔名與行號，core 重新驗證；格式不對時當成沒有掃描
+    - `gitlab.static_scan`、`github.static_scan` 可關閉
+- **自動靜態掃描的結果只是線索**：沒列出不代表安全。掃描失敗或逾時時照常 checkout 與 push，核准頁寫明沒有掃描
+- **寫給 AI 的指示只能標示，不能擋下**：`prompt` 只認得明顯的寫法，agent 直接讀 repo 的檔案時不經過掃描。真正的防線是核准關卡、權限與 egress 白名單
 - **merge 進來的內容可不掃** (`gitlab.push_merge_own_only`)：只略過從 GitLab 的分支走得到的 commit 與 merge commit 中和某個 parent 相同的內容
     - 那些內容已在 GitLab 上；其中的秘密不再回報
 - **push 與任務脫鉤**：agent 可經任何自己 claim 的 GitLab 任務，push 到自己登記的任何 repo 的專案

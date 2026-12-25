@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::agents::{Document, Name};
+use crate::agents::{Document, Effort, Model, Name, nullable};
 use crate::text::{Invalid, TaskTitle, check_text};
 use crate::wire::{Id, MAX_ID};
 
@@ -133,6 +133,11 @@ pub struct ChatStart {
     /// 使用者確認要開始不受信任的任務 (WebUI 的確認對話框)；只能與任務一起
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untrusted_ok: bool,
+    /// 這段對話的模型、effort；省略為 Agent 的設定。只能與文字一起
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<Model>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
 }
 
 #[derive(Deserialize)]
@@ -149,11 +154,18 @@ struct RawStart {
     chat_id: Option<ChatId>,
     #[serde(default)]
     untrusted_ok: bool,
+    #[serde(default)]
+    model: Option<Model>,
+    #[serde(default)]
+    effort: Option<Effort>,
 }
 
 impl<'de> Deserialize<'de> for ChatStart {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let r = RawStart::deserialize(d)?;
+        if r.task_id.is_some() && (r.model.is_some() || r.effort.is_some()) {
+            return Err(serde::de::Error::custom("model and effort only go with text"));
+        }
         // 訊息 (文字、檔案或兩者) 與任務恰好一個；接續的對話只能與任務一起
         let message = r.text.is_some() || !r.files.is_empty();
         match (message, &r.task_id, &r.chat_id) {
@@ -164,6 +176,8 @@ impl<'de> Deserialize<'de> for ChatStart {
                 task_id: None,
                 chat_id: None,
                 untrusted_ok: false,
+                model: r.model,
+                effort: r.effort,
             }),
             (false, Some(_), _) => Ok(ChatStart {
                 agent: r.agent,
@@ -172,6 +186,8 @@ impl<'de> Deserialize<'de> for ChatStart {
                 task_id: r.task_id,
                 chat_id: r.chat_id,
                 untrusted_ok: r.untrusted_ok,
+                model: None,
+                effort: None,
             }),
             _ => Err(serde::de::Error::custom(
                 "give either text or files, or task_id with an optional chat_id",
@@ -354,6 +370,36 @@ pub struct ChatRename {
     pub title: TaskTitle,
 }
 
+/// `chats.model`：這段對話之後的回合用的模型、effort。省略為不變，`null` 為 Agent 的設定；至少要有一個
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct ChatModel {
+    pub id: ChatId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<Option<Model>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Option<Effort>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawModel {
+    id: ChatId,
+    #[serde(default, deserialize_with = "nullable")]
+    model: Option<Option<Model>>,
+    #[serde(default, deserialize_with = "nullable")]
+    effort: Option<Option<Effort>>,
+}
+
+impl<'de> Deserialize<'de> for ChatModel {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let RawModel { id, model, effort } = RawModel::deserialize(d)?;
+        if model.is_none() && effort.is_none() {
+            return Err(serde::de::Error::custom("give model or effort"));
+        }
+        Ok(ChatModel { id, model, effort })
+    }
+}
+
 /// `chats.unqueue`：取消回合進行中排入的訊息 (還沒送達的)；`chats.send_now`：中斷回合、立即送出它
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -513,10 +559,13 @@ pub struct ChatView {
     /// agent 以 Task 工具 (TodoWrite、TaskCreate、TaskUpdate) 列出的計畫與進度
     #[serde(default)]
     pub plan: Option<PlanView>,
-    /// 最近一個回合實際使用的模型 (claude 的 init 回報；還沒有回合時為 None，Thread 為 `spawn_thread` 指定的)
+    /// 最近一個回合實際使用的模型 (claude 的 init 回報)；還沒有回合或剛改過時為 [`Self::turn_model`]
     #[serde(default)]
     pub model: Option<String>,
-    /// Thread 的 effort (`spawn_thread` 指定的；省略時為 None，用 Agent 的設定)
+    /// 這段對話指定的模型 (`chats.model`、`chats.start`、`spawn_thread`)；None 為 Agent 的設定
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_model: Option<String>,
+    /// 這段對話指定的 effort (同上)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     /// 等配額重置後續跑 (`docs/tasks.md`「配額用完後續跑」)；沒有等待時為 None
@@ -705,6 +754,130 @@ pub struct ImagePart {
     pub parts: u32,
 }
 
+/// `chats.browser_hold`：接手 (`true`，Agent 的瀏覽器操作停住) 或交還
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserHold {
+    pub id: ChatId,
+    pub hold: bool,
+}
+
+/// `chats.browser_input`：接手時的操作。`tab` 是使用者看到的分頁：已換成別頁時整批不做
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserInput {
+    pub id: ChatId,
+    pub tab: TabPick,
+    #[serde(deserialize_with = "input_events")]
+    pub events: Vec<InputEvent>,
+}
+
+/// 一次最多幾個操作
+pub const MAX_INPUT_EVENTS: usize = 64;
+/// 一次輸入的字數
+pub const MAX_INPUT_TEXT: usize = 2000;
+
+fn input_events<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<InputEvent>, D::Error> {
+    let v = Vec::<InputEvent>::deserialize(d)?;
+    if v.is_empty() || v.len() > MAX_INPUT_EVENTS {
+        return Err(serde::de::Error::custom("1 to 64 events"));
+    }
+    Ok(v)
+}
+
+/// 一個操作。座標是畫面寬高的萬分比
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+pub enum InputEvent {
+    Move { x: Ratio, y: Ratio },
+    Down { x: Ratio, y: Ratio, count: Clicks },
+    Up { x: Ratio, y: Ratio, count: Clicks },
+    Wheel { x: Ratio, y: Ratio, dx: Scroll, dy: Scroll },
+    Key { key: InputKey, shift: bool, ctrl: bool },
+    Text { text: InputText },
+}
+
+macro_rules! ranged {
+    ($(#[$doc:meta])* $name:ident, $t:ty, $range:expr) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+        #[serde(transparent)]
+        pub struct $name($t);
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                let v = <$t>::deserialize(d)?;
+                if $range.contains(&v) {
+                    Ok(Self(v))
+                } else {
+                    Err(serde::de::Error::custom("out of range"))
+                }
+            }
+        }
+    };
+}
+ranged! {
+    /// 0..=10000
+    Ratio, u16, 0..=10_000u16
+}
+ranged! {
+    /// 第幾下連點
+    Clicks, u8, 1..=3u8
+}
+ranged! {
+    /// 捲動的像素
+    Scroll, i16, -4000..=4000i16
+}
+
+/// 不是文字的按鍵 (文字以 `text` 送)
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum InputKey {
+    Enter,
+    Tab,
+    Backspace,
+    Delete,
+    Escape,
+    ArrowLeft,
+    ArrowRight,
+    ArrowUp,
+    ArrowDown,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    /// 只用於 Ctrl+A
+    #[serde(rename = "a")]
+    A,
+}
+
+impl std::fmt::Debug for InputKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("InputKey(..)")
+    }
+}
+
+/// 輸入的文字：可能是密碼，`Debug` 不顯示內容。控制字元只收換行與 tab
+#[derive(Serialize, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct InputText(String);
+
+impl std::fmt::Debug for InputText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("InputText(..)")
+    }
+}
+
+impl<'de> Deserialize<'de> for InputText {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        let chars = s.chars().count();
+        if chars == 0 || chars > MAX_INPUT_TEXT || s.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
+            return Err(serde::de::Error::custom("invalid text"));
+        }
+        Ok(Self(s))
+    }
+}
+
 /// 瀏覽器的一個分頁
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -727,6 +900,10 @@ pub struct BrowserView {
     pub shown: String,
     /// 使用者選了這個分頁；否則是最後開的
     pub picked: bool,
+    /// 使用者接手中：Agent 的瀏覽器操作停住
+    pub held: bool,
+    /// 可以接手：找得到操作這個瀏覽器的程式，停得住它
+    pub holdable: bool,
     pub width: u32,
     pub height: u32,
     /// JPEG 的標準 base64
@@ -789,6 +966,35 @@ mod tests {
     }
 
     #[test]
+    fn model_changes_only_what_is_given() {
+        let get = |s: &str| serde_json::from_str::<ChatModel>(&format!(r#"{{"id":"{ID}"{s}}}"#));
+        let a = get(r#","model":"claude-opus-5-5""#).unwrap();
+        assert_eq!(a.model.as_ref().unwrap().as_ref().unwrap().as_str(), "claude-opus-5-5");
+        assert_eq!(a.effort, None);
+        let b = get(r#","model":null,"effort":"max""#).unwrap();
+        assert_eq!(b.model, Some(None));
+        // 轉送給 core 時，省略與 null 仍分得開
+        for x in [a, b] {
+            let text = serde_json::to_string(&x).unwrap();
+            assert_eq!(serde_json::from_str::<ChatModel>(&text).unwrap(), x);
+        }
+        for bad in [
+            "",
+            r#","model":"-m""#,
+            r#","model":"Opus""#,
+            r#","effort":"none""#,
+            r#","x":1"#,
+        ] {
+            assert!(get(bad).is_err(), "{bad}");
+        }
+        let start = |s: &str| serde_json::from_str::<ChatStart>(&format!(r#"{{"agent":"main",{s}}}"#));
+        let s = start(r#""text":"hi","model":"opus","effort":"high""#).unwrap();
+        assert_eq!(s.model.unwrap().as_str(), "opus");
+        assert_eq!(s.effort.unwrap().as_str(), "high");
+        assert!(start(r#""task_id":3,"effort":"high""#).is_err(), "task");
+    }
+
+    #[test]
     fn upload_names_and_file_lists_are_strict() {
         let name = |s: &str| serde_json::from_value::<FileName>(serde_json::json!(s)).is_ok();
         for good in ["a.png", "螢幕截圖 2026.png", ".gitignore", "a..b", &"x".repeat(200)] {
@@ -823,6 +1029,44 @@ mod tests {
         let start = |s: String| serde_json::from_str::<ChatStart>(&s).is_ok();
         assert!(start(format!(r#"{{"agent":"main","files":["{ID}"]}}"#)));
         assert!(!start(format!(r#"{{"agent":"main","task_id":3,"files":["{ID}"]}}"#)));
+    }
+
+    #[test]
+    fn browser_input_is_strict_and_never_printed() {
+        let id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        let tab = "8D6F0A3C5E7B9124D0C1E2F3A4B5C6D7";
+        let read = |events: String| {
+            serde_json::from_str::<BrowserInput>(&format!(r#"{{"id":"{id}","tab":"{tab}","events":{events}}}"#))
+        };
+        let ok = r#"[{"type":"move","x":0,"y":10000},{"type":"down","x":1,"y":2,"count":2},{"type":"up","x":1,"y":2,"count":2},{"type":"wheel","x":1,"y":2,"dx":0,"dy":-120},{"type":"key","key":"Enter","shift":false,"ctrl":false},{"type":"text","text":"hunter2 密碼"}]"#;
+        let v = read(ok.into()).unwrap();
+        let shown = format!("{v:?}");
+        assert!(!shown.contains("hunter2") && !shown.contains("Enter"), "{shown}");
+        assert_eq!(
+            serde_json::to_value(&v.events).unwrap(),
+            serde_json::from_str::<serde_json::Value>(ok).unwrap()
+        );
+        let text = |s: &str| format!(r#"[{{"type":"text","text":{}}}]"#, serde_json::json!(s));
+        assert!(read(text(&"長".repeat(MAX_INPUT_TEXT))).is_ok());
+        let one = r#"{"type":"move","x":1,"y":1}"#;
+        for bad in [
+            "[]".to_string(),
+            format!("[{}]", vec![one; MAX_INPUT_EVENTS + 1].join(",")),
+            text(""),
+            text("a\u{1b}[31m"),
+            text("a\0"),
+            text(&"a".repeat(MAX_INPUT_TEXT + 1)),
+            r#"[{"type":"move","x":10001,"y":1}]"#.into(),
+            r#"[{"type":"move","x":-1,"y":1}]"#.into(),
+            r#"[{"type":"move","x":1,"y":1,"button":"right"}]"#.into(),
+            r#"[{"type":"down","x":1,"y":1,"count":0}]"#.into(),
+            r#"[{"type":"wheel","x":1,"y":1,"dx":0,"dy":4001}]"#.into(),
+            r#"[{"type":"key","key":"F12","shift":false,"ctrl":false}]"#.into(),
+            r#"[{"type":"key","key":"Enter","shift":false,"ctrl":false,"meta":true}]"#.into(),
+            r#"[{"type":"Runtime.evaluate","expression":"1"}]"#.into(),
+        ] {
+            assert!(read(bad.clone()).is_err(), "{}", &bad[..bad.len().min(80)]);
+        }
     }
 
     #[test]

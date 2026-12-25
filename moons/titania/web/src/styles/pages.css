@@ -4404,9 +4404,18 @@ a.ov-plain:hover {
 .ch-rows > li {
   position: relative;
 }
-/* Thread：縮排收在主對話底下 */
+/* Thread：依層級縮排在開它的對話底下，每一層一條直線 */
+.ch-nested {
+  --in: 26px;
+}
+.ch-nested.lv2 {
+  --in: 52px;
+}
+.ch-nested.lv3 {
+  --in: 78px;
+}
 .ch-nested .ch-row {
-  padding-left: 40px;
+  padding-left: calc(14px + var(--in));
   background: var(--bg);
 }
 .ch-nested .ch-row::before {
@@ -4415,7 +4424,8 @@ a.ov-plain:hover {
   left: 26px;
   top: 0;
   bottom: 0;
-  border-left: 2px solid var(--line);
+  width: calc(var(--in) - 24px);
+  background: repeating-linear-gradient(to right, var(--line) 0 2px, transparent 2px 26px);
 }
 .ch-tfold {
   position: absolute;
@@ -4465,6 +4475,7 @@ a.ov-plain:hover {
   flex-direction: column;
 }
 .ch-head {
+  position: relative;
   flex: none;
   display: flex;
   flex-wrap: wrap;
@@ -4723,53 +4734,250 @@ a.ov-plain:hover {
 .ch-bubble .ch-mention {
   background: var(--surface);
 }
-/* Agent 的選擇題 (AskUserQuestion) */
+/* Agent 的選擇題 (AskUserQuestion)：一次一題，多題時卡片下方露出疊著的兩張 */
 .ch-question {
   display: grid;
-  gap: 10px;
-  padding: 12px;
+  gap: 4px;
+}
+.ch-q-card {
+  position: relative;
+  /* 捲進畫面時讓出「回到最新」的高度 */
+  scroll-margin: 8px 0 64px;
+  display: grid;
+  gap: 8px;
+  padding: 16px;
   border: 1px solid var(--line);
-  border-radius: var(--radius);
+  border-radius: 12px;
   background: var(--surface);
+}
+.ch-q-card.stack {
+  margin-bottom: 12px;
+}
+.ch-q-card.stack::before,
+.ch-q-card.more::after {
+  content: "";
+  position: absolute;
+  height: 6px;
+  border: 1px solid var(--line);
+  border-top: 0;
+  border-radius: 0 0 12px 12px;
+  background: var(--surface);
+}
+.ch-q-card.stack::before {
+  inset: 100% 10px auto;
+}
+.ch-q-card.more::after {
+  inset: calc(100% + 6px) 20px auto;
 }
 .ch-q {
   display: grid;
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  border: 0;
+  gap: 4px;
   min-width: 0;
 }
-.ch-q > legend {
-  padding: 0;
-  margin-bottom: 6px;
-  font-weight: 600;
-  overflow-wrap: anywhere;
+.ch-q:focus {
+  outline: none;
 }
 .ch-q-h {
-  margin-right: 8px;
-  padding: 1px 6px;
-  border-radius: var(--radius);
-  background: var(--line2);
-  font-size: 12px;
-  font-weight: 500;
-}
-.ch-q-opts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.ch-q-other {
-  max-width: 480px;
-}
-.ch-q-desc {
-  margin: 0;
-  padding-left: 18px;
+  color: var(--dim);
   font-size: 13px;
 }
-.ch-q-note {
-  margin: 0;
+.ch-q-t {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ch-q-multi {
+  margin-left: 8px;
+  color: var(--dim);
   font-size: 12px;
+  font-weight: 400;
+}
+.ch-opts {
+  display: grid;
+  gap: 2px;
+  margin: 6px -8px 0;
+  padding: 0;
+  list-style: none;
+}
+.ch-opt {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+  padding: 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+button.ch-opt {
+  cursor: pointer;
+  transition: background-color var(--ease);
+}
+button.ch-opt:hover:not(:is(:disabled, [aria-disabled="true"])) {
+  background: var(--hover);
+}
+button.ch-opt:active:not(:is(:disabled, [aria-disabled="true"])) {
+  background: var(--active);
+}
+button.ch-opt:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.ch-opt-k {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius);
+  background: var(--pill);
+  color: var(--dim);
+  font-size: 13px;
+}
+.ch-opt[aria-pressed="true"] .ch-opt-k {
+  background: var(--pri);
+  color: var(--pri-fg);
+}
+.ch-opt-b {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding-top: 3px;
+  overflow-wrap: anywhere;
+}
+.ch-opt-r {
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: var(--radius);
+  background: var(--pri-bg);
+  color: var(--pri);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.ch-opt-d {
+  color: var(--dim);
+  font-size: 13px;
+}
+.ch-q-other {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--input-line);
+  border-radius: var(--radius);
+  background: var(--input);
+  color: var(--fg);
+  font: inherit;
+}
+.ch-q-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.ch-q-skip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.ch-q-skip:hover:not(:is(:disabled, [aria-disabled="true"])) {
+  background: var(--hover);
+}
+.ch-q-skip:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.ch-q-pager {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  color: var(--dim);
+  font-size: 13px;
+}
+.ch-asked > summary {
+  max-width: 100%;
+}
+.ch-asked-t {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ch-asked > .ch-q {
+  margin-top: 8px;
+}
+.ch-q-pager .icon-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+/* 標題列的稍後喚醒：在右側，選單向左展開；窄視窗與右分割對齊標題列，不超出畫面。數量多時選單內捲動 */
+.menu-wrap:has(> .ch-wakes) {
+  margin-left: auto;
+}
+.menu-wrap:has(> .ch-wakes) > .menu {
+  max-height: min(480px, 60vh);
+  overflow-y: auto;
+}
+.ch-side .menu-wrap:has(> .ch-wakes) {
+  position: static;
+}
+.ch-side .menu-wrap:has(> .ch-wakes) > .menu {
+  top: 100%;
+  right: 12px;
+}
+@media (max-width: 640px) {
+  .menu-wrap:has(> .ch-wakes) {
+    position: static;
+  }
+  .menu-wrap:has(> .ch-wakes) > .menu {
+    top: 100%;
+    right: 12px;
+  }
+}
+.ch-wakes {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--dim);
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ch-wakes:is(:hover, [aria-expanded="true"]) {
+  background: var(--hover);
+}
+.ch-wakes-i + .ch-wakes-i {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+.ch-wakes-t {
+  display: block;
+  max-width: 260px;
+  overflow: hidden;
+  color: var(--fg);
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 /* 瀏覽器畫面：在對話上方 */
 .ch-browser {
@@ -4839,6 +5047,37 @@ a.ov-plain:hover {
   border-radius: var(--radius);
   background: var(--surface);
   cursor: zoom-in;
+}
+
+.ch-browser-v.held {
+  position: relative;
+  cursor: default;
+  border-color: var(--pri);
+}
+
+.ch-browser-v.held:focus-within {
+  box-shadow: 0 0 0 2px var(--pri);
+}
+
+/* 收滑鼠、鍵盤與輸入法；蓋在畫面上，看不見 */
+.ch-browser-v.held textarea {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  resize: none;
+  cursor: default;
+  touch-action: none;
+}
+
+.ch-browser-held {
+  margin: 0;
+  color: var(--pri);
+  font-size: 12px;
 }
 
 .ch-browser-v.off {
@@ -4921,6 +5160,42 @@ a.ov-plain:hover {
 .ch-img-full img {
   max-width: 100%;
   height: auto;
+}
+
+/* 標註畫面 (components/Annotate) */
+.an {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.an-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.an-tools .sp {
+  flex: 1;
+}
+
+.an-v {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+}
+
+.an-v canvas {
+  max-width: 100%;
+  max-height: 100%;
+  border: 1px solid var(--line);
+  cursor: crosshair;
+  touch-action: none;
 }
 
 .ch-tool {
@@ -5122,8 +5397,9 @@ a.ov-plain:hover {
   font-size: 13px;
 }
 
-/* Agent 的頭像 (lib/agentColor：名稱固定對應一色；白字對比 ≥ 4.5) */
+/* Agent 的頭像 (lib/agentColor：選的顏色，沒選時名稱固定對應前 8 色之一；白字對比 ≥ 4.5) */
 .av {
+  background: var(--av);
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -5143,29 +5419,79 @@ a.ov-plain:hover {
   height: 20px;
   font-size: 11px;
 }
+.av-lg {
+  width: 48px;
+  height: 48px;
+  font-size: 22px;
+}
+/* 只有圖示：沒有底色，顏色在圖示上；深色主題用較亮的 --av-d */
+.av-plain {
+  background: none;
+  color: light-dark(var(--av), var(--av-d));
+}
 .av-0 {
-  background: #1d4ed8;
+  --av: #1d4ed8;
+  --av-d: #60a5fa;
 }
 .av-1 {
-  background: #6d28d9;
+  --av: #6d28d9;
+  --av-d: #a78bfa;
 }
 .av-2 {
-  background: #a21caf;
+  --av: #a21caf;
+  --av-d: #e879f9;
 }
 .av-3 {
-  background: #be123c;
+  --av: #be123c;
+  --av-d: #fb7185;
 }
 .av-4 {
-  background: #c2410c;
+  --av: #c2410c;
+  --av-d: #fb923c;
 }
 .av-5 {
-  background: #a16207;
+  --av: #a16207;
+  --av-d: #fbbf24;
 }
 .av-6 {
-  background: #15803d;
+  --av: #15803d;
+  --av-d: #4ade80;
 }
 .av-7 {
-  background: #0f766e;
+  --av: #0f766e;
+  --av-d: #2dd4bf;
+}
+.av-8 {
+  --av: #4338ca;
+  --av-d: #818cf8;
+}
+.av-9 {
+  --av: #0369a1;
+  --av-d: #38bdf8;
+}
+.av-10 {
+  --av: #0e7490;
+  --av-d: #22d3ee;
+}
+.av-11 {
+  --av: #4d7c0f;
+  --av-d: #a3e635;
+}
+.av-12 {
+  --av: #be185d;
+  --av-d: #f472b6;
+}
+.av-13 {
+  --av: #b91c1c;
+  --av-d: #f87171;
+}
+.av-14 {
+  --av: #78350f;
+  --av-d: #d6a77a;
+}
+.av-15 {
+  --av: #475569;
+  --av-d: #94a3b8;
 }
 /* 狀態外框 (對話清單、Thread)：顏色見 base.css 的 --st-*；執行中藍並轉圈、等你琥珀、完成綠、閒置黑 (深色主題為淺灰)、封存灰、失敗紅 */
 .av-ring {
@@ -5407,6 +5733,68 @@ a.ov-plain:hover {
   border: 1px solid var(--line);
   border-radius: var(--radius);
   color: var(--dim);
+}
+/* 模型與思考深度：選單對齊輸入框的左緣 (按鈕的位置隨 Agent 名稱變)，窄螢幕才不超出畫面 */
+.cmp-tools {
+  position: relative;
+}
+.cmp-tools .menu-wrap {
+  position: static;
+  min-width: 0;
+}
+.cmp-tools .menu {
+  left: 0;
+  right: auto;
+  max-width: 100%;
+}
+.cmp-model {
+  max-width: 100%;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: none;
+  color: var(--dim);
+  font-size: 12px;
+  cursor: pointer;
+}
+.cmp-model > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cmp-model:hover,
+.cmp-model[aria-expanded="true"] {
+  background: var(--hover);
+  color: var(--fg);
+}
+.cmp-model-g {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+.cmp-model-g .menu-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  /* 觸控時 ⓘ 較高：兩欄的選項仍對齊 */
+  height: 28px;
+}
+/* 新對話：輸入框在可捲動的內容中間，往上開會被標題列蓋住而捲不到 */
+.ch-new-b .cmp-tools .menu.up {
+  top: calc(100% + 6px);
+  bottom: auto;
+}
+.cmp-model-o {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .cmp-send {
   flex: none;
@@ -6737,24 +7125,54 @@ button.co-tc-n:hover {
 }
 
 /* Agent 頭像的圖示選擇 */
-.ag-icons {
+.ag-name,
+.ag-look-v {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.ag-picks {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px;
+  max-width: 760px;
 }
-.ag-icon {
+.ag-pick {
+  position: relative;
   display: inline-flex;
-  padding: 4px;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  height: 40px;
   border: 2px solid transparent;
-  border-radius: 50%;
-  background: none;
+  border-radius: var(--radius);
+}
+.ag-pick input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
   cursor: pointer;
 }
-.ag-icon:hover {
-  border-color: var(--line);
+.ag-pick:hover {
+  background: var(--hover);
 }
-.ag-icon.on {
+.ag-pick:has(:checked) {
   border-color: var(--pri);
+}
+.ag-pick:has(:focus-visible) {
+  outline: 2px solid var(--pri);
+  outline-offset: 2px;
+}
+/* 只有圖示時，色票與圖示同色 (深色主題較亮) */
+.ag-look.plain .ag-pick .av:empty {
+  background: light-dark(var(--av), var(--av-d));
+}
+.ag-auto {
+  padding: 0 6px;
+  font-size: 13px;
 }
 
 /* 全部對話的已封存群組 (預設收合) */
@@ -7166,6 +7584,40 @@ button.co-tc-n:hover {
 .mode-v > .field {
   margin: 0;
   min-width: 120px;
+}
+
+.mode-risk {
+  margin: 0;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--warn);
+}
+
+/* 狀態之下的一行：要做的事、失敗的原因 */
+.mode-do {
+  flex: 1 1 100%;
+  line-height: 22px;
+  overflow-wrap: anywhere;
+}
+
+.mode-list {
+  flex: 1 1 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mode-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  line-height: 24px;
+}
+
+.mode-list .dim {
+  flex: none;
 }
 
 .mode-chips {

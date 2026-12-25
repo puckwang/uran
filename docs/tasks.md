@@ -110,7 +110,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - 這類關卡是改 CI 的 push 與 approve
 - **GitLab tools**：只能用在自己 claim 中的 GitLab 任務
     - 例外：`read_mr`、`read_issue`、`search_code` 與清單 (`gitlab_list`) 讀範圍內的內容不需要任務
-    - 例外：`comment_on` 對範圍內任一 MR、Issue 留言，依 `gitlab.comment_any`，預設每則核准
+    - 例外：`comment_on` 對範圍內任一 MR、Issue 留言，依 `gitlab.comment_any`，預設每則核准；`label_on` 改它們的 label，依 `gitlab.label_any`，預設每次核准
     - 每個呼叫的結果寫一筆主機稽核 `gitlab`，見[欄位](configuration.md#稽核)
     - 留言、MR 描述先比對已知秘密與 key 形狀 (與 push 同一份)，命中就拒絕；`gitlab.push_key_shapes = notify` 不影響留言
         - 你在 WebUI 寫的文字含 key 形狀時改為[確認後可送](web/gitlab.md#內容像金鑰)；已知秘密照樣拒絕
@@ -187,7 +187,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - 套用前，存檔的 GitLab 收緊已立即生效，見 [GitLab 設定](gitlab/configuration.md)
     - 全域鎖 `state/uran.lock` 與 `state/daemon.pid` 是檔案鎖：持有的程序結束 (含當機、重開機) 時自動釋放
     - session 紀錄 `state/sessions/<pid>`：pid 存在且在紀錄寫入前就已啟動才算執行中 (殘留紀錄的 pid 被重用時不算)
-    - Remote Control 的紀錄 `state/remote/<session id>`：uran 執行期間持有它的檔案鎖；鎖已釋放而紀錄還在時，daemon 每 10 秒停止容器內留下的 server，確認停止且超過 60 秒才刪除紀錄
+    - Remote Control 的紀錄 `state/remote/<session id>`：uran 執行期間持有它的檔案鎖；鎖已釋放而紀錄還在時，daemon 每 10 秒停止容器內留下的 server，確認停止且超過 60 秒才刪除紀錄。Agent 頁開啟的遠端控制由 daemon 自己持有，閒置時沒有 session 紀錄，最近 10 分鐘有遠端的對話才寫
     - 只有 binary 改變而任務回合仍在執行時不重啟，改為警告
     - 寫進 log 的衛星 stderr 與錯誤訊息，先清除控制字元與 bidi
     - 回給 agent 的錯誤含資料目錄、`$HOME` 或 workspace 的路徑時，只回通用訊息，細節只在 log
@@ -232,9 +232,11 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
 claude (agent 容器) ─hook─▶ sh /opt/uran/hooks/report ─POST /hook─▶ miranda ─▶ core ─▶ tasks.db usage ─▶ WebUI 的 Agent 面板
 ```
 
-- **hook**：managed-settings 的 `PostToolUse`、`PostToolUseFailure`、`Stop`、`SubagentStop` 執行 `sh /opt/uran/hooks/report`
+- **hook**：managed-settings 的 `PostToolUse`、`PostToolUseFailure`、`UserPromptExpansion`、`Stop`、`SubagentStop` 執行 `sh /opt/uran/hooks/report`
     - 腳本唯讀掛載，timeout 5 秒
 - **回報**：tool 的使用，`Skill` tool 另帶 skill 名稱
+    - 使用者輸入 `/名稱` 用的 skill 與自訂指令 (`UserPromptExpansion`)：只送名稱，不送後面的參數；MCP prompt 與內建指令 (`/compact` 等) 不算。WebUI 對話中清單上的 `/名稱` ([對話的 `/` 指令](web/chats.md#-指令)) 也算，不在清單上的當一般文字送出，不算
+    - 名稱含 `[A-Za-z0-9_.:@/-]` 以外的字元 (例如中文) 時不計入 skill
     - 每回合的 token 與 model；回合中換了 model 時每段各一筆 (`turn` 的數量跟著增加)
     - 同一個 API 回應 (`message.id`) 只算一次：已送出的 id 依 Claude Code session 記在 agent home (主對話與 subagent 共用)，已讀行數遺失、transcript 被重寫或複製 (resume 的 subagent) 時不重送；90 天沒用到的清單會刪除
     - Claude Code 的 session id (`claude_session`)：WebUI 對話每回合是新的 uran session (`URAN_SESSION`)，用量分析以它合併同一段對話

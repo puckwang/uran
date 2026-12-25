@@ -116,6 +116,8 @@ pub enum Route {
     ChatsDiff,
     ChatsImage,
     ChatsBrowser,
+    ChatsBrowserHold,
+    ChatsBrowserInput,
     ChatsThreads,
     ChatsStart,
     ChatsSend,
@@ -125,6 +127,7 @@ pub enum Route {
     ChatsClose,
     ChatsReopen,
     ChatsRename,
+    ChatsModel,
     ChatsUnqueue,
     ChatsSendNow,
     ChatsCommands,
@@ -228,13 +231,13 @@ impl Route {
             | MarketBrowse | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview | SystemApply
             | ForwardStart | ForwardDb | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck
             | SessionsRevoke | Stream | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend
-            | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsUnqueue | ChatsSendNow | ChatsUpload
-            | ChatsPermit | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | PermissionsSet
-            | ReposRemove | MirrorsDelete | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen
-            | SchedulesSave | SchedulesAct | SshScan | FlowsSave | FlowsRemove | FlowsStart | FlowsAct | SshAdd
-            | SshRemove | EnvSecretsSet | EnvSecretsUnset | SystemRestart | EnvComponentsSave
-            | EnvComponentVersions | EnvComponentsCheck | ConfirmationsAct | ConfirmationsChange | ChatsResumeNow
-            | ChatsResumeCancel | SystemUpdateClaude => Method::POST,
+            | ChatsBrowserHold | ChatsBrowserInput | ChatsStop | ChatsClose | ChatsReopen | ChatsRename
+            | ChatsModel | ChatsUnqueue | ChatsSendNow | ChatsUpload | ChatsPermit | UpstreamsAdd | UpstreamsRemove
+            | UpstreamsOrder | UpstreamsRedirect | PermissionsSet | ReposRemove | MirrorsDelete | MigrationsApply
+            | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct | SshScan | FlowsSave
+            | FlowsRemove | FlowsStart | FlowsAct | SshAdd | SshRemove | EnvSecretsSet | EnvSecretsUnset
+            | SystemRestart | EnvComponentsSave | EnvComponentVersions | EnvComponentsCheck | ConfirmationsAct
+            | ConfirmationsChange | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude => Method::POST,
             _ => Method::GET,
         }
     }
@@ -260,6 +263,8 @@ impl Route {
             Route::TaskDispatch => DISPATCH_BODY,
             // 對話的文字 64 KiB (跳脫後最多約兩倍)
             Route::ChatsStart | Route::ChatsSend => DOCUMENT_BODY,
+            // 64 個操作，文字 2000 字
+            Route::ChatsBrowserInput => CONFIG_BODY,
             // 排程的文字 8 KiB
             Route::SchedulesSave => DISPATCH_BODY,
             Route::FlowsSave | Route::FlowsAct => FLOW_BODY,
@@ -283,7 +288,7 @@ impl Route {
     }
 
     /// 成功後會改變畫面資料的 POST：即時更新的 topic 立即重取。
-    /// 不含登出類 (不影響資料) 與只讀取的 POST (加入與更新的預覽、列出 marketplace)
+    /// 不含登出類、接手瀏覽器 (不影響資料) 與只讀取的 POST (加入與更新的預覽、列出 marketplace)
     pub fn changes_data(self) -> bool {
         use Route::*;
         self.method() == Method::POST
@@ -297,6 +302,8 @@ impl Route {
                     | ClaudeAdd
                     | ClaudeUpdate
                     | MarketBrowse
+                    | ChatsBrowserHold
+                    | ChatsBrowserInput
                     | SshScan
                     | EnvComponentVersions
                     | EnvComponentsCheck
@@ -398,7 +405,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 135] = [
+pub const FIXED: [(&str, Route); 138] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -490,6 +497,8 @@ pub const FIXED: [(&str, Route); 135] = [
     ("/api/chats/diff", Route::ChatsDiff),
     ("/api/chats/image", Route::ChatsImage),
     ("/api/chats/browser", Route::ChatsBrowser),
+    ("/api/chats/browser/hold", Route::ChatsBrowserHold),
+    ("/api/chats/browser/input", Route::ChatsBrowserInput),
     ("/api/chats/threads", Route::ChatsThreads),
     ("/api/chats/start", Route::ChatsStart),
     ("/api/chats/send", Route::ChatsSend),
@@ -499,6 +508,7 @@ pub const FIXED: [(&str, Route); 135] = [
     ("/api/chats/close", Route::ChatsClose),
     ("/api/chats/reopen", Route::ChatsReopen),
     ("/api/chats/rename", Route::ChatsRename),
+    ("/api/chats/model", Route::ChatsModel),
     ("/api/chats/unqueue", Route::ChatsUnqueue),
     ("/api/chats/send-now", Route::ChatsSendNow),
     ("/api/chats/commands", Route::ChatsCommands),

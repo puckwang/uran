@@ -1,0 +1,51 @@
+# 不是程式語言的檔案：CI 設定 (YAML)、package.json (JSON)。id 的第一段是 uran-sinks 的類別。
+# shell、Dockerfile、`curl … | sh`、看不見的字元與寫死的秘密以文字比對，在 uran-sinks 內。
+# GitHub Actions：把外部可控的事件內容組進指令 (script injection)
+id: supply-yaml-injection
+language: Yaml
+rule:
+  any: [{ kind: block_mapping_pair }, { kind: flow_pair }]
+  all:
+    - has: { field: key, regex: '^["'']?(run|script)["'']?$' }
+    - has: { field: value, regex: '(?i)\$\{\{([^}]|\}[^}])*(github(\.|\[["''])event(\.|["'']?\]?\[["'']|["'']\]\.)(issue|pull_request|comment|review|discussion|head_commit|commits|pages|workflow_run|inputs|client_payload|release|label|milestone|ref)\b|github(\.|\[["''])event(["'']\])?\s*[^\w.\[\]"'']|github(\.|\[["''])(head_ref|ref_name|ref)\b|\binputs(\.|\[))' }
+---
+# 以有權限的 token 處理他人 PR 的觸發條件
+id: supply-yaml-trigger
+language: Yaml
+rule:
+  any:
+    - any: [{ kind: block_mapping_pair }, { kind: flow_pair }]
+      has: { field: key, regex: '^["'']?(pull_request_target|workflow_run)["'']?$' }
+    - any: [{ kind: block_mapping_pair }, { kind: flow_pair }]
+      all:
+        - has: { field: key, regex: '^["'']?on["'']?$' }
+        - has: { field: value, kind: flow_node, regex: '\b(pull_request_target|workflow_run)\b' }
+    - { kind: block_sequence_item, regex: '^-\s*["'']?(pull_request_target|workflow_run)["'']?$' }
+---
+# 沒有以 commit SHA 或 digest 固定的第三方 action (actions/、github/ 與同一個 repo 的不列)
+id: supply-yaml-action
+language: Yaml
+rule:
+  any: [{ kind: block_mapping_pair }, { kind: flow_pair }]
+  all:
+    - has: { field: key, regex: '^["'']?uses["'']?$' }
+    - has: { field: value, not: { regex: '^["'']?(\./|(actions|github)/|[^@]+@([0-9a-f]{40}|sha256:[0-9a-f]{64})["'']?$)' } }
+---
+# GitLab CI 引入其他網站的設定
+id: supply-yaml-include
+language: Yaml
+rule:
+  any: [{ kind: block_mapping_pair }, { kind: flow_pair }]
+  all:
+    - has: { field: key, regex: '^["'']?(remote|include)["'']?$' }
+    - has: { field: value, regex: '^["'']?https?://|(^\[|,|(^|\n)\s*-)\s*["'']?https?://' }
+---
+# 安裝套件時自動執行的 script
+id: supply-json-scripts
+language: Json
+rule:
+  kind: pair
+  all:
+    - has: { field: key, regex: '^"(preinstall|install|postinstall|prepare|preprepare|postprepare)"$' }
+    - has: { field: value, kind: string }
+    - inside: { kind: object, inside: { kind: pair, has: { field: key, regex: '^"scripts"$' } } }

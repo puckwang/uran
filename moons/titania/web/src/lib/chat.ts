@@ -445,13 +445,13 @@ export const canClose = (state: string) => state === "idle" || state === "review
 export const canReopen = (state: string) => state === "closed";
 
 /** 主對話查看、指揮 Thread 的 tool (`spawn_thread` 不算：它的結果下方有 Thread 的連結) */
-const THREAD_OPS = new Set(["mcp__uran__read_thread", "mcp__uran__message_thread", "mcp__uran__list_threads", "mcp__uran__close_thread", "mcp__uran__list_peers", "mcp__uran__send_peer", "mcp__uran__read_peers"]);
+const THREAD_OPS = new Set(["mcp__uran__read_thread", "mcp__uran__message_thread", "mcp__uran__stop_thread", "mcp__uran__list_threads", "mcp__uran__close_thread", "mcp__uran__list_peers", "mcp__uran__send_peer", "mcp__uran__read_peers"]);
 
 /** 主對話中預設折疊的項目：成功的 Thread 操作 tool */
 export const quietItem = (it: Item): boolean => it.kind === "tool" && THREAD_OPS.has(it.tool) && !it.result?.error;
 
-/** core 記的使用者停止 (chat.rs 的 `STOPPED_BY_USER`)；claude 自己寫的回合結束一定有時間，不會誤認 */
-export const stoppedItem = (it: Item | undefined): boolean => it?.kind === "end" && !it.error && it.durationMs === null && it.text === "stopped by the user";
+/** core 記的使用者、主對話停止 (chat.rs 的 `STOPPED_BY_USER`、`STOPPED_BY_COORDINATOR`)；claude 自己寫的回合結束一定有時間，不會誤認 */
+export const stoppedItem = (it: Item | undefined): boolean => it?.kind === "end" && !it.error && it.durationMs === null && (it.text === "stopped by the user" || it.text === "stopped by the coordinator chat");
 
 /** 不顯示的項目：正常的「回合結束」(失敗與你停止的回合照常顯示) */
 export const hiddenItem = (it: Item): boolean => it.kind === "end" && !it.error && !stoppedItem(it);
@@ -580,9 +580,13 @@ export function notedConfirmation(it: Item): { id: number; question: string; ans
 export interface Question {
   question: string;
   header: string;
-  options: { label: string; description: string }[];
+  /** recommended：label 結尾標了 (Recommended) 或 (推薦)，標記已移除 */
+  options: { label: string; description: string; recommended: boolean }[];
   multiSelect: boolean;
 }
+
+/** label 結尾的推薦標記 */
+const RECOMMENDED = /\s*[(（](?:recommended|推薦|建議)[)）]$/iu;
 
 /** 選擇題的上限：題數、每題的選項數、每段文字的字元數 (超過時不顯示成選項，照一般 tool 呼叫顯示) */
 const MAX_QUESTIONS = 4;
@@ -624,7 +628,14 @@ export function askQuestions(it: Item): Question[] | null {
       const label = text((o as Record<string, unknown>).label, true);
       const description = text((o as Record<string, unknown>).description, false);
       if (label === null || description === null || opts.some((x) => x.label === label)) return null;
-      opts.push({ label, description });
+      opts.push({ label, description, recommended: false });
+    }
+    // Claude Code 請 Agent 在推薦的選項後面加 (Recommended)：改成標籤；拿掉後是空的或與別的選項相同時照原文
+    for (const o of opts) {
+      const bare = o.label.replace(RECOMMENDED, "");
+      if (bare === o.label || bare === "" || opts.some((x) => x.label === bare)) continue;
+      o.label = bare;
+      o.recommended = true;
     }
     out.push({ question: qt, header: ht, options: opts, multiSelect: multiSelect === true });
   }
@@ -667,6 +678,18 @@ export function withOther(picks: readonly string[], multiSelect: boolean, other:
   const t = clean(other.replace(/\s+/gu, " ")).trim();
   if (t === "" || Array.from(t).length > MAX_OTHER_CHARS) return multiSelect ? [...picks] : [];
   return multiSelect ? [...picks.filter((p) => p !== t), t] : [t];
+}
+
+/** 略過的題目送出的文字 */
+export const SKIPPED = "略過 (不回答)";
+
+/** 從 at 往後 (到底後從頭) 第一個還沒答的題目；其他題都答了為 null */
+export function nextOpen(answers: readonly (readonly string[])[], at: number): number | null {
+  for (let k = 1; k < answers.length; k++) {
+    const i = (at + k) % answers.length;
+    if (answers[i]!.length === 0) return i;
+  }
+  return null;
 }
 
 /** 回答的訊息：每題一行「題目：選項」(複選以「、」連接)；有題目沒選的不送 (null) */
@@ -747,15 +770,15 @@ export function sideRoom(total: number): number {
   return Math.min(SIDE_WIDTH.max, Math.floor(Math.max(total / 2, total - MAIN_MIN)));
 }
 
-/** 清單的一組：對話與縮排收在它底下的 Thread (依清單原本的順序) */
+/** 清單的一組：對話與縮排收在它底下的 Thread，每段緊接在開它的那段之後；`level` 從 1 開始 (同一層依清單原本的順序) */
 export interface ChatGroup<T> {
   chat: T;
-  threads: T[];
+  threads: { chat: T; level: number }[];
 }
 
 /**
- * 把 Thread 收到主對話底下：主對話在清單上時，它的 Thread (含下層的) 移到最上層的主對話底下 (保留原本的相對順序)；
- * 主對話不在清單上 (已封存、被篩掉) 的 Thread 留在原位
+ * 把 Thread 收到開它的對話底下：上一層在清單上時移到它底下，下層的再往下一層；
+ * 上一層不在清單上 (已封存、被篩掉) 的 Thread 留在原位
  */
 export function nestThreads<T extends { id: string; parent?: string | null }>(rows: T[]): ChatGroup<T>[] {
   const by = new Map(rows.map((r) => [r.id, r]));
@@ -769,16 +792,21 @@ export function nestThreads<T extends { id: string; parent?: string | null }>(ro
     }
     return r;
   };
-  const groups = new Map<string, ChatGroup<T>>();
-  const under: [string, T][] = [];
+  const tops: T[] = [];
+  const under = new Map<string, T[]>();
   for (const r of rows) {
-    const top = topOf(r);
-    if (top === r) groups.set(r.id, { chat: r, threads: [] });
-    else under.push([top.id, r]);
+    if (topOf(r) === r) tops.push(r);
+    else under.set(r.parent!, [...(under.get(r.parent!) ?? []), r]);
   }
-  for (const [id, r] of under) groups.get(id)?.threads.push(r);
-  return [...groups.values()];
+  const below = (id: string, level: number): ChatGroup<T>["threads"] => (under.get(id) ?? []).flatMap((chat) => [{ chat, level }, ...below(chat.id, level + 1)]);
+  return tops.map((chat) => ({ chat, threads: below(chat.id, 1) }));
 }
+
+/** 一組放在未封存：對話本身或任何一段 Thread 還沒封存 (主對話封存時，回合中的 Thread 會留到結束，期間可能等你回答) */
+export const groupOpen = (g: ChatGroup<{ state: string }>): boolean => g.chat.state !== "closed" || g.threads.some((t) => t.chat.state !== "closed");
+
+/** 縮排的 class：第 1 層只有 `base`，更下層另加 `lv2`、`lv3` (層數最多 3) */
+export const levelClass = (base: string, level: number): string => (level < 2 ? base : `${base} lv${Math.min(level, 3)}`);
 
 /** Thread 通知的狀態：Thread 進入的狀態，或 `approval` (請求主對話代為核准) */
 export type WakeState = "waiting" | "review" | "idle" | "failed" | "approval";

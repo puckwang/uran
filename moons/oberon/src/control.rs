@@ -84,6 +84,9 @@ struct CheckoutArgs {
     /// fetch_discussion：另寫 `CONTEXT-untrusted.md`
     #[serde(default)]
     include_untrusted: bool,
+    /// MR 的 checkout：自動靜態掃描 (`gitlab.static_scan`)
+    #[serde(default)]
+    static_scan: bool,
 }
 
 #[derive(Deserialize)]
@@ -760,6 +763,17 @@ struct IssueArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct SetLabelsArgs {
+    /// `mr` 或 `issue`
+    kind: String,
+    project_id: u64,
+    iid: u64,
+    add_labels: Vec<String>,
+    remove_labels: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct MrUpdateArgs {
     project_id: u64,
     iid: u64,
@@ -827,6 +841,9 @@ pub(crate) struct PushArgs {
     /// merge 進來、已在 GitLab 上的內容不掃 (`gitlab.push_merge_own_only`；沒有這個欄位時全部掃)
     #[serde(default)]
     merge_own_only: bool,
+    /// 自動靜態掃描 (`gitlab.static_scan`)
+    #[serde(default)]
+    static_scan: bool,
 }
 
 #[derive(Deserialize)]
@@ -862,10 +879,20 @@ pub fn valid_label(l: &str) -> bool {
         && !l.chars().any(|c| crate::is_unsafe(c) || c == '\n')
 }
 
-/// issue_update 的 label：合計最多 [`MAX_LABELS`] 個。
+/// issue_update、set_labels 的 label：合計最多 [`MAX_LABELS`] 個。
 pub fn check_labels(add: &[String], remove: &[String]) -> Result<(), String> {
     if add.len() + remove.len() > MAX_LABELS || !add.iter().chain(remove).all(|l| valid_label(l)) {
         return Err(format!("at most {MAX_LABELS} valid labels"));
+    }
+    Ok(())
+}
+
+/// 要加的 label 都已在專案 (含上層群組)：GitLab 遇到不存在的會自動建立，所以先查
+async fn require_labels(gl: &GitLab, project: u64, add: &[String]) -> Result<(), String> {
+    for l in add {
+        if !gl.label_exists(project, l).await? {
+            return Err(format!("label {:?} does not exist in the project", clean(l, 255, true)));
+        }
     }
     Ok(())
 }
@@ -879,7 +906,7 @@ const MAX_DRAFT_TEXT: usize = 10_000;
 pub(crate) const NOT_INITIALIZED: &str = "not initialized";
 
 /// 寫入 GitLab 的 op：其中所有 API 呼叫共用一個總期限 [`crate::gitlab::SEND_BUDGET`] (core 以 `COMMENT_TIMEOUT` 等待，較長)
-const SHARED_DEADLINE_OPS: [&str; 11] = [
+const SHARED_DEADLINE_OPS: [&str; 13] = [
     "web_update",
     "comment",
     "comment_check",
@@ -889,6 +916,8 @@ const SHARED_DEADLINE_OPS: [&str; 11] = [
     "draft_publish",
     "draft_delete",
     "issue_update",
+    "set_labels",
+    "set_labels_check",
     "mr_update",
     "create_mr",
 ];
@@ -909,14 +938,15 @@ fn budget(op: &str, args: &Value) -> Option<Duration> {
     SHARED_DEADLINE_OPS.contains(&op).then_some(crate::gitlab::SEND_BUDGET)
 }
 
-/// 回覆的一行。`retry: true`：確定沒有改動 GitLab，core 可以重試 (只用於只有一次寫入、寫入在最後的 `comment`：
+/// 回覆的一行。`retry: true`：確定沒有改動 GitLab，core 可以重試 (只用於只有一次寫入、寫入在最後的 `comment`、`set_labels`：
 /// 未初始化，或 GitLab 的錯誤以 [`crate::gitlab::NOT_SENT`] 開頭)。
 /// 結果超過一行的上限時改回錯誤：core 讀到太長的行會中斷整條連線，其他等待中的請求也一起失敗
 fn reply_line(id: u64, op: &str, reply: Result<Value, String>) -> String {
     let line = match reply {
         Ok(result) => json!({"id": id, "ok": true, "result": result}),
         Err(e) => {
-            let retry = op == "comment" && (e == NOT_INITIALIZED || e.starts_with(crate::gitlab::NOT_SENT));
+            let retry = matches!(op, "comment" | "set_labels")
+                && (e == NOT_INITIALIZED || e.starts_with(crate::gitlab::NOT_SENT));
             let mut line = json!({"id": id, "ok": false, "error": e});
             if retry {
                 line["retry"] = json!(true);
@@ -1230,6 +1260,7 @@ pub struct Link {
     pub stage: PathBuf,
     /// 唯讀 mirror (`/mirrors`：oberon 可寫、agent 唯讀)
     pub mirrors: Mirrors,
+    tools: crate::sinks::Tools,
     pub git: Git,
     /// 進行中的 checkout、clone、push (同一目的地同時只有一個)
     inflight: Mutex<std::collections::HashSet<String>>,
@@ -1300,6 +1331,7 @@ impl Link {
             workspace,
             stage,
             mirrors: Mirrors::new(mirrors),
+            tools: Default::default(),
             git,
             inflight: Mutex::new(Default::default()),
             fetched: Mutex::new(Default::default()),
@@ -1319,6 +1351,7 @@ impl Link {
             root: &self.workspace,
             stage: &self.stage,
             mirrors: &self.mirrors,
+            tools: &self.tools,
         }
     }
 
@@ -1495,6 +1528,7 @@ impl Link {
                 allow_unscannable: a.allow_unscannable.as_deref(),
                 ci_merge_base: a.ci_merge_base,
                 merge_own_only: a.merge_own_only,
+                static_scan: a.static_scan,
             },
         )
         .await;
@@ -1577,6 +1611,7 @@ impl Link {
                     iid: a.iid,
                     repo: a.repo.as_deref(),
                     note: a.note_id,
+                    static_scan: a.static_scan,
                 };
                 let out = if req.op == "checkout" {
                     checkout::run(&r.gl, &r.cfg, &self.env(), &creq).await.map(|c| json!(c))
@@ -2580,12 +2615,34 @@ impl Link {
                     return Err("nothing to update".into());
                 }
                 checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
-                for l in &a.add_labels {
-                    if !r.gl.label_exists(a.project_id, l).await? {
-                        return Err(format!("label {:?} does not exist in the project", clean(l, 255, true)));
-                    }
-                }
+                require_labels(&r.gl, a.project_id, &a.add_labels).await?;
                 r.gl.update_issue(a.project_id, a.iid, &a.add_labels, &a.remove_labels, state)
+                    .await?;
+                Ok(json!({"updated": true}))
+            }
+            // `set_labels_check` 同樣的參數與檢查，不寫入 (core 請求核准之前)
+            "set_labels" | "set_labels_check" => {
+                let a: SetLabelsArgs =
+                    serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
+                let kind = Kind::parse(&a.kind).ok_or("kind must be mr or issue")?;
+                match kind {
+                    Kind::Mr => r.cfg.require(r.cfg.allow.mr_update, "mr_update")?,
+                    Kind::Issue => r.cfg.require(r.cfg.allow.issue_update, "issue_update")?,
+                }
+                if a.iid == 0 {
+                    return Err("invalid iid".into());
+                }
+                check_labels(&a.add_labels, &a.remove_labels)?;
+                if a.add_labels.is_empty() && a.remove_labels.is_empty() {
+                    return Err("nothing to update".into());
+                }
+                checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
+                require_labels(&r.gl, a.project_id, &a.add_labels).await?;
+                if req.op == "set_labels_check" {
+                    return Ok(json!({"checked": true}));
+                }
+                r.gl.change_labels(kind, a.project_id, a.iid, &a.add_labels, &a.remove_labels)
                     .await?;
                 Ok(json!({"updated": true}))
             }

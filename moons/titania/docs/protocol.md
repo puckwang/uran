@@ -14,10 +14,11 @@
     - `audit.query` 帶 `exclude_views: true`，core 在篩選與分頁前排除
     - `exclude_views` 只用於主機稽核；任務稽核帶 `true` 時 core 拒絕
     - 寫入後清除快取
-- `GET /api/agents`：`AgentView[]`：`{name, state, task_id, task_title, environment, sessions, stuck_task, configured, icon, modes, coordinates, thread_depth, effort}`
+- `GET /api/agents`：`AgentView[]`：`{name, state, task_id, task_title, environment, sessions, stuck_task, configured, icon, modes, coordinates, thread_depth, effort, remote?}`
+    - `remote` (開著遠端控制時才有)：`{state, message?, url?, chats: [{title, last_ms}]}`；`state` 為 `starting`、`on`、`login`、`setup`、`terminal`、`retry`，`url` 只接受 `https://claude.ai/code` 開頭 (之後限英數與 `/?=&_-`，300 字元內)，不符時整份拒絕
     - `configured` 為 `false`：已從設定移除、但還有 session、claim 中的任務或待核准的名稱
     - `state` 為 `waiting`、`working`、`session`、`idle`、`off`
-- `GET /api/agents/detail?name=`：`AgentDetail`：`{name, environment, model, permission_mode, coordinates, modes, thread_depth, effort, approves, icon, parallel, compact, disabled_tools, compact_tokens, context_1m, subagent_model, read_gate, pending_approvals?, pending_per_action?, quota_resume?, memory, settings, memory_sha256, settings_sha256, usage: {tools: [{name, count, failures}], skills: [{name, count}], tokens: [{model, input, output, cache_read, cache_creation, turns}], last_ms, hook_warning}}`
+- `GET /api/agents/detail?name=`：`AgentDetail`：`{name, environment, model, permission_mode, coordinates, modes, thread_depth, effort, approves, icon, parallel, compact, disabled_tools, compact_tokens, context_1m, subagent_model, read_gate, pending_approvals?, pending_per_action?, quota_resume?, remote, memory, settings, memory_sha256, settings_sha256, usage: {tools: [{name, count, failures}], skills: [{name, count}], tokens: [{model, input, output, cache_read, cache_creation, turns}], last_ms, hook_warning}}`
     - `model` 為 `null` 時用 Claude Code 的預設；`permission_mode` 為 `null` 時沿用 settings.json
 - `GET /api/environments`：`EnvironmentView[]`：`{name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, effective_domains, effective_packages, agents, container, forwards, ssh, secrets, settings, claude_edit}`
     - `secrets`：`[{name, about, ready}]`，不含值
@@ -29,10 +30,11 @@
     - `proposal` 只在 `review` 時為 `{settings, memory, lost, risky}`
 - `GET /api/quota`：`QuotaView`：`{agent, updated, five_hour, seven_day}`，沒有回報時全部為 `null`
     - `five_hour`、`seven_day` 為 `{used, resets_at}` 或 `null`：`used` 為 0..=100 的整數，`resets_at` 為 epoch 秒
-- `GET /api/usage?range=`：`UsageView`：`{from_ms, bucket_ms, trend, sessions, session_count, models, tools}`；`range` 為 `1h`、`5h`、`24h`、`7d`、`30d` (60、60、24、28、30 格)
+- `GET /api/usage?range=`：`UsageView`：`{from_ms, bucket_ms, trend, sessions, session_count, models, tools, skills}`；`range` 為 `1h`、`5h`、`24h`、`7d`、`30d` (60、60、24、28、30 格)
     - token 為 `{input, output, cache_read, cache_creation, cache_creation_1h}`；金額為 `cost_micro_usd` (整數)
     - `sessions` 每筆 `{agent, session, title, model, first_ms, last_ms, tokens, cost_micro_usd, turns, tools, tool_failures}`，最多 200 筆
     - `models` 每筆 `{model, tokens, cost_micro_usd}`；`tools` 每筆 `{tool, count, failures}`，最多 50 筆
+    - `skills` 每個 Agent 的每個 skill 一筆 `{agent, skill, count, typed, failures, last_ms}`，最多 200 筆；`count` 含 `typed` (使用者輸入 `/名稱`) 與 `failures`
 - `GET /api/usage/session?agent=&session=`：`UsageSessionView`：`{found, main, subagents}`；`main` 與每個 subagent 為 `{id, calls, sampled, total, cost_micro_usd, peak_context, compactions, large_results, tools, truncated}`
     - `calls` 每筆 `{ts_ms, model, tokens, context, tools}`，最多 5000 點 (超過時取樣，`sampled: true`)
     - `large_results` 為超過 1 萬字元的 tool 結果 `{ts_ms, tool, chars}`；`tools` 為 `{tool, count, chars, max_chars}`

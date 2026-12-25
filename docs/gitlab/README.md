@@ -114,6 +114,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限範圍內
 | 留言、要求修改、標為已審查 | `comment` | |
 | 對沒有 claim 的 MR、Issue 留言 | `comment` | 依 `gitlab.comment_any`，預設每則 |
 | approve、unapprove MR | `approve` | 每次，`gitlab.approval.approve = auto` 時免 |
+| 改沒有 claim 的 MR、Issue 的 label | `mr_update`、`issue_update` | 依 `gitlab.label_any`，預設每次 |
 | 更新 Issue 的 label、狀態 | `issue_update` | |
 | 設定 MR 的 reviewer | `mr_update` | 每次，`gitlab.approval.mr_update = auto` 時免 |
 | clone 範圍內的專案 | `clone` | |

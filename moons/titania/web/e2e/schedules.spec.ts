@@ -155,13 +155,22 @@ test("對話：排程與喚醒開始的回合有標示；等待中的喚醒可�
   await page.goto(`/#/chats/${id}`);
   await expect(page.getByText("排程：整理前一天的 MR")).toBeVisible();
   await expect(page.getByText("Agent 設定的喚醒：看 pipeline 結果")).toBeVisible();
-  const list = page.getByRole("list", { name: "等待中的喚醒" });
-  await expect(list.getByRole("listitem")).toHaveCount(2);
-  await expect(list.getByRole("listitem").first()).toContainText("看 pipeline 結果 <b>");
-  await list.getByRole("button", { name: "取消喚醒：提醒 review" }).click();
-  await expect(list.getByRole("listitem")).toHaveCount(1);
-  await list.getByRole("button", { name: /^立即喚醒：看 pipeline/ }).click();
-  await expect(list).toHaveCount(0);
+  // 標題列只有下一次的時間與其他幾個，點開看內容
+  const chip = page.getByRole("button", { name: /Agent 設定的喚醒$/ });
+  await expect(chip).toHaveText(/^\d\d.*喚醒 \+1$/);
+  await chip.click();
+  const menu = page.getByRole("menu", { name: /Agent 設定的喚醒$/ });
+  await expect(menu).toContainText("看 pipeline 結果 <b>");
+  for (const width of [1280, 900, 390, 320]) {
+    await page.setViewportSize({ width, height: 720 });
+    await expect(menu, `${width}`).toBeInViewport({ ratio: 1 });
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await menu.getByRole("menuitem", { name: "取消喚醒：提醒 review" }).click();
+  await expect(chip).toHaveText(/喚醒$/);
+  await chip.click();
+  await menu.getByRole("menuitem", { name: /^立即喚醒：看 pipeline/ }).click();
+  await expect(chip).toHaveCount(0);
   expect(await (await request.get("/__e2e/schedule-calls")).json()).toEqual([
     { id: 22, action: "remove" },
     { id: 21, action: "run" },

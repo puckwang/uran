@@ -169,7 +169,9 @@ fn oberon_is_isolated_from_agents() {
         volumes(oberon),
         [
             "${URAN_WORKSPACE:-/nonexistent}:/workspace",
-            "${URAN_MIRRORS:-/nonexistent}:/mirrors"
+            "${URAN_MIRRORS:-/nonexistent}:/mirrors",
+            // 自動靜態掃描的規則：唯讀
+            "./agent/sinks:/opt/uran/sinks:ro"
         ]
     );
     for word in FORBIDDEN.iter().chain(&[
@@ -375,7 +377,8 @@ fn oberon_github_is_isolated() {
         volumes(gh),
         [
             "${URAN_WORKSPACE:-/nonexistent}:/workspace",
-            "${URAN_MIRRORS_GITHUB:-/nonexistent}:/mirrors-github"
+            "${URAN_MIRRORS_GITHUB:-/nonexistent}:/mirrors-github",
+            "./agent/sinks:/opt/uran/sinks:ro"
         ]
     );
     for word in FORBIDDEN.iter().chain(&[
@@ -2390,6 +2393,7 @@ fn managed_status_line_and_hooks_are_fixed_scripts() {
         assert_eq!(v["hooks"][event][2]["matcher"], "*");
     }
     assert!(v["hooks"].get("UserPromptSubmit").is_none());
+    assert_eq!(commands("UserPromptExpansion"), ["sh /opt/uran/hooks/report"]);
     assert_eq!(
         commands("PreToolUse"),
         [
@@ -3801,6 +3805,26 @@ fn report_hook_counts_large_inputs_and_models() {
     );
     let got = h.sent(2);
     assert_eq!(got[1]["target"], "uran-bg start  npm 中 ");
+    // 使用者輸入 `/名稱` 用的 skill：只送名稱；MCP prompt 與格式不符的名稱不送
+    for (kind, name) in [
+        ("mcp_prompt", "srv:p"),
+        ("slash_command", "a b"),
+        ("slash_command", "x\"}"),
+    ] {
+        run(
+            serde_json::json!({"hook_event_name": "UserPromptExpansion", "expansion_type": kind, "command_name": name}),
+        );
+    }
+    run(
+        serde_json::json!({"hook_event_name": "UserPromptExpansion", "expansion_type": "slash_command",
+        "command_name": "docs:write", "command_args": "SECRET-ARGS", "prompt": "/docs:write SECRET-ARGS",
+        "session_id": "0123456789abcdef"}),
+    );
+    let got = h.sent(3);
+    assert_eq!(
+        got[2],
+        serde_json::json!({"kind": "skill", "skill": "docs:write", "claude_session": "0123456789abcdef"})
+    );
     let tp = home.join("t.jsonl");
     let line = |id: &str, model: &str, n: u64| {
         serde_json::json!({"type": "assistant", "message": {"id": id, "model": model, "usage": {"input_tokens": n}}})
@@ -3828,7 +3852,7 @@ fn report_hook_counts_large_inputs_and_models() {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert_eq!(h.sent(0).len(), want);
-        got[2..]
+        got[3..]
             .iter()
             .map(|v| {
                 (
@@ -3844,13 +3868,13 @@ fn report_hook_counts_large_inputs_and_models() {
     add(&(line("msg_z", "opus", 1) + &line("msg_z", "opus", 1) + &line("msg_y", "<synthetic>", 2) + "{broken\n"));
     add(&line("msg_a", "haiku", 4));
     stop();
-    assert_eq!(turns(4), [t("opus", 3), t("haiku", 4)]);
+    assert_eq!(turns(5), [t("opus", 3), t("haiku", 4)]);
     stop();
-    assert_eq!(turns(5)[2..], [t("haiku", 4)]);
+    assert_eq!(turns(6)[2..], [t("haiku", 4)]);
     // msg_a 的另一行在下一次 Stop 才寫入
     add(&(line("msg_a", "haiku", 4) + &line("msg_b", "haiku", 8)));
     stop();
-    assert_eq!(turns(6)[3..], [t("haiku", 8)]);
+    assert_eq!(turns(7)[3..], [t("haiku", 8)]);
 }
 
 /// 目錄下的所有路徑 (遞迴)
@@ -3992,4 +4016,38 @@ fn ssh_client_is_opt_in() {
             "ServerAliveInterval 60",
         ]
     );
+}
+
+/// oberon image 內的 ast-grep：與 agent image 同版本，SHA-256 固定且在解壓前比對，只取出執行檔；
+/// base image 以 digest 鎖定、不以 root 執行
+#[test]
+fn oberon_image_pins_the_scanner() {
+    let cf = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../moons/oberon/Containerfile")).unwrap();
+    let compose = read("compose.yml");
+    let version = compose
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("AST_GREP_VERSION: \""))
+        .unwrap()
+        .trim_end_matches('"');
+    let arg = |name: &str| {
+        cf.lines()
+            .find_map(|l| l.strip_prefix(&format!("ARG {name}=")))
+            .unwrap()
+    };
+    assert_eq!(arg("AST_GREP_VERSION"), version);
+    let shas = [arg("AST_GREP_MUSL_SHA256_X86_64"), arg("AST_GREP_MUSL_SHA256_AARCH64")];
+    for sha in shas {
+        assert!(sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()), "{sha}");
+    }
+    assert_ne!(shas[0], shas[1]);
+    let at = |needle: &str| cf.find(needle).unwrap_or_else(|| panic!("{needle}"));
+    assert!(at("wget -q -O /tmp/a.tgz \"https://registry.npmjs.org/@ast-grep/") < at("| sha256sum -c -"));
+    assert!(at("| sha256sum -c -") < at("tar -xzOf /tmp/a.tgz package/ast-grep >"));
+    for l in cf.lines().filter(|l| l.starts_with("FROM ")) {
+        assert!(l.contains("@sha256:"), "{l}");
+    }
+    assert!(cf.lines().any(|l| l == "USER 65532:65532"));
+    for bad in ["--no-check-certificate", "http://", "--allow-untrusted"] {
+        assert!(!cf.contains(bad), "{bad}");
+    }
 }

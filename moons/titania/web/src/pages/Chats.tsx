@@ -1,15 +1,20 @@
 // 對話頁 (#/chats[/<id>|/new]，docs/web/chats.md)：全部對話 (未封存、已封存兩群) 與單一對話：對話 (即時更新、權限詢問、下一句)；
 // 新對話與 Claude 網頁版相同：在右側直接輸入第一句 (選 Agent)，送出後開始。Agent 以頭像的顏色與名稱區分
 
-import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
-import type { FlowBrief, FlowList, AgentDetail, ApprovalView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, QuotaWaitView, ScheduleView, SlashCommand, SlashCommands, TaskDetail, ThreadList } from "../api/types";
+import type { FlowBrief, FlowList, ApprovalView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, QuotaWaitView, SlashCommand, SlashCommands, TaskDetail, ThreadList } from "../api/types";
+import { ApprovalLine } from "../components/ApprovalSummary";
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
 import { errText, openStarted, useAgentList, useMounted } from "../components/ChatDialogs";
 import { ChatImages, SentFiles } from "../components/ChatImages";
 import { BrowserPane } from "../components/BrowserPane";
+import { useAnnotate } from "../components/useAnnotate";
 import { RenameChatDialog } from "../components/ChatMenu";
-import { Composer, isTouch, NOW_KEY, sendsOnEnter, type ComposerFiles } from "../components/Composer";
+import { ModelMenu } from "../components/ModelMenu";
+import type { TurnChoice } from "../lib/agentModel";
+import { ChatWakes } from "../components/ChatWakes";
+import { Composer, isTouch, NOW_KEY, type ComposerFiles } from "../components/Composer";
 import { FlowCard } from "../components/FlowCard";
 import { useSlashMenu } from "../components/SlashMenu";
 import { chatRing, threadsWaiting, waitingFirst } from "../components/NavChats";
@@ -23,6 +28,7 @@ import { cacheImage, uploadedImage } from "../lib/chatImages";
 import { planFraction, planText } from "../lib/plan";
 import { Splitter } from "../components/Splitter";
 import { boardVisible, ChatAvatar, ThreadBoard, ThreadBoardToggle, ThreadPlanCard } from "../components/ThreadBoard";
+import { QuestionCard } from "../components/QuestionCard";
 import { MentionText } from "../components/ThreadMention";
 import { POLL } from "../components/OverviewContext";
 import { Select } from "../components/Select";
@@ -44,10 +50,7 @@ import {
   notedConfirmation,
   spawnedThread,
   askQuestions,
-  answerText,
   questionCards,
-  MAX_OTHER_CHARS,
-  withOther,
   type Question,
   foldRows,
   rowKeys,
@@ -70,6 +73,8 @@ import {
   TRUNCATED_MARK,
   visibleFrom,
   WINDOW,
+  groupOpen,
+  levelClass,
   nestThreads,
   type ChatGroup,
   type Item,
@@ -79,16 +84,14 @@ import { flowCommand } from "../lib/flows";
 import { askedBrowser, takeAsked } from "../lib/browserView";
 import { closeConfirmations, openConfirmations, useConfirmPanel } from "../lib/confirmations";
 import { chatDraft, markSending, NEW, NEW_AGENT, setChatDraft, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
-import { useVolatile } from "../lib/unsaved";
 import { formatMs, query, shortTime } from "../lib/format";
+import { reasonText } from "../lib/coreText";
 import { chatLabel } from "../lib/labels";
 import { Markdown } from "../lib/markdown";
 import { mentionsOf, NO_MENTIONS, type Mentions } from "../lib/mentions";
-import { wakesOf } from "../lib/schedules";
 import { APPROVAL_QUERY, go, href, parseRoute, SIDE_APPROVALS } from "../lib/router";
 import { Approvals } from "./Approvals";
 import { actionIcon, actionLabel, chatApprovals, paneApprovals } from "../lib/approvals";
-import { approvalLine } from "../lib/approvalText";
 import { usePageDetail } from "../lib/pageTitle";
 import { clean } from "../lib/text";
 import { nfc } from "../lib/validate";
@@ -106,11 +109,11 @@ import { isNarrow, useNarrow, useTight } from "../lib/viewport";
 const WIDTH_LABEL: Record<ChatWidth, string> = { narrow: "窄", normal: "標準", wide: "寬", full: "全寬" };
 const WIDTH_ICON: Record<ChatWidth, IconName> = { narrow: "shrink", normal: "doc", wide: "expand", full: "expand" };
 
-/** 清單的一列：標題、狀態 · Agent · 來源 · 最後活動 */
-function ChatRow({ c, on, now, threads, fold, nested = false }: { c: ChatView; on: boolean; now: number; threads: number; fold?: ReactNode; nested?: boolean }) {
+/** 清單的一列：標題、狀態 · Agent · 來源 · 最後活動。level：縮排在主對話底下的第幾層 Thread (0 為不縮排) */
+function ChatRow({ c, on, now, threads, fold, level = 0 }: { c: ChatView; on: boolean; now: number; threads: number; fold?: ReactNode; level?: number }) {
   const l = chatLabel(c.state);
   return (
-    <li className={nested ? "ch-nested" : undefined}>
+    <li className={level > 0 ? levelClass("ch-nested", level) : undefined}>
       {fold}
       <a href={href({ page: "chats", id: c.id })} className={on ? "ch-row on" : "ch-row"} aria-current={on ? "page" : undefined}>
         <ChatAvatar agent={c.agent} threads={threads} ring={chatRing(c.state)} progress={planFraction(c.plan)} />
@@ -125,7 +128,7 @@ function ChatRow({ c, on, now, threads, fold, nested = false }: { c: ChatView; o
           {c.origin === "auto" && <span>· Auto</span>}
           {c.origin === "flow" && <span>· 流程</span>}
           {threads > 0 && <span>· {threads} 段 Thread</span>}
-          {(c.parent ?? null) !== null && !nested && <span>· Thread</span>}
+          {(c.parent ?? null) !== null && (level > 0 ? <span className="sr-only">第 {level} 層 Thread</span> : <span>· Thread</span>)}
           {c.task_id !== null && <span>· #{c.task_id}</span>}
           <span>· <When ts={c.updated_ms} now={now} /></span>
         </span>
@@ -138,7 +141,7 @@ function ChatRow({ c, on, now, threads, fold, nested = false }: { c: ChatView; o
 /** 一組：對話與縮排在底下的 Thread。預設收合；開啟的是這組的對話，或有 Thread 等你回答時展開 */
 function ChatGroupRows({ group, id, now, threads }: { group: ChatGroup<ChatView>; id: string | null; now: number; threads: number }) {
   const { chat, threads: rows } = group;
-  const auto = chat.id === id || rows.some((t) => t.id === id || t.state === "waiting");
+  const auto = chat.id === id || rows.some((t) => t.chat.id === id || t.chat.state === "waiting");
   const [pref, setPref] = useState<boolean | null>(null);
   const open = pref ?? auto;
   const fold =
@@ -150,7 +153,7 @@ function ChatGroupRows({ group, id, now, threads }: { group: ChatGroup<ChatView>
   return (
     <>
       <ChatRow c={chat} on={chat.id === id} now={now} threads={threads} fold={fold} />
-      {open && rows.map((t) => <ChatRow key={t.id} c={t} on={t.id === id} now={now} threads={0} nested />)}
+      {open && rows.map((t) => <ChatRow key={t.chat.id} c={t.chat} on={t.chat.id === id} now={now} threads={0} level={t.level} />)}
     </>
   );
 }
@@ -174,7 +177,7 @@ function NewChatPage({ agent }: { agent: string | null }) {
   );
 }
 
-/** 全部對話 (#/chats)：放大顯示的對話清單。未封存與已封存 (預設收合) 兩群；依 Agent 篩選、搜尋標題；Thread 縮排在主對話底下 */
+/** 全部對話 (#/chats)：放大顯示的對話清單。未封存與已封存 (預設收合) 兩群；依 Agent 篩選、搜尋標題；Thread 依層級縮排在開它的對話底下 */
 function AllChats() {
   const list = useApi<ChatList>("/api/chats?status=all", { ...POLL, keep: true });
   const [agent, setAgent] = useState("");
@@ -189,8 +192,8 @@ function AllChats() {
   // 等你回答的 (含 Thread 在等的主對話) 排在最前：鈴鐺的「回答」連到這裡
   const waits = threadsWaiting(rows);
   const groups = waitingFirst(nestThreads(rows), (g) => g.chat.state === "waiting" || waits.has(g.chat.id));
-  const open = groups.filter((g) => g.chat.state !== "closed");
-  const archived = groups.filter((g) => g.chat.state === "closed");
+  const open = groups.filter(groupOpen);
+  const archived = groups.filter((g) => !groupOpen(g));
   // 相對時間每分鐘前進
   useTick(TICK_MS);
   const now = Date.now();
@@ -345,6 +348,7 @@ const SPLIT_MIN = 2 * SIDE_WIDTH.min;
 /** 單一對話 (#/chats/<id>[?side=<Thread id>])：主對話開過 Thread 時，右邊為 Thread 面板或點選的 Thread (左右分割) */
 function ChatPage({ id, side }: { id: string; side: string | null }) {
   const [current, setCurrent] = useState<ChatView | null>(null);
+  const annotate = useAnnotate(id);
   usePageDetail(current ? clean(current.title) : "");
   // 開過 Thread 的對話 (含自己也開了 Thread 的 Thread) 才有面板；沒開過的只有回上一層的連結
   const boardMain = current && (current.threads ?? 0) > 0 ? current.id : null;
@@ -389,6 +393,7 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
     <BrowserPane
       chat={id}
       side={browserRight}
+      onMark={current !== null && canType(current.state) ? annotate.mark : undefined}
       onMove={narrow ? undefined : moveBrowser}
       onClose={() => {
         setBrowser(false);
@@ -446,6 +451,7 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
           />
           {split && <Splitter key={browserRight ? "browser" : "side"} store={browserRight ? chatBrowserWidth : chatSideWidth} name="--ch-side-w" grow={-1} room={chatRoom} label="右分割的寬度" controls="ch-side" />}
           {browserRight && browserPane}
+          {annotate.dialog}
           {split && side === SIDE_APPROVALS && (
             <section id="ch-side" className="ch-main ch-side" aria-label="核准">
               <div className="ch-head">
@@ -482,24 +488,6 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
 
 // ---------------------------------------------------------------- 新對話
 
-/** 模型：最近一個回合實際使用的 (`used`)；還沒有回合時為 Agent 設定的，沒有設定時為「預設模型」 */
-function ModelTag({ agent, used }: { agent: string; used?: string | null }) {
-  const d = useApi<AgentDetail>(agent === "" || used ? null : `/api/agents/detail${query({ name: agent })}`);
-  if (used) {
-    return (
-      <span className="tag mono" title="模型 (最近一個回合實際使用)">
-        {clean(used)}
-      </span>
-    );
-  }
-  if (!d.data || d.data.name !== agent) return null;
-  return (
-    <span className="tag mono" title="Agent 設定的模型">
-      {d.data.model === null ? "預設模型" : clean(d.data.model)}
-    </span>
-  );
-}
-
 /** 新對話：Agent 開著的工作模式 (對話以外的；例「指揮」) */
 function AgentModeMarks({ agent }: { agent: string }) {
   const m = useAgentModes("auto");
@@ -516,6 +504,8 @@ function AgentModeMarks({ agent }: { agent: string }) {
     </span>
   );
 }
+
+const AGENT_TURN: TurnChoice = { model: null, effort: null };
 
 /** 新對話：選 Agent、輸入第一句，送出後開始並開啟那段對話 */
 function NewChatPane({ want: asked, entry }: { want: string | null; entry: string }) {
@@ -542,9 +532,12 @@ function NewChatPane({ want: asked, entry }: { want: string | null; entry: strin
     setText(t);
     setChatDraft(NEW_AGENT, t === "" ? "" : to);
   };
+  /** 這段對話的模型與思考深度；換 Agent 時回到那個 Agent 的設定 */
+  const [turn, setTurn] = useState<TurnChoice>(AGENT_TURN);
   const pick = (to: string) => {
     write(text, to);
     setChosen(to);
+    setTurn(AGENT_TURN);
     // 只改網址，不換頁：重新載入後還是同一個 Agent
     window.history.replaceState(window.history.state, "", href({ page: "newChat", agent: to }));
   };
@@ -562,8 +555,9 @@ function NewChatPane({ want: asked, entry }: { want: string | null; entry: strin
     if (!run) return;
     const sent = [markSending(NEW), markSending(NEW_AGENT)];
     try {
-      const r = await api<ChatStarted>("/api/chats/start", { method: "POST", body: { agent, ...(await attach.message(first, agent, run.signal)) } });
+      const r = await api<ChatStarted>("/api/chats/start", { method: "POST", body: { agent, ...(turn.model === null ? {} : { model: turn.model }), ...(turn.effort === null ? {} : { effort: turn.effort }), ...(await attach.message(first, agent, run.signal)) } });
       write("");
+      setTurn(AGENT_TURN);
       attach.done();
       openStarted(r.id, mounted());
     } catch (x) {
@@ -624,7 +618,7 @@ function NewChatPane({ want: asked, entry }: { want: string | null; entry: strin
                 <Select name="agent" label="Agent" className="cmp-agent" value={agent} options={[...(agent === "" ? [{ value: "", label: "選擇 Agent" }] : []), ...names.map((n) => ({ value: n, label: n }))]} onChange={(v) => v !== "" && !busy && pick(v)} />
               )}
               <AgentModeMarks agent={agent} />
-              <ModelTag agent={agent} />
+              <ModelMenu id="new-model" agent={agent} value={turn} disabled={busy} onPick={(c) => setTurn((t) => ({ ...t, ...c }))} />
             </>
           }
         />
@@ -688,11 +682,15 @@ function ChatPane({ id, lead, tail, onChat, browser, sideOf, beside, side = fals
   const [tools, setTools] = chatToolsShown.use();
   const [autoImages, setAutoImages] = chatImagesAuto.use();
   const act = useAction();
+  // 改模型與思考深度：另外算 (不擋住送出)；進行中的那一次，送出要等它先存好
+  const turnAct = useAction();
+  const turning = useRef<Promise<boolean>>(Promise.resolve(true));
   const [closing, setClosing] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [ownBrowser, setOwnBrowser] = useState(false);
-  const view: BrowserSlot = browser ?? { on: ownBrowser, set: setOwnBrowser, pane: <BrowserPane chat={id} onClose={() => setOwnBrowser(false)} /> };
+  const annotate = useAnnotate(id);
+  const view: BrowserSlot = browser ?? { on: ownBrowser, set: setOwnBrowser, pane: <BrowserPane chat={id} onMark={chat != null && canType(chat.state) ? annotate.mark : undefined} onClose={() => setOwnBrowser(false)} /> };
   const openBrowser = useStable(() => view.set(true));
   const [sent, setSent] = useState(0);
   /** 送出中的是停止或結束 (只在按下的那顆轉圈) */
@@ -782,6 +780,7 @@ function ChatPane({ id, lead, tail, onChat, browser, sideOf, beside, side = fals
           </span>
         )}
         <span className="sp" />
+        {chat && !canReopen(state) && <ChatWakes chat={id} />}
         {canStop(state) && (
           <Btn className="danger sm" busy={act.busy && doing === "stop"} disabled={act.busy} onClick={() => (chat && confirmStop(chat) ? setStopping(true) : stop())}>
             停止
@@ -890,7 +889,7 @@ function ChatPane({ id, lead, tail, onChat, browser, sideOf, beside, side = fals
       </div>
       {chat && <PlanBar plan={chat.plan} id={id} />}
       {chat && view.on && view.pane}
-      <MessageBar error={act.error ?? (missing ? null : ev.error)} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
+      <MessageBar error={act.error ?? turnAct.error ?? (missing ? null : ev.error)} notice={act.notice} onClose={act.error || turnAct.error ? () => (act.setError(null), turnAct.setError(null)) : undefined} />
       {missing ? (
         <div className="ch-body">
           <InlineError error={ev.error} onRetry={ev.refresh} />
@@ -916,9 +915,12 @@ function ChatPane({ id, lead, tail, onChat, browser, sideOf, beside, side = fals
           side={side}
           beside={beside}
           busy={act.busy}
+          turning={turnAct.busy}
           reopening={doing === "reopen"}
           onReopen={reopen}
-          onSend={(message, now) => {
+          onSend={async (message, now) => {
+            // 剛選的模型沒存成：不以舊的模型送出，文字留在輸入框
+            if (turnAct.busy && !(await turning.current)) return false;
             setDoing(null);
             setSent((n) => n + 1);
             // 送出的 (或排入的) 訊息直接出現在對話裡，不另外跳訊息
@@ -929,6 +931,9 @@ function ChatPane({ id, lead, tail, onChat, browser, sideOf, beside, side = fals
             setDoing(null);
             setSent((n) => n + 1);
             return post("/api/flows/start", { id: flow, text, chat: id });
+          }}
+          onTurn={(change) => {
+            turning.current = turnAct.run(() => api("/api/chats/model", { method: "POST", body: { id, ...change } })).then((ok) => (ev.refresh(), ok));
           }}
           onUnqueue={(queue_id) => void post("/api/chats/unqueue", { id, queue_id }, "已取消排入的訊息")}
           onResumeNow={() => void post("/api/chats/resume_now", { id }, "已排定現在續跑")}
@@ -1002,7 +1007,7 @@ function ChatApprovalBar({ chat, side, beside }: { chat: ChatView; side: boolean
             <Icon name={actionIcon(a.action, a.summary)} size={14} />
             <span className="ch-appr-act">{clean(actionLabel(a.action))}</span>
             <span className="ch-appr-sum" title={clean(a.summary)}>
-              <Txt value={approvalLine(a)} />
+              <ApprovalLine a={a} />
             </span>
           </li>
         ))}
@@ -1014,36 +1019,6 @@ function ChatApprovalBar({ chat, side, beside }: { chat: ChatView; side: boolean
 
 /** 下一句：回合結束時送出；回合進行中送出的排入 (Agent 做完這一步就收到，收到前可取消或立即送出)。
  *  Enter 送出、Shift+Enter 換行 */
-/** 這段對話等待中的稍後喚醒 (Agent 設的)：立即喚醒、取消 */
-function Wakes({ chat }: { chat: string }) {
-  const { data, reload } = useApi<ScheduleView[]>("/api/schedules", { ...POLL, keep: true });
-  const act = useAction();
-  const wakes = wakesOf(data ?? [], chat);
-  if (wakes.length === 0 && act.error === null) return null;
-  const send = (id: number, action: "run" | "remove") => void act.run(() => api("/api/schedules/act", { method: "POST", body: { id, action } })).then(reload);
-  return (
-    <>
-      <InlineError error={act.error} />
-      <ul className="ch-queue" aria-label="等待中的喚醒">
-        {wakes.map((w) => (
-          <li key={w.id} className="ch-queued">
-            <span className="ch-queued-tag">{w.next_ms !== null && w.next_ms > Date.now() ? `${shortTime(w.next_ms)} 喚醒` : "等著喚醒"}</span>
-            <span className="ch-queued-text" title={clean(w.text)}>
-              <Txt value={w.title} />
-            </span>
-            <button type="button" className="icon-btn sm" aria-label={`立即喚醒：${clean(w.title)}`} title="立即喚醒" disabled={act.busy} onClick={() => send(w.id, "run")}>
-              <Icon name="play" size={14} />
-            </button>
-            <button type="button" className="icon-btn sm" aria-label={`取消喚醒：${clean(w.title)}`} title="取消" disabled={act.busy} onClick={() => send(w.id, "remove")}>
-              <Icon name="x" size={14} />
-            </button>
-          </li>
-        ))}
-      </ul>
-    </>
-  );
-}
-
 /** 等配額重置的對話：什麼時候續跑、Agent 的交接、立即續跑與取消 */
 function QuotaWaitBar({ wait, busy, onNow, onCancel }: { wait: QuotaWaitView; busy: boolean; onNow: () => void; onCancel: () => void }) {
   const window = wait.window === "7d" ? "每週" : "5 小時";
@@ -1069,7 +1044,7 @@ function QuotaWaitBar({ wait, busy, onNow, onCancel }: { wait: QuotaWaitView; bu
   );
 }
 
-function SendBox({ chat, side, beside, busy: acting, reopening, onSend, onSendNow, onFlow, onUnqueue, onReopen, onResumeNow, onResumeCancel }: { chat: ChatView; side: boolean; beside?: ChatView; busy: boolean; reopening: boolean; onSend: (message: { text?: string; files?: string[] }, now: boolean) => Promise<boolean>; onSendNow: (id: number) => void; onFlow: (flow: number, text: string) => Promise<boolean>; onUnqueue: (id: number) => void; onReopen: () => void; onResumeNow: () => void; onResumeCancel: () => void }) {
+function SendBox({ chat, side, beside, busy: acting, turning, reopening, onSend, onSendNow, onFlow, onTurn, onUnqueue, onReopen, onResumeNow, onResumeCancel }: { chat: ChatView; side: boolean; beside?: ChatView; busy: boolean; turning: boolean; reopening: boolean; onSend: (message: { text?: string; files?: string[] }, now: boolean) => Promise<boolean>; onSendNow: (id: number) => void; onFlow: (flow: number, text: string) => Promise<boolean>; onTurn: (change: Partial<TurnChoice>) => void; onUnqueue: (id: number) => void; onReopen: () => void; onResumeNow: () => void; onResumeCancel: () => void }) {
   const [text, setText] = useChatDraft(chat.id);
   const [err, setErr] = useState<string | null>(null);
   const [failed, setFailed] = useState(0);
@@ -1141,9 +1116,8 @@ function SendBox({ chat, side, beside, busy: acting, reopening, onSend, onSendNo
           : `Enter 送出，Agent 做完這一步就會收到；${NOW_KEY} 立即中斷`
         : "這個狀態不能送出";
   return (
-    <div className="ch-send">
+    <div className="ch-send" data-composer={chat.id}>
       <ChatApprovalBar chat={chat} side={side} beside={beside} />
-      <Wakes chat={chat.id} />
       {wait && <QuotaWaitBar wait={wait} busy={acting} onNow={onResumeNow} onCancel={onResumeCancel} />}
       {queued.length > 0 && (
         <ul className="ch-queue" aria-label="排入的訊息">
@@ -1185,7 +1159,7 @@ function SendBox({ chat, side, beside, busy: acting, reopening, onSend, onSendNo
         tools={
           <>
             <AgentName name={chat.agent} />
-            <ModelTag agent={chat.agent} used={chat.model} />
+            <ModelMenu id={`m-${chat.id}`} agent={chat.agent} used={chat.model} value={{ model: chat.turn_model ?? null, effort: chat.effort ?? null }} disabled={turning} onPick={onTurn} />
           </>
         }
       />
@@ -1385,7 +1359,7 @@ const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideToo
               </div>
             )}
             {row.kind === "item" ? (
-              <ItemView chat={ev.chat?.id ?? ""} it={row.item} busy={busy && row.item.seq === question} sideOf={sideOf} chipOnly={hideTools} questions={asked.cards.get(row.item.seq)} answerable={row.item.seq === question} onAnswer={onAnswer} />
+              <ItemView chat={ev.chat?.id ?? ""} it={row.item} busy={busy && row.item.seq === question} sideOf={sideOf} chipOnly={hideTools} questions={asked.cards.get(row.item.seq)} asking={row.item.seq === asked.open} answerable={row.item.seq === question} onAnswer={onAnswer} />
             ) : (
               <details className="ch-quiet">
                 <summary>
@@ -1463,109 +1437,6 @@ function LongPre({ text, className }: { text: string; className?: string }) {
   );
 }
 
-/**
- * Agent 的選擇題：等回答時可點選 (單選點了就送出；複選勾選後按「送出」)，每題另可選「其他」自行輸入；
- * 也可以直接在下方輸入；之後只顯示題目
- */
-function QuestionCard({ questions, active, busy, onAnswer }: { questions: Question[]; active: boolean; busy: boolean; onAnswer: (text: string) => void }) {
-  const [picks, setPicks] = useState<string[][]>(() => questions.map(() => []));
-  // 每題「其他」的輸入；null 表示沒選「其他」
-  const [others, setOthers] = useState<(string | null)[]>(() => questions.map(() => null));
-  // 同一段對話可以有好幾張卡片：radio 的群組名稱不能相同
-  const group = useId();
-  const single = questions.length === 1 && !questions[0]!.multiSelect;
-  const final = questions.map((q, i) => withOther(picks[i]!, q.multiSelect, others[i]!));
-  const text = answerText(questions, final);
-  // 選到一半的回答不留草稿：重新載入前先問
-  useVolatile(active && !busy && (picks.some((p) => p.length > 0) || others.some((o) => o !== null && o !== "")));
-  const pick = (qi: number, label: string, on: boolean) => {
-    const q = questions[qi]!;
-    const next = picks.map((p, i) => (i !== qi ? p : q.multiSelect ? (on ? [...p, label] : p.filter((x) => x !== label)) : [label]));
-    if (single) {
-      const t = answerText(questions, next);
-      if (t !== null) onAnswer(t);
-      return;
-    }
-    setPicks(next);
-    // 單選題 (radio) 選了選項就取消「其他」
-    if (!q.multiSelect) setOthers(others.map((o, i) => (i === qi ? null : o)));
-  };
-  const setOther = (qi: number, v: string | null) => {
-    setOthers(others.map((o, i) => (i === qi ? v : o)));
-    if (v !== null && !questions[qi]!.multiSelect) setPicks(picks.map((p, i) => (i === qi ? [] : p)));
-  };
-  return (
-    <div className="ch-question" role="group" aria-label="Agent 的問題">
-      {questions.map((q, qi) => (
-        <fieldset key={qi} className="ch-q" disabled={!active || busy}>
-          <legend>
-            {q.header !== "" && <span className="ch-q-h">{q.header}</span>}
-            {q.question}
-          </legend>
-          <div className="ch-q-opts">
-            {q.options.map((o) =>
-              single ? (
-                <Btn key={o.label} onClick={() => pick(qi, o.label, true)} title={o.description || undefined}>
-                  {o.label}
-                </Btn>
-              ) : (
-                <label key={o.label} className="check" title={o.description || undefined}>
-                  <input type={q.multiSelect ? "checkbox" : "radio"} name={`${group}-${qi}`} checked={picks[qi]!.includes(o.label)} onChange={(e) => pick(qi, o.label, e.target.checked)} />
-                  {o.label}
-                </label>
-              ),
-            )}
-            {single ? (
-              <Btn aria-pressed={others[qi] !== null} onClick={() => setOther(qi, others[qi] === null ? "" : null)}>
-                其他…
-              </Btn>
-            ) : (
-              <label className="check">
-                <input type={q.multiSelect ? "checkbox" : "radio"} name={`${group}-${qi}`} checked={others[qi] !== null} onChange={(e) => setOther(qi, e.target.checked ? (others[qi] ?? "") : null)} />
-                其他
-              </label>
-            )}
-          </div>
-          {active && others[qi] !== null && (
-            <input
-              className="ch-q-other"
-              aria-label={`${q.question} 的其他回答`}
-              placeholder="輸入其他回答"
-              maxLength={MAX_OTHER_CHARS}
-              autoFocus
-              value={others[qi]!}
-              onChange={(e) => setOthers(others.map((o, i) => (i === qi ? e.target.value : o)))}
-              onKeyDown={(e) => {
-                if (sendsOnEnter(e) && single && text !== null) {
-                  e.preventDefault();
-                  onAnswer(text);
-                }
-              }}
-            />
-          )}
-          {q.options.some((o) => o.description !== "") && (
-            <ul className="ch-q-desc dim">
-              {q.options.filter((o) => o.description !== "").map((o) => (
-                <li key={o.label}>
-                  <strong>{o.label}</strong>：{o.description}
-                </li>
-              ))}
-            </ul>
-          )}
-        </fieldset>
-      ))}
-      {active && (!single || others[0] !== null) && (
-        <div className="ch-q-send">
-          <Btn primary busy={busy} disabled={text === null} onClick={() => text !== null && onAnswer(text)}>
-            送出回答
-          </Btn>
-        </div>
-      )}
-      {active && <p className="dim ch-q-note">也可以直接在下方輸入其他回答。</p>}
-    </div>
-  );
-}
-
 /** Agent 的回覆：https 網址、完整的 GitLab 參照 (`group/project!12`) 與提到的 Thread 成為連結 */
 function ReplyMarkdown({ text }: { text: string }) {
   return <Markdown source={text} linkify gitlabUrl={useContext(GitlabUrl)} mentions={useContext(MentionsOf)} />;
@@ -1607,8 +1478,8 @@ function Reacted({ r }: { r: string }) {
 }
 
 /** chipOnly：隱藏 tool 呼叫時，開了 Thread 的 spawn_thread 只留連結。內容沒變時不重畫 (sameProps) */
-/** questions：這張選擇題的題目 (含合併進來的)；answerable：可以回答 */
-const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = false, questions: merged, answerable = false, onAnswer }: { chat: string; it: Item; busy: boolean; sideOf?: (thread: string) => string; chipOnly?: boolean; questions?: Question[]; answerable?: boolean; onAnswer?: (text: string) => void }) {
+/** questions：這張選擇題的題目 (含合併進來的)；asking：還沒有下一句；answerable：可以回答 */
+const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = false, questions: merged, asking = false, answerable = false, onAnswer }: { chat: string; it: Item; busy: boolean; sideOf?: (thread: string) => string; chipOnly?: boolean; questions?: Question[]; asking?: boolean; answerable?: boolean; onAnswer?: (text: string) => void }) {
   switch (it.kind) {
     case "user":
       return it.from === null ? (
@@ -1637,7 +1508,7 @@ const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = fal
     case "tool": {
       const questions = askQuestions(it);
       // key：題數變了 (載入更早的內容) 就重新開始，選擇不會對到別題
-      if (questions !== null) return <QuestionCard key={(merged ?? questions).length} questions={merged ?? questions} active={answerable && onAnswer !== undefined} busy={busy} onAnswer={(t) => onAnswer?.(t)} />;
+      if (questions !== null) return <QuestionCard key={(merged ?? questions).length} questions={merged ?? questions} open={asking} active={answerable && onAnswer !== undefined} busy={busy} onAnswer={(t) => onAnswer?.(t)} />;
       const spawned = spawnedThread(it);
       const noted = notedConfirmation(it);
       return (
@@ -1673,7 +1544,7 @@ const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = fal
       if (stoppedItem(it)) {
         return (
           <div className="ch-end">
-            <span>已由你停止</span>
+            <span>{reasonText(it.text)}</span>
           </div>
         );
       }

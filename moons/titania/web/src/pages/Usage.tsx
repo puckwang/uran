@@ -4,7 +4,7 @@ import { activeCount, Btn, Cmd, CmdBar, Dropdown, Filters, InfoTip, InlineError,
 import { formatUsd } from "../lib/board";
 import { query, shortTime } from "../lib/format";
 import { clean } from "../lib/text";
-import { addTokens, cacheHit, diagnose, filterSessions, modelTotals, percent, sessionKey, shortTokens, sortSessions, totalTokens, usageTotals, ZERO, type SessionSort } from "../lib/usageStats";
+import { addTokens, cacheHit, diagnose, filterSessions, modelTotals, percent, sessionKey, shortTokens, skillTotals, sortSessions, totalTokens, usageTotals, ZERO, type SessionSort } from "../lib/usageStats";
 import { useApi } from "../lib/useApi";
 
 type Range = "1h" | "5h" | "24h" | "7d" | "30d";
@@ -281,6 +281,9 @@ export function Usage() {
   const { count, tokens: sum, cost } = data ? usageTotals(data, sessions, filtered) : { count: 0, tokens: ZERO, cost: 0 };
   const listedMax = data && data.session_count > data.sessions.length ? data.sessions.length : null;
   const byModel = filtered ? modelTotals(sessions) : (data?.models ?? []);
+  // skill 依 Agent 分，但沒有依 session 分：其他篩選不影響它
+  const skills = data ? skillTotals(data.skills, agent) : [];
+  const skillsFiltered = model !== "" || q.trim() !== "" || selected.size > 0;
   const wide = filtered && <span className="tag us-all">全部 session (不受篩選影響)</span>;
   // 詳細在頁尾：開啟後捲過去並移動焦點，關閉後回到那一列
   const detail = useRef<HTMLElement>(null);
@@ -301,7 +304,7 @@ export function Usage() {
     setPicked(next);
   };
   const exportJson = () => {
-    const blob = new Blob([JSON.stringify({ range, sessions, models: byModel, ...(filtered ? {} : { tools: data?.tools ?? [] }) }, null, 2)], { type: "application/json" });
+    const blob = new Blob([JSON.stringify({ range, sessions, models: byModel, ...(filtered ? {} : { tools: data?.tools ?? [] }), ...(skillsFiltered ? {} : { skills }) }, null, 2)], { type: "application/json" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
     a.download = `uran-usage-${range}.json`;
@@ -317,7 +320,7 @@ export function Usage() {
       <CmdBar>
         <Cmd icon="refresh" label="重新整理" onClick={reload} busy={refreshing} />
         <Cmd icon="download" label="匯出 JSON" onClick={exportJson} disabled={!data} />
-        <InfoTip id="us-help" text={"token 由 Agent 回報，可能不準；金額依公開單價估計。\n匯出不含對話內容；有篩選時不含 tool。"} label="用量分析的說明" />
+        <InfoTip id="us-help" text={"token 由 Agent 回報，可能不準；金額依公開單價估計。\n匯出不含對話內容；有篩選時不含 tool，只篩選 Agent 時仍含 Skill。"} label="用量分析的說明" />
       </CmdBar>
       <Filters active={activeCount([[range, "5h"], [agent, ""], [model, ""], [q.trim(), ""]])}>
         <Seg label="期間" value={range} options={RANGES} onChange={setRange} />
@@ -450,6 +453,39 @@ export function Usage() {
                       </tr>
                     );
                   })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+          <section className="us-card">
+            <h2>
+              依 Skill <Tip tone="info" text="Agent 自己用的，加上你輸入 /名稱 用的" />
+              {skillsFiltered && <span className="tag us-all">只受 Agent 篩選影響</span>}
+            </h2>
+            <div className="us-scroll">
+              <table className="us-table">
+                <thead>
+                  <tr>
+                    <th>Skill</th>
+                    <th className="num">次數</th>
+                    <th className="num">你輸入的</th>
+                    <th className="num">失敗</th>
+                    <th className="num">最後使用</th>
+                    <th>Agent</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {skills.length === 0 && <UsEmpty cols={6}>這段期間沒有用過 Skill</UsEmpty>}
+                  {skills.map((s) => (
+                    <tr key={s.skill}>
+                      <td className="mono">{clean(s.skill)}</td>
+                      <td className="num">{s.count}</td>
+                      <td className="num">{s.typed}</td>
+                      <td className={s.failures > 0 ? "num bad" : "num"}>{s.failures}</td>
+                      <td className="num">{shortTime(s.last_ms)}</td>
+                      <td>{s.agents.map(clean).join("、")}</td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>

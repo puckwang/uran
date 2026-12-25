@@ -1,18 +1,22 @@
-// 瀏覽器畫面 (docs/web/chats.md)：Agent 正在用的 Chromium，只能看。打開時才讀，關閉或切到別的分頁就停。
+// 瀏覽器畫面 (docs/web/chats.md)：Agent 正在用的 Chromium。打開時才讀，關閉或切到別的分頁就停；接手時才能操作。
 // 內容是 Agent 提供的：只收 JPEG，只放進 <img>。
 
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type { BrowserView } from "../api/types";
-import { frameUrl, LATEST, pageLabel, POLL_IDLE_MS, POLL_MS, tabOptions } from "../lib/browserView";
+import { frameUrl, LATEST, pageLabel, pageUrl, POLL_IDLE_MS, POLL_MS, tabOptions } from "../lib/browserView";
+import { useSending } from "../lib/attachments";
 import { query } from "../lib/format";
 import { chatBrowserHeight } from "../lib/prefs";
 import { clean } from "../lib/text";
 import { useNarrow } from "../lib/viewport";
+import { errorText } from "../lib/coreText";
+import { useBusy } from "../lib/useApi";
+import { BrowserControl } from "./BrowserControl";
 import { Icon } from "./Icon";
 import { Select } from "./Select";
 import { Splitter } from "./Splitter";
-import { Dialog, InlineError } from "./ui";
+import { Btn, Confirm, Dialog, InlineError } from "./ui";
 
 /** 剛按了換位置 */
 let moved = false;
@@ -28,8 +32,9 @@ const topRoom = (pane: HTMLElement) => {
   return Math.min(limit, Math.floor((wide * img.naturalHeight) / img.naturalWidth));
 };
 
+/** onMark：標註這張畫面 (page：哪一頁，沒有網址時為 null)；不能標註時沒有 (對話已封存) */
 /** side：在對話的右邊 (否則在上方)；onMove：換到另一邊，沒有時不能換 (窄螢幕、右分割的 Thread) */
-export function BrowserPane({ chat, side = false, onMove, onClose }: { chat: string; side?: boolean; onMove?: () => void; onClose: () => void }) {
+export function BrowserPane({ chat, side = false, onMark, onMove, onClose }: { chat: string; side?: boolean; onMark?: (image: string, page: string | null) => void; onMove?: () => void; onClose: () => void }) {
   const [view, setView] = useState<BrowserView | null>(null);
   /** 最後一張畫面：瀏覽器關閉後還看得到 */
   const [image, setImage] = useState<string | null>(() => (last?.chat === chat ? last.image : null));
@@ -39,6 +44,22 @@ export function BrowserPane({ chat, side = false, onMove, onClose }: { chat: str
   const [choice, setChoice] = useState<string | null>(null);
   const want = useRef<string | null>(null);
   const now = useRef(() => {});
+  const [asking, setAsking] = useState(false);
+  const { busy, run } = useBusy();
+  const [failed, setFailed] = useState<string | null>(null);
+  const held = view?.held ?? false;
+  const holding = useRef(held);
+  holding.current = held;
+  const hold = (on: boolean) =>
+    run(async () => {
+      setFailed(null);
+      try {
+        await api("/api/chats/browser/hold", { method: "POST", body: { id: chat, hold: on } });
+        now.current();
+      } catch (e) {
+        setFailed(e instanceof ApiError ? e.message : "請求失敗");
+      }
+    });
 
   useEffect(() => {
     let timer = 0;
@@ -47,7 +68,8 @@ export function BrowserPane({ chat, side = false, onMove, onClose }: { chat: str
     const read = async () => {
       timer = 0;
       let wait = POLL_IDLE_MS;
-      if (!document.hidden) {
+      // 接手時去別的分頁拿驗證碼也繼續讀：停下來就會自動交還
+      if (!document.hidden || holding.current) {
         try {
           const tab = want.current;
           const v = await api<BrowserView>(`/api/chats/browser${query({ id: chat, after, tab: tab ?? "" })}`, { poll: true });
@@ -93,6 +115,7 @@ export function BrowserPane({ chat, side = false, onMove, onClose }: { chat: str
   }, []);
   const move = side ? "移到對話上方" : "移到對話右邊";
   const live = view?.open ?? false;
+  const sending = useSending(chat);
   const tab = view?.tabs.find((t) => t.id === view.shown) ?? null;
   const label = live && tab ? pageLabel(tab) : null;
   const options = live && view ? tabOptions(view) : [];
@@ -124,17 +147,49 @@ export function BrowserPane({ chat, side = false, onMove, onClose }: { chat: str
             {label ?? (image === null ? "Agent 目前沒有開瀏覽器，開了就會顯示" : "瀏覽器已關閉，這是最後的畫面")}
           </span>
         )}
-        <button type="button" className="icon-btn sm" aria-label="關閉瀏覽器畫面" title="關閉" onClick={() => ((last = null), onClose())}>
+        {image !== null && onMark && (
+          <Btn className="sm" title="在這張畫面上圈出位置，給 Agent 看" disabled={sending} onClick={() => onMark(image, live && tab ? pageUrl(tab) : null)}>
+            標註
+          </Btn>
+        )}
+        {live && (
+          <Btn
+            className="sm ch-browser-hold"
+            primary={held}
+            busy={busy}
+            disabled={!held && !view?.holdable}
+            title={!held && !view?.holdable ? "不能接手：找不到操作這個瀏覽器的程式" : undefined}
+            onClick={() => (held ? void hold(false) : setAsking(true))}
+          >
+            {held ? "交還" : "接手"}
+          </Btn>
+        )}
+        <button type="button" className="icon-btn sm" aria-label="關閉瀏覽器畫面" title="關閉" onClick={() => (held && void hold(false), (last = null), onClose())}>
           <Icon name="x" size={14} />
         </button>
       </div>
-      <InlineError error={error} />
-      {image !== null && (
+      <InlineError error={error ?? (failed && (errorText(failed) ?? failed))} />
+      {held && (
+        <p className="ch-browser-held" role="status">
+          你在操作，Agent 的瀏覽器暫停中
+        </p>
+      )}
+      {image !== null && held && view !== null && <BrowserControl chat={chat} tab={view.shown} image={image} onError={setFailed} onLeave={() => box.current?.querySelector<HTMLElement>(".ch-browser-hold")?.focus()} />}
+      {image !== null && !held && (
         <button type="button" className={live ? "ch-browser-v" : "ch-browser-v off"} aria-label="放大瀏覽器畫面" onClick={() => setZoom(true)}>
           <img src={image} alt="" />
         </button>
       )}
       {!side && !narrow && image !== null && <Splitter store={chatBrowserHeight} name="--ch-browser-h" axis="y" grow={1} room={topRoom} label="瀏覽器畫面的高度" />}
+      <Confirm
+        title="接手瀏覽器"
+        message={asking ? "交還後，Agent 讀得到你輸入的內容 (包括密碼)，也能用你的登入狀態操作。只用測試帳號。" : null}
+        notes={["Agent 的瀏覽器會暫停，等你按「交還」。", "頁面和網址由 Agent 的容器提供，可能是假的登入頁。"]}
+        danger
+        confirmLabel="接手"
+        onCancel={() => setAsking(false)}
+        onConfirm={() => (setAsking(false), void hold(true))}
+      />
       <Dialog open={zoom && image !== null} title={label ?? "瀏覽器畫面"} full onClose={() => setZoom(false)}>
         <div className="ch-img-full">{image !== null && zoom && <img src={image} alt="Agent 正在操作的頁面" />}</div>
       </Dialog>

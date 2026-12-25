@@ -40,12 +40,13 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
     - 窄螢幕：不顯示 uran 標誌，改顯示目前的頁名；圓餅圖縮小。400 px 以下不顯示頁名
 - **左側導覽**：上方為總覽、新增對話、全部對話、任務 (一律顯示)、流程、排程、GitLab
     - 下方為對話清單 (最近有活動的在前，捲到底再載入 40 段)，分未封存與已封存兩群；已封存預設收起 (與全部對話頁共用開合，存在這個瀏覽器)
-    - 篩選收在標題列的漏斗按鈕，點了以選單選：顯示 Thread (預設不列)、Agent (所有或一個)；套用中按鈕標示 (存在這個瀏覽器)
+    - 篩選收在標題列的漏斗按鈕，點了以選單選 Agent (所有或一個)；套用中按鈕標示 (存在這個瀏覽器)
+    - Thread 依層級收在主對話底下，預設收合，以主對話的頭像展開，見 [Thread](threads.md#對話頁)
     - 狀態以 Agent 頭像的外框顏色表示：綠為待審查、藍為執行中、琥珀為等你回答、黑 (深色主題為白) 為閒置、紅為失敗、灰為已封存 (顏色為共用的狀態色 `--st-*`)；等你回答的另標「等你」並排在最上面。有[計畫](chats.md#計畫)的對話，外框為進度環 (長度為完成比例，顏色仍為狀態)，完成數在 title 與螢幕閱讀器
     - 每列右側的「⋯」(滑過、聚焦時出現；觸控螢幕一直顯示)：改名、封存 (沒有任務的)、取消封存、Agent
     - 執行中的對話，頭像外框有一段弧轉圈 (減少動態時不動)；等你回答的不動
     - 回合結束 (閒置、待審查、失敗) 後你還沒打開過的對話：標題加粗、列尾綠點 (失敗為紅點)，title 與螢幕閱讀器讀出「未讀」；打開即記為看過。紀錄只存在這個瀏覽器 (最多 300 段)，第一次使用前的都算看過
-    - 列尾的數字是這段對話 (含隱藏的 Thread) 的[待確認](confirmations.md)
+    - 列尾的數字是這段對話 (收合時含它的 Thread) 的[待確認](confirmations.md)
     - 收合時只留圖示
 - **未儲存的修改** (設定、Agent、Environment、Claude 的檔案)：換頁或按上一頁時先確認「放棄 N 項未儲存的變更？」，取消就留在原頁；關閉或重新整理時由瀏覽器提醒。Agent 頁換區塊不問 (修改留著)。
 
@@ -113,53 +114,64 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 ### Agent
 
 - 從「設定 → 管理 Agent」進入；麵包屑為「設定 › 管理 Agent」。
-- 卡片：狀態、session 數、目前任務、Environment、CPU 與 RAM。
+- 卡片：頭像、狀態、session 數、目前任務、Environment、CPU 與 RAM。
 - 新增 Agent：輸入名稱、Environment。
 - 已從設定移除、但仍有 session、claim 中的任務或待核准的 Agent，標「已移除」，收在卡片下方的「已移除」(預設收合)。在任務面板「釋放任務」取消它 claim 的任務。
-- Agent 頁的設定 (模式、執行、Context、Tool) 有未儲存的變更時，儲存列固定在底部並顯示「有未儲存的變更」；換到其他區塊仍顯示，修改不會丟掉。
+- Agent 頁的設定 (基本資料、模式、執行、Context、Tool) 有未儲存的變更時，儲存列固定在底部並顯示「有未儲存的變更」；換到其他區塊仍顯示，修改不會丟掉。
 - 數字以千分位顯示 (例 `12,345`)。
 - 新增 Agent、Environment 與改名：名稱邊輸入邊檢查，規則在 ⓘ。
 
 ### Agent 頁
 
-- 左側選單切換區塊 (網址帶 `?section=`，只認一個參數與下列的區塊，其他回到總覽；沒帶時為模式)：模式 (`modes`)、執行 (`run`)、Context (`context`)、Tool (`tools`)、Tool 權限 (`permissions`)、CLAUDE.md (`claude`)、用量 (`usage`)、對話 (`chats`)、Repository (`repos`)、程序 (`procs`，有用量資料時才出現；沒有時回到模式)。窄螢幕為頂部的下拉。
-- 模式：三張卡片 (垂直排列)，各有開關，說明在標題旁的 ⓘ。
+- 左側選單切換區塊 (網址帶 `?section=`，只認一個參數與下列的區塊，其他回到總覽；沒帶時為基本資料)：基本資料 (`basic`)、模式 (`modes`)、執行 (`run`)、Context (`context`)、Tool (`tools`)、Tool 權限 (`permissions`)、CLAUDE.md (`claude`)、用量 (`usage`)、對話 (`chats`)、Repository (`repos`)、程序 (`procs`，有用量資料時才出現；沒有時回到基本資料)。窄螢幕為頂部的下拉。
+- 基本資料：
+    - 名稱：「改名」規則同 [`uran agent --rename`](../cli/agents.md#uran-agent)，哪些跟著改、什麼時候不能改在「新名稱」的 ⓘ。有未儲存的修改時，對話框說明改名會捨棄它們 (環境相同)
+    - 頭像：樣式 (圓框、只有圖示)、顏色 (自動依名稱，或 16 色之一)、圖示 (名稱的第一個字，或 56 個之一)，見 [`icon`、`color`、`icon_only`](../configuration.md#agents名稱)。選了立即預覽，儲存後各頁的頭像都跟著換
+- 模式：四張卡片 (垂直排列)，各有開關，說明在標題旁的 ⓘ。
     - 對話：固定開，不能關；未封存的對話數。
     - 指揮：Thread 的 Agent 為自己 (一律可以) 與其他 Agent (不行、勾選的、全部，勾選的以 chip 勾選；不能勾自己)；最多幾層 (1、2、3)；代你核准 ([`approves`](../configuration.md#agents名稱)，以 chip 分組逐項勾選，每組可全選；顯示 core 回傳的實際清單)；代核准的條件、Thread 數量、Thread 互傳訊息 ([`conduct`](../configuration.md#agents名稱))。數字超出範圍時還原並說明，按儲存時不送出並移到那個欄位；「同時進行」超過「整棵樹」時不能儲存；整棵樹超過 8 時提醒記憶體。見 [Thread](threads.md#誰能指揮)。
     - 任務佇列：同時執行的任務 (1–8，見 [`parallel`](../configuration.md#agents名稱))；接未指派的任務依「設定 → 任務佇列」的接手權限。開著才輪詢 GitLab To-Do，自動建立任務，等你開始或由 Agent 接手。
+    - 遠端控制：用 Claude app 或 claude.ai/code 對這個 Agent 開對話 ([`remote`](../configuration.md#agents名稱))。打開時直接顯示「對話與 tool 結果會存到 Anthropic 的伺服器」，不另外確認。儲存後顯示狀態與最近 10 段遠端對話 (唯讀)；可以連線時有「在 Claude 開啟」。
+
+        | 狀態 | 意思 |
+        |---|---|
+        | 啟動中 | 等 server 連上 |
+        | 可以連線 | 在 Claude app 選這台裝置 |
+        | 要先登入 Claude、要先確認一次 | 顯示要在終端機執行的指令，完成後 1 分鐘內自動開始 |
+        | 已在終端機開著 | `uran agent <名稱> --remote` 執行中，結束後由 daemon 接手 |
+        | 連不上，稍後自動重試 | 附原因 |
     - 放寬 (開指揮、開任務佇列、多了可指揮的 Agent 或改成全部、加深層數、多了代你核准的請求、`conduct` 放寬；層數與範圍只在指揮開著時算) 儲存前先確認「放寬工作模式」，列出每一項與高風險的後果；代核准改成立即生效時再確認一次。稽核記 `loosening`；收窄不必確認。
-    - `modes`、`thread_depth`、`approves`、`conduct`、`effort`、`pending_approvals`、`pending_per_action`、`notify`、`quota_resume` 只在改過時送出，省略時 core 保留原值 (其他欄位每次都送)。core 沒有回傳 `modes` 時，`coordinates` 有值視為開著指揮、任務佇列關著。
-- 執行：Environment、模型、permission mode、Effort (預設與 `low`、`medium`、`high`、`xhigh`、`max`，見 `effort`)、Subagent 模型、等待核准上限與同一種操作上限 (見 [`pending_approvals`](../configuration.md#agents名稱)；調高先確認)、瀏覽器通知 (見 [`notify`](../configuration.md#agents名稱))、配額用完後 (見 [`quota_resume`](../configuration.md#agents名稱)；改成自動續跑先確認)、頭像。
+    - `modes`、`thread_depth`、`approves`、`conduct`、`effort`、`pending_approvals`、`pending_per_action`、`notify`、`quota_resume`、`color`、`icon_only`、`remote` 只在改過時送出，省略時 core 保留原值 (其他欄位每次都送)。core 沒有回傳 `modes` 時，`coordinates` 有值視為開著指揮、任務佇列關著。
+- 執行：Environment、模型、permission mode、思考深度 (預設與 `low`、`medium`、`high`、`xhigh`、`max`，見 `effort`)、Subagent 模型、等待核准上限與同一種操作上限 (見 [`pending_approvals`](../configuration.md#agents名稱)；調高先確認)、瀏覽器通知 (見 [`notify`](../configuration.md#agents名稱))、配額用完後 (見 [`quota_resume`](../configuration.md#agents名稱)；改成自動續跑先確認)。
   - 換到網域或套件較多的 Environment 時先確認，並列出多了什麼。前端不讀全域白名單，新 Environment 自己的項目已在全域時也會問。
-  - 頭像：名稱的第一個字 (預設) 或 16 個圖示之一，見 [`icon`](../configuration.md#agents名稱)。導覽、對話、卡片的頭像都跟著換。
-  - 模型：選單為預設、`opus`、`sonnet`、`haiku`、其他 (另一欄輸入 model ID)，格式見 [`model`](../configuration.md#agents名稱)。
+  - 模型：選單為預設、`opus`、`sonnet`、`haiku`、`fable`、其他 (另一欄輸入 model ID)，格式見 [`model`](../configuration.md#agents名稱)。
   - Permission mode：沿用 settings.json、`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`，見 [`permission_mode`](../configuration.md#agents名稱)。改成較寬鬆的 mode 時稽核記 `loosening`。選 `plan` 時以 `!` 提示任務做不完 (只能提出計畫)。
 - Context：自動壓縮 (開啟、關閉，見 `compact`)、壓縮的 context 容量 (預設 400k、100k–500k、1M)、1M context、大檔分段讀 (預設、關閉、10k–100k bytes)，見 [`agents.<名稱>`](../configuration.md#agents名稱)。
 - Tool：勾選這個 Agent 可用的 Claude Code 內建 tool，預設全部可用。取消勾選的存進 [`disabled_tools`](../configuration.md#agents名稱)，Claude Code 之後新增的 tool 因此預設可用。重新打開時稽核記 `loosening`。
     - 交接檔案：可以把檔案交給誰 (不行、勾選的、全部，最多 16 個)，見 [`handoff_to`](../configuration.md#agents名稱)。多了對象時先確認，稽核記 `loosening`；只在改過時送出
-- 模式、執行、Context、Tool 共用一個「儲存 Agent 設定」。
+- 基本資料、模式、執行、Context、Tool 共用一個「儲存 Agent 設定」。
 - 編輯 `/workspace/<agent>/CLAUDE.md` 與 Tool 權限 `settings.json`。儲存時帶開頁時內容的 SHA-256；之後檔案被改過 (例如 Agent 自己修改) 就拒絕，不蓋掉別人的修改。
 - 打開頁面不啟動 Environment 的容器：容器沒在執行或被誘餌鎖住時，`CLAUDE.md` 顯示原因並停用編輯，開始 session 後重新整理才看得到內容；編輯到一半時停止的，草稿留著，照常可以儲存；其他設定照常顯示。
 - 用量：近 7 天各 model 的 token、各 tool 與 skill 的次數。近 24 小時有超過 2 分鐘的任務回合卻沒有回報時，警示 hook 可能無效。
 - 新對話：開一段[對話](#對話)。
 - 這個 Agent 未封存的對話。
 - 負責的 Repository：它以 `checkout`、`clone`、`link_repo` 登記的 repo (push 只能推這些)。刪除登記先確認，不刪檔案。
-- 改名：規則同 [`uran agent --rename`](../cli/agents.md#uran-agent)，哪些跟著改、什麼時候不能改在「新名稱」的 ⓘ。有未儲存的修改時，對話框說明改名會捨棄它們 (環境相同)。
 - 刪除：輸入 Agent 名稱確認後，刪除設定與 Tool 權限，保留 workspace 與其中的 `CLAUDE.md`。
 
 ### 對話
 
 行為見[對話](chats.md)。
 
-- **全部對話** (`#/chats`)：搜尋標題、依 Agent 篩選；分未封存與已封存 (預設收起) 兩群，狀態以頭像外框顏色表示 (同左側導覽)；等你回答的 (含有 Thread 等你的主對話) 排在最前；主對話的 Thread (含下層的) 縮排在它底下。最多列最近有活動的 200 段，還有更舊的時以 `!` 標示。
-- **新增對話** (`#/chats/new`，Agent 頁帶 `?agent=`)：同 Claude 網頁版，不開對話框。直接輸入第一句，輸入框下方選 Agent，旁邊標出 Agent 開著的工作模式 (指揮、任務佇列；只開對話時不標)，並顯示 Agent 設定的模型 (沒有設定時為「預設模型」)。`?agent=` 的 Agent 不存在時顯示「找不到 Agent」，不改選其他 Agent。清單讀不到時顯示錯誤與「重試」；一個 Agent 都沒有時連到「新增 Agent」。
+- **全部對話** (`#/chats`)：搜尋標題、依 Agent 篩選；分未封存與已封存 (預設收起) 兩群，狀態以頭像外框顏色表示 (同左側導覽)；等你回答的 (含有 Thread 等你的主對話) 排在最前；Thread 依層級縮排在開它的對話底下。最多列最近有活動的 200 段，還有更舊的時以 `!` 標示。
+- **新增對話** (`#/chats/new`，Agent 頁帶 `?agent=`)：同 Claude 網頁版，不開對話框。直接輸入第一句，輸入框下方選 Agent，旁邊標出 Agent 開著的工作模式 (指揮、任務佇列；只開對話時不標)，最右邊選這段對話的模型與思考深度 (預設為 Agent 的設定，沒有設定時顯示「預設模型」；換 Agent 時回到預設)。`?agent=` 的 Agent 不存在時顯示「找不到 Agent」，不改選其他 Agent。清單讀不到時顯示錯誤與「重試」；一個 Agent 都沒有時連到「新增 Agent」。
 - **對話頁** (`#/chats/<id>`)：標題列為標題、狀態、任務、「停止」與「⋯」選單。對話不存在或已刪除時顯示原因與「全部對話」連結。
     - 頂列的「待核准」(寬螢幕)：開在右分割 (`?side=approvals`，同核准頁的待核准與篩選，篩選不寫進網址)，再按一次關閉；窄螢幕開核准頁。
+    - 輸入框下方：Agent、模型與思考深度。按下後選這段對話之後的回合要用的：Agent 的設定、固定的選項，與目前指定的 model ID。
     - 「⋯」：顯示所有 tool 呼叫、內容寬度 (窄、標準、寬、全寬，存在這個瀏覽器)、在新視窗開啟、Agent、Environment、封存 (先確認) 或取消封存。
     - 在新視窗開啟：安裝成 App 時開成另一個 App 視窗；從系統再次啟動 App 也開新視窗 (manifest 的 `launch_handler` 為 `navigate-new`)。所有視窗共用一條[即時更新](README.md#即時更新)。
     - tool 呼叫預設隱藏，只顯示執行中的一個 (名稱與經過時間，每秒更新)；連續的 tool 呼叫與 Thread 操作折疊成一列，例如「3 個 tool 呼叫」，點了展開。正常的回合結束不顯示，失敗的顯示原因。Agent 的文字只有表情，或表情加「收到」這類沒有資訊的短句時不顯示為回覆，改以表情標在使用者 (或主對話) 最後一則訊息的右下角。
     - 標題列下方為[計畫](chats.md#計畫)：完成數、進度條與進行中的項目，點了列出所有項目 (勾選清單)。
-    - Agent 以頭像 (名稱的第一個字或設定的圖示，顏色由名稱決定) 與名稱區分。
+    - Agent 以頭像 (名稱的第一個字或設定的圖示，顏色為設定的或由名稱決定) 與名稱區分。
     - 輸入框：Enter 送出，Shift+Enter 換行，輸入法組字中的 Enter 不送出。回合進行中仍可輸入，送出的排入 (最多 5 則)，顯示在輸入框上方，Agent 做完目前這一步就收到；⌘Enter (Ctrl+Enter) 或那一列的「立即送出」[中斷並立刻處理](chats.md#回合進行中的訊息)，✕ 取消。「+」、貼上、拖曳[附加檔案](chats.md#附加檔案)；輸入 `/` 列出[流程與 Skill](chats.md#-指令)。[等配額重置](../tasks.md#配額用完後續跑)時，輸入框上方顯示區間、續跑時間、次數與 Agent 的交接 (純文字)，可「立即續跑」或「取消」；這時送出的同樣排入，續跑時接在固定訊息後面。還沒送出的文字換頁後仍在 (新對話的第一句也是)，只留在記憶體，登出或重新整理時清除；附加的檔案不保留。
     - 已封存的對話沒有輸入框，原位置為「取消封存」。
     - 權限詢問列在對話最後，按「允許」或「拒絕」，並顯示剩餘時間；兩個以上時可以「全部允許」，見[一次回答多個](chats.md#一次回答多個)。回答後回到對話中原本的位置。
@@ -353,10 +365,11 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 總覽：Sessions、Total tokens、Cache hit (cache read ÷ (input + cache read + cache write))、金額、output。
 - 趨勢：每格的 cache read、cache write、output、input 堆疊，加上 Cache hit 折線。
 - Breakdown：四種 token 的比例；cache write 另分 1 小時與 5 分鐘 TTL。
+- 依 Skill：次數 (Agent 自己用的，加上你在對話或 `uran agent` 的終端機輸入 `/名稱` 用的)、你輸入的、失敗、最後使用、用過的 Agent。只受 Agent 篩選影響，有其他篩選時標示。
 - 依模型、依 tool (次數、失敗)、Sessions (勾選、依 token、金額或 Cache hit 排序；Cache hit < 90% 標紅)。
 - 篩選 Agent、模型、關鍵字或勾選 session 時：依模型改由篩選後的 session 彙總 (用過多個模型的 session 整段算在最後用的模型)；趨勢與依 tool 無法依 session 分，標示「全部 session (不受篩選影響)」。
 - Session 超過 200 個時只列 token 最多的 200 個，標示「前 200 個，共 N 個」：沒有篩選時合計含全部 (同趨勢與依模型)，篩選後只算列出的並註明。不同 Agent 的同一個 session id 分開列、分開勾選。
-- 匯出 JSON：目前篩選的資料，只含 metadata；有篩選時不含 tool。
+- 匯出 JSON：目前篩選的資料，只含 metadata；有篩選時不含 tool，只篩選 Agent 時仍含 Skill。
 - Session 詳細 (點 session 標題，捲到頁尾的詳細)：由 transcript 讀出每次 API 呼叫
     - 總覽 (含 subagent 的 token、金額、Cache hit、最大 context、壓縮次數、subagent 數)
     - 時間軸：context 折線、output 柱，標出壓縮、subagent 啟動、超過 1 萬字元的 tool 結果

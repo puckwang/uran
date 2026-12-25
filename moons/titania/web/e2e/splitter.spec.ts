@@ -75,7 +75,7 @@ test("瀏覽器畫面在上方時可以調整高度", async ({ page }) => {
   const data = await page.evaluate(() => Object.assign(document.createElement("canvas"), { width: 800, height: 500 }).toDataURL("image/jpeg").split(",")[1]);
   const A = "A".repeat(32);
   const tabs = [{ id: A, url: "http://localhost:3000/", title: "首頁" }];
-  await page.route("**/api/chats/browser?*", (route) => route.fulfill({ json: { seq: 5, open: true, tabs, shown: A, picked: false, width: 800, height: 500, data } }));
+  await page.route("**/api/chats/browser?*", (route) => route.fulfill({ json: { seq: 5, open: true, tabs, shown: A, picked: false, held: false, holdable: true, width: 800, height: 500, data } }));
   await page.goto(`/#/chats/${id}`);
   await page.getByRole("button", { name: "對話操作" }).click();
   await page.getByRole("menuitemcheckbox", { name: "瀏覽器畫面" }).click();
@@ -83,7 +83,6 @@ test("瀏覽器畫面在上方時可以調整高度", async ({ page }) => {
   const sep = page.getByRole("separator", { name: "瀏覽器畫面的高度" });
   await expect(sep).toHaveAttribute("aria-orientation", "horizontal");
   expect(await drag(page, "瀏覽器畫面的高度", ".ch-browser-v img", 0, -100)).toEqual([360, 260]);
-  await page.screenshot({ path: "/tmp/exp/top.png" });
   await sep.press("ArrowDown");
   expect((await box(page, ".ch-browser-v img")).height).toBe(276);
   // 圖片不會放大：最高 500

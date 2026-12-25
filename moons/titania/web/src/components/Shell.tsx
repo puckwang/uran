@@ -21,7 +21,8 @@ import { useConnection } from "../lib/stream";
 import { unsavedCount } from "../lib/unsaved";
 import { useApi } from "../lib/useApi";
 import { trackVisualViewport, useCover, useNarrow } from "../lib/viewport";
-import { AgentIcons } from "./AgentAvatar";
+import { AgentLooks } from "./AgentAvatar";
+import { agentLook, type AgentLook } from "../lib/agentColor";
 import { Bell } from "./Bell";
 import { ConfirmPanel } from "./ConfirmPanel";
 import { closeConfirmations, Confirmations, countOpen, openConfirmations, useConfirmPanel } from "../lib/confirmations";
@@ -362,7 +363,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
   const current = route.page === "chats" && route.id !== null ? null : page;
   // 在單一對話中 (寬螢幕) 核准開在右分割，不離開對話；再按一次關閉
   const sideApprovals = sideApprovalsOpen(route, narrow);
-  const icons = useAgentIcons();
+  const looks = useAgentLooks();
   const pageName = PAGE_NAMES[route.page] ?? "";
   const detail = useDetail();
   usePendingAlerts(data ? pending : null, pageTitle(detail, pageName), waiting);
@@ -412,7 +413,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
   }, [at, cover]);
 
   return (
-    <AgentIcons.Provider value={icons}>
+    <AgentLooks.Provider value={looks}>
     <Confirmations.Provider value={confirms}>
     <div className="app">
       <a
@@ -493,12 +494,12 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
       </div>
     </div>
     </Confirmations.Provider>
-    </AgentIcons.Provider>
+    </AgentLooks.Provider>
   );
 }
 
-/** Agent 頭像的圖示 (/api/agents；名稱 → 圖示) */
-function useAgentIcons(): ReadonlyMap<string, string> {
+/** Agent 頭像的設定 (/api/agents；名稱 → 設定) */
+function useAgentLooks(): ReadonlyMap<string, AgentLook> {
   const list = useApi<AgentView[]>("/api/agents", { ...POLL, keep: true }).data;
-  return useMemo(() => new Map((list ?? []).flatMap((a) => (a.icon ? [[a.name, a.icon] as const] : []))), [list]);
+  return useMemo(() => new Map((list ?? []).map((a) => [a.name, agentLook(a)] as const)), [list]);
 }
