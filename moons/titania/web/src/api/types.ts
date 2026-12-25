@@ -132,6 +132,19 @@ export interface AgentView {
   icon_only?: boolean;
   /** 開著的工作模式 (`coordinate`、`tasks`；對話一律開著)；舊版 core 沒有這個欄位 */
   modes?: string[];
+  /** 開著遠端控制時才有；舊版 core 沒有這個欄位 */
+  remote?: RemoteView | null;
+}
+
+/** 遠端控制的狀態與最近的遠端對話 (唯讀) */
+export interface RemoteView {
+  /** `starting`、`on`、`login`、`setup`、`terminal`、`retry` (lib/remote) */
+  state: string;
+  /** `retry` 的原因 */
+  message?: string | null;
+  /** 在 Claude 開啟的網址 (伺服器只給 https://claude.ai/code 開頭的) */
+  url?: string | null;
+  chats: { title: string; last_ms: number }[];
 }
 
 export interface AuditEntry {
@@ -603,6 +616,8 @@ export interface AgentDetail {
   confirm_later?: boolean;
   /** 配額用完而中斷的回合：`auto` 重置後續跑 (預設)、`notify` 只通知、`off` */
   quota_resume?: string | null;
+  /** 遠端控制：用 Claude app 開對話；舊版 core 沒有這個欄位 (視為關) */
+  remote?: boolean;
   /** `/workspace/<name>/CLAUDE.md` (沒有時為空字串) */
   memory: string;
   /** Tool 權限 (settings.json) */

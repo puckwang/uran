@@ -882,12 +882,23 @@ impl Env {
         Ok(())
     }
 
-    /// `session` 是執行中的 `uran agent --remote`
+    /// `session` 是執行中的 Remote Control server (`uran agent --remote` 或遠端控制)
     fn is_remote(&self, agent: &str, session: &str) -> bool {
         let kind = agent::SessionKind::Remote.as_str();
+        // daemon 常駐的 server 沒有對話時沒有 session 紀錄，看它的 server 紀錄
         self.sessions()
             .iter()
             .any(|s| s.kind == kind && s.agent == agent && s.id == session)
+            || self
+                .remote_servers()
+                .is_ok_and(|all| all.iter().any(|s| s.agent == agent && s.id == session))
+    }
+
+    fn remote_servers(&self) -> Result<Vec<agent::RemoteServer>> {
+        match &self.home {
+            Some(h) => agent::remote_servers(&h.path(crate::home::STATE)),
+            None => Ok(Vec::new()),
+        }
     }
 
     /// 同 [`Env::is_remote`]，但 agent 有 `--remote` 的 server (含終端機已關、還沒停止的)、而 `session` 不是它其他執行中的
@@ -899,9 +910,9 @@ impl Env {
             .into_iter()
             .filter(|s| s.agent == agent)
             .partition(|s| s.kind == kind);
-        let leftover = self.home.as_ref().is_some_and(|h| {
-            agent::remote_servers(&h.path(crate::home::STATE)).map_or(true, |all| all.iter().any(|s| s.agent == agent))
-        });
+        let leftover = self
+            .remote_servers()
+            .map_or(true, |all| all.iter().any(|s| s.agent == agent));
         (leftover || !remote.is_empty()) && !other.iter().any(|s| !s.id.is_empty() && s.id == session)
     }
 
@@ -7425,6 +7436,8 @@ pub fn run(ctx: &Context) -> Result<()> {
                 std::thread::sleep(Duration::from_secs(10));
             }
         });
+        // 開了遠端控制的 Agent：常駐 Remote Control 的 server
+        scope.spawn(move || super::remote::watch_loop(ctx));
         // Agent 工作時阻止 macOS 閒置休眠
         scope.spawn(move || super::keep_awake::watch_loop(ctx));
         // 閒置的 Environment 容器：每分鐘檢查一次

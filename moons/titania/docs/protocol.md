@@ -14,10 +14,11 @@
     - `audit.query` 帶 `exclude_views: true`，core 在篩選與分頁前排除
     - `exclude_views` 只用於主機稽核；任務稽核帶 `true` 時 core 拒絕
     - 寫入後清除快取
-- `GET /api/agents`：`AgentView[]`：`{name, state, task_id, task_title, environment, sessions, stuck_task, configured, icon, modes, coordinates, thread_depth, effort}`
+- `GET /api/agents`：`AgentView[]`：`{name, state, task_id, task_title, environment, sessions, stuck_task, configured, icon, modes, coordinates, thread_depth, effort, remote?}`
+    - `remote` (開著遠端控制時才有)：`{state, message?, url?, chats: [{title, last_ms}]}`；`state` 為 `starting`、`on`、`login`、`setup`、`terminal`、`retry`，`url` 只接受 `https://claude.ai/code` 開頭 (之後限英數與 `/?=&_-`，300 字元內)，不符時整份拒絕
     - `configured` 為 `false`：已從設定移除、但還有 session、claim 中的任務或待核准的名稱
     - `state` 為 `waiting`、`working`、`session`、`idle`、`off`
-- `GET /api/agents/detail?name=`：`AgentDetail`：`{name, environment, model, permission_mode, coordinates, modes, thread_depth, effort, approves, icon, parallel, compact, disabled_tools, compact_tokens, context_1m, subagent_model, read_gate, pending_approvals?, pending_per_action?, quota_resume?, memory, settings, memory_sha256, settings_sha256, usage: {tools: [{name, count, failures}], skills: [{name, count}], tokens: [{model, input, output, cache_read, cache_creation, turns}], last_ms, hook_warning}}`
+- `GET /api/agents/detail?name=`：`AgentDetail`：`{name, environment, model, permission_mode, coordinates, modes, thread_depth, effort, approves, icon, parallel, compact, disabled_tools, compact_tokens, context_1m, subagent_model, read_gate, pending_approvals?, pending_per_action?, quota_resume?, remote, memory, settings, memory_sha256, settings_sha256, usage: {tools: [{name, count, failures}], skills: [{name, count}], tokens: [{model, input, output, cache_read, cache_creation, turns}], last_ms, hook_warning}}`
     - `model` 為 `null` 時用 Claude Code 的預設；`permission_mode` 為 `null` 時沿用 settings.json
 - `GET /api/environments`：`EnvironmentView[]`：`{name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, effective_domains, effective_packages, agents, container, forwards, ssh, secrets, settings, claude_edit}`
     - `secrets`：`[{name, about, ready}]`，不含值

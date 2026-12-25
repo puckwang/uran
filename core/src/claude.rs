@@ -2049,21 +2049,8 @@ pub fn write_session_settings_for(
     agent: &str,
     effort: Option<&str>,
 ) -> Result<()> {
-    let path = ensure_agent_settings(home, agent)?;
     let effort = effort.filter(|e| crate::agents::EFFORTS.contains(e));
-    let entry = cfg.agents.get(agent).map(|a| {
-        let mut a = a.clone();
-        if let Some(e) = effort {
-            a.effort = Some(e.to_string());
-        }
-        a
-    });
-    let text = session_settings(
-        &read_regular(&path, MAX_FILE_BYTES)?,
-        &crate::assets::render_managed_settings_claude_edit(cfg)?,
-        cfg.agents.get(agent).and_then(|a| a.permission_mode.as_deref()),
-        entry.as_ref(),
-    )?;
+    let text = session_settings_text(home, cfg, agent, effort)?;
     let out = home.path(AGENTS_DIR).join(agent).join(session_settings_name(effort));
     // 內容相同時不改寫 (同一個 Agent 同時開多個 session)
     if std::fs::symlink_metadata(&out).is_ok_and(|m| m.file_type().is_file())
@@ -2072,6 +2059,29 @@ pub fn write_session_settings_for(
         return Ok(());
     }
     home::write_atomic(&out, text.as_bytes())
+}
+
+/// [`write_session_settings_for`] 要寫的內容 (`effort` 已檢查)
+pub fn session_settings_text(
+    home: &Home,
+    cfg: &crate::config::Config,
+    agent: &str,
+    effort: Option<&str>,
+) -> Result<String> {
+    let path = ensure_agent_settings(home, agent)?;
+    let entry = cfg.agents.get(agent).map(|a| {
+        let mut a = a.clone();
+        if let Some(e) = effort {
+            a.effort = Some(e.to_string());
+        }
+        a
+    });
+    session_settings(
+        &read_regular(&path, MAX_FILE_BYTES)?,
+        &crate::assets::render_managed_settings_claude_edit(cfg)?,
+        cfg.agents.get(agent).and_then(|a| a.permission_mode.as_deref()),
+        entry.as_ref(),
+    )
 }
 
 /// 寫入 Agent 的 Tool 權限 (WebUI)：先檢查，原子取代

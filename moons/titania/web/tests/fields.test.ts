@@ -141,7 +141,7 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     coordinates: ["x", "y"],
   } as unknown as AgentDetail;
   const modes = modeState(detail);
-  const same = { environment: "web", model: "opus", permission_mode: "plan", modes: { ...modes, picked: ["y", "x"] }, icon: "", compact: "", compact_tokens: "", context_1m: "", subagent_model: "", read_gate: "", pending_approvals: "", pending_per_action: "", notify: "", confirm_later: true, color: "", icon_only: false, quota_resume: "", effort: "", handoff_to: "", disabled_tools: [] as string[] };
+  const same = { environment: "web", model: "opus", permission_mode: "plan", modes: { ...modes, picked: ["y", "x"] }, icon: "", compact: "", compact_tokens: "", context_1m: "", subagent_model: "", read_gate: "", pending_approvals: "", pending_per_action: "", notify: "", confirm_later: true, color: "", icon_only: false, quota_resume: "", remote: false, effort: "", handoff_to: "", disabled_tools: [] as string[] };
   /** 表單的值 (同 Agent 頁的欄位) 與伺服器的不同 */
   const agentDirty = (d: AgentDetail, { modes, disabled_tools, ...x }: typeof same) => {
     const form: AgentForm = { ...x, model: x.model.trim(), permission_mode: parsePermissionMode(x.permission_mode) ?? "", disabled_tools: joinList(disabled_tools), ...modesForm(modes) };
@@ -156,7 +156,7 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     const body = agentBody(fresh, mine.form);
     expect(body).toMatchObject({ name: "main", model: "sonnet", permission_mode: "auto", coordinates: ["*"], icon: "rocket" });
     // 沒改過的不送 (舊版 core 不認得)
-    for (const k of ["effort", "modes", "thread_depth", "approves", "pending_approvals", "pending_per_action", "notify", "confirm_later", "quota_resume"]) expect(k in body, k).toBe(false);
+    for (const k of ["effort", "modes", "thread_depth", "approves", "pending_approvals", "pending_per_action", "notify", "confirm_later", "quota_resume", "remote"]) expect(k in body, k).toBe(false);
     const both = mergeAgent({ base, draft: { ...base, model: "haiku" } }, fresh);
     expect(both.clash).toEqual(["model"]);
     expect(agentBody(fresh, both.form)).toMatchObject({ model: "haiku", permission_mode: "auto" });
@@ -171,6 +171,13 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     expect(agentBody(off, { ...agentForm(off), notify: "" })).toMatchObject({ notify: null });
     // 明確設為 true 同預設
     expect(agentForm({ ...detail, notify: true }).notify).toBe("");
+  });
+  it("遠端控制：改過才送；舊版 core 沒有這個欄位時視為關", () => {
+    expect(agentForm(detail).remote).toBe(false);
+    expect(agentBody(detail, { ...agentForm(detail), remote: true })).toMatchObject({ remote: true });
+    const on = { ...detail, remote: true };
+    expect("remote" in agentBody(on, agentForm(on))).toBe(false);
+    expect(agentBody(on, { ...agentForm(on), remote: false })).toMatchObject({ remote: false });
   });
   it("配額用完後：改過才送，清空送 null", () => {
     const base = agentForm(detail);

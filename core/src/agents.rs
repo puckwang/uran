@@ -342,6 +342,10 @@ pub struct AgentEntry {
     /// 省略為 `auto`。只有使用者能改 (不在 `tune_self` 的範圍)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quota_resume: Option<String>,
+    /// 遠端控制：daemon 常駐這個 Agent 的 Remote Control server (`crate::commands` 的 `remote`)，可從 Claude app 連線。
+    /// 只有使用者能改 (不在 `tune_self` 的範圍)
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub remote: bool,
 }
 
 /// `quota_resume` 的值 (第一個是省略時的值)
@@ -351,6 +355,11 @@ impl AgentEntry {
     /// 改成配額重置後自動續跑 (core 會自己開回合)：放寬
     pub fn quota_resume_loosens(&self, next: &AgentEntry) -> bool {
         self.quota_resume() != "auto" && next.quota_resume() == "auto"
+    }
+
+    /// 開啟遠端控制 (claude.ai 帳號可從別的裝置操作這個 Agent)：放寬
+    pub fn remote_loosens(&self, next: &AgentEntry) -> bool {
+        next.remote && !self.remote
     }
 
     /// 配額用完時的做法 ([`QUOTA_RESUME`] 之一；不合規則的值當 `notify`：不自動開始回合)
@@ -538,6 +547,7 @@ impl Default for AgentEntry {
             notify: None,
             confirm_later: true,
             quota_resume: None,
+            remote: false,
         }
     }
 }

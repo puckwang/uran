@@ -211,6 +211,7 @@
 |---|---|
 | 對話、Thread、任務的回合執行中，含等你回答權限詢問或核准 (每次最多 10 分鐘)、啟動容器 | 是 |
 | `uran agent` 的終端機 | 最近 30 分鐘內有動作 (送出 prompt、執行 tool、回覆) 才算 |
+| Agent 頁的[遠端控制](cli/agents.md#在-webui-開啟)開著，可以連線時 | 是 |
 | `uran agent --edit-claude`，以及 `--shell` 中 Claude 以外的指令 | 否 |
 | 沒有回合在執行，只在等排程、稍後喚醒或核准 | 否 |
 
@@ -343,6 +344,7 @@ flowchart LR
     - Agent 不能自己改 (`tune_self` 不接受)；`settings.toml` 讀不到時拒絕新的請求
 - `notify` (省略為 `true`)：`false` 時這個 Agent 不能以 [`notify_user`](mcp-tools.md#thread) 發瀏覽器通知，tool 也不列出；`settings.toml` 讀不到時一律不能發。重新允許時稽核記 `loosening`
 - `quota_resume` (省略為 `auto`)：headless 回合因訂閱配額用完而中斷時，`auto` 重置後自動續跑、`notify` 只在對話中通知、`off` 不處理 ([配額用完後續跑](tasks.md#配額用完後續跑))；Agent 不能自己改。改成 `auto` (含刪掉這一行) 是放寬：`uran config` 需要 `--yes`、WebUI 先確認，稽核記 `loosening`
+- `remote` (省略為 `false`)：core daemon 讓這個 Agent 的 [Remote Control](cli/agents.md#在-webui-開啟) 一直開著，用 Claude app 或 claude.ai/code 對它開對話。在 WebUI 的 Agent 頁改，約 5 秒後生效，不必重啟；開啟時稽核記 `loosening`，Agent 不能自己改
 - `compact` (省略為開啟)：只能設 `0`，關閉自動壓縮 (`DISABLE_AUTO_COMPACT`，仍可手動 `/compact`)
 - `compact_tokens` (省略為 `400000`)：context 接近這個 token 數時自動壓縮 (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`)，`100000..=1000000`
     - 自動壓縮開啟時一律帶這個值；`compact = 0` 時不帶

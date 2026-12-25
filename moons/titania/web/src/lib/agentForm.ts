@@ -35,6 +35,8 @@ export interface AgentForm extends Conduct {
   confirm_later: boolean;
   /** 配額用完後：空字串為預設 (auto) */
   quota_resume: string;
+  /** 遠端控制 */
+  remote: boolean;
   effort: string;
   /** 關掉的內建 tool */
   disabled_tools: string;
@@ -82,6 +84,7 @@ export function agentForm(d: AgentDetail): AgentForm {
     notify: d.notify === false ? "false" : "",
     confirm_later: d.confirm_later ?? true,
     quota_resume: str(d.quota_resume),
+    remote: d.remote ?? false,
     effort: str(d.effort),
     disabled_tools: joinList(d.disabled_tools ?? []),
     handoff_to: joinList(d.handoff_to ?? []),
@@ -123,7 +126,7 @@ export function usable(disabled: string): string[] {
 
 export const disabledFrom = (picked: readonly string[]): string => joinList(BUILTIN_TOOLS.filter((t) => !picked.includes(t)));
 
-/** 存檔的 body：每個欄位都送 (core 會寫入每一個)；modes、thread_depth、approves、conduct、effort、交接的對象、等待中的核准上限、confirm_later、頭像的顏色與樣式改過才送 (舊版 core 不認得) */
+/** 存檔的 body：每個欄位都送 (core 會寫入每一個)；modes、thread_depth、approves、conduct、effort、交接的對象、等待中的核准上限、confirm_later、頭像的顏色與樣式、remote 改過才送 (舊版 core 不認得) */
 export function agentBody(fresh: AgentDetail, f: AgentForm): Record<string, unknown> {
   const off = splitNames(f.disabled_tools);
   return {
@@ -148,6 +151,7 @@ export function agentBody(fresh: AgentDetail, f: AgentForm): Record<string, unkn
     ...(f.color === str(fresh.color) ? {} : { color: f.color || null }),
     ...(f.icon_only === (fresh.icon_only ?? false) ? {} : { icon_only: f.icon_only }),
     ...(f.quota_resume === str(fresh.quota_resume) ? {} : { quota_resume: f.quota_resume || null }),
+    ...(f.remote === (fresh.remote ?? false) ? {} : { remote: f.remote }),
   };
 }
 
@@ -174,6 +178,7 @@ const FIELD_LABEL: Record<keyof AgentForm, string> = {
   notify: "瀏覽器通知",
   confirm_later: "記下待確認",
   quota_resume: "配額用完後",
+  remote: "遠端控制",
   effort: "Effort",
   disabled_tools: "可用的內建 tool",
   handoff_to: "可以交接檔案給",

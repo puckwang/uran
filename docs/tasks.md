@@ -187,7 +187,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - 套用前，存檔的 GitLab 收緊已立即生效，見 [GitLab 設定](gitlab/configuration.md)
     - 全域鎖 `state/uran.lock` 與 `state/daemon.pid` 是檔案鎖：持有的程序結束 (含當機、重開機) 時自動釋放
     - session 紀錄 `state/sessions/<pid>`：pid 存在且在紀錄寫入前就已啟動才算執行中 (殘留紀錄的 pid 被重用時不算)
-    - Remote Control 的紀錄 `state/remote/<session id>`：uran 執行期間持有它的檔案鎖；鎖已釋放而紀錄還在時，daemon 每 10 秒停止容器內留下的 server，確認停止且超過 60 秒才刪除紀錄
+    - Remote Control 的紀錄 `state/remote/<session id>`：uran 執行期間持有它的檔案鎖；鎖已釋放而紀錄還在時，daemon 每 10 秒停止容器內留下的 server，確認停止且超過 60 秒才刪除紀錄。Agent 頁開啟的遠端控制由 daemon 自己持有，閒置時沒有 session 紀錄，最近 10 分鐘有遠端的對話才寫
     - 只有 binary 改變而任務回合仍在執行時不重啟，改為警告
     - 寫進 log 的衛星 stderr 與錯誤訊息，先清除控制字元與 bidi
     - 回給 agent 的錯誤含資料目錄、`$HOME` 或 workspace 的路徑時，只回通用訊息，細節只在 log

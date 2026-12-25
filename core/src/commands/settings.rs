@@ -789,6 +789,13 @@ fn quota_resume_loosened(old: &Config, new: &Config) -> bool {
         .any(|(name, a)| old.agents.get(name).is_some_and(|o| o.quota_resume_loosens(a)))
 }
 
+/// Agent 開啟遠端控制 (`agents.<名稱>.remote`)；新增的 Agent 一併帶著也算
+fn remote_enabled(old: &Config, new: &Config) -> bool {
+    new.agents
+        .iter()
+        .any(|(name, a)| old.agents.get(name).map_or(a.remote, |o| o.remote_loosens(a)))
+}
+
 /// Claude Code 的使用統計開啟 (使用資料送到 Anthropic)。
 fn telemetry_enabled(old: &Config, new: &Config) -> bool {
     new.agent.telemetry && !old.agent.telemetry
@@ -815,6 +822,7 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
             .iter()
             .any(|(name, a)| old.agents.get(name).is_some_and(|o| o.pending_loosens(a)))
         || quota_resume_loosened(old, new)
+        || remote_enabled(old, new)
         || new.agents.keys().filter(|a| old.agents.contains_key(*a)).any(|a| {
             let before = crate::permits::approves(old, a);
             crate::permits::approves(new, a).iter().any(|n| !before.contains(n))
@@ -891,6 +899,8 @@ pub(super) fn loosening_what(old: &Config, new: &Config) -> &'static str {
         "keeps WebUI logins valid or unattended chat turns running for longer"
     } else if quota_resume_loosened(old, new) {
         "lets core start agent turns by itself after a subscription quota resets (quota_resume = auto)"
+    } else if remote_enabled(old, new) {
+        "lets the claude.ai account operate the agent from other devices (Remote Control)"
     } else if git_loosened(old, new) {
         "allows more force pushes or discarding of git changes"
     } else if new.gitlab.comment_visibility == "public" && old.gitlab.comment_visibility != "public" {
@@ -1383,6 +1393,26 @@ mod tests {
                 assert!(loosening_what(&old, &new).contains("quota_resume"));
             }
         }
+    }
+
+    /// 手動在 settings.toml 開啟遠端控制也是放寬 (含跟著新的 Agent)；關閉不是
+    #[test]
+    fn remote_control_is_loosening() {
+        let with = |remote: bool| {
+            let mut c = Config::default();
+            let entry = crate::agents::AgentEntry {
+                remote,
+                ..Default::default()
+            };
+            c.agents.insert("main".into(), entry);
+            c
+        };
+        for old in [with(false), Config::default()] {
+            assert!(loosening(&old, &with(true)));
+            assert!(loosening_what(&old, &with(true)).contains("Remote Control"));
+        }
+        assert!(!loosening(&with(true), &with(false)));
+        assert!(!loosening(&with(true), &with(true)));
     }
 
     /// 連線網址：密碼的保留字元以百分比編碼，不會切斷或改寫網址；只連 127.0.0.1

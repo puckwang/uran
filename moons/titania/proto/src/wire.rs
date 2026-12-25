@@ -1439,6 +1439,9 @@ pub struct AgentView {
     /// effort (`agents::EFFORTS`)；`None` 為 Claude Code 的預設
     #[serde(default)]
     pub effort: Option<String>,
+    /// 開了遠端控制 (`agents.<名稱>.remote`) 時的狀態
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<crate::agents::RemoteView>,
 }
 
 fn one_u8() -> u8 {

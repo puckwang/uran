@@ -373,6 +373,8 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 帳號被盜的人可以對 Agent 下指令、回答 Tool 權限的詢問；沙箱、白名單、managed 的 deny 規則與 uran 的核准不變
     - 對話、Agent 的回覆與 tool 結果存在 Anthropic 的伺服器，不經過 uran 的秘密遮蔽
     - 連線由容器往 `api.anthropic.com`，不開 port，白名單不變
+    - 在 Agent 頁打開[遠端控制](cli/agents.md#在-webui-開啟)後 server 一直開著，帳號被盜時隨時可以操作；預設關閉，開啟時稽核記 `loosening`，Agent 不能自己開
+    - server 的輸出來自容器，不可信：WebUI 的連結只接受 `https://claude.ai/code` 開頭的網址，失敗原因與對話標題先遮蔽秘密並截短
     - `--remote` 不是開關：session 內隨時可用 `/remote-control`，managed 設定沒有關閉它
     - 開啟 Anthropic 的 Trusted Devices 可限制裝置；它需要 `agent.telemetry = true`
     - `--remote` 的 session 依 OAuth 的條款 (多人可觸發時不做 GitLab 任務)，但判斷靠 `X-Uran-Session`：同一個容器的程序可以從別的回合 (`list_agents`、`/proc/<pid>/environ`) 取得同一個 Agent 其他執行中 session 的 id 冒用，在 `--remote` 的期間以訂閱處理多人的 GitLab 任務。同「agent 身分可偽造」，只防誤操作

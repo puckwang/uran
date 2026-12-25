@@ -25,6 +25,8 @@
     - 每一步有次數上限 (預設 3 次)，到了停下來問你
     - 在對話輸入 `/流程 <名稱> <任務>` 開始，進度與要你確認的步驟顯示在對話中的卡片
     - Agent 可以用 `start_flow` 提出執行流程，你核准後才開始；完成時結果送回那段對話
+- Agent 頁的「遠端控制」開關 (預設關閉)：打開後不必留著終端機，隨時用手機的 Claude app 或 claude.ai/code 對 Agent 開對話，頁面顯示連線狀態與最近的遠端對話。第一次要在終端機登入並確認
+    - 對話與 tool 結果會存到 Anthropic 的伺服器；開著時 Mac 不閒置休眠 (`agent.prevent_sleep` 可關)。見 [Remote Control](docs/cli/agents.md#remote-control)
 - 對話可以附加檔案與圖片：按「+」、貼上或拖曳，每個 20 MiB、一則 10 個。Agent 從唯讀的 `/uploads` 讀取。內容不掃描秘密，同一個 Environment 的 Agent 都讀得到
 - 對話的「立即送出」(⌘Enter、Ctrl+Enter，或排入那一列的按鈕)：中斷 Agent 目前的動作，立刻處理你的訊息
 - 對話輸入 `/` 時列出 Agent 可用的 Skill 與指令，選了就執行；另有 `/compact`

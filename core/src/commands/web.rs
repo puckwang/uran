@@ -5131,6 +5131,42 @@ mod tests {
         assert_eq!(get(), json!([]));
     }
 
+    /// 開啟遠端控制是放寬，關閉不是；省略時保留。布林以外的值拒絕
+    #[test]
+    fn remote_control_is_a_loosening_switch() {
+        let (_t, c) = ctx();
+        let save = |extra: Value| {
+            let mut args = json!({"name": "far", "environment": "default", "model": null, "permission_mode": null, "coordinates": []});
+            args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            call(
+                &c,
+                &json!({"id": 1, "op": "agents.save", "actor": "uran", "args": args}).to_string(),
+            )
+        };
+        let loosened = || {
+            let log = audit_lines(&c);
+            let last = log.lines().rev().find(|l| l.contains("settings_changed")).unwrap();
+            last.contains(r#""loosening":true"#)
+        };
+        let on = || Config::load(&c.home).unwrap().agents["far"].remote;
+        assert_eq!(save(json!({}))["ok"], true);
+        assert!(!on() && !loosened());
+        assert_eq!(save(json!({"remote": true}))["ok"], true);
+        assert!(on() && loosened());
+        assert_eq!(save(json!({"model": "opus"}))["ok"], true);
+        assert!(on() && !loosened(), "kept, and not loosened again");
+        for bad in [json!(null), json!("true"), json!(1)] {
+            assert!(save(json!({"remote": bad.clone()}))["error"].is_string(), "{bad}");
+        }
+        assert_eq!(save(json!({"remote": false}))["ok"], true);
+        assert!(!on() && !loosened());
+        assert!(
+            !std::fs::read_to_string(c.home.path("settings.toml"))
+                .unwrap()
+                .contains("remote")
+        );
+    }
+
     /// 不能進行的「讓 Agent 修改」開啟、結束、檢視：拒絕且不留稽核
     #[test]
     fn refused_claude_edits_are_not_audited() {
