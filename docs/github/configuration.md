@@ -24,6 +24,7 @@
 - `github.push_foreign` (預設 `ask`)：push 到不是 uran 建立的既有分支：`deny`、`ask`、`allow`
 - `github.push_key_shapes` (預設 `block`)：內容有 key 形狀時：`block`、`notify`
 - `github.push_secrets` (預設 `ask`)：內容和已設定的秘密相同時：`block`、`ask`、`notify`
+- `github.static_scan` (預設 `true`)：push 時[自動掃描](../code-analysis.md#自動掃描)新增與修改的行，只提醒，不擋下；關閉需 `--yes`
 - `github.repo_claude.keep` (預設 `claude_md`、`claude_rules`)：clone 的 repo 保留哪些 Claude 設定，同 [`gitlab.repo_claude.keep`](../gitlab/configuration.md)
 
 ## 操作的權限

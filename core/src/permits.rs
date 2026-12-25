@@ -944,6 +944,16 @@ mod tests {
             &asked("gitlab comment", "ok ❤\u{fe0f} …\n\tz", "", None)
         ));
         let ci = |text: &str| parent_may_approve(&all, &asked("push ci", text, "abc", Some("ci")));
+        // 靜態掃描的位置沒列完：只是提醒，不影響代核准
+        let hits: Vec<_> = (0..20)
+            .map(|i| serde_json::json!({"cat": "http", "file": format!("{i}{}", "長…".repeat(150)), "line": 1, "test": false}))
+            .collect();
+        let mut out =
+            serde_json::json!({"static_scan": {"counts": {"http": 30}, "tests": {}, "hits": hits, "unscanned": 0}});
+        let scan = crate::static_scan::StaticScan::take(&mut out, |_| None).unwrap();
+        let note = scan.approval_note(1500);
+        assert!(note.contains(" more; "), "{note}");
+        assert!(ci(&format!("{note}push x (abc) to g/p: 1 commit")));
         assert!(ci("push a: \".gitlab-ci.yml\"") && !ci("push a: \".gitlab-ci.yml\"; … and 3 more"));
         // 回覆：摘要沒有整則內容，讀不到 detail 時不能代核准
         assert!(!parent_may_approve(

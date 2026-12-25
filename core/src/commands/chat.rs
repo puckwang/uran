@@ -1121,7 +1121,12 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>, tail: &str) 
         chat.turn_model.as_deref().or(a.model.as_deref()),
         a.confirm_later,
     );
-    let mut cmd = command(ctx, cfg, chat, &session, &args)?;
+    let secrets = super::env_secrets::values(&ctx.home, cfg, &chat.environment)?;
+    // daemon 啟動後才加入的：回合開始前就遮蔽
+    for (_, value) in &secrets {
+        add_secret(value);
+    }
+    let mut cmd = command(ctx, cfg, chat, &session, &args, &secrets)?;
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| Error::io("exec agent", e))?;
     let record = match agent::Session::record(
@@ -1184,6 +1189,7 @@ fn command(
     chat: &Chat,
     session: &str,
     args: &[OsString],
+    secrets: &[(String, String)],
 ) -> Result<std::process::Command> {
     #[cfg(test)]
     if let Some(p) = TEST_PROGRAM.lock().unwrap_or_else(|e| e.into_inner()).clone() {
@@ -1203,6 +1209,7 @@ fn command(
             lsp: &[],
             plugins: &[],
             model: None,
+            secrets,
         },
         args,
     ))
@@ -4858,6 +4865,28 @@ exit 1"#,
         assert!(runs[1].contains(&format!("--resume\n{}\n", c.id)));
     }
 
+    /// 給 agent 的 secret 沒有值：回合不開始，對話中說明是哪一個；補上後照常，而且開始前就遮蔽
+    #[test]
+    fn a_turn_needs_its_secrets() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f = fake(OK);
+        let e = f.cfg.environments.entry("default".into()).or_default();
+        e.secrets.insert("SENTRY_TOKEN".into(), String::new());
+        let c = new_chat(&f);
+        assert!(turn(&f, &c, "go").unwrap_err().0.contains("SENTRY_TOKEN"));
+        assert!(!f.args.exists(), "claude is not started");
+        let ev = events(&f, &c.id);
+        assert!(
+            ev.last().unwrap().text.as_deref().unwrap().contains("SENTRY_TOKEN"),
+            "{ev:?}"
+        );
+        let file = crate::secrets::env_file("default", "SENTRY_TOKEN");
+        crate::secrets::set(&f.ctx.home, &file, "agent-secret-0987").unwrap();
+        turn(&f, &c, "retry").unwrap();
+        settle(&f, &c.id);
+        assert_eq!(mask_fn("x agent-secret-0987"), "x [secret]");
+    }
+
     /// 使用者的文字與標題存入前遮蔽秘密
     #[test]
     fn user_text_and_titles_are_masked() {
@@ -5816,14 +5845,19 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         );
         drop(super::super::threads::take_queue(&s));
         // Thread 的回合帶 model 與 effort (另一個 session 設定檔)；Thread 內不帶任務的 clone、push 用它的任務
+        let recorded = || {
+            let start = Instant::now();
+            while !std::fs::read_to_string(&f.args).is_ok_and(|a| a.contains("---")) {
+                assert!(start.elapsed() < Duration::from_secs(10), "the turn did not start");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        // 主對話的回合記完參數才清掉：否則它剩下的部分會寫進新的檔案
+        recorded();
         let _ = std::fs::remove_file(&f.args);
         turn(&f, &th, "review it").unwrap();
         let ts = session_of(&tid);
-        let start = Instant::now();
-        while !std::fs::read_to_string(&f.args).is_ok_and(|a| a.contains("---")) {
-            assert!(start.elapsed() < Duration::from_secs(10), "the turn did not start");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        recorded();
         let args = std::fs::read_to_string(&f.args).unwrap();
         assert!(args.contains("--model\nopus\n"), "{args}");
         assert!(args.contains("/dev/session-effort-max.json"), "{args}");

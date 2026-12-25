@@ -235,3 +235,41 @@ rule:
       all:
         - has: { field: name, regex: '^ValidateInput$' }
         - has: { stopBy: end, regex: '^false$' }
+---
+# ProcessStartInfo 建立後才設定程式與參數
+id: process-csharp-startinfo
+language: CSharp
+rule:
+  any:
+    - kind: assignment_expression
+      has: { field: left, regex: '(^|\.)StartInfo(\.(FileName|Arguments|UseShellExecute))?$' }
+    - kind: invocation_expression
+      has: { field: function, regex: '(^|\??\.)ArgumentList\??\.Add$' }
+---
+# 以既有的 HttpClient 送出請求
+id: http-csharp-send
+language: CSharp
+rule:
+  kind: invocation_expression
+  has: { field: function, regex: '\??\.(GetAsync|GetStringAsync|GetStreamAsync|GetByteArrayAsync|GetFromJsonAsync|PostAsync|PostAsJsonAsync|PutAsync|PutAsJsonAsync|PatchAsync|DeleteAsync|SendAsync|DownloadString|DownloadFile|DownloadData)(<.*>)?$' }
+---
+# 設定 XmlResolver (null 以外)：解析時會讀外部的 entity
+id: xml-csharp-resolver
+language: CSharp
+rule:
+  kind: assignment_expression
+  all:
+    - has: { field: left, regex: '(^|\.)XmlResolver$' }
+    - has: { field: right, not: { regex: '^null!?$' } }
+---
+# 查詢文字先組進變數
+id: sql-csharp-text
+language: CSharp
+rule:
+  any:
+    - { kind: interpolated_string_expression, has: { kind: interpolation }, regex: &sql '(?is)^[$@]*"+\s*(select\s.+\sfrom\s|insert\s+into\s|update\s.+\sset\s|delete\s+from\s)' }
+    - { kind: binary_expression, regex: *sql, not: { inside: { kind: binary_expression } } }
+    - kind: invocation_expression
+      all:
+        - has: { field: function, regex: '^(System\.)?[sS]tring\.(Format|Concat|Join)$' }
+        - has: { field: arguments, regex: '(?is)[(,]\s*[$@]*"+\s*(select\s.+\sfrom\s|insert\s+into\s|update\s.+\sset\s|delete\s+from\s)' }

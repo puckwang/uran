@@ -305,6 +305,7 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "github.force_push", label: "Force push", kind: PERM3 },
         { key: "github.push_key_shapes", label: "Push 含 key 形狀", kind: choice(["block", "擋下"], ["notify", "通知"]) },
         { key: "github.push_secrets", label: "Push 含已設定的秘密", kind: choice(["block", "擋下"], ["ask", "詢問"], ["notify", "執行並通知"]) },
+        { key: "github.static_scan", label: "自動掃描程式碼", kind: BOOL },
       ],
     },
     {
@@ -313,6 +314,7 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "gitlab.push_foreign", label: "Push 到別人的分支", kind: PERM3 },
         { key: "gitlab.push_key_shapes", label: "Push 含 key 形狀", kind: choice(["block", "擋下"], ["notify", "通知"]) },
         { key: "gitlab.push_secrets", label: "Push 含已設定的秘密", kind: choice(["block", "擋下"], ["ask", "詢問"], ["notify", "執行並通知"]) },
+        { key: "gitlab.static_scan", label: "自動掃描程式碼", kind: BOOL },
         { key: "gitlab.force_push", label: "Force push", kind: PERM3 },
         { key: "gitlab.comment_any", label: "對沒接手的 MR、Issue 留言", kind: PERM3 },
         { key: "gitlab.label_any", label: "改 MR、Issue 的 label", kind: PERM3 },
@@ -406,6 +408,7 @@ export const HELP: Record<string, string> = {
   "gitlab.comment_filters.embeds": "擋下由伺服器產生的內容，例如圖片、影音、HTML、PlantUML。\n關閉後，其他清洗規則開著時 HTML 仍會擋。行首的 quick action (例如 /merge) 與秘密一律處理。",
   "gitlab.push_key_shapes": "內容有像金鑰的字串 (例如 glpat-、PRIVATE KEY) 時怎麼辦。\n擋下 (預設)。\n通知：照常 push，通知你並寫稽核。",
   "gitlab.push_secrets": "內容和「Secret」頁的秘密相同時怎麼辦。\n詢問 (預設)：列出檔案與行號，核准只放行這一次。\n執行並通知：照常 push，通知你並寫稽核。\n分支名稱含秘密或掃描不完整時一律擋下。",
+  "gitlab.static_scan": "checkout MR 與 push 時，掃描新增與修改的行，列出要多看一眼的地方，例如寫死的秘密、會執行的外部內容。預設開啟。\n只提醒，不會擋。",
   "gitlab.push_ci_merge_base": "這些專案只看 Agent 自己有沒有改 CI，不算別人之後在預設分支上的修改。填路徑或 id，* 為全部，最多 100 個。\n預設空白，和預設分支最新的 commit 比對。",
   "gitlab.push_merge_own_only": "這些專案 push 時，不再掃描 merge 進來、GitLab 上已有的內容。填路徑或 id，* 為全部，最多 100 個。\nmerge commit 只查與每個 parent 都不同的部分；Agent 自己的 commit 照樣全掃。預設空白，全部掃描秘密與 LFS。",
   "gitlab.push_foreign": "push 到別人既有的分支，例如 MR 作者的。預設詢問。\n只接受 fast-forward。",
@@ -455,6 +458,7 @@ export const HELP: Record<string, string> = {
   "github.force_push": "Agent 要覆蓋遠端的 commit 時怎麼辦，含容器內的 git push --force。預設詢問。\n詢問時，每次核准只放行那一次的新舊 commit。",
   "github.push_key_shapes": "內容有像金鑰的字串 (例如 ghp_、PRIVATE KEY) 時怎麼辦。\n擋下 (預設)。\n通知：照常 push，通知你並寫稽核。",
   "github.push_secrets": "內容和「Secret」頁的秘密相同時怎麼辦。\n詢問 (預設)：列出檔案與行號，核准只放行這一次。\n執行並通知：照常 push，通知你並寫稽核。\n分支名稱含秘密或掃描不完整時一律擋下。",
+  "github.static_scan": "push 時掃描新增與修改的行，列出要多看一眼的地方，例如寫死的秘密、會執行的外部內容。預設開啟。\n只提醒，不會擋。",
   "db.enabled": "啟動 PostgreSQL 給 Agent 用。預設關閉。",
   "web.enabled": "只能在終端機改。",
   "web.port": "預設 1781。只能在終端機改。",
@@ -488,6 +492,7 @@ const RISKS: Record<string, readonly Risk[]> = {
   "gitlab.push_foreign": [[is("allow"), "Agent 會直接推到別人的分支，不再問你"]],
   "gitlab.push_key_shapes": [[is("notify"), "如果是真的金鑰，會留在 GitLab 上"]],
   "gitlab.push_secrets": [[is("notify"), "秘密會留在 GitLab 上"]],
+  "gitlab.static_scan": [[is(false), "核准頁不再顯示掃描結果，要靠 Agent 自己檢查"]],
   "gitlab.force_push": [[is("allow"), "遠端的 commit 可能遺失"]],
   "gitlab.comment_any": [[is("allow"), "Agent 會直接在沒接手的 MR、Issue 留言，不再問你"]],
   "gitlab.label_any": [[is("allow"), "Agent 可能加上觸發 label，讓 bot 開始新任務，不再問你"]],
@@ -512,6 +517,7 @@ const RISKS: Record<string, readonly Risk[]> = {
   "github.force_push": [[is("allow"), "遠端的 commit 可能遺失"]],
   "github.push_key_shapes": [[is("notify"), "如果是真的金鑰，會留在 GitHub 上"]],
   "github.push_secrets": [[is("notify"), "秘密會留在 GitHub 上"]],
+  "github.static_scan": [[is(false), "核准頁不再顯示掃描結果，要靠 Agent 自己檢查"]],
   "gitlab.repo_claude.keep": [[has("claude_dir", "mcp"), "repo 可以改變 Agent 的行為"]],
 };
 

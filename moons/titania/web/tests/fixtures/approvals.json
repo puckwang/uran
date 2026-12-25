@@ -215,6 +215,21 @@
     "summary": "CONFIGURED SECRET: 5 place(s) match a secret set in uran: \"src/a b.rs\":12 (final changes), \"x\\\"; y\":3 in commit 0123456789ab, message or author in commit 0123456789ab, (a path that contains a secret) in merge commit ba9876543210, … and 1 more; push fix (0123456789abcdef0123456789abcdef01234567) to group/app: 3 commits"
   },
   {
+    "action": "push ci",
+    "agent": "main",
+    "summary": "STATIC SCAN: supply 1, secret 2, eval 1, 3 in tests, 1 file(s) not scanned: \"package.json\":7 (supply), \"a\\\"; b (eval).ts\":12 (secret), ... and 2 more; push fix (0123456789abcdef0123456789abcdef01234567) to group/app: 3 commits"
+  },
+  {
+    "action": "push ci",
+    "agent": "main",
+    "summary": "FORCE PUSH: replaces 0123456789abcdef0123456789abcdef01234567 (commits after it on the branch are lost); STATIC SCAN: nothing found; push clean (0123456789abcdef0123456789abcdef01234567) to group/app: 3 commits"
+  },
+  {
+    "action": "push ci",
+    "agent": "main",
+    "summary": "STATIC SCAN: not scanned (\"timed out after 30 s\"); push slow (0123456789abcdef0123456789abcdef01234567) to group/app: 3 commits"
+  },
+  {
     "action": "flow",
     "agent": "main",
     "summary": "main asks to start the flow \"標準開發\" (3 steps by planner, dev, reviewer); reason: 改動跨三個檔案\n登入逾時改成 30 分鐘"

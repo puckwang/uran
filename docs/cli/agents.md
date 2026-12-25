@@ -171,6 +171,7 @@ uran env assign web frontend --yes                     # Agent web 移到 fronte
 uran env components frontend add node@26 rust@1.100 --yes   # 環境元件
 uran env list
 uran env rename frontend web-ui                       # 改名 (容器沒在執行時)
+uran env secret set frontend SENTRY_TOKEN --about "查 Sentry 的錯誤，唯讀"
 uran env remove frontend
 ```
 
@@ -184,14 +185,14 @@ uran env remove frontend
 - `set <名稱> <欄位> <值> [--yes]`：實際的網域或套件變多、或多了轉送的 port 時要 `--yes`，稽核記 `loosening`
 - `assign <agent> <Environment> [--yes]`：改 Agent 的 `environment`，下一個 session 生效
     - 沒有設定的 Agent 以預設值加入
-    - 新的 Environment 的網域、套件或 SSH 目的地比原本的多時為放寬，要 `--yes`，稽核記 `loosening`
+    - 新的 Environment 的網域、套件或 SSH 目的地比原本的多，或有 [secret](#uran-env-secret) 時為放寬，要 `--yes`，稽核記 `loosening`
 - `remove <名稱>`：`default` 不能刪除
     - 還有 Agent 屬於它、或有執行中的 session 時拒絕
     - 被誘餌鎖住時拒絕，先確認稽核並 `uran decoy ack <名稱>`
     - 正在「讓 Agent 修改」或有未檢視的修改時拒絕
     - 有待核准的套件、元件或轉送請求時拒絕
     - 移除它的容器，確認不了容器是否存在時拒絕
-    - 刪除 `~/.uran/environments/<名稱>/`，之後同名的 Environment 不繼承
+    - 刪除 `~/.uran/environments/<名稱>/` 與它的 secret，之後同名的 Environment 不繼承
     - 暫時轉送：WebUI 刪除時立即停止，CLI 刪除時由 daemon 在 30 秒內停止
 - `rename <名稱> <新名稱>`：`default` 不能改名，新名稱規則同 `add`
     - 容器在執行或有 session 時拒絕：`lifecycle = always` 的不會閒置停止，先 `uran stop` 或改成 `idle`
@@ -201,7 +202,7 @@ uran env remove frontend
     - 確認不了容器狀態時拒絕
     - 容器下次使用時重建，`/tmp` 與背景程序不保留
     - 搬移 `~/.uran/environments/<名稱>/`
-    - 使用它的 Agent、永久轉送、[對話](../web/chats.md)跟著改
+    - 使用它的 Agent、永久轉送、secret、[對話](../web/chats.md)跟著改
     - 暫時轉送：CLI 改名時停止，WebUI 改名時跟著改
     - 稽核 `environments` `rename`
 - `claude <名稱> show`：各層 CLAUDE.md、settings.json 的[位置](../claude-settings.md)與「讓 Agent 修改」的階段
@@ -241,3 +242,27 @@ uran env remove frontend
 | `forwards` | 永久轉送的 port，以空白或 `,` 分隔，整個取代 |
 
 欄位與 egress、portia 的對應見 [configuration.md](../configuration.md#environments名稱)。
+
+### `uran env secret`
+
+以環境變數給 Agent 的 secret，例如 Sentry 的 token。每個 Environment 各自設定，下一個 session 或回合生效，不重啟。
+
+```
+uran env secret set frontend SENTRY_TOKEN --about "查 Sentry 的錯誤，唯讀"   # 提示輸入值，或由 stdin
+uran env secret list frontend
+uran env secret unset frontend SENTRY_TOKEN
+```
+
+- `set`：新增 (稽核記 `loosening`) 或換值；省略 `--about` 時說明不變
+    - 名稱：大寫英文字母開頭，只能用 `A-Z`、`0-9`、`_`，最多 64 個字元
+    - 不收系統、uran、Claude Code、語言的 runtime 或容器引擎使用的名稱，例如 `PATH`、`HTTPS_PROXY`、`LD_*`、`DOCKER_*`、`ANTHROPIC_*`、`NODE_*`、`GIT_*`、`DATABASE_URL`
+    - 也不收含 `GITHUB_TOKEN`、`NUGET_` 等字的名稱：權限規則會擋下用到它們的指令
+    - 值：一行，8 到 4095 個可見的 ASCII 字元，不含空白。更短的無法遮蔽，所以不收
+    - 說明最多 200 個字元，Agent 以 `uran_info` 看得到
+    - 每個 Environment 最多 32 個
+    - 名稱或值看起來是 GitLab、GitHub 的 token 時警告：Agent 可以不經 uran 的核准直接呼叫 API
+- `list`：名稱、說明，與值是否讀得到 (`set`、`unreadable`)；不顯示值
+- `unset`：移除；已啟動的程式仍保有值，要完全停用就到發行的網站撤銷
+- 值讀不到時，這個 Environment 的 session 與回合不會開始，錯誤指出是哪一個
+- **Agent 讀得到值**，處理不受信任的 MR、Issue 時也一樣。uran 會換掉 tool 結果中的值並掃描 push 與留言，但擋不住刻意外流，見[已知風險](../security.md#已知風險)
+- 稽核 `settings_changed` 記名稱，不記值

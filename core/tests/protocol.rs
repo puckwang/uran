@@ -1248,6 +1248,11 @@ fn gitlab_tasks_flow_from_oberon_through_core_and_miranda() {
         .tool("main", "push", json!({"id": mr, "repo": rel, "branch": "uran/fix-1"}))
         .unwrap();
     assert_eq!(pushed["head"], local, "{pushed}");
+    // 自動靜態掃描：core 要求、oberon 回報；這裡沒有掛載規則，掃描失敗也照常 push
+    assert_eq!(
+        pushed["static_scan"]["error"], "uran-sinks failed (e.g. a file needs too much memory)",
+        "{pushed}"
+    );
     assert_eq!(sh(&bare, &["rev-parse", "refs/heads/uran/fix-1"]), local);
 
     // create_mr：只能用這個任務 push 過的分支
