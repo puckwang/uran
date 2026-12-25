@@ -509,7 +509,7 @@ test("Agent 頁改模型 (格式不對時前端擋下)；新增 Agent 不能用�
   const saveAgent = form.getByRole("button", { name: "儲存 Agent 設定" });
   const modelSel = form.getByRole("combobox", { name: "模型", exact: true });
   await modelSel.click();
-  await expect(page.getByRole("option")).toHaveText(["預設 (實際：claude-x)", "opus", "sonnet", "haiku", "其他 (輸入 model ID)"]);
+  await expect(page.getByRole("option")).toHaveText(["預設 (實際：claude-x)", "opus", "sonnet", "haiku", "fable", "其他 (輸入 model ID)"]);
   await page.getByRole("option", { name: "其他 (輸入 model ID)" }).click();
   await form.getByLabel("Model ID").fill("--help");
   await saveAgent.click();
