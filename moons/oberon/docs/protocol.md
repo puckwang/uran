@@ -20,9 +20,9 @@ core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/
 
 - **core → oberon 請求**：`{"id":N,"op":"…","args":{…}}`
 - **oberon → core 回覆**：`{"id":N,"ok":true,"result":…}` 或 `{"id":N,"ok":false,"error":"…"}`
-    - `comment` 的錯誤確定沒有改動 GitLab 時加上 `"retry":true` (core 稍後重試)：未初始化，或 GitLab 的錯誤以 `not sent: ` 開頭
+    - `comment`、`set_labels` 的錯誤確定沒有改動 GitLab 時加上 `"retry":true` (core 稍後重試)：未初始化，或 GitLab 的錯誤以 `not sent: ` 開頭
     - `mr_info`、`issue_info` 失敗時，core 以錯誤為 `not initialized` 或以 `not sent: ` 開頭判斷是暫時的，稍後再讀
-    - 寫入的 op (`comment`、`review`、`resolve_thread`、`drafts`、`draft_publish`、`draft_delete`、`issue_update`、`mr_update`、`create_mr`、`web_update`、帶 `reply` 的 `set_state`) 中所有 API 呼叫共用一個 45 秒的總期限
+    - 寫入的 op (`comment`、`review`、`resolve_thread`、`drafts`、`draft_publish`、`draft_delete`、`issue_update`、`set_labels`、`set_labels_check`、`mr_update`、`create_mr`、`web_update`、帶 `reply` 的 `set_state`) 中所有 API 呼叫共用一個 45 秒的總期限
     - 不帶 `reply` 的 `set_state` 為 20 秒 (core 只等 30 秒)
 - **oberon → core 事件**：`{"event":"new_task","seq":S,"task":{…}}`
     - `{"event":"poll","report":{…}}`
@@ -127,7 +127,8 @@ core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/
         - `truncated`：已到第 50 頁且該頁是滿的
 - `list_branches` (`project`、`search`、`page`)：每筆 `name`、`commit`、`committed_date`、`protected` (讀不到時為 `true`)、`default`、`merged`
 - `list_pipelines` (`project`、`ref`、`status`、`page`)：每筆 `id`、`ref`、`sha`、`status`、`source`、`created_at`、`updated_at`、`web_url`
-    - `list_branches`、`list_pipelines` 需要 `allow.review_mr` 或 `allow.process_issue`
+- `list_labels` (`project`、`search`、`page`)：專案與上層群組的 label，每筆 `name`、`description`
+    - `list_branches`、`list_pipelines`、`list_labels` 需要 `allow.review_mr` 或 `allow.process_issue`
 - `read_mr` (`project`)：id 或 `group/project`
     - `iid`
     - `out_of_scope`：選用，使用者已核准讀範圍外的 MR
@@ -281,6 +282,11 @@ core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/
     - `state`：選用，`close`、`reopen`
         - 三項都沒有要改時拒絕
     - `result`：`updated`
+- `set_labels` (`kind`、`project_id`、`iid`)：`kind` 為 `mr`、`issue`
+    - `add_labels`、`remove_labels`：合計 1..=20；加入的檢查同 `issue_update`
+        - 需要 `allow.mr_update` (MR) 或 `allow.issue_update` (Issue)
+    - `result`：`updated`；GitLab 回應的 label 與要求的不同時為錯誤
+- `set_labels_check`：參數與檢查同 `set_labels`，不寫入；`result` 為 `checked: true` (core 請求核准之前)
 - `mr_update` (`project_id`、`iid`)
     - `add_reviewers`、`remove_reviewers`：合計 1..=10
         - 加入的只能是 MR 的觸發者、信任的使用者或 bot，oberon 再檢查一次

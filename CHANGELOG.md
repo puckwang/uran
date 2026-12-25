@@ -15,6 +15,9 @@
 
 ### Added
 - GitHub connector：agent 以 `github:<owner>/<repo>` clone、push、開 PR，由 uran 以你的 GitHub App 執行，agent 拿不到 token。分支規則、秘密掃描與 CI 的核准同 GitLab；公開的 repo 預設每次 push、開 PR 都要核准 (`github.public_repos`)。設定見 [docs/github](docs/github/README.md)
+- Agent 可以幫範圍內的 MR、Issue 加或移除 label (`label_on`)，不需先接手任務；以 `gitlab_list` 的 `kind: labels` 查專案有哪些 label
+    - 設定 `gitlab.label_any` (`deny`、`ask`、`allow`，預設 `ask`)；「更新 MR」「更新 Issue」為拒絕時那一類不能改
+- 用量分析頁「依 Skill」：每個 Skill 的使用次數、其中你輸入 `/名稱` 用的、失敗、最後使用與用過的 Agent。你輸入的從升級後開始記錄，之前只有 Agent 自己用的
 - uran 已換成新版而執行中的還是舊版時 (例如有回合執行中就執行了 `uran start`)，WebUI 的鈴鐺、系統頁與設定頁會說明，可以直接「套用並重啟」，不必再到終端機執行 `uran start`
 - WebUI「流程」頁：在畫布上自訂 Agent 的工作流程，由 uran 依序執行
     - 可以接續、退回重做、讓幾個 Agent 投票、分頭進行，或停下來等你確認；附 4 種範本
@@ -27,6 +30,9 @@
 - 對話輸入 `/` 時列出 Agent 可用的 Skill 與指令，選了就執行；另有 `/compact`
 - `uran start` 建置 image 前先比對這台電腦與容器引擎的時鐘，相差超過 5 分鐘時說明原因與修法；建置失敗時再顯示一次。Mac 休眠後 Podman machine 的時鐘可能變慢，apt 會因此出現 `Release file … is not valid yet`
 - 對話的「⋯ → 瀏覽器畫面」：即時看 Agent 用 Playwright 操作的頁面，預設在對話右邊，可換到上方；開著多個分頁時可以選要看哪一個。只能看，打開時才傳。也可以跟 Agent 說「給我看畫面」，由它打開 (`show_browser`)
+- WebUI 的 Agent 頁新增「基本資料」：名稱與頭像改在這裡設定。頭像可選 56 個圖示、16 種顏色，樣式為圓框或只有圖示上色
+- 主對話的 Agent 可以用 `stop_thread` 停止自己開的 Thread：對話與任務保留，可以接著送新的指示；你會收到通知，你排入的訊息照常送出
+- WebUI：審查套件時，點套件名稱在新分頁開啟 npm、NuGet 或 PyPI 的套件頁。核准、學到的套件、套件白名單與稽核都適用
 - 給 Agent 的 secret：在環境頁的「Agent 的 Secret」或以 `uran env secret set` 設定，Agent 的指令用環境變數讀取 (例如 `$SENTRY_TOKEN`)，下一個回合生效，不重啟
     - Agent 讀得到值，處理不受信任的 MR、Issue 時也一樣：請用權限最小、可以撤銷的 token
     - tool 結果中的值自動換成 `[secret:<名稱>]` 再交給模型，對話與 log 遮蔽，push 與留言也會掃描。擋不住刻意編碼或直接送出，見[已知風險](docs/security.md#已知風險)
@@ -49,6 +55,8 @@
 - WebUI 的核准與拒絕按鈕在總覽、看全文與回覆的對話框也用中性色，高風險的核准為紅框，與核准頁相同
 - WebUI 設定選單的「Agent」改名「Agent 共用設定」；「管理 Agent」「管理環境」的頁名與選單相同
 - WebUI 的「待確認」只指 Agent 先做的決定；設定變更改寫「要在終端機確認」，設定遷移改寫「等你套用」
+- WebUI 的 Agent 提問改成一次一題：選項有代號、說明與「推薦」標籤，可以略過，多題時翻頁回答；答完收成一行
+- WebUI 對話等待中的喚醒由輸入框上方移到標題旁，只顯示下一次的時間，點開可立即喚醒或取消
 - `uran-sinks` 把測試程式的項目排在最後並另外計數；只由全大寫常數組成的 regex 不再列出
 
 ### Fixed

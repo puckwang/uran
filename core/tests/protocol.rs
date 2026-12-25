@@ -377,6 +377,7 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
         "flow_result",
         "spawn_thread",
         "message_thread",
+        "stop_thread",
         "read_thread",
         "list_threads",
         "close_thread",
@@ -1696,6 +1697,28 @@ fn gitlab_tasks_flow_from_oberon_through_core_and_miranda() {
         .collect();
     assert_eq!(posts.len(), notes_before + 1, "{posts:?}");
     assert_eq!(posts.last().unwrap()["path"], "/api/v4/projects/7/issues/5/notes");
+
+    // label_on (gitlab.label_any 預設 ask)：清單查得到專案的 label；核准後才送出，不能換 label 沿用
+    let labels = mcp
+        .tool("main", "gitlab_list", json!({"kind": "labels", "project": "7"}))
+        .unwrap();
+    assert!(labels.to_string().contains("\"bug\""), "{labels}");
+    let on = json!({"kind": "issue", "project": "7", "iid": 5, "add_labels": ["bug"]});
+    let ap = mcp.tool("main", "label_on", on.clone()).unwrap()["pending_approval"]
+        .as_i64()
+        .expect("labels need approval");
+    assert!(cli(&["approval", "approve", &ap.to_string()]).status.success());
+    let with = |labels: Value| {
+        let mut a = on.clone();
+        a["add_labels"] = labels;
+        a["approval_id"] = json!(ap);
+        a
+    };
+    assert!(mcp.tool("main", "label_on", with(json!(["other"]))).is_err());
+    let puts = || fake_log(&gl_addr).iter().filter(|e| e["method"] == "PUT").count();
+    let before = puts();
+    mcp.tool("main", "label_on", with(json!(["bug"]))).unwrap();
+    assert_eq!(puts(), before + 1);
 
     // token 不出現在主機稽核
     assert!(!audit_text(&home).contains(TOKEN));

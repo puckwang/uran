@@ -243,7 +243,7 @@ describe("核准摘要 → 欄位", () => {
     expect(parseApproval(find("GLOBAL"))!.warnings).toEqual([]);
     expect(parseApproval(find("GLOBAL"))!.help).toMatch(/^會加到全域清單，/);
     expect(approvalLine(find("GLOBAL"))).toContain("會加到全域清單，");
-    expect(parseApproval(find("@scope/pkg"))).toEqual({ lead: "允許 npm 套件 @scope/pkg", warnings: [], fields: [{ label: "環境", value: "web" }], body: { label: "原因", text: "需要; reason: 測試" } });
+    expect(parseApproval(find("@scope/pkg"))).toEqual({ lead: "允許 npm 套件 @scope/pkg", pkg: { eco: "npm", name: "@scope/pkg" }, warnings: [], fields: [{ label: "環境", value: "web" }], body: { label: "原因", text: "需要; reason: 測試" } });
   });
 
   it("Agent 寫的文字不能假造欄位或藏起警告", () => {

@@ -122,7 +122,7 @@ Agent 回顧自己的用量並調整自己的設定，用法寫在 tool 的說�
 
 WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/threads.md)。只在 WebUI 對話的回合中可用：以 `X-Uran-Session` 與 Environment 的 IP 對到執行中的回合，任務回合與 `uran agent` 的 session 拒絕。
 
-指揮用的 tool (`spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只給開了[指揮](web/modes.md)的 Agent：沒開時 core 拒絕，miranda 的 `tools/list` 也不列 (問不到 core 時不列)。`report`、`set_title` 照列。
+指揮用的 tool (`spawn_thread`、`message_thread`、`stop_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只給開了[指揮](web/modes.md)的 Agent：沒開時 core 拒絕，miranda 的 `tools/list` 也不列 (問不到 core 時不列)。`report`、`set_title` 照列。
 
 - `spawn_thread`：`{agent, text, title?, target?, model?, effort?}` 開一段 Thread (`title` 是給你看的短標題，1–60 字元；沒有時用 `text` 的第一行)，Agent 是自己、在 [`coordinates`](configuration.md#agents名稱) 內或 `coordinates = ["*"]`
     - `text` 1 到 64 KiB；回 `thread_id`、`task_id`
@@ -133,6 +133,8 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
     - `model`：規則同 Agent 的 [`model`](configuration.md#agents名稱)；`effort`：`low`、`medium`、`high`、`xhigh`、`max`。省略時用 Thread Agent 的設定；存在 Thread 上，之後的每個回合都沿用
     - 說明要主對話盡量把彼此獨立的工作交給 Thread，自己只做小的步驟；Thread 的提示寫明它的任務編號，要它動手前以 TaskCreate 列 3–8 項、做完一項就 TaskUpdate (WebUI 顯示[計畫](web/chats.md#計畫))
 - `message_thread`：`{thread_id, text}` 送一句給 Thread：回合已結束時開始下一個回合，進行中時它[做完目前這一步就收到](web/chats.md#回合進行中的訊息)
+- `stop_thread`：`{thread_id}` [停止](web/threads.md#停止)自己開的 Thread 進行中的回合，或取消還沒開始的一句，主對話排入還沒送達的訊息一併取消；對話與任務保留
+    - 最多等 10 秒，回傳 `state` (`stopping` 為還沒結束) 與 `stopped` (`false` 為回合剛好自己結束)
 - `read_thread`：`{thread_id, view?, before?, step?}` 狀態、`report` 與[執行歷程](web/threads.md#看執行歷程)；可以讀下層的任何一層。自己開的 Thread 正在等可以代答的權限詢問時另有 `prompt` (`request_id` 與輸入；輸入超過 8 KiB 時為 `null`，完整內容在通知裡)
     - `view: texts` (預設)：最後 20 段 Agent 的文字 (每段 ≤ 4000 字元)
     - `view: steps`：最多 50 步的清單，`before` 往前翻頁；`earlier_deleted` 表示更早的步驟已刪除
@@ -251,6 +253,8 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
             - 翻頁途中有 MR 合併、關閉或新增時，後面的會移位；要完整清單就從第 1 頁重讀
     - `kind: branches`：分支與是否受保護
         - 開關：`review_mr` 或 `process_issue`
+    - `kind: labels`：專案 (含上層群組) 的 label 與說明，可用 `search` 篩選
+        - 開關：`review_mr` 或 `process_issue`
     - `kind: pipelines`：pipeline 清單
         - 開關：`review_mr` 或 `process_issue`
 
@@ -354,6 +358,13 @@ GitLab 的 CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml
     - 核准：`comment` 為詢問時每次
 - `issue_update`：加或移除既有的 label、關閉或重新開啟 Issue
     - 開關：`issue_update`
+- `label_on`：加或移除範圍內任一 MR、Issue 的 label，不需 claim，一次合計 1..=20
+    - 只能加專案 (含上層群組) 已有的 label，不存在時拒絕，不會自動建立
+    - 機密 Issue 拒絕
+    - GitLab 沒有照做時 (例如 bot 權限不足) 回錯誤，列出沒加上、沒移除的 label
+    - 開關：MR 為 `mr_update` 與 `review_mr`，Issue 為 `issue_update` 與 `process_issue`；為拒絕時不能改
+    - 核准：依 `gitlab.label_any`，預設每次核准；核准綁定 MR 或 Issue 與 label
+        - 請求核准之前先查 label 是否存在；名稱太長、摘要列不完時拒絕，請分次改
 - `mr_update`：設定 MR 的 reviewer，一次合計 ≤ 10
     - `mr`：這個任務開的 MR 的編號，省略時為 MR 任務本身；任務在不同專案開了相同編號的 MR 時要加 `project` (id 或路徑)
     - 只能指定 MR 的觸發者、信任的使用者與 bot

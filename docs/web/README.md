@@ -246,7 +246,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | | | 與目前值相同時不建提案，包括未設定時恢復預設 |
 | 唯讀 | `web.enabled`、`web.port`、`web.hostname`、`web.user`、`agent.apt_packages` | 只顯示目前值 |
 
-- `gitlab.*` 包括 `gitlab.mr.max_related`、`gitlab.force_push*`、`gitlab.exclude.*`、`gitlab.read_mr_out_of_scope`、`gitlab.comment_prefix`、`gitlab.comment_suffix`、`gitlab.mr.triggers`、`gitlab.issue.triggers`、`gitlab.comment_any`。
+- `gitlab.*` 包括 `gitlab.mr.max_related`、`gitlab.force_push*`、`gitlab.exclude.*`、`gitlab.read_mr_out_of_scope`、`gitlab.comment_prefix`、`gitlab.comment_suffix`、`gitlab.mr.triggers`、`gitlab.issue.triggers`、`gitlab.comment_any`、`gitlab.label_any`。
 - 直接改的放寬變更，稽核記 `loosening: true`。放寬的條件同 CLI 的 `--yes`。
 
 `[agents]`、`[environments]` 不在級別表，由 Agent、Environment 的 op 修改，規則相同。

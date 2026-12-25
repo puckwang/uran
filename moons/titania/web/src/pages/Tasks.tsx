@@ -722,7 +722,7 @@ function TaskOverview({ chats }: { chats: readonly ChatView[] }) {
             {running.length === 0 && <span className="dim">沒有</span>}
             {running.map((a) => (
               <a key={a.name} className="mode-chip on" href={href({ page: "agent", name: a.name })}>
-                <AgentAvatar name={a.name} size="sm" icon={modes.agents?.find((x) => x.name === a.name)?.icon ?? null} />
+                <AgentAvatar name={a.name} size="sm" />
                 <Txt value={a.name} /> {a.count}
               </a>
             ))}

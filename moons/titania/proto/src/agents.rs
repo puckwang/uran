@@ -404,7 +404,7 @@ impl<'de> Deserialize<'de> for Effort {
 
 /// 主對話可以代你核准的 Thread 請求 (`agents.<名稱>.approves`；core 的 `permits::APPROVABLE`)。`push_*` 依 push 要核准的
 /// 原因各自勾選；`bash` 以後的是 Claude Code 的權限詢問 (`tool` 為其他 tool)
-pub const APPROVABLE: [&str; 27] = [
+pub const APPROVABLE: [&str; 28] = [
     "comment",
     "push",
     "create_mr",
@@ -421,6 +421,7 @@ pub const APPROVABLE: [&str; 27] = [
     "push_force",
     "mr_approve",
     "comment_any",
+    "label_any",
     "read_mr",
     "related_mrs",
     "reply",
@@ -434,8 +435,8 @@ pub const APPROVABLE: [&str; 27] = [
     "claude_files",
 ];
 
-/// [`APPROVABLE`] 中預設不勾選的：改 Claude Code 的設定、覆蓋遠端的 commit、放寬套件白名單。`approves` 省略時其他的都開
-pub const APPROVES_OFF: [&str; 3] = ["push_force", "package", "claude_files"];
+/// [`APPROVABLE`] 中預設不勾選的：改 Claude Code 的設定、覆蓋遠端的 commit、放寬套件白名單、改 label (觸發 label 會建立任務)。`approves` 省略時其他的都開
+pub const APPROVES_OFF: [&str; 4] = ["push_force", "label_any", "package", "claude_files"];
 
 /// 指揮的細項 (`agents.<名稱>.conduct`)：數量與代核准的條件。整棵樹以最上層主對話的 Agent 為準；省略的欄位為預設值
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -604,8 +605,68 @@ impl<'de> Deserialize<'de> for Coordinates {
 
 /// Agent 頭像可選的圖示 (WebUI 的 Icon 名稱；沒有設定時顯示名稱的第一個字)
 pub const AGENT_ICONS: &[&str] = &[
-    "bot", "term", "branch", "shield", "doc", "globe", "wand", "chart", "server", "key", "star", "bolt", "bug",
-    "rocket", "book", "eye",
+    "bot",
+    "term",
+    "branch",
+    "shield",
+    "doc",
+    "globe",
+    "wand",
+    "chart",
+    "server",
+    "key",
+    "star",
+    "bolt",
+    "bug",
+    "rocket",
+    "book",
+    "eye",
+    "chat",
+    "home",
+    "box",
+    "sun",
+    "moon",
+    "tool",
+    "flow",
+    "diamond",
+    "heart",
+    "flame",
+    "leaf",
+    "tree",
+    "mountain",
+    "cloud",
+    "umbrella",
+    "planet",
+    "cat",
+    "paw",
+    "fish",
+    "feather",
+    "ghost",
+    "smile",
+    "crown",
+    "gift",
+    "cup",
+    "music",
+    "headphones",
+    "gamepad",
+    "puzzle",
+    "palette",
+    "camera",
+    "bulb",
+    "flask",
+    "target",
+    "compass",
+    "map",
+    "anchor",
+    "flag",
+    "mail",
+    "plane",
+];
+
+/// Agent 頭像可選的顏色 (沒有設定時由名稱決定)
+pub const AGENT_COLORS: &[&str] = &[
+    "blue", "violet", "fuchsia", "rose", "orange", "amber", "green", "teal", "indigo", "sky", "cyan", "lime", "pink",
+    "red", "brown", "gray",
 ];
 
 /// Agent 頭像的圖示 ([`AGENT_ICONS`] 之一；大小寫、空白不同都拒絕)
@@ -626,6 +687,28 @@ impl<'de> Deserialize<'de> for AgentIcon {
             Ok(Self(s))
         } else {
             Err(serde::de::Error::custom("invalid icon"))
+        }
+    }
+}
+
+/// Agent 頭像的顏色 ([`AGENT_COLORS`] 之一；大小寫、空白不同都拒絕)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct AgentColor(String);
+
+impl AgentColor {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for AgentColor {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        if AGENT_COLORS.contains(&s.as_str()) {
+            Ok(Self(s))
+        } else {
+            Err(serde::de::Error::custom("invalid color"))
         }
     }
 }
@@ -805,6 +888,12 @@ pub struct AgentSave {
     /// 頭像的圖示；`null` 或省略為名稱的第一個字
     #[serde(default)]
     pub icon: Option<AgentIcon>,
+    /// 頭像的顏色；省略為保留原值，`null` 為由名稱決定
+    #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+    pub color: Option<Option<AgentColor>>,
+    /// 頭像只有圖示、沒有底色；省略為保留原值 (新建時為圓框)
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub icon_only: Option<bool>,
     /// 同時執行的任務回合上限；省略為 1
     #[serde(default)]
     pub parallel: Parallel,
@@ -1303,6 +1392,12 @@ pub struct AgentDetail {
     /// 頭像的圖示 ([`AGENT_ICONS`])；`None` 為名稱的第一個字
     #[serde(default)]
     pub icon: Option<String>,
+    /// 頭像的顏色 ([`AGENT_COLORS`])；`None` 為由名稱決定
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// 頭像只有圖示、沒有底色
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub icon_only: bool,
     /// 同時執行的任務回合上限
     #[serde(default = "one")]
     pub parallel: u8,
@@ -2246,6 +2341,9 @@ mod tests {
             ok.replace("\"acceptEdits\"", "\"dontAsk\""),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":\"rocket\""),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":null"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"color\":\"sky\""),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"color\":null"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon_only\":true"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":1"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":8"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":0"),
@@ -2488,6 +2586,22 @@ mod tests {
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":\"\""),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":[\"bot\"]"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":1"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"color\":\"Sky\""),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"color\":\"sky \""),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"color\":\"\""),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"color\":\"#fff\""),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"color\":\"red;background:url(x)\"",
+            ),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"color\":[\"sky\"]"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"color\":1"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon_only\":null"),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"icon_only\":\"true\"",
+            ),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon_only\":1"),
             // 平行數：0、超過上限、負數、小數、字串、null
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":0"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":9"),

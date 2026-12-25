@@ -88,11 +88,14 @@ pub(crate) fn resolve_thread(agent: &str, resolved: bool, discussion: &str, item
     format!("{agent} wants to {verb} the thread {discussion} on {item}")
 }
 
-/// `change`：送出的欄位 (JSON)
+/// 修改內容 (JSON) 在摘要中的字元數上限：加上 Agent 與 MR、Issue 的名稱仍在 [`MAX_SUMMARY`] 內
+const MAX_CHANGE: usize = 1500;
+
+/// `change`：送出的欄位 (JSON)；放不下時結尾標 [`crate::permits::CUT`]
 pub(crate) fn update(agent: &str, item: &str, change: &serde_json::Value) -> String {
     format!(
         "{agent} wants to update {item}: {}",
-        summary_line(&change.to_string(), 400)
+        summary_line(&change.to_string(), MAX_CHANGE)
     )
 }
 
@@ -401,6 +404,15 @@ mod tests {
                     "main",
                     issue,
                     &serde_json::json!({"project_id": 7, "iid": 7, "add_labels": ["bug"], "remove_labels": [], "state": "close"}),
+                ),
+            ),
+            (
+                "label",
+                "main",
+                update(
+                    "main",
+                    mr,
+                    &serde_json::json!({"add_labels": ["type::bug", "後端"], "remove_labels": ["triage"]}),
                 ),
             ),
             (

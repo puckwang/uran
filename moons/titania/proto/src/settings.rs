@@ -128,6 +128,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("gitlab.exclude.groups", Kind::List),
     ("gitlab.read_mr_out_of_scope", Kind::Choice(&["ask", "deny"])),
     ("gitlab.comment_any", Kind::Choice(POLICY)),
+    ("gitlab.label_any", Kind::Choice(POLICY)),
     ("gitlab.repo_claude.keep", Kind::List),
     ("gitlab.state_labels", Kind::Bool),
     ("github.enabled", Kind::Bool),

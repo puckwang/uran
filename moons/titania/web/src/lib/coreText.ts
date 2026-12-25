@@ -59,6 +59,7 @@ const TOOL: Record<string, string> = {
   comment: "留言",
   propose_reply: "提出回覆",
   comment_on: "對 MR／Issue 留言",
+  label_on: "改 MR／Issue 的 label",
   review: "審查",
   resolve_thread: "解決討論串",
   issue_update: "更新 Issue",
@@ -76,6 +77,7 @@ const TOOL: Record<string, string> = {
   draft_issue: "擬 Issue 草稿",
   spawn_thread: "開 Thread",
   message_thread: "傳訊息給 Thread",
+  stop_thread: "停止 Thread",
   read_thread: "讀取 Thread",
   list_threads: "Thread 清單",
   close_thread: "封存 Thread",
@@ -117,6 +119,7 @@ const REASON: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^the agent reported an error(?:: (.+))?$/s, (m) => `agent 回報錯誤${m[1] ? `：${m[1]}` : ""}`],
   [/^the agent exited \((.+?)\)(?:: (.+))?$/s, (m) => `agent 異常結束 (${m[1]})${m[2] ? `：${m[2]}` : ""}`],
   [/^stopped by the user$/, () => "已由你停止"],
+  [/^stopped by the coordinator chat$/, () => "已由主對話停止"],
   // 0.6.1 以前的對話留下的紀錄 (之後的版本不再停止回合)
   [/^the chat reached its ([0-9]+) MiB limit, so the rest of the output is not recorded; the turn was stopped$/, (m) => `對話到達 ${m[1]} MiB 上限，之後的輸出不記錄，回合已停止`],
   [/^stopped$/, () => "Auto 已停止"],
@@ -175,6 +178,7 @@ const BACKGROUND_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
   ],
 ];
 const PARENT_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
+  [new RegExp(`^${AGENT} stopped thread "(.*)"$`, "s"), (m) => `主對話 ${m[1]} 停止了 Thread「${m[2]}」`],
   [new RegExp(`^${AGENT} approved approval ([0-9]+) \\((.+?)\\): (.*?)(?: — (?:runs in [0-9]+ s unless you cancel|takes effect now))?$`, "s"), (m) => `主對話 ${m[1]} 核准 #${m[2]} (${actionLabel(m[3]!)})：${m[4]}`],
   [new RegExp(`^${AGENT} denied approval ([0-9]+) \\((.+?)\\)$`), (m) => `主對話 ${m[1]} 拒絕 #${m[2]} (${actionLabel(m[3]!)})`],
   [new RegExp(`^${AGENT} (approved|denied) the permission prompt for (\\S+) of thread "(.*?)"(?:: (.*?)(?: — (?:runs in ([0-9]+) s unless you deny it in that thread|takes effect now))?)?$`, "s"), (m) => `主對話 ${m[1]} ${m[2] === "denied" ? "拒絕" : "允許"} Thread「${m[4]}」執行 ${m[3]}${m[5] ? `：${m[5]}` : ""}${m[6] ? ` (${m[6]} 秒後生效，可在 Thread 拒絕)` : ""}`],

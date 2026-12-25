@@ -2393,6 +2393,7 @@ fn managed_status_line_and_hooks_are_fixed_scripts() {
         assert_eq!(v["hooks"][event][2]["matcher"], "*");
     }
     assert!(v["hooks"].get("UserPromptSubmit").is_none());
+    assert_eq!(commands("UserPromptExpansion"), ["sh /opt/uran/hooks/report"]);
     assert_eq!(
         commands("PreToolUse"),
         [
@@ -3804,6 +3805,26 @@ fn report_hook_counts_large_inputs_and_models() {
     );
     let got = h.sent(2);
     assert_eq!(got[1]["target"], "uran-bg start  npm 中 ");
+    // 使用者輸入 `/名稱` 用的 skill：只送名稱；MCP prompt 與格式不符的名稱不送
+    for (kind, name) in [
+        ("mcp_prompt", "srv:p"),
+        ("slash_command", "a b"),
+        ("slash_command", "x\"}"),
+    ] {
+        run(
+            serde_json::json!({"hook_event_name": "UserPromptExpansion", "expansion_type": kind, "command_name": name}),
+        );
+    }
+    run(
+        serde_json::json!({"hook_event_name": "UserPromptExpansion", "expansion_type": "slash_command",
+        "command_name": "docs:write", "command_args": "SECRET-ARGS", "prompt": "/docs:write SECRET-ARGS",
+        "session_id": "0123456789abcdef"}),
+    );
+    let got = h.sent(3);
+    assert_eq!(
+        got[2],
+        serde_json::json!({"kind": "skill", "skill": "docs:write", "claude_session": "0123456789abcdef"})
+    );
     let tp = home.join("t.jsonl");
     let line = |id: &str, model: &str, n: u64| {
         serde_json::json!({"type": "assistant", "message": {"id": id, "model": model, "usage": {"input_tokens": n}}})
@@ -3831,7 +3852,7 @@ fn report_hook_counts_large_inputs_and_models() {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert_eq!(h.sent(0).len(), want);
-        got[2..]
+        got[3..]
             .iter()
             .map(|v| {
                 (
@@ -3847,13 +3868,13 @@ fn report_hook_counts_large_inputs_and_models() {
     add(&(line("msg_z", "opus", 1) + &line("msg_z", "opus", 1) + &line("msg_y", "<synthetic>", 2) + "{broken\n"));
     add(&line("msg_a", "haiku", 4));
     stop();
-    assert_eq!(turns(4), [t("opus", 3), t("haiku", 4)]);
+    assert_eq!(turns(5), [t("opus", 3), t("haiku", 4)]);
     stop();
-    assert_eq!(turns(5)[2..], [t("haiku", 4)]);
+    assert_eq!(turns(6)[2..], [t("haiku", 4)]);
     // msg_a 的另一行在下一次 Stop 才寫入
     add(&(line("msg_a", "haiku", 4) + &line("msg_b", "haiku", 8)));
     stop();
-    assert_eq!(turns(6)[3..], [t("haiku", 8)]);
+    assert_eq!(turns(7)[3..], [t("haiku", 8)]);
 }
 
 /// 目錄下的所有路徑 (遞迴)

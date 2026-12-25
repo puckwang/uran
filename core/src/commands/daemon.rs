@@ -478,6 +478,20 @@ struct CommentOnArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct LabelOnArgs {
+    project: String,
+    kind: String,
+    iid: u64,
+    #[serde(default)]
+    add_labels: Vec<String>,
+    #[serde(default)]
+    remove_labels: Vec<String>,
+    #[serde(default)]
+    approval_id: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AskHumanArgs {
     id: i64,
     question: String,
@@ -1668,7 +1682,7 @@ const MAX_LABELS: usize = 20;
 /// label 名稱的字元數上限 (與 miranda、oberon 相同)
 const MAX_LABEL_CHARS: usize = 255;
 
-/// issue_update 的 label 檢查：合計最多 [`MAX_LABELS`] 個 (0 個也可以，只改 state)。
+/// issue_update、label_on 的 label 檢查：合計最多 [`MAX_LABELS`] 個 (0 個也可以，只改 state)。
 fn check_labels(add: &[String], remove: &[String]) -> Result<()> {
     if add.len() + remove.len() > MAX_LABELS || !add.iter().chain(remove).all(|l| valid_label(l)) {
         return Err(Error::new(format!(
@@ -3794,7 +3808,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 thread_target(env, t)
             })
         }
-        "message_thread" | "read_thread" | "list_threads" | "close_thread" | "report" | "set_title"
+        "message_thread" | "stop_thread" | "read_thread" | "list_threads" | "close_thread" | "report" | "set_title"
         | "show_browser" | "list_peers" | "send_peer" | "read_peers" => {
             let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
             let from = super::threads::Origin {
@@ -4207,7 +4221,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             in_scope(env, &out)?;
             Ok(untrusted("search", out))
         }
-        "list_projects" | "list_mrs" | "list_issues" | "list_branches" | "list_pipelines" => {
+        "list_projects" | "list_mrs" | "list_issues" | "list_branches" | "list_pipelines" | "list_labels" => {
             let a: GitlabListArgs = args(req.args)?;
             if let Some(p) = &a.project
                 && !valid_project_ref(p)
@@ -4235,6 +4249,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             Ok(untrusted("list", out))
         }
         "comment_on" => comment_on(store, env, agent, args(req.args)?),
+        "label_on" => label_on(store, env, agent, args(req.args)?),
         "ask_human" => {
             let a: AskHumanArgs = args(req.args)?;
             let id = positive(a.id)?;
@@ -4337,6 +4352,8 @@ pub(super) fn answer_was_seen(session: &str, approval: i64) -> bool {
 pub const HUMAN_TAKEOVER: &str = "needs a human: ";
 /// `comment_on` 的核准動作 (`gitlab.comment_any = ask`)
 pub const COMMENT_ACTION: &str = "comment";
+/// `label_on` 的核准動作 (`gitlab.label_any = ask`)
+pub const LABEL_ACTION: &str = "label";
 /// `request_related_mrs` 的核准動作
 pub const RELATED_ACTION: &str = "related mrs";
 /// 接手不是指定給自己的任務 (claim 權限為詢問或不受信任)、轉給沒有 session 且不能直接接手的 agent、讀範圍外的 MR、請求套件的核准動作
@@ -4978,17 +4995,95 @@ fn check_reply(env: &Env, kind: &str, call: &Value) -> Result<()> {
         .map(drop)
 }
 
-/// `comment_on`：對範圍內任一 MR、Issue 留言 (不需要 claim 任務)。依 `gitlab.comment_any`：`deny` 拒絕、`ask` 每則經
-/// 核准 (綁定 agent、專案 id、類型、iid 與清洗後的內容)、`allow` 直接送出。清洗、秘密比對與 `allow.comment` 照常
-fn comment_on(store: &Store, env: &Env, agent: &str, a: CommentOnArgs) -> Result<Value> {
-    if a.kind != "mr" && a.kind != "issue" {
+/// `comment_on`、`label_on` 指定的 MR 或 Issue 的格式
+fn check_item(kind: &str, project: &str, iid: u64) -> Result<()> {
+    if kind != "mr" && kind != "issue" {
         return Err(Error::new("kind must be mr or issue"));
     }
-    if !valid_project_ref(&a.project) || a.iid == 0 || a.iid > i64::MAX as u64 {
+    if !valid_project_ref(project) || iid == 0 || iid > i64::MAX as u64 {
         return Err(Error::new(
             "give a project (numeric id or group/project) and an iid >= 1",
         ));
     }
+    Ok(())
+}
+
+/// 向 oberon 查範圍內的 MR 或 Issue (機密 Issue 拒絕)：(查到的資料, 專案 id, 摘要用的 `group/project!iid`)
+fn scoped_item(env: &Env, kind: &str, project: &str, iid: u64) -> Result<(Value, u64, String)> {
+    let info = oberon_link(env)?.call(
+        if kind == "mr" { "mr_info" } else { "issue_info" },
+        json!({"project": project, "iid": iid}),
+        oberon::COMMENT_TIMEOUT,
+    )?;
+    in_scope(env, &info)?;
+    let project_id = info
+        .get("project_id")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| Error::new("oberon: invalid info result"))?;
+    let path = info.get("path").and_then(Value::as_str).unwrap_or_default();
+    let sep = if kind == "mr" { "!" } else { "#" };
+    let item = format!("{}{sep}{iid}", one_line(path, 255));
+    Ok((info, project_id, item))
+}
+
+/// `label_on`：加或移除範圍內任一 MR、Issue 的 label (不需要 claim 任務)。依 `gitlab.label_any`：`deny` 拒絕、`ask` 每次經
+/// 核准 (綁定 agent、專案 id、類型、iid 與 label)、`allow` 直接送出。`mr_update`、`issue_update` 為拒絕時照樣不能改
+fn label_on(store: &Store, env: &Env, agent: &str, a: LabelOnArgs) -> Result<Value> {
+    check_item(&a.kind, &a.project, a.iid)?;
+    check_labels(&a.add_labels, &a.remove_labels)?;
+    if a.add_labels.is_empty() && a.remove_labels.is_empty() {
+        return Err(Error::new("give at least one label in add_labels or remove_labels"));
+    }
+    let g = env.gitlab();
+    let policy = g.label_any.as_str();
+    if policy != "ask" && policy != "allow" {
+        return Err(Error::new("changing labels is off (gitlab.label_any is deny)"));
+    }
+    if a.kind == "mr" {
+        g.require(g.allow.mr_update, "mr_update")?;
+    } else {
+        g.require(g.allow.issue_update, "issue_update")?;
+    }
+    g.require(g.handles(&a.kind), kind_switch(&a.kind))?;
+    let (_, project_id, item) = scoped_item(env, &a.kind, &a.project, a.iid)?;
+    let change = json!({"add_labels": a.add_labels, "remove_labels": a.remove_labels});
+    let mut call = change.clone();
+    call["kind"] = json!(a.kind);
+    call["project_id"] = json!(project_id);
+    call["iid"] = json!(a.iid);
+    let mut spent = Spent::None;
+    if policy == "ask" {
+        let hash = payload_hash(&json!({"op": "label_on", "agent": agent, "call": call}));
+        match a.approval_id {
+            None => {
+                env.check_per_action(store, agent, LABEL_ACTION, &hash, "label changes")?;
+                let summary = approval_text::update(agent, &item, &change);
+                // 使用者核准前要看得到每個 label
+                if summary.ends_with(crate::permits::CUT) {
+                    return Err(Error::new(
+                        "the label names are too long to show in one approval; change fewer labels per call",
+                    ));
+                }
+                // 不存在的 label 送不出去：請使用者核准之前先查
+                oberon_link(env)?.call("set_labels_check", call, oberon::COMMENT_TIMEOUT)?;
+                // 不綁任務 (task 0)：同樣的變更重送時沿用同一個核准
+                let ap = env.request_approval_of(store, 0, agent, LABEL_ACTION, &hash, &summary, "", "")?;
+                return Ok(pending(ap));
+            }
+            Some(ap) => spent = spend(store, positive(ap)?, 0, agent, LABEL_ACTION, &hash)?,
+        }
+    }
+    // 用過的核准不再送出 (查不到上次的結果)
+    if let Spent::Before(id) = spent {
+        return Err(already_used(id));
+    }
+    send_spent(store, env, spent, "set_labels", call, oberon::COMMENT_TIMEOUT)
+}
+
+/// `comment_on`：對範圍內任一 MR、Issue 留言 (不需要 claim 任務)。依 `gitlab.comment_any`：`deny` 拒絕、`ask` 每則經
+/// 核准 (綁定 agent、專案 id、類型、iid 與清洗後的內容)、`allow` 直接送出。清洗、秘密比對與 `allow.comment` 照常
+fn comment_on(store: &Store, env: &Env, agent: &str, a: CommentOnArgs) -> Result<Value> {
+    check_item(&a.kind, &a.project, a.iid)?;
     // 程式碼行 (MR)：核准綁定行的位置
     let position = line_position(&a.kind, a.file, a.line, a.side, a.sha)?;
     let thread = reply_thread(a.discussion_id, !position.is_null())?;
@@ -5004,24 +5099,12 @@ fn comment_on(store: &Store, env: &Env, agent: &str, a: CommentOnArgs) -> Result
         .require(env.gitlab().handles(&a.kind), kind_switch(&a.kind))?;
     let body = clean_comment(env, &a.kind, &a.body)?;
     let body = decorated(env, agent, &body, "")?;
-    let link = oberon_link(env)?;
-    let info = link.call(
-        if a.kind == "mr" { "mr_info" } else { "issue_info" },
-        json!({"project": a.project, "iid": a.iid}),
-        oberon::COMMENT_TIMEOUT,
-    )?;
-    in_scope(env, &info)?;
-    let project_id = info
-        .get("project_id")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| Error::new("oberon: invalid info result"))?;
-    let path = info.get("path").and_then(Value::as_str).unwrap_or_default();
-    let sep = if a.kind == "mr" { "!" } else { "#" };
+    let (info, project_id, item) = scoped_item(env, &a.kind, &a.project, a.iid)?;
     let at = match &thread {
         Some(d) => in_thread(d),
         None => at_line(&position),
     };
-    let item = format!("{}{sep}{}{at}", one_line(path, 255), a.iid);
+    let item = format!("{item}{at}");
     let hash = if let Some(d) = &thread {
         payload_hash(&json!({"op": "comment_on", "agent": agent, "project_id": project_id,
             "kind": a.kind, "iid": a.iid, "body": body, "discussion": d}))
@@ -6586,7 +6669,9 @@ const GITLAB_OPS: &[&str] = &[
     "list_issues",
     "list_branches",
     "list_pipelines",
+    "list_labels",
     "comment_on",
+    "label_on",
     "propose_reply",
 ];
 
@@ -6807,11 +6892,15 @@ fn slow_request(line: &[u8]) -> Option<(bool, String)> {
             | "list_issues"
             | "list_branches"
             | "list_pipelines"
+            | "list_labels"
             | "comment_on"
+            | "label_on"
             // 在 agent 容器內執行 git diff (最多 CHECKLIST_TIMEOUT)
             | "checklist_gen"
             // 在 agent 容器內讀取要交接的檔案
             | "share_files"
+            // 等 Thread 的回合結束
+            | "stop_thread"
             // 可能在容器內確認載入了 API key (Env::key_ok)
             | "claim_task"
             | "transfer_task"
@@ -8241,7 +8330,7 @@ mod bounds {
             "spawn_thread",
             json!({"agent": "dev", "text": "x", "target": "g/p!1"})
         ));
-        for op in ["claim_task", "transfer_task", "push", "usage_report"] {
+        for op in ["claim_task", "transfer_task", "push", "usage_report", "stop_thread"] {
             assert!(slow(op, json!({"id": 1})), "{op}");
         }
         for (op, args) in [
@@ -12532,6 +12621,145 @@ mod tests {
             calls.lock().unwrap().iter().filter(|(o, _)| o == "comment").count(),
             n + 1
         );
+    }
+
+    /// label_on：依類型送 MR 或 Issue；參數不合、設定為拒絕、類型的更新或處理關閉、專案不在範圍內時都不送出；
+    /// 詢問時核准綁定 agent、對象與 label，用過的不能再用
+    #[test]
+    fn label_on_follows_the_policy_and_binds_the_approval() {
+        let (_t, s) = store();
+        let calls = Arc::new(Mutex::new(vec![]));
+        let c2 = calls.clone();
+        let mut env = gitlab_env(Oberon::fake(move |op, args| {
+            c2.lock().unwrap().push((op.to_string(), args.clone()));
+            Ok(match op {
+                "mr_info" | "issue_info" if args["project"] == "out/side" => {
+                    json!({"project_id": 99, "path": "out/side"})
+                }
+                "mr_info" | "issue_info" => json!({"project_id": 7, "path": "g/p"}),
+                "set_labels_check" if args["add_labels"][0] == "missing" => {
+                    return Err("label \"missing\" does not exist in the project".into());
+                }
+                _ => json!({"updated": true}),
+            })
+        }));
+        assert_eq!(env.gitlab.label_any, "ask", "asks by default");
+        // 要核准的：先查 label 存不存在；名稱長到摘要放不下的不請使用者核准 (看不到全部的 label)
+        env.gitlab.allow.mr_update = true;
+        let on = |labels: Vec<String>| json!({"project": "g/p", "kind": "mr", "iid": 3, "add_labels": labels});
+        let r = call_op(&s, &env, "label_on", on(vec!["missing".into()]));
+        assert!(r["error"].as_str().unwrap().contains("does not exist"), "{r}");
+        let r = call_op(
+            &s,
+            &env,
+            "label_on",
+            on((0..10).map(|i| format!("{i}{}", "x".repeat(200))).collect()),
+        );
+        assert!(r["error"].as_str().unwrap().contains("fewer labels"), "{r}");
+        assert_eq!(s.pending_total("main").unwrap(), 0, "no approval was requested");
+        let long: Vec<String> = (0..20).map(|i| format!("{i:02}{}", "x".repeat(60))).collect();
+        let r = call_op(&s, &env, "label_on", on(long.clone()));
+        let ap = r["result"]["pending_approval"].as_i64().expect("needs approval");
+        let shown = s.approval(ap).unwrap().unwrap().summary;
+        assert!(
+            long.iter().all(|l| shown.contains(l.as_str())),
+            "every label is shown: {shown}"
+        );
+        s.decide(ap, false).unwrap();
+        let sent = || sent_ops(&calls, "set_labels");
+        let with = |base: &Value, more: Value| {
+            let mut a = base.clone();
+            a.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            a
+        };
+        let base =
+            json!({"project": "g/p", "kind": "mr", "iid": 3, "add_labels": ["bug"], "remove_labels": ["triage"]});
+
+        env.gitlab.label_any = "allow".into();
+        env.gitlab.allow.mr_update = true;
+        let r = call_op(&s, &env, "label_on", base.clone());
+        assert_eq!(r["ok"], true, "{r}");
+        let r = call_op(&s, &env, "label_on", with(&base, json!({"kind": "issue"})));
+        assert_eq!(r["ok"], true, "{r}");
+        for (got, kind) in sent().into_iter().zip(["mr", "issue"]) {
+            assert_eq!(
+                got,
+                json!({"kind": kind, "project_id": 7, "iid": 3, "add_labels": ["bug"], "remove_labels": ["triage"]})
+            );
+        }
+        assert_eq!(sent().len(), 2);
+
+        // 繞過：逗號會變成兩個 label、控制與 bidi 字元、類型與專案變形、範圍外
+        for bad in [
+            json!({"add_labels": [], "remove_labels": []}),
+            json!({"add_labels": ["a,b"]}),
+            json!({"add_labels": ["a\nb"]}),
+            json!({"add_labels": ["a\u{202e}b"]}),
+            json!({"remove_labels": [""]}),
+            json!({"add_labels": vec!["x"; 20]}),
+            json!({"kind": "MR"}),
+            json!({"kind": "repo"}),
+            json!({"iid": 0}),
+            json!({"project": "../p"}),
+            json!({"project": "out/side"}),
+            json!({"state": "close"}),
+        ] {
+            let r = call_op(&s, &env, "label_on", with(&base, bad.clone()));
+            assert_eq!(r["ok"], false, "{bad}: {r}");
+        }
+        // 拒絕的設定不因 label_any 允許而能改
+        let issue = with(&base, json!({"kind": "issue"}));
+        let refused = |env: &Env, args: &Value, why: &str| {
+            let r = call_op(&s, env, "label_on", args.clone());
+            assert!(r["error"].as_str().unwrap().contains(why), "{why}: {r}");
+        };
+        env.gitlab.allow.mr_update = false;
+        refused(&env, &base, "mr_update is off");
+        env.gitlab.allow.mr_update = true;
+        env.gitlab.allow.review_mr = false;
+        refused(&env, &base, "review_mr");
+        env.gitlab.allow.review_mr = true;
+        env.gitlab.allow.issue_update = false;
+        refused(&env, &issue, "issue_update is off");
+        env.gitlab.allow.issue_update = true;
+        for policy in ["deny", "Allow", ""] {
+            env.gitlab.label_any = policy.into();
+            refused(&env, &base, "gitlab.label_any");
+        }
+        assert_eq!(sent().len(), 2, "refused calls are not sent");
+
+        env.gitlab.label_any = "ask".into();
+        let r = call_op(&s, &env, "label_on", base.clone());
+        let ap = r["result"]["pending_approval"].as_i64().expect("needs approval");
+        let a = s.approval(ap).unwrap().unwrap();
+        assert_eq!(
+            (a.action.as_str(), a.summary.as_str()),
+            (
+                LABEL_ACTION,
+                r#"main wants to update g/p!3: {"add_labels":["bug"],"remove_labels":["triage"]}"#
+            )
+        );
+        let id = json!({"approval_id": ap});
+        assert_eq!(
+            call_op(&s, &env, "label_on", with(&base, id.clone()))["ok"],
+            false,
+            "not approved yet"
+        );
+        s.decide(ap, true).unwrap();
+        for other in [
+            json!({"add_labels": ["security"]}),
+            json!({"remove_labels": []}),
+            json!({"iid": 4}),
+            json!({"kind": "issue"}),
+        ] {
+            let r = call_op(&s, &env, "label_on", with(&with(&base, other.clone()), id.clone()));
+            assert_eq!(r["ok"], false, "{other}: {r}");
+        }
+        assert_eq!(sent().len(), 2);
+        let again = with(&base, id);
+        assert_eq!(call_op(&s, &env, "label_on", again.clone())["ok"], true);
+        assert_eq!(call_op(&s, &env, "label_on", again)["ok"], false, "used once");
+        assert_eq!(sent().len(), 3);
     }
 
     /// propose_reply：建立核准 (內容與 SHA-256 存在核准)，不呼叫 oberon；核准後 daemon 以核准的內容發出 (經清洗與前綴，

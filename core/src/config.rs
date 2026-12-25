@@ -461,6 +461,8 @@ pub struct GitlabConfig {
     pub read_mr_out_of_scope: String,
     /// `comment_on`：agent 對範圍內任一 MR、Issue 留言 (不需要 claim 任務)：`deny`、`ask` (預設，每則經 uran 核准)、`allow`
     pub comment_any: String,
+    /// `label_on`：agent 加或移除範圍內任一 MR、Issue 的 label (不需要 claim 任務)：`deny`、`ask` (預設，每次經 uran 核准)、`allow`
+    pub label_any: String,
     /// push 到已存在、不是 bot 前綴的分支 (別人開的 MR 的來源分支、別人的分支)：`deny`、`ask` (預設，每次經 uran 核准)、`allow`
     pub push_foreign: String,
     /// 代 agent 發出的留言的清洗規則 (關閉是放寬)；quick action 與秘密一律處理
@@ -856,6 +858,7 @@ impl Default for GitlabConfig {
             force_push_branches: Vec::new(),
             read_mr_out_of_scope: "ask".into(),
             comment_any: "ask".into(),
+            label_any: "ask".into(),
             push_foreign: "ask".into(),
             push_key_shapes: "block".into(),
             push_secrets: "ask".into(),
@@ -1238,6 +1241,7 @@ impl GitlabConfig {
         };
         g.read_mr_out_of_scope = stricter_of(&self.read_mr_out_of_scope, &now.read_mr_out_of_scope, &["deny", "ask"]);
         g.comment_any = stricter_of(&self.comment_any, &now.comment_any, &["deny", "ask", "allow"]);
+        g.label_any = stricter_of(&self.label_any, &now.label_any, &["deny", "ask", "allow"]);
         g.force_push = stricter_of(&self.force_push, &now.force_push, &["deny", "ask", "allow"]);
         g
     }
@@ -1469,6 +1473,9 @@ impl GitlabConfig {
         }
         if !matches!(self.comment_any.as_str(), "deny" | "ask" | "allow") {
             return bad("comment_any must be deny, ask or allow");
+        }
+        if !valid_policy(&self.label_any) {
+            return bad("label_any must be deny, ask or allow");
         }
         if !valid_policy(&self.push_foreign) {
             return bad("push_foreign must be deny, ask or allow");
@@ -1870,6 +1877,7 @@ mod tests {
         now.exclude.groups = vec!["TEAM/secret".into()];
         now.approval.push_ci = "ask".into();
         now.comment_any = "deny".into();
+        now.label_any = "deny".into();
         now.force_push = "deny".into();
         now.mr.allow_untrusted_creators = false;
         now.mr.comment_draft = true;
@@ -1914,6 +1922,7 @@ mod tests {
         assert!(g.excluded(0, "team/secret/x") && !g.contains(1, "team/secret/x"));
         assert!(g.contains(1, "team/ok"));
         assert_eq!((g.comment_any.as_str(), g.force_push.as_str()), ("deny", "deny"));
+        assert_eq!(g.label_any, "deny");
         assert!(g.force_push_patterns().is_empty());
 
         // 類型自己的信任名單：移除後也立即生效
@@ -1980,6 +1989,7 @@ mod tests {
         wide.groups.push("other".into());
         wide.approval.push_ci = "auto".into();
         wide.comment_any = "allow".into();
+        wide.label_any = "allow".into();
         wide.force_push = "allow".into();
         wide.force_push_branches = vec!["*".into()];
         wide.mr.allow_untrusted_creators = true;
@@ -1994,6 +2004,7 @@ mod tests {
         assert_eq!(g.approval.push_ci, "ask");
         assert_eq!((g.approval.claim.as_str(), g.push_foreign.as_str()), ("ask", "ask"));
         assert_eq!(g.comment_any, start.comment_any);
+        assert_eq!(g.label_any, "ask");
         assert_eq!(g.force_push, "ask");
         assert_eq!(g.force_push_patterns(), start.force_push_patterns());
         assert!(!g.mr.allow_untrusted_creators);

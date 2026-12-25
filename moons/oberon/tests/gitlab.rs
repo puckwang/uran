@@ -1704,6 +1704,95 @@ async fn mr_reviewers_are_limited_to_trusted_users_and_the_bot() {
     assert!(v["error"].as_str().unwrap().contains("mr_update is off"), "{v}");
 }
 
+/// set_labels：MR 與 Issue 各送到自己的路徑；GitLab 沒有照做時回錯誤；不存在的 label、開關關閉、範圍外、參數不合時不送出
+#[tokio::test]
+async fn labels_are_set_on_mrs_and_issues() {
+    let s = server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 7, "path_with_namespace": "g/p", "http_url_to_repo": format!("{}/g/p.git", s.uri())
+        })))
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/7/labels"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"name": "bug"}, {"name": "type::a"}])))
+        .mount(&s)
+        .await;
+    for (item, body, now) in [
+        (
+            "merge_requests/3",
+            json!({"add_labels": "bug,type::a", "remove_labels": "old"}),
+            json!(["bug", "type::a"]),
+        ),
+        ("issues/3", json!({"remove_labels": "old"}), json!([])),
+        // 權限不足：GitLab 回 200，label 不變
+        ("merge_requests/4", json!({"add_labels": "bug"}), json!(["old"])),
+        ("issues/4", json!({"remove_labels": "old"}), json!(["old"])),
+    ] {
+        Mock::given(method("PUT"))
+            .and(path(format!("/api/v4/projects/7/{item}")))
+            .and(body_json(body))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"labels": now})))
+            .expect(1)
+            .mount(&s)
+            .await;
+    }
+    let mut c = cfg(&s.uri());
+    c.allow.mr_update = true;
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
+    let (r, w) = tokio::io::split(theirs);
+    let l2 = link.clone();
+    tokio::spawn(async move { l2.attach(r, w).await });
+    let (cr, mut cw) = tokio::io::split(ours);
+    let mut cr = BufReader::new(cr);
+    let init = json!({"id": 1, "op": "init", "args": c.token_json()});
+    assert_eq!(call(&mut cw, &mut cr, &init.to_string()).await["ok"], true);
+    let set = |id: u64, kind: &str, project: u64, iid: u64, add: &[&str], remove: &[&str]| {
+        json!({"id": id, "op": "set_labels", "args": {"kind": kind, "project_id": project, "iid": iid,
+            "add_labels": add, "remove_labels": remove}})
+        .to_string()
+    };
+    for (id, req) in [
+        (2, set(2, "mr", 7, 3, &["bug", "type::a"], &["old"])),
+        (3, set(3, "issue", 7, 3, &[], &["old"])),
+    ] {
+        let v = call(&mut cw, &mut cr, &req).await;
+        assert_eq!(v, json!({"id": id, "ok": true, "result": {"updated": true}}));
+    }
+    // set_labels_check：同樣的檢查，不寫入
+    let check = |r: String| r.replace("\"set_labels\"", "\"set_labels_check\"");
+    let v = call(&mut cw, &mut cr, &check(set(20, "mr", 7, 3, &["bug"], &[]))).await;
+    assert_eq!(v["result"], json!({"checked": true}), "{v}");
+    let v = call(&mut cw, &mut cr, &check(set(21, "mr", 7, 3, &["nope"], &[]))).await;
+    assert!(v["error"].as_str().unwrap().contains("does not exist"), "{v}");
+    for (req, why) in [
+        (set(4, "mr", 7, 4, &["bug"], &[]), "not added: [bug]"),
+        (set(5, "issue", 7, 4, &[], &["old"]), "not removed: [old]"),
+        (set(6, "mr", 7, 3, &["nope"], &[]), "does not exist"),
+        (set(7, "mr", 7, 3, &["bug,nope"], &[]), "valid labels"),
+        (set(8, "mr", 7, 3, &[], &[]), "nothing to update"),
+        (set(9, "mr", 7, 0, &["bug"], &[]), "invalid iid"),
+        (set(10, "MR", 7, 3, &["bug"], &[]), "kind must be"),
+        (set(11, "mr", 8, 3, &["bug"], &[]), ""),
+    ] {
+        let v = call(&mut cw, &mut cr, &req).await;
+        assert!(v["error"].as_str().unwrap().contains(why), "{req}: {v}");
+    }
+    // 開關依類型：MR 為 mr_update、Issue 為 issue_update
+    c.allow.mr_update = false;
+    c.allow.issue_update = false;
+    let init = json!({"id": 12, "op": "init", "args": c.token_json()});
+    assert_eq!(call(&mut cw, &mut cr, &init.to_string()).await["ok"], true);
+    for (id, kind, why) in [(13, "mr", "mr_update is off"), (14, "issue", "issue_update is off")] {
+        let v = call(&mut cw, &mut cr, &set(id, kind, 7, 3, &["bug"], &[])).await;
+        assert!(v["error"].as_str().unwrap().contains(why), "{v}");
+    }
+}
+
 /// label 紀錄讀不完整 (被截在 500 筆) 時不處理：較新的事件 (例如不可信的人加的) 可能被截掉
 #[tokio::test]
 async fn truncated_label_events_fail_closed() {

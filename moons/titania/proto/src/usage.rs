@@ -127,6 +127,20 @@ pub struct UsageTool {
     pub failures: u32,
 }
 
+/// 一個 Agent 在範圍內用一個 skill 的次數
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct UsageSkill {
+    pub agent: String,
+    pub skill: String,
+    /// 全部的次數 (含 `typed` 與 `failures`)
+    pub count: u32,
+    /// 其中使用者輸入 `/名稱` 用的
+    pub typed: u32,
+    pub failures: u32,
+    pub last_ms: u64,
+}
+
 /// `usage.get`
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -142,6 +156,8 @@ pub struct UsageView {
     pub models: Vec<UsageModel>,
     /// 次數多的在前，最多 50 個
     pub tools: Vec<UsageTool>,
+    /// 每個 Agent 的每個 skill 一筆，次數多的在前，最多 200 筆
+    pub skills: Vec<UsageSkill>,
 }
 
 /// 時間軸的一次 API 呼叫

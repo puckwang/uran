@@ -19,6 +19,8 @@ export interface ApprovalField {
 export interface ApprovalText {
   /** 要做什麼 (不含 Agent) */
   lead: string;
+  /** `lead` 結尾的套件 (名稱連到官方網站的套件頁) */
+  pkg?: { eco: string; name: string };
   /** 決定前要先看的事 (放在最上面) */
   warnings: string[];
   /** 補充說明 (卡片的 ⓘ)；會影響決定的放在 warnings */
@@ -149,6 +151,7 @@ const BY_AGENT: readonly Rule[] = [
     })),
   rule(`asks to allow the (npm|nuget|pypi) package ([^ ]+) in (?:the GLOBAL list \\(every environment that inherits it, ${NAME} included\\)|the ${NAME} environment); reason: (.*)`, (eco, name, global, env, why) =>
     text(`允許 ${eco} 套件 ${name}`, {
+      pkg: { eco: eco!, name: name! },
       ...(global === undefined ? { fields: [{ label: "環境", value: env! }] } : { help: `會加到全域清單，沿用它的環境都能安裝，包含 ${global}。` }),
       body: body("原因", why!),
     })),
