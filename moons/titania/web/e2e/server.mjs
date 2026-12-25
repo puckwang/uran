@@ -1193,7 +1193,7 @@ async function chatsApi(path, method, url, req, res) {
       title = t.title;
     }
     const id = randomUUID();
-    const c = { view: { id, agent: b.agent, environment: agent.environment, origin: "web", state: "running", task_id: b.task_id ?? null, title, turn: 0, created_ms: Date.now(), updated_ms: Date.now(), permits: [] }, events: [] };
+    const c = { view: { id, agent: b.agent, environment: agent.environment, origin: "web", state: "running", task_id: b.task_id ?? null, title, turn: 0, created_ms: Date.now(), updated_ms: Date.now(), permits: [], model: b.model ?? null, turn_model: b.model ?? null, effort: b.effort ?? null }, events: [] };
     state.chats.push(c);
     chatTurn(c, typeof b.text === "string" ? b.text : `任務 #${b.task_id}`);
     return send(res, 200, { id });
@@ -1231,6 +1231,12 @@ async function chatsApi(path, method, url, req, res) {
     if (!["idle", "review", "failed"].includes(c.view.state)) return send(res, 409, { error: "only an idle, review or failed chat can be archived" });
     c.view.state = "closed";
     c.view.updated_ms = Date.now();
+    return send(res, 200, {});
+  }
+  if (path === "/api/chats/model") {
+    if (b.model === undefined && b.effort === undefined) return send(res, 400, { error: "invalid value" });
+    if (b.model !== undefined && b.model !== (c.view.turn_model ?? null)) Object.assign(c.view, { turn_model: b.model, model: b.model });
+    if (b.effort !== undefined) c.view.effort = b.effort;
     return send(res, 200, {});
   }
   if (path === "/api/chats/reopen") {
@@ -2680,7 +2686,7 @@ const server = createServer(async (req, res) => {
         { id: 41, title: "GitLab MR team/web!42: 權限檢查", body: "", status: "claimed", source: "thread", agent: "reviewer", untrusted: false, created: iso(-60), updated: iso(-12), chat_id: mr.view.id, chat_title: lead.view.title },
       );
       Object.assign(ci.view, { task_id: 40 });
-      Object.assign(mr.view, { task_id: 41, model: "opus", effort: "high" });
+      Object.assign(mr.view, { task_id: 41, model: "opus", turn_model: "opus", effort: "high" });
       return send(res, 200, {});
     }
     // 測試用：學習模式 seconds 秒後結束 (0：關閉)

@@ -149,10 +149,12 @@ pub struct Chat {
     pub plan: Option<String>,
     /// 最近一個回合實際使用的模型 ([`init_model`])
     pub model: Option<String>,
-    /// `spawn_thread` 指定的 model：這段 Thread 的每個回合都用它 (省略時用 Agent 的設定)
+    /// 這段對話指定的 model (`spawn_thread`、WebUI)：之後的每個回合都用它 (省略時用 Agent 的設定)
     pub turn_model: Option<String>,
-    /// `spawn_thread` 指定的 effort (同上)
+    /// 這段對話指定的 effort (同上)
     pub turn_effort: Option<String>,
+    /// 上一次帶給 claude 的 `--model`；None 為還沒帶過
+    pub passed_model: Option<String>,
     /// Thread 的層數：主對話與一般對話為 0，主對話開的 Thread 為 1 (`docs/web/threads.md`「層數」)
     pub depth: i64,
 }
@@ -257,7 +259,7 @@ use crate::agents::Conduct;
 
 const COLS: &str = "id, agent, environment, origin, state, task_id, title, turn, seq, bytes, created_ms, updated_ms, \
                     session_started, untrusted, parent, report_status, report_summary, report_ms, review_pending, plan, model, \
-                    turn_model, turn_effort, depth";
+                    turn_model, turn_effort, depth, passed_model";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Chat> {
     let state: String = r.get(4)?;
@@ -291,6 +293,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Chat> {
         model: r.get(20)?,
         turn_model: r.get(21)?,
         turn_effort: r.get(22)?,
+        passed_model: r.get(24)?,
         depth: r.get(23)?,
     })
 }
@@ -928,12 +931,45 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
-    /// 記下回合實際使用的模型 (不更新 `updated_ms`)
-    pub fn chat_set_model(&self, id: &str, model: &str) -> Result<()> {
+    /// 記下回合實際使用的模型 (不更新 `updated_ms`)。`chosen` 是回合開始時對話指定的模型：
+    /// 開始之後已改成別的就不記，畫面留著接下來要用的
+    pub fn chat_set_model(&self, id: &str, model: &str, chosen: Option<&str>) -> Result<()> {
         self.conn
-            .execute("UPDATE chats SET model = ?2 WHERE id = ?1", params![id, model])
+            .execute(
+                "UPDATE chats SET model = ?2 WHERE id = ?1 AND turn_model IS ?3",
+                params![id, model, chosen],
+            )
             .map(drop)
             .map_err(|e| self.db(e))
+    }
+
+    /// 記下帶給 claude 的 `--model` (不更新 `updated_ms`)
+    pub fn chat_set_passed_model(&self, id: &str, model: &str) -> Result<()> {
+        self.conn
+            .execute("UPDATE chats SET passed_model = ?2 WHERE id = ?1", params![id, model])
+            .map(drop)
+            .map_err(|e| self.db(e))
+    }
+
+    /// 改之後的回合用的模型、effort：`None` 不變，`Some(None)` 為 Agent 的設定 (不更新 `updated_ms`)。
+    /// 改模型時清掉上一個回合實際使用的，畫面才會顯示接下來要用的
+    pub fn chat_set_turn(&self, id: &str, model: Option<Option<&str>>, effort: Option<Option<&str>>) -> Result<()> {
+        self.immediate(|| {
+            if let Some(m) = model {
+                self.conn
+                    .execute(
+                        "UPDATE chats SET turn_model = ?2, model = NULL WHERE id = ?1 AND turn_model IS NOT ?2",
+                        params![id, m],
+                    )
+                    .map_err(|e| self.db(e))?;
+            }
+            if let Some(e) = effort {
+                self.conn
+                    .execute("UPDATE chats SET turn_effort = ?2 WHERE id = ?1", params![id, e])
+                    .map_err(|e| self.db(e))?;
+            }
+            Ok(())
+        })
     }
 
     /// 改標題 (不更新 `updated_ms`)。`by` 為 `user` 時一律套用；`agent` 時使用者改過的不覆蓋。
@@ -2592,11 +2628,30 @@ mod tests {
         s.chat_create(A, "main", "default", "web", None, "x").unwrap();
         assert_eq!(s.chat(A).unwrap().unwrap().model, None);
         let before = s.chat(A).unwrap().unwrap().updated_ms;
-        s.chat_set_model(A, "claude-sonnet-5-5").unwrap();
-        s.chat_set_model(A, "claude-opus-5-5").unwrap();
+        s.chat_set_model(A, "claude-sonnet-5-5", None).unwrap();
+        s.chat_set_model(A, "claude-opus-5-5", None).unwrap();
         let c = s.chat(A).unwrap().unwrap();
         assert_eq!(c.model.as_deref(), Some("claude-opus-5-5"));
         assert_eq!(c.updated_ms, before);
+        // 改模型：清掉實際使用的；只改 effort 或選同一個模型時留著
+        let row = |s: &Store| {
+            let c = s.chat(A).unwrap().unwrap();
+            (c.model, c.turn_model, c.turn_effort)
+        };
+        let v = |x: &str| Some(x.to_string());
+        s.chat_set_turn(A, None, Some(Some("high"))).unwrap();
+        assert_eq!(row(&s), (v("claude-opus-5-5"), None, v("high")));
+        s.chat_set_turn(A, Some(Some("sonnet")), None).unwrap();
+        assert_eq!(row(&s), (None, v("sonnet"), v("high")));
+        // 開始時還沒指定的回合晚到的回報：不蓋掉剛選的
+        s.chat_set_model(A, "claude-opus-5-5", None).unwrap();
+        assert_eq!(row(&s).0, None);
+        s.chat_set_model(A, "claude-sonnet-5-5", Some("sonnet")).unwrap();
+        s.chat_set_turn(A, Some(Some("sonnet")), Some(None)).unwrap();
+        assert_eq!(row(&s), (v("claude-sonnet-5-5"), v("sonnet"), None));
+        s.chat_set_turn(A, Some(None), None).unwrap();
+        assert_eq!(row(&s), (None, None, None));
+        assert_eq!(s.chat(A).unwrap().unwrap().updated_ms, before);
     }
 
     #[test]

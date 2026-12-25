@@ -27,6 +27,7 @@
 - 對話輸入 `/` 時列出 Agent 可用的 Skill 與指令，選了就執行；另有 `/compact`
 - `uran start` 建置 image 前先比對這台電腦與容器引擎的時鐘，相差超過 5 分鐘時說明原因與修法；建置失敗時再顯示一次。Mac 休眠後 Podman machine 的時鐘可能變慢，apt 會因此出現 `Release file … is not valid yet`
 - 對話的「⋯ → 瀏覽器畫面」：即時看 Agent 用 Playwright 操作的頁面，預設在對話右邊，可換到上方；開著多個分頁時可以選要看哪一個。只能看，打開時才傳。也可以跟 Agent 說「給我看畫面」，由它打開 (`show_browser`)
+- 在對話的輸入框下方切換模型與思考深度：新對話、進行中的對話與 Thread 都可以，下一個回合起生效，不改 Agent 的設定。模型選單加入 `fable`
 
 ### Changed
 - 回合進行中送出的訊息，Agent 做完目前這一步就收到，不必等回合結束；主對話給 Thread、Thread 的通知與 Thread 互傳的也一樣
@@ -42,6 +43,7 @@
 
 ### Fixed
 - WebUI 在手機上，待處理 (鈴鐺) 的面板左邊超出畫面
+- Agent 的模型改回「預設」後，既有的對話仍用原本的模型
 - GitLab MR 的 Pipelines 分頁：讀不到 job 時照樣列出 pipeline，並說明原因；之前整個分頁只剩錯誤
 - `read_reports` 讀不到測試報告時，照樣回傳 pipeline 與失敗的 job
 - 建立 GitLab bot token 的說明補上 Fine-grained token 缺漏的權限 (Pipeline、Job 等)。已建立的 token 看不到 job 時，要補上 Pipeline 讀取權限

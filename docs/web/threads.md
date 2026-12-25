@@ -83,7 +83,7 @@ sequenceDiagram
 - **建立**：來源 `web`、記下主對話；第一句是主對話給的文字
     - 標題是文字的第一行
     - 計入 WebUI 未封存對話的 200 段上限
-    - `model`、`effort` 存在 Thread 上，之後的每個回合 (含 `message_thread`、喚醒、你送出的下一句) 都沿用；省略時用 Thread Agent 的設定。effort 以另一個 session 設定檔 (`session-effort-<effort>.json`) 帶入
+    - `model`、`effort` 存在 Thread 上，之後的每個回合 (含 `message_thread`、喚醒、你送出的下一句) 都沿用；省略時用 Thread Agent 的設定。之後可以在 Thread 的輸入框下方改。effort 以另一個 session 設定檔 (`session-effort-<effort>.json`) 帶入
 - **提示**：主對話給的每一句都標明來自主對話 (Agent 名稱)，不是你說的
     - Thread 只在符合它的權限與規則時照做
 - **權限**：Thread 的 Agent 自己的 Tool 權限、`permission_mode`，與一般對話相同
@@ -213,7 +213,7 @@ Thread 進入下列狀態時，它的上一層 (開它的那段對話) 收到一
 | `GET /api/chats/threads?id=` | 主對話的所有 Thread，含已封存的，最近有活動的在前；未封存的帶[計畫](chats.md#計畫)的項目 |
 
 - `/api/chats` 與 `/api/chats/events` 的對話多了 `parent` (主對話的 id)、`report` (`{status, summary, ts_ms}`)、`threads` (開過的 Thread 數，含已封存的) 與 `plan` ([計畫](chats.md#計畫))
-- Thread 另帶 `task_id` (它的任務)、`model` (最近一個回合實際的模型，還沒有回合時為指定的)、`effort` (指定的)
+- Thread 另帶 `task_id` (它的任務)、`model` (最近一個回合實際的模型，還沒有回合時為指定的)、`turn_model`、`effort` (指定的)
 - 對話的事件：主對話給 Thread 的一句為 `user`，多 `from` (主對話的 Agent)；喚醒回合的通知為 `notice`
 - `/api/chats/threads` 可以訂閱
 - op：`chats.threads`

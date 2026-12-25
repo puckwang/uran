@@ -5,9 +5,9 @@ use std::time::Duration;
 use serde_json::json;
 use uran_web_proto::Username;
 use uran_web_proto::chats::{
-    ChatById, ChatCommands, ChatDiff, ChatEvents, ChatEventsPage, ChatImageRead, ChatList, ChatPermit, ChatRename,
-    ChatSend, ChatStart, ChatStarted, ChatUnqueue, ChatView, DiffView, ImagePart, QueuedView, SlashCommands,
-    ThreadList,
+    ChatById, ChatCommands, ChatDiff, ChatEvents, ChatEventsPage, ChatImageRead, ChatList, ChatModel, ChatPermit,
+    ChatRename, ChatSend, ChatStart, ChatStarted, ChatUnqueue, ChatView, DiffView, ImagePart, QueuedView,
+    SlashCommands, ThreadList,
 };
 
 use super::chat::{self, Spec};
@@ -385,6 +385,8 @@ pub(super) fn start(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatStar
                 ));
             }
             let environment = cfg.agents[name].environment.clone();
+            let model = a.model.as_ref().map(|m| m.as_str());
+            let effort = a.effort.as_ref().map(|e| e.as_str());
             let id = chat::new_uuid().map_err(internal)?;
             let typed = a.text.as_ref().map_or("", |t| t.as_str());
             let files = Attached::take(&s, &cfg, name, &id, &a.files)?;
@@ -394,7 +396,7 @@ pub(super) fn start(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatStar
                 "chat",
                 Some(actor),
                 json!({"action": "start", "chat": id, "agent": name, "sha256": sha(text),
-                       "bytes": text.len(), "files": files.ids(), "loosening": true}),
+                       "bytes": text.len(), "files": files.ids(), "model": model, "effort": effort, "loosening": true}),
             )?;
             let c = s
                 .chat_create(
@@ -406,6 +408,7 @@ pub(super) fn start(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatStar
                     &chat::masked_title(&files.title(typed)),
                 )
                 .map_err(|e| mask.field(&e.0))?;
+            s.chat_set_turn(&id, Some(model), Some(effort)).map_err(internal)?;
             let command = slash::is_command(&s, &ctx.home, name, text);
             let begun = chat::begin(
                 ctx,
@@ -1383,6 +1386,24 @@ pub(super) fn rename(ctx: &Context, actor: &Username, a: &ChatRename) -> OpResul
     Ok(json!({}))
 }
 
+/// 改這段對話之後的回合用的模型、effort (進行中的回合不受影響)
+pub(super) fn model(ctx: &Context, actor: &Username, a: &ChatModel) -> OpResult {
+    let s = store(ctx)?;
+    let c = get(&s, a.id.as_str())?;
+    let model = a.model.as_ref().map(|m| m.as_ref().map(|m| m.as_str()));
+    let effort = a.effort.as_ref().map(|e| e.as_ref().map(|e| e.as_str()));
+    let mut fields = json!({"action": "model", "chat": c.id});
+    if let Some(m) = model {
+        fields["model"] = json!(m);
+    }
+    if let Some(e) = effort {
+        fields["effort"] = json!(e);
+    }
+    audit_first(ctx, "chat", Some(actor), fields)?;
+    s.chat_set_turn(&c.id, model, effort).map_err(internal)?;
+    Ok(json!({}))
+}
+
 pub(super) fn permit(ctx: &Context, actor: &Username, a: &ChatPermit) -> OpResult {
     let s = store(ctx)?;
     let c = get(&s, a.id.as_str())?;
@@ -2050,6 +2071,30 @@ mod tests {
         let r = call(&c, "chats.rename", json!({"id": failed, "title": "a\u{202e}b"}));
         let bad = err(&r);
         assert!(bad.contains("do not match"), "{bad}");
+        // 模型與 effort：只改有給的，null 為 Agent 的設定；寫稽核
+        let turn = |c: &Context| {
+            let r = store(c).unwrap().chat(&failed).unwrap().unwrap();
+            (r.turn_model, r.turn_effort)
+        };
+        let v = |x: &str| Some(x.to_string());
+        let set = |a: Value| call(&c, "chats.model", a);
+        assert_eq!(set(json!({"id": failed, "model": "sonnet"}))["ok"], true);
+        assert_eq!(turn(&c), (v("sonnet"), None));
+        assert_eq!(set(json!({"id": failed, "effort": "max"}))["ok"], true);
+        assert_eq!(turn(&c), (v("sonnet"), v("max")));
+        assert_eq!(set(json!({"id": failed, "model": null}))["ok"], true);
+        assert_eq!(turn(&c), (None, v("max")));
+        assert!(audits(&c).contains("\"action\":\"model\""));
+        for bad in [
+            json!({"id": failed}),
+            json!({"id": failed, "model": "--resume"}),
+            json!({"id": failed, "effort": "MAX"}),
+        ] {
+            assert_eq!(set(bad)["ok"], false);
+        }
+        assert_eq!(turn(&c), (None, v("max")));
+        let absent = json!({"id": chat::new_uuid().unwrap(), "model": "opus"});
+        assert!(err(&set(absent)).contains("does not exist"));
         // 不存在的、格式不對的 id
         assert!(err(&call(&c, "chats.close", json!({"id": chat::new_uuid().unwrap()}))).contains("does not exist"));
         assert_eq!(

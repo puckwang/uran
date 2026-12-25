@@ -1385,8 +1385,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 150 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 150, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 151 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 151, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -4255,7 +4255,8 @@ async fn chats_are_strict() {
             "chats.threads" => json!({"threads": [], "truncated": false, "x": 1}),
             "chats.start" => json!({"id": ID}),
             "confirmations.change" => json!({"chat": ID}),
-            "chats.send" | "chats.stop" | "chats.close" | "chats.reopen" | "chats.rename" | "chats.permit" => json!({}),
+            "chats.send" | "chats.stop" | "chats.close" | "chats.reopen" | "chats.rename" | "chats.model"
+            | "chats.permit" => json!({}),
             _ => return default_answer()(req),
         };
         reply_ok(req, r)
@@ -4469,6 +4470,43 @@ async fn chats_are_strict() {
         ),
         ("/api/chats/rename", format!(r#"{{"id":"{upper}","title":"a"}}"#)),
         ("/api/chats/rename", format!(r#"{{"id":"../{ID}","title":"a"}}"#)),
+        // 模型與 effort：至少一個；模型不能是別的選項，effort 只收固定的值
+        ("/api/chats/model", format!(r#"{{"id":"{ID}"}}"#)),
+        ("/api/chats/model", format!(r#"{{"id":"{ID}","model":""}}"#)),
+        (
+            "/api/chats/model",
+            format!(r#"{{"id":"{ID}","model":"--dangerously-skip-permissions"}}"#),
+        ),
+        ("/api/chats/model", format!(r#"{{"id":"{ID}","model":"opus sonnet"}}"#)),
+        ("/api/chats/model", format!(r#"{{"id":"{ID}","model":"opus\n"}}"#)),
+        (
+            "/api/chats/model",
+            format!(r#"{{"id":"{ID}","model":"{}"}}"#, "a".repeat(65)),
+        ),
+        ("/api/chats/model", format!(r#"{{"id":"{ID}","effort":"High"}}"#)),
+        ("/api/chats/model", format!(r#"{{"id":"{ID}","effort":"../max"}}"#)),
+        ("/api/chats/model", format!(r#"{{"id":"{ID}","effort":""}}"#)),
+        (
+            "/api/chats/model",
+            format!(r#"{{"id":"{ID}","model":"opus","model":"haiku"}}"#),
+        ),
+        (
+            "/api/chats/model",
+            format!(r#"{{"id":"{ID}","model":"opus","agent":"main"}}"#),
+        ),
+        ("/api/chats/model", format!(r#"{{"id":"../{ID}","model":"opus"}}"#)),
+        (
+            "/api/chats/start",
+            r#"{"agent":"main","text":"hi","model":"--resume"}"#.into(),
+        ),
+        (
+            "/api/chats/start",
+            r#"{"agent":"main","text":"hi","effort":"ultra"}"#.into(),
+        ),
+        (
+            "/api/chats/start",
+            r#"{"agent":"main","task_id":1,"model":"opus"}"#.into(),
+        ),
         (
             "/api/chats/permit",
             format!(r#"{{"id":"{ID}","request_id":"{ID}","allow":"true"}}"#),
@@ -4665,6 +4703,16 @@ async fn chats_are_strict() {
             "/api/chats/rename",
             format!(r#"{{"id":"{ID}","title":"匯出 CSV"}}"#),
             "chats.rename",
+        ),
+        (
+            "/api/chats/model",
+            format!(r#"{{"id":"{ID}","model":"sonnet","effort":null}}"#),
+            "chats.model",
+        ),
+        (
+            "/api/chats/start",
+            r#"{"agent":"main","text":"hi","model":"opus","effort":"high"}"#.into(),
+            "chats.start",
         ),
         (
             "/api/chats/permit",

@@ -123,6 +123,7 @@ pub enum Route {
     ChatsClose,
     ChatsReopen,
     ChatsRename,
+    ChatsModel,
     ChatsUnqueue,
     ChatsSendNow,
     ChatsCommands,
@@ -224,11 +225,11 @@ impl Route {
             | MarketBrowse | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview | SystemApply
             | ForwardStart | ForwardDb | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck
             | SessionsRevoke | Stream | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend
-            | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsUnqueue | ChatsSendNow | ChatsUpload
-            | ChatsPermit | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | PermissionsSet
-            | ReposRemove | MirrorsDelete | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen
-            | SchedulesSave | SchedulesAct | SshScan | FlowsSave | FlowsRemove | FlowsStart | FlowsAct | SshAdd
-            | SshRemove | SystemRestart | EnvComponentsSave | EnvComponentVersions | EnvComponentsCheck
+            | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsModel | ChatsUnqueue | ChatsSendNow
+            | ChatsUpload | ChatsPermit | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect
+            | PermissionsSet | ReposRemove | MirrorsDelete | MigrationsApply | GitLabWatch | GitLabUpdate
+            | GitLabSeen | SchedulesSave | SchedulesAct | SshScan | FlowsSave | FlowsRemove | FlowsStart | FlowsAct
+            | SshAdd | SshRemove | SystemRestart | EnvComponentsSave | EnvComponentVersions | EnvComponentsCheck
             | ConfirmationsAct | ConfirmationsChange | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude => {
                 Method::POST
             }
@@ -393,7 +394,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 133] = [
+pub const FIXED: [(&str, Route); 134] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -492,6 +493,7 @@ pub const FIXED: [(&str, Route); 133] = [
     ("/api/chats/close", Route::ChatsClose),
     ("/api/chats/reopen", Route::ChatsReopen),
     ("/api/chats/rename", Route::ChatsRename),
+    ("/api/chats/model", Route::ChatsModel),
     ("/api/chats/unqueue", Route::ChatsUnqueue),
     ("/api/chats/send-now", Route::ChatsSendNow),
     ("/api/chats/commands", Route::ChatsCommands),

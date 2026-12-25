@@ -535,6 +535,7 @@ mod tests {
             model: None,
             turn_model: None,
             turn_effort: None,
+            passed_model: None,
             depth: 0,
         }
     }

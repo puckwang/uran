@@ -763,6 +763,7 @@ fn record_quota(home: &Home, agent: &str, line: &str, last: &mut Option<crate::q
 
 fn read_output(home: &Home, c: &Chat, session: &str, images: bool, child: &mut Child, input: &SharedInput) -> Output {
     let turn = c.turn;
+    let chosen = c.turn_model.clone();
     let ended = Arc::new(Mutex::new(None));
     let quiet = Arc::new(Mutex::new(None));
     let stderr_tail = Arc::new(Mutex::new(Vec::new()));
@@ -823,7 +824,7 @@ fn read_output(home: &Home, c: &Chat, session: &str, images: bool, child: &mut C
                     seen = true;
                     let model = chats::init_model(&text);
                     if let Some(m) = &model
-                        && let Err(e) = Store::open(&home).and_then(|s| s.chat_set_model(&chat, m))
+                        && let Err(e) = Store::open(&home).and_then(|s| s.chat_set_model(&chat, m, chosen.as_deref()))
                     {
                         dlog!("chat {chat}: {}", sanitize::terminal_safe(&e.0));
                     }
@@ -1091,6 +1092,25 @@ fn asks_permits(web: bool, untrusted: bool) -> bool {
     web && !untrusted
 }
 
+/// 回合的 `--model`：對話指定的優先，其次是 Agent 的設定；都沒有時由 claude 決定。
+/// 但 claude 接續 session 時會沿用上一個回合的模型：之前帶過 `--model` 的對話改回沒有指定時，要明確帶入
+/// settings.json 的模型，沒有 (或讀不到、不合規則) 時為 `default`
+fn model_for(home: &Home, chat: &Chat, agent: Option<&str>) -> Option<String> {
+    if let Some(m) = chat.turn_model.as_deref().or(agent) {
+        return Some(m.to_string());
+    }
+    chat.passed_model.as_ref()?;
+    let settings = crate::env_claude::merged_text(home, &chat.environment)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .unwrap_or_default();
+    [&settings["env"]["ANTHROPIC_MODEL"], &settings["model"]]
+        .iter()
+        .find_map(|v| v.as_str().filter(|m| crate::agents::valid_model(m)))
+        .or(Some("default"))
+        .map(str::to_string)
+}
+
 /// `tail`：接在提示後面的文字
 fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>, tail: &str) -> Result<()> {
     let a = cfg
@@ -1101,7 +1121,7 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>, tail: &str) 
     let asks = asks_permits(spec.web, spec.untrusted);
     let workspace = agent::workspace_path(&ctx.cfg)?;
     home::create_dirs_nofollow(&workspace, Path::new(&chat.agent))?;
-    // Thread 指定的 effort：另一個 session 設定檔 (每個回合都沿用)
+    // 對話指定的 effort：另一個 session 設定檔 (每個回合都沿用)
     crate::claude::write_session_settings_for(&ctx.home, cfg, &chat.agent, chat.turn_effort.as_deref())?;
     let session = spec.session.clone();
     // 上一個回合異常結束、當時可能沒停到 (例如引擎斷線)：開始前再停一次，兩個 claude 不會同時改檔
@@ -1110,6 +1130,10 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>, tail: &str) 
         kill_in_container(ctx, &env, Some(&old));
     }
     let plugins = super::services::container_plugins(ctx, &chat.environment);
+    let model = model_for(&ctx.home, chat, a.model.as_deref());
+    if let Some(m) = &model {
+        Store::open(&ctx.home)?.chat_set_passed_model(&chat.id, m)?;
+    }
     let args = turn_args(
         chat,
         &session,
@@ -1117,8 +1141,7 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>, tail: &str) 
         asks,
         &cfg.agent.lsp_languages(!spec.untrusted),
         &plugins,
-        // Thread 指定的 model 優先 (每個回合都沿用)
-        chat.turn_model.as_deref().or(a.model.as_deref()),
+        model.as_deref(),
         a.confirm_later,
     );
     let mut cmd = command(ctx, cfg, chat, &session, &args)?;
@@ -2557,6 +2580,7 @@ pub fn view(c: &Chat) -> ChatView {
         queued: Vec::new(),
         plan: chats::Plan::parse(c.plan.as_deref()).view(true),
         model: c.model.clone().or_else(|| c.turn_model.clone()),
+        turn_model: c.turn_model.clone(),
         effort: c.turn_effort.clone(),
         quota_wait: None,
         flow: None,
@@ -2743,8 +2767,41 @@ pub(in crate::commands) mod tests {
             model: None,
             turn_model: None,
             turn_effort: None,
+            passed_model: None,
             depth: 0,
         }
+    }
+
+    #[test]
+    fn model_for_a_turn_never_falls_back_to_the_previous_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        crate::claude::ensure(&home).unwrap();
+        let set = |s: &str| std::fs::write(crate::claude::dir(&home).join("settings.json"), s).unwrap();
+        set("{}");
+        let v = |x: &str| Some(x.to_string());
+        let mut c = chat(1, None);
+        // 第一個回合：沒有指定時由 claude 決定
+        assert_eq!(model_for(&home, &c, None), None);
+        assert_eq!(model_for(&home, &c, Some("opus")), v("opus"));
+        c.turn_model = v("haiku");
+        assert_eq!(model_for(&home, &c, Some("opus")), v("haiku"));
+        // 接續、從來沒有指定過：照舊由 claude 決定
+        c = chat(2, None);
+        assert_eq!(model_for(&home, &c, None), None);
+        // 之前指定過：claude 會沿用上一個回合的模型，要明確帶入
+        c.passed_model = v("haiku");
+        assert_eq!(model_for(&home, &c, Some("opus")), v("opus"));
+        assert_eq!(model_for(&home, &c, None), v("default"));
+        set(r#"{"model":"sonnet"}"#);
+        assert_eq!(model_for(&home, &c, None), v("sonnet"));
+        set(r#"{"model":"sonnet","env":{"ANTHROPIC_MODEL":"claude-opus-5-5"}}"#);
+        assert_eq!(model_for(&home, &c, None), v("claude-opus-5-5"));
+        // 不能當 `--model` 的值與壞掉的檔案：不會留在上一個模型
+        set(r#"{"model":"claude-opus-5-5[1M]","env":{"ANTHROPIC_MODEL":""}}"#);
+        assert_eq!(model_for(&home, &c, None), v("default"));
+        set("{");
+        assert_eq!(model_for(&home, &c, None), v("default"));
     }
 
     fn strs(v: &[OsString]) -> Vec<String> {

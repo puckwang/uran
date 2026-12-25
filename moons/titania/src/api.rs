@@ -1368,6 +1368,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::ChatsClose => write_op!(Op::ChatsClose(try_parse!(structure(body)))),
         Route::ChatsReopen => write_op!(Op::ChatsReopen(try_parse!(structure(body)))),
         Route::ChatsRename => write_op!(Op::ChatsRename(try_parse!(structure(body)))),
+        Route::ChatsModel => write_op!(Op::ChatsModel(try_parse!(structure(body)))),
         Route::ChatsUnqueue => write_op!(Op::ChatsUnqueue(try_parse!(structure(body)))),
         Route::ChatsUpload => {
             let args: chats::ChatUpload = try_parse!(structure(body));

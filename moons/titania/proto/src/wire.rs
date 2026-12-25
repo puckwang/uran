@@ -24,7 +24,7 @@ use crate::agents::{
     ForwardStop, MarketAdd, MarketName, Rename, TaskAnswer, TaskDispatch, TaskMr, TaskTransfer,
 };
 use crate::chats::{
-    BrowserRead, ChatById, ChatDiff, ChatEvents, ChatImageRead, ChatPermit, ChatRename, ChatSend, ChatStart,
+    BrowserRead, ChatById, ChatDiff, ChatEvents, ChatImageRead, ChatModel, ChatPermit, ChatRename, ChatSend, ChatStart,
 };
 use crate::domain::Ecosystem;
 use crate::settings::{ConfigCancel, ConfigSet, SecretSet};
@@ -518,6 +518,8 @@ pub enum Op {
     ChatsReopen(ChatById),
     /// 改標題
     ChatsRename(ChatRename),
+    /// 改之後的回合用的模型、effort
+    ChatsModel(ChatModel),
     /// 回答 Agent 的權限詢問 (允許是放寬)
     ChatsPermit(ChatPermit),
     ChatsUnqueue(crate::chats::ChatUnqueue),
@@ -684,6 +686,7 @@ impl Op {
             Op::ChatsClose(_) => "chats.close",
             Op::ChatsReopen(_) => "chats.reopen",
             Op::ChatsRename(_) => "chats.rename",
+            Op::ChatsModel(_) => "chats.model",
             Op::ChatsPermit(_) => "chats.permit",
             Op::ChatsUnqueue(_) => "chats.unqueue",
             Op::ChatsSendNow(_) => "chats.send_now",
@@ -785,6 +788,7 @@ impl Op {
                 | Op::ChatsClose(_)
                 | Op::ChatsReopen(_)
                 | Op::ChatsRename(_)
+                | Op::ChatsModel(_)
                 | Op::ChatsPermit(_)
                 | Op::ChatsUnqueue(_)
                 | Op::ChatsSendNow(_)
@@ -963,6 +967,7 @@ impl Op {
             | Op::ChatsReopen(a)
             | Op::ChatsThreads(a) => serde_json::to_value(a),
             Op::ChatsRename(a) => serde_json::to_value(a),
+            Op::ChatsModel(a) => serde_json::to_value(a),
             Op::ChatsPermit(a) => serde_json::to_value(a),
             Op::ChatsUnqueue(a) | Op::ChatsSendNow(a) => serde_json::to_value(a),
             Op::ChatsCommands(a) => serde_json::to_value(a),
@@ -1170,6 +1175,7 @@ impl Request {
             "chats.close" => Op::ChatsClose(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.reopen" => Op::ChatsReopen(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.rename" => Op::ChatsRename(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.model" => Op::ChatsModel(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.permit" => Op::ChatsPermit(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.unqueue" => Op::ChatsUnqueue(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.send_now" => Op::ChatsSendNow(args(raw.args).map_err(|e| (Some(id), e))?),
