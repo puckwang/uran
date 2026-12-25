@@ -8,6 +8,7 @@ import { AgentAvatar, AgentName } from "../components/AgentAvatar";
 import { errText, openStarted, useAgentList, useMounted } from "../components/ChatDialogs";
 import { ChatImages, SentFiles } from "../components/ChatImages";
 import { BrowserPane } from "../components/BrowserPane";
+import { useAnnotate } from "../components/useAnnotate";
 import { RenameChatDialog } from "../components/ChatMenu";
 import { Composer, isTouch, NOW_KEY, sendsOnEnter, type ComposerFiles } from "../components/Composer";
 import { FlowCard } from "../components/FlowCard";
@@ -345,6 +346,7 @@ const SPLIT_MIN = 2 * SIDE_WIDTH.min;
 /** 單一對話 (#/chats/<id>[?side=<Thread id>])：主對話開過 Thread 時，右邊為 Thread 面板或點選的 Thread (左右分割) */
 function ChatPage({ id, side }: { id: string; side: string | null }) {
   const [current, setCurrent] = useState<ChatView | null>(null);
+  const annotate = useAnnotate(id);
   usePageDetail(current ? clean(current.title) : "");
   // 開過 Thread 的對話 (含自己也開了 Thread 的 Thread) 才有面板；沒開過的只有回上一層的連結
   const boardMain = current && (current.threads ?? 0) > 0 ? current.id : null;
@@ -389,6 +391,7 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
     <BrowserPane
       chat={id}
       side={browserRight}
+      onMark={current !== null && canType(current.state) ? annotate.mark : undefined}
       onMove={narrow ? undefined : moveBrowser}
       onClose={() => {
         setBrowser(false);
@@ -446,6 +449,7 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
           />
           {split && <Splitter key={browserRight ? "browser" : "side"} store={browserRight ? chatBrowserWidth : chatSideWidth} name="--ch-side-w" grow={-1} room={chatRoom} label="右分割的寬度" controls="ch-side" />}
           {browserRight && browserPane}
+          {annotate.dialog}
           {split && side === SIDE_APPROVALS && (
             <section id="ch-side" className="ch-main ch-side" aria-label="核准">
               <div className="ch-head">
@@ -692,7 +696,8 @@ function ChatPane({ id, lead, tail, onChat, browser, sideOf, beside, side = fals
   const [renaming, setRenaming] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [ownBrowser, setOwnBrowser] = useState(false);
-  const view: BrowserSlot = browser ?? { on: ownBrowser, set: setOwnBrowser, pane: <BrowserPane chat={id} onClose={() => setOwnBrowser(false)} /> };
+  const annotate = useAnnotate(id);
+  const view: BrowserSlot = browser ?? { on: ownBrowser, set: setOwnBrowser, pane: <BrowserPane chat={id} onMark={chat != null && canType(chat.state) ? annotate.mark : undefined} onClose={() => setOwnBrowser(false)} /> };
   const openBrowser = useStable(() => view.set(true));
   const [sent, setSent] = useState(0);
   /** 送出中的是停止或結束 (只在按下的那顆轉圈) */
@@ -1141,7 +1146,7 @@ function SendBox({ chat, side, beside, busy: acting, reopening, onSend, onSendNo
           : `Enter 送出，Agent 做完這一步就會收到；${NOW_KEY} 立即中斷`
         : "這個狀態不能送出";
   return (
-    <div className="ch-send">
+    <div className="ch-send" data-composer={chat.id}>
       <ChatApprovalBar chat={chat} side={side} beside={beside} />
       <Wakes chat={chat.id} />
       {wait && <QuotaWaitBar wait={wait} busy={acting} onNow={onResumeNow} onCancel={onResumeCancel} />}

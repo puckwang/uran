@@ -4,7 +4,8 @@
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type { BrowserView } from "../api/types";
-import { frameUrl, LATEST, pageLabel, POLL_IDLE_MS, POLL_MS, tabOptions } from "../lib/browserView";
+import { frameUrl, LATEST, pageLabel, pageUrl, POLL_IDLE_MS, POLL_MS, tabOptions } from "../lib/browserView";
+import { useSending } from "../lib/attachments";
 import { query } from "../lib/format";
 import { chatBrowserHeight } from "../lib/prefs";
 import { clean } from "../lib/text";
@@ -31,8 +32,9 @@ const topRoom = (pane: HTMLElement) => {
   return Math.min(limit, Math.floor((wide * img.naturalHeight) / img.naturalWidth));
 };
 
+/** onMark：標註這張畫面 (page：哪一頁，沒有網址時為 null)；不能標註時沒有 (對話已封存) */
 /** side：在對話的右邊 (否則在上方)；onMove：換到另一邊，沒有時不能換 (窄螢幕、右分割的 Thread) */
-export function BrowserPane({ chat, side = false, onMove, onClose }: { chat: string; side?: boolean; onMove?: () => void; onClose: () => void }) {
+export function BrowserPane({ chat, side = false, onMark, onMove, onClose }: { chat: string; side?: boolean; onMark?: (image: string, page: string | null) => void; onMove?: () => void; onClose: () => void }) {
   const [view, setView] = useState<BrowserView | null>(null);
   /** 最後一張畫面：瀏覽器關閉後還看得到 */
   const [image, setImage] = useState<string | null>(() => (last?.chat === chat ? last.image : null));
@@ -113,6 +115,7 @@ export function BrowserPane({ chat, side = false, onMove, onClose }: { chat: str
   }, []);
   const move = side ? "移到對話上方" : "移到對話右邊";
   const live = view?.open ?? false;
+  const sending = useSending(chat);
   const tab = view?.tabs.find((t) => t.id === view.shown) ?? null;
   const label = live && tab ? pageLabel(tab) : null;
   const options = live && view ? tabOptions(view) : [];
@@ -143,6 +146,11 @@ export function BrowserPane({ chat, side = false, onMove, onClose }: { chat: str
           <span className="ch-browser-url" title={label === null ? undefined : clean(tab?.title ?? "")}>
             {label ?? (image === null ? "Agent 目前沒有開瀏覽器，開了就會顯示" : "瀏覽器已關閉，這是最後的畫面")}
           </span>
+        )}
+        {image !== null && onMark && (
+          <Btn className="sm" title="在這張畫面上圈出位置，給 Agent 看" disabled={sending} onClick={() => onMark(image, live && tab ? pageUrl(tab) : null)}>
+            標註
+          </Btn>
         )}
         {live && (
           <Btn
