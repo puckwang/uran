@@ -395,7 +395,7 @@ fn api(st: &mut State, req: &Req) -> Resp {
                 )
             })
             .unwrap_or_else(not_found),
-        ("PUT", ["projects", _, "issues", _]) => {
+        ("PUT", ["projects", _, "issues" | "merge_requests", _]) => {
             st.record(req, json!({}));
             json_resp(200, json!({}))
         }

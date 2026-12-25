@@ -42,7 +42,7 @@ fn gitlab_kind(op: &str, kind: &str) -> &'static str {
         | "mr_versions"
         | "read_reports"
         | "request_related_mrs" => "mr",
-        "comment" | "comment_on" | "propose_reply" | "link_repo" => match kind {
+        "comment" | "comment_on" | "label_on" | "propose_reply" | "link_repo" => match kind {
             "mr" => "mr",
             "issue" => "issue",
             _ => "other",
@@ -586,6 +586,8 @@ mod tests {
         assert_eq!(gitlab_kind("link_repo", "issue"), "issue");
         assert_eq!(gitlab_kind("comment_on", "mr"), "mr");
         assert_eq!(gitlab_kind("comment_on", "issue"), "issue");
+        assert_eq!(gitlab_kind("label_on", "mr"), "mr");
+        assert_eq!(gitlab_kind("label_on", "issue"), "issue");
         assert_eq!(gitlab_kind("propose_reply", "mr"), "mr");
         assert_eq!(gitlab_kind("propose_reply", "issue"), "issue");
         assert_eq!(gitlab_kind("comment", "repo"), "other");

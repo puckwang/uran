@@ -124,6 +124,9 @@ pub struct EnvironmentConfig {
     /// 唯讀掛載 (docs/architecture.md「環境元件」)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<String>,
+    /// 給 agent 的 secret：環境變數的名稱 → 說明。值不在這裡 (`uran env secret`、WebUI)
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub secrets: std::collections::BTreeMap<String, String>,
 }
 
 /// 每個 Environment 的永久轉送上限；只轉送 1024 以上的 port
@@ -145,12 +148,14 @@ impl Default for EnvironmentConfig {
             slot: 0,
             forwards: Vec::new(),
             components: Vec::new(),
+            secrets: Default::default(),
         }
     }
 }
 
 impl EnvironmentConfig {
     pub fn check(&self, name: &str) -> Result<()> {
+        use uran_web_proto::env_secrets::{MAX_ENV_SECRETS, check_about, check_name};
         let bad = |why: String| Err(Error::new(format!("environments.{name}: {why}")));
         if self.domains.len() > MAX_ENV_LIST {
             return bad(format!("at most {MAX_ENV_LIST} domains"));
@@ -187,6 +192,14 @@ impl EnvironmentConfig {
         }
         if let Err(why) = uran_web_proto::parse_components(&self.components) {
             return bad(format!("components: {why}"));
+        }
+        if self.secrets.len() > MAX_ENV_SECRETS {
+            return bad(format!("at most {MAX_ENV_SECRETS} secrets"));
+        }
+        for (secret, about) in &self.secrets {
+            if let Err(why) = check_name(secret).and_then(|()| check_about(about)) {
+                return bad(format!("secrets.{secret:?}: {why}"));
+            }
         }
         if !IDLE_MINUTES.contains(&self.idle_minutes) {
             return bad(format!(

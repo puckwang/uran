@@ -58,6 +58,21 @@ test("用量分析：篩選後依模型一起變，不能篩選的區塊標示�
   expect(out.tools).toBeUndefined();
 });
 
+test("用量分析：依 Skill 合計各 Agent，篩選 Agent 時只算它的", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/usage");
+  const card = page.locator(".us-card").filter({ has: page.getByRole("heading", { name: /^依 Skill/ }) });
+  const rows = card.locator("tbody tr");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first().locator("td")).toHaveText(["code-review", "12", "5", "1", /.+/, "dev、fps"]);
+  await card.screenshot({ path: "test-results/usage-skills.png" });
+  await choose(page, "Agent", "dev");
+  await expect(rows.first().locator("td")).toHaveText(["code-review", "3", "3", "0", /.+/, "dev"]);
+  await expect(card.locator(".us-all")).toHaveCount(0);
+  await choose(page, "模型", "claude-sonnet-5-5");
+  await expect(card.locator(".us-all")).toHaveText("只受 Agent 篩選影響");
+});
+
 for (const [w, h] of [[1440, 900], [820, 1000], [390, 844]] as const) {
   test(`用量分析 (寬 ${w})：內容可以捲到底、不水平捲動，篩選與內容有左右留白`, async ({ page }) => {
     await page.setViewportSize({ width: w, height: h });

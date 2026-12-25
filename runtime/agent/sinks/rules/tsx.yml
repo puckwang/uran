@@ -203,7 +203,7 @@ rule:
           - { kind: template_string, has: { kind: template_substitution } }
           - { kind: binary_expression, regex: '\+' }
 ---
-# 以變數或組出來的字串建立 regex (ReDoS、regex injection)
+# 以變數或組出來的字串建立 regex (ReDoS、regex injection)。全大寫的常數 (`ID`、`${NAMES.join("|")}`) 不算
 id: regex-tsx
 language: Tsx
 rule:
@@ -212,7 +212,14 @@ rule:
     - { kind: call_expression, has: { field: function, regex: '^RegExp$' } }
   has:
     field: arguments
-    has: { nthChild: 1, not: { any: [{ kind: string }, { kind: regex }, { kind: template_string, not: { has: { kind: template_substitution } } }] } }
+    has:
+      nthChild: 1
+      not:
+        any:
+          - { kind: string }
+          - { kind: regex }
+          - { kind: identifier, regex: '^[A-Z][A-Z0-9_]*$' }
+          - { kind: template_string, not: { has: { kind: template_substitution, not: { regex: '^\$\{[A-Z][A-Z0-9_]*(\.source|\.join\(["''`].{0,3}["''`]\))?\}$' } } } }
 ---
 # prototype pollution：深層合併、以路徑設值、兩層的動態 key 指派
 id: proto-tsx
@@ -278,3 +285,78 @@ rule:
       all:
         - has: { field: function, regex: '(^|\??\.|(\?\.)?\[\s*["''`])addEventListener(["''`]\s*\])?$' }
         - has: { field: arguments, has: { nthChild: 1, regex: '^["''`]message["''`]$' } }
+---
+# execa、zx 等執行外部程式的套件，與 Bun 的 shell
+id: process-tsx-lib
+language: Tsx
+rule:
+  any:
+    - kind: call_expression
+      all:
+        - has: { field: function, regex: '^(require|import)$' }
+        - has: { field: arguments, has: { nthChild: 1, kind: string, regex: '^.(execa|cross-spawn|shelljs|zx)(/.*)?.$' } }
+    - kind: import_statement
+      has: { field: source, regex: '^.(execa|cross-spawn|shelljs|zx)(/.*)?.$' }
+    - kind: call_expression
+      has: { field: function, regex: '^(execa|execaSync|execaCommand|execaCommandSync|execaNode)$|^shell(js)?(\??\.|(\?\.)?\[\s*["''`])exec(["''`]\s*\])?$' }
+    - kind: call_expression
+      all:
+        - has: { field: function, regex: '^(Bun\.)?\$$' }
+        - has: { field: arguments, kind: template_string }
+---
+id: http-tsx-lib
+language: Tsx
+rule:
+  kind: call_expression
+  has: { field: function, regex: '^(got|ky|needle|superagent|undici)((\??\.|(\?\.)?\[\s*["''`])(get|post|put|patch|delete|head|request|stream)(["''`]\s*\])?)?$' }
+---
+# 建立目錄、改權限、把整個目錄送給 client、解壓縮 (zip slip)、Bun 的檔案
+id: file-tsx-more
+language: Tsx
+rule:
+  any:
+    - kind: call_expression
+      has: { field: function, regex: '(^|\??\.|(\?\.)?\[\s*["''`])(mkdir|mkdirSync|chmod|chmodSync|chown|chownSync|extractAllTo|extractAllToAsync)(["''`]\s*\])?$|^Bun\.(write|file)$|^tar(\??\.|(\?\.)?\[\s*["''`])(x|extract)(["''`]\s*\])?$' }
+    - kind: call_expression
+      all:
+        - has: { field: function, regex: '^express(\??\.|(\?\.)?\[\s*["''`])static(["''`]\s*\])?$' }
+        - has: { field: arguments, has: { nthChild: 1, not: { kind: string } } }
+---
+# 查詢文字先組進變數：以 SQL 開頭的字串拼接或 template literal，不必在查詢的呼叫內；只填入全大寫的常數不列
+id: sql-tsx-text
+language: Tsx
+rule:
+  any:
+    - { kind: template_string, has: { kind: template_substitution, not: { regex: '^\$\{[A-Z][A-Z0-9_]*\}$' } }, regex: &sql '(?is)^["''`]\s*(select\s.+\sfrom\s|insert\s+into\s|update\s.+\sset\s|delete\s+from\s)' }
+    - { kind: binary_expression, regex: *sql, has: { field: operator, regex: '^\+$' }, not: { inside: { kind: binary_expression } } }
+---
+# 以變數設定會載入網址或執行程式的屬性
+id: xss-tsx-attribute
+language: Tsx
+rule:
+  kind: call_expression
+  all:
+    - has: { field: function, regex: '(\??\.|(\?\.)?\[\s*["''`])setAttribute(["''`]\s*\])?$' }
+    - has: { field: arguments, has: { nthChild: 1, regex: '(?i)^["''`](href|src|srcdoc|action|formaction|on\w+)["''`]$' } }
+    - has: { field: arguments, has: { nthChild: 2, not: { kind: string } } }
+---
+# Worker 載入變數指定的程式、Node 的內部 binding
+id: eval-tsx-worker
+language: Tsx
+rule:
+  any:
+    - kind: new_expression
+      all:
+        - has: { field: constructor, regex: '^(Shared)?Worker$' }
+        - has: { field: arguments, has: { nthChild: 1, not: { any: [{ kind: string }, { regex: '^new URL\(\s*["''`][^$]*["''`],\s*import\.meta\.url\s*\)$' }] } } }
+    - kind: call_expression
+      has: { field: function, regex: '^process(\??\.|(\?\.)?\[\s*["''`])(binding|dlopen)(["''`]\s*\])?$' }
+---
+# 不驗證簽章的 jwt.verify
+id: config-tsx-jwt
+language: Tsx
+rule:
+  kind: call_expression
+  all:
+    - has: { field: function, regex: '^(jwt|jsonwebtoken)(\??\.|(\?\.)?\[\s*["''`])verify(["''`]\s*\])?$' }
+    - has: { field: arguments, has: { nthChild: 2, regex: '^(null|undefined|""|''''|``)$' } }

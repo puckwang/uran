@@ -60,6 +60,8 @@ describe("Thread 面板", () => {
     const end = (text: string, durationMs: number | null, error = false): Item => ({ kind: "end", seq: 1, text, error, truncated: false, durationMs, tokens: null });
     expect([end("stopped by the user", null), end("stopped by the user", 900), end("ok", null), end("stopped by the user", null, true), undefined].map(stoppedItem)).toEqual([true, false, false, false, false]);
     expect(foldRows([end("stopped by the user", null)], true)).toHaveLength(1);
+    expect(chatRs).toContain('STOPPED_BY_COORDINATOR: &str = "stopped by the coordinator chat"');
+    expect([end("stopped by the coordinator chat", null), end("stopped by the coordinator chat", 900)].map(stoppedItem)).toEqual([true, false]);
     expect(foldRows([end("stopped by the user", 900)], false)).toHaveLength(0);
   });
   it("主對話折疊成功的 Thread 操作；正常的回合結束不顯示，失敗的回合照常顯示", () => {

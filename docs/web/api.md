@@ -15,7 +15,7 @@
 | `GET /api/dashboard?range=` | 總覽的 widget 資料，`range` 只接受 `1h`、`24h`、`7d`，位元組完全相等 |
 | | 主機稽核讀不到時 `audit_error` 為 true，`security`、`gitlab` 為空 |
 | `GET /api/quota` | 訂閱配額：5 小時、每週的已用百分比與重置時間，百分比為 0–100 的整數 |
-| `GET /api/usage?range=` | [用量分析](screens.md#用量分析)：`range` 只接受 `1h`、`5h`、`24h`、`7d`、`30d`；趨勢、session (最多 200，`session_count` 為全部的數量)、模型、tool (最多 50)；趨勢、模型與 tool 含沒列出的 session |
+| `GET /api/usage?range=` | [用量分析](screens.md#用量分析)：`range` 只接受 `1h`、`5h`、`24h`、`7d`、`30d`；趨勢、session (最多 200，`session_count` 為全部的數量)、模型、tool (最多 50)、各 Agent 的 skill (最多 200)；趨勢、模型、tool 與 skill 含沒列出的 session |
 | `GET /api/usage/session?agent=&session=` | 一個 session 的每次 API 呼叫 (最多 5000 點，超過時取樣)、大的 tool 結果、壓縮與 subagent；`session` 為小寫 hex 與 `-` (8..=64)；只讀這個 Agent 有用量紀錄的 session，其他回 `found: false` |
 | `POST /api/decoy/ack` | 解除 Environment 誘餌檔的鎖：`{name}`，放寬 |
 | | 沒有鎖時拒絕 |
@@ -30,7 +30,7 @@
 | `POST /api/agents/delete` | 刪除 Agent：`{name}` |
 | | 有 session、持有或被指定任務時拒絕 |
 | `POST /api/agents/rename` | Agent 改名：`{name, to}`，條件同 `uran agent --rename` |
-| `GET /api/environments` | Environment，含 `settings`、`claude_edit`、`ssh` (每把 key 的名稱、目的地、公鑰；私鑰讀不到時 `fingerprint`、`authorized_key` 為 `null`)、`components`、`components_job` |
+| `GET /api/environments` | Environment，含 `settings`、`claude_edit`、`ssh` (每把 key 的名稱、目的地、公鑰；私鑰讀不到時 `fingerprint`、`authorized_key` 為 `null`)、`secrets` (名稱、說明、值是否讀得到，不含值)、`components`、`components_job` |
 | `POST /api/environments/save`、`/api/environments/delete` | 儲存、刪除 |
 | | 儲存時 `memory` (Environment 的 CLAUDE.md) 可省略，省略時不變 |
 | | 新增時帶 `create: true`：同名的已存在時回錯誤 `name: already exists`，什麼都不改；省略或 `false` 時覆寫 |
@@ -42,6 +42,9 @@
 | `POST /api/environments/claude/edit` | 讓 Agent 修改：`{name, minutes}`，放寬 |
 | `POST /api/environments/claude/edit/stop` | 結束 |
 | `POST /api/environments/claude/review` | 檢視後套用或捨棄：`{name, apply}` |
+| `POST /api/environments/secrets/set` | 給 agent 的 secret：`{environment, name, about, value, create}`，新增時為放寬 |
+| | `value` 為 `null` 時只改說明；`create: true` 時同名的已存在就拒絕，`false` 時不存在就拒絕 |
+| `POST /api/environments/secrets/unset` | 移除：`{environment, name}` |
 | `POST /api/environments/ssh/scan` | 抓取 SSH 主機的指紋：`{host}`，回 `{host_key, fingerprint, gitlab}`；`gitlab` 為設定的 GitLab 主機 |
 | `POST /api/environments/ssh/add` | 產生 key 並加入：`{name, environment, user, host, host_key}`，`host_key` 是核對過的那一把，放寬 |
 | | 回 `{key: {name, destinations, fingerprint, authorized_key}, start}`；`start` 為 `true` 時簽章容器沒有在執行 (例如 Environment 的第一把 key)，要執行 `uran start` |
@@ -226,6 +229,7 @@
 - **私有 registry：`upstreams.*`**：規則與套用同 `uran package upstream`，憑證存成秘密後不回傳
 - **設定遷移：`migrations.apply`**：只套用名稱相符、等待確認的遷移，內容由 core 產生
 - **轉送：`forward.*`**：daemon 在 `127.0.0.1:<port>` 監聽
+- **給 agent 的 secret：`env_secrets.*`**：規則同 [`uran env secret`](../cli/agents.md#uran-env-secret)；任何回覆、錯誤與稽核都不含值
 - **SSH 登入：`ssh.*`**：規則同 [`uran ssh`](../cli/ssh.md)
     - `ssh.scan`：主機以 `ssh-keyscan` 連線，每次最多 15 秒；名稱只解析一次，解析到的位址有一個是 loopback、metadata 或 uran 網段就不連線
     - 連不上、解析不到、位址不允許都回同一句錯誤
@@ -254,7 +258,7 @@
 | 啟動容器或讀 GitLab 的讀取：`audit.summary`、`audit.records`、`learn.review`、`claude.market_browse`、`tasks.drafts`、`chats.diff` | 30 | |
 | 寫入 | 60 | |
 | 抓取 SSH 主機的指紋：`ssh.scan` | 10 | |
-| Secret 寫入，含私有 registry 的新增 | 5 | |
+| Secret 寫入，含私有 registry 的新增與 `env_secrets.set` | 5 | |
 | 開始對話、送出下一句、立即送出 | 20 | |
 | 附加檔案 (`chats.upload`，每段一次) | 900 | |
 | GitLab 頁的讀取：`gitlab.list`、`gitlab.item`、`gitlab.milestones`、`gitlab.mine`、`gitlab.watch_list` | 120 | |

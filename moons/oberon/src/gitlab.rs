@@ -753,6 +753,31 @@ fn people_applied(v: &Value, role: &str, ids: &[u64]) -> Result<(), String> {
     ))
 }
 
+/// PUT 的回應中 label 與要求的不同時為錯誤。回應沒有這個欄位時無法比對，視為成功
+fn labels_applied(v: &Value, add: &[String], remove: &[String]) -> Result<(), String> {
+    let Some(now) = v.get("labels").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    let has = |l: &&String| now.iter().any(|x| x.as_str() == Some(l.as_str()));
+    let names = |l: Vec<&String>| {
+        l.iter()
+            .map(|x| crate::clean(x, 255, true))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    // 同一個名稱又加又移除時不比對
+    let missing: Vec<&String> = add.iter().filter(|l| !has(l) && !remove.contains(l)).collect();
+    let kept: Vec<&String> = remove.iter().filter(|l| has(l) && !add.contains(l)).collect();
+    if missing.is_empty() && kept.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "GitLab did not apply every label change (not added: [{}]; not removed: [{}]). The bot may lack permission, and scoped labels (key::value) of one key replace each other",
+        names(missing),
+        names(kept)
+    ))
+}
+
 impl GitLab {
     /// `base` 為已驗證的 `https://host[:port]`。
     pub fn new(base: &str, token: &str) -> Result<Self, String> {
@@ -844,6 +869,28 @@ impl GitLab {
         )
         .await
         .map(drop)
+    }
+
+    /// 同 [`GitLab::set_labels`]，並確認 GitLab 照做了：bot 權限不足時 GitLab 回 200 但不改 label，
+    /// 一次加同一組的兩個 scoped label 也只留一個
+    pub async fn change_labels(
+        &self,
+        kind: Kind,
+        project: u64,
+        iid: u64,
+        add: &[String],
+        remove: &[String],
+    ) -> Result<(), String> {
+        let mut body = json!({});
+        if !add.is_empty() {
+            body["add_labels"] = json!(add.join(","));
+        }
+        if !remove.is_empty() {
+            body["remove_labels"] = json!(remove.join(","));
+        }
+        let path = format!("/projects/{project}/{}/{iid}", kind.api());
+        let v = self.send(Method::PUT, &path, Some(body)).await?;
+        labels_applied(&v, add, remove)
     }
 
     /// username 完全相同 (不分大小寫) 的使用者 id；找不到為錯誤。

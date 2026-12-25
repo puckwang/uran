@@ -596,6 +596,7 @@ pub(super) fn environments_list(ctx: &Context, mask: &Masker) -> OpResult {
                 .collect(),
             forwards: e.forwards.clone(),
             ssh: crate::ssh::views(&cfg, &ctx.home, &name),
+            secrets: super::env_secrets::views(&ctx.home, &name, &e, mask),
             settings: mask.editable(&crate::env_claude::read_settings(&ctx.home, &name).unwrap_or_default()),
             claude_edit: claude_edit_view(ctx, mask, &name),
             container: match &running {
@@ -1004,11 +1005,13 @@ pub(super) fn environment_save(ctx: &Context, mask: &Masker, actor: &Username, a
         slot: 0,
         forwards: Vec::new(),
         components: Vec::new(),
+        secrets: Default::default(),
     };
     let mut new = new;
-    // 永久轉送與環境元件不在這個表單 (各有自己的操作)：沿用
+    // 永久轉送、環境元件與 secret 不在這個表單 (各有自己的操作)：沿用
     new.forwards = old.as_ref().map(|o| o.forwards.clone()).unwrap_or_default();
     new.components = old.as_ref().map(|o| o.components.clone()).unwrap_or_default();
+    new.secrets = old.as_ref().map(|o| o.secrets.clone()).unwrap_or_default();
     if name != agents::DEFAULT_ENV {
         new.slot = match &old {
             Some(o) => o.slot,
@@ -1098,7 +1101,7 @@ pub(super) fn environment_rename(ctx: &Context, actor: &Username, a: &Rename) ->
         super::envs::revert_rename(&ctx.home, old, new);
         return saved.map(|_| json!({}));
     }
-    super::envs::rename_chats(&store, old, new);
+    super::envs::finish_rename(&ctx.home, &store, old, new);
     rename_forwards(old, new);
     saved.map(|_| json!({}))
 }

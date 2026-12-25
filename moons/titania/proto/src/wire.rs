@@ -435,6 +435,8 @@ pub enum Op {
     SshScan(crate::ssh::SshScan),
     SshAdd(crate::ssh::SshAdd),
     SshRemove(crate::ssh::SshRemove),
+    EnvSecretsSet(crate::env_secrets::EnvSecretSet),
+    EnvSecretsUnset(crate::env_secrets::EnvSecretUnset),
     EnvClaudeSet(EnvClaudeSet),
     EnvClaudeEdit(EnvClaudeEdit),
     EnvClaudeEditStop(ByName),
@@ -630,6 +632,8 @@ impl Op {
             Op::SshScan(_) => "ssh.scan",
             Op::SshAdd(_) => "ssh.add",
             Op::SshRemove(_) => "ssh.remove",
+            Op::EnvSecretsSet(_) => "env_secrets.set",
+            Op::EnvSecretsUnset(_) => "env_secrets.unset",
             Op::EnvClaudeSet(_) => "environments.claude_set",
             Op::EnvClaudeEdit(_) => "environments.claude_edit",
             Op::EnvClaudeEditStop(_) => "environments.claude_edit_stop",
@@ -797,6 +801,8 @@ impl Op {
                 | Op::FlowsAct(_)
                 | Op::SshAdd(_)
                 | Op::SshRemove(_)
+                | Op::EnvSecretsSet(_)
+                | Op::EnvSecretsUnset(_)
                 | Op::ConfirmationsAct(_)
                 | Op::ConfirmationsChange(_)
                 | Op::UpstreamsAdd(_)
@@ -911,6 +917,8 @@ impl Op {
             Op::SshScan(a) => serde_json::to_value(a),
             Op::SshAdd(a) => serde_json::to_value(a),
             Op::SshRemove(a) => serde_json::to_value(a),
+            Op::EnvSecretsSet(a) => serde_json::to_value(a),
+            Op::EnvSecretsUnset(a) => serde_json::to_value(a),
             Op::EnvClaudeSet(a) => serde_json::to_value(a),
             Op::EnvClaudeEdit(a) => serde_json::to_value(a),
             Op::EnvClaudeEditStop(a) => serde_json::to_value(a),
@@ -1116,6 +1124,8 @@ impl Request {
             "ssh.scan" => Op::SshScan(args(raw.args).map_err(|e| (Some(id), e))?),
             "ssh.add" => Op::SshAdd(args(raw.args).map_err(|e| (Some(id), e))?),
             "ssh.remove" => Op::SshRemove(args(raw.args).map_err(|e| (Some(id), e))?),
+            "env_secrets.set" => Op::EnvSecretsSet(args(raw.args).map_err(|e| (Some(id), e))?),
+            "env_secrets.unset" => Op::EnvSecretsUnset(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_set" => Op::EnvClaudeSet(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_edit" => Op::EnvClaudeEdit(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_edit_stop" => Op::EnvClaudeEditStop(args(raw.args).map_err(|e| (Some(id), e))?),

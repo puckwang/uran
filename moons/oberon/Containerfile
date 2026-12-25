@@ -8,11 +8,32 @@ COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 RUN cargo build --release --locked
 
+# 自動靜態掃描 (src/sinks.rs) 用的 ast-grep：版本與 agent image 相同 (runtime/compose.yml 的 AST_GREP_VERSION)，這裡是 musl 版。
+# 比對固定的 SHA-256，只取出執行檔；規則由 compose 唯讀掛在 /opt/uran/sinks
+FROM docker.io/library/alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS ast-grep
+ARG AST_GREP_VERSION=0.51.3
+ARG AST_GREP_MUSL_SHA256_X86_64=d59e726439f1933d5c6dbcdd3126fd0cc12343785a12766cc13655aebcd3900d
+ARG AST_GREP_MUSL_SHA256_AARCH64=cdbac628c4eec50b90c1198d4b24d14f8b1a09bb5e18ba708c6d0a13e35a17c9
+RUN apk add --no-cache libgcc
+RUN set -eu; \
+    case "$(uname -m)" in \
+      x86_64) arch=x64 sha="$AST_GREP_MUSL_SHA256_X86_64" ;; \
+      aarch64) arch=arm64 sha="$AST_GREP_MUSL_SHA256_AARCH64" ;; \
+      *) echo "unsupported arch: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    wget -q -O /tmp/a.tgz "https://registry.npmjs.org/@ast-grep/cli-linux-$arch-musl/-/cli-linux-$arch-musl-$AST_GREP_VERSION.tgz"; \
+    echo "$sha  /tmp/a.tgz" | sha256sum -c -; \
+    tar -xzOf /tmp/a.tgz package/ast-grep > /ast-grep; \
+    chmod 755 /ast-grep; \
+    /ast-grep --version
+
 FROM docker.io/library/alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
-RUN apk add --no-cache git ca-certificates \
+# libgcc：ast-grep 用；bash、jq 與 GNU 工具：uran-sinks 用
+RUN apk add --no-cache git ca-certificates bash jq grep sed coreutils findutils libgcc musl-utils \
  && mkdir -p /etc/oberon \
  && apk info -v git > /etc/oberon/VERSION
 COPY --from=build /src/target/release/oberon /oberon
+COPY --from=ast-grep /ast-grep /opt/uran/bin/ast-grep
 # compose 以 agent 的 uid 執行 (clone 的檔案 agent 才能修改)；未指定時用非 root
 USER 65532:65532
 ENTRYPOINT ["/oberon"]
