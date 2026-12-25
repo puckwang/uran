@@ -1,6 +1,7 @@
 // Agent 設定表單的值 (Agent 頁)：每個欄位都是字串、數字或布林，可以逐欄與伺服器比對 (lib/serverDraft)；清單排序後以逗號相接。
 
 import type { AgentDetail, Conduct } from "../api/types";
+import { AGENT_COLOR_LABEL, AGENT_ICON_LABEL } from "./agentColor";
 import { parsePermissionMode } from "./agentModel";
 import { BUILTIN_TOOLS } from "./builtinTools";
 import { ALL_AGENTS, APPROVE_MODEL_LABEL, approveLabel, CONDUCT_KEYS, coordinatesOf, modeFields, modeState, type ModeState } from "./modes";
@@ -13,6 +14,10 @@ export interface AgentForm extends Conduct {
   permission_mode: string;
   /** 頭像的圖示；空字串為名稱的第一個字 */
   icon: string;
+  /** 頭像的顏色；空字串為由名稱決定 */
+  color: string;
+  /** 頭像只有圖示、沒有底色 */
+  icon_only: boolean;
   /** 自動壓縮 (選單的值) */
   compact: string;
   /** 自動壓縮的 context 容量 */
@@ -30,6 +35,8 @@ export interface AgentForm extends Conduct {
   confirm_later: boolean;
   /** 配額用完後：空字串為預設 (auto) */
   quota_resume: string;
+  /** 遠端控制 */
+  remote: boolean;
   effort: string;
   /** 關掉的內建 tool */
   disabled_tools: string;
@@ -65,6 +72,8 @@ export function agentForm(d: AgentDetail): AgentForm {
     model: d.model ?? "",
     permission_mode: d.permission_mode ?? "",
     icon: d.icon ?? "",
+    color: d.color ?? "",
+    icon_only: d.icon_only ?? false,
     compact: str(d.compact),
     compact_tokens: str(d.compact_tokens),
     context_1m: str(d.context_1m),
@@ -75,6 +84,7 @@ export function agentForm(d: AgentDetail): AgentForm {
     notify: d.notify === false ? "false" : "",
     confirm_later: d.confirm_later ?? true,
     quota_resume: str(d.quota_resume),
+    remote: d.remote ?? false,
     effort: str(d.effort),
     disabled_tools: joinList(d.disabled_tools ?? []),
     handoff_to: joinList(d.handoff_to ?? []),
@@ -116,7 +126,7 @@ export function usable(disabled: string): string[] {
 
 export const disabledFrom = (picked: readonly string[]): string => joinList(BUILTIN_TOOLS.filter((t) => !picked.includes(t)));
 
-/** 存檔的 body：每個欄位都送 (core 會寫入每一個)；modes、thread_depth、approves、conduct、effort、交接的對象、等待中的核准上限、confirm_later 改過才送 (舊版 core 不認得) */
+/** 存檔的 body：每個欄位都送 (core 會寫入每一個)；modes、thread_depth、approves、conduct、effort、交接的對象、等待中的核准上限、confirm_later、頭像的顏色與樣式、remote 改過才送 (舊版 core 不認得) */
 export function agentBody(fresh: AgentDetail, f: AgentForm): Record<string, unknown> {
   const off = splitNames(f.disabled_tools);
   return {
@@ -138,7 +148,10 @@ export function agentBody(fresh: AgentDetail, f: AgentForm): Record<string, unkn
     ...(f.pending_per_action === str(fresh.pending_per_action) ? {} : { pending_per_action: num(f.pending_per_action) }),
     ...(f.notify === agentForm(fresh).notify ? {} : { notify: f.notify === "false" ? false : null }),
     ...(f.confirm_later === (fresh.confirm_later ?? true) ? {} : { confirm_later: f.confirm_later }),
+    ...(f.color === str(fresh.color) ? {} : { color: f.color || null }),
+    ...(f.icon_only === (fresh.icon_only ?? false) ? {} : { icon_only: f.icon_only }),
     ...(f.quota_resume === str(fresh.quota_resume) ? {} : { quota_resume: f.quota_resume || null }),
+    ...(f.remote === (fresh.remote ?? false) ? {} : { remote: f.remote }),
   };
 }
 
@@ -152,7 +165,9 @@ const FIELD_LABEL: Record<keyof AgentForm, string> = {
   environment: "環境",
   model: "模型",
   permission_mode: "Permission mode",
-  icon: "頭像",
+  icon: "頭像的圖示",
+  color: "頭像的顏色",
+  icon_only: "頭像的樣式",
   compact: "自動壓縮",
   compact_tokens: "壓縮的 context 容量",
   context_1m: "1M context",
@@ -163,6 +178,7 @@ const FIELD_LABEL: Record<keyof AgentForm, string> = {
   notify: "瀏覽器通知",
   confirm_later: "記下待確認",
   quota_resume: "配額用完後",
+  remote: "遠端控制",
   effort: "思考深度",
   disabled_tools: "可用的內建 tool",
   handoff_to: "可以交接檔案給",
@@ -187,9 +203,16 @@ export const agentFieldLabel = (k: keyof AgentForm): string => FIELD_LABEL[k];
 /** 配額用完後的選項 (空字串為預設 auto) */
 export const QUOTA_RESUME_LABEL: Record<string, string> = { "": "預設 (重置後自動續跑)", auto: "重置後自動續跑", notify: "只通知", off: "不處理" };
 
+/** 沒選圖示、沒選顏色 */
+export const INITIAL_LABEL = "名稱的第一個字";
+export const AUTO_COLOR_LABEL = "自動 (依名稱)";
+
 /** 衝突時列出的值 */
 export function agentFieldText(k: keyof AgentForm, f: AgentForm): string {
   const v = f[k];
+  if (k === "icon_only") return v ? "只有圖示" : "圓框";
+  if (k === "icon") return v === "" ? INITIAL_LABEL : ((AGENT_ICON_LABEL as Record<string, string>)[String(v)] ?? String(v));
+  if (k === "color") return v === "" ? AUTO_COLOR_LABEL : ((AGENT_COLOR_LABEL as Record<string, string>)[String(v)] ?? String(v));
   if (typeof v === "boolean") return v ? "開" : "關";
   if (k === "coordinates" || k === "handoff_to") return v === ALL_AGENTS ? "全部" : v === "" ? "不行" : splitNames(String(v)).join("、");
   if (k === "approves") return v === "" ? "沒有" : splitNames(String(v)).map(approveLabel).join("、");

@@ -63,6 +63,10 @@ pub fn secret(ctx: &Context, cmd: SecretCmd) -> Result<()> {
             if let Some(key) = secrets::ssh_key(&name) {
                 return Err(Error::new(format!("use `uran ssh remove {key}`")));
             }
+            // 只刪檔案的話，設定仍列出它，回合就開始不了
+            if let Some((env, secret)) = secrets::env_secret(&name) {
+                return Err(Error::new(format!("use `uran env secret unset {env} {secret}`")));
+            }
             let before = crate::terms::Terms::load(&ctx.home);
             let had = secrets::is_set(&ctx.home, &name)?;
             secrets::unset(&ctx.home, &name)?;
@@ -264,6 +268,7 @@ const KEYS: &[&str] = &[
     "gitlab.push_foreign",
     "gitlab.push_key_shapes",
     "gitlab.push_secrets",
+    "gitlab.static_scan",
     "gitlab.push_ci_merge_base",
     "gitlab.push_merge_own_only",
     "gitlab.comment_filters.refs",
@@ -276,6 +281,7 @@ const KEYS: &[&str] = &[
     "gitlab.exclude.groups",
     "gitlab.read_mr_out_of_scope",
     "gitlab.comment_any",
+    "gitlab.label_any",
     "gitlab.repo_claude.keep",
     "gitlab.state_labels",
     "github.enabled",
@@ -291,6 +297,7 @@ const KEYS: &[&str] = &[
     "github.push_foreign",
     "github.push_key_shapes",
     "github.push_secrets",
+    "github.static_scan",
     "github.allow.clone",
     "github.allow.push",
     "github.allow.create_pr",
@@ -406,6 +413,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.push_foreign", Level::Direct),
     ("gitlab.push_key_shapes", Level::Direct),
     ("gitlab.push_secrets", Level::Direct),
+    ("gitlab.static_scan", Level::Direct),
     // 增加專案是放寬 (--yes，WebUI 稽核記 loosening)
     ("gitlab.push_ci_merge_base", Level::Direct),
     ("gitlab.push_merge_own_only", Level::Direct),
@@ -419,6 +427,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.exclude.groups", Level::Direct),
     ("gitlab.read_mr_out_of_scope", Level::Direct),
     ("gitlab.comment_any", Level::Direct),
+    ("gitlab.label_any", Level::Direct),
     ("gitlab.repo_claude.keep", Level::Direct),
     ("gitlab.state_labels", Level::Direct),
     ("github.enabled", Level::Direct),
@@ -434,6 +443,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("github.push_foreign", Level::Direct),
     ("github.push_key_shapes", Level::Direct),
     ("github.push_secrets", Level::Direct),
+    ("github.static_scan", Level::Direct),
     ("github.allow.clone", Level::Direct),
     ("github.allow.push", Level::Direct),
     ("github.allow.create_pr", Level::Direct),
@@ -525,6 +535,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 | "allow_untrusted_creators"
                 | "telemetry"
                 | "state_labels"
+                | "static_scan"
                 | "decoys"
                 | "comment_draft"
                 | "check"
@@ -656,12 +667,16 @@ fn gitlab_widened(o: &crate::config::GitlabConfig, n: &crate::config::GitlabConf
         || (n.read_mr_out_of_scope == "ask" && o.read_mr_out_of_scope != "ask")
         // 對任一 MR、Issue 留言：deny → ask、ask → allow
         || policy_rank(&n.comment_any) > policy_rank(&o.comment_any)
+        // 改任一 MR、Issue 的 label：deny → ask、ask → allow
+        || policy_rank(&n.label_any) > policy_rank(&o.label_any)
         // push 到別人的分支：deny → ask、ask → allow
         || policy_rank(&n.push_foreign) > policy_rank(&o.push_foreign)
         // push 的 key 形狀從擋下改為只通知
         || (n.push_key_shapes == "notify" && o.push_key_shapes != "notify")
         // push 含已設定的秘密：block → ask → notify
         || secret_rank(&n.push_secrets) > secret_rank(&o.push_secrets)
+        // 不再自動靜態掃描 (少了給你與 agent 的提示)
+        || (o.static_scan && !n.static_scan)
         // push 的 CI 比對、merge 掃描放寬的專案變多
         || crate::config::projects_added(&o.push_ci_merge_base, &n.push_ci_merge_base)
         || crate::config::projects_added(&o.push_merge_own_only, &n.push_merge_own_only)
@@ -774,6 +789,13 @@ fn quota_resume_loosened(old: &Config, new: &Config) -> bool {
         .any(|(name, a)| old.agents.get(name).is_some_and(|o| o.quota_resume_loosens(a)))
 }
 
+/// Agent 開啟遠端控制 (`agents.<名稱>.remote`)；新增的 Agent 一併帶著也算
+fn remote_enabled(old: &Config, new: &Config) -> bool {
+    new.agents
+        .iter()
+        .any(|(name, a)| old.agents.get(name).map_or(a.remote, |o| o.remote_loosens(a)))
+}
+
 /// Claude Code 的使用統計開啟 (使用資料送到 Anthropic)。
 fn telemetry_enabled(old: &Config, new: &Config) -> bool {
     new.agent.telemetry && !old.agent.telemetry
@@ -800,6 +822,7 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
             .iter()
             .any(|(name, a)| old.agents.get(name).is_some_and(|o| o.pending_loosens(a)))
         || quota_resume_loosened(old, new)
+        || remote_enabled(old, new)
         || new.agents.keys().filter(|a| old.agents.contains_key(*a)).any(|a| {
             let before = crate::permits::approves(old, a);
             crate::permits::approves(new, a).iter().any(|n| !before.contains(n))
@@ -876,6 +899,8 @@ pub(super) fn loosening_what(old: &Config, new: &Config) -> &'static str {
         "keeps WebUI logins valid or unattended chat turns running for longer"
     } else if quota_resume_loosened(old, new) {
         "lets core start agent turns by itself after a subscription quota resets (quota_resume = auto)"
+    } else if remote_enabled(old, new) {
+        "lets the claude.ai account operate the agent from other devices (Remote Control)"
     } else if git_loosened(old, new) {
         "allows more force pushes or discarding of git changes"
     } else if new.gitlab.comment_visibility == "public" && old.gitlab.comment_visibility != "public" {
@@ -1370,6 +1395,26 @@ mod tests {
         }
     }
 
+    /// 手動在 settings.toml 開啟遠端控制也是放寬 (含跟著新的 Agent)；關閉不是
+    #[test]
+    fn remote_control_is_loosening() {
+        let with = |remote: bool| {
+            let mut c = Config::default();
+            let entry = crate::agents::AgentEntry {
+                remote,
+                ..Default::default()
+            };
+            c.agents.insert("main".into(), entry);
+            c
+        };
+        for old in [with(false), Config::default()] {
+            assert!(loosening(&old, &with(true)));
+            assert!(loosening_what(&old, &with(true)).contains("Remote Control"));
+        }
+        assert!(!loosening(&with(true), &with(false)));
+        assert!(!loosening(&with(true), &with(true)));
+    }
+
     /// 連線網址：密碼的保留字元以百分比編碼，不會切斷或改寫網址；只連 127.0.0.1
     #[test]
     fn db_connection_url_is_encoded() {
@@ -1426,6 +1471,13 @@ mod tests {
         assert!(loosening(&cfg, &notify) && !loosening(&notify, &cfg));
         for bad in ["Notify", "off", "allow", "", " block"] {
             assert!(apply_set(&cfg, "gitlab.push_key_shapes", Some(bad)).is_err(), "{bad:?}");
+        }
+        // 自動靜態掃描：預設開，關閉是放寬
+        for key in ["gitlab.static_scan", "github.static_scan"] {
+            let off = apply_set(&cfg, key, Some("false")).unwrap();
+            assert!(loosening(&cfg, &off) && !loosening(&off, &cfg), "{key}");
+            assert_eq!(apply_set(&off, key, Some("true")).unwrap(), cfg, "{key}");
+            assert!(apply_set(&cfg, key, Some("off")).is_err(), "{key}");
         }
         // push 含已設定的秘密：block → ask (預設) → notify 越來越寬
         let set = |v: &str| apply_set(&cfg, "gitlab.push_secrets", Some(v)).unwrap();
@@ -1663,20 +1715,19 @@ mod tests {
     }
 
     /// GitLab 觸發 label：設定或換成新的 label 需 --yes (範圍內帶這個 label 的都會成為任務)；清除不需；
-    /// gitlab.comment_any：預設 ask；往 allow 放寬需 --yes，往 deny 不需；其他值拒絕
+    /// gitlab.comment_any、label_any：預設 ask；往 allow 放寬需 --yes，往 deny 不需；其他值拒絕
     #[test]
-    fn comment_any_key() {
+    fn comment_and_label_any_keys() {
         let cfg = Config::default();
-        assert_eq!(cfg.gitlab.comment_any, "ask");
-        let deny = apply_set(&cfg, "gitlab.comment_any", Some("deny")).unwrap();
-        assert!(!loosening(&cfg, &deny));
-        assert!(loosening(&deny, &cfg));
-        assert!(loosening(
-            &cfg,
-            &apply_set(&cfg, "gitlab.comment_any", Some("allow")).unwrap()
-        ));
-        for bad in ["Allow", "auto", "", "yes"] {
-            assert!(apply_set(&cfg, "gitlab.comment_any", Some(bad)).is_err(), "{bad}");
+        assert_eq!((&*cfg.gitlab.comment_any, &*cfg.gitlab.label_any), ("ask", "ask"));
+        for key in ["gitlab.comment_any", "gitlab.label_any"] {
+            let deny = apply_set(&cfg, key, Some("deny")).unwrap();
+            assert!(!loosening(&cfg, &deny), "{key}");
+            assert!(loosening(&deny, &cfg), "{key}");
+            assert!(loosening(&cfg, &apply_set(&cfg, key, Some("allow")).unwrap()), "{key}");
+            for bad in ["Allow", "auto", "", "yes"] {
+                assert!(apply_set(&cfg, key, Some(bad)).is_err(), "{key}={bad}");
+            }
         }
     }
 

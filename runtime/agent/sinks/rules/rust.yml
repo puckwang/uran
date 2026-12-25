@@ -54,3 +54,68 @@ rule:
       regex: '^unsafe\s+impl\b'
     - kind: call_expression
       has: { field: function, regex: '(^|::|\.)(from_utf8_unchecked|from_utf8_unchecked_mut|transmute|transmute_copy)$' }
+---
+# SQL 以 format! 組出來；只填入全大寫的常數 (`{COLS}`) 不列
+id: sql-rust
+language: Rust
+rule:
+  kind: macro_invocation
+  all:
+    - has: { field: macro, regex: '^(std::)?(format|write|writeln|format_args)$' }
+    - has: { kind: token_tree, has: { any: [{ kind: string_literal }, { kind: raw_string_literal }], regex: '(?s)^(r#*)?"\s*(?i:select\s|insert\s+into\s|update\s|delete\s+from\s).*\{([a-z0-9_:][^}]*)?\}' } }
+---
+# 關掉的 TLS 驗證
+id: config-rust
+language: Rust
+rule:
+  any:
+    - kind: call_expression
+      all:
+        - has: { field: function, regex: '\.(danger_accept_invalid_certs|danger_accept_invalid_hostnames)$' }
+        - has: { field: arguments, not: { regex: '^\(\s*false\s*\)$' } }
+    - kind: scoped_identifier
+      regex: '(^|::)SslVerifyMode::NONE$'
+    - kind: call_expression
+      has: { field: function, regex: '\.(set_certificate_verifier|with_custom_certificate_verifier)$' }
+---
+id: net-rust
+language: Rust
+rule:
+  kind: call_expression
+  has: { field: function, regex: '(^|::)(TcpStream::connect|TcpStream::connect_timeout|UdpSocket::bind)$' }
+---
+# 載入原生程式庫
+id: eval-rust
+language: Rust
+rule:
+  kind: call_expression
+  has: { field: function, regex: '(^|::)Library::(new|open)$' }
+---
+# 刪除整個目錄
+id: file-rust-remove
+language: Rust
+rule:
+  kind: call_expression
+  has: { field: function, regex: '(^|::)remove_dir_all$' }
+---
+id: crypto-rust
+language: Rust
+rule:
+  kind: call_expression
+  has: { field: function, regex: '(^|::)(Md5|Sha1)::(new|digest)$|(^|::)md5::compute$' }
+---
+# 不跳脫的輸出
+id: xss-rust
+language: Rust
+rule:
+  kind: call_expression
+  all:
+    - has: { field: function, regex: '(^|::)(Html|PreEscaped)$' }
+    - has: { field: arguments, has: { nthChild: 1, not: { kind: string_literal } } }
+---
+# 不是類別：`#[cfg(test)]` 的 module 範圍，uran-sinks 用來把測試程式的項目分開列
+id: testcode-rust
+language: Rust
+rule:
+  kind: mod_item
+  follows: { kind: attribute_item, regex: '^#\[cfg\(test\)\]$' }

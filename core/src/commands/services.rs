@@ -162,6 +162,15 @@ fn warn_webui(ctx: &Context, deferred: bool) {
 fn require_no_sessions(state: &Path, why: &str) -> Result<()> {
     match (agent::live_sessions(state), agent::live_turns(state)) {
         (0, _) => Ok(()),
+        (n, 0)
+            if agent::live_session_list(state)
+                .iter()
+                .any(|s| s.kind == agent::SessionKind::Remote.as_str()) =>
+        {
+            Err(Error::new(format!(
+                "{n} agent session(s) are open, including Remote Control: exit them, or turn off Remote Control on the agent page{why}"
+            )))
+        }
         (n, 0) => Err(Error::new(format!(
             "{n} agent session(s) are open; exit them first{why}"
         ))),
@@ -1842,12 +1851,13 @@ fn stop_if_idle(ctx: &Context, env: &str, idle: Duration, stop: impl FnOnce() ->
     }
 }
 
-/// Environment 是否在使用中 (閒置停止不算它)：有 session、永久轉送、執行中的暫時轉送 (daemon 的記憶體) 或
+/// Environment 是否在使用中 (閒置停止不算它)：有 session、遠端控制、永久轉送、執行中的暫時轉送 (daemon 的記憶體) 或
 /// `uran forward` (停止容器會讓轉送與 agent 起的 dev server 一起失效)
 fn in_use(ctx: &Context, env: &str, e: &crate::agents::EnvironmentConfig) -> bool {
     let state = ctx.path(home::STATE);
     !e.forwards.is_empty()
         || agent::live_session_list(&state).iter().any(|s| s.environment == env)
+        || super::remote::uses(env)
         || super::web_agents::forwarded_environments().iter().any(|f| f == env)
         || super::forward::running(&state, env)
 }

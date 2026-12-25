@@ -754,6 +754,130 @@ pub struct ImagePart {
     pub parts: u32,
 }
 
+/// `chats.browser_hold`：接手 (`true`，Agent 的瀏覽器操作停住) 或交還
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserHold {
+    pub id: ChatId,
+    pub hold: bool,
+}
+
+/// `chats.browser_input`：接手時的操作。`tab` 是使用者看到的分頁：已換成別頁時整批不做
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserInput {
+    pub id: ChatId,
+    pub tab: TabPick,
+    #[serde(deserialize_with = "input_events")]
+    pub events: Vec<InputEvent>,
+}
+
+/// 一次最多幾個操作
+pub const MAX_INPUT_EVENTS: usize = 64;
+/// 一次輸入的字數
+pub const MAX_INPUT_TEXT: usize = 2000;
+
+fn input_events<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<InputEvent>, D::Error> {
+    let v = Vec::<InputEvent>::deserialize(d)?;
+    if v.is_empty() || v.len() > MAX_INPUT_EVENTS {
+        return Err(serde::de::Error::custom("1 to 64 events"));
+    }
+    Ok(v)
+}
+
+/// 一個操作。座標是畫面寬高的萬分比
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+pub enum InputEvent {
+    Move { x: Ratio, y: Ratio },
+    Down { x: Ratio, y: Ratio, count: Clicks },
+    Up { x: Ratio, y: Ratio, count: Clicks },
+    Wheel { x: Ratio, y: Ratio, dx: Scroll, dy: Scroll },
+    Key { key: InputKey, shift: bool, ctrl: bool },
+    Text { text: InputText },
+}
+
+macro_rules! ranged {
+    ($(#[$doc:meta])* $name:ident, $t:ty, $range:expr) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+        #[serde(transparent)]
+        pub struct $name($t);
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                let v = <$t>::deserialize(d)?;
+                if $range.contains(&v) {
+                    Ok(Self(v))
+                } else {
+                    Err(serde::de::Error::custom("out of range"))
+                }
+            }
+        }
+    };
+}
+ranged! {
+    /// 0..=10000
+    Ratio, u16, 0..=10_000u16
+}
+ranged! {
+    /// 第幾下連點
+    Clicks, u8, 1..=3u8
+}
+ranged! {
+    /// 捲動的像素
+    Scroll, i16, -4000..=4000i16
+}
+
+/// 不是文字的按鍵 (文字以 `text` 送)
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum InputKey {
+    Enter,
+    Tab,
+    Backspace,
+    Delete,
+    Escape,
+    ArrowLeft,
+    ArrowRight,
+    ArrowUp,
+    ArrowDown,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    /// 只用於 Ctrl+A
+    #[serde(rename = "a")]
+    A,
+}
+
+impl std::fmt::Debug for InputKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("InputKey(..)")
+    }
+}
+
+/// 輸入的文字：可能是密碼，`Debug` 不顯示內容。控制字元只收換行與 tab
+#[derive(Serialize, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct InputText(String);
+
+impl std::fmt::Debug for InputText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("InputText(..)")
+    }
+}
+
+impl<'de> Deserialize<'de> for InputText {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        let chars = s.chars().count();
+        if chars == 0 || chars > MAX_INPUT_TEXT || s.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
+            return Err(serde::de::Error::custom("invalid text"));
+        }
+        Ok(Self(s))
+    }
+}
+
 /// 瀏覽器的一個分頁
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -776,6 +900,10 @@ pub struct BrowserView {
     pub shown: String,
     /// 使用者選了這個分頁；否則是最後開的
     pub picked: bool,
+    /// 使用者接手中：Agent 的瀏覽器操作停住
+    pub held: bool,
+    /// 可以接手：找得到操作這個瀏覽器的程式，停得住它
+    pub holdable: bool,
     pub width: u32,
     pub height: u32,
     /// JPEG 的標準 base64
@@ -901,6 +1029,44 @@ mod tests {
         let start = |s: String| serde_json::from_str::<ChatStart>(&s).is_ok();
         assert!(start(format!(r#"{{"agent":"main","files":["{ID}"]}}"#)));
         assert!(!start(format!(r#"{{"agent":"main","task_id":3,"files":["{ID}"]}}"#)));
+    }
+
+    #[test]
+    fn browser_input_is_strict_and_never_printed() {
+        let id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        let tab = "8D6F0A3C5E7B9124D0C1E2F3A4B5C6D7";
+        let read = |events: String| {
+            serde_json::from_str::<BrowserInput>(&format!(r#"{{"id":"{id}","tab":"{tab}","events":{events}}}"#))
+        };
+        let ok = r#"[{"type":"move","x":0,"y":10000},{"type":"down","x":1,"y":2,"count":2},{"type":"up","x":1,"y":2,"count":2},{"type":"wheel","x":1,"y":2,"dx":0,"dy":-120},{"type":"key","key":"Enter","shift":false,"ctrl":false},{"type":"text","text":"hunter2 密碼"}]"#;
+        let v = read(ok.into()).unwrap();
+        let shown = format!("{v:?}");
+        assert!(!shown.contains("hunter2") && !shown.contains("Enter"), "{shown}");
+        assert_eq!(
+            serde_json::to_value(&v.events).unwrap(),
+            serde_json::from_str::<serde_json::Value>(ok).unwrap()
+        );
+        let text = |s: &str| format!(r#"[{{"type":"text","text":{}}}]"#, serde_json::json!(s));
+        assert!(read(text(&"長".repeat(MAX_INPUT_TEXT))).is_ok());
+        let one = r#"{"type":"move","x":1,"y":1}"#;
+        for bad in [
+            "[]".to_string(),
+            format!("[{}]", vec![one; MAX_INPUT_EVENTS + 1].join(",")),
+            text(""),
+            text("a\u{1b}[31m"),
+            text("a\0"),
+            text(&"a".repeat(MAX_INPUT_TEXT + 1)),
+            r#"[{"type":"move","x":10001,"y":1}]"#.into(),
+            r#"[{"type":"move","x":-1,"y":1}]"#.into(),
+            r#"[{"type":"move","x":1,"y":1,"button":"right"}]"#.into(),
+            r#"[{"type":"down","x":1,"y":1,"count":0}]"#.into(),
+            r#"[{"type":"wheel","x":1,"y":1,"dx":0,"dy":4001}]"#.into(),
+            r#"[{"type":"key","key":"F12","shift":false,"ctrl":false}]"#.into(),
+            r#"[{"type":"key","key":"Enter","shift":false,"ctrl":false,"meta":true}]"#.into(),
+            r#"[{"type":"Runtime.evaluate","expression":"1"}]"#.into(),
+        ] {
+            assert!(read(bad.clone()).is_err(), "{}", &bad[..bad.len().min(80)]);
+        }
     }
 
     #[test]

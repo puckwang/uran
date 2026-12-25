@@ -787,6 +787,8 @@ pub enum OpClass {
     Read,
     /// 瀏覽器畫面：打開時每秒約 6 次，與其他讀取分開計數
     Browser,
+    /// 接手瀏覽器時的滑鼠與鍵盤
+    BrowserInput,
     /// 抓取 SSH host key：由主機連到使用者填的主機
     Scan,
     /// 要啟動報表容器或重建 Portia 的讀取 (`audit.records`、`audit.summary`、`learn.review`)
@@ -814,10 +816,11 @@ impl OpClass {
         match op {
             Op::LoginFailed(_) => OpClass::Login,
             Op::CspReport(_) => OpClass::Report,
-            Op::SecretsSet(_) | Op::UpstreamsAdd(_) => OpClass::Secret,
+            Op::SecretsSet(_) | Op::UpstreamsAdd(_) | Op::EnvSecretsSet(_) => OpClass::Secret,
             Op::SshScan(_) => OpClass::Scan,
             Op::ChatsUpload(_) => OpClass::Upload,
             Op::ChatsBrowser(_) => OpClass::Browser,
+            Op::ChatsBrowserInput(_) => OpClass::BrowserInput,
             Op::WebView(_) => OpClass::View,
             Op::GitLabUpdate(_) | Op::GitLabWatch(_) => OpClass::GitLabWrite,
             Op::GitLabList(_)
@@ -850,6 +853,8 @@ impl OpClass {
             OpClass::Read => 1200,
             // 同時最多 4 段對話
             OpClass::Browser => 2400,
+            // 前端最快每 60 ms 一批
+            OpClass::BrowserInput => 1200,
             OpClass::HeavyRead => 30,
             // 登入有 titania 的退避；登出最多 session 上限的數量
             OpClass::Session => 120,
@@ -1438,6 +1443,8 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::SshScan(a) => super::web_ssh::scan(ctx, actor, a),
         Op::SshAdd(a) => super::web_ssh::add(ctx, mask, actor, a),
         Op::SshRemove(a) => super::web_ssh::remove(ctx, actor, a),
+        Op::EnvSecretsSet(a) => super::env_secrets::set(ctx, mask, actor, a),
+        Op::EnvSecretsUnset(a) => super::env_secrets::unset(ctx, actor, a),
         Op::EnvClaudeSet(a) => super::web_agents::env_claude_set(ctx, mask, actor, a),
         Op::EnvClaudeEdit(a) => super::web_agents::env_claude_edit(ctx, actor, a),
         Op::EnvClaudeEditStop(a) => super::web_agents::env_claude_edit_stop(ctx, actor, a.name.as_str()),
@@ -1479,6 +1486,8 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ChatsUpload(a) => super::uploads::receive(ctx, actor, a),
         Op::ChatsUploadRead(a) => super::uploads::image(ctx, a),
         Op::ChatsBrowser(a) => super::browser_view::read(ctx, a),
+        Op::ChatsBrowserHold(a) => super::browser_view::hold(ctx, actor, a),
+        Op::ChatsBrowserInput(a) => super::browser_view::input(a),
         Op::ChatsThreads(a) => super::web_chats::threads(ctx, a),
         Op::ChatsStart(a) => super::web_chats::start(ctx, mask, actor, a),
         Op::ChatsSend(a) => super::web_chats::send(ctx, mask, actor, a),
@@ -4988,6 +4997,56 @@ mod tests {
         assert_eq!(on(), true);
     }
 
+    /// 頭像的顏色與樣式：省略保留，null 回到由名稱決定；清單外的拒絕且設定不變；都不是放寬
+    #[test]
+    fn agents_save_sets_the_avatar() {
+        let (_t, c) = ctx();
+        let save = |extra: Value| {
+            let mut args = json!({"name": "lead", "environment": "default", "model": null, "permission_mode": null,
+                                  "coordinates": []});
+            for (k, v) in extra.as_object().unwrap() {
+                args[k] = v.clone();
+            }
+            call(
+                &c,
+                &json!({"id": 1, "op": "agents.save", "actor": "uran", "args": args}).to_string(),
+            )["ok"]
+                .clone()
+        };
+        let look = |v: &Value| (v["color"].clone(), v["icon_only"].clone());
+        let get = || {
+            let detail = call(
+                &c,
+                r#"{"id":2,"op":"agents.get","actor":"uran","args":{"name":"lead"}}"#,
+            );
+            let list = call(&c, r#"{"id":3,"op":"agents.list","actor":"uran","args":{}}"#);
+            let row = list["result"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["name"] == "lead")
+                .unwrap();
+            assert_eq!(look(&detail["result"]), look(row));
+            look(row)
+        };
+        for (args, want) in [
+            (json!({}), (Value::Null, Value::Null)),
+            (json!({"color": "sky", "icon_only": true}), (json!("sky"), json!(true))),
+            (json!({"model": "opus"}), (json!("sky"), json!(true))),
+            (json!({"icon_only": false}), (json!("sky"), Value::Null)),
+            (json!({"color": null}), (Value::Null, Value::Null)),
+        ] {
+            assert_eq!(save(args.clone()), true, "{args}");
+            assert_eq!(get(), want, "{args}");
+        }
+        assert!(!audit_lines(&c).contains(r#""loosening":true"#));
+        for bad in [json!("Sky"), json!("#fff"), json!("red;background:url(x)"), json!(1)] {
+            assert_eq!(save(json!({"color": bad})), false, "{bad}");
+        }
+        assert_eq!(save(json!({"icon_only": null})), false);
+        assert_eq!(get(), (Value::Null, Value::Null));
+    }
+
     /// 代你核准 (approves)：agents.get 回傳實際的清單 (沒設時為預設)；省略保留、有送才改；多了請求記 loosening，
     /// 收窄不記。繞過：大小寫、空白與隱藏字元、不可代核准的動作、重複、null、型別混淆都拒絕且設定不變
     #[test]
@@ -5071,6 +5130,42 @@ mod tests {
         }
         assert_eq!(std::fs::read_to_string(c.home.path("settings.toml")).unwrap(), before);
         assert_eq!(get(), json!([]));
+    }
+
+    /// 開啟遠端控制是放寬，關閉不是；省略時保留。布林以外的值拒絕
+    #[test]
+    fn remote_control_is_a_loosening_switch() {
+        let (_t, c) = ctx();
+        let save = |extra: Value| {
+            let mut args = json!({"name": "far", "environment": "default", "model": null, "permission_mode": null, "coordinates": []});
+            args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            call(
+                &c,
+                &json!({"id": 1, "op": "agents.save", "actor": "uran", "args": args}).to_string(),
+            )
+        };
+        let loosened = || {
+            let log = audit_lines(&c);
+            let last = log.lines().rev().find(|l| l.contains("settings_changed")).unwrap();
+            last.contains(r#""loosening":true"#)
+        };
+        let on = || Config::load(&c.home).unwrap().agents["far"].remote;
+        assert_eq!(save(json!({}))["ok"], true);
+        assert!(!on() && !loosened());
+        assert_eq!(save(json!({"remote": true}))["ok"], true);
+        assert!(on() && loosened());
+        assert_eq!(save(json!({"model": "opus"}))["ok"], true);
+        assert!(on() && !loosened(), "kept, and not loosened again");
+        for bad in [json!(null), json!("true"), json!(1)] {
+            assert!(save(json!({"remote": bad.clone()}))["error"].is_string(), "{bad}");
+        }
+        assert_eq!(save(json!({"remote": false}))["ok"], true);
+        assert!(!on() && !loosened());
+        assert!(
+            !std::fs::read_to_string(c.home.path("settings.toml"))
+                .unwrap()
+                .contains("remote")
+        );
     }
 
     /// 不能進行的「讓 Agent 修改」開啟、結束、檢視：拒絕且不留稽核

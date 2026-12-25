@@ -218,6 +218,13 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
 - **SSH**：私鑰 `ssh-<名稱>` 只交給那個 Environment 的簽章容器，見 [`uran ssh`](cli/ssh.md#運作)
     - 經 `exec` 的 stdin 交付，不在環境變數、image、compose、log
     - 在 WebUI 加入時由 core 產生，不經過瀏覽器與 titania；沒有讀出或匯入私鑰的 op
+- **給 agent 的 secret**：`uran env secret` 設定的值以環境變數交給那個 Environment 的 agent，agent 讀得到
+    - 每個 session 與任務回合以 `exec -e <名稱>` 帶入，值只在容器引擎 CLI 的環境，不在參數、image、compose、容器的設定
+    - 不受信任的任務也會拿到
+    - 名稱不收系統、uran、Claude Code、動態連結器或容器引擎 CLI 讀取的變數 (`PATH`、`LD_*`、`*_PROXY`、`DOCKER_*` 等)，不能用來蓋掉隔離的設定
+    - WebUI 只能寫入，沒有讀出值的 op
+    - 納入 uran 的秘密比對：對話、log 與 tool 紀錄存檔前遮蔽，push、留言依 [`gitlab.push_secrets`](gitlab/configuration.md) 等規則擋下或等你核准
+    - tool 結果中的值在交給模型前換成 `[secret:<名稱>]`，見[已知風險](#已知風險)的「給 agent 的 secret 可能外流」
 - **私有套件 registry**：憑證 `registry-<名稱>` 只交給 portia
     - core 寫到 `build/config/registry/`，唯讀掛進 portia 容器
     - 不在環境變數、`portia.toml`、image、稽核、log
@@ -238,6 +245,12 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 網頁連不到：Chromium 拒絕帶 `Origin` 的 WebSocket 與不是 IP 或 localhost 的 Host
     - 不要核准轉送這個 port：主機上的程式就能操作那個瀏覽器
     - 畫面由容器提供，agent 可以偽造；core 只收寬高有上限的 JPEG，前端只放進 `<img>`
+- **放寬：接手瀏覽器**：你在 [Agent 的瀏覽器](web/chats.md#接手瀏覽器)輸入的內容，Agent 讀得到
+    - 交還後讀得到頁面、密碼欄的值與 cookie，也能用你的登入狀態操作。只用測試帳號
+    - 暫停 Playwright 只防同時操作，不是安全邊界：agent 是同一個使用者，可以解除暫停，也能在你輸入時記錄
+    - 頁面、網址與畫面都由容器提供，可能是假的登入頁
+    - 容器不能自己開始接手：你按過「接手」，core 才認容器回報的狀態，也才送出你的輸入；按「交還」立即停止送出
+    - uran 不把輸入的內容寫進對話、稽核與 log；Agent 自己讀出來再寫進回覆或指令時，uran 認不得它是密碼，不會遮蔽
 - **SSH 主機可成為跳板**：主機允許轉發時，agent 可經它連到白名單以外的地方，且不在稽核內
     - 在 `authorized_keys` 加 `restrict,pty` 關閉；agent 在主機上能執行的程式仍可對外連線
     - agent 在那台主機上做的事不受 uran 限制，也沒有稽核
@@ -250,6 +263,15 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - titania 被攻破時，可以在畫面上換掉公鑰，你貼到主機後攻擊者就能登入；也可以顯示假的主機指紋。貼上前以 `uran ssh list` 核對公鑰
     - 抓取主機指紋由主機直接連線，不經 egress，可用來探測區域網路有哪些 SSH 主機。解析到 loopback、metadata 或 uran 網段時不連線，失敗的原因不分辨，每分鐘最多 10 次，連線前先寫稽核
     - 移除只收回 uran 的 key，主機 `authorized_keys` 的那一行要自己刪除
+- **給 agent 的 secret 可能外流**：agent 拿得到真正的值，MR、Issue 或網頁中的指示可能騙它送出去；不受信任的任務也一樣
+    - 自動換掉值的防護 (`hooks/mask-secrets.py`、push 與留言的秘密掃描) 只防不小心：認得原文、JSON、URL、hex 與 base64 的寫法，擋不住拆開、反轉、壓縮或加密後的值
+    - 擋不住 agent 用 `curl` 等直接送到白名單內的網域
+    - 指令失敗時的輸出，Claude Code 不接受替換：值會進到模型的 context，只另外提醒 agent 不要引用。uran 的對話紀錄仍會遮蔽
+    - Claude Code 自己的 transcript (`~/.uran/agent/claude/`) 存的是替換前的結果
+    - 防護的 hook 出錯或超過 5 秒時，模型看到原來的結果
+    - 同一個 Environment 的 agent 都能使用；移除後，已啟動的程式仍保有值
+    - 用權限最小、可以撤銷的 token，懷疑外流時到發行的網站撤銷
+    - 給 GitLab、GitHub 的 token 時，agent 可以直接呼叫 API，不經 uran 的核准與秘密掃描；`uran env secret set` 與 WebUI 會警告
 - **移除網域不切斷既有連線**：egress 以重新載入套用白名單，移除前已建立的 CONNECT tunnel 到關閉前仍可使用
     - `host:port` 與 SSH 金鑰例外：移除、暫停時重建 egress，立即切斷
     - 新的連線立即依新白名單判斷；要立刻切斷時 `uran stop` 後 `uran start`
@@ -351,6 +373,8 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 帳號被盜的人可以對 Agent 下指令、回答 Tool 權限的詢問；沙箱、白名單、managed 的 deny 規則與 uran 的核准不變
     - 對話、Agent 的回覆與 tool 結果存在 Anthropic 的伺服器，不經過 uran 的秘密遮蔽
     - 連線由容器往 `api.anthropic.com`，不開 port，白名單不變
+    - 在 Agent 頁打開[遠端控制](cli/agents.md#在-webui-開啟)後 server 一直開著，帳號被盜時隨時可以操作；預設關閉，開啟時稽核記 `loosening`，Agent 不能自己開
+    - server 的輸出來自容器，不可信：WebUI 的連結只接受 `https://claude.ai/code` 開頭的網址，失敗原因與對話標題先遮蔽秘密並截短
     - `--remote` 不是開關：session 內隨時可用 `/remote-control`，managed 設定沒有關閉它
     - 開啟 Anthropic 的 Trusted Devices 可限制裝置；它需要 `agent.telemetry = true`
     - `--remote` 的 session 依 OAuth 的條款 (多人可觸發時不做 GitLab 任務)，但判斷靠 `X-Uran-Session`：同一個容器的程序可以從別的回合 (`list_agents`、`/proc/<pid>/environ`) 取得同一個 Agent 其他執行中 session 的 id 冒用，在 `--remote` 的期間以訂閱處理多人的 GitLab 任務。同「agent 身分可偽造」，只防誤操作
@@ -424,7 +448,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 只有任務回合處理 `untrusted` 任務的 session 不載入 C# LSP
     - 程式以 agent 的身分在容器內執行，受容器與 egress 的限制
 - **bot 觸發自己**：`bot_username` 加入觸發者 (`trigger_users`) 時，agent 的輸出會成為下一個 agent 的可信指示
-    - 這些輸出包括留言、MR 描述、觸發 label
+    - 這些輸出包括留言、MR 描述、觸發 label (`gitlab.label_any` 為 `allow` 時，agent 能不經核准加到範圍內任一 MR、Issue)
     - 被 prompt injection 時可能沿著任務鏈傳下去
     - 鏈超過 3 層需核准
     - GitLab 不會為自己的動作建立 To-Do：bot 帳號與使用者同一個時，只有 label 觸發有效
@@ -450,6 +474,8 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 同樣的程式寫成檔案再執行本來就不受這些規則限制，實際的界線是容器、egress 與唯讀掛載
 - **pip 裝不到套件的說明**：managed 的 PostToolUse、PostToolUseFailure hook (`hooks/package-denied.py`) 從 Bash 的輸出取出 pip 找不到的套件名稱，向 Portia 查 pip 剛問過的同一個索引，把拒絕的原因與 `request_package` 的用法附給 agent
     - 不改變指令與白名單。名稱要符合固定格式才查，Portia 的原因也只接受固定格式的代碼；不經 proxy、不跟隨 redirect，一次最多 3 個
+- **tool 結果中的 secret**：managed 的 PostToolUse hook (`hooks/mask-secrets.py`) 把[給 agent 的 secret](#憑證) 與容器內的登入 token 換成 `[secret:<名稱>]`，再交給模型
+    - 對所有 tool 生效，含 MCP 與太長而存成檔案的結果；擋不住的情況見「給 agent 的 secret 可能外流」
 - **Bash 規則的指令解析**：Claude Code 以字串比對 `Bash(...)` 規則，managed 的 PreToolUse hook (`hooks/bash-rules.py`) 另把指令拆開再比對同一份 deny、ask 規則
     - 依 bash 的語法拆開 `;`、`&&`、`|`、換行、`$(...)`、反引號、`<(...)`，去掉引號、路徑與包裝指令 (`sh -c`、`env`、`timeout`、`xargs`、`eval`、`script`、`taskset`、`uran-bg start`、`find` 的每個 `-exec` 等)；子指令前的全域選項 (`git -C`、`npm --silent`、`cargo +stable` 等) 去掉後再比對一次；`git push`、`reset`、`clean` 的選項換成固定寫法 (合併的短選項、縮寫、順序) 再比對一次；npm 子指令的縮寫與別名 (`publis`、`add-user`、`set`) 還原後再比對一次
     - `curl -sd`、`--upload-f`、`pip install -iURL` 等合併、縮寫的選項，與 `git remote -v add`、`npm config -g set` 等第二層子指令前的選項也換成規則的寫法；`git -c` 改變 push 的目標或內容 (`remote.*.push`、`mirror`、`pushurl`、`url.*.insteadOf` 等) 時換成 `git push` 參數的寫法 (`insteadOf` 後的 `submodule foreach` 內完整看得懂、只有 `git fetch` 這類不會 push 的指令時不算；看不懂、內外層有會執行其他程式的選項，或指令中另有 `PATH=` 等變數設定、`export`、`sudo` 時拒絕)；`python -m pip`、`python -m twine`、`uv run`、`uvx`、`corepack`、`yarn npm` 視為它們執行的指令
@@ -503,6 +529,16 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
         - 分支名稱含秘密、掃描不完整、命中太多處時不能核准，一律擋下
 - **掃不到的 commit 核准後可推**：宣告 UTF-8 以外的 `encoding` 或 header 讀不懂的 commit 不能確定掃得完整，每次都由使用者核准 (`auto` 與主對話都不能代替)
     - 核准綁定 commit 與掃不到的清單；仍掃原始 bytes，找得到 key 形狀時照樣擋下，已設定的秘密依 `gitlab.push_secrets`
+- **自動靜態掃描在 oberon 內解析不可信的程式碼**：ast-grep 或它的 parser 有漏洞時，MR 的作者可能在 oberon 的容器內執行程式
+    - 能碰到：workspace、mirror、只通往 GitLab (或 GitHub) 的 egress，以及同時執行的 git 的環境變數 (含這次請求的 token)
+    - 碰不到 oberon 的記憶體：主程序設為不可 dump，同 uid 的程序讀不到 `/proc/<pid>/mem` 與 `environ`
+    - 掃描在另一個程序：不帶環境變數，一次只掃一個，限 30 秒、1.5 GB 記憶體與暫存檔的大小，結束時停掉整個 process group；規則與程式唯讀
+    - 檔案以原始內容寫到私有暫存目錄，不執行 repo 的程式、不套用 `.gitattributes`、沒有 symlink
+    - 掃描時不執行 git：檔案可以湊成一個 bare repo，它的 config 能指定要執行的程式
+    - 結果只有類別、檔名與行號，core 重新驗證；格式不對時當成沒有掃描
+    - `gitlab.static_scan`、`github.static_scan` 可關閉
+- **自動靜態掃描的結果只是線索**：沒列出不代表安全。掃描失敗或逾時時照常 checkout 與 push，核准頁寫明沒有掃描
+- **寫給 AI 的指示只能標示，不能擋下**：`prompt` 只認得明顯的寫法，agent 直接讀 repo 的檔案時不經過掃描。真正的防線是核准關卡、權限與 egress 白名單
 - **merge 進來的內容可不掃** (`gitlab.push_merge_own_only`)：只略過從 GitLab 的分支走得到的 commit 與 merge commit 中和某個 parent 相同的內容
     - 那些內容已在 GitLab 上；其中的秘密不再回報
 - **push 與任務脫鉤**：agent 可經任何自己 claim 的 GitLab 任務，push 到自己登記的任何 repo 的專案

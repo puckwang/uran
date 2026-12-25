@@ -404,7 +404,7 @@ impl<'de> Deserialize<'de> for Effort {
 
 /// 主對話可以代你核准的 Thread 請求 (`agents.<名稱>.approves`；core 的 `permits::APPROVABLE`)。`push_*` 依 push 要核准的
 /// 原因各自勾選；`bash` 以後的是 Claude Code 的權限詢問 (`tool` 為其他 tool)
-pub const APPROVABLE: [&str; 27] = [
+pub const APPROVABLE: [&str; 28] = [
     "comment",
     "push",
     "create_mr",
@@ -421,6 +421,7 @@ pub const APPROVABLE: [&str; 27] = [
     "push_force",
     "mr_approve",
     "comment_any",
+    "label_any",
     "read_mr",
     "related_mrs",
     "reply",
@@ -434,8 +435,8 @@ pub const APPROVABLE: [&str; 27] = [
     "claude_files",
 ];
 
-/// [`APPROVABLE`] 中預設不勾選的：改 Claude Code 的設定、覆蓋遠端的 commit、放寬套件白名單。`approves` 省略時其他的都開
-pub const APPROVES_OFF: [&str; 3] = ["push_force", "package", "claude_files"];
+/// [`APPROVABLE`] 中預設不勾選的：改 Claude Code 的設定、覆蓋遠端的 commit、放寬套件白名單、改 label (觸發 label 會建立任務)。`approves` 省略時其他的都開
+pub const APPROVES_OFF: [&str; 4] = ["push_force", "label_any", "package", "claude_files"];
 
 /// 指揮的細項 (`agents.<名稱>.conduct`)：數量與代核准的條件。整棵樹以最上層主對話的 Agent 為準；省略的欄位為預設值
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -604,8 +605,68 @@ impl<'de> Deserialize<'de> for Coordinates {
 
 /// Agent 頭像可選的圖示 (WebUI 的 Icon 名稱；沒有設定時顯示名稱的第一個字)
 pub const AGENT_ICONS: &[&str] = &[
-    "bot", "term", "branch", "shield", "doc", "globe", "wand", "chart", "server", "key", "star", "bolt", "bug",
-    "rocket", "book", "eye",
+    "bot",
+    "term",
+    "branch",
+    "shield",
+    "doc",
+    "globe",
+    "wand",
+    "chart",
+    "server",
+    "key",
+    "star",
+    "bolt",
+    "bug",
+    "rocket",
+    "book",
+    "eye",
+    "chat",
+    "home",
+    "box",
+    "sun",
+    "moon",
+    "tool",
+    "flow",
+    "diamond",
+    "heart",
+    "flame",
+    "leaf",
+    "tree",
+    "mountain",
+    "cloud",
+    "umbrella",
+    "planet",
+    "cat",
+    "paw",
+    "fish",
+    "feather",
+    "ghost",
+    "smile",
+    "crown",
+    "gift",
+    "cup",
+    "music",
+    "headphones",
+    "gamepad",
+    "puzzle",
+    "palette",
+    "camera",
+    "bulb",
+    "flask",
+    "target",
+    "compass",
+    "map",
+    "anchor",
+    "flag",
+    "mail",
+    "plane",
+];
+
+/// Agent 頭像可選的顏色 (沒有設定時由名稱決定)
+pub const AGENT_COLORS: &[&str] = &[
+    "blue", "violet", "fuchsia", "rose", "orange", "amber", "green", "teal", "indigo", "sky", "cyan", "lime", "pink",
+    "red", "brown", "gray",
 ];
 
 /// Agent 頭像的圖示 ([`AGENT_ICONS`] 之一；大小寫、空白不同都拒絕)
@@ -626,6 +687,28 @@ impl<'de> Deserialize<'de> for AgentIcon {
             Ok(Self(s))
         } else {
             Err(serde::de::Error::custom("invalid icon"))
+        }
+    }
+}
+
+/// Agent 頭像的顏色 ([`AGENT_COLORS`] 之一；大小寫、空白不同都拒絕)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct AgentColor(String);
+
+impl AgentColor {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for AgentColor {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        if AGENT_COLORS.contains(&s.as_str()) {
+            Ok(Self(s))
+        } else {
+            Err(serde::de::Error::custom("invalid color"))
         }
     }
 }
@@ -805,6 +888,12 @@ pub struct AgentSave {
     /// 頭像的圖示；`null` 或省略為名稱的第一個字
     #[serde(default)]
     pub icon: Option<AgentIcon>,
+    /// 頭像的顏色；省略為保留原值，`null` 為由名稱決定
+    #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+    pub color: Option<Option<AgentColor>>,
+    /// 頭像只有圖示、沒有底色；省略為保留原值 (新建時為圓框)
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub icon_only: Option<bool>,
     /// 同時執行的任務回合上限；省略為 1
     #[serde(default)]
     pub parallel: Parallel,
@@ -841,6 +930,67 @@ pub struct AgentSave {
     /// 配額用完而中斷的回合；省略為保留原值，`null` 為 `auto` ([`QUOTA_RESUME`])
     #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
     pub quota_resume: Option<Option<QuotaResume>>,
+    /// 遠端控制：daemon 常駐 Remote Control 的 server；省略為保留原值 (新建時為關)
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub remote: Option<bool>,
+}
+
+/// 遠端控制的狀態 ([`RemoteView::state`])：啟動中、可以連線、要先 `/login`、要先在終端機確認一次、
+/// 由終端機的 `uran agent --remote` 開著、開始不了或斷線 (稍後自動再試)
+pub const REMOTE_STATES: [&str; 6] = ["starting", "on", "login", "setup", "terminal", "retry"];
+
+/// 遠端控制的狀態與最近的遠端對話 (唯讀)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteView {
+    /// [`REMOTE_STATES`] 之一
+    #[serde(deserialize_with = "remote_state")]
+    pub state: String,
+    /// `retry` 的原因 (已遮蔽)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// 在 Claude 開啟的網址 ([`remote_url_ok`])
+    #[serde(default, deserialize_with = "remote_url", skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// 最近的遠端對話，新的在前
+    #[serde(default)]
+    pub chats: Vec<RemoteChat>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteChat {
+    /// 第一則訊息 (已遮蔽、截短)；讀不到時為空
+    pub title: String,
+    pub last_ms: i64,
+}
+
+/// `https://claude.ai/code` 開頭，之後只有網址常見的 ASCII 字元 (內容來自容器，不可信)
+pub fn remote_url_ok(s: &str) -> bool {
+    s.len() <= 300
+        && s.strip_prefix("https://claude.ai/code")
+            .is_some_and(|rest| (rest.is_empty() || rest.starts_with(['/', '?'])) && rest.bytes().all(remote_url_byte))
+}
+
+/// [`remote_url_ok`] 的網址在 `https://claude.ai/code` 之後可用的字元
+pub fn remote_url_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'/' | b'?' | b'=' | b'&' | b'_' | b'-')
+}
+
+fn remote_state<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let s = String::deserialize(d)?;
+    if REMOTE_STATES.contains(&s.as_str()) {
+        Ok(s)
+    } else {
+        Err(serde::de::Error::custom("invalid remote state"))
+    }
+}
+
+fn remote_url<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    match Option::<String>::deserialize(d)? {
+        Some(s) if !remote_url_ok(&s) => Err(serde::de::Error::custom("invalid remote url")),
+        v => Ok(v),
+    }
 }
 
 /// [`QUOTA_RESUME`] 之一 (只收小寫的這三個字)
@@ -1303,6 +1453,12 @@ pub struct AgentDetail {
     /// 頭像的圖示 ([`AGENT_ICONS`])；`None` 為名稱的第一個字
     #[serde(default)]
     pub icon: Option<String>,
+    /// 頭像的顏色 ([`AGENT_COLORS`])；`None` 為由名稱決定
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// 頭像只有圖示、沒有底色
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub icon_only: bool,
     /// 同時執行的任務回合上限
     #[serde(default = "one")]
     pub parallel: u8,
@@ -1339,6 +1495,9 @@ pub struct AgentDetail {
     /// 配額用完而中斷的回合 ([`QUOTA_RESUME`])；`None` 為 `auto`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_resume: Option<String>,
+    /// 遠端控制
+    #[serde(default)]
+    pub remote: bool,
     /// `/workspace/<name>/CLAUDE.md` (沒有時為空字串)
     pub memory: String,
     /// `~/.uran/agents/<name>/settings.json`
@@ -1437,6 +1596,8 @@ pub struct EnvironmentView {
     pub forwards: Vec<u16>,
     /// SSH 金鑰 (以 `ssh.add`、`ssh.remove` 或 `uran ssh` 變更)
     pub ssh: Vec<crate::ssh::SshKeyView>,
+    /// 給 agent 的 secret，不含值 (以 `env_secrets.set`、`env_secrets.unset` 或 `uran env secret` 變更)
+    pub secrets: Vec<crate::env_secrets::EnvSecretView>,
     /// Environment 的 settings.json (與全域合併後成為容器內的 `~/.claude/settings.json`)
     pub settings: String,
     /// 「讓 Agent 修改 Claude 設定」：`pending_on`、`on`、`pending_off`、`review`；沒有時為 null
@@ -2043,6 +2204,49 @@ mod tests {
         serde_json::from_str(s)
     }
 
+    /// 遠端控制的狀態與網址由 core 依容器的輸出組成：不認得的狀態、claude.ai/code 以外的網址都拒絕
+    #[test]
+    fn remote_view_is_strict() {
+        let view = |state: &str, url: &str| {
+            de::<RemoteView>(&serde_json::json!({"state": state, "url": url, "chats": []}).to_string())
+        };
+        for s in REMOTE_STATES {
+            assert!(view(s, "https://claude.ai/code").is_ok(), "{s}");
+        }
+        for s in ["", "On", "on ", "off", "on\u{200b}"] {
+            assert!(view(s, "https://claude.ai/code").is_err(), "{s:?}");
+        }
+        for url in [
+            "https://claude.ai/code/session_1",
+            "https://claude.ai/code?environment=env_1&x=2",
+        ] {
+            assert!(view("on", url).is_ok(), "{url}");
+        }
+        for url in [
+            "",
+            "https://claude.ai/",
+            "https://claude.ai/codex",
+            "https://claude.ai/code@evil.com",
+            "https://claude.ai/code.evil.com",
+            "https://claude.ai/code/../chat",
+            "https://claude.ai/code/%2e%2e/chat",
+            "https://claude.ai/code\\@evil.com",
+            "https://claude.ai/code#x",
+            "https://claude.ai/code\n",
+            " https://claude.ai/code",
+            "https://CLAUDE.ai/code",
+            "HTTPS://claude.ai/code",
+            "http://claude.ai/code",
+            "https://claude.ai:444/code",
+            "https://cl\u{0430}ude.ai/code",
+            "javascript:https://claude.ai/code",
+        ] {
+            assert!(view("on", url).is_err(), "{url}");
+        }
+        assert!(view("on", &format!("https://claude.ai/code?{}", "a".repeat(300))).is_err());
+        assert!(de::<RemoteView>(r#"{"state":"on","chats":[],"token":"x"}"#).is_err());
+    }
+
     #[test]
     fn finished_view_is_strict() {
         let ok =
@@ -2244,6 +2448,9 @@ mod tests {
             ok.replace("\"acceptEdits\"", "\"dontAsk\""),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":\"rocket\""),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":null"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"color\":\"sky\""),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"color\":null"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon_only\":true"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":1"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":8"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"compact\":0"),
@@ -2417,6 +2624,14 @@ mod tests {
         let sixteen: Vec<String> = (0..16).map(|i| format!("\"a{i}\"")).collect();
         let seventeen = format!("{},\"a16\"", sixteen.join(","));
         assert!(de::<AgentSave>(&ok.replace("[\"c\"]", &format!("[{}]", sixteen.join(",")))).is_ok());
+        for (v, want) in [("true", Some(true)), ("false", Some(false))] {
+            let a = de::<AgentSave>(&ok.replacen('{', &format!("{{\"remote\":{v},"), 1)).unwrap();
+            assert_eq!(a.remote, want);
+        }
+        for v in ["null", "\"true\"", "1", "\"on\"", "{}"] {
+            let bad = ok.replacen('{', &format!("{{\"remote\":{v},"), 1);
+            assert!(de::<AgentSave>(&bad).is_err(), "{bad}");
+        }
         for bad in [
             // Auto、Supervisor 已移除：舊的欄位拒絕
             ok.replace("\"coordinates\"", "\"supervises\":[],\"coordinates\""),
@@ -2486,6 +2701,22 @@ mod tests {
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":\"\""),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":[\"bot\"]"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon\":1"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"color\":\"Sky\""),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"color\":\"sky \""),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"color\":\"\""),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"color\":\"#fff\""),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"color\":\"red;background:url(x)\"",
+            ),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"color\":[\"sky\"]"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"color\":1"),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon_only\":null"),
+            ok.replace(
+                "\"coordinates\":[\"c\"]",
+                "\"coordinates\":[\"c\"],\"icon_only\":\"true\"",
+            ),
+            ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"icon_only\":1"),
             // 平行數：0、超過上限、負數、小數、字串、null
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":0"),
             ok.replace("\"coordinates\":[\"c\"]", "\"coordinates\":[\"c\"],\"parallel\":9"),

@@ -1144,7 +1144,12 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>, tail: &str) 
         model.as_deref(),
         a.confirm_later,
     );
-    let mut cmd = command(ctx, cfg, chat, &session, &args)?;
+    let secrets = super::env_secrets::values(&ctx.home, cfg, &chat.environment)?;
+    // daemon 啟動後才加入的：回合開始前就遮蔽
+    for (_, value) in &secrets {
+        add_secret(value);
+    }
+    let mut cmd = command(ctx, cfg, chat, &session, &args, &secrets)?;
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| Error::io("exec agent", e))?;
     let record = match agent::Session::record(
@@ -1207,6 +1212,7 @@ fn command(
     chat: &Chat,
     session: &str,
     args: &[OsString],
+    secrets: &[(String, String)],
 ) -> Result<std::process::Command> {
     #[cfg(test)]
     if let Some(p) = TEST_PROGRAM.lock().unwrap_or_else(|e| e.into_inner()).clone() {
@@ -1226,6 +1232,7 @@ fn command(
             lsp: &[],
             plugins: &[],
             model: None,
+            secrets,
         },
         args,
     ))
@@ -1276,6 +1283,7 @@ fn idle_since(l: &Live) -> Option<Instant> {
 }
 
 /// 清理閒置的背景工作：停止容器內這個回合的 claude (它結束時會終止自己啟動的程序)，並記下清了什麼。
+/// 使用者接手中的瀏覽器也在它之下：交還後才清理。
 /// `uran-bg` 啟動的程序不在 claude 之下，不受影響
 fn clean_background(ctx: &Context) {
     let idle: Vec<(String, String, Instant)> = rt()
@@ -1284,6 +1292,9 @@ fn clean_background(ctx: &Context) {
         .filter_map(|l| Some((l.env.clone(), l.session.clone(), idle_since(l)?)))
         .collect();
     for (env, session, since) in idle {
+        if super::browser_view::held(&session) {
+            continue;
+        }
         // 列出程序要等容器引擎：在鎖外執行，之後再確認仍閒置
         let jobs = background_jobs(ctx, &env, &session);
         let still = {
@@ -1408,20 +1419,29 @@ pub fn stop(chat: &str, reason: Option<&str>) -> bool {
         // 剛開始、還沒登記：登記時停止
         return match rt.starting.get_mut(chat) {
             Some(s) => {
-                s.get_or_insert(why);
+                if stop_applies(s.as_deref(), &why) {
+                    *s = Some(why);
+                }
                 true
             }
             None => false,
         };
     };
-    if l.stop.is_none() {
+    if stop_applies(l.stop.as_ref().map(|(w, _)| w.as_str()), &why) {
         l.stop = Some((why, Instant::now()));
         let _ = l.child.kill();
     }
     true
 }
 
+/// 以先到的停止原因為準；主對話停止後你也按了停止時算你停止的 (排入的訊息一併清除)
+fn stop_applies(old: Option<&str>, new: &str) -> bool {
+    old.is_none_or(|o| o == STOPPED_BY_COORDINATOR && new == STOPPED_BY_USER)
+}
+
 pub const STOPPED_BY_USER: &str = "stopped by the user";
+/// 主對話以 `stop_thread` 停止 Thread：同使用者停止 (回到閒置、不自動接續)，但你排入的訊息留著
+pub const STOPPED_BY_COORDINATOR: &str = "stopped by the coordinator chat";
 
 /// 回合結束的結果 (取走後就不再保留)
 pub fn take_outcome(chat: &str, turn: i64) -> Option<Outcome> {
@@ -1776,7 +1796,9 @@ fn tick(ctx: &Context) {
                     l.clock.ask();
                 }
             }
-            if l.stop.is_none() && stop_requested(&ctx.home, &l.chat) {
+            if stop_applies(l.stop.as_ref().map(|(w, _)| w.as_str()), STOPPED_BY_USER)
+                && stop_requested(&ctx.home, &l.chat)
+            {
                 l.stop = Some((STOPPED_BY_USER.to_string(), Instant::now()));
                 let _ = l.child.kill();
             }
@@ -1886,9 +1908,10 @@ fn finish(ctx: &Context, mut l: Live) {
     };
     let stopped = l.stop.as_ref().map(|(why, _)| why.clone());
     let user_stop = stopped.as_deref() == Some(STOPPED_BY_USER);
-    // 使用者停止 → idle；正常結束 → idle；其他 → failed
+    let parent_stop = stopped.as_deref() == Some(STOPPED_BY_COORDINATOR);
+    // 使用者、主對話停止 → idle；正常結束 → idle；其他 → failed
     let error = match (&stopped, ended) {
-        (Some(_), _) if user_stop => None,
+        (Some(_), _) if user_stop || parent_stop => None,
         (Some(why), _) => Some(why.clone()),
         // 清理背景工作而結束的：回合本身早已正常結束
         (None, Some(false)) if ok_exit || l.cleaned.is_some() => None,
@@ -1914,6 +1937,16 @@ fn finish(ctx: &Context, mut l: Live) {
             dlog!("chat {}: {}", l.chat, sanitize::terminal_safe(&e.0));
         }
         events.push(turn_end(STOPPED_BY_USER, false));
+    } else if parent_stop {
+        // 同使用者停止，但你排入的訊息與待確認的回答不是主對話的：留著，照常送出 (主對話排入的由 `stop_thread` 先取消)
+        let cleared = Store::open(&ctx.home).and_then(|store| {
+            store.chat_clear_session(&l.chat)?;
+            store.confirm_turn_failed(&l.chat, l.turn)
+        });
+        if let Err(e) = cleared {
+            dlog!("chat {}: {}", l.chat, sanitize::terminal_safe(&e.0));
+        }
+        events.push(turn_end(STOPPED_BY_COORDINATOR, false));
     } else if let Some(e) = &error
         && ended.is_none_or(|failed| !failed || stopped.is_some())
     {
@@ -1934,7 +1967,7 @@ fn finish(ctx: &Context, mut l: Live) {
     }
     let _ = push(&ctx.home, &l.chat, l.turn, events);
     // 配額用完後續跑 (在改狀態與交給任務收尾之前：收尾看得到等待)
-    let end = if user_stop {
+    let end = if user_stop || parent_stop {
         super::quota_resume::End::UserStop
     } else if error.is_none() {
         super::quota_resume::End::Done
@@ -1960,6 +1993,7 @@ fn finish(ctx: &Context, mut l: Live) {
             (Some(_), _) => Transition::TurnFailed,
         };
         match store.chat_transition(&l.chat, t) {
+            Ok(c) if parent_stop => super::threads::on_coordinator_stop(&c.id),
             Ok(c) => super::threads::on_state(&store, &c, None),
             Err(e) => dlog!("chat {}: {}", l.chat, sanitize::terminal_safe(&e.0)),
         }
@@ -4915,6 +4949,28 @@ exit 1"#,
         assert!(runs[1].contains(&format!("--resume\n{}\n", c.id)));
     }
 
+    /// 給 agent 的 secret 沒有值：回合不開始，對話中說明是哪一個；補上後照常，而且開始前就遮蔽
+    #[test]
+    fn a_turn_needs_its_secrets() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f = fake(OK);
+        let e = f.cfg.environments.entry("default".into()).or_default();
+        e.secrets.insert("SENTRY_TOKEN".into(), String::new());
+        let c = new_chat(&f);
+        assert!(turn(&f, &c, "go").unwrap_err().0.contains("SENTRY_TOKEN"));
+        assert!(!f.args.exists(), "claude is not started");
+        let ev = events(&f, &c.id);
+        assert!(
+            ev.last().unwrap().text.as_deref().unwrap().contains("SENTRY_TOKEN"),
+            "{ev:?}"
+        );
+        let file = crate::secrets::env_file("default", "SENTRY_TOKEN");
+        crate::secrets::set(&f.ctx.home, &file, "agent-secret-0987").unwrap();
+        turn(&f, &c, "retry").unwrap();
+        settle(&f, &c.id);
+        assert_eq!(mask_fn("x agent-secret-0987"), "x [secret]");
+    }
+
     /// 使用者的文字與標題存入前遮蔽秘密
     #[test]
     fn user_text_and_titles_are_masked() {
@@ -5873,14 +5929,19 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         );
         drop(super::super::threads::take_queue(&s));
         // Thread 的回合帶 model 與 effort (另一個 session 設定檔)；Thread 內不帶任務的 clone、push 用它的任務
+        let recorded = || {
+            let start = Instant::now();
+            while !std::fs::read_to_string(&f.args).is_ok_and(|a| a.contains("---")) {
+                assert!(start.elapsed() < Duration::from_secs(10), "the turn did not start");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        // 主對話的回合記完參數才清掉：否則它剩下的部分會寫進新的檔案
+        recorded();
         let _ = std::fs::remove_file(&f.args);
         turn(&f, &th, "review it").unwrap();
         let ts = session_of(&tid);
-        let start = Instant::now();
-        while !std::fs::read_to_string(&f.args).is_ok_and(|a| a.contains("---")) {
-            assert!(start.elapsed() < Duration::from_secs(10), "the turn did not start");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        recorded();
         let args = std::fs::read_to_string(&f.args).unwrap();
         assert!(args.contains("--model\nopus\n"), "{args}");
         assert!(args.contains("/dev/session-effort-max.json"), "{args}");
@@ -6701,6 +6762,222 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         assert!(e.0.contains("WebUI"), "{}", e.0);
         stop(&c.id, None);
         settle(&f, &c.id);
+    }
+
+    /// stop_thread：取消還沒開始的一句、停止進行中的回合；停止後回到閒置，任務與你排入的訊息留著，可以再送下一句。
+    /// 你收到通知，主對話不另外被喚醒。繞過：別的 session、別的 IP、Thread 自己、不是自己開的、大小寫、路徑穿越、
+    /// 未知欄位、沒開指揮、不能指揮的 Agent、已封存
+    #[test]
+    fn a_coordinator_stops_its_thread() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f = coordinator_fake();
+        let s = Store::open(&f.ctx.home).unwrap();
+        let main = new_chat(&f);
+        turn(&f, &main, "split the work").unwrap();
+        let session = session_of(&main.id);
+        let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
+        let op = |cfg: &Config, agent: &str, session: &str, source: &str, name: &str, args: Value| {
+            let o = super::super::threads::Origin {
+                agent,
+                session,
+                source: Some(source),
+            };
+            // daemon 的請求各有自己的連線
+            super::super::threads::op(&Store::open(&f.ctx.home).unwrap(), &f.ctx.home, cfg, &o, name, args)
+        };
+        let lead = |name: &str, args: Value| op(&f.cfg, "main", &session, &ip, name, args);
+        let r = lead(
+            "spawn_thread",
+            json!({"agent": "dev", "text": "fix it", "title": "Fix"}),
+        )
+        .unwrap();
+        let tid = r["thread_id"].as_str().unwrap().to_string();
+        let id = json!({"thread_id": tid});
+        let notices = || -> i64 {
+            let text = r#"main stopped thread "Fix""#;
+            let db = rusqlite::Connection::open(f.ctx.home.path(crate::tasks::FILE)).unwrap();
+            db.query_row(
+                "SELECT COUNT(*) FROM notices WHERE kind = 'parent' AND agent = 'dev' AND text = ?1",
+                [text],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+
+        // 排入還沒開始：連同接著送的取消，之後也不會開始；你排入的留著
+        lead("message_thread", json!({"thread_id": tid, "text": "and this"})).unwrap();
+        s.inbox_add(&tid, "mine", None).unwrap();
+        let kept = || -> Vec<String> { s.inbox(&tid).unwrap().into_iter().map(|m| m.text).collect() };
+        assert_eq!(kept(), ["and this", "mine"]);
+        let r = lead("stop_thread", id.clone()).unwrap();
+        assert_eq!((&r["state"], &r["stopped"]), (&json!("idle"), &json!(true)));
+        assert!(s.thread_queue().unwrap().is_empty());
+        assert_eq!(kept(), ["mine"]);
+        s.inbox_remove(&tid, s.inbox(&tid).unwrap()[0].id).unwrap();
+        let e = s.chat_start_turn(&tid, true).unwrap_err();
+        assert!(e.0.contains("cancelled"), "{}", e.0);
+        assert_eq!((s.chat(&tid).unwrap().unwrap().turn, notices()), (0, 1));
+        // 沒有回合可以停
+        let e = lead("stop_thread", id.clone()).unwrap_err();
+        assert!(e.0.contains("no turn to stop"), "{}", e.0);
+
+        // 進行中的回合
+        lead("message_thread", json!({"thread_id": tid, "text": "again"})).unwrap();
+        drop(super::super::threads::take_queue(&s));
+        let t = s.chat(&tid).unwrap().unwrap();
+        turn(&f, &t, "again").unwrap();
+        let ts = session_of(&tid);
+        let mut off = f.cfg.clone();
+        off.agents.get_mut("main").unwrap().modes.clear();
+        let mut narrow = f.cfg.clone();
+        narrow.agents.get_mut("main").unwrap().coordinates.clear();
+        for (cfg, agent, sess, src, args) in [
+            (&f.cfg, "main", "0123456789abcdef", ip.as_str(), id.clone()),
+            (&f.cfg, "main", session.as_str(), "10.0.0.9", id.clone()),
+            (&f.cfg, "other", session.as_str(), ip.as_str(), id.clone()),
+            (&f.cfg, "dev", ts.as_str(), ip.as_str(), id.clone()),
+            (
+                &f.cfg,
+                "main",
+                session.as_str(),
+                ip.as_str(),
+                json!({"thread_id": main.id}),
+            ),
+            (
+                &f.cfg,
+                "main",
+                session.as_str(),
+                ip.as_str(),
+                json!({"thread_id": tid.to_uppercase()}),
+            ),
+            (
+                &f.cfg,
+                "main",
+                session.as_str(),
+                ip.as_str(),
+                json!({"thread_id": format!("../{tid}")}),
+            ),
+            (
+                &f.cfg,
+                "main",
+                session.as_str(),
+                ip.as_str(),
+                json!({"thread_id": tid, "tree": true}),
+            ),
+            (&off, "main", session.as_str(), ip.as_str(), id.clone()),
+            (&narrow, "main", session.as_str(), ip.as_str(), id.clone()),
+        ] {
+            assert!(
+                op(cfg, agent, sess, src, "stop_thread", args.clone()).is_err(),
+                "{agent} {src} {args}"
+            );
+        }
+        assert!(
+            rt().live.iter().any(|l| l.chat == tid && l.stop.is_none()),
+            "still running"
+        );
+        s.inbox_add(&tid, "from the user", None).unwrap();
+        lead("message_thread", json!({"thread_id": tid, "text": "late order"})).unwrap();
+        let r = std::thread::scope(|sc| {
+            let h = sc.spawn(|| lead("stop_thread", id.clone()));
+            while !h.is_finished() {
+                tick(&f.ctx);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            h.join().unwrap().unwrap()
+        });
+        assert_eq!((&r["state"], &r["stopped"]), (&json!("idle"), &json!(true)));
+        assert!(!running(&tid) && running(&main.id));
+        let end = events(&f, &tid).pop().unwrap();
+        assert_eq!(
+            (end.kind.as_str(), end.text.as_deref(), end.error),
+            ("turn_end", Some(STOPPED_BY_COORDINATOR), false)
+        );
+        // 之後決定的核准不自動接續；你排入的訊息留著；任務不變；主對話沒有通知，你有
+        assert!(s.chat_last_session(&tid).unwrap().is_none());
+        assert_eq!(kept(), ["from the user"]);
+        let task = s.chat(&tid).unwrap().unwrap().task_id.unwrap();
+        assert_eq!(s.get(task).unwrap().unwrap().status, crate::tasks::Status::Claimed);
+        assert!(s.wakes_pending(&main.id).unwrap().is_empty());
+        assert_eq!(notices(), 2);
+        let log: String = std::fs::read_dir(f.ctx.home.path(crate::audit::HOST_DIR))
+            .unwrap()
+            .flatten()
+            .map(|e| std::fs::read_to_string(e.path()).unwrap())
+            .collect();
+        assert_eq!(log.matches(r#""action":"stop""#).count(), 2, "{log}");
+        // 回合已結束、主對話的訊息還沒成為下一個回合：取消，之後也排不進去
+        s.inbox_add(&tid, "too late", Some("main")).unwrap();
+        let stale = s.inbox(&tid).unwrap();
+        let r = lead("stop_thread", id.clone()).unwrap();
+        assert_eq!((&r["state"], &r["stopped"]), (&json!("idle"), &json!(true)));
+        assert_eq!((kept(), notices()), (vec!["from the user".to_string()], 3));
+        let late: Vec<_> = stale.iter().filter(|m| m.sender.is_some()).collect();
+        assert!(s.thread_enqueue_late(&f.cfg.agents, &tid, &late, "main").is_err());
+        assert!(s.thread_queue().unwrap().is_empty());
+        // 排入的一句剛開始 (佇列還沒刪除)：停止的是那個回合，不當成取消
+        s.inbox_remove(&tid, s.inbox(&tid).unwrap()[0].id).unwrap();
+        lead("message_thread", json!({"thread_id": tid, "text": "more"})).unwrap();
+        s.chat_start_turn(&tid, true).unwrap();
+        let (cancelled, told, now) = s.thread_cancel_queued(&tid).unwrap();
+        assert_eq!((cancelled, told, now.state), (false, false, State::Running));
+        s.chat_transition(&tid, Transition::TurnDone).unwrap();
+        drop(super::super::threads::take_queue(&s));
+        // 等配額重置後續跑：取消等待；續跑正在開始 (已標為 resumed) 時沒有停到，不說停了
+        let now = crate::time::now_ms();
+        let wait = |resumed: bool| {
+            s.quota_wait_put(&crate::tasks::quota_waits::Wait {
+                chat: tid.clone(),
+                agent: "dev".into(),
+                window: crate::tasks::quota_waits::Window::FiveHour,
+                reset_at: (now / 1000) as u64 + 3600,
+                resume_ms: now + 3_600_000,
+                attempts: 1,
+                source: crate::tasks::quota_waits::SOURCE_LIMIT.into(),
+                note: None,
+                task_id: None,
+                resumed,
+                created_ms: now,
+            })
+            .unwrap();
+        };
+        wait(false);
+        let r = lead("stop_thread", id.clone()).unwrap();
+        assert_eq!(r["stopped"], true);
+        assert!(s.quota_wait(&tid).unwrap().is_none());
+        wait(true);
+        assert!(lead("stop_thread", id.clone()).is_err());
+        assert!(s.quota_wait(&tid).unwrap().is_some());
+        s.quota_wait_remove(&tid).unwrap();
+        // 可以再送下一句、封存；封存後不能停
+        lead("message_thread", json!({"thread_id": tid, "text": "other way"})).unwrap();
+        lead("stop_thread", id.clone()).unwrap();
+        lead("close_thread", id.clone()).unwrap();
+        assert!(lead("stop_thread", id.clone()).is_err());
+
+        // 主對話停止後你也按了停止：算你停止的，排入的訊息清除
+        f.cfg.agents.get_mut("main").unwrap().coordinates.clear();
+        let c = new_chat(&f);
+        turn(&f, &c, "go").unwrap();
+        s.inbox_add(&c.id, "queued", None).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(stop(&c.id, Some(STOPPED_BY_COORDINATOR)) && stop(&c.id, None));
+        assert!(stop(&c.id, Some(STOPPED_BY_COORDINATOR)));
+        settle(&f, &c.id);
+        assert!(s.inbox(&c.id).unwrap().is_empty());
+        // 程序還沒登記時也一樣；`uran chat stop` 同樣蓋過主對話的停止
+        rt().starting.insert(c.id.clone(), None);
+        assert!(stop(&c.id, Some(STOPPED_BY_COORDINATOR)) && stop(&c.id, None));
+        assert!(stop(&c.id, Some(STOPPED_BY_COORDINATOR)));
+        let why = rt().starting.remove(&c.id).flatten();
+        assert_eq!(why.as_deref(), Some(STOPPED_BY_USER));
+        turn(&f, &c, "go").unwrap();
+        assert!(stop(&c.id, Some(STOPPED_BY_COORDINATOR)));
+        std::fs::write(chats::stop_path(&f.ctx.home, &c.id).unwrap(), "").unwrap();
+        settle(&f, &c.id);
+        assert_eq!(events(&f, &c.id).pop().unwrap().text.as_deref(), Some(STOPPED_BY_USER));
+        stop(&main.id, None);
+        settle(&f, &main.id);
     }
 
     /// 主對話排入的一句還沒開始時，使用者的回合不能先開始 (不會蓋掉排入的那句)；排入的那句照常開始

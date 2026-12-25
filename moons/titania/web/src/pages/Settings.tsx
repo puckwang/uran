@@ -36,6 +36,7 @@ import { PermissionRules } from "./SettingsPermissions";
 import { Registries } from "./SettingsUpkeep";
 import { useSelection } from "../lib/useSelection";
 import { useSort } from "../lib/sort";
+import { PackageName } from "../components/PackageName";
 import { checkDomain, checkPackage, isEcosystem, splitPort } from "../lib/validate";
 
 const SECTIONS: { id: SettingsSection; label: string; sub?: boolean }[] = [
@@ -375,7 +376,7 @@ function Packages() {
                     <Txt value={p.ecosystem} />
                   </td>
                   <td className="mono">
-                    <Txt value={p.name} />
+                    <PackageName eco={p.ecosystem} name={p.name} />
                   </td>
                   <td>{p.name.includes("*") ? <span className="tag warn">萬用字元</span> : "精確"}</td>
                 </tr>
@@ -792,7 +793,7 @@ function LearnReview({ review, busy, onApply, onDiscard, onCancel }: { review: L
                     <Txt value={ecoLabel(c.ecosystem)} />
                   </td>
                   <td className="mono pk-col-name" title={clean(c.name)}>
-                    <Txt value={c.name} />
+                    <PackageName eco={c.ecosystem} name={c.name} />
                   </td>
                   <ListCell items={c.versions} className="mono pk-col-ver" />
                   <td className="num">
@@ -805,7 +806,7 @@ function LearnReview({ review, busy, onApply, onDiscard, onCancel }: { review: L
                   <td>
                     {isRisky(c) && (
                       <span className="chip warn pk-risk">
-                        疑似 typosquat：像 <Txt className="mono" value={c.similar_to} />
+                        疑似 typosquat：像 <PackageName className="mono" eco={c.ecosystem} name={c.similar_to ?? ""} />
                       </span>
                     )}
                     {unaffected.length > 0 && (

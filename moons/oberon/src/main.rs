@@ -29,6 +29,11 @@ fn env(name: &str, default: &str) -> String {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // 在收到 token 之前 (`control` 也轉送 token)：git 與掃描程序是同一個 uid。做不到就不啟動 (fail closed)
+    if let Err(e) = oberon::sinks::protect_memory() {
+        eprintln!("oberon: {e}");
+        return ExitCode::from(2);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let res = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["serve"] | [] => serve(false).await,

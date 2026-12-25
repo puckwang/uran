@@ -435,6 +435,8 @@ pub enum Op {
     SshScan(crate::ssh::SshScan),
     SshAdd(crate::ssh::SshAdd),
     SshRemove(crate::ssh::SshRemove),
+    EnvSecretsSet(crate::env_secrets::EnvSecretSet),
+    EnvSecretsUnset(crate::env_secrets::EnvSecretUnset),
     EnvClaudeSet(EnvClaudeSet),
     EnvClaudeEdit(EnvClaudeEdit),
     EnvClaudeEditStop(ByName),
@@ -504,6 +506,10 @@ pub enum Op {
     ChatsImage(ChatImageRead),
     /// 瀏覽器畫面：最新的一張
     ChatsBrowser(BrowserRead),
+    /// 接手瀏覽器 (放寬：以使用者的操作代替 Agent) 或交還
+    ChatsBrowserHold(crate::chats::BrowserHold),
+    /// 接手時的滑鼠與鍵盤：內容可能是密碼，不寫稽核與 log
+    ChatsBrowserInput(crate::chats::BrowserInput),
     /// 主對話的所有 Thread (`docs/web/threads.md`)
     ChatsThreads(ChatById),
     /// 開始對話、送出下一句 (放寬：在 Tool 權限內指揮 Agent)
@@ -632,6 +638,8 @@ impl Op {
             Op::SshScan(_) => "ssh.scan",
             Op::SshAdd(_) => "ssh.add",
             Op::SshRemove(_) => "ssh.remove",
+            Op::EnvSecretsSet(_) => "env_secrets.set",
+            Op::EnvSecretsUnset(_) => "env_secrets.unset",
             Op::EnvClaudeSet(_) => "environments.claude_set",
             Op::EnvClaudeEdit(_) => "environments.claude_edit",
             Op::EnvClaudeEditStop(_) => "environments.claude_edit_stop",
@@ -677,6 +685,8 @@ impl Op {
             Op::ChatsDiff(_) => "chats.diff",
             Op::ChatsImage(_) => "chats.image",
             Op::ChatsBrowser(_) => "chats.browser",
+            Op::ChatsBrowserHold(_) => "chats.browser_hold",
+            Op::ChatsBrowserInput(_) => "chats.browser_input",
             Op::ChatsThreads(_) => "chats.threads",
             Op::ChatsStart(_) => "chats.start",
             Op::ChatsSend(_) => "chats.send",
@@ -782,6 +792,7 @@ impl Op {
                 | Op::TasksDraftDelete(_)
                 | Op::ChatsStart(_)
                 | Op::ChatsSend(_)
+                | Op::ChatsBrowserHold(_)
                 | Op::ChatsStop(_)
                 | Op::ChatsResumeNow(_)
                 | Op::ChatsResumeCancel(_)
@@ -801,6 +812,8 @@ impl Op {
                 | Op::FlowsAct(_)
                 | Op::SshAdd(_)
                 | Op::SshRemove(_)
+                | Op::EnvSecretsSet(_)
+                | Op::EnvSecretsUnset(_)
                 | Op::ConfirmationsAct(_)
                 | Op::ConfirmationsChange(_)
                 | Op::UpstreamsAdd(_)
@@ -915,6 +928,8 @@ impl Op {
             Op::SshScan(a) => serde_json::to_value(a),
             Op::SshAdd(a) => serde_json::to_value(a),
             Op::SshRemove(a) => serde_json::to_value(a),
+            Op::EnvSecretsSet(a) => serde_json::to_value(a),
+            Op::EnvSecretsUnset(a) => serde_json::to_value(a),
             Op::EnvClaudeSet(a) => serde_json::to_value(a),
             Op::EnvClaudeEdit(a) => serde_json::to_value(a),
             Op::EnvClaudeEditStop(a) => serde_json::to_value(a),
@@ -958,6 +973,8 @@ impl Op {
             Op::ChatsDiff(a) => serde_json::to_value(a),
             Op::ChatsImage(a) => serde_json::to_value(a),
             Op::ChatsBrowser(a) => serde_json::to_value(a),
+            Op::ChatsBrowserHold(a) => serde_json::to_value(a),
+            Op::ChatsBrowserInput(a) => serde_json::to_value(a),
             Op::ChatsStart(a) => serde_json::to_value(a),
             Op::ChatsSend(a) => serde_json::to_value(a),
             Op::ChatsStop(a)
@@ -1121,6 +1138,8 @@ impl Request {
             "ssh.scan" => Op::SshScan(args(raw.args).map_err(|e| (Some(id), e))?),
             "ssh.add" => Op::SshAdd(args(raw.args).map_err(|e| (Some(id), e))?),
             "ssh.remove" => Op::SshRemove(args(raw.args).map_err(|e| (Some(id), e))?),
+            "env_secrets.set" => Op::EnvSecretsSet(args(raw.args).map_err(|e| (Some(id), e))?),
+            "env_secrets.unset" => Op::EnvSecretsUnset(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_set" => Op::EnvClaudeSet(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_edit" => Op::EnvClaudeEdit(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_edit_stop" => Op::EnvClaudeEditStop(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1166,6 +1185,8 @@ impl Request {
             "chats.diff" => Op::ChatsDiff(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.image" => Op::ChatsImage(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.browser" => Op::ChatsBrowser(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.browser_hold" => Op::ChatsBrowserHold(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.browser_input" => Op::ChatsBrowserInput(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.threads" => Op::ChatsThreads(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.start" => Op::ChatsStart(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.send" => Op::ChatsSend(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1406,6 +1427,12 @@ pub struct AgentView {
     /// 頭像的圖示 (`agents::AGENT_ICONS`)；`None` 為名稱的第一個字
     #[serde(default)]
     pub icon: Option<String>,
+    /// 頭像的顏色 (`agents::AGENT_COLORS`)；`None` 為由名稱決定
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// 頭像只有圖示、沒有底色
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub icon_only: bool,
     /// 工作模式 (`agents::MODES`)；空為只有對話 (`configured: false` 時一律空)。工作模式總覽與「有沒有 Agent 開任務佇列」都看這個
     #[serde(default)]
     pub modes: Vec<String>,
@@ -1418,6 +1445,9 @@ pub struct AgentView {
     /// effort (`agents::EFFORTS`)；`None` 為 Claude Code 的預設
     #[serde(default)]
     pub effort: Option<String>,
+    /// 開了遠端控制 (`agents.<名稱>.remote`) 時的狀態
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<crate::agents::RemoteView>,
 }
 
 fn one_u8() -> u8 {

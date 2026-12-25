@@ -261,7 +261,7 @@ test("Environment：設定裡的獨立頁面、每個 Environment 的卡片；�
   await bar.getByRole("button", { name: "刪除環境" }).click();
   const confirm = page.getByRole("dialog", { name: "刪除環境" });
   await expect(confirm.locator(".lz-warn")).toHaveText("刪除環境 data？");
-  await expect(confirm.locator(".risk-facts")).toContainText("永久轉送一併移除");
+  await expect(confirm.locator(".risk-facts")).toContainText("永久轉送、Agent 的 Secret一併移除");
   await confirm.getByRole("button", { name: "取消" }).click();
   await bar.getByRole("button", { name: "刪除環境" }).click();
   // 要輸入名稱才能刪除 (取消後重開為空白)

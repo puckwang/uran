@@ -1,4 +1,4 @@
-//! 用量分析頁的彙總 (`usage.get`)：範圍內各 session、model、tool 的 token 與金額 (hook 回報的 `usage`)。
+//! 用量分析頁的彙總 (`usage.get`)：範圍內各 session、model、tool、skill 的 token 與金額 (hook 回報的 `usage`)。
 //! 金額由 token × 單價計算 ([`crate::pricing`])；`kind = cost` 的列 (result 的累計值) 不算。
 
 use std::collections::BTreeMap;
@@ -25,6 +25,19 @@ pub struct SessionStat {
     pub tool_failures: u64,
 }
 
+/// 一個 Agent 在範圍內用一個 skill 的次數
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SkillStat {
+    pub agent: String,
+    pub skill: String,
+    /// 全部的次數 (含 `typed` 與 `failures`)
+    pub count: u64,
+    /// 其中使用者輸入 `/名稱` 用的
+    pub typed: u64,
+    pub failures: u64,
+    pub last_ms: i64,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct UsageStats {
     /// 每格的 token
@@ -37,10 +50,13 @@ pub struct UsageStats {
     pub models: Vec<(String, Tokens, f64)>,
     /// (tool, 次數, 失敗)，次數多的在前
     pub tools: Vec<(String, u64, u64)>,
+    /// 每個 Agent 的每個 skill 一筆，次數多的在前，最多 [`MAX_SKILLS`] 筆
+    pub skills: Vec<SkillStat>,
 }
 
 pub const MAX_SESSIONS: usize = 200;
 pub const MAX_TOOLS: usize = 50;
+pub const MAX_SKILLS: usize = 200;
 
 fn add(t: &mut Tokens, x: &Tokens) {
     t.input += x.input;
@@ -93,6 +109,34 @@ impl Store {
                 |r| r.get(0),
             )
             .map_err(|e| self.db(e))
+    }
+
+    /// 這個 Claude Code session 曾經以別的 uran session 回報過 (例如終端機的 `uran agent`)
+    pub fn usage_from_other(&self, agent: &str, claude_session: &str, session: &str) -> Result<bool> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM usage WHERE agent = ?1 AND claude_session = ?2 AND session <> ?3)",
+                params![agent, claude_session, session],
+                |r| r.get(0),
+            )
+            .map_err(|e| self.db(e))
+    }
+
+    /// `agent` 的這些 uran session (Remote Control 的 server) 之下的 Claude Code session 與最後回報的時間，新的在前
+    pub fn claude_sessions_of(&self, agent: &str, sessions: &[String], limit: usize) -> Result<Vec<(String, i64)>> {
+        let ids = serde_json::to_string(sessions).unwrap_or_else(|_| "[]".into());
+        let mut q = self
+            .conn
+            .prepare(
+                "SELECT claude_session, MAX(ts_ms) AS last FROM usage
+                 WHERE agent = ?1 AND session IN (SELECT value FROM json_each(?2)) AND claude_session IS NOT NULL
+                 GROUP BY claude_session ORDER BY last DESC LIMIT ?3",
+            )
+            .map_err(|e| self.db(e))?;
+        let rows = q
+            .query_map(params![agent, ids, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| self.db(e))?;
+        rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
     }
 
     /// `agent` 有這個 session (Claude Code 的 session id，沒有時為 uran 的) 的用量紀錄 (`usage.session` 只讀這些 session 的紀錄檔)
@@ -167,11 +211,12 @@ impl Store {
         let mut sessions: BTreeMap<(String, String), SessionStat> = BTreeMap::new();
         let mut models: BTreeMap<String, (Tokens, f64)> = BTreeMap::new();
         let mut tools: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+        let mut skills: BTreeMap<(String, String), SkillStat> = BTreeMap::new();
         let mut q = self
             .conn
             .prepare(
                 "SELECT ts_ms, agent, COALESCE(claude_session, session), kind, tool, model, input_tokens, output_tokens, cache_read_tokens,
-                        cache_creation_tokens, cache_creation_1h_tokens
+                        cache_creation_tokens, cache_creation_1h_tokens, skill
                  FROM usage WHERE ts_ms >= ?1 AND ts_ms < ?2 AND kind != 'cost' AND (?3 IS NULL OR agent = ?3)
                  ORDER BY ts_ms",
             )
@@ -193,11 +238,25 @@ impl Store {
                         cache_creation: n(9)?,
                         cache_creation_1h: n(10)?,
                     },
+                    r.get::<_, Option<String>>(11)?,
                 ))
             })
             .map_err(|e| self.db(e))?;
         for row in rows {
-            let (ts, agent, session, kind, tool, model, t) = row.map_err(|e| self.db(e))?;
+            let (ts, agent, session, kind, tool, model, t, skill) = row.map_err(|e| self.db(e))?;
+            if let Some(skill) = skill {
+                let k = skills
+                    .entry((agent.clone(), skill.clone()))
+                    .or_insert_with(|| SkillStat {
+                        agent: agent.clone(),
+                        skill,
+                        ..SkillStat::default()
+                    });
+                k.count += 1;
+                k.typed += u64::from(kind == "skill");
+                k.failures += u64::from(kind == "tool_failure");
+                k.last_ms = ts;
+            }
             let s = sessions
                 .entry((agent.clone(), session.clone()))
                 .or_insert_with(|| SessionStat {
@@ -252,6 +311,10 @@ impl Store {
         out.tools = tools.into_iter().map(|(t, (c, f))| (t, c, f)).collect();
         out.tools.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         out.tools.truncate(MAX_TOOLS);
+        out.skills = skills.into_values().collect();
+        // 同次數時維持名稱的順序
+        out.skills.sort_by_key(|s| std::cmp::Reverse(s.count));
+        out.skills.truncate(MAX_SKILLS);
         Ok(out)
     }
 }
@@ -338,6 +401,51 @@ mod tests {
             [("claude-opus-5-5", 2000), ("claude-sonnet-5-5", 410), ("mystery", 0)]
         );
         assert_eq!(st.tools, [("Read".to_string(), 2, 1)]);
+    }
+
+    /// skill：Agent 以 Skill tool 用的 (含失敗) 與使用者輸入 `/名稱` 的，依 Agent 分開；只算範圍內的
+    #[test]
+    fn skills_are_counted_per_agent() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open_at(&d.path().join("t.db"), None).unwrap();
+        for (ts, agent, kind, tool, skill) in [
+            (99, "dev", "skill", None, "pdf"), // 範圍外
+            (100, "dev", "tool", Some("Skill"), "pdf"),
+            (110, "dev", "skill", None, "pdf"),
+            (120, "dev", "tool_failure", Some("Skill"), "pdf"),
+            (130, "ops", "skill", None, "pdf"),
+            (140, "ops", "tool", Some("Skill"), "docs:write"),
+            (200, "dev", "skill", None, "pdf"), // 範圍外 (結尾不含)
+        ] {
+            s.conn
+                .execute(
+                    "INSERT INTO usage (ts_ms, agent, session, kind, tool, skill) VALUES (?1, ?2, 'a', ?3, ?4, ?5)",
+                    params![ts, agent, kind, tool, skill],
+                )
+                .unwrap();
+        }
+        let got = |agent| -> Vec<(String, String, u64, u64, u64, i64)> {
+            s.usage_stats(100, 100, 100, agent)
+                .unwrap()
+                .skills
+                .into_iter()
+                .map(|k| (k.agent, k.skill, k.count, k.typed, k.failures, k.last_ms))
+                .collect()
+        };
+        let row = |a: &str, k: &str, c, t, f, l| (a.to_string(), k.to_string(), c, t, f, l);
+        assert_eq!(
+            got(None),
+            [
+                row("dev", "pdf", 3, 1, 1, 120),
+                row("ops", "docs:write", 1, 0, 0, 140),
+                row("ops", "pdf", 1, 1, 0, 130)
+            ]
+        );
+        assert_eq!(got(Some("dev")), [row("dev", "pdf", 3, 1, 1, 120)]);
+        // 使用者輸入的不是 tool 呼叫
+        let st = s.usage_stats(100, 100, 100, None).unwrap();
+        assert_eq!(st.tools, [("Skill".to_string(), 3, 1)]);
+        assert_eq!(st.sessions.iter().map(|x| x.tools).sum::<u64>(), 3);
     }
 
     /// 超過上限時只列 token 最多的，總數與各 model 的合計仍含全部

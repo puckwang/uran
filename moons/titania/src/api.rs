@@ -21,6 +21,7 @@ use uran_web_proto::admin::{
     WebSuppressed, WebView,
 };
 use uran_web_proto::dashboard::{DashboardView, QuotaView};
+use uran_web_proto::env_secrets::{EnvSecretSet, check_name};
 use uran_web_proto::registry::UpstreamView;
 use uran_web_proto::review::{
     ApprovalFull, DraftDelete, DraftIds, DraftList, DraftPublish, KeyWarning, Published, ReplyText, ReplyView,
@@ -1119,6 +1120,9 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             }
         }
         Route::SshRemove => write_op!(Op::SshRemove(try_parse!(structure(body)))),
+        // 值只在這個請求的記憶體中：不記錄、不回傳
+        Route::EnvSecretsSet => write_op!(Op::EnvSecretsSet(try_parse!(env_secret_set(body)))),
+        Route::EnvSecretsUnset => write_op!(Op::EnvSecretsUnset(try_parse!(structure(body)))),
         Route::EnvClaudeSave => {
             let args: ag::EnvClaudeSet = try_parse!(structure(body));
             match core.call::<ag::ClaudeSaved>(user, Op::EnvClaudeSet(args)).await {
@@ -1362,6 +1366,15 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             }
         }
         Route::ChatsSend => write_op!(Op::ChatsSend(try_parse!(structure(body)))),
+        Route::ChatsBrowserHold => write_op!(Op::ChatsBrowserHold(try_parse!(structure(body)))),
+        // 不改變總覽，也不記內容
+        Route::ChatsBrowserInput => match core
+            .call_raw(user, Op::ChatsBrowserInput(try_parse!(structure(body))))
+            .await
+        {
+            Ok(_) => ok(),
+            Err(e) => core_error(e),
+        },
         Route::ChatsStop => write_op!(Op::ChatsStop(try_parse!(structure(body)))),
         Route::ChatsResumeNow => write_op!(Op::ChatsResumeNow(try_parse!(structure(body)))),
         Route::ChatsResumeCancel => write_op!(Op::ChatsResumeCancel(try_parse!(structure(body)))),
@@ -1747,6 +1760,21 @@ struct RawConfigSet {
 struct RawChange {
     key: String,
     value: serde_json::Value,
+}
+
+/// 格式不符時另外檢查名稱，說明系統保留的名稱；接受與否仍以嚴格解析為準。錯誤不含輸入的內容
+fn env_secret_set(body: &[u8]) -> Result<EnvSecretSet, Invalid> {
+    #[derive(Deserialize)]
+    struct Named {
+        name: String,
+    }
+    structure(body).map_err(|e| {
+        let name = structure::<Named>(body).ok();
+        match name.map(|n| check_name(&n.name)) {
+            Some(Err(reason)) => Invalid { field: "name", reason },
+            _ => e,
+        }
+    })
 }
 
 /// `{"changes":[{"key","value"}]}`：先逐欄交給 proto 找出錯的欄位 (鍵 → `key`、值 → `value`)，
