@@ -633,6 +633,23 @@ async fn control_channel_init_comment_and_events() {
         let v = call(&mut cw, &mut cr, bad).await;
         assert_eq!((v["id"].as_u64(), v["ok"].as_bool()), (Some(4), Some(false)), "{bad}");
     }
+    // 給 agent 的 secret 很多時 push 仍可用 (一行放得下)；超過時說明原因
+    let digest = json!({"len": 4095, "rk": u32::MAX, "sha256": "a".repeat(64)});
+    for (n, refused) in [(6000, false), (6001, true)] {
+        let v = call(
+            &mut cw,
+            &mut cr,
+            &json!({"id": 4, "op": "push", "args": {"agent": "main", "project_id": 7, "repo": "r", "branch": "uran/x",
+                "secret_digests": vec![&digest; n], "allow_ci": false}})
+            .to_string(),
+        )
+        .await;
+        let e = v["error"].as_str().unwrap();
+        assert!(
+            e != "invalid arguments" && e.contains("too many secrets") == refused,
+            "{n}: {e}"
+        );
+    }
     let v = call(
         &mut cw,
         &mut cr,

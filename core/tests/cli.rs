@@ -614,6 +614,59 @@ fn cli_loosenings_are_audited() {
     assert!(l.contains("\"loosening\":false"), "{l}");
 }
 
+/// `uran env secret`：值只從 stdin 進來，不出現在輸出、設定與稽核；不能用的名稱在讀值之前就拒絕
+#[test]
+fn env_secrets_are_set_from_stdin_and_never_shown() {
+    let e = env();
+    let secret = |args: &[&str], stdin: Option<&str>| {
+        let args: Vec<&str> = ["env", "secret"].iter().chain(args).copied().collect();
+        let out = run(&e, &e.home, &args, stdin);
+        assert!(!format!("{}{}", stdout(&out), stderr(&out)).contains("0123456789"));
+        out
+    };
+    let set = ["set", "default", "SENTRY_TOKEN"];
+    let out = secret(
+        &[&set[..], &["--about", "read-only"]].concat(),
+        Some("sntrys-0123456789\n"),
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    let out = secret(&["set", "default", "GITLAB_TOKEN"], Some("token-0123456789"));
+    assert!(stderr(&out).contains("without uran's approvals"), "{}", stderr(&out));
+    // 省略 --about 時說明不變
+    assert!(secret(&set, Some("sntrys-0123456789-new")).status.success());
+    let list = stdout(&secret(&["list", "default"], None));
+    assert!(list.contains("SENTRY_TOKEN") && list.contains("read-only"), "{list}");
+    let file = e.uran.join("secrets/env-default.SENTRY_TOKEN");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "sntrys-0123456789-new\n");
+    for (args, value) in [
+        (["set", "default", "PATH"], "0123456789"),
+        (["set", "default", "https_proxy"], "0123456789"),
+        (["set", "default", "../github"], "0123456789"),
+        (["set", "missing", "SENTRY_TOKEN"], "0123456789"),
+        (["set", "../x", "SENTRY_TOKEN"], "0123456789"),
+        (["set", "default", "SHORT"], "0123456"),
+        (["set", "default", "TWO_LINES"], "0123456789\n0123456789"),
+        (["unset", "default", "MISSING"], ""),
+    ] {
+        assert_eq!(secret(&args, Some(value)).status.code(), Some(2), "{args:?}");
+    }
+    // 其他指令不能繞過規則直接寫檔
+    let out = run(&e, &e.home, &["secret", "set", "env-default.PATH"], Some("0123456789"));
+    assert_eq!(out.status.code(), Some(2));
+    let out = run(&e, &e.home, &["secret", "unset", "env-default.SENTRY_TOKEN"], None);
+    assert!(stderr(&out).contains("uran env secret unset"), "{}", stderr(&out));
+    assert!(file.exists());
+    assert!(secret(&["unset", "default", "SENTRY_TOKEN"], None).status.success());
+    assert!(!file.exists());
+    let toml = std::fs::read_to_string(e.uran.join("settings.toml")).unwrap();
+    let log = audit_text(&e);
+    assert!(!toml.contains("0123456789") && !toml.contains("SENTRY_TOKEN"), "{toml}");
+    assert!(
+        !log.contains("0123456789") && log.contains("environments.default.secrets"),
+        "{log}"
+    );
+}
+
 /// `uran claude add`、`remove`：與 WebUI 相同的稽核 (含本機路徑的來源)；別的程序持有全域鎖時等它放開才寫入
 #[test]
 fn claude_changes_are_audited_and_wait_for_the_lock() {

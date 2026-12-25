@@ -30,11 +30,13 @@ export function wideAdditions(before: EnvLists, after: EnvLists): string[] {
 /** 列出的項目最多幾個 */
 const MAX_LISTED = 5;
 
+type MoveEnv = EnvLists & Pick<EnvironmentView, "name" | "ssh" | "secrets">;
+
 /**
  * Agent 從 `from` 換到 `to` 多出來的範圍 (儲存前確認)。前端沒有讀全域白名單，`to` 自己的項目可能已在其中，
  * 寧可多問；讀不到其中一個環境時也要確認
  */
-export function moveWidens(from: (EnvLists & Pick<EnvironmentView, "ssh">) | undefined, to: (EnvLists & Pick<EnvironmentView, "ssh">) | undefined): string[] {
+export function moveWidens(from: MoveEnv | undefined, to: MoveEnv | undefined): string[] {
   if (!from || !to) return ["可能多出的網域與套件 (讀不到環境的設定)"];
   return [
     ...addedGlobal(from, to),
@@ -43,6 +45,8 @@ export function moveWidens(from: (EnvLists & Pick<EnvironmentView, "ssh">) | und
       return more.length === 0 ? [] : [`${LABEL[k]} ${more.slice(0, MAX_LISTED).join("、")}${more.length > MAX_LISTED ? ` 等 ${more.length} 個` : ""}`];
     }),
     ...sshLogins(to).filter((x) => !sshLogins(from).includes(x)).map((x) => `SSH 登入 ${x}`),
+    // 同名的值可能不同：換了環境就列出
+    ...(from.name === to.name ? [] : to.secrets.map((s) => `Agent 的 Secret ${s.name}`)),
   ];
 }
 

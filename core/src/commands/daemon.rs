@@ -721,7 +721,7 @@ impl Env {
     }
 
     /// 套用中的設定與秘密 (啟動時的，或執行中換上的)
-    fn applied(&self) -> Arc<Replaced> {
+    pub(super) fn applied(&self) -> Arc<Replaced> {
         if let Some(r) = &*self.replaced.read().unwrap_or_else(|e| e.into_inner()) {
             return r.clone();
         }
@@ -7074,6 +7074,20 @@ pub fn known_secrets(home: &crate::home::Home, cfg: &crate::config::Config) -> (
     (found.into_iter().map(|(_, v)| v).collect(), unreadable)
 }
 
+/// 給 agent 的 secret 的檔名
+fn env_secret_files(cfg: &crate::config::Config) -> impl Iterator<Item = String> + '_ {
+    cfg.environments
+        .iter()
+        .flat_map(|(env, e)| e.secrets.keys().map(move |n| secrets::env_file(env, n)))
+}
+
+/// 給 agent 的 secret 的 (名稱, 值)：執行中加入遮蔽與比對用 ([`super::reload::serve`])；讀不到的略過 (用到它的回合不會開始)
+pub(super) fn env_secret_values(home: &crate::home::Home, cfg: &crate::config::Config) -> Vec<(String, String)> {
+    env_secret_files(cfg)
+        .filter_map(|n| secrets::get(home, &n).ok().flatten().map(|v| (n, v)))
+        .collect()
+}
+
 /// (名稱, 值) 與讀不到的秘密
 type NamedSecrets = (Vec<(String, String)>, Vec<(String, Error)>);
 
@@ -7090,7 +7104,8 @@ fn named_secrets(home: &crate::home::Home, cfg: &crate::config::Config) -> Named
         .iter()
         .map(|s| (s.name.to_string(), false))
         .chain(registry)
-        .chain(cfg.ssh.keys().map(|n| (super::ssh::secret(n), false)));
+        .chain(cfg.ssh.keys().map(|n| (super::ssh::secret(n), false)))
+        .chain(env_secret_files(cfg).map(|n| (n, false)));
     for (name, basic) in names {
         match secrets::get(home, &name) {
             Ok(Some(v)) => {
@@ -7123,6 +7138,8 @@ pub(super) fn daemon_secrets(
         // web-password 只能以 `uran web passwd` 設定 (`uran secret set` 拒絕)
         let fix = if name == super::web::PASSWORD_SECRET {
             "uran web passwd".to_string()
+        } else if let Some((env, n)) = secrets::env_secret(name) {
+            format!("uran env secret set {env} {n}")
         } else {
             format!("uran secret set {name}")
         };
@@ -7898,8 +7915,9 @@ pub fn cold_stamp_of(home: &crate::home::Home, cfg: &crate::config::Config) -> R
 /// [`config_stamp`] (指定的設定；WebUI 以重讀的設定比對執行中的 daemon)
 pub fn config_stamp_of(home: &crate::home::Home, cfg: &crate::config::Config) -> Result<String> {
     let mut buf = stamped_settings(cfg)?;
-    let (found, unreadable) = known_secrets(home, cfg);
-    for s in found {
+    let (found, unreadable) = named_secrets(home, cfg);
+    // 給 agent 的 secret 不必套用：每個回合開始時才讀，由 daemon 自己加入比對清單
+    for (_, s) in found.iter().filter(|(n, _)| secrets::env_secret(n).is_none()) {
         buf.push(0);
         buf.extend_from_slice(crate::assets::sha256_hex(s.as_bytes()).as_bytes());
     }

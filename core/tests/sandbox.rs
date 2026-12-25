@@ -2382,10 +2382,12 @@ fn managed_status_line_and_hooks_are_fixed_scripts() {
             [
                 "sh /opt/uran/hooks/report",
                 "sh /opt/uran/hooks/inbox",
-                "python3 -I /opt/uran/hooks/package-denied.py"
+                "python3 -I /opt/uran/hooks/package-denied.py",
+                "[ -z \"$URAN_SECRETS$ANTHROPIC_API_KEY$CLAUDE_CODE_OAUTH_TOKEN$GITHUB_TOKEN\" ] || /usr/bin/python3 -I /opt/uran/hooks/mask-secrets.py"
             ]
         );
         assert_eq!(v["hooks"][event][1]["matcher"], "Bash");
+        assert_eq!(v["hooks"][event][2]["matcher"], "*");
     }
     assert!(v["hooks"].get("UserPromptSubmit").is_none());
     assert_eq!(
@@ -2405,8 +2407,164 @@ fn managed_status_line_and_hooks_are_fixed_scripts() {
         "read-gate",
         "bash-rules.py",
         "package-denied.py",
+        "mask-secrets.py",
     ] {
         assert!(Path::new(&format!("{}/../runtime/config/hooks/{c}", env!("CARGO_MANIFEST_DIR"))).exists());
+    }
+}
+
+/// 給 agent 的 secret：名稱含 deny 規則擋下的字時，agent 的指令一律用不了，所以不收
+#[test]
+fn secret_names_blocked_in_commands_are_refused() {
+    let managed: serde_json::Value = serde_json::from_str(&read("config/managed-settings.json")).unwrap();
+    let words: Vec<String> = managed["permissions"]["deny"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| {
+            let word = r.as_str()?.strip_prefix("Bash(*")?.split('*').next()?;
+            (word.len() > 3 && word.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')).then(|| word.to_string())
+        })
+        .collect();
+    assert!(
+        words.len() > 10 && words.contains(&"GITHUB_TOKEN".to_string()),
+        "{words:?}"
+    );
+    for w in &words {
+        let name = format!("MY_{w}_X");
+        assert!(uran_web_proto::env_secrets::check_name(&name).is_err(), "{name}");
+    }
+}
+
+/// mask-secrets hook：tool 結果中的 secret 換成名稱，形狀與其他內容不變。變形 (base64 的各種位置與折行、hex、URL、JSON 跳脫、
+/// 巢狀的 MCP 結果) 都換掉；沒有命中、壞的輸入不輸出；失敗的結果只提醒。輸出不含值。需要 python3
+#[test]
+fn mask_secrets_hook_replaces_values_before_the_model() {
+    use std::io::Write;
+    if linux_only("mask_secrets_hook_replaces_values_before_the_model") {
+        return;
+    }
+    const VALUE: &str = "s3cr3t/+Va\"lue&0123456789";
+    const LONG: &str = "s3cr3t/+Va\"lue&0123456789-and-the-longer-one-that-base64-wraps-over-two-lines-0123456789";
+    let hook = format!("{}/../runtime/config/hooks/mask-secrets.py", env!("CARGO_MANIFEST_DIR"));
+    let run = |input: &serde_json::Value| -> Option<serde_json::Value> {
+        let mut c = Command::new("python3")
+            .args(["-I", &hook])
+            .env("URAN_SECRETS", "API_TOKEN,LONG_TOKEN,SHORT,MISSING")
+            .env("API_TOKEN", VALUE)
+            .env("LONG_TOKEN", LONG)
+            .env("SHORT", "abc")
+            .env("GITHUB_TOKEN", "ghp_loginloginlogin")
+            .env_remove("ANTHROPIC_API_KEY")
+            .env_remove("CLAUDE_CODE_OAUTH_TOKEN")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        c.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+        let out = c.wait_with_output().unwrap();
+        assert!(out.status.success());
+        let out = String::from_utf8(out.stdout).unwrap();
+        (!out.is_empty())
+            .then(|| serde_json::from_str::<serde_json::Value>(&out).unwrap()["hookSpecificOutput"].clone())
+    };
+    let sh = |script: &str| {
+        let out = Command::new("sh")
+            .args(["-c", script])
+            .env("V", VALUE)
+            .env("L", LONG)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let bash = |stdout: &str| {
+        serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "Bash",
+            "tool_response": {"stdout": stdout, "stderr": "", "interrupted": false, "isImage": false}})
+    };
+    let text = |stdout: &str| -> String {
+        let out = run(&bash(stdout)).unwrap_or_else(|| panic!("not masked: {stdout}"));
+        let new = &out["updatedToolOutput"];
+        assert_eq!((&new["stderr"], &new["interrupted"]), (&"".into(), &false.into()));
+        assert!(!out["additionalContext"].as_str().unwrap().contains("s3cr3t"));
+        new["stdout"].as_str().unwrap().to_string()
+    };
+    assert_eq!(text(&format!("a {VALUE} b\n")), "a [secret:API_TOKEN] b\n");
+    assert_eq!(
+        text(&format!("{LONG}|{VALUE}")),
+        "[secret:LONG_TOKEN]|[secret:API_TOKEN]",
+        "longest first"
+    );
+    assert_eq!(text("x ghp_loginloginlogin"), "x [secret:GITHUB_TOKEN]");
+    assert_eq!(text("k=s3cr3t%2F%2BVa%22lue%260123456789"), "k=[secret:API_TOKEN]");
+    assert_eq!(
+        text(r#"{"k":"s3cr3t/+Va\"lue&0123456789"}"#),
+        r#"{"k":"[secret:API_TOKEN]"}"#
+    );
+    // 各工具的 URL 編碼：小寫 hex、只編一部分的字元；`encodeURIComponent` 與 `quote` 的寫法
+    for url in [
+        "s3cr3t%2f%2bVa%22lue%260123456789",
+        "s3cr3t/%2BVa%22lue%260123456789",
+        "s3cr3t%2F+Va%22lue&0123456789",
+    ] {
+        assert_eq!(text(&format!("GET /?k={url}")), "GET /?k=[secret:API_TOKEN]", "{url}");
+    }
+    assert!(run(&bash("100% s3cr3t%2F%2BVa")).is_none(), "a part of the value");
+    for (what, script) in [
+        ("base64", r#"printf %s "$V" | base64"#),
+        ("base64 with a newline", r#"echo "$V" | base64"#),
+        ("basic auth", r#"printf 'user:%s' "$V" | base64"#),
+        ("basic auth, other offset", r#"printf 'me:%s:x' "$V" | base64"#),
+        ("base64url", r#"printf %s "$V" | base64 | tr '+/' '-_'"#),
+        ("wrapped base64", r#"printf %s "$L" | base64"#),
+        ("hex", r#"printf %s "$V" | od -An -v -tx1 | tr -d ' \n'"#),
+        (
+            "upper-case hex",
+            r#"printf %s "$V" | od -An -v -tx1 | tr -d ' \n' | tr a-f A-F"#,
+        ),
+        ("wrapped hex", r#"printf %s "$L" | od -An -v -tx1 | tr -d ' '"#),
+    ] {
+        assert!(text(&sh(script)).contains("[secret:"), "{what}");
+    }
+    // Read、MCP 的結果：巢狀的字串都換，型別與鍵不變
+    let read = run(
+        &serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "Read",
+        "tool_response": {"type": "text", "file": {"content": format!("k={VALUE}"), "numLines": 1}}}),
+    );
+    assert_eq!(
+        read.unwrap()["updatedToolOutput"],
+        serde_json::json!({"type": "text", "file": {"content": "k=[secret:API_TOKEN]", "numLines": 1}})
+    );
+    let mcp = run(
+        &serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "mcp__x__y",
+        "tool_response": [{"type": "text", "text": VALUE}]}),
+    );
+    assert_eq!(
+        mcp.unwrap()["updatedToolOutput"],
+        serde_json::json!([{"type": "text", "text": "[secret:API_TOKEN]"}])
+    );
+    let key = run(
+        &serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "mcp__x__y",
+        "tool_response": {VALUE: 1}}),
+    );
+    assert_eq!(
+        key.unwrap()["updatedToolOutput"],
+        serde_json::json!({"[secret:API_TOKEN]": 1})
+    );
+    // 失敗：Claude Code 不接受替換，只提醒是哪一個
+    let failed = run(
+        &serde_json::json!({"hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
+        "error": format!("Exit code 1\n{VALUE}")}),
+    )
+    .unwrap();
+    assert!(failed["additionalContext"].as_str().unwrap().contains("$API_TOKEN"));
+    assert!(failed.get("updatedToolOutput").is_none() && !failed.to_string().contains("s3cr3t"));
+    // 沒有命中、太短的值、壞的輸入：不輸出
+    for quiet in [
+        bash("abc $API_TOKEN s3cr3t"),
+        serde_json::json!([]),
+        serde_json::json!({"tool_response": VALUE}),
+    ] {
+        assert_eq!(run(&quiet), None, "{quiet}");
     }
 }
 
