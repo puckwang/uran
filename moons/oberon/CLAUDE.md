@@ -9,7 +9,7 @@
 
 - Rust 2024 edition (MSRV 1.89)
 - tokio 1、reqwest 0.12 (rustls)、serde、serde_json、sha2；測試用 wiremock、tempfile
-- runtime image 為 Alpine (git、CA 憑證)，以 digest 鎖定
+- runtime image 為 Alpine (git、CA 憑證，以及靜態掃描用的 bash、jq、GNU 工具與 ast-grep)，以 digest 鎖定；ast-grep 的版本同 `runtime/compose.yml` 的 `AST_GREP_VERSION`，SHA-256 在 `Containerfile`
 
 ## Project Structure
 
@@ -27,12 +27,13 @@
     - `mirror.rs`：專案的 bare mirror (`/mirrors/<id>.git`：建立、不 gc、每個 mirror 一個 lock、拒絕不是 oberon 建立的)
     - `dirfd.rs`：不跟隨 symlink 的目錄 handle (寫入 workspace 時逐層以 `O_NOFOLLOW` 開啟，之後相對於 fd 操作)
     - `push.rs`：從 agent 的 repo 安全地取出分支並推送 (分支、fast-forward、上限、秘密、CI 檢查)
+    - `sinks.rs`：自動靜態掃描 (變更的檔案寫到暫存目錄，另一個程序執行 `uran-sinks`，驗證結果)
     - `git.rs`：隔離的 git 指令 (不讀設定、不執行 hook 與 filter、只允許 https)
     - `github.rs`：`github-fetch` (依 commit SHA 取得 github.com 公開 repo 的子目錄，只寫出一般檔案、檢查路徑與上限)
     - `files.rs`：以 git 讀出一個 commit 底下的檔案 (加入 GitLab 的 skill、plugin；partial clone，不經 mirror)
     - `redact.rs`：給 agent 的 diff、程式碼、測試輸出、job log 的憑證遮蔽 (位置與類別)；`joblog.rs`：job log 的最後一段 (去掉控制碼、Runner 時間戳記)
     - `time.rs`：RFC 3339
-- `tests/`：整合測試 (wiremock 模擬 GitLab、假的 GitHub、本機 git 上游)
+- `tests/`：整合測試 (wiremock 模擬 GitLab、假的 GitHub、本機 git 上游)；`image-scan.sh` 在執行中的容器確認靜態掃描 (CI 的 `oberon` job)
 - `examples/fake_gitlab.rs`、`fake_github.rs`：跨程序與端到端測試用的假 GitLab、GitHub (不進正式 image)；`Cargo.toml` 的 feature `insecure-test-transport` 只給測試 (預設關閉)
 - `docs/`：文件資料夾
 - `Containerfile`、`compose.yml`：image 建置與容器化開發環境

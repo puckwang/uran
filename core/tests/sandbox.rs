@@ -169,7 +169,9 @@ fn oberon_is_isolated_from_agents() {
         volumes(oberon),
         [
             "${URAN_WORKSPACE:-/nonexistent}:/workspace",
-            "${URAN_MIRRORS:-/nonexistent}:/mirrors"
+            "${URAN_MIRRORS:-/nonexistent}:/mirrors",
+            // 自動靜態掃描的規則：唯讀
+            "./agent/sinks:/opt/uran/sinks:ro"
         ]
     );
     for word in FORBIDDEN.iter().chain(&[
@@ -375,7 +377,8 @@ fn oberon_github_is_isolated() {
         volumes(gh),
         [
             "${URAN_WORKSPACE:-/nonexistent}:/workspace",
-            "${URAN_MIRRORS_GITHUB:-/nonexistent}:/mirrors-github"
+            "${URAN_MIRRORS_GITHUB:-/nonexistent}:/mirrors-github",
+            "./agent/sinks:/opt/uran/sinks:ro"
         ]
     );
     for word in FORBIDDEN.iter().chain(&[
@@ -3992,4 +3995,38 @@ fn ssh_client_is_opt_in() {
             "ServerAliveInterval 60",
         ]
     );
+}
+
+/// oberon image 內的 ast-grep：與 agent image 同版本，SHA-256 固定且在解壓前比對，只取出執行檔；
+/// base image 以 digest 鎖定、不以 root 執行
+#[test]
+fn oberon_image_pins_the_scanner() {
+    let cf = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../moons/oberon/Containerfile")).unwrap();
+    let compose = read("compose.yml");
+    let version = compose
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("AST_GREP_VERSION: \""))
+        .unwrap()
+        .trim_end_matches('"');
+    let arg = |name: &str| {
+        cf.lines()
+            .find_map(|l| l.strip_prefix(&format!("ARG {name}=")))
+            .unwrap()
+    };
+    assert_eq!(arg("AST_GREP_VERSION"), version);
+    let shas = [arg("AST_GREP_MUSL_SHA256_X86_64"), arg("AST_GREP_MUSL_SHA256_AARCH64")];
+    for sha in shas {
+        assert!(sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()), "{sha}");
+    }
+    assert_ne!(shas[0], shas[1]);
+    let at = |needle: &str| cf.find(needle).unwrap_or_else(|| panic!("{needle}"));
+    assert!(at("wget -q -O /tmp/a.tgz \"https://registry.npmjs.org/@ast-grep/") < at("| sha256sum -c -"));
+    assert!(at("| sha256sum -c -") < at("tar -xzOf /tmp/a.tgz package/ast-grep >"));
+    for l in cf.lines().filter(|l| l.starts_with("FROM ")) {
+        assert!(l.contains("@sha256:"), "{l}");
+    }
+    assert!(cf.lines().any(|l| l == "USER 65532:65532"));
+    for bad in ["--no-check-certificate", "http://", "--allow-untrusted"] {
+        assert!(!cf.contains(bad), "{bad}");
+    }
 }

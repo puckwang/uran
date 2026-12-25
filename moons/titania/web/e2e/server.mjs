@@ -185,6 +185,7 @@ const CONFIG_DEFAULTS = {
   "gitlab.force_push": "ask",
   "gitlab.force_push_branches": [],
   "gitlab.push_secrets": "ask",
+  "gitlab.static_scan": true,
   "gitlab.push_key_shapes": "block",
   "gitlab.push_ci_merge_base": [],
   "gitlab.push_merge_own_only": [],

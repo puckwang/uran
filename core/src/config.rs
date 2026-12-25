@@ -471,6 +471,8 @@ pub struct GitlabConfig {
     /// push 的內容含 uran 已設定的秘密：`block` (擋下)、`ask` (預設；不推，你看過位置後可以核准這一次)、
     /// `notify` (照常 push，通知管理者並寫稽核)
     pub push_secrets: String,
+    /// checkout MR 與 push 時以 `uran-sinks` 掃描新增與修改的行，結果給 agent 與核准頁看；只通知，不擋
+    pub static_scan: bool,
     /// push 是否改到 CI 以 merge base 比對的專案 (id、`group/project`，或 `*` 全部)：只看 agent 自己的修改。
     /// 其他專案與預設分支最新的 commit 比對
     pub push_ci_merge_base: Vec<ProjectRef>,
@@ -857,6 +859,7 @@ impl Default for GitlabConfig {
             push_foreign: "ask".into(),
             push_key_shapes: "block".into(),
             push_secrets: "ask".into(),
+            static_scan: true,
             push_ci_merge_base: Vec::new(),
             push_merge_own_only: Vec::new(),
             comment_filters: CommentFiltersConfig::default(),
@@ -1223,6 +1226,7 @@ impl GitlabConfig {
         g.push_foreign = stricter_of(&self.push_foreign, &now.push_foreign, &["deny", "ask", "allow"]);
         g.push_key_shapes = stricter_of(&self.push_key_shapes, &now.push_key_shapes, &["block", "notify"]);
         g.push_secrets = stricter_of(&self.push_secrets, &now.push_secrets, &["block", "ask", "notify"]);
+        g.static_scan = self.static_scan || now.static_scan;
         g.push_ci_merge_base = both_lists(&self.push_ci_merge_base, &now.push_ci_merge_base);
         g.push_merge_own_only = both_lists(&self.push_merge_own_only, &now.push_merge_own_only);
         let (a, b) = (&self.comment_filters, &now.comment_filters);

@@ -521,6 +521,15 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
         - 分支名稱含秘密、掃描不完整、命中太多處時不能核准，一律擋下
 - **掃不到的 commit 核准後可推**：宣告 UTF-8 以外的 `encoding` 或 header 讀不懂的 commit 不能確定掃得完整，每次都由使用者核准 (`auto` 與主對話都不能代替)
     - 核准綁定 commit 與掃不到的清單；仍掃原始 bytes，找得到 key 形狀時照樣擋下，已設定的秘密依 `gitlab.push_secrets`
+- **自動靜態掃描在 oberon 內解析不可信的程式碼**：ast-grep 或它的 parser 有漏洞時，MR 的作者可能在 oberon 的容器內執行程式
+    - 能碰到：workspace、mirror、只通往 GitLab (或 GitHub) 的 egress，以及同時執行的 git 的環境變數 (含這次請求的 token)
+    - 碰不到 oberon 的記憶體：主程序設為不可 dump，同 uid 的程序讀不到 `/proc/<pid>/mem` 與 `environ`
+    - 掃描在另一個程序：不帶環境變數，一次只掃一個，限 30 秒、1.5 GB 記憶體與暫存檔的大小，結束時停掉整個 process group；規則與程式唯讀
+    - 檔案以原始內容寫到私有暫存目錄，不執行 repo 的程式、不套用 `.gitattributes`、沒有 symlink
+    - 掃描時不執行 git：檔案可以湊成一個 bare repo，它的 config 能指定要執行的程式
+    - 結果只有類別、檔名與行號，core 重新驗證；格式不對時當成沒有掃描
+    - `gitlab.static_scan`、`github.static_scan` 可關閉
+- **自動靜態掃描的結果只是線索**：沒列出不代表安全。掃描失敗或逾時時照常 checkout 與 push，核准頁寫明沒有掃描
 - **merge 進來的內容可不掃** (`gitlab.push_merge_own_only`)：只略過從 GitLab 的分支走得到的 commit 與 merge commit 中和某個 parent 相同的內容
     - 那些內容已在 GitLab 上；其中的秘密不再回報
 - **push 與任務脫鉤**：agent 可經任何自己 claim 的 GitLab 任務，push 到自己登記的任何 repo 的專案

@@ -252,6 +252,7 @@ const NOTICE_KIND: Record<string, string> = {
   grant: "已允許",
   secret: "擋下秘密",
   key_shape: "Push 含 key 形狀",
+  static_scan: "自動掃描",
   draft: "Draft 留言",
   dispatch: "批次分派暫停",
   dispatch_dropped: "批次分派未開始",

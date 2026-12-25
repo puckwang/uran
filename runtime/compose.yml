@@ -196,6 +196,7 @@ services:
       - ${URAN_WORKSPACE:-/nonexistent}:/workspace
       # 專案的 bare mirror (~/.uran/mirrors)：只有 oberon 寫入 (隔離的 git 設定、不 gc)；agent 唯讀掛在同一路徑
       - ${URAN_MIRRORS:-/nonexistent}:/mirrors
+      - ./agent/sinks:/opt/uran/sinks:ro   # 自動靜態掃描的規則 (與 agent 的 uran-sinks 相同)
     healthcheck:
       test: ["CMD", "/oberon", "health"]
       interval: 5s
@@ -245,6 +246,7 @@ services:
       - ${URAN_WORKSPACE:-/nonexistent}:/workspace
       # repo 的 bare mirror (~/.uran/mirrors-github)：只有 oberon-github 寫入；agent 唯讀掛在同一路徑
       - ${URAN_MIRRORS_GITHUB:-/nonexistent}:/mirrors-github
+      - ./agent/sinks:/opt/uran/sinks:ro   # 同 oberon
     healthcheck:
       test: ["CMD", "/oberon", "health"]
       interval: 5s
