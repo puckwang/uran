@@ -10,6 +10,7 @@ import {
   stopFacts,
   ChatCache,
   sideRoom,
+  levelClass,
   nestThreads,
   allowable,
   canClose,
@@ -394,20 +395,31 @@ describe("visibleFrom (長對話只顯示最後幾項)", () => {
 
 describe("nestThreads", () => {
   const r = (id: string, parent: string | null = null) => ({ id, parent });
+  const list = (rows: ReturnType<typeof r>[]) => nestThreads(rows).map((x) => [x.chat.id, x.threads.map((t) => `${t.level}:${t.chat.id}`)]);
   it("Thread 移到主對話底下，保留相對順序", () => {
-    const g = nestThreads([r("t1", "m"), r("a"), r("m"), r("t2", "m")]);
-    expect(g.map((x) => [x.chat.id, x.threads.map((t) => t.id)])).toEqual([
+    expect(list([r("t1", "m"), r("a"), r("m"), r("t2", "m")])).toEqual([
       ["a", []],
-      ["m", ["t1", "t2"]],
+      ["m", ["1:t1", "1:t2"]],
     ]);
   });
-  it("Thread 開的 Thread 也收到最上層的主對話；資料互相指向時不漏列", () => {
-    const g = nestThreads([r("m"), r("t1", "m"), r("t2", "t1"), r("x", "y"), r("y", "x")]);
-    expect(g.map((x) => [x.chat.id, x.threads.map((t) => t.id)])).toEqual([
-      ["m", ["t1", "t2"]],
+  it("下層的 Thread 緊接在開它的 Thread 之後，並標出層級", () => {
+    expect(list([r("c1", "b1"), r("a1", "m"), r("b2", "a2"), r("m"), r("a2", "m"), r("b1", "a1"), r("b3", "a1")])).toEqual([["m", ["1:a1", "2:b1", "3:c1", "2:b3", "1:a2", "2:b2"]]]);
+  });
+  it("中間層不在清單上：它底下的自成一組；資料互相指向或層數異常時每段仍各列一次", () => {
+    expect(list([r("m"), r("b", "gone"), r("c", "b")])).toEqual([
+      ["m", []],
+      ["b", ["1:c"]],
+    ]);
+    expect(list([r("x", "y"), r("y", "x"), r("z", "x")])).toEqual([
       ["x", []],
       ["y", []],
+      ["z", []],
     ]);
+    const long = Array.from({ length: 12 }, (_, i) => r(`n${i}`, i === 0 ? null : `n${i - 1}`));
+    expect(nestThreads(long).flatMap((g) => [g.chat.id, ...g.threads.map((t) => t.chat.id)]).sort()).toEqual(long.map((x) => x.id).sort());
+  });
+  it("縮排的 class：第 1 層不加，最多到第 3 層", () => {
+    expect([1, 2, 3, 4].map((n) => levelClass("ch-nested", n))).toEqual(["ch-nested", "ch-nested lv2", "ch-nested lv3", "ch-nested lv3"]);
   });
   it("主對話不在清單上的 Thread 留在原位；parent 是自己的不當 Thread", () => {
     const g = nestThreads([r("t1", "gone"), r("x", "x"), r("b")]);

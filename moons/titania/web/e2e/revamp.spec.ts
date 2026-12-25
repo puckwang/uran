@@ -121,33 +121,25 @@ test("Agent：頭像的圖示、同時執行的任務", async ({ page }) => {
   await done();
 });
 
-test("導覽的對話：篩選收在圖示按鈕的選單 (顯示 Thread、Agent)，套用時按鈕標示", async ({ page, request }) => {
+test("導覽的對話：篩選收在圖示按鈕的選單 (Agent)，套用時按鈕標示", async ({ page, request }) => {
   const done = await guard(page);
   await request.get("/__e2e/coordinator");
   await login(page);
   const nav = page.getByRole("navigation", { name: "主要" });
   const rows = nav.locator(".navc-rows").first().locator(".navc-row");
-  const before = await rows.count();
   const filter = nav.getByRole("button", { name: "篩選對話" });
   await expect(filter).not.toHaveClass(/\bon\b/);
-  await filter.click();
-  await page.getByRole("menuitemcheckbox", { name: "顯示 Thread" }).click();
-  await page.keyboard.press("Escape");
-  await expect(filter).toHaveClass(/\bon\b/);
-  await expect.poll(() => rows.count()).toBeGreaterThan(before);
   // Thread 的計畫進度：頭像外框為進度環 (完成 2/4)，文字在 aria-label
   const planned = nav.locator(".navc-row", { hasText: "修登入 30 分鐘就逾時" });
   await expect(planned).toHaveAttribute("aria-label", /計畫 2\/4$/);
   await expect(planned.locator(".av-prog-fg")).toHaveAttribute("stroke-dasharray", "50 100");
   await filter.click();
   await page.getByRole("menuitemradio", { name: "reviewer" }).click();
+  await expect(filter).toHaveClass(/\bon\b/);
   await expect(rows.filter({ hasNotText: "" })).not.toHaveCount(0);
   for (const label of await rows.evaluateAll((es) => es.map((e) => e.getAttribute("aria-label") ?? ""))) expect(label).toContain("reviewer");
   await filter.click();
   await page.getByRole("menuitemradio", { name: "所有 Agent" }).click();
-  await filter.click();
-  await page.getByRole("menuitemcheckbox", { name: "顯示 Thread" }).click();
-  await page.keyboard.press("Escape");
   await expect(filter).not.toHaveClass(/\bon\b/);
   await done();
 });

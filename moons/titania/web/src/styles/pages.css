@@ -4404,9 +4404,18 @@ a.ov-plain:hover {
 .ch-rows > li {
   position: relative;
 }
-/* Thread：縮排收在主對話底下 */
+/* Thread：依層級縮排在開它的對話底下，每一層一條直線 */
+.ch-nested {
+  --in: 26px;
+}
+.ch-nested.lv2 {
+  --in: 52px;
+}
+.ch-nested.lv3 {
+  --in: 78px;
+}
 .ch-nested .ch-row {
-  padding-left: 40px;
+  padding-left: calc(14px + var(--in));
   background: var(--bg);
 }
 .ch-nested .ch-row::before {
@@ -4415,7 +4424,8 @@ a.ov-plain:hover {
   left: 26px;
   top: 0;
   bottom: 0;
-  border-left: 2px solid var(--line);
+  width: calc(var(--in) - 24px);
+  background: repeating-linear-gradient(to right, var(--line) 0 2px, transparent 2px 26px);
 }
 .ch-tfold {
   position: absolute;

@@ -2780,6 +2780,11 @@ const server = createServer(async (req, res) => {
       const id = "00000000-0000-4000-8000-000000000090";
       state.chats.push({ view: { ...t3.view, id, title: "查 limit 的用法", agent: "auto-1", state: "waiting", parent: t3.view.id, threads: 0, report: null, task_id: 51, permits: [{ ...t1.view.permits[0], request_id: randomUUID() }] }, events: [] });
       t3.view.threads = 1;
+      // ?deep=1：第 3 層
+      if (url.searchParams.get("deep") === "1") {
+        state.chats.push({ view: { ...t3.view, id: "00000000-0000-4000-8000-000000000091", title: "列出呼叫 limit 的端點", agent: "main", state: "running", parent: id, threads: 0, report: null, task_id: 52, permits: [] }, events: [] });
+        state.chats.at(-2).view.threads = 1;
+      }
       chatPush(t3, [{ kind: "notice", turn: 2, text: `thread:${id}:waiting\nthread:${id}:approval` }, { kind: "text", turn: 2, text: "等它查完再補留言。" }]);
       t1.view.task_id = 50;
       state.approvals = [

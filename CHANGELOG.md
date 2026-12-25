@@ -49,6 +49,8 @@
 - WebUI 分割的區塊都能拖曳調整大小：新增左側導覽、待確認、流程右側的面板；大小會記住，雙擊分隔線回到預設
 - 改設定後只重啟必要的部分：多數設定 (`gitlab.*`、`github.*`、Secret 的值、登入時限、agent 容器的資源與套件、資料庫) 由執行中的 core daemon 直接換上，不中斷對話、Thread 與任務。connector 的開關與網址、WebUI 的開關與網址、`workspace`、`engine` 與換版仍要重啟；WebUI 分成「套用」與「套用並重啟」
 - 開關資料庫、GitLab 或 GitHub connector 時，不再重建其他服務：agent 的對外連線不中斷，WebUI 不登出
+- WebUI 的對話清單依層級縮排 Thread，看得出誰開了誰
+- WebUI 左側清單的 Thread 收在主對話底下：滑鼠移到主對話的頭像時，頭像變成展開、收合的開關 (觸控直接點頭像)。篩選的「顯示 Thread」因此移除
 - WebUI 舊畫面的提示改為「這是舊版畫面，請重新整理」並更明顯；一直開著、停在登入畫面的視窗也會提示，不必先操作
 - WebUI 設定：選到會降低防護的值時，欄位下方直接顯示後果，改回來就消失
 - WebUI 的 Agent 頁：「關掉的內建 tool」改成「可用的內建 tool」，勾選代表可以用；設定檔仍存 `disabled_tools`
