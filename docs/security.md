@@ -280,7 +280,8 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - Rust 補裝元件由 rustup 驗證 SHA-256，信任 `static.rust-lang.org`
     - 不同 Environment 的元件在同一個 volume，agent 讀得到其他 Environment 裝了哪些版本
 - **開放 crates.io 時不經 Portia**：沒有套件名稱白名單，`build.rs` 會在 agent 容器內執行；`static.crates.io` 也可用來帶出少量資料 (請求的路徑)
-- **Homebrew 安裝只比對 SHA-256**：`Formula/uran.rb` 由 release workflow commit 到 `master`，能寫入 `master` 的人就能換掉 brew 安裝的 binary
+- **Homebrew 安裝只比對 SHA-256**：能寫入 `puckwang/homebrew-tap` 的人就能換掉 brew 安裝的 binary
+    - release workflow 以只能寫這個 repo 的 deploy key 更新 formula；私鑰在 `homebrew` environment，只有 `master` 上的 workflow 拿得到
     - 要確認 provenance 時，對 Release 的 tarball 執行 `gh attestation verify`，見 [installation.md](installation.md#手動下載)
 - **GitHub App 的 JWT 不限 repo**：GitHub 的 JWT 能替 App 安裝到的任何 repo 換 token，uran 的範圍檢查擋不住已被攻破的 oberon-github
     - 把 App 只安裝到需要的 repo，不要選 All repositories

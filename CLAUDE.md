@@ -59,11 +59,11 @@
     - `gitlab/`：GitLab connector (`README.md` 使用、`architecture.md`、`configuration.md`)
     - `github/`：GitHub connector (`README.md` 使用、`configuration.md`)
 - `README.md` (英文)、`README.zh-tw.md`：介紹與文件地圖，內容需一致
-- `Formula/uran.rb`：Homebrew formula (tap 即本 repo；`url`、`version`、`sha256` 由 release workflow 更新)
+- `tap_migrations.json`：讓以舊 tap (本 repo) 安裝的 Homebrew 使用者換到 `puckwang/homebrew-tap` (formula 在那個 repo，由 release workflow 更新)
 - `SECURITY.md`：漏洞回報 (GitHub 私下回報)；`CONTRIBUTING.md`：只收 Issue，不接受外部 PR
 - `CHANGELOG.md`：各版本的變更 (0.2.0 以前在 `CHANGELOG-archive.md`)；釋出步驟見 `docs/development.md` 的「釋出版本」
 - `deny.toml`、`rustfmt.toml`：所有 crate 共用 (cargo-deny 與 rustfmt 會往上層尋找)
-- `.github/workflows/ci.yml`：CI；`release.yml`：手動執行 (選 `master`、輸入版本)，建置 macOS binary 並建立 tag 與 Release，再更新 `Formula/uran.rb`
+- `.github/workflows/ci.yml`：CI；`release.yml`：手動執行 (選 `master`、輸入版本)，建置 macOS binary 並建立 tag 與 Release，再更新 `puckwang/homebrew-tap` 的 `Formula/uran.rb`
 
 ## Commands
 

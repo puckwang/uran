@@ -8,6 +8,7 @@
 ## [Unreleased]
 
 ### 升級注意
+- 以 Homebrew 安裝的要換一次 tap，否則 `brew upgrade uran` 不會再有新版：依序執行 `brew update`、`brew tap puckwang/tap`、`brew trust puckwang/tap/uran`、`brew reinstall uran`、`brew untap puckwang/uran`，再執行 `uran start`
 - 升級後第一次 `uran start` 會重建 agent image 與容器 (多了唯讀掛載 `/uploads`)；`tasks.db` 有遷移，自動套用
 - 啟用新的 GitHub connector (`github.enabled`，預設關閉) 後，agent 不再拿到 `github` 這個 PAT：之前自己 clone 的私有 repo 要重新 `clone`，或以 `link_repo` 登記
 
@@ -34,7 +35,6 @@
 - 對話的「⋯ → 瀏覽器畫面」：即時看 Agent 用 Playwright 操作的頁面，預設在對話右邊，可換到上方；開著多個分頁時可以選要看哪一個。打開時才傳。也可以跟 Agent 說「給我看畫面」，由它打開 (`show_browser`)
 - 瀏覽器畫面的「標註」：用方框、箭頭、畫筆圈出位置，圖片加入輸入框，補上說明後送給 Agent
 - 瀏覽器畫面的「接手」：登入、驗證碼由你操作，Agent 的瀏覽器暫停，按「交還」後接著做。Agent 讀得到你輸入的內容，只用測試帳號
-- 對話的「⋯ → 瀏覽器畫面」：即時看 Agent 用 Playwright 操作的頁面，預設在對話右邊，可換到上方；開著多個分頁時可以選要看哪一個。只能看，打開時才傳。也可以跟 Agent 說「給我看畫面」，由它打開 (`show_browser`)
 - 在對話的輸入框下方切換模型與思考深度：新對話、進行中的對話與 Thread 都可以，下一個回合起生效，不改 Agent 的設定。模型選單加入 `fable`
 - WebUI 的 Agent 頁新增「基本資料」：名稱與頭像改在這裡設定。頭像可選 56 個圖示、16 種顏色，樣式為圓框或只有圖示上色
 - 主對話的 Agent 可以用 `stop_thread` 停止自己開的 Thread：對話與任務保留，可以接著送新的指示；你會收到通知，你排入的訊息照常送出
@@ -51,6 +51,7 @@
     - 可用 `gitlab.static_scan`、`github.static_scan` 關閉 (需 `--yes`)
 
 ### Changed
+- Homebrew 的 formula 移到 `puckwang/homebrew-tap`，安裝指令改為 `brew install puckwang/tap/uran`
 - 回合進行中送出的訊息，Agent 做完目前這一步就收到，不必等回合結束；主對話給 Thread、Thread 的通知與 Thread 互傳的也一樣
 - WebUI 分割的區塊都能拖曳調整大小：新增左側導覽、待確認、流程右側的面板；大小會記住，雙擊分隔線回到預設
 - 改設定後只重啟必要的部分：多數設定 (`gitlab.*`、`github.*`、Secret 的值、登入時限、agent 容器的資源與套件、資料庫) 由執行中的 core daemon 直接換上，不中斷對話、Thread 與任務。connector 的開關與網址、WebUI 的開關與網址、`workspace`、`engine` 與換版仍要重啟；WebUI 分成「套用」與「套用並重啟」
@@ -68,6 +69,7 @@
 - `uran-sinks` 把測試程式的項目排在最後並另外計數；只由全大寫常數組成的 regex 不再列出
 
 ### Fixed
+- Homebrew 6.0 以上依安裝說明執行 `brew install uran` 時，因 tap 未受信任而拒絕安裝
 - WebUI 在手機上，待處理 (鈴鐺) 的面板左邊超出畫面
 - Agent 的模型改回「預設」後，既有的對話仍用原本的模型
 - GitLab MR 的 Pipelines 分頁：讀不到 job 時照樣列出 pipeline，並說明原因；之前整個分頁只剩錯誤
