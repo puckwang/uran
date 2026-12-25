@@ -7,11 +7,12 @@
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-25
+
 ### 升級注意
 - 以 Homebrew 安裝的要換一次 tap，否則 `brew upgrade uran` 不會再有新版：依序執行 `brew update`、`brew tap puckwang/tap`、`brew trust puckwang/tap/uran`、`brew reinstall uran`、`brew untap puckwang/uran`，再執行 `uran start`
 - 升級後第一次 `uran start` 會重建 agent image 與容器 (多了唯讀掛載 `/uploads`)；`tasks.db` 有遷移，自動套用
 - 啟用新的 GitHub connector (`github.enabled`，預設關閉) 後，agent 不再拿到 `github` 這個 PAT：之前自己 clone 的私有 repo 要重新 `clone`，或以 `link_repo` 登記
-
 - **放寬**：不必重啟就能套用的設定 (見 Changed)，按下「套用」或執行 `uran start` 後，執行中的回合也立刻依新的設定，不等回合結束。開著 `auto_restart` 時，這些設定在有回合或 session 時也會自動套用
 
 ### Added
