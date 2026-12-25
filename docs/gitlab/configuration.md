@@ -6,7 +6,7 @@
 
 | 變更 | 生效 |
 |---|---|
-| 收緊：關閉 `enabled`、`allow.*`、`allow_untrusted_creators`；移除觸發者、信任的使用者、範圍；加入排除；`approval.*` 改回 `ask`；`force_push`、`comment_any`、`read_mr_out_of_scope`、`large_mr`、`push_foreign`、`push_key_shapes`、`push_secrets`、`comment_filters` 變嚴；移除 `push_ci_merge_base`、`push_merge_own_only` 的專案；`max_changed_files` 變小；開啟 `mr.comment_draft`；`comment_visibility` 改回 `internal` | 存檔後立即生效：新任務、已排入與進行中的任務 (claim、checkout、留言、push) 都依新的設定檢查，不再符合的任務留在佇列 |
+| 收緊：關閉 `enabled`、`allow.*`、`allow_untrusted_creators`；移除觸發者、信任的使用者、範圍；加入排除；`approval.*` 改回 `ask`；`force_push`、`comment_any`、`label_any`、`read_mr_out_of_scope`、`large_mr`、`push_foreign`、`push_key_shapes`、`push_secrets`、`comment_filters` 變嚴；移除 `push_ci_merge_base`、`push_merge_own_only` 的專案；`max_changed_files` 變小；開啟 `mr.comment_draft`；`comment_visibility` 改回 `internal` | 存檔後立即生效：新任務、已排入與進行中的任務 (claim、checkout、留言、push) 都依新的設定檢查，不再符合的任務留在佇列 |
 | 改變 `url` | 立即停止處理 GitLab，下次 `uran start` 重啟 core daemon 並以新的值啟動 |
 | 放寬與其他欄位 (含 `repo_claude.keep` 移除項目) | 下次 `uran start` 生效，不重啟 core daemon；執行中的回合之後的操作也依新的設定 |
 | 設定讀不到 | 停止處理 GitLab |
@@ -112,6 +112,10 @@
     - 整則放進核准的摘要；放不下時寫明只顯示多少，核准前以 WebUI 或 `uran approval show` 看全文
     - 另需 `allow.comment` 與對應的 `review_mr`、`process_issue`
     - 放寬需 `--yes`：`deny` → `ask` → `allow`
+- `gitlab.label_any` (預設 `ask`)：`label_on`：加或移除範圍內任一 MR、Issue 的 label，不需 claim
+    - `deny` 拒絕，`allow` 直接送出
+    - `ask`：每次都要 `uran approval approve`
+    - `mr_update` (MR)、`issue_update` (Issue) 為拒絕時，那一類一律不能改
 - `gitlab.mr.triggers` (預設 `reviewer mention`)：MR 的 To-Do 觸發，各自開關：`reviewer` 指定 bot 為 reviewer，`mention` 在 MR 或留言 @bot
 - `gitlab.issue.triggers` (預設 `assignee mention`)：Issue 的 To-Do 觸發：`assignee` 指派給 bot，`mention` @bot
     - 以空白或 `,` 分隔，空字串為全部關閉：只剩觸發 label、`uran task add --mr`、`--issue` 與 WebUI 建立的任務
@@ -193,6 +197,9 @@
     - 一律擋下：分支名稱含秘密、內容掃描不完整、命中 10,000 處以上，以及 `push_key_shapes = "block"` 時另有 key 形狀
     - 只管 push：留言、MR 的標題與描述含已設定的秘密時一律拒絕
     - 往 `notify` 改是放寬，需 `--yes`
+- `gitlab.static_scan` (預設 `true`)：checkout MR 與 push 時[自動掃描](../code-analysis.md#自動掃描)新增與修改的行，列出要多看一眼的位置
+    - 只提醒，不擋下 checkout 與 push
+    - 關閉是放寬，需 `--yes`
 - `gitlab.push_ci_merge_base` (預設 空)：判斷 push 是否改到 CI 時以 merge base 比對的專案
     - 專案為路徑 (不分大小寫) 或 id，`*` 為全部，最多 100；不含群組
     - 不在清單的專案：新分支與 force push 和預設分支最新的 commit 比對，既有分支和 GitLab 上的它自己比對。預設分支上別人之後改了 CI 時也要核准

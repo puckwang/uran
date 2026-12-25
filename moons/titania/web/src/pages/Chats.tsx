@@ -1,30 +1,37 @@
 // 對話頁 (#/chats[/<id>|/new]，docs/web/chats.md)：全部對話 (未封存、已封存兩群) 與單一對話：對話 (即時更新、權限詢問、下一句)；
 // 新對話與 Claude 網頁版相同：在右側直接輸入第一句 (選 Agent)，送出後開始。Agent 以頭像的顏色與名稱區分
 
-import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
-import type { FlowList, AgentDetail, ApprovalView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, QuotaWaitView, ScheduleView, TaskDetail, ThreadList } from "../api/types";
+import type { FlowBrief, FlowList, AgentDetail, ApprovalView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, QuotaWaitView, SlashCommand, SlashCommands, TaskDetail, ThreadList } from "../api/types";
+import { ApprovalLine } from "../components/ApprovalSummary";
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
 import { errText, openStarted, useAgentList, useMounted } from "../components/ChatDialogs";
-import { ChatImages } from "../components/ChatImages";
+import { ChatImages, SentFiles } from "../components/ChatImages";
+import { BrowserPane } from "../components/BrowserPane";
 import { RenameChatDialog } from "../components/ChatMenu";
-import { Composer, sendsOnEnter } from "../components/Composer";
+import { ChatWakes } from "../components/ChatWakes";
+import { Composer, isTouch, NOW_KEY, type ComposerFiles } from "../components/Composer";
 import { FlowCard } from "../components/FlowCard";
-import { useFlowMenu } from "../components/FlowMenu";
+import { useSlashMenu } from "../components/SlashMenu";
 import { chatRing, threadsWaiting, waitingFirst } from "../components/NavChats";
 import { Icon, type IconName } from "../components/Icon";
 import { NewWindowItem } from "../components/NewWindowItem";
 import { Menu } from "../components/Menu";
 import { PlanBar } from "../components/PlanBar";
 import { announce } from "../lib/announce";
+import { addAttachments, attachments, beginSend, clearAttachments, removeAttachment, sendFailed, uploadAll, useAttachments, useSending } from "../lib/attachments";
+import { cacheImage, uploadedImage } from "../lib/chatImages";
 import { planFraction, planText } from "../lib/plan";
+import { Splitter } from "../components/Splitter";
 import { boardVisible, ChatAvatar, ThreadBoard, ThreadBoardToggle, ThreadPlanCard } from "../components/ThreadBoard";
+import { QuestionCard } from "../components/QuestionCard";
 import { MentionText } from "../components/ThreadMention";
 import { POLL } from "../components/OverviewContext";
 import { Select } from "../components/Select";
 import { BadText, Btn, Confirm, CopyButton, Dot, Dropdown, InfoTip, InlineError, MessageBar, SearchBox, Spinner, Tip, Txt, When, type Tone } from "../components/ui";
 import { compactCount } from "../lib/board";
-import { archivedOpen, CHAT_WIDTHS, chatImagesAuto, chatSideWidth, chatToolsShown, chatWidth, threadBoardShown, type ChatWidth } from "../lib/prefs";
+import { archivedOpen, CHAT_WIDTHS, chatBrowserAt, chatBrowserWidth, chatImagesAuto, chatSideWidth, chatToolsShown, chatWidth, threadBoardShown, type ChatWidth } from "../lib/prefs";
 import {
   noticeLines,
   WAKE_TEXT,
@@ -40,10 +47,7 @@ import {
   notedConfirmation,
   spawnedThread,
   askQuestions,
-  answerText,
   questionCards,
-  MAX_OTHER_CHARS,
-  withOther,
   type Question,
   foldRows,
   rowKeys,
@@ -51,7 +55,6 @@ import {
   canSend,
   canType,
   canStop,
-  clampSideWidth,
   sideRoom,
   checkChatText,
   countdown,
@@ -60,10 +63,10 @@ import {
   permitInput,
   permitSections,
   permitState,
+  splitFiles,
   splitPermits,
   preview,
   shown,
-  stepSideWidth,
   TRUNCATED_MARK,
   visibleFrom,
   WINDOW,
@@ -75,19 +78,17 @@ import {
   type PermitState,
 } from "../lib/chat";
 import { flowCommand } from "../lib/flows";
+import { askedBrowser, takeAsked } from "../lib/browserView";
 import { closeConfirmations, openConfirmations, useConfirmPanel } from "../lib/confirmations";
 import { chatDraft, markSending, NEW, NEW_AGENT, setChatDraft, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
-import { useVolatile } from "../lib/unsaved";
 import { formatMs, query, shortTime } from "../lib/format";
+import { reasonText } from "../lib/coreText";
 import { chatLabel } from "../lib/labels";
 import { Markdown } from "../lib/markdown";
 import { mentionsOf, NO_MENTIONS, type Mentions } from "../lib/mentions";
-import { wakesOf } from "../lib/schedules";
 import { APPROVAL_QUERY, go, href, parseRoute, SIDE_APPROVALS } from "../lib/router";
 import { Approvals } from "./Approvals";
 import { actionIcon, actionLabel, chatApprovals, paneApprovals } from "../lib/approvals";
-import { approvalLine } from "../lib/approvalText";
-import { setRootVar } from "../lib/rootVars";
 import { usePageDetail } from "../lib/pageTitle";
 import { clean } from "../lib/text";
 import { nfc } from "../lib/validate";
@@ -154,71 +155,7 @@ function ChatGroupRows({ group, id, now, threads }: { group: ChatGroup<ChatView>
   );
 }
 
-/** 右分割與主對話之間的分隔線：拖拉或 ←→、Home、End 調整右分割的寬度，連點兩下回到預設 */
-function SideSplitter() {
-  const [width, setWidth] = chatSideWidth.use();
-  const ref = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ x: number; w: number; now: number } | null>(null);
-  // 視窗放不下存下來的寬度時以放得下的為準 (偏好不改，視窗變寬後恢復)
-  const [room, setRoom] = useState<number>(SIDE_WIDTH.max);
-  useLayoutEffect(() => {
-    const wrap = ref.current?.parentElement;
-    if (!wrap) return;
-    const measure = () => setRoom(sideRoom(wrap.clientWidth));
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(wrap);
-    return () => ro.disconnect();
-  }, []);
-  const shown = Math.min(width, room);
-  const show = (w: number) => setRootVar("--ch-side-w", w);
-  const down = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    drag.current = { x: e.clientX, w: shown, now: shown };
-  };
-  const move = (e: PointerEvent<HTMLDivElement>) => {
-    const d = drag.current;
-    if (!d) return;
-    // 分隔線在右分割的左邊：往左拖變寬
-    d.now = Math.min(room, clampSideWidth(d.w - (e.clientX - d.x)));
-    show(d.now);
-  };
-  const up = () => {
-    const d = drag.current;
-    drag.current = null;
-    if (d && d.now !== d.w) setWidth(d.now);
-  };
-  const key = (e: KeyboardEvent<HTMLDivElement>) => {
-    // ← 讓右分割變寬
-    const k = e.key === "ArrowLeft" ? "ArrowRight" : e.key === "ArrowRight" ? "ArrowLeft" : e.key;
-    const next = stepSideWidth(shown, k);
-    if (next === null) return;
-    e.preventDefault();
-    setWidth(Math.min(room, next));
-  };
-  return (
-    <div
-      ref={ref}
-      className="ch-sep"
-      role="separator"
-      aria-orientation="vertical"
-      aria-label="右分割的寬度"
-      aria-controls="ch-side"
-      aria-valuemin={Math.min(SIDE_WIDTH.min, room)}
-      aria-valuemax={room}
-      aria-valuenow={shown}
-      tabIndex={0}
-      onPointerDown={down}
-      onPointerMove={move}
-      onPointerUp={up}
-      onPointerCancel={up}
-      onDoubleClick={() => setWidth(SIDE_WIDTH.initial)}
-      onKeyDown={key}
-    />
-  );
-}
+const chatRoom = (wrap: HTMLElement) => sideRoom(wrap.clientWidth);
 
 export function Chats({ id, side = null, compose }: { id: string | null; side?: string | null; compose?: { agent: string | null } }) {
   if (compose) return <NewChatPage agent={compose.agent} />;
@@ -420,8 +357,6 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
   // 視窗或這一區放不下左右分割 (平板開著導覽)
   const tight = useTight(wrap, SPLIT_MIN);
   const narrow = useNarrow() || tight;
-  const [width] = chatSideWidth.use();
-  useLayoutEffect(() => setRootVar("--ch-side-w", width), [width]);
   // 待確認的側欄與右分割一次只開一個：後開的為準
   const confirming = useConfirmPanel().open;
   const shown = useRef({ side: null as string | null, confirming: false });
@@ -438,8 +373,30 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
     if (narrow && !isNarrow() && (wrap.current?.clientWidth ?? 0) >= SPLIT_MIN) return;
     if (narrow && !confirming && side !== null) go(side === SIDE_APPROVALS ? { page: "approvals", filter: APPROVAL_QUERY } : { page: "chats", id: side }, true);
   }, [narrow, side, confirming]);
-  const boardShown = !narrow && !confirming && boardMain === id && side === null && boardVisible(boardPref, threads);
-  const split = !narrow && (side !== null || boardShown);
+  // 瀏覽器畫面：預設在右邊。右邊開著 Thread、核准或待確認時移到上方，兩個都看得到；窄螢幕一律在上方
+  const [browser, setBrowser] = useState(false);
+  const [browserAt, setBrowserAt] = chatBrowserAt.use();
+  const browserRight = browser && browserAt === "right" && !narrow && !confirming && side === null;
+  const boardShown = !narrow && !confirming && boardMain === id && side === null && !browserRight && boardVisible(boardPref, threads);
+  const split = !narrow && (side !== null || boardShown || browserRight);
+  const moveBrowser = () => {
+    if (browserRight) return setBrowserAt("top");
+    setBrowserAt("right");
+    if (confirming) closeConfirmations();
+    if (side !== null) go({ page: "chats", id });
+  };
+  const browserPane = (
+    <BrowserPane
+      chat={id}
+      side={browserRight}
+      onMove={narrow ? undefined : moveBrowser}
+      onClose={() => {
+        setBrowser(false);
+        // 關閉鈕跟著消失：焦點回到打開它的選單
+        wrap.current?.querySelector<HTMLElement>(".ch-menu")?.focus();
+      }}
+    />
+  );
   // 右分割開關時，按下的連結跟著面板消失：開啟時焦點移到右分割的標題，關閉時回到對應的 Thread 卡片 (同 Blade)
   const lastSide = useRef(side);
   useEffect(() => {
@@ -469,6 +426,7 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
           <ChatPane
             id={id}
             onChat={setCurrent}
+            browser={{ on: browser, set: setBrowser, pane: browserRight ? null : browserPane }}
             beside={split && side !== null ? threads.find((t) => t.id === side) : undefined}
             sideOf={sideOf}
             lead={
@@ -484,9 +442,10 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
                 </a>
               ) : null
             }
-            tail={boardMain === id && !boardShown && side === null && !narrow ? <ThreadBoardToggle threads={threads} onShow={() => (closeConfirmations(), setBoardPref("shown"))} /> : null}
+            tail={boardMain === id && !boardShown && side === null && !narrow ? <ThreadBoardToggle threads={threads} onShow={() => (closeConfirmations(), browserRight && setBrowserAt("top"), setBoardPref("shown"))} /> : null}
           />
-          {split && <SideSplitter />}
+          {split && <Splitter key={browserRight ? "browser" : "side"} store={browserRight ? chatBrowserWidth : chatSideWidth} name="--ch-side-w" grow={-1} room={chatRoom} label="右分割的寬度" controls="ch-side" />}
+          {browserRight && browserPane}
           {split && side === SIDE_APPROVALS && (
             <section id="ch-side" className="ch-main ch-side" aria-label="核准">
               <div className="ch-head">
@@ -513,7 +472,7 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
               }
             />
           )}
-          {split && side === null && <ThreadBoard threads={threads} open={null} main={id} onHide={() => setBoardPref("hidden")} onChanged={board.reload} />}
+          {boardShown && <ThreadBoard threads={threads} open={null} main={id} onHide={() => setBoardPref("hidden")} onChanged={board.reload} />}
         </div>
       </div>
     </ThreadsOf.Provider>
@@ -590,26 +549,31 @@ function NewChatPane({ want: asked, entry }: { want: string | null; entry: strin
     window.history.replaceState(window.history.state, "", href({ page: "newChat", agent: to }));
   };
   const [err, setErr] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const busy = useSending(NEW);
   const mounted = useMounted();
+  const attach = useComposerFiles(NEW, setErr);
+  const commands = useCommands(agent, text);
+  const menu = useSlashMenu(text, NO_FLOWS, commands, (t) => write(t));
   const submit = async () => {
     const first = nfc(text);
-    const local = agent === "" ? "請選擇 Agent" : checkChatText(first);
+    const local = agent === "" ? "請選擇 Agent" : checkMessage(first, attach.files.list.length);
     setErr(local);
-    if (local || busy) return;
-    setBusy(true);
+    const run = local ? null : beginSend(NEW);
+    if (!run) return;
     const sent = [markSending(NEW), markSending(NEW_AGENT)];
     try {
-      const r = await api<ChatStarted>("/api/chats/start", { method: "POST", body: { agent, text: first } });
+      const r = await api<ChatStarted>("/api/chats/start", { method: "POST", body: { agent, ...(await attach.message(first, agent, run.signal)) } });
       write("");
+      attach.done();
       openStarted(r.id, mounted());
     } catch (x) {
+      if (isAbort(x)) return;
+      sendFailed(NEW, x);
       if (mounted()) setErr(errText(x));
       else announce({ error: errText(x) });
     } finally {
       for (const done of sent) done();
-      // 成功也還原：馬上再開「新增對話」時這個元件可能沒有卸載
-      setBusy(false);
+      run.end();
     }
   };
   return (
@@ -652,6 +616,8 @@ function NewChatPane({ want: asked, entry }: { want: string | null; entry: strin
           busy={busy}
           error={err}
           autoFocus={entry}
+          menu={menu}
+          files={attach.files}
           tools={
             <>
               {names.length > 0 && (
@@ -667,11 +633,54 @@ function NewChatPane({ want: asked, entry }: { want: string | null; entry: strin
   );
 }
 
+const NO_FLOWS: FlowBrief[] = [];
+const isAbort = (x: unknown): boolean => x instanceof DOMException && x.name === "AbortError";
+
+/** 送出前的檢查：有附檔案時可以沒有文字 */
+const checkMessage = (text: string, files: number) => (files > 0 && text.trim() === "" ? null : checkChatText(text));
+
+/** `/` 選單的 Skill 與指令：開始打 `/` 才讀 */
+function useCommands(agent: string, text: string): SlashCommand[] {
+  const typing = agent !== "" && /^\/\S*$/.test(text);
+  return useApi<SlashCommands>(typing ? `/api/chats/commands${query({ agent })}` : null).data?.commands ?? [];
+}
+
+/** 輸入框附加的檔案。`key`：對話 id (新對話為 NEW)；`message`：上傳後回傳要送出的內容，移除上傳中的檔案時中止 (AbortError) */
+function useComposerFiles(key: string, onError: (e: string | null) => void) {
+  const list = useAttachments(key);
+  const files: ComposerFiles = {
+    list,
+    onAdd: (f) => onError(addAttachments(key, f)),
+    onRemove: (a) => removeAttachment(key, a.key),
+  };
+  return {
+    files,
+    message: async (text: string, agent: string, signal: AbortSignal): Promise<{ text?: string; files?: string[] }> => {
+      if (list.length === 0) return { text };
+      const ids = await uploadAll(key, agent, signal);
+      return text.trim() === "" ? { files: ids } : { text, files: ids };
+    },
+    /** 送出了：對話中直接顯示，不必再讀回來 */
+    done: () => {
+      for (const a of attachments(key)) if (a.sent && a.preview) cacheImage(uploadedImage(a.sent.id), a.preview);
+      clearAttachments(key);
+    },
+  };
+}
+
 // ---------------------------------------------------------------- 一段對話
 
 /** 一段對話。lead：標題列最前面的按鈕；tail：標題列右側 (「⋯」之前) 的按鈕；sideOf：Thread 在右分割開啟的網址 (主對話才有)；side：在右分割 (沒有內容寬度) */
 /** beside：並排的另一段對話 */
-function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id: string; lead: ReactNode; tail?: ReactNode; onChat?: (c: ChatView | null) => void; sideOf?: (thread: string) => string; beside?: ChatView; side?: boolean }) {
+/** browser：瀏覽器畫面由 ChatPage 決定放哪裡；右分割的 Thread 沒有，自己放在上方 */
+interface BrowserSlot {
+  on: boolean;
+  set: (on: boolean) => void;
+  /** 放在對話上方的畫面；放在右邊時為 null */
+  pane: ReactNode;
+}
+
+function ChatPane({ id, lead, tail, onChat, browser, sideOf, beside, side = false }: { id: string; browser?: BrowserSlot; lead: ReactNode; tail?: ReactNode; onChat?: (c: ChatView | null) => void; sideOf?: (thread: string) => string; beside?: ChatView; side?: boolean }) {
   const ev = useChatEvents(id);
   const chat = ev.chat;
   useEffect(() => onChat?.(chat ?? null), [chat, onChat]);
@@ -682,10 +691,23 @@ function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id
   const [closing, setClosing] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [ownBrowser, setOwnBrowser] = useState(false);
+  const view: BrowserSlot = browser ?? { on: ownBrowser, set: setOwnBrowser, pane: <BrowserPane chat={id} onClose={() => setOwnBrowser(false)} /> };
+  const openBrowser = useStable(() => view.set(true));
   const [sent, setSent] = useState(0);
   /** 送出中的是停止或結束 (只在按下的那顆轉圈) */
   const [doing, setDoing] = useState<"stop" | "close" | "reopen" | null>(null);
-  const post = (path: string, body: unknown, done?: string) => act.run(() => api(path, { method: "POST", body }), done).then((ok) => (ev.refresh(), ok));
+  const post = (path: string, body: unknown, done?: string) =>
+    act
+      .run(
+        () =>
+          api(path, { method: "POST", body }).catch((x: unknown) => {
+            sendFailed(id, x);
+            throw x;
+          }),
+        done,
+      )
+      .then((ok) => (ev.refresh(), ok));
   const stop = () => {
     setDoing("stop");
     void post("/api/chats/stop", { id }, "已停止這個回合");
@@ -726,6 +748,11 @@ function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id
     setSent((n) => n + 1);
     void post("/api/chats/send", { id, text: nfc(text) });
   });
+  // 你要求看畫面時 Agent 呼叫 show_browser：打開一次，關閉後同一次呼叫不再打開
+  const asked = askedBrowser(chat?.id === id ? chat : null, ev.events, Date.now());
+  useEffect(() => {
+    if (asked !== null && takeAsked(id, asked)) openBrowser();
+  }, [asked, id, openBrowser]);
   const state = chat?.state ?? "";
   // 讀不到這段對話 (不存在、已刪除)：在內容區說明
   const missing = chat === null && ev.error !== null;
@@ -755,6 +782,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id
           </span>
         )}
         <span className="sp" />
+        {chat && !canReopen(state) && <ChatWakes chat={id} />}
         {canStop(state) && (
           <Btn className="danger sm" busy={act.busy && doing === "stop"} disabled={act.busy} onClick={() => (chat && confirmStop(chat) ? setStopping(true) : stop())}>
             停止
@@ -772,6 +800,10 @@ function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id
               <button type="button" role="menuitemcheckbox" aria-checked={tools === "shown"} className="menu-item" onClick={() => setTools(tools === "shown" ? "hidden" : "shown")}>
                 <Icon name={tools === "shown" ? "check" : "tool"} />
                 顯示所有 tool 呼叫
+              </button>
+              <button type="button" role="menuitemcheckbox" aria-checked={view.on} className="menu-item" onClick={() => (close(true), view.set(!view.on))}>
+                <Icon name={view.on ? "check" : "globe"} />
+                瀏覽器畫面
               </button>
               {!side && (
                 <>
@@ -858,6 +890,7 @@ function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id
         </Menu>
       </div>
       {chat && <PlanBar plan={chat.plan} id={id} />}
+      {chat && view.on && view.pane}
       <MessageBar error={act.error ?? (missing ? null : ev.error)} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       {missing ? (
         <div className="ch-body">
@@ -886,12 +919,13 @@ function ChatPane({ id, lead, tail, onChat, sideOf, beside, side = false }: { id
           busy={act.busy}
           reopening={doing === "reopen"}
           onReopen={reopen}
-          onSend={(text) => {
+          onSend={(message, now) => {
             setDoing(null);
             setSent((n) => n + 1);
             // 送出的 (或排入的) 訊息直接出現在對話裡，不另外跳訊息
-            return post("/api/chats/send", { id, text });
+            return post("/api/chats/send", { id, ...message, ...(now ? { now } : {}) });
           }}
+          onSendNow={(queue_id) => void post("/api/chats/send-now", { id, queue_id })}
           onFlow={(flow, text) => {
             setDoing(null);
             setSent((n) => n + 1);
@@ -969,7 +1003,7 @@ function ChatApprovalBar({ chat, side, beside }: { chat: ChatView; side: boolean
             <Icon name={actionIcon(a.action, a.summary)} size={14} />
             <span className="ch-appr-act">{clean(actionLabel(a.action))}</span>
             <span className="ch-appr-sum" title={clean(a.summary)}>
-              <Txt value={approvalLine(a)} />
+              <ApprovalLine a={a} />
             </span>
           </li>
         ))}
@@ -979,38 +1013,8 @@ function ChatApprovalBar({ chat, side, beside }: { chat: ChatView; side: boolean
   );
 }
 
-/** 下一句：回合結束時送出；回合進行中送出的排入 (回合結束後合併成下一個回合自動送出，送出前可取消)。
+/** 下一句：回合結束時送出；回合進行中送出的排入 (Agent 做完這一步就收到，收到前可取消或立即送出)。
  *  Enter 送出、Shift+Enter 換行 */
-/** 這段對話等待中的稍後喚醒 (Agent 設的)：立即喚醒、取消 */
-function Wakes({ chat }: { chat: string }) {
-  const { data, reload } = useApi<ScheduleView[]>("/api/schedules", { ...POLL, keep: true });
-  const act = useAction();
-  const wakes = wakesOf(data ?? [], chat);
-  if (wakes.length === 0 && act.error === null) return null;
-  const send = (id: number, action: "run" | "remove") => void act.run(() => api("/api/schedules/act", { method: "POST", body: { id, action } })).then(reload);
-  return (
-    <>
-      <InlineError error={act.error} />
-      <ul className="ch-queue" aria-label="等待中的喚醒">
-        {wakes.map((w) => (
-          <li key={w.id} className="ch-queued">
-            <span className="ch-queued-tag">{w.next_ms !== null && w.next_ms > Date.now() ? `${shortTime(w.next_ms)} 喚醒` : "等著喚醒"}</span>
-            <span className="ch-queued-text" title={clean(w.text)}>
-              <Txt value={w.title} />
-            </span>
-            <button type="button" className="icon-btn sm" aria-label={`立即喚醒：${clean(w.title)}`} title="立即喚醒" disabled={act.busy} onClick={() => send(w.id, "run")}>
-              <Icon name="play" size={14} />
-            </button>
-            <button type="button" className="icon-btn sm" aria-label={`取消喚醒：${clean(w.title)}`} title="取消" disabled={act.busy} onClick={() => send(w.id, "remove")}>
-              <Icon name="x" size={14} />
-            </button>
-          </li>
-        ))}
-      </ul>
-    </>
-  );
-}
-
 /** 等配額重置的對話：什麼時候續跑、Agent 的交接、立即續跑與取消 */
 function QuotaWaitBar({ wait, busy, onNow, onCancel }: { wait: QuotaWaitView; busy: boolean; onNow: () => void; onCancel: () => void }) {
   const window = wait.window === "7d" ? "每週" : "5 小時";
@@ -1036,33 +1040,44 @@ function QuotaWaitBar({ wait, busy, onNow, onCancel }: { wait: QuotaWaitView; bu
   );
 }
 
-function SendBox({ chat, side, beside, busy: acting, reopening, onSend, onFlow, onUnqueue, onReopen, onResumeNow, onResumeCancel }: { chat: ChatView; side: boolean; beside?: ChatView; busy: boolean; reopening: boolean; onSend: (text: string) => Promise<boolean>; onFlow: (flow: number, text: string) => Promise<boolean>; onUnqueue: (id: number) => void; onReopen: () => void; onResumeNow: () => void; onResumeCancel: () => void }) {
+function SendBox({ chat, side, beside, busy: acting, reopening, onSend, onSendNow, onFlow, onUnqueue, onReopen, onResumeNow, onResumeCancel }: { chat: ChatView; side: boolean; beside?: ChatView; busy: boolean; reopening: boolean; onSend: (message: { text?: string; files?: string[] }, now: boolean) => Promise<boolean>; onSendNow: (id: number) => void; onFlow: (flow: number, text: string) => Promise<boolean>; onUnqueue: (id: number) => void; onReopen: () => void; onResumeNow: () => void; onResumeCancel: () => void }) {
   const [text, setText] = useChatDraft(chat.id);
   const [err, setErr] = useState<string | null>(null);
   const [failed, setFailed] = useState(0);
-  const [busy, setBusy] = useState(false);
+  const busy = useSending(chat.id);
   const ok = canType(chat.state);
   const queued = chat.queued ?? [];
   // `/流程`：Thread 與流程的步驟不能開始流程，照一般訊息送出
   const canFlow = (chat.parent ?? null) === null && chat.origin !== "flow";
   const typing = canFlow && text.trimStart().startsWith("/");
   const flows = useApi<FlowList>(typing ? "/api/flows" : null);
-  const menu = useFlowMenu(typing ? text.trimStart() : "", flows.data?.flows ?? [], setText);
-  const submit = async () => {
+  const attach = useComposerFiles(chat.id, setErr);
+  const commands = useCommands(chat.agent, text);
+  const menu = useSlashMenu(text.trimStart(), typing ? (flows.data?.flows ?? NO_FLOWS) : NO_FLOWS, commands, setText);
+  const submit = async (now = false) => {
     if (!ok || busy) return;
     const say = nfc(text);
     const cmd = canFlow ? flowCommand(say, flows.data?.flows ?? []) : null;
-    const local = cmd === null ? checkChatText(say) : flows.data === null ? (flows.error ?? "還在讀取流程，請再送一次") : "error" in cmd ? cmd.error : null;
+    const local = cmd === null ? checkMessage(say, attach.files.list.length) : attach.files.list.length > 0 ? "流程不能附檔案，請先移除" : flows.data === null ? (flows.error ?? "還在讀取流程，請再送一次") : "error" in cmd ? cmd.error : null;
     setErr(local);
-    if (local) return;
-    setBusy(true);
+    const run = local ? null : beginSend(chat.id);
+    if (!run) return;
+    let message: { text?: string; files?: string[] };
+    try {
+      message = await attach.message(say, chat.agent, run.signal);
+    } catch (x) {
+      if (!isAbort(x)) setErr(errText(x));
+      return run.end();
+    }
     // 先清空，等待期間可以接著打下一句；失敗時還原 (換到別的對話後才失敗也還原)
     const restore = takeChatDraft(chat.id);
-    if (!(await (cmd !== null && "flow" in cmd ? onFlow(cmd.flow.id, cmd.text) : onSend(say)))) {
+    if (!(await (cmd !== null && "flow" in cmd ? onFlow(cmd.flow.id, cmd.text) : onSend(message, now && canStop(chat.state))))) {
       restore();
       setFailed((n) => n + 1);
+    } else {
+      attach.done();
     }
-    setBusy(false);
+    run.end();
   };
   // 剛取消封存：按鈕換成輸入框，焦點跟著移過去
   const [reopened, setReopened] = useState(false);
@@ -1092,32 +1107,43 @@ function SendBox({ chat, side, beside, busy: acting, reopening, onSend, onFlow, 
     : canSend(chat.state)
       ? `回覆 ${clean(chat.agent)}`
       : ok
-        ? "回合進行中：送出的訊息會在回合結束後送出"
+        ? isTouch()
+          ? "Agent 做完這一步就會收到"
+          : `Enter 送出，Agent 做完這一步就會收到；${NOW_KEY} 立即中斷`
         : "這個狀態不能送出";
   return (
     <div className="ch-send">
       <ChatApprovalBar chat={chat} side={side} beside={beside} />
-      <Wakes chat={chat.id} />
       {wait && <QuotaWaitBar wait={wait} busy={acting} onNow={onResumeNow} onCancel={onResumeCancel} />}
       {queued.length > 0 && (
         <ul className="ch-queue" aria-label="排入的訊息">
-          {queued.map((q) => (
-            <li key={q.id} className="ch-queued">
-              <span className="ch-queued-tag">排入</span>
-              <span className="ch-queued-text" title={clean(q.text)}>
-                <Txt value={q.text} />
-              </span>
-              <button type="button" className="icon-btn sm" aria-label={`取消排入的訊息 ${q.id}`} title="取消" onClick={() => onUnqueue(q.id)}>
-                <Icon name="x" size={14} />
-              </button>
-            </li>
-          ))}
+          {queued.map((q) => {
+            const said = q.from ? { text: q.text, files: [] } : splitFiles(q.text);
+            return (
+              <li key={q.id} className="ch-queued">
+                <span className="ch-queued-tag">{q.from ? "主對話" : "還沒收到"}</span>
+                <span className="ch-queued-text" title={clean(said.text)}>
+                  <Txt value={said.text} />
+                  {said.files.length > 0 && <span className="dim">{` ${said.files.length} 個檔案`}</span>}
+                </span>
+                {!q.from && canStop(chat.state) && (
+                  <Btn className="sm" disabled={acting} title="中斷目前的回合，立即送出" onClick={() => onSendNow(q.id)}>
+                    立即送出
+                  </Btn>
+                )}
+                <button type="button" className="icon-btn sm" aria-label={`取消排入的訊息 ${q.id}`} title="取消" onClick={() => onUnqueue(q.id)}>
+                  <Icon name="x" size={14} />
+                </button>
+              </li>
+            );
+          })}
         </ul>
       )}
       <Composer
         value={text}
         onChange={setText}
-        onSubmit={() => void submit()}
+        onSubmit={(now) => void submit(now)}
+        files={attach.files}
         label="下一句"
         placeholder={placeholder}
         disabled={!ok}
@@ -1329,7 +1355,7 @@ const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideToo
               </div>
             )}
             {row.kind === "item" ? (
-              <ItemView chat={ev.chat?.id ?? ""} it={row.item} busy={busy && row.item.seq === question} sideOf={sideOf} chipOnly={hideTools} questions={asked.cards.get(row.item.seq)} answerable={row.item.seq === question} onAnswer={onAnswer} />
+              <ItemView chat={ev.chat?.id ?? ""} it={row.item} busy={busy && row.item.seq === question} sideOf={sideOf} chipOnly={hideTools} questions={asked.cards.get(row.item.seq)} asking={row.item.seq === asked.open} answerable={row.item.seq === question} onAnswer={onAnswer} />
             ) : (
               <details className="ch-quiet">
                 <summary>
@@ -1407,109 +1433,6 @@ function LongPre({ text, className }: { text: string; className?: string }) {
   );
 }
 
-/**
- * Agent 的選擇題：等回答時可點選 (單選點了就送出；複選勾選後按「送出」)，每題另可選「其他」自行輸入；
- * 也可以直接在下方輸入；之後只顯示題目
- */
-function QuestionCard({ questions, active, busy, onAnswer }: { questions: Question[]; active: boolean; busy: boolean; onAnswer: (text: string) => void }) {
-  const [picks, setPicks] = useState<string[][]>(() => questions.map(() => []));
-  // 每題「其他」的輸入；null 表示沒選「其他」
-  const [others, setOthers] = useState<(string | null)[]>(() => questions.map(() => null));
-  // 同一段對話可以有好幾張卡片：radio 的群組名稱不能相同
-  const group = useId();
-  const single = questions.length === 1 && !questions[0]!.multiSelect;
-  const final = questions.map((q, i) => withOther(picks[i]!, q.multiSelect, others[i]!));
-  const text = answerText(questions, final);
-  // 選到一半的回答不留草稿：重新載入前先問
-  useVolatile(active && !busy && (picks.some((p) => p.length > 0) || others.some((o) => o !== null && o !== "")));
-  const pick = (qi: number, label: string, on: boolean) => {
-    const q = questions[qi]!;
-    const next = picks.map((p, i) => (i !== qi ? p : q.multiSelect ? (on ? [...p, label] : p.filter((x) => x !== label)) : [label]));
-    if (single) {
-      const t = answerText(questions, next);
-      if (t !== null) onAnswer(t);
-      return;
-    }
-    setPicks(next);
-    // 單選題 (radio) 選了選項就取消「其他」
-    if (!q.multiSelect) setOthers(others.map((o, i) => (i === qi ? null : o)));
-  };
-  const setOther = (qi: number, v: string | null) => {
-    setOthers(others.map((o, i) => (i === qi ? v : o)));
-    if (v !== null && !questions[qi]!.multiSelect) setPicks(picks.map((p, i) => (i === qi ? [] : p)));
-  };
-  return (
-    <div className="ch-question" role="group" aria-label="Agent 的問題">
-      {questions.map((q, qi) => (
-        <fieldset key={qi} className="ch-q" disabled={!active || busy}>
-          <legend>
-            {q.header !== "" && <span className="ch-q-h">{q.header}</span>}
-            {q.question}
-          </legend>
-          <div className="ch-q-opts">
-            {q.options.map((o) =>
-              single ? (
-                <Btn key={o.label} onClick={() => pick(qi, o.label, true)} title={o.description || undefined}>
-                  {o.label}
-                </Btn>
-              ) : (
-                <label key={o.label} className="check" title={o.description || undefined}>
-                  <input type={q.multiSelect ? "checkbox" : "radio"} name={`${group}-${qi}`} checked={picks[qi]!.includes(o.label)} onChange={(e) => pick(qi, o.label, e.target.checked)} />
-                  {o.label}
-                </label>
-              ),
-            )}
-            {single ? (
-              <Btn aria-pressed={others[qi] !== null} onClick={() => setOther(qi, others[qi] === null ? "" : null)}>
-                其他…
-              </Btn>
-            ) : (
-              <label className="check">
-                <input type={q.multiSelect ? "checkbox" : "radio"} name={`${group}-${qi}`} checked={others[qi] !== null} onChange={(e) => setOther(qi, e.target.checked ? (others[qi] ?? "") : null)} />
-                其他
-              </label>
-            )}
-          </div>
-          {active && others[qi] !== null && (
-            <input
-              className="ch-q-other"
-              aria-label={`${q.question} 的其他回答`}
-              placeholder="輸入其他回答"
-              maxLength={MAX_OTHER_CHARS}
-              autoFocus
-              value={others[qi]!}
-              onChange={(e) => setOthers(others.map((o, i) => (i === qi ? e.target.value : o)))}
-              onKeyDown={(e) => {
-                if (sendsOnEnter(e) && single && text !== null) {
-                  e.preventDefault();
-                  onAnswer(text);
-                }
-              }}
-            />
-          )}
-          {q.options.some((o) => o.description !== "") && (
-            <ul className="ch-q-desc dim">
-              {q.options.filter((o) => o.description !== "").map((o) => (
-                <li key={o.label}>
-                  <strong>{o.label}</strong>：{o.description}
-                </li>
-              ))}
-            </ul>
-          )}
-        </fieldset>
-      ))}
-      {active && (!single || others[0] !== null) && (
-        <div className="ch-q-send">
-          <Btn primary busy={busy} disabled={text === null} onClick={() => text !== null && onAnswer(text)}>
-            送出回答
-          </Btn>
-        </div>
-      )}
-      {active && <p className="dim ch-q-note">也可以直接在下方輸入其他回答。</p>}
-    </div>
-  );
-}
-
 /** Agent 的回覆：https 網址、完整的 GitLab 參照 (`group/project!12`) 與提到的 Thread 成為連結 */
 function ReplyMarkdown({ text }: { text: string }) {
   return <Markdown source={text} linkify gitlabUrl={useContext(GitlabUrl)} mentions={useContext(MentionsOf)} />;
@@ -1518,6 +1441,19 @@ function ReplyMarkdown({ text }: { text: string }) {
 /** 你或主對話說的：原文，提到的 Thread 成為標籤 */
 function SaidText({ text }: { text: string }) {
   return <MentionText text={text} mentions={useContext(MentionsOf)} />;
+}
+
+/** 你送出的訊息：附加的檔案另外列出 */
+function UserBubble({ text, reaction }: { text: string; reaction?: string }) {
+  const said = useMemo(() => splitFiles(text), [text]);
+  return (
+    <div className="ch-bubble">
+      {said.files.length > 0 && <SentFiles files={said.files} />}
+      {said.text !== "" && <SaidText text={said.text} />}
+      {reaction !== undefined && <Reacted r={reaction} />}
+      {said.text !== "" && <MsgCopy text={said.text} />}
+    </div>
+  );
 }
 
 /** 複製訊息 (原文；滑過或聚焦訊息時出現) */
@@ -1538,16 +1474,12 @@ function Reacted({ r }: { r: string }) {
 }
 
 /** chipOnly：隱藏 tool 呼叫時，開了 Thread 的 spawn_thread 只留連結。內容沒變時不重畫 (sameProps) */
-/** questions：這張選擇題的題目 (含合併進來的)；answerable：可以回答 */
-const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = false, questions: merged, answerable = false, onAnswer }: { chat: string; it: Item; busy: boolean; sideOf?: (thread: string) => string; chipOnly?: boolean; questions?: Question[]; answerable?: boolean; onAnswer?: (text: string) => void }) {
+/** questions：這張選擇題的題目 (含合併進來的)；asking：還沒有下一句；answerable：可以回答 */
+const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = false, questions: merged, asking = false, answerable = false, onAnswer }: { chat: string; it: Item; busy: boolean; sideOf?: (thread: string) => string; chipOnly?: boolean; questions?: Question[]; asking?: boolean; answerable?: boolean; onAnswer?: (text: string) => void }) {
   switch (it.kind) {
     case "user":
       return it.from === null ? (
-        <div className="ch-bubble">
-          <SaidText text={it.text} />
-          {it.reaction !== undefined && <Reacted r={it.reaction} />}
-          <MsgCopy text={it.text} />
-        </div>
+        <UserBubble text={it.text} reaction={it.reaction} />
       ) : (
         <div className="ch-bubble from-main">
           <span className="ch-from">
@@ -1572,7 +1504,7 @@ const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = fal
     case "tool": {
       const questions = askQuestions(it);
       // key：題數變了 (載入更早的內容) 就重新開始，選擇不會對到別題
-      if (questions !== null) return <QuestionCard key={(merged ?? questions).length} questions={merged ?? questions} active={answerable && onAnswer !== undefined} busy={busy} onAnswer={(t) => onAnswer?.(t)} />;
+      if (questions !== null) return <QuestionCard key={(merged ?? questions).length} questions={merged ?? questions} open={asking} active={answerable && onAnswer !== undefined} busy={busy} onAnswer={(t) => onAnswer?.(t)} />;
       const spawned = spawnedThread(it);
       const noted = notedConfirmation(it);
       return (
@@ -1608,7 +1540,7 @@ const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = fal
       if (stoppedItem(it)) {
         return (
           <div className="ch-end">
-            <span>已由你停止</span>
+            <span>{reasonText(it.text)}</span>
           </div>
         );
       }

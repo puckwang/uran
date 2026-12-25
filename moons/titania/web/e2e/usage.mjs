@@ -36,6 +36,11 @@ export function usageView(range) {
       { tool: "Bash", count: 60, failures: 2 },
       { tool: "Agent", count: 4, failures: 0 },
     ],
+    skills: [
+      ...(old ? [] : [{ agent: "fps", skill: "code-review", count: 9, typed: 2, failures: 1, last_ms: now - 70 * MIN }]),
+      { agent: "dev", skill: "code-review", count: 3, typed: 3, failures: 0, last_ms: now - 40 * MIN },
+      { agent: "dev", skill: "docs:write", count: 1, typed: 0, failures: 0, last_ms: now - 35 * MIN },
+    ],
   };
 }
 

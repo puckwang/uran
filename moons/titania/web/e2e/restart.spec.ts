@@ -63,6 +63,19 @@ test("沒有要套用的設定時不顯示；有回合時可等待、取消、�
   await expect(bar).toContainText("上次套用失敗：uran start 執行失敗", { timeout: 15_000 });
 });
 
+test("uran 已換成新版：說明要重啟，確認時列出會換版", async ({ page, request }) => {
+  await login(page);
+  await set(request, { needed: true, updated: true, restart: true, turns: 1, services: true });
+  await page.goto("/#/system");
+  const bar = page.getByRole("region", { name: "套用並重啟" });
+  await expect(bar).toContainText("uran 已更新，重啟後才會換成新版");
+  await bar.getByRole("button", { name: "套用並重啟" }).click();
+  const dialog = page.getByRole("dialog", { name: "套用並重啟" });
+  await expect(dialog).toContainText("會換成新版的 uran");
+  await dialog.getByRole("button", { name: "等回合結束後重啟" }).click();
+  expect(await set(request)).toEqual(["wait"]);
+});
+
 test("不必重啟的設定：按下就套用，不問也不中斷回合；會登出時先確認", async ({ page, request }) => {
   await login(page);
   await set(request, { needed: true, turns: 2 });

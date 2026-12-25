@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TraceView, UsageSession } from "../src/api/types";
-import { addTokens, cacheHit, diagnose, filterSessions, modelTotals, sessionKey, shortTokens, sortSessions, totalTokens, usageTotals, ZERO } from "../src/lib/usageStats";
+import { addTokens, cacheHit, diagnose, filterSessions, modelTotals, sessionKey, shortTokens, skillTotals, sortSessions, totalTokens, usageTotals, ZERO } from "../src/lib/usageStats";
 
 const tok = (input: number, output: number, cache_read: number, cache_creation: number, cache_creation_1h = 0) => ({ input, output, cache_read, cache_creation, cache_creation_1h });
 
@@ -44,12 +44,23 @@ describe("用量分析的計算", () => {
     expect(modelTotals([])).toEqual([]);
   });
   it("合計：沒有篩選時含沒有列出的 session，篩選後只算列出的", () => {
-    const view = { from_ms: 0, bucket_ms: 1, trend: [], sessions: list, session_count: 203, tools: [], models: [
+    const view = { from_ms: 0, bucket_ms: 1, trend: [], sessions: list, session_count: 203, tools: [], skills: [], models: [
       { model: "claude-opus-5-5", tokens: tok(0, 20, 200, 0), cost_micro_usd: 50 },
       { model: "claude-sonnet-5-5", tokens: tok(1, 1, 10, 90), cost_micro_usd: 9 },
     ] };
     expect(usageTotals(view, list, false)).toEqual({ count: 203, tokens: tok(1, 21, 210, 90), cost: 59 });
     expect(usageTotals(view, list, true)).toEqual({ count: 2, tokens: tok(0, 11, 110, 90), cost: 14 });
+  });
+  it("依 skill 合計各 Agent：次數多的在前，同次數時最近用的在前；指定 Agent 時只算它的", () => {
+    const k = (agent: string, skill: string, count: number, typed: number, failures: number, last_ms: number) => ({ agent, skill, count, typed, failures, last_ms });
+    const rows = [k("ops", "pdf", 3, 1, 0, 50), k("dev", "pdf", 2, 0, 1, 90), k("dev", "a", 2, 2, 0, 10), k("ops", "b", 2, 0, 0, 20)];
+    expect(skillTotals(rows, "")).toEqual([
+      { skill: "pdf", count: 5, typed: 1, failures: 1, last_ms: 90, agents: ["dev", "ops"] },
+      { skill: "b", count: 2, typed: 0, failures: 0, last_ms: 20, agents: ["ops"] },
+      { skill: "a", count: 2, typed: 2, failures: 0, last_ms: 10, agents: ["dev"] },
+    ]);
+    expect(skillTotals(rows, "dev").map((x) => [x.skill, x.count])).toEqual([["pdf", 2], ["a", 2]]);
+    expect(skillTotals([], "")).toEqual([]);
   });
   it("診斷", () => {
     const call = (ts: number, context: number, cw = 0, model = "claude-opus-5-5") => ({ ts_ms: ts, model, tokens: tok(0, 1, context - cw, cw), context, tools: [] });

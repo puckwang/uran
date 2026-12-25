@@ -56,6 +56,8 @@ pub mod handoffs;
 pub mod quota_waits;
 #[path = "schedules.rs"]
 pub mod schedules;
+#[path = "uploads.rs"]
+pub mod uploads;
 #[path = "usage_stats.rs"]
 pub mod usage_stats;
 
@@ -473,6 +475,8 @@ impl UsageEvent {
             "redefine" | "notify" => self.tool.is_some() && self.model.is_none() && self.target.is_some() && target_ok,
             "tool_failure" => self.tool.is_some() && self.model.is_none() && self.target.is_none(),
             "turn" => self.tool.is_none() && self.skill.is_none() && self.target.is_none(),
+            // 使用者輸入 `/名稱` 用的 skill
+            "skill" => self.skill.is_some() && self.tool.is_none() && self.model.is_none() && self.target.is_none(),
             _ => false,
         };
         let rule_ok = self.rule.is_some() == (self.kind == "notify")
@@ -3878,6 +3882,7 @@ mod tests {
             s.usage_add("main", "", &ev("tool", Some("Skill"), Some("pdf")))
                 .unwrap()
         );
+        assert!(s.usage_add("main", "", &ev("skill", None, Some("pdf"))).unwrap());
         let turn = UsageEvent {
             kind: "turn".into(),
             model: Some("claude-sonnet-5-5".into()),
@@ -3908,7 +3913,7 @@ mod tests {
         assert_eq!(micro_usd(0.375), 375_000);
         let u = s.usage_summary("main", 0).unwrap();
         assert_eq!(u.tools, [("Bash".to_string(), 3, 1), ("Skill".to_string(), 1, 0)]);
-        assert_eq!(u.skills, [("pdf".to_string(), 1)]);
+        assert_eq!(u.skills, [("pdf".to_string(), 2)]);
         assert_eq!(u.tokens.len(), 1);
         assert!((u.tokens[0].cost_usd - usd).abs() < 1e-12);
         assert_eq!(
@@ -3927,6 +3932,9 @@ mod tests {
         assert!(s.usage_summary("main", i64::MAX).unwrap().tools.is_empty());
         for bad in [
             ev("tool", None, None),
+            ev("skill", None, None),
+            ev("skill", None, Some("a b")),
+            ev("skill", Some("Skill"), Some("pdf")),
             ev("turn", Some("Bash"), None),
             ev("other", Some("Bash"), None),
             ev("tool", Some("Ba sh"), None),

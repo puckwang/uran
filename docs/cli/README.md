@@ -107,13 +107,15 @@
     - [說明](agents.md#uran-forward)
 - `uran env list|add|remove|rename|set|assign`、`claude <名稱> show|edit|stop|review`、`components <名稱> list|add|remove|update`：Environment：agent 容器、網域與套件白名單、生命週期、Claude 設定、環境元件
     - [說明](agents.md#uran-env)
+- `uran env secret list <環境>|set <環境> <名稱> [--about 說明]|unset <環境> <名稱>`：以環境變數給 agent 的 secret
+    - [說明](agents.md#uran-env-secret)
 - `uran status`：容器狀態、開著的 session 數
     - portia 為 `unhealthy`：稽核寫不進去，套件請求全部拒絕；清出磁碟空間後自動恢復，否則 `uran down` 後 `uran start`
     - agent image 的建置時間與 Claude Code、Playwright 版本與 Chromium build 編號
     - 有設定時：`agent.apt_packages`、`agent.lsp`
     - npm 冷卻期
     - 使用者層級 Claude 設定的位置與掛載檢查：`mounted read-only` 或 `WARNING: …`
-    - core daemon 是否執行；binary、設定或容器引擎在它啟動後改變時標示要再執行 `uran start` (設定的改變也可在 WebUI [套用](../web/README.md#套用設定))
+    - core daemon 是否執行；binary、設定或容器引擎在它啟動後改變時標示要再執行 `uran start` (binary 與設定的改變也可在 WebUI [套用](../web/README.md#套用設定))
     - 啟用時：WebUI 的網址，或沒有啟動的原因 (`uran start` 也會警告)
     - 等你回答的提問、待核准的數量 (不論 GitLab 是否啟用)
     - 啟用時：GitLab 輪詢狀態

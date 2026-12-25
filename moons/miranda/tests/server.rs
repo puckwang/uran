@@ -353,6 +353,12 @@ async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
             json!({"project": "g/q", "kind": "issue", "iid": 4, "body": "hi"}),
         ),
         (
+            "label_on",
+            r#"{"project":"g/q","kind":"mr","iid":4,"add_labels":["bug"]}"#,
+            json!({"project": "g/q", "kind": "mr", "iid": 4, "add_labels": ["bug"], "remove_labels": []}),
+        ),
+        ("list_labels", r#"{"project":"7"}"#, json!({"project": "7"})),
+        (
             "ask_human",
             r#"{"id":3,"question":"which db?"}"#,
             json!({"id": 3, "question": "which db?"}),
@@ -614,6 +620,40 @@ async fn quota_reports_are_forwarded_and_strict() {
     assert_eq!(http_to(port, "/hook/quota", "POST", &[JSON], ok).await.0, 400);
     let port = start(false).await;
     assert_eq!(http_to(port, "/hook/quota", "POST", &id, ok).await.0, 503);
+}
+
+/// 等著的訊息：/hook/inbox 與 /hook 相同的入口檢查，另外一定要有 session、body 固定；轉送連線的來源 (header 不能指定)
+#[tokio::test]
+async fn inbox_requests_carry_the_real_source() {
+    let port = start(true).await;
+    let id = [
+        JSON,
+        ("X-Uran-Agent", "inboxer"),
+        ("X-Uran-Session", "0123456789abcdef"),
+        ("X-Uran-Source", "10.231.0.11"),
+    ];
+    let (status, out) = http_to(port, "/hook/inbox", "POST", &id, b"{}").await;
+    assert_eq!(status, 200, "{out}");
+    assert!(
+        serde_json::from_str::<Value>(&out).unwrap().get("text").is_some(),
+        "{out}"
+    );
+    let seen = SEEN.lock().unwrap().clone();
+    let mine: Vec<_> = seen.iter().filter(|(a, _, _)| a == "inboxer").collect();
+    assert_eq!(mine.len(), 1);
+    assert_eq!(
+        (mine[0].1.as_str(), mine[0].2.as_str()),
+        ("chat_inbox", Some("127.0.0.1"))
+    );
+    for body in [&b""[..], b"[]", br#"{"session":"fedcba9876543210"}"#, b"not json"] {
+        assert_eq!(http_to(port, "/hook/inbox", "POST", &id, body).await.0, 400, "{body:?}");
+    }
+    let no_session = [JSON, ("X-Uran-Agent", "inboxer")];
+    assert_eq!(http_to(port, "/hook/inbox", "POST", &no_session, b"{}").await.0, 400);
+    let origin = [JSON, id[1], id[2], ("Origin", "http://x")];
+    assert_eq!(http_to(port, "/hook/inbox", "POST", &origin, b"{}").await.0, 403);
+    let port = start(false).await;
+    assert_eq!(http_to(port, "/hook/inbox", "POST", &id, b"{}").await.0, 503);
 }
 
 /// 合併前的名稱 (core 的 op) 不能直接呼叫；合併的 tool 帶 core 的 op 名稱當選擇也不行

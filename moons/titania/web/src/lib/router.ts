@@ -50,8 +50,8 @@ export type FlowOpen = { kind: "flow"; id: number } | { kind: "new" } | { kind: 
 export type ClaudeFile = ClaudeUserFile;
 
 /** Agent 頁左側選單的區塊 (`?section=`)：procs 只在有程序時出現 */
-export type AgentSection = "modes" | "run" | "context" | "tools" | "permissions" | "claude" | "usage" | "chats" | "repos" | "procs";
-export const AGENT_SECTIONS: readonly AgentSection[] = ["modes", "run", "context", "tools", "permissions", "claude", "usage", "chats", "repos", "procs"];
+export type AgentSection = "basic" | "modes" | "run" | "context" | "tools" | "permissions" | "claude" | "usage" | "chats" | "repos" | "procs";
+export const AGENT_SECTIONS: readonly AgentSection[] = ["basic", "modes", "run", "context", "tools", "permissions", "claude", "usage", "chats", "repos", "procs"];
 
 /** 核准頁的篩選 (寫進網址，重新整理或分享連結後還在) */
 export interface ApprovalQuery {

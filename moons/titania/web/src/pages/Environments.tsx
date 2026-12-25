@@ -24,6 +24,7 @@ import { useServerDraft } from "../lib/serverDraft";
 import { discardUnsaved } from "../lib/unsaved";
 import { useAction, useApi, type ApiState } from "../lib/useApi";
 import { EnvClaude } from "./EnvClaude";
+import { EnvSecrets } from "./EnvSecrets";
 import { EnvSsh } from "./EnvSsh";
 import { EnvComponents, componentsSummary } from "./EnvComponents";
 import { checkText, nfc } from "../lib/validate";
@@ -127,7 +128,7 @@ export function buildEnvironment(d: EnvDraft): { env: EnvironmentSave } | { erro
 
 /** 環境改名的說明 */
 const ENV_RENAME_FACTS = [
-  ["跟著改", "使用它的 Agent、轉送、CLAUDE.md 與 settings.json"],
+  ["跟著改", "使用它的 Agent、轉送、Agent 的 Secret、CLAUDE.md 與 settings.json"],
   ["容器", "停止的容器會移除，下次使用時重新建立；/tmp 與背景程序不保留"],
   ["無法改名", "容器在執行、讓 Agent 修改 Claude 設定中，或有待核准的套件請求時"],
 ] as const;
@@ -467,6 +468,7 @@ const ENV_SECTIONS = [
   { id: "env-sec-domains", label: "網域" },
   { id: "env-sec-packages", label: "套件" },
   { id: "env-sec-container", label: "容器" },
+  { id: "env-sec-secrets", label: "Agent 的 Secret" },
   { id: "env-sec-ssh", label: "SSH 登入" },
   { id: "env-sec-components", label: "環境元件" },
   { id: "env-sec-claude", label: "Claude 設定" },
@@ -500,6 +502,7 @@ export function EnvironmentPage({ name }: { name: string | null }) {
       {current && (
         <>
           <EnvironmentForm key={current.name} initial={{ ...draftOf(current), memory: "" }} at={list.at} isNew={false} agents={current.agents} onReload={list.reload} reloading={list.refreshing}>
+            <EnvSecrets env={current} onReload={list.reload} />
             <EnvSsh env={current} firstKey={(list.data ?? []).every((e) => e.ssh.length === 0)} onReload={list.reload} />
             <EnvComponents env={current} onReload={list.reload} />
             <EnvClaude env={current} at={list.at} onReload={list.reload} />
@@ -723,7 +726,7 @@ function EnvironmentForm({ initial, at, isNew, names = [], agents, onReload, rel
         message={asking ? `刪除環境 ${d.name}？` : null}
         facts={[
           ["移除", "容器與它的設定"],
-          ["永久轉送", "一併移除"],
+          ["永久轉送、Agent 的 Secret", "一併移除"],
         ]}
         title="刪除環境"
         confirmLabel="刪除"

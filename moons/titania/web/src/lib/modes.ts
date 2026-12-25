@@ -31,6 +31,7 @@ export const APPROVABLE: readonly { value: string; label: string; group: Approve
   { value: "push_force", label: "Force push", group: "push" },
   { value: "mr_approve", label: "MR 的 approve", group: "gitlab" },
   { value: "comment_any", label: "任意 MR／Issue 留言", group: "gitlab" },
+  { value: "label_any", label: "改 MR／Issue 的 label", group: "gitlab" },
   { value: "read_mr", label: "讀範圍外的 MR", group: "gitlab" },
   { value: "related_mrs", label: "一併處理 MR", group: "gitlab" },
   { value: "reply", label: "以 bot 回覆", group: "gitlab" },
@@ -56,6 +57,7 @@ const APPROVE_RISK: Record<string, string> = {
   push_force: "遠端的 commit 會被覆蓋；也能以 Bash 刪除遠端分支",
   mr_approve: "MR 可能因此達到合併條件",
   comment_any: "其他人看得到，發出後收不回通知",
+  label_any: "加上觸發 label 可能讓 bot 開始新任務",
   reply: "以 bot 的身份發給其他人",
   package: "套件的程式會在沙箱內執行；也能以 Bash 臨時換套件來源，不經過 uran 的套件代理",
   bash: "Thread 的指令不再等你看過，Bash 也能改到 Claude 設定",
@@ -75,7 +77,7 @@ export const DEFAULT_CONDUCT: Conduct = { max_threads: 20, max_active: 4, max_tr
 export const TREE_MEMORY_HINT = 8;
 export const APPROVE_MODEL_LABEL: Record<string, string> = { opus: "只有 Opus", any: "任何模型" };
 /** 預設不勾選的 (proto 的 `APPROVES_OFF`)；`approves` 省略時其他的都開 */
-const APPROVES_OFF = ["push_force", "package", "claude_files"];
+const APPROVES_OFF = ["push_force", "label_any", "package", "claude_files"];
 export const DEFAULT_APPROVES = APPROVABLE.map((a) => a.value).filter((v) => !APPROVES_OFF.includes(v));
 
 /** Claude Code 的 effort (空字串為 Claude Code 的預設) */

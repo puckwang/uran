@@ -190,8 +190,10 @@ pub fn forget(home: &Home) {
 /// daemon 的 thread：處理 [`request`]
 pub fn serve(ctx: &Context, env: &Env, mask: &Masker) -> ! {
     let mut done = None;
+    let mut learned = None;
     loop {
         std::thread::sleep(POLL);
+        learn_env_secrets(&ctx.home, env, mask, &mut learned);
         let Some(req) = home::read_state::<Request>(&ctx.home, REQUEST_FILE).filter(|r| Some(&r.id) != done.as_ref())
         else {
             continue;
@@ -210,6 +212,27 @@ pub fn serve(ctx: &Context, env: &Env, mask: &Masker) -> ! {
         }
         done = Some(req.id);
     }
+}
+
+type Modified = [Option<std::time::SystemTime>; 2];
+
+/// 給 agent 的 secret 有變更時 (`uran env secret`、WebUI) 加入遮蔽與比對；換掉、移除的舊值仍留在清單 (執行中的程式還有它)。
+/// 以秘密的目錄與設定檔的修改時間判斷；設定讀不到時下次再試
+fn learn_env_secrets(home: &Home, env: &Env, mask: &Masker, learned: &mut Option<Modified>) {
+    let now = [home::SECRETS, home::SETTINGS].map(|f| std::fs::metadata(home.path(f)).and_then(|m| m.modified()).ok());
+    if *learned == Some(now) {
+        return;
+    }
+    let Ok(cfg) = Config::load_readonly(home) else {
+        return;
+    };
+    let found = daemon::env_secret_values(home, &cfg);
+    for (_, s) in &found {
+        mask.add(s);
+        super::chat::add_secret(s);
+    }
+    env.learn(&found, None);
+    *learned = Some(now);
 }
 
 /// 換上 `settings.toml` 與秘密 (`want`：請求的設定)。任何一步失敗時沿用原本的，stamp 不更新 (仍顯示待套用)
@@ -392,6 +415,48 @@ mod tests {
         // 之後收緊仍立即生效
         Config::default().save(&ctx.home).unwrap();
         assert_eq!(env.gitlab().comment_visibility, "internal");
+    }
+
+    /// 終端機加入給 agent 的 secret：daemon 不必套用就遮蔽與比對，換掉、移除的舊值也是；讀不到的要修好後套用
+    #[test]
+    fn agent_secrets_are_learned_without_applying() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_t, ctx, env) = daemon_with(Config::default());
+        let (mask, mut learned) = (Masker::new(&[]), None);
+        learn_env_secrets(&ctx.home, &env, &mask, &mut learned);
+        let file = secrets::env_file("default", "SENTRY_TOKEN");
+        let mut cfg = Config::default();
+        let e = cfg.environments.entry("default".into()).or_default();
+        e.secrets.insert("SENTRY_TOKEN".into(), String::new());
+        for v in ["first-value-1", "second-value-2"] {
+            std::thread::sleep(Duration::from_millis(20));
+            secrets::set(&ctx.home, &file, v).unwrap();
+            cfg.save(&ctx.home).unwrap();
+            assert!(!needed(&ctx), "nothing to apply");
+            learn_env_secrets(&ctx.home, &env, &mask, &mut learned);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        Config::default().save(&ctx.home).unwrap();
+        secrets::unset(&ctx.home, &file).unwrap();
+        learn_env_secrets(&ctx.home, &env, &mask, &mut learned);
+        for v in ["first-value-1", "second-value-2"] {
+            assert!(env.secrets().unwrap().contains(&v.to_string()), "{v}");
+            assert_eq!(mask.text(v, 99), "[secret]");
+        }
+        let r = env.applied();
+        assert_eq!(r.secret_names, [file.clone(), file.clone()], "the user sees which one");
+
+        // daemon 啟動時讀不到：留言與 push 拒絕，修好後顯示要套用
+        secrets::set(&ctx.home, &file, "third-value-3").unwrap();
+        cfg.save(&ctx.home).unwrap();
+        let p = secrets::path(&ctx.home, &file).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(daemon::daemon_secrets(&ctx.home, &cfg).1.is_some());
+        ctx.apply(cfg.clone(), engine(&ctx)(&cfg).unwrap());
+        stamp(&ctx);
+        assert!(!needed(&ctx));
+        secrets::set(&ctx.home, &file, "third-value-3").unwrap();
+        assert!(needed(&ctx));
     }
 
     /// 繞過：要重啟的設定、與請求不同的設定、讀不出的檔案、沒有分級紀錄的 stamp 都不換，原本的照舊

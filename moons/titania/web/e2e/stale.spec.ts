@@ -1,4 +1,4 @@
-// 更新 uran 後，還開著的舊頁面提示重新載入 (docs/web/README.md「前端是舊版時」)
+// 更新 uran 後，還開著的舊頁面提示重新整理 (docs/web/README.md「前端是舊版時」)
 
 import { expect, test, type Page } from "@playwright/test";
 
@@ -32,9 +32,9 @@ test("重新載入後草稿還在，瀏覽器不留暫存，提示消失", async
   await area.fill("還沒送出的話");
   await update(page);
   await visit(page, "#/system");
-  await expect(bar(page)).toContainText("uran 已更新");
+  await expect(bar(page)).toContainText("這是舊版畫面，請重新整理");
   await visit(page, "#/chats/new");
-  await bar(page).getByRole("button", { name: "重新載入" }).click();
+  await bar(page).getByRole("button", { name: "重新整理" }).click();
   await expect(bar(page)).toHaveCount(0);
   await expect.poll(() => stored(page)).toBe(0);
   await expect(area).toHaveValue("還沒送出的話");
@@ -47,7 +47,7 @@ test("更新後 session 失效：登入畫面也提示，重新載入並登入�
   await page.request.get(`/__e2e/advance?ms=${31 * 60_000}`);
   await visit(page, "#/system");
   await expect(page.getByLabel("密碼")).toBeVisible();
-  await bar(page).getByRole("button", { name: "重新載入" }).click();
+  await bar(page).getByRole("button", { name: "重新整理" }).click();
   await expect(bar(page)).toHaveCount(0);
   await expect.poll(() => stored(page)).toBe(0);
   await signIn(page);
@@ -63,8 +63,8 @@ test("有未儲存的修改：先確認，取消時不動、瀏覽器不留暫�
   await area.fill("# 改到一半");
   await update(page);
   await page.evaluate(() => (document.querySelector(".cmdbar button:last-of-type") as HTMLElement).click());
-  await bar(page).getByRole("button", { name: "重新載入" }).click();
-  const ask = page.getByRole("dialog", { name: "重新載入" });
+  await bar(page).getByRole("button", { name: "重新整理" }).click();
+  const ask = page.getByRole("dialog", { name: "重新整理" });
   await expect(ask).toContainText("放棄 1 項未儲存的變更");
   await expect.poll(() => stored(page)).toBe(0);
   await ask.getByRole("button", { name: "取消" }).click();
@@ -75,8 +75,8 @@ test("有未儲存的修改：先確認，取消時不動、瀏覽器不留暫�
     asked += 1;
     void d.accept();
   });
-  await bar(page).getByRole("button", { name: "重新載入" }).click();
-  await ask.getByRole("button", { name: "仍要重新載入" }).click();
+  await bar(page).getByRole("button", { name: "重新整理" }).click();
+  await ask.getByRole("button", { name: "仍要重新整理" }).click();
   await expect(bar(page)).toHaveCount(0);
   await expect(area).not.toHaveValue("# 改到一半");
   expect(asked).toBe(0);
@@ -107,7 +107,7 @@ test("按下後、離開前打的字也保留", async ({ page }) => {
       t.dispatchEvent(new Event("input", { bubbles: true }));
     }, 1500);
   });
-  await bar(page).getByRole("button", { name: "重新載入" }).click({ noWaitAfter: true });
+  await bar(page).getByRole("button", { name: "重新整理" }).click({ noWaitAfter: true });
   await asked;
   await new Promise((r) => setTimeout(r, 2000));
   release();
@@ -129,14 +129,42 @@ test("寫入還在進行：先確認", async ({ page }) => {
   await visit(page, "#/chats/new");
   await page.locator("#main textarea").first().fill("送出中的話");
   await page.locator("#main textarea").first().press("Enter");
-  await bar(page).getByRole("button", { name: "重新載入" }).click();
-  const ask = page.getByRole("dialog", { name: "重新載入" });
+  await bar(page).getByRole("button", { name: "重新整理" }).click();
+  const ask = page.getByRole("dialog", { name: "重新整理" });
   await expect(ask).toContainText("還有 1 個操作在進行");
-  await ask.getByRole("button", { name: "仍要重新載入" }).click();
+  await ask.getByRole("button", { name: "仍要重新整理" }).click();
   await expect(bar(page)).toHaveCount(0);
   // 伺服器可能已收到：不當成還沒送出的草稿，避免再送一次
   await expect(page.getByRole("textbox", { name: "第一句" })).toHaveValue("");
   release();
+});
+
+test("登入畫面開著時更新：沒有操作也會提示，重新整理後是新版", async ({ page }) => {
+  await page.clock.install();
+  await page.context().clearCookies();
+  await page.evaluate(() => localStorage.clear());
+  await page.goto("/");
+  await expect(page.getByLabel("密碼")).toBeVisible();
+  await update(page);
+  await page.clock.fastForward(61_000);
+  await expect(bar(page)).toContainText("這是舊版畫面，請重新整理");
+  await bar(page).getByRole("button", { name: "重新整理" }).click();
+  await expect(bar(page)).toHaveCount(0);
+  await expect(page.locator('meta[name="uran-build"]')).toHaveAttribute("content", NEXT);
+});
+
+test("共用的串流停住時：回到視窗就提示", async ({ page }) => {
+  await page.goto("about:blank");
+  await page.clock.install();
+  await page.route("**/api/stream", () => {});
+  await page.goto("/#/settings/general");
+  await expect(page.locator("#main")).toBeVisible();
+  // 其他請求都不通：只剩回到視窗時的那一次
+  await page.route((u) => u.pathname.startsWith("/api/") && u.pathname !== "/api/session", (r) => r.abort());
+  await update(page);
+  await page.clock.fastForward(11_000);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(bar(page)).toBeVisible();
 });
 
 test("暫存的草稿屬於別的帳號：不顯示", async ({ page }) => {
@@ -146,7 +174,7 @@ test("暫存的草稿屬於別的帳號：不顯示", async ({ page }) => {
   await visit(page, "#/system");
   await expect(bar(page)).toBeVisible();
   await page.route("**/api/session", (r) => r.fulfill({ json: { user: "other" } }));
-  await bar(page).getByRole("button", { name: "重新載入" }).click();
+  await bar(page).getByRole("button", { name: "重新整理" }).click();
   await expect(bar(page)).toHaveCount(0);
   await visit(page, "#/chats/new");
   await expect(page.getByRole("textbox", { name: "第一句" })).toHaveValue("");
@@ -180,7 +208,7 @@ for (const start of ["#/chats/new", "#/chats/new?agent=main"]) {
     await expect(agent).not.toHaveText(before!, { timeout: 1000 });
     const picked = (await agent.textContent())!;
     await expect(area).toHaveValue("給這個 Agent");
-    await bar(page).getByRole("button", { name: "重新載入" }).click();
+    await bar(page).getByRole("button", { name: "重新整理" }).click();
     await expect(bar(page)).toHaveCount(0);
     await expect(area).toHaveValue("給這個 Agent");
     await expect(agent).toHaveText(picked);
@@ -250,7 +278,7 @@ test("等待 uran 回應時 session 到期：重新登入的畫面可以操作",
     await held;
     await r.continue();
   });
-  await bar(page).getByRole("button", { name: "重新載入" }).click();
+  await bar(page).getByRole("button", { name: "重新整理" }).click();
   await page.request.get(`/__e2e/advance?ms=${31 * 60_000}`);
   await page.evaluate(() => (document.querySelector(".cmdbar button:last-of-type") as HTMLElement).click());
   await expect(page.getByRole("dialog", { name: "重新登入" })).toBeVisible();
@@ -271,7 +299,7 @@ test("uran 沒有回應：留在原頁並說明，有回應後才重新載入", 
   await page.evaluate(() => (document.querySelector(".cmdbar button:last-of-type") as HTMLElement).click());
   await expect(bar(page)).toBeVisible();
   await page.route("**/api/session", (r) => r.abort());
-  const press = bar(page).getByRole("button", { name: "重新載入" });
+  const press = bar(page).getByRole("button", { name: "重新整理" });
   await press.click();
   await expect(bar(page)).toContainText("uran 沒有回應");
   await expect(area).toHaveValue("# 改到一半");
@@ -282,7 +310,7 @@ test("uran 沒有回應：留在原頁並說明，有回應後才重新載入", 
   await page.getByRole("dialog", { name: "離開這一頁" }).getByRole("button", { name: "取消" }).click();
   await page.unroute("**/api/session");
   await press.click();
-  await page.getByRole("dialog", { name: "重新載入" }).getByRole("button", { name: "仍要重新載入" }).click();
+  await page.getByRole("dialog", { name: "重新整理" }).getByRole("button", { name: "仍要重新整理" }).click();
   await expect(bar(page)).toHaveCount(0);
 });
 
@@ -292,10 +320,10 @@ test("選到一半的回答：重新載入前先問，換頁不問", async ({ pa
   await update(page);
   await page.getByRole("button", { name: "送出" }).click();
   const card = page.getByRole("group", { name: "Agent 的問題" }).first();
-  await card.getByRole("radio", { name: "JSON" }).check();
+  await card.getByRole("button", { name: "JSON" }).click();
   await expect(bar(page)).toBeVisible();
-  await bar(page).getByRole("button", { name: "重新載入" }).click();
-  const ask = page.getByRole("dialog", { name: "重新載入" });
+  await bar(page).getByRole("button", { name: "重新整理" }).click();
+  const ask = page.getByRole("dialog", { name: "重新整理" });
   await expect(ask).toContainText("放棄 1 項未儲存的變更");
   await ask.getByRole("button", { name: "取消" }).click();
   await visit(page, "#/system");
@@ -305,7 +333,7 @@ test("選到一半的回答：重新載入前先問，換頁不問", async ({ pa
 test("重新載入後的頁面帶新的 build id", async ({ page }) => {
   await update(page);
   await visit(page, "#/system");
-  await bar(page).getByRole("button", { name: "重新載入" }).click();
+  await bar(page).getByRole("button", { name: "重新整理" }).click();
   await expect(bar(page)).toHaveCount(0);
   await expect(page.locator('meta[name="uran-build"]')).toHaveAttribute("content", NEXT);
 });

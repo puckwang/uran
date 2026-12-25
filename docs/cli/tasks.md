@@ -131,6 +131,7 @@ agent 以 MCP 協調，沒有對應的 CLI，見 [MCP tool](../mcp-tools.md#協�
 | `flow` | `start_flow`：執行一個流程；一律由你決定，核准後由 uran 開始 |
 | `ask` | `request_approval`：核准只代表同意，不執行任何操作 |
 | `comment` | `comment_on`，`gitlab.comment_any = ask` 時 |
+| `label` | `label_on`，`gitlab.label_any = ask` 時 |
 | | 綁定 agent、專案、iid 與清洗後的內容 |
 | | 摘要是整則留言 (保留換行，`uran approval list` 仍是一筆一行)；放不下時寫明只顯示多少，全文用 `uran approval show <id>` |
 | `gitlab <操作>` | 權限為「詢問」的 GitLab 操作 (`push`、`comment`、`create_mr`、`issue_update`、`mr_update` 等)，綁定 agent、任務與參數；agent 帶 `approval_id` 重試 |

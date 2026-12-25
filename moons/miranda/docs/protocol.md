@@ -8,7 +8,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 |---|---|
 | `initialize` | protocol 版本 `2025-06-18`、`2025-03-26`、`2024-11-05` |
 | `ping` | — |
-| `tools/list` | 下表的 51 個 tool 與 `permission_prompt`；指揮用的 6 個 (`spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只在 core 的 `agent_modes` 回報 Agent 開了 `coordinate` 時列出，Thread 互傳訊息的 3 個 (`list_peers`、`send_peer`、`read_peers`) 只在它回報 `peers` 為 `true` 時列出，交接檔案的 2 個 (`share_files`、`list_handoffs`) 只在它回報 `handoff` 為 `true` 時列出，`notify_user` 只在它回報 `notify` 為 `true` 時列出；core 拒絕或格式不對時不列；core 沒連線 (先等最多 15 秒) 或 5 秒內沒回覆時，沿用這個 session 上次的清單，沒有時全部列出 (能不能用由 core 在每次呼叫時檢查) |
+| `tools/list` | 下表的 54 個 tool 與 `permission_prompt`；指揮用的 7 個 (`spawn_thread`、`message_thread`、`stop_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只在 core 的 `agent_modes` 回報 Agent 開了 `coordinate` 時列出，Thread 互傳訊息的 3 個 (`list_peers`、`send_peer`、`read_peers`) 只在它回報 `peers` 為 `true` 時列出，交接檔案的 2 個 (`share_files`、`list_handoffs`) 只在它回報 `handoff` 為 `true` 時列出，`notify_user` 只在它回報 `notify` 為 `true` 時列出；core 拒絕或格式不對時不列；core 沒連線 (先等最多 15 秒) 或 5 秒內沒回覆時，沿用這個 session 上次的清單，沒有時全部列出 (能不能用由 core 在每次呼叫時檢查) |
 | `tools/call` | 見下表 |
 | 沒有 `id` 的 notification | 回 202，不處理 |
 
@@ -21,7 +21,7 @@ core 沒連線 (daemon 重啟、更新) 時，`tools/call` 先等它重新連上
 | tool | 選擇參數 | op |
 |---|---|---|
 | `checklist` | `action`：`gen`、`tag`、`list` | `checklist_gen`、`checklist_tag`、`checklist_list` |
-| `gitlab_list` | `kind`：`projects`、`mrs`、`issues`、`branches`、`pipelines` | `list_projects`、`list_mrs`、`list_issues`、`list_branches`、`list_pipelines`；只收該 kind 的篩選 |
+| `gitlab_list` | `kind`：`projects`、`mrs`、`issues`、`branches`、`pipelines`、`labels` | `list_projects`、`list_mrs`、`list_issues`、`list_branches`、`list_pipelines`、`list_labels`；只收該 kind 的篩選 |
 
 分頁：`read_threads`、`read_reports`、`mr_versions` (給 `from`、`to` 時)、`read_issue`、`search_code`、`checklist_list` (有 `checklist_id` 時) 一次回傳約 24 KiB，`offset` (選用，0..=1000000) 為起點，結果的 `next_offset` 不是 `null` 時以它再呼叫一次。`offset` 沒有作用的地方 (`mr_versions` 沒有 `from`、`to`，`checklist_list` 沒有 `checklist_id`) 拒絕。合併的 tool 的錯誤訊息以 tool 與選擇參數稱呼 (例：`checklist action tag`)。
 
@@ -93,6 +93,7 @@ core 沒連線 (daemon 重啟、更新) 時，`tools/call` 先等它重新連上
 | `spawn_thread` | `agent`：Agent 名稱；`text`：1..=64 KiB (UTF-8 位元組)，不可只有空白；`title` (選填)：1..=60 字元，不可只有空白；`target` (選填)：3..=275 bytes，只有 ASCII 英數、`.`、`_`、`-`、`/` 與恰好一個 `!` 或 `#`；`model` (選填)：1..=64 bytes 可見 ASCII；`effort` (選填)：`low`、`medium`、`high`、`xhigh`、`max` (格式與範圍由 core 再檢查) | `thread_id`、`task_id`、`agent`、`state` | 有 `target` 時 130 秒 |
 | | | 只在 WebUI 對話的回合 (core 以 `X-Uran-Session` 與來源 IP 對到)；沒開 `coordinate`、不是自己也不在 `coordinates` (`["*"]` 為全部)、超過上限時拒絕 | |
 | `message_thread` | `thread_id`：小寫 UUID；`text`：同 `spawn_thread` | `thread_id`、`state` | |
+| `stop_thread` | `thread_id`：小寫 UUID | `thread_id`、`state` (`stopping` 為還沒結束)、`stopped` | |
 | `read_thread` | `thread_id`：小寫 UUID；`view` (選填)：`texts` (預設)、`steps`；`before` (選填，只能配 `steps`)：正整數；`step` (選填，不能配其他兩個)：正整數 | 狀態、`report`，以及 `texts` (最後 20 段文字)、`steps` (最多 50 步與往前翻頁的 `before`) 或 `step` (單一步驟的輸入與結果) | |
 | `close_thread` | `thread_id`：小寫 UUID | `{}` | |
 | `list_threads` | `tree` (選填)：布林，含下層的下層 | `threads`、`truncated` | |
@@ -107,6 +108,7 @@ core 沒連線 (daemon 重啟、更新) 時，`tools/call` 先等它重新連上
 | `report` | `status`：`review_ready`、`blocked`、`note`；`summary`：1..=4000 字元 | `{}` | |
 | `set_title` | `title`：1..=60 字元、一行，不含控制、bidi、零寬字元 | `title`、`applied` | |
 | | | 只有 Thread 的回合能用 | |
+| `show_browser` | 無 | `shown` | |
 | `notify_user` | `message`：1..=200 字元、一行，不含控制、bidi、零寬字元 | `notified` | |
 | `schedule` | `action`：`wake` (`minutes`：1..=10080、`text`)、`recurring` (`title`、`text`、`cron`、`same_chat`)、`watch` (`text`，以及 `reviewer` 或 `mrs` (1..=20 個 `group/project!iid`) 恰好一個)、`list`、`cancel` (`id`)；只收該動作的欄位 | `wake`：`id`、`at`；`recurring`：`id`、`state`；`watch`：`id`、`on`、`state`；`list`：`schedules`；`cancel`：`id`、`canceled` | |
 | | `text`：1..=8 KiB；`cron`：1..=120 個 ASCII 字元，內容由 core 檢查 | 只有 WebUI 對話的回合能用 | |
@@ -154,10 +156,14 @@ core 沒連線 (daemon 重啟、更新) 時，`tools/call` 先等它重新連上
 | | `group` (只限 MR)：選用，1..=255，不可與 `project` 同時使用；`list_mrs` 的 `project` 可省略，但 `project`、`group`、`reviewer`、`author` 至少一個 | 跨專案時每筆另有 `path`、`sha`，並有 `filtered_out`、`truncated` | |
 | `list_branches` | `project`；`search`、`page` 同上 | 同上；每筆含 `protected` (讀不到時視為 `true`) | 670 秒 |
 | `list_pipelines` | `project`；`ref`、`status`：選用，1..=255；`page` 同上 | 同上 | 670 秒 |
+| `list_labels` | `project`；`search`、`page` 同上 | 同上；每筆 `name`、`description` | 670 秒 |
 | `comment_on` | `project`：id 或 `group/project`；`kind`：`mr`、`issue`；`iid` | 對範圍內任一 MR、Issue 留言 (不需 claim)，清洗同 `comment` | 130 秒 |
 | | `body`：1..=64 KiB | `gitlab.comment_any`：`deny` 時為錯誤、`ask` 時回傳 `pending_approval` (使用者核准前看得到整則)、`allow` 直接發出 | |
 | | `discussion_id`：選用，同 `comment` | | |
 | | `approval_id`：選用 | 核准綁定 agent、專案、iid、位置或 thread 與清洗後的內容 | |
+| `label_on` | `project`、`kind`、`iid`：同 `comment_on` | 加或移除範圍內任一 MR、Issue 的 label (不需 claim) | 130 秒 |
+| | `add_labels`、`remove_labels`：合計 1..=20 | `gitlab.label_any`：`deny` 時為錯誤、`ask` 時回傳 `pending_approval`、`allow` 直接送出 | |
+| | `approval_id`：選用 | 核准綁定 agent、專案、類型、iid 與 label | |
 | `ask_human` | `id`：自己 claim 中的任務 | `{question_id, task, status: waiting_for_answer}`：任務回到佇列並暫停 | |
 | | `question`：1..=4000 字元 | 使用者回答後重新排隊給同一個 agent，`claim_task` 的 `questions` 帶回答 | |
 | `request_human_takeover` | `id`：自己 claim 中的任務 | 任務標為 `failed`，結果為 `needs a human: <reason>`| |
@@ -209,7 +215,7 @@ core 回傳 `pending_approval` 時，miranda 先不回給 agent，每秒以 `app
 
 | 結果 | 回給 agent |
 |---|---|
-| `approved`，tool 有 `approval_id` 參數 (`claim_task`、`review`、`push`、`read_mr`、`comment_on`、`request_related_mrs`、`clone`、`comment`、`issue_update`、`mr_update`、`create_mr`、`resolve_thread`)，且該 tool 的上限放得進剩下的時間 | 帶 `approval_id` 以同樣的參數再呼叫一次 core，回傳那次的結果；再得到 `pending_approval` 時不再等，直接回傳 |
+| `approved`，tool 有 `approval_id` 參數 (`claim_task`、`review`、`push`、`read_mr`、`comment_on`、`label_on`、`request_related_mrs`、`clone`、`comment`、`issue_update`、`mr_update`、`create_mr`、`resolve_thread`)，且該 tool 的上限放得進剩下的時間 | 帶 `approval_id` 以同樣的參數再呼叫一次 core，回傳那次的結果；再得到 `pending_approval` 時不再等，直接回傳 |
 | `approved`，上限放不進剩下的時間 (`push`、`clone`、`request_related_mrs` 一律如此) | `{"approval_id", "approval_status": "approved", "note"}`：提示只帶 `approval_id` 再呼叫一次 |
 | `approved`、`used`，其他 tool | `{"approval_id", "approval_status"}` |
 | `denied`、`expired` | `isError: true`，訊息含核准編號與狀態 |
@@ -230,8 +236,9 @@ core 回傳 `pending_approval` 時，miranda 先不回給 agent，每秒以 `app
 | 欄位 | 規則 |
 |---|---|
 | `kind` | `tool`：PostToolUse；`tool_failure`：PostToolUseFailure；`redefine`：Bash 執行前，定義 alias、`hash -p`、`git -c include.path`，只用於通知、不算用量，要有 `target`；`notify`：Bash 執行前，指令拆開後符合權限模式 notify 的規則，同上，另要有 `rule` |
-| | 都要有 `tool`、不可有 `model` |
+| | 以上都要有 `tool`、不可有 `model` |
 | | `turn`：Stop、SubagentStop，不可有 `tool`、`skill` |
+| | `skill`：UserPromptExpansion (使用者輸入 `/名稱`)，要有 `skill`，不可有 `tool`、`model`、`target` |
 | `tool`、`skill`、`model` | 選用，1..=128 個 `[A-Za-z0-9_.:@/-]` |
 | `input_tokens`、`output_tokens`、`cache_read_tokens`、`cache_creation_tokens`、`cache_creation_1h_tokens` | 選用，0..=10^9 的整數；`cache_creation_1h_tokens` (1 小時 TTL 的 cache write) 不可大於 `cache_creation_tokens` |
 | `claude_session` | 選用，Claude Code 的 session id (hook 輸入的 `session_id`)：8..=64 個小寫 hex 與 `-` |

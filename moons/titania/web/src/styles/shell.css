@@ -252,12 +252,22 @@ a.menu-item {
   justify-content: center;
 }
 
-/* 左側導覽：248px (上面為頁面，下面為對話清單)；收合 52px 只留圖示，hover 顯示名稱 */
+/* 左側導覽：預設 248px，可拖曳 (上面為頁面，下面為對話清單)；收合 52px 只留圖示，hover 顯示名稱 */
 .wrap {
   flex: 1;
   min-height: 0;
+  position: relative;
   display: grid;
-  grid-template-columns: 248px minmax(0, 1fr);
+  /* 內容至少留 640px (同 Shell 的 navRoom) */
+  --nav-now: min(var(--nav-w, 248px), max(200px, 100vw - 640px));
+  grid-template-columns: var(--nav-now) minmax(0, 1fr);
+}
+
+.nav-sep {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--nav-now) - 4px);
 }
 
 .wrap.col {
@@ -984,8 +994,9 @@ body:has(.app-held) #toasts {
   align-items: center;
   justify-content: center;
   gap: 6px 8px;
-  padding: 4px 12px;
-  font-size: 13px;
+  padding: 8px 12px;
+  font-size: 14px;
+  font-weight: 600;
   background: var(--warn-bg);
   color: var(--warn);
   border-bottom: 1px solid var(--line);

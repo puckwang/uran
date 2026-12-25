@@ -61,14 +61,23 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 - **流程**：步驟、連線與結果的數量、長度與連法，見[流程的內容](flows.md#流程的內容)與[限制](flows.md#限制)
 - **排程**：名稱同任務標題；內容 1 到 8 KiB；cron 為 5 欄，見[排程](schedules.md#時間)
 - **待確認**：見[待確認的 API](confirmations.md#前端-api)；送出的文字 1 到 2000 bytes，id 不重複
+- **對話附加的檔案**：
+    - 檔名：1 到 200 bytes，NFC，無 `/`、`\` 與看不見的字元，前後無空白，不是 `.`、`..`
+    - 大小：1 bytes 到 20 MiB；每段解碼後最多 512 KiB，合計要等於宣告的大小
+    - `files`：0 到 10 個不重複的 id；core 再檢查已上傳完、屬於同一個 Environment、沒有用過
 - **Agent、Environment 名稱**：`[a-z][a-z0-9-]{0,31}`
     - Environment 不可為 `edit`
 - **改名**：`{name, to}`，兩者都是上面的名稱規則
-- **Agent 的頭像圖示**：`null` 或 16 個圖示名稱之一 (見 [`icon`](../configuration.md#agents名稱))，位元組完全相等
+- **Agent 的頭像圖示**：`null` 或 56 個圖示名稱之一 (見 [`icon`](../configuration.md#agents名稱))，位元組完全相等
+- **Agent 的頭像顏色、樣式**：`color` 省略、`null` 或 16 個顏色名稱之一 (見 [`color`](../configuration.md#agents名稱))，位元組完全相等；`icon_only` 省略或布林，`null` 拒絕
 - **關掉的內建 tool (`disabled_tools`)**：省略或陣列，每個都是 [`disabled_tools`](../configuration.md#agents名稱) 清單內的名稱 (位元組完全相等)，不重複；`null` 拒絕
 - **Agent 的同時執行數**：1 到 8 的整數
 - **批次分派**：`items` 1 到 50 個，同一個 `kind`、`project`、`iid` 不重複；`kind` 為 `mr`、`issue`，`project` 為專案 id 或路徑 (core 以[由既有的 MR 建立任務](api.md#前端-api)的規則檢查)，`iid` 同 ID；`body` 0 到 16 KiB，可換行與 tab，不含其他控制、bidi、零寬字元；`start` 為布林
 - **Environment**：`domains_mode`、`packages_mode`：`inherit`、`append`、`ignore`
+- **給 agent 的 secret**
+    - 名稱：`[A-Z][A-Z0-9_]{0,63}`，不可為系統、uran 或容器引擎使用的名稱，見 [`uran env secret`](../cli/agents.md#uran-env-secret)
+    - 值：8 到 4095 個可見的 ASCII 字元，一行，不含空白；或 `null`
+    - 說明：0 到 200 個字元，一行，頭尾沒有空白，無看不見的字元
 - **SSH 登入**
     - 帳號：1 到 32 個字元，`A-Z`、`a-z`、`0-9`、`.`、`_`、`-`，不以 `-` 開頭
     - 主機：小寫的 `host:port`，規則同網域的 `host:port`，port 必填

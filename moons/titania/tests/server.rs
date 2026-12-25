@@ -1385,8 +1385,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 145 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 145, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 152 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 152, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -2154,7 +2154,8 @@ fn admin_answer() -> Answer {
                 "packages_mode": "inherit", "npm": [], "nuget": [], "pypi": [], "package_requests": "approve",
                 "lifecycle": "idle", "idle_minutes": 30, "memory": "", "effective_domains": 2, "effective_packages": 0,
                 "agents": ["reviewer"], "forwards": [5173], "ssh": [{"name": "prod", "destinations": ["deploy@prod.example.com:22"],
-                "fingerprint": null, "authorized_key": null}], "settings": "{}", "claude_edit": {"phase": "review",
+                "fingerprint": null, "authorized_key": null}], "secrets": [{"name": "SENTRY_TOKEN", "about": "", "ready": true}],
+                "settings": "{}", "claude_edit": {"phase": "review",
                 "minutes": 30, "until_ms": null, "proposal": {"settings": "{}", "memory": "", "lost": [], "risky": []}},
                 "container": "running", "components": [{"component": "node@26", "version": "26.3.0", "digest": null, "installed_ms": 1}],
                 "components_job": null, "crates_io": false}]),
@@ -2181,7 +2182,7 @@ fn admin_answer() -> Answer {
             "quota.get" => json!({"agent": "main", "updated": 1, "five_hour": {"used": 42, "resets_at": 2},
                 "seven_day": null}),
             "usage.get" => json!({"from_ms": 1, "bucket_ms": 60000, "trend": [{"input": 1, "output": 2,
-                "cache_read": 3, "cache_creation": 4, "cache_creation_1h": 1}], "sessions": [], "session_count": 0, "models": [], "tools": []}),
+                "cache_read": 3, "cache_creation": 4, "cache_creation_1h": 1}], "sessions": [], "session_count": 0, "models": [], "tools": [], "skills": []}),
             "usage.session" => json!({"found": false, "main": null, "subagents": []}),
             "dashboard.get" => json!({"from_ms": 1, "bucket_ms": 300000, "trend": [{"done": 1, "failed": 0,
                 "approvals": 2}], "approvals": {"requested": 2, "decided": 1, "avg_response_s": 60, "expired": 0},
@@ -4225,6 +4226,7 @@ async fn stream_and_topic_limits() {
 #[tokio::test]
 async fn chats_are_strict() {
     const ID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    const TAB: &str = "8D6F0A3C5E7B9124D0C1E2F3A4B5C6D7";
     const CHANGE: &str = r#"{"items":[{"id":7,"text":"60"}],"reopen":false}"#;
     const SCHEDULE: &str =
         r#"{"agent":"main","title":"daily","text":"hi","cron":"0 9 * * *","same_chat":false,"catch_up":true}"#;
@@ -4240,6 +4242,11 @@ async fn chats_are_strict() {
             "chats.diff" => json!({"repos": ["work/app"], "diff": "a\n", "truncated": true, "running": true}),
             "chats.image" if req["args"]["n"] == 1 => json!({"mime": "", "data": "", "parts": 0, "x": 1}),
             "chats.image" => json!({"mime": "image/png", "data": "QQ==", "parts": 1}),
+            "chats.browser" if req["args"]["after"] == 9 => json!({"seq": 9, "open": true}),
+            "chats.browser" => {
+                json!({"seq": 3, "open": true, "shown": TAB, "picked": false,
+                "tabs": [{"id": TAB, "url": "http://localhost:3000/", "title": "t"}], "width": 64, "height": 48, "data": "/9j/"})
+            }
             "chats.threads" if req["args"]["id"] == ID => {
                 let mut t = view.clone();
                 t["parent"] = json!(ID);
@@ -4321,10 +4328,34 @@ async fn chats_are_strict() {
     assert_eq!(h.core.last()["args"], json!({"id": ID, "seq": 3, "n": 0, "part": 0}));
     let r = send(h.addr, "GET", &image("seq=3&n=1&part=0"), &l.get(), "").await;
     assert_eq!(r.status, 502, "extra field from core: {}", r.body);
+    let browser = |q: &str| format!("/api/chats/browser?id={ID}&{q}");
+    let r = send(h.addr, "GET", &browser("after=1&tab="), &l.get(), "").await;
+    assert_eq!((r.status, r.json()["data"].clone()), (200, json!("/9j/")), "{}", r.body);
+    assert_eq!(h.core.last()["args"], json!({"id": ID, "after": 1}));
+    for tab in ["latest", TAB] {
+        let r = send(h.addr, "GET", &browser(&format!("after=1&tab={tab}")), &l.get(), "").await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(h.core.last()["args"], json!({"id": ID, "after": 1, "tab": tab}));
+    }
+    let r = send(h.addr, "GET", &browser("after=9&tab="), &l.get(), "").await;
+    assert_eq!(r.status, 502, "missing fields from core: {}", r.body);
     let n = h.core.ops().len();
     let upper = ID.to_uppercase();
     for path in [
         "/api/chats".to_string(),
+        browser("after=1"),
+        browser("after=0&tab="),
+        browser("after=-1&tab="),
+        browser("after=01&tab="),
+        browser("after=1&after=2&tab="),
+        browser("after=1&tab=&session=0123456789abcdef"),
+        browser(&format!("after=1&tab={}", TAB.to_lowercase())),
+        browser(&format!("after=1&tab={TAB}%0A")),
+        browser(&format!("after=1&tab={TAB}&tab=latest")),
+        browser("after=1&tab=Latest"),
+        format!("/api/chats/browser?id={ID}&tab="),
+        format!("/api/chats/browser?id={upper}&after=1&tab="),
+        format!("/api/chats/browser?id=..%2F{ID}&after=1&tab="),
         "/api/chats?status=closed".into(),
         "/api/chats?status=all&status=open".into(),
         format!("/api/chats/events?id={upper}&after=0&before="),
@@ -4391,6 +4422,32 @@ async fn chats_are_strict() {
         ("/api/chats/reopen", format!(r#"{{"id":"{ID}","id":"{ID}"}}"#)),
         ("/api/chats/reopen", r#"{}"#.into()),
         // 改名：標題同任務標題 (1-200 字元、一行、沒有控制與 bidi 字元、NFC)
+        ("/api/chats/send", format!(r#"{{"id":"{ID}","text":"a","now":1}}"#)),
+        ("/api/chats/send-now", format!(r#"{{"id":"{ID}"}}"#)),
+        (
+            "/api/chats/upload",
+            r#"{"agent":"main","name":"../../x","bytes":1,"offset":0,"data":""}"#.into(),
+        ),
+        (
+            "/api/chats/upload",
+            r#"{"agent":"main","name":"a\\b","bytes":1,"offset":0,"data":""}"#.into(),
+        ),
+        (
+            "/api/chats/upload",
+            format!(r#"{{"id":"{upper}","offset":0,"data":""}}"#),
+        ),
+        (
+            "/api/chats/upload",
+            format!(r#"{{"id":"{ID}","offset":0,"data":"","path":"/etc/x"}}"#),
+        ),
+        ("/api/chats/send", format!(r#"{{"id":"{ID}","files":["../x"]}}"#)),
+        ("/api/chats/send", format!(r#"{{"id":"{ID}","files":["{ID}","{ID}"]}}"#)),
+        ("/api/chats/send-now", format!(r#"{{"id":"{ID}","queue_id":0}}"#)),
+        (
+            "/api/chats/send-now",
+            format!(r#"{{"id":"{ID}","queue_id":1,"text":"x"}}"#),
+        ),
+        ("/api/chats/send-now", format!(r#"{{"id":"{upper}","queue_id":1}}"#)),
         ("/api/chats/rename", format!(r#"{{"id":"{ID}"}}"#)),
         ("/api/chats/rename", format!(r#"{{"id":"{ID}","title":""}}"#)),
         ("/api/chats/rename", format!(r#"{{"id":"{ID}","title":"   "}}"#)),
@@ -4698,6 +4755,84 @@ async fn ssh_logins_are_strict() {
     let r = send(h.addr, "POST", added, &l.post(), &add("name", json!("prod"))).await;
     assert_eq!(r.status, 502, "{}", r.body);
     assert!(!r.body.contains("private-key-material"));
+}
+
+/// 給 agent 的 secret：body 的繞過案例不到 core，錯誤不含值；沒有登入、沒有 CSRF 時拒絕；core 多給值時 502
+#[tokio::test]
+async fn env_secrets_are_strict_and_never_echoed() {
+    const VALUE: &str = "sntrys-0123456789";
+    let h = start_with(Arc::new(|req: &Value| match req["op"].as_str()? {
+        "env_secrets.set" | "env_secrets.unset" => reply_ok(req, json!({})),
+        "environments.list" => reply_ok(
+            req,
+            json!([{"name": "default", "secrets": [{"name": "A", "about": "", "ready": true, "value": VALUE}]}]),
+        ),
+        _ => default_answer()(req),
+    }))
+    .await;
+    let l = login(h.addr).await;
+    let (set, unset) = ("/api/environments/secrets/set", "/api/environments/secrets/unset");
+    let with = |k: &str, v: Value| {
+        let mut a = json!({"environment": "default", "name": "SENTRY_TOKEN", "about": "查 Sentry", "value": VALUE, "create": true});
+        a[k] = v;
+        a.to_string()
+    };
+    let n = h.core.ops().len();
+    for body in [
+        with("name", json!("LD_PRELOAD")),
+        with("name", json!("https_proxy")),
+        with("name", json!("A/../../github")),
+        with("environment", json!("../default")),
+        with("value", json!("sntrys-01 23456789")),
+        with("value", json!("sntrys-0123456789\n")),
+        with("value", json!([VALUE])),
+        with("value", json!({"x": VALUE})),
+        with("about", json!("a\u{202e}b")),
+        with("yes", json!(true)),
+        format!(r#"{{"environment":"default","name":"A","name":"B","about":"","value":"{VALUE}","create":true}}"#),
+    ] {
+        let r = send(h.addr, "POST", set, &l.post(), &body).await;
+        assert_eq!(r.status, 400, "{body}: {}", r.body);
+        assert!(
+            !r.body.contains("0123456789") && !r.body.contains("23456789"),
+            "{}",
+            r.body
+        );
+    }
+    let r = send(h.addr, "POST", set, &l.post(), &with("name", json!("PATH"))).await;
+    assert!(r.body.contains("this name is used by the system"), "{}", r.body);
+    let r = send(
+        h.addr,
+        "POST",
+        unset,
+        &l.post(),
+        r#"{"environment":"default","name":"../github"}"#,
+    )
+    .await;
+    assert_eq!(r.status, 400);
+    let r = send(h.addr, "POST", set, &l.get(), &with("create", json!(true))).await;
+    assert_eq!(r.status, 403, "no CSRF token");
+    assert_eq!(h.core.ops().len(), n, "nothing reaches the core");
+    // 最長的值與說明放得下
+    let long = with("value", json!("\"".repeat(4095)));
+    assert_eq!(send(h.addr, "POST", set, &l.post(), &long).await.status, 200);
+    let r = send(h.addr, "POST", set, &l.post(), &with("create", json!(false))).await;
+    assert_eq!((r.status, r.body.contains(VALUE)), (200, false), "{}", r.body);
+    assert_eq!(h.core.last()["args"]["value"], VALUE);
+    let r = send(
+        h.addr,
+        "POST",
+        unset,
+        &l.post(),
+        r#"{"environment":"default","name":"SENTRY_TOKEN"}"#,
+    )
+    .await;
+    assert_eq!(
+        (r.status, h.core.last()["op"].as_str()),
+        (200, Some("env_secrets.unset"))
+    );
+    let r = send(h.addr, "GET", "/api/environments", &l.get(), "").await;
+    assert_eq!((r.status, r.body.contains(VALUE)), (502, false), "{}", r.body);
 }
 
 /// 私有 registry、repo 登記的刪除、設定遷移：body 的繞過案例 (大小寫、路徑穿越、未知欄位、重複的 key、型別混淆、

@@ -70,6 +70,34 @@ export function modelTotals(list: readonly UsageSession[]): UsageStatsView["mode
   return [...by.values()].sort((a, b) => b.cost_micro_usd - a.cost_micro_usd || totalTokens(b.tokens) - totalTokens(a.tokens));
 }
 
+/** 一個 skill 的合計與用過它的 Agent */
+export interface SkillTotal {
+  skill: string;
+  count: number;
+  typed: number;
+  failures: number;
+  last_ms: number;
+  agents: string[];
+}
+
+/** 依 skill 彙總 (次數多的在前，同次數時最近用的在前)；agent 不為空時只算它的 */
+export function skillTotals(list: UsageStatsView["skills"], agent: string): SkillTotal[] {
+  const by = new Map<string, SkillTotal>();
+  for (const s of list) {
+    if (agent !== "" && s.agent !== agent) continue;
+    const t = by.get(s.skill) ?? { skill: s.skill, count: 0, typed: 0, failures: 0, last_ms: 0, agents: [] };
+    by.set(s.skill, {
+      skill: s.skill,
+      count: t.count + s.count,
+      typed: t.typed + s.typed,
+      failures: t.failures + s.failures,
+      last_ms: Math.max(t.last_ms, s.last_ms),
+      agents: [...t.agents, s.agent].sort(),
+    });
+  }
+  return [...by.values()].sort((a, b) => b.count - a.count || b.last_ms - a.last_ms);
+}
+
 /** 合計：沒有篩選時由各模型加總 (含超過列出上限的 session，與趨勢一致)，篩選後由列出的 session 加總 */
 export function usageTotals(view: UsageStatsView, sessions: readonly UsageSession[], filtered: boolean): { count: number; tokens: TokenCounts; cost: number } {
   const from: readonly { tokens: TokenCounts; cost_micro_usd: number }[] = filtered ? sessions : view.models;

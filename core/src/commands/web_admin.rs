@@ -234,7 +234,22 @@ fn agent_image(ctx: &Context) -> AgentImage {
 const NOTICE_ALERT_MS: i64 = 86_400_000;
 
 pub(super) fn pending(ctx: &Context) -> OpResult {
-    let cfg = load_cfg(ctx)?;
+    // uran 已換成新版，daemon 與 WebUI 還是舊的：重啟會一併套用設定，不另列 `start_needed`；
+    // daemon 自己的版本是舊的，這時的 `uran_update` 不準
+    let replaced = super::daemon::binary_replaced();
+    let cfg = match load_cfg(ctx) {
+        Ok(c) => c,
+        // 新版已遷移設定，這個 daemon 讀不了：只列要重啟
+        Err(_) if replaced => {
+            return to_value([PendingItem {
+                kind: "uran_restart".into(),
+                count: 1,
+                at_ms: None,
+                task_id: None,
+            }]);
+        }
+        Err(e) => return Err(e),
+    };
     let now = time::now_ms();
     let mut out = Vec::new();
     // `at`：發生的時間 (有的才給；總覽的待處理顯示)
@@ -256,7 +271,9 @@ pub(super) fn pending(ctx: &Context) -> OpResult {
     push("image_stale", stale.max(0) as u64, tools);
     // `at`：第一次看到這個版本的時間 (略過之後，更新的版本會再通知)
     let new = super::update::status(ctx, &cfg, image.as_ref());
-    for (kind, found) in [("claude_code_update", new.claude_code), ("uran_update", new.uran)] {
+    push("uran_restart", u64::from(replaced), None);
+    let uran = new.uran.filter(|_| !replaced);
+    for (kind, found) in [("claude_code_update", new.claude_code), ("uran_update", uran)] {
         if let Some((_, at)) = found {
             push(kind, 1, Some(at));
         }
@@ -272,7 +289,7 @@ pub(super) fn pending(ctx: &Context) -> OpResult {
     // WebUI 或 CLI 改了 GitLab、WebUI 設定或秘密，daemon 還用舊的
     push(
         "start_needed",
-        u64::from(super::daemon::start_needed(&ctx.home, &cfg)),
+        u64::from(!replaced && super::daemon::start_needed(&ctx.home, &cfg)),
         None,
     );
     // 自備的 WebUI 憑證 (uran web cert)：快到期或已過期 (本機 CA 的憑證由 daemon 自動重新簽發)

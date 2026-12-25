@@ -14,14 +14,15 @@ import { href, navPage, type Page, type Route } from "../lib/router";
 import { compactLabel, sideApprovalsOpen, stateLabel, stateLink, TOP_STATES, type TopState } from "../lib/topbar";
 import { useAgentNotices, usePendingAlerts } from "../lib/notify";
 import { pageTitle, useDetail } from "../lib/pageTitle";
-import { loadNavCollapsed, saveNavCollapsed } from "../lib/prefs";
+import { confirmWidth, loadNavCollapsed, navWidth, saveNavCollapsed } from "../lib/prefs";
 import { clean } from "../lib/text";
 import { THEMES, useTheme, type Theme } from "../lib/theme";
 import { useConnection } from "../lib/stream";
 import { unsavedCount } from "../lib/unsaved";
 import { useApi } from "../lib/useApi";
 import { trackVisualViewport, useCover, useNarrow } from "../lib/viewport";
-import { AgentIcons } from "./AgentAvatar";
+import { AgentLooks } from "./AgentAvatar";
+import { agentLook, type AgentLook } from "../lib/agentColor";
 import { Bell } from "./Bell";
 import { ConfirmPanel } from "./ConfirmPanel";
 import { closeConfirmations, Confirmations, countOpen, openConfirmations, useConfirmPanel } from "../lib/confirmations";
@@ -29,8 +30,18 @@ import { Icon, type IconName } from "./Icon";
 import { Menu } from "./Menu";
 import { NavChats } from "./NavChats";
 import { POLL, useOverview } from "./OverviewContext";
+import { Splitter } from "./Splitter";
 import { StaleBar } from "./StaleBar";
 import { Confirm, Spinner } from "./ui";
+
+/** 導覽與待確認最多多寬 (同 CSS 的 --nav-now、--cf-now) */
+const navRoom = (wrap: HTMLElement) => {
+  const confirm = wrap.classList.contains("cf-on") ? wrap.querySelector(".cf") : null;
+  // 內容留 640px (對話才放得下右分割)；待確認開著時留 400px
+  const rest = confirm ? confirm.clientWidth + 1 + 400 : 640;
+  return Math.min(navWidth.range.max, Math.max(navWidth.range.min, wrap.clientWidth - rest));
+};
+const confirmRoom = (wrap: HTMLElement) => Math.max(confirmWidth.range.min, Math.floor(wrap.clientWidth * 0.34));
 
 type NavItem = { page: Page; to: Route; icon: IconName; label: string };
 
@@ -352,7 +363,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
   const current = route.page === "chats" && route.id !== null ? null : page;
   // 在單一對話中 (寬螢幕) 核准開在右分割，不離開對話；再按一次關閉
   const sideApprovals = sideApprovalsOpen(route, narrow);
-  const icons = useAgentIcons();
+  const looks = useAgentLooks();
   const pageName = PAGE_NAMES[route.page] ?? "";
   const detail = useDetail();
   usePendingAlerts(data ? pending : null, pageTitle(detail, pageName), waiting);
@@ -402,7 +413,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
   }, [at, cover]);
 
   return (
-    <AgentIcons.Provider value={icons}>
+    <AgentLooks.Provider value={looks}>
     <Confirmations.Provider value={confirms}>
     <div className="app">
       <a
@@ -473,20 +484,22 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
           {NAV.map(link)}
           {!folded && <NavChats current={chatId} onPick={() => setDrawer(false)} />}
         </nav>
+        {!narrow && !folded && <Splitter store={navWidth} name="--nav-w" grow={1} room={navRoom} label="導覽的寬度" controls="nav" className="nav-sep" />}
         {narrow && drawer && <button type="button" className="nav-back" aria-label="關閉導覽" tabIndex={-1} onClick={() => setDrawer(false)} />}
         <main id="main" className="main" tabIndex={-1} inert={cover && cfOpen} aria-label={pageName || "主要內容"}>
           {children}
         </main>
+        {cfOpen && !cover && <Splitter store={confirmWidth} name="--cf-w" grow={-1} room={confirmRoom} label="待確認的寬度" className="cf-sep" />}
         {cfOpen && <ConfirmPanel current={chatId} cover={cover} />}
       </div>
     </div>
     </Confirmations.Provider>
-    </AgentIcons.Provider>
+    </AgentLooks.Provider>
   );
 }
 
-/** Agent 頭像的圖示 (/api/agents；名稱 → 圖示) */
-function useAgentIcons(): ReadonlyMap<string, string> {
+/** Agent 頭像的設定 (/api/agents；名稱 → 設定) */
+function useAgentLooks(): ReadonlyMap<string, AgentLook> {
   const list = useApi<AgentView[]>("/api/agents", { ...POLL, keep: true }).data;
-  return useMemo(() => new Map((list ?? []).flatMap((a) => (a.icon ? [[a.name, a.icon] as const] : []))), [list]);
+  return useMemo(() => new Map((list ?? []).map((a) => [a.name, agentLook(a)] as const)), [list]);
 }

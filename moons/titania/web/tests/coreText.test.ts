@@ -105,6 +105,7 @@ describe("core 的代碼與訊息 → 中文", () => {
       [taskRunRs, '"{reason} without completing the task"', "task: timed out after 5 minutes without completing the task", "逾時 (5 分)，未完成任務"],
       [chatRs, '"timed out after {} minutes"', "timed out after 5 minutes", "逾時 (5 分)"],
       [chatRs, 'STOPPED_BY_USER: &str = "stopped by the user"', "stopped by the user", "已由你停止"],
+      [chatRs, 'STOPPED_BY_COORDINATOR: &str = "stopped by the coordinator chat"', "stopped by the coordinator chat", "已由主對話停止"],
       [chatRs, '"the core daemon restarted during this turn"', "the core daemon restarted during this turn", "core daemon 重新啟動"],
       [chatRs, '"the agent reported an error{}"', "the agent reported an error", "agent 回報錯誤"],
       [chatRs, '"the agent exited ({s}){}"', "the agent exited (exit status: 1): no space left", "agent 異常結束 (exit status: 1)：no space left"],
@@ -127,8 +128,9 @@ describe("core 的代碼與訊息 → 中文", () => {
   it("通知：主對話的核准、批次分派暫停與放棄；字串與 core 相同，不認得的照原文", () => {
     // Rust 的 `\\` 換行接續不影響：比對各段固定文字
     const flat = (s: string) => s.replace(/\\\n\s+/g, "");
-    for (const s of ['"{who} approved {label}: "', '" — {when}"', '"runs in {secs} s unless you cancel"', '"runs in {secs} s unless you deny it in that thread"', '"takes effect now"', '"approval {id} ({})"', '"the permission prompt for {} of thread \\"{}\\""', '"{} denied {}"', '"{label} was not approved automatically and waits for your decision"', '"the permission prompt for {}"']) expect(threadsRs, s).toContain(s);
+    for (const s of ['"{who} approved {label}: "', '" — {when}"', '"runs in {secs} s unless you cancel"', '"runs in {secs} s unless you deny it in that thread"', '"takes effect now"', '"approval {id} ({})"', '"the permission prompt for {} of thread \\"{}\\""', '"{} denied {}"', '"{who} stopped thread \\"{title}\\""', '"{label} was not approved automatically and waits for your decision"', '"the permission prompt for {}"']) expect(threadsRs, s).toContain(s);
     expect(noticeText("lead approved approval 5 (package): npm x 1.0.0\nnew — runs in 30 s unless you cancel")).toBe("主對話 lead 核准 #5 (套件申請)：npm x 1.0.0\nnew");
+    expect(noticeText('lead stopped thread "Fix "x""', "parent")).toBe('主對話 lead 停止了 Thread「Fix "x"」');
     expect(noticeText("the Claude settings of environment web are ready for review", "claude_review")).toBe("環境 web 的 Claude 設定改好了，等你檢視");
     expect(noticeText('dev changed its own model: null → "opus"', "tuned")).toBe("Agent dev 改了自己的模型：預設 → opus");
     expect(noticeText("dev changed its own parallel: 1 → 3", "tuned")).toBe("Agent dev 改了自己的並行數：1 → 3");

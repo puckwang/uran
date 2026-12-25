@@ -8,15 +8,21 @@ import { FlowCanvas, type Picked } from "../components/FlowCanvas";
 import { EdgeEditor, FlowSettings, Jump, NodeEditor, StepHistory, type RunAct } from "../components/FlowPanel";
 import { Icon } from "../components/Icon";
 import { POLL } from "../components/OverviewContext";
+import { Splitter } from "../components/Splitter";
 import { Btn, Confirm, Dot, Field, FormSkeleton, LoadFailed, MessageBar, Txt } from "../components/ui";
 import { addNode, checkBody, checkFlow, checkLabel, connect, defBody, lastStep, MAX_NODES, MAX_TEXT, needsYou, runState, template, TEMPLATES, waiting, type Template } from "../lib/flows";
 import { shortTime } from "../lib/format";
+import { flowPanelWidth } from "../lib/prefs";
 import { go, href, type FlowOpen } from "../lib/router";
 import { clean } from "../lib/text";
 import { discardUnsaved, useUnsaved } from "../lib/unsaved";
 import { useAction, useApi } from "../lib/useApi";
 import { nfc } from "../lib/validate";
 import { useNarrow } from "../lib/viewport";
+
+const panelRoom = (work: HTMLElement) => Math.floor(work.clientWidth / 2);
+/** 流程圖與右側面板之間 (窄時上下排列，不顯示) */
+const PanelSplitter = () => <Splitter store={flowPanelWidth} name="--fl-panel-w" grow={-1} room={panelRoom} label="面板的寬度" />;
 
 export function Flows({ open }: { open: FlowOpen | null }) {
   const list = useApi<FlowList>("/api/flows", { ...POLL, keep: true });
@@ -238,6 +244,7 @@ function Workbench({ def, onChange, agents, settings, locked, problem, title, bu
           onMove={(id, at) => onChange({ ...def, nodes: def.nodes.map((n) => (n.id === id ? { ...n, ...at } : n)) })}
           onLink={(from, to) => onChange(connect(def, from, to))}
         />
+        <PanelSplitter />
         <aside className="fl-panel" aria-label={node ? "步驟" : picked ? "連線" : "流程的設定"}>
           {node ? <NodeEditor key={node.id} def={def} node={node} agents={agents} locked={locked?.(node.id) ?? false} onChange={onChange} onPick={setPicked} /> : picked !== null && "edge" in picked ? <EdgeEditor def={def} edge={picked.edge} onChange={onChange} onPick={setPicked} /> : settings}
         </aside>
@@ -318,6 +325,7 @@ function Run({ id, agents }: { id: number; agents: string[] }) {
       <MessageBar error={act.error ?? error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       <div className="fl-work">
         <FlowCanvas def={data.def} run={data} picked={picked} onPick={setPicked} />
+        <PanelSplitter />
         <aside className="fl-panel" aria-label={node ? "步驟" : "任務"}>
           {node ? (
             <>

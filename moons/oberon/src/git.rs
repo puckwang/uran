@@ -990,6 +990,31 @@ impl Git {
             .collect())
     }
 
+    /// 兩個 commit 之間新增或修改的一般檔案 (路徑, blob id)，不偵測 rename；其他變更只有路徑。新增或修改的檔案超過 `max` 個為錯誤
+    pub async fn changed_blobs(&self, dir: &Path, base: &str, head: &str, max: usize) -> Result<ChangedBlobs, String> {
+        let mut c = self.command(dir);
+        c.args([
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--raw",
+            "--no-abbrev",
+            "-z",
+            "--diff-filter=AMTD",
+            base,
+            head,
+        ]);
+        let out = tokio::time::timeout(SHORT_TIMEOUT, c.output())
+            .await
+            .map_err(|_| "git diff: timed out".to_string())?
+            .map_err(|e| format!("git diff: {e}"))?;
+        if !out.status.success() {
+            return Err("git diff failed".into());
+        }
+        parse_raw_diff(&out.stdout, max)
+    }
+
     /// 檔案內容 (`rev:path`)；不存在為錯誤。
     pub async fn show(&self, dir: &Path, spec: &str) -> Result<String, String> {
         let mut c = self.command(dir);
@@ -1006,7 +1031,32 @@ impl Git {
         scanner: S,
         limits: ScanLimits,
     ) -> Result<S, String> {
+        let c = self.command(dir);
+        self.diff_with(c, base, head, scanner, limits).await
+    }
+
+    /// 同 [`Git::scan_diff`]，但非 ASCII 的檔名照原樣，不寫成加引號的 `"\344…"` (含控制字元、引號、反斜線的仍加引號)
+    pub async fn scan_diff_plain_names<S: Scan>(
+        &self,
+        dir: &Path,
+        base: &str,
+        head: &str,
+        scanner: S,
+        limits: ScanLimits,
+    ) -> Result<S, String> {
         let mut c = self.command(dir);
+        c.args(["-c", "core.quotePath=false"]);
+        self.diff_with(c, base, head, scanner, limits).await
+    }
+
+    async fn diff_with<S: Scan>(
+        &self,
+        mut c: Command,
+        base: &str,
+        head: &str,
+        scanner: S,
+        limits: ScanLimits,
+    ) -> Result<S, String> {
         c.args([
             "diff",
             "--no-ext-diff",
@@ -1419,8 +1469,13 @@ impl Git {
 
     /// 一次讀出多個 blob (依 `ids` 的順序)；`max`：合計的 bytes 上限 (超過時不讀完)
     pub async fn blobs(&self, dir: &Path, ids: &[String], max: u64) -> Result<Vec<Vec<u8>>, String> {
+        self.blobs_with(dir, dir, ids, max).await
+    }
+
+    /// 同 [`Git::blobs`]，id 的清單寫在 `tmp` (不寫進 `dir`，例如 mirror)
+    pub async fn blobs_with(&self, dir: &Path, tmp: &Path, ids: &[String], max: u64) -> Result<Vec<Vec<u8>>, String> {
         use tokio::io::AsyncReadExt;
-        let list = id_list(dir, ids)?;
+        let list = id_list(tmp, ids)?;
         let mut c = self.command(dir);
         c.args(["cat-file", "--batch"])
             .stdin(list)
@@ -1518,6 +1573,54 @@ impl Git {
         c.args(["rev-parse", "--verify", "HEAD^{commit}"]);
         Self::run(c, SHORT_TIMEOUT, "rev-parse").await
     }
+}
+
+/// [`Git::changed_blobs`] 的結果
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ChangedBlobs {
+    pub blobs: Vec<(String, String)>,
+    /// 其他有變更的路徑：刪除、只改權限、symlink、submodule
+    pub others: Vec<String>,
+    /// symlink、submodule (內容不在這個 repo) 與不是 UTF-8 的路徑
+    pub skipped: u64,
+}
+
+/// `git diff --raw --no-abbrev -z` 的輸出：`:<舊 mode> <新 mode> <舊 id> <新 id> <狀態>\0<路徑>\0`
+fn parse_raw_diff(out: &[u8], max: usize) -> Result<ChangedBlobs, String> {
+    let bad = || "git diff: unexpected output".to_string();
+    let mut r = ChangedBlobs::default();
+    let mut items = out.strip_suffix(b"\0").unwrap_or(out).split(|b| *b == 0);
+    if out.is_empty() {
+        return Ok(r);
+    }
+    while let Some(head) = items.next() {
+        let path = items.next().ok_or_else(bad)?;
+        let head = std::str::from_utf8(head).map_err(|_| bad())?;
+        let f: Vec<&str> = head.strip_prefix(':').ok_or_else(bad)?.split(' ').collect();
+        let [_, mode, old, id, _] = f[..] else {
+            return Err(bad());
+        };
+        if !valid_sha(id) {
+            return Err(bad());
+        }
+        let path = std::str::from_utf8(path).map(String::from);
+        // 只改權限 (內容沒有變) 與刪除：沒有要掃描的內容
+        if old == id || mode == "000000" {
+            r.others.extend(path);
+            continue;
+        }
+        match (mode, path) {
+            ("100644" | "100755", Ok(p)) => r.blobs.push((p, id.to_string())),
+            (_, path) => {
+                r.skipped += 1;
+                r.others.extend(path);
+            }
+        }
+        if r.blobs.len() > max {
+            return Err(format!("more than {max} changed files"));
+        }
+    }
+    Ok(r)
 }
 
 /// 物件 id 的清單 (一行一個) 寫成 `dir` 裡的暫存檔，當成 git 的 stdin：不必一邊寫 pipe 一邊讀輸出
@@ -1772,5 +1875,17 @@ mod tests {
         assert!(valid_sha(&"a".repeat(40)));
         assert!(!valid_sha(&"A".repeat(40)));
         assert!(!valid_sha("abc"));
+    }
+
+    /// submodule 換了 commit：內容不在這個 repo，計入沒有掃描的，不能不見
+    #[test]
+    fn changed_submodules_are_counted_as_skipped() {
+        let (a, b) = ("a".repeat(40), "b".repeat(40));
+        let raw = format!(
+            ":160000 160000 {a} {b} M\0sub\0:100644 100644 {a} {b} M\0x\0:000000 120000 {a} {b} A\0l\0:100644 000000 {a} {b} D\0d\0:100644 100755 {a} {a} M\0m\0"
+        );
+        let r = super::parse_raw_diff(raw.as_bytes(), 9).unwrap();
+        assert_eq!((r.blobs, r.skipped), (vec![("x".to_string(), b)], 2));
+        assert_eq!(r.others, ["sub", "l", "d", "m"]);
     }
 }

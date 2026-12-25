@@ -779,10 +779,14 @@ pub enum OpClass {
     Write,
     /// `secrets.set`：另外計數，上限較低
     Secret,
+    /// 上傳檔案的一段 (`chats.upload`)
+    Upload,
     /// 對話的開始與送出 (每次啟動一個 `claude -p`)
     Turn,
     /// 讀取類
     Read,
+    /// 瀏覽器畫面：打開時每秒約 6 次，與其他讀取分開計數
+    Browser,
     /// 抓取 SSH host key：由主機連到使用者填的主機
     Scan,
     /// 要啟動報表容器或重建 Portia 的讀取 (`audit.records`、`audit.summary`、`learn.review`)
@@ -810,8 +814,10 @@ impl OpClass {
         match op {
             Op::LoginFailed(_) => OpClass::Login,
             Op::CspReport(_) => OpClass::Report,
-            Op::SecretsSet(_) | Op::UpstreamsAdd(_) => OpClass::Secret,
+            Op::SecretsSet(_) | Op::UpstreamsAdd(_) | Op::EnvSecretsSet(_) => OpClass::Secret,
             Op::SshScan(_) => OpClass::Scan,
+            Op::ChatsUpload(_) => OpClass::Upload,
+            Op::ChatsBrowser(_) => OpClass::Browser,
             Op::WebView(_) => OpClass::View,
             Op::GitLabUpdate(_) | Op::GitLabWatch(_) => OpClass::GitLabWrite,
             Op::GitLabList(_)
@@ -838,8 +844,12 @@ impl OpClass {
             OpClass::Write => 60,
             OpClass::Secret => 5,
             OpClass::Scan => 10,
+            // 一則訊息最多 10 個 20 MiB 的檔案，每段 512 KiB：400 段
+            OpClass::Upload => 900,
             OpClass::Turn => 20,
             OpClass::Read => 1200,
+            // 同時最多 4 段對話
+            OpClass::Browser => 2400,
             OpClass::HeavyRead => 30,
             // 登入有 titania 的退避；登出最多 session 上限的數量
             OpClass::Session => 120,
@@ -1428,6 +1438,8 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::SshScan(a) => super::web_ssh::scan(ctx, actor, a),
         Op::SshAdd(a) => super::web_ssh::add(ctx, mask, actor, a),
         Op::SshRemove(a) => super::web_ssh::remove(ctx, actor, a),
+        Op::EnvSecretsSet(a) => super::env_secrets::set(ctx, mask, actor, a),
+        Op::EnvSecretsUnset(a) => super::env_secrets::unset(ctx, actor, a),
         Op::EnvClaudeSet(a) => super::web_agents::env_claude_set(ctx, mask, actor, a),
         Op::EnvClaudeEdit(a) => super::web_agents::env_claude_edit(ctx, actor, a),
         Op::EnvClaudeEditStop(a) => super::web_agents::env_claude_edit_stop(ctx, actor, a.name.as_str()),
@@ -1466,6 +1478,9 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ChatsEvents(a) => super::web_chats::events(ctx, a),
         Op::ChatsDiff(a) => super::web_chats::diff(ctx, mask, a),
         Op::ChatsImage(a) => super::web_chats::image(ctx, a),
+        Op::ChatsUpload(a) => super::uploads::receive(ctx, actor, a),
+        Op::ChatsUploadRead(a) => super::uploads::image(ctx, a),
+        Op::ChatsBrowser(a) => super::browser_view::read(ctx, a),
         Op::ChatsThreads(a) => super::web_chats::threads(ctx, a),
         Op::ChatsStart(a) => super::web_chats::start(ctx, mask, actor, a),
         Op::ChatsSend(a) => super::web_chats::send(ctx, mask, actor, a),
@@ -1476,6 +1491,8 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ChatsReopen(a) => super::web_chats::reopen(ctx, actor, a),
         Op::ChatsRename(a) => super::web_chats::rename(ctx, actor, a),
         Op::ChatsUnqueue(a) => super::web_chats::unqueue(ctx, actor, a),
+        Op::ChatsSendNow(a) => super::web_chats::send_now(ctx, actor, a),
+        Op::ChatsCommands(a) => super::web_chats::commands(ctx, a),
         Op::ChatsPermit(a) => super::web_chats::permit(ctx, actor, a),
         Op::SchedulesList(_) => super::schedules::list(ctx, mask),
         Op::SchedulesSave(a) => super::schedules::save(ctx, mask, actor, a),
@@ -4970,6 +4987,56 @@ mod tests {
             assert_eq!(save(json!({"confirm_later": bad})), false, "{bad}");
         }
         assert_eq!(on(), true);
+    }
+
+    /// 頭像的顏色與樣式：省略保留，null 回到由名稱決定；清單外的拒絕且設定不變；都不是放寬
+    #[test]
+    fn agents_save_sets_the_avatar() {
+        let (_t, c) = ctx();
+        let save = |extra: Value| {
+            let mut args = json!({"name": "lead", "environment": "default", "model": null, "permission_mode": null,
+                                  "coordinates": []});
+            for (k, v) in extra.as_object().unwrap() {
+                args[k] = v.clone();
+            }
+            call(
+                &c,
+                &json!({"id": 1, "op": "agents.save", "actor": "uran", "args": args}).to_string(),
+            )["ok"]
+                .clone()
+        };
+        let look = |v: &Value| (v["color"].clone(), v["icon_only"].clone());
+        let get = || {
+            let detail = call(
+                &c,
+                r#"{"id":2,"op":"agents.get","actor":"uran","args":{"name":"lead"}}"#,
+            );
+            let list = call(&c, r#"{"id":3,"op":"agents.list","actor":"uran","args":{}}"#);
+            let row = list["result"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["name"] == "lead")
+                .unwrap();
+            assert_eq!(look(&detail["result"]), look(row));
+            look(row)
+        };
+        for (args, want) in [
+            (json!({}), (Value::Null, Value::Null)),
+            (json!({"color": "sky", "icon_only": true}), (json!("sky"), json!(true))),
+            (json!({"model": "opus"}), (json!("sky"), json!(true))),
+            (json!({"icon_only": false}), (json!("sky"), Value::Null)),
+            (json!({"color": null}), (Value::Null, Value::Null)),
+        ] {
+            assert_eq!(save(args.clone()), true, "{args}");
+            assert_eq!(get(), want, "{args}");
+        }
+        assert!(!audit_lines(&c).contains(r#""loosening":true"#));
+        for bad in [json!("Sky"), json!("#fff"), json!("red;background:url(x)"), json!(1)] {
+            assert_eq!(save(json!({"color": bad})), false, "{bad}");
+        }
+        assert_eq!(save(json!({"icon_only": null})), false);
+        assert_eq!(get(), (Value::Null, Value::Null));
     }
 
     /// 代你核准 (approves)：agents.get 回傳實際的清單 (沒設時為預設)；省略保留、有送才改；多了請求記 loosening，

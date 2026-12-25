@@ -103,6 +103,7 @@ flowchart LR
     MRR[("~/.uran/mirrors<br/>GitLab 的 bare mirror")]
     MRG[("~/.uran/mirrors-github<br/>GitHub 的 bare mirror")]
     HO[("~/.uran/handoff<br/>Agent 之間交接的檔案")]
+    UP[("~/.uran/uploads<br/>使用者附加的檔案")]
   end
   AG["agent 容器"]
   OB["oberon"]
@@ -117,6 +118,7 @@ flowchart LR
   MRR -. "/mirrors 唯讀" .-> AG
   MRG -. "/mirrors-github 唯讀" .-> AG
   HO -. "/handoff 唯讀" .-> AG
+  UP -. "/uploads 唯讀" .-> AG
   OB -. "寫入 repo" .-> WS
   OB -. "fetch" .-> MRR
   OBG -. "寫入 repo" .-> WS
@@ -136,7 +138,7 @@ flowchart LR
 | | | 執行對話與任務回合的 headless agent，停止閒置的 Environment 容器 |
 | | | Agent 工作時阻止 macOS 閒置休眠，見[工作中不休眠](configuration.md#工作中不休眠) |
 | miranda | [`moons/miranda`](../moons/miranda) | 以 MCP over HTTP 提供 Task List 給 agent |
-| | | 接收 hook 的用量回報，轉給 core |
+| | | 接收 hook 的用量回報，轉給 core；回合進行中等著的訊息由 hook 來拿 |
 | titania | [`moons/titania`](../moons/titania) | 選用的 WebUI，資料與操作都經 core，見 [WebUI](web/README.md) |
 | oberon | [`moons/oberon`](../moons/oberon) | 選用的 GitLab connector，唯一持有 bot token 的元件 |
 | | | 有 Agent 開了任務佇列時輪詢 bot 的 To-Do 寫入 Task List (core 以 `init` 的 `poll`、`set_poll` 開關)，clone MR／Issue 並發留言 |
@@ -181,6 +183,9 @@ flowchart LR
 - `handoff/`：權限 0700，不可是 symlink
     - 只有 core daemon 寫入：[`share_files`](mcp-tools.md#交接檔案) 在來源 Agent 的容器內以 agent 的身分讀檔，檢查後寫成 `<id>/<檔名>`
     - 不在主機上讀 workspace：agent 可以在檢查後把目錄換成 symlink，讓主機讀到 workspace 以外的檔案
+- `uploads/`：權限 0700，不可是 symlink
+    - 只有 core daemon 寫入：使用者在 WebUI [附加的檔案](web/chats.md#附加檔案)，每個 Environment 一個目錄，只掛給它的 agent 容器
+    - 目錄以 Environment 的編號命名；編號分給新的 Environment 之前先清空
 - **`agent/home` 內建目錄**：每一層都不可是 symlink，實際位置要在 `agent/home` 內
     - 遇到競態時拒絕
 - **workspace 檢查**：設定時與每次 `uran start`、`uran agent` 前都檢查，設定方式見 [configuration.md](configuration.md#workspace)
@@ -240,7 +245,7 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
     - 但掛載配置或 managed 設定不符 (隔 1、2、4 秒再檢查都不符，排除主機忙碌等暫時的失敗) 時，拒絕開新 session，並寫主機稽核 `agent_container_mismatch`。排入的回合留著，session 結束後重建並[自動開始](web/chats.md#回合)
     - 依賴的服務都在執行時，只建立這個 Environment 的容器，不重建其他服務
 - **其他服務的重建** (`uran start`、`uran agent`)：只重建設定改變的服務，開關 db 或 connector 時不動其他的；miranda 只在 uran 的版本改變時重建
-    - 只換了版本而仍有回合執行中時，服務與 core daemon 都沿用舊版，回合結束後再執行 `uran start` 才換
+    - 只換了版本而仍有回合執行中時，服務與 core daemon 都沿用舊版，回合結束後再執行 `uran start`，或在 WebUI [套用並重啟](web/README.md#重啟)才換
 - **Claude Code、Playwright 版本**：不鎖定，建置時經 npm registry 安裝 `latest`，見 [CLI](cli/README.md#uran-start---rebuild-與-claude-code-版本)
     - 版本字串只接受完整的 `latest` 或 x.y.z
     - Claude Code 裝在費時的步驟之後，`uran update claude` 只重跑它與之後的步驟，見 [CLI](cli/README.md#uran-update)

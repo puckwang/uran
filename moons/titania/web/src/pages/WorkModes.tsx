@@ -107,7 +107,7 @@ export function WorkModes() {
                   <tr key={a.name}>
                     <td className="wm-name">
                       <span className="wm-agent">
-                        <AgentAvatar name={a.name} icon={a.icon ?? null} />
+                        <AgentAvatar name={a.name} />
                         <Txt value={a.name} />
                         {why !== undefined && (
                           <>
@@ -196,7 +196,7 @@ export function QueueAgents() {
         {ready &&
           on.map((a) => (
             <a key={a.name} className="mode-chip on" href={href({ page: "agent", name: a.name, section: "modes" })}>
-              <AgentAvatar name={a.name} icon={a.icon ?? null} />
+              <AgentAvatar name={a.name} />
               <Txt value={a.name} />
             </a>
           ))}

@@ -78,12 +78,27 @@ test("GitLab：卡片檢視 (記住選擇)、批次選取 (有任務的不能選
 test("Agent：頭像的圖示、同時執行的任務", async ({ page }) => {
   const done = await guard(page);
   await login(page);
-  await page.goto("/#/agents/main?section=run");
+  await page.goto("/#/agents/main");
   const form = page.locator("main").getByRole("form", { name: "Agent 設定" });
   const icons = page.getByRole("radiogroup", { name: "頭像的圖示" });
-  await expect(icons.getByRole("radio")).toHaveCount(17);
-  await expect(icons.getByRole("radio", { name: "名稱的第一個字" })).toHaveAttribute("aria-checked", "true");
-  await icons.getByRole("radio", { name: "rocket" }).click();
+  const colors = page.getByRole("radiogroup", { name: "頭像的顏色" });
+  const style = page.getByRole("group", { name: "頭像的樣式" });
+  const preview = page.locator(".av-lg");
+  await expect(icons.getByRole("radio")).toHaveCount(57);
+  await expect(colors.getByRole("radio")).toHaveCount(17);
+  await expect(icons.getByRole("radio", { name: "名稱的第一個字" })).toBeChecked();
+  await expect(colors.getByRole("radio", { name: "自動 (依名稱)" })).toBeChecked();
+  await expect(preview).toHaveText("M");
+  await icons.getByRole("radio", { name: "火箭" }).click();
+  await colors.getByRole("radio", { name: "天藍" }).click();
+  await expect(preview).toHaveCSS("background-color", "rgb(3, 105, 161)");
+  // 只有圖示：底色拿掉，顏色到圖示上
+  await style.getByRole("button", { name: "只有圖示" }).click();
+  await expect(preview).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(preview).toHaveCSS("color", "rgb(3, 105, 161)");
+  // 方向鍵換下一個顏色
+  await colors.getByRole("radio", { name: "天藍" }).press("ArrowRight");
+  await expect(colors.getByRole("radio", { name: "青", exact: true })).toBeChecked();
   // 同時執行在模式的任務佇列卡片 (任務佇列開著才能改)
   await page.getByRole("navigation", { name: "Agent 的區塊" }).getByRole("link", { name: "模式" }).click();
   await form.getByRole("switch", { name: "任務佇列" }).click();
@@ -93,11 +108,16 @@ test("Agent：頭像的圖示、同時執行的任務", async ({ page }) => {
   await form.getByRole("button", { name: "儲存 Agent 設定" }).click();
   await page.getByRole("dialog", { name: "放寬工作模式" }).getByRole("button", { name: "儲存" }).click();
   const body = (await save).postDataJSON();
-  expect([body.icon, body.parallel, body.modes]).toEqual(["rocket", 3, ["coordinate", "tasks"]]);
+  expect([body.icon, body.color, body.icon_only, body.parallel, body.modes]).toEqual(["rocket", "cyan", true, 3, ["coordinate", "tasks"]]);
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 Agent 設定" })).toBeVisible();
-  await page.goto("/#/agents/main?section=run");
+  await page.goto("/#/agents/main");
   await page.reload();
-  await expect(icons.getByRole("radio", { name: "rocket" })).toHaveAttribute("aria-checked", "true");
+  await expect(icons.getByRole("radio", { name: "火箭" })).toBeChecked();
+  await expect(colors.getByRole("radio", { name: "青", exact: true })).toBeChecked();
+  await expect(style.getByRole("button", { name: "只有圖示" })).toHaveAttribute("aria-pressed", "true");
+  // 其他頁的頭像跟著換
+  await page.goto("/#/agents");
+  await expect(page.locator(".acard").filter({ has: page.getByRole("heading", { name: "main", exact: true }) }).locator(".av")).toHaveClass(/av-10 .*av-plain/);
   await done();
 });
 

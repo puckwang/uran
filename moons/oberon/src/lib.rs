@@ -28,6 +28,7 @@ pub mod poll;
 pub mod push;
 pub mod redact;
 pub mod rest;
+pub mod sinks;
 pub mod submodule;
 pub mod time;
 pub mod web;

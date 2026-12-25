@@ -1,7 +1,11 @@
 // 對話的輸入框 (同 Claude 網頁版)：Enter 送出、Shift+Enter 換行 (輸入法組字中的 Enter 不送出)；
-// 送出後離開輸入框；高度隨內容增加 (最多 MAX_ROWS 行，自動折行的也算；CSS 的 field-sizing，不支援時只算換行)；下方左側放 Agent 等標籤，右側為送出按鈕。
+// 送出後離開輸入框；高度隨內容增加 (最多 MAX_ROWS 行，自動折行的也算；CSS 的 field-sizing，不支援時只算換行)；下方左側放加入檔案與 Agent 等標籤，右側為送出按鈕。
+// 檔案可以選、貼上或拖進來；⌘Enter (Ctrl+Enter) 立即送出。
 
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import type { Attachment } from "../lib/attachments";
+import { imageSize } from "../lib/chatImages";
+import { clean } from "../lib/text";
 import { Icon } from "./Icon";
 import { Spinner, Txt } from "./ui";
 
@@ -13,6 +17,20 @@ export const composerRows = (text: string): number => Math.min(MAX_ROWS, Math.ma
 /** Enter 是否送出：沒有 Shift、不在輸入法組字中 (keyCode 229 為部分瀏覽器組字中的 Enter) */
 export const sendsOnEnter = (e: Pick<KeyboardEvent, "key" | "shiftKey" | "nativeEvent"> & { keyCode?: number }): boolean =>
   e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229;
+
+/** 立即送出的快捷鍵：Mac 是 ⌘Enter，其他是 Ctrl+Enter (兩個都收) */
+export const NOW_KEY = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? "") ? "⌘Enter" : "Ctrl+Enter";
+/** 沒有實體鍵盤：不提快捷鍵 */
+export const isTouch = (): boolean => globalThis.matchMedia?.("(pointer: coarse)").matches ?? false;
+
+const hasFiles = (d: DataTransfer | null): boolean => d?.types.includes("Files") ?? false;
+
+/** 附加的檔案 (lib/attachments) */
+export interface ComposerFiles {
+  list: readonly Attachment[];
+  onAdd: (files: File[]) => void;
+  onRemove: (a: Attachment) => void;
+}
 
 export function Composer({
   value,
@@ -27,10 +45,12 @@ export function Composer({
   autoFocus,
   tools,
   menu,
+  files,
 }: {
   value: string;
   onChange: (v: string) => void;
-  onSubmit: () => void;
+  /** `now`：按 ⌘Enter、Ctrl+Enter 送出 */
+  onSubmit: (now: boolean) => void;
   label: string;
   placeholder: string;
   disabled?: boolean;
@@ -44,6 +64,7 @@ export function Composer({
   tools?: ReactNode;
   /** 輸入框上方的選單 (例：流程)；`onKey` 先處理按鍵，回傳是否已處理 */
   menu?: { list: ReactNode; onKey: (e: KeyboardEvent) => boolean; aria: { "aria-controls"?: string; "aria-activedescendant"?: string } };
+  files?: ComposerFiles;
 }) {
   const area = useRef<HTMLTextAreaElement>(null);
   /** 按過幾次送出 (同樣的錯誤再出現時也移回輸入框) */
@@ -53,11 +74,12 @@ export function Composer({
     if (autoFocus !== undefined && autoFocus !== false && !disabled) area.current?.focus();
   }, [autoFocus, disabled]);
   // 送出 (按鈕或 Enter)：空白時不送；送出後離開輸入框 (觸控裝置收起鍵盤)，有錯誤時由下面的 effect 移回來
-  const submit = () => {
-    if (disabled || busy || value.trim() === "") return;
+  const empty = value.trim() === "" && (files?.list.length ?? 0) === 0;
+  const submit = (now = false) => {
+    if (disabled || busy || empty) return;
     area.current?.blur();
     setTries((n) => n + 1);
-    onSubmit();
+    onSubmit(now);
   };
   useEffect(() => {
     if (tries > 0 && error) area.current?.focus();
@@ -65,9 +87,54 @@ export function Composer({
   useEffect(() => {
     if (failed > 0) area.current?.focus();
   }, [failed]);
+  // 檔案掉在輸入框外面時，瀏覽器會離開這一頁去開它
+  useEffect(() => {
+    if (!files) return;
+    const stop = (e: globalThis.DragEvent) => hasFiles(e.dataTransfer) && e.preventDefault();
+    window.addEventListener("dragover", stop);
+    window.addEventListener("drop", stop);
+    return () => {
+      window.removeEventListener("dragover", stop);
+      window.removeEventListener("drop", stop);
+    };
+  }, [files !== undefined]);
+  const picker = useRef<HTMLInputElement>(null);
+  const [over, setOver] = useState(false);
+  const locked = disabled || busy;
+  const add = (list: FileList | null | undefined) => {
+    if (!files || locked || !list || list.length === 0) return;
+    files.onAdd([...list]);
+    area.current?.focus();
+  };
+  const drop = files && {
+    onDragOver: (e: DragEvent) => hasFiles(e.dataTransfer) && !locked && (e.preventDefault(), setOver(true)),
+    onDragLeave: (e: DragEvent) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setOver(false),
+    onDrop: (e: DragEvent) => {
+      setOver(false);
+      if (hasFiles(e.dataTransfer)) (e.preventDefault(), add(e.dataTransfer.files));
+    },
+  };
   return (
-    <form className={disabled ? "cmp off" : "cmp"} onSubmit={(e: FormEvent) => (e.preventDefault(), submit())} noValidate onClick={(e) => e.target === e.currentTarget && area.current?.focus()}>
+    <form {...drop} className={`cmp${disabled ? " off" : ""}${over ? " over" : ""}`} onSubmit={(e: FormEvent) => (e.preventDefault(), submit())} noValidate onClick={(e) => e.target === e.currentTarget && area.current?.focus()}>
       {menu?.list}
+      {files && files.list.length > 0 && (
+        <ul className="cmp-files" aria-label="要附加的檔案">
+          {files.list.map((f) => (
+            <li key={f.key} className="cmp-file">
+              {f.preview !== null ? <img src={f.preview} alt="" /> : <Icon name="doc" size={16} />}
+              <span className="cmp-file-t">
+                <span className="cmp-file-n" title={clean(f.name)}>
+                  {clean(f.name)}
+                </span>
+                <span className="dim">{f.progress === null ? imageSize(f.file.size) : `上傳中 ${Math.round(f.progress * 100)}%`}</span>
+              </span>
+              <button type="button" className="icon-btn sm" aria-label={`移除 ${clean(f.name)}`} title="移除" onClick={() => files.onRemove(f)}>
+                <Icon name="x" size={14} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       <textarea
         ref={area}
         {...menu?.aria}
@@ -76,21 +143,47 @@ export function Composer({
         aria-label={label}
         placeholder={placeholder}
         disabled={disabled}
+        // 上傳中要送出的文字已經定了
+        readOnly={files?.list.some((f) => f.progress !== null)}
         value={value}
         aria-invalid={error ? true : undefined}
         onChange={(e) => onChange(e.target.value)}
+        onPaste={(e) => {
+          // 從網頁或試算表複製的文字也可能帶一張圖：有文字時照貼文字
+          if (!hasFiles(e.clipboardData) || e.clipboardData.types.includes("text/plain")) return;
+          e.preventDefault();
+          add(e.clipboardData.files);
+        }}
         onKeyDown={(e) => {
           if (menu?.onKey(e)) {
             e.preventDefault();
           } else if (sendsOnEnter(e)) {
             e.preventDefault();
-            submit();
+            submit(e.metaKey || e.ctrlKey);
           }
         }}
       />
       <div className="cmp-bar">
+        {files && (
+          <>
+            <input
+              ref={picker}
+              type="file"
+              multiple
+              hidden
+              onChange={(e) => {
+                add(e.target.files);
+                // 移除後可以再選同一個檔案
+                e.target.value = "";
+              }}
+            />
+            <button type="button" className="icon-btn cmp-add" aria-label="加入檔案" title="加入檔案 (也可以貼上或拖進來)" disabled={locked} onClick={() => picker.current?.click()}>
+              <Icon name="add" size={16} />
+            </button>
+          </>
+        )}
         <div className="cmp-tools">{tools}</div>
-        <button type="submit" className="cmp-send" aria-label="送出" title="送出 (Enter)" disabled={disabled || busy || value.trim() === ""}>
+        <button type="submit" className="cmp-send" aria-label="送出" title="送出 (Enter)" disabled={disabled || busy || empty}>
           {busy ? <Spinner size={16} /> : <Icon name="up" size={18} />}
         </button>
       </div>

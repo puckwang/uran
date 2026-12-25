@@ -476,6 +476,10 @@ impl Store {
                     "a message from the coordinator chat is starting; try again after that turn",
                 ));
             }
+            // 開始前被取消 (停止、封存)：同一個 transaction 檢查，取消後不會再開始
+            if queued && !self.thread_is_queued(id)? {
+                return Err(Error::new("the queued message was cancelled"));
+            }
             self.transition_row(id, Transition::StartTurn)
         })?;
         self.chat(id)?.ok_or_else(|| Error::new("no such chat"))
@@ -1344,6 +1348,43 @@ impl Store {
                 |r| r.get(0),
             )
             .map_err(|e| self.db(e))
+    }
+
+    /// 主對話在回合進行中送的、沒趕上的訊息 (`late`) 改排成下一個回合。同一個 transaction：
+    /// 已被取消的 ([`Store::thread_cancel_queued`]) 不會再排入，失敗時全部留著
+    pub fn thread_enqueue_late(&self, agents: &Agents, thread: &str, late: &[&Queued], from: &str) -> Result<()> {
+        self.immediate(|| {
+            for m in late {
+                if !self.inbox_remove(thread, m.id)? {
+                    return Err(Error::new("the message was already sent or cancelled"));
+                }
+            }
+            let text = late.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n\n");
+            self.thread_enqueue(agents, thread, &text, from)
+        })
+    }
+
+    /// 取消主對話排入的回合與還沒送達的訊息 (`stop_thread`)；你排入的留著。回傳有沒有取消到還沒開始的回合、
+    /// 有沒有取消到訊息，與當時的對話：已經開始的回合 (開始後才刪除) 不算
+    pub fn thread_cancel_queued(&self, thread: &str) -> Result<(bool, bool, Chat)> {
+        self.immediate(|| {
+            let c = self.chat(thread)?.ok_or_else(|| Error::new("no such thread"))?;
+            let n = self
+                .conn
+                .execute(
+                    "DELETE FROM chat_queue WHERE thread = ?1 AND turn = ?2",
+                    params![thread, c.turn],
+                )
+                .map_err(|e| self.db(e))?;
+            let told = self
+                .conn
+                .execute(
+                    "DELETE FROM chat_inbox WHERE chat = ?1 AND sender IS NOT NULL",
+                    [thread],
+                )
+                .map_err(|e| self.db(e))?;
+            Ok((n > 0, told > 0, c))
+        })
     }
 
     /// 排入的回合 (先到的在前)
@@ -2227,6 +2268,17 @@ pub fn init_model(line: &str) -> Option<String> {
         .then(|| m.to_string())
 }
 
+/// init 列出的 Skill 名稱 (含專案、plugin 與內建的)；格式不符的略過
+pub fn init_skills(line: &str) -> Option<Vec<String>> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    let list = v.get("skills")?.as_array()?;
+    let names = list.iter().filter_map(Value::as_str).filter(|n| n.len() <= 128);
+    Some(names.take(MAX_AGENT_SKILLS).map(str::to_string).collect())
+}
+
+/// 每個 Agent 最多記幾個 Skill 名稱
+const MAX_AGENT_SKILLS: usize = 300;
+
 pub fn is_init(line: &str) -> bool {
     // 先以字串篩選 (每行都會呼叫，大部分不是 system)
     if !line.contains("\"init\"") {
@@ -2388,7 +2440,7 @@ impl Store {
     }
 }
 
-/// 回合進行中排入的訊息，每段對話最多幾則
+/// 回合進行中排入的訊息，每段對話最多幾則 (使用者與主對話分開計)
 pub const MAX_INBOX: usize = 5;
 
 /// 回合進行中排入的訊息 (`chat_inbox`)
@@ -2397,22 +2449,26 @@ pub struct Queued {
     pub id: i64,
     pub chat: String,
     pub text: String,
+    /// 主對話以 `message_thread` 排入時為它的 Agent；使用者的為 `None`
+    pub sender: Option<String>,
     pub created_ms: i64,
 }
 
 impl Store {
-    /// 排入一則訊息 (回合結束後自動開始)；最多 [`MAX_INBOX`] 則
-    pub fn inbox_add(&self, chat: &str, text: &str) -> Result<i64> {
+    /// 排入一則訊息 (Agent 做完目前這一步時交給它，來不及時回合結束後自動開始)；最多 [`MAX_INBOX`] 則。
+    /// `sender`：主對話的 Agent，使用者的為 `None`
+    pub fn inbox_add(&self, chat: &str, text: &str, sender: Option<&str>) -> Result<i64> {
         self.immediate(|| {
-            if self.inbox(chat)?.len() >= MAX_INBOX {
+            let mine = |m: &&Queued| m.sender.is_some() == sender.is_some();
+            if self.inbox(chat)?.iter().filter(mine).count() >= MAX_INBOX {
                 return Err(Error::new(format!(
                     "{MAX_INBOX} messages are already waiting for this turn to end"
                 )));
             }
             self.conn
                 .execute(
-                    "INSERT INTO chat_inbox (chat, text, created_ms) VALUES (?1, ?2, ?3)",
-                    params![chat, text, time::now_ms()],
+                    "INSERT INTO chat_inbox (chat, text, created_ms, sender) VALUES (?1, ?2, ?3, ?4)",
+                    params![chat, text, time::now_ms(), sender],
                 )
                 .map_err(|e| self.db(e))?;
             Ok(self.conn.last_insert_rowid())
@@ -2423,7 +2479,7 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(&format!(
-                "SELECT id, chat, text, created_ms FROM chat_inbox {sql} ORDER BY id"
+                "SELECT id, chat, text, created_ms, sender FROM chat_inbox {sql} ORDER BY id"
             ))
             .map_err(|e| self.db(e))?;
         let rows = stmt
@@ -2433,10 +2489,35 @@ impl Store {
                     chat: r.get(1)?,
                     text: r.get(2)?,
                     created_ms: r.get(3)?,
+                    sender: r.get(4)?,
                 })
             })
             .map_err(|e| self.db(e))?;
         rows.collect::<std::result::Result<_, _>>().map_err(|e| self.db(e))
+    }
+
+    /// Agent 上一個回合回報的 Skill 名稱 (對話的 `/` 選單)
+    pub fn agent_skills(&self, agent: &str) -> Result<Vec<String>> {
+        use rusqlite::OptionalExtension;
+        let json: Option<String> = self
+            .conn
+            .query_row("SELECT skills FROM agent_skills WHERE agent = ?1", [agent], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(|e| self.db(e))?;
+        Ok(json.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default())
+    }
+
+    pub fn set_agent_skills(&self, agent: &str, skills: &[String]) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO agent_skills (agent, skills) VALUES (?1, ?2)
+                    ON CONFLICT (agent) DO UPDATE SET skills = excluded.skills",
+                params![agent, serde_json::to_string(skills).unwrap_or_default()],
+            )
+            .map(drop)
+            .map_err(|e| self.db(e))
     }
 
     /// 這段對話排入的訊息 (先到的在前)

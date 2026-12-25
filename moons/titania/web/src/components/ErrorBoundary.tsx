@@ -1,4 +1,4 @@
-// render 的例外只影響這一塊：顯示錯誤與「重新載入」，不讓整個畫面空白 (例如更新 uran 後舊分頁讀到形狀不同的回應)
+// render 的例外只影響這一塊：顯示錯誤與「重新整理」，不讓整個畫面空白 (例如更新 uran 後舊分頁讀到形狀不同的回應)
 
 import { Component, type ReactNode } from "react";
 import { clean } from "../lib/text";
@@ -26,10 +26,10 @@ export class ErrorBoundary extends Component<Props, { error: string | null }> {
     return (
       <div className="crash" role="alert">
         <p>
-          <BadText>畫面發生錯誤</BadText> <Tip tone="bad" text={`剛更新 uran 時，重新載入通常就會恢復。原因：${clean(this.state.error)}`} />
+          <BadText>畫面發生錯誤</BadText> <Tip tone="bad" text={`剛更新 uran 時，重新整理通常就會恢復。原因：${clean(this.state.error)}`} />
         </p>
         <Btn primary onClick={() => window.location.reload()}>
-          重新載入
+          重新整理
         </Btn>
       </div>
     );

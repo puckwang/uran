@@ -4,9 +4,9 @@ import { domainCovered, moveWidens, unaffectedEnvs, wideAdditions, type EnvLists
 import { allowFor } from "../src/pages/Audit";
 import { removedText } from "../src/pages/Settings";
 
-type Lists = EnvLists & Pick<EnvironmentView, "ssh">;
-const lists = (over: Partial<Lists> = {}): Lists => ({ ssh: [], domains_mode: "inherit", domains: [], packages_mode: "inherit", npm: [], nuget: [], pypi: [], ...over });
-const env = (name: string, over: Partial<EnvLists> = {}) => ({ name, ...lists(over) }) as EnvironmentView;
+type Lists = EnvLists & Pick<EnvironmentView, "name" | "ssh" | "secrets">;
+const lists = (over: Partial<Lists> = {}): Lists => ({ name: "a", ssh: [], secrets: [], domains_mode: "inherit", domains: [], packages_mode: "inherit", npm: [], nuget: [], pypi: [], ...over });
+const env = (name: string, over: Partial<EnvLists> = {}) => ({ ...lists(over), name }) as EnvironmentView;
 const net = (domain: string, paused = false) => ({ domain, include_subdomains: domain.startsWith("."), paused });
 
 describe("儲存環境前的放寬", () => {

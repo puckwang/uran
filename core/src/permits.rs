@@ -59,7 +59,7 @@ pub const ACTIONS: [&str; 5] = [
 
 /// 主對話可代核准的請求 (`agents.<名稱>.approves`)。全部可以由你勾選開放；沒列的動作、看不懂的 push 原因、
 /// 摘要不完整的請求固定留給你
-pub const APPROVABLE: [&str; 27] = uran_web_proto::agents::APPROVABLE;
+pub const APPROVABLE: [&str; 28] = uran_web_proto::agents::APPROVABLE;
 
 /// `approves` 省略時的預設：[`APPROVABLE`] 扣掉高風險的 (`APPROVES_OFF`)
 pub fn default_approves() -> Vec<String> {
@@ -137,8 +137,8 @@ const MAX_REPLY_SHOWN: usize = 16 * 1024;
 /// 沒有原因 (舊紀錄) 或不認得的原因不在範圍內
 pub fn parent_may_approve(names: &[String], a: &crate::tasks::Approval) -> bool {
     use crate::commands::daemon::{
-        ASK_ACTION, CLAIM_ACTION, COMMENT_ACTION, FORWARD_ACTION, PACKAGE_ACTION, READ_MR_ACTION, RELATED_ACTION,
-        REPLY_ACTION, TRANSFER_ACTION,
+        ASK_ACTION, CLAIM_ACTION, COMMENT_ACTION, FORWARD_ACTION, LABEL_ACTION, PACKAGE_ACTION, READ_MR_ACTION,
+        RELATED_ACTION, REPLY_ACTION, TRANSFER_ACTION,
     };
     let has = |n: &str| names.iter().any(|x| x == n);
     let listed = match a.action.as_str() {
@@ -155,6 +155,7 @@ pub fn parent_may_approve(names: &[String], a: &crate::tasks::Approval) -> bool 
         TRANSFER_ACTION => has("transfer"),
         FORWARD_ACTION => has("forward"),
         COMMENT_ACTION => has("comment_any"),
+        LABEL_ACTION => has("label_any"),
         READ_MR_ACTION => has("read_mr"),
         RELATED_ACTION => has("related_mrs"),
         REPLY_ACTION => has("reply"),
@@ -943,6 +944,16 @@ mod tests {
             &asked("gitlab comment", "ok ❤\u{fe0f} …\n\tz", "", None)
         ));
         let ci = |text: &str| parent_may_approve(&all, &asked("push ci", text, "abc", Some("ci")));
+        // 靜態掃描的位置沒列完：只是提醒，不影響代核准
+        let hits: Vec<_> = (0..20)
+            .map(|i| serde_json::json!({"cat": "http", "file": format!("{i}{}", "長…".repeat(150)), "line": 1, "test": false}))
+            .collect();
+        let mut out =
+            serde_json::json!({"static_scan": {"counts": {"http": 30}, "tests": {}, "hits": hits, "unscanned": 0}});
+        let scan = crate::static_scan::StaticScan::take(&mut out, |_| None).unwrap();
+        let note = scan.approval_note(1500);
+        assert!(note.contains(" more; "), "{note}");
+        assert!(ci(&format!("{note}push x (abc) to g/p: 1 commit")));
         assert!(ci("push a: \".gitlab-ci.yml\"") && !ci("push a: \".gitlab-ci.yml\"; … and 3 more"));
         // 回覆：摘要沒有整則內容，讀不到 detail 時不能代核准
         assert!(!parent_may_approve(
@@ -1238,14 +1249,14 @@ mod tests {
         assert!(PROMPT_COMBINATIONS.iter().all(|c| !APPROVABLE.contains(c)));
     }
 
-    /// 預設：高風險的三項要自己勾選；自己設過的 (含空的) 不動
+    /// 預設：高風險的四項要自己勾選；自己設過的 (含空的) 不動
     #[test]
     fn default_approves_leave_out_the_risky_ones() {
         let mut a = crate::agents::AgentEntry::default();
         let d = listed_approves(&a);
-        assert_eq!(d.len(), APPROVABLE.len() - 3);
+        assert_eq!(d.len(), APPROVABLE.len() - 4);
         assert!(d.iter().any(|n| n == "bash") && d.iter().any(|n| n == "edit"));
-        for off in ["push_force", "package", "claude_files"] {
+        for off in ["push_force", "label_any", "package", "claude_files"] {
             assert!(!d.iter().any(|n| n == off), "{off}");
         }
         for own in [vec![], vec!["comment".to_string()]] {

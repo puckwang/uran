@@ -36,6 +36,8 @@ pub const ASSETS: &[Asset] = &[
     asset!("agent/git-credential-env.sh", exec),
     asset!("agent/git-remote-uran.sh", exec),
     asset!("agent/uran-bg.sh", exec),
+    asset!("agent/chromium-view.sh", exec),
+    asset!("agent/browser-view.cjs"),
     asset!("agent/uran-map.sh", exec),
     asset!("agent/uran-connect.py", exec),
     asset!("agent/ssh_config"),
@@ -50,6 +52,7 @@ pub const ASSETS: &[Asset] = &[
     asset!("agent/sinks/rules/python.yml"),
     asset!("agent/sinks/rules/csharp.yml"),
     asset!("agent/sinks/rules/rust.yml"),
+    asset!("agent/sinks/rules/files.yml"),
     asset!("agent/sinks/uran-sinks", exec),
     asset!("agent/env/shim", exec),
     asset!("agent/env/env-store.sh", exec),
@@ -58,9 +61,11 @@ pub const ASSETS: &[Asset] = &[
     asset!("config/allowlist-github-fetch.txt"),
     asset!("config/allowlist-components.txt"),
     asset!("config/hooks/report"),
+    asset!("config/hooks/inbox"),
     asset!("config/hooks/decoy-watch.py"),
     asset!("config/hooks/bash-rules.py"),
     asset!("config/hooks/package-denied.py"),
+    asset!("config/hooks/mask-secrets.py"),
     asset!("config/hooks/read-gate"),
     asset!("config/hooks/statusline"),
     asset!("config/hooks/audit"),
@@ -513,7 +518,9 @@ pub fn render_compose_environments_with(
             if name != crate::agents::DEFAULT_ENV {
                 volumes.push_str(&format!(
                     "      - ${{URAN_ENVIRONMENTS_DIR:-/nonexistent}}/{name}/CLAUDE.md:/home/agent/.claude/CLAUDE.md:ro\n      \
-                     - ./claude/{name}/settings.json:/home/agent/.claude/settings.json:ro\n"
+                     - ./claude/{name}/settings.json:/home/agent/.claude/settings.json:ro\n      \
+                     - ${{URAN_UPLOADS:-/nonexistent}}/{slot}:/uploads:ro\n",
+                    slot = crate::agents::environment(&cfg.environments, name).map_or(0, |e| e.slot),
                 ));
             }
             if edit {
@@ -1369,6 +1376,11 @@ mod tests {
         assert!(y.contains("  agent-env-web:\n    extends: { file: compose.yml, service: agent }\n    container_name: uran-agent-web\n    networks:\n      agents:\n        ipv4_address: 10.231.0.11\n"), "{y}");
         assert!(y.contains("ipv4_address: 10.231.0.12\n"), "{y}");
         assert!(!y.contains("agent-env-default"), "{y}");
+        // 上傳的檔案：每個 Environment 只看得到自己的目錄 (依編號)，唯讀
+        let uploads: Vec<&str> = y.lines().map(str::trim).filter(|l| l.contains("ploads")).collect();
+        let want = |slot: u32| format!("- ${{URAN_UPLOADS:-/nonexistent}}/{slot}:/uploads:ro");
+        assert_eq!(uploads.len(), 2, "{y}");
+        assert!([1, 2].iter().all(|n| uploads.contains(&want(*n).as_str())), "{y}");
         assert_eq!(
             render_compose_environments(&Config::default(), false).lines().last(),
             Some("services: {}")

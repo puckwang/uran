@@ -107,6 +107,8 @@ pub struct Request<'a> {
     pub ci_merge_base: bool,
     /// merge 進來、已在 GitLab 上的內容不掃 (`gitlab.push_merge_own_only` 有這個專案；見 [`Plan`])
     pub merge_own_only: bool,
+    /// 自動靜態掃描 ([`crate::sinks`])；核准後的呼叫 (`expect_head`) 不再掃
+    pub static_scan: bool,
 }
 
 /// push 的內容含已設定的秘密時的處理 (`gitlab.push_secrets`)。分支名稱含秘密一律擋下 (改名即可)
@@ -1099,6 +1101,20 @@ pub async fn run<H: RepoHost>(gl: &H, cfg: &Init, env: &Env<'_>, req: &Request<'
             let shown = marked_hits(git, &work, &hits, &plan.merges).await;
             return Ok(json!({"needs_approval": true, "reasons": ["secret"], "secret_hits": shown, "head": head}));
         }
+        // 只是線索：失敗時回報原因，不影響 push
+        let static_scan = if req.static_scan && req.expect_head.is_none() {
+            // 新分支與預設分支比時，預設分支之後的修改不算
+            let from = match git.merge_base(&work, base, &head).await {
+                Ok(Some(m)) if base != EMPTY_TREE => m,
+                _ => base.to_string(),
+            };
+            // 不放在 `work` (git repo) 裡面：寫出的 `.gitignore` 會生效
+            let name = work.file_name().unwrap_or_default().to_string_lossy();
+            let tmp = work.with_file_name(format!("{name}-scan"));
+            Some(crate::sinks::scan(git, env.tools, &work, &from, &head, &tmp).await)
+        } else {
+            None
+        };
         // 需要使用者核准的原因：改到 CI 設定、空專案的第一次 push、超過一般上限、有掃不到的 commit
         let mut reasons = Vec::new();
         if !ci_files.is_empty() && !req.allow_ci {
@@ -1154,6 +1170,9 @@ pub async fn run<H: RepoHost>(gl: &H, cfg: &Init, env: &Env<'_>, req: &Request<'
                 out["secret_count"] = json!(secrets.len());
                 out["secret_id"] = json!(secrets_id);
             }
+            if let Some(s) = static_scan {
+                out["static_scan"] = s;
+            }
             return Ok(out);
         }
         let write = gl.git_header(req.project, access).await?;
@@ -1177,6 +1196,9 @@ pub async fn run<H: RepoHost>(gl: &H, cfg: &Init, env: &Env<'_>, req: &Request<'
         if !secrets.is_empty() {
             out["pushed_secrets"] = json!(marked_hits(git, &work, &secrets, &plan.merges).await);
             out["secret_count"] = json!(secrets.len());
+        }
+        if let Some(s) = static_scan {
+            out["static_scan"] = s;
         }
         Ok(out)
     }
@@ -2465,6 +2487,7 @@ mod tests {
             root: &root,
             stage: &stage,
             mirrors: &mirrors,
+            tools: &crate::sinks::Tools::default(),
         };
         let req = Request {
             agent: "main",
@@ -2487,6 +2510,7 @@ mod tests {
             allow_unscannable: None,
             ci_merge_base: false,
             merge_own_only: false,
+            static_scan: false,
         };
         let url = format!("file://{}", upstream.display());
         // mirror 不存在：不建立；agent repo 仍更新

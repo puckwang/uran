@@ -19,6 +19,10 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
     if let EnvCmd::Components { name, cmd } = cmd {
         return super::env_components::cli(ctx, &name, cmd);
     }
+    // 等使用者輸入值的時候不持有全域鎖
+    if let EnvCmd::Secret(cmd) = cmd {
+        return super::env_secrets::cli(ctx, cmd);
+    }
     // 變更：取得全域鎖並重讀 settings.toml (不覆蓋 WebUI 或其他指令同時的變更)
     let _lock = match cmd {
         EnvCmd::List => None,
@@ -41,6 +45,7 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
             }
             check_no_stale_lock(&ctx.home, &name)?;
             let slot = agents::next_slot(&cfg.environments)?;
+            super::uploads::clear(&ctx.home, slot)?;
             cfg.environments.insert(
                 name.clone(),
                 EnvironmentConfig {
@@ -77,7 +82,7 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
                 revert_rename(&ctx.home, &name, &new);
                 return saved;
             }
-            rename_chats(&store, &name, &new);
+            finish_rename(&ctx.home, &store, &name, &new);
             saved?;
             println!("renamed environment {name} to {new}");
             Ok(())
@@ -109,7 +114,7 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
             Ok(())
         }
         // 在上面處理 (不持有全域鎖)
-        EnvCmd::Components { .. } => Ok(()),
+        EnvCmd::Components { .. } | EnvCmd::Secret(_) => Ok(()),
         EnvCmd::Claude { name, cmd } => claude_cmd(ctx, &name, cmd),
         EnvCmd::Assign { agent, env, yes } => {
             let agent = super::agent::parse_name(&agent)?.to_string();
@@ -124,7 +129,7 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
             let loosening = moving_loosens(&cfg, &from, &env);
             if loosening && !yes {
                 return Err(Error::new(format!(
-                    "{env} lets {agent} reach more domains, packages or SSH hosts than {from}; add --yes to confirm"
+                    "{env} lets {agent} reach more domains, packages, SSH hosts or secrets than {from}; add --yes to confirm"
                 )));
             }
             cfg.agents.entry(agent.clone()).or_default().environment = env.clone();
@@ -214,8 +219,10 @@ pub fn rename_environment(ctx: &Context, cfg: &mut Config, store: &Store, old: &
     rename_checked(ctx, cfg, store, old, new)
 }
 
-/// 設定存檔後：對話跟著新名稱 (接續的回合在改名後的 Environment 執行)。失敗只警告：那些對話不能接續，要開新對話
-pub fn rename_chats(store: &Store, old: &str, new: &str) {
+/// 設定存檔後：刪掉舊名稱的 secret，對話跟著新名稱 (接續的回合在改名後的 Environment 執行)。
+/// 失敗只警告：那些對話不能接續，要開新對話
+pub fn finish_rename(home: &crate::home::Home, store: &Store, old: &str, new: &str) {
+    super::env_secrets::remove_files(home, old);
     if let Err(e) = store.chats_rename_environment(old, new) {
         eprintln!(
             "[uran] warning: the chats of {old} still name it, so they cannot be continued: {}",
@@ -230,8 +237,9 @@ pub fn still_configured(home: &crate::home::Home, env: &str) -> bool {
     Config::load_readonly(home).map_or(true, |c| c.environments.contains_key(env))
 }
 
-/// 改名沒有完成時，把 `~/.uran/environments/<new>/` 搬回 `<old>` (設定仍是舊名稱)
+/// 改名沒有完成時，把 `~/.uran/environments/<new>/` 搬回 `<old>`，刪掉複製到新名稱的 secret (設定仍是舊名稱)
 pub fn revert_rename(home: &crate::home::Home, old: &str, new: &str) {
+    super::env_secrets::remove_files(home, new);
     let root = home.path(crate::claude::ENVIRONMENTS_DIR);
     let (from, to) = (root.join(new), root.join(old));
     if std::fs::symlink_metadata(&to).is_err() && std::fs::symlink_metadata(&from).is_ok_and(|m| m.file_type().is_dir())
@@ -378,6 +386,7 @@ pub fn finish_removal(home: &crate::home::Home, env: &str) {
             _ => Ok(()),
         }
     } else {
+        super::env_secrets::remove_files(home, env);
         remove_path(&aside)
     };
     if let Err(e) = done {
@@ -431,7 +440,10 @@ fn rename_checked(ctx: &Context, cfg: &mut Config, store: &Store, old: &str, new
         return Err(Error::new(format!("{} already exists", to.display())));
     }
     services::remove_environment_container(ctx, old)?;
-    move_environment_dir(&ctx.home, old, new)?;
+    let secrets = cfg.environments.get(old).cloned().unwrap_or_default();
+    super::env_secrets::copy_files(&ctx.home, &secrets, old, new)
+        .and_then(|()| move_environment_dir(&ctx.home, old, new))
+        .inspect_err(|_| super::env_secrets::remove_files(&ctx.home, new))?;
     let entry = cfg.environments.remove(old).expect("checked above");
     cfg.environments.insert(new.to_string(), entry);
     for a in cfg.agents.values_mut().filter(|a| a.environment == old) {
@@ -760,7 +772,8 @@ fn joined(errors: Vec<String>) -> Result<()> {
     }
 }
 
-/// Agent 從 `from` 移到 `to`：`to` 的網域、套件或 SSH 目的地比 `from` 多 (放寬)
+/// Agent 從 `from` 移到 `to`：`to` 的網域、套件或 SSH 目的地比 `from` 多，或有給 agent 的 secret (放寬；
+/// 同名的 secret 值可能不同)
 pub fn moving_loosens(cfg: &Config, from: &str, to: &str) -> bool {
     match (
         agents::environment(&cfg.environments, from),
@@ -768,7 +781,9 @@ pub fn moving_loosens(cfg: &Config, from: &str, to: &str) -> bool {
     ) {
         (Some(a), Some(b)) => {
             let have = crate::ssh::logins(cfg, from);
-            loosened(cfg, a, b) || crate::ssh::logins(cfg, to).iter().any(|d| !have.contains(d))
+            loosened(cfg, a, b)
+                || crate::ssh::logins(cfg, to).iter().any(|d| !have.contains(d))
+                || (from != to && !b.secrets.is_empty())
         }
         _ => true,
     }
@@ -1236,6 +1251,13 @@ mod tests {
             .insert("prod".into(), crate::ssh::tests::key("narrow", "deploy@x.example"));
         assert!(moving_loosens(&cfg, "wide", "narrow"));
         assert!(!moving_loosens(&cfg, "narrow", "narrow"));
+        // 給 agent 的 secret：同名的值可能不同，也算；留在原地不算
+        for env in ["pkgs", "default"] {
+            let e = cfg.environments.entry(env.into()).or_default();
+            e.secrets.insert("SENTRY_TOKEN".into(), String::new());
+        }
+        assert!(moving_loosens(&cfg, "wide", "default") && moving_loosens(&cfg, "pkgs", "default"));
+        assert!(!moving_loosens(&cfg, "default", "default"));
     }
 
     #[test]

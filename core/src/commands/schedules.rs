@@ -360,6 +360,7 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, s: &Schedule) -> std::resul
             // Agent 自己寫的不顯示成使用者說的
             from: s.by_agent.then_some(s.agent.as_str()),
             notice: Some(&notice),
+            command: false,
             prompt: run_prompt(s),
             task: None,
             untrusted: false,
