@@ -291,6 +291,8 @@ const SCAN_CATEGORIES: Record<string, string> = {
   supply: "安裝或建置時執行的外部內容",
   secret: "寫死的秘密",
   hidden: "看不見的字元",
+  prompt: "寫給 AI 的指示",
+  agent: "AI 的設定檔有異動",
   eval: "動態執行程式碼",
   process: "執行外部程式",
   http: "HTTP 請求",

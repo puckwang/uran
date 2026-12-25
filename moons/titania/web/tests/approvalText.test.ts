@@ -218,8 +218,10 @@ describe("核准摘要 → 欄位", () => {
     expect(clean.help).toBeUndefined();
     expect(clean.fields.at(-1)).toEqual({ label: "自動掃描", value: "沒有要注意的地方" });
     expect(parseApproval(find("STATIC SCAN: not scanned"))!.fields.at(-1)).toEqual({ label: "自動掃描", value: "沒有掃描 (timed out after 30 s)" });
-    // 不認得的類別、多出來的文字：顯示原文，不當成沒找到
     const s = find("STATIC SCAN: supply");
+    const ai = parseApproval({ ...s, summary: s.summary.replace("supply 1", "prompt 1").replace("secret 2", "agent 2") })!;
+    expect(ai.fields[2]!.value).toContain("寫給 AI 的指示 1 處、AI 的設定檔有異動 2 處");
+    // 不認得的類別、多出來的文字：顯示原文，不當成沒找到
     for (const [a, b] of [["supply 1", "other 1"], ["; push fix", "; ok; push fix"]] as const) {
       expect(parseApproval({ ...s, summary: s.summary.replace(a, b) })).toBeNull();
     }

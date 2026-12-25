@@ -31,6 +31,7 @@
     - Agent 讀得到值，處理不受信任的 MR、Issue 時也一樣：請用權限最小、可以撤銷的 token
     - tool 結果中的值自動換成 `[secret:<名稱>]` 再交給模型，對話與 log 遮蔽，push 與留言也會掃描。擋不住刻意編碼或直接送出，見[已知風險](docs/security.md#已知風險)
 - `uran-sinks` 新增三個不分語言的類別：`supply` (CI 設定、`package.json`、`Dockerfile` 與 shell 中會執行的外部內容)、`secret` (寫死的秘密，不顯示值)、`hidden` (看不見的字元)
+- 掃描會標示寫給 AI 的內容：`agent` (`CLAUDE.md`、hook、MCP 等 AI 會讀的設定檔有異動) 與 `prompt` (「忽略先前的指示」這類文字)。只抓明顯的寫法，不附原文
 - `uran-sinks` 補上常見的漏列寫法，例如 Python 的 `render_template_string` 與 `redirect`、Rust 以 `format!` 組 SQL、先存進變數的 SQL、`execa`
 - checkout MR 與 push 時，uran 自動以 `uran-sinks` 掃描新增與修改的行。只提醒，不會擋
     - 核准頁列出數量與位置；不需要核准的 push 有 `supply`、`secret`、`hidden` 或沒有掃描時通知你
