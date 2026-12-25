@@ -276,6 +276,7 @@ const KEYS: &[&str] = &[
     "gitlab.exclude.groups",
     "gitlab.read_mr_out_of_scope",
     "gitlab.comment_any",
+    "gitlab.label_any",
     "gitlab.repo_claude.keep",
     "gitlab.state_labels",
     "github.enabled",
@@ -419,6 +420,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.exclude.groups", Level::Direct),
     ("gitlab.read_mr_out_of_scope", Level::Direct),
     ("gitlab.comment_any", Level::Direct),
+    ("gitlab.label_any", Level::Direct),
     ("gitlab.repo_claude.keep", Level::Direct),
     ("gitlab.state_labels", Level::Direct),
     ("github.enabled", Level::Direct),
@@ -656,6 +658,8 @@ fn gitlab_widened(o: &crate::config::GitlabConfig, n: &crate::config::GitlabConf
         || (n.read_mr_out_of_scope == "ask" && o.read_mr_out_of_scope != "ask")
         // 對任一 MR、Issue 留言：deny → ask、ask → allow
         || policy_rank(&n.comment_any) > policy_rank(&o.comment_any)
+        // 改任一 MR、Issue 的 label：deny → ask、ask → allow
+        || policy_rank(&n.label_any) > policy_rank(&o.label_any)
         // push 到別人的分支：deny → ask、ask → allow
         || policy_rank(&n.push_foreign) > policy_rank(&o.push_foreign)
         // push 的 key 形狀從擋下改為只通知
@@ -1663,20 +1667,19 @@ mod tests {
     }
 
     /// GitLab 觸發 label：設定或換成新的 label 需 --yes (範圍內帶這個 label 的都會成為任務)；清除不需；
-    /// gitlab.comment_any：預設 ask；往 allow 放寬需 --yes，往 deny 不需；其他值拒絕
+    /// gitlab.comment_any、label_any：預設 ask；往 allow 放寬需 --yes，往 deny 不需；其他值拒絕
     #[test]
-    fn comment_any_key() {
+    fn comment_and_label_any_keys() {
         let cfg = Config::default();
-        assert_eq!(cfg.gitlab.comment_any, "ask");
-        let deny = apply_set(&cfg, "gitlab.comment_any", Some("deny")).unwrap();
-        assert!(!loosening(&cfg, &deny));
-        assert!(loosening(&deny, &cfg));
-        assert!(loosening(
-            &cfg,
-            &apply_set(&cfg, "gitlab.comment_any", Some("allow")).unwrap()
-        ));
-        for bad in ["Allow", "auto", "", "yes"] {
-            assert!(apply_set(&cfg, "gitlab.comment_any", Some(bad)).is_err(), "{bad}");
+        assert_eq!((&*cfg.gitlab.comment_any, &*cfg.gitlab.label_any), ("ask", "ask"));
+        for key in ["gitlab.comment_any", "gitlab.label_any"] {
+            let deny = apply_set(&cfg, key, Some("deny")).unwrap();
+            assert!(!loosening(&cfg, &deny), "{key}");
+            assert!(loosening(&deny, &cfg), "{key}");
+            assert!(loosening(&cfg, &apply_set(&cfg, key, Some("allow")).unwrap()), "{key}");
+            for bad in ["Allow", "auto", "", "yes"] {
+                assert!(apply_set(&cfg, key, Some(bad)).is_err(), "{key}={bad}");
+            }
         }
     }
 

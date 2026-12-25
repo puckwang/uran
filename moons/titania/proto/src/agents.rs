@@ -404,7 +404,7 @@ impl<'de> Deserialize<'de> for Effort {
 
 /// 主對話可以代你核准的 Thread 請求 (`agents.<名稱>.approves`；core 的 `permits::APPROVABLE`)。`push_*` 依 push 要核准的
 /// 原因各自勾選；`bash` 以後的是 Claude Code 的權限詢問 (`tool` 為其他 tool)
-pub const APPROVABLE: [&str; 27] = [
+pub const APPROVABLE: [&str; 28] = [
     "comment",
     "push",
     "create_mr",
@@ -421,6 +421,7 @@ pub const APPROVABLE: [&str; 27] = [
     "push_force",
     "mr_approve",
     "comment_any",
+    "label_any",
     "read_mr",
     "related_mrs",
     "reply",
@@ -434,8 +435,8 @@ pub const APPROVABLE: [&str; 27] = [
     "claude_files",
 ];
 
-/// [`APPROVABLE`] 中預設不勾選的：改 Claude Code 的設定、覆蓋遠端的 commit、放寬套件白名單。`approves` 省略時其他的都開
-pub const APPROVES_OFF: [&str; 3] = ["push_force", "package", "claude_files"];
+/// [`APPROVABLE`] 中預設不勾選的：改 Claude Code 的設定、覆蓋遠端的 commit、放寬套件白名單、改 label (觸發 label 會建立任務)。`approves` 省略時其他的都開
+pub const APPROVES_OFF: [&str; 4] = ["push_force", "label_any", "package", "claude_files"];
 
 /// 指揮的細項 (`agents.<名稱>.conduct`)：數量與代核准的條件。整棵樹以最上層主對話的 Agent 為準；省略的欄位為預設值
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

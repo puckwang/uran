@@ -15,6 +15,8 @@
 
 ### Added
 - GitHub connector：agent 以 `github:<owner>/<repo>` clone、push、開 PR，由 uran 以你的 GitHub App 執行，agent 拿不到 token。分支規則、秘密掃描與 CI 的核准同 GitLab；公開的 repo 預設每次 push、開 PR 都要核准 (`github.public_repos`)。設定見 [docs/github](docs/github/README.md)
+- Agent 可以幫範圍內的 MR、Issue 加或移除 label (`label_on`)，不需先接手任務；以 `gitlab_list` 的 `kind: labels` 查專案有哪些 label
+    - 設定 `gitlab.label_any` (`deny`、`ask`、`allow`，預設 `ask`)；「更新 MR」「更新 Issue」為拒絕時那一類不能改
 - uran 已換成新版而執行中的還是舊版時 (例如有回合執行中就執行了 `uran start`)，WebUI 的鈴鐺、系統頁與設定頁會說明，可以直接「套用並重啟」，不必再到終端機執行 `uran start`
 - WebUI「流程」頁：在畫布上自訂 Agent 的工作流程，由 uran 依序執行
     - 可以接續、退回重做、讓幾個 Agent 投票、分頭進行，或停下來等你確認；附 4 種範本

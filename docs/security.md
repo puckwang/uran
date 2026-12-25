@@ -424,7 +424,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 只有任務回合處理 `untrusted` 任務的 session 不載入 C# LSP
     - 程式以 agent 的身分在容器內執行，受容器與 egress 的限制
 - **bot 觸發自己**：`bot_username` 加入觸發者 (`trigger_users`) 時，agent 的輸出會成為下一個 agent 的可信指示
-    - 這些輸出包括留言、MR 描述、觸發 label
+    - 這些輸出包括留言、MR 描述、觸發 label (`gitlab.label_any` 為 `allow` 時，agent 能不經核准加到範圍內任一 MR、Issue)
     - 被 prompt injection 時可能沿著任務鏈傳下去
     - 鏈超過 3 層需核准
     - GitLab 不會為自己的動作建立 To-Do：bot 帳號與使用者同一個時，只有 label 觸發有效

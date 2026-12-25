@@ -75,6 +75,11 @@
     "summary": "main wants to update group/sub/app#7: {\"add_labels\":[\"bug\"],\"iid\":7,\"project_id\":7,\"remove_labels\":[],\"state\":\"close\"}"
   },
   {
+    "action": "label",
+    "agent": "main",
+    "summary": "main wants to update group/app!42: {\"add_labels\":[\"type::bug\",\"後端\"],\"remove_labels\":[\"triage\"]}"
+  },
+  {
     "action": "gitlab mr_update",
     "agent": "main",
     "summary": "main wants to change the reviewers of group/app!42: add alice, bob; remove "

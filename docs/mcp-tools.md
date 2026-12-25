@@ -250,6 +250,8 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
             - 翻頁途中有 MR 合併、關閉或新增時，後面的會移位；要完整清單就從第 1 頁重讀
     - `kind: branches`：分支與是否受保護
         - 開關：`review_mr` 或 `process_issue`
+    - `kind: labels`：專案 (含上層群組) 的 label 與說明，可用 `search` 篩選
+        - 開關：`review_mr` 或 `process_issue`
     - `kind: pipelines`：pipeline 清單
         - 開關：`review_mr` 或 `process_issue`
 
@@ -352,6 +354,13 @@ GitLab 的 CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml
     - 核准：`comment` 為詢問時每次
 - `issue_update`：加或移除既有的 label、關閉或重新開啟 Issue
     - 開關：`issue_update`
+- `label_on`：加或移除範圍內任一 MR、Issue 的 label，不需 claim，一次合計 1..=20
+    - 只能加專案 (含上層群組) 已有的 label，不存在時拒絕，不會自動建立
+    - 機密 Issue 拒絕
+    - GitLab 沒有照做時 (例如 bot 權限不足) 回錯誤，列出沒加上、沒移除的 label
+    - 開關：MR 為 `mr_update` 與 `review_mr`，Issue 為 `issue_update` 與 `process_issue`；為拒絕時不能改
+    - 核准：依 `gitlab.label_any`，預設每次核准；核准綁定 MR 或 Issue 與 label
+        - 請求核准之前先查 label 是否存在；名稱太長、摘要列不完時拒絕，請分次改
 - `mr_update`：設定 MR 的 reviewer，一次合計 ≤ 10
     - `mr`：這個任務開的 MR 的編號，省略時為 MR 任務本身；任務在不同專案開了相同編號的 MR 時要加 `project` (id 或路徑)
     - 只能指定 MR 的觸發者、信任的使用者與 bot

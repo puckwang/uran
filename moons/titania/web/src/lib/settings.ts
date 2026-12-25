@@ -315,6 +315,7 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "gitlab.push_secrets", label: "Push 含已設定的秘密", kind: choice(["block", "擋下"], ["ask", "詢問"], ["notify", "執行並通知"]) },
         { key: "gitlab.force_push", label: "Force push", kind: PERM3 },
         { key: "gitlab.comment_any", label: "對沒接手的 MR、Issue 留言", kind: PERM3 },
+        { key: "gitlab.label_any", label: "改 MR、Issue 的 label", kind: PERM3 },
         { key: "gitlab.read_mr_out_of_scope", label: "讀取範圍外的 MR", kind: choice(["ask", "詢問"], ["deny", "拒絕"]) },
       ],
     },
@@ -384,6 +385,7 @@ export const HELP: Record<string, string> = {
   "gitlab.exclude.projects": "在上面的群組內也不處理的專案，填路徑或 id，最多 100 個。",
   "gitlab.exclude.groups": "在範圍內也不處理的群組，含子群組，最多 100 個。",
   "gitlab.comment_any": "Agent 沒接手任務，也能對範圍內的 MR、Issue 留言。預設詢問。\n「留言」為拒絕時不能用。留言照常檢查秘密。",
+  "gitlab.label_any": "Agent 沒接手任務，也能加或移除範圍內 MR、Issue 的 label。預設詢問。\n只能加專案已有的 label。「更新 MR」「更新 Issue」為拒絕時，那一類不能改。",
   "gitlab.read_mr_out_of_scope": "Agent 要讀範圍外的 MR 時，每次詢問你，或一律拒絕。",
   "gitlab.trigger_users": "這些人 @bot、加觸發 label、指定 reviewer 或指派時會建立任務，最多 100 人。\nAgent 會照他們 @bot 的留言做事，也信任他們寫的內容。預設空白，沒有人能觸發。",
   "gitlab.trusted_users": "他們寫的 MR、Issue 與留言，Agent 當作可信的參考資料，最多 100 人。\nAgent 不會照著做，他們也不能觸發任務。",
@@ -488,6 +490,7 @@ const RISKS: Record<string, readonly Risk[]> = {
   "gitlab.push_secrets": [[is("notify"), "秘密會留在 GitLab 上"]],
   "gitlab.force_push": [[is("allow"), "遠端的 commit 可能遺失"]],
   "gitlab.comment_any": [[is("allow"), "Agent 會直接在沒接手的 MR、Issue 留言，不再問你"]],
+  "gitlab.label_any": [[is("allow"), "Agent 可能加上觸發 label，讓 bot 開始新任務，不再問你"]],
   "permissions.redefine": [[is("silent"), "指令被換成別的時，不會通知你"]],
   "permissions.package_source": [[is("silent", "notify"), "套件會從別的來源安裝，不經過 uran 的檢查"]],
   "gitlab.comment_filters.mentions": [
