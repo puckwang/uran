@@ -320,7 +320,7 @@ test("選到一半的回答：重新載入前先問，換頁不問", async ({ pa
   await update(page);
   await page.getByRole("button", { name: "送出" }).click();
   const card = page.getByRole("group", { name: "Agent 的問題" }).first();
-  await card.getByRole("radio", { name: "JSON" }).check();
+  await card.getByRole("button", { name: "JSON" }).click();
   await expect(bar(page)).toBeVisible();
   await bar(page).getByRole("button", { name: "重新整理" }).click();
   const ask = page.getByRole("dialog", { name: "重新整理" });

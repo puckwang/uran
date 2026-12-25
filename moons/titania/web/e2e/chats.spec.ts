@@ -480,22 +480,37 @@ test("對話：Agent 的選擇題顯示成選項 (隱藏 tool 呼叫時也顯示
   const q = main.getByRole("group", { name: "Agent 的問題" });
   await expect(q).toContainText("要用哪種格式？");
   await expect(q).toContainText("Excel 可直接開");
+  // 標了 (Recommended) 的選項：標記改成標籤，送出的文字不含標記
+  await expect(q.getByRole("button", { name: /^CSV推薦/ })).toBeVisible();
+  await expect(q).not.toContainText("Recommended");
   await q.getByRole("button", { name: "CSV" }).click();
   await expect(main.locator(".ch-bubble").last()).toHaveText("要用哪種格式？：CSV");
   await expect(main.locator(".ch-text").last()).toHaveText("已處理：要用哪種格式？：CSV");
-  // 回答過的題目：只顯示，不能再點
-  await expect(q.getByRole("button", { name: "CSV" })).toBeDisabled();
+  // 回答過的題目：收成一行，展開只能看
+  await expect(q.locator("summary")).toHaveText("問題：要用哪種格式？");
+  await expect(q.locator(".ch-opt").first()).toBeHidden();
+  await q.locator("summary").click();
+  await expect(q.locator(".ch-opt").first()).toContainText("CSV");
+  await expect(q.getByRole("button")).toHaveCount(0);
 
-  // 複選：每題選好才能送出
+  // 多題：一次一題，單選點了到下一題；都答了才能送出
   await page.getByRole("textbox", { name: "下一句" }).fill("問我複選");
   await page.getByRole("button", { name: "送出" }).click();
   const q2 = main.getByRole("group", { name: "Agent 的問題" }).last();
   const send = q2.getByRole("button", { name: "送出回答" });
+  await expect(q2).toContainText("1/2");
+  await expect(send).toHaveCount(0);
+  await q2.getByRole("button", { name: "JSON" }).click();
+  await expect(q2).toContainText("2/2");
+  await expect(q2.getByRole("group", { name: /要哪些欄位/ })).toBeFocused();
   await expect(send).toBeDisabled();
-  await q2.getByRole("radio", { name: "JSON" }).check();
-  await expect(send).toBeDisabled();
-  await q2.getByRole("checkbox", { name: "日期" }).check();
-  await q2.getByRole("checkbox", { name: "備註" }).check();
+  await q2.getByRole("button", { name: "日期" }).click();
+  await q2.getByRole("button", { name: "備註" }).click();
+  await expect(q2.getByRole("button", { name: "日期" })).toHaveAttribute("aria-pressed", "true");
+  // 往回看，選的還在
+  await q2.getByRole("button", { name: "上一題" }).click();
+  await expect(q2.getByRole("button", { name: "JSON" })).toHaveAttribute("aria-pressed", "true");
+  await q2.getByRole("button", { name: "看下一題" }).click();
   await send.click();
   await expect(main.locator(".ch-bubble").last()).toHaveText("- 要用哪種格式？：JSON - 要哪些欄位？：日期、備註");
   await done();
@@ -594,16 +609,42 @@ test("分成好幾次呼叫的選擇題：合併成一張，一次答完再送�
   const main = page.getByRole("region", { name: "對話", exact: true }).last();
   const card = main.getByRole("group", { name: "Agent 的問題" });
   await expect(card).toHaveCount(1);
-  await expect(card.locator("legend")).toHaveCount(2);
+  await expect(card).toContainText("1/2");
   const send = card.getByRole("button", { name: "送出回答" });
-  await card.getByRole("radio", { name: "CSV" }).check();
+  await card.getByRole("button", { name: "CSV" }).click();
   await expect(send).toBeDisabled();
-  await card.getByRole("checkbox", { name: "日期" }).check();
+  await card.getByRole("button", { name: "日期" }).click();
   await send.click();
   await expect(main.locator(".ch-bubble").last()).toContainText("- 要用哪種格式？：CSV\n- 要哪些欄位？：日期");
-  // 回答後維持合併，看得到選了什麼
+  // 回答後維持合併，收成一行
   await expect(card).toHaveCount(1);
-  await expect(card.getByRole("radio", { name: "CSV" })).toBeChecked();
+  await expect(card.locator("summary")).toContainText("2 個問題");
+  await done();
+});
+
+test("選擇題：略過一題或整張；連按兩下不會答到下一題", async ({ page }) => {
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/chats/new");
+  await page.getByRole("textbox", { name: "第一句" }).fill("問我複選");
+  await page.getByRole("textbox", { name: "第一句" }).press("Enter");
+  const main = page.getByRole("region", { name: "對話", exact: true }).last();
+  const card = main.getByRole("group", { name: "Agent 的問題" }).last();
+  await card.getByRole("button", { name: "CSV" }).dblclick();
+  await expect(card).toContainText("2/2");
+  await expect(card.locator('[aria-pressed="true"]')).toHaveCount(0);
+  await card.getByRole("button", { name: "略過" }).click();
+  await card.getByRole("button", { name: "送出回答" }).click();
+  await expect(main.locator(".ch-bubble").last()).toContainText("- 要用哪種格式？：CSV\n- 要哪些欄位？：略過 (不回答)");
+  await expect(main.locator(".ch-text").last()).toContainText("已處理");
+  // 收合後的長題目截短，不撐寬對話
+  await card.locator(".ch-asked-t").evaluate((el) => (el.textContent = "很長的題目".repeat(60)));
+  expect(await main.locator(".ch-body").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+  // 只有一題：略過直接送出
+  await page.getByRole("textbox", { name: "下一句" }).fill("問我格式");
+  await page.getByRole("button", { name: "送出", exact: true }).click();
+  await card.getByRole("button", { name: "略過" }).click();
+  await expect(main.locator(".ch-bubble").last()).toHaveText("要用哪種格式？：略過 (不回答)");
   await done();
 });
 
