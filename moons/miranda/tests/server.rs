@@ -353,6 +353,12 @@ async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
             json!({"project": "g/q", "kind": "issue", "iid": 4, "body": "hi"}),
         ),
         (
+            "label_on",
+            r#"{"project":"g/q","kind":"mr","iid":4,"add_labels":["bug"]}"#,
+            json!({"project": "g/q", "kind": "mr", "iid": 4, "add_labels": ["bug"], "remove_labels": []}),
+        ),
+        ("list_labels", r#"{"project":"7"}"#, json!({"project": "7"})),
+        (
             "ask_human",
             r#"{"id":3,"question":"which db?"}"#,
             json!({"id": 3, "question": "which db?"}),

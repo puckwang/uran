@@ -54,9 +54,11 @@ test("開過 Thread 的 Thread：有自己的 Thread 面板，喚醒通知顯示
   const done = await guard(page);
   const { middle, leaf } = await nested(page);
   await login(page);
-  // 預設不顯示 Thread：最上層的主對話排第一並標出
+  // 有 Thread 等你：主對話排第一並展開；收合後標在主對話
   const first = page.locator(".navc-rows").first().locator(".navc-row").first();
   await expect(first).toHaveAttribute("href", `#/chats/${LEAD}`);
+  await expect(first.locator(".navc-wait")).toHaveCount(0);
+  await page.getByRole("button", { name: /^收合 Thread：v0\.3/ }).click();
   await expect(first.locator(".navc-wait")).toHaveText("Thread 等你");
   await page.goto(`/#/chats/${middle}`);
   const wakes = page.locator(".ch-wake");
@@ -78,6 +80,69 @@ test("開過 Thread 的 Thread：有自己的 Thread 面板，喚醒通知顯示
   await page.goto(`/#/chats/${leaf}`);
   await expect(page.getByRole("link", { name: "主對話", exact: true })).toHaveAttribute("href", `#/chats/${middle}`);
   await expect(page.locator(".co-toggle")).toHaveCount(0);
+  await done();
+});
+
+test("對話清單依層級縮排 Thread：全部對話與左側清單都緊接在開它的那段底下", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const done = await guard(page);
+  await page.request.get("/__e2e/coordinator");
+  await page.request.get("/__e2e/nested?deep=1");
+  await login(page);
+  const nav = page.getByRole("navigation", { name: "主要" });
+  await page.goto("/#/chats");
+  const chain = ["審 MR !42，重點看權限檢查", "查 limit 的用法", "列出呼叫 limit 的端點"];
+  for (const [list, item, text] of [
+    [page.locator(".ch-all-rows").first(), "li", ".ch-row-t"],
+    [nav.locator(".navc-rows").first(), ".navc-li", ".navc-row-t"],
+  ] as const) {
+    const rows = list.locator(item);
+    await expect(rows.filter({ hasText: chain[2]! })).toHaveCount(1);
+    const titles = await rows.locator(text).allInnerTexts();
+    const at = titles.findIndex((t) => t.includes(chain[0]!));
+    expect(at).toBeGreaterThan(0);
+    chain.forEach((t, i) => expect(titles[at + i]).toContain(t));
+    // 每一層比上一層更靠右
+    const x = async (i: number) => (await rows.nth(i).locator(text).boundingBox())!.x;
+    const xs = [await x(0), await x(at), await x(at + 1), await x(at + 2)];
+    expect(xs).toEqual([...new Set(xs)].sort((a, b) => a - b));
+  }
+  await expect(nav.locator(".navc-row", { hasText: chain[2]! })).toHaveAttribute("aria-label", /第 3 層 Thread/);
+  await done();
+});
+
+test("左側清單：滑鼠移到主對話的頭像時變成展開、收合 Thread 的開關，點了不開啟對話；鍵盤也能切換", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const done = await guard(page);
+  await page.request.get("/__e2e/coordinator");
+  await login(page);
+  const nav = page.getByRole("navigation", { name: "主要" });
+  const thread = nav.locator(".navc-row", { hasText: "補 API 文件的範例" });
+  const toggle = nav.getByRole("button", { name: "Thread：整理 API 文件" });
+  const face = toggle.locator(".navc-fold-i");
+  const url = page.url();
+  // 預設收合：頭像角落標出底下有 Thread
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(thread).toHaveCount(0);
+  expect((await face.boundingBox())!.width).toBeLessThan(20);
+  await toggle.hover();
+  expect((await face.boundingBox())!.width).toBeGreaterThan(24);
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(thread).toBeVisible();
+  expect(page.url()).toBe(url);
+  // 滑鼠移到那列的其他地方：頭像照常顯示
+  await nav.locator(".navc-row", { hasText: "整理 API 文件" }).locator(".navc-row-t").hover();
+  await toggle.blur();
+  await expect(face).toBeHidden();
+  await toggle.press("Enter");
+  await expect(thread).toHaveCount(0);
+  // 沒有 Thread 的對話沒有開關；開啟 Thread 時所在的那組自動展開
+  await expect(nav.getByRole("button", { name: /Thread：一般對話/ })).toHaveCount(0);
+  await toggle.press("Enter");
+  await thread.click();
+  await page.reload();
+  await expect(thread).toHaveAttribute("aria-current", "page");
   await done();
 });
 

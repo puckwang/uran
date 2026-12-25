@@ -324,13 +324,16 @@ test("Agent 設定：同一個欄位兩邊都改過時先列出兩邊的值，�
 
 test("改名：有未儲存的修改時在對話框標示會捨棄", async ({ page }) => {
   await login(page);
-  await page.goto("/#/agents/main?section=claude");
+  await page.goto("/#/agents/main");
+  const menu = page.getByRole("navigation", { name: "Agent 的區塊" });
   await page.getByRole("button", { name: "改名" }).click();
   const dlg = page.getByRole("dialog", { name: "Agent main 改名" });
   await expect(dlg.getByRole("button", { name: "改名", exact: true })).toBeVisible();
   await expect(dlg.getByText("未儲存的變更")).toHaveCount(0);
   await dlg.getByRole("button", { name: "取消" }).click();
+  await menu.getByRole("link", { name: "CLAUDE.md" }).click();
   await page.getByRole("textbox", { name: "CLAUDE.md" }).fill("# 還沒存");
+  await menu.getByRole("link", { name: "基本資料" }).click();
   await page.getByRole("button", { name: "改名" }).click();
   await expect(dlg.getByText("這一頁有 1 項未儲存的變更，改名後會捨棄")).toBeVisible();
   await expect(dlg.getByRole("button", { name: "放棄變更並改名" })).toBeVisible();

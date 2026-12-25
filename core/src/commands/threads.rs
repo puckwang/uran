@@ -392,7 +392,7 @@ pub struct Origin<'a> {
     pub source: Option<&'a str>,
 }
 
-/// Thread 的 tool：`spawn_thread`、`message_thread`、`read_thread`、`list_threads`、`close_thread`、`report`，
+/// Thread 的 tool：`spawn_thread`、`message_thread`、`stop_thread`、`read_thread`、`list_threads`、`close_thread`、`report`，
 /// 與 WebUI 對話共用的 `set_title`、`show_browser`
 pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a: Value) -> Result<Value> {
     let c = caller(store, cfg, from.agent, from.session, from.source)?;
@@ -540,6 +540,13 @@ pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a
             p.delivered(store, false);
             Ok(out)
         }
+        "stop_thread" => {
+            let a: ThreadArgs = args(a)?;
+            coordinator(store, cfg, &c)?;
+            let t = thread_of(store, &c.chat, &a.thread_id)?;
+            may_direct(cfg, &c.agent, &t.agent)?;
+            stop_thread(store, home, &c, &t)
+        }
         "close_thread" => {
             let a: ThreadArgs = args(a)?;
             coordinator(store, cfg, &c)?;
@@ -616,6 +623,86 @@ pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a
         }
         _ => Err(Error::new(format!("unknown thread tool {name}"))),
     }
+}
+
+/// `stop_thread` 等回合結束的上限：短於 miranda 等 core 的 15 秒
+const STOP_REPLY: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// `stop_thread`：停止進行中的回合、取消排入還沒開始的一句，或取消配額重置後的續跑；主對話排入還沒送達的
+/// 訊息一併取消。對話與任務保留，你排入的訊息照常送出。等到回合結束才回覆，之後可以直接 `message_thread`
+fn stop_thread(store: &Store, home: &Home, c: &Caller, t: &Chat) -> Result<Value> {
+    // 含上一個回合沒趕上、還沒成為下一個回合的訊息
+    let queued = store.thread_is_queued(&t.id)? || store.inbox(&t.id)?.iter().any(|m| m.sender.is_some());
+    let waits = super::quota_resume::waiting(store, &t.id);
+    // 續跑的回合正在開始 (狀態還沒改)：停不到，不能說停了
+    let resuming = || {
+        Error::new(format!(
+            "thread {} is starting again after the quota reset; try again in a few seconds",
+            t.id
+        ))
+    };
+    if !t.state.active() && super::quota_resume::is_resuming(&t.id) {
+        return Err(resuming());
+    }
+    if t.state == State::Closed || !(t.state.active() || queued || waits) {
+        return Err(Error::new(format!(
+            "thread {} is {}; it has no turn to stop",
+            t.id,
+            t.state.as_str()
+        )));
+    }
+    audit_first(
+        home,
+        &c.agent,
+        json!({"action": "stop", "chat": t.id, "parent": c.chat.id, "queued": queued}),
+    )?;
+    let (cancelled, told, now) = store.thread_cancel_queued(&t.id)?;
+    let mut stopped = cancelled;
+    if cancelled {
+        hold::done(&t.id);
+        // 排入的一句可能正要續跑：等待一併取消，不會自己再續跑
+        store.quota_wait_remove(&t.id)?;
+    } else if !now.state.active() {
+        stopped = store.quota_wait_cancel(&t.id)?;
+        if !stopped && waits {
+            return Err(resuming());
+        }
+        stopped |= told;
+    }
+    let mut state = now.state.as_str();
+    if now.state.active() {
+        let start = std::time::Instant::now();
+        state = loop {
+            let now_at = store.chat(&t.id)?.ok_or_else(|| Error::new("no such thread"))?;
+            // 只停這個回合：之後的 (例如你排入的下一句) 不停
+            if now_at.turn != now.turn || !(now_at.state.active() || chat::unfinished(&t.id, now.turn)) {
+                break now_at.state.as_str();
+            }
+            stopped |= chat::stop(&t.id, Some(chat::STOPPED_BY_COORDINATOR));
+            if start.elapsed() >= STOP_REPLY {
+                break "stopping";
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
+    } else if stopped {
+        // 同停止回合：之前的回合請求的核准不再自動接續，其他 Thread 的訊息也不另開回合
+        store.chat_clear_session(&t.id)?;
+    }
+    // 已經停止了：通知寫不進去不當成失敗
+    if stopped && let Err(e) = store.notice_add(&t.agent, "parent", &stopped_notice(&c.agent, &t.title), None) {
+        dlog!("thread {}: {}", t.id, crate::sanitize::terminal_safe(&e.0));
+    }
+    Ok(json!({"thread_id": t.id, "state": state, "stopped": stopped}))
+}
+
+/// 主對話停止了 Thread 的通知 (WebUI 的 `lib/coreText.ts` 依它顯示)
+fn stopped_notice(who: &str, title: &str) -> String {
+    format!("{who} stopped thread \"{title}\"")
+}
+
+/// 主對話停止的回合結束：它自己停的，不通知它
+pub(super) fn on_coordinator_stop(thread: &str) {
+    peer_turns().remove(thread);
 }
 
 /// `spawn_thread`：檢查 (指揮、層數、範圍、上限、model、effort、`target`) 後，建立 Thread 與它的任務 (同一個
@@ -1727,8 +1814,9 @@ fn retry_later(chat: &str) {
 
 /// 你停止了最後一個回合，或它請求的核准還沒決定、還沒接續：不為了訊息開回合 (會蓋掉停止，或讓核准接續不到)
 fn holds_peers(store: &Store, c: &Chat) -> Result<bool> {
+    // 還沒有回合：第一句被取消或開始不了，不以別的 Thread 的訊息代替它
     if c.turn == 0 {
-        return Ok(false);
+        return Ok(true);
     }
     Ok(store.chat_last_session(&c.id)?.is_none() || awaits_approval(store, c)?)
 }
@@ -1861,21 +1949,16 @@ pub(super) fn send_late(store: &Store, cfg: &Config, t: &Chat, queued: &[chats::
     let Some(from) = late.first().and_then(|m| m.sender.as_deref()) else {
         return false;
     };
-    let text = late.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n\n");
-    let drop_late = || late.iter().for_each(|m| drop(store.inbox_remove(&t.id, m.id)));
     if let Err(e) = check_task(store, t) {
-        drop_late();
+        late.iter().for_each(|m| drop(store.inbox_remove(&t.id, m.id)));
         if let Some(p) = &t.parent {
             let note = format!("Thread {} ({}) did not get your last message: {}", t.id, t.agent, e.0);
             let _ = store.wake_add_shown(p, &note, Some(&shown(&t.id, "failed")));
         }
         return false;
     }
-    match store.thread_enqueue(&cfg.agents, &t.id, &text, from) {
-        Ok(()) => {
-            drop_late();
-            true
-        }
+    match store.thread_enqueue_late(&cfg.agents, &t.id, &late, from) {
+        Ok(()) => true,
         // 進行中的 Thread 已達上限：使用者自己的訊息不必等它
         Err(_) => !queued.iter().any(|m| m.sender.is_none()),
     }
@@ -2236,6 +2319,14 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn, read
         )
         .map_err(|e| e.0)
     });
+    // 檢查之後、開始之前被取消 (`Store::chat_start_turn` 拒絕)：不算失敗
+    if result.as_ref().is_err_and(|e| !chat::started(e)) && !queued() {
+        if lead.is_some() {
+            super::quota_resume::thread_turn_not_started(store, &t.id);
+        }
+        peer_turns().remove(&t.id);
+        return true;
+    }
     // 續跑的一句開始了：附上的核准記為已接續
     if let Some((_, approvals)) = &lead
         && result.as_ref().map_or_else(|why| chat::started(why), |_| true)

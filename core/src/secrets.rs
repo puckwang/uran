@@ -67,10 +67,23 @@ pub fn ssh_key(name: &str) -> Option<&str> {
         .filter(|n| crate::ssh::valid_name(n))
 }
 
-/// 秘密檔的路徑 (名稱必須是 [`SPECS`] 之一，或 `registry-<上游名稱>`、`ssh-<名稱>`)。
+/// 給 agent 的 secret ([`crate::commands::env_secrets`]) 的檔名：`env-<Environment>.<環境變數>`。
+/// Environment 的名稱不含 `.`，不同的 Environment 與名稱不會是同一個檔
+pub fn env_file(env: &str, name: &str) -> String {
+    format!("env-{env}.{name}")
+}
+
+/// [`env_file`] 的檔名 → (Environment, 環境變數)；名稱不合規則 (含路徑字元) 時為 `None`
+pub fn env_secret(file: &str) -> Option<(&str, &str)> {
+    file.strip_prefix("env-")?
+        .split_once('.')
+        .filter(|(env, name)| crate::agents::valid_name(env) && uran_web_proto::env_secrets::check_name(name).is_ok())
+}
+
+/// 秘密檔的路徑 (名稱必須是 [`SPECS`] 之一，或 `registry-<上游名稱>`、`ssh-<名稱>`、`env-<Environment>.<環境變數>`)。
 /// 舊版的 `github` 是每專案一個檔的目錄 (`secrets/github/<id>`)：不再使用，寫入或刪除時一併移除。
 pub fn path(home: &Home, name: &str) -> Result<PathBuf> {
-    let file = if registry_upstream(name).is_some() || ssh_key(name).is_some() {
+    let file = if registry_upstream(name).is_some() || ssh_key(name).is_some() || env_secret(name).is_some() {
         name
     } else {
         spec(name)?.name
@@ -258,6 +271,17 @@ mod tests {
             "registry-a/b",
             "registry-Nexus",
             "registry-public",
+            // env-<Environment>.<環境變數>：兩段都要合規則
+            "env-",
+            "env-web",
+            "env-web.",
+            "env-.TOKEN",
+            "env-web.path",
+            "env-web.PATH",
+            "env-web.A/../../github",
+            "env-../x.TOKEN",
+            "env-Web.TOKEN",
+            "env-web.a.TOKEN",
             "registry-a.b",
             "Registry-nexus",
         ] {

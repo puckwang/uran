@@ -15,6 +15,9 @@
 
 ### Added
 - GitHub connector：agent 以 `github:<owner>/<repo>` clone、push、開 PR，由 uran 以你的 GitHub App 執行，agent 拿不到 token。分支規則、秘密掃描與 CI 的核准同 GitLab；公開的 repo 預設每次 push、開 PR 都要核准 (`github.public_repos`)。設定見 [docs/github](docs/github/README.md)
+- Agent 可以幫範圍內的 MR、Issue 加或移除 label (`label_on`)，不需先接手任務；以 `gitlab_list` 的 `kind: labels` 查專案有哪些 label
+    - 設定 `gitlab.label_any` (`deny`、`ask`、`allow`，預設 `ask`)；「更新 MR」「更新 Issue」為拒絕時那一類不能改
+- 用量分析頁「依 Skill」：每個 Skill 的使用次數、其中你輸入 `/名稱` 用的、失敗、最後使用與用過的 Agent。你輸入的從升級後開始記錄，之前只有 Agent 自己用的
 - uran 已換成新版而執行中的還是舊版時 (例如有回合執行中就執行了 `uran start`)，WebUI 的鈴鐺、系統頁與設定頁會說明，可以直接「套用並重啟」，不必再到終端機執行 `uran start`
 - WebUI「流程」頁：在畫布上自訂 Agent 的工作流程，由 uran 依序執行
     - 可以接續、退回重做、讓幾個 Agent 投票、分頭進行，或停下來等你確認；附 4 種範本
@@ -28,18 +31,37 @@
 - `uran start` 建置 image 前先比對這台電腦與容器引擎的時鐘，相差超過 5 分鐘時說明原因與修法；建置失敗時再顯示一次。Mac 休眠後 Podman machine 的時鐘可能變慢，apt 會因此出現 `Release file … is not valid yet`
 - 對話的「⋯ → 瀏覽器畫面」：即時看 Agent 用 Playwright 操作的頁面，預設在對話右邊，可換到上方；開著多個分頁時可以選要看哪一個。打開時才傳。也可以跟 Agent 說「給我看畫面」，由它打開 (`show_browser`)
 - 瀏覽器畫面的「接手」：登入、驗證碼由你操作，Agent 的瀏覽器暫停，按「交還」後接著做。Agent 讀得到你輸入的內容，只用測試帳號
+- 對話的「⋯ → 瀏覽器畫面」：即時看 Agent 用 Playwright 操作的頁面，預設在對話右邊，可換到上方；開著多個分頁時可以選要看哪一個。只能看，打開時才傳。也可以跟 Agent 說「給我看畫面」，由它打開 (`show_browser`)
+- WebUI 的 Agent 頁新增「基本資料」：名稱與頭像改在這裡設定。頭像可選 56 個圖示、16 種顏色，樣式為圓框或只有圖示上色
+- 主對話的 Agent 可以用 `stop_thread` 停止自己開的 Thread：對話與任務保留，可以接著送新的指示；你會收到通知，你排入的訊息照常送出
+- WebUI：審查套件時，點套件名稱在新分頁開啟 npm、NuGet 或 PyPI 的套件頁。核准、學到的套件、套件白名單與稽核都適用
+- 給 Agent 的 secret：在環境頁的「Agent 的 Secret」或以 `uran env secret set` 設定，Agent 的指令用環境變數讀取 (例如 `$SENTRY_TOKEN`)，下一個回合生效，不重啟
+    - Agent 讀得到值，處理不受信任的 MR、Issue 時也一樣：請用權限最小、可以撤銷的 token
+    - tool 結果中的值自動換成 `[secret:<名稱>]` 再交給模型，對話與 log 遮蔽，push 與留言也會掃描。擋不住刻意編碼或直接送出，見[已知風險](docs/security.md#已知風險)
+- `uran-sinks` 新增三個不分語言的類別：`supply` (CI 設定、`package.json`、`Dockerfile` 與 shell 中會執行的外部內容)、`secret` (寫死的秘密，不顯示值)、`hidden` (看不見的字元)
+- 掃描會標示寫給 AI 的內容：`agent` (`CLAUDE.md`、hook、MCP 等 AI 會讀的設定檔有異動) 與 `prompt` (「忽略先前的指示」這類文字)。只抓明顯的寫法，不附原文
+- `uran-sinks` 補上常見的漏列寫法，例如 Python 的 `render_template_string` 與 `redirect`、Rust 以 `format!` 組 SQL、先存進變數的 SQL、`execa`
+- checkout MR 與 push 時，uran 自動以 `uran-sinks` 掃描新增與修改的行。只提醒，不會擋
+    - 核准頁列出數量與位置；不需要核准的 push 有 `supply`、`secret`、`hidden` 或沒有掃描時通知你
+    - Agent 從 MR 的 `SINKS.md` 與 push 的結果看到位置
+    - 可用 `gitlab.static_scan`、`github.static_scan` 關閉 (需 `--yes`)
 
 ### Changed
 - 回合進行中送出的訊息，Agent 做完目前這一步就收到，不必等回合結束；主對話給 Thread、Thread 的通知與 Thread 互傳的也一樣
 - WebUI 分割的區塊都能拖曳調整大小：新增左側導覽、待確認、流程右側的面板；大小會記住，雙擊分隔線回到預設
 - 改設定後只重啟必要的部分：多數設定 (`gitlab.*`、`github.*`、Secret 的值、登入時限、agent 容器的資源與套件、資料庫) 由執行中的 core daemon 直接換上，不中斷對話、Thread 與任務。connector 的開關與網址、WebUI 的開關與網址、`workspace`、`engine` 與換版仍要重啟；WebUI 分成「套用」與「套用並重啟」
 - 開關資料庫、GitLab 或 GitHub connector 時，不再重建其他服務：agent 的對外連線不中斷，WebUI 不登出
+- WebUI 的對話清單依層級縮排 Thread，看得出誰開了誰
+- WebUI 左側清單的 Thread 收在主對話底下：滑鼠移到主對話的頭像時，頭像變成展開、收合的開關 (觸控直接點頭像)。篩選的「顯示 Thread」因此移除
 - WebUI 舊畫面的提示改為「這是舊版畫面，請重新整理」並更明顯；一直開著、停在登入畫面的視窗也會提示，不必先操作
 - WebUI 設定：選到會降低防護的值時，欄位下方直接顯示後果，改回來就消失
 - WebUI 的 Agent 頁：「關掉的內建 tool」改成「可用的內建 tool」，勾選代表可以用；設定檔仍存 `disabled_tools`
 - WebUI 的核准與拒絕按鈕在總覽、看全文與回覆的對話框也用中性色，高風險的核准為紅框，與核准頁相同
 - WebUI 設定選單的「Agent」改名「Agent 共用設定」；「管理 Agent」「管理環境」的頁名與選單相同
 - WebUI 的「待確認」只指 Agent 先做的決定；設定變更改寫「要在終端機確認」，設定遷移改寫「等你套用」
+- WebUI 的 Agent 提問改成一次一題：選項有代號、說明與「推薦」標籤，可以略過，多題時翻頁回答；答完收成一行
+- WebUI 對話等待中的喚醒由輸入框上方移到標題旁，只顯示下一次的時間，點開可立即喚醒或取消
+- `uran-sinks` 把測試程式的項目排在最後並另外計數；只由全大寫常數組成的 regex 不再列出
 
 ### Fixed
 - WebUI 在手機上，待處理 (鈴鐺) 的面板左邊超出畫面

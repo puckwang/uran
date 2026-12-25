@@ -115,15 +115,17 @@ test("提問卡片：兩張卡片的選擇互不影響；輸入法選字的 Ente
   const main = page.getByRole("region", { name: "對話", exact: true }).last();
   const cards = main.getByRole("group", { name: "Agent 的問題" });
   const next = page.getByRole("textbox", { name: "下一句" });
-  await cards.first().getByRole("radio", { name: "JSON" }).check();
-  await cards.first().getByRole("checkbox", { name: "日期" }).check();
+  await cards.first().getByRole("button", { name: "JSON" }).click();
+  await cards.first().getByRole("button", { name: "日期" }).click();
   await cards.first().getByRole("button", { name: "送出回答" }).click();
   await expect(main.locator(".ch-text").last()).toContainText("已處理");
   await next.fill("問我複選");
   await page.getByRole("button", { name: "送出" }).click();
   await expect(cards).toHaveCount(2);
-  await cards.last().getByRole("radio", { name: "CSV" }).check();
-  await expect(cards.first().getByRole("radio", { name: "JSON" })).toBeChecked();
+  // 新的卡片從頭開始；舊的已收合
+  await expect(cards.last()).toContainText("1/2");
+  await expect(cards.last().locator('[aria-pressed="true"]')).toHaveCount(0);
+  await expect(cards.first().locator("summary")).toContainText("2 個問題");
 
   await page.goto("/#/chats/new?agent=main");
   await page.getByRole("textbox", { name: "第一句" }).fill("問我格式");
