@@ -859,7 +859,9 @@ div.empty {
   color: var(--bad-fg);
 }
 
-.btn.danger:hover:not(:is(:disabled, [aria-disabled="true"])) {
+.btn.danger:is(:hover, :active):not(:is(:disabled, [aria-disabled="true"])) {
+  background: var(--bad);
+  border-color: var(--bad);
   filter: brightness(0.92);
 }
 
@@ -893,7 +895,9 @@ div.empty {
   color: var(--ok-fg);
 }
 
-.btn.ok:hover:not(:is(:disabled, [aria-disabled="true"])) {
+.btn.ok:is(:hover, :active):not(:is(:disabled, [aria-disabled="true"])) {
+  background: var(--ok);
+  border-color: var(--ok);
   filter: brightness(0.92);
 }
 

@@ -1551,6 +1551,18 @@ pub fn turn_session(chat: &str) -> Option<String> {
         .map(|l| l.session.clone())
 }
 
+/// Environment 內進行中的回合還在等結果的 Bash 指令 (前景，不是背景工作)：(呼叫的 id, (session, 指令))
+pub(super) fn waiting_commands(env: &str) -> BTreeMap<String, (String, String)> {
+    let command = |c: &Call| Some(c.input.get("command")?.as_str()?.to_string());
+    rt().live
+        .iter()
+        .filter(|l| l.env == env)
+        .flat_map(|l| l.calls.iter().map(move |c| (l, c)))
+        .filter(|(_, c)| c.tool == "Bash")
+        .filter_map(|(l, c)| Some((c.id.clone(), (l.session.clone(), command(c)?))))
+        .collect()
+}
+
 /// 對話進行中的回合是任務回合時，它的任務 ([`Spec::task`])
 pub fn turn_task(chat: &str) -> Option<i64> {
     rt().live

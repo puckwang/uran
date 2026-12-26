@@ -540,6 +540,10 @@ pub enum Op {
     ChatsEvents(ChatEvents),
     ChatsDiff(ChatDiff),
     ChatsImage(ChatImageRead),
+    /// 背景執行的指令：清單、`uran-bg` 的輸出、停止
+    ChatsJobs(ChatById),
+    ChatsJobLog(crate::chats::ChatJobRead),
+    ChatsJobStop(crate::chats::ChatJobStop),
     /// 瀏覽器畫面：最新的一張
     ChatsBrowser(BrowserRead),
     /// 接手瀏覽器 (放寬：以使用者的操作代替 Agent) 或交還
@@ -725,6 +729,9 @@ impl Op {
             Op::ChatsEvents(_) => "chats.events",
             Op::ChatsDiff(_) => "chats.diff",
             Op::ChatsImage(_) => "chats.image",
+            Op::ChatsJobs(_) => "chats.jobs",
+            Op::ChatsJobLog(_) => "chats.job_log",
+            Op::ChatsJobStop(_) => "chats.job_stop",
             Op::ChatsBrowser(_) => "chats.browser",
             Op::ChatsBrowserHold(_) => "chats.browser_hold",
             Op::ChatsBrowserInput(_) => "chats.browser_input",
@@ -838,6 +845,7 @@ impl Op {
                 | Op::ChatsSend(_)
                 | Op::ChatsBrowserHold(_)
                 | Op::ChatsStop(_)
+                | Op::ChatsJobStop(_)
                 | Op::ChatsResumeNow(_)
                 | Op::ChatsResumeCancel(_)
                 | Op::ChatsClose(_)
@@ -1021,12 +1029,15 @@ impl Op {
             Op::AgentsRemoteChat(a) => serde_json::to_value(a),
             Op::ChatsDiff(a) => serde_json::to_value(a),
             Op::ChatsImage(a) => serde_json::to_value(a),
+            Op::ChatsJobLog(a) => serde_json::to_value(a),
+            Op::ChatsJobStop(a) => serde_json::to_value(a),
             Op::ChatsBrowser(a) => serde_json::to_value(a),
             Op::ChatsBrowserHold(a) => serde_json::to_value(a),
             Op::ChatsBrowserInput(a) => serde_json::to_value(a),
             Op::ChatsStart(a) => serde_json::to_value(a),
             Op::ChatsSend(a) => serde_json::to_value(a),
             Op::ChatsStop(a)
+            | Op::ChatsJobs(a)
             | Op::ChatsResumeNow(a)
             | Op::ChatsResumeCancel(a)
             | Op::ChatsClose(a)
@@ -1238,6 +1249,9 @@ impl Request {
             "chats.events" => Op::ChatsEvents(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.diff" => Op::ChatsDiff(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.image" => Op::ChatsImage(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.jobs" => Op::ChatsJobs(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.job_log" => Op::ChatsJobLog(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.job_stop" => Op::ChatsJobStop(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.browser" => Op::ChatsBrowser(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.browser_hold" => Op::ChatsBrowserHold(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.browser_input" => Op::ChatsBrowserInput(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1733,6 +1747,10 @@ mod tests {
             r#"{"id":27,"op":"mirrors.delete","actor":"uran","args":{"project_id":7}}"#,
             r#"{"id":28,"op":"chats.unqueue","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","queue_id":3}}"#,
             r#"{"id":281,"op":"chats.send_now","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","queue_id":3}}"#,
+            r#"{"id":288,"op":"chats.jobs","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef"}}"#,
+            r#"{"id":289,"op":"chats.job_log","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","name":"dev-server","lines":500}}"#,
+            r#"{"id":290,"op":"chats.job_stop","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","name":"web","pid":42,"start":9007199254740991}}"#,
+            r#"{"id":291,"op":"chats.job_stop","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","pid":42,"start":1}}"#,
             r#"{"id":282,"op":"chats.commands","actor":"uran","args":{"agent":"main"}}"#,
             r#"{"id":284,"op":"chats.upload","actor":"uran","args":{"agent":"main","name":"a.png","bytes":3,"offset":0,"data":"QUJD"}}"#,
             r#"{"id":285,"op":"chats.upload","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","offset":3,"data":"QUJD"}}"#,
@@ -1860,6 +1878,14 @@ mod tests {
             r#"{"id":1,"op":"chats.unqueue","actor":"uran","args":{"id":"../x","queue_id":1}}"#,
             r#"{"id":1,"op":"chats.send_now","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","queue_id":"1"}}"#,
             r#"{"id":1,"op":"chats.send","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","text":"hi","now":"true"}}"#,
+            r#"{"id":1,"op":"chats.job_log","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","name":"../web","lines":10}}"#,
+            r#"{"id":1,"op":"chats.job_log","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","name":"-n","lines":10}}"#,
+            r#"{"id":1,"op":"chats.job_log","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","name":"web","lines":501}}"#,
+            r#"{"id":1,"op":"chats.job_stop","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","pid":0,"start":1}}"#,
+            r#"{"id":1,"op":"chats.job_stop","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","pid":-1,"start":1}}"#,
+            r#"{"id":1,"op":"chats.job_stop","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","pid":"4","start":1}}"#,
+            r#"{"id":1,"op":"chats.job_stop","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","name":"Web","pid":4,"start":1}}"#,
+            r#"{"id":1,"op":"chats.job_stop","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","pid":4}}"#,
             r#"{"id":1,"op":"chats.commands","actor":"uran","args":{"agent":"../main"}}"#,
             r#"{"id":1,"op":"chats.upload","actor":"uran","args":{"agent":"main","name":"../a","bytes":3,"offset":0,"data":""}}"#,
             r#"{"id":1,"op":"chats.upload","actor":"uran","args":{"id":"../../x","offset":0,"data":""}}"#,

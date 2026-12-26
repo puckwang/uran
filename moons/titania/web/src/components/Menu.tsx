@@ -15,6 +15,7 @@ export function Menu({
   button,
   title,
   disabled = false,
+  panel = false,
   children,
 }: {
   /** 按鈕的 aria-label (同時是選單的名稱) */
@@ -23,6 +24,8 @@ export function Menu({
   button: ReactNode;
   title?: string;
   disabled?: boolean;
+  /** 內容不只是選項 (可捲動的文字、錯誤與重試)：role="dialog"，焦點在面板，用 Tab 移動，移到外面時關閉 */
+  panel?: boolean;
   children: (api: MenuApi) => ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -46,6 +49,7 @@ export function Menu({
     const w = wrap.current.getBoundingClientRect();
     const below = window.innerHeight - w.bottom;
     menu.current.classList.toggle("up", menu.current.offsetHeight + 8 > below && w.top > below);
+    if (panel) return menu.current.focus();
     const list = items();
     (list.find((el) => el.getAttribute("aria-checked") === "true") ?? list[0])?.focus();
   }, [open]);
@@ -65,6 +69,13 @@ export function Menu({
       if (e.key === "ArrowDown") {
         e.preventDefault();
         if (!inert) setOpen(true);
+      }
+      return;
+    }
+    if (panel) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        close(true);
       }
       return;
     }
@@ -98,12 +109,12 @@ export function Menu({
   };
 
   return (
-    <div className="menu-wrap" ref={wrap} onKeyDown={onKey}>
-      <button {...props} type="button" className={buttonClass} aria-label={label} title={title} aria-haspopup="menu" aria-expanded={open} onClick={() => !inert && setOpen((o) => !o)}>
+    <div className="menu-wrap" ref={wrap} onKeyDown={onKey} onBlur={(e) => panel && e.relatedTarget !== null && !e.currentTarget.contains(e.relatedTarget) && close(false)}>
+      <button {...props} type="button" className={buttonClass} aria-label={label} title={title} aria-haspopup={panel ? "dialog" : "menu"} aria-expanded={open} onClick={() => !inert && setOpen((o) => !o)}>
         {button}
       </button>
       {open && (
-        <div ref={menu} className="menu" role="menu" aria-label={label}>
+        <div ref={menu} className="menu" role={panel ? "dialog" : "menu"} tabIndex={panel ? -1 : undefined} aria-label={label}>
           {children({ close })}
         </div>
       )}
