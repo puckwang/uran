@@ -1548,7 +1548,8 @@ fn miranda_is_transport_only() {
     // core daemon 以固定名稱 exec；只在 internal 的 agents，不 publish、沒有掛載與秘密
     assert!(has(m, "container_name: uran-miranda"));
     assert!(has(m, "networks: [agents]"));
-    assert!(has(m, "tmpfs: [/tmp]"));
+    // 沒有 mode 時，停止後再啟動的容器 /tmp 變成 root 的 0755：控制 socket 建不起來，miranda 結束 (exit 2)
+    assert!(has(m, r#"tmpfs: ["/tmp:mode=1777"]"#));
     for word in ["ports:", "volumes:", "environment:", "outbound", "audit"] {
         assert!(!m.iter().any(|l| l.contains(word)), "miranda must not use {word}");
     }

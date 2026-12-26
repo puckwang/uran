@@ -58,7 +58,10 @@ async fn serve() -> Result<(), String> {
     {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         let dir = socket.parent().ok_or("invalid MIRANDA_SOCKET")?;
-        let _ = std::fs::DirBuilder::new().mode(0o700).create(dir);
+        match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(format!("{}: {e}", dir.display())),
+            _ => {}
+        }
         let _ = std::fs::remove_file(&socket);
         let listener = tokio::net::UnixListener::bind(&socket).map_err(|e| format!("{}: {e}", socket.display()))?;
         std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))

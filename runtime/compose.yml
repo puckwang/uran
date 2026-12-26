@@ -131,7 +131,8 @@ services:
     read_only: true
     mem_limit: 1g
     ulimits: { nofile: 4096 }          # 大於連線上限 (main.rs)，理由同 portia
-    tmpfs: [/tmp]
+    # mode 明確指定：沒有指定時，容器停止後再啟動會沿用掛載點的 0755 (root)，非 root 的 miranda 建不了控制 socket 的目錄
+    tmpfs: ["/tmp:mode=1777"]
     healthcheck:
       test: ["CMD", "/miranda", "health"]
       interval: 2s
