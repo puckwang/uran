@@ -53,6 +53,7 @@ uran web open                            # https://uran.localhost:1781
 | Claude 設定的層級 | [Claude 設定](docs/claude-settings.md) |
 | 網頁管理介面 | [WebUI](docs/web/README.md)、[資料驗證](docs/web/validation.md)、[共用元件](docs/web/components.md)、[GitLab 頁](docs/web/gitlab.md) |
 | 自訂多個 agent 的工作流程 | [流程](docs/web/flows.md) |
+| 在一個頁面用 `@` 指揮所有 agent | [對話大廳](docs/web/lobby.md) |
 | 讓 agent 定期或稍後工作 | [排程](docs/web/schedules.md) |
 | 追認 agent 先做的決定 | [待確認](docs/web/confirmations.md) |
 | Agent 從不順的回合學到的作法、重複發生的狀況 | [自我改善](docs/improve.md) |

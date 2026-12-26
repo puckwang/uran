@@ -1069,8 +1069,8 @@ pub fn begin(ctx: &Context, cfg: &Config, spec: Spec<'_>) -> Result<()> {
     let store = Store::open(&ctx.home)?;
     // 之前的回合留下的停止要求不套用到這個回合
     let _ = stop_requested(&ctx.home, &spec.chat.id);
-    // `from`：主對話排入的那一句
-    let mut chat = store.chat_start_turn(&spec.chat.id, spec.from.is_some())?;
+    // `from`：主對話排入的那一句 (`chat_queue`)；大廳中 Agent 的 @ 不經過它
+    let mut chat = store.chat_start_turn(&spec.chat.id, spec.from.is_some() && !super::lobby::is_lobby(spec.chat))?;
     rt().starting.insert(chat.id.clone(), None);
     let _ = store.chat_set_session(&chat.id, &spec.session);
     // 開始之後的錯誤一律把回合記為失敗 (不留下沒有程序的 `running`)
@@ -1108,6 +1108,7 @@ pub fn begin(ctx: &Context, cfg: &Config, spec: Spec<'_>) -> Result<()> {
             let _ = push(&ctx.home, &chat.id, chat.turn, vec![turn_end(&why, true)]);
             if let Ok(c) = store.chat_transition(&chat.id, Transition::TurnFailed) {
                 super::threads::on_state(&store, &c, None);
+                super::lobby::ended(&store, &c, "", Some(&why), false);
             }
             remember(
                 chat.id.clone(),
@@ -1635,6 +1636,13 @@ pub(super) fn recover(ctx: &Context) -> Result<()> {
         // Thread：主對話收到失敗的通知
         if let Ok(Some(c)) = store.chat(&c.id) {
             super::threads::on_state(&store, &c, None);
+            super::lobby::ended(
+                &store,
+                &c,
+                "",
+                Some("the core daemon restarted during this turn"),
+                false,
+            );
         }
     }
     if let Ok(cfg) = Config::load_readonly(&ctx.home) {
@@ -1647,6 +1655,7 @@ pub(super) fn recover(ctx: &Context) -> Result<()> {
 
 fn prune(home: &Home) -> Result<()> {
     let store = Store::open(home)?;
+    store.lobby_prune(time::now_ms())?;
     prune_chats(home, &store, chats::MAX_TOTAL_BYTES)?;
     prune_orphans(home, &store, std::time::SystemTime::now())?;
     if let Some(dir) = chat_images::path(home, "0")?.parent() {
@@ -2037,12 +2046,15 @@ fn finish(ctx: &Context, mut l: Live) {
             (None, false) => Transition::TurnDone,
             (Some(_), _) => Transition::TurnFailed,
         };
-        let said = (error.is_none() && stopped.is_none())
+        let last = (error.is_none() && stopped.is_none())
             .then(|| super::threads::turn_said(&store, &l.chat, &said, l.started_ms))
             .flatten();
         match store.chat_transition(&l.chat, t) {
             Ok(c) if parent_stop => super::threads::on_coordinator_stop(&c.id),
-            Ok(c) => super::threads::on_turn_end(&store, &c, None, said.as_ref()),
+            Ok(c) => {
+                super::threads::on_turn_end(&store, &c, None, last.as_ref());
+                super::lobby::ended(&store, &c, &said, error.as_deref(), user_stop);
+            }
             Err(e) => dlog!("chat {}: {}", l.chat, sanitize::terminal_safe(&e.0)),
         }
     }

@@ -39,6 +39,7 @@ mod improve;
 mod interject;
 mod keep_awake;
 mod learn;
+pub(crate) mod lobby;
 mod monitor;
 mod notify;
 pub mod oberon;

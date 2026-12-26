@@ -223,6 +223,7 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
     - WebUI [對話](web/chats.md)的每一回合也是一個 session，由 core daemon 啟動
     - 主對話開的 [Thread](web/threads.md) 也是對話，在 Thread Agent 的 Environment 執行；Agent 之間只經 core 交換文字
     - [排程](web/schedules.md)：core daemon 到時間開始新對話 (定期排程) 或在原本的對話開喚醒回合 (稍後喚醒、盯的 MR 有變動)；等待期間沒有程序在執行
+    - [大廳](web/lobby.md) (預設關閉)：core daemon 把你 `@` 的訊息送到每個 Agent 在那個話題的對話，並收回每個回合的結論；Agent 之間以 `mention_agent` 接力
     - [流程](web/flows.md)：core daemon 依你畫的步驟與連線開始每一步的對話，收齊結果後選下一步；步驟之間沒有程序在執行
     - [待確認](web/confirmations.md)：回合中以 `confirm_later` 記到 `tasks.db`；你的「改成…」由 core daemon 送回原對話開新回合
     - [自我改善](improve.md)：core daemon 由回合的輸出記下失敗與用量的狀況，不順時請 Agent 提出檢討；你核准後寫進 `~/.uran/agents/<名稱>/lessons.md`，由 `SessionStart` hook 載入新的 session

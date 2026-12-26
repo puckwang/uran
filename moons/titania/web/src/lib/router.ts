@@ -1,4 +1,4 @@
-// hash 路由：#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system[?view=map]、#/usage、#/flows[/<id>|/new|/run-<id>]、#/agents[/<名稱>[?section=<區塊>|/remote/<遠端對話 id>]]、#/chats (全部對話)[/<對話 id>[?side=<Thread id>|approvals (右分割)]|/new[?agent=<名稱>]]、#/tasks[?id=<id> (右側面板)&status=&q=]、#/schedules、#/approvals、#/environments[/<名稱>[?section=<區塊>]|/_new]、
+// hash 路由：#/lobby[/archived][?side=<對話 id> (右分割的過程)]、#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system[?view=map]、#/usage、#/flows[/<id>|/new|/run-<id>]、#/agents[/<名稱>[?section=<區塊>|/remote/<遠端對話 id>]]、#/chats (全部對話)[/<對話 id>[?side=<Thread id>|approvals (右分割)]|/new[?agent=<名稱>]]、#/tasks[?id=<id> (右側面板)&status=&q=]、#/schedules、#/approvals、#/environments[/<名稱>[?section=<區塊>]|/_new]、
 // #/approvals[?status=&kind=&agent=&q=]、#/gitlab[?kind=&state=&project=&q=&item=&tab=]、#/audit/<分頁>[?q=關鍵字]、#/settings/<分頁> (預設 general)、#/settings/claude/<memory|settings|statusline> (整頁編輯)
 
 import { useEffect, useState } from "react";
@@ -23,6 +23,8 @@ export type Route =
   | { page: "usage" }
   /** 流程 (#/flows[/<id>|/new|/run-<執行 id>])：open 為 null 時只有清單 */
   | { page: "flows"; open: FlowOpen | null }
+  /** 對話大廳 (#/lobby[/archived])；side：右分割看哪段對話的過程 */
+  | { page: "lobby"; closed?: boolean; side?: string | null }
   /** 排程 (#/schedules) */
   | { page: "schedules" }
   | { page: "agents" }
@@ -198,7 +200,7 @@ export function parseRoute(hash: string): Route {
     const agent = /^agent=([^&=]*)$/.exec(search)?.[1] ?? "";
     return NAME_RE.test(agent) ? { page: "newChat", agent } : { page: "overview" };
   }
-  if (search !== "" && page !== "audit" && page !== "tasks" && page !== "approvals" && page !== "board" && page !== "gitlab" && page !== "chats" && page !== "agents" && page !== "environments" && page !== "system" && page !== "") return { page: "overview" };
+  if (search !== "" && page !== "audit" && page !== "tasks" && page !== "approvals" && page !== "board" && page !== "gitlab" && page !== "chats" && page !== "agents" && page !== "environments" && page !== "system" && page !== "lobby" && page !== "") return { page: "overview" };
   switch (page) {
     // 總覽 (看板已併入；舊的 #/board 也接受)：格式不對時只開總覽
     case "":
@@ -213,6 +215,12 @@ export function parseRoute(hash: string): Route {
     case "usage":
     case "schedules":
       return sub === "" ? { page } : { page: "overview" };
+    case "lobby": {
+      if (sub !== "" && sub !== "archived") return { page: "overview" };
+      const route: Route = sub === "" ? { page } : { page, closed: true };
+      const side = /^side=([^&=]*)$/.exec(search)?.[1] ?? "";
+      return CHAT_ID_RE.test(side) ? { ...route, side } : route;
+    }
     case "flows": {
       if (sub === "") return { page, open: null };
       if (sub === "new") return { page, open: { kind: "new" } };
@@ -302,6 +310,8 @@ export function href(route: Route): string {
       return `#/approvals${approvalSearch(route.filter)}`;
     case "tasks":
       return `#/tasks${taskSearch(route.id, route.filter)}`;
+    case "lobby":
+      return `#/lobby${route.closed ? "/archived" : ""}${route.side ? `?side=${route.side}` : ""}`;
     case "flows":
       return route.open === null ? "#/flows" : `#/flows/${route.open.kind === "new" ? "new" : route.open.kind === "run" ? `run-${route.open.id}` : route.open.id}`;
     case "chats":
@@ -343,7 +353,7 @@ export function go(route: Route, replace = false) {
 
 /** 換了網址而頁面不變 (Agent 頁、環境頁的區塊)：修改中的內容不會不見 */
 export function samePage(a: Route, b: Route): boolean {
-  return href(a) === href(b) || (a.page === "agent" && b.page === "agent" && a.name === b.name) || (a.page === "environment" && b.page === "environment" && a.name === b.name);
+  return href(a) === href(b) || (a.page === "lobby" && b.page === "lobby") || (a.page === "agent" && b.page === "agent" && a.name === b.name) || (a.page === "environment" && b.page === "environment" && a.name === b.name);
 }
 
 /** 瀏覽紀錄的位置 (Navigation API)；瀏覽器不支援時為 null */

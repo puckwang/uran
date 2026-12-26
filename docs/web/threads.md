@@ -4,6 +4,8 @@
 
 範例：在對話頁對 Agent `lead` 說「修登入逾時、審 MR !42」。`lead` 以 `spawn_thread` 開兩段 Thread，分給 `dev` (自訂任務) 與 `reviewer` (`target: team/app!42`，MR 任務)。`reviewer` 審完以 `report` 回報待審查；`lead` 被喚醒，讀 Thread 的結果後告訴你「MR !42 有 2 個問題，請看過留言草稿」。
 
+要自己直接分派給每個 Agent 時，用[對話大廳](lobby.md)。
+
 ## 運作原理
 
 主對話與 Thread 都是對話，各自在自己 Agent 的 Environment 執行 `claude -p`。Agent 之間只經 core 交換文字，不跨 Environment 執行任何東西。

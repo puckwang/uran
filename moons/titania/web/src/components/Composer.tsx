@@ -2,7 +2,7 @@
 // 送出後離開輸入框；高度隨內容增加 (最多 MAX_ROWS 行，自動折行的也算；CSS 的 field-sizing，不支援時只算換行)；下方左側放加入檔案與 Agent 等標籤，右側為送出按鈕。
 // 檔案可以選、貼上或拖進來；⌘Enter (Ctrl+Enter) 立即送出。
 
-import { useEffect, useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import type { Attachment } from "../lib/attachments";
 import { imageSize } from "../lib/chatImages";
 import { clean } from "../lib/text";
@@ -46,6 +46,7 @@ export function Composer({
   tools,
   menu,
   files,
+  caret,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -65,6 +66,8 @@ export function Composer({
   /** 輸入框上方的選單 (例：流程)；`onKey` 先處理按鍵，回傳是否已處理 */
   menu?: { list: ReactNode; onKey: (e: KeyboardEvent) => boolean; aria: { "aria-controls"?: string; "aria-activedescendant"?: string } };
   files?: ComposerFiles;
+  /** 游標：移動時回報；`want` 換成新的物件時移到那裡 (從選單插入文字之後) */
+  caret?: { onMove: (at: number) => void; want: { at: number } | null };
 }) {
   const area = useRef<HTMLTextAreaElement>(null);
   /** 按過幾次送出 (同樣的錯誤再出現時也移回輸入框) */
@@ -98,6 +101,12 @@ export function Composer({
       window.removeEventListener("drop", stop);
     };
   }, [files !== undefined]);
+  const want = caret?.want ?? null;
+  useLayoutEffect(() => {
+    if (want === null) return;
+    area.current?.focus();
+    area.current?.setSelectionRange(want.at, want.at);
+  }, [want]);
   const picker = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
   const locked = disabled || busy;
@@ -147,7 +156,8 @@ export function Composer({
         readOnly={files?.list.some((f) => f.progress !== null)}
         value={value}
         aria-invalid={error ? true : undefined}
-        onChange={(e) => onChange(e.target.value)}
+        onChange={(e) => (caret?.onMove(e.target.selectionStart), onChange(e.target.value))}
+        onSelect={caret && ((e) => caret.onMove(e.currentTarget.selectionStart))}
         onPaste={(e) => {
           // 從網頁或試算表複製的文字也可能帶一張圖：有文字時照貼文字
           if (!hasFiles(e.clipboardData) || e.clipboardData.types.includes("text/plain")) return;

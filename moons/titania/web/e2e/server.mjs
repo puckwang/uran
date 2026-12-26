@@ -121,6 +121,8 @@ function initialEnvironments() {
 const CONFIG_DEFAULTS = {
   engine: "auto",
   auto_restart: false,
+  "lobby.enabled": false,
+  "lobby.mentions": 6,
   workspace: "/home/uran/uran-workspace",
   "agent.memory": "8g",
   "agent.cpus": "4",
@@ -382,6 +384,9 @@ const state = {
   /** /api/schedules/save、act 收到的 body */
   scheduleCalls: [],
   /** 待確認 (`/__e2e/confirmations` 加入) 與收到的 body */
+  /** 對話大廳的話題 (`/__e2e/lobby` 加入) 與收到的 body */
+  lobby: [],
+  lobbyCalls: [],
   confirmations: [],
   confirmCalls: [],
   /** 已刪除的 mirror (專案 id) */
@@ -1048,6 +1053,62 @@ function chatOf(id) {
 }
 
 /** prototype：指揮頁的假資料 */
+/** 對話大廳 (docs/web/lobby.md)：做完的、進行中的 (接力用完)、等你回答的與失敗的 */
+function seedLobby() {
+  const now = Date.now();
+  const min = 60_000;
+  const id = (n) => `50000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const chat = (n, agent, title, st, events, extra = {}) => ({
+    view: { id: id(n), agent, environment: "default", origin: "lobby", state: st, task_id: null, title, turn: 1, created_ms: now - 60 * min, updated_ms: now - min, permits: [], parent: null, report: null, ...extra },
+    events: events.map((e, i) => ({ seq: i + 1, ts_ms: now - 50 * min + i * 1000, turn: 1, ...e })),
+  });
+  const permit = { request_id: "p-lobby", tool: "Bash", input: JSON.stringify({ command: "podman image prune -a --filter until=720h" }), truncated: false, sha256: "a".repeat(64), expires_ms: now + 9 * min };
+  const say = "@main @reviewer 匯出 10 萬筆會逾時，各提一個作法";
+  state.chats.push(
+    chat(1, "main", say, "idle", [{ kind: "user", text: say }, { kind: "text", text: "改成背景工作。" }, { kind: "turn_end", text: "ok", duration_ms: 1000 }]),
+    chat(2, "reviewer", say, "running", [
+      { kind: "user", text: say },
+      { kind: "text", text: "邊查邊寫給瀏覽器。" },
+      { kind: "turn_end", text: "ok", duration_ms: 1000 },
+      { kind: "user", turn: 2, from: "main", text: "請看 export.rs 的串流寫入" },
+      { kind: "tool_use", turn: 2, tool: "Bash", input: JSON.stringify({ command: "git diff master -- src/export.rs" }) },
+    ]),
+    chat(3, "reviewer", "清掉 30 天前的 image", "waiting", [{ kind: "user", text: "@reviewer 清掉 30 天前的 image" }], { permits: [permit] }),
+  );
+  const seat = (n, agent, st, extra = {}) => ({ agent, chat: id(n), state: st, done: 0, total: 0, ...extra });
+  const old = Array.from({ length: 4 }, (_, i) => ({
+    id: i + 1,
+    updated_ms: now - (4 - i) * 24 * 60 * min,
+    messages: [
+      { id: i * 2 + 1, text: `@main 舊話題 ${i + 1}`, to: ["main"], created_ms: now - (4 - i) * 24 * 60 * min },
+      { id: i * 2 + 2, agent: "main", text: i === 0 ? XSS_TITLE : "好了", to: [], created_ms: now - (4 - i) * 24 * 60 * min + min },
+    ],
+    skipped: 0,
+    seats: [seat(9, "main", "gone")],
+  }));
+  state.lobby = [
+    ...old,
+    {
+      id: 5,
+      updated_ms: now - 2 * min,
+      messages: [
+        { id: 11, text: say, to: ["main", "reviewer"], created_ms: now - 50 * min },
+        { id: 12, agent: "main", chat: id(1), text: `改成**背景工作**：按下匯出先回應，做完再通知下載。\n\n${Array.from({ length: 14 }, (_, i) => `${i + 1}. 第 ${i + 1} 步`).join("\n")}`, to: [], created_ms: now - 49 * min },
+        { id: 13, agent: "reviewer", chat: id(2), text: "邊查邊寫給瀏覽器，不必等全部查完。改動小，但中途斷線要重來。", to: [], created_ms: now - 48 * min },
+        { id: 14, text: "@main 用 reviewer 的作法改，做完給 reviewer 看", to: ["main"], created_ms: now - 30 * min },
+        { id: 15, agent: "main", chat: id(1), text: "請看 export.rs 的串流寫入", to: ["reviewer"], held: ["reviewer"], created_ms: now - 5 * min },
+        { id: 16, agent: "main", chat: id(1), text: "改好了，10 萬筆 6 秒開始下載。", to: [], untrusted: true, created_ms: now - 4 * min },
+      ],
+      skipped: 0,
+      seats: [seat(1, "main", "idle"), seat(2, "reviewer", "running", { done: 1, total: 3, current: "檢查斷線的處理" })],
+      held: [{ message: 14, count: 1 }],
+    },
+    { id: 6, updated_ms: now - min, messages: [{ id: 17, text: "@reviewer 清掉 30 天前的 image", to: ["reviewer"], created_ms: now - 2 * min }], skipped: 0, seats: [seat(3, "reviewer", "waiting", { permits: [permit] })] },
+    { id: 7, updated_ms: now - min, messages: [{ id: 18, text: "@auto-1 更新 CHANGELOG", to: ["auto-1"], created_ms: now - min }], skipped: 0, seats: [seat(4, "auto-1", "failed", { error: "timed out after 30 minutes" })] },
+  ];
+  state.config.set("lobby.enabled", true);
+}
+
 function seedCoordinator() {
   const now = Date.now();
   const min = 60_000;
@@ -2293,6 +2354,31 @@ async function handleApi(req, res, url) {
     for (const [c, text] of list) Object.assign(c, { state: "sending", answer: text, note: null, updated_ms: Date.now() });
     return send(res, 200, { chat: b.agent ? "00000000-0000-4000-8000-000000000001" : list[0][0].chat });
   }
+  if (path === "/api/lobby" && method === "GET") {
+    if (!state.config.get("lobby.enabled")) return send(res, 409, { error: "this feature is off (lobby.enabled = false); the user can turn it on in the WebUI under Settings > Features, or with `uran config set lobby.enabled true --yes`" });
+    const closed = url.searchParams.get("status") === "closed";
+    return send(res, 200, { topics: closed ? [] : [...state.lobby].sort((a, b) => b.updated_ms - a.updated_ms), truncated: false, mentions: 6 });
+  }
+  if (path === "/api/lobby/send" && method === "POST") {
+    const b = await readBody(req);
+    state.lobbyCalls.push(b);
+    if (b.text.includes("失敗")) return send(res, 409, { error: "topic 9 does not exist" });
+    const at = Date.now();
+    let t = state.lobby.find((x) => x.id === b.topic);
+    if (!t) state.lobby.push((t = { id: 1 + Math.max(0, ...state.lobby.map((x) => x.id)), messages: [], skipped: 0, seats: [] }));
+    t.updated_ms = at;
+    t.messages.push({ id: 1 + Math.max(0, ...state.lobby.flatMap((x) => x.messages.map((m) => m.id))), text: b.text, to: b.agents, created_ms: at });
+    for (const agent of b.agents) if (!t.seats.some((s) => s.agent === agent)) t.seats.push({ agent, chat: `51000000-0000-4000-8000-${String(t.id * 100 + t.seats.length).padStart(12, "0")}`, state: "queued", done: 0, total: 0 });
+    return send(res, 200, { topic: t.id });
+  }
+  if (path === "/api/lobby/act" && method === "POST") {
+    const b = await readBody(req);
+    state.lobbyCalls.push(b);
+    const t = state.lobby.find((x) => x.id === b.topic);
+    if (b.do.action === "continue") t.held = [];
+    else for (const s of t.seats) if (s.chat === b.do.chat) (s.state = "running"), delete s.error;
+    return send(res, 200, {});
+  }
   if (path === "/api/flows" && method === "GET") {
     const flows = state.flows.map((f) => ({ id: f.id, rev: f.rev, name: f.name, steps: f.def.nodes.length, updated_ms: f.updated_ms }));
     return send(res, 200, { flows, runs: state.flowRuns.map((r) => r.run) });
@@ -2579,6 +2665,11 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/__e2e/secret-writes") return send(res, 200, state.secretWrites);
     if (url.pathname === "/__e2e/confirm-calls") return send(res, 200, state.confirmCalls);
     // 測試用：指揮的假對話，加上它與 Thread、已刪除對話的待確認
+    if (url.pathname === "/__e2e/lobby") {
+      if (url.searchParams.has("calls")) return send(res, 200, state.lobbyCalls);
+      seedLobby();
+      return send(res, 200, {});
+    }
     if (url.pathname === "/__e2e/confirmations") {
       state.chats = seedCoordinator();
       const main = state.chats.find((c) => c.view.threads > 0 && !c.view.parent);
@@ -2671,6 +2762,9 @@ const server = createServer(async (req, res) => {
       state.flowCalls = [];
       state.ssh = [];
       state.scheduleCalls = [];
+      state.lobby = [];
+      state.lobbyCalls = [];
+      state.chats = state.chats.filter((c) => c.view.origin !== "lobby");
       state.confirmations = [];
       state.confirmCalls = [];
       state.publishedDrafts = [];

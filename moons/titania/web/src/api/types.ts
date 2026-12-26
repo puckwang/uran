@@ -374,6 +374,9 @@ export interface Responses {
   "GET /api/settings/secrets": SecretView[];
   "GET /api/settings/version": VersionView;
   "POST /api/settings/secrets": Record<string, never>;
+  "GET /api/lobby": LobbyTopics;
+  "POST /api/lobby/send": { topic: number };
+  "POST /api/lobby/act": Record<string, never>;
   "GET /api/settings/config": ConfigView;
   "POST /api/settings/config": ConfigSaved;
   "POST /api/settings/config/cancel": Record<string, never>;
@@ -1361,7 +1364,7 @@ export interface ChatView {
   id: string;
   agent: string;
   environment: string;
-  /** `web`、`auto` */
+  /** `web`、`auto`、`flow`、`lobby` */
   origin: string;
   state: ChatState | string;
   task_id: number | null;
@@ -1392,6 +1395,57 @@ export interface ChatView {
   effort?: string | null;
   /** 等配額重置後續跑；沒有等待時省略 */
   quota_wait?: QuotaWaitView | null;
+}
+
+/** 對話大廳 (`/api/lobby`，docs/web/lobby.md) */
+export interface LobbyTopics {
+  /** 最近有動靜的在前 */
+  topics: LobbyTopic[];
+  truncated: boolean;
+  /** 每則訊息可以接力幾次 */
+  mentions: number;
+}
+
+export interface LobbyTopic {
+  id: number;
+  updated_ms: number;
+  /** 舊到新 */
+  messages: LobbyMessage[];
+  /** 沒有帶上的較舊訊息數 (第一則一定帶上) */
+  skipped: number;
+  seats: LobbySeat[];
+  /** 接力次數用完、等你按「繼續」；message 是起頭的訊息 */
+  held?: { message: number; count: number }[];
+}
+
+export interface LobbyMessage {
+  id: number;
+  /** 寫的 Agent；使用者寫的省略 */
+  agent?: string;
+  chat?: string;
+  text: string;
+  /** @ 了誰 */
+  to: string[];
+  /** 其中還沒送達的 */
+  held?: string[];
+  /** 寫的對話處理過不受信任的任務：其他 Agent 讀不到 */
+  untrusted?: boolean;
+  created_ms: number;
+}
+
+/** 一個 Agent 在話題中的對話 */
+export interface LobbySeat {
+  agent: string;
+  chat: string;
+  /** `queued` (等著開始)、`gone` (不能再接著說)，其他同 ChatView.state */
+  state: string;
+  done: number;
+  total: number;
+  current?: string;
+  permits?: PermitView[];
+  approval?: boolean;
+  error?: string;
+  resume_ms?: number;
 }
 
 /** 對話在等配額重置 (`docs/tasks.md`「配額用完後續跑」) */

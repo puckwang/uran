@@ -103,6 +103,11 @@ export const FORMS: Record<FormSection, Group[]> = {
       title: "套用設定",
       rows: [{ key: "auto_restart", label: "改設定後自動套用", kind: BOOL }],
     },
+    {
+      title: "大廳",
+      feature: "lobby",
+      rows: [{ key: "lobby.mentions", label: "Agent 互相 @ 的次數", kind: INT }],
+    },
   ],
   features: [
     {
@@ -110,6 +115,7 @@ export const FORMS: Record<FormSection, Group[]> = {
       rows: [
         { key: "flows.enabled", label: "流程", kind: BOOL },
         { key: "schedules.enabled", label: "排程", kind: BOOL },
+        { key: "lobby.enabled", label: "大廳", kind: BOOL },
         { key: "gitlab.enabled", label: "GitLab", kind: BOOL },
         { key: "github.enabled", label: "GitHub", kind: BOOL },
         { key: "db.enabled", label: "資料庫", kind: BOOL },
@@ -384,6 +390,8 @@ export const HELP: Record<string, string> = {
   engine: "auto：自動偵測 Podman 或 Docker。",
   auto_restart: "最後一次修改 2 分鐘後自動套用，之後放寬的設定也會跟著生效。預設關閉。\n不必重啟的設定，執行中的回合也立刻改用。要重啟的，等沒有回合、session、暫時的轉送與排定的代核准時才套用。\n要重建 image、服務或環境容器的設定 (例如記憶體、Secret、資料庫) 仍要自己按「套用」。",
   workspace: "Agent 的工作區，填主機上的絕對路徑；在容器內是 /workspace。\n儲存後要在終端機確認。舊資料不會搬過去。",
+  "lobby.enabled": "左側多一頁「大廳」：以 @ 指定 Agent 說話，只有被 @ 的會收到。預設關閉。\n關閉後話題保留，再開啟就看得到。",
+  "lobby.mentions": "你的每則訊息，Agent 之間最多接力幾次；用完會停下來，等你按「繼續」。0–20，預設 6。\n0：Agent 不能互相 @。",
   "agent.memory": "agent 容器最多用多少記憶體，至少 512m；單位 k、m、g。預設 8g。",
   "agent.cpus": "agent 容器最多用幾個 CPU。預設 4；超過主機可用的數量時自動調降。",
   "agent.git_user_name": "Agent commit 的作者名稱。預設 Claude Agent。",
@@ -504,6 +512,8 @@ const has = (...items: string[]) => (v: string | boolean) => splitList(String(v)
 
 /** 會降低防護的值 → 選到時顯示在欄位下方的後果 (docs/web/design.md 的 B5)；不在 HELP 重複 */
 const RISKS: Record<string, readonly Risk[]> = {
+  "lobby.enabled": [[is(true), "Agent 可以互相 @：被惡意內容誘導的 Agent，可能指使權限較大的 Agent"]],
+  "lobby.mentions": [[(v) => /^[0-9]+$/.test(String(v)) && Number(v) > 6, "次數越多，被誘導的 Agent 能指使別人的機會越多，也更耗用量"]],
   "agent.npm_min_age_days": [[(v) => /^[0-9]+$/.test(String(v)) && Number(v) < 3, "比較可能裝到剛發佈的惡意版本"]],
   "agent.git_discard": [[is("allow"), "沒提交的變更會直接丟掉，救不回來"]],
   "agent.decoys": [[is(false), "憑證檔被讀取時不會發現"]],

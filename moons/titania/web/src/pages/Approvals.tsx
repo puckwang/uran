@@ -317,6 +317,7 @@ function Notices({ data, scheduled, action, onChange }: { data: NoticeView[] | n
           {n.untrusted && <span className="tag warn">不受信任</span>}
           <span className="sp" />
           {n.kind === "agent" && n.chat && <a href={noticeTo(n)}>開啟對話</a>}
+          {n.kind === "lobby" && <a href={noticeTo(n)}>開啟大廳</a>}
           {n.kind === "claude_review" && <a href={noticeTo(n)}>檢視</a>}
           {n.kind === "tuned" && <a href={noticeTo(n)}>開啟 Agent</a>}
           {!(n.approval_id !== undefined && scheduled.has(n.approval_id)) && noticeStale(n, now) && <span className="dim">沒有自動核准，請自行決定</span>}

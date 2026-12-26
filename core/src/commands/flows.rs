@@ -219,7 +219,7 @@ fn fail(store: &Store, id: i64, at: At, why: &str) {
 }
 
 /// 處理過不受信任的任務：對話本身的，與在步驟中以 `claim_task` 接手的 (含不知道在哪裡接手的)
-fn tainted(store: &Store, c: &Chat) -> Result<bool> {
+pub(super) fn tainted(store: &Store, c: &Chat) -> Result<bool> {
     Ok(store.chat_tainted(&c.id)? || store.has_unplaced_untrusted(&c.agent)?)
 }
 
@@ -552,7 +552,7 @@ fn results(run: &Run, i: Option<usize>, room: usize) -> String {
     out
 }
 
-fn quoted(s: &str) -> String {
+pub(super) fn quoted(s: &str) -> String {
     if s.trim().is_empty() {
         return "> (nothing)".into();
     }
@@ -608,14 +608,16 @@ pub(super) fn tool(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: V
     Ok(json!({"ok": true, "note": "Recorded. End your turn now; uran starts the next step."}))
 }
 
-/// 可以從這段對話開始流程：沒有封存，不是 Thread，也不是流程的步驟 (流程不能再開流程)
-fn host(store: &Store, c: &Chat) -> Result<()> {
+/// 可以從這段對話開始流程：沒有封存，不是 Thread、大廳的對話，也不是流程的步驟 (流程不能再開流程)
+pub(super) fn host(store: &Store, c: &Chat) -> Result<()> {
     let why = if c.state == State::Closed {
         "this chat is archived"
     } else if c.parent.is_some() {
         "a flow cannot be started from a thread; start it from the main chat"
     } else if c.origin == ORIGIN || store.flow_of_chat(&c.id)?.is_some() {
         "a step of a flow cannot start a flow"
+    } else if super::lobby::is_lobby(c) {
+        "a lobby chat cannot start a flow"
     } else {
         return Ok(());
     };

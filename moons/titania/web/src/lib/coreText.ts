@@ -87,6 +87,8 @@ const TOOL: Record<string, string> = {
   read_peers: "讀取其他 Thread 的訊息",
   share_files: "交接檔案",
   list_handoffs: "收到的檔案",
+  read_topic: "讀取話題",
+  mention_agent: "@ 別的 Agent",
   report: "回報進度",
   approve_request: "代為核准",
   set_title: "改標題",
@@ -211,7 +213,10 @@ const TUNED_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
   [new RegExp(`^${AGENT} changed its own (\\w+): (.+) → (.+)$`, "s"), (m) => `Agent ${m[1]} 改了自己的${NOTICE_SETTING[m[2]!] ?? ` ${m[2]} `}：${settingValue(m[3]!)} → ${settingValue(m[4]!)}`],
 ];
 /** 種類 (core 的 `notices.kind`) → 它的規則：通知含 Agent 寫的標題與內容，不可套用到別種的規則而看起來像另一件事 */
+const LOBBY_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [[/^lobby topic [0-9]+: the agents used all of their mentions and wait for you to continue$/, () => "大廳的 Agent 接力次數用完了，等你按「繼續」"]];
+
 const NOTICE = new Map([
+  ["lobby", LOBBY_NOTICE],
   ["schedule", SCHEDULE_NOTICE],
   ["flow", FLOW_NOTICE],
   ["wake", WAKE_NOTICE],
@@ -411,8 +416,15 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^this chat is archived$/, () => "對話已封存：先取消封存"],
   [/^a flow cannot be started from a thread; start it from the main chat$/, () => "Thread 裡不能開始流程：到主對話開始"],
   [/^a step of a flow cannot start a flow$/, () => "流程的步驟裡不能再開始流程"],
+  [/^a lobby chat cannot start a flow$/, () => "大廳的對話不能開始流程：到流程頁開始"],
   [/^the flow was changed or removed after the request; ask again$/, () => "提出之後流程被改過或刪除了：請 Agent 重新提出"],
   [/^the chat that asked (no longer exists|handled an untrusted task)$/, (m) => (m[1] === "no longer exists" ? "提出的對話已不存在" : "提出的對話處理過不受信任的任務，不能開始流程")],
+  // 大廳 (commands/lobby.rs、lobby.rs)
+  [/^topic [0-9]+ does not exist$|^no such (?:message|chat) in this topic$/, () => "話題已不存在：重新整理"],
+  [/^no mention is waiting to continue$/, () => "已經沒有等著繼續的訊息"],
+  [/^the agents still have messages waiting; continue when they are done$/, () => "對方還有 5 則沒看完：等它做完再按「繼續」"],
+  [/^agents may not mention each other \(lobby\.mentions is 0\)$/, () => "Agent 互相 @ 的次數是 0：先在「設定 → 一般」調高"],
+  [/^the agent is already working on it$/, () => "Agent 已經在做了"],
   // 排程 (schedules.rs、proto 的 schedules.rs)
   [/^must be 5 fields: minute hour day month weekday \(.*\)$/, () => "格式或範圍不對：分 0–59、時 0–23、日 1–31、月 1–12、星期 0–7"],
   [/^(?:schedule [0-9]+: )?(?:cron )?never matches a date$/, () => "這個 cron 永遠不會執行 (例如 2 月 30 日)"],
@@ -420,7 +432,7 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^there are already ([0-9]+) schedules; remove some first$/, (m) => `排程已達上限 (${m[1]} 個)：先刪除一些`],
   [/^schedule ([0-9]+) does not exist$/, () => "排程已不存在 (可能已執行或刪除)：重新整理"],
   [/^schedule [0-9]+: a watch only starts when a merge request changes$/, () => "盯 MR 只在 MR 有變動時開始"],
-  [/^this feature is off \((flows|schedules)\.enabled = false\); .*$/, (m) => `${m[1] === "flows" ? "流程" : "排程"}沒有開啟：到「設定 → 功能」開啟`],
+  [/^this feature is off \((flows|schedules|lobby)\.enabled = false\); .*$/, (m) => `${m[1] === "flows" ? "流程" : m[1] === "lobby" ? "大廳" : "排程"}沒有開啟：到「設定 → 功能」開啟`],
   [/^schedule [0-9]+: enable it first$/, () => "先啟用再執行"],
   [/^schedule [0-9]+: it is (not|already) active$/, (m) => (m[1] === "not" ? "已經是暫停" : "已經是啟用中")],
   [/^schedule [0-9]+: its chat waits for an approval; the wake starts after it is decided$/, () => "這段對話還在等核准：決定後才會喚醒"],

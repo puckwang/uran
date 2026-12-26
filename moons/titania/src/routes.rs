@@ -145,6 +145,9 @@ pub enum Route {
     FlowsRemove,
     FlowsStart,
     FlowsAct,
+    Lobby,
+    LobbySend,
+    LobbyAct,
     /// 排程 (`docs/web/schedules.md`)：清單、新增與修改、暫停等動作
     Schedules,
     SchedulesSave,
@@ -238,11 +241,10 @@ impl Route {
             | ChatsRename | ChatsModel | ChatsUnqueue | ChatsSendNow | ChatsUpload | ChatsPermit | UpstreamsAdd
             | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | PermissionsSet | ReposRemove | MirrorsDelete
             | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct | SshScan
-            | FlowsSave | FlowsRemove | FlowsStart | FlowsAct | SshAdd | SshRemove | EnvSecretsSet
-            | EnvSecretsUnset | SystemRestart | EnvComponentsSave | EnvComponentVersions | EnvComponentsCheck
-            | ConfirmationsAct | ConfirmationsChange | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude => {
-                Method::POST
-            }
+            | FlowsSave | FlowsRemove | FlowsStart | FlowsAct | LobbySend | LobbyAct | SshAdd | SshRemove
+            | EnvSecretsSet | EnvSecretsUnset | SystemRestart | EnvComponentsSave | EnvComponentVersions
+            | EnvComponentsCheck | ConfirmationsAct | ConfirmationsChange | ChatsResumeNow | ChatsResumeCancel
+            | SystemUpdateClaude => Method::POST,
             _ => Method::GET,
         }
     }
@@ -267,7 +269,7 @@ impl Route {
             // 批次分派：50 項 (專案最長 255) 與 16 KiB 的內文
             Route::TaskDispatch => DISPATCH_BODY,
             // 對話的文字 64 KiB (跳脫後最多約兩倍)
-            Route::ChatsStart | Route::ChatsSend => DOCUMENT_BODY,
+            Route::ChatsStart | Route::ChatsSend | Route::LobbySend => DOCUMENT_BODY,
             // 64 個操作，文字 2000 字
             Route::ChatsBrowserInput => CONFIG_BODY,
             // 排程的文字 8 KiB
@@ -353,6 +355,7 @@ impl Route {
                 | Schedules
                 | Flows
                 | FlowsRun
+                | Lobby
                 | Confirmations
         )
     }
@@ -372,7 +375,7 @@ impl Route {
             Route::Dashboard => Some(&["range"]),
             Route::Usage => Some(&["range"]),
             Route::UsageSession => Some(&["agent", "session"]),
-            Route::Chats => Some(&["status"]),
+            Route::Chats | Route::Lobby => Some(&["status"]),
             Route::ChatsEvents => Some(&["id", "after", "before"]),
             Route::ChatsDiff => Some(&["id", "repo"]),
             Route::AgentRemoteChat => Some(&["name", "id"]),
@@ -411,7 +414,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 140] = [
+pub const FIXED: [(&str, Route); 143] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -530,6 +533,9 @@ pub const FIXED: [(&str, Route); 140] = [
     ("/api/flows/remove", Route::FlowsRemove),
     ("/api/flows/start", Route::FlowsStart),
     ("/api/flows/act", Route::FlowsAct),
+    ("/api/lobby", Route::Lobby),
+    ("/api/lobby/send", Route::LobbySend),
+    ("/api/lobby/act", Route::LobbyAct),
     ("/api/schedules", Route::Schedules),
     ("/api/schedules/save", Route::SchedulesSave),
     ("/api/schedules/act", Route::SchedulesAct),

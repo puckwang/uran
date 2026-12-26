@@ -323,6 +323,8 @@ const KEYS: &[&str] = &[
     "web.watch_wakes_per_day",
     "web.chat_images",
     "web.suggest_replies",
+    "lobby.enabled",
+    "lobby.mentions",
 ];
 
 /// WebUI 能對一個鍵做什麼 (docs/web/README.md「設定」)。表外的鍵一律拒絕 (fail closed)。
@@ -481,6 +483,9 @@ const LEVELS: &[(&str, Level)] = &[
     ("web.watch_wakes_per_day", Level::Direct),
     ("web.chat_images", Level::Direct),
     ("web.suggest_replies", Level::Direct),
+    // 啟用與調高次數：Agent 可以互相 @ (放寬，稽核記 loosening)
+    ("lobby.enabled", Level::Direct),
+    ("lobby.mentions", Level::Direct),
 ];
 
 /// 級別表的所有鍵
@@ -586,6 +591,8 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 | "suggest_replies"
                 | "auto_restart"
         );
+    // 同名的欄位：`gitlab.comment_filters.mentions` 是文字，`lobby.mentions` 是數字
+    let field = if key == "lobby.mentions" { key } else { field };
     Ok(match field {
         _ if boolean => match raw {
             "true" => toml::Value::Boolean(true),
@@ -643,14 +650,18 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 .ok_or_else(|| Error::new(format!("{key} must be a number of days (0 disables)")))?
                 .into(),
         ),
-        "idle_minutes" | "max_hours" | "chat_minutes" | "background_minutes" | "self_wakes" | "watch_wakes_per_day" => {
-            toml::Value::Integer(
-                Some(raw)
-                    .filter(|r| !r.is_empty() && r.len() <= 4 && r.bytes().all(|b| b.is_ascii_digit()))
-                    .and_then(|r| r.parse::<i64>().ok())
-                    .ok_or_else(|| Error::new(format!("{key} must be a number")))?,
-            )
-        }
+        "idle_minutes"
+        | "max_hours"
+        | "chat_minutes"
+        | "background_minutes"
+        | "self_wakes"
+        | "watch_wakes_per_day"
+        | "lobby.mentions" => toml::Value::Integer(
+            Some(raw)
+                .filter(|r| !r.is_empty() && r.len() <= 4 && r.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|r| r.parse::<i64>().ok())
+                .ok_or_else(|| Error::new(format!("{key} must be a number")))?,
+        ),
         "max_related" => toml::Value::Integer(
             raw.parse::<u32>()
                 .map_err(|_| Error::new("gitlab.mr.max_related must be a number of merge requests"))?
@@ -820,6 +831,11 @@ fn web_session_longer(old: &Config, new: &Config) -> bool {
         || new.web.watch_wakes_per_day > old.web.watch_wakes_per_day
 }
 
+/// 大廳的 Agent 可以互相 @ 更多次 (含啟用大廳)
+fn lobby_relays_more(old: &Config, new: &Config) -> bool {
+    new.lobby.relay() > old.lobby.relay()
+}
+
 /// 自動重啟開啟：之後放寬的設定不必有人重啟就生效
 fn auto_restart_enabled(old: &Config, new: &Config) -> bool {
     new.auto_restart && !old.auto_restart
@@ -855,6 +871,7 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
         || npm_cooldown_shortened(old, new)
         || telemetry_enabled(old, new)
         || auto_restart_enabled(old, new)
+        || lobby_relays_more(old, new)
         || audit_from_hook(old, new)
         || decoys_reduced(old, new)
         || environments_widened(old, new)
@@ -937,6 +954,8 @@ pub(super) fn loosening_what(old: &Config, new: &Config) -> &'static str {
         "sends Claude Code usage data to Anthropic"
     } else if auto_restart_enabled(old, new) {
         "applies later settings, including looser ones, without anyone running `uran start`"
+    } else if lobby_relays_more(old, new) {
+        "lets agents in the lobby start turns of other agents by mentioning them"
     } else if decoys_reduced(old, new) {
         "removes decoy files, so an agent that searches for credentials is less likely to be noticed"
     } else if audit_from_hook(old, new) {
@@ -948,7 +967,7 @@ pub(super) fn loosening_what(old: &Config, new: &Config) -> &'static str {
     } else if remote_enabled(old, new) {
         "lets the claude.ai account operate the agent from other devices (Remote Control)"
     } else if crate::features::turned_on(old, new) {
-        "turns on a feature that starts agent turns by itself (flows or schedules)"
+        "turns on a feature that starts agent turns by itself (flows, schedules or the lobby)"
     } else if git_loosened(old, new) {
         "allows more force pushes or discarding of git changes"
     } else if new.gitlab.comment_visibility == "public" && old.gitlab.comment_visibility != "public" {
@@ -1220,6 +1239,7 @@ pub(super) fn set_effect(key: &str) -> &'static str {
         "web.chat_minutes" | "web.background_minutes" | "web.chat_images" | "web.suggest_replies" => {
             "saved; applies to the next turn"
         }
+        "lobby.enabled" | "lobby.mentions" => "saved; applies now",
         k if k.starts_with("permissions.") => {
             "saved; applies when the agent container is recreated (the next `uran start` with no session open)"
         }
@@ -2138,6 +2158,32 @@ mod tests {
         assert!(!quiet.web.suggest_replies && !loosening(&cfg, &quiet) && !loosening(&quiet, &cfg));
         let no_images = apply_set(&cfg, "web.chat_images", Some("false")).unwrap();
         assert!(!no_images.web.chat_images);
+    }
+
+    /// lobby：預設關閉；開啟與提高接力次數是放寬，關著時改次數不是；超出範圍與變形都拒絕
+    #[test]
+    fn the_lobby_is_off_until_you_turn_it_on() {
+        let cfg = Config::default();
+        assert!(!cfg.lobby.enabled && cfg.lobby.mentions == 6);
+        let set = |c: &Config, key: &str, v: &str| apply_set(c, key, Some(v)).unwrap();
+        let on = set(&cfg, "lobby.enabled", "true");
+        assert!(on.lobby.enabled && loosening(&cfg, &on) && !loosening(&on, &cfg));
+        assert!(loosening_what(&cfg, &on).contains("mention"));
+        let more = set(&on, "lobby.mentions", "7");
+        assert!(loosening(&on, &more) && !loosening(&more, &on));
+        assert!(
+            !loosening(&cfg, &set(&cfg, "lobby.mentions", "20")),
+            "off: nothing is relayed"
+        );
+        let none = set(&cfg, "lobby.mentions", "0");
+        let quiet = set(&none, "lobby.enabled", "true");
+        assert!(loosening(&none, &quiet) && !loosening_what(&none, &quiet).contains("mention"));
+        for bad in ["21", "-1", "1.5", "", "all", "٣", "4294967296"] {
+            assert!(apply_set(&cfg, "lobby.mentions", Some(bad)).is_err(), "{bad:?}");
+        }
+        for bad in ["1", "True", "on", ""] {
+            assert!(apply_set(&cfg, "lobby.enabled", Some(bad)).is_err(), "{bad:?}");
+        }
     }
 
     /// agent.prevent_sleep：預設開啟；開關都不是放寬；只接受 true、false

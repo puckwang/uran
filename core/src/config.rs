@@ -55,6 +55,9 @@ pub struct Config {
     /// WebUI (titania)
     #[serde(default)]
     pub web: WebConfig,
+    /// 對話大廳 (`docs/web/lobby.md`)
+    #[serde(default)]
+    pub lobby: LobbyConfig,
     /// 新版本的檢查
     #[serde(default)]
     pub updates: UpdatesConfig,
@@ -172,6 +175,45 @@ impl Default for AgentConfig {
             prevent_sleep: true,
             remote_control: false,
         }
+    }
+}
+
+/// `[lobby]`：對話大廳 (`docs/web/lobby.md`)
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct LobbyConfig {
+    pub enabled: bool,
+    /// 使用者的每則訊息之後，Agent 合計可以 @ 別的 Agent 幾次；0 為不能互相 @
+    pub mentions: u32,
+}
+
+/// `lobby.mentions` 的預設與上限 (次)
+pub const DEFAULT_LOBBY_MENTIONS: u32 = 6;
+pub const MAX_LOBBY_MENTIONS: u32 = 20;
+
+impl Default for LobbyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mentions: DEFAULT_LOBBY_MENTIONS,
+        }
+    }
+}
+
+impl LobbyConfig {
+    /// Agent 實際能互相 @ 的次數
+    pub fn relay(&self) -> u32 {
+        if self.enabled { self.mentions } else { 0 }
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.mentions > MAX_LOBBY_MENTIONS {
+            return Err(Error::new(format!(
+                "lobby.mentions: expected 0..={MAX_LOBBY_MENTIONS}: {}",
+                self.mentions
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -1807,6 +1849,7 @@ impl Config {
         }
         crate::agents::check(&self.environments, &self.agents)?;
         self.web.check()?;
+        self.lobby.check()?;
         // WebUI 的 port 不可被轉送佔用 (轉送先綁定時，瀏覽器會連到 agent 容器提供的假登入頁)
         if let Some(env) = self
             .environments

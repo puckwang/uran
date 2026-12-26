@@ -47,7 +47,7 @@ const LARGE_RESULTS: u64 = 3;
 // ---------------------------------------------------------------- 歸類
 
 /// uran 給 agent 的 tool (同 `moons/miranda/src/mcp.rs`，測試比對)：agent 編出來的名稱不留
-const URAN_TOOLS: [&str; 64] = [
+const URAN_TOOLS: [&str; 66] = [
     "approval_status",
     "approve_request",
     "ask_human",
@@ -74,6 +74,7 @@ const URAN_TOOLS: [&str; 64] = [
     "list_peers",
     "list_tasks",
     "list_threads",
+    "mention_agent",
     "message_thread",
     "mr_update",
     "mr_versions",
@@ -88,6 +89,7 @@ const URAN_TOOLS: [&str; 64] = [
     "read_reports",
     "read_thread",
     "read_threads",
+    "read_topic",
     "report",
     "request_approval",
     "request_component",

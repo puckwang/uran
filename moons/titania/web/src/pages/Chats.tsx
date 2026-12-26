@@ -132,6 +132,7 @@ function ChatRow({ c, on, now, threads, fold, level = 0 }: { c: ChatView; on: bo
           <span>· {clean(c.agent)}</span>
           {c.origin === "auto" && <span>· Auto</span>}
           {c.origin === "flow" && <span>· 流程</span>}
+          {c.origin === "lobby" && <span>· 大廳</span>}
           {threads > 0 && <span>· {threads} 段 Thread</span>}
           {(c.parent ?? null) !== null && (level > 0 ? <span className="sr-only">第 {level} 層 Thread</span> : <span>· Thread</span>)}
           {c.task_id !== null && <span>· #{c.task_id}</span>}
@@ -163,7 +164,7 @@ function ChatGroupRows({ group, id, now, threads }: { group: ChatGroup<ChatView>
   );
 }
 
-const chatRoom = (wrap: HTMLElement) => sideRoom(wrap.clientWidth);
+export const chatRoom = (wrap: HTMLElement) => sideRoom(wrap.clientWidth);
 
 export function Chats({ id, side = null, compose }: { id: string | null; side?: string | null; compose?: { agent: string | null } }) {
   if (compose) return <NewChatPage agent={compose.agent} />;
@@ -263,6 +264,8 @@ const MentionsOf = createContext<Mentions>(NO_MENTIONS);
 /** 設定的 gitlab.url (對話中的 GitLab 參照換成連結；未設定時為 null) */
 const GitlabUrl = createContext<string | null>(null);
 
+/** 別的 Agent 傳來的話是誰的：大廳的對話是 @ 它的 Agent，其他的是主對話 */
+const InLobby = createContext(false);
 /** 進度卡的步驟在哪段對話的右分割開啟；右分割裡的對話為 null (開整頁) */
 const CardChat = createContext<string | null>(null);
 
@@ -372,7 +375,7 @@ function SpawnedThread({ id, agent, link }: { id: string; agent: string; link: s
 }
 
 /** 左右分割需要的寬度 (主對話與右分割各至少 320px) */
-const SPLIT_MIN = 2 * SIDE_WIDTH.min;
+export const SPLIT_MIN = 2 * SIDE_WIDTH.min;
 
 /** 單一對話 (#/chats/<id>[?side=<Thread id>])：主對話開過 Thread 時，右邊為 Thread 面板或點選的 Thread (左右分割) */
 function ChatPage({ id, side }: { id: string; side: string | null }) {
@@ -474,6 +477,11 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
                 <a className="btn sm co-back" href={href((flow.chat ?? null) !== null ? { page: "chats", id: flow.chat! } : { page: "flows", open: { kind: "run", id: flow.run } })} title={(flow.chat ?? null) !== null ? "回到開始流程的對話" : "回到這次執行"}>
                   <Icon name="prev" />
                   {(flow.chat ?? null) !== null ? "對話" : "流程"}
+                </a>
+              ) : current?.origin === "lobby" ? (
+                <a className="btn sm co-back" href={href({ page: "lobby" })} title="回到大廳">
+                  <Icon name="prev" />
+                  大廳
                 </a>
               ) : null
             }
@@ -694,7 +702,7 @@ function useComposerFiles(key: string, onError: (e: string | null) => void) {
 
 // ---------------------------------------------------------------- 一段對話
 
-/** 一段對話。lead：標題列最前面的按鈕；tail：標題列右側 (「⋯」之前) 的按鈕；sideOf：Thread 在右分割開啟的網址 (主對話才有)；side：在右分割 (沒有內容寬度) */
+/** 一段對話。lead：標題列最前面的按鈕；tail：標題列右側 (「⋯」之前) 的按鈕；sideOf：Thread 在右分割開啟的網址 (主對話才有)；side：在右分割 (沒有內容寬度)；title：取代對話的標題 */
 /** beside：並排的另一段對話 */
 /** browser：瀏覽器畫面由 ChatPage 決定放哪裡；右分割的 Thread 沒有，自己放在上方 */
 interface BrowserSlot {
@@ -704,7 +712,7 @@ interface BrowserSlot {
   pane: ReactNode;
 }
 
-function ChatPane({ id, lead, tail, onChat, browser, sideOf, beside, side = false }: { id: string; browser?: BrowserSlot; lead: ReactNode; tail?: ReactNode; onChat?: (c: ChatView | null) => void; sideOf?: (thread: string) => string; beside?: ChatView; side?: boolean }) {
+export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, beside, side = false }: { id: string; browser?: BrowserSlot; lead: ReactNode; tail?: ReactNode; title?: string; onChat?: (c: ChatView | null) => void; sideOf?: (thread: string) => string; beside?: ChatView; side?: boolean }) {
   const ev = useChatEvents(id);
   const chat = ev.chat;
   useEffect(() => onChat?.(chat ?? null), [chat, onChat]);
@@ -796,10 +804,10 @@ function ChatPane({ id, lead, tail, onChat, browser, sideOf, beside, side = fals
   const knownKey = JSON.stringify(known.map((t) => [t.id, t.title]));
   const mentions = useMemo(() => mentionsOf(known, sideOf ? id : null, id), [knownKey, sideOf === undefined, id]);
   return (
-    <section id={side ? "ch-side" : undefined} className={side ? "ch-main ch-side" : `ch-main cw-${width}`} aria-label={side ? (chat?.origin === "flow" ? "步驟" : "Thread") : "對話"}>
+    <section id={side ? "ch-side" : undefined} className={side ? "ch-main ch-side" : `ch-main cw-${width}`} aria-label={side ? (chat?.origin === "flow" ? "步驟" : chat?.origin === "lobby" ? "過程" : "Thread") : "對話"}>
       <div className="ch-head">
         {lead}
-        {side ? <h2 className="ch-title" tabIndex={-1}>{chat ? <Txt value={chat.title} /> : missing ? "對話" : "…"}</h2> : <h1 className="ch-title">{chat ? <Txt value={chat.title} /> : missing ? "對話" : "…"}</h1>}
+        {side ? <h2 className="ch-title" tabIndex={-1}>{title ?? (chat ? <Txt value={chat.title} /> : missing ? "對話" : "…")}</h2> : <h1 className="ch-title">{chat ? <Txt value={chat.title} /> : missing ? "對話" : "…"}</h1>}
         {chat && (
           <span className="ch-tags">
             <Dot tone={chatLabel(state).tone}>{chatLabel(state).text}</Dot>
@@ -936,9 +944,11 @@ function ChatPane({ id, lead, tail, onChat, browser, sideOf, beside, side = fals
       ) : (
       <ThreadsOf.Provider value={known}>
       <MentionsOf.Provider value={mentions}>
+      <InLobby.Provider value={chat?.origin === "lobby"}>
       <CardChat.Provider value={side ? null : id}>
         <Conversation key={id} ev={ev} sent={sent} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={permit} onPermitAll={permitAll} onAnswer={answer} />
       </CardChat.Provider>
+      </InLobby.Provider>
       </MentionsOf.Provider>
       </ThreadsOf.Provider>
       )}
@@ -1087,8 +1097,8 @@ function SendBox({ chat, replies, side, beside, busy: acting, turning, reopening
   const busy = useSending(chat.id);
   const ok = canType(chat.state);
   const queued = chat.queued ?? [];
-  // `/流程`：Thread 與流程的步驟不能開始流程，照一般訊息送出
-  const canFlow = useFeatures().on("flows") && (chat.parent ?? null) === null && chat.origin !== "flow";
+  // `/流程`：Thread、流程的步驟與大廳的對話不能開始流程，照一般訊息送出
+  const canFlow = useFeatures().on("flows") && (chat.parent ?? null) === null && chat.origin !== "flow" && chat.origin !== "lobby";
   const typing = canFlow && text.trimStart().startsWith("/");
   const flows = useApi<FlowList>(typing ? "/api/flows" : null);
   const attach = useComposerFiles(chat.id, setErr);
@@ -1161,7 +1171,7 @@ function SendBox({ chat, replies, side, beside, busy: acting, turning, reopening
             const said = q.from ? { text: q.text, files: [] } : splitFiles(q.text);
             return (
               <li key={q.id} className="ch-queued">
-                <span className="ch-queued-tag">{q.from ? "主對話" : "還沒收到"}</span>
+                <span className="ch-queued-tag">{q.from ? (chat.origin === "lobby" ? clean(q.from) : "主對話") : "還沒收到"}</span>
                 <span className="ch-queued-text" title={clean(said.text)}>
                   <Txt value={said.text} />
                   {said.files.length > 0 && <span className="dim">{` ${said.files.length} 個檔案`}</span>}
@@ -1548,6 +1558,7 @@ function Reacted({ r }: { r: string }) {
 /** chipOnly：隱藏 tool 呼叫時，開了 Thread 的 spawn_thread 只留連結。內容沒變時不重畫 (sameProps) */
 /** questions：這張選擇題的題目 (含合併進來的)；asking：還沒有下一句；answerable：可以回答 */
 const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = false, questions: merged, asking = false, answerable = false, onAnswer }: { chat: string; it: Item; busy: boolean; sideOf?: (thread: string) => string; chipOnly?: boolean; questions?: Question[]; asking?: boolean; answerable?: boolean; onAnswer?: (text: string) => void }) {
+  const inLobby = useContext(InLobby);
   switch (it.kind) {
     case "user":
       return it.from === null ? (
@@ -1557,7 +1568,9 @@ const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = fal
           <div className="ch-bubble from-main">
             <span className="ch-from">
               <Icon name="org" />
-              主對話 <Txt value={it.from} />
+              {!inLobby && "主對話 "}
+              <Txt value={it.from} />
+              {inLobby && " 在大廳 @ 它"}
             </span>
             <SaidText text={it.text} />
             {it.reaction !== undefined && <Reacted r={it.reaction} />}
@@ -1667,13 +1680,13 @@ export const permitHelp = (grantable: boolean, queued = false) =>
     : grantable
     ? "允許、拒絕：只有這一次。\n允許 1 小時：這個 Agent 的所有對話。\n這段對話都允許：最多 24 小時。\n永久允許：所有 Agent，之後改為通知。\n10 分鐘沒有回答視為拒絕。"
     : "只有這一次。要一律允許時，改 Agent 的「Tool 權限」。\n10 分鐘沒有回答視為拒絕。";
-const GRANT_DONE: Record<PermitGrant, string> = { hour: "已允許 1 小時", chat: "這段對話都允許", always: "已永久允許，之後改為通知" };
+export const GRANT_DONE: Record<PermitGrant, string> = { hour: "已允許 1 小時", chat: "這段對話都允許", always: "已永久允許，之後改為通知" };
 
 /** 剛在這裡回答的詢問：卡片移回對話中的位置時，焦點跟著它 (讀出結果) */
 let answeredHere: string | null = null;
 
 /** 還沒回答的權限詢問，集中在對話最後；兩個以上時可以全部允許 */
-function PermitGroup({ permits, busy: acting, onPermit, onPermitAll }: { permits: PermitView[]; busy: boolean; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onPermitAll: (requestIds: string[]) => void }) {
+export function PermitGroup({ permits, busy: acting, onPermit, onPermitAll }: { permits: PermitView[]; busy: boolean; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onPermitAll: (requestIds: string[]) => void }) {
   const [all, setAll] = useState(false);
   // 有詢問加入或離開 (下一個移上來、「全部允許」多了一個)：按鈕暫停一下，不會允許還沒看過的
   const rids = permits.map((p) => p.request_id);
