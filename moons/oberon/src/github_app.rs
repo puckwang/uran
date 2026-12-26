@@ -247,6 +247,31 @@ impl GitHub {
         Ok((self.path(id)?, self.app.with_auth(Auth::GitHub(token))))
     }
 
+    /// `head` 有而 `base` 沒有的 commit 的訊息 (舊到新)，與總數；一次最多 250 個。分支名稱已驗證
+    pub async fn branch_commits(&self, project: u64, base: &str, head: &str) -> Result<(Vec<String>, usize), String> {
+        #[derive(Deserialize)]
+        struct Detail {
+            message: String,
+        }
+        #[derive(Deserialize)]
+        struct Item {
+            commit: Detail,
+        }
+        #[derive(Deserialize)]
+        struct Compare {
+            total_commits: usize,
+            commits: Vec<Item>,
+        }
+        let (path, api) = self.repo(project, Scope::Read).await?;
+        let c: Compare = api
+            .get(&format!("/repos/{path}/compare/{}...{}", encode(base), encode(head)))
+            .await?;
+        Ok((
+            c.commits.into_iter().map(|i| i.commit.message).collect(),
+            c.total_commits,
+        ))
+    }
+
     /// 開 PR；`title`、`body` 由 core 清洗過
     pub async fn create_pr(
         &self,
