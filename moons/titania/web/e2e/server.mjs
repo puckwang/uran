@@ -280,7 +280,7 @@ function initialPending() {
   return new Map([["workspace", "/Volumes/Data/uran-workspace"]]);
 }
 
-/** 流程 (docs/web/flows.md)：一個存好的流程；執行由畫面的「執行」加入 */
+/** 流程 (docs/web/flows.md)：一個存好的流程；執行由畫面的「執行」加入，Agent 改過的由 `/__e2e/flow-edited` */
 function initialFlow() {
   const node = (id, name, agents, x, y, more = {}) => ({ id, name, agents, text: `${name} <b>`, outcomes: [], need: null, all: false, fresh: false, x, y, ...more });
   return {
@@ -305,6 +305,16 @@ function initialFlow() {
 
 const initialFlows = () => [{ id: 1, rev: 1, name: "標準開發", def: initialFlow(), updated_ms: Date.now() - 3_600_000 }];
 
+/** `/__e2e/flow-edited`：Agent 改過一次的流程與它的舊版 */
+function agentEdits() {
+  const f = state.flows[0];
+  const def = structuredClone(f.def);
+  Object.assign(def.nodes[1], { text: "先寫測試再實作", by: "main", fresh: true });
+  def.nodes[0].edits = true;
+  state.flowOld = [{ ...f, changes: ['step "計畫" can change the flow'] }, { ...f, rev: 0, updated_ms: f.updated_ms - 86_400_000, changes: [] }];
+  state.flows[0] = { ...f, rev: 2, def, agent: "main", updated_ms: Date.now() - 600_000, changes: ['step "實作" does something else', 'step "實作" starts a new chat each time', 'connected "實作" → the end on "stuck"', "runs each step up to 3 times (was 5)", 'renamed step "Plan" to "計畫"'] };
+}
+
 /** 走到人審的一次執行：審查退回過一次 */
 function sampleRun(id, text) {
   const at = Date.now() - 600_000;
@@ -314,6 +324,7 @@ function sampleRun(id, text) {
   return {
     run: { id, flow: 1, name: "標準開發", text, status: "waiting", created_ms: at, updated_ms: at },
     def: initialFlow(),
+    rev: "0123456789abcdef",
     steps: [
       step("plan", "計畫", 1, [seat("main", "改 login.ts 的逾時")], []),
       step("dev", "實作", 1, [seat("reviewer", "改好了")], ["plan"]),
@@ -375,6 +386,7 @@ const state = {
   remote: remoteView("starting"),
   schedules: initialSchedules(),
   flows: initialFlows(),
+  flowOld: [],
   flowRuns: [],
   /** 上傳的檔案 (id → 內容) */
   uploads: new Map(),
@@ -2312,6 +2324,10 @@ async function handleApi(req, res, url) {
     const f = state.flows.find((x) => x.id === Number(url.searchParams.get("id")));
     return f ? send(res, 200, f) : send(res, 409, { error: "flow 9 does not exist" });
   }
+  if (path === "/api/flows/versions" && method === "GET") {
+    const f = state.flows.find((x) => x.id === Number(url.searchParams.get("id")));
+    return send(res, 200, [f, ...state.flowOld].map((v) => ({ rev: v.rev, name: v.name, saved_ms: v.updated_ms, ...(v.agent ? { agent: v.agent } : {}), changes: v.changes ?? [] })));
+  }
   if (path === "/api/flows/run" && method === "GET") {
     const r = state.flowRuns.find((x) => x.run.id === Number(url.searchParams.get("id")));
     return r ? send(res, 200, r) : send(res, 409, { error: "run 9 does not exist" });
@@ -2326,6 +2342,14 @@ async function handleApi(req, res, url) {
       const f = { id: old?.id ?? 10 + state.flows.length, rev: (old?.rev ?? 0) + 1, name: b.name, def: b.def, updated_ms: Date.now() };
       state.flows = old ? state.flows.map((x) => (x === old ? f : x)) : [...state.flows, f];
       return send(res, 200, { id: f.id, rev: f.rev });
+    }
+    if (op === "restore") {
+      const f = state.flows.find((x) => x.id === b.id);
+      if (f.rev !== b.rev) return send(res, 409, { error: "this flow was changed or removed in the meantime; reload it" });
+      const old = state.flowOld.find((v) => v.rev === b.to);
+      state.flowOld = [f, ...state.flowOld];
+      state.flows = state.flows.map((x) => (x === f ? { ...old, rev: f.rev + 1, updated_ms: Date.now(), changes: ['step "實作" does something else'] } : x));
+      return send(res, 200, { id: f.id, rev: f.rev + 1 });
     }
     if (op === "remove") state.flows = state.flows.filter((f) => f.id !== b.id);
     if (op === "start") {
@@ -2623,6 +2647,12 @@ const server = createServer(async (req, res) => {
       return send(res, 200, { main: main.view.id, thread: thread.view.id });
     }
     // 測試用：排程頁收到的 body；替第一段閒置的對話加兩個稍後喚醒與一個喚醒開始的回合
+    if (url.pathname === "/__e2e/flow-edited") {
+      agentEdits();
+      const summary = 'main asks to change the flow "標準開發"; LOOSENS: adds the agent auto-1; changes your step "你確認"; reason: 上線前要先部署到測試環境\nadded step "部署" by auto-1:\n> 部署到測試環境\nstep "你確認" does something else:\n> 看測試環境\nconnected "委員會" → "部署" on "通過"';
+      state.approvals = [{ id: 91, action: "edit flow", agent: "main", task_id: 0, summary, status: "pending", created: isoNow(-1), expires: isoNow(60) }, ...state.approvals.filter((a) => a.id !== 91)];
+      return send(res, 200, {});
+    }
     if (url.pathname === "/__e2e/flow-calls") return send(res, 200, state.flowCalls);
     if (url.pathname === "/__e2e/schedule-calls") return send(res, 200, state.scheduleCalls);
     if (url.pathname === "/__e2e/wakes") {
@@ -2678,6 +2708,7 @@ const server = createServer(async (req, res) => {
       state.drafts = initialDrafts();
       state.schedules = initialSchedules();
       state.flows = initialFlows();
+      state.flowOld = [];
       state.flowRuns = [];
       state.flowCalls = [];
       state.ssh = [];

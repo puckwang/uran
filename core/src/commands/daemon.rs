@@ -4135,6 +4135,15 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             };
             super::flows::propose(store, env, &from, req.args)
         }
+        // 讀取與修改流程；放寬的要使用者核准
+        "edit_flow" => {
+            let from = super::threads::Origin {
+                agent,
+                session: &req.session,
+                source: req.source.as_deref(),
+            };
+            super::flow_edit::tool(store, env, &from, req.args)
+        }
         // Agent 發的通知 (commands/notify.rs)
         "notify_user" => {
             let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
@@ -4328,8 +4337,10 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 .is_ok_and(|c| c.agents.get(agent).is_some_and(crate::agents::AgentEntry::notifies));
             let flow = super::flows::available(store, agent, &req.session);
             let flows = super::flows::startable(store, agent, &req.session);
+            let edit = super::flow_edit::available(store, &cfg, agent, &req.session);
             Ok(
-                json!({"modes": modes, "peers": peers, "handoff": handoff, "notify": notify, "flow": flow, "flows": flows}),
+                json!({"modes": modes, "peers": peers, "handoff": handoff, "notify": notify, "flow": flow, "flows": flows,
+                       "flow_edit": edit}),
             )
         }
         "list_agents" => {
@@ -4640,6 +4651,8 @@ pub const SETTING_ACTION: &str = "setting";
 pub const FLOW_ACTION: &str = "flow";
 /// `propose_lesson` 的核准 (detail：JSON，見 [`super::improve`])；一律由使用者決定
 pub const LESSON_ACTION: &str = "lesson";
+/// `edit_flow` 放寬時的核准 (detail：JSON，見 [`super::flow_edit`])；一律由使用者決定
+pub const FLOW_EDIT_ACTION: &str = "edit flow";
 /// `request_approval` 的核准：只代表使用者同意，不執行任何操作 (沒有任何 op 以它為憑據)
 pub const ASK_ACTION: &str = "ask";
 /// 相關 MR、套件請求的原因、提問的字元數上限

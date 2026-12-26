@@ -117,9 +117,13 @@ export function patchNode(d: FlowDef, id: string, p: Partial<FlowNode>): FlowDef
   if (!old) return d;
   const next = { ...old, ...p };
   const handed = human(old) !== human(next);
-  if (human(next)) next.outcomes = [];
-  // 由你改成 Agent：同意、退回變成它的結果
-  else if (handed && next.outcomes.length === 0 && d.edges.some((e) => e.from === id && e.when !== null)) next.outcomes = ["通過", "退回"];
+  if (human(next)) {
+    next.outcomes = [];
+    delete next.edits;
+  } else if (handed && next.outcomes.length === 0 && d.edges.some((e) => e.from === id && e.when !== null)) {
+    // 由你改成 Agent：同意、退回變成它的結果
+    next.outcomes = ["通過", "退回"];
+  }
   const votes = next.agents.length > 1 && next.outcomes.length > 0;
   next.need = votes ? Math.min(next.need ?? Math.floor(next.agents.length / 2) + 1, next.agents.length) : null;
   const [was, now] = [results(old), results(next)];

@@ -265,6 +265,16 @@
     "summary": "main asks to start the flow \"a \\\"b\\\" (1 steps by x); reason: y\" (30 steps by dev); reason: x; reason: y\nfirst\n\nmain asks to start the flow \"c\" (1 steps by d); reason: e\nlast"
   },
   {
+    "action": "edit flow",
+    "agent": "planner",
+    "summary": "planner asks to change run 5 of the flow \"標準開發\"; LOOSENS: adds the agent ops; changes your step \"a; reason: b\"; reason: 要先部署到測試環境\nadded step \"部署\" by ops:\n> 部署到測試環境\n> reason: x\nconnected \"實作\" → \"部署\""
+  },
+  {
+    "action": "edit flow",
+    "agent": "main",
+    "summary": "main asks to add the flow \"a \\\"b\\\"; LOOSENS: c\"; LOOSENS: adds a flow; reason: x; reason: y\nadded step \"A\" by you"
+  },
+  {
     "action": "related mrs",
     "agent": "main",
     "summary": "take over 1 related MR for task 12 (group/app!42): group/lib!1 \"相關 \\\"0\\\"; reason: 假的\"; reason: 同一個功能"

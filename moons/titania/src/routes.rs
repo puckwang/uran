@@ -144,6 +144,8 @@ pub enum Route {
     FlowsRun,
     FlowsSave,
     FlowsRemove,
+    FlowsVersions,
+    FlowsRestore,
     FlowsStart,
     FlowsAct,
     /// 排程 (`docs/web/schedules.md`)：清單、新增與修改、暫停等動作
@@ -239,7 +241,7 @@ impl Route {
             | ChatsRename | ChatsModel | ChatsUnqueue | ChatsSendNow | ChatsUpload | ChatsPermit | UpstreamsAdd
             | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | PermissionsSet | ReposRemove | MirrorsDelete
             | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct | SshScan
-            | FlowsSave | FlowsRemove | FlowsStart | FlowsAct | SshAdd | SshRemove | EnvSecretsSet
+            | FlowsSave | FlowsRemove | FlowsRestore | FlowsStart | FlowsAct | SshAdd | SshRemove | EnvSecretsSet
             | EnvSecretsUnset | SystemRestart | EnvComponentsSave | EnvComponentVersions | PackagesInfo
             | EnvComponentsCheck | ConfirmationsAct | ConfirmationsChange | ChatsResumeNow | ChatsResumeCancel
             | SystemUpdateClaude => Method::POST,
@@ -368,7 +370,7 @@ impl Route {
             Route::AuditRecords => Some(&["kind", "days", "q", "agent", "page", "size"]),
             Route::AuditHost => Some(&["days", "q", "category", "origin", "event", "page", "size"]),
             Route::Logs => Some(&["service", "lines"]),
-            Route::FlowsGet | Route::FlowsRun => Some(&["id"]),
+            Route::FlowsGet | Route::FlowsRun | Route::FlowsVersions => Some(&["id"]),
             Route::AgentDetail => Some(&["name"]),
             Route::Dashboard => Some(&["range"]),
             Route::Usage => Some(&["range"]),
@@ -412,7 +414,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 141] = [
+pub const FIXED: [(&str, Route); 143] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -530,6 +532,8 @@ pub const FIXED: [(&str, Route); 141] = [
     ("/api/flows/run", Route::FlowsRun),
     ("/api/flows/save", Route::FlowsSave),
     ("/api/flows/remove", Route::FlowsRemove),
+    ("/api/flows/versions", Route::FlowsVersions),
+    ("/api/flows/restore", Route::FlowsRestore),
     ("/api/flows/start", Route::FlowsStart),
     ("/api/flows/act", Route::FlowsAct),
     ("/api/schedules", Route::Schedules),

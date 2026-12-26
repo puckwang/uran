@@ -283,9 +283,12 @@ pub const REVIEW_NOTICE: &str = "claude_review";
 /// Agent 以 `tune_self` 改了自己的設定 (`notices.kind`)
 pub const TUNED_NOTICE: &str = "tuned";
 
+/// Agent 以 `edit_flow` 改了流程 (`notices.kind`)
+pub const FLOW_EDIT_NOTICE: &str = "flow_edit";
+
 /// 要管理者注意、列入待處理 (鈴鐺) 的通知：push 的秘密與 key 形狀、批次分派暫停與放棄、
-/// 排程等你啟用與被暫停、流程等你或停下來、開始不了的喚醒、Agent 改了自己的設定、等容器的回合、清理的背景工作
-pub const ALERT_NOTICES: [&str; 12] = [
+/// 排程等你啟用與被暫停、流程等你或停下來、開始不了的喚醒、Agent 改了自己的設定或流程、等容器的回合、清理的背景工作
+pub const ALERT_NOTICES: [&str; 13] = [
     "secret",
     "secret_pushed",
     "secret_allowed",
@@ -296,6 +299,7 @@ pub const ALERT_NOTICES: [&str; 12] = [
     "flow",
     "wake",
     TUNED_NOTICE,
+    FLOW_EDIT_NOTICE,
     "held",
     "background",
 ];
@@ -2669,9 +2673,9 @@ impl Store {
         // Agent 發的與其他通知各自保留最近的：Agent 發再多也不會擠掉秘密外洩等警告
         self.conn
             .execute(
-                "DELETE FROM notices WHERE (kind = ?1) = (?2 = ?1) AND id <= (
-                   SELECT id FROM notices WHERE (kind = ?1) = (?2 = ?1) ORDER BY id DESC LIMIT 1 OFFSET ?3)",
-                params![AGENT_NOTICE, kind, MAX_NOTICES],
+                "DELETE FROM notices WHERE (kind IN (?1, ?4)) = (?2 IN (?1, ?4)) AND id <= (
+                   SELECT id FROM notices WHERE (kind IN (?1, ?4)) = (?2 IN (?1, ?4)) ORDER BY id DESC LIMIT 1 OFFSET ?3)",
+                params![AGENT_NOTICE, kind, MAX_NOTICES, FLOW_EDIT_NOTICE],
             )
             .map_err(|e| self.db(e))?;
         Ok(id)
@@ -2817,13 +2821,13 @@ impl Store {
                         n.chat_id, c.title, n.untrusted
                  FROM notices n LEFT JOIN approvals a ON a.id = n.approval_id
                       LEFT JOIN chats c ON c.id = n.chat_id
-                 WHERE n.id IN (SELECT id FROM notices WHERE kind = ?2 ORDER BY id DESC LIMIT ?1)
-                    OR n.id IN (SELECT id FROM notices WHERE kind <> ?2 ORDER BY id DESC LIMIT ?1)
+                 WHERE n.id IN (SELECT id FROM notices WHERE kind IN (?2, ?3) ORDER BY id DESC LIMIT ?1)
+                    OR n.id IN (SELECT id FROM notices WHERE kind NOT IN (?2, ?3) ORDER BY id DESC LIMIT ?1)
                  ORDER BY n.id DESC",
             )
             .map_err(|e| self.db(e))?;
         let rows = stmt
-            .query_map(params![limit, AGENT_NOTICE], |r| {
+            .query_map(params![limit, AGENT_NOTICE, FLOW_EDIT_NOTICE], |r| {
                 Ok(Notice {
                     id: r.get(0)?,
                     created: time::rfc3339(r.get(1)?),
@@ -4836,8 +4840,8 @@ mod tests {
     #[test]
     fn ending_a_task_revokes_the_approvals_that_need_it() {
         use crate::commands::daemon::{
-            ASK_ACTION, FLOW_ACTION, FORWARD_ACTION, LESSON_ACTION, PACKAGE_ACTION, READ_MR_ACTION, RELATED_ACTION,
-            REPLY_ACTION, SETTING_ACTION, TRANSFER_ACTION,
+            ASK_ACTION, FLOW_ACTION, FLOW_EDIT_ACTION, FORWARD_ACTION, LESSON_ACTION, PACKAGE_ACTION, READ_MR_ACTION,
+            RELATED_ACTION, REPLY_ACTION, SETTING_ACTION, TRANSFER_ACTION,
         };
         let (_t, s) = store();
         for end in [Status::Done, Status::Failed] {
@@ -4860,6 +4864,7 @@ mod tests {
                 SETTING_ACTION,
                 FLOW_ACTION,
                 LESSON_ACTION,
+                FLOW_EDIT_ACTION,
                 ASK_ACTION,
             ]
             .map(|a| ask(id, a));

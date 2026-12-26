@@ -8882,6 +8882,34 @@ a.mode-chip:hover {
 .fl-check {
   margin: 8px 0;
 }
+.fl-by,
+.fl-warn {
+  margin: -4px 0 12px;
+  font-size: 12px;
+}
+.fl-warn {
+  color: var(--warn);
+}
+.fl-vers {
+  margin-top: 20px;
+}
+.fl-vers h3 {
+  margin: 0 0 4px;
+}
+.fl-ver {
+  padding: 8px 0;
+  border-top: 1px solid var(--line2);
+}
+.fl-ver ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
+}
+.fl-ver summary {
+  margin-top: 4px;
+  color: var(--dim);
+  cursor: pointer;
+}
 .fl-outs {
   display: flex;
   flex-direction: column;

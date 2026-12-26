@@ -217,7 +217,7 @@ export function setDismissed(d: Dismissed, key: string, at: number | null): Dism
 }
 
 /** 列入「要注意的通知」的種類 (與 core 的 `ALERT_NOTICES` 相同) */
-const ALERT_KINDS: ReadonlySet<string> = new Set(["secret", "secret_pushed", "key_shape", "dispatch", "dispatch_dropped", "schedule", "flow", "wake", "tuned"]);
+const ALERT_KINDS: ReadonlySet<string> = new Set(["secret", "secret_pushed", "key_shape", "dispatch", "dispatch_dropped", "schedule", "flow", "wake", "tuned", "flow_edit"]);
 
 /**
  * 這一種還沒讀的通知 (最近的 `count` 則) 都看過了：待處理的項目不再列。`notices` 新的在前；

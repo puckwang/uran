@@ -136,7 +136,7 @@ describe("畫布", () => {
 describe("執行", () => {
   const seat = { agent: "main", chat: null, chat_state: null, done: true, outcome: null, text: "", cut: false, error: null };
   const step = (node: string, state: string, from: string[]) => ({ node, name: node, nth: 1, state, outcome: null, note: "", from, seats: [seat], started_ms: 1, ended_ms: 1 });
-  const run = (status: string): FlowRunDetail => ({ run: { id: 1, flow: 1, name: "x", text: "t", status, created_ms: 1, updated_ms: 1 }, def: std(), steps: [step("plan", "done", []), step("dev", "failed", ["plan"]), step("me", "wait", ["plan"])], ended: ["me"] });
+  const run = (status: string): FlowRunDetail => ({ run: { id: 1, flow: 1, name: "x", text: "t", status, created_ms: 1, updated_ms: 1 }, def: std(), rev: "0a", steps: [step("plan", "done", []), step("dev", "failed", ["plan"]), step("me", "wait", ["plan"])], ended: ["me"] });
 
   it("走過的連線、需要你的步驟", () => {
     expect([...walked(run("waiting"))]).toEqual(["plan>dev", "plan>me", "me>end"]);
@@ -194,6 +194,7 @@ describe("在對話中", () => {
     const r: FlowRunDetail = {
       run: { id: 1, flow: 1, name: "x", text: "t", status: "running", created_ms: 1, updated_ms: 1 },
       def: std(),
+      rev: "0a",
       steps: [step("review", "done", [seat("a", "一"), seat("b", "二")]), step("plan", "done", [seat("a", "第一行\n第二行")]), step("me", "done", [], "可以\n了")],
       ended: [],
     };

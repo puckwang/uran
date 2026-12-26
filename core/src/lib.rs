@@ -14,6 +14,7 @@ pub mod config;
 pub mod engine;
 pub mod env_claude;
 pub mod error;
+mod flow_edit;
 pub mod github;
 pub mod home;
 pub mod lock;

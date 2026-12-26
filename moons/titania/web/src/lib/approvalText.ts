@@ -4,6 +4,7 @@
 
 import { approvalRisk, firstLines } from "./approvals";
 import { kindLabel } from "./envComponents";
+import { changeLines, items, loosenText } from "./flowChange";
 
 export interface ApprovalField {
   label: string;
@@ -77,6 +78,9 @@ const unquote = (q: string) => (/^"[^\\]*"$/.test(q) ? q.slice(1, -1) : q);
 /** 放不下的留言、描述 (兩組：顯示的與全部的字元數) */
 const PART = "(?: \\(ONLY the first ([0-9]+) of ([0-9]+) characters\\))?";
 const partial = (label: string, part?: string, total?: string) => (part === undefined ? [] : [`${label}太長，這裡只有前 ${part} 個字 (共 ${total} 個)`]);
+
+/** 流程放寬的一項：引號外沒有 `;` */
+const LOOSE_ITEM = '(?!reason: )(?:[^";\\n]|"(?:[^"\\\\]|\\\\.)*")+';
 
 /** 符合 `re` (從頭到尾) 時以各組的值產生 */
 type Rule = readonly [re: RegExp, make: (...g: string[]) => ApprovalText | null];
@@ -195,6 +199,17 @@ const BY_AGENT: readonly Rule[] = [
       ],
       body: body("任務", task!),
     })),
+  rule(`asks to (change the flow|change run ([0-9]+) of the flow|add the flow) (${QUOTED}); LOOSENS: (${LOOSE_ITEM}(?:; ${LOOSE_ITEM})*); reason: ([^\\n]*)\\n(.*)`, (verb, run, name, loosens, why, changes) => {
+    const title = `流程「${unquote(name!)}」`;
+    return text(run !== undefined ? `改這一次執行的${title}` : verb === "add the flow" ? `新增${title}` : `改${title}`, {
+      // 新增的標題已經寫了
+      warnings: items(loosens!)
+        .filter((l) => l !== "adds a flow")
+        .map(loosenText),
+      fields: [{ label: "原因", value: why!, written: true }],
+      body: body("改了什麼", changeLines(changes!)),
+    });
+  }),
   rule("asks: (.*)", (q) => text("想確認一件事", { body: body("提問", q!) })),
   rule(`proposes a reply on ${REF} \\(([0-9]+) bytes; review and edit it in the WebUI\\): ([^\\n]*)`, (ref, bytes, first) =>
     text(`回覆 ${ref}`, { help: `回覆全文共 ${bytes} bytes。`, body: body("第一行", first!) })),

@@ -268,6 +268,7 @@ const NOTICE_KIND: Record<string, string> = {
   agent: "Agent 通知",
   claude_review: "設定待檢視",
   tuned: "Agent 改設定",
+  flow_edit: "Agent 改流程",
 };
 
 /** 最近的通知：權限模式 notify 的動作與規則、主對話代核准 (等待期間可取消)、暫時允許 */
@@ -321,6 +322,7 @@ function Notices({ data, scheduled, action, onChange }: { data: NoticeView[] | n
           <span className="sp" />
           {n.kind === "agent" && n.chat && <a href={noticeTo(n)}>開啟對話</a>}
           {n.kind === "claude_review" && <a href={noticeTo(n)}>檢視</a>}
+          {n.kind === "flow_edit" && <a href={href({ page: "flows", open: null })}>開啟流程</a>}
           {n.kind === "tuned" && <a href={noticeTo(n)}>開啟 Agent</a>}
           {!(n.approval_id !== undefined && scheduled.has(n.approval_id)) && noticeStale(n, now) && <span className="dim">沒有自動核准，請自行決定</span>}
           {n.kind === "parent" && n.approval_id !== undefined && scheduled.has(n.approval_id) && (

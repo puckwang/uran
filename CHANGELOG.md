@@ -37,6 +37,10 @@
     - 多了兩個容器 `cressida`、`egress-cressida`，每天下載約 270 MB 的漏洞資料；`sca.enabled` 可關閉
     - Agent 可用 `scan_packages` 檢查整個資料夾
 - 審查套件時 (核准頁、學到的套件) 顯示授權、下載數、star、原始碼、第一次發佈的時間與漏洞
+- Agent 可以改流程 (`edit_flow`)：步驟勾了「可以改這個流程」時，或在開著指揮的主對話。改了會通知你；加入新的 Agent、調高次數、動到或繞過由你做的步驟等放寬，以及新增流程，都要你核准。見 [Agent 改流程](docs/web/flows.md#agent-改流程)
+    - **放寬**：升級後，已經開著指揮的 Agent 就能改存起來的流程
+- 流程頁列出每一版是誰改的、改了什麼，可以還原到之前的版本
+- `uran flow list|show|run|stop`：在終端機查看、執行與停止流程
 
 ### Changed
 - 減少 Agent 的輸出 token：

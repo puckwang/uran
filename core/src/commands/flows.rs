@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use uran_web_proto::Username;
 use uran_web_proto::chats::ChatFlow;
 use uran_web_proto::flows::{
-    FlowAct, FlowBrief, FlowById, FlowDef, FlowDo, FlowList, FlowSave, FlowStart, FlowView, Label, MAX_TEXT, RunDetail,
-    RunView, SeatView, StepView,
+    FlowAct, FlowBrief, FlowById, FlowDef, FlowDo, FlowList, FlowRestore, FlowSave, FlowStart, FlowVersion, FlowView,
+    Label, MAX_TEXT, RunDetail, RunView, SeatView, StepView,
 };
 
 use super::chat::{self, Spec};
@@ -23,13 +23,14 @@ use super::{Context, agent, hold, web_chats};
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::home::Home;
+use crate::sanitize::quoted;
 use crate::tasks::Store;
 use crate::tasks::chats::{Chat, State, Transition};
 use crate::tasks::flows::{At, Run, RunRow, Status, Step, StepState, Todo};
 use crate::time;
 
 /// 稽核事件與 WebUI 通知的種類
-const EVENT: &str = "flow";
+pub(super) const EVENT: &str = "flow";
 /// 步驟對話的來源 (`chats.origin`)
 pub const ORIGIN: &str = "flow";
 /// 所有流程合計同時進行的回合
@@ -51,18 +52,18 @@ const STOPPED: &str = "the flow was stopped";
 /// 正在開始、還沒算進 `chats` 狀態的回合
 static STARTING: Mutex<usize> = Mutex::new(0);
 
-fn log(e: &Error) {
+pub(super) fn log(e: &Error) {
     dlog!("flows: {}", crate::sanitize::terminal_safe(&e.0));
 }
 
-fn record(home: &Home, fields: Value) -> Result<()> {
+pub(super) fn record(home: &Home, fields: Value) -> Result<()> {
     crate::audit::Audit::open_host(&home.root)
         .and_then(|a| a.try_record(EVENT, fields))
         .map_err(|_| Error::new("the audit log cannot be written, so the operation was refused"))
 }
 
 /// 改一次執行的狀態；需要使用者時通知，完成時封存步驟的對話
-fn update<T>(store: &Store, id: i64, f: impl FnOnce(&mut Run) -> Result<T>) -> Result<T> {
+pub(super) fn update<T>(store: &Store, id: i64, f: impl FnOnce(&mut Run) -> Result<T>) -> Result<T> {
     let (out, old, new) = store.flow_run_update(id, f)?;
     announce(store, id, &old, &new);
     tell_chat(store, id, old.status(), &new);
@@ -215,7 +216,7 @@ fn fail(store: &Store, id: i64, at: At, why: &str) {
 }
 
 /// 處理過不受信任的任務：對話本身的，與在步驟中以 `claim_task` 接手的 (含不知道在哪裡接手的)
-fn tainted(store: &Store, c: &Chat) -> Result<bool> {
+pub(super) fn tainted(store: &Store, c: &Chat) -> Result<bool> {
     Ok(store.chat_tainted(&c.id)? || store.has_unplaced_untrusted(&c.agent)?)
 }
 
@@ -473,13 +474,26 @@ fn prompt(row: &RunRow, run: &Run, at: At, todo: Todo) -> String {
     } else {
         ""
     };
+    // Agent 改過的不說成你寫的
+    let by = match node.and_then(|n| n.by.as_ref()) {
+        Some(a) => format!("the agent {}, which may change this flow", a.as_str()),
+        None => "the user".into(),
+    };
+    let edits = if node.is_some_and(|n| n.edits) {
+        format!(
+            " You may change this flow with the MCP tool edit_flow (run {} is this time, flow {} is the saved one).",
+            row.id, row.flow
+        )
+    } else {
+        String::new()
+    };
     let mut out = format!(
         "You are doing one step of a uran flow: step \"{name}\" (time {}) of the flow \"{}\". The user may be away: \
          permission prompts nobody answers are denied after 10 minutes, so do what you can without them.{again}\n\n\
          When the step is done, {result}. `text` is all the next steps see of your work, so put in what they need \
          (at most {} KiB): what you did or decided, and where it is (branch, merge request, handoff). Without this \
-         call the step fails. Then end your turn; do not start the next step yourself.\n\n\
-         # What to do in this step (written by the user)\n\n{}\n\n# Task (written by the user)\n\n{}\n",
+         call the step fails. Then end your turn; do not start the next step yourself.{edits}\n\n\
+         # What to do in this step (written by {by})\n\n{}\n\n# Task (written by the user)\n\n{}\n",
         step.nth,
         row.name,
         MAX_TEXT / 1024,
@@ -545,20 +559,6 @@ fn results(run: &Run, i: Option<usize>, room: usize) -> String {
     out
 }
 
-fn quoted(s: &str) -> String {
-    if s.trim().is_empty() {
-        return "> (nothing)".into();
-    }
-    // 每一種換行都算：只用 `\n` 分行時，`\r` 之後的內容看起來不在引用裡
-    let breaks = ['\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'];
-    let lines = s.trim_end().replace("\r\n", "\n");
-    lines
-        .split(breaks)
-        .map(|l| format!("> {l}"))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 // ---------------------------------------------------------------- agent 的 tool
 
 #[derive(Deserialize)]
@@ -602,7 +602,7 @@ pub(super) fn tool(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: V
 }
 
 /// 可以從這段對話開始流程：沒有封存，不是 Thread，也不是流程的步驟 (流程不能再開流程)
-fn host(store: &Store, c: &Chat) -> Result<()> {
+pub(super) fn host(store: &Store, c: &Chat) -> Result<()> {
     let why = if c.state == State::Closed {
         "this chat is archived"
     } else if c.parent.is_some() {
@@ -773,7 +773,7 @@ fn show_run(ctx: &Context, st: &Store, c: &Chat, id: i64, name: &str) {
     super::quota_resume::notice_quiet(ctx, st, &c.id, c.turn, &format!("flowrun:{id}:start:{name}"));
 }
 
-fn sha(text: &str) -> String {
+pub(super) fn sha(text: &str) -> String {
     crate::assets::sha256_hex(text.as_bytes())
 }
 
@@ -846,23 +846,25 @@ pub(super) fn list(ctx: &Context, mask: &Masker) -> OpResult {
     })
 }
 
+/// 遮蔽 `v` 裡所有的字串
+pub(super) fn mask_all(mask: &Masker, v: &mut Value) {
+    match v {
+        Value::String(s) => *s = mask.editable(s),
+        Value::Array(a) => a.iter_mut().for_each(|v| mask_all(mask, v)),
+        Value::Object(o) => o.values_mut().for_each(|v| mask_all(mask, v)),
+        _ => {}
+    }
+}
+
 /// 遮蔽流程裡的名稱與文字
 fn def_view(mask: &Masker, def: &FlowDef) -> OpResult {
-    fn walk(mask: &Masker, v: &mut Value) {
-        match v {
-            Value::String(s) => *s = mask.editable(s),
-            Value::Array(a) => a.iter_mut().for_each(|v| walk(mask, v)),
-            Value::Object(o) => o.values_mut().for_each(|v| walk(mask, v)),
-            _ => {}
-        }
-    }
     let mut v = to_value(def)?;
-    walk(mask, &mut v);
+    mask_all(mask, &mut v);
     Ok(v)
 }
 
 /// 遮蔽過的流程送回遮蔽的記號時拒絕
-fn check_masked(mask: &Masker, old: &FlowDef, new: &FlowDef) -> std::result::Result<(), String> {
+pub(super) fn check_masked(mask: &Masker, old: &FlowDef, new: &FlowDef) -> std::result::Result<(), String> {
     let text = |d: &FlowDef| serde_json::to_string(d).map_err(|e| internal(Error::new(e.to_string())));
     mask.check_edit(&text(old)?, &text(new)?)
 }
@@ -930,13 +932,14 @@ pub(super) fn run(ctx: &Context, mask: &Masker, a: &FlowById) -> OpResult {
     to_value(RunDetail {
         run: run_view(&st, mask, &row, mask.editable(&row.text)),
         def: def_view(mask, &run.def)?,
+        rev: super::flow_edit::rev_of(&row.name, &run.def),
         steps,
         ended: run.ended,
     })
 }
 
 /// 流程用到的 Agent 都存在
-fn check_agents(cfg: &Config, def: &FlowDef) -> std::result::Result<(), String> {
+pub(super) fn check_agents(cfg: &Config, def: &FlowDef) -> std::result::Result<(), String> {
     for n in &def.nodes {
         if let Some(a) = n.agents.iter().find(|a| !cfg.agents.contains_key(a.as_str())) {
             return Err(format!(
@@ -951,25 +954,75 @@ fn check_agents(cfg: &Config, def: &FlowDef) -> std::result::Result<(), String> 
 
 pub(super) fn save(ctx: &Context, mask: &Masker, actor: &Username, a: &FlowSave) -> OpResult {
     let (cfg, st) = (load_cfg(ctx)?, store(ctx)?);
-    let old = match (a.id, a.rev) {
+    let (old, was) = match (a.id, a.rev) {
         (Some(id), Some(rev)) => {
-            check_masked(mask, &find(&st, id_i64(id))?.def, &a.def)?;
-            Some((id_i64(id), id_i64(rev)))
+            let was = find(&st, id_i64(id))?.def;
+            check_masked(mask, &was, &a.def)?;
+            (Some((id_i64(id), id_i64(rev))), Some(was))
         }
-        (None, None) => None,
+        (None, None) => (None, None),
         _ => return Err("id and rev go together".into()),
     };
-    a.def.check()?;
-    check_agents(&cfg, &a.def)?;
-    let def = to_value(&a.def)?.to_string();
+    let new = crate::flow_edit::authored(was.as_ref(), &a.def);
+    new.check()?;
+    check_agents(&cfg, &new)?;
+    let def = to_value(&new)?.to_string();
     audit_first(
         ctx,
         EVENT,
         Some(actor),
         json!({"action": if old.is_some() { "edit" } else { "add" }, "flow": old.map(|o| o.0), "sha256": sha(&def),
-               "steps": a.def.nodes.len(), "loosening": true}),
+               "steps": new.nodes.len(), "loosening": true}),
     )?;
-    let (id, rev) = st.flow_save(old, a.name.as_str(), &a.def).map_err(|e| e.0)?;
+    let (id, rev) = st.flow_save(old, a.name.as_str(), &new, None).map_err(|e| e.0)?;
+    Ok(json!({"id": id, "rev": rev}))
+}
+
+/// 目前的與留著的舊版，新的在前；每一版列出和前一版差在哪裡
+pub(super) fn versions(ctx: &Context, mask: &Masker, a: &FlowById) -> OpResult {
+    let st = store(ctx)?;
+    let mut all = vec![find(&st, id_i64(a.id))?];
+    all.extend(st.flow_versions(id_i64(a.id)).map_err(internal)?);
+    let view = |(i, f): (usize, &crate::tasks::flows::Flow)| {
+        let mut changes = Vec::new();
+        if let Some(old) = all.get(i + 1) {
+            if old.name != f.name {
+                changes.push(format!("renamed the flow to {:?}", f.name));
+            }
+            changes.extend(crate::flow_edit::changes(&old.def, &f.def, false));
+        }
+        FlowVersion {
+            rev: f.rev.max(0) as u64,
+            name: mask.field(&f.name),
+            saved_ms: f.updated_ms,
+            agent: f.agent.clone(),
+            changes: changes.iter().map(|c| mask.field(c)).collect(),
+        }
+    };
+    to_value(all.iter().enumerate().map(view).collect::<Vec<_>>())
+}
+
+/// 換回舊的一版：存成新的一版，所以換錯了也換得回來
+pub(super) fn restore(ctx: &Context, actor: &Username, a: &FlowRestore) -> OpResult {
+    let (cfg, st) = (load_cfg(ctx)?, store(ctx)?);
+    let (id, to) = (id_i64(a.id), id_i64(a.to));
+    let old = st
+        .flow_versions(id)
+        .map_err(internal)?
+        .into_iter()
+        .find(|f| f.rev == to);
+    let old = old.ok_or_else(|| format!("version {to} of this flow does not exist"))?;
+    old.def.check()?;
+    check_agents(&cfg, &old.def)?;
+    audit_first(
+        ctx,
+        EVENT,
+        Some(actor),
+        json!({"action": "restore", "flow": id, "to": to, "steps": old.def.nodes.len(), "loosening": true}),
+    )?;
+    let (id, rev) = st
+        .flow_save(Some((id, id_i64(a.rev))), &old.name, &old.def, None)
+        .map_err(|e| e.0)?;
     Ok(json!({"id": id, "rev": rev}))
 }
 
@@ -1016,14 +1069,21 @@ pub(super) fn begin(ctx: &Context, actor: &Username, a: &FlowStart) -> OpResult 
 pub(super) fn act(ctx: &Context, mask: &Masker, actor: &Username, a: &FlowAct) -> OpResult {
     let st = store(ctx)?;
     let id = id_i64(a.id);
-    let (_, run) = find_run(&st, id)?;
-    let (action, node) = match &a.act {
+    let (row, run) = find_run(&st, id)?;
+    let act = match &a.act {
+        FlowDo::Edit { def, rev } => &FlowDo::Edit {
+            rev: rev.clone(),
+            def: crate::flow_edit::authored(Some(&run.def), def),
+        },
+        other => other,
+    };
+    let (action, node) = match act {
         FlowDo::Decide { node, yes, .. } => (if *yes { "yes" } else { "no" }, Some(node)),
         FlowDo::Retry { node } => ("retry", Some(node)),
         FlowDo::Jump { to, .. } => ("jump", Some(to)),
         FlowDo::Stop {} => ("stop", None),
         FlowDo::Resume {} => ("resume", None),
-        FlowDo::Edit { def } => {
+        FlowDo::Edit { def, .. } => {
             check_masked(mask, &run.def, def)?;
             def.check()?;
             check_agents(&load_cfg(ctx)?, def)?;
@@ -1031,28 +1091,33 @@ pub(super) fn act(ctx: &Context, mask: &Masker, actor: &Username, a: &FlowAct) -
         }
     };
     // 先試一次：做不到的不記成做了
-    apply(&mut run.clone(), &a.act).map_err(|e| mask.field(&e.0))?;
+    apply(&mut run.clone(), &row.name, act).map_err(|e| mask.field(&e.0))?;
     audit_first(
         ctx,
         EVENT,
         Some(actor),
         json!({"action": action, "id": id, "step": node.map(|n| n.as_str()),
-               "loosening": !matches!(a.act, FlowDo::Stop {})}),
+               "loosening": !matches!(act, FlowDo::Stop {})}),
     )?;
-    let chats = update(&st, id, |r| apply(r, &a.act)).map_err(|e| mask.field(&e.0))?;
+    let chats = update(&st, id, |r| apply(r, &row.name, act)).map_err(|e| mask.field(&e.0))?;
     for c in &chats {
         chat::stop(c, Some(STOPPED));
     }
-    for c in &chats {
-        // 等配額、等核准的對話沒有回合可停：之後也不能自己接續
-        st.quota_wait_remove(c).map_err(internal)?;
-        st.chat_clear_session(c).map_err(internal)?;
-    }
+    rest(&st, &chats).map_err(internal)?;
     Ok(json!({}))
 }
 
+/// 停止的流程的對話：等配額、等核准的沒有回合可停，之後也不能自己接續
+pub(super) fn rest(store: &Store, chats: &[String]) -> Result<()> {
+    for c in chats {
+        store.quota_wait_remove(c)?;
+        store.chat_clear_session(c)?;
+    }
+    Ok(())
+}
+
 /// 套用動作；回傳要停止的對話
-fn apply(r: &mut Run, act: &FlowDo) -> Result<Vec<String>> {
+fn apply(r: &mut Run, name: &str, act: &FlowDo) -> Result<Vec<String>> {
     let now = time::now_ms();
     match act {
         FlowDo::Decide { node, yes, note } => r.decide(node.as_str(), *yes, note.as_str().trim(), now)?,
@@ -1060,49 +1125,57 @@ fn apply(r: &mut Run, act: &FlowDo) -> Result<Vec<String>> {
         FlowDo::Jump { node, to } => r.jump(node.as_ref().map(|n| n.as_str()), to.as_str(), now)?,
         FlowDo::Stop {} => return r.stop(),
         FlowDo::Resume {} => r.resume(now)?,
-        FlowDo::Edit { def } => r.edit(def.clone(), now)?,
+        FlowDo::Edit { def, rev } => {
+            // 開著編輯時 Agent 可能改過同一次執行：不蓋掉
+            if rev.as_str() != super::flow_edit::rev_of(name, &r.def) {
+                return Err(Error::new(
+                    "this flow was changed or removed in the meantime; reload it",
+                ));
+            }
+            r.edit(def.clone(), now)?
+        }
     }
     Ok(Vec::new())
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::chat::tests::{Fake, SERIAL, events, fake, new_chat, session_of, settle as finish, turn};
     use super::super::services::TEST_READY;
     use super::*;
 
     /// 等到測試放行 (`$ARGS.go`) 才結束的回合
-    const WAIT: &str = r#"echo '{"type":"system","subtype":"init"}'
+    pub const WAIT: &str = r#"echo '{"type":"system","subtype":"init"}'
 while [ ! -e "$ARGS.go" ]; do sleep 0.02; done
 rm "$ARGS.go"
 echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"result":"done"}'"#;
 
-    fn open(f: &Fake) -> Store {
+    pub fn open(f: &Fake) -> Store {
         Store::open(&f.ctx.home).unwrap()
     }
 
-    fn actor() -> Username {
+    pub fn actor() -> Username {
         Username::parse("puck").unwrap()
     }
 
-    fn mask() -> Masker {
+    pub fn mask() -> Masker {
         Masker::new(&["topsecretvalue".into()])
     }
 
-    fn node(id: &str, agents: &[&str], outcomes: &[&str]) -> Value {
+    pub fn node(id: &str, agents: &[&str], outcomes: &[&str]) -> Value {
         json!({"id": id, "name": format!("step {id}"), "agents": agents, "text": format!("do {id}"),
                "outcomes": outcomes, "need": null, "all": false, "fresh": !outcomes.is_empty(), "x": 0, "y": 0})
     }
 
     /// dev → review (退回 dev) → 你 → 結束
-    fn flow() -> Value {
+    pub fn flow() -> Value {
         json!({"start": "dev", "max_runs": 3,
             "nodes": [node("dev", &["main"], &[]), node("review", &["main"], &["ok", "back"]), node("me", &[], &[])],
             "edges": [{"from": "dev", "to": "review", "when": null}, {"from": "review", "to": "dev", "when": "back"},
                       {"from": "review", "to": "me", "when": "ok"}, {"from": "me", "to": "end", "when": null}]})
     }
 
-    fn save_def(f: &Fake, id: Option<(i64, i64)>, def: Value) -> OpResult {
+    pub fn save_def(f: &Fake, id: Option<(i64, i64)>, def: Value) -> OpResult {
         let mut v = json!({"name": "標準", "def": def});
         if let Some((id, rev)) = id {
             (v["id"], v["rev"]) = (json!(id), json!(rev));
@@ -1110,7 +1183,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         save(&f.ctx, &mask(), &actor(), &serde_json::from_value(v).unwrap())
     }
 
-    fn start_run(f: &Fake, def: Value) -> i64 {
+    pub fn start_run(f: &Fake, def: Value) -> i64 {
         TEST_READY.set(true);
         f.ctx.cfg.save(&f.ctx.home).unwrap();
         let id = save_def(f, None, def).unwrap()["id"].as_i64().unwrap();
@@ -1118,24 +1191,24 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         begin(&f.ctx, &actor(), &a).unwrap()["id"].as_i64().unwrap()
     }
 
-    fn do_act(f: &Fake, id: i64, act_on: Value) -> OpResult {
+    pub fn do_act(f: &Fake, id: i64, act_on: Value) -> OpResult {
         let a = serde_json::from_value(json!({"id": id, "do": act_on})).unwrap();
         act(&f.ctx, &mask(), &actor(), &a)
     }
 
-    fn state(f: &Fake, id: i64) -> Run {
+    pub fn state(f: &Fake, id: i64) -> Run {
         open(f).flow_run(id).unwrap().unwrap().1
     }
 
     /// 開始排入的回合，回傳進行中的對話
-    fn next_chat(f: &Fake, id: i64) -> String {
+    pub fn next_chat(f: &Fake, id: i64) -> String {
         threads::tick(&f.ctx);
         let r = state(f, id);
         let (_, s) = r.going().next().expect("a turn started");
         s.chat.clone().unwrap()
     }
 
-    fn give(f: &Fake, session: &str, a: Value) -> Result<Value> {
+    pub fn give(f: &Fake, session: &str, a: Value) -> Result<Value> {
         let ip = crate::agents::ip_of(&f.cfg.environments, "default")
             .unwrap()
             .to_string();
@@ -1147,22 +1220,25 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         tool(&open(f), &f.ctx.home, &f.cfg, &from, a)
     }
 
-    fn end(f: &Fake, chat: &str) {
+    pub fn end(f: &Fake, chat: &str) {
         std::fs::write(format!("{}.go", f.args.display()), "").unwrap();
         finish(f, chat);
     }
 
     /// 一個步驟交出結果並結束
-    fn play(f: &Fake, id: i64, a: Value) -> String {
+    pub fn play(f: &Fake, id: i64, a: Value) -> String {
         let chat = next_chat(f, id);
         give(f, &session_of(&chat), a).unwrap();
         end(f, &chat);
         chat
     }
 
-    fn notices(f: &Fake) -> Vec<String> {
+    pub fn notices(f: &Fake) -> Vec<String> {
         let all = open(f).notices(50).unwrap();
-        all.into_iter().filter(|n| n.kind == EVENT).map(|n| n.text).collect()
+        all.into_iter()
+            .filter(|n| n.kind == EVENT || n.kind == crate::tasks::FLOW_EDIT_NOTICE)
+            .map(|n| n.text)
+            .collect()
     }
 
     /// 走完一個迴圈：結果交給下一步、退回時接續同一段對話、審查每次重開、人審後完成並封存
@@ -1497,18 +1573,22 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
 
     /// 以 miranda 的請求呼叫 `start_flow`
     fn ask(f: &Fake, session: &str, a: Value) -> Value {
+        ask_op(f, "start_flow", session, a)
+    }
+
+    pub fn ask_op(f: &Fake, op: &str, session: &str, a: Value) -> Value {
         let env = Env {
             home: Some(f.ctx.home.clone()),
             ..Default::default()
         };
         let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
-        let line = json!({"id": 1, "op": "start_flow", "agent": "main", "session": session, "source": ip, "args": a});
+        let line = json!({"id": 1, "op": op, "agent": "main", "session": session, "source": ip, "args": a});
         let out = super::super::daemon::handle_line(&open(f), &env, line.to_string().as_bytes()).unwrap();
         serde_json::from_str(&out).unwrap()
     }
 
     /// 一段回合進行中的對話、存起來的流程
-    fn host_chat(f: &Fake, def: Value) -> (Chat, String, i64) {
+    pub fn host_chat(f: &Fake, def: Value) -> (Chat, String, i64) {
         TEST_READY.set(true);
         f.ctx.cfg.save(&f.ctx.home).unwrap();
         let flow = save_def(f, None, def).unwrap()["id"].as_i64().unwrap();
@@ -1518,7 +1598,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         (c, session, flow)
     }
 
-    fn one_step() -> Value {
+    pub fn one_step() -> Value {
         json!({"start": "a", "max_runs": 1, "nodes": [node("a", &["main"], &[])],
                "edges": [{"from": "a", "to": "end", "when": null}]})
     }
@@ -1533,12 +1613,12 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         r["result"]["pending_approval"].as_i64().expect(&found)
     }
 
-    fn approve(f: &Fake, id: i64) -> Result<Option<String>> {
+    pub fn approve(f: &Fake, id: i64) -> Result<Option<String>> {
         open(f).decide(id, true).unwrap();
         super::super::envs::apply_approval(&f.ctx, &open(f), id)
     }
 
-    fn runs(f: &Fake) -> Vec<RunRow> {
+    pub fn runs(f: &Fake) -> Vec<RunRow> {
         open(f).flow_runs().unwrap()
     }
 
