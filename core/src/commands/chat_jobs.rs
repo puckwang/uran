@@ -192,11 +192,6 @@ fn evaluated(args: &str) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
-fn is_shell(args: &str) -> bool {
-    let program = args.split(' ').next().unwrap_or_default();
-    ["sh", "bash", "zsh"].contains(&program.rsplit('/').next().unwrap_or_default())
-}
-
 /// 還沒遮蔽的 [`ChatJob`]
 #[derive(Debug, Clone, PartialEq)]
 struct Job {
@@ -259,7 +254,7 @@ fn turn_jobs(s: &Snapshot, session: &str, seconds: &dyn Fn(u64) -> u64) -> Vec<J
         .collect();
     s.procs
         .iter()
-        .filter(|(pid, p)| turn.contains(&p.ppid) && !turn.contains(pid) && is_shell(&p.args))
+        .filter(|(pid, p)| turn.contains(&p.ppid) && !turn.contains(pid) && chat::is_shell(&p.args))
         .filter_map(|(pid, p)| {
             let (ran, seconds) = (evaluated(&p.args), seconds(p.start));
             (ran.is_some() || seconds >= SETTLED).then(|| Job {
@@ -434,7 +429,7 @@ pub(super) fn log(ctx: &Context, mask: &Masker, a: &ChatJobRead) -> OpResult {
     // 先遮蔽再截斷：秘密不會被切成兩半而漏掉。在容器內就截斷的，開頭不完整的一行不要
     let short = out.len() >= READ_LOG;
     let text = String::from_utf8_lossy(if short { after_break(&out) } else { &out });
-    let text = mask.editable(&plain(&text));
+    let text = mask.stored(&plain(&text));
     let (text, cut) = tail(&text);
     let total = text.lines().count();
     let skip = total.saturating_sub(a.lines as usize);
@@ -523,6 +518,8 @@ mod tests {
             format!("/bin/bash -c source /x 2>/dev/null || true && eval '{c}' < /dev/null && pwd -P >| /tmp/c ")
         };
         let (test, wait, theirs) = (run("npm test   -- --watch"), run("make"), run("other"));
+        // 輸出經過遮蔽的：shell 與轉送輸出的子程序在遮蔽程序之下
+        let masked = format!("/usr/bin/python3 -I /opt/uran/hooks/mask-secrets.py {wait} C.UTF-8");
         let text = output(
             &[
                 (1, 0, 1, 1, "tini"),
@@ -531,7 +528,9 @@ mod tests {
                 (12, 11, 12, 200, "node /opt/mcp.js"),
                 (13, 11, 13, 5050, &test),
                 (14, 13, 13, 5051, "npm test"),
-                (15, 11, 15, 9000, &wait),
+                (15, 11, 15, 9000, &masked),
+                (18, 15, 15, 9001, &masked),
+                (19, 15, 15, 9002, &wait),
                 (16, 11, 16, 10000, "/bin/sh -c /etc/hook"),
                 (17, 11, 17, 300, "sh -c sleep 9"),
                 (20, 1, 20, 100, &other),
@@ -758,7 +757,7 @@ mod tests {
         fn background_programs_are_listed_read_and_stopped() {
             let f = Fake::new();
             assert!(f.jobs().is_empty());
-            let echo = "seq 30; printf '\\033[32msekrit-value-123\\033[0m\\n'; sleep 300 & wait";
+            let echo = "seq 30; printf '\\033[32msekrit-value-123\\033[0m 73656b7269742d76616c75652d313233\\n'; sleep 300 & wait";
             assert!(f.bg(&["start", "web", "--", "sh", "-c", echo]));
             assert!(f.bg_as("someone", &["start", "api", "--", "sleep", "300"]));
             let jobs = f.jobs();
@@ -774,7 +773,10 @@ mod tests {
             let log = |name: &str, lines: u64| f.call("chats.job_log", json!({"name": name, "lines": lines}));
             let v = log("web", 2);
             assert_eq!(v["result"]["text"].as_str().unwrap().lines().next(), Some("30"), "{v}");
-            assert!(v["result"]["text"].as_str().unwrap().ends_with("[secret]"), "{v}");
+            assert!(
+                v["result"]["text"].as_str().unwrap().ends_with("\n[secret] [secret]"),
+                "{v}"
+            );
             assert_eq!(v["result"]["more"], true);
             assert_eq!(log("web", 500)["result"]["more"], false);
             assert_eq!(error(&log("api", 2)), GONE);

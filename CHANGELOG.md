@@ -56,6 +56,10 @@
 - agent image 少了約 1.6 GB
 - 設定裡有、還沒安裝的環境元件由 uran 在背景安裝，環境頁顯示進度；`uran start --rebuild` 也更新 Playwright 的 Chromium
 - 版本頁與 `uran status` 不再列 Playwright、Chromium 的版本，改在環境頁看
+- 遮蔽給 Agent 的 secret 時認得更多寫法。連線字串與一般密碼仍只比對整串，避免誤遮。見[秘密的比對](docs/security.md#秘密的比對)
+    - 像亂數的 token 只印出一段 (連續 8 個英數字) 也換掉
+    - 插入空白或換行、`xxd` 與 `od` 的版面、`\xNN`、大小寫轉換、反轉、base32 等也換掉
+- push 與留言的秘密掃描也認得 `user:token` 的 base64，與像亂數的 token 連續 20 個字元以上
 
 ### Fixed
 - `uran config set web.chat_images false` 會失敗，現在可以關閉
@@ -67,6 +71,9 @@
     - 已經有人決定的核准仍佔用每小時的喚醒次數
 - 主對話想核准而不能時 (例如模型不是 Opus)，你會收到原因，稽核也記下
 - `uran stop` 或重開機後，`uran start` 有時失敗並顯示 `dependency miranda failed to start`：miranda 的容器再次啟動時，`/tmp` 變成不可寫
+- Bash 指令失敗時，輸出中的 secret 會原樣交給模型，也會存進 Claude Code 的 transcript。改為先遮蔽再交給 Claude Code
+- secret 以 base64 印出時，結尾留下 `Q=` 這類殘餘
+- WebUI、對話與 log 只遮蔽原文，沒有遮蔽 hex 與 base64 的寫法
 
 ## [0.8.0] - 2026-12-25
 

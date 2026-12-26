@@ -141,7 +141,7 @@ pub(super) fn log(
     let (lines, cut) = transcript::tail_lines(&claude, id.as_str())
         .map_err(|e| mask.field(&e.0))?
         .ok_or("the conversation is no longer on this machine")?;
-    let (events, dropped) = log_events(&lines, &|s| mask.editable(s));
+    let (events, dropped) = log_events(&lines, &|s| mask.stored(s));
     Ok(RemoteLog {
         title: mask.field(&transcript::first_prompt(&claude, id.as_str()).unwrap_or_default()),
         last_ms,

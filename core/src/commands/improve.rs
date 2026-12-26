@@ -394,7 +394,7 @@ pub(super) fn propose(
         ));
     }
     // 單行純文字：移除看不見的字元、遮蔽已登記的秘密
-    let line = |field: &str, s: &str| clean_line(s, MAX_TEXT, field).map(|s| chat::mask().editable(&s));
+    let line = |field: &str, s: &str| clean_line(s, MAX_TEXT, field).map(|s| chat::mask().stored(&s));
     let a = LessonArgs {
         lesson: line("lesson", &a.lesson)?,
         reason: line("reason", &a.reason)?,

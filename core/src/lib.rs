@@ -18,6 +18,7 @@ mod flow_edit;
 pub mod github;
 pub mod home;
 pub mod lock;
+pub mod mask;
 pub mod migrations;
 pub mod notices;
 pub mod permits;

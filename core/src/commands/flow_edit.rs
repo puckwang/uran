@@ -324,7 +324,7 @@ pub(super) fn tool(store: &Store, env: &Env, from: &Origin, a: Value) -> Result<
     }
     def.check().map_err(Error::new)?;
     flows::check_agents(&cfg, &def).map_err(Error::new)?;
-    let reason = crate::tasks::clean_line(&mask.editable(&reason), MAX_REASON, "reason")?;
+    let reason = crate::tasks::clean_line(&mask.stored(&reason), MAX_REASON, "reason")?;
     if def == old.def && name.as_str() == old.name {
         return Err(Error::new("nothing would change"));
     }

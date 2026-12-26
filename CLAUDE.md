@@ -28,6 +28,7 @@
         - `sca.rs`：套件檢查 (呼叫 cressida、依 `[sca]` 判斷要提醒或核准，核准摘要與通知的文字)
         - `static_scan.rs`：自動靜態掃描的結果 (驗證 oberon 的回報，核准摘要與通知的文字)
         - `tasks.rs`：Task List 與核准 (SQLite)；`schedules.rs`：排程的資料表與規則；`flows.rs`：流程的規則與資料表；`flow_edit.rs`：Agent 改流程的規則 (套用修改、哪些算放寬、改了什麼；說明由 WebUI 的 `lib/flowChange.ts` 翻譯，樣本共用 `tests/fixtures/flow_changes.json`)；`handoffs.rs`：交接檔案的資料表；`uploads.rs`：附加檔案的資料表；`confirmations.rs`：待確認的資料表與規則；`improve.rs`：自我改善的資料表；`engine.rs`：容器引擎偵測與 compose 指令；`lock.rs`：全域鎖；`audit.rs`：主機端稽核；`time.rs`
+        - `mask.rs`：找出文字中已設定的秘密 (WebUI 與存檔的遮蔽、留言比對、push 的指紋)；哪些值比對片段與 `runtime/config/hooks/mask-secrets.py` 相同，改時兩邊一起改
         - `sanitize.rs`：代 agent 發出 GitLab 留言前的清洗 (秘密比對、quick actions、圖片與 HTML、mention 白名單)
         - `approval_text.rs`：核准摘要的格式 (WebUI 的 `lib/approvalText.ts` 依它拆欄位，樣本共用 `tests/fixtures/approvals.json`；改格式時兩邊一起改)
         - `notices.rs`：bot 在 GitLab 上的固定通知 (只含數字；之後要改語言只改這裡)
