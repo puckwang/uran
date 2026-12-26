@@ -1113,7 +1113,7 @@ test("總覽的自訂：隱藏、加回、大小、排序存在這個瀏覽器�
   await expect(alerts.locator(".skipped")).toContainText("訂閱配額");
   await page.reload();
   await bell.click();
-  await expect(alerts).toContainText("Playwright、Chromium 已安裝");
+  await expect(alerts).toContainText("系統套件或 Chromium 已安裝");
   await expect(alerts.locator(".bell-list li:not(.skipped)").filter({ hasText: "訂閱配額" })).toHaveCount(0);
   await alerts.getByText(/^已略過 1 項/).click();
   await alerts.getByRole("button", { name: "還原" }).click();
