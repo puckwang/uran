@@ -35,6 +35,7 @@ const ROUTES = [
   "#/settings/permissions",
   "#/settings/rules",
   "#/settings/db",
+  "#/settings/features",
   "#/settings/webui",
   "#/settings/network",
   "#/settings/packages",
@@ -1343,7 +1344,7 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   // 預設為一般
   await expect(page).toHaveURL(/#\/settings\/general$/);
   const sub = page.getByRole("navigation", { name: "設定" });
-  await expect(sub.getByRole("link")).toHaveText(["一般", "工作模式", "任務佇列", "Agent 共用設定", "GitLab", "MR、Issue", "Push 與留言", "GitHub", "權限", "內建規則", "資料庫", "WebUI", "網路白名單", "套件白名單", "私有 registry", "管理 Agent", "管理環境", "Secret", "Claude", "維護", "版本"]);
+  await expect(sub.getByRole("link")).toHaveText(["一般", "功能", "工作模式", "任務佇列", "Agent 共用設定", "GitLab", "MR、Issue", "Push 與留言", "權限", "內建規則", "WebUI", "網路白名單", "套件白名單", "私有 registry", "管理 Agent", "管理環境", "Secret", "Claude", "維護", "版本"]);
   await expect(sub.getByRole("link", { name: "一般" })).toHaveAttribute("aria-current", "page");
   // 不提 CLI 指令、設定鍵與級別
   await expect(page.locator("main")).not.toContainText(/uran (?=[a-z])/);
@@ -1586,13 +1587,13 @@ test("高度與垂直置中：輸入框、下拉、按鈕、開關 32px；同一
   await expectClean(page, w);
 });
 
-test("Secret：只寫、不回填、不顯示輸入的值；只有 5 個名稱", async ({ page }) => {
+test("Secret：只寫、不回填、不顯示輸入的值；只有 4 個名稱 (沒開 GitHub 時不列它的)", async ({ page }) => {
   const w = await watch(page);
   await login(page);
   await page.goto("/#/settings/secrets");
   await expect(page.locator("main h1")).toHaveText("設定");
   const rows = page.locator(".frow");
-  await expect(rows.locator(".frow-k")).toHaveText([/^anthropic-api-key/, /^claude-oauth-token/, /^github/, /^gitlab-bot-token/, /^github-app-key/]);
+  await expect(rows.locator(".frow-k")).toHaveText([/^anthropic-api-key/, /^claude-oauth-token/, /^github/, /^gitlab-bot-token/]);
   await expect(page.locator("main")).not.toContainText("web-password");
   await expect(page.locator("main")).not.toContainText("db-password");
   const gh = page.getByLabel("github", { exact: true });
@@ -1600,7 +1601,7 @@ test("Secret：只寫、不回填、不顯示輸入的值；只有 5 個名稱",
   await expect(gh).toHaveAttribute("placeholder", "輸入新值");
   await expect(gh).toHaveValue("");
   await expect(page.getByLabel("claude-oauth-token")).toHaveAttribute("placeholder", "輸入新值以更換");
-  await expect(rows.locator(".sec-at")).toHaveText(["未設定", /^設定於 \d{4}-\d{2}-\d{2}$/, "未設定建立 token", /^設定於 \d{4}-\d{2}-\d{2}建立 token$/, "未設定"]);
+  await expect(rows.locator(".sec-at")).toHaveText(["未設定", /^設定於 \d{4}-\d{2}-\d{2}$/, "未設定建立 token", /^設定於 \d{4}-\d{2}-\d{2}建立 token$/]);
   const save = page.locator(".savebar").getByRole("button", { name: "儲存" });
   await expect(save).toBeDisabled();
   // 前端檢查
@@ -1716,26 +1717,31 @@ test("設定：GitLab 的相關 MR 上限 (說明、伺服器拒絕範圍外的�
   await expectClean(page, w);
 });
 
-test("設定 → 資料庫：轉送到主機 (預設關閉；db 停用時不能開始；暫時、永久要確認；停用 db 一併移除)", async ({ page }) => {
+test("設定 → 資料庫：轉送到主機 (預設關閉；db 關著時不顯示；暫時、永久要確認；停用 db 一併移除)", async ({ page }) => {
   const w = await watch(page);
   await login(page);
   await page.goto("/#/settings/db");
   const card = page.getByRole("region", { name: "轉送到主機" });
-  // 預設關閉：沒有轉送中的項目、port 預設 15432；db 停用時按鈕停用
+  // 預設關閉：沒有轉送的設定，連到「功能」開啟
+  await expect(card).toHaveCount(0);
+  const save = page.locator(".savebar").getByRole("button", { name: "儲存" });
+  const toggle = async () => {
+    await page.goto("/#/settings/features");
+    await page.getByRole("switch", { name: "資料庫" }).click();
+    await save.click();
+    await expect(save).toBeDisabled();
+    // 儲存中按鈕也停用：等存好 (沒有未儲存的變更) 才換頁
+    await expect(page.locator(".savebar-n")).toHaveText("");
+  };
+  await page.getByRole("region", { name: "狀態" }).getByRole("link", { name: "設定 → 功能" }).click();
+  await toggle();
+  await page.getByRole("navigation", { name: "設定" }).getByRole("link", { name: "資料庫" }).click();
   await expect(card.getByLabel("主機 port")).toHaveValue("15432");
-  await expect(card.getByLabel("主機 port")).toBeDisabled();
-  await expect(card.getByRole("button", { name: "暫時轉送" })).toBeDisabled();
-  await expect(card.getByRole("button", { name: "永久轉送" })).toBeDisabled();
   await expect(card).not.toContainText("轉送中");
   // 說明在 ⓘ，不顯示密碼
   await card.getByRole("button", { name: "說明" }).hover();
   await expect(page.locator(".tip-layer")).toContainText("uran db url");
   await expect(card).not.toContainText("password");
-  // 啟用 db
-  const save = page.locator(".savebar").getByRole("button", { name: "儲存" });
-  await page.getByRole("switch", { name: "啟用" }).click();
-  await save.click();
-  await expect(save).toBeDisabled();
   // port 檢查
   await card.getByLabel("主機 port").fill("22");
   await card.getByRole("button", { name: "暫時轉送" }).click();
@@ -1763,13 +1769,11 @@ test("設定 → 資料庫：轉送到主機 (預設關閉；db 停用時不能�
   await page.goto("/#/environments");
   await expect(page.locator("main")).not.toContainText("127.0.0.1:15432");
   // 停用 db：永久轉送一併移除
+  await toggle();
+  await toggle();
   await page.goto("/#/settings/db");
-  await page.getByRole("switch", { name: "啟用" }).click();
-  await save.click();
-  await expect(page.locator(".savebar-n")).toHaveText("");
-  await page.reload();
-  await expect(page.getByRole("region", { name: "轉送到主機" }).getByLabel("主機 port")).toBeDisabled();
-  await expect(page.getByRole("region", { name: "轉送到主機" }).locator(".env-period")).toHaveCount(0);
+  await expect(card.getByLabel("主機 port")).toBeVisible();
+  await expect(card.locator(".env-period")).toHaveCount(0);
   await expectClean(page, w);
 });
 
@@ -1813,8 +1817,6 @@ test("設定：版本唯讀，agent image 過舊時顯示天數", async ({ page 
   await expect(row("Claude Code").locator(".tag")).toHaveText("新版 2.1.353");
   await expect(row("Claude Code").getByRole("button", { name: "更新" })).toBeVisible();
   await expect(row("上次檢查新版")).toContainText(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
-  await expect(row("Playwright")).toContainText("1.65.1");
-  await expect(row("Chromium")).toContainText("—");
   await expect(row("Agent image").locator(".tag")).toHaveText("建議重建");
   await expect(row("Agent image").locator("[data-tip]")).toHaveAttribute("data-tip", /已安裝 9 天/);
   await expect(row("Agent image")).toContainText("uran start --rebuild");

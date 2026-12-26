@@ -420,6 +420,7 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^there are already ([0-9]+) schedules; remove some first$/, (m) => `排程已達上限 (${m[1]} 個)：先刪除一些`],
   [/^schedule ([0-9]+) does not exist$/, () => "排程已不存在 (可能已執行或刪除)：重新整理"],
   [/^schedule [0-9]+: a watch only starts when a merge request changes$/, () => "盯 MR 只在 MR 有變動時開始"],
+  [/^this feature is off \((flows|schedules)\.enabled = false\); .*$/, (m) => `${m[1] === "flows" ? "流程" : "排程"}沒有開啟：到「設定 → 功能」開啟`],
   [/^schedule [0-9]+: enable it first$/, () => "先啟用再執行"],
   [/^schedule [0-9]+: it is (not|already) active$/, (m) => (m[1] === "not" ? "已經是暫停" : "已經是啟用中")],
   [/^schedule [0-9]+: its chat waits for an approval; the wake starts after it is decided$/, () => "這段對話還在等核准：決定後才會喚醒"],

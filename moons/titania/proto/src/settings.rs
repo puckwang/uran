@@ -62,6 +62,8 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("updates.check", Kind::Bool),
     ("agent.prevent_sleep", Kind::Bool),
     ("agent.remote_control", Kind::Bool),
+    ("flows.enabled", Kind::Bool),
+    ("schedules.enabled", Kind::Bool),
     ("gitlab.enabled", Kind::Bool),
     ("gitlab.url", Kind::Text),
     ("gitlab.trigger_users", Kind::List),

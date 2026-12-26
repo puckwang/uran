@@ -71,6 +71,25 @@
 - `network_paused` (預設 空)：`network` 中暫停的項目 (原樣比對)，以 `uran network pause|resume` 修改；不寫進 egress 的白名單
 - `package.npm`、`package.nuget`、`package.pypi`：套件白名單，以 [`uran package`](cli/policy.md) 修改
 
+## 功能
+
+基本功能 (對話、任務、核准、待確認、用量、稽核) 一律可用。其他功能預設關閉，在 WebUI「設定 → 功能」或以 `uran config set` 開啟：
+
+| 功能 | 鍵 | 生效 | 關閉時 |
+|---|---|---|---|
+| [流程](web/flows.md) | `flows.enabled` | 立即 | 不能新增、修改與開始流程，agent 看不到 `start_flow`；進行中的執行停在目前的步驟，重新開啟後接著做，仍可停止 |
+| [排程](web/schedules.md) | `schedules.enabled` | 立即 | 定期排程與盯 MR 不執行也不能新增；仍可看清單、暫停與刪除。對話的稍後喚醒照常 |
+| [GitLab](gitlab/README.md) | `gitlab.enabled` | `uran start` | 不啟動 connector，任務佇列不輪詢 |
+| [GitHub](github/README.md) | `github.enabled` | `uran start` | 不啟動 connector |
+| [資料庫](#db) | `db.enabled` | `uran start` | 移除 db 容器，保留資料 |
+| [遠端控制](cli/agents.md#remote-control) | `agent.remote_control` | 約 5 秒內 | 所有 Agent 都不能用，見[下方](#agent) |
+
+- 關閉的功能在 WebUI 沒有頁面、選單與設定，直接開網址時說明沒有開啟。資料都保留
+- 開啟流程、排程、遠端控制要 `--yes`：Agent 的回合之後會自己開始，或可從其他裝置操作
+- GitLab 要先填網址、Bot 帳號與專案 (或群組)，GitHub 要先填 App ID 與 Repo (或擁有者)，才能開啟
+- 重新開啟排程時，關閉期間錯過的依[錯過](web/schedules.md#錯過)的規則處理；盯的 MR 在關閉期間的變動一起比對
+- **升級**：從沒有這些開關的版本升級時，已有流程或定期排程、盯 MR 的保持開啟，遠端控制也保持開啟 (除非寫過 `agent.remote_control`)
+
 ## db
 
 - `db.enabled` (預設 `false`)：內建 PostgreSQL，以 [`uran db enable`、`disable`](cli/README.md#uran-db) 修改
@@ -174,7 +193,7 @@
     - 移除位置是放寬，要 `--yes`，daemon 20 秒內套用
     - 手動改成不合法的值時用全部
 - `agent.prevent_sleep` (預設 `true`)：Agent 工作時阻止 Mac 閒置休眠，結束約 2 分鐘後恢復 (`uran agent` 的終端機開著時約 30 分鐘沒有動作後)，見[工作中不休眠](#工作中不休眠)
-- `agent.remote_control` (預設 `true`)：[遠端控制](cli/agents.md#remote-control)的總開關。關閉時所有 Agent 都不能用，進行中的 (含終端機的 `--remote`) 約 5 秒內停止；各 Agent 的設定保留，再打開就恢復 (要 `--yes`)
+- `agent.remote_control` (預設 `false`)：[遠端控制](cli/agents.md#remote-control)的總開關。關閉時所有 Agent 都不能用，進行中的 (含終端機的 `--remote`) 約 5 秒內停止；各 Agent 的設定保留，再打開就恢復 (要 `--yes`)
 - `agent.lsp` (預設 空)：開 session 時載入的 LSP 語言，見[下方](#agentlsp)與 [code-analysis.md](code-analysis.md#lsp)
 - `agent.npm_min_age_days` (預設 `3`)：0..365
     - 建置 image 時 Claude Code 與其相依只用發佈超過這個天數的版本

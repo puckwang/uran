@@ -11,6 +11,7 @@ import { runNeedsYou, runState } from "../lib/flows";
 import { chatLabel } from "../lib/labels";
 import { planFraction, planText } from "../lib/plan";
 import { archivedOpen, navAgentFilter } from "../lib/prefs";
+import { useFeatures } from "../lib/features";
 import { href } from "../lib/router";
 import { clean } from "../lib/text";
 import { isUnread, useSeen } from "../lib/unread";
@@ -219,7 +220,7 @@ export function NavChats({ current, onPick }: { current: string | null; onPick: 
   const [picked] = navAgentFilter.use();
   const [arch, setArch] = archivedOpen.use();
   const all = (list.data?.chats ?? []).filter((c) => c.origin !== "flow");
-  const runs = list.data?.runs ?? [];
+  const runs = useFeatures().on("flows") ? (list.data?.runs ?? []) : [];
   const flowWaits = flowsWaiting(runs);
   const agents = [...new Set(all.map((c) => c.agent))].sort();
   const agent = navAgent(agents, picked);

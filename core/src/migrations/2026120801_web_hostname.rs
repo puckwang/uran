@@ -52,8 +52,8 @@ mod tests {
     fn after(text: &str, web_custom_cert: bool) -> String {
         let mut t: Table = text.parse().unwrap();
         let env = Env {
-            confirmed: false,
             web_custom_cert,
+            ..Env::new(false)
         };
         assert_eq!(run(&mut t, &env).unwrap(), Outcome::Applied);
         t.to_string().trim().to_string()

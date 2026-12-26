@@ -40,26 +40,52 @@ mod m2026122120;
 mod m2026122201;
 #[path = "2026122601_builtin_components.rs"]
 mod m2026122601;
+#[path = "2026122650_features.rs"]
+mod m2026122650;
 
 /// `settings.toml` 記錄版本的欄位
 pub const VERSION_KEY: &str = "config_version";
 
 /// 遷移時可參考的、`settings.toml` 以外的狀態。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Env {
+pub struct Env<'a> {
     /// 使用者已以 `--yes` 確認 (放寬權限的遷移才看)
     pub confirmed: bool,
     /// 有 WebUI 的自備憑證檔 (`uran web cert`；任一個檔存在就算，含異常狀態)
     pub web_custom_cert: bool,
+    /// `tasks.db` 的位置 (可能不存在)
+    pub tasks_db: Option<&'a std::path::Path>,
 }
 
-impl Env {
+impl Env<'_> {
     /// 只帶確認與否 (沒有自備憑證)
     pub const fn new(confirmed: bool) -> Self {
         Self {
             confirmed,
             web_custom_cert: false,
+            tasks_db: None,
         }
+    }
+
+    /// `tasks.db` 的 `table` 有沒有符合 `filter` 的列 (兩者都是程式內的常數)。只讀取，不建立也不遷移資料庫；
+    /// 沒有資料庫或資料表時為否，讀不到時為是 (不知道有沒有在用)
+    pub fn any_row(&self, table: &str, filter: &str) -> bool {
+        use rusqlite::{Connection, OpenFlags};
+        let Some(path) = self.tasks_db.filter(|p| p.exists()) else {
+            return false;
+        };
+        let read = || -> rusqlite::Result<bool> {
+            let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            db.busy_timeout(std::time::Duration::from_secs(5))?;
+            let has = "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)";
+            Ok(db.query_row(has, [table], |r| r.get(0))?
+                && db.query_row(
+                    &format!("SELECT EXISTS (SELECT 1 FROM {table} WHERE {filter})"),
+                    [],
+                    |r| r.get(0),
+                )?)
+        };
+        read().unwrap_or(true)
     }
 }
 
@@ -95,6 +121,7 @@ pub const SETTINGS: &[Migration] = &[
     m2026122120::MIGRATION,
     m2026122201::MIGRATION,
     m2026122601::MIGRATION,
+    m2026122650::MIGRATION,
 ];
 
 /// 目前的設定版本 (新的 `settings.toml` 直接寫這個值)
@@ -122,7 +149,12 @@ pub struct Migrated {
 /// 依序執行比 `config_version` 新的遷移。遇到需要確認 (且未確認) 的遷移時停下：
 /// `table` 是已套用部分的結果再經 `fail_closed` (只給這次讀取用，不可寫回)。
 pub fn migrate_settings(table: toml::Table, env: &Env) -> Result<Migrated> {
-    migrate_with(SETTINGS, table, env)
+    let mut m = migrate_with(SETTINGS, table, env)?;
+    // 停在等確認的遷移：後面的還沒執行，在用的功能仍保持開啟 (不寫回，確認後才正式遷移)
+    if m.pending.as_ref().is_some_and(|p| p.id < m2026122650::MIGRATION.id) {
+        m2026122650::keep_in_use(&mut m.table, env)?;
+    }
+    Ok(m)
 }
 
 fn migrate_with(list: &[Migration], mut table: toml::Table, env: &Env) -> Result<Migrated> {

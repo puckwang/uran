@@ -26,6 +26,7 @@
         - `github.rs`：GitHub connector 的設定、App 私鑰與 JWT
         - `ssh.rs`：SSH 金鑰的設定與檢查 (目的地、host key、私鑰格式)
         - `static_scan.rs`：自動靜態掃描的結果 (驗證 oberon 的回報，核准摘要與通知的文字)
+        - `features.rs`：可關閉的功能 (流程、排程) 的開關與檢查
         - `tasks.rs`：Task List 與核准 (SQLite)；`schedules.rs`：排程的資料表與規則；`flows.rs`：流程的規則與資料表；`handoffs.rs`：交接檔案的資料表；`uploads.rs`：附加檔案的資料表；`confirmations.rs`：待確認的資料表與規則；`improve.rs`：自我改善的資料表；`engine.rs`：容器引擎偵測與 compose 指令；`lock.rs`：全域鎖；`audit.rs`：主機端稽核；`time.rs`
         - `sanitize.rs`：代 agent 發出 GitLab 留言前的清洗 (秘密比對、quick actions、圖片與 HTML、mention 白名單)
         - `approval_text.rs`：核准摘要的格式 (WebUI 的 `lib/approvalText.ts` 依它拆欄位，樣本共用 `tests/fixtures/approvals.json`；改格式時兩邊一起改)
