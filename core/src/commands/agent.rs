@@ -485,6 +485,11 @@ pub fn run(ctx: &mut Context, name: Option<&str>, program: Program, args: &[OsSt
     let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     if program == Program::Remote {
         check_remote(interactive, args)?;
+        if !ctx.cfg.agent.remote_control {
+            return Err(Error::new(
+                "Remote Control is turned off for every agent (agent.remote_control = false); turn it on with `uran config set agent.remote_control true`",
+            ));
+        }
     }
     let name = parse_name(name.unwrap_or(default_name(&ctx.cfg)))?.to_string();
     // 手動修改的 agent.apt_packages：在存檔、建立資料夾、偵測容器引擎之前拒絕
@@ -1351,6 +1356,19 @@ pub(super) fn sweep_remote_servers(ctx: &Context) -> Vec<String> {
     failed
 }
 
+/// 總開關 (`agent.remote_control`) 關閉：停止所有 server，含終端機的 `--remote` (那個 uran 會隨之結束並清掉紀錄)
+pub(super) fn stop_remote_servers(ctx: &Context) {
+    let servers = match remote_servers(&ctx.path(home::STATE)) {
+        Ok(s) => s,
+        Err(e) => return dlog!("cannot read the Remote Control records: {e}"),
+    };
+    for s in servers.iter().filter(|s| !s.starting()) {
+        if !stop_remote_server(ctx, &s.environment, &s.id) {
+            dlog!("{}", still_running(&s.agent, &s.environment));
+        }
+    }
+}
+
 /// 停止 daemon 而不停容器的指令 (設定改變，下次 `uran start` 才套用)：先停止留下的 server；還有 server 時提醒，
 /// daemon 沒有執行時，關掉終端機後沒有人停止它
 pub(super) fn stop_daemon_until_start(ctx: &Context) -> Result<()> {
@@ -1378,12 +1396,15 @@ pub(super) fn still_running(agent: &str, env: &str) -> String {
 thread_local! {
     /// 這個測試 thread 停止 server 的結果 (不呼叫容器引擎)
     pub(super) static TEST_STOPPED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// 要求停止過的 server
+    pub(super) static TEST_STOPS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// 在容器內停止 `sid` 的 server；已停止 (含容器沒有在執行) 時為 `true`
 fn stop_remote_server(ctx: &Context, env: &str, sid: &str) -> bool {
     #[cfg(test)]
     if let Some(stopped) = TEST_STOPPED.get() {
+        TEST_STOPS.with_borrow_mut(|x| x.push(sid.to_string()));
         return stopped;
     }
     let Ok(engine) = ctx.engine() else { return false };

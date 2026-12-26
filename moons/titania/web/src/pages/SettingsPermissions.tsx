@@ -59,15 +59,21 @@ export function PermissionRules() {
   return (
     <>
       <CmdBar>
-        <Select className="perm-bulk" prefix="選取的改成" value={bulkMode} options={options(bulkModes)} disabled={picked.length === 0 || act.busy} onChange={setBulk} />
-        <Btn disabled={picked.length === 0 || act.busy} onClick={() => change(picked, bulkMode)}>
-          套用
-        </Btn>
-        <Btn disabled={!picked.some((p) => p.mode !== p.default) || act.busy} onClick={() => change(picked, null)}>
-          恢復預設
-        </Btn>
-        <CmdSep />
         <Cmd icon="refresh" label="重新整理" onClick={reload} busy={refreshing} />
+        {/* 批次修改：選了規則才出現 */}
+        {picked.length > 0 && (
+          <>
+            <CmdSep />
+            <span className="perm-n">已選 {picked.length} 項</span>
+            <Select className="perm-bulk" prefix="選取的改成" value={bulkMode} options={options(bulkModes)} disabled={act.busy} onChange={setBulk} />
+            <Btn disabled={act.busy} onClick={() => change(picked, bulkMode)}>
+              套用
+            </Btn>
+            <Btn disabled={!picked.some((p) => p.mode !== p.default) || act.busy} onClick={() => change(picked, null)}>
+              恢復預設
+            </Btn>
+          </>
+        )}
       </CmdBar>
       <MessageBar error={act.error ?? error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       <Filters

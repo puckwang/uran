@@ -18,6 +18,7 @@
     - `remote` (開著遠端控制時才有)：`{state, message?, url?, chats: [{title, last_ms}]}`；`state` 為 `starting`、`on`、`login`、`setup`、`terminal`、`retry`，`url` 只接受 `https://claude.ai/code` 開頭 (之後限英數與 `/?=&_-`，300 字元內)，不符時整份拒絕
     - `configured` 為 `false`：已從設定移除、但還有 session、claim 中的任務或待核准的名稱
     - `state` 為 `waiting`、`working`、`session`、`idle`、`off`
+- `GET /api/agents/remote-chat?name=&id=`：`{title, last_ms, events, truncated}`；`events` 同 `GET /api/chats/events`，`truncated` 為前面還有沒列出的
 - `GET /api/agents/detail?name=`：`AgentDetail`：`{name, environment, model, permission_mode, coordinates, modes, thread_depth, effort, approves, icon, parallel, compact, disabled_tools, compact_tokens, context_1m, subagent_model, read_gate, pending_approvals?, pending_per_action?, quota_resume?, remote, memory, settings, memory_sha256, settings_sha256, usage: {tools: [{name, count, failures}], skills: [{name, count}], tokens: [{model, input, output, cache_read, cache_creation, turns}], last_ms, hook_warning}}`
     - `model` 為 `null` 時用 Claude Code 的預設；`permission_mode` 為 `null` 時沿用 settings.json
 - `GET /api/environments`：`EnvironmentView[]`：`{name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, effective_domains, effective_packages, agents, container, forwards, ssh, secrets, settings, claude_edit}`
@@ -176,7 +177,7 @@
     - `queued` 為回合進行中排入的訊息 `[{id, text, created_ms}]`，只有事件頁帶上；`model` 為最近一個回合實際使用的模型 (還沒有回合時為 `null`，Thread 為指定的)；`effort` 為 Thread 指定的 effort (沒有指定時省略)
     - `permit` 為等待中的權限詢問 `{request_id, tool, input, truncated, sha256, expires_ms, grantable?}` (`input` 遮蔽秘密、截到 16 KiB；`grantable` 為可以暫時或永久允許的規則)，沒有時為 `null`
 - `GET /api/chats/events?id=&after=`：`{chat: ChatView, events: ChatEvent[], more}`，`after` 之後最多 200 個事件
-    - `ChatEvent` 為 `{seq, ts_ms, turn, kind, from?, text?, tool?, input?, error, allow?, duration_ms?, input_tokens?, output_tokens?, truncated, images?}` (省略的欄位為沒有值)
+    - `ChatEvent` 為 `{seq, ts_ms, turn, kind, from?, text?, tool?, input?, error, allow?, duration_ms?, input_tokens?, output_tokens?, truncated, images?, replies?}` (省略的欄位為沒有值)
     - `kind`：`user`、`notice`、`text`、`tool_use`、`tool_result`、`permit`、`turn_end`；`user` 的 `from` 為主對話的 Agent (主對話給 Thread 的一句)；`permit` 的 `allow` 為 `null` (詢問中)、`true`、`false`
     - `images` 只在 `tool_result`：`[{mime, width, height, bytes, offset, sha256, skipped?}]`；`skipped` 為沒有保存的原因 (`off`、`type`、`size`、`pixels`、`count`、`full`、`error`)
 - `GET /api/chats/image?id=&seq=&n=&part=`：`{mime, data, parts}`：圖片的一段 (512 KiB，各自以標準 base64 編碼)；`mime` 為 `image/png`、`image/jpeg`、`image/webp`、`image/gif`，已清除時 `parts` 為 0

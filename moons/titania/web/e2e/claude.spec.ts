@@ -155,7 +155,7 @@ test("設定的層級：每個編輯 CLAUDE.md、settings.json 的地方都有 (
   await expect(g.locator("ol > li .layers-name")).toHaveText(["Managed", "全域", "環境", "Agent", "repo 內的"]);
   await page.goto("/#/settings/claude/settings");
   await check("settings.json 設定的層級", "第 3 層 (共 3 層)：全域 + 環境合併 · 全域的部分", "環境覆蓋全域", 3);
-  await page.goto("/#/environments/web");
+  await page.goto("/#/environments/web?section=claude");
   await check("CLAUDE.md 設定的層級", "第 3 層 (共 5 層)：環境", "~/.uran/environments/web/CLAUDE.md = 容器內 ~/.claude/CLAUDE.md", 5);
   await check("settings.json 設定的層級", "第 3 層 (共 3 層)：全域 + 環境合併 · 環境的部分", "permissions 清單合併", 3);
   await page.goto("/#/agents/main?section=claude");
@@ -202,14 +202,16 @@ test("Status line：全域的卡片 (空白時為預設)、整頁編輯 (hook �
 test("Environment 的 Claude 設定：CLAUDE.md、settings.json 各自儲存 (高風險要確認)；表單的修改不受影響", async ({ page }) => {
   const done = await guard(page);
   await login(page);
-  await page.goto("/#/environments/web");
+  await page.goto("/#/environments/web?section=claude");
   const sec = page.getByRole("region", { name: "Claude 設定" });
   await expect(sec.getByRole("status", { name: "讓 Agent 修改" })).toContainText("關閉");
   // 說明放在 ⓘ：每個檔案的標題旁
   await expect(sec.getByRole("button", { name: "CLAUDE.md 的說明" })).toHaveAttribute("data-tip", /新的 session/);
   // 表單改到一半，另外儲存 CLAUDE.md：表單的修改保留
   const form = page.getByRole("form", { name: "環境設定" });
+  await page.getByRole("navigation", { name: "環境的區塊" }).getByRole("link", { name: "網域", exact: true }).click();
   await form.getByRole("textbox", { name: "網域", exact: true }).fill("a.example.com");
+  await page.getByRole("navigation", { name: "環境的區塊" }).getByRole("link", { name: "Claude 設定", exact: true }).click();
   const memory = sec.getByRole("textbox", { name: "環境的 CLAUDE.md" });
   await expect(memory).toHaveValue("# web\n");
   await memory.fill("# web\n\n- 用 pnpm");
@@ -217,12 +219,14 @@ test("Environment 的 Claude 設定：CLAUDE.md、settings.json 各自儲存 (�
   await sec.getByRole("button", { name: "儲存 CLAUDE.md" }).click();
   expect((await req).postDataJSON()).toEqual({ name: "web", file: "memory", text: "# web\n\n- 用 pnpm" });
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已儲存 CLAUDE.md" })).toBeVisible();
+  await page.getByRole("navigation", { name: "環境的區塊" }).getByRole("link", { name: "網域", exact: true }).click();
   await expect(form.getByRole("textbox", { name: "網域", exact: true })).toHaveValue("a.example.com");
   // 表單儲存時不送 CLAUDE.md (不蓋掉)
   const save = page.waitForRequest((r) => r.url().endsWith("/api/environments/save"));
   await form.getByRole("button", { name: "儲存環境設定" }).click();
   expect((await save).postDataJSON()).not.toHaveProperty("memory");
   // settings.json：格式錯誤、高風險的欄位要確認
+  await page.getByRole("navigation", { name: "環境的區塊" }).getByRole("link", { name: "Claude 設定", exact: true }).click();
   const settings = sec.getByRole("textbox", { name: "環境的 settings.json" });
   await settings.fill("{");
   await sec.getByRole("button", { name: "儲存 settings.json" }).click();
@@ -245,7 +249,7 @@ test("Environment 的 Claude 設定：CLAUDE.md、settings.json 各自儲存 (�
 test("讓 Agent 修改：放寬的確認 (警示與事實)、等待開始可取消、修改中的剩餘時間與結束、等待收回；期間不能編輯", async ({ page }) => {
   const done = await guard(page);
   await login(page);
-  await page.goto("/#/environments/web");
+  await page.goto("/#/environments/web?section=claude");
   const sec = page.getByRole("region", { name: "Claude 設定" });
   const st = sec.getByRole("status", { name: "讓 Agent 修改" });
   await expect(st.getByRole("button", { name: "讓 Agent 修改的說明" })).toHaveAttribute("data-tip", /結束後由你看過差異/);
@@ -289,7 +293,7 @@ test("檢視 Agent 的修改：前後並排的差異、高風險的欄位標示�
   const done = await guard(page);
   await page.request.get("/__e2e/claude-edit?env=web&phase=review");
   await login(page);
-  await page.goto("/#/environments/web");
+  await page.goto("/#/environments/web?section=claude");
   const sec = page.getByRole("region", { name: "Claude 設定" });
   await expect(sec.getByRole("status", { name: "讓 Agent 修改" })).toContainText("待檢視");
   const review = sec.getByRole("region", { name: "檢視 Agent 的修改" });
@@ -360,8 +364,8 @@ test.describe("截圖", () => {
       const shots: [string, string, ((p: Page) => Promise<void>) | null][] = [
         ["system-outdated", "#/system", null],
         ["approvals-card", "#/approvals", null],
-        ["environment-claude-review", "#/environments/web", async (p) => p.getByRole("region", { name: "Claude 設定" }).evaluate((e) => e.scrollIntoView({ block: "start" }))],
-        ["environment-claude-layers", "#/environments/web", async (p) => {
+        ["environment-claude-review", "#/environments/web?section=claude", async (p) => p.getByRole("region", { name: "Claude 設定" }).evaluate((e) => e.scrollIntoView({ block: "start" }))],
+        ["environment-claude-layers", "#/environments/web?section=claude", async (p) => {
           const g = p.getByRole("region", { name: "環境的 settings.json" });
           await g.scrollIntoViewIfNeeded();
           await g.getByRole("button", { name: "層級說明" }).click();
@@ -384,7 +388,7 @@ test.describe("截圖", () => {
 test("檔案編輯區：格式整理 (Markdown、JSON)、放大成全畫面對話框 (內容同步，Esc 或縮小關閉)", async ({ page }) => {
   const done = await guard(page);
   await login(page);
-  await page.goto("/#/environments/web");
+  await page.goto("/#/environments/web?section=claude");
   const sec = page.getByRole("region", { name: "Claude 設定" });
   const memorySec = sec.getByRole("region", { name: "環境的 CLAUDE.md" });
   const memory = memorySec.getByRole("textbox", { name: "環境的 CLAUDE.md" });

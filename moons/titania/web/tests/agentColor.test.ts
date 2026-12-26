@@ -1,6 +1,6 @@
 import proto from "../../proto/src/agents.rs?raw";
 import { describe, expect, it } from "vitest";
-import { AGENT_COLORS, AGENT_ICONS, agentInitial, agentTone, AGENT_TONES, lookTone } from "../src/lib/agentColor";
+import { AGENT_COLORS, AGENT_EMOJI, AGENT_EMOJI_LABEL, AGENT_ICONS, agentInitial, agentTone, AGENT_TONES, lookTone } from "../src/lib/agentColor";
 import { composerRows, sendsOnEnter } from "../src/components/Composer";
 
 describe("Agent 的顏色", () => {
@@ -37,6 +37,10 @@ describe("頭像的設定", () => {
     expect(AGENT_ICONS).toEqual(list("AGENT_ICONS"));
     expect(AGENT_COLORS).toEqual(list("AGENT_COLORS"));
     expect([AGENT_ICONS.length, AGENT_COLORS.length]).toEqual([56, 16]);
+    // 表情符號：同樣的清單，每個都有不重複的名稱 (選項靠名稱分辨)
+    const emoji = [.../pub const AGENT_EMOJI: &\[&str\] = &\[([^\]]*)\]/.exec(proto)![1]!.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    expect(AGENT_EMOJI).toEqual(emoji);
+    expect(new Set(Object.values(AGENT_EMOJI_LABEL)).size).toBe(64);
   });
 
   it("選的顏色優先；沒選或不認得時由名稱決定", () => {

@@ -1385,8 +1385,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 155 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 155, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 156 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 156, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -4239,6 +4239,9 @@ async fn chats_are_strict() {
             "chats.events" if req["args"]["after"] == 9 => json!({"chat": view, "events": [], "more": false, "x": 1}),
             "chats.events" => json!({"chat": view, "events": [{"seq": 1, "ts_ms": 1, "turn": 1, "kind": "text",
                 "text": "hi", "error": false, "truncated": false}], "more": false}),
+            "agents.remote_chat" if req["args"]["name"] == "odd" => json!({"title": "", "last_ms": 1, "events": [], "truncated": false, "x": 1}),
+            "agents.remote_chat" => json!({"title": "fix it", "last_ms": 1, "events": [{"seq": 1, "ts_ms": 1, "turn": 1, "kind": "text",
+                "text": "hi"}], "truncated": true}),
             "chats.diff" => json!({"repos": ["work/app"], "diff": "a\n", "truncated": true, "running": true}),
             "chats.image" if req["args"]["n"] == 1 => json!({"mime": "", "data": "", "parts": 0, "x": 1}),
             "chats.image" => json!({"mime": "image/png", "data": "QQ==", "parts": 1}),
@@ -4323,6 +4326,19 @@ async fn chats_are_strict() {
         (r.json()["truncated"].clone(), r.json()["diff"].clone()),
         (json!(true), json!("a\n"))
     );
+    // 遠端控制的對話：唯讀，core 多給的欄位 502
+    let remote = |q: &str| format!("/api/agents/remote-chat?{q}");
+    let r = send(h.addr, "GET", &remote(&format!("name=main&id={ID}")), &l.get(), "").await;
+    assert_eq!(
+        (r.status, r.json()["truncated"].clone()),
+        (200, json!(true)),
+        "{}",
+        r.body
+    );
+    assert_eq!(h.core.last()["op"], "agents.remote_chat");
+    assert_eq!(h.core.last()["args"], json!({"name": "main", "id": ID}));
+    let r = send(h.addr, "GET", &remote(&format!("name=odd&id={ID}")), &l.get(), "").await;
+    assert_eq!(r.status, 502, "extra field from core: {}", r.body);
     let image = |q: &str| format!("/api/chats/image?id={ID}&{q}");
     let r = send(h.addr, "GET", &image("seq=3&n=0&part=0"), &l.get(), "").await;
     assert_eq!((r.status, r.json()["data"].clone()), (200, json!("QQ==")), "{}", r.body);
@@ -4386,6 +4402,15 @@ async fn chats_are_strict() {
         image("seq=3&n=0&part=0&path=%2Fetc%2Fpasswd"),
         image("seq=3&n=0&n=1&part=0"),
         format!("/api/chats/image?id={upper}&seq=3&n=0&part=0"),
+        remote(&format!("id={ID}")),
+        remote("name=main"),
+        remote(&format!("name=Main&id={ID}")),
+        remote(&format!("name=..%2Fmain&id={ID}")),
+        remote(&format!("name=main&id={upper}")),
+        remote(&format!("name=main&id=..%2F{ID}")),
+        remote(&format!("name=main&id={ID}%00")),
+        remote(&format!("name=main&id={ID}&id={ID}")),
+        remote(&format!("name=main&id={ID}&path=%2Fetc%2Fpasswd")),
         format!("/api/chats/diff?id={ID}&repo="),
         format!("/api/chats/diff?id={ID}&repo=a%0Ab"),
         format!("/api/chats/diff?id={ID}&repo=a%E2%80%8Bb"),

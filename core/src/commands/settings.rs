@@ -217,6 +217,7 @@ const KEYS: &[&str] = &[
     "agent.decoy_locations",
     "updates.check",
     "agent.prevent_sleep",
+    "agent.remote_control",
     "gitlab.enabled",
     "gitlab.url",
     "gitlab.trigger_users",
@@ -319,6 +320,7 @@ const KEYS: &[&str] = &[
     "web.self_wakes",
     "web.watch_wakes_per_day",
     "web.chat_images",
+    "web.suggest_replies",
 ];
 
 /// WebUI 能對一個鍵做什麼 (docs/web/README.md「設定」)。表外的鍵一律拒絕 (fail closed)。
@@ -359,6 +361,8 @@ const LEVELS: &[(&str, Level)] = &[
     // 只讀公開的版本資訊，端點固定
     ("updates.check", Level::Direct),
     ("agent.prevent_sleep", Level::Direct),
+    // 重新開啟是放寬 (--yes，WebUI 稽核記 loosening)
+    ("agent.remote_control", Level::Direct),
     ("gitlab.enabled", Level::Direct),
     // 改網址時 bot token 會送到新的主機：終端機確認，套用時刪除 token
     ("gitlab.url", Level::Confirm),
@@ -471,6 +475,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("web.self_wakes", Level::Direct),
     ("web.watch_wakes_per_day", Level::Direct),
     ("web.chat_images", Level::Direct),
+    ("web.suggest_replies", Level::Direct),
 ];
 
 /// 級別表的所有鍵
@@ -541,6 +546,9 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 | "check"
                 | "reviewed_note"
                 | "prevent_sleep"
+                | "remote_control"
+                | "chat_images"
+                | "suggest_replies"
                 | "auto_restart"
         );
     Ok(match field {
@@ -789,11 +797,13 @@ fn quota_resume_loosened(old: &Config, new: &Config) -> bool {
         .any(|(name, a)| old.agents.get(name).is_some_and(|o| o.quota_resume_loosens(a)))
 }
 
-/// Agent 開啟遠端控制 (`agents.<名稱>.remote`)；新增的 Agent 一併帶著也算
+/// 開啟遠端控制：總開關 (`agent.remote_control`)，或 Agent 的 `agents.<名稱>.remote` (新增的 Agent 一併帶著也算)
 fn remote_enabled(old: &Config, new: &Config) -> bool {
-    new.agents
-        .iter()
-        .any(|(name, a)| old.agents.get(name).map_or(a.remote, |o| o.remote_loosens(a)))
+    (new.agent.remote_control && !old.agent.remote_control)
+        || new
+            .agents
+            .iter()
+            .any(|(name, a)| old.agents.get(name).map_or(a.remote, |o| o.remote_loosens(a)))
 }
 
 /// Claude Code 的使用統計開啟 (使用資料送到 Anthropic)。
@@ -1164,10 +1174,13 @@ pub(super) fn set_effect(key: &str) -> &'static str {
             "saved; the core daemon applies it within 20 s (or when `uran start` starts it)"
         }
         "agent.prevent_sleep" => "saved; the core daemon applies it within 10 s (macOS only)",
+        "agent.remote_control" => "saved; the core daemon applies it within 5 s",
         "agent.telemetry" => "saved; applies to the next session",
         "auto_restart" => "saved; the core daemon checks it every 10 s",
         "agent.image_max_age_days" | "updates.check" => "saved; applies to the next check",
-        "web.chat_minutes" | "web.background_minutes" | "web.chat_images" => "saved; applies to the next turn",
+        "web.chat_minutes" | "web.background_minutes" | "web.chat_images" | "web.suggest_replies" => {
+            "saved; applies to the next turn"
+        }
         k if k.starts_with("permissions.") => {
             "saved; applies when the agent container is recreated (the next `uran start` with no session open)"
         }
@@ -2054,6 +2067,28 @@ mod tests {
         for bad in ["home,HOME", "Home", "etc", "../root"] {
             assert!(apply_set(&cfg, "agent.decoy_locations", Some(bad)).is_err(), "{bad}");
         }
+    }
+
+    /// agent.remote_control：預設開啟；重新開啟 (含 unset) 是放寬，關閉不是
+    #[test]
+    fn turning_remote_control_back_on_is_a_loosening() {
+        let cfg = Config::default();
+        assert!(cfg.agent.remote_control);
+        let off = apply_set(&cfg, "agent.remote_control", Some("false")).unwrap();
+        assert!(!off.agent.remote_control && !loosening(&cfg, &off));
+        for back in [
+            apply_set(&off, "agent.remote_control", Some("true")).unwrap(),
+            apply_set(&off, "agent.remote_control", None).unwrap(),
+        ] {
+            assert!(back.agent.remote_control && loosening(&off, &back));
+        }
+        for bad in ["1", "True", " true", "on", ""] {
+            assert!(apply_set(&cfg, "agent.remote_control", Some(bad)).is_err(), "{bad:?}");
+        }
+        let quiet = apply_set(&cfg, "web.suggest_replies", Some("false")).unwrap();
+        assert!(!quiet.web.suggest_replies && !loosening(&cfg, &quiet) && !loosening(&quiet, &cfg));
+        let no_images = apply_set(&cfg, "web.chat_images", Some("false")).unwrap();
+        assert!(!no_images.web.chat_images);
     }
 
     /// agent.prevent_sleep：預設開啟；開關都不是放寬；只接受 true、false

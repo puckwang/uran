@@ -4491,6 +4491,14 @@ a.ov-plain:hover {
   font-weight: 600;
   overflow-wrap: anywhere;
 }
+.ch-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-left: auto;
+}
 .ch-tags {
   display: inline-flex;
   flex-wrap: wrap;
@@ -4542,7 +4550,8 @@ a.ov-plain:hover {
 }
 .ch-i-user {
   display: flex;
-  justify-content: flex-end;
+  flex-direction: column;
+  align-items: flex-end;
 }
 .ch-bubble {
   max-width: 80%;
@@ -4559,38 +4568,110 @@ a.ov-plain:hover {
 .ch-bubble:has(.ch-reaction) {
   margin-bottom: 12px;
 }
-/* 複製訊息：滑過或聚焦時出現；使用者的訊息在泡泡左邊，Agent 的回覆在右上 */
+/* 複製訊息：在訊息下方，一直看得到 (平常較淡)；你的靠右，Agent 的靠左 */
 .ch-copy {
-  position: absolute;
-  top: 0;
-  opacity: 0;
-  transition: opacity var(--ease);
+  display: block;
+  height: 24px;
+  color: var(--dim);
 }
-.ch-bubble > .ch-copy {
-  right: 100%;
-  margin-right: 4px;
-  white-space: normal;
+.ch-copy .copy-btn {
+  width: 28px;
+  height: 24px;
 }
 .ch-text > .ch-copy {
-  right: 0;
-  background: var(--bg);
-  border-radius: var(--radius);
+  /* 圖示對齊文字的左緣 */
+  margin-left: -7px;
 }
-.ch-bubble:hover > .ch-copy,
-.ch-text:hover > .ch-copy,
-.ch-copy:focus-within {
-  opacity: 1;
+.ch-bubble:has(.ch-reaction) + .ch-copy {
+  margin-top: -10px;
 }
-@media (hover: none) {
-  .ch-copy {
-    opacity: 1;
+@media (pointer: coarse) {
+  .ch-copy,
+  .ch-copy .copy-btn {
+    height: 44px;
   }
-  /* 靠右，第一行的字繞過它 (不另外佔一列) */
+  .ch-copy .copy-btn {
+    width: 44px;
+  }
   .ch-text > .ch-copy {
-    position: static;
-    float: right;
-    margin-left: 4px;
+    margin-left: -15px;
   }
+}
+/* 建議的回答：輸入框上方，點了填進去 */
+.ch-replies {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: var(--ch-content-w, 820px);
+  margin: 0 auto 8px;
+}
+.ch-reply {
+  max-width: 100%;
+  min-height: 30px;
+  padding: 4px 12px;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.ch-reply:hover {
+  background: var(--hover);
+}
+@media (pointer: coarse) {
+  .ch-reply {
+    min-height: 44px;
+    border-radius: 22px;
+  }
+}
+.ch-took {
+  flex: none;
+  color: var(--dim);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.ch-quiet > summary .ch-took {
+  margin-left: 6px;
+}
+/* 標題列的遠端控制：開著時圖示帶狀態色 */
+.ch-remote-menu {
+  width: 280px;
+  max-width: calc(100vw - 32px);
+}
+.ch-remote-note {
+  margin: 0;
+  padding: 4px 12px;
+  font-size: 13px;
+  line-height: 20px;
+  white-space: normal;
+}
+.ch-remote-menu .menu-item > .ellipsis {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ch-remote-t {
+  flex: none;
+  font-size: 12px;
+}
+/* 唯讀的遠端對話：內容自己捲動 */
+.ch-remote-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.ch-remote-page > .ch-body {
+  flex: 1;
+}
+.ch-remote-meta {
+  margin: 8px 20px;
 }
 .ch-reaction {
   position: absolute;
@@ -5429,6 +5510,19 @@ button.ch-opt:disabled {
   background: none;
   color: light-dark(var(--av), var(--av-d));
 }
+/* 表情符號：自己有顏色，底色調淡 */
+.av-emoji:not(.av-plain) {
+  background: color-mix(in srgb, var(--av) 22%, var(--surface));
+}
+.av-plain.av-emoji.av-sm {
+  font-size: 15px;
+}
+.av-plain.av-emoji.av-md {
+  font-size: 19px;
+}
+.av-plain.av-emoji.av-lg {
+  font-size: 34px;
+}
 .av-0 {
   --av: #1d4ed8;
   --av-d: #60a5fa;
@@ -6261,6 +6355,111 @@ button.ch-opt:disabled {
 .copy-btn {
   display: inline-flex;
   vertical-align: middle;
+}
+
+/* 系統：清單與拓樸的切換、拓樸圖 (tp-) */
+.sys-view {
+  margin-left: auto;
+}
+.tp-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 20px;
+}
+@media (max-width: 480px) {
+  .tp-scroll {
+    padding: 12px;
+  }
+  .ch-remote-meta {
+    margin: 8px 12px;
+  }
+}
+.tp-none {
+  padding: 24px 0;
+  text-align: center;
+}
+.tp {
+  display: block;
+  width: 100%;
+  min-width: 900px;
+  max-width: 1180px;
+  height: auto;
+}
+.tp-col {
+  fill: var(--dim);
+  font-size: 12px;
+}
+.tp-line {
+  fill: none;
+  stroke: var(--off);
+  stroke-width: 1.25;
+}
+.tp-arrow {
+  fill: var(--off);
+}
+.picking .tp-line:not(.on) {
+  opacity: 0.25;
+}
+.tp-line.on {
+  stroke: var(--pri);
+  stroke-width: 2;
+}
+.tp-node {
+  cursor: pointer;
+  outline: none;
+}
+.tp-box {
+  fill: var(--surface);
+  stroke: var(--input-line);
+}
+.tp-node.host .tp-box,
+.tp-node.outside .tp-box {
+  fill: var(--surface2);
+  stroke-dasharray: 4 3;
+}
+.tp-node:hover .tp-box {
+  stroke: var(--dim);
+}
+.tp-node.on .tp-box,
+.tp-node:focus-visible .tp-box {
+  stroke: var(--pri);
+  stroke-width: 2;
+}
+.tp-name {
+  fill: var(--fg);
+  font-size: 13px;
+  font-weight: 600;
+}
+.tp-sub {
+  fill: var(--dim);
+  font-size: 11px;
+}
+.tp-dot {
+  fill: var(--off);
+}
+.tp-dot.ok {
+  fill: var(--ok);
+}
+.tp-dot.bad {
+  fill: var(--bad);
+}
+.tp-dot.warn {
+  fill: var(--warn-dot);
+}
+.tp-dot.run {
+  fill: var(--run);
+}
+.tp-about {
+  margin: 4px 0 0;
+}
+.tp-links {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.tp-links li + li {
+  margin-top: 8px;
 }
 
 .sys-role {
@@ -7917,8 +8116,7 @@ a.mode-chip:hover {
 
 /* 窄螢幕：小型按鈕的點擊區同樣至少 44px (components.md)；放在最後，蓋過各處固定的高度 */
 @media (max-width: 720px) {
-  .btn.sm,
-  .secnav-b {
+  .btn.sm {
     min-height: 44px;
   }
 
@@ -8362,7 +8560,13 @@ a.mode-chip:hover {
   background: var(--hover);
 }
 .fl-list > a[aria-current] {
-  background: var(--sel);
+  background: var(--pri-bg);
+  color: var(--pri);
+  font-weight: 600;
+}
+.fl-list > a[aria-current] .dim,
+.fl-sub {
+  font-weight: 400;
 }
 .fl-list > p {
   padding: 0 8px;
@@ -8528,6 +8732,41 @@ a.mode-chip:hover {
   stroke: var(--dim);
   stroke-width: 3;
 }
+/* 執行中：走到正在做的步驟的連線往前流動，步驟的外框有一段弧繞行 (減少動態時不動，只留顏色) */
+.fl-edge.live .fl-line {
+  stroke: var(--run);
+  stroke-dasharray: 8 6;
+  animation: fl-flow 0.7s linear infinite;
+}
+.fl-live {
+  fill: none;
+  stroke: var(--run);
+  stroke-width: 3;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .fl-live {
+    stroke-dasharray: 22 78;
+    animation: fl-around 2s linear infinite;
+  }
+}
+@keyframes fl-flow {
+  from {
+    stroke-dashoffset: 14;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes fl-around {
+  from {
+    stroke-dashoffset: 100;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
 .fl-edge.on .fl-line {
   stroke: var(--pri);
   stroke-width: 2.5;
@@ -8655,28 +8894,37 @@ a.mode-chip:hover {
   color: var(--bad);
 }
 
-.fl-tpls {
-  display: grid;
-  flex: 1;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 12px;
-  align-content: start;
+.fl-main > .cmdbar {
+  padding-left: 0;
+  padding-right: 0;
 }
 .fl-tpl {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 14px 16px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface);
   color: var(--fg);
   font: inherit;
   text-align: left;
   cursor: pointer;
 }
-.fl-tpl:hover:not(:disabled) {
-  border-color: var(--pri);
+.fl-tpl:hover {
+  border-color: var(--input-hover);
+}
+.fl-thumb {
+  width: 100%;
+  height: 64px;
+  margin-bottom: 8px;
+}
+.fl-thumb .fl-line {
+  stroke-width: 4;
+}
+.fl-thumb-n {
+  fill: var(--pri-bg);
+  stroke: var(--pri);
+  stroke-width: 3;
+}
+.fl-thumb-end {
+  fill: var(--pill);
 }
 
 @media (max-width: 1100px) {
@@ -8923,4 +9171,12 @@ a.fc-s:hover {
   .fm > li {
     min-height: 44px;
   }
+}
+
+.perm-n {
+  align-self: center;
+  margin-right: 6px;
+  color: var(--dim);
+  font-size: 13px;
+  white-space: nowrap;
 }

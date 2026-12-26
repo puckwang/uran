@@ -6,8 +6,8 @@ describe("遠端控制", () => {
   it("core 的每個狀態都有自己的文字；要使用者做的附指令", () => {
     const list = /REMOTE_STATES: \[&str; \d+\] = \[([^\]]+)\]/.exec(proto)![1]!;
     const states = [...list.matchAll(/"([a-z]+)"/g)].map((m) => m[1]!);
-    expect(states).toHaveLength(6);
-    expect(new Set(states.map((s) => remoteStep("main", s).text)).size).toBe(6);
+    expect(states).toHaveLength(7);
+    expect(new Set(states.map((s) => remoteStep("main", s).text)).size).toBe(7);
     expect(states.filter((s) => remoteStep("main", s).command)).toEqual(["login", "setup"]);
     expect(remoteStep("main", "setup").command).toBe("uran agent main --remote");
     expect(remoteStep("main", "constructor").text).toBe("啟動中");

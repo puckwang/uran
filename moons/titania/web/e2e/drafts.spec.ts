@@ -66,7 +66,7 @@ test("環境設定：別處改了其他欄位時草稿留著並跟上；改到�
 
 test("環境設定與 CLAUDE.md：儲存期間接著打的字留著，不誤報別處改過", async ({ page, request }) => {
   await login(page);
-  await page.goto("/#/environments/web");
+  await page.goto("/#/environments/web?section=claude");
   await request.get("/__e2e/delay?method=POST&path=/api/environments/claude/save&ms=600");
   const area = page.getByRole("textbox", { name: "環境的 CLAUDE.md" });
   await area.fill("# 第一版");
@@ -78,6 +78,7 @@ test("環境設定與 CLAUDE.md：儲存期間接著打的字留著，不誤報�
   await expect(page.getByText("已在別處改過")).toHaveCount(0);
 
   await request.get("/__e2e/delay?method=POST&path=/api/environments/save&ms=600");
+  await page.getByRole("navigation", { name: "環境的區塊" }).getByRole("link", { name: "網域", exact: true }).click();
   const domains = page.locator("[name=domains]");
   await domains.fill("a.example.com\n\n");
   await page.getByRole("button", { name: "儲存環境設定" }).click();
@@ -90,7 +91,7 @@ test("環境設定與 CLAUDE.md：儲存期間接著打的字留著，不誤報�
 
 test("CLAUDE.md 在別處改過：草稿留著並提示", async ({ page }) => {
   await login(page);
-  await page.goto("/#/environments/web");
+  await page.goto("/#/environments/web?section=claude");
   const area = page.getByRole("textbox", { name: "環境的 CLAUDE.md" });
   await area.fill("# 我的草稿");
   await elsewhere(page, "/api/environments/claude/save", { name: "web", file: "memory", text: "# 別人改的" });
@@ -103,7 +104,7 @@ test("CLAUDE.md 在別處改過：草稿留著並提示", async ({ page }) => {
 
 /** 開著對話框、有未儲存的修改時讓 session 到期 */
 async function expire(page: Page) {
-  await page.goto("/#/environments/web");
+  await page.goto("/#/environments/web?section=claude");
   await page.getByRole("textbox", { name: "環境的 CLAUDE.md" }).fill("# 打了三十分鐘的草稿");
   await page.request.get(`/__e2e/advance?ms=${31 * 60_000}`);
   // 背景的讀取可能先發現到期而藏起頁面，這時按不到

@@ -224,6 +224,43 @@ pub fn first_prompt(state: &Path, session: &str) -> Option<String> {
     })
 }
 
+/// [`tail_lines`] 最多讀檔案最後這麼多 bytes
+pub const TAIL: u64 = 8 * 1024 * 1024;
+
+/// 這個 session 主對話的最後幾行 (JSON，舊的在前)，以及前面還有沒有沒讀的；找不到檔案為 `None`。
+/// 略過 subagent (`isSidechain`)、Claude Code 自己加的 (`isMeta`) 與格式不符的行。內容不可信、還沒遮蔽
+pub fn tail_lines(state: &Path, session: &str) -> Result<Option<(Vec<Value>, bool)>> {
+    use std::io::{Seek, SeekFrom};
+    let Some(path) = find_session(state, session)? else {
+        return Ok(None);
+    };
+    let mut f = home::open_nofollow(&path)?;
+    let io = |e| Error::io(path.display(), e);
+    let len = f.metadata().map_err(io)?.len();
+    let from = len.saturating_sub(TAIL);
+    f.seek(SeekFrom::Start(from)).map_err(io)?;
+    let mut r = BufReader::new(f.take(TAIL));
+    let mut line = Vec::new();
+    if from > 0 {
+        // 從一行的中間開始：這一行不完整
+        read_line_capped(&mut r, &mut line).map_err(io)?;
+    }
+    let mut out = Vec::new();
+    loop {
+        line.clear();
+        if read_line_capped(&mut r, &mut line).map_err(io)? == 0 {
+            return Ok(Some((out, from > 0)));
+        }
+        let set = |v: &Value, k: &str| v.get(k).and_then(Value::as_bool) == Some(true);
+        if let Ok(v) = serde_json::from_slice::<Value>(&line)
+            && !set(&v, "isSidechain")
+            && !set(&v, "isMeta")
+        {
+            out.push(v);
+        }
+    }
+}
+
 /// 解析 jsonl：assistant 的 usage (依 `message.id` 去重)、tool 呼叫與結果的字元數、壓縮點
 pub fn parse(mut r: impl BufRead) -> Trace {
     let mut t = Trace::default();

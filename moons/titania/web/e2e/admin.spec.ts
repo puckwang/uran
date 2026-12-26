@@ -44,7 +44,7 @@ test("系統：每個容器的狀態 (中文)、CPU (占全部 CPU) 與 RAM 長�
   await openUserPage(page, "系統");
   await expect(page.locator("main h1")).toHaveText("系統");
   const rows = page.locator("table.sys-grid tbody tr");
-  await expect(rows).toHaveCount(8);
+  await expect(rows).toHaveCount(10);
   const row = (name: string) => rows.filter({ has: page.getByRole("button", { name, exact: true }) });
   const agent = row("agent");
   // 4 核、單核 183.5% → 占全部 CPU 45.9% (數字與長條同一個基準)
@@ -64,12 +64,12 @@ test("系統：每個容器的狀態 (中文)、CPU (占全部 CPU) 與 RAM 長�
   await expect(tip).toBeHidden();
   await row("egress").getByRole("button", { name: "egress 的說明" }).hover();
   await expect(tip).toBeVisible();
-  await expect(tip).toHaveText("對外連線的 proxy (Squid)，依環境的網域白名單放行，並記錄連線");
+  await expect(tip).toHaveText("Agent 對外連線的 proxy (Squid)，依環境的網域白名單放行，並記錄連線\nAgent 沒有直接對外的網路，送得出資料的地方只有白名單\n可以連外");
   await page.mouse.move(0, 0);
   await expect(tip).toBeHidden();
   await row("portia").getByRole("button", { name: "portia 的說明" }).focus();
-  await expect(tip).toContainText("套件 proxy");
-  await expect(row("portia").getByRole("button", { name: "portia 的說明" })).toHaveAccessibleDescription("套件 proxy (npm、NuGet、PyPI)，依白名單下載並記錄");
+  await expect(tip).toContainText("下載套件的 proxy");
+  await expect(row("portia").getByRole("button", { name: "portia 的說明" })).toHaveAccessibleDescription(/^下載套件的 proxy \(npm、NuGet、PyPI\)，依套件白名單放行並記錄/);
   await expect(row("agent").locator("[role=tooltip]")).toContainText("Claude Code 在這裡執行");
   // 長條以 SVG 屬性設定長度 (沒有 style 屬性)
   expect(await page.locator("main [style]").count()).toBe(0);
@@ -100,7 +100,7 @@ test("系統：每個容器的狀態 (中文)、CPU (占全部 CPU) 與 RAM 長�
   await page.getByRole("option", { name: "500 行" }).click();
   await req;
   // Auto、Daemon 的 log 移到稽核紀錄；轉送移到 Environment
-  await expect(page.getByRole("toolbar", { name: "操作" }).getByRole("button")).toHaveText(["重新整理"]);
+  await expect(page.getByRole("toolbar", { name: "操作" }).getByRole("button")).toHaveText(["重新整理", "清單", "拓樸"]);
   await expect(page.getByRole("button", { name: /log/ })).toHaveCount(0);
   await expect(page.getByRole("region", { name: "轉送" })).toHaveCount(0);
   await done();

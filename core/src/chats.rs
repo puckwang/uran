@@ -1994,6 +1994,43 @@ pub fn tool_calls(line: &str) -> (Vec<ToolCall>, Vec<String>) {
     (started, ended)
 }
 
+/// 建議的回答最多幾個、每個最多幾個字元
+pub const MAX_REPLIES: usize = 3;
+pub const MAX_REPLY_CHARS: usize = 200;
+
+/// 拿掉回覆最後的 `<replies>` 區塊 (`core/src/commands/chat.rs` 的 `REPLIES_PROMPT`)：每行一個建議的回答。
+/// 標籤要各自成行、在最後面；沒有可用的建議時照原文 (不會悄悄少掉內容)。以 `/` 開頭的會變成指令，不收
+fn split_replies(text: &str) -> (String, Vec<String>) {
+    let same = || (text.to_string(), Vec::new());
+    let Some(body) = text.trim_end().strip_suffix("</replies>") else {
+        return same();
+    };
+    let Some(at) = body.rfind("<replies>") else {
+        return same();
+    };
+    let (head, inner) = (&body[..at], &body[at + "<replies>".len()..]);
+    if !(head.is_empty() || head.ends_with('\n')) || !inner.starts_with('\n') || !inner.ends_with('\n') {
+        return same();
+    }
+    let mut replies: Vec<String> = Vec::new();
+    for line in inner.lines() {
+        let line = line.trim();
+        let line = line.strip_prefix("- ").unwrap_or(line).trim();
+        if !line.is_empty()
+            && !line.starts_with('/')
+            && line.chars().count() <= MAX_REPLY_CHARS
+            && !replies.iter().any(|r| r == line)
+        {
+            replies.push(line.to_string());
+        }
+    }
+    if replies.is_empty() {
+        return same();
+    }
+    replies.truncate(MAX_REPLIES);
+    (head.trim_end().to_string(), replies)
+}
+
 /// 一行 stream-json → 0 個以上的事件 (`seq`、`ts_ms`、`turn` 由呼叫端填)。
 /// 只取 `assistant` 的文字與 tool 呼叫、`user` 的 tool 結果與 `result`；思考內容與其他型別丟棄。格式不符時為 `None`。
 /// subagent 的訊息 (帶 `parent_tool_use_id`) 只取 tool 呼叫與結果：它的文字不是 Agent 對使用者的回覆
@@ -2016,10 +2053,12 @@ pub fn parse_line(line: &str, mask: &dyn Fn(&str) -> String) -> Option<Vec<ChatE
                     Some("text") if subagent => {}
                     Some("text") => {
                         let (text, cut) = clean(c.get("text").and_then(Value::as_str).unwrap_or(""), mask);
-                        if !text.trim().is_empty() {
+                        let (text, replies) = split_replies(&text);
+                        if !text.trim().is_empty() || !replies.is_empty() {
                             out.push(ChatEvent {
                                 text: Some(text),
                                 truncated: cut,
+                                replies,
                                 ..ev("text")
                             });
                         }
@@ -2070,6 +2109,7 @@ pub fn parse_line(line: &str, mask: &dyn Fn(&str) -> String) -> Option<Vec<ChatE
         }
         Some("result") => {
             let (text, cut) = clean(v.get("result").and_then(Value::as_str).unwrap_or(""), mask);
+            let (text, _) = split_replies(&text);
             let failed = v.get("is_error").and_then(Value::as_bool).unwrap_or(false)
                 || v.get("subtype").and_then(Value::as_str).is_some_and(|s| s != "success");
             out.push(ChatEvent {
@@ -2346,6 +2386,7 @@ pub fn event(kind: &str, text: Option<String>) -> ChatEvent {
         output_tokens: None,
         truncated: false,
         images: Vec::new(),
+        replies: Vec::new(),
     }
 }
 
@@ -4074,6 +4115,52 @@ mod tests {
         );
         assert!(full.feed(&use_line("TaskCreate", "n1", r#"{"subject":"fresh"}"#), &no_mask));
         assert_eq!(steps(&full), [(None, "fresh", "pending")]);
+    }
+
+    #[test]
+    fn suggested_replies_are_taken_out_of_the_reply() {
+        let ok = |s: &str| split_replies(s);
+        let v = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            ok("要合併嗎？\n\n<replies>\n合併\n- 先不要\n</replies>\n"),
+            ("要合併嗎？".into(), v(&["合併", "先不要"]))
+        );
+        assert_eq!(ok("<replies>\nyes\n</replies>"), (String::new(), v(&["yes"])));
+        // 最多三個；重複、空白行、會變成指令的不收
+        assert_eq!(
+            ok("a\n<replies>\n\none\none\n/clear\n- /compact\ntwo\nthree\nfour\n</replies>").1,
+            ["one", "two", "three"]
+        );
+        // 不是在最後、沒有成行、沒有結尾、沒有可用的建議：照原文
+        for same in [
+            "plain",
+            "<replies>\nx\n</replies>\nmore",
+            "use `<replies>\nx\n</replies>",
+            "a\n<replies>x</replies>",
+            "a\n<replies>\nx",
+            "a\n</replies>",
+            "a\n<replies>\n</replies>",
+            "a\n<replies>\n/clear\n</replies>",
+            "```\n<replies>\nx\n</replies>\n```",
+        ] {
+            assert_eq!(ok(same), (same.to_string(), vec![]), "{same:?}");
+        }
+        let long = format!("a\n<replies>\n{}\n</replies>", "字".repeat(MAX_REPLY_CHARS + 1));
+        assert_eq!(ok(&long).0, long);
+        // 秘密與看不見的字元和其他文字一樣處理；回合的結果也移除區塊
+        let mask = |s: &str| s.replace("sekrit-token-123", "[secret]");
+        let line = |kind: &str| match kind {
+            "result" => {
+                serde_json::json!({"type": "result", "subtype": "success", "result": "ok?\n<replies>\nx\n</replies>"})
+            }
+            _ => serde_json::json!({"type": "assistant", "message": {"content": [
+                {"type": "text", "text": "ok?\n<replies>\nuse sekrit-token-123\na\u{202e}b\n</replies>"}]}}),
+        };
+        let e = &parse_line(&line("text").to_string(), &mask).unwrap()[0];
+        assert_eq!(e.text.as_deref(), Some("ok?"));
+        assert_eq!(e.replies, ["use [secret]", "a\u{FFFD}b"]);
+        let e = &parse_line(&line("result").to_string(), &mask).unwrap()[0];
+        assert_eq!((e.text.as_deref(), e.replies.len()), (Some("ok?"), 0));
     }
 
     #[test]

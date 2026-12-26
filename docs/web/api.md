@@ -21,6 +21,7 @@
 | | 沒有鎖時拒絕 |
 | `GET /api/agents` | Agent：狀態，與[工作模式](modes.md)的 `modes`、`coordinates`、`thread_depth`、`effort` (設定外的名稱為空、`1`、`null`)；開著遠端控制時有 `remote` (狀態、原因、網址、最近的對話) |
 | | 工作模式總覽 (Agent × 模式) 與「有沒有 Agent 開任務佇列」(`configured` 且 `modes` 含 `tasks`) 都由這份清單算 |
+| `GET /api/agents/remote-chat?name=&id=` | 一段[遠端控制的對話](chats.md#遠端控制的對話) 的最後內容：`{title, last_ms, events, truncated}`，`events` 同對話的事件。`id` 為小寫的 UUID，要在 `remote.chats` 列得出來，否則 409 |
 | `GET /api/agents/detail?name=` | Agent 的設定 (含 `modes`、`coordinates`、`thread_depth`、`effort`、`approves`、`conduct`、`handoff_to`；`approves`、`conduct` 沒設時為預設)、用量 |
 | `POST /api/agents/save` | 儲存設定：Environment、模型、permission mode、工作模式 (`modes`)、可指揮的其他 Agent (`coordinates`)、可以交接檔案的 Agent (`handoff_to`，規則同 `coordinates`，省略時保留原值)、Thread 層數 (`thread_depth`)、`effort`、代你核准的請求 (`approves`)、指揮的細項 (`conduct`)、頭像的圖示 (`icon`)、顏色 (`color`；省略時保留原值，`null` 為由名稱決定) 與樣式 (`icon_only`；省略時保留原值)、同時執行的任務 (`parallel`)、`compact`、`compact_tokens`、`context_1m`、`subagent_model`、`read_gate`、等待中的核准上限 (`pending_approvals`、`pending_per_action`；省略時保留原值，`null` 為預設，調高時稽核記 `loosening`)、配額用完後 (`quota_resume`：`auto`、`notify`、`off`；省略時保留原值，`null` 為 `auto`)、遠端控制 (`remote`：布林，省略時保留原值，開啟時稽核記 `loosening`) |
 | | `modes`：`coordinate`、`tasks` (對話不列)；`coordinates`：Agent 名稱 (不含自己) 或 `["*"]`；`thread_depth`：1..=3；`effort`：`low`、`medium`、`high`、`xhigh`、`max`；`approves`：[可代核准的名稱](../configuration.md#agents名稱)，位元組完全相等、不重複，空為關閉；`conduct`：[9 個欄位](../configuration.md#agents名稱)的物件，省略的欄位為預設，不認得的欄位、超出範圍、`max_active` 大於 `max_tree` 時拒絕 |

@@ -44,14 +44,14 @@ describe("Agent 的瀏覽器通知", () => {
     const tuned = n(2, { kind: "tuned", text: 'dev changed its own model: null → "opus"' });
     expect([review, tuned, n(3), n(4, { kind: "secret" })].map((x) => noticeSwitch(x.kind))).toEqual(["approvals", "approvals", "agent", null]);
     expect(freshNotices(new Set(), [tuned, review]).map((x) => x.id)).toEqual([1, 2]);
-    expect(noticeTo(review)).toBe("#/environments/web");
+    expect(noticeTo(review)).toBe("#/environments/web?section=claude");
     expect(noticeTo(tuned)).toBe("#/agents/dev");
     expect(settingsNotifyText(review)).toBe("環境 web 的 Claude 設定改好了，等你檢視");
     // 值由 Agent 選：不寫進標題為 uran 的通知
     expect(settingsNotifyText(tuned)).toBe("Agent dev 改了自己的模型");
     expect(settingsNotifyText({ ...tuned, text: "x" })).toBe("Agent dev 改了自己的設定");
     expect(noticeTo({ ...review, text: "the Claude settings of environment ../x are ready" })).toBe("#/approvals");
-    expect(watching(parseRoute("#/environments/web"), review)).toBe(true);
+    expect(watching(parseRoute("#/environments/web?section=claude"), review)).toBe(true);
     expect(watching(parseRoute("#/environments/db"), review)).toBe(false);
     // Agent 自己寫的文字不會被當成等你檢視
     expect(noticeTo(n(1, { text: review.text }))).toBe("#/approvals");

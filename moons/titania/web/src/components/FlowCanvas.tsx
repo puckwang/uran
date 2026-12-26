@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import type { FlowDef, FlowEdge, FlowNode, FlowRunDetail } from "../api/types";
-import { bounds, cut, END, END_W, endAt, hit, lastStep, lines, NODE_H, NODE_W, outcomeText, snap, stepState, walked, whoText, type Point } from "../lib/flows";
+import { bounds, cut, END, END_W, endAt, hit, lastStep, lines, NODE_H, NODE_W, outcomeText, snap, stepLive, stepState, walked, whoText, type Point } from "../lib/flows";
 import { clean } from "../lib/text";
 import { Icon } from "./Icon";
 import { Btn } from "./ui";
@@ -19,6 +19,23 @@ const STEP = 20;
 export type Picked = { node: string } | { edge: FlowEdge } | null;
 
 type Drag = { kind: "move" | "link"; id: string; start: Point; off: Point; at: Point; moved: boolean };
+
+/** 小圖：新增時預覽範本的樣子 (只是示意，文字在卡片上) */
+export function FlowThumb({ def }: { def: FlowDef }) {
+  const a = bounds(def, 8);
+  const end = endAt(def);
+  return (
+    <svg className="fl-thumb" viewBox={`${a.x} ${a.y} ${a.w} ${a.h}`} aria-hidden="true">
+      {lines(def).map((l, i) => (
+        <path key={i} d={l.d} className="fl-line" />
+      ))}
+      <rect x={end.x} y={end.y} width={END_W} height={END_W / 2} rx={END_W / 4} className="fl-thumb-end" />
+      {def.nodes.map((n) => (
+        <rect key={n.id} x={n.x} y={n.y} width={NODE_W} height={NODE_H} rx={10} className="fl-thumb-n" />
+      ))}
+    </svg>
+  );
+}
 
 export function FlowCanvas({ def, run, picked, onPick, onMove, onLink }: { def: FlowDef; run?: FlowRunDetail; picked: Picked; onPick: (p: Picked) => void; onMove?: (id: string, at: Point) => void; onLink?: (from: string, to: string) => void }) {
   const box = useRef<HTMLDivElement>(null);
@@ -99,6 +116,8 @@ export function FlowCanvas({ def, run, picked, onPick, onMove, onLink }: { def: 
   };
 
   const done = run ? walked(run) : null;
+  /** 正在做的步驟 (停止、卡住時沒有)：外框與走到它的連線會動 */
+  const busy = run?.run.status === "running" ? new Set(def.nodes.filter((n) => stepLive(lastStep(run, n.id))).map((n) => n.id)) : null;
   const end = endAt(shown);
   const from = drag?.kind === "link" && drag.moved ? def.nodes.find((n) => n.id === drag.id) : undefined;
   const target = from && drag ? hit(def, drag.at) : null;
@@ -118,7 +137,7 @@ export function FlowCanvas({ def, run, picked, onPick, onMove, onLink }: { def: 
             return (
               <g
                 key={i}
-                className={`fl-edge${on ? " on" : ""}${done?.has(`${l.edge.from}>${l.edge.to}`) ? " done" : ""}`}
+                className={`fl-edge${on ? " on" : ""}${done?.has(`${l.edge.from}>${l.edge.to}`) ? " done" : ""}${busy?.has(l.edge.to) && done?.has(`${l.edge.from}>${l.edge.to}`) ? " live" : ""}`}
                 aria-hidden="true"
                 onClick={(e) => {
                   if (!edit) return;
@@ -172,6 +191,7 @@ export function FlowCanvas({ def, run, picked, onPick, onMove, onLink }: { def: 
                 onPointerCancel={() => setDrag(null)}
               >
                 <rect width={NODE_W} height={NODE_H} rx={6} className="fl-box" />
+                {busy?.has(n.id) && <rect width={NODE_W} height={NODE_H} rx={6} pathLength={100} className="fl-live" />}
                 {first && <path d="M-16 26l8 6-8 6z" className="fl-start" />}
                 <text x={12} y={26} className="fl-name">
                   {cut(name, state ? 14 : 17)}

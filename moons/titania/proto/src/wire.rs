@@ -21,7 +21,7 @@ use crate::admin::{
 use crate::agents::{
     AgentFile, AgentSave, ByName, ClaudeAdd, ClaudeAddConfirm, ClaudeRemove, ClaudeSet, ComponentVersions,
     DbForwardStart, EnvClaudeEdit, EnvClaudeReview, EnvClaudeSet, EnvComponentsSet, EnvironmentSave, ForwardStart,
-    ForwardStop, MarketAdd, MarketName, Rename, TaskAnswer, TaskDispatch, TaskMr, TaskTransfer,
+    ForwardStop, MarketAdd, MarketName, RemoteChatRead, Rename, TaskAnswer, TaskDispatch, TaskMr, TaskTransfer,
 };
 use crate::chats::{
     BrowserRead, ChatById, ChatDiff, ChatEvents, ChatImageRead, ChatModel, ChatPermit, ChatRename, ChatSend, ChatStart,
@@ -402,6 +402,7 @@ pub enum Op {
     AutoStatus(Empty),
     /// Agent 的設定 (Environment、CLAUDE.md、Tool 權限)
     AgentsGet(ByName),
+    AgentsRemoteChat(RemoteChatRead),
     AgentsSave(AgentSave),
     AgentsFile(AgentFile),
     /// Environment (網域與套件白名單、生命週期、CLAUDE.md)
@@ -613,6 +614,7 @@ impl Op {
             Op::TasksDetail(_) => "tasks.detail",
             Op::AutoStatus(_) => "auto.status",
             Op::AgentsGet(_) => "agents.get",
+            Op::AgentsRemoteChat(_) => "agents.remote_chat",
             Op::AgentsSave(_) => "agents.save",
             Op::AgentsFile(_) => "agents.file",
             Op::EnvironmentsList(_) => "environments.list",
@@ -856,6 +858,7 @@ impl Op {
                 | Op::EnvComponentsCheck(_)
                 | Op::TasksDrafts(_)
                 | Op::ChatsDiff(_)
+                | Op::AgentsRemoteChat(_)
                 | Op::GitLabList(_)
                 | Op::GitLabItem(_)
                 | Op::GitLabMilestones(_)
@@ -970,6 +973,7 @@ impl Op {
             Op::LoginFailed(a) => serde_json::to_value(a),
             Op::ChatsList(a) => serde_json::to_value(a),
             Op::ChatsEvents(a) => serde_json::to_value(a),
+            Op::AgentsRemoteChat(a) => serde_json::to_value(a),
             Op::ChatsDiff(a) => serde_json::to_value(a),
             Op::ChatsImage(a) => serde_json::to_value(a),
             Op::ChatsBrowser(a) => serde_json::to_value(a),
@@ -1113,6 +1117,7 @@ impl Request {
             "tasks.detail" => Op::TasksDetail(args(raw.args).map_err(|e| (Some(id), e))?),
             "auto.status" => Op::AutoStatus(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.get" => Op::AgentsGet(args(raw.args).map_err(|e| (Some(id), e))?),
+            "agents.remote_chat" => Op::AgentsRemoteChat(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.save" => Op::AgentsSave(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.file" => Op::AgentsFile(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.list" => Op::EnvironmentsList(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1642,6 +1647,7 @@ mod tests {
             r#"{"id":16,"op":"agents.usage","actor":"uran","args":{}}"#,
             r#"{"id":17,"op":"tasks.detail","actor":"uran","args":{"id":3}}"#,
             r#"{"id":21,"op":"agents.get","actor":"uran","args":{"name":"main"}}"#,
+            r#"{"id":21,"op":"agents.remote_chat","actor":"uran","args":{"name":"main","id":"01234567-89ab-cdef-0123-456789abcdef"}}"#,
             r#"{"id":22,"op":"environments.list","actor":"uran","args":{}}"#,
             r#"{"id":23,"op":"environments.delete","actor":"uran","args":{"name":"web"}}"#,
             r#"{"id":23,"op":"agents.delete","actor":"uran","args":{"name":"web"}}"#,
@@ -1780,6 +1786,12 @@ mod tests {
             r#"{"id":1,"op":"auto.stop","actor":"uran","args":{}}"#,
             r#"{"id":1,"op":"auto.order","actor":"uran","args":{"agents":["a"]}}"#,
             r#"{"id":1,"op":"agents.get","actor":"uran","args":{"name":"../x"}}"#,
+            // 遠端對話的內容：id 的路徑穿越、大寫、多餘的欄位
+            r#"{"id":1,"op":"agents.remote_chat","actor":"uran","args":{"name":"main"}}"#,
+            r#"{"id":1,"op":"agents.remote_chat","actor":"uran","args":{"name":"../x","id":"01234567-89ab-cdef-0123-456789abcdef"}}"#,
+            r#"{"id":1,"op":"agents.remote_chat","actor":"uran","args":{"name":"main","id":"../01234567-89ab-cdef-0123-456789ab"}}"#,
+            r#"{"id":1,"op":"agents.remote_chat","actor":"uran","args":{"name":"main","id":"01234567-89AB-cdef-0123-456789abcdef"}}"#,
+            r#"{"id":1,"op":"agents.remote_chat","actor":"uran","args":{"name":"main","id":"01234567-89ab-cdef-0123-456789abcdef","path":"/etc/passwd"}}"#,
             // 配額續跑：id 的路徑穿越、大寫、多餘的欄位
             r#"{"id":1,"op":"chats.resume_now","actor":"uran","args":{"id":"../x"}}"#,
             r#"{"id":1,"op":"chats.resume_now","actor":"uran","args":{"id":"01234567-89AB-cdef-0123-456789abcdef"}}"#,

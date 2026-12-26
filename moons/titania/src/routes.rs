@@ -114,6 +114,7 @@ pub enum Route {
     Chats,
     ChatsEvents,
     ChatsDiff,
+    AgentRemoteChat,
     ChatsImage,
     ChatsBrowser,
     ChatsBrowserHold,
@@ -370,6 +371,7 @@ impl Route {
             Route::Chats => Some(&["status"]),
             Route::ChatsEvents => Some(&["id", "after", "before"]),
             Route::ChatsDiff => Some(&["id", "repo"]),
+            Route::AgentRemoteChat => Some(&["name", "id"]),
             Route::ChatsImage => Some(&["id", "seq", "n", "part"]),
             Route::ChatsCommands => Some(&["agent"]),
             Route::ChatsUploadRead => Some(&["id", "part"]),
@@ -405,7 +407,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 138] = [
+pub const FIXED: [(&str, Route); 139] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -436,6 +438,7 @@ pub const FIXED: [(&str, Route); 138] = [
     ("/api/environments", Route::Environments),
     ("/api/environments/save", Route::EnvironmentSave),
     ("/api/environments/delete", Route::EnvironmentDelete),
+    ("/api/agents/remote-chat", Route::AgentRemoteChat),
     ("/api/agents/delete", Route::AgentDelete),
     ("/api/environments/rename", Route::EnvironmentRename),
     ("/api/environments/ssh/scan", Route::SshScan),

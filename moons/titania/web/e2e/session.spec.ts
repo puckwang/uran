@@ -93,7 +93,7 @@ test("私有 registry 的憑證：session 到期時立即清掉", async ({ page 
 
 test("重新登入後焦點回到原本的欄位，另一個分頁登入也會恢復", async ({ page, context }) => {
   await login(page);
-  await page.goto("/#/environments/web");
+  await page.goto("/#/environments/web?section=claude");
   const area = page.locator("[name=env-memory]");
   await area.fill("# 草稿");
   await advance(page);
@@ -115,7 +115,7 @@ test("重新登入後焦點回到原本的欄位，另一個分頁登入也會�
 
 test("另一個分頁以別的帳號登入：停在登入框，草稿不動", async ({ page, context }) => {
   await login(page);
-  await page.goto("/#/environments/web");
+  await page.goto("/#/environments/web?section=claude");
   await page.locator("[name=env-memory]").fill("# 草稿");
   await advance(page);
   // 由讀取發現到期；背景的串流可能先發現而把頁面藏起來，所以不等按鈕可以點
@@ -135,7 +135,7 @@ test("另一個分頁以別的帳號登入：停在登入框，草稿不動", as
 
 test("有未儲存的修改時登出先確認", async ({ page }) => {
   await login(page);
-  await page.goto("/#/environments/web");
+  await page.goto("/#/environments/web?section=claude");
   const area = page.locator("[name=env-memory]");
   await area.fill("# 草稿");
   const out = async () => {

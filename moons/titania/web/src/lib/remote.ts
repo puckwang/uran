@@ -3,7 +3,7 @@
 import type { RemoteView } from "../api/types";
 import type { Tone } from "../components/ui";
 
-export const REMOTE_HELP = "用手機的 Claude app 或 claude.ai/code，對這個 Agent 開對話，不必留著終端機。\n要核准的仍在 uran 決定。遠端的對話不會出現在 uran 的對話頁。\n開著時 Mac 不會自動休眠，闔上筆電仍會。可用設定的「工作中不休眠」關閉。";
+export const REMOTE_HELP = "用手機的 Claude app 或 claude.ai/code，對這個 Agent 開對話，不必留著終端機。\n要核准的仍在 uran 決定。遠端的對話在這裡只能看，要接著聊請在 Claude 開啟。\n開著時 Mac 不會自動休眠，闔上筆電仍會。可用設定的「工作中不休眠」關閉。";
 
 /** 開啟的後果 (規範 B5：選了才直接顯示) */
 export const REMOTE_RISK = "對話與 tool 結果會存到 Anthropic 的伺服器";
@@ -29,6 +29,8 @@ export function remoteStep(name: string, state: string): RemoteStep {
       return { tone: "warn", text: "要先確認一次", command: `uran agent ${name} --remote`, then: "回答問題後按 Ctrl+C。1 分鐘內自動開始。" };
     case "terminal":
       return { tone: "run", text: "已在終端機開著" };
+    case "disabled":
+      return { tone: "off", text: "設定已關閉" };
     case "retry":
       return RETRY;
     default:

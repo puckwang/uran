@@ -942,6 +942,13 @@ fn after_line(quiet: Option<Instant>, line: &str, cut: bool) -> Option<Instant> 
 
 // ---------------------------------------------------------------- 開始
 
+/// 請 Agent 附上建議的回答 (`web.suggest_replies`)；由 `chats::parse_line` 從回覆中取出
+const REPLIES_PROMPT: &str = "When you finish a turn with a question or a clear next step for the user, end your final \
+message with up to 3 short replies the user might send next, one per line, in this exact form:\n\
+<replies>\nfirst reply\nsecond reply\n</replies>\n\
+Write each one in the user's language, as the user would say it, in at most 80 characters. The chat shows them as \
+buttons, not as text, so do not mention them. Leave the block out when no reply is worth suggesting.";
+
 /// `claude` 的參數 (`timeout` 包住；第一回合 `--session-id`，之後 `--resume`)
 #[allow(clippy::too_many_arguments)]
 pub fn turn_args(
@@ -953,6 +960,7 @@ pub fn turn_args(
     plugins: &[String],
     model: Option<&str>,
     confirm_later: bool,
+    replies: bool,
 ) -> Vec<OsString> {
     let mut args: Vec<String> = vec![
         "/usr/bin/timeout".into(),
@@ -995,6 +1003,11 @@ pub fn turn_args(
         off.push(super::confirmations::TOOL);
     }
     args.extend(["--disallowedTools".into(), off.join(",")]);
+    // 每個回合的 system prompt 都要相同 (否則 prompt cache 失效)：只看對話本身，不看這個回合。
+    // Thread、流程的步驟與任務的回覆是給 Agent 或 core 讀的，不附
+    if replies && chat.parent.is_none() && chat.task_id.is_none() && chat.origin == "web" {
+        args.extend(["--append-system-prompt".into(), REPLIES_PROMPT.into()]);
+    }
     // claude 的 session 還沒建立 (之前的回合在 claude 輸出前就失敗) 時建立，之後接續
     let flag = if chat.session_started {
         "--resume"
@@ -1143,6 +1156,7 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>, tail: &str) 
         &plugins,
         model.as_deref(),
         a.confirm_later,
+        cfg.web.suggest_replies,
     );
     let secrets = super::env_secrets::values(&ctx.home, cfg, &chat.environment)?;
     // daemon 啟動後才加入的：回合開始前就遮蔽
@@ -2842,6 +2856,32 @@ pub(in crate::commands) mod tests {
         v.iter().map(|s| s.to_string_lossy().into_owned()).collect()
     }
 
+    /// 建議的回答：只有你直接開的對話才請 Agent 附上，同一段對話每個回合都相同 (不影響 prompt cache)
+    #[test]
+    fn only_your_own_chats_ask_for_suggested_replies() {
+        let has = |c: &Chat, asks: bool, on: bool| {
+            let a = strs(&turn_args(c, "0123456789abcdef", 15, asks, &[], &[], None, true, on));
+            a.windows(2).any(|w| w == ["--append-system-prompt", REPLIES_PROMPT])
+        };
+        for (turn, asks) in [(1, true), (2, true), (3, false)] {
+            assert!(has(&chat(turn, None), asks, true));
+            assert!(!has(&chat(turn, None), asks, false), "web.suggest_replies = false");
+        }
+        assert!(!has(&chat(1, Some(7)), true, true), "a task");
+        let thread = Chat {
+            parent: Some("11111111-2222-4333-8444-555555555555".into()),
+            ..chat(1, None)
+        };
+        assert!(!has(&thread, true, true));
+        for origin in ["flow", "auto"] {
+            let c = Chat {
+                origin: origin.into(),
+                ..chat(1, None)
+            };
+            assert!(!has(&c, true, true), "{origin}");
+        }
+    }
+
     #[test]
     fn first_turn_creates_the_session_and_later_turns_resume() {
         let first = strs(&turn_args(
@@ -2853,6 +2893,7 @@ pub(in crate::commands) mod tests {
             &[],
             None,
             true,
+            false,
         ));
         // web：時限 300 分鐘，等待最多再不計入 300 分鐘 → 2 × 18000 + 30 秒
         assert_eq!(&first[..5], ["/usr/bin/timeout", "-k", "30s", "36030s", "claude"]);
@@ -2891,6 +2932,7 @@ pub(in crate::commands) mod tests {
             &[],
             Some("opus"),
             true,
+            false,
         ));
         // 非 web (Auto)：15 × 60 + 30 秒
         assert_eq!(&later[..5], ["/usr/bin/timeout", "-k", "30s", "930s", "claude"]);
@@ -2921,6 +2963,7 @@ pub(in crate::commands) mod tests {
             &[],
             None,
             true,
+            false,
         ));
         assert!(retry.iter().any(|a| a == "--session-id") && !retry.iter().any(|a| a == "--resume"));
         // Thread：WebUI 可回答也關掉選擇題 (主對話只讀得到回覆的文字)
@@ -2936,6 +2979,7 @@ pub(in crate::commands) mod tests {
             &[],
             None,
             true,
+            false,
         ));
         assert!(thread.windows(2).any(|w| w
             == [
@@ -4888,6 +4932,7 @@ exit 1"#,
             &[],
             None,
             true,
+            false,
         ));
         let turn = args.join(" ");
         let claude = args[args.iter().position(|a| a == "claude").unwrap()..].join(" ");

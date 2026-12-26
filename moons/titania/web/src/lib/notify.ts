@@ -157,7 +157,7 @@ const reviewEnv = (n: Pick<NoticeView, "kind" | "text">): string | null => (n.ki
 /** 點了開啟的頁面：那段對話、要檢視的 Environment 或改了設定的 Agent；其他 (終端機的 session) 到核准頁的通知 */
 export function noticeTo(n: Pick<NoticeView, "kind" | "text" | "agent" | "chat">): string {
   const env = reviewEnv(n);
-  if (env !== null) return href({ page: "environment", name: env });
+  if (env !== null) return href({ page: "environment", name: env, section: "claude" });
   if (n.kind === "tuned") return href({ page: "agent", name: n.agent });
   return n.chat ? href({ page: "chats", id: n.chat }) : "#/approvals";
 }

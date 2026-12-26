@@ -22,6 +22,9 @@ describe("parseRoute", () => {
     expect(parseRoute("#/board/x")).toEqual({ page: "overview" });
     expect(parseRoute("#/audit")).toEqual({ page: "audit", tab: "summary", q: "" });
     expect(parseRoute("#/system")).toEqual({ page: "system" });
+    expect(parseRoute("#/system?view=map")).toEqual({ page: "system", map: true });
+    for (const q of ["view=list", "view=map&x=1", "view=%6Dap", "map"]) expect(parseRoute(`#/system?${q}`), q).toEqual({ page: "system" });
+    expect(parseRoute("#/system/x?view=map")).toEqual({ page: "overview" });
     expect(parseRoute("#/audit/hosts")).toEqual({ page: "audit", tab: "hosts", q: "" });
     expect(parseRoute("#/audit/tasks?q=task%3D12%20")).toEqual({ page: "audit", tab: "tasks", q: "task=12 " });
     expect(parseRoute("#/settings")).toEqual({ page: "settings", section: "general" });
@@ -51,6 +54,13 @@ describe("parseRoute", () => {
     expect(href({ page: "agent", name: "main", section: "context" })).toBe("#/agents/main?section=context");
     expect(href({ page: "agent", name: "main" })).toBe("#/agents/main");
     expect(parseRoute(href({ page: "agent", name: "auto-1", section: "repos" }))).toEqual({ page: "agent", name: "auto-1", section: "repos" });
+  });
+
+  it("遠端對話：Agent 名稱與小寫的 UUID，其他的不猜", () => {
+    const id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    expect(parseRoute(`#/agents/main/remote/${id}`)).toEqual({ page: "remoteChat", name: "main", id });
+    for (const p of [`main/remote/${id.toUpperCase()}`, `main/remote/${id}/x`, "main/remote", "main/remote/..", `Main/remote/${id}`, `main/Remote/${id}`, `../remote/${id}`]) expect(parseRoute(`#/agents/${p}`), p).toEqual({ page: "overview" });
+    expect(navPage({ page: "remoteChat", name: "main", id })).toBe(navPage({ page: "agent", name: "main" }));
   });
 
   it("對話：清單與小寫的 UUID", () => {
@@ -128,6 +138,9 @@ describe("parseRoute", () => {
       { page: "approvals", filter: APPROVAL_QUERY },
       { page: "overview", task: 7 },
       { page: "system" },
+      { page: "system", map: true },
+      { page: "remoteChat", name: "main", id: "0f8fad5b-d9cb-469f-a165-70867728950e" },
+      { page: "environment", name: "web", section: "ssh" },
       { page: "agent", name: "auto-1" },
       { page: "tasks", id: 12, filter: TASK_QUERY },
       { page: "environments" },

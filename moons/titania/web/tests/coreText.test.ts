@@ -18,7 +18,7 @@ import webAgentsRs from "../../../../core/src/commands/web_agents.rs?raw";
 import { notLoaded } from "../src/pages/Agents";
 import { errorText, maybeApplied, openTaskOf, isHostPortError, hostEventLabel, noticeText, reasonText, resultText, scheduleNote, toolLabel } from "../src/lib/coreText";
 import { formatNumber, withDays } from "../src/lib/format";
-import { serviceRole } from "../src/lib/services";
+import { serviceInfo } from "../src/lib/services";
 import { withoutTests } from "./rust";
 
 describe("core 的代碼與訊息 → 中文", () => {
@@ -257,10 +257,10 @@ describe("core 的代碼與訊息 → 中文", () => {
   });
 
   it("服務的短用途", () => {
-    expect(serviceRole("portia")).toBe("套件 proxy");
-    expect(serviceRole("agent-env-web")).toBe("Agent");
-    expect(serviceRole("agent-env-")).toBeNull();
-    expect(serviceRole("hasOwnProperty")).toBeNull();
+    expect(serviceInfo("portia")?.role).toBe("套件 proxy");
+    expect(serviceInfo("agent-env-web")?.role).toBe("Agent");
+    expect(serviceInfo("agent-env-")).toBeNull();
+    expect(serviceInfo("hasOwnProperty")).toBeNull();
   });
 });
 

@@ -51,8 +51,8 @@ describe("一鍵允許", () => {
   it("環境只用自己的清單：連到環境，不加全域白名單", () => {
     const own = env("web", { domains_mode: "ignore", packages_mode: "ignore" });
     // 全域已允許也仍被擋
-    expect(allowFor("hosts", blocked, { network: [net(".github.com")], packages: null, env: own })).toMatchObject({ href: "#/environments/web" });
-    expect(allowFor("packages", denied, { network: null, packages: [{ ecosystem: "npm", name: "left-pad" }], env: own })).toMatchObject({ href: "#/environments/web" });
+    expect(allowFor("hosts", blocked, { network: [net(".github.com")], packages: null, env: own })).toMatchObject({ href: "#/environments/web?section=domains" });
+    expect(allowFor("packages", denied, { network: null, packages: [{ ecosystem: "npm", name: "left-pad" }], env: own })).toMatchObject({ href: "#/environments/web?section=packages" });
     // 環境自己的清單已允許
     expect(allowFor("packages", denied, { network: null, packages: [], env: env("web", { packages_mode: "ignore", npm: ["left-pad"] }) })).toBe("done");
     expect(allowFor("hosts", blocked, { network: [], packages: null, env: env("web", { domains_mode: "ignore", domains: [".github.com"] }) })).toBe("done");

@@ -134,6 +134,7 @@ const CONFIG_DEFAULTS = {
   "agent.audit_source": "otel",
   "agent.git_discard": "ask",
   "agent.prevent_sleep": true,
+  "agent.remote_control": true,
   "gitlab.enabled": true,
   "gitlab.url": "https://gitlab.example.com",
   "gitlab.trigger_users": ["alice", "bob"],
@@ -200,10 +201,11 @@ const CONFIG_DEFAULTS = {
   "web.idle_minutes": 30,
   "web.chat_minutes": 300,
   "web.chat_images": true,
+  "web.suggest_replies": true,
   "web.max_hours": 12,
 };
 const AGENT_COLORS = ["blue", "violet", "fuchsia", "rose", "orange", "amber", "green", "teal", "indigo", "sky", "cyan", "lime", "pink", "red", "brown", "gray"];
-const AGENT_ICONS = ["bot", "term", "branch", "shield", "doc", "globe", "wand", "chart", "server", "key", "star", "bolt", "bug", "rocket", "book", "eye", "chat", "home", "box", "sun", "moon", "tool", "flow", "diamond", "heart", "flame", "leaf", "tree", "mountain", "cloud", "umbrella", "planet", "cat", "paw", "fish", "feather", "ghost", "smile", "crown", "gift", "cup", "music", "headphones", "gamepad", "puzzle", "palette", "camera", "bulb", "flask", "target", "compass", "map", "anchor", "flag", "mail", "plane"];
+const AGENT_ICONS = ["bot", "term", "branch", "shield", "doc", "globe", "wand", "chart", "server", "key", "star", "bolt", "bug", "rocket", "book", "eye", "chat", "home", "box", "sun", "moon", "tool", "flow", "diamond", "heart", "flame", "leaf", "tree", "mountain", "cloud", "umbrella", "planet", "cat", "paw", "fish", "feather", "ghost", "smile", "crown", "gift", "cup", "music", "headphones", "gamepad", "puzzle", "palette", "camera", "bulb", "flask", "target", "compass", "map", "anchor", "flag", "mail", "plane", "😀", "😄", "😂", "😊", "😎", "🤓", "🧐", "🤔", "😴", "🥳", "🤩", "😇", "🤠", "🥷", "🧙", "🦸", "🤖", "👾", "👽", "💀", "🎃", "🐶", "🐱", "🐭", "🐹", "🐰", "🦊", "🐻", "🐼", "🐨", "🐯", "🦁", "🐮", "🐷", "🐸", "🐵", "🐔", "🐧", "🦉", "🦄", "🐝", "🐙", "🐢", "🐳", "🦖", "🐉", "🌵", "🌻", "🍀", "🍄", "🌈", "🍎", "🍋", "🥑", "🍕", "🍣", "🧋", "🍩", "🎨", "🎲", "🏆", "🚀", "🔥", "💎"];
 const READ_ONLY = new Set(["web.enabled", "web.port", "web.hostname", "web.user", "agent.apt_packages"]);
 /** 要重啟才生效的鍵 (src/lib/settings.ts 的 START_KEYS) */
 const START_KEYS = new Set(["workspace", "engine", "agent.memory", "agent.cpus", "agent.git_user_name", "agent.git_user_email", "agent.npm_min_age_days", "agent.apt_packages", "agent.lsp", "db.enabled", "web.idle_minutes", "web.max_hours"]);
@@ -271,7 +273,7 @@ function initialPending() {
   return new Map([["workspace", "/Volumes/Data/uran-workspace"]]);
 }
 
-/** 流程 (docs/web/flows.md)：一個存好的流程；執行由 `/__e2e/flow-run` 加入 */
+/** 流程 (docs/web/flows.md)：一個存好的流程；執行由畫面的「執行」加入 */
 function initialFlow() {
   const node = (id, name, agents, x, y, more = {}) => ({ id, name, agents, text: `${name} <b>`, outcomes: [], need: null, all: false, fresh: false, x, y, ...more });
   return {
@@ -331,11 +333,32 @@ function initialSchedules() {
   ];
 }
 
+/** 一段遠端對話的內容 (core 的 RemoteLog) */
+const REMOTE_CHAT = "5c1d7a90-3f2e-4b6a-9c8d-0e1f2a3b4c5d";
+const remoteLog = () => {
+  const at = Date.now() - 5 * 60_000;
+  const ev = (seq, s, kind, x) => ({ seq, ts_ms: at + s * 1000, turn: 1, kind, ...x });
+  return {
+    title: "修正登入頁在 Safari 按了沒反應的問題，順便補上測試",
+    last_ms: at + 75_000,
+    events: [
+      ev(1, 0, "user", { text: "修正登入頁在 Safari 按了沒反應的問題，順便補上測試" }),
+      ev(2, 4, "text", { text: "先看登入按鈕的事件。" }),
+      ev(3, 5, "tool_use", { tool: "Read", input: '{"file_path":"src/pages/Login.tsx"}', tool_use_id: "t1" }),
+      ev(4, 5.4, "tool_result", { text: "export function Login() {…}", tool_use_id: "t1" }),
+      ev(5, 9, "tool_use", { tool: "Bash", input: '{"command":"npm test -- login"}', tool_use_id: "t2" }),
+      ev(6, 74, "tool_result", { text: "12 passed", tool_use_id: "t2" }),
+      ev(7, 75, "text", { text: "改好了：Safari 不送出 `type=button` 的按鈕，改成 `submit`，並補了測試。" }),
+    ],
+    truncated: true,
+  };
+};
+
 /** 遠端控制的狀態與對話 (core 的 RemoteView) */
 const remoteView = (s) => ({
   state: s,
   ...(s === "retry" ? { message: "Error: could not reach claude.ai" } : {}),
-  ...(s === "on" ? { url: "https://claude.ai/code?environment=env_e2e", chats: [{ title: "修正登入頁在 Safari 按了沒反應的問題，順便補上測試", last_ms: Date.now() - 3 * 60_000 }, { title: XSS_TITLE, last_ms: Date.now() - 50 * 60_000 }, { title: "", last_ms: Date.now() - 26 * 3600_000 }] } : { chats: [] }),
+  ...(s === "on" ? { url: "https://claude.ai/code?environment=env_e2e", chats: [{ id: REMOTE_CHAT, title: "修正登入頁在 Safari 按了沒反應的問題，順便補上測試", last_ms: Date.now() - 3 * 60_000 }, { title: XSS_TITLE, last_ms: Date.now() - 50 * 60_000 }, { title: "", last_ms: Date.now() - 26 * 3600_000 }] } : { chats: [] }),
 });
 
 const state = {
@@ -516,7 +539,9 @@ function system() {
       c("egress", 12, 30 * MiB, 7.6 * GiB, { ports: "3128/tcp" }),
       c("miranda", 2, 8 * MiB, 7.6 * GiB),
       c("oberon", 9, 22 * MiB, 7.6 * GiB),
+      c("egress-oberon", 1, 24 * MiB, 7.6 * GiB),
       c("portia", 31, 7.3 * GiB, 7.6 * GiB),
+      c("ssh-default", 0, 3 * MiB, 7.6 * GiB, { net_rx: 0, net_tx: 0, pids: 1 }),
       c("telemetry", 6, 45 * MiB, 7.6 * GiB),
       c("titania", 3, 12 * MiB, 7.6 * GiB, { ports: "127.0.0.1:1781->1781/tcp, [::1]:1781->1781/tcp" }),
     ],
@@ -1514,6 +1539,10 @@ async function handleApi(req, res, url) {
     if (!Array.isArray(b.agents) || b.agents.some((n) => !(n in state.agents))) return send(res, 400, { error: "invalid value", field: "agents" });
     state.auto.order = b.agents;
     return send(res, 200, {});
+  }
+  if (path === "/api/agents/remote-chat" && method === "GET") {
+    const id = url.searchParams.get("id");
+    return id === REMOTE_CHAT ? send(res, 200, remoteLog()) : send(res, 409, { error: "no such remote conversation" });
   }
   if (path === "/api/agents/detail" && method === "GET") {
     const name = url.searchParams.get("name") ?? "";
@@ -2590,6 +2619,24 @@ const server = createServer(async (req, res) => {
       state.build = url.searchParams.get("id") ?? "0123456789abcdef";
       return send(res, 200, {});
     }
+    if (url.pathname === "/__e2e/replies") {
+      const view = { id: "20000000-0000-4000-8000-000000000003", agent: "main", environment: "default", origin: "web", state: "idle", task_id: null, title: "修正登入頁", turn: 1, created_ms: Date.now(), updated_ms: Date.now(), permits: [], parent: null, threads: 0 };
+      state.chats = [{ view, events: [] }];
+      const c = state.chats[0];
+      const at = Date.now();
+      chatPush(c, [
+        { kind: "user", text: "修正登入頁" },
+        { kind: "tool_use", tool: "Read", input: '{"file_path":"src/pages/Login.tsx"}', tool_use_id: "r1" },
+        { kind: "tool_result", text: "…", tool_use_id: "r1" },
+        { kind: "tool_use", tool: "Bash", input: '{"command":"npm test -- login"}', tool_use_id: "r2" },
+        { kind: "tool_result", text: "12 passed", tool_use_id: "r2" },
+        { kind: "text", text: "改好了，測試也過了。要推上去開 MR 嗎？", replies: ["推上去，開 MR", "先給我看 diff", "還有其他頁有同樣的問題嗎？一起修"] },
+        { kind: "turn_end", text: "", duration_ms: 70_000 },
+      ]);
+      const evs = c.events.slice(-7);
+      [0, 1000, 1400, 2000, 67_000, 69_000, 70_000].forEach((ms, i) => (evs[i].ts_ms = at - 70_000 + ms));
+      return send(res, 200, { id: c.id });
+    }
     if (url.pathname === "/__e2e/remote") {
       state.remote = remoteView(url.searchParams.get("state"));
       return send(res, 200, {});
@@ -2710,6 +2757,15 @@ const server = createServer(async (req, res) => {
         add({ kind: "turn_end", text: "ok", duration_ms: 1000 });
       }
       return send(res, 200, { main: state.chats[0].view.id });
+    }
+    // 最新的執行改成第二步進行中
+    if (url.pathname === "/__e2e/flow-live") {
+      const r = state.flowRuns[0];
+      r.run.status = "running";
+      r.steps = r.steps.slice(0, 2);
+      Object.assign(r.steps[1], { state: "run", ended_ms: null });
+      Object.assign(r.steps[1].seats[0], { chat_state: "running", done: false });
+      return send(res, 200, {});
     }
     if (url.pathname === "/__e2e/flow-gone") {
       state.flowRuns = [];

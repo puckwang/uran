@@ -16,6 +16,7 @@ import { Shell } from "./components/Shell";
 import { TipLayer } from "./components/TipLayer";
 import { useRoute, type Route } from "./lib/router";
 import { AgentPage, Agents } from "./pages/Agents";
+import { RemoteChatPage } from "./pages/RemoteChat";
 import { Approvals } from "./pages/Approvals";
 import { ClaudeFilePage } from "./pages/ClaudeSettings";
 import { Audit } from "./pages/Audit";
@@ -45,6 +46,8 @@ function PageFor({ route }: { route: Route }) {
       return <Agents />;
     case "agent":
       return <AgentPage key={route.name} name={route.name} section={route.section} />;
+    case "remoteChat":
+      return <RemoteChatPage key={route.id} name={route.name} id={route.id} />;
     case "chats":
       return <Chats id={route.id} side={route.side ?? null} />;
     case "newChat":
@@ -52,7 +55,7 @@ function PageFor({ route }: { route: Route }) {
     case "environments":
       return <Environments />;
     case "environment":
-      return <EnvironmentPage key={route.name ?? "_new"} name={route.name} />;
+      return <EnvironmentPage key={route.name ?? "_new"} name={route.name} section={route.section} />;
     case "tasks":
       return <Tasks id={route.id} filter={route.filter} />;
     case "flows":
@@ -62,7 +65,7 @@ function PageFor({ route }: { route: Route }) {
     case "approvals":
       return <Approvals filter={route.filter} />;
     case "system":
-      return <System />;
+      return <System map={route.map} />;
     case "usage":
       return <Usage />;
     case "audit":
