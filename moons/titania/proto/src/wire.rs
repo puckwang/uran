@@ -58,6 +58,9 @@ pub struct Init {
     pub password_hash: String,
     pub cert_pem: String,
     pub key_pem: String,
+    /// [`ARTIFACT_HOST`](crate::artifacts::ARTIFACT_HOST) 的憑證與私鑰 (本機 CA)
+    pub artifact_cert_pem: String,
+    pub artifact_key_pem: String,
     pub port: u16,
     /// Host 與 Origin 比對的網域 (`web.hostname`)；仍只監聽 loopback
     #[serde(default = "default_hostname")]
@@ -509,6 +512,13 @@ pub enum Op {
     ChatsBrowser(BrowserRead),
     /// 接手瀏覽器 (放寬：以使用者的操作代替 Agent) 或交還
     ChatsBrowserHold(crate::chats::BrowserHold),
+    /// 專案網站換網址、重新載入、換寬度
+    ChatsBrowserGo(crate::artifacts::BrowserGo),
+    /// 畫面上的元素 (標註用)
+    ChatsBrowserElements(crate::artifacts::BrowserElements),
+    /// 這段對話的 Artifact
+    ChatsArtifacts(ChatById),
+    ChatsArtifact(crate::artifacts::ArtifactRead),
     /// 接手時的滑鼠與鍵盤：內容可能是密碼，不寫稽核與 log
     ChatsBrowserInput(crate::chats::BrowserInput),
     /// 主對話的所有 Thread (`docs/web/threads.md`)
@@ -688,6 +698,10 @@ impl Op {
             Op::ChatsImage(_) => "chats.image",
             Op::ChatsBrowser(_) => "chats.browser",
             Op::ChatsBrowserHold(_) => "chats.browser_hold",
+            Op::ChatsBrowserGo(_) => "chats.browser_go",
+            Op::ChatsBrowserElements(_) => "chats.browser_elements",
+            Op::ChatsArtifacts(_) => "chats.artifacts",
+            Op::ChatsArtifact(_) => "chats.artifact",
             Op::ChatsBrowserInput(_) => "chats.browser_input",
             Op::ChatsThreads(_) => "chats.threads",
             Op::ChatsStart(_) => "chats.start",
@@ -978,6 +992,10 @@ impl Op {
             Op::ChatsImage(a) => serde_json::to_value(a),
             Op::ChatsBrowser(a) => serde_json::to_value(a),
             Op::ChatsBrowserHold(a) => serde_json::to_value(a),
+            Op::ChatsBrowserGo(a) => serde_json::to_value(a),
+            Op::ChatsBrowserElements(a) => serde_json::to_value(a),
+            Op::ChatsArtifacts(a) => serde_json::to_value(a),
+            Op::ChatsArtifact(a) => serde_json::to_value(a),
             Op::ChatsBrowserInput(a) => serde_json::to_value(a),
             Op::ChatsStart(a) => serde_json::to_value(a),
             Op::ChatsSend(a) => serde_json::to_value(a),
@@ -1191,6 +1209,10 @@ impl Request {
             "chats.image" => Op::ChatsImage(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.browser" => Op::ChatsBrowser(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.browser_hold" => Op::ChatsBrowserHold(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.browser_go" => Op::ChatsBrowserGo(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.browser_elements" => Op::ChatsBrowserElements(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.artifacts" => Op::ChatsArtifacts(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.artifact" => Op::ChatsArtifact(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.browser_input" => Op::ChatsBrowserInput(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.threads" => Op::ChatsThreads(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.start" => Op::ChatsStart(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1684,6 +1706,10 @@ mod tests {
             r#"{"id":282,"op":"chats.commands","actor":"uran","args":{"agent":"main"}}"#,
             r#"{"id":284,"op":"chats.upload","actor":"uran","args":{"agent":"main","name":"a.png","bytes":3,"offset":0,"data":"QUJD"}}"#,
             r#"{"id":285,"op":"chats.upload","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","offset":3,"data":"QUJD"}}"#,
+            r#"{"id":290,"op":"chats.browser_go","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","site":"5173/a","phone":true}}"#,
+            r#"{"id":291,"op":"chats.browser_elements","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef"}}"#,
+            r#"{"id":292,"op":"chats.artifacts","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef"}}"#,
+            r#"{"id":293,"op":"chats.artifact","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","version":1,"part":0}}"#,
             r#"{"id":286,"op":"chats.upload_read","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","part":0}}"#,
             r#"{"id":287,"op":"chats.send","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","files":["01234567-89ab-cdef-0123-456789abcdef"]}}"#,
             r#"{"id":283,"op":"chats.send","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","text":"hi","now":true}}"#,
@@ -1813,6 +1839,9 @@ mod tests {
             r#"{"id":1,"op":"chats.upload","actor":"uran","args":{"id":"../../x","offset":0,"data":""}}"#,
             r#"{"id":1,"op":"chats.upload","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","offset":-1,"data":""}}"#,
             r#"{"id":1,"op":"chats.upload_read","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","part":100}}"#,
+            r#"{"id":1,"op":"chats.artifact","actor":"uran","args":{"id":"../../secrets","version":1,"part":0}}"#,
+            r#"{"id":1,"op":"chats.artifact","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","version":"../1","part":0}}"#,
+            r#"{"id":1,"op":"chats.browser_go","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","site":"80@evil.example"}}"#,
             r#"{"id":1,"op":"chats.unqueue","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef"}}"#,
             r#"{"id":1,"op":"mirrors.delete","actor":"uran","args":{"project_id":-1}}"#,
             r#"{"id":1,"op":"mirrors.delete","actor":"uran","args":{"project_id":"7"}}"#,
@@ -2022,6 +2051,8 @@ mod tests {
             password_hash: "$argon2id$secret".into(),
             cert_pem: "CERT".into(),
             key_pem: "PRIVATE KEY".into(),
+            artifact_cert_pem: "CERT".into(),
+            artifact_key_pem: "PRIVATE KEY".into(),
             port: 1781,
             hostname: crate::WebHost::parse("localhost").unwrap(),
             idle_minutes: 30,
@@ -2036,7 +2067,7 @@ mod tests {
     fn init_hostname_defaults_and_is_validated() {
         let line = |extra: &str| {
             format!(
-                r#"{{"init":{{"user":"uran","password_hash":"h","cert_pem":"c","key_pem":"k","port":1781{extra}}}}}"#
+                r#"{{"init":{{"user":"uran","password_hash":"h","cert_pem":"c","key_pem":"k","artifact_cert_pem":"c","artifact_key_pem":"k","port":1781{extra}}}}}"#
             )
         };
         let v: InitLine = serde_json::from_str(&line("")).unwrap();

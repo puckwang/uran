@@ -109,6 +109,10 @@ core 沒連線 (daemon 重啟、更新) 時，`tools/call` 先等它重新連上
 | `set_title` | `title`：1..=60 字元、一行，不含控制、bidi、零寬字元 | `title`、`applied` | |
 | | | 只有 Thread 的回合能用 | |
 | `show_browser` | 無 | `shown` | |
+| `show_artifact` | `path`：1..=1024 bytes，不含控制、bidi、零寬字元；`title` (選填)：1..=60 字元、一行 | `artifact`、`version`、`title`、`name`、`kind`、`note` | 130 秒 |
+| | | 只有 WebUI 對話的回合能用 | |
+| `show_site` | `port`：1..=65535；`path` (選填)：`/` 開頭，≤ 1000 個可見 ASCII 字元，不含 `\` | `site`、`note` | |
+| | | 只有 WebUI 對話的回合能用 | |
 | `notify_user` | `message`：1..=200 字元、一行，不含控制、bidi、零寬字元 | `notified` | |
 | `schedule` | `action`：`wake` (`minutes`：1..=10080、`text`)、`recurring` (`title`、`text`、`cron`、`same_chat`)、`watch` (`text`，以及 `reviewer` 或 `mrs` (1..=20 個 `group/project!iid`) 恰好一個)、`list`、`cancel` (`id`)；只收該動作的欄位 | `wake`：`id`、`at`；`recurring`：`id`、`state`；`watch`：`id`、`on`、`state`；`list`：`schedules`；`cancel`：`id`、`canceled` | |
 | | `text`：1..=8 KiB；`cron`：1..=120 個 ASCII 字元，內容由 core 檢查 | 只有 WebUI 對話的回合能用 | |

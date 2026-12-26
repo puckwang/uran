@@ -167,6 +167,7 @@ jobs:
       - run: docker run -d --name titania --network none --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true titania:ci
       - run: for i in $(seq 1 20); do docker exec titania /titania health && exit 0; sleep 1; done; exit 1
       - run: printf '' | docker exec -i titania /titania control
+      - run: docker cp titania:/web/artifact - | tar -t | grep -q 'mermaid@.*/dist/mermaid.esm.min.mjs'
       - if: always()
         run: docker logs titania
 

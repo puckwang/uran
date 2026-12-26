@@ -1,5 +1,6 @@
 //! 文字欄位：只能透過驗證產生的型別 (先解析成型別，再使用)。
 
+use crate::artifacts::ARTIFACT_HOST;
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -176,6 +177,15 @@ fn check_web_host(s: &str) -> Result<(), Invalid> {
     }
     if !labels[labels.len() - 1].bytes().any(|b| b.is_ascii_lowercase()) {
         return bad("IP addresses are not allowed");
+    }
+    // Artifact 專用的網域與它的子網域：和 uran 同一個 site 就失去隔離
+    if s.ends_with(ARTIFACT_HOST)
+        && s[..s.len() - ARTIFACT_HOST.len()]
+            .chars()
+            .last()
+            .is_none_or(|c| c == '.')
+    {
+        return bad("uran-artifact.localhost is used to isolate artifacts");
     }
     Ok(())
 }
@@ -400,6 +410,8 @@ mod tests {
             assert!(WebHost::parse(ok).is_ok(), "{ok}");
         }
         for bad in [
+            "uran-artifact.localhost",
+            "a.uran-artifact.localhost",
             "",
             "uran",
             "Localhost",

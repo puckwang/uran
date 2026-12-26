@@ -3845,6 +3845,26 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             };
             super::handoff::share(store, home, &|| env.config(), &from, &**exec, &env.secrets()?, req.args)
         }
+        // Artifact 與專案網站 (docs/web/artifacts.md)：只有 WebUI 對話的回合可以用
+        "show_artifact" | "show_site" => {
+            let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
+            let cfg = env.config();
+            let from = super::threads::Origin {
+                agent,
+                session: &req.session,
+                source: req.source.as_deref(),
+            };
+            if req.op == "show_site" {
+                return super::artifacts::site(store, home, &cfg, &from, req.args);
+            }
+            let container = calling_container(env, &cfg, agent, req.source.as_deref(), "show_artifact")?;
+            let exec = env
+                .exec
+                .as_ref()
+                .ok_or_else(|| Error::new("container engine is not available"))?;
+            let at = (container.as_str(), &**exec);
+            super::artifacts::show(store, home, &cfg, &from, at, &env.secrets()?, req.args)
+        }
         "list_handoffs" => {
             let _: NoArgs = args(req.args)?;
             let cfg = env.config();
@@ -6910,6 +6930,7 @@ fn slow_request(line: &[u8]) -> Option<(bool, String)> {
             | "checklist_gen"
             // 在 agent 容器內讀取要交接的檔案
             | "share_files"
+            | "show_artifact"
             // 等 Thread 的回合結束
             | "stop_thread"
             // 可能在容器內確認載入了 API key (Env::key_ok)

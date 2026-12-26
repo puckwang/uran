@@ -8,6 +8,11 @@
 // stdin 每次輪詢收到一行：空的，或使用者選的分頁 (id，或 `latest`：最後開的)。另有：
 //   {"hold":true|false}                 接手、交還
 //   {"tab":<id>,"input":[…]}            接手時的操作 (格式由 core 檢查)；畫面已換成別的分頁時不做
+//   {"elements":true}                   畫面上的元素：回一行 {"elements":{"width","height","elements":[…]}}
+//
+// 專案網站 (docs/web/artifacts.md)：以 `site <port>[/路徑]` 執行時自己啟動 Chromium，結束時一起關閉。stdin 另有：
+//   {"go":"<port>[/路徑]"|null}         換網址；null 為重新載入
+//   {"phone":true|false}                手機或桌面的寬度
 //
 // 接手：以 SIGSTOP 停住啟動 Chromium 的程式 (Playwright)，它就送不出操作；交還時 SIGCONT。Playwright 要新的分頁與
 // 跨網站的 iframe 等它處理才載入：出現時讓它繼續 PULSE_MS。只防 Agent 同時操作，
@@ -15,10 +20,14 @@
 //
 // stdin 關閉或 10 秒沒收到就結束 (容器引擎的 client 結束時，容器內的程序不會自己結束)。
 "use strict";
+const { spawn } = require("node:child_process");
 const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 
+const site = process.argv[2] === "site" ? (process.argv[3] ?? "") : null;
 const session = process.argv[2] ?? "";
-if (!/^[0-9a-f]{16}$/.test(session)) process.exit(2);
+if (site === null ? !/^[0-9a-f]{16}$/.test(session) : !/^[1-9][0-9]{0,4}(\/[!-~]*)?$/.test(site)) process.exit(2);
 const IDLE_MS = 10_000;
 const SCAN_MS = 300;
 // 收到確認才會送下一張：以延後確認限制張數 (每秒約 8 張)
@@ -27,6 +36,8 @@ const MAX_DATA = 900 * 1024;
 // core 顯示的上限；data: 網址可能有好幾 MB
 const MAX_TEXT = 200;
 const MAX_TABS = 20;
+const MAX_ELEMENTS = 1500;
+const MAX_LABEL = 120;
 // 切在 emoji 中間會留下半個字，core 會拒絕整行
 const cut = (s) => s.slice(0, MAX_TEXT).toWellFormed();
 const MAX_INPUT = 256 * 1024;
@@ -50,7 +61,10 @@ process.stdin.on("data", (d) => {
 });
 process.stdin.on("end", () => process.exit(0));
 // 怎麼結束都要讓 Agent 繼續
-process.on("exit", () => hold(false));
+process.on("exit", () => {
+  hold(false);
+  close();
+});
 for (const s of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(s, () => process.exit(0));
 process.stdout.on("error", () => process.exit(0));
 // 寫不出去 (core 沒在讀) 時丟掉畫面，不在記憶體裡累積
@@ -70,6 +84,61 @@ function driver(pid, args) {
     return up > 1 && ofSession(up) ? up : null;
   } catch {
     return null;
+  }
+}
+
+let profile = null; // 專案網站的 Chromium 的 user-data-dir
+let chromium = null;
+
+/** 專案網站：啟動 Chromium。經 pipe 接著它：這個程式不論怎麼結束，pipe 關閉後它也會結束 */
+function launch() {
+  const root = process.env.PLAYWRIGHT_BROWSERS_PATH || "/ms-playwright";
+  const found = fs.existsSync(root)
+    ? fs.globSync(["chromium-*/*/chrome", "chromium_headless_shell-*/*/chrome-headless-shell"], { cwd: root }).sort()
+    : [];
+  if (found.length === 0) {
+    fs.writeSync(1, '{"open":false,"problem":"chromium"}\n');
+    process.exit(0);
+  }
+  profile = fs.mkdtempSync(path.join(os.tmpdir(), "uran-site-"));
+  chromium = spawn(
+    path.join(root, found[0]),
+    [
+      "--headless=new",
+      "--remote-debugging-port=0",
+      "--remote-debugging-pipe",
+      `--user-data-dir=${profile}`,
+      // 同 Playwright：容器內沒有 Chromium 的 sandbox 需要的權限
+      "--no-sandbox",
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--disable-background-networking",
+      "--disable-component-update",
+      "--disable-sync",
+      "--disable-dev-shm-usage",
+      "--hide-scrollbars",
+    ],
+    { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] },
+  );
+  chromium.stdio[3].on("error", () => {});
+  chromium.stdio[4].resume();
+  chromium.on("error", () => process.exit(1));
+  chromium.on("exit", () => process.exit(0));
+}
+
+function close() {
+  chromium?.kill("SIGKILL");
+  if (profile !== null) fs.rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+}
+
+/** 專案網站的 Chromium */
+function own() {
+  try {
+    const [port, path] = fs.readFileSync(`${profile}/DevToolsActivePort`, "utf8").split("\n");
+    return [{ url: `ws://127.0.0.1:${port}${path}`, driver: null }];
+  } catch {
+    // 還沒寫好
+    return [];
   }
 }
 
@@ -109,7 +178,7 @@ const signal = (pid, name) => {
     // 已結束
   }
 };
-const holdable = () => shown !== null && (drivers.get(shown.browser) ?? null) !== null;
+const holdable = () => shown !== null && (site !== null || (drivers.get(shown.browser) ?? null) !== null);
 
 /** 停住這個 session 所有操作瀏覽器的程式 (接手後才啟動的由 scan 停住) */
 function freeze() {
@@ -163,7 +232,47 @@ function release() {
 // Windows 的 virtual key code
 const KEYS = { Enter: 13, Tab: 9, Backspace: 8, Delete: 46, Escape: 27, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Home: 36, End: 35, PageUp: 33, PageDown: 34, a: 65 };
 
+/** 畫面上看得到的元素：位置、大小與名稱 (`button.export「匯出 CSV」`)。瀏覽器畫面與 Artifact 用同一份 */
+function collect(limit, chars) {
+  const elements = [];
+  const { innerWidth: width, innerHeight: height } = window;
+  for (const e of document.body?.querySelectorAll("*") ?? []) {
+    if (elements.length === limit) break;
+    const r = e.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4 || r.bottom <= 0 || r.right <= 0 || r.top >= height || r.left >= width) continue;
+    if (e.checkVisibility?.({ visibilityProperty: true }) === false) continue;
+    const name = e.id || (e.getAttribute("class") ?? "").trim().split(/\s+/)[0];
+    const text = (e.getAttribute("aria-label") ?? e.getAttribute("alt") ?? e.textContent).replace(/\s+/g, " ").trim();
+    const label = e.localName + (name && (e.id ? "#" : ".") + name) + (text && text.length <= 60 ? `「${text}」` : "");
+    elements.push({ x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), label: label.slice(0, chars).toWellFormed() });
+  }
+  return { width: Math.round(width), height: Math.round(height), elements };
+}
+
+const SIZES = { false: { width: 1280, height: 800 }, true: { width: 390, height: 844 } };
+let phone = false;
+const resize = (p) => site !== null && p?.session && p.send("Emulation.setDeviceMetricsOverride", { ...SIZES[phone], deviceScaleFactor: 1, mobile: phone }, p.session);
+const address = (s) => `http://localhost:${s}`;
+let first = site && address(site); // 設好寬度才打開
+
+/** 畫面上的元素；頁面不回答時也要回 (空的) */
+function ask() {
+  const nothing = { width: 0, height: 0, elements: [] };
+  if (!shown?.session) return print({ elements: nothing });
+  asked = shown.send("Runtime.evaluate", { expression: `(${collect})(${MAX_ELEMENTS}, ${MAX_LABEL})`, returnByValue: true, timeout: 2000 }, shown.session);
+}
+let asked = null;
+
 function act(o) {
+  if (o.elements) return ask();
+  if (site !== null && typeof o.phone === "boolean") {
+    phone = o.phone;
+    for (const p of pages.values()) resize(p);
+  }
+  if (site !== null && o.go !== undefined && shown?.session) {
+    if (o.go === null) shown.send("Page.reload", {}, shown.session);
+    else shown.send("Page.navigate", { url: address(o.go) }, shown.session);
+  }
   if (typeof o.hold === "boolean") {
     hold(o.hold);
     return tell();
@@ -194,12 +303,17 @@ function act(o) {
   }
 }
 
+let last = 0;
 function connect(url) {
   const ws = new WebSocket(url);
-  let id = 0;
   // 接上時已開著的分頁 (由新到舊)：targetCreated 的順序不固定，另外由 /json/list 讀
   let known = [];
-  const send = (method, params = {}, sessionId) => ws.readyState === 1 && ws.send(JSON.stringify({ id: ++id, method, params, sessionId }));
+  // 編號從 1 開始，不同的瀏覽器不重複
+  const send = (method, params = {}, sessionId) => {
+    if (ws.readyState !== 1) return null;
+    ws.send(JSON.stringify({ id: ++last, method, params, sessionId }));
+    return last;
+  };
   open.set(url, send);
   const drop = (key) => {
     pages.delete(key);
@@ -225,7 +339,11 @@ function connect(url) {
   };
   ws.onerror = () => ws.close();
   ws.onmessage = (m) => {
-    const { method, params, sessionId, result } = JSON.parse(m.data);
+    const { id: reply, method, params, sessionId, result } = JSON.parse(m.data);
+    if (reply !== undefined && reply === asked) {
+      asked = null;
+      print({ elements: result?.result?.value ?? { width: 0, height: 0, elements: [] } });
+    }
     // Target.getTargets 的回覆：網頁自己改標題時不會有 targetInfoChanged
     for (const t of result?.targetInfos ?? []) {
       const p = pages.get(url + t.targetId);
@@ -244,6 +362,11 @@ function connect(url) {
       drop(key);
     } else if (method === "Target.attachedToTarget" && shown?.key === key) {
       shown.session = params.sessionId;
+      resize(shown);
+      if (first !== null) {
+        send("Page.navigate", { url: first }, params.sessionId);
+        first = null;
+      }
       send("Page.startScreencast", SHOT, params.sessionId);
     } else if (method === "Page.screencastFrame") {
       if (shown?.ws === ws && shown.session === sessionId && params.data.length <= MAX_DATA) {
@@ -271,7 +394,7 @@ function tabs() {
   if (!list.includes(shown)) list[MAX_TABS - 1] = shown;
   return {
     open: true,
-    tabs: list.map((p) => ({ id: p.id, url: cut(p.url), title: cut(p.title) })),
+    tabs: list.map((p) => ({ id: p.id, url: site === null ? cut(p.url) : p.url.slice(0, 1024).toWellFormed(), title: cut(p.title) })),
     shown: shown.id,
     picked: shown.id === picked,
     held,
@@ -296,7 +419,7 @@ let framed = null; // 最近一張畫面的分頁
 let told = "";
 let was = null;
 function scan() {
-  for (const b of browsers()) {
+  for (const b of site === null ? browsers() : own()) {
     drivers.set(b.url, b.driver);
     if (open.has(b.url)) continue;
     connect(b.url);
@@ -306,7 +429,8 @@ function scan() {
   if (held) freeze();
   for (const send of open.values()) send("Target.getTargets");
   const now = pages.size > 0;
-  if (!now && was !== false) print({ open: false });
+  // 專案網站的 Chromium 還在啟動時不說沒有
+  if (!now && was !== false && (site === null || was)) print({ open: false });
   was = now;
   if (!now && held) hold(false);
   tell();
@@ -321,5 +445,6 @@ function tell() {
   told = text;
   print(line);
 }
+if (site !== null) launch();
 scan();
 setInterval(scan, SCAN_MS);

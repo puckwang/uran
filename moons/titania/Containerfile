@@ -1,7 +1,8 @@
 # titania：uran 的 WebUI 伺服器
 # 1. web：以 Vite 建置前端 (npm ci 不執行套件的 install script)
 # 2. build：靜態編譯 (musl)，與 miranda 相同的 build image
-# 3. scratch：只有 /titania 與 /web；非 root
+# 3. mermaid：Artifact 用的 Mermaid，比對固定的 SHA-256，只取瀏覽器用的 ESM 與授權
+# 4. scratch：只有 /titania 與 /web；非 root
 # base image 一律以 digest 鎖定；更新時同步更新 digest
 FROM docker.io/library/node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS web
 WORKDIR /web
@@ -19,9 +20,26 @@ COPY proto/src ./proto/src
 COPY src ./src
 RUN cargo build --release --locked
 
+# 版本與 web/public/artifact/shell.js 的 MERMAID 相同。套件只有檔案，不執行 npm
+FROM docker.io/library/alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS mermaid
+ARG MERMAID_VERSION=12.1.0
+ARG MERMAID_SHA256=3e516f33246e1a6a5bc5ebcabd35434669b487c3b3791f9b0466aa2c254d004a
+RUN set -eu; \
+    wget -q -O /tmp/m.tgz "https://registry.npmjs.org/mermaid/-/mermaid-$MERMAID_VERSION.tgz"; \
+    echo "$MERMAID_SHA256  /tmp/m.tgz" | sha256sum -c -; \
+    mkdir -p /tmp/m "/out/mermaid@$MERMAID_VERSION/dist/chunks"; \
+    tar -xzf /tmp/m.tgz -C /tmp/m; \
+    find /tmp/m/package/dist/chunks/mermaid.esm.min -name '*.map' -delete; \
+    cd "/out/mermaid@$MERMAID_VERSION"; \
+    mv /tmp/m/package/LICENSE .; \
+    mv /tmp/m/package/dist/mermaid.esm.min.mjs dist/; \
+    mv /tmp/m/package/dist/chunks/mermaid.esm.min dist/chunks/; \
+    chmod -R a+rX,go-w /out
+
 FROM scratch
 COPY --from=build /src/target/release/titania /titania
 COPY --from=web /web/dist /web
+COPY --from=mermaid /out /web/artifact
 USER 65532:65532
 # 控制 socket 在 /tmp/titania (compose 以 tmpfs 提供 /tmp)；HTTPS 只在容器內的 127.0.0.1:8443 (network_mode: none)
 ENTRYPOINT ["/titania"]

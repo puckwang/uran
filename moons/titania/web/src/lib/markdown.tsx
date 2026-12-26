@@ -26,7 +26,7 @@ const CJK_PUNCT = /[\u3001-\u303F\uFF01-\uFF0F\uFF1A-\uFF20\uFF3B-\uFF40\uFF5B-\
  * CommonMark 以空白與標點判斷 `**` 是開頭還是結尾，中日韓文字不以空白分詞，`**重點：**內容` 因此不會變粗體。
  * 與中日韓文字相鄰、或內側是全形標點時也算 (`*`、`~`；`_` 照 CommonMark)。
  */
-for (const m of [md, chatMd]) {
+export function fixCjk(m: InstanceType<typeof MarkdownIt>): InstanceType<typeof MarkdownIt> {
   m.inline.State = class extends m.inline.State {
     override scanDelims(start: number, canSplitWord: boolean) {
       const r = super.scanDelims(start, canSplitWord);
@@ -39,7 +39,10 @@ for (const m of [md, chatMd]) {
       return r;
     }
   };
+  return m;
 }
+fixCjk(md);
+fixCjk(chatMd);
 
 /** 可以成為連結的網址：只有絕對的 https: (解析失敗、相對路徑、其他 scheme 都不行) */
 export function safeHref(href: string | null | undefined): string | null {

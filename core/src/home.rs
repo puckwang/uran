@@ -22,6 +22,8 @@ pub const MIRRORS_GITHUB: &str = "mirrors-github";
 pub const HANDOFF: &str = "handoff";
 /// 使用者在對話中上傳的檔案，每個 Environment 一個目錄 (agent 唯讀掛載)
 pub const UPLOADS: &str = "uploads";
+/// Agent 交給使用者看的 Artifact (`<id>/<版本>`)：不掛進任何容器
+pub const ARTIFACTS: &str = "artifacts";
 
 /// 信任的目錄：擁有者為目前使用者、0700、非 symlink。
 const TRUSTED_DIRS: [&str; 4] = [SECRETS, STATE, BUILD, AGENT];

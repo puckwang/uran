@@ -218,7 +218,7 @@
 - `trust`：本機 CA 不存在時先產生
     - 印出 CA 憑證的位置與加入 macOS 鑰匙圈的 `security` 指令
     - uran 不自己修改鑰匙圈
-    - 已設定自備憑證、或 `web.hostname` 不是 `localhost`、`*.localhost` 時，只說明不使用本機 CA
+    - 已設定自備憑證、或 `web.hostname` 不是 `localhost`、`*.localhost` 時，另說明本機 CA 只用在 [Artifact](../web/artifacts.md#憑證) 的網域
 - `cert <cert.pem> <key.pem>`：使用自備的憑證與未加密的私鑰
     - 憑證可含中繼憑證，SAN 要涵蓋 [`web.hostname`](../configuration.md#web)
     - 來源要是一般檔案，各 64 KiB 以內

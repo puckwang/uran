@@ -1583,6 +1583,7 @@ fn finish_loop(ctx: &Context) -> ! {
                 ("chat", prune(&ctx.home)),
                 ("handoff", prune_handoffs(&ctx.home)),
                 ("uploads", prune_uploads(&ctx.home)),
+                ("artifacts", prune_artifacts(&ctx.home)),
             ] {
                 if let Err(e) = r {
                     dlog!("{what}: {}", sanitize::terminal_safe(&e.0));
@@ -1637,6 +1638,10 @@ fn prune_handoffs(home: &Home) -> Result<()> {
 
 fn prune_uploads(home: &Home) -> Result<()> {
     super::uploads::prune(home, &Store::open(home)?, time::now_ms())
+}
+
+fn prune_artifacts(home: &Home) -> Result<()> {
+    super::artifacts::prune(home, &Store::open(home)?)
 }
 
 /// 先刪過期的對話，仍超過 `max` 才刪換下來的檔案，再超過才整段刪除

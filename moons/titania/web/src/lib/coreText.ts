@@ -90,6 +90,8 @@ const TOOL: Record<string, string> = {
   approve_request: "代為核准",
   set_title: "改標題",
   show_browser: "打開瀏覽器畫面",
+  show_artifact: "顯示 Artifact",
+  show_site: "顯示專案網站",
   notify_user: "發通知",
   schedule: "排程",
   flow_result: "交出步驟的結果",

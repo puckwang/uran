@@ -6,6 +6,7 @@
 //!   (只有記憶體中的密碼雜湊與 TLS 私鑰)
 
 pub mod api;
+pub mod artifact;
 pub mod base64;
 pub mod checks;
 pub mod control;

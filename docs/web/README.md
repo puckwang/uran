@@ -67,8 +67,9 @@ uran start
 
 | 情況 | 結果 |
 |---|---|
-| `web.hostname` 是 `localhost` 或 `*.localhost`，沒有自備憑證 | 用 uran 本機 CA 簽發的憑證，SAN 只有 `web.hostname` |
-| 有自備憑證 | 用自備憑證，不用本機 CA |
+| `web.hostname` 是 `localhost` 或 `*.localhost`，沒有自備憑證 | 用 uran 本機 CA 簽發的憑證 |
+| 有自備憑證 | `web.hostname` 用自備憑證，不用本機 CA |
+| `https://uran-artifact.localhost:<web.port>` | [Artifact](artifacts.md#隔離) 專用，只有固定的檔案，一律用本機 CA 的憑證；依 SNI 選憑證，下列請求檢查不適用 |
 | `https://<web.hostname>:<web.port>` | 仍只監聽 `127.0.0.1` 與 `[::1]` |
 | HTTP、TLS 1.2 以下、ALPN 只有 `h2` | 交握失敗 |
 | 同時超過 64 條 | 新連線關閉 |
@@ -188,6 +189,7 @@ uran start
 | method 在白名單，不含 `OPTIONS` | 405，不回 `Access-Control-*` |
 
 - 頁面導覽的 `Sec-Fetch-Site` 可為 `none`。
+- `GET /probe` 接受跨站請求：固定回空的 204，供 Artifact 確認隔離有沒有生效。
 - `/api/login`、`/api/csp-report` 不檢查 CSRF token。
 
 | core 的回應 | 結果 |
@@ -210,7 +212,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 
 | Header | 值 |
 |---|---|
-| `Content-Security-Policy` | `default-src 'none'; script-src 'nonce-<n>' 'strict-dynamic'; style-src 'nonce-<n>'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; worker-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'; report-to csp` |
+| `Content-Security-Policy` | `default-src 'none'; script-src 'nonce-<n>' 'strict-dynamic'; style-src 'nonce-<n>'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; form-action 'self'; frame-src https://uran-artifact.localhost:<web.port>; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; worker-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'; report-to csp` |
 | `Reporting-Endpoints` | `csp="/api/csp-report"` |
 | `Cross-Origin-Opener-Policy` | `same-origin` |
 | `Cross-Origin-Embedder-Policy` | `require-corp` |
@@ -219,7 +221,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | `X-Content-Type-Options` | `nosniff` |
 | `X-Frame-Options` | `DENY` |
 | `Referrer-Policy` | `no-referrer` |
-| `Permissions-Policy` | 除 `clipboard-write=(self)` 外全部關閉 |
+| `Permissions-Policy` | 除 `clipboard-write=(self "https://uran-artifact.localhost:<web.port>")` 外全部關閉 |
 | `Cache-Control` | `no-store` |
 | `X-Uran-Build` | 前端內容的識別，16 個小寫 hex，見[前端是舊版時](#前端是舊版時) |
 | `X-DNS-Prefetch-Control` | `off` |
@@ -502,12 +504,12 @@ stateDiagram-v2
     - 重新產生後要再 `uran web trust`
 - **網頁憑證**：`~/.uran/tls/web.{crt,key}`
     - 效期 397 天
-    - SAN 只有 `web.hostname`
-    - 剩不到 30 天或 SAN 不是 `web.hostname` 時，daemon 連上 titania 或 `uran web trust` 時重簽
+    - SAN 是 `web.hostname` (`localhost` 或 `*.localhost` 時) 與 `uran-artifact.localhost`
+    - 剩不到 30 天或 SAN 不同時，daemon 連上 titania 或 `uran web trust` 時重簽
     - daemon 在剩 30 天時重新連線 titania 並重簽，不需重啟 (每小時檢查一次)
 - **自備憑證**：`~/.uran/tls/web-custom.{crt,key}`
     - `uran web cert` 複製，私鑰 0600，各 64 KiB 以內
-    - 有時優先於本機 CA 的憑證
+    - 有時 `web.hostname` 用它；`uran-artifact.localhost` 仍用本機 CA 的，要另外執行一次 `uran web trust`
     - 效期與更新由使用者管理
     - 已過期的 `uran web cert` 拒絕；剩不到 30 天時警告，待處理也列出
     - 讀不出到期日時照常存入，但不提醒

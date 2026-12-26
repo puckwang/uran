@@ -20,6 +20,7 @@ use tokio_rustls::rustls::{ClientConfig, RootCertStore, crypto};
 
 const PORT: u16 = 1781;
 /// 自訂網域 (`web.hostname`) 的測試名稱；憑證為 `tests/fixtures/custom.pem`
+const ARTIFACT_HOST: &str = "uran-artifact.localhost";
 const CUSTOM_HOST: &str = "uran.home.test";
 const USER: &str = "uran";
 const PASSWORD: &str = "correct horse battery";
@@ -45,6 +46,8 @@ fn init_line(port: u16) -> String {
         "password_hash": password_hash(),
         "cert_pem": std::fs::read_to_string(fixture("localhost.pem")).unwrap(),
         "key_pem": std::fs::read_to_string(fixture("localhost.key")).unwrap(),
+        "artifact_cert_pem": std::fs::read_to_string(fixture("artifact.pem")).unwrap(),
+        "artifact_key_pem": std::fs::read_to_string(fixture("artifact.key")).unwrap(),
         "port": port,
         // fixture 的憑證只涵蓋 localhost (預設是 uran.localhost)
         "hostname": "localhost",
@@ -234,7 +237,7 @@ async fn start() -> Harness {
 fn tls(alpn: &[&[u8]]) -> TlsConnector {
     let mut roots = RootCertStore::empty();
     // custom.pem：自訂網域的自簽憑證 (使用者自備憑證的情境)
-    for f in ["ca.pem", "custom.pem"] {
+    for f in ["ca.pem", "custom.pem", "artifact.pem"] {
         for c in CertificateDer::pem_file_iter(fixture(f)).unwrap() {
             roots.add(c.unwrap()).unwrap();
         }
@@ -269,11 +272,11 @@ impl Resp {
 async fn raw(addr: SocketAddr, request: &[u8]) -> Resp {
     let tcp = TcpStream::connect(addr).await.unwrap();
     // 自訂網域的測試：SNI 與憑證驗證用 Host 指定的名稱
-    let sni = if request.windows(CUSTOM_HOST.len()).any(|w| w == CUSTOM_HOST.as_bytes()) {
-        CUSTOM_HOST
-    } else {
-        "localhost"
-    };
+    let names = [CUSTOM_HOST, ARTIFACT_HOST];
+    let sni = names
+        .into_iter()
+        .find(|n| request.windows(n.len()).any(|w| w == n.as_bytes()))
+        .unwrap_or("localhost");
     let mut s = tls(&[b"http/1.1"])
         .connect(ServerName::try_from(sni).unwrap(), tcp)
         .await
@@ -391,10 +394,15 @@ fn assert_security_headers(r: &Resp) {
     ] {
         assert_eq!(r.header(name), Some(value), "{name} on {} {}", r.status, r.body);
     }
+    let policy = r.header("permissions-policy").unwrap();
+    let artifact = format!("\"https://{ARTIFACT_HOST}:{PORT}\"");
     assert!(
-        r.header("permissions-policy")
-            .unwrap()
-            .contains("clipboard-write=(self)")
+        policy.contains(&format!("clipboard-write=(self {artifact})")),
+        "{policy}"
+    );
+    assert!(
+        csp.contains(&format!("frame-src https://{ARTIFACT_HOST}:{PORT};")),
+        "{csp}"
     );
     assert!(r.header("server").is_none());
     // 不送 HSTS (會作用於 localhost 的所有 port)
@@ -1385,8 +1393,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 156 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 156, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 160 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 160, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -4221,6 +4229,136 @@ async fn stream_and_topic_limits() {
     assert!(ok, "the slot comes back after a stream closes");
 }
 
+/// Artifact 專用的網域：自己的憑證 (SNI)，只有固定的檔案，不經過登入、API 與 core
+#[tokio::test]
+async fn the_artifact_host_only_serves_fixed_files() {
+    let h = start().await;
+    let l = login(h.addr).await;
+    let host = format!("Host: {ARTIFACT_HOST}:{PORT}");
+    let main = format!("https://localhost:{PORT}");
+    let own = format!("https://{ARTIFACT_HOST}:{PORT}");
+    let from_uran = [host.clone(), "Sec-Fetch-Site: cross-site".to_string()];
+    let shell = send(h.addr, "GET", "/", &from_uran, "").await;
+    assert_eq!(shell.status, 200);
+    assert!(
+        shell
+            .body
+            .contains(&format!(r#"src="{own}/lib/shell.js" data-main="{main}""#))
+    );
+    assert_eq!(shell.header("connection-allowlist"), Some("(response-origin)"));
+    let csp = |script: &str| {
+        format!(
+            "sandbox allow-scripts allow-downloads allow-modals; default-src 'none'; script-src {script}; \
+connect-src {own}/probe {main}/probe; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; \
+media-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors {main}"
+        )
+    };
+    assert_eq!(
+        shell.header("content-security-policy").unwrap(),
+        csp(&format!("'unsafe-inline' {own}/lib/"))
+    );
+    // 不支援 Connection-Allowlist 時用的：不執行 inline script
+    let fixed = send(h.addr, "GET", "/static", &from_uran, "").await;
+    assert_eq!(
+        fixed.header("content-security-policy").unwrap(),
+        csp(&format!("{own}/lib/shell.js {own}/lib/bridge.js"))
+    );
+    let lib = send(h.addr, "GET", "/lib/shell.js", &from_uran, "").await;
+    assert_eq!((lib.status, lib.body.trim()), (200, "// test"));
+    assert_eq!(lib.header("content-type"), Some("text/javascript; charset=utf-8"));
+    assert_eq!(
+        send(h.addr, "GET", "/lib/mermaid@1.2.3/dist/x.mjs", &from_uran, "")
+            .await
+            .status,
+        200
+    );
+    for r in [&shell, &fixed, &lib] {
+        assert_eq!(r.header("cross-origin-embedder-policy"), Some("require-corp"));
+        assert_eq!(r.header("cross-origin-resource-policy"), Some("cross-origin"));
+        assert_eq!(r.header("x-content-type-options"), Some("nosniff"));
+        assert_eq!(r.header("set-cookie"), None);
+    }
+
+    // 帶著有效的登入也拿不到 uran 的頁面與 API；路徑一律完整比對
+    let mut signed = l.get();
+    signed[0] = host.clone();
+    let before = h.core.seen.lock().unwrap().len();
+    for path in [
+        "/index.html",
+        "/assets/index-test.js",
+        "/api/session",
+        "/api/overview",
+        "/lib/",
+        "/lib",
+        "/lib/../index.html",
+        "/lib/%2e%2e/index.html",
+        "/lib/..%2findex.html",
+        "/lib//shell.js",
+        "/lib/./shell.js",
+        "/LIB/shell.js",
+        "/lib/shell.js/",
+        "/lib/shell.js?x",
+        "/lib/notes.txt",
+        "/lib/.hidden.js",
+        "/static/",
+        "/?x",
+        "/%2f",
+    ] {
+        assert_eq!(send(h.addr, "GET", path, &signed, "").await.status, 404, "{path}");
+    }
+    for method in ["POST", "PUT", "OPTIONS", "HEAD", "DELETE"] {
+        let r = send(h.addr, method, "/", &signed, "").await;
+        assert_eq!((r.status, r.header("allow")), (405, Some("GET")), "{method}");
+    }
+    assert_eq!(h.core.seen.lock().unwrap().len(), before, "nothing reaches core");
+
+    // 相近的 Host 不是這個網域，也不是 uran
+    for bad in [
+        format!("Host: {ARTIFACT_HOST}"),
+        format!("Host: {ARTIFACT_HOST}.:{PORT}"),
+        format!("Host: URAN-artifact.localhost:{PORT}"),
+        format!("Host: x.{ARTIFACT_HOST}:{PORT}"),
+        format!("Host: {ARTIFACT_HOST}:1"),
+    ] {
+        let r = send(h.addr, "GET", "/", &[bad.clone(), "Sec-Fetch-Site: none".into()], "").await;
+        assert_eq!(r.status, 421, "{bad}");
+    }
+}
+
+/// `/probe`：兩個網域都是空的 204；uran 的網域只有它接受跨站請求
+#[tokio::test]
+async fn only_the_probe_accepts_cross_site_requests() {
+    let h = start().await;
+    let cross = vec![format!("Host: localhost:{PORT}"), "Sec-Fetch-Site: cross-site".into()];
+    let own = vec![
+        format!("Host: {ARTIFACT_HOST}:{PORT}"),
+        "Sec-Fetch-Site: cross-site".into(),
+    ];
+    for hdr in [&cross, &own] {
+        let r = send(h.addr, "GET", "/probe", hdr, "").await;
+        assert_eq!((r.status, r.body.as_str()), (204, ""));
+        assert_eq!(r.header("access-control-allow-origin"), Some("*"));
+        assert_eq!(r.header("cross-origin-resource-policy"), Some("cross-origin"));
+        assert_eq!(r.header("set-cookie"), None);
+    }
+    for path in [
+        "/probe/",
+        "/probe?x",
+        "/Probe",
+        "/%70robe",
+        "/probe/../",
+        "//probe",
+        "/",
+        "/api/session",
+    ] {
+        let r = send(h.addr, "GET", path, &cross, "").await;
+        assert_eq!(r.status, 403, "{path}");
+        assert_eq!(r.header("access-control-allow-origin"), None, "{path}");
+        assert_eq!(r.header("cross-origin-resource-policy"), Some("same-origin"), "{path}");
+    }
+    assert_eq!(send(h.addr, "POST", "/probe", &cross, "").await.status, 403);
+}
+
 /// 對話：查詢參數、body 的繞過案例 (大寫 UUID、未知欄位、重複的 key、型別混淆、text 與 task_id 同時或都沒有)
 /// 不到 core；回應以固定結構轉送 (core 多給的欄位 502)
 #[tokio::test]
@@ -4259,7 +4397,11 @@ async fn chats_are_strict() {
             "chats.threads" => json!({"threads": [], "truncated": false, "x": 1}),
             "chats.start" => json!({"id": ID}),
             "confirmations.change" => json!({"chat": ID}),
-            "chats.browser_hold" | "chats.browser_input" | "chats.send" | "chats.stop" | "chats.close" | "chats.reopen" | "chats.rename" | "chats.model"
+            "chats.artifacts" => json!({"artifacts": [{"id": ID, "title": "t", "name": "a.html", "kind": "html",
+                "versions": [{"version": 2, "bytes": 3, "created_ms": 1}]}]}),
+            "chats.artifact" => json!({"data": "QUJD", "parts": 1}),
+            "chats.browser_elements" => json!({"width": 10, "height": 10, "elements": [{"x": -1, "y": 0, "w": 1, "h": 1, "label": "p"}]}),
+            "chats.browser_go" | "chats.browser_hold" | "chats.browser_input" | "chats.send" | "chats.stop" | "chats.close" | "chats.reopen" | "chats.rename" | "chats.model"
             | "chats.permit" => json!({}),
             _ => return default_answer()(req),
         };
@@ -4346,15 +4488,52 @@ async fn chats_are_strict() {
     let r = send(h.addr, "GET", &image("seq=3&n=1&part=0"), &l.get(), "").await;
     assert_eq!(r.status, 502, "extra field from core: {}", r.body);
     let browser = |q: &str| format!("/api/chats/browser?id={ID}&{q}");
-    let r = send(h.addr, "GET", &browser("after=1&tab="), &l.get(), "").await;
+    let r = send(
+        h.addr,
+        "GET",
+        &browser("after=1&tab=&site=5173%2Fa%3Fb%3D1"),
+        &l.get(),
+        "",
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        h.core.last()["args"],
+        json!({"id": ID, "after": 1, "site": "5173/a?b=1"})
+    );
+    for (path, op, args) in [
+        (
+            format!("/api/chats/artifacts?id={ID}"),
+            "chats.artifacts",
+            json!({"id": ID}),
+        ),
+        (
+            format!("/api/chats/artifact?id={ID}&version=2&part=0"),
+            "chats.artifact",
+            json!({"id": ID, "version": 2, "part": 0}),
+        ),
+    ] {
+        let r = send(h.addr, "GET", &path, &l.get(), "").await;
+        assert_eq!(r.status, 200, "{path}: {}", r.body);
+        let last = h.core.last();
+        assert_eq!((&last["op"], &last["args"]), (&json!(op), &args));
+    }
+    let r = send(h.addr, "GET", &browser("after=1&tab=&site="), &l.get(), "").await;
     assert_eq!((r.status, r.json()["data"].clone()), (200, json!("/9j/")), "{}", r.body);
     assert_eq!(h.core.last()["args"], json!({"id": ID, "after": 1}));
     for tab in ["latest", TAB] {
-        let r = send(h.addr, "GET", &browser(&format!("after=1&tab={tab}")), &l.get(), "").await;
+        let r = send(
+            h.addr,
+            "GET",
+            &browser(&format!("after=1&tab={tab}&site=")),
+            &l.get(),
+            "",
+        )
+        .await;
         assert_eq!(r.status, 200, "{}", r.body);
         assert_eq!(h.core.last()["args"], json!({"id": ID, "after": 1, "tab": tab}));
     }
-    let r = send(h.addr, "GET", &browser("after=9&tab="), &l.get(), "").await;
+    let r = send(h.addr, "GET", &browser("after=9&tab=&site="), &l.get(), "").await;
     assert_eq!(r.status, 502, "missing fields from core: {}", r.body);
     let n = h.core.ops().len();
     let upper = ID.to_uppercase();
@@ -4367,12 +4546,23 @@ async fn chats_are_strict() {
         browser("after=1&after=2&tab="),
         browser("after=1&tab=&session=0123456789abcdef"),
         browser(&format!("after=1&tab={}", TAB.to_lowercase())),
-        browser(&format!("after=1&tab={TAB}%0A")),
-        browser(&format!("after=1&tab={TAB}&tab=latest")),
-        browser("after=1&tab=Latest"),
-        format!("/api/chats/browser?id={ID}&tab="),
-        format!("/api/chats/browser?id={upper}&after=1&tab="),
-        format!("/api/chats/browser?id=..%2F{ID}&after=1&tab="),
+        browser(&format!("after=1&tab={TAB}%0A&site=")),
+        browser(&format!("after=1&tab={TAB}&tab=latest&site=")),
+        browser("after=1&tab=Latest&site="),
+        browser("after=1&tab="),
+        browser("after=1&tab=&site=80%40evil.example"),
+        browser("after=1&tab=&site=http%3A%2F%2Fevil.example"),
+        browser("after=1&tab=&site=0"),
+        browser("after=1&tab=&site=3000%2Fa%0Ab"),
+        format!("/api/chats/artifact?id={ID}&version=0&part=0"),
+        format!("/api/chats/artifact?id={ID}&version=1&part=100"),
+        format!("/api/chats/artifact?id={ID}&version=..%2F1&part=0"),
+        format!("/api/chats/artifact?id=..%2F{ID}&version=1&part=0"),
+        format!("/api/chats/artifact?id={ID}&version=1"),
+        format!("/api/chats/artifacts?id={upper}"),
+        format!("/api/chats/browser?id={ID}&tab=&site="),
+        format!("/api/chats/browser?id={upper}&after=1&tab=&site="),
+        format!("/api/chats/browser?id=..%2F{ID}&after=1&tab=&site="),
         "/api/chats?status=closed".into(),
         "/api/chats?status=all&status=open".into(),
         format!("/api/chats/events?id={upper}&after=0&before="),
@@ -4440,6 +4630,12 @@ async fn chats_are_strict() {
         ("/api/chats/send", format!(r#"{{"id":"{ID}"}}"#)),
         ("/api/chats/stop", format!(r#"{{"id":"{ID}","force":true}}"#)),
         ("/api/chats/browser/hold", format!(r#"{{"id":"{ID}"}}"#)),
+        (
+            "/api/chats/browser/go",
+            format!(r#"{{"id":"{ID}","site":"80@evil.example"}}"#),
+        ),
+        ("/api/chats/browser/go", format!(r#"{{"id":"{ID}","url":"80"}}"#)),
+        ("/api/chats/browser/elements", format!(r#"{{"id":"{ID}","js":"1"}}"#)),
         ("/api/chats/browser/hold", format!(r#"{{"id":"{ID}","hold":1}}"#)),
         (
             "/api/chats/browser/input",
@@ -4735,6 +4931,16 @@ async fn chats_are_strict() {
             "/api/chats/browser/hold",
             format!(r#"{{"id":"{ID}","hold":true}}"#),
             "chats.browser_hold",
+        ),
+        (
+            "/api/chats/browser/go",
+            format!(r#"{{"id":"{ID}","phone":true}}"#),
+            "chats.browser_go",
+        ),
+        (
+            "/api/chats/browser/elements",
+            format!(r#"{{"id":"{ID}","site":true}}"#),
+            "chats.browser_elements",
         ),
         (
             "/api/chats/browser/input",

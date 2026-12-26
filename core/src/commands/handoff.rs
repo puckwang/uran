@@ -131,31 +131,35 @@ pub(super) fn is_credentials(name: &str) -> bool {
     refused(name) == Some(CREDENTIALS)
 }
 
-/// 檢查來源路徑 (相對於 Agent 自己的資料夾)，回傳檔名
-fn check_path(path: &str) -> Result<&str> {
-    let bad = |why: &str| Error::new(format!("{path:?} was not shared: {why}"));
+/// Agent 自己資料夾內的檔案 (相對路徑)：回傳檔名，或不接受的原因
+pub(super) fn own_path(path: &str) -> std::result::Result<&str, &'static str> {
     if path.is_empty() || path.len() > MAX_PATH {
-        return Err(bad("the path must be 1 to 1024 bytes"));
+        return Err("the path must be 1 to 1024 bytes");
     }
     if path
         .chars()
         .any(|c| c.is_control() || c == '\\' || sanitize::is_unsafe(c))
     {
-        return Err(bad("the path has control or invisible characters or a backslash"));
+        return Err("the path has control or invisible characters or a backslash");
     }
     if path.split('/').any(|p| matches!(p, "" | "." | "..")) {
-        return Err(bad(
-            "use a path relative to your own folder, without empty, . or .. parts",
-        ));
+        return Err("use a path relative to your own folder, without empty, . or .. parts");
     }
+    let name = path.rsplit('/').next().unwrap_or(path);
+    if name.len() > MAX_NAME {
+        return Err("the file name is longer than 200 bytes");
+    }
+    Ok(name)
+}
+
+/// 檢查來源路徑，回傳檔名
+fn check_path(path: &str) -> Result<&str> {
+    let bad = |why: &str| Error::new(format!("{path:?} was not shared: {why}"));
+    let name = own_path(path).map_err(bad)?;
     for part in path.split('/') {
         if let Some(why) = refused(part) {
             return Err(bad(&format!("{part} is never handed over ({why})")));
         }
-    }
-    let name = path.rsplit('/').next().unwrap_or(path);
-    if name.len() > MAX_NAME {
-        return Err(bad("the file name is longer than 200 bytes"));
     }
     Ok(name)
 }
@@ -192,7 +196,9 @@ fn secret_spots(body: &[u8], secrets: &[String]) -> Vec<String> {
     out
 }
 
-fn read(exec: &ContainerExec, from: &From, path: &str, room: usize) -> Result<Vec<u8>> {
+/// 在容器內以 agent 的身分讀它資料夾內的檔案 (路徑先經 [`own_path`])：最多 `max` 加一個 bytes，
+/// 分得出剛好到上限與超過。不是一般檔案、路徑上有 symlink 或讀不到時為 `None`
+pub(super) fn read_own(exec: &ContainerExec, container: &str, agent: &str, path: &str, max: usize) -> Option<Vec<u8>> {
     let argv = [
         "/usr/bin/env",
         "-i",
@@ -201,13 +207,16 @@ fn read(exec: &ContainerExec, from: &From, path: &str, room: usize) -> Result<Ve
         "-c",
         READ,
         "sh",
-        from.agent,
+        agent,
         path,
-        // 多讀一個 byte：分得出剛好到上限與超過
-        &(room + 1).to_string(),
+        &(max + 1).to_string(),
     ]
     .map(String::from);
-    let body = exec(from.container, &argv).ok_or_else(|| {
+    exec(container, &argv)
+}
+
+fn read(exec: &ContainerExec, from: &From, path: &str, room: usize) -> Result<Vec<u8>> {
+    let body = read_own(exec, from.container, from.agent, path, room).ok_or_else(|| {
         Error::new(format!(
             "{path:?} was not shared: it must be a readable regular file in your own folder, with no symlink in its path"
         ))

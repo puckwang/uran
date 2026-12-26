@@ -16,6 +16,9 @@ use serde::de::DeserializeOwned;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio_rustls::rustls::ServerConfig;
+use tokio_rustls::rustls::server::{ClientHello, ResolvesServerCert};
+use tokio_rustls::rustls::sign::CertifiedKey;
+use uran_web_proto::artifacts::ARTIFACT_HOST;
 use uran_web_proto::wire::{IDLE_MINUTES, Init, InitLine, MAX_HOURS, MAX_INFLIGHT, MAX_LINE, Op, Reply, Request};
 use uran_web_proto::{Username, WebHost};
 
@@ -110,13 +113,14 @@ pub async fn read_line<R: AsyncBufRead + Unpin>(reader: &mut R, limit: usize) ->
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid UTF-8"))
 }
 
-/// init 的 TLS 設定：TLS 1.3、ALPN 只有 `http/1.1` (不提供 HTTP/2)。
-/// 憑證的 SAN 必須涵蓋 `hostname` (使用者自備的憑證填錯名稱時拒絕，不讓瀏覽器顯示警告後被略過)；
-/// 私鑰必須與憑證配對 (`with_single_cert` 比對公鑰)。
-pub fn tls_config(cert_pem: &str, key_pem: &str, hostname: &WebHost) -> Result<Arc<ServerConfig>, String> {
+/// 一組憑證與私鑰。憑證的 SAN 必須涵蓋 `hostname` (使用者自備的憑證填錯名稱時拒絕，不讓瀏覽器顯示警告後被略過)；
+/// 私鑰必須與憑證配對 (比對公鑰)。
+fn certified(cert_pem: &str, key_pem: &str, hostname: &str) -> Result<Arc<CertifiedKey>, String> {
+    use tokio_rustls::rustls::client::verify_server_name;
+    use tokio_rustls::rustls::crypto;
     use tokio_rustls::rustls::pki_types::pem::PemObject;
-    use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
-    use tokio_rustls::rustls::{crypto, version};
+    use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+    use tokio_rustls::rustls::server::ParsedCertificate;
     let certs = CertificateDer::pem_slice_iter(cert_pem.as_bytes())
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| "invalid certificate PEM".to_string())?;
@@ -124,21 +128,45 @@ pub fn tls_config(cert_pem: &str, key_pem: &str, hostname: &WebHost) -> Result<A
         return Err("no certificate".into());
     }
     {
-        use tokio_rustls::rustls::client::verify_server_name;
-        use tokio_rustls::rustls::pki_types::ServerName;
-        use tokio_rustls::rustls::server::ParsedCertificate;
         let leaf = ParsedCertificate::try_from(&certs[0]).map_err(|_| "unsupported certificate".to_string())?;
-        let name = ServerName::try_from(hostname.as_str()).map_err(|_| "invalid hostname".to_string())?;
-        verify_server_name(&leaf, &name)
-            .map_err(|_| format!("the certificate is not valid for {}", hostname.as_str()))?;
+        let name = ServerName::try_from(hostname).map_err(|_| "invalid hostname".to_string())?;
+        verify_server_name(&leaf, &name).map_err(|_| format!("the certificate is not valid for {hostname}"))?;
     }
     let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes()).map_err(|_| "invalid private key PEM".to_string())?;
+    CertifiedKey::from_der(certs, key, &crypto::ring::default_provider())
+        .map(Arc::new)
+        .map_err(|_| "certificate and key do not match or are unsupported".to_string())
+}
+
+/// 依 SNI 選憑證：Artifact 專用的網域用它自己的，其他 (含沒有 SNI) 一律用 `web.hostname` 的
+#[derive(Debug)]
+struct ByName {
+    main: Arc<CertifiedKey>,
+    artifact: Arc<CertifiedKey>,
+}
+
+impl ResolvesServerCert for ByName {
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        Some(if hello.server_name() == Some(ARTIFACT_HOST) {
+            self.artifact.clone()
+        } else {
+            self.main.clone()
+        })
+    }
+}
+
+/// init 的 TLS 設定：TLS 1.3、ALPN 只有 `http/1.1` (不提供 HTTP/2)。
+pub fn tls_config(init: &Init) -> Result<Arc<ServerConfig>, String> {
+    use tokio_rustls::rustls::{crypto, version};
+    let certs = ByName {
+        main: certified(&init.cert_pem, &init.key_pem, init.hostname.as_str())?,
+        artifact: certified(&init.artifact_cert_pem, &init.artifact_key_pem, ARTIFACT_HOST)?,
+    };
     let mut cfg = ServerConfig::builder_with_provider(Arc::new(crypto::ring::default_provider()))
         .with_protocol_versions(&[&version::TLS13])
         .map_err(|e| e.to_string())?
         .with_no_client_auth()
-        .with_single_cert(certs, key)
-        .map_err(|_| "certificate and key do not match or are unsupported".to_string())?;
+        .with_cert_resolver(Arc::new(certs));
     cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(Arc::new(cfg))
 }
@@ -159,7 +187,7 @@ fn configure(init: Init, previous: Option<&Config>) -> Result<Config, String> {
         idle: Duration::from_secs(u64::from(init.idle_minutes) * 60),
         max_age: Duration::from_secs(u64::from(init.max_hours) * 3600),
     };
-    let tls = tls_config(&init.cert_pem, &init.key_pem, &init.hostname)?;
+    let tls = tls_config(&init)?;
     let credentials = match previous {
         Some(p) if p.user == init.user && p.password_hash == init.password_hash => p.credentials,
         Some(p) => p.credentials + 1,
@@ -432,6 +460,8 @@ mod tests {
             password_hash: hash.into(),
             cert_pem: cert.into(),
             key_pem: "-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----\n".into(),
+            artifact_cert_pem: cert.into(),
+            artifact_key_pem: String::new(),
             port: 1781,
             hostname: WebHost::parse("localhost").unwrap(),
             idle_minutes: 30,
@@ -471,11 +501,10 @@ mod tests {
 
     #[test]
     fn tls_requires_the_hostname_in_san_and_a_matching_key() {
-        let host = |h: &str| WebHost::parse(h).unwrap();
         let (lc, lk) = (fixture("localhost.pem"), fixture("localhost.key"));
         let (cc, ck) = (fixture("custom.pem"), fixture("custom.key"));
-        assert!(tls_config(&lc, &lk, &host("localhost")).is_ok());
-        assert!(tls_config(&cc, &ck, &host("uran.home.test")).is_ok());
+        assert!(certified(&lc, &lk, "localhost").is_ok());
+        assert!(certified(&cc, &ck, "uran.home.test").is_ok());
         // 名稱不符 (含子網域、上層網域、相近名稱)
         for (cert, key, h) in [
             (&lc, &lk, "uran.home.test"),
@@ -485,12 +514,12 @@ mod tests {
             (&cc, &ck, "uran.home.test.evil"),
             (&cc, &ck, "uran-home.test"),
         ] {
-            let e = tls_config(cert, key, &host(h)).err().unwrap();
+            let e = certified(cert, key, h).err().unwrap();
             assert!(e.contains("not valid for"), "{h}: {e}");
         }
         // 私鑰與憑證不配對
         for (cert, key, h) in [(&cc, &lk, "uran.home.test"), (&lc, &ck, "localhost")] {
-            let e = tls_config(cert, key, &host(h)).err().unwrap();
+            let e = certified(cert, key, h).err().unwrap();
             assert!(e.contains("do not match"), "{h}: {e}");
         }
     }

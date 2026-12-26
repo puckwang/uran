@@ -299,12 +299,14 @@ WebUI ──GET /api/chats/browser──▶ core ──exec -i──▶ browser-
 
 image 內的 Chromium 由 `chromium-view.sh` 啟動，多開一個只聽容器內 `127.0.0.1`、隨機 port 的 DevTools 連線 (只在由 Playwright 啟動時；「轉送」的 port 清單不列)，見[已知風險](../security.md#已知風險)。同時最多看 4 段對話。
 
+[專案網站](artifacts.md#專案網站)用同一套畫面，但瀏覽器由 uran 啟動，與 Agent 的分開。
+
 ### 標註畫面
 
-按畫面上的「標註」，在當時的那一張圈出位置給 Agent 看。工具有方框、箭頭與畫筆，每個標記有編號，訊息裡可以直接說「1 這個按鈕」。
+按畫面上的「標註」，在當時的那一張指出位置給 Agent 看。工具有選元素、方框、箭頭與畫筆，每個標記有編號，可以各寫一句話。與 Artifact、專案網站共用，細節見[標註](artifacts.md#標註)。
 
 - Ctrl+Z (⌘Z) 或「復原」去掉最後一個標記；關閉就不保留。
-- 按「加入對話」後，圖片成為輸入框的[附加檔案](#附加檔案)，文字補上是哪一頁 (網址不含參數)。你補完要說的再送出。
+- 按「加入對話」後，圖片成為輸入框的[附加檔案](#附加檔案)，文字補上是哪一頁 (網址不含參數) 與每個標記的說明。你補完要說的再送出。
 - 圖片在瀏覽器產生，送出時才上傳。畫面裡的秘密不遮蔽。
 - 對話已封存時不能標註。
 
@@ -374,9 +376,10 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 | `POST /api/chats/permit` | 回答權限詢問：`{id, request_id, allow, grant?}`；`grant` 為 `hour` (1 小時)、`chat` (這段對話)、`always` (改為通知，放寬)，只限可以暫時或永久允許的詢問 |
 | `GET /api/chats/diff?id=&repo=` | Agent 登記的 repo 相對 `HEAD` 的 diff (core 在容器內以 agent 身分執行 `git diff`，關閉 fsmonitor、hooks、external diff、textconv，不讀全域的 gitattributes；輸出 2 MiB、15 秒；遮蔽秘密)；回覆只放得下約 768 KiB，超過時留下前面完整的行並標 `truncated`。對話頁目前不顯示 |
 | `GET /api/chats/image?id=&seq=&n=&part=` | 事件 `seq` 的第 `n` 張圖片的第 `part` 段 (都從 0；一段 512 KiB)：`{mime, data, parts}`；已清除時 `parts` 為 0 |
-| `GET /api/chats/browser?id=&after=&tab=` | 瀏覽器最新的畫面：`{seq, open, tabs: [{id, url, title}], shown, picked, held, holdable, width, height, data}`；`after` 是手上畫面的 `seq` (沒有時為 1)，沒有新的時 `data` 為 `null`。`tab` 平常為空，換分頁時帶一次：分頁的 `id` 或 `latest`。網址不含參數。只收寬高 4096 以內的 JPEG |
-| `POST /api/chats/browser/hold` | 接手或交還：`{id, hold}`；要先打開畫面。實際的狀態看 `held` |
-| `POST /api/chats/browser/input` | 接手時的操作：`{id, tab, events}`，1–64 個。`tab` 不是畫面上的分頁時不做。座標為畫面寬高的萬分比 (0–10000)：`{type: move, x, y}`、`{type: down\|up, x, y, count}`、`{type: wheel, x, y, dx, dy}`、`{type: key, key, shift, ctrl}` (只限固定的按鍵)、`{type: text, text}` (最多 2000 字) |
+| `GET /api/chats/browser?id=&after=&tab=&site=` | 瀏覽器最新的畫面：`{seq, open, tabs: [{id, url, title}], shown, picked, held, holdable, width, height, data}`；`after` 是手上畫面的 `seq` (沒有時為 1)，沒有新的時 `data` 為 `null`。`tab` 平常為空，換分頁時帶一次：分頁的 `id` 或 `latest`。`site` 為空時是 Agent 的瀏覽器，否則是[專案網站](artifacts.md#前端-api)。網址不含參數 (專案網站例外)。只收寬高 4096 以內的 JPEG |
+| `POST /api/chats/browser/hold` | 接手或交還：`{id, hold, site?}`；要先打開畫面。實際的狀態看 `held` |
+| `POST /api/chats/browser/input` | 接手時的操作：`{id, tab, events, site?}`，1–64 個。`tab` 不是畫面上的分頁時不做。座標為畫面寬高的萬分比 (0–10000)：`{type: move, x, y}`、`{type: down\|up, x, y, count}`、`{type: wheel, x, y, dx, dy}`、`{type: key, key, shift, ctrl}` (只限固定的按鍵)、`{type: text, text}` (最多 2000 字) |
+| `/api/chats/artifact…`、`/api/chats/browser/go`、`/api/chats/browser/elements` | 見 [Artifact 與專案網站](artifacts.md#前端-api) |
 | `GET /api/chats/threads?id=` | 主對話的 Thread，見 [Thread](threads.md#前端-api) |
 
 `/api/chats`、`/api/chats/events` 可以訂閱。
@@ -398,7 +401,7 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 
 ### op
 
-`chats.list`、`chats.events`、`chats.start`、`chats.send`、`chats.stop`、`chats.unqueue`、`chats.send_now`、`chats.commands`、`chats.upload`、`chats.upload_read`、`chats.close`、`chats.reopen`、`chats.rename`、`chats.model`、`chats.permit`、`chats.diff`、`chats.image`、`chats.browser`、`chats.browser_hold`、`chats.browser_input`、`chats.threads`。`chats.start`、`chats.send` 與接手 (`chats.browser_hold`) 屬於放寬的操作。
+`chats.list`、`chats.events`、`chats.start`、`chats.send`、`chats.stop`、`chats.unqueue`、`chats.send_now`、`chats.commands`、`chats.upload`、`chats.upload_read`、`chats.close`、`chats.reopen`、`chats.rename`、`chats.model`、`chats.permit`、`chats.diff`、`chats.image`、`chats.browser`、`chats.browser_hold`、`chats.browser_input`、`chats.threads`，另有 [Artifact 與專案網站的 op](artifacts.md#op)。`chats.start`、`chats.send` 與接手 (`chats.browser_hold`) 屬於放寬的操作。
 
 ### CLI
 
@@ -416,8 +419,8 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 | `chat`，`action: rename` | 對話 id、標題的 SHA-256 |
 | `chat`，`action: title`，`via: agent` | Agent 以 `set_title` 命名：對話 id、標題的 SHA-256 |
 | `chat`，`action: browser`，`via: agent` | Agent 以 `show_browser` 打開瀏覽器畫面：對話 id |
-| `chat`，`action: browser_hold` | 接手瀏覽器：對話 id |
-| `chat`，`action: browser_return`，沒有 `actor` | 交還，或自動交還：對話 id |
+| `chat`，`action: browser_hold` | 接手瀏覽器：對話 id、`site` (`true` 為專案網站) |
+| `chat`，`action: browser_return`，沒有 `actor` | 交還，或自動交還：對話 id、`site` |
 | `chat`，`action: permit` | 對話 id、`request_id`、tool 名稱、`allow`、`input_sha256` (完整輸入的 SHA-256，畫面顯示的同一個值)、`bind_sha256` (綁定 hash)；Agent 還沒問到就先允許的另記 `early: true` |
 | `chat`，`action: permit_expired` | 逾時視為拒絕的詢問：對話 id、tool 名稱、`input_sha256` |
 

@@ -17,6 +17,7 @@
 ├── claude/                  全域的 Claude 設定 (agent 唯讀)
 ├── handoff/                 Agent 之間交接的檔案 (`<id>/`，只有 core 寫入，agent 唯讀，7 天後刪除)
 ├── uploads/                 使用者在對話附加的檔案 (`<Environment 的編號>/<id>/`，只有 core 寫入，那個 Environment 的 agent 唯讀)
+├── artifacts/               Agent 給你看的 Artifact (`<id>/<版本>`，只有 core 讀寫，不掛給容器)
 ├── mirrors/                 GitLab 專案的 bare mirror (oberon 可寫、agent 唯讀)
 ├── mirrors-github/          GitHub repo 的 bare mirror (oberon-github 可寫、agent 唯讀)
 └── build/                   由 binary 寫出的 compose、設定與衛星原始碼

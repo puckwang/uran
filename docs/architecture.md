@@ -186,6 +186,9 @@ flowchart LR
 - `uploads/`：權限 0700，不可是 symlink
     - 只有 core daemon 寫入：使用者在 WebUI [附加的檔案](web/chats.md#附加檔案)，每個 Environment 一個目錄，只掛給它的 agent 容器
     - 目錄以 Environment 的編號命名；編號分給新的 Environment 之前先清空
+- `artifacts/`：權限 0700，不可是 symlink
+    - 只有 core daemon 寫入：Agent 以 `show_artifact` 交出的檔案，讀檔方式同 `handoff/`，不掛給任何容器
+    - titania 只轉送內容；瀏覽器在另一個網域顯示，見 [Artifact 的隔離](web/artifacts.md#隔離)
 - **`agent/home` 內建目錄**：每一層都不可是 symlink，實際位置要在 `agent/home` 內
     - 遇到競態時拒絕
 - **workspace 檢查**：設定時與每次 `uran start`、`uran agent` 前都檢查，設定方式見 [configuration.md](configuration.md#workspace)
