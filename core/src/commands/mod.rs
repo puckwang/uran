@@ -12,6 +12,7 @@ macro_rules! dlog {
 }
 
 mod agent;
+mod artifacts;
 mod audit;
 mod browser_view;
 mod build;

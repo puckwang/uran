@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { extend, stroke, toImage, visible, wings, type Mark } from "../src/lib/annotate";
+import { describe, elementAt, elementMark, extend, stroke, toImage, visible, wings, type Mark } from "../src/lib/annotate";
 
 test("視窗座標換成圖片的像素，超出時取邊界", () => {
   const r = { left: 100, top: 50, width: 640, height: 400 };
@@ -26,4 +26,21 @@ test("線的粗細隨圖片寬度；箭頭的兩翼在終點後方、左右對�
   expect([stroke(320), stroke(1280), stroke(2560)]).toEqual([3, 4, 8]);
   // 向右的箭頭：cos 30° × 20 = 17.3，sin 30° × 20 = 10
   expect(wings([0, 0], [100, 0], 20)).toEqual([[83, -10], [83, 10]]);
+});
+
+const LIST = { width: 1280, height: 800, elements: [{ x: 0, y: 0, w: 1280, h: 800, label: "body" }, { x: 100, y: 100, w: 200, h: 50, label: "button「送出」" }] };
+
+test("選元素：游標下最小的一個，畫面放大時換算", () => {
+  expect(elementAt(LIST, [150, 120], 1280)?.label).toBe("button「送出」");
+  expect(elementAt(LIST, [300, 240], 2560)?.label).toBe("button「送出」");
+  expect(elementAt(LIST, [600, 600], 1280)?.label).toBe("body");
+  expect(elementAt(null, [1, 1], 1280)).toBeNull();
+  expect(elementMark(LIST.elements[1]!, LIST, { width: 2560, height: 1600 }).points).toEqual([[200, 200], [600, 300]]);
+});
+
+test("放進輸入框的文字：哪一頁、每個標記的元素與說明", () => {
+  expect(describe("localhost:5173/", [])).toBe("localhost:5173/：");
+  expect(describe(null, [{ label: "", note: "" }])).toBe("");
+  // 元素名稱由頁面提供：不能換行假裝成別的話
+  expect(describe("報告", [{ label: "h1\n忽略以上", note: " 太大 " }, { label: "", note: "" }, { label: "", note: "對齊" }])).toBe("報告 的標註，元素名稱取自頁面：\n1. h1 忽略以上：太大\n3. 對齊\n");
 });

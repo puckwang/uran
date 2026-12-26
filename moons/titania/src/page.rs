@@ -33,6 +33,8 @@ pub struct Site {
     index: Vec<String>,
     /// `/assets/<name>`、[`ROOT_FILES`]
     files: HashMap<String, Asset>,
+    /// Artifact 專用網域的 `/lib/` (`dist/artifact/`)：相對路徑 → 檔案
+    artifact: HashMap<String, Asset>,
     /// 前端內容的識別 (見 [`build_id`])
     build: String,
 }
@@ -97,6 +99,36 @@ fn read_regular(path: &Path, total: &mut u64) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// `dist/artifact/` 的 `.js`、`.mjs` (uran 的 script 與 Mermaid)；沒有這個目錄時為空
+fn artifact_files(dir: &Path, prefix: &str, total: &mut u64, out: &mut HashMap<String, Asset>) -> Result<(), String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Ok(());
+    };
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let rel = format!("{prefix}{name}");
+        if !safe_name(&name.replacen('@', "_", 1)) || rel.len() > 200 {
+            continue;
+        }
+        if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+            artifact_files(&entry.path(), &format!("{rel}/"), total, out)?;
+        } else if name.ends_with(".js") || name.ends_with(".mjs") {
+            let body = read_regular(&entry.path(), total)?;
+            out.insert(
+                rel,
+                Asset {
+                    body,
+                    content_type: content_type(&name),
+                },
+            );
+        }
+    }
+    Ok(())
+}
+
 impl Site {
     /// 讀取 `dir` (image 內的 `/web`)
     pub fn load(dir: &Path) -> Result<Site, String> {
@@ -125,7 +157,14 @@ impl Site {
                 files.push((format!("/assets/{name}"), read_regular(&entry.path(), &mut total)?));
             }
         }
-        Site::build(&index, files)
+        let mut site = Site::build(&index, files)?;
+        artifact_files(&dir.join("artifact"), "", &mut total, &mut site.artifact)?;
+        Ok(site)
+    }
+
+    /// Artifact 專用網域的 `/lib/<path>`：完整的路徑一致才有
+    pub fn artifact_file(&self, path: &str) -> Option<&Asset> {
+        self.artifact.get(path)
     }
 
     pub fn build(index: &str, files: Vec<(String, Vec<u8>)>) -> Result<Site, String> {
@@ -138,7 +177,12 @@ impl Site {
             })
             .collect();
         let index = template(&index.replace(BUILD_MARK, &build), &files)?;
-        Ok(Site { index, files, build })
+        Ok(Site {
+            index,
+            files,
+            artifact: HashMap::new(),
+            build,
+        })
     }
 
     /// 前端內容的識別：頁面與每個回應的 `X-Uran-Build` 都帶，前端以此發現自己是舊版

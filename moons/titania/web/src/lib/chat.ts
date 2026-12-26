@@ -1,6 +1,7 @@
 // 對話頁的顯示邏輯 (docs/web/chats.md)：事件合併、分組 (tool 呼叫與結果、權限詢問與回答)、長內容收合、
 // 截斷標示、看不見的字元換成 �、權限詢問的狀態與剩餘時間、送出的文字檢查。全部是純函式。
 
+import { parseSite } from "./browserView";
 import type { ChatEvent, ChatImage, ChatView, PermitView, SlashCommand } from "../api/types";
 import { visibleImages } from "./chatImages";
 import { noticeText } from "./coreText";
@@ -509,7 +510,7 @@ export type ItemRow = { kind: "item"; item: Item; index: number } | { kind: "fol
 /**
  * 依序分成列 (不顯示 [`hiddenItem`])：連續的可折疊項合成一個折疊列；`index` 為列的第一項在 `items` 的位置 (從 `start` 起算)。
  * 可折疊：`fold` 為 true (主對話) 時的 [`quietItem`]；`hideTools` 為 true (預設隱藏 tool 呼叫) 時的所有 tool 呼叫
- * (開了 Thread 的 `spawn_thread`、記下待確認的 `confirm_later` 除外：留著連結)。選擇題 ([`askQuestions`]) 一律顯示。執行中的 tool 另由對話底部的執行列顯示
+ * (開了 Thread 的 `spawn_thread`、記下待確認的 `confirm_later`、給你看的 `show_artifact` 與 `show_site` 除外：留著連結)。選擇題 ([`askQuestions`]) 一律顯示。執行中的 tool 另由對話底部的執行列顯示
  */
 export function foldRows(items: readonly Item[], fold: boolean, start = 0, hideTools = false): ItemRow[] {
   const rows: ItemRow[] = [];
@@ -517,7 +518,7 @@ export function foldRows(items: readonly Item[], fold: boolean, start = 0, hideT
     const index = start + j;
     if (hiddenItem(item)) return;
     const last = rows[rows.length - 1];
-    if (askQuestions(item) === null && ((fold && quietItem(item)) || (hideTools && item.kind === "tool" && spawnedThread(item) === null && notedConfirmation(item) === null))) {
+    if (askQuestions(item) === null && ((fold && quietItem(item)) || (hideTools && item.kind === "tool" && spawnedThread(item) === null && notedConfirmation(item) === null && shownItem(item) === null))) {
       if (last?.kind === "fold") last.items.push(item);
       else rows.push({ kind: "fold", items: [item], index });
     } else rows.push({ kind: "item", item, index });
@@ -586,6 +587,20 @@ export function spawnedThread(it: Item): { id: string; agent: string } | null {
   } catch {
     return null;
   }
+}
+
+/** Agent 給你看的東西 (docs/web/artifacts.md)：對話中的一張卡片，按了才打開 */
+export type Shown = { kind: "artifact"; id: string; version: number; title: string } | { kind: "site"; site: string };
+
+/** `show_artifact`、`show_site` 的結果；不是、失敗或格式不合時為 null */
+export function shownItem(it: Item): Shown | null {
+  if (it.kind !== "tool" || (it.tool !== "mcp__uran__show_artifact" && it.tool !== "mcp__uran__show_site") || it.result === null || it.result.error) return null;
+  const v = resultFields(it.result.text);
+  if (v === null) return null;
+  if (it.tool === "mcp__uran__show_site") return typeof v.site === "string" && parseSite(v.site) === v.site ? { kind: "site", site: v.site } : null;
+  const version = Number(v.version);
+  if (typeof v.artifact !== "string" || !CHAT_ID_RE.test(v.artifact) || !Number.isSafeInteger(version) || version < 1) return null;
+  return { kind: "artifact", id: v.artifact, version, title: clean(String(v.title ?? "")) };
 }
 
 /** Agent 以 `confirm_later` 記下的一筆；`answered`：你回答過相同的問題，沒有另外記。不是或格式不合時為 null */

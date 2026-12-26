@@ -4,6 +4,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::agents::{Document, Effort, Model, Name, nullable};
+use crate::artifacts::SiteUrl;
 use crate::text::{Invalid, TaskTitle, check_text};
 use crate::wire::{Id, MAX_ID};
 
@@ -458,6 +459,9 @@ pub struct BrowserRead {
     /// 換分頁：只在選的那一次帶
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab: Option<TabPick>,
+    /// 專案網站：沒有開著就啟動。省略為 Agent 的瀏覽器
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<SiteUrl>,
 }
 
 /// 要看的分頁：`latest` (最後開的)，或分頁的 id (Chromium 的 target id：32 個大寫 hex)
@@ -494,7 +498,7 @@ pub fn is_tab_id(s: &str) -> bool {
 }
 
 /// 圖片的編號與段數：0..=99
-fn small<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+pub(crate) fn small<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
     let v = u64::deserialize(d)?;
     if v > 99 {
         return Err(serde::de::Error::custom("must be 0..=99"));
@@ -763,6 +767,9 @@ pub struct ImagePart {
 pub struct BrowserHold {
     pub id: ChatId,
     pub hold: bool,
+    /// 專案網站，否則是 Agent 的瀏覽器
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub site: bool,
 }
 
 /// `chats.browser_input`：接手時的操作。`tab` 是使用者看到的分頁：已換成別頁時整批不做
@@ -773,6 +780,8 @@ pub struct BrowserInput {
     pub tab: TabPick,
     #[serde(deserialize_with = "input_events")]
     pub events: Vec<InputEvent>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub site: bool,
 }
 
 /// 一次最多幾個操作
@@ -911,6 +920,9 @@ pub struct BrowserView {
     pub height: u32,
     /// JPEG 的標準 base64
     pub data: Option<String>,
+    /// 開不了的原因：`chromium` 為沒有安裝 Chromium
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }
 
 /// `chats.events` 的結果

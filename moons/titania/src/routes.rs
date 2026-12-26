@@ -118,6 +118,10 @@ pub enum Route {
     ChatsImage,
     ChatsBrowser,
     ChatsBrowserHold,
+    ChatsBrowserGo,
+    ChatsBrowserElements,
+    ChatsArtifacts,
+    ChatsArtifact,
     ChatsBrowserInput,
     ChatsThreads,
     ChatsStart,
@@ -232,13 +236,14 @@ impl Route {
             | MarketBrowse | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview | SystemApply
             | ForwardStart | ForwardDb | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck
             | SessionsRevoke | Stream | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend
-            | ChatsBrowserHold | ChatsBrowserInput | ChatsStop | ChatsClose | ChatsReopen | ChatsRename
-            | ChatsModel | ChatsUnqueue | ChatsSendNow | ChatsUpload | ChatsPermit | UpstreamsAdd | UpstreamsRemove
-            | UpstreamsOrder | UpstreamsRedirect | PermissionsSet | ReposRemove | MirrorsDelete | MigrationsApply
-            | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct | SshScan | FlowsSave
-            | FlowsRemove | FlowsStart | FlowsAct | SshAdd | SshRemove | EnvSecretsSet | EnvSecretsUnset
-            | SystemRestart | EnvComponentsSave | EnvComponentVersions | EnvComponentsCheck | ConfirmationsAct
-            | ConfirmationsChange | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude => Method::POST,
+            | ChatsBrowserHold | ChatsBrowserGo | ChatsBrowserElements | ChatsBrowserInput | ChatsStop | ChatsClose
+            | ChatsReopen | ChatsRename | ChatsModel | ChatsUnqueue | ChatsSendNow | ChatsUpload | ChatsPermit
+            | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | PermissionsSet | ReposRemove
+            | MirrorsDelete | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave
+            | SchedulesAct | SshScan | FlowsSave | FlowsRemove | FlowsStart | FlowsAct | SshAdd | SshRemove
+            | EnvSecretsSet | EnvSecretsUnset | SystemRestart | EnvComponentsSave | EnvComponentVersions
+            | EnvComponentsCheck | ConfirmationsAct | ConfirmationsChange | ChatsResumeNow | ChatsResumeCancel
+            | SystemUpdateClaude => Method::POST,
             _ => Method::GET,
         }
     }
@@ -304,6 +309,8 @@ impl Route {
                     | ClaudeUpdate
                     | MarketBrowse
                     | ChatsBrowserHold
+                    | ChatsBrowserGo
+                    | ChatsBrowserElements
                     | ChatsBrowserInput
                     | SshScan
                     | EnvComponentVersions
@@ -375,7 +382,9 @@ impl Route {
             Route::ChatsImage => Some(&["id", "seq", "n", "part"]),
             Route::ChatsCommands => Some(&["agent"]),
             Route::ChatsUploadRead => Some(&["id", "part"]),
-            Route::ChatsBrowser => Some(&["id", "after", "tab"]),
+            Route::ChatsBrowser => Some(&["id", "after", "tab", "site"]),
+            Route::ChatsArtifacts => Some(&["id"]),
+            Route::ChatsArtifact => Some(&["id", "version", "part"]),
             Route::GitLabList => Some(&[
                 "kind",
                 "state",
@@ -407,7 +416,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 139] = [
+pub const FIXED: [(&str, Route); 143] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -501,6 +510,10 @@ pub const FIXED: [(&str, Route); 139] = [
     ("/api/chats/image", Route::ChatsImage),
     ("/api/chats/browser", Route::ChatsBrowser),
     ("/api/chats/browser/hold", Route::ChatsBrowserHold),
+    ("/api/chats/browser/go", Route::ChatsBrowserGo),
+    ("/api/chats/browser/elements", Route::ChatsBrowserElements),
+    ("/api/chats/artifacts", Route::ChatsArtifacts),
+    ("/api/chats/artifact", Route::ChatsArtifact),
     ("/api/chats/browser/input", Route::ChatsBrowserInput),
     ("/api/chats/threads", Route::ChatsThreads),
     ("/api/chats/start", Route::ChatsStart),

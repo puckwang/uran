@@ -65,6 +65,9 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
     - 檔名：1 到 200 bytes，NFC，無 `/`、`\` 與看不見的字元，前後無空白，不是 `.`、`..`
     - 大小：1 bytes 到 20 MiB；每段解碼後最多 512 KiB，合計要等於宣告的大小
     - `files`：0 到 10 個不重複的 id；core 再檢查已上傳完、屬於同一個 Environment、沒有用過
+- **[Artifact 與專案網站](artifacts.md#前端-api)**：Artifact 的 `id` 為小寫 UUID，`version` 從 1
+    - `site`：`<port>[/路徑]`，port 1 到 65535、不以 0 開頭；全部 1000 bytes 以內的可見 ASCII，無 `\`
+    - 前端把隔離網域傳來的訊息當成不可信：只收格式正確的元素清單 (1500 個、名稱 120 字以內) 與 32 MiB 以內的 PNG，只當文字與圖片顯示
 - **Agent、Environment 名稱**：`[a-z][a-z0-9-]{0,31}`
     - Environment 不可為 `edit`
 - **改名**：`{name, to}`，兩者都是上面的名稱規則

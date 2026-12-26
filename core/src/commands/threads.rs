@@ -55,13 +55,13 @@ fn wake_retry() -> std::sync::MutexGuard<'static, Vec<(String, i64)>> {
 }
 
 /// 呼叫的回合所屬的對話
-struct Caller {
-    chat: Chat,
-    agent: String,
+pub(super) struct Caller {
+    pub chat: Chat,
+    pub agent: String,
 }
 
 /// 以 session 對到執行中的回合，請求要來自它的 Environment；回傳那段對話
-fn caller(store: &Store, cfg: &Config, agent: &str, session: &str, source: Option<&str>) -> Result<Caller> {
+pub(super) fn caller(store: &Store, cfg: &Config, agent: &str, session: &str, source: Option<&str>) -> Result<Caller> {
     let refused = || Error::new("thread tools only work in a WebUI chat turn");
     let (id, env) = chat::live_turn(agent, session).ok_or_else(refused)?;
     let want = crate::agents::ip_of(&cfg.environments, &env);
@@ -210,7 +210,7 @@ fn sha(text: &str) -> String {
 }
 
 /// 先寫稽核：寫不進去就不執行
-fn audit_first(home: &Home, agent: &str, mut fields: Value) -> Result<()> {
+pub(super) fn audit_first(home: &Home, agent: &str, mut fields: Value) -> Result<()> {
     if let Value::Object(m) = &mut fields {
         m.insert("via".into(), json!("agent"));
         m.insert("agent".into(), json!(agent));
@@ -381,7 +381,7 @@ struct TitleArgs {
     title: String,
 }
 
-fn args<T: for<'de> Deserialize<'de>>(v: Value) -> Result<T> {
+pub(super) fn args<T: for<'de> Deserialize<'de>>(v: Value) -> Result<T> {
     serde_json::from_value(v).map_err(|e| Error::new(format!("invalid arguments: {e}")))
 }
 

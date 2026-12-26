@@ -23,6 +23,7 @@
     - `session.rs`：session、cookie、登入失敗退避
     - `security.rs`：安全 header (CSP 等)
     - `page.rs`：前端靜態檔、index.html 的 nonce 與 SRI
+    - `artifact.rs`：Artifact 專用網域的固定檔案與 header (`docs/web/artifacts.md`「隔離」)
     - `control.rs`：與 core 的控制通道 (init、請求與回覆、排隊)
     - `stream.rs`：即時更新 (SSE 串流、所有分頁共用的抓取)
     - `base64.rs`、`random.rs`

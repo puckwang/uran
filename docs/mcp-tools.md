@@ -163,6 +163,10 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
 - `set_title`：`{title}` 命名目前的 WebUI 對話 (1–60 字元、一行；主對話與 Thread 都能用)；你改過名後不覆蓋，回 `applied: false`
     - 新對話的提示要 Agent 命名一次，見[對話的標題](web/chats.md#標題)
 - `show_browser`：無參數，在目前的 WebUI 對話打開[瀏覽器畫面](web/chats.md#瀏覽器畫面)。tool 說明要 Agent 只在你要求，或頁面要你登入、過驗證碼 (請你[接手](web/chats.md#接手瀏覽器)) 時用
+- `show_artifact`：`{path, title?}` 在目前的 WebUI 對話給你一份 [Artifact](web/artifacts.md) 的卡片
+    - `path`：自己資料夾內的 `.html`、`.svg`、`.md`、`.mmd`，相對路徑，UTF-8，5 MiB 以內；`title` 1–60 字元
+    - 同一個 `path` 再交一次就是新的一版；回 `artifact`、`version`、`title`、`name`、`kind`
+- `show_site`：`{port, path?}` 給你一張[專案網站](web/artifacts.md#專案網站)的卡片，指向容器內的 `http://localhost:<port><path>`；`path` 以 `/` 開頭。只給卡片，你按開啟時才啟動瀏覽器
 
 ## 排程
 

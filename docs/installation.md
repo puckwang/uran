@@ -20,7 +20,7 @@ uran 只有一個 binary。compose、預設設定與各容器的原始碼都內�
 | `docker.io` | base image；選了[環境元件](architecture.md#環境元件)時另有 Node.js、Python、Rust 的官方 image |
 | crates.io | 編譯衛星的 Rust 相依 |
 | Alpine、Ubuntu 套件庫 | 系統套件 |
-| `registry.npmjs.org` | Claude Code、Playwright、程式分析工具；啟用 WebUI 時另有前端的建置工具 |
+| `registry.npmjs.org` | Claude Code、Playwright、程式分析工具；啟用 WebUI 時另有前端的建置工具與 Artifact 用的 Mermaid |
 | `cdn.playwright.dev`，連不到時改用 `playwright.download.prss.microsoft.com` | Chromium |
 | `api.nuget.org` | C# 的 language server，只在 `agent.lsp` 含 `csharp` 時 |
 

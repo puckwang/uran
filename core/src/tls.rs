@@ -54,7 +54,7 @@ struct State {
     leaf_sha256: String,
     leaf_key_sha256: String,
     leaf_not_after_ms: i64,
-    /// 葉憑證的名稱；空字串是加入這個欄位前的狀態檔，視為 [`Profile::dns`]
+    /// 葉憑證的名稱 (以逗號分隔)；空字串是加入這個欄位前的狀態檔，視為 [`Profile::dns`]
     #[serde(default)]
     leaf_dns: String,
 }
@@ -76,7 +76,7 @@ fn tls_err(e: rcgen::Error) -> Error {
     Error::new(format!("local certificate: {e}"))
 }
 
-/// 一組本機 CA 與它簽發的單一名稱憑證。
+/// 一組本機 CA 與它簽發的憑證。
 struct Profile {
     ca_name: &'static str,
     /// CA 名稱限制允許的名稱 (含其子網域)，也是預設的葉憑證名稱
@@ -197,7 +197,7 @@ pub fn ensure(home: &Home) -> Result<bool> {
 fn ensure_at(home: &Home, now_ms: i64) -> Result<bool> {
     let dir = home.path(DIR);
     home::ensure_private_dir(&dir)?;
-    let changed = ensure_profile(&dir, now_ms, &PORTIA, PORTIA.dns)?;
+    let changed = ensure_profile(&dir, now_ms, &PORTIA, &[PORTIA.dns])?;
     for f in ["ca.cnf", "leaf.cnf", "portia.csr"] {
         let _ = std::fs::remove_file(dir.join(f));
     }
@@ -212,18 +212,17 @@ pub struct WebTls {
     pub ca_path: PathBuf,
 }
 
-/// WebUI 的本機 CA 與 `web.hostname` 的憑證：缺少、快到期、被換掉或名稱不同時重新產生。
-/// 只簽 `localhost`、`*.localhost` (CA 的名稱限制)；其他名稱要用自備憑證 (`uran web cert`)。
+/// WebUI 的本機 CA 與它簽發的憑證：缺少、快到期、被換掉或名稱不同時重新產生。
+/// 名稱一定有 Artifact 的網域；`web.hostname` 是 `localhost`、`*.localhost` 時也包含它
+/// (CA 的名稱限制只准這些)，其他名稱要用自備憑證 (`uran web cert`)。
 pub fn ensure_web(home: &Home, hostname: &uran_web_proto::WebHost) -> Result<WebTls> {
-    if !hostname.is_localhost() {
-        return Err(Error::new(format!(
-            "web.hostname {} is not localhost or *.localhost: uran's local CA cannot sign it (uran web cert <cert> <key>)",
-            hostname.as_str()
-        )));
-    }
     let dir = home.path(DIR);
     home::ensure_private_dir(&dir)?;
-    ensure_profile(&dir, crate::time::now_ms(), &WEB, hostname.as_str())?;
+    let mut names = vec![uran_web_proto::artifacts::ARTIFACT_HOST];
+    if hostname.is_localhost() {
+        names.insert(0, hostname.as_str());
+    }
+    ensure_profile(&dir, crate::time::now_ms(), &WEB, &names)?;
     let text = |f: &str| String::from_utf8(read(&dir, f)?).map_err(|_| Error::new(format!("tls/{f} is not PEM")));
     Ok(WebTls {
         cert_pem: text(WEB.leaf_crt)?,
@@ -232,8 +231,9 @@ pub fn ensure_web(home: &Home, hostname: &uran_web_proto::WebHost) -> Result<Web
     })
 }
 
-/// CA 與它簽發的 `leaf_dns` 憑證：缺少、快到期、不是目前 CA 簽發的或名稱不同就重新產生。回傳是否有變更。
-fn ensure_profile(dir: &Path, now_ms: i64, profile: &Profile, leaf_dns: &str) -> Result<bool> {
+/// CA 與它簽發的 `names` 憑證：缺少、快到期、不是目前 CA 簽發的或名稱不同就重新產生。回傳是否有變更。
+fn ensure_profile(dir: &Path, now_ms: i64, profile: &Profile, names: &[&str]) -> Result<bool> {
+    let leaf_dns = names.join(",");
     let mut state = load_state(dir, profile.state);
     let renew = now_ms + RENEW_DAYS * DAY_MS;
     let mut changed = false;
@@ -273,9 +273,12 @@ fn ensure_profile(dir: &Path, now_ms: i64, profile: &Profile, leaf_dns: &str) ->
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(tls_err)?;
         let mut p = CertificateParams::default();
         let mut dn = DistinguishedName::new();
-        dn.push(DnType::CommonName, leaf_dns);
+        dn.push(DnType::CommonName, names[0]);
         p.distinguished_name = dn;
-        p.subject_alt_names = vec![SanType::DnsName(leaf_dns.try_into().map_err(tls_err)?)];
+        p.subject_alt_names = names
+            .iter()
+            .map(|n| Ok(SanType::DnsName((*n).try_into().map_err(tls_err)?)))
+            .collect::<Result<_>>()?;
         p.is_ca = IsCa::ExplicitNoCa;
         p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
@@ -289,7 +292,7 @@ fn ensure_profile(dir: &Path, now_ms: i64, profile: &Profile, leaf_dns: &str) ->
         state.leaf_sha256 = sha256(cert.pem().as_bytes());
         state.leaf_key_sha256 = sha256(key.serialize_pem().as_bytes());
         state.leaf_not_after_ms = day(now_ms, LEAF_DAYS) * DAY_MS;
-        state.leaf_dns = leaf_dns.to_string();
+        state.leaf_dns = leaf_dns;
         changed = true;
     }
     if changed {
@@ -836,8 +839,8 @@ mod tests {
         uran_web_proto::WebHost::parse(name).unwrap()
     }
 
-    /// `*.localhost`：同一個 CA (名稱限制 `DNS:localhost`) 簽發，openssl 驗證通過；葉憑證只有這個名稱；
-    /// 換名稱時重簽、CA 不變；不是 localhost 的名稱不簽 (含看起來像 localhost 的)
+    /// `*.localhost`：同一個 CA (名稱限制 `DNS:localhost`) 簽發，openssl 驗證通過；葉憑證只有這個名稱與
+    /// Artifact 的網域；換名稱時重簽、CA 不變；不是 localhost 的名稱不簽 (含看起來像 localhost 的)
     #[test]
     fn web_certificate_follows_localhost_subdomains() {
         let (_t, h) = home();
@@ -847,14 +850,14 @@ mod tests {
         for name in ["uran.localhost", "a.b.localhost", "localhost"] {
             let web = ensure_web(&h, &host(name)).unwrap();
             assert_ne!(web.key_pem, first.key_pem, "{name}: re-signed");
-            let (ok, out) = openssl(
-                &dir,
-                &["verify", "-CAfile", "web-ca.crt", "-verify_hostname", name, "web.crt"],
-            );
-            assert!(ok, "{name}: {out}");
+            for n in [name, "uran-artifact.localhost"] {
+                let args = ["verify", "-CAfile", "web-ca.crt", "-verify_hostname", n, "web.crt"];
+                let (ok, out) = openssl(&dir, &args);
+                assert!(ok, "{name}: {n}: {out}");
+            }
             let leaf = text(&dir, "web.crt");
             assert!(leaf.contains(&format!("DNS:{name}")), "{name}: {leaf}");
-            assert_eq!(leaf.matches("DNS:").count(), 1, "{name}: only one name: {leaf}");
+            assert_eq!(leaf.matches("DNS:").count(), 2, "{name}: only these names: {leaf}");
             assert_eq!(std::fs::read(dir.join("web-ca.crt")).unwrap(), ca, "{name}: same CA");
             // 同一個名稱沿用
             assert_eq!(ensure_web(&h, &host(name)).unwrap().key_pem, web.key_pem, "{name}");
@@ -874,20 +877,23 @@ mod tests {
                 .0
             );
         }
-        let before = std::fs::read(dir.join("web.crt")).unwrap();
         for name in [
             "uran.home.test",
             "localhost.evil.example",
             "xlocalhost.example",
             "uran.localhost.example",
         ] {
-            let err = ensure_web(&h, &host(name)).err().expect(name);
-            assert!(err.0.contains("cannot sign"), "{name}: {}", err.0);
-            assert_eq!(std::fs::read(dir.join("web.crt")).unwrap(), before, "{name}: untouched");
+            ensure_web(&h, &host(name)).unwrap();
+            let leaf = text(&dir, "web.crt");
+            assert!(!leaf.contains(name), "{name}: {leaf}");
+            assert!(
+                leaf.contains("DNS:uran-artifact.localhost") && leaf.matches("DNS:").count() == 1,
+                "{name}: {leaf}"
+            );
         }
     }
 
-    /// 加入 `leaf_dns` 前的狀態檔：視為原本的名稱 (localhost、portia)，升級後不重簽；名稱不同時才重簽
+    /// 加入 `leaf_dns` 前的狀態檔：視為原本的名稱 (localhost、portia)。Portia 升級後不重簽；WebUI 加上 Artifact 的網域
     #[test]
     fn legacy_state_without_leaf_dns_keeps_the_certificate() {
         let (_t, h) = home();
@@ -900,8 +906,9 @@ mod tests {
             std::fs::write(dir.join(f), serde_json::to_vec(&v).unwrap()).unwrap();
         }
         assert!(!ensure(&h).unwrap(), "portia kept");
-        assert_eq!(ensure_web(&h, &host("localhost")).unwrap().key_pem, web.key_pem);
-        assert_ne!(ensure_web(&h, &host("uran.localhost")).unwrap().key_pem, web.key_pem);
+        let ca = std::fs::read(dir.join("web-ca.crt")).unwrap();
+        assert_ne!(ensure_web(&h, &host("localhost")).unwrap().key_pem, web.key_pem);
+        assert_eq!(std::fs::read(dir.join("web-ca.crt")).unwrap(), ca, "same CA");
     }
 
     /// 日期換算 (獨立驗算)：1970-01-02 是第 1 天；2026-12-01 是第 20,788 天
@@ -1077,7 +1084,7 @@ mod tests {
         let now = 1_796_860_800_000; // 2026-12-10
         let dir = h.path(DIR);
         home::ensure_private_dir(&dir).unwrap();
-        ensure_profile(&dir, now, &WEB, "localhost").unwrap();
+        ensure_profile(&dir, now, &WEB, &["localhost"]).unwrap();
         // 葉憑證：397 天後的午夜 (2028-01-11 = 1_831_161_600_000)，減 30 天
         assert_eq!(web_renew_at_ms(&h), Some(now + (LEAF_DAYS - RENEW_DAYS) * DAY_MS));
         assert_eq!(web_renew_at_ms(&h), Some(1_831_161_600_000 - 30 * 86_400_000));

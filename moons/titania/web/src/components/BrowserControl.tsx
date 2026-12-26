@@ -9,7 +9,7 @@ const CLICK_MS = 400;
 /** 手指移動超過這麼多 px 是捲動，不是點 */
 const TAP_PX = 8;
 
-export function BrowserControl({ chat, tab, image, onError, onLeave }: { chat: string; tab: string; image: string; onError: (error: string) => void; onLeave: () => void }) {
+export function BrowserControl({ chat, site, tab, image, onError, onLeave }: { chat: string; site: boolean; tab: string; image: string; onError: (error: string) => void; onLeave: () => void }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const queue = useRef<{ tab: string; event: InputEvent }[]>([]);
   const sending = useRef(false);
@@ -22,7 +22,7 @@ export function BrowserControl({ chat, tab, image, onError, onLeave }: { chat: s
     sending.current = true;
     for (let b = takeBatch(queue.current); b !== null && !gone.current; b = takeBatch(queue.current)) {
       try {
-        await api("/api/chats/browser/input", { method: "POST", body: { id: chat, ...b } });
+        await api("/api/chats/browser/input", { method: "POST", body: { id: chat, ...b, ...(site ? { site: true } : {}) } });
       } catch (e) {
         // 後面的操作接在沒送到的之後會做錯：一起丟掉
         queue.current = [];

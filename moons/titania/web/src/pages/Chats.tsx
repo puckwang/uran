@@ -8,8 +8,10 @@ import { ApprovalLine } from "../components/ApprovalSummary";
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
 import { errText, openStarted, useAgentList, useMounted } from "../components/ChatDialogs";
 import { ChatImages, SentFiles } from "../components/ChatImages";
+import { ArtifactPane } from "../components/ArtifactPane";
 import { BrowserPane } from "../components/BrowserPane";
-import { useAnnotate } from "../components/useAnnotate";
+import type { PaneProps } from "../components/SidePane";
+import { useAnnotate, type Shot } from "../components/useAnnotate";
 import { RenameChatDialog } from "../components/ChatMenu";
 import { ModelMenu } from "../components/ModelMenu";
 import type { TurnChoice } from "../lib/agentModel";
@@ -49,6 +51,8 @@ import {
   canClose,
   canReopen,
   notedConfirmation,
+  shownItem,
+  type Shown,
   spawnedThread,
   askQuestions,
   questionCards,
@@ -346,6 +350,20 @@ function SpawnedThread({ id, agent, link }: { id: string; agent: string; link: s
   );
 }
 
+/** Agent 給你看的 Artifact 或專案網站：按了在對話旁邊打開 */
+function ShownCard({ shown }: { shown: Shown }) {
+  const open = useContext(OpenPanel);
+  const site = shown.kind === "site";
+  return (
+    <button type="button" className="ar-card" onClick={() => open(site ? { kind: "site", site: shown.site } : { kind: "artifact", id: shown.id, version: shown.version })}>
+      <Icon name={site ? "globe" : "doc"} size={16} />
+      <span className="ar-card-t">{site ? `localhost:${shown.site}` : shown.title}</span>
+      <span className="dim">{site ? "專案網站" : shown.version === 1 ? "Artifact" : `Artifact 第 ${shown.version} 版`}</span>
+      <span className="ar-card-o">開啟</span>
+    </button>
+  );
+}
+
 /** 左右分割需要的寬度 (主對話與右分割各至少 320px) */
 const SPLIT_MIN = 2 * SIDE_WIDTH.min;
 
@@ -381,8 +399,9 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
     if (narrow && !isNarrow() && (wrap.current?.clientWidth ?? 0) >= SPLIT_MIN) return;
     if (narrow && !confirming && side !== null) go(side === SIDE_APPROVALS ? { page: "approvals", filter: APPROVAL_QUERY } : { page: "chats", id: side }, true);
   }, [narrow, side, confirming]);
-  // 瀏覽器畫面：預設在右邊。右邊開著 Thread、核准或待確認時移到上方，兩個都看得到；窄螢幕一律在上方
-  const [browser, setBrowser] = useState(false);
+  // 瀏覽器畫面、專案網站與 Artifact 一次開一個：預設在右邊。右邊開著 Thread、核准或待確認時移到上方，兩個都看得到；窄螢幕一律在上方
+  const [panel, setPanel] = usePanel(id);
+  const browser = panel !== null;
   const [browserAt, setBrowserAt] = chatBrowserAt.use();
   const browserRight = browser && browserAt === "right" && !narrow && !confirming && side === null;
   const boardShown = !narrow && !confirming && boardMain === id && side === null && !browserRight && boardVisible(boardPref, threads);
@@ -393,14 +412,17 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
     if (confirming) closeConfirmations();
     if (side !== null) go({ page: "chats", id });
   };
-  const browserPane = (
-    <BrowserPane
+  const browserPane = panel !== null && (
+    <PanelView
+      panel={panel}
       chat={id}
+      state={current}
       side={browserRight}
       onMark={current !== null && canType(current.state) ? annotate.mark : undefined}
       onMove={narrow ? undefined : moveBrowser}
+      onOpen={setPanel}
       onClose={() => {
-        setBrowser(false);
+        setPanel(null);
         // 關閉鈕跟著消失：焦點回到打開它的選單
         wrap.current?.querySelector<HTMLElement>(".ch-menu")?.focus();
       }}
@@ -435,7 +457,7 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
           <ChatPane
             id={id}
             onChat={setCurrent}
-            browser={{ on: browser, set: setBrowser, pane: browserRight ? null : browserPane }}
+            browser={{ panel, set: setPanel, pane: browserRight ? null : browserPane }}
             beside={split && side !== null ? threads.find((t) => t.id === side) : undefined}
             sideOf={sideOf}
             lead={
@@ -670,10 +692,35 @@ function useComposerFiles(key: string, onError: (e: string | null) => void) {
 
 /** 一段對話。lead：標題列最前面的按鈕；tail：標題列右側 (「⋯」之前) 的按鈕；sideOf：Thread 在右分割開啟的網址 (主對話才有)；side：在右分割 (沒有內容寬度) */
 /** beside：並排的另一段對話 */
-/** browser：瀏覽器畫面由 ChatPage 決定放哪裡；右分割的 Thread 沒有，自己放在上方 */
+/** 對話旁邊的面板。artifact 的 id 為 null 時是最近更新的一份，version 為 null 時跟著最新版 */
+type Panel = { kind: "browser" } | { kind: "site"; site: string } | { kind: "artifact"; id: string | null; version: number | null };
+
+/** 換成別的面板時把接手中的瀏覽器交還：畫面不見了，沒有地方按「交還」。沒有接手時 core 不做事 */
+function usePanel(chat: string): [Panel | null, (p: Panel | null) => void] {
+  const [panel, set] = useState<Panel | null>(null);
+  return [
+    panel,
+    (next) => {
+      if (panel !== null && panel.kind !== "artifact" && next !== null && JSON.stringify(next) !== JSON.stringify(panel)) {
+        void api("/api/chats/browser/hold", { method: "POST", body: { id: chat, hold: false, ...(panel.kind === "site" ? { site: true } : {}) } }).catch(() => {});
+      }
+      set(next);
+    },
+  ];
+}
+
+function PanelView({ panel, chat, state, onOpen, ...rest }: PaneProps & { panel: Panel; chat: string; state: ChatView | null; onMark?: (shot: Shot) => void; onOpen: (p: Panel) => void }) {
+  if (panel.kind === "artifact") return <ArtifactPane {...rest} chat={chat} id={panel.id} version={panel.version} stamp={`${state?.turn}:${state?.state}`} onPick={(id, version) => onOpen({ kind: "artifact", id, version })} />;
+  return <BrowserPane key={panel.kind === "site" ? `site ${panel.site}` : "browser"} {...rest} chat={chat} site={panel.kind === "site" ? panel.site : undefined} />;
+}
+
+/** 對話中的卡片打開面板 */
+const OpenPanel = createContext<(p: Panel) => void>(() => {});
+
+/** browser：面板由 ChatPage 決定放哪裡；右分割的 Thread 沒有，自己放在上方 */
 interface BrowserSlot {
-  on: boolean;
-  set: (on: boolean) => void;
+  panel: Panel | null;
+  set: (p: Panel | null) => void;
   /** 放在對話上方的畫面；放在右邊時為 null */
   pane: ReactNode;
 }
@@ -692,10 +739,14 @@ function ChatPane({ id, lead, tail, onChat, browser, sideOf, beside, side = fals
   const [closing, setClosing] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [stopping, setStopping] = useState(false);
-  const [ownBrowser, setOwnBrowser] = useState(false);
+  const [ownPanel, setOwnPanel] = usePanel(id);
   const annotate = useAnnotate(id);
-  const view: BrowserSlot = browser ?? { on: ownBrowser, set: setOwnBrowser, pane: <BrowserPane chat={id} onMark={chat != null && canType(chat.state) ? annotate.mark : undefined} onClose={() => setOwnBrowser(false)} /> };
-  const openBrowser = useStable(() => view.set(true));
+  const view: BrowserSlot = browser ?? {
+    panel: ownPanel,
+    set: setOwnPanel,
+    pane: ownPanel !== null && <PanelView panel={ownPanel} chat={id} state={chat ?? null} onMark={chat != null && canType(chat.state) ? annotate.mark : undefined} onOpen={setOwnPanel} onClose={() => setOwnPanel(null)} />,
+  };
+  const openPanel = useStable((p: Panel) => view.set(p));
   const [sent, setSent] = useState(0);
   /** 送出中的是停止或結束 (只在按下的那顆轉圈) */
   const [doing, setDoing] = useState<"stop" | "close" | "reopen" | null>(null);
@@ -753,8 +804,8 @@ function ChatPane({ id, lead, tail, onChat, browser, sideOf, beside, side = fals
   // 你要求看畫面時 Agent 呼叫 show_browser：打開一次，關閉後同一次呼叫不再打開
   const asked = askedBrowser(chat?.id === id ? chat : null, ev.events, Date.now());
   useEffect(() => {
-    if (asked !== null && takeAsked(id, asked)) openBrowser();
-  }, [asked, id, openBrowser]);
+    if (asked !== null && takeAsked(id, asked)) openPanel({ kind: "browser" });
+  }, [asked, id, openPanel]);
   const state = chat?.state ?? "";
   const replies = useMemo(() => suggestedReplies(ev.events), [ev.events]);
   // 讀不到這段對話 (不存在、已刪除)：在內容區說明
@@ -806,10 +857,15 @@ function ChatPane({ id, lead, tail, onChat, browser, sideOf, beside, side = fals
                   <Icon name={tools === "shown" ? "check" : "tool"} />
                   顯示所有 tool 呼叫
                 </button>
-                <button type="button" role="menuitemcheckbox" aria-checked={view.on} className="menu-item" onClick={() => (close(true), view.set(!view.on))}>
-                  <Icon name={view.on ? "check" : "globe"} />
-                  瀏覽器畫面
-                </button>
+                {(["browser", "artifact"] as const).map((kind) => {
+                  const on = view.panel?.kind === kind;
+                  return (
+                    <button key={kind} type="button" role="menuitemcheckbox" aria-checked={on} className="menu-item" onClick={() => (close(true), view.set(on ? null : kind === "browser" ? { kind } : { kind, id: null, version: null }))}>
+                      <Icon name={on ? "check" : kind === "browser" ? "globe" : "doc"} />
+                      {kind === "browser" ? "瀏覽器畫面" : "Artifact"}
+                    </button>
+                  );
+                })}
                 {!side && (
                   <>
                     <div className="menu-sep" role="separator" />
@@ -896,7 +952,7 @@ function ChatPane({ id, lead, tail, onChat, browser, sideOf, beside, side = fals
         </span>
       </div>
       {chat && <PlanBar plan={chat.plan} id={id} />}
-      {chat && view.on && view.pane}
+      {chat && view.pane}
       <MessageBar error={act.error ?? turnAct.error ?? (missing ? null : ev.error)} notice={act.notice} onClose={act.error || turnAct.error ? () => (act.setError(null), turnAct.setError(null)) : undefined} />
       {missing ? (
         <div className="ch-body">
@@ -911,7 +967,9 @@ function ChatPane({ id, lead, tail, onChat, browser, sideOf, beside, side = fals
       <ThreadsOf.Provider value={known}>
       <MentionsOf.Provider value={mentions}>
       <CardChat.Provider value={side ? null : id}>
+      <OpenPanel.Provider value={openPanel}>
         <Conversation key={id} ev={ev} sent={sent} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={permit} onPermitAll={permitAll} onAnswer={answer} />
+      </OpenPanel.Provider>
       </CardChat.Provider>
       </MentionsOf.Provider>
       </ThreadsOf.Provider>
@@ -1555,9 +1613,10 @@ const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = fal
       if (questions !== null) return <QuestionCard key={(merged ?? questions).length} questions={merged ?? questions} open={asking} active={answerable && onAnswer !== undefined} busy={busy} onAnswer={(t) => onAnswer?.(t)} />;
       const spawned = spawnedThread(it);
       const noted = notedConfirmation(it);
+      const given = shownItem(it);
       return (
         <>
-        {!(chipOnly && (spawned || noted)) && (
+        {!(chipOnly && (spawned || noted || given)) && (
         <details className="ch-tool">
           <summary>
             <Icon name="next" size={12} />
@@ -1572,6 +1631,7 @@ const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = fal
         </details>
         )}
         {spawned && <SpawnedThread id={spawned.id} agent={spawned.agent} link={sideOf ? sideOf(spawned.id) : href({ page: "chats", id: spawned.id })} />}
+        {given && <ShownCard shown={given} />}
         {noted && (
           <button type="button" className="cf-noted" onClick={() => openConfirmations(noted.id)}>
             <Icon name="diamond" size={12} />

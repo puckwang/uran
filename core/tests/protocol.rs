@@ -365,6 +365,8 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
         "report",
         "set_title",
         "show_browser",
+        "show_artifact",
+        "show_site",
         "notify_user",
         "schedule",
         "confirm_later",
@@ -1814,7 +1816,10 @@ fn with_titania(
         idle_minutes: 30,
         max_hours: 12,
     };
-    let init = web::init_line(&w, tls.cert_pem.clone(), tls.key_pem.clone());
+    let init = {
+        let pair = || (tls.cert_pem.clone(), tls.key_pem.clone());
+        web::init_line(&w, pair(), pair())
+    };
     let control = titania("control")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

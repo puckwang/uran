@@ -212,7 +212,7 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
     - agent 拿不到：clone 與留言都由 oberon 代為執行
 - **WebUI**：`web.hostname` 是 `localhost` 或 `*.localhost` 時由 uran 的本機 CA 簽發，見 [WebUI](web/README.md#設定與資料)
     - `uran web cert` 的自備憑證存在 `~/.uran/tls/web-custom.*`，私鑰 0600
-    - 自備憑證在 `init` 交給 titania
+    - `uran-artifact.localhost` 一律用本機 CA 的憑證，兩份都在 `init` 交給 titania
     - titania 確認 SAN 涵蓋 `web.hostname`、私鑰與憑證配對
 - **github-fetch**：不持有 token，只取公開 repo
 - **SSH**：私鑰 `ssh-<名稱>` 只交給那個 Environment 的簽章容器，見 [`uran ssh`](cli/ssh.md#運作)
@@ -251,6 +251,16 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 頁面、網址與畫面都由容器提供，可能是假的登入頁
     - 容器不能自己開始接手：你按過「接手」，core 才認容器回報的狀態，也才送出你的輸入；按「交還」立即停止送出
     - uran 不把輸入的內容寫進對話、稽核與 log；Agent 自己讀出來再寫進回覆或指令時，uran 認不得它是密碼，不會遮蔽
+- **放寬：操作專案網站**：[專案網站](web/artifacts.md#專案網站)在 Agent 的容器內執行，你輸入的內容 Agent 讀得到，規則與風險同「接手瀏覽器」
+    - 瀏覽器由 uran 啟動，但在同一個容器、同一個使用者，Agent 可以操作它或偽造畫面
+- **Artifact 執行 Agent 寫的 script**：在你的瀏覽器執行，靠[四層隔離](web/artifacts.md#隔離)連不到外部、碰不到 uran
+    - 擋 WebRTC、DNS 預查與預先連線的只有 `Connection-Allowlist`。瀏覽器不支援或偵測不到時，不執行 Agent 的 script
+    - 擋不住瀏覽器本身的漏洞，也擋不住 script 佔用 CPU 與記憶體。瀏覽器保持最新
+    - 內容可以仿冒登入畫面或 uran 的介面。它送不出你輸入的內容，但不要照著它的指示做
+    - 點過頁面後，它可以寫入剪貼簿、要求下載檔案、跳出對話框。貼到終端機前先看內容，下載的檔案當成 Agent 寫的
+    - 用瀏覽器直接打開下載的原檔時沒有隔離，script 可以連到任何地方
+    - 標註的畫面與元素名稱由頁面產生，可以偽造或帶提示注入；送出前看得到
+    - `*.localhost` 的其他 port 連得到 `uran-artifact.localhost` 的固定檔案，其中沒有秘密
 - **SSH 主機可成為跳板**：主機允許轉發時，agent 可經它連到白名單以外的地方，且不在稽核內
     - 在 `authorized_keys` 加 `restrict,pty` 關閉；agent 在主機上能執行的程式仍可對外連線
     - agent 在那台主機上做的事不受 uran 限制，也沒有稽核

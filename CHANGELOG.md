@@ -7,7 +7,14 @@
 
 ## [Unreleased]
 
+### 升級注意
+- 升級後第一次 `uran start` 會重建 agent 與 titania 的 image (多下載 Mermaid，約 26 MB)；`tasks.db` 有遷移，自動套用
+- 使用自備憑證 (`uran web cert`) 的，要看 Artifact 時另外執行一次 `uran web trust`
+
 ### Added
+- Artifact：Agent 可以把 HTML、SVG、Markdown、Mermaid 做成卡片給你 (`show_artifact`)，在對話旁邊打開，可以換版本、下載。頁面的 script 可以執行，但在另一個網域、不能連外；完整功能需要 Chrome 152 以上，其他瀏覽器只顯示靜態內容。見 [docs/web/artifacts.md](docs/web/artifacts.md)
+- 專案網站：Agent 可以把容器內開發中的網站給你看 (`show_site`)，在對話旁邊操作、改網址、切換手機寬度，不必開轉送。Agent 讀得到你輸入的內容，只用測試帳號
+- 標註可以直接點選頁面上的元素，每個標記可以各寫一句話，一起放進輸入框
 - 系統頁多一種「拓樸」顯示：看每個容器連到哪裡，點了說明用途、為什麼要有它、網路能到哪裡。清單的說明也補上這些，含 SSH 簽章等之前沒有說明的容器
 - 對話標題列可以開關 Agent 的遠端控制，並看最近的遠端對話 (唯讀，先遮蔽秘密)；要接著聊在 Claude 開啟
 - 設定 `agent.remote_control` (預設開啟)：遠端控制的總開關，關閉時所有 Agent 都不能用

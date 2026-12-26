@@ -1,43 +1,34 @@
 // 瀏覽器畫面 (docs/web/chats.md)：Agent 正在用的 Chromium。打開時才讀，關閉或切到別的分頁就停；接手時才能操作。
+// 專案網站 (docs/web/artifacts.md) 用同一個畫面：瀏覽器由 uran 啟動，多了網址、重新載入與手機寬度。
 // 內容是 Agent 提供的：只收 JPEG，只放進 <img>。
 
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
-import type { BrowserView } from "../api/types";
-import { frameUrl, LATEST, pageLabel, pageUrl, POLL_IDLE_MS, POLL_MS, tabOptions } from "../lib/browserView";
+import type { BrowserView, ElementList } from "../api/types";
+import { frameUrl, LATEST, pageLabel, pageUrl, parseSite, POLL_IDLE_MS, POLL_MS, siteOf, tabOptions } from "../lib/browserView";
 import { useSending } from "../lib/attachments";
 import { query } from "../lib/format";
-import { chatBrowserHeight } from "../lib/prefs";
 import { clean } from "../lib/text";
-import { useNarrow } from "../lib/viewport";
 import { errorText } from "../lib/coreText";
 import { useBusy } from "../lib/useApi";
 import { BrowserControl } from "./BrowserControl";
 import { Icon } from "./Icon";
 import { Select } from "./Select";
-import { Splitter } from "./Splitter";
+import { SidePane, type PaneProps } from "./SidePane";
 import { Btn, Confirm, Dialog, InlineError } from "./ui";
+import type { Shot } from "./useAnnotate";
 
-/** 剛按了換位置 */
-let moved = false;
 /** 最後一張畫面：換位置會重新掛載，瀏覽器已關閉時 core 不會再送 */
-let last: { chat: string; image: string } | null = null;
+let last: { key: string; image: string } | null = null;
 
-/** 在上方時最高到哪：視窗的 70% (同 CSS)，也不超過圖片以這個寬度顯示的高度 (再高也不會變大) */
-const topRoom = (pane: HTMLElement) => {
-  const img = pane.querySelector<HTMLImageElement>(".ch-browser-v img");
-  const limit = Math.floor(window.innerHeight * 0.7);
-  if (!img?.naturalWidth) return limit;
-  const wide = Math.min(img.naturalWidth, pane.clientWidth - 34);
-  return Math.min(limit, Math.floor((wide * img.naturalHeight) / img.naturalWidth));
-};
-
-/** onMark：標註這張畫面 (page：哪一頁，沒有網址時為 null)；不能標註時沒有 (對話已封存) */
-/** side：在對話的右邊 (否則在上方)；onMove：換到另一邊，沒有時不能換 (窄螢幕、右分割的 Thread) */
-export function BrowserPane({ chat, side = false, onMark, onMove, onClose }: { chat: string; side?: boolean; onMark?: (image: string, page: string | null) => void; onMove?: () => void; onClose: () => void }) {
+/** site：專案網站一開始的 `<port>[/路徑]`，沒有時是 Agent 的瀏覽器。onMark：標註這張畫面；不能標註時沒有 (對話已封存) */
+export function BrowserPane({ chat, site, onMark, onClose, ...pane }: PaneProps & { chat: string; site?: string; onMark?: (shot: Shot) => void }) {
+  const isSite = site !== undefined;
+  const key = `${chat} ${site ?? ""}`;
+  const name = isSite ? "專案網站" : "瀏覽器畫面";
   const [view, setView] = useState<BrowserView | null>(null);
   /** 最後一張畫面：瀏覽器關閉後還看得到 */
-  const [image, setImage] = useState<string | null>(() => (last?.chat === chat ? last.image : null));
+  const [image, setImage] = useState<string | null>(() => (last?.key === key ? last.image : null));
   const [error, setError] = useState<string | null>(null);
   const [zoom, setZoom] = useState(false);
   /** 剛選、還沒送到的分頁 */
@@ -54,7 +45,7 @@ export function BrowserPane({ chat, side = false, onMark, onMove, onClose }: { c
     run(async () => {
       setFailed(null);
       try {
-        await api("/api/chats/browser/hold", { method: "POST", body: { id: chat, hold: on } });
+        await api("/api/chats/browser/hold", { method: "POST", body: { id: chat, hold: on, ...(isSite ? { site: true } : {}) } });
         now.current();
       } catch (e) {
         setFailed(e instanceof ApiError ? e.message : "請求失敗");
@@ -72,7 +63,7 @@ export function BrowserPane({ chat, side = false, onMark, onMove, onClose }: { c
       if (!document.hidden || holding.current) {
         try {
           const tab = want.current;
-          const v = await api<BrowserView>(`/api/chats/browser${query({ id: chat, after, tab: tab ?? "" })}`, { poll: true });
+          const v = await api<BrowserView>(`/api/chats/browser${query({ id: chat, after, tab: tab ?? "", site: site ?? "" })}`, { poll: true });
           if (stop) return;
           if (tab !== null && tab === want.current) want.current = null;
           // 送到後要等下一次讀取才看得到換過去
@@ -82,7 +73,7 @@ export function BrowserPane({ chat, side = false, onMark, onMove, onClose }: { c
           const url = frameUrl(v.data);
           if (url !== null) {
             setImage(url);
-            last = { chat, image: url };
+            last = { key, image: url };
             after = v.seq;
           }
           if (v.open) wait = POLL_MS;
@@ -104,95 +95,158 @@ export function BrowserPane({ chat, side = false, onMark, onMove, onClose }: { c
       stop = true;
       window.clearTimeout(timer);
     };
-  }, [chat]);
+  }, [chat, site]);
 
-  // 換位置時整塊重新掛載：焦點留在換位置的按鈕
   const box = useRef<HTMLElement>(null);
-  const narrow = useNarrow();
-  useEffect(() => {
-    if (moved) box.current?.querySelector<HTMLElement>(".ch-browser-mv")?.focus();
-    moved = false;
-  }, []);
-  const move = side ? "移到對話上方" : "移到對話右邊";
+  /** 換網址或寬度，都沒有時重新載入 */
+  const visit = async (body: { site?: string; phone?: boolean }) => {
+    setFailed(null);
+    try {
+      await api("/api/chats/browser/go", { method: "POST", body: { id: chat, ...body } });
+      now.current();
+    } catch (e) {
+      setFailed(e instanceof ApiError ? e.message : "請求失敗");
+    }
+  };
+  const [marking, setMarking] = useState(false);
+  const mark = async (image: string, page: string | null) => {
+    setMarking(true);
+    let elements: ElementList | null = null;
+    // 讀不到元素時照樣可以標註
+    if (live && view !== null) {
+      try {
+        const list = await api<ElementList>("/api/chats/browser/elements", { method: "POST", body: { id: chat, ...(isSite ? { site: true } : {}) } });
+        // 等的時候頁面可能變了：還在同一頁就改用新的畫面，換頁了就不用元素
+        const v = await api<BrowserView>(`/api/chats/browser${query({ id: chat, after: view.seq, tab: "", site: site ?? "" })}`, { poll: true });
+        if (v.open && v.shown === view.shown && v.tabs.find((t) => t.id === v.shown)?.url === tab?.url) {
+          elements = list;
+          image = frameUrl(v.data) ?? image;
+        }
+      } catch {
+        elements = null;
+      }
+    }
+    setMarking(false);
+    onMark?.({ image, page, elements, name: isSite ? "site.png" : "browser.png" });
+  };
   const live = view?.open ?? false;
+  // 手機寬度的畫面是直的
+  const phone = view !== null && view.height > view.width;
   const sending = useSending(chat);
   const tab = view?.tabs.find((t) => t.id === view.shown) ?? null;
   const label = live && tab ? pageLabel(tab) : null;
   const options = live && view ? tabOptions(view) : [];
-  return (
-    <section ref={box} id={side ? "ch-side" : undefined} className={side ? "ch-browser ch-main ch-side" : "ch-browser"} aria-label="瀏覽器畫面">
-      <div className="ch-browser-h">
-        {/* 放在左邊：換到上方後，原本的位置會變成對話的「停止」，連點兩下才不會按到 */}
-        {onMove ? (
-          <button type="button" className="icon-btn sm ch-browser-mv" aria-label={move} title={move} onClick={() => ((moved = true), onMove())}>
-            <Icon name={side ? "splitTop" : "splitRight"} size={14} />
-          </button>
-        ) : (
-          <Icon name="globe" size={14} />
-        )}
-        {options.length > 0 && view !== null ? (
-          <Select
-            label="要看的分頁"
-            className="ch-browser-tabs"
-            value={choice ?? (view.picked ? view.shown : LATEST)}
-            options={options}
-            onChange={(v) => {
-              want.current = v;
-              setChoice(v);
-              now.current();
-            }}
-          />
-        ) : (
-          <span className="ch-browser-url" title={label === null ? undefined : clean(tab?.title ?? "")}>
-            {label ?? (image === null ? "Agent 目前沒有開瀏覽器，開了就會顯示" : "瀏覽器已關閉，這是最後的畫面")}
-          </span>
-        )}
-        {image !== null && onMark && (
-          <Btn className="sm" title="在這張畫面上圈出位置，給 Agent 看" disabled={sending} onClick={() => onMark(image, live && tab ? pageUrl(tab) : null)}>
-            標註
-          </Btn>
-        )}
-        {live && (
-          <Btn
-            className="sm ch-browser-hold"
-            primary={held}
-            busy={busy}
-            disabled={!held && !view?.holdable}
-            title={!held && !view?.holdable ? "不能接手：找不到操作這個瀏覽器的程式" : undefined}
-            onClick={() => (held ? void hold(false) : setAsking(true))}
-          >
-            {held ? "交還" : "接手"}
-          </Btn>
-        )}
-        <button type="button" className="icon-btn sm" aria-label="關閉瀏覽器畫面" title="關閉" onClick={() => (held && void hold(false), (last = null), onClose())}>
-          <Icon name="x" size={14} />
+  const close = () => {
+    if (held) void hold(false);
+    last = null;
+    onClose();
+  };
+  const empty = isSite ? (view?.problem === "chromium" ? "Agent 的環境沒有 Chromium，要先安裝" : image === null ? "正在開啟網站" : "連線中斷，正在重新開啟") : image === null ? "Agent 目前沒有開瀏覽器，開了就會顯示" : "瀏覽器已關閉，這是最後的畫面";
+  const head = (
+    <>
+      {isSite && live && (
+        <button type="button" className="icon-btn sm" aria-label="重新載入" title="重新載入" onClick={() => void visit({})}>
+          <Icon name="refresh" size={14} />
         </button>
-      </div>
+      )}
+      {isSite && live && tab !== null && <Address url={tab.url} onGo={(to) => void visit({ site: to })} />}
+      {options.length > 0 && view !== null ? (
+        <Select
+          label="要看的分頁"
+          className="ch-browser-tabs"
+          value={choice ?? (view.picked ? view.shown : LATEST)}
+          options={options}
+          onChange={(v) => {
+            want.current = v;
+            setChoice(v);
+            now.current();
+          }}
+        />
+      ) : (
+        !(isSite && live) && (
+          <span className="ch-browser-url" title={label === null ? undefined : clean(tab?.title ?? "")}>
+            {label ?? empty}
+          </span>
+        )
+      )}
+      {isSite && live && (
+        <div className="seg sm" role="group" aria-label="寬度">
+          {[false, true].map((p) => (
+            <button key={String(p)} type="button" className={phone === p ? "on" : ""} aria-pressed={phone === p} onClick={() => void visit({ phone: p })}>
+              {p ? "手機" : "桌面"}
+            </button>
+          ))}
+        </div>
+      )}
+      {image !== null && onMark && (
+        <Btn className="sm" title="在這張畫面上圈出位置，給 Agent 看" busy={marking} disabled={sending || marking} onClick={() => void mark(image, live && tab ? pageUrl(tab) : null)}>
+          標註
+        </Btn>
+      )}
+      {live && (
+        <Btn
+          className="sm ch-browser-hold"
+          primary={held}
+          busy={busy}
+          disabled={!held && !view?.holdable}
+          title={!held && !view?.holdable ? "不能接手：找不到操作這個瀏覽器的程式" : undefined}
+          onClick={() => (held ? void hold(false) : setAsking(true))}
+        >
+          {isSite ? (held ? "停止操作" : "操作") : held ? "交還" : "接手"}
+        </Btn>
+      )}
+    </>
+  );
+  return (
+    <SidePane {...pane} onClose={close} label={name} icon="globe" head={head} resize={image !== null} box={box}>
       <InlineError error={error ?? (failed && (errorText(failed) ?? failed))} />
       {held && (
         <p className="ch-browser-held" role="status">
-          你在操作，Agent 的瀏覽器暫停中
+          {isSite ? "你在操作這個網站" : "你在操作，Agent 的瀏覽器暫停中"}
         </p>
       )}
-      {image !== null && held && view !== null && <BrowserControl chat={chat} tab={view.shown} image={image} onError={setFailed} onLeave={() => box.current?.querySelector<HTMLElement>(".ch-browser-hold")?.focus()} />}
+      {image !== null && held && view !== null && <BrowserControl chat={chat} site={isSite} tab={view.shown} image={image} onError={setFailed} onLeave={() => box.current?.querySelector<HTMLElement>(".ch-browser-hold")?.focus()} />}
       {image !== null && !held && (
-        <button type="button" className={live ? "ch-browser-v" : "ch-browser-v off"} aria-label="放大瀏覽器畫面" onClick={() => setZoom(true)}>
+        <button type="button" className={live ? "ch-browser-v" : "ch-browser-v off"} aria-label={`放大${name}`} onClick={() => setZoom(true)}>
           <img src={image} alt="" />
         </button>
       )}
-      {!side && !narrow && image !== null && <Splitter store={chatBrowserHeight} name="--ch-browser-h" axis="y" grow={1} room={topRoom} label="瀏覽器畫面的高度" />}
       <Confirm
-        title="接手瀏覽器"
-        message={asking ? "交還後，Agent 讀得到你輸入的內容 (包括密碼)，也能用你的登入狀態操作。只用測試帳號。" : null}
-        notes={["Agent 的瀏覽器會暫停，等你按「交還」。", "頁面和網址由 Agent 的容器提供，可能是假的登入頁。"]}
+        title={isSite ? "操作專案網站" : "接手瀏覽器"}
+        message={asking ? (isSite ? "網站在 Agent 的容器裡執行，Agent 讀得到你輸入的內容 (包括密碼)。只用測試帳號。" : "交還後，Agent 讀得到你輸入的內容 (包括密碼)，也能用你的登入狀態操作。只用測試帳號。") : null}
+        notes={isSite ? ["頁面和網址由 Agent 的容器提供，可能是假的登入頁。"] : ["Agent 的瀏覽器會暫停，等你按「交還」。", "頁面和網址由 Agent 的容器提供，可能是假的登入頁。"]}
         danger
-        confirmLabel="接手"
+        confirmLabel={isSite ? "操作" : "接手"}
         onCancel={() => setAsking(false)}
         onConfirm={() => (setAsking(false), void hold(true))}
       />
-      <Dialog open={zoom && image !== null} title={label ?? "瀏覽器畫面"} full onClose={() => setZoom(false)}>
-        <div className="ch-img-full">{image !== null && zoom && <img src={image} alt="Agent 正在操作的頁面" />}</div>
+      <Dialog open={zoom && image !== null} title={label ?? name} full onClose={() => setZoom(false)}>
+        <div className="ch-img-full">{image !== null && zoom && <img src={image} alt={isSite ? "網站的頁面" : "Agent 正在操作的頁面"} />}</div>
       </Dialog>
-    </section>
+    </SidePane>
+  );
+}
+
+/** 網址：主機固定是容器的 localhost，只改 port 與路徑。離開 localhost 時 (網站自己轉址) 顯示完整網址 */
+function Address({ url, onGo }: { url: string; onGo: (site: string) => void }) {
+  const at = siteOf(url);
+  /** 正在改的文字；沒在改時為 null */
+  const [text, setText] = useState<string | null>(null);
+  const bad = text !== null && parseSite(text) === null;
+  return (
+    <form
+      className="ch-browser-addr"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const to = parseSite(text ?? "");
+        if (to === null) return;
+        setText(null);
+        e.currentTarget.querySelector("input")?.blur();
+        if (to !== at) onGo(to);
+      }}
+    >
+      {(text !== null || at !== null) && <span className="dim">localhost:</span>}
+      <input aria-label="網站的 port 與路徑" title={bad ? "要像 5173/orders" : clean(url)} aria-invalid={bad || undefined} spellCheck={false} autoCapitalize="none" value={text ?? at ?? clean(url)} onFocus={(e) => (setText(at ?? ""), e.currentTarget.select())} onBlur={() => setText(null)} onChange={(e) => setText(e.currentTarget.value)} />
+    </form>
   );
 }

@@ -39,12 +39,14 @@ use uran_web_proto::wire::{
 use uran_web_proto::{Ecosystem, Invalid, Password, TaskBody, TaskTitle, Username, domain, json as pjson, text};
 
 use uran_web_proto::agents as ag;
+use uran_web_proto::artifacts;
 use uran_web_proto::chats;
 use uran_web_proto::flows;
 use uran_web_proto::gitlab as gl;
 use uran_web_proto::gitlab_view as gv;
 use uran_web_proto::ssh;
 
+use crate::artifact;
 use crate::checks;
 use crate::control::{CallError, Config, Core};
 use crate::page::Site;
@@ -478,8 +480,21 @@ fn record_view(app: &App, user: &Username, path: &str, route: Route, q: &Params)
 
 pub async fn handle(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     let nonce = random::nonce();
+    let cfg = app.core.config();
+    // Artifact 的網域：只有固定的檔案，不經過登入、API 與 core
+    if let Some(cfg) = cfg.as_deref().filter(|c| artifact::is_for(req.headers(), c.port)) {
+        if !checks::origin_form(req.uri()) {
+            return error(StatusCode::BAD_REQUEST, "only origin-form request targets are accepted");
+        }
+        return artifact::respond(cfg, &app.site, req.method(), req.uri().path(), req.uri().query());
+    }
+    let probing = req.uri() == artifact::PROBE;
     let mut res = dispatch(&app, req, &nonce).await;
-    security::apply(res.headers_mut(), &nonce);
+    let artifacts = cfg.map_or("'none'".to_string(), |c| artifact::origin(c.port));
+    security::apply(res.headers_mut(), &nonce, &artifacts);
+    if probing && res.status() == StatusCode::NO_CONTENT {
+        artifact::allow_probe(res.headers_mut());
+    }
     // 前端以此發現自己是舊版 (16 個 hex，一定是合法的 header 值)
     if let Ok(v) = HeaderValue::from_str(app.site.build_id()) {
         res.headers_mut().insert("x-uran-build", v);
@@ -510,6 +525,10 @@ async fn dispatch(app: &Arc<App>, req: Request<Body>, nonce: &str) -> Response<B
         return error(StatusCode::BAD_REQUEST, "protocol upgrades are not supported");
     }
     let path = parts.uri.path();
+    // 唯一接受跨站請求的路徑：固定的空回應，不看 cookie (docs/web/artifacts.md「隔離」)
+    if parts.uri == artifact::PROBE && parts.method == Method::GET {
+        return artifact::probe();
+    }
     if !checks::sec_fetch_site(headers, routes::is_api(path)) {
         return error(StatusCode::FORBIDDEN, "cross-site requests are not allowed");
     }
@@ -1331,16 +1350,13 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         }
         Route::ChatsImage => {
             // `0` 是合法的編號與段 (decimal 不收前導 0)
-            let index = |k: &str| {
-                if param(q, k) == "0" { json!(0) } else { num(q, k) }
-            };
             let args: chats::ChatImageRead = try_parse!(query_args(
                 json!({"id": "00000000-0000-4000-8000-000000000000", "seq": 1, "n": 0, "part": 0}),
                 &[
                     ("id", json!(param(q, "id"))),
                     ("seq", num(q, "seq")),
-                    ("n", index("n")),
-                    ("part", index("part"))
+                    ("n", index(q, "n")),
+                    ("part", index(q, "part"))
                 ]
             ));
             view!(chats::ImagePart, Op::ChatsImage(args))
@@ -1351,10 +1367,29 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                 &[
                     ("id", json!(param(q, "id"))),
                     ("after", num(q, "after")),
-                    ("tab", json!(param(q, "tab")))
+                    ("tab", json!(param(q, "tab"))),
+                    ("site", json!(param(q, "site")))
                 ]
             ));
             view!(chats::BrowserView, Op::ChatsBrowser(args))
+        }
+        Route::ChatsArtifacts => {
+            let args: chats::ChatById = try_parse!(query_args(
+                json!({"id": "00000000-0000-4000-8000-000000000000"}),
+                &[("id", json!(param(q, "id")))]
+            ));
+            view!(artifacts::ArtifactList, Op::ChatsArtifacts(args))
+        }
+        Route::ChatsArtifact => {
+            let args: artifacts::ArtifactRead = try_parse!(query_args(
+                json!({"id": "00000000-0000-4000-8000-000000000000", "version": 1, "part": 0}),
+                &[
+                    ("id", json!(param(q, "id"))),
+                    ("version", num(q, "version")),
+                    ("part", index(q, "part"))
+                ]
+            ));
+            view!(artifacts::ArtifactPart, Op::ChatsArtifact(args))
         }
         Route::ChatsThreads => {
             let args: chats::ChatById = try_parse!(query_args(
@@ -1373,6 +1408,12 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             }
         }
         Route::ChatsSend => write_op!(Op::ChatsSend(try_parse!(structure(body)))),
+        Route::ChatsBrowserGo => write_op!(Op::ChatsBrowserGo(try_parse!(structure(body)))),
+        // 讀取，但要在容器內執行，所以是 POST
+        Route::ChatsBrowserElements => {
+            let args: artifacts::BrowserElements = try_parse!(structure(body));
+            view!(artifacts::ElementList, Op::ChatsBrowserElements(args))
+        }
         Route::ChatsBrowserHold => write_op!(Op::ChatsBrowserHold(try_parse!(structure(body)))),
         // 不改變總覽，也不記內容
         Route::ChatsBrowserInput => match core
@@ -1395,14 +1436,9 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             view!(chats::ChatUploaded, Op::ChatsUpload(args))
         }
         Route::ChatsUploadRead => {
-            let part = if param(q, "part") == "0" {
-                json!(0)
-            } else {
-                num(q, "part")
-            };
             let args: chats::ChatUploadRead = try_parse!(query_args(
                 json!({"id": "00000000-0000-4000-8000-000000000000", "part": 0}),
-                &[("id", json!(param(q, "id"))), ("part", part)]
+                &[("id", json!(param(q, "id"))), ("part", index(q, "part"))]
             ));
             view!(chats::ImagePart, Op::ChatsUploadRead(args))
         }
@@ -1553,6 +1589,11 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             error(StatusCode::NOT_FOUND, "not found")
         }
     }
+}
+
+/// 從 0 開始的編號：`0` 或 [`num`]
+fn index(q: &Params, key: &str) -> serde_json::Value {
+    if param(q, key) == "0" { json!(0) } else { num(q, key) }
 }
 
 /// 查詢字串的數字：十進位 (無前導 0) 才轉成數字，否則保留原字串 (型別檢查會指出這一欄)
