@@ -494,8 +494,6 @@ services:
       NODE_EXTRA_CA_CERTS: /etc/uran/ca/portia-ca.crt
       PIP_CERT: /etc/uran/ca/portia-ca.crt
       UV_NATIVE_TLS: "true"
-      # Git：token 只在環境變數，由 git-credential-env 僅提供給 https://github.com
-      GITHUB_TOKEN: ${URAN_GITHUB_TOKEN:-}
       GIT_AUTHOR_NAME: ${GIT_USER_NAME:-Claude Agent}
       GIT_AUTHOR_EMAIL: ${GIT_USER_EMAIL:-claude-agent@localhost}
       GIT_COMMITTER_NAME: ${GIT_USER_NAME:-Claude Agent}

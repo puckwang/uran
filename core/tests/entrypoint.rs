@@ -151,7 +151,7 @@ fn broken_agent_home_paths_never_stop_the_container() {
         assert_eq!(String::from_utf8_lossy(&o.stdout), "ok\n", "{name}");
         assert!(err.contains(want), "{name}: {err}");
         if name != ".gitconfig.lock" {
-            assert_eq!(git_config(t.path(), "credential.helper"), ["env"], "{name}");
+            assert_eq!(git_config(t.path(), "status.short"), ["true"], "{name}");
         }
     }
 }
@@ -162,20 +162,20 @@ fn a_stale_gitconfig_lock_is_removed() {
     std::fs::write(t.path().join(".gitconfig.lock"), "").unwrap();
     check(start(t.path()));
     assert!(!t.path().join(".gitconfig.lock").exists());
-    assert_eq!(git_config(t.path(), "credential.helper"), ["env"]);
+    assert_eq!(git_config(t.path(), "status.short"), ["true"]);
 }
 
-/// 單值的鍵有多個值：全部換成 uran 的值，其他設定不動
+/// 單值的鍵有多個值：全部換成 uran 的值，其他設定不動。舊版設定的 credential helper (`env`) 移除，使用者自己的保留
 #[test]
 fn repeated_git_settings_are_replaced() {
     let t = home();
     std::fs::write(
         t.path().join(".gitconfig"),
-        "[credential]\n\thelper = store\n\thelper = cache\n[status]\n\tshort = false\n\tshort = false\n[user]\n\tname = x\n",
+        "[credential]\n\thelper = store\n\thelper = env\n\thelper = cache\n[status]\n\tshort = false\n\tshort = false\n[user]\n\tname = x\n",
     )
     .unwrap();
     check(start(t.path()));
-    assert_eq!(git_config(t.path(), "credential.helper"), ["env"]);
+    assert_eq!(git_config(t.path(), "credential.helper"), ["store", "cache"]);
     assert_eq!(git_config(t.path(), "status.short"), ["true"]);
     assert_eq!(git_config(t.path(), "user.name"), ["x"]);
 }
@@ -192,7 +192,7 @@ fn a_broken_gitconfig_never_stops_the_container() {
         let err = String::from_utf8_lossy(&o.stderr);
         assert!(o.status.success(), "{file}: {err}");
         assert!(err.contains("cannot be parsed; moved to"), "{file}: {err}");
-        assert_eq!(git_config(t.path(), "credential.helper"), ["env"], "{file}");
+        assert_eq!(git_config(t.path(), "status.short"), ["true"], "{file}");
         assert_eq!(git_config(t.path(), "url.uran::.insteadOf"), ["/mirrors/"], "{file}");
         let kept = std::fs::read_dir(path.parent().unwrap())
             .unwrap()
@@ -259,7 +259,7 @@ fn irregular_files_are_never_opened() {
             let moved = format!("{file} is not a regular file; moved to");
             assert!(err.contains(&moved), "{file} {i}: {err}");
             assert!(!path.is_symlink(), "{file} {i}");
-            assert_eq!(git_config(t.path(), "credential.helper"), ["env"], "{file} {i}");
+            assert_eq!(git_config(t.path(), "status.short"), ["true"], "{file} {i}");
         }
     }
 }
@@ -386,6 +386,6 @@ fn a_gitconfig_that_blocks_git_is_moved_away() {
         let err = String::from_utf8_lossy(&o.stderr);
         assert!(o.status.success(), "{err}");
         assert!(err.contains("cannot be read within 10 seconds; moved to"), "{err}");
-        assert_eq!(git_config(t.path(), "credential.helper"), ["env"]);
+        assert_eq!(git_config(t.path(), "status.short"), ["true"]);
     }
 }

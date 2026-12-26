@@ -716,7 +716,7 @@ export function buildChanges(rows: Row[], draft: Draft): { changes: ConfigChange
 }
 
 /** 網頁可寫入的 Secret (與 proto 的 SecretName 相同) */
-export const SECRET_NAMES = ["anthropic-api-key", "claude-oauth-token", "github", "gitlab-bot-token", "github-app-key"] as const;
+export const SECRET_NAMES = ["anthropic-api-key", "claude-oauth-token", "gitlab-bot-token", "github-app-key"] as const;
 export type SecretName = (typeof SECRET_NAMES)[number];
 
 /** 送出的值：GitHub App 的私鑰檔 (PEM) 去掉頭尾兩行與換行，其他照原樣。core 收到後再檢查是不是 RSA 私鑰 */

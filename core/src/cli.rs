@@ -1243,9 +1243,11 @@ mod tests {
             }
         );
         assert_eq!(
-            parse(&["secret", "set", "github"]).unwrap(),
+            parse(&["secret", "set", "claude-oauth-token"]).unwrap(),
             Command::Secret {
-                cmd: SecretCmd::Set { name: "github".into() }
+                cmd: SecretCmd::Set {
+                    name: "claude-oauth-token".into()
+                }
             }
         );
         assert_eq!(
@@ -1598,7 +1600,7 @@ mod tests {
             &["network", "deny", "x"],
             &["package", "allow", "cargo", "x"],
             &["secret", "set"],
-            &["secret", "set", "github", "value-on-argv"],
+            &["secret", "set", "claude-oauth-token", "value-on-argv"],
             &["db", "on"],
             &["nope"],
         ] {

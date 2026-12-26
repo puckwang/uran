@@ -1999,9 +1999,11 @@ fn the_two_connection_limiters_are_the_same() {
 #[test]
 fn credentials_come_only_from_their_scoped_sources() {
     let svc = services(&read("compose.yml"));
-    // GitHub token 只能來自 CLI 設定的變數 (~/.uran/secrets/github)，不可直接取主機環境的 GITHUB_TOKEN
-    assert!(has(&svc["agent"], "GITHUB_TOKEN: ${URAN_GITHUB_TOKEN:-}"));
-    assert!(!svc["agent"].iter().any(|l| l.contains("${GITHUB_TOKEN")));
+    // GitHub 只經 oberon-github：沒有任何容器拿到 GitHub token
+    assert!(svc.values().flatten().all(|l| !l.contains("GITHUB_TOKEN")));
+    // 自動模式的說明不把繞過 uran 的 GitHub push 當成例行工作
+    let settings = read("config/managed-settings.json");
+    assert!(!settings.contains("fine-grained token") && settings.contains("no GitHub credentials"));
     // 不再有 .env：設定與秘密在 ~/.uran，由 CLI 傳入
     assert!(!Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.env.example")).exists());
 }

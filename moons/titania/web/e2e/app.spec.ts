@@ -1586,41 +1586,52 @@ test("高度與垂直置中：輸入框、下拉、按鈕、開關 32px；同一
   await expectClean(page, w);
 });
 
-test("Secret：只寫、不回填、不顯示輸入的值；只有 5 個名稱", async ({ page }) => {
+test("Secret：舊版的 github token 還存著時說明不再使用，不能輸入", async ({ page }) => {
+  await login(page);
+  await page.route("**/api/settings/secrets", (r) => r.fulfill({ json: [{ name: "github", set: true, updated: null }] }));
+  await page.goto("/#/settings/secrets");
+  const row = page.locator(".frow").last();
+  await expect(row).toContainText("不再使用，請改用 GitHub App");
+  await expect(row.locator("input")).toHaveCount(0);
+  await row.getByRole("link", { name: "GitHub App" }).click();
+  await expect(page).toHaveURL(/#\/settings\/github$/);
+});
+
+test("Secret：只寫、不回填、不顯示輸入的值；只有 4 個名稱", async ({ page }) => {
   const w = await watch(page);
   await login(page);
   await page.goto("/#/settings/secrets");
   await expect(page.locator("main h1")).toHaveText("設定");
   const rows = page.locator(".frow");
-  await expect(rows.locator(".frow-k")).toHaveText([/^anthropic-api-key/, /^claude-oauth-token/, /^github/, /^gitlab-bot-token/, /^github-app-key/]);
+  await expect(rows.locator(".frow-k")).toHaveText([/^anthropic-api-key/, /^claude-oauth-token/, /^gitlab-bot-token/, /^github-app-key/]);
   await expect(page.locator("main")).not.toContainText("web-password");
   await expect(page.locator("main")).not.toContainText("db-password");
-  const gh = page.getByLabel("github", { exact: true });
-  await expect(gh).toHaveAttribute("type", "password");
-  await expect(gh).toHaveAttribute("placeholder", "輸入新值");
-  await expect(gh).toHaveValue("");
+  const key = page.getByLabel("anthropic-api-key");
+  await expect(key).toHaveAttribute("type", "password");
+  await expect(key).toHaveAttribute("placeholder", "輸入新值");
+  await expect(key).toHaveValue("");
   await expect(page.getByLabel("claude-oauth-token")).toHaveAttribute("placeholder", "輸入新值以更換");
-  await expect(rows.locator(".sec-at")).toHaveText(["未設定", /^設定於 \d{4}-\d{2}-\d{2}$/, "未設定建立 token", /^設定於 \d{4}-\d{2}-\d{2}建立 token$/, "未設定"]);
+  await expect(rows.locator(".sec-at")).toHaveText(["未設定", /^設定於 \d{4}-\d{2}-\d{2}$/, /^設定於 \d{4}-\d{2}-\d{2}建立 token$/, "未設定"]);
   const save = page.locator(".savebar").getByRole("button", { name: "儲存" });
   await expect(save).toBeDisabled();
   // 前端檢查
-  await gh.fill("has space");
+  await key.fill("has space");
   await save.click();
   await expect(page.locator(".frow-e")).toHaveText("只能用可見的 ASCII 字元 (不含空白)");
-  const secret = "ghp_E2E_SECRET_VALUE_123";
-  await gh.fill(secret);
+  const secret = "sk-ant-E2E_SECRET_VALUE_123";
+  await key.fill(secret);
   await page.getByLabel("claude-oauth-token").fill(`${secret}-2`);
   await save.click();
   // 寫入後清空，placeholder 換成設定日期；值不在畫面上
-  await expect(gh).toHaveValue("");
-  await expect(gh).toHaveAttribute("placeholder", "輸入新值以更換");
-  await expect(page.locator(".frow", { has: gh }).locator(".sec-at")).toHaveText(/^設定於 \d{4}-\d{2}-\d{2}建立 token$/);
+  await expect(key).toHaveValue("");
+  await expect(key).toHaveAttribute("placeholder", "輸入新值以更換");
+  await expect(page.locator(".frow", { has: key }).locator(".sec-at")).toHaveText(/^設定於 \d{4}-\d{2}-\d{2}$/);
   await expect(save).toBeDisabled();
   // agent 容器與 core daemon 在套用後才拿到新值：橫幅提示
   await expect(page.getByRole("status")).toHaveText("已儲存；套用後才會生效");
   await expect(page.getByRole("region", { name: "套用設定" })).toContainText("有設定還沒套用");
   expect(await page.content()).not.toContain(secret);
-  expect(await (await page.request.get("/__e2e/secret-writes")).json()).toEqual(expect.arrayContaining(["github", "claude-oauth-token"]));
+  expect(await (await page.request.get("/__e2e/secret-writes")).json()).toEqual(expect.arrayContaining(["anthropic-api-key", "claude-oauth-token"]));
   // 任何 API 回應都不含值
   const r = await page.evaluate(async () => {
     const t = localStorage.getItem("uran.csrf")!;

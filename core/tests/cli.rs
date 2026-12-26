@@ -781,13 +781,21 @@ fn secrets_are_read_from_stdin_and_never_printed() {
             .code(),
         Some(2)
     );
-    // GitHub token 只有一把 (不分專案)；已移除的秘密名稱一律拒絕
-    assert!(
-        run(&e, &e.home, &["secret", "set", "github"], Some("ghp_x"))
-            .status
-            .success()
-    );
-    for gone in ["job-anthropic-api-key", "oberon-token", "oberon-webhook-secret"] {
+    // 舊版的 GitHub PAT：不能設定，還存著時列出，可以移除
+    let pat = e.uran.join("secrets/github");
+    let list = || String::from_utf8(run(&e, &e.home, &["secret", "list"], None).stdout).unwrap();
+    assert!(!list().contains("\ngithub "));
+    std::fs::write(&pat, "ghp_old\n").unwrap();
+    assert!(list().contains("\ngithub ") && !list().contains("ghp_old"));
+    assert!(run(&e, &e.home, &["secret", "unset", "github"], None).status.success());
+    assert!(!pat.exists());
+    // 已移除的秘密名稱一律拒絕
+    for gone in [
+        "github",
+        "job-anthropic-api-key",
+        "oberon-token",
+        "oberon-webhook-secret",
+    ] {
         assert_eq!(
             run(&e, &e.home, &["secret", "set", gone], Some("x")).status.code(),
             Some(2),
@@ -1428,7 +1436,7 @@ fn secret_input_is_not_echoed_on_a_terminal() {
         return;
     }
     let e = env();
-    let cmd = format!("{} secret set github", env!("CARGO_BIN_EXE_uran"));
+    let cmd = format!("{} secret set claude-oauth-token", env!("CARGO_BIN_EXE_uran"));
     let mut child = Command::new(script)
         .args(["-qec", &cmd, "/dev/null"])
         .env("HOME", &e.home)
@@ -1443,7 +1451,7 @@ fn secret_input_is_not_echoed_on_a_terminal() {
     let mut stdout = child.stdout.take().unwrap();
     let mut shown = Vec::new();
     let mut buf = [0u8; 256];
-    while !String::from_utf8_lossy(&shown).contains("github: ") {
+    while !String::from_utf8_lossy(&shown).contains("claude-oauth-token: ") {
         let n = std::io::Read::read(&mut stdout, &mut buf).unwrap();
         assert!(n > 0, "no prompt: {}", String::from_utf8_lossy(&shown));
         shown.extend_from_slice(&buf[..n]);
@@ -1452,16 +1460,16 @@ fn secret_input_is_not_echoed_on_a_terminal() {
         .stdin
         .take()
         .unwrap()
-        .write_all(b"ghp_NOECHO0123456789abcdef\n")
+        .write_all(b"sk-NOECHO0123456789abcdef\n")
         .unwrap();
     std::io::Read::read_to_end(&mut stdout, &mut shown).unwrap();
     let out = child.wait_with_output().unwrap();
     let shown = String::from_utf8_lossy(&shown);
     assert!(out.status.success(), "{shown}");
-    assert!(shown.contains("github: "), "prompt shown: {shown}");
+    assert!(shown.contains("claude-oauth-token: "), "prompt shown: {shown}");
     assert!(!shown.contains("NOECHO"), "secret echoed on the terminal: {shown}");
-    let saved = std::fs::read_to_string(e.uran.join("secrets/github")).unwrap();
-    assert_eq!(saved.trim(), "ghp_NOECHO0123456789abcdef", "value saved");
+    let saved = std::fs::read_to_string(e.uran.join("secrets/claude-oauth-token")).unwrap();
+    assert_eq!(saved.trim(), "sk-NOECHO0123456789abcdef", "value saved");
 }
 
 /// `uran config edit claude|claude-settings`：以 $EDITOR 編輯 ~/.uran/claude/；格式錯誤、編輯器失敗時原檔不變，

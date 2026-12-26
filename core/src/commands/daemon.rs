@@ -18703,7 +18703,7 @@ mod tests {
             crate::secrets::set(&ctx.home, name, value).unwrap();
             reloads(&ctx.home, &cfg)
         };
-        assert!(try_secret("github", "ghp_0123456789abcdef"));
+        assert!(try_secret("claude-oauth-token", "sk-0123456789abcdef"));
         assert!(!try_secret("gitlab-bot-token", "glpat-0123456789abcdef"));
         let ctx = super::super::Context::with(ctx.home.clone(), cfg.clone());
         crate::home::write_atomic(&ctx.path(STAMP_FILE), Stamp::current(&ctx).unwrap().render().as_bytes()).unwrap();
@@ -18945,16 +18945,19 @@ mod tests {
         let cfg = crate::config::Config::default();
         // 未設定：略過 (不是錯誤)
         assert_eq!(known_secrets(&home, &cfg), (vec![], vec![]));
-        crate::secrets::set(&home, "github", "ghp_abcdefghijklmnop").unwrap();
+        crate::secrets::set(&home, "claude-oauth-token", "sk-abcdefghijklmnop").unwrap();
         crate::secrets::set(&home, "anthropic-api-key", "sk-ant-xyz-0123456789").unwrap();
         let (found, bad) = known_secrets(&home, &cfg);
         assert_eq!((found.len(), bad.len()), (2, 0));
         // 權限被放寬：讀不到 → 列為錯誤，不是略過
-        let p = crate::secrets::path(&home, "github").unwrap();
+        let p = crate::secrets::path(&home, "claude-oauth-token").unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
         let (found, bad) = known_secrets(&home, &cfg);
         assert_eq!(found, ["sk-ant-xyz-0123456789"]);
-        assert_eq!(bad.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["github"]);
+        assert_eq!(
+            bad.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+            ["claude-oauth-token"]
+        );
         let (_, err) = daemon_secrets(&home, &cfg);
         assert_eq!(err.as_deref(), Some(SECRETS_UNREADABLE));
         assert!(!SECRETS_UNREADABLE.contains('/'), "no host path for the agent");

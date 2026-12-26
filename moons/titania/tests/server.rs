@@ -2026,7 +2026,7 @@ async fn secrets_are_write_only_and_strict() {
     let h = start().await;
     let l = login(h.addr).await;
     let value = "glpat-SECRETVALUE-1234567890";
-    for name in ["anthropic-api-key", "claude-oauth-token", "github", "gitlab-bot-token"] {
+    for name in ["anthropic-api-key", "claude-oauth-token", "gitlab-bot-token"] {
         let body = json!({"name": name, "value": value}).to_string();
         let r = send(h.addr, "POST", "/api/settings/secrets", &l.post(), &body).await;
         assert_eq!((r.status, r.json()), (200, json!({})), "{name}");
@@ -2042,28 +2042,44 @@ async fn secrets_are_write_only_and_strict() {
         // 名稱
         (json!({"name": "web-password", "value": value}), Some("name")),
         (json!({"name": "db-password", "value": value}), Some("name")),
+        (json!({"name": "github", "value": value}), Some("name")),
         (json!({"name": "db-admin-password", "value": value}), Some("name")),
-        (json!({"name": "GitHub", "value": value}), Some("name")),
-        (json!({"name": "github ", "value": value}), Some("name")),
-        (json!({"name": "github\u{200b}", "value": value}), Some("name")),
-        (json!({"name": "gitlab_bot_token", "value": value}), Some("name")),
-        (json!({"name": "../github", "value": value}), Some("name")),
-        (json!({"name": ["github"], "value": value}), None),
-        // 值
-        (json!({"name": "github", "value": ""}), Some("value")),
-        (json!({"name": "github", "value": format!("{value} ")}), Some("value")),
-        (json!({"name": "github", "value": format!("{value}\n")}), Some("value")),
+        (json!({"name": "GitLab-Bot-Token", "value": value}), Some("name")),
+        (json!({"name": "gitlab-bot-token ", "value": value}), Some("name")),
         (
-            json!({"name": "github", "value": format!("{value}\u{202e}")}),
+            json!({"name": "gitlab-bot-token\u{200b}", "value": value}),
+            Some("name"),
+        ),
+        (json!({"name": "gitlab_bot_token", "value": value}), Some("name")),
+        (json!({"name": "../gitlab-bot-token", "value": value}), Some("name")),
+        (json!({"name": ["gitlab-bot-token"], "value": value}), None),
+        // 值
+        (json!({"name": "gitlab-bot-token", "value": ""}), Some("value")),
+        (
+            json!({"name": "gitlab-bot-token", "value": format!("{value} ")}),
             Some("value"),
         ),
-        (json!({"name": "github", "value": format!("{value}é")}), Some("value")),
-        (json!({ "name": "github", "value": long }), Some("value")),
-        (json!({"name": "github", "value": 1}), None),
-        (json!({"name": "github", "value": null}), None),
+        (
+            json!({"name": "gitlab-bot-token", "value": format!("{value}\n")}),
+            Some("value"),
+        ),
+        (
+            json!({"name": "gitlab-bot-token", "value": format!("{value}\u{202e}")}),
+            Some("value"),
+        ),
+        (
+            json!({"name": "gitlab-bot-token", "value": format!("{value}é")}),
+            Some("value"),
+        ),
+        (json!({ "name": "gitlab-bot-token", "value": long }), Some("value")),
+        (json!({"name": "gitlab-bot-token", "value": 1}), None),
+        (json!({"name": "gitlab-bot-token", "value": null}), None),
         // 結構
-        (json!({"name": "github"}), None),
-        (json!({"name": "github", "value": value, "replace": true}), None),
+        (json!({"name": "gitlab-bot-token"}), None),
+        (
+            json!({"name": "gitlab-bot-token", "value": value, "replace": true}),
+            None,
+        ),
     ];
     for (body, field) in &cases {
         let r = send(h.addr, "POST", "/api/settings/secrets", &l.post(), &body.to_string()).await;
@@ -2072,16 +2088,16 @@ async fn secrets_are_write_only_and_strict() {
         assert!(!r.body.contains(value), "the value never comes back: {}", r.body);
     }
     for body in [
-        format!(r#"{{"name":"github","name":"web-password","value":"{value}"}}"#),
-        format!(r#"{{"name":"github","value":"{value}","value":"x"}}"#),
-        format!(r#"["github","{value}"]"#),
+        format!(r#"{{"name":"gitlab-bot-token","name":"web-password","value":"{value}"}}"#),
+        format!(r#"{{"name":"gitlab-bot-token","value":"{value}","value":"x"}}"#),
+        format!(r#"["gitlab-bot-token","{value}"]"#),
     ] {
         let r = send(h.addr, "POST", "/api/settings/secrets", &l.post(), &body).await;
         assert_eq!(r.status, 400, "{body}");
         assert!(!r.body.contains(value));
     }
     // 上限 8 KiB；刪除、讀值沒有 API
-    let big = json!({"name": "github", "value": "a".repeat(9 * 1024)}).to_string();
+    let big = json!({"name": "gitlab-bot-token", "value": "a".repeat(9 * 1024)}).to_string();
     assert_eq!(
         send(h.addr, "POST", "/api/settings/secrets", &l.post(), &big)
             .await

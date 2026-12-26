@@ -12,6 +12,26 @@ pub struct Spec {
     pub about: &'static str,
 }
 
+/// 舊版直接交給 agent 的 GitHub PAT：不再使用、不能設定，只能移除。還存著時照樣遮蔽與比對
+pub const OLD_GITHUB_PAT: &str = "github";
+
+/// [`OLD_GITHUB_PAT`] 不能再設定
+pub fn refuse_old(name: &str) -> Result<()> {
+    if name == OLD_GITHUB_PAT {
+        return Err(Error::new(
+            "GitHub tokens are no longer given to the agent; connect a GitHub App instead (WebUI: Settings > GitHub, or docs/github/README.md)",
+        ));
+    }
+    Ok(())
+}
+
+/// 要列出的項目：[`OLD_GITHUB_PAT`] 只在還存著時列出
+pub fn listed(home: &Home) -> impl Iterator<Item = &'static Spec> {
+    SPECS
+        .iter()
+        .filter(|s| s.name != OLD_GITHUB_PAT || is_set(home, s.name).unwrap_or(true))
+}
+
 pub const SPECS: &[Spec] = &[
     Spec {
         name: "anthropic-api-key",
@@ -22,8 +42,8 @@ pub const SPECS: &[Spec] = &[
         about: "CLAUDE_CODE_OAUTH_TOKEN for the agent",
     },
     Spec {
-        name: "github",
-        about: "GitHub fine-grained PAT for the agent (git over https://github.com); not used while the GitHub connector is on",
+        name: OLD_GITHUB_PAT,
+        about: "no longer used: remove it with `uran secret unset github` and revoke it on GitHub",
     },
     Spec {
         name: "gitlab-bot-token",
@@ -81,7 +101,7 @@ pub fn env_secret(file: &str) -> Option<(&str, &str)> {
 }
 
 /// 秘密檔的路徑 (名稱必須是 [`SPECS`] 之一，或 `registry-<上游名稱>`、`ssh-<名稱>`、`env-<Environment>.<環境變數>`)。
-/// 舊版的 `github` 是每專案一個檔的目錄 (`secrets/github/<id>`)：不再使用，寫入或刪除時一併移除。
+/// 舊版的 `github` 是每專案一個檔的目錄 (`secrets/github/<id>`)：不再使用，`unset` 時一併移除。
 pub fn path(home: &Home, name: &str) -> Result<PathBuf> {
     let file = if registry_upstream(name).is_some() || ssh_key(name).is_some() || env_secret(name).is_some() {
         name
@@ -150,8 +170,8 @@ pub fn set(home: &Home, name: &str, value: &str) -> Result<()> {
     } else {
         validate(value)?
     };
+    refuse_old(name)?;
     let p = path(home, name)?;
-    remove_legacy_dir(&p)?;
     home::write_atomic(&p, format!("{value}\n").as_bytes())?;
     if let Some(w) = short_warning(name, &value) {
         eprintln!("[uran] warning: {w}");
@@ -178,7 +198,7 @@ pub fn get(home: &Home, name: &str) -> Result<Option<String>> {
         // 舊版的每專案目錄：視為未設定 (不採用其中任何一把)
         Ok(m) if m.file_type().is_dir() => {
             eprintln!(
-                "[uran] {} holds old per-project tokens and is ignored; run `uran secret set {name}`",
+                "[uran] {} holds old per-project tokens and is ignored; run `uran secret unset {name}`",
                 p.display()
             );
             Ok(None)
@@ -296,8 +316,8 @@ mod tests {
         for bad in ["", "a b", "a\nb", "a\0b", "é", &"a".repeat(4096)] {
             assert!(set(&h, "anthropic-api-key", bad).is_err(), "{bad:?}");
         }
-        set(&h, "github", "ghp_x").unwrap();
-        assert_eq!(get(&h, "github").unwrap().as_deref(), Some("ghp_x"));
+        set(&h, "anthropic-api-key", "sk-x").unwrap();
+        assert_eq!(get(&h, "anthropic-api-key").unwrap().as_deref(), Some("sk-x"));
     }
 
     #[cfg(unix)]
@@ -321,19 +341,30 @@ mod tests {
     }
 
     #[test]
-    fn legacy_per_project_directory_is_ignored_then_replaced() {
+    fn legacy_per_project_directory_is_ignored_then_removed() {
         let (_t, h) = home();
         let dir = path(&h, "github").unwrap();
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("app-0123456789ab"), "ghp_old\n").unwrap();
         assert_eq!(get(&h, "github").unwrap(), None, "old tokens are not used");
         assert!(!is_set(&h, "github").unwrap() || dir.is_dir());
-        set(&h, "github", "ghp_new").unwrap();
-        assert_eq!(get(&h, "github").unwrap().as_deref(), Some("ghp_new"));
-        std::fs::remove_file(&dir).unwrap();
-        std::fs::create_dir(&dir).unwrap();
         unset(&h, "github").unwrap();
         assert!(!dir.exists());
+    }
+
+    /// 舊版的 PAT：不能設定，沒有時不列出；還存著時列出、讀得到 (供遮蔽)、可以移除
+    #[test]
+    fn the_old_github_pat_can_only_be_removed() {
+        let (_t, h) = home();
+        let shown = || listed(&h).any(|s| s.name == "github");
+        assert!(set(&h, "github", "ghp_x").unwrap_err().0.contains("GitHub App"));
+        assert!(!is_set(&h, "github").unwrap() && !shown());
+        crate::home::write_atomic(&path(&h, "github").unwrap(), b"ghp_old_token\n").unwrap();
+        assert!(set(&h, "github", "ghp_x").is_err());
+        assert_eq!(get(&h, "github").unwrap().as_deref(), Some("ghp_old_token"));
+        assert!(shown());
+        unset(&h, "github").unwrap();
+        assert!(!is_set(&h, "github").unwrap() && !shown());
     }
 
     #[cfg(unix)]

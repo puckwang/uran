@@ -196,12 +196,9 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
 ## 憑證
 
 - **GitHub**：預設不在 egress 白名單
-    - 建議用 [GitHub connector](github/README.md)：agent 拿不到 token，push 經過掃描與核准
+    - 只能以 [GitHub connector](github/README.md) 使用私有 repo 與 push：agent 拿不到 token，push 經過掃描與核准
     - App 的私鑰 `github-app-key` 只由主機上的 core 讀取，用來簽 JWT
-    - 沒有啟用 connector 時，可由使用者 `uran network allow github.com` 並 `uran secret set github`
-        - 一把 fine-grained PAT，只提供給 `https://github.com`；agent 以它直接 push，不經掃描與核准
-        - 預設分支以 GitHub ruleset 保護
-    - 啟用 connector 後不再把 PAT 給 agent
+    - 任何容器都拿不到 GitHub 的個人 token。舊版存下的 `github` 仍會遮蔽，由使用者以 `uran secret unset github` 移除
 - **`gh` CLI**：不提供
     - 預設白名單不含 `api.github.com`
 - **Claude**：API key 或 OAuth token 放進 agent 容器

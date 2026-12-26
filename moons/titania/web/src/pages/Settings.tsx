@@ -23,7 +23,7 @@ import { formatDuration, secondsLeft } from "../lib/usage";
 import { FORWARD_MAX, forwardable, forwardPeriod, stopBody } from "../lib/forwards";
 import { matchText, useFilteredPage } from "../lib/paging";
 import { href, type SettingsSection } from "../lib/router";
-import { GITHUB_APP_URL, GITHUB_TOKEN_URL, GITLAB_FINE_GRAINED, gitlabTokenUrl } from "../lib/tokens";
+import { GITHUB_APP_URL, GITLAB_FINE_GRAINED, gitlabTokenUrl } from "../lib/tokens";
 import { buildChanges, secretValue, changedRows, checkSecret, configClash, draftOf, draftText, FORMS, HELP, MAX_TEXT, pendingTip, PERM_OPTIONS, riskOf, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
 import { rebase, type ServerDraft } from "../lib/serverDraft";
 import { useTick } from "../lib/stamp";
@@ -1284,12 +1284,14 @@ function DbForward({ enabled }: { enabled: boolean }) {
 const SECRET_HELP: Record<string, string> = {
   "anthropic-api-key": "設定後，Agent 改用 API key，不用 Claude 訂閱。\n只能更換；刪除用終端機的 uran secret unset。",
   "claude-oauth-token": "Claude 訂閱的 OAuth token，也可以在容器內 /login。\n只能更換；刪除用終端機的 uran secret unset。",
-  github: "Agent 用的 GitHub fine-grained PAT，只給 https://github.com。\n只能更換；刪除用終端機的 uran secret unset。",
   "gitlab-bot-token": "GitLab bot 的 token，Agent 拿不到。\n只能更換；刪除用終端機的 uran secret unset。",
   "github-app-key": "GitHub App 的私鑰，貼上下載的 .pem 檔全文。只留在主機，Agent 拿不到。\n只能更換；刪除用終端機的 uran secret unset。",
 };
 
-const APP_TIP = "在 GitHub 建立 App，需要的權限已經選好；名稱要改成沒人用過的。\n建立後：\n1. 把 App ID 填到這裡。\n2. 產生 private key，貼到「Secret」頁的 github-app-key。\n3. 把 App 安裝到要用的 repo。";
+/** 舊版直接交給 Agent 的 GitHub PAT：只在還存著時顯示 */
+const OLD_PAT_HELP = "舊的 GitHub token，Agent 已經拿不到。\n用終端機的 uran secret unset github 刪除，並到 GitHub 撤銷。";
+
+const APP_TIP = "在 GitHub 建立 App，需要的權限已經選好；名稱要改成沒人用過的。\n建立後：\n1. 把 General 的 App ID 填到這裡。\n2. 在 Credentials 產生 private key (沒有這一頁時在 General 下方)，貼到「Secret」頁的 github-app-key。\n3. 把 App 安裝到要用的 repo。";
 
 /** 建立 token 的外部連結 (新分頁) */
 function TokenLink({ href, tip, label = "建立 token" }: { href: string; tip: string; label?: string }) {
@@ -1379,12 +1381,18 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
                 />
                 <span className="frow-t dim sec-at">
                   {st?.set ? `設定於 ${dateOf(st.updated)}` : "未設定"}
-                  {n === "github" && <TokenLink href={GITHUB_TOKEN_URL} tip="開啟 GitHub 的 fine-grained token 頁，已帶入名稱與 Contents 讀寫；repository 要自己選。" />}
                   {n === "gitlab-bot-token" && config.data && <GitLabTokenLink base={typeof gitlabUrl === "string" ? gitlabUrl : null} />}
                 </span>
               </FormRow>
             );
           })}
+          {data?.some((s) => s.name === "github" && s.set) && (
+            <FormRow label="github" labelId={rowId("github")} help={OLD_PAT_HELP}>
+              <span className="frow-t">
+                不再使用，請改用 <a href="#/settings/github">GitHub App</a>
+              </span>
+            </FormRow>
+          )}
         </section>
       </div>
       <SaveBar

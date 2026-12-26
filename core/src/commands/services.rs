@@ -113,6 +113,12 @@ fn start_inner(ctx: &mut Context, rebuild: bool) -> Result<()> {
     retry_webui(ctx)?;
     daemon::ensure_running(ctx)?;
     warn_if_image_stale(ctx);
+    if crate::secrets::is_set(&ctx.home, crate::secrets::OLD_GITHUB_PAT)? {
+        eprintln!(
+            "[uran] warning: the stored `github` token is no longer used: revoke it on GitHub and run `uran secret unset github` \
+             (agent containers with an open session keep it until they are recreated); to use private repositories, connect a GitHub App (WebUI: Settings > GitHub)"
+        );
+    }
     warn_terms(ctx);
     warn_webui(ctx, deferred);
     if !failed.is_empty() {

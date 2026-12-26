@@ -21,7 +21,7 @@ fn audit(ctx: &Context, fields: serde_json::Value) {
 pub fn secret(ctx: &Context, cmd: SecretCmd) -> Result<()> {
     match cmd {
         SecretCmd::List => {
-            for s in secrets::SPECS {
+            for s in secrets::listed(&ctx.home) {
                 let state = if secrets::is_set(&ctx.home, s.name)? {
                     "set"
                 } else {
@@ -41,6 +41,7 @@ pub fn secret(ctx: &Context, cmd: SecretCmd) -> Result<()> {
                 return super::policy::set_registry_secret(ctx, &name, upstream, || read_value(&name));
             }
             secrets::spec(&name)?;
+            secrets::refuse_old(&name)?;
             // 存的是雜湊：從 stdin 放進任意字串會繞過密碼規則與雜湊參數
             if name == "web-password" {
                 return Err(Error::new("set the WebUI password with `uran web passwd`"));
@@ -87,7 +88,7 @@ fn warn_would_block(before: &crate::terms::Terms, after: &crate::terms::Terms) {
     }
 }
 
-const AGENT_SECRETS: [&str; 3] = ["anthropic-api-key", "claude-oauth-token", "github"];
+const AGENT_SECRETS: [&str; 2] = ["anthropic-api-key", "claude-oauth-token"];
 
 /// `uran secret set` 的說明：何時改用新值 (`had`：原本就有值)。
 /// agent 容器的環境變數來自 [`AGENT_SECRETS`]：容器持續執行，不會自己換掉舊值
@@ -122,6 +123,9 @@ fn unset_notice(name: &str, had: bool) -> String {
         n if AGENT_SECRETS.contains(&n) => {
             "the agent container keeps it until the next `uran start` or `uran agent` (recreated when no session is open); revoke it at its provider too".to_string()
         }
+        secrets::OLD_GITHUB_PAT => {
+            "revoke it on GitHub too: agent containers started by an older uran keep it until they are recreated".to_string()
+        },
         "gitlab-bot-token" => {
             "GitLab stops after the next `uran start` (oberon is removed); revoke the token in GitLab too".to_string()
         }
@@ -840,12 +844,6 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
         })
         || connector_loosened(&old.gitlab, &new.gitlab)
         || connector_loosened(&old.github.view(), &new.github.view())
-        || github_pat_returned(old, new)
-}
-
-/// 關閉 GitHub connector：有 `github` 秘密時，agent 又拿得到這個 PAT
-fn github_pat_returned(old: &Config, new: &Config) -> bool {
-    old.github.enabled && !new.github.enabled
 }
 
 /// connector (`[gitlab]`、`[github]`) 的放寬
@@ -917,8 +915,6 @@ pub(super) fn loosening_what(old: &Config, new: &Config) -> &'static str {
         "makes the bot's comments visible to everyone who can see the merge request or issue (not only project members)"
     } else if new.gitlab != old.gitlab {
         "widens what the GitLab connector may read or post"
-    } else if github_pat_returned(old, new) {
-        "gives the stored `github` token (if any) back to the agents, whose pushes with it are not scanned or approved"
     } else if new.github.public_repos == "allow" && old.github.public_repos != "allow" {
         "lets agents push and open pull requests in public GitHub repositories without asking (everyone can see them at once)"
     } else if new.github != old.github {
@@ -2253,9 +2249,8 @@ mod tests {
                 assert!(loosening(&new, &on), "{k}: undoing it");
             }
         }
-        // 關閉後 agent 又拿得到 PAT
         let off = apply_set(&on, "github.enabled", Some("false")).unwrap();
-        assert!(loosening(&on, &off) && loosening_what(&on, &off).contains("`github` token"));
+        assert!(!loosening(&on, &off), "nothing else gives the agent access to GitHub");
         for (k, v) in [
             ("github.app_id", "-1"),
             ("github.app_id", "x"),
