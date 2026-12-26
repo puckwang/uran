@@ -10,7 +10,7 @@ services:
       dockerfile: Containerfile
     image: miranda:dev
     read_only: true
-    tmpfs: [/tmp]
+    tmpfs: ["/tmp:mode=1777"]          # 沒有 mode 時，容器再次啟動後 /tmp 不可寫
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     ports:

@@ -219,7 +219,11 @@ jobs:
         with:
           persist-credentials: false
       - run: docker build -f Containerfile -t miranda:ci .
-      - run: docker run -d --name miranda --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true miranda:ci
+      - run: docker run -d --name miranda --read-only --tmpfs /tmp:mode=1777 --cap-drop ALL --security-opt no-new-privileges:true miranda:ci
+      - run: for i in $(seq 1 20); do docker exec miranda /miranda health && exit 0; sleep 1; done; exit 1
+      - run: printf '' | docker exec -i miranda /miranda control
+      # 停止後再啟動 (`uran stop` 再 `uran start`、主機重開機)：/tmp 仍可寫，控制通道可用
+      - run: docker stop miranda && docker start miranda
       - run: for i in $(seq 1 20); do docker exec miranda /miranda health && exit 0; sleep 1; done; exit 1
       - run: printf '' | docker exec -i miranda /miranda control
       - if: always()
