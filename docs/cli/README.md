@@ -82,6 +82,7 @@
     - `chat` 一律開，可寫可不寫；`--modes chat` 為只有對話
     - 稽核 `agents` `set`，開了新的模式時記 `loosening`
 - `uran agent <名稱> --coordinate <Agent,…|*>`：設定開了指揮時可指揮的其他 Agent ([`coordinates`](../configuration.md#agents名稱))
+- `uran agent <名稱> --mcp <Server,…>`：設定可以使用的 [MCP Server](../mcp-servers.md) (所在 Environment 的，整個取代；空字串為都不能用)
     - `*` 為全部 Agent；空字串為只有自己
     - 稽核 `agents` `set`，新增可指揮的 Agent 或改成 `*` 時記 `loosening`
 - `uran agent <名稱> --thread-depth <N>`：設定 Thread 最多幾層 ([`thread_depth`](../configuration.md#agents名稱))，1..=3
@@ -93,7 +94,7 @@
 - `uran agent <名稱> --compact on|off`：自動壓縮 context ([`compact`](../configuration.md#agents名稱))
 - `uran agent <名稱> --pending-approvals <N>`、`--pending-per-action <N>`：設定等待中的核准上限 ([`pending_approvals`](../configuration.md#agents名稱) 1..=100，預設 20；同一種操作 `pending_per_action` 1..=20，預設 3)
     - 調高時需 `--yes`；稽核 `agents` `set`，調高時記 `loosening`
-- `--model`、`--permission-mode`、`--modes`、`--coordinate`、`--thread-depth`、`--effort`、`--parallel`、`--subagent-model`、`--compact`、`--pending-approvals`、`--pending-per-action` 可一起用，沒有設定的名稱自動建立 Agent
+- `--model`、`--permission-mode`、`--modes`、`--coordinate`、`--mcp`、`--thread-depth`、`--effort`、`--parallel`、`--subagent-model`、`--compact`、`--pending-approvals`、`--pending-per-action` 可一起用，沒有設定的名稱自動建立 Agent
     - `compact_tokens`、`context_1m`、`read_gate`、`approves`、`conduct`、`disabled_tools`、`icon` 只能在 WebUI 的 Agent 頁修改 (部分欄位 Agent 可用 [`tune_self`](../mcp-tools.md#用量與自我調整) 調整)
 - `uran agent <名稱> --permission-mode <mode>`：設定 Agent 的 [`permission_mode`](../configuration.md#agents名稱)：`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`；`inherit` 清除
     - 不接受 `bypassPermissions`；下一個 session 生效
@@ -109,6 +110,8 @@
     - [說明](agents.md#uran-env)
 - `uran env secret list <環境>|set <環境> <名稱> [--about 說明]|unset <環境> <名稱>`：以環境變數給 agent 的 secret
     - [說明](agents.md#uran-env-secret)
+- `uran env mcp list <環境>|add <環境> <名稱> <網址> [--secret 名稱] --yes|remove <環境> <名稱>|login <環境> <名稱>`：[MCP Server](../mcp-servers.md)
+    - [說明](agents.md#uran-env-mcp)
 - `uran status`：容器狀態、開著的 session 數
     - portia 為 `unhealthy`：稽核寫不進去，套件請求全部拒絕；清出磁碟空間後自動恢復，否則 `uran down` 後 `uran start`
     - agent image 的建置時間與 Claude Code 版本

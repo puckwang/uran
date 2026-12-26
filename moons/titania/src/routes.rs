@@ -81,6 +81,8 @@ pub enum Route {
     SshRemove,
     EnvSecretsSet,
     EnvSecretsUnset,
+    McpAdd,
+    McpRemove,
     EnvClaudeSave,
     EnvClaudeEdit,
     EnvClaudeEditStop,
@@ -245,7 +247,7 @@ impl Route {
             | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | PermissionsSet | ReposRemove
             | MirrorsDelete | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave
             | SchedulesAct | SshScan | FlowsSave | FlowsRemove | FlowsRestore | FlowsStart | FlowsAct | SshAdd
-            | SshRemove | EnvSecretsSet | EnvSecretsUnset | SystemRestart | EnvComponentsSave
+            | SshRemove | EnvSecretsSet | EnvSecretsUnset | McpAdd | McpRemove | SystemRestart | EnvComponentsSave
             | EnvComponentVersions | PackagesInfo | EnvComponentsCheck | ConfirmationsAct | ConfirmationsChange
             | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude => Method::POST,
             _ => Method::GET,
@@ -421,7 +423,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 146] = [
+pub const FIXED: [(&str, Route); 148] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -462,6 +464,8 @@ pub const FIXED: [(&str, Route); 146] = [
     ("/api/environments/ssh/remove", Route::SshRemove),
     ("/api/environments/secrets/set", Route::EnvSecretsSet),
     ("/api/environments/secrets/unset", Route::EnvSecretsUnset),
+    ("/api/environments/mcp/add", Route::McpAdd),
+    ("/api/environments/mcp/remove", Route::McpRemove),
     ("/api/agents/rename", Route::AgentRename),
     ("/api/tasks/mr", Route::TaskMr),
     ("/api/tasks/dispatch", Route::TaskDispatch),

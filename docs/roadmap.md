@@ -51,6 +51,7 @@
     - 限制：擋不住 WebUI 被攻破與執行中的 daemon 被攻破
 - **主機 MCP**：給使用者自己的 Claude，只開放唯讀與「請求」類的 tool
     - 核准仍在 CLI 或網頁
+- **MCP Server**：在容器內執行的 (stdio)；OAuth 的登入資料依 Environment 分開
 - **更多 connector**：Slack、webhook，以及 GitLab 的 reaction 與處理結果通知
 - **oberon 寫入範圍**：不再讓 oberon 掛整個 workspace
 - **egress body 稽核**：Ariel 以 `ssl_bump` 與 ICAP 記錄 request header 與 body

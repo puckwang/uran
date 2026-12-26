@@ -152,8 +152,18 @@ impl Change<'_> {
     }
 }
 
-/// 從 `cfg` 移除；沒有這一個時為錯誤
+/// 從 `cfg` 移除；沒有這一個，或還有 MCP Server 在用時為錯誤
 fn take(cfg: &mut Config, env: &str, name: &str) -> Result<()> {
+    // MCP Server 用它登入：先移除 Server，不留下登入不了的
+    if let Some((server, _)) = cfg
+        .environments
+        .get(env)
+        .and_then(|e| e.mcp.iter().find(|(_, s)| s.secret.as_deref() == Some(name)))
+    {
+        return Err(Error::new(format!(
+            "the MCP server {server} of {env} signs in with {name}; remove the server first"
+        )));
+    }
     match cfg.environments.get_mut(env).and_then(|e| e.secrets.remove(name)) {
         Some(_) => Ok(()),
         None => Err(Error::new(format!("no secret {name} in {env}"))),

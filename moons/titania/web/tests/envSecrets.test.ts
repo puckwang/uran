@@ -27,7 +27,7 @@ describe("環境的 Secret", () => {
   });
 
   it("Agent 換到有 Secret 的環境要確認", () => {
-    const env = (name: string, secrets = have) => ({ name, secrets, ssh: [], domains_mode: "inherit", domains: [], packages_mode: "inherit", npm: [], nuget: [], pypi: [] });
+    const env = (name: string, secrets = have) => ({ name, secrets, mcp: [], ssh: [], domains_mode: "inherit", domains: [], packages_mode: "inherit", npm: [], nuget: [], pypi: [] });
     expect(moveWidens(env("a"), env("b"))).toEqual(["Agent 的 Secret SENTRY_TOKEN"]);
     expect(moveWidens(env("a"), env("a"))).toEqual([]);
     expect(moveWidens(env("a"), env("b", []))).toEqual([]);

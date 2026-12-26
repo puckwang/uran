@@ -17,6 +17,7 @@
     - 存著的 PAT 不會自動刪除，`uran start` 與「設定 → Secret」會提醒。以 `uran secret unset github` 移除，並到 GitHub 撤銷
 
 ### Added
+- Agent 可以使用外部的 MCP Server (HTTPS)：在環境頁的「MCP Server」或以 `uran env mcp add` 新增，再到 Agent 頁勾選。以「Agent 的 Secret」中的 token 登入，或用 `uran env mcp login` 以 OAuth 登入；下一個回合生效，不重啟。見 [docs/mcp-servers.md](docs/mcp-servers.md)
 - 主對話可以把你說的話原文轉給 Thread (`quote`)，不必重打；Thread 把原文當成你的指示
 - 主對話直接顯示 Thread 的最後一則回覆，不必等 Agent 轉述
 - Agent 可以用 `tune_self` 調整自己的 `effort` (`low`、`medium`、`high`)
@@ -71,6 +72,7 @@
     - 像亂數的 token 只印出一段 (連續 8 個英數字) 也換掉
     - 插入空白或換行、`xxd` 與 `od` 的版面、`\xNN`、大小寫轉換、反轉、base32 等也換掉
 - push 與留言的秘密掃描也認得 `user:token` 的 base64，與像亂數的 token 連續 20 個字元以上
+- 加入含 MCP server 的 plugin 時，提示它不會載入，要另外新增 (之前也不會載入，但沒有說明)
 
 ### Fixed
 - 轉送的網頁要載入很多小檔案時很慢 (實測 402 個檔案由 3.2 秒降到 0.5 秒)

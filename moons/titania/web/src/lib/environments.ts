@@ -1,6 +1,7 @@
 // 環境的清單 (網域、套件) 與全域白名單的關係：放寬的比較、加入全域白名單對哪些環境沒有作用；純函式 (可單元測試)
 
 import { ECOSYSTEMS, type Ecosystem, type EnvironmentView, type LearnCandidate, type NetworkEntry } from "../api/types";
+import { mcpHosts } from "./envMcp";
 import { splitPort } from "./validate";
 
 export type EnvLists = Pick<EnvironmentView, "domains_mode" | "domains" | "packages_mode" | Ecosystem>;
@@ -30,7 +31,7 @@ export function wideAdditions(before: EnvLists, after: EnvLists): string[] {
 /** 列出的項目最多幾個 */
 const MAX_LISTED = 5;
 
-type MoveEnv = EnvLists & Pick<EnvironmentView, "name" | "ssh" | "secrets">;
+type MoveEnv = EnvLists & Pick<EnvironmentView, "name" | "ssh" | "secrets" | "mcp">;
 
 /**
  * Agent 從 `from` 換到 `to` 多出來的範圍 (儲存前確認)。前端沒有讀全域白名單，`to` 自己的項目可能已在其中，
@@ -44,6 +45,7 @@ export function moveWidens(from: MoveEnv | undefined, to: MoveEnv | undefined): 
       const more = own(to, k).filter((x) => !own(from, k).includes(x));
       return more.length === 0 ? [] : [`${LABEL[k]} ${more.slice(0, MAX_LISTED).join("、")}${more.length > MAX_LISTED ? ` 等 ${more.length} 個` : ""}`];
     }),
+    ...mcpHosts(to).filter((x) => !mcpHosts(from).includes(x) && !own(from, "domains").some((d) => covers(d, x))).map((x) => `MCP Server 的網域 ${x}`),
     ...sshLogins(to).filter((x) => !sshLogins(from).includes(x)).map((x) => `SSH 登入 ${x}`),
     // 同名的值可能不同：換了環境就列出
     ...(from.name === to.name ? [] : to.secrets.map((s) => `Agent 的 Secret ${s.name}`)),
