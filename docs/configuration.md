@@ -12,7 +12,7 @@
 ├── state/                   Task List tasks.db (0600)、session、daemon 的 log、主機稽核 audit/ 等狀態
 ├── agent/home/              agent 的 home (agent 可寫)
 ├── agent/claude/            agent 的 ~/.claude (agent 可寫：對話紀錄、登入狀態)
-├── agents/<名稱>/           Agent 的 Tool 權限 (agent 唯讀)
+├── agents/<名稱>/           Agent 的 Tool 權限、已核准的檢討 (agent 唯讀)
 ├── environments/<名稱>/     Environment 的 CLAUDE.md 與 settings.json
 ├── claude/                  全域的 Claude 設定 (agent 唯讀)
 ├── handoff/                 Agent 之間交接的檔案 (`<id>/`，只有 core 寫入，agent 唯讀，7 天後刪除)
@@ -334,6 +334,7 @@ flowchart LR
     | `peers` | 布林 | `false` | 同一棵樹的 Thread 可以[互傳訊息](web/threads.md#互傳訊息) |
 
 - `confirm_later` (省略為 `true`)：可以把先做的決定記成[待確認](web/confirmations.md)；`false` 時 tool 不列出，已記下的仍可處理。在 WebUI 的 Agent 頁改，下一個回合生效，兩個方向都不算放寬
+- `retro` (省略為 `true`)：不順的回合後請 Agent 提出[檢討](improve.md#檢討)；`false` 時不請、tool 不列出，已核准的仍會載入。在 WebUI 的 Agent 頁改，下一個回合生效，兩個方向都不算放寬
 - `icon` (預設 無)：WebUI 頭像的圖示，`bot`、`term`、`branch`、`shield`、`doc`、`globe`、`wand`、`chart`、`server`、`key`、`star`、`bolt`、`bug`、`rocket`、`book`、`eye`、`chat`、`home`、`box`、`sun`、`moon`、`tool`、`flow`、`diamond`、`heart`、`flame`、`leaf`、`tree`、`mountain`、`cloud`、`umbrella`、`planet`、`cat`、`paw`、`fish`、`feather`、`ghost`、`smile`、`crown`、`gift`、`cup`、`music`、`headphones`、`gamepad`、`puzzle`、`palette`、`camera`、`bulb`、`flask`、`target`、`compass`、`map`、`anchor`、`flag`、`mail`、`plane` 之一，或 64 個表情符號之一 (清單見 WebUI 的 Agent 頁)；無為名稱的第一個字
 - `color` (預設 無)：WebUI 頭像的顏色，`blue`、`violet`、`fuchsia`、`rose`、`orange`、`amber`、`green`、`teal`、`indigo`、`sky`、`cyan`、`lime`、`pink`、`red`、`brown`、`gray` 之一；無為由名稱決定
 - `icon_only` (預設 `false`)：WebUI 頭像只有圖示上色；`false` 為圓框底色加白色圖示

@@ -320,6 +320,12 @@ pub fn usage_report(
             });
         }
     }
+    let troubles: Vec<Value> = store
+        .troubles(7, Some(agent))?
+        .into_iter()
+        .take(20)
+        .map(|t| json!({"kind": t.fingerprint, "count": t.count}))
+        .collect();
     let entry = cfg.agents.get(agent).cloned().unwrap_or_default();
     Ok(json!({
         "untrusted": true,
@@ -328,6 +334,7 @@ pub fn usage_report(
         "cost_usd": (total_cost * 100.0).round() / 100.0,
         "sessions": sessions,
         "diagnosis": diagnosis,
+        "troubles_7d": troubles,
         "settings": settings_view(&entry),
         "tunes_left_today": (TUNES_PER_DAY - store.self_tunes_since(agent, now - DAY_MS)?).max(0),
         "quota": quota,
@@ -490,18 +497,8 @@ fn has_word(text: &str, word: &str) -> bool {
     })
 }
 
-/// `draft_issue`：清洗後組成預填的 GitHub 網址。含秘密、主機路徑、GitLab 主機名稱或 [`private_names`] 時拒絕 (fail closed)
-pub fn draft_issue(cfg: &Config, secrets: &[String], host_paths: &[String], a: IssueArgs) -> Result<Value> {
-    let clean = |s: &str| -> String { s.chars().filter(|&c| !sanitize::is_unsafe(c) || c == '\n').collect() };
-    let title = clean(a.title.trim()).replace('\n', " ");
-    let body = clean(a.body.trim());
-    if title.is_empty() || title.chars().count() > MAX_ISSUE_TITLE {
-        return Err(Error::new(format!("title must be 1 to {MAX_ISSUE_TITLE} characters")));
-    }
-    if body.is_empty() || body.chars().count() > MAX_ISSUE_BODY {
-        return Err(Error::new(format!("body must be 1 to {MAX_ISSUE_BODY} characters")));
-    }
-    let all = format!("{title}\n{body}");
+/// 可以公開的文字：不含秘密、主機路徑、GitLab 主機與只有這個使用者才有的名稱
+pub fn check_public(cfg: &Config, secrets: &[String], host_paths: &[String], all: &str) -> Result<()> {
     let lower = all.to_lowercase();
     let refused = |why: &str| {
         Err(Error::new(format!(
@@ -509,7 +506,7 @@ pub fn draft_issue(cfg: &Config, secrets: &[String], host_paths: &[String], a: I
         )))
     };
     // 秘密：也比對 %XX 解碼後的文字 (解到不再改變，多重編碼也擋)
-    let mut plain = all.clone();
+    let mut plain = all.to_string();
     loop {
         if sanitize::leaks_secret(&plain, secrets) {
             return refused("a secret");
@@ -541,6 +538,21 @@ pub fn draft_issue(cfg: &Config, secrets: &[String], host_paths: &[String], a: I
             return refused(&format!("{kind} ({name})"));
         }
     }
+    Ok(())
+}
+
+/// `draft_issue`：清洗後組成預填的 GitHub 網址。含秘密、主機路徑、GitLab 主機名稱或 [`private_names`] 時拒絕 (fail closed)
+pub fn draft_issue(cfg: &Config, secrets: &[String], host_paths: &[String], a: IssueArgs) -> Result<Value> {
+    let clean = |s: &str| -> String { s.chars().filter(|&c| !sanitize::is_unsafe(c) || c == '\n').collect() };
+    let title = clean(a.title.trim()).replace('\n', " ");
+    let body = clean(a.body.trim());
+    if title.is_empty() || title.chars().count() > MAX_ISSUE_TITLE {
+        return Err(Error::new(format!("title must be 1 to {MAX_ISSUE_TITLE} characters")));
+    }
+    if body.is_empty() || body.chars().count() > MAX_ISSUE_BODY {
+        return Err(Error::new(format!("body must be 1 to {MAX_ISSUE_BODY} characters")));
+    }
+    check_public(cfg, secrets, host_paths, &format!("{title}\n{body}"))?;
     let body = format!("{body}\n\n---\n_Drafted by a uran agent; reviewed and submitted by the user._");
     let url = format!(
         "https://github.com/{ISSUE_REPO}/issues/new?title={}&body={}",
@@ -762,6 +774,10 @@ mod tests {
         assert!(ok(&"t".repeat(MAX_ISSUE_TITLE + 1), "x").is_err());
         assert!(ok("x", &"b".repeat(MAX_ISSUE_BODY + 1)).is_err());
         assert!(ok("x", &"字".repeat(MAX_ISSUE_BODY)).is_err(), "url too long");
+        // 只檢查內容時不看網址的長度
+        let long = "字".repeat(MAX_ISSUE_BODY);
+        assert!(check_public(&cfg, &secrets, &paths, &long).is_ok());
+        assert!(check_public(&cfg, &secrets, &paths, &format!("{long} s3cr3t-token-value")).is_err());
         let v = ok("a\u{202e}b\u{200b}", "c").unwrap();
         assert!(v["url"].as_str().unwrap().contains("title=ab&"));
     }

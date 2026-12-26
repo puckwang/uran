@@ -6,9 +6,10 @@ import { AGENT_COLOR_LABEL, AGENT_COLORS, AGENT_EMOJI, AGENT_EMOJI_LABEL, AGENT_
 import { formatUsd } from "../lib/board";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "../api/client";
-import { type AgentDetail, type Conduct, type AgentFileSaved, type ChatList, type AgentFileKind, type AgentUsage, type AgentView, type AutoStatusView, type HookUsage, type EnvironmentView, type RemoteView, type SystemView, type UsageView } from "../api/types";
+import { type AgentDetail, type Conduct, type AgentFileSaved, type ChatList, type AgentFileKind, type AgentUsage, type AgentView, type LessonView, type AutoStatusView, type HookUsage, type EnvironmentView, type RemoteView, type SystemView, type UsageView } from "../api/types";
 import { BarCell, UsagePie } from "../components/Charts";
 import { ClaudeLayers } from "../components/ClaudeLayers";
+import { Icon } from "../components/Icon";
 import { ClashConfirm, StaleNote, type Clash } from "../components/Conflict";
 import { RenameDialog } from "../components/RenameDialog";
 import { POLL, useOverview } from "../components/OverviewContext";
@@ -452,6 +453,7 @@ const LIMITS_HELP = "整棵樹：主對話之下所有層合計。其他三項�
 const HANDOFF_HELP = "這個 Agent 可以把自己資料夾的檔案複製給勾選的 Agent，不再問你。對方只能讀，7 天後刪除。\n檔案可能夾帶誘導 Agent 的文字，只勾需要的對象。\n含秘密或 Claude 設定的檔案不能交接；處理過不受信任任務的對話也不能。下一個 session 生效。";
 const PEERS_HELP = "同一段主對話下的 Thread 可以直接傳訊息，閒置的會被叫醒。\n處理過不受信任任務的 Thread 不能傳也不能收。";
 
+const RETRO_HELP = "回合中失敗多次、被拒絕或用了很多 token 時，請 Agent 寫下之後怎麼避免，在對話中請你核准。預設開啟。\n每回合最多問一次，會多用一點 token。關閉後，已核准的仍會讀到。";
 const CONFIRM_LATER_HELP = "Agent 遇到之後改得回來的決定，先做並記一筆，你再到頂列的「待確認」回答。";
 
 /** Agent 的設定：基本資料、模式、執行、Context、Tool 五個區塊共用一張表單，由底部的「儲存 Agent 設定」送出 (換區塊不會丟掉修改)。
@@ -610,6 +612,9 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved, onRe
           <Field label={agentFieldLabel("confirm_later")} help={CONFIRM_LATER_HELP} htmlFor="ag-confirm-later">
             <Switch label={agentFieldLabel("confirm_later")} checked={f.confirm_later} onChange={set("confirm_later")} />
           </Field>
+          <Field label={agentFieldLabel("retro")} help={RETRO_HELP} htmlFor="ag-retro">
+            <Switch label={agentFieldLabel("retro")} checked={f.retro} onChange={set("retro")} />
+          </Field>
           <SelectField name="quota_resume" label={agentFieldLabel("quota_resume")} value={f.quota_resume} options={withCurrent(Object.entries(QUOTA_RESUME_LABEL).map(([value, label]) => ({ value, label })), f.quota_resume)} onChange={set("quota_resume")} help={"訂閱配額用完而中斷時，在重置後 1 分鐘接著做，同一段對話最多 3 次；或只在對話中通知。\nAgent 也可以在快用完時自己預約。在終端機開的 session 不受影響。"} />
         </div>
       </section>
@@ -723,6 +728,62 @@ export function notLoaded(text: string): string | null {
 }
 
 /** Agent 的 CLAUDE.md 或 Tool 權限 (整個檔案)；`loaded` 是讀到這份內容的那次讀取 (每次重新讀取都是新的物件)，`loadedAt` 是它開始讀取的時間 */
+/** 超過這麼多字時提醒整理：每個 session 都會讀全部 (同 core 的 LONG_LESSONS) */
+const LONG_LESSONS = 4000;
+const LESSONS_HELP = "Agent 從不順的回合學到、你核准過的作法。這個 Agent 的每個新 session 都會讀到。";
+
+/** 核准過的檢討：檢視與移除；一則都沒有時不顯示 */
+function AgentLessons({ name, lessons, onRemoved }: { name: string; lessons: readonly LessonView[]; onRemoved: () => void }) {
+  const act = useAction();
+  const [asking, setAsking] = useState<LessonView | null>(null);
+  if (lessons.length === 0) return null;
+  const size = lessons.reduce((n, l) => n + [...l.lesson].length, 0);
+  return (
+    <section className="dsec" aria-label="自我檢討">
+      <h2 className="ag-h">
+        自我檢討 <span className="ag-h-n">{lessons.length}</span> <InfoTip id="ag-lessons-help" text={LESSONS_HELP} label="自我檢討的說明" />
+      </h2>
+      {size > LONG_LESSONS && (
+        <p className="ag-lessons-long" role="note">
+          共 {size.toLocaleString("en-US")} 個字，每個 session 都會讀：建議移除用不到的，或整理到 CLAUDE.md
+        </p>
+      )}
+      {act.error && <InlineError error={act.error} />}
+      <ul className="ag-lessons">
+        {lessons.map((l) => (
+          <li key={l.id}>
+            <div>
+              <Txt value={l.lesson} />
+              <span className="dim">
+                原因：<Txt value={l.reason} />
+              </span>
+            </div>
+            <button type="button" className="icon-btn" aria-label={`移除 ${clean(l.lesson)}`} title="移除" disabled={act.busy} onClick={() => setAsking(l)}>
+              <Icon name="x" />
+            </button>
+          </li>
+        ))}
+      </ul>
+      <Confirm
+        message={asking && clean(asking.lesson)}
+        facts={[["移除後", "新的 session 不會再讀到，無法復原"]]}
+        title="移除這則檢討"
+        confirmLabel="移除"
+        danger
+        onCancel={() => setAsking(null)}
+        onConfirm={() => {
+          const id = asking!.id;
+          setAsking(null);
+          void act.run(async () => {
+            await api("/api/agents/lesson-remove", { method: "POST", body: { name, id } });
+            onRemoved();
+          });
+        }}
+      />
+    </section>
+  );
+}
+
 function AgentFile({ name, file, text, base, loaded, loadedAt, onSaved }: { name: string; file: AgentFileKind; text: string; base: string; loaded: object; loadedAt: number; onSaved: () => void }) {
   const [draft, setDraft] = useState(text);
   // 草稿的起點 (內容與 SHA-256)：沒有未儲存的修改時跟著重新讀到的檔案；有草稿時保留草稿與原本的基準，
@@ -1012,6 +1073,7 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
             {d && (
               <div id="ag-sec-claude" tabIndex={-1} className="ag-files" hidden={section !== "claude"}>
                 <AgentFile name={name} file="memory" text={d.memory} base={d.memory_sha256} loaded={d} loadedAt={detail.at} onSaved={detail.reload} />
+                <AgentLessons name={name} lessons={d.lessons ?? []} onRemoved={detail.reload} />
               </div>
             )}
             {d && section === "usage" && <HookUsageSection usage={d.usage} />}

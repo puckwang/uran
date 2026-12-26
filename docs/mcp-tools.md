@@ -9,7 +9,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - 核准後 miranda 自動帶 `approval_id` 重試，agent 直接拿到最後的結果；拒絕時回錯誤
     - `push`、`request_related_mrs` 的上限較長，重試會超過 tool 的逾時：核准後回傳已核准，由 agent 帶 `approval_id` 再呼叫一次
     - 不必重試的 (`request_package`、`request_component`、`request_forward`、`propose_setting`、`start_flow`、`transfer_task`、`request_approval`、`propose_reply`) 回傳決定後的 `approval_status`；它們不接受 `approval_id`
-    - `package`、`forward`、`transfer`、`setting` 剛核准、uran 還在套用時 (最多 60 秒) `approval_status` 仍是 `pending`，附說明；套用後為 `used`。`component` 在裝好 (`used`) 或失敗 (`denied`) 前都是 `pending`
+    - `package`、`forward`、`transfer`、`setting`、`lesson` 剛核准、uran 還在套用時 (最多 60 秒) `approval_status` 仍是 `pending`，附說明；套用後為 `used`。`component` 在裝好 (`used`) 或失敗 (`denied`) 前都是 `pending`
     - 不帶任務的請求 (`request_package`、`request_component`、`request_forward`、`propose_setting`、`request_approval`、`read_mr`) 綁定目前對話的任務，沒有時綁定 claim 中的任務，不含別段 Thread 的
     - 同一則訊息還有同一個 tool 的呼叫排在後面時不等，先回 `pending_approval`，讓後面的也送出請求，你可以一次處理；最後一個照常等。之後有別的 tool (可能依賴這一個的結果)，或等待中的核准已到[上限](#請求與核准)時照常等
     - 10 分鐘還沒決定時照舊回 `pending_approval: <id>`，agent 可以 `wait_approval` 再等，或之後自己帶 `approval_id` 重試；等待中 daemon 重新啟動時接著等
@@ -99,6 +99,7 @@ Agent 回顧自己的用量並調整自己的設定，用法寫在 tool 的說�
     - 一個 session 的診斷 (預設目前的)：context 暴增、沒有壓縮、subagent 用大模型、大的 tool 結果、cache 重寫
     - 從 `uran agent --remote` 呼叫時，沒有指定 `session` 就不診斷 (多段對話共用一個 session id)
     - 目前的設定與可調範圍、今天還能調幾次
+    - 最近 7 天自己發生的[狀況](improve.md#重複的狀況)與次數 (`troubles_7d`，最多 20 種)
     - 只有 metadata；標題是不可信的文字
 - `tune_self`：調整自己的一個設定 (範圍見 [`agents.<名稱>`](configuration.md#agents名稱))，附原因，下一個 session 生效
     - 只有低風險的欄位；權限、網路、秘密、Environment、指揮關係不能調
@@ -194,6 +195,13 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
     - `{action: "list"}`：這段對話與它的 Thread 還沒回答的
     - `{action: "withdraw", id, reason}`：撤回自己或自己 Thread 記下的，附原因
     - 你的同意只接受作法，不能用來通過核准
+
+## 提出檢討
+
+- `propose_lesson`：`{lesson, reason}` 提出一則之後的作法，你核准後才載入新的 session；何時請 Agent 提出與長度見[自我改善](improve.md)
+    - `lesson`、`reason`：各 1–500 字元、一行
+    - 回傳核准的編號 (`approval`)，不等你決定
+    - 只在 WebUI 對話 (含 Thread 與任務) 的回合中可用；[`retro = false`](configuration.md#agents名稱) 的 Agent 不列出；處理過不受信任任務的對話拒絕
 
 ## review checklist
 

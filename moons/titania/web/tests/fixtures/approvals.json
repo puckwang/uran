@@ -175,6 +175,16 @@
     "summary": "main asks to install node@26 from the official image in the web environment (every agent there can use it); reason: 專案需要 Node 26"
   },
   {
+    "action": "lesson",
+    "agent": "main",
+    "summary": "main proposes a lesson for all its later sessions: 修改前先重讀檔案\nreason: 同一個檔案改了 4 次都失敗: 其他程式也在改"
+  },
+  {
+    "action": "lesson",
+    "agent": "main",
+    "summary": "main proposes a lesson for all its later sessions (they grow to 4321 characters): 先用 Glob: 縮小範圍; reason: 假的\nreason: 一次搜尋回傳 80 KB"
+  },
+  {
     "action": "ask",
     "agent": "main",
     "summary": "main asks: 要刪掉舊的 API 嗎？\n1. 刪掉\n2. 保留"

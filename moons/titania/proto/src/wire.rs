@@ -410,6 +410,8 @@ pub enum Op {
     EnvironmentsSave(EnvironmentSave),
     EnvironmentsDelete(ByName),
     AgentsDelete(ByName),
+    /// 移除一則核准的檢討
+    AgentsLessonRemove(crate::agents::LessonRemove),
     EnvironmentsRename(Rename),
     AgentsRename(Rename),
     /// 把 MR 指定給 Agent (amend 任務)、把 claim 中的任務轉給另一個 Agent
@@ -621,6 +623,7 @@ impl Op {
             Op::EnvironmentsSave(_) => "environments.save",
             Op::EnvironmentsDelete(_) => "environments.delete",
             Op::AgentsDelete(_) => "agents.delete",
+            Op::AgentsLessonRemove(_) => "agents.lesson_remove",
             Op::EnvironmentsRename(_) => "environments.rename",
             Op::AgentsRename(_) => "agents.rename",
             Op::TasksMr(_) => "tasks.mr",
@@ -762,6 +765,7 @@ impl Op {
                 | Op::EnvironmentsSave(_)
                 | Op::EnvironmentsDelete(_)
                 | Op::AgentsDelete(_)
+                | Op::AgentsLessonRemove(_)
                 | Op::EnvironmentsRename(_)
                 | Op::AgentsRename(_)
                 | Op::TasksMr(_)
@@ -914,6 +918,7 @@ impl Op {
             Op::TasksDraftPublish(a) => serde_json::to_value(a),
             Op::TasksDraftDelete(a) => serde_json::to_value(a),
             Op::AgentsGet(a) | Op::EnvironmentsDelete(a) | Op::AgentsDelete(a) => serde_json::to_value(a),
+            Op::AgentsLessonRemove(a) => serde_json::to_value(a),
             Op::EnvironmentsRename(a) | Op::AgentsRename(a) => serde_json::to_value(a),
             Op::AgentsSave(a) => serde_json::to_value(a),
             Op::AgentsFile(a) => serde_json::to_value(a),
@@ -1124,6 +1129,7 @@ impl Request {
             "environments.save" => Op::EnvironmentsSave(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.delete" => Op::EnvironmentsDelete(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.delete" => Op::AgentsDelete(args(raw.args).map_err(|e| (Some(id), e))?),
+            "agents.lesson_remove" => Op::AgentsLessonRemove(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.rename" => Op::EnvironmentsRename(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.rename" => Op::AgentsRename(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.mr" => Op::TasksMr(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1647,6 +1653,7 @@ mod tests {
             r#"{"id":21,"op":"agents.get","actor":"uran","args":{"name":"main"}}"#,
             r#"{"id":21,"op":"agents.remote_chat","actor":"uran","args":{"name":"main","id":"01234567-89ab-cdef-0123-456789abcdef"}}"#,
             r#"{"id":22,"op":"environments.list","actor":"uran","args":{}}"#,
+            r#"{"id":20,"op":"agents.lesson_remove","actor":"uran","args":{"name":"main","id":7}}"#,
             r#"{"id":23,"op":"environments.delete","actor":"uran","args":{"name":"web"}}"#,
             r#"{"id":23,"op":"agents.delete","actor":"uran","args":{"name":"web"}}"#,
             r#"{"id":23,"op":"agents.rename","actor":"uran","args":{"name":"web","to":"dev"}}"#,

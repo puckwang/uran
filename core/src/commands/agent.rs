@@ -738,6 +738,7 @@ pub fn remove_agent(
         .and_then(|()| store.chats_close_agent(name))
         .and_then(|_| store.schedules_pause_agent(name, "its agent was deleted"))
         .and_then(|()| store.handoffs_forget(name))
+        .and_then(|()| store.lessons_forget(name))
     {
         cfg.save(home)?;
         return Err(e);

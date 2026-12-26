@@ -151,6 +151,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
     - 交接檔案：可以把檔案交給誰 (不行、勾選的、全部，最多 16 個)，見 [`handoff_to`](../configuration.md#agents名稱)。多了對象時先確認，稽核記 `loosening`；只在改過時送出
 - 基本資料、模式、執行、Context、Tool 共用一個「儲存 Agent 設定」。
 - 編輯 `/workspace/<agent>/CLAUDE.md` 與 Tool 權限 `settings.json`。儲存時帶開頁時內容的 SHA-256；之後檔案被改過 (例如 Agent 自己修改) 就拒絕，不蓋掉別人的修改。
+- 自我檢討：在 CLAUDE.md 區塊下方列出你核准過的[檢討](../improve.md#檢討)與原因，可以移除 (先確認)；一則都沒有時不顯示。超過 4,000 字時提醒整理。
 - 打開頁面不啟動 Environment 的容器：容器沒在執行或被誘餌鎖住時，`CLAUDE.md` 顯示原因並停用編輯，開始 session 後重新整理才看得到內容；編輯到一半時停止的，草稿留著，照常可以儲存；其他設定照常顯示。
 - 用量：近 7 天各 model 的 token、各 tool 與 skill 的次數。近 24 小時有超過 2 分鐘的任務回合卻沒有回報時，警示 hook 可能無效。
 - 新對話：開一段[對話](#對話)。

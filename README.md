@@ -57,6 +57,7 @@ The documentation under `docs/` is written in Traditional Chinese.
 | Designing multi-agent flows | [Flows](docs/web/flows.md) |
 | Running work on a schedule | [Schedules](docs/web/schedules.md) |
 | Reviewing decisions the agent made on its own | [Confirmations](docs/web/confirmations.md) |
+| What agents learned from rough turns, and repeated problems | [Self-improvement](docs/improve.md) |
 | Letting agents clone, push and open PRs on GitHub without a token | [GitHub](docs/github/README.md), [Create the GitHub App](docs/github/README.md#建立-github-app) |
 | Letting agents handle GitLab MRs and issues | [GitLab](docs/gitlab/README.md), [Create the bot token](docs/gitlab/README.md#建立-bot-token) |
 | What agents can do through MCP, and what needs your approval | [MCP tools](docs/mcp-tools.md) |

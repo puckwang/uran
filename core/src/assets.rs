@@ -62,6 +62,7 @@ pub const ASSETS: &[Asset] = &[
     asset!("config/allowlist-components.txt"),
     asset!("config/hooks/report"),
     asset!("config/hooks/inbox"),
+    asset!("config/hooks/lessons"),
     asset!("config/hooks/decoy-watch.py"),
     asset!("config/hooks/bash-rules.py"),
     asset!("config/hooks/package-denied.py"),

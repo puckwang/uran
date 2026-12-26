@@ -52,6 +52,8 @@ pub mod flows;
 pub mod gitlab_watch;
 #[path = "handoffs.rs"]
 pub mod handoffs;
+#[path = "improve.rs"]
+pub mod improve;
 #[path = "quota_waits.rs"]
 pub mod quota_waits;
 #[path = "schedules.rs"]
@@ -1110,6 +1112,9 @@ impl Store {
             end()?
         };
         self.event(id, agent, status.as_str())?;
+        if status == Status::Failed {
+            self.incident_logged("task:failed", agent);
+        }
         self.revoked_event("uran", revoked)
     }
 
@@ -1609,6 +1614,8 @@ impl Store {
             exec("UPDATE handoffs SET to_agent = ?2 WHERE to_agent = ?1")?;
             exec("UPDATE confirmations SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE confirmations SET origin = ?2 WHERE origin = ?1")?;
+            exec("UPDATE incidents SET agent = ?2 WHERE agent = ?1")?;
+            exec("UPDATE lessons SET agent = ?2 WHERE agent = ?1")?;
             let ids: Vec<i64> = {
                 let mut q = self
                     .conn
@@ -2264,9 +2271,21 @@ impl Store {
                 .map_err(|e| self.db(e))
         };
         if any(due, p)? {
+            // 沒有回答的記一筆狀況；和更新在同一個指令，兩個程序同時檢查也只記一次
+            let waited: Vec<(String, String)> = self
+                .conn
+                .prepare(
+                    "UPDATE approvals SET status = 'expired' WHERE status = 'pending' AND expires_ms < ?1
+                     RETURNING agent, action",
+                )
+                .and_then(|mut q| q.query_map([now_ms], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+                .map_err(|e| self.db(e))?;
             self.conn
                 .execute(&format!("UPDATE approvals SET status = 'expired' WHERE {due}"), p)
                 .map_err(|e| self.db(e))?;
+            for (agent, action) in waited {
+                self.approval_incident(&agent, &action, "expired");
+            }
         }
         // 已結束超過保留天數的刪除 (任務仍在進行中的保留：例如保留中任務的大 MR 確認)；提問核准後不會用掉，也算已結束
         let old = now_ms - APPROVAL_KEEP_DAYS * time::DAY_MS;
@@ -2527,16 +2546,18 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
-    /// 這個 session 請求的核准：(id, action, status, decided_ms)，依 id
+    /// 這個 session 請求的核准：(id, action, status, decided_ms)，依 id。
+    /// 檢討 (`lesson`) 不列：Agent 不等它，決定後也不接續對話
     pub fn approvals_of_session(&self, agent: &str, session: &str) -> Result<Vec<SessionApproval>> {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, action, status, decided_ms FROM approvals WHERE agent = ?1 AND session = ?2 ORDER BY id",
+                "SELECT id, action, status, decided_ms FROM approvals WHERE agent = ?1 AND session = ?2 AND action != ?3
+                 ORDER BY id",
             )
             .map_err(|e| self.db(e))?;
         let rows = stmt
-            .query_map(params![agent, session], |r| {
+            .query_map(params![agent, session, crate::commands::daemon::LESSON_ACTION], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })
             .map_err(|e| self.db(e))?;
@@ -2597,6 +2618,9 @@ impl Store {
             .conn
             .query_row("SELECT task_id FROM approvals WHERE id = ?1", [id], |r| r.get(0))
             .map_err(|e| self.db(e))?;
+        if !approve && let Some(a) = self.approval(id)? {
+            self.approval_incident(&a.agent, &a.action, "denied");
+        }
         self.event(task, by, &format!("approval_{status} {id}"))
     }
 
@@ -4812,8 +4836,8 @@ mod tests {
     #[test]
     fn ending_a_task_revokes_the_approvals_that_need_it() {
         use crate::commands::daemon::{
-            ASK_ACTION, FLOW_ACTION, FORWARD_ACTION, PACKAGE_ACTION, READ_MR_ACTION, RELATED_ACTION, REPLY_ACTION,
-            SETTING_ACTION, TRANSFER_ACTION,
+            ASK_ACTION, FLOW_ACTION, FORWARD_ACTION, LESSON_ACTION, PACKAGE_ACTION, READ_MR_ACTION, RELATED_ACTION,
+            REPLY_ACTION, SETTING_ACTION, TRANSFER_ACTION,
         };
         let (_t, s) = store();
         for end in [Status::Done, Status::Failed] {
@@ -4835,6 +4859,7 @@ mod tests {
                 FORWARD_ACTION,
                 SETTING_ACTION,
                 FLOW_ACTION,
+                LESSON_ACTION,
                 ASK_ACTION,
             ]
             .map(|a| ask(id, a));

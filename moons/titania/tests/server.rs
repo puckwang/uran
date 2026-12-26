@@ -1385,8 +1385,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 156 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 156, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 157 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 157, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -4597,6 +4597,15 @@ async fn chats_are_strict() {
             r#"{"id":1,"action":"run","action":"remove"}"#.into(),
         ),
         ("/api/schedules/act", r#"{"id":1,"action":"run","agent":"main"}"#.into()),
+        // 移除檢討：Agent 的名稱與正整數的 id，沒有其他欄位
+        ("/api/agents/lesson-remove", r#"{"name":"main"}"#.into()),
+        ("/api/agents/lesson-remove", r#"{"name":"main","id":0}"#.into()),
+        ("/api/agents/lesson-remove", r#"{"name":"../x","id":1}"#.into()),
+        ("/api/agents/lesson-remove", r#"{"name":"main","id":1,"id":2}"#.into()),
+        (
+            "/api/agents/lesson-remove",
+            r#"{"name":"main","id":1,"lesson":"x"}"#.into(),
+        ),
         // 待確認：id 為不重複的正整數，只有定義的動作與欄位；`reopen` 必填
         ("/api/confirmations/act", r#"{"ids":[],"action":"agree"}"#.into()),
         ("/api/confirmations/act", r#"{"ids":[1,1],"action":"agree"}"#.into()),
@@ -4650,6 +4659,7 @@ async fn chats_are_strict() {
         "/api/schedules/act",
         "/api/confirmations/act",
         "/api/confirmations/change",
+        "/api/agents/lesson-remove",
     ] {
         let r = send(h.addr, "GET", path, &l.get(), "").await;
         assert_ne!(r.status, 200, "{path}");
@@ -4683,6 +4693,11 @@ async fn chats_are_strict() {
             "/api/confirmations/act",
             "confirmations.act",
             r#"{"ids":[7,8],"action":"agree"}"#.into(),
+        ),
+        (
+            "/api/agents/lesson-remove",
+            "agents.lesson_remove",
+            r#"{"name":"main","id":7}"#.into(),
         ),
         ("/api/confirmations/change", "confirmations.change", CHANGE.to_string()),
         (

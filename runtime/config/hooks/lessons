@@ -1,0 +1,12 @@
+#!/bin/sh
+# uran：session 開始、清除或壓縮 context 之後 (SessionStart)，把使用者核准的檢討交給 claude (輸出會加進 context)。
+# 檔案由 core 寫入，最多 9,000 字元 (/etc/uran/agents/<名稱>/lessons.md，唯讀掛載)；沒有、不是一般檔案或名稱不合規則時不輸出，一律 exit 0。
+set -u
+LC_ALL=C
+case "${URAN_AGENT:-}" in
+'' | *[!a-z0-9-]*) exit 0 ;;
+esac
+file="/etc/uran/agents/$URAN_AGENT/lessons.md"
+[ -f "$file" ] && [ ! -L "$file" ] || exit 0
+head -c 36000 "$file" 2>/dev/null
+exit 0

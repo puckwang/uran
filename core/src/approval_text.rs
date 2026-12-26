@@ -186,6 +186,14 @@ pub(crate) fn setting(
     )
 }
 
+/// 核准後寫進 Agent 的 `lessons.md`。`size`：檔案變得太大時的字元數
+pub(crate) fn lesson(agent: &str, lesson: &str, reason: &str, size: Option<usize>) -> String {
+    let long = size
+        .map(|n| format!(" (they grow to {n} characters)"))
+        .unwrap_or_default();
+    format!("{agent} proposes a lesson for all its later sessions{long}: {lesson}\nreason: {reason}")
+}
+
 /// 任務在最後 (可以有好幾行)；`agents`：流程裡的 Agent
 pub(crate) fn start_flow(agent: &str, name: &str, steps: usize, agents: &[&str], reason: &str, text: &str) -> String {
     format!(
@@ -565,6 +573,16 @@ mod tests {
                 "component",
                 "main",
                 component("main", "node@26", "web", "專案需要 Node 26"),
+            ),
+            (
+                "lesson",
+                "main",
+                lesson("main", "修改前先重讀檔案", "同一個檔案改了 4 次都失敗: 其他程式也在改", None),
+            ),
+            (
+                "lesson",
+                "main",
+                lesson("main", "先用 Glob: 縮小範圍; reason: 假的", "一次搜尋回傳 80 KB", Some(4321)),
             ),
             ("ask", "main", ask("main", "要刪掉舊的 API 嗎？\n1. 刪掉\n2. 保留")),
             ("reply", "main", reply("main", mr, "\n第一行\n第二行")),

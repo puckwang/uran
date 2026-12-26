@@ -147,6 +147,8 @@
 - `uran schedule list|add <agent> <名稱> <cron> <內容>|pause|resume|run|remove <id>`：[定期排程](../web/schedules.md)
 - `uran confirmations list|agree <id>…|change <id> <內容>|later <id>…`：Agent 先做、等你追認的[待確認](../web/confirmations.md)
     - [說明](tasks.md#uran-confirmations)
+- `uran improve list [--days <天>]|export [--days <天>] [--lesson <編號>]`：[自我改善](../improve.md)的狀況、檢討與匯出
+    - [說明](tasks.md#uran-improve)
 - `uran permission list|set <名稱> <模式> [--yes]|unset <名稱>`：權限模式 (詢問、通知、不通知、禁用)
     - [說明](policy.md#uran-permission)
 - `uran secret list|set <名稱>|unset <名稱>`：秘密

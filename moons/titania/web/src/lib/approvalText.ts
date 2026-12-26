@@ -149,6 +149,12 @@ const BY_AGENT: readonly Rule[] = [
       ],
       body: body("原因", why!),
     })),
+  rule("proposes a lesson for all its later sessions(?: \\(they grow to ([0-9]+) characters\\))?: ([^\\n]*)\\nreason: ([^\\n]*)", (size, lesson, why) =>
+    text("以後都照這條檢討做", {
+      warnings: size === undefined ? [] : [`自我檢討會增加到 ${size} 個字，每個 session 都會讀：建議先整理`],
+      fields: [{ label: "檢討", value: lesson!, written: true }],
+      body: body("原因", why!),
+    })),
   rule(`asks to allow the (npm|nuget|pypi) package ([^ ]+) in (?:the GLOBAL list \\(every environment that inherits it, ${NAME} included\\)|the ${NAME} environment); reason: (.*)`, (eco, name, global, env, why) =>
     text(`允許 ${eco} 套件 ${name}`, {
       pkg: { eco: eco!, name: name! },

@@ -71,6 +71,7 @@ const TOOL: Record<string, string> = {
   request_component: "申請環境元件",
   request_forward: "申請轉送",
   propose_setting: "提出設定變更",
+  propose_lesson: "提出檢討",
   uran_info: "查 uran 的狀態",
   wait_approval: "等待核准",
   fetch_repo: "更新 repo 的 mirror",
@@ -373,6 +374,8 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^the upload area is full \(([0-9]+) of ([0-9]+) MiB, ([0-9]+) files\); .*$/, (m) => `上傳的檔案已滿 (${m[1]} / ${m[2]} MB，${m[3]} 個)：封存不需要的對話後再試`],
   [/^the core daemon is busy; try again$/, () => "core daemon 忙碌中，請再試一次"],
   // 待確認 (confirmations.rs)
+  [/^lesson ([0-9]+) does not exist$/, () => "這則檢討已經移除了：重新整理"],
+  [new RegExp(`^the lessons of ${AGENT} would exceed ([0-9]+) characters; the user must remove some first(?: \\(not approved: approval [0-9]+ is still pending\\))?$`), (m) => `沒有核准：${m[1]} 的自我檢討會超過 ${m[2]} 個字，先到 Agent 頁的 CLAUDE.md 移除幾則`],
   [/^confirmation ([0-9]+) does not exist$/, (m) => `待確認 #${m[1]} 已不存在：重新整理`],
   [/^confirmation ([0-9]+) is (open|sending|later|agreed|changed|withdrawn)$/, (m) => `待確認 #${m[1]} 剛才已變成「${CONFIRM_STATE[m[2]!]}」，沒有套用`],
   [/^confirmation ([0-9]+) changed meanwhile; try again$/, (m) => `待確認 #${m[1]} 剛才有變動，請再試一次`],

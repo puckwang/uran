@@ -942,6 +942,9 @@ pub struct AgentSave {
     /// 可以記下待確認 (`docs/web/confirmations.md`)；省略為保留原值 (新建時為開)
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub confirm_later: Option<bool>,
+    /// 回合不順時請它檢討 (`docs/improve.md`)；省略為保留原值 (新建時為開)
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub retro: Option<bool>,
     /// 配額用完而中斷的回合；省略為保留原值，`null` 為 `auto` ([`QUOTA_RESUME`])
     #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
     pub quota_resume: Option<Option<QuotaResume>>,
@@ -1458,6 +1461,23 @@ fn port<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
 
 // ---------------------------------------------------------------- 結果
 
+/// 一則核准的檢討
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LessonView {
+    pub id: u64,
+    pub lesson: String,
+    pub reason: String,
+}
+
+/// `agents.lesson_remove`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LessonRemove {
+    pub name: Name,
+    pub id: Id,
+}
+
 /// `agents.get`
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -1530,6 +1550,12 @@ pub struct AgentDetail {
     /// 可以記下待確認
     #[serde(default = "yes")]
     pub confirm_later: bool,
+    /// 回合不順時請它檢討
+    #[serde(default = "yes")]
+    pub retro: bool,
+    /// 核准的檢討 (`lessons.md`)
+    #[serde(default)]
+    pub lessons: Vec<LessonView>,
     /// 配額用完而中斷的回合 ([`QUOTA_RESUME`])；`None` 為 `auto`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_resume: Option<String>,

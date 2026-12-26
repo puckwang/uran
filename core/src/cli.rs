@@ -139,6 +139,11 @@ pub enum Command {
         #[command(subcommand)]
         cmd: ConfirmCmd,
     },
+    /// 自我改善：回合中的狀況與核准的檢討，列出、匯出
+    Improve {
+        #[command(subcommand)]
+        cmd: ImproveCmd,
+    },
     /// agent 登記的 repo (push 的依據)：列出與刪除登記
     Repo {
         #[command(subcommand)]
@@ -352,6 +357,23 @@ pub enum ScheduleCmd {
     Run { id: i64 },
     /// 刪除 (稍後喚醒為取消)
     Remove { id: i64 },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum ImproveCmd {
+    /// 列出最近的狀況 (次數多的在前) 與核准的檢討
+    List {
+        #[arg(long, default_value_t = 7, value_parser = clap::value_parser!(u32).range(1..=30))]
+        days: u32,
+    },
+    /// 匯出 JSON 到標準輸出：只有狀況的種類、次數與用量，不含名稱、路徑與對話
+    Export {
+        #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..=30))]
+        days: u32,
+        /// 附上這則檢討的文字 (`uran improve list` 的編號，可重複)
+        #[arg(long = "lesson")]
+        lessons: Vec<i64>,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]

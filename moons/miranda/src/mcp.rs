@@ -129,6 +129,13 @@ struct ProposeSettingArgs {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct ProposeLessonArgs {
+    lesson: String,
+    reason: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct DraftIssueArgs {
     title: String,
     body: String,
@@ -1289,6 +1296,19 @@ pub fn tools() -> Value {
             }
         },
         {
+            "name": "propose_lesson",
+            "description": "Propose one habit for yourself, learned from trouble in your recent work (failed or denied tool calls, wasted context) and useful beyond this task. One plain sentence that says what to do. No project code, names, paths or secrets. The user decides in this chat and you do not wait for it; an approved lesson is loaded in your new sessions. It never grants permission. Do not propose what your instructions already say, and do not repeat a lesson the user turned down.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "lesson": {"type": "string", "minLength": 1, "maxLength": MAX_TUNE_REASON},
+                    "reason": {"type": "string", "minLength": 1, "maxLength": MAX_TUNE_REASON, "description": "what happened"}
+                },
+                "required": ["lesson", "reason"],
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "resume_after_reset",
             "description": "When the subscription quota is nearly used up (usage_report range quota shows the window at 80% or more): schedule this chat to continue automatically after that window resets, then write a short handoff and end the turn. uran resumes this session with a fixed message and your note; the user sees it and can cancel. Once per chat until it resumes. (If a turn is cut off by the limit, uran schedules the resume by itself.)",
             "inputSchema": {
@@ -2428,6 +2448,17 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
             let NoArgs {} = serde_json::from_value(args).map_err(bad)?;
             // 要查容器引擎
             Ok(("uran_info", json!({}), Some(COMMENT_TIMEOUT)))
+        }
+        "propose_lesson" => {
+            let a: ProposeLessonArgs = serde_json::from_value(args).map_err(bad)?;
+            rules(
+                name,
+                &[
+                    text_rule("lesson", a.lesson.as_str(), MAX_TUNE_REASON),
+                    text_rule("reason", a.reason.as_str(), MAX_TUNE_REASON),
+                ],
+            )?;
+            Ok(("propose_lesson", json!(a), None))
         }
         "propose_setting" => {
             let a: ProposeSettingArgs = serde_json::from_value(args).map_err(bad)?;
@@ -3829,6 +3860,7 @@ mod tests {
                 "tune_self",
                 "uran_info",
                 "propose_setting",
+                "propose_lesson",
                 "resume_after_reset",
                 "draft_issue",
                 "spawn_thread",
@@ -5107,6 +5139,11 @@ mod tests {
             r#"{"name":"usage_report","arguments":{"session":"2926DD8C-1234"}}"#,
             r#"{"name":"usage_report","arguments":{"agent":"other"}}"#,
             r#"{"name":"uran_info","arguments":{"environment":"other"}}"#,
+            r#"{"name":"propose_lesson","arguments":{"lesson":"x"}}"#,
+            r#"{"name":"propose_lesson","arguments":{"lesson":"x","reason":"x","approval_id":1}}"#,
+            r#"{"name":"propose_lesson","arguments":{"lesson":" ","reason":"x"}}"#,
+            r#"{"name":"propose_lesson","arguments":{"lesson":"x","reason":"x","agent":"dev"}}"#,
+            r#"{"name":"propose_lesson","arguments":{"lesson":"x","reason":"x","state":"approved"}}"#,
             r#"{"name":"propose_setting","arguments":{"key":"gitlab.enabled","reason":"x"}}"#,
             r#"{"name":"propose_setting","arguments":{"key":"gitlab.enabled","value":true}}"#,
             r#"{"name":"propose_setting","arguments":{"key":"gitlab.enabled","value":true,"reason":" "}}"#,

@@ -1419,6 +1419,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             a.name.as_str(),
             &a.id,
         )?),
+        Op::AgentsLessonRemove(a) => super::improve::remove(ctx, mask, actor, a),
         Op::AgentsDelete(a) => super::web_agents::agent_delete(ctx, actor, a.name.as_str()),
         Op::EnvironmentsRename(a) => super::web_agents::environment_rename(ctx, actor, a),
         Op::AgentsRename(a) => super::web_agents::agent_rename(ctx, actor, a),
@@ -4989,9 +4990,9 @@ mod tests {
         assert_eq!(limits(), (Value::Null, Value::Null));
     }
 
-    /// 待確認的開關：預設開，省略時保留；兩個方向都不是放寬；布林以外的拒絕且設定不變
+    /// 待確認、檢討的開關：預設開，省略時保留；兩個方向都不是放寬；布林以外的拒絕且設定不變
     #[test]
-    fn agents_save_sets_confirm_later() {
+    fn agents_save_sets_confirm_later_and_retro() {
         let (_t, c) = ctx();
         let save = |extra: Value| {
             let mut args = json!({"name": "lead", "environment": "default", "model": null, "permission_mode": null,
@@ -5005,27 +5006,24 @@ mod tests {
             )["ok"]
                 .clone()
         };
-        let on = || {
-            call(
-                &c,
-                r#"{"id":2,"op":"agents.get","actor":"uran","args":{"name":"lead"}}"#,
-            )["result"]["confirm_later"]
-                .clone()
-        };
+        let get = r#"{"id":2,"op":"agents.get","actor":"uran","args":{"name":"lead"}}"#;
+        let on = |key: &str| call(&c, get)["result"][key].clone();
         for (args, want) in [
-            (json!({}), true),
-            (json!({"confirm_later": false}), false),
-            (json!({"model": "opus"}), false),
-            (json!({"confirm_later": true}), true),
+            (json!({}), [true, true]),
+            (json!({"confirm_later": false}), [false, true]),
+            (json!({"retro": false}), [false, false]),
+            (json!({"model": "opus"}), [false, false]),
+            (json!({"confirm_later": true, "retro": true}), [true, true]),
         ] {
             assert_eq!(save(args.clone()), true, "{args}");
-            assert_eq!(on(), want, "{args}");
+            assert_eq!([on("confirm_later"), on("retro")], want, "{args}");
         }
         assert!(!audit_lines(&c).contains(r#""loosening":true"#));
         for bad in [json!("false"), json!(0), json!([])] {
             assert_eq!(save(json!({"confirm_later": bad})), false, "{bad}");
+            assert_eq!(save(json!({"retro": bad})), false, "{bad}");
         }
-        assert_eq!(on(), true);
+        assert_eq!([on("confirm_later"), on("retro")], [true, true]);
     }
 
     /// 頭像的顏色與樣式：省略保留，null 回到由名稱決定；清單外的拒絕且設定不變；都不是放寬

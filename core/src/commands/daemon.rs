@@ -4035,6 +4035,10 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             let NoArgs {} = args(req.args)?;
             super::uran_skill::info(store, env, agent, &req.session, req.source.as_deref())
         }
+        // 自我改善 (commands/improve.rs)
+        "propose_lesson" => {
+            super::improve::propose(store, env, agent, &req.session, req.source.as_deref(), args(req.args)?)
+        }
         "propose_setting" => {
             super::uran_skill::propose(store, env, agent, &req.session, req.source.as_deref(), args(req.args)?)
         }
@@ -4467,6 +4471,8 @@ pub const FORWARD_ACTION: &str = "forward";
 pub const SETTING_ACTION: &str = "setting";
 /// `start_flow` 的核准 (detail：JSON，見 [`super::flows`])；一律由使用者決定
 pub const FLOW_ACTION: &str = "flow";
+/// `propose_lesson` 的核准 (detail：JSON，見 [`super::improve`])；一律由使用者決定
+pub const LESSON_ACTION: &str = "lesson";
 /// `request_approval` 的核准：只代表使用者同意，不執行任何操作 (沒有任何 op 以它為憑據)
 pub const ASK_ACTION: &str = "ask";
 /// 相關 MR、套件請求的原因、提問的字元數上限
@@ -7438,7 +7444,7 @@ pub(super) fn daemon_secrets(
 }
 
 /// 給 agent 的錯誤訊息中不可出現的主機路徑：資料目錄、`$HOME` 與 workspace (可能不在 `$HOME` 底下)。`/` 不算 (太廣)。
-fn host_paths(ctx: &Context) -> Vec<String> {
+pub(super) fn host_paths(ctx: &Context) -> Vec<String> {
     [
         Some(ctx.home.root.clone()),
         crate::home::user_home().ok(),
@@ -13521,10 +13527,17 @@ mod tests {
         assert!(r["error"].as_str().unwrap().contains("at most 10"), "{r}");
         assert_eq!(s.self_tunes_since("dev", 0).unwrap(), 10);
         assert_eq!(s.self_tunes_since("other", 0).unwrap(), 0);
-        // usage_report：自己的設定與剩餘次數；別人的 session 拒絕
+        // usage_report：自己的設定、剩餘次數與最近的狀況；別人的 session 拒絕
+        for (fp, agent) in [("tool:Edit:no_match", "dev"), ("tool:Bash:timeout", "other")] {
+            s.incident_add(fp, agent).unwrap();
+        }
         let r = call("dev", None, "usage_report", json!({"range": "24h"}));
         assert_eq!(r["result"]["settings"]["compact_tokens"]["value"], 150_000, "{r}");
         assert_eq!(r["result"]["tunes_left_today"], 0);
+        assert_eq!(
+            r["result"]["troubles_7d"],
+            json!([{"kind": "tool:Edit:no_match", "count": 1}])
+        );
         assert!(call("dev", None, "usage_report", json!({"range": "1y"}))["error"].is_string());
         assert!(call("dev", None, "usage_report", json!({"session": "0123456789abcdef"}))["error"].is_string());
         // `--remote` 的多段對話共用一個 session：不猜要診斷哪一段；其他 session 照常

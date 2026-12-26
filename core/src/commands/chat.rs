@@ -20,7 +20,7 @@ use uran_web_proto::chats::{ChatEvent, ChatView, PermitView};
 
 use super::interject::Offer;
 use super::web::Masker;
-use super::{Context, agent, chat_images};
+use super::{Context, agent, chat_images, improve};
 
 use crate::config::Config;
 use crate::error::{Error, Result};
@@ -44,7 +44,7 @@ pub const QUESTION_SHOWN: &str = "The question and its options are now shown to 
 /// 權限詢問等待回答的時間：超過視為拒絕
 pub const PERMIT_MS: i64 = 10 * 60_000;
 /// 逾時的權限詢問給 agent 與對話紀錄的說明
-const PERMIT_EXPIRED: &str = "no answer in 10 minutes";
+pub(super) const PERMIT_EXPIRED: &str = "no answer in 10 minutes";
 /// 立即送出中斷了還沒回答的權限詢問 (WebUI 的 `lib/coreText.ts` 依此翻譯)
 const PERMIT_INTERRUPTED: &str = "interrupted by a message sent now";
 /// 每個回合最多留幾個還沒取走的回答 (回合或 tool 被中斷時 miranda 不會再來取；超過時丟掉最舊的)
@@ -144,6 +144,8 @@ struct Input {
     offer: Option<(String, Offer, Instant)>,
     /// 太長而只提醒過 Agent 的排入訊息
     told_long: BTreeSet<i64>,
+    /// 這個回合的失敗與用量 ([`improve`])
+    watch: improve::Watch,
 }
 
 type SharedInput = Arc<Mutex<Input>>;
@@ -167,6 +169,7 @@ impl Input {
             cuts: Vec::new(),
             offer: None,
             told_long: BTreeSet::new(),
+            watch: improve::Watch::default(),
         }))
     }
 
@@ -319,10 +322,12 @@ pub(super) fn offer(store: &Store, home: &Home, cfg: &Config, c: &Chat) -> Resul
         }
         (i.sent.values().copied().collect(), i.told_long.clone())
     };
-    // 收集時不持有 input 的鎖 (會用到 rt)
-    let Some(o) = Offer::collect(store, cfg, c, home, &skip, &mut told) else {
-        return Ok(None);
-    };
+    // 收集時不持有 input 的鎖 (會用到 rt)。沒有訊息時，回合不順就請 Agent 檢討
+    let offer = Offer::collect(store, cfg, c, home, &skip, &mut told).or_else(|| {
+        let about = locked(&input).watch.due(&c.id);
+        (!about.is_empty() && improve::may_ask(store, cfg, c)).then(|| Offer::retro(&c.id, about))
+    });
+    let Some(o) = offer else { return Ok(None) };
     let token = new_uuid()?;
     let text = o.text(&token);
     let mut i = locked(&input);
@@ -804,12 +809,16 @@ fn read_output(home: &Home, c: &Chat, session: &str, images: bool, child: &mut C
                 let mut aborted = false;
                 if !cut {
                     note_calls(&chat, turn, &text);
+                    locked(&input).watch.feed(&text);
                     let heard = after_input(&home, &chat, &input, &text);
                     aborted = heard.aborted;
                     if aborted {
                         drop_asks(&home, &chat);
                     }
                     let mut said: Vec<ChatEvent> = heard.said.iter().map(|t| cleaned_event("user", t)).collect();
+                    if let Some(about) = heard.taken.as_ref().and_then(Offer::retro_about) {
+                        locked(&input).watch.asked(&chat, about);
+                    }
                     said.extend(heard.taken.map(|o| o.delivered(&home, &chat)).unwrap_or_default());
                     if let Err(e) = push(&home, &chat, turn, said) {
                         dlog!("chat {chat}: {}", sanitize::terminal_safe(&e.0));
@@ -967,6 +976,7 @@ pub fn turn_args(
     model: Option<&str>,
     confirm_later: bool,
     replies: bool,
+    retro: bool,
 ) -> Vec<OsString> {
     let mut args: Vec<String> = vec![
         "/usr/bin/timeout".into(),
@@ -1007,6 +1017,9 @@ pub fn turn_args(
     // agents.<名稱>.confirm_later 關閉：tool 不列出，不佔 context
     if !confirm_later {
         off.push(super::confirmations::TOOL);
+    }
+    if !retro {
+        off.push(improve::TOOL);
     }
     args.extend(["--disallowedTools".into(), off.join(",")]);
     // 每個回合的 system prompt 都要相同 (否則 prompt cache 失效)：只看對話本身，不看這個回合。
@@ -1167,6 +1180,7 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>, tail: &str) 
         model.as_deref(),
         a.confirm_later,
         cfg.web.suggest_replies,
+        a.retro,
     );
     let secrets = super::env_secrets::values(&ctx.home, cfg, &chat.environment)?;
     // daemon 啟動後才加入的：回合開始前就遮蔽
@@ -1616,6 +1630,7 @@ pub(super) fn recover(ctx: &Context) -> Result<()> {
             c.turn,
             vec![turn_end("the core daemon restarted during this turn", true)],
         );
+        store.incident_logged("turn:interrupted:daemon_restart", &c.agent);
         super::flows::interrupted(&store, &c.id);
         // Thread：主對話收到失敗的通知
         if let Ok(Some(c)) = store.chat(&c.id) {
@@ -2008,8 +2023,13 @@ fn finish(ctx: &Context, mut l: Live) {
             said: "",
         }
     };
+    let quota = matches!(&end, super::quota_resume::End::Failed { rejected: Some(_), .. });
     super::quota_resume::on_turn_end(ctx, &l.chat, &l.agent, l.turn, l.task, end);
     if let Ok(store) = Store::open(&ctx.home) {
+        let failed = error.as_deref().filter(|_| !quota);
+        locked(&l.input)
+            .watch
+            .record(&store, &l.agent, stopped.as_deref(), failed);
         // 回合中以 `report` 回報 `review_ready`、而且正常結束 (不是被停止)：進入 `review`
         let review = stopped.is_none() && store.chat(&l.chat).ok().flatten().is_some_and(|c| c.review_pending);
         let t = match (&error, review) {
@@ -2874,7 +2894,18 @@ pub(in crate::commands) mod tests {
     #[test]
     fn only_your_own_chats_ask_for_suggested_replies() {
         let has = |c: &Chat, asks: bool, on: bool| {
-            let a = strs(&turn_args(c, "0123456789abcdef", 15, asks, &[], &[], None, true, on));
+            let a = strs(&turn_args(
+                c,
+                "0123456789abcdef",
+                15,
+                asks,
+                &[],
+                &[],
+                None,
+                true,
+                on,
+                true,
+            ));
             a.windows(2).any(|w| w == ["--append-system-prompt", REPLIES_PROMPT])
         };
         for (turn, asks) in [(1, true), (2, true), (3, false)] {
@@ -2908,6 +2939,7 @@ pub(in crate::commands) mod tests {
             None,
             true,
             false,
+            true,
         ));
         // web：時限 300 分鐘，等待最多再不計入 300 分鐘 → 2 × 18000 + 30 秒
         assert_eq!(&first[..5], ["/usr/bin/timeout", "-k", "30s", "36030s", "claude"]);
@@ -2947,6 +2979,7 @@ pub(in crate::commands) mod tests {
             Some("opus"),
             true,
             false,
+            true,
         ));
         // 非 web (Auto)：15 × 60 + 30 秒
         assert_eq!(&later[..5], ["/usr/bin/timeout", "-k", "30s", "930s", "claude"]);
@@ -2978,6 +3011,7 @@ pub(in crate::commands) mod tests {
             None,
             true,
             false,
+            true,
         ));
         assert!(retry.iter().any(|a| a == "--session-id") && !retry.iter().any(|a| a == "--resume"));
         // Thread：WebUI 可回答也關掉選擇題 (主對話只讀得到回覆的文字)
@@ -2994,6 +3028,7 @@ pub(in crate::commands) mod tests {
             None,
             true,
             false,
+            true,
         ));
         assert!(thread.windows(2).any(|w| w
             == [
@@ -4950,6 +4985,7 @@ exit 1"#,
             None,
             true,
             false,
+            true,
         ));
         let turn = args.join(" ");
         let claude = args[args.iter().position(|a| a == "claude").unwrap()..].join(" ");

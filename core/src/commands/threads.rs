@@ -1973,6 +1973,7 @@ pub fn has_peers(store: &Store, cfg: &Config, agent: &str, session: &str) -> boo
 }
 
 /// 還沒送達、現在仍可以收的訊息
+#[derive(Default)]
 pub struct Peers {
     chat: String,
     list: Vec<PeerNote>,

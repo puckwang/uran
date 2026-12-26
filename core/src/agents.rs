@@ -338,6 +338,9 @@ pub struct AgentEntry {
     /// 可以記下待確認 (MCP tool `confirm_later`，`docs/web/confirmations.md`)；`false` 時不列出這個 tool
     #[serde(skip_serializing_if = "is_true")]
     pub confirm_later: bool,
+    /// 回合不順時請它檢討，可以提出 `propose_lesson` (`docs/improve.md`)；`false` 時不列出這個 tool
+    #[serde(skip_serializing_if = "is_true")]
+    pub retro: bool,
     /// 配額用完而中斷的回合 (`docs/tasks.md`「配額用完後續跑」)：`auto` 重置後自動續跑、`notify` 只通知、`off`；
     /// 省略為 `auto`。只有使用者能改 (不在 `tune_self` 的範圍)
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -546,6 +549,7 @@ impl Default for AgentEntry {
             pending_per_action: None,
             notify: None,
             confirm_later: true,
+            retro: true,
             quota_resume: None,
             remote: false,
         }

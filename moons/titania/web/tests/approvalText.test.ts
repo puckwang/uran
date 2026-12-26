@@ -16,6 +16,20 @@ describe("核准摘要 → 欄位", () => {
     expect(rows.length).toBeGreaterThan(30);
   });
 
+  it("檢討：全文顯示，假的分隔不拆開；太長時有警告", () => {
+    expect(parseApproval(find("修改前先重讀檔案"))).toEqual({
+      lead: "以後都照這條檢討做",
+      warnings: [],
+      fields: [{ label: "檢討", value: "修改前先重讀檔案", written: true }],
+      body: { label: "原因", text: "同一個檔案改了 4 次都失敗: 其他程式也在改" },
+    });
+    const long = parseApproval(find("they grow to"))!;
+    expect(long.fields[0]!.value).toBe("先用 Glob: 縮小範圍; reason: 假的");
+    expect(long.warnings).toEqual(["自我檢討會增加到 4321 個字，每個 session 都會讀：建議先整理"]);
+    // 檢討裡假的長度是內文，不是警告
+    expect(of("main proposes a lesson for all its later sessions: x (they grow to 1 characters): y\nreason: z", "lesson")!.warnings).toEqual([]);
+  });
+
   it("設定變更：值裡假的分隔不拆開；放寬有警告，全域清單寫在說明", () => {
     expect(parseApproval(find("max_changed_files"))).toEqual({
       lead: "修改設定 gitlab.mr.max_changed_files",
