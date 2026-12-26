@@ -7462,6 +7462,214 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         end_all(&f, &[&tid, &main.id]);
     }
 
+    /// 主對話回合進行中，Thread 的請求太長 (放不進 hook 一次的上限)：請它結束回合，後面短的通知照常送達。
+    /// 太長而不必決定的 (回報) 不打擾
+    #[test]
+    fn a_long_request_does_not_block_a_working_coordinator() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f = coordinator_fake();
+        approves(&mut f, "main", &["bash"]);
+        let s = Store::open(&f.ctx.home).unwrap();
+        let main = new_chat(&f);
+        turn(&f, &main, "go").unwrap();
+        let ms = session_of(&main.id);
+        let (a, sa) = thread_turn(&f, &s, "main", &ms, "dev");
+        let (b, sb) = thread_turn(&f, &s, "main", &ms, "dev");
+        let mut told = BTreeSet::new();
+        let mut offer = || Offer::collect(&s, &f.cfg, &main, &f.ctx.home, &BTreeSet::new(), &mut told);
+        s.wake_add_shown(&main.id, &"報".repeat(4000), Some(&format!("thread:{b}:review")))
+            .unwrap();
+        assert!(offer().is_none(), "a long report waits for the next turn");
+        let long = format!("echo {} END", "a".repeat(20 * 1024));
+        let big = prompt(&f, "dev", &sa, "Bash", json!({"command": long}));
+        // 喚醒到上限：結束回合也收不到，不打斷
+        s.wake_add(&main.id, "x").unwrap();
+        let (used, _) = s.wakes_pending(&main.id).unwrap().pop().unwrap();
+        s.wakes_delivered(&main.id, &[used], true).unwrap();
+        let mut none_left = f.cfg.clone();
+        none_left.agents.get_mut("main").unwrap().conduct.wakes_per_hour = 1;
+        let o = Offer::collect(
+            &s,
+            &none_left,
+            &main,
+            &f.ctx.home,
+            &BTreeSet::new(),
+            &mut BTreeSet::new(),
+        );
+        assert!(o.is_none());
+        let text = offer().unwrap().text("t");
+        assert!(text.contains("end your turn") && !text.contains(&big), "{text}");
+        assert!(offer().is_none(), "asked to end the turn only once");
+        let small = prompt(&f, "dev", &sb, "Bash", json!({"command": "make"}));
+        let text = offer().unwrap().text("t");
+        assert!(
+            text.contains(&small) && text.contains("Decide each such request"),
+            "{text}"
+        );
+        assert!(!text.contains(&big) && !text.contains("end your turn"), "{text}");
+        // 回合結束後的喚醒附上完整的
+        assert!(threads::pending(&s, &main.id, threads::MAX_PROMPT).1.contains(&long));
+        end_all(&f, &[&a, &b, &main.id]);
+    }
+
+    /// 主對話回合中收到、沒有決定的請求，回合結束後再問一次 (只一次)；這個回合的筆數已滿的也再問。
+    /// 已排定、已決定或 Thread 的回合已結束的不問
+    #[test]
+    fn undecided_requests_are_asked_again_after_the_turn() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f = coordinator_fake();
+        approves(&mut f, "main", &["comment", "bash"]);
+        conduct(&mut f, "main", |c| c.approve_per_turn = 1);
+        let s = Store::open(&f.ctx.home).unwrap();
+        f.cfg.save(&f.ctx.home).unwrap();
+        let main = new_chat(&f);
+        turn(&f, &main, "go").unwrap();
+        let ms = session_of(&main.id);
+        set_turn_model_for_test(&ms, "claude-opus-5-5");
+        let (tid, ts) = thread_turn(&f, &s, "main", &ms, "dev");
+        let ask = |h: &str| {
+            let ap = s.request_approval(0, "dev", "gitlab comment", h, h, "").unwrap();
+            s.approval_set_session(ap, "dev", &ts).unwrap();
+            threads::on_approval(&s, &f.cfg, "dev", &ts, ap);
+            ap
+        };
+        let key = |ap: i64| format!("{{approval_id: {ap},");
+        let notes = || threads::pending(&s, &main.id, threads::MAX_PROMPT).1;
+        let deliver = || {
+            let o = Offer::collect(&s, &f.cfg, &main, &f.ctx.home, &BTreeSet::new(), &mut BTreeSet::new());
+            o.unwrap().delivered(&f.ctx.home, &main.id);
+        };
+        let yes = |ap: i64| {
+            let args = json!({"approval_id": ap, "approve": true});
+            tool_as(&f, &s, "main", &ms, "approve_request", args)
+        };
+        let (first, full, ignored, decided) = (ask("a"), ask("b"), ask("c"), ask("d"));
+        let bash = prompt(&f, "dev", &ts, "Bash", json!({"command": "make"}));
+        deliver();
+        yes(first).unwrap();
+        let e = yes(full).unwrap_err().0;
+        assert!(e.contains("per turn") && e.contains("asks you again"), "{e}");
+        s.decide(decided, false).unwrap();
+        // 回合還在執行：不問
+        threads::ask_again(&s, &f.cfg);
+        assert!(notes().is_empty());
+        stop(&main.id, Some("timed out"));
+        settle(&f, &main.id);
+        threads::ask_again(&s, &f.cfg);
+        let again = notes();
+        for want in [key(full), key(ignored), bash.clone()] {
+            assert_eq!(again.matches(&want).count(), 1, "{want}: {again}");
+        }
+        assert!(
+            !again.contains(&key(first)) && !again.contains(&key(decided)),
+            "{again}"
+        );
+        // 又沒有決定：不再問
+        let (ids, ..) = threads::pending(&s, &main.id, threads::MAX_PROMPT);
+        threads::attached(&s, &main.id, &ids);
+        threads::ask_again(&s, &f.cfg);
+        assert!(notes().is_empty());
+        // 你決定了、Thread 的回合結束了：還沒送達的通知不佔喚醒
+        let (x, y) = (ask("e"), ask("f"));
+        assert!(notes().contains(&key(x)));
+        s.decide(x, true).unwrap();
+        assert!(!notes().contains(&key(x)) && notes().contains(&key(y)));
+        threads::approve_due(&s, &f.ctx.home, &f.cfg, time::now_ms() + 700_000);
+        end_all(&f, &[&tid]);
+        assert!(!notes().contains(&key(y)));
+    }
+
+    /// 你停止了主對話的回合：裡面收到而沒決定的請求不會讓它又開始
+    #[test]
+    fn stopping_the_coordinator_does_not_ask_again() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f = coordinator_fake();
+        approves(&mut f, "main", &["bash"]);
+        let s = Store::open(&f.ctx.home).unwrap();
+        let main = new_chat(&f);
+        turn(&f, &main, "go").unwrap();
+        let ms = session_of(&main.id);
+        let (tid, ts) = thread_turn(&f, &s, "main", &ms, "dev");
+        prompt(&f, "dev", &ts, "Bash", json!({"command": "make"}));
+        let (ids, ..) = threads::pending(&s, &main.id, threads::MAX_PROMPT);
+        threads::attached(&s, &main.id, &ids);
+        stop(&main.id, None);
+        settle(&f, &main.id);
+        threads::ask_again(&s, &f.cfg);
+        assert!(s.wakes_pending(&main.id).unwrap().is_empty());
+        end_all(&f, &[&tid]);
+    }
+
+    /// 主對話想核准而被拒絕：每個請求你收到一次原因 (重試不重複)，稽核也記下；不會因此核准，也不再問。
+    /// 已排定的重複呼叫不算被拒絕
+    #[test]
+    fn a_refused_approval_tells_the_user_why() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f = coordinator_fake();
+        approves(&mut f, "main", &["comment"]);
+        let s = Store::open(&f.ctx.home).unwrap();
+        let main = new_chat(&f);
+        turn(&f, &main, "go").unwrap();
+        let ms = session_of(&main.id);
+        set_turn_model_for_test(&ms, "claude-sonnet-5-5");
+        let (tid, ts) = thread_turn(&f, &s, "main", &ms, "dev");
+        let ap = s.request_approval(0, "dev", "gitlab comment", "h", "x", "").unwrap();
+        s.approval_set_session(ap, "dev", &ts).unwrap();
+        for _ in 0..2 {
+            let args = json!({"approval_id": ap, "approve": true});
+            assert!(tool_as(&f, &s, "main", &ms, "approve_request", args).is_err());
+        }
+        let told: Vec<_> = s
+            .notices(50)
+            .unwrap()
+            .into_iter()
+            .filter(|n| n.kind == "parent")
+            .collect();
+        assert_eq!(told.len(), 1);
+        // 不在範圍的權限詢問：每一個請求各通知一次；拒絕同樣不行
+        for cmd in ["make", "make clean"] {
+            let rid = prompt(&f, "dev", &ts, "Bash", json!({"command": cmd}));
+            for yes in [true, true, false] {
+                let args = json!({"request_id": rid, "approve": yes});
+                let e = tool_as(&f, &s, "main", &ms, "approve_request", args).unwrap_err().0;
+                assert!(e.contains("agents.main.approves"), "{e}");
+            }
+            permit_answer(&f.ctx.home, &tid, &rid, false).unwrap();
+            permit_poll("dev", &ts, &rid);
+        }
+        let of_bash = |n: &&crate::tasks::Notice| n.text.contains("could not approve the permission prompt for Bash");
+        assert_eq!(s.notices(50).unwrap().iter().filter(of_bash).count(), 2);
+        assert_eq!(
+            told[0].text,
+            format!(
+                "main could not approve approval {ap} (gitlab comment): only a chat running on Opus may approve \
+                 (conduct.approve_model)"
+            )
+        );
+        let log = std::fs::read_dir(f.ctx.home.root.join("state/audit")).unwrap();
+        let log: String = log
+            .filter_map(|e| std::fs::read_to_string(e.unwrap().path()).ok())
+            .collect();
+        assert_eq!(log.matches("\"result\":\"refused\"").count(), 8, "{log}");
+        threads::approve_due(&s, &f.ctx.home, &f.cfg, time::now_ms() + 700_000);
+        assert_eq!(s.approval(ap).unwrap().unwrap().status, "pending");
+        // 已排定、離期限不夠再等一次：仍是已排定
+        approves(&mut f, "main", &["bash"]);
+        set_turn_model_for_test(&ms, "claude-opus-5-5");
+        let rid = prompt(&f, "dev", &ts, "Bash", json!({"command": "make"}));
+        let yes = || {
+            let args = json!({"request_id": rid, "approve": true});
+            tool_as(&f, &s, "main", &ms, "approve_request", args).unwrap()["status"].clone()
+        };
+        assert_eq!(yes(), "scheduled");
+        for l in rt().live.iter_mut().filter(|l| l.chat == tid) {
+            l.asks_open.last_mut().unwrap().expires_ms = time::now_ms() + 20_000;
+        }
+        assert_eq!(yes(), "scheduled");
+        threads::approve_due(&s, &f.ctx.home, &f.cfg, time::now_ms() + 700_000);
+        end_all(&f, &[&tid, &main.id]);
+    }
+
     /// 代核准的條件依設定：任何模型、立即生效、每回合筆數；等待期間調長依新的時間，調短不提前
     #[test]
     fn approval_conditions_follow_the_settings() {

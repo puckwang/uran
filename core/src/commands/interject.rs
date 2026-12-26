@@ -49,6 +49,10 @@ pub(super) fn op(
     Ok(json!({"text": chat::offer(store, home, cfg, &c)?}))
 }
 
+const LONG_REQUEST: &str = "[uran] One of your threads stopped at a request that you may decide, but the request is too \
+     long to show here. Finish the current step and end your turn: uran sends you the whole request as soon as the turn \
+     ends.";
+
 /// 要交給 claude 的一批訊息
 pub(super) struct Offer {
     chat: String,
@@ -61,6 +65,8 @@ pub(super) struct Offer {
     peers: Peers,
     /// 有放不下的訊息：請 Agent 結束回合
     long: bool,
+    /// 同上，放不下的是 Thread 請它決定的請求
+    long_request: bool,
 }
 
 fn head_of(m: &Queued) -> String {
@@ -74,7 +80,8 @@ fn head_of(m: &Queued) -> String {
 }
 
 impl Offer {
-    /// 現在可以交的；沒有時為 `None`。`skip` 是立即送出中的。`told` 記下已請 Agent 結束回合的長訊息 (只提醒一次)
+    /// 現在可以交的；沒有時為 `None`。`skip` 是立即送出中的。`told` 記下已請 Agent 結束回合的長訊息
+    /// (只提醒一次；Thread 的通知記為負的 id)
     pub fn collect(
         store: &Store,
         cfg: &Config,
@@ -100,11 +107,15 @@ impl Offer {
             room -= size;
             messages.push(m);
         }
-        let (notes, updates, notice) = threads::pending(store, &c.id, room);
+        let ((notes, updates, notice), requests) = threads::pending_now(store, &c.id, room, ROOM - FRAME);
+        // 喚醒到上限時，結束回合也收不到：不打斷
+        let long_request = !requests.is_empty()
+            && threads::wakes_left(store, cfg, c, crate::time::now_ms())
+            && requests.into_iter().filter(|id| told.insert(-id)).count() > 0;
         let peers = Peers::pending(store, cfg, c, room.saturating_sub(updates.len()));
         // 只有不必喚醒的通知時不打擾：附在下一次
         let wakes = !notes.is_empty() && store.wake_chats().is_ok_and(|l| l.contains(&c.id));
-        if messages.is_empty() && peers.is_empty() && !wakes && !long {
+        if messages.is_empty() && peers.is_empty() && !wakes && !long && !long_request {
             return None;
         }
         Some(Offer {
@@ -115,6 +126,7 @@ impl Offer {
             notice,
             peers,
             long,
+            long_request,
         })
     }
 
@@ -137,6 +149,9 @@ impl Offer {
         );
         if self.long {
             parts.push(LONG.into());
+        }
+        if self.long_request {
+            parts.push(LONG_REQUEST.into());
         }
         format!("{}\n\n(delivery {token})", parts.join("\n\n"))
     }
