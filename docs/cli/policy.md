@@ -7,7 +7,7 @@
 ```
 uran network allow example.com
 uran network allow .example.com --yes      # 含所有子網域
-uran network allow github.com              # agent 要用 GitHub 時 (另需 uran secret set github)
+uran network allow github.com              # agent 直接讀公開 repo 時；私有 repo 與 push 用 GitHub connector
 uran network allow db.example.com:5432 --yes   # 指定 port 的 TCP 連線
 uran network pause github.com              # 暫停：留在清單上，但不允許連線
 uran network resume github.com             # 恢復 (含子網域的需 --yes)

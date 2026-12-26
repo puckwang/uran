@@ -359,7 +359,6 @@ core daemon ─ 簽 JWT ─ exec -i ─▶ oberon-github ─▶ egress-github �
 - **專案 id**：GitHub 的 repo id 加上 2^52，不會和 GitLab 的 id 相同。登記的 repo、核准與 mirror 都以它區分
 - **改名與轉移**：不跟隨 redirect，並以 id 核對。同名的另一個 repo 不能頂替
 - **公開的 repo**：oberon 在每次 push 與開 PR 前重查。變成公開而沒有核准時拒絕
-- **PAT**：`github.enabled` 時 agent 容器不再拿到 `github` 這個秘密
 
 ## Claude 設定的 GitHub 來源 (github-fetch)
 

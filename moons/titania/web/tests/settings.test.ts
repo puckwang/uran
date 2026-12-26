@@ -238,8 +238,8 @@ describe("GitHub 的設定", () => {
     }
     expect(secretValue("github-app-key", " MIIE abc ")).toBe("MIIEabc");
     expect(secretValue("github-app-key", pem("RSA PRIVATE KEY", "PRIVATE KEY"))).toContain("-----BEGIN");
-    expect(secretValue("github", "a b")).toBe("a b");
-    expect(checkSecret(secretValue("github", "a b"))).not.toBeNull();
+    expect(secretValue("gitlab-bot-token", "a b")).toBe("a b");
+    expect(checkSecret(secretValue("gitlab-bot-token", "a b"))).not.toBeNull();
   });
 });
 

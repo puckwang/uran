@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GITHUB_APP_URL, GITHUB_TOKEN_URL, gitlabTokenUrl } from "../src/lib/tokens";
+import { GITHUB_APP_URL, gitlabTokenUrl } from "../src/lib/tokens";
 
 describe("GITHUB_APP_URL", () => {
   it("只帶入 connector 需要的權限，不公開、不用 webhook", () => {
@@ -52,14 +52,5 @@ describe("gitlabTokenUrl", () => {
     "https://",
   ])("不是單純的 https 網址時不產生連結：%s", (v) => {
     expect(gitlabTokenUrl(v)).toBeNull();
-  });
-});
-
-describe("GITHUB_TOKEN_URL", () => {
-  it("fine-grained 範本只要 Contents 讀寫", () => {
-    const u = new URL(GITHUB_TOKEN_URL);
-    expect(u.origin + u.pathname).toBe("https://github.com/settings/personal-access-tokens/new");
-    expect(Object.fromEntries(u.searchParams)).toEqual({ name: "uran agent", description: "uran agent: git clone and push over HTTPS", contents: "write" });
-    expect(u.searchParams.get("name")!.length).toBeLessThanOrEqual(40);
   });
 });

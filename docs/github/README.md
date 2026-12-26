@@ -13,9 +13,10 @@ uran start
 
 之後 agent 以 `github:<owner>/<repo>` 指定 repo，例如「clone `github:octo/app`，修好測試後開 PR」。設定鍵見 [configuration.md](configuration.md)。
 
-- **不相容**：啟用後 agent 不再拿到 `github` 這個 PAT，也不必把 `github.com` 加進網路白名單
-    - 之前 agent 自己 clone 的私有 repo 無法再 fetch、push：請它重新 `clone`，或以 `link_repo` 登記既有的資料夾
-    - 停用後，下次重建 agent 容器時恢復提供 PAT
+- **網路白名單**：不必加入 `github.com`
+- **從 PAT 換過來**：舊版以 `uran secret set github` 存的 PAT 不再交給 agent
+    - agent 以 PAT clone 的私有 repo 無法再 fetch、push：請它重新 `clone`，或以 `link_repo` 登記既有的資料夾
+    - 移除存著的 PAT：`uran secret unset github`，並到 GitHub 撤銷
 - **範圍**：要同時符合 App 安裝到的 repo 與 `github.owners`、`github.repos`，再扣掉 `github.exclude`
 - **公開的 repo**：push 與開 PR 每次都要你核准，因為送出後所有人都看得到
     - 核准頁標為高風險。主對話不能代核准
@@ -36,16 +37,17 @@ uran start
     | Workflows | Read and write | 推送改到 `.github/workflows/` 的 commit (選用) |
     | Metadata | Read-only | GitHub 規定必選 |
 
-3. 建立後記下 **App ID**，在同一頁按 **Generate a private key** 下載 `.pem`。
-4. 在 App 的 **Install App** 把它安裝到要用的 repo。
-5. 設定私鑰，成功後刪除下載的檔案：
+3. 建立後在 App 的 **General** 記下 **App ID**。
+4. 在左側的 **Credentials** 找到 Private keys，按 **Generate a private key** 下載 `.pem`。舊版頁面沒有 Credentials，在 General 的下方。
+5. 在 **Install App** 把它安裝到要用的 repo。
+6. 設定私鑰，成功後刪除下載的檔案：
 
     ```sh
     uran secret set github-app-key < my-app.private-key.pem
     ```
 
     也可以在 WebUI「設定 → Secret」貼上 `.pem` 全文。只接受 RSA 私鑰。
-6. 執行 `uran start`，再看 `uran status`。私鑰與 `github.app_id` 不屬於同一個 App 時，`~/.uran/state/daemon.log` 會說明。
+7. 執行 `uran start`，再看 `uran status`。私鑰與 `github.app_id` 不屬於同一個 App 時，`~/.uran/state/daemon.log` 會說明。
 
 PR 與 push 顯示的作者是 `<App 名稱>[bot]`。commit 的作者仍是 `agent.git_user_name`、`agent.git_user_email`。
 

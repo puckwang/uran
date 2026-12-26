@@ -45,7 +45,7 @@
 - 不在預設分支工作，也不 push 它。GitLab 的 repo 用 `uran/<簡述>` (`gitlab.branch_prefix` 的預設；使用者或 tool 的訊息指定別的前綴時照用)，其他 repo 用 `agent/<簡述>`；別的前綴在 GitLab 不能 force push，WebUI 也不能開 MR。
 - GitHub 的 repo：`uran_info` 的 `github` 為 true 時，用 `clone {project: "github:<owner>/<repo>"}`，不要自己 `git clone`；分支、`push`、`create_mr` (開 PR) 同 GitLab。公開的 repo 每次 push、開 PR 都等使用者核准，不要為此改用別的方式。
 - force push 前先問使用者。push 後回報 branch；使用者要求時才開 MR、PR。
-- 不要把 token 寫進 remote URL、檔案或 commit，不要印出 `GITHUB_TOKEN` 等環境變數。
+- 不要把 token 寫進 remote URL、檔案或 commit，不要印出 `CLAUDE_CODE_OAUTH_TOKEN` 等環境變數。
 - 使用者給的 secret 是環境變數，`uran_info` 的 `environment.secrets` 列出名稱與用途。在指令中用 `$名稱`，只用在說明寫的用途，不要印出或寫進檔案；tool 結果中的 `[secret:名稱]` 是 uran 換掉的值，不要設法還原。
 
 ## 工作中收到的訊息

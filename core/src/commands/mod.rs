@@ -343,15 +343,6 @@ pub fn compose_env(home: &Home, cfg: &Config) -> Result<Vec<(String, String)>> {
                 uid.to_string()
             },
         ),
-        // GitHub connector 啟用時 agent 不需要、也不再拿到 PAT (以 PAT 直接 push 會略過掃描與核准)
-        (
-            "URAN_GITHUB_TOKEN",
-            if cfg.github.enabled {
-                String::new()
-            } else {
-                secret("github")?
-            },
-        ),
         ("ANTHROPIC_API_KEY", secret("anthropic-api-key")?),
         ("CLAUDE_CODE_OAUTH_TOKEN", secret("claude-oauth-token")?),
         ("POSTGRES_PASSWORD", db_secret("db-password")?),

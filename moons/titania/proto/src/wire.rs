@@ -1722,11 +1722,12 @@ mod tests {
     fn requests_are_strict() {
         for l in [
             // 不在白名單的 op
+            r#"{"id":1,"op":"secrets.set","actor":"uran","args":{"name":"github","value":"x"}}"#,
             r#"{"id":1,"op":"secrets.set","actor":"uran","args":{"name":"web-password","value":"x"}}"#,
-            r#"{"id":1,"op":"secrets.set","actor":"uran","args":{"name":"github","value":"a b"}}"#,
-            r#"{"id":1,"op":"secrets.set","actor":"uran","args":{"name":"github"}}"#,
-            r#"{"id":1,"op":"secrets.unset","actor":"uran","args":{"name":"github"}}"#,
-            r#"{"id":1,"op":"secrets.get","actor":"uran","args":{"name":"github"}}"#,
+            r#"{"id":1,"op":"secrets.set","actor":"uran","args":{"name":"claude-oauth-token","value":"a b"}}"#,
+            r#"{"id":1,"op":"secrets.set","actor":"uran","args":{"name":"claude-oauth-token"}}"#,
+            r#"{"id":1,"op":"secrets.unset","actor":"uran","args":{"name":"claude-oauth-token"}}"#,
+            r#"{"id":1,"op":"secrets.get","actor":"uran","args":{"name":"claude-oauth-token"}}"#,
             r#"{"id":1,"op":"config.confirm","actor":"uran","args":{"key":"workspace"}}"#,
             r#"{"id":1,"op":"config.apply","actor":"uran","args":{"key":"workspace"}}"#,
             r#"{"id":1,"op":"config.set","actor":"uran","args":{"changes":[{"key":"gitlab.URL","value":"https://x.example"}]}}"#,

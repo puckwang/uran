@@ -2007,11 +2007,11 @@ fn titania_control_channel_end_to_end() {
             "POST",
             "/api/settings/secrets",
             Some(&csrf),
-            Some(&format!(r#"{{"name":"github","value":"{secret}"}}"#)),
+            Some(&format!(r#"{{"name":"claude-oauth-token","value":"{secret}"}}"#)),
         );
         assert_eq!((code, &v), (200, &json!({})));
         assert_eq!(
-            uran::secrets::get(&ctx.home, "github").unwrap().as_deref(),
+            uran::secrets::get(&ctx.home, "claude-oauth-token").unwrap().as_deref(),
             Some(secret)
         );
         let (_, v) = curl(ca, &jar, port, "GET", "/api/settings/secrets", Some(&csrf), None);
@@ -2034,7 +2034,7 @@ fn titania_control_channel_end_to_end() {
                 );
                 assert!(log.contains(r#""actor":"puck""#), "{log}");
                 assert!(
-                    log.contains(r#""key":"config""#) && log.contains(r#""name":"github""#),
+                    log.contains(r#""key":"config""#) && log.contains(r#""name":"claude-oauth-token""#),
                     "{log}"
                 );
                 assert!(!log.contains("ghp_protocolTestValue"), "{log}");

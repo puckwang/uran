@@ -385,7 +385,7 @@ mod tests {
         new.gitlab.comment_visibility = "public".into();
         new.agent.memory = "3g".into();
         new.save(&ctx.home).unwrap();
-        secrets::set(&ctx.home, "github", TOKEN).unwrap();
+        secrets::set(&ctx.home, "claude-oauth-token", TOKEN).unwrap();
         assert_eq!(
             env.gitlab().comment_visibility,
             "internal",
@@ -408,7 +408,7 @@ mod tests {
 
         // 換掉的舊值仍不能出現在留言中
         let next = TOKEN.replace('0', "9");
-        secrets::set(&ctx.home, "github", &next).unwrap();
+        secrets::set(&ctx.home, "claude-oauth-token", &next).unwrap();
         apply_with(&ctx, &env, &mask, &want(&ctx), SOON, engine(&ctx)).unwrap();
         let known = env.secrets().unwrap();
         assert!(known.contains(&next) && known.contains(&TOKEN.to_string()));
@@ -510,7 +510,7 @@ mod tests {
         let mut new = Config::default();
         new.gitlab.comment_visibility = "public".into();
         new.save(&ctx.home).unwrap();
-        secrets::set(&ctx.home, "github", TOKEN).unwrap();
+        secrets::set(&ctx.home, "claude-oauth-token", TOKEN).unwrap();
         let mask = Masker::new(&[]);
         let held = restart::hold();
         let e = apply_with(&ctx, &env, &mask, &want(&ctx), SOON, engine(&ctx))

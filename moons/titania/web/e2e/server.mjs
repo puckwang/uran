@@ -210,7 +210,7 @@ const READ_ONLY = new Set(["web.enabled", "web.port", "web.hostname", "web.user"
 /** 要重啟才生效的鍵 (src/lib/settings.ts 的 START_KEYS) */
 const START_KEYS = new Set(["workspace", "engine", "agent.memory", "agent.cpus", "agent.git_user_name", "agent.git_user_email", "agent.npm_min_age_days", "agent.apt_packages", "agent.lsp", "db.enabled", "web.idle_minutes", "web.max_hours"]);
 const CONFIRM = new Set(["workspace", "gitlab.url"]);
-const WEB_SECRETS = ["anthropic-api-key", "claude-oauth-token", "github", "gitlab-bot-token"];
+const WEB_SECRETS = ["anthropic-api-key", "claude-oauth-token", "gitlab-bot-token"];
 
 /** agent 提出的回覆：markdown 與 XSS 的嘗試 */
 const REPLY_BODY = [
@@ -449,7 +449,6 @@ const state = {
   secrets: [
     { name: "anthropic-api-key", set: false, updated: null },
     { name: "claude-oauth-token", set: true, updated: iso(-60 * 24 * 3) },
-    { name: "github", set: false, updated: null },
     { name: "gitlab-bot-token", set: true, updated: iso(-60 * 24) },
     { name: "web-password", set: true, updated: iso(-60) },
     { name: "db-password", set: true, updated: iso(-60) },

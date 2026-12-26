@@ -404,9 +404,8 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 網路白名單、套件白名單、維護的欄位標題可排序 (再按反向)；預設照伺服器的順序。
 - 網路白名單的「狀態」欄：允許或已暫停，旁邊的按鈕暫停或恢復 (見 [`uran network pause`](../cli/policy.md#uran-networkuran-package))；恢復前先確認。`api.anthropic.com`、`platform.claude.com` 沒有暫停按鈕。
 - 套件白名單：[學習模式](components.md#顯示與操作)的開始、結束、勾選學到的套件。與常見套件或白名單只差一點的名稱標示疑似 typosquat；下載過它、但只用自己清單的 Environment 標示「仍會擋」。一次最多套用 500 個，已選數旁顯示上限，超過時標紅且不能套用。下載紀錄達到上限 (可能遺漏) 或有名稱不合法而略過的套件時，上方顯示提醒。
-- Secret：已設定的只顯示「設定於 YYYY-MM-DD」，未設定的為「未設定」；不回填、不顯示輸入的值。每個 Secret 的 ⓘ 說明用途與刪除方式 (WebUI 不能刪除，用終端機的 `uran secret unset`)。
+- Secret：已設定的只顯示「設定於 YYYY-MM-DD」，未設定的為「未設定」；不回填、不顯示輸入的值。每個 Secret 的 ⓘ 說明用途與刪除方式 (WebUI 不能刪除，用終端機的 `uran secret unset`)。舊版的 `github` 還存著時多一列，說明不再使用並連到「設定 → GitHub」。
 - 建立 token 的連結 (新分頁)：
-    - `github`：GitHub fine-grained PAT 的範本網址，帶入名稱、說明與 Contents 讀寫 (agent 只以 git over HTTPS clone、push)；repository 由使用者在 GitHub 頁面選。
     - 「設定 → GitHub」的「建立 App」：GitHub App 的建立頁，帶入[需要的權限](../github/README.md#建立-github-app)；名稱、App ID 與安裝的 repo 由使用者處理。
     - `gitlab-bot-token` 與「設定 → GitLab」的 Bot 帳號列：`<gitlab.url>/-/user_settings/personal_access_tokens`，帶入名稱與說明。GitLab 設定頁依輸入中的網址產生。
     - `gitlab.url` 未設定或不是單純的 https 網址 (帳密、query、fragment、其他 scheme) 時不產生連結。GitLab 的連結只帶入名稱與說明，預設用 fine-grained token：沒有預填權限的網址，要勾的權限顯示在提示裡；太舊的 GitLab 改用 legacy token 的 `api` scope。

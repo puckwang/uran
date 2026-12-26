@@ -1896,8 +1896,7 @@ fn package_list(cfg: &Config) -> Vec<PackageEntry> {
 }
 
 fn secret_views(ctx: &Context) -> Vec<SecretView> {
-    secrets::SPECS
-        .iter()
+    secrets::listed(&ctx.home)
         .map(|s| {
             let meta = secrets::path(&ctx.home, s.name)
                 .ok()
@@ -2680,8 +2679,9 @@ mod tests {
             let _ = serve_control(&c, &mask, child, "INIT", None);
             std::fs::read_to_string(&out).unwrap()
         };
-        let r =
-            connect(r#"{"id":1,"op":"secrets.set","actor":"uran","args":{"name":"github","value":"newly-set-value"}}"#);
+        let r = connect(
+            r#"{"id":1,"op":"secrets.set","actor":"uran","args":{"name":"claude-oauth-token","value":"newly-set-value"}}"#,
+        );
         assert!(r.contains(r#""ok":true"#), "{r}");
         Store::open(&c.home)
             .unwrap()
@@ -3477,18 +3477,18 @@ mod tests {
     #[test]
     fn secrets_status_never_includes_values() {
         let (_t, c) = ctx();
-        secrets::set(&c.home, "github", "topsecretvalue").unwrap();
+        secrets::set(&c.home, "claude-oauth-token", "topsecretvalue").unwrap();
         let r = call(&c, r#"{"id":1,"op":"secrets.status","actor":"uran","args":{}}"#);
         let text = r.to_string();
         assert!(!text.contains("topsecretvalue"));
-        let gh = r["result"]
+        let status = r["result"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|s| s["name"] == "github")
+            .find(|s| s["name"] == "claude-oauth-token")
             .unwrap();
-        assert_eq!(gh["set"], true);
-        assert!(gh["updated"].as_str().unwrap().ends_with('Z'));
+        assert_eq!(status["set"], true);
+        assert!(status["updated"].as_str().unwrap().ends_with('Z'));
     }
 
     #[test]
@@ -4225,7 +4225,7 @@ mod tests {
     #[test]
     fn config_get_has_fixed_fields_and_no_secrets() {
         let (_t, c) = ctx();
-        secrets::set(&c.home, "github", "topsecretvalue").unwrap();
+        secrets::set(&c.home, "claude-oauth-token", "topsecretvalue").unwrap();
         let r = call(&c, r#"{"id":1,"op":"config.get","actor":"uran","args":{}}"#);
         assert_eq!(r["ok"], true, "{r}");
         assert!(!r.to_string().contains("topsecretvalue"));
@@ -4473,8 +4473,9 @@ mod tests {
             ("db-agent-password", "abcdefghijkl"),
             ("web-password", "abcdefghijkl"),
             ("GitHub", "abcdefghijkl"),
-            ("github", "has space inside"),
-            ("github", "tab\tinside!!"),
+            ("github", "abcdefghijkl"),
+            ("claude-oauth-token", "has space inside"),
+            ("claude-oauth-token", "tab\tinside!!"),
         ] {
             let r = set(name, value);
             assert_eq!(r["ok"], false, "{name}");
@@ -4488,7 +4489,8 @@ mod tests {
         let (_t, c) = ctx();
         let m = Masker::new(&[]);
         let l = Limiter::default();
-        let line = br#"{"id":1,"op":"secrets.set","actor":"uran","args":{"name":"github","value":"ghp_abcdefgh"}}"#;
+        let line =
+            br#"{"id":1,"op":"secrets.set","actor":"uran","args":{"name":"claude-oauth-token","value":"sk-abcdefgh"}}"#;
         for _ in 0..5 {
             assert!(handle(&c, &m, &l, line).contains(r#""ok":true"#));
         }

@@ -239,16 +239,15 @@
 
 ```
 uran secret set anthropic-api-key          # 從 stdin 讀入 (終端機不回顯)
-uran secret set github
 uran secret list
 ```
 
 - `anthropic-api-key`、`claude-oauth-token`：agent 的認證，也可在容器內 `/login`
     - `anthropic-api-key` 有值時以 API key 執行；其他為 Claude 訂閱 (OAuth)，可觸發 GitLab 任務的人只能有一位 ([規則](../tasks.md#claude-訂閱的觸發者限制))
     - `unset anthropic-api-key` 後會停止處理 GitLab 任務時印出警告 (仍會移除)
-- `github`：agent 的 GitHub fine-grained PAT，只對 `https://github.com` 提供
-    - `github.com` 需另加入白名單
-    - 啟用 [GitHub connector](../github/README.md) 後不再提供給 agent
+- `github`：舊版直接交給 agent 的 GitHub PAT，不再使用，改用 [GitHub App](../github/README.md)
+    - `set` 拒絕，`list` 只在還存著時列出，`uran start` 提醒移除
+    - 移除：`uran secret unset github`，並到 GitHub 撤銷
 - `github-app-key`：GitHub App 的私鑰：只留在主機，任何容器都拿不到
     - 從檔案讀入：`uran secret set github-app-key < <檔案>.pem`，不能在終端機貼上
 - `gitlab-bot-token`：GitLab bot 的 token：只交給 oberon，agent 拿不到

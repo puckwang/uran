@@ -31,10 +31,3 @@ export function gitlabTokenUrl(base: string | null | undefined): string | null {
 export const GITHUB_APP_URL =
   "https://github.com/settings/apps/new?" +
   new URLSearchParams({ name: "uran", url: "https://github.com", public: "false", webhook_active: "false", metadata: "read", contents: "write", pull_requests: "write", workflows: "write" }).toString();
-
-/**
- * GitHub fine-grained PAT 的範本網址：agent 只在 https://github.com 以 git over HTTPS clone、push (沒有 gh、api.github.com 不在白名單)，
- * 所以只要 Contents 讀寫；repository 由使用者在頁面上選。
- */
-export const GITHUB_TOKEN_URL =
-  "https://github.com/settings/personal-access-tokens/new?" + new URLSearchParams({ name: "uran agent", description: "uran agent: git clone and push over HTTPS", contents: "write" }).toString();
