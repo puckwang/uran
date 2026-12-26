@@ -235,6 +235,13 @@ pub(super) fn continue_after_approvals(ctx: &Context) {
             let _ = s.chat_notified(&c.id, last);
             continue;
         }
+        // 主對話代為決定的：同它自己送出下一句，同時進行的 Thread 已滿時等有空位
+        if let Some(p) = &c.parent
+            && decided.iter().any(|d| decided_by_agent(&s, d.0))
+            && Config::load_readonly(&ctx.home).is_ok_and(|cfg| s.turn_limits(&cfg.agents, p).is_err())
+        {
+            continue;
+        }
         // 大廳同時進行的回合滿了：之後再試
         let Ok(_slot) = super::lobby::slot(&s, &c) else {
             continue;
@@ -258,6 +265,12 @@ pub(super) fn continue_after_approvals(ctx: &Context) {
             dlog!("chat {}: {}", c.id, crate::sanitize::terminal_safe(&e.0));
         }
     }
+}
+
+/// 主對話代為決定的核准
+fn decided_by_agent(s: &Store, id: i64) -> bool {
+    let by = s.approval(id).ok().flatten().and_then(|a| a.decided_by);
+    by.is_some_and(|by| by.starts_with("agent:"))
 }
 
 /// 重啟前：回合中已收到的同意只記在 daemon 的記憶體，記進資料庫，重啟後不會再接續一次。
@@ -1956,6 +1969,41 @@ mod tests {
         // 使用者停止：不再列為可接續
         s.chat_clear_session(&id).unwrap();
         assert!(s.chats_after_turn().unwrap().is_empty());
+    }
+
+    /// 主對話代為決定的核准：同時進行的 Thread 已滿時不接續，有空位後才接續；你決定的不必等
+    #[test]
+    fn agent_decided_approvals_wait_for_a_free_slot() {
+        for (by, waits) in [("agent:lead", true), ("user", false)] {
+            let (_t, c) = ctx();
+            let s = Store::open(&c.home).unwrap();
+            let [lead, busy, id] = ["idle", "running", "idle"].map(|state| chat_in(&c, state));
+            let set = |sql: &str, id: &str, v: &str| {
+                s.conn_for_tests().execute(sql, rusqlite::params![id, v]).unwrap();
+            };
+            for t in [&busy, &id] {
+                set("UPDATE chats SET parent = ?2 WHERE id = ?1", t, &lead);
+            }
+            set("UPDATE chats SET agent = ?2 WHERE id = ?1", &lead, "lead");
+            s.chat_set_session(&id, "3f9a2c71d04be58e").unwrap();
+            let ap = s.request_approval(0, "main", "package", "h", "package", "d").unwrap();
+            s.approval_set_session(ap, "main", "3f9a2c71d04be58e").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            s.decide_as(ap, true, None, by).unwrap();
+            // Agent 已刪除：接續會失敗並記下，看得出有沒有試過
+            let mut cfg = c.cfg.clone();
+            cfg.agents.clear();
+            let mut entry = crate::agents::AgentEntry::default();
+            entry.conduct.max_active = 1;
+            cfg.agents.insert("lead".into(), entry);
+            cfg.save(&c.home).unwrap();
+            let tried = || s.chat_last_session(&id).unwrap().unwrap().1 == ap;
+            continue_after_approvals(&c);
+            assert_eq!(tried(), !waits, "{by}");
+            set("UPDATE chats SET state = ?2 WHERE id = ?1", &busy, "idle");
+            continue_after_approvals(&c);
+            assert!(tried(), "{by}");
+        }
     }
 
     /// 回合中已收到的同意記進資料庫：daemon 重啟 (記憶體清空) 後不會多接續一個回合

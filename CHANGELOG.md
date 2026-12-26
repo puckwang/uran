@@ -57,6 +57,9 @@
     - **放寬**：同現有的轉送，Agent 的網頁在你的瀏覽器執行，不受 egress 白名單限制
 
 ### Changed
+- 主對話代你核准的範圍放寬：
+    - Thread 等核准逾時、回合結束後，主對話仍可代為核准或拒絕，之後 Thread 自動接續。權限詢問仍只在 Thread 等待時可以
+    - `approve_model = "opus"` (預設) 也包含 Fable。只想自己核准的，在 Agent 頁取消「代你核准」的項目
 - 減少 Agent 的輸出 token：
     - `report` 的摘要、`complete_task` 的結果可以省略，以最後一則回覆代替
     - `create_mr` 的描述可以省略，由分支的 commit 組成

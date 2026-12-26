@@ -1113,6 +1113,9 @@ pub(super) fn turn_said(store: &Store, chat: &str, text: &str, since_ms: i64) ->
     Some(Said { text, since_ms })
 }
 
+/// 回合結束的通知中，還有核准沒決定的說明 (在 uran 寫的第一行)
+const WAITS_FOR: &str = " and waits for a decision on ";
+
 /// Thread 的狀態改變：給主對話一則通知 (`waiting`、`review`、`idle`、`failed`)。`tool` 是等待回答的 tool
 pub fn on_state(store: &Store, c: &Chat, tool: Option<&str>) {
     on_turn_end(store, c, tool, None);
@@ -1157,7 +1160,12 @@ pub(super) fn on_turn_end(store: &Store, c: &Chat, tool: Option<&str>, said: Opt
     };
     let held = match held.join(", ") {
         l if l.is_empty() => l,
-        l => format!(" and waits for the user to decide {l}"),
+        // 失敗的回合不能再代為決定 ([`asking`])
+        l if c.state == State::Failed => format!(" and waits for the user to decide {l}"),
+        l => format!(
+            "{WAITS_FOR}{l}: you may still decide those uran asked you about with approve_request, the user decides the \
+             others"
+        ),
     };
     let mut text = format!("Thread {} ({}) {what}{held}.\n{}", c.id, c.agent, title_line(c));
     let outside = untrusted(store, c).unwrap_or(true);
@@ -1197,7 +1205,7 @@ pub(super) fn on_turn_end(store: &Store, c: &Chat, tool: Option<&str>, said: Opt
     }
 }
 
-/// 最後一個回合請求、還沒決定的核准 (`approval 3 (package)`)。回合已結束，主對話不能再代為決定
+/// 最後一個回合請求、還沒決定的核准 (`approval 3 (package)`)
 fn pending_approvals(store: &Store, c: &Chat) -> Vec<String> {
     let list = || -> Result<Vec<String>> {
         let Some((session, _)) = store.chat_last_session(&c.id)? else {
@@ -1239,9 +1247,10 @@ impl Authority {
         self.names.iter().any(|n| n == name)
     }
 
-    /// 這個模型可以代核准 (模型不明時只有 `any` 可以)
+    /// 這個模型可以代核准：預設為 Opus 與 Fable (模型不明時只有 `any` 可以)
     fn model_ok(&self, model: &str) -> bool {
-        self.any_model || model.to_ascii_lowercase().contains("opus")
+        let model = model.to_ascii_lowercase();
+        self.any_model || ["opus", "fable"].iter().any(|m| model.contains(m))
     }
 }
 
@@ -1311,6 +1320,15 @@ static SCHEDULED: Mutex<Vec<Scheduled>> = Mutex::new(Vec::new());
 /// 每個主對話回合 (session) 已代核准的筆數；回合結束後清掉
 static PER_TURN: Mutex<Vec<(String, String, usize)>> = Mutex::new(Vec::new());
 
+/// 清掉代核准的記憶體狀態：每個測試的 tasks.db 都從 1 編號，前一個測試留下的會對到別的核准
+#[cfg(test)]
+pub(super) fn forget_approvals() {
+    scheduled().clear();
+    PER_TURN.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    again().clear();
+    asked_live().clear();
+}
+
 /// 有排定、還沒生效的代核准 (只在記憶體，重啟就消失)
 pub(super) fn approvals_scheduled() -> bool {
     !scheduled().is_empty()
@@ -1348,7 +1366,7 @@ fn approved_notice(who: &str, label: &str, request: &str, when: &str) -> String 
 
 /// 代核准的條件，寫在通知裡
 fn conditions(auth: &Authority) -> String {
-    let model = if auth.any_model { "" } else { "only on Opus; " };
+    let model = if auth.any_model { "" } else { "only on Opus or Fable; " };
     let wait = match auth.delay_ms / 1000 {
         0 => "takes effect at once".to_string(),
         s => format!("the user can still cancel within {s} s"),
@@ -1356,9 +1374,67 @@ fn conditions(auth: &Authority) -> String {
     format!("{model}{wait}")
 }
 
+/// 在 Thread 執行中的回合提出的核准：(核准, 那個回合的 session)。session 由容器內的程式自己帶，
+/// 回合結束後才冒用它提出的不在這裡。在記憶體：daemon 重啟後，回合已結束的留給你決定
+static ASKED_LIVE: Mutex<Vec<(i64, String)>> = Mutex::new(Vec::new());
+
+fn asked_live() -> std::sync::MutexGuard<'static, Vec<(i64, String)>> {
+    ASKED_LIVE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 記下執行中的回合提出的核准；已決定的順便清掉
+fn note_asked(store: &Store, ap: i64, session: &str) {
+    // 讀資料庫時不持有鎖
+    let known: Vec<i64> = asked_live().iter().map(|x| x.0).collect();
+    let decided = |id: &i64| {
+        store
+            .approval(*id)
+            .is_ok_and(|a| a.is_none_or(|a| a.status != "pending"))
+    };
+    let over: Vec<i64> = known.into_iter().filter(decided).collect();
+    let mut list = asked_live();
+    list.retain(|x| x.0 != ap && !over.contains(&x.0));
+    list.push((ap, session.to_string()));
+}
+
+/// 主對話還能不能代為決定一個核准，依請求它的回合
+enum Asking {
+    /// 可以 (對話的 id)：回合執行中；或已正常結束、還是那段對話的最後一個回合，而且核准是在執行中提出的
+    Open(String),
+    /// 回合正在收尾，狀態還沒寫入：之後才知道
+    Settling,
+    /// 不行：回合被停止或失敗、已開始下一個回合、對話已封存、Thread 的任務已取消
+    Gone,
+}
+
+fn asking(store: &Store, agent: &str, session: &str, ap: i64) -> Asking {
+    if let Some((chat, _)) = chat::live_turn(agent, session) {
+        return Asking::Open(chat);
+    }
+    if session.is_empty() || !asked_live().iter().any(|x| x.0 == ap && x.1 == session) {
+        return Asking::Gone;
+    }
+    let last = || -> Option<Chat> {
+        let c = store.chat(&store.approval(ap).ok()??.chat?).ok()??;
+        let (last, _) = store.chat_last_session(&c.id).ok()??;
+        (c.agent == agent && last == session).then_some(c)
+    };
+    match last() {
+        Some(c) if matches!(c.state, State::Running | State::Waiting) => Asking::Settling,
+        Some(c) if matches!(c.state, State::Idle | State::Review) && check_task(store, &c).is_ok() => {
+            Asking::Open(c.id)
+        }
+        _ => Asking::Gone,
+    }
+}
+
 /// Thread 請求的核准在上一層的 `approves` 範圍內：喚醒上一層 (內容可能是 Thread 寫的，標為資料)。
 /// 請求的 session 要是執行中的 Thread 回合、Thread 沒有處理過不受信任的任務
 pub fn on_approval(store: &Store, cfg: &Config, agent: &str, session: &str, ap: i64) {
+    if chat::live_turn(agent, session).is_none() {
+        return;
+    }
+    note_asked(store, ap, session);
     if let Some(n) = approval_note(store, cfg, agent, session, ap) {
         ask_parent(store, &n);
     }
@@ -1379,7 +1455,9 @@ fn ask_parent(store: &Store, n: &AskNote) {
 }
 
 fn approval_note(store: &Store, cfg: &Config, agent: &str, session: &str, ap: i64) -> Option<AskNote> {
-    let (chat, _) = chat::live_turn(agent, session)?;
+    let Asking::Open(chat) = asking(store, agent, session, ap) else {
+        return None;
+    };
     let (c, a) = (store.chat(&chat).ok()??, store.approval(ap).ok()??);
     let parent = c.parent.clone()?;
     let auth = authority(store, cfg, &store.chat(&parent).ok()??)?;
@@ -1471,12 +1549,14 @@ fn asked((_, text, shown): &Note) -> Option<Asked> {
     }
 }
 
-/// 還在等決定，而且請求的回合還在執行 (結束後主對話不能代為決定，另有回合結束的通知)
+/// 還在等決定，而且主對話還可以代為決定 ([`asking`]；權限詢問在回合結束時就沒有了)
 fn undecided(store: &Store, a: &Asked) -> bool {
     match a {
         Asked::Prompt(id) => chat::waiting_prompt(&|_, r| r == id).is_some(),
         Asked::Approval(id) => match (store.approval(*id), store.approval_session(*id)) {
-            (Ok(Some(a)), Ok(Some(by))) => a.status == "pending" && chat::live_turn(&a.agent, &by).is_some(),
+            (Ok(Some(a)), Ok(Some(by))) => {
+                a.status == "pending" && !matches!(asking(store, &a.agent, &by, *id), Asking::Gone)
+            }
             (Ok(_), Ok(_)) => false,
             // 讀不到：留著
             _ => true,
@@ -1515,6 +1595,14 @@ pub(super) fn ask_again(store: &Store, cfg: &Config) {
         waiting.map(|x| (x.chat.clone(), x.asked.clone())).collect()
     };
     for (chat, asked) in due {
+        // Thread 的回合正在收尾：之後再問
+        let settling = |id: i64| -> Option<bool> {
+            let (a, by) = (store.approval(id).ok()??, store.approval_session(id).ok()??);
+            Some(matches!(asking(store, &a.agent, &by, id), Asking::Settling))
+        };
+        if matches!(asked, Asked::Approval(id) if settling(id) == Some(true)) {
+            continue;
+        }
         let resting = store.chat(&chat).ok().flatten().is_some_and(|c| c.state.resting());
         if !resting || chat::running(&chat) || is_scheduled(&asked) {
             continue;
@@ -1574,7 +1662,7 @@ struct Request {
     by: (String, String),
 }
 
-/// 找出請求並確認是 `c` 直接開的、執行中的 Thread 回合提出的 (不是自己)
+/// 找出請求並確認是 `c` 直接開的 Thread 提出的 (不是自己)，而且還可以代為決定 ([`asking`])
 fn request(store: &Store, c: &Caller, session: &str, auth: &Authority, a: &DecideArgs) -> Result<Request> {
     let own = |t: Option<Chat>, refused: &dyn Fn(&str) -> Error| -> Result<Chat> {
         let t = t
@@ -1601,9 +1689,19 @@ fn request(store: &Store, c: &Caller, session: &str, auth: &Authority, a: &Decid
             let by = store
                 .approval_session(id)?
                 .ok_or_else(|| refused("it was not requested by a thread"))?;
-            let (chat, _) = chat::live_turn(&ap.agent, &by)
-                .filter(|_| by != session)
-                .ok_or_else(|| refused("the requesting thread's turn is not running"))?;
+            let chat = match asking(store, &ap.agent, &by, id) {
+                Asking::Open(chat) if by != session => chat,
+                Asking::Settling => {
+                    return Err(Error::new(format!(
+                        "approval {id}: the thread's turn is just ending; try again in a few seconds"
+                    )));
+                }
+                _ => {
+                    return Err(refused(
+                        "the turn that asked for it was stopped, failed or is no longer the thread's last one",
+                    ));
+                }
+            };
             let thread = own(store.chat(&chat)?, &refused)?;
             Ok(Request {
                 outside: (!crate::permits::parent_may_approve(&auth.names, &ap)).then(|| not_listed(&ap.action)),
@@ -1727,7 +1825,9 @@ pub fn approve(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: Value
         }
         return Ok(done("denied"));
     }
-    if scheduled().iter().any(|x| x.what == r.what) {
+    // 同一個核准由 Thread 的下一個回合再提出：先前排定的綁定舊的回合，不會生效，換成新的
+    let same = |x: &Scheduled| x.what == r.what && x.by == r.by;
+    if scheduled().iter().any(same) {
         return Ok(done("scheduled"));
     }
     if let Some(why) = &r.outside {
@@ -1736,7 +1836,7 @@ pub fn approve(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: Value
     let model = chat::turn_model(&c.agent, from.session).unwrap_or_default();
     if !auth.model_ok(&model) {
         return Err(refused(
-            "only a chat running on Opus may approve (conduct.approve_model)",
+            "only a chat running on Opus or Fable may approve (conduct.approve_model)",
         ));
     }
     let now = time::now_ms();
@@ -1774,7 +1874,7 @@ pub fn approve(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: Value
     audit("scheduled")?;
     {
         let mut q = scheduled();
-        if q.iter().any(|x| x.what == r.what) {
+        if q.iter().any(same) {
             return Ok(done("scheduled"));
         }
         let mut n = PER_TURN.lock().unwrap_or_else(|e| e.into_inner());
@@ -1804,6 +1904,7 @@ pub fn approve(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: Value
             Some(now + auth.delay_ms),
         )?;
         n[slot].2 += 1;
+        q.retain(|x| x.what != r.what);
         q.push(Scheduled {
             what: r.what.clone(),
             since_ms: now,
@@ -1822,7 +1923,7 @@ pub fn approve(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: Value
     Ok(out)
 }
 
-/// 到期的代核准：仍等待中 (你沒有取消或先決定)，而且依現在的設定與狀態仍可代核准、請求的回合還在執行時核准，
+/// 到期的代核准：仍等待中 (你沒有取消或先決定)，而且依現在的設定與狀態仍可代核准 ([`asking`]) 時核准，
 /// 核准者 `agent:<名稱>`；不再符合的留給你，還在等待時發通知 (先前的通知說會自動執行)
 pub fn approve_due(store: &Store, home: &Home, cfg: &Config, now: i64) {
     let due: Vec<Scheduled> = {
@@ -1890,9 +1991,21 @@ pub fn approve_due(store: &Store, home: &Home, cfg: &Config, now: i64) {
                 (format!("the permission prompt for {}", p.tool), x.by.0.clone(), listed)
             }
         };
+        let asking = match &x.what {
+            What::Approval(id) => match asking(store, &x.by.0, &x.by.1, *id) {
+                Asking::Open(_) => true,
+                // 下一秒再看
+                Asking::Settling => {
+                    scheduled().push(x);
+                    continue;
+                }
+                Asking::Gone => false,
+            },
+            What::Prompt { .. } => chat::live_turn(&x.by.0, &x.by.1).is_some(),
+        };
         let still =
             listed
-                && chat::live_turn(&x.by.0, &x.by.1).is_some()
+                && asking
                 && store.chat(&x.thread).ok().flatten().is_some_and(|t| {
                     t.parent.as_deref() == Some(x.chat.as_str()) && !untrusted(store, &t).unwrap_or(true)
                 });
@@ -2261,12 +2374,13 @@ const EFFORT_KEEPS_CACHE: [&str; 7] = [
     "claude-fable-5-2",
 ];
 
-/// 喚醒回合可以降低 effort ([`Spec::light`])：通知都只是 Thread 的回合結束 (要代你核准、代答的不算)、你沒有替這段對話選 effort，
+/// 喚醒回合可以降低 effort ([`Spec::light`])：通知都只是 Thread 的回合結束 (要代你核准、代答，或還有核准沒決定的不算)、你沒有替這段對話選 effort，
 /// 而且上一個回合的模型換 effort 不影響 prompt cache
 fn wakes_lightly(c: &Chat, notes: &[Note]) -> bool {
     let ended = |n: &Note| {
         let line = n.2.as_deref().and_then(|s| s.lines().next()).unwrap_or_default();
-        line.starts_with("thread:") && [":review", ":idle", ":failed"].iter().any(|s| line.ends_with(s))
+        let waits = n.1.lines().next().is_some_and(|l| l.contains(WAITS_FOR));
+        !waits && line.starts_with("thread:") && [":review", ":idle", ":failed"].iter().any(|s| line.ends_with(s))
     };
     let model = c.model.as_deref().map(|m| m.trim_end_matches("[1m]"));
     !notes.is_empty()

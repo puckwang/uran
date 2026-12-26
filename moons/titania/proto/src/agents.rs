@@ -490,7 +490,7 @@ pub struct Conduct {
     pub max_tree: u16,
     /// 一段對話每小時的喚醒回合
     pub wakes_per_hour: u16,
-    /// 可以代核准的模型：`opus`、`any`
+    /// 可以代核准的模型：`opus` (Opus 與 Fable)、`any`
     pub approve_model: String,
     /// 代核准後等幾秒才生效 (期間可以取消)
     pub approve_delay: u16,
