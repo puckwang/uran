@@ -56,6 +56,19 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
         - **放寬**：頁面由 agent 控制、在主機瀏覽器執行
         - 開啟期間可經瀏覽器繞過 egress 白名單與稽核，送出或帶入資料
         - 也可對主機上其他 localhost 服務發請求
+- **umbriel** ([HTTPS 轉送](architecture.md#https-轉送))
+    - 內側：agent 網頁的流量、瀏覽器的請求
+    - 外側：core、主機、WebUI
+    - 隔開的方式：解析不可信流量的程式不在主機上，也不和 WebUI 同一個容器
+        - 沒有網路 (`network_mode: none`)、不掛資料目錄、唯讀、非 root
+        - 只有記憶體中的憑證私鑰，憑證只涵蓋目前的名稱
+        - Host 要與 `<名稱>.localhost:<web.dev_port>` 位元組完全相同，否則 421 (擋 DNS rebinding)；絕對網址的請求與 `CONNECT` 拒絕
+        - 只能請 core 開清單上的名稱，不能指定位址或 port；名稱對到哪個 Environment 與 port 由 core 決定
+        - 被攻破時可以讀取、竄改 HTTPS 轉送的流量，連到清單上的 dev server，並冒充目前的名稱
+        - 名稱不可是 `web.hostname` 或它的上層；port 與 WebUI 不同，不同名稱是不同的 site，cookie 不共用
+        - 名稱改給另一個 Environment 後，瀏覽器仍留著先前網頁的 cookie、localStorage 與 service worker
+        - 只監聽 `127.0.0.1`、`[::1]`，區域網路連不到
+        - **放寬**：同 `uran forward`
 - **資料目錄**
     - 內側：設定、秘密
     - 外側：agent
@@ -186,6 +199,7 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
     - 隔開的方式：只綁 `127.0.0.1`
         - 主機 port 同容器 port，限 1024 以上
         - 不可是 WebUI 的 port `web.port`
+        - 有 HTTPS 名稱時改用 `web.dev_port`，見上面的 umbriel
         - 經 `exec` 轉送
         - 暫時的轉送：使用者在 WebUI 確認後才開，稽核記 `loosening: true`
         - 暫時的轉送最長 480 分鐘、同時 8 個，只在 daemon 的記憶體
@@ -646,7 +660,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - `workspace`、`gitlab.url` 需要終端機確認
 - **本機 CA**：使用者信任 uran 的本機 CA
     - CA 有名稱限制，私鑰外洩也只能簽 `localhost` 與 `*.localhost`
-    - titania 持有 `web.hostname` 葉憑證的私鑰
+    - titania 持有 `web.hostname` 葉憑證的私鑰，umbriel 持有 HTTPS 轉送的
     - titania 被攻破時，本機其他程式可能拿它冒充 `https://<web.hostname>:<任意 port>`
 - **WebUI 的自備憑證**：titania 持有自備憑證的私鑰
     - 被攻破時可能被拿去冒充該憑證涵蓋的名稱

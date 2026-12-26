@@ -12,6 +12,7 @@
 //! | `URAN_TEST_OBERON_BIN` | `moons/oberon` 以 `--features insecure-test-transport` 編譯的 `oberon` |
 //! | `URAN_TEST_FAKE_GITLAB_BIN` | `moons/oberon` 的 example `fake_gitlab` |
 //! | `URAN_TEST_FAKE_GITHUB_BIN` | `moons/oberon` 的 example `fake_github` |
+//! | `URAN_TEST_UMBRIEL_BIN` | `moons/umbriel` 的 `umbriel` (HTTPS 轉送；以 curl 走 HTTPS) |
 //! | `URAN_TEST_TITANIA_BIN` | `moons/titania` 的 `titania` (WebUI；以 curl 走 HTTPS) |
 //!
 //! 沒有設定時略過並印出原因；`URAN_REQUIRE_PROTOCOL_TESTS=1` (CI) 時改為失敗，不會默默略過。
@@ -2224,5 +2225,161 @@ fn titania_archiving_and_reopening_threads_moves_their_task() {
             "{audit}"
         );
         assert!(audit.contains(&format!(r#""task_id":{ta}"#)), "{audit}");
+    });
+}
+
+/// 以真的 `umbriel` 走 core 的 [`https_forward::channel`]；`dial` 以 `nc` 般的本機連線代替容器
+struct UmbrielHost {
+    bin: PathBuf,
+    dir: PathBuf,
+    home: Home,
+    port: u16,
+    dev: u16,
+    names: std::sync::Mutex<Vec<&'static str>>,
+    ready: std::sync::Mutex<Vec<String>>,
+}
+
+impl UmbrielHost {
+    fn umbriel(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(&self.bin);
+        c.args(args).env("UMBRIEL_DIR", &self.dir);
+        c
+    }
+}
+
+impl uran::commands::https_forward::Host for UmbrielHost {
+    fn port(&self) -> u16 {
+        self.port
+    }
+    fn routes(&self) -> uran::commands::https_forward::Routes {
+        let route = |n: &str| uran::commands::https_forward::Route {
+            environment: n.into(),
+            port: self.dev,
+            until_ms: i64::MAX,
+            stop: Arc::default(),
+        };
+        let names = self.names.lock().unwrap();
+        names.iter().map(|n| (n.to_string(), route(n))).collect()
+    }
+    fn certificate(&self, names: &[String]) -> uran::error::Result<(String, String)> {
+        uran::tls::issue_dev(&self.home, names)
+    }
+    fn ca(&self) -> Vec<u8> {
+        Vec::new()
+    }
+    fn ready(&self, _: u16, names: Vec<String>) {
+        *self.ready.lock().unwrap() = names;
+    }
+    fn pipe(&self) -> Command {
+        self.umbriel(&["pipe"])
+    }
+    fn attach(&self, id: u64) -> Command {
+        self.umbriel(&["attach", &id.to_string()])
+    }
+    fn dial(&self, environment: &str, port: u16) -> Command {
+        let mut c = Command::new("bash");
+        // `down`：容器內沒有程式在聽
+        let script = if environment == "down" {
+            "echo ECONNREFUSED >&2; exit 1"
+        } else {
+            "exec 3<>/dev/tcp/127.0.0.1/$0; cat <&3 & cat >&3; kill $!"
+        };
+        c.args(["-c", script, &port.to_string()]);
+        c
+    }
+    fn running(&self, _: &str) -> bool {
+        true
+    }
+}
+
+/// HTTPS 轉送：core 監聽、真的 umbriel 解 TLS 並比對 Host，內容往返；名稱移除後不再接受；沒有名稱時結束並停止監聽
+#[test]
+fn https_forwards_reach_the_dev_server_through_umbriel() {
+    let Some(bin) = binary("URAN_TEST_UMBRIEL_BIN") else {
+        return;
+    };
+    use uran::commands::https_forward;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = Home::open_at(&tmp.path().join("uran")).unwrap();
+    let ca = uran::tls::web_ca(&home).unwrap();
+    let dev = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = UmbrielHost {
+        bin,
+        dir: tmp.path().join("u"),
+        home,
+        port: free_port(),
+        dev: dev.local_addr().unwrap().port(),
+        names: std::sync::Mutex::new(vec!["app", "down"]),
+        ready: Default::default(),
+    };
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = hits.clone();
+    std::thread::spawn(move || {
+        for s in dev.incoming().flatten() {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut head = String::new();
+                while r.read_line(&mut head).is_ok_and(|n| n > 2) {}
+                let body = "x".repeat(300_000);
+                let _ = write!(
+                    &s,
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+    let _serve = Proc(host.umbriel(&["serve"]).stderr(Stdio::null()).spawn().unwrap());
+    wait_for("umbriel", Duration::from_secs(10), || {
+        host.dir.join("control.sock").exists()
+    });
+    let control = host
+        .umbriel(&["control"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let get = |name: &str, at: &str, extra: &[&str]| {
+        let out = Command::new("curl")
+            .args(["-sS", "--max-time", "20", "-w", "\n%{http_code}", "--cacert"])
+            .arg(&ca)
+            .args(["--connect-to", &format!("::{at}:{}", host.port)])
+            .args(extra)
+            .arg(format!("https://{name}.localhost:{}/", host.port))
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let (body, code) = text.rsplit_once('\n').unwrap();
+        (code.to_string(), body.to_string())
+    };
+    std::thread::scope(|s| {
+        let channel = s.spawn(|| https_forward::channel(control, &host));
+        wait_for("ready", Duration::from_secs(10), || {
+            host.ready.lock().unwrap().len() == 2
+        });
+        let v6 = std::net::TcpListener::bind("[::1]:0").is_ok();
+        for at in ["127.0.0.1", "[::1]"].iter().take(if v6 { 2 } else { 1 }) {
+            let (code, body) = get("app", at, &[]);
+            assert_eq!((code.as_str(), body.len()), ("200", 300_000), "{at}");
+        }
+        let (code, body) = get("down", "127.0.0.1", &[]);
+        assert!(code == "502" && body.contains("沒有程式在聽"), "{code} {body}");
+        let before = hits.load(std::sync::atomic::Ordering::SeqCst);
+        // 憑證沒有的名稱、偽造的 Host、TLS 1.2
+        assert_eq!(get("other", "127.0.0.1", &[]).0, "000");
+        assert_eq!(get("app", "127.0.0.1", &["-H", "Host: evil.example"]).0, "421");
+        assert_eq!(get("app", "127.0.0.1", &["--tls-max", "1.2"]).0, "000");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), before);
+        // 移除一個名稱、再全部移除
+        *host.names.lock().unwrap() = vec!["down"];
+        wait_for("app removed", Duration::from_secs(10), || {
+            host.ready.lock().unwrap().len() == 1
+        });
+        assert_eq!(get("app", "127.0.0.1", &["-k"]).0, "421");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), before);
+        host.names.lock().unwrap().clear();
+        channel.join().unwrap().unwrap();
+        assert!(TcpStream::connect(("127.0.0.1", host.port)).is_err());
     });
 }

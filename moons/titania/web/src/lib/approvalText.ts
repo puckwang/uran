@@ -140,12 +140,13 @@ const BY_AGENT: readonly Rule[] = [
     })),
   rule(`wants to read merge request ${REF} outside the gitlab scope \\(for task ([0-9]+)\\); its content is untrusted`, (ref, task) =>
     text(`讀取範圍外的 ${ref}`, { warnings: ["內容不受信任，可能藏有給 Agent 的指示"], fields: [{ label: "用於", value: `任務 #${task}` }] })),
-  rule(`asks to forward port ([0-9]+) of the ${NAME} environment to the host's 127\\.0\\.0\\.1:([0-9]+) PERMANENTLY \\(pages served there run in your browser, outside the egress allowlist\\); reason: (.*)`, (port, env, host, why) =>
+  rule(`asks to forward port ([0-9]+) of the ${NAME} environment to the host's (127\\.0\\.0\\.1:[0-9]+|https://[a-z0-9-]+\\.localhost:[0-9]+) PERMANENTLY \\(pages served there run in your browser, outside the egress allowlist\\); reason: (.*)`, (port, env, at, why) =>
     text(`永久轉送 port ${port}`, {
       warnings: ["沒有期限：開啟的網頁在你的瀏覽器執行，不受網路白名單限制"],
       fields: [
         { label: "環境", value: env!, code: true },
-        { label: "主機網址", value: `127.0.0.1:${host}`, code: true },
+        // 寫出 http 或 https：看得出有沒有用 HTTPS
+        { label: "網址", value: at!.startsWith("https://") ? at! : `http://${at!}`, code: true },
       ],
       body: body("原因", why!),
     })),

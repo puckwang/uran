@@ -196,6 +196,7 @@ const CONFIG_DEFAULTS = {
   "db.enabled": false,
   "web.enabled": true,
   "web.port": 1781,
+  "web.dev_port": 1782,
   "web.hostname": "localhost",
   "web.user": "uran",
   "web.idle_minutes": 30,
@@ -206,7 +207,7 @@ const CONFIG_DEFAULTS = {
 };
 const AGENT_COLORS = ["blue", "violet", "fuchsia", "rose", "orange", "amber", "green", "teal", "indigo", "sky", "cyan", "lime", "pink", "red", "brown", "gray"];
 const AGENT_ICONS = ["bot", "term", "branch", "shield", "doc", "globe", "wand", "chart", "server", "key", "star", "bolt", "bug", "rocket", "book", "eye", "chat", "home", "box", "sun", "moon", "tool", "flow", "diamond", "heart", "flame", "leaf", "tree", "mountain", "cloud", "umbrella", "planet", "cat", "paw", "fish", "feather", "ghost", "smile", "crown", "gift", "cup", "music", "headphones", "gamepad", "puzzle", "palette", "camera", "bulb", "flask", "target", "compass", "map", "anchor", "flag", "mail", "plane", "😀", "😄", "😂", "😊", "😎", "🤓", "🧐", "🤔", "😴", "🥳", "🤩", "😇", "🤠", "🥷", "🧙", "🦸", "🤖", "👾", "👽", "💀", "🎃", "🐶", "🐱", "🐭", "🐹", "🐰", "🦊", "🐻", "🐼", "🐨", "🐯", "🦁", "🐮", "🐷", "🐸", "🐵", "🐔", "🐧", "🦉", "🦄", "🐝", "🐙", "🐢", "🐳", "🦖", "🐉", "🌵", "🌻", "🍀", "🍄", "🌈", "🍎", "🍋", "🥑", "🍕", "🍣", "🧋", "🍩", "🎨", "🎲", "🏆", "🚀", "🔥", "💎"];
-const READ_ONLY = new Set(["web.enabled", "web.port", "web.hostname", "web.user", "agent.apt_packages"]);
+const READ_ONLY = new Set(["web.enabled", "web.port", "web.dev_port", "web.hostname", "web.user", "agent.apt_packages"]);
 /** 要重啟才生效的鍵 (src/lib/settings.ts 的 START_KEYS) */
 const START_KEYS = new Set(["workspace", "engine", "agent.memory", "agent.cpus", "agent.git_user_name", "agent.git_user_email", "agent.npm_min_age_days", "agent.apt_packages", "agent.lsp", "db.enabled", "web.idle_minutes", "web.max_hours"]);
 const CONFIRM = new Set(["workspace", "gitlab.url"]);
@@ -2036,16 +2037,25 @@ async function handleApi(req, res, url) {
   if (path === "/api/forwards/start" && method === "POST") {
     // 同 proto 與 core：容器的 port 1..65535；主機的 port (選填) 1024..65535；永久轉送的主機 port 同容器的 port
     const b = await readBody(req);
-    if (Object.keys(b).some((k) => !["environment", "port", "host_port", "minutes", "permanent"].includes(k))) return send(res, 400, { error: "unknown field" });
+    if (Object.keys(b).some((k) => !["environment", "port", "host_port", "https", "minutes", "permanent"].includes(k))) return send(res, 400, { error: "unknown field" });
     if (!Number.isInteger(b.port) || b.port < 1 || b.port > 65535) return send(res, 400, { error: "invalid value", field: "port" });
     if ("host_port" in b && (!Number.isInteger(b.host_port) || b.host_port < 1024 || b.host_port > 65535)) return send(res, 400, { error: "invalid value", field: "host_port" });
     if (!Number.isInteger(b.minutes) || b.minutes < 1 || b.minutes > 480) return send(res, 400, { error: "invalid value", field: "minutes" });
     if (typeof b.permanent !== "boolean") return send(res, 400, { error: "invalid value", field: "permanent" });
+    const httpsOk = (n) => typeof n === "string" && /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(n) && !n.startsWith("xn--");
+    if ("https" in b && !httpsOk(b.https)) return send(res, 400, { error: "invalid value", field: "https" });
+    if (b.https && "host_port" in b) return send(res, 409, { error: "an HTTPS forward has no host_port; it uses web.dev_port" });
+    if (b.https) {
+      const owner = state.forwards.find((f) => f.https === b.https);
+      if (owner) return send(res, 409, { error: `${b.https}.localhost is already used by port ${owner.container_port} of environment ${owner.environment}; pick another name` });
+      state.forwards.push({ environment: b.environment, port: state.config.get("web.dev_port"), container_port: b.port, until_ms: b.permanent ? null : Date.now() + b.minutes * 60_000, permanent: b.permanent, https: b.https });
+      return send(res, 200, {});
+    }
     const host = b.host_port ?? b.port;
     if (b.permanent && host !== b.port) return send(res, 409, { error: "a permanent forward uses the container port on the host; omit host_port" });
     if (host < 1024) return send(res, 409, { error: "host ports below 1024 cannot be used; give a host_port of 1024 or above" });
     if (!listening().some((p) => p.environment === b.environment && p.port === b.port)) return send(res, 409, { error: `nothing listens on ${b.port}` });
-    if (state.forwards.some((f) => f.port === host)) return send(res, 409, { error: `port ${host} is already forwarded` });
+    if (state.forwards.some((f) => !f.https && f.port === host)) return send(res, 409, { error: `port ${host} is already forwarded` });
     state.forwards.push({ environment: b.environment, port: host, container_port: b.port, until_ms: b.permanent ? null : Date.now() + b.minutes * 60_000, permanent: b.permanent });
     if (b.permanent) {
       const env = state.environments.find((e) => e.name === b.environment);
@@ -2071,12 +2081,12 @@ async function handleApi(req, res, url) {
   if (path === "/api/forwards/stop" && method === "POST") {
     // (對象, 主機 port) 都相符才停止：environment 省略時是 db 的轉送
     const b = await readBody(req);
-    if (Object.keys(b).some((k) => !["port", "environment", "permanent"].includes(k))) return send(res, 400, { error: "unknown field" });
+    if (Object.keys(b).some((k) => !["port", "environment", "https", "permanent"].includes(k))) return send(res, 400, { error: "unknown field" });
     if ("environment" in b && typeof b.environment !== "string") return send(res, 400, { error: "invalid value", field: "environment" });
-    const f = state.forwards.find((x) => x.port === b.port && (b.environment === undefined ? x.db === true : !x.db && x.environment === b.environment));
+    const f = state.forwards.find((x) => (b.https ? x.https === b.https : !x.https && x.port === b.port) && (b.environment === undefined ? x.db === true : !x.db && x.environment === b.environment));
     if (!f) return send(res, 409, { error: b.environment === undefined ? `port ${b.port} is not forwarded from the database` : `port ${b.port} is not forwarded from ${b.environment}` });
     state.forwards = state.forwards.filter((x) => x !== f);
-    if (f.permanent) for (const e of state.environments) e.forwards = e.forwards.filter((p) => p !== b.port);
+    if (f.permanent && !f.https) for (const e of state.environments) e.forwards = e.forwards.filter((p) => p !== b.port);
     return send(res, 200, {});
   }
   if (path === "/api/audit/summary") {

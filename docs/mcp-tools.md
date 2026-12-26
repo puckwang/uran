@@ -447,6 +447,7 @@ GitLab 的 CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml
     - 核准：每次；核准後在背景安裝，完成後同一個 session 可直接使用
     - 官方 image 建立未滿 3 天、沒有這個版本或下載失敗時，核准改為 `denied`，Environment 頁顯示原因
 - `request_forward`：把 Environment 容器內的 port 永久轉送到主機 `127.0.0.1:<port>`
+    - `name` (選用)：改以 [`https://<name>.localhost:<web.dev_port>`](architecture.md#https-轉送) 開啟；名稱已被使用時拒絕，不建立核准
     - port 1024..=65535，WebUI 的 `web.port` 拒絕
     - 別的 Environment 已轉送、與 `db.forward` 相同、或 Environment 的永久轉送已滿時拒絕，不建立核准；已滿時列出佔用的 port
     - Environment 的決定同 `request_package`

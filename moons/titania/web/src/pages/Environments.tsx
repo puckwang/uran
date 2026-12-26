@@ -8,13 +8,14 @@ import { Icon } from "../components/Icon";
 import { Menu } from "../components/Menu";
 import { POLL } from "../components/OverviewContext";
 import { SettingsSide } from "./Settings";
-import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dot, Empty, Field, type Fact, InfoTip, LoadBar, MessageBar, MinutesDialog, SelectField, SubNav, Tip, Txt } from "../components/ui";
+import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dot, Empty, Field, InfoTip, LoadBar, MessageBar, SelectField, SubNav, Tip, Txt } from "../components/ui";
 import { checkName, checkRange, LIST_MODES, liveName, modeText, NAME_MAX, NAME_RULE } from "../lib/fields";
 import { ClashConfirm, StaleNote } from "../components/Conflict";
+import { ForwardDialog } from "../components/ForwardDialog";
 import { RenameDialog } from "../components/RenameDialog";
 import { sshLogins, wideAdditions } from "../lib/environments";
 import { useFlash, setFlash } from "../lib/flash";
-import { defaultHostPort, FORWARD_MAX, forwardable, forwardedFrom, forwardPeriod, forwardUrl, forwardWait, stopBody } from "../lib/forwards";
+import { defaultHostPort, defaultHttpsName, forwardable, forwardedFrom, forwardName, forwardPeriod, forwardWait, stopBody, urlOf } from "../lib/forwards";
 import { envContainerLabel } from "../lib/labels";
 import { ENV_SECTIONS, go, href, type EnvSection } from "../lib/router";
 import { splitList } from "../lib/settings";
@@ -135,15 +136,7 @@ const ENV_RENAME_FACTS = [
 
 /** 轉送的說明 (「轉送」標題旁的 ⓘ) */
 const FORWARD_HELP =
-  "把容器內的 port 轉到主機的 127.0.0.1，讓你從瀏覽器開啟。\n暫時轉送：可以指定主機的 port，1024 以上，到期後停止。兩個環境用同一個 port 時，選不同的主機 port。\n永久轉送：主機的 port 與容器相同，1024 以上，重啟後仍會轉送。\nAgent 也能用 request_forward 要求永久轉送，由你在「核准」頁決定。";
-
-/** 轉送的事實 (暫時與永久共用)；主機的 port 未定時 (暫時轉送的對話框) 只寫容器的 port */
-const forwardFacts = (p: ListeningPort, period: string, hostPort: number | null = p.port): Fact[] => [
-  ["轉送", hostPort === null ? `${clean(p.environment)} 的 port ${p.port} → 主機的 127.0.0.1` : `${clean(p.environment)} 的 port ${p.port} → ${forwardUrl(hostPort)}`],
-  ["網頁可以", "連到任何網站、讀取本機 localhost 的其他服務"],
-  ["期間", period],
-  ["建議", "只開啟你信任的內容，用完就停止"],
-];
+  "把容器內的 port 轉到這台電腦，讓你從瀏覽器開啟。\n預設用 http://127.0.0.1 加主機的 port 開啟；勾選 HTTPS 時用 https://<名稱>.localhost。\n暫時轉送：到期後停止，可以指定主機的 port，1024 以上。\n永久轉送：重啟後仍會轉送，主機的 port 與容器相同。\nAgent 也能用 request_forward 要求永久轉送，由你在「核准」頁決定。";
 
 type Ask = { kind: "temporary" | "permanent"; port: ListeningPort } | { kind: "stop"; forward: ForwardView } | null;
 
@@ -215,7 +208,7 @@ function PortsTable({ env, ports, reading, forwards, running, onAsk }: { env: st
   );
 }
 
-function ForwardsTable({ env, forwards, reading, running, stopping, busy, onStop }: { env: string; forwards: ForwardView[]; reading: Reading; running: boolean; stopping: number | null; busy: boolean; onStop: (f: ForwardView) => void }) {
+function ForwardsTable({ env, forwards, reading, running, stopping, busy, onStop }: { env: string; forwards: ForwardView[]; reading: Reading; running: boolean; stopping: string | null; busy: boolean; onStop: (f: ForwardView) => void }) {
   return (
     <table className="grid env-fwds" aria-label={`${env} 的轉送`}>
       <thead>
@@ -237,10 +230,10 @@ function ForwardsTable({ env, forwards, reading, running, stopping, busy, onStop
           </tr>
         )}
         {forwards.map((f) => (
-          <tr key={f.port}>
+          <tr key={forwardName(f)}>
             <td className="mono">
-              <a href={forwardUrl(f.port)} target="_blank" rel="noopener noreferrer">
-                {forwardUrl(f.port)}
+              <a href={urlOf(f)} target="_blank" rel="noopener noreferrer">
+                {urlOf(f)}
               </a>
             </td>
             <td className="num mono">{f.container_port}</td>
@@ -256,7 +249,7 @@ function ForwardsTable({ env, forwards, reading, running, stopping, busy, onStop
               )}
             </td>
             <td className="env-act">
-              <Btn busy={stopping === f.port} disabled={busy} onClick={() => onStop(f)} aria-label={`停止轉送 ${f.port}`}>
+              <Btn busy={stopping === forwardName(f)} disabled={busy} onClick={() => onStop(f)} aria-label={`停止轉送 ${forwardName(f)}`}>
                 停止
               </Btn>
             </td>
@@ -267,7 +260,7 @@ function ForwardsTable({ env, forwards, reading, running, stopping, busy, onStop
   );
 }
 
-function EnvCard({ e, ports, portsReading, forwards, forwardsReading, stopping, busy, onAsk, onStop }: { e: EnvironmentView; ports: ListeningPort[]; portsReading: Reading; forwards: ForwardView[]; forwardsReading: Reading; stopping: number | null; busy: boolean; onAsk: (a: Ask) => void; onStop: (f: ForwardView) => void }) {
+function EnvCard({ e, ports, portsReading, forwards, forwardsReading, stopping, busy, onAsk, onStop }: { e: EnvironmentView; ports: ListeningPort[]; portsReading: Reading; forwards: ForwardView[]; forwardsReading: Reading; stopping: string | null; busy: boolean; onAsk: (a: Ask) => void; onStop: (f: ForwardView) => void }) {
   const c = envContainerLabel(e.container);
   const items: [string, ReactNode][] = [
     ["網域", <>{modeText(e.domains_mode)} <span className="dim">· {e.effective_domains} 個</span></>],
@@ -337,7 +330,7 @@ export function Environments() {
   const act = useAction();
   useFlash(act.setNotice);
   const [ask, setAsk] = useState<Ask>(null);
-  const [stopping, setStopping] = useState<number | null>(null);
+  const [stopping, setStopping] = useState<string | null>(null);
   const refreshing = envs.refreshing || ports.refreshing || fwd.refreshing;
   const refresh = () => {
     envs.reload();
@@ -349,9 +342,9 @@ export function Environments() {
     refresh();
   };
   const stop = async (f: ForwardView) => {
-    setStopping(f.port);
+    setStopping(forwardName(f));
     try {
-      await act.run(() => api("/api/forwards/stop", { method: "POST", body: stopBody(f) }), f.permanent ? `已停止轉送 ${f.port} 並從設定移除` : `已停止轉送 ${f.port}`);
+      await act.run(() => api("/api/forwards/stop", { method: "POST", body: stopBody(f) }), f.permanent ? `已停止轉送 ${forwardName(f)} 並從設定移除` : `已停止轉送 ${forwardName(f)}`);
     } finally {
       setStopping(null);
     }
@@ -387,39 +380,21 @@ export function Environments() {
         ))}
       </div>
       </SettingsSide>
-      {ask?.kind === "temporary" && (
-        <MinutesDialog
-          open
-          title={`暫時轉送 ${clean(ask.port.environment)} 的 ${ask.port.port}`}
-          max={FORWARD_MAX}
-          initial={30}
-          confirmLabel="確認轉送"
-          risk={{ headline: "Agent 的網頁會在你的瀏覽器執行，不受 egress 白名單限制。", facts: forwardFacts(ask.port, "到期後自動停止", null) }}
-          hostPort={defaultHostPort(ask.port.port, (fwd.data ?? []).map((f) => f.port))}
+      {(ask?.kind === "temporary" || ask?.kind === "permanent") && (
+        <ForwardDialog
+          port={ask.port}
+          permanent={ask.kind === "permanent"}
+          name={defaultHttpsName(ask.port.environment, fwd.data ?? [])}
+          hostPort={defaultHostPort(ask.port.port, (fwd.data ?? []).filter((f) => !f.https).map((f) => f.port))}
           onClose={() => setAsk(null)}
-          onSubmit={async (minutes, hostPort) => {
-            const host = hostPort ?? ask.port.port;
-            await start({ environment: ask.port.environment, port: ask.port.port, ...(host === ask.port.port ? {} : { host_port: host }), minutes, permanent: false });
-            act.setNotice(`已轉送到 ${forwardUrl(host)}`);
+          onSubmit={async (body, url) => {
+            await start(body);
+            act.setNotice(`${body.permanent ? "已永久轉送" : "已轉送"}到 ${url}`);
           }}
         />
       )}
       <Confirm
-        message={ask?.kind === "permanent" ? "永久轉送會一直放寬，重啟後仍會轉送。" : null}
-        facts={ask?.kind === "permanent" ? forwardFacts(ask.port, "寫進設定，直到你停止") : []}
-        title="永久轉送"
-        confirmLabel="確認永久轉送"
-        danger
-        onCancel={() => setAsk(null)}
-        onConfirm={() => {
-          if (ask?.kind !== "permanent") return;
-          const p = ask.port;
-          setAsk(null);
-          void act.run(() => start({ environment: p.environment, port: p.port, minutes: FORWARD_MAX, permanent: true }), `已永久轉送到 ${forwardUrl(p.port)}`);
-        }}
-      />
-      <Confirm
-        message={ask?.kind === "stop" ? `停止轉送 ${ask.forward.port} 並從設定移除？` : null}
+        message={ask?.kind === "stop" ? `停止轉送 ${forwardName(ask.forward)} 並從設定移除？` : null}
         facts={[["之後", "重啟後不再轉送"]]}
         title="停止永久轉送"
         confirmLabel="停止並從設定移除"

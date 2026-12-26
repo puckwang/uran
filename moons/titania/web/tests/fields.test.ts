@@ -14,7 +14,7 @@ import { parsePermissionMode } from "../src/lib/agentModel";
 import { BUILTIN_TOOLS } from "../src/lib/builtinTools";
 import { modeState } from "../src/lib/modes";
 import type { AgentDetail } from "../src/api/types";
-import { forwardable, forwardPeriod, forwardUrl, stopBody } from "../src/lib/forwards";
+import { defaultHttpsName, forwardable, forwardName, forwardPeriod, forwardUrl, stopBody, urlOf } from "../src/lib/forwards";
 
 describe("Agent 與任務", () => {
   it("名稱與範圍", () => {
@@ -356,6 +356,14 @@ describe("轉送", () => {
     expect(forwardable(0)).toBe(false);
     expect(forwardable(65536)).toBe(false);
     expect(forwardUrl(5173)).toBe("http://127.0.0.1:5173");
+    const app = { environment: "web", port: 1782, https: "app", permanent: true };
+    expect([urlOf(app), forwardName(app)]).toEqual(["https://app.localhost:1782", "app.localhost"]);
+    expect([urlOf({ port: 8080, https: null }), forwardName({ port: 8080 })]).toEqual(["http://127.0.0.1:8080", "8080"]);
+    expect(stopBody(app)).toEqual({ port: 1782, environment: "web", https: "app", permanent: true });
+    // 勾選 HTTPS 時先填的名稱：用過的、不能當名稱的留空
+    expect(defaultHttpsName("web", [{ https: "app" }, {}])).toBe("web");
+    expect(defaultHttpsName("web", [{ https: "web" }])).toBe("");
+    expect(defaultHttpsName("web-", [])).toBe("");
     expect(forwardable(5173.5)).toBe(false);
   });
   it("期間：永久或剩餘時間", () => {

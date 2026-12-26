@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   checkAuditQuery,
   checkDomain,
+  checkHttpsName,
   checkNoteBody,
   checkPackage,
   checkPassword,
@@ -170,6 +171,13 @@ describe("套件 (parse_package)", () => {
 
   it("未知生態系", () => {
     bad(checkPackage("cargo", "serde"));
+  });
+});
+
+describe("HTTPS 名稱 (proto 的 HttpsName)", () => {
+  it("小寫英數與 -，頭尾不能是 -，不收 punycode", () => {
+    for (const n of ["app", "a", "my-api-2", "1", "a".repeat(63)]) ok(checkHttpsName(n));
+    for (const n of ["", "App", "a.b", "-a", "a-", "a_b", "xn--a", "a b", "a:80", "a/b", "é", "*", "a\n", "app.localhost", "a".repeat(64)]) bad(checkHttpsName(n));
   });
 });
 

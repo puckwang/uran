@@ -163,6 +163,29 @@ services:
       timeout: 3s
       retries: 15
 
+  # Umbriel：HTTPS 轉送的 reverse proxy (選用，有 HTTPS 轉送時由 core daemon 建置與啟動)。network_mode: none：不連外、沒有 port；
+  # core daemon 監聽主機的 localhost:<web.dev_port>，瀏覽器與 dev server 的連線都以 `exec -i uran-umbriel` 接進來。
+  # 憑證私鑰只在記憶體；不掛任何主機目錄，不持有 WebUI 的 session 與憑證。
+  umbriel:
+    <<: *hardened
+    profiles: [https]
+    build:
+      context: ./moons/umbriel
+      dockerfile: Containerfile
+      labels: { io.uran.image: "uran" }   # 重建後舊版 (沒有 tag) 由 uran 依此清除
+    image: localhost/uran-umbriel:latest
+    container_name: uran-umbriel       # core daemon 以此名稱 exec
+    network_mode: none
+    read_only: true
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    pids_limit: 1024                   # 每條連線一個 exec 程序
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "/umbriel", "health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
   # Oberon：GitLab connector (選用，gitlab.enabled 且已設定 gitlab-bot-token 時啟動)。唯一持有 bot token 的元件：
   # token 由 core 在控制通道 (`exec -i uran-oberon /oberon control`) 交付，只在記憶體中，不在環境變數或檔案。
   # 不在 agents：agent 連不到它；對外只經 egress-oberon (只放行設定的 GitLab host)；沒有 port。

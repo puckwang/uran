@@ -220,7 +220,7 @@
 - `trust`：本機 CA 不存在時先產生
     - 印出 CA 憑證的位置與加入 macOS 鑰匙圈的 `security` 指令
     - uran 不自己修改鑰匙圈
-    - 已設定自備憑證、或 `web.hostname` 不是 `localhost`、`*.localhost` 時，只說明不使用本機 CA
+    - 已設定自備憑證、或 `web.hostname` 不是 `localhost`、`*.localhost` 時，說明 WebUI 不使用本機 CA，指令仍照印 ([HTTPS 轉送](../architecture.md#https-轉送)要用)
 - `cert <cert.pem> <key.pem>`：使用自備的憑證與未加密的私鑰
     - 憑證可含中繼憑證，SAN 要涵蓋 [`web.hostname`](../configuration.md#web)
     - 來源要是一般檔案，各 64 KiB 以內
@@ -315,7 +315,7 @@ apply? [yes/no/skip]: yes
 
 | 指令 | 內容 |
 |---|---|
-| `uran logs [-f] <服務>` | `egress`、`portia`、`audit`、`telemetry`、`miranda`、`oberon`、`egress-oberon`、`titania`、`agent`、`db` |
+| `uran logs [-f] <服務>` | `egress`、`portia`、`audit`、`telemetry`、`miranda`、`oberon`、`egress-oberon`、`titania`、`umbriel`、`agent`、`db` |
 | `uran logs [-f] agent-env-<名稱>` | default 以外的 Environment 的 agent 容器 |
 | `uran logs [-f]` | 所有要啟動的服務 (含 titania) 與每個 Environment 的 agent 容器 |
 | `uran logs daemon` | core daemon 與 miranda、oberon、titania 的 log，不需要容器引擎 |

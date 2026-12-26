@@ -30,6 +30,12 @@
 - 重複的狀況：Agent 以 `usage_report` 查自己最近 7 天的，你以 `uran improve list` 查全部
 - `uran improve export`：匯出可以分享的統計，不含 Agent 名稱、路徑與錯誤訊息，也不會傳送
 - 環境元件可以選 Playwright (Chromium) 的版本，可同時裝多版，對應不同專案的 `playwright` 套件
+- 用 HTTPS 網址開啟容器內的 dev server，例如 `https://app.localhost:1782`：
+    - `uran forward 5173 --https app`、WebUI 轉送時勾選「用 HTTPS 開啟」，或 Agent 以 `request_forward` 的 `name` 申請。預設不用 HTTPS，和以前一樣開 `http://127.0.0.1`
+    - HMR (WebSocket) 可用；port 沒有程式在聽時，頁面會寫出原因
+    - 第一次使用會建置新的容器 umbriel。瀏覽器說憑證不受信任時，執行 `uran web trust`
+    - 設定 `web.dev_port` (預設 `1782`)；`environments.<名稱>.forwards` 的每一筆可以寫 `{ port = 5173, host = "app" }`
+    - **放寬**：同現有的轉送，Agent 的網頁在你的瀏覽器執行，不受 egress 白名單限制
 
 ### Changed
 - 減少 Agent 的輸出 token：
@@ -46,6 +52,7 @@
 - 版本頁與 `uran status` 不再列 Playwright、Chromium 的版本，改在環境頁看
 
 ### Fixed
+- 轉送的網頁要載入很多小檔案時很慢 (實測 402 個檔案由 3.2 秒降到 0.5 秒)
 - `uran config set web.chat_images false` 會失敗，現在可以關閉
 - 設定頁一次填好 GitHub 或 GitLab 並啟用時，已填的欄位仍被說成必填而存不了；這些錯誤也改用中文
 - 主對話有時不處理 Thread 的核准與權限詢問：

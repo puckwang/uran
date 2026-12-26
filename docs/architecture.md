@@ -77,6 +77,7 @@ flowchart LR
     MIR["miranda<br/>agent 的 MCP、hook"]
     OB["oberon<br/>GitLab"]
     TI["titania<br/>WebUI，無網路"]
+    UM["umbriel<br/>HTTPS 轉送，無網路"]
     OBG["oberon-github<br/>GitHub"]
     GF["github-fetch<br/>一次性"]
   end
@@ -87,6 +88,8 @@ flowchart LR
   CORE -- "exec -i" --> OB
   BR -- "HTTPS：loopback" --> CORE
   CORE -- "exec -i：轉送連線" --> TI
+  CORE -- "exec -i：TLS 與明文各一條" --> UM
+  CORE -- "exec -i：dev server 的 port" --> AG
   CORE -- "exec -i" --> OBG
   CORE -- "compose run" --> GF
 ```
@@ -140,6 +143,8 @@ flowchart LR
 | miranda | [`moons/miranda`](../moons/miranda) | 以 MCP over HTTP 提供 Task List 給 agent |
 | | | 接收 hook 的用量回報，轉給 core；回合進行中等著的訊息由 hook 來拿 |
 | titania | [`moons/titania`](../moons/titania) | 選用的 WebUI，資料與操作都經 core，見 [WebUI](web/README.md) |
+| umbriel | [`moons/umbriel`](../moons/umbriel) | 以 `https://<名稱>.localhost` 開啟容器內 dev server 的 reverse proxy，見 [HTTPS 轉送](#https-轉送) |
+| | | 有 HTTPS 轉送時才由 core daemon 建置與啟動，最後一個停止後移除 |
 | oberon | [`moons/oberon`](../moons/oberon) | 選用的 GitLab connector，唯一持有 bot token 的元件 |
 | | | 有 Agent 開了任務佇列時輪詢 bot 的 To-Do 寫入 Task List (core 以 `init` 的 `poll`、`set_poll` 開關)，clone MR／Issue 並發留言 |
 | oberon-github | [`moons/oberon`](../moons/oberon)：`oberon serve-github` | 選用的 [GitHub connector](#github-connector-oberon-github)：以 GitHub App 的身分 clone、push、開 PR |
@@ -471,9 +476,31 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
     - 成員：env-tags (查版本)、env-rust (補裝 Rust 元件)、egress-components，都是一次性的
     - 對外：無，internal；egress-components 的白名單固定為 `registry-1.docker.io`、`auth.docker.io`、`mcr.microsoft.com`、`static.rust-lang.org`
 - **無：`network_mode: none`**
-    - 成員：titania、`uran-ssh-<Environment>`、env-store
+    - 成員：titania、umbriel、`uran-ssh-<Environment>`、env-store
     - 對外：無
         - 瀏覽器的連線由 core 經 `exec` 轉送
+
+### HTTPS 轉送
+
+[`uran forward --https`](cli/agents.md#uran-forward)、WebUI 或 `request_forward` 給了名稱時，以 `https://<名稱>.localhost:<web.dev_port>` 開啟容器的 port。
+
+```mermaid
+flowchart LR
+  BR["瀏覽器<br/>https://app.localhost:1782"]
+  CORE["core daemon<br/>監聽 127.0.0.1、::1"]
+  UM["umbriel<br/>解開 TLS、比對 Host"]
+  AG["agent 容器<br/>127.0.0.1:5173"]
+  BR -- "TLS" --> CORE
+  CORE -- "exec：TLS" --> UM
+  UM -- "exec：HTTP" --> CORE
+  CORE -- "exec" --> AG
+```
+
+- **所有名稱共用一個主機 port**：umbriel 依 Host 決定名稱，再請 core 接到 dev server；core 只依自己的清單決定目的地，不採用 umbriel 給的位址
+- **憑證**：WebUI 的[本機 CA](web/README.md#設定與資料) 簽發，只涵蓋目前的名稱；私鑰每次重新產生，只在 core 與 umbriel 的記憶體
+- **連不到時**：umbriel 回應說明的頁面，例如「容器的 port 5173 沒有程式在聽」
+- **WebSocket** (HMR) 可用；只有 HTTP/1.1
+- **上限**：100 個名稱，同時 96 條連線
 
 ### 白名單的套用
 

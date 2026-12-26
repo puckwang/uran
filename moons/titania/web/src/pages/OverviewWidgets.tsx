@@ -65,6 +65,7 @@ import {
 import { ago, formatUsd, secondsUntil, ticketState, usageTip } from "../lib/board";
 import { APPROVAL_QUERY, go, href, type Route } from "../lib/router";
 import { errorText } from "../lib/coreText";
+import { forwardName } from "../lib/forwards";
 import { formatClock, formatMs, parseIso, shortTime } from "../lib/format";
 import { loadPref, savePref } from "../lib/prefs";
 import { agentLabel, containerLabel } from "../lib/labels";
@@ -1784,7 +1785,7 @@ export function ForwardBody({ s }: { s: Shared }) {
       <StaleTip error={f.error} />
       <ul className="ov-list">
         {list.map((x) => (
-          <li key={`${x.db ? "db" : x.environment}-${x.port}`}>
+          <li key={`${x.db ? "db" : x.environment}-${forwardName(x)}`}>
             {x.db ? (
               <>
                 <a href="#/settings/db">資料庫</a>
@@ -1796,11 +1797,11 @@ export function ForwardBody({ s }: { s: Shared }) {
                   <Txt value={x.environment} />
                 </Open>
                 <span className="mono">
-                  :{x.container_port} → 127.0.0.1:{x.port}
+                  :{x.container_port} → {x.https ? forwardName(x) : `127.0.0.1:${x.port}`}
                 </span>
               </>
             )}
-            {!x.active && <Tip text={x.error ? `沒有在轉送：${clean(x.error)} (每 30 秒重試)` : "沒有在轉送：容器沒在執行或 port 被占用 (每 30 秒重試)"} />}
+            {!x.active && <Tip text={x.error ? `沒有在轉送：${clean(errorText(x.error) ?? x.error)} (每 30 秒重試)` : "沒有在轉送：容器沒在執行或 port 被占用 (每 30 秒重試)"} />}
             <span className="sp" />
             <span className="dim" title={x.until_ms === null ? undefined : formatMs(x.until_ms)}>
               {x.permanent ? "永久" : x.until_ms === null ? "" : `剩 ${formatDuration(Math.max(0, (x.until_ms - now) / 1000))}`}

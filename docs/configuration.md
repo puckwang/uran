@@ -397,8 +397,9 @@ flowchart LR
     - `always`：`uran start` 一併啟動，不停止
 - `idle_minutes` (預設 `30`)：5..=1440
 - `forwards` (預設 `[]`)：永久轉送的 port，1024..=65535，最多 16 個
-    - 不同 Environment 不可重複，也不可是 `web.port`
-    - 主機的 `127.0.0.1:<port>` 轉送到容器內的同一個 port
+    - 每筆是 port，或 `{ port = 5173, host = "app" }`：以 `https://app.localhost:<web.dev_port>` 開啟
+    - `host`：1 到 63 個字元，小寫英數與 `-`，頭尾不能是 `-`，不收 `xn--` 開頭；所有 Environment 不可重複，也不可與 `web.hostname` 衝突
+    - 沒有 `host` 的：不同 Environment 不可重複，也不可是 `web.port`；主機的 `127.0.0.1:<port>` 轉送到容器內的同一個 port
     - port 被占用或容器沒在執行時，之後再試
     - 有永久轉送的 Environment 不因閒置停止
     - 增加是放寬：`uran env set` 要 `--yes`，WebUI 要確認
@@ -486,6 +487,9 @@ flowchart LR
 
 - `web.enabled` (預設 `false`)：啟用要 `--yes`
 - `web.port` (預設 `1781`)：1024..65535，WebUI 啟用時改變要 `--yes`
+- `web.dev_port` (預設 `1782`)：1024..65535，[HTTPS 轉送](architecture.md#https-轉送)的 port；WebUI 沒啟用也能用
+    - 有 HTTPS 轉送時，不可是 `web.port`、`db.forward` 或其他轉送的 port
+    - 改變後幾秒內換 port；WebUI 上唯讀
 - `web.hostname` (預設 `uran.localhost`)：瀏覽器網址的網域，Host 與 Origin 以 `<web.hostname>:<web.port>` 比對
     - 小寫的 DNS 名稱：`localhost` 或含 `.` 的名稱，IDN 用 punycode
     - 不接受 IP、尾點、萬用字元、埠號

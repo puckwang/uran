@@ -97,7 +97,7 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
             let loosening = loosened(&ctx.cfg, &old, &new);
             if loosening && !yes {
                 let what = if key == "forwards" {
-                    format!("this forwards more ports of {name} to 127.0.0.1 on this host, permanently")
+                    format!("this forwards more ports of {name} to this host's loopback, permanently")
                 } else {
                     format!("this lets agents in {name} reach more domains or packages")
                 };
@@ -493,7 +493,7 @@ pub fn set_field(old: &EnvironmentConfig, key: &str, value: &str) -> Result<Envi
         "forwards" => {
             e.forwards = list()
                 .iter()
-                .map(|p| p.parse::<u16>().map_err(|_| Error::new(format!("invalid port {p:?}"))))
+                .map(|p| agents::PermanentForward::parse(p))
                 .collect::<Result<_>>()?
         }
         _ => {
@@ -826,14 +826,21 @@ pub fn reapplicable(ap: &crate::tasks::Approval) -> bool {
     ap.status == "approved" && APPLIED_ACTIONS.contains(&ap.action.as_str())
 }
 
-/// 加入永久轉送並檢查整份設定；已在轉送的不變
-pub fn add_forward(cfg: &mut Config, env: &str, port: u16) -> Result<()> {
-    let e = cfg.environments.entry(env.to_string()).or_default();
-    if !e.forwards.contains(&port) {
-        e.forward_room(env)?;
-        e.forwards.push(port);
+/// 加入永久轉送 (`https`：以這個名稱開啟) 並檢查整份設定；已在轉送的不變
+pub fn add_forward(cfg: &mut Config, env: &str, port: u16, https: Option<&str>) -> Result<()> {
+    let new = agents::PermanentForward::new(port, https);
+    if let Some(name) = https
+        && let Some((other, used)) = super::https_forward::owner(cfg, name)
+        && (other != env || used != port)
+    {
+        return Err(Error::new(super::https_forward::used(name, used, &other)));
     }
-    if cfg.db.forward == Some(port) {
+    let e = cfg.environments.entry(env.to_string()).or_default();
+    if !e.forwards.contains(&new) {
+        e.forward_room(env)?;
+        e.forwards.push(new);
+    }
+    if https.is_none() && cfg.db.forward == Some(port) {
         return Err(Error::new(format!(
             "port {port} is used by the permanent forward of the database (db.forward)"
         )));
@@ -844,18 +851,21 @@ pub fn add_forward(cfg: &mut Config, env: &str, port: u16) -> Result<()> {
 /// 核准前確認現在能不能套用：永久轉送已滿或 port 有衝突時不核准，核准維持 pending，
 /// 使用者處理後可再核准，或拒絕。內容不合、Environment 已刪除的照常核准，由 [`after_approval`] 改為 denied
 pub fn check_applicable(cfg: &Config, ap: &crate::tasks::Approval) -> Result<()> {
-    let target = ap
-        .detail
-        .split_once(' ')
-        .and_then(|(e, p)| Some((e, p.parse::<u16>().ok()?)));
-    match target {
-        Some((env, port))
+    match forward_detail(&ap.detail) {
+        Some((env, port, https))
             if ap.action == super::daemon::FORWARD_ACTION && agents::environment(&cfg.environments, env).is_some() =>
         {
-            add_forward(&mut cfg.clone(), env, port).map_err(|e| still_pending(ap.id, &e))
+            add_forward(&mut cfg.clone(), env, port, https).map_err(|e| still_pending(ap.id, &e))
         }
         _ => Ok(()),
     }
+}
+
+/// 轉送核准的 detail：`<Environment> <port>[ <HTTPS 名稱>]`
+fn forward_detail(detail: &str) -> Option<(&str, u16, Option<&str>)> {
+    let mut parts = detail.split(' ');
+    let (env, port, https) = (parts.next()?, parts.next()?.parse().ok()?, parts.next());
+    parts.next().is_none().then_some((env, port, https))
 }
 
 pub(super) fn still_pending(id: i64, why: &Error) -> Error {
@@ -952,12 +962,7 @@ pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
             )))
         }
         super::daemon::FORWARD_ACTION => {
-            let (Some(env), Some(port)) = ap
-                .detail
-                .split_once(' ')
-                .map(|(e, p)| (Some(e.to_string()), p.parse::<u16>().ok()))
-                .unwrap_or((None, None))
-            else {
+            let Some((env, port, https)) = forward_detail(&ap.detail) else {
                 return refuse_approved(store, &ap, "invalid forward approval");
             };
             let _lock = crate::lock::Lock::wait_at(
@@ -969,11 +974,11 @@ pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
                 return Ok(None);
             }
             let mut cfg = Config::load(&ctx.home)?;
-            if agents::environment(&cfg.environments, &env).is_none() {
+            if agents::environment(&cfg.environments, env).is_none() {
                 return refuse_approved(store, &ap, &format!("no environment {env}"));
             }
             // 核准前確認過 ([`check_applicable`])，之後才滿或有衝突：放回等待中，由使用者決定
-            if let Err(e) = add_forward(&mut cfg, &env, port) {
+            if let Err(e) = add_forward(&mut cfg, env, port, https) {
                 if store.reopen_approval(id)? {
                     let _ = store.event(ap.task_id, "uran", &format!("approval_reopened {id}: {}", e.0));
                 }
@@ -981,12 +986,13 @@ pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
             }
             audit_required(
                 ctx,
-                json!({"key": format!("environments.{env}.forwards"), "op": "add", "value": port, "approval": id, "loosening": true}),
+                json!({"key": format!("environments.{env}.forwards"), "op": "add", "value": port, "https": https, "approval": id, "loosening": true}),
             )?;
             cfg.save(&ctx.home)?;
             store.use_approval(id)?;
             Ok(Some(format!(
-                "port {port} of {env} is forwarded to 127.0.0.1:{port} (permanent; starts within 30 s while uran runs)"
+                "port {port} of {env} is forwarded to {} (permanent; starts within 30 s while uran runs)",
+                super::https_forward::address(&cfg, port, https)
             )))
         }
         super::daemon::TRANSFER_ACTION => {
@@ -1197,6 +1203,10 @@ mod tests {
         let fw = set_field(&base, "forwards", "5173, 3000").unwrap();
         assert_eq!(fw.forwards, [5173, 3000]);
         assert!(loosened(&cfg, &base, &fw) && !loosened(&cfg, &fw, &base));
+        let https = set_field(&base, "forwards", "5173, app=5173").unwrap();
+        assert_eq!(https.https_forwards().collect::<Vec<_>>(), [(5173, "app")]);
+        assert_eq!(https.plain_forwards().collect::<Vec<_>>(), [5173]);
+        assert!(loosened(&cfg, &set_field(&base, "forwards", "5173").unwrap(), &https));
         for bad in ["http", "70000", "-1"] {
             assert!(set_field(&base, "forwards", bad).is_err(), "{bad}");
         }
@@ -1311,7 +1321,7 @@ mod tests {
         let (_t, ctx, store) = env_ctx();
         let set = |forwards: Vec<u16>, db: Option<u16>| {
             let mut cfg = ctx.cfg.clone();
-            cfg.environments.entry("web".into()).or_default().forwards = forwards;
+            cfg.environments.entry("web".into()).or_default().forwards = forwards.into_iter().map(Into::into).collect();
             cfg.db.forward = db;
             cfg.save(&ctx.home).unwrap();
         };
@@ -1370,6 +1380,10 @@ mod tests {
             "web 70000",
             "web  5175",
             "../web 5175",
+            "web 5175 App",
+            "web 5175 a.b",
+            "web 5175 app x",
+            "web 5175 ",
         ] {
             let x = ask(bad);
             assert!(approve(x).is_err(), "{bad}");
@@ -1387,6 +1401,18 @@ mod tests {
         approve(same).unwrap();
         assert_eq!(status(same), "used");
         assert_eq!(Config::load(&ctx.home).unwrap().environments["web"].forwards, want);
+        // HTTPS：名稱一起寫入；別的 port 已用的名稱不能核准
+        set(vec![], None);
+        approve(ask("web 5173 app")).unwrap();
+        let saved = Config::load(&ctx.home).unwrap();
+        let named = saved.environments["web"].https_forwards().collect::<Vec<_>>();
+        assert_eq!(named, [(5173, "app")]);
+        let e = approve(ask("web 5174 app")).unwrap_err().0;
+        assert!(
+            e.contains("app.localhost is already used by port 5173 of environment web"),
+            "{e}"
+        );
+        set(want.clone(), None);
         // 已滿時仍可拒絕
         let no = ask("web 5174");
         assert!(approve(no).is_err());

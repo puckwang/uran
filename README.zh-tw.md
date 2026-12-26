@@ -73,6 +73,7 @@ uran web open                            # https://uran.localhost:1781
 | [Miranda](moons/miranda) | agent 與 core 之間的訊息轉送 | [架構](moons/miranda/docs/architecture.md)、[協定](moons/miranda/docs/protocol.md)、[開發](moons/miranda/docs/development.md) |
 | [Oberon](moons/oberon) | 選用的 GitLab 與 GitHub connector | [架構](moons/oberon/docs/architecture.md)、[協定](moons/oberon/docs/protocol.md)、[開發](moons/oberon/docs/development.md) |
 | [Titania](moons/titania) | 選用的 WebUI | [架構](moons/titania/docs/architecture.md)、[協定](moons/titania/docs/protocol.md)、[開發](moons/titania/docs/development.md) |
+| [Umbriel](moons/umbriel) | 以 HTTPS 網址開啟容器內的 dev server | [架構](moons/umbriel/docs/architecture.md)、[協定](moons/umbriel/docs/protocol.md)、[開發](moons/umbriel/docs/development.md) |
 
 ## 回報問題
 

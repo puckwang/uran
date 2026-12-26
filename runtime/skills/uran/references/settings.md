@@ -10,7 +10,7 @@
 | 允許一個套件 | `request_package {ecosystem, name, reason}` |
 | 允許一個網域 | `propose_setting {key: "network", value: "<網域>", reason}` |
 | 其他 `uran config` 的設定 | `propose_setting {key, value, reason}` |
-| 把容器的服務開給使用者看 | `request_forward {port, reason}` |
+| 把容器的服務開給使用者看 | `request_forward {port, name?, reason}`；有 `name` 時以 `https://<name>.localhost` 開啟 |
 | `propose_setting` 拒絕的 | 給使用者指令，或 WebUI 的位置 |
 
 ## `propose_setting`

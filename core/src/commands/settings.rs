@@ -309,6 +309,7 @@ const KEYS: &[&str] = &[
     "github.repo_claude.keep",
     "web.enabled",
     "web.port",
+    "web.dev_port",
     "web.hostname",
     "web.user",
     "web.idle_minutes",
@@ -460,6 +461,7 @@ const LEVELS: &[(&str, Level)] = &[
     // WebUI 不能改自己的存取設定
     ("web.enabled", Level::ReadOnly),
     ("web.port", Level::ReadOnly),
+    ("web.dev_port", Level::ReadOnly),
     ("web.hostname", Level::ReadOnly),
     ("web.user", Level::ReadOnly),
     // 登入的有效時間 (延長是放寬，稽核記 loosening)
@@ -1214,6 +1216,7 @@ pub(super) fn set_effect(key: &str) -> &'static str {
         k if k.starts_with("permissions.") => {
             "saved; applies when the agent container is recreated (the next `uran start` with no session open)"
         }
+        "web.dev_port" => "saved; the core daemon moves the HTTPS forwards within a few seconds",
         "web.self_wakes" => "saved; applies the next time an agent sets a wake",
         "web.watch_wakes_per_day" => "saved; applies to the next change of a watched merge request",
         k if k.starts_with("gitlab.") || k.starts_with("github.") => {
@@ -2526,6 +2529,7 @@ mod tests {
                 "agent.apt_packages",
                 "web.enabled",
                 "web.port",
+                "web.dev_port",
                 "web.hostname",
                 "web.user"
             ]

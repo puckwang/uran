@@ -254,22 +254,20 @@ fn cert_cmd(
 }
 
 fn trust(ctx: &Context) -> Result<()> {
-    if tls::custom_web(&ctx.home)?.is_some() {
-        println!("the WebUI uses your own certificate (uran web cert); uran's local CA is not used");
-        return Ok(());
-    }
+    let custom = tls::custom_web(&ctx.home)?.is_some();
     let hostname = WebHost::parse(&ctx.cfg.web.hostname).map_err(|e| Error::new(format!("web.hostname: {e}")))?;
-    if !hostname.is_localhost() {
+    if custom {
+        println!("the WebUI uses your own certificate (uran web cert); uran's local CA is only for HTTPS forwards\n");
+    } else if !hostname.is_localhost() {
         println!(
-            "web.hostname is {}: uran's local CA is not used; set a certificate with `uran web cert`",
+            "web.hostname is {}: uran's local CA is only for HTTPS forwards; set a certificate with `uran web cert`\n",
             hostname.as_str()
         );
-        return Ok(());
     }
-    let t = tls::ensure_web(&ctx.home, &hostname)?;
-    let ca = t.ca_path.display();
+    let ca = tls::web_ca(&ctx.home)?;
+    let ca = ca.display();
     println!(
-        "uran's local CA for the WebUI: {ca}\n\
+        "uran's local CA for the WebUI and HTTPS forwards: {ca}\n\
          it can only sign certificates for `localhost` and `*.localhost` (name constraints).\n\
          to trust it in macOS (once; asks for your password):\n\n  \
          security add-trusted-cert -r trustRoot -p ssl -k ~/Library/Keychains/login.keychain-db {}\n\n\
@@ -3133,8 +3131,10 @@ mod tests {
     fn approving_a_forward_that_does_not_fit_keeps_it_pending() {
         let (_t, c) = ctx();
         let mut cfg = Config::load(&c.home).unwrap();
-        cfg.environments.entry("default".into()).or_default().forwards =
-            (20000..).take(crate::agents::MAX_ENV_FORWARDS).collect();
+        cfg.environments.entry("default".into()).or_default().forwards = (20000..)
+            .take(crate::agents::MAX_ENV_FORWARDS)
+            .map(crate::agents::PermanentForward::Port)
+            .collect();
         cfg.save(&c.home).unwrap();
         let s = Store::open(&c.home).unwrap();
         let id = s

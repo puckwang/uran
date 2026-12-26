@@ -63,6 +63,11 @@ describe("核准摘要 → 欄位", () => {
     expect(approveStep(find("gitlab.projects"), false)).toBe("send");
   });
 
+  it("永久轉送：網址寫出 http 或 https，看得出有沒有用 HTTPS", () => {
+    const url = (at: string) => parseApproval(find(`the host's ${at} PERMANENTLY`))?.fields?.find((f) => f.label === "網址")?.value;
+    expect(url("127.0.0.1:5173")).toBe("http://127.0.0.1:5173");
+    expect(url("https://app.localhost:1782")).toBe("https://app.localhost:1782");
+  });
   it("執行流程：名稱、原因、任務裡假的分隔不拆開", () => {
     expect(parseApproval(find("標準開發"))).toEqual({
       lead: "執行流程「標準開發」",

@@ -1438,7 +1438,7 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
 
   // WebUI：存取設定唯讀，登入的時間可改；密碼只顯示時間
   await sub.getByRole("link", { name: "WebUI" }).click();
-  await expect(page.locator(".frow", { hasText: "Port" }).locator(".frow-t")).toHaveText("1781");
+  await expect(page.locator(".frow", { has: page.getByText("Port", { exact: true }) }).locator(".frow-t")).toHaveText("1781");
   await expect(page.locator(".frow", { hasText: "帳號" }).first().locator("input")).toHaveCount(0);
   await expect(page.getByRole("switch", { name: "啟用" })).toBeDisabled();
   await expect(page.locator(".frow", { hasText: "密碼" }).locator(".frow-t")).toHaveText(/^最後變更 \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
