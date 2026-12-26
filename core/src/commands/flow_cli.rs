@@ -8,6 +8,7 @@ use super::flows::{check_agents, record, rest, sha, update};
 use super::schedules::local;
 use crate::cli::FlowCmd;
 use crate::error::{Error, Result};
+use crate::features::Feature;
 use crate::sanitize::terminal_safe as safe;
 use crate::tasks::Store;
 use crate::tasks::flows::{Flow, Status};
@@ -26,6 +27,7 @@ pub fn cli(ctx: &Context, cmd: FlowCmd) -> Result<()> {
             Ok(())
         }
         FlowCmd::Run { flow, text } => {
+            Feature::Flows.require(&ctx.cfg)?;
             let f = find(&st, &flow)?;
             // 同 WebUI 的檢查
             let text: FlowText =
@@ -236,6 +238,18 @@ mod tests {
         save_def(&f, None, flow()).unwrap();
         assert!(run("標準", "x").unwrap_err().contains("use the id"));
         run(&f1.id.to_string(), "x").unwrap();
+        assert_eq!(st.flow_runs().unwrap().len(), 3);
+        // 功能關閉：不能開始，仍可列出與停止
+        let mut off = Context::for_test(f.ctx.home.clone(), f.cfg.clone());
+        off.cfg.flows.enabled = false;
+        let start = FlowCmd::Run {
+            flow: f1.id.to_string(),
+            text: "x".into(),
+        };
+        assert!(cli(&off, start).unwrap_err().0.contains("flows.enabled"));
+        cli(&off, FlowCmd::List).unwrap();
+        let last = st.flow_runs().unwrap()[0].id;
+        cli(&off, FlowCmd::Stop { run: last }).unwrap();
         assert_eq!(st.flow_runs().unwrap().len(), 3);
     }
 }

@@ -1,5 +1,5 @@
 // 清單、表單、回饋與無障礙的 E2E：任務的排序與網址篩選、失敗任務的下一步、核准的排序與稽核連結、
-// 對話依 Agent 篩選、資料庫未啟用時停用轉送、白名單的萬用字元、篩選地標、總覽的上次更新。
+// 對話依 Agent 篩選、白名單的萬用字元、篩選地標、總覽的上次更新。
 // 假伺服器 (e2e/server.mjs) 只模仿前端需要的部分。
 
 import { expect, test, type Locator, type Page } from "@playwright/test";
@@ -151,16 +151,8 @@ test("對話：依 Agent 篩選清單", async ({ page }) => {
   await expect(list.locator(".ch-row")).toHaveCount(2);
 });
 
-test("設定：資料庫未啟用時轉送區停用 (! 說明)；白名單輸入 *. 時即時說明改用含子網域", async ({ page }) => {
+test("設定：白名單輸入 *. 時即時說明改用含子網域", async ({ page }) => {
   await login(page);
-  await page.goto("/#/settings/db");
-  const fwd = page.getByRole("region", { name: "轉送到主機" });
-  await expect(fwd).toHaveAttribute("aria-disabled", "true");
-  await expect(fwd.getByRole("button", { name: "暫時轉送" })).toBeDisabled();
-  await expect(fwd.getByRole("button", { name: "永久轉送" })).toBeDisabled();
-  await expect(fwd.getByRole("img", { name: /先啟用資料庫/ })).toBeVisible();
-  await expect(fwd).not.toContainText("先啟用資料庫");
-
   await page.goto("/#/settings/network");
   await page.getByRole("button", { name: "新增" }).click();
   const dlg = page.getByRole("dialog", { name: "新增網域" });

@@ -14,6 +14,7 @@ use super::{Context, chat};
 use crate::approval_text::FlowTarget;
 use crate::config::Config;
 use crate::error::{Error, Result};
+use crate::features::Feature;
 use crate::flow_edit::{self as rules, Live, Patch};
 use crate::home::Home;
 use crate::tasks::chats::Chat;
@@ -88,6 +89,7 @@ pub(super) fn rev_of(name: &str, def: &FlowDef) -> String {
 }
 
 fn scope(store: &Store, cfg: &Config, c: &Chat) -> Result<Scope> {
+    Feature::Flows.require(cfg)?;
     let scope = place(store, cfg, c)?;
     if flows::tainted(store, c)? {
         return Err(Error::new(
@@ -613,6 +615,36 @@ mod tests {
     fn versions(f: &Fake, id: i64) -> Value {
         let a: FlowById = serde_json::from_value(json!({"id": id})).unwrap();
         flows::versions(&f.ctx, &mask(), &a).unwrap()
+    }
+
+    /// 功能關閉：tool 不列出也不能用，等核准的修改不套用，WebUI 不能還原
+    #[test]
+    fn turning_flows_off_stops_every_edit() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f = lead();
+        let (c, session, id) = host_chat(&f, flow());
+        let st = open(&f);
+        let old = rev(&f, &session, ("flow", id));
+        let ap = pending(&change(&f, &session, ("flow", id), json!({"max_runs": 9})));
+        (f.cfg.flows.enabled, f.ctx.cfg.flows.enabled) = (false, false);
+        f.ctx.cfg.save(&f.ctx.home).unwrap();
+        assert!(!available(&st, &f.cfg, "main", &session));
+        for a in [
+            json!({"action": "read"}),
+            json!({"action": "change", "flow": id, "rev": old, "reason": "x", "change": {"max_runs": 1}}),
+        ] {
+            let r = ask(&f, &session, a);
+            assert!(r["result"].is_null() && r.to_string().contains("flows.enabled"), "{r}");
+        }
+        assert!(approve(&f, ap).unwrap_err().0.contains("flows.enabled"));
+        let a: FlowRestore = serde_json::from_value(json!({"id": id, "rev": 1, "to": 1})).unwrap();
+        assert!(
+            flows::restore(&f.ctx, &actor(), &a)
+                .unwrap_err()
+                .contains("flows.enabled")
+        );
+        assert_eq!(st.flow(id).unwrap().unwrap().rev, 1);
+        end(&f, &c.id);
     }
 
     fn pending(r: &Value) -> i64 {

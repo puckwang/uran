@@ -179,7 +179,7 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
 
 ## 排程
 
-- `schedule`：在之後的時間工作，設計見[排程](web/schedules.md)。只在 WebUI 對話 (含 Thread) 的回合中可用；處理過不受信任任務的對話拒絕
+- `schedule`：在之後的時間工作，設計見[排程](web/schedules.md)。排程[沒有開啟](configuration.md#功能)時只能用 `wake`、`list` 與取消。只在 WebUI 對話 (含 Thread) 的回合中可用；處理過不受信任任務的對話拒絕
     - `{action: "wake", minutes, text}`：`minutes` (1..=10080) 分鐘後在這段對話開一個回合，附上 `text`；回 `id`、`at`
     - `{action: "recurring", title, text, cron, same_chat?}`：自己的定期排程，間隔至少 15 分鐘；依 [`permissions.schedule`](configuration.md#權限模式) 等你啟用 (預設) 或立即生效；回 `id`、`state`
     - `{action: "watch", text, reviewer | mrs}`：[盯 MR](web/schedules.md#盯-mr)，有變動時在這段對話開一個回合，附上 `text`；只限主對話，不可用於 Thread 與任務回合
@@ -190,10 +190,10 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
 
 ## 流程
 
-- `start_flow`：提出執行一個流程，你核准後由 uran 開始，設計見[在對話中](web/flows.md#在對話中)。有流程時才列出；Thread、流程的步驟與處理過不受信任任務的對話拒絕
+- `start_flow`：提出執行一個流程，你核准後由 uran 開始，設計見[在對話中](web/flows.md#在對話中)。流程[開啟](configuration.md#功能)且有流程時才列出；Thread、流程的步驟與處理過不受信任任務的對話拒絕
     - `{action: "list"}`：流程的 id、名稱與步驟
     - `{action: "start", flow, text, reason}`：`text` 為任務 (≤ 1200 字元)，`reason` 為原因 (一行，≤ 300 字元)。核准後不必重試，完成時結果送回這段對話
-- `edit_flow`：讀取與修改流程，哪些對話可用、哪些修改要核准見 [Agent 改流程](web/flows.md#agent-改流程)。只在可以改的對話列出
+- `edit_flow`：讀取與修改流程，哪些對話可用、哪些修改要核准見 [Agent 改流程](web/flows.md#agent-改流程)。流程[開啟](configuration.md#功能)時，只在可以改的對話列出
     - `{action: "read", flow | run}`：內容與 `rev`。都不帶時，主對話列出流程與這段對話的執行，步驟讀自己這一次的
     - `{action: "change", flow | run, rev, name?, reason, change}`：`rev` 與目前不同時拒絕，要重新讀取；`name` 只限存起來的流程
         - `change`：只帶要改的 `start`、`max_runs`、`steps`、`remove`、`edges`。`steps` 裡沒見過的 id 是新步驟，要帶 `name` 與 `agents` (`[]` 為由你做)；`edges` 取代全部連線

@@ -3,6 +3,7 @@
 // 其他欄位不對時用預設值。另有各 widget 用的純函式 (堆疊長條、彙整、格式)。
 
 import type { DashboardRange } from "../api/types";
+import type { Feature } from "./features";
 import { loadPref, savePref } from "./prefs";
 
 export type WidgetId =
@@ -92,6 +93,9 @@ export const DEFAULTS: readonly WidgetItem[] = [
 
 export const RANGES: readonly DashboardRange[] = ["1h", "24h", "7d"];
 const KEY = "uran.dashboard";
+
+/** 屬於 GitLab 的 widget：GitLab 關著時不顯示，也不能加回 (版面保留) */
+export const widgetShown = (id: WidgetId, on: (f: Feature) => boolean): boolean => !["gitlab", "glmine", "glwatch"].includes(id) || on("gitlab");
 
 const IDS = new Set<string>(DEFAULTS.map((d) => d.id));
 

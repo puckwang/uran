@@ -495,6 +495,8 @@ pub fn info(store: &Store, env: &Env, agent: &str, session: &str, source: Option
         },
         "gitlab": cfg.gitlab.enabled,
         "github": cfg.github.enabled,
+        "flows": cfg.flows.enabled,
+        "schedules": cfg.schedules.enabled,
     });
     if from.untrusted {
         out["note"] =

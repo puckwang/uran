@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { FlowNode, FlowRunDetail, FlowStep } from "../api/types";
 import { errorText } from "../lib/coreText";
+import { useFeatures } from "../lib/features";
 import { cardNodes, human, lastResult, lastStep, outcomeText, runState, stepState, summary, waiting } from "../lib/flows";
 import { href } from "../lib/router";
 import { clean } from "../lib/text";
@@ -25,6 +26,8 @@ export function FlowCard({ id, name, open }: { id: number; name: string; open: (
   const status = data?.run.status;
   useEffect(() => setGoing(status !== undefined && !OVER.includes(status)), [status]);
   const act = useAction();
+  // 流程關著：只剩停止，其他要重新開啟後才能做
+  const on = useFeatures().on("flows");
   if (data === null) {
     return (
       <section className="fc" aria-label={`流程 ${clean(name)}`}>
@@ -43,18 +46,22 @@ export function FlowCard({ id, name, open }: { id: number; name: string; open: (
   }
   const send = (a: RunAct) => void act.run(() => api("/api/flows/act", { method: "POST", body: { id, do: a } })).then(reload);
   const state = runState(data.run.status);
-  const you = waiting(data);
+  const you = on ? waiting(data) : [];
   const last = data.run.status === "done" ? lastResult(data) : null;
   return (
     <section className="fc" aria-label={`流程 ${clean(data.run.name)}`}>
       <div className="fc-h">
         <Icon name="flow" size={16} />
-        <a href={href({ page: "flows", open: { kind: "run", id } })}>
-          <Txt value={data.run.name} />
-        </a>
+        {on ? (
+          <a href={href({ page: "flows", open: { kind: "run", id } })}>
+            <Txt value={data.run.name} />
+          </a>
+        ) : (
+          <strong>{clean(data.run.name)}</strong>
+        )}
         <span className="sp" />
         <Dot tone={state.tone}>{state.label}</Dot>
-        {data.run.status === "stopped" && (
+        {on && data.run.status === "stopped" && (
           <Btn className="sm" paused={act.busy} onClick={() => send({ action: "resume" })}>
             繼續
           </Btn>
@@ -97,7 +104,7 @@ export function FlowCard({ id, name, open }: { id: number; name: string; open: (
           </div>
         );
       })}
-      {data.run.status === "stuck" && (
+      {on && data.run.status === "stuck" && (
         <div className="fc-do">
           <Jump run={data} from={null} busy={act.busy} act={send} />
         </div>

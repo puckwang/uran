@@ -487,7 +487,7 @@ pub fn run(ctx: &mut Context, name: Option<&str>, program: Program, args: &[OsSt
         check_remote(interactive, args)?;
         if !ctx.cfg.agent.remote_control {
             return Err(Error::new(
-                "Remote Control is turned off for every agent (agent.remote_control = false); turn it on with `uran config set agent.remote_control true`",
+                "Remote Control is turned off for every agent (agent.remote_control = false); turn it on in the WebUI under Settings > Features, or with `uran config set agent.remote_control true --yes`",
             ));
         }
     }

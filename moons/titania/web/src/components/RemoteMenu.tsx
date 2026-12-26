@@ -1,9 +1,10 @@
 // 對話標題列的遠端控制 (docs/web/chats.md)：開關、狀態、在 Claude 開啟、最近的遠端對話。
-// 同 Agent 頁「模式」的遠端控制；設定的總開關關著時不能開。
+// 同 Agent 頁「模式」的遠端控制；「設定 → 功能」關著時不顯示。
 
 import { api } from "../api/client";
-import type { AgentDetail, AgentView, ConfigView } from "../api/types";
+import type { AgentDetail, AgentView } from "../api/types";
 import { agentBody, agentForm } from "../lib/agentForm";
+import { useFeatures } from "../lib/features";
 import { shortTime } from "../lib/format";
 import { REMOTE_RISK, remoteHref, remoteStep } from "../lib/remote";
 import { query } from "../lib/format";
@@ -20,13 +21,13 @@ const RECENT = 3;
 
 export function RemoteMenu({ agent }: { agent: string }) {
   const list = useApi<AgentView[]>("/api/agents", { ...POLL, keep: true });
-  const allowed = useApi<ConfigView>("/api/settings/config").data?.entries.find((x) => x.key === "agent.remote_control")?.value !== false;
+  const allowed = useFeatures().on("remote");
   const act = useAction();
   const view = list.data?.find((a) => a.name === agent);
-  if (!view?.configured) return null;
+  if (!allowed || !view?.configured) return null;
   const remote = view.remote ?? null;
   const step = remote && remoteStep(agent, remote.state);
-  const text = `遠端控制：${!allowed ? "設定已關閉" : step ? step.text : "關"}`;
+  const text = `遠端控制：${step ? step.text : "關"}`;
   // 存檔會寫入每個欄位：先重讀，別處剛改過的值不會被蓋回去
   const toggle = () =>
     void act
@@ -41,28 +42,18 @@ export function RemoteMenu({ agent }: { agent: string }) {
       <Menu
         label={text}
         title={text}
-        buttonClass={`icon-btn ch-remote${allowed && step ? ` on c-${step.tone}` : ""}`}
+        buttonClass={`icon-btn ch-remote${step ? ` on c-${step.tone}` : ""}`}
         disabled={act.busy}
         button={<Icon name="phone" />}
       >
         {({ close }) => (
           <div className="ch-remote-menu">
-            {allowed ? (
-              <button type="button" role="menuitemcheckbox" aria-checked={remote !== null} className="menu-item" onClick={toggle}>
-                <Icon name={remote ? "check" : "phone"} />
-                遠端控制 {clean(agent)}
-              </button>
-            ) : (
-              <>
-                <p className="ch-remote-note">設定關閉了所有 Agent 的遠端控制</p>
-                <a role="menuitem" className="menu-item" href={href({ page: "settings", section: "agent" })} onClick={() => close()}>
-                  <Icon name="gear" />
-                  到設定開啟
-                </a>
-              </>
-            )}
-            {allowed && !remote && <p className="ch-remote-note">用手機的 Claude app 或 claude.ai/code 操作這個 Agent</p>}
-            {allowed && remote && step && (
+            <button type="button" role="menuitemcheckbox" aria-checked={remote !== null} className="menu-item" onClick={toggle}>
+              <Icon name={remote ? "check" : "phone"} />
+              遠端控制 {clean(agent)}
+            </button>
+            {!remote && <p className="ch-remote-note">用手機的 Claude app 或 claude.ai/code 操作這個 Agent</p>}
+            {remote && step && (
               <>
                 <p className="ch-remote-note c-warn">{REMOTE_RISK}</p>
                 <p className="ch-remote-note" role="status">

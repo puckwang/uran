@@ -19,6 +19,7 @@ import { IntField } from "../components/IntField";
 import { Select } from "../components/Select";
 import { errorText } from "../lib/coreText";
 import { setFlash, useFlash } from "../lib/flash";
+import { useFeatures } from "../lib/features";
 import { AGENT_SECTIONS, go, href, type AgentSection } from "../lib/router";
 import { checkName, checkSettingsJson, liveName, NAME_MAX, NAME_RULE, runSeconds } from "../lib/fields";
 import { formatMs, formatNumber, query } from "../lib/format";
@@ -34,7 +35,7 @@ import { nfc } from "../lib/validate";
 import { moveWidens } from "../lib/environments";
 import { clean } from "../lib/text";
 import { COORDINATE_HELP, coordinateOptions, MAX_COORDINATES } from "../lib/coordinate";
-import { ALL_AGENTS, APPROVABLE, APPROVE_GROUPS, APPROVE_MODEL_LABEL, approveRisks, CONDUCT_RANGE, conductError, depthHint, EFFORTS, instantApproval, loosening, LOOSEN_FACTS, MAX_DEPTH, MODE_HELP, MODE_LABEL, modeState, toggleGroup, TREE_MEMORY_HINT, type CoordScope, type ModeState } from "../lib/modes";
+import { ALL_AGENTS, APPROVABLE, approveGroups, APPROVE_MODEL_LABEL, approveRisks, CONDUCT_RANGE, conductError, depthHint, EFFORTS, instantApproval, loosening, LOOSEN_FACTS, MAX_DEPTH, MODE_HELP, MODE_LABEL, modeState, toggleGroup, TREE_MEMORY_HINT, type CoordScope, type ModeState } from "../lib/modes";
 import { isCustomModel, MODEL_CUSTOM, modelOptions, parseModel, PERMISSION_MODE_HELP, PERMISSION_MODE_OPTIONS, toggle, usedModels } from "../lib/agentModel";
 
 const CHIP: Record<string, string> = { run: "chip run", warn: "chip warn", ok: "chip ok" };
@@ -308,6 +309,7 @@ function ModeCards({ name, modes, onChange, agents, chats, errors, children }: {
       <IntField label={label} value={modes.conduct[k]} min={CONDUCT_RANGE[k][0]} max={CONDUCT_RANGE[k][1]} onChange={(v) => conduct({ [k]: v })} disabled={!modes.coordinate} live />
     </span>
   );
+  const features = useFeatures();
   const options = coordinateOptions(agents, name);
   const all = [...options, ...modes.picked.filter((n) => !options.includes(n))];
   return (
@@ -353,13 +355,13 @@ function ModeCards({ name, modes, onChange, agents, chats, errors, children }: {
           }
         >
           <div className="mode-chips" role="group" aria-label="代你核准">
-            {APPROVE_GROUPS.map((g) => (
+            {approveGroups(features.on).map((g) => (
               <div key={g.value} className="mode-group" role="group" aria-label={g.label}>
                 <label className="mode-g">
-                  <GroupCheck label={`${g.label}：全選`} on={APPROVABLE.filter((a) => a.group === g.value && modes.approves.includes(a.value)).length} of={APPROVABLE.filter((a) => a.group === g.value).length} disabled={!modes.coordinate} onChange={(on) => set({ approves: toggleGroup(modes.approves, g.value, on) })} />
+                  <GroupCheck label={`${g.label}：全選`} on={g.items.filter((a) => modes.approves.includes(a.value)).length} of={g.items.length} disabled={!modes.coordinate} onChange={(on) => set({ approves: toggleGroup(modes.approves, g.items, on) })} />
                   {g.label}
                 </label>
-                {APPROVABLE.filter((a) => a.group === g.value).map((a) => (
+                {g.items.map((a) => (
                   <label key={a.value} className={modes.approves.includes(a.value) ? "mode-chip on" : "mode-chip"}>
                     <input type="checkbox" checked={modes.approves.includes(a.value)} disabled={!modes.coordinate} onChange={(e) => set({ approves: toggle(APPROVABLE.map((x) => x.value), modes.approves, a.value, e.target.checked) })} />
                     {a.label}
@@ -422,9 +424,11 @@ function ModeCards({ name, modes, onChange, agents, chats, errors, children }: {
         >
           <Select name="parallel" label="同時執行的任務" value={String(modes.parallel)} options={PARALLEL_OPTIONS} onChange={(v) => set({ parallel: Number(v) })} disabled={!modes.tasks} />
         </ModeRow>
-        <ModeRow label="接未指派的">
-          <a href={href({ page: "settings", section: "queue" })}>設定 → 任務佇列</a>
-        </ModeRow>
+        {features.on("gitlab") && (
+          <ModeRow label="接未指派的">
+            <a href={href({ page: "settings", section: "queue" })}>設定 → 任務佇列</a>
+          </ModeRow>
+        )}
       </ModeCard>
       {children}
     </div>
@@ -469,6 +473,7 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved, onRe
   const usableTools = usable(f.disabled_tools);
   // 選了「其他」：值還是別名 (或空白) 時也顯示輸入框
   const [otherModel, setOtherModel] = useState(false);
+  const features = useFeatures();
   const customModel = otherModel || isCustomModel(model);
   // 選了「勾選的」而還沒勾，或改成不行、全部之後：記住勾選過的 (不是要存的值)
   const [picks, setPicks] = useState<{ open: boolean; names: string[] }>(() => ({ open: false, names: formModes(f).picked }));
@@ -579,7 +584,7 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved, onRe
           模式
         </h2>
         <ModeCards name={detail.name} modes={modes} onChange={setModes} agents={agents} chats={chats} errors={errors}>
-          <RemoteCard name={detail.name} on={f.remote} onToggle={set("remote")} saved={agents.find((a) => a.name === detail.name)?.remote ?? null} />
+          {features.on("remote") && <RemoteCard name={detail.name} on={f.remote} onToggle={set("remote")} saved={agents.find((a) => a.name === detail.name)?.remote ?? null} />}
         </ModeCards>
       </section>
       <section id="ag-sec-run" tabIndex={-1} className="dsec" aria-label="執行" hidden={show("run")}>

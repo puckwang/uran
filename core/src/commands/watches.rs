@@ -12,6 +12,7 @@ use super::oberon::{COMMENT_TIMEOUT, Oberon};
 use super::threads::Target;
 use crate::config::{Config, GitlabConfig, valid_gitlab_username};
 use crate::error::{Error, Result};
+use crate::features::Feature;
 use crate::tasks::Store;
 use crate::tasks::schedules::{MAX_WATCH_MRS, MrNews, MrRef, MrSeen, News, Schedule, Seen, WatchOn};
 
@@ -276,6 +277,9 @@ impl Ask for Live<'_> {
 
 /// 查一次所有啟用中的盯 MR，記下變動 (喚醒在 [`super::threads`])。回傳錯誤 (讀不到的這次跳過，下次再比)
 pub fn poll(store: &Store, cfg: &Config, gl: &GitlabConfig, link: &Oberon) -> Result<Vec<String>> {
+    if !Feature::Schedules.on(cfg) {
+        return Ok(Vec::new());
+    }
     let list = store.watches_active()?;
     if list.is_empty() || !gl.enabled || !gl.allow.review_mr {
         return Ok(Vec::new());
@@ -488,6 +492,7 @@ mod tests {
                 store,
                 cfg: Config {
                     agents: [("main".to_string(), Default::default())].into(),
+                    schedules: crate::config::FeatureConfig { enabled: true },
                     ..Default::default()
                 },
                 gl: gitlab(),

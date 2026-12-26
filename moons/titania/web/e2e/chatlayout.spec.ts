@@ -223,7 +223,10 @@ test("開啟已刪除的對話：說明原因並可回到全部對話", async ({
 });
 
 test("新增對話：Agent 清單讀取失敗時可重試；沒有 Agent 時連到新增", async ({ page }) => {
+  // 登入後的畫面也讀 Agent 清單：等它讀完再攔截，新對話才不會共用那一次的結果
+  const loaded = page.waitForResponse("**/api/agents");
   await login(page);
+  await (await loaded).finished();
   let mode: "fail" | "none" | "ok" = "fail";
   await page.route("**/api/stream", (r) => r.abort());
   await page.route("**/api/agents", (r) => (mode === "fail" ? r.fulfill({ status: 503, json: { error: "busy" } }) : mode === "none" ? r.fulfill({ json: [] }) : r.continue()));

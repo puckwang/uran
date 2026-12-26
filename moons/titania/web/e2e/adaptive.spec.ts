@@ -24,6 +24,11 @@ for (const w of [768, 820, 900, 1280]) {
   test(`設定 (寬 ${w})：輸入框至少 200px，不超出卡片`, async ({ page }) => {
     await page.setViewportSize({ width: w, height: 1000 });
     await login(page);
+    // 資料庫的轉送在開啟後才顯示
+    await page.goto("/#/settings/features");
+    await page.getByRole("switch", { name: "資料庫" }).click();
+    await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
+    await expect(page.getByRole("status")).toContainText("已儲存");
     for (const s of ["queue", "agent", "gitlab", "db", "secrets"]) {
       await page.goto(`/#/settings/${s}`);
       const inputs = page.locator(".frow-c :is(.inp, .sel)");
@@ -68,7 +73,7 @@ test("平板的主對話：放不下左右分割時不開面板，狀態標籤�
 
 test("強制色彩：開關的狀態、圖例與目前選的期間分得出來", async ({ page }) => {
   await login(page);
-  await page.goto("/#/settings/gitlab");
+  await page.goto("/#/settings/features");
   const sw = page.getByRole("switch").first();
   await expect(sw).toHaveAttribute("aria-checked", "true");
   const look = () => sw.locator(".switch-t").evaluate((e) => [getComputedStyle(e).backgroundColor, getComputedStyle(e, "::after").backgroundColor]);

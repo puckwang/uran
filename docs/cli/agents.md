@@ -89,7 +89,7 @@ Agent 頁「模式」或對話標題列的「遠端控制」打開後，由 core
 | 改名、刪除 Agent | 先關閉遠端控制 |
 
 - 開著時容器不因閒置停止，Mac 不閒置休眠 ([工作中不休眠](../configuration.md#工作中不休眠)可關閉)
-- [`agent.remote_control`](../configuration.md#agent) 是所有 Agent 的總開關：關閉時 `--remote` 也拒絕
+- [`agent.remote_control`](../configuration.md#agent) 是所有 Agent 的總開關，預設關閉：關閉時 `--remote` 也拒絕
 - 「最近的對話」只列這次 daemon 啟動後的遠端對話，標題是第一則訊息，點了看[內容](../web/chats.md#遠端控制的對話)
 - core daemon 要執行中 (`uran start`)
 

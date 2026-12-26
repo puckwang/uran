@@ -121,7 +121,7 @@ lesson #3 main: 修改前先重讀檔案，一次改完同一個檔案
 
 ## 流程
 
-`uran flow` 執行與查看[流程](../web/flows.md)。新增、修改、還原與回答「等你確認」在 WebUI。
+`uran flow` 執行與查看[流程](../web/flows.md)。`run` 要先[開啟](../configuration.md#功能)流程。新增、修改、還原與回答「等你確認」在 WebUI。
 
 ```sh
 uran flow run 標準開發 "登入逾時改成 30 分鐘"

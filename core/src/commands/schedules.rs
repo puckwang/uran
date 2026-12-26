@@ -18,6 +18,7 @@ use super::{Context, agent, hold, web_chats};
 use crate::cli::ScheduleCmd;
 use crate::config::Config;
 use crate::error::{Error, Result};
+use crate::features::Feature;
 use crate::home::Home;
 use crate::permits::{self, Mode};
 use crate::tasks::Store;
@@ -100,7 +101,7 @@ fn see(s: &Schedule, wall: Option<i64>, found: bool) -> bool {
     e.missing >= MISSING_TICKS
 }
 
-/// 有定期排程到時間的 Environment (每秒)。也結算已結束的執行，並丟棄已封存對話的稍後喚醒
+/// 有定期排程到時間的 Environment (每秒)。也結算已結束的執行，並丟棄已封存對話的稍後喚醒。功能關閉時只做後兩件
 pub(super) fn due_environments(store: &Store, cfg: &Config) -> BTreeSet<String> {
     let log = |e: Error| dlog!("schedules: {}", crate::sanitize::terminal_safe(&e.0));
     if let Err(e) = store.wakes_sweep() {
@@ -108,6 +109,9 @@ pub(super) fn due_environments(store: &Store, cfg: &Config) -> BTreeSet<String> 
     }
     for s in store.schedules_settle().unwrap_or_default() {
         failed(store, &s, "the turn failed; open the chat to see why");
+    }
+    if !Feature::Schedules.on(cfg) {
+        return BTreeSet::new();
     }
     let wall = wall_now();
     if let Some(w) = wall
@@ -198,6 +202,9 @@ pub(super) fn hold_due(ctx: &Context, env: &str) {
     let (Ok(store), Ok(cfg)) = (Store::open(&ctx.home), Config::load_readonly(&ctx.home)) else {
         return;
     };
+    if !Feature::Schedules.on(&cfg) {
+        return;
+    }
     let wall = wall_now();
     for s in store.schedules_due(wall).unwrap_or_default() {
         // 已經錯過的 (例如睡眠期間到時間) 照常記為錯過，不補上
@@ -210,6 +217,9 @@ pub(super) fn hold_due(ctx: &Context, env: &str) {
 
 /// 執行一個 Environment 到時間的定期排程
 pub(super) fn run_due(ctx: &Context, cfg: &Config, store: &Store, env: &str) {
+    if !Feature::Schedules.on(cfg) {
+        return;
+    }
     let wall = wall_now();
     for s in store.schedules_due(wall).unwrap_or_default() {
         if cfg.agents.get(&s.agent).is_none_or(|a| a.environment != env) {
@@ -489,6 +499,10 @@ pub(super) fn tool(
         v["chat"] = json!(c.id);
         record(home, v)
     };
+    // 稍後喚醒屬於對話；列出與取消一律可用
+    if matches!(a, ToolArgs::Recurring { .. } | ToolArgs::Watch { .. }) {
+        Feature::Schedules.require(cfg)?;
+    }
     match a {
         ToolArgs::Wake { minutes, text } => {
             if !(1..=MAX_WAKE_MINUTES).contains(&minutes) {
@@ -689,6 +703,7 @@ pub(super) fn list(ctx: &Context, mask: &Masker) -> OpResult {
 /// 新增或修改 (修改不改變啟用與否)
 pub(super) fn save(ctx: &Context, mask: &Masker, actor: &Username, a: &ScheduleSave) -> OpResult {
     let cfg = load_cfg(ctx)?;
+    Feature::Schedules.require(&cfg).map_err(|e| e.0)?;
     let st = store(ctx)?;
     let old = match a.id {
         Some(id) => Some(find(&st, id_i64(id))?),
@@ -778,7 +793,9 @@ fn check(ctx: &Context, st: &Store, s: &Schedule, act: ScheduleDo) -> Result<()>
         ScheduleDo::Run if s.state == "proposed" => refused("enable it first"),
         ScheduleDo::Pause => Ok(()),
         ScheduleDo::Resume | ScheduleDo::Run => {
-            if Config::load_readonly(&ctx.home)?.agents.contains_key(&s.agent) {
+            let cfg = Config::load_readonly(&ctx.home)?;
+            Feature::Schedules.require(&cfg)?;
+            if cfg.agents.contains_key(&s.agent) {
                 Ok(())
             } else {
                 refused(&format!("agent {} does not exist; edit it first", s.agent))
@@ -865,6 +882,7 @@ pub fn cli(ctx: &Context, cmd: ScheduleCmd) -> Result<()> {
             no_catch_up,
         } => {
             // 同 WebUI 的檢查
+            Feature::Schedules.require(&ctx.cfg)?;
             let a: ScheduleSave = serde_json::from_value(json!({"agent": agent, "title": title, "text": text,
                 "cron": cron, "same_chat": same_chat, "catch_up": !no_catch_up}))
             .map_err(|e| Error::new(e.to_string()))?;
@@ -1338,6 +1356,39 @@ mod tests {
         t.end();
     }
 
+    /// 功能關閉：定期排程與盯 MR 不能新增、啟用、執行，稍後喚醒、列出與刪除照常；開啟後到時間的才執行
+    #[test]
+    fn turning_schedules_off_leaves_wakes_working() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut t = Turn::new();
+        let st = open(&t.f);
+        let id = t.call(recurring("0 9 * * *")).unwrap()["id"].as_i64().unwrap();
+        act_on(&t.f, id, "resume").unwrap();
+        st.schedule_run_now(id).unwrap();
+        let due = |t: &Turn| due_environments(&st, &t.f.cfg);
+        assert_eq!(due(&t).len(), 1);
+        (t.f.cfg.schedules.enabled, t.f.ctx.cfg.schedules.enabled) = (false, false);
+        t.f.ctx.cfg.save(&t.f.ctx.home).unwrap();
+        assert!(due(&t).is_empty());
+        run_due(&t.f.ctx, &t.f.cfg, &st, "default");
+        let kept = st.schedule(id).unwrap().unwrap();
+        assert!(kept.run_now && kept.last_ms.is_none(), "kept, not run");
+        for a in [
+            recurring("0 9 * * *"),
+            json!({"action": "watch", "reviewer": "alice", "text": "x"}),
+        ] {
+            assert!(t.call(a).unwrap_err().0.contains("schedules.enabled"));
+        }
+        assert!(act_on(&t.f, id, "run").unwrap_err().contains("schedules.enabled"));
+        let wake = t
+            .call(json!({"action": "wake", "minutes": 5, "text": "check CI"}))
+            .unwrap();
+        act_on(&t.f, wake["id"].as_i64().unwrap(), "run").unwrap();
+        act_on(&t.f, id, "pause").unwrap();
+        act_on(&t.f, id, "remove").unwrap();
+        t.end();
+    }
+
     /// 繞過：別的來源 IP、別的 Agent 的 session、結束的回合、不受信任的對話、別人與使用者的排程
     #[test]
     fn the_tool_is_bound_to_the_turn_and_its_own_schedules() {
@@ -1576,16 +1627,26 @@ mod tests {
         assert_eq!(turns(), 3);
         assert_eq!(st.schedule(id).unwrap().unwrap().news.len(), 2);
         f.ctx.cfg.web.watch_wakes_per_day = 3;
+        // 排程關閉：已查到的變動也不送；稍後喚醒照常，不夾帶
+        f.ctx.cfg.schedules.enabled = false;
         f.ctx.cfg.save(&f.ctx.home).unwrap();
         threads::tick(&f.ctx);
+        assert_eq!(st.chat(&c.id).unwrap().unwrap().turn, 3, "schedules are off");
+        st.wake_set(&c.id, "main", "still works", 0, 9).unwrap();
+        threads::tick(&f.ctx);
         assert_eq!(settle(&f, &c.id).turn, 4);
+        assert_eq!(st.schedule(id).unwrap().unwrap().news.len(), 2);
+        f.ctx.cfg.schedules.enabled = true;
+        f.ctx.cfg.save(&f.ctx.home).unwrap();
+        threads::tick(&f.ctx);
+        assert_eq!(settle(&f, &c.id).turn, 5);
         let s = st.schedule(id).unwrap().unwrap();
         assert!(s.news.is_empty() && s.note.is_none());
         // 暫停後不送
         change(5);
         act_on(&f, id, "pause").unwrap();
         threads::tick(&f.ctx);
-        assert_eq!(st.chat(&c.id).unwrap().unwrap().turn, 4);
+        assert_eq!(st.chat(&c.id).unwrap().unwrap().turn, 5);
     }
 
     /// 對話在等配額重置後續跑：稍後喚醒先等，接續同一段對話的排程略過 (不搶在續跑前面)

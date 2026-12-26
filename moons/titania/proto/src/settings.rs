@@ -70,6 +70,8 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("sca.private", Kind::List),
     ("agent.prevent_sleep", Kind::Bool),
     ("agent.remote_control", Kind::Bool),
+    ("flows.enabled", Kind::Bool),
+    ("schedules.enabled", Kind::Bool),
     ("gitlab.enabled", Kind::Bool),
     ("gitlab.url", Kind::Text),
     ("gitlab.trigger_users", Kind::List),

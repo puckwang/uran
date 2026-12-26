@@ -72,7 +72,7 @@ pub(super) fn list(ctx: &Context, all: bool) -> OpResult {
     to_value(ChatList {
         truncated: more || chats.len() < list.len(),
         chats,
-        runs: super::flows::open_runs(&s).map_err(internal)?,
+        runs: super::flows::open_runs(&s, &load_cfg(ctx)?).map_err(internal)?,
     })
 }
 
