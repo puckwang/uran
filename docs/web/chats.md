@@ -287,7 +287,7 @@ Agent 以 Read 或 MCP tool 讀到的圖片 (例如 Playwright 的截圖) 隨 to
     - 右邊開著 Thread、核准或待確認時，畫面移到上方，關閉後回到右邊。這時按「移到對話右邊」會關閉它們。
     - 畫面在右邊時不顯示 Thread 面板；按標題列的「Thread」打開面板，畫面移到上方。
     - 窄螢幕與右分割的 Thread 固定在上方。
-- 以 Playwright 啟動、使用 image 內 Chromium 的都看得到：腳本、`playwright test`、Python、Playwright MCP，不必改專案。自己下載的瀏覽器、Firefox、WebKit 看不到。
+- 以 Playwright 啟動、使用[環境元件](../architecture.md#環境元件)的 Chromium 的都看得到：腳本、`playwright test`、Python、Playwright MCP，不必改專案。自己下載的瀏覽器、Firefox、WebKit 看不到。
 - 預設顯示最後開的分頁。開著兩個以上時可以選要看哪一個，選了就停在那一頁，直到它關閉或你選「最新」。最多列 20 個。同一段對話開在兩個視窗時，選的分頁相同。瀏覽器關閉後留著最後一張，下一個開了就接著顯示。
 - 只看這個回合 (或最近一個回合) 開的瀏覽器，不含同一個 Environment 的其他對話。
 - 網址的參數由 core 去掉，不送到瀏覽器。畫面不存檔，也不寫進對話；畫面裡的秘密不遮蔽。
@@ -297,7 +297,7 @@ WebUI ──GET /api/chats/browser──▶ core ──exec -i──▶ browser-
         每 150 ms 問一次最新的一張        10 秒沒有人看就結束
 ```
 
-image 內的 Chromium 由 `chromium-view.sh` 啟動，多開一個只聽容器內 `127.0.0.1`、隨機 port 的 DevTools 連線 (只在由 Playwright 啟動時；「轉送」的 port 清單不列)，見[已知風險](../security.md#已知風險)。同時最多看 4 段對話。
+元件的 Chromium 由 `chromium-view.sh` 啟動，多開一個只聽容器內 `127.0.0.1`、隨機 port 的 DevTools 連線 (只在由 Playwright 啟動時；「轉送」的 port 清單不列)，見[已知風險](../security.md#已知風險)。同時最多看 4 段對話。
 
 ### 標註畫面
 

@@ -318,6 +318,9 @@ fn the_agent_path_keeps_uran_first() {
     assert_eq!(at("/opt/uran/bin"), 0);
     assert!(at("/opt/env/e/0/bin") < at("/usr/local/bin") && at("/opt/env/e/0/bin") < at("/usr/bin"));
     assert!(uran::assets::agent_path(7).contains(":/opt/env/e/7/bin:"));
+    assert_eq!(uran::assets::browsers_path(7), "/opt/env/e/7/browsers");
+    let browsers = uran::assets::browsers_path(0);
+    assert!(read("compose.yml").contains(&format!("      PLAYWRIGHT_BROWSERS_PATH: {browsers}\n")));
     // image 的 PATH 與 compose 的一致 (只多了元件)
     assert!(
         read("agent/Containerfile")
@@ -502,17 +505,19 @@ fn images_and_tool_versions_are_pinned() {
     for line in containerfile.lines().filter(|l| l.starts_with("FROM ")) {
         assert!(line.contains("@sha256:"), "base image not pinned by digest: {line}");
     }
-    assert!(!containerfile.contains("dotnet-sdk-8.0"));
+    // .NET 與瀏覽器是環境元件：image 不安裝，也不連 Playwright 的 CDN
+    for gone in ["dotnet-sdk", "playwright install", "playwright@", "/ms-playwright"] {
+        assert!(!containerfile.contains(gone), "{gone}");
+    }
     let compose = read("compose.yml");
     assert!(compose.contains("postgres:17@sha256:"));
-    // Claude Code 與 Playwright (Chromium 隨 Playwright) 可以是 latest (使用者核准)；其他工具一律固定版本
+    // Claude Code 可以是 latest (使用者核准)；其他工具一律固定版本
     let versions: Vec<&str> = compose.lines().filter(|l| l.contains("_VERSION:")).collect();
-    assert_eq!(versions.len(), 6, "{versions:?}");
+    assert_eq!(versions.len(), 5, "{versions:?}");
     for line in &versions {
         let (key, value) = line.trim().split_once(": ").unwrap();
         match key {
             "URAN_CLAUDE_CODE_VERSION" => assert_eq!(value, r#""latest""#),
-            "URAN_PLAYWRIGHT_VERSION" => assert_eq!(value, r#""latest""#),
             "AST_GREP_VERSION" => assert_eq!(value, r#""0.51.3""#),
             "TS_LSP_VERSION" => assert_eq!(value, r#""7.0.2""#),
             "PYRIGHT_VERSION" => assert_eq!(value, r#""1.1.414""#),
@@ -522,23 +527,12 @@ fn images_and_tool_versions_are_pinned() {
     }
     assert_eq!(
         compose.matches("\"latest\"").count(),
-        2,
-        "only URAN_CLAUDE_CODE_VERSION and URAN_PLAYWRIGHT_VERSION"
+        1,
+        "only URAN_CLAUDE_CODE_VERSION"
     );
-    // Containerfile 的預設值也一樣：兩者 latest
+    // Containerfile 的預設值也一樣
     assert!(containerfile.contains("\nARG URAN_CLAUDE_CODE_VERSION=latest\n"));
-    assert!(containerfile.contains("\nARG URAN_PLAYWRIGHT_VERSION=latest\n"));
-    // Playwright 的實際版本在 install chromium 之前檢查並記錄；Chromium 的 build 也記錄
-    let pw_check = containerfile
-        .find("/opt/uran/check-versions.sh --installed \"$pw\"")
-        .expect("playwright check");
-    let pw_write = containerfile
-        .find(r#"printf '%s\n' "$pw" > /opt/uran/playwright-version"#)
-        .unwrap();
-    let chromium = containerfile.find("playwright install --with-deps chromium").unwrap();
-    assert!(pw_check < pw_write && pw_write < chromium);
-    assert!(containerfile.contains("> /opt/uran/chromium-build"));
-    // Playwright 與 Claude Code 各一步：版本由 check-versions.sh 檢查、npm 冷卻期 (檢查天數並算出時間) 都在 npm install 之前。
+    // 版本由 check-versions.sh 檢查、npm 冷卻期 (檢查天數並算出時間) 都在 npm install 之前。
     // 建置時不執行任何套件的 lifecycle script (root)；compose 由 CLI 設定天數，預設 3
     let step = |check: &str| {
         let at = containerfile.find(check).expect("version check");
@@ -552,11 +546,10 @@ fn images_and_tool_versions_are_pinned() {
         assert!(before < install && install < rest.find("\n\n").unwrap(), "{check}");
         (at, at + install)
     };
-    let (pw_step, _) = step(r#"RUN /opt/uran/check-versions.sh latest "${URAN_PLAYWRIGHT_VERSION}""#);
-    let (check, install) = step(r#"RUN /opt/uran/check-versions.sh "${URAN_CLAUDE_CODE_VERSION}" latest"#);
+    let (check, install) = step(r#"RUN /opt/uran/check-versions.sh "${URAN_CLAUDE_CODE_VERSION}""#);
     // `uran update claude` 只重跑 Claude Code 之後的步驟：ARG 在所有費時的步驟之後、網路工具的檢查與 USER agent 之前
     let arg = containerfile.find("\nARG URAN_CLAUDE_CODE_VERSION=latest\n").unwrap();
-    assert!(pw_step < arg && arg < check);
+    assert!(arg < check);
     assert!(containerfile.rfind("apt-get install").unwrap() < arg);
     assert!(containerfile.rfind("RUN /opt/uran/install-code-tools.sh").unwrap() < arg);
     assert!(check < containerfile.find("unexpected network tool").unwrap());
@@ -565,7 +558,7 @@ fn images_and_tool_versions_are_pinned() {
     assert!(compose.contains("URAN_NPM_MIN_AGE_DAYS: ${URAN_NPM_MIN_AGE_DAYS:-3}"));
     assert_eq!(
         containerfile.matches("npm install").count(),
-        2,
+        1,
         "every npm install is under the cooldown"
     );
     let record = containerfile
@@ -585,7 +578,6 @@ fn images_and_tool_versions_are_pinned() {
         "the package's postinstall is never run"
     );
     assert!(containerfile.contains(r#""@anthropic-ai/claude-code@${URAN_CLAUDE_CODE_VERSION}""#));
-    assert!(containerfile.contains(r#""playwright@${URAN_PLAYWRIGHT_VERSION}""#));
     // 版本隨 binary 固定，不由環境變數決定
     for line in compose
         .lines()
@@ -830,13 +822,13 @@ fn npm_cooldown_rejects_bypasses() {
     }
 }
 
-/// 建置時的版本檢查 (Containerfile 執行的同一支腳本)：Claude Code 只接受 `latest` 或 x.y.z，
-/// Playwright 只接受 x.y.z；比對整個字串，換行、空白、shell 字元、大小寫變形、範圍與 tag 都拒絕。
+/// 建置時的版本檢查 (Containerfile 執行的同一支腳本)：Claude Code 只接受 `latest` 或 x.y.z；
+/// 比對整個字串，換行、空白、shell 字元、大小寫變形、範圍與 tag 都拒絕。
 #[test]
 fn version_check_rejects_bypasses() {
-    let ok = |c: &str, p: &str| check_versions(&[c, p]).status.success();
+    let ok = |v: &str| check_versions(&[v]).status.success();
     for good in ["latest", "2.1.318", "0.0.0", "10.200.3000"] {
-        assert!(ok(good, "1.64.1"), "{good:?}");
+        assert!(ok(good), "{good:?}");
     }
     let bad = [
         "latest; rm -rf /",
@@ -875,24 +867,16 @@ fn version_check_rejects_bypasses() {
         "https://evil.example/x.tgz",
     ];
     for v in bad {
-        assert!(!ok(v, "1.64.1"), "claude code {v:?}");
-        assert!(!ok("2.1.318", v), "playwright {v:?}");
+        assert!(!ok(v), "{v:?}");
     }
-    assert!(ok("latest", "latest"), "both may be latest");
-    let out = check_versions(&["latest", "LATEST"]);
-    assert!(
-        String::from_utf8_lossy(&out.stderr)
-            .contains("URAN_PLAYWRIGHT_VERSION must be latest or a fixed x.y.z version")
-    );
-    let out = check_versions(&["next", "1.64.1"]);
+    let out = check_versions(&["next"]);
     assert!(
         String::from_utf8_lossy(&out.stderr)
             .contains("URAN_CLAUDE_CODE_VERSION must be latest or a fixed x.y.z version")
     );
     // 參數數量錯誤
     assert!(!check_versions(&[]).status.success());
-    assert!(!check_versions(&["latest"]).status.success());
-    assert!(!check_versions(&["latest", "1.64.1", "x"]).status.success());
+    assert!(!check_versions(&["latest", "1.64.1"]).status.success());
     // 安裝後讀到的版本：只接受 x.y.z (不接受 latest)
     assert!(check_versions(&["--installed", "2.1.318"]).status.success());
     for v in ["latest", "", "2.1.318\n", "2.1.318-beta", "2.1"] {
@@ -903,7 +887,7 @@ fn version_check_rejects_bypasses() {
 #[test]
 fn apt_retries_without_weakening_verification() {
     let containerfile = read("agent/Containerfile");
-    // 重試設定在第一個 apt-get 之前 (playwright install --with-deps 也會用到)
+    // 重試設定在第一個 apt-get 之前
     let retries = containerfile
         .find(r#"RUN echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-uran-retries"#)
         .expect("apt retries");

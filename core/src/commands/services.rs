@@ -22,9 +22,6 @@ const AGENT_STAMP: &str = "state/agent.stamp";
 const AGENT_IMAGE: &str = "localhost/uran-agent:latest";
 /// agent image 內記錄的 Claude Code 版本 (`runtime/agent/Containerfile` 安裝後寫入，root 擁有、agent 不可寫)
 const CLAUDE_CODE_VERSION_FILE: &str = "/opt/uran/claude-code-version";
-/// 同上：Playwright 的版本與它下載的 Chromium build 編號 (Chromium 版本隨 Playwright)
-const PLAYWRIGHT_VERSION_FILE: &str = "/opt/uran/playwright-version";
-const CHROMIUM_BUILD_FILE: &str = "/opt/uran/chromium-build";
 
 const IMAGES: [&str; 6] = [
     AGENT_IMAGE,
@@ -58,6 +55,16 @@ fn query(cmd: &mut std::process::Command) -> Result<String> {
 /// `rebuild`：agent image 不用快取重建 (取得最新的 Claude Code) 並重建 agent 容器；有 session 時拒絕。
 pub fn start(ctx: &mut Context, rebuild: bool) -> Result<()> {
     let result = start_inner(ctx, rebuild);
+    if rebuild && result.is_ok() {
+        super::env_components::refresh_browsers(ctx);
+    }
+    let missing = super::env_components::missing_names(&ctx.home, &ctx.cfg);
+    if result.is_ok() && !missing.is_empty() {
+        eprintln!(
+            "[uran] {} are installed in the background (a few minutes); `uran env components <environment> list` shows the result",
+            missing.join(", ")
+        );
+    }
     super::update::warn(ctx);
     result
 }
@@ -250,7 +257,7 @@ fn valid_version(v: &str) -> bool {
 pub fn stale_message(days: i64, claude_code: Option<&str>) -> String {
     let version = claude_code.map_or_else(|| "版本不明".to_string(), str::to_string);
     format!(
-        "agent image 的 Playwright、Chromium 已安裝 {days} 天 (Claude Code {version})；執行 `uran start --rebuild` 取得最新版"
+        "Agent 的系統套件或 Chromium 已安裝 {days} 天 (Claude Code {version})；執行 `uran start --rebuild` 取得最新版"
     )
 }
 
@@ -287,15 +294,13 @@ fn installed_claude_code(ctx: &Context) -> Option<String> {
     installed_file(ctx, CLAUDE_CODE_VERSION_FILE, valid_version)
 }
 
-/// WebUI 的版本頁：agent image 的建置時間，與執行中 agent 容器內的 Claude Code、Playwright、Chromium 版本。
-/// 三個版本檔同時讀取；image 不存在時不讀。總時間不超過 [`VERSIONS_STEP`] 的兩倍 (小於 titania 等待 core 的 15 秒)。
+/// WebUI 的版本頁：agent image 的建置時間，與執行中 agent 容器內的 Claude Code 版本。
+/// 同時讀取；image 不存在時不讀。總時間不超過 [`VERSIONS_STEP`] 的兩倍 (小於 titania 等待 core 的 15 秒)。
 pub struct Versions {
     pub image_created_ms: Option<i64>,
     /// agent image 的內容 (執行中的容器可能還是舊的 image)
     pub(super) image: Option<super::update::Image>,
     pub claude_code: Option<String>,
-    pub playwright: Option<String>,
-    pub chromium: Option<String>,
 }
 
 const VERSIONS_STEP: Duration = Duration::from_secs(6);
@@ -307,29 +312,18 @@ pub fn versions(ctx: &Context) -> Versions {
             image_created_ms,
             image: None,
             claude_code: None,
-            playwright: None,
-            chromium: None,
         };
     }
     std::thread::scope(|s| {
         let read = |file, valid| installed_file_within(ctx, file, valid, VERSIONS_STEP);
         let image = s.spawn(move || super::update::image(ctx, image_created_ms, VERSIONS_STEP));
         let cc = s.spawn(move || read(CLAUDE_CODE_VERSION_FILE, valid_version));
-        let pw = s.spawn(move || read(PLAYWRIGHT_VERSION_FILE, valid_version));
-        let cr = s.spawn(move || read(CHROMIUM_BUILD_FILE, valid_build));
         Versions {
             image_created_ms,
             image: image.join().ok().flatten(),
             claude_code: cc.join().ok().flatten(),
-            playwright: pw.join().ok().flatten(),
-            chromium: cr.join().ok().flatten(),
         }
     })
-}
-
-/// Chromium 的 build 編號：1..=10 位數字。
-fn valid_build(v: &str) -> bool {
-    (1..=10).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// `uran status` 的 GitLab 輪詢一行 (core daemon 依 oberon 的回報寫的 `state/gitlab-poll.json`)。
@@ -430,17 +424,8 @@ fn mounts_status(checked: &[(String, Layout, Result<()>)]) -> String {
 pub fn cooldown_status(days: u32) -> String {
     match days {
         0 => "npm cooldown: off (agent.npm_min_age_days = 0)".into(),
-        d => format!("npm cooldown: {d} days (Claude Code, Playwright and their dependencies)"),
+        d => format!("npm cooldown: {d} days (Claude Code and its dependencies)"),
     }
-}
-
-/// `uran status` 的瀏覽器一行：Playwright 版本與 Chromium build。
-pub fn browser_status(playwright: Option<&str>, chromium: Option<&str>) -> String {
-    format!(
-        "agent browser: Playwright {}; Chromium build {}",
-        playwright.unwrap_or("unknown"),
-        chromium.unwrap_or("unknown")
-    )
 }
 
 /// `uran status` 的 agent image 一行：建置時間 (UTC)、天數、Claude Code 版本。
@@ -452,7 +437,7 @@ pub fn image_status(created: Option<i64>, clock: &time::Clock, claude_code: Opti
     format!("agent image: built {}; Claude Code {version}", clock.at(created))
 }
 
-/// `uran start`、`uran agent`：agent image 的 Playwright、Chromium 安裝超過 `agent.image_max_age_days` 天時提醒 (stderr，不影響結果)。
+/// `uran start`、`uran agent`：agent image 的系統套件或 Playwright 元件安裝超過 `agent.image_max_age_days` 天時提醒 (stderr，不影響結果)。
 /// 查不到建置時間時不提醒。
 pub fn warn_if_image_stale(ctx: &Context) {
     let max = ctx.cfg.agent.image_max_age_days;
@@ -463,7 +448,7 @@ pub fn warn_if_image_stale(ctx: &Context) {
         return;
     };
     let image = super::update::image(ctx, Some(created), VERSIONS_STEP);
-    let tools = image.as_ref().map_or(created, |i| i.tools_ms);
+    let tools = tools_ms(ctx, &ctx.cfg, image.as_ref().map(|i| i.tools_ms).or(Some(created))).unwrap_or(created);
     if let Some(days) = stale_days(tools, time::now_ms(), max) {
         eprintln!(
             "[uran] {}",
@@ -472,7 +457,13 @@ pub fn warn_if_image_stale(ctx: &Context) {
     }
 }
 
-/// agent image 內的 Claude Code 版本 (執行中的容器可能還是舊的 image) 與 Playwright、Chromium 的安裝時間 (epoch 毫秒)：
+/// 過舊的提醒看的時間：image 的系統套件與使用中的 Playwright 元件，較早的那個 (`uran start --rebuild` 都更新)
+pub(super) fn tools_ms(ctx: &Context, cfg: &crate::config::Config, image: Option<i64>) -> Option<i64> {
+    let image = image?;
+    Some(super::env_components::browser_ms(&ctx.home, cfg).map_or(image, |b| b.min(image)))
+}
+
+/// agent image 內的 Claude Code 版本 (執行中的容器可能還是舊的 image) 與系統套件的安裝時間 (epoch 毫秒)：
 /// 以沒有網路的一次性容器讀取，image 不存在時為 `None`
 pub(super) fn image_contents(ctx: &Context, timeout: Duration) -> Option<(String, i64)> {
     let engine = ctx.engine().ok()?;
@@ -498,7 +489,7 @@ fn parse_image_contents(out: &str) -> Option<(String, i64)> {
     Some((version.to_string(), secs.parse::<i64>().ok()?.checked_mul(1000)?))
 }
 
-/// playwright-version 在安裝 Playwright 的步驟寫入：沿用快取的建置 (`uran update claude`) 不改變它的時間
+/// image-packages 在安裝系統套件的步驟寫入：沿用快取的建置 (`uran update claude`) 不改變它的時間
 const IMAGE_CONTENTS_ARGS: [&str; 10] = [
     "--pull=never",
     "--network=none",
@@ -509,7 +500,7 @@ const IMAGE_CONTENTS_ARGS: [&str; 10] = [
     "--entrypoint=/bin/sh",
     AGENT_IMAGE,
     "-c",
-    "cat /opt/uran/claude-code-version && stat -c %Y /opt/uran/playwright-version",
+    "cat /opt/uran/claude-code-version && stat -c %Y /opt/uran/image-packages",
 ];
 
 /// 呼叫端已持有全域鎖，並已呼叫 [`agent::prepare`]。回傳沒有啟動的常駐 Environment (已印出原因)
@@ -2314,11 +2305,6 @@ pub fn status(ctx: &Context) -> Result<()> {
     let created = agent_image_created(ctx);
     let version = created.and_then(|_| installed_claude_code(ctx));
     println!("{}", image_status(created, &time::Clock::now(), version.as_deref()));
-    if version.is_some() {
-        let pw = installed_file(ctx, PLAYWRIGHT_VERSION_FILE, valid_version);
-        let chromium = installed_file(ctx, CHROMIUM_BUILD_FILE, valid_build);
-        println!("{}", browser_status(pw.as_deref(), chromium.as_deref()));
-    }
     // 檢查通過才輸出 (只有 [a-z0-9+.-] 與空白)
     if let Ok(pkgs) = ctx.cfg.agent.apt_packages_arg()
         && !pkgs.is_empty()
@@ -3011,7 +2997,7 @@ mod tests {
     fn stale_message_and_status_line() {
         assert_eq!(
             stale_message(8, Some("2.1.318")),
-            "agent image 的 Playwright、Chromium 已安裝 8 天 (Claude Code 2.1.318)；執行 `uran start --rebuild` 取得最新版"
+            "Agent 的系統套件或 Chromium 已安裝 8 天 (Claude Code 2.1.318)；執行 `uran start --rebuild` 取得最新版"
         );
         assert!(stale_message(8, None).contains("(Claude Code 版本不明)"));
         // 主機時區 +0800：08:22 UTC 是 16:22
@@ -3044,33 +3030,6 @@ mod tests {
     }
 
     /// 容器內的版本檔只接受 x.y.z (agent 可影響容器內的程序，輸出不直接印到終端機)
-    #[test]
-    fn browser_status_and_build_numbers() {
-        assert_eq!(
-            browser_status(Some("1.64.1"), Some("1234")),
-            "agent browser: Playwright 1.64.1; Chromium build 1234"
-        );
-        assert_eq!(
-            browser_status(None, None),
-            "agent browser: Playwright unknown; Chromium build unknown"
-        );
-        assert!(valid_build("1"));
-        assert!(valid_build("1234567890"));
-        for bad in [
-            "",
-            "12345678901",
-            "12a4",
-            "-1",
-            "1 2",
-            "1\n",
-            "１２",
-            "../x",
-            "\u{1b}[2J",
-        ] {
-            assert!(!valid_build(bad), "{bad:?}");
-        }
-    }
-
     #[test]
     fn installed_version_is_strict() {
         for ok in ["2.1.318", "0.0.0", "10.20.30"] {
@@ -3288,7 +3247,7 @@ mod tests {
         assert_eq!(cooldown_status(0), "npm cooldown: off (agent.npm_min_age_days = 0)");
         assert_eq!(
             cooldown_status(3),
-            "npm cooldown: 3 days (Claude Code, Playwright and their dependencies)"
+            "npm cooldown: 3 days (Claude Code and its dependencies)"
         );
     }
 

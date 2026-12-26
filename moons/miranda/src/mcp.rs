@@ -538,6 +538,7 @@ enum ComponentKind {
     Python,
     Rust,
     Dotnet,
+    Playwright,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1801,11 +1802,11 @@ pub fn tools() -> Value {
         },
         {
             "name": "request_component",
-            "description": "Ask for another version of Node.js, Python, Rust or the .NET SDK in your environment (for example component node, version 26), with a short reason. Creates an approval for the user; once approved, uran installs it from the official image within minutes and this session can use it. A version file in the repository (.nvmrc, .python-version, rust-toolchain.toml, global.json) selects among the installed versions.",
+            "description": "Ask for a version of Node.js, Python, Rust, the .NET SDK or Playwright's Chromium in your environment (for example component node, version 26), with a short reason. The image has Node.js and Python but no .NET, Rust or browser. For playwright use the version of the project's playwright package (each release needs its own Chromium build). Creates an approval for the user; once approved, uran installs it from the official image within minutes and this session can use it. A version file in the repository (.nvmrc, .python-version, rust-toolchain.toml, global.json) selects among the installed versions.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "component": {"type": "string", "enum": ["node", "python", "rust", "dotnet"]},
+                    "component": {"type": "string", "enum": ["node", "python", "rust", "dotnet", "playwright"]},
                     "version": {"type": "string", "pattern": "^[0-9]{1,5}(\\.[0-9]{1,5}){0,2}$"},
                     "reason": {"type": "string", "minLength": 1, "maxLength": MAX_REASON}
                 },

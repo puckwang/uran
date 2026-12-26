@@ -149,7 +149,7 @@
     - 下次 `uran start` 重建 agent 容器後生效，不中斷執行中的回合
 - `agent.git_user_name`、`agent.git_user_email` (預設 `Claude Agent`、`claude-agent@localhost`)：同上
 - `agent.image_max_age_days` (預設 `7`)：0..365，`0` 不提醒
-    - image 的 Playwright、Chromium 安裝超過這個天數時提醒 `uran start --rebuild` ([CLI](cli/README.md#uran-start---rebuild-與-claude-code-版本))
+    - image 的系統套件或使用中的 Playwright 元件安裝超過這個天數時提醒 `uran start --rebuild` ([CLI](cli/README.md#uran-start---rebuild-與-claude-code-版本))
     - `uran update claude` 不重裝它們，天數繼續計算
 - `agent.apt_packages` (預設 空)：agent image 額外安裝的 Ubuntu 套件，見[下方](#agentapt_packages)
 - `agent.telemetry` (預設 `false`)：使用統計關閉
@@ -177,7 +177,7 @@
 - `agent.remote_control` (預設 `true`)：[遠端控制](cli/agents.md#remote-control)的總開關。關閉時所有 Agent 都不能用，進行中的 (含終端機的 `--remote`) 約 5 秒內停止；各 Agent 的設定保留，再打開就恢復 (要 `--yes`)
 - `agent.lsp` (預設 空)：開 session 時載入的 LSP 語言，見[下方](#agentlsp)與 [code-analysis.md](code-analysis.md#lsp)
 - `agent.npm_min_age_days` (預設 `3`)：0..365
-    - 建置 image 時 Claude Code、Playwright 與其相依、Chromium 只用發佈超過這個天數的版本
+    - 建置 image 時 Claude Code 與其相依只用發佈超過這個天數的版本
     - 縮短或設為 `0` 要 `--yes`，`0` 是不冷卻
     - 下次 `uran start` 重建 image
 
@@ -185,7 +185,7 @@
 
 - **身分**：以 `~/.uran/agent/home` 擁有者的 uid、gid 執行，擁有者是 root 時拒絕啟動
     - `cap_drop: ALL`、`no-new-privileges`、`pids_limit`、`agent.memory`、`agent.cpus`
-- **image**：Claude Code 與 Playwright 用 `latest`，見 [architecture.md](architecture.md#agent-容器)
+- **image**：Claude Code 用 `latest`，見 [architecture.md](architecture.md#agent-容器)
 - **掛載**：可寫：workspace、agent home、`~/.claude`，其餘唯讀
 - **套件**：npm、PyPI、NuGet 指向 Portia，不跑 install script
     - 沒有私有 npm 上游時，`package-lock.json` 的 `resolved` 保留 `registry.npmjs.org`，下載仍經 Portia
@@ -248,6 +248,7 @@
 
 - **值**：全小寫的 `typescript`、`python`、`csharp` 的子集合
 - `--yes`：加入 `csharp` 時要，它會執行 repo 的程式 ([風險](security.md#已知風險))
+- `csharp` 另外需要 .NET 10 的[環境元件](architecture.md#環境元件)
     - 其他語言與移除不需要
 - **套用**：下次 `uran start` 或 `uran agent` 重建 agent image 與容器，只安裝設定的語言
     - 有 session 時沿用舊容器並警告
@@ -388,7 +389,7 @@ flowchart LR
     - `inherit` 的 Environment 加到全域，其他加到自己的清單
     - `deny`：拒絕
 - `components` (預設 `[]`)：[環境元件](architecture.md#環境元件)，例如 `["node@26", "node@24", "rust@1.100"]`，最多 12 個
-    - 種類為 `node`、`python`、`rust`、`dotnet`，版本為一到三段數字；同種的第一個是預設版本
+    - 種類為 `node`、`python`、`rust`、`dotnet`、`playwright`，版本為一到三段數字；同種的第一個是預設版本
     - 以 `uran env components` 或 WebUI 修改：安裝成功才寫入設定，不要手動改
     - agent 以 `request_component` 申請時依 `package_requests`：`approve` 建立核准 `component`，核准後安裝並加入
 - `lifecycle` (預設 `idle`)：`idle`：沒有 session、轉送 (永久或 WebUI 的暫時轉送) 超過 `idle_minutes` 時停止容器，下次使用時再啟動

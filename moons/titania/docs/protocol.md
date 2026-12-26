@@ -120,9 +120,9 @@
 - `GET /api/terms`：`{auth: "api_key"|"oauth", level, people, environments, message}`
     - `level`：`none`、`single` (訂閱且一人)、`blocked` (訂閱且多人)、`key_missing` (API key 但 `environments` 的容器沒有 key)
 - `POST /api/settings/secrets` `{name, value}`：`{}`，不回傳值
-- `GET /api/settings/version`：`{uran, claude_code, playwright, chromium, agent_image_built_ms, agent_image_stale_days, claude_code_update, claude_code_pending, uran_update, uran_homebrew, updates_checked_ms, claude_code_updating, claude_code_update_error}`
+- `GET /api/settings/version`：`{uran, claude_code, agent_image_built_ms, agent_image_stale_days, claude_code_update, claude_code_pending, uran_update, uran_homebrew, updates_checked_ms, claude_code_updating, claude_code_update_error}`
     - 取不到的為 `null`
-    - `agent_image_stale_days` 為 Playwright、Chromium 已安裝的天數，只在超過 `agent.image_max_age_days` 時有值
+    - `agent_image_stale_days` 為系統套件或 Playwright 元件 (較早的) 已安裝的天數，只在超過 `agent.image_max_age_days` 時有值
     - `claude_code_update`、`uran_update`：有新版時的版本；`claude_code_pending`：image 已有、容器還沒換上的版本
     - `updates_checked_ms`：最後一次兩者都查到的時間；`updates.check` 關閉時為 `null`
     - `claude_code_updating`：由 WebUI 開始的更新進行中；`claude_code_update_error`：它上次失敗的原因
@@ -151,7 +151,7 @@
     - `chat_permit`：對話中等待回答的權限詢問數
     - 其他種類省略 `task_id`
     - `image_stale`：天數；`web_cert_expiring`：自備憑證剩下的天數；`decoy`：鎖住的 Environment 數
-    - `at_ms`：發生的時間 (Playwright、Chromium 的安裝、第一次查到新版、最新提案的建立、學習模式的結束、最新的鎖、最早的提問、自備憑證的到期)，沒有時為 `null`
+    - `at_ms`：發生的時間 (系統套件或 Playwright 元件的安裝、第一次查到新版、最新提案的建立、學習模式的結束、最新的鎖、最早的提問、自備憑證的到期)，沒有時為 `null`
 - `GET /api/logs?service=&lines=`：`{entries: [{ts_ms, source, message}]}`，舊到新
     - `ts_ms` 讀不出時間時為 `null`
 - `GET /api/learn`：`{state, started_ms, until_ms}`

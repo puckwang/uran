@@ -33,12 +33,13 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
 - **環境元件** ([運作](architecture.md#環境元件))
     - 內側：官方 image 的檔案，與 agent 提出的版本
     - 外側：主機、agent image、其他服務
-    - 隔開的方式：來源固定為四個官方 repository，agent 只能選種類與數字版本
+    - 隔開的方式：來源固定為五個官方 repository，agent 只能選種類與數字版本
         - `env-components` volume 只有 env-store 能寫，agent 以唯讀掛載，建立容器後驗證
         - env-store 沒有網路與 capability、rootfs 唯讀，只有這一個掛載；以容器內的 root 執行，使檔案的擁有者不是 agent
         - 官方 image 的程式只在 agent 容器內執行；唯一例外是 Rust 補裝元件，在沒有掛載的非 root 容器
         - 取出時移除 setuid、setgid 與其他人的寫入權限
         - 官方 image 只加入已知名稱的指令，uran 自己的指令在 PATH 最前面，hook 以絕對路徑執行
+        - Playwright 只讀 ELF 標頭找出要用的函式庫，不執行；指到函式庫目錄以外的 symlink 不跟隨
         - 建立未滿 3 天的 image 預設拒絕
 - **workspace**
     - 內側：agent 的寫入

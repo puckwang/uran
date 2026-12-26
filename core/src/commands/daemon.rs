@@ -5318,7 +5318,23 @@ fn request_component(
         .cloned()
         .unwrap_or_default();
     if environment.components.contains(&component) {
-        return Ok(json!({"status": "installed", "message": "already in this environment: run it again"}));
+        // 在設定裡但還沒裝好 (升級後由 core daemon 補裝)：不能說已經有了
+        let have = |h: &crate::home::Home| super::env_components::installed(h).contains_key(&component);
+        if env.home.as_ref().is_some_and(have) {
+            return Ok(json!({"status": "installed", "message": "already in this environment: run it again"}));
+        }
+        // 可能含主機路徑 (例如鎖檔)：與其他錯誤一樣過濾
+        let why = super::env_components::job(&env_name)
+            .and_then(|j| j.error)
+            .map(|why| env.agent_error(Error::new(why)));
+        return Ok(match why {
+            Some(why) => {
+                json!({"status": "failed", "message": format!("already approved, but the installation failed: {why}. uran tries again within an hour; tell the user (the environment page can reinstall it)")})
+            }
+            None => {
+                json!({"status": "installing", "message": "already approved; uran is installing it: try again in a few minutes"})
+            }
+        });
     }
     if environment.package_requests != "approve" {
         return Err(Error::new(format!(
@@ -7460,6 +7476,8 @@ pub fn run(ctx: &Context) -> Result<()> {
         });
         // Claude Code 與 uran 的新版本：每天查一次
         scope.spawn(move || super::update::watch(ctx));
+        // 設定裡有、還沒安裝的環境元件
+        scope.spawn(move || super::env_components::watch(ctx));
         // 從 WebUI 重啟、自動重啟
         scope.spawn(move || super::restart::serve(ctx));
         // 不重啟就換上新的設定 (`uran start` 的請求)
@@ -14385,6 +14403,8 @@ mod tests {
     #[test]
     fn component_requests_need_approval_and_a_plain_version() {
         let (_t, s) = store();
+        let data = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&data.path().join("h")).unwrap();
         let mut cfg = crate::config::Config::default();
         cfg.agents.insert("a".into(), agent_cfg());
         for (agent, deny, components) in [
@@ -14412,6 +14432,8 @@ mod tests {
             );
         }
         let env = Env {
+            home: Some(home),
+            host_paths: vec!["/home/me".into()],
             cfg_override: Some(Arc::new(cfg)),
             ..Default::default()
         };
@@ -14427,6 +14449,21 @@ mod tests {
             .to_string();
             serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap()
         };
+        // 在設定裡但還沒裝好：不能說已經有了
+        assert_eq!(clean("w", "node", "26")["result"]["status"], "installing");
+        // 失敗的原因告訴 agent，但不含主機路徑
+        for (why, shown) in [
+            ("cannot pull node", "cannot pull node"),
+            ("/home/me/.uran/state/x.lock: denied", INTERNAL_ERROR),
+        ] {
+            super::super::env_components::fail_for_tests("env-w", Some(why));
+            let r = clean("w", "node", "26");
+            assert_eq!(r["result"]["status"], "failed");
+            let message = r["result"]["message"].as_str().unwrap();
+            assert!(message.contains(shown) && !message.contains("/home/me"), "{message}");
+        }
+        super::super::env_components::fail_for_tests("env-w", None);
+        super::super::env_components::record_for_tests(env.home.as_ref().unwrap(), "node@26");
         assert_eq!(clean("w", "node", "26")["result"]["status"], "installed");
         assert_eq!(clean("o", "node", "26")["result"]["status"], "installed");
         let r = clean("w", "node", "24");

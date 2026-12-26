@@ -456,7 +456,7 @@ pub enum EnvComponentsCmd {
         #[arg(long)]
         check: bool,
     },
-    /// 加入 node、python、rust、dotnet 的版本 (例如 node@26 dotnet@10.0)；同一種的第一個是預設版本
+    /// 加入 node、python、rust、dotnet、playwright 的版本 (例如 node@26 playwright@1)；同一種的第一個是預設版本
     Add {
         #[arg(required = true)]
         components: Vec<String>,

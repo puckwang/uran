@@ -2018,7 +2018,14 @@ fn environment_ports(engine: &crate::engine::Engine, env: &str) -> Vec<Listening
 
 /// image 內 Chromium 的程序名稱 (Linux 只留前 15 bytes)
 fn is_chromium(process: &str) -> bool {
-    ["chrome", "chrome.real", "chrome-headless"].contains(&process)
+    [
+        "chrome",
+        "chrome.real",
+        "chrome-headless",
+        "headless_shell",
+        "headless_shell.",
+    ]
+    .contains(&process)
 }
 
 /// 讀 LISTEN 的表 (固定的指令)：主機核心停用 IPv6 時沒有 `tcp6`，仍要讀得到 `tcp`
@@ -3132,6 +3139,21 @@ mod tests {
     }
 
     /// 程序名稱：socket inode → 擁有者的 comm (pid 最小的)；格式不符的行略過，名稱清除控制字元並截斷
+    #[test]
+    fn devtools_ports_of_the_browser_are_not_listed() {
+        // 元件把執行檔改名為 `*.real` (chromium-view.sh)；程序名稱只有前 15 bytes
+        for exe in [
+            "chrome",
+            "chrome.real",
+            "chrome-headless-shell.real",
+            "headless_shell",
+            "headless_shell.real",
+        ] {
+            assert!(is_chromium(&exe[..exe.len().min(15)]), "{exe}");
+        }
+        assert!(!is_chromium("node") && !is_chromium(""));
+    }
+
     #[test]
     fn listening_ports_show_their_process() {
         let out = "s /proc/40/fd socket:[1]\n\

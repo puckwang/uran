@@ -429,8 +429,8 @@ GitLab 的 CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml
     - 來自其他 Environment 的容器時拒絕；來源不是 Environment 的固定 IP 時用設定的
     - 核准：每次，核准就加入白名單
     - 核准後加進當時的範圍 (全域或 Environment 自己的清單)；等待期間改了 `packages_mode` 時不套用，改為 `denied`，要重新申請
-- `request_component`：申請[環境元件](architecture.md#環境元件)，一次一個：`component` 為 `node`、`python`、`rust`、`dotnet`，`version` 為一到三段數字
-    - 已經有的直接回覆 `installed`
+- `request_component`：申請[環境元件](architecture.md#環境元件)，一次一個：`component` 為 `node`、`python`、`rust`、`dotnet`、`playwright`，`version` 為一到三段數字
+    - 已經有的直接回覆 `installed`；在設定裡但還沒裝好時回覆 `installing`，裝不了時回覆 `failed` 與原因
     - `package_requests = deny`、或已有 12 個時拒絕；Environment 的決定同 `request_package`
     - 核准：每次；核准後在背景安裝，完成後同一個 session 可直接使用
     - 官方 image 建立未滿 3 天、沒有這個版本或下載失敗時，核准改為 `denied`，Environment 頁顯示原因

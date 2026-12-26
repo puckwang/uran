@@ -413,9 +413,8 @@ services:
       context: ./agent
       dockerfile: Containerfile
       labels: { io.uran.image: "uran" }   # 重建後舊版 (沒有 tag) 由 uran 依此清除
-      args:                            # Claude Code、Playwright 為 latest (`uran start --rebuild` 更新；`uran update claude` 以 --build-arg 指定 Claude Code 的版本)
+      args:                            # Claude Code 為 latest (`uran start --rebuild` 更新；`uran update claude` 以 --build-arg 指定 Claude Code 的版本)
         URAN_CLAUDE_CODE_VERSION: "latest"
-        URAN_PLAYWRIGHT_VERSION: "latest"
         # 程式分析工具 (docs/code-analysis.md)：版本與 SHA-256 一起改
         AST_GREP_VERSION: "0.51.3"
         AST_GREP_SHA256_X86_64: "0a09b936b32c7fa2eef27f90c07dc404eac154f62e7772b126408ce0a4278b7b"
@@ -462,6 +461,8 @@ services:
       # image 的 PATH 加上這個 Environment 的元件 (/opt/env/e/<slot>/bin，其他 Environment 在 compose.environments.yml)。
       # 編輯容器沒有掛載 /opt/env，用 image 內的版本
       PATH: /opt/uran/bin:/home/agent/.npm-global/bin:/home/agent/.local/bin:/opt/env/e/0/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      # Playwright 元件的瀏覽器 (唯讀；沒有元件時不存在)
+      PLAYWRIGHT_BROWSERS_PATH: /opt/env/e/0/browsers
       # Docker 以主機的 uid 執行 (image 沒有這個使用者，HOME 會變成 /)：明確指定為掛載的 agent home
       HOME: /home/agent
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}

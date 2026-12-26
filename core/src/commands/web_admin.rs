@@ -264,7 +264,7 @@ pub(super) fn pending(ctx: &Context) -> OpResult {
         }
     };
     let (created, image) = agent_image(ctx);
-    let tools = image.as_ref().map(|i| i.tools_ms).or(created);
+    let tools = services::tools_ms(ctx, &cfg, image.as_ref().map(|i| i.tools_ms).or(created));
     let stale = tools
         .and_then(|c| services::stale_days(c, now, cfg.agent.image_max_age_days))
         .unwrap_or(0);

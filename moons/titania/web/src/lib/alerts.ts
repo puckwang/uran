@@ -52,7 +52,7 @@ const taskId = (v: unknown): number | null => (typeof v === "number" && Number.i
 
 const PENDING: Record<string, (n: number, task: number | null) => { text: string; label: string | null; to: string }> = {
   // WebUI 沒有重建 image 的操作：到版本頁看建議與指令
-  image_stale: (n) => ({ text: `Playwright、Chromium 已安裝 ${n} 天`, label: "查看", to: "#/settings/version" }),
+  image_stale: (n) => ({ text: `系統套件或 Chromium 已安裝 ${n} 天`, label: "查看", to: "#/settings/version" }),
   claude_code_update: () => ({ text: "Claude Code 有新版本", label: "查看", to: "#/settings/version" }),
   uran_update: () => ({ text: "uran 有新版本", label: "查看", to: "#/settings/version" }),
   uran_restart: () => ({ text: "uran 已更新：重啟後才會換成新版", label: "套用", to: "#/system" }),
