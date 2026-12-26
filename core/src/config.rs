@@ -40,6 +40,12 @@ pub struct Config {
     pub agent: AgentConfig,
     #[serde(default)]
     pub db: DbConfig,
+    /// 流程 (`crate::features`)
+    #[serde(default)]
+    pub flows: FeatureConfig,
+    /// 定期排程與盯 MR (`crate::features`)
+    #[serde(default)]
+    pub schedules: FeatureConfig,
     /// GitLab connector (oberon)
     #[serde(default)]
     pub gitlab: GitlabConfig,
@@ -49,6 +55,9 @@ pub struct Config {
     /// WebUI (titania)
     #[serde(default)]
     pub web: WebConfig,
+    /// 對話大廳 (`docs/web/lobby.md`)
+    #[serde(default)]
+    pub lobby: LobbyConfig,
     /// 新版本的檢查
     #[serde(default)]
     pub updates: UpdatesConfig,
@@ -164,8 +173,47 @@ impl Default for AgentConfig {
             decoys: true,
             decoy_locations: DECOY_LOCATIONS.iter().map(|s| s.to_string()).collect(),
             prevent_sleep: true,
-            remote_control: true,
+            remote_control: false,
         }
+    }
+}
+
+/// `[lobby]`：對話大廳 (`docs/web/lobby.md`)
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct LobbyConfig {
+    pub enabled: bool,
+    /// 使用者的每則訊息之後，Agent 合計可以 @ 別的 Agent 幾次；0 為不能互相 @
+    pub mentions: u32,
+}
+
+/// `lobby.mentions` 的預設與上限 (次)
+pub const DEFAULT_LOBBY_MENTIONS: u32 = 6;
+pub const MAX_LOBBY_MENTIONS: u32 = 20;
+
+impl Default for LobbyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mentions: DEFAULT_LOBBY_MENTIONS,
+        }
+    }
+}
+
+impl LobbyConfig {
+    /// Agent 實際能互相 @ 的次數
+    pub fn relay(&self) -> u32 {
+        if self.enabled { self.mentions } else { 0 }
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.mentions > MAX_LOBBY_MENTIONS {
+            return Err(Error::new(format!(
+                "lobby.mentions: expected 0..={MAX_LOBBY_MENTIONS}: {}",
+                self.mentions
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -399,6 +447,13 @@ impl AgentConfig {
         })?;
         Ok(self.apt_packages.join(" "))
     }
+}
+
+/// 只有開關的功能 (`[flows]`、`[schedules]`)
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct FeatureConfig {
+    pub enabled: bool,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -1623,10 +1678,11 @@ impl GitlabConfig {
 }
 
 /// 遷移參考的資料目錄狀態
-fn migrate_env(home: &Home, confirmed: bool) -> crate::migrations::Env {
+fn migrate_env<'a>(home: &Home, confirmed: bool, tasks_db: &'a std::path::Path) -> crate::migrations::Env<'a> {
     crate::migrations::Env {
         confirmed,
         web_custom_cert: crate::tls::has_custom_web_files(home),
+        tasks_db: Some(tasks_db),
     }
 }
 
@@ -1679,7 +1735,7 @@ impl Config {
         let Some(text) = read_settings(home)? else {
             return Ok(Self::default());
         };
-        let (cfg, rewrite) = Self::parse_migrated(&text, &migrate_env(home, false))?;
+        let (cfg, rewrite) = Self::parse_migrated(&text, &migrate_env(home, false, &home.path(crate::tasks::FILE)))?;
         if let Some(new) = rewrite {
             write_migrated(home, &text, &new)?;
         }
@@ -1689,7 +1745,8 @@ impl Config {
     /// 只讀取、不寫回遷移結果 (daemon 每輪重讀用；寫回交給 CLI，避免同時寫入)。
     pub fn load_readonly(home: &Home) -> Result<Self> {
         match read_settings(home)? {
-            Some(text) => Self::parse_migrated(&text, &migrate_env(home, false)).map(|(cfg, _)| cfg),
+            Some(text) => Self::parse_migrated(&text, &migrate_env(home, false, &home.path(crate::tasks::FILE)))
+                .map(|(cfg, _)| cfg),
             None => Ok(Self::default()),
         }
     }
@@ -1702,7 +1759,7 @@ impl Config {
         }
         home::check_private(&path, false)?;
         let text = std::fs::read_to_string(&path).map_err(|e| Error::io(path.display(), e))?;
-        let (_, rewrite) = Self::parse_migrated(&text, &migrate_env(home, true))?;
+        let (_, rewrite) = Self::parse_migrated(&text, &migrate_env(home, true, &home.path(crate::tasks::FILE)))?;
         match rewrite {
             Some(new) => write_migrated(home, &text, &new).map(|()| true),
             None => Ok(false),
@@ -1792,6 +1849,7 @@ impl Config {
         }
         crate::agents::check(&self.environments, &self.agents)?;
         self.web.check()?;
+        self.lobby.check()?;
         // WebUI 的 port 不可被轉送佔用 (轉送先綁定時，瀏覽器會連到 agent 容器提供的假登入頁)
         if let Some(env) = self
             .environments

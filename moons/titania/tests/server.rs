@@ -1385,8 +1385,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 157 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 157, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 160 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 160, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -5501,4 +5501,101 @@ async fn flows_are_strict() {
         assert_eq!(r.status, 200, "{path}: {}", r.body);
         assert!(!r.json()[field].is_null(), "{path}");
     }
+}
+
+/// 大廳：@ 的對象只認結構化的清單；壞的輸入、查詢參數變形、GET 寫入不到 core，正確的原樣送達
+#[tokio::test]
+async fn the_lobby_is_strict() {
+    let h = start_with(Arc::new(|req: &Value| {
+        let r = match req["op"].as_str()? {
+            "lobby.list" => json!({"topics": [], "truncated": false, "mentions": 6}),
+            "lobby.send" => json!({"topic": 3}),
+            _ => json!({}),
+        };
+        Some(json!({"id": req["id"], "ok": true, "result": r}))
+    }))
+    .await;
+    let l = login(h.addr).await;
+    let n = h.core.ops().len();
+    let chat = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    for (path, body) in [
+        ("send", json!({"text": "@dev hi"})),
+        ("send", json!({"agents": [], "text": "hi"})),
+        ("send", json!({"agents": "dev", "text": "hi"})),
+        ("send", json!({"agents": ["dev", "dev"], "text": "hi"})),
+        ("send", json!({"agents": ["@dev"], "text": "hi"})),
+        ("send", json!({"agents": ["Dev"], "text": "hi"})),
+        ("send", json!({"agents": ["../dev"], "text": "hi"})),
+        ("send", json!({"agents": ["dev"], "text": "a\u{202e}b"})),
+        ("send", json!({"agents": ["dev"], "text": "x".repeat(65537)})),
+        ("send", json!({"agents": ["dev"], "text": "hi", "topic": "1"})),
+        ("send", json!({"agents": ["dev"], "text": "hi", "from": "main"})),
+        ("act", json!({"topic": 1, "do": {"action": "retry", "chat": "../x"}})),
+        (
+            "act",
+            json!({"topic": 1, "do": {"action": "continue", "message": 1, "times": 9}}),
+        ),
+        ("act", json!({"topic": 1, "do": {"action": "approve", "chat": chat}})),
+        ("act", json!({"topic": 0, "do": {"action": "continue", "message": 1}})),
+    ] {
+        let body = body.to_string();
+        let r = send(h.addr, "POST", &format!("/api/lobby/{path}"), &l.post(), &body).await;
+        assert!(matches!(r.status, 400 | 413), "{path}: {}", r.body);
+    }
+    let twice = r#"{"agents":["dev"],"text":"hi","agents":["infra"]}"#;
+    let r = send(h.addr, "POST", "/api/lobby/send", &l.post(), twice).await;
+    assert_eq!(r.status, 400, "{}", r.body);
+    for path in ["send?status=open", "send", "act"] {
+        let r = send(h.addr, "GET", &format!("/api/lobby/{path}"), &l.get(), "").await;
+        assert_ne!(r.status, 200, "{path}");
+    }
+    for q in [
+        "",
+        "?status=",
+        "?status=all",
+        "?status=Open",
+        "?status=open&status=closed",
+        "?status=open&x=1",
+    ] {
+        let r = send(h.addr, "GET", &format!("/api/lobby{q}"), &l.get(), "").await;
+        assert_eq!(r.status, 400, "{q}");
+    }
+    assert_eq!(h.core.ops().len(), n, "nothing reaches the core");
+    for (path, op, body) in [
+        (
+            "send",
+            "lobby.send",
+            json!({"agents": ["dev", "reviewer"], "text": "hi\nthere"}),
+        ),
+        (
+            "send",
+            "lobby.send",
+            json!({"topic": 3, "agents": ["dev"], "text": "@infra hi"}),
+        ),
+        (
+            "act",
+            "lobby.act",
+            json!({"topic": 3, "do": {"action": "retry", "chat": chat}}),
+        ),
+        (
+            "act",
+            "lobby.act",
+            json!({"topic": 3, "do": {"action": "continue", "message": 4}}),
+        ),
+    ] {
+        let r = send(
+            h.addr,
+            "POST",
+            &format!("/api/lobby/{path}"),
+            &l.post(),
+            &body.to_string(),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{path}: {}", r.body);
+        let last = h.core.last();
+        assert_eq!((last["op"].as_str(), &last["args"]), (Some(op), &body));
+    }
+    let r = send(h.addr, "GET", "/api/lobby?status=closed", &l.get(), "").await;
+    assert_eq!((r.status, r.json()["mentions"].as_u64()), (200, Some(6)), "{}", r.body);
+    assert_eq!(h.core.last()["args"], json!({"closed": true}));
 }

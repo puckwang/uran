@@ -22,6 +22,7 @@ use uran_web_proto::admin::{
 };
 use uran_web_proto::dashboard::{DashboardView, QuotaView};
 use uran_web_proto::env_secrets::{EnvSecretSet, check_name};
+use uran_web_proto::lobby;
 use uran_web_proto::registry::UpstreamView;
 use uran_web_proto::review::{
     ApprovalFull, DraftDelete, DraftIds, DraftList, DraftPublish, KeyWarning, Published, ReplyText, ReplyView,
@@ -1435,6 +1436,25 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             view!(Created, Op::FlowsStart(args))
         }
         Route::FlowsAct => write_op!(Op::FlowsAct(try_parse!(structure(body)))),
+        Route::Lobby => {
+            let closed = match param(q, "status") {
+                "open" => false,
+                "closed" => true,
+                _ => {
+                    return invalid(Invalid {
+                        field: "status",
+                        reason: "unknown status",
+                    });
+                }
+            };
+            let args = lobby::LobbyList { closed };
+            view!(lobby::LobbyTopics, Op::LobbyList(args))
+        }
+        Route::LobbySend => {
+            let args: lobby::LobbySend = try_parse!(structure(body));
+            view!(lobby::LobbySent, Op::LobbySend(args))
+        }
+        Route::LobbyAct => write_op!(Op::LobbyAct(try_parse!(structure(body)))),
         Route::Schedules => list!(uran_web_proto::schedules::ScheduleView, Op::SchedulesList(Empty {})),
         Route::SchedulesSave => write_op!(Op::SchedulesSave(try_parse!(structure(body)))),
         Route::SchedulesAct => write_op!(Op::SchedulesAct(try_parse!(structure(body)))),

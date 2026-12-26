@@ -142,7 +142,7 @@ uran start
 - **topic**：下表 `GET` API 的路徑加查詢字串，例如 `/api/logs?service=egress&lines=100`
     - 查詢參數的檢查同該 API
     - 每條 1–32 個，完全相同的重複時 400
-- **抓取間隔**：`/api/approvals`、`/api/notices`、`/api/pending`、`/api/tasks`、`/api/chats`、`/api/chats/events`、`/api/chats/threads`、`/api/schedules`、`/api/flows`、`/api/flows/run`、`/api/system/restart/status`、`/api/confirmations`：3 秒
+- **抓取間隔**：`/api/approvals`、`/api/notices`、`/api/pending`、`/api/tasks`、`/api/chats`、`/api/chats/events`、`/api/chats/threads`、`/api/schedules`、`/api/flows`、`/api/flows/run`、`/api/lobby`、`/api/system/restart/status`、`/api/confirmations`：3 秒
     - `/api/gitlab/mine`、`/api/gitlab/watch`：60 秒
     - 其他：10 秒
     - WebUI 的寫入成功或逾時 (504) 後，所有 topic 立即重取；逾時或瀏覽器斷線後 core 才完成的，完成時再重取
@@ -239,7 +239,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 
 | 級別 | 鍵 | 儲存時 |
 |---|---|---|
-| 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.audit_source`、`agent.git_discard`、`agent.lsp`、`agent.decoys`、`agent.decoy_locations`、`agent.prevent_sleep`、`agent.remote_control`、`updates.check` | 直接寫入，放寬的也不另外確認 |
+| 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.audit_source`、`agent.git_discard`、`agent.lsp`、`agent.decoys`、`agent.decoy_locations`、`agent.prevent_sleep`、`agent.remote_control`、`flows.enabled`、`schedules.enabled`、`updates.check` | 直接寫入，放寬的也不另外確認 |
 | | `gitlab.*`，`gitlab.url` 除外 | |
 | | `db.enabled`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.suggest_replies`、`web.self_wakes`、`web.watch_wakes_per_day`、`permissions.redefine`、`permissions.package_source`、`auto_restart` | |
 | 要在終端機確認 | `workspace`、`gitlab.url` | 存成提案，在終端機執行 [`uran confirm`](../cli/README.md#uran-confirm) 才套用；`config.get` 回傳提議的值 (遮蔽秘密) |
@@ -363,6 +363,7 @@ stateDiagram-v2
 | 對話的行為、API、稽核與限制 | [對話](chats.md) |
 | GitLab 頁與總覽的 GitLab widget | [GitLab 頁](gitlab.md) |
 | 主對話指揮 Thread、喚醒與上限 | [Thread](threads.md) |
+| 用 `@` 直接指揮所有 Agent、Agent 之間接力 | [對話大廳](lobby.md) |
 | 定期排程、Agent 自己的稍後喚醒、盯 MR | [排程](schedules.md) |
 | 自訂 Agent 的工作流程：接續、迴圈、委員會、分頭進行、由你確認 | [流程](flows.md) |
 | Agent 先做、之後請你追認的決定 | [待確認](confirmations.md) |
@@ -402,6 +403,7 @@ stateDiagram-v2
 | 開始對話、送出下一句 (回合中排入)、立即送出、附加檔案、取消排入、停止、封存、取消封存、改名、改模型與思考深度 | `chats.start`、`chats.send`、`chats.send_now`、`chats.upload`、`chats.unqueue`、`chats.stop`、`chats.close`、`chats.reopen`、`chats.rename`、`chats.model` |
 | 查看排程；新增、修改；啟用、暫停、立即執行、刪除 | `schedules.list`、`schedules.save`、`schedules.act` |
 | 查看流程與執行；新增、修改、刪除、執行；同意、退回、再試、跳步、停止、繼續、修改這次的流程 | `flows.list`、`flows.get`、`flows.run`、`flows.save`、`flows.remove`、`flows.start`、`flows.act` |
+| 查看大廳的話題；`@` Agent；再試一次、繼續接力 | `lobby.list`、`lobby.send`、`lobby.act` |
 | 查看待確認；同意、之後再說、移回；改成… | `confirmations.list`、`confirmations.act`、`confirmations.change` |
 | 回答 Agent 的權限詢問 | `chats.permit` |
 | 查看範圍內的 MR、Issue、我的 GitLab、追蹤 | `gitlab.list`、`gitlab.item`、`gitlab.milestones`、`gitlab.mine`、`gitlab.watch_list` |

@@ -6607,11 +6607,6 @@ button.ch-opt:disabled {
   font-size: 12px;
 }
 
-/* 資料庫未啟用：轉送區停用 (變淡) */
-.db-off .frow {
-  opacity: 0.6;
-}
-
 /* 設定第一次載入的骨架列 */
 .frow-skel {
   padding: 10px 0;
@@ -9222,4 +9217,239 @@ a.fc-s:hover {
   color: var(--dim);
   font-size: 13px;
   white-space: nowrap;
+}
+/* 對話大廳 (lb-)：話題的卡片、回覆；右分割同對話頁 */
+.lb-b {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 20px 4px;
+  outline-offset: -2px;
+}
+.lb-c {
+  max-width: 820px;
+  margin: 0 auto;
+}
+.lb-s {
+  flex: none;
+  padding: 8px 20px 16px;
+}
+.lb > .ch-head {
+  flex-wrap: nowrap;
+}
+.lb .ch-title {
+  flex: none;
+}
+.lb > .ch-head > .ch-tools {
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.lb > .ch-head > .ch-tools > .btn {
+  flex: none;
+}
+.lb-q {
+  flex: 0 1 200px;
+  width: auto;
+  min-width: 0;
+}
+.lb-x > div > p:last-child,
+.lb-x > div > div > p:last-child {
+  margin-bottom: 0;
+}
+.lb-wait {
+  color: var(--ask-fg);
+  font-weight: 600;
+}
+.lb-more {
+  margin: 8px 0;
+  font-size: 13px;
+}
+.lbtp {
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.lbtp.ask {
+  border-color: var(--warn-dot);
+}
+.lbtp.on {
+  border-color: var(--pri);
+}
+.lb-t {
+  margin-left: auto;
+  color: var(--mute);
+  font-weight: 400;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.lb-mini {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--dim);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.lb-mini > b {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lb-mini > .dim {
+  flex: none;
+  font-size: 13px;
+}
+.lb-me {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-weight: 600;
+  line-height: 1.6;
+}
+.lb-me.next {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line2);
+}
+.lb-me .icon-btn {
+  align-self: center;
+}
+.lb-me-x {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.lb-at {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--pri-bg);
+  color: var(--pri);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.lb-r {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 2px 10px;
+  margin-top: 12px;
+}
+.lb-n {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-height: 24px;
+  font-size: 13px;
+}
+.lb-plan {
+  overflow-wrap: anywhere;
+}
+.lb-x {
+  grid-column: 2;
+  min-width: 0;
+}
+/* 交給別的 Agent 的話 */
+.lb-via {
+  padding-left: 10px;
+  border-left: 3px solid var(--line);
+  color: var(--dim);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+/* 太長的回覆：先顯示前幾行 */
+.lb-cut {
+  max-height: 16em;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, #000 75%, transparent);
+}
+.lb-err {
+  margin: 4px 0;
+  color: var(--bad);
+  overflow-wrap: anywhere;
+}
+.lb-go {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: 2px 0 0 -8px;
+}
+.lb-go > a,
+.lb-go > button {
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--dim);
+  font: inherit;
+  font-size: 13px;
+  text-decoration: none;
+  cursor: pointer;
+}
+.lb-go > a:hover,
+.lb-go > button:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+.lb-r .ch-permits {
+  max-width: none;
+  margin: 8px 0 4px;
+}
+.lb-held {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+  color: var(--ask-fg);
+  font-size: 13px;
+}
+.lb-rp {
+  display: block;
+  width: 100%;
+  margin-top: 12px;
+  padding: 7px 10px;
+  border: 1px solid var(--input-line);
+  border-radius: 8px;
+  background: var(--input);
+  color: var(--mute);
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: text;
+}
+.lb-reply {
+  margin-top: 12px;
+}
+.lb-to {
+  color: var(--dim);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 720px) {
+  .lb-b,
+  .lb-s {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+  .lbtp {
+    padding: 11px;
+  }
+  .lb-go > a,
+  .lb-go > button {
+    min-height: 36px;
+    display: inline-flex;
+    align-items: center;
+  }
 }

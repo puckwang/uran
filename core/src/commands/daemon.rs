@@ -3949,6 +3949,16 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             let resolve = |on: super::watches::On| super::watches::resolve(&env.gitlab(), env.oberon.as_deref(), on);
             super::schedules::tool(store, home, &env.config(), &from, &resolve, req.args)
         }
+        // 對話大廳 (docs/web/lobby.md)
+        "read_topic" | "mention_agent" => {
+            let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
+            let from = super::threads::Origin {
+                agent,
+                session: &req.session,
+                source: req.source.as_deref(),
+            };
+            super::lobby::tool(store, home, &env.config(), &from, req.op.as_str(), req.args)
+        }
         // 流程的步驟交出結果 (docs/web/flows.md)
         "flow_result" => {
             let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
@@ -4160,9 +4170,11 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 .config_or("")
                 .is_ok_and(|c| c.agents.get(agent).is_some_and(crate::agents::AgentEntry::notifies));
             let flow = super::flows::available(store, agent, &req.session);
-            let flows = super::flows::startable(store, agent, &req.session);
+            let flows = super::flows::startable(store, &cfg, agent, &req.session);
+            let (topic, mention) = super::lobby::available(store, &cfg, agent, &req.session);
             Ok(
-                json!({"modes": modes, "peers": peers, "handoff": handoff, "notify": notify, "flow": flow, "flows": flows}),
+                json!({"modes": modes, "peers": peers, "handoff": handoff, "notify": notify, "flow": flow, "flows": flows,
+                      "topic": topic, "mention": mention}),
             )
         }
         "list_agents" => {

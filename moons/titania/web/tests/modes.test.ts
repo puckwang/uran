@@ -2,7 +2,7 @@ import protoAgentsRs from "../../proto/src/agents.rs?raw";
 import { describe, expect, it } from "vitest";
 import type { AgentDetail } from "../src/api/types";
 import { agentMenu } from "../src/pages/Agents";
-import { toggleGroup, APPROVABLE, approveRisks, baseBody, conductError, DEFAULT_CONDUCT, instantApproval, coordinatesOf, coordinateSummary, DEFAULT_APPROVES, depthHint, loosening, modeFields, modeState, modeTags, queueNames, type ModeState } from "../src/lib/modes";
+import { approveGroups, toggleGroup, APPROVABLE, approveRisks, baseBody, conductError, DEFAULT_CONDUCT, instantApproval, coordinatesOf, coordinateSummary, DEFAULT_APPROVES, depthHint, loosening, modeFields, modeState, modeTags, queueNames, type ModeState } from "../src/lib/modes";
 import { modesForm } from "../src/lib/agentForm";
 
 const detail = (patch: Partial<AgentDetail> = {}): AgentDetail =>
@@ -118,8 +118,9 @@ describe("指揮的細項 (conduct)", () => {
     expect(APPROVABLE.map((a) => a.value)).toEqual([...names.matchAll(/"([a-z_]+)"/g)].map((m) => m[1]));
     const off = /pub const APPROVES_OFF: \[&str; [0-9]+\] = \[([^\]]+)\]/.exec(protoAgentsRs)![1]!;
     expect(APPROVABLE.map((a) => a.value).filter((v) => !DEFAULT_APPROVES.includes(v)).sort()).toEqual([...off.matchAll(/"([a-z_]+)"/g)].map((m) => m[1]).sort());
-    expect(toggleGroup(["comment", "bash"], "prompt", false)).toEqual(["comment"]);
-    expect(toggleGroup(["comment"], "prompt", true)).toEqual(["comment", "bash", "edit", "web", "mcp", "tool", "claude_files"]);
+    const prompt = approveGroups(() => true).find((g) => g.value === "prompt")!.items;
+    expect(toggleGroup(["comment", "bash"], prompt, false)).toEqual(["comment"]);
+    expect(toggleGroup(["comment"], prompt, true)).toEqual(["comment", "bash", "edit", "web", "mcp", "tool", "claude_files"]);
     const defaults = /impl Default for Conduct \{[\s\S]*?Self \{([\s\S]*?)\}/.exec(protoAgentsRs)![1]!;
     for (const [k, v] of Object.entries(DEFAULT_CONDUCT)) expect(defaults, k).toContain(`${k}: ${typeof v === "string" ? `"${v}".into()` : v},`);
   });

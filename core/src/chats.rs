@@ -450,12 +450,12 @@ impl Store {
     /// [`Store::chats`]，第二個值是還有更多 (超過 `limit` 段)
     pub fn chats_page(&self, all: bool, limit: usize) -> Result<(Vec<Chat>, bool)> {
         let limit = limit.min(MAX_LIST);
-        // 全部：未封存的在前 (封存的多時也不會擠掉很久沒有活動的未封存對話)
+        // 全部：未封存的在前 (封存的多時也不會擠掉很久沒有活動的未封存對話)；大廳的不擠掉其他未封存的 (側欄不列它們)
         let filter = if all { "" } else { "WHERE state != 'closed'" };
         let mut stmt = self
             .conn
             .prepare(&format!(
-                "SELECT {COLS} FROM chats {filter} ORDER BY state = 'closed', updated_ms DESC, id LIMIT {}",
+                "SELECT {COLS} FROM chats {filter} ORDER BY CASE WHEN state = 'closed' THEN 2 WHEN origin = 'lobby' THEN 1 ELSE 0 END, updated_ms DESC, id LIMIT {}",
                 limit + 1
             ))
             .map_err(|e| self.db(e))?;
@@ -463,6 +463,7 @@ impl Store {
         let mut list: Vec<Chat> = rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))?;
         let more = list.len() > limit;
         list.truncate(limit);
+        list.sort_by_key(|c| (c.state == State::Closed, std::cmp::Reverse(c.updated_ms)));
         Ok((list, more))
     }
 
@@ -3924,6 +3925,12 @@ mod tests {
         }
         let (list, more) = s.chats_page(true, 1).unwrap();
         assert_eq!((list[0].id.as_str(), more), (old, true));
+        // 大廳的不擠掉其他未封存的，列出時依時間
+        let lobby = "00000000-0000-4000-8000-000000000009";
+        s.chat_create(lobby, "main", "default", "lobby", None, "x").unwrap();
+        assert_eq!(s.chats_page(true, 1).unwrap().0[0].id, old);
+        let ids: Vec<String> = s.chats_page(false, 2).unwrap().0.into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, [lobby, old]);
     }
 
     #[test]

@@ -62,6 +62,8 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("updates.check", Kind::Bool),
     ("agent.prevent_sleep", Kind::Bool),
     ("agent.remote_control", Kind::Bool),
+    ("flows.enabled", Kind::Bool),
+    ("schedules.enabled", Kind::Bool),
     ("gitlab.enabled", Kind::Bool),
     ("gitlab.url", Kind::Text),
     ("gitlab.trigger_users", Kind::List),
@@ -169,6 +171,8 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("web.watch_wakes_per_day", Kind::Int),
     ("web.chat_images", Kind::Bool),
     ("web.suggest_replies", Kind::Bool),
+    ("lobby.enabled", Kind::Bool),
+    ("lobby.mentions", Kind::Int),
 ];
 
 fn bad(field: &'static str, reason: &'static str) -> Invalid {

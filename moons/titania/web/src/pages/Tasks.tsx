@@ -13,6 +13,7 @@ import { DraftNotes } from "../components/DraftNotes";
 import { Select } from "../components/Select";
 import { gitlabRef, isMrTask, looksLikeUrl, mrRef } from "../lib/fields";
 import { Icon } from "../components/Icon";
+import { useFeatures } from "../lib/features";
 import { go, href, TASK_QUERY, type TaskQuery, type TaskScope } from "../lib/router";
 import { POLL, useOverview } from "../components/OverviewContext";
 import { activeCount, Blade, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, InfoTip, LoadBar, InlineError, MessageBar, PageTitle, Pager, SearchBox, SelectField, SortTh, Tip, Txt, When, type ToastLink } from "../components/ui";
@@ -658,6 +659,7 @@ function TaskOverview({ chats }: { chats: readonly ChatView[] }) {
   const narrow = useNarrow();
   const [open, setOpen] = useState(false);
   const flow = useId();
+  const gitlab = useFeatures().on("gitlab");
   return (
     <section className="tk-ov" aria-label="任務總覽">
       {narrow && (
@@ -669,7 +671,7 @@ function TaskOverview({ chats }: { chats: readonly ChatView[] }) {
         </button>
       )}
       <ol id={flow} className="tk-flow" aria-label="流程" hidden={narrow && !open}>
-        <li>
+        {gitlab && <li>
           <span className="tk-flow-k">
             自動接單
             <InfoTip id="tk-about-help" text={"交給 Agent 的 MR、Issue 或自訂工作，各由一段對話執行。\n來自主對話開的 Thread、GitLab 自動接單或手動新增。\n對話中 clone、push 的 repo 不算任務。"} label="任務的說明" />
@@ -677,10 +679,10 @@ function TaskOverview({ chats }: { chats: readonly ChatView[] }) {
           <a className="tk-flow-src" href={href({ page: "settings", section: "queue" })} title="設定 → 任務佇列">
             {modes.agents === null ? "—" : queue.length === 0 ? "關閉 (不輪詢 To-Do)" : queue.map((a) => clean(a.name)).join("、")}
           </a>
-        </li>
+        </li>}
         <li>
           <span className="tk-flow-k">來源 (24 小時)</span>
-          <span className="tk-flow-src">{src ? `主對話 ${src.chat} · GitLab ${src.gitlab} · 手動 ${src.user}${src.other > 0 ? ` · 其他 ${src.other}` : ""}` : "—"}</span>
+          <span className="tk-flow-src">{src ? `主對話 ${src.chat}${gitlab || src.gitlab > 0 ? ` · GitLab ${src.gitlab}` : ""} · 手動 ${src.user}${src.other > 0 ? ` · 其他 ${src.other}` : ""}` : "—"}</span>
         </li>
         <li>
           <a href={scopeHref("open")}>
@@ -760,6 +762,7 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
   const { data, error, initial, refreshing, reload } = useApi<TaskView[]>(`/api/tasks${query({ status: apiStatus(scope), q: keyword })}`, { ...POLL, keep: true });
   const overview = useOverview();
   const action = useAction();
+  const gitlab = useFeatures().on("gitlab");
   const agentList = useApi<AgentView[]>("/api/agents");
   const agents = agentList.data ? queueNames(agentList.data) : null;
   const [mr, setMr] = useState<MrDraft | null>(null);
@@ -815,7 +818,7 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
         <TaskOverview chats={chats} />
         <CmdBar>
           <Cmd icon="add" label="新增" onClick={() => setAdding(true)} />
-          <Cmd icon="bot" label="由 MR 或 Issue 建立" onClick={() => setMr(EMPTY_MR)} />
+          {gitlab && <Cmd icon="bot" label="由 MR 或 Issue 建立" onClick={() => setMr(EMPTY_MR)} />}
           <Cmd icon="x" label="取消" onClick={() => setCancelling(cancellable)} disabled={cancellable.length === 0 || action.busy} busy={action.busy && batchDoing === "cancel"} />
           <Cmd icon="ago" label="重新排入" onClick={() => void requeue(requeueable)} disabled={requeueable.length === 0 || action.busy} busy={action.busy && batchDoing === "requeue"} />
           <CmdSep />

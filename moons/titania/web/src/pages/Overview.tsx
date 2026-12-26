@@ -8,9 +8,10 @@ import type { DashboardView, QuotaView, SystemView, UsageView } from "../api/typ
 import { Icon, type IconName } from "../components/Icon";
 import { POLL, useOverview } from "../components/OverviewContext";
 import { Blade, BladeTools, Btn, InfoTip, LoadBar, MessageBar, Tip, Txt } from "../components/ui";
-import { defaultLayout, dropItem, loadLayout, moveItem, RANGES, saveLayout, setItem, TALL, type Layout, type WidgetId, type WidgetItem, type WidgetSize } from "../lib/dashboard";
+import { defaultLayout, dropItem, loadLayout, moveItem, RANGES, saveLayout, setItem, TALL, type Layout, type WidgetId, type WidgetItem, type WidgetSize, widgetShown } from "../lib/dashboard";
 import { formatClock, formatHm } from "../lib/format";
 import { loadPref, savePref } from "../lib/prefs";
+import { useFeatures } from "../lib/features";
 import { go, href } from "../lib/router";
 import { useAction, useApi } from "../lib/useApi";
 import { stampOf, useArrival, useTick } from "../lib/stamp";
@@ -371,7 +372,9 @@ export function Overview({ task = null }: { task?: number | null }) {
   useEffect(() => {
     if (task !== null) setTarget(null);
   }, [task]);
-  const visible = useMemo(() => new Set(layout.items.filter((x) => !x.hide).map((x) => x.id)), [layout]);
+  const features = useFeatures();
+  const usable = (id: WidgetId) => widgetShown(id, features.on);
+  const visible = useMemo(() => new Set(layout.items.filter((x) => !x.hide && usable(x.id)).map((x) => x.id)), [layout, features]);
   const bladeWidget = target?.kind === "widget" ? target.id : null;
   const needs = (...ids: WidgetId[]) => ids.some((id) => visible.has(id) || id === bladeWidget) || target?.kind === "agent" || target?.kind === "env";
   const dash = useApi<DashboardView>(needs("system", "trend", "security", "agents", "repos", "review", "gitlab", "network") ? `/api/dashboard?range=${layout.range}` : null, { poll: true, keep: true, keepKey: layout.range });
@@ -419,8 +422,9 @@ export function Overview({ task = null }: { task?: number | null }) {
     open,
     errors: [dash.error && "總覽資料", sys.error && "系統"].filter((x): x is string => typeof x === "string"),
   };
-  const shown = layout.items.filter((x) => !x.hide && (editing || !WIDGETS[x.id].empty?.(s)));
-  const hidden = layout.items.filter((x) => x.hide);
+  const items = layout.items.filter((x) => usable(x.id));
+  const shown = items.filter((x) => !x.hide && (editing || !WIDGETS[x.id].empty?.(s)));
+  const hidden = items.filter((x) => x.hide);
   const err = action.error ?? board.error ?? error ?? dash.error;
   const blade = task !== null || target !== null;
   const toggleHalf = () => {
@@ -500,8 +504,8 @@ export function Overview({ task = null }: { task?: number | null }) {
             <a className="btn pri" href={href({ page: "agents" })}>
               <Icon name="bot" size={14} /> 新增 Agent
             </a>
-            <a className="btn" href={href({ page: "settings", section: "gitlab" })}>
-              <Icon name="gear" size={14} /> 設定 GitLab
+            <a className="btn" href={href({ page: "settings", section: "features" })}>
+              <Icon name="gear" size={14} /> 開啟其他功能
             </a>
             <a className="btn" href={href({ page: "environments" })}>
               <Icon name="box" size={14} /> 環境

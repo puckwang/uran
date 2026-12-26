@@ -18,6 +18,7 @@ use super::chat::{self, Spec};
 use super::{Context, agent, hold};
 use crate::config::Config;
 use crate::error::{Error, Result};
+use crate::features::Feature;
 use crate::home::Home;
 use crate::tasks::Store;
 use crate::tasks::chats::{self, Chat, State, Transition, quoted};
@@ -888,7 +889,8 @@ impl Forward {
 }
 
 /// `report` 的摘要：1..=[`chats::MAX_REPORT`] 字元，不全是空白；控制、bidi、零寬字元換成空白
-fn clean_summary(s: &str) -> Result<String> {
+/// 去掉控制與隱藏字元 (保留換行與 tab)；空白或超過 `max` 字元時為 `None`
+pub(super) fn clean_text(s: &str, max: usize) -> Option<String> {
     let out: String = s
         .chars()
         .map(|c| {
@@ -901,14 +903,12 @@ fn clean_summary(s: &str) -> Result<String> {
             }
         })
         .collect();
-    let n = out.chars().count();
-    if out.trim().is_empty() || n > chats::MAX_REPORT {
-        return Err(Error::new(format!(
-            "summary must be 1 to {} characters",
-            chats::MAX_REPORT
-        )));
-    }
-    Ok(out)
+    (!out.trim().is_empty() && out.chars().count() <= max).then_some(out)
+}
+
+fn clean_summary(s: &str) -> Result<String> {
+    clean_text(s, chats::MAX_REPORT)
+        .ok_or_else(|| Error::new(format!("summary must be 1 to {} characters", chats::MAX_REPORT)))
 }
 
 fn report_json(c: &Chat) -> Value {
@@ -2580,9 +2580,7 @@ fn due_environments(ctx: &Context) -> BTreeSet<String> {
     if let Ok(list) = store.confirm_sending_chats() {
         envs.extend(list.iter().filter_map(|c| env_of(c)));
     }
-    if let Ok(list) = store.watch_chats() {
-        envs.extend(list.iter().filter_map(|c| env_of(c)));
-    }
+    envs.extend(watch_chats(&store, &cfg).iter().filter_map(|c| env_of(c)));
     envs.extend(super::schedules::due_environments(&store, &cfg));
     envs.extend(super::flows::due_environments(&store, &cfg));
     if let Ok(list) = store.wakes_due_chats(time::now_ms()) {
@@ -2827,8 +2825,19 @@ fn due_wakes(store: &Store, cfg: &Config, c: &Chat, now: i64) -> Vec<Schedule> {
     list
 }
 
-/// 這段對話盯的 MR 有變動、可以送達的。到達 `web.watch_wakes_per_day` 或還在等核准時先等著，變動留著合併
+/// 盯的 MR 有變動還沒送達的對話；排程關閉時沒有 (變動留著，重新開啟後送達)
+fn watch_chats(store: &Store, cfg: &Config) -> Vec<String> {
+    if !Feature::Schedules.on(cfg) {
+        return Vec::new();
+    }
+    store.watch_chats().unwrap_or_default()
+}
+
+/// 這段對話盯的 MR 有變動、可以送達的 (排程關閉時沒有)。到達 `web.watch_wakes_per_day` 或還在等核准時先等著，變動留著合併
 fn due_watches(store: &Store, cfg: &Config, c: &Chat, now: i64) -> Vec<Schedule> {
+    if !Feature::Schedules.on(cfg) {
+        return Vec::new();
+    }
     let list = store.watches_due(&c.id).unwrap_or_default();
     if list.is_empty() || awaits_approval(store, c).unwrap_or(true) {
         return Vec::new();
@@ -2878,7 +2887,7 @@ fn deliver(ctx: &Context, cfg: &Config, store: &Store, here: &dyn Fn(&str) -> bo
     let Ok(mut list) = store.wake_chats() else { return };
     let now = time::now_ms();
     list.extend(store.wakes_due_chats(now).unwrap_or_default());
-    list.extend(store.watch_chats().unwrap_or_default());
+    list.extend(watch_chats(store, cfg));
     list.sort();
     list.dedup();
     for id in list.into_iter().filter(|id| here(id)) {

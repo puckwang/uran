@@ -22,6 +22,7 @@ use super::web::{Masker, OpResult, audit_first, id_i64, internal, load_cfg, to_v
 use super::{Context, agent, hold, web_chats};
 use crate::config::Config;
 use crate::error::{Error, Result};
+use crate::features::Feature;
 use crate::home::Home;
 use crate::tasks::Store;
 use crate::tasks::chats::{Chat, State, Transition};
@@ -181,12 +182,15 @@ fn step_name(r: &Run, s: &Step) -> String {
 
 // ---------------------------------------------------------------- 結算與開始 (daemon 每秒)
 
-/// 結算已結束的回合，回傳有回合要開始的 Environment
+/// 結算已結束的回合，回傳有回合要開始的 Environment。功能關閉時只結算，不開始下一步
 pub(super) fn due_environments(store: &Store, cfg: &Config) -> BTreeSet<String> {
     let mut envs = BTreeSet::new();
     for id in store.flow_runs_going().unwrap_or_default() {
         if let Err(e) = settle(store, id) {
             log(&e);
+        }
+        if !Feature::Flows.on(cfg) {
+            continue;
         }
         let Ok(Some((_, run))) = store.flow_run(id) else {
             continue;
@@ -215,7 +219,7 @@ fn fail(store: &Store, id: i64, at: At, why: &str) {
 }
 
 /// 處理過不受信任的任務：對話本身的，與在步驟中以 `claim_task` 接手的 (含不知道在哪裡接手的)
-fn tainted(store: &Store, c: &Chat) -> Result<bool> {
+pub(super) fn tainted(store: &Store, c: &Chat) -> Result<bool> {
     Ok(store.chat_tainted(&c.id)? || store.has_unplaced_untrusted(&c.agent)?)
 }
 
@@ -279,6 +283,9 @@ pub(super) fn interrupted(store: &Store, chat: &str) {
 
 /// 開始一個 Environment 的步驟
 pub(super) fn start_due(ctx: &Context, cfg: &Config, store: &Store, env: &str) {
+    if !Feature::Flows.on(cfg) {
+        return;
+    }
     for id in store.flow_runs_going().unwrap_or_default() {
         let Ok(Some((row, run))) = store.flow_run(id) else {
             continue;
@@ -545,7 +552,7 @@ fn results(run: &Run, i: Option<usize>, room: usize) -> String {
     out
 }
 
-fn quoted(s: &str) -> String {
+pub(super) fn quoted(s: &str) -> String {
     if s.trim().is_empty() {
         return "> (nothing)".into();
     }
@@ -601,22 +608,27 @@ pub(super) fn tool(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: V
     Ok(json!({"ok": true, "note": "Recorded. End your turn now; uran starts the next step."}))
 }
 
-/// 可以從這段對話開始流程：沒有封存，不是 Thread，也不是流程的步驟 (流程不能再開流程)
-fn host(store: &Store, c: &Chat) -> Result<()> {
+/// 可以從這段對話開始流程：沒有封存，不是 Thread、大廳的對話，也不是流程的步驟 (流程不能再開流程)
+pub(super) fn host(store: &Store, c: &Chat) -> Result<()> {
     let why = if c.state == State::Closed {
         "this chat is archived"
     } else if c.parent.is_some() {
         "a flow cannot be started from a thread; start it from the main chat"
     } else if c.origin == ORIGIN || store.flow_of_chat(&c.id)?.is_some() {
         "a step of a flow cannot start a flow"
+    } else if super::lobby::is_lobby(c) {
+        "a lobby chat cannot start a flow"
     } else {
         return Ok(());
     };
     Err(Error::new(why))
 }
 
-/// 這個 session 可以用 `start_flow`：有存起來的流程，而且是可以開始流程的對話
-pub(super) fn startable(store: &Store, agent: &str, session: &str) -> bool {
+/// 這個 session 可以用 `start_flow`：功能開啟、有存起來的流程，而且是可以開始流程的對話
+pub(super) fn startable(store: &Store, cfg: &Config, agent: &str, session: &str) -> bool {
+    if !Feature::Flows.on(cfg) {
+        return false;
+    }
     let Some((id, _)) = chat::live_turn(agent, session) else {
         return false;
     };
@@ -656,6 +668,7 @@ fn agents_of(def: &FlowDef) -> Vec<&str> {
 /// 一律由使用者決定：不在 `permits::ACTIONS`、`APPROVABLE`
 pub(super) fn propose(store: &Store, env: &Env, from: &Origin, a: Value) -> Result<Value> {
     let cfg = env.strict_config()?;
+    Feature::Flows.require(&cfg)?;
     let c = threads::calling_chat(store, &cfg, from)?;
     host(store, &c)?;
     if tainted(store, &c)? {
@@ -721,6 +734,9 @@ pub(super) fn apply_approved(ctx: &Context, store: &Store, ap: &crate::tasks::Ap
         return refuse_approved(store, ap, "invalid flow approval");
     };
     let cfg = Config::load_readonly(&ctx.home)?;
+    if let Err(e) = Feature::Flows.require(&cfg) {
+        return refuse_approved(store, ap, &e.0);
+    }
     let Some(f) = store.flow(ask.flow)?.filter(|f| f.rev == ask.rev) else {
         return refuse_approved(
             store,
@@ -783,6 +799,13 @@ fn store(ctx: &Context) -> std::result::Result<Store, String> {
     Store::open(&ctx.home).map_err(internal)
 }
 
+/// 目前的設定；功能關閉時拒絕
+fn enabled(ctx: &Context) -> std::result::Result<Config, String> {
+    let cfg = load_cfg(ctx)?;
+    Feature::Flows.require(&cfg).map_err(|e| e.0)?;
+    Ok(cfg)
+}
+
 /// 對話是哪次執行的步驟
 pub(super) fn step_of(st: &Store, chat: &str) -> Result<Option<ChatFlow>> {
     let Some(run) = st.flow_of_chat(chat)? else {
@@ -795,8 +818,11 @@ pub(super) fn step_of(st: &Store, chat: &str) -> Result<Option<ChatFlow>> {
     }))
 }
 
-/// 對話清單上還沒結束的執行
-pub(super) fn open_runs(st: &Store) -> Result<Vec<RunView>> {
+/// 對話清單上還沒結束的執行 (功能關閉時不列)
+pub(super) fn open_runs(st: &Store, cfg: &Config) -> Result<Vec<RunView>> {
+    if !Feature::Flows.on(cfg) {
+        return Ok(Vec::new());
+    }
     let mask = chat::mask();
     let over = [Status::Done, Status::Stopped].map(Status::as_str);
     let rows = st.flow_runs()?;
@@ -950,7 +976,7 @@ fn check_agents(cfg: &Config, def: &FlowDef) -> std::result::Result<(), String> 
 }
 
 pub(super) fn save(ctx: &Context, mask: &Masker, actor: &Username, a: &FlowSave) -> OpResult {
-    let (cfg, st) = (load_cfg(ctx)?, store(ctx)?);
+    let (cfg, st) = (enabled(ctx)?, store(ctx)?);
     let old = match (a.id, a.rev) {
         (Some(id), Some(rev)) => {
             check_masked(mask, &find(&st, id_i64(id))?.def, &a.def)?;
@@ -974,6 +1000,7 @@ pub(super) fn save(ctx: &Context, mask: &Masker, actor: &Username, a: &FlowSave)
 }
 
 pub(super) fn remove(ctx: &Context, actor: &Username, a: &FlowById) -> OpResult {
+    enabled(ctx)?;
     let st = store(ctx)?;
     let f = find(&st, id_i64(a.id))?;
     audit_first(ctx, EVENT, Some(actor), json!({"action": "remove", "flow": f.id}))?;
@@ -982,7 +1009,7 @@ pub(super) fn remove(ctx: &Context, actor: &Username, a: &FlowById) -> OpResult 
 }
 
 pub(super) fn begin(ctx: &Context, actor: &Username, a: &FlowStart) -> OpResult {
-    let (cfg, st) = (load_cfg(ctx)?, store(ctx)?);
+    let (cfg, st) = (enabled(ctx)?, store(ctx)?);
     let f = find(&st, id_i64(a.id))?;
     f.def.check()?;
     check_agents(&cfg, &f.def)?;
@@ -1014,6 +1041,10 @@ pub(super) fn begin(ctx: &Context, actor: &Username, a: &FlowStart) -> OpResult 
 }
 
 pub(super) fn act(ctx: &Context, mask: &Masker, actor: &Username, a: &FlowAct) -> OpResult {
+    // 關閉後仍可停止進行中的
+    if !matches!(a.act, FlowDo::Stop {}) {
+        enabled(ctx)?;
+    }
     let st = store(ctx)?;
     let id = id_i64(a.id);
     let (_, run) = find_run(&st, id)?;
@@ -1592,7 +1623,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             assert!(told[0].1.contains(part), "{}", told[0].1);
         }
         assert!(st.wake_chats().unwrap().is_empty(), "it does not wake the chat");
-        assert!(open_runs(&st).unwrap().is_empty());
+        assert!(open_runs(&st, &f.cfg).unwrap().is_empty());
 
         st.conn_for_tests()
             .execute("UPDATE chats SET parent = 'x' WHERE id = ?1", [&c.id])
@@ -1606,6 +1637,56 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         assert_eq!(runs(&f).len(), 1);
     }
 
+    /// 功能關閉：不開始下一步、不能新增與開始、不列出；進行中的步驟照常交出結果，仍可停止，開啟後接著做
+    #[test]
+    fn turning_flows_off_holds_every_run() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f = fake(WAIT);
+        let id = start_run(&f, self::flow());
+        let dev = next_chat(&f, id);
+        let set = |f: &mut Fake, on: bool| {
+            (f.cfg.flows.enabled, f.ctx.cfg.flows.enabled) = (on, on);
+            f.ctx.cfg.save(&f.ctx.home).unwrap();
+        };
+        set(&mut f, false);
+        let st = open(&f);
+        give(&f, &session_of(&dev), json!({"text": "wrote it"})).unwrap();
+        end(&f, &dev);
+        for _ in 0..3 {
+            threads::tick(&f.ctx);
+        }
+        let r = state(&f, id);
+        assert!(r.going().next().is_none() && r.todo().next().is_some(), "review waits");
+        assert!(open_runs(&st, &f.cfg).unwrap().is_empty());
+        // 對話在步驟結束後才開始：兩個假程序會搶同一個 `.go`
+        set(&mut f, true);
+        let (_, session, flow) = host_chat(&f, one_step());
+        assert!(startable(&st, &f.cfg, "main", &session));
+        set(&mut f, false);
+        assert!(!startable(&st, &f.cfg, "main", &session));
+        let ask = ask(&f, &session, json!({"action": "list"}));
+        assert!(
+            ask["result"].is_null() && ask.to_string().contains("flows.enabled"),
+            "{ask}"
+        );
+        let start = serde_json::from_value(json!({"id": flow, "text": "x"})).unwrap();
+        for refused in [
+            save_def(&f, None, one_step()),
+            begin(&f.ctx, &actor(), &start),
+            remove(&f.ctx, &actor(), &serde_json::from_value(json!({"id": flow})).unwrap()),
+            do_act(&f, id, json!({"action": "resume"})),
+        ] {
+            assert!(refused.unwrap_err().contains("flows.enabled"));
+        }
+        set(&mut f, true);
+        let review = next_chat(&f, id);
+        assert_ne!(review, dev);
+        set(&mut f, false);
+        do_act(&f, id, json!({"action": "stop"})).unwrap();
+        assert_eq!(state(&f, id).status(), Status::Stopped);
+        end(&f, &review);
+    }
+
     /// Agent 提出：核准前不開始；核准後只開始一次，完成時喚醒對話。核准頁看得到全部內容
     #[test]
     fn an_agent_starts_a_flow_only_after_approval() {
@@ -1613,7 +1694,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         let f = fake(WAIT);
         let (c, session, flow) = host_chat(&f, one_step());
         let st = open(&f);
-        assert!(startable(&st, "main", &session) && !startable(&st, "main", "other"));
+        assert!(startable(&st, &f.cfg, "main", &session) && !startable(&st, &f.cfg, "main", "other"));
         let list = ask(&f, &session, json!({"action": "list"}));
         assert_eq!(
             list["result"]["flows"][0]["steps"][0]["agents"],
@@ -1724,11 +1805,11 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         let set = |sql: &str| st.conn_for_tests().execute(sql, [&c.id]).unwrap();
         set("UPDATE chats SET parent = 'x' WHERE id = ?1");
         assert!(refused(&session, good()).contains("thread"));
-        assert!(!startable(&st, "main", &session));
+        assert!(!startable(&st, &f.cfg, "main", &session));
         set("UPDATE chats SET parent = NULL WHERE id = ?1");
         st.flow_chat_set(&c.id, 9).unwrap();
         assert!(refused(&session, good()).contains("step of a flow"));
-        assert!(!startable(&st, "main", &session));
+        assert!(!startable(&st, &f.cfg, "main", &session));
         set("DELETE FROM flow_chats WHERE chat = ?1");
         // 接手不受信任的任務之後
         let task = st.add_for("outside", "", "test", Some("main")).unwrap();

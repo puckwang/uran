@@ -381,7 +381,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 連線由容器往 `api.anthropic.com`，不開 port，白名單不變
     - 在 Agent 頁打開[遠端控制](cli/agents.md#在-webui-開啟)後 server 一直開著，帳號被盜時隨時可以操作；預設關閉，開啟時稽核記 `loosening`，Agent 不能自己開
     - server 的輸出來自容器，不可信：WebUI 的連結只接受 `https://claude.ai/code` 開頭的網址，失敗原因與對話標題先遮蔽秘密並截短
-    - `agent.remote_control = false` 停用 WebUI 的遠端控制與 `--remote`，但不是安全邊界：session 內隨時可用 `/remote-control`，managed 設定沒有關閉它
+    - `agent.remote_control = false` (預設) 停用 WebUI 的遠端控制與 `--remote`，但不是安全邊界：session 內隨時可用 `/remote-control`，managed 設定沒有關閉它
     - WebUI 讀遠端對話時只讀這個 Agent 的 server 開的 session，不跟隨 symlink；紀錄在 agent 可寫的 home，內容不可信，顯示前遮蔽秘密與看不見的字元
     - 開啟 Anthropic 的 Trusted Devices 可限制裝置；它需要 `agent.telemetry = true`
     - `--remote` 的 session 依 OAuth 的條款 (多人可觸發時不做 GitLab 任務)，但判斷靠 `X-Uran-Session`：同一個容器的程序可以從別的回合 (`list_agents`、`/proc/<pid>/environ`) 取得同一個 Agent 其他執行中 session 的 id 冒用，在 `--remote` 的期間以訂閱處理多人的 GitLab 任務。同「agent 身分可偽造」，只防誤操作
@@ -609,6 +609,11 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
         - 喚醒的內容只有 MR 編號、種類、數量與 commit，沒有標題與留言；但 Agent 接著會去讀 MR，內容可能帶有 prompt injection
         - 主對話不因此標為不受信任，與你要它讀 MR 時相同；審查交給 Thread 可減少影響
     - 你不在時照樣耗用配額；沒有人回答的權限詢問 10 分鐘後拒絕
+- **大廳的 Agent 可以互相 `@`**：開啟[大廳](web/lobby.md) (預設關閉) 後，被注入的 Agent 可以指使權限較大的 Agent。例如 `dev` 讀了惡意網頁，再 `@` 能 push 的 `infra`；`infra` 已允許的動作不會再問你
+    - 對方收到的內容標為別的 Agent 寫的資料，每行加上 `> `；權限詢問與核准仍由你決定
+    - 你的每則訊息最多接力 `lobby.mentions` 次 (預設 6，`0` 為不能互相 `@`)，只能減少次數，不能擋住內容
+    - 處理過不受信任任務的對話不能 `@` 別人，它的回覆其他 Agent 讀不到
+    - 同上，同一個容器內的程序可冒用進行中的對話回合呼叫 `read_topic`、`mention_agent`
 - **流程會自己接著執行**：[流程](web/flows.md)的步驟用各自 Agent 的 Tool 權限，與你開的對話相同；上一步的結果直接進到下一步的提示，前一步讀到的惡意內容可能帶到後面的步驟
     - 結果在提示中標為資料，每行加上 `> `，不能偽裝成 uran 的說明；處理過不受信任任務的步驟不能交結果，流程停下來等你
     - 只有你能新增、修改流程；Agent 只能以 `flow_result` 交自己那一步的結果，不能代你同意

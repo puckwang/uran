@@ -72,7 +72,7 @@ pub(super) fn list(ctx: &Context, all: bool) -> OpResult {
     to_value(ChatList {
         truncated: more || chats.len() < list.len(),
         chats,
-        runs: super::flows::open_runs(&s).map_err(internal)?,
+        runs: super::flows::open_runs(&s, &load_cfg(ctx)?).map_err(internal)?,
     })
 }
 
@@ -205,7 +205,12 @@ pub(super) fn continue_after_approvals(ctx: &Context) {
     let Some(_pass) = restart::enter() else { return };
     let Ok(s) = Store::open(&ctx.home) else { return };
     let Ok(chats) = s.chats_after_turn() else { return };
+    let Ok(cfg) = load_cfg(ctx) else { return };
     for (c, session, notified) in chats {
+        // 大廳關著：再開啟時才接續
+        if super::lobby::paused(&cfg, &c) {
+            continue;
+        }
         // 主對話排入的下一句還沒開始：先讓它開始 (同使用者送出了下一句，不再接續)
         // 等配額重置：續跑之後再接續 (現在開回合只會再被擋)
         if s.thread_is_queued(&c.id).unwrap_or(true) || hold::waiting(&c.id) || quota_resume::holds(&s, &c.id) {
@@ -230,6 +235,10 @@ pub(super) fn continue_after_approvals(ctx: &Context) {
             let _ = s.chat_notified(&c.id, last);
             continue;
         }
+        // 大廳同時進行的回合滿了：之後再試
+        let Ok(_slot) = super::lobby::slot(&s, &c) else {
+            continue;
+        };
         let sent = send_auto(ctx, &s, &c, &approvals_prompt(&decided));
         // 容器暫時不能用：不記下已接續，之後再試
         if sent.as_ref().is_err_and(|e| hold::keep(&s, &c.id, &c.agent, e)) {
@@ -927,6 +936,7 @@ pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend)
     let cfg = load_cfg(ctx)?;
     let s = store(ctx)?;
     let c = get(&s, a.id.as_str())?;
+    super::lobby::require_for(&cfg, &c)?;
     let typed = a.text.as_ref().map_or("", |t| t.as_str());
     let files = Attached::take(&s, &cfg, &c.agent, &c.id, &a.files)?;
     let text = files.message(typed);
@@ -945,6 +955,7 @@ pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend)
         )?;
         let id = s.inbox_add(&c.id, text, None).map_err(|e| e.0)?;
         remember_said(&s, &cfg, &c, typed, Some(id));
+        super::lobby::said(&s, &c, text, Some(id));
         files.sent();
         // 回合正要結束時交不出去：留在排入的，成為下一句
         // 中斷失敗 (例如寫不了稽核) 也已排入：不回錯誤，否則使用者會再送一次
@@ -969,6 +980,10 @@ pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend)
         return Err(format!("chat {} is {}", c.id, c.state.as_str()));
     }
     let _pass = restart::enter().ok_or(restart::BLOCKED)?;
+    // 大廳同時進行的回合滿了：排隊
+    let Ok(_slot) = super::lobby::slot(&s, &c) else {
+        return queue();
+    };
     let untrusted = match prepare_send(ctx, &cfg, &s, &c) {
         Ok(u) => u,
         // 容器暫時不能用：排入，可以用時自動開始
@@ -984,6 +999,7 @@ pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend)
                "files": files.ids(), "loosening": true}),
     )?;
     let said = remember_said(&s, &cfg, &c, typed, None);
+    super::lobby::said(&s, &c, text, None);
     let begun = begin_send(ctx, &cfg, &s, &c, text, None, untrusted);
     forget_unsent(&s, &c, said, begun.as_ref().err().map(String::as_str));
     if begun.as_ref().map_or_else(|e| chat::started(e), |()| true) {
@@ -1077,8 +1093,23 @@ pub(super) fn begin_send(
     lead: Option<&str>,
     untrusted: bool,
 ) -> Result<(), String> {
+    begin_send_from(ctx, cfg, s, c, text, None, lead, untrusted)
+}
+
+/// [`begin_send`]；`from`：大廳中 @ 它的 Agent (`text` 是那個 Agent 寫的，不是使用者的話)
+#[allow(clippy::too_many_arguments)]
+fn begin_send_from(
+    ctx: &Context,
+    cfg: &Config,
+    s: &Store,
+    c: &Chat,
+    text: &str,
+    from: Option<&str>,
+    lead: Option<&str>,
+    untrusted: bool,
+) -> Result<(), String> {
     // `/名稱` 前後不能有其他文字才會展開：通知與其他訊息留到下一個回合
-    if lead.is_none() && slash::is_command(s, &ctx.home, &c.agent, text) {
+    if lead.is_none() && from.is_none() && slash::is_command(s, &ctx.home, &c.agent, text) {
         let spec = Spec {
             chat: c,
             session: agent::new_session_id(),
@@ -1101,7 +1132,14 @@ pub(super) fn begin_send(
     let peers = super::threads::Peers::pending(s, cfg, c, room.saturating_sub(updates.len()));
     let notice = super::threads::join_notices(notice, peers.notice());
     let user = (!text.is_empty()).then_some(text);
-    let prompt = [lead.map(str::to_string), user.map(|t| chat_prompt(t, false))]
+    let said = |t: &str| {
+        if super::lobby::is_lobby(c) {
+            super::lobby::prompt(cfg, s, c, t, from)
+        } else {
+            chat_prompt(t, false)
+        }
+    };
+    let prompt = [lead.map(str::to_string), user.map(said)]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
@@ -1123,7 +1161,7 @@ pub(super) fn begin_send(
             prompt: format!("{prompt}{updates}{}", peers.prompt()),
             task: None,
             untrusted,
-            from: None,
+            from,
             notice: (!notice.is_empty()).then_some(notice.as_str()),
             command: false,
             light: false,
@@ -1168,13 +1206,20 @@ pub(super) fn send_queued_with(ctx: &Context, cfg: &Config, s: &Store, chat_id: 
         }
         Err(_) => return false,
     };
+    let lobby = super::lobby::is_lobby(&c);
+    if super::lobby::paused(cfg, &c) {
+        return false;
+    }
     // 主對話送給 Thread、沒趕上的：先成為它的下一個回合
-    if lead.is_none() && super::threads::send_late(s, cfg, &c, &q) {
+    if lead.is_none() && !lobby && super::threads::send_late(s, cfg, &c, &q) {
         return false;
     }
     if hold::waiting(chat_id) {
         return false;
     }
+    let Ok(_slot) = super::lobby::slot(s, &c) else {
+        return false;
+    };
     // 可能要等容器啟動：之後重讀 (期間可能已開始別的回合、又排入或取消了訊息)
     let ready = prepare_send(ctx, cfg, s, &c);
     if ready.as_ref().is_err_and(|e| hold::keep(s, chat_id, &c.agent, e)) {
@@ -1189,7 +1234,13 @@ pub(super) fn send_queued_with(ctx: &Context, cfg: &Config, s: &Store, chat_id: 
         return false;
     }
     let Ok(q) = s.inbox(chat_id) else { return false };
-    let q = next_batch(q, lead.is_some(), &|t| slash::is_command(s, &ctx.home, &c.agent, t));
+    let mentions = if lobby { next_mentions(&q) } else { Vec::new() };
+    let from = mentions.first().and_then(|m| m.sender.clone());
+    let q = if from.is_some() {
+        mentions
+    } else {
+        next_batch(q, lead.is_some(), &|t| slash::is_command(s, &ctx.home, &c.agent, t))
+    };
     if q.is_empty() && lead.is_none() {
         return true;
     }
@@ -1202,9 +1253,9 @@ pub(super) fn send_queued_with(ctx: &Context, cfg: &Config, s: &Store, chat_id: 
             "chat",
             None,
             json!({"action": "send_queued", "chat": c.id, "agent": c.agent, "sha256": sha(&text),
-                   "bytes": text.len(), "messages": q.len(), "loosening": true}),
+                   "bytes": text.len(), "messages": q.len(), "from": from, "loosening": true}),
         )?;
-        begin_send(ctx, cfg, s, &c, &text, lead, untrusted)
+        begin_send_from(ctx, cfg, s, &c, &text, from.as_deref(), lead, untrusted)
     });
     if let Err(why) = result
         && !chat::started(&why)
@@ -1219,8 +1270,18 @@ pub(super) fn send_queued_with(ctx: &Context, cfg: &Config, s: &Store, chat_id: 
             .map(|t| chat::cleaned_event("notice", &t))
             .collect();
         let _ = chat::push(&ctx.home, &c.id, c.turn, notices);
+        super::lobby::ended(s, &c, "", Some(&why), false);
     }
     true
+}
+
+/// 大廳中 Agent 的 @：沒有使用者的訊息時才輪到，同一個 Agent 連續的合成一個回合
+fn next_mentions(q: &[store_chats::Queued]) -> Vec<store_chats::Queued> {
+    if q.iter().any(|m| m.sender.is_none()) {
+        return Vec::new();
+    }
+    let first = q.first().and_then(|m| m.sender.clone());
+    q.iter().take_while(|m| m.sender == first).cloned().collect()
 }
 
 /// 下一個回合要送的：`/名稱` 自己一個回合 (接在續跑的固定訊息後面不會展開，留到之後)，其他的合併到下一個 `/名稱` 為止。

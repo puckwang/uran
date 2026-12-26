@@ -3,10 +3,11 @@
 
 import type { ConfigChange, ConfigEntry, SettingValue } from "../api/types";
 import type { Clash } from "../components/Conflict";
+import type { Feature } from "./features";
 import { conflicts, type ServerDraft } from "./serverDraft";
 import { checkText, type Check } from "./validate";
 
-export type FormSection = "general" | "agent" | "queue" | "gitlab" | "gitlab-mr" | "gitlab-push" | "github" | "permissions" | "db" | "webui";
+export type FormSection = "general" | "features" | "agent" | "queue" | "gitlab" | "gitlab-mr" | "gitlab-push" | "github" | "permissions" | "db" | "webui";
 
 export type Kind = { t: "bool" } | { t: "int" } | { t: "text"; mono?: boolean; check?: (s: string) => Check } | { t: "choice"; options: readonly { value: string; label: string }[] } | { t: "list"; inherit?: boolean }
   /** 選項的子集合 (勾選框)；warn 的選項勾選時顯示警告 */
@@ -25,6 +26,8 @@ export interface Row {
 
 export interface Group {
   title: string;
+  /** 屬於這個功能：關著時不顯示 */
+  feature?: Feature;
   rows: Row[];
 }
 
@@ -100,6 +103,25 @@ export const FORMS: Record<FormSection, Group[]> = {
       title: "套用設定",
       rows: [{ key: "auto_restart", label: "改設定後自動套用", kind: BOOL }],
     },
+    {
+      title: "大廳",
+      feature: "lobby",
+      rows: [{ key: "lobby.mentions", label: "Agent 互相 @ 的次數", kind: INT }],
+    },
+  ],
+  features: [
+    {
+      title: "功能",
+      rows: [
+        { key: "flows.enabled", label: "流程", kind: BOOL },
+        { key: "schedules.enabled", label: "排程", kind: BOOL },
+        { key: "lobby.enabled", label: "大廳", kind: BOOL },
+        { key: "gitlab.enabled", label: "GitLab", kind: BOOL },
+        { key: "github.enabled", label: "GitHub", kind: BOOL },
+        { key: "db.enabled", label: "資料庫", kind: BOOL },
+        { key: "agent.remote_control", label: "遠端控制", kind: BOOL },
+      ],
+    },
   ],
   agent: [
     {
@@ -142,10 +164,6 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "agent.decoys", label: "誘餌檔", kind: BOOL },
         { key: "agent.decoy_locations", label: "誘餌位置", kind: DECOY_LOCATIONS },
       ],
-    },
-    {
-      title: "遠端控制",
-      rows: [{ key: "agent.remote_control", label: "允許遠端控制", kind: BOOL }],
     },
     {
       title: "電源",
@@ -193,7 +211,6 @@ export const FORMS: Record<FormSection, Group[]> = {
     {
       title: "連線",
       rows: [
-        { key: "gitlab.enabled", label: "啟用", kind: BOOL },
         { key: "gitlab.url", label: "網址", kind: MONO },
         { key: "gitlab.bot_username", label: "Bot 帳號", kind: MONO },
         { key: "gitlab.mirror_retention_days", label: "mirror 保留天數", kind: INT },
@@ -258,7 +275,6 @@ export const FORMS: Record<FormSection, Group[]> = {
     {
       title: "連線",
       rows: [
-        { key: "github.enabled", label: "啟用", kind: BOOL },
         { key: "github.app_id", label: "App ID", kind: INT },
       ],
     },
@@ -286,6 +302,7 @@ export const FORMS: Record<FormSection, Group[]> = {
   permissions: [
     {
       title: "GitLab 的操作",
+      feature: "gitlab",
       rows: [
         { key: "gitlab.perm.clone", label: "Clone、Pull", kind: perm("clone") },
         { key: "gitlab.perm.push", label: "Push", kind: perm("push") },
@@ -299,6 +316,7 @@ export const FORMS: Record<FormSection, Group[]> = {
     },
     {
       title: "GitHub 的操作",
+      feature: "github",
       rows: [
         { key: "github.perm.clone", label: "Clone、Pull", kind: perm("clone", true, "github") },
         { key: "github.perm.push", label: "Push", kind: perm("push", true, "github") },
@@ -314,6 +332,7 @@ export const FORMS: Record<FormSection, Group[]> = {
     },
     {
       title: "GitLab 的例外",
+      feature: "gitlab",
       rows: [
         { key: "gitlab.push_foreign", label: "Push 到別人的分支", kind: PERM3 },
         { key: "gitlab.push_key_shapes", label: "Push 含 key 形狀", kind: choice(["block", "擋下"], ["notify", "通知"]) },
@@ -334,6 +353,7 @@ export const FORMS: Record<FormSection, Group[]> = {
     },
     {
       title: "留言清洗",
+      feature: "gitlab",
       rows: [
         { key: "gitlab.comment_filters.mentions", label: "@mention", kind: choice(["trusted", "只有信任名單"], ["users", "任何使用者"], ["any", "不限"]) },
         { key: "gitlab.comment_filters.refs", label: "跳脫跨專案引用", kind: BOOL },
@@ -342,7 +362,8 @@ export const FORMS: Record<FormSection, Group[]> = {
       ],
     },
   ],
-  db: [{ title: "資料庫", rows: [{ key: "db.enabled", label: "啟用", kind: BOOL }] }],
+  // 開關在「功能」；這一頁只有轉送 (DbForward)
+  db: [],
   webui: [
     {
       title: "WebUI",
@@ -369,6 +390,8 @@ export const HELP: Record<string, string> = {
   engine: "auto：自動偵測 Podman 或 Docker。",
   auto_restart: "最後一次修改 2 分鐘後自動套用，之後放寬的設定也會跟著生效。預設關閉。\n不必重啟的設定，執行中的回合也立刻改用。要重啟的，等沒有回合、session、暫時的轉送與排定的代核准時才套用。\n要重建 image、服務或環境容器的設定 (例如記憶體、Secret、資料庫) 仍要自己按「套用」。",
   workspace: "Agent 的工作區，填主機上的絕對路徑；在容器內是 /workspace。\n儲存後要在終端機確認。舊資料不會搬過去。",
+  "lobby.enabled": "左側多一頁「大廳」：以 @ 指定 Agent 說話，只有被 @ 的會收到。預設關閉。\n關閉後話題保留，再開啟就看得到。",
+  "lobby.mentions": "你的每則訊息，Agent 之間最多接力幾次；用完會停下來，等你按「繼續」。0–20，預設 6。\n0：Agent 不能互相 @。",
   "agent.memory": "agent 容器最多用多少記憶體，至少 512m；單位 k、m、g。預設 8g。",
   "agent.cpus": "agent 容器最多用幾個 CPU。預設 4；超過主機可用的數量時自動調降。",
   "agent.git_user_name": "Agent commit 的作者名稱。預設 Claude Agent。",
@@ -381,7 +404,9 @@ export const HELP: Record<string, string> = {
   "agent.decoys": "在執行中的環境放假的憑證檔。有程式碰到就停止整個環境並通知你，解除後才能再啟動。",
   "agent.decoy_locations": "預設全部。\n系統目錄：/opt/backup、/srv/deploy、/var/backups。\nagent home：~/.ssh 的私鑰與 ~/.kube/config。所有環境共用，碰到時執行中的環境全部停止。\n/root：提權後才讀得到。",
   "agent.prevent_sleep": "Agent 執行時 Mac 不會閒置休眠，用電池時也一樣；結束約 2 分鐘後恢復。預設開啟。\n終端機開著 session 時，約 30 分鐘沒有動作才恢復。\n螢幕照常關閉；闔上筆電仍會休眠。",
-  "agent.remote_control": "所有 Agent 的總開關。開啟時，各 Agent 可以在對話標題列或 Agent 頁自己開關。預設開啟。\n關閉後，連著的 (含終端機的 `--remote`) 幾秒內中斷；各 Agent 原本的開關會保留。",
+  "flows.enabled": "把工作分成幾步，交給不同的 Agent 接著做。預設關閉。\n開啟後，Agent 也能提出流程，你核准後才開始。\n關閉後，進行中的執行停在目前的步驟，重新開啟後接著做；存好的流程保留。",
+  "schedules.enabled": "定時開始對話，或盯著 MR 等變動。預設關閉。\n關閉後，已建立的排程保留但不執行；Agent 在對話中設的稍後喚醒不受影響。\n重新開啟時，錯過的排程補跑一次。",
+  "agent.remote_control": "用手機的 Claude app 或 claude.ai/code 操作 Agent。預設關閉。\n這是總開關；開啟後，各 Agent 再到對話標題列或 Agent 頁自己開。\n關閉後，連著的 (含終端機的 `--remote`) 幾秒內中斷；各 Agent 原本的開關會保留。",
   "agent.telemetry": "把 Claude Code 的使用統計傳給 Anthropic。預設關閉。\n關閉時不能用 Anthropic 分批開放的功能 (例如 Advisor)。下一個 session 生效。",
   "gitlab.enabled": "讓 uran 連到 GitLab。預設關閉；還要設定 bot token。",
   "gitlab.url": "格式 https://host[:port]。儲存後要在終端機確認。",
@@ -487,6 +512,8 @@ const has = (...items: string[]) => (v: string | boolean) => splitList(String(v)
 
 /** 會降低防護的值 → 選到時顯示在欄位下方的後果 (docs/web/design.md 的 B5)；不在 HELP 重複 */
 const RISKS: Record<string, readonly Risk[]> = {
+  "lobby.enabled": [[is(true), "Agent 可以互相 @：被惡意內容誘導的 Agent，可能指使權限較大的 Agent"]],
+  "lobby.mentions": [[(v) => /^[0-9]+$/.test(String(v)) && Number(v) > 6, "次數越多，被誘導的 Agent 能指使別人的機會越多，也更耗用量"]],
   "agent.npm_min_age_days": [[(v) => /^[0-9]+$/.test(String(v)) && Number(v) < 3, "比較可能裝到剛發佈的惡意版本"]],
   "agent.git_discard": [[is("allow"), "沒提交的變更會直接丟掉，救不回來"]],
   "agent.decoys": [[is(false), "憑證檔被讀取時不會發現"]],

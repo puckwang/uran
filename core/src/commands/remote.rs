@@ -677,6 +677,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let home = home::Home::open_at(&tmp.path().join("u")).unwrap();
         let mut cfg = Config::default();
+        cfg.agent.remote_control = true;
         let entry = crate::agents::AgentEntry {
             remote: true,
             ..Default::default()

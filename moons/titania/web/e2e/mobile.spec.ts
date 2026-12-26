@@ -261,6 +261,11 @@ test("手機：稽核的下拉完整顯示；「允許」不折行；任務的�
 
 test("手機：輸入框至少 44px 高", async ({ page }) => {
   await login(page);
+  // 資料庫的轉送在開啟後才顯示
+  await page.goto("/#/settings/features");
+  await page.getByRole("switch", { name: "資料庫" }).click();
+  await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
+  await expect(page.getByRole("status")).toContainText("已儲存");
   for (const [r, name] of [["#/settings/db", "db_forward_port"], ["#/settings/secrets", "github"], ["#/environments/_new", "name"]] as const) {
     await page.goto(`/${r}`);
     const box = (await page.locator(`#main input[name="${name}"]`).boundingBox())!;

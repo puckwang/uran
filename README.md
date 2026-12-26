@@ -55,6 +55,7 @@ The documentation under `docs/` is written in Traditional Chinese.
 | Layers of Claude settings | [Claude settings](docs/claude-settings.md) |
 | The web admin UI | [WebUI](docs/web/README.md), [Data validation](docs/web/validation.md), [Shared components](docs/web/components.md), [GitLab page](docs/web/gitlab.md) |
 | Designing multi-agent flows | [Flows](docs/web/flows.md) |
+| Directing every agent from one page with @mentions | [Lobby](docs/web/lobby.md) |
 | Running work on a schedule | [Schedules](docs/web/schedules.md) |
 | Reviewing decisions the agent made on its own | [Confirmations](docs/web/confirmations.md) |
 | What agents learned from rough turns, and repeated problems | [Self-improvement](docs/improve.md) |

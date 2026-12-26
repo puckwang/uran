@@ -154,10 +154,11 @@ export const settingsNotifyText = (n: Pick<NoticeView, "kind" | "agent" | "text"
 /** 等你檢視的 Environment (`claude_review` 的通知)；其他為 null */
 const reviewEnv = (n: Pick<NoticeView, "kind" | "text">): string | null => (n.kind === "claude_review" ? (/^the Claude settings of environment ([a-z0-9][a-z0-9-]*) are/.exec(n.text)?.[1] ?? null) : null);
 
-/** 點了開啟的頁面：那段對話、要檢視的 Environment 或改了設定的 Agent；其他 (終端機的 session) 到核准頁的通知 */
+/** 點了開啟的頁面：那段對話、大廳、要檢視的 Environment 或改了設定的 Agent；其他 (終端機的 session) 到核准頁的通知 */
 export function noticeTo(n: Pick<NoticeView, "kind" | "text" | "agent" | "chat">): string {
   const env = reviewEnv(n);
   if (env !== null) return href({ page: "environment", name: env, section: "claude" });
+  if (n.kind === "lobby") return href({ page: "lobby" });
   if (n.kind === "tuned") return href({ page: "agent", name: n.agent });
   return n.chat ? href({ page: "chats", id: n.chat }) : "#/approvals";
 }

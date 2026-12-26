@@ -62,7 +62,7 @@ test("建議回答：點了只填入輸入框，打字後收起；複製在訊�
   await done();
 });
 
-test("遠端控制：在對話開關，看最近的對話 (唯讀)；設定關閉時不能開", async ({ page, request }) => {
+test("遠端控制：在對話開關，看最近的對話 (唯讀)；功能關著時不顯示", async ({ page, request }) => {
   const done = await guard(page);
   await request.get("/__e2e/replies");
   await request.get("/__e2e/remote?state=on");
@@ -91,9 +91,8 @@ test("遠端控制：在對話開關，看最近的對話 (唯讀)；設定關�
   });
   await page.goto(`/#/chats/${CHAT}`);
   await page.reload();
-  await page.locator(".ch-remote").click();
-  await expect(page.getByText("設定關閉了所有 Agent 的遠端控制")).toBeVisible();
-  await expect(page.getByRole("menuitemcheckbox")).toHaveCount(0);
+  await expect(page.locator(".chat, .ch-main").first()).toBeVisible();
+  await expect(page.locator(".ch-remote")).toHaveCount(0);
   await done();
 });
 

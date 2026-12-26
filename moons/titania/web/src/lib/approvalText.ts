@@ -63,6 +63,8 @@ const LOOSENS: Record<string, string> = {
   "gives the stored `github` token (if any) back to the agents, whose pushes with it are not scanned or approved": "核准後 Agent 會拿到你存的 GitHub token (有設定的話)，用它 push 不會掃描，也不會問你",
   "lets agents push and open pull requests in public GitHub repositories without asking (everyone can see them at once)": "核准後 Agent 推送或開 PR 到公開的 repo 都不會再問你，所有人馬上看得到",
   "widens what the GitHub connector may read or write": "核准後 Agent 在 GitHub 能讀取或寫入的內容會變多",
+  "turns on a feature that starts agent turns by itself (flows, schedules or the lobby)": "核准後會開啟流程、排程或大廳，Agent 的回合之後會自己開始",
+  "lets the claude.ai account operate the agent from other devices (Remote Control)": "核准後可以用 claude.ai 帳號從其他裝置操作 Agent",
   "allows agents to do more than before": "核准後 Agent 能做的事會變多",
 };
 const loosensText = (v: string) => (Object.hasOwn(LOOSENS, v) ? LOOSENS[v]! : `核准後會放寬限制：${v}`);

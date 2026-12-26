@@ -170,7 +170,7 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
 
 ## 排程
 
-- `schedule`：在之後的時間工作，設計見[排程](web/schedules.md)。只在 WebUI 對話 (含 Thread) 的回合中可用；處理過不受信任任務的對話拒絕
+- `schedule`：在之後的時間工作，設計見[排程](web/schedules.md)。排程[沒有開啟](configuration.md#功能)時只能用 `wake`、`list` 與取消。只在 WebUI 對話 (含 Thread) 的回合中可用；處理過不受信任任務的對話拒絕
     - `{action: "wake", minutes, text}`：`minutes` (1..=10080) 分鐘後在這段對話開一個回合，附上 `text`；回 `id`、`at`
     - `{action: "recurring", title, text, cron, same_chat?}`：自己的定期排程，間隔至少 15 分鐘；依 [`permissions.schedule`](configuration.md#權限模式) 等你啟用 (預設) 或立即生效；回 `id`、`state`
     - `{action: "watch", text, reviewer | mrs}`：[盯 MR](web/schedules.md#盯-mr)，有變動時在這段對話開一個回合，附上 `text`；只限主對話，不可用於 Thread 與任務回合
@@ -179,9 +179,19 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
     - `{action: "list"}`：這段對話的喚醒與盯的 MR、自己的定期排程
     - `{action: "cancel", id}`：取消自己建立的；你建立的只能由你刪除
 
+## 大廳
+
+只在[大廳](web/lobby.md)開啟時、大廳的對話中列出與可用；處理過不受信任任務的對話拒絕。
+
+- `read_topic`：`{before?}` 讀同一個話題中，`@` 它的那則之前的訊息，由新到舊，一次最多 20 則、64 KiB
+    - 回 `{messages: [{id, from, text}], more}`；`more` 為 `true` 時以最舊的 `id` 當 `before` 往前翻。`from` 為 `user` 或 Agent 名稱
+    - 處理過不受信任任務的對話寫的只有 `withheld`，沒有內容
+- `mention_agent`：`{agents, text}` 把事情交給別的 Agent：1–5 個不重複、不含自己，`text` 1–4000 字
+    - 回 `{delivered, held, remaining, note}`；接力次數用完時放在 `held`，等你在大廳按「繼續」才送達
+
 ## 流程
 
-- `start_flow`：提出執行一個流程，你核准後由 uran 開始，設計見[在對話中](web/flows.md#在對話中)。有流程時才列出；Thread、流程的步驟與處理過不受信任任務的對話拒絕
+- `start_flow`：提出執行一個流程，你核准後由 uran 開始，設計見[在對話中](web/flows.md#在對話中)。流程[開啟](configuration.md#功能)且有流程時才列出；Thread、流程的步驟與處理過不受信任任務的對話拒絕
     - `{action: "list"}`：流程的 id、名稱與步驟
     - `{action: "start", flow, text, reason}`：`text` 為任務 (≤ 1200 字元)，`reason` 為原因 (一行，≤ 300 字元)。核准後不必重試，完成時結果送回這段對話
 - `flow_result`：`{text, outcome?}` 交出這一步的結果，設計見[流程](web/flows.md)。只在流程的步驟中列出與可用
