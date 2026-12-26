@@ -227,7 +227,9 @@ GitLab ◀─ egress-oberon (只放行 gitlab.url) ◀─ oberon ─(unix socket
     - 刪除的檔案不檢查；超過 2000 個時拒絕
     - 如 `sk-ant-`、`glpat-`、`ghp_`、`github_pat_`、AWS、私鑰
 - **秘密比對**：core 交付指紋，oberon 不知道秘密本身
-    - 原文、hex、base64 的長度、rolling hash 與 sha256
+    - 每個秘密的原文、hex、base64 (含接在 `user:` 後面的寫法)，各有長度、rolling hash 與 sha256
+    - 像亂數的 token 另有片段的指紋：連續 20 個字元以上就算。連線字串與一般密碼只比對整串
+    - 指紋合計最多 6000 筆：秘密太多時 core 少給片段，整串的一定給
     - 每個位置先比 rolling hash，再比 sha256
 - **CI**：改到下列檔案時不 push，回報 `needs_approval`
     - `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml`、`.gitlab/`

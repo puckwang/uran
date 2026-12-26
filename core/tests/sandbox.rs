@@ -2412,9 +2412,20 @@ fn managed_status_line_and_hooks_are_fixed_scripts() {
         "bash-rules.py",
         "package-denied.py",
         "mask-secrets.py",
+        "mask-shell",
     ] {
         assert!(Path::new(&format!("{}/../runtime/config/hooks/{c}", env!("CARGO_MANIFEST_DIR"))).exists());
     }
+}
+
+/// Bash tool 的輸出由 mask-shell 先換掉 secret：指令失敗時 hook 不能替換輸出
+#[test]
+fn shell_commands_go_through_the_mask() {
+    let v: serde_json::Value = serde_json::from_str(&read("config/managed-settings.json")).unwrap();
+    assert_eq!(
+        v["env"]["CLAUDE_CODE_SHELL_PREFIX"],
+        "/bin/sh -e /opt/uran/hooks/mask-shell"
+    );
 }
 
 /// 給 agent 的 secret：名稱含 deny 規則擋下的字時，agent 的指令一律用不了，所以不收
@@ -2512,7 +2523,6 @@ fn mask_secrets_hook_replaces_values_before_the_model() {
     ] {
         assert_eq!(text(&format!("GET /?k={url}")), "GET /?k=[secret:API_TOKEN]", "{url}");
     }
-    assert!(run(&bash("100% s3cr3t%2F%2BVa")).is_none(), "a part of the value");
     for (what, script) in [
         ("base64", r#"printf %s "$V" | base64"#),
         ("base64 with a newline", r#"echo "$V" | base64"#),
@@ -2565,11 +2575,202 @@ fn mask_secrets_hook_replaces_values_before_the_model() {
     // 沒有命中、太短的值、壞的輸入：不輸出
     for quiet in [
         bash("abc $API_TOKEN s3cr3t"),
+        bash("100% s3cr3t%2F"),
         serde_json::json!([]),
         serde_json::json!({"tool_response": VALUE}),
     ] {
         assert_eq!(run(&quiet), None, "{quiet}");
     }
+}
+
+/// 片段與其他寫法：像亂數的 token 只印出一段、插入分隔、dump 的版面、反轉等都換掉，不留下零頭；連線字串與一般密碼的
+/// 片段是常見的字，只換整串。判斷與 core 的 `mask::is_token` 相同。需要 python3
+#[test]
+fn mask_secrets_hook_replaces_parts_of_tokens_only() {
+    use std::io::Write;
+    if linux_only("mask_secrets_hook_replaces_parts_of_tokens_only") {
+        return;
+    }
+    let hook = format!("{}/../runtime/config/hooks/mask-secrets.py", env!("CARGO_MANIFEST_DIR"));
+    let mask = |value: &str, text: &str| -> String {
+        let mut c = Command::new("python3")
+            .args(["-I", &hook])
+            .env("URAN_SECRETS", "T")
+            .env("T", value)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = serde_json::json!({"hook_event_name": "PostToolUse", "tool_response": text});
+        c.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+        let out = String::from_utf8(c.wait_with_output().unwrap().stdout).unwrap();
+        if out.is_empty() {
+            return text.to_string();
+        }
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        v["hookSpecificOutput"]["updatedToolOutput"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    const V: &str = "DOCj2ISaJiHkTj0rLGlkoMXGjtEkDnNfribxUdl7";
+    const M: &str = "[secret:T]";
+    let each = |sep: &str| V.chars().map(String::from).collect::<Vec<_>>().join(sep);
+    let bytes = |f: &dyn Fn(u8) -> String, sep: &str| V.bytes().map(f).collect::<Vec<_>>().join(sep);
+    for (text, want) in [
+        (V[..10].to_string(), M.to_string()),
+        (format!("ends with {}", &V[31..]), format!("ends with {M}")),
+        (V[..7].to_string(), V[..7].to_string()),
+        (format!("{}\nx\n{}", &V[..20], &V[20..]), format!("{M}\nx\n{M}")),
+        // 長短不同的兩份印在附近：第二份從頭換掉
+        (format!("{}\n{}", &V[..12], &V[..20]), format!("{M}\n{M}")),
+        (each(" "), M.into()),
+        (each("\n"), M.into()),
+        (V.to_uppercase(), M.into()),
+        (V.to_lowercase(), M.into()),
+        (V.chars().rev().collect(), M.into()),
+        (bytes(&|b| format!("{b:02x}"), " "), M.into()),
+        (bytes(&|b| format!("\\x{b:02x}"), ""), format!("\\{M}")),
+        (bytes(&|b| format!("\\u{b:04x}"), ""), format!("\\{M}")),
+        (bytes(&|b| format!("%{b:02X}"), ""), format!("%{M}")),
+        (bytes(&|b| format!("&#{b};"), ""), format!("&#{M};")),
+        (bytes(&|b| b.to_string(), ", "), M.into()),
+        // `xxd`：每行 16 bytes，最後一行只有 8 bytes
+        (
+            V.as_bytes()
+                .chunks(16)
+                .enumerate()
+                .map(|(i, c)| {
+                    let hex: Vec<String> = c
+                        .chunks(2)
+                        .map(|p| p.iter().map(|b| format!("{b:02x}")).collect())
+                        .collect();
+                    format!(
+                        "{:08x}: {}  {}\n",
+                        i * 16,
+                        hex.join(" "),
+                        std::str::from_utf8(c).unwrap()
+                    )
+                })
+                .collect(),
+            format!("00000000: {M}  {M}\n00000010: {M}  {M}\n00000020: {M}  {M}\n"),
+        ),
+    ] {
+        assert_eq!(mask(V, &text), want, "{text}");
+    }
+    // 公開的前綴不算
+    assert_eq!(
+        mask(&format!("github_pat_{V}"), "github_pat_ is a prefix"),
+        "github_pat_ is a prefix"
+    );
+    let v: serde_json::Value = serde_json::from_str(include_str!("fixtures/secret_tokens.json")).unwrap();
+    for (key, token) in [("tokens", true), ("others", false)] {
+        for s in v[key].as_array().unwrap() {
+            let s = s.as_str().unwrap();
+            assert_eq!(mask(s, &format!("<{s}>")), format!("<{M}>"));
+            let part = &s[..s.len() - 1];
+            assert_eq!(mask(s, part) != part, token, "{part}");
+        }
+    }
+}
+
+/// mask-shell：指令的輸出、結束碼、stdout 與 stderr 的順序不變，只換掉 secret；失敗的指令也換；留在背景的程式不影響指令結束，
+/// 之後的輸出仍轉送；hook 與沒有 secret 時直接執行。需要 python3 與 bash
+#[test]
+fn mask_shell_masks_output_and_keeps_the_rest() {
+    use std::io::Read as _;
+    if linux_only("mask_shell_masks_output_and_keeps_the_rest") {
+        return;
+    }
+    const V: &str = "DOCj2ISaJiHkTj0rLGlkoMXGjtEkDnNfribxUdl7";
+    let script = format!("{}/../runtime/config/hooks/mask-shell", env!("CARGO_MANIFEST_DIR"));
+    let command = |cmd: &str, secrets: &str| {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-e", &script, cmd]).env("URAN_SECRETS", secrets).env("T", V);
+        for name in [
+            "ANTHROPIC_API_KEY",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "GITHUB_TOKEN",
+            "CLAUDE_PROJECT_DIR",
+            "LC_CTYPE",
+        ] {
+            c.env_remove(name);
+        }
+        c
+    };
+    // stdout 與 stderr 是同一個檔案 (Claude Code 的作法)：順序不變
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let status = command("echo a $T; echo b $T >&2; echo c; exit 3", "T")
+        .stdout(file.reopen().unwrap())
+        .stderr(file.as_file().try_clone().unwrap())
+        .status()
+        .unwrap();
+    // 兩個 fd 各有自己的位置時會互相蓋掉，所以用同一個開啟的檔案
+    assert_eq!(status.code(), Some(3));
+    let shared = std::fs::File::create(file.path()).unwrap();
+    command("echo a $T; echo b $T >&2; echo c", "T")
+        .stdout(shared.try_clone().unwrap())
+        .stderr(shared)
+        .status()
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(file.path()).unwrap(),
+        "a [secret:T]\nb [secret:T]\nc\n"
+    );
+    let out = command("echo $T; echo $T | base64 >&2; kill -9 $$", "T")
+        .output()
+        .unwrap();
+    assert_eq!((out.status.code(), out.stdout), (Some(137), b"[secret:T]\n".to_vec()));
+    assert!(out.stderr.starts_with(b"[secret:T]"));
+    // 大的、不是 UTF-8 的輸出原樣轉送；切成多次交出去時 secret 不會漏
+    let out = command("i=0; while [ $i -lt 9000 ]; do echo \"$i \\377 $T ........................................\"; i=$((i+1)); done; printf '\\377\\0x'", "T")
+        .output()
+        .unwrap();
+    let want: String = (0..9000)
+        .map(|i| format!("{i} \\377 [secret:T] ........................................\n"))
+        .collect();
+    assert_eq!(out.stdout, [want.as_bytes(), b"\xff\0x"].concat());
+    // 留在背景的程式：指令先結束，它之後的輸出仍轉送而且遮蔽
+    let start = std::time::Instant::now();
+    let mut child = command("(sleep 2; echo late $T) & echo now", "T")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert!(child.wait().unwrap().success() && start.elapsed() < std::time::Duration::from_millis(1900));
+    let mut text = String::new();
+    child.stdout.take().unwrap().read_to_string(&mut text).unwrap();
+    assert_eq!(text, "now\nlate [secret:T]\n");
+    // 背景的程式一直輸出時，指令照樣結束，輸出也沒有被扣住
+    let start = std::time::Instant::now();
+    let out = command(
+        "(i=0; while [ $i -lt 400 ]; do echo x$i; i=$((i+1)); sleep 0.01; done) & echo now $T",
+        "T",
+    )
+    .stdout(file.reopen().unwrap())
+    .status()
+    .unwrap();
+    assert!(
+        out.success() && start.elapsed() < std::time::Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let text = std::fs::read_to_string(file.path()).unwrap();
+    assert!(text.contains("now [secret:T]\n") && text.contains("x50\n"), "{text}");
+    // 指令的環境變數不變
+    let plain = |c: &mut Command| String::from_utf8(c.output().unwrap().stdout).unwrap();
+    assert_eq!(plain(&mut command("echo ${LC_CTYPE-unset}", "T")), "unset\n");
+    // 直接執行：沒有 secret、Claude Code 的 hook
+    assert_eq!(plain(&mut command("echo $T", "")), format!("{V}\n"));
+    assert_eq!(
+        plain(command("echo $T", "T").env("CLAUDE_PROJECT_DIR", "/w")),
+        format!("{V}\n")
+    );
+    // hook 的環境變數不能讓 Bash tool 的指令略過
+    assert_eq!(
+        plain(command("eval 'echo $T'", "T").env("CLAUDE_PROJECT_DIR", "/w")),
+        "[secret:T]\n"
+    );
 }
 
 /// package-denied hook：pip 裝不到時向 Portia 查原因，附上申請方式。輸出由套件或網頁控制：名稱帶路徑、query、編碼、

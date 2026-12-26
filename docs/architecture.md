@@ -233,6 +233,7 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
 - **規則**：`runtime/workspace/CLAUDE.md` 唯讀掛為 managed memory，managed-settings 也唯讀
     - 內建的 [`uran` Skill](claude-settings.md#內建的-uran-skill) (`runtime/skills/uran/` 加上白名單內的 `docs/`) 唯讀掛為 managed Skill；內容改變時重建 agent 容器
     - managed-settings 的 env 限制輸出：Bash 15000 字元 (`BASH_MAX_OUTPUT_LENGTH`)、MCP tool 12000 token (`MAX_MCP_OUTPUT_TOKENS`)，超過的由 Claude Code 截斷或存成檔案
+    - 並以 `CLAUDE_CODE_SHELL_PREFIX` 讓 Bash 的輸出先[換掉 secret](security.md#秘密的比對)
     - 並打開 Task 工具 (`CLAUDE_CODE_ENABLE_TODO_TOOLS`)：Claude Code 對新的模型預設不提供，WebUI 的[計畫](web/chats.md#計畫)需要它
     - 各層的規則見[層級](claude-settings.md)
     - 主機上改了 managed 設定，執行中的容器立即看得到

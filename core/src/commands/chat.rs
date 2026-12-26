@@ -615,7 +615,7 @@ pub fn add_secret(s: &str) {
 }
 
 fn mask_fn(s: &str) -> String {
-    mask().editable(s)
+    mask().stored(s)
 }
 
 /// 使用者的文字存入事件前的處理 (同 `user` 事件)：遮蔽秘密、換掉看不見的字元、限制長度
@@ -4989,6 +4989,8 @@ exit 1"#,
             )
             .unwrap();
         assert_eq!(c.title, "use [secret] now");
+        // 換行保留，hex 也遮蔽
+        assert_eq!(cleaned("a\n73656b7269742d76616c75652d313233"), "a\n[secret]");
         turn(&f, &c, "token: sekrit-value-123\u{200b}").unwrap();
         settle(&f, &c.id);
         let raw = std::fs::read_to_string(chats::event_path(&f.ctx.home, &c.id).unwrap()).unwrap();
