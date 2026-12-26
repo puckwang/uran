@@ -51,6 +51,7 @@
     - 限制：擋不住 WebUI 被攻破與執行中的 daemon 被攻破
 - **主機 MCP**：給使用者自己的 Claude，只開放唯讀與「請求」類的 tool
     - 核准仍在 CLI 或網頁
+- **MCP Server**：在容器內執行的 (stdio)；OAuth 的登入資料依 Environment 分開
 - **更多 connector**：Slack、webhook，以及 GitLab 的 reaction 與處理結果通知
 - **oberon 寫入範圍**：不再讓 oberon 掛整個 workspace
 - **egress body 稽核**：Ariel 以 `ssl_bump` 與 ICAP 記錄 request header 與 body
@@ -62,10 +63,9 @@
     - 限制：certificate pinning 的工具在攔截的網域會失效
 - **API gateway**：Envoy 依 method 與路徑放行，token 不交給 agent
 - **review 的逐筆判定**：`checkout` MR 時的 `SINKS.md` 有位置沒判定時，拒絕 `review`
+- **套件檢查**：checkout GitHub 的 PR 時檢查；Go、Maven 等其他生態系
 - **taint 分析**：Opengrep 追蹤使用者輸入到 `uran-sinks` 的類別
     - 規則來源與授權確定後再做
-- **osv-scanner**：CI 從 github.com 下載固定版本並驗證 sha256
-    - 補上 GHSA 與 OSV MAL 資料
 - `uran tool`：登記單一 binary 工具
     - 建置 agent image 時以 https 下載並驗證 SHA-256，不符時建置失敗
     - 風險：信任只來自使用者提供的雜湊

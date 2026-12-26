@@ -7,7 +7,7 @@
 | 文件 | 命令 |
 |---|---|
 | [agents.md](agents.md) | `uran agent`、`uran repo`、`uran forward`、`uran env`、任務回合 |
-| [tasks.md](tasks.md) | `uran task`、`uran chat`、`uran schedule`、`uran confirmations`、agent 之間的協作、核准 |
+| [tasks.md](tasks.md) | `uran task`、`uran chat`、`uran schedule`、`uran confirmations`、`uran flow`、agent 之間的協作、核准 |
 | [policy.md](policy.md) | `uran network`、`uran package` (含學習模式、私有套件 registry)、`uran permission` |
 | [ssh.md](ssh.md) | `uran ssh` |
 | [claude.md](claude.md) | `uran claude` |
@@ -82,6 +82,7 @@
     - `chat` 一律開，可寫可不寫；`--modes chat` 為只有對話
     - 稽核 `agents` `set`，開了新的模式時記 `loosening`
 - `uran agent <名稱> --coordinate <Agent,…|*>`：設定開了指揮時可指揮的其他 Agent ([`coordinates`](../configuration.md#agents名稱))
+- `uran agent <名稱> --mcp <Server,…>`：設定可以使用的 [MCP Server](../mcp-servers.md) (所在 Environment 的，整個取代；空字串為都不能用)
     - `*` 為全部 Agent；空字串為只有自己
     - 稽核 `agents` `set`，新增可指揮的 Agent 或改成 `*` 時記 `loosening`
 - `uran agent <名稱> --thread-depth <N>`：設定 Thread 最多幾層 ([`thread_depth`](../configuration.md#agents名稱))，1..=3
@@ -93,7 +94,7 @@
 - `uran agent <名稱> --compact on|off`：自動壓縮 context ([`compact`](../configuration.md#agents名稱))
 - `uran agent <名稱> --pending-approvals <N>`、`--pending-per-action <N>`：設定等待中的核准上限 ([`pending_approvals`](../configuration.md#agents名稱) 1..=100，預設 20；同一種操作 `pending_per_action` 1..=20，預設 3)
     - 調高時需 `--yes`；稽核 `agents` `set`，調高時記 `loosening`
-- `--model`、`--permission-mode`、`--modes`、`--coordinate`、`--thread-depth`、`--effort`、`--parallel`、`--subagent-model`、`--compact`、`--pending-approvals`、`--pending-per-action` 可一起用，沒有設定的名稱自動建立 Agent
+- `--model`、`--permission-mode`、`--modes`、`--coordinate`、`--mcp`、`--thread-depth`、`--effort`、`--parallel`、`--subagent-model`、`--compact`、`--pending-approvals`、`--pending-per-action` 可一起用，沒有設定的名稱自動建立 Agent
     - `compact_tokens`、`context_1m`、`read_gate`、`approves`、`conduct`、`disabled_tools`、`icon` 只能在 WebUI 的 Agent 頁修改 (部分欄位 Agent 可用 [`tune_self`](../mcp-tools.md#用量與自我調整) 調整)
 - `uran agent <名稱> --permission-mode <mode>`：設定 Agent 的 [`permission_mode`](../configuration.md#agents名稱)：`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`；`inherit` 清除
     - 不接受 `bypassPermissions`；下一個 session 生效
@@ -109,6 +110,8 @@
     - [說明](agents.md#uran-env)
 - `uran env secret list <環境>|set <環境> <名稱> [--about 說明]|unset <環境> <名稱>`：以環境變數給 agent 的 secret
     - [說明](agents.md#uran-env-secret)
+- `uran env mcp list <環境>|add <環境> <名稱> <網址> [--secret 名稱] --yes|remove <環境> <名稱>|login <環境> <名稱>`：[MCP Server](../mcp-servers.md)
+    - [說明](agents.md#uran-env-mcp)
 - `uran status`：容器狀態、開著的 session 數
     - portia 為 `unhealthy`：稽核寫不進去，套件請求全部拒絕；清出磁碟空間後自動恢復，否則 `uran down` 後 `uran start`
     - agent image 的建置時間與 Claude Code 版本
@@ -145,6 +148,7 @@
 - `uran package upstream list|add <npm|nuget> <名稱> <網址> …|remove <npm|nuget> <名稱>|public-redirect <npm|nuget> <名稱> <deny|next>|order <npm|nuget> <名稱>…`：私有套件 registry 與查詢順序
     - [說明](policy.md#私有套件-registry)
 - `uran schedule list|add <agent> <名稱> <cron> <內容>|pause|resume|run|remove <id>`：[定期排程](../web/schedules.md)
+- `uran flow list|show <流程>|run <流程> <任務>|stop <執行的 id>`：[流程](tasks.md#流程)
 - `uran confirmations list|agree <id>…|change <id> <內容>|later <id>…`：Agent 先做、等你追認的[待確認](../web/confirmations.md)
     - [說明](tasks.md#uran-confirmations)
 - `uran improve list [--days <天>]|export [--days <天>] [--lesson <編號>]`：[自我改善](../improve.md)的狀況、檢討與匯出
@@ -220,7 +224,7 @@
 - `trust`：本機 CA 不存在時先產生
     - 印出 CA 憑證的位置與加入 macOS 鑰匙圈的 `security` 指令
     - uran 不自己修改鑰匙圈
-    - 已設定自備憑證、或 `web.hostname` 不是 `localhost`、`*.localhost` 時，只說明不使用本機 CA
+    - 已設定自備憑證、或 `web.hostname` 不是 `localhost`、`*.localhost` 時，說明 WebUI 不使用本機 CA，指令仍照印 ([HTTPS 轉送](../architecture.md#https-轉送)要用)
 - `cert <cert.pem> <key.pem>`：使用自備的憑證與未加密的私鑰
     - 憑證可含中繼憑證，SAN 要涵蓋 [`web.hostname`](../configuration.md#web)
     - 來源要是一般檔案，各 64 KiB 以內
@@ -241,16 +245,15 @@
 
 ```
 uran secret set anthropic-api-key          # 從 stdin 讀入 (終端機不回顯)
-uran secret set github
 uran secret list
 ```
 
 - `anthropic-api-key`、`claude-oauth-token`：agent 的認證，也可在容器內 `/login`
     - `anthropic-api-key` 有值時以 API key 執行；其他為 Claude 訂閱 (OAuth)，可觸發 GitLab 任務的人只能有一位 ([規則](../tasks.md#claude-訂閱的觸發者限制))
     - `unset anthropic-api-key` 後會停止處理 GitLab 任務時印出警告 (仍會移除)
-- `github`：agent 的 GitHub fine-grained PAT，只對 `https://github.com` 提供
-    - `github.com` 需另加入白名單
-    - 啟用 [GitHub connector](../github/README.md) 後不再提供給 agent
+- `github`：舊版直接交給 agent 的 GitHub PAT，不再使用，改用 [GitHub App](../github/README.md)
+    - `set` 拒絕，`list` 只在還存著時列出，`uran start` 提醒移除
+    - 移除：`uran secret unset github`，並到 GitHub 撤銷
 - `github-app-key`：GitHub App 的私鑰：只留在主機，任何容器都拿不到
     - 從檔案讀入：`uran secret set github-app-key < <檔案>.pem`，不能在終端機貼上
 - `gitlab-bot-token`：GitLab bot 的 token：只交給 oberon，agent 拿不到
@@ -315,7 +318,7 @@ apply? [yes/no/skip]: yes
 
 | 指令 | 內容 |
 |---|---|
-| `uran logs [-f] <服務>` | `egress`、`portia`、`audit`、`telemetry`、`miranda`、`oberon`、`egress-oberon`、`titania`、`agent`、`db` |
+| `uran logs [-f] <服務>` | `egress`、`portia`、`audit`、`telemetry`、`miranda`、`oberon`、`egress-oberon`、`titania`、`umbriel`、`agent`、`db` |
 | `uran logs [-f] agent-env-<名稱>` | default 以外的 Environment 的 agent 容器 |
 | `uran logs [-f]` | 所有要啟動的服務 (含 titania) 與每個 Environment 的 agent 容器 |
 | `uran logs daemon` | core daemon 與 miranda、oberon、titania 的 log，不需要容器引擎 |

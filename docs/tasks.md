@@ -50,7 +50,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - 規則：定期排程的下一次以主機當地時間 (分鐘) 儲存，算出再下一次並寫入後才開始執行，中途當機不會重複執行
         - 喚醒開始後刪除；對話封存或刪除時一併刪除
 - `flows`、`flow_runs`、`flow_chats`
-    - 內容：[流程](web/flows.md)：你存的流程；每次執行的流程副本、每一步的狀態、對話與結果
+    - 內容：[流程](web/flows.md)：存起來的流程與舊的版本；每次執行的流程副本、每一步的狀態、對話與結果
 - `confirmations`
     - 內容：[待確認](web/confirmations.md)：問題、先採用的作法、怎麼改回來、狀態、你要改成的內容、對話、次數
     - 規則：未回答與之後再說的，對話刪除後仍保留；已處理的 90 天後刪除
@@ -96,7 +96,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - 帶核准的 claim 與消耗核准在同一個交易內，任一個失敗時兩個都不生效
     - 要核准的為 `claim`，核准綁定任務與 agent
     - `request_related_mrs`、`transfer_task` 依同樣的規則決定是否需要核准
-- **MCP**：`/etc/claude-code/managed-mcp.json` 唯讀掛載，裡面只有 miranda
+- **MCP**：`/etc/claude-code/managed-mcp.json` 唯讀掛載，裡面只有 miranda 與使用者為這個 Environment 加入的 [MCP Server](mcp-servers.md)
     - agent 不能修改或新增 MCP server
     - tools 見 [miranda 協定](../moons/miranda/docs/protocol.md)
 - **驗證**：core 把 miranda 送來的每個請求都當作不可信

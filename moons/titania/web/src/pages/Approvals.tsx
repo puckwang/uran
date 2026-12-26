@@ -11,6 +11,7 @@ import { ReplyReview } from "../components/ReplyReview";
 import { POLL, useOverview } from "../components/OverviewContext";
 import { Btn, Cmd, CmdBar, Confirm, Dot, activeCount, Dropdown, Filters, InfoTip, LoadBar, LoadFailed, MessageBar, PageTitle, Pager, SearchBox, Txt, When, type Fact } from "../components/ui";
 import { actionHint, actionIcon, actionLabel, approvalRisk, approvalTask, groupByTask, noticeStale, parentDueMs, RISK_TEXT } from "../lib/approvals";
+import { PackageInfo } from "../components/PackageInfo";
 import { approvalLine, approveStep, batchable, needsReading, parseApproval } from "../lib/approvalText";
 import { isDismissed, noticesShown, setDismissed, useDismissed } from "../lib/alerts";
 import { noticeTo } from "../lib/notify";
@@ -198,6 +199,7 @@ function PendingCard({ a, now, scheduled, busy, paused, deciding, onDecide }: { 
       )}
       <div className="ap-c">
         <ApprovalSummary a={a} card />
+        {p?.pkg !== undefined && <PackageInfo eco={p.pkg.eco} name={p.pkg.name} />}
         <ConfirmReminder items={waiting} />
         <Warnings list={warnings} />
       </div>
@@ -253,6 +255,7 @@ const NOTICE_KIND: Record<string, string> = {
   secret: "擋下秘密",
   key_shape: "Push 含 key 形狀",
   static_scan: "自動掃描",
+  packages: "套件檢查",
   draft: "Draft 留言",
   dispatch: "批次分派暫停",
   dispatch_dropped: "批次分派未開始",
@@ -265,6 +268,7 @@ const NOTICE_KIND: Record<string, string> = {
   agent: "Agent 通知",
   claude_review: "設定待檢視",
   tuned: "Agent 改設定",
+  flow_edit: "Agent 改流程",
 };
 
 /** 最近的通知：權限模式 notify 的動作與規則、主對話代核准 (等待期間可取消)、暫時允許 */
@@ -319,6 +323,7 @@ function Notices({ data, scheduled, action, onChange }: { data: NoticeView[] | n
           {n.kind === "agent" && n.chat && <a href={noticeTo(n)}>開啟對話</a>}
           {n.kind === "lobby" && <a href={noticeTo(n)}>開啟大廳</a>}
           {n.kind === "claude_review" && <a href={noticeTo(n)}>檢視</a>}
+          {n.kind === "flow_edit" && <a href={href({ page: "flows", open: null })}>開啟流程</a>}
           {n.kind === "tuned" && <a href={noticeTo(n)}>開啟 Agent</a>}
           {!(n.approval_id !== undefined && scheduled.has(n.approval_id)) && noticeStale(n, now) && <span className="dim">沒有自動核准，請自行決定</span>}
           {n.kind === "parent" && n.approval_id !== undefined && scheduled.has(n.approval_id) && (

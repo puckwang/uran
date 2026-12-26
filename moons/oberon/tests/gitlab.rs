@@ -429,6 +429,7 @@ async fn foreign_repository_url_is_refused_before_cloning() {
         iid: 3,
         note: None,
         static_scan: false,
+        lockfiles: false,
         repo: Some("gitlab/g/p/-/mr-3/repo"),
     };
     let mirrors = oberon::mirror::Mirrors::new(tmp.path().join(".mirrors"));
@@ -637,7 +638,7 @@ async fn control_channel_init_comment_and_events() {
         assert_eq!((v["id"].as_u64(), v["ok"].as_bool()), (Some(4), Some(false)), "{bad}");
     }
     // 給 agent 的 secret 很多時 push 仍可用 (一行放得下)；超過時說明原因
-    let digest = json!({"len": 4095, "rk": u32::MAX, "sha256": "a".repeat(64)});
+    let digest = json!({"secret": 1999, "len": 4095, "rk": u32::MAX, "sha256": "a".repeat(64)});
     for (n, refused) in [(6000, false), (6001, true)] {
         let v = call(
             &mut cw,
@@ -3749,6 +3750,7 @@ async fn repos_are_delivered_from_the_mirror() {
         iid: 3,
         note: None,
         static_scan: true,
+        lockfiles: false,
         repo: Some(rel),
     };
     let out = run(&gl, &c, &env, &req).await.unwrap();
@@ -3772,6 +3774,7 @@ async fn repos_are_delivered_from_the_mirror() {
     // 關閉時不掃描，前一次的結果也不留下
     let off = Request {
         static_scan: false,
+        lockfiles: false,
         ..req
     };
     assert!(run(&gl, &c, &env, &off).await.unwrap().static_scan.is_none());
@@ -4076,6 +4079,7 @@ async fn exact_exclusions_accumulate_across_deliveries() {
         iid,
         note: None,
         static_scan: false,
+        lockfiles: false,
         repo: Some(rel),
     };
     assert_eq!(run(&gl, &c, &d.env(), &req(3)).await.unwrap().created, Some(true));
@@ -5592,6 +5596,8 @@ async fn up_to_date_branches_need_no_approval() {
             ci_merge_base: false,
             merge_own_only: false,
             static_scan: false,
+            lockfiles: false,
+            hold_lockfiles: false,
         };
         oberon::push::run(&gl, &c, &d.env(), &req).await
     };
@@ -5672,6 +5678,8 @@ async fn pushes_reuse_the_mirror_without_skipping_checks() {
             ci_merge_base: false,
             merge_own_only: false,
             static_scan: true,
+            lockfiles: false,
+            hold_lockfiles: false,
         };
         let before = s.received_requests().await.unwrap().len();
         let out = oberon::push::run(&gl, &c, &d.env(), &req).await;
@@ -5758,6 +5766,8 @@ async fn secrets_from_a_merged_branch_are_refused_and_marked() {
         ci_merge_base: false,
         merge_own_only: false,
         static_scan: false,
+        lockfiles: false,
+        hold_lockfiles: false,
     };
     let out = oberon::push::run(&gl, &cfg(&s.uri()), &d.env(), &req).await.unwrap();
     assert_eq!(
@@ -5789,6 +5799,7 @@ async fn secrets_outside_the_diff_are_refused() {
     );
     let secret = "s3cr3t-value-123456";
     let digests = [SecretDigest {
+        secret: 0,
         len: secret.len(),
         rk: rolling(secret.as_bytes()),
         sha256: Sha256::digest(secret.as_bytes())
@@ -5821,6 +5832,8 @@ async fn secrets_outside_the_diff_are_refused() {
             ci_merge_base: false,
             merge_own_only: false,
             static_scan: false,
+            lockfiles: false,
+            hold_lockfiles: false,
         };
         oberon::push::run(&gl, &c, &d.env(), &req).await
     };
@@ -5907,6 +5920,7 @@ async fn configured_secrets_are_pushed_only_with_an_approval_of_the_same_places(
         &["clone", "-q", up.to_str().unwrap(), repo.to_str().unwrap()],
     );
     let digest = |v: &str| SecretDigest {
+        secret: 0,
         len: v.len(),
         rk: rolling(v.as_bytes()),
         sha256: Sha256::digest(v.as_bytes())
@@ -5940,11 +5954,19 @@ async fn configured_secrets_are_pushed_only_with_an_approval_of_the_same_places(
             ci_merge_base: false,
             merge_own_only: false,
             static_scan: false,
+            lockfiles: false,
+            hold_lockfiles: false,
         };
         oberon::push::run(&gl, &c, &d.env(), &req).await
     };
     let one = [digest(weak)];
-    let two = [digest(weak), digest(other)];
+    let two = [
+        digest(weak),
+        SecretDigest {
+            secret: 1,
+            ..digest(other)
+        },
+    ];
     let write = |branch: &str, text: &str| {
         sh(&repo, &["checkout", "-q", "-B", branch, "origin/main"]);
         std::fs::write(repo.join("c.txt"), text).unwrap();
@@ -6167,6 +6189,8 @@ async fn fork_mrs_do_not_block_branches_of_the_same_name() {
                 ci_merge_base: false,
                 merge_own_only: false,
                 static_scan: false,
+                lockfiles: false,
+                hold_lockfiles: false,
             };
             let r = oberon::push::run(&gl, &c, &d.env(), &req).await;
             match want {
@@ -6520,6 +6544,8 @@ impl Lab {
             ci_merge_base: r.ci,
             merge_own_only: r.merge,
             static_scan: false,
+            lockfiles: false,
+            hold_lockfiles: false,
         };
         oberon::push::run(&gl, &cfg(&self.s.uri()), &self.d.env(), &req).await
     }
@@ -6540,6 +6566,7 @@ const KEY: &str = "glpat-abcdefghijklmnopqrst";
 fn digest_of(secret: &str) -> oberon::push::SecretDigest {
     use sha2::{Digest, Sha256};
     oberon::push::SecretDigest {
+        secret: 0,
         len: secret.len(),
         rk: oberon::push::rolling(secret.as_bytes()),
         sha256: Sha256::digest(secret.as_bytes())

@@ -20,7 +20,7 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
 | GitLab | `#/gitlab[?kind=&state=&project=&q=&item=]` | 讀寫 MR、Issue 與留言，指派給 Agent，見 [GitLab 頁](gitlab.md) |
 | 核准 | `#/approvals[?status=&kind=&agent=&q=]` | 處理 agent 的核准請求 |
 | 環境 | `#/environments` | 環境清單、listen 的 port、轉送 (設定 → 管理環境) |
-| 環境頁 | `#/environments/<名稱>` | 一個環境的網域、套件、容器、Agent 的 Secret、SSH 登入、環境元件、Claude 設定 |
+| 環境頁 | `#/environments/<名稱>` | 一個環境的網域、套件、容器、Agent 的 Secret、MCP Server、SSH 登入、環境元件、Claude 設定 |
 | | `#/environments/_new` | 新增環境 |
 | 稽核紀錄 | `#/audit/<分頁>[?q=<關鍵字>]` | 主機稽核、Prospero 紀錄、log |
 | 設定 | `#/settings/<分頁>` | 設定鍵、權限、白名單、Secret、Claude 設定、維護 |
@@ -150,6 +150,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - Context：自動壓縮 (開啟、關閉，見 `compact`)、壓縮的 context 容量 (預設 400k、100k–500k、1M)、1M context、大檔分段讀 (預設、關閉、10k–100k bytes)，見 [`agents.<名稱>`](../configuration.md#agents名稱)。
 - Tool：勾選這個 Agent 可用的 Claude Code 內建 tool，預設全部可用。取消勾選的存進 [`disabled_tools`](../configuration.md#agents名稱)，Claude Code 之後新增的 tool 因此預設可用。重新打開時稽核記 `loosening`。
     - 交接檔案：可以把檔案交給誰 (不行、勾選的、全部，最多 16 個)，見 [`handoff_to`](../configuration.md#agents名稱)。多了對象時先確認，稽核記 `loosening`；只在改過時送出
+    - 可用的 MCP Server：勾選所在環境的 [MCP Server](../mcp-servers.md)，預設都沒勾；改選環境時清空。多勾時先確認，稽核記 `loosening`；只在改過時送出
 - 基本資料、模式、執行、Context、Tool 共用一個「儲存 Agent 設定」。
 - 編輯 `/workspace/<agent>/CLAUDE.md` 與 Tool 權限 `settings.json`。儲存時帶開頁時內容的 SHA-256；之後檔案被改過 (例如 Agent 自己修改) 就拒絕，不蓋掉別人的修改。
 - 自我檢討：在 CLAUDE.md 區塊下方列出你核准過的[檢討](../improve.md#檢討)與原因，可以移除 (先確認)；一則都沒有時不顯示。超過 4,000 字時提醒整理。
@@ -319,7 +320,8 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 卡片：網域與套件的模式與數量、環境元件、套件請求、生命週期、所屬 Agent、容器狀態。
 - Listen 的 port：容器內正在 listen 的 TCP port 與程序名稱 (agent 容器自報，僅供參考；取不到時空白)。
 - 卡片的 Agent 以 chip 顯示，點了到 Agent 頁。
-- 轉送：只轉到主機的 `127.0.0.1`，主機 port 要 1024 以上。Agent 可以 `request_forward` 要求。每個 port 一個「轉送」選單，選暫時或永久；容器 port 在 1024 以下時永久停用 (只能暫時轉到其他主機 port)。還沒開始的轉送以標籤顯示：容器沒在執行時為「等待容器」，執行中時為「port 被占用」，ⓘ 說明每 30 秒重試。轉送的表格列出主機 port 與容器 port，連結用主機 port。
+- 轉送：只轉到主機的 `127.0.0.1`，主機 port 要 1024 以上。Agent 可以 `request_forward` 要求。每個 port 一個「轉送」選單，選暫時或永久；容器 port 在 1024 以下時永久停用 (只能暫時轉到其他主機 port)。還沒開始的轉送以標籤顯示：容器沒在執行時為「等待容器」，執行中時為「port 被占用」，ⓘ 說明每 30 秒重試。轉送的表格列出主機 port 與容器 port，連結用主機 port。HTTPS 的顯示網址，還在建置 proxy 時標「準備中」。
+  - 「用 HTTPS 開啟」：兩種轉送都有，預設不勾，用 `http://127.0.0.1` 開啟。勾了才出現名稱欄位，以 `https://<名稱>.localhost` 開啟，不顯示主機 port。名稱先填 Environment 的名稱，已被使用時空白。
   - 暫時：確認時選 1–480 分鐘與主機 port (預設同容器 port；容器 port 在 1024 以下或已被轉送時空白，要自己填)，到期自動停止。
   - 停止或到期時，已建立的連線 (WebSocket、HMR 等) 也一併中斷。
   - 永久：確認後寫進設定，重啟後仍轉送。停止前確認，一併從設定移除。
@@ -329,7 +331,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 
 ### Environment 頁
 
-- 左側選單切換區塊，同 Agent 頁 (網址帶 `?section=`，不認得的回到總覽；沒帶時為網域)：網域 (`domains`)、套件 (`packages`)、容器 (`container`)、Agent 的 Secret (`secrets`)、SSH 登入 (`ssh`)、環境元件 (`components`)、Claude 設定 (`claude`)。新增時沒有選單。換區塊時還沒儲存的修改都留著。
+- 左側選單切換區塊，同 Agent 頁 (網址帶 `?section=`，不認得的回到總覽；沒帶時為網域)：網域 (`domains`)、套件 (`packages`)、容器 (`container`)、Agent 的 Secret (`secrets`)、MCP Server (`mcp`)、SSH 登入 (`ssh`)、環境元件 (`components`)、Claude 設定 (`claude`)。新增時沒有選單。換區塊時還沒儲存的修改都留著。
 - 設定：網域、套件、清單外的套件請求、容器的生命週期與閒置分鐘數。名稱只在新增時設定，不能與既有的同名。有未儲存的變更時，儲存列固定在底部。不含 CLAUDE.md，它在 Claude 設定另外儲存。
 - 新增含子網域或 `*` 的項目，或由「只用自己的」改成也用全域白名單時，儲存前先確認。
 - 繼承全域時清單停用，不檢查，不合格的清單不送出。生命週期為「一直執行」時閒置分鐘數停用、不檢查。
@@ -339,6 +341,10 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
   - 新增與修改的對話框直接寫出 Agent 讀得到值。修改時值留空表示不換；名稱不能改。
   - 名稱或值看起來是 GitLab、GitHub 的 token 時，提醒 Agent 可以不經過 uran 直接呼叫 API。
   - 主機上讀不到值時標示，這個環境的回合不會開始，直到重新輸入或移除。
+- [MCP Server](../mcp-servers.md)：建立後才有，新增與移除立即儲存。表格列出名稱、網址、登入方式與可用的 Agent (連到 Agent 頁的 Tool)。
+  - 新增的對話框在送出前寫出會開放的網域；選 OAuth 時寫出登入由所有環境共用。
+  - 沒有用 secret 登入的，表格附登入的指令，可以複製到終端機執行。
+  - 移除前列出受影響的 Agent。
 - SSH 登入：建立後才有，加入與移除立即生效，不必按「儲存環境設定」。表格列出名稱、能登入的主機、公鑰指紋，可看公鑰、移除。
   - 加入主機分三步：填帳號、主機、port、名稱；核對 uran 抓到的主機指紋；把顯示的公鑰加到主機的 `authorized_keys`。第二步按「指紋相同，加入」才產生 key，之前取消不留下任何東西。
   - 主機是設定的 GitLab 時，第二步提醒 push 不經過秘密掃描與核准。
@@ -412,9 +418,8 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 網路白名單、套件白名單、維護的欄位標題可排序 (再按反向)；預設照伺服器的順序。
 - 網路白名單的「狀態」欄：允許或已暫停，旁邊的按鈕暫停或恢復 (見 [`uran network pause`](../cli/policy.md#uran-networkuran-package))；恢復前先確認。`api.anthropic.com`、`platform.claude.com` 沒有暫停按鈕。
 - 套件白名單：[學習模式](components.md#顯示與操作)的開始、結束、勾選學到的套件。與常見套件或白名單只差一點的名稱標示疑似 typosquat；下載過它、但只用自己清單的 Environment 標示「仍會擋」。一次最多套用 500 個，已選數旁顯示上限，超過時標紅且不能套用。下載紀錄達到上限 (可能遺漏) 或有名稱不合法而略過的套件時，上方顯示提醒。
-- Secret：已設定的只顯示「設定於 YYYY-MM-DD」，未設定的為「未設定」；不回填、不顯示輸入的值。每個 Secret 的 ⓘ 說明用途與刪除方式 (WebUI 不能刪除，用終端機的 `uran secret unset`)。
+- Secret：已設定的只顯示「設定於 YYYY-MM-DD」，未設定的為「未設定」；不回填、不顯示輸入的值。每個 Secret 的 ⓘ 說明用途與刪除方式 (WebUI 不能刪除，用終端機的 `uran secret unset`)。舊版的 `github` 還存著時多一列，說明不再使用並連到「設定 → GitHub」。
 - 建立 token 的連結 (新分頁)：
-    - `github`：GitHub fine-grained PAT 的範本網址，帶入名稱、說明與 Contents 讀寫 (agent 只以 git over HTTPS clone、push)；repository 由使用者在 GitHub 頁面選。
     - 「設定 → GitHub」的「建立 App」：GitHub App 的建立頁，帶入[需要的權限](../github/README.md#建立-github-app)；名稱、App ID 與安裝的 repo 由使用者處理。
     - `gitlab-bot-token` 與「設定 → GitLab」的 Bot 帳號列：`<gitlab.url>/-/user_settings/personal_access_tokens`，帶入名稱與說明。GitLab 設定頁依輸入中的網址產生。
     - `gitlab.url` 未設定或不是單純的 https 網址 (帳密、query、fragment、其他 scheme) 時不產生連結。GitLab 的連結只帶入名稱與說明，預設用 fine-grained token：沒有預填權限的網址，要勾的權限顯示在提示裡；太舊的 GitLab 改用 legacy token 的 `api` scope。

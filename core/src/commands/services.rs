@@ -33,6 +33,7 @@ const IMAGES: [&str; 6] = [
 ];
 /// WebUI (web.enabled 時才建置)
 const TITANIA_IMAGE: &str = "localhost/uran-titania:latest";
+const CRESSIDA_IMAGE: &str = "localhost/uran-cressida:latest";
 
 /// daemon 也會執行的 compose 與引擎指令的時間上限：引擎卡住 (VM 休眠、Docker Desktop 更新) 時不會一直持有全域鎖
 const UP_TIMEOUT: Duration = Duration::from_secs(600);
@@ -113,6 +114,12 @@ fn start_inner(ctx: &mut Context, rebuild: bool) -> Result<()> {
     retry_webui(ctx)?;
     daemon::ensure_running(ctx)?;
     warn_if_image_stale(ctx);
+    if crate::secrets::is_set(&ctx.home, crate::secrets::OLD_GITHUB_PAT)? {
+        eprintln!(
+            "[uran] warning: the stored `github` token is no longer used: revoke it on GitHub and run `uran secret unset github` \
+             (agent containers with an open session keep it until they are recreated); to use private repositories, connect a GitHub App (WebUI: Settings > GitHub)"
+        );
+    }
     warn_terms(ctx);
     warn_webui(ctx, deferred);
     if !failed.is_empty() {
@@ -578,6 +585,8 @@ fn build_hash(ctx: &Context) -> Result<String> {
     buf.push(u8::from(ctx.cfg.web.enabled));
     // 有第一把 SSH 金鑰時才安裝 openssh-client
     buf.push(u8::from(!ctx.cfg.ssh.is_empty()));
+    // 套件檢查啟用時才建置 cressida
+    buf.push(u8::from(ctx.cfg.sca.enabled));
     Ok(assets::sha256_hex(&buf))
 }
 
@@ -589,6 +598,7 @@ fn ensure_images(ctx: &Context) -> Result<()> {
         .iter()
         .copied()
         .chain(web)
+        .chain(ctx.cfg.sca.enabled.then_some(CRESSIDA_IMAGE))
         .all(|i| process::succeeds(engine.cli().args(["image", "inspect", i])));
     if present && read_stamp(ctx, BUILD_STAMP) == want {
         return Ok(());
@@ -643,7 +653,13 @@ fn services_hash(ctx: &Context) -> Result<String> {
         assets::sha256_hex(workspace.as_os_str().as_encoded_bytes())
     ));
     let enabled = ctx.services();
-    for s in [Service::Db, Service::Titania, Service::OberonGithub, Service::Oberon] {
+    for s in [
+        Service::Db,
+        Service::Titania,
+        Service::OberonGithub,
+        Service::Oberon,
+        Service::Cressida,
+    ] {
         let mut buf = vec![u8::from(enabled.contains(&s))];
         if s == Service::Oberon {
             hash_files(ctx, &mut buf, &[assets::ALLOWLIST_OBERON])?;
@@ -663,6 +679,7 @@ fn optional_line(s: Service) -> &'static str {
     match s {
         Service::EgressOberon => Service::Oberon.name(),
         Service::OberonGithub | Service::EgressGithub => "github",
+        Service::EgressCressida => Service::Cressida.name(),
         s => s.name(),
     }
 }
@@ -923,16 +940,16 @@ pub fn check_mounts(mountinfo: &str, layout: Layout) -> std::result::Result<(), 
 
 /// 容器內 `/etc/claude-code` 的檔案與主機上的來源 (`build/`)：掛載點與它的來源。
 /// 「讓 Agent 修改 Claude 設定」生效中時，managed-settings 是允許編輯 `~/.claude/CLAUDE.md` 的版本
-fn managed_files(layout: Layout) -> [(&'static str, &'static str); 3] {
+fn managed_files(layout: Layout, env: &str) -> [(&'static str, String); 3] {
     let settings = if layout == Layout::AgentEditing {
         assets::MANAGED_SETTINGS_CLAUDE_EDIT
     } else {
         assets::MANAGED_SETTINGS
     };
     [
-        (CONTAINER_MANAGED_SETTINGS, settings),
-        (CONTAINER_MANAGED_MCP, assets::MANAGED_MCP),
-        (CONTAINER_MANAGED_MEMORY, assets::MANAGED_MEMORY),
+        (CONTAINER_MANAGED_SETTINGS, settings.to_string()),
+        (CONTAINER_MANAGED_MCP, assets::environment_mcp(env)),
+        (CONTAINER_MANAGED_MEMORY, assets::MANAGED_MEMORY.to_string()),
     ]
 }
 
@@ -967,11 +984,11 @@ pub fn check_managed_file(
 /// 執行中的容器的 managed 設定 ([`check_managed_file`])：以容器內的 root 讀取 (同 [`verify_mounts`]，agent 無法
 /// 干擾輸出；舊的掛載對 root 一樣讀不到)。不依賴 mountinfo 的 `//deleted` (macOS 的 virtiofs 不會標示)。
 /// agent 讀得到由檔案權限保證 (0644，[`assets::write_file`])
-pub fn verify_managed_files(ctx: &Context, container: &str, layout: Layout) -> Result<()> {
+pub fn verify_managed_files(ctx: &Context, env: &str, container: &str, layout: Layout) -> Result<()> {
     let engine = ctx.engine()?;
     let build = ctx.home.build_dir();
-    for (point, rel) in managed_files(layout) {
-        let src = build.join(rel);
+    for (point, rel) in managed_files(layout, env) {
+        let src = build.join(&rel);
         let host = home::open_nofollow(&src).and_then(|mut f| {
             let mut buf = Vec::new();
             std::io::Read::read_to_end(&mut f, &mut buf).map_err(|e| Error::io(src.display(), e))?;
@@ -992,10 +1009,10 @@ pub fn verify_managed_files(ctx: &Context, container: &str, layout: Layout) -> R
 /// 掛載配置與 managed 設定 ([`verify_mounts`]、[`verify_managed_files`])。不符時隔一段時間再檢查，每次都不符才算：
 /// 主機忙碌時 `exec` 逾時、macOS 的 virtiofs 還沒看到新內容、另一個 uran 正在寫檔都只是暫時的，不為此重建或移除容器。
 /// 檢查完之前不讓 session 開始 (fail closed)
-fn verify_container(ctx: &Context, container: &str, layout: Layout) -> Result<()> {
+fn verify_container(ctx: &Context, env: &str, container: &str, layout: Layout) -> Result<()> {
     persistent(&VERIFY_WAITS, || {
         verify_mounts(ctx, container, layout)?;
-        verify_managed_files(ctx, container, layout)
+        verify_managed_files(ctx, env, container, layout)
     })
 }
 
@@ -1213,7 +1230,7 @@ fn prepare_agent_container(ctx: &Context, env: &str) -> Result<()> {
     // 掛載配置不符 (主機上直接編輯了掛載點、掛載點被換掉)、容器內讀不到 managed 設定或內容不同時也重建。
     // 設定改變而沿用容器時 (有 session) 也檢查：新的 session 不可進入沒有 managed 設定的容器
     let broken = agent_running
-        .then(|| verify_container(ctx, &container, layout).err())
+        .then(|| verify_container(ctx, env, &container, layout).err())
         .flatten();
     let broken_any = broken.is_some();
     if agent_running && !changed && !broken_any {
@@ -1249,8 +1266,10 @@ fn prepare_agent_container(ctx: &Context, env: &str) -> Result<()> {
     // 掛載點在 agent 可寫的位置：建立容器前再確認一次，建立後以 mountinfo 驗證
     agent::prepare_claude_mountpoints(&ctx.home)?;
     crate::claude::ensure_environment_memory(&ctx.home, env)?;
-    // 單檔掛載的來源要先存在 (不存在時引擎會建立目錄)：合併後的 settings.json
-    assets::write_claude_layers(&ctx.home.build_dir(), &ctx.cfg)?;
+    // 單檔掛載的來源要先存在 (不存在時引擎會建立目錄)：合併後的 settings.json 與 MCP Server。
+    // 以現在的設定寫：呼叫端的 `cfg` 可能是較早讀的，不可蓋回舊的 MCP Server
+    let now = crate::config::Config::load_readonly(&ctx.home)?;
+    assets::write_claude_layers(&ctx.home.build_dir(), &now)?;
     let force = up_plan(agent_running, changed || broken_any).unwrap_or(true);
     // 依賴的服務都在執行時不帶它們：compose 會重建它認為改變了的依賴 (miranda、egress)，中斷其他 Environment 的 session
     let deps_running = non_agent(ctx).iter().all(|s| running.iter().any(|r| r == s.name()))
@@ -1262,7 +1281,7 @@ fn prepare_agent_container(ctx: &Context, env: &str) -> Result<()> {
             cmd.arg("--no-deps");
         }
         process::run_timeout(cmd.arg(&service), UP_TIMEOUT)?;
-        Ok(verify_container(ctx, &container, layout).err())
+        Ok(verify_container(ctx, env, &container, layout).err())
     };
     // 建立後檢查不符：再重建一次；仍不符就移除 (不留下設定不明的容器)
     let mut bad: Option<Error> = up(force)?;
@@ -1984,6 +2003,8 @@ fn remove_disabled(ctx: &Context) -> Result<()> {
         Service::EgressOberon,
         Service::OberonGithub,
         Service::EgressGithub,
+        Service::Cressida,
+        Service::EgressCressida,
     ]
     .into_iter()
     .filter(|s| !enabled.contains(s))
@@ -2749,23 +2770,21 @@ mod tests {
     /// 檢查的掛載點與來源：「讓 Agent 修改 Claude 設定」生效中時比對允許編輯的版本
     #[test]
     fn managed_files_follow_the_layout() {
-        let normal = managed_files(Layout::Agent);
+        let files = |l, env| managed_files(l, env).map(|(p, rel)| format!("{p} {rel}"));
         assert_eq!(
-            normal[0],
-            ("/etc/claude-code/managed-settings.json", assets::MANAGED_SETTINGS)
+            files(Layout::Agent, "web"),
+            [
+                "/etc/claude-code/managed-settings.json config/managed-settings.json",
+                "/etc/claude-code/managed-mcp.json claude/web/managed-mcp.json",
+                "/etc/claude-code/CLAUDE.md workspace/CLAUDE.md",
+            ]
         );
-        assert_eq!(normal[1], ("/etc/claude-code/managed-mcp.json", assets::MANAGED_MCP));
-        assert_eq!(normal[2], ("/etc/claude-code/CLAUDE.md", assets::MANAGED_MEMORY));
-        assert_eq!(
-            managed_files(Layout::AgentEditing)[0].1,
-            assets::MANAGED_SETTINGS_CLAUDE_EDIT
+        let editing = files(Layout::AgentEditing, "default");
+        assert!(
+            editing[0].ends_with(assets::MANAGED_SETTINGS_CLAUDE_EDIT),
+            "{editing:?}"
         );
-        // 每個都是原地覆寫的檔案
-        for l in [Layout::Agent, Layout::AgentEditing] {
-            for (_, rel) in managed_files(l) {
-                assert!(assets::AGENT_MOUNTED_FILES.contains(&rel), "{rel}");
-            }
-        }
+        assert!(editing[1].ends_with(" claude/default/managed-mcp.json"), "{editing:?}");
     }
 
     use super::*;
@@ -2809,7 +2828,7 @@ mod tests {
         let (_t, ctx) = idle_ctx();
         assert!(!in_use(&ctx, "idle-a", &e));
         let permanent = crate::agents::EnvironmentConfig {
-            forwards: vec![3000],
+            forwards: vec![3000.into()],
             ..Default::default()
         };
         assert!(in_use(&ctx, "idle-a", &permanent));
@@ -3155,6 +3174,14 @@ mod tests {
         }
         assert_eq!(s0, s1, "other services are not recreated");
         assert_eq!(hashes(&["ffmpeg"]).0, b1, "stable");
+        // 關閉後重新啟用套件檢查：要建置 cressida
+        let build = |enabled| {
+            let home = home::Home::open_at(&tmp.path().join("u")).unwrap();
+            let mut cfg = Config::default();
+            cfg.sca.enabled = enabled;
+            build_hash(&Context::for_test(home, cfg)).unwrap()
+        };
+        assert!(build(true) != build(false) && build(true) == b0);
         // 與只含內嵌原始碼的舊版 stamp 不同：升級後建置一次 (沿用快取)
         assert_ne!(b0, assets::image_inputs_hash());
         let home = home::Home::open_at(&tmp.path().join("u")).unwrap();

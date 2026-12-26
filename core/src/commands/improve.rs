@@ -47,7 +47,7 @@ const LARGE_RESULTS: u64 = 3;
 // ---------------------------------------------------------------- 歸類
 
 /// uran 給 agent 的 tool (同 `moons/miranda/src/mcp.rs`，測試比對)：agent 編出來的名稱不留
-const URAN_TOOLS: [&str; 66] = [
+const URAN_TOOLS: [&str; 68] = [
     "approval_status",
     "approve_request",
     "ask_human",
@@ -62,6 +62,7 @@ const URAN_TOOLS: [&str; 66] = [
     "confirm_later",
     "create_mr",
     "draft_issue",
+    "edit_flow",
     "fetch_discussion",
     "fetch_repo",
     "flow_result",
@@ -100,6 +101,7 @@ const URAN_TOOLS: [&str; 66] = [
     "resolve_thread",
     "resume_after_reset",
     "review",
+    "scan_packages",
     "schedule",
     "search_code",
     "send_peer",
@@ -394,7 +396,7 @@ pub(super) fn propose(
         ));
     }
     // 單行純文字：移除看不見的字元、遮蔽已登記的秘密
-    let line = |field: &str, s: &str| clean_line(s, MAX_TEXT, field).map(|s| chat::mask().editable(&s));
+    let line = |field: &str, s: &str| clean_line(s, MAX_TEXT, field).map(|s| chat::mask().stored(&s));
     let a = LessonArgs {
         lesson: line("lesson", &a.lesson)?,
         reason: line("reason", &a.reason)?,
@@ -985,13 +987,17 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let f = saved();
-        crate::secrets::set(&f.ctx.home, "github", "ghp_abcdefghijklmnop").unwrap();
+        crate::secrets::set(&f.ctx.home, "claude-oauth-token", "sk-abcdefghijklmnop").unwrap();
         exportable(&f.ctx, "read the file first").unwrap();
-        assert!(exportable(&f.ctx, "use ghp_abcdefghijklmnop").is_err());
-        let p = crate::secrets::path(&f.ctx.home, "github").unwrap();
+        assert!(exportable(&f.ctx, "use sk-abcdefghijklmnop").is_err());
+        let p = crate::secrets::path(&f.ctx.home, "claude-oauth-token").unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
         let e = exportable(&f.ctx, "read the file first").unwrap_err();
-        assert!(e.0.contains("github") && e.0.contains("cannot be read"), "{}", e.0);
+        assert!(
+            e.0.contains("claude-oauth-token") && e.0.contains("cannot be read"),
+            "{}",
+            e.0
+        );
     }
 
     #[test]

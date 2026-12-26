@@ -17,6 +17,7 @@ mod browser_view;
 mod build;
 mod chat;
 mod chat_images;
+mod chat_jobs;
 pub(crate) mod claude_cmd;
 mod claude_edit;
 mod claude_market;
@@ -27,14 +28,18 @@ mod confirmations;
 pub mod daemon;
 pub(crate) mod decoy;
 pub mod env_components;
+pub mod env_mcp;
 pub mod env_secrets;
 pub mod envs;
+mod flow_cli;
+mod flow_edit;
 pub(crate) mod flows;
 mod forward;
 mod github;
 mod gitlab_src;
 mod handoff;
 mod hold;
+pub mod https_forward;
 mod improve;
 mod interject;
 mod keep_awake;
@@ -97,8 +102,12 @@ pub const GITHUB_PROFILE: &str = "github";
 pub const GITHUB_FETCH_PROFILE: &str = "github-fetch";
 /// 環境元件的一次性容器 (env-store、env-tags、env-rust) 與 egress-components (`uran env components`)
 pub const COMPONENTS_PROFILE: &str = "components";
+/// 套件檢查 (cressida 與 egress-cressida)：sca.enabled 時
+pub const SCA_PROFILE: &str = "sca";
 /// WebUI (titania)：web.enabled 時
 pub const WEB_PROFILE: &str = "web";
+/// HTTPS 轉送的 umbriel：有 HTTPS 轉送時由 core daemon 建置與啟動 ([`https_forward`])
+pub const HTTPS_PROFILE: &str = "https";
 
 pub struct Context {
     pub home: Home,
@@ -231,6 +240,9 @@ impl Context {
         if self.cfg.web.enabled {
             cmd.args(["--profile", WEB_PROFILE]);
         }
+        if self.cfg.sca.enabled {
+            cmd.args(["--profile", SCA_PROFILE]);
+        }
         Ok(cmd)
     }
 
@@ -253,6 +265,9 @@ pub fn services_for(home: &Home, cfg: &Config) -> Vec<Service> {
     // GitHub connector：啟用且 App 的私鑰已設定時
     if crate::github::ready(home, cfg) {
         out.extend([Service::EgressGithub, Service::OberonGithub]);
+    }
+    if cfg.sca.enabled {
+        out.extend([Service::EgressCressida, Service::Cressida]);
     }
     // WebUI：啟用且已設定密碼時 (未設定時 daemon 會記錄原因)
     if cfg.web.enabled && secrets::is_set(home, web::PASSWORD_SECRET).unwrap_or(false) {
@@ -279,6 +294,10 @@ pub fn compose_all_of(engine: &Engine) -> std::process::Command {
         GITHUB_FETCH_PROFILE,
         "--profile",
         COMPONENTS_PROFILE,
+        "--profile",
+        SCA_PROFILE,
+        "--profile",
+        HTTPS_PROFILE,
     ]);
     cmd
 }
@@ -343,15 +362,6 @@ pub fn compose_env(home: &Home, cfg: &Config) -> Result<Vec<(String, String)>> {
                 String::new()
             } else {
                 uid.to_string()
-            },
-        ),
-        // GitHub connector 啟用時 agent 不需要、也不再拿到 PAT (以 PAT 直接 push 會略過掃描與核准)
-        (
-            "URAN_GITHUB_TOKEN",
-            if cfg.github.enabled {
-                String::new()
-            } else {
-                secret("github")?
             },
         ),
         ("ANTHROPIC_API_KEY", secret("anthropic-api-key")?),
@@ -513,6 +523,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
             model,
             permission_mode,
             coordinate,
+            mcp,
             modes,
             thread_depth,
             effort,
@@ -526,6 +537,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
         } if model.is_some()
             || permission_mode.is_some()
             || coordinate.is_some()
+            || mcp.is_some()
             || modes.is_some()
             || thread_depth.is_some()
             || effort.is_some()
@@ -543,6 +555,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
                     model: model.as_deref(),
                     permission_mode: permission_mode.as_deref(),
                     coordinate: coordinate.as_deref(),
+                    mcp: mcp.as_deref(),
                     modes: modes.as_deref(),
                     thread_depth,
                     effort: effort.as_deref(),
@@ -573,7 +586,13 @@ pub fn run(command: Command) -> Result<ExitCode> {
             container_port,
             host_port,
             env,
-        } => return forward::run(&ctx, &env, container_port, host_port),
+            https,
+        } => {
+            return match https {
+                Some(name) => https_forward::run(&ctx, &env, container_port, &name),
+                None => forward::run(&ctx, &env, container_port, host_port),
+            };
+        }
         Command::Status => services::status(&ctx),
         Command::Update { what } => update::run(&mut ctx, what),
         Command::Task { cmd } => task::run(&ctx, cmd),
@@ -590,6 +609,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
         Command::Env { cmd } => envs::run(&mut ctx, cmd),
         Command::Chat { cmd } => chat::cli(&ctx, cmd),
         Command::Schedule { cmd } => schedules::cli(&ctx, cmd),
+        Command::Flow { cmd } => flow_cli::cli(&ctx, cmd),
         Command::Confirmations { cmd } => confirmations::cli(&ctx, cmd),
         Command::Improve { cmd } => improve::cli(&ctx, cmd),
         Command::Repo { cmd } => task::repo(&ctx, cmd),

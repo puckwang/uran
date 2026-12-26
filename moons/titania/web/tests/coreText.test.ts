@@ -18,7 +18,7 @@ import watchesRs from "../../../../core/src/commands/watches.rs?raw";
 import schedulesRs from "../../../../core/src/schedules.rs?raw";
 import webAgentsRs from "../../../../core/src/commands/web_agents.rs?raw";
 import { notLoaded } from "../src/pages/Agents";
-import { errorText, maybeApplied, openTaskOf, isHostPortError, hostEventLabel, noticeText, reasonText, resultText, scheduleNote, toolLabel } from "../src/lib/coreText";
+import { errorText, maybeApplied, openTaskOf, isHostPortError, isHttpsNameError, hostEventLabel, noticeText, reasonText, resultText, scheduleNote, toolLabel } from "../src/lib/coreText";
 import { formatNumber, withDays } from "../src/lib/format";
 import { serviceInfo } from "../src/lib/services";
 import { withoutTests } from "./rust";
@@ -67,6 +67,14 @@ describe("core 的代碼與訊息 → 中文", () => {
     expect(errorText(web)).toBe("主機的 port 1781 由 uran 的 WebUI 使用，不能轉送");
     expect([web, "port 8080 is already forwarded", "host ports below 1024 cannot be used; give a host_port of 1024 or above"].map(isHostPortError)).toEqual([true, true, true]);
     expect(isHostPortError("at most 8 forwards at a time")).toBe(false);
+    // HTTPS 轉送
+    const used = "app.localhost is already used by port 5173 of environment default; pick another name";
+    expect(errorText(used)).toBe("app.localhost 已由 default 的 port 5173 使用，請換一個名稱");
+    expect(errorText(`${used} (not approved: approval 34 is still pending)`)).toContain("先停止那個轉送，再核准一次");
+    expect(errorText("uran.localhost is used by the WebUI (web.hostname); pick another name")).toBe("uran.localhost 由 WebUI 使用，請換一個名稱");
+    expect(errorText("port 1782 is already forwarded, but HTTPS forwards need it; change web.dev_port")).toContain("已由其他轉送使用");
+    expect(errorText("port 1782 is the WebUI's (web.port), but HTTPS forwards need it; change web.dev_port")).toContain("已由 WebUI 使用");
+    expect([used, "uran.localhost is used by the WebUI (web.hostname); pick another name", "port 8080 is already forwarded"].map(isHttpsNameError)).toEqual([true, true, false]);
     const full = "environment default already has 16 permanent forwards, the maximum (3000, 5173); the user has to stop one first";
     expect(errorText(full)).toBe("Environment default 的永久轉送已滿 16 個 (3000, 5173)：先到「設定 → 管理環境」停止一個");
     expect(errorText(`${full} (not approved: approval 34 is still pending)`)).toBe(`${errorText(full)}，再核准一次`);

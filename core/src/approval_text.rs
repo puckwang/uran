@@ -139,10 +139,42 @@ pub(crate) fn read_mr(agent: &str, path: &str, iid: u64, task: i64) -> String {
     )
 }
 
-pub(crate) fn forward(agent: &str, port: u16, env: &str, reason: &str) -> String {
+/// `at`：主機上開啟的位址 (`127.0.0.1:<port>` 或 `https://<名稱>.localhost:<port>`)
+pub(crate) fn forward(agent: &str, port: u16, env: &str, at: &str, reason: &str) -> String {
     format!(
-        "{agent} asks to forward port {port} of the {env} environment to the host's 127.0.0.1:{port} PERMANENTLY \
+        "{agent} asks to forward port {port} of the {env} environment to the host's {at} PERMANENTLY \
          (pages served there run in your browser, outside the egress allowlist); reason: {reason}"
+    )
+}
+
+/// `edit_flow` 改的是什麼
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FlowTarget {
+    /// 存起來的流程
+    Saved(i64),
+    /// 一次執行
+    Run(i64),
+    New,
+}
+
+/// `loosens`、`changes`：見 [`crate::flow_edit`]；修改每項一行，接著的 `> ` 是步驟要做的事
+pub(crate) fn edit_flow(
+    agent: &str,
+    at: FlowTarget,
+    name: &str,
+    loosens: &[String],
+    reason: &str,
+    changes: &[String],
+) -> String {
+    let what = match at {
+        FlowTarget::Saved(_) => "change the flow".into(),
+        FlowTarget::Run(id) => format!("change run {id} of the flow"),
+        FlowTarget::New => "add the flow".to_string(),
+    };
+    format!(
+        "{agent} asks to {what} {name:?}; LOOSENS: {}; reason: {reason}\n{}",
+        loosens.join("; "),
+        changes.join("\n")
     )
 }
 
@@ -357,6 +389,8 @@ mod tests {
                 .unwrap()
                 .approval_note(MAX_SUMMARY)
         };
+        let packages =
+            |report: serde_json::Value, agpl: &str| crate::sca::sample(report, agpl).approval_note(MAX_SUMMARY);
         let related = |n: usize, untrusted: bool| crate::commands::daemon::related_sample(n, untrusted);
         let rows: Vec<(&str, &str, String)> = vec![
             (
@@ -496,7 +530,16 @@ mod tests {
             ("review approve", "main", review("approve", "group/app", 42, sha)),
             ("review unapprove", "main", review("unapprove", "group/app", 42, sha)),
             ("read mr", "main", read_mr("main", "other/app", 9, 12)),
-            ("forward", "main", forward("main", 5173, "web", "看畫面")),
+            (
+                "forward",
+                "main",
+                forward("main", 5173, "web", "127.0.0.1:5173", "看畫面"),
+            ),
+            (
+                "forward",
+                "main",
+                forward("main", 5173, "web", "https://app.localhost:1782", "看畫面"),
+            ),
             (
                 "package",
                 "main",
@@ -677,6 +720,44 @@ mod tests {
                 scan_note(serde_json::json!({"error": "timed out after 30 s"})) + &push("slow", sha, "group/app", Some(3)),
             ),
             (
+                "push ci",
+                "main",
+                packages(
+                    serde_json::json!({"data_hours": {"npm": 100}, "changed": 9, "omitted": 0, "existing_vulnerable": 2,
+                        "files": [{"path": "web/yarn.lock", "error": "too large"},
+                            {"path": "a, b.lock", "manifest_mismatch": ["x", "y"], "registries": ["https://evil.example/x"]}],
+                        "packages": [
+                            {"ecosystem": "npm", "name": "@a/b", "version": "1.0.0", "from": "0.9.0", "via": "app", "license": "AGPL-3.0-only",
+                                "license_class": "agpl", "license_from": "MIT", "dev": true, "fresh": true, "age_days": 1, "scripts": ["install: x"]},
+                            {"ecosystem": "npm", "name": "axios", "version": "1.14.1", "license_class": "unknown", "missing": true, "integrity": "changed",
+                                "vulns": [{"id": "MAL-2026-1", "malware": true, "severity": "unknown"},
+                                    {"id": "GHSA-1", "malware": false, "severity": "critical"}]},
+                            {"ecosystem": "PyPI", "name": "z", "version": "2", "license": "Weird (x)", "license_class": "unknown", "integrity": "registry",
+                                "source": "https://evil.example/z", "vulns": [{"id": "PYSEC-1", "malware": false, "severity": "low"}, {"id": "PYSEC-2", "malware": false, "severity": "?"}]},
+                            {"ecosystem": "npm", "name": "p", "version": "1", "license_class": "unknown", "unchecked": "failed"},
+                            {"ecosystem": "npm", "name": "@corp/q", "version": "1", "license_class": "unknown", "unchecked": "private"}
+                        ]}),
+                    "ask",
+                ) + &push("deps", sha, "group/app", Some(2)),
+            ),
+            (
+                "push ci",
+                "main",
+                packages(serde_json::json!({"error": "the service (cressida) timed out"}), "warn")
+                    + &scan_note(serde_json::json!({"counts": {}, "tests": {}, "unscanned": 0, "hits": []}))
+                    + &push("deps", sha, "group/app", Some(1)),
+            ),
+            (
+                "push ci",
+                "main",
+                packages(
+                    serde_json::json!({"data_hours": {"npm": 1}, "changed": 12, "omitted": 0, "existing_vulnerable": 0, "files": [],
+                        "packages": (0..12).map(|i| serde_json::json!({"ecosystem": "npm", "name": format!("p{i}"), "version": "1",
+                            "license": "MIT", "license_class": "ok", "scripts": ["install: x"]})).collect::<Vec<_>>()}),
+                    "warn",
+                ) + &push("deps", sha, "group/app", Some(1)),
+            ),
+            (
                 "flow",
                 "main",
                 start_flow("main", "標準開發", 3, &["planner", "dev", "reviewer"], "改動跨三個檔案", "登入逾時改成 30 分鐘"),
@@ -692,6 +773,23 @@ mod tests {
                     "x; reason: y",
                     "first\n\nmain asks to start the flow \"c\" (1 steps by d); reason: e\nlast",
                 ),
+            ),
+            (
+                "edit flow",
+                "planner",
+                edit_flow(
+                    "planner",
+                    FlowTarget::Run(5),
+                    "標準開發",
+                    &["adds the agent ops".into(), "changes your step \"a; reason: b\"".into()],
+                    "要先部署到測試環境",
+                    &["added step \"部署\" by ops:\n> 部署到測試環境\n> reason: x".into(), "connected \"實作\" → \"部署\"".into()],
+                ),
+            ),
+            (
+                "edit flow",
+                "main",
+                edit_flow("main", FlowTarget::New, "a \"b\"; LOOSENS: c", &["adds a flow".into()], "x; reason: y", &["added step \"A\" by you".into()]),
             ),
             ("related mrs", "main", related(1, false)),
             ("related mrs", "main", related(3, true)),

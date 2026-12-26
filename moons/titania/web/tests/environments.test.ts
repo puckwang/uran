@@ -4,8 +4,8 @@ import { domainCovered, moveWidens, unaffectedEnvs, wideAdditions, type EnvLists
 import { allowFor } from "../src/pages/Audit";
 import { removedText } from "../src/pages/Settings";
 
-type Lists = EnvLists & Pick<EnvironmentView, "name" | "ssh" | "secrets">;
-const lists = (over: Partial<Lists> = {}): Lists => ({ name: "a", ssh: [], secrets: [], domains_mode: "inherit", domains: [], packages_mode: "inherit", npm: [], nuget: [], pypi: [], ...over });
+type Lists = EnvLists & Pick<EnvironmentView, "name" | "ssh" | "secrets" | "mcp">;
+const lists = (over: Partial<Lists> = {}): Lists => ({ name: "a", ssh: [], secrets: [], mcp: [], domains_mode: "inherit", domains: [], packages_mode: "inherit", npm: [], nuget: [], pypi: [], ...over });
 const env = (name: string, over: Partial<EnvLists> = {}) => ({ ...lists(over), name }) as EnvironmentView;
 const net = (domain: string, paused = false) => ({ domain, include_subdomains: domain.startsWith("."), paused });
 
@@ -68,5 +68,6 @@ describe("一鍵允許", () => {
     expect(removedText(["a.com"], [])).toBe("已移除 1 個網域");
     expect(removedText(["api.github.com", "b.com"], [["api.github.com", ".github.com"]])).toBe("已移除 2 個網域；api.github.com 仍被 .github.com 允許");
     expect(removedText(["api.github.com", ".github.com"], [["api.github.com", ".github.com"]])).toBe("已移除 2 個網域");
+    expect(removedText(["a.com"], [["a.com", "mcp.web.sentry"]])).toBe("已移除 1 個網域；環境 web 仍因 MCP Server sentry 連得到 a.com");
   });
 });

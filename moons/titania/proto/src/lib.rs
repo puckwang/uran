@@ -16,6 +16,7 @@ pub mod gitlab;
 pub mod gitlab_view;
 pub mod json;
 pub mod lobby;
+pub mod mcp_servers;
 pub mod permissions;
 pub mod registry;
 pub mod review;

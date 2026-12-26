@@ -36,6 +36,7 @@ flowchart LR
     OB["oberon<br/>選用"]
     OBG["oberon-github<br/>選用"]
     GF["github-fetch<br/>一次性"]
+    CR["cressida<br/>套件檢查"]
   end
   subgraph GATE["把關"]
     EG["egress<br/>Environment 的網域與 host:port 白名單"]
@@ -43,10 +44,11 @@ flowchart LR
     EGO["egress-oberon<br/>只有 GitLab host"]
     EGG["egress-github<br/>github.com、api.github.com"]
     EGF["egress-github-fetch<br/>只有 github.com"]
+    EGC["egress-cressida<br/>套件 registry、deps.dev、OSV"]
   end
   subgraph EXT["外部"]
     WEB["api.anthropic.com<br/>白名單網站"]
-    REG["npm、NuGet、PyPI"]
+    REG["npm、NuGet、PyPI<br/>deps.dev、OSV"]
     GL["GitLab"]
     GH["GitHub"]
   end
@@ -57,6 +59,7 @@ flowchart LR
   OB --> EGO --> GL
   OBG --> EGG --> GH
   GF --> EGF --> GH
+  CR --> EGC --> REG
   EG -- "access log" --> AUD
   EGO -- "access log" --> AUD
   EGG -- "access log" --> AUD
@@ -77,6 +80,7 @@ flowchart LR
     MIR["miranda<br/>agent 的 MCP、hook"]
     OB["oberon<br/>GitLab"]
     TI["titania<br/>WebUI，無網路"]
+    UM["umbriel<br/>HTTPS 轉送，無網路"]
     OBG["oberon-github<br/>GitHub"]
     GF["github-fetch<br/>一次性"]
   end
@@ -87,6 +91,8 @@ flowchart LR
   CORE -- "exec -i" --> OB
   BR -- "HTTPS：loopback" --> CORE
   CORE -- "exec -i：轉送連線" --> TI
+  CORE -- "exec -i：TLS 與明文各一條" --> UM
+  CORE -- "exec -i：dev server 的 port" --> AG
   CORE -- "exec -i" --> OBG
   CORE -- "compose run" --> GF
 ```
@@ -140,6 +146,8 @@ flowchart LR
 | miranda | [`moons/miranda`](../moons/miranda) | 以 MCP over HTTP 提供 Task List 給 agent |
 | | | 接收 hook 的用量回報，轉給 core；回合進行中等著的訊息由 hook 來拿 |
 | titania | [`moons/titania`](../moons/titania) | 選用的 WebUI，資料與操作都經 core，見 [WebUI](web/README.md) |
+| umbriel | [`moons/umbriel`](../moons/umbriel) | 以 `https://<名稱>.localhost` 開啟容器內 dev server 的 reverse proxy，見 [HTTPS 轉送](#https-轉送) |
+| | | 有 HTTPS 轉送時才由 core daemon 建置與啟動，最後一個停止後移除 |
 | oberon | [`moons/oberon`](../moons/oberon) | 選用的 GitLab connector，唯一持有 bot token 的元件 |
 | | | 有 Agent 開了任務佇列時輪詢 bot 的 To-Do 寫入 Task List (core 以 `init` 的 `poll`、`set_poll` 開關)，clone MR／Issue 並發留言 |
 | oberon-github | [`moons/oberon`](../moons/oberon)：`oberon serve-github` | 選用的 [GitHub connector](#github-connector-oberon-github)：以 GitHub App 的身分 clone、push、開 PR |
@@ -150,21 +158,33 @@ flowchart LR
 | | | 只有設定了 SSH 金鑰的 Environment 才有 |
 | env-store、env-tags | agent image 的 `/opt/uran/env` | 一次性容器：寫入[環境元件](#環境元件)、查詢官方 image 的版本 |
 | portia | [`moons/portia`](../moons/portia) | npm、NuGet、PyPI 套件白名單與稽核 |
+| cressida | [`moons/cressida`](../moons/cressida) | [套件檢查](packages.md)：漏洞、授權、來源；`sca.enabled` 關閉時沒有 |
 | telemetry、audit、audit-report | [`moons/prospero`](../moons/prospero) | 稽核接收、保存 90 天、報表 |
 
 ## 名詞
 
-| 名詞 | 意思 |
-|---|---|
-| Agent | 有名稱的 Claude Code 工作者，有自己的資料夾 `/workspace/<名稱>`、Tool 權限 |
-| Environment | 一個 agent 容器與它的網域、套件白名單 |
-| | 多個 Agent 可以共用，預設是 `default` |
-| Session | `uran agent`、對話或任務回合的一次執行 |
-| Task List | 交給 agent 的任務，存在主機的 core |
-| 任務回合 | 使用者開始的任務：core daemon 以 Agent 的名義以 `claude -p` 處理一個任務 |
-| 核准 | agent 的高風險操作停下，等使用者放行 |
-| workspace | 主機上掛給 agent 的工作區，預設 `~/uran-workspace` |
-| 衛星 | `moons/` 下的周邊服務 |
+英文文件與翻譯一律用「英文」欄的寫法。
+
+| 名詞 | 英文 | 意思 |
+|---|---|---|
+| Agent | Agent | 有名稱的 Claude Code 工作者，有自己的資料夾 `/workspace/<名稱>` 與 Tool 權限 |
+| Environment (環境) | Environment | 一個 agent 容器與它的網域、套件白名單<br>多個 Agent 可以共用，預設是 `default` |
+| Session | Session | `uran agent`、對話或任務回合的一次執行 |
+| 對話 | Chat | 在 WebUI 與 Agent 的一段[對話](web/chats.md)，由一個以上的回合組成 |
+| 回合 | Turn | Agent 處理一句訊息，從開始到停下 |
+| 指揮 | Coordinator mode | [工作模式](web/modes.md)之一，讓對話把工作分給自己或其他 Agent，設定值 `coordinate` |
+| 主對話 | Coordinator chat | 開出 Thread 的那段對話 |
+| Thread | Thread | 主對話分出去的一件[工作](web/threads.md)，本身也是一段對話 |
+| 喚醒 | Wake | Thread 停下時，uran 自動替主對話開始一個回合 |
+| Task List | Task List | 交給 agent 的任務，存在主機的 core |
+| 任務佇列 | Task queue | 工作模式之一，讓 Agent [接單](tasks.md#任務佇列)，設定值 `tasks` |
+| 任務回合 | Task turn | 使用者開始的任務：core daemon 以 Agent 的名義以 `claude -p` 處理一個任務 |
+| 核准 | Approval | agent 的高風險操作停下，等使用者放行 |
+| 待確認 | Confirmation | Agent 先做、之後請你[追認](web/confirmations.md)的決定 |
+| 白名單 | Allowlist | 放行的網域或套件，不在其中的一律擋下 |
+| 稽核 | Audit log | 連線、套件下載、tool 呼叫與設定變更的紀錄 |
+| workspace | Workspace | 主機上掛給 agent 的工作區，預設 `~/uran-workspace` |
+| 衛星 | Moon | `moons/` 下的周邊服務 |
 
 ## 安裝與資料
 
@@ -235,6 +255,7 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
 - **規則**：`runtime/workspace/CLAUDE.md` 唯讀掛為 managed memory，managed-settings 也唯讀
     - 內建的 [`uran` Skill](claude-settings.md#內建的-uran-skill) (`runtime/skills/uran/` 加上白名單內的 `docs/`) 唯讀掛為 managed Skill；內容改變時重建 agent 容器
     - managed-settings 的 env 限制輸出：Bash 15000 字元 (`BASH_MAX_OUTPUT_LENGTH`)、MCP tool 12000 token (`MAX_MCP_OUTPUT_TOKENS`)，超過的由 Claude Code 截斷或存成檔案
+    - 並以 `CLAUDE_CODE_SHELL_PREFIX` 讓 Bash 的輸出先[換掉 secret](security.md#秘密的比對)
     - 並打開 Task 工具 (`CLAUDE_CODE_ENABLE_TODO_TOOLS`)：Claude Code 對新的模型預設不提供，WebUI 的[計畫](web/chats.md#計畫)需要它
     - 各層的規則見[層級](claude-settings.md)
     - 主機上改了 managed 設定，執行中的容器立即看得到
@@ -361,7 +382,6 @@ core daemon ─ 簽 JWT ─ exec -i ─▶ oberon-github ─▶ egress-github �
 - **專案 id**：GitHub 的 repo id 加上 2^52，不會和 GitLab 的 id 相同。登記的 repo、核准與 mirror 都以它區分
 - **改名與轉移**：不跟隨 redirect，並以 id 核對。同名的另一個 repo 不能頂替
 - **公開的 repo**：oberon 在每次 push 與開 PR 前重查。變成公開而沒有核准時拒絕
-- **PAT**：`github.enabled` 時 agent 容器不再拿到 `github` 這個秘密
 
 ## Claude 設定的 GitHub 來源 (github-fetch)
 
@@ -453,11 +473,11 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
         - 固定 IP 以外從 `10.231.0.128/25` 動態分配
     - 對外：無，internal
 - `outbound`
-    - 成員：egress、portia、egress-oberon、egress-github、egress-github-fetch、egress-components
+    - 成員：egress、portia、egress-oberon、egress-github、egress-github-fetch、egress-cressida、egress-components
     - 對外：有
         - portia 另連到使用者以 `uran package upstream add` 設定的私有 registry，可在區域網路
 - `audit`
-    - 成員：egress、egress-oberon、egress-github、egress-github-fetch、egress-components、audit
+    - 成員：egress、egress-oberon、egress-github、egress-github-fetch、egress-cressida、egress-components、audit
     - 對外：無，internal
 - `oberon-net`
     - 成員：oberon、egress-oberon
@@ -468,13 +488,38 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
 - `github-fetch-net`
     - 成員：github-fetch、egress-github-fetch，只在 `uran claude add github:…` 時
     - 對外：無，internal
+- `cressida-net`
+    - 成員：cressida、egress-cressida，`sca.enabled` 關閉時沒有
+    - 對外：無，internal；egress-cressida 的白名單固定為 `osv-vulnerabilities.storage.googleapis.com`、`api.deps.dev`、`registry.npmjs.org`、`pypi.org`、`api.nuget.org`
 - `components-net`
     - 成員：env-tags (查版本)、env-rust (補裝 Rust 元件)、egress-components，都是一次性的
     - 對外：無，internal；egress-components 的白名單固定為 `registry-1.docker.io`、`auth.docker.io`、`mcr.microsoft.com`、`static.rust-lang.org`
 - **無：`network_mode: none`**
-    - 成員：titania、`uran-ssh-<Environment>`、env-store
+    - 成員：titania、umbriel、`uran-ssh-<Environment>`、env-store
     - 對外：無
         - 瀏覽器的連線由 core 經 `exec` 轉送
+
+### HTTPS 轉送
+
+[`uran forward --https`](cli/agents.md#uran-forward)、WebUI 或 `request_forward` 給了名稱時，以 `https://<名稱>.localhost:<web.dev_port>` 開啟容器的 port。
+
+```mermaid
+flowchart LR
+  BR["瀏覽器<br/>https://app.localhost:1782"]
+  CORE["core daemon<br/>監聽 127.0.0.1、::1"]
+  UM["umbriel<br/>解開 TLS、比對 Host"]
+  AG["agent 容器<br/>127.0.0.1:5173"]
+  BR -- "TLS" --> CORE
+  CORE -- "exec：TLS" --> UM
+  UM -- "exec：HTTP" --> CORE
+  CORE -- "exec" --> AG
+```
+
+- **所有名稱共用一個主機 port**：umbriel 依 Host 決定名稱，再請 core 接到 dev server；core 只依自己的清單決定目的地，不採用 umbriel 給的位址
+- **憑證**：WebUI 的[本機 CA](web/README.md#設定與資料) 簽發，只涵蓋目前的名稱；私鑰每次重新產生，只在 core 與 umbriel 的記憶體
+- **連不到時**：umbriel 回應說明的頁面，例如「容器的 port 5173 沒有程式在聽」
+- **WebSocket** (HMR) 可用；只有 HTTP/1.1
+- **上限**：100 個名稱，同時 96 條連線
 
 ### 白名單的套用
 

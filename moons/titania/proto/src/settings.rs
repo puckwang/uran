@@ -35,6 +35,7 @@ pub const MAX_CHANGES: usize = 64;
 
 const ENGINES: &[&str] = &["auto", "podman", "docker"];
 const ASK_AUTO: &[&str] = &["ask", "auto"];
+const LICENSE_MODES: &[&str] = &["off", "warn", "ask"];
 const POLICY: &[&str] = &["deny", "ask", "allow"];
 /// 權限規則的模式 (`mixed`：一組規則各自不同，只由 core 顯示，不能設定)
 const RULE_MODES: &[&str] = &["deny", "ask", "notify", "silent"];
@@ -60,6 +61,13 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("agent.decoys", Kind::Bool),
     ("agent.decoy_locations", Kind::Subset(DECOY_LOCATIONS)),
     ("updates.check", Kind::Bool),
+    ("sca.enabled", Kind::Bool),
+    ("sca.lookup", Kind::Bool),
+    ("sca.min_age_days", Kind::Int),
+    ("sca.license_agpl", Kind::Choice(LICENSE_MODES)),
+    ("sca.license_gpl", Kind::Choice(LICENSE_MODES)),
+    ("sca.license_unknown", Kind::Choice(LICENSE_MODES)),
+    ("sca.private", Kind::List),
     ("agent.prevent_sleep", Kind::Bool),
     ("agent.remote_control", Kind::Bool),
     ("flows.enabled", Kind::Bool),
@@ -159,6 +167,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("db.enabled", Kind::Bool),
     ("web.enabled", Kind::Bool),
     ("web.port", Kind::Int),
+    ("web.dev_port", Kind::Int),
     ("web.hostname", Kind::Text),
     ("web.user", Kind::Text),
     ("web.idle_minutes", Kind::Int),
@@ -361,16 +370,14 @@ pub struct ConfigCancel {
 pub enum SecretName {
     AnthropicApiKey,
     ClaudeOauthToken,
-    Github,
     GitlabBotToken,
     GithubAppKey,
 }
 
 impl SecretName {
-    pub const ALL: [SecretName; 5] = [
+    pub const ALL: [SecretName; 4] = [
         SecretName::AnthropicApiKey,
         SecretName::ClaudeOauthToken,
-        SecretName::Github,
         SecretName::GitlabBotToken,
         SecretName::GithubAppKey,
     ];
@@ -379,7 +386,6 @@ impl SecretName {
         match self {
             SecretName::AnthropicApiKey => "anthropic-api-key",
             SecretName::ClaudeOauthToken => "claude-oauth-token",
-            SecretName::Github => "github",
             SecretName::GitlabBotToken => "gitlab-bot-token",
             SecretName::GithubAppKey => "github-app-key",
         }
@@ -651,15 +657,16 @@ mod tests {
 
     #[test]
     fn secrets_are_named_and_never_echoed() {
-        let s: SecretSet = serde_json::from_str(r#"{"name":"github","value":"ghp_abc"}"#).unwrap();
-        assert_eq!((s.name.as_str(), s.value.expose()), ("github", "ghp_abc"));
-        assert!(!format!("{s:?}").contains("ghp_abc"));
+        let s: SecretSet = serde_json::from_str(r#"{"name":"claude-oauth-token","value":"sk-abc"}"#).unwrap();
+        assert_eq!((s.name.as_str(), s.value.expose()), ("claude-oauth-token", "sk-abc"));
+        assert!(!format!("{s:?}").contains("sk-abc"));
         for name in [
             "db-password",
             "db-agent-password",
             "web-password",
-            "GitHub",
-            "github ",
+            "github",
+            "GitLab-Bot-Token",
+            "gitlab-bot-token ",
             "unknown",
         ] {
             let j = serde_json::json!({"name": name, "value": "x"}).to_string();
@@ -674,7 +681,7 @@ mod tests {
             "é-secret",
             &"a".repeat(4096),
         ] {
-            let j = serde_json::json!({"name": "github", "value": value}).to_string();
+            let j = serde_json::json!({"name": "claude-oauth-token", "value": value}).to_string();
             let e = serde_json::from_str::<SecretSet>(&j).unwrap_err().to_string();
             assert!(value.len() < 3 || !e.contains(value.trim()), "{e}");
         }

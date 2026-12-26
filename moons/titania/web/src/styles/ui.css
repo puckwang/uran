@@ -859,7 +859,9 @@ div.empty {
   color: var(--bad-fg);
 }
 
-.btn.danger:hover:not(:is(:disabled, [aria-disabled="true"])) {
+.btn.danger:is(:hover, :active):not(:is(:disabled, [aria-disabled="true"])) {
+  background: var(--bad);
+  border-color: var(--bad);
   filter: brightness(0.92);
 }
 
@@ -893,7 +895,9 @@ div.empty {
   color: var(--ok-fg);
 }
 
-.btn.ok:hover:not(:is(:disabled, [aria-disabled="true"])) {
+.btn.ok:is(:hover, :active):not(:is(:disabled, [aria-disabled="true"])) {
+  background: var(--ok);
+  border-color: var(--ok);
   filter: brightness(0.92);
 }
 
@@ -1575,6 +1579,22 @@ div.empty {
   color: var(--dim);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+}
+
+.fwd-https {
+  display: flex;
+  margin: 12px 0;
+}
+
+.fwd-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.field .fwd-name input {
+  flex: 1;
+  min-width: 0;
 }
 
 /* 一行的提示 (重建後生效、需要 uran start) */

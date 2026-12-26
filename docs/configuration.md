@@ -77,7 +77,7 @@
 
 | 功能 | 鍵 | 生效 | 關閉時 |
 |---|---|---|---|
-| [流程](web/flows.md) | `flows.enabled` | 立即 | 不能新增、修改與開始流程，agent 看不到 `start_flow`；進行中的執行停在目前的步驟，重新開啟後接著做，仍可停止 |
+| [流程](web/flows.md) | `flows.enabled` | 立即 | 不能新增、修改與開始流程 (含 `uran flow run`)，agent 看不到 `start_flow`、`edit_flow`；進行中的執行停在目前的步驟，重新開啟後接著做，仍可停止 |
 | [排程](web/schedules.md) | `schedules.enabled` | 立即 | 定期排程與盯 MR 不執行也不能新增；仍可看清單、暫停與刪除。對話的稍後喚醒照常 |
 | [大廳](web/lobby.md) | `lobby.enabled` | 立即 | 進行中的回合會做完，之後不再接力與送出；話題保留，見[下方](#lobby) |
 | [GitLab](gitlab/README.md) | `gitlab.enabled` | `uran start` | 不啟動 connector，任務佇列不輪詢 |
@@ -121,6 +121,7 @@
 | GitHub 白名單：固定只有 `github.com`、`api.github.com` | egress-github |
 | github-fetch 的白名單：固定只有 `github.com` | egress-github-fetch |
 | 官方 image 的 registry 與 Rust 元件的白名單：固定 | egress-components |
+| [套件檢查](packages.md)的白名單：固定 | egress-cressida |
 | 套件白名單、私有 registry 的憑證與 CA | 只有 portia，唯讀 |
 | managed 設定、規則、hook、Portia 的 CA 公開憑證 | agent，唯讀 |
 | workspace 根目錄的 `CLAUDE.md`、`CLAUDE.local.md`、`.claude` | agent，以唯讀空檔佔住 |
@@ -133,6 +134,7 @@
 | `uran_db-data` | db |
 | `uran_portia-audit` | portia、audit-report (唯讀) |
 | `uran_env-components`：[環境元件](architecture.md#環境元件) | env-store、agent 的 `/opt/env` (唯讀) |
+| `uran_cressida-data`：漏洞資料，刪除後重新下載 | cressida |
 | `uran_audit-egress` | audit、audit-report (唯讀) |
 | `uran_audit-claude` | telemetry、audit-report (唯讀) |
 
@@ -162,6 +164,10 @@
 - **上限**：每個生態系 8 個上游
 - **套用**：清單、憑證或 CA 改變時重建 portia
 - **連線**：只有 portia 連到私有 registry，不經 egress，agent 的白名單不變
+
+## sca
+
+[套件檢查](packages.md)的設定見 [packages.md](packages.md#設定)。`sca.enabled` 變更後要重新啟動，其他的下一次檢查就生效。
 
 ## agent 容器
 
@@ -327,6 +333,9 @@ flowchart LR
     - 最多 16 個，要已存在，不能是自己或重複；`*` 只能單獨一項
     - 沒開 `coordinate` 時沒有作用
     - 新增或改成 `*` 屬於放寬；Agent 刪除時自動移除，改名時跟著改
+- `mcp` (預設 空)：可以使用的 [MCP Server](mcp-servers.md)，為所在 Environment 的 `mcp` 的名稱
+    - 換到另一個 Environment 時清空；Server 移除時一併移除
+    - 增加是放寬，下一個回合或 session 生效
 - `handoff_to` (預設 空)：可以用 [`share_files`](mcp-tools.md#交接檔案) 把檔案交給哪些 Agent
     - 空為不能交接；`["*"]` 為全部；名稱的規則同 `coordinates`
     - 只限這個方向，對方要交回來時另外設定
@@ -417,20 +426,25 @@ flowchart LR
     - `always`：`uran start` 一併啟動，不停止
 - `idle_minutes` (預設 `30`)：5..=1440
 - `forwards` (預設 `[]`)：永久轉送的 port，1024..=65535，最多 16 個
-    - 不同 Environment 不可重複，也不可是 `web.port`
-    - 主機的 `127.0.0.1:<port>` 轉送到容器內的同一個 port
+    - 每筆是 port，或 `{ port = 5173, host = "app" }`：以 `https://app.localhost:<web.dev_port>` 開啟
+    - `host`：1 到 63 個字元，小寫英數與 `-`，頭尾不能是 `-`，不收 `xn--` 開頭；所有 Environment 不可重複，也不可與 `web.hostname` 衝突
+    - 沒有 `host` 的：不同 Environment 不可重複，也不可是 `web.port`；主機的 `127.0.0.1:<port>` 轉送到容器內的同一個 port
     - port 被占用或容器沒在執行時，之後再試
     - 有永久轉送的 Environment 不因閒置停止
     - 增加是放寬：`uran env set` 要 `--yes`，WebUI 要確認
     - agent 以 `request_forward` 經核准加入
 - `secrets` (預設 空)：給 agent 的 secret，`<環境變數名稱> = "<說明>"`，最多 32 個
     - 以 [`uran env secret`](cli/agents.md#uran-env-secret) 或 WebUI 的環境頁修改；值不在 `settings.toml`，存在 `~/.uran/secrets/env-<Environment>.<名稱>`
+- `mcp` (預設 空)：agent 可接的 [MCP Server](mcp-servers.md)，`<名稱> = { url = "https://…", secret = "<secret 的名稱>" }`，最多 16 個
+    - `secret` 可省略：以 OAuth 登入，或不用登入。要是同一個 Environment 的 `secrets`
+    - 網址的主機一併開放，不列在 `domains`
+    - 以 [`uran env mcp`](cli/agents.md#uran-env-mcp) 或 WebUI 的環境頁修改；增加是放寬
 - `slot` (預設 自動分配)：固定 IP 的編號，`default` 為 0，其他為 1..=32
     - 之後不變，不要手動修改
 
 <!-- -->
 
-- **實際的網域**：依 `domains_mode` 合併後一律加上 `api.anthropic.com`、`platform.claude.com`
+- **實際的網域**：依 `domains_mode` 合併後一律加上 `api.anthropic.com`、`platform.claude.com`，與 `mcp` 的網址的主機
 - **網路**：agent 容器的固定 IP 為 `10.231.0.(10 + slot)`
     - 其他服務與編輯容器從 `10.231.0.128/25` 動態分配
 - **白名單**：egress、portia 依來源 IP 套用該 Environment 的白名單
@@ -506,6 +520,9 @@ flowchart LR
 
 - `web.enabled` (預設 `false`)：啟用要 `--yes`
 - `web.port` (預設 `1781`)：1024..65535，WebUI 啟用時改變要 `--yes`
+- `web.dev_port` (預設 `1782`)：1024..65535，[HTTPS 轉送](architecture.md#https-轉送)的 port；WebUI 沒啟用也能用
+    - 有 HTTPS 轉送時，不可是 `web.port`、`db.forward` 或其他轉送的 port
+    - 改變後幾秒內換 port；WebUI 上唯讀
 - `web.hostname` (預設 `uran.localhost`)：瀏覽器網址的網域，Host 與 Origin 以 `<web.hostname>:<web.port>` 比對
     - 小寫的 DNS 名稱：`localhost` 或含 `.` 的名稱，IDN 用 punycode
     - 不接受 IP、尾點、萬用字元、埠號

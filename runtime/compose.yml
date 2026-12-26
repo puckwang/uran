@@ -163,6 +163,29 @@ services:
       timeout: 3s
       retries: 15
 
+  # Umbriel：HTTPS 轉送的 reverse proxy (選用，有 HTTPS 轉送時由 core daemon 建置與啟動)。network_mode: none：不連外、沒有 port；
+  # core daemon 監聽主機的 localhost:<web.dev_port>，瀏覽器與 dev server 的連線都以 `exec -i uran-umbriel` 接進來。
+  # 憑證私鑰只在記憶體；不掛任何主機目錄，不持有 WebUI 的 session 與憑證。
+  umbriel:
+    <<: *hardened
+    profiles: [https]
+    build:
+      context: ./moons/umbriel
+      dockerfile: Containerfile
+      labels: { io.uran.image: "uran" }   # 重建後舊版 (沒有 tag) 由 uran 依此清除
+    image: localhost/uran-umbriel:latest
+    container_name: uran-umbriel       # core daemon 以此名稱 exec
+    network_mode: none
+    read_only: true
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    pids_limit: 1024                   # 每條連線一個 exec 程序
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "/umbriel", "health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
   # Oberon：GitLab connector (選用，gitlab.enabled 且已設定 gitlab-bot-token 時啟動)。唯一持有 bot token 的元件：
   # token 由 core 在控制通道 (`exec -i uran-oberon /oberon control`) 交付，只在記憶體中，不在環境變數或檔案。
   # 不在 agents：agent 連不到它；對外只經 egress-oberon (只放行設定的 GitLab host)；沒有 port。
@@ -267,6 +290,50 @@ services:
     tmpfs: [/tmp]
     volumes:
       - ./config/allowlist-github.txt:/etc/squid/allowlist.txt:ro
+
+  # cressida：套件檢查 (選用，sca.enabled)。解析不受信任的 lockfile，所以不持有任何秘密、不掛主機目錄；
+  # core 以 `exec -i uran-cressida /cressida scan|info` 送入內容。漏洞資料放在自己的 volume，對外只經 egress-cressida
+  cressida:
+    <<: *hardened
+    profiles: [sca]
+    build:
+      context: ./moons/cressida
+      dockerfile: Containerfile
+      labels: { io.uran.image: "uran" }   # 重建後舊版 (沒有 tag) 由 uran 依此清除
+    image: localhost/uran-cressida:latest
+    container_name: uran-cressida      # core daemon 以此名稱 exec
+    networks: [cressida-net]           # internal：只有 egress-cressida 在上面
+    read_only: true
+    tmpfs: ["/tmp:size=1g"]            # 一次檢查的 lockfile (完成後刪除)
+    pids_limit: 256
+    mem_limit: 2g
+    depends_on:
+      egress-cressida:
+        condition: service_started
+    environment:
+      HTTPS_PROXY: http://egress-cressida:3128
+      https_proxy: http://egress-cressida:3128
+    volumes:
+      - cressida-data:/data            # 漏洞資料 (約 270 MB，每天更新)
+    healthcheck:
+      test: ["CMD", "/cressida", "health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  # cressida 專用的 egress (Ariel)：白名單固定 (config/allowlist-cressida.txt)，與其他 egress 分開
+  egress-cressida:
+    <<: *hardened
+    profiles: [sca]
+    image: localhost/uran-ariel:latest
+    networks: [outbound, audit, cressida-net]
+    depends_on:
+      audit:
+        condition: service_healthy
+    read_only: true
+    tmpfs: [/tmp]
+    volumes:
+      - ./config/allowlist-cressida.txt:/etc/squid/allowlist.txt:ro
 
   # github-fetch：GitHub 的下載 (一次性；`uran claude add github:…` 時以 `compose run --rm` 執行，結束即移除)
   # 與 oberon 同一個 image，但不放任何 token、不掛 workspace 與 mirror；只掛輸出目錄 (~/.uran/github/<隨機>，空目錄)。
@@ -494,8 +561,6 @@ services:
       NODE_EXTRA_CA_CERTS: /etc/uran/ca/portia-ca.crt
       PIP_CERT: /etc/uran/ca/portia-ca.crt
       UV_NATIVE_TLS: "true"
-      # Git：token 只在環境變數，由 git-credential-env 僅提供給 https://github.com
-      GITHUB_TOKEN: ${URAN_GITHUB_TOKEN:-}
       GIT_AUTHOR_NAME: ${GIT_USER_NAME:-Claude Agent}
       GIT_AUTHOR_EMAIL: ${GIT_USER_EMAIL:-claude-agent@localhost}
       GIT_COMMITTER_NAME: ${GIT_USER_NAME:-Claude Agent}
@@ -540,8 +605,8 @@ services:
       # plugin (uran claude add --as plugin)：claude 以 --plugin-dir 載入，不經 ~/.claude/plugins
       - ${URAN_CLAUDE_DIR:-/nonexistent}/plugins:/etc/uran/plugins:ro
       - ./config/managed-settings.json:/etc/claude-code/managed-settings.json:ro
-      # MCP server 只有 miranda (managed：agent 不能修改或新增 MCP server)
-      - ./config/managed-mcp.json:/etc/claude-code/managed-mcp.json:ro
+      # MCP server：miranda 與使用者為這個 Environment 加入的 (managed：agent 不能修改或新增)
+      - ./claude/default/managed-mcp.json:/etc/claude-code/managed-mcp.json:ro
       - ./config/tls/ca:/etc/uran/ca:ro                                 # Portia 的 CA (只有公開憑證)
       - ./workspace/CLAUDE.md:/etc/claude-code/CLAUDE.md:ro             # 共用規則 (managed memory)，agent 不能改
       - ./skills/uran:/etc/claude-code/.claude/skills/uran:ro           # 內建的 uran Skill (managed，含同版本的使用文件)
@@ -621,6 +686,9 @@ networks:
   # oberon-github 與它的 egress；agent、oberon 不在此網路
   oberon-github-net:
     internal: true
+  # cressida 與它的 egress；其他服務不在此網路
+  cressida-net:
+    internal: true
   # github-fetch 與它的 egress；其他服務不在此網路
   github-fetch-net:
     internal: true
@@ -630,6 +698,7 @@ networks:
 
 volumes:
   portia-audit:
+  cressida-data:                            # 漏洞資料 (可重新下載)
   db-data:
   audit-egress:
   audit-claude:

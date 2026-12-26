@@ -15,10 +15,10 @@ const entries: ConfigEntry[] = [
 const writable = (k: string) => entries.find((e) => e.key === k)?.writable === true;
 
 describe("設定表單", () => {
-  it("每個分頁的鍵不重複，且與 proto 的 127 個鍵相同 (三態權限一列兩個鍵)", () => {
+  it("每個分頁的鍵不重複，且與 proto 的 135 個鍵相同 (三態權限一列兩個鍵)", () => {
     const keys = Object.values(FORMS).flatMap((g: Group[]) => rowsOf(g).flatMap(rowKeys));
     expect(new Set(keys).size).toBe(keys.length);
-    expect(keys.length).toBe(127);
+    expect(keys.length).toBe(135);
   });
 
   it("三態權限：兩個鍵 ↔ 允許、詢問、拒絕", () => {
@@ -188,7 +188,7 @@ describe("降低防護的後果", () => {
       expect(risky.length, key).toBeLessThan(values.length);
       return true;
     });
-    expect(keys).toHaveLength(29);
+    expect(keys).toHaveLength(34);
   });
 });
 
@@ -238,8 +238,8 @@ describe("GitHub 的設定", () => {
     }
     expect(secretValue("github-app-key", " MIIE abc ")).toBe("MIIEabc");
     expect(secretValue("github-app-key", pem("RSA PRIVATE KEY", "PRIVATE KEY"))).toContain("-----BEGIN");
-    expect(secretValue("github", "a b")).toBe("a b");
-    expect(checkSecret(secretValue("github", "a b"))).not.toBeNull();
+    expect(secretValue("gitlab-bot-token", "a b")).toBe("a b");
+    expect(checkSecret(secretValue("gitlab-bot-token", "a b"))).not.toBeNull();
   });
 });
 

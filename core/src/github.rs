@@ -304,7 +304,7 @@ impl GithubConfig {
     }
 }
 
-/// connector 會啟動：已啟用且設定了私鑰。這時 Agent 不再拿到 `github` 的 PAT
+/// connector 會啟動：已啟用且設定了私鑰。
 pub fn ready(home: &Home, cfg: &crate::config::Config) -> bool {
     cfg.github.enabled && crate::secrets::is_set(home, KEY_SECRET).unwrap_or(false)
 }
@@ -656,29 +656,29 @@ mod tests {
         assert_eq!(ID_BASE, 1 << 52);
     }
 
-    /// 啟用後 agent 拿不到 PAT (以 PAT 直接 push 會略過掃描與核准)；容器只在啟用、App ID 與私鑰都有時啟動
+    /// 舊版存著的 PAT 不論有沒有啟用都不給 agent (以它 push 會略過掃描與核准)；容器只在啟用、App ID 與私鑰都有時啟動
     #[test]
-    fn enabling_withholds_the_token_and_starts_the_services() {
+    fn services_start_with_the_key_and_the_old_token_is_never_given() {
         use crate::cli::Service;
         use crate::commands::{compose_env, services_for};
         use crate::config::Config;
         let tmp = tempfile::tempdir().unwrap();
         let home = Home::open_at(&tmp.path().join("u")).unwrap();
-        crate::secrets::set(&home, "github", "ghp_personal_token").unwrap();
+        let old = crate::secrets::path(&home, crate::secrets::OLD_GITHUB_PAT).unwrap();
+        crate::home::write_atomic(&old, b"ghp_personal_token\n").unwrap();
         let mut cfg = Config::with_workspace(Some("/Volumes/Work/agents"));
         let env = |cfg: &Config| compose_env(&home, cfg).unwrap();
-        let token = |cfg: &Config| env(cfg).into_iter().find(|(k, _)| k == "URAN_GITHUB_TOKEN").unwrap().1;
+        let withheld = |cfg: &Config| env(cfg).iter().all(|(_, v)| !v.contains("ghp_personal_token"));
         let started = |cfg: &Config| services_for(&home, cfg).contains(&Service::OberonGithub);
-        assert_eq!(token(&cfg), "ghp_personal_token");
+        assert!(withheld(&cfg));
         cfg.github = GithubConfig {
             enabled: true,
             app_id: 12345,
             owners: vec!["acme".into()],
             ..Default::default()
         };
-        // 還沒有私鑰：不啟動，但也不退回 PAT
-        assert_eq!(token(&cfg), "");
-        assert!(!started(&cfg));
+        // 還沒有私鑰：不啟動，也不退回 PAT
+        assert!(withheld(&cfg) && !started(&cfg));
         for bad in ["", "not a key", &pem("PRIVATE KEY", EC)] {
             assert!(crate::secrets::set(&home, KEY_SECRET, bad).is_err(), "{bad:?}");
         }
@@ -690,7 +690,6 @@ mod tests {
         let part = key_fragment(&key).unwrap();
         assert!(env(&cfg).iter().all(|(_, v)| !v.contains(part)));
         cfg.github.enabled = false;
-        assert!(!started(&cfg));
-        assert_eq!(token(&cfg), "ghp_personal_token");
+        assert!(withheld(&cfg) && !started(&cfg));
     }
 }

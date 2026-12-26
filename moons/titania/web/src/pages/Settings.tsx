@@ -24,7 +24,7 @@ import { formatDuration, secondsLeft } from "../lib/usage";
 import { FORWARD_MAX, forwardable, forwardPeriod, stopBody } from "../lib/forwards";
 import { matchText, useFilteredPage } from "../lib/paging";
 import { href, type SettingsSection } from "../lib/router";
-import { GITHUB_APP_URL, GITHUB_TOKEN_URL, GITLAB_FINE_GRAINED, gitlabTokenUrl } from "../lib/tokens";
+import { GITHUB_APP_URL, GITLAB_FINE_GRAINED, gitlabTokenUrl } from "../lib/tokens";
 import { buildChanges, secretValue, changedRows, checkSecret, configClash, draftOf, draftText, FORMS, HELP, MAX_TEXT, pendingTip, PERM_OPTIONS, riskOf, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
 import { rebase, type ServerDraft } from "../lib/serverDraft";
 import { useTick } from "../lib/stamp";
@@ -37,6 +37,7 @@ import { PermissionRules } from "./SettingsPermissions";
 import { Registries } from "./SettingsUpkeep";
 import { useSelection } from "../lib/useSelection";
 import { useSort } from "../lib/sort";
+import { PackageInfo } from "../components/PackageInfo";
 import { PackageName } from "../components/PackageName";
 import { checkDomain, checkPackage, isEcosystem, splitPort } from "../lib/validate";
 
@@ -120,9 +121,15 @@ export function checkAllowDomain(domain: string, sub = false): string | null {
   return checkDomain(domain);
 }
 
+/** 移除或暫停後仍允許 `d` 的項目 (`.example.com`、`ssh.<名稱>`、`mcp.<環境>.<名稱>`) */
+export function stillText(d: string, by: string): string {
+  const mcp = /^mcp\.([a-z0-9-]+)\.([a-z0-9-]+)$/.exec(by);
+  return mcp ? `環境 ${mcp[1]} 仍因 MCP Server ${mcp[2]} 連得到 ${d}` : `${d} 仍被 ${by} 允許`;
+}
+
 /** 移除後的訊息；`still`：仍被其他項目允許的 (那個項目也一起移除的不列) */
 export function removedText(list: readonly string[], still: readonly (readonly [string, string])[]): string {
-  const left = still.filter(([, by]) => !list.includes(by)).map(([d, by]) => `${d} 仍被 ${by} 允許`);
+  const left = still.filter(([, by]) => !list.includes(by)).map(([d, by]) => stillText(d, by));
   return [`已移除 ${list.length} 個網域`, ...left].join("；");
 }
 
@@ -151,7 +158,10 @@ function Network() {
   /** 確認中的移除 (按下時的選取) */
   const [removing, setRemoving] = useState<string[] | null>(null);
   const setPaused = async (d: string, paused: boolean) => {
-    await action.run(() => api("/api/settings/network/pause", { method: "POST", body: { domain: d, paused } }), paused ? `已暫停 ${d}` : `已恢復 ${d}`);
+    await action.run(async () => {
+      const { covered_by: by } = await api<NetworkRemoved>("/api/settings/network/pause", { method: "POST", body: { domain: d, paused } });
+      action.setNotice([paused ? `已暫停 ${d}` : `已恢復 ${d}`, ...(by ? [stillText(d, by)] : [])].join("；"));
+    });
     reload();
   };
 
@@ -718,6 +728,8 @@ function LearnReview({ review, busy, onApply, onDiscard, onCancel }: { review: L
   const [eco, setEco] = useState<LearnEco>("all");
   const [q, setQ] = useState("");
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  /** 展開資料的套件 */
+  const [shown, setShown] = useState<string | null>(null);
   useVolatile(selected.size > 0);
   const visible = useMemo(() => filterCandidates(list, { eco, q }), [list, eco, q]);
   const head = headerState(visible, selected);
@@ -787,7 +799,8 @@ function LearnReview({ review, busy, onApply, onDiscard, onCancel }: { review: L
               const on = selected.has(k);
               const unaffected = unaffectedEnvs(c, envs.data ?? []);
               return (
-                <tr key={k} className={on ? "picked" : undefined}>
+                <Fragment key={k}>
+                <tr className={on ? "picked" : undefined}>
                   <td className="cb">
                     <input type="checkbox" aria-label={`選取 ${clean(c.name)}`} checked={on} onChange={() => toggle(k)} />
                   </td>
@@ -795,7 +808,10 @@ function LearnReview({ review, busy, onApply, onDiscard, onCancel }: { review: L
                     <Txt value={ecoLabel(c.ecosystem)} />
                   </td>
                   <td className="mono pk-col-name" title={clean(c.name)}>
-                    <PackageName eco={c.ecosystem} name={c.name} />
+                    <PackageName eco={c.ecosystem} name={c.name} />{" "}
+                    <button type="button" className="linkbtn" aria-expanded={shown === k} aria-label={`${shown === k ? "收合" : "查看"} ${clean(c.name)} 的資料`} onClick={() => setShown(shown === k ? null : k)}>
+                      {shown === k ? "收合" : "資料"}
+                    </button>
                   </td>
                   <ListCell items={c.versions} className="mono pk-col-ver" />
                   <td className="num">
@@ -818,6 +834,15 @@ function LearnReview({ review, busy, onApply, onDiscard, onCancel }: { review: L
                     )}
                   </td>
                 </tr>
+                {shown === k && (
+                  <tr>
+                    <td />
+                    <td colSpan={7}>
+                      <PackageInfo eco={c.ecosystem} name={c.name} />
+                    </td>
+                  </tr>
+                )}
+                </Fragment>
               );
             })}
           </tbody>
@@ -1312,12 +1337,14 @@ function DbForward() {
 const SECRET_HELP: Record<string, string> = {
   "anthropic-api-key": "設定後，Agent 改用 API key，不用 Claude 訂閱。\n只能更換；刪除用終端機的 uran secret unset。",
   "claude-oauth-token": "Claude 訂閱的 OAuth token，也可以在容器內 /login。\n只能更換；刪除用終端機的 uran secret unset。",
-  github: "Agent 用的 GitHub fine-grained PAT，只給 https://github.com。\n只能更換；刪除用終端機的 uran secret unset。",
   "gitlab-bot-token": "GitLab bot 的 token，Agent 拿不到。\n只能更換；刪除用終端機的 uran secret unset。",
   "github-app-key": "GitHub App 的私鑰，貼上下載的 .pem 檔全文。只留在主機，Agent 拿不到。\n只能更換；刪除用終端機的 uran secret unset。",
 };
 
-const APP_TIP = "在 GitHub 建立 App，需要的權限已經選好；名稱要改成沒人用過的。\n建立後：\n1. 把 App ID 填到這裡。\n2. 產生 private key，貼到「Secret」頁的 github-app-key。\n3. 把 App 安裝到要用的 repo。";
+/** 舊版直接交給 Agent 的 GitHub PAT：只在還存著時顯示 */
+const OLD_PAT_HELP = "舊的 GitHub token，Agent 已經拿不到。\n用終端機的 uran secret unset github 刪除，並到 GitHub 撤銷。";
+
+const APP_TIP = "在 GitHub 建立 App，需要的權限已經選好；名稱要改成沒人用過的。\n建立後：\n1. 把 General 的 App ID 填到這裡。\n2. 在 Credentials 或 General 頁產生 private key，貼到「Secret」頁的 github-app-key。\n3. 把 App 安裝到要用的 repo。";
 
 /** 建立 token 的外部連結 (新分頁) */
 function TokenLink({ href, tip, label = "建立 token" }: { href: string; tip: string; label?: string }) {
@@ -1410,12 +1437,18 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
                 />
                 <span className="frow-t dim sec-at">
                   {st?.set ? `設定於 ${dateOf(st.updated)}` : "未設定"}
-                  {n === "github" && <TokenLink href={GITHUB_TOKEN_URL} tip="開啟 GitHub 的 fine-grained token 頁，已帶入名稱與 Contents 讀寫；repository 要自己選。" />}
                   {n === "gitlab-bot-token" && config.data && <GitLabTokenLink base={typeof gitlabUrl === "string" ? gitlabUrl : null} />}
                 </span>
               </FormRow>
             );
           })}
+          {data?.some((s) => s.name === "github" && s.set) && (
+            <FormRow label="github" labelId={rowId("github")} help={OLD_PAT_HELP}>
+              <span className="frow-t">
+                不再使用，請改用 <a href="#/settings/github">GitHub App</a>
+              </span>
+            </FormRow>
+          )}
         </section>
       </div>
       <SaveBar

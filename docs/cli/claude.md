@@ -107,6 +107,7 @@ uran claude marketplace remove acme
 - `marketplace remove <名稱>`：只移除登錄
     - 已加入的 plugin 保留，但不能再以 `update` 從 marketplace 更新
 - **plugin**：唯讀掛進 agent 容器，`uran agent`、對話與任務回合都載入
+    - 裡面的 MCP server 不會載入，加入時會提示：改以 [`uran env mcp add`](agents.md#uran-env-mcp) 加入
 - `remove <種類>/<名稱>`：種類為 `skills`、`rules`、`commands`、`agents`、`output-styles`、`hooks`、`plugins`
     - 稽核 `claude_removed`
 

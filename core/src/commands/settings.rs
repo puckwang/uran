@@ -21,7 +21,7 @@ fn audit(ctx: &Context, fields: serde_json::Value) {
 pub fn secret(ctx: &Context, cmd: SecretCmd) -> Result<()> {
     match cmd {
         SecretCmd::List => {
-            for s in secrets::SPECS {
+            for s in secrets::listed(&ctx.home) {
                 let state = if secrets::is_set(&ctx.home, s.name)? {
                     "set"
                 } else {
@@ -41,6 +41,7 @@ pub fn secret(ctx: &Context, cmd: SecretCmd) -> Result<()> {
                 return super::policy::set_registry_secret(ctx, &name, upstream, || read_value(&name));
             }
             secrets::spec(&name)?;
+            secrets::refuse_old(&name)?;
             // 存的是雜湊：從 stdin 放進任意字串會繞過密碼規則與雜湊參數
             if name == "web-password" {
                 return Err(Error::new("set the WebUI password with `uran web passwd`"));
@@ -87,7 +88,7 @@ fn warn_would_block(before: &crate::terms::Terms, after: &crate::terms::Terms) {
     }
 }
 
-const AGENT_SECRETS: [&str; 3] = ["anthropic-api-key", "claude-oauth-token", "github"];
+const AGENT_SECRETS: [&str; 2] = ["anthropic-api-key", "claude-oauth-token"];
 
 /// `uran secret set` 的說明：何時改用新值 (`had`：原本就有值)。
 /// agent 容器的環境變數來自 [`AGENT_SECRETS`]：容器持續執行，不會自己換掉舊值
@@ -122,6 +123,9 @@ fn unset_notice(name: &str, had: bool) -> String {
         n if AGENT_SECRETS.contains(&n) => {
             "the agent container keeps it until the next `uran start` or `uran agent` (recreated when no session is open); revoke it at its provider too".to_string()
         }
+        secrets::OLD_GITHUB_PAT => {
+            "revoke it on GitHub too: agent containers started by an older uran keep it until they are recreated".to_string()
+        },
         "gitlab-bot-token" => {
             "GitLab stops after the next `uran start` (oberon is removed); revoke the token in GitLab too".to_string()
         }
@@ -216,6 +220,13 @@ const KEYS: &[&str] = &[
     "agent.decoys",
     "agent.decoy_locations",
     "updates.check",
+    "sca.enabled",
+    "sca.lookup",
+    "sca.min_age_days",
+    "sca.license_agpl",
+    "sca.license_gpl",
+    "sca.license_unknown",
+    "sca.private",
     "agent.prevent_sleep",
     "agent.remote_control",
     "flows.enabled",
@@ -311,6 +322,7 @@ const KEYS: &[&str] = &[
     "github.repo_claude.keep",
     "web.enabled",
     "web.port",
+    "web.dev_port",
     "web.hostname",
     "web.user",
     "web.idle_minutes",
@@ -364,6 +376,13 @@ const LEVELS: &[(&str, Level)] = &[
     ("agent.decoy_locations", Level::Direct),
     // 只讀公開的版本資訊，端點固定
     ("updates.check", Level::Direct),
+    ("sca.enabled", Level::Direct),
+    ("sca.lookup", Level::Direct),
+    ("sca.min_age_days", Level::Direct),
+    ("sca.license_agpl", Level::Direct),
+    ("sca.license_gpl", Level::Direct),
+    ("sca.license_unknown", Level::Direct),
+    ("sca.private", Level::Direct),
     ("agent.prevent_sleep", Level::Direct),
     // 重新開啟是放寬 (--yes，WebUI 稽核記 loosening)
     ("agent.remote_control", Level::Direct),
@@ -467,6 +486,7 @@ const LEVELS: &[(&str, Level)] = &[
     // WebUI 不能改自己的存取設定
     ("web.enabled", Level::ReadOnly),
     ("web.port", Level::ReadOnly),
+    ("web.dev_port", Level::ReadOnly),
     ("web.hostname", Level::ReadOnly),
     ("web.user", Level::ReadOnly),
     // 登入的有效時間 (延長是放寬，稽核記 loosening)
@@ -581,6 +601,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 | "telemetry"
                 | "state_labels"
                 | "static_scan"
+                | "lookup"
                 | "decoys"
                 | "comment_draft"
                 | "check"
@@ -629,7 +650,8 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
         | "extra_branch_prefixes"
         | "repos"
         | "owners"
-        | "exclude" => toml::Value::Array(list().map(|a| toml::Value::String(a.to_string())).collect()),
+        | "exclude"
+        | "private" => toml::Value::Array(list().map(|a| toml::Value::String(a.to_string())).collect()),
         "app_id" => toml::Value::Integer(
             Some(raw)
                 .filter(|r| (1..=12).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_digit()))
@@ -643,7 +665,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 .ok_or_else(|| Error::new(format!("{key} must be a port number (1024..=65535)")))?
                 .into(),
         ),
-        "image_max_age_days" | "npm_min_age_days" | "mirror_retention_days" => toml::Value::Integer(
+        "image_max_age_days" | "npm_min_age_days" | "min_age_days" | "mirror_retention_days" => toml::Value::Integer(
             Some(raw)
                 .filter(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()))
                 .and_then(|r| r.parse::<u32>().ok())
@@ -875,6 +897,7 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
         || audit_from_hook(old, new)
         || decoys_reduced(old, new)
         || environments_widened(old, new)
+        || sca_loosened(old, new)
         || web_opened(old, new)
         || web_session_longer(old, new)
         || git_loosened(old, new)
@@ -893,12 +916,6 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
         })
         || connector_loosened(&old.gitlab, &new.gitlab)
         || connector_loosened(&old.github.view(), &new.github.view())
-        || github_pat_returned(old, new)
-}
-
-/// 關閉 GitHub connector：有 `github` 秘密時，agent 又拿得到這個 PAT
-fn github_pat_returned(old: &Config, new: &Config) -> bool {
-    old.github.enabled && !new.github.enabled
 }
 
 /// connector (`[gitlab]`、`[github]`) 的放寬
@@ -925,6 +942,22 @@ fn connector_loosened(o: &GitlabConfig, n: &GitlabConfig) -> bool {
             .iter()
             .zip(o.approval.entries())
             .any(|((_, new), (_, old))| *new == "auto" && old != "auto")
+}
+
+/// 套件檢查變少，或多送出套件名稱
+fn sca_loosened(old: &Config, new: &Config) -> bool {
+    let (o, n) = (&old.sca, &new.sca);
+    let rank = |m: &str| crate::config::LICENSE_MODES.iter().position(|x| *x == m);
+    (o.enabled && !n.enabled)
+        || (n.lookup && !o.lookup)
+        || n.min_age_days < o.min_age_days
+        || o.licenses()
+            .iter()
+            .zip(n.licenses())
+            .any(|((_, o), (_, n))| rank(n) < rank(o))
+        // 少一個：名稱會送出去；多一個：那些套件不再上網查
+        || o.private.iter().any(|p| !n.private.contains(p))
+        || n.private.iter().any(|p| !o.private.contains(p))
 }
 
 /// 誘餌檔關閉或位置變少 (agent 亂翻檔案時較不會被發現)。
@@ -960,6 +993,8 @@ pub(super) fn loosening_what(old: &Config, new: &Config) -> &'static str {
         "removes decoy files, so an agent that searches for credentials is less likely to be noticed"
     } else if audit_from_hook(old, new) {
         "audits tools and prompts from a hook instead of OpenTelemetry (denials are recorded only with the next prompt)"
+    } else if sca_loosened(old, new) {
+        "reports less about dependencies, or sends more package names to registries and deps.dev"
     } else if web_session_longer(old, new) {
         "keeps WebUI logins valid or unattended chat turns running for longer"
     } else if quota_resume_loosened(old, new) {
@@ -974,8 +1009,6 @@ pub(super) fn loosening_what(old: &Config, new: &Config) -> &'static str {
         "makes the bot's comments visible to everyone who can see the merge request or issue (not only project members)"
     } else if new.gitlab != old.gitlab {
         "widens what the GitLab connector may read or post"
-    } else if github_pat_returned(old, new) {
-        "gives the stored `github` token (if any) back to the agents, whose pushes with it are not scanned or approved"
     } else if new.github.public_repos == "allow" && old.github.public_repos != "allow" {
         "lets agents push and open pull requests in public GitHub repositories without asking (everyone can see them at once)"
     } else if new.github != old.github {
@@ -1234,6 +1267,8 @@ pub(super) fn set_effect(key: &str) -> &'static str {
         "agent.remote_control" => "saved; the core daemon applies it within 5 s",
         "flows.enabled" | "schedules.enabled" => "saved; applies now",
         "agent.telemetry" => "saved; applies to the next session",
+        "sca.enabled" => "saved; applies on the next `uran start`",
+        k if k.starts_with("sca.") => "saved; applies to the next check",
         "auto_restart" => "saved; the core daemon checks it every 10 s",
         "agent.image_max_age_days" | "updates.check" => "saved; applies to the next check",
         "web.chat_minutes" | "web.background_minutes" | "web.chat_images" | "web.suggest_replies" => {
@@ -1243,6 +1278,7 @@ pub(super) fn set_effect(key: &str) -> &'static str {
         k if k.starts_with("permissions.") => {
             "saved; applies when the agent container is recreated (the next `uran start` with no session open)"
         }
+        "web.dev_port" => "saved; the core daemon moves the HTTPS forwards within a few seconds",
         "web.self_wakes" => "saved; applies the next time an agent sets a wake",
         "web.watch_wakes_per_day" => "saved; applies to the next change of a watched merge request",
         k if k.starts_with("gitlab.") || k.starts_with("github.") => {
@@ -1543,6 +1579,34 @@ mod tests {
         assert!(loosening(&cfg, &notify) && !loosening(&notify, &cfg));
         for bad in ["Notify", "off", "allow", "", " block"] {
             assert!(apply_set(&cfg, "gitlab.push_key_shapes", Some(bad)).is_err(), "{bad:?}");
+        }
+        // 套件檢查：少檢查、多送出名稱是放寬；其他方向不是
+        for (key, loose, strict) in [
+            ("sca.enabled", "false", "true"),
+            ("sca.lookup", "true", "false"),
+            ("sca.min_age_days", "3", "7"),
+            ("sca.license_agpl", "warn", "ask"),
+            ("sca.license_gpl", "off", "warn"),
+        ] {
+            let (loose, strict) = (
+                apply_set(&cfg, key, Some(loose)).unwrap(),
+                apply_set(&cfg, key, Some(strict)).unwrap(),
+            );
+            assert!(loosening(&strict, &loose) && !loosening(&loose, &strict), "{key}");
+        }
+        // 私有套件：少一個會送出名稱，多一個就不再查它
+        let private = |v: &str| apply_set(&cfg, "sca.private", Some(v)).unwrap();
+        assert!(loosening(&private("@a/*,b"), &private("@a/*")) && loosening(&private("@a/*"), &private("@a/*,*")));
+        assert!(!loosening(&private("@a/*,b"), &private("b,@a/*")));
+        for (key, bad) in [
+            ("sca.license_agpl", "deny"),
+            ("sca.license_agpl", "Warn"),
+            ("sca.min_age_days", "366"),
+            ("sca.private", "a b"),
+            ("sca.private", "https://x"),
+            ("sca.enabled", "on"),
+        ] {
+            assert!(apply_set(&cfg, key, Some(bad)).is_err(), "{key} {bad}");
         }
         // 自動靜態掃描：預設開，關閉是放寬
         for key in ["gitlab.static_scan", "github.static_scan"] {
@@ -2392,9 +2456,8 @@ mod tests {
                 assert!(loosening(&new, &on), "{k}: undoing it");
             }
         }
-        // 關閉後 agent 又拿得到 PAT
         let off = apply_set(&on, "github.enabled", Some("false")).unwrap();
-        assert!(loosening(&on, &off) && loosening_what(&on, &off).contains("`github` token"));
+        assert!(!loosening(&on, &off), "nothing else gives the agent access to GitHub");
         for (k, v) in [
             ("github.app_id", "-1"),
             ("github.app_id", "x"),
@@ -2591,6 +2654,7 @@ mod tests {
                 "agent.apt_packages",
                 "web.enabled",
                 "web.port",
+                "web.dev_port",
                 "web.hostname",
                 "web.user"
             ]

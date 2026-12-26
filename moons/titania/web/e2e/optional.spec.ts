@@ -119,7 +119,6 @@ test("GitHub：連線填好才能開；設定頁由「功能」連過去，沒�
   await expect(menu(page).getByRole("link", { name: "GitHub" })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("region", { name: "狀態" })).toContainText("沒有開啟，連線填好後到 設定 → 功能 開啟");
   await page.goto("/#/settings/secrets");
-  await expect(page.locator('input[name="github"]')).toBeVisible();
   await expect(page.locator('input[name="gitlab-bot-token"]')).toBeVisible();
   await expect(page.locator('input[name="github-app-key"]')).toHaveCount(0);
 });

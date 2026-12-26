@@ -113,7 +113,6 @@ RUN userdel -r ubuntu \
  && chown agent:agent /workspace
 
 COPY --chmod=755 entrypoint.sh /usr/local/bin/entrypoint.sh
-COPY --chmod=755 git-credential-env.sh /usr/local/bin/git-credential-env
 COPY --chmod=755 git-remote-uran.sh /usr/local/bin/git-remote-uran
 COPY --chmod=755 uran-bg.sh /usr/local/bin/uran-bg
 # 瀏覽器畫面 (docs/web/chats.md)：Playwright 元件的 Chromium 由 chromium-view.sh 啟動

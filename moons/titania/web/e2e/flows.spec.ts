@@ -266,6 +266,39 @@ test("從流程頁開始的執行在清單上是一列，標題是任務", async
   await done();
 });
 
+test("Agent 改過的流程：版本列出誰改了什麼，還原後換回內容；還沒儲存時不能還原", async ({ page, request }) => {
+  const done = await guard(page);
+  await request.get("/__e2e/flow-edited");
+  await login(page, "#/flows/1");
+  const versions = panel(page).getByRole("region", { name: /版本$/ });
+  await expect(versions).toHaveCount(3);
+  await expect(versions.first()).toContainText("「實作」要做的事改了");
+  await versions.first().getByText("還有 2 項").click();
+  await expect(versions.first()).toContainText("「Plan」改名為「計畫」");
+  await node(page, "實作").click();
+  await expect(panel(page)).toContainText("由 main 寫");
+  await panel(page).getByLabel("可以改這個流程", { exact: true }).check();
+  await expect(panel(page)).toContainText("其他步驟不用問你就能改");
+  await page.locator(".fl-scroll").click({ position: { x: 5, y: 5 } });
+  await expect(versions.nth(1).getByRole("button", { name: "還原" })).toBeDisabled();
+  await page.getByRole("button", { name: "儲存" }).click();
+  await expect(page.getByText("已儲存")).toBeVisible();
+  const calls = async () => (await (await request.get("/__e2e/flow-calls")).json()) as Call[];
+  expect((await calls()).at(-1)!.def.nodes[1]).toMatchObject({ edits: true, by: "main" });
+  await versions.nth(1).getByRole("button", { name: "還原" }).click();
+  await expect(page.getByText(/^已還原到/)).toBeVisible();
+  expect((await calls()).at(-1)).toMatchObject({ op: "restore", id: 1, rev: 3, to: 1 });
+  await node(page, "實作").click();
+  await expect(panel(page)).not.toContainText("由 main 寫");
+  await page.goto("/#/approvals");
+  const card = page.getByRole("article").or(page.getByRole("listitem")).filter({ hasText: "改流程「標準開發」" }).first();
+  await expect(card).toContainText("高風險");
+  await expect(card).toContainText("會改到由你做的步驟「你確認」");
+  await expect(card).toContainText("新增「部署」，由 auto-1 做");
+  await settle(page);
+  await done();
+});
+
 test.describe("手機", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   test("清單與畫布分開；點步驟用選單選下一步；頁面不左右捲", async ({ page }) => {

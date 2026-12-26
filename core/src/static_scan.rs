@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::tasks::MAX_SUMMARY;
 
 /// `uran-sinks` 的類別 (與 `moons/oberon/src/sinks.rs` 的 `CATEGORIES` 相同，測試確認)
-pub(crate) const CATEGORIES: [&str; 21] = [
+pub(crate) const CATEGORIES: [&str; 22] = [
     "supply",
     "secret",
     "hidden",
@@ -30,6 +30,7 @@ pub(crate) const CATEGORIES: [&str; 21] = [
     "crypto",
     "config",
     "memory",
+    "entropy",
 ];
 
 /// 沒有經過核准就 push 時也通知使用者的類別：會在安裝、建置時執行、外洩、被藏起來的，以及寫給 AI 的
@@ -289,7 +290,7 @@ mod tests {
     #[test]
     fn categories_match_oberon() {
         let src = include_str!("../../moons/oberon/src/sinks.rs");
-        let list = src.split("CATEGORIES: [&str; 21] = [").nth(1).unwrap();
+        let list = src.split("CATEGORIES: [&str; 22] = [").nth(1).unwrap();
         let list: Vec<&str> = list.split(']').next().unwrap().split('"').skip(1).step_by(2).collect();
         assert_eq!(list, CATEGORIES);
     }

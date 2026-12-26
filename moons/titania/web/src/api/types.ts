@@ -93,7 +93,7 @@ export interface NoticeView {
   id: number;
   created: string;
   agent: string;
-  kind: "action" | "rule" | "parent" | "grant" | "secret" | "secret_allowed" | "secret_pushed" | "key_shape" | "static_scan" | "draft" | "dispatch" | "dispatch_dropped" | "schedule" | "flow" | "wake" | "held" | "background" | string;
+  kind: "action" | "rule" | "parent" | "grant" | "secret" | "secret_allowed" | "secret_pushed" | "key_shape" | "static_scan" | "packages" | "draft" | "dispatch" | "dispatch_dropped" | "schedule" | "flow" | "wake" | "held" | "background" | string;
   text: string;
   approval_id?: number;
   /** 相關核准的狀態 (主對話的核准在 `pending` 時可取消) */
@@ -296,6 +296,27 @@ export interface PackageRequest {
   name: string;
 }
 
+/** POST /api/packages/info：審查套件時顯示的資料 (proto 的 PackageInfo) */
+export interface PackageInfo {
+  version: string | null;
+  missing: boolean;
+  license: string | null;
+  license_class: string;
+  downloads: number | null;
+  /** `downloads` 是最近一個月的；否則是全部的 */
+  downloads_monthly: boolean;
+  stars: number | null;
+  repo: string | null;
+  repo_verified: boolean;
+  first_days: number | null;
+  version_days: number | null;
+  fresh: boolean;
+  scripts: string[];
+  malware: string | null;
+  vulns: number;
+  unchecked: string | null;
+}
+
 /** POST /api/settings/packages/remove：一次移除 1 到 500 筆 (有一筆不在清單就整批拒絕) */
 export interface PackagesRemoveRequest {
   packages: PackageRequest[];
@@ -371,6 +392,7 @@ export interface Responses {
   "GET /api/settings/packages": PackageEntry[];
   "POST /api/settings/packages": Record<string, never>;
   "POST /api/settings/packages/remove": Record<string, never>;
+  "POST /api/packages/info": PackageInfo;
   "GET /api/settings/secrets": SecretView[];
   "GET /api/settings/version": VersionView;
   "POST /api/settings/secrets": Record<string, never>;
@@ -451,6 +473,9 @@ export interface Responses {
   "POST /api/chats/upload": ChatUploaded;
   "GET /api/chats/commands": SlashCommands;
   "POST /api/chats/send-now": Record<string, never>;
+  "GET /api/chats/jobs": ChatJobs;
+  "GET /api/chats/job-log": ChatJobLog;
+  "POST /api/chats/job-stop": Record<string, never>;
   "GET /api/chats/browser": BrowserView;
   "POST /api/chats/browser/hold": Record<string, never>;
   "POST /api/chats/browser/input": Record<string, never>;
@@ -592,6 +617,8 @@ export interface AgentDetail {
   coordinates: string[];
   /** 可以把檔案交給哪些 Agent；`["*"]` 為全部；舊版 core 省略 */
   handoff_to?: string[];
+  /** 可以使用的 MCP Server (所在環境的)；舊版 core 省略 */
+  mcp?: string[];
   /** 開著的工作模式 (`coordinate`、`tasks`；對話一律開著)；省略時由前端依 coordinates 推定 (lib/modes) */
   modes?: string[];
   /** Thread 最多幾層 (1 到 3)；省略為 1 */
@@ -697,6 +724,8 @@ export interface EnvironmentView {
   ssh: SshKeyView[];
   /** 給 Agent 的 secret，不含值 (以 /api/environments/secrets/set、unset 變更) */
   secrets: EnvSecretView[];
+  /** MCP Server (以 /api/environments/mcp/add、remove 變更) */
+  mcp: McpServerView[];
   /** Environment 層的 settings.json (與全域合併後成為容器內的 ~/.claude/settings.json) */
   settings?: string;
   /** 「讓 Agent 修改」的狀態；沒有時為 null */
@@ -738,6 +767,15 @@ export interface EnvSecretView {
   about: string;
   /** 值讀得到；false 時這個環境的回合不會開始 */
   ready: boolean;
+}
+
+export interface McpServerView {
+  name: string;
+  url: string;
+  /** 登入用的 secret 名稱；null 為 OAuth 或不用登入 */
+  secret: string | null;
+  /** 可以使用它的 Agent */
+  agents: string[];
 }
 
 export interface SshKeyView {
@@ -785,7 +823,7 @@ export interface ClaudeProposal {
 }
 
 /** POST /api/environments/save (不含永久轉送：由轉送的 API 變更) */
-export type EnvironmentSave = Omit<EnvironmentView, "components" | "components_job" | "crates_io" | "effective_domains" | "effective_packages" | "agents" | "container" | "forwards" | "ssh" | "secrets" | "settings" | "claude_edit">;
+export type EnvironmentSave = Omit<EnvironmentView, "components" | "components_job" | "crates_io" | "effective_domains" | "effective_packages" | "agents" | "container" | "forwards" | "ssh" | "secrets" | "mcp" | "settings" | "claude_edit">;
 
 export interface AutoRunView {
   run_id: number;
@@ -1003,6 +1041,8 @@ export interface ForwardView {
   db?: boolean;
   /** 還沒開始時，最近一次失敗的原因 */
   error?: string | null;
+  /** HTTPS 名稱：網址是 `https://<名稱>.localhost:<port>` (`port` 為 `web.dev_port`) */
+  https?: string | null;
 }
 
 /** POST /api/forwards/start */
@@ -1010,8 +1050,10 @@ export interface ForwardStart {
   environment: string;
   /** 容器內的 port */
   port: number;
-  /** 主機的 port (1024 以上；省略時同容器的 port；永久轉送不可指定) */
+  /** 主機的 port (1024 以上；省略時同容器的 port；永久轉送與 HTTPS 不可指定) */
   host_port?: number;
+  /** HTTPS 名稱 */
+  https?: string;
   minutes: number;
   permanent: boolean;
 }
@@ -1020,6 +1062,8 @@ export interface ForwardStart {
 export interface ForwardStop {
   port: number;
   environment?: string;
+  /** 停止 HTTPS 轉送：它的名稱 */
+  https?: string;
   /** 停止永久轉送 (從設定移除)；省略時只停止暫時轉送 */
   permanent?: true;
 }
@@ -1491,6 +1535,24 @@ export interface ChatUploaded {
   done: boolean;
 }
 
+/** `GET /api/chats/jobs`：這段對話的背景工作，先開始的在前 */
+export interface ChatJobs {
+  jobs: ChatJob[];
+}
+export interface ChatJob {
+  /** `uran-bg` 啟動的 (Agent 共用)；沒有時為這個回合留在背景的指令 */
+  name?: string;
+  pid: number;
+  start: number;
+  command: string;
+  seconds: number;
+}
+/** `GET /api/chats/job-log`：`uran-bg` 的最後幾行輸出 */
+export interface ChatJobLog {
+  text: string;
+  more: boolean;
+}
+
 /** `GET /api/chats/commands`：這個 Agent 的對話可以用的 `/名稱` */
 export interface SlashCommands {
   commands: SlashCommand[];
@@ -1639,6 +1701,10 @@ export interface FlowNode {
   all: boolean;
   /** 再做一次時用新的對話 */
   fresh: boolean;
+  /** 做這一步的 Agent 可以改流程 */
+  edits?: boolean;
+  /** 文字是哪個 Agent 寫的；沒有時是使用者寫的 (由 core 記錄，不採用送出的) */
+  by?: string;
   x: number;
   y: number;
 }
@@ -1661,6 +1727,16 @@ export interface FlowBrief {
   name: string;
   steps: number;
   updated_ms: number;
+}
+/** GET /api/flows/versions：新的在前，第一個是目前的 */
+export interface FlowVersion {
+  rev: number;
+  name: string;
+  saved_ms: number;
+  /** 哪個 Agent 改的；沒有時是使用者 */
+  agent?: string;
+  /** 和前一版差在哪裡 (lib/flowChange.ts) */
+  changes: string[];
 }
 /** GET /api/flows/flow */
 export interface FlowView {
@@ -1717,6 +1793,8 @@ export interface FlowStep {
 }
 /** GET /api/flows/run */
 export interface FlowRunDetail {
+  /** 流程內容的指紋：修改這次的流程時送回 */
+  rev: string;
   run: FlowRun;
   def: FlowDef;
   steps: FlowStep[];

@@ -1,0 +1,18 @@
+# cressida：套件檢查 (SCA)。build stage 以 digest 鎖定 (與其他衛星相同)；runtime 為 Alpine，同樣以 digest 鎖定。
+# OSV-Scanner 用 Alpine 的套件 (由 Alpine 簽章)。不鎖確切版本：Alpine 每個分支只保留最新 build；安裝的版本記錄在 /etc/cressida/VERSION。
+FROM docker.io/library/rust:1-alpine@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915 AS build
+RUN apk add --no-cache musl-dev
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+RUN cargo build --release --locked
+
+FROM docker.io/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+RUN apk add --no-cache ca-certificates osv-scanner \
+ && mkdir -p /etc/cressida \
+ && install -d -o 65532 -g 65532 /data \
+ && apk info -v osv-scanner > /etc/cressida/VERSION
+COPY --from=build /src/target/release/cressida /cressida
+USER 65532:65532
+ENTRYPOINT ["/cressida"]
+CMD ["serve"]

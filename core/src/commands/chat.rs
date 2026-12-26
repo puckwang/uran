@@ -626,7 +626,7 @@ pub fn add_secret(s: &str) {
 }
 
 fn mask_fn(s: &str) -> String {
-    mask().editable(s)
+    mask().stored(s)
 }
 
 /// 使用者的文字存入事件前的處理 (同 `user` 事件)：遮蔽秘密、換掉看不見的字元、限制長度
@@ -964,7 +964,7 @@ message with up to 3 short replies the user might send next, one per line, in th
 Write each one in the user's language, as the user would say it, in at most 80 characters. The chat shows them as \
 buttons, not as text, so do not mention them. Leave the block out when no reply is worth suggesting.";
 
-/// `claude` 的參數 (`timeout` 包住；第一回合 `--session-id`，之後 `--resume`)
+/// `claude` 的參數 (`timeout` 包住；第一回合 `--session-id`，之後 `--resume`)。`moved` 見 [`crate::claude::session_settings_name`]
 #[allow(clippy::too_many_arguments)]
 pub fn turn_args(
     chat: &Chat,
@@ -977,6 +977,7 @@ pub fn turn_args(
     confirm_later: bool,
     replies: bool,
     retro: bool,
+    moved: bool,
 ) -> Vec<OsString> {
     let mut args: Vec<String> = vec![
         "/usr/bin/timeout".into(),
@@ -993,7 +994,7 @@ pub fn turn_args(
             "{}/{}/{}",
             crate::claude::AGENTS_MOUNT,
             chat.agent,
-            crate::claude::session_settings_name(chat.turn_effort.as_deref())
+            crate::claude::session_settings_name(chat.turn_effort.as_deref(), moved)
         ),
     ];
     args.extend(agent::lsp_args(lsp));
@@ -1158,8 +1159,10 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>, tail: &str) 
     let asks = asks_permits(spec.web, spec.untrusted);
     let workspace = agent::workspace_path(&ctx.cfg)?;
     home::create_dirs_nofollow(&workspace, Path::new(&chat.agent))?;
+    // Agent 換 Environment 後，既有的對話仍在原來的執行
+    let moved = chat.environment != a.environment;
     // 對話指定的 effort：另一個 session 設定檔 (每個回合都沿用)
-    crate::claude::write_session_settings_for(&ctx.home, cfg, &chat.agent, chat.turn_effort.as_deref())?;
+    crate::claude::write_session_settings_for(&ctx.home, cfg, &chat.agent, chat.turn_effort.as_deref(), moved)?;
     let session = spec.session.clone();
     // 上一個回合異常結束、當時可能沒停到 (例如引擎斷線)：開始前再停一次，兩個 claude 不會同時改檔
     let left = rt().leftover.remove(&chat.id);
@@ -1182,6 +1185,7 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>, tail: &str) 
         a.confirm_later,
         cfg.web.suggest_replies,
         a.retro,
+        moved,
     );
     let secrets = super::env_secrets::values(&ctx.home, cfg, &chat.environment)?;
     // daemon 啟動後才加入的：回合開始前就遮蔽
@@ -1375,6 +1379,16 @@ fn background_jobs(ctx: &Context, env: &str, session: &str) -> Vec<String> {
 const MAX_JOBS: usize = 5;
 const MAX_JOB_CHARS: usize = 120;
 
+/// 遮蔽 Bash 輸出的程序 (`runtime/config/hooks/mask-shell`)：claude 啟動它，指令的 shell 在它之下，
+/// 另有一個轉送輸出的子程序，指令列與它相同
+const MASK_SHELL: &str = "/usr/bin/python3 -I /opt/uran/hooks/mask-secrets.py ";
+
+/// claude 用來執行指令的程序：shell，或包住它的 [`MASK_SHELL`]
+pub(super) fn is_shell(args: &str) -> bool {
+    let program = args.split(' ').next().unwrap_or_default();
+    ["sh", "bash", "zsh"].contains(&program.rsplit('/').next().unwrap_or_default()) || args.starts_with(MASK_SHELL)
+}
+
 /// `ps` 的輸出 (每行 `pid ppid 指令`) 中，`session` 的 claude 以 shell 啟動的最末端程序。claude 直接啟動的
 /// MCP、LSP server 不是背景工作，不列。指令是 agent 寫的，只用於顯示
 fn jobs_of(ps: &str, session: &str) -> Vec<String> {
@@ -1388,13 +1402,9 @@ fn jobs_of(ps: &str, session: &str) -> Vec<String> {
         })
         .collect();
     let turn: BTreeSet<u32> = rows.iter().filter(|r| r.2.contains(&mark)).map(|r| r.0).collect();
-    let shell = |args: &str| {
-        let program = args.split(' ').next().unwrap_or_default();
-        ["sh", "bash", "zsh"].contains(&program.rsplit('/').next().unwrap_or_default())
-    };
     let mut under: BTreeSet<u32> = rows
         .iter()
-        .filter(|r| turn.contains(&r.1) && !turn.contains(&r.0) && shell(r.2))
+        .filter(|r| turn.contains(&r.1) && !turn.contains(&r.0) && is_shell(r.2))
         .map(|r| r.0)
         .collect();
     // ps 不保證上層在前：加到沒有新的為止
@@ -1410,7 +1420,7 @@ fn jobs_of(ps: &str, session: &str) -> Vec<String> {
         under.extend(more);
     }
     rows.iter()
-        .filter(|r| under.contains(&r.0) && !rows.iter().any(|c| c.1 == r.0))
+        .filter(|r| under.contains(&r.0) && !r.2.starts_with(MASK_SHELL) && !rows.iter().any(|c| c.1 == r.0))
         .take(MAX_JOBS)
         .map(|r| {
             let line: String = cleaned(r.2).split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1550,6 +1560,18 @@ pub fn turn_session(chat: &str) -> Option<String> {
         .iter()
         .find(|l| l.chat == chat && l.stop.is_none())
         .map(|l| l.session.clone())
+}
+
+/// Environment 內進行中的回合還在等結果的 Bash 指令 (前景，不是背景工作)：(呼叫的 id, (session, 指令))
+pub(super) fn waiting_commands(env: &str) -> BTreeMap<String, (String, String)> {
+    let command = |c: &Call| Some(c.input.get("command")?.as_str()?.to_string());
+    rt().live
+        .iter()
+        .filter(|l| l.env == env)
+        .flat_map(|l| l.calls.iter().map(move |c| (l, c)))
+        .filter(|(_, c)| c.tool == "Bash")
+        .filter_map(|(l, c)| Some((c.id.clone(), (l.session.clone(), command(c)?))))
+        .collect()
 }
 
 /// 對話進行中的回合是任務回合時，它的任務 ([`Spec::task`])
@@ -2917,6 +2939,7 @@ pub(in crate::commands) mod tests {
                 true,
                 on,
                 true,
+                false,
             ));
             a.windows(2).any(|w| w == ["--append-system-prompt", REPLIES_PROMPT])
         };
@@ -2952,6 +2975,7 @@ pub(in crate::commands) mod tests {
             true,
             false,
             true,
+            false,
         ));
         // web：時限 300 分鐘，等待最多再不計入 300 分鐘 → 2 × 18000 + 30 秒
         assert_eq!(&first[..5], ["/usr/bin/timeout", "-k", "30s", "36030s", "claude"]);
@@ -2992,6 +3016,7 @@ pub(in crate::commands) mod tests {
             true,
             false,
             true,
+            false,
         ));
         // 非 web (Auto)：15 × 60 + 30 秒
         assert_eq!(&later[..5], ["/usr/bin/timeout", "-k", "30s", "930s", "claude"]);
@@ -3024,6 +3049,7 @@ pub(in crate::commands) mod tests {
             true,
             false,
             true,
+            false,
         ));
         assert!(retry.iter().any(|a| a == "--session-id") && !retry.iter().any(|a| a == "--resume"));
         // Thread：WebUI 可回答也關掉選擇題 (主對話只讀得到回覆的文字)
@@ -3041,6 +3067,7 @@ pub(in crate::commands) mod tests {
             true,
             false,
             true,
+            false,
         ));
         assert!(thread.windows(2).any(|w| w
             == [
@@ -4705,6 +4732,17 @@ exit 1"#,
         assert_eq!(got[0].chars().count(), MAX_JOB_CHARS + 1);
         assert_eq!(got[1], "bash -c sleep 9");
         assert!(jobs_of(&ps, "").is_empty() && jobs_of("", s).is_empty());
+        // 包住 Bash 的遮蔽程序：列它執行的指令，不列它與轉送輸出的子程序
+        let wrapped = format!("{MASK_SHELL}true && eval 'make  dev' C.UTF-8");
+        let ps = format!(
+            "11 1 claude -p --name [{MARKER} {s} main]\n12 11 {wrapped}\n13 12 {wrapped}\n14 12 /bin/bash -c true && eval 'make  dev'\n15 14 make dev\n"
+        );
+        assert_eq!(jobs_of(&ps, s), ["make dev"]);
+        let hook = include_str!("../../../runtime/config/hooks/mask-shell");
+        assert!(
+            hook.contains("exec /usr/bin/python3 -I \"${0%/*}/mask-secrets.py\" "),
+            "{hook}"
+        );
         // agent 印出的假標記：只影響顯示，沒有上層關係就不列
         assert!(jobs_of(&format!("5 1 echo -p [{MARKER} {s} x"), s).is_empty());
     }
@@ -4999,6 +5037,7 @@ exit 1"#,
             true,
             false,
             true,
+            false,
         ));
         let turn = args.join(" ");
         let claude = args[args.iter().position(|a| a == "claude").unwrap()..].join(" ");
@@ -5100,6 +5139,8 @@ exit 1"#,
             )
             .unwrap();
         assert_eq!(c.title, "use [secret] now");
+        // 換行保留，hex 也遮蔽
+        assert_eq!(cleaned("a\n73656b7269742d76616c75652d313233"), "a\n[secret]");
         turn(&f, &c, "token: sekrit-value-123\u{200b}").unwrap();
         settle(&f, &c.id);
         let raw = std::fs::read_to_string(chats::event_path(&f.ctx.home, &c.id).unwrap()).unwrap();

@@ -28,6 +28,7 @@ pub enum Route {
     Packages,
     PackagesAllow,
     PackagesRemove,
+    PackagesInfo,
     Secrets,
     SecretsSet,
     Config,
@@ -80,6 +81,8 @@ pub enum Route {
     SshRemove,
     EnvSecretsSet,
     EnvSecretsUnset,
+    McpAdd,
+    McpRemove,
     EnvClaudeSave,
     EnvClaudeEdit,
     EnvClaudeEditStop,
@@ -119,6 +122,9 @@ pub enum Route {
     AgentRemoteChat,
     ChatsImage,
     ChatsBrowser,
+    ChatsJobs,
+    ChatsJobLog,
+    ChatsJobStop,
     ChatsBrowserHold,
     ChatsBrowserInput,
     ChatsThreads,
@@ -143,6 +149,8 @@ pub enum Route {
     FlowsRun,
     FlowsSave,
     FlowsRemove,
+    FlowsVersions,
+    FlowsRestore,
     FlowsStart,
     FlowsAct,
     Lobby,
@@ -237,14 +245,14 @@ impl Route {
             | MarketAdd | MarketRemove | MarketBrowse | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop
             | EnvClaudeReview | SystemApply | ForwardStart | ForwardDb | ForwardStop | LearnStart | LearnStop
             | LearnApply | DecoyAck | SessionsRevoke | Stream | TaskDraftPublish(_) | TaskDraftDelete(_)
-            | ChatsStart | ChatsSend | ChatsBrowserHold | ChatsBrowserInput | ChatsStop | ChatsClose | ChatsReopen
-            | ChatsRename | ChatsModel | ChatsUnqueue | ChatsSendNow | ChatsUpload | ChatsPermit | UpstreamsAdd
-            | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | PermissionsSet | ReposRemove | MirrorsDelete
-            | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct | SshScan
-            | FlowsSave | FlowsRemove | FlowsStart | FlowsAct | LobbySend | LobbyAct | SshAdd | SshRemove
-            | EnvSecretsSet | EnvSecretsUnset | SystemRestart | EnvComponentsSave | EnvComponentVersions
-            | EnvComponentsCheck | ConfirmationsAct | ConfirmationsChange | ChatsResumeNow | ChatsResumeCancel
-            | SystemUpdateClaude => Method::POST,
+            | ChatsStart | ChatsSend | ChatsBrowserHold | ChatsBrowserInput | ChatsJobStop | ChatsStop | ChatsClose
+            | ChatsReopen | ChatsRename | ChatsModel | ChatsUnqueue | ChatsSendNow | ChatsUpload | ChatsPermit
+            | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | PermissionsSet | ReposRemove
+            | MirrorsDelete | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave
+            | SchedulesAct | SshScan | FlowsSave | FlowsRemove | FlowsRestore | FlowsStart | FlowsAct | LobbySend
+            | LobbyAct | SshAdd | SshRemove | EnvSecretsSet | EnvSecretsUnset | McpAdd | McpRemove | SystemRestart
+            | EnvComponentsSave | EnvComponentVersions | PackagesInfo | EnvComponentsCheck | ConfirmationsAct
+            | ConfirmationsChange | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude => Method::POST,
             _ => Method::GET,
         }
     }
@@ -313,6 +321,7 @@ impl Route {
                     | ChatsBrowserInput
                     | SshScan
                     | EnvComponentVersions
+                    | PackagesInfo
                     | EnvComponentsCheck
                     | ConfigCheck
             )
@@ -349,6 +358,8 @@ impl Route {
                 | AuditHost
                 | Chats
                 | ChatsEvents
+                | ChatsJobs
+                | ChatsJobLog
                 | GitLabMine
                 | GitLabWatchList
                 | ChatsThreads
@@ -370,7 +381,7 @@ impl Route {
             Route::AuditRecords => Some(&["kind", "days", "q", "agent", "page", "size"]),
             Route::AuditHost => Some(&["days", "q", "category", "origin", "event", "page", "size"]),
             Route::Logs => Some(&["service", "lines"]),
-            Route::FlowsGet | Route::FlowsRun => Some(&["id"]),
+            Route::FlowsGet | Route::FlowsRun | Route::FlowsVersions => Some(&["id"]),
             Route::AgentDetail => Some(&["name"]),
             Route::Dashboard => Some(&["range"]),
             Route::Usage => Some(&["range"]),
@@ -382,6 +393,8 @@ impl Route {
             Route::ChatsImage => Some(&["id", "seq", "n", "part"]),
             Route::ChatsCommands => Some(&["agent"]),
             Route::ChatsUploadRead => Some(&["id", "part"]),
+            Route::ChatsJobs => Some(&["id"]),
+            Route::ChatsJobLog => Some(&["id", "name", "lines"]),
             Route::ChatsBrowser => Some(&["id", "after", "tab"]),
             Route::GitLabList => Some(&[
                 "kind",
@@ -414,7 +427,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 143] = [
+pub const FIXED: [(&str, Route); 151] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -429,6 +442,7 @@ pub const FIXED: [(&str, Route); 143] = [
     ("/api/settings/network/pause", Route::NetworkPause),
     ("/api/settings/packages", Route::Packages),
     ("/api/settings/packages/remove", Route::PackagesRemove),
+    ("/api/packages/info", Route::PackagesInfo),
     ("/api/settings/secrets", Route::Secrets),
     ("/api/settings/config", Route::Config),
     ("/api/settings/config/cancel", Route::ConfigCancel),
@@ -454,6 +468,8 @@ pub const FIXED: [(&str, Route); 143] = [
     ("/api/environments/ssh/remove", Route::SshRemove),
     ("/api/environments/secrets/set", Route::EnvSecretsSet),
     ("/api/environments/secrets/unset", Route::EnvSecretsUnset),
+    ("/api/environments/mcp/add", Route::McpAdd),
+    ("/api/environments/mcp/remove", Route::McpRemove),
     ("/api/agents/rename", Route::AgentRename),
     ("/api/tasks/mr", Route::TaskMr),
     ("/api/tasks/dispatch", Route::TaskDispatch),
@@ -508,6 +524,9 @@ pub const FIXED: [(&str, Route); 143] = [
     ("/api/chats/diff", Route::ChatsDiff),
     ("/api/chats/image", Route::ChatsImage),
     ("/api/chats/browser", Route::ChatsBrowser),
+    ("/api/chats/jobs", Route::ChatsJobs),
+    ("/api/chats/job-log", Route::ChatsJobLog),
+    ("/api/chats/job-stop", Route::ChatsJobStop),
     ("/api/chats/browser/hold", Route::ChatsBrowserHold),
     ("/api/chats/browser/input", Route::ChatsBrowserInput),
     ("/api/chats/threads", Route::ChatsThreads),
@@ -531,6 +550,8 @@ pub const FIXED: [(&str, Route); 143] = [
     ("/api/flows/run", Route::FlowsRun),
     ("/api/flows/save", Route::FlowsSave),
     ("/api/flows/remove", Route::FlowsRemove),
+    ("/api/flows/versions", Route::FlowsVersions),
+    ("/api/flows/restore", Route::FlowsRestore),
     ("/api/flows/start", Route::FlowsStart),
     ("/api/flows/act", Route::FlowsAct),
     ("/api/lobby", Route::Lobby),
@@ -799,6 +820,7 @@ mod tests {
             Route::ClaudeUpdate,
             Route::MarketBrowse,
             Route::EnvComponentVersions,
+            Route::PackagesInfo,
             Route::EnvComponentsCheck,
             Route::Agents,
             Route::Claude,

@@ -130,6 +130,8 @@ mod m2026122510;
 mod m2026122610;
 #[path = "2026122620_improve.rs"]
 mod m2026122620;
+#[path = "2026122630_flow_versions.rs"]
+mod m2026122630;
 #[path = "2026122670_lobby.rs"]
 mod m2026122670;
 
@@ -199,6 +201,7 @@ pub const ALL: &[Migration] = &[
     m2026122510::MIGRATION,
     m2026122610::MIGRATION,
     m2026122620::MIGRATION,
+    m2026122630::MIGRATION,
     m2026122670::MIGRATION,
 ];
 

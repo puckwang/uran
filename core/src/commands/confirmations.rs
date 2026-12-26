@@ -68,7 +68,7 @@ fn line(field: &str, s: &str) -> Result<String> {
     if s.is_empty() {
         return Err(Error::new(format!("{field} must not be blank")));
     }
-    Ok(chat::mask().editable(&s))
+    Ok(chat::mask().stored(&s))
 }
 
 /// `confirm_later`：記下、列出、撤回。只給 WebUI 對話的回合
@@ -189,11 +189,11 @@ fn answered(d: &Confirmation, chat: &str) -> Value {
     let mut v = json!({"id": d.id, "question": d.question});
     match &d.answer {
         Some(a) => {
-            v["answer"] = json!(chat::mask().editable(a));
+            v["answer"] = json!(chat::mask().stored(a));
             v["note"] = json!("The user already answered this question. Follow the answer; nothing new was recorded.");
             // 等著送到這段對話的修改就在這裡送達：附上與開新回合時相同的內容
             if d.state == "sending" && d.chat == chat {
-                v["change"] = json!(chat::mask().editable(&format!("{}\n\n{CHANGE_RULE}", change_text(d))));
+                v["change"] = json!(chat::mask().stored(&format!("{}\n\n{CHANGE_RULE}", change_text(d))));
             }
         }
         None => {
@@ -281,7 +281,7 @@ pub(super) fn send_due(ctx: &Context, cfg: &Config, store: &Store, here: &dyn Fn
     };
     for id in list.into_iter().filter(|c| here(c)) {
         let fail = |ids: &[i64], why: &str| {
-            let why = chat::mask().editable(&one_line(&crate::sanitize::terminal_safe(why), MAX_TEXT));
+            let why = chat::mask().stored(&one_line(&crate::sanitize::terminal_safe(why), MAX_TEXT));
             if let Err(e) = store.confirm_failed(ids, &why) {
                 dlog!("confirmation: {}", crate::sanitize::terminal_safe(&e.0));
             }

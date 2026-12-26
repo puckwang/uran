@@ -160,6 +160,14 @@ pub fn run(ctx: &Context, claude_code: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// 驗證 Containerfile 後只建置一個選用的衛星 (`profile` 的 `service`；用到時才建置)
+pub fn run_satellite(ctx: &Context, profile: &str, service: &str) -> Result<()> {
+    check_containerfiles(ctx)?;
+    process::run(ctx.engine()?.compose().args(["--profile", profile, "build", service]))?;
+    prune_old_images(ctx);
+    Ok(())
+}
+
 /// uran 建置的 image 的標籤 (`runtime/compose.yml` 的 `build.labels`)
 pub const IMAGE_LABEL: &str = "io.uran.image=uran";
 

@@ -52,7 +52,7 @@ pub enum Command {
         shell: bool,
         /// 啟動 Remote Control 的 server (`claude remote-control`)：以手機的 Claude app 或 claude.ai/code 開 session。
         /// 需要終端機與容器內的 claude.ai `/login`；`--` 之後的參數交給 remote-control，見 docs/cli/agents.md
-        #[arg(long, conflicts_with_all = ["shell", "edit_claude", "remove", "rename", "model", "permission_mode", "coordinate", "modes", "thread_depth", "effort", "parallel", "subagent_model", "compact", "pending_approvals", "pending_per_action", "yes"])]
+        #[arg(long, conflicts_with_all = ["shell", "edit_claude", "remove", "rename", "model", "permission_mode", "coordinate", "mcp", "modes", "thread_depth", "effort", "parallel", "subagent_model", "compact", "pending_approvals", "pending_per_action", "yes"])]
         remote: bool,
         /// 在專用的編輯容器內修改使用者層級的 Claude 設定 (~/.uran/claude)：結束後檢查、顯示差異，確認才套用
         #[arg(long, conflicts_with_all = ["name", "shell", "args"])]
@@ -76,6 +76,9 @@ pub enum Command {
         /// 設定開了指揮時可指揮的其他 Agent (以逗號分隔；`*` 為全部；空字串為只有自己)，見 docs/web/threads.md
         #[arg(long, value_name = "AGENTS", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
         coordinate: Option<String>,
+        /// 設定可以使用的 MCP Server (所在 Environment 的，以逗號分隔；空字串為都不能用)，下一個 session 生效
+        #[arg(long, value_name = "SERVERS", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
+        mcp: Option<String>,
         /// 設定工作模式 (以逗號分隔：chat、coordinate、tasks；chat 一律開，可省略)，見 docs/web/modes.md
         #[arg(long, value_name = "MODES", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
         modes: Option<String>,
@@ -134,6 +137,11 @@ pub enum Command {
         #[command(subcommand)]
         cmd: ScheduleCmd,
     },
+    /// 流程：幾個 agent 的分工，列出、查看、執行與停止 (新增與修改在 WebUI)
+    Flow {
+        #[command(subcommand)]
+        cmd: FlowCmd,
+    },
     /// 待確認：agent 先做的決定，列出、同意、改成別的作法
     Confirmations {
         #[command(subcommand)]
@@ -176,6 +184,9 @@ pub enum Command {
         /// 容器所屬的 Environment
         #[arg(long, value_name = "ENV", default_value = crate::agents::DEFAULT_ENV)]
         env: String,
+        /// 以 https://<NAME>.localhost:<web.dev_port> 開啟 (需要 uran 在執行中)
+        #[arg(long, value_name = "NAME", conflicts_with = "host_port")]
+        https: Option<String>,
     },
     /// 服務的 log (`daemon` 為 core daemon 的 log)
     Logs {
@@ -377,6 +388,26 @@ pub enum ImproveCmd {
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum FlowCmd {
+    /// 列出流程，與還沒結束和最近的執行
+    List,
+    /// 流程的步驟與連線
+    Show {
+        /// 流程的 id 或名稱
+        flow: String,
+    },
+    /// 執行一次 (例：uran flow run 標準開發 "登入逾時改成 30 分鐘")
+    Run {
+        /// 流程的 id 或名稱
+        flow: String,
+        /// 任務
+        text: String,
+    },
+    /// 停止一次執行 (id 見 uran flow list)；在 WebUI 可以繼續
+    Stop { run: i64 },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
 pub enum ConfirmCmd {
     /// 列出還沒回答的
     List {
@@ -462,6 +493,9 @@ pub enum EnvCmd {
     /// 給 agent 的 secret：指令以環境變數使用，下一個回合或 session 生效
     #[command(subcommand)]
     Secret(EnvSecretCmd),
+    /// agent 可接的 MCP Server (只收 https)，下一個回合或 session 生效；各 Agent 以 `uran agent <名稱> --mcp` 開放
+    #[command(subcommand)]
+    Mcp(EnvMcpCmd),
     /// 把 Agent 移到 Environment (下一個 session 生效)；新的 Environment 能連到更多網域或套件時需 --yes
     Assign {
         agent: String,
@@ -524,6 +558,29 @@ pub enum EnvSecretCmd {
     },
     /// 移除 (已啟動的程式仍保有值)
     Unset { env: String, name: String },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum EnvMcpCmd {
+    /// 列出名稱、網址、登入方式與可以使用的 Agent
+    List { env: String },
+    /// 新增 (放寬，需 --yes)：Server 的網域對整個 Environment 開放
+    Add {
+        env: String,
+        /// 小寫英數與 `-`，例如 sentry
+        name: String,
+        /// `https://` 的網址 (Streamable HTTP)
+        url: String,
+        /// 登入用的 secret 名稱 (`uran env secret set`)，以 `Authorization: Bearer` 送出；要用瀏覽器登入 (OAuth) 或不用登入時省略
+        #[arg(long, value_name = "NAME")]
+        secret: Option<String>,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// 以瀏覽器登入 (OAuth)：印出網址，登入後貼回瀏覽器最後的網址
+    Login { env: String, name: String },
+    /// 移除：收回它的網域，所有 Agent 不能再使用
+    Remove { env: String, name: String },
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
@@ -913,7 +970,7 @@ impl LogSource {
             }
             _ => Err(format!(
                 "unknown log source {s:?}: daemon, tasks, a service (egress, portia, audit, telemetry, miranda, oberon, \
-                 egress-oberon, oberon-github, egress-github, titania, agent, db) or agent-env-<environment>"
+                 egress-oberon, oberon-github, egress-github, cressida, egress-cressida, titania, umbriel, agent, db) or agent-env-<environment>"
             )),
         }
     }
@@ -935,6 +992,7 @@ impl ValueEnum for LogSource {
             LogSource::Service(Service::OberonGithub),
             LogSource::Service(Service::EgressGithub),
             LogSource::Service(Service::Titania),
+            LogSource::Service(Service::Umbriel),
             LogSource::Service(Service::Agent),
         ]
     }
@@ -971,10 +1029,16 @@ pub enum Service {
     OberonGithub,
     /// oberon-github 專用的 egress (只放行 github.com 與 api.github.com)
     EgressGithub,
+    /// 套件檢查 (sca.enabled 時)
+    Cressida,
+    /// cressida 專用的 egress (固定的白名單)
+    EgressCressida,
     /// agent 容器
     Agent,
     /// WebUI (web.enabled 時)
     Titania,
+    /// HTTPS 轉送 (有 HTTPS 轉送時)
+    Umbriel,
 }
 
 impl Service {
@@ -1000,8 +1064,11 @@ impl Service {
             Service::EgressOberon => "egress-oberon",
             Service::OberonGithub => "oberon-github",
             Service::EgressGithub => "egress-github",
+            Service::Cressida => "cressida",
+            Service::EgressCressida => "egress-cressida",
             Service::Agent => "agent",
             Service::Titania => "titania",
+            Service::Umbriel => "umbriel",
         }
     }
 }
@@ -1138,7 +1205,8 @@ mod tests {
             Command::Forward {
                 container_port: 3000,
                 host_port: None,
-                env: "default".into()
+                env: "default".into(),
+                https: None,
             }
         );
         assert_eq!(
@@ -1146,7 +1214,8 @@ mod tests {
             Command::Forward {
                 container_port: 80,
                 host_port: Some(8080),
-                env: "default".into()
+                env: "default".into(),
+                https: None,
             }
         );
         for bad in [
@@ -1265,9 +1334,11 @@ mod tests {
             }
         );
         assert_eq!(
-            parse(&["secret", "set", "github"]).unwrap(),
+            parse(&["secret", "set", "claude-oauth-token"]).unwrap(),
             Command::Secret {
-                cmd: SecretCmd::Set { name: "github".into() }
+                cmd: SecretCmd::Set {
+                    name: "claude-oauth-token".into()
+                }
             }
         );
         assert_eq!(
@@ -1419,6 +1490,7 @@ mod tests {
                 model: None,
                 permission_mode: None,
                 coordinate: None,
+                mcp: None,
                 modes: None,
                 thread_depth: None,
                 effort: None,
@@ -1444,6 +1516,7 @@ mod tests {
                 model: None,
                 permission_mode: None,
                 coordinate: None,
+                mcp: None,
                 modes: None,
                 thread_depth: None,
                 effort: None,
@@ -1469,6 +1542,7 @@ mod tests {
                 model: None,
                 permission_mode: None,
                 coordinate: None,
+                mcp: None,
                 modes: None,
                 thread_depth: None,
                 effort: None,
@@ -1620,7 +1694,7 @@ mod tests {
             &["network", "deny", "x"],
             &["package", "allow", "cargo", "x"],
             &["secret", "set"],
-            &["secret", "set", "github", "value-on-argv"],
+            &["secret", "set", "claude-oauth-token", "value-on-argv"],
             &["db", "on"],
             &["nope"],
         ] {

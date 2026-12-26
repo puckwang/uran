@@ -862,7 +862,11 @@ pub fn logs(ctx: &Context, mask: &Masker, source: LogSource, lines: u16) -> std:
                 "--profile",
                 super::GITHUB_PROFILE,
                 "--profile",
+                super::SCA_PROFILE,
+                "--profile",
                 super::WEB_PROFILE,
+                "--profile",
+                super::HTTPS_PROFILE,
             ]);
             cmd.args([
                 "logs",

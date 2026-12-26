@@ -152,8 +152,18 @@ impl Change<'_> {
     }
 }
 
-/// 從 `cfg` 移除；沒有這一個時為錯誤
+/// 從 `cfg` 移除；沒有這一個，或還有 MCP Server 在用時為錯誤
 fn take(cfg: &mut Config, env: &str, name: &str) -> Result<()> {
+    // MCP Server 用它登入：先移除 Server，不留下登入不了的
+    if let Some((server, _)) = cfg
+        .environments
+        .get(env)
+        .and_then(|e| e.mcp.iter().find(|(_, s)| s.secret.as_deref() == Some(name)))
+    {
+        return Err(Error::new(format!(
+            "the MCP server {server} of {env} signs in with {name}; remove the server first"
+        )));
+    }
     match cfg.environments.get_mut(env).and_then(|e| e.secrets.remove(name)) {
         Some(_) => Ok(()),
         None => Err(Error::new(format!("no secret {name} in {env}"))),
@@ -483,7 +493,7 @@ mod tests {
         let (_t, c) = ctx();
         call(&c, "env_secrets.set", args("SENTRY_TOKEN", json!(VALUE), true));
         secrets::set(&c.home, "env-web-2.SENTRY_TOKEN", "other-value").unwrap();
-        secrets::set(&c.home, "github", "ghp_0123456789").unwrap();
+        secrets::set(&c.home, "gitlab-bot-token", "glpat-0123456789").unwrap();
         let e = Config::load_readonly(&c.home).unwrap().environments["web"].clone();
         copy_files(&c.home, &e, "web", "api").unwrap();
         assert_eq!(
@@ -492,11 +502,14 @@ mod tests {
                 "env-api.SENTRY_TOKEN",
                 "env-web-2.SENTRY_TOKEN",
                 "env-web.SENTRY_TOKEN",
-                "github"
+                "gitlab-bot-token"
             ]
         );
         super::super::envs::revert_rename(&c.home, "web", "api");
-        assert_eq!(files(&c), ["env-web-2.SENTRY_TOKEN", "env-web.SENTRY_TOKEN", "github"]);
+        assert_eq!(
+            files(&c),
+            ["env-web-2.SENTRY_TOKEN", "env-web.SENTRY_TOKEN", "gitlab-bot-token"]
+        );
         // 設定還有它：不刪
         super::super::envs::finish_removal(&c.home, "web");
         assert_eq!(stored(&c, "web").len(), 1);
@@ -504,6 +517,6 @@ mod tests {
         cfg.environments.remove("web");
         cfg.save(&c.home).unwrap();
         super::super::envs::finish_removal(&c.home, "web");
-        assert_eq!(files(&c), ["env-web-2.SENTRY_TOKEN", "github"]);
+        assert_eq!(files(&c), ["env-web-2.SENTRY_TOKEN", "gitlab-bot-token"]);
     }
 }

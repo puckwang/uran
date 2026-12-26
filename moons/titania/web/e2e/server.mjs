@@ -111,6 +111,7 @@ function initialEnvironments() {
     crates_io: false,
     ssh: [],
     secrets: [],
+    mcp: [],
     container: "running",
     forwards: [],
     ...extra,
@@ -192,6 +193,13 @@ const CONFIG_DEFAULTS = {
   "gitlab.force_push_branches": [],
   "gitlab.push_secrets": "ask",
   "gitlab.static_scan": true,
+  "sca.enabled": true,
+  "sca.lookup": true,
+  "sca.min_age_days": 7,
+  "sca.license_agpl": "warn",
+  "sca.license_gpl": "warn",
+  "sca.license_unknown": "warn",
+  "sca.private": [],
   "gitlab.push_key_shapes": "block",
   "gitlab.push_ci_merge_base": [],
   "gitlab.push_merge_own_only": [],
@@ -202,6 +210,7 @@ const CONFIG_DEFAULTS = {
   "db.enabled": false,
   "web.enabled": true,
   "web.port": 1781,
+  "web.dev_port": 1782,
   "web.hostname": "localhost",
   "web.user": "uran",
   "web.idle_minutes": 30,
@@ -212,11 +221,11 @@ const CONFIG_DEFAULTS = {
 };
 const AGENT_COLORS = ["blue", "violet", "fuchsia", "rose", "orange", "amber", "green", "teal", "indigo", "sky", "cyan", "lime", "pink", "red", "brown", "gray"];
 const AGENT_ICONS = ["bot", "term", "branch", "shield", "doc", "globe", "wand", "chart", "server", "key", "star", "bolt", "bug", "rocket", "book", "eye", "chat", "home", "box", "sun", "moon", "tool", "flow", "diamond", "heart", "flame", "leaf", "tree", "mountain", "cloud", "umbrella", "planet", "cat", "paw", "fish", "feather", "ghost", "smile", "crown", "gift", "cup", "music", "headphones", "gamepad", "puzzle", "palette", "camera", "bulb", "flask", "target", "compass", "map", "anchor", "flag", "mail", "plane", "😀", "😄", "😂", "😊", "😎", "🤓", "🧐", "🤔", "😴", "🥳", "🤩", "😇", "🤠", "🥷", "🧙", "🦸", "🤖", "👾", "👽", "💀", "🎃", "🐶", "🐱", "🐭", "🐹", "🐰", "🦊", "🐻", "🐼", "🐨", "🐯", "🦁", "🐮", "🐷", "🐸", "🐵", "🐔", "🐧", "🦉", "🦄", "🐝", "🐙", "🐢", "🐳", "🦖", "🐉", "🌵", "🌻", "🍀", "🍄", "🌈", "🍎", "🍋", "🥑", "🍕", "🍣", "🧋", "🍩", "🎨", "🎲", "🏆", "🚀", "🔥", "💎"];
-const READ_ONLY = new Set(["web.enabled", "web.port", "web.hostname", "web.user", "agent.apt_packages"]);
+const READ_ONLY = new Set(["web.enabled", "web.port", "web.dev_port", "web.hostname", "web.user", "agent.apt_packages"]);
 /** 要重啟才生效的鍵 (src/lib/settings.ts 的 START_KEYS) */
 const START_KEYS = new Set(["workspace", "engine", "agent.memory", "agent.cpus", "agent.git_user_name", "agent.git_user_email", "agent.npm_min_age_days", "agent.apt_packages", "agent.lsp", "db.enabled", "web.idle_minutes", "web.max_hours"]);
 const CONFIRM = new Set(["workspace", "gitlab.url"]);
-const WEB_SECRETS = ["anthropic-api-key", "claude-oauth-token", "github", "gitlab-bot-token"];
+const WEB_SECRETS = ["anthropic-api-key", "claude-oauth-token", "gitlab-bot-token"];
 
 /** agent 提出的回覆：markdown 與 XSS 的嘗試 */
 const REPLY_BODY = [
@@ -279,7 +288,7 @@ function initialPending() {
   return new Map([["workspace", "/Volumes/Data/uran-workspace"]]);
 }
 
-/** 流程 (docs/web/flows.md)：一個存好的流程；執行由畫面的「執行」加入 */
+/** 流程 (docs/web/flows.md)：一個存好的流程；執行由畫面的「執行」加入，Agent 改過的由 `/__e2e/flow-edited` */
 function initialFlow() {
   const node = (id, name, agents, x, y, more = {}) => ({ id, name, agents, text: `${name} <b>`, outcomes: [], need: null, all: false, fresh: false, x, y, ...more });
   return {
@@ -304,6 +313,16 @@ function initialFlow() {
 
 const initialFlows = () => [{ id: 1, rev: 1, name: "標準開發", def: initialFlow(), updated_ms: Date.now() - 3_600_000 }];
 
+/** `/__e2e/flow-edited`：Agent 改過一次的流程與它的舊版 */
+function agentEdits() {
+  const f = state.flows[0];
+  const def = structuredClone(f.def);
+  Object.assign(def.nodes[1], { text: "先寫測試再實作", by: "main", fresh: true });
+  def.nodes[0].edits = true;
+  state.flowOld = [{ ...f, changes: ['step "計畫" can change the flow'] }, { ...f, rev: 0, updated_ms: f.updated_ms - 86_400_000, changes: [] }];
+  state.flows[0] = { ...f, rev: 2, def, agent: "main", updated_ms: Date.now() - 600_000, changes: ['step "實作" does something else', 'step "實作" starts a new chat each time', 'connected "實作" → the end on "stuck"', "runs each step up to 3 times (was 5)", 'renamed step "Plan" to "計畫"'] };
+}
+
 /** 走到人審的一次執行：審查退回過一次 */
 function sampleRun(id, text) {
   const at = Date.now() - 600_000;
@@ -313,6 +332,7 @@ function sampleRun(id, text) {
   return {
     run: { id, flow: 1, name: "標準開發", text, status: "waiting", created_ms: at, updated_ms: at },
     def: initialFlow(),
+    rev: "0123456789abcdef",
     steps: [
       step("plan", "計畫", 1, [seat("main", "改 login.ts 的逾時")], []),
       step("dev", "實作", 1, [seat("reviewer", "改好了")], ["plan"]),
@@ -374,6 +394,7 @@ const state = {
   remote: remoteView("starting"),
   schedules: initialSchedules(),
   flows: initialFlows(),
+  flowOld: [],
   flowRuns: [],
   /** 上傳的檔案 (id → 內容) */
   uploads: new Map(),
@@ -406,6 +427,9 @@ const state = {
   /** 對話：{ view, events }；回合由 chatScript 以計時器模擬 */
   chats: [],
   requests: [], // { method, path, poll } (測試確認哪些請求是背景請求)
+  jobs: [],
+  jobsFail: false,
+  jobStuck: 0,
   streams: [], // 每次 /api/stream 訂閱的 topic
   openStreams: 0, // 目前開著的 /api/stream
   cspReports: [],
@@ -458,7 +482,6 @@ const state = {
   secrets: [
     { name: "anthropic-api-key", set: false, updated: null },
     { name: "claude-oauth-token", set: true, updated: iso(-60 * 24 * 3) },
-    { name: "github", set: false, updated: null },
     { name: "gitlab-bot-token", set: true, updated: iso(-60 * 24) },
     { name: "web-password", set: true, updated: iso(-60) },
     { name: "db-password", set: true, updated: iso(-60) },
@@ -1179,6 +1202,13 @@ function seedCoordinator() {
   return all;
 }
 
+/** 背景工作 (`/__e2e/jobs?set=1` 加入) 與 `uran-bg` 的輸出 */
+const JOBS = [
+  { name: "dev-server", pid: 41, start: 900, command: "npm run dev -- --port 5173", seconds: 3700 },
+  { pid: 52, start: 9000, command: "npm test -- --watch --reporter=verbose packages/very-long-package-name/src/components", seconds: 190 },
+];
+const JOB_LOG = [...Array.from({ length: 40 }, (_, i) => `12:00:${String(i).padStart(2, "0")} [vite] hmr update /src/pages/Page${i}.tsx`), "VITE v7.1.0  ready in 412 ms", "➜  Local:   http://localhost:5173/"];
+
 const SLASH = [
   { name: "code-review", description: "檢查目前的變更有沒有錯", hint: "[low|medium|high]" },
   { name: "concise:concise", description: "把文字寫得簡單扼要" },
@@ -1236,6 +1266,15 @@ async function chatsApi(path, method, url, req, res) {
     // 分兩段，各自編碼
     const raw = [SHOT.subarray(0, 100), SHOT.subarray(100)];
     return send(res, 200, { mime: "image/png", data: raw[Number(url.searchParams.get("part"))].toString("base64"), parts: 2 });
+  }
+  if (path === "/api/chats/jobs" && method === "GET") {
+    if (state.jobsFail) return send(res, 409, { error: "cannot read the background jobs" });
+    return send(res, 200, { jobs: state.jobs });
+  }
+  if (path === "/api/chats/job-log" && method === "GET") {
+    const lines = Number(url.searchParams.get("lines"));
+    if (!state.jobs.some((j) => j.name === url.searchParams.get("name"))) return send(res, 409, { error: "the background job has already ended" });
+    return send(res, 200, { text: JOB_LOG.slice(-lines).join("\n"), more: lines < Math.min(JOB_LOG.length, 500) });
   }
   if (path === "/api/chats/commands" && method === "GET") return send(res, 200, { commands: SLASH });
   if (path === "/api/chats/upload-part" && method === "GET") {
@@ -1316,6 +1355,13 @@ async function chatsApi(path, method, url, req, res) {
     }
     if (c.view.state !== "idle" && c.view.state !== "failed") return send(res, 409, { error: "the chat has a running turn; stop it first" });
     chatTurn(c, b.text);
+    return send(res, 200, {});
+  }
+  if (path === "/api/chats/job-stop") {
+    if (b.pid === state.jobStuck) return send(res, 409, { error: "could not stop the background job" });
+    const at = state.jobs.findIndex((j) => j.name === b.name && j.pid === b.pid && j.start === b.start);
+    if (at < 0) return send(res, 409, { error: "the background job has already ended" });
+    state.jobs.splice(at, 1);
     return send(res, 200, {});
   }
   if (path === "/api/chats/browser/hold") {
@@ -1613,7 +1659,7 @@ async function handleApi(req, res, url) {
     const name = url.searchParams.get("name") ?? "";
     const a = state.agents[name];
     if (!a) return send(res, 409, { error: `agent ${name} does not exist` });
-    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, coordinates: a.coordinates ?? [], handoff_to: a.handoff_to ?? [], modes: a.modes ?? [], thread_depth: a.thread_depth ?? 1, approves: a.approves ?? ["comment", "push", "create_mr"], effort: a.effort ?? null, icon: a.icon ?? null, ...lookOf(a), parallel: a.parallel ?? 1, compact: a.compact ?? null, compact_tokens: a.compact_tokens ?? null, context_1m: a.context_1m ?? null, subagent_model: a.subagent_model ?? null, read_gate: a.read_gate ?? null, pending_approvals: a.pending_approvals ?? null, pending_per_action: a.pending_per_action ?? null, ...(a.notify == null ? {} : { notify: a.notify }), confirm_later: a.confirm_later ?? true, retro: a.retro ?? true, remote: a.remote ?? false, disabled_tools: a.disabled_tools ?? [], lessons: a.lessons ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
+    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, coordinates: a.coordinates ?? [], handoff_to: a.handoff_to ?? [], mcp: a.mcp ?? [], modes: a.modes ?? [], thread_depth: a.thread_depth ?? 1, approves: a.approves ?? ["comment", "push", "create_mr"], effort: a.effort ?? null, icon: a.icon ?? null, ...lookOf(a), parallel: a.parallel ?? 1, compact: a.compact ?? null, compact_tokens: a.compact_tokens ?? null, context_1m: a.context_1m ?? null, subagent_model: a.subagent_model ?? null, read_gate: a.read_gate ?? null, pending_approvals: a.pending_approvals ?? null, pending_per_action: a.pending_per_action ?? null, ...(a.notify == null ? {} : { notify: a.notify }), confirm_later: a.confirm_later ?? true, retro: a.retro ?? true, remote: a.remote ?? false, disabled_tools: a.disabled_tools ?? [], lessons: a.lessons ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
   }
   if (path === "/api/agents/lesson-remove" && method === "POST") {
     const b = await readBody(req);
@@ -1636,7 +1682,7 @@ async function handleApi(req, res, url) {
     b.read_gate ??= null;
     b.disabled_tools ??= [];
     // 工作模式的欄位 (modes、thread_depth、approves、effort) 可省略：省略時維持原值
-    const OPTIONAL = ["approves", "color", "conduct", "effort", "handoff_to", "icon_only", "modes", "notify", "pending_approvals", "pending_per_action", "confirm_later", "retro", "remote", "thread_depth"];
+    const OPTIONAL = ["approves", "color", "conduct", "effort", "handoff_to", "icon_only", "mcp", "modes", "notify", "pending_approvals", "pending_per_action", "confirm_later", "retro", "remote", "thread_depth"];
     const keys = Object.keys(b).filter((k) => !OPTIONAL.includes(k)).sort().join(",");
     if (keys !== "compact,compact_tokens,context_1m,coordinates,disabled_tools,environment,icon,model,name,parallel,permission_mode,read_gate,subagent_model") return send(res, 400, { error: "invalid arguments" });
     if (b.modes !== undefined && !(Array.isArray(b.modes) && new Set(b.modes).size === b.modes.length && b.modes.every((m) => m === "coordinate" || m === "tasks"))) return send(res, 400, { error: "invalid value", field: "modes" });
@@ -1667,6 +1713,10 @@ async function handleApi(req, res, url) {
     const exists = (n) => n === "*" || n in state.agents || n === b.name;
     if (!b.coordinates.every(exists)) return send(res, 409, { error: "no such agent" });
     if (b.coordinates.includes(b.name)) return send(res, 409, { error: "itself" });
+    // 同 core：只能是所在環境的 Server；換環境時清掉
+    const servers = state.environments.find((e) => e.name === b.environment)?.mcp ?? [];
+    if (b.mcp !== undefined && !(names(b.mcp, 16) && b.mcp.every((m) => servers.some((s) => s.name === m)))) return send(res, 409, { error: "mcp" });
+    if (b.mcp === undefined && state.agents[b.name]?.environment !== b.environment) b.mcp = [];
     const prev = state.agents[b.name] ?? initialAgents().reviewer;
     state.agents[b.name] = { ...prev, environment: b.environment, model: b.model, permission_mode: b.permission_mode, coordinates: b.coordinates, icon: b.icon, parallel: b.parallel, compact: b.compact, compact_tokens: b.compact_tokens, context_1m: b.context_1m, subagent_model: b.subagent_model, read_gate: b.read_gate, disabled_tools: b.disabled_tools, ...Object.fromEntries(OPTIONAL.filter((k) => b[k] !== undefined).map((k) => [k, b[k]])), ...(b.name in state.agents ? {} : { memory: "", until: null, stuck: undefined, modes: [] }) };
     if (!state.auto.order.includes(b.name)) state.auto.order.push(b.name);
@@ -1728,6 +1778,7 @@ async function handleApi(req, res, url) {
         ...e,
         effective_domains: (e.domains_mode === "ignore" ? 0 : state.network.length) + (e.domains_mode === "inherit" ? 0 : e.domains.length),
         ssh: state.ssh.filter((k) => k.environment === e.name).map(({ environment: _, ...k }) => k),
+        mcp: e.mcp.map((m) => ({ ...m, agents: Object.keys(state.agents).filter((n) => state.agents[n].environment === e.name && (state.agents[n].mcp ?? []).includes(m.name)) })),
         effective_packages: (e.packages_mode === "ignore" ? 0 : state.packages.length) + (e.packages_mode === "inherit" ? 0 : e.npm.length + e.nuget.length + e.pypi.length),
         agents: Object.entries(state.agents)
           .filter(([, a]) => a.environment === e.name)
@@ -1750,7 +1801,7 @@ async function handleApi(req, res, url) {
     if (b.create && prev) return send(res, 409, { error: "name: already exists" });
     const memory = b.memory ?? prev?.memory ?? "";
     if ("forwards" in b) return send(res, 400, { error: "unknown field forwards" });
-    const next = { name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, settings: prev?.settings ?? "{}\n", claude_edit: prev?.claude_edit ?? null, container: prev?.container ?? "stopped", forwards: prev?.forwards ?? [], components: prev?.components ?? [], components_job: prev?.components_job ?? null, crates_io: prev?.crates_io ?? false, ssh: prev?.ssh ?? [], secrets: prev?.secrets ?? [] };
+    const next = { name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, settings: prev?.settings ?? "{}\n", claude_edit: prev?.claude_edit ?? null, container: prev?.container ?? "stopped", forwards: prev?.forwards ?? [], components: prev?.components ?? [], components_job: prev?.components_job ?? null, crates_io: prev?.crates_io ?? false, ssh: prev?.ssh ?? [], secrets: prev?.secrets ?? [], mcp: prev?.mcp ?? [] };
     if (prev) Object.assign(prev, next);
     else state.environments.push(next);
     return send(res, 200, {});
@@ -1769,6 +1820,14 @@ async function handleApi(req, res, url) {
     }
     e[b.file] = b.text;
     return send(res, 200, { saved: true, needs_confirm: [] });
+  }
+  if (path === "/api/packages/info" && method === "POST") {
+    const b = await readBody(req);
+    const bad = b.name === "left-pad";
+    return send(res, 200, {
+      version: "1.3.0", missing: false, license: bad ? "AGPL-3.0-only" : "MIT", license_class: bad ? "agpl" : "ok", downloads: 1234567, downloads_monthly: b.ecosystem !== "nuget",
+      stars: 1280, repo: "github.com/example/repo", repo_verified: !bad, first_days: 2900, version_days: bad ? 2 : 400, fresh: bad, scripts: bad ? ["postinstall: node setup.js"] : [], malware: null, vulns: bad ? 1 : 0, unchecked: null,
+    });
   }
   if (path === "/api/environments/components/versions" && method === "POST") {
     const b = await readBody(req);
@@ -1867,6 +1926,24 @@ async function handleApi(req, res, url) {
     const e = state.environments.find((x) => x.name === b.environment);
     if (!e.secrets.some((s) => s.name === b.name)) return send(res, 409, { error: `no secret ${b.name} in ${e.name}` });
     e.secrets = e.secrets.filter((s) => s.name !== b.name);
+    return send(res, 200, {});
+  }
+  if (path === "/api/environments/mcp/add" && method === "POST") {
+    const b = await readBody(req);
+    if (Object.keys(b).sort().join() !== "environment,name,secret,url") return send(res, 400, { error: "unknown field" });
+    if (!/^https:\/\/[a-z0-9.-]+(:[0-9]+)?([/?]|$)/.test(b.url)) return send(res, 400, { error: "invalid value", field: "url" });
+    const e = state.environments.find((x) => x.name === b.environment);
+    if (e.mcp.some((s) => s.name === b.name)) return send(res, 409, { error: `${b.name} already exists in ${e.name}; remove it first to change it` });
+    if (b.secret !== null && !e.secrets.some((s) => s.name === b.secret)) return send(res, 409, { error: `no secret ${b.secret} in ${e.name}; add it first` });
+    e.mcp = [...e.mcp, { name: b.name, url: b.url, secret: b.secret }].sort((x, y) => (x.name < y.name ? -1 : 1));
+    return send(res, 200, {});
+  }
+  if (path === "/api/environments/mcp/remove" && method === "POST") {
+    const b = await readBody(req);
+    const e = state.environments.find((x) => x.name === b.environment);
+    if (!e.mcp.some((s) => s.name === b.name)) return send(res, 409, { error: `no MCP server ${b.name} in ${e.name}` });
+    e.mcp = e.mcp.filter((s) => s.name !== b.name);
+    for (const a of Object.values(state.agents)) if (a.environment === e.name) a.mcp = (a.mcp ?? []).filter((m) => m !== b.name);
     return send(res, 200, {});
   }
   if (path === "/api/environments/ssh/scan" && method === "POST") {
@@ -2101,16 +2178,25 @@ async function handleApi(req, res, url) {
   if (path === "/api/forwards/start" && method === "POST") {
     // 同 proto 與 core：容器的 port 1..65535；主機的 port (選填) 1024..65535；永久轉送的主機 port 同容器的 port
     const b = await readBody(req);
-    if (Object.keys(b).some((k) => !["environment", "port", "host_port", "minutes", "permanent"].includes(k))) return send(res, 400, { error: "unknown field" });
+    if (Object.keys(b).some((k) => !["environment", "port", "host_port", "https", "minutes", "permanent"].includes(k))) return send(res, 400, { error: "unknown field" });
     if (!Number.isInteger(b.port) || b.port < 1 || b.port > 65535) return send(res, 400, { error: "invalid value", field: "port" });
     if ("host_port" in b && (!Number.isInteger(b.host_port) || b.host_port < 1024 || b.host_port > 65535)) return send(res, 400, { error: "invalid value", field: "host_port" });
     if (!Number.isInteger(b.minutes) || b.minutes < 1 || b.minutes > 480) return send(res, 400, { error: "invalid value", field: "minutes" });
     if (typeof b.permanent !== "boolean") return send(res, 400, { error: "invalid value", field: "permanent" });
+    const httpsOk = (n) => typeof n === "string" && /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(n) && !n.startsWith("xn--");
+    if ("https" in b && !httpsOk(b.https)) return send(res, 400, { error: "invalid value", field: "https" });
+    if (b.https && "host_port" in b) return send(res, 409, { error: "an HTTPS forward has no host_port; it uses web.dev_port" });
+    if (b.https) {
+      const owner = state.forwards.find((f) => f.https === b.https);
+      if (owner) return send(res, 409, { error: `${b.https}.localhost is already used by port ${owner.container_port} of environment ${owner.environment}; pick another name` });
+      state.forwards.push({ environment: b.environment, port: state.config.get("web.dev_port"), container_port: b.port, until_ms: b.permanent ? null : Date.now() + b.minutes * 60_000, permanent: b.permanent, https: b.https });
+      return send(res, 200, {});
+    }
     const host = b.host_port ?? b.port;
     if (b.permanent && host !== b.port) return send(res, 409, { error: "a permanent forward uses the container port on the host; omit host_port" });
     if (host < 1024) return send(res, 409, { error: "host ports below 1024 cannot be used; give a host_port of 1024 or above" });
     if (!listening().some((p) => p.environment === b.environment && p.port === b.port)) return send(res, 409, { error: `nothing listens on ${b.port}` });
-    if (state.forwards.some((f) => f.port === host)) return send(res, 409, { error: `port ${host} is already forwarded` });
+    if (state.forwards.some((f) => !f.https && f.port === host)) return send(res, 409, { error: `port ${host} is already forwarded` });
     state.forwards.push({ environment: b.environment, port: host, container_port: b.port, until_ms: b.permanent ? null : Date.now() + b.minutes * 60_000, permanent: b.permanent });
     if (b.permanent) {
       const env = state.environments.find((e) => e.name === b.environment);
@@ -2136,12 +2222,12 @@ async function handleApi(req, res, url) {
   if (path === "/api/forwards/stop" && method === "POST") {
     // (對象, 主機 port) 都相符才停止：environment 省略時是 db 的轉送
     const b = await readBody(req);
-    if (Object.keys(b).some((k) => !["port", "environment", "permanent"].includes(k))) return send(res, 400, { error: "unknown field" });
+    if (Object.keys(b).some((k) => !["port", "environment", "https", "permanent"].includes(k))) return send(res, 400, { error: "unknown field" });
     if ("environment" in b && typeof b.environment !== "string") return send(res, 400, { error: "invalid value", field: "environment" });
-    const f = state.forwards.find((x) => x.port === b.port && (b.environment === undefined ? x.db === true : !x.db && x.environment === b.environment));
+    const f = state.forwards.find((x) => (b.https ? x.https === b.https : !x.https && x.port === b.port) && (b.environment === undefined ? x.db === true : !x.db && x.environment === b.environment));
     if (!f) return send(res, 409, { error: b.environment === undefined ? `port ${b.port} is not forwarded from the database` : `port ${b.port} is not forwarded from ${b.environment}` });
     state.forwards = state.forwards.filter((x) => x !== f);
-    if (f.permanent) for (const e of state.environments) e.forwards = e.forwards.filter((p) => p !== b.port);
+    if (f.permanent && !f.https) for (const e of state.environments) e.forwards = e.forwards.filter((p) => p !== b.port);
     return send(res, 200, {});
   }
   if (path === "/api/audit/summary") {
@@ -2387,6 +2473,10 @@ async function handleApi(req, res, url) {
     const f = state.flows.find((x) => x.id === Number(url.searchParams.get("id")));
     return f ? send(res, 200, f) : send(res, 409, { error: "flow 9 does not exist" });
   }
+  if (path === "/api/flows/versions" && method === "GET") {
+    const f = state.flows.find((x) => x.id === Number(url.searchParams.get("id")));
+    return send(res, 200, [f, ...state.flowOld].map((v) => ({ rev: v.rev, name: v.name, saved_ms: v.updated_ms, ...(v.agent ? { agent: v.agent } : {}), changes: v.changes ?? [] })));
+  }
   if (path === "/api/flows/run" && method === "GET") {
     const r = state.flowRuns.find((x) => x.run.id === Number(url.searchParams.get("id")));
     return r ? send(res, 200, r) : send(res, 409, { error: "run 9 does not exist" });
@@ -2401,6 +2491,14 @@ async function handleApi(req, res, url) {
       const f = { id: old?.id ?? 10 + state.flows.length, rev: (old?.rev ?? 0) + 1, name: b.name, def: b.def, updated_ms: Date.now() };
       state.flows = old ? state.flows.map((x) => (x === old ? f : x)) : [...state.flows, f];
       return send(res, 200, { id: f.id, rev: f.rev });
+    }
+    if (op === "restore") {
+      const f = state.flows.find((x) => x.id === b.id);
+      if (f.rev !== b.rev) return send(res, 409, { error: "this flow was changed or removed in the meantime; reload it" });
+      const old = state.flowOld.find((v) => v.rev === b.to);
+      state.flowOld = [f, ...state.flowOld];
+      state.flows = state.flows.map((x) => (x === f ? { ...old, rev: f.rev + 1, updated_ms: Date.now(), changes: ['step "實作" does something else'] } : x));
+      return send(res, 200, { id: f.id, rev: f.rev + 1 });
     }
     if (op === "remove") state.flows = state.flows.filter((f) => f.id !== b.id);
     if (op === "start") {
@@ -2703,8 +2801,20 @@ const server = createServer(async (req, res) => {
       return send(res, 200, { main: main.view.id, thread: thread.view.id });
     }
     // 測試用：排程頁收到的 body；替第一段閒置的對話加兩個稍後喚醒與一個喚醒開始的回合
+    if (url.pathname === "/__e2e/flow-edited") {
+      agentEdits();
+      const summary = 'main asks to change the flow "標準開發"; LOOSENS: adds the agent auto-1; changes your step "你確認"; reason: 上線前要先部署到測試環境\nadded step "部署" by auto-1:\n> 部署到測試環境\nstep "你確認" does something else:\n> 看測試環境\nconnected "委員會" → "部署" on "通過"';
+      state.approvals = [{ id: 91, action: "edit flow", agent: "main", task_id: 0, summary, status: "pending", created: isoNow(-1), expires: isoNow(60) }, ...state.approvals.filter((a) => a.id !== 91)];
+      return send(res, 200, {});
+    }
     if (url.pathname === "/__e2e/flow-calls") return send(res, 200, state.flowCalls);
     if (url.pathname === "/__e2e/schedule-calls") return send(res, 200, state.scheduleCalls);
+    if (url.pathname === "/__e2e/jobs") {
+      state.jobs = url.searchParams.has("set") ? structuredClone(JOBS) : [];
+      state.jobsFail = url.searchParams.has("fail");
+      state.jobStuck = Number(url.searchParams.get("stuck") ?? 0);
+      return send(res, 200, { id: state.chats.find((x) => x.view.state === "idle" && !x.view.parent).view.id });
+    }
     if (url.pathname === "/__e2e/wakes") {
       const c = state.chats.find((x) => x.view.state === "idle" && !x.view.parent);
       if (!c) return send(res, 409, { error: "no idle chat" });
@@ -2755,9 +2865,11 @@ const server = createServer(async (req, res) => {
       state.build = "0123456789abcdef";
       state.browserTab = null;
       state.browserHeld = false;
+      Object.assign(state, { jobs: [], jobsFail: false, jobStuck: 0 });
       state.drafts = initialDrafts();
       state.schedules = initialSchedules();
       state.flows = initialFlows();
+      state.flowOld = [];
       state.flowRuns = [];
       state.flowCalls = [];
       state.ssh = [];
@@ -2953,6 +3065,12 @@ const server = createServer(async (req, res) => {
           ...state.approvals,
           ...Array.from({ length: many }, (_, i) => ({ id: 100 + i, action: "package", agent: "main", task_id: 0, summary: `main asks to allow the npm package pkg-${i} in the default environment; reason: x`, status: "pending", created: isoNow(-1), expires: isoNow(60 + i) })),
         ];
+      // ?packages=1：push 改到有問題的套件、請求一個 AGPL 套件
+      if (url.searchParams.get("packages") === "1") {
+        const { summary } = JSON.parse(await readFile(new URL("../tests/fixtures/approvals.json", import.meta.url), "utf8")).find((x) => x.summary.startsWith("PACKAGES: NEEDS APPROVAL"));
+        const base = { agent: "main", task_id: 0, status: "pending", created: isoNow(-1), expires: isoNow(60) };
+        state.approvals = [{ id: 40, action: "push ci", summary, ...base }, { id: 41, action: "package", summary: "main asks to allow the npm package left-pad in the web environment; reason: 補空白", ...base }];
+      }
       // ?reply=1：agent 以 propose_reply 提出的回覆
       if (url.searchParams.get("reply") === "1") state.approvals = [...state.approvals.filter((a) => a.id !== 30), { id: 30, action: "reply", agent: "main", task_id: 12, summary: "main proposes a reply on group/app!34", status: "pending", created: isoNow(-1), expires: isoNow(60) }];
       // ?long=1：摘要沒有列出全部的留言

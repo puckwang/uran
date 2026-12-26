@@ -2,10 +2,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
-import type { AgentView, FlowDef, FlowList, FlowRunDetail, FlowView } from "../api/types";
+import type { AgentView, FlowDef, FlowList, FlowRunDetail, FlowVersion, FlowView } from "../api/types";
 import { AddDialog, type Errors } from "../components/AddDialog";
 import { FlowCanvas, FlowThumb, type Picked } from "../components/FlowCanvas";
-import { EdgeEditor, FlowSettings, Jump, NodeEditor, StepHistory, type RunAct } from "../components/FlowPanel";
+import { EdgeEditor, FlowSettings, Jump, NodeEditor, StepHistory, Versions, type RunAct } from "../components/FlowPanel";
 import { Icon } from "../components/Icon";
 import { POLL } from "../components/OverviewContext";
 import { Splitter } from "../components/Splitter";
@@ -148,6 +148,7 @@ function Editor({ from, agents, onSaved }: { from: Source; agents: string[]; onS
   useUnsaved(dirty ? 1 : 0);
   const problem = checkFlow(def);
   const nameError = checkLabel(name);
+  const versions = useApi<FlowVersion[]>(first.id === null ? null : `/api/flows/versions?id=${first.id}`);
   const latest = useRef({ name, def });
   latest.current = { name, def };
   const save = async () => {
@@ -161,17 +162,33 @@ function Editor({ from, agents, onSaved }: { from: Source; agents: string[]; onS
         return;
       }
       setFirst({ ...saved, ...next });
+      versions.reload();
       // 儲存中又改過的不蓋掉
       setName((s) => (s === name ? next.name : s));
       setDef((d) => (d === def ? next.def : d));
     }, "已儲存");
   };
+  const restore = (v: FlowVersion) =>
+    act.run(async () => {
+      await api("/api/flows/restore", { method: "POST", body: { id: first.id, rev: first.rev, to: v.rev } });
+      const now = await api<FlowView>(`/api/flows/flow?id=${first.id}`);
+      onSaved();
+      versions.reload();
+      setFirst(now);
+      setName(now.name);
+      setDef(now.def);
+    }, `已還原到 ${shortTime(v.saved_ms, Date.now())} 的版本`);
   return (
     <Workbench
       def={def}
       onChange={setDef}
       agents={agents}
-      settings={<FlowSettings def={def} onChange={setDef} name={name} onName={setName} nameError={name === "" ? null : nameError} />}
+      settings={
+        <>
+          <FlowSettings def={def} onChange={setDef} name={name} onName={setName} nameError={name === "" ? null : nameError} />
+          <Versions list={versions.data ?? []} busy={act.busy} dirty={dirty} onRestore={(v) => void restore(v)} />
+        </>
+      }
       problem={problem}
       error={act.error}
       onCloseError={() => act.setError(null)}
@@ -318,7 +335,7 @@ function Run({ id, agents }: { id: number; agents: string[] }) {
       reload();
       return ok;
     });
-  if (editing) return <RunEditor run={data} agents={agents} error={act.error} busy={act.busy} onCloseError={() => act.setError(null)} onCancel={() => setEditing(false)} onSave={(def) => void send({ action: "edit", def }, "已套用到這次執行").then((ok) => ok && setEditing(false))} />;
+  if (editing) return <RunEditor run={data} agents={agents} error={act.error} busy={act.busy} onCloseError={() => act.setError(null)} onCancel={() => setEditing(false)} onSave={(def, rev) => void send({ action: "edit", def, rev }, "已套用到這次執行").then((ok) => ok && setEditing(false))} />;
   const state = runState(data.run.status);
   const over = data.run.status === "done";
   const node = picked !== null && "node" in picked ? data.def.nodes.find((n) => n.id === picked.node) : undefined;
@@ -362,8 +379,8 @@ function Run({ id, agents }: { id: number; agents: string[] }) {
   );
 }
 
-function RunEditor({ run, agents, error, busy, onCloseError, onCancel, onSave }: { run: FlowRunDetail; agents: string[]; error: string | null; busy: boolean; onCloseError: () => void; onCancel: () => void; onSave: (d: FlowDef) => void }) {
-  const [first] = useState(run.def);
+function RunEditor({ run, agents, error, busy, onCloseError, onCancel, onSave }: { run: FlowRunDetail; agents: string[]; error: string | null; busy: boolean; onCloseError: () => void; onCancel: () => void; onSave: (d: FlowDef, rev: string) => void }) {
+  const [{ def: first, rev }] = useState(run);
   const [def, setDef] = useState(first);
   const dirty = JSON.stringify(def) !== JSON.stringify(first);
   useUnsaved(dirty ? 1 : 0);
@@ -381,7 +398,7 @@ function RunEditor({ run, agents, error, busy, onCloseError, onCancel, onSave }:
       title={<h2>修改這次的流程</h2>}
       buttons={
         <>
-          <Btn primary paused={busy} disabled={!dirty || problem !== null} onClick={() => onSave(defBody(def))}>
+          <Btn primary paused={busy} disabled={!dirty || problem !== null} onClick={() => onSave(defBody(def), rev)}>
             套用
           </Btn>
           <Btn onClick={onCancel}>取消</Btn>

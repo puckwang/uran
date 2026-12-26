@@ -137,6 +137,12 @@ pub struct FlowNode {
     pub all: bool,
     /// 再做一次時用新的對話
     pub fresh: bool,
+    /// 這一步的 Agent 可以改流程 (`edit_flow`)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edits: bool,
+    /// `text` 是哪個 Agent 改的；你寫的為 None。由 core 設定，送來的不採用
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<Name>,
     pub x: i32,
     pub y: i32,
 }
@@ -280,6 +286,9 @@ fn check_node(n: &FlowNode) -> Result<(), String> {
     if n.human() && !n.outcomes.is_empty() {
         return bad("your own step has fixed results");
     }
+    if n.human() && n.edits {
+        return bad("only a step done by agents can change the flow");
+    }
     // 數票只分得出兩種結果
     let votes = n.agents.len() > 1 && !n.outcomes.is_empty();
     match n.need {
@@ -372,6 +381,8 @@ pub enum FlowDo {
     /// 改這一次的流程
     Edit {
         def: FlowDef,
+        /// [`RunDetail::rev`]：讀到之後改過時拒絕
+        rev: Key,
     },
 }
 
@@ -413,6 +424,29 @@ pub struct FlowView {
 pub struct FlowSaved {
     pub id: u64,
     pub rev: u64,
+}
+
+/// `flows.restore`：把流程換回第 `to` 版；`rev` 是讀到時的
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FlowRestore {
+    pub id: Id,
+    pub rev: Id,
+    pub to: Id,
+}
+
+/// 流程的一版
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FlowVersion {
+    pub rev: u64,
+    pub name: String,
+    pub saved_ms: i64,
+    /// 哪個 Agent 改的；你改的為 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// 和留著的前一版差在哪裡；最舊的一版為空
+    pub changes: Vec<String>,
 }
 
 /// 一次執行的摘要
@@ -489,6 +523,8 @@ pub struct RunDetail {
     pub run: RunView,
     /// 這一次的流程 ([`FlowView::def`])
     pub def: Value,
+    /// 流程內容的指紋
+    pub rev: String,
     pub steps: Vec<StepView>,
     /// 走到結束的步驟
     pub ended: Vec<String>,
@@ -525,6 +561,10 @@ mod tests {
         check(&v).unwrap();
         let d: FlowDef = serde_json::from_value(v.clone()).unwrap();
         assert_eq!(serde_json::to_value(&d).unwrap(), v);
+        let mut v = looped();
+        (v["nodes"][0]["edits"], v["nodes"][0]["by"]) = (json!(true), json!("a"));
+        let d: FlowDef = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&d).unwrap(), v);
     }
 
     #[test]
@@ -551,6 +591,7 @@ mod tests {
             (|v| v["nodes"][2]["agents"] = json!(["a", "a"]), "same agent twice"),
             (|v| v["nodes"][0]["outcomes"] = json!(["one"]), "none or 2"),
             (|v| v["nodes"][3]["outcomes"] = json!(["a", "b"]), "fixed results"),
+            (|v| v["nodes"][3]["edits"] = json!(true), "done by agents"),
             (|v| v["nodes"][0]["text"] = json!("  "), "say what to do"),
             (|v| v["nodes"][0]["x"] = json!(10_001), "too far"),
             (|v| v["nodes"][0]["x"] = json!(-10_001), "too far"),
@@ -587,6 +628,8 @@ mod tests {
             |v| v["nodes"][0]["text"] = json!("x".repeat(4097)),
             |v| v["nodes"][0]["text"] = json!("a\u{200b}b"),
             |v| v["nodes"][0]["approve"] = json!(true),
+            |v| v["nodes"][0]["edits"] = json!("true"),
+            |v| v["nodes"][0]["by"] = json!("../a"),
             |v| v["human"] = json!(false),
             |v| v["max_runs"] = json!(256),
             |v| v["edges"][0]["to"] = json!("END"),

@@ -37,6 +37,45 @@ impl<'de> Deserialize<'de> for Name {
     }
 }
 
+/// HTTPS 轉送的名稱 (`https://<名稱>.localhost:<web.dev_port>`)：DNS 的一層，1 到 63 個小寫英數與 `-`，頭尾不是 `-`；
+/// 不收 punycode (`xn--`)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct HttpsName(String);
+
+impl HttpsName {
+    pub fn parse(s: &str) -> Result<Self, Invalid> {
+        let ok = (1..=63).contains(&s.len())
+            && s.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+            && !s.starts_with('-')
+            && !s.ends_with('-')
+            && !s.starts_with("xn--");
+        if ok {
+            Ok(Self(s.to_string()))
+        } else {
+            Err(Invalid {
+                field: "https name",
+                reason: "must be 1 to 63 of a-z, 0-9 and -, without - at either end",
+            })
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for HttpsName {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        HttpsName::parse(&String::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
+
+/// 有給就要是名稱 (`null` 不等於省略：拒絕)
+fn some_https<'de, D: Deserializer<'de>>(d: D) -> Result<Option<HttpsName>, D::Error> {
+    HttpsName::deserialize(d).map(Some)
+}
+
 /// claude 的模型名稱或別名 ([`model_ok`])
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
@@ -885,6 +924,9 @@ pub struct AgentSave {
     /// 可以把檔案交給哪些 Agent；省略為保留原值 (新建時為不能交接)，`["*"]` 為全部
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub handoff_to: Option<Coordinates>,
+    /// 可以使用的 MCP Server (所在 Environment 的)；省略為保留原值 (新建、換 Environment 時為不能使用)
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<crate::mcp_servers::McpNames>,
     /// 工作模式 ([`MODES`])；省略為保留原值 (新建時為只有對話)
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub modes: Option<Modes>,
@@ -1378,6 +1420,9 @@ pub struct ForwardStart {
     /// 永久轉送 (寫入 Environment 的 `forwards`，重啟後恢復；`minutes` 不用)
     #[serde(default)]
     pub permanent: bool,
+    /// 改以 `https://<名稱>.localhost:<web.dev_port>` 開啟：不佔用主機的其他 port，不可同時給 `host_port`
+    #[serde(default, deserialize_with = "some_https", skip_serializing_if = "Option::is_none")]
+    pub https: Option<HttpsName>,
 }
 
 impl ForwardStart {
@@ -1416,6 +1461,9 @@ pub struct ForwardStop {
     /// 停止永久轉送 (從設定移除)；省略時只停止暫時轉送
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub permanent: bool,
+    /// HTTPS 轉送以名稱辨識 (都在同一個主機 port)；省略時是以主機 port 開啟的轉送
+    #[serde(default, deserialize_with = "some_https", skip_serializing_if = "Option::is_none")]
+    pub https: Option<HttpsName>,
 }
 
 /// 有給就要是名稱 (`null` 不等於省略：拒絕)
@@ -1493,6 +1541,9 @@ pub struct AgentDetail {
     /// 可以把檔案交給哪些 Agent：空為不能交接，`["*"]` 為全部
     #[serde(default)]
     pub handoff_to: Vec<String>,
+    /// 可以使用的 MCP Server：空為不能使用
+    #[serde(default)]
+    pub mcp: Vec<String>,
     /// 工作模式 ([`MODES`])；空為只有對話
     #[serde(default)]
     pub modes: Vec<String>,
@@ -1656,12 +1707,14 @@ pub struct EnvironmentView {
     pub effective_domains: u32,
     pub effective_packages: u32,
     pub agents: Vec<String>,
-    /// 永久轉送的 port
+    /// 永久轉送的 port (HTTPS 的見 `forward.list`)
     pub forwards: Vec<u16>,
     /// SSH 金鑰 (以 `ssh.add`、`ssh.remove` 或 `uran ssh` 變更)
     pub ssh: Vec<crate::ssh::SshKeyView>,
     /// 給 agent 的 secret，不含值 (以 `env_secrets.set`、`env_secrets.unset` 或 `uran env secret` 變更)
     pub secrets: Vec<crate::env_secrets::EnvSecretView>,
+    /// 可接的 MCP Server (以 `mcp.add`、`mcp.remove` 或 `uran env mcp` 變更)
+    pub mcp: Vec<crate::mcp_servers::McpServerView>,
     /// Environment 的 settings.json (與全域合併後成為容器內的 `~/.claude/settings.json`)
     pub settings: String,
     /// 「讓 Agent 修改 Claude 設定」：`pending_on`、`on`、`pending_off`、`review`；沒有時為 null
@@ -2232,9 +2285,12 @@ pub struct ForwardView {
     /// 轉送內建 PostgreSQL (`environment` 為空字串)
     #[serde(default)]
     pub db: bool,
-    /// 永久轉送還沒開始時，最近一次失敗的原因
+    /// 永久轉送還沒開始時，最近一次失敗的原因；HTTPS 轉送為還不能連線的原因
     #[serde(default)]
     pub error: Option<String>,
+    /// HTTPS 轉送的名稱：網址為 `https://<名稱>.localhost:<port>`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub https: Option<String>,
 }
 
 /// `forward.ports`：Environment 容器內正在 listen 的 TCP port
@@ -3041,10 +3097,22 @@ mod tests {
             r#"{"environment":"web","port":5173,"host_port":[8080],"minutes":30}"#,
             r#"{"environment":"web","port":5173,"host_port":8080,"host_port":8081,"minutes":30}"#,
             r#"{"environment":"web","port":5173,"host":"0.0.0.0","minutes":30}"#,
+            r#"{"environment":"web","port":5173,"https":null,"minutes":30}"#,
+            r#"{"environment":"web","port":5173,"https":"","minutes":30}"#,
+            r#"{"environment":"web","port":5173,"https":"App","minutes":30}"#,
+            r#"{"environment":"web","port":5173,"https":"a.b","minutes":30}"#,
+            r#"{"environment":"web","port":5173,"https":"-a","minutes":30}"#,
+            r#"{"environment":"web","port":5173,"https":"xn--a","minutes":30}"#,
+            r#"{"environment":"web","port":5173,"https":"a:80","minutes":30}"#,
+            r#"{"environment":"web","port":5173,"https":true,"minutes":30}"#,
+            r#"{"environment":"web","port":5173,"https":"a","https":"b","minutes":30}"#,
             r#"{"environment":"web","port":5173,"host_port":8080,"container":"uran-agent","minutes":30}"#,
         ] {
             assert!(crate::json::parse::<ForwardStart>(bad.as_bytes()).is_err(), "{bad}");
         }
+        let a = de::<ForwardStart>(r#"{"environment":"web","port":5173,"https":"my-app2","minutes":30}"#).unwrap();
+        assert_eq!(a.https.as_ref().map(HttpsName::as_str), Some("my-app2"));
+        assert!(HttpsName::parse(&"a".repeat(63)).is_ok() && HttpsName::parse(&"a".repeat(64)).is_err());
         // 停止：主機 port 與對象 (Environment；省略時為資料庫)
         let s = de::<ForwardStop>(r#"{"port":15173,"environment":"web"}"#).unwrap();
         assert_eq!((s.port, s.environment.as_ref().map(Name::as_str)), (15173, Some("web")));
@@ -3064,6 +3132,8 @@ mod tests {
             r#"{"port":15173,"environment":"../web"}"#,
             r#"{"port":15173,"environment":"Web"}"#,
             r#"{"port":15173,"environment":null}"#,
+            r#"{"port":1782,"environment":"web","https":null}"#,
+            r#"{"port":1782,"environment":"web","https":"../app"}"#,
             r#"{"port":15173,"environment":"web","container_port":5173}"#,
             r#"{"port":15173,"environment":"web","environment":"api"}"#,
         ] {

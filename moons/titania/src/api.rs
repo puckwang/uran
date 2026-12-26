@@ -23,6 +23,7 @@ use uran_web_proto::admin::{
 use uran_web_proto::dashboard::{DashboardView, QuotaView};
 use uran_web_proto::env_secrets::{EnvSecretSet, check_name};
 use uran_web_proto::lobby;
+use uran_web_proto::mcp_servers::{self, McpAdd};
 use uran_web_proto::registry::UpstreamView;
 use uran_web_proto::review::{
     ApprovalFull, DraftDelete, DraftIds, DraftList, DraftPublish, KeyWarning, Published, ReplyText, ReplyView,
@@ -35,7 +36,8 @@ use uran_web_proto::usage::{UsageArgs, UsageSessionArgs, UsageSessionView, Usage
 use uran_web_proto::wire::{
     AUDIT_PAGE_SIZES, AddTask, AgentView, ApprovalView, AuditEntry, AuditPage, AuditQuery, AuditSource, ById, Created,
     Decide, Empty, Id, LearnReview, ListArgs, NetworkAllow, NetworkEntry, NetworkPause, NetworkRemove, NetworkRemoved,
-    Op, Package, PackageEntry, PackagesRemove, Query, SecretView, StatusView, TaskListArgs, TaskView, VersionView,
+    Op, Package, PackageEntry, PackageInfo, PackagesRemove, Query, SecretView, StatusView, TaskListArgs, TaskView,
+    VersionView,
 };
 use uran_web_proto::{Ecosystem, Invalid, Password, TaskBody, TaskTitle, Username, domain, json as pjson, text};
 
@@ -914,15 +916,23 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             let raw: RawNetworkPause = try_parse!(structure(body));
             // 清單上的原樣 (同移除)；是否在清單上由 core 確認
             let args: NetworkPause = try_parse!(typed(json!({"domain": raw.domain, "paused": raw.paused}), "domain"));
-            write_op!(Op::NetworkPause(args))
+            let r = core.call::<NetworkRemoved>(user, Op::NetworkPause(args)).await;
+            app.invalidate_overview();
+            match r {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
         }
         Route::Packages => list!(PackageEntry, Op::PackagesList(Empty {})),
-        Route::PackagesAllow => {
+        Route::PackagesAllow | Route::PackagesInfo => {
             let raw: RawPackage = try_parse!(structure(body));
             try_parse!(typed::<Ecosystem>(json!(raw.ecosystem), "ecosystem"));
             let args: Package = try_parse!(typed(json!({"ecosystem": raw.ecosystem, "name": raw.name}), "name"));
             if let Err(reason) = domain::parse_package(args.ecosystem, &args.name) {
                 return invalid(Invalid { field: "name", reason });
+            }
+            if route == Route::PackagesInfo {
+                return view!(PackageInfo, Op::PackagesInfo(args));
             }
             write_op!(Op::PackagesAllow(args))
         }
@@ -1125,6 +1135,8 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         // 值只在這個請求的記憶體中：不記錄、不回傳
         Route::EnvSecretsSet => write_op!(Op::EnvSecretsSet(try_parse!(env_secret_set(body)))),
         Route::EnvSecretsUnset => write_op!(Op::EnvSecretsUnset(try_parse!(structure(body)))),
+        Route::McpAdd => write_op!(Op::McpAdd(try_parse!(mcp_add(body)))),
+        Route::McpRemove => write_op!(Op::McpRemove(try_parse!(structure(body)))),
         Route::EnvClaudeSave => {
             let args: ag::EnvClaudeSet = try_parse!(structure(body));
             match core.call::<ag::ClaudeSaved>(user, Op::EnvClaudeSet(args)).await {
@@ -1347,6 +1359,25 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             ));
             view!(chats::ImagePart, Op::ChatsImage(args))
         }
+        Route::ChatsJobs => {
+            let args: chats::ChatById = try_parse!(query_args(
+                json!({"id": "00000000-0000-4000-8000-000000000000"}),
+                &[("id", json!(param(q, "id")))]
+            ));
+            view!(chats::ChatJobs, Op::ChatsJobs(args))
+        }
+        Route::ChatsJobLog => {
+            let args: chats::ChatJobRead = try_parse!(query_args(
+                json!({"id": "00000000-0000-4000-8000-000000000000", "name": "x", "lines": 1}),
+                &[
+                    ("id", json!(param(q, "id"))),
+                    ("name", json!(param(q, "name"))),
+                    ("lines", num(q, "lines"))
+                ]
+            ));
+            view!(chats::ChatJobLog, Op::ChatsJobLog(args))
+        }
+        Route::ChatsJobStop => write_op!(Op::ChatsJobStop(try_parse!(structure(body)))),
         Route::ChatsBrowser => {
             let args: chats::BrowserRead = try_parse!(optional_args(
                 json!({"id": "00000000-0000-4000-8000-000000000000", "after": 1}),
@@ -1431,6 +1462,14 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             view!(flows::FlowSaved, Op::FlowsSave(args))
         }
         Route::FlowsRemove => write_op!(Op::FlowsRemove(try_parse!(structure(body)))),
+        Route::FlowsVersions => {
+            let args: flows::FlowById = try_parse!(query_args(json!({"id": 1}), &[("id", num(q, "id"))]));
+            list!(flows::FlowVersion, Op::FlowsVersions(args))
+        }
+        Route::FlowsRestore => {
+            let args: flows::FlowRestore = try_parse!(structure(body));
+            view!(flows::FlowSaved, Op::FlowsRestore(args))
+        }
         Route::FlowsStart => {
             let args: flows::FlowStart = try_parse!(structure(body));
             view!(Created, Op::FlowsStart(args))
@@ -1800,6 +1839,24 @@ fn env_secret_set(body: &[u8]) -> Result<EnvSecretSet, Invalid> {
         let name = structure::<Named>(body).ok();
         match name.map(|n| check_name(&n.name)) {
             Some(Err(reason)) => Invalid { field: "name", reason },
+            _ => e,
+        }
+    })
+}
+
+/// 格式不符時指出是哪一欄 (名稱、網址) 與原因；接受與否仍以嚴格解析為準。錯誤不含輸入的內容
+fn mcp_add(body: &[u8]) -> Result<McpAdd, Invalid> {
+    #[derive(Deserialize)]
+    struct Fields {
+        name: String,
+        url: String,
+    }
+    structure(body).map_err(|e| {
+        let Ok(f) = structure::<Fields>(body) else { return e };
+        let bad = |field, reason| Invalid { field, reason };
+        match (mcp_servers::check_name(&f.name), mcp_servers::parse_url(&f.url)) {
+            (Err(why), _) => bad("name", why),
+            (_, Err(why)) => bad("url", why),
             _ => e,
         }
     })

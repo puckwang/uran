@@ -1,99 +1,239 @@
 #!/usr/bin/env python3
-"""uran：把 tool 結果中的 secret 換成 `[secret:<名稱>]`，再交給模型 (PostToolUse；以 `python3 -I` 執行)。
+"""uran：把 tool 結果中的 secret 換成 `[secret:<名稱>]`，再交給模型 (以 `python3 -I` 執行)。
 
-比對這個 Environment 給 agent 的 secret (`URAN_SECRETS` 列出環境變數的名稱) 與容器內的登入 token：原文、base64、hex、
-URL 與 JSON 的寫法。指令失敗 (PostToolUseFailure) 時 Claude Code 不接受替換，只能提醒 agent 不要引用。
+- 沒有參數：PostToolUse 的 hook。指令失敗 (PostToolUseFailure) 時 Claude Code 不接受替換，只能提醒 agent 不要引用
+- 有參數 (指令、原本的 LC_CTYPE)：由 `mask-shell` 呼叫，執行這串 shell 指令，輸出換掉後才交給 Claude Code，失敗的指令也遮得到
 
-防不小心外流：agent 可以把值拆開、反轉或加密後再印出，也可以直接送出去 (docs/security.md)。
-出錯時不輸出，模型會看到原來的結果。
+比對這個 Environment 給 agent 的 secret (`URAN_SECRETS` 列出環境變數的名稱) 與容器內的登入 token：
+
+- 整串的值：每個符號可以是 URL、JSON、HTML、shell 的寫法
+- 編碼：hex、base64、base32、碼位清單等，忽略中間的空白、換行與標點
+- 像亂數的 token 另外比對片段 (連續 8 個英數字)、大小寫、反轉與 ROT13；連線字串、一般密碼的片段是常見的字，只比對整串
+
+防不小心外流：agent 可以把值加密後再印出，也可以直接送出去 (docs/security.md)。
+hook 出錯時不輸出，模型會看到原來的結果。
 """
 
 import base64
+import codecs
+import html
 import json
 import os
 import re
+import select
+import signal
+import subprocess
 import sys
+import time
 
 TOKENS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "GITHUB_TOKEN")
 # 同 core 的 MIN_SECRET_LEN：更短的會誤中一般文字
 MIN_LEN = 8
-BREAKS = re.compile(r"[\r\n]+")
+# 片段的長度，也是查表的長度
+SEED = 8
+# 命中後，同一個值的下一段最多隔幾個英數字 (`xxd`、`od` 每行的位址)
+NEAR = 40
+# 公開的前綴與 JWT 的 header、內容：文件與別的 token 也有，不算片段
+PUBLIC = re.compile(
+    r"sk-ant-(?:[a-z]+\d\d-)?|github_pat_|gh[pousr]_|glpat-|xox[a-z]-|sntry[a-z]_|sk-(?:proj-)?|npm_|AKIA"
+    r"|eyJ[\w-]+\.[\w-]+\."
+)
+SEPARATORS = re.compile(r"[^A-Za-z0-9]+")
+EDGE = re.compile(r"[\r\n]*(?:[A-Za-z0-9+/_-]{1,2}={1,2}|[A-Za-z0-9+/_-])")
 
 
-def needles(value):
-    """(要找的文字, 是不是編碼)：編碼的可能被 `base64`、`xxd` 折成多行，hex 不分大小寫"""
-    raw = value.encode()
-    yield value, False
-    yield json.dumps(value)[1:-1], False
-    yield raw.hex(), True
-    # 值在一段文字的中間 (例如 `user:token`)：依前面的長度有 3 種寫法，去掉頭尾會受鄰近文字影響的字元
+def compact(text):
+    return SEPARATORS.sub("", text)
+
+
+def switches(text):
+    """相鄰字元在大寫、小寫、數字之間換了幾次"""
+    kinds = ["d" if c.isdigit() else "u" if c.isupper() else "l" for c in text]
+    return sum(a != b for a, b in zip(kinds, kinds[1:]))
+
+
+def is_token(value):
+    """像亂數產生的 token：沒有空白，字母與數字交錯。連線字串不算"""
+    text = compact(PUBLIC.sub("", value, count=1))
+    return (
+        re.search(r"[\s;]|://", value) is None
+        and len(text) >= 16
+        and any(c.isdigit() for c in text)
+        and switches(text) >= len(text) / 5
+    )
+
+
+def is_random(text):
+    """片段像亂數，不是一般的單字或數字"""
+    return switches(text) >= (1 if any(c.isdigit() for c in text) else 3)
+
+
+def base64_forms(raw):
+    """值在一段文字的中間時 (例如 `user:token`)，依前面的長度有 3 種寫法；去掉頭尾會受鄰近文字影響的字元"""
     for shift, skip in ((0, 0), (1, 2), (2, 3)):
         text = base64.b64encode(b"\0" * shift + raw).decode()
-        text = text[skip : (shift + len(raw)) * 8 // 6]
-        yield text, True
-        yield text.replace("+", "-").replace("/", "_"), True
+        yield text[skip : (shift + len(raw)) * 8 // 6], shift > 0, (shift + len(raw)) % 3 > 0
 
 
-def url_form(value):
-    """URL 的寫法：各工具編碼的字元與大小寫不同 (`encodeURIComponent` 不編 `!`，`quote` 不編 `/`)，每個符號兩種都認"""
-    return re.compile("".join(c if c.isalnum() else f"(?:{re.escape(c)}|(?i:%{ord(c):02x}))" for c in value))
+def forms(value):
+    """(只留英數字的寫法, 至少要連續幾個字元, 是不是 base64 (頭, 尾) 另有一個混到鄰近文字的字元)"""
+    raw = value.encode()
+    token = is_token(value)
+    no = (False, False)
+    if token:
+        text = compact(PUBLIC.sub("", value, count=1))
+        for t in (text, text.upper(), text.lower(), text[::-1], codecs.encode(text, "rot13")):
+            yield t, SEED, no
+    out = []
+    pairs = [f"{b:02x}" for b in raw]
+    for hexes in (pairs, [p.upper() for p in pairs]):
+        out += [("".join(hexes), 16, no), ("".join("x" + p for p in hexes), 24, no)]
+        out += [("".join("0x" + p for p in hexes), 32, no), ("".join("u00" + p for p in hexes), 40, no)]
+    # `od -x` 每兩個 byte 對調
+    for start in (0, 1):
+        swapped = [b + a for a, b in zip(pairs[start::2], pairs[start + 1 :: 2])]
+        out.append(("".join(swapped), 16, no))
+    out.append(("".join(map(str, raw)), 18, no))
+    out.append(("".join(f"{b:03o}" for b in raw), 24, no))
+    for text, head, tail in base64_forms(raw):
+        out.append((compact(text), 11, (head, tail)))
+        out += [(compact(t), 15, (h, e)) for t, h, e in base64_forms(text.encode())]
+    if token:
+        out += [(compact(t), 11, (h, e)) for t, h, e in base64_forms(raw[::-1])]
+    for shift in range(5):
+        text = base64.b32encode(b"\0" * shift + raw).decode()
+        out.append((text[-(-shift * 8 // 5) : (shift + len(raw)) * 8 // 5], 13, no))
+    for text, least, edges in out:
+        yield text, least if token else len(text), edges
 
 
-def patterns(name, value, texts):
-    """在 `texts` 中出現的寫法 → 比對用的 regex"""
-    percent = [t for t in texts[False] if "%" in t]
-    if percent and not value.isalnum():
-        pattern = url_form(value)
-        if any(pattern.search(t) for t in percent):
-            yield len(value), pattern, name
-    for needle, encoded in dict.fromkeys(needles(value)):
-        is_hex = encoded and needle == value.encode().hex()
-        hit = any(needle in (t.lower() if is_hex else t) for t in texts[encoded])
-        if hit:
-            gap = r"[\r\n]*" if encoded else ""
-            yield len(needle), re.compile(gap.join(map(re.escape, needle)), re.I if is_hex else 0), name
+def whole(value):
+    """整串的值：符號可以是 URL (各工具編碼的字元與大小寫不同)、JSON、HTML 或 shell 的寫法"""
+
+    def symbol(c):
+        ways = [r"\\*" + re.escape(c), re.escape(html.escape(c))]
+        if (escaped := json.dumps(c)[1:-1]) != c:
+            ways.append(r"\\+" + re.escape(escaped[1:]))
+        ways.append("(?i:" + "".join(f"%{b:02x}" for b in c.encode()) + ")")
+        ways.append(rf"(?i:\\+u{ord(c):04x}|&\#(?:0*{ord(c)}|x0*{ord(c):x});)")
+        return "(?:" + "|".join(dict.fromkeys(ways)) + ")"
+
+    return re.compile("".join(c if c.isalnum() and c.isascii() else symbol(c) for c in value))
 
 
-def strings(value):
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, dict):
-        for k, v in value.items():
-            yield k
-            yield from strings(v)
-    elif isinstance(value, list):
-        for v in value:
-            yield from strings(v)
+class Finder:
+    def __init__(self, secrets):
+        self.whole = []
+        self.seeds = {}
+        for name, value in secrets:
+            anchor = max(SEPARATORS.split(value), key=len)
+            self.whole.append((anchor, whole(value), name))
+            for text, least, edges in dict.fromkeys(forms(value)):
+                if len(text) < SEED or least > len(text):
+                    continue
+                form = (text, least, edges, name)
+                # 夠長的片段一定含有每隔這麼多個字元取的一段
+                for at in range(0, len(text) - SEED + 1, least - SEED + 1):
+                    seed = text[at : at + SEED]
+                    if least > SEED or is_random(seed):
+                        self.seeds.setdefault(seed, []).append((form, at))
+
+    def spans(self, text):
+        """`(頭, 尾, 名稱)`，依位置排列、不重疊"""
+        found = []
+        for anchor, pattern, name in self.whole:
+            if anchor in text:
+                found += [(*m.span(), name) for m in pattern.finditer(text)]
+        flat = compact(text)
+        # 先以集合比對有沒有命中：大部分的結果沒有，不必逐一找
+        grams = {flat[i : i + SEED] for i in range(len(flat) - SEED + 1)}
+        if not self.seeds.keys().isdisjoint(grams):
+            found += self.fragments(text, flat)
+        found.sort(key=lambda f: (f[0], -f[1]))
+        out = []
+        for start, end, name in found:
+            if out and start < out[-1][1]:
+                last = out[-1]
+                if end - start > last[1] - last[0]:
+                    last[2] = name
+                last[1] = max(last[1], end)
+            else:
+                out.append([start, end, name])
+        return out
+
+    def fragments(self, text, flat):
+        where = [m.start() for m in re.finditer(r"[A-Za-z0-9]", text)]
+        done = {}
+        i = 0
+        while i <= len(flat) - SEED:
+            for form, at in self.seeds.get(flat[i : i + SEED], ()):
+                # 同一種寫法已涵蓋這裡
+                if done.get(form, 0) >= i + SEED:
+                    continue
+                form_text, least, (head, tail), name = form
+                a, b, x, y = i, at, i + SEED, at + SEED
+                while a > 0 and b > 0 and flat[a - 1] == form_text[b - 1]:
+                    a, b = a - 1, b - 1
+                while x < len(flat) and y < len(form_text) and flat[x] == form_text[y]:
+                    x, y = x + 1, y + 1
+                if x - a < least:
+                    continue
+                # 不含下面跳過去找到的下一段：中間可能有另一份
+                done[form] = x
+                start, end = where[a], where[x - 1] + 1
+                if head and b == 0 and start > 0 and text[start - 1].isalnum():
+                    start -= 1
+                if tail and y == len(form_text) and (m := EDGE.match(text, end)):
+                    end = m.end()
+                yield start, end, name
+                # 值的下一段接在附近：`xxd` 的下一行、切成幾段印出
+                while 3 <= len(form_text) - y:
+                    rest = form_text[y:]
+                    n = min(4, len(rest))
+                    k = flat.find(rest[:n], x, x + NEAR + n)
+                    if k < 0:
+                        break
+                    x, y = k + n, y + n
+                    while x < len(flat) and y < len(form_text) and flat[x] == form_text[y]:
+                        x, y = x + 1, y + 1
+                    yield where[k], where[x - 1] + 1, name
+            i += 1
+
+    def mask(self, text, spans=None):
+        out, at = [], 0
+        for start, end, name in self.spans(text) if spans is None else spans:
+            out += [text[at:start], f"[secret:{name}]"]
+            at = end
+        return "".join(out) + text[at:]
 
 
-def masked(value, found):
-    if isinstance(value, str):
-        for _, pattern, name in found:
-            value = pattern.sub(f"[secret:{name}]", value)
-        return value
-    if isinstance(value, dict):
-        return {masked(k, found): masked(v, found) for k, v in value.items()}
-    if isinstance(value, list):
-        return [masked(v, found) for v in value]
-    return value
-
-
-def main():
-    event = json.load(sys.stdin)
-    failed = event["hook_event_name"] == "PostToolUseFailure"
-    result = event.get("error" if failed else "tool_response")
-    plain = list(strings(result))
-    texts = {False: plain, True: [BREAKS.sub("", t) for t in plain]}
-    found = []
+def secrets():
     for name in dict.fromkeys([*os.environ.get("URAN_SECRETS", "").split(","), *TOKENS]):
         value = os.environ.get(name, "")
         if len(value) >= MIN_LEN:
-            found.extend(patterns(name, value, texts))
+            yield name, value
+
+
+def masked(value, finder, names):
+    if isinstance(value, str):
+        spans = finder.spans(value)
+        names.update(dict.fromkeys(name for _, _, name in spans))
+        return finder.mask(value, spans)
+    if isinstance(value, dict):
+        return {masked(k, finder, names): masked(v, finder, names) for k, v in value.items()}
+    if isinstance(value, list):
+        return [masked(v, finder, names) for v in value]
+    return value
+
+
+def hook():
+    event = json.load(sys.stdin)
+    failed = event["hook_event_name"] == "PostToolUseFailure"
+    found = {}
+    result = masked(event.get("error" if failed else "tool_response"), Finder(secrets()), found)
     if not found:
         return
-    # 長的先換：一個值包含另一個時不會留下片段
-    found.sort(key=lambda f: -f[0])
-    names = ", ".join(f"${n}" for n in dict.fromkeys(name for _, _, name in found))
+    names = ", ".join(f"${n}" for n in found)
     out = {"hookEventName": event["hook_event_name"]}
     if failed:
         out["additionalContext"] = (
@@ -101,7 +241,7 @@ def main():
             f"comments; refer to the variable instead."
         )
     else:
-        out["updatedToolOutput"] = masked(result, found)
+        out["updatedToolOutput"] = result
         out["additionalContext"] = (
             f"uran: this result contained the value of {names}; it was replaced with [secret:<name>]. Use the variable "
             f"in commands. Do not write the [secret:<name>] marks back into files."
@@ -109,8 +249,110 @@ def main():
     print(json.dumps({"hookSpecificOutput": out}))
 
 
+# 沒有新的輸出多久就先交出去，一直有輸出時最多留多久；一次最多留多少、交出去時留多少給下一段比對
+IDLE = 0.05
+LATEST = 1.0
+HOLD = 256 * 1024
+KEEP = 8 * 1024
+
+
+def write_all(fd, data):
+    while data:
+        data = data[os.write(fd, data) :]
+
+
+class Stream:
+    def __init__(self, source, target, finder):
+        self.source, self.target, self.finder, self.held = source, target, finder, b""
+        self.since = 0.0
+
+    def read(self):
+        # 一次讀完 pipe 裡的 (容量 64 KiB)
+        data = os.read(self.source, 65536)
+        if not self.held:
+            self.since = time.monotonic()
+        self.held += data
+        if len(self.held) > HOLD:
+            self.flush(KEEP)
+        elif time.monotonic() - self.since > LATEST:
+            self.flush()
+        return bool(data)
+
+    def flush(self, keep=0):
+        if not self.held:
+            return
+        text = self.held.decode("utf-8", "surrogateescape")
+        cut = len(text) - keep
+        try:
+            spans = self.finder.spans(text)
+        except Exception:  # noqa: BLE001 — 只防不小心：不能因此看不到指令的輸出
+            spans = []
+        # 跨過切點的留到下一段
+        cut = min([cut, *(s for s, e, _ in spans if s < cut < e)])
+        out = self.finder.mask(text[:cut], [s for s in spans if s[1] <= cut])
+        self.held = text[cut:].encode("utf-8", "surrogateescape")
+        write_all(self.target, out.encode("utf-8", "surrogateescape"))
+
+
+def pump(streams, ended, flushed):
+    """轉送到所有持有輸出的程式都結束。`ended` 關閉表示指令結束：先交出目前的輸出，再關閉 `flushed` 通知可以離開；
+    指令留在背景的程式 (`server &`) 之後的輸出繼續轉送"""
+    open_streams = {s.source: s for s in streams}
+    while open_streams:
+        waiting = any(s.held for s in open_streams.values())
+        ready = select.select([*open_streams, *([ended] if ended else [])], [], [], IDLE if waiting else None)[0]
+        for fd in ready:
+            if fd != ended and not open_streams[fd].read():
+                open_streams.pop(fd).flush()
+        if ended in ready:
+            # 指令結束前寫的都在 pipe 裡，再讀一次就夠：背景的程式可能一直輸出，不能等到讀完
+            for fd in select.select([*open_streams], [], [], 0)[0]:
+                if not open_streams[fd].read():
+                    open_streams.pop(fd).flush()
+        if not ready or ended in ready:
+            for s in open_streams.values():
+                s.flush()
+        if ended in ready:
+            os.close(flushed)
+            ended = None
+
+
+def shell(command, locale):
+    os.environ.pop("LC_CTYPE", None)
+    if locale:
+        os.environ["LC_CTYPE"] = locale
+    finder = Finder(secrets())
+    same = os.path.sameopenfile(1, 2)
+    pipes = [os.pipe() for _ in range(1 if same else 2)]
+    ended, end = os.pipe()
+    flushed, done = os.pipe()
+    if os.fork() == 0:
+        # 由收到的 EOF 結束，不理會停止指令的 signal：才交得出停止前的輸出
+        for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(s, signal.SIG_IGN)
+        for fd in [w for _, w in pipes] + [end, flushed]:
+            os.close(fd)
+        os.close(0)
+        try:
+            pump([Stream(r, i + 1, finder) for i, (r, _) in enumerate(pipes)], ended, done)
+        finally:
+            os._exit(0)
+    for fd in [r for r, _ in pipes] + [ended, done]:
+        os.close(fd)
+    child = subprocess.Popen(["/bin/bash", "-c", command], stdout=pipes[0][1], stderr=pipes[-1][1])
+    for _, w in pipes:
+        os.close(w)
+    code = child.wait()
+    os.close(end)
+    os.read(flushed, 1)
+    # 被 signal 停止時同 shell 的慣例
+    os._exit(code if code >= 0 else 128 - code)
+
+
 if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        shell(*sys.argv[1:])
     try:
-        main()
+        hook()
     except Exception:  # noqa: BLE001 — 只防不小心：不能讓 hook 的錯誤蓋掉 tool 的結果
         pass
