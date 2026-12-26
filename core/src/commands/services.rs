@@ -2809,7 +2809,7 @@ mod tests {
         let (_t, ctx) = idle_ctx();
         assert!(!in_use(&ctx, "idle-a", &e));
         let permanent = crate::agents::EnvironmentConfig {
-            forwards: vec![3000],
+            forwards: vec![3000.into()],
             ..Default::default()
         };
         assert!(in_use(&ctx, "idle-a", &permanent));

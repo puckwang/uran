@@ -156,6 +156,9 @@ struct ComponentArgs {
 #[serde(deny_unknown_fields)]
 struct ForwardArgs {
     port: u16,
+    /// 以 `https://<名稱>.localhost:<web.dev_port>` 開啟
+    #[serde(default)]
+    name: Option<String>,
     reason: String,
 }
 
@@ -4465,7 +4468,7 @@ pub const READ_MR_ACTION: &str = "read mr";
 pub const PACKAGE_ACTION: &str = "package";
 /// `request_component` 的核准 (detail：`<Environment> <種類>@<版本>`)
 pub const COMPONENT_ACTION: &str = "component";
-/// `request_forward` 的核准 (detail：`<Environment> <port>`)
+/// `request_forward` 的核准 (detail：`<Environment> <port>[ <HTTPS 名稱>]`)
 pub const FORWARD_ACTION: &str = "forward";
 /// `propose_setting` 的核准 (detail：JSON，見 [`super::uran_skill`])；一律由使用者決定
 pub const SETTING_ACTION: &str = "setting";
@@ -4718,16 +4721,32 @@ fn request_forward(
     }
     let reason = crate::tasks::clean_line(&a.reason, MAX_REASON, "reason")?;
     let cfg = env.config();
-    if a.port == cfg.web.port {
+    let https = a.name.as_deref();
+    if https.is_none() && a.port == cfg.web.port {
         return Err(Error::new(format!(
             "port {} is uran's WebUI port and cannot be forwarded",
             a.port
         )));
     }
+    if let Some(name) = https {
+        cfg.check_https_name(name)?;
+    }
+    // 使用者開啟的位址
+    let at = super::https_forward::address(&cfg, a.port, https);
     let env_name = env.request_environment(&cfg, agent, source)?;
-    if let Some((other, _)) = cfg.environments.iter().find(|(_, e)| e.forwards.contains(&a.port)) {
-        return Ok(if *other == env_name {
-            json!({"status": "forwarded", "message": format!("already forwarded to the host's 127.0.0.1:{}", a.port)})
+    let taken = cfg
+        .environments
+        .iter()
+        .flat_map(|(n, e)| e.forwards.iter().map(move |f| (n, f)))
+        .find(|(_, f)| match https {
+            Some(name) => f.host() == Some(name),
+            None => f.host().is_none() && f.port() == a.port,
+        });
+    if let Some((other, f)) = taken {
+        return Ok(if *other == env_name && f.port() == a.port {
+            json!({"status": "forwarded", "message": format!("already forwarded to the host's {at}")})
+        } else if let Some(name) = https {
+            return Err(Error::new(super::https_forward::used(name, f.port(), other)));
         } else {
             return Err(Error::new(format!(
                 "port {} is forwarded from another environment",
@@ -4736,11 +4755,16 @@ fn request_forward(
         });
     }
     // 套用時會被拒絕的 (已滿、與 db.forward 相同)：現在就說明，不讓使用者白核准
-    super::envs::add_forward(&mut cfg.clone(), &env_name, a.port)?;
+    super::envs::add_forward(&mut cfg.clone(), &env_name, a.port, https)?;
     let task = session_task(store, agent, session)?.unwrap_or(0);
-    let hash = payload_hash(&json!({"op": "request_forward", "agent": agent, "env": env_name, "port": a.port}));
-    let summary = approval_text::forward(agent, a.port, &env_name, &reason);
-    let detail = format!("{env_name} {}", a.port);
+    let mut payload = json!({"op": "request_forward", "agent": agent, "env": env_name, "port": a.port});
+    let mut detail = format!("{env_name} {}", a.port);
+    if let Some(name) = https {
+        payload["https"] = json!(name);
+        detail.push_str(&format!(" {name}"));
+    }
+    let hash = payload_hash(&payload);
+    let summary = approval_text::forward(agent, a.port, &env_name, &at, &reason);
     let ap = env.request_approval(store, task, agent, FORWARD_ACTION, &hash, &summary, &detail)?;
     let message = format!(
         "asked the user to approve (uran approval approve {ap}); once approved, the port is forwarded within 30 s"
@@ -4826,20 +4850,20 @@ pub fn wake_replies() {
 }
 
 /// 定期執行的 thread 的喚醒
-struct Wake(std::sync::Mutex<bool>, std::sync::Condvar);
+pub(super) struct Wake(std::sync::Mutex<bool>, std::sync::Condvar);
 
 impl Wake {
-    const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Wake(std::sync::Mutex::new(false), std::sync::Condvar::new())
     }
 
-    fn wake(&self) {
+    pub(super) fn wake(&self) {
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
         self.1.notify_all();
     }
 
     /// 等到被喚醒或 `max` 過去
-    fn wait(&self, max: Duration) {
+    pub(super) fn wait(&self, max: Duration) {
         let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let (mut g, _) = self
             .1
@@ -7597,6 +7621,8 @@ pub fn run(ctx: &Context) -> Result<()> {
                 APPLY_WAKE.wait(Duration::from_secs(30));
             }
         });
+        // HTTPS 轉送
+        scope.spawn(move || super::https_forward::serve(ctx));
         if let Some(link) = &link {
             scope.spawn(move || reconnect_forever("oberon", || oberon_session(ctx, env_ref, link)));
             // To-Do 與觸發 label 的輪詢：有 Agent 開了任務佇列才進行 (設定改變後最晚 POLL_SYNC 生效)
@@ -8250,6 +8276,8 @@ fn stamped_settings(cfg: &crate::config::Config) -> Result<Vec<u8>> {
         watch_wakes_per_day: crate::config::DEFAULT_WATCH_WAKES,
         chat_images: true,
         suggest_replies: true,
+        // HTTPS 轉送的 thread 自己重讀
+        dev_port: crate::config::DEFAULT_DEV_PORT,
         ..cfg.web.clone()
     };
     buf.extend_from_slice(toml::to_string(&web).map_err(|e| Error::new(e.to_string()))?.as_bytes());
@@ -14808,7 +14836,7 @@ mod tests {
             "other".into(),
             crate::agents::EnvironmentConfig {
                 slot: 1,
-                forwards: vec![3000],
+                forwards: vec![3000.into()],
                 ..Default::default()
             },
         );
@@ -14837,8 +14865,10 @@ mod tests {
             r["error"].as_str().unwrap().to_string()
         };
         let full = refused(&|c| {
-            c.environments.entry("default".into()).or_default().forwards =
-                (20000..).take(crate::agents::MAX_ENV_FORWARDS).collect();
+            c.environments.entry("default".into()).or_default().forwards = (20000..)
+                .take(crate::agents::MAX_ENV_FORWARDS)
+                .map(crate::agents::PermanentForward::Port)
+                .collect();
         });
         assert!(
             full.contains("(20000, 20001, ") && full.contains("stop one first"),
@@ -14873,6 +14903,49 @@ mod tests {
         let saved = crate::config::Config::load(&home).unwrap();
         assert_eq!(saved.environments["default"].forwards, [5173]);
         assert_eq!(saved.environments["other"].forwards, [3000]);
+    }
+
+    /// request_forward 的 `name`：核准內容含名稱與網址，與不帶名稱的是不同的核准；不合格、已被使用的名稱不建立核准
+    #[test]
+    fn https_forward_requests_name_the_address() {
+        let (_t, s) = store();
+        let mut cfg = crate::config::Config::default();
+        cfg.agents.insert("a".into(), agent_cfg());
+        cfg.web.hostname = "uran.localhost".into();
+        cfg.environments.entry("default".into()).or_default().forwards =
+            vec![crate::agents::PermanentForward::new(3000, Some("api"))];
+        let env = Env {
+            cfg_override: Some(Arc::new(cfg)),
+            ..Default::default()
+        };
+        let call = |args: Value| -> Value {
+            let line = json!({"id": 1, "op": "request_forward", "agent": "a", "args": args}).to_string();
+            serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap()
+        };
+        for bad in ["App", "a.b", "uran", "", "../a", "app 5173", "api"] {
+            let r = call(json!({"port": 5173, "name": bad, "reason": "x"}));
+            assert_eq!(r["ok"], false, "{bad:?}: {r}");
+        }
+        let r = call(json!({"port": 3000, "name": "api", "reason": "x"}));
+        assert!(
+            r["result"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("https://api.localhost:1782"),
+            "{r}"
+        );
+        let ask = |args| call(args)["result"]["pending_approval"].as_i64().unwrap();
+        let named = ask(json!({"port": 5173, "name": "app", "reason": "x"}));
+        assert_eq!(named, 1, "the refused requests left no approval");
+        let a = s.approval(named).unwrap().unwrap();
+        assert_eq!(a.detail, "default 5173 app");
+        assert!(
+            a.summary.contains("the host's https://app.localhost:1782 PERMANENTLY"),
+            "{}",
+            a.summary
+        );
+        assert_ne!(ask(json!({"port": 5173, "reason": "x"})), named);
+        assert_ne!(ask(json!({"port": 5173, "name": "app2", "reason": "x"})), named);
     }
 
     /// ask_human → 使用者回答 → Auto 直接 claim (不經 claim_task)：agent 從 list_tasks 拿到問答；

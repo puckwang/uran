@@ -1715,6 +1715,19 @@ pub fn live_sessions(state: &Path) -> usize {
     live_records(&state.join("sessions"))
 }
 
+/// `write_atomic` 在 1 分鐘內建立的暫存檔
+fn fresh(e: &std::fs::DirEntry) -> bool {
+    if !e.file_name().to_string_lossy().starts_with(".uran-") {
+        return false;
+    }
+    let age = e
+        .metadata()
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok());
+    age.is_some_and(|a| a < std::time::Duration::from_secs(60))
+}
+
 /// `dir` 中以 pid 命名、程序仍在執行的紀錄數；其他的清除
 pub(super) fn live_records(dir: &Path) -> usize {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -1724,6 +1737,8 @@ pub(super) fn live_records(dir: &Path) -> usize {
     for e in entries.flatten() {
         match e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) {
             Some(pid) if record_alive(&e.path(), pid) => alive += 1,
+            // 剛建立的暫存檔 (`write_atomic`)：另一個程序正在寫它的紀錄
+            None if fresh(&e) => {}
             _ => {
                 let _ = std::fs::remove_file(e.path());
             }

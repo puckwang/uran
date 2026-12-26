@@ -1000,6 +1000,8 @@ export interface ForwardView {
   db?: boolean;
   /** 還沒開始時，最近一次失敗的原因 */
   error?: string | null;
+  /** HTTPS 名稱：網址是 `https://<名稱>.localhost:<port>` (`port` 為 `web.dev_port`) */
+  https?: string | null;
 }
 
 /** POST /api/forwards/start */
@@ -1007,8 +1009,10 @@ export interface ForwardStart {
   environment: string;
   /** 容器內的 port */
   port: number;
-  /** 主機的 port (1024 以上；省略時同容器的 port；永久轉送不可指定) */
+  /** 主機的 port (1024 以上；省略時同容器的 port；永久轉送與 HTTPS 不可指定) */
   host_port?: number;
+  /** HTTPS 名稱 */
+  https?: string;
   minutes: number;
   permanent: boolean;
 }
@@ -1017,6 +1021,8 @@ export interface ForwardStart {
 export interface ForwardStop {
   port: number;
   environment?: string;
+  /** 停止 HTTPS 轉送：它的名稱 */
+  https?: string;
   /** 停止永久轉送 (從設定移除)；省略時只停止暫時轉送 */
   permanent?: true;
 }

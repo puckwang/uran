@@ -349,6 +349,7 @@ export const FORMS: Record<FormSection, Group[]> = {
       rows: [
         { key: "web.enabled", label: "啟用", kind: BOOL },
         { key: "web.port", label: "Port", kind: INT },
+        { key: "web.dev_port", label: "HTTPS 轉送的 port", kind: INT },
         { key: "web.hostname", label: "網域", kind: MONO },
         { key: "web.user", label: "帳號", kind: MONO },
         { key: "web.idle_minutes", label: "閒置登出 (分鐘)", kind: INT },
@@ -468,6 +469,7 @@ export const HELP: Record<string, string> = {
   "db.enabled": "啟動 PostgreSQL 給 Agent 用。預設關閉。",
   "web.enabled": "只能在終端機改。",
   "web.port": "預設 1781。只能在終端機改。",
+  "web.dev_port": "用 HTTPS 轉送時，網址用這個 port，例如 https://app.localhost:1782。預設 1782。只能在終端機改。",
   "web.hostname": "預設 localhost；一律只監聽本機。\n改成其他名稱時，要用 uran web cert 設定憑證，並讓名稱指到 127.0.0.1。只能在終端機改。",
   "web.user": "預設 uran。只能在終端機改。",
   "web.idle_minutes": "多久沒操作就登出，5 到 480 分鐘。預設 30。",

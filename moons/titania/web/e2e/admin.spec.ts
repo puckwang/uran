@@ -782,10 +782,10 @@ test("Agent 與 Environment 改名、已移除的 Agent (不可進入)、轉送�
   await expect(page.locator(".ag-meta")).toContainText("front");
   // 轉送的說明：頁面上沒有段落，在「轉送」旁的 ⓘ (focus 顯示)
   await page.goto("/#/environments");
-  await expect(page.getByText("把容器內的 port 轉到主機的 127.0.0.1").first()).toBeHidden();
+  await expect(page.getByText("把容器內的 port 轉到這台電腦").first()).toBeHidden();
   const info = page.getByRole("button", { name: "轉送的說明" }).first();
   await info.focus();
-  await expect(page.locator(".tip-layer").filter({ hasText: "把容器內的 port 轉到主機的 127.0.0.1" }).first()).toBeVisible();
+  await expect(page.locator(".tip-layer").filter({ hasText: "把容器內的 port 轉到這台電腦" }).first()).toBeVisible();
   await page.request.get("/__e2e/reset");
   await done();
 });

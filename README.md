@@ -75,6 +75,7 @@ The documentation under `docs/` is written in Traditional Chinese.
 | [Miranda](moons/miranda) | Relays messages between the agent and core | [Architecture](moons/miranda/docs/architecture.md), [Protocol](moons/miranda/docs/protocol.md), [Development](moons/miranda/docs/development.md) |
 | [Oberon](moons/oberon) | Optional GitLab and GitHub connector | [Architecture](moons/oberon/docs/architecture.md), [Protocol](moons/oberon/docs/protocol.md), [Development](moons/oberon/docs/development.md) |
 | [Titania](moons/titania) | Optional WebUI | [Architecture](moons/titania/docs/architecture.md), [Protocol](moons/titania/docs/protocol.md), [Development](moons/titania/docs/development.md) |
+| [Umbriel](moons/umbriel) | HTTPS addresses for dev servers in the containers | [Architecture](moons/umbriel/docs/architecture.md), [Protocol](moons/umbriel/docs/protocol.md), [Development](moons/umbriel/docs/development.md) |
 
 ## Feedback
 

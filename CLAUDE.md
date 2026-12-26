@@ -9,7 +9,7 @@
 
 ## Active Technologies
 
-- Rust 2024 edition (MSRV 1.89)；clap、serde、serde_json、toml、sha2、rusqlite (bundled，Task List)、rcgen (ring，Portia 的 HTTPS 憑證)、ring (GitHub App 的 JWT)，測試用 tempfile；`moons/miranda` 另用 axum、tokio；`moons/oberon` 另用 tokio、reqwest (rustls)、sha2，測試用 wiremock；`moons/titania` 另用 axum、hyper、hyper-util、tokio、tokio-rustls (ring)、argon2、sha2、getrandom，與 core 共用 `moons/titania/proto` (serde、unicode-normalization)
+- Rust 2024 edition (MSRV 1.89)；clap、serde、serde_json、toml、sha2、rusqlite (bundled，Task List)、rcgen (ring，Portia 的 HTTPS 憑證)、ring (GitHub App 的 JWT)，測試用 tempfile；`moons/miranda` 另用 axum、tokio；`moons/oberon` 另用 tokio、reqwest (rustls)、sha2，測試用 wiremock；`moons/titania` 另用 axum、hyper、hyper-util、tokio、tokio-rustls (ring)、argon2、sha2、getrandom，與 core 共用 `moons/titania/proto` (serde、unicode-normalization)；`moons/umbriel` 另用 hyper、hyper-util、tokio、tokio-rustls (ring)
 - TypeScript、React 19、Vite (`moons/titania/web`，WebUI 前端；不用 UI、路由、表單、圖表套件)；測試用 vitest、Playwright
 - Podman 或 Docker compose (開發用 `core/compose.yml` 的 `dev` service，image `rust:1`)
 - agent image 內的程式分析工具 (`runtime/agent/install-code-tools.sh`，版本與 SHA-256 在 `runtime/compose.yml`)：ast-grep (`uran-sinks` 的規則在 `runtime/agent/sinks/`)、TypeScript 原生版 `tsc --lsp`、pyright、roslyn-language-server
@@ -19,7 +19,7 @@
 - `core/`：uran crate (CLI 與 core daemon，只在主機執行)
     - `src/`
         - `main.rs`：進入點；`lib.rs`：模組 (供整合測試呼叫)；`cli.rs`：clap 定義
-        - `commands/`：子指令 (`services` (start、down、status、logs，自動建置)、`agent` (agent 容器的 session、workspace、agent home 與掛載點)、`auto` (`uran auto`：daemon 自動啟動 headless agent)、`env_components` (`uran env components`：由官方 image 安裝環境元件)、`claude_edit` (編輯容器 `uran agent --edit-claude`)、`claude_cmd` (`uran claude add|list|remove`)、`env_secrets` (`uran env secret`：以環境變數給 agent 的 secret)、`github` (`uran claude add github:` 以 github-fetch 取得)、`policy` (network、package、package upstream)、`learn` (套件學習模式)、`settings` (secret、config、db)、`ssh` (`uran ssh`：SSH 金鑰與簽章容器)、`task` (Task List、approval)、`reload` (執行中的 daemon 不重啟就換上設定)、`restart` (從 WebUI 套用設定，必要時重啟、`auto_restart`)、`schedules` (排程的執行、MCP tool、WebUI 與 CLI)、`flows` (流程的執行、`flow_result`、WebUI)、`handoff` (Agent 之間交接檔案的檢查與複製)、`interject` (回合進行中送達訊息)、`slash` (對話的 `/名稱`)、`uploads` (使用者附加的檔案)、`uran_skill` (`uran_info`、`propose_setting`)、`confirmations` (待確認的 MCP tool、送回對話、WebUI 與 CLI)、`improve` (自我改善：狀況的歸類、請 Agent 檢討、核准與匯出)、`daemon` (core daemon：與 miranda 的控制通道、GitLab tools、核准關卡)、`oberon` (與 oberon 的控制通道、GitLab 任務的驗證)、`remote` (Agent 頁的遠端控制：由 daemon 常駐 Remote Control 的 server)、`keep_awake` (工作中阻止 macOS 休眠)、`build`、`clock` (建置前比對容器引擎的時鐘)、`update` (`uran update`；每天檢查 Claude Code 與 uran 的新版)、`audit`、`web` (`uran web`；daemon 的 WebUI 轉送、titania 控制通道與 op 分派))
+        - `commands/`：子指令 (`services` (start、down、status、logs，自動建置)、`agent` (agent 容器的 session、workspace、agent home 與掛載點)、`auto` (`uran auto`：daemon 自動啟動 headless agent)、`env_components` (`uran env components`：由官方 image 安裝環境元件)、`claude_edit` (編輯容器 `uran agent --edit-claude`)、`claude_cmd` (`uran claude add|list|remove`)、`env_secrets` (`uran env secret`：以環境變數給 agent 的 secret)、`github` (`uran claude add github:` 以 github-fetch 取得)、`policy` (network、package、package upstream)、`learn` (套件學習模式)、`settings` (secret、config、db)、`ssh` (`uran ssh`：SSH 金鑰與簽章容器)、`task` (Task List、approval)、`reload` (執行中的 daemon 不重啟就換上設定)、`restart` (從 WebUI 套用設定，必要時重啟、`auto_restart`)、`schedules` (排程的執行、MCP tool、WebUI 與 CLI)、`https_forward` (HTTPS 轉送：啟動 umbriel、監聽 `web.dev_port`、接到 dev server)、`flows` (流程的執行、`flow_result`、WebUI)、`handoff` (Agent 之間交接檔案的檢查與複製)、`interject` (回合進行中送達訊息)、`slash` (對話的 `/名稱`)、`uploads` (使用者附加的檔案)、`uran_skill` (`uran_info`、`propose_setting`)、`confirmations` (待確認的 MCP tool、送回對話、WebUI 與 CLI)、`improve` (自我改善：狀況的歸類、請 Agent 檢討、核准與匯出)、`daemon` (core daemon：與 miranda 的控制通道、GitLab tools、核准關卡)、`oberon` (與 oberon 的控制通道、GitLab 任務的驗證)、`remote` (Agent 頁的遠端控制：由 daemon 常駐 Remote Control 的 server)、`keep_awake` (工作中阻止 macOS 休眠)、`build`、`clock` (建置前比對容器引擎的時鐘)、`update` (`uran update`；每天檢查 Claude Code 與 uran 的新版)、`audit`、`web` (`uran web`；daemon 的 WebUI 轉送、titania 控制通道與 op 分派))
         - `home.rs`：資料目錄 `~/.uran` 與安全寫入；`config.rs`：`settings.toml`；`secrets.rs`：秘密；`assets.rs`：內嵌資源；`registry.rs`：私有套件 registry (上游清單、網址與名稱的檢查)
         - `skill.rs`：內建 `uran` Skill 附上的文件 (`docs/` 的白名單；新增或改名使用文件時同步)
         - `claude.rs`：使用者層級的 Claude 設定 (`~/.uran/claude/`：檢查、取代、編輯容器的 managed 設定)
@@ -36,9 +36,9 @@
     - `compose.yml`：開發用 `dev` service (不內嵌在 binary)
     - `about.toml`、`about.hbs`、`about.sh`：以 cargo-about 產生 Release 附帶的 `THIRD-PARTY-LICENSES` (`accepted` 需與 `deny.toml` 相同)
 - `moons/`：衛星 (各自有 `CLAUDE.md`，規則只對該目錄生效)；image 需要的檔案由 `core/build.rs` 以白名單內嵌在 binary
-    - `ariel/`：egress (Squid)；`portia/`：套件 proxy；`prospero/`：稽核；`miranda/`：agent 與 core 之間的 MCP relay；`oberon/`：GitLab connector (選用，唯一持有 bot token；同一個 image 另有 oberon-github 的 `serve-github` (GitHub connector，選用) 與一次性的 `github-fetch`，不持有 token)；`titania/`：WebUI (選用；`src/` 伺服器、`web/` 前端、`proto/` 與 core 共用的驗證規則與控制通道訊息) (Rust 衛星各自有 `Cargo.toml`、`Cargo.lock`)
+    - `ariel/`：egress (Squid)；`portia/`：套件 proxy；`prospero/`：稽核；`miranda/`：agent 與 core 之間的 MCP relay；`oberon/`：GitLab connector (選用，唯一持有 bot token；同一個 image 另有 oberon-github 的 `serve-github` (GitHub connector，選用) 與一次性的 `github-fetch`，不持有 token)；`titania/`：WebUI (選用；`src/` 伺服器、`web/` 前端、`proto/` 與 core 共用的驗證規則與控制通道訊息)；`umbriel/`：HTTPS 轉送的 reverse proxy (有 HTTPS 轉送時才執行，沒有網路) (Rust 衛星各自有 `Cargo.toml`、`Cargo.lock`)
 - `runtime/`：內嵌在 binary、寫到 `~/.uran/build` 的部署內容 (`core/src/assets.rs`)
-    - `compose.yml`：所有服務 (含 agent 容器，`db` 為選用 profile；`github` profile 為 GitHub connector 的 oberon-github 與 egress-github，`github-fetch` profile 為一次性的 github-fetch 與 egress-github-fetch，`components` profile 為一次性的 env-store、env-tags、env-rust 與 egress-components)；`compose.podman.yml` 為 Podman 覆寫
+    - `compose.yml`：所有服務 (含 agent 容器，`db` 為選用 profile；`github` profile 為 GitHub connector 的 oberon-github 與 egress-github，`github-fetch` profile 為一次性的 github-fetch 與 egress-github-fetch，`https` profile 為 umbriel，`components` profile 為一次性的 env-store、env-tags、env-rust 與 egress-components)；`compose.podman.yml` 為 Podman 覆寫
     - `agent/`：agent image (`Containerfile`、entrypoint、credential helper、`uran-connect` (經 egress 的 TCP 連線)、`env/` (環境元件的寫入、查詢與版本選擇腳本))
     - `config/`：掛進容器的設定 (allowlist、portia.toml、managed-settings.json、managed-mcp.json 等)
     - `skills/uran/`：給沙箱內 agent 的 `uran` Skill (唯讀掛為 managed Skill)；tool 或行為有變更時同步更新
@@ -68,7 +68,7 @@
 
 ## Commands
 
-與 CI (`.github/workflows/ci.yml`) 相同；在 `core/`、`moons/miranda`、`moons/oberon`、`moons/portia`、`moons/prospero`、`moons/titania`、`moons/titania/proto` 各執行一次：
+與 CI (`.github/workflows/ci.yml`) 相同；在 `core/`、`moons/miranda`、`moons/oberon`、`moons/portia`、`moons/prospero`、`moons/titania`、`moons/titania/proto`、`moons/umbriel` 各執行一次：
 
 ```sh
 cargo fmt --check
@@ -106,11 +106,12 @@ podman compose run --rm dev sh -c "cargo install --locked cargo-about --version 
 整合測試 (A：跨程序協定，B：端到端；詳見 `docs/development.md`)：
 
 ```sh
-(cd moons/miranda && cargo build --locked) && (cd moons/titania && cargo build --locked)
+(cd moons/miranda && cargo build --locked) && (cd moons/titania && cargo build --locked) && (cd moons/umbriel && cargo build --locked)
 (cd moons/oberon && cargo clippy --locked --all-targets --features insecure-test-transport -- -D warnings \
   && cargo build --locked --features insecure-test-transport --bin oberon --example fake_gitlab --example fake_github)
 (cd core && URAN_REQUIRE_PROTOCOL_TESTS=1 URAN_TEST_MIRANDA_BIN=$PWD/../moons/miranda/target/debug/miranda \
   URAN_TEST_OBERON_BIN=$PWD/../moons/oberon/target/debug/oberon URAN_TEST_TITANIA_BIN=$PWD/../moons/titania/target/debug/titania \
+  URAN_TEST_UMBRIEL_BIN=$PWD/../moons/umbriel/target/debug/umbriel \
   URAN_TEST_FAKE_GITLAB_BIN=$PWD/../moons/oberon/target/debug/examples/fake_gitlab \
   URAN_TEST_FAKE_GITHUB_BIN=$PWD/../moons/oberon/target/debug/examples/fake_github cargo test --locked --test protocol)
 (cd core && cargo build --release --locked) && URAN_E2E_LOCAL=1 bash core/tests/e2e/run.sh   # 需要 docker；會取代本機 uran 的 image 與容器，先 uran down (CI 以 CI=true 執行)
@@ -124,6 +125,7 @@ podman build -f Containerfile -t portia:ci .                                    
 podman build -f Containerfile -t miranda:ci .                                           # moons/miranda (CI 另以唯讀、無 capability 啟動並檢查 healthcheck)
 podman build -f Containerfile -t oberon:ci .                                            # moons/oberon (同上，另確認 image 內有 git，並以 `tests/image-scan.sh <容器>` 確認靜態掃描)
 podman build -f Containerfile -t titania:ci .                                           # moons/titania (CI 另以無網路、唯讀、無 capability 啟動並檢查 health)
+podman build -f Containerfile -t umbriel:ci .                                           # moons/umbriel (同上)
 podman compose build egress && sh tests/smoke.sh                                        # moons/prospero
 ```
 

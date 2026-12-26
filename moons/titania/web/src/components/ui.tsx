@@ -4,12 +4,12 @@ import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffe
 import { createPortal } from "react-dom";
 import { ApiError } from "../api/client";
 import { BLADE_MIN, BLADE_STEP, bladeMax, clampBlade, loadBladeWidth, setBladeWidth } from "../lib/bladeWidth";
-import { errorText, isHostPortError } from "../lib/coreText";
+import { errorText } from "../lib/coreText";
 import { endAt, relTime } from "../lib/format";
 import { PAGE_SIZES, pageItems, rangeText, usePageSize } from "../lib/paging";
 import { useTick } from "../lib/stamp";
 import { clean } from "../lib/text";
-import { checkHostPort, checkMinutes } from "../lib/validate";
+import { checkMinutes } from "../lib/validate";
 import { useNarrow } from "../lib/viewport";
 import { Icon, type IconName } from "./Icon";
 import { Select } from "./Select";
@@ -553,7 +553,6 @@ export function MinutesDialog({
   max,
   initial,
   confirmLabel,
-  hostPort,
   startsLater = false,
   onClose,
   onSubmit,
@@ -564,17 +563,13 @@ export function MinutesDialog({
   max: number;
   initial: number;
   confirmLabel: string;
-  /** 轉送：另外輸入主機的 port (初始值；空字串時要使用者輸入) */
-  hostPort?: string;
   /** 送出後要等一段時間才開始計時 (讓 Agent 修改)：不寫結束的時刻 */
   startsLater?: boolean;
   onClose: () => void;
-  onSubmit: (minutes: number, hostPort?: number) => Promise<void>;
+  onSubmit: (minutes: number) => Promise<void>;
 }) {
   const [minutes, setMinutes] = useState(String(initial));
-  const [host, setHost] = useState(hostPort ?? "");
   const [err, setErr] = useState<string | null>(null);
-  const [hostErr, setHostErr] = useState<string | null>(null);
   const [formErr, setFormErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // 對話框一直開著時，結束的時刻跟著往後
@@ -585,20 +580,17 @@ export function MinutesDialog({
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const local = check(minutes);
-    const localHost = hostPort === undefined ? null : checkHostPort(host);
     setErr(local);
-    setHostErr(localHost);
     setFormErr(null);
-    if (local || localHost || busy) return;
+    if (local || busy) return;
     setBusy(true);
     try {
-      await onSubmit(Number(minutes), hostPort === undefined ? undefined : Number(host));
+      await onSubmit(Number(minutes));
       onClose();
     } catch (x) {
       const msg = x instanceof ApiError ? x.message : "請求失敗";
       const field = x instanceof ApiError ? x.field : undefined;
-      if (hostPort !== undefined && (field === "host_port" || isHostPortError(msg))) setHostErr(msg);
-      else if (field === "minutes") setErr(msg);
+      if (field === "minutes") setErr(msg);
       else setFormErr(msg);
     } finally {
       setBusy(false);
@@ -626,19 +618,6 @@ export function MinutesDialog({
             </span>
           )}
         </div>
-        {hostPort !== undefined && (
-          <div className="field">
-            <label className="field-c">
-              <span className="field-l">主機 port</span>
-              <input name="host_port" inputMode="numeric" value={host} onChange={(e) => setHost(e.target.value)} />
-            </label>
-            {hostErr && (
-              <span className="field-e" role="alert">
-                <Txt value={errorText(hostErr) ?? hostErr} />
-              </span>
-            )}
-          </div>
-        )}
         <InlineError error={formErr} />
         </div>
         <div className="dialog-f">

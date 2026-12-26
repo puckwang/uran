@@ -1,0 +1,15 @@
+# umbriel：HTTPS 轉送的 reverse proxy (解開 TLS，依名稱分流)
+# 靜態編譯 (musl) + scratch：image 只有 binary；build image 以 digest 鎖定 (與 miranda、titania 相同)
+FROM docker.io/library/rust:1-alpine@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915 AS build
+RUN apk add --no-cache musl-dev
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+RUN cargo build --release --locked
+
+FROM scratch
+COPY --from=build /src/target/release/umbriel /umbriel
+USER 65532:65532
+# socket 在 /tmp/umbriel (compose 以 tmpfs 提供 /tmp)；不監聽任何 port (network_mode: none)
+ENTRYPOINT ["/umbriel"]
+CMD ["serve"]

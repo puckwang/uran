@@ -244,7 +244,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | | `db.enabled`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.suggest_replies`、`web.self_wakes`、`web.watch_wakes_per_day`、`permissions.redefine`、`permissions.package_source`、`auto_restart` | |
 | 要在終端機確認 | `workspace`、`gitlab.url` | 存成提案，在終端機執行 [`uran confirm`](../cli/README.md#uran-confirm) 才套用；`config.get` 回傳提議的值 (遮蔽秘密) |
 | | | 與目前值相同時不建提案，包括未設定時恢復預設 |
-| 唯讀 | `web.enabled`、`web.port`、`web.hostname`、`web.user`、`agent.apt_packages` | 只顯示目前值 |
+| 唯讀 | `web.enabled`、`web.port`、`web.dev_port`、`web.hostname`、`web.user`、`agent.apt_packages` | 只顯示目前值 |
 
 - `gitlab.*` 包括 `gitlab.mr.max_related`、`gitlab.force_push*`、`gitlab.exclude.*`、`gitlab.read_mr_out_of_scope`、`gitlab.comment_prefix`、`gitlab.comment_suffix`、`gitlab.mr.triggers`、`gitlab.issue.triggers`、`gitlab.comment_any`、`gitlab.label_any`。
 - 直接改的放寬變更，稽核記 `loosening: true`。放寬的條件同 CLI 的 `--yes`。

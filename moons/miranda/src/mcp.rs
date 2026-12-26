@@ -537,10 +537,22 @@ enum Ecosystem {
     Pypi,
 }
 
+/// HTTPS 轉送的名稱：DNS 的一層 (core 再檢查一次)
+fn https_name_ok(s: &str) -> bool {
+    (1..=63).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+        && !s.starts_with("xn--")
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ForwardArgs {
     port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
     reason: String,
 }
 
@@ -1862,11 +1874,12 @@ pub fn tools() -> Value {
         },
         {
             "name": "request_forward",
-            "description": "Ask the user to forward a TCP port that a program in your container listens on (1024-65535) to the user's computer (127.0.0.1:<same port>), permanently, so they can open it in their browser. Give a short reason. Creates an approval; once approved, the port is forwarded within 30 seconds.",
+            "description": "Ask the user to forward a TCP port that a program in your container listens on (1024-65535) to the user's computer (127.0.0.1:<same port>), permanently, so they can open it in their browser. Give name to open it at https://<name>.localhost:1782 instead (1782 unless the user changed web.dev_port; HTTPS and WebSocket; use it for secure cookies, OAuth callbacks, or two services on the same port). Give a short reason. Creates an approval; once approved, the port is forwarded within 30 seconds.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "port": {"type": "integer", "minimum": 1024, "maximum": 65535},
+                    "name": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", "description": "Name in the HTTPS address, for example app"},
                     "reason": {"type": "string", "minLength": 1, "maxLength": MAX_REASON}
                 },
                 "required": ["port", "reason"],
@@ -3021,6 +3034,10 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
                 name,
                 &[
                     (a.port >= 1024, "port must be 1024 to 65535".into()),
+                    (
+                        a.name.as_deref().is_none_or(https_name_ok),
+                        "name must be 1 to 63 of a-z, 0-9 and -, without - at either end".into(),
+                    ),
                     text_rule("reason", a.reason.as_str(), MAX_REASON),
                 ],
             )?;
@@ -4924,6 +4941,13 @@ mod tests {
         }
         // request_forward：1024..=65535、原因有上限；型別混淆、未知欄位拒絕
         assert!(v("request_forward", json!({"port": 5173, "reason": "preview"})).is_ok());
+        assert!(
+            v(
+                "request_forward",
+                json!({"port": 5173, "name": "my-app2", "reason": "r"})
+            )
+            .is_ok()
+        );
         for bad in [
             json!({"port": 80, "reason": "r"}),
             json!({"port": 1023, "reason": "r"}),
@@ -4932,6 +4956,16 @@ mod tests {
             json!({"port": 5173, "reason": ""}),
             json!({"port": 5173, "reason": s(MAX_REASON + 1)}),
             json!({"port": 5173, "reason": "r", "host": "0.0.0.0"}),
+            json!({"port": 5173, "reason": "r", "name": ""}),
+            json!({"port": 5173, "reason": "r", "name": "App"}),
+            json!({"port": 5173, "reason": "r", "name": "a.b"}),
+            json!({"port": 5173, "reason": "r", "name": "-a"}),
+            json!({"port": 5173, "reason": "r", "name": "a-"}),
+            json!({"port": 5173, "reason": "r", "name": "xn--a"}),
+            json!({"port": 5173, "reason": "r", "name": "a b"}),
+            json!({"port": 5173, "reason": "r", "name": "a\n"}),
+            json!({"port": 5173, "reason": "r", "name": "a".repeat(64)}),
+            json!({"port": 5173, "reason": "r", "name": ["a"]}),
         ] {
             assert!(v("request_forward", bad.clone()).is_err(), "{bad}");
         }

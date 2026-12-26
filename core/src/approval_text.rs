@@ -139,9 +139,10 @@ pub(crate) fn read_mr(agent: &str, path: &str, iid: u64, task: i64) -> String {
     )
 }
 
-pub(crate) fn forward(agent: &str, port: u16, env: &str, reason: &str) -> String {
+/// `at`：主機上開啟的位址 (`127.0.0.1:<port>` 或 `https://<名稱>.localhost:<port>`)
+pub(crate) fn forward(agent: &str, port: u16, env: &str, at: &str, reason: &str) -> String {
     format!(
-        "{agent} asks to forward port {port} of the {env} environment to the host's 127.0.0.1:{port} PERMANENTLY \
+        "{agent} asks to forward port {port} of the {env} environment to the host's {at} PERMANENTLY \
          (pages served there run in your browser, outside the egress allowlist); reason: {reason}"
     )
 }
@@ -496,7 +497,16 @@ mod tests {
             ("review approve", "main", review("approve", "group/app", 42, sha)),
             ("review unapprove", "main", review("unapprove", "group/app", 42, sha)),
             ("read mr", "main", read_mr("main", "other/app", 9, 12)),
-            ("forward", "main", forward("main", 5173, "web", "看畫面")),
+            (
+                "forward",
+                "main",
+                forward("main", 5173, "web", "127.0.0.1:5173", "看畫面"),
+            ),
+            (
+                "forward",
+                "main",
+                forward("main", 5173, "web", "https://app.localhost:1782", "看畫面"),
+            ),
             (
                 "package",
                 "main",

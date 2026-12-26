@@ -307,6 +307,13 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
     (m) => `主機的 port ${m[1]} 由資料庫的永久轉送使用${m[2] ? "：先到「設定 → 資料庫」停止，再核准一次" : ""}`,
   ],
   [/^port ([0-9]+) is uran's WebUI port and cannot be forwarded$/, (m) => `主機的 port ${m[1]} 由 uran 的 WebUI 使用，不能轉送`],
+  [/^(\S+\.localhost) is already used by port ([0-9]+) of environment (\S+); pick another name( \(not approved: approval [0-9]+ is still pending\))?$/, (m) => `${m[1]} 已由 ${m[3]} 的 port ${m[2]} 使用，${m[4] ? "先停止那個轉送，再核准一次" : "請換一個名稱"}`],
+  [/^(\S+\.localhost) is used by the WebUI \(web\.hostname\); pick another name$/, (m) => `${m[1]} 由 WebUI 使用，請換一個名稱`],
+  [/^at most ([0-9]+) HTTPS names$/, (m) => `最多 ${m[1]} 個 HTTPS 名稱，先停止一個`],
+  [/^port ([0-9]+) (is the WebUI's \(web\.port\)|is already forwarded), but HTTPS forwards need it; change web\.dev_port$/, (m) => `HTTPS 要用的 port ${m[1]} 已由${m[2]!.includes("WebUI") ? " WebUI " : "其他轉送"}使用：在終端機執行 uran config set web.dev_port 換一個`],
+  [/^cannot listen on 127\.0\.0\.1 and \[::1\] port ([0-9]+) \(.*\); free the port or change web\.dev_port$/, (m) => `主機的 port ${m[1]} 被其他程式占用：關掉它，或在終端機執行 uran config set web.dev_port 換一個`],
+  [/^port ([0-9]+) is used by the HTTPS forwards \(web\.dev_port\)$/, (m) => `主機的 port ${m[1]} 由 HTTPS 轉送使用，請換一個`],
+  [/^(\S+\.localhost) is not (?:forwarded|a permanent forward of \S+)$/, (m) => `${m[1]} 已經沒有轉送`],
   [/^port ([0-9]+) is already forwarded$/, (m) => `主機的 port ${m[1]} 已在轉送`],
   [/^(?:host )?ports below 1024 cannot be (?:forwarded to the host|used; give a host_port of 1024 or above)$/, () => "主機的 port 要 1024 以上"],
   [/^this browser cannot be taken over: the program driving it was not found$/, () => "不能接手：找不到操作這個瀏覽器的程式"],
@@ -467,6 +474,9 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^no such (agent|chat|question|branch or tag)$/, (m) => `找不到${({ agent: " Agent", chat: "對話 (可能已刪除：封存後保留 30 天)", question: "提問", "branch or tag": "分支或 tag" } as Record<string, string>)[m[1]!]}`],
   [/^unknown (field|setting|parameter|task)$/, (m) => `不認得的${({ field: "欄位", setting: "設定", parameter: "參數", task: "任務" } as Record<string, string>)[m[1]!]}`],
 ];
+
+/** 錯誤是關於轉送的 HTTPS 名稱 (core 沒有附欄位) */
+export const isHttpsNameError = (message: string): boolean => /^(?:\S+\.localhost is |HTTPS name )/.test(message);
 
 /** 錯誤是關於轉送的主機 port (core 沒有附欄位) */
 export const isHostPortError = (message: string): boolean => /^(?:port [0-9]+ is |(?:host )?ports below 1024 )/.test(message);

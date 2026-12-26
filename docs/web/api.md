@@ -130,12 +130,14 @@
 | `POST /api/settings/claude/marketplaces/remove` | 移除登錄：`{name}` |
 | `POST /api/settings/claude/marketplaces/browse` | 取得 `marketplace.json`，列出 plugin 與狀態：`{name}` |
 | `GET /api/forwards` | 執行中的轉送 |
-| | 永久轉送尚未開始時 `active` 為 false，`error` 為最近一次失敗的原因 |
+| | 永久轉送與 HTTPS 轉送尚未開始時 `active` 為 false，`error` 為最近一次失敗的原因 |
+| | HTTPS 轉送另有名稱 `https`，`port` 為 `web.dev_port` |
 | `GET /api/forwards/ports` | Environment 容器內 listen 的 port |
-| `POST /api/forwards/start` | 開始：`{environment, port, minutes, permanent, host_port?}` |
+| `POST /api/forwards/start` | 開始：`{environment, port, minutes, permanent, host_port?, https?}` |
 | | `port` 為容器內的 port；`host_port` 為主機的 port，省略時同 `port`；永久轉送不能指定不同的 `host_port` |
+| | `https` 為 HTTPS 名稱，不可與 `host_port` 同時給 |
 | `POST /api/forwards/db` | 轉送 db：`{port, minutes, permanent}` |
-| `POST /api/forwards/stop` | 停止：`{port, environment?, permanent?}`，`port` 為主機 port；Environment 的轉送要帶 `environment`，省略時是 db 的；`permanent: true` 從設定移除永久轉送，省略時只停止暫時轉送 |
+| `POST /api/forwards/stop` | 停止：`{port, environment?, https?, permanent?}`，`port` 為主機 port；HTTPS 轉送以 `https` 的名稱辨識；Environment 的轉送要帶 `environment`，省略時是 db 的；`permanent: true` 從設定移除永久轉送，省略時只停止暫時轉送 |
 | | 不屬於該 Environment 的轉送回錯誤；永久轉送一併從設定移除 (Environment 的 `forwards` 或 `db.forward`) |
 | `GET /api/audit/summary?days=` | Prospero 報表的摘要 |
 | `GET /api/audit/records?kind=&days=&q=&agent=&page=&size=` | Prospero 的逐筆紀錄 |
@@ -246,6 +248,8 @@
     - 主機 port 小於 1024、等於 `web.port` 或已轉送時拒絕；容器 port 不限
     - 主機 port 在所有轉送中唯一，停止以 (Environment、主機 port) 找到那一個
     - 暫時的轉送綁不到主機 port 時拒絕
+    - 有 `https` 時由 [umbriel](../architecture.md#https-轉送) 處理，不佔用其他主機 port；名稱在所有轉送中唯一，停止以 (Environment、名稱) 找到那一個
+    - HTTPS 轉送綁不到 `web.dev_port`、還在建置時照樣接受，之後再試，原因在 `forward.list` 的 `error`
 - **轉送 db：`forward.db`**：預設關閉；`db.enabled = false` 時拒絕
     - 每條連線以 `compose exec -T db` 接到 db 容器的 5432，同 `uran db forward`
     - 暫時的規則同上

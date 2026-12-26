@@ -2914,6 +2914,31 @@ async fn auto_and_learn_writes_are_strict() {
             "/api/forwards/start",
             r#"{"environment":"web","port":5173,"host_port":15173,"bind":"0.0.0.0","minutes":30}"#,
         ),
+        // HTTPS 名稱：大小寫、多層、連到別的 port、null、重複的 key
+        (
+            "/api/forwards/start",
+            r#"{"environment":"web","port":5173,"https":"App","minutes":30}"#,
+        ),
+        (
+            "/api/forwards/start",
+            r#"{"environment":"web","port":5173,"https":"a.b","minutes":30}"#,
+        ),
+        (
+            "/api/forwards/start",
+            r#"{"environment":"web","port":5173,"https":"a:80","minutes":30}"#,
+        ),
+        (
+            "/api/forwards/start",
+            r#"{"environment":"web","port":5173,"https":null,"minutes":30}"#,
+        ),
+        (
+            "/api/forwards/start",
+            r#"{"environment":"web","port":5173,"https":"a","https":"b","minutes":30}"#,
+        ),
+        (
+            "/api/forwards/stop",
+            r#"{"port":1782,"environment":"web","https":"../app"}"#,
+        ),
         // 停止：對象的名稱格式、null、重複的 key、未知欄位
         ("/api/forwards/stop", r#"{"port":15173,"environment":"../web"}"#),
         ("/api/forwards/stop", r#"{"port":15173,"environment":null}"#),

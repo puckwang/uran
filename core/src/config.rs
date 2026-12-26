@@ -185,12 +185,17 @@ impl Default for UpdatesConfig {
 /// WebUI 的預設 port (天王星在 1781 年被發現)
 pub const DEFAULT_WEB_PORT: u16 = 1781;
 
+/// HTTPS 轉送的預設 port
+pub const DEFAULT_DEV_PORT: u16 = 1782;
+
 /// `[web]`：WebUI (titania)。只監聽 `127.0.0.1`、`[::1]`，HTTPS。
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct WebConfig {
     pub enabled: bool,
     pub port: u16,
+    /// HTTPS 轉送 (`https://<名稱>.localhost:<dev_port>`) 的 port：有 HTTPS 轉送時才監聽，與 WebUI 有沒有啟用無關
+    pub dev_port: u16,
     /// 瀏覽器網址的網域 (Host 與 Origin 以它比對；仍只監聽 loopback)。`localhost`、`*.localhost` 由本機 CA 簽發；
     /// 其他名稱需要 `uran web cert` 的自備憑證，並由使用者讓它解析到 `127.0.0.1` (例如 `/etc/hosts`)
     pub hostname: String,
@@ -235,6 +240,7 @@ impl Default for WebConfig {
         Self {
             enabled: false,
             port: DEFAULT_WEB_PORT,
+            dev_port: DEFAULT_DEV_PORT,
             hostname: uran_web_proto::wire::DEFAULT_HOSTNAME.into(),
             user: "uran".into(),
             idle_minutes: 30,
@@ -249,10 +255,64 @@ impl Default for WebConfig {
     }
 }
 
+impl Config {
+    /// HTTPS 轉送的名稱不可與 WebUI 的網域重疊：`web.hostname` 相同，或在它的子網域之下 (瀏覽器會視為同一個網站)。
+    fn check_https_forwards(&self) -> Result<()> {
+        let names: Vec<(&String, &str)> = self
+            .environments
+            .iter()
+            .flat_map(|(env, e)| e.https_forwards().map(move |(_, host)| (env, host)))
+            .collect();
+        for (env, host) in &names {
+            self.check_https_name(host)
+                .map_err(|e| Error::new(format!("environments.{env}.forwards: {}", e.0)))?;
+        }
+        if names.is_empty() {
+            Ok(())
+        } else {
+            self.check_dev_port()
+        }
+    }
+
+    /// `web.dev_port` 沒有別的用途。有 HTTPS 轉送時才檢查：升級前就用了這個 port 的設定照常可用
+    pub fn check_dev_port(&self) -> Result<()> {
+        let p = self.web.dev_port;
+        let used = if self.web.port == p {
+            "is the WebUI's (web.port)"
+        } else if self.db.forward == Some(p) || self.environments.values().any(|e| e.forwards_port(p)) {
+            "is already forwarded"
+        } else {
+            return Ok(());
+        };
+        Err(Error::new(format!(
+            "port {p} {used}, but HTTPS forwards need it; change web.dev_port"
+        )))
+    }
+
+    /// 名稱能不能用於 HTTPS 轉送 (格式與 WebUI 的網域)；不含是否已被使用
+    pub fn check_https_name(&self, name: &str) -> Result<()> {
+        uran_web_proto::agents::HttpsName::parse(name)
+            .map_err(|e| Error::new(format!("HTTPS name {name:?} {}", e.reason)))?;
+        let host = format!("{name}.localhost");
+        if self.web.hostname == host || self.web.hostname.ends_with(&format!(".{host}")) {
+            return Err(Error::new(format!(
+                "{host} is used by the WebUI (web.hostname); pick another name"
+            )));
+        }
+        Ok(())
+    }
+}
+
 impl WebConfig {
     fn check(&self) -> Result<()> {
         if self.port < 1024 {
             return Err(Error::new(format!("web.port: expected 1024..=65535: {}", self.port)));
+        }
+        if self.dev_port < 1024 {
+            return Err(Error::new(format!(
+                "web.dev_port: expected 1024..=65535: {}",
+                self.dev_port
+            )));
         }
         uran_web_proto::WebHost::parse(&self.hostname)
             .map_err(|e| Error::new(format!("web.hostname: {}", e.reason)))?;
@@ -1793,16 +1853,13 @@ impl Config {
         crate::agents::check(&self.environments, &self.agents)?;
         self.web.check()?;
         // WebUI 的 port 不可被轉送佔用 (轉送先綁定時，瀏覽器會連到 agent 容器提供的假登入頁)
-        if let Some(env) = self
-            .environments
-            .iter()
-            .find(|(_, e)| e.forwards.contains(&self.web.port))
-        {
+        if let Some(env) = self.environments.iter().find(|(_, e)| e.forwards_port(self.web.port)) {
             return Err(Error::new(format!(
                 "environments.{}.forwards: port {} is the WebUI's (web.port)",
                 env.0, self.web.port
             )));
         }
+        self.check_https_forwards()?;
         // db 的永久轉送：1024 以上、不佔用 WebUI 與 Environment 的轉送
         if let Some(p) = self.db.forward {
             if p < crate::agents::MIN_FORWARD_PORT {
@@ -1814,7 +1871,7 @@ impl Config {
             if p == self.web.port {
                 return Err(Error::new(format!("db.forward: port {p} is the WebUI's (web.port)")));
             }
-            if let Some((env, _)) = self.environments.iter().find(|(_, e)| e.forwards.contains(&p)) {
+            if let Some((env, _)) = self.environments.iter().find(|(_, e)| e.forwards_port(p)) {
                 return Err(Error::new(format!(
                     "db.forward: port {p} is already forwarded to environment {env}"
                 )));
@@ -2700,13 +2757,105 @@ allow_untrusted_creators = true
     fn forwards_cannot_take_the_webui_port() {
         let mut cfg = Config::default();
         let web = cfg.web.port;
-        cfg.environments.entry("default".into()).or_default().forwards = vec![3000];
+        cfg.environments.entry("default".into()).or_default().forwards = vec![3000.into()];
         assert!(cfg.check().is_ok());
-        cfg.environments.get_mut("default").unwrap().forwards.push(web);
+        cfg.environments.get_mut("default").unwrap().forwards.push(web.into());
         assert!(cfg.check().unwrap_err().0.contains("web.port"));
-        cfg.environments.get_mut("default").unwrap().forwards = vec![3000];
+        cfg.environments.get_mut("default").unwrap().forwards = vec![3000.into()];
         cfg.web.port = 3000;
         assert!(cfg.check().unwrap_err().0.contains("web.port"));
+    }
+
+    /// HTTPS 轉送：名稱是單一層的小寫標籤、不與 WebUI 的網域重疊；`web.dev_port` 有 HTTPS 轉送時才不可另有用途
+    #[test]
+    fn https_forwards_are_checked() {
+        use crate::agents;
+        let with = |host: &str| {
+            let mut cfg = Config::default();
+            cfg.environments.entry("default".into()).or_default().forwards =
+                vec![agents::PermanentForward::new(5173, Some(host))];
+            cfg
+        };
+        assert_eq!(Config::default().web.dev_port, 1782);
+        for ok in ["app", "my-api-2", "a"] {
+            with(ok).check().unwrap();
+        }
+        for bad in [
+            "",
+            "App",
+            "a.b",
+            "-a",
+            "a-",
+            "a_b",
+            "xn--a",
+            "a b",
+            "a:80",
+            "a/b",
+            "é",
+            "*",
+            "a\n",
+            "app.localhost",
+            &"a".repeat(64),
+        ] {
+            assert!(with(bad).check().is_err(), "{bad:?}");
+        }
+        // WebUI 的網域與它的上層：瀏覽器會視為同一個網站
+        for (hostname, name, ok) in [
+            ("uran.localhost", "uran", false),
+            ("a.uran.localhost", "uran", false),
+            ("a.uran.localhost", "a", true),
+            ("localhost", "localhost", true),
+            ("uran.localhost", "uran2", true),
+        ] {
+            let mut cfg = with(name);
+            cfg.web.hostname = hostname.into();
+            assert_eq!(cfg.check().is_ok(), ok, "{hostname} {name}");
+        }
+        // port：沒有 HTTPS 轉送時不檢查 (升級前的設定)
+        let set: [fn(&mut Config); 3] = [
+            |c| c.web.port = 1782,
+            |c| c.db.forward = Some(1782),
+            |c| {
+                c.environments
+                    .entry("default".into())
+                    .or_default()
+                    .forwards
+                    .push(1782.into())
+            },
+        ];
+        for f in set {
+            let mut cfg = Config::default();
+            f(&mut cfg);
+            cfg.check().unwrap();
+            let mut cfg = with("app");
+            f(&mut cfg);
+            assert!(cfg.check().unwrap_err().0.contains("web.dev_port"));
+            cfg.web.dev_port = 1790;
+            cfg.check().unwrap();
+        }
+        let mut cfg = Config::default();
+        cfg.web.dev_port = 443;
+        assert!(cfg.check().is_err());
+        // settings.toml：兩種寫法原樣保留；型別混淆與未知欄位拒絕
+        let text = "forwards = [3000, { port = 5173, host = \"app\" }]";
+        let e: agents::EnvironmentConfig = toml::from_str(text).unwrap();
+        assert_eq!(
+            e.forwards,
+            [3000.into(), agents::PermanentForward::new(5173, Some("app"))]
+        );
+        assert_eq!(
+            toml::from_str::<agents::EnvironmentConfig>(&toml::to_string(&e).unwrap()).unwrap(),
+            e
+        );
+        for bad in [
+            "forwards = [{ port = 5173 }]",
+            "forwards = [{ host = \"app\" }]",
+            "forwards = [{ port = 70000, host = \"app\" }]",
+            "forwards = [{ port = 5173, host = \"app\", target = \"10.0.0.1\" }]",
+            "forwards = [\"app\"]",
+        ] {
+            assert!(toml::from_str::<agents::EnvironmentConfig>(bad).is_err(), "{bad}");
+        }
     }
 
     /// db 的永久轉送：預設無 (不寫進 settings.toml)；1024 以上、不佔用 WebUI 與 Environment 的轉送
@@ -2721,7 +2870,7 @@ allow_untrusted_creators = true
             cfg.db.forward = Some(bad);
             assert!(cfg.check().is_err(), "{bad}");
         }
-        cfg.environments.entry("default".into()).or_default().forwards = vec![15432];
+        cfg.environments.entry("default".into()).or_default().forwards = vec![15432.into()];
         cfg.db.forward = Some(15432);
         assert!(cfg.check().unwrap_err().0.contains("environment default"));
         // 型別混淆：字串、負數、超出範圍、未知欄位

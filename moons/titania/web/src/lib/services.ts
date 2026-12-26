@@ -30,6 +30,7 @@ const SERVICES: Record<string, Service> = {
   audit: { role: "連線稽核", about: "接收每個對外 proxy 的連線紀錄", why: "放在 Agent 連不到的網路，不能偽造連線紀錄", net: INTERNAL },
   "audit-report": { role: "稽核報表", about: "產生稽核報表，做完就移除", why: "只能讀稽核紀錄，不能修改", net: NONE },
   titania: { role: "WebUI", about: "WebUI 的伺服器，就是你現在看的畫面", why: "處理瀏覽器請求的程式與主機分開，資料與操作都要經過 core", net: `${NONE}，瀏覽器的連線由 core 轉送` },
+  umbriel: { role: "HTTPS 轉送", about: "處理 https://<名稱>.localhost 的連線，轉到 Agent 容器的 port；有 HTTPS 轉送時才執行", why: "Agent 網頁的流量不可信，和主機、WebUI 分開處理", net: `${NONE}，瀏覽器的連線由 core 轉送` },
   db: { role: "資料庫", about: "開發用的 PostgreSQL (選用)", why: "讓 Agent 開發與測試時有資料庫可用，不必連到你的資料庫", net: INTERNAL },
   "agent-edit": { role: "編輯 Claude 設定", about: "編輯 Claude 設定的暫時容器 (uran agent --edit-claude)", why: "平常 Agent 只能讀 Claude 設定，只有這裡可以改", net: INTERNAL },
   "env-store": { role: "寫入環境元件", about: "把你選的 Node.js、Python 等版本存成環境元件，做完就移除", why: "元件給 Agent 時是唯讀的，寫入要另外的容器", net: NONE },

@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dir: [core, moons/miranda, moons/oberon, moons/portia, moons/prospero, moons/titania, moons/titania/proto]
+        dir: [core, moons/miranda, moons/oberon, moons/portia, moons/prospero, moons/titania, moons/titania/proto, moons/umbriel]
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -111,7 +111,7 @@ jobs:
       - run: |
           set -u
           failed=""
-          for m in core moons/miranda moons/oberon moons/portia moons/prospero moons/titania moons/titania/proto; do
+          for m in core moons/miranda moons/oberon moons/portia moons/prospero moons/titania moons/titania/proto moons/umbriel; do
             echo "::group::cargo deny $m"
             cargo deny --log-level warn --manifest-path "$m/Cargo.toml" --all-features check || failed="$failed $m"
             echo "::endgroup::"
@@ -229,6 +229,24 @@ jobs:
       - if: always()
         run: docker logs miranda
 
+  # Umbriel：image 實際啟動 (與 runtime/compose.yml 相同：無網路、唯讀、無 capability)，healthcheck 與控制通道可用
+  umbriel:
+    if: inputs.full || contains(github.event.pull_request.labels.*.name, 'ci:full')
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: moons/umbriel
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: docker build -f Containerfile -t umbriel:ci .
+      - run: docker run -d --name umbriel --network none --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true umbriel:ci
+      - run: for i in $(seq 1 20); do docker exec umbriel /umbriel health && exit 0; sleep 1; done; exit 1
+      - run: printf '' | docker exec -i umbriel /umbriel control
+      - if: always()
+        run: docker logs umbriel
+
   # Portia：image 可以建置
   portia:
     if: inputs.full || contains(github.event.pull_request.labels.*.name, 'ci:full')
@@ -256,7 +274,7 @@ jobs:
       - run: docker compose build egress
       - run: ENGINE=docker sh tests/smoke.sh
 
-  # 跨程序協定測試 (core/tests/protocol.rs)：真實的 miranda、oberon (測試用 http transport)、titania 與假 GitLab，
+  # 跨程序協定測試 (core/tests/protocol.rs)：真實的 miranda、oberon (測試用 http transport)、titania、umbriel 與假 GitLab，
   # 不使用容器。URAN_REQUIRE_PROTOCOL_TESTS=1：缺少 binary 時失敗，不會默默略過
   protocol:
     runs-on: ubuntu-latest
@@ -275,10 +293,13 @@ jobs:
             moons/miranda
             moons/oberon
             moons/titania
+            moons/umbriel
       - run: cargo build --locked
         working-directory: moons/miranda
       - run: cargo build --locked
         working-directory: moons/titania
+      - run: cargo build --locked
+        working-directory: moons/umbriel
       - run: cargo clippy --locked --all-targets --features insecure-test-transport -- -D warnings
         working-directory: moons/oberon
       - run: cargo build --locked --features insecure-test-transport --bin oberon --example fake_gitlab --example fake_github
@@ -292,6 +313,7 @@ jobs:
           URAN_TEST_FAKE_GITLAB_BIN: ${{ github.workspace }}/moons/oberon/target/debug/examples/fake_gitlab
           URAN_TEST_FAKE_GITHUB_BIN: ${{ github.workspace }}/moons/oberon/target/debug/examples/fake_github
           URAN_TEST_TITANIA_BIN: ${{ github.workspace }}/moons/titania/target/debug/titania
+          URAN_TEST_UMBRIEL_BIN: ${{ github.workspace }}/moons/umbriel/target/debug/umbriel
 
   # core 在 macOS arm64 (與 release.yml 的 build 相同的 runner) 的測試：檔案系統、BSD 工具等 macOS 專有的問題在合併前發現。
   # --no-fail-fast：一次列出所有失敗。macOS runner 常排很久，只在手動勾選 full 或 PR 有 ci:full label 時跑

@@ -1577,6 +1577,22 @@ div.empty {
   font-variant-numeric: tabular-nums;
 }
 
+.fwd-https {
+  display: flex;
+  margin: 12px 0;
+}
+
+.fwd-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.field .fwd-name input {
+  flex: 1;
+  min-width: 0;
+}
+
 /* 一行的提示 (重建後生效、需要 uran start) */
 .hint {
   display: flex;
