@@ -27,6 +27,8 @@ const FETCH_FACTOR: u32 = 40;
 /// 慢的 op (寫入、啟動容器或讀 GitLab 的讀取、從 GitHub 取得) 同時佔用 core 名額的上限：
 /// 其餘名額 ([`MAX_INFLIGHT`] − 這個數) 一定留給一般讀取 (總覽、任務、核准、即時更新)
 const MAX_SLOW: usize = 4;
+/// 同時查幾個套件的資料：核准頁一次可能要好幾筆，不佔用寫入 (核准) 的名額
+const MAX_PACKAGE_INFO: usize = 2;
 /// init 前的連線上限與等待時間
 const MAX_PENDING: usize = 4;
 const INIT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -84,6 +86,8 @@ pub struct Core {
     slots: Arc<Semaphore>,
     /// 慢的 op 另外要拿的名額 ([`MAX_SLOW`])：先拿這個再拿 `slots`，慢的 op 再多也不會佔滿 `slots`
     slow_slots: Arc<Semaphore>,
+    /// `packages.info` 的名額 ([`MAX_PACKAGE_INFO`])，取代 `slow_slots`
+    info_slots: Arc<Semaphore>,
     timeout: Duration,
     config: watch::Sender<Option<Arc<Config>>>,
     /// 寫入的回覆到達時已沒有人在等 (逾時或瀏覽器斷線) 時呼叫 ([`Core::on_late_write`])
@@ -184,6 +188,7 @@ impl Core {
             pending_conns: AtomicUsize::new(0),
             slots: Arc::new(Semaphore::new(MAX_INFLIGHT)),
             slow_slots: Arc::new(Semaphore::new(MAX_SLOW)),
+            info_slots: Arc::new(Semaphore::new(MAX_PACKAGE_INFO)),
             timeout,
             config: watch::channel(None).0,
             late_write: OnceLock::new(),
@@ -224,10 +229,16 @@ impl Core {
                 | Op::MarketAdd(_)
                 | Op::MarketBrowse(_)
                 | Op::EnvComponentVersions(_)
+                | Op::PackagesInfo(_)
                 | Op::EnvComponentsCheck(_)
         );
         let slow = fetch || op.slow();
         let writes = op.writes();
+        let slow_slots = match op {
+            Op::PackagesInfo(_) => &self.info_slots,
+            _ => &self.slow_slots,
+        }
+        .clone();
         let wait = if fetch {
             self.timeout * FETCH_FACTOR
         } else if slow {
@@ -247,7 +258,7 @@ impl Core {
         // 排隊的時間算在等待時間內
         let deadline = tokio::time::Instant::now() + wait;
         let slow_permit = if slow {
-            let Ok(Ok(p)) = tokio::time::timeout_at(deadline, self.slow_slots.clone().acquire_owned()).await else {
+            let Ok(Ok(p)) = tokio::time::timeout_at(deadline, slow_slots.acquire_owned()).await else {
                 return Err(CallError::Timeout);
             };
             Some(p)

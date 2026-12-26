@@ -36,6 +36,7 @@ flowchart LR
     OB["oberon<br/>選用"]
     OBG["oberon-github<br/>選用"]
     GF["github-fetch<br/>一次性"]
+    CR["cressida<br/>套件檢查"]
   end
   subgraph GATE["把關"]
     EG["egress<br/>Environment 的網域與 host:port 白名單"]
@@ -43,10 +44,11 @@ flowchart LR
     EGO["egress-oberon<br/>只有 GitLab host"]
     EGG["egress-github<br/>github.com、api.github.com"]
     EGF["egress-github-fetch<br/>只有 github.com"]
+    EGC["egress-cressida<br/>套件 registry、deps.dev、OSV"]
   end
   subgraph EXT["外部"]
     WEB["api.anthropic.com<br/>白名單網站"]
-    REG["npm、NuGet、PyPI"]
+    REG["npm、NuGet、PyPI<br/>deps.dev、OSV"]
     GL["GitLab"]
     GH["GitHub"]
   end
@@ -57,6 +59,7 @@ flowchart LR
   OB --> EGO --> GL
   OBG --> EGG --> GH
   GF --> EGF --> GH
+  CR --> EGC --> REG
   EG -- "access log" --> AUD
   EGO -- "access log" --> AUD
   EGG -- "access log" --> AUD
@@ -150,6 +153,7 @@ flowchart LR
 | | | 只有設定了 SSH 金鑰的 Environment 才有 |
 | env-store、env-tags | agent image 的 `/opt/uran/env` | 一次性容器：寫入[環境元件](#環境元件)、查詢官方 image 的版本 |
 | portia | [`moons/portia`](../moons/portia) | npm、NuGet、PyPI 套件白名單與稽核 |
+| cressida | [`moons/cressida`](../moons/cressida) | [套件檢查](packages.md)：漏洞、授權、來源；`sca.enabled` 關閉時沒有 |
 | telemetry、audit、audit-report | [`moons/prospero`](../moons/prospero) | 稽核接收、保存 90 天、報表 |
 
 ## 名詞
@@ -452,11 +456,11 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
         - 固定 IP 以外從 `10.231.0.128/25` 動態分配
     - 對外：無，internal
 - `outbound`
-    - 成員：egress、portia、egress-oberon、egress-github、egress-github-fetch、egress-components
+    - 成員：egress、portia、egress-oberon、egress-github、egress-github-fetch、egress-cressida、egress-components
     - 對外：有
         - portia 另連到使用者以 `uran package upstream add` 設定的私有 registry，可在區域網路
 - `audit`
-    - 成員：egress、egress-oberon、egress-github、egress-github-fetch、egress-components、audit
+    - 成員：egress、egress-oberon、egress-github、egress-github-fetch、egress-cressida、egress-components、audit
     - 對外：無，internal
 - `oberon-net`
     - 成員：oberon、egress-oberon
@@ -467,6 +471,9 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
 - `github-fetch-net`
     - 成員：github-fetch、egress-github-fetch，只在 `uran claude add github:…` 時
     - 對外：無，internal
+- `cressida-net`
+    - 成員：cressida、egress-cressida，`sca.enabled` 關閉時沒有
+    - 對外：無，internal；egress-cressida 的白名單固定為 `osv-vulnerabilities.storage.googleapis.com`、`api.deps.dev`、`registry.npmjs.org`、`pypi.org`、`api.nuget.org`
 - `components-net`
     - 成員：env-tags (查版本)、env-rust (補裝 Rust 元件)、egress-components，都是一次性的
     - 對外：無，internal；egress-components 的白名單固定為 `registry-1.docker.io`、`auth.docker.io`、`mcr.microsoft.com`、`static.rust-lang.org`

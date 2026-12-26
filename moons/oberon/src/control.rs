@@ -87,6 +87,9 @@ struct CheckoutArgs {
     /// MR 的 checkout：自動靜態掃描 (`gitlab.static_scan`)
     #[serde(default)]
     static_scan: bool,
+    /// MR 的 checkout：取出改到的 lockfile (`sca.enabled`)
+    #[serde(default)]
+    lockfiles: bool,
 }
 
 #[derive(Deserialize)]
@@ -844,6 +847,12 @@ pub(crate) struct PushArgs {
     /// 自動靜態掃描 (`gitlab.static_scan`)
     #[serde(default)]
     static_scan: bool,
+    /// 取出改到的 lockfile (`sca.enabled`)
+    #[serde(default)]
+    lockfiles: bool,
+    /// 改到 lockfile 時先不 push (授權設為要核准)
+    #[serde(default)]
+    hold_lockfiles: bool,
 }
 
 #[derive(Deserialize)]
@@ -1570,6 +1579,8 @@ impl Link {
                 ci_merge_base: a.ci_merge_base,
                 merge_own_only: a.merge_own_only,
                 static_scan: a.static_scan,
+                lockfiles: a.lockfiles,
+                hold_lockfiles: a.hold_lockfiles,
             },
         )
         .await;
@@ -1653,6 +1664,7 @@ impl Link {
                     repo: a.repo.as_deref(),
                     note: a.note_id,
                     static_scan: a.static_scan,
+                    lockfiles: a.lockfiles,
                 };
                 let out = if req.op == "checkout" {
                     checkout::run(&r.gl, &r.cfg, &self.env(), &creq).await.map(|c| json!(c))

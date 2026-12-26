@@ -28,6 +28,7 @@ pub enum Route {
     Packages,
     PackagesAllow,
     PackagesRemove,
+    PackagesInfo,
     Secrets,
     SecretsSet,
     Config,
@@ -239,10 +240,9 @@ impl Route {
             | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | PermissionsSet | ReposRemove | MirrorsDelete
             | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct | SshScan
             | FlowsSave | FlowsRemove | FlowsStart | FlowsAct | SshAdd | SshRemove | EnvSecretsSet
-            | EnvSecretsUnset | SystemRestart | EnvComponentsSave | EnvComponentVersions | EnvComponentsCheck
-            | ConfirmationsAct | ConfirmationsChange | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude => {
-                Method::POST
-            }
+            | EnvSecretsUnset | SystemRestart | EnvComponentsSave | EnvComponentVersions | PackagesInfo
+            | EnvComponentsCheck | ConfirmationsAct | ConfirmationsChange | ChatsResumeNow | ChatsResumeCancel
+            | SystemUpdateClaude => Method::POST,
             _ => Method::GET,
         }
     }
@@ -311,6 +311,7 @@ impl Route {
                     | ChatsBrowserInput
                     | SshScan
                     | EnvComponentVersions
+                    | PackagesInfo
                     | EnvComponentsCheck
                     | ConfigCheck
             )
@@ -411,7 +412,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 140] = [
+pub const FIXED: [(&str, Route); 141] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -426,6 +427,7 @@ pub const FIXED: [(&str, Route); 140] = [
     ("/api/settings/network/pause", Route::NetworkPause),
     ("/api/settings/packages", Route::Packages),
     ("/api/settings/packages/remove", Route::PackagesRemove),
+    ("/api/packages/info", Route::PackagesInfo),
     ("/api/settings/secrets", Route::Secrets),
     ("/api/settings/config", Route::Config),
     ("/api/settings/config/cancel", Route::ConfigCancel),
@@ -793,6 +795,7 @@ mod tests {
             Route::ClaudeUpdate,
             Route::MarketBrowse,
             Route::EnvComponentVersions,
+            Route::PackagesInfo,
             Route::EnvComponentsCheck,
             Route::Agents,
             Route::Claude,

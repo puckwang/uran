@@ -31,6 +31,12 @@
 - `uran improve export`：匯出可以分享的統計，不含 Agent 名稱、路徑與錯誤訊息，也不會傳送
 - 環境元件可以選 Playwright (Chromium) 的版本，可同時裝多版，對應不同專案的 `playwright` 套件
 - `uran-sinks` 與自動靜態掃描新增 `entropy` 類別：欄位名稱不像密碼、但看起來像隨機金鑰的字串，只給位置，由 Agent 判斷
+- [套件檢查](docs/packages.md)：checkout MR 與 push 改到 lockfile 時，列出惡意套件、已知漏洞、AGPL 與 GPL 等授權、剛發佈的版本、安裝腳本，以及來源或 hash 不對的套件。支援 npm、PyPI、NuGet、Cargo
+    - 預設只提醒；`sca.license_agpl`、`sca.license_gpl`、`sca.license_unknown` 可改成要核准才能 push
+    - 套件名稱與版本會送到公開的 registry 與 `api.deps.dev` 查授權；私有套件填進 `sca.private` 就不送，`sca.lookup` 可關閉
+    - 多了兩個容器 `cressida`、`egress-cressida`，每天下載約 270 MB 的漏洞資料；`sca.enabled` 可關閉
+    - Agent 可用 `scan_packages` 檢查整個資料夾
+- 審查套件時 (核准頁、學到的套件) 顯示授權、下載數、star、原始碼、第一次發佈的時間與漏洞
 
 ### Changed
 - 減少 Agent 的輸出 token：

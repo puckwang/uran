@@ -302,6 +302,38 @@ pub struct Package {
     pub name: String,
 }
 
+/// `packages.info`：審查套件時顯示的資料。內容由套件作者自己填，只當參考
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PackageInfo {
+    /// 看的是哪個版本 (最新的正式版)
+    pub version: Option<String>,
+    /// registry 上找不到
+    pub missing: bool,
+    pub license: Option<String>,
+    /// `ok`、`weak`、`gpl`、`agpl`、`unknown`
+    pub license_class: String,
+    pub downloads: Option<u64>,
+    /// `downloads` 是最近一個月的；否則是全部的
+    pub downloads_monthly: bool,
+    pub stars: Option<u64>,
+    /// `github.com/<owner>/<repo>` 等 (core 檢查過形狀)
+    pub repo: Option<String>,
+    /// 有證據證明套件由這個 repo 建置
+    pub repo_verified: bool,
+    /// 第一個版本是幾天前發佈的
+    pub first_days: Option<u64>,
+    pub version_days: Option<u64>,
+    /// 發佈不到 `sca.min_age_days`
+    pub fresh: bool,
+    pub scripts: Vec<String>,
+    /// 惡意套件的公告編號
+    pub malware: Option<String>,
+    pub vulns: u64,
+    /// 有部分沒查到的原因
+    pub unchecked: Option<String>,
+}
+
 /// `packages.remove`：一次移除的套件 (WebUI 的批次移除只重建一次 portia)。1..=[`PACKAGES_REMOVE_MAX`] 筆、不重複；
 /// 名稱照 [`crate::domain::parse_package`] 檢查 (含 `*` 的也能移除)
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -376,6 +408,7 @@ pub enum Op {
     PackagesAllow(Package),
     /// 一次移除多個 (只重建一次 portia；有一筆不在清單就整批拒絕)
     PackagesRemove(PackagesRemove),
+    PackagesInfo(Package),
     SecretsStatus(Empty),
     /// 版本：uran 與 agent image 內的 Claude Code，agent image 的建置時間
     Version(Empty),
@@ -601,6 +634,7 @@ impl Op {
             Op::PackagesList(_) => "packages.list",
             Op::PackagesAllow(_) => "packages.allow",
             Op::PackagesRemove(_) => "packages.remove",
+            Op::PackagesInfo(_) => "packages.info",
             Op::SecretsStatus(_) => "secrets.status",
             Op::Version(_) => "version",
             Op::ConfigGet(_) => "config.get",
@@ -859,6 +893,7 @@ impl Op {
                 | Op::MarketBrowse(_)
                 | Op::SshScan(_)
                 | Op::EnvComponentVersions(_)
+                | Op::PackagesInfo(_)
                 | Op::EnvComponentsCheck(_)
                 | Op::TasksDrafts(_)
                 | Op::ChatsDiff(_)
@@ -969,7 +1004,7 @@ impl Op {
             Op::NetworkAllow(a) => serde_json::to_value(a),
             Op::NetworkRemove(a) => serde_json::to_value(a),
             Op::NetworkPause(a) => serde_json::to_value(a),
-            Op::PackagesAllow(a) => serde_json::to_value(a),
+            Op::PackagesAllow(a) | Op::PackagesInfo(a) => serde_json::to_value(a),
             Op::PackagesRemove(a) => serde_json::to_value(a),
             Op::ConfigSet(a) | Op::ConfigCheck(a) => serde_json::to_value(a),
             Op::ConfigCancel(a) => serde_json::to_value(a),
@@ -1106,6 +1141,7 @@ impl Request {
             "network.pause" => Op::NetworkPause(args(raw.args).map_err(|e| (Some(id), e))?),
             "packages.list" => Op::PackagesList(args(raw.args).map_err(|e| (Some(id), e))?),
             "packages.allow" => Op::PackagesAllow(args(raw.args).map_err(|e| (Some(id), e))?),
+            "packages.info" => Op::PackagesInfo(args(raw.args).map_err(|e| (Some(id), e))?),
             "packages.remove" => Op::PackagesRemove(args(raw.args).map_err(|e| (Some(id), e))?),
             "secrets.status" => Op::SecretsStatus(args(raw.args).map_err(|e| (Some(id), e))?),
             "version" => Op::Version(args(raw.args).map_err(|e| (Some(id), e))?),

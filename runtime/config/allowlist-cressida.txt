@@ -1,0 +1,7 @@
+# cressida 專用 egress 的白名單 (固定；套件檢查)
+# 漏洞資料：只有 OSV 的 bucket 主機名稱，不放行 storage.googleapis.com
+osv-vulnerabilities.storage.googleapis.com
+api.deps.dev
+registry.npmjs.org
+pypi.org
+api.nuget.org

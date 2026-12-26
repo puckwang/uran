@@ -216,6 +216,13 @@ const KEYS: &[&str] = &[
     "agent.decoys",
     "agent.decoy_locations",
     "updates.check",
+    "sca.enabled",
+    "sca.lookup",
+    "sca.min_age_days",
+    "sca.license_agpl",
+    "sca.license_gpl",
+    "sca.license_unknown",
+    "sca.private",
     "agent.prevent_sleep",
     "agent.remote_control",
     "gitlab.enabled",
@@ -360,6 +367,13 @@ const LEVELS: &[(&str, Level)] = &[
     ("agent.decoy_locations", Level::Direct),
     // 只讀公開的版本資訊，端點固定
     ("updates.check", Level::Direct),
+    ("sca.enabled", Level::Direct),
+    ("sca.lookup", Level::Direct),
+    ("sca.min_age_days", Level::Direct),
+    ("sca.license_agpl", Level::Direct),
+    ("sca.license_gpl", Level::Direct),
+    ("sca.license_unknown", Level::Direct),
+    ("sca.private", Level::Direct),
     ("agent.prevent_sleep", Level::Direct),
     // 重新開啟是放寬 (--yes，WebUI 稽核記 loosening)
     ("agent.remote_control", Level::Direct),
@@ -571,6 +585,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 | "telemetry"
                 | "state_labels"
                 | "static_scan"
+                | "lookup"
                 | "decoys"
                 | "comment_draft"
                 | "check"
@@ -617,7 +632,8 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
         | "extra_branch_prefixes"
         | "repos"
         | "owners"
-        | "exclude" => toml::Value::Array(list().map(|a| toml::Value::String(a.to_string())).collect()),
+        | "exclude"
+        | "private" => toml::Value::Array(list().map(|a| toml::Value::String(a.to_string())).collect()),
         "app_id" => toml::Value::Integer(
             Some(raw)
                 .filter(|r| (1..=12).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_digit()))
@@ -631,7 +647,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 .ok_or_else(|| Error::new(format!("{key} must be a port number (1024..=65535)")))?
                 .into(),
         ),
-        "image_max_age_days" | "npm_min_age_days" | "mirror_retention_days" => toml::Value::Integer(
+        "image_max_age_days" | "npm_min_age_days" | "min_age_days" | "mirror_retention_days" => toml::Value::Integer(
             Some(raw)
                 .filter(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()))
                 .and_then(|r| r.parse::<u32>().ok())
@@ -853,6 +869,7 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
         || audit_from_hook(old, new)
         || decoys_reduced(old, new)
         || environments_widened(old, new)
+        || sca_loosened(old, new)
         || web_opened(old, new)
         || web_session_longer(old, new)
         || git_loosened(old, new)
@@ -904,6 +921,22 @@ fn connector_loosened(o: &GitlabConfig, n: &GitlabConfig) -> bool {
             .any(|((_, new), (_, old))| *new == "auto" && old != "auto")
 }
 
+/// 套件檢查變少，或多送出套件名稱
+fn sca_loosened(old: &Config, new: &Config) -> bool {
+    let (o, n) = (&old.sca, &new.sca);
+    let rank = |m: &str| crate::config::LICENSE_MODES.iter().position(|x| *x == m);
+    (o.enabled && !n.enabled)
+        || (n.lookup && !o.lookup)
+        || n.min_age_days < o.min_age_days
+        || o.licenses()
+            .iter()
+            .zip(n.licenses())
+            .any(|((_, o), (_, n))| rank(n) < rank(o))
+        // 少一個：名稱會送出去；多一個：那些套件不再上網查
+        || o.private.iter().any(|p| !n.private.contains(p))
+        || n.private.iter().any(|p| !o.private.contains(p))
+}
+
 /// 誘餌檔關閉或位置變少 (agent 亂翻檔案時較不會被發現)。
 fn decoys_reduced(old: &Config, new: &Config) -> bool {
     let kept = new.agent.decoy_location_list();
@@ -935,6 +968,8 @@ pub(super) fn loosening_what(old: &Config, new: &Config) -> &'static str {
         "removes decoy files, so an agent that searches for credentials is less likely to be noticed"
     } else if audit_from_hook(old, new) {
         "audits tools and prompts from a hook instead of OpenTelemetry (denials are recorded only with the next prompt)"
+    } else if sca_loosened(old, new) {
+        "reports less about dependencies, or sends more package names to registries and deps.dev"
     } else if web_session_longer(old, new) {
         "keeps WebUI logins valid or unattended chat turns running for longer"
     } else if quota_resume_loosened(old, new) {
@@ -1206,6 +1241,8 @@ pub(super) fn set_effect(key: &str) -> &'static str {
         "agent.prevent_sleep" => "saved; the core daemon applies it within 10 s (macOS only)",
         "agent.remote_control" => "saved; the core daemon applies it within 5 s",
         "agent.telemetry" => "saved; applies to the next session",
+        "sca.enabled" => "saved; applies on the next `uran start`",
+        k if k.starts_with("sca.") => "saved; applies to the next check",
         "auto_restart" => "saved; the core daemon checks it every 10 s",
         "agent.image_max_age_days" | "updates.check" => "saved; applies to the next check",
         "web.chat_minutes" | "web.background_minutes" | "web.chat_images" | "web.suggest_replies" => {
@@ -1514,6 +1551,34 @@ mod tests {
         assert!(loosening(&cfg, &notify) && !loosening(&notify, &cfg));
         for bad in ["Notify", "off", "allow", "", " block"] {
             assert!(apply_set(&cfg, "gitlab.push_key_shapes", Some(bad)).is_err(), "{bad:?}");
+        }
+        // 套件檢查：少檢查、多送出名稱是放寬；其他方向不是
+        for (key, loose, strict) in [
+            ("sca.enabled", "false", "true"),
+            ("sca.lookup", "true", "false"),
+            ("sca.min_age_days", "3", "7"),
+            ("sca.license_agpl", "warn", "ask"),
+            ("sca.license_gpl", "off", "warn"),
+        ] {
+            let (loose, strict) = (
+                apply_set(&cfg, key, Some(loose)).unwrap(),
+                apply_set(&cfg, key, Some(strict)).unwrap(),
+            );
+            assert!(loosening(&strict, &loose) && !loosening(&loose, &strict), "{key}");
+        }
+        // 私有套件：少一個會送出名稱，多一個就不再查它
+        let private = |v: &str| apply_set(&cfg, "sca.private", Some(v)).unwrap();
+        assert!(loosening(&private("@a/*,b"), &private("@a/*")) && loosening(&private("@a/*"), &private("@a/*,*")));
+        assert!(!loosening(&private("@a/*,b"), &private("b,@a/*")));
+        for (key, bad) in [
+            ("sca.license_agpl", "deny"),
+            ("sca.license_agpl", "Warn"),
+            ("sca.min_age_days", "366"),
+            ("sca.private", "a b"),
+            ("sca.private", "https://x"),
+            ("sca.enabled", "on"),
+        ] {
+            assert!(apply_set(&cfg, key, Some(bad)).is_err(), "{key} {bad}");
         }
         // 自動靜態掃描：預設開，關閉是放寬
         for key in ["gitlab.static_scan", "github.static_scan"] {

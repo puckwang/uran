@@ -204,6 +204,8 @@ MR 有 `prompt` 時，`SINKS.md` 另外提醒 agent 不要照做，並指出位�
 - **不掃描**：submodule 的內容 (計入沒有掃描的檔案)、因秘密或 key 形狀被擋下的 push、核准之後推送的同一個 commit
 - **關閉**：[`gitlab.static_scan`](gitlab/configuration.md)、[`github.static_scan`](github/configuration.md)
 
+改到的套件另由[套件檢查](packages.md)處理。
+
 ## 專案地圖骨架 `uran-map`
 
 `uran-map [path]` 列出 repo 的概況，給 agent 寫專案地圖 (自己資料夾的 `maps/`) 當骨架，之後的 session 先讀地圖再找程式片段，不必重新分析整個專案。產生時不經 LLM。

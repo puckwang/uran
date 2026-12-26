@@ -10,7 +10,9 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const SATELLITES: [&str; 6] = ["ariel", "miranda", "oberon", "portia", "prospero", "titania"];
+const SATELLITES: [&str; 7] = [
+    "ariel", "cressida", "miranda", "oberon", "portia", "prospero", "titania",
+];
 /// repo 內的衛星目錄 (也是寫到 `~/.uran/build` 時的目錄名)
 const MOONS: &str = "moons";
 const FILES: [&str; 5] = [

@@ -1358,6 +1358,23 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 },
             )
         }
+        Op::PackagesInfo(p) => {
+            uran_web_proto::parse_package(p.ecosystem, &p.name).map_err(|why| why.to_string())?;
+            let cfg = load_cfg(ctx)?;
+            if !cfg.sca.enabled {
+                return Err("the dependency check is off (sca.enabled)".into());
+            }
+            if p.name.contains('*') {
+                return Err("a pattern is not one package".into());
+            }
+            let run = ctx.engine().map(|e| crate::sca::runner(e.clone())).map_err(|e| e.0)?;
+            let name = match eco(p.ecosystem) {
+                Ecosystem::Npm => "npm",
+                Ecosystem::Nuget => "NuGet",
+                Ecosystem::Pypi => "PyPI",
+            };
+            crate::sca::info(Some(&*run), &cfg, name, &p.name, None)
+        }
         Op::PackagesRemove(p) => {
             // 批次：全部都在清單上才移除 (有一筆不在就整批拒絕，什麼都不改)；portia 只重建一次
             let items: Vec<(Ecosystem, String)> =

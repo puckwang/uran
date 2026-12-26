@@ -184,6 +184,12 @@ struct CloneArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ScanPackagesArgs {
+    repo: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ChecklistGenArgs {
     repo: String,
     base: String,
@@ -598,6 +604,8 @@ pub struct Env {
     pub replaced: std::sync::RwLock<Option<Arc<Replaced>>>,
     /// 在 Environment 的 agent 容器內執行程式 (容器名稱、argv) 並取得 stdout；失敗或逾時為 `None`
     pub exec: Option<Arc<ContainerExec>>,
+    /// 套件檢查 (cressida)；沒有容器引擎時為 `None`
+    pub sca: Option<Arc<crate::sca::Runner>>,
     /// 執行中的 compose 服務 (`uran_info`)；查不到時為 `None`
     pub services: Option<Arc<RunningServices>>,
 }
@@ -1903,6 +1911,40 @@ fn checklist_gen(store: &Store, env: &Env, agent: &str, source: Option<&str>, a:
     Ok(json!({"checklist_id": id, "items": items, "files": files, "truncated": truncated}))
 }
 
+/// 檢查 repo 目前所有 lockfile 的套件。lockfile 在 agent 的容器內讀 (理由同 [`checklist_gen`])，
+/// 檢查由 cressida 做：agent 不能指定內容以外的事
+fn scan_packages(env: &Env, agent: &str, source: Option<&str>, a: ScanPackagesArgs) -> Result<Value> {
+    use crate::sca::{Call, READ_SCRIPT, Sca, read_files};
+    let rel = agent_repo_rel(agent, &a.repo)?;
+    let cfg = env.config();
+    if !cfg.sca.enabled {
+        return Err(Error::new("the user turned off the dependency check (sca.enabled)"));
+    }
+    let container = calling_container(env, &cfg, agent, source, "scan_packages")?;
+    let exec = env
+        .exec
+        .as_ref()
+        .ok_or_else(|| Error::new("container engine is not available"))?;
+    let dir = format!("/workspace/{agent}/{rel}");
+    let argv = ["sh", "-c", READ_SCRIPT, "sh", &dir].map(String::from);
+    let files = exec(&container, &argv)
+        .and_then(|out| read_files(&out))
+        .ok_or_else(|| Error::new(format!("could not read the lockfiles in {rel} (is it a folder?)")))?;
+    if files.as_array().is_none_or(Vec::is_empty) {
+        return Err(Error::new(format!("no lockfile in {rel}")));
+    }
+    let (sca, advisories) = Sca::run(env.sca.as_deref(), Call::Files(files), &cfg, |f| hide_path(env, f));
+    let mut out = sca.for_agent();
+    // 全部都當成新的：這裡的數量是套件總數
+    if let Some(n) = out.as_object_mut().and_then(|o| o.remove("changed")) {
+        out["packages"] = n;
+    }
+    if advisories.as_array().is_some_and(|l| !l.is_empty()) {
+        out["advisories"] = advisories;
+    }
+    Ok(out)
+}
+
 /// agent 指定的 repo 路徑 (省略時為 `default`)，都經 [`agent_repo_rel`] 檢查。
 fn repo_path(agent: &str, given: Option<&str>, default: &str) -> Result<String> {
     agent_repo_rel(agent, given.unwrap_or(default))
@@ -2323,14 +2365,40 @@ fn pushed(store: &Store, task: i64, agent: &str, project_id: u64, branch: &str, 
 
 /// oberon 結果中的自動靜態掃描 (已驗證；含秘密或主機路徑的檔名換成說明)
 fn take_scan(env: &Env, out: &mut Value) -> Option<crate::static_scan::StaticScan> {
-    crate::static_scan::StaticScan::take(out, |f| match hidden_path(env, f) {
+    crate::static_scan::StaticScan::take(out, |f| hide_path(env, f))
+}
+
+/// 含秘密或主機路徑的檔名換成的說明；可以顯示時為 `None`
+fn hide_path(env: &Env, f: &str) -> Option<String> {
+    match hidden_path(env, f) {
         Ok(hidden) => hidden.map(String::from),
         // 讀不到秘密清單：不顯示檔名
         Err(_) => Some("(a path that could not be checked)".into()),
-    })
+    }
 }
 
-/// 已經 push (沒有經過核准頁)：掃描結果記在任務；有 supply、secret、hidden 時通知使用者
+/// 檢查 oberon 取出的 lockfile (`out["lockfiles"]`)；沒有改到 lockfile 時為 `None`。
+/// `container`：取出的 lockfile 放在哪個 oberon
+fn take_packages(env: &Env, cfg: &crate::config::Config, container: &str, out: &mut Value) -> Option<crate::sca::Sca> {
+    use crate::sca::{Call, Sca};
+    let found = out.as_object_mut()?.remove("lockfiles")?;
+    if found.is_null() {
+        return None;
+    }
+    let id = found
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|i| i.len() == 32 && i.bytes().all(|b| b.is_ascii_hexdigit()));
+    let Some(id) = id else {
+        let why = found.get("error").and_then(Value::as_str).unwrap_or("invalid result");
+        return Some(Sca::failed(why, cfg.sca.asks()));
+    };
+    let call = Call::Lockfiles { container, id };
+    Some(Sca::run(env.sca.as_deref(), call, cfg, |f| hide_path(env, f)).0)
+}
+
+/// 已經 push (沒有經過核准頁)：檢查的結果記在任務；有要注意的 (`found`) 時通知使用者
+#[allow(clippy::too_many_arguments)]
 fn scanned_push(
     store: &Store,
     env: &Env,
@@ -2338,21 +2406,24 @@ fn scanned_push(
     task: i64,
     project: &str,
     branch: &str,
-    scan: &crate::static_scan::StaticScan,
+    kind: &str,
+    counts: &str,
+    found: Option<String>,
 ) -> Result<()> {
-    store.event(
-        task,
-        "uran",
-        &format!("static scan of push {branch}: {}", scan.counts()),
-    )?;
-    if let Some(found) = scan.notice() {
+    let what = if kind == "packages" {
+        "package check"
+    } else {
+        "static scan"
+    };
+    store.event(task, "uran", &format!("{what} of push {branch}: {counts}"))?;
+    if let Some(found) = found {
         let branch = if sanitize::leaks_secret(branch, &env.secrets()?) {
             "(a branch name that contains a secret)"
         } else {
             branch
         };
         let text = format!("{agent} pushed {branch} to {project}; check {found}");
-        if let Err(e) = store.notice_replace_unseen(agent, "static_scan", &text) {
+        if let Err(e) = store.notice_replace_unseen(agent, kind, &text) {
             dlog!("notice: {}", e.0);
         }
     }
@@ -2752,6 +2823,10 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             if req.op == "checkout" && ext.kind == "mr" && env.gitlab().static_scan {
                 call["static_scan"] = json!(true);
             }
+            let cfg = env.config();
+            if req.op == "checkout" && ext.kind == "mr" && cfg.sca.enabled {
+                call["lockfiles"] = json!(true);
+            }
             if a.path.is_some() && (req.op != "checkout" || ext.kind != "mr") {
                 return Err(Error::new("path is only for checkout of a merge request"));
             }
@@ -2771,6 +2846,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             store.event(id, agent, &format!("{} started", req.op))?;
             let mut out = link.call(&req.op, call, oberon::CHECKOUT_TIMEOUT)?;
             let scan = take_scan(env, &mut out);
+            let packages = take_packages(env, &cfg, oberon::CONTAINER, &mut out);
             if let Some(rel) = &repo {
                 store.register_repo(agent, rel, ext.project_id, &ext.path)?;
                 register_submodules(store, env, agent, &out);
@@ -2779,6 +2855,14 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             if let Some(s) = scan {
                 store.event(id, "uran", &format!("static scan of the merge request: {}", s.counts()))?;
                 out["static_scan"] = s.for_agent();
+            }
+            if let Some(p) = packages {
+                store.event(
+                    id,
+                    "uran",
+                    &format!("package check of the merge request: {}", p.counts()),
+                )?;
+                out["packages"] = p.for_agent();
             }
             Ok(out)
         }
@@ -3391,6 +3475,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             let shapes_notify = g.push_key_shapes == "notify";
             let on_secret = g.push_secrets.clone();
             let static_scan = g.static_scan;
+            let cfg = env.config_or("the packages in the push cannot be checked")?;
             // 公開的 GitHub repo：核准時看過「公開」的提示才送出 (核准後才改成公開的拒絕)
             let public_allowed = g.github.as_ref().is_some_and(|a| a.public_allow);
             // 這個專案放寬的檢查 (`gitlab.push_ci_merge_base`、`push_merge_own_only`)
@@ -3432,6 +3517,11 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 // 核准後的呼叫推的是同一個 commit：不重複掃描
                 if static_scan && !approved {
                     v["static_scan"] = json!(true);
+                }
+                if cfg.sca.enabled && !approved && expect.is_none() {
+                    v["lockfiles"] = json!(true);
+                    // 有要核准的授權時才先停下來，檢查完再推
+                    v["hold_lockfiles"] = json!(cfg.sca.asks());
                 }
                 if let Some(id) = seen.scan {
                     v["allow_unscannable"] = json!(id);
@@ -3513,11 +3603,43 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             }
             let mut out = call(false, None, false, Seen::default()).map_err(oberon::CallError::into_error)?;
             let found = take_scan(env, &mut out);
+            let container = if crate::github::is_id(project_id) {
+                oberon::GITHUB_CONTAINER
+            } else {
+                oberon::CONTAINER
+            };
+            let packages = take_packages(env, &cfg, container, &mut out);
             // 沒有核准頁可看：掃描結果記在任務，要注意的另外通知
             let report = |mut out: Value| -> Result<Value> {
                 if let Some(s) = &found {
-                    scanned_push(store, env, agent, task, &project_name, &a.branch, s)?;
+                    let (counts, found) = (s.counts(), s.notice());
+                    scanned_push(
+                        store,
+                        env,
+                        agent,
+                        task,
+                        &project_name,
+                        &a.branch,
+                        "static_scan",
+                        &counts,
+                        found,
+                    )?;
                     out["static_scan"] = s.for_agent();
+                }
+                if let Some(p) = &packages {
+                    let (counts, found) = (p.counts(), p.notice());
+                    scanned_push(
+                        store,
+                        env,
+                        agent,
+                        task,
+                        &project_name,
+                        &a.branch,
+                        "packages",
+                        &counts,
+                        found,
+                    )?;
+                    out["packages"] = p.for_agent();
                 }
                 Ok(with_task(out, task))
             };
@@ -3547,7 +3669,15 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             if !reasons.iter().all(|r| {
                 matches!(
                     r.as_str(),
-                    "ci" | "initial" | "large" | "force" | "foreign" | "unscannable" | "secret" | "public" | "ask"
+                    "ci" | "initial"
+                        | "large"
+                        | "force"
+                        | "foreign"
+                        | "unscannable"
+                        | "secret"
+                        | "public"
+                        | "ask"
+                        | "packages"
                 )
             }) {
                 return Err(Error::new("oberon: invalid push result"));
@@ -3570,6 +3700,19 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             let ci_files = strings("ci_files");
             if reasons.iter().any(|r| r == "ci") && ci_files.is_empty() {
                 return Err(Error::new("oberon: invalid push result"));
+            }
+            // oberon 只是先停下來等檢查；沒有要核准的授權時不算原因
+            let ask_packages = packages.as_ref().is_some_and(crate::sca::Sca::needs_approval);
+            if !ask_packages && packages.is_some() {
+                reasons.retain(|r| r != "packages");
+            }
+            if reasons.is_empty() {
+                let head = head.to_string();
+                let done =
+                    call(false, Some((&head, None)), false, Seen::default()).map_err(oberon::CallError::into_error)?;
+                let done = still_needs_approval(done)?;
+                pushed(store, task, agent, project_id, &a.branch, &done)?;
+                return report(done);
             }
             // gitlab.approval.push_ci = "auto"：只改到 CI 時不經核准 (空專案、超過上限仍要核准)，只推剛檢查過的 commit
             if reasons == ["ci"] && env.forge(project_id).auto_approves("push_ci") {
@@ -3653,7 +3796,12 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             };
             let prefix = approval_text::push_notes(&notes);
             // CI 檔案清單的結尾 (… and N more) 一定放得下：扣掉前綴的長度
-            let budget = crate::tasks::MAX_SUMMARY.saturating_sub(prefix.chars().count());
+            // 要核准的套件數量一定寫出來
+            let kept = packages
+                .as_ref()
+                .filter(|_| ask_packages)
+                .map_or(0, crate::sca::Sca::min_len);
+            let budget = crate::tasks::MAX_SUMMARY.saturating_sub(prefix.chars().count() + kept);
             // 路徑含秘密的 CI 檔案：核准摘要不顯示路徑
             let shown = |files: Vec<String>| -> Result<Vec<String>> {
                 files
@@ -3680,18 +3828,28 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                     )
                 };
                 let all = list(budget);
-                match &found {
-                    // CI 檔案本來就列不完：留位置給靜態掃描的數量。列得完時不為了它少列
-                    Some(s) if all.ends_with(" more") => list(budget.saturating_sub(s.min_len())),
-                    _ => all,
+                // CI 檔案本來就列不完：留位置給檢查結果的數量。列得完時不為了它少列
+                let scan = found.as_ref().map_or(0, crate::static_scan::StaticScan::min_len);
+                let more = packages
+                    .as_ref()
+                    .filter(|_| !ask_packages)
+                    .map_or(0, crate::sca::Sca::min_len);
+                if all.ends_with(" more") && scan + more > 0 {
+                    list(budget.saturating_sub(scan + more))
+                } else {
+                    all
                 }
             };
-            let scan_note = found.as_ref().map_or(String::new(), |s| {
-                s.approval_note(crate::static_scan::room(
-                    prefix.chars().count() + summary.chars().count(),
-                ))
+            // 先放套件，再放靜態掃描；都至少留得下另一個的數量
+            let used = prefix.chars().count() + summary.chars().count();
+            let scan_len = found.as_ref().map_or(0, crate::static_scan::StaticScan::min_len);
+            let package_note = packages.as_ref().map_or(String::new(), |p| {
+                p.approval_note(crate::static_scan::room(used + scan_len))
             });
-            let summary = format!("{prefix}{scan_note}{summary}");
+            let scan_note = found.as_ref().map_or(String::new(), |s| {
+                s.approval_note(crate::static_scan::room(used + package_note.chars().count()))
+            });
+            let summary = format!("{prefix}{package_note}{scan_note}{summary}");
             let foreign = reasons.iter().any(|r| r == "foreign");
             let mut detail = match replaces {
                 Some(r) => format!("{head} {r}"),
@@ -3732,6 +3890,14 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                     &format!("static scan of push {}: {}", a.branch, s.counts()),
                 )?;
                 reply["static_scan"] = s.for_agent();
+            }
+            if let Some(p) = &packages {
+                store.event(
+                    task,
+                    "uran",
+                    &format!("package check of push {}: {}", a.branch, p.counts()),
+                )?;
+                reply["packages"] = p.for_agent();
             }
             let mut note: Vec<String> = scan.iter().map(Unscannable::note).collect();
             if let Some(places) = secret_places.filter(|_| secrets.is_some()) {
@@ -3916,6 +4082,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             };
             super::threads::op(store, home, &env.config(), &from, req.op.as_str(), req.args)
         }
+        "scan_packages" => scan_packages(env, agent, req.source.as_deref(), args(req.args)?),
         // 交接檔案 (docs/mcp-tools.md「交接檔案」)
         "share_files" => {
             let cfg = env.config();
@@ -7017,6 +7184,8 @@ fn slow_request(line: &[u8]) -> Option<(bool, String)> {
             | "label_on"
             // 在 agent 容器內執行 git diff (最多 CHECKLIST_TIMEOUT)
             | "checklist_gen"
+            // 在 agent 容器內讀 lockfile，再等 cressida
+            | "scan_packages"
             // 在 agent 容器內讀取要交接的檔案
             | "share_files"
             // 等 Thread 的回合結束
@@ -7508,6 +7677,7 @@ pub fn run(ctx: &Context) -> Result<()> {
                 crate::process::capture(&mut cmd, None, CHECKLIST_TIMEOUT, CHECKLIST_OUTPUT)
             }) as Arc<ContainerExec>
         }),
+        sca: ctx.engine().ok().cloned().map(crate::sca::runner),
         services: ctx
             .engine()
             .ok()
@@ -8239,7 +8409,7 @@ fn stamped_settings(cfg: &crate::config::Config) -> Result<Vec<u8>> {
                 .as_bytes(),
         );
     }
-    buf.push(0);
+    buf.push(u8::from(cfg.sca.enabled));
     buf.extend_from_slice(super::agent::workspace_path(cfg)?.as_os_str().as_encoded_bytes());
     buf.push(0);
     // web.chat_minutes、web.background_minutes、web.chat_images、web.suggest_replies 在每個回合開始時讀取，web.self_wakes 在設定喚醒時讀取、web.watch_wakes_per_day 在喚醒前讀取，不需要重啟 daemon：不列入
@@ -10297,6 +10467,143 @@ mod tests {
         let r = clone("g/q");
         assert_eq!(r["result"]["id"], task, "{r}");
         assert_eq!(s.get(task).unwrap().unwrap().ext.unwrap().project_id, 8);
+    }
+
+    /// 套件檢查：預設只提醒 (記在任務、通知)；授權設成 ask 時 oberon 先停下來，要核准的才等核准，其他檢查完就推；
+    /// 沒有檢查成功時不能當成沒問題
+    #[test]
+    fn push_checks_the_changed_packages() {
+        let (_t, s) = store();
+        let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let ci = Arc::new(Mutex::new(false));
+        let (s2, c2) = (sent.clone(), ci.clone());
+        let mut env = gitlab_env(Oberon::fake(move |op, args| match op {
+            "resolve_project" => Ok(json!({"project_id": 7, "path": "g/p"})),
+            "clone" => Ok(
+                json!({"repo": format!("/workspace/main/{}", args["repo"].as_str().unwrap()),
+                "head": "b".repeat(40), "created": true}),
+            ),
+            "push" => {
+                s2.lock().unwrap().push(args.clone());
+                let mut out = json!({"branch": "feat", "head": "a".repeat(40), "commits": 1, "new_branch": true,
+                    "ci_files": [], "forced": false, "foreign": false});
+                let mut reasons = Vec::new();
+                if *c2.lock().unwrap() && args["allow_ci"] != json!(true) {
+                    out["ci_files"] = json!([".gitlab-ci.yml"]);
+                    reasons.push("ci");
+                }
+                if args["lockfiles"] == json!(true) {
+                    out["lockfiles"] = json!({"id": "0".repeat(32), "count": 1});
+                    if args["hold_lockfiles"] == json!(true) {
+                        reasons.push("packages");
+                    }
+                }
+                if !reasons.is_empty() {
+                    out["needs_approval"] = json!(true);
+                    out["reasons"] = json!(reasons);
+                }
+                Ok(out)
+            }
+            _ => Ok(json!({"ok": true})),
+        }));
+        env.gitlab.groups = vec!["g".into()];
+        env.secrets = vec!["db-pass-123".into()];
+        env.secret_names = vec!["db-password".into()];
+        let line = json!({"id": 1, "op": "clone", "agent": "main", "args": {"project": "g/p"}}).to_string();
+        handle_line(&s, &env, line.as_bytes()).unwrap();
+        let class = Arc::new(Mutex::new("agpl"));
+        let c2 = class.clone();
+        env.sca = Some(Arc::new(move |call, _, _| {
+            assert!(matches!(
+                call,
+                crate::sca::Call::Lockfiles {
+                    container: "uran-oberon",
+                    ..
+                }
+            ));
+            let class = *c2.lock().unwrap();
+            if class == "fail" {
+                return Err("timed out".into());
+            }
+            // 可疑的下載來源：授權設成 `ask` 時也要核准，所以沒問題的那一次不放
+            let from: &[&str] = if class == "ok" { &[] } else { &["https://x.example"] };
+            Ok(
+                json!({"data_hours": {"npm": 1}, "files": [{"path": "db-pass-123/yarn.lock", "registries": from}],
+                "changed": 1, "omitted": 0, "existing_vulnerable": 0,
+                "packages": [{"ecosystem": "npm", "name": "p", "version": "1.0.0", "license": "L", "license_class": class}]}),
+            )
+        }));
+        let run = |env: &Env, approval: Option<i64>| -> Value {
+            let mut args = json!({"repo": "gitlab/g/p/-/repo", "branch": "feat"});
+            if let Some(id) = approval {
+                args["approval_id"] = json!(id);
+            }
+            let line = json!({"id": 1, "op": "push", "agent": "main", "args": args}).to_string();
+            serde_json::from_str(&handle_line(&s, env, line.as_bytes()).unwrap()).unwrap()
+        };
+        let set = |env: &mut Env, mode: &str| {
+            let mut cfg = env.config();
+            cfg.sca.license_agpl = mode.into();
+            env.cfg_override = Some(Arc::new(cfg));
+        };
+        let calls = || std::mem::take(&mut *sent.lock().unwrap());
+        // 預設：已經 push，通知使用者；含秘密的路徑不顯示
+        let r = run(&env, None);
+        assert_eq!(r["result"]["packages"]["changed"], 1, "{r}");
+        assert_eq!((calls().len(), r.to_string().contains("db-pass-123")), (1, false));
+        let notice = &s.notices(10).unwrap()[0];
+        assert_eq!(
+            (notice.kind.as_str(), notice.text.as_str()),
+            (
+                "packages",
+                "main pushed feat to g/p; check its packages: \"[a path that contains a secret]\" (downloads from https://x.example); \"npm p@1.0.0\" (license L)"
+            )
+        );
+        // ask：要核准的授權停下來
+        set(&mut env, "ask");
+        let r = run(&env, None);
+        let id = r["result"]["pending_approval"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("{r}"));
+        let a = s.approval(id).unwrap().unwrap();
+        assert_eq!(a.reasons.as_deref(), Some("packages"));
+        assert!(
+            a.summary.starts_with("PACKAGES: NEEDS APPROVAL: 1 changed"),
+            "{}",
+            a.summary
+        );
+        assert_eq!(calls().len(), 1);
+        s.decide(id, true).unwrap();
+        assert_eq!(run(&env, Some(id))["ok"], true);
+        assert!(calls()[0].get("lockfiles").is_none());
+        // 授權沒問題：檢查完就推剛檢查的 commit，不放寬其他檢查
+        *class.lock().unwrap() = "ok";
+        let r = run(&env, None);
+        assert!(r["ok"] == true && r["result"].get("pending_approval").is_none(), "{r}");
+        let c = calls();
+        assert_eq!(
+            (c.len(), &c[1]["expect_head"], &c[1]["allow_ci"]),
+            (2, &json!("a".repeat(40)), &json!(false))
+        );
+        // 還有其他原因時照樣核准，原因不含套件
+        *ci.lock().unwrap() = true;
+        let r = run(&env, None);
+        let id = r["result"]["pending_approval"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("{r}"));
+        assert_eq!(s.approval(id).unwrap().unwrap().reasons.as_deref(), Some("ci"));
+        *ci.lock().unwrap() = false;
+        // 沒有檢查成功：ask 時要核准
+        *class.lock().unwrap() = "fail";
+        let r = run(&env, None);
+        assert!(r["result"]["pending_approval"].is_i64(), "{r}");
+        // 關閉：不取 lockfile
+        let mut cfg = env.config();
+        cfg.sca.enabled = false;
+        env.cfg_override = Some(Arc::new(cfg));
+        calls();
+        assert!(run(&env, None)["result"].get("packages").is_none());
+        assert!(calls()[0].get("lockfiles").is_none());
     }
 
     /// 自動靜態掃描：預設帶上 `static_scan`；已 push 時記在任務，supply、secret、hidden 才通知；需要核准時寫進核准摘要；
@@ -14053,6 +14360,75 @@ mod tests {
         }
         env.secrets_error = Some(SECRETS_UNREADABLE.into());
         assert_eq!(call(&env, "share_files", "a", Some(&home_ip), files)["ok"], false);
+    }
+
+    /// `scan_packages`：在 agent 自己的容器內讀 lockfile；別的環境、路徑穿越、關閉設定時都不執行
+    #[test]
+    fn scan_packages_reads_the_agents_own_folder() {
+        let (_t, s) = store();
+        let mut cfg = crate::config::Config::default();
+        cfg.agents.insert("dev".into(), agent_cfg());
+        let ip = crate::agents::ip_of(&cfg.environments, crate::agents::DEFAULT_ENV).unwrap();
+        let ran = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let r2 = ran.clone();
+        let mut env = Env {
+            cfg_override: Some(Arc::new(cfg.clone())),
+            exec: Some(Arc::new(move |c: &str, argv: &[String]| {
+                r2.lock().unwrap().push((c.into(), argv.last().unwrap().clone()));
+                if argv.last().unwrap().ends_with("/empty") {
+                    return Some(Vec::new());
+                }
+                Some(b"{\"path\":\"yarn.lock\",\"new\":\"x\"}\n".to_vec())
+            })),
+            sca: Some(Arc::new(|call, _, _| {
+                let crate::sca::Call::Files(f) = call else { panic!() };
+                assert_eq!(f, json!([{"path": "yarn.lock", "new": "x"}]));
+                Ok(
+                    json!({"data_hours": {"npm": 1}, "files": [{"path": "yarn.lock"}], "changed": 4, "omitted": 0,
+                    "existing_vulnerable": 0, "packages": [{"ecosystem": "npm", "name": "p", "version": "1", "license": "MIT",
+                    "license_class": "ok", "vulns": [{"id": "GHSA-1", "malware": false, "severity": "high", "fixed": "2"}]}]}),
+                )
+            })),
+            ..Default::default()
+        };
+        let call = |env: &Env, source: &str, repo: &str| -> Value {
+            let line = json!({"id": 1, "op": "scan_packages", "agent": "dev", "session": "", "source": source, "args": {"repo": repo}});
+            serde_json::from_str(&handle_line(&s, env, line.to_string().as_bytes()).unwrap()).unwrap()
+        };
+        assert_eq!(
+            call(&env, &ip, "gitlab/g/p/repo")["result"],
+            json!({"packages": 4, "to_check": ["\"npm p@1\" (1 vulnerability known / worst high)"], "licenses": ["MIT: 1"],
+                "advisories": [{"package": "npm p@1", "advisories": ["GHSA-1 (fixed in 2)"]}]})
+        );
+        let own = crate::agents::container(crate::agents::DEFAULT_ENV);
+        assert_eq!(
+            *ran.lock().unwrap(),
+            [(own, "/workspace/dev/gitlab/g/p/repo".to_string())]
+        );
+        assert!(
+            call(&env, &ip, "empty")["error"]
+                .as_str()
+                .unwrap()
+                .contains("no lockfile")
+        );
+        let before = ran.lock().unwrap().len();
+        for bad in [
+            "../other",
+            "/workspace/other/x",
+            "a/../../other",
+            "/etc",
+            "a;id",
+            "a b",
+            ".git",
+            "",
+        ] {
+            assert_eq!(call(&env, &ip, bad)["ok"], false, "{bad}");
+        }
+        assert_eq!(call(&env, "172.30.99.99", "x")["ok"], false);
+        cfg.sca.enabled = false;
+        env.cfg_override = Some(Arc::new(cfg));
+        assert!(call(&env, &ip, "x")["error"].as_str().unwrap().contains("sca.enabled"));
+        assert_eq!(ran.lock().unwrap().len(), before);
     }
 
     /// settings.toml 讀不到時不知道有沒有關掉通知：不列也不發

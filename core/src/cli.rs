@@ -913,7 +913,7 @@ impl LogSource {
             }
             _ => Err(format!(
                 "unknown log source {s:?}: daemon, tasks, a service (egress, portia, audit, telemetry, miranda, oberon, \
-                 egress-oberon, oberon-github, egress-github, titania, agent, db) or agent-env-<environment>"
+                 egress-oberon, oberon-github, egress-github, cressida, egress-cressida, titania, agent, db) or agent-env-<environment>"
             )),
         }
     }
@@ -971,6 +971,10 @@ pub enum Service {
     OberonGithub,
     /// oberon-github 專用的 egress (只放行 github.com 與 api.github.com)
     EgressGithub,
+    /// 套件檢查 (sca.enabled 時)
+    Cressida,
+    /// cressida 專用的 egress (固定的白名單)
+    EgressCressida,
     /// agent 容器
     Agent,
     /// WebUI (web.enabled 時)
@@ -1000,6 +1004,8 @@ impl Service {
             Service::EgressOberon => "egress-oberon",
             Service::OberonGithub => "oberon-github",
             Service::EgressGithub => "egress-github",
+            Service::Cressida => "cressida",
+            Service::EgressCressida => "egress-cressida",
             Service::Agent => "agent",
             Service::Titania => "titania",
         }

@@ -87,6 +87,7 @@
 | `POST /api/settings/network/pause` | 暫停或恢復一筆：`{domain, paused}`，`domain` 為清單上的原樣 (規則同移除) |
 | `GET`、`POST /api/settings/packages`、`POST …/packages/remove` | 套件白名單 |
 | | 移除一次可多個：`{packages: [{ecosystem, name}]}`，1 到 500 個、不重複；有一個不在白名單就整批不移除，只重建 portia 一次 |
+| `POST /api/packages/info` | 審查套件時的資料：`{ecosystem, name}` → 授權、下載數、star、原始碼、漏洞 ([套件檢查](../packages.md)) |
 | `GET`、`POST /api/settings/config`、`POST …/config/cancel` | 設定：目前值、儲存、取消提案 |
 | `POST /api/settings/config/check` | 儲存前檢查：這些變更是否使 GitLab 任務停止處理 (不寫入) |
 | `GET /api/notices` | 給管理者的通知 (例如 push 被秘密掃描擋下)，新的在前 |

@@ -60,6 +60,7 @@ pub const ASSETS: &[Asset] = &[
     asset!("config/allowlist-github.txt"),
     asset!("config/allowlist-github-fetch.txt"),
     asset!("config/allowlist-components.txt"),
+    asset!("config/allowlist-cressida.txt"),
     asset!("config/hooks/report"),
     asset!("config/hooks/inbox"),
     asset!("config/hooks/lessons"),

@@ -156,6 +156,7 @@ rm ~/.local/bin/uran                        # Homebrew 安裝的執行 brew unin
 | 設定、秘密、Task List、主機稽核 | `~/.uran` | `rm -rf ~/.uran` |
 | agent 的工作區 | `~/uran-workspace` | 先確認沒有要留的 repo |
 | 稽核紀錄、db 的資料 | volume `uran_audit-egress`、`uran_audit-claude`、`uran_portia-audit`、`uran_db-data` | `podman volume rm …` |
+| 套件檢查的漏洞資料 | volume `uran_cressida-data` | 同上；之後自動重新下載 |
 | 環境元件 | volume `uran_env-components` | 同上；之後以 `uran env components <名稱> update --yes` 重新安裝 |
 | uran 建置的 image | 標籤 `io.uran.image=uran` | `podman image prune -a --filter label=io.uran.image=uran` |
 | base image | `docker.io` 下載的 image | `podman image rm …` |

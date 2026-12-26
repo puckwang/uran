@@ -96,6 +96,8 @@ pub const GITHUB_PROFILE: &str = "github";
 pub const GITHUB_FETCH_PROFILE: &str = "github-fetch";
 /// 環境元件的一次性容器 (env-store、env-tags、env-rust) 與 egress-components (`uran env components`)
 pub const COMPONENTS_PROFILE: &str = "components";
+/// 套件檢查 (cressida 與 egress-cressida)：sca.enabled 時
+pub const SCA_PROFILE: &str = "sca";
 /// WebUI (titania)：web.enabled 時
 pub const WEB_PROFILE: &str = "web";
 
@@ -230,6 +232,9 @@ impl Context {
         if self.cfg.web.enabled {
             cmd.args(["--profile", WEB_PROFILE]);
         }
+        if self.cfg.sca.enabled {
+            cmd.args(["--profile", SCA_PROFILE]);
+        }
         Ok(cmd)
     }
 
@@ -252,6 +257,9 @@ pub fn services_for(home: &Home, cfg: &Config) -> Vec<Service> {
     // GitHub connector：啟用且 App 的私鑰已設定時
     if crate::github::ready(home, cfg) {
         out.extend([Service::EgressGithub, Service::OberonGithub]);
+    }
+    if cfg.sca.enabled {
+        out.extend([Service::EgressCressida, Service::Cressida]);
     }
     // WebUI：啟用且已設定密碼時 (未設定時 daemon 會記錄原因)
     if cfg.web.enabled && secrets::is_set(home, web::PASSWORD_SECRET).unwrap_or(false) {
@@ -278,6 +286,8 @@ pub fn compose_all_of(engine: &Engine) -> std::process::Command {
         GITHUB_FETCH_PROFILE,
         "--profile",
         COMPONENTS_PROFILE,
+        "--profile",
+        SCA_PROFILE,
     ]);
     cmd
 }

@@ -8,7 +8,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 |---|---|
 | `initialize` | protocol 版本 `2025-06-18`、`2025-03-26`、`2024-11-05` |
 | `ping` | — |
-| `tools/list` | 下表的 54 個 tool 與 `permission_prompt`；指揮用的 7 個 (`spawn_thread`、`message_thread`、`stop_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只在 core 的 `agent_modes` 回報 Agent 開了 `coordinate` 時列出，Thread 互傳訊息的 3 個 (`list_peers`、`send_peer`、`read_peers`) 只在它回報 `peers` 為 `true` 時列出，交接檔案的 2 個 (`share_files`、`list_handoffs`) 只在它回報 `handoff` 為 `true` 時列出，`notify_user` 只在它回報 `notify` 為 `true` 時列出；core 拒絕或格式不對時不列；core 沒連線 (先等最多 15 秒) 或 5 秒內沒回覆時，沿用這個 session 上次的清單，沒有時全部列出 (能不能用由 core 在每次呼叫時檢查) |
+| `tools/list` | 下表的 65 個 tool 與 `permission_prompt`；指揮用的 7 個 (`spawn_thread`、`message_thread`、`stop_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只在 core 的 `agent_modes` 回報 Agent 開了 `coordinate` 時列出，Thread 互傳訊息的 3 個 (`list_peers`、`send_peer`、`read_peers`) 只在它回報 `peers` 為 `true` 時列出，交接檔案的 2 個 (`share_files`、`list_handoffs`) 只在它回報 `handoff` 為 `true` 時列出，`notify_user` 只在它回報 `notify` 為 `true` 時列出；core 拒絕或格式不對時不列；core 沒連線 (先等最多 15 秒) 或 5 秒內沒回覆時，沿用這個 session 上次的清單，沒有時全部列出 (能不能用由 core 在每次呼叫時檢查) |
 | `tools/call` | 見下表 |
 | 沒有 `id` 的 notification | 回 202，不處理 |
 
@@ -102,6 +102,7 @@ core 沒連線 (daemon 重啟、更新) 時，`tools/call` 先等它重新連上
 | `list_peers` | 無 | `peers`：同一棵樹可以互傳的 Thread | |
 | `send_peer` | `thread_id`：小寫 UUID；`text`：1..=4000 字元，不可只有空白 | `thread_id`、`state` | |
 | `read_peers` | 無 | `messages`：還沒讀過的；`more`：還有沒回傳的 | |
+| `scan_packages` | `repo`：1..=1024 bytes | `packages` (數量)、`to_check`、`licenses` 等，見[套件檢查](../../../docs/packages.md) | 670 秒 |
 | `share_files` | `to`：Agent 名稱；`files`：1..=20 個路徑，各 1..=1024 bytes；`note` (選填)：≤ 500 字元 | `id`、`to`、`path`、`files`、`expires_at` | 130 秒 |
 | | | `to` 不在 `handoff_to`、路徑或內容不合規定、處理過不受信任的任務、不是來自自己的 Environment 時拒絕 | |
 | `list_handoffs` | 無 | `handoffs`：`id`、`from`、`note`、`path`、`files`、`created_at`、`expires_at` | |

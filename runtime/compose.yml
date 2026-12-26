@@ -268,6 +268,50 @@ services:
     volumes:
       - ./config/allowlist-github.txt:/etc/squid/allowlist.txt:ro
 
+  # cressida：套件檢查 (選用，sca.enabled)。解析不受信任的 lockfile，所以不持有任何秘密、不掛主機目錄；
+  # core 以 `exec -i uran-cressida /cressida scan|info` 送入內容。漏洞資料放在自己的 volume，對外只經 egress-cressida
+  cressida:
+    <<: *hardened
+    profiles: [sca]
+    build:
+      context: ./moons/cressida
+      dockerfile: Containerfile
+      labels: { io.uran.image: "uran" }   # 重建後舊版 (沒有 tag) 由 uran 依此清除
+    image: localhost/uran-cressida:latest
+    container_name: uran-cressida      # core daemon 以此名稱 exec
+    networks: [cressida-net]           # internal：只有 egress-cressida 在上面
+    read_only: true
+    tmpfs: ["/tmp:size=1g"]            # 一次檢查的 lockfile (完成後刪除)
+    pids_limit: 256
+    mem_limit: 2g
+    depends_on:
+      egress-cressida:
+        condition: service_started
+    environment:
+      HTTPS_PROXY: http://egress-cressida:3128
+      https_proxy: http://egress-cressida:3128
+    volumes:
+      - cressida-data:/data            # 漏洞資料 (約 270 MB，每天更新)
+    healthcheck:
+      test: ["CMD", "/cressida", "health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  # cressida 專用的 egress (Ariel)：白名單固定 (config/allowlist-cressida.txt)，與其他 egress 分開
+  egress-cressida:
+    <<: *hardened
+    profiles: [sca]
+    image: localhost/uran-ariel:latest
+    networks: [outbound, audit, cressida-net]
+    depends_on:
+      audit:
+        condition: service_healthy
+    read_only: true
+    tmpfs: [/tmp]
+    volumes:
+      - ./config/allowlist-cressida.txt:/etc/squid/allowlist.txt:ro
+
   # github-fetch：GitHub 的下載 (一次性；`uran claude add github:…` 時以 `compose run --rm` 執行，結束即移除)
   # 與 oberon 同一個 image，但不放任何 token、不掛 workspace 與 mirror；只掛輸出目錄 (~/.uran/github/<隨機>，空目錄)。
   # 依 commit SHA 取得公開 repo 的子目錄，只寫出一般檔案。不在 agents、oberon-net；對外只經 egress-github-fetch。
@@ -621,6 +665,9 @@ networks:
   # oberon-github 與它的 egress；agent、oberon 不在此網路
   oberon-github-net:
     internal: true
+  # cressida 與它的 egress；其他服務不在此網路
+  cressida-net:
+    internal: true
   # github-fetch 與它的 egress；其他服務不在此網路
   github-fetch-net:
     internal: true
@@ -630,6 +677,7 @@ networks:
 
 volumes:
   portia-audit:
+  cressida-data:                            # 漏洞資料 (可重新下載)
   db-data:
   audit-egress:
   audit-claude:

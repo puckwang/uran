@@ -63,6 +63,7 @@ const LOOSENS: Record<string, string> = {
   "gives the stored `github` token (if any) back to the agents, whose pushes with it are not scanned or approved": "核准後 Agent 會拿到你存的 GitHub token (有設定的話)，用它 push 不會掃描，也不會問你",
   "lets agents push and open pull requests in public GitHub repositories without asking (everyone can see them at once)": "核准後 Agent 推送或開 PR 到公開的 repo 都不會再問你，所有人馬上看得到",
   "widens what the GitHub connector may read or write": "核准後 Agent 在 GitHub 能讀取或寫入的內容會變多",
+  "reports less about dependencies, or sends more package names to registries and deps.dev": "核准後套件檢查提醒得比較少，或會把更多套件名稱送去查詢",
   "allows agents to do more than before": "核准後 Agent 能做的事會變多",
 };
 const loosensText = (v: string) => (Object.hasOwn(LOOSENS, v) ? LOOSENS[v]! : `核准後會放寬限制：${v}`);
@@ -340,6 +341,79 @@ function scanFields(m: RegExpExecArray): ApprovalField[] {
   return [{ label, value: found.join("、") }, ...(list.length > 0 ? [{ label: "掃描到的位置", value: list.join("\n"), code: true }] : [])];
 }
 
+/** 套件檢查 (core 的 sca.rs) 的說明 → 畫面上的文字；依序比對 */
+const SEVERITY: Record<string, string> = { critical: "嚴重", high: "高", medium: "中", low: "低", unknown: "不明" };
+const PACKAGE_FLAGS: readonly (readonly [RegExp, (...g: string[]) => string])[] = [
+  [/^malware (.+)$/, (id) => `惡意套件 ${id}`],
+  [/^([0-9]+) vulnerabilit(?:y|ies) known \/ worst (critical|high|medium|low|unknown)$/, (n, worst) => `${n} 個已知漏洞 (最高：${SEVERITY[worst!]})`],
+  [/^downloads from (.+)$/, (url) => `從 ${url} 下載`],
+  [/^hash changed for the same version$/, () => "同一版的 hash 變了"],
+  [/^hash differs from the registry$/, () => "hash 與 registry 上的不同"],
+  [/^not in the registry$/, () => "registry 上找不到"],
+  [/^license was (.+)$/, (l) => `原本的授權是 ${l}`],
+  [/^license (.*)$/, (l) => `授權 ${l}`],
+  [/^unknown license$/, () => "查不到授權"],
+  [/^unrecognized license (.+)$/, (l) => `不認得的授權 ${l}`],
+  [/^published ([0-9]+) days? ago$/, (n) => (n === "0" ? "不到 1 天前發佈" : `${n} 天前發佈`)],
+  [/^runs a script when installed$/, () => "安裝時會執行腳本"],
+  [/^not fully checked$/, () => "沒有查完"],
+  [/^needed by (.+)$/, (via) => `由 ${via} 帶入`],
+  [/^development only$/, () => "只在開發時用"],
+  [/^no fixed version: (.+?)(?: and ([0-9]+) more)?$/, (names, n) => `沒寫固定版本，沒有檢查：${names}${n === undefined ? "" : ` 等，還有 ${n} 個`}`],
+  [/^does not match package\.json: (.+)$/, (names) => `與 package.json 不一致：${names}`],
+];
+/** core 已換掉值裡面的引號與括號，所以可以直接依它們分段 */
+const PLAIN = '"([^"\\\\]*)"';
+const PACKAGE_ITEM = '"[^"\\\\]*" \\([^()]*\\)';
+const PACKAGES = new RegExp(
+  `^PACKAGES: (NEEDS APPROVAL: )?(?:not checked \\(${PLAIN}\\)|([0-9]+) changed, ([0-9]+) to check(?:, ([0-9]+) already vulnerable before)?(?:, ([0-9]+) not looked up)?(?:, licenses ${PLAIN})?((?:, incomplete "[^"\\\\]*")*)(?:: (${PACKAGE_ITEM}(?:, ${PACKAGE_ITEM})*)(?:, \\.\\.\\. and ([0-9]+) more)?)?); `,
+);
+
+function packageFlag(flag: string): string {
+  for (const [re, make] of PACKAGE_FLAGS) {
+    const m = re.exec(flag);
+    if (m) return make(...(m.slice(1) as string[]));
+  }
+  return flag;
+}
+
+/** 沒有檢查到的部分；不認得的 (例如檔案讀不懂的原因) 顯示原文 */
+const packageGap = (gap: string) =>
+  gap
+    .replace(/^vulnerability data is ([0-9]+) days old$/, "漏洞資料是 $1 天前的")
+    .replace(/^could not look up ([0-9]+) packages?$/, "$1 個套件沒有查完")
+    .replace(/^([0-9]+) packages are not listed$/, "套件太多，$1 個沒有列出來")
+    .replace(/^([0-9]+) more problems$/, "還有 $1 項沒檢查到")
+    .replace(/^([0-9]+) problems$/, "$1 項")
+    .replace(/a symlink, submodule or unreadable path, not read$/, "是 symlink、submodule 或讀不懂的路徑，沒有讀")
+    .replace(/^vulnerabilities: (.+)$/, "漏洞：$1");
+
+/** 套件檢查的結果：惡意套件、AGPL 與 GPL、沒有檢查成功列為警告，其他只是提醒 */
+function packageParts(m: RegExpExecArray): { warnings: string[]; fields: ApprovalField[] } {
+  const [, ask, error, changed, count, before, skipped, licenses, gaps, items, more] = m;
+  const label = "套件檢查";
+  if (error !== undefined) return { warnings: ["沒有檢查套件，不知道有沒有問題"], fields: [{ label, value: `沒有檢查 (${error})` }] };
+  const list = [...(items ?? "").matchAll(/"([^"\\]*)" \(([^()]*)\)/g)].map(([, what, flags]) => ({ what: what!.replace(/ from ([^ ]+)$/, " (原本是 $1)"), flags: flags!.split(", ") }));
+  const having = (re: RegExp) => list.filter((i) => i.flags.some((f) => re.test(f))).length;
+  const warnings: string[] = [];
+  if (having(/^malware /) > 0) warnings.push("有已知的惡意套件");
+  if (having(/^license (?!was )/) > 0) warnings.push("有 AGPL 或 GPL 授權的套件，用在產品裡可能要公開原始碼");
+  else if (ask !== undefined) warnings.push("有套件的授權要你核准，或沒有查到授權");
+  const total = [`改了 ${changed} 個`, count === "0" ? "沒有要注意的" : `${count} 個要注意`];
+  if (before !== undefined) total.push(`${before} 個原本就有漏洞`);
+  if (skipped !== undefined) total.push(`${skipped} 個可能是私有套件，沒有查`);
+  const fields: ApprovalField[] = [{ label, value: total.join("、") }];
+  const missing = [...(gaps ?? "").matchAll(/, incomplete "([^"\\]*)"/g)].map((g) => packageGap(g[1]!));
+  if (missing.length > 0) fields.push({ label: "沒檢查到的", value: missing.join("\n") });
+  if (list.length > 0) {
+    const rows = list.map((i) => `${i.what}：${i.flags.map(packageFlag).join("、")}`);
+    if (more !== undefined) rows.push(`還有 ${more} 個`);
+    fields.push({ label: "要注意的套件", value: rows.join("\n") });
+  }
+  if (licenses !== undefined) fields.push({ label: "授權", value: licenses.split(" / ").map((l) => l.replace(/^unknown ([0-9]+)$/, "查不到 $1").replace(/^([0-9]+) more$/, "其他 $1 種")).join("、") });
+  return { warnings, fields };
+}
+
 function push(summary: string): ApprovalText | null {
   const warnings: string[] = [];
   let rest = summary;
@@ -351,10 +425,15 @@ function push(summary: string): ApprovalText | null {
     warnings.push(make(...(m.slice(1) as string[])));
     rest = rest.slice(m[0].length);
   }
+  const packages = PACKAGES.exec(rest);
+  if (packages) rest = rest.slice(packages[0].length);
+  const deps = packages ? packageParts(packages) : { warnings: [], fields: [] };
+  warnings.push(...deps.warnings);
   const scan = SCAN.exec(rest);
   if (scan) rest = rest.slice(scan[0].length);
-  const scanned = scan ? scanFields(scan) : [];
-  const help = scanned.length > 1 ? { help: "自動掃描只列出要多看一眼的地方，不一定有問題。" } : {};
+  const scanOnly = scan ? scanFields(scan) : [];
+  const scanned = [...deps.fields, ...scanOnly];
+  const help = scanOnly.length > 1 ? { help: "自動掃描只列出要多看一眼的地方，不一定有問題。" } : {};
   const m = new RegExp(`^push ${BRANCH} \\(${SHA}\\) to ((?:github:)?[^\\n:;]+): ([0-9]+|\\?) commits?(?:, changes ([0-9]+) CI files?(?: \\(compared with ([^()]+)\\))?)?`).exec(rest);
   if (!m) return null;
   const [all, branch, sha, project, commits, total, base] = m as unknown as [string, string, string, string, string, string | undefined, string | undefined];

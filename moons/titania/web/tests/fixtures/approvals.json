@@ -240,6 +240,21 @@
     "summary": "STATIC SCAN: not scanned (\"timed out after 30 s\"); push slow (0123456789abcdef0123456789abcdef01234567) to group/app: 3 commits"
   },
   {
+    "action": "push ci",
+    "agent": "main",
+    "summary": "PACKAGES: NEEDS APPROVAL: 9 changed, 5 to check, 2 already vulnerable before, 1 not looked up, licenses \"unknown 2 / AGPL-3.0-only 1 / Weird [x] 1\", incomplete \"web/yarn.lock: too large\", incomplete \"vulnerability data is 4 days old\", incomplete \"could not look up 1 package\": \"npm axios@1.14.1\" (malware MAL-2026-1, 1 vulnerability known / worst critical, hash changed for the same version, not in the registry, unknown license), \"npm @a/b@1.0.0 from 0.9.0\" (license AGPL-3.0-only, license was MIT, published 1 day ago, runs a script when installed, needed by app, development only), \"a/ b.lock\" (does not match package.json: x y, downloads from https://evil.example/x), \"PyPI z@2\" (2 vulnerabilities known / worst low, downloads from https://evil.example/z, hash differs from the registry, unrecognized license Weird [x]), \"npm p@1\" (unknown license, not fully checked); push deps (0123456789abcdef0123456789abcdef01234567) to group/app: 2 commits"
+  },
+  {
+    "action": "push ci",
+    "agent": "main",
+    "summary": "PACKAGES: not checked (\"the service [cressida] timed out\"); STATIC SCAN: nothing found; push deps (0123456789abcdef0123456789abcdef01234567) to group/app: 1 commits"
+  },
+  {
+    "action": "push ci",
+    "agent": "main",
+    "summary": "PACKAGES: 12 changed, 12 to check, licenses \"MIT 12\": \"npm p0@1\" (runs a script when installed), \"npm p1@1\" (runs a script when installed), \"npm p2@1\" (runs a script when installed), \"npm p3@1\" (runs a script when installed), \"npm p4@1\" (runs a script when installed), \"npm p5@1\" (runs a script when installed), \"npm p6@1\" (runs a script when installed), \"npm p7@1\" (runs a script when installed), ... and 4 more; push deps (0123456789abcdef0123456789abcdef01234567) to group/app: 1 commits"
+  },
+  {
     "action": "flow",
     "agent": "main",
     "summary": "main asks to start the flow \"標準開發\" (3 steps by planner, dev, reviewer); reason: 改動跨三個檔案\n登入逾時改成 30 分鐘"
