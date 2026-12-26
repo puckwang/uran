@@ -177,11 +177,16 @@ const BACKGROUND_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
     (m) => `${m[1] ? `${m[1]}：` : ""}回合結束後，背景工作閒置 ${m[2]} 分鐘，已停止${m[3] ? `：${m[3]}` : ""}。要繼續執行的程式請用 uran-bg 啟動`,
   ],
 ];
+/** 主對話不能代核准的原因 (`threads.rs` 的 `approve`) */
+const refusedText = (why: string): string =>
+  why.startsWith("only a chat running on Opus") ? "主對話的模型不是 Opus" : why.startsWith("it expires before") ? "生效前就會逾時" : /is not in agents\..+\.approves/.test(why) ? "不在「代你核准」的範圍，或內容無法完整顯示" : why;
 const PARENT_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
   [new RegExp(`^${AGENT} stopped thread "(.*)"$`, "s"), (m) => `主對話 ${m[1]} 停止了 Thread「${m[2]}」`],
   [new RegExp(`^${AGENT} approved approval ([0-9]+) \\((.+?)\\): (.*?)(?: — (?:runs in [0-9]+ s unless you cancel|takes effect now))?$`, "s"), (m) => `主對話 ${m[1]} 核准 #${m[2]} (${actionLabel(m[3]!)})：${m[4]}`],
   [new RegExp(`^${AGENT} denied approval ([0-9]+) \\((.+?)\\)$`), (m) => `主對話 ${m[1]} 拒絕 #${m[2]} (${actionLabel(m[3]!)})`],
   [new RegExp(`^${AGENT} (approved|denied) the permission prompt for (\\S+) of thread "(.*?)"(?:: (.*?)(?: — (?:runs in ([0-9]+) s unless you deny it in that thread|takes effect now))?)?$`, "s"), (m) => `主對話 ${m[1]} ${m[2] === "denied" ? "拒絕" : "允許"} Thread「${m[4]}」執行 ${m[3]}${m[5] ? `：${m[5]}` : ""}${m[6] ? ` (${m[6]} 秒後生效，可在 Thread 拒絕)` : ""}`],
+  [new RegExp(`^${AGENT} could not approve approval ([0-9]+) \\((.+?)\\): (.+)$`, "s"), (m) => `主對話 ${m[1]} 不能核准 #${m[2]} (${actionLabel(m[3]!)})，請自行決定：${refusedText(m[4]!)}`],
+  [new RegExp(`^${AGENT} could not approve the permission prompt for (\\S+) of thread "(.*)": (.+)$`, "s"), (m) => `主對話 ${m[1]} 不能允許 Thread「${m[3]}」執行 ${m[2]}，請自行決定：${refusedText(m[4]!)}`],
   [/^approval ([0-9]+) \((.+?)\) was not approved automatically and waits for your decision$/, (m) => `#${m[1]} (${actionLabel(m[2]!)}) 沒有自動核准，請自行決定`],
   [/^the permission prompt for (\S+) was not approved automatically and waits for your decision$/, (m) => `${m[1]} 的權限詢問沒有自動核准，請自行決定`],
 ];

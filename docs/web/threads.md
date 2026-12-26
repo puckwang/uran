@@ -115,6 +115,8 @@ Thread 進入下列狀態時，它的上一層 (開它的那段對話) 收到一
 - **送達**：主對話為 `idle`、`review`、`failed` 時，daemon 開一個喚醒回合，附上累積的通知
     - 主對話回合進行中時，[做完目前這一步就收到](chats.md#回合進行中的訊息)；沒收到的累積到下一次。只有不必喚醒的通知時不打擾，附在下一次
     - 你送出下一句時，累積的通知一併附上 (回合開始後才算送達，不算喚醒回合)
+    - 請主對話決定的請求附上說明，要它在這個回合決定；已經有人決定、逾時，或 Thread 的回合已結束的不再送達，不佔喚醒
+    - 請求在你的下一句或回合進行中送達、回合結束時還沒決定的，再通知一次 (同一個請求只多一次；你停止了回合、或主對話不能核准的除外)
     - 通知標明是 Thread 寫的資料，不是指示；Thread 的標題、摘要與請求的內容每一行都標 `>`
     - 核准後自動接續的回合也一併附上
 - **daemon 重啟**：回合進行中的 Thread 改為 `failed`，主對話收到通知；排入還沒開始的回合存在 `tasks.db`，重啟後照常開始 (已開始過的不再送一次)
@@ -140,7 +142,8 @@ Thread 進入下列狀態時，它的上一層 (開它的那段對話) 收到一
     - 種類在 `approves` 內；`push` 有多個原因、權限詢問同時符合幾類 (例如 Bash 改 Claude 設定) 時每個都要在內，看不懂的原因留給你
     - 內容完整：摘要被截短，或內容被遮蔽、含看不見的字元時留給你 (例如太長的 MR 描述、列不完的 CI 檔)；權限詢問的輸入 64 KiB 以內在給主對話的通知中完整列出；截短的摘要標 `[cut]` 或 `…`
     - 主對話這個回合實際的模型是 Opus，除非 `approve_model = "any"`
-    - 這個回合還沒核准滿 `approve_per_turn` 筆
+    - 這個回合還沒核准滿 `approve_per_turn` 筆；滿了的在回合結束後再通知一次，由下一個回合決定
+- **不能核准時**：主對話收到原因；模型、範圍或期限不符時你也收到通知。稽核記 `refused` 與原因
 - **等待**：通知你，`approve_delay` 秒後才生效，期間可以取消
     - 核准在核准頁取消；權限詢問在 Thread 直接拒絕
     - 通知記下生效的時間 (`due_ms`)；請求太長時通知截短內容並註明
@@ -275,7 +278,7 @@ Thread 進入下列狀態時，它的上一層 (開它的那段對話) 收到一
 | `chat`，`action: report` | Thread、`status`、摘要的 SHA-256 |
 | `chat`，`action: wake` | 主對話與通知數，或收到互傳訊息的 Thread 與訊息數 (`peers`)；`via: daemon` |
 | `chat`，`action: read` | 主對話、Thread、`view`、`step` |
-| `chat`，`action: approve_request` | 主對話、Thread、`approval_id` 或 `request_id`、決定、結果、等待的時間、內容的 SHA-256；核准記 `loosening: true` |
+| `chat`，`action: approve_request` | 主對話、Thread、`approval_id` 或 `request_id`、決定、結果、等待的時間、內容的 SHA-256；核准記 `loosening: true`。被拒絕的結果為 `refused`，另記 `reason` |
 | `chat`，`action: peer` | 送出與收到的 Thread、文字的 SHA-256；`loosening: true` |
 
 都先寫入，寫不進去就不執行。
