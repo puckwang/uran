@@ -31,6 +31,7 @@ pub const DOCS: &[(&str, &str)] = docs![
     "gitlab/configuration.md",
     "improve.md",
     "installation.md",
+    "mcp-servers.md",
     "mcp-tools.md",
     "quickstart.md",
     "tasks.md",

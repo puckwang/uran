@@ -58,8 +58,8 @@ export type AgentSection = "basic" | "modes" | "run" | "context" | "tools" | "pe
 export const AGENT_SECTIONS: readonly AgentSection[] = ["basic", "modes", "run", "context", "tools", "permissions", "claude", "usage", "chats", "repos", "procs"];
 
 /** 環境頁左側選單的區塊 (`?section=`) */
-export type EnvSection = "domains" | "packages" | "container" | "secrets" | "ssh" | "components" | "claude";
-export const ENV_SECTIONS: readonly EnvSection[] = ["domains", "packages", "container", "secrets", "ssh", "components", "claude"];
+export type EnvSection = "domains" | "packages" | "container" | "secrets" | "mcp" | "ssh" | "components" | "claude";
+export const ENV_SECTIONS: readonly EnvSection[] = ["domains", "packages", "container", "secrets", "mcp", "ssh", "components", "claude"];
 
 /** 核准頁的篩選 (寫進網址，重新整理或分享連結後還在) */
 export interface ApprovalQuery {

@@ -21,7 +21,7 @@
 - `GET /api/agents/remote-chat?name=&id=`：`{title, last_ms, events, truncated}`；`events` 同 `GET /api/chats/events`，`truncated` 為前面還有沒列出的
 - `GET /api/agents/detail?name=`：`AgentDetail`：`{name, environment, model, permission_mode, coordinates, modes, thread_depth, effort, approves, icon, parallel, compact, disabled_tools, compact_tokens, context_1m, subagent_model, read_gate, pending_approvals?, pending_per_action?, quota_resume?, remote, memory, settings, memory_sha256, settings_sha256, usage: {tools: [{name, count, failures}], skills: [{name, count}], tokens: [{model, input, output, cache_read, cache_creation, turns}], last_ms, hook_warning}}`
     - `model` 為 `null` 時用 Claude Code 的預設；`permission_mode` 為 `null` 時沿用 settings.json
-- `GET /api/environments`：`EnvironmentView[]`：`{name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, effective_domains, effective_packages, agents, container, forwards, ssh, secrets, settings, claude_edit}`
+- `GET /api/environments`：`EnvironmentView[]`：`{name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, effective_domains, effective_packages, agents, container, forwards, ssh, secrets, mcp, settings, claude_edit}`
     - `secrets`：`[{name, about, ready}]`，不含值
     - `ssh`：`[{name, destinations, fingerprint, authorized_key}]`；私鑰讀不到時後兩個為 `null`
     - `container` 為 `running`、`stopped`、`unknown`
@@ -77,6 +77,8 @@
     - `needs_confirm` 列出這些欄位
 - `POST /api/environments/secrets/set` `{environment, name, about, value, create}`：`{}`；body 上限 12 KiB (`EnvSecretSet`)。名稱不合規時 400 的 `field` 為 `name`；錯誤不含輸入的內容
 - `POST /api/environments/secrets/unset` `{environment, name}`：`{}` (`EnvSecretUnset`)
+- `POST /api/environments/mcp/add` `{environment, name, url, secret}`：`{}` (`McpAdd`)。名稱或網址不合規時 400 的 `field` 為 `name` 或 `url`
+- `POST /api/environments/mcp/remove` `{environment, name}`：`{}` (`McpRemove`)
 - `POST /api/environments/ssh/scan` `{host}`：`{host_key, fingerprint, gitlab}`；`host` 為小寫的 `host:port` (`SshScan`)
 - `POST /api/environments/ssh/add` `{name, environment, user, host, host_key}`：`{key, start}`；`key` 同 `EnvironmentView` 的 `ssh` (`SshAdd`)
 - `POST /api/environments/ssh/remove` `{name}`：`{}` (`SshRemove`)

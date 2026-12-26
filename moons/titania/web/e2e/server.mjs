@@ -111,6 +111,7 @@ function initialEnvironments() {
     crates_io: false,
     ssh: [],
     secrets: [],
+    mcp: [],
     container: "running",
     forwards: [],
     ...extra,
@@ -1548,7 +1549,7 @@ async function handleApi(req, res, url) {
     const name = url.searchParams.get("name") ?? "";
     const a = state.agents[name];
     if (!a) return send(res, 409, { error: `agent ${name} does not exist` });
-    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, coordinates: a.coordinates ?? [], handoff_to: a.handoff_to ?? [], modes: a.modes ?? [], thread_depth: a.thread_depth ?? 1, approves: a.approves ?? ["comment", "push", "create_mr"], effort: a.effort ?? null, icon: a.icon ?? null, ...lookOf(a), parallel: a.parallel ?? 1, compact: a.compact ?? null, compact_tokens: a.compact_tokens ?? null, context_1m: a.context_1m ?? null, subagent_model: a.subagent_model ?? null, read_gate: a.read_gate ?? null, pending_approvals: a.pending_approvals ?? null, pending_per_action: a.pending_per_action ?? null, ...(a.notify == null ? {} : { notify: a.notify }), confirm_later: a.confirm_later ?? true, retro: a.retro ?? true, remote: a.remote ?? false, disabled_tools: a.disabled_tools ?? [], lessons: a.lessons ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
+    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, coordinates: a.coordinates ?? [], handoff_to: a.handoff_to ?? [], mcp: a.mcp ?? [], modes: a.modes ?? [], thread_depth: a.thread_depth ?? 1, approves: a.approves ?? ["comment", "push", "create_mr"], effort: a.effort ?? null, icon: a.icon ?? null, ...lookOf(a), parallel: a.parallel ?? 1, compact: a.compact ?? null, compact_tokens: a.compact_tokens ?? null, context_1m: a.context_1m ?? null, subagent_model: a.subagent_model ?? null, read_gate: a.read_gate ?? null, pending_approvals: a.pending_approvals ?? null, pending_per_action: a.pending_per_action ?? null, ...(a.notify == null ? {} : { notify: a.notify }), confirm_later: a.confirm_later ?? true, retro: a.retro ?? true, remote: a.remote ?? false, disabled_tools: a.disabled_tools ?? [], lessons: a.lessons ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
   }
   if (path === "/api/agents/lesson-remove" && method === "POST") {
     const b = await readBody(req);
@@ -1571,7 +1572,7 @@ async function handleApi(req, res, url) {
     b.read_gate ??= null;
     b.disabled_tools ??= [];
     // 工作模式的欄位 (modes、thread_depth、approves、effort) 可省略：省略時維持原值
-    const OPTIONAL = ["approves", "color", "conduct", "effort", "handoff_to", "icon_only", "modes", "notify", "pending_approvals", "pending_per_action", "confirm_later", "retro", "remote", "thread_depth"];
+    const OPTIONAL = ["approves", "color", "conduct", "effort", "handoff_to", "icon_only", "mcp", "modes", "notify", "pending_approvals", "pending_per_action", "confirm_later", "retro", "remote", "thread_depth"];
     const keys = Object.keys(b).filter((k) => !OPTIONAL.includes(k)).sort().join(",");
     if (keys !== "compact,compact_tokens,context_1m,coordinates,disabled_tools,environment,icon,model,name,parallel,permission_mode,read_gate,subagent_model") return send(res, 400, { error: "invalid arguments" });
     if (b.modes !== undefined && !(Array.isArray(b.modes) && new Set(b.modes).size === b.modes.length && b.modes.every((m) => m === "coordinate" || m === "tasks"))) return send(res, 400, { error: "invalid value", field: "modes" });
@@ -1602,6 +1603,10 @@ async function handleApi(req, res, url) {
     const exists = (n) => n === "*" || n in state.agents || n === b.name;
     if (!b.coordinates.every(exists)) return send(res, 409, { error: "no such agent" });
     if (b.coordinates.includes(b.name)) return send(res, 409, { error: "itself" });
+    // 同 core：只能是所在環境的 Server；換環境時清掉
+    const servers = state.environments.find((e) => e.name === b.environment)?.mcp ?? [];
+    if (b.mcp !== undefined && !(names(b.mcp, 16) && b.mcp.every((m) => servers.some((s) => s.name === m)))) return send(res, 409, { error: "mcp" });
+    if (b.mcp === undefined && state.agents[b.name]?.environment !== b.environment) b.mcp = [];
     const prev = state.agents[b.name] ?? initialAgents().reviewer;
     state.agents[b.name] = { ...prev, environment: b.environment, model: b.model, permission_mode: b.permission_mode, coordinates: b.coordinates, icon: b.icon, parallel: b.parallel, compact: b.compact, compact_tokens: b.compact_tokens, context_1m: b.context_1m, subagent_model: b.subagent_model, read_gate: b.read_gate, disabled_tools: b.disabled_tools, ...Object.fromEntries(OPTIONAL.filter((k) => b[k] !== undefined).map((k) => [k, b[k]])), ...(b.name in state.agents ? {} : { memory: "", until: null, stuck: undefined, modes: [] }) };
     if (!state.auto.order.includes(b.name)) state.auto.order.push(b.name);
@@ -1663,6 +1668,7 @@ async function handleApi(req, res, url) {
         ...e,
         effective_domains: (e.domains_mode === "ignore" ? 0 : state.network.length) + (e.domains_mode === "inherit" ? 0 : e.domains.length),
         ssh: state.ssh.filter((k) => k.environment === e.name).map(({ environment: _, ...k }) => k),
+        mcp: e.mcp.map((m) => ({ ...m, agents: Object.keys(state.agents).filter((n) => state.agents[n].environment === e.name && (state.agents[n].mcp ?? []).includes(m.name)) })),
         effective_packages: (e.packages_mode === "ignore" ? 0 : state.packages.length) + (e.packages_mode === "inherit" ? 0 : e.npm.length + e.nuget.length + e.pypi.length),
         agents: Object.entries(state.agents)
           .filter(([, a]) => a.environment === e.name)
@@ -1685,7 +1691,7 @@ async function handleApi(req, res, url) {
     if (b.create && prev) return send(res, 409, { error: "name: already exists" });
     const memory = b.memory ?? prev?.memory ?? "";
     if ("forwards" in b) return send(res, 400, { error: "unknown field forwards" });
-    const next = { name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, settings: prev?.settings ?? "{}\n", claude_edit: prev?.claude_edit ?? null, container: prev?.container ?? "stopped", forwards: prev?.forwards ?? [], components: prev?.components ?? [], components_job: prev?.components_job ?? null, crates_io: prev?.crates_io ?? false, ssh: prev?.ssh ?? [], secrets: prev?.secrets ?? [] };
+    const next = { name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, settings: prev?.settings ?? "{}\n", claude_edit: prev?.claude_edit ?? null, container: prev?.container ?? "stopped", forwards: prev?.forwards ?? [], components: prev?.components ?? [], components_job: prev?.components_job ?? null, crates_io: prev?.crates_io ?? false, ssh: prev?.ssh ?? [], secrets: prev?.secrets ?? [], mcp: prev?.mcp ?? [] };
     if (prev) Object.assign(prev, next);
     else state.environments.push(next);
     return send(res, 200, {});
@@ -1802,6 +1808,24 @@ async function handleApi(req, res, url) {
     const e = state.environments.find((x) => x.name === b.environment);
     if (!e.secrets.some((s) => s.name === b.name)) return send(res, 409, { error: `no secret ${b.name} in ${e.name}` });
     e.secrets = e.secrets.filter((s) => s.name !== b.name);
+    return send(res, 200, {});
+  }
+  if (path === "/api/environments/mcp/add" && method === "POST") {
+    const b = await readBody(req);
+    if (Object.keys(b).sort().join() !== "environment,name,secret,url") return send(res, 400, { error: "unknown field" });
+    if (!/^https:\/\/[a-z0-9.-]+(:[0-9]+)?([/?]|$)/.test(b.url)) return send(res, 400, { error: "invalid value", field: "url" });
+    const e = state.environments.find((x) => x.name === b.environment);
+    if (e.mcp.some((s) => s.name === b.name)) return send(res, 409, { error: `${b.name} already exists in ${e.name}; remove it first to change it` });
+    if (b.secret !== null && !e.secrets.some((s) => s.name === b.secret)) return send(res, 409, { error: `no secret ${b.secret} in ${e.name}; add it first` });
+    e.mcp = [...e.mcp, { name: b.name, url: b.url, secret: b.secret }].sort((x, y) => (x.name < y.name ? -1 : 1));
+    return send(res, 200, {});
+  }
+  if (path === "/api/environments/mcp/remove" && method === "POST") {
+    const b = await readBody(req);
+    const e = state.environments.find((x) => x.name === b.environment);
+    if (!e.mcp.some((s) => s.name === b.name)) return send(res, 409, { error: `no MCP server ${b.name} in ${e.name}` });
+    e.mcp = e.mcp.filter((s) => s.name !== b.name);
+    for (const a of Object.values(state.agents)) if (a.environment === e.name) a.mcp = (a.mcp ?? []).filter((m) => m !== b.name);
     return send(res, 200, {});
   }
   if (path === "/api/environments/ssh/scan" && method === "POST") {

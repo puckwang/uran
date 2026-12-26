@@ -35,7 +35,7 @@ fn safe(e: Error) -> String {
 }
 
 /// 設定存檔 (已持有 [`write_lock`])、重寫 `build/`，重建執行中的 egress 與 portia (Environment 的白名單)
-fn save_config(ctx: &Context, cfg: Config, rebuild: bool) -> std::result::Result<Context, String> {
+pub(super) fn save_config(ctx: &Context, cfg: Config, rebuild: bool) -> std::result::Result<Context, String> {
     cfg.check().map_err(safe)?;
     cfg.save(&ctx.home).map_err(internal)?;
     crate::assets::write_build_dir(&ctx.home.build_dir(), &cfg, super::learn::portia_until(&ctx.home))
@@ -183,6 +183,7 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         permission_mode: a.permission_mode.clone(),
         coordinates: a.coordinates.iter().map(|n| mask.field(n)).collect(),
         handoff_to: a.handoff_to.iter().map(|n| mask.field(n)).collect(),
+        mcp: a.mcp.clone(),
         modes: a.modes.clone(),
         thread_depth: a.thread_depth,
         effort: a.effort.clone(),
@@ -277,7 +278,7 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         |cfg: &Config| serde_json::to_value(cfg.agents.get(&name).cloned().unwrap_or_default()).unwrap_or_default();
     let before = snapshot(&cfg);
     let entry = cfg.agents.entry(name.clone()).or_default();
-    entry.environment = a.environment.as_str().to_string();
+    entry.move_to(a.environment.as_str());
     entry.model = a.model.as_ref().map(|m| m.as_str().to_string());
     entry.permission_mode = a.permission_mode.as_ref().map(|m| m.as_str().to_string());
     let modes_before = cfg.agents.get(&name).cloned().unwrap_or_default();
@@ -290,6 +291,9 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         entry.coordinates = a.coordinates.items().to_vec();
         if let Some(h) = &a.handoff_to {
             entry.handoff_to = h.items().to_vec();
+        }
+        if let Some(m) = &a.mcp {
+            entry.mcp = m.items().to_vec();
         }
         // 省略的工作模式、層數、effort 保留原值 (WebUI 只在改過時送)
         if let Some(m) = &a.modes {
@@ -350,6 +354,7 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         || modes_before.modes_loosen(&cfg.agents[&name])
         || modes_before.pending_loosens(&cfg.agents[&name])
         || modes_before.handoff_loosens(&cfg.agents[&name])
+        || modes_before.mcp_loosens(&cfg.agents[&name])
         || (!modes_before.notifies() && cfg.agents[&name].notifies())
         || crate::permits::listed_approves(&cfg.agents[&name])
             .iter()
@@ -612,6 +617,7 @@ pub(super) fn environments_list(ctx: &Context, mask: &Masker) -> OpResult {
             forwards: e.forwards.clone(),
             ssh: crate::ssh::views(&cfg, &ctx.home, &name),
             secrets: super::env_secrets::views(&ctx.home, &name, &e, mask),
+            mcp: super::env_mcp::views(&cfg, &name, &e, mask),
             settings: mask.editable(&crate::env_claude::read_settings(&ctx.home, &name).unwrap_or_default()),
             claude_edit: claude_edit_view(ctx, mask, &name),
             container: match &running {
@@ -1021,12 +1027,14 @@ pub(super) fn environment_save(ctx: &Context, mask: &Masker, actor: &Username, a
         forwards: Vec::new(),
         components: Vec::new(),
         secrets: Default::default(),
+        mcp: Default::default(),
     };
     let mut new = new;
-    // 永久轉送、環境元件與 secret 不在這個表單 (各有自己的操作)：沿用
+    // 永久轉送、環境元件、secret 與 MCP Server 不在這個表單 (各有自己的操作)：沿用
     new.forwards = old.as_ref().map(|o| o.forwards.clone()).unwrap_or_default();
     new.components = old.as_ref().map(|o| o.components.clone()).unwrap_or_default();
     new.secrets = old.as_ref().map(|o| o.secrets.clone()).unwrap_or_default();
+    new.mcp = old.as_ref().map(|o| o.mcp.clone()).unwrap_or_default();
     if name != agents::DEFAULT_ENV {
         new.slot = match &old {
             Some(o) => o.slot,

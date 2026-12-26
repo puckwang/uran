@@ -540,8 +540,8 @@ services:
       # plugin (uran claude add --as plugin)：claude 以 --plugin-dir 載入，不經 ~/.claude/plugins
       - ${URAN_CLAUDE_DIR:-/nonexistent}/plugins:/etc/uran/plugins:ro
       - ./config/managed-settings.json:/etc/claude-code/managed-settings.json:ro
-      # MCP server 只有 miranda (managed：agent 不能修改或新增 MCP server)
-      - ./config/managed-mcp.json:/etc/claude-code/managed-mcp.json:ro
+      # MCP server：miranda 與使用者為這個 Environment 加入的 (managed：agent 不能修改或新增)
+      - ./claude/default/managed-mcp.json:/etc/claude-code/managed-mcp.json:ro
       - ./config/tls/ca:/etc/uran/ca:ro                                 # Portia 的 CA (只有公開憑證)
       - ./workspace/CLAUDE.md:/etc/claude-code/CLAUDE.md:ro             # 共用規則 (managed memory)，agent 不能改
       - ./skills/uran:/etc/claude-code/.claude/skills/uran:ro           # 內建的 uran Skill (managed，含同版本的使用文件)

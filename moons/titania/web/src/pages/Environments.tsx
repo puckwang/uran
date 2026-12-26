@@ -24,6 +24,7 @@ import { useServerDraft } from "../lib/serverDraft";
 import { discardUnsaved } from "../lib/unsaved";
 import { useAction, useApi, type ApiState } from "../lib/useApi";
 import { EnvClaude } from "./EnvClaude";
+import { EnvMcp } from "./EnvMcp";
 import { EnvSecrets } from "./EnvSecrets";
 import { EnvSsh } from "./EnvSsh";
 import { EnvComponents, componentsSummary } from "./EnvComponents";
@@ -469,6 +470,7 @@ const ENV_SECTION_LABEL: Record<EnvSection, string> = {
   packages: "套件",
   container: "容器",
   secrets: "Agent 的 Secret",
+  mcp: "MCP Server",
   ssh: "SSH 登入",
   components: "環境元件",
   claude: "Claude 設定",
@@ -508,6 +510,9 @@ export function EnvironmentPage({ name, section = "domains" }: { name: string | 
             {/* 一直掛著、只隱藏其他的：切換區塊不丟掉填到一半的內容 */}
             <div hidden={section !== "secrets"}>
               <EnvSecrets env={current} onReload={list.reload} />
+            </div>
+            <div hidden={section !== "mcp"}>
+              <EnvMcp env={current} onReload={list.reload} />
             </div>
             <div hidden={section !== "ssh"}>
               <EnvSsh env={current} firstKey={(list.data ?? []).every((e) => e.ssh.length === 0)} onReload={list.reload} />

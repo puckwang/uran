@@ -885,6 +885,9 @@ pub struct AgentSave {
     /// 可以把檔案交給哪些 Agent；省略為保留原值 (新建時為不能交接)，`["*"]` 為全部
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub handoff_to: Option<Coordinates>,
+    /// 可以使用的 MCP Server (所在 Environment 的)；省略為保留原值 (新建、換 Environment 時為不能使用)
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<crate::mcp_servers::McpNames>,
     /// 工作模式 ([`MODES`])；省略為保留原值 (新建時為只有對話)
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub modes: Option<Modes>,
@@ -1493,6 +1496,9 @@ pub struct AgentDetail {
     /// 可以把檔案交給哪些 Agent：空為不能交接，`["*"]` 為全部
     #[serde(default)]
     pub handoff_to: Vec<String>,
+    /// 可以使用的 MCP Server：空為不能使用
+    #[serde(default)]
+    pub mcp: Vec<String>,
     /// 工作模式 ([`MODES`])；空為只有對話
     #[serde(default)]
     pub modes: Vec<String>,
@@ -1662,6 +1668,8 @@ pub struct EnvironmentView {
     pub ssh: Vec<crate::ssh::SshKeyView>,
     /// 給 agent 的 secret，不含值 (以 `env_secrets.set`、`env_secrets.unset` 或 `uran env secret` 變更)
     pub secrets: Vec<crate::env_secrets::EnvSecretView>,
+    /// 可接的 MCP Server (以 `mcp.add`、`mcp.remove` 或 `uran env mcp` 變更)
+    pub mcp: Vec<crate::mcp_servers::McpServerView>,
     /// Environment 的 settings.json (與全域合併後成為容器內的 `~/.claude/settings.json`)
     pub settings: String,
     /// 「讓 Agent 修改 Claude 設定」：`pending_on`、`on`、`pending_off`、`review`；沒有時為 null

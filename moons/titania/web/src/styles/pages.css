@@ -8211,6 +8211,30 @@ a.mode-chip:hover {
   overflow-wrap: anywhere;
 }
 
+.mcp-cmd .dim {
+  flex-basis: 100%;
+}
+
+.mcp-cmd code {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* 長名稱換行時，方框不跟著變寬 */
+.ag-checks .check input {
+  flex: none;
+  width: auto;
+}
+
+/* 登入的指令：複製鈕在後面 */
+.mcp-cmd {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 4px;
+  overflow-wrap: anywhere;
+}
+
 .ssh-act {
   white-space: nowrap;
   text-align: right;

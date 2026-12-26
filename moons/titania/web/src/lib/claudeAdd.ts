@@ -99,6 +99,10 @@ const PHRASES: readonly [string, string][] = [
     "some files are stored in Git LFS; only small pointer files are added, not their contents (commit the files without LFS, or add a local folder after `git lfs pull`)",
     "有些檔案存在 Git LFS：只會加入小小的 pointer 檔，沒有內容。請改為不用 LFS 提交，或先 `git lfs pull` 再以 CLI 加入本機資料夾。",
   ],
+  [
+    "MCP servers in plugins are not loaded; add them on the environment page of the WebUI or with `uran env mcp add`",
+    "plugin 內的 MCP Server 不會載入，請到「環境」頁新增。",
+  ],
   ["a hook script", "hook 腳本"],
   ["plugin hooks (hooks/hooks.json)", "plugin 的 hook (hooks/hooks.json)"],
   ["MCP servers (.mcp.json)", "MCP server (.mcp.json)"],

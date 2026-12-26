@@ -14,6 +14,7 @@
 - 瀏覽器不再放在 `/ms-playwright`：寫死這個路徑的腳本改用 `PLAYWRIGHT_BROWSERS_PATH`。有畫面 (headed) 模式用的 `xvfb` 也不再內建，要用時加到 `agent.apt_packages`
 
 ### Added
+- Agent 可以使用外部的 MCP Server (HTTPS)：在環境頁的「MCP Server」或以 `uran env mcp add` 新增，再到 Agent 頁勾選。以「Agent 的 Secret」中的 token 登入，或用 `uran env mcp login` 以 OAuth 登入；下一個回合生效，不重啟。見 [docs/mcp-servers.md](docs/mcp-servers.md)
 - 主對話可以把你說的話原文轉給 Thread (`quote`)，不必重打；Thread 把原文當成你的指示
 - 主對話直接顯示 Thread 的最後一則回覆，不必等 Agent 轉述
 - Agent 可以用 `tune_self` 調整自己的 `effort` (`low`、`medium`、`high`)
@@ -44,6 +45,7 @@
 - agent image 少了約 1.6 GB
 - 設定裡有、還沒安裝的環境元件由 uran 在背景安裝，環境頁顯示進度；`uran start --rebuild` 也更新 Playwright 的 Chromium
 - 版本頁與 `uran status` 不再列 Playwright、Chromium 的版本，改在環境頁看
+- 加入含 MCP server 的 plugin 時，提示它不會載入，要另外新增 (之前也不會載入，但沒有說明)
 
 ### Fixed
 - `uran config set web.chat_images false` 會失敗，現在可以關閉

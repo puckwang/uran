@@ -589,6 +589,8 @@ export interface AgentDetail {
   coordinates: string[];
   /** 可以把檔案交給哪些 Agent；`["*"]` 為全部；舊版 core 省略 */
   handoff_to?: string[];
+  /** 可以使用的 MCP Server (所在環境的)；舊版 core 省略 */
+  mcp?: string[];
   /** 開著的工作模式 (`coordinate`、`tasks`；對話一律開著)；省略時由前端依 coordinates 推定 (lib/modes) */
   modes?: string[];
   /** Thread 最多幾層 (1 到 3)；省略為 1 */
@@ -694,6 +696,8 @@ export interface EnvironmentView {
   ssh: SshKeyView[];
   /** 給 Agent 的 secret，不含值 (以 /api/environments/secrets/set、unset 變更) */
   secrets: EnvSecretView[];
+  /** MCP Server (以 /api/environments/mcp/add、remove 變更) */
+  mcp: McpServerView[];
   /** Environment 層的 settings.json (與全域合併後成為容器內的 ~/.claude/settings.json) */
   settings?: string;
   /** 「讓 Agent 修改」的狀態；沒有時為 null */
@@ -735,6 +739,15 @@ export interface EnvSecretView {
   about: string;
   /** 值讀得到；false 時這個環境的回合不會開始 */
   ready: boolean;
+}
+
+export interface McpServerView {
+  name: string;
+  url: string;
+  /** 登入用的 secret 名稱；null 為 OAuth 或不用登入 */
+  secret: string | null;
+  /** 可以使用它的 Agent */
+  agents: string[];
 }
 
 export interface SshKeyView {
@@ -782,7 +795,7 @@ export interface ClaudeProposal {
 }
 
 /** POST /api/environments/save (不含永久轉送：由轉送的 API 變更) */
-export type EnvironmentSave = Omit<EnvironmentView, "components" | "components_job" | "crates_io" | "effective_domains" | "effective_packages" | "agents" | "container" | "forwards" | "ssh" | "secrets" | "settings" | "claude_edit">;
+export type EnvironmentSave = Omit<EnvironmentView, "components" | "components_job" | "crates_io" | "effective_domains" | "effective_packages" | "agents" | "container" | "forwards" | "ssh" | "secrets" | "mcp" | "settings" | "claude_edit">;
 
 export interface AutoRunView {
   run_id: number;

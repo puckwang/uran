@@ -44,6 +44,8 @@ export interface AgentForm extends Conduct {
   disabled_tools: string;
   /** 可以把檔案交給的 Agent：`*` 為全部，空字串為不行 */
   handoff_to: string;
+  /** 可以使用的 MCP Server (所在環境的) */
+  mcp: string;
   coordinate: boolean;
   tasks: boolean;
   /** 可指揮的 Agent：`*` 為全部，空字串為不行 */
@@ -91,6 +93,7 @@ export function agentForm(d: AgentDetail): AgentForm {
     effort: str(d.effort),
     disabled_tools: joinList(d.disabled_tools ?? []),
     handoff_to: joinList(d.handoff_to ?? []),
+    mcp: joinList(d.mcp ?? []),
     ...modesForm(modeState(d)),
   };
 }
@@ -113,6 +116,12 @@ export function handoffLoosening(before: AgentForm, after: AgentForm): string[] 
   return splitNames(after.handoff_to).filter((n) => !had.includes(n));
 }
 
+/** 多了可以使用的 MCP Server (放寬，存檔前確認)；換了環境時，同名的是另一個 */
+export function mcpLoosening(before: AgentForm, after: AgentForm): string[] {
+  const had = before.environment === after.environment ? splitNames(before.mcp) : [];
+  return splitNames(after.mcp).filter((n) => !had.includes(n));
+}
+
 /** 改成配額重置後自動續跑 (core 會自己開回合) 是放寬；空字串 (省略) 為 auto，其他不認得的值 core 當 notify */
 export function quotaResumeLoosens(before: AgentForm, after: AgentForm): boolean {
   const auto = (v: string) => v === "" || v === "auto";
@@ -129,7 +138,7 @@ export function usable(disabled: string): string[] {
 
 export const disabledFrom = (picked: readonly string[]): string => joinList(BUILTIN_TOOLS.filter((t) => !picked.includes(t)));
 
-/** 存檔的 body：每個欄位都送 (core 會寫入每一個)；modes、thread_depth、approves、conduct、effort、交接的對象、等待中的核准上限、confirm_later、頭像的顏色與樣式、remote 改過才送 (舊版 core 不認得) */
+/** 存檔的 body：每個欄位都送 (core 會寫入每一個)；modes、thread_depth、approves、conduct、effort、交接的對象、MCP Server、等待中的核准上限、confirm_later、頭像的顏色與樣式、remote 改過才送 (舊版 core 不認得) */
 export function agentBody(fresh: AgentDetail, f: AgentForm): Record<string, unknown> {
   const off = splitNames(f.disabled_tools);
   return {
@@ -146,6 +155,8 @@ export function agentBody(fresh: AgentDetail, f: AgentForm): Record<string, unkn
     disabled_tools: BUILTIN_TOOLS.filter((t) => off.includes(t)),
     ...modeFields(modeState(fresh), formModes(f)),
     ...(f.handoff_to === joinList(fresh.handoff_to ?? []) ? {} : { handoff_to: splitNames(f.handoff_to) }),
+    // 換環境時 core 會清掉勾選：有勾的一定要送
+    ...(f.mcp === joinList(fresh.mcp ?? []) && (f.environment === fresh.environment || f.mcp === "") ? {} : { mcp: splitNames(f.mcp) }),
     ...(f.effort === str(fresh.effort) ? {} : { effort: f.effort || null }),
     ...(f.pending_approvals === str(fresh.pending_approvals) ? {} : { pending_approvals: num(f.pending_approvals) }),
     ...(f.pending_per_action === str(fresh.pending_per_action) ? {} : { pending_per_action: num(f.pending_per_action) }),
@@ -187,6 +198,7 @@ const FIELD_LABEL: Record<keyof AgentForm, string> = {
   effort: "思考深度",
   disabled_tools: "可用的內建 tool",
   handoff_to: "可以交接檔案給",
+  mcp: "可用的 MCP Server",
   coordinate: "指揮",
   tasks: "任務佇列",
   coordinates: "可指揮的 Agent",
@@ -220,6 +232,7 @@ export function agentFieldText(k: keyof AgentForm, f: AgentForm): string {
   if (k === "color") return v === "" ? AUTO_COLOR_LABEL : ((AGENT_COLOR_LABEL as Record<string, string>)[String(v)] ?? String(v));
   if (typeof v === "boolean") return v ? "開" : "關";
   if (k === "coordinates" || k === "handoff_to") return v === ALL_AGENTS ? "全部" : v === "" ? "不行" : splitNames(String(v)).join("、");
+  if (k === "mcp") return v === "" ? "沒有" : splitNames(String(v)).join("、");
   if (k === "approves") return v === "" ? "沒有" : splitNames(String(v)).map(approveLabel).join("、");
   if (k === "approve_model") return APPROVE_MODEL_LABEL[String(v)] ?? String(v);
   if (k === "approve_delay") return `${v} 秒`;

@@ -276,10 +276,11 @@ pub struct NetworkRemove {
     pub domain: String,
 }
 
-/// `network.remove` 的結果
+/// `network.remove` 與 `network.pause` 的結果
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct NetworkRemoved {
-    /// 仍允許這個網域的萬用項目 (例：移除 `api.example.com` 後的 `.example.com`) 或 SSH 金鑰 (`ssh.<名稱>`)；沒有時省略
+    /// 仍允許這個網域的萬用項目 (例：移除 `api.example.com` 後的 `.example.com`) 、SSH 金鑰 (`ssh.<名稱>`)
+    /// 或 MCP Server (`mcp.<Environment>.<名稱>`)；沒有時省略
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub covered_by: Option<String>,
 }
@@ -440,6 +441,8 @@ pub enum Op {
     SshRemove(crate::ssh::SshRemove),
     EnvSecretsSet(crate::env_secrets::EnvSecretSet),
     EnvSecretsUnset(crate::env_secrets::EnvSecretUnset),
+    McpAdd(crate::mcp_servers::McpAdd),
+    McpRemove(crate::mcp_servers::McpRemove),
     EnvClaudeSet(EnvClaudeSet),
     EnvClaudeEdit(EnvClaudeEdit),
     EnvClaudeEditStop(ByName),
@@ -645,6 +648,8 @@ impl Op {
             Op::SshRemove(_) => "ssh.remove",
             Op::EnvSecretsSet(_) => "env_secrets.set",
             Op::EnvSecretsUnset(_) => "env_secrets.unset",
+            Op::McpAdd(_) => "mcp.add",
+            Op::McpRemove(_) => "mcp.remove",
             Op::EnvClaudeSet(_) => "environments.claude_set",
             Op::EnvClaudeEdit(_) => "environments.claude_edit",
             Op::EnvClaudeEditStop(_) => "environments.claude_edit_stop",
@@ -820,6 +825,8 @@ impl Op {
                 | Op::SshRemove(_)
                 | Op::EnvSecretsSet(_)
                 | Op::EnvSecretsUnset(_)
+                | Op::McpAdd(_)
+                | Op::McpRemove(_)
                 | Op::ConfirmationsAct(_)
                 | Op::ConfirmationsChange(_)
                 | Op::UpstreamsAdd(_)
@@ -938,6 +945,8 @@ impl Op {
             Op::SshRemove(a) => serde_json::to_value(a),
             Op::EnvSecretsSet(a) => serde_json::to_value(a),
             Op::EnvSecretsUnset(a) => serde_json::to_value(a),
+            Op::McpAdd(a) => serde_json::to_value(a),
+            Op::McpRemove(a) => serde_json::to_value(a),
             Op::EnvClaudeSet(a) => serde_json::to_value(a),
             Op::EnvClaudeEdit(a) => serde_json::to_value(a),
             Op::EnvClaudeEditStop(a) => serde_json::to_value(a),
@@ -1151,6 +1160,8 @@ impl Request {
             "ssh.remove" => Op::SshRemove(args(raw.args).map_err(|e| (Some(id), e))?),
             "env_secrets.set" => Op::EnvSecretsSet(args(raw.args).map_err(|e| (Some(id), e))?),
             "env_secrets.unset" => Op::EnvSecretsUnset(args(raw.args).map_err(|e| (Some(id), e))?),
+            "mcp.add" => Op::McpAdd(args(raw.args).map_err(|e| (Some(id), e))?),
+            "mcp.remove" => Op::McpRemove(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_set" => Op::EnvClaudeSet(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_edit" => Op::EnvClaudeEdit(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_edit_stop" => Op::EnvClaudeEditStop(args(raw.args).map_err(|e| (Some(id), e))?),

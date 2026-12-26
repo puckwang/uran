@@ -1946,12 +1946,14 @@ pub const SESSION_SETTINGS: &str = "session.json";
 /// 不受影響，規則與 hook 仍然生效 (同一個 hook 只執行一次)。`disableAllHooks: false` 蓋過 repo 內 agent 可寫的
 /// `.claude/settings.json`。`managed` 用允許編輯 `~/.claude/CLAUDE.md` 的版本 (該檔在一般容器是唯讀掛載)，讓
 /// 「讓 Agent 修改」生效中的 Environment 也能用同一份；env (OTel 等) 與 autoMode 不在這一層。
+/// `denied_mcp` 是這個 Agent 不能用的 MCP Server：Claude Code 不連線，也不列它的 tool。
 /// `mode` 是 Agent 的 permission mode (`permissions.defaultMode`，優先於 settings.json)；不合規則 (含 `bypassPermissions`) 時拒絕
 pub fn session_settings(
     agent: &str,
     managed: &str,
     mode: Option<&str>,
     entry: Option<&crate::agents::AgentEntry>,
+    denied_mcp: &[&str],
 ) -> Result<String> {
     let bad = |what: &str| Error::new(format!("session settings: unexpected {what}"));
     check_agent_settings(agent)?;
@@ -2013,6 +2015,12 @@ pub fn session_settings(
         "statusLine": status,
         "disableAllHooks": false,
     });
+    if !denied_mcp.is_empty() {
+        v["deniedMcpServers"] = denied_mcp
+            .iter()
+            .map(|n| serde_json::json!({"serverName": n}))
+            .collect();
+    }
     // Agent 的自動壓縮、1M context、subagent 的模型 (`agents.<名稱>`；沒有設定時用預設，仍帶壓縮容量)
     let default = crate::agents::AgentEntry::default();
     let e = entry.unwrap_or(&default);
@@ -2030,15 +2038,32 @@ pub fn session_settings(
 
 /// 開 session 前產生 [`SESSION_SETTINGS`] (Agent 的 Tool 權限與目前設定合成的 managed 設定；見 [`session_settings`])
 pub fn write_session_settings(home: &Home, cfg: &crate::config::Config, agent: &str) -> Result<()> {
-    write_session_settings_for(home, cfg, agent, None)
+    write_session_settings_for(home, cfg, agent, None, false)
+}
+
+/// 重寫 `env` 的 Agent 已產生的 session 設定。加入 MCP Server 時先呼叫：執行中的 session 與正在啟動的也要擋下它
+pub fn refresh_session_settings(home: &Home, cfg: &crate::config::Config, env: &str) -> Result<()> {
+    let efforts = || std::iter::once(None).chain(crate::agents::EFFORTS.iter().map(|e| Some(*e)));
+    for (agent, a) in &cfg.agents {
+        let dir = home.path(AGENTS_DIR).join(agent);
+        for (effort, moved) in efforts().flat_map(|e| [(e, false), (e, true)]) {
+            // 沒換過 Environment 的檔只用在目前的 Environment
+            if (moved || a.environment == env) && dir.join(session_settings_name(effort, moved)).exists() {
+                write_session_settings_for(home, cfg, agent, effort, moved)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 回合的 session 設定檔名：對話指定了 effort ([`crate::agents::EFFORTS`]) 時另一個檔 (env 的
-/// `CLAUDE_CODE_EFFORT_LEVEL` 換成它，其他同 [`SESSION_SETTINGS`])；其他值與省略為 [`SESSION_SETTINGS`]
-pub fn session_settings_name(effort: Option<&str>) -> String {
+/// `CLAUDE_CODE_EFFORT_LEVEL` 換成它，其他同 [`SESSION_SETTINGS`])；其他值與省略為 [`SESSION_SETTINGS`]。
+/// `moved`：對話在 Agent 之前的 Environment 執行，MCP Server 的規則不同，也另用一個檔
+pub fn session_settings_name(effort: Option<&str>, moved: bool) -> String {
+    let prefix = if moved { "session-moved" } else { "session" };
     match effort.filter(|e| crate::agents::EFFORTS.contains(e)) {
-        Some(e) => format!("session-effort-{e}.json"),
-        None => SESSION_SETTINGS.to_string(),
+        Some(e) => format!("{prefix}-effort-{e}.json"),
+        None => format!("{prefix}.json"),
     }
 }
 
@@ -2048,10 +2073,14 @@ pub fn write_session_settings_for(
     cfg: &crate::config::Config,
     agent: &str,
     effort: Option<&str>,
+    moved: bool,
 ) -> Result<()> {
     let effort = effort.filter(|e| crate::agents::EFFORTS.contains(e));
-    let text = session_settings_text(home, cfg, agent, effort)?;
-    let out = home.path(AGENTS_DIR).join(agent).join(session_settings_name(effort));
+    let text = session_settings_text(home, cfg, agent, effort, moved)?;
+    let out = home
+        .path(AGENTS_DIR)
+        .join(agent)
+        .join(session_settings_name(effort, moved));
     // 內容相同時不改寫 (同一個 Agent 同時開多個 session)
     if std::fs::symlink_metadata(&out).is_ok_and(|m| m.file_type().is_file())
         && read_regular(&out, MAX_FILE_BYTES).is_ok_and(|old| old == text)
@@ -2067,8 +2096,24 @@ pub fn session_settings_text(
     cfg: &crate::config::Config,
     agent: &str,
     effort: Option<&str>,
+    moved: bool,
 ) -> Result<String> {
     let path = ensure_agent_settings(home, agent)?;
+    // 沒有勾選的 MCP Server 都擋下。在之前的 Environment 執行時全部擋下：勾選的是目前 Environment 的，同名的可能是另一個。
+    // 只列用得到的：加入別的 Environment 的 Server 不改變這個檔 (遠端控制因此不必重新啟動)
+    let (allowed, home_env) = match cfg.agents.get(agent) {
+        Some(a) => (a.mcp.as_slice(), a.environment.as_str()),
+        None => (&[][..], crate::agents::DEFAULT_ENV),
+    };
+    let denied: std::collections::BTreeSet<&str> = cfg
+        .environments
+        .iter()
+        .filter(|(env, _)| moved || env.as_str() == home_env)
+        .flat_map(|(_, e)| e.mcp.keys())
+        .filter(|n| moved || !allowed.contains(n))
+        .map(String::as_str)
+        .collect();
+    let denied: Vec<&str> = denied.into_iter().collect();
     let entry = cfg.agents.get(agent).map(|a| {
         let mut a = a.clone();
         if let Some(e) = effort {
@@ -2081,6 +2126,7 @@ pub fn session_settings_text(
         &crate::assets::render_managed_settings_claude_edit(cfg)?,
         cfg.agents.get(agent).and_then(|a| a.permission_mode.as_deref()),
         entry.as_ref(),
+        &denied,
     )
 }
 
@@ -2160,7 +2206,7 @@ mod agent_files {
             let managed: serde_json::Value = serde_json::from_str(&managed_text).unwrap();
             let agent = r#"{"permissions": {"allow": ["Bash", "Read"], "ask": ["WebFetch"], "deny": ["Bash(env)", "Bash(curl *)"]}}"#;
             let out: serde_json::Value =
-                serde_json::from_str(&session_settings(agent, &managed_text, None, None).unwrap()).unwrap();
+                serde_json::from_str(&session_settings(agent, &managed_text, None, None, &[]).unwrap()).unwrap();
             let keys: Vec<&str> = out.as_object().unwrap().keys().map(String::as_str).collect();
             assert_eq!(keys, ["disableAllHooks", "env", "hooks", "permissions", "statusLine"]);
             assert_eq!(
@@ -2201,19 +2247,19 @@ mod agent_files {
             r#"{"permissions": {"defaultMode": "bypassPermissions"}}"#,
             "not json",
         ] {
-            assert!(session_settings(bad, &managed, None, None).is_err(), "{bad}");
+            assert!(session_settings(bad, &managed, None, None, &[]).is_err(), "{bad}");
         }
         // managed 沒有 hooks 或 statusLine (格式不符)：拒絕 (fail closed)
-        assert!(session_settings("{}", r#"{"permissions": {}}"#, None, None).is_err());
-        assert!(session_settings("{}", "[]", None, None).is_err());
+        assert!(session_settings("{}", r#"{"permissions": {}}"#, None, None, &[]).is_err());
+        assert!(session_settings("{}", "[]", None, None, &[]).is_err());
         // Agent 的 permission mode：寫成 defaultMode，bypass 仍被 managed 禁用；bypass 與變形拒絕
         let v: serde_json::Value =
-            serde_json::from_str(&session_settings("{}", &managed, Some("acceptEdits"), None).unwrap()).unwrap();
+            serde_json::from_str(&session_settings("{}", &managed, Some("acceptEdits"), None, &[]).unwrap()).unwrap();
         assert_eq!(v["permissions"]["defaultMode"], "acceptEdits");
         assert_eq!(v["permissions"]["disableBypassPermissionsMode"], "disable");
         // 沒有 Agent 設定時也明確帶預設的壓縮容量
         let none: serde_json::Value =
-            serde_json::from_str(&session_settings("{}", &managed, None, None).unwrap()).unwrap();
+            serde_json::from_str(&session_settings("{}", &managed, None, None, &[]).unwrap()).unwrap();
         assert_eq!(
             none["env"],
             serde_json::json!({"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "400000"})
@@ -2225,7 +2271,7 @@ mod agent_files {
         };
         let env = |e: &crate::agents::AgentEntry| -> serde_json::Value {
             let v: serde_json::Value =
-                serde_json::from_str(&session_settings("{}", &managed, None, Some(e)).unwrap()).unwrap();
+                serde_json::from_str(&session_settings("{}", &managed, None, Some(e), &[]).unwrap()).unwrap();
             v["env"].clone()
         };
         assert_eq!(
@@ -2271,14 +2317,14 @@ mod agent_files {
         // 百分比已移除：0 以外的 compact 拒絕 (不會變成 CLAUDE_AUTOCOMPACT_PCT_OVERRIDE)
         for c in [1, 70, 100, 101] {
             assert!(
-                session_settings("{}", &managed, None, Some(&entry(&|e| e.compact = Some(c)))).is_err(),
+                session_settings("{}", &managed, None, Some(&entry(&|e| e.compact = Some(c))), &[]).is_err(),
                 "{c}"
             );
         }
         // 關掉的內建 tool：加在 deny (managed 的 deny 仍在、不重複)；不認得的名稱拒絕
         let tools = |list: &[&str]| entry(&|e| e.disabled_tools = list.iter().map(|t| t.to_string()).collect());
         let off_tools: serde_json::Value = serde_json::from_str(
-            &session_settings("{}", &managed, None, Some(&tools(&["WebFetch", "WebSearch"]))).unwrap(),
+            &session_settings("{}", &managed, None, Some(&tools(&["WebFetch", "WebSearch"])), &[]).unwrap(),
         )
         .unwrap();
         let deny = off_tools["permissions"]["deny"].as_array().unwrap();
@@ -2287,13 +2333,13 @@ mod agent_files {
         assert!(deny.len() > 2, "managed deny rules are kept");
         for bad in ["Bash(rm *)", "*", "webfetch", "mcp__uran__push"] {
             assert!(
-                session_settings("{}", &managed, None, Some(&tools(&[bad]))).is_err(),
+                session_settings("{}", &managed, None, Some(&tools(&[bad])), &[]).is_err(),
                 "{bad}"
             );
         }
         assert!(none["permissions"].get("defaultMode").is_none());
         for bad in ["bypassPermissions", "BypassPermissions", "acceptedits", ""] {
-            assert!(session_settings("{}", &managed, Some(bad), None).is_err(), "{bad}");
+            assert!(session_settings("{}", &managed, Some(bad), None, &[]).is_err(), "{bad}");
         }
     }
 

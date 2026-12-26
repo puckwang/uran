@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use uran_web_proto::mcp_servers::{self, MAX_MCP_SERVERS, McpServer};
 
 use crate::error::{Error, Result};
 
@@ -127,6 +128,10 @@ pub struct EnvironmentConfig {
     /// 給 agent 的 secret：環境變數的名稱 → 說明。值不在這裡 (`uran env secret`、WebUI)
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub secrets: std::collections::BTreeMap<String, String>,
+    /// agent 可接的 MCP Server：名稱 → 網址與登入用的 secret (`uran env mcp`、WebUI)。網址的主機一併開放
+    /// ([`EnvironmentConfig::effective_domains`])；各 Agent 能不能用由 `agents.<名稱>.mcp` 決定
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub mcp: std::collections::BTreeMap<String, McpServer>,
 }
 
 /// 每個 Environment 的永久轉送上限；只轉送 1024 以上的 port
@@ -149,6 +154,7 @@ impl Default for EnvironmentConfig {
             forwards: Vec::new(),
             components: Vec::new(),
             secrets: Default::default(),
+            mcp: Default::default(),
         }
     }
 }
@@ -201,6 +207,17 @@ impl EnvironmentConfig {
                 return bad(format!("secrets.{secret:?}: {why}"));
             }
         }
+        if self.mcp.len() > MAX_MCP_SERVERS {
+            return bad(format!("at most {MAX_MCP_SERVERS} MCP servers"));
+        }
+        for (server, s) in &self.mcp {
+            if let Err(why) = mcp_servers::check_name(server).and_then(|()| mcp_servers::parse_url(&s.url)) {
+                return bad(format!("mcp.{server:?}: {why}"));
+            }
+            if let Some(secret) = s.secret.as_ref().filter(|n| !self.secrets.contains_key(*n)) {
+                return bad(format!("mcp.{server:?}: no secret {secret:?} in this environment"));
+            }
+        }
         if !IDLE_MINUTES.contains(&self.idle_minutes) {
             return bad(format!(
                 "idle_minutes must be {}..={}",
@@ -244,9 +261,17 @@ impl EnvironmentConfig {
         }
     }
 
-    /// 實際的網域白名單 (一律含 [`REQUIRED_DOMAINS`])
+    /// 實際的網域白名單 (一律含 [`REQUIRED_DOMAINS`] 與 MCP Server 的主機；移除 Server 時一併收回)
     pub fn effective_domains(&self, global: &[String]) -> Vec<String> {
         let mut out = self.domains_mode.merge(global, &self.domains);
+        for s in self.mcp.values() {
+            // 不合規則的不放行 ([`EnvironmentConfig::check`] 已拒絕)
+            if let Ok(host) = mcp_servers::parse_url(&s.url)
+                && !out.iter().any(|d| covers(d, &host))
+            {
+                out.push(host);
+            }
+        }
         for d in REQUIRED_DOMAINS {
             if !out.iter().any(|x| x == d) {
                 out.push(d.to_string());
@@ -254,6 +279,11 @@ impl EnvironmentConfig {
         }
         out
     }
+}
+
+/// 白名單項目 `entry` 已放行 `host` (相同，或 `.example.com` 含本身與子網域)
+pub(crate) fn covers(entry: &str, host: &str) -> bool {
+    entry == host || (entry.starts_with('.') && (host.ends_with(entry) || host == &entry[1..]))
 }
 
 /// `[agents.<名稱>]`
@@ -277,6 +307,9 @@ pub struct AgentEntry {
     /// 可以把檔案交給哪些 Agent (`share_files`)：空為不能交接，`["*"]` 為全部。同 `coordinates` 的規則
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub handoff_to: Vec<String>,
+    /// 可以使用的 MCP Server (所在 Environment 的 `mcp` 的名稱)：空為不能使用，不連線也看不到它的 tool
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mcp: Vec<String>,
     /// Thread 最多幾層 (1 到 [`MAX_THREAD_DEPTH`]；預設 1：Thread 不再開 Thread)
     #[serde(skip_serializing_if = "is_one")]
     pub thread_depth: u8,
@@ -483,6 +516,20 @@ impl AgentEntry {
         !names_all(&self.handoff_to) && next.handoff_to.iter().any(|n| !self.handoff_to.contains(n))
     }
 
+    /// 改成 `next` 是否多了可以使用的 MCP Server (放寬)
+    pub fn mcp_loosens(&self, next: &AgentEntry) -> bool {
+        next.mcp.iter().any(|n| !self.mcp.contains(n))
+    }
+
+    /// 移到 Environment `to`。MCP Server 是 Environment 的，換了就全部取消 (同名的可能是別的 Server)；回傳取消的
+    pub fn move_to(&mut self, to: &str) -> Vec<String> {
+        if self.environment == to {
+            return Vec::new();
+        }
+        self.environment = to.to_string();
+        std::mem::take(&mut self.mcp)
+    }
+
     /// 可以發瀏覽器通知 (`notify_user`)
     pub fn notifies(&self) -> bool {
         self.notify != Some(false)
@@ -531,6 +578,7 @@ impl Default for AgentEntry {
             modes: Vec::new(),
             coordinates: Vec::new(),
             handoff_to: Vec::new(),
+            mcp: Vec::new(),
             thread_depth: 1,
             effort: None,
             approves: None,
@@ -733,6 +781,15 @@ pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeM
         }
         check_names(agents, name, "coordinates", &a.coordinates)?;
         check_names(agents, name, "handoff_to", &a.handoff_to)?;
+        let servers = environment(environments, &a.environment).map(|e| &e.mcp);
+        for (i, n) in a.mcp.iter().enumerate() {
+            if a.mcp[..i].contains(n) || !servers.is_some_and(|s| s.contains_key(n)) {
+                return Err(Error::new(format!(
+                    "agents.{name}.mcp: {n:?} is listed twice or is not an MCP server of environment {}",
+                    a.environment
+                )));
+            }
+        }
         if let Err(why) = a.conduct.check() {
             return Err(Error::new(format!("agents.{name}.conduct: {why}")));
         }
@@ -1502,5 +1559,90 @@ mod tests {
             (service("default"), service("web")),
             ("agent".into(), "agent-env-web".into())
         );
+    }
+
+    fn server(url: &str, secret: Option<&str>) -> McpServer {
+        McpServer {
+            url: url.into(),
+            secret: secret.map(Into::into),
+        }
+    }
+
+    /// MCP Server 的主機一併開放，已涵蓋的不重複；移除就收回，手動加入的保留。`own`、`ignore` 等模式都一樣
+    #[test]
+    fn mcp_hosts_follow_their_servers() {
+        let global = vec![".wide.example".to_string()];
+        for mode in [Inherit::Inherit, Inherit::Append, Inherit::Ignore] {
+            let mut env = EnvironmentConfig {
+                domains_mode: mode,
+                domains: vec!["kept.example.com".into()],
+                ..Default::default()
+            };
+            let before = env.effective_domains(&global);
+            env.mcp.insert("a".into(), server("https://mcp.example.com/mcp", None));
+            env.mcp
+                .insert("b".into(), server("https://mcp.example.com:8443/x", None));
+            env.mcp
+                .insert("c".into(), server("https://mcp.example.com/other", None));
+            env.mcp.insert("d".into(), server("https://a.wide.example/", None));
+            env.check("web").unwrap();
+            let after = env.effective_domains(&global);
+            let count = |d: &str| after.iter().filter(|x| *x == d).count();
+            assert_eq!(
+                (count("mcp.example.com"), count("mcp.example.com:8443")),
+                (1, 1),
+                "{after:?}"
+            );
+            assert_eq!(
+                count("a.wide.example"),
+                usize::from(matches!(mode, Inherit::Ignore)),
+                "{after:?}"
+            );
+            env.mcp.clear();
+            assert_eq!(env.effective_domains(&global), before);
+        }
+        assert!(covers(".example.com", "example.com") && covers(".example.com", "a.example.com"));
+        assert!(!covers(".example.com", "notexample.com") && !covers("example.com", "a.example.com"));
+        assert!(!covers(".example.com", "a.example.com:8443"), "a port is one host");
+    }
+
+    #[test]
+    fn mcp_settings_are_checked() {
+        let mut env = EnvironmentConfig {
+            slot: 1,
+            ..Default::default()
+        };
+        env.mcp.insert(
+            "sentry".into(),
+            server("https://mcp.example.com/", Some("SENTRY_TOKEN")),
+        );
+        assert!(env.check("web").is_err(), "the secret must exist in this environment");
+        env.secrets.insert("SENTRY_TOKEN".into(), String::new());
+        env.check("web").unwrap();
+        for i in 0..MAX_MCP_SERVERS {
+            env.mcp
+                .insert(format!("s{i}"), server("https://mcp.example.com/", None));
+        }
+        assert!(env.check("web").is_err(), "too many");
+        env.mcp.retain(|n, _| n == "sentry");
+        let envs: BTreeMap<_, _> = [("web".to_string(), env)].into();
+        let agent = |env: &str, mcp: &[&str]| {
+            let a = AgentEntry {
+                environment: env.into(),
+                mcp: mcp.iter().map(|s| s.to_string()).collect(),
+                ..Default::default()
+            };
+            check(&envs, &[("main".to_string(), a)].into())
+        };
+        agent("web", &["sentry"]).unwrap();
+        for (env, mcp) in [
+            ("default", &["sentry"][..]),
+            ("web", &["sentry", "sentry"]),
+            ("web", &["ghost"]),
+            ("web", &["*"]),
+            ("web", &["uran"]),
+        ] {
+            assert!(agent(env, mcp).is_err(), "{env} {mcp:?}");
+        }
     }
 }

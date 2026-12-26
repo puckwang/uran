@@ -273,6 +273,12 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 同一個 Environment 的 agent 都能使用；移除後，已啟動的程式仍保有值
     - 用權限最小、可以撤銷的 token，懷疑外流時到發行的網站撤銷
     - 給 GitLab、GitHub 的 token 時，agent 可以直接呼叫 API，不經 uran 的核准與秘密掃描；`uran env secret set` 與 WebUI 會警告
+- **外部的 MCP Server**：勾選後，agent 把工作內容送到 Server，Server 回傳的內容可能誘導 agent
+    - tool 的呼叫不經過 uran 的核准，由 permission mode 與 Tool 權限決定；讀寫的範圍由 token 或 OAuth 授權決定，用權限最小的
+    - 勾選不是安全邊界：Server 的網域對整個 Environment 開放
+    - OAuth 的登入資料與 Claude 的登入在同一個檔案，所有 Environment 的 agent 都讀得到，也能直接拿去呼叫那個服務
+    - Server 的網域是公開網域時不檢查解析到的位址，同其他白名單網域
+    - uran 不審查 Server 的 tool 與回傳的內容；uran 自己的稽核記不到 tool 的參數，只有 egress 的連線
 - **移除網域不切斷既有連線**：egress 以重新載入套用白名單，移除前已建立的 CONNECT tunnel 到關閉前仍可使用
     - `host:port` 與 SSH 金鑰例外：移除、暫停時重建 egress，立即切斷
     - 新的連線立即依新白名單判斷；要立刻切斷時 `uran stop` 後 `uran start`
@@ -655,7 +661,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - DNS 或註冊商帳號被盜者可取得合法憑證
     - 再以 DNS rebinding 操作 WebUI，等同 WebUI 被攻破
     - 請用 `*.localhost`，或 `/etc/hosts` 對應的 `.test`
-- **加入的 plugin、hook**：`uran claude add` 加入的 hook 與 plugin 的 hook、MCP server 在每個 agent 容器內執行
+- **加入的 plugin、hook**：`uran claude add` 加入的 hook 與 plugin 的 hook 在每個 agent 容器內執行；plugin 的 MCP server 不會載入，見 [MCP Server](mcp-servers.md#限制)
     - 寫入前列出內容，含這些時要完整輸入來源的 repo，本機路徑則輸入 `yes`
     - `uran agent --edit-claude` 與 WebUI 的修改以字面比對引用的路徑，見[設定](claude-settings.md#uran-agent---edit-claude)：以變數、指令替換或編碼組出的路徑偵測不到，被執行的 `.md` 改了也只要輸入 `y`
     - uran 不審查程式內容

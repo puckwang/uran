@@ -492,6 +492,8 @@ pub fn info(store: &Store, env: &Env, agent: &str, session: &str, source: Option
             "packages": packages,
             "forwards": e.forwards,
             "secrets": e.secrets.iter().map(|(name, about)| json!({"name": name, "about": about})).collect::<Vec<_>>(),
+            // 只列這個 Agent 可以用的
+            "mcp_servers": entry.mcp,
         },
         "gitlab": cfg.gitlab.enabled,
         "github": cfg.github.enabled,
@@ -1043,6 +1045,14 @@ mod tests {
             c.gitlab.comment_suffix = "sup3r-s3cret-value".into();
             let own = c.environments.entry(DEFAULT_ENV.into()).or_default();
             own.secrets.insert("SENTRY_TOKEN".into(), "read-only".into());
+            for name in ["sentry", "hidden-one"] {
+                let server = uran_web_proto::mcp_servers::McpServer {
+                    url: "https://mcp.example.com/".into(),
+                    secret: None,
+                };
+                own.mcp.insert(name.into(), server);
+            }
+            c.agents.entry("dev".into()).or_default().mcp = vec!["sentry".into()];
             c.environments.insert(
                 "hidden-env".into(),
                 EnvironmentConfig {
@@ -1063,6 +1073,7 @@ mod tests {
             i["environment"]["secrets"],
             json!([{"name": "SENTRY_TOKEN", "about": "read-only"}])
         );
+        assert_eq!(i["environment"]["mcp_servers"], json!(["sentry"]));
         assert_eq!(i["settings"], json!({"agent.memory": "6g"}));
         assert_eq!(i["services"][0]["state"], "unknown");
         let text = i.to_string();
