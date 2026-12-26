@@ -32,7 +32,7 @@ const REPORT_SESSIONS: usize = 10;
 
 /// Agent 可以自己調整的設定與範圍 (低風險：只影響自己的用量與速度)。權限、網路、秘密、Environment、
 /// 監督與指揮關係不在其中
-pub const TUNABLE: [(&str, &str); 6] = [
+pub const TUNABLE: [(&str, &str); 7] = [
     (
         "model",
         "model name or alias (e.g. opus, sonnet, haiku), or null for the default",
@@ -40,6 +40,10 @@ pub const TUNABLE: [(&str, &str); 6] = [
     (
         "subagent_model",
         "model name or alias for subagents, or null for the default",
+    ),
+    (
+        "effort",
+        "low, medium or high (thinking depth), or null for the default; xhigh and max are for the user to set",
     ),
     ("parallel", "1 to 8 task turns at once"),
     (
@@ -52,6 +56,8 @@ pub const TUNABLE: [(&str, &str); 6] = [
         "10000 to 100000 bytes (Read without limit is refused above it), or null for 40000",
     ),
 ];
+/// `xhigh`、`max` 會大幅增加用量：只由使用者設定
+const TUNABLE_EFFORTS: [&str; 3] = ["low", "medium", "high"];
 const COMPACT_TOKENS: std::ops::RangeInclusive<u64> = 100_000..=400_000;
 const READ_GATE: std::ops::RangeInclusive<u64> = 10_000..=100_000;
 
@@ -93,6 +99,7 @@ pub fn current(e: &AgentEntry, setting: &str) -> Value {
     match setting {
         "model" => json!(e.model),
         "subagent_model" => json!(e.subagent_model),
+        "effort" => json!(e.effort),
         "parallel" => json!(e.parallel),
         "compact_tokens" => json!(e.compact_tokens),
         "context_1m" => json!(e.context_1m),
@@ -124,6 +131,13 @@ pub fn apply(e: &mut AgentEntry, setting: &str, v: &Value) -> Result<()> {
             } else {
                 e.subagent_model = m;
             }
+        }
+        "effort" => {
+            e.effort = match v {
+                Value::Null => None,
+                Value::String(s) if TUNABLE_EFFORTS.contains(&s.as_str()) => Some(s.clone()),
+                _ => return Err(bad()),
+            };
         }
         "parallel" => {
             let n = int_in(v, &(1..=u64::from(agents::MAX_PARALLEL))).ok_or_else(bad)?;
@@ -553,6 +567,10 @@ mod tests {
         let mut e = AgentEntry::default();
         apply(&mut e, "model", &json!("sonnet")).unwrap();
         apply(&mut e, "subagent_model", &json!("haiku")).unwrap();
+        apply(&mut e, "effort", &json!("low")).unwrap();
+        assert_eq!(current(&e, "effort"), json!("low"));
+        apply(&mut e, "effort", &Value::Null).unwrap();
+        assert_eq!(e.effort, None);
         apply(&mut e, "parallel", &json!(3)).unwrap();
         apply(&mut e, "compact_tokens", &json!(150_000)).unwrap();
         apply(&mut e, "context_1m", &json!(false)).unwrap();
@@ -576,6 +594,11 @@ mod tests {
             ("modes", json!(["coordinate", "tasks"])),
             ("thread_depth", json!(3)),
             ("effort", json!("max")),
+            ("effort", json!("xhigh")),
+            ("effort", json!("LOW")),
+            ("effort", json!("low ")),
+            ("effort", json!("")),
+            ("effort", json!(1)),
             ("Model", json!("opus")),
             ("model ", json!("opus")),
             ("model", json!("--dangerously-skip-permissions")),

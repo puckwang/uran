@@ -8,11 +8,15 @@
 ## [Unreleased]
 
 ### 升級注意
+- `tasks.db` 有遷移，自動套用
 - agent image 不再內建 .NET SDK 與 Playwright 的 Chromium，改為[環境元件](docs/architecture.md#環境元件)。現有的 Environment 自動加上 `dotnet@10.0` 與 `playwright@1`，升級後第一次 `uran start` 會重建 image，啟動後在背景下載它們 (約 1.4 GB)；下載完成前 Agent 用不到。不需要的在環境頁取消勾選
 - 之後新增的 Environment 不含這兩個，需要時在環境頁勾選，或由 Agent 申請
 - 瀏覽器不再放在 `/ms-playwright`：寫死這個路徑的腳本改用 `PLAYWRIGHT_BROWSERS_PATH`。有畫面 (headed) 模式用的 `xvfb` 也不再內建，要用時加到 `agent.apt_packages`
 
 ### Added
+- 主對話可以把你說的話原文轉給 Thread (`quote`)，不必重打；Thread 把原文當成你的指示
+- 主對話直接顯示 Thread 的最後一則回覆，不必等 Agent 轉述
+- Agent 可以用 `tune_self` 調整自己的 `effort` (`low`、`medium`、`high`)
 - 系統頁多一種「拓樸」顯示：看每個容器連到哪裡，點了說明用途、為什麼要有它、網路能到哪裡。清單的說明也補上這些，含 SSH 簽章等之前沒有說明的容器
 - 對話標題列可以開關 Agent 的遠端控制，並看最近的遠端對話 (唯讀，先遮蔽秘密)；要接著聊在 Claude 開啟
 - 設定 `agent.remote_control` (預設開啟)：遠端控制的總開關，關閉時所有 Agent 都不能用
@@ -23,6 +27,11 @@
 - 環境元件可以選 Playwright (Chromium) 的版本，可同時裝多版，對應不同專案的 `playwright` 套件
 
 ### Changed
+- 減少 Agent 的輸出 token：
+    - `report` 的摘要、`complete_task` 的結果可以省略，以最後一則回覆代替
+    - `create_mr` 的描述可以省略，由分支的 commit 組成
+    - Thread 3 步以上的工作才列計畫
+- 只是通知 Thread 回合結束的喚醒回合改用 effort `low`，沒有要補充的時只回 👍；你替對話選的思考深度優先
 - 對話的複製鈕移到訊息下方，一直看得到
 - 管理環境改用和 Agent 頁相同的左側選單，不再捲到不對的位置
 - 內建規則沒有勾選時，不顯示整批修改的操作

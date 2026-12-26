@@ -120,7 +120,7 @@ pub(super) fn events(ctx: &Context, a: &ChatEvents) -> OpResult {
         .into_iter()
         .map(|m| QueuedView {
             id: m.id.max(0) as u64,
-            text: crate::commands::chat::mask().field(&m.text),
+            text: crate::commands::chat::mask().field(&m.relay().shown()),
             from: m.sender,
             created_ms: m.created_ms,
         })
@@ -410,6 +410,7 @@ pub(super) fn start(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatStar
                 .map_err(|e| mask.field(&e.0))?;
             s.chat_set_turn(&id, Some(model), Some(effort)).map_err(internal)?;
             let command = slash::is_command(&s, &ctx.home, name, text);
+            let said = remember_said(&s, &cfg, &c, typed, None);
             let begun = chat::begin(
                 ctx,
                 &cfg,
@@ -429,11 +430,13 @@ pub(super) fn start(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatStar
                     from: None,
                     notice: None,
                     command,
+                    light: false,
                 },
             );
             if begun.as_ref().map_or_else(|e| chat::started(&e.0), |()| true) {
                 files.sent();
             }
+            forget_unsent(&s, &c, said, begun.as_ref().err().map(|e| e.0.as_str()));
             begun.map_err(|e| mask.field(&e.0))?;
             to_value(ChatStarted { id })
         }
@@ -940,6 +943,7 @@ pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend)
                    "files": files.ids()}),
         )?;
         let id = s.inbox_add(&c.id, text, None).map_err(|e| e.0)?;
+        remember_said(&s, &cfg, &c, typed, Some(id));
         files.sent();
         // 回合正要結束時交不出去：留在排入的，成為下一句
         // 中斷失敗 (例如寫不了稽核) 也已排入：不回錯誤，否則使用者會再送一次
@@ -978,12 +982,37 @@ pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend)
         json!({"action": "send", "chat": c.id, "agent": c.agent, "sha256": sha(text), "bytes": text.len(),
                "files": files.ids(), "loosening": true}),
     )?;
+    let said = remember_said(&s, &cfg, &c, typed, None);
     let begun = begin_send(ctx, &cfg, &s, &c, text, None, untrusted);
+    forget_unsent(&s, &c, said, begun.as_ref().err().map(String::as_str));
     if begun.as_ref().map_or_else(|e| chat::started(e), |()| true) {
         files.sent();
     }
     begun.map_err(|e| mask.field(&e))?;
     Ok(json!({}))
+}
+
+/// 記下使用者剛說的話，主對話之後可以用 `quote` 原文轉給 Thread。只有使用者自己送出的才能經過這裡：
+/// 核准後的接續、排程、通知與附加檔案的說明都不算。寫不進去時只是不能引用
+fn remember_said(s: &Store, cfg: &Config, c: &Chat, typed: &str, inbox: Option<i64>) -> Option<i64> {
+    if typed.trim().is_empty() || !cfg.agents.get(&c.agent).is_some_and(|a| a.coordinates_on()) {
+        return None;
+    }
+    let e = chat::cleaned_event("user", typed);
+    // 截短的不是全文：不能引用
+    let text = e.text.filter(|_| !e.truncated)?;
+    s.said_add(&c.id, &text, inbox)
+        .inspect_err(|e| dlog!("chat {}: {}", c.id, crate::sanitize::terminal_safe(&e.0)))
+        .ok()
+}
+
+/// 回合沒有開始 (`why`)：沒送出的話不能引用
+fn forget_unsent(s: &Store, c: &Chat, said: Option<i64>, why: Option<&str>) {
+    if let Some(id) = said
+        && why.is_some_and(|w| !chat::started(w))
+    {
+        let _ = s.said_remove(&c.id, id);
+    }
 }
 
 /// 立即送出排入的一則：先寫稽核，中斷進行中的回合並交給它。`false`：沒有可以中斷的回合
@@ -1061,6 +1090,7 @@ pub(super) fn begin_send(
             from: None,
             notice: None,
             command: true,
+            light: false,
         };
         return chat::begin(ctx, cfg, spec).map_err(|e| e.0);
     }
@@ -1095,6 +1125,7 @@ pub(super) fn begin_send(
             from: None,
             notice: (!notice.is_empty()).then_some(notice.as_str()),
             command: false,
+            light: false,
         },
     );
     if started.as_ref().is_ok() || started.as_ref().is_err_and(|e| chat::started(&e.0)) {
@@ -1178,6 +1209,9 @@ pub(super) fn send_queued_with(ctx: &Context, cfg: &Config, s: &Store, chat_id: 
         && !chat::started(&why)
     {
         let why = crate::sanitize::terminal_safe(&why);
+        for m in &q {
+            let _ = s.said_forget(&c.id, m.id);
+        }
         // 每則一個事件：合在一起可能超過單一事件的長度上限而截斷
         let notices = std::iter::once(format!("{QUEUE_NOT_SENT}{why}"))
             .chain(q.iter().map(|m| format!("{NOT_SENT}{}", m.text)))
@@ -1215,7 +1249,7 @@ pub(super) fn unqueue(ctx: &Context, actor: &Username, a: &ChatUnqueue) -> OpRes
         Some(actor),
         json!({"action": "unqueue", "chat": c.id, "queue_id": id}),
     )?;
-    if s.inbox_remove(&c.id, id).map_err(internal)? {
+    if s.inbox_cancel(&c.id, id).map_err(internal)? {
         Ok(json!({}))
     } else {
         Err(GONE.into())
@@ -1988,6 +2022,45 @@ mod tests {
         assert_eq!(approvals_for_resume(&s, &id), None, "only once");
     }
 
+    /// 開了指揮的 Agent：只有使用者送出的才能引用 ([`Store::said_find`])；取消的、沒開始的、核准後接續的不行，秘密遮蔽後才存
+    #[test]
+    fn only_what_the_user_sent_can_be_quoted() {
+        let (_t, c) = ctx();
+        let mut cfg = load_cfg(&c).unwrap();
+        cfg.agents.get_mut("main").unwrap().modes = vec!["coordinate".into()];
+        cfg.save(&c.home).unwrap();
+        let s = Store::open(&c.home).unwrap();
+        let running = chat_in(&c, "running");
+        let send = |id: &str, text: &str| call(&c, "chats.send", json!({"id": id, "text": text}));
+        let q = send(&running, "fix the login")["result"]["queued"].clone();
+        send(&running, "keep this");
+        assert!(s.said_find(&running, "fix the").unwrap().is_some());
+        assert_eq!(
+            call(&c, "chats.unqueue", json!({"id": running, "queue_id": q}))["ok"],
+            true
+        );
+        assert_eq!(s.said_find(&running, "fix the").unwrap(), None);
+        assert!(s.said_find(&running, "keep").unwrap().is_some());
+        // 回合沒有開始
+        let idle = chat_in(&c, "idle");
+        services::TEST_FAIL.set(Some("boom"));
+        assert_eq!(send(&idle, "never sent")["ok"], false);
+        assert_eq!(s.said_find(&idle, "never").unwrap(), None);
+        // 排入的在回合結束後沒能開始
+        let id = s.inbox_add(&idle, "queued then lost", None).unwrap();
+        s.said_add(&idle, "queued then lost", Some(id)).unwrap();
+        assert!(send_queued(&c, &cfg, &s, &idle));
+        assert_eq!(s.said_find(&idle, "queued").unwrap(), None);
+        services::TEST_FAIL.set(None);
+        // 不是使用者打的 (附加檔案的說明、空白) 與截短的
+        let row = s.chat(&idle).unwrap().unwrap();
+        assert_eq!(remember_said(&s, &cfg, &row, " \n", None), None);
+        assert_eq!(
+            remember_said(&s, &cfg, &row, &"長".repeat(store_chats::MAX_FIELD), None),
+            None
+        );
+    }
+
     #[test]
     fn send_close_and_stop_follow_the_state() {
         let (_t, c) = ctx();
@@ -2006,6 +2079,8 @@ mod tests {
         let page = call(&c, "chats.events", json!({"id": running, "after": 0}));
         assert_eq!(page["result"]["chat"]["queued"][0]["text"], "first", "{page}");
         assert!(audits(&c).contains("\"action\":\"queue\""));
+        // 沒開指揮：不記使用者說的話
+        assert_eq!(s.said_find(&running, "first").unwrap(), None);
         let other = chat_in(&c, "idle");
         assert!(err(&call(&c, "chats.unqueue", json!({"id": other, "queue_id": qid}))).contains("already been sent"));
         assert_eq!(
@@ -2165,6 +2240,7 @@ mod tests {
     #[test]
     fn commands_get_a_turn_of_their_own() {
         let row = |id: i64, text: &str, sender: Option<&str>| store_chats::Queued {
+            quote: None,
             id,
             chat: String::new(),
             text: text.into(),
