@@ -53,7 +53,7 @@
     - `tasks.md`：Task List、核准、用量、誘餌檔與任務佇列 (接單) 的設計
     - `packages.md`：套件檢查 (改到的 lockfile 與審查套件時的資料)
     - `security.md`：信任邊界、憑證、已知風險 (安全設計有變更時同步更新)
-    - `installation.md`、`quickstart.md`：安裝與快速開始
+    - `installation.md`、`quickstart.md`：安裝與快速開始 (`quickstart.en.md` 為英文版，內容需一致；英文用詞依 `architecture.md` 的「名詞」)
     - `roadmap.md`：尚未實作的項目 (只有這份可以寫未來)
     - `cli/`：CLI (`README.md` 共通行為與命令一覽，`agents.md`、`tasks.md`、`policy.md`、`ssh.md`、`claude.md` 各類命令)
     - `configuration.md`、`development.md`
