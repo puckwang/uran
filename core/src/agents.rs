@@ -98,6 +98,73 @@ impl Inherit {
     }
 }
 
+/// `environments.<名稱>.forwards` 的一筆：`5173`，或 `{ port = 5173, host = "app" }` (以 HTTPS 的名稱開啟)
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum PermanentForward {
+    Port(u16),
+    Https(HttpsForward),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HttpsForward {
+    pub port: u16,
+    pub host: String,
+}
+
+impl PermanentForward {
+    pub fn new(port: u16, host: Option<&str>) -> Self {
+        match host {
+            None => Self::Port(port),
+            Some(h) => Self::Https(HttpsForward {
+                port,
+                host: h.to_string(),
+            }),
+        }
+    }
+
+    /// 容器內的 port
+    pub fn port(&self) -> u16 {
+        match self {
+            Self::Port(p) => *p,
+            Self::Https(f) => f.port,
+        }
+    }
+
+    pub fn host(&self) -> Option<&str> {
+        match self {
+            Self::Port(_) => None,
+            Self::Https(f) => Some(&f.host),
+        }
+    }
+
+    /// CLI 的寫法：`5173` 或 `app=5173`
+    pub fn parse(s: &str) -> Result<Self> {
+        let (host, port) = match s.split_once('=') {
+            Some((h, p)) => (Some(h), p),
+            None => (None, s),
+        };
+        let port = port
+            .parse()
+            .map_err(|_| Error::new(format!("invalid port {port:?} (use 5173, or app=5173 for HTTPS)")))?;
+        Ok(Self::new(port, host))
+    }
+}
+
+#[cfg(test)]
+impl PartialEq<u16> for PermanentForward {
+    fn eq(&self, port: &u16) -> bool {
+        *self == Self::Port(*port)
+    }
+}
+
+impl From<u16> for PermanentForward {
+    fn from(port: u16) -> Self {
+        Self::Port(port)
+    }
+}
+
 /// `[environments.<名稱>]`
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
@@ -118,8 +185,9 @@ pub struct EnvironmentConfig {
     /// 固定 IP 的編號 (`10.231.0.(10 + slot)`)：新增時由 uran 分配，之後不變 (`default` 為 0)。
     /// 依名稱排序分配的話，新增或刪除 Environment 會讓執行中的容器對應到別的 Environment 的白名單
     pub slot: u32,
-    /// 永久轉送：容器內的這些 port 一直轉送到主機的 `127.0.0.1:<port>` (core daemon；重啟後恢復)。放寬
-    pub forwards: Vec<u16>,
+    /// 永久轉送：容器內的這些 port 一直轉送到主機的 `127.0.0.1:<port>`，或 `https://<host>.localhost:<web.dev_port>`
+    /// (core daemon；重啟後恢復)。放寬
+    pub forwards: Vec<PermanentForward>,
     /// 環境元件 (`<種類>@<版本>`；`uran env components`、WebUI)：同一種的第一個是預設版本。從官方 image 取出，
     /// 唯讀掛載 (docs/architecture.md「環境元件」)
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -184,9 +252,10 @@ impl EnvironmentConfig {
             return bad(format!("at most {MAX_ENV_FORWARDS} forwards"));
         }
         for (i, p) in self.forwards.iter().enumerate() {
-            if *p < MIN_FORWARD_PORT || self.forwards[..i].contains(p) {
+            if p.port() < MIN_FORWARD_PORT || self.forwards[..i].contains(p) {
                 return bad(format!(
-                    "forward port {p} must be {MIN_FORWARD_PORT}..=65535 and listed once"
+                    "forward port {} must be {MIN_FORWARD_PORT}..=65535 and listed once",
+                    p.port()
                 ));
             }
         }
@@ -216,7 +285,7 @@ impl EnvironmentConfig {
         if self.forwards.len() < MAX_ENV_FORWARDS {
             return Ok(());
         }
-        let mut ports = self.forwards.clone();
+        let mut ports: Vec<u16> = self.forwards.iter().map(PermanentForward::port).collect();
         ports.sort_unstable();
         let ports: Vec<String> = ports.iter().map(u16::to_string).collect();
         Err(Error::new(format!(
@@ -224,6 +293,24 @@ impl EnvironmentConfig {
             self.forwards.len(),
             ports.join(", ")
         )))
+    }
+
+    /// 以主機的 `127.0.0.1:<port>` 開啟的永久轉送
+    pub fn plain_forwards(&self) -> impl Iterator<Item = u16> {
+        self.forwards
+            .iter()
+            .filter(|f| f.host().is_none())
+            .map(PermanentForward::port)
+    }
+
+    /// 以 HTTPS 名稱開啟的永久轉送：(容器 port, 名稱)
+    pub fn https_forwards(&self) -> impl Iterator<Item = (u16, &str)> {
+        self.forwards.iter().filter_map(|f| Some((f.port(), f.host()?)))
+    }
+
+    /// 主機的 `port` 由這個 Environment 的永久轉送使用 (不含 HTTPS 的)
+    pub fn forwards_port(&self, port: u16) -> bool {
+        self.plain_forwards().any(|p| p == port)
     }
 
     pub fn packages(&self) -> [(uran_web_proto::Ecosystem, &Vec<String>); 3] {
@@ -609,10 +696,20 @@ pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeM
                 "environments.{name}.slot must be 1..={MAX_ENVIRONMENTS} (0 for default)"
             )));
         }
+        for (i, (_, host)) in env.https_forwards().enumerate() {
+            let twice = env.https_forwards().skip(i + 1).any(|(_, h)| h == host);
+            let other = environments
+                .iter()
+                .find(|(n, e)| *n < name && e.https_forwards().any(|(_, h)| h == host));
+            if let Some(owner) = other.map(|(n, _)| n).or(twice.then_some(name)) {
+                return Err(Error::new(format!(
+                    "environments.{name}.forwards: {host}.localhost is already used by environment {owner}"
+                )));
+            }
+        }
         if let Some(p) = env
-            .forwards
-            .iter()
-            .find(|p| environments.iter().any(|(n, e)| n < name && e.forwards.contains(p)))
+            .plain_forwards()
+            .find(|p| environments.iter().any(|(n, e)| n < name && e.forwards_port(*p)))
         {
             return Err(Error::new(format!(
                 "environments.{name}.forwards: port {p} is forwarded by another environment"
@@ -1445,7 +1542,7 @@ mod tests {
         assert!(check(&more, &agents).is_err(), "default must stay on slot 0");
         // 永久轉送：1024 以上、同一個 Environment 不重複、不同 Environment 不共用同一個 port、最多 16 個
         let mut fw = envs.clone();
-        fw.get_mut("dev").unwrap().forwards = vec![5173, 3000];
+        fw.get_mut("dev").unwrap().forwards = vec![5173.into(), 3000.into()];
         assert!(check(&fw, &agents).is_ok());
         for bad in [
             vec![80],
@@ -1453,10 +1550,18 @@ mod tests {
             vec![5173, 5173],
             (2000..2017).collect::<Vec<u16>>(),
         ] {
-            fw.get_mut("dev").unwrap().forwards = bad.clone();
+            fw.get_mut("dev").unwrap().forwards = bad.iter().map(|p| (*p).into()).collect();
             assert!(check(&fw, &agents).is_err(), "{bad:?}");
         }
-        fw.get_mut("dev").unwrap().forwards = (2000..2016).collect();
+        // HTTPS：同一個 port 可同時有兩種；名稱在所有 Environment 中唯一
+        let https = |port, host| PermanentForward::new(port, Some(host));
+        fw.get_mut("dev").unwrap().forwards = vec![5173.into(), https(5173, "app"), https(5173, "app2")];
+        check(&fw, &agents).unwrap();
+        for bad in [vec![https(80, "app")], vec![https(3000, "app"), https(5173, "app")]] {
+            fw.get_mut("dev").unwrap().forwards = bad;
+            assert!(check(&fw, &agents).is_err());
+        }
+        fw.get_mut("dev").unwrap().forwards = (2000..2016).map(PermanentForward::Port).collect();
         assert!(check(&fw, &agents).is_ok());
         let full = fw["dev"].forward_room("dev").unwrap_err().0;
         assert!(
@@ -1465,11 +1570,11 @@ mod tests {
         );
         fw.get_mut("dev").unwrap().forwards.pop();
         assert!(fw["dev"].forward_room("dev").is_ok());
-        fw.get_mut("dev").unwrap().forwards = vec![5173];
+        fw.get_mut("dev").unwrap().forwards = vec![5173.into()];
         fw.insert(
             DEFAULT_ENV.into(),
             EnvironmentConfig {
-                forwards: vec![5173],
+                forwards: vec![5173.into()],
                 ..Default::default()
             },
         );

@@ -1,0 +1,51 @@
+# 架構
+
+umbriel 只做三件事：解開 TLS、比對 Host、轉送 HTTP。它沒有網路，每條連線都由 core 以 `exec -i` 接進來。系統層級的說明見 [docs/architecture.md](../../../docs/architecture.md#https-轉送)。
+
+```mermaid
+sequenceDiagram
+  participant B as 瀏覽器
+  participant C as core daemon
+  participant U as umbriel
+  participant A as agent 容器
+  B->>C: 連到 127.0.0.1:1782
+  C->>U: exec umbriel pipe (TLS 原樣轉送)
+  U->>U: 解開 TLS、比對 Host
+  U->>C: 控制通道：open {id, name}
+  C->>C: 由自己的清單查出 Environment 與 port
+  C->>U: exec umbriel attach id
+  C->>A: exec，連到 127.0.0.1:port
+  U->>A: HTTP 請求，經 core 的兩個 pipe
+  A-->>B: 回應，原路送回
+```
+
+容器內有三個 unix socket，都在 tmpfs 的 `/tmp/umbriel` (目錄 0700)：
+
+| socket | 接上的指令 | 用途 |
+|---|---|---|
+| `control.sock` | `umbriel control` | 控制通道，只有一條 |
+| `tls.sock` | `umbriel pipe` | 每條瀏覽器連線一個 |
+| `upstream.sock` | `umbriel attach <id>` | 每條到 dev server 的連線一個 |
+
+到 dev server 的連線會重複使用：閒置 4 秒內再用，每個名稱最多留 6 條。開一條新的要兩次 `exec`，約 0.1 秒。
+
+## 信任邊界
+
+- **umbriel 被攻破**：可以讀取、竄改經過的流量，連到清單上的 dev server，並冒充目前的名稱
+    - 不能連外，不能指定位址或 port：core 只收名稱，再查自己的清單
+    - 拿不到 WebUI 的 session、密碼雜湊、憑證
+- **憑證私鑰**：只在記憶體，憑證只涵蓋目前的名稱
+- **控制通道**：已有連線時，新的連線直接關閉；格式錯誤就中斷
+- **沒有人在等的 `attach`**：直接關閉
+
+## 上限
+
+| 項目 | 上限 |
+|---|---|
+| 名稱 | 100 |
+| 瀏覽器連線 | 128 (core 先限制為 96) |
+| 請求的 header | 64 KiB，另加最多一次讀取 |
+| TLS 握手 | 10 秒 |
+| 讀完 header、連線閒置 | 60 秒 |
+| 等 core 接上 dev server | 20 秒 |
+| 容器 | 記憶體 256 MB、1024 個程序 |

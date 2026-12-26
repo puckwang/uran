@@ -865,6 +865,8 @@ pub fn logs(ctx: &Context, mask: &Masker, source: LogSource, lines: u16) -> std:
                 super::SCA_PROFILE,
                 "--profile",
                 super::WEB_PROFILE,
+                "--profile",
+                super::HTTPS_PROFILE,
             ]);
             cmd.args([
                 "logs",

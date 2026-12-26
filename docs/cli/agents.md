@@ -138,6 +138,7 @@ uran repo remove main gitlab/g/p/-/mr-3/repo     # 刪除登記 (也接受 /work
 uran forward 3000          # http://127.0.0.1:3000 → 容器內的 3000
 uran forward 5173 8080     # http://127.0.0.1:8080 → 容器內的 5173
 uran forward 5173 --env frontend   # Environment frontend 的容器
+uran forward 5173 --https app      # https://app.localhost:1782 → 容器內的 5173
 ```
 
 - **運作方式**：在主機監聽 `127.0.0.1`，接到 Environment (`--env`，預設 `default`) 容器內的 `127.0.0.1:<port>`，連不上時改連 `[::1]:<port>` (只聽 IPv6 loopback 的 dev server)
@@ -152,6 +153,13 @@ uran forward 5173 --env frontend   # Environment frontend 的容器
     - 以 `web.hostname` 的名稱開啟的頁面會收到 WebUI 的 session cookie，例如 `uran.localhost:<port>`
     - cookie 單獨無法使用
 - **上限**：同時 64 個連線
+- **`--https <名稱>`**：以 `https://<名稱>.localhost:<web.dev_port>` 開啟，用於 secure cookie、OAuth callback，或多個服務都用同一個 port
+    - 經 core daemon 與 [umbriel](../architecture.md#https-轉送)，要先 `uran start`
+    - 第一次使用與 uran 更新後要建置 umbriel，約 1 到數分鐘；期間其他要啟動服務或改設定的指令要等
+    - 瀏覽器要信任本機 CA：`uran web trust` 印出指令，信任過 WebUI 的不用再做
+    - 名稱規則見 [`forwards`](../configuration.md#environments名稱)；已被使用時拒絕，並指出是哪個 Environment 的 port
+    - 不可同時指定主機 port；WebSocket (HMR) 可用
+    - dev server 看到的 Host 是 `<名稱>.localhost:<web.dev_port>`，會檢查 Host 的工具要設定允許
 
 **轉送期間 egress 白名單與稽核對這個頁面無效**。頁面在主機瀏覽器執行 agent 寫的 JavaScript，可：
 
@@ -192,6 +200,7 @@ uran env set frontend domains "registry.example.com" --yes
 uran env set frontend npm "react,vite" --yes
 uran env set frontend lifecycle always
 uran env set frontend forwards 5173 --yes             # 永久轉送到主機的 127.0.0.1:5173
+uran env set frontend forwards "3000 app=5173" --yes  # 5173 改以 https://app.localhost:1782 開啟
 uran env assign web frontend --yes                     # Agent web 移到 frontend (下一個 session 生效)
 uran env components frontend add node@26 rust@1.100 --yes   # 環境元件
 uran env list
@@ -264,7 +273,7 @@ uran env remove frontend
 | `package_requests` | `approve`、`deny` |
 | `lifecycle` | `idle`、`always` |
 | `idle_minutes` | 5..=1440 |
-| `forwards` | 永久轉送的 port，以空白或 `,` 分隔，整個取代 |
+| `forwards` | 永久轉送的 port，或 `<HTTPS 名稱>=<port>`，以空白或 `,` 分隔，整個取代 |
 
 欄位與 egress、portia 的對應見 [configuration.md](../configuration.md#environments名稱)。
 

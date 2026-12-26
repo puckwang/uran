@@ -677,6 +677,7 @@ mod tests {
             "agent.apt_packages",
             "web.enabled",
             "web.port",
+            "web.dev_port",
             "web.hostname",
             "web.user",
             "permissions.redefine",
