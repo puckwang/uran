@@ -136,7 +136,7 @@ test("總覽：頂端列、待處理的動作、系統的堆疊長條與分組�
   await bell.click();
   await expect(bell).toHaveAttribute("aria-expanded", "true");
   const alerts = page.getByRole("region", { name: "待處理" });
-  await expect(alerts.locator(".bell-list li .bell-t")).toHaveText([/^sandbox 讀取誘餌/, /^2 個環境容器的設定已變更/, /^訂閱配額每週已用 87%/, /^Playwright、Chromium 已安裝 9 天/, /^1 個設定變更要在終端機確認/, /^套件學習已結束，待勾選加入/]);
+  await expect(alerts.locator(".bell-list li .bell-t")).toHaveText([/^sandbox 讀取誘餌/, /^2 個環境容器的設定已變更/, /^訂閱配額每週已用 87%/, /^系統套件或 Chromium 已安裝 9 天/, /^1 個設定變更要在終端機確認/, /^套件學習已結束，待勾選加入/]);
   await expect(alerts.locator("a.apb")).toHaveText(["查看", "套用", "查看", "查看", "勾選"]);
   // 嚴重度用 ! 圖示 (紅為嚴重、黃為注意)，有時間的顯示時間
   await expect(alerts.locator(".sev.bad")).toHaveCount(1);
