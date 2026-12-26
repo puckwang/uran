@@ -119,13 +119,27 @@ lesson #3 main: 修改前先重讀檔案，一次改完同一個檔案
 - `export [--days <1-30>] [--lesson <編號>]…`：印出可以分享的 JSON (預設 30 天)，內容見[匯出](../improve.md#匯出)；不會傳送
     - `--lesson`：附上這則檢討的文字，可重複
 
+## 流程
+
+`uran flow` 執行與查看[流程](../web/flows.md)。新增、修改、還原與回答「等你確認」在 WebUI。
+
+```sh
+uran flow run 標準開發 "登入逾時改成 30 分鐘"
+```
+
+- `list`：所有流程、還沒結束的執行與最近 10 次結束的
+- `show <流程>`：每一步由誰做、要做的事與下一步
+- `run <流程> <任務>`：開始一次執行，由 core daemon 接手；daemon 沒在執行時，啟動後才開始
+- `stop <執行的 id>`：停止一次執行，可以在 WebUI 繼續
+- `<流程>` 是 id 或名稱；同名時要用 id
+
 ## agent 之間的協作
 
 agent 以 MCP 協調，沒有對應的 CLI，見 [MCP tool](../mcp-tools.md#協作)。
 
 ## 核准
 
-`uran approval` 核准 agent 的高風險操作。核准 `package`、`component`、`transfer`、`forward`、`setting`、`lesson` 時直接套用，其他由 agent 帶 `approval_id` 重試時使用。
+`uran approval` 核准 agent 的高風險操作。核准 `package`、`component`、`transfer`、`forward`、`setting`、`flow`、`edit flow`、`lesson` 時直接套用，其他由 agent 帶 `approval_id` 重試時使用。
 
 | 動作 | 來源 |
 |---|---|
@@ -144,6 +158,7 @@ agent 以 MCP 協調，沒有對應的 CLI，見 [MCP tool](../mcp-tools.md#協�
 | `setting` | `propose_setting`：改一項設定，或在 Environment 允許一個網域；一律由你決定 |
 | `lesson` | `propose_lesson`：一則[檢討](../improve.md#檢討)；一律由你決定，移除在 WebUI 的 Agent 頁 |
 | `flow` | `start_flow`：執行一個流程；一律由你決定，核准後由 uran 開始 |
+| `edit flow` | `edit_flow`：[放寬流程](../web/flows.md#要你核准的修改)；一律由你決定，核准後由 uran 套用 |
 | `ask` | `request_approval`：核准只代表同意，不執行任何操作 |
 | `comment` | `comment_on`，`gitlab.comment_any = ask` 時 |
 | `label` | `label_on`，`gitlab.label_any = ask` 時 |
@@ -166,7 +181,7 @@ agent 以 MCP 協調，沒有對應的 CLI，見 [MCP tool](../mcp-tools.md#協�
     - `ask` 例外：只供 `approval_status` 查詢，核准後不過期
     - `auto untrusted` 例外：核准後不過期 (排隊等並行名額時不必再核准)；任務內容或 MR 的 HEAD 改變時要重新核准
     - 相關 MR 的核准在每個 MR 都成功後才用掉
-- **直接套用**：`package`、`forward`、`transfer`、`setting` 核准後由 uran 套用
+- **直接套用**：`package`、`forward`、`transfer`、`setting`、`edit flow` 核准後由 uran 套用
     - 暫時失敗 (等鎖逾時、讀不到設定、稽核或存檔失敗) 時保持核准：daemon 每 30 秒重試 (有 Environment 被誘餌檔鎖住時不重試)，或再 `approve` 一次
     - 永久轉送已滿或 port 有衝突時維持等待中並說明原因 (核准之後才發生時放回等待中，任務事件記 `approval_reopened`)，處理後再核准或拒絕
     - 不能套用 (Environment 已刪除、任務已不是 agent 的、設定在等待期間改過) 時改為拒絕，任務事件記 `approval_failed`

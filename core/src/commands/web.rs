@@ -1535,6 +1535,8 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::FlowsRun(a) => super::flows::run(ctx, mask, a),
         Op::FlowsSave(a) => super::flows::save(ctx, mask, actor, a),
         Op::FlowsRemove(a) => super::flows::remove(ctx, actor, a),
+        Op::FlowsVersions(a) => super::flows::versions(ctx, mask, a),
+        Op::FlowsRestore(a) => super::flows::restore(ctx, actor, a),
         Op::FlowsStart(a) => super::flows::begin(ctx, actor, a),
         Op::FlowsAct(a) => super::flows::act(ctx, mask, actor, a),
         Op::ConfirmationsList(_) => super::confirmations::list(ctx, mask),

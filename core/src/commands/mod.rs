@@ -29,6 +29,8 @@ pub(crate) mod decoy;
 pub mod env_components;
 pub mod env_secrets;
 pub mod envs;
+mod flow_cli;
+mod flow_edit;
 pub(crate) mod flows;
 mod forward;
 mod github;
@@ -599,6 +601,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
         Command::Env { cmd } => envs::run(&mut ctx, cmd),
         Command::Chat { cmd } => chat::cli(&ctx, cmd),
         Command::Schedule { cmd } => schedules::cli(&ctx, cmd),
+        Command::Flow { cmd } => flow_cli::cli(&ctx, cmd),
         Command::Confirmations { cmd } => confirmations::cli(&ctx, cmd),
         Command::Improve { cmd } => improve::cli(&ctx, cmd),
         Command::Repo { cmd } => task::repo(&ctx, cmd),

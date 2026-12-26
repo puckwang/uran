@@ -2,6 +2,7 @@
 // 只翻譯認得的 (整句比對)；不認得的照原文 (清洗後)。畫面上原文放 title 或「展開」。
 
 import { actionLabel } from "./approvals";
+import { changeList, loosenText } from "./flowChange";
 
 const lookup = (table: Record<string, string>, v: string): string | null => (Object.hasOwn(table, v) ? table[v]! : null);
 
@@ -96,6 +97,7 @@ const TOOL: Record<string, string> = {
   schedule: "排程",
   flow_result: "交出步驟的結果",
   start_flow: "提出執行流程",
+  edit_flow: "改流程",
   confirm_later: "記下待確認",
   tune_self: "調整自己的設定",
   resume_after_reset: "預約配額重置後續跑",
@@ -167,6 +169,9 @@ const FLOW_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^flow run [0-9]+ "(.*)" is stuck: no step can start$/s, (m) => `流程「${m[1]}」停住了：沒有步驟能開始`],
   [/^flow run [0-9]+ "(.*)" finished$/s, (m) => `流程「${m[1]}」完成`],
 ];
+const FLOW_EDIT_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
+  [new RegExp(`^${AGENT} changed (?:the flow|run ([0-9]+) of the flow) ("(?:[^"\\\\]|\\\\.)*"): (.+)$`, "s"), (m) => `${m[1]} 改了${m[2] === undefined ? "" : "執行中的"}流程「${m[3]!.replace(/^"([^\\]*)"$/s, "$1")}」：${changeList(m[4]!)}`],
+];
 const WAKE_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^(?:(.+?): )?the wake "(.*)" could not start and was dropped: (.+)$/s, (m) => `${m[1] ? `${m[1]}：` : ""}喚醒「${m[2]}」無法開始，已取消：${errorText(m[3]!) ?? m[3]}`],
 ];
@@ -215,6 +220,7 @@ const TUNED_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
 const NOTICE = new Map([
   ["schedule", SCHEDULE_NOTICE],
   ["flow", FLOW_NOTICE],
+  ["flow_edit", FLOW_EDIT_NOTICE],
   ["wake", WAKE_NOTICE],
   ["held", HELD_NOTICE],
   ["background", BACKGROUND_NOTICE],
@@ -414,6 +420,9 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^a step of a flow cannot start a flow$/, () => "流程的步驟裡不能再開始流程"],
   [/^the flow was changed or removed after the request; ask again$/, () => "提出之後流程被改過或刪除了：請 Agent 重新提出"],
   [/^the chat that asked (no longer exists|handled an untrusted task)$/, (m) => (m[1] === "no longer exists" ? "提出的對話已不存在" : "提出的對話處理過不受信任的任務，不能開始流程")],
+  [/^the flow was changed after the request; ask again$/, () => "提出之後流程又改過：請 Agent 重新提出"],
+  [/^the flow moved on, and now this change also needs the user's approval \((.*)\); read it again and ask again$/, (m) => `流程又往下走了，這時套用${loosenText(m[1]!)}：請 Agent 重新提出`],
+  [/^version [0-9]+ of this flow does not exist$/, () => "這個版本已不在：重新整理"],
   // 排程 (schedules.rs、proto 的 schedules.rs)
   [/^must be 5 fields: minute hour day month weekday \(.*\)$/, () => "格式或範圍不對：分 0–59、時 0–23、日 1–31、月 1–12、星期 0–7"],
   [/^(?:schedule [0-9]+: )?(?:cron )?never matches a date$/, () => "這個 cron 永遠不會執行 (例如 2 月 30 日)"],

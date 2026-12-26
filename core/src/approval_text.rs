@@ -146,6 +146,37 @@ pub(crate) fn forward(agent: &str, port: u16, env: &str, reason: &str) -> String
     )
 }
 
+/// `edit_flow` 改的是什麼
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FlowTarget {
+    /// 存起來的流程
+    Saved(i64),
+    /// 一次執行
+    Run(i64),
+    New,
+}
+
+/// `loosens`、`changes`：見 [`crate::flow_edit`]；修改每項一行，接著的 `> ` 是步驟要做的事
+pub(crate) fn edit_flow(
+    agent: &str,
+    at: FlowTarget,
+    name: &str,
+    loosens: &[String],
+    reason: &str,
+    changes: &[String],
+) -> String {
+    let what = match at {
+        FlowTarget::Saved(_) => "change the flow".into(),
+        FlowTarget::Run(id) => format!("change run {id} of the flow"),
+        FlowTarget::New => "add the flow".to_string(),
+    };
+    format!(
+        "{agent} asks to {what} {name:?}; LOOSENS: {}; reason: {reason}\n{}",
+        loosens.join("; "),
+        changes.join("\n")
+    )
+}
+
 /// `global`：加到全域清單，不只這個環境
 pub(crate) fn package(agent: &str, ecosystem: &str, name: &str, env: &str, global: bool, reason: &str) -> String {
     format!(
@@ -732,6 +763,23 @@ mod tests {
                     "x; reason: y",
                     "first\n\nmain asks to start the flow \"c\" (1 steps by d); reason: e\nlast",
                 ),
+            ),
+            (
+                "edit flow",
+                "planner",
+                edit_flow(
+                    "planner",
+                    FlowTarget::Run(5),
+                    "標準開發",
+                    &["adds the agent ops".into(), "changes your step \"a; reason: b\"".into()],
+                    "要先部署到測試環境",
+                    &["added step \"部署\" by ops:\n> 部署到測試環境\n> reason: x".into(), "connected \"實作\" → \"部署\"".into()],
+                ),
+            ),
+            (
+                "edit flow",
+                "main",
+                edit_flow("main", FlowTarget::New, "a \"b\"; LOOSENS: c", &["adds a flow".into()], "x; reason: y", &["added step \"A\" by you".into()]),
             ),
             ("related mrs", "main", related(1, false)),
             ("related mrs", "main", related(3, true)),

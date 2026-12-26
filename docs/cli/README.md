@@ -7,7 +7,7 @@
 | 文件 | 命令 |
 |---|---|
 | [agents.md](agents.md) | `uran agent`、`uran repo`、`uran forward`、`uran env`、任務回合 |
-| [tasks.md](tasks.md) | `uran task`、`uran chat`、`uran schedule`、`uran confirmations`、agent 之間的協作、核准 |
+| [tasks.md](tasks.md) | `uran task`、`uran chat`、`uran schedule`、`uran confirmations`、`uran flow`、agent 之間的協作、核准 |
 | [policy.md](policy.md) | `uran network`、`uran package` (含學習模式、私有套件 registry)、`uran permission` |
 | [ssh.md](ssh.md) | `uran ssh` |
 | [claude.md](claude.md) | `uran claude` |
@@ -145,6 +145,7 @@
 - `uran package upstream list|add <npm|nuget> <名稱> <網址> …|remove <npm|nuget> <名稱>|public-redirect <npm|nuget> <名稱> <deny|next>|order <npm|nuget> <名稱>…`：私有套件 registry 與查詢順序
     - [說明](policy.md#私有套件-registry)
 - `uran schedule list|add <agent> <名稱> <cron> <內容>|pause|resume|run|remove <id>`：[定期排程](../web/schedules.md)
+- `uran flow list|show <流程>|run <流程> <任務>|stop <執行的 id>`：[流程](tasks.md#流程)
 - `uran confirmations list|agree <id>…|change <id> <內容>|later <id>…`：Agent 先做、等你追認的[待確認](../web/confirmations.md)
     - [說明](tasks.md#uran-confirmations)
 - `uran improve list [--days <天>]|export [--days <天>] [--lesson <編號>]`：[自我改善](../improve.md)的狀況、檢討與匯出

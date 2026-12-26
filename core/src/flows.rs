@@ -13,6 +13,8 @@ use crate::time;
 
 /// 存起來的流程上限
 pub const MAX_FLOWS: usize = 100;
+/// 每個流程保留最近幾版 (含目前的)；你存的最後一版另外保留
+const KEEP_VERSIONS: i64 = 20;
 /// 還沒結束的執行上限
 pub const MAX_OPEN_RUNS: usize = 50;
 /// 結束的執行保留幾次
@@ -551,6 +553,16 @@ impl Run {
         Ok(())
     }
 
+    /// 走到哪裡：判斷修改有沒有繞過由你做的步驟
+    pub fn position(&self) -> crate::flow_edit::Live {
+        let open = self.steps.iter().filter(|s| s.state.open());
+        let came = |(k, v): (&String, &BTreeMap<String, usize>)| (k.clone(), v.keys().cloned().collect());
+        crate::flow_edit::Live {
+            at: open.map(|s| s.node.clone()).collect(),
+            came: self.arrived.iter().map(came).collect(),
+        }
+    }
+
     /// 改這一次的流程；還沒有結論的步驟要留著，而且還是由你或由 Agent 做
     pub fn edit(&mut self, def: FlowDef, now: i64) -> Result<()> {
         if self.status() == Status::Done {
@@ -610,6 +622,22 @@ pub struct Flow {
     pub name: String,
     pub def: FlowDef,
     pub updated_ms: i64,
+    /// 哪個 Agent 存的；你存的為 None
+    pub agent: Option<String>,
+}
+
+const FLOW_COLS: &str = "rev, name, def, updated_ms, agent";
+
+/// `id` 之後的欄位依 [`FLOW_COLS`]，從第 1 欄開始
+fn flow_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Flow> {
+    Ok(Flow {
+        id: r.get(0)?,
+        rev: r.get(1)?,
+        name: r.get(2)?,
+        def: parse(&r.get::<_, String>(3)?)?,
+        updated_ms: r.get(4)?,
+        agent: r.get(5)?,
+    })
 }
 
 /// 一次執行的摘要
@@ -665,26 +693,33 @@ impl Store {
     fn flows_where(&self, cond: &str, p: &[&dyn rusqlite::ToSql]) -> Result<Vec<Flow>> {
         let mut stmt = self
             .conn
-            .prepare(&format!(
-                "SELECT id, rev, name, def, updated_ms FROM flows WHERE {cond}"
-            ))
+            .prepare(&format!("SELECT id, {FLOW_COLS} FROM flows WHERE {cond}"))
             .map_err(|e| self.db(e))?;
-        let rows = stmt
-            .query_map(p, |r| {
-                Ok(Flow {
-                    id: r.get(0)?,
-                    rev: r.get(1)?,
-                    name: r.get(2)?,
-                    def: parse(&r.get::<_, String>(3)?)?,
-                    updated_ms: r.get(4)?,
-                })
-            })
-            .map_err(|e| self.db(e))?;
+        let rows = stmt.query_map(p, flow_row).map_err(|e| self.db(e))?;
         rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
     }
 
-    /// 新增 (`old` 為 None)，或修改讀到時是 `old` (id、rev) 的流程；回傳 (id、rev)
-    pub fn flow_save(&self, old: Option<(i64, i64)>, name: &str, def: &FlowDef) -> Result<(i64, i64)> {
+    /// 一個流程留著的舊版，新的在前 (不含目前的)
+    pub fn flow_versions(&self, id: i64) -> Result<Vec<Flow>> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT flow, {FLOW_COLS} FROM flow_versions WHERE flow = ?1 ORDER BY rev DESC"
+            ))
+            .map_err(|e| self.db(e))?;
+        let rows = stmt.query_map([id], flow_row).map_err(|e| self.db(e))?;
+        rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
+    }
+
+    /// 新增 (`old` 為 None)，或修改讀到時是 `old` (id、rev) 的流程，並留下舊的一版；回傳 (id、rev)。
+    /// `agent`：哪個 Agent 存的，你存的為 None
+    pub fn flow_save(
+        &self,
+        old: Option<(i64, i64)>,
+        name: &str,
+        def: &FlowDef,
+        agent: Option<&str>,
+    ) -> Result<(i64, i64)> {
         let (def, now) = (json(def)?, time::now_ms());
         self.immediate(|| {
             let Some((id, rev)) = old else {
@@ -699,17 +734,27 @@ impl Store {
                 }
                 self.conn
                     .execute(
-                        "INSERT INTO flows (name, def, updated_ms) VALUES (?1, ?2, ?3)",
-                        params![name, def, now],
+                        "INSERT INTO flows (name, def, updated_ms, agent) VALUES (?1, ?2, ?3, ?4)",
+                        params![name, def, now, agent],
                     )
                     .map_err(|e| self.db(e))?;
                 return Ok((self.conn.last_insert_rowid(), 1));
             };
+            self.conn
+                .execute(
+                    &format!(
+                        "INSERT INTO flow_versions (flow, {FLOW_COLS})
+                         SELECT id, {FLOW_COLS} FROM flows WHERE id = ?1 AND rev = ?2"
+                    ),
+                    params![id, rev],
+                )
+                .map_err(|e| self.db(e))?;
             let n = self
                 .conn
                 .execute(
-                    "UPDATE flows SET name = ?3, def = ?4, updated_ms = ?5, rev = rev + 1 WHERE id = ?1 AND rev = ?2",
-                    params![id, rev, name, def, now],
+                    "UPDATE flows SET name = ?3, def = ?4, updated_ms = ?5, agent = ?6, rev = rev + 1
+                     WHERE id = ?1 AND rev = ?2",
+                    params![id, rev, name, def, now, agent],
                 )
                 .map_err(|e| self.db(e))?;
             if n == 0 {
@@ -717,15 +762,27 @@ impl Store {
                     "this flow was changed or removed in the meantime; reload it",
                 ));
             }
+            // 你存的最後一版不算在內：Agent 改再多次也換得回去
+            self.conn
+                .execute(
+                    "DELETE FROM flow_versions WHERE flow = ?1 AND rev <= ?2
+                     AND rev != (SELECT COALESCE(MAX(rev), 0) FROM flow_versions WHERE flow = ?1 AND agent IS NULL)",
+                    params![id, rev + 1 - KEEP_VERSIONS],
+                )
+                .map_err(|e| self.db(e))?;
             Ok((id, rev + 1))
         })
     }
 
+    /// 刪除流程與它的舊版
     pub fn flow_remove(&self, id: i64) -> Result<bool> {
-        self.conn
-            .execute("DELETE FROM flows WHERE id = ?1", [id])
-            .map(|n| n > 0)
-            .map_err(|e| self.db(e))
+        self.immediate(|| {
+            self.conn
+                .execute("DELETE FROM flow_versions WHERE flow = ?1", [id])
+                .and_then(|_| self.conn.execute("DELETE FROM flows WHERE id = ?1", [id]))
+                .map(|n| n > 0)
+                .map_err(|e| self.db(e))
+        })
     }
 
     // ------------------------------------------------------------ 執行

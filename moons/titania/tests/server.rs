@@ -1385,8 +1385,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 158 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 158, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 160 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 160, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -5440,8 +5440,9 @@ async fn flows_are_strict() {
                 json!({"flows": [{"id": 1, "rev": 2, "name": "標準", "steps": 1, "updated_ms": 1}], "runs": [run2]})
             }
             "flows.get" => json!({"id": 1, "rev": 2, "name": "標準", "def": def2, "updated_ms": 1}),
-            "flows.run" => json!({"run": run2, "def": def2, "steps": [], "ended": []}),
-            "flows.save" => json!({"id": 1, "rev": 3}),
+            "flows.run" => json!({"run": run2, "rev": "0123456789abcdef", "def": def2, "steps": [], "ended": []}),
+            "flows.save" | "flows.restore" => json!({"id": 1, "rev": 3}),
+            "flows.versions" => json!([{"rev": 2, "name": "標準", "saved_ms": 1, "agent": "main", "changes": ["x"]}]),
             "flows.start" => json!({"id": 5}),
             _ => json!({}),
         };
@@ -5470,6 +5471,10 @@ async fn flows_are_strict() {
         ("start", r#"{"id":1,"text":"x","agent":"main"}"#.into()),
         ("start", json!({"id": 1, "text": "x".repeat(8193)}).to_string()),
         ("remove", r#"{"id":0}"#.into()),
+        ("restore", r#"{"id":1,"rev":2}"#.into()),
+        ("restore", r#"{"id":1,"rev":2,"to":0}"#.into()),
+        ("restore", r#"{"id":1,"rev":2,"to":"1"}"#.into()),
+        ("restore", r#"{"id":1,"rev":2,"to":1,"agent":"main"}"#.into()),
         ("act", act(json!({"action": "approve", "node": "a"}))),
         (
             "act",
@@ -5478,6 +5483,7 @@ async fn flows_are_strict() {
         ("act", act(json!({"action": "decide", "node": "a", "yes": true}))),
         ("act", act(json!({"action": "stop", "node": "a"}))),
         ("act", act(json!({"action": "Stop"}))),
+        ("act", act(json!({"action": "edit", "def": def}))),
         ("act", r#"{"id":5,"action":"stop"}"#.into()),
         ("act", r#"{"id":5,"do":{"action":"stop","action":"resume"}}"#.into()),
     ] {
@@ -5489,7 +5495,7 @@ async fn flows_are_strict() {
             r.body
         );
     }
-    for path in ["save", "remove", "start", "act"] {
+    for path in ["save", "remove", "restore", "start", "act"] {
         let r = send(h.addr, "GET", &format!("/api/flows/{path}"), &l.get(), "").await;
         assert_ne!(r.status, 200, "{path}");
     }
@@ -5504,7 +5510,7 @@ async fn flows_are_strict() {
         "?id=1%20",
         "?ID=1",
     ] {
-        for path in ["flow", "run"] {
+        for path in ["flow", "run", "versions"] {
             let r = send(h.addr, "GET", &format!("/api/flows/{path}{q}"), &l.get(), "").await;
             assert_eq!(r.status, 400, "{path}{q}");
         }
@@ -5524,6 +5530,7 @@ async fn flows_are_strict() {
             act(json!({"action": "jump", "node": null, "to": "a"})),
         ),
         ("remove", "flows.remove", r#"{"id":1}"#.into()),
+        ("restore", "flows.restore", r#"{"id":1,"rev":2,"to":1}"#.into()),
     ] {
         let r = send(h.addr, "POST", &format!("/api/flows/{path}"), &l.post(), &body).await;
         assert_eq!(r.status, 200, "{path}: {}", r.body);
@@ -5536,4 +5543,11 @@ async fn flows_are_strict() {
         assert_eq!(r.status, 200, "{path}: {}", r.body);
         assert!(!r.json()[field].is_null(), "{path}");
     }
+    let r = send(h.addr, "GET", "/api/flows/versions?id=1", &l.get(), "").await;
+    assert_eq!(
+        (r.status, r.json()[0]["agent"].as_str()),
+        (200, Some("main")),
+        "{}",
+        r.body
+    );
 }

@@ -121,6 +121,21 @@ pub fn terminal_safe(s: &str) -> String {
         .collect()
 }
 
+/// 引用別人寫的文字：每一行加上 `> `，內容不能假裝成前後的文字
+pub(crate) fn quoted(s: &str) -> String {
+    if s.trim().is_empty() {
+        return "> (nothing)".into();
+    }
+    // 每一種換行都算：只用 `\n` 分行時，`\r` 之後的內容看起來不在引用裡
+    let breaks = ['\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'];
+    let lines = s.trim_end().replace("\r\n", "\n");
+    lines
+        .split(breaks)
+        .map(|l| format!("> {l}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// 串流版的清除：把 `r` 複製到 `w`，[`is_unsafe`] 的字元與無效 UTF-8 換成 `?` (保留換行與 tab)。
 /// 多 byte 字元跨讀取邊界時保留到下一次 (不會把正常的中文切成 `?`)。
 pub fn copy_terminal_safe<R: std::io::Read, W: std::io::Write>(mut r: R, mut w: W) -> std::io::Result<()> {

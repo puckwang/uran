@@ -1434,6 +1434,14 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             view!(flows::FlowSaved, Op::FlowsSave(args))
         }
         Route::FlowsRemove => write_op!(Op::FlowsRemove(try_parse!(structure(body)))),
+        Route::FlowsVersions => {
+            let args: flows::FlowById = try_parse!(query_args(json!({"id": 1}), &[("id", num(q, "id"))]));
+            list!(flows::FlowVersion, Op::FlowsVersions(args))
+        }
+        Route::FlowsRestore => {
+            let args: flows::FlowRestore = try_parse!(structure(body));
+            view!(flows::FlowSaved, Op::FlowsRestore(args))
+        }
         Route::FlowsStart => {
             let args: flows::FlowStart = try_parse!(structure(body));
             view!(Created, Op::FlowsStart(args))

@@ -1607,6 +1607,10 @@ export interface FlowNode {
   all: boolean;
   /** 再做一次時用新的對話 */
   fresh: boolean;
+  /** 做這一步的 Agent 可以改流程 */
+  edits?: boolean;
+  /** 文字是哪個 Agent 寫的；沒有時是使用者寫的 (由 core 記錄，不採用送出的) */
+  by?: string;
   x: number;
   y: number;
 }
@@ -1629,6 +1633,16 @@ export interface FlowBrief {
   name: string;
   steps: number;
   updated_ms: number;
+}
+/** GET /api/flows/versions：新的在前，第一個是目前的 */
+export interface FlowVersion {
+  rev: number;
+  name: string;
+  saved_ms: number;
+  /** 哪個 Agent 改的；沒有時是使用者 */
+  agent?: string;
+  /** 和前一版差在哪裡 (lib/flowChange.ts) */
+  changes: string[];
 }
 /** GET /api/flows/flow */
 export interface FlowView {
@@ -1685,6 +1699,8 @@ export interface FlowStep {
 }
 /** GET /api/flows/run */
 export interface FlowRunDetail {
+  /** 流程內容的指紋：修改這次的流程時送回 */
+  rev: string;
   run: FlowRun;
   def: FlowDef;
   steps: FlowStep[];
