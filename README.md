@@ -68,6 +68,7 @@ Except for the Quick start, the documents below are in Traditional Chinese.
 | What agents learned from rough turns, and repeated problems | [Self-improvement](docs/improve.md) |
 | Letting agents clone, push and open PRs on GitHub without a token | [GitHub](docs/github/README.md), [Create the GitHub App](docs/github/README.md#建立-github-app) |
 | Letting agents handle GitLab MRs and issues | [GitLab](docs/gitlab/README.md), [Create the bot token](docs/gitlab/README.md#建立-bot-token) |
+| Connect agents to external MCP servers | [MCP servers](docs/mcp-servers.md) |
 | What agents can do through MCP, and what needs your approval | [MCP tools](docs/mcp-tools.md) |
 | Checking changed packages: vulnerabilities, licenses, new releases | [Package checks](docs/packages.md) |
 | The agent's LSP and sensitive-call list | [Code analysis tools](docs/code-analysis.md) |

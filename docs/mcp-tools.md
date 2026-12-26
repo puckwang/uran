@@ -2,7 +2,7 @@
 
 agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、哪些要你核准。
 
-- **來源**：只有 uran 的 MCP server (miranda)，agent 不能新增
+- **來源**：uran 的 MCP server (miranda)。使用者另外加入的外部 Server 見 [mcp-servers.md](mcp-servers.md)；agent 不能新增
 - **權限**：Agent 的 Tool 權限預設允許 `mcp__uran`，見[預設值](claude-settings.md)
     - 每個 tool 另有 core 的檢查與核准關卡
 - **核准**：要核准時 miranda 先不回給 agent，等你以 `uran approval approve <id>` 或 WebUI 決定，最多 10 分鐘

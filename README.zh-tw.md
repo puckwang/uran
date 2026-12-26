@@ -66,6 +66,7 @@ uran web open                            # https://uran.localhost:1781
 | Agent 從不順的回合學到的作法、重複發生的狀況 | [自我改善](docs/improve.md) |
 | 讓 agent 在 GitHub clone、push、開 PR，不給 token | [GitHub](docs/github/README.md)、[建立 GitHub App](docs/github/README.md#建立-github-app) |
 | 讓 agent 處理 GitLab 的 MR 與 Issue | [GitLab](docs/gitlab/README.md)、[建立 bot token](docs/gitlab/README.md#建立-bot-token) |
+| 讓 agent 使用外部的 MCP Server | [MCP Server](docs/mcp-servers.md) |
 | agent 經 MCP 能做什麼、哪些要你核准 | [MCP tool](docs/mcp-tools.md) |
 | 檢查改到的套件：漏洞、授權、剛發佈的版本 | [套件檢查](docs/packages.md) |
 | agent 的 LSP 與敏感呼叫清單 | [程式分析工具](docs/code-analysis.md) |
