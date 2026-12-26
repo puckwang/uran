@@ -6,24 +6,31 @@ English | [台灣中文](README.zh-tw.md)
 
 > [!WARNING]
 > uran is a testing release. Commands, settings and behavior may change significantly between versions.
-> The documents under `docs/` are written in Traditional Chinese (Taiwan); English translations are in progress.
+> The WebUI and the documents under `docs/` are in Traditional Chinese (Taiwan). Only this README and the [Quick start](docs/quickstart.en.md) are in English.
 
-A sandbox for AI agents. `uran start` brings up the whole system, and `uran agent` opens a Claude Code session inside an isolated container.
+Run Claude Code in a sandbox on your Mac. You give instructions and follow progress in the browser, and approve high-risk actions yourself.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/hero-dark.png">
+  <img src="docs/assets/screenshots/hero-light.png" alt="A coordinator chat hands three jobs to three agents; the panel on the right shows the progress of each thread">
+</picture>
 
 > Named after Uranus (Ouranos). The supporting services are named after its moons; see the table below.
 
-## Protections
+## Features
 
-| When the agent tries to | uran |
-|---|---|
-| Reach the network | Routes through egress and allows only the domain allowlist |
-| Install packages | Routes through Portia and allows only the package allowlist |
-| Change its rules or settings | Mounts the managed settings read-only |
-| Get the GitLab token, the GitHub App key or private registry credentials | Never puts them in the agent container |
-| Change CI, force-push, or take another agent's task | Stops and waits for your approval |
-| Connect, download packages, or call tools | Records it in the audit log |
+- **Isolation**: Agents run in a container with no direct internet access. The workspace is the only part of your projects they can see. They can reach only the sites on your allowlist.
+- **Permissions**: Each agent has its own tool permissions. You set clone, push, comment and other Git operations to allow, ask or deny. The ones set to ask wait for your approval.
+- **Security**: GitLab tokens, the GitHub App key and private registry credentials never enter the agent container. Connections, package downloads and tool calls are recorded in the audit log.
+- **Integrations**: Agents handle GitLab merge requests and issues, and clone, push and open pull requests on GitHub. From npm, NuGet, PyPI and private registries, they can install only allowlisted packages.
+- **Coordinator**: One chat hands work to several agents at the same time, with one thread per job. When a thread finishes or gets stuck, the chat checks the result and reports to you.
 
-Details and known risks: [Security](docs/security.md).
+<p>
+  <img src="docs/assets/screenshots/approvals.png" width="49%" alt="The approvals page with a package request and a push that changes CI">
+  <img src="docs/assets/screenshots/audit.png" width="49%" alt="The audit log, where a blocked site can be allowed">
+</p>
+
+How it works: [Architecture](docs/architecture.md). Trust boundaries and known risks: [Security](docs/security.md).
 
 ## Quick start
 
@@ -37,17 +44,18 @@ uran web trust                           # run the printed command to trust the 
 uran web open                            # https://uran.localhost:1781
 ```
 
-From there, use the WebUI to set up authentication, create agents, hand out tasks, allow sites and packages, approve requests and read the audit log. You can also run `uran agent` to open a Claude Code session in the terminal. Full walkthrough: [Quick start](docs/quickstart.md).
+Next, set up Claude authentication and click 「新增對話」 (New chat) to give your first instruction. Full walkthrough: [Quick start](docs/quickstart.en.md). If you prefer the terminal, `uran agent` opens a Claude Code session there.
 
 ## Documentation
 
-The documentation under `docs/` is written in Traditional Chinese.
+Except for the Quick start, the documents below are in Traditional Chinese.
 
 | To learn | Document |
 |---|---|
 | How to install, upgrade, and uninstall | [Installation](docs/installation.md) |
-| How to run your first agent | [Quick start](docs/quickstart.md) |
-| How the system fits together | [Architecture](docs/architecture.md) |
+| How to run your first agent | [Quick start](docs/quickstart.en.md) |
+| How to chat, and let one chat coordinate several threads | [Chats](docs/web/chats.md), [Threads](docs/web/threads.md) |
+| How the system fits together | [Architecture](docs/architecture.md), [Chinese–English glossary](docs/architecture.md#名詞) |
 | Task List, approvals, usage, decoys | [Task List](docs/tasks.md) |
 | Trust boundaries, credentials, known risks | [Security](docs/security.md) |
 | The commands | [CLI](docs/cli/README.md): [Agents and Environments](docs/cli/agents.md), [Tasks and approvals](docs/cli/tasks.md), [Network and packages](docs/cli/policy.md), [SSH](docs/cli/ssh.md), [Claude settings](docs/cli/claude.md) |

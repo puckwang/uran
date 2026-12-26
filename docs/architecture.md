@@ -154,17 +154,28 @@ flowchart LR
 
 ## 名詞
 
-| 名詞 | 意思 |
-|---|---|
-| Agent | 有名稱的 Claude Code 工作者，有自己的資料夾 `/workspace/<名稱>`、Tool 權限 |
-| Environment | 一個 agent 容器與它的網域、套件白名單 |
-| | 多個 Agent 可以共用，預設是 `default` |
-| Session | `uran agent`、對話或任務回合的一次執行 |
-| Task List | 交給 agent 的任務，存在主機的 core |
-| 任務回合 | 使用者開始的任務：core daemon 以 Agent 的名義以 `claude -p` 處理一個任務 |
-| 核准 | agent 的高風險操作停下，等使用者放行 |
-| workspace | 主機上掛給 agent 的工作區，預設 `~/uran-workspace` |
-| 衛星 | `moons/` 下的周邊服務 |
+英文文件與翻譯一律用「英文」欄的寫法。
+
+| 名詞 | 英文 | 意思 |
+|---|---|---|
+| Agent | Agent | 有名稱的 Claude Code 工作者，有自己的資料夾 `/workspace/<名稱>` 與 Tool 權限 |
+| Environment (環境) | Environment | 一個 agent 容器與它的網域、套件白名單<br>多個 Agent 可以共用，預設是 `default` |
+| Session | Session | `uran agent`、對話或任務回合的一次執行 |
+| 對話 | Chat | 在 WebUI 與 Agent 的一段[對話](web/chats.md)，由一個以上的回合組成 |
+| 回合 | Turn | Agent 處理一句訊息，從開始到停下 |
+| 指揮 | Coordinator mode | [工作模式](web/modes.md)之一，讓對話把工作分給自己或其他 Agent，設定值 `coordinate` |
+| 主對話 | Coordinator chat | 開出 Thread 的那段對話 |
+| Thread | Thread | 主對話分出去的一件[工作](web/threads.md)，本身也是一段對話 |
+| 喚醒 | Wake | Thread 停下時，uran 自動替主對話開始一個回合 |
+| Task List | Task List | 交給 agent 的任務，存在主機的 core |
+| 任務佇列 | Task queue | 工作模式之一，讓 Agent [接單](tasks.md#任務佇列)，設定值 `tasks` |
+| 任務回合 | Task turn | 使用者開始的任務：core daemon 以 Agent 的名義以 `claude -p` 處理一個任務 |
+| 核准 | Approval | agent 的高風險操作停下，等使用者放行 |
+| 待確認 | Confirmation | Agent 先做、之後請你[追認](web/confirmations.md)的決定 |
+| 白名單 | Allowlist | 放行的網域或套件，不在其中的一律擋下 |
+| 稽核 | Audit log | 連線、套件下載、tool 呼叫與設定變更的紀錄 |
+| workspace | Workspace | 主機上掛給 agent 的工作區，預設 `~/uran-workspace` |
+| 衛星 | Moon | `moons/` 下的周邊服務 |
 
 ## 安裝與資料
 
