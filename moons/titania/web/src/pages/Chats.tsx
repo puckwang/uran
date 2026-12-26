@@ -63,6 +63,7 @@ import {
   canReopen,
   notedConfirmation,
   savedReview,
+  shownItem,
   askedApproval,
   decidedAt,
   spawnedThread,
@@ -111,6 +112,7 @@ import { flowCommand } from "../lib/flows";
 import { recheckFiles } from "../lib/filesThere";
 import { coverSide } from "../lib/notify";
 import { askedBrowser, browserLive, browserRuns, takeAsked } from "../lib/browserView";
+import { ShownCard } from "../components/ArtifactLink";
 import { ReviewCard, ReviewDone } from "../components/ReviewModal";
 import { doneAt, openGroups, useReviews, type Review } from "../lib/reviews";
 import { closeConfirmations, useConfirmPanel } from "../lib/confirmations";
@@ -145,6 +147,8 @@ import { useAgentModes } from "../lib/useAgentModes";
 import { useAction, useApi, type ApiState } from "../lib/useApi";
 import { useChatEvents } from "../lib/useChat";
 import { formatDuration, formatTook } from "../lib/usage";
+import { composerOf } from "../lib/composer";
+import { InChat } from "../lib/openArtifact";
 import { isNarrow, useNarrow, useTight } from "../lib/viewport";
 import { Refd, RefText } from "../components/RefText";
 
@@ -1026,13 +1030,13 @@ function useComposerFiles(key: string, onError: (e: string | null) => void): Com
 }
 
 /** 上傳這一則的檔案，交給 `post` 送出要的內容 (`request`：重試時相同)；失敗時檔案留著 */
-async function deliverMessage(item: Outgoing, agent: string, host: HostName, { signal, stage }: Parameters<Deliver>[1], post: (message: { text?: string; files?: string[]; request: string; reply?: number }) => Promise<unknown>): Promise<void> {
+async function deliverMessage(item: Outgoing, agent: string, host: HostName, { signal, stage }: Parameters<Deliver>[1], post: (message: { text?: string; files?: string[]; request: string; reply?: number; artifact?: Compose["artifact"] }) => Promise<unknown>): Promise<void> {
   const key = filesOf(item.id);
   const files = await uploadAll(key, agent, signal, host);
   signal.throwIfAborted();
   stage("sending");
   try {
-    await post({ ...(item.text.trim() === "" ? {} : { text: item.text }), ...(files.length === 0 ? {} : { files }), request: item.id, ...(item.reply === undefined ? {} : { reply: item.reply.seq }) });
+    await post({ ...(item.text.trim() === "" ? {} : { text: item.text }), ...(files.length === 0 ? {} : { files }), request: item.id, ...(item.reply === undefined ? {} : { reply: item.reply.seq }), ...(item.artifact === undefined ? {} : { artifact: item.artifact }) });
   } catch (x) {
     sendFailed(key, x);
     throw x;
@@ -1053,6 +1057,17 @@ const REREAD_MS = 3000;
 
 // ---------------------------------------------------------------- 一段對話
 
+/** 看著 Artifact 寫的訊息 (components/ArtifactModal)：輸入框上方的選項與留言，和輸入的文字一次送出 */
+export interface Compose {
+  above: ReactNode;
+  /** 送出按鈕寫的；有內容時不打字也能送。null 為照原本的 */
+  send: string | null;
+  /** 加上選項與留言的訊息 */
+  wrap: (typed: string) => string;
+  artifact: { id: string; choice?: string };
+  onSent: () => void;
+}
+
 /** 一段對話。lead：標題列最前面的按鈕；tail：標題列右側的按鈕；sideOf：Thread 在側欄開啟的網址 (主對話才有)；side：在右邊 (沒有內容寬度)；nested：在側欄的分頁裡；title：取代對話的標題 */
 /** beside：並排的另一段對話 */
 /** browser：瀏覽器畫面由 ChatPage 決定放哪裡；右分割的 Thread 沒有，自己放在上方 */
@@ -1066,7 +1081,7 @@ interface BrowserSlot {
   pane: ReactNode;
 }
 
-export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, beside, side = false, nested = false, at: seekTo = null, onAt }: { id: string; /** 捲到這個序號的事件，捲到後呼叫 onAt */ at?: number | null; onAt?: () => void; browser?: BrowserSlot; lead: ReactNode; tail?: ReactNode; title?: string; onChat?: (c: ChatView | null) => void; sideOf?: (thread: string) => string; beside?: ChatView; side?: boolean; nested?: boolean }) {
+export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, beside, side = false, nested = false, at: seekTo = null, onAt, compose }: { compose?: Compose; id: string; /** 捲到這個序號的事件，捲到後呼叫 onAt */ at?: number | null; onAt?: () => void; browser?: BrowserSlot; lead: ReactNode; tail?: ReactNode; title?: string; onChat?: (c: ChatView | null) => void; sideOf?: (thread: string) => string; beside?: ChatView; side?: boolean; nested?: boolean }) {
   const api = useHostApi();
   const href = useHref();
   const ev = useChatEvents(id);
@@ -1159,14 +1174,14 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
   const waiting = mine.filter((x) => !got.has(x.id));
   const out = useMemo(() => waiting.filter((x) => !inLine(x)), [mine, got, chat?.state]);
   /** 送出一句：先顯示，再交給 core。`files`：輸入框附加的檔案跟著它 */
-  const say = (text: string, now: boolean, files: boolean, reply: ReplyTo | null = null) => {
+  const say = (text: string, now: boolean, files: boolean, reply: ReplyTo | null = null, artifact?: Compose["artifact"]) => {
     if (!chat) return;
     setDoing(null);
     setSent((n) => n + 1);
     setSentAfter(canSend(chat.state) ? chat.turn : null);
     // 剛選的模型沒存成：不以舊的模型送出；重試時照目前的
     let model: Promise<boolean> | null = turnAct.busy ? turning.current : null;
-    const item = { text, queue: canStop(chat.state) && !now, after: lastSeq(ev.events), known: (chat.queued ?? []).map((q) => q.id), ...(reply === null ? {} : { reply }) };
+    const item = { text, queue: canStop(chat.state) && !now, after: lastSeq(ev.events), known: (chat.queued ?? []).map((q) => q.id), ...(reply === null ? {} : { reply }), ...(artifact === undefined ? {} : { artifact }) };
     send(box, item, files ? id : null, async (x, tools) => {
       const saved = await model;
       model = null;
@@ -1182,7 +1197,7 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
   const canReply = useApi<ConfigView>("/api/settings/config").data?.entries.find((x) => x.key === "web.reply")?.value === true && chat != null && canType(chat.state) && chat.origin !== "lobby";
   const startReply = useStable((to: ReplyTo) => {
     setReplying(box, to);
-    document.querySelector<HTMLElement>(`[data-composer="${CSS.escape(box)}"] textarea`)?.focus();
+    composerOf(box)?.focus();
   });
   // 你要求看畫面時 Agent 呼叫 show_browser：打開一次，關閉後同一次呼叫不再打開
   const asked = askedBrowser(chat?.id === id ? chat : null, ev.events, Date.now());
@@ -1207,7 +1222,7 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
   // 那一台斷線中：看頂列的燈號，讀不到新內容不另外提示
   const cutOff = useHosts().some((h) => h.name === at && h.state !== "connected");
   return (
-    <section id={side && !nested ? "ch-side" : undefined} className={side ? "ch-main ch-side" : `ch-main cw-${width}`} aria-label={side ? (chat?.origin === "flow" ? "步驟" : chat?.origin === "lobby" ? "過程" : "Thread") : "對話"}>
+    <section id={side && !nested ? "ch-side" : undefined} className={side ? "ch-main ch-side" : `ch-main cw-${width}`} aria-label={side ? (chat?.origin === "flow" ? "步驟" : chat?.origin === "lobby" ? "過程" : compose !== undefined && chat?.parent == null ? "對話" : "Thread") : "對話"}>
       <div className="ch-head">
         {lead}
         {side ? <h2 className="ch-title" tabIndex={-1}>{title ?? (chat ? <RefText value={chat.title} /> : missing ? "對話" : "…")}</h2> : <h1 className="ch-title">{chat ? <RefText value={chat.title} /> : missing ? "對話" : "…"}</h1>}
@@ -1368,9 +1383,11 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
       <SkillsOf.Provider value={skills}>
       <InLobby.Provider value={chat?.origin === "lobby"}>
       <CardChat.Provider value={side ? null : id}>
+      <InChat.Provider value={id}>
       <BrowserOpener.Provider value={opener}>
         <Conversation key={id} onReply={canReply ? startReply : undefined} ev={ev} at={seekTo} onAt={onAt} sent={sent} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={permit} onPermitAll={permitAll} onAnswer={answer} tail={pendings} sending={waiting.some((x) => x.state !== "failed")} out={out} outDo={outDo} />
       </BrowserOpener.Provider>
+      </InChat.Provider>
       </CardChat.Provider>
       </InLobby.Provider>
       </SkillsOf.Provider>
@@ -1392,7 +1409,8 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
           out={waiting.filter(inLine)}
           outDo={outDo}
           canReply={canReply}
-          onSend={(text, now, reply) => say(text, now, true, reply)}
+          compose={compose}
+          onSend={(text, now, reply) => say(text, now, true, reply, compose?.artifact)}
           onSendNow={(queue_id) => void post("/api/chats/send-now", { id, queue_id })}
           onFlow={(flow, text) => {
             setDoing(null);
@@ -1567,7 +1585,7 @@ function ScanHoldBar({ why, busy, onRelease }: { why: string; busy: boolean; onR
   );
 }
 
-function SendBox({ chat, stop, canReply, replies, busy: acting, turning, reopening, sentAfter, setSentAfter, out, outDo, onSend, onSendNow, onFlow, onTurn, onUnqueue, onReopen, onResumeNow, onResumeCancel, onRelease, onUnsend }: { chat: ChatView; stop?: { onStop: () => void; busy: boolean; disabled: boolean }; /** 上次送出時是第幾回合 (null：還沒送、已取回) */ sentAfter: number | null; setSentAfter: (turn: number | null) => void; /** 送出中、會排入的 */ out: readonly Outgoing[]; outDo: OutgoingDo; replies: readonly string[]; busy: boolean; turning: boolean; reopening: boolean; onSend: (text: string, now: boolean, reply: ReplyTo | null) => void; /** 可以回覆某一則 */ canReply: boolean; onSendNow: (id: number) => void; onFlow: (flow: number, text: string) => Promise<boolean>; onTurn: (change: Partial<TurnChoice>) => void; onUnqueue: (id: number) => void; onReopen: () => void; onResumeNow: () => void; onResumeCancel: () => void; onRelease: () => void; onUnsend: (work: number) => void }) {
+function SendBox({ chat, compose, stop, canReply, replies, busy: acting, turning, reopening, sentAfter, setSentAfter, out, outDo, onSend, onSendNow, onFlow, onTurn, onUnqueue, onReopen, onResumeNow, onResumeCancel, onRelease, onUnsend }: { chat: ChatView; compose?: Compose; stop?: { onStop: () => void; busy: boolean; disabled: boolean }; /** 上次送出時是第幾回合 (null：還沒送、已取回) */ sentAfter: number | null; setSentAfter: (turn: number | null) => void; /** 送出中、會排入的 */ out: readonly Outgoing[]; outDo: OutgoingDo; replies: readonly string[]; busy: boolean; turning: boolean; reopening: boolean; onSend: (text: string, now: boolean, reply: ReplyTo | null) => void; /** 可以回覆某一則 */ canReply: boolean; onSendNow: (id: number) => void; onFlow: (flow: number, text: string) => Promise<boolean>; onTurn: (change: Partial<TurnChoice>) => void; onUnqueue: (id: number) => void; onReopen: () => void; onResumeNow: () => void; onResumeCancel: () => void; onRelease: () => void; onUnsend: (work: number) => void }) {
   const [text, setText] = useChatDraft(chat.id);
   const [err, setErr] = useState<string | null>(null);
   const [failed, setFailed] = useState(0);
@@ -1587,7 +1605,8 @@ function SendBox({ chat, stop, canReply, replies, busy: acting, turning, reopeni
   /** `reply`：點了建議的回答，直接送出它；輸入框的草稿不動 */
   const submit = async (now = false, reply?: string) => {
     if (!ok || busy || (reply !== undefined && outgoing(chat.id).some((x) => x.state !== "failed"))) return;
-    const say = nfc(reply ?? text);
+    const extra = reply === undefined ? compose : undefined;
+    const say = nfc(reply ?? extra?.wrap(text) ?? text);
     const cmd = canFlow ? flowCommand(say, flows.data?.flows ?? []) : null;
     const local = cmd === null ? checkMessage(say, attach.list.length) : attach.list.length > 0 ? "流程不能附檔案，請先移除" : to !== null ? "流程不能回覆訊息，請先取消回覆" : flows.data === null ? (flows.error ?? "還在讀取流程，請再送一次") : "error" in cmd ? cmd.error : null;
     setErr(local);
@@ -1597,6 +1616,7 @@ function SendBox({ chat, stop, canReply, replies, busy: acting, turning, reopeni
       if (reply === undefined) {
         setText("");
         setReplying(chat.id, null);
+        extra?.onSent();
       }
       return;
     }
@@ -1734,7 +1754,8 @@ function SendBox({ chat, stop, canReply, replies, busy: acting, turning, reopeni
         {...slash}
         autoFocus={reopened}
         stop={stop}
-        above={to !== null && <Replying to={to} agent={chat.agent} onCancel={() => (setReplying(chat.id, null), document.querySelector<HTMLElement>(`[data-composer="${CSS.escape(chat.id)}"] textarea`)?.focus())} />}
+        send={compose?.send ?? undefined}
+        above={<>{compose?.above}{to !== null && <Replying to={to} agent={chat.agent} onCancel={() => (setReplying(chat.id, null), composerOf(chat.id)?.focus())} />}</>}
         tools={
           <>
             <AgentName name={chat.agent} />
@@ -1769,7 +1790,7 @@ function useStableDo(box: string, draft: string, onTaken: () => void): OutgoingD
         taken();
         if (item.reply && replying(draft) === null) setReplying(draft, item.reply);
         setChatDraft(draft, [item.text, chatDraft(draft)].filter((t) => t !== "").join("\n"));
-        document.querySelector<HTMLElement>(`[data-composer="${CSS.escape(draft)}"] textarea`)?.focus();
+        composerOf(draft)?.focus();
       },
     }),
     [box, draft, taken],
@@ -2270,9 +2291,10 @@ const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = fal
       const spawned = spawnedThread(it);
       const noted = notedConfirmation(it);
       const saved = savedReview(it);
+      const given = shownItem(it);
       return (
         <>
-        {!bare && !(chipOnly && (spawned || noted || saved !== null || askedApproval(it) !== null)) && (
+        {!bare && !(chipOnly && (spawned || noted || given || saved !== null || askedApproval(it) !== null)) && (
         <details className="ch-tool">
           <summary>
             <Icon name="next" size={12} />
@@ -2287,6 +2309,7 @@ const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = fal
         </details>
         )}
         {spawned && <SpawnedThread {...spawned} sideOf={sideOf} />}
+        {given && <ShownCard shown={given} />}
         {saved !== null && <ReviewResult id={saved} />}
         <ApprovalResult seq={it.seq} />
         {noted && <NotedConfirmation {...noted} />}

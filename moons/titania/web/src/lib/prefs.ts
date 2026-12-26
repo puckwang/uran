@@ -74,6 +74,8 @@ export type SizePref = ReturnType<typeof sizePref>;
 export const chatSideWidth = sizePref("uran.chats.side", SIDE_WIDTH);
 export const chatBrowserWidth = sizePref("uran.chats.browser-side", BROWSER_WIDTH);
 export const chatFileWidth = sizePref("uran.chats.file", BROWSER_WIDTH);
+/** 看 Artifact 時右邊的對話 */
+export const artifactChatWidth = sizePref("uran.artifact.chat", { min: 320, max: 900, initial: 440 });
 /** 瀏覽器畫面在對話上方時的高度 */
 export const chatBrowserHeight = sizePref("uran.chats.browser-top", { min: 120, max: 1200, initial: 360 });
 /** 左側導覽、追認的側欄、流程右側的面板 */

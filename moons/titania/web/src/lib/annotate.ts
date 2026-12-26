@@ -1,11 +1,20 @@
 // 在畫面上標註 (components/Annotate)：標記的形狀與畫法。座標是圖片的像素
 
-export type Tool = "box" | "arrow" | "pen";
+import type { ElementList, PageElement } from "../api/types";
+import { clean } from "./text";
+
+/** element 是畫面上的一個元素，畫成方框 */
+export type Tool = "element" | "box" | "arrow" | "pen";
 export type Point = readonly [x: number, y: number];
-/** box、arrow 只有起點與終點；pen 是經過的點 */
+/** element、box、arrow 只有起點與終點；pen 是經過的點 */
 export interface Mark {
   tool: Tool;
   points: readonly Point[];
+}
+/** 標記的元素名稱 (沒有對到時為空) 與你寫的一句話 */
+export interface Noted {
+  label: string;
+  note: string;
 }
 
 /** 視窗座標 → 圖片的像素，超出時取邊界 */
@@ -35,9 +44,12 @@ export function wings([x1, y1]: Point, [x2, y2]: Point, size: number): [Point, P
   return [wing(Math.PI / 6), wing(-Math.PI / 6)];
 }
 
-const RED = "#e5262b";
+/** 介面少用的顏色：和頁面上的紅色按鈕、錯誤訊息分得開 */
+const INK = "#d6249f";
 
-/** 畫出圖片與標記。每個標記有編號，訊息裡可以說「2 這裡」；白邊讓紅線在任何底色上都看得到 */
+const isBox = (m: Mark) => m.tool === "box" || m.tool === "element";
+
+/** 畫出圖片與標記。每個標記有編號，訊息裡可以說「2 這裡」；白邊讓線在任何底色上都看得到 */
 export function paint(g: CanvasRenderingContext2D, image: CanvasImageSource, marks: readonly Mark[], width: number, height: number): void {
   g.clearRect(0, 0, width, height);
   g.drawImage(image, 0, 0, width, height);
@@ -47,7 +59,7 @@ export function paint(g: CanvasRenderingContext2D, image: CanvasImageSource, mar
     const [a, b] = [m.points[0], m.points.at(-1)];
     if (!a || !b) return;
     const path = new Path2D();
-    if (m.tool === "box") path.rect(Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1]));
+    if (isBox(m)) path.rect(Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1]));
     else {
       path.moveTo(...a);
       for (const p of m.points.slice(1)) path.lineTo(...p);
@@ -58,7 +70,7 @@ export function paint(g: CanvasRenderingContext2D, image: CanvasImageSource, mar
         path.lineTo(...r);
       }
     }
-    for (const [color, line] of [["#fff", w * 2], [RED, w]] as const) {
+    for (const [color, line] of [["#fff", w * 2], [INK, w]] as const) {
       g.strokeStyle = color;
       g.lineWidth = line;
       g.stroke(path);
@@ -66,11 +78,11 @@ export function paint(g: CanvasRenderingContext2D, image: CanvasImageSource, mar
     // 編號在起點 (方框在左上角)，不超出圖片
     const r = w * 4;
     const clamp = (n: number, max: number) => Math.min(Math.max(n, r + w), max - r - w);
-    const [x, y] = m.tool === "box" ? [Math.min(a[0], b[0]), Math.min(a[1], b[1])] : a;
+    const [x, y] = isBox(m) ? [Math.min(a[0], b[0]), Math.min(a[1], b[1])] : a;
     const [cx, cy] = [clamp(x, width), clamp(y, height)];
     g.beginPath();
     g.arc(cx, cy, r, 0, Math.PI * 2);
-    g.fillStyle = RED;
+    g.fillStyle = INK;
     g.fill();
     g.strokeStyle = "#fff";
     g.lineWidth = w / 2;
@@ -81,4 +93,44 @@ export function paint(g: CanvasRenderingContext2D, image: CanvasImageSource, mar
     g.textBaseline = "middle";
     g.fillText(String(i + 1), cx, cy);
   });
+}
+
+/** 畫面上的一點有哪個元素：包含它的裡面最小的。座標是圖片的像素，`width` 是圖片的寬度 */
+export function elementAt(list: ElementList | null, [x, y]: Point, width: number): PageElement | null {
+  if (list === null || list.width === 0) return null;
+  const k = list.width / width;
+  const [px, py] = [x * k, y * k];
+  let best: PageElement | null = null;
+  // 一樣大時取後面的 (較內層)
+  for (const e of list.elements) if (px >= e.x && px <= e.x + e.w && py >= e.y && py <= e.y + e.h && (best === null || e.w * e.h <= best.w * best.h)) best = e;
+  return best;
+}
+
+/** 元素的外框 → 標記 (圖片的像素，不超出圖片) */
+export function elementMark(e: PageElement, list: ElementList, size: { width: number; height: number }): Mark {
+  const k = size.width / list.width;
+  const at = (x: number, y: number): Point => [Math.round(Math.min(size.width, Math.max(0, x * k))), Math.round(Math.min(size.height, Math.max(0, y * k)))];
+  return { tool: "element", points: [at(e.x, e.y), at(e.x + e.w, e.y + e.h)] };
+}
+
+/** 標記指的位置：箭頭是尖端，其他是中央 */
+export function target(m: Mark): Point {
+  const last = m.points.at(-1) ?? [0, 0];
+  if (m.tool === "arrow") return last;
+  const mid = (i: 0 | 1) => {
+    const v = m.points.map((p) => p[i]);
+    return (Math.min(...v) + Math.max(...v)) / 2;
+  };
+  return [mid(0), mid(1)];
+}
+
+/** 放進輸入框的文字：哪一頁，與每個標記的元素與你寫的話。都沒有時只寫哪一頁 */
+export function describe(page: string | null, marks: readonly Noted[]): string {
+  const lines = marks.flatMap(({ label, note }, i) => {
+    const [l, n] = [clean(label).replace(/\s+/g, " ").trim(), note.trim()];
+    return l === "" && n === "" ? [] : [`${i + 1}. ${[l, n].filter(Boolean).join("：")}`];
+  });
+  if (lines.length === 0) return page === null ? "" : `${page}：`;
+  const named = marks.some((m) => m.label !== "") ? "，元素名稱取自頁面" : "";
+  return `${page === null ? "" : `${page} 的`}標註${named}：\n${lines.join("\n")}\n`;
 }

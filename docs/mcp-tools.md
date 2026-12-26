@@ -193,6 +193,13 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
 - `set_title`：`{title}` 命名目前的 WebUI 對話 (1–60 字元、一行；主對話與 Thread 都能用)；你改過名後不覆蓋，回 `applied: false`
     - 新對話的提示要 Agent 命名一次，見[對話的標題](web/chats.md#標題)
 - `show_browser`：無參數，不會啟動瀏覽器 (用 [`uran-browser`](web/chats.md#agent-用瀏覽器查資料) 或 Playwright 腳本)，在目前的 WebUI 對話打開[瀏覽器畫面](web/chats.md#瀏覽器畫面)。tool 說明要 Agent 只在你要求，或頁面要你登入、過驗證碼 (請你[接手](web/chats.md#接手瀏覽器)) 時用
+- `show_artifact`：`{path?, images?, title?, options?, recommended?}` 在 WebUI 對話或 Thread 給你一張卡片，點了在 [Modal](web/artifacts.md) 看
+    - `path` 或 `images` (1–12 張 `{path, label?}`) 恰好一個，相對於自己的資料夾；頁面用到的檔案一起帶上，合計 16 MiB
+    - `options` (2–6 個，各 80 字元內) 是要你選的方案，`recommended` 為其中一個。選了以你的下一則訊息送達，不是核准
+    - 回傳 `artifact` (編號)、`version`、`title`、`name`、`kind`、`link` (可以寫在別的對話)，以及讀不到的 `missing`、含秘密而沒帶的 `withheld`
+    - 只是給你看、不用選時，tool 說明要 Agent 直接在回覆寫[連結](web/artifacts.md#連結)
+- `show_site`：`{port, path?}` 在 WebUI 對話給你一張[專案網站](web/artifacts.md#專案網站)的卡片；伺服器要先啟動
+    - 兩者的開關：[`web.artifacts`](configuration.md#web)，關閉時 core 拒絕，`tools/list` 也不列
 
 ## 排程
 

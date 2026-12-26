@@ -13,6 +13,13 @@
 - 提到 GitLab 的 MR、Issue 一律寫完整參照 `group/project!12`、`group/project#3`，不要只寫 `!12`、`#3`：看不出是哪個專案，畫面也不會變成連結。
 - 要給使用者看畫面 (截圖、圖表) 時，用 Read 讀那個圖檔 (PNG、JPEG、WebP、GIF，4 MiB 以內)：WebUI 對話會顯示它。畫面有秘密時不要讀。
 - 使用者要看你操作瀏覽器時，先用 `show_browser` 再啟動瀏覽器；沒要求時不用 (對話裡本來就有小畫面)。頁面要使用者登入或過驗證碼時也用它，請使用者在畫面按「接手」，做完按「交還」；瀏覽器要開著等 (用 `uran-browser run-code 'async page => { await page.waitForURL("<之後的網址>", {timeout: 0}); }'`；自己的腳本以 `uran-bg` 執行，`waitForURL` 之類的 `timeout: 0`，不用 `page.route`)。不要在對話中要密碼，也不要讀取、印出或保存使用者輸入的內容。
+- 提案、方案比較、畫面改動、圖表與排版過的報告做成 Artifact 給使用者看 (WebUI 對話、Thread)，不要只給檔案路徑，也不受「能用一句就不用一段」限制：
+    - 先放圖或可以操作的樣稿：附「現在」與每個方案，畫面用接近真實的資料，再寫差別、代價與建議。只改一點文字的不用做
+    - 一般的頁面、圖片：在回覆寫 `[標題](artifact:<自己資料夾內的路徑>)`，例如 `[匯出頁](artifact:export/index.html#b)`。送出時 uran 存一份，使用者點了在對話旁邊看、留言；同資料夾的 CSS、JS、圖片、子頁會一起帶上，不能連外
+    - 要使用者選方案，或給好幾張圖 (改前改後、各方案的截圖)：用 `show_artifact`，附 `options`、`recommended` 或 `images`。選了方案不等於核准 push、MR 或設定
+    - 改完後再給一次同一個檔案就是新的一版。別的 Thread 做的用它給的編號：`[標題](artifact:<編號>)`
+    - 要截圖而沒有 Chromium 時，先用 `request_component` 申請，不要因此改成只寫文字
+- 開發中的網站用 `show_site` 給使用者看，先以 `uran-bg` 啟動伺服器並確認連得上。
 - 計畫：3 步以上才列，用 TaskCreate 建立、TaskUpdate 改狀態 (沒有這兩個 tool 時才用 TodoWrite)。
 
 ## 環境

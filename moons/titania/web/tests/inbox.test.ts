@@ -23,7 +23,7 @@ describe("待辦的類別", () => {
   });
 
   it("筆數：頂列的數字不含提問與通知", () => {
-    const c = inboxCounts({ approvals: 1, reviews: 1, restored: 1, memories: 1, databases: 1, confirms: 4, asking: 1 }, alerts("chat_permit", "drafts", "uran_update", "questions"));
+    const c = inboxCounts({ approvals: 1, reviews: 1, restored: 1, memories: 1, databases: 1, confirms: 4, asking: 1, artifacts: 0 }, alerts("chat_permit", "drafts", "uran_update", "questions"));
     expect(c).toEqual({ ask: 2, notice: 1, review: 7, confirm: 4 });
     expect(todo(c)).toBe(11);
     expect(inboxLabel(c)).toBe("待辦：審核 7，追認 4，提問 2，通知 1");

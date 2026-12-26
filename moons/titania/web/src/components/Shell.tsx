@@ -30,6 +30,7 @@ import { HostStatus } from "./HostStatus";
 import { PickRouteProvider } from "./HostBar";
 import { useFarFeature } from "./FeatureGate";
 import { useAlerts } from "./Alerts";
+import { ArtifactModals } from "./ArtifactModal";
 import { ConfirmPanel } from "./ConfirmPanel";
 import { FileDialogs } from "./FilePanel";
 import { ReviewModal } from "./ReviewModal";
@@ -38,6 +39,7 @@ import { mustChoose, useDbPair } from "../lib/dbPair";
 import { openMemories, useMemories } from "../lib/memories";
 import { byHost, useRestored } from "../lib/restored";
 import { askingChats, inboxCounts, inboxLabel, todo, type KindCounts } from "../lib/inbox";
+import { useArtifacts, waitingArtifacts } from "../lib/openArtifact";
 import { closeConfirmations, Confirmations, countOpen, useConfirmPanel } from "../lib/confirmations";
 import { Icon, type IconName } from "./Icon";
 import { Menu } from "./Menu";
@@ -67,6 +69,7 @@ const NAV: NavItem[] = [
   { page: "tasks", to: { page: "tasks", id: null }, icon: "list", label: "任務" },
   { page: "flows", to: { page: "flows", open: null }, icon: "flow", label: "流程" },
   { page: "schedules", to: { page: "schedules" }, icon: "clock", label: "排程" },
+  { page: "artifacts", to: { page: "artifacts" }, icon: "palette", label: "Artifacts" },
   { page: "gitlab", to: { page: "gitlab", query: GITLAB_QUERY }, icon: "gitlab", label: "GitLab" },
 ];
 /** 使用者選單裡的頁面 */
@@ -86,6 +89,7 @@ export const PAGE_NAMES: Partial<Record<Page, string>> = {
   tasks: "任務",
   flows: "流程",
   schedules: "排程",
+  artifacts: "Artifacts",
   gitlab: "GitLab",
   approvals: "待辦",
   settings: "設定",
@@ -451,10 +455,11 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
   const chooseDb = mustChoose(useDbPair().data);
   const alerts = useAlerts(false);
   const chats = useJoined<ChatList>("/api/chats?status=all", joinChats, { ...POLL, keep: true }).data;
+  const choosing = waitingArtifacts(useArtifacts().data).length;
   const phases = useMemo(() => taskPhases([{ host: null, data: auto }, ...autos], chats?.chats ?? []), [auto, autos, chats]);
   const inbox = useMemo(
-    () => inboxCounts({ approvals: pending, reviews: openGroups(rv.data).length, restored: byHost(restored).length, memories: openMemories(memories), databases: chooseDb ? 1 : 0, confirms: countOpen(cf.data), asking: askingChats(chats?.chats ?? []).length }, alerts.items),
-    [pending, alerts.items, rv.data, restored, memories, chooseDb, cf.data, chats],
+    () => inboxCounts({ approvals: pending, reviews: openGroups(rv.data).length, restored: byHost(restored).length, memories: openMemories(memories), databases: chooseDb ? 1 : 0, confirms: countOpen(cf.data), asking: askingChats(chats?.chats ?? []).length, artifacts: choosing }, alerts.items),
+    [pending, choosing, alerts.items, rv.data, restored, memories, chooseDb, cf.data, chats],
   );
   // 蓋滿畫面時：換頁就關閉 (同一段對話只收起右分割的不算：打開側欄時會收起它)
   const at = chatId === null ? href(route) : chatId;
@@ -473,6 +478,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
     <Reviews.Provider value={reviews}>
     <TaskPhases.Provider value={phases}>
     <FileDialogs>
+    <ArtifactModals>
     <div className="app">
       <a
         className="skip"
@@ -535,6 +541,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
       </div>
       <ReviewModal />
     </div>
+    </ArtifactModals>
     </FileDialogs>
     </TaskPhases.Provider>
     </Reviews.Provider>

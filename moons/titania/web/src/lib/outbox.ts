@@ -26,6 +26,8 @@ export interface Outgoing {
   note: string;
   /** 回覆的那一則 */
   reply?: ReplyTo;
+  /** 看著哪一份 Artifact 寫的，與選了哪一個 */
+  artifact?: { id: string; choice?: string };
   /** 重新整理中斷了送出：伺服器可能已收到，不放回草稿 */
   cut?: boolean;
 }
@@ -81,7 +83,7 @@ function newId(): string {
 }
 
 /** 加入一則並開始送。`files`：輸入框的檔案 (key) 移到這一則 */
-export function send(box: string, item: Pick<Outgoing, "text"> & Partial<Pick<Outgoing, "queue" | "after" | "known" | "note" | "reply">>, files: string | null, deliver: Deliver): void {
+export function send(box: string, item: Pick<Outgoing, "text"> & Partial<Pick<Outgoing, "queue" | "after" | "known" | "note" | "reply" | "artifact">>, files: string | null, deliver: Deliver): void {
   const id = newId();
   if (files !== null) moveAttachments(files, filesOf(id));
   jobs.set(id, { deliver, abort: new AbortController() });

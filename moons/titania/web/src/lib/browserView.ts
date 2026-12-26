@@ -126,3 +126,17 @@ export function addressOf(url: string): { scheme: string; host: string; path: st
   const m = /^(https?:\/\/)(?:[^/?#]*@)?([^/?#]+)([^?#]*)/.exec(clean(url));
   return m === null ? null : { scheme: m[1]!, host: m[2]!, path: m[3]! };
 }
+
+/** 頁面的網址 → `<port>[/路徑]`；不是容器的 localhost 時為 null */
+export function siteOf(url: string): string | null {
+  return /^http:\/\/localhost(?=[:/]|$)/.test(url) ? url.replace(/^http:\/\/localhost/, "").replace(/^:/, "").replace(/^(?=\/|$)/, "80") : null;
+}
+
+/** 輸入的 `[http://localhost:]<port>[/路徑]` → 要送出的格式 (core 的 SiteUrl)；不合格式時為 null */
+export function parseSite(text: string): string | null {
+  const m = /^(?:https?:\/\/)?(?:localhost:)?([1-9][0-9]{0,4})(\/\S*)?$/.exec(text.trim());
+  if (m === null || Number(m[1]) > 65535) return null;
+  const path = (m[2] ?? "").replace(/[^!-~]/gu, encodeURIComponent);
+  const site = `${m[1]}${path}`;
+  return site.length <= 1024 && !site.includes("\\") ? site : null;
+}

@@ -985,6 +985,16 @@ pub(super) fn run_checks(ctx: &Context, cfg: &Config, t: &Task, name: &str) -> R
 /// Agent 做完目前這一步時交給它 ([`chat::offer`])，來不及的在回合結束後由 [`super::threads::serve`] 合併成下一個回合自動開始
 /// ([`send_queued`])。`now`：中斷進行中的回合，立即交給它
 pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend) -> OpResult {
+    let r = send_one(ctx, mask, actor, a)?;
+    // 對話中等他選的 Artifact 不再等
+    let picked = a.artifact.as_ref().map(|p| (p.id.as_str(), p.choice.as_deref()));
+    if let Err(e) = store(ctx)?.artifacts_answered(a.id.as_str(), picked) {
+        dlog!("chat {}: {}", a.id.as_str(), crate::sanitize::terminal_safe(&e.0));
+    }
+    Ok(r)
+}
+
+fn send_one(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend) -> OpResult {
     let cfg = load_cfg(ctx)?;
     let s = store(ctx)?;
     let c = get(&s, a.id.as_str())?;

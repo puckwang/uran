@@ -381,6 +381,8 @@ const KEYS: &[&str] = &[
     "web.suggest_replies",
     "web.reply",
     "web.agent_reply",
+    "web.artifacts",
+    "web.artifact_comments",
     "web.relay_words",
     "web.step_reminder",
     "web.new_chat_agent",
@@ -604,6 +606,8 @@ const LEVELS: &[(&str, Level)] = &[
     ("web.suggest_replies", Level::Direct),
     ("web.reply", Level::Direct),
     ("web.agent_reply", Level::Direct),
+    ("web.artifacts", Level::Direct),
+    ("web.artifact_comments", Level::Direct),
     ("web.relay_words", Level::Direct),
     ("web.step_reminder", Level::Direct),
     ("web.new_chat_agent", Level::Direct),
@@ -722,6 +726,8 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 | "suggest_replies"
                 | "reply"
                 | "agent_reply"
+                | "artifacts"
+                | "artifact_comments"
                 | "relay_words"
                 | "step_reminder"
                 | "auto_restart"
@@ -1454,6 +1460,8 @@ pub(super) fn set_effect(key: &str) -> &'static str {
         | "web.suggest_replies"
         | "web.reply"
         | "web.agent_reply"
+        | "web.artifacts"
+        | "web.artifact_comments"
         | "web.relay_words"
         | "web.step_reminder" => "saved; applies to the next turn",
         "lobby.enabled" | "lobby.mentions" | "web.new_chat_agent" | "web.text_app" => "saved; applies now",

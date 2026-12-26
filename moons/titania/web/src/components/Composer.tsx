@@ -55,7 +55,10 @@ export function Composer({
   marks,
   stop,
   above,
+  send,
 }: {
+  /** 上方還有要一起送的內容：送出按鈕寫的文字，不打字也能送 */
+  send?: string;
   /** 文字上方 (例：正在回覆的那一則) */
   above?: ReactNode;
   value: string;
@@ -91,7 +94,7 @@ export function Composer({
     if (autoFocus !== undefined && autoFocus !== false && !disabled) area.current?.focus();
   }, [autoFocus, disabled]);
   // 送出 (按鈕或 Enter)：空白時不送；送出後離開輸入框 (觸控裝置收起鍵盤)，有錯誤時由下面的 effect 移回來
-  const empty = value.trim() === "" && (files?.list.length ?? 0) === 0;
+  const empty = value.trim() === "" && (files?.list.length ?? 0) === 0 && send === undefined;
   const submit = (now = false) => {
     if (disabled || busy || empty) return;
     area.current?.blur();
@@ -288,7 +291,8 @@ export function Composer({
             {stop.busy ? <Spinner size={16} /> : <Icon name="stop" size={16} />}
           </button>
         ) : (
-          <button key="send" type="submit" className="cmp-send" aria-label="送出" title="送出 (Enter)" disabled={disabled || busy || empty}>
+          <button key="send" type="submit" className={send === undefined ? "cmp-send" : "cmp-send say"} aria-label={send ?? "送出"} title="送出 (Enter)" disabled={disabled || busy || empty}>
+            {send}
             {busy ? <Spinner size={16} /> : <Icon name="plane" size={18} />}
           </button>
         )}

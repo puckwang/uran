@@ -46,6 +46,7 @@ type RouteBase =
   | { page: "lobby"; closed?: boolean; side?: string | null }
   /** 排程 (#/schedules) */
   | { page: "schedules" }
+  | { page: "artifacts" }
   | { page: "agents" }
   /** section：左側選單的區塊 (省略為基本資料)；usage、q：「用量」與「對話」的篩選 (省略為預設) */
   | { page: "agent"; name: string; section?: AgentSection; usage?: UsageQuery; q?: string }
@@ -277,7 +278,7 @@ export const mergedPage = (r: Route): boolean => r.page === "overview" || r.page
 export const mergedAudit = (tab: AuditTab): boolean => tab !== "runs" && tab !== "daemon";
 /** 各台合在一起的清單：網址不屬於哪一台。稽核帶著關鍵字而沒有 `all` 時是由某一台的項目連過來的，只看那一台 */
 const isMerged = (r: Route): boolean =>
-  r.page === "approvals" || r.page === "system" || r.page === "usage" || r.page === "schedules" || (r.page === "audit" && mergedAudit(r.tab) && (r.q === "" || r.all === true)) || (r.page === "overview" && (r.task ?? null) === null) || ((r.page === "chats" || r.page === "tasks") && r.id === null);
+  r.page === "approvals" || r.page === "system" || r.page === "usage" || r.page === "schedules" || r.page === "artifacts" || (r.page === "audit" && mergedAudit(r.tab) && (r.q === "" || r.all === true)) || (r.page === "overview" && (r.task ?? null) === null) || ((r.page === "chats" || r.page === "tasks") && r.id === null);
 
 /** 不認得的路徑一律回到總覽 */
 export function parseRoute(hash: string): Route {
@@ -326,6 +327,7 @@ function parseLocal(hash: string): RouteBase {
       return got === null || got.size === 0 ? { page } : { page, filter: { ...USAGE_QUERY, ...Object.fromEntries(got) } };
     }
     case "schedules":
+    case "artifacts":
       return sub === "" ? { page } : { page: "overview" };
     case "lobby": {
       if (sub !== "" && sub !== "archived") return { page: "overview" };

@@ -22,7 +22,7 @@ uran 只有一個 binary。compose、預設設定與各容器的原始碼都內�
 | `mcr.microsoft.com` | 選了 .NET、Playwright 的環境元件時的官方 image |
 | crates.io | 編譯衛星的 Rust 相依 |
 | Alpine、Ubuntu 套件庫 | 系統套件 |
-| `registry.npmjs.org` | Claude Code、程式分析工具；啟用 WebUI 時另有前端的建置工具 |
+| `registry.npmjs.org` | Claude Code、程式分析工具；啟用 WebUI 時另有前端的建置工具與 Artifact 用的 Mermaid |
 | `api.nuget.org` | C# 的 language server，只在 `agent.lsp` 含 `csharp` 時 |
 
 ## 準備容器引擎

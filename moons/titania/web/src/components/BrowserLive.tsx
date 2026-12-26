@@ -59,7 +59,7 @@ function LivePeek({ chat, open }: { chat: string; open: () => void }) {
       let wait = POLL_IDLE_MS;
       if (!document.hidden) {
         try {
-          const v = await api<BrowserView>(`/api/chats/browser${query({ id: chat, after, tab: "" })}`, { poll: true });
+          const v = await api<BrowserView>(`/api/chats/browser${query({ id: chat, after, tab: "", site: "" })}`, { poll: true });
           if (stop) return;
           setFailed(false);
           setView(v);

@@ -522,6 +522,10 @@ export interface Responses {
   "GET /api/chats/job-log": ChatJobLog;
   "POST /api/chats/job-stop": Record<string, never>;
   "GET /api/chats/browser": BrowserView;
+  "POST /api/chats/browser/go": Record<string, never>;
+  "POST /api/chats/browser/elements": ElementList;
+  "GET /api/chats/artifacts": ArtifactList;
+  "GET /api/chats/artifact": ArtifactPart;
   "POST /api/chats/browser/hold": Record<string, never>;
   "POST /api/chats/browser/input": Record<string, never>;
   "POST /api/chats/start": ChatStarted;
@@ -1926,6 +1930,60 @@ export interface BrowserView {
   width: number;
   height: number;
   data: string | null;
+  /** 開不了的原因：`chromium` 為沒有安裝 Chromium */
+  problem?: string;
+}
+
+/** 畫面上的元素；位置是頁面的 CSS 像素，`width`、`height` 是畫面的大小。`label` 由頁面提供 */
+export interface PageElement {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  label: string;
+}
+export interface ElementList {
+  width: number;
+  height: number;
+  elements: PageElement[];
+}
+
+export type ArtifactKind = "html" | "svg" | "markdown" | "mermaid" | "image";
+export interface ArtifactView {
+  id: string;
+  title: string;
+  /** 檔名 */
+  name: string;
+  kind: ArtifactKind;
+  /** 做出它的對話與 Agent；是 Thread 時 `main` 為主對話 */
+  chat: string;
+  chat_title: string;
+  agent: string;
+  main: string | null;
+  updated_ms: number;
+  /** 要你選的；`waiting` 為還沒選，`answer` 為選了哪一個 */
+  options: string[];
+  recommended: string | null;
+  waiting: boolean;
+  answer: string | null;
+  /** 由新到舊；查全部時只有最新的一版 */
+  versions: { version: number; bytes: number; created_ms: number }[];
+}
+export interface ArtifactList {
+  artifacts: ArtifactView[];
+  /** 還有更早的沒列出 */
+  truncated: boolean;
+}
+/** 存下對話中寫到的檔案：打不開時沒有編號，`problem` 為原因 */
+export interface ArtifactOpened {
+  id: string;
+  version: number;
+  problem: string | null;
+}
+/** 一段內容 (base64)；`parts` 為 0 時已刪除 */
+export interface ArtifactPart {
+  data: string;
+  parts: number;
 }
 
 export interface ChatEventsPage {

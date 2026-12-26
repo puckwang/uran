@@ -65,7 +65,7 @@ const PickRoute = createContext<Route>({ page: "overview" });
 export const PickRouteProvider = PickRoute.Provider;
 
 /** 可以看全部、但選單放在標題旁的頁 (沒有篩選列，或換分頁時位置要一樣) */
-const TITLE_PAGES: ReadonlySet<Page> = new Set(["usage", "audit", "schedules", "system"]);
+const TITLE_PAGES: ReadonlySet<Page> = new Set(["usage", "audit", "schedules", "artifacts", "system"]);
 
 /** `at`：filter 為合在一起的清單 (放在篩選列)，title 為一次看一台的頁 (標題旁)，composer 為新增對話的輸入框 */
 export function HostPick({ at }: { at: "filter" | "title" | "composer" }) {

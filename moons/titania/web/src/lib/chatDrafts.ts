@@ -2,6 +2,7 @@
 // 不寫入瀏覽器；唯一的例外是「重新整理」(components/StaleBar)：stashDrafts 暫存到這個分頁的 sessionStorage，新的頁面一載入就讀回並刪除。
 
 import { useSyncExternalStore } from "react";
+import { clearArtifactDrafts } from "./artifactDraft";
 import { clearAttachments, hasAttachments } from "./attachments";
 import { clearReplying, isReplyTo, replying, setReplying } from "./replying";
 import { clearOutgoing, outgoingBoxes, outgoingOnLeave, unsentReply, unsentText } from "./outbox";
@@ -160,6 +161,7 @@ export function clearChatDrafts(): void {
   aborted.clear();
   clearOutgoing();
   clearReplying();
+  clearArtifactDrafts();
   clearAttachments();
   cleared += 1;
   notify();

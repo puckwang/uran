@@ -49,13 +49,15 @@ impl HttpsName {
             && s.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
             && !s.starts_with('-')
             && !s.ends_with('-')
-            && !s.starts_with("xn--");
+            && !s.starts_with("xn--")
+            // Artifact 的網域：轉送的 server 不能有它的憑證
+            && crate::artifacts::ARTIFACT_HOST.strip_suffix(".localhost") != Some(s);
         if ok {
             Ok(Self(s.to_string()))
         } else {
             Err(Invalid {
                 field: "https name",
-                reason: "must be 1 to 63 of a-z, 0-9 and -, without - at either end",
+                reason: "must be 1 to 63 of a-z, 0-9 and -, without - at either end, and not uran-artifact",
             })
         }
     }

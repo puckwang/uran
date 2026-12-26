@@ -155,6 +155,11 @@ pub enum Route {
     ChatsJobLog,
     ChatsJobStop,
     ChatsBrowserHold,
+    ChatsBrowserGo,
+    ChatsBrowserElements,
+    ChatsArtifacts,
+    ChatsArtifact,
+    ChatsArtifactOpen,
     ChatsBrowserInput,
     ChatsThreads,
     ChatsStart,
@@ -299,20 +304,19 @@ impl Route {
             | MarketAdd | MarketRemove | MarketBrowse | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop
             | EnvClaudeReview | SystemApply | ForwardStart | ForwardDb | ForwardStop | HostPort | FollowDrop
             | LearnStart | LearnStop | LearnApply | DecoyAck | SessionsRevoke | Stream | TaskDraftPublish(_)
-            | TaskDraftDelete(_) | ChatsStart | ChatsSend | ChatsBrowserHold | ChatsBrowserInput | ChatsJobStop
-            | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsModel | ChatsUnqueue | ChatsSendNow
-            | ChatsUpload | ChatsPermit | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect
-            | UpstreamsCredential | PermissionsSet | ToolScanSave | ToolScanRemove | ToolScanRelease | ToolScanTry
-            | ReposRemove | MirrorsDelete | CleanupRun | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen
-            | SchedulesSave | SchedulesAct | SshScan | FlowsSave | FlowsRemove | FlowsRestore | FlowsStart
-            | FlowsAct | LobbySend | LobbyAct | SshAdd | SshEdit | SshRemove | SshPause | EnvSecretsSet
-            | EnvSecretsUnset | EnvSecretFileSet | EnvSecretFileUnset | EnvSecretsPause | EnvSecretFilesPause
-            | EnvSecretFileInspect | McpAdd | McpRemove | SystemRestart | EnvComponentsSave | EnvComponentVersions
-            | PackagesInfo | EnvComponentsCheck | RestoredDecide | ConfirmationsAct | ConfirmationsChange
-            | ReviewsDecide | ReviewsSubmit | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude
-            | HostServerStop | HostEgress | ChatsFiles | ChatsFileOpen | ChatsUnsend | MemoriesDecide | DbPairAct => {
-                Method::POST
-            }
+            | TaskDraftDelete(_) | ChatsStart | ChatsSend | ChatsBrowserHold | ChatsBrowserInput | ChatsBrowserGo
+            | ChatsBrowserElements | ChatsJobStop | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsModel
+            | ChatsUnqueue | ChatsSendNow | ChatsUpload | ChatsPermit | UpstreamsAdd | UpstreamsRemove
+            | UpstreamsOrder | UpstreamsRedirect | UpstreamsCredential | PermissionsSet | ToolScanSave
+            | ToolScanRemove | ToolScanRelease | ToolScanTry | ReposRemove | MirrorsDelete | CleanupRun
+            | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct | SshScan
+            | FlowsSave | FlowsRemove | FlowsRestore | FlowsStart | FlowsAct | LobbySend | LobbyAct | SshAdd
+            | SshEdit | SshRemove | SshPause | EnvSecretsSet | EnvSecretsUnset | EnvSecretFileSet
+            | EnvSecretFileUnset | EnvSecretsPause | EnvSecretFilesPause | EnvSecretFileInspect | McpAdd
+            | McpRemove | SystemRestart | EnvComponentsSave | EnvComponentVersions | PackagesInfo
+            | EnvComponentsCheck | RestoredDecide | ConfirmationsAct | ConfirmationsChange | ReviewsDecide
+            | ReviewsSubmit | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude | HostServerStop | HostEgress
+            | ChatsFiles | ChatsFileOpen | ChatsArtifactOpen | ChatsUnsend | MemoriesDecide | DbPairAct => Method::POST,
             _ => Method::GET,
         }
     }
@@ -392,6 +396,8 @@ impl Route {
                     | ClaudeUpdate
                     | MarketBrowse
                     | ChatsBrowserHold
+                    | ChatsBrowserGo
+                    | ChatsBrowserElements
                     | ChatsBrowserInput
                     | SshScan
                     | EnvComponentVersions
@@ -401,6 +407,7 @@ impl Route {
                     | ToolScanTry
                     | ConfigCheck
                     | ChatsFiles
+                    | ChatsArtifactOpen
             )
     }
 
@@ -469,6 +476,7 @@ impl Route {
                 | GitLabMine
                 | GitLabWatchList
                 | ChatsThreads
+                | ChatsArtifacts
                 | Schedules
                 | Flows
                 | FlowsRun
@@ -514,7 +522,9 @@ impl Route {
             Route::ChatsUploadRead => Some(&["id", "part"]),
             Route::ChatsJobs => Some(&["id"]),
             Route::ChatsJobLog => Some(&["id", "name", "lines"]),
-            Route::ChatsBrowser => Some(&["id", "after", "tab"]),
+            Route::ChatsBrowser => Some(&["id", "after", "tab", "site"]),
+            Route::ChatsArtifacts => Some(&["id", "artifact"]),
+            Route::ChatsArtifact => Some(&["id", "version", "part"]),
             Route::GitLabList => Some(&[
                 "kind",
                 "state",
@@ -546,7 +556,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 195] = [
+pub const FIXED: [(&str, Route); 200] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -671,6 +681,11 @@ pub const FIXED: [(&str, Route); 195] = [
     ("/api/chats/job-log", Route::ChatsJobLog),
     ("/api/chats/job-stop", Route::ChatsJobStop),
     ("/api/chats/browser/hold", Route::ChatsBrowserHold),
+    ("/api/chats/browser/go", Route::ChatsBrowserGo),
+    ("/api/chats/browser/elements", Route::ChatsBrowserElements),
+    ("/api/chats/artifacts", Route::ChatsArtifacts),
+    ("/api/chats/artifact", Route::ChatsArtifact),
+    ("/api/chats/artifact/open", Route::ChatsArtifactOpen),
     ("/api/chats/browser/input", Route::ChatsBrowserInput),
     ("/api/chats/threads", Route::ChatsThreads),
     ("/api/chats/start", Route::ChatsStart),

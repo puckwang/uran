@@ -72,6 +72,10 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
     - 大小：1 bytes 到 20 MiB；每段解碼後最多 512 KiB，合計要等於宣告的大小
     - `files`：0 到 10 個不重複的 id；core 再檢查已上傳完、屬於同一個 Environment、沒有用過
 - **對話中的檔案路徑**：1 到 1024 bytes、單行、無看不見的字元；能不能開由 core 依[實際的位置](chats.md#檔案)判斷
+- **[Artifact 與專案網站](artifacts.md#前端-api)**：Artifact 的 `id` 為小寫 UUID，`version` 從 1
+    - `artifact.choice`：1 到 80 字元、一行，無看不見的字元
+    - `site`：`<port>[/路徑]`，port 1 到 65535、不以 0 開頭；全部 1024 bytes 以內的可見 ASCII，無 `\`
+    - 前端把隔離網域傳來的訊息當成不可信：只收格式正確的留言位置 (名稱 200 字以內)、同一份裡的頁面，與沒有帳號密碼的 http、https 網址 (4000 字以內)，只當文字顯示
 - **Agent、Environment 名稱**：`[a-z][a-z0-9-]{0,31}`
     - Environment 不可為 `edit`
 - **改名**：`{name, to}`，兩者都是上面的名稱規則

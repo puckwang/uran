@@ -20,7 +20,7 @@
 | GitHub | `docs/github/README.md`、`docs/github/configuration.md` |
 | WebUI 的登入與設定 | `docs/web/README.md` |
 | WebUI 各頁 | `docs/web/screens.md` (很長，先 Grep) |
-| 對話、大廳、Thread、流程、排程、工作模式、GitLab 頁 | `docs/web/` 的 `chats.md`、`lobby.md`、`threads.md`、`flows.md`、`schedules.md`、`modes.md`、`gitlab.md` |
+| 對話、Artifact、大廳、Thread、流程、排程、工作模式、GitLab 頁 | `docs/web/` 的 `chats.md`、`artifacts.md`、`lobby.md`、`threads.md`、`flows.md`、`schedules.md`、`modes.md`、`gitlab.md` |
 | 連到其他電腦上的 uran，指揮那台的 Agent、交接或取檔案、連那台的 server | `docs/hosts.md` |
 
 - 同一件事 CLI 與 WebUI 都能做時，兩個都說。

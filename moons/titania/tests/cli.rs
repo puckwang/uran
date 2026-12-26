@@ -94,6 +94,8 @@ fn init_line() -> String {
         "password_hash": hash.to_string(),
         "cert_pem": std::fs::read_to_string(fixture("localhost.pem")).unwrap(),
         "key_pem": std::fs::read_to_string(fixture("localhost.key")).unwrap(),
+        "artifact_cert_pem": std::fs::read_to_string(fixture("artifact.pem")).unwrap(),
+        "artifact_key_pem": std::fs::read_to_string(fixture("artifact.key")).unwrap(),
         "port": 1781,
         // fixture 的憑證只涵蓋 localhost (預設是 uran.localhost)
         "hostname": "localhost",

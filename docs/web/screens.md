@@ -12,6 +12,7 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
 | 大廳 | `#/lobby[/archived][?side=<對話 id>]` | 用 `@` 指揮所有 Agent，見[對話大廳](lobby.md)；[開啟](../configuration.md#功能)才出現 |
 | 流程 | `#/flows`、`#/flows/new`、`#/flows/<id>[?section=<區塊>]`、`#/flows/run-<id>` | [自訂流程與執行](flows.md#流程頁) |
 | 排程 | `#/schedules` | [定期排程](schedules.md#排程頁) |
+| Artifacts | `#/artifacts` | Agent 做的頁面與圖片，見 [Artifacts 頁](artifacts.md#artifacts-頁) |
 | 全部對話 | `#/chats` | 所有對話的清單 (搜尋、篩選) |
 | 對話 | `#/chats/<id>[?side=<Thread id>\|?at=<事件的序號>]` | 與 Agent 對話、回答權限詢問；`side` 為側欄的 Thread，`at` 為打開後捲到的那一段 |
 | Agent | `#/agents` | Agent 清單 (設定 → 管理 Agent) |
@@ -39,7 +40,7 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
     - 訂閱配額：5 小時與 7 天各一個圓餅圖，各自為一顆與旁邊圖示同大小的按鈕，中間為已用的百分比，顏色為級數 (藍、黃、紅，門檻同總覽齒輪的設定，預設 70%、85%)；hover 時提示該窗口的已用、剩多久與重置時刻，點了回總覽
     - 使用者選單：稽核紀錄、用量分析、系統、設定 | 登出；瀏覽器通知 (待核准、Agent 發的) 在「設定 → 一般」的「這個瀏覽器」
     - 窄螢幕：不顯示 uran 標誌，改顯示目前的頁名；圓餅圖縮小。400 px 以下不顯示頁名
-- **左側導覽**：上方為總覽、新增對話、全部對話、任務 (一律顯示)，以及[開啟](../configuration.md#功能)的大廳、流程、排程、GitLab
+- **左側導覽**：上方為總覽、新增對話、全部對話、任務 (一律顯示)，以及[開啟](../configuration.md#功能)的大廳、流程、排程、Artifacts、GitLab
     - 下方為對話清單 (最近有活動的在前，捲到底再載入 40 段)。已封存的對話與 Thread 不列，在全部對話頁看；開著的那段例外。已封存的對話底下還有未封存的 Thread 時，Thread 自成一列
     - 篩選收在標題列的漏斗按鈕，點了以選單選 Agent (所有或一個)；套用中按鈕標示 (存在這個瀏覽器)
     - 漏斗選單的「依 Agent 分群」(預設關閉，存在這個瀏覽器)：依主對話的 Agent 分群，Thread 跟著主對話
@@ -285,6 +286,10 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 
 見[排程頁](schedules.md#排程頁)。
 
+### Artifacts
+
+見 [Artifacts 頁](artifacts.md#artifacts-頁)。
+
 ### 核准
 
 - 在[待辦](inbox.md)的「審核」與對話的最下方；處理過的在待辦的「已處理」。
@@ -477,7 +482,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
     - 這台連到的每台[主機](../hosts.md)：位址、主機指紋、它的設定跟不跟著這台電腦、可以指揮哪些 Agent、怎麼移除；最後一張是怎麼加入
     - 連進來的電腦：是否允許、取了名稱的電腦與指紋、設定跟著哪一台
     - 不再跟著別台要用對方的公鑰：在被跟著的電腦上看時直接帶入，在那台自己的 WebUI 則寫先到對方執行 `uran host list`
-- WebUI：登出其他 session (完成後顯示登出幾個)，看最近 30 天的最新 20 筆登入紀錄。除了 `web.dev_port`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.suggest_replies`、`web.reply`、`web.agent_reply`、`web.relay_words`、`web.step_reminder`、`web.new_chat_agent`、`web.self_wakes`、`web.watch_wakes_per_day`、`web.watch_pipelines` 都唯讀；密碼只顯示最後變更時間，憑證顯示由 uran 簽發或自備與到期日。
+- WebUI：登出其他 session (完成後顯示登出幾個)，看最近 30 天的最新 20 筆登入紀錄。除了 `web.dev_port`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.suggest_replies`、`web.artifacts`、`web.artifact_comments`、`web.reply`、`web.agent_reply`、`web.relay_words`、`web.step_reminder`、`web.new_chat_agent`、`web.self_wakes`、`web.watch_wakes_per_day`、`web.watch_pipelines` 都唯讀；密碼只顯示最後變更時間，憑證顯示由 uran 簽發或自備與到期日。
 - 權限：每個 GitLab、GitHub 操作一列 (接手未指派的任務在任務佇列)，選允許、詢問、拒絕，見 [GitLab 設定](../gitlab/configuration.md) 與 [GitHub 設定](../github/configuration.md#操作的權限)；「Bash 指令」有兩列規則的[權限模式](../configuration.md#權限模式) (定義 alias 等、臨時換套件來源)，逐條設成不同時顯示「各規則不同」。放寬時確認，稽核記 `loosening`。
 - 內建規則：要核准的動作與每條內建規則的模式，可依關鍵字、分類、模式 (含「改過的」) 篩選；逐條改；勾選後才出現整批改與恢復預設。放寬先確認，列出變化與風險，收緊直接存。動作立即生效，規則在重建 agent 容器後生效。
 - 內容掃描：[呼叫工具前的掃描](../security.md#呼叫工具前的掃描)。

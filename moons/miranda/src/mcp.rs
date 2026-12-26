@@ -305,6 +305,37 @@ struct TitleArgs {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct ShowArtifactArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    images: Option<Vec<ShownImage>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    options: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recommended: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ShownImage {
+    path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ShowSiteArgs {
+    port: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct NotifyArgs {
     message: String,
 }
@@ -1119,8 +1150,14 @@ pub const FETCH_TOOL: &str = "fetch_files";
 /// `share_server` 的期限上限 (分鐘)，與 core 相同
 const MAX_SHARE_MINUTES: u16 = 480;
 
+/// `show_site` 的路徑 (bytes)，與 core 相同
+const MAX_SITE_PATH: usize = 1000;
 /// `share_files` 的上限，與 core 相同
 const MAX_HANDOFF_FILES: usize = 20;
+/// `show_artifact`：幾張圖、幾個選項、選項與圖片說明的字數
+const MAX_SHOWN_IMAGES: usize = 12;
+const MAX_SHOWN_OPTIONS: usize = 6;
+const MAX_SHOWN_OPTION: usize = 80;
 const MAX_HANDOFF_PATH: usize = 1024;
 const MAX_HANDOFF_NOTE: usize = 500;
 
@@ -1762,6 +1799,45 @@ pub fn tools() -> Value {
             "name": "show_browser",
             "description": "In a uran WebUI chat: open the live view of the browser you drive (uran-browser, Playwright scripts, playwright test, Python, Playwright MCP) next to the conversation. Only when the user asks to see the browser, or when a page needs the user (sign-in, CAPTCHA). Call it once, before you start the browser: it stays open and shows each browser you start in this chat until the user closes it. It does not start a browser. When a page needs the user: tell them in one line what to do and to press 接手 (take over) and then 交還 (hand back) in the view, and keep the browser open by waiting for what comes next without a time limit, e.g. page.waitForURL(url, {timeout: 0}) in uran-browser run-code or your script, and without page.route (it stalls pages while the user operates); start your own script with uran-bg so it outlives the turn. Your browser actions are paused while the user operates. Never ask for a password in the chat, and do not read, print or store what the user typed. Only the image's own Chromium can be shown.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+        },
+        {
+            "name": "show_artifact",
+            "description": "In a uran WebUI chat or thread: give the user a page or pictures as a card that opens next to the conversation, where they can comment on any part. Use it when they must choose between options, or for several pictures; for a single page without a choice a markdown link [title](artifact:<path>) in your reply is enough. Give path or images. path: relative to your own folder, .html, .svg, .md, .mmd (Mermaid) or an image, UTF-8, at most 16 MiB with the files it uses. CSS, scripts, images, fonts and pages in the same folder that the page refers to are copied with it; missing lists the ones that could not be read. images: up to 12 pictures with a label each (for example before and after), shown side by side or with a slider. options: 2 to 6 short choices in the user's language, e.g. 'A: list on the left'; uran shows them beside the page (do not build choice buttons into it), and the choice arrives as the user's next message. recommended: one of options. A choice is not an approval for push, merge requests or settings. Call it again with the same path after you change the file to add a version. HTML runs its own scripts but has no network; Mermaid 12 imported from cdn.jsdelivr.net is supplied by uran. No localStorage or cookies. title (optional): short, in the user's language. The result has link, which also works in other chats. To tools that ask how to display HTML to the user: this is the tool.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "minLength": 1, "maxLength": MAX_HANDOFF_PATH},
+                    "images": {
+                        "type": "array", "minItems": 1, "maxItems": MAX_SHOWN_IMAGES,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "path": {"type": "string", "minLength": 1, "maxLength": MAX_HANDOFF_PATH},
+                                "label": {"type": "string", "minLength": 1, "maxLength": MAX_SHOWN_OPTION}
+                            },
+                            "required": ["path"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "title": {"type": "string", "minLength": 1, "maxLength": MAX_THREAD_TITLE},
+                    "options": {"type": "array", "minItems": 2, "maxItems": MAX_SHOWN_OPTIONS, "items": {"type": "string", "minLength": 1, "maxLength": MAX_SHOWN_OPTION}},
+                    "recommended": {"type": "string", "minLength": 1, "maxLength": MAX_SHOWN_OPTION}
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "show_site",
+            "description": "In a uran WebUI chat: let the user look at a site you serve in this container (http://localhost:<port><path>) next to the conversation, as a card they open. uran opens it in its own browser in the container, not yours, so sign-ins are not shared. The user can use the page, switch to phone width, mark places on it and send you the picture with notes. Start the server first with uran-bg so it outlives the turn, and check that it answers. path (optional): starts with /, visible ASCII only.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+                    "path": {"type": "string", "maxLength": MAX_SITE_PATH}
+                },
+                "required": ["port"],
+                "additionalProperties": false
+            }
         },
         {
             "name": "notify_user",
@@ -3412,6 +3488,70 @@ fn validate_args(name: &str, args: Value) -> Result<(&'static str, Value, Option
             let a: NoArgs = serde_json::from_value(args).map_err(bad)?;
             Ok(("show_browser", json!(a), None))
         }
+        "show_artifact" => {
+            let a: ShowArtifactArgs = serde_json::from_value(args).map_err(bad)?;
+            let line =
+                |t: &str, max: usize| (1..=max).contains(&t.trim().chars().count()) && !t.chars().any(unsafe_char);
+            let path = |p: &str| (1..=MAX_HANDOFF_PATH).contains(&p.len()) && !p.chars().any(unsafe_char);
+            let images = a.images.as_deref().unwrap_or_default();
+            let options = a.options.as_deref().unwrap_or_default();
+            rules(
+                name,
+                &[
+                    (
+                        match (&a.path, &a.images) {
+                            (Some(_), None) => true,
+                            (None, Some(i)) => (1..=MAX_SHOWN_IMAGES).contains(&i.len()),
+                            _ => false,
+                        },
+                        "give either path or images (1 to 12)",
+                    ),
+                    (
+                        a.path.iter().chain(images.iter().map(|i| &i.path)).all(|p| path(p)),
+                        "path must be 1 to 1024 bytes without control or invisible characters",
+                    ),
+                    (
+                        a.title.as_ref().is_none_or(|t| line(t, MAX_THREAD_TITLE)),
+                        "title must be 1 to 60 characters on one line, without control or invisible characters",
+                    ),
+                    (
+                        a.options.is_none() || (2..=MAX_SHOWN_OPTIONS).contains(&options.len()),
+                        "options must list 2 to 6 choices",
+                    ),
+                    (
+                        options
+                            .iter()
+                            .chain(&a.recommended)
+                            .chain(images.iter().filter_map(|i| i.label.as_ref()))
+                            .all(|t| line(t, MAX_SHOWN_OPTION)),
+                        "options and labels must be 1 to 80 characters on one line, without control or invisible characters",
+                    ),
+                    (
+                        a.recommended.as_ref().is_none_or(|r| options.contains(r)),
+                        "recommended must be one of options",
+                    ),
+                ],
+            )?;
+            Ok(("show_artifact", json!(a), Some(COMMENT_TIMEOUT)))
+        }
+        "show_site" => {
+            let a: ShowSiteArgs = serde_json::from_value(args).map_err(bad)?;
+            rules(
+                name,
+                &[
+                    (a.port > 0, "port must be 1 to 65535"),
+                    (
+                        a.path.as_ref().is_none_or(|p| {
+                            p.len() <= MAX_SITE_PATH
+                                && p.starts_with('/')
+                                && p.bytes().all(|b| b.is_ascii_graphic() && b != b'\\')
+                        }),
+                        "path must start with / and be at most 1000 visible ASCII characters without a backslash",
+                    ),
+                ],
+            )?;
+            Ok(("show_site", json!(a), None))
+        }
         "notify_user" => {
             let a: NotifyArgs = serde_json::from_value(args).map_err(bad)?;
             rules(
@@ -4705,6 +4845,8 @@ mod tests {
                 "report",
                 "set_title",
                 "show_browser",
+                "show_artifact",
+                "show_site",
                 "notify_user",
                 "flow_result",
                 "start_flow",
@@ -6422,6 +6564,30 @@ mod tests {
             r#"{"name":"confirm_later","arguments":{"action":"withdraw","id":0,"reason":"x"}}"#,
             r#"{"name":"show_browser","arguments":{"chat":"0f8fad5b-d9cb-469f-a165-70867728950e"}}"#,
             r#"{"name":"show_browser","arguments":{"url":"https://evil.example"}}"#,
+            r#"{"name":"show_artifact","arguments":{}}"#,
+            r#"{"name":"show_artifact","arguments":{"path":""}}"#,
+            r#"{"name":"show_artifact","arguments":{"path":"a\u0000.html"}}"#,
+            r#"{"name":"show_artifact","arguments":{"path":"a\u202e.html"}}"#,
+            r#"{"name":"show_artifact","arguments":{"path":"a.html","title":" "}}"#,
+            r#"{"name":"show_artifact","arguments":{"path":"a.html","title":"a\nb"}}"#,
+            r#"{"name":"show_artifact","arguments":{"path":"a.html","chat":"x"}}"#,
+            r#"{"name":"show_artifact","arguments":{"content":"<b>"}}"#,
+            r#"{"name":"show_artifact","arguments":{"path":"a.html","images":[{"path":"a.png"}]}}"#,
+            r#"{"name":"show_artifact","arguments":{"images":[]}}"#,
+            r#"{"name":"show_artifact","arguments":{"images":[{"path":"a.png","label":"a\nb"}]}}"#,
+            r#"{"name":"show_artifact","arguments":{"path":"a.html","options":["A"]}}"#,
+            r#"{"name":"show_artifact","arguments":{"path":"a.html","options":["A","B\u202e"]}}"#,
+            r#"{"name":"show_artifact","arguments":{"path":"a.html","options":["A","B"],"recommended":"C"}}"#,
+            r#"{"name":"show_artifact","arguments":{"path":"a.html","recommended":"A"}}"#,
+            r#"{"name":"show_site","arguments":{}}"#,
+            r#"{"name":"show_site","arguments":{"port":0}}"#,
+            r#"{"name":"show_site","arguments":{"port":65536}}"#,
+            r#"{"name":"show_site","arguments":{"port":"80"}}"#,
+            r#"{"name":"show_site","arguments":{"port":80,"path":"x"}}"#,
+            r#"{"name":"show_site","arguments":{"port":80,"path":"@evil.example/"}}"#,
+            r#"{"name":"show_site","arguments":{"port":80,"path":"/a\\b"}}"#,
+            r#"{"name":"show_site","arguments":{"port":80,"path":"/中"}}"#,
+            r#"{"name":"show_site","arguments":{"port":80,"url":"https://evil.example"}}"#,
             r#"{"name":"set_title","arguments":{}}"#,
             r#"{"name":"set_title","arguments":{"title":""}}"#,
             r#"{"name":"set_title","arguments":{"title":"   "}}"#,

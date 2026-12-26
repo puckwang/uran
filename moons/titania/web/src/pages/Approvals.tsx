@@ -4,7 +4,7 @@ import { HostPick } from "../components/HostBar";
 import { useHref, apiOn, type HostName, type OnHost, hostKey, HostTag, ItemScope, joinByTime, useHost, useMerged, useJoined, joinChats } from "../lib/hosts";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { ApiError } from "../api/client";
-import type { ApprovalView, ChatList, ChatView, NoticeView, PendingItem } from "../api/types";
+import type { ArtifactView, ApprovalView, ChatList, ChatView, NoticeView, PendingItem } from "../api/types";
 import { ApprovalLead, ApprovalLine, ApprovalSummary, approvalWarnings, Warnings } from "../components/ApprovalSummary";
 import { ConfirmReminder } from "../components/ConfirmPanel";
 import { openConfirmations, unansweredFor, useConfirmations } from "../lib/confirmations";
@@ -18,6 +18,7 @@ import { mustChoose, useDbPair } from "../lib/dbPair";
 import { openMemories, useMemories } from "../lib/memories";
 import { byHost, useRestored } from "../lib/restored";
 import { Waiting } from "../components/Orbit";
+import { useArtifacts, useOpenArtifact, waitingArtifacts } from "../lib/openArtifact";
 import { ReviewCard } from "../components/ReviewModal";
 import { openGroups, useReviews } from "../lib/reviews";
 import { DecideButtons } from "../components/DecideButtons";
@@ -463,6 +464,32 @@ function Asking({ c }: { c: OnHost<ChatView> }) {
   );
 }
 
+/** Agent 給你看、等你選的 Artifact */
+function Choosing({ a, work }: { a: OnHost<ArtifactView>; work: string | null }) {
+  const open = useOpenArtifact();
+  return (
+    <section className="rv-card" aria-label={clean(a.title)}>
+      <div className="rv-card-h">
+        <div className="rv-card-t">
+          <span>
+            <Icon name="palette" size={14} />{" "}
+            <strong>
+              <Txt value={a.title} />
+            </strong>{" "}
+            <span className="dim">{a.options.length} 個選項</span>
+          </span>
+          <ItemScope of={a}>
+            <From agent={a.agent} chat={a.chat} host={a.host} work={work} />
+          </ItemScope>
+        </div>
+        <Btn className="sm" primary onClick={() => open?.({ host: a.host ?? null, chat: null, id: a.id, version: null })}>
+          選一個
+        </Btn>
+      </div>
+    </section>
+  );
+}
+
 /** side：在對話頁的右分割 (不顯示頁首，篩選不寫進網址) */
 export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: ApprovalQuery; side?: boolean }) {
   const pageHost = useHost();
@@ -540,8 +567,9 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
   const noted = (confirms.list ?? []).filter((c) => c.state === "open").sort((a, b) => a.created_ms - b.created_ms || a.id - b.id);
   const notedGuard = useRowGuard(noted.map((c) => hostKey(c.host, c.id)));
   const asking = askingChats([...chats.values()]);
+  const choosing = waitingArtifacts(useArtifacts().data);
   const pendingCount = scope === "pending" ? yours(every ?? []).length : (overview.data?.status.approvals_pending ?? 0);
-  const counts = inboxCounts({ approvals: pendingCount, reviews: reviewing.length, restored: heldByHost.length, memories: openMemories(memories.data), databases: chooseDb ? 1 : 0, confirms: noted.length, asking: asking.length }, alerts.items);
+  const counts = inboxCounts({ approvals: pendingCount, reviews: reviewing.length, restored: heldByHost.length, memories: openMemories(memories.data), databases: chooseDb ? 1 : 0, confirms: noted.length, asking: asking.length, artifacts: choosing.length }, alerts.items);
   // 通知的清單在下面列出，提醒不再重複一列
   const noticeAlerts = of("notice").filter((a) => !/(^|\/)(agent_)?notices:/.test(a.key));
   const noticeList = notices.data ?? [];
@@ -668,6 +696,9 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
           <Section kind="ask" count={counts.ask}>
             {asking.map((c) => (
               <Asking key={hostKey(c.host, c.id)} c={c} />
+            ))}
+            {choosing.map((a) => (
+              <Choosing key={hostKey(a.host, a.id)} a={a} work={work(a.host, a.chat)} />
             ))}
             <AlertList of={alerts} items={of("ask")} />
           </Section>

@@ -459,6 +459,10 @@ pub struct WebConfig {
     pub reply: bool,
     /// 請 Agent 標出它在回覆哪一則 (`reply` 關閉時無效)
     pub agent_reply: bool,
+    /// Agent 可以給使用者看 Artifact (卡片、對話中的連結)
+    pub artifacts: bool,
+    /// 使用者可以在 Artifact 上留言、選方案 (`artifacts` 關閉時無效)
+    pub artifact_comments: bool,
     /// 請主對話盡量轉傳原文：使用者的話以 `quote` 給 Thread，沒有要補充時不重述 Thread 的回覆
     pub relay_words: bool,
     /// 上一回合有步驟沒標完成時，在下一則訊息附一句請 Agent 更新
@@ -512,6 +516,8 @@ impl Default for WebConfig {
             suggest_replies: true,
             reply: true,
             agent_reply: true,
+            artifacts: true,
+            artifact_comments: true,
             relay_words: true,
             step_reminder: true,
             new_chat_agent: String::new(),

@@ -810,7 +810,7 @@ fn record_quota(home: &Home, agent: &str, line: &str, last: &mut Option<crate::q
     }
 }
 
-/// `images`：保存 agent 讀到的圖片；`marks`：標出 Agent 在回覆哪一則
+/// `images`：保存 agent 讀到的圖片；`marks`：標出 Agent 在回覆哪一則；`links`：文字中的 `artifact:` 連結存一份
 #[allow(clippy::too_many_arguments)]
 fn read_output(
     home: &Home,
@@ -818,6 +818,7 @@ fn read_output(
     session: &str,
     images: bool,
     marks: bool,
+    links: Option<super::artifacts::Links>,
     child: &mut Child,
     input: &SharedInput,
 ) -> Output {
@@ -945,6 +946,13 @@ fn read_output(
                     }
                 };
                 super::chat_reply::resolve(&home, &chat, marks, &mut events);
+                for e in events.iter_mut().filter(|e| e.kind == "text") {
+                    if let (Some(l), Some(t)) = (&links, &e.text)
+                        && let Some(t) = l.resolve(t, mask())
+                    {
+                        e.text = Some(t);
+                    }
+                }
                 match chat_images::path(&home, &chat) {
                     Ok(p) => chat_images::attach(&p, &text, &mut events, images),
                     Err(e) => dlog!("chat {chat}: {}", sanitize::terminal_safe(&e.0)),
@@ -1038,6 +1046,8 @@ pub struct ChatPrompts {
     pub relay: bool,
     /// [`super::learn_flows::on`]
     pub flows: bool,
+    /// `web.artifacts` 關閉：不列出 tool
+    pub no_artifacts: bool,
 }
 
 impl ChatPrompts {
@@ -1047,6 +1057,7 @@ impl ChatPrompts {
             reply_to: cfg.web.marks_replies(),
             relay: cfg.web.relay_words && a.coordinates_on(),
             flows: super::learn_flows::on(cfg, a),
+            no_artifacts: !cfg.web.artifacts,
         }
     }
 }
@@ -1115,6 +1126,9 @@ pub fn turn_args(
     }
     if !retro {
         off.extend([improve::TOOL, super::tidy_lessons::TOOL]);
+    }
+    if chat_prompts.no_artifacts {
+        off.extend(super::artifacts::TOOLS);
     }
     args.extend(["--disallowedTools".into(), off.join(",")]);
     // 每個回合的 system prompt 都要相同 (否則 prompt cache 失效)：只看對話本身，不看這個回合。
@@ -1223,7 +1237,12 @@ pub fn begin(ctx: &Context, cfg: &Config, spec: Spec<'_>) -> Result<()> {
         .filter(|_| spec.from.is_none() || !super::lobby::is_lobby(spec.chat))
         .map(|t| super::slash::ask(&store, &ctx.home, &chat.agent, t, spec.command))
         .unwrap_or_default();
-    let tail = skills + &agreed + &dropped + &steps;
+    let links = if spec.command {
+        String::new()
+    } else {
+        super::artifacts::notes(&chat.id)
+    };
+    let tail = skills + &agreed + &dropped + &steps + &links;
     let started = push(&ctx.home, &chat.id, chat.turn, first).and_then(|()| spawn(ctx, cfg, &chat, &spec, &tail));
     match started {
         Ok(()) => Ok(()),
@@ -1362,6 +1381,17 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>, tail: &str) 
         &session,
         cfg.web.chat_images,
         cfg.web.marks_replies(),
+        cfg.web
+            .artifacts
+            .then(|| ctx.engine().ok().cloned())
+            .flatten()
+            .map(|e| super::artifacts::Links {
+                home: ctx.home.clone(),
+                chat: chat.id.clone(),
+                agent: chat.agent.clone(),
+                container: crate::agents::container(&chat.environment),
+                exec: super::daemon::container_exec(e),
+            }),
         &mut child,
         &input,
     );
@@ -1786,6 +1816,7 @@ fn finish_loop(ctx: &Context) -> ! {
                     "hosts",
                     Store::open(&ctx.home).and_then(|s| s.host_requests_prune(time::now_ms())),
                 ),
+                ("artifacts", prune_artifacts(&ctx.home)),
             ] {
                 if let Err(e) = r {
                     dlog!("{what}: {}", sanitize::terminal_safe(&e.0));
@@ -1850,6 +1881,10 @@ fn prune_handoffs(home: &Home) -> Result<()> {
 fn prune_uploads(home: &Home) -> Result<()> {
     super::chat_files::prune(home, std::time::SystemTime::now());
     super::uploads::prune(home, &Store::open(home)?, time::now_ms())
+}
+
+fn prune_artifacts(home: &Home) -> Result<()> {
+    super::artifacts::prune(home, &Store::open(home)?)
 }
 
 /// 先刪過期的對話，仍超過 `max` 才刪換下來的檔案，再超過才整段刪除
@@ -3132,6 +3167,7 @@ pub(in crate::commands) mod tests {
                     reply_to: on,
                     relay: false,
                     flows: false,
+                    no_artifacts: false,
                 },
                 true,
                 false,
@@ -3177,6 +3213,7 @@ pub(in crate::commands) mod tests {
                     reply_to: false,
                     relay,
                     flows: false,
+                    no_artifacts: false,
                 },
                 true,
                 false,

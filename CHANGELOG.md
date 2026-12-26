@@ -14,8 +14,18 @@
 - **放寬**：每段對話每小時的喚醒預設由 12 次改為 60 次，Thread 停下來問時較少輪到你回答，但會多用 token；設定是 12 的會自動改成 60。在 Agent 頁「Thread 數量」調低
 - GitLab 的 fine-grained token 要再加上：Group and project 分頁的 Markdown Upload (看圖片) 與 Merge Request 的 Merge (合併)。舊的說明也漏了 User、Global 分頁的權限，見 [docs/gitlab/README.md](docs/gitlab/README.md#建立-bot-token)
 - **放寬**：設定跟著的 manager 可以寫入、加密、清除這台的 Secret、機密檔案與金鑰 (讀不到內容)
+- 升級後第一次 `uran start` 會重建 agent 與 titania 的 image (多下載 Mermaid，約 26 MB)；`tasks.db` 有遷移，自動套用
+- 使用自備憑證 (`uran web cert`) 的，要看 Artifact 時另外執行一次 `uran web trust`
 
 ### Added
+- Artifact：Agent 把提案、報告、圖表做成頁面，在回覆放連結，點了在 Modal 看，右邊是同一段對話。見 [docs/web/artifacts.md](docs/web/artifacts.md)
+    - 在頁面上留言、選 Agent 列的方案，和輸入框的文字一次送出；改前改後的圖可以拖曳對照
+    - 左側導覽的「Artifacts」列出全部，等你選的也在「待辦」。對話中的 HTML 路徑也用它打開
+    - 頁面可以帶同資料夾的 CSS、JS、圖片與別頁，合計 16 MiB，含 figdoc 產生的頁面；連結固定指向送出時的那一版
+    - script 可以執行，但在另一個網域、不能連外，外部連結先問你。完整功能需要 Chrome 152 以上，其他瀏覽器只顯示靜態內容
+    - 開關：`web.artifacts`、`web.artifact_comments` (都預設開啟)
+- 專案網站：Agent 可以把容器內開發中的網站給你看 (`show_site`)，在同一個 Modal 操作、改網址、切換手機寬度，不必開轉送。Agent 讀得到你輸入的內容，只用測試帳號
+- 瀏覽器畫面的標註可以直接點選頁面上的元素，每個標記可以各寫一句話，一起放進輸入框
 - Agent 可以直接操作瀏覽器查資料 (`uran-browser`)：開網站、點選、輸入與讀內容，不必寫腳本。要先安裝 1.60 以上的 Playwright 元件，只連得到允許的網域。在 Agent 頁的「用瀏覽器查資料」關閉 (`agents.<名稱>.browse`)。見 [docs/web/chats.md](docs/web/chats.md#agent-用瀏覽器查資料)
     - 用的時候，對話裡出現「瀏覽器 Live」小卡片，有即時畫面與網址，點了在旁邊看大的；用完收成一行，列出開過的網址
     - 更新後會重新建置 agent image

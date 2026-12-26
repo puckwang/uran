@@ -798,12 +798,14 @@ export function Empty({ cols, rows, loading, error = null, onRetry, children }: 
  * (`.dialog-b` 與 `.dialog-f` 可以都在 <form> 裡：form 也是直向的 flex)。
  */
 /** `focus`：開啟時的焦點 (selector；省略為第一個輸入欄位)。`closeIcon`、`closeLabel`：右上角按鈕 (預設為 × 關閉；全畫面的編輯區為縮小) */
-export function Dialog({ open, title, onClose, children, wide = false, full = false, closeIcon = "x", closeLabel = "關閉", focus }: { open: boolean; title: string; onClose: () => void; children: ReactNode; focus?: string; wide?: boolean; full?: boolean; closeIcon?: IconName; closeLabel?: string }) {
+export function Dialog({ open, title, onClose, children, wide = false, full = false, closeIcon = "x", closeLabel = "關閉", focus, bare = false }: { /** 標題列由內容自己畫 */ bare?: boolean; open: boolean; title: string; onClose: () => void; children: ReactNode; focus?: string; wide?: boolean; full?: boolean; closeIcon?: IconName; closeLabel?: string }) {
   const ref = useRef<HTMLDialogElement>(null);
   // 開啟它的元素：關閉後焦點回到這裡 (還在畫面上、焦點沒有被移到別處時)
   const opener = useRef<HTMLElement | null>(null);
   // 瀏覽器自己關閉的次數 (連按兩次 Esc 時 cancel 擋不住)：呼叫端仍是 open (例如改過的內容先問) 就重新開啟
   const [closed, setClosed] = useState(0);
+  // 由這裡關閉、還沒收到 close 事件的次數：事件是非同步的，到的時候可能已經要再開啟
+  const own = useRef(0);
   const restore = () => {
     const el = opener.current;
     opener.current = null;
@@ -821,6 +823,7 @@ export function Dialog({ open, title, onClose, children, wide = false, full = fa
       d.querySelector<HTMLElement>(focus ?? ".dialog-h ~ * :is(input:not([type=hidden]), textarea, select)")?.focus();
     }
     if (!open && d.open) {
+      own.current += 1;
       d.close();
       placeToasts(d);
       restore();
@@ -845,7 +848,8 @@ export function Dialog({ open, title, onClose, children, wide = false, full = fa
         onClose();
       }}
       onClose={() => {
-        // open 改為 false 而關閉的，上面已處理。close 事件是非同步的：關閉後馬上又開啟時，事件到的時候對話框已重新開啟，不當成瀏覽器關閉
+        // open 改為 false 而關閉的，上面已處理
+        if (own.current > 0) return void (own.current -= 1);
         if (!open || ref.current?.open) return;
         if (ref.current) placeToasts(ref.current);
         onClose();
@@ -855,12 +859,14 @@ export function Dialog({ open, title, onClose, children, wide = false, full = fa
     >
       {open && (
         <>
-          <div className="dialog-h">
-            <h2>{title}</h2>
-            <button type="button" className="icon-btn" aria-label={closeLabel} title={closeLabel} onClick={onClose}>
-              <Icon name={closeIcon} />
-            </button>
-          </div>
+          {!bare && (
+            <div className="dialog-h">
+              <h2>{title}</h2>
+              <button type="button" className="icon-btn" aria-label={closeLabel} title={closeLabel} onClick={onClose}>
+                <Icon name={closeIcon} />
+              </button>
+            </div>
+          )}
           {children}
         </>
       )}

@@ -195,6 +195,7 @@
 - `GET /api/chats/file?id=&path=`：`{state, path, host_path, bytes, text, truncated, matches, app}`：檢視 Agent 提到的檔案；`path` 1–1024 bytes、單行、沒有看不見的字元，能不能讀由 core 判斷
 - `POST /api/chats/files` `{id, paths}`：`{there: (boolean | null)[]}`：路徑還在不在；`paths` 1–50 個，每個同上。回答的數量與詢問的不同時 502
 - `POST /api/chats/file-open` `{id, path, reveal}`：`{state, copy, matches}`：在主機上以固定的 App 開啟；`path` 同上
+- `GET /api/chats/artifacts?id=&artifact=`、`GET /api/chats/artifact?id=&version=&part=`、`POST /api/chats/artifact/open`、`/api/chats/browser…`：見[Artifact 與專案網站](../../../docs/web/artifacts.md#前端-api)與[對話](../../../docs/web/chats.md#前端-api)
 - `GET /api/chats/threads?id=`：`{threads: ChatView[], truncated}`：主對話的所有 Thread (含已封存的)，最近有活動的在前
 - `GET /api/chats/diff?id=&repo=：`{repos, diff, truncated, running}`：Agent 登記的 repo、`git diff` (遮蔽秘密，最多 2 MiB；超過時只留前面的完整行，`truncated` 為 `true`)、Environment 的容器是否在執行 (沒在執行時 `diff` 為空字串，不讀取)
 - **`POST /api/chats/start` `{agent, text, request?}` 或 `{agent, task_id, chat_id?}`**：`{id}`
@@ -258,7 +259,7 @@
 
 訊息的方向、格式與每行上限見 [docs/web/api.md](../../../docs/web/api.md#控制通道-core--titania)。訊息型別在 `proto` 的 `wire` 模組。titania 端的細節：
 
-- **init**：`{"init":{"user","password_hash","cert_pem","key_pem","port","hostname","idle_minutes","max_hours"}}`
+- **init**：`{"init":{"user","password_hash","cert_pem","key_pem","artifact_cert_pem","artifact_key_pem","port","hostname","idle_minutes","max_hours"}}`
     - `hostname` 省略時為 `localhost`；`idle_minutes`、`max_hours` 省略時為 30、12
     - Host 與 Origin 以 `<hostname>:<port>` 位元組完全相等比對
 - **init 不合格：關閉連線，不更新設定**：不是 argon2id 的 PHC 字串

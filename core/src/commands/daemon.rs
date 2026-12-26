@@ -685,6 +685,16 @@ pub struct Replaced {
 
 pub type ContainerExec = dyn Fn(&str, &[String]) -> Option<Vec<u8>> + Send + Sync;
 
+/// 在容器內執行固定的指令；失敗、逾時或輸出太長為 `None`
+pub(super) fn container_exec(e: crate::engine::Engine) -> Box<ContainerExec> {
+    Box::new(move |container: &str, argv: &[String]| {
+        let mut cmd = e.cli();
+        cmd.args(["exec", "-e", super::monitor::SAFE_PATH, container])
+            .args(argv);
+        crate::process::capture(&mut cmd, None, CHECKLIST_TIMEOUT, CHECKLIST_OUTPUT)
+    })
+}
+
 pub type RunningServices = dyn Fn() -> Option<Vec<String>> + Send + Sync;
 
 pub type SettingsKey = Option<(Option<std::time::SystemTime>, u64, u64)>;
@@ -4383,6 +4393,27 @@ fn act(store: &Store, env: &Env, mut req: Request) -> Result<Value> {
             };
             super::host_agents::servers::share(store, home, &cfg, &from, &**exec, req.args)
         }
+        // Artifact 與專案網站 (docs/web/artifacts.md)：只有 WebUI 對話的回合可以用
+        "show_artifact" | "show_site" => {
+            let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
+            let cfg = env.config();
+            let from = super::threads::Origin {
+                agent,
+                session: &req.session,
+                source: req.source.as_deref(),
+                host: None,
+            };
+            if req.op == "show_site" {
+                return super::artifacts::site(store, home, &cfg, &from, req.args);
+            }
+            let container = calling_container(env, &cfg, agent, req.source.as_deref(), "show_artifact")?;
+            let exec = env
+                .exec
+                .as_ref()
+                .ok_or_else(|| Error::new("container engine is not available"))?;
+            let at = (container.as_str(), &**exec);
+            super::artifacts::show(store, home, &cfg, &from, at, &env.secrets()?, req.args)
+        }
         "list_handoffs" => {
             let _: NoArgs = args(req.args)?;
             let cfg = env.config();
@@ -7986,6 +8017,7 @@ fn slow_request(line: &[u8]) -> Option<(bool, String)> {
             | "fetch_files"
             // 等另一台開好 port
             | "share_server"
+            | "show_artifact"
             // 等 Thread 的回合結束
             | "stop_thread"
             // 可能在容器內確認載入了 API key (Env::key_ok)
@@ -8488,14 +8520,7 @@ pub fn run(ctx: &Context) -> Result<()> {
         gitlab_cache: Default::default(),
         github_cache: Default::default(),
         replaced: Default::default(),
-        exec: ctx.engine().ok().cloned().map(|e| {
-            Arc::new(move |container: &str, argv: &[String]| {
-                let mut cmd = e.cli();
-                cmd.args(["exec", "-e", super::monitor::SAFE_PATH, container])
-                    .args(argv);
-                crate::process::capture(&mut cmd, None, CHECKLIST_TIMEOUT, CHECKLIST_OUTPUT)
-            }) as Arc<ContainerExec>
-        }),
+        exec: ctx.engine().ok().cloned().map(|e| Arc::from(container_exec(e))),
         sca: ctx.engine().ok().cloned().map(crate::sca::runner),
         services: ctx
             .engine()
@@ -9293,7 +9318,7 @@ fn stamped_settings(cfg: &crate::config::Config) -> Result<Vec<u8>> {
     }
     buf.extend_from_slice(super::agent::workspace_path(cfg)?.as_os_str().as_encoded_bytes());
     buf.push(0);
-    // web.chat_minutes、web.background_minutes、web.chat_images、web.suggest_replies、web.reply、web.agent_reply、web.relay_words、web.step_reminder 在每個回合開始或送出時讀取，web.self_wakes 在設定喚醒時讀取、web.watch_wakes_per_day 在喚醒前讀取、web.watch_pipelines 在查詢時讀取，不需要重啟 daemon：不列入
+    // web.chat_minutes、web.background_minutes、web.chat_images、web.suggest_replies、web.reply、web.agent_reply、web.artifacts、web.artifact_comments、web.relay_words、web.step_reminder 在每個回合開始或送出時讀取，web.self_wakes 在設定喚醒時讀取、web.watch_wakes_per_day 在喚醒前讀取、web.watch_pipelines 在查詢時讀取，不需要重啟 daemon：不列入
     let web = crate::config::WebConfig {
         chat_minutes: crate::config::DEFAULT_CHAT_MINUTES,
         background_minutes: crate::config::DEFAULT_BACKGROUND_MINUTES,
@@ -9304,6 +9329,8 @@ fn stamped_settings(cfg: &crate::config::Config) -> Result<Vec<u8>> {
         suggest_replies: true,
         reply: true,
         agent_reply: true,
+        artifacts: true,
+        artifact_comments: true,
         relay_words: true,
         step_reminder: true,
         // 只有畫面讀取
@@ -21226,6 +21253,8 @@ mod tests {
         chat.web.suggest_replies = false;
         chat.web.reply = false;
         chat.web.agent_reply = false;
+        chat.web.artifacts = false;
+        chat.web.artifact_comments = false;
         chat.web.relay_words = false;
         chat.web.step_reminder = false;
         chat.web.new_chat_agent = "nas:main".into();

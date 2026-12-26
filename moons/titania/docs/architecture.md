@@ -41,6 +41,7 @@ titania serve：uran-titania 容器，network_mode: none
 |---|---|
 | 1 | request target 為 origin-form，拒絕 absolute-form 與 authority-form |
 | 2 | `Host` 正好一個，等於 init 的 `<hostname>:<port>` |
+| | `Host` 等於 `uran-artifact.localhost:<port>` 時到此為止：只回 [Artifact 網域](../../../docs/web/artifacts.md#前端-api)的固定檔案，沒有 session 與 API |
 | | 沒有 `Upgrade`、`HTTP2-Settings` |
 | 3 | `Sec-Fetch-Site` |
 | 4 | 路徑白名單，未知的 API 路徑 404 |

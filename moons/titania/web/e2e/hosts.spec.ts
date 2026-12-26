@@ -564,8 +564,9 @@ test("在其他主機的對話：送訊息、附檔案、回答權限詢問都�
   await login(page);
   const local: string[] = [];
   page.on("request", (r) => {
-    const path = new URL(r.url()).pathname;
-    // 導覽與首頁照常讀這台的清單；讀某一個對話、寫入都不行
+    const { pathname: path, search } = new URL(r.url());
+    // 導覽、首頁與待辦照常讀這台的清單；讀某一個對話、寫入都不行
+    if (path + search === "/api/chats/artifacts?id=&artifact=") return;
     if (path.startsWith("/api/chats/") || (r.method() === "POST" && path !== "/api/stream" && !path.startsWith("/api/h/"))) local.push(`${r.method()} ${path}`);
   });
   await page.goto(`/#/h/build-box/chats/${main}`);

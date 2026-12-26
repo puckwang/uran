@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { activeWrites, canStream, reachable } from "../api/client";
+import { artifactDraftCount } from "../lib/artifactDraft";
 import { checkDue, useStale } from "../lib/build";
 import { dropStash, stashDrafts, stashOnReload } from "../lib/chatDrafts";
 import { hasOutgoing } from "../lib/outbox";
@@ -19,7 +20,7 @@ export function lossText(unsaved: number, kept: boolean, writes: number): string
 /** 重新整理會失去的項數。開著的對話框一定算 (填到一半的欄位、還沒回答的警告)，重新登入的除外 */
 function atRisk(): number {
   const dialog = document.querySelector("dialog[open]:not(.relogin)") !== null;
-  return Math.max(unsavedCount() + volatileCount(), dialog ? 1 : 0);
+  return Math.max(unsavedCount() + volatileCount() + artifactDraftCount(), dialog ? 1 : 0);
 }
 
 function reload(): void {

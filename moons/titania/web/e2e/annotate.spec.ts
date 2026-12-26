@@ -37,6 +37,7 @@ test("標註畫面：方框、箭頭、復原，加入對話後送出", async ({
   const tabs = [{ id: A, url: "http://localhost:3000/orders", title: "訂單" }];
   let url = "http://localhost:3000/orders";
   await page.route("**/api/chats/browser?*", (r) => r.fulfill({ json: { seq: 5, open: true, tabs: [{ ...tabs[0], url }], shown: A, picked: false, held: false, holdable: true, width: 1280, height: 800, data } }));
+  await page.route("**/api/chats/browser/elements", (r) => r.fulfill({ status: 409, json: { error: "the page did not report its elements" } }));
   await page.goto(`/#/chats/${id}`);
   await page.getByRole("button", { name: "對話操作" }).click();
   await page.getByRole("menuitemcheckbox", { name: "瀏覽器畫面" }).click();
@@ -87,7 +88,7 @@ test("標註畫面：方框、箭頭、復原，加入對話後送出", async ({
   const files = page.getByRole("list", { name: "要附加的檔案" });
   await expect(files).toContainText("browser.png");
   await expect(files.getByRole("listitem")).toHaveCount(1);
-  // 圖片含標記：方框的邊是紅色，框外不變
+  // 圖片含標記：方框的邊是洋紅，框外不變
   const color = await files.locator("img").evaluate(async (el: HTMLImageElement) => {
     await el.decode();
     const c = Object.assign(document.createElement("canvas"), { width: el.naturalWidth, height: el.naturalHeight });

@@ -38,6 +38,8 @@ use crate::error::{Error, Result};
 use crate::home::{self, Home};
 use crate::time;
 
+#[path = "artifacts.rs"]
+pub mod artifacts;
 #[path = "chats.rs"]
 pub mod chats;
 #[path = "checklists.rs"]

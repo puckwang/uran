@@ -2,7 +2,11 @@
 // 確定不存在的照原文，不能點 (lib/filesThere)。文字檔在旁邊的面板檢視 (components/FilePanel)；圖片、PDF 等以電腦上的 App 開。
 
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { FileView } from "../api/types";
+import type { ArtifactOpened, FileView } from "../api/types";
+import { announce } from "../lib/announce";
+import { problemText } from "../lib/artifact";
+import { useFeatures } from "../lib/features";
+import { ArtifactOpener } from "../lib/openArtifact";
 import { fileName, isBinary, lines, shortName, type FileRef } from "../lib/filePath";
 import { noteFile, recheckFiles, useFileGone } from "../lib/filesThere";
 import { openFile, type Opened } from "../lib/openFile";
@@ -38,6 +42,8 @@ export function FilePath({ file, all, children }: { file: FileRef; all: readonly
   const viewer = useContext(FileViewer);
   const host = useHost();
   const api = useHostApi();
+  const artifact = useContext(ArtifactOpener);
+  const pages = useFeatures().on("artifacts");
   const [tip, setTip] = useState(false);
   const [said, setSaid] = useState<Opened | null>(null);
   const [busy, setBusy] = useState(false);
@@ -57,7 +63,22 @@ export function FilePath({ file, all, children }: { file: FileRef; all: readonly
     );
   };
   const view = () => viewer.open({ host, chat, file });
+  /** 網頁當成 Artifact 打開 (檔案現在的內容)；打不開時照文字檔看 */
+  const page = async () => {
+    setBusy(true);
+    try {
+      const r = await api<ArtifactOpened>("/api/chats/artifact/open", { method: "POST", body: { id: chat, path: file.path } });
+      if (r.problem === null) return artifact?.({ host, chat, id: r.id, version: r.version });
+      if (r.problem !== "missing") announce({ error: `不能當成網頁打開：${problemText(r.problem)}` });
+    } catch {
+      // 舊版的主機沒有：看原始碼
+    } finally {
+      setBusy(false);
+    }
+    view();
+  };
   const click = async () => {
+    if (/\.html?$/i.test(file.path) && file.from === null && artifact !== null && pages) return busy ? undefined : page();
     // 手機與平板開不了電腦上的 App：在面板說明，可以複製路徑
     if (!isBinary(file.path) || isTouch()) return view();
     if (busy) return;

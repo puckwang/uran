@@ -6095,6 +6095,414 @@ button.ch-opt:disabled {
   height: auto;
 }
 
+/* 專案網站的網址：localhost: 固定，後面可以改 */
+.ch-browser-addr {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  min-width: 80px;
+  min-height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--input-line);
+  border-radius: var(--radius);
+  background: var(--input);
+}
+.ch-browser-addr:focus-within {
+  border-color: var(--pri);
+}
+.ch-browser-addr:has([aria-invalid]) {
+  border-color: var(--bad);
+}
+.ch-browser-addr input {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-overflow: ellipsis;
+}
+.ch-browser-h .seg {
+  flex: none;
+  flex-wrap: nowrap;
+  min-height: 26px;
+}
+.ch-browser-h .seg button {
+  min-height: 24px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+@media (max-width: 720px) {
+  .ch-browser-h {
+    flex-wrap: wrap;
+  }
+  .ch-browser-addr,
+  .ch-browser-h > .ch-browser-url {
+    flex-basis: 140px;
+  }
+}
+
+/* 看 Artifact、專案網站的 Modal (components/ArtifactModal) */
+.dialog:has(> .ar-m) {
+  padding: 0;
+}
+.ar-m {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ar-h {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px 10px 20px;
+  border-bottom: 1px solid var(--line);
+}
+.ar-h h2 {
+  min-width: 0;
+  margin-right: auto;
+  overflow: hidden;
+  font-size: 16px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ar-h > :not(h2) {
+  flex: none;
+}
+.ar-h .btn {
+  white-space: nowrap;
+}
+.ar-h .btn.on {
+  border-color: var(--pri);
+  background: var(--pri-bg);
+  color: var(--pri);
+}
+.ar-ver {
+  flex: none;
+  max-width: 150px;
+}
+.ar-b {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  /* 頁面至少留 360px (同 ArtifactModal 的 PAGE_MIN) */
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr) 0 min(var(--ar-chat-w, 440px), max(320px, calc(100% - 360px)));
+}
+.ar-b.one {
+  grid-template-columns: minmax(0, 1fr);
+}
+.ar-page,
+.ar-chat {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+:is(.ar-page, .ar-chat)[hidden] {
+  display: none;
+}
+.ar-page {
+  background: var(--surface2);
+}
+.ar-page > :is(.ar-note, .ar-lost, .ar-new, .empty) {
+  flex: none;
+  padding: 8px 20px;
+}
+.ar-page > .ch-browser {
+  flex: 1;
+  min-height: 0;
+  border: 0;
+}
+.ar-chat {
+  border-left: 1px solid var(--line);
+}
+.ar-chat > .ch-main {
+  flex: 1;
+}
+.ar-chat .ch-head {
+  padding: 8px 16px;
+}
+.ar-chat .ch-title {
+  font-size: 14px;
+  line-height: 22px;
+}
+.ar-seg {
+  flex: none;
+  margin: 8px 12px;
+}
+.ar-seg button {
+  flex: 1;
+}
+.ar-v {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ar-frame {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  background: #fff;
+}
+.ar-new {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 13px;
+}
+/* 寫一則留言：放在點的位置旁邊 */
+.ar-write {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(320px, calc(100% - 16px));
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: var(--menu-shadow);
+}
+.ar-write > .dim {
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ar-write textarea {
+  width: 100%;
+  padding: 6px 8px;
+  resize: none;
+}
+.ar-write-f {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ar-write-f .sp {
+  flex: 1;
+}
+/* 輸入框上方的選項與留言 */
+.ar-say {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line2);
+}
+.ar-opts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ar-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  max-width: 100%;
+  padding: 4px 12px;
+  border: 1px solid var(--input-line);
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.ar-opt:hover {
+  background: var(--row-hover);
+}
+.ar-opt.on {
+  border-color: var(--pri);
+  background: var(--pri-bg);
+}
+.ar-opt .icon {
+  flex: none;
+  color: var(--pri);
+}
+.ar-notes {
+  max-height: min(216px, 30vh);
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+.ar-notes li {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+}
+.ar-note-b {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 4px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.ar-note-b:hover {
+  background: var(--row-hover);
+}
+.ar-note-t {
+  min-width: 0;
+  display: grid;
+  overflow-wrap: anywhere;
+}
+.ar-note-t .dim {
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 顏色同頁面上的編號 (public/artifact/bridge.js) */
+.ar-n {
+  flex: none;
+  min-width: 20px;
+  border-radius: 10px;
+  background: #2f6feb;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 20px;
+  text-align: center;
+}
+.ar-url {
+  overflow-wrap: anywhere;
+}
+.cmp-send.say {
+  width: auto;
+  gap: 6px;
+  padding: 0 14px;
+  border-radius: 16px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+}
+.ar-chip {
+  font-weight: 600;
+}
+/* Artifacts 頁 */
+.af-name .linkbtn {
+  display: inline-flex;
+  margin-left: -4px;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.af-name > :is(.dim, .tag) {
+  margin-left: 8px;
+  font-size: 12px;
+  vertical-align: middle;
+}
+.af-when {
+  white-space: nowrap;
+}
+@media (max-width: 720px) {
+  .dialog.full:has(> .ar-m) {
+    width: 100vw;
+    max-width: none;
+    height: 100dvh;
+    max-height: none;
+    border: 0;
+    border-radius: 0;
+  }
+  .ar-h {
+    padding: 8px 8px 8px 12px;
+  }
+  .ar-chat {
+    border: 0;
+  }
+  .ar-page > :is(.ar-note, .ar-lost, .ar-new) {
+    padding: 8px 12px;
+  }
+  .ar-opt {
+    min-height: 40px;
+    border-radius: 20px;
+  }
+}
+.ar-note {
+  display: flex;
+  align-items: center;
+  margin: 0;
+  color: var(--dim);
+  font-size: 12px;
+}
+.ar-lost {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 0;
+}
+.ar-lost p {
+  display: flex;
+  align-items: center;
+  margin: 0;
+}
+
+/* 對話中的 Artifact、專案網站 */
+.ar-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  align-self: flex-start;
+  max-width: min(100%, 640px);
+  min-height: 40px;
+  margin-top: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.ar-card:hover {
+  background: var(--row-hover);
+}
+.ar-card-t {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ar-card .dim,
+.ar-card-o {
+  flex: none;
+}
+.ar-card-o {
+  color: var(--pri);
+}
+
 /* 標註畫面 (components/Annotate) */
 .an {
   flex: 1 1 auto;
@@ -6129,6 +6537,54 @@ button.ch-opt:disabled {
   border: 1px solid var(--line);
   cursor: crosshair;
   touch-action: none;
+}
+
+.an-notes {
+  flex: none;
+  display: grid;
+  gap: 6px;
+  max-height: 30%;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+.an-notes li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.an-notes input {
+  flex: 1;
+  min-width: 140px;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--input-line);
+  border-radius: var(--radius);
+  background: var(--input);
+  color: var(--fg);
+}
+/* 顏色同畫面上的標記 (lib/annotate 的 INK) */
+.an-n {
+  flex: none;
+  min-width: 22px;
+  border-radius: 11px;
+  background: #d6249f;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 22px;
+  text-align: center;
+}
+.an-label {
+  flex: 0 1 auto;
+  max-width: 40%;
+  overflow: hidden;
+  color: var(--dim);
+  font-family: var(--mono, monospace);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ch-tool {

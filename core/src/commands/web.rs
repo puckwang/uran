@@ -258,18 +258,17 @@ fn cert_cmd(
 }
 
 fn trust(ctx: &Context) -> Result<()> {
-    let custom = tls::custom_web(&ctx.home)?.is_some();
     let hostname = WebHost::parse(&ctx.cfg.web.hostname).map_err(|e| Error::new(format!("web.hostname: {e}")))?;
-    if custom {
-        println!("the WebUI uses your own certificate (uran web cert); uran's local CA is only for HTTPS forwards\n");
-    } else if !hostname.is_localhost() {
+    let t = tls::ensure_web(&ctx.home, &hostname)?;
+    if tls::custom_web(&ctx.home)?.is_some() || !hostname.is_localhost() {
         println!(
-            "web.hostname is {}: uran's local CA is only for HTTPS forwards; set a certificate with `uran web cert`\n",
-            hostname.as_str()
+            "the WebUI itself needs or uses your own certificate (uran web cert).\n\
+             artifacts are shown from https://{}:{}, which uses uran's local CA: trust it to see them.\n",
+            uran_web_proto::artifacts::ARTIFACT_HOST,
+            ctx.cfg.web.port
         );
     }
-    let ca = tls::web_ca(&ctx.home)?;
-    let ca = ca.display();
+    let ca = t.ca_path.display();
     println!(
         "uran's local CA for the WebUI and HTTPS forwards: {ca}\n\
          it can only sign certificates for `localhost` and `*.localhost` (name constraints).\n\
@@ -525,23 +524,17 @@ fn session(ctx: &Context, web: &Web, mask: &Masker) -> Result<()> {
     // 執行中可能換過密碼與登入的時限；帳號、port 與網域要重啟才會變
     let web = &refreshed(ctx, web)?;
     check_label(ctx)?;
-    // 自備憑證優先 (prepare 已確認不是 localhost、*.localhost 時一定有)；titania 再驗證 SAN 與私鑰配對
-    let custom = tls::custom_web(&ctx.home)?;
-    let (cert_pem, key_pem) = match custom.clone() {
+    // 自備憑證優先 (prepare 已確認不是 localhost、*.localhost 時一定有)；titania 再驗證 SAN 與私鑰配對。
+    // Artifact 的網域一律用本機 CA 的憑證
+    let local = tls::ensure_web(&ctx.home, &web.hostname)?;
+    let own = match tls::custom_web(&ctx.home)? {
         Some(pair) => pair,
-        None if web.hostname.is_localhost() => {
-            let t = tls::ensure_web(&ctx.home, &web.hostname)?;
-            (t.cert_pem, t.key_pem)
-        }
+        None if web.hostname.is_localhost() => (local.cert_pem.clone(), local.key_pem.clone()),
         None => return Err(Error::new("web.hostname needs a certificate (uran web cert)")),
     };
-    // 本機 CA 的憑證：快到期 (重新簽發的時間) 時結束這條通道，重新連線時以新的憑證 init
-    let renew_at = if custom.is_some() {
-        None
-    } else {
-        tls::web_renew_at_ms(&ctx.home)
-    };
-    let init = init_line(web, cert_pem, key_pem);
+    // 本機 CA 的憑證快到期 (重新簽發的時間) 時結束這條通道，重新連線時以新的憑證 init
+    let renew_at = tls::web_renew_at_ms(&ctx.home);
+    let init = init_line(web, own, (local.cert_pem, local.key_pem));
     let mut child = daemon::spawn_control(ctx, CONTAINER, PROGRAM)?;
     if !TITANIA.attach(child.id()) {
         // 開始連線之後設定換過：不以舊的設定連線
@@ -583,13 +576,16 @@ fn refreshed(ctx: &Context, web: &Web) -> Result<Web> {
     })
 }
 
-pub fn init_line(web: &Web, cert_pem: String, key_pem: String) -> String {
+/// `own` 是 `web.hostname` 的憑證與私鑰 (PEM)，`artifact` 是 Artifact 網域的
+pub fn init_line(web: &Web, own: (String, String), artifact: (String, String)) -> String {
     serde_json::to_string(&InitLine {
         init: Init {
             user: web.user.clone(),
             password_hash: web.password_hash.clone(),
-            cert_pem,
-            key_pem,
+            cert_pem: own.0,
+            key_pem: own.1,
+            artifact_cert_pem: artifact.0,
+            artifact_key_pem: artifact.1,
             port: web.port,
             hostname: web.hostname.clone(),
             idle_minutes: web.idle_minutes,
@@ -1086,14 +1082,8 @@ impl Masker {
     /// 編輯器顯示用：秘密的原文換成 `[secret]`、隱藏字元換成 `�`，保留 `\t`、`\r`、`\n`，不截斷 (檔案已有大小上限)。
     /// 存檔前以 [`Masker::check_edit`] 確認不會把遮蔽的結果寫回
     pub(super) fn editable(&self, s: &str) -> String {
-        let mut out = s.to_string();
-        let secrets = self.secrets.read().unwrap_or_else(|e| e.into_inner());
-        for secret in secrets.iter() {
-            if out.contains(secret.as_str()) {
-                out = out.replace(secret.as_str(), MASKED_SECRET);
-            }
-        }
-        out.chars()
+        self.redact(s)
+            .chars()
             .map(|c| {
                 if !matches!(c, '\n' | '\t' | '\r') && uran_web_proto::text::is_hidden(c) {
                     '\u{FFFD}'
@@ -1113,6 +1103,26 @@ impl Masker {
             ));
         }
         Ok(())
+    }
+
+    /// 含秘密的原文 (二進位檔)
+    pub(super) fn in_bytes(&self, body: &[u8]) -> bool {
+        let secrets = self.secrets.read().unwrap_or_else(|e| e.into_inner());
+        secrets
+            .iter()
+            .any(|s| !s.is_empty() && body.windows(s.len()).any(|w| w == s.as_bytes()))
+    }
+
+    /// 只把秘密換成遮蔽記號，其他字元不動、不截斷
+    pub(super) fn redact(&self, s: &str) -> String {
+        let mut out = s.to_string();
+        let secrets = self.secrets.read().unwrap_or_else(|e| e.into_inner());
+        for secret in secrets.iter() {
+            if out.contains(secret.as_str()) {
+                out = out.replace(secret.as_str(), MASKED_SECRET);
+            }
+        }
+        out
     }
 
     /// `prospero records --secrets-stdin` 的 stdin：一行 `{"secrets":[…]}` (先遮蔽再比對關鍵字)
@@ -1745,6 +1755,11 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ChatsBrowser(a) => super::browser_view::read(ctx, a),
         Op::ChatsBrowserHold(a) => super::browser_view::hold(ctx, actor, a),
         Op::ChatsBrowserInput(a) => super::browser_view::input(ctx, a),
+        Op::ChatsBrowserGo(a) => super::browser_view::go(a),
+        Op::ChatsBrowserElements(a) => super::browser_view::elements(a),
+        Op::ChatsArtifacts(a) => super::artifacts::list(ctx, a),
+        Op::ChatsArtifact(a) => super::artifacts::part(ctx, a),
+        Op::ChatsArtifactOpen(a) => super::artifacts::open(ctx, mask, actor, a),
         Op::ChatsThreads(a) => super::web_chats::threads(ctx, a),
         Op::ChatsStart(a) => super::once::by_user(ctx, a.request.as_ref(), "chats.start", a, || {
             super::web_chats::start(ctx, mask, actor, a)
@@ -2651,14 +2666,25 @@ mod tests {
             idle_minutes: 90,
             max_hours: 24,
         };
-        let line = init_line(&web, "CERT".into(), "KEY".into());
+        let own = ("CERT".into(), "KEY".into());
+        let line = init_line(&web, own, ("ARTIFACT".into(), "OTHER".into()));
         let parsed: InitLine = serde_json::from_str(&line).unwrap();
         assert_eq!(parsed.init.port, 1781);
         assert_eq!(parsed.init.hostname.as_str(), "uran.home.test");
         assert_eq!((parsed.init.idle_minutes, parsed.init.max_hours), (90, 24));
         assert_eq!(parsed.init.key_pem, "KEY");
+        assert_eq!(
+            (
+                parsed.init.artifact_cert_pem.as_str(),
+                parsed.init.artifact_key_pem.as_str()
+            ),
+            ("ARTIFACT", "OTHER")
+        );
         let dbg = format!("{:?}", parsed.init);
-        assert!(!dbg.contains("KEY") && !dbg.contains("argon2"), "{dbg}");
+        assert!(
+            !dbg.contains("KEY") && !dbg.contains("OTHER") && !dbg.contains("argon2"),
+            "{dbg}"
+        );
     }
 
     /// 編輯器：保留 tab、CRLF、不截斷；遮蔽過的檔案送回遮蔽記號時拒絕 (不把 `[secret]`、`�` 寫回)

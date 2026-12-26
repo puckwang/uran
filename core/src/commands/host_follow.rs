@@ -209,6 +209,8 @@ fn web_shared(own: &WebConfig, from: &WebConfig) -> WebConfig {
         suggest_replies: from.suggest_replies,
         reply: from.reply,
         agent_reply: from.agent_reply,
+        artifacts: from.artifacts,
+        artifact_comments: from.artifact_comments,
         relay_words: from.relay_words,
         step_reminder: from.step_reminder,
         ..own.clone()

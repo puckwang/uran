@@ -245,7 +245,7 @@ Agent 可以在一則訊息裡呼叫好幾個 tool。Claude Code 依 tool 決定
 | 你的文字 | 原文；[GitLab 參照](components.md#gitlab-參照)成為連結；[提到的 Thread](threads.md#對話頁)與[檔案路徑](#檔案)顯示為標籤；訊息下方有[回覆](#回覆某一則)與複製鈕 |
 | 主對話給 Thread 的一句、Thread 互傳的 | Markdown，同 Agent 的回覆，標出是誰傳的；其中引用你的話列為「引用你說的話」，維持原文 |
 | 系統通知 (喚醒回合的 Thread 狀態) | Thread 的為卡片：頭像、標題、Agent、主機、狀態 (等你回答、請求核准、待審查、回合結束、失敗) 與它說的話，超過 600 字元或 12 行時先收合；點標題在[側欄](#側欄)打開。之後 Agent 的回覆重新標出是誰。標題與 Agent 隨通知存下，讀不到那段 Thread 時仍看得到。不顯示 Thread 的 id 與給 Agent 的原文。其他通知置中 |
-| Agent 的文字 | 既有的 markdown 規則，見[資料驗證](validation.md)；另自動連結有 scheme 的 https 網址 (例如 GitLab 的 MR)；[GitLab 參照](components.md#gitlab-參照)成為連結；[提到的 Thread](threads.md#對話頁) 顯示為標籤；[檔案路徑](#檔案)顯示為標籤，可以打開與複製；訊息下方有[回覆](#回覆某一則)與複製鈕 (複製原文) |
+| Agent 的文字 | 既有的 markdown 規則，見[資料驗證](validation.md)；另自動連結有 scheme 的 https 網址 (例如 GitLab 的 MR)；[GitLab 參照](components.md#gitlab-參照)成為連結；[提到的 Thread](threads.md#對話頁) 顯示為標籤；[檔案路徑](#檔案)與 [Artifact 的連結](artifacts.md#連結)顯示為標籤，可以打開；訊息下方有[回覆](#回覆某一則)與複製鈕 (複製原文) |
 | Agent 只回一個表情，或 80 字以內的單行回覆以常用的反應表情結尾 (前面空一格，例如 `已改好 👍`；清單項目與表格列除外) | 表情標在你最後一則訊息上 (像按讚)；由通知開始的回合標在那個回合最後一張通知上。其餘文字照常顯示 |
 | 80 字以內，去掉表情後只剩「收到」「好的」「了解」「已完成」這類沒有資訊的短句 (可多行，表情在哪裡都算；❌、⚠️ 等除外) | 只標表情，不另外顯示一則 |
 | tool 呼叫 | 預設隱藏，只顯示執行中的一個；「⋯ → 顯示所有 tool 呼叫」或展開折疊列時顯示名稱、執行時間與輸入 (收合)；折疊列顯示合計，同時執行的不重複算。時間從呼叫到有結果，含等你允許 |
@@ -369,6 +369,8 @@ Agent 以 Read 或 MCP tool 讀到的圖片 (例如 Playwright 的截圖) 隨 to
 - 絕對路徑只認 `/workspace`、`/handoff`、`/uploads`、`/tmp` 之下的。路徑含空白、在程式碼區塊或指令裡時照原文。
 - 相對路徑依序在 Agent 的資料夾與它登記的 repo 找，都沒有時再找資料夾下一層的專案。找到好幾個時由你選。
 
+HTML 檔點了以 [Artifact 的 Modal](artifacts.md#modal) 打開，其他的在側欄[檢視](#檢視)。
+
 #### 還在不在
 
 - 確定不存在的路徑照原文，不能點，滑過時說明「找不到這個檔案」。
@@ -451,12 +453,14 @@ WebUI ──GET /api/chats/browser──▶ core ──exec -i──▶ browser-
 
 元件的 Chromium 由 `chromium-view.sh` 啟動，多開一個只聽容器內 `127.0.0.1`、隨機 port 的 DevTools 連線 (只在由 Playwright 啟動時；「轉送」的 port 清單不列)，見[已知風險](../security.md#已知風險)。同時最多看 4 段對話。
 
+[專案網站](artifacts.md#專案網站)用同一套畫面，但瀏覽器由 uran 啟動，與 Agent 的分開。
+
 ### 標註畫面
 
-按畫面上的「標註」，在當時的那一張圈出位置給 Agent 看。工具有方框、箭頭與畫筆，每個標記有編號，訊息裡可以直接說「1 這個按鈕」。
+按畫面上的「標註」，在當時的那一張指出位置給 Agent 看。工具有選元素、方框、箭頭與畫筆，每個標記有編號，可以各寫一句話。與專案網站共用，細節見[標註](artifacts.md#標註)。
 
 - Ctrl+Z (⌘Z) 或「復原」去掉最後一個標記；關閉就不保留。
-- 按「加入對話」後，圖片成為輸入框的[附加檔案](#附加檔案)，文字補上是哪一頁 (網址不含參數)。你補完要說的再送出。
+- 按「加入對話」後，圖片成為輸入框的[附加檔案](#附加檔案)，文字補上是哪一頁 (網址不含參數) 與每個標記的說明。你補完要說的再送出。
 - 圖片在瀏覽器產生，送出時才上傳。畫面裡的秘密不遮蔽。
 - 對話已封存時不能標註。
 
@@ -513,7 +517,7 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 | `GET /api/chats/events?id=&after=&before=` | `before` 空白：`after` 之後的事件，一次最多 200 筆、合計約 768 KiB (至少一筆)；還有更多時 `more`，以最後一筆的 `seq` 接著讀 |
 | | 有 `before`：`after` 之後、`before` 之前最新的事件，上限相同；前面還有時 `more`，以第一筆的 `seq` 當 `before` 往前讀 |
 | `POST /api/chats/start` | 開始：`{agent, text, files?, model?, effort?, request?}` (`model`、`effort` 省略為 Agent 的設定)，或 `{agent, task_id, chat_id?}`；回 `{id}` |
-| `POST /api/chats/send` | 下一句：`{id, text, files?, now?, request?, reply?}`，`text` 與 `files` 至少一個，`reply` 是[回覆的那一則](#回覆某一則)的 `seq`；回合進行中或等配額重置時排入 (最多 5 則)，見[回合進行中的訊息](#回合進行中的訊息) (等配額時接在續跑的固定訊息後面) |
+| `POST /api/chats/send` | 下一句：`{id, text, files?, now?, request?, reply?, artifact?}`，`text` 與 `files` 至少一個，`reply` 是[回覆的那一則](#回覆某一則)的 `seq`，`artifact` 見 [Artifact](artifacts.md#前端-api)；回合進行中或等配額重置時排入 (最多 5 則)，見[回合進行中的訊息](#回合進行中的訊息) (等配額時接在續跑的固定訊息後面) |
 | `POST /api/chats/resume_now` | 等配額重置的對話立即續跑：`{id}` (見[配額用完後續跑](../tasks.md#配額用完後續跑)) |
 | `POST /api/chats/resume_cancel` | 取消配額重置後的續跑：`{id}` |
 | `POST /api/chats/unqueue` | 取消排入：`{id, queue_id}` |
@@ -560,7 +564,7 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 
 ### op
 
-`chats.list`、`chats.events`、`chats.start`、`chats.send`、`chats.stop`、`chats.unqueue`、`chats.send_now`、`chats.commands`、`chats.upload`、`chats.upload_read`、`chats.close`、`chats.reopen`、`chats.rename`、`chats.model`、`chats.permit`、`chats.diff`、`chats.image`、`chats.file`、`chats.files`、`chats.file_open`、`chats.jobs`、`chats.job_log`、`chats.job_stop`、`chats.browser`、`chats.browser_hold`、`chats.browser_input`、`chats.threads`。`chats.start`、`chats.send` 與接手 (`chats.browser_hold`) 屬於放寬的操作。
+`chats.list`、`chats.events`、`chats.start`、`chats.send`、`chats.stop`、`chats.unqueue`、`chats.send_now`、`chats.commands`、`chats.upload`、`chats.upload_read`、`chats.close`、`chats.reopen`、`chats.rename`、`chats.model`、`chats.permit`、`chats.diff`、`chats.image`、`chats.file`、`chats.files`、`chats.file_open`、`chats.jobs`、`chats.job_log`、`chats.job_stop`、`chats.browser`、`chats.browser_hold`、`chats.browser_input`、`chats.threads`，另有 [Artifact 與專案網站的 op](artifacts.md#op)。`chats.start`、`chats.send` 與接手 (`chats.browser_hold`) 屬於放寬的操作。
 
 ### CLI
 
@@ -580,8 +584,8 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 | `chat`，`action: rename` | 對話 id、標題的 SHA-256 |
 | `chat`，`action: title`，`via: agent` | Agent 以 `set_title` 命名：對話 id、標題的 SHA-256 |
 | `chat`，`action: browser`，`via: agent` | Agent 以 `show_browser` 打開瀏覽器畫面：對話 id |
-| `chat`，`action: browser_hold` | 接手瀏覽器：對話 id |
-| `chat`，`action: browser_return`，沒有 `actor` | 交還，或自動交還：對話 id |
+| `chat`，`action: browser_hold` | 接手瀏覽器：對話 id、`site` (`true` 為專案網站) |
+| `chat`，`action: browser_return`，沒有 `actor` | 交還，或自動交還：對話 id、`site` |
 | `chat`，`action: permit` | 對話 id、`request_id`、tool 名稱、`allow`、`input_sha256` (完整輸入的 SHA-256，畫面顯示的同一個值)、`bind_sha256` (綁定 hash)；Agent 還沒問到就先允許的另記 `early: true` |
 | `chat`，`action: permit_expired` | 逾時視為拒絕的詢問：對話 id、tool 名稱、`input_sha256` |
 

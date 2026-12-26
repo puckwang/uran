@@ -9,7 +9,9 @@
 import { crc32, deflateSync } from "node:zlib";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { createServer as createTcp } from "node:net";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { usageRecord, usageSession, usageView } from "./usage.mjs";
@@ -17,6 +19,7 @@ import { usageRecord, usageSession, usageView } from "./usage.mjs";
 const PORT = Number(process.argv[2] ?? 4781);
 const OTHER_PORT = PORT + 1;
 const ORIGIN = `http://localhost:${PORT}`;
+const ARTIFACTS = `http://uran-artifact.localhost:${PORT}`;
 const DIST = resolve(fileURLToPath(new URL("../dist", import.meta.url)));
 const USER = "uran";
 const PASSWORD = "correct horse battery";
@@ -42,6 +45,7 @@ function csp(nonce) {
     "img-src 'self' data:",
     "font-src 'self'",
     "connect-src 'self'",
+    `frame-src ${ARTIFACTS}`,
     "manifest-src 'self'",
     "form-action 'self'",
     "frame-ancestors 'none'",
@@ -261,6 +265,8 @@ const CONFIG_DEFAULTS = {
   "web.chat_images": true,
   "web.suggest_replies": true,
   "web.reply": true,
+  "web.artifacts": true,
+  "web.artifact_comments": true,
   "web.agent_reply": true,
   "web.relay_words": true,
   "web.step_reminder": true,
@@ -561,6 +567,9 @@ const remoteView = (s) => ({
 });
 
 const state = {
+  artifacts: [],
+  artifactBodies: {},
+  site: null,
   /** 前端的 build id (`/__e2e/build` 換掉，模擬更新 uran) */
   build: "0123456789abcdef",
   /** 遠端控制的狀態 (`/__e2e/remote?state=` 換掉)；只在開著的 Agent 出現 */
@@ -1583,6 +1592,12 @@ async function chatsApi(path, method, url, req, res) {
   if (path === "/api/chats/browser" && method === "GET") {
     if (!chatOf(url.searchParams.get("id"))) return send(res, 409, { error: "no such chat" });
     const fresh = url.searchParams.get("after") !== "5";
+    const site = url.searchParams.get("site");
+    if (site) {
+      const at = state.site ??= { url: site, phone: false };
+      const tab = { id: "C".repeat(32), url: `http://localhost:${at.url}`, title: "專案" };
+      return send(res, 200, { seq: 5, open: true, tabs: [tab], shown: tab.id, picked: false, held: state.browserHeld, holdable: true, width: at.phone ? 390 : 1280, height: at.phone ? 844 : 800, data: fresh ? FRAME : null });
+    }
     const [A, B] = ["A".repeat(32), "B".repeat(32)];
     const tab = url.searchParams.get("tab");
     if (tab) state.browserTab = tab === "latest" ? null : tab;
@@ -1591,6 +1606,14 @@ async function chatsApi(path, method, url, req, res) {
       { id: B, url: "http://localhost:3000/cart", title: "購物車" },
     ];
     return send(res, 200, { seq: 5, open: true, tabs, shown: state.browserTab ?? A, picked: !!state.browserTab, held: state.browserHeld, holdable: true, width: 32, height: 20, data: fresh ? FRAME : null });
+  }
+  if (path === "/api/chats/artifacts" && method === "GET") {
+    const [chat, one] = [url.searchParams.get("id"), url.searchParams.get("artifact")];
+    return send(res, 200, { truncated: false, artifacts: state.artifacts.filter((a) => (!chat || a.chat === chat) && (!one || a.id === one)) });
+  }
+  if (path === "/api/chats/artifact" && method === "GET") {
+    const body = state.artifactBodies[`${url.searchParams.get("id")}/${url.searchParams.get("version")}`];
+    return send(res, 200, body === undefined ? { data: "", parts: 0 } : { data: Buffer.from(body).toString("base64"), parts: 1 });
   }
   if (path === "/api/chats/diff" && method === "GET") {
     const c = chatOf(url.searchParams.get("id"));
@@ -1644,7 +1667,17 @@ async function chatsApi(path, method, url, req, res) {
   }
   const c = chatOf(b.id);
   if (!c) return send(res, 409, { error: "no such chat" });
+  if (path === "/api/chats/artifact/open") {
+    if (b.path.endsWith("missing.html")) return send(res, 200, { id: "", version: 0, problem: "missing" });
+    if (b.path.endsWith("secret.html")) return send(res, 200, { id: "", version: 0, problem: "refused" });
+    const id = "a0000000-0000-4000-8000-0000000000ff";
+    if (!state.artifacts.some((a) => a.id === id)) putArtifact({ id, title: b.path.split("/").pop(), files: { [b.path.split("/").pop()]: `<h1>${b.path}</h1>` } });
+    return send(res, 200, { id, version: 1, problem: null });
+  }
   if (path === "/api/chats/send") {
+    for (const a of state.artifacts) {
+      if (a.waiting && (a.chat === b.id || a.id === b.artifact?.id)) Object.assign(a, { waiting: false, ...(a.id === b.artifact?.id ? { answer: b.artifact.choice ?? null } : {}) });
+    }
     if (b.reply !== undefined) {
       const e = c.events.find((x) => x.seq === b.reply);
       if (!e?.text) return send(res, 409, { error: "the message you are replying to is no longer in this chat" });
@@ -1673,6 +1706,12 @@ async function chatsApi(path, method, url, req, res) {
     state.browserHeld = b.hold;
     return send(res, 200, {});
   }
+  if (path === "/api/chats/browser/go") {
+    if (b.site !== undefined) state.site.url = b.site;
+    if (b.phone !== undefined) state.site.phone = b.phone;
+    return send(res, 200, {});
+  }
+  if (path === "/api/chats/browser/elements") return send(res, 200, { width: 1280, height: 800, elements: [{ x: 0, y: 0, w: 1280, h: 800, label: "body" }, { x: 960, y: 660, w: 200, h: 64, label: "button.primary「送出」" }] });
   if (path === "/api/chats/browser/input") {
     if (!state.browserHeld) return send(res, 409, { error: "take over the browser first" });
     return send(res, 200, {});
@@ -3393,9 +3432,49 @@ async function handleApi(req, res, url) {
   return send(res, 404, { error: "not found" });
 }
 
+/** 存一版 (格式同 core 的 commands/artifacts.rs)：`files` 為路徑 → 文字，圖片為 `{ base64 }` */
+function putArtifact({ id, files, labels = [], version = 1, ...view }) {
+  const list = Object.entries(files).map(([path, v]) => [path, typeof v === "string" ? Buffer.from(v) : Buffer.from(v.base64, "base64")]);
+  const body = Buffer.concat([Buffer.from(`${JSON.stringify({ files: list.map(([path, b]) => ({ path, bytes: b.length })), labels })}\n`), ...list.map(([, b]) => b)]);
+  const c = state.chats[0].view;
+  const old = state.artifacts.find((x) => x.id === id);
+  state.artifacts = [
+    { id, name: list[0][0].split("/").pop(), title: "頁面", kind: "html", chat: c.id, chat_title: c.title, agent: c.agent, main: null, options: [], recommended: null, waiting: false, answer: null, ...old, ...view, updated_ms: Date.now(), versions: [{ version, bytes: body.length, created_ms: Date.now() }, ...(old?.versions ?? [])] },
+    ...state.artifacts.filter((x) => x !== old),
+  ];
+  state.artifactBodies[`${id}/${version}`] = body;
+}
+
+/** Artifact 的網域 (titania 的 src/artifact.rs)：同樣的 header，沒有 Mermaid */
+function artifactHost(res, path) {
+  const shell = path === "/" ? `'unsafe-inline' data: ${ARTIFACTS}/lib/` : path === "/static" ? `${ARTIFACTS}/lib/` : null;
+  const file = /^\/lib\/(shell|bridge)\.js$/.exec(path)?.[1];
+  res.writeHead(shell || file ? 200 : path === "/probe" ? 204 : 404, {
+    "Content-Type": file ? TYPES[".js"] : TYPES[".html"],
+    "Cross-Origin-Resource-Policy": "cross-origin",
+    "Cross-Origin-Embedder-Policy": "require-corp",
+    "Access-Control-Allow-Origin": "*",
+    "Cache-Control": "no-store",
+    ...(shell && {
+      "Content-Security-Policy": `sandbox allow-scripts allow-downloads allow-modals; default-src 'none'; script-src ${shell}; connect-src ${ARTIFACTS}/probe ${ORIGIN}/probe; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; worker-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors ${ORIGIN}`,
+      ...(state.artifactOpen ? {} : { "Connection-Allowlist": "(response-origin)" }),
+    }),
+  });
+  res.end(shell ? `<!doctype html><meta charset="utf-8"><script src="${ARTIFACTS}/lib/shell.js" data-main="${ORIGIN}"></script>` : file ? readFileSync(join(DIST, `artifact/${file}.js`)) : "");
+}
+
+// 測試用：Artifact 想連的外部主機，只數有幾條連線
+let leaks = 0;
+createTcp((s) => (leaks++, s.destroy())).on("error", () => {}).listen(PORT + 9, "127.0.0.1");
+
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url ?? "/", ORIGIN);
+    if (req.headers.host === new URL(ARTIFACTS).host) return artifactHost(res, url.pathname);
+    if (url.pathname === "/probe") {
+      res.writeHead(204, { "Cross-Origin-Resource-Policy": "cross-origin", "Access-Control-Allow-Origin": "*" });
+      return res.end();
+    }
     if (url.pathname === "/healthz") return send(res, 200, {});
     // 測試用：查看收到的 CSP 回報
     if (url.pathname === "/__e2e/csp-reports") return send(res, 200, state.cspReports);
@@ -3683,6 +3762,10 @@ const server = createServer(async (req, res) => {
       state.browserTab = null;
       state.browserHeld = false;
       Object.assign(state, { jobs: [], jobsFail: false, jobStuck: 0 });
+      state.site = null;
+      state.artifacts = [];
+      state.artifactBodies = {};
+      state.artifactOpen = false;
       state.drafts = initialDrafts();
       state.schedules = initialSchedules();
       state.flows = initialFlows();
@@ -3780,6 +3863,34 @@ const server = createServer(async (req, res) => {
         { kind: "tool_use", tool: "mcp__uran__show_browser", input: "{}", tool_use_id: "b1" },
         { kind: "tool_result", text: '{"shown":true}', tool_use_id: "b1" },
       ]);
+      return send(res, 200, {});
+    }
+    if (url.pathname === "/__e2e/leaks") return send(res, 200, leaks);
+    // 測試用：不支援 Connection-Allowlist 的瀏覽器
+    if (url.pathname === "/__e2e/artifact-open") {
+      state.artifactOpen = true;
+      return send(res, 200, {});
+    }
+    // 測試用：Agent 在第一段對話寫了連結 (putArtifact 的欄位加上 `say`：回覆的文字)
+    if (url.pathname === "/__e2e/artifact" && req.method === "POST") {
+      const chunks = [];
+      for await (const x of req) chunks.push(x);
+      const { say, ...a } = JSON.parse(Buffer.concat(chunks).toString());
+      putArtifact(a);
+      if (say) chatPush(state.chats[0], [{ kind: "text", text: say }]);
+      return send(res, 200, {});
+    }
+    // 測試用：Agent 在第一段對話交出 Artifact (?version=) 或專案網站 (?site=)
+    if (url.pathname === "/__e2e/artifact") {
+      const [version, site] = [Number(url.searchParams.get("version") ?? 1), url.searchParams.get("site")];
+      const id = "a0000000-0000-4000-8000-000000000001";
+      if (!site) putArtifact({ id, title: "訂單報告", version, files: { "report.html": `<h1>訂單報告 ${version}</h1><button id="go" onclick="this.textContent='已試算'">試算</button>` } });
+      const c = state.chats[0];
+      chatPush(c, [
+        { kind: "tool_use", tool: site ? "mcp__uran__show_site" : "mcp__uran__show_artifact", input: "{}", tool_use_id: `a${version}${site ?? ""}` },
+        { kind: "tool_result", text: JSON.stringify(site ? { site } : { artifact: id, version, title: "訂單報告", name: "report.html", kind: "html" }), tool_use_id: `a${version}${site ?? ""}` },
+      ]);
+      c.view.turn += 1;
       return send(res, 200, {});
     }
     // 測試用：tool 結果帶圖片 (一張可顯示、一張已清除、一張太大) 的對話

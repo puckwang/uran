@@ -421,7 +421,7 @@ struct TitleArgs {
     title: String,
 }
 
-fn args<T: for<'de> Deserialize<'de>>(v: Value) -> Result<T> {
+pub(super) fn args<T: for<'de> Deserialize<'de>>(v: Value) -> Result<T> {
     serde_json::from_value(v).map_err(|e| Error::new(format!("invalid arguments: {e}")))
 }
 

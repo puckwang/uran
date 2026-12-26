@@ -23,6 +23,7 @@ import { AgentPage, Agents } from "./pages/Agents";
 import { RemoteChatPage } from "./pages/RemoteChat";
 import { Approvals } from "./pages/Approvals";
 import { ClaudeFilePage } from "./pages/ClaudeSettings";
+import { Artifacts } from "./pages/Artifacts";
 import { Audit } from "./pages/Audit";
 import { Chats } from "./pages/Chats";
 import { EnvironmentPage, Environments } from "./pages/Environments";
@@ -108,6 +109,8 @@ function PageIn({ route }: { route: Route }) {
       return <Lobby closed={route.closed ?? false} side={route.side ?? null} />;
     case "schedules":
       return <Schedules />;
+    case "artifacts":
+      return <Artifacts />;
     case "approvals":
       return <Approvals filter={route.filter} />;
     case "system":
