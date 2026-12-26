@@ -243,7 +243,7 @@ uran env remove frontend
     - 有風險的變更 (`hooks`、`permissions`、`env` 等，判定同 [`--edit-claude`](../claude-settings.md#uran-agent---edit-claude)) 要加 `--yes` 才套用；稽核 `review_apply` 的 `risky` 記下有哪些
 - `components <名稱> list [--check]`：[環境元件](../architecture.md#環境元件)：完整版本、digest、安裝時間；`--check` 另查有沒有更新
 - `components <名稱> add <種類>@<版本>… [--first] [--crates-io] [--allow-recent] --yes`：安裝並加入；要先 `uran start`
-    - 種類為 `node`、`python`、`rust`、`dotnet`
+    - 種類為 `node`、`python`、`rust`、`dotnet`、`playwright`
     - `--first`：排到最前面，成為同種的預設版本
     - `--crates-io`：有 Rust 時一併開放 `index.crates.io`、`static.crates.io`
     - `--allow-recent`：放行建立未滿 3 天的官方 image

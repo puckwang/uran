@@ -2473,8 +2473,6 @@ async function handleApi(req, res, url) {
     return send(res, 200, {
       uran: "0.1.0",
       claude_code: state.claudeUpdate.done ? "2.1.353" : "2.1.335",
-      playwright: "1.65.1",
-      chromium: null,
       agent_image_built_ms: Date.now() - 9 * 86400000,
       agent_image_stale_days: 9,
       claude_code_update: state.claudeUpdate.done ? null : "2.1.353",

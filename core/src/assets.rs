@@ -474,6 +474,11 @@ pub fn agent_path(slot: u32) -> String {
     )
 }
 
+/// Playwright 元件的瀏覽器所在 (`PLAYWRIGHT_BROWSERS_PATH`)
+pub fn browsers_path(slot: u32) -> String {
+    format!("/opt/env/e/{slot}/browsers")
+}
+
 /// Environment 的 agent 容器 (`default` 以外)：`compose.environments.yml`，每個 Environment 一個以 `extends` 沿用
 /// `agent` 的服務，換掉容器名稱、固定 IP 與 Environment 的 CLAUDE.md。一律寫出 (沒有其他 Environment 時沒有服務)
 pub const COMPOSE_ENVIRONMENTS: &str = "compose.environments.yml";
@@ -565,9 +570,10 @@ pub fn render_compose_environments_with(
             any = true;
             out.push_str(&format!(
                 "  {svc}:\n    extends: {{ file: compose.yml, service: agent }}\n    container_name: {container}\n    \
-                 networks:\n      agents:\n        ipv4_address: {ip}\n    environment:\n      PATH: {path}\n{depends}    \
+                 networks:\n      agents:\n        ipv4_address: {ip}\n    environment:\n      PATH: {path}\n      PLAYWRIGHT_BROWSERS_PATH: {browsers}\n{depends}    \
                  volumes:\n{volumes}",
                 path = agent_path(crate::agents::environment(&cfg.environments, name).map_or(0, |e| e.slot)),
+                browsers = browsers_path(crate::agents::environment(&cfg.environments, name).map_or(0, |e| e.slot)),
                 svc = crate::agents::service(name),
                 container = crate::agents::container(name),
                 ip = crate::agents::ip_of(&cfg.environments, name).unwrap_or_default(),

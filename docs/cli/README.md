@@ -111,7 +111,7 @@
     - [說明](agents.md#uran-env-secret)
 - `uran status`：容器狀態、開著的 session 數
     - portia 為 `unhealthy`：稽核寫不進去，套件請求全部拒絕；清出磁碟空間後自動恢復，否則 `uran down` 後 `uran start`
-    - agent image 的建置時間與 Claude Code、Playwright 版本與 Chromium build 編號
+    - agent image 的建置時間與 Claude Code 版本
     - 有設定時：`agent.apt_packages`、`agent.lsp`
     - npm 冷卻期
     - 使用者層級 Claude 設定的位置與掛載檢查：`mounted read-only` 或 `WARNING: …`
@@ -170,18 +170,18 @@
 
 ## `uran start --rebuild` 與 Claude Code 版本
 
-- **版本**：Claude Code 與 Playwright 為 `latest`，建置時從 npm 取得
-    - Chromium 隨 Playwright
+- **版本**：Claude Code 為 `latest`，建置時從 npm 取得
     - base image 以 digest 固定
     - 實際版本見 `uran status`
 - `--rebuild`：agent image 不用快取重建，並重建 default 與常駐 (`lifecycle = always`) 的 agent 容器
     - 其他執行中的 Environment 在下次開 session 或系統頁的「套用」時重建
     - 其他 image 缺少或過期才建置
+    - Playwright [元件](../architecture.md#環境元件)也換成最新的，其他元件不動
     - 有 session 時拒絕
     - 建置失敗時沿用舊 image 與容器
 - **舊 image**：成功後清除 uran 自己被取代的 image
     - base image、build cache 與其他 image 不動
-- **過舊提醒**：agent image 的 Playwright、Chromium 安裝超過 [`agent.image_max_age_days`](../configuration.md#agent-容器) 天時，`uran start`、`uran agent` 在 stderr 提醒
+- **過舊提醒**：agent image 的系統套件或 Playwright 元件安裝超過 [`agent.image_max_age_days`](../configuration.md#agent-容器) 天時，`uran start`、`uran agent` 在 stderr 提醒
 
 ## `uran update`
 

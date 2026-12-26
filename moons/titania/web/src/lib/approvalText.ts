@@ -173,7 +173,7 @@ const BY_AGENT: readonly Rule[] = [
       ...(global === undefined ? { fields: [{ label: "環境", value: env! }] } : { help: `會加到全域清單，沿用它的環境都能連線，包含 ${global}。` }),
       body: body("原因", why!),
     })),
-  rule(`asks to install (node|python|rust|dotnet)@([0-9.]+) from the official image in the ${NAME} environment \\(every agent there can use it\\); reason: (.*)`, (kind, version, env, why) =>
+  rule(`asks to install (node|python|rust|dotnet|playwright)@([0-9.]+) from the official image in the ${NAME} environment \\(every agent there can use it\\); reason: (.*)`, (kind, version, env, why) =>
     text(`安裝 ${kindLabel(kind!)} ${version}`, {
       help: "這個環境的所有 Agent 都能用。",
       fields: [{ label: "環境", value: env! }],

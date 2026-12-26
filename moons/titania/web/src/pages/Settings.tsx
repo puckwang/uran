@@ -1430,7 +1430,7 @@ function Version() {
         {!data && error !== null && <FormFailed error={error} onRetry={reload} />}
         <section className="fcard" aria-label="版本" hidden={!data && error !== null}>
           <h3>版本</h3>
-          {loading && !data && <FormSkeleton rows={5} />}
+          {loading && !data && <FormSkeleton rows={4} />}
           {(data || !loading) && (
             <>
             <FormRow label="uran" labelId="ver-uran">
@@ -1469,18 +1469,12 @@ function Version() {
               )}
               {!updating && failed && <BadText>上次更新失敗：{clean(errorText(failed) ?? failed)}。詳細在系統頁的 daemon log</BadText>}
             </FormRow>
-            <FormRow label="Playwright" labelId="ver-playwright">
-              {text(data?.playwright)}
-            </FormRow>
-            <FormRow label="Chromium" labelId="ver-chromium">
-              {text(data?.chromium)}
-            </FormRow>
             <FormRow label="Agent image" labelId="ver-image">
               <span className="frow-t">{built == null ? "—" : formatTime(new Date(built).toISOString(), false)}</span>
               {stale != null && (
                 <>
                   <span className="tag warn">建議重建</span>
-                  <InfoTip id="ver-image-tip" text={`Playwright、Chromium 已安裝 ${stale} 天。在終端機執行 ${REBUILD_CMD}，會一併更新 image 內的其他工具。`} />
+                  <InfoTip id="ver-image-tip" text={`系統套件或 Chromium 已安裝 ${stale} 天。在終端機執行 ${REBUILD_CMD}，兩者都會更新。`} />
                   <span className="mono dim">{REBUILD_CMD}</span>
                   <CopyButton text={REBUILD_CMD} label="重建的指令" />
                 </>

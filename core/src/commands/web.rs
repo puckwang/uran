@@ -1922,8 +1922,6 @@ fn version(ctx: &Context, mask: &Masker) -> OpResult {
             image_created_ms: None,
             image: None,
             claude_code: None,
-            playwright: None,
-            chromium: None,
         },
     };
     let cfg = load_cfg(ctx)?;
@@ -1934,15 +1932,14 @@ fn version(ctx: &Context, mask: &Masker) -> OpResult {
     let (updating, update_error) = super::update::progress(ctx, mask);
     to_value(VersionView {
         uran: env!("CARGO_PKG_VERSION").to_string(),
-        agent_image_stale_days: image
-            .as_ref()
-            .map(|i| i.tools_ms)
-            .or(v.image_created_ms)
-            .and_then(|c| services::stale_days(c, time::now_ms(), max_days)),
+        agent_image_stale_days: services::tools_ms(
+            ctx,
+            &cfg,
+            image.as_ref().map(|i| i.tools_ms).or(v.image_created_ms),
+        )
+        .and_then(|c| services::stale_days(c, time::now_ms(), max_days)),
         agent_image_built_ms: v.image_created_ms,
         claude_code: running.clone(),
-        playwright: v.playwright,
-        chromium: v.chromium,
         claude_code_update: new.claude_code.map(|(v, _)| v),
         claude_code_pending: image
             .map(|i| i.claude_code)
@@ -3706,8 +3703,6 @@ mod tests {
         assert_eq!(v["uran"], env!("CARGO_PKG_VERSION"));
         for k in [
             "claude_code",
-            "playwright",
-            "chromium",
             "agent_image_built_ms",
             "agent_image_stale_days",
             "claude_code_update",

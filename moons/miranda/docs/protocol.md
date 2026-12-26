@@ -184,7 +184,7 @@ core 沒連線 (daemon 重啟、更新) 時，`tools/call` 先等它重新連上
 | `request_package` | `ecosystem`：`npm`、`nuget`、`pypi` | `status: allowed`：已在白名單 | |
 | | `name`：1..=214 bytes | 或 `pending_approval` | |
 | | `reason`：1..=1000 字元 | Environment 關閉申請時為錯誤 | |
-| `request_component` | `component`：`node`、`python`、`rust`、`dotnet` | `status: installed`：這個 Environment 已有 | |
+| `request_component` | `component`：`node`、`python`、`rust`、`dotnet`、`playwright` | `status: installed`：這個 Environment 已有；`installing`、`failed`：在設定裡但還沒裝好 | |
 | | `version`：一到三段數字，以 `.` 分隔 | 或 `pending_approval` | |
 | | `reason`：1..=1000 字元 | Environment 關閉申請時為錯誤 | |
 | `approval_status` | `approval_id` | `status`：`pending`、`approved`、`denied`、`expired`、`used`；核准後 uran 還在套用時為 `pending` 並附 `note` | |

@@ -18,10 +18,10 @@ uran 只有一個 binary。compose、預設設定與各容器的原始碼都內�
 | 網站 | 用途 |
 |---|---|
 | `docker.io` | base image；選了[環境元件](architecture.md#環境元件)時另有 Node.js、Python、Rust 的官方 image |
+| `mcr.microsoft.com` | 選了 .NET、Playwright 的環境元件時的官方 image |
 | crates.io | 編譯衛星的 Rust 相依 |
 | Alpine、Ubuntu 套件庫 | 系統套件 |
-| `registry.npmjs.org` | Claude Code、Playwright、程式分析工具；啟用 WebUI 時另有前端的建置工具 |
-| `cdn.playwright.dev`，連不到時改用 `playwright.download.prss.microsoft.com` | Chromium |
+| `registry.npmjs.org` | Claude Code、程式分析工具；啟用 WebUI 時另有前端的建置工具 |
 | `api.nuget.org` | C# 的 language server，只在 `agent.lsp` 含 `csharp` 時 |
 
 ## 準備容器引擎
@@ -121,10 +121,10 @@ uran status
 - **設定**：`settings.toml` 自動遷移，原檔先備份
     - 會放寬權限的遷移要 `uran config migrate --yes` 才套用，見 [configuration.md](configuration.md#設定遷移)
 
-Claude Code 與 Playwright 不跟著 binary 升級：
+Claude Code 與環境元件不跟著 binary 升級：
 
 - **只更新 Claude Code**：`uran update claude`，見 [CLI](cli/README.md#uran-update)
-- **兩者與系統套件**：`uran start --rebuild`，見 [CLI](cli/README.md#uran-start---rebuild-與-claude-code-版本)
+- **Claude Code、系統套件與 Playwright 的 Chromium**：`uran start --rebuild`，見 [CLI](cli/README.md#uran-start---rebuild-與-claude-code-版本)
 
 uran 每天查一次新版並通知，`uran config set updates.check false` 關閉。
 

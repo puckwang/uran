@@ -258,7 +258,7 @@ const IMAGE_FILE: &str = "agent-image.toml";
 pub(super) struct Image {
     created_ms: i64,
     pub claude_code: String,
-    /// Playwright、Chromium 的安裝時間：只更新 Claude Code 時不變，過舊的提醒以它計算
+    /// 系統套件的安裝時間：只更新 Claude Code 時不變，過舊的提醒以它計算
     pub tools_ms: i64,
 }
 

@@ -89,7 +89,7 @@
 
 ## 顯示與操作
 
-- **待處理：`pending.list`**：agent image 過舊 (Playwright、Chromium 的安裝時間)
+- **待處理：`pending.list`**：agent image 的系統套件或 Playwright 元件過舊
     - Claude Code (`claude_code_update`)、uran (`uran_update`) 有新版：「查看」開版本頁；略過後，更新的版本會再列出
     - uran 已換成新版而執行中的還是舊版 (`uran_restart`)：「套用」開系統頁的[套用並重啟](README.md#重啟)；這時不列 `uran_update` 與 `start_needed`
     - 網路白名單有現在不允許的網域

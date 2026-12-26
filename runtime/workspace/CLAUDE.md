@@ -15,10 +15,10 @@
 - 計畫：3 步以上才列，用 TaskCreate 建立、TaskUpdate 改狀態 (沒有這兩個 tool 時才用 TodoWrite)。
 
 ## 環境
-- Ubuntu 24.04，使用者 `agent`，沒有 root。Python 用 venv (PEP 668)。Playwright Chromium 在 `/ms-playwright`，不要另外下載。
+- Ubuntu 24.04，使用者 `agent`，沒有 root。Python 用 venv (PEP 668)。image 只內建 Node.js 與 Python。
 - 對外只經 egress proxy，白名單依 Environment (`URAN_ENVIRONMENT`)；403 就回報需要哪個 host，不要繞過 (換工具、改 proxy、DNS、tunnel、鏡像)。
     - 白名單有 `host:port` 時，不支援 HTTP proxy 的程式用 `uran-connect --listen <本機 port> <host:port>` 轉接；`ssh` 直接用，不要自己產生或尋找私鑰。
-- 缺少 Node.js、Python、Rust、.NET SDK 的某個版本時用 `request_component {component, version, reason}` 申請，不要自行下載。已裝的依 repo 的版本檔 (`.nvmrc`、`.python-version`、`rust-toolchain.toml`、`global.json`) 自動選用。
+- 需要 Rust、.NET SDK、Playwright 的 Chromium，或 Node.js、Python 的其他版本時用 `request_component {component, version, reason}` 申請，不要自行下載 (含 `playwright install`)。Playwright 找不到瀏覽器時，申請與專案的 `playwright` 套件相同的版本。已裝的依 repo 的版本檔 (`.nvmrc`、`.python-version`、`rust-toolchain.toml`、`global.json`) 自動選用。
 - 套件來源是 `portia`，不要改 registry 或 index URL；install script 已預設停用，不要加 `--ignore-scripts` (會被拒絕)。被拒時用 `request_package {ecosystem, name, reason}` 或回報套件名稱。pip 顯示 `No matching distribution found` (`from versions: none`) 時多半也是被拒，不代表套件不存在；uran 會在輸出後附上原因與申請方式。
 - 回合結束後要繼續跑的程式用 `uran-bg start <名稱> [--cwd 目錄] -- <指令>` (`list`、`logs`、`stop`)；Bash 的背景程式會在回合結束時被結束。
 - 使用者要看你啟動的服務：`request_forward {port, reason}` (1024 以上)。

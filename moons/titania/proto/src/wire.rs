@@ -377,7 +377,7 @@ pub enum Op {
     /// 一次移除多個 (只重建一次 portia；有一筆不在清單就整批拒絕)
     PackagesRemove(PackagesRemove),
     SecretsStatus(Empty),
-    /// 版本：uran 與 agent image 內的 Claude Code、Playwright、Chromium，agent image 的建置時間
+    /// 版本：uran 與 agent image 內的 Claude Code，agent image 的建置時間
     Version(Empty),
     /// 設定頁：所有鍵的目前值、是否可改、是否有提案 (不含 Secret)
     ConfigGet(Empty),
@@ -1528,11 +1528,9 @@ pub struct VersionView {
     pub uran: String,
     /// 以下取自執行中的 agent 容器；容器沒在執行或格式不符時為 `None`
     pub claude_code: Option<String>,
-    pub playwright: Option<String>,
-    pub chromium: Option<String>,
     /// agent image 的建置時間 (epoch 毫秒)；image 不存在時為 `None`
     pub agent_image_built_ms: Option<i64>,
-    /// 超過 `agent.image_max_age_days` 時為Playwright、Chromium 已安裝的天數 (與 `uran start` 的提醒同一規則)
+    /// 超過 `agent.image_max_age_days` 時為系統套件或 Playwright 元件 (較早的) 已安裝的天數 (與 `uran start` 的提醒同一規則)
     pub agent_image_stale_days: Option<i64>,
     /// 有新版時的版本 (`updates.check` 關閉、還沒查到或已是最新時為 `None`)。Claude Code 與 agent image 內的比，
     /// 並受 `agent.npm_min_age_days` 限制

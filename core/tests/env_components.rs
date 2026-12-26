@@ -508,3 +508,254 @@ fn committing_an_installed_version_keeps_the_files() {
     assert!(fs::read_to_string(dir.join("bin/node")).unwrap().contains("first"));
     assert!(!s.root().join("t").join(format!("{key}.partial")).exists());
 }
+
+/// 只有 `.dynamic` 的最小 ELF (readelf 讀得懂)：依賴 `needed`
+fn elf(needed: &[&str]) -> Vec<u8> {
+    let mut strings = vec![0u8];
+    let mut dynamic: Vec<u64> = Vec::new();
+    for n in needed {
+        dynamic.extend([1, strings.len() as u64]);
+        strings.extend(n.bytes().chain([0]));
+    }
+    // 兩個 program header 之後是字串表，再來是 .dynamic；載入位址等於檔案位置
+    let at = 64 + 2 * 56u64;
+    let dyn_at = (at + strings.len() as u64).next_multiple_of(8);
+    dynamic.extend([5, at, 10, strings.len() as u64, 0, 0]);
+    let len = dynamic.len() as u64 * 8;
+    let mut out = b"\x7fELF\x02\x01\x01".to_vec();
+    out.resize(16, 0);
+    for (v, size) in [
+        (3u64, 2),
+        (62, 2),
+        (1, 4),
+        (0, 8),
+        (64, 8),
+        (0, 8),
+        (0, 4),
+        (64, 2),
+        (56, 2),
+        (2, 2),
+        (64, 2),
+        (0, 2),
+        (0, 2),
+    ] {
+        out.extend(&v.to_le_bytes()[..size]);
+    }
+    for (kind, from, size) in [(1u32, 0, dyn_at + len), (2, dyn_at, len)] {
+        out.extend(kind.to_le_bytes());
+        out.extend(4u32.to_le_bytes());
+        for v in [from, from, from, size, size, 8] {
+            out.extend(v.to_le_bytes());
+        }
+    }
+    out.extend(strings);
+    out.resize(dyn_at as usize, 0);
+    out.extend(dynamic.iter().flat_map(|v| v.to_le_bytes()));
+    out
+}
+
+/// 官方 Playwright image 的檔案；`chrome` 依賴 `needed`，`extra` 在打包前改內容
+fn browser_image(revision: &str, needed: &[&str], extra: impl Fn(&Path)) -> Vec<u8> {
+    let d = tempfile::tempdir().unwrap();
+    let put = |p: &str, data: &[u8]| {
+        let f = d.path().join(p);
+        fs::create_dir_all(f.parent().unwrap()).unwrap();
+        fs::write(&f, data).unwrap();
+        fs::set_permissions(&f, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let (chrome, shell) = (
+        format!("ms-playwright/chromium-{revision}/chrome-linux64"),
+        format!("ms-playwright/chromium_headless_shell-{revision}/chrome-headless-shell-linux64"),
+    );
+    put(&format!("{chrome}/chrome"), &elf(needed));
+    put(&format!("{chrome}/libvulkan.so.1"), &elf(&[]));
+    put(&format!("{shell}/chrome-headless-shell"), &elf(&["libc.so.6"]));
+    put("ms-playwright/firefox-1/firefox/firefox", b"x");
+    put("ms-playwright/webkit-1/pw_run.sh", b"x");
+    let lib = "x86_64-linux-gnu";
+    put(&format!("{lib}/libnss3.so"), &elf(&["libnspr4.so", "libc.so.6"]));
+    put(&format!("{lib}/libnspr4.so"), &elf(&[]));
+    put(&format!("{lib}/libsoftokn3.so"), &elf(&["libsqlite3.so.0"]));
+    put(&format!("{lib}/libsqlite3.so.0.8.6"), &elf(&[]));
+    symlink("libsqlite3.so.0.8.6", d.path().join(lib).join("libsqlite3.so.0")).unwrap();
+    put(&format!("{lib}/libc.so.6"), &elf(&[]));
+    put(&format!("{lib}/libunused.so"), &elf(&[]));
+    put(&format!("{lib}/gstreamer-1.0/plugin.so"), b"x");
+    put("fonts/truetype/a.ttf", b"x");
+    put("fonts/conf.d/README", b"x");
+    put("fontconfig/conf.avail/10-a.conf", b"<fontconfig/>");
+    symlink(
+        "../fontconfig/conf.avail/10-a.conf",
+        d.path().join("fonts/conf.d/10-a.conf"),
+    )
+    .unwrap();
+    extra(d.path());
+    let out = Command::new("tar")
+        .args(["-cf", "-", "-C"])
+        .arg(d.path())
+        .args(["ms-playwright", lib, "fonts", "fontconfig"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    out.stdout
+}
+
+fn install_browser(s: &Store, key: &str, tar: &[u8]) -> Output {
+    s.ok(&["begin", key], b"");
+    s.ok(&["extract", key], tar);
+    s.run(&["commit", key], b"")
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    v.sort();
+    v
+}
+
+/// Playwright：只留 Chromium、它用到的函式庫 (含 NSS 執行時載入的) 與字型；glibc 用 agent image 的
+#[test]
+fn playwright_keeps_only_what_chromium_needs() {
+    let s = Store::new();
+    let key = format!("playwright/1.66.1-{A}");
+    let o = install_browser(
+        &s,
+        &key,
+        &browser_image("1260", &["libnss3.so", "libvulkan.so.1", "libc.so.6"], |_| ()),
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let top = s.root().join("t").join(&key);
+    assert_eq!(names(&top), ["bin", "browsers", "fonts", "lib"]);
+    assert_eq!(
+        names(&top.join("browsers")),
+        ["chromium-1260", "chromium_headless_shell-1260"]
+    );
+    assert_eq!(
+        names(&top.join("lib")),
+        ["libnspr4.so", "libnss3.so", "libsoftokn3.so", "libsqlite3.so.0"]
+    );
+    assert_eq!(names(&top.join("fonts")), ["conf.d", "fonts.conf", "truetype"]);
+    assert_eq!(names(&top.join("fonts/conf.d")), ["10-a.conf"]);
+    let chrome = top.join("browsers/chromium-1260/chrome-linux64/chrome");
+    assert_eq!(fs::read_link(&chrome).unwrap(), Path::new("/opt/uran/chromium-view.sh"));
+    assert!(chrome.with_file_name("chrome.real").is_file());
+    for b in names(&top.join("browsers")) {
+        let marker = fs::metadata(top.join("browsers").join(b).join("DEPENDENCIES_VALIDATED")).unwrap();
+        assert!(marker.modified().unwrap() > std::time::SystemTime::now());
+    }
+
+    // 兩個版本的瀏覽器在同一個目錄，指令是版本選擇腳本
+    let old = format!("playwright/1.60.0-{B}");
+    assert!(
+        install_browser(&s, &old, &browser_image("1200", &[], |_| ()))
+            .status
+            .success()
+    );
+    s.ok(
+        &["render", "0"],
+        format!("playwright 1 1.66.1 {key}\nplaywright 1.60 1.60.0 {old}\n").as_bytes(),
+    );
+    let env = s.root().join("e/0");
+    assert_eq!(
+        names(&env.join("browsers")),
+        [
+            "chromium-1200",
+            "chromium-1260",
+            "chromium_headless_shell-1200",
+            "chromium_headless_shell-1260"
+        ]
+    );
+    assert!(env.join("browsers/chromium-1260/chrome-linux64/chrome.real").is_file());
+    let bin = s.use_shim("0");
+    assert_eq!(names(&bin), ["playwright"]);
+    let npx = s.dir.path().join("env/base/npx");
+    fs::write(&npx, says("npx")).unwrap();
+    fs::set_permissions(&npx, fs::Permissions::from_mode(0o755)).unwrap();
+    let o = Command::new(bin.join("playwright"))
+        .arg("--version")
+        .env("PATH", format!("{}:/usr/bin:/bin", npx.parent().unwrap().display()))
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout).trim(),
+        "npx --yes playwright@1.66.1 --version"
+    );
+    // 移除後沒有瀏覽器目錄
+    s.ok(&["render", "0"], b"");
+    assert!(!env.join("browsers").exists());
+}
+
+/// image 的內容不可信：函式庫的 symlink 指到外面、名稱含路徑、缺少檔案、瀏覽器是 symlink 時不安裝，
+/// 也不把外面的檔案複製進 volume
+#[test]
+fn playwright_refuses_an_image_that_points_elsewhere() {
+    let s = Store::new();
+    fs::write(s.dir.path().join("env/secret"), "secret").unwrap();
+    let secret = s.root().join("secret");
+    let swap = |p: &Path, to: &Path| {
+        fs::remove_file(p).unwrap();
+        symlink(to, p).unwrap();
+    };
+    type Edit<'a> = Box<dyn Fn(&Path) + 'a>;
+    let cases: [(&str, &[&str], Edit); 3] = [
+        ("missing library", &["libgone.so.1"], Box::new(|_| ())),
+        (
+            "library directory link",
+            &[],
+            Box::new(|d| {
+                fs::remove_dir_all(d.join("x86_64-linux-gnu")).unwrap();
+                symlink("/usr/lib/x86_64-linux-gnu", d.join("x86_64-linux-gnu")).unwrap();
+            }),
+        ),
+        (
+            "browser link",
+            &[],
+            Box::new(|d| {
+                swap(
+                    &d.join("ms-playwright/chromium-9/chrome-linux64/chrome"),
+                    Path::new("/bin/sh"),
+                )
+            }),
+        ),
+    ];
+    for (i, (what, needed, edit)) in cases.iter().enumerate() {
+        let key = format!("playwright/1.0.{i}-{A}");
+        let o = install_browser(&s, &key, &browser_image("9", needed, edit));
+        assert_eq!(o.status.code(), Some(1), "{what}");
+        assert!(!s.root().join("t").join(&key).exists(), "{what}");
+    }
+    // 函式庫 (含 NSS) 與字型設定的 symlink：不跟著複製 (有的 tar 會先把這種 symlink 存成一般檔案，所以只比對內容)
+    for (i, p) in [
+        "x86_64-linux-gnu/libnss3.so",
+        "x86_64-linux-gnu/libsoftokn3.so",
+        "fontconfig/conf.avail/10-a.conf",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let key = format!("playwright/2.0.{i}-{A}");
+        install_browser(
+            &s,
+            &key,
+            &browser_image("9", &["libnss3.so"], |d| swap(&d.join(p), &secret)),
+        );
+        let top = s.root().join("t").join(&key);
+        for f in ["lib/libnss3.so", "lib/libsoftokn3.so", "fonts/conf.d/10-a.conf"] {
+            assert_ne!(fs::read(top.join(f)).unwrap_or_default(), b"secret", "{p}: {f}");
+        }
+    }
+    // 名稱含路徑的依賴不處理
+    let key = format!("playwright/3.0.0-{A}");
+    let o = install_browser(
+        &s,
+        &key,
+        &browser_image("9", &["../../../secret", "/etc/passwd"], |_| ()),
+    );
+    assert!(o.status.success());
+    assert_eq!(
+        names(&s.root().join("t").join(&key).join("lib")),
+        ["libsoftokn3.so", "libsqlite3.so.0"]
+    );
+}

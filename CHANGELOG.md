@@ -7,6 +7,11 @@
 
 ## [Unreleased]
 
+### 升級注意
+- agent image 不再內建 .NET SDK 與 Playwright 的 Chromium，改為[環境元件](docs/architecture.md#環境元件)。現有的 Environment 自動加上 `dotnet@10.0` 與 `playwright@1`，升級後第一次 `uran start` 會重建 image，啟動後在背景下載它們 (約 1.4 GB)；下載完成前 Agent 用不到。不需要的在環境頁取消勾選
+- 之後新增的 Environment 不含這兩個，需要時在環境頁勾選，或由 Agent 申請
+- 瀏覽器不再放在 `/ms-playwright`：寫死這個路徑的腳本改用 `PLAYWRIGHT_BROWSERS_PATH`。有畫面 (headed) 模式用的 `xvfb` 也不再內建，要用時加到 `agent.apt_packages`
+
 ### Added
 - 系統頁多一種「拓樸」顯示：看每個容器連到哪裡，點了說明用途、為什麼要有它、網路能到哪裡。清單的說明也補上這些，含 SSH 簽章等之前沒有說明的容器
 - 對話標題列可以開關 Agent 的遠端控制，並看最近的遠端對話 (唯讀，先遮蔽秘密)；要接著聊在 Claude 開啟
@@ -15,12 +20,16 @@
 - 對話中每個 tool 呼叫顯示執行時間，折疊時顯示合計
 - 流程執行時，正在做的步驟有流動的外框
 - Agent 的頭像可以選 64 個表情符號
+- 環境元件可以選 Playwright (Chromium) 的版本，可同時裝多版，對應不同專案的 `playwright` 套件
 
 ### Changed
 - 對話的複製鈕移到訊息下方，一直看得到
 - 管理環境改用和 Agent 頁相同的左側選單，不再捲到不對的位置
 - 內建規則沒有勾選時，不顯示整批修改的操作
 - 新增流程的範本改成附小圖的卡片，流程的操作移到操作列，和其他頁一致
+- agent image 少了約 1.6 GB
+- 設定裡有、還沒安裝的環境元件由 uran 在背景安裝，環境頁顯示進度；`uran start --rebuild` 也更新 Playwright 的 Chromium
+- 版本頁與 `uran status` 不再列 Playwright、Chromium 的版本，改在環境頁看
 
 ### Fixed
 - `uran config set web.chat_images false` 會失敗，現在可以關閉

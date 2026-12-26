@@ -13,14 +13,17 @@ pub enum ComponentKind {
     Python,
     Rust,
     Dotnet,
+    /// 官方 Playwright image 的 Chromium (與它需要的函式庫、字型)
+    Playwright,
 }
 
 impl ComponentKind {
-    pub const ALL: [ComponentKind; 4] = [
+    pub const ALL: [ComponentKind; 5] = [
         ComponentKind::Node,
         ComponentKind::Python,
         ComponentKind::Rust,
         ComponentKind::Dotnet,
+        ComponentKind::Playwright,
     ];
 
     pub fn name(self) -> &'static str {
@@ -29,6 +32,7 @@ impl ComponentKind {
             ComponentKind::Python => "python",
             ComponentKind::Rust => "rust",
             ComponentKind::Dotnet => "dotnet",
+            ComponentKind::Playwright => "playwright",
         }
     }
 
@@ -51,7 +55,7 @@ impl Component {
     }
 
     pub fn new(kind: &str, version: &str) -> Result<Component, &'static str> {
-        let kind = ComponentKind::parse(kind).ok_or("the kind must be node, python, rust or dotnet")?;
+        let kind = ComponentKind::parse(kind).ok_or("the kind must be node, python, rust, dotnet or playwright")?;
         if !valid_component_version(version) {
             return Err("versions are one to three numbers separated by dots");
         }
@@ -100,7 +104,14 @@ mod tests {
 
     #[test]
     fn only_known_kinds_and_numeric_versions() {
-        for ok in ["node@26", "python@3.14", "rust@1.100.1", "dotnet@10.0", "node@0"] {
+        for ok in [
+            "node@26",
+            "python@3.14",
+            "rust@1.100.1",
+            "dotnet@10.0",
+            "playwright@1",
+            "node@0",
+        ] {
             assert_eq!(Component::parse(ok).unwrap().to_string(), ok);
         }
         for bad in [

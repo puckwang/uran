@@ -26,6 +26,7 @@ agent 容器內有兩種分析工具：LSP 讓 agent 查定義、引用與呼叫
 | `uran agent --edit-claude` 的編輯容器 | 無 |
 
 - 每種語言是一個 Claude Code plugin，放在 image 內，由 core 在開 session 時帶入。agent 改不到 plugin，也加不了其他語言。
+- `csharp` 要在 .NET 10 以上執行：Environment 沒有 `dotnet@10.0` 之類的[環境元件](architecture.md#環境元件)時不能用。
 - 設定了語言、image 卻還沒重建時，那個語言的 LSP tool 回報找不到 server，其他功能照常。
 
 ### 安全

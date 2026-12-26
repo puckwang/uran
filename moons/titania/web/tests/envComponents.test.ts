@@ -10,6 +10,8 @@ describe("環境元件", () => {
     expect(quickVersions("node", ["27.0.1", "27", "26.3.0", "26", "25", "24", "x"])).toEqual(["27", "26", "24"]);
     expect(quickVersions("dotnet", ["10.0.405", "10.0", "10", "9.0", "8.0"])).toEqual(["10.0", "9.0", "8.0"]);
     expect(quickVersions("rust", ["1.100", "1.99", "1.98"], 2)).toEqual(["1.100", "1.99"]);
+    // Playwright 的主版本 (跟著最新版) 排在最前面
+    expect(quickVersions("playwright", ["1.66.1", "1.66", "1.65", "1"])).toEqual(["1", "1.66", "1.65"]);
   });
   it("勾選、取消、設為預設", () => {
     expect(toggleComponent(["node@26"], "node@24")).toEqual(["node@26", "node@24"]);

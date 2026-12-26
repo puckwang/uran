@@ -115,8 +115,8 @@ pub struct AgentConfig {
     /// 開 session 時載入的 LSP 語言 ([`LSP_LANGUAGES`] 的子集合，docs/code-analysis.md)：建置 agent image 時只安裝這些
     /// language server。讀取時不檢查 (同 `apt_packages`)；存檔、建置前由 [`AgentConfig::lsp_arg`] 檢查
     pub lsp: Vec<String>,
-    /// agent image 建置時，Claude Code 與 Playwright (含 npm 相依) 只用發佈超過這麼多天的版本 (`npm install --before`)；
-    /// 0 為不冷卻。Chromium 版本隨 Playwright，一併冷卻
+    /// agent image 建置時，Claude Code (含 npm 相依) 只用發佈超過這麼多天的版本 (`npm install --before`)；
+    /// 0 為不冷卻
     pub npm_min_age_days: u32,
     /// Claude Code 的使用統計 (送到 Anthropic)：預設關閉 (容器的 `DISABLE_TELEMETRY=1`)。開啟時 `uran agent`
     /// 啟動 session 前移除這個變數 (依 feature gate 開放的功能，例如 Advisor，才能使用)；錯誤回報與自動更新仍關閉
