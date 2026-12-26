@@ -857,6 +857,47 @@ struct CreateMrArgs {
     description: String,
 }
 
+/// `branch_commits`：開 MR 時省略描述，core 用這個分支的 commit 訊息組成
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BranchCommitsArgs {
+    pub project_id: u64,
+    pub branch: String,
+    #[serde(default)]
+    pub target_branch: Option<String>,
+}
+
+/// `branch_commits` 最多回傳幾個 commit、每則訊息多長 (bytes)
+pub(crate) const MAX_BRANCH_COMMITS: usize = 50;
+const MAX_COMMIT_MESSAGE: usize = 8 * 1024;
+const MAX_COMMIT_TITLE: usize = 300;
+
+/// `branch_commits` 的比對對象：指定的或預設分支
+pub(crate) fn commit_range(a: &BranchCommitsArgs, default: Option<&str>) -> Result<String, String> {
+    let target = a
+        .target_branch
+        .as_deref()
+        .or(default)
+        .ok_or("project has no default branch")?;
+    if !git::valid_branch(target) || !git::valid_branch(&a.branch) {
+        return Err("invalid branch".into());
+    }
+    Ok(target.to_string())
+}
+
+/// `branch_commits` 的回應：由舊到新，`more` 為還有沒列出的。只有一個時為整則訊息，多個時只有標題
+pub(crate) fn commits_view(messages: Vec<String>, more: bool) -> Value {
+    let one = messages.len() == 1;
+    let messages: Vec<String> = messages
+        .iter()
+        .map(|m| match one {
+            true => clean(m, MAX_COMMIT_MESSAGE, false),
+            false => clean(m.trim().lines().next().unwrap_or(""), MAX_COMMIT_TITLE, true),
+        })
+        .collect();
+    json!({"messages": messages, "more": more})
+}
+
 /// 一次最多加或移除的 label 數
 pub const MAX_LABELS: usize = 20;
 /// label 名稱的字元數上限
@@ -2690,6 +2731,24 @@ impl Link {
                 let a = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
                 let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 self.push_branch(&r.gl, &r.cfg, a).await
+            }
+            "branch_commits" => {
+                let a: BranchCommitsArgs =
+                    serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
+                r.cfg.require(r.cfg.allow.create_mr, "create_mr")?;
+                let project = checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
+                let target = commit_range(&a, project.default_branch.as_deref())?;
+                // 多取一個：看得出還有沒有
+                let mut commits =
+                    r.gl.branch_commits(a.project_id, &target, &a.branch, MAX_BRANCH_COMMITS + 1)
+                        .await?;
+                let more = commits.len() > MAX_BRANCH_COMMITS;
+                commits.truncate(MAX_BRANCH_COMMITS);
+                Ok(commits_view(
+                    commits.into_iter().rev().map(|c| c.message).collect(),
+                    more,
+                ))
             }
             "create_mr" => {
                 let a: CreateMrArgs =

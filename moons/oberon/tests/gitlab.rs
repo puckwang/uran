@@ -7026,3 +7026,80 @@ async fn new_notes_count_only_other_people() {
     let v = call(&mut cw, &mut cr, &req(json!({"project_id": 7, "iid": 3, "count": 1}))).await;
     assert!(v["error"].as_str().unwrap_or_default().contains("is off"), "{v}");
 }
+
+/// `branch_commits`：由舊到新，超過上限時標示；只有一個時為整則訊息。範圍外的專案、壞的分支名稱、沒開 `create_mr` 都不讀
+#[tokio::test]
+async fn branch_commits_are_listed_oldest_first() {
+    let s = MockServer::start().await;
+    project7(&s).await;
+    let commits = |n: usize| -> Value {
+        (0..n)
+            .rev()
+            .map(|i| json!({"id": "a", "message": format!("c{i}\n\nbody")}))
+            .collect()
+    };
+    for (range, n) in [("main..uran/one", 1), ("dev..uran/two", 2), ("main..uran/many", 51)] {
+        Mock::given(method("GET"))
+            .and(path("/api/v4/projects/7/repository/commits"))
+            .and(wiremock::matchers::query_param("ref_name", range))
+            .respond_with(ok(commits(n)))
+            .mount(&s)
+            .await;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (mut w, mut r) = connect(&link, &s, cfg(&s.uri())).await;
+    let mut ask = async |args: Value| {
+        call(
+            &mut w,
+            &mut r,
+            &json!({"id": 2, "op": "branch_commits", "args": args}).to_string(),
+        )
+        .await
+    };
+    let v = ask(json!({"project_id": 7, "branch": "uran/one"})).await;
+    assert_eq!(v["result"], json!({"messages": ["c0\n\nbody"], "more": false}), "{v}");
+    let v = ask(json!({"project_id": 7, "branch": "uran/two", "target_branch": "dev"})).await;
+    assert_eq!(v["result"], json!({"messages": ["c0", "c1"], "more": false}), "{v}");
+    let v = ask(json!({"project_id": 7, "branch": "uran/many"})).await;
+    let list = v["result"]["messages"].as_array().unwrap();
+    assert_eq!(
+        (list.len(), &list[0], &list[49]),
+        (50, &json!("c1"), &json!("c50")),
+        "{v}"
+    );
+    assert_eq!(v["result"]["more"], true);
+
+    let before = s.received_requests().await.unwrap().len();
+    for bad in [
+        json!({"project_id": 8, "branch": "uran/one"}),
+        json!({"project_id": 7, "branch": "uran/one", "x": 1}),
+    ] {
+        assert_eq!(ask(bad.clone()).await["ok"], false, "{bad}");
+    }
+    for (branch, target) in [
+        ("a..b", "main"),
+        ("uran/one", "main..x"),
+        ("-x", "main"),
+        ("uran/one", "a b"),
+        ("", "main"),
+    ] {
+        let v = ask(json!({"project_id": 7, "branch": branch, "target_branch": target})).await;
+        assert!(v["error"].as_str().unwrap().contains("invalid branch"), "{v}");
+    }
+    let after = s.received_requests().await.unwrap();
+    assert!(after[before..].iter().all(|r| !r.url.path().ends_with("/commits")));
+
+    let mut c = cfg(&s.uri());
+    c.allow.create_mr = false;
+    let tmp = tempfile::tempdir().unwrap();
+    let link = self::link(tmp.path());
+    let (mut w, mut r) = connect(&link, &s, c).await;
+    let v = call(
+        &mut w,
+        &mut r,
+        r#"{"id":2,"op":"branch_commits","args":{"project_id":7,"branch":"uran/one"}}"#,
+    )
+    .await;
+    assert!(v["error"].as_str().unwrap().contains("create_mr is off"), "{v}");
+}

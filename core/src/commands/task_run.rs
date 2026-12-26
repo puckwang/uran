@@ -373,6 +373,7 @@ pub(super) fn start_turn_with(
             from: None,
             notice: lead,
             command: false,
+            light: false,
         },
     )?;
     Ok(Run {

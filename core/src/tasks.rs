@@ -648,6 +648,9 @@ fn create_private(path: &Path) -> Result<()> {
     }
 }
 
+/// 省略結果而結束的任務先存的文字：回合正常結束時由 [`Store::fill_result`] 換成最後一則回覆，失敗或被停止時留著
+pub const RESULT_OMITTED: &str = "沒有寫結果，請看對話";
+
 impl Store {
     /// 資料目錄的 Task List。
     /// 主機稽核開不了時拒絕 (每次狀態轉換都必須留下稽核，fail closed)。
@@ -1108,6 +1111,18 @@ impl Store {
         };
         self.event(id, agent, status.as_str())?;
         self.revoked_event("uran", revoked)
+    }
+
+    /// 這個回合 (`since_ms` 起) 省略結果而結束的任務：補上結果
+    pub fn fill_result(&self, id: i64, result: &str, since_ms: i64) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE tasks SET result = ?2 WHERE id = ?1 AND status IN ('done', 'failed') AND result = ?4
+                 AND updated_ms >= ?3",
+                params![id, result, since_ms, RESULT_OMITTED],
+            )
+            .map(drop)
+            .map_err(|e| self.db(e))
     }
 
     /// Thread 的任務 (`source = thread`) 時以 `why` 拒絕 (任務不存在時交給呼叫端的檢查)

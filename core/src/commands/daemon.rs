@@ -420,7 +420,9 @@ struct CreateMrArgs {
     #[serde(default)]
     target_branch: Option<String>,
     title: String,
-    description: String,
+    /// 省略時由這個分支的 commit 訊息組成 ([`mr_description`])
+    #[serde(default)]
+    description: Option<String>,
     /// 權限為「詢問」時，核准後重送帶上核准的 id
     #[serde(default)]
     approval_id: Option<i64>,
@@ -993,7 +995,9 @@ pub const SECRETS_UNREADABLE: &str = "a configured secret cannot be read on the 
 struct CompleteArgs {
     id: i64,
     status: String,
-    result: String,
+    /// 省略時為這個回合的最後一則回覆 ([`super::threads::turn_said`])
+    #[serde(default)]
+    result: Option<String>,
 }
 
 /// 讀一行 (不含換行)；EOF 為 `None`；超過 `limit` 為錯誤 (位元組照實回傳，UTF-8 由呼叫端檢查)。
@@ -1387,6 +1391,74 @@ fn safe_web_url(env: &Env, v: &Value) -> String {
         })
         .unwrap_or_default()
         .to_string()
+}
+
+/// 省略 `description` 時 MR 的描述：只有一個 commit 時為它的內文 (沒有內文時為標題)，多個時逐一列出標題
+fn mr_description(env: &Env, project_id: u64, path: &str, branch: &str, target: Option<&str>) -> Result<String> {
+    #[derive(Deserialize)]
+    struct Commits {
+        messages: Vec<String>,
+        more: bool,
+    }
+    let mut call = project_args(project_id, path, json!({"branch": branch}));
+    if let Some(t) = target {
+        call["target_branch"] = json!(t);
+    }
+    let out = link_for(env, project_id)?
+        .call("branch_commits", call, oberon::COMMENT_TIMEOUT)
+        .map_err(|e| {
+            Error::new(format!(
+                "could not read the commits of the branch ({e}); pass description"
+            ))
+        })?;
+    let c: Commits = serde_json::from_value(out)
+        .map_err(|_| Error::new("could not read the commits of the branch; pass description"))?;
+    let titles: Vec<&str> = c.messages.iter().filter_map(|m| m.trim().lines().next()).collect();
+    match (titles.as_slice(), c.more) {
+        ([], _) => Err(Error::new(
+            "description is required: the branch has no commits the target branch does not have",
+        )),
+        ([title], false) => {
+            let body = commit_body(
+                c.messages
+                    .iter()
+                    .find(|m| !m.trim().is_empty())
+                    .map_or("", |m| m.trim()),
+            );
+            Ok(if body.is_empty() { (*title).to_string() } else { body })
+        }
+        (list, more) => {
+            let mut out: Vec<String> = list.iter().map(|t| format!("- {t}")).collect();
+            if more {
+                out.insert(0, format!("只列出 {} 個 commit：\n", list.len()));
+            }
+            Ok(out.join("\n"))
+        }
+    }
+}
+
+/// commit 訊息的內文：去掉標題與最後一段的 trailer (`Co-Authored-By:`、`Signed-off-by:` 等，含 Email)
+fn commit_body(message: &str) -> String {
+    let trailer = |l: &str| {
+        l.split_once(": ")
+            .is_some_and(|(k, _)| k.contains('-') && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+    };
+    let body: Vec<&str> = message.lines().skip(1).collect();
+    let text = body.join("\n");
+    let text = text.trim();
+    match text.rsplit_once("\n\n") {
+        Some((rest, last)) if last.lines().all(trailer) => rest.trim_end().to_string(),
+        None if text.lines().all(trailer) => String::new(),
+        _ => text.to_string(),
+    }
+}
+
+/// 呼叫的回合所屬對話的任務 (Thread 或任務回合)；不是執行中的對話回合時為 `None`
+fn own_task(store: &Store, agent: &str, session: &str) -> Result<Option<i64>> {
+    let Some((chat, _)) = super::chat::live_turn(agent, session) else {
+        return Ok(None);
+    };
+    Ok(store.chat(&chat)?.and_then(|c| c.task_id))
 }
 
 /// 這個 agent claim 中的外部任務 (checkout、comment 只能用在自己的任務上)。
@@ -2627,10 +2699,20 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 "failed" => Status::Failed,
                 _ => return Err(Error::new("status must be done or failed")),
             };
-            if a.result.len() > MAX_RESULT {
-                return Err(Error::new(format!("result is larger than {MAX_RESULT} bytes")));
-            }
             let id = positive(a.id)?;
+            let result = match a.result {
+                Some(r) if r.len() > MAX_RESULT => {
+                    return Err(Error::new(format!("result is larger than {MAX_RESULT} bytes")));
+                }
+                Some(r) => r,
+                // 只有這段對話自己的任務在回合結束時補得上
+                None if own_task(store, agent, &req.session)? == Some(id) => crate::tasks::RESULT_OMITTED.into(),
+                None => {
+                    return Err(Error::new(
+                        "result is required: it can be omitted only for the task this chat or thread works on",
+                    ));
+                }
+            };
             // 工作中有人再 @bot 提新要求 (併入同一個任務)：沒看過就標 done，新要求會沒人處理。failed 不擋 (交給人)
             if status == Status::Done && store.get(id)?.is_some_and(|t| t.claimed_by.as_deref() == Some(agent)) {
                 let unseen = store.unseen_triggers(id, agent)?;
@@ -2640,7 +2722,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                     )));
                 }
             }
-            store.complete(id, agent, status, &a.result)?;
+            store.complete(id, agent, status, &result)?;
             notify_state(
                 store,
                 env,
@@ -3727,7 +3809,12 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 String::new()
             };
             const FOOTER: &str = "---\n由 uran agent 產生";
-            let clean = clean_with(env, &policy, &a.description)?;
+            // 自動組成的描述與 Agent 寫的一樣清洗、列在核准摘要；核准後分支又有新的 commit 時內容不同，要重新核准
+            let text = match a.description {
+                Some(d) => d,
+                None => mr_description(env, project_id, &path, &a.branch, a.target_branch.as_deref())?,
+            };
+            let clean = clean_with(env, &policy, &text)?;
             let description = if github {
                 check_sanitized_len(format!("{}\n\n{FOOTER}", clean.trim_end()))?
             } else {
@@ -16146,6 +16233,151 @@ mod tests {
         r["result"]["pending_approval"]
             .as_i64()
             .unwrap_or_else(|| panic!("{r}"))
+    }
+
+    /// 省略 `result` 只限自己這段對話的任務
+    #[test]
+    fn a_result_is_omitted_only_for_the_chats_own_task() {
+        let (_t, s) = store();
+        let (own, other) = (s.add("a", "", "test").unwrap(), s.add("b", "", "test").unwrap());
+        for t in [own, other] {
+            s.claim(t, "main").unwrap();
+        }
+        let id = super::super::chat::new_uuid().unwrap();
+        s.chat_create(&id, "main", "default", "web", None, "t").unwrap();
+        s.chat_set_task(&id, own).unwrap();
+        let env = Env::default();
+        let done = |session: &str, task: i64| {
+            let args = json!({"id": task, "status": "done"});
+            let line = json!({"id": 1, "op": "complete_task", "agent": "main", "session": session, "args": args});
+            let out = handle_line(&s, &env, line.to_string().as_bytes()).unwrap();
+            serde_json::from_str::<Value>(&out).unwrap()
+        };
+        super::super::chat::fake_turn_for_test("main", "aaaaaaaaaaaaaaaa", &id, "default");
+        assert!(
+            done("bbbbbbbbbbbbbbbb", own)["error"]
+                .as_str()
+                .unwrap()
+                .contains("result is required")
+        );
+        assert!(
+            done("aaaaaaaaaaaaaaaa", other)["error"]
+                .as_str()
+                .unwrap()
+                .contains("result is required")
+        );
+        assert_eq!(done("aaaaaaaaaaaaaaaa", own)["ok"], true);
+        // 回合沒有正常結束時也看得出沒寫
+        let result = |s: &Store| s.get(own).unwrap().unwrap().result;
+        assert_eq!(result(&s).as_deref(), Some(crate::tasks::RESULT_OMITTED));
+        s.fill_result(own, "late", crate::time::now_ms() + 1000).unwrap();
+        assert_eq!(
+            result(&s).as_deref(),
+            Some(crate::tasks::RESULT_OMITTED),
+            "another turn's"
+        );
+        s.fill_result(own, "all done", 0).unwrap();
+        s.fill_result(own, "again", 0).unwrap();
+        assert_eq!(result(&s).as_deref(), Some("all done"));
+    }
+
+    /// 省略 `description`：由分支的 commit 組成，同樣清洗、列在核准摘要；核准後 commit 變了要重新核准。
+    /// 繞過：commit 訊息裡的 quick action、mention、登記的秘密
+    #[test]
+    fn an_omitted_mr_description_comes_from_the_commits() {
+        let (_t, s) = store();
+        let id = mr_task(&s);
+        let calls = Arc::new(Mutex::new(vec![]));
+        let commits = Arc::new(Mutex::new(
+            json!({"messages": ["Fix login\n\nTokens expired early.\n\nSigned-off-by: A <a@b.c>"], "more": false}),
+        ));
+        let (c2, m2) = (calls.clone(), commits.clone());
+        let mut env = gitlab_env(Oberon::fake(move |op, args| {
+            c2.lock().unwrap().push((op.to_string(), args.clone()));
+            Ok(match op {
+                "branch_commits" => m2.lock().unwrap().clone(),
+                _ => json!({"iid": 9, "project_id": 7, "path": "g/p"}),
+            })
+        }));
+        s.event(id, "main", "push feat @7").unwrap();
+        let mr = |extra: Value| {
+            let mut v = json!({"id": id, "branch": "feat", "title": "t"});
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            v
+        };
+        assert_eq!(
+            call_op(&s, &env, "create_mr", mr(json!({"target_branch": "dev"})))["ok"],
+            true
+        );
+        assert_eq!(
+            sent_ops(&calls, "branch_commits")[0],
+            json!({"project_id": 7, "branch": "feat", "target_branch": "dev"})
+        );
+        let sent = |i: usize| {
+            sent_ops(&calls, "create_mr")[i]["description"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        assert!(
+            sent(0).contains("Tokens expired early.") && !sent(0).contains("a@b.c"),
+            "{}",
+            sent(0)
+        );
+        // 自己寫的不讀 commit
+        let r = call_op(&s, &env, "create_mr", mr(json!({"title": "u", "description": "mine"})));
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(sent_ops(&calls, "branch_commits").len(), 1);
+
+        env.gitlab.approval.create_mr = "ask".into();
+        *commits.lock().unwrap() = json!({"messages": ["/merge", "ping @all"], "more": true});
+        let ap = pending_of(&call_op(&s, &env, "create_mr", mr(json!({"title": "v"}))));
+        let summary = s.approval(ap).unwrap().unwrap().summary;
+        assert!(
+            summary.contains("只列出 2 個 commit") && !summary.contains("@all"),
+            "{summary}"
+        );
+        s.decide(ap, true).unwrap();
+        let again = mr(json!({"title": "v", "approval_id": ap}));
+        *commits.lock().unwrap() = json!({"messages": ["/merge", "ping @all", "one more"], "more": true});
+        assert_eq!(
+            call_op(&s, &env, "create_mr", again.clone())["ok"],
+            false,
+            "the commits changed"
+        );
+        *commits.lock().unwrap() = json!({"messages": ["/merge", "ping @all"], "more": true});
+        assert_eq!(call_op(&s, &env, "create_mr", again)["ok"], true);
+        assert!(!sent(2).lines().any(|l| l.trim_start().starts_with('/')), "{}", sent(2));
+
+        for (bad, why) in [
+            (json!({"messages": [], "more": false}), "description is required"),
+            (json!({"messages": [" "], "more": false}), "description is required"),
+            (json!({"messages": "x"}), "pass description"),
+        ] {
+            *commits.lock().unwrap() = bad;
+            let r = call_op(&s, &env, "create_mr", mr(json!({"title": "w"})));
+            assert!(r["error"].as_str().unwrap().contains(why), "{r}");
+        }
+        // 分支不是這個任務 push 的：不讀
+        let before = sent_ops(&calls, "branch_commits").len();
+        assert_eq!(
+            call_op(&s, &env, "create_mr", json!({"id": id, "branch": "main", "title": "t"}))["ok"],
+            false
+        );
+        assert_eq!(sent_ops(&calls, "branch_commits").len(), before);
+    }
+
+    #[test]
+    fn commit_bodies_lose_only_their_trailers() {
+        for (message, body) in [
+            ("t", ""),
+            ("t\n\nCo-Authored-By: A <a@b.c>\nClaude-Session: https://x", ""),
+            ("t\n\nwhy\n\nSigned-off-by: A <a@b.c>", "why"),
+            ("t\n\nwhy\n\n- a: b\n- c", "why\n\n- a: b\n- c"),
+            ("t\n\nNote: keep this", "Note: keep this"),
+        ] {
+            assert_eq!(commit_body(message), body, "{message:?}");
+        }
     }
 
     /// GitHub 的 clone、fetch、push、開 PR 只送給 oberon-github (GitLab 的連線一收到就失敗)；帶 repo 的路徑。

@@ -4705,7 +4705,7 @@ a.ov-plain:hover {
   font-size: 12px;
   color: var(--dim);
 }
-.ch-notice p {
+.ch-notice p:not(.md p) {
   margin: 0;
   white-space: pre-wrap;
   text-align: center;
@@ -4776,6 +4776,20 @@ a.ov-plain:hover {
   margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+/* Thread 的回覆：和 Agent 說的一樣大 */
+.ch-replied {
+  width: 100%;
+  min-width: 0;
+  color: var(--fg);
+}
+.ch-replied > * {
+  min-width: 0;
+  max-width: 100%;
+}
+.ch-replied > :not(.ch-wake, .ch-quiet),
+.ch-replied > .ch-quiet > div {
+  font-size: 14px;
 }
 .ch-wake:hover {
   background: var(--hover);

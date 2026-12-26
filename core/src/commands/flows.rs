@@ -398,6 +398,7 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, row: &RunRow, at: At) -> st
             prompt: prompt(row, &run, at, todo),
             task: None,
             untrusted: false,
+            light: false,
         },
     );
     match started {

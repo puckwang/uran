@@ -307,6 +307,8 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
   const out: Item[] = [];
   const openTools: { turn: number; id: string | undefined; item: Extract<Item, { kind: "tool" }> }[] = [];
   const openAsks: { turn: number; id: string | undefined; item: Extract<Item, { kind: "permit" }> }[] = [];
+  // 你沒說話的回合 (例如 Thread 通知喚醒的)：👍 不是回你之前說的那句
+  const said = new Set(events.filter((e) => e.kind === "user").map((e) => e.turn));
   for (const e of events) {
     switch (e.kind) {
       case "user":
@@ -318,7 +320,7 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
       case "text": {
         const { text, reaction: r } = cleaned(e);
         let user: Extract<Item, { kind: "user" }> | undefined;
-        for (let k = out.length - 1; k >= 0 && r !== null; k--) {
+        for (let k = out.length - 1; k >= 0 && r !== null && said.has(e.turn); k--) {
           const it = out[k]!;
           if (it.kind === "user") {
             user = it;
@@ -841,7 +843,7 @@ export type WakeState = "waiting" | "review" | "idle" | "failed" | "approval";
  * 排入後沒送出的一則為 `unsent` (整段原文，保留空行) */
 export type NoticeLine =
   | { kind: "unsent"; text: string }
-  | { kind: "thread"; id: string; state: WakeState }
+  | { kind: "thread"; id: string; state: WakeState; text?: string }
   | { kind: "peer"; id: string; text: string }
   | { kind: "schedule"; title: string }
   | { kind: "wake"; title: string }
@@ -852,7 +854,7 @@ export type NoticeLine =
 
 const WAKE_LINE = /^thread:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(waiting|review|idle|failed|approval)$/;
 
-/** 其他 Thread 送來的訊息：這一行之後以 `> ` 開頭的各行是訊息 (core 加上的，訊息不能偽造其他通知) */
+/** 其他 Thread 送來的訊息：這一行之後以 `> ` 開頭的各行是訊息 (core 加上的，訊息不能偽造其他通知)；Thread 通知之後的是它的回覆 */
 const PEER_LINE = /^peer:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 
 /** 排程與流程開始的回合、Agent 設的稍後喚醒到期、盯的 MR 有變動 (core/src/commands/schedules.rs 的 shown) */
@@ -876,8 +878,8 @@ export function noticeLines(text: string): NoticeLine[] {
       out.push({ kind: "peer", id: peer[1]!, text: "" });
       continue;
     }
-    if (open?.kind === "peer" && line.startsWith("> ")) {
-      open.text += `${open.text === "" ? "" : "\n"}${line.slice(2)}`;
+    if ((open?.kind === "peer" || open?.kind === "thread") && line.startsWith("> ")) {
+      open.text = open.text ? `${open.text}\n${line.slice(2)}` : line.slice(2);
       continue;
     }
     const m = WAKE_LINE.exec(line);

@@ -364,6 +364,7 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, s: &Schedule) -> std::resul
             prompt: run_prompt(s),
             task: None,
             untrusted: false,
+            light: false,
         },
     );
     match started {

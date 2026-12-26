@@ -53,6 +53,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - 未指派的依 `claim` 權限：允許直接 claim，詢問時核准，拒絕時錯誤；不受信任的一律核准
 - `complete_task`：完成自己 claim 的任務：`done`、`failed`
     - 有沒看過的 `new_triggers` 時拒絕 `done` (先 `checkout` 或 `fetch_discussion`)；`failed` 不擋
+    - `result` 可以省略：回合正常結束時，以最後一則回覆 (≤ 4000 字元) 為結果；回合失敗或被停止時，結果為「沒有寫結果，請看對話」。只限這段對話或 Thread 自己的任務，其他任務要寫
 - `ask_human`：缺少只有你知道的資訊時提問，≤ 4000 字元
     - 任務回到佇列，保留給同一個 agent
     - Thread 的任務拒絕：任務跟著 Thread，要問你時以 `report` 回報 `blocked` 給主對話
@@ -124,15 +125,16 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
 
 指揮用的 tool (`spawn_thread`、`message_thread`、`stop_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只給開了[指揮](web/modes.md)的 Agent：沒開時 core 拒絕，miranda 的 `tools/list` 也不列 (問不到 core 時不列)。`report`、`set_title` 照列。
 
-- `spawn_thread`：`{agent, text, title?, target?, model?, effort?}` 開一段 Thread (`title` 是給你看的短標題，1–60 字元；沒有時用 `text` 的第一行)，Agent 是自己、在 [`coordinates`](configuration.md#agents名稱) 內或 `coordinates = ["*"]`
-    - `text` 1 到 64 KiB；回 `thread_id`、`task_id`
+- `spawn_thread`：`{agent, text?, quote?, title?, target?, model?, effort?}` 開一段 Thread (`title` 是給你看的短標題，1–60 字元；沒有時用 `text` 的第一行，沒有 `text` 時用原文的)，Agent 是自己、在 [`coordinates`](configuration.md#agents名稱) 內或 `coordinates = ["*"]`
+    - `text` 與 `quote` 至少一個，合計 64 KiB；回 `thread_id`、`task_id`、`quoted` (引用了哪幾則的開頭)
+    - `quote`：把[使用者的原文](web/threads.md#轉給-thread-的原文)轉給 Thread，每則只寫開頭幾個字 (最多 8 則、各 200 字元)，內容由 core 複製
     - 開關：`modes` 含 `coordinate`
     - **任務**：每段 Thread 都有一個任務，由那段 Thread 的 Agent claim，見 [Thread 的任務](web/threads.md#任務)
         - `target`：`group/proj!12` 為 MR、`group/proj#3` 為 Issue，照[由既有的 MR 或 Issue 建立任務](web/screens.md#任務)的規則 (範圍、排除、建立者信任、`allow_untrusted_creators`、類型開關、觸發者限制)；不能用時拒絕，不開 Thread
         - 省略 `target`：自訂任務，標題是 Thread 的標題
     - `model`：規則同 Agent 的 [`model`](configuration.md#agents名稱)；`effort`：`low`、`medium`、`high`、`xhigh`、`max`。省略時用 Thread Agent 的設定；存在 Thread 上，之後的每個回合都沿用
-    - 說明要主對話盡量把彼此獨立的工作交給 Thread，自己只做小的步驟；Thread 的提示寫明它的任務編號，要它動手前以 TaskCreate 列 3–8 項、做完一項就 TaskUpdate (WebUI 顯示[計畫](web/chats.md#計畫))
-- `message_thread`：`{thread_id, text}` 送一句給 Thread：回合已結束時開始下一個回合，進行中時它[做完目前這一步就收到](web/chats.md#回合進行中的訊息)
+    - 說明要主對話盡量把彼此獨立的工作交給 Thread，自己只做小的步驟；Thread 的提示寫明它的任務編號，3 步以上的工作要它先以 TaskCreate 列出、做完一項就 TaskUpdate (WebUI 顯示[計畫](web/chats.md#計畫))
+- `message_thread`：`{thread_id, text?, quote?}` 送一句給 Thread (`quote` 同 `spawn_thread`)：回合已結束時開始下一個回合，進行中時它[做完目前這一步就收到](web/chats.md#回合進行中的訊息)
 - `stop_thread`：`{thread_id}` [停止](web/threads.md#停止)自己開的 Thread 進行中的回合，或取消還沒開始的一句，主對話排入還沒送達的訊息一併取消；對話與任務保留
     - 最多等 10 秒，回傳 `state` (`stopping` 為還沒結束) 與 `stopped` (`false` 為回合剛好自己結束)
 - `read_thread`：`{thread_id, view?, before?, step?}` 狀態、`report` 與[執行歷程](web/threads.md#看執行歷程)；可以讀下層的任何一層。自己開的 Thread 正在等可以代答的權限詢問時另有 `prompt` (`request_id` 與輸入；輸入超過 8 KiB 時為 `null`，完整內容在通知裡)
@@ -141,7 +143,8 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
     - `step`：單一步驟的輸入與結果 (各 ≤ 8000 字元)，不和 `view`、`before` 一起用
 - `list_threads`：`{tree?}` 這段主對話的 Thread；`tree: true` 含下層的下層；太多時省略較舊的並標 `truncated`
 - `close_thread`：`{thread_id}` 封存回合已結束的 Thread (它的任務跟著結束，下層的 Thread 一併封存)
-- `report`：`{status, summary}` Thread 回報給主對話；`status` 為 `review_ready`、`blocked`、`note`，`summary` ≤ 4000 字元
+- `report`：`{status, summary?}` Thread 回報給主對話；`status` 為 `review_ready`、`blocked`、`note`，`summary` ≤ 4000 字元
+    - 省略 `summary` 時，回合正常結束後以最後一則回覆為摘要；處理過不受信任任務的 Thread 不能省略
     - 只有 Thread 能用；`review_ready` 在回合正常結束時讓 Thread 進入待審查
 - `approve_request`：`{approval_id 或 request_id, approve}` 主對話[代你決定](web/threads.md#代你核准)自己開的 Thread 的核准 (`approval_id`) 或權限詢問 (`request_id`)；Thread 要開了 `approve_nested` 才能用
     - Thread 請求的核准在 [`approves`](configuration.md#agents名稱) 內時，主對話被喚醒並收到 id 與完整的內容 (標為 Thread 寫的資料)
@@ -298,6 +301,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
         - 別人的既有分支 (含別人開的 MR 的來源分支)：`gitlab.push_foreign = ask` 時每次
         - 核准綁定 commit，只推核准時的 commit
 - `create_mr`：從這個任務 push 過的分支開 MR (GitHub 為 PR)
+    - 省略 `description` 時由 core 以分支的 commit 組成：只有一個 commit 時為它的內文 (去掉最後的 trailer)，多個時列出標題 (最多 50 個)。清洗與核准同自己寫的；核准後又 push 了新的 commit 使描述改變時，要重新核准
     - 標題最多 255 個字元 (GitLab 的上限)，清洗後超過時拒絕
     - 標題中不允許的 mention、跨專案引用的符號與開頭的 `/指令` 換成全形，見 [`gitlab.comment_filters`](gitlab/configuration.md)
     - agent 不能 merge

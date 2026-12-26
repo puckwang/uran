@@ -870,7 +870,8 @@ fn github_repos_flow_from_core_through_oberon_github() {
     let pushed = mcp.tool("main", "push", with(&push, again)).unwrap();
     assert_eq!(sh(&bare, &["rev-parse", "refs/heads/uran/two"]), head);
     let id = pushed["id"].as_i64().expect("task id");
-    let create = json!({"id": id, "branch": "uran/two", "title": "Add a file", "description": "d"});
+    // 省略描述：由分支的 commit 組成 (比對 API)
+    let create = json!({"id": id, "branch": "uran/two", "title": "Add a file"});
     let ap = ask(mcp, "create_mr", &create);
     assert!(opened("acme/open").is_none(), "nothing is posted before approval");
     cli(&["approval", "approve", &ap.to_string()]);
@@ -1535,7 +1536,8 @@ fn gitlab_tasks_flow_from_oberon_through_core_and_miranda() {
     mcp.tool(
         "main",
         "create_mr",
-        json!({"id": cid, "branch": "uran/clone-1", "title": "Add notes", "description": "d"}),
+        // 省略描述：由分支的 commit 組成
+        json!({"id": cid, "branch": "uran/clone-1", "title": "Notes"}),
     )
     .unwrap();
     mcp.tool(
