@@ -985,13 +985,17 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let f = saved();
-        crate::secrets::set(&f.ctx.home, "github", "ghp_abcdefghijklmnop").unwrap();
+        crate::secrets::set(&f.ctx.home, "claude-oauth-token", "sk-abcdefghijklmnop").unwrap();
         exportable(&f.ctx, "read the file first").unwrap();
-        assert!(exportable(&f.ctx, "use ghp_abcdefghijklmnop").is_err());
-        let p = crate::secrets::path(&f.ctx.home, "github").unwrap();
+        assert!(exportable(&f.ctx, "use sk-abcdefghijklmnop").is_err());
+        let p = crate::secrets::path(&f.ctx.home, "claude-oauth-token").unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
         let e = exportable(&f.ctx, "read the file first").unwrap_err();
-        assert!(e.0.contains("github") && e.0.contains("cannot be read"), "{}", e.0);
+        assert!(
+            e.0.contains("claude-oauth-token") && e.0.contains("cannot be read"),
+            "{}",
+            e.0
+        );
     }
 
     #[test]

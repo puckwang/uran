@@ -3,15 +3,12 @@
 set -euo pipefail
 
 # compose 會把未填的變數傳成空字串；空值視同未設定，避免干擾 Claude Code 的 auth 判斷
-for v in ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN GITHUB_TOKEN; do
+for v in ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN; do
   if [[ -z "${!v:-}" ]]; then unset "$v"; fi
 done
 
 if [[ -z "${ANTHROPIC_API_KEY:-}" && -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]]; then
   echo "[entrypoint] warn: ANTHROPIC_API_KEY and CLAUDE_CODE_OAUTH_TOKEN are both unset" >&2
-fi
-if [[ -z "${GITHUB_TOKEN:-}" ]]; then
-  echo "[entrypoint] warn: GITHUB_TOKEN is unset; private repos on github.com will fail (github.com also needs to be in the egress allowlist)" >&2
 fi
 
 # agent home 由所有 Environment 共用、agent 可寫：以下每一步失敗都只警告，壞掉的檔案或 symlink 不讓全部的容器起不來。
@@ -78,9 +75,9 @@ ggit() {
 gconf() { ggit "$@" || echo "[entrypoint] warn: git config failed: $*" >&2; }
 gset() { gconf --replace-all "$1" "$2"; }
 
-# Git：credential helper 只對 https://github.com 回傳 GITHUB_TOKEN；github.com 預設不在 egress 白名單 (使用者以 uran network allow 加入)
-# egress 只放行 443，SSH remote 改走 HTTPS
-gset credential.helper env
+# 舊版設定的 credential helper (`git-credential-env`) 已移除：留著時 git 每次都警告找不到。使用者自己設的其他 helper 不動
+ggit --unset-all credential.helper '^env$' 2>/dev/null || true
+# egress 只放行 443，SSH remote 改走 HTTPS (公開 repo；github.com 要先以 uran network allow 加入)
 key="url.https://github.com/.insteadOf"
 ggit --unset-all "$key" 2>/dev/null || true
 gconf --add "$key" "git@github.com:"

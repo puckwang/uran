@@ -12,6 +12,9 @@
 - agent image 不再內建 .NET SDK 與 Playwright 的 Chromium，改為[環境元件](docs/architecture.md#環境元件)。現有的 Environment 自動加上 `dotnet@10.0` 與 `playwright@1`，升級後第一次 `uran start` 會重建 image，啟動後在背景下載它們 (約 1.4 GB)；下載完成前 Agent 用不到。不需要的在環境頁取消勾選
 - 之後新增的 Environment 不含這兩個，需要時在環境頁勾選，或由 Agent 申請
 - 瀏覽器不再放在 `/ms-playwright`：寫死這個路徑的腳本改用 `PLAYWRIGHT_BROWSERS_PATH`。有畫面 (headed) 模式用的 `xvfb` 也不再內建，要用時加到 `agent.apt_packages`
+- **不相容**：不再把 GitHub 的 PAT (`uran secret set github`) 交給 Agent，私有 repo 與 push 只能用 [GitHub App](docs/github/README.md)
+    - 沒有啟用 GitHub connector 而用 PAT 的，升級後 Agent 無法 fetch、push 私有 repo：設定 App 後請它重新 `clone`，或以 `link_repo` 登記既有的資料夾。公開 repo 不受影響
+    - 存著的 PAT 不會自動刪除，`uran start` 與「設定 → Secret」會提醒。以 `uran secret unset github` 移除，並到 GitHub 撤銷
 
 ### Added
 - 主對話可以把你說的話原文轉給 Thread (`quote`)，不必重打；Thread 把原文當成你的指示
