@@ -430,6 +430,13 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^(\S+) is required by Claude Code and cannot be (removed|paused)$/, (m) => `${m[1]} 是 Claude Code 必要的網域，不能${m[2] === "removed" ? "移除" : "暫停"}`],
   [/^(\S+) is already paused$/, (m) => `${m[1]} 已經是暫停`],
   [/^(\S+) is not paused$/, (m) => `${m[1]} 沒有暫停`],
+  // GitHub、GitLab 的設定 (github.rs、config.rs)
+  [/^app_id is required when enabled$/, () => "啟用前要先填 App ID"],
+  [/^set github\.repos or github\.owners$/, () => "啟用前要先填「Repo」或「擁有者」"],
+  [/^(repos|exclude) must be owner\/repo: (".*")$/, (m) => `「${m[1] === "repos" ? "Repo" : "排除的 repo"}」要寫成 owner/repo，不是網址：${m[2]}`],
+  [/^owners must be owner names: (".*")$/, (m) => `「擁有者」只填使用者或組織的名稱：${m[1]}`],
+  [/^url and bot_username are required when enabled$/, () => "啟用前要先填網址與 Bot 帳號"],
+  [/^set gitlab\.projects or gitlab\.groups$/, () => "啟用前要先填「專案」或「群組」"],
   // SSH 登入 (web_ssh.rs)
   [/^no SSH host key from this host; check the host and port, or use `uran ssh add`$/, () => "抓不到這台主機的 SSH 指紋：確認主機與 port，或在終端機用 uran ssh add"],
   [/^ssh-keyscan is not installed on this computer; use `uran ssh add`$/, () => "這台電腦沒有 ssh-keyscan：在終端機用 uran ssh add"],

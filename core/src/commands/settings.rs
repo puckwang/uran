@@ -512,6 +512,36 @@ pub fn apply_web(cfg: &Config, key: &str, raw: Option<&str>) -> Result<Config> {
     apply_set(cfg, key, raw)
 }
 
+/// 一次套用多個鍵 (同 [`apply_web`])，回傳每個鍵與套用它之後的設定，依實際套用的順序。
+///
+/// 每一步的結果都要合格；要等其他鍵先套用才合格的 (例如 `github.enabled` 要先有 `app_id`) 往後排，結果與送來的順序無關。
+/// 排不下去時回最後一個的錯誤：`enabled` 在表單的最前面，真正填錯的在它之後。
+pub fn apply_web_all<'a>(cfg: &Config, changes: &[(&'a str, Option<String>)]) -> Result<Vec<(&'a str, Config)>> {
+    let mut steps: Vec<(&str, Config)> = Vec::with_capacity(changes.len());
+    let mut waiting: Vec<_> = changes.iter().collect();
+    while !waiting.is_empty() {
+        let before = waiting.len();
+        let mut last = None;
+        waiting.retain(|(key, raw)| {
+            let now = steps.last().map_or(cfg, |(_, c)| c);
+            match apply_web(now, key, raw.as_deref()) {
+                Ok(next) => {
+                    steps.push((*key, next));
+                    false
+                }
+                Err(e) => {
+                    last = Some(e);
+                    true
+                }
+            }
+        });
+        if let Some(e) = last.filter(|_| waiting.len() == before) {
+            return Err(e);
+        }
+    }
+    Ok(steps)
+}
+
 /// 鍵的目前值 (TOML)；未設定為 `None`。workspace 未設定時為實際使用的位置 (同 `uran config get`)。
 pub fn current_value(cfg: &Config, key: &str) -> Option<toml::Value> {
     if let Some(m) = crate::permits::group_mode(cfg, key) {
@@ -2217,6 +2247,50 @@ mod tests {
         ] {
             assert!(apply_set(&cfg, "agent.apt_packages", Some(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn web_changes_apply_in_any_order() {
+        let cfg = Config::default();
+        let all = |changes: &[(&'static str, &str)]| {
+            let c: Vec<_> = changes.iter().map(|(k, v)| (*k, Some((*v).to_string()))).collect();
+            super::apply_web_all(&cfg, &c)
+        };
+        let github = [
+            ("github.enabled", "true"),
+            ("github.app_id", "12345"),
+            ("github.repos", "acme/app"),
+        ];
+        let steps = all(&github).unwrap();
+        let on = &steps.last().unwrap().1;
+        assert!(on.github.enabled && on.github.app_id == 12345 && on.github.repos == ["acme/app"]);
+        // 每一步都合格，每個鍵只出現一次；啟用仍算放寬
+        assert_eq!(
+            steps.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+            ["github.app_id", "github.repos", "github.enabled"]
+        );
+        assert!(steps.iter().all(|(_, c)| c.check().is_ok()));
+        assert!(loosening(&steps[1].1, on));
+        let gitlab = [
+            ("gitlab.enabled", "true"),
+            ("gitlab.url", "https://gitlab.example.com"),
+            ("gitlab.bot_username", "uran-bot"),
+            ("gitlab.projects", "acme/app"),
+        ];
+        assert!(all(&gitlab).unwrap().last().unwrap().1.gitlab.enabled);
+        // 停用 Push 與開 PR：不論先後
+        let deny = [("github.allow.push", "false"), ("github.allow.create_pr", "false")];
+        assert!(!all(&deny).unwrap().last().unwrap().1.github.allow.push);
+
+        // 真的沒填、填錯的仍拒絕，錯誤指向該改的欄位
+        let err = |c: &[(&'static str, &str)]| all(c).unwrap_err().0;
+        assert_eq!(err(&github[..1]), "github: app_id is required when enabled");
+        assert_eq!(err(&github[..2]), "github: set github.repos or github.owners");
+        let bad = [github[0], github[1], ("github.repos", "https://github.com/acme/app")];
+        assert!(err(&bad).starts_with("github: repos must be owner/repo"));
+        // 唯讀、不認得的鍵不因排序而放行
+        assert!(err(&[github[1], ("network.allow", "evil.example")]).contains("unknown key"));
+        assert!(all(&[]).unwrap().is_empty());
     }
 
     #[test]

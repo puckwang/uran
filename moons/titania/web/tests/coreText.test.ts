@@ -7,6 +7,8 @@ import protoSchedulesRs from "../../proto/src/schedules.rs?raw";
 import mcpRs from "../../../miranda/src/mcp.rs?raw";
 import daemonRs from "../../../../core/src/commands/daemon.rs?raw";
 import chatsRs from "../../../../core/src/chats.rs?raw";
+import githubRs from "../../../../core/src/github.rs?raw";
+import configRs from "../../../../core/src/config.rs?raw";
 import policyRs from "../../../../core/src/commands/policy.rs?raw";
 import oberonRs from "../../../../core/src/commands/oberon.rs?raw";
 import webRs from "../../../../core/src/commands/web.rs?raw";
@@ -22,6 +24,18 @@ import { serviceInfo } from "../src/lib/services";
 import { withoutTests } from "./rust";
 
 describe("core 的代碼與訊息 → 中文", () => {
+  it("啟用 GitHub、GitLab 時少填或填錯的欄位", () => {
+    for (const s of ["app_id is required when enabled", "set github.repos or github.owners", "{name} must be {form}: {x:?}"]) expect(githubRs).toContain(s);
+    for (const s of ["url and bot_username are required when enabled", "set gitlab.projects or gitlab.groups"]) expect(configRs).toContain(s);
+    expect(errorText("github: app_id is required when enabled")).toBe("github：啟用前要先填 App ID");
+    expect(errorText("github: set github.repos or github.owners")).toBe("github：啟用前要先填「Repo」或「擁有者」");
+    expect(errorText('github: repos must be owner/repo: "https://github.com/o/r"')).toBe('github：「Repo」要寫成 owner/repo，不是網址："https://github.com/o/r"');
+    expect(errorText('github: exclude must be owner/repo: "x"')).toContain("「排除的 repo」");
+    expect(errorText('github: owners must be owner names: "a/b"')).toContain("「擁有者」");
+    expect(errorText("gitlab: url and bot_username are required when enabled")).toBe("gitlab：啟用前要先填網址與 Bot 帳號");
+    expect(errorText("gitlab: set gitlab.projects or gitlab.groups")).toContain("「專案」或「群組」");
+  });
+
   it("立即開始被拒：不受信任、沒有開任務佇列", () => {
     expect(webChatsRs).toContain("task {} is untrusted: confirm that you want to start it");
     expect(errorText("task 16 is untrusted: confirm that you want to start it")).toContain("任務 #16 不受信任");

@@ -1714,25 +1714,13 @@ fn config_get(ctx: &Context, mask: &Masker) -> OpResult {
 fn config_set(ctx: &Context, actor: &Username, set: &ConfigSet) -> OpResult {
     let (_g, _lock, cfg) = write_lock(ctx)?;
     let safe = |e: Error| crate::sanitize::terminal_safe(&e.0);
-    let mut new = cfg.clone();
-    let mut changes = Vec::new();
-    let mut loose = false;
+    let mut direct: Vec<(&str, Option<String>)> = Vec::new();
     let mut propose: Vec<(&str, Option<String>)> = Vec::new();
     for c in &set.changes {
         let key = c.key.as_str();
         let raw = c.value.as_ref().map(raw_value);
         match settings::level(key) {
-            Some(Level::Direct) => {
-                let next = settings::apply_web(&new, key, raw.as_deref()).map_err(safe)?;
-                let (old_v, new_v) = (settings::current_value(&new, key), settings::current_value(&next, key));
-                if old_v != new_v {
-                    // 放寬不需要網頁確認，但記在稽核 (core 自己重算，不信任網頁)
-                    let l = settings::loosening(&new, &next);
-                    loose |= l;
-                    changes.push(json!({"key": key, "old": toml_json(old_v), "new": toml_json(new_v), "loosening": l}));
-                }
-                new = next;
-            }
+            Some(Level::Direct) => direct.push((key, raw)),
             Some(Level::Confirm) => {
                 // 格式與 `uran config set` 相同；workspace 另做完整檢查 (`uran confirm` 套用時再檢查一次)
                 let checked = settings::apply_web(&cfg, key, raw.as_deref()).map_err(safe)?;
@@ -1748,6 +1736,19 @@ fn config_set(ctx: &Context, actor: &Username, set: &ConfigSet) -> OpResult {
             }
             Some(Level::ReadOnly) | None => return Err(format!("{key} is read-only in the WebUI")),
         }
+    }
+    let mut new = cfg.clone();
+    let mut changes = Vec::new();
+    let mut loose = false;
+    for (key, next) in settings::apply_web_all(&cfg, &direct).map_err(safe)? {
+        let (old_v, new_v) = (settings::current_value(&new, key), settings::current_value(&next, key));
+        if old_v != new_v {
+            // 放寬不需要網頁確認，但記在稽核 (core 自己重算，不信任網頁)
+            let l = settings::loosening(&new, &next);
+            loose |= l;
+            changes.push(json!({"key": key, "old": toml_json(old_v), "new": toml_json(new_v), "loosening": l}));
+        }
+        new = next;
     }
     let now = time::now_ms();
     if !propose.is_empty() {
@@ -1796,14 +1797,14 @@ fn config_set(ctx: &Context, actor: &Username, set: &ConfigSet) -> OpResult {
 /// 儲存前的檢查 (不寫入)：直接改的鍵套用後，是否變成停止處理 GitLab 任務 (警告 B)
 fn config_check(ctx: &Context, set: &ConfigSet) -> OpResult {
     let cfg = load_cfg(ctx)?;
-    let mut new = cfg.clone();
-    for c in &set.changes {
-        let key = c.key.as_str();
-        if settings::level(key) == Some(Level::Direct) {
-            let raw = c.value.as_ref().map(raw_value);
-            new = settings::apply_web(&new, key, raw.as_deref()).map_err(|e| crate::sanitize::terminal_safe(&e.0))?;
-        }
-    }
+    let direct: Vec<_> = set
+        .changes
+        .iter()
+        .filter(|c| settings::level(c.key.as_str()) == Some(Level::Direct))
+        .map(|c| (c.key.as_str(), c.value.as_ref().map(raw_value)))
+        .collect();
+    let steps = settings::apply_web_all(&cfg, &direct).map_err(|e| crate::sanitize::terminal_safe(&e.0))?;
+    let new = steps.last().map_or(&cfg, |(_, c)| c);
     let auth = crate::terms::auth(&ctx.home);
     let would = crate::terms::would_block(
         &crate::terms::Terms::new(auth, &cfg.gitlab),
@@ -4109,6 +4110,34 @@ mod tests {
     fn cfg_set(c: &Context, changes: Value) -> Value {
         let line = json!({"id": 1, "op": "config.set", "actor": "uran", "args": {"changes": changes}}).to_string();
         call(c, &line)
+    }
+
+    /// 一次填好並啟用 connector：表單的順序是「啟用」在最前面
+    #[test]
+    fn a_connector_is_enabled_in_the_same_save_as_its_fields() {
+        let (_t, c) = ctx();
+        let full = json!([
+            {"key": "github.enabled", "value": true},
+            {"key": "github.app_id", "value": 12345},
+            {"key": "github.repos", "value": ["acme/app"]},
+        ]);
+        // 缺一項：整批不寫入
+        let r = cfg_set(&c, json!([full[0], full[1]]));
+        assert_eq!(r["error"], "github: set github.repos or github.owners", "{r}");
+        assert_eq!(Config::load(&c.home).unwrap().github.app_id, 0);
+        let line = json!({"id": 1, "op": "config.check", "actor": "uran", "args": {"changes": full}}).to_string();
+        assert_eq!(call(&c, &line)["ok"], true);
+        let r = cfg_set(&c, full);
+        assert_eq!(r["result"]["saved"], 3, "{r}");
+        let cfg = Config::load(&c.home).unwrap();
+        assert!(cfg.github.enabled && cfg.github.app_id == 12345);
+        // 啟用仍記為放寬
+        let log = audit_lines(&c);
+        let saved: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert!(
+            saved.to_string().contains(r#""key":"github.enabled","loosening":true"#),
+            "{saved}"
+        );
     }
 
     /// 只影響 managed-settings 的設定存檔後立即寫出：系統頁據此列出要套用的環境，之後重建的容器用新的設定
