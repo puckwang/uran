@@ -9,7 +9,7 @@ import { eachInOrder } from "../src/lib/batch";
 import { amendDraft, batchError, checkAnswer, checkIid, checkProject, inScope, mrRequest } from "../src/pages/Tasks";
 import { needsHuman } from "../src/lib/taskList";
 import { buildEnvironment } from "../src/pages/Environments";
-import { agentBody, agentFieldText, agentForm, disabledFrom, joinList, mergeAgent, modesForm, handoffLoosening, pendingLoosening, quotaResumeLoosens, usable, type AgentForm } from "../src/lib/agentForm";
+import { agentBody, agentFieldText, agentForm, disabledFrom, joinList, mergeAgent, modesForm, handoffLoosening, mcpLoosening, pendingLoosening, quotaResumeLoosens, usable, type AgentForm } from "../src/lib/agentForm";
 import { parsePermissionMode } from "../src/lib/agentModel";
 import { BUILTIN_TOOLS } from "../src/lib/builtinTools";
 import { modeState } from "../src/lib/modes";
@@ -141,7 +141,7 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     coordinates: ["x", "y"],
   } as unknown as AgentDetail;
   const modes = modeState(detail);
-  const same = { environment: "web", model: "opus", permission_mode: "plan", modes: { ...modes, picked: ["y", "x"] }, icon: "", compact: "", compact_tokens: "", context_1m: "", subagent_model: "", read_gate: "", pending_approvals: "", pending_per_action: "", notify: "", confirm_later: true, retro: true, color: "", icon_only: false, quota_resume: "", remote: false, effort: "", handoff_to: "", disabled_tools: [] as string[] };
+  const same = { environment: "web", model: "opus", permission_mode: "plan", modes: { ...modes, picked: ["y", "x"] }, icon: "", compact: "", compact_tokens: "", context_1m: "", subagent_model: "", read_gate: "", pending_approvals: "", pending_per_action: "", notify: "", confirm_later: true, retro: true, color: "", icon_only: false, quota_resume: "", remote: false, effort: "", handoff_to: "", mcp: "", disabled_tools: [] as string[] };
   /** 表單的值 (同 Agent 頁的欄位) 與伺服器的不同 */
   const agentDirty = (d: AgentDetail, { modes, disabled_tools, ...x }: typeof same) => {
     const form: AgentForm = { ...x, model: x.model.trim(), permission_mode: parsePermissionMode(x.permission_mode) ?? "", disabled_tools: joinList(disabled_tools), ...modesForm(modes) };
@@ -220,6 +220,20 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     expect(more("a,b", "a")).toEqual([]);
     expect(more("a", "*")).toEqual(["全部 Agent"]);
     expect(more("*", "a")).toEqual([]);
+  });
+  it("MCP Server：改過才送；換環境後有勾的一定送；多了才算放寬", () => {
+    const set = { ...detail, mcp: ["sentry", "notion"] };
+    const base = agentForm(set);
+    expect(base.mcp).toBe("notion,sentry");
+    expect("mcp" in agentBody(set, base)).toBe(false);
+    expect("mcp" in agentBody(detail, agentForm(detail)), "舊版 core 不認得").toBe(false);
+    expect(agentBody(set, { ...base, mcp: "" })).toMatchObject({ mcp: [] });
+    const moved = { ...base, environment: "other" };
+    expect(agentBody(set, moved), "同名的是另一個 Server").toMatchObject({ mcp: ["notion", "sentry"] });
+    expect("mcp" in agentBody(detail, { ...agentForm(detail), environment: "other" })).toBe(false);
+    expect(mcpLoosening(base, { ...base, mcp: "notion,sentry,x" })).toEqual(["x"]);
+    expect(mcpLoosening(base, { ...base, mcp: "notion" })).toEqual([]);
+    expect(mcpLoosening(base, moved)).toEqual(["notion", "sentry"]);
   });
   it("記下待確認：舊版 core 沒有回傳時視為開；改過才送", () => {
     const off = { ...detail, confirm_later: false };

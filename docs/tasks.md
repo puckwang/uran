@@ -96,7 +96,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - 帶核准的 claim 與消耗核准在同一個交易內，任一個失敗時兩個都不生效
     - 要核准的為 `claim`，核准綁定任務與 agent
     - `request_related_mrs`、`transfer_task` 依同樣的規則決定是否需要核准
-- **MCP**：`/etc/claude-code/managed-mcp.json` 唯讀掛載，裡面只有 miranda
+- **MCP**：`/etc/claude-code/managed-mcp.json` 唯讀掛載，裡面只有 miranda 與使用者為這個 Environment 加入的 [MCP Server](mcp-servers.md)
     - agent 不能修改或新增 MCP server
     - tools 見 [miranda 協定](../moons/miranda/docs/protocol.md)
 - **驗證**：core 把 miranda 送來的每個請求都當作不可信

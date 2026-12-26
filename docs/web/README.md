@@ -416,6 +416,7 @@ stateDiagram-v2
 | 移除 Agent 的檢討 | `agents.lesson_remove` |
 | 新增、修改、改名、刪除 Environment | `environments.save`、`environments.rename`、`environments.delete` |
 | 新增、換值、改說明、移除給 agent 的 secret | `env_secrets.set`、`env_secrets.unset` |
+| 新增、移除 MCP Server | `mcp.add`、`mcp.remove` |
 | 抓取 SSH 主機的指紋；加入、移除 SSH 登入 | `ssh.scan`；`ssh.add`、`ssh.remove` |
 | 寫入使用者層級的 `CLAUDE.md`、`settings.json` | `claude.set` |
 | 從 GitHub、範圍內的 GitLab 或 marketplace 加入、更新 Skill、Rule、Plugin 等，先預覽再確認 | `claude.add`、`claude.update`、`claude.add_confirm` |
@@ -430,7 +431,7 @@ stateDiagram-v2
 | 學習模式的開始、結束、加入勾選的套件 | `learn.start`、`learn.stop`、`learn.apply` |
 | titania 自動送出：登入失敗、CSP 回報、登入、登出、查看、未送出的事件數 | `login.failed`、`csp.report`、`session.login`、`session.logout`、`web.view`、`web.suppressed` |
 
-- 放寬的操作：重新開啟任務、讓 Agent 修改、加入 SSH 登入、新增給 agent 的 secret、開始轉送、開始學習模式、解除誘餌檔的鎖、開始對話、送出下一句、接手瀏覽器、新增與修改排程、啟用與立即執行排程、新增與修改流程、執行流程與接續執行、送出待確認的修改、允許權限詢問、新增可指揮的 Agent、恢復暫停的網域、重新打開 Agent 關掉的內建 tool、調高 Agent 等待中的核准上限、GitLab 的 approve、merge、設為機密、新增私有 registry、把 `public` 排到私有 registry 之前、套用設定遷移、開啟 `auto_restart`。
+- 放寬的操作：重新開啟任務、讓 Agent 修改、加入 SSH 登入、新增給 agent 的 secret、新增 MCP Server、讓 Agent 使用 MCP Server、開始轉送、開始學習模式、解除誘餌檔的鎖、開始對話、送出下一句、接手瀏覽器、新增與修改排程、啟用與立即執行排程、新增與修改流程、執行流程與接續執行、送出待確認的修改、允許權限詢問、新增可指揮的 Agent、恢復暫停的網域、重新打開 Agent 關掉的內建 tool、調高 Agent 等待中的核准上限、GitLab 的 approve、merge、設為機密、新增私有 registry、把 `public` 排到私有 registry 之前、套用設定遷移、開啟 `auto_restart`。
 - 放寬的 Environment 修改，稽核記 `loosening: true`。
 - 沒有套用提案的 op。
 - 只在 CLI 的操作：匯入既有的 SSH 私鑰、讓一把 key 登入多台主機、停止整套服務、沒有設定要套用時的重啟、套用提案、刪除秘密、WebUI 與 db 的密碼、WebUI 的自備憑證 `uran web cert`、唯讀的鍵、從主機上的路徑加入 skill、rule、plugin 等、終端機…
@@ -441,6 +442,7 @@ stateDiagram-v2
 
 - `settings_changed`：設定、白名單、Secret、Agent、Environment、Claude 設定、轉送、SSH 登入、學習模式的變更，以及系統的套用
     - 給 agent 的 secret 記 `key: environments.<名稱>.secrets`、secret 的名稱與有沒有換值，不記值
+    - MCP Server 記 `key: environments.<名稱>.mcp`、名稱、網址、`secret` 的名稱與開放的 `domain`；移除時記原本可用的 Agent
     - 加入 SSH 登入記 `key: ssh.<名稱>`、`environment`、目的地與核對過的 `host_key` 指紋
     - 套用與重啟：`key: core`、`op: restart`、`mode` 為 `wait`、`now`、`reload` (不必重啟)、`cancel` (你按的) 與 `start`、`auto` (真正開始時由 daemon 記，`via: daemon`)，要套用的設定含放寬時 `loosening: true`。先寫入，寫不進去就不重啟
     - 不重啟就換上設定：`key: core`、`op: reload`、`via: daemon`、`loosening`，含由終端機的 `uran start` 觸發的。先寫入，寫不進去就不換

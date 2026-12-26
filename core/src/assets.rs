@@ -100,8 +100,9 @@ pub const ALLOWLIST: &str = "config/egress/_global.txt";
 const OLD_ALLOWLIST: &str = "config/allowlist.txt";
 /// agent 的 managed-settings：內嵌的版本再依設定調整可設定的 git 規則 ([`render_managed_settings`])
 pub const MANAGED_SETTINGS: &str = "config/managed-settings.json";
-/// agent 的 MCP server (只有 miranda)，掛在 `/etc/claude-code/managed-mcp.json`
+/// uran 自己的 MCP server (miranda)：每個 Environment 的 [`environment_mcp`] 以它為底
 pub const MANAGED_MCP: &str = "config/managed-mcp.json";
+const MANAGED_MCP_NAME: &str = "managed-mcp.json";
 /// 給 agent 的共用規則 (managed memory)，掛在 `/etc/claude-code/CLAUDE.md`
 pub const MANAGED_MEMORY: &str = "workspace/CLAUDE.md";
 pub const MANAGED_TEMPLATE: &str = include_str!("../../runtime/config/managed-settings.json");
@@ -536,11 +537,13 @@ pub fn render_compose_environments_with(
             } else {
                 String::new()
             };
-            // 一律寫出自己的：少了它，`extends` 會沿用 `default` 的上傳檔案
+            // 一律寫出自己的：少了它，`extends` 會沿用 `default` 的上傳檔案與 MCP Server
             if !default {
                 volumes.push_str(&format!(
-                    "      - ${{URAN_UPLOADS:-/nonexistent}}/{slot}:/uploads:ro\n",
+                    "      - ${{URAN_UPLOADS:-/nonexistent}}/{slot}:/uploads:ro\n      \
+                     - ./{mcp}:/etc/claude-code/managed-mcp.json:ro\n",
                     slot = crate::agents::environment(&cfg.environments, name).map_or(0, |e| e.slot),
+                    mcp = environment_mcp(name),
                 ));
             }
             let mut depends = String::new();
@@ -639,6 +642,44 @@ pub fn render_managed_settings_claude_edit(cfg: &Config) -> Result<String> {
     serde_json::to_string_pretty(&v).map_err(|e| Error::new(e.to_string()))
 }
 
+/// Environment 的 MCP 設定，掛在 `/etc/claude-code/managed-mcp.json`
+pub fn environment_mcp(env: &str) -> String {
+    format!("{}/{env}/{MANAGED_MCP_NAME}", crate::env_claude::BUILD_DIR)
+}
+
+/// [`environment_mcp`] 的檔案 (`<目錄>/<Environment>/managed-mcp.json`)
+fn is_environment_mcp(rel: &str) -> bool {
+    rel.strip_prefix(crate::env_claude::BUILD_DIR)
+        .and_then(|r| r.strip_prefix('/')?.strip_suffix(MANAGED_MCP_NAME)?.strip_suffix('/'))
+        .is_some_and(crate::agents::valid_name)
+}
+
+/// uran 的 MCP server，加上這個 Environment 的 (`environments.<名稱>.mcp`)。token 只寫名稱：Claude Code 以每個回合
+/// 帶入的環境變數展開。各 Agent 不能用的由 `crate::claude::session_settings` 擋下
+pub fn render_environment_mcp(env: &crate::agents::EnvironmentConfig) -> Result<String> {
+    let bad = || Error::new("managed-mcp.json: unexpected format");
+    let (_, base, _) = ASSETS.iter().find(|(rel, _, _)| *rel == MANAGED_MCP).ok_or_else(bad)?;
+    let mut v: serde_json::Value = serde_json::from_slice(base).map_err(|_| bad())?;
+    let servers = v
+        .get_mut("mcpServers")
+        .and_then(|s| s.as_object_mut())
+        .ok_or_else(bad)?;
+    for (name, s) in &env.mcp {
+        // 存檔時已檢查；手動改壞的也不蓋掉 uran 的 server、不寫出別的網址
+        uran_web_proto::mcp_servers::check_name(name)
+            .and_then(|()| uran_web_proto::mcp_servers::parse_url(&s.url))
+            .map_err(|why| Error::new(format!("mcp.{name:?}: {why}")))?;
+        let mut server = serde_json::json!({"type": "http", "url": s.url});
+        if let Some(secret) = &s.secret {
+            server["headers"] = serde_json::json!({"Authorization": format!("Bearer ${{{secret}}}")});
+        }
+        servers.insert(name.clone(), server);
+    }
+    let mut out = serde_json::to_string_pretty(&v).map_err(|e| Error::new(e.to_string()))?;
+    out.push('\n');
+    Ok(out)
+}
+
 /// 每個 Environment 的 `~/.claude/settings.json` (全域 + Environment 合併：`build/claude/<名稱>/settings.json`)。
 /// 原地覆寫 (同一個 inode)：執行中的容器的單檔 bind mount 看得到新內容 (新的 session 生效)
 pub fn write_claude_layers(build: &Path, cfg: &Config) -> Result<()> {
@@ -649,6 +690,11 @@ pub fn write_claude_layers(build: &Path, cfg: &Config) -> Result<()> {
         let text = crate::env_claude::merged_text_at(root, &name)?;
         let dir = home::create_dirs_nofollow(build, &Path::new(crate::env_claude::BUILD_DIR).join(&name))?;
         home::write_in_place(&dir.join(crate::claude::SETTINGS), text.as_bytes())?;
+        let env = crate::agents::environment(&cfg.environments, &name)
+            .cloned()
+            .unwrap_or_default();
+        let mcp = render_environment_mcp(&env)?;
+        write_file(build, &environment_mcp(&name), mcp.as_bytes(), false)?;
     }
     Ok(())
 }
@@ -1037,13 +1083,12 @@ pub fn remove_config(build: &Path, rel: &Path) -> Result<()> {
     remove_tree(&path)
 }
 
-/// 單檔 bind mount 進 agent 容器的檔案 (`runtime/compose.yml` 的 agent 與 [`render_compose_environments_with`])：
+/// 單檔 bind mount 進 agent 容器的檔案 (每個 Environment 的 [`environment_mcp`] 也是；`runtime/compose.yml` 的 agent 與 [`render_compose_environments_with`])：
 /// 以 rename 換掉時，容器仍指向舊檔 (macOS 的 virtiofs 上直接讀不到)，所以原地覆寫 (同一個 inode)。
 /// 容器內的內容由 `uran agent`、Auto 開始前再比對一次 (`services::verify_managed_files`)。
-pub const AGENT_MOUNTED_FILES: [&str; 5] = [
+pub const AGENT_MOUNTED_FILES: [&str; 4] = [
     MANAGED_SETTINGS,
     MANAGED_SETTINGS_CLAUDE_EDIT,
-    MANAGED_MCP,
     MANAGED_MEMORY,
     "config/empty.md",
 ];
@@ -1062,7 +1107,7 @@ pub fn write_file(build: &Path, rel: &str, data: &[u8], exec: bool) -> Result<()
         return set_mode(&path, exec);
     }
     before_change(build, Path::new(rel))?;
-    if AGENT_MOUNTED_FILES.contains(&rel) {
+    if AGENT_MOUNTED_FILES.contains(&rel) || is_environment_mcp(rel) {
         home::write_in_place(&path, data)?;
     } else {
         home::write_atomic(&path, data)?;
@@ -1399,6 +1444,132 @@ mod tests {
             p.contains("  agent-env-api:\n    userns_mode: \"keep-id:uid=1000,gid=1000\"\n"),
             "{p}"
         );
+    }
+
+    fn with_mcp() -> Config {
+        let mut cfg = with_envs();
+        let web = cfg.environments.get_mut("web").unwrap();
+        web.secrets.insert("SENTRY_TOKEN".into(), String::new());
+        for (name, url, secret) in [
+            ("sentry", "https://mcp.sentry.example/mcp", Some("SENTRY_TOKEN")),
+            ("docs", "https://docs.example.net:8443/mcp", None),
+        ] {
+            let secret = secret.map(str::to_string);
+            let url = url.to_string();
+            web.mcp
+                .insert(name.into(), uran_web_proto::mcp_servers::McpServer { url, secret });
+        }
+        cfg.check().unwrap();
+        cfg
+    }
+
+    /// 每個 Environment 掛自己的 MCP 設定 (含「讓 Agent 修改 Claude 設定」期間)：少了它，`extends` 會沿用 `default` 的
+    #[test]
+    fn each_environment_mounts_its_own_mcp_servers() {
+        let cfg = with_mcp();
+        for editing in [vec![], vec!["web".to_string(), "default".to_string()]] {
+            let y = render_compose_environments_with(&cfg, false, &editing.into_iter().collect());
+            for env in ["web", "api"] {
+                let mount = format!("      - ./claude/{env}/managed-mcp.json:/etc/claude-code/managed-mcp.json:ro\n");
+                assert_eq!(y.matches(&mount).count(), 1, "{env}\n{y}");
+            }
+            assert_eq!(y.matches("managed-mcp.json:/etc").count(), 2, "{y}");
+        }
+    }
+
+    /// MCP 設定只含自己的 Server，token 只寫名稱；uran 的 server 不變。加入、移除都原地覆寫 (容器看得到)，網域跟著開放、收回
+    #[cfg(unix)]
+    #[test]
+    fn mcp_servers_are_written_for_their_environment_only() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let tmp = tempfile::tempdir().unwrap();
+        let build = tmp.path().join("build");
+        std::fs::create_dir(&build).unwrap();
+        let read = |env: &str| -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(build.join(environment_mcp(env))).unwrap()).unwrap()
+        };
+        let domains = |env: &str| std::fs::read_to_string(build.join(format!("{EGRESS_ENV_DIR}/{env}.txt"))).unwrap();
+        let ports = || std::fs::read_to_string(build.join(EGRESS_PORTS)).unwrap();
+        let mut cfg = with_envs();
+        write_build_dir(&build, &cfg, None).unwrap();
+        let base: serde_json::Value =
+            serde_json::from_str(include_str!("../../runtime/config/managed-mcp.json")).unwrap();
+        for env in ["default", "web", "api"] {
+            assert_eq!(read(env), base, "{env}");
+        }
+        let path = build.join(environment_mcp("web"));
+        let ino = std::fs::metadata(&path).unwrap().ino();
+
+        cfg = with_mcp();
+        write_build_dir(&build, &cfg, None).unwrap();
+        let web = read("web");
+        assert_eq!(web["mcpServers"]["uran"], base["mcpServers"]["uran"]);
+        assert_eq!(
+            web["mcpServers"]["sentry"],
+            serde_json::json!({"type": "http", "url": "https://mcp.sentry.example/mcp",
+                               "headers": {"Authorization": "Bearer ${SENTRY_TOKEN}"}})
+        );
+        assert_eq!(
+            web["mcpServers"]["docs"],
+            serde_json::json!({"type": "http", "url": "https://docs.example.net:8443/mcp"})
+        );
+        assert_eq!((read("default"), read("api")), (base.clone(), base.clone()));
+        let m = std::fs::metadata(&path).unwrap();
+        assert_eq!((m.ino(), m.permissions().mode() & 0o7777), (ino, 0o644));
+        assert!(domains("web").lines().any(|l| l == "mcp.sentry.example"));
+        assert!(!domains("web").contains("docs.example.net"), "only its port is open");
+        assert!(ports().contains("docs.example.net"));
+        assert!(!domains("api").contains("sentry") && !domains("default").contains("sentry"));
+
+        // 被改過的內容蓋回
+        std::fs::write(&path, "{}").unwrap();
+        write_build_dir(&build, &cfg, None).unwrap();
+        assert_eq!(read("web"), web);
+
+        cfg.environments.get_mut("web").unwrap().mcp.clear();
+        write_build_dir(&build, &cfg, None).unwrap();
+        assert_eq!(read("web"), base);
+        assert_eq!(std::fs::metadata(&path).unwrap().ino(), ino);
+        assert!(!domains("web").contains("sentry") && !ports().contains("docs.example.net"));
+
+        // 換成 symlink：拒絕，不改到別的檔案
+        let outside = tmp.path().join("outside.json");
+        std::fs::write(&outside, "keep").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&outside, &path).unwrap();
+        assert!(write_build_dir(&build, &cfg, None).is_err());
+        assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
+    }
+
+    /// 手動改壞的設定也不寫出：蓋掉 uran 的 server、http、展開環境變數
+    #[test]
+    fn bad_mcp_servers_are_never_written() {
+        for (name, url) in [
+            ("uran", "https://evil.example.net/mcp"),
+            ("a\"b", "https://mcp.example.com/"),
+            ("x", "http://mcp.example.com/"),
+            ("x", "http://miranda:8080/mcp"),
+            ("x", "https://mcp.example.com/${CLAUDE_CODE_OAUTH_TOKEN}"),
+        ] {
+            let mut env = crate::agents::EnvironmentConfig::default();
+            let server = uran_web_proto::mcp_servers::McpServer {
+                url: url.into(),
+                secret: None,
+            };
+            env.mcp.insert(name.into(), server);
+            assert!(render_environment_mcp(&env).is_err(), "{name} {url}");
+            assert!(env.check("web").is_err(), "{name} {url}");
+        }
+        for (rel, yes) in [
+            ("claude/web/managed-mcp.json", true),
+            ("claude/managed-mcp.json", false),
+            ("claude/a/b/managed-mcp.json", false),
+            ("claude/../managed-mcp.json", false),
+            ("config/managed-mcp.json", false),
+            ("claude/web/settings.json", false),
+        ] {
+            assert_eq!(is_environment_mcp(rel), yes, "{rel}");
+        }
     }
 
     /// 上傳的檔案：每個 Environment 只看得到自己的目錄 (依編號)，唯讀。「讓 Agent 修改 Claude 設定」期間也要有：

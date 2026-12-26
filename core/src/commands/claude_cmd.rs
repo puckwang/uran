@@ -359,6 +359,17 @@ impl Prepared {
         if self.items.iter().any(|i| i.base.starts_with("hooks/")) {
             out.push("hooks run commands inside the agent container; settings.json must reference them");
         }
+        // managed-mcp.json 存在時 Claude Code 只載入它的 server
+        let brings_mcp = |r: &String| {
+            ["MCP servers (.mcp.json)", "mcpServers in plugin.json"]
+                .iter()
+                .any(|w| r.contains(w))
+        };
+        if self.risky.iter().any(brings_mcp) {
+            out.push(
+                "MCP servers in plugins are not loaded; add them on the environment page of the WebUI or with `uran env mcp add`",
+            );
+        }
         out
     }
 

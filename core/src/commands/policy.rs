@@ -47,7 +47,30 @@ pub fn ssh_grants(cfg: &crate::config::Config, entry: &str) -> Vec<String> {
         .collect()
 }
 
-fn note_ssh_grant(cfg: &crate::config::Config, entry: &str) {
+/// 主機仍因 MCP Server 開放的 (`uran env mcp`，不受白名單的移除與暫停影響)：(Environment, Server)
+pub fn mcp_grants(cfg: &crate::config::Config, entry: &str) -> Vec<(String, String)> {
+    let host = |url: &str| uran_web_proto::mcp_servers::parse_url(url).ok();
+    cfg.environments
+        .iter()
+        .flat_map(|(env, e)| e.mcp.iter().map(move |(name, s)| (env, name, s)))
+        .filter(|(_, _, s)| host(&s.url).is_some_and(|h| crate::agents::covers(entry, &h)))
+        .map(|(env, name, _)| (env.clone(), name.clone()))
+        .collect()
+}
+
+/// 從全域白名單移除或暫停 `entry` 後，仍放行它的：萬用項目、SSH 金鑰 (`ssh.<名稱>`)、MCP Server (`mcp.<Environment>.<名稱>`)
+pub fn still_allowed_by(cfg: &crate::config::Config, entry: &str) -> Option<String> {
+    covered_by(cfg, entry)
+        .or_else(|| ssh_grants(cfg, entry).first().map(|n| format!("ssh.{n}")))
+        .or_else(|| mcp_grants(cfg, entry).first().map(|(env, n)| format!("mcp.{env}.{n}")))
+}
+
+fn note_grants(cfg: &crate::config::Config, entry: &str) {
+    for (env, name) in mcp_grants(cfg, entry) {
+        println!(
+            "note: {env} can still connect to the MCP server {name}; `uran env mcp remove {env} {name}` to block it"
+        );
+    }
     for name in ssh_grants(cfg, entry) {
         let env = &cfg.ssh[&name].environment;
         println!("note: {entry} is still allowed in {env} by the SSH key {name}; `uran ssh remove {name}` to block it");
@@ -124,7 +147,7 @@ pub fn network(ctx: &mut Context, cmd: NetworkCmd) -> Result<()> {
             }
             if !resume {
                 warn_revoke(&domain);
-                note_ssh_grant(&cfg, &domain);
+                note_grants(&cfg, &domain);
             }
             let op = if resume { "resume" } else { "pause" };
             json!({"key": "network", "op": op, "value": domain, "loosening": resume})
@@ -147,7 +170,7 @@ pub fn network(ctx: &mut Context, cmd: NetworkCmd) -> Result<()> {
                 println!("note: {domain} is still allowed by {wide}; remove {wide} too to block it");
             }
             warn_revoke(&domain);
-            note_ssh_grant(&cfg, &domain);
+            note_grants(&cfg, &domain);
             json!({"key": "network", "op": "remove", "value": domain})
         }
     };

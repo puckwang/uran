@@ -368,12 +368,15 @@ impl Output {
 /// server 啟動時讀一次的設定：改變時要重新啟動 (Claude Code 發現設定檔變過就不再開新的 session)
 fn settings_of(ctx: &Context, agent: &str) -> Result<String> {
     let a = entry(&ctx.cfg, agent)?;
-    let text = crate::claude::session_settings_text(&ctx.home, &ctx.cfg, agent, None)?;
+    let text = crate::claude::session_settings_text(&ctx.home, &ctx.cfg, agent, None, false)?;
     // 環境變數只在啟動時帶入；只留雜湊，不留值
     let secrets = super::env_secrets::values(&ctx.home, &ctx.cfg, &a.environment)?;
     let secrets = crate::assets::sha256_hex(format!("{secrets:?}").as_bytes());
+    // 能用的 MCP Server：server 啟動時連線
+    let servers = crate::agents::environment(&ctx.cfg.environments, &a.environment).map(|e| &e.mcp);
+    let mcp: Vec<_> = a.mcp.iter().map(|n| (n, servers.and_then(|s| s.get(n)))).collect();
     Ok(format!(
-        "{:?} {} {:?} {secrets}\n{text}",
+        "{:?} {} {:?} {secrets} {mcp:?}\n{text}",
         a.model,
         ctx.cfg.agent.telemetry,
         ctx.cfg.agent.lsp_languages(true)

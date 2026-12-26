@@ -964,7 +964,7 @@ message with up to 3 short replies the user might send next, one per line, in th
 Write each one in the user's language, as the user would say it, in at most 80 characters. The chat shows them as \
 buttons, not as text, so do not mention them. Leave the block out when no reply is worth suggesting.";
 
-/// `claude` 的參數 (`timeout` 包住；第一回合 `--session-id`，之後 `--resume`)
+/// `claude` 的參數 (`timeout` 包住；第一回合 `--session-id`，之後 `--resume`)。`moved` 見 [`crate::claude::session_settings_name`]
 #[allow(clippy::too_many_arguments)]
 pub fn turn_args(
     chat: &Chat,
@@ -977,6 +977,7 @@ pub fn turn_args(
     confirm_later: bool,
     replies: bool,
     retro: bool,
+    moved: bool,
 ) -> Vec<OsString> {
     let mut args: Vec<String> = vec![
         "/usr/bin/timeout".into(),
@@ -993,7 +994,7 @@ pub fn turn_args(
             "{}/{}/{}",
             crate::claude::AGENTS_MOUNT,
             chat.agent,
-            crate::claude::session_settings_name(chat.turn_effort.as_deref())
+            crate::claude::session_settings_name(chat.turn_effort.as_deref(), moved)
         ),
     ];
     args.extend(agent::lsp_args(lsp));
@@ -1157,8 +1158,10 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>, tail: &str) 
     let asks = asks_permits(spec.web, spec.untrusted);
     let workspace = agent::workspace_path(&ctx.cfg)?;
     home::create_dirs_nofollow(&workspace, Path::new(&chat.agent))?;
+    // Agent 換 Environment 後，既有的對話仍在原來的執行
+    let moved = chat.environment != a.environment;
     // 對話指定的 effort：另一個 session 設定檔 (每個回合都沿用)
-    crate::claude::write_session_settings_for(&ctx.home, cfg, &chat.agent, chat.turn_effort.as_deref())?;
+    crate::claude::write_session_settings_for(&ctx.home, cfg, &chat.agent, chat.turn_effort.as_deref(), moved)?;
     let session = spec.session.clone();
     // 上一個回合異常結束、當時可能沒停到 (例如引擎斷線)：開始前再停一次，兩個 claude 不會同時改檔
     let left = rt().leftover.remove(&chat.id);
@@ -1181,6 +1184,7 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>, tail: &str) 
         a.confirm_later,
         cfg.web.suggest_replies,
         a.retro,
+        moved,
     );
     let secrets = super::env_secrets::values(&ctx.home, cfg, &chat.environment)?;
     // daemon 啟動後才加入的：回合開始前就遮蔽
@@ -2905,6 +2909,7 @@ pub(in crate::commands) mod tests {
                 true,
                 on,
                 true,
+                false,
             ));
             a.windows(2).any(|w| w == ["--append-system-prompt", REPLIES_PROMPT])
         };
@@ -2940,6 +2945,7 @@ pub(in crate::commands) mod tests {
             true,
             false,
             true,
+            false,
         ));
         // web：時限 300 分鐘，等待最多再不計入 300 分鐘 → 2 × 18000 + 30 秒
         assert_eq!(&first[..5], ["/usr/bin/timeout", "-k", "30s", "36030s", "claude"]);
@@ -2980,6 +2986,7 @@ pub(in crate::commands) mod tests {
             true,
             false,
             true,
+            false,
         ));
         // 非 web (Auto)：15 × 60 + 30 秒
         assert_eq!(&later[..5], ["/usr/bin/timeout", "-k", "30s", "930s", "claude"]);
@@ -3012,6 +3019,7 @@ pub(in crate::commands) mod tests {
             true,
             false,
             true,
+            false,
         ));
         assert!(retry.iter().any(|a| a == "--session-id") && !retry.iter().any(|a| a == "--resume"));
         // Thread：WebUI 可回答也關掉選擇題 (主對話只讀得到回覆的文字)
@@ -3029,6 +3037,7 @@ pub(in crate::commands) mod tests {
             true,
             false,
             true,
+            false,
         ));
         assert!(thread.windows(2).any(|w| w
             == [
@@ -4986,6 +4995,7 @@ exit 1"#,
             true,
             false,
             true,
+            false,
         ));
         let turn = args.join(" ");
         let claude = args[args.iter().position(|a| a == "claude").unwrap()..].join(" ");

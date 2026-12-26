@@ -81,7 +81,7 @@ Agent 頁「模式」或對話標題列的「遠端控制」打開後，由 core
 |---|---|
 | 還沒登入或還沒確認 | 每分鐘再試一次 |
 | 斷網、Mac 睡眠、server 結束 | 10 秒後再試，間隔加倍到 5 分鐘，一直試到連上或關閉 |
-| Agent 的設定、Tool 權限或 Agent 的 Secret 改變 | 遠端的對話安靜 60 秒後 (最多等 10 分鐘) 重新啟動 server，之後的對話用新的設定 |
+| Agent 的設定、Tool 權限、Agent 的 Secret 或可用的 MCP Server 改變 | 遠端的對話安靜 60 秒後 (最多等 10 分鐘) 重新啟動 server，之後的對話用新的設定 |
 | 關閉 | 約 5 秒內停止，進行中的遠端回合中斷 |
 | core daemon 重啟 | server 重新啟動，進行中的遠端回合中斷，再送一句就接著做 |
 | 開著時執行 `uran agent main --remote` | 拒絕；先在終端機開著的，等它結束後由 daemon 接手 |
@@ -197,6 +197,7 @@ uran env components frontend add node@26 rust@1.100 --yes   # 環境元件
 uran env list
 uran env rename frontend web-ui                       # 改名 (容器沒在執行時)
 uran env secret set frontend SENTRY_TOKEN --about "查 Sentry 的錯誤，唯讀"
+uran env mcp add frontend sentry https://mcp.sentry.dev/mcp --secret SENTRY_TOKEN --yes
 uran env remove frontend
 ```
 
@@ -211,6 +212,7 @@ uran env remove frontend
 - `assign <agent> <Environment> [--yes]`：改 Agent 的 `environment`，下一個 session 生效
     - 沒有設定的 Agent 以預設值加入
     - 新的 Environment 的網域、套件或 SSH 目的地比原本的多，或有 [secret](#uran-env-secret) 時為放寬，要 `--yes`，稽核記 `loosening`
+    - Agent 可用的 [MCP Server](#uran-env-mcp) 清空：同名的可能是另一個
 - `remove <名稱>`：`default` 不能刪除
     - 還有 Agent 屬於它、或有執行中的 session 時拒絕
     - 被誘餌鎖住時拒絕，先確認稽核並 `uran decoy ack <名稱>`
@@ -227,7 +229,7 @@ uran env remove frontend
     - 確認不了容器狀態時拒絕
     - 容器下次使用時重建，`/tmp` 與背景程序不保留
     - 搬移 `~/.uran/environments/<名稱>/`
-    - 使用它的 Agent、永久轉送、secret、[對話](../web/chats.md)跟著改
+    - 使用它的 Agent、永久轉送、secret、MCP Server、[對話](../web/chats.md)跟著改
     - 暫時轉送：CLI 改名時停止，WebUI 改名時跟著改
     - 稽核 `environments` `rename`
 - `claude <名稱> show`：各層 CLAUDE.md、settings.json 的[位置](../claude-settings.md)與「讓 Agent 修改」的階段
@@ -287,7 +289,30 @@ uran env secret unset frontend SENTRY_TOKEN
     - 每個 Environment 最多 32 個
     - 名稱或值看起來是 GitLab、GitHub 的 token 時警告：Agent 可以不經 uran 的核准直接呼叫 API
 - `list`：名稱、說明，與值是否讀得到 (`set`、`unreadable`)；不顯示值
-- `unset`：移除；已啟動的程式仍保有值，要完全停用就到發行的網站撤銷
+- `unset`：移除；[MCP Server](#uran-env-mcp) 用它登入時拒絕，先移除那個 Server；已啟動的程式仍保有值，要完全停用就到發行的網站撤銷
 - 值讀不到時，這個 Environment 的 session 與回合不會開始，錯誤指出是哪一個
 - **Agent 讀得到值**，處理不受信任的 MR、Issue 時也一樣。uran 會換掉 tool 結果中的值並掃描 push 與留言，但擋不住刻意外流，見[已知風險](../security.md#已知風險)
 - 稽核 `settings_changed` 記名稱，不記值
+
+### `uran env mcp`
+
+Agent 可以接的 MCP Server，每個 Environment 各自設定。用途、登入與限制見 [mcp-servers.md](../mcp-servers.md)。
+
+```
+uran env mcp add frontend sentry https://mcp.sentry.dev/mcp --secret SENTRY_TOKEN --yes
+uran env mcp login frontend notion                    # OAuth 登入，要終端機
+uran env mcp list frontend
+uran env mcp remove frontend sentry
+```
+
+- `add`：新增並開放網址的主機，要 `--yes`，稽核記 `loosening`
+    - 名稱：規則同 Agent，不可為 `uran`、`workspace`、`computer-use`、`ide`，不以 `uran-`、`claude-` 開頭
+    - 網址：`https://`，主機為公開的網域，不可為 IP 位址或內網名稱，可以帶 port
+    - `--secret`：以 `Authorization: Bearer` 送出的[給 agent 的 secret](#uran-env-secret)，要先存在
+    - 已有同名的時拒絕：換網址要先移除
+    - 每個 Environment 最多 16 個
+    - 新增後沒有 Agent 能用，以 `uran agent <名稱> --mcp <Server,…>` 或 WebUI 勾選
+- `login`：在這個 Environment 的容器內執行 Claude Code 的 OAuth 登入，登入資料由所有 Environment 共用
+    - Environment 沒有 Agent、或 Server 以 secret 登入時拒絕
+- `list`：名稱、網址、登入方式、可用的 Agent
+- `remove`：移除、收回網域，並取消所有 Agent 的勾選；進行中的 session 到結束前仍有它的 tool

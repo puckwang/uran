@@ -452,6 +452,13 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^(\S+) already exists in (\S+); replace its value instead$/, (m) => `已有 ${m[1]}：請改用「修改」`],
   [/^no secret (\S+) in (\S+)$/, (m) => `${m[1]} 已經移除`],
   [/^at most ([0-9]+) secrets$/, (m) => `每個環境最多 ${m[1]} 個 Secret`],
+  // MCP Server (env_mcp.rs)
+  [/^(\S+) already exists in (\S+); remove it first to change it$/, (m) => `已有 ${m[1]}：要換網址請先移除它`],
+  [/^the MCP server (\S+) of (\S+) signs in with (\S+); remove the server first$/, (m) => `MCP Server ${m[1]} 用 ${m[3]} 登入：先移除 ${m[1]}`],
+  [/^no MCP server (\S+) in (\S+)$/, (m) => `${m[1]} 已經移除`],
+  [/^no secret (\S+) in (\S+); add it first$/, (m) => `${m[2]} 沒有 ${m[1]}：先在「Agent 的 Secret」新增`],
+  [/^at most ([0-9]+) MCP servers$/, (m) => `每個環境最多 ${m[1]} 個 MCP Server`],
+  [/^(\S+): this name is used by uran or Claude Code; choose another one$/, () => "uran 或 Claude Code 已使用這個名稱，請換一個"],
   [/^already exists$/, () => "已存在"],
   [/^must not be blank$/, () => "不可空白"],
   [/^too long$/, () => "太長"],

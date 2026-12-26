@@ -307,6 +307,9 @@ flowchart LR
     - 最多 16 個，要已存在，不能是自己或重複；`*` 只能單獨一項
     - 沒開 `coordinate` 時沒有作用
     - 新增或改成 `*` 屬於放寬；Agent 刪除時自動移除，改名時跟著改
+- `mcp` (預設 空)：可以使用的 [MCP Server](mcp-servers.md)，為所在 Environment 的 `mcp` 的名稱
+    - 換到另一個 Environment 時清空；Server 移除時一併移除
+    - 增加是放寬，下一個回合或 session 生效
 - `handoff_to` (預設 空)：可以用 [`share_files`](mcp-tools.md#交接檔案) 把檔案交給哪些 Agent
     - 空為不能交接；`["*"]` 為全部；名稱的規則同 `coordinates`
     - 只限這個方向，對方要交回來時另外設定
@@ -405,12 +408,16 @@ flowchart LR
     - agent 以 `request_forward` 經核准加入
 - `secrets` (預設 空)：給 agent 的 secret，`<環境變數名稱> = "<說明>"`，最多 32 個
     - 以 [`uran env secret`](cli/agents.md#uran-env-secret) 或 WebUI 的環境頁修改；值不在 `settings.toml`，存在 `~/.uran/secrets/env-<Environment>.<名稱>`
+- `mcp` (預設 空)：agent 可接的 [MCP Server](mcp-servers.md)，`<名稱> = { url = "https://…", secret = "<secret 的名稱>" }`，最多 16 個
+    - `secret` 可省略：以 OAuth 登入，或不用登入。要是同一個 Environment 的 `secrets`
+    - 網址的主機一併開放，不列在 `domains`
+    - 以 [`uran env mcp`](cli/agents.md#uran-env-mcp) 或 WebUI 的環境頁修改；增加是放寬
 - `slot` (預設 自動分配)：固定 IP 的編號，`default` 為 0，其他為 1..=32
     - 之後不變，不要手動修改
 
 <!-- -->
 
-- **實際的網域**：依 `domains_mode` 合併後一律加上 `api.anthropic.com`、`platform.claude.com`
+- **實際的網域**：依 `domains_mode` 合併後一律加上 `api.anthropic.com`、`platform.claude.com`，與 `mcp` 的網址的主機
 - **網路**：agent 容器的固定 IP 為 `10.231.0.(10 + slot)`
     - 其他服務與編輯容器從 `10.231.0.128/25` 動態分配
 - **白名單**：egress、portia 依來源 IP 套用該 Environment 的白名單

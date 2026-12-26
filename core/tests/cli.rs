@@ -614,6 +614,57 @@ fn cli_loosenings_are_audited() {
     assert!(l.contains("\"loosening\":false"), "{l}");
 }
 
+/// `uran env mcp`：沒有 `--yes` 不開放網域；沒勾選前沒有 Agent 能用；移除後設定不留下
+#[test]
+fn env_mcp_servers_need_confirmation_and_an_allowed_agent() {
+    let e = env();
+    let uran = |args: &[&str]| run(&e, &e.home, args, None);
+    let settings = || std::fs::read_to_string(e.uran.join("settings.toml")).unwrap_or_default();
+    let url = "https://mcp.example.com/mcp";
+    let add = ["env", "mcp", "add", "default", "sentry", url];
+    let out = uran(&add);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("connect to mcp.example.com") && stderr(&out).contains("--yes"),
+        "{}",
+        stderr(&out)
+    );
+    for bad in [
+        ["env", "mcp", "add", "default", "uran", url, "--yes"],
+        ["env", "mcp", "add", "default", "x", "http://mcp.example.com/", "--yes"],
+        ["env", "mcp", "add", "default", "x", "https://10.0.0.1:8443/", "--yes"],
+        ["env", "mcp", "add", "missing", "x", url, "--yes"],
+    ] {
+        assert_eq!(uran(&bad).status.code(), Some(2), "{bad:?}");
+    }
+    assert!(!settings().contains("mcp"), "{}", settings());
+    let out = uran(&[&add[..], &["--secret", "MISSING", "--yes"]].concat());
+    assert!(stderr(&out).contains("no secret MISSING"), "{}", stderr(&out));
+
+    let out = uran(&[&add[..], &["--yes"]].concat());
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(audit_text(&e).contains("environments.default.mcp"));
+    assert_eq!(uran(&["agent", "dev", "--mcp", "ghost"]).status.code(), Some(2));
+    let out = uran(&["agent", "dev", "--mcp", "sentry"]);
+    assert!(
+        stdout(&out).contains("MCP servers sentry"),
+        "{}{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let list = stdout(&uran(&["env", "mcp", "list", "default"]));
+    assert!(list.contains(url) && list.contains("agents: dev"), "{list}");
+    let out = uran(&["env", "mcp", "login", "default", "sentry"]);
+    assert!(stderr(&out).contains("needs a terminal"), "{}", stderr(&out));
+
+    assert!(uran(&["env", "mcp", "remove", "default", "sentry"]).status.success());
+    assert!(!settings().contains("sentry"), "{}", settings());
+    assert_eq!(
+        uran(&["env", "mcp", "remove", "default", "sentry"]).status.code(),
+        Some(2)
+    );
+}
+
 /// `uran env secret`：值只從 stdin 進來，不出現在輸出、設定與稽核；不能用的名稱在讀值之前就拒絕
 #[test]
 fn env_secrets_are_set_from_stdin_and_never_shown() {

@@ -1315,29 +1315,30 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 json!({"key": "network", "op": "remove", "value": domain}),
                 |cfg| {
                     super::policy::remove_domain(cfg, &domain)?;
-                    let key = || {
-                        super::policy::ssh_grants(cfg, &domain)
-                            .first()
-                            .map(|n| format!("ssh.{n}"))
-                    };
-                    covered_by = super::policy::covered_by(cfg, &domain).or_else(key);
+                    covered_by = super::policy::still_allowed_by(cfg, &domain);
                     Ok(())
                 },
             )?;
-            // 仍被哪個萬用項目或 SSH 金鑰允許 (agent 還連得到)
+            // 仍被哪個萬用項目、SSH 金鑰或 MCP Server 允許 (agent 還連得到)
             to_value(uran_web_proto::wire::NetworkRemoved { covered_by })
         }
         // 暫停是收緊；恢復是放寬 (WebUI 先確認，稽核記 loosening)
         Op::NetworkPause(a) => {
             let (domain, paused) = (a.domain.clone(), a.paused);
             let op = if paused { "pause" } else { "resume" };
+            let mut covered_by = None;
             change_settings(
                 ctx,
                 actor,
                 Service::Egress,
                 json!({"key": "network", "op": op, "value": domain, "loosening": !paused}),
-                |cfg| super::policy::set_paused(cfg, &domain, paused),
-            )
+                |cfg| {
+                    super::policy::set_paused(cfg, &domain, paused)?;
+                    covered_by = paused.then(|| super::policy::still_allowed_by(cfg, &domain)).flatten();
+                    Ok(())
+                },
+            )?;
+            to_value(uran_web_proto::wire::NetworkRemoved { covered_by })
         }
         Op::PackagesList(_) => to_value(package_list(&load_cfg(ctx)?)),
         Op::PackagesAllow(p) => {
@@ -1453,6 +1454,8 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::SshRemove(a) => super::web_ssh::remove(ctx, actor, a),
         Op::EnvSecretsSet(a) => super::env_secrets::set(ctx, mask, actor, a),
         Op::EnvSecretsUnset(a) => super::env_secrets::unset(ctx, actor, a),
+        Op::McpAdd(a) => super::env_mcp::add(ctx, actor, a),
+        Op::McpRemove(a) => super::env_mcp::remove(ctx, actor, a),
         Op::EnvClaudeSet(a) => super::web_agents::env_claude_set(ctx, mask, actor, a),
         Op::EnvClaudeEdit(a) => super::web_agents::env_claude_edit(ctx, actor, a),
         Op::EnvClaudeEditStop(a) => super::web_agents::env_claude_edit_stop(ctx, actor, a.name.as_str()),
@@ -4750,6 +4753,33 @@ mod tests {
             r#"{"id":4,"op":"agents.get","actor":"uran","args":{"name":"lead"}}"#,
         );
         assert_eq!(r["result"]["handoff_to"], json!(["dev"]), "kept when omitted");
+        // MCP Server：只能是所在 Environment 的；省略時保留，多了是放寬
+        let add = |name: &str| {
+            let args =
+                json!({"environment": "default", "name": name, "url": "https://mcp.example.com/", "secret": null});
+            let line = json!({"id": 1, "op": "mcp.add", "actor": "uran", "args": args}).to_string();
+            assert_eq!(call(&c, &line)["ok"], true);
+        };
+        add("sentry");
+        add("notion");
+        assert_eq!(save("lead", json!({"mcp": ["sentry"]}))["ok"], true);
+        assert!(loosening(), "may use sentry");
+        assert_eq!(save("lead", json!({}))["ok"], true);
+        assert!(!loosening());
+        let mcp = || Config::load_readonly(&c.home).unwrap().agents["lead"].mcp.clone();
+        assert_eq!(mcp(), ["sentry"], "kept when omitted");
+        for bad in [
+            json!(["ghost"]),
+            json!(["*"]),
+            json!(["uran"]),
+            json!(["sentry", "sentry"]),
+            json!(null),
+        ] {
+            assert_eq!(save("lead", json!({"mcp": bad}))["ok"], false);
+        }
+        assert_eq!(mcp(), ["sentry"]);
+        assert_eq!(save("lead", json!({"mcp": []}))["ok"], true);
+        assert!(!loosening() && mcp().is_empty());
         assert_eq!(save("lead", json!({"handoff_to": ["*"]}))["ok"], true);
         assert!(loosening(), "all agents");
         assert_eq!(save("lead", json!({"handoff_to": ["dev"]}))["ok"], true);

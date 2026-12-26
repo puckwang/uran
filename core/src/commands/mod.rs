@@ -27,6 +27,7 @@ mod confirmations;
 pub mod daemon;
 pub(crate) mod decoy;
 pub mod env_components;
+pub mod env_mcp;
 pub mod env_secrets;
 pub mod envs;
 pub(crate) mod flows;
@@ -512,6 +513,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
             model,
             permission_mode,
             coordinate,
+            mcp,
             modes,
             thread_depth,
             effort,
@@ -525,6 +527,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
         } if model.is_some()
             || permission_mode.is_some()
             || coordinate.is_some()
+            || mcp.is_some()
             || modes.is_some()
             || thread_depth.is_some()
             || effort.is_some()
@@ -542,6 +545,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
                     model: model.as_deref(),
                     permission_mode: permission_mode.as_deref(),
                     coordinate: coordinate.as_deref(),
+                    mcp: mcp.as_deref(),
                     modes: modes.as_deref(),
                     thread_depth,
                     effort: effort.as_deref(),

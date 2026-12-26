@@ -1169,7 +1169,7 @@ fn agent_mounts_are_read_only_except_workspace_and_home() {
     check_mount_policy(&mounts, &rw_allowed);
     for ro in [
         "./config/managed-settings.json:/etc/claude-code/managed-settings.json:ro",
-        "./config/managed-mcp.json:/etc/claude-code/managed-mcp.json:ro",
+        "./claude/default/managed-mcp.json:/etc/claude-code/managed-mcp.json:ro",
         // 內建的 uran Skill：managed 層，agent 改不了，使用者層級的同名 Skill 也蓋不掉
         "./skills/uran:/etc/claude-code/.claude/skills/uran:ro",
     ] {
@@ -1551,7 +1551,7 @@ fn miranda_is_transport_only() {
     );
     assert!(has(
         &svc["agent"],
-        "- ./config/managed-mcp.json:/etc/claude-code/managed-mcp.json:ro"
+        "- ./claude/default/managed-mcp.json:/etc/claude-code/managed-mcp.json:ro"
     ));
     let mcp: serde_json::Value = serde_json::from_str(&read("config/managed-mcp.json")).unwrap();
     let servers = mcp["mcpServers"].as_object().unwrap();

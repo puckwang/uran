@@ -22,8 +22,8 @@
 | `GET /api/agents` | Agent：狀態，與[工作模式](modes.md)的 `modes`、`coordinates`、`thread_depth`、`effort` (設定外的名稱為空、`1`、`null`)；開著遠端控制時有 `remote` (狀態、原因、網址、最近的對話) |
 | | 工作模式總覽 (Agent × 模式) 與「有沒有 Agent 開任務佇列」(`configured` 且 `modes` 含 `tasks`) 都由這份清單算 |
 | `GET /api/agents/remote-chat?name=&id=` | 一段[遠端控制的對話](chats.md#遠端控制的對話) 的最後內容：`{title, last_ms, events, truncated}`，`events` 同對話的事件。`id` 為小寫的 UUID，要在 `remote.chats` 列得出來，否則 409 |
-| `GET /api/agents/detail?name=` | Agent 的設定 (含 `modes`、`coordinates`、`thread_depth`、`effort`、`approves`、`conduct`、`handoff_to`；`approves`、`conduct` 沒設時為預設)、核准過的[檢討](../improve.md#檢討) (`lessons`)、用量 |
-| `POST /api/agents/save` | 儲存設定：Environment、模型、permission mode、工作模式 (`modes`)、可指揮的其他 Agent (`coordinates`)、可以交接檔案的 Agent (`handoff_to`，規則同 `coordinates`，省略時保留原值)、Thread 層數 (`thread_depth`)、`effort`、代你核准的請求 (`approves`)、指揮的細項 (`conduct`)、頭像的圖示 (`icon`)、顏色 (`color`；省略時保留原值，`null` 為由名稱決定) 與樣式 (`icon_only`；省略時保留原值)、同時執行的任務 (`parallel`)、`compact`、`compact_tokens`、`context_1m`、`subagent_model`、`read_gate`、等待中的核准上限 (`pending_approvals`、`pending_per_action`；省略時保留原值，`null` 為預設，調高時稽核記 `loosening`)、配額用完後 (`quota_resume`：`auto`、`notify`、`off`；省略時保留原值，`null` 為 `auto`)、遠端控制 (`remote`：布林，省略時保留原值，開啟時稽核記 `loosening`) |
+| `GET /api/agents/detail?name=` | Agent 的設定 (含 `modes`、`coordinates`、`thread_depth`、`effort`、`approves`、`conduct`、`handoff_to`、`mcp`；`approves`、`conduct` 沒設時為預設)、核准過的[檢討](../improve.md#檢討) (`lessons`)、用量 |
+| `POST /api/agents/save` | 儲存設定：Environment、模型、permission mode、工作模式 (`modes`)、可指揮的其他 Agent (`coordinates`)、可用的 MCP Server (`mcp`，省略時保留原本的)、可以交接檔案的 Agent (`handoff_to`，規則同 `coordinates`，省略時保留原值)、Thread 層數 (`thread_depth`)、`effort`、代你核准的請求 (`approves`)、指揮的細項 (`conduct`)、頭像的圖示 (`icon`)、顏色 (`color`；省略時保留原值，`null` 為由名稱決定) 與樣式 (`icon_only`；省略時保留原值)、同時執行的任務 (`parallel`)、`compact`、`compact_tokens`、`context_1m`、`subagent_model`、`read_gate`、等待中的核准上限 (`pending_approvals`、`pending_per_action`；省略時保留原值，`null` 為預設，調高時稽核記 `loosening`)、配額用完後 (`quota_resume`：`auto`、`notify`、`off`；省略時保留原值，`null` 為 `auto`)、遠端控制 (`remote`：布林，省略時保留原值，開啟時稽核記 `loosening`) |
 | | `modes`：`coordinate`、`tasks` (對話不列)；`coordinates`：Agent 名稱 (不含自己) 或 `["*"]`；`thread_depth`：1..=3；`effort`：`low`、`medium`、`high`、`xhigh`、`max`；`approves`：[可代核准的名稱](../configuration.md#agents名稱)，位元組完全相等、不重複，空為關閉；`conduct`：[9 個欄位](../configuration.md#agents名稱)的物件，省略的欄位為預設，不認得的欄位、超出範圍、`max_active` 大於 `max_tree` 時拒絕 |
 | | `modes`、`thread_depth`、`effort`、`approves`、`conduct` 省略時保留原值 (新建時為空、`1`、預設、預設、預設；`modes`、`thread_depth`、`approves`、`conduct` 不接受 `null`，`effort` 的 `null` 為預設)；`icon`、`parallel` 省略時為無、`1`；其餘省略或 `null` 為預設，範圍見 [`agents.<名稱>`](../configuration.md#agents名稱) |
 | | 開模式、多了可指揮的 Agent (含改成 `*`)、層數變大、多了代你核准的請求、`conduct` 放寬為放寬 (稽核記 `loosening`) |
@@ -32,7 +32,7 @@
 | `POST /api/agents/delete` | 刪除 Agent：`{name}` |
 | | 有 session、持有或被指定任務時拒絕 |
 | `POST /api/agents/rename` | Agent 改名：`{name, to}`，條件同 `uran agent --rename` |
-| `GET /api/environments` | Environment，含 `settings`、`claude_edit`、`ssh` (每把 key 的名稱、目的地、公鑰；私鑰讀不到時 `fingerprint`、`authorized_key` 為 `null`)、`secrets` (名稱、說明、值是否讀得到，不含值)、`components`、`components_job` |
+| `GET /api/environments` | Environment，含 `settings`、`claude_edit`、`ssh` (每把 key 的名稱、目的地、公鑰；私鑰讀不到時 `fingerprint`、`authorized_key` 為 `null`)、`secrets` (名稱、說明、值是否讀得到，不含值)、`mcp` (名稱、網址、登入用的 secret 名稱、可用的 Agent)、`components`、`components_job` |
 | `POST /api/environments/save`、`/api/environments/delete` | 儲存、刪除 |
 | | 儲存時 `memory` (Environment 的 CLAUDE.md) 可省略，省略時不變 |
 | | 新增時帶 `create: true`：同名的已存在時回錯誤 `name: already exists`，什麼都不改；省略或 `false` 時覆寫 |
@@ -47,6 +47,8 @@
 | `POST /api/environments/secrets/set` | 給 agent 的 secret：`{environment, name, about, value, create}`，新增時為放寬 |
 | | `value` 為 `null` 時只改說明；`create: true` 時同名的已存在就拒絕，`false` 時不存在就拒絕 |
 | `POST /api/environments/secrets/unset` | 移除：`{environment, name}` |
+| `POST /api/environments/mcp/add` | 新增 [MCP Server](../mcp-servers.md)：`{environment, name, url, secret}`，放寬；同名的已存在就拒絕 |
+| `POST /api/environments/mcp/remove` | 移除，並取消所有 Agent 的勾選：`{environment, name}` |
 | `POST /api/environments/ssh/scan` | 抓取 SSH 主機的指紋：`{host}`，回 `{host_key, fingerprint, gitlab}`；`gitlab` 為設定的 GitLab 主機 |
 | `POST /api/environments/ssh/add` | 產生 key 並加入：`{name, environment, user, host, host_key}`，`host_key` 是核對過的那一把，放寬 |
 | | 回 `{key: {name, destinations, fingerprint, authorized_key}, start}`；`start` 為 `true` 時簽章容器沒有在執行 (例如 Environment 的第一把 key)，要執行 `uran start` |
@@ -83,7 +85,7 @@
 | | 不是 MR 任務、draft note 不屬於這個 MR 都回錯誤 |
 | `GET /api/audit?source=&days=&q=&page=&size=` | 稽核 |
 | `GET`、`POST /api/settings/network`、`POST …/network/remove` | 網路白名單；清單每筆 `{domain, include_subdomains, paused}` |
-| | 移除的回覆帶 `covered_by` (字串，沒有則省略)：仍允許它的萬用項目，或 SSH 金鑰 (`ssh.<名稱>`)，agent 還連得到；加入暫停中的網域回錯誤，說明要恢復 |
+| | 移除與暫停的回覆帶 `covered_by` (字串，沒有則省略)：仍允許它的萬用項目、SSH 金鑰 (`ssh.<名稱>`) 或 MCP Server (`mcp.<Environment>.<名稱>`)，agent 還連得到；加入暫停中的網域回錯誤，說明要恢復 |
 | `POST /api/settings/network/pause` | 暫停或恢復一筆：`{domain, paused}`，`domain` 為清單上的原樣 (規則同移除) |
 | `GET`、`POST /api/settings/packages`、`POST …/packages/remove` | 套件白名單 |
 | | 移除一次可多個：`{packages: [{ecosystem, name}]}`，1 到 500 個、不重複；有一個不在白名單就整批不移除，只重建 portia 一次 |
@@ -232,6 +234,7 @@
 - **設定遷移：`migrations.apply`**：只套用名稱相符、等待確認的遷移，內容由 core 產生
 - **轉送：`forward.*`**：daemon 在 `127.0.0.1:<port>` 監聽
 - **給 agent 的 secret：`env_secrets.*`**：規則同 [`uran env secret`](../cli/agents.md#uran-env-secret)；任何回覆、錯誤與稽核都不含值
+- **MCP Server：`mcp.*`**：規則同 [`uran env mcp`](../cli/agents.md#uran-env-mcp)；OAuth 登入只能在終端機
 - **SSH 登入：`ssh.*`**：規則同 [`uran ssh`](../cli/ssh.md)
     - `ssh.scan`：主機以 `ssh-keyscan` 連線，每次最多 15 秒；名稱只解析一次，解析到的位址有一個是 loopback、metadata 或 uran 網段就不連線
     - 連不上、解析不到、位址不允許都回同一句錯誤

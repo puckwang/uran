@@ -1385,8 +1385,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 157 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 157, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 159 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 159, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -2154,6 +2154,7 @@ fn admin_answer() -> Answer {
                 "lifecycle": "idle", "idle_minutes": 30, "memory": "", "effective_domains": 2, "effective_packages": 0,
                 "agents": ["reviewer"], "forwards": [5173], "ssh": [{"name": "prod", "destinations": ["deploy@prod.example.com:22"],
                 "fingerprint": null, "authorized_key": null}], "secrets": [{"name": "SENTRY_TOKEN", "about": "", "ready": true}],
+                "mcp": [{"name": "sentry", "url": "https://mcp.example.com/mcp", "secret": "SENTRY_TOKEN", "agents": ["dev"]}],
                 "settings": "{}", "claude_edit": {"phase": "review",
                 "minutes": 30, "until_ms": null, "proposal": {"settings": "{}", "memory": "", "lost": [], "risky": []}},
                 "container": "running", "components": [{"component": "node@26", "version": "26.3.0", "digest": null, "installed_ms": 1}],
@@ -4870,6 +4871,53 @@ async fn ssh_logins_are_strict() {
     let r = send(h.addr, "POST", added, &l.post(), &add("name", json!("prod"))).await;
     assert_eq!(r.status, 502, "{}", r.body);
     assert!(!r.body.contains("private-key-material"));
+}
+
+/// MCP Server：body 的繞過案例不到 core，錯誤指出是哪一欄；沒有 CSRF 時拒絕
+#[tokio::test]
+async fn mcp_servers_are_strict() {
+    let h = start_with(Arc::new(|req: &Value| match req["op"].as_str()? {
+        "mcp.add" | "mcp.remove" => reply_ok(req, json!({})),
+        _ => default_answer()(req),
+    }))
+    .await;
+    let l = login(h.addr).await;
+    let (add, remove) = ("/api/environments/mcp/add", "/api/environments/mcp/remove");
+    let with = |k: &str, v: Value| {
+        let mut a =
+            json!({"environment": "default", "name": "sentry", "url": "https://mcp.example.com/mcp", "secret": null});
+        a[k] = v;
+        a.to_string()
+    };
+    let n = h.core.ops().len();
+    for (body, field) in [
+        (with("name", json!("uran")), "name"),
+        (with("name", json!("a__b")), "name"),
+        (with("url", json!("http://mcp.example.com/")), "url"),
+        (with("url", json!("https://127.0.0.1:8443/")), "url"),
+        (with("url", json!("https://a.example.com@evil.example.net/")), "url"),
+        (with("url", json!("https://mcp.example.com/${ANTHROPIC_API_KEY}")), "url"),
+        (with("secret", json!("CLAUDE_CODE_OAUTH_TOKEN")), ""),
+        (with("environment", json!("../default")), ""),
+        (with("command", json!("sh")), ""),
+        (
+            r#"{"environment":"default","name":"a","url":"https://a.example.com/","url":"https://b.example.com/","secret":null}"#
+                .to_string(),
+            "",
+        ),
+    ] {
+        let r = send(h.addr, "POST", add, &l.post(), &body).await;
+        assert_eq!(r.status, 400, "{body}: {}", r.body);
+        assert!(r.body.contains(field) && !r.body.contains("evil"), "{body}: {}", r.body);
+    }
+    let r = send(h.addr, "POST", add, &l.get(), &with("name", json!("sentry"))).await;
+    assert_eq!(r.status, 403, "no CSRF token");
+    assert_eq!(h.core.ops().len(), n, "nothing reaches the core");
+    let r = send(h.addr, "POST", add, &l.post(), &with("secret", json!("SENTRY_TOKEN"))).await;
+    assert_eq!((r.status, h.core.last()["op"].as_str()), (200, Some("mcp.add")));
+    let body = r#"{"environment":"default","name":"sentry"}"#;
+    let r = send(h.addr, "POST", remove, &l.post(), body).await;
+    assert_eq!((r.status, h.core.last()["op"].as_str()), (200, Some("mcp.remove")));
 }
 
 /// 給 agent 的 secret：body 的繞過案例不到 core，錯誤不含值；沒有登入、沒有 CSRF 時拒絕；core 多給值時 502

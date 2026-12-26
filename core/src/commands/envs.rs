@@ -23,6 +23,10 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
     if let EnvCmd::Secret(cmd) = cmd {
         return super::env_secrets::cli(ctx, cmd);
     }
+    // 登入要啟動容器並等使用者：各自取得鎖
+    if let EnvCmd::Mcp(cmd) = cmd {
+        return super::env_mcp::cli(ctx, cmd);
+    }
     // 變更：取得全域鎖並重讀 settings.toml (不覆蓋 WebUI 或其他指令同時的變更)
     let _lock = match cmd {
         EnvCmd::List => None,
@@ -114,7 +118,7 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
             Ok(())
         }
         // 在上面處理 (不持有全域鎖)
-        EnvCmd::Components { .. } | EnvCmd::Secret(_) => Ok(()),
+        EnvCmd::Components { .. } | EnvCmd::Secret(_) | EnvCmd::Mcp(_) => Ok(()),
         EnvCmd::Claude { name, cmd } => claude_cmd(ctx, &name, cmd),
         EnvCmd::Assign { agent, env, yes } => {
             let agent = super::agent::parse_name(&agent)?.to_string();
@@ -132,13 +136,19 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
                     "{env} lets {agent} reach more domains, packages, SSH hosts or secrets than {from}; add --yes to confirm"
                 )));
             }
-            cfg.agents.entry(agent.clone()).or_default().environment = env.clone();
+            let dropped = cfg.agents.entry(agent.clone()).or_default().move_to(&env);
             save(
                 ctx,
                 cfg,
                 json!({"key": format!("agents.{agent}.environment"), "op": "set", "value": env, "loosening": loosening}),
             )?;
             println!("{agent} now runs in {env} (from its next session)");
+            if !dropped.is_empty() {
+                println!(
+                    "it can no longer use the MCP servers of {from}: {}; allow those of {env} with `uran agent {agent} --mcp <names>`",
+                    dropped.join(", ")
+                );
+            }
             let running = super::agent::live_session_list(&ctx.path(crate::home::STATE))
                 .iter()
                 .filter(|s| s.agent == agent && s.environment != env)

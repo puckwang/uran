@@ -24,7 +24,7 @@ import { checkName, checkSettingsJson, liveName, NAME_MAX, NAME_RULE, runSeconds
 import { formatMs, formatNumber, query } from "../lib/format";
 import { agentLabel, chatLabel } from "../lib/labels";
 import { agentMemLimit, cpuShare, formatBytes, formatCpu, formatDuration, percentOf } from "../lib/usage";
-import { agentBody, agentFieldLabel, agentFieldText, agentForm, AUTO_COLOR_LABEL, disabledFrom, formModes, handoffLoosening, INITIAL_LABEL, joinList, mergeAgent, modesForm, PENDING_DEFAULTS, pendingLoosening, QUOTA_RESUME_LABEL, quotaResumeLoosens, splitNames, usable, type AgentForm } from "../lib/agentForm";
+import { agentBody, agentFieldLabel, agentFieldText, agentForm, AUTO_COLOR_LABEL, disabledFrom, formModes, handoffLoosening, mcpLoosening, INITIAL_LABEL, joinList, mergeAgent, modesForm, PENDING_DEFAULTS, pendingLoosening, QUOTA_RESUME_LABEL, quotaResumeLoosens, splitNames, usable, type AgentForm } from "../lib/agentForm";
 import { REMOTE_HELP, REMOTE_RISK, remoteHref, remoteStep } from "../lib/remote";
 import { useServerDraft } from "../lib/serverDraft";
 import { discardUnsaved, useUnsaved } from "../lib/unsaved";
@@ -451,6 +451,7 @@ const APPROVES_HELP = "勾選的請求由主對話代你決定，沒勾的由你
 const CONDITION_HELP = "生效前，你可以在核准頁取消；0 秒為立即生效，不能取消。\nThread 也能代核准：Thread 可以決定它自己開的 Thread，範圍與條件取每一層最嚴的。\n以最上層主對話的 Agent 的設定為準。";
 const LIMITS_HELP = "整棵樹：主對話之下所有層合計。其他三項每段對話各自計算。\n調低只擋新的 Thread，不影響進行中的。以最上層主對話的 Agent 的設定為準。";
 const HANDOFF_HELP = "這個 Agent 可以把自己資料夾的檔案複製給勾選的 Agent，不再問你。對方只能讀，7 天後刪除。\n檔案可能夾帶誘導 Agent 的文字，只勾需要的對象。\n含秘密或 Claude 設定的檔案不能交接；處理過不受信任任務的對話也不能。下一個 session 生效。";
+const MCP_HELP = "勾選的 Agent 才能用這個 Server 的 tool，下一個回合生效。詢問與否依 Permission mode。\n勾選不是隔離：沒勾的 Agent 仍連得到它的網域。";
 const PEERS_HELP = "同一段主對話下的 Thread 可以直接傳訊息，閒置的會被叫醒。\n處理過不受信任任務的 Thread 不能傳也不能收。";
 
 const RETRO_HELP = "回合中失敗多次、被拒絕或用了很多 token 時，請 Agent 寫下之後怎麼避免，在對話中請你核准。預設開啟。\n每回合最多問一次，會多用一點 token。關閉後，已核准的仍會讀到。";
@@ -486,9 +487,11 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved, onRe
     setHandoffOpen(v === "picked");
     set("handoff_to")(v === "all" ? ALL_AGENTS : v === "none" ? "" : joinList(handoffPicked));
   };
+  // 讀不到環境時為 null：不當成沒有
+  const servers = envs.find((e) => e.name === env)?.mcp.map((m) => m.name) ?? null;
   const [errors, setErrors] = useState<Record<string, string | null>>({});
   /** 儲存前的確認：先是會蓋掉的別處修改，再來是放寬的項目 */
-  const [ask, setAsk] = useState<{ clash: Clash[]; loosen: string[]; risks: [string, string][]; instant: boolean; wider: string[]; pending: string[]; handoff: string[]; quota: boolean; body: Record<string, unknown>; sent: AgentForm; form: AgentForm } | null>(null);
+  const [ask, setAsk] = useState<{ clash: Clash[]; loosen: string[]; risks: [string, string][]; instant: boolean; wider: string[]; pending: string[]; handoff: string[]; mcp: string[]; quota: boolean; body: Record<string, unknown>; sent: AgentForm; form: AgentForm } | null>(null);
   // 儲存時有錯：切到出錯的區塊並移到那個欄位
   const form = useRef<HTMLFormElement>(null);
   const [wrong, setWrong] = useState<{ section: AgentSection; field: string } | null>(null);
@@ -541,6 +544,7 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved, onRe
         loosen: loosening(modeState(fresh), formModes(merged.form)),
         pending: pendingLoosening(server, merged.form),
         handoff: handoffLoosening(server, merged.form),
+        mcp: mcpLoosening(server, merged.form),
         risks: approveRisks(modeState(fresh), formModes(merged.form)),
         instant: instantApproval(modeState(fresh), formModes(merged.form)),
         quota: quotaResumeLoosens(server, merged.form),
@@ -585,7 +589,7 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved, onRe
       <section id="ag-sec-run" tabIndex={-1} className="dsec" aria-label="執行" hidden={show("run")}>
         <h2 className="ag-h">執行</h2>
         <div className="ag-nums3">
-          <SelectField name="environment" label="環境" value={env} options={envOptions} onChange={set("environment")} />
+          <SelectField name="environment" label="環境" value={env} options={envOptions} onChange={(v) => draft.edit({ environment: v, mcp: v === detail.environment ? joinList(detail.mcp ?? []) : "" })} />
           <SelectField
             name="model_choice"
             label="模型"
@@ -633,6 +637,18 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved, onRe
         </h2>
         <AgentChecks label="可用的內建 tool" options={BUILTIN_TOOLS} picked={usableTools} onChange={(v) => set("disabled_tools")(disabledFrom(v))} empty="" />
         <h2 className="ag-h">
+          可用的 MCP Server <InfoTip id="ag-mcp-help" text={MCP_HELP} label="可用的 MCP Server 的說明" />
+        </h2>
+        {servers === null && f.mcp === "" ? (
+          <p className="env-note">讀不到環境的設定</p>
+        ) : servers?.length === 0 && f.mcp === "" ? (
+          <p className="env-note">
+            環境 <Txt value={env} /> 沒有 MCP Server，<a href={href({ page: "environment", name: env, section: "mcp" })}>到環境頁新增</a>
+          </p>
+        ) : (
+          <AgentChecks label="可用的 MCP Server" options={servers ?? []} picked={splitNames(f.mcp)} onChange={(v) => set("mcp")(joinList(v))} empty="" />
+        )}
+        <h2 className="ag-h">
           交接檔案 <InfoTip id="ag-handoff-help" text={HANDOFF_HELP} label="交接檔案的說明" />
         </h2>
         <Seg label="可以交接檔案給" value={handoffScope} options={SCOPE_OPTIONS} onChange={setHandoffScope} />
@@ -671,21 +687,22 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved, onRe
         }}
       />
       <Confirm
-        message={ask && ask.clash.length === 0 && loosens(ask) ? [ask.loosen.length > 0 && `放寬 ${detail.name} 的工作模式：${ask.loosen.join("、")}`, ask.wider.length > 0 && `把 ${detail.name} 換到較寬的環境 ${ask.form.environment}`, ask.pending.length > 0 && `提高 ${detail.name} 等待中的核准上限`, ask.handoff.length > 0 && `讓 ${detail.name} 把檔案交給 ${ask.handoff.join("、")}`, ask.quota && `讓 ${detail.name} 在配額重置後自動續跑`].filter(Boolean).join("；") : null}
+        message={ask && ask.clash.length === 0 && loosens(ask) ? [ask.loosen.length > 0 && `放寬 ${detail.name} 的工作模式：${ask.loosen.join("、")}`, ask.wider.length > 0 && `把 ${detail.name} 換到較寬的環境 ${ask.form.environment}`, ask.pending.length > 0 && `提高 ${detail.name} 等待中的核准上限`, ask.handoff.length > 0 && `讓 ${detail.name} 把檔案交給 ${ask.handoff.join("、")}`, ask.mcp.length > 0 && `讓 ${detail.name} 使用 MCP Server ${ask.mcp.join("、")}`, ask.quota && `讓 ${detail.name} 在配額重置後自動續跑`].filter(Boolean).join("；") : null}
         facts={[
           ...(ask && ask.wider.length > 0 ? [["多了", <Txt className="mono" value={ask.wider.join("；")} />] as const] : []),
           ...(ask && ask.pending.length > 0 ? [["上限", ask.pending.join("；")] as const, ["影響", "這個 Agent 可以同時送出更多請求，重要的可能較難看到"] as const] : []),
           ...(ask && ask.handoff.length > 0 ? [["交接檔案", "對方可能讀到帶提示注入的內容；對方的環境白名單較寬時，資料可能從那邊送出"] as const] : []),
+          ...(ask && ask.mcp.length > 0 ? [["MCP Server", "Agent 會把工作內容送到這個服務；它回傳的內容可能誘導 Agent"] as const] : []),
           ...(ask ? ask.risks : []),
           ...(ask && ask.quota ? [["影響", "配額重置後，uran 會自己替這個 Agent 開回合，接著做被中斷的工作"] as const] : []),
           ...(ask && ask.loosen.length > 0 ? LOOSEN_FACTS : []),
         ]}
-        title={!ask || ask.loosen.length > 0 ? "放寬工作模式" : ask.wider.length > 0 ? "換到較寬的環境" : ask.pending.length > 0 ? "提高等待中的核准上限" : ask.handoff.length > 0 ? "允許交接檔案" : "配額重置後自動續跑"}
+        title={!ask || ask.loosen.length > 0 ? "放寬工作模式" : ask.wider.length > 0 ? "換到較寬的環境" : ask.pending.length > 0 ? "提高等待中的核准上限" : ask.handoff.length > 0 ? "允許交接檔案" : ask.mcp.length > 0 ? "允許使用 MCP Server" : "配額重置後自動續跑"}
         confirmLabel="儲存"
         onCancel={() => setAsk(null)}
         onConfirm={() => {
           // 立即生效不能取消：再確認一次
-          if (ask?.instant) return setAsk({ ...ask, loosen: [], wider: [], pending: [], handoff: [], quota: false });
+          if (ask?.instant) return setAsk({ ...ask, loosen: [], wider: [], pending: [], handoff: [], mcp: [], quota: false });
           setAsk(null);
           if (ask) void act.run(() => send(ask));
         }}
@@ -709,8 +726,8 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved, onRe
   );
 }
 
-/** 有要先確認的放寬 (工作模式、較寬的環境、等待中的核准上限、交接檔案) */
-const loosens = (x: { loosen: string[]; wider: string[]; pending: string[]; handoff: string[]; quota: boolean }) => x.loosen.length + x.wider.length + x.pending.length + x.handoff.length > 0 || x.quota;
+/** 有要先確認的放寬 (工作模式、較寬的環境、等待中的核准上限、交接檔案、MCP Server) */
+const loosens = (x: { loosen: string[]; wider: string[]; pending: string[]; handoff: string[]; mcp: string[]; quota: boolean }) => x.loosen.length + x.wider.length + x.pending.length + x.handoff.length + x.mcp.length > 0 || x.quota;
 
 /** effort 的選項：空字串為 Claude Code 的預設 */
 const EFFORT_OPTIONS = [{ value: "", label: "預設 (Claude Code)" }, ...EFFORTS.map((e) => ({ value: e, label: e }))];

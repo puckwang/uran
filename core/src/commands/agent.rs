@@ -752,6 +752,8 @@ pub struct AgentSet<'a> {
     pub model: Option<&'a str>,
     pub permission_mode: Option<&'a str>,
     pub coordinate: Option<&'a str>,
+    /// 可以使用的 MCP Server (逗號分隔)
+    pub mcp: Option<&'a str>,
     pub modes: Option<&'a str>,
     pub thread_depth: Option<u8>,
     pub effort: Option<&'a str>,
@@ -779,16 +781,17 @@ fn name_list(s: &str) -> Vec<String> {
         .collect()
 }
 
-/// `uran agent <名稱> --model <模型>`、`--permission-mode <mode>`、`--coordinate <Agent,…|*>`、`--modes <模式,…>`、
+/// `uran agent <名稱> --model <模型>`、`--permission-mode <mode>`、`--coordinate <Agent,…|*>`、`--mcp <Server,…>`、`--modes <模式,…>`、
 /// `--thread-depth <N>`、`--effort <值|default>`、`--parallel <N>`、`--subagent-model <模型|default>`、`--compact <on|off>`、
 /// `--pending-approvals <N>`、`--pending-per-action <N>` (提高時要 `--yes`)：沒有設定的 Agent 以預設值建立；設定經
 /// [`crate::config::Config::check`] (模型名稱、permission mode、模式、指揮的 Agent、層數、effort) 後才存檔，並寫稽核。
-/// 開了新的模式、多了可指揮的 Agent (含 `*`)、層數變大、permission mode 變寬記 `loosening`
+/// 開了新的模式、多了可指揮的 Agent (含 `*`)、多了可用的 MCP Server、層數變大、permission mode 變寬記 `loosening`
 pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
     let AgentSet {
         model,
         permission_mode,
         coordinate,
+        mcp,
         modes,
         thread_depth,
         effort,
@@ -823,6 +826,9 @@ pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
         if let Some(c) = coordinate {
             entry.coordinates = name_list(c);
         }
+        if let Some(m) = mcp {
+            entry.mcp = name_list(m);
+        }
         if let Some(m) = modes {
             entry.modes = mode_list(m);
         }
@@ -848,7 +854,7 @@ pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
             entry.pending_per_action = Some(n);
         }
         let more_pending = before.pending_loosens(entry);
-        let loosening = loosening || before.modes_loosen(entry) || more_pending;
+        let loosening = loosening || before.modes_loosen(entry) || before.mcp_loosens(entry) || more_pending;
         cfg.check()?;
         if more_pending && !yes {
             return Err(Error::new(format!(
@@ -879,7 +885,7 @@ pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
     super::policy::audit(
         ctx,
         serde_json::json!({"key": "agents", "op": "set", "agent": name, "model": m, "permission_mode": p,
-                           "coordinates": c, "modes": after.modes, "thread_depth": after.thread_depth,
+                           "coordinates": c, "mcp": after.mcp, "modes": after.modes, "thread_depth": after.thread_depth,
                            "effort": after.effort, "parallel": after.parallel,
                            "subagent_model": after.subagent_model, "compact": after.compact,
                            "pending_approvals": after.pending_approvals, "pending_per_action": after.pending_per_action,
@@ -889,7 +895,7 @@ pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
     let mut shown = vec!["chat".to_string()];
     shown.extend(after.modes.iter().cloned());
     println!(
-        "agent {name}: modes {}, model {}, effort {}, permission mode {}, coordinates {}, thread depth {}, \
+        "agent {name}: modes {}, model {}, effort {}, permission mode {}, coordinates {}, MCP servers {}, thread depth {}, \
          parallel tasks {}, subagent model {}, auto compact {}, waiting approvals {} ({} per operation) \
          (applies to the next session)",
         shown.join(", "),
@@ -897,6 +903,7 @@ pub fn set_cli(ctx: &mut Context, name: &str, set: AgentSet<'_>) -> Result<()> {
         after.effort.as_deref().unwrap_or("default"),
         p.as_deref().unwrap_or("inherit"),
         list(&c, "only itself"),
+        list(&after.mcp, "none"),
         after.thread_depth,
         after.parallel,
         after.subagent_model.as_deref().unwrap_or("default"),
@@ -1750,6 +1757,7 @@ mod tests {
                 model: None,
                 permission_mode: None,
                 coordinate: None,
+                mcp: None,
                 modes: None,
                 thread_depth: None,
                 effort: None,
@@ -1789,6 +1797,7 @@ mod tests {
                 model: None,
                 permission_mode: None,
                 coordinate: None,
+                mcp: None,
                 modes: None,
                 thread_depth: None,
                 effort: None,
@@ -1841,6 +1850,7 @@ mod tests {
                 model,
                 permission_mode: None,
                 coordinate: None,
+                mcp: None,
                 modes,
                 thread_depth: None,
                 effort: None,

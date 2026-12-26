@@ -118,9 +118,15 @@ export function checkAllowDomain(domain: string, sub = false): string | null {
   return checkDomain(domain);
 }
 
+/** 移除或暫停後仍允許 `d` 的項目 (`.example.com`、`ssh.<名稱>`、`mcp.<環境>.<名稱>`) */
+export function stillText(d: string, by: string): string {
+  const mcp = /^mcp\.([a-z0-9-]+)\.([a-z0-9-]+)$/.exec(by);
+  return mcp ? `環境 ${mcp[1]} 仍因 MCP Server ${mcp[2]} 連得到 ${d}` : `${d} 仍被 ${by} 允許`;
+}
+
 /** 移除後的訊息；`still`：仍被其他項目允許的 (那個項目也一起移除的不列) */
 export function removedText(list: readonly string[], still: readonly (readonly [string, string])[]): string {
-  const left = still.filter(([, by]) => !list.includes(by)).map(([d, by]) => `${d} 仍被 ${by} 允許`);
+  const left = still.filter(([, by]) => !list.includes(by)).map(([d, by]) => stillText(d, by));
   return [`已移除 ${list.length} 個網域`, ...left].join("；");
 }
 
@@ -149,7 +155,10 @@ function Network() {
   /** 確認中的移除 (按下時的選取) */
   const [removing, setRemoving] = useState<string[] | null>(null);
   const setPaused = async (d: string, paused: boolean) => {
-    await action.run(() => api("/api/settings/network/pause", { method: "POST", body: { domain: d, paused } }), paused ? `已暫停 ${d}` : `已恢復 ${d}`);
+    await action.run(async () => {
+      const { covered_by: by } = await api<NetworkRemoved>("/api/settings/network/pause", { method: "POST", body: { domain: d, paused } });
+      action.setNotice([paused ? `已暫停 ${d}` : `已恢復 ${d}`, ...(by ? [stillText(d, by)] : [])].join("；"));
+    });
     reload();
   };
 
