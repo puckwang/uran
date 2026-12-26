@@ -321,15 +321,39 @@ function Notice({ text, sideOf }: { text: string; sideOf?: (thread: string) => s
           );
         }
         const label = WAKE_TEXT[l.state];
-        return (
+        const chip = (
           <a key={i} className="ch-wake" href={sideOf ? sideOf(l.id) : href({ page: "chats", id: l.id })}>
             {t && <AgentAvatar name={t.agent} size="sm" />}
             <span className="ch-wake-t">{t ? <Txt value={t.title} /> : "Thread"}</span>
             <Dot tone={l.state === "failed" ? "bad" : l.state === "waiting" || l.state === "approval" ? "warn" : l.state === "review" ? "ok" : "off"}>{label}</Dot>
           </a>
         );
+        if (l.text === undefined) return chip;
+        return (
+          <div key={i} className="ch-peer ch-replied">
+            {chip}
+            <ThreadReply text={l.text} />
+          </div>
+        );
       })}
     </div>
+  );
+}
+
+/** Thread 的最後一則回覆：短的直接顯示，長的收成一行 */
+function ThreadReply({ text }: { text: string }) {
+  const lines = text.split("\n");
+  if (text.length <= 600 && lines.length <= 12) return <ReplyMarkdown text={text} />;
+  return (
+    <details className="ch-quiet">
+      <summary>
+        <Icon name="next" size={12} />
+        <span className="ch-asked-t">{lines.find((x) => x.trim() !== "")}</span>
+      </summary>
+      <div>
+        <ReplyMarkdown text={text} />
+      </div>
+    </details>
   );
 }
 

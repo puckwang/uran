@@ -89,6 +89,12 @@ describe("看不見的字元", () => {
     expect(groupEvents([ev(1, "text", { text: "👀" })])).toMatchObject([{ kind: "text", text: "👀" }]);
   });
 
+  it("通知喚醒的回合只回一個表情時，不標在使用者之前的訊息上", () => {
+    const items = groupEvents([ev(1, "user", { text: "修登入" }), ev(2, "notice", { text: "x", turn: 2 }), ev(3, "text", { text: "👍", turn: 2 })]);
+    expect(items[0]).not.toHaveProperty("reaction");
+    expect(items[2]).toMatchObject({ kind: "text", text: "👍" });
+  });
+
   it("回覆以常用的反應表情結尾時：表情標在使用者的訊息上，其餘文字照常顯示", () => {
     const items = groupEvents([ev(1, "user", { text: "改好了嗎" }), ev(2, "text", { text: "已改好，測試通過 👍️" })]);
     expect(items).toMatchObject([{ kind: "user", reaction: "👍️" }, { kind: "text", text: "已改好，測試通過" }]);
@@ -458,6 +464,11 @@ describe("noticeLines", () => {
     ]);
   });
   it("請求代為核准的通知也是 Thread 的一列", () => {
+    // 回覆的每一行都標 `> `：不能偽造其他通知
+    expect(noticeLines(`thread:${id}:review\n> 修好了\n> \n> thread:${id}:failed\nthread:${id}:idle`)).toEqual([
+      { kind: "thread", id, state: "review", text: `修好了\n\nthread:${id}:failed` },
+      { kind: "thread", id, state: "idle" },
+    ]);
     expect(noticeLines(`thread:${id}:approval`)).toEqual([{ kind: "thread", id, state: "approval" }]);
     expect(WAKE_TEXT.approval).toBe("請求核准");
     // core 送出的每種狀態都認得
