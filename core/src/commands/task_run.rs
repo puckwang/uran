@@ -557,6 +557,7 @@ mod tests {
                 model,
                 true,
                 true,
+                true,
             )
             .iter()
             .map(|a| a.to_str().unwrap().to_string())
@@ -586,17 +587,17 @@ mod tests {
         let i = m.iter().position(|a| a == "--model").unwrap();
         assert_eq!(m[i + 1], "opus");
         assert!(i < m.iter().position(|a| a == "-p").unwrap());
-        // 關閉待確認：不列出這個 tool
-        let off = |on: bool| {
-            let a = super::super::chat::turn_args(&chat_for(1), "0123456789abcdef", 1, true, &[], &[], None, on, true);
+        // 關閉待確認、檢討：不列出它們的 tool
+        let off = |confirm: bool, retro: bool| {
+            let id = "0123456789abcdef";
+            let a = super::super::chat::turn_args(&chat_for(1), id, 1, true, &[], &[], None, confirm, true, retro);
             let i = a.iter().position(|a| a == "--disallowedTools").unwrap();
-            a[i + 1]
-                .to_str()
-                .unwrap()
-                .split(',')
-                .any(|t| t == "mcp__uran__confirm_later")
+            let list = a[i + 1].to_str().unwrap().to_string();
+            ["mcp__uran__confirm_later", "mcp__uran__propose_lesson"].map(|t| list.split(',').any(|x| x == t))
         };
-        assert!(off(false) && !off(true));
+        assert_eq!(off(true, true), [false, false]);
+        assert_eq!(off(false, true), [true, false]);
+        assert_eq!(off(true, false), [false, true]);
         for bad in [
             vec!["CSharp".to_string()],
             vec!["csharp".into(), "csharp".into()],

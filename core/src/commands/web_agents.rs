@@ -202,6 +202,8 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         pending_per_action: a.pending_per_action,
         notify: a.notify,
         confirm_later: a.confirm_later,
+        retro: a.retro,
+        lessons: super::improve::views(ctx, mask, name).map_err(internal)?,
         quota_resume: a.quota_resume.clone(),
         remote: a.remote,
         memory_sha256: crate::assets::sha256_hex(memory.as_bytes()),
@@ -330,6 +332,9 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         }
         if let Some(on) = a.confirm_later {
             entry.confirm_later = on;
+        }
+        if let Some(on) = a.retro {
+            entry.retro = on;
         }
         if let Some(q) = a.quota_resume {
             entry.quota_resume = q.map(|q| q.as_str().to_string());

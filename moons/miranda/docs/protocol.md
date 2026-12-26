@@ -172,6 +172,7 @@ core 沒連線 (daemon 重啟、更新) 時，`tools/call` 先等它重新連上
 | `transfer_task` | `id` | `{id, claimed_by}` | 130 秒 |
 | | `to`：agent 名稱 | 對方沒有執行中的 session 且規則不符時，回傳 `pending_approval` | |
 | `uran_info` | 無 | `uran`、`restart_needed`、`services`、`agent`、`environment`、`gitlab`、`settings`、`note` | 130 秒 |
+| `propose_lesson` | `lesson`、`reason`：各 1..=500 字元 | `approval`、`note` (不等核准)；不能提出的情況由 core 拒絕，見 [MCP tool](../../../docs/mcp-tools.md#提出檢討) | |
 | `propose_setting` | `key`：1..=64 字元 | `status: unchanged`、`allowed`：已是這個值、網域已允許 | |
 | | `value`：必填，null、布林、非負整數、字串或字串清單 (JSON 2000 bytes 以內) | 或 `pending_approval` | |
 | | `reason`：1..=500 字元，不可只有空白 | 不能提出的鍵與值由 core 拒絕，見 [MCP tool](../../../docs/mcp-tools.md#查詢與提出設定) | |

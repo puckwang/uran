@@ -5983,6 +5983,35 @@ button.ch-opt:disabled {
   gap: 10px;
 }
 
+.ag-lessons {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ag-lessons li {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.ag-lessons li > div {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ag-lessons li > .icon-btn {
+  flex: none;
+}
+.ag-lessons .dim {
+  display: block;
+  margin-top: 2px;
+}
+.ag-lessons-long {
+  margin: 0 0 8px;
+  color: var(--warn);
+}
+
 /* 設定：私有 registry、Repo、設定遷移 */
 .field-l .set-info {
   margin-left: 4px;

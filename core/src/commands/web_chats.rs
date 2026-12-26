@@ -872,6 +872,7 @@ fn dispatch_tick_with(
             ids.join(", ")
         );
         let _ = s.notice_add(&agent, "dispatch_dropped", &text, None);
+        s.incident_logged("dispatch:gave_up", &agent);
     }
 }
 

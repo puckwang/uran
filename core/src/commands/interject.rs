@@ -67,6 +67,8 @@ pub(super) struct Offer {
     long: bool,
     /// 同上，放不下的是 Thread 請它決定的請求
     long_request: bool,
+    /// 請 Agent 檢討：這個回合的狀況 ([`super::improve`])；沒有時為空
+    retro: Vec<String>,
 }
 
 fn block_of(m: &Queued) -> String {
@@ -124,7 +126,27 @@ impl Offer {
             peers,
             long,
             long_request,
+            retro: Vec::new(),
         })
+    }
+
+    /// 只請 Agent 檢討，沒有訊息
+    pub fn retro(chat: &str, about: Vec<String>) -> Offer {
+        Offer {
+            chat: chat.to_string(),
+            messages: Vec::new(),
+            notes: Vec::new(),
+            updates: String::new(),
+            notice: None,
+            peers: Peers::default(),
+            long: false,
+            long_request: false,
+            retro: about,
+        }
+    }
+
+    pub fn retro_about(&self) -> Option<&[String]> {
+        (!self.retro.is_empty()).then_some(self.retro.as_slice())
     }
 
     pub fn queue_ids(&self) -> impl Iterator<Item = i64> + '_ {
@@ -149,6 +171,9 @@ impl Offer {
         }
         if self.long_request {
             parts.push(LONG_REQUEST.into());
+        }
+        if !self.retro.is_empty() {
+            parts.push(super::improve::ask(&self.retro));
         }
         format!("{}\n\n(delivery {token})", parts.join("\n\n"))
     }

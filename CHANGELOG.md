@@ -24,6 +24,11 @@
 - 對話中每個 tool 呼叫顯示執行時間，折疊時顯示合計
 - 流程執行時，正在做的步驟有流動的外框
 - Agent 的頭像可以選 64 個表情符號
+- 自我檢討：回合中失敗多次、被拒絕或用了很多 token 時，請 Agent 提出之後怎麼避免，說明見 [docs/improve.md](docs/improve.md)
+    - 在對話中以核准卡片決定，核准後它之後的 session 都會讀到；在 Agent 頁的 CLAUDE.md 檢視與移除
+    - 每個 Agent 可以關閉 (`agents.<名稱>.retro`，預設開啟，會多用一點 token)
+- 重複的狀況：Agent 以 `usage_report` 查自己最近 7 天的，你以 `uran improve list` 查全部
+- `uran improve export`：匯出可以分享的統計，不含 Agent 名稱、路徑與錯誤訊息，也不會傳送
 - 環境元件可以選 Playwright (Chromium) 的版本，可同時裝多版，對應不同專案的 `playwright` 套件
 
 ### Changed

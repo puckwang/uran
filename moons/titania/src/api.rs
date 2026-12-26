@@ -1025,6 +1025,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::EnvironmentSave => write_op!(Op::EnvironmentsSave(try_parse!(structure(body)))),
         Route::EnvironmentDelete => write_op!(Op::EnvironmentsDelete(try_parse!(structure(body)))),
         Route::AgentDelete => write_op!(Op::AgentsDelete(try_parse!(structure(body)))),
+        Route::AgentLessonRemove => write_op!(Op::AgentsLessonRemove(try_parse!(structure(body)))),
         Route::EnvironmentRename => write_op!(Op::EnvironmentsRename(try_parse!(structure(body)))),
         Route::AgentRename => write_op!(Op::AgentsRename(try_parse!(structure(body)))),
         Route::TaskMr => {

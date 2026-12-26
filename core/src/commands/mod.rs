@@ -35,6 +35,7 @@ mod github;
 mod gitlab_src;
 mod handoff;
 mod hold;
+mod improve;
 mod interject;
 mod keep_awake;
 mod learn;
@@ -589,6 +590,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
         Command::Chat { cmd } => chat::cli(&ctx, cmd),
         Command::Schedule { cmd } => schedules::cli(&ctx, cmd),
         Command::Confirmations { cmd } => confirmations::cli(&ctx, cmd),
+        Command::Improve { cmd } => improve::cli(&ctx, cmd),
         Command::Repo { cmd } => task::repo(&ctx, cmd),
         Command::Daemon => daemon::run(&ctx),
         Command::Audit { args } => return audit::run(&ctx, &args),

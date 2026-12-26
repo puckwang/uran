@@ -56,6 +56,8 @@ pub enum Route {
     EnvironmentSave,
     EnvironmentDelete,
     AgentDelete,
+    /// 移除一則核准的檢討
+    AgentLessonRemove,
     EnvironmentRename,
     AgentRename,
     TaskMr,
@@ -227,18 +229,20 @@ impl Route {
             Login | Logout | AddTask | CancelTask(_) | RequeueTask(_) | ReopenTask(_) | Decide(..) | NetworkAllow
             | NetworkRemove | NetworkPause | PackagesAllow | PackagesRemove | CspReport | SecretsSet | ConfigSave
             | ConfigCheck | ConfigCancel | AgentSave | AgentFile | EnvironmentSave | EnvironmentDelete
-            | AgentDelete | EnvironmentRename | AgentRename | TaskMr | TaskDispatch | TaskTransfer | TaskAnswer
-            | ClaudeSave | ClaudeAdd | ClaudeAddConfirm | ClaudeRemove | ClaudeUpdate | MarketAdd | MarketRemove
-            | MarketBrowse | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview | SystemApply
-            | ForwardStart | ForwardDb | ForwardStop | LearnStart | LearnStop | LearnApply | DecoyAck
-            | SessionsRevoke | Stream | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend
-            | ChatsBrowserHold | ChatsBrowserInput | ChatsStop | ChatsClose | ChatsReopen | ChatsRename
-            | ChatsModel | ChatsUnqueue | ChatsSendNow | ChatsUpload | ChatsPermit | UpstreamsAdd | UpstreamsRemove
-            | UpstreamsOrder | UpstreamsRedirect | PermissionsSet | ReposRemove | MirrorsDelete | MigrationsApply
-            | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct | SshScan | FlowsSave
-            | FlowsRemove | FlowsStart | FlowsAct | SshAdd | SshRemove | EnvSecretsSet | EnvSecretsUnset
-            | SystemRestart | EnvComponentsSave | EnvComponentVersions | EnvComponentsCheck | ConfirmationsAct
-            | ConfirmationsChange | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude => Method::POST,
+            | AgentDelete | AgentLessonRemove | EnvironmentRename | AgentRename | TaskMr | TaskDispatch
+            | TaskTransfer | TaskAnswer | ClaudeSave | ClaudeAdd | ClaudeAddConfirm | ClaudeRemove | ClaudeUpdate
+            | MarketAdd | MarketRemove | MarketBrowse | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop
+            | EnvClaudeReview | SystemApply | ForwardStart | ForwardDb | ForwardStop | LearnStart | LearnStop
+            | LearnApply | DecoyAck | SessionsRevoke | Stream | TaskDraftPublish(_) | TaskDraftDelete(_)
+            | ChatsStart | ChatsSend | ChatsBrowserHold | ChatsBrowserInput | ChatsStop | ChatsClose | ChatsReopen
+            | ChatsRename | ChatsModel | ChatsUnqueue | ChatsSendNow | ChatsUpload | ChatsPermit | UpstreamsAdd
+            | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | PermissionsSet | ReposRemove | MirrorsDelete
+            | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct | SshScan
+            | FlowsSave | FlowsRemove | FlowsStart | FlowsAct | SshAdd | SshRemove | EnvSecretsSet
+            | EnvSecretsUnset | SystemRestart | EnvComponentsSave | EnvComponentVersions | EnvComponentsCheck
+            | ConfirmationsAct | ConfirmationsChange | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude => {
+                Method::POST
+            }
             _ => Method::GET,
         }
     }
@@ -407,7 +411,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 139] = [
+pub const FIXED: [(&str, Route); 140] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -440,6 +444,7 @@ pub const FIXED: [(&str, Route); 139] = [
     ("/api/environments/delete", Route::EnvironmentDelete),
     ("/api/agents/remote-chat", Route::AgentRemoteChat),
     ("/api/agents/delete", Route::AgentDelete),
+    ("/api/agents/lesson-remove", Route::AgentLessonRemove),
     ("/api/environments/rename", Route::EnvironmentRename),
     ("/api/environments/ssh/scan", Route::SshScan),
     ("/api/environments/ssh/add", Route::SshAdd),

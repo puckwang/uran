@@ -54,6 +54,9 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
 - `confirmations`
     - 內容：[待確認](web/confirmations.md)：問題、先採用的作法、怎麼改回來、狀態、你要改成的內容、對話、次數
     - 規則：未回答與之後再說的，對話刪除後仍保留；已處理的 90 天後刪除
+- `incidents`、`lessons`
+    - 內容：[自我改善](improve.md)：發生的狀況 (代號、Agent、時間)、你核准的檢討
+    - 規則：狀況保留 30 天；刪除 Agent 時刪除它的檢討，改名時跟著改
 - `task_dispatch`
     - 內容：[批次分派](#批次分派)等待開始的任務 (任務、Agent、分派的使用者)
     - 規則：同一個任務只排一次；開始或放棄後刪除

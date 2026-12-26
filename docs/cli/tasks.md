@@ -105,13 +105,27 @@ $ uran confirmations list
     - `--agent <名稱>`：對話已刪除或不能取消封存時，帶進這個 Agent 的新對話
 - 取消送出、移回、找回在 WebUI
 
+## `uran improve`
+
+[自我改善](../improve.md)：發生過的狀況與你核准的檢討。
+
+```console
+$ uran improve list
+   12  tool:Edit:not_read (main, reviewer)
+lesson #3 main: 修改前先重讀檔案，一次改完同一個檔案
+```
+
+- `list [--days <1-30>]`：最近幾天的狀況 (預設 7 天)，次數多的在前；以及全部的檢討
+- `export [--days <1-30>] [--lesson <編號>]…`：印出可以分享的 JSON (預設 30 天)，內容見[匯出](../improve.md#匯出)；不會傳送
+    - `--lesson`：附上這則檢討的文字，可重複
+
 ## agent 之間的協作
 
 agent 以 MCP 協調，沒有對應的 CLI，見 [MCP tool](../mcp-tools.md#協作)。
 
 ## 核准
 
-`uran approval` 核准 agent 的高風險操作。核准 `package`、`component`、`transfer`、`forward`、`setting` 時直接套用，其他由 agent 帶 `approval_id` 重試時使用。
+`uran approval` 核准 agent 的高風險操作。核准 `package`、`component`、`transfer`、`forward`、`setting`、`lesson` 時直接套用，其他由 agent 帶 `approval_id` 重試時使用。
 
 | 動作 | 來源 |
 |---|---|
@@ -128,6 +142,7 @@ agent 以 MCP 協調，沒有對應的 CLI，見 [MCP tool](../mcp-tools.md#協�
 | `component` | `request_component`：由 core daemon 在背景安裝，失敗時改為 `denied` |
 | `forward` | `request_forward` |
 | `setting` | `propose_setting`：改一項設定，或在 Environment 允許一個網域；一律由你決定 |
+| `lesson` | `propose_lesson`：一則[檢討](../improve.md#檢討)；一律由你決定，移除在 WebUI 的 Agent 頁 |
 | `flow` | `start_flow`：執行一個流程；一律由你決定，核准後由 uran 開始 |
 | `ask` | `request_approval`：核准只代表同意，不執行任何操作 |
 | `comment` | `comment_on`，`gitlab.comment_any = ask` 時 |

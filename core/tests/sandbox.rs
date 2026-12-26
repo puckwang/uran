@@ -2377,6 +2377,9 @@ fn managed_status_line_and_hooks_are_fixed_scripts() {
         assert_eq!(v["hooks"][event][2]["matcher"], "*");
     }
     assert!(v["hooks"].get("UserPromptSubmit").is_none());
+    assert_eq!(commands("SessionStart"), ["sh /opt/uran/hooks/lessons"]);
+    // resume 時 context 裡已經有
+    assert_eq!(v["hooks"]["SessionStart"][0]["matcher"], "startup|clear|compact");
     assert_eq!(commands("UserPromptExpansion"), ["sh /opt/uran/hooks/report"]);
     assert_eq!(
         commands("PreToolUse"),
@@ -2392,6 +2395,7 @@ fn managed_status_line_and_hooks_are_fixed_scripts() {
         "statusline",
         "report",
         "inbox",
+        "lessons",
         "read-gate",
         "bash-rules.py",
         "package-denied.py",
@@ -2422,6 +2426,60 @@ fn secret_names_blocked_in_commands_are_refused() {
         let name = format!("MY_{w}_X");
         assert!(uran_web_proto::env_secrets::check_name(&name).is_err(), "{name}");
     }
+}
+
+/// lessons hook：只輸出自己的一般檔案，最多 9,000 字元 (每個 4 bytes)；路徑穿越、大小寫、萬用字元、symlink、目錄都沒有輸出
+#[test]
+fn lessons_hook_prints_only_the_agents_own_file() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("agents");
+    let write = |rel: &str, text: &str| {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    write("main/lessons.md", "- grep first\n");
+    write("big/lessons.md", &"x".repeat(40_000));
+    // 不用 Main：macOS 的檔案系統不分大小寫，會蓋掉 main
+    write("Upper/lessons.md", "upper");
+    write("lessons.md", "root");
+    std::fs::create_dir_all(root.join("dir/lessons.md")).unwrap();
+    std::fs::create_dir_all(root.join("link")).unwrap();
+    std::os::unix::fs::symlink(root.join("main/lessons.md"), root.join("link/lessons.md")).unwrap();
+    let script = read("config/hooks/lessons").replace("/etc/uran/agents", root.to_str().unwrap());
+    let run = |agent: Option<&str>| {
+        let mut c = Command::new("sh");
+        c.args(["-c", &script]).env_remove("URAN_AGENT");
+        if let Some(a) = agent {
+            c.env("URAN_AGENT", a);
+        }
+        let out = c.output().unwrap();
+        assert!(out.status.success(), "{agent:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(run(Some("main")), "- grep first\n");
+    assert_eq!(run(Some("big")).len(), 36_000);
+    for bad in [
+        "",
+        ".",
+        "..",
+        "../agents/main",
+        "main/../main",
+        "main/",
+        "Main",
+        "Upper",
+        "m*",
+        "ma?n",
+        "main\n",
+        "$(id)",
+        "none",
+        "dir",
+        "link",
+        "máin",
+    ] {
+        assert_eq!(run(Some(bad)), "", "{bad:?}");
+    }
+    assert_eq!(run(None), "");
 }
 
 /// mask-secrets hook：tool 結果中的 secret 換成名稱，形狀與其他內容不變。變形 (base64 的各種位置與折行、hex、URL、JSON 跳脫、

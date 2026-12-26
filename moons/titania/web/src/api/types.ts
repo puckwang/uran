@@ -578,6 +578,8 @@ export interface Conduct {
 /** GET /api/agents/detail?name= */
 export interface AgentDetail {
   name: string;
+  /** 核准過的檢討；舊版 core 省略 */
+  lessons?: LessonView[];
   environment: string;
   /** claude 的 `--model`；null 為 Claude Code 的預設 */
   model: string | null;
@@ -624,6 +626,8 @@ export interface AgentDetail {
   notify?: boolean | null;
   /** 可以記下待確認；舊版 core 沒有這個欄位 (視為開) */
   confirm_later?: boolean;
+  /** 不順的回合後提出檢討；舊版 core 沒有這個欄位 (視為開) */
+  retro?: boolean;
   /** 配額用完而中斷的回合：`auto` 重置後續跑 (預設)、`notify` 只通知、`off` */
   quota_resume?: string | null;
   /** 遠端控制：用 Claude app 開對話；舊版 core 沒有這個欄位 (視為關) */
@@ -2039,4 +2043,11 @@ export interface UsageSessionView {
   found: boolean;
   main: TraceView | null;
   subagents: TraceView[];
+}
+
+/** 你核准過的檢討：這個 Agent 之後的 session 都會讀到 (docs/improve.md) */
+export interface LessonView {
+  id: number;
+  lesson: string;
+  reason: string;
 }

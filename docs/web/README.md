@@ -366,6 +366,7 @@ stateDiagram-v2
 | 定期排程、Agent 自己的稍後喚醒、盯 MR | [排程](schedules.md) |
 | 自訂 Agent 的工作流程：接續、迴圈、委員會、分頭進行、由你確認 | [流程](flows.md) |
 | Agent 先做、之後請你追認的決定 | [待確認](confirmations.md) |
+| Agent 的檢討：提出、核准與移除 | [自我改善](../improve.md) |
 | 前端 API、core 與 titania 的控制通道 | [API](api.md) |
 
 ## 權限
@@ -412,6 +413,7 @@ stateDiagram-v2
 | 查看、套用等待確認的設定遷移 | `migrations.list`、`migrations.apply` |
 | 新增、修改、改名、刪除 Agent | `agents.save`、`agents.rename`、`agents.delete` |
 | 寫入 Agent 的 `CLAUDE.md` 與 Tool 權限 | `agents.file` |
+| 移除 Agent 的檢討 | `agents.lesson_remove` |
 | 新增、修改、改名、刪除 Environment | `environments.save`、`environments.rename`、`environments.delete` |
 | 新增、換值、改說明、移除給 agent 的 secret | `env_secrets.set`、`env_secrets.unset` |
 | 抓取 SSH 主機的指紋；加入、移除 SSH 登入 | `ssh.scan`；`ssh.add`、`ssh.remove` |

@@ -72,15 +72,22 @@ pub fn environment_of(ap: &Approval) -> Option<String> {
 }
 
 /// 發出請求的回合
-struct Caller {
+pub(super) struct Caller {
     environment: String,
     /// 處理過不受信任的內容
-    untrusted: bool,
+    pub untrusted: bool,
 }
 
 /// 以 session 找出發出請求的回合：WebUI 的對話、任務回合或 `uran agent` 的互動 session，請求要來自它的 Environment。
 /// 對不到時拒絕 (不知道有沒有處理過不受信任的內容；fail closed)
-fn caller(store: &Store, env: &Env, cfg: &Config, agent: &str, session: &str, source: Option<&str>) -> Result<Caller> {
+pub(super) fn caller(
+    store: &Store,
+    env: &Env,
+    cfg: &Config,
+    agent: &str,
+    session: &str,
+    source: Option<&str>,
+) -> Result<Caller> {
     let refused = || Error::new("this tool only works in one of your own sessions, from your own environment");
     let turn = super::chat::live_turn(agent, session);
     let live = env
@@ -98,7 +105,7 @@ fn caller(store: &Store, env: &Env, cfg: &Config, agent: &str, session: &str, so
         return Err(refused());
     }
     // 對話：曾經處理過就算 (上下文仍有外部人寫的內容)
-    let chat = match &turn {
+    let tainted = match &turn {
         Some((id, _)) => store.chat_tainted(id)?,
         None => false,
     };
@@ -112,7 +119,7 @@ fn caller(store: &Store, env: &Env, cfg: &Config, agent: &str, session: &str, so
     }
     Ok(Caller {
         environment,
-        untrusted: chat || task,
+        untrusted: tainted || task,
     })
 }
 

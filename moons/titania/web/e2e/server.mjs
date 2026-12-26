@@ -1548,7 +1548,14 @@ async function handleApi(req, res, url) {
     const name = url.searchParams.get("name") ?? "";
     const a = state.agents[name];
     if (!a) return send(res, 409, { error: `agent ${name} does not exist` });
-    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, coordinates: a.coordinates ?? [], handoff_to: a.handoff_to ?? [], modes: a.modes ?? [], thread_depth: a.thread_depth ?? 1, approves: a.approves ?? ["comment", "push", "create_mr"], effort: a.effort ?? null, icon: a.icon ?? null, ...lookOf(a), parallel: a.parallel ?? 1, compact: a.compact ?? null, compact_tokens: a.compact_tokens ?? null, context_1m: a.context_1m ?? null, subagent_model: a.subagent_model ?? null, read_gate: a.read_gate ?? null, pending_approvals: a.pending_approvals ?? null, pending_per_action: a.pending_per_action ?? null, ...(a.notify == null ? {} : { notify: a.notify }), confirm_later: a.confirm_later ?? true, remote: a.remote ?? false, disabled_tools: a.disabled_tools ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
+    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, coordinates: a.coordinates ?? [], handoff_to: a.handoff_to ?? [], modes: a.modes ?? [], thread_depth: a.thread_depth ?? 1, approves: a.approves ?? ["comment", "push", "create_mr"], effort: a.effort ?? null, icon: a.icon ?? null, ...lookOf(a), parallel: a.parallel ?? 1, compact: a.compact ?? null, compact_tokens: a.compact_tokens ?? null, context_1m: a.context_1m ?? null, subagent_model: a.subagent_model ?? null, read_gate: a.read_gate ?? null, pending_approvals: a.pending_approvals ?? null, pending_per_action: a.pending_per_action ?? null, ...(a.notify == null ? {} : { notify: a.notify }), confirm_later: a.confirm_later ?? true, retro: a.retro ?? true, remote: a.remote ?? false, disabled_tools: a.disabled_tools ?? [], lessons: a.lessons ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
+  }
+  if (path === "/api/agents/lesson-remove" && method === "POST") {
+    const b = await readBody(req);
+    const a = state.agents[b.name];
+    if (!a?.lessons?.some((l) => l.id === b.id)) return send(res, 409, { error: `lesson ${b.id} does not exist` });
+    a.lessons = a.lessons.filter((l) => l.id !== b.id);
+    return send(res, 200, {});
   }
   if (path === "/api/agents/save" && method === "POST") {
     const b = await readBody(req);
@@ -1564,7 +1571,7 @@ async function handleApi(req, res, url) {
     b.read_gate ??= null;
     b.disabled_tools ??= [];
     // 工作模式的欄位 (modes、thread_depth、approves、effort) 可省略：省略時維持原值
-    const OPTIONAL = ["approves", "color", "conduct", "effort", "handoff_to", "icon_only", "modes", "notify", "pending_approvals", "pending_per_action", "confirm_later", "remote", "thread_depth"];
+    const OPTIONAL = ["approves", "color", "conduct", "effort", "handoff_to", "icon_only", "modes", "notify", "pending_approvals", "pending_per_action", "confirm_later", "retro", "remote", "thread_depth"];
     const keys = Object.keys(b).filter((k) => !OPTIONAL.includes(k)).sort().join(",");
     if (keys !== "compact,compact_tokens,context_1m,coordinates,disabled_tools,environment,icon,model,name,parallel,permission_mode,read_gate,subagent_model") return send(res, 400, { error: "invalid arguments" });
     if (b.modes !== undefined && !(Array.isArray(b.modes) && new Set(b.modes).size === b.modes.length && b.modes.every((m) => m === "coordinate" || m === "tasks"))) return send(res, 400, { error: "invalid value", field: "modes" });
@@ -2639,7 +2646,16 @@ const server = createServer(async (req, res) => {
       state.remote = remoteView(url.searchParams.get("state"));
       return send(res, 200, {});
     }
+    // main 核准過的檢討 (docs/improve.md)：count 則，chars 是每則的字數
+    if (url.pathname === "/__e2e/lessons") {
+      const n = Number(url.searchParams.get("count") ?? 2);
+      const long = "長".repeat(Number(url.searchParams.get("chars") ?? 0));
+      const text = ["修改前先重讀檔案，一次改完同一個檔案", "找檔案時先用 Glob 縮小範圍，不要整個目錄用 Grep <img src=x>"];
+      state.agents.main.lessons = Array.from({ length: n }, (_, i) => ({ id: i + 1, lesson: long || (text[i] ?? `第 ${i + 1} 則：先確認再動手`), reason: long || "同一個檔案改了 4 次都失敗，因為其他程式也在改它" }));
+      return send(res, 200, {});
+    }
     if (url.pathname === "/__e2e/reset") {
+      delete state.agents.main.lessons;
       state.remote = remoteView("starting");
       state.build = "0123456789abcdef";
       state.browserTab = null;
@@ -2824,6 +2840,14 @@ const server = createServer(async (req, res) => {
           { id: 13, action: "gitlab create_mr", agent: "main", task_id: 0, summary: "open MR uran/ci -> main in group/app", status: "pending", created: isoNow(-1), expires: isoNow(45) },
           { id: 12, action: "related mrs", agent: "main", task_id: 0, summary: "read MR !12, !13", status: "denied", created: isoNow(-30), expires: isoNow(30) },
         ];
+      // ?lesson=1：main 在對話中提出的檢討 (long 為超過提醒的長度)
+      const lesson = url.searchParams.get("lesson");
+      if (lesson !== null) {
+        state.chats = seedCoordinator();
+        const chat = state.chats.find((c) => c.view.threads > 0 && !c.view.parent).view.id;
+        state.approvals = [{ id: 95, action: "lesson", agent: "main", task_id: 0, chat, summary: `main proposes a lesson for all its later sessions${lesson === "long" ? " (they grow to 4321 characters)" : ""}: 修改前先重讀檔案，一次改完同一個檔案\nreason: 同一個檔案改了 4 次都失敗，因為其他程式也在改它`, status: "pending", created: isoNow(-1), expires: isoNow(1440) }, ...state.approvals.filter((a) => a.id !== 95)];
+        return send(res, 200, { chat });
+      }
       // ?many=N：N 筆待核准 (分頁列的位置)
       const many = Number(url.searchParams.get("many") ?? 0);
       if (Number.isInteger(many) && many > 0 && many <= 200)
