@@ -295,7 +295,7 @@ core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/
         - 保留其他既有的 reviewer
 - `push` (`agent`、`project_id`、`branch`)
     - `repo`：agent 資料夾內的相對路徑，core 確認是這個 agent 登記的 repo
-    - `secret_digests`：`len`、`rk`、`sha256`，最多 6000 筆
+    - `secret_digests`：`secret` (第幾個秘密，每個秘密的第一筆是原文)、`len`、`rk`、`sha256`，最多 6000 筆
         - `rk` 為 mod 2^32、base 257 的 rolling hash
     - `allow_ci`：必填，改到 CI 已核准
     - `allow_large`：選用，使用者已核准空專案的第一次 push 或超過一般上限
@@ -345,7 +345,7 @@ core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/
 - `file`、`line`：新版本的路徑 (git 的寫法) 與行號，`message`、`branch` 時沒有；秘密在路徑本身時 `file` 固定為 `(a path that contains a secret)`，沒有 `line`
 - `kind`：`secret` 或 key 形狀的前綴 (`glpat-`、`PRIVATE KEY` 等)
 - `merge`：`section` 為 `commit` 且是 merge commit 時為 `true` (內容可能來自併入的分支)，否則沒有
-- `digest`：`secret` 時命中的 `secret_digests` 索引，core 換成秘密的名稱，只給管理者
+- `digest`：`secret` 時命中的是第幾個秘密 (`secret_digests` 的 `secret`)，core 換成秘密的名稱，只給管理者
 
 - `ci`：改到 CI 且 `allow_ci = false`
 - `initial`：空專案的第一次 push：預設分支還不存在

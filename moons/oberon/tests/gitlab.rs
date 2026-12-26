@@ -637,7 +637,7 @@ async fn control_channel_init_comment_and_events() {
         assert_eq!((v["id"].as_u64(), v["ok"].as_bool()), (Some(4), Some(false)), "{bad}");
     }
     // 給 agent 的 secret 很多時 push 仍可用 (一行放得下)；超過時說明原因
-    let digest = json!({"len": 4095, "rk": u32::MAX, "sha256": "a".repeat(64)});
+    let digest = json!({"secret": 1999, "len": 4095, "rk": u32::MAX, "sha256": "a".repeat(64)});
     for (n, refused) in [(6000, false), (6001, true)] {
         let v = call(
             &mut cw,
@@ -5789,6 +5789,7 @@ async fn secrets_outside_the_diff_are_refused() {
     );
     let secret = "s3cr3t-value-123456";
     let digests = [SecretDigest {
+        secret: 0,
         len: secret.len(),
         rk: rolling(secret.as_bytes()),
         sha256: Sha256::digest(secret.as_bytes())
@@ -5907,6 +5908,7 @@ async fn configured_secrets_are_pushed_only_with_an_approval_of_the_same_places(
         &["clone", "-q", up.to_str().unwrap(), repo.to_str().unwrap()],
     );
     let digest = |v: &str| SecretDigest {
+        secret: 0,
         len: v.len(),
         rk: rolling(v.as_bytes()),
         sha256: Sha256::digest(v.as_bytes())
@@ -5944,7 +5946,13 @@ async fn configured_secrets_are_pushed_only_with_an_approval_of_the_same_places(
         oberon::push::run(&gl, &c, &d.env(), &req).await
     };
     let one = [digest(weak)];
-    let two = [digest(weak), digest(other)];
+    let two = [
+        digest(weak),
+        SecretDigest {
+            secret: 1,
+            ..digest(other)
+        },
+    ];
     let write = |branch: &str, text: &str| {
         sh(&repo, &["checkout", "-q", "-B", branch, "origin/main"]);
         std::fs::write(repo.join("c.txt"), text).unwrap();
@@ -6540,6 +6548,7 @@ const KEY: &str = "glpat-abcdefghijklmnopqrst";
 fn digest_of(secret: &str) -> oberon::push::SecretDigest {
     use sha2::{Digest, Sha256};
     oberon::push::SecretDigest {
+        secret: 0,
         len: secret.len(),
         rk: oberon::push::rolling(secret.as_bytes()),
         sha256: Sha256::digest(secret.as_bytes())

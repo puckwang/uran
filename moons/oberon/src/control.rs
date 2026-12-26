@@ -1171,8 +1171,8 @@ async fn named_thread(r: &Ready, kind: Kind, a: &CommentArgs, id: &str) -> Resul
     Ok(d.id)
 }
 
-/// push 要比對的秘密指紋：每個秘密 3 筆。32 個 Environment 各 32 個給 agent 的 secret，加上換掉的舊值，仍在一行以內
-const MAX_DIGESTS: usize = 6000;
+/// push 要比對的秘密指紋：每個秘密整串的 5 筆，加上 token 的片段 (core 只在還有空間時加)。仍在一行以內
+pub const MAX_DIGESTS: usize = 6000;
 /// 重送的判斷範圍：最新的留言是 bot 在這段時間內發出的同樣內容
 pub const RESEND_WINDOW_MS: i64 = 10 * 60 * 1000;
 

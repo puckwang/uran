@@ -613,6 +613,7 @@ async fn secrets_in_intermediate_commits_and_messages_are_found() {
     use oberon::push::{LeakScanner, SCAN_LIMITS, SecretDigest, rolling};
     use sha2::{Digest, Sha256};
     let digest = |s: &str| SecretDigest {
+        secret: 0,
         len: s.len(),
         rk: rolling(s.as_bytes()),
         sha256: Sha256::digest(s.as_bytes())
@@ -779,6 +780,7 @@ async fn raw_commit_objects_are_scanned() {
     use sha2::{Digest, Sha256};
     let secret = "s3cr3t-value-123456";
     let d = SecretDigest {
+        secret: 0,
         len: secret.len(),
         rk: rolling(secret.as_bytes()),
         sha256: Sha256::digest(secret.as_bytes())
@@ -891,6 +893,7 @@ async fn secrets_in_new_paths_are_found() {
     use oberon::push::{LeakScanner, SCAN_LIMITS, SecretDigest, rolling};
     use sha2::{Digest, Sha256};
     let digest = |s: &str| SecretDigest {
+        secret: 0,
         len: s.len(),
         rk: rolling(s.as_bytes()),
         sha256: Sha256::digest(s.as_bytes())
@@ -899,8 +902,10 @@ async fn secrets_in_new_paths_are_found() {
             .collect(),
     };
     let digests: Vec<_> = ["s3cr3t-value", "q\"\\\n密碼-value", "ab+/cd12==", "old-dir-name"]
-        .map(digest)
-        .into();
+        .into_iter()
+        .enumerate()
+        .map(|(secret, s)| SecretDigest { secret, ..digest(s) })
+        .collect();
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("r");
     std::fs::create_dir_all(repo.join("old-dir-name")).unwrap();
@@ -983,6 +988,7 @@ async fn large_diffs_are_scanned_in_batches() {
     use sha2::{Digest, Sha256};
     let secret = "s3cr3t-value-123456";
     let d = SecretDigest {
+        secret: 0,
         len: secret.len(),
         rk: rolling(secret.as_bytes()),
         sha256: Sha256::digest(secret.as_bytes())

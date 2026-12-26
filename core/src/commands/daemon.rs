@@ -2421,18 +2421,25 @@ fn approved_note(store: &Store, id: i64, task: i64, agent: &str) -> Result<Optio
         .and_then(|ap| ap.detail.strip_prefix("note:").map(|n| n.parse().ok())))
 }
 
-/// 秘密的指紋 (原文、hex、無 padding 的 base64)：oberon 用來掃描 push 的內容，不需要知道秘密本身。
+/// oberon 一次收的指紋 (`moons/oberon/src/control.rs` 的 `MAX_DIGESTS`，測試確認相同)
+const MAX_DIGESTS: usize = 6000;
+
+/// 秘密的指紋 (原文、hex、base64 與 token 的片段，[`crate::mask::prints`])：oberon 用來掃描 push 的內容，不需要知道秘密本身。
 fn secret_digests(secrets: &[String]) -> Vec<Value> {
-    let mut out = Vec::new();
-    for s in secrets.iter().filter(|s| s.len() >= 8) {
-        let hex: String = s.bytes().map(|b| format!("{b:02x}")).collect();
-        let b64 = sanitize::base64(s.as_bytes());
-        for form in [s.as_str(), hex.as_str(), b64.trim_end_matches('=')] {
-            out.push(json!({"len": form.len(), "rk": rolling(form.as_bytes()),
-                "sha256": crate::assets::sha256_hex(form.as_bytes())}));
-        }
+    let (mut whole, mut parts) = (Vec::new(), Vec::new());
+    for (i, s) in secrets.iter().enumerate().filter(|(_, s)| s.len() >= 8) {
+        let print = |form: String| {
+            json!({"secret": i, "len": form.len(), "rk": rolling(form.as_bytes()),
+                "sha256": crate::assets::sha256_hex(form.as_bytes())})
+        };
+        let (w, p) = crate::mask::prints(s);
+        whole.extend(w.into_iter().map(print));
+        parts.extend(p.into_iter().map(print));
     }
-    out
+    // 秘密太多時少比對片段，整串的一定比對 (整串的就超過時 oberon 拒絕)
+    parts.truncate(MAX_DIGESTS.saturating_sub(whole.len()));
+    whole.extend(parts);
+    whole
 }
 
 /// 條款風險：API key 且多人可觸發時，claim 中的 GitLab 任務只在容器載入 API key 時操作
@@ -6396,7 +6403,6 @@ fn hidden_path(env: &Env, f: &str) -> Result<Option<&'static str>> {
 /// `quote`：路徑加引號 (核准摘要：agent 控制檔名，不能偽造分隔)
 fn describe_hits(env: &Env, hits: &[Value], quote: bool) -> Result<Vec<(String, String, Option<String>)>> {
     let invalid = || Error::new("oberon: invalid push result");
-    let secrets = env.secrets()?;
     let mut out = Vec::new();
     for h in hits.iter().take(MAX_SECRET_HITS) {
         let text = |k: &str| h.get(k).and_then(Value::as_str);
@@ -6439,15 +6445,12 @@ fn describe_hits(env: &Env, hits: &[Value], quote: bool) -> Result<Vec<(String, 
             (_, Some(c)) => at.push_str(&format!(" in commit {c}")),
             _ => {}
         }
-        // 指紋依秘密的順序，每個 (>= 8 bytes) 三種形式 (原文、hex、base64)：見 secret_digests
+        // 第幾個秘密 (secret_digests 的 `secret`)
         let name = h
             .get("digest")
             .and_then(Value::as_u64)
-            .and_then(|i| {
-                let i = usize::try_from(i / 3).ok()?;
-                secrets.iter().enumerate().filter(|(_, s)| s.len() >= 8).nth(i)
-            })
-            .and_then(|(i, _)| env.applied().secret_names.get(i).cloned());
+            .and_then(|i| usize::try_from(i).ok())
+            .and_then(|i| env.applied().secret_names.get(i).cloned());
         out.push((at, kind, name));
     }
     Ok(out)
@@ -8446,6 +8449,8 @@ mod bounds {
             "pub const MAX_LINE: usize = 1024 * 1024;",
         );
         has("../moons/oberon/src/lib.rs", "pub const MAX_LINE: usize = 1024 * 1024;");
+        has("../moons/oberon/src/control.rs", "pub const MAX_DIGESTS: usize = 6000;");
+        assert_eq!(super::MAX_DIGESTS, 6000);
         // miranda 收的留言上限 = core 清洗前的上限；core 清洗後的上限 = oberon 收的上限
         has(
             "../moons/miranda/src/lib.rs",
@@ -10611,7 +10616,7 @@ mod tests {
         };
         let c = "c".repeat(40);
         let e = run(json!([
-            {"section": "diff", "file": "src/a.rs", "line": 12, "kind": "secret", "digest": 4},
+            {"section": "diff", "file": "src/a.rs", "line": 12, "kind": "secret", "digest": 2},
             {"section": "commit", "commit": c, "file": "src/a.rs", "line": 12, "kind": "glpat-"},
             {"section": "message", "commit": c, "kind": "secret", "digest": 1},
         ]));
@@ -10644,7 +10649,7 @@ mod tests {
         assert!(!notice.text.contains("web-pass-456") && !notice.text.contains("db-pass-123"));
         assert!(!e.contains("merge"), "{e}");
         // 分支名稱
-        let e = run(json!([{"section": "branch", "kind": "secret", "digest": 4}]));
+        let e = run(json!([{"section": "branch", "kind": "secret", "digest": 2}]));
         assert!(
             e.contains("- branch name (rename the branch): a configured secret"),
             "{e}"
@@ -10657,7 +10662,7 @@ mod tests {
             1,
             "g/p",
             "uran/web-pass-456",
-            &[json!({"section": "branch", "kind": "secret", "digest": 4})],
+            &[json!({"section": "branch", "kind": "secret", "digest": 2})],
             (Some("secret"), "push_secret", "refused"),
         );
         assert!(named.is_ok());
@@ -17982,14 +17987,22 @@ mod tests {
     #[test]
     fn secret_digests_cover_plain_hex_and_base64() {
         let d = secret_digests(&["glpat-secret-1".into(), "short".into()]);
-        assert_eq!(d.len(), 3, "short secrets are skipped");
+        assert_eq!(d.len(), 5, "short secrets are skipped");
+        assert!(d.iter().all(|v| v["secret"] == 0));
+        // 秘密太多：整串的都在，片段補到上限；一行放得下
+        let many: Vec<String> = (0..1000)
+            .map(|i| format!("DOCj2ISaJiHkTj0rLGlkoMXGjtEkDnNfribx{i:04}"))
+            .collect();
+        let m = secret_digests(&many);
+        assert_eq!((m.len(), m[4999]["secret"].as_u64()), (MAX_DIGESTS, Some(999)));
+        assert!(Value::from(m).to_string().len() < MAX_LINE - 64 * 1024);
         // rolling hash：獨立驗算 "abc" = ((97·257) + 98)·257 + 99 = 6_432_038
         assert_eq!(rolling(b"abc"), 6_432_038);
         assert_eq!(d[0]["rk"], json!(rolling(b"glpat-secret-1")));
         let hashes: Vec<&str> = d.iter().map(|v| v["sha256"].as_str().unwrap()).collect();
         assert!(hashes.contains(&crate::assets::sha256_hex(b"glpat-secret-1").as_str()));
         assert!(hashes.contains(&crate::assets::sha256_hex(b"676c7061742d7365637265742d31").as_str()));
-        assert!(hashes.contains(&crate::assets::sha256_hex(b"Z2xwYXQtc2VjcmV0LTE").as_str()));
+        assert!(hashes.contains(&crate::assets::sha256_hex(b"Z2xwYXQtc2VjcmV0LT").as_str()));
         assert!(
             !d.iter().any(|v| v.to_string().contains("glpat")),
             "secrets themselves are not sent"

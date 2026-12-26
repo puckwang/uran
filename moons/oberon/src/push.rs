@@ -16,6 +16,7 @@
 //! token 只在 fetch／push GitLab 時以環境變數提供給 git (不在參數、不寫入任何 `.git/config`)；
 //! 從 agent repo fetch 時不帶 token。
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -48,11 +49,12 @@ pub const SCAN_LIMITS: git::ScanLimits = git::ScanLimits {
     total: MAX_SCAN_BYTES,
 };
 
-/// core 交給 oberon 的秘密指紋 (oberon 不知道秘密本身)：秘密原文、hex、base64 各自的長度、
-/// 32-bit rolling hash ([`rolling`]，快速篩選) 與 sha256 (確認)。
+/// core 交給 oberon 的秘密指紋 (oberon 不知道秘密本身)：第幾個秘密，與它的一種寫法 (原文、hex、base64、
+/// token 的片段；每個秘密的第一筆是原文) 的長度、32-bit rolling hash ([`rolling`]，快速篩選) 與 sha256 (確認)。
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SecretDigest {
+    pub secret: usize,
     pub len: usize,
     pub rk: u32,
     pub sha256: String,
@@ -406,7 +408,7 @@ pub const MAX_HITS: usize = 20;
 const MAX_RAW_HITS: usize = 10_000;
 
 /// 掃描到的一處秘密或 key 形狀。不含內容本身：agent 只看到位置與類別，
-/// `digest` (core 交付的指紋的索引) 由 core 換成秘密的名稱，只給管理者看 (不回給 agent)。
+/// `digest` (core 交付的第幾個秘密) 由 core 換成秘密的名稱，只給管理者看 (不回給 agent)。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 pub struct Hit {
     /// `diff` (最終差異)、`commit` (某個 commit 的差異)、`message` (commit 訊息與 header，含作者、committer)、
@@ -447,6 +449,8 @@ const SECRET_PATH: &str = "(a path that contains a secret)";
 pub struct LeakScanner {
     digests: Vec<SecretDigest>,
     lengths: Vec<usize>,
+    /// (長度, rolling hash) → `digests` 的索引
+    index: HashMap<(usize, u32), Vec<usize>>,
     in_hunk: bool,
     all_added: bool,
     /// `Some`：掃路徑；`true` 為下一個項目是 commit
@@ -469,9 +473,14 @@ impl LeakScanner {
         let mut lengths: Vec<usize> = digests.iter().map(|d| d.len).filter(|l| *l >= 8).collect();
         lengths.sort_unstable();
         lengths.dedup();
+        let mut index: HashMap<_, Vec<usize>> = HashMap::new();
+        for (i, d) in digests.iter().enumerate() {
+            index.entry((d.len, d.rk)).or_default().push(i);
+        }
         Self {
             digests,
             lengths,
+            index,
             in_hunk: false,
             all_added,
             paths: None,
@@ -660,7 +669,7 @@ impl LeakScanner {
         }
     }
 
-    /// 這一行含的秘密指紋的索引 (不重複；直接擋下時找到第一個就停)；整個在前 `skip` bytes 之內的不算
+    /// 這一行含的是第幾個秘密 (不重複；直接擋下時找到第一個就停)；整個在前 `skip` bytes 之內的不算
     fn secrets_in(&self, text: &[u8], skip: usize) -> Vec<usize> {
         let mut found = Vec::new();
         for &len in &self.lengths {
@@ -678,13 +687,14 @@ impl LeakScanner {
                         .wrapping_add(b[start + len - 1] as u32);
                 }
                 let w = &b[start..start + len];
-                if let Some(i) = self
-                    .digests
-                    .iter()
-                    .position(|d| d.len == len && d.rk == h && sha_hex(w) == d.sha256)
-                    && !found.contains(&i)
+                let Some(same) = self.index.get(&(len, h)) else {
+                    continue;
+                };
+                let sha = sha_hex(w);
+                if let Some(i) = same.iter().find(|i| self.digests[**i].sha256 == sha)
+                    && !found.contains(&self.digests[*i].secret)
                 {
-                    found.push(i);
+                    found.push(self.digests[*i].secret);
                     if !self.soft_secrets {
                         return found;
                     }
@@ -742,7 +752,10 @@ fn add_parts(r: Result<Parts, String>, hits: &mut Vec<Hit>, soft: &mut Vec<Hit>)
 fn secrets_id(hits: &[Hit], digests: &[SecretDigest]) -> String {
     let mut h = Sha256::new();
     for x in hits {
-        let digest = x.digest.and_then(|i| digests.get(i)).map(|d| d.sha256.as_str());
+        let digest = x
+            .digest
+            .and_then(|i| digests.iter().find(|d| d.secret == i))
+            .map(|d| d.sha256.as_str());
         h.update(json!([x.section, x.commit, x.file, x.line, digest]).to_string());
         h.update("\n");
     }
@@ -1866,6 +1879,7 @@ mod tests {
     #[test]
     fn secrets_in_added_lines() {
         let d = |s: &str| SecretDigest {
+            secret: 0,
             len: s.len(),
             rk: rolling(s.as_bytes()),
             sha256: sha_hex(s.as_bytes()),
@@ -1901,6 +1915,7 @@ mod tests {
         assert!(!leaks(&hunk("+uses sk-ant- prefix in docs\n+fn ghp_() {}"), &[]));
         // rolling hash 相同但 sha256 不同的不算 (rolling hash 只用來篩選)
         let fake = SecretDigest {
+            secret: 0,
             len: 20,
             rk: rolling(b"zzzzzzzzzzzzzzzzzzzz"),
             sha256: "0".repeat(64),
@@ -1918,6 +1933,7 @@ mod tests {
     #[test]
     fn notify_shapes_still_blocks_configured_secrets() {
         let d = |s: &str| SecretDigest {
+            secret: 0,
             len: s.len(),
             rk: rolling(s.as_bytes()),
             sha256: sha_hex(s.as_bytes()),
@@ -1974,16 +1990,45 @@ mod tests {
         assert!(add_hits(Err("too large".into()), &mut hits, &mut sh).is_ok());
     }
 
+    fn numbered<const N: usize>(digests: [SecretDigest; N]) -> Vec<SecretDigest> {
+        let number = |(secret, d)| SecretDigest { secret, ..d };
+        digests.into_iter().enumerate().map(number).collect()
+    }
+
+    /// 同一個秘密的幾種寫法 (原文與片段) 在同一行只算一次
+    #[test]
+    fn forms_of_one_secret_count_once() {
+        let d = |secret: usize, s: &str| SecretDigest {
+            secret,
+            len: s.len(),
+            rk: rolling(s.as_bytes()),
+            sha256: sha_hex(s.as_bytes()),
+        };
+        let digests = vec![
+            d(0, "k3v9x0q2m7w1z8r4t6y5"),
+            d(1, "other-secret-1"),
+            d(0, "k3v9x0q2m7w1z8r4"),
+        ];
+        let scan = |line: &str| {
+            let mut s = LeakScanner::new(digests.clone(), false).soft_secrets(true);
+            s.feed(format!("+++ b/x\n@@ -0,0 +1 @@\n+{line}\n").as_bytes());
+            s.into_parts().1.iter().map(|h| h.digest).collect::<Vec<_>>()
+        };
+        assert_eq!(scan("k3v9x0q2m7w1z8r4t6y5"), [Some(0)]);
+        assert_eq!(scan("k3v9x0q2m7w1z8r4 other-secret-1"), [Some(1), Some(0)]);
+    }
+
     /// 已設定的秘密不直接擋下：一行的每個秘密都報、key 形狀照樣擋下 (不因同一行的秘密而略過)；沒掃完、超過上限時改回擋下；
     /// 核准的識別隨位置、秘密改變
     #[test]
     fn soft_secrets_are_listed_and_do_not_allow_key_shapes() {
         let d = |s: &str| SecretDigest {
+            secret: 0,
             len: s.len(),
             rk: rolling(s.as_bytes()),
             sha256: sha_hex(s.as_bytes()),
         };
-        let digests = vec![d("weak-pass-1"), d("weak-pass-22")];
+        let digests = numbered([d("weak-pass-1"), d("weak-pass-22")]);
         let scan = |line: &str| {
             let mut s = LeakScanner::new(digests.clone(), false).soft_secrets(true);
             s.feed(format!("+++ b/x\n@@ -0,0 +1 @@\n+{line}\n").as_bytes());
@@ -2039,6 +2084,7 @@ mod tests {
     #[test]
     fn hits_report_where_without_the_secret() {
         let d = |s: &str| SecretDigest {
+            secret: 0,
             len: s.len(),
             rk: rolling(s.as_bytes()),
             sha256: sha_hex(s.as_bytes()),
@@ -2046,7 +2092,7 @@ mod tests {
         let secret = "s3cr3t-value-123456";
         let sha = "a".repeat(40);
         let scan = |text: &str, all: bool, max: usize| {
-            let mut s = LeakScanner::new(vec![d("other-secret-1"), d(secret)], all).with_max(max);
+            let mut s = LeakScanner::new(numbered([d("other-secret-1"), d(secret)]), all).with_max(max);
             s.feed(text.as_bytes());
             s.into_hits()
         };

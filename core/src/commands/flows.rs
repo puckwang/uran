@@ -585,7 +585,7 @@ pub(super) fn tool(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: V
         ));
     }
     let a: ResultArgs = serde_json::from_value(a).map_err(|e| Error::new(format!("invalid arguments: {e}")))?;
-    let text = chat::mask().editable(a.text.trim());
+    let text = chat::mask().stored(a.text.trim());
     if text.is_empty() || text.len() > MAX_TEXT {
         return Err(Error::new(format!(
             "text must be 1 to {MAX_TEXT} bytes; put longer content in a file or a merge request and say where it is"
@@ -687,8 +687,8 @@ pub(super) fn propose(store: &Store, env: &Env, from: &Origin, a: Value) -> Resu
         .ok_or_else(|| Error::new(format!("flow {id} does not exist; use action list")))?;
     f.def.check().map_err(Error::new)?;
     check_agents(&cfg, &f.def).map_err(Error::new)?;
-    let reason = crate::tasks::clean_line(&chat::mask().editable(&reason), MAX_ASK_REASON, "reason")?;
-    let text = crate::tasks::clean_text(&chat::mask().editable(&text), MAX_ASK_TEXT, "text")?;
+    let reason = crate::tasks::clean_line(&chat::mask().stored(&reason), MAX_ASK_REASON, "reason")?;
+    let text = crate::tasks::clean_text(&chat::mask().stored(&text), MAX_ASK_TEXT, "text")?;
     let agents = agents_of(&f.def);
     let summary = crate::approval_text::start_flow(from.agent, &f.name, f.def.nodes.len(), &agents, &reason, &text);
     // 摘要會被截短：放不下時使用者看不到全部，拒絕

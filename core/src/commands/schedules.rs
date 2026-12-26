@@ -493,7 +493,7 @@ pub(super) fn tool(
             if !(1..=MAX_WAKE_MINUTES).contains(&minutes) {
                 return Err(Error::new(format!("minutes must be 1 to {MAX_WAKE_MINUTES}")));
             }
-            let text = chat::mask().editable(text.as_str());
+            let text = chat::mask().stored(text.as_str());
             audit(json!({"action": "wake", "minutes": minutes, "sha256": sha(&text), "bytes": text.len()}))?;
             let due = time::now_ms() + minutes * 60_000;
             let id = store.wake_set(&c.id, agent, &text, due, cfg.web.self_wakes)?;
@@ -515,7 +515,7 @@ pub(super) fn tool(
             }
             let (state, mode) = initial_state(store, cfg, &c)?;
             let title = chats::title_of(&chat::masked_title(title.as_str()));
-            let text = chat::mask().editable(text.as_str());
+            let text = chat::mask().stored(text.as_str());
             audit(
                 json!({"action": "add", "title_sha256": sha(&title), "cron": cron.as_str(), "state": state,
                          "sha256": sha(&text), "bytes": text.len(), "loosening": true}),
@@ -571,7 +571,7 @@ pub(super) fn tool(
             };
             let on = resolve(on)?;
             let (state, mode) = initial_state(store, cfg, &c)?;
-            let text = chat::mask().editable(text.as_str());
+            let text = chat::mask().stored(text.as_str());
             let what = watches::describe(&on);
             audit(
                 json!({"action": "watch", "on": what, "state": state, "sha256": sha(&text), "bytes": text.len(),

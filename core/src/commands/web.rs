@@ -35,6 +35,7 @@ use crate::cli::{Ecosystem, Service, WebCmd};
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::lock::{self, Lock};
+use crate::mask::{self, Finder};
 use crate::tasks::{Approval, Store, Task};
 use crate::{assets, home, process, proposals, secrets, time, tls};
 
@@ -922,12 +923,14 @@ impl Limiter {
 pub struct Masker {
     /// 長的在前；網頁寫入 Secret 後立即加入 ([`Masker::add`])
     secrets: RwLock<Vec<String>>,
+    finder: RwLock<Finder>,
 }
 
 impl Masker {
     pub fn new(secrets: &[String]) -> Self {
         let m = Self {
             secrets: RwLock::new(Vec::new()),
+            finder: RwLock::new(Finder::new::<&str>(&[], mask::SHOWN)),
         };
         for s in secrets {
             m.add(s);
@@ -942,6 +945,7 @@ impl Masker {
         }
         let mut list = self.secrets.write().unwrap_or_else(|e| e.into_inner());
         if !list.iter().any(|s| s == secret) {
+            self.finder.write().unwrap_or_else(|e| e.into_inner()).add(secret);
             list.push(secret.to_string());
             // 長的先換：一個秘密包含另一個時不會留下片段
             list.sort_by_key(|s| std::cmp::Reverse(s.len()));
@@ -949,21 +953,25 @@ impl Masker {
     }
 
     pub fn text(&self, s: &str, max_chars: usize) -> String {
-        let mut out = s.to_string();
-        let secrets = self.secrets.read().unwrap_or_else(|e| e.into_inner());
-        for secret in secrets.iter() {
-            if out.contains(secret.as_str()) {
-                out = out.replace(secret.as_str(), MASKED_SECRET);
-            }
-        }
-        let out = visible(&out);
+        let out = visible(&self.found(s));
         match out.char_indices().nth(max_chars) {
             Some((i, _)) => format!("{}…", &out[..i]),
             None => out,
         }
     }
 
-    /// 編輯器顯示用：秘密換成 `[secret]`、隱藏字元換成 `�`，保留 `\t`、`\r`、`\n`，不截斷 (檔案已有大小上限)。
+    /// 秘密 (含 hex、base64 與 token 的片段) 換成 `[secret]`
+    fn found(&self, s: &str) -> String {
+        let finder = self.finder.read().unwrap_or_else(|e| e.into_inner());
+        finder.replace(s, MASKED_SECRET)
+    }
+
+    /// 存進對話與流程前：同 [`Masker::text`]，但保留換行、不截斷
+    pub fn stored(&self, s: &str) -> String {
+        self.editable(&self.found(s))
+    }
+
+    /// 編輯器顯示用：秘密的原文換成 `[secret]`、隱藏字元換成 `�`，保留 `\t`、`\r`、`\n`，不截斷 (檔案已有大小上限)。
     /// 存檔前以 [`Masker::check_edit`] 確認不會把遮蔽的結果寫回
     pub(super) fn editable(&self, s: &str) -> String {
         let mut out = s.to_string();

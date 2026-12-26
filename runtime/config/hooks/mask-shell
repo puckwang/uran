@@ -1,0 +1,11 @@
+#!/bin/sh
+# uran：Claude Code 以它執行 shell 指令 (managed-settings 的 CLAUDE_CODE_SHELL_PREFIX)，$1 是整串指令。
+# Bash tool 的輸出先換掉 secret 再交給 Claude Code：指令失敗時 hook 不能替換輸出，只有這裡擋得到。
+# hook (有 CLAUDE_PROJECT_DIR，不像 Bash tool 以 eval 執行) 與沒有 secret 時直接執行
+case ${CLAUDE_PROJECT_DIR:+hook}$1 in
+hook*eval*) ;;
+hook*) exec /bin/bash -c "$1" ;;
+esac
+[ -n "$URAN_SECRETS$ANTHROPIC_API_KEY$CLAUDE_CODE_OAUTH_TOKEN$GITHUB_TOKEN" ] || exec /bin/bash -c "$1"
+# 第 2 個參數：LC_CTYPE 原本的值 (python 啟動時可能會設定它)
+exec /usr/bin/python3 -I "${0%/*}/mask-secrets.py" "$1" "$LC_CTYPE"

@@ -14,6 +14,8 @@
 //! - 段落與空行只以空白和 tab 判斷 (與 CommonMark 相同；NBSP 等 Unicode 空白不算空行)。
 //! - 移除控制字元、bidi、零寬與其他看不見的字元 (soft hyphen、tag 字元等)；長度上限 [`MAX_BYTES`]。
 
+use crate::mask::{self, Finder};
+
 pub const MAX_BYTES: usize = 64 * 1024;
 pub const MAX_MENTIONS: usize = 3;
 pub const AGENT_PREFIX: &str = "agent 回覆：";
@@ -1077,20 +1079,16 @@ pub fn leaks_secret(body: &str, secrets: &[String]) -> bool {
     has_secret(body, secrets) || !key_spots(body).is_empty()
 }
 
-/// 含已知秘密 (原文、base64、hex，忽略空白)：不管誰送出都擋，不能以確認略過
+/// 含已知秘密 (原文、base64、hex，忽略空白；像亂數的 token 含連續 [`mask::BLOCKED`] 個字元)：不管誰送出都擋，不能以確認略過
 pub fn has_secret(body: &str, secrets: &[String]) -> bool {
     // 與 sanitize_comment 相同會被刪掉的字元 (零寬等) 也先去掉，避免以它們切開秘密而繞過
     let compact: String = body.chars().filter(|&c| !c.is_whitespace() && !is_unsafe(c)).collect();
+    // hex 大小寫混用也算
     let lower = compact.to_ascii_lowercase();
-    secrets
-        .iter()
-        .filter(|s| s.len() >= crate::secrets::MIN_SECRET_LEN)
-        .any(|s| {
-            let hex: String = s.bytes().map(|b| format!("{b:02x}")).collect();
-            let b64 = base64(s.as_bytes());
-            let b64 = b64.trim_end_matches('=');
-            compact.contains(s.as_str()) || lower.contains(&hex) || compact.contains(b64)
-        })
+    !Finder::new(secrets, mask::BLOCKED).spans(&compact).is_empty()
+        || secrets
+            .iter()
+            .any(|s| s.len() >= crate::secrets::MIN_SECRET_LEN && lower.contains(&mask::hex(s)))
 }
 
 /// key 的前綴與其後至少幾個 key 字元 (只提到前綴的程式碼不算)；與 `moons/oberon/src/push.rs` 的 `key_shape` 相同 (測試確認)
@@ -1943,7 +1941,7 @@ mod tests {
             "hex"
         );
         assert!(
-            leaks_secret("676C7061742D53454352455456414C5545313233", &secrets),
+            leaks_secret("676C7061742d53454352455456414c5545313233", &secrets),
             "upper hex"
         );
         assert!(leaks_secret("key=SK-ANT-api03-AbCdEfGhIjKlMnOpQrSt", &[]));
