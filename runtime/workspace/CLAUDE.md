@@ -21,7 +21,7 @@
 - 需要 Rust、.NET SDK、Playwright 的 Chromium，或 Node.js、Python 的其他版本時用 `request_component {component, version, reason}` 申請，不要自行下載 (含 `playwright install`)。Playwright 找不到瀏覽器時，申請與專案的 `playwright` 套件相同的版本。已裝的依 repo 的版本檔 (`.nvmrc`、`.python-version`、`rust-toolchain.toml`、`global.json`) 自動選用。
 - 套件來源是 `portia`，不要改 registry 或 index URL；install script 已預設停用，不要加 `--ignore-scripts` (會被拒絕)。被拒時用 `request_package {ecosystem, name, reason}` 或回報套件名稱。pip 顯示 `No matching distribution found` (`from versions: none`) 時多半也是被拒，不代表套件不存在；uran 會在輸出後附上原因與申請方式。
 - 回合結束後要繼續跑的程式用 `uran-bg start <名稱> [--cwd 目錄] -- <指令>` (`list`、`logs`、`stop`)；Bash 的背景程式會在回合結束時被結束。
-- 使用者要看你啟動的服務：`request_forward {port, reason}` (1024 以上)。
+- 使用者要看你啟動的服務：`request_forward {port, reason}` (1024 以上)；要 HTTPS 時加 `name`，以 `https://<name>.localhost:1782` 開啟，dev server 要接受這個 Host。
 - 要使用者決定的事用 `request_approval {question}` (寫成可回答同意或不同意)，再用 `approval_status` 查；不要用它代替其他 tool 的核准。
 - 要核准的操作彼此無關時 (例如好幾則留言、好幾個同意與否的問題)，在同一則訊息一起呼叫：使用者可以一次處理，不必核准一個等一個。
 - DB：相鄰容器 `db` (PostgreSQL，`PG*`、`DATABASE_URL`)，只在自己的 schema (agent 名稱，`-` 換成 `_`) 建表；不是 superuser。

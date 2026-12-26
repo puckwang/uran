@@ -130,6 +130,11 @@
     "summary": "main asks to forward port 5173 of the web environment to the host's 127.0.0.1:5173 PERMANENTLY (pages served there run in your browser, outside the egress allowlist); reason: 看畫面"
   },
   {
+    "action": "forward",
+    "agent": "main",
+    "summary": "main asks to forward port 5173 of the web environment to the host's https://app.localhost:1782 PERMANENTLY (pages served there run in your browser, outside the egress allowlist); reason: 看畫面"
+  },
+  {
     "action": "package",
     "agent": "main",
     "summary": "main asks to allow the npm package @scope/pkg in the web environment; reason: 需要; reason: 測試"

@@ -26,7 +26,7 @@ pub const MAX_UPSTREAMS: usize = 8;
 
 /// Portia 所在網路上的其他服務與主機本身：不可當成上游 (Portia 會代 agent 對它發 GET)。
 /// 與 `runtime/compose.yml` 的服務一致 (測試比對)；其他 Environment 的服務與容器名稱見 [`internal_host`]
-const INTERNAL_HOSTS: [&str; 26] = [
+const INTERNAL_HOSTS: [&str; 27] = [
     "localhost",
     "portia",
     "egress",
@@ -48,6 +48,7 @@ const INTERNAL_HOSTS: [&str; 26] = [
     "oberon-github",
     "github-fetch",
     "titania",
+    "umbriel",
     "agent",
     "agent-edit",
     "host.docker.internal",

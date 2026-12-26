@@ -475,7 +475,20 @@ test("轉送 (Environment 頁)：listen 的 port、暫時轉送 (警示、分鐘
   await dlg.getByRole("button", { name: "確認轉送" }).click();
   await expect(dlg).toContainText("1 到 480 分鐘");
   await dlg.getByLabel("分鐘").fill("60");
-  // 主機的 port：預設同容器的 port；別的轉送占用的主機 port (web 的 8080) 由 core 拒絕
+  // HTTPS 名稱：預設不勾 (http)；勾了先填 Environment 的名稱，不用選主機的 port；不合格的名稱不送出
+  await expect(dlg.getByRole("checkbox", { name: "用 HTTPS 開啟" })).not.toBeChecked();
+  await expect(dlg.locator("[name=https]")).toHaveCount(0);
+  await expect(dlg.locator(".risk-facts")).toContainText("→ http://127.0.0.1:5173");
+  await dlg.getByRole("checkbox", { name: "用 HTTPS 開啟" }).check();
+  await expect(dlg.locator("[name=https]")).toHaveValue("default");
+  await expect(dlg.getByLabel("主機 port")).toHaveCount(0);
+  await expect(dlg.locator(".risk-facts")).toContainText("default 的 port 5173 → https://default.localhost:1782");
+  await dlg.locator("[name=https]").fill("My App");
+  await dlg.getByRole("button", { name: "確認轉送" }).click();
+  await expect(dlg).toContainText("1 到 63 個字元");
+  // 取消勾選：用主機的 port。預設同容器的 port；別的轉送占用的主機 port (web 的 8080) 由 core 拒絕
+  await dlg.getByRole("checkbox", { name: "用 HTTPS 開啟" }).uncheck();
+  await expect(dlg.locator(".risk-facts")).toContainText("→ http://127.0.0.1:5173");
   await expect(dlg.getByLabel("主機 port")).toHaveValue("5173");
   await dlg.getByLabel("主機 port").fill("80");
   await dlg.getByRole("button", { name: "確認轉送" }).click();
@@ -532,6 +545,7 @@ test("轉送 (Environment 頁)：listen 的 port、暫時轉送 (警示、分鐘
   await dlg.getByRole("button", { name: "取消" }).click();
   await expect(active).toHaveText(["沒有轉送"]);
   await fwd("永久轉送");
+  await expect(dlg.getByLabel("主機 port")).toHaveCount(0);
   start = page.waitForRequest((r) => r.url().endsWith("/api/forwards/start"));
   await dlg.getByRole("button", { name: "確認永久轉送" }).click();
   expect((await start).postDataJSON()).toEqual({ environment: "default", port: 5173, minutes: 480, permanent: true });
@@ -555,6 +569,39 @@ test("轉送 (Environment 頁)：listen 的 port、暫時轉送 (警示、分鐘
   await expect(active).toHaveText(["沒有轉送"]);
   expect(await forwardsOf("default")).toEqual([]);
   await expect(def.getByRole("button", { name: "轉送 default 的 5173", exact: true })).toBeEnabled();
+
+  // HTTPS：永久與暫時各一個；同名由 core 拒絕並顯示在欄位下
+  await fwd("永久轉送");
+  await dlg.getByRole("checkbox", { name: "用 HTTPS 開啟" }).check();
+  start = page.waitForRequest((r) => r.url().endsWith("/api/forwards/start"));
+  await dlg.getByRole("button", { name: "確認永久轉送" }).click();
+  expect((await start).postDataJSON()).toEqual({ environment: "default", port: 5173, minutes: 480, permanent: true, https: "default" });
+  await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已永久轉送到 https://default.localhost:1782" })).toBeVisible();
+  await expect(active.getByRole("link", { name: "https://default.localhost:1782" })).toHaveAttribute("rel", "noopener noreferrer");
+  await def.getByRole("button", { name: "轉送 default 的 80", exact: true }).click();
+  await page.getByRole("menuitem", { name: "暫時轉送 default 的 80" }).click();
+  dlg = page.getByRole("dialog", { name: "暫時轉送 default 的 80" });
+  // 名稱已被使用：不先填，空白不送出
+  await dlg.getByRole("checkbox", { name: "用 HTTPS 開啟" }).check();
+  await expect(dlg.locator("[name=https]")).toHaveValue("");
+  await dlg.getByRole("button", { name: "確認轉送" }).click();
+  await expect(dlg).toContainText("1 到 63 個字元");
+  await dlg.locator("[name=https]").fill("default");
+  await dlg.getByRole("button", { name: "確認轉送" }).click();
+  await expect(dlg.getByRole("alert")).toContainText("default.localhost 已由 default 的 port 5173 使用，請換一個名稱");
+  await dlg.locator("[name=https]").fill("api");
+  await dlg.getByRole("button", { name: "確認轉送" }).click();
+  await expect(active).toHaveCount(2);
+  // 兩個的主機 port 相同：以名稱停止，只停止那一個
+  stop = page.waitForRequest((r) => r.url().endsWith("/api/forwards/stop"));
+  await active.getByRole("button", { name: "停止轉送 api.localhost" }).click();
+  expect((await stop).postDataJSON()).toEqual({ port: 1782, environment: "default", https: "api" });
+  await expect(active).toHaveCount(1);
+  await active.getByRole("button", { name: "停止轉送 default.localhost" }).click();
+  stop = page.waitForRequest((r) => r.url().endsWith("/api/forwards/stop"));
+  await stopDlg.getByRole("button", { name: "停止並從設定移除" }).click();
+  expect((await stop).postDataJSON()).toEqual({ port: 1782, environment: "default", https: "default", permanent: true });
+  await expect(active).toHaveText(["沒有轉送"]);
   await done();
 });
 

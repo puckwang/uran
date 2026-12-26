@@ -175,6 +175,11 @@ export function checkHostPort(s: string): Check {
   return /^[0-9]{4,5}$/.test(s) && Number(s) >= 1024 && Number(s) <= 65535 ? null : "1024 到 65535";
 }
 
+/** 轉送的 HTTPS 名稱 (`<名稱>.localhost`；同 proto 的 `HttpsName`) */
+export function checkHttpsName(s: string): Check {
+  return /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(s) && !s.startsWith("xn--") ? null : "1 到 63 個字元：a-z、0-9、-，頭尾不能是 -";
+}
+
 /** 分鐘數：1..=max 的整數 (只收半形數字) */
 export function checkMinutes(s: string, max: number): Check {
   return /^[0-9]{1,4}$/.test(s) && Number(s) >= 1 && Number(s) <= max ? null : `1 到 ${max} 分鐘`;

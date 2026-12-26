@@ -212,6 +212,41 @@ pub struct WebTls {
     pub ca_path: PathBuf,
 }
 
+/// 這個程序同時只有一處檢查、更新 WebUI 的 CA
+static WEB_CA: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// WebUI 與 HTTPS 轉送共用的 CA 憑證的位置 (沒有時產生)
+pub fn web_ca(home: &Home) -> Result<PathBuf> {
+    let _one = WEB_CA.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = home.path(DIR);
+    home::ensure_private_dir(&dir)?;
+    let mut state = load_state(&dir, WEB.state);
+    // CA 換掉時葉憑證的 `leaf_ca_sha256` 不再相符，由 [`ensure_profile`] 重新簽發
+    if ensure_ca(&dir, crate::time::now_ms(), &WEB, &mut state)? {
+        save_state(&dir, &WEB, &state)?;
+    }
+    Ok(dir.join(WEB.ca_crt))
+}
+
+/// HTTPS 轉送的憑證：由 WebUI 的 CA 簽發，只涵蓋 `<名稱>.localhost`。每次都是新的私鑰，只在記憶體，不寫檔
+pub fn issue_dev(home: &Home, names: &[String]) -> Result<(String, String)> {
+    web_ca(home)?;
+    let names = names
+        .iter()
+        .map(|n| match uran_web_proto::agents::HttpsName::parse(n) {
+            Ok(_) => Ok(format!("{n}.localhost")),
+            Err(e) => Err(Error::new(e.to_string())),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    issue(
+        &home.path(DIR),
+        crate::time::now_ms(),
+        &WEB,
+        "uran HTTPS forwards",
+        &names,
+    )
+}
+
 /// WebUI 的本機 CA 與 `web.hostname` 的憑證：缺少、快到期、被換掉或名稱不同時重新產生。
 /// 只簽 `localhost`、`*.localhost` (CA 的名稱限制)；其他名稱要用自備憑證 (`uran web cert`)。
 pub fn ensure_web(home: &Home, hostname: &uran_web_proto::WebHost) -> Result<WebTls> {
@@ -221,6 +256,7 @@ pub fn ensure_web(home: &Home, hostname: &uran_web_proto::WebHost) -> Result<Web
             hostname.as_str()
         )));
     }
+    let _one = WEB_CA.lock().unwrap_or_else(|e| e.into_inner());
     let dir = home.path(DIR);
     home::ensure_private_dir(&dir)?;
     ensure_profile(&dir, crate::time::now_ms(), &WEB, hostname.as_str())?;
@@ -232,28 +268,64 @@ pub fn ensure_web(home: &Home, hostname: &uran_web_proto::WebHost) -> Result<Web
     })
 }
 
-/// CA 與它簽發的 `leaf_dns` 憑證：缺少、快到期、不是目前 CA 簽發的或名稱不同就重新產生。回傳是否有變更。
-fn ensure_profile(dir: &Path, now_ms: i64, profile: &Profile, leaf_dns: &str) -> Result<bool> {
-    let mut state = load_state(dir, profile.state);
+/// CA：缺少、快到期或被換掉時重新產生。更新 `state` (還沒寫檔)，回傳是否有變更
+fn ensure_ca(dir: &Path, now_ms: i64, profile: &Profile, state: &mut State) -> Result<bool> {
     let renew = now_ms + RENEW_DAYS * DAY_MS;
-    let mut changed = false;
-    let ca_ok = regular(&dir.join(profile.ca_key))
+    let ok = regular(&dir.join(profile.ca_key))
         && regular(&dir.join(profile.ca_crt))
         && read(dir, profile.ca_crt).is_ok_and(|c| sha256(&c) == state.ca_sha256)
         && read(dir, profile.ca_key).is_ok_and(|k| sha256(&k) == state.ca_key_sha256)
         && state.ca_not_after_ms > renew;
-    if !ca_ok {
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(tls_err)?;
-        let mut params = ca_params_for(profile, now_ms);
-        params.serial_number = Some(serial()?);
-        let cert = params.self_signed(&key).map_err(tls_err)?;
-        write_key(&dir.join(profile.ca_key), &key.serialize_pem())?;
-        write_cert(&dir.join(profile.ca_crt), &cert.pem())?;
-        state.ca_sha256 = sha256(cert.pem().as_bytes());
-        state.ca_key_sha256 = sha256(key.serialize_pem().as_bytes());
-        state.ca_not_after_ms = day(now_ms, CA_DAYS) * DAY_MS;
-        changed = true;
+    if ok {
+        return Ok(false);
     }
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(tls_err)?;
+    let mut params = ca_params_for(profile, now_ms);
+    params.serial_number = Some(serial()?);
+    let cert = params.self_signed(&key).map_err(tls_err)?;
+    write_key(&dir.join(profile.ca_key), &key.serialize_pem())?;
+    write_cert(&dir.join(profile.ca_crt), &cert.pem())?;
+    state.ca_sha256 = sha256(cert.pem().as_bytes());
+    state.ca_key_sha256 = sha256(key.serialize_pem().as_bytes());
+    state.ca_not_after_ms = day(now_ms, CA_DAYS) * DAY_MS;
+    Ok(true)
+}
+
+fn save_state(dir: &Path, profile: &Profile, state: &State) -> Result<()> {
+    let text = serde_json::to_string(state).map_err(|e| Error::new(e.to_string()))?;
+    write_cert(&dir.join(profile.state), &text)
+}
+
+/// 以 CA 的私鑰簽一張新的憑證 (新的私鑰)：(憑證, 私鑰) 的 PEM
+fn issue(dir: &Path, now_ms: i64, profile: &Profile, cn: &str, names: &[String]) -> Result<(String, String)> {
+    let ca_key_pem = String::from_utf8(read(dir, profile.ca_key)?)
+        .map_err(|_| Error::new(format!("tls/{} is not PEM", profile.ca_key)))?;
+    let ca_key = KeyPair::from_pem(&ca_key_pem).map_err(tls_err)?;
+    let issuer = Issuer::new(ca_params_for(profile, now_ms), ca_key);
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(tls_err)?;
+    let mut p = CertificateParams::default();
+    let mut dn = DistinguishedName::new();
+    dn.push(DnType::CommonName, cn);
+    p.distinguished_name = dn;
+    p.subject_alt_names = names
+        .iter()
+        .map(|n| Ok(SanType::DnsName(n.as_str().try_into().map_err(tls_err)?)))
+        .collect::<Result<_>>()?;
+    p.is_ca = IsCa::ExplicitNoCa;
+    p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    p.use_authority_key_identifier_extension = true;
+    p.serial_number = Some(serial()?);
+    validity(&mut p, now_ms, LEAF_DAYS);
+    let cert = p.signed_by(&key, &issuer).map_err(tls_err)?;
+    Ok((cert.pem(), key.serialize_pem()))
+}
+
+/// CA 與它簽發的 `leaf_dns` 憑證：缺少、快到期、不是目前 CA 簽發的或名稱不同就重新產生。回傳是否有變更。
+fn ensure_profile(dir: &Path, now_ms: i64, profile: &Profile, leaf_dns: &str) -> Result<bool> {
+    let mut state = load_state(dir, profile.state);
+    let renew = now_ms + RENEW_DAYS * DAY_MS;
+    let mut changed = ensure_ca(dir, now_ms, profile, &mut state)?;
     let leaf_ok = regular(&dir.join(profile.leaf_key))
         && regular(&dir.join(profile.leaf_crt))
         && state.leaf_ca_sha256 == state.ca_sha256
@@ -266,35 +338,18 @@ fn ensure_profile(dir: &Path, now_ms: i64, profile: &Profile, leaf_dns: &str) ->
             state.leaf_dns.as_str()
         }) == leaf_dns;
     if changed || !leaf_ok {
-        let ca_key_pem = String::from_utf8(read(dir, profile.ca_key)?)
-            .map_err(|_| Error::new(format!("tls/{} is not PEM", profile.ca_key)))?;
-        let ca_key = KeyPair::from_pem(&ca_key_pem).map_err(tls_err)?;
-        let issuer = Issuer::new(ca_params_for(profile, now_ms), ca_key);
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(tls_err)?;
-        let mut p = CertificateParams::default();
-        let mut dn = DistinguishedName::new();
-        dn.push(DnType::CommonName, leaf_dns);
-        p.distinguished_name = dn;
-        p.subject_alt_names = vec![SanType::DnsName(leaf_dns.try_into().map_err(tls_err)?)];
-        p.is_ca = IsCa::ExplicitNoCa;
-        p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-        p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-        p.use_authority_key_identifier_extension = true;
-        p.serial_number = Some(serial()?);
-        validity(&mut p, now_ms, LEAF_DAYS);
-        let cert = p.signed_by(&key, &issuer).map_err(tls_err)?;
-        write_key(&dir.join(profile.leaf_key), &key.serialize_pem())?;
-        write_cert(&dir.join(profile.leaf_crt), &cert.pem())?;
+        let (cert, key) = issue(dir, now_ms, profile, leaf_dns, &[leaf_dns.to_string()])?;
+        write_key(&dir.join(profile.leaf_key), &key)?;
+        write_cert(&dir.join(profile.leaf_crt), &cert)?;
         state.leaf_ca_sha256 = state.ca_sha256.clone();
-        state.leaf_sha256 = sha256(cert.pem().as_bytes());
-        state.leaf_key_sha256 = sha256(key.serialize_pem().as_bytes());
+        state.leaf_sha256 = sha256(cert.as_bytes());
+        state.leaf_key_sha256 = sha256(key.as_bytes());
         state.leaf_not_after_ms = day(now_ms, LEAF_DAYS) * DAY_MS;
         state.leaf_dns = leaf_dns.to_string();
         changed = true;
     }
     if changed {
-        let text = serde_json::to_vec(&state).map_err(|e| Error::new(e.to_string()))?;
-        write_cert(&dir.join(profile.state), std::str::from_utf8(&text).unwrap_or_default())?;
+        save_state(dir, profile, &state)?;
     }
     Ok(changed)
 }
@@ -885,6 +940,46 @@ mod tests {
             assert!(err.0.contains("cannot sign"), "{name}: {}", err.0);
             assert_eq!(std::fs::read(dir.join("web.crt")).unwrap(), before, "{name}: untouched");
         }
+    }
+
+    /// HTTPS 轉送的憑證：WebUI 的 CA 簽發，只涵蓋選的名稱；每次新的私鑰、不寫檔；不影響 WebUI 的憑證
+    #[test]
+    fn dev_certificates_cover_only_their_names() {
+        let (_t, h) = home();
+        let dir = h.path(DIR);
+        let web = ensure_web(&h, &host("localhost")).unwrap();
+        let names = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (cert, key) = issue_dev(&h, &names(&["app", "api"])).unwrap();
+        assert_ne!(issue_dev(&h, &names(&["app", "api"])).unwrap().1, key);
+        for f in walk(&h.root) {
+            let text = String::from_utf8_lossy(&std::fs::read(&f).unwrap()).into_owned();
+            assert!(!text.contains(key.trim()), "{}", f.display());
+        }
+        std::fs::write(dir.join("dev.crt"), &cert).unwrap();
+        let verify = |name: &str| {
+            let args = ["verify", "-CAfile", "web-ca.crt", "-verify_hostname", name, "dev.crt"];
+            openssl(&dir, &args).0
+        };
+        assert!(verify("app.localhost") && verify("api.localhost"));
+        for bad in [
+            "localhost",
+            "other.localhost",
+            "x.app.localhost",
+            "app.localhost.evil.example",
+        ] {
+            assert!(!verify(bad), "{bad}");
+        }
+        assert_eq!(text(&dir, "dev.crt").matches("DNS:").count(), 2);
+        for bad in ["*", "a.b", "", "App", "evil.example"] {
+            assert!(issue_dev(&h, &names(&[bad])).is_err(), "{bad}");
+        }
+        assert_eq!(ensure_web(&h, &host("localhost")).unwrap().key_pem, web.key_pem);
+        // CA 不見了：重新產生，WebUI 的憑證跟著換
+        std::fs::remove_file(dir.join("web-ca.key")).unwrap();
+        let (cert, _) = issue_dev(&h, &names(&["app"])).unwrap();
+        std::fs::write(dir.join("dev.crt"), cert).unwrap();
+        assert!(verify("app.localhost"));
+        assert_ne!(ensure_web(&h, &host("localhost")).unwrap().key_pem, web.key_pem);
     }
 
     /// 加入 `leaf_dns` 前的狀態檔：視為原本的名稱 (localhost、portia)，升級後不重簽；名稱不同時才重簽

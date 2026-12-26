@@ -38,6 +38,7 @@ mod github;
 mod gitlab_src;
 mod handoff;
 mod hold;
+pub mod https_forward;
 mod improve;
 mod interject;
 mod keep_awake;
@@ -103,6 +104,8 @@ pub const COMPONENTS_PROFILE: &str = "components";
 pub const SCA_PROFILE: &str = "sca";
 /// WebUI (titania)：web.enabled 時
 pub const WEB_PROFILE: &str = "web";
+/// HTTPS 轉送的 umbriel：有 HTTPS 轉送時由 core daemon 建置與啟動 ([`https_forward`])
+pub const HTTPS_PROFILE: &str = "https";
 
 pub struct Context {
     pub home: Home,
@@ -291,6 +294,8 @@ pub fn compose_all_of(engine: &Engine) -> std::process::Command {
         COMPONENTS_PROFILE,
         "--profile",
         SCA_PROFILE,
+        "--profile",
+        HTTPS_PROFILE,
     ]);
     cmd
 }
@@ -576,7 +581,13 @@ pub fn run(command: Command) -> Result<ExitCode> {
             container_port,
             host_port,
             env,
-        } => return forward::run(&ctx, &env, container_port, host_port),
+            https,
+        } => {
+            return match https {
+                Some(name) => https_forward::run(&ctx, &env, container_port, &name),
+                None => forward::run(&ctx, &env, container_port, host_port),
+            };
+        }
         Command::Status => services::status(&ctx),
         Command::Update { what } => update::run(&mut ctx, what),
         Command::Task { cmd } => task::run(&ctx, cmd),

@@ -25,11 +25,11 @@ pub const MAX_CONNECTIONS: usize = 64;
 /// image 內 root 擁有的 node (絕對路徑：不經 agent 可寫的 PATH，例如 `~/.npm-global/bin`)
 const NODE: &str = "/usr/local/bin/node";
 /// stdin/stdout ↔ 容器內 127.0.0.1:<port>，連不上時改連 `[::1]:<port>` (只聽 IPv6 loopback 的服務，
-/// 例如 Node 17 以上的 Vite)；都連不上時印出錯誤代碼並結束。只連容器自己的 loopback
+/// 例如 Node 17 以上的 Vite)；都連不上時印出第一個的錯誤代碼 (容器沒有 IPv6 時第二個是別的錯誤) 並結束。只連容器自己的 loopback
 const PIPE: &str = "const n=require('net'),p=Number(process.argv[1]);\
-const go=h=>{const s=n.connect(p,h[0]);let up=false;\
+const go=(h,c)=>{const s=n.connect(p,h[0]);let up=false;\
 s.on('connect',()=>{up=true;process.stdin.pipe(s).pipe(process.stdout)});\
-s.on('error',e=>{if(!up&&h.length>1)return go(h.slice(1));process.stderr.write(String(e.code||'error')+'\\n');process.exit(1)});\
+s.on('error',e=>{c=c||e.code;if(!up&&h.length>1)return go(h.slice(1),c);process.stderr.write(String(c||'error')+'\\n');process.exit(1)});\
 s.on('close',()=>{if(up)process.exit(0)})};\
 go(['127.0.0.1','::1']);\
 process.stdout.on('error',()=>process.exit(0));";
@@ -55,9 +55,47 @@ pub fn exec_args_in(container: &str, container_port: u16) -> Vec<String> {
 /// Ctrl-C 直接結束程序、不會刪除，所以由 [`running`] 清除程序已不在的
 const RECORDS: &str = "forwards";
 
-fn record(state: &Path, env: &str) -> Result<()> {
+/// `https`：以 HTTPS 開啟的容器 port 與名稱，寫在後兩行，由 daemon 執行 ([`super::https_forward`])
+pub(super) fn record(state: &Path, env: &str, https: Option<(u16, &str)>) -> Result<()> {
     let dir = home::create_dirs_nofollow(state, Path::new(RECORDS))?;
-    home::write_atomic(&dir.join(std::process::id().to_string()), env.as_bytes())
+    let text = match https {
+        Some((port, name)) => format!("{env}\n{port}\n{name}"),
+        None => env.to_string(),
+    };
+    home::write_atomic(&dir.join(std::process::id().to_string()), text.as_bytes())
+}
+
+pub(super) fn records_dir(state: &Path) -> std::path::PathBuf {
+    state.join(RECORDS)
+}
+
+/// 一個 `uran forward <port> --https <name>`
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct HttpsRecord {
+    pub pid: u32,
+    pub environment: String,
+    pub port: u16,
+    pub name: String,
+}
+
+/// HTTPS 轉送的紀錄 (含程序可能已不在的)
+pub(super) fn https_records(state: &Path) -> Vec<HttpsRecord> {
+    let Ok(entries) = std::fs::read_dir(records_dir(state)) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|e| {
+            let text = std::fs::read_to_string(e.path()).ok()?;
+            let mut lines = text.lines();
+            Some(HttpsRecord {
+                pid: e.file_name().to_str()?.parse().ok()?,
+                environment: lines.next()?.to_string(),
+                port: lines.next()?.parse().ok()?,
+                name: lines.next()?.to_string(),
+            })
+        })
+        .collect()
 }
 
 /// 有沒有轉送到 `env` 的容器、執行中的 `uran forward` (舊版的紀錄沒有內容：default)
@@ -70,10 +108,38 @@ pub(super) fn running(state: &Path, env: &str) -> bool {
     std::fs::read_dir(&dir).is_ok_and(|entries| {
         entries
             .flatten()
+            // 正在寫的暫存檔不算
+            .filter(|e| e.file_name().to_str().is_some_and(|n| n.parse::<u32>().is_ok()))
             .filter_map(|e| std::fs::read_to_string(e.path()).ok())
-            .any(|x| x == env || (x.is_empty() && env == crate::agents::DEFAULT_ENV))
+            .any(|x| match x.lines().next() {
+                Some(first) => first == env,
+                None => env == crate::agents::DEFAULT_ENV,
+            })
     })
 }
+
+/// Environment 的容器要在執行中
+pub(super) fn require_running(ctx: &Context, env: &str) -> Result<()> {
+    let engine = ctx.engine()?;
+    let container = crate::agents::container(env);
+    let running = process::output(engine.cli().args(["inspect", "-f", "{{.State.Running}}", &container]))
+        .map(|s| s.trim() == "true")
+        .unwrap_or(false);
+    if !running {
+        return Err(Error::new(if env == crate::agents::DEFAULT_ENV {
+            "the agent container is not running; run `uran start` first".to_string()
+        } else {
+            format!(
+                "the agent container of {env} is not running; open a session of one of its agents first (uran agent <name>)"
+            )
+        }));
+    }
+    Ok(())
+}
+
+pub(super) const WARNING: &str = "WARNING: the page is written by the agent and runs in your browser, \
+     outside the egress allowlist and audit: its JavaScript can send data out (or fetch data in) and reach other \
+     services on this Mac. Open only pages you expect, in a separate browser profile, and stop the forward when done";
 
 pub fn run(ctx: &Context, env: &str, container_port: u16, host_port: Option<u16>) -> Result<ExitCode> {
     if crate::agents::environment(&ctx.cfg.environments, env).is_none() {
@@ -90,26 +156,13 @@ pub fn run(ctx: &Context, env: &str, container_port: u16, host_port: Option<u16>
     }
     let engine = ctx.engine()?;
     let container = crate::agents::container(env);
-    record(&ctx.path(home::STATE), env)?;
-    let running = process::output(engine.cli().args(["inspect", "-f", "{{.State.Running}}", &container]))
-        .map(|s| s.trim() == "true")
-        .unwrap_or(false);
-    if !running {
-        return Err(Error::new(if env == crate::agents::DEFAULT_ENV {
-            "the agent container is not running; run `uran start` first".to_string()
-        } else {
-            format!(
-                "the agent container of {env} is not running; open a session of one of its agents first (uran agent <name>)"
-            )
-        }));
-    }
+    record(&ctx.path(home::STATE), env, None)?;
+    require_running(ctx, env)?;
     let listener =
         TcpListener::bind(("127.0.0.1", host_port)).map_err(|e| Error::io(format!("127.0.0.1:{host_port}"), e))?;
     println!(
         "forwarding http://127.0.0.1:{host_port} → {container} port {container_port} (Ctrl-C to stop)\n\
-         WARNING: the page is written by the agent and runs in your browser, outside the egress allowlist and audit: \
-         its JavaScript can send data out (or fetch data in) and reach other services on this Mac. \
-         Open only pages you expect, in a separate browser profile, and stop the forward when done"
+         {WARNING}"
     );
     let args = exec_args_in(&container, container_port);
     let make = || {
@@ -229,6 +282,8 @@ fn relay_until(
     closed: impl Fn() -> bool + Sync,
     refused: Refused,
 ) -> std::io::Result<()> {
+    // 回應的 header 與內容常分兩次寫出：不等上一段的確認 (否則每個請求可能多約 40 ms)
+    let _ = stream.set_nodelay(true);
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -271,20 +326,12 @@ fn relay_until(
             }
         });
         if let (Some(e), Some(refused)) = (stderr, refused) {
-            // 一直讀到結束 (pipe 滿了會卡住子程序)；一行只看前面一小段
             s.spawn(move || {
-                let mut lines = std::io::BufReader::new(e);
-                let mut line = Vec::new();
-                while (&mut lines)
-                    .take(4096)
-                    .read_until(b'\n', &mut line)
-                    .is_ok_and(|n| n > 0)
-                {
-                    if line.trim_ascii() == b"ECONNREFUSED" {
+                for_lines(e, |line| {
+                    if line == REFUSED {
                         refused();
                     }
-                    line.clear();
-                }
+                })
             });
         }
         let _ = copy(&mut stdout, &mut to);
@@ -295,6 +342,23 @@ fn relay_until(
     let _ = c.kill();
     let _ = c.wait();
     Ok(())
+}
+
+/// [`PIPE`] 連不上容器內的 port 時印的一行
+pub(super) const REFUSED: &[u8] = b"ECONNREFUSED";
+
+/// 一直讀到結束 (pipe 滿了會卡住子程序)；一行只看前面一小段
+pub(super) fn for_lines(r: impl Read, mut f: impl FnMut(&[u8])) {
+    let mut lines = std::io::BufReader::new(r);
+    let mut line = Vec::new();
+    while (&mut lines)
+        .take(4096)
+        .read_until(b'\n', &mut line)
+        .is_ok_and(|n| n > 0)
+    {
+        f(line.trim_ascii());
+        line.clear();
+    }
 }
 
 fn copy(r: &mut dyn Read, w: &mut dyn Write) -> std::io::Result<()> {
@@ -458,6 +522,13 @@ mod tests {
             .port();
         let (ok, out) = run(free);
         assert!(!ok && out.is_empty());
+        // 主機沒有 IPv6 時也要說是沒有程式在聽
+        let out = Command::new(&node)
+            .args(["-e", PIPE, &free.to_string()])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(out.stderr.trim_ascii(), REFUSED);
     }
 
     fn which_node() -> std::result::Result<std::path::PathBuf, ()> {
@@ -467,6 +538,43 @@ mod tests {
             .map(|d| d.join("node"))
             .find(|p| p.is_file())
             .ok_or(())
+    }
+
+    /// 紀錄檔：HTTPS 的另有 port 與名稱；不完整或不是紀錄的略過
+    #[test]
+    fn https_records_are_read_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let me = std::process::id();
+        record(tmp.path(), "web", None).unwrap();
+        assert!(https_records(tmp.path()).is_empty());
+        record(tmp.path(), "web", Some((5173, "app"))).unwrap();
+        for (file, text) in [
+            ("x", "web\n5173\napp"),
+            ("4194300", "web\nx\napp"),
+            ("4194301", "web\n5173"),
+        ] {
+            std::fs::write(records_dir(tmp.path()).join(file), text).unwrap();
+        }
+        let want = HttpsRecord {
+            pid: me,
+            environment: "web".into(),
+            port: 5173,
+            name: "app".into(),
+        };
+        assert_eq!(https_records(tmp.path()), [want]);
+        // 另一個程序剛建立的暫存檔留著，舊的清除
+        let [new, old] = [".uran-1-0", ".uran-1-1"].map(|n| records_dir(tmp.path()).join(n));
+        std::fs::write(&new, "").unwrap();
+        std::fs::write(&old, "").unwrap();
+        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(120);
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+        assert!(running(tmp.path(), "web") && !running(tmp.path(), "default"));
+        assert!(new.exists() && !old.exists() && !records_dir(tmp.path()).join("x").exists());
     }
 
     /// 以 `cat` 代替容器內的 node：資料原樣往返 (含二進位與大於緩衝區的資料)，多個連線各自獨立

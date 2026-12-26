@@ -85,6 +85,7 @@ Except for the Quick start, the documents below are in Traditional Chinese.
 | [Cressida](moons/cressida) | Package checks: vulnerabilities, licenses, sources | [Architecture](moons/cressida/docs/architecture.md), [Protocol](moons/cressida/docs/protocol.md) |
 | [Oberon](moons/oberon) | Optional GitLab and GitHub connector | [Architecture](moons/oberon/docs/architecture.md), [Protocol](moons/oberon/docs/protocol.md), [Development](moons/oberon/docs/development.md) |
 | [Titania](moons/titania) | Optional WebUI | [Architecture](moons/titania/docs/architecture.md), [Protocol](moons/titania/docs/protocol.md), [Development](moons/titania/docs/development.md) |
+| [Umbriel](moons/umbriel) | HTTPS addresses for dev servers in the containers | [Architecture](moons/umbriel/docs/architecture.md), [Protocol](moons/umbriel/docs/protocol.md), [Development](moons/umbriel/docs/development.md) |
 
 ## Feedback
 

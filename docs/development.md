@@ -42,10 +42,10 @@
 
 | 層 | 位置 | 需要 |
 |---|---|---|
-| A 跨程序協定 | `core/tests/protocol.rs` | 四個 binary，以環境變數指定，不需容器 |
+| A 跨程序協定 | `core/tests/protocol.rs` | 各衛星與假 GitLab、GitHub 的 binary，以環境變數指定，不需容器 |
 | B 端到端 | `core/tests/e2e/run.sh` | Docker 或 `ENGINE=podman`、openssl、jq、curl |
 
-A 層 core 以正式的控制通道接上真實的 `miranda control`、`oberon control`、`titania serve` 與假 GitLab (miranda 以 `MIRANDA_APPROVAL_WAIT_SECS=0` 啟動：要核准的呼叫立即回 `pending_approval`；這個變數只能縮短等待)，驗證：
+A 層 core 以正式的控制通道接上真實的 `miranda control`、`oberon control`、`titania serve`、`umbriel serve` 與假 GitLab (miranda 以 `MIRANDA_APPROVAL_WAIT_SECS=0` 啟動：要核准的呼叫立即回 `pending_approval`；這個變數只能縮短等待)，驗證：
 
 | 項目 | 內容 |
 |---|---|
@@ -56,6 +56,7 @@ A 層 core 以正式的控制通道接上真實的 `miranda control`、`oberon c
 | push、create_mr | 預設分支、受保護的分支被拒 |
 | | 別人 MR 的分支、改 CI、新登記的 repo 要核准，核准只用一次 |
 | WebUI | 登入、CSRF、設定與白名單的拒絕、Secret 不回傳值、稽核 |
+| HTTPS 轉送 | 經真實的 umbriel 連到 dev server、WebSocket、名稱的更換 |
 
 B 層以 `uran start` 啟動所有容器，假 GitLab 以 TLS 放在 outbound 網路，驗證：
 
@@ -72,7 +73,7 @@ A 層的 oberon 以 feature `insecure-test-transport` 編譯，見 [oberon 開�
 本機執行 A 層。沒有設定環境變數時 `cargo test` 略過 A 層並印出原因；CI 設定 `URAN_REQUIRE_PROTOCOL_TESTS=1`，缺少 binary 時失敗。
 
 ```sh
-(cd moons/miranda && cargo build --locked) && (cd moons/titania && cargo build --locked)
+(cd moons/miranda && cargo build --locked) && (cd moons/titania && cargo build --locked) && (cd moons/umbriel && cargo build --locked)
 (cd moons/oberon && cargo clippy --locked --all-targets --features insecure-test-transport -- -D warnings \
   && cargo build --locked --features insecure-test-transport --bin oberon --example fake_gitlab --example fake_github)
 cd core && URAN_REQUIRE_PROTOCOL_TESTS=1 \
@@ -82,6 +83,7 @@ cd core && URAN_REQUIRE_PROTOCOL_TESTS=1 \
   URAN_TEST_FAKE_GITHUB_BIN=$PWD/../moons/oberon/target/debug/examples/fake_github \
   URAN_TEST_TITANIA_BIN=$PWD/../moons/titania/target/debug/titania \
   URAN_TEST_CRESSIDA_BIN=$PWD/../moons/cressida/target/debug/cressida \
+  URAN_TEST_UMBRIEL_BIN=$PWD/../moons/umbriel/target/debug/umbriel \
   cargo test --locked --test protocol
 ```
 
@@ -114,7 +116,7 @@ cd core && URAN_REQUIRE_PROTOCOL_TESTS=1 \
 | `miranda`、`oberon` | 唯讀、無 capability 實際啟動 image：healthcheck、控制通道，oberon 另確認 git |
 | `portia` | image 建置 |
 | `cressida` | 唯讀、無 capability 實際啟動 image：healthcheck，並確認 image 內有 OSV-Scanner |
-| `titania` | 無網路、唯讀、無 capability 實際啟動 image：health、控制通道 |
+| `titania`、`umbriel` | 無網路、唯讀、無 capability 實際啟動 image：health、控制通道 |
 | `prospero` | image 實際啟動的冒煙測試 |
 | `protocol` | 整合測試 A 層 |
 | `e2e` | 整合測試 B 層 |

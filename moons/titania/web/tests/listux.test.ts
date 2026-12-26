@@ -114,6 +114,13 @@ describe("轉送的等待原因", () => {
     const used = forwardWait(false, "127.0.0.1:5173: Address already in use (os error 48)");
     expect(used.label).toBe("port 被占用");
     expect(used.why).toContain("5173");
+    // HTTPS proxy 還沒好不是失敗
+    expect(forwardWait(true, "starting")).toEqual({ label: "準備中", why: "正在啟動 HTTPS proxy" });
+    expect(forwardWait(true, "building the HTTPS proxy (first use or after an update; this can take a few minutes)").why).toContain("可能要幾分鐘");
+    expect(forwardWait(true, "cannot listen on 127.0.0.1 and [::1] port 1782 (Address already in use (os error 48)); free the port or change web.dev_port")).toEqual({
+      label: "port 被占用",
+      why: "主機的 port 1782 被其他程式占用：關掉它，或在終端機執行 uran config set web.dev_port 換一個；每 30 秒重試",
+    });
     expect(forwardWait(true, "bad\u202e").label).toBe("開始失敗");
     expect(forwardWait(true, "bad\u202e").why).toContain("bad�");
   });

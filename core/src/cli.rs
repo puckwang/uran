@@ -181,6 +181,9 @@ pub enum Command {
         /// 容器所屬的 Environment
         #[arg(long, value_name = "ENV", default_value = crate::agents::DEFAULT_ENV)]
         env: String,
+        /// 以 https://<NAME>.localhost:<web.dev_port> 開啟 (需要 uran 在執行中)
+        #[arg(long, value_name = "NAME", conflicts_with = "host_port")]
+        https: Option<String>,
     },
     /// 服務的 log (`daemon` 為 core daemon 的 log)
     Logs {
@@ -938,7 +941,7 @@ impl LogSource {
             }
             _ => Err(format!(
                 "unknown log source {s:?}: daemon, tasks, a service (egress, portia, audit, telemetry, miranda, oberon, \
-                 egress-oberon, oberon-github, egress-github, cressida, egress-cressida, titania, agent, db) or agent-env-<environment>"
+                 egress-oberon, oberon-github, egress-github, cressida, egress-cressida, titania, umbriel, agent, db) or agent-env-<environment>"
             )),
         }
     }
@@ -960,6 +963,7 @@ impl ValueEnum for LogSource {
             LogSource::Service(Service::OberonGithub),
             LogSource::Service(Service::EgressGithub),
             LogSource::Service(Service::Titania),
+            LogSource::Service(Service::Umbriel),
             LogSource::Service(Service::Agent),
         ]
     }
@@ -1004,6 +1008,8 @@ pub enum Service {
     Agent,
     /// WebUI (web.enabled 時)
     Titania,
+    /// HTTPS 轉送 (有 HTTPS 轉送時)
+    Umbriel,
 }
 
 impl Service {
@@ -1033,6 +1039,7 @@ impl Service {
             Service::EgressCressida => "egress-cressida",
             Service::Agent => "agent",
             Service::Titania => "titania",
+            Service::Umbriel => "umbriel",
         }
     }
 }
@@ -1169,7 +1176,8 @@ mod tests {
             Command::Forward {
                 container_port: 3000,
                 host_port: None,
-                env: "default".into()
+                env: "default".into(),
+                https: None,
             }
         );
         assert_eq!(
@@ -1177,7 +1185,8 @@ mod tests {
             Command::Forward {
                 container_port: 80,
                 host_port: Some(8080),
-                env: "default".into()
+                env: "default".into(),
+                https: None,
             }
         );
         for bad in [

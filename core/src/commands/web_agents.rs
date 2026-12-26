@@ -609,7 +609,7 @@ pub(super) fn environments_list(ctx: &Context, mask: &Masker) -> OpResult {
                 .filter(|(_, a)| a.environment == name)
                 .map(|(n, _)| n.clone())
                 .collect(),
-            forwards: e.forwards.clone(),
+            forwards: e.plain_forwards().collect(),
             ssh: crate::ssh::views(&cfg, &ctx.home, &name),
             secrets: super::env_secrets::views(&ctx.home, &name, &e, mask),
             settings: mask.editable(&crate::env_claude::read_settings(&ctx.home, &name).unwrap_or_default()),
@@ -1830,13 +1830,17 @@ struct Forward {
     environment: String,
     /// 轉送內建 PostgreSQL (`db` 容器內的 5432)
     db: bool,
-    /// 主機的 port (所有轉送中唯一)
+    /// 主機的 port (所有轉送中唯一)；HTTPS 轉送都用 `web.dev_port`，這裡為 0，以名稱辨識
     port: u16,
     /// 容器內的 port (db 為 5432)
     container_port: u16,
     /// 到期時間；永久轉送為 `i64::MAX`
     until_ms: i64,
     permanent: bool,
+    /// HTTPS 轉送的名稱 (所有轉送中唯一；由 [`super::https_forward`] 監聽)
+    https: Option<String>,
+    /// `uran forward --https` 的程序 (它結束時停止)：不列在 WebUI
+    cli: Option<u32>,
     stop: Arc<AtomicBool>,
 }
 
@@ -1863,6 +1867,67 @@ fn stop_forwards_of(env: &str) {
     for f in forwards().iter().filter(|f| f.environment == env) {
         f.stop.store(true, Ordering::SeqCst);
     }
+    super::https_forward::wake();
+}
+
+/// 執行中的 HTTPS 轉送：名稱 → 目的地
+pub(super) fn https_routes() -> super::https_forward::Routes {
+    forwards()
+        .iter()
+        .filter_map(|f| {
+            let route = super::https_forward::Route {
+                environment: f.environment.clone(),
+                port: f.container_port,
+                until_ms: f.until_ms,
+                stop: f.stop.clone(),
+            };
+            Some((f.https.clone()?, route))
+        })
+        .collect()
+}
+
+/// 加入 HTTPS 轉送；名稱已被使用時失敗。呼叫端已檢查 Environment 與名稱的格式
+pub(super) fn start_https(
+    env: &str,
+    container_port: u16,
+    name: &str,
+    until_ms: i64,
+    permanent: bool,
+    cli: Option<u32>,
+) -> std::result::Result<(), String> {
+    let mut list = forwards();
+    if let Some(f) = list.iter().find(|f| f.https.as_deref() == Some(name)) {
+        return Err(super::https_forward::used(name, f.container_port, &f.environment));
+    }
+    if list.iter().filter(|f| f.https.is_some()).count() >= super::https_forward::MAX_NAMES {
+        return Err(format!("at most {} HTTPS names", super::https_forward::MAX_NAMES));
+    }
+    list.push(Forward {
+        environment: env.to_string(),
+        db: false,
+        port: 0,
+        container_port,
+        until_ms,
+        permanent,
+        https: Some(name.to_string()),
+        cli,
+        stop: Arc::default(),
+    });
+    drop(list);
+    super::https_forward::wake();
+    Ok(())
+}
+
+/// 執行中的 `uran forward --https` (程序的 pid)
+pub(super) fn cli_https() -> Vec<u32> {
+    forwards().iter().filter_map(|f| f.cli).collect()
+}
+
+pub(super) fn stop_cli(pid: u32) {
+    for f in forwards().iter().filter(|f| f.cli == Some(pid)) {
+        f.stop.store(true, Ordering::SeqCst);
+    }
+    super::https_forward::wake();
 }
 
 /// 轉送 (`db`、`environment`、主機 `port`) 是不是這個目標 (`env`：`None` 為 db) 的 `port`
@@ -1884,6 +1949,13 @@ static FORWARD_ERRORS: Mutex<std::collections::BTreeMap<(Option<String>, u16), S
 
 fn forward_errors() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<(Option<String>, u16), String>> {
     FORWARD_ERRORS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 永久的 HTTPS 轉送開始不了的原因 (名稱已被暫時的使用)
+static HTTPS_ERRORS: Mutex<std::collections::BTreeMap<String, String>> = Mutex::new(std::collections::BTreeMap::new());
+
+fn https_errors() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<String, String>> {
+    HTTPS_ERRORS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn forward_error(env: Option<&str>, port: u16) -> Option<String> {
@@ -1914,26 +1986,36 @@ fn serves(db: bool, environment: &str, port: u16, env: Option<&str>, p: u16) -> 
 
 /// 執行中的轉送 + 設定了但還沒開始的永久轉送 (`active: false`；容器沒在執行、port 被別的轉送或程式占用)
 pub(super) fn forward_list(ctx: &Context) -> OpResult {
+    let cfg = load_cfg(ctx);
+    let dev_port = cfg.as_ref().map_or(crate::config::DEFAULT_DEV_PORT, |c| c.web.dev_port);
     let mut list: Vec<ForwardView> = forwards()
         .iter()
-        .map(|f| ForwardView {
-            environment: f.environment.clone(),
-            port: f.port,
-            container_port: f.container_port,
-            until_ms: (!f.permanent).then_some(f.until_ms),
-            permanent: f.permanent,
-            active: true,
-            db: f.db,
-            error: None,
+        .filter(|f| f.cli.is_none())
+        .map(|f| {
+            // HTTPS：umbriel 還沒準備好時附原因
+            let error = f.https.as_deref().and_then(super::https_forward::pending);
+            ForwardView {
+                environment: f.environment.clone(),
+                port: if f.https.is_some() { dev_port } else { f.port },
+                container_port: f.container_port,
+                until_ms: (!f.permanent).then_some(f.until_ms),
+                permanent: f.permanent,
+                active: error.is_none(),
+                db: f.db,
+                error,
+                https: f.https.clone(),
+            }
         })
         .collect();
     // 永久轉送以 (Environment、port) 比對：port 被別的轉送占用時仍列出 (等待中)，不藏起來
     let running = |env: Option<&str>, p: u16, l: &[ForwardView]| {
         l.iter().any(|f| {
-            f.active && f.container_port == permanent_inner(env, p) && serves(f.db, &f.environment, f.port, env, p)
+            f.https.is_none()
+                && f.container_port == permanent_inner(env, p)
+                && serves(f.db, &f.environment, f.port, env, p)
         })
     };
-    if let Ok(cfg) = load_cfg(ctx) {
+    if let Ok(cfg) = cfg {
         if let Some(p) = cfg.db.forward
             && !running(None, p, &list)
         {
@@ -1946,20 +2028,40 @@ pub(super) fn forward_list(ctx: &Context) -> OpResult {
                 active: false,
                 db: true,
                 error: forward_error(None, p),
+                https: None,
             });
         }
         for (env, e) in &cfg.environments {
-            for p in &e.forwards {
-                if !running(Some(env), *p, &list) {
+            for (p, name) in e.https_forwards() {
+                if !list
+                    .iter()
+                    .any(|f| f.https.as_deref() == Some(name) && f.environment == *env && f.container_port == p)
+                {
                     list.push(ForwardView {
                         environment: env.clone(),
-                        port: *p,
-                        container_port: *p,
+                        port: dev_port,
+                        container_port: p,
                         until_ms: None,
                         permanent: true,
                         active: false,
                         db: false,
-                        error: forward_error(Some(env), *p),
+                        error: https_errors().get(name).cloned(),
+                        https: Some(name.to_string()),
+                    });
+                }
+            }
+            for p in e.plain_forwards() {
+                if !running(Some(env), p, &list) {
+                    list.push(ForwardView {
+                        environment: env.clone(),
+                        port: p,
+                        container_port: p,
+                        until_ms: None,
+                        permanent: true,
+                        active: false,
+                        db: false,
+                        error: forward_error(Some(env), p),
+                        https: None,
                     });
                 }
             }
@@ -2149,15 +2251,19 @@ fn spawn_forward(
         return Err("ports below 1024 cannot be forwarded to the host".into());
     }
     // WebUI 的 port (設定可能在 daemon 啟動後改過：重讀)
-    if load_cfg(ctx)?.web.port == port {
+    let cfg = load_cfg(ctx)?;
+    if cfg.web.port == port {
         return Err(format!("port {port} is uran's WebUI port and cannot be forwarded"));
+    }
+    if cfg.web.dev_port == port && !https_routes().is_empty() {
+        return Err(format!("port {port} is used by the HTTPS forwards (web.dev_port)"));
     }
     {
         let list = forwards();
         if list.len() >= MAX_FORWARDS + agents::MAX_ENVIRONMENTS * agents::MAX_ENV_FORWARDS {
             return Err("too many forwards".into());
         }
-        if list.iter().any(|f| f.port == port) {
+        if list.iter().any(|f| f.https.is_none() && f.port == port) {
             return Err(format!("port {port} is already forwarded"));
         }
     }
@@ -2181,6 +2287,8 @@ fn spawn_forward(
         container_port,
         until_ms,
         permanent,
+        https: None,
+        cli: None,
         stop: stop.clone(),
     });
     std::thread::spawn(move || {
@@ -2237,6 +2345,7 @@ fn rename_forwards(old: &str, new: &str) {
     for f in forwards().iter_mut().filter(|f| f.environment == old) {
         f.environment = new.to_string();
     }
+    super::https_forward::wake();
 }
 
 /// accept 迴圈檢查停止的間隔 (停止後 listener 最晚在這之後釋放)
@@ -2265,7 +2374,12 @@ pub fn reconcile_forwards(ctx: &Context) {
     let want: Vec<(String, u16)> = cfg
         .environments
         .iter()
-        .flat_map(|(n, e)| e.forwards.iter().map(move |p| (n.clone(), *p)))
+        .flat_map(|(n, e)| e.plain_forwards().map(move |p| (n.clone(), p)))
+        .collect();
+    let want_https: Vec<(&String, u16, &str)> = cfg
+        .environments
+        .iter()
+        .flat_map(|(n, e)| e.https_forwards().map(move |(p, h)| (n, p, h)))
         .collect();
     // db：停用 db 時暫時與永久的轉送都停止
     let db_want = cfg.db.forward.filter(|_| cfg.db.enabled);
@@ -2273,6 +2387,8 @@ pub fn reconcile_forwards(ctx: &Context) {
         // 永久轉送：設定中沒有了就停止；暫時轉送：Environment 不在了 (刪除、CLI 改名) 就停止
         let gone = if f.db {
             !cfg.db.enabled || (f.permanent && db_want != Some(f.port))
+        } else if let (true, Some(name)) = (f.permanent, f.https.as_deref()) {
+            !want_https.contains(&(&f.environment, f.container_port, name))
         } else if f.permanent {
             !want.iter().any(|(e, p)| *e == f.environment && *p == f.port)
         } else {
@@ -2282,10 +2398,23 @@ pub fn reconcile_forwards(ctx: &Context) {
             f.stop.store(true, Ordering::SeqCst);
         }
     }
+    super::https_forward::wake();
+    let mut errors = std::collections::BTreeMap::new();
+    for (env, port, name) in want_https {
+        let same = |f: &Forward| f.https.as_deref() == Some(name) && f.environment == *env && f.container_port == port;
+        if forwards().iter().any(same) {
+            continue;
+        }
+        if let Err(e) = start_https(env, port, name, i64::MAX, true, None) {
+            errors.insert(name.to_string(), e);
+        }
+    }
+    *https_errors() = errors;
     // 以 (Environment、port) 判斷是否已在轉送；port 被別的轉送占用時等待 (之後再試，不重複記錄)
     // 永久轉送的主機 port 等於容器 port：同一個 Environment 的暫時轉送占用同一主機 port 但轉到別的容器 port 時不算
     let running: Vec<(bool, String, u16, u16)> = forwards()
         .iter()
+        .filter(|f| f.https.is_none())
         .map(|f| (f.db, f.environment.clone(), f.port, f.container_port))
         .collect();
     let started = |env: Option<&str>, p: u16| {
@@ -2326,6 +2455,10 @@ pub fn reconcile_forwards(ctx: &Context) {
 pub(super) fn forward_start(ctx: &Context, actor: &Username, a: &ForwardStart) -> OpResult {
     let env = a.environment.as_str().to_string();
     let host = a.host();
+    let https = a.https.as_ref().map(|n| n.as_str());
+    if https.is_some() && a.host_port.is_some() {
+        return Err("an HTTPS forward has no host_port; it uses web.dev_port".into());
+    }
     if a.permanent {
         // 永久：設定只記一個 port (主機與容器相同)
         if host != a.port {
@@ -2338,15 +2471,19 @@ pub(super) fn forward_start(ctx: &Context, actor: &Username, a: &ForwardStart) -
         }
         // default 沒有設定段落時以預設值建立 (slot 0)
         let e = cfg.environments.entry(env.clone()).or_default();
-        if e.forwards.contains(&a.port) {
-            return Err(format!("port {} is already forwarded", a.port));
+        let entry = agents::PermanentForward::new(a.port, https);
+        if e.forwards.contains(&entry) {
+            return Err(match https {
+                Some(name) => super::https_forward::used(name, a.port, &env),
+                None => format!("port {} is already forwarded", a.port),
+            });
         }
-        super::envs::add_forward(&mut cfg, &env, a.port).map_err(safe)?;
+        super::envs::add_forward(&mut cfg, &env, a.port, https).map_err(safe)?;
         audit_first(
             ctx,
             "settings_changed",
             Some(actor),
-            json!({"key": format!("environments.{env}.forwards"), "op": "add", "value": a.port, "loosening": true}),
+            json!({"key": format!("environments.{env}.forwards"), "op": "add", "value": entry, "loosening": true}),
         )?;
         save_config(ctx, cfg, false)?;
         reconcile_forwards(ctx);
@@ -2359,8 +2496,24 @@ pub(super) fn forward_start(ctx: &Context, actor: &Username, a: &ForwardStart) -
     if a.minutes > FORWARD_MAX_MINUTES {
         return Err("at most 480 minutes".into());
     }
-    if forwards().iter().filter(|f| !f.permanent).count() >= MAX_FORWARDS {
+    if forwards().iter().filter(|f| !f.permanent && f.cli.is_none()).count() >= MAX_FORWARDS {
         return Err(format!("at most {MAX_FORWARDS} forwards at a time"));
+    }
+    let until_ms = time::now_ms() + i64::from(a.minutes) * 60_000;
+    if let Some(name) = https {
+        cfg.check_https_name(name).map_err(safe)?;
+        if let Some((other, port)) = super::https_forward::owner(&cfg, name) {
+            return Err(super::https_forward::used(name, port, &other));
+        }
+        cfg.check_dev_port().map_err(safe)?;
+        audit_first(
+            ctx,
+            "settings_changed",
+            Some(actor),
+            json!({"key": "forward", "op": "start", "environment": env, "port": a.port, "https": name, "minutes": a.minutes, "loosening": true}),
+        )?;
+        start_https(&env, a.port, name, until_ms, false, None)?;
+        return Ok(json!({"until_ms": until_ms}));
     }
     // 同 `uran forward`：容器內的 port 不限，主機的 port 要 1024 以上 (proto 已檢查，這裡再確認)
     if host < agents::MIN_FORWARD_PORT {
@@ -2372,7 +2525,6 @@ pub(super) fn forward_start(ctx: &Context, actor: &Username, a: &ForwardStart) -
         Some(actor),
         json!({"key": "forward", "op": "start", "environment": env, "port": a.port, "host_port": host, "minutes": a.minutes, "loosening": true}),
     )?;
-    let until_ms = time::now_ms() + i64::from(a.minutes) * 60_000;
     spawn_forward(ctx, Target::Env(&env, a.port), host, until_ms, false)?;
     Ok(json!({"until_ms": until_ms}))
 }
@@ -2410,7 +2562,7 @@ pub(super) fn forward_db(ctx: &Context, actor: &Username, a: &DbForwardStart) ->
     if a.minutes > FORWARD_MAX_MINUTES {
         return Err("at most 480 minutes".into());
     }
-    if forwards().iter().filter(|f| !f.permanent).count() >= MAX_FORWARDS {
+    if forwards().iter().filter(|f| !f.permanent && f.cli.is_none()).count() >= MAX_FORWARDS {
         return Err(format!("at most {MAX_FORWARDS} forwards at a time"));
     }
     audit_first(
@@ -2427,19 +2579,34 @@ pub(super) fn forward_db(ctx: &Context, actor: &Username, a: &DbForwardStart) ->
 /// 執行中的轉送中，對象 (Environment；`None` 為內建 PostgreSQL) 與主機 port 都相符的那一筆
 fn find_forward<'a>(list: &'a [Forward], environment: Option<&str>, port: u16) -> Option<&'a Forward> {
     list.iter()
-        .find(|f| !f.permanent && serves(f.db, &f.environment, f.port, environment, port))
+        .find(|f| !f.permanent && f.https.is_none() && serves(f.db, &f.environment, f.port, environment, port))
 }
 
 /// `forward.stop`：以 (對象, 主機 port) 找到那一筆；對象不符時不停止 (不會停掉別的 Environment 的轉送)。
 /// `permanent` 時只從設定移除永久轉送；否則只停止暫時轉送 (同一個主機 port 等待中的永久轉送不受影響)
 pub(super) fn forward_stop(ctx: &Context, actor: &Username, a: &ForwardStop) -> OpResult {
     let target = a.environment.as_ref().map(|n| n.as_str().to_string());
+    let https = a.https.as_ref().map(|n| n.as_str());
     if a.permanent {
-        return forward_unset(ctx, actor, target.as_deref(), a.port);
+        return match (https, target.as_deref()) {
+            (Some(name), Some(env)) => https_unset(ctx, actor, env, name),
+            (Some(_), None) => Err("the database has no HTTPS forward".into()),
+            (None, target) => forward_unset(ctx, actor, target, a.port),
+        };
     }
     let list = forwards();
-    let Some(f) = find_forward(&list, target.as_deref(), a.port) else {
+    let found = match https {
+        Some(name) => list.iter().find(|f| {
+            !f.permanent
+                && f.cli.is_none()
+                && f.https.as_deref() == Some(name)
+                && target.as_deref() == Some(f.environment.as_str())
+        }),
+        None => find_forward(&list, target.as_deref(), a.port),
+    };
+    let Some(f) = found else {
         return Err(match &target {
+            _ if https.is_some() => format!("{}.localhost is not forwarded", https.unwrap_or_default()),
             None => format!("port {} is not forwarded from the database", a.port),
             Some(env) => format!("port {} is not forwarded from {env}", a.port),
         });
@@ -2448,9 +2615,32 @@ pub(super) fn forward_stop(ctx: &Context, actor: &Username, a: &ForwardStop) -> 
         ctx,
         "settings_changed",
         Some(actor),
-        json!({"key": "forward", "op": "stop", "environment": f.environment, "db": f.db, "port": a.port, "container_port": f.container_port}),
+        json!({"key": "forward", "op": "stop", "environment": f.environment, "db": f.db, "port": a.port, "container_port": f.container_port, "https": f.https}),
     )?;
     f.stop.store(true, Ordering::SeqCst);
+    super::https_forward::wake();
+    Ok(json!({}))
+}
+
+/// 永久的 HTTPS 轉送：從設定移除後對齊
+fn https_unset(ctx: &Context, actor: &Username, env: &str, name: &str) -> OpResult {
+    let (_g, _lock, mut cfg) = write_lock(ctx)?;
+    let found = cfg
+        .environments
+        .get_mut(env)
+        .and_then(|e| Some((e.forwards.iter().position(|f| f.host() == Some(name))?, e)));
+    let Some((i, e)) = found else {
+        return Err(format!("{name}.localhost is not a permanent forward of {env}"));
+    };
+    let removed = e.forwards.remove(i);
+    audit_first(
+        ctx,
+        "settings_changed",
+        Some(actor),
+        json!({"key": format!("environments.{env}.forwards"), "op": "remove", "value": removed}),
+    )?;
+    save_config(ctx, cfg, false)?;
+    reconcile_forwards(ctx);
     Ok(json!({}))
 }
 
@@ -2470,9 +2660,9 @@ fn forward_unset(ctx: &Context, actor: &Username, target: Option<&str>, port: u1
             reconcile_forwards(ctx);
             Ok(json!({}))
         }
-        Some(env) if cfg.environments.get(env).is_some_and(|e| e.forwards.contains(&port)) => {
+        Some(env) if cfg.environments.get(env).is_some_and(|e| e.forwards_port(port)) => {
             if let Some(e) = cfg.environments.get_mut(env) {
-                e.forwards.retain(|p| *p != port);
+                e.forwards.retain(|f| f.host().is_some() || f.port() != port);
             }
             audit_first(
                 ctx,
@@ -2606,6 +2796,7 @@ mod tests {
             port: 25432,
             environment: Some(uran_web_proto::agents::Name::parse("default").unwrap()),
             permanent: true,
+            https: None,
         };
         assert!(forward_stop(&ctx, &me, &as_env).is_err());
         assert_eq!(Config::load(&home).unwrap().db.forward, Some(25432));
@@ -2614,6 +2805,7 @@ mod tests {
             port: 25432,
             environment: None,
             permanent: false,
+            https: None,
         };
         assert!(forward_stop(&ctx, &me, &temporary).is_err());
         assert_eq!(Config::load(&home).unwrap().db.forward, Some(25432));
@@ -2624,6 +2816,7 @@ mod tests {
                 port: 25432,
                 environment: None,
                 permanent: true,
+                https: None,
             },
         )
         .unwrap();
@@ -2638,6 +2831,8 @@ mod tests {
             container_port,
             until_ms: i64::MAX,
             permanent: false,
+            https: None,
+            cli: None,
             stop: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -2716,7 +2911,7 @@ mod tests {
                 name.into(),
                 agents::EnvironmentConfig {
                     slot,
-                    forwards: fw,
+                    forwards: fw.into_iter().map(agents::PermanentForward::Port).collect(),
                     ..Default::default()
                 },
             );
@@ -2733,6 +2928,8 @@ mod tests {
             until_ms: time::now_ms() + 600_000,
             permanent: false,
             stop: stop.clone(),
+            https: None,
+            cli: None,
         });
         // zzhold 自己的暫時轉送占用主機 31998 但轉到容器的 3000 (zzhold 的永久轉送是 31998 → 31998)
         forwards().push(Forward {
@@ -2743,6 +2940,8 @@ mod tests {
             until_ms: time::now_ms() + 600_000,
             permanent: false,
             stop: stop.clone(),
+            https: None,
+            cli: None,
         });
         let list: Vec<ForwardView> = serde_json::from_value(forward_list(&ctx).unwrap()).unwrap();
         let row = |env: &str| list.iter().find(|f| f.environment == env && f.port == 31999).cloned();
@@ -2856,6 +3055,7 @@ mod tests {
             host_port,
             minutes: 30,
             permanent,
+            https: None,
         };
         assert!(
             forward_start(&ctx, &me, &start("default", 3000, Some(13000), true))
@@ -2891,6 +3091,7 @@ mod tests {
                         port: 3000,
                         environment: env,
                         permanent: true,
+                        https: None,
                     }
                 )
                 .is_err()
@@ -2905,6 +3106,7 @@ mod tests {
                     port: 3000,
                     environment: Some(name("default")),
                     permanent: false,
+                    https: None,
                 }
             )
             .is_err()
@@ -2917,10 +3119,88 @@ mod tests {
                 port: 3000,
                 environment: Some(name("default")),
                 permanent: true,
+                https: None,
             },
         )
         .unwrap();
         assert!(forwards("default").is_empty());
+    }
+
+    /// HTTPS 轉送：以名稱辨識，名稱在暫時、永久與終端機的轉送之間唯一；停止時名稱與 Environment 都要相符；
+    /// 不佔用一般轉送的 port，也不因同一個容器 port 的一般轉送停止而停止
+    #[test]
+    fn https_forwards_are_known_by_name() {
+        let _one = one_forward_test();
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let mut cfg = Config::with_workspace(Some("/w"));
+        cfg.environments.entry("web".into()).or_default().slot = 1;
+        cfg.save(&home).unwrap();
+        let ctx = Context::for_test(home.clone(), cfg);
+        let me = Username::parse("uran").unwrap();
+        let start = |env: &str, port, name: &str, permanent| {
+            let v = json!({"environment": env, "port": port, "https": name, "minutes": 30, "permanent": permanent});
+            forward_start(&ctx, &me, &serde_json::from_value(v).unwrap())
+        };
+        let stop = |env: &str, name: &str, permanent| {
+            let v = json!({"environment": env, "port": 1782, "https": name, "permanent": permanent});
+            forward_stop(&ctx, &me, &serde_json::from_value(v).unwrap())
+        };
+        let list = || -> Vec<ForwardView> { serde_json::from_value(forward_list(&ctx).unwrap()).unwrap() };
+        let both = json!({"environment": "web", "port": 5173, "host_port": 8080, "https": "app", "minutes": 30});
+        assert!(forward_start(&ctx, &me, &serde_json::from_value(both).unwrap()).is_err());
+
+        start("web", 5173, "app", true).unwrap();
+        start("web", 80, "low", false).unwrap();
+        for (env, port, name, permanent) in [
+            ("web", 5173, "app", true),
+            ("web", 5174, "app", true),
+            ("default", 5173, "app", false),
+            ("default", 5173, "low", false),
+        ] {
+            let e = start(env, port, name, permanent).unwrap_err();
+            assert!(e.contains("already used by port"), "{env} {port} {name}: {e}");
+        }
+        assert!(start("nope", 5173, "x", false).is_err() && start("nope", 5173, "x", true).is_err());
+        let saved = Config::load(&home).unwrap();
+        assert_eq!(
+            saved.environments["web"].https_forwards().collect::<Vec<_>>(),
+            [(5173, "app")]
+        );
+        let rows = list();
+        let row = |n: &str| rows.iter().find(|f| f.https.as_deref() == Some(n)).unwrap();
+        assert_eq!(
+            (row("app").port, row("app").container_port, row("app").permanent),
+            (1782, 5173, true)
+        );
+        assert!(row("low").until_ms.is_some());
+        assert_eq!(https_routes().keys().collect::<Vec<_>>(), ["app", "low"]);
+
+        // 終端機的 (`uran forward --https`) 不列在 WebUI，也不能從 WebUI 停止，但名稱算已使用
+        start_https("web", 3000, "term", i64::MAX, false, Some(4_194_300)).unwrap();
+        assert!(!list().iter().any(|f| f.https.as_deref() == Some("term")));
+        assert!(start("web", 3000, "term", false).is_err() && stop("web", "term", false).is_err());
+        assert_eq!(cli_https(), [4_194_300]);
+        stop_cli(4_194_300);
+
+        for (env, name, permanent) in [
+            ("default", "app", true),
+            ("web", "app", false),
+            ("web", "low", true),
+            ("default", "low", false),
+            ("web", "none", true),
+        ] {
+            assert!(stop(env, name, permanent).is_err(), "{env} {name} {permanent}");
+        }
+        // 沒有 https 的停止不會動到它們
+        for permanent in [true, false] {
+            let v = json!({"environment": "web", "port": 5173, "permanent": permanent});
+            assert!(forward_stop(&ctx, &me, &serde_json::from_value(v).unwrap()).is_err());
+        }
+        stop("web", "low", false).unwrap();
+        stop("web", "app", true).unwrap();
+        assert!(list().is_empty() && https_routes().is_empty());
+        assert!(Config::load(&home).unwrap().environments["web"].forwards.is_empty());
     }
 
     /// 打開 Agent 頁面不啟動容器：被誘餌鎖住或沒在執行時回傳說明 (不是錯誤：其他設定照常顯示)；
