@@ -36,7 +36,6 @@
 - `core/tests/sinks.rs`：`uran-sinks` 的規則與輸出
     - 需要 ast-grep：`URAN_TEST_AST_GREP` 指向執行檔，沒有時略過
 - `core/tests/cli.rs`：實際執行 binary：設定子指令、秘密不外洩、不合格名稱與 workspace 的拒絕
-- `core/tests/credential.rs`：credential helper 只對 `https://github.com` 回傳 token
 - `core/tests/protocol.rs`：整合測試 A 層
 
 ### 整合測試
