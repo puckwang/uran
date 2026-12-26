@@ -49,3 +49,21 @@ test("套件名稱點了在新分頁開啟官方頁面", async ({ page }) => {
   await opens(page.getByRole("link", { name: "left-pad-4", exact: true }), "https://www.npmjs.com/package/left-pad-4");
   await page.request.get("/__e2e/approvals?reset=1");
 });
+
+test("審查時看得到套件檢查的結果與套件資料", async ({ page }) => {
+  await page.request.get("/__e2e/approvals?packages=1");
+  await login(page);
+  await page.goto("/#/approvals");
+  const push = page.locator("article.ap-card").filter({ hasText: "推送到 group/app" });
+  await expect(push.getByText("有已知的惡意套件")).toBeVisible();
+  await expect(push.getByText(/npm axios@1\.14\.1：惡意套件 MAL-2026-1/)).toBeVisible();
+  const card = page.locator("article.ap-card").filter({ hasText: "left-pad" });
+  await expect(card.getByText(/^AGPL-3\.0-only 授權：/)).toBeVisible();
+  await opens(card.getByRole("group", { name: "套件資料" }).getByRole("link", { name: "example/repo" }), "https://github.com/example/repo");
+
+  await page.goto("/#/settings/packages");
+  await page.getByRole("toolbar", { name: "操作" }).getByRole("button", { name: "檢視學到的套件" }).click();
+  await page.getByRole("button", { name: "查看 Newtonsoft.Json 的資料" }).click();
+  await expect(page.getByRole("group", { name: "套件資料" }).getByText("共 1,234,567 次")).toBeVisible();
+  await page.request.get("/__e2e/approvals?reset=1");
+});

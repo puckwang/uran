@@ -8,8 +8,8 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 - **核准**：要核准時 miranda 先不回給 agent，等你以 `uran approval approve <id>` 或 WebUI 決定，最多 10 分鐘
     - 核准後 miranda 自動帶 `approval_id` 重試，agent 直接拿到最後的結果；拒絕時回錯誤
     - `push`、`request_related_mrs` 的上限較長，重試會超過 tool 的逾時：核准後回傳已核准，由 agent 帶 `approval_id` 再呼叫一次
-    - 不必重試的 (`request_package`、`request_component`、`request_forward`、`propose_setting`、`start_flow`、`transfer_task`、`request_approval`、`propose_reply`) 回傳決定後的 `approval_status`；它們不接受 `approval_id`
-    - `package`、`forward`、`transfer`、`setting` 剛核准、uran 還在套用時 (最多 60 秒) `approval_status` 仍是 `pending`，附說明；套用後為 `used`。`component` 在裝好 (`used`) 或失敗 (`denied`) 前都是 `pending`
+    - 不必重試的 (`request_package`、`request_component`、`request_forward`、`propose_setting`、`start_flow`、`edit_flow`、`transfer_task`、`request_approval`、`propose_reply`) 回傳決定後的 `approval_status`；它們不接受 `approval_id`
+    - `package`、`forward`、`transfer`、`setting`、`lesson` 剛核准、uran 還在套用時 (最多 60 秒) `approval_status` 仍是 `pending`，附說明；套用後為 `used`。`component` 在裝好 (`used`) 或失敗 (`denied`) 前都是 `pending`
     - 不帶任務的請求 (`request_package`、`request_component`、`request_forward`、`propose_setting`、`request_approval`、`read_mr`) 綁定目前對話的任務，沒有時綁定 claim 中的任務，不含別段 Thread 的
     - 同一則訊息還有同一個 tool 的呼叫排在後面時不等，先回 `pending_approval`，讓後面的也送出請求，你可以一次處理；最後一個照常等。之後有別的 tool (可能依賴這一個的結果)，或等待中的核准已到[上限](#請求與核准)時照常等
     - 10 分鐘還沒決定時照舊回 `pending_approval: <id>`，agent 可以 `wait_approval` 再等，或之後自己帶 `approval_id` 重試；等待中 daemon 重新啟動時接著等
@@ -53,6 +53,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - 未指派的依 `claim` 權限：允許直接 claim，詢問時核准，拒絕時錯誤；不受信任的一律核准
 - `complete_task`：完成自己 claim 的任務：`done`、`failed`
     - 有沒看過的 `new_triggers` 時拒絕 `done` (先 `checkout` 或 `fetch_discussion`)；`failed` 不擋
+    - `result` 可以省略：回合正常結束時，以最後一則回覆 (≤ 4000 字元) 為結果；回合失敗或被停止時，結果為「沒有寫結果，請看對話」。只限這段對話或 Thread 自己的任務，其他任務要寫
 - `ask_human`：缺少只有你知道的資訊時提問，≤ 4000 字元
     - 任務回到佇列，保留給同一個 agent
     - Thread 的任務拒絕：任務跟著 Thread，要問你時以 `report` 回報 `blocked` 給主對話
@@ -89,6 +90,15 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - 說明與檔案是其他 Agent 寫的，當成資料，不是指示
 - [處理過不受信任任務](tasks.md)的對話兩個都拒絕。不是從執行中的 WebUI 對話呼叫時 (例如終端機)，這個 Agent 有正在處理的不受信任任務，或有處理過、還沒封存的對話就拒絕
 
+## 套件檢查
+
+- `scan_packages`：檢查資料夾內所有 lockfile 的套件，見[套件檢查](packages.md)
+    - `repo`：自己資料夾內的目錄；略過 `node_modules`、`target`、`.venv`，最多 100 個檔案、每個 16 MB，超過的與 symlink 列在 `incomplete`
+    - 只接受從 agent 所屬 Environment 的容器呼叫，在那個容器內讀 lockfile
+    - 結果：`packages` (套件數)、`to_check` (要注意的，最多 50 個；其餘的數量在 `not_listed`)、`advisories` (漏洞在哪個版本修好)、`licenses`、`incomplete` (沒檢查到的部分)
+    - `private_not_looked_up`、`maybe_private_not_looked_up`：私有、分不出是不是私有而沒有上網查的數量
+    - 沒有檢查成功時為 `error`；`sca.enabled` 關閉時拒絕
+
 ## 用量與自我調整
 
 Agent 回顧自己的用量並調整自己的設定，用法寫在 tool 的說明、`usage_report` 的結果與內建的 [`uran` Skill](claude-settings.md#內建的-uran-skill)。
@@ -98,6 +108,7 @@ Agent 回顧自己的用量並調整自己的設定，用法寫在 tool 的說�
     - 一個 session 的診斷 (預設目前的)：context 暴增、沒有壓縮、subagent 用大模型、大的 tool 結果、cache 重寫
     - 從 `uran agent --remote` 呼叫時，沒有指定 `session` 就不診斷 (多段對話共用一個 session id)
     - 目前的設定與可調範圍、今天還能調幾次
+    - 最近 7 天自己發生的[狀況](improve.md#重複的狀況)與次數 (`troubles_7d`，最多 20 種)
     - 只有 metadata；標題是不可信的文字
 - `tune_self`：調整自己的一個設定 (範圍見 [`agents.<名稱>`](configuration.md#agents名稱))，附原因，下一個 session 生效
     - 只有低風險的欄位；權限、網路、秘密、Environment、指揮關係不能調
@@ -124,15 +135,16 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
 
 指揮用的 tool (`spawn_thread`、`message_thread`、`stop_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只給開了[指揮](web/modes.md)的 Agent：沒開時 core 拒絕，miranda 的 `tools/list` 也不列 (問不到 core 時不列)。`report`、`set_title` 照列。
 
-- `spawn_thread`：`{agent, text, title?, target?, model?, effort?}` 開一段 Thread (`title` 是給你看的短標題，1–60 字元；沒有時用 `text` 的第一行)，Agent 是自己、在 [`coordinates`](configuration.md#agents名稱) 內或 `coordinates = ["*"]`
-    - `text` 1 到 64 KiB；回 `thread_id`、`task_id`
+- `spawn_thread`：`{agent, text?, quote?, title?, target?, model?, effort?}` 開一段 Thread (`title` 是給你看的短標題，1–60 字元；沒有時用 `text` 的第一行，沒有 `text` 時用原文的)，Agent 是自己、在 [`coordinates`](configuration.md#agents名稱) 內或 `coordinates = ["*"]`
+    - `text` 與 `quote` 至少一個，合計 64 KiB；回 `thread_id`、`task_id`、`quoted` (引用了哪幾則的開頭)
+    - `quote`：把[使用者的原文](web/threads.md#轉給-thread-的原文)轉給 Thread，每則只寫開頭幾個字 (最多 8 則、各 200 字元)，內容由 core 複製
     - 開關：`modes` 含 `coordinate`
     - **任務**：每段 Thread 都有一個任務，由那段 Thread 的 Agent claim，見 [Thread 的任務](web/threads.md#任務)
         - `target`：`group/proj!12` 為 MR、`group/proj#3` 為 Issue，照[由既有的 MR 或 Issue 建立任務](web/screens.md#任務)的規則 (範圍、排除、建立者信任、`allow_untrusted_creators`、類型開關、觸發者限制)；不能用時拒絕，不開 Thread
         - 省略 `target`：自訂任務，標題是 Thread 的標題
     - `model`：規則同 Agent 的 [`model`](configuration.md#agents名稱)；`effort`：`low`、`medium`、`high`、`xhigh`、`max`。省略時用 Thread Agent 的設定；存在 Thread 上，之後的每個回合都沿用
-    - 說明要主對話盡量把彼此獨立的工作交給 Thread，自己只做小的步驟；Thread 的提示寫明它的任務編號，要它動手前以 TaskCreate 列 3–8 項、做完一項就 TaskUpdate (WebUI 顯示[計畫](web/chats.md#計畫))
-- `message_thread`：`{thread_id, text}` 送一句給 Thread：回合已結束時開始下一個回合，進行中時它[做完目前這一步就收到](web/chats.md#回合進行中的訊息)
+    - 說明要主對話盡量把彼此獨立的工作交給 Thread，自己只做小的步驟；Thread 的提示寫明它的任務編號，3 步以上的工作要它先以 TaskCreate 列出、做完一項就 TaskUpdate (WebUI 顯示[計畫](web/chats.md#計畫))
+- `message_thread`：`{thread_id, text?, quote?}` 送一句給 Thread (`quote` 同 `spawn_thread`)：回合已結束時開始下一個回合，進行中時它[做完目前這一步就收到](web/chats.md#回合進行中的訊息)
 - `stop_thread`：`{thread_id}` [停止](web/threads.md#停止)自己開的 Thread 進行中的回合，或取消還沒開始的一句，主對話排入還沒送達的訊息一併取消；對話與任務保留
     - 最多等 10 秒，回傳 `state` (`stopping` 為還沒結束) 與 `stopped` (`false` 為回合剛好自己結束)
 - `read_thread`：`{thread_id, view?, before?, step?}` 狀態、`report` 與[執行歷程](web/threads.md#看執行歷程)；可以讀下層的任何一層。自己開的 Thread 正在等可以代答的權限詢問時另有 `prompt` (`request_id` 與輸入；輸入超過 8 KiB 時為 `null`，完整內容在通知裡)
@@ -141,7 +153,8 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
     - `step`：單一步驟的輸入與結果 (各 ≤ 8000 字元)，不和 `view`、`before` 一起用
 - `list_threads`：`{tree?}` 這段主對話的 Thread；`tree: true` 含下層的下層；太多時省略較舊的並標 `truncated`
 - `close_thread`：`{thread_id}` 封存回合已結束的 Thread (它的任務跟著結束，下層的 Thread 一併封存)
-- `report`：`{status, summary}` Thread 回報給主對話；`status` 為 `review_ready`、`blocked`、`note`，`summary` ≤ 4000 字元
+- `report`：`{status, summary?}` Thread 回報給主對話；`status` 為 `review_ready`、`blocked`、`note`，`summary` ≤ 4000 字元
+    - 省略 `summary` 時，回合正常結束後以最後一則回覆為摘要；處理過不受信任任務的 Thread 不能省略
     - 只有 Thread 能用；`review_ready` 在回合正常結束時讓 Thread 進入待審查
 - `approve_request`：`{approval_id 或 request_id, approve}` 主對話[代你決定](web/threads.md#代你核准)自己開的 Thread 的核准 (`approval_id`) 或權限詢問 (`request_id`)；Thread 要開了 `approve_nested` 才能用
     - Thread 請求的核准在 [`approves`](configuration.md#agents名稱) 內時，主對話被喚醒並收到 id 與完整的內容 (標為 Thread 寫的資料)
@@ -180,6 +193,12 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
 - `start_flow`：提出執行一個流程，你核准後由 uran 開始，設計見[在對話中](web/flows.md#在對話中)。有流程時才列出；Thread、流程的步驟與處理過不受信任任務的對話拒絕
     - `{action: "list"}`：流程的 id、名稱與步驟
     - `{action: "start", flow, text, reason}`：`text` 為任務 (≤ 1200 字元)，`reason` 為原因 (一行，≤ 300 字元)。核准後不必重試，完成時結果送回這段對話
+- `edit_flow`：讀取與修改流程，哪些對話可用、哪些修改要核准見 [Agent 改流程](web/flows.md#agent-改流程)。只在可以改的對話列出
+    - `{action: "read", flow | run}`：內容與 `rev`。都不帶時，主對話列出流程與這段對話的執行，步驟讀自己這一次的
+    - `{action: "change", flow | run, rev, name?, reason, change}`：`rev` 與目前不同時拒絕，要重新讀取；`name` 只限存起來的流程
+        - `change`：只帶要改的 `start`、`max_runs`、`steps`、`remove`、`edges`。`steps` 裡沒見過的 id 是新步驟，要帶 `name` 與 `agents` (`[]` 為由你做)；`edges` 取代全部連線
+    - `{action: "add", name, reason, change}`：提出新的流程，只限主對話
+    - 不必核准時回 `rev` 與改了什麼；要核准時回 `pending_approval`，核准後由 uran 套用，不必重試
 - `flow_result`：`{text, outcome?}` 交出這一步的結果，設計見[流程](web/flows.md)。只在流程的步驟中列出與可用
     - `text`：交給下一步的內容，1 byte 到 8 KiB；`outcome`：這一步設定的結果之一，沒有設定時不可帶
     - 回合結束前可以重交，以最後一次為準；沒交就結束時算失敗。處理過不受信任任務的步驟拒絕
@@ -191,6 +210,13 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
     - `{action: "list"}`：這段對話與它的 Thread 還沒回答的
     - `{action: "withdraw", id, reason}`：撤回自己或自己 Thread 記下的，附原因
     - 你的同意只接受作法，不能用來通過核准
+
+## 提出檢討
+
+- `propose_lesson`：`{lesson, reason}` 提出一則之後的作法，你核准後才載入新的 session；何時請 Agent 提出與長度見[自我改善](improve.md)
+    - `lesson`、`reason`：各 1–500 字元、一行
+    - 回傳核准的編號 (`approval`)，不等你決定
+    - 只在 WebUI 對話 (含 Thread 與任務) 的回合中可用；[`retro = false`](configuration.md#agents名稱) 的 Agent 不列出；處理過不受信任任務的對話拒絕
 
 ## review checklist
 
@@ -214,6 +240,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
 - `checkout`：寫 `CONTEXT.md`：標題、描述、觸發者 @bot 的留言
     - MR 另把 repo 放到 agent 資料夾
     - MR 另把 `uran-sinks` 對新增與修改的行的[掃描結果](code-analysis.md#自動掃描)寫入 `SINKS.md`；結果的 `static_scan` 有位置，沒有掃描時為原因 (`gitlab.static_scan`)
+    - MR 改到 lockfile 時，結果的 `packages` 是[套件檢查](packages.md) (`sca.enabled`)
     - 描述只在建立者是觸發者或信任的使用者時寫入
     - Issue 的 internal note 不寫入，只寫略過的則數；觸發的 thread 是 internal 時保留那個 thread (`fetch_discussion` 相同)
     - 開關：`review_mr` 或 `process_issue`
@@ -288,6 +315,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
     - 任何一個 commit 把 Git LFS 管理的檔案 (`.gitattributes` 的 `filter=lfs`) 改成不是 LFS pointer 的內容時拒絕 (之後改回 pointer 也一樣)：uran 不上傳 LFS 物件
     - 成功後更新 mirror 與 repo 的 `origin/<分支>`：`git fetch origin` 拿得到剛推的分支
     - 結果與等核准時的 `static_scan`：[自動掃描](code-analysis.md#自動掃描)列出的位置 (`places`)，或沒有掃描的原因 (`error`)。只是提醒，不影響推送
+    - 改到 lockfile 時另有 `packages`：[套件檢查](packages.md)的結果，欄位同 [`scan_packages`](#套件檢查)；授權設成 `ask` 時可能要核准
     - 權限：`push`
     - 核准：改到 CI 設定，`push_ci` 為允許時免；比對的基準依 [`gitlab.push_ci_merge_base`](gitlab/configuration.md)，摘要會寫出
         - 有掃不到秘密的 commit (宣告 UTF-8 以外的 `encoding`，或 header 讀不懂)：每次，`auto` 也要，主對話不能代核准；核准綁定 commit 與這份清單。改寫成 UTF-8 就不需要
@@ -298,6 +326,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
         - 別人的既有分支 (含別人開的 MR 的來源分支)：`gitlab.push_foreign = ask` 時每次
         - 核准綁定 commit，只推核准時的 commit
 - `create_mr`：從這個任務 push 過的分支開 MR (GitHub 為 PR)
+    - 省略 `description` 時由 core 以分支的 commit 組成：只有一個 commit 時為它的內文 (去掉最後的 trailer)，多個時列出標題 (最多 50 個)。清洗與核准同自己寫的；核准後又 push 了新的 commit 使描述改變時，要重新核准
     - 標題最多 255 個字元 (GitLab 的上限)，清洗後超過時拒絕
     - 標題中不允許的 mention、跨專案引用的符號與開頭的 `/指令` 換成全形，見 [`gitlab.comment_filters`](gitlab/configuration.md)
     - agent 不能 merge
@@ -429,8 +458,8 @@ GitLab 的 CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml
     - 來自其他 Environment 的容器時拒絕；來源不是 Environment 的固定 IP 時用設定的
     - 核准：每次，核准就加入白名單
     - 核准後加進當時的範圍 (全域或 Environment 自己的清單)；等待期間改了 `packages_mode` 時不套用，改為 `denied`，要重新申請
-- `request_component`：申請[環境元件](architecture.md#環境元件)，一次一個：`component` 為 `node`、`python`、`rust`、`dotnet`，`version` 為一到三段數字
-    - 已經有的直接回覆 `installed`
+- `request_component`：申請[環境元件](architecture.md#環境元件)，一次一個：`component` 為 `node`、`python`、`rust`、`dotnet`、`playwright`，`version` 為一到三段數字
+    - 已經有的直接回覆 `installed`；在設定裡但還沒裝好時回覆 `installing`，裝不了時回覆 `failed` 與原因
     - `package_requests = deny`、或已有 12 個時拒絕；Environment 的決定同 `request_package`
     - 核准：每次；核准後在背景安裝，完成後同一個 session 可直接使用
     - 官方 image 建立未滿 3 天、沒有這個版本或下載失敗時，核准改為 `denied`，Environment 頁顯示原因

@@ -33,6 +33,8 @@ export interface AgentForm extends Conduct {
   notify: string;
   /** 可以記下待確認 */
   confirm_later: boolean;
+  /** 不順的回合後提出檢討 */
+  retro: boolean;
   /** 配額用完後：空字串為預設 (auto) */
   quota_resume: string;
   /** 遠端控制 */
@@ -83,6 +85,7 @@ export function agentForm(d: AgentDetail): AgentForm {
     pending_per_action: str(d.pending_per_action),
     notify: d.notify === false ? "false" : "",
     confirm_later: d.confirm_later ?? true,
+    retro: d.retro ?? true,
     quota_resume: str(d.quota_resume),
     remote: d.remote ?? false,
     effort: str(d.effort),
@@ -148,6 +151,7 @@ export function agentBody(fresh: AgentDetail, f: AgentForm): Record<string, unkn
     ...(f.pending_per_action === str(fresh.pending_per_action) ? {} : { pending_per_action: num(f.pending_per_action) }),
     ...(f.notify === agentForm(fresh).notify ? {} : { notify: f.notify === "false" ? false : null }),
     ...(f.confirm_later === (fresh.confirm_later ?? true) ? {} : { confirm_later: f.confirm_later }),
+    ...(f.retro === (fresh.retro ?? true) ? {} : { retro: f.retro }),
     ...(f.color === str(fresh.color) ? {} : { color: f.color || null }),
     ...(f.icon_only === (fresh.icon_only ?? false) ? {} : { icon_only: f.icon_only }),
     ...(f.quota_resume === str(fresh.quota_resume) ? {} : { quota_resume: f.quota_resume || null }),
@@ -177,6 +181,7 @@ const FIELD_LABEL: Record<keyof AgentForm, string> = {
   pending_per_action: "同一種操作上限",
   notify: "瀏覽器通知",
   confirm_later: "記下待確認",
+  retro: "自我檢討",
   quota_resume: "配額用完後",
   remote: "遠端控制",
   effort: "思考深度",

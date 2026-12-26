@@ -7,7 +7,7 @@ import { domainCovered, envHasDomain, envHasPackage } from "../lib/environments"
 import { formatNumber, formatTime, query, withDays } from "../lib/format";
 import { gitlabEventText, gitlabFields, gitlabResultLabel, isBadOutcome, isBadStatus, isGitlabEvent, hostFields, kvLabel, loginEventText, originText, outcomeText, summaryFields } from "../lib/labels";
 import { clampPage, pageCount, usePageSize } from "../lib/paging";
-import { AUDIT_TABS, href, type AuditTab } from "../lib/router";
+import { AUDIT_TABS, href, type AuditTab, type EnvSection } from "../lib/router";
 import { LogViewer } from "./System";
 import { eventText } from "../lib/taskList";
 import { clean } from "../lib/text";
@@ -449,7 +449,7 @@ export type Elsewhere = { label: string; href: string; why: string };
 
 /** 確認對話框的影響範圍 */
 export const ALLOW_SCOPE = "加入全域白名單：只用自己清單的環境不受影響，其他環境都能使用。寫一筆稽核。";
-const elsewhere = (env: string, what: string): Elsewhere => ({ label: "到環境加入", href: href({ page: "environment", name: env }), why: `環境 ${env} 的${what}只用自己的清單：加入全域白名單後仍會被擋` });
+const elsewhere = (env: string, what: string, section: EnvSection): Elsewhere => ({ label: "到環境加入", href: href({ page: "environment", name: env, section }), why: `環境 ${env} 的${what}只用自己的清單：加入全域白名單後仍會被擋` });
 
 /** 到別的地方處理的連結 (原因在 title 與 aria-label) */
 export const ElsewhereLink = ({ to, className = "btn sm" }: { to: Elsewhere; className?: string }) => (
@@ -480,7 +480,7 @@ export function allowFor(kind: RecordKind, r: AuditRecord, lists: { network: Net
     if ("why" in b) return b.why;
     const domain = b.domain;
     if (env && envHasDomain(env, domain)) return "done";
-    if (env?.domains_mode === "ignore") return elsewhere(env.name, "網域");
+    if (env?.domains_mode === "ignore") return elsewhere(env.name, "網域", "domains");
     const covered = domainCovered(domain, lists.network);
     if (covered === "paused") return { label: "已暫停", href: href({ page: "settings", section: "network" }), why: "白名單上有這個網域，但暫停中：到設定恢復" };
     if (covered) return "done";
@@ -494,7 +494,7 @@ export function allowFor(kind: RecordKind, r: AuditRecord, lists: { network: Net
     if (err) return err;
     const ecosystem = r.group;
     if (env && envHasPackage(env, ecosystem, r.name)) return "done";
-    if (env?.packages_mode === "ignore") return elsewhere(env.name, "套件");
+    if (env?.packages_mode === "ignore") return elsewhere(env.name, "套件", "packages");
     if ((lists.packages ?? []).some((p) => p.ecosystem === ecosystem && p.name === r.name)) return "done";
     return { what: `允許 ${ecosystem} 套件 ${r.name}？${FROM_AGENT}`, send: () => api("/api/settings/packages", { method: "POST", body: { ecosystem, name: r.name } }) };
   }

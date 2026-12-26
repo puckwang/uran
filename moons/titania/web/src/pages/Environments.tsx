@@ -1,14 +1,14 @@
 // 環境：Agent 執行的環境 (網域與套件清單、套件請求、容器的生命週期、CLAUDE.md) 與轉送 (容器內 listen 的 port)。
 // 清單頁 #/environments；編輯頁 #/environments/<名稱> (新增為 #/environments/_new；Claude 設定在 EnvClaude.tsx)
 
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "../api/client";
 import type { EnvironmentSave, EnvironmentView, ForwardStart, ForwardView, ListeningPort } from "../api/types";
 import { Icon } from "../components/Icon";
 import { Menu } from "../components/Menu";
 import { POLL } from "../components/OverviewContext";
 import { SettingsSide } from "./Settings";
-import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dot, Empty, Field, type Fact, InfoTip, LoadBar, MessageBar, MinutesDialog, SectionNav, SelectField, Tip, Txt } from "../components/ui";
+import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dot, Empty, Field, type Fact, InfoTip, LoadBar, MessageBar, MinutesDialog, SelectField, SubNav, Tip, Txt } from "../components/ui";
 import { checkName, checkRange, LIST_MODES, liveName, modeText, NAME_MAX, NAME_RULE } from "../lib/fields";
 import { ClashConfirm, StaleNote } from "../components/Conflict";
 import { RenameDialog } from "../components/RenameDialog";
@@ -16,7 +16,7 @@ import { sshLogins, wideAdditions } from "../lib/environments";
 import { useFlash, setFlash } from "../lib/flash";
 import { defaultHostPort, FORWARD_MAX, forwardable, forwardedFrom, forwardPeriod, forwardUrl, forwardWait, stopBody } from "../lib/forwards";
 import { envContainerLabel } from "../lib/labels";
-import { go, href } from "../lib/router";
+import { ENV_SECTIONS, go, href, type EnvSection } from "../lib/router";
 import { splitList } from "../lib/settings";
 import { usePageDetail } from "../lib/pageTitle";
 import { clean } from "../lib/text";
@@ -300,7 +300,7 @@ function EnvCard({ e, ports, portsReading, forwards, forwardsReading, stopping, 
           </a>
         </h2>
         {e.claude_edit?.phase === "review" && (
-          <a className="chip warn" href={href({ page: "environment", name: e.name })}>
+          <a className="chip warn" href={href({ page: "environment", name: e.name, section: "claude" })}>
             Claude 設定待檢視
           </a>
         )}
@@ -446,9 +446,9 @@ function ListField({ label, name, value, error, onChange, rows = 3, disabled = f
   );
 }
 
-function Group({ title, help, id, children }: { title: string; help?: string; id?: string; children: ReactNode }) {
+function Group({ title, help, id, hidden, children }: { title: string; help?: string; id?: string; hidden?: boolean; children: ReactNode }) {
   return (
-    <section id={id} tabIndex={id ? -1 : undefined} className="dsec" aria-label={title}>
+    <section id={id} tabIndex={id ? -1 : undefined} hidden={hidden || undefined} className="dsec" aria-label={title}>
       <h2 className="ag-h">
         {title}
         {help && (
@@ -463,19 +463,22 @@ function Group({ title, help, id, children }: { title: string; help?: string; id
   );
 }
 
-/** 環境頁的區段 (頁首的區段導覽) */
-const ENV_SECTIONS = [
-  { id: "env-sec-domains", label: "網域" },
-  { id: "env-sec-packages", label: "套件" },
-  { id: "env-sec-container", label: "容器" },
-  { id: "env-sec-secrets", label: "Agent 的 Secret" },
-  { id: "env-sec-ssh", label: "SSH 登入" },
-  { id: "env-sec-components", label: "環境元件" },
-  { id: "env-sec-claude", label: "Claude 設定" },
-] as const;
+/** 環境頁左側選單的名稱 */
+const ENV_SECTION_LABEL: Record<EnvSection, string> = {
+  domains: "網域",
+  packages: "套件",
+  container: "容器",
+  secrets: "Agent 的 Secret",
+  ssh: "SSH 登入",
+  components: "環境元件",
+  claude: "Claude 設定",
+};
+/** 表單上的區塊 (其他區塊各自儲存)；儲存時有錯：欄位在哪一個區塊 */
+const FORM_SECTIONS: readonly EnvSection[] = ["domains", "packages", "container"];
+const FIELD_SECTION: Partial<Record<string, EnvSection>> = { domains: "domains", npm: "packages", nuget: "packages", pypi: "packages", idle_minutes: "container" };
 
 /** 新增 (name 為 null) 或編輯；預設的 default 不可刪除 */
-export function EnvironmentPage({ name }: { name: string | null }) {
+export function EnvironmentPage({ name, section = "domains" }: { name: string | null; section?: EnvSection }) {
   // 輪詢：「讓 Agent 修改」的狀態會隨 session 結束而改變
   const list = useApi<EnvironmentView[]>("/api/environments", POLL);
   const current = name === null ? null : (list.data?.find((e) => e.name === name) ?? null);
@@ -501,11 +504,20 @@ export function EnvironmentPage({ name }: { name: string | null }) {
       {name === null && <EnvironmentForm key="_new" initial={NEW_ENV} at={0} isNew names={(list.data ?? []).map((e) => e.name)} agents={[]} onReload={list.reload} reloading={false} />}
       {current && (
         <>
-          <EnvironmentForm key={current.name} initial={{ ...draftOf(current), memory: "" }} at={list.at} isNew={false} agents={current.agents} onReload={list.reload} reloading={list.refreshing}>
-            <EnvSecrets env={current} onReload={list.reload} />
-            <EnvSsh env={current} firstKey={(list.data ?? []).every((e) => e.ssh.length === 0)} onReload={list.reload} />
-            <EnvComponents env={current} onReload={list.reload} />
-            <EnvClaude env={current} at={list.at} onReload={list.reload} />
+          <EnvironmentForm key={current.name} initial={{ ...draftOf(current), memory: "" }} at={list.at} isNew={false} section={section} agents={current.agents} onReload={list.reload} reloading={list.refreshing}>
+            {/* 一直掛著、只隱藏其他的：切換區塊不丟掉填到一半的內容 */}
+            <div hidden={section !== "secrets"}>
+              <EnvSecrets env={current} onReload={list.reload} />
+            </div>
+            <div hidden={section !== "ssh"}>
+              <EnvSsh env={current} firstKey={(list.data ?? []).every((e) => e.ssh.length === 0)} onReload={list.reload} />
+            </div>
+            <div hidden={section !== "components"}>
+              <EnvComponents env={current} onReload={list.reload} />
+            </div>
+            <div hidden={section !== "claude"}>
+              <EnvClaude env={current} at={list.at} onReload={list.reload} />
+            </div>
           </EnvironmentForm>
         </>
       )}
@@ -535,12 +547,28 @@ function fieldText(k: keyof EnvDraft, v: string): string {
   return options[k]?.find((o) => o.value === v)?.label ?? v;
 }
 
-/** children：表單下方的其他區塊 (Claude 設定；與表單在同一個捲動區) */
-function EnvironmentForm({ initial, at, isNew, names = [], agents, onReload, reloading, children }: { initial: EnvDraft; at: number; isNew: boolean; /** 新增時：已有的環境 (不能同名，同名會蓋掉它) */ names?: readonly string[]; agents: string[]; onReload: () => void; reloading: boolean; children?: ReactNode }) {
+/** 新增時所有區塊排在一起；編輯時由左側選單切換 (同 Agent 頁)。children：不在表單上的區塊 */
+function EnvironmentForm({ initial, at, isNew, section = "domains", names = [], agents, onReload, reloading, children }: { initial: EnvDraft; at: number; isNew: boolean; section?: EnvSection; /** 新增時：已有的環境 (不能同名，同名會蓋掉它) */ names?: readonly string[]; agents: string[]; onReload: () => void; reloading: boolean; children?: ReactNode }) {
   // 沒改過的欄位跟著伺服器 (即時更新)，改過的保留。CLAUDE.md 在下方的 Claude 設定編輯 (既有的環境不送，initial 為空)
   const form = useServerDraft(initial, at);
   const d = form.draft;
-  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [errors, showErrors] = useState<Record<string, string>>({});
+  // 儲存時有錯：切到出錯的區塊並移到那個欄位
+  const box = useRef<HTMLFormElement>(null);
+  const [wrong, setWrong] = useState<string | null>(null);
+  const setErrors = (e: Record<string, string>) => {
+    showErrors(e);
+    const field = Object.keys(e)[0];
+    const to = field && FIELD_SECTION[field];
+    if (!to || isNew) return;
+    setWrong(field);
+    if (to !== section) go({ page: "environment", name: d.name, section: to });
+  };
+  useEffect(() => {
+    if (wrong === null || FIELD_SECTION[wrong] !== section) return;
+    box.current?.querySelector<HTMLElement>(`[name=${wrong}]`)?.focus();
+    setWrong(null);
+  }, [wrong, section]);
   const [asking, setAsking] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const save = useAction();
@@ -616,6 +644,66 @@ function EnvironmentForm({ initial, at, isNew, names = [], agents, onReload, rel
   const canDelete = !isNew && d.name !== "default";
   // 新增時一律可按；編輯時沒有修改就停用
   const dirty = isNew || edited;
+  const hide = (s: EnvSection) => !isNew && section !== s;
+  const content = (
+      <div className="detail">
+        {!isNew && agents.length > 0 && (
+          <p className="ag-meta env-agents">
+            使用中的 Agent
+            {agents.map((a) => (
+              <a key={a} className="chip env-agent" href={href({ page: "agent", name: a })}>
+                {clean(a)}
+              </a>
+            ))}
+            {canDelete && <Tip tone="info" text="有 Agent 使用時無法刪除" />}
+          </p>
+        )}
+        <form ref={box} aria-label="環境設定" onSubmit={submit} noValidate>
+          {isNew && (
+            <Group title="基本">
+              <Field label="名稱" error={taken ?? errors.name ?? liveName(d.name)} help={NAME_RULE} htmlFor="env-new-name">
+                <input id="env-new-name" name="name" className="mono" value={d.name} maxLength={NAME_MAX} onChange={(e) => set("name")(e.target.value)} spellCheck={false} autoCapitalize="none" autoFocus />
+              </Field>
+            </Group>
+          )}
+          <Group hidden={hide("domains")} id="env-sec-domains" title="網域" help={"繼承全域時，不使用這裡的清單。\napi.anthropic.com 與 platform.claude.com 一律允許。"}>
+            <SelectField name="domains_mode" label="網域與全域白名單" value={d.domains_mode} options={LIST_MODES} onChange={set("domains_mode")} />
+            <ListField label="網域" name="domains" value={d.domains} error={errors.domains} onChange={set("domains")} rows={4} disabled={d.domains_mode === "inherit"} />
+          </Group>
+          <Group hidden={hide("packages")} id="env-sec-packages" title="套件" help="繼承全域時，不使用這裡的清單。">
+            <SelectField name="packages_mode" label="套件與全域白名單" value={d.packages_mode} options={LIST_MODES} onChange={set("packages_mode")} />
+            <div className="env-cols">
+              <ListField label="npm" name="npm" value={d.npm} error={errors.npm} onChange={set("npm")} rows={4} disabled={d.packages_mode === "inherit"} />
+              <ListField label="NuGet" name="nuget" value={d.nuget} error={errors.nuget} onChange={set("nuget")} rows={4} disabled={d.packages_mode === "inherit"} />
+              <ListField label="PyPI" name="pypi" value={d.pypi} error={errors.pypi} onChange={set("pypi")} rows={4} disabled={d.packages_mode === "inherit"} />
+            </div>
+            <SelectField name="package_requests" label="清單外的套件請求" value={d.package_requests} options={REQUESTS} onChange={set("package_requests")} />
+          </Group>
+          <Group hidden={hide("container")} id="env-sec-container" title="容器">
+            <div className="env-cols">
+              <SelectField name="lifecycle" label="生命週期" value={d.lifecycle} options={LIFECYCLE} onChange={set("lifecycle")} />
+              <Field label="閒置多久停止 (分鐘，5–1440)" error={errors.idle_minutes}>
+                <input name="idle_minutes" inputMode="numeric" value={d.idle_minutes} disabled={d.lifecycle !== "idle"} onChange={(e) => set("idle_minutes")(e.target.value)} />
+              </Field>
+            </div>
+          </Group>
+          {form.conflicts.length > 0 && <StaleNote what={form.conflicts.map((k) => FIELD_LABEL[k]).join("、")} onReset={form.reset} />}
+          {/* 其他區塊只在有未儲存的變更時顯示 (同 Agent 頁) */}
+          {(dirty || FORM_SECTIONS.includes(section)) && (
+            <div className={isNew ? "ag-actions" : dirty ? "ag-actions ag-save dirty" : "ag-actions ag-save"}>
+              {dirty && !isNew && <span className="c-warn ag-dirty">有未儲存的變更</span>}
+              {isNew && <InfoTip id="env-new-help" text="建立後，可以在這一頁編輯 CLAUDE.md 與 settings.json。" label="建立後的說明" />}
+              <span className="sp" />
+              <Btn type="submit" primary busy={save.busy} disabled={!dirty}>
+                {isNew ? "建立環境" : "儲存環境設定"}
+              </Btn>
+            </div>
+          )}
+          <MessageBar error={save.error} notice={save.notice} onClose={save.error ? () => save.setError(null) : undefined} />
+        </form>
+        {children}
+      </div>
+  );
   return (
     <>
       {!isNew && (
@@ -631,61 +719,14 @@ function EnvironmentForm({ initial, at, isNew, names = [], agents, onReload, rel
         </CmdBar>
       )}
       <MessageBar error={del.error} onClose={del.error ? () => del.setError(null) : undefined} />
-      <div className="detail">
-        {!isNew && <SectionNav label="區段" items={ENV_SECTIONS} />}
-        <form aria-label="環境設定" onSubmit={submit} noValidate>
-          {!isNew && agents.length > 0 && (
-            <p className="env-note env-top env-agents">
-              使用中的 Agent
-              {agents.map((a) => (
-                <a key={a} className="chip env-agent" href={href({ page: "agent", name: a })}>
-                  {clean(a)}
-                </a>
-              ))}
-              {canDelete && <Tip tone="info" text="有 Agent 使用時無法刪除" />}
-            </p>
-          )}
-          {isNew && (
-            <Group title="基本">
-              <Field label="名稱" error={taken ?? errors.name ?? liveName(d.name)} help={NAME_RULE} htmlFor="env-new-name">
-                <input id="env-new-name" name="name" className="mono" value={d.name} maxLength={NAME_MAX} onChange={(e) => set("name")(e.target.value)} spellCheck={false} autoCapitalize="none" autoFocus />
-              </Field>
-            </Group>
-          )}
-          <Group id="env-sec-domains" title="網域" help={"繼承全域時，不使用這裡的清單。\napi.anthropic.com 與 platform.claude.com 一律允許。"}>
-            <SelectField name="domains_mode" label="網域與全域白名單" value={d.domains_mode} options={LIST_MODES} onChange={set("domains_mode")} />
-            <ListField label="網域" name="domains" value={d.domains} error={errors.domains} onChange={set("domains")} rows={4} disabled={d.domains_mode === "inherit"} />
-          </Group>
-          <Group id="env-sec-packages" title="套件" help="繼承全域時，不使用這裡的清單。">
-            <SelectField name="packages_mode" label="套件與全域白名單" value={d.packages_mode} options={LIST_MODES} onChange={set("packages_mode")} />
-            <div className="env-cols">
-              <ListField label="npm" name="npm" value={d.npm} error={errors.npm} onChange={set("npm")} rows={4} disabled={d.packages_mode === "inherit"} />
-              <ListField label="NuGet" name="nuget" value={d.nuget} error={errors.nuget} onChange={set("nuget")} rows={4} disabled={d.packages_mode === "inherit"} />
-              <ListField label="PyPI" name="pypi" value={d.pypi} error={errors.pypi} onChange={set("pypi")} rows={4} disabled={d.packages_mode === "inherit"} />
-            </div>
-            <SelectField name="package_requests" label="清單外的套件請求" value={d.package_requests} options={REQUESTS} onChange={set("package_requests")} />
-          </Group>
-          <Group id="env-sec-container" title="容器">
-            <div className="env-cols">
-              <SelectField name="lifecycle" label="生命週期" value={d.lifecycle} options={LIFECYCLE} onChange={set("lifecycle")} />
-              <Field label="閒置多久停止 (分鐘，5–1440)" error={errors.idle_minutes}>
-                <input name="idle_minutes" inputMode="numeric" value={d.idle_minutes} disabled={d.lifecycle !== "idle"} onChange={(e) => set("idle_minutes")(e.target.value)} />
-              </Field>
-            </div>
-          </Group>
-          {form.conflicts.length > 0 && <StaleNote what={form.conflicts.map((k) => FIELD_LABEL[k]).join("、")} onReset={form.reset} />}
-          <div className={dirty && !isNew ? "ag-actions ag-save dirty" : "ag-actions"}>
-            {dirty && !isNew && <span className="c-warn ag-dirty">有未儲存的變更</span>}
-            {isNew && <InfoTip id="env-new-help" text="建立後，可以在這一頁編輯 CLAUDE.md 與 settings.json。" label="建立後的說明" />}
-            <span className="sp" />
-            <Btn type="submit" primary busy={save.busy} disabled={!dirty}>
-              {isNew ? "建立環境" : "儲存環境設定"}
-            </Btn>
-          </div>
-          <MessageBar error={save.error} notice={save.notice} onClose={save.error ? () => save.setError(null) : undefined} />
-        </form>
-        {children}
-      </div>
+      {isNew ? (
+        content
+      ) : (
+        <div className="side">
+          <SubNav label="環境的區塊" current={section} items={ENV_SECTIONS.map((x) => ({ key: x, label: ENV_SECTION_LABEL[x], href: href({ page: "environment", name: d.name, section: x }) }))} />
+          <div className="side-main">{content}</div>
+        </div>
+      )}
       {canDelete && (
         <RenameDialog
           open={renaming}

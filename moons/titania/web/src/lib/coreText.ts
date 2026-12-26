@@ -2,6 +2,7 @@
 // 只翻譯認得的 (整句比對)；不認得的照原文 (清洗後)。畫面上原文放 title 或「展開」。
 
 import { actionLabel } from "./approvals";
+import { changeList, loosenText } from "./flowChange";
 
 const lookup = (table: Record<string, string>, v: string): string | null => (Object.hasOwn(table, v) ? table[v]! : null);
 
@@ -71,6 +72,7 @@ const TOOL: Record<string, string> = {
   request_component: "申請環境元件",
   request_forward: "申請轉送",
   propose_setting: "提出設定變更",
+  propose_lesson: "提出檢討",
   uran_info: "查 uran 的狀態",
   wait_approval: "等待核准",
   fetch_repo: "更新 repo 的 mirror",
@@ -84,6 +86,7 @@ const TOOL: Record<string, string> = {
   list_peers: "其他 Thread",
   send_peer: "傳訊息給其他 Thread",
   read_peers: "讀取其他 Thread 的訊息",
+  scan_packages: "檢查套件",
   share_files: "交接檔案",
   list_handoffs: "收到的檔案",
   report: "回報進度",
@@ -94,6 +97,7 @@ const TOOL: Record<string, string> = {
   schedule: "排程",
   flow_result: "交出步驟的結果",
   start_flow: "提出執行流程",
+  edit_flow: "改流程",
   confirm_later: "記下待確認",
   tune_self: "調整自己的設定",
   resume_after_reset: "預約配額重置後續跑",
@@ -165,6 +169,9 @@ const FLOW_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^flow run [0-9]+ "(.*)" is stuck: no step can start$/s, (m) => `流程「${m[1]}」停住了：沒有步驟能開始`],
   [/^flow run [0-9]+ "(.*)" finished$/s, (m) => `流程「${m[1]}」完成`],
 ];
+const FLOW_EDIT_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
+  [new RegExp(`^${AGENT} changed (?:the flow|run ([0-9]+) of the flow) ("(?:[^"\\\\]|\\\\.)*"): (.+)$`, "s"), (m) => `${m[1]} 改了${m[2] === undefined ? "" : "執行中的"}流程「${m[3]!.replace(/^"([^\\]*)"$/s, "$1")}」：${changeList(m[4]!)}`],
+];
 const WAKE_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^(?:(.+?): )?the wake "(.*)" could not start and was dropped: (.+)$/s, (m) => `${m[1] ? `${m[1]}：` : ""}喚醒「${m[2]}」無法開始，已取消：${errorText(m[3]!) ?? m[3]}`],
 ];
@@ -177,11 +184,16 @@ const BACKGROUND_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
     (m) => `${m[1] ? `${m[1]}：` : ""}回合結束後，背景工作閒置 ${m[2]} 分鐘，已停止${m[3] ? `：${m[3]}` : ""}。要繼續執行的程式請用 uran-bg 啟動`,
   ],
 ];
+/** 主對話不能代核准的原因 (`threads.rs` 的 `approve`) */
+const refusedText = (why: string): string =>
+  why.startsWith("only a chat running on Opus") ? "主對話的模型不是 Opus" : why.startsWith("it expires before") ? "生效前就會逾時" : /is not in agents\..+\.approves/.test(why) ? "不在「代你核准」的範圍，或內容無法完整顯示" : why;
 const PARENT_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
   [new RegExp(`^${AGENT} stopped thread "(.*)"$`, "s"), (m) => `主對話 ${m[1]} 停止了 Thread「${m[2]}」`],
   [new RegExp(`^${AGENT} approved approval ([0-9]+) \\((.+?)\\): (.*?)(?: — (?:runs in [0-9]+ s unless you cancel|takes effect now))?$`, "s"), (m) => `主對話 ${m[1]} 核准 #${m[2]} (${actionLabel(m[3]!)})：${m[4]}`],
   [new RegExp(`^${AGENT} denied approval ([0-9]+) \\((.+?)\\)$`), (m) => `主對話 ${m[1]} 拒絕 #${m[2]} (${actionLabel(m[3]!)})`],
   [new RegExp(`^${AGENT} (approved|denied) the permission prompt for (\\S+) of thread "(.*?)"(?:: (.*?)(?: — (?:runs in ([0-9]+) s unless you deny it in that thread|takes effect now))?)?$`, "s"), (m) => `主對話 ${m[1]} ${m[2] === "denied" ? "拒絕" : "允許"} Thread「${m[4]}」執行 ${m[3]}${m[5] ? `：${m[5]}` : ""}${m[6] ? ` (${m[6]} 秒後生效，可在 Thread 拒絕)` : ""}`],
+  [new RegExp(`^${AGENT} could not approve approval ([0-9]+) \\((.+?)\\): (.+)$`, "s"), (m) => `主對話 ${m[1]} 不能核准 #${m[2]} (${actionLabel(m[3]!)})，請自行決定：${refusedText(m[4]!)}`],
+  [new RegExp(`^${AGENT} could not approve the permission prompt for (\\S+) of thread "(.*)": (.+)$`, "s"), (m) => `主對話 ${m[1]} 不能允許 Thread「${m[3]}」執行 ${m[2]}，請自行決定：${refusedText(m[4]!)}`],
   [/^approval ([0-9]+) \((.+?)\) was not approved automatically and waits for your decision$/, (m) => `#${m[1]} (${actionLabel(m[2]!)}) 沒有自動核准，請自行決定`],
   [/^the permission prompt for (\S+) was not approved automatically and waits for your decision$/, (m) => `${m[1]} 的權限詢問沒有自動核准，請自行決定`],
 ];
@@ -208,6 +220,7 @@ const TUNED_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
 const NOTICE = new Map([
   ["schedule", SCHEDULE_NOTICE],
   ["flow", FLOW_NOTICE],
+  ["flow_edit", FLOW_EDIT_NOTICE],
   ["wake", WAKE_NOTICE],
   ["held", HELD_NOTICE],
   ["background", BACKGROUND_NOTICE],
@@ -268,6 +281,11 @@ export function openTaskOf(message: string): number | null {
 const CONFIRM_STATE: Record<string, string> = { open: "未回答", sending: "送出中", later: "之後再說", agreed: "已同意", changed: "已改", withdrawn: "已撤回" };
 
 const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
+  // 背景工作 (chat_jobs.rs)
+  [/^the background job has already ended$/, () => "已經結束了"],
+  [/^could not stop the background job$/, () => "停不了，請再試一次"],
+  [/^cannot read the background jobs$/, () => "讀不到背景工作"],
+  [/^cannot read the output of the background job$/, () => "讀不到輸出"],
   [
     /^the environment is waiting to be rebuilt: (?:.*? has unexpected mounts or managed settings \((.+)\); [0-9]+ session\(s\) are open.*|.*)$/s,
     (m) => `Environment 的容器要重建，正等執行中的 session 結束${m[1] ? `。原因：${m[1]}` : ""}`,
@@ -368,6 +386,8 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^the upload area is full \(([0-9]+) of ([0-9]+) MiB, ([0-9]+) files\); .*$/, (m) => `上傳的檔案已滿 (${m[1]} / ${m[2]} MB，${m[3]} 個)：封存不需要的對話後再試`],
   [/^the core daemon is busy; try again$/, () => "core daemon 忙碌中，請再試一次"],
   // 待確認 (confirmations.rs)
+  [/^lesson ([0-9]+) does not exist$/, () => "這則檢討已經移除了：重新整理"],
+  [new RegExp(`^the lessons of ${AGENT} would exceed ([0-9]+) characters; the user must remove some first(?: \\(not approved: approval [0-9]+ is still pending\\))?$`), (m) => `沒有核准：${m[1]} 的自我檢討會超過 ${m[2]} 個字，先到 Agent 頁的 CLAUDE.md 移除幾則`],
   [/^confirmation ([0-9]+) does not exist$/, (m) => `待確認 #${m[1]} 已不存在：重新整理`],
   [/^confirmation ([0-9]+) is (open|sending|later|agreed|changed|withdrawn)$/, (m) => `待確認 #${m[1]} 剛才已變成「${CONFIRM_STATE[m[2]!]}」，沒有套用`],
   [/^confirmation ([0-9]+) changed meanwhile; try again$/, (m) => `待確認 #${m[1]} 剛才有變動，請再試一次`],
@@ -405,6 +425,9 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^a step of a flow cannot start a flow$/, () => "流程的步驟裡不能再開始流程"],
   [/^the flow was changed or removed after the request; ask again$/, () => "提出之後流程被改過或刪除了：請 Agent 重新提出"],
   [/^the chat that asked (no longer exists|handled an untrusted task)$/, (m) => (m[1] === "no longer exists" ? "提出的對話已不存在" : "提出的對話處理過不受信任的任務，不能開始流程")],
+  [/^the flow was changed after the request; ask again$/, () => "提出之後流程又改過：請 Agent 重新提出"],
+  [/^the flow moved on, and now this change also needs the user's approval \((.*)\); read it again and ask again$/, (m) => `流程又往下走了，這時套用${loosenText(m[1]!)}：請 Agent 重新提出`],
+  [/^version [0-9]+ of this flow does not exist$/, () => "這個版本已不在：重新整理"],
   // 排程 (schedules.rs、proto 的 schedules.rs)
   [/^must be 5 fields: minute hour day month weekday \(.*\)$/, () => "格式或範圍不對：分 0–59、時 0–23、日 1–31、月 1–12、星期 0–7"],
   [/^(?:schedule [0-9]+: )?(?:cron )?never matches a date$/, () => "這個 cron 永遠不會執行 (例如 2 月 30 日)"],
@@ -425,6 +448,13 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^(\S+) is required by Claude Code and cannot be (removed|paused)$/, (m) => `${m[1]} 是 Claude Code 必要的網域，不能${m[2] === "removed" ? "移除" : "暫停"}`],
   [/^(\S+) is already paused$/, (m) => `${m[1]} 已經是暫停`],
   [/^(\S+) is not paused$/, (m) => `${m[1]} 沒有暫停`],
+  // GitHub、GitLab 的設定 (github.rs、config.rs)
+  [/^app_id is required when enabled$/, () => "啟用前要先填 App ID"],
+  [/^set github\.repos or github\.owners$/, () => "啟用前要先填「Repo」或「擁有者」"],
+  [/^(repos|exclude) must be owner\/repo: (".*")$/, (m) => `「${m[1] === "repos" ? "Repo" : "排除的 repo"}」要寫成 owner/repo，不是網址：${m[2]}`],
+  [/^owners must be owner names: (".*")$/, (m) => `「擁有者」只填使用者或組織的名稱：${m[1]}`],
+  [/^url and bot_username are required when enabled$/, () => "啟用前要先填網址與 Bot 帳號"],
+  [/^set gitlab\.projects or gitlab\.groups$/, () => "啟用前要先填「專案」或「群組」"],
   // SSH 登入 (web_ssh.rs)
   [/^no SSH host key from this host; check the host and port, or use `uran ssh add`$/, () => "抓不到這台主機的 SSH 指紋：確認主機與 port，或在終端機用 uran ssh add"],
   [/^ssh-keyscan is not installed on this computer; use `uran ssh add`$/, () => "這台電腦沒有 ssh-keyscan：在終端機用 uran ssh add"],
@@ -437,6 +467,8 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^(\S+) already exists in (\S+); replace its value instead$/, (m) => `已有 ${m[1]}：請改用「修改」`],
   [/^no secret (\S+) in (\S+)$/, (m) => `${m[1]} 已經移除`],
   [/^at most ([0-9]+) secrets$/, (m) => `每個環境最多 ${m[1]} 個 Secret`],
+  [/^the dependency check is off \(sca\.enabled\)$/, () => "設定關閉了套件檢查"],
+  [/^the dependency check service \(cressida\) is not running or timed out$/, () => "套件檢查的服務沒有執行，或查太久"],
   [/^already exists$/, () => "已存在"],
   [/^must not be blank$/, () => "不可空白"],
   [/^too long$/, () => "太長"],

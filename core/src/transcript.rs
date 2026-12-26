@@ -224,12 +224,46 @@ pub fn first_prompt(state: &Path, session: &str) -> Option<String> {
     })
 }
 
+/// [`tail_lines`] 最多讀檔案最後這麼多 bytes
+pub const TAIL: u64 = 8 * 1024 * 1024;
+
+/// 這個 session 主對話的最後幾行 (JSON，舊的在前)，以及前面還有沒有沒讀的；找不到檔案為 `None`。
+/// 略過 subagent (`isSidechain`)、Claude Code 自己加的 (`isMeta`) 與格式不符的行。內容不可信、還沒遮蔽
+pub fn tail_lines(state: &Path, session: &str) -> Result<Option<(Vec<Value>, bool)>> {
+    use std::io::{Seek, SeekFrom};
+    let Some(path) = find_session(state, session)? else {
+        return Ok(None);
+    };
+    let mut f = home::open_nofollow(&path)?;
+    let io = |e| Error::io(path.display(), e);
+    let len = f.metadata().map_err(io)?.len();
+    let from = len.saturating_sub(TAIL);
+    f.seek(SeekFrom::Start(from)).map_err(io)?;
+    let mut r = BufReader::new(f.take(TAIL));
+    let mut line = Vec::new();
+    if from > 0 {
+        // 從一行的中間開始：這一行不完整
+        read_line_capped(&mut r, &mut line).map_err(io)?;
+    }
+    let mut out = Vec::new();
+    loop {
+        line.clear();
+        if read_line_capped(&mut r, &mut line).map_err(io)? == 0 {
+            return Ok(Some((out, from > 0)));
+        }
+        let set = |v: &Value, k: &str| v.get(k).and_then(Value::as_bool) == Some(true);
+        if let Ok(v) = serde_json::from_slice::<Value>(&line)
+            && !set(&v, "isSidechain")
+            && !set(&v, "isMeta")
+        {
+            out.push(v);
+        }
+    }
+}
+
 /// 解析 jsonl：assistant 的 usage (依 `message.id` 去重)、tool 呼叫與結果的字元數、壓縮點
 pub fn parse(mut r: impl BufRead) -> Trace {
-    let mut t = Trace::default();
-    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
-    // tool_use id → tool 名稱
-    let mut names: BTreeMap<String, String> = BTreeMap::new();
+    let mut p = Parser::default();
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -237,33 +271,53 @@ pub fn parse(mut r: impl BufRead) -> Trace {
             Ok(0) => break,
             Ok(n) => n,
             Err(_) => {
-                t.truncated = true;
+                p.trace.truncated = true;
                 break;
             }
         };
         if n > MAX_LINE {
-            t.skipped += 1;
+            p.trace.skipped += 1;
             continue;
         }
-        let Ok(v) = serde_json::from_slice::<Value>(&line) else {
-            t.skipped += 1;
-            continue;
-        };
+        match serde_json::from_slice::<Value>(&line) {
+            Ok(v) => p.feed(&v),
+            Err(_) => p.trace.skipped += 1,
+        }
+    }
+    p.trace
+}
+
+/// 逐行解析：紀錄檔 ([`parse`])，或執行中回合的 stream-json (沒有時間，記為 0)
+#[derive(Debug, Default)]
+pub struct Parser {
+    pub trace: Trace,
+    seen: BTreeMap<String, usize>,
+    /// tool_use id → tool 名稱
+    names: BTreeMap<String, String>,
+}
+
+impl Parser {
+    pub fn feed(&mut self, v: &Value) {
+        let t = &mut self.trace;
         let ts = v
             .get("timestamp")
             .and_then(Value::as_str)
             .and_then(crate::time::parse_rfc3339)
             .unwrap_or(0);
         match v.get("type").and_then(Value::as_str) {
-            Some("assistant") => assistant(&mut t, &mut seen, &mut names, &v, ts),
-            Some("user") => tool_results(&mut t, &names, &v, ts),
+            Some("assistant") => assistant(t, &mut self.seen, &mut self.names, v, ts),
+            Some("user") => tool_results(t, &self.names, v, ts),
             Some("system") if v.get("subtype").and_then(Value::as_str) == Some("compact_boundary") => {
                 t.compactions.push(ts);
             }
             _ => {}
         }
     }
-    t
+
+    /// 呼叫這個 tool_use id 的 tool
+    pub fn tool(&self, id: &str) -> Option<&str> {
+        self.names.get(id).map(String::as_str)
+    }
 }
 
 /// 讀一行；超過 [`MAX_LINE`] 的部分丟棄但繼續讀到換行 (回傳原本的長度)

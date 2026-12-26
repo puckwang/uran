@@ -82,6 +82,7 @@ cd core && URAN_REQUIRE_PROTOCOL_TESTS=1 \
   URAN_TEST_FAKE_GITLAB_BIN=$PWD/../moons/oberon/target/debug/examples/fake_gitlab \
   URAN_TEST_FAKE_GITHUB_BIN=$PWD/../moons/oberon/target/debug/examples/fake_github \
   URAN_TEST_TITANIA_BIN=$PWD/../moons/titania/target/debug/titania \
+  URAN_TEST_CRESSIDA_BIN=$PWD/../moons/cressida/target/debug/cressida \
   cargo test --locked --test protocol
 ```
 
@@ -104,15 +105,16 @@ cd core && URAN_REQUIRE_PROTOCOL_TESTS=1 \
 
 | job | 內容 |
 |---|---|
-| `check` | 七個 crate 的 fmt、clippy、test，crate 清單見 [CLAUDE.md](../CLAUDE.md#commands) |
+| `check` | 八個 crate 的 fmt、clippy、test，crate 清單見 [CLAUDE.md](../CLAUDE.md#commands) |
 | `sinks` | 下載與 agent image 相同版本的 ast-grep，比對 SHA-256 後跑 `core/tests/sinks.rs` 與 oberon 的自動靜態掃描 |
-| `licenses` | 七個 crate 的 cargo-deny，用根目錄 `deny.toml` |
+| `licenses` | 八個 crate 的 cargo-deny，用根目錄 `deny.toml` |
 | | cargo-deny 以 `cargo install --locked` 安裝，不用第三方 action |
 | `third-party-licenses` | 確認 `core/about.toml` 的 `accepted` 與 `deny.toml` 相同，離線產生 `THIRD-PARTY-LICENSES` |
 | `web` | WebUI 前端：在 digest 鎖定的 node image 內 `npm ci --ignore-scripts`、typecheck、vitest、build |
 | `ariel` | image 建置與繞過測試 |
 | `miranda`、`oberon` | 唯讀、無 capability 實際啟動 image：healthcheck、控制通道，oberon 另確認 git |
 | `portia` | image 建置 |
+| `cressida` | 唯讀、無 capability 實際啟動 image：healthcheck，並確認 image 內有 OSV-Scanner |
 | `titania` | 無網路、唯讀、無 capability 實際啟動 image：health、控制通道 |
 | `prospero` | image 實際啟動的冒煙測試 |
 | `protocol` | 整合測試 A 層 |

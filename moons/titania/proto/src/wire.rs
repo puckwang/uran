@@ -21,7 +21,7 @@ use crate::admin::{
 use crate::agents::{
     AgentFile, AgentSave, ByName, ClaudeAdd, ClaudeAddConfirm, ClaudeRemove, ClaudeSet, ComponentVersions,
     DbForwardStart, EnvClaudeEdit, EnvClaudeReview, EnvClaudeSet, EnvComponentsSet, EnvironmentSave, ForwardStart,
-    ForwardStop, MarketAdd, MarketName, Rename, TaskAnswer, TaskDispatch, TaskMr, TaskTransfer,
+    ForwardStop, MarketAdd, MarketName, RemoteChatRead, Rename, TaskAnswer, TaskDispatch, TaskMr, TaskTransfer,
 };
 use crate::chats::{
     BrowserRead, ChatById, ChatDiff, ChatEvents, ChatImageRead, ChatModel, ChatPermit, ChatRename, ChatSend, ChatStart,
@@ -302,6 +302,38 @@ pub struct Package {
     pub name: String,
 }
 
+/// `packages.info`：審查套件時顯示的資料。內容由套件作者自己填，只當參考
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PackageInfo {
+    /// 看的是哪個版本 (最新的正式版)
+    pub version: Option<String>,
+    /// registry 上找不到
+    pub missing: bool,
+    pub license: Option<String>,
+    /// `ok`、`weak`、`gpl`、`agpl`、`unknown`
+    pub license_class: String,
+    pub downloads: Option<u64>,
+    /// `downloads` 是最近一個月的；否則是全部的
+    pub downloads_monthly: bool,
+    pub stars: Option<u64>,
+    /// `github.com/<owner>/<repo>` 等 (core 檢查過形狀)
+    pub repo: Option<String>,
+    /// 有證據證明套件由這個 repo 建置
+    pub repo_verified: bool,
+    /// 第一個版本是幾天前發佈的
+    pub first_days: Option<u64>,
+    pub version_days: Option<u64>,
+    /// 發佈不到 `sca.min_age_days`
+    pub fresh: bool,
+    pub scripts: Vec<String>,
+    /// 惡意套件的公告編號
+    pub malware: Option<String>,
+    pub vulns: u64,
+    /// 有部分沒查到的原因
+    pub unchecked: Option<String>,
+}
+
 /// `packages.remove`：一次移除的套件 (WebUI 的批次移除只重建一次 portia)。1..=[`PACKAGES_REMOVE_MAX`] 筆、不重複；
 /// 名稱照 [`crate::domain::parse_package`] 檢查 (含 `*` 的也能移除)
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -376,8 +408,9 @@ pub enum Op {
     PackagesAllow(Package),
     /// 一次移除多個 (只重建一次 portia；有一筆不在清單就整批拒絕)
     PackagesRemove(PackagesRemove),
+    PackagesInfo(Package),
     SecretsStatus(Empty),
-    /// 版本：uran 與 agent image 內的 Claude Code、Playwright、Chromium，agent image 的建置時間
+    /// 版本：uran 與 agent image 內的 Claude Code，agent image 的建置時間
     Version(Empty),
     /// 設定頁：所有鍵的目前值、是否可改、是否有提案 (不含 Secret)
     ConfigGet(Empty),
@@ -402,6 +435,7 @@ pub enum Op {
     AutoStatus(Empty),
     /// Agent 的設定 (Environment、CLAUDE.md、Tool 權限)
     AgentsGet(ByName),
+    AgentsRemoteChat(RemoteChatRead),
     AgentsSave(AgentSave),
     AgentsFile(AgentFile),
     /// Environment (網域與套件白名單、生命週期、CLAUDE.md)
@@ -409,6 +443,8 @@ pub enum Op {
     EnvironmentsSave(EnvironmentSave),
     EnvironmentsDelete(ByName),
     AgentsDelete(ByName),
+    /// 移除一則核准的檢討
+    AgentsLessonRemove(crate::agents::LessonRemove),
     EnvironmentsRename(Rename),
     AgentsRename(Rename),
     /// 把 MR 指定給 Agent (amend 任務)、把 claim 中的任務轉給另一個 Agent
@@ -504,6 +540,10 @@ pub enum Op {
     ChatsEvents(ChatEvents),
     ChatsDiff(ChatDiff),
     ChatsImage(ChatImageRead),
+    /// 背景執行的指令：清單、`uran-bg` 的輸出、停止
+    ChatsJobs(ChatById),
+    ChatsJobLog(crate::chats::ChatJobRead),
+    ChatsJobStop(crate::chats::ChatJobStop),
     /// 瀏覽器畫面：最新的一張
     ChatsBrowser(BrowserRead),
     /// 接手瀏覽器 (放寬：以使用者的操作代替 Agent) 或交還
@@ -543,6 +583,8 @@ pub enum Op {
     FlowsRun(crate::flows::FlowById),
     FlowsSave(crate::flows::FlowSave),
     FlowsRemove(crate::flows::FlowById),
+    FlowsVersions(crate::flows::FlowById),
+    FlowsRestore(crate::flows::FlowRestore),
     FlowsStart(crate::flows::FlowStart),
     FlowsAct(crate::flows::FlowAct),
     /// 待確認 (`docs/web/confirmations.md`)
@@ -598,6 +640,7 @@ impl Op {
             Op::PackagesList(_) => "packages.list",
             Op::PackagesAllow(_) => "packages.allow",
             Op::PackagesRemove(_) => "packages.remove",
+            Op::PackagesInfo(_) => "packages.info",
             Op::SecretsStatus(_) => "secrets.status",
             Op::Version(_) => "version",
             Op::ConfigGet(_) => "config.get",
@@ -613,12 +656,14 @@ impl Op {
             Op::TasksDetail(_) => "tasks.detail",
             Op::AutoStatus(_) => "auto.status",
             Op::AgentsGet(_) => "agents.get",
+            Op::AgentsRemoteChat(_) => "agents.remote_chat",
             Op::AgentsSave(_) => "agents.save",
             Op::AgentsFile(_) => "agents.file",
             Op::EnvironmentsList(_) => "environments.list",
             Op::EnvironmentsSave(_) => "environments.save",
             Op::EnvironmentsDelete(_) => "environments.delete",
             Op::AgentsDelete(_) => "agents.delete",
+            Op::AgentsLessonRemove(_) => "agents.lesson_remove",
             Op::EnvironmentsRename(_) => "environments.rename",
             Op::AgentsRename(_) => "agents.rename",
             Op::TasksMr(_) => "tasks.mr",
@@ -684,6 +729,9 @@ impl Op {
             Op::ChatsEvents(_) => "chats.events",
             Op::ChatsDiff(_) => "chats.diff",
             Op::ChatsImage(_) => "chats.image",
+            Op::ChatsJobs(_) => "chats.jobs",
+            Op::ChatsJobLog(_) => "chats.job_log",
+            Op::ChatsJobStop(_) => "chats.job_stop",
             Op::ChatsBrowser(_) => "chats.browser",
             Op::ChatsBrowserHold(_) => "chats.browser_hold",
             Op::ChatsBrowserInput(_) => "chats.browser_input",
@@ -711,6 +759,8 @@ impl Op {
             Op::FlowsRun(_) => "flows.run",
             Op::FlowsSave(_) => "flows.save",
             Op::FlowsRemove(_) => "flows.remove",
+            Op::FlowsVersions(_) => "flows.versions",
+            Op::FlowsRestore(_) => "flows.restore",
             Op::FlowsStart(_) => "flows.start",
             Op::FlowsAct(_) => "flows.act",
             Op::ConfirmationsList(_) => "confirmations.list",
@@ -760,6 +810,7 @@ impl Op {
                 | Op::EnvironmentsSave(_)
                 | Op::EnvironmentsDelete(_)
                 | Op::AgentsDelete(_)
+                | Op::AgentsLessonRemove(_)
                 | Op::EnvironmentsRename(_)
                 | Op::AgentsRename(_)
                 | Op::TasksMr(_)
@@ -794,6 +845,7 @@ impl Op {
                 | Op::ChatsSend(_)
                 | Op::ChatsBrowserHold(_)
                 | Op::ChatsStop(_)
+                | Op::ChatsJobStop(_)
                 | Op::ChatsResumeNow(_)
                 | Op::ChatsResumeCancel(_)
                 | Op::ChatsClose(_)
@@ -808,6 +860,7 @@ impl Op {
                 | Op::SchedulesAct(_)
                 | Op::FlowsSave(_)
                 | Op::FlowsRemove(_)
+                | Op::FlowsRestore(_)
                 | Op::FlowsStart(_)
                 | Op::FlowsAct(_)
                 | Op::SshAdd(_)
@@ -853,9 +906,11 @@ impl Op {
                 | Op::MarketBrowse(_)
                 | Op::SshScan(_)
                 | Op::EnvComponentVersions(_)
+                | Op::PackagesInfo(_)
                 | Op::EnvComponentsCheck(_)
                 | Op::TasksDrafts(_)
                 | Op::ChatsDiff(_)
+                | Op::AgentsRemoteChat(_)
                 | Op::GitLabList(_)
                 | Op::GitLabItem(_)
                 | Op::GitLabMilestones(_)
@@ -911,6 +966,7 @@ impl Op {
             Op::TasksDraftPublish(a) => serde_json::to_value(a),
             Op::TasksDraftDelete(a) => serde_json::to_value(a),
             Op::AgentsGet(a) | Op::EnvironmentsDelete(a) | Op::AgentsDelete(a) => serde_json::to_value(a),
+            Op::AgentsLessonRemove(a) => serde_json::to_value(a),
             Op::EnvironmentsRename(a) | Op::AgentsRename(a) => serde_json::to_value(a),
             Op::AgentsSave(a) => serde_json::to_value(a),
             Op::AgentsFile(a) => serde_json::to_value(a),
@@ -961,7 +1017,7 @@ impl Op {
             Op::NetworkAllow(a) => serde_json::to_value(a),
             Op::NetworkRemove(a) => serde_json::to_value(a),
             Op::NetworkPause(a) => serde_json::to_value(a),
-            Op::PackagesAllow(a) => serde_json::to_value(a),
+            Op::PackagesAllow(a) | Op::PackagesInfo(a) => serde_json::to_value(a),
             Op::PackagesRemove(a) => serde_json::to_value(a),
             Op::ConfigSet(a) | Op::ConfigCheck(a) => serde_json::to_value(a),
             Op::ConfigCancel(a) => serde_json::to_value(a),
@@ -970,14 +1026,18 @@ impl Op {
             Op::LoginFailed(a) => serde_json::to_value(a),
             Op::ChatsList(a) => serde_json::to_value(a),
             Op::ChatsEvents(a) => serde_json::to_value(a),
+            Op::AgentsRemoteChat(a) => serde_json::to_value(a),
             Op::ChatsDiff(a) => serde_json::to_value(a),
             Op::ChatsImage(a) => serde_json::to_value(a),
+            Op::ChatsJobLog(a) => serde_json::to_value(a),
+            Op::ChatsJobStop(a) => serde_json::to_value(a),
             Op::ChatsBrowser(a) => serde_json::to_value(a),
             Op::ChatsBrowserHold(a) => serde_json::to_value(a),
             Op::ChatsBrowserInput(a) => serde_json::to_value(a),
             Op::ChatsStart(a) => serde_json::to_value(a),
             Op::ChatsSend(a) => serde_json::to_value(a),
             Op::ChatsStop(a)
+            | Op::ChatsJobs(a)
             | Op::ChatsResumeNow(a)
             | Op::ChatsResumeCancel(a)
             | Op::ChatsClose(a)
@@ -996,6 +1056,8 @@ impl Op {
             Op::FlowsRun(a) => serde_json::to_value(a),
             Op::FlowsSave(a) => serde_json::to_value(a),
             Op::FlowsRemove(a) => serde_json::to_value(a),
+            Op::FlowsVersions(a) => serde_json::to_value(a),
+            Op::FlowsRestore(a) => serde_json::to_value(a),
             Op::FlowsStart(a) => serde_json::to_value(a),
             Op::FlowsAct(a) => serde_json::to_value(a),
             Op::ConfirmationsAct(a) => serde_json::to_value(a),
@@ -1097,6 +1159,7 @@ impl Request {
             "network.pause" => Op::NetworkPause(args(raw.args).map_err(|e| (Some(id), e))?),
             "packages.list" => Op::PackagesList(args(raw.args).map_err(|e| (Some(id), e))?),
             "packages.allow" => Op::PackagesAllow(args(raw.args).map_err(|e| (Some(id), e))?),
+            "packages.info" => Op::PackagesInfo(args(raw.args).map_err(|e| (Some(id), e))?),
             "packages.remove" => Op::PackagesRemove(args(raw.args).map_err(|e| (Some(id), e))?),
             "secrets.status" => Op::SecretsStatus(args(raw.args).map_err(|e| (Some(id), e))?),
             "version" => Op::Version(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1113,12 +1176,14 @@ impl Request {
             "tasks.detail" => Op::TasksDetail(args(raw.args).map_err(|e| (Some(id), e))?),
             "auto.status" => Op::AutoStatus(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.get" => Op::AgentsGet(args(raw.args).map_err(|e| (Some(id), e))?),
+            "agents.remote_chat" => Op::AgentsRemoteChat(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.save" => Op::AgentsSave(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.file" => Op::AgentsFile(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.list" => Op::EnvironmentsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.save" => Op::EnvironmentsSave(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.delete" => Op::EnvironmentsDelete(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.delete" => Op::AgentsDelete(args(raw.args).map_err(|e| (Some(id), e))?),
+            "agents.lesson_remove" => Op::AgentsLessonRemove(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.rename" => Op::EnvironmentsRename(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.rename" => Op::AgentsRename(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.mr" => Op::TasksMr(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1184,6 +1249,9 @@ impl Request {
             "chats.events" => Op::ChatsEvents(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.diff" => Op::ChatsDiff(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.image" => Op::ChatsImage(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.jobs" => Op::ChatsJobs(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.job_log" => Op::ChatsJobLog(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.job_stop" => Op::ChatsJobStop(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.browser" => Op::ChatsBrowser(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.browser_hold" => Op::ChatsBrowserHold(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.browser_input" => Op::ChatsBrowserInput(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1211,6 +1279,8 @@ impl Request {
             "flows.run" => Op::FlowsRun(args(raw.args).map_err(|e| (Some(id), e))?),
             "flows.save" => Op::FlowsSave(args(raw.args).map_err(|e| (Some(id), e))?),
             "flows.remove" => Op::FlowsRemove(args(raw.args).map_err(|e| (Some(id), e))?),
+            "flows.versions" => Op::FlowsVersions(args(raw.args).map_err(|e| (Some(id), e))?),
+            "flows.restore" => Op::FlowsRestore(args(raw.args).map_err(|e| (Some(id), e))?),
             "flows.start" => Op::FlowsStart(args(raw.args).map_err(|e| (Some(id), e))?),
             "flows.act" => Op::FlowsAct(args(raw.args).map_err(|e| (Some(id), e))?),
             "confirmations.list" => Op::ConfirmationsList(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1523,11 +1593,9 @@ pub struct VersionView {
     pub uran: String,
     /// 以下取自執行中的 agent 容器；容器沒在執行或格式不符時為 `None`
     pub claude_code: Option<String>,
-    pub playwright: Option<String>,
-    pub chromium: Option<String>,
     /// agent image 的建置時間 (epoch 毫秒)；image 不存在時為 `None`
     pub agent_image_built_ms: Option<i64>,
-    /// 超過 `agent.image_max_age_days` 時為Playwright、Chromium 已安裝的天數 (與 `uran start` 的提醒同一規則)
+    /// 超過 `agent.image_max_age_days` 時為系統套件或 Playwright 元件 (較早的) 已安裝的天數 (與 `uran start` 的提醒同一規則)
     pub agent_image_stale_days: Option<i64>,
     /// 有新版時的版本 (`updates.check` 關閉、還沒查到或已是最新時為 `None`)。Claude Code 與 agent image 內的比，
     /// 並受 `agent.npm_min_age_days` 限制
@@ -1642,7 +1710,9 @@ mod tests {
             r#"{"id":16,"op":"agents.usage","actor":"uran","args":{}}"#,
             r#"{"id":17,"op":"tasks.detail","actor":"uran","args":{"id":3}}"#,
             r#"{"id":21,"op":"agents.get","actor":"uran","args":{"name":"main"}}"#,
+            r#"{"id":21,"op":"agents.remote_chat","actor":"uran","args":{"name":"main","id":"01234567-89ab-cdef-0123-456789abcdef"}}"#,
             r#"{"id":22,"op":"environments.list","actor":"uran","args":{}}"#,
+            r#"{"id":20,"op":"agents.lesson_remove","actor":"uran","args":{"name":"main","id":7}}"#,
             r#"{"id":23,"op":"environments.delete","actor":"uran","args":{"name":"web"}}"#,
             r#"{"id":23,"op":"agents.delete","actor":"uran","args":{"name":"web"}}"#,
             r#"{"id":23,"op":"agents.rename","actor":"uran","args":{"name":"web","to":"dev"}}"#,
@@ -1663,8 +1733,10 @@ mod tests {
             r#"{"id":31,"op":"flows.run","actor":"uran","args":{"id":1}}"#,
             r#"{"id":31,"op":"flows.save","actor":"uran","args":{"name":"x","def":{"start":"a","max_runs":3,"nodes":[{"id":"a","name":"x","agents":[],"text":"","outcomes":[],"need":null,"all":false,"fresh":false,"x":0,"y":0}],"edges":[{"from":"a","to":"end","when":"yes"}]}}}"#,
             r#"{"id":31,"op":"flows.remove","actor":"uran","args":{"id":1}}"#,
+            r#"{"id":31,"op":"flows.versions","actor":"uran","args":{"id":1}}"#,
+            r#"{"id":31,"op":"flows.restore","actor":"uran","args":{"id":1,"rev":3,"to":2}}"#,
             r#"{"id":31,"op":"flows.start","actor":"uran","args":{"id":1,"text":"x"}}"#,
-            r#"{"id":31,"op":"flows.act","actor":"uran","args":{"id":1,"do":{"action":"edit","def":{"start":"a","max_runs":3,"nodes":[{"id":"a","name":"x","agents":[],"text":"","outcomes":[],"need":null,"all":false,"fresh":false,"x":0,"y":0}],"edges":[{"from":"a","to":"end","when":"yes"}]}}}}"#,
+            r#"{"id":31,"op":"flows.act","actor":"uran","args":{"id":1,"do":{"action":"edit","def":{"start":"a","max_runs":3,"nodes":[{"id":"a","name":"x","agents":[],"text":"","outcomes":[],"need":null,"all":false,"fresh":false,"x":0,"y":0}],"edges":[{"from":"a","to":"end","when":"yes"}]},"rev":"0123456789abcdef"}}}"#,
             r#"{"id":29,"op":"chats.resume_now","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef"}}"#,
             r#"{"id":30,"op":"chats.resume_cancel","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef"}}"#,
             r#"{"id":24,"op":"tasks.transfer","actor":"uran","args":{"id":3,"to":"main"}}"#,
@@ -1675,6 +1747,10 @@ mod tests {
             r#"{"id":27,"op":"mirrors.delete","actor":"uran","args":{"project_id":7}}"#,
             r#"{"id":28,"op":"chats.unqueue","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","queue_id":3}}"#,
             r#"{"id":281,"op":"chats.send_now","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","queue_id":3}}"#,
+            r#"{"id":288,"op":"chats.jobs","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef"}}"#,
+            r#"{"id":289,"op":"chats.job_log","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","name":"dev-server","lines":500}}"#,
+            r#"{"id":290,"op":"chats.job_stop","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","name":"web","pid":42,"start":9007199254740991}}"#,
+            r#"{"id":291,"op":"chats.job_stop","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","pid":42,"start":1}}"#,
             r#"{"id":282,"op":"chats.commands","actor":"uran","args":{"agent":"main"}}"#,
             r#"{"id":284,"op":"chats.upload","actor":"uran","args":{"agent":"main","name":"a.png","bytes":3,"offset":0,"data":"QUJD"}}"#,
             r#"{"id":285,"op":"chats.upload","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","offset":3,"data":"QUJD"}}"#,
@@ -1780,6 +1856,12 @@ mod tests {
             r#"{"id":1,"op":"auto.stop","actor":"uran","args":{}}"#,
             r#"{"id":1,"op":"auto.order","actor":"uran","args":{"agents":["a"]}}"#,
             r#"{"id":1,"op":"agents.get","actor":"uran","args":{"name":"../x"}}"#,
+            // 遠端對話的內容：id 的路徑穿越、大寫、多餘的欄位
+            r#"{"id":1,"op":"agents.remote_chat","actor":"uran","args":{"name":"main"}}"#,
+            r#"{"id":1,"op":"agents.remote_chat","actor":"uran","args":{"name":"../x","id":"01234567-89ab-cdef-0123-456789abcdef"}}"#,
+            r#"{"id":1,"op":"agents.remote_chat","actor":"uran","args":{"name":"main","id":"../01234567-89ab-cdef-0123-456789ab"}}"#,
+            r#"{"id":1,"op":"agents.remote_chat","actor":"uran","args":{"name":"main","id":"01234567-89AB-cdef-0123-456789abcdef"}}"#,
+            r#"{"id":1,"op":"agents.remote_chat","actor":"uran","args":{"name":"main","id":"01234567-89ab-cdef-0123-456789abcdef","path":"/etc/passwd"}}"#,
             // 配額續跑：id 的路徑穿越、大寫、多餘的欄位
             r#"{"id":1,"op":"chats.resume_now","actor":"uran","args":{"id":"../x"}}"#,
             r#"{"id":1,"op":"chats.resume_now","actor":"uran","args":{"id":"01234567-89AB-cdef-0123-456789abcdef"}}"#,
@@ -1796,6 +1878,14 @@ mod tests {
             r#"{"id":1,"op":"chats.unqueue","actor":"uran","args":{"id":"../x","queue_id":1}}"#,
             r#"{"id":1,"op":"chats.send_now","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","queue_id":"1"}}"#,
             r#"{"id":1,"op":"chats.send","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","text":"hi","now":"true"}}"#,
+            r#"{"id":1,"op":"chats.job_log","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","name":"../web","lines":10}}"#,
+            r#"{"id":1,"op":"chats.job_log","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","name":"-n","lines":10}}"#,
+            r#"{"id":1,"op":"chats.job_log","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","name":"web","lines":501}}"#,
+            r#"{"id":1,"op":"chats.job_stop","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","pid":0,"start":1}}"#,
+            r#"{"id":1,"op":"chats.job_stop","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","pid":-1,"start":1}}"#,
+            r#"{"id":1,"op":"chats.job_stop","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","pid":"4","start":1}}"#,
+            r#"{"id":1,"op":"chats.job_stop","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","name":"Web","pid":4,"start":1}}"#,
+            r#"{"id":1,"op":"chats.job_stop","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","pid":4}}"#,
             r#"{"id":1,"op":"chats.commands","actor":"uran","args":{"agent":"../main"}}"#,
             r#"{"id":1,"op":"chats.upload","actor":"uran","args":{"agent":"main","name":"../a","bytes":3,"offset":0,"data":""}}"#,
             r#"{"id":1,"op":"chats.upload","actor":"uran","args":{"id":"../../x","offset":0,"data":""}}"#,

@@ -235,6 +235,8 @@ pub struct QueuedTurn {
     pub id: i64,
     pub thread: String,
     pub parent: String,
+    /// 附上的使用者原文 ([`quoted`])
+    pub quote: Option<String>,
     pub text: String,
     pub from: String,
     pub turn: i64,
@@ -794,6 +796,9 @@ impl Store {
                 self.conn
                     .execute("DELETE FROM chat_inbox WHERE chat = ?1", [id])
                     .map_err(|e| self.db(e))?;
+                self.conn
+                    .execute("DELETE FROM chat_said WHERE chat = ?1", [id])
+                    .map_err(|e| self.db(e))?;
             }
             self.confirm_prune(now_ms)?;
             // 送達過的通知只用來算每小時的喚醒數：保留一天
@@ -1041,10 +1046,28 @@ impl Store {
         Ok(total)
     }
 
+    /// 這個回合 (`since_ms` 起) 省略摘要的 `report`：補上摘要
+    pub fn chat_report_fill(&self, id: &str, summary: &str, since_ms: i64) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE chats SET report_summary = ?2 WHERE id = ?1 AND report_summary = '' AND report_ms >= ?3",
+                params![id, summary, since_ms],
+            )
+            .map(drop)
+            .map_err(|e| self.db(e))
+    }
+
     /// 開新的 Thread 並排入第一個回合，有 `task` 時一併建立任務並由 Thread 的 Agent claim
     /// (同一個 transaction：上限見 [`Store::thread_limits`] 與 [`Store::tree_limit`]，排入的算進行中；
     /// 任何一步失敗時都不留下)
-    pub fn thread_spawn(&self, agents: &Agents, t: &NewThread, text: &str, from: &str) -> Result<Chat> {
+    pub fn thread_spawn<'a>(
+        &self,
+        agents: &Agents,
+        t: &NewThread,
+        said: impl Into<Relay<'a>>,
+        from: &str,
+    ) -> Result<Chat> {
+        let said = said.into();
         let task = self.immediate(|| {
             self.thread_limits(agents, t.parent, 0)?;
             self.tree_limit(agents, t.parent)?;
@@ -1073,7 +1096,7 @@ impl Store {
                     ],
                 )
                 .map_err(|e| self.db(e))?;
-            self.queue_insert(t.id, t.parent, text, from, 0)?;
+            self.queue_insert(t.id, t.parent, said, from, 0)?;
             Ok(task)
         })?;
         if let Some(id) = task {
@@ -1339,7 +1362,14 @@ impl Store {
     }
 
     /// 排入 Thread 的下一句：回合已結束、沒有排入中的回合，且主對話進行中 (含排入) 的 Thread 未達上限 (同一個 transaction)
-    pub fn thread_enqueue(&self, agents: &Agents, thread: &str, text: &str, from: &str) -> Result<()> {
+    pub fn thread_enqueue<'a>(
+        &self,
+        agents: &Agents,
+        thread: &str,
+        said: impl Into<Relay<'a>>,
+        from: &str,
+    ) -> Result<()> {
+        let said = said.into();
         self.immediate(|| {
             let t = self.chat(thread)?.ok_or_else(|| Error::new("no such thread"))?;
             let parent = t.parent.clone().ok_or_else(|| Error::new("not a thread"))?;
@@ -1351,15 +1381,16 @@ impl Store {
                 )));
             }
             self.turn_limits(agents, &parent)?;
-            self.queue_insert(thread, &parent, text, from, t.turn)
+            self.queue_insert(thread, &parent, said, from, t.turn)
         })
     }
 
-    fn queue_insert(&self, thread: &str, parent: &str, text: &str, from: &str, turn: i64) -> Result<()> {
+    fn queue_insert(&self, thread: &str, parent: &str, said: Relay, from: &str, turn: i64) -> Result<()> {
         self.conn
             .execute(
-                "INSERT INTO chat_queue (thread, parent, text, from_agent, turn, created_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![thread, parent, text, from, turn, time::now_ms()],
+                "INSERT INTO chat_queue (thread, parent, text, from_agent, turn, created_ms, quote)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![thread, parent, said.text, from, turn, time::now_ms(), said.quote],
             )
             .map(drop)
             .map_err(|e| self.db(e))
@@ -1395,8 +1426,14 @@ impl Store {
                     return Err(Error::new("the message was already sent or cancelled"));
                 }
             }
-            let text = late.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n\n");
-            self.thread_enqueue(agents, thread, &text, from)
+            let join = |parts: Vec<&str>| parts.join("\n\n");
+            let text = join(late.iter().map(|m| m.text.as_str()).filter(|t| !t.is_empty()).collect());
+            let quote = join(late.iter().filter_map(|m| m.quote.as_deref()).collect());
+            let said = Relay {
+                quote: (!quote.is_empty()).then_some(quote.as_str()),
+                text: &text,
+            };
+            self.thread_enqueue(agents, thread, said, from)
         })
     }
 
@@ -1427,7 +1464,7 @@ impl Store {
     pub fn thread_queue(&self) -> Result<Vec<QueuedTurn>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, thread, parent, text, from_agent, turn FROM chat_queue ORDER BY id")
+            .prepare("SELECT id, thread, parent, text, from_agent, turn, quote FROM chat_queue ORDER BY id")
             .map_err(|e| self.db(e))?;
         let rows = stmt
             .query_map([], |r| {
@@ -1438,6 +1475,7 @@ impl Store {
                     text: r.get(3)?,
                     from: r.get(4)?,
                     turn: r.get(5)?,
+                    quote: r.get(6)?,
                 })
             })
             .map_err(|e| self.db(e))?;
@@ -1994,6 +2032,43 @@ pub fn tool_calls(line: &str) -> (Vec<ToolCall>, Vec<String>) {
     (started, ended)
 }
 
+/// 建議的回答最多幾個、每個最多幾個字元
+pub const MAX_REPLIES: usize = 3;
+pub const MAX_REPLY_CHARS: usize = 200;
+
+/// 拿掉回覆最後的 `<replies>` 區塊 (`core/src/commands/chat.rs` 的 `REPLIES_PROMPT`)：每行一個建議的回答。
+/// 標籤要各自成行、在最後面；沒有可用的建議時照原文 (不會悄悄少掉內容)。以 `/` 開頭的會變成指令，不收
+fn split_replies(text: &str) -> (String, Vec<String>) {
+    let same = || (text.to_string(), Vec::new());
+    let Some(body) = text.trim_end().strip_suffix("</replies>") else {
+        return same();
+    };
+    let Some(at) = body.rfind("<replies>") else {
+        return same();
+    };
+    let (head, inner) = (&body[..at], &body[at + "<replies>".len()..]);
+    if !(head.is_empty() || head.ends_with('\n')) || !inner.starts_with('\n') || !inner.ends_with('\n') {
+        return same();
+    }
+    let mut replies: Vec<String> = Vec::new();
+    for line in inner.lines() {
+        let line = line.trim();
+        let line = line.strip_prefix("- ").unwrap_or(line).trim();
+        if !line.is_empty()
+            && !line.starts_with('/')
+            && line.chars().count() <= MAX_REPLY_CHARS
+            && !replies.iter().any(|r| r == line)
+        {
+            replies.push(line.to_string());
+        }
+    }
+    if replies.is_empty() {
+        return same();
+    }
+    replies.truncate(MAX_REPLIES);
+    (head.trim_end().to_string(), replies)
+}
+
 /// 一行 stream-json → 0 個以上的事件 (`seq`、`ts_ms`、`turn` 由呼叫端填)。
 /// 只取 `assistant` 的文字與 tool 呼叫、`user` 的 tool 結果與 `result`；思考內容與其他型別丟棄。格式不符時為 `None`。
 /// subagent 的訊息 (帶 `parent_tool_use_id`) 只取 tool 呼叫與結果：它的文字不是 Agent 對使用者的回覆
@@ -2016,10 +2091,12 @@ pub fn parse_line(line: &str, mask: &dyn Fn(&str) -> String) -> Option<Vec<ChatE
                     Some("text") if subagent => {}
                     Some("text") => {
                         let (text, cut) = clean(c.get("text").and_then(Value::as_str).unwrap_or(""), mask);
-                        if !text.trim().is_empty() {
+                        let (text, replies) = split_replies(&text);
+                        if !text.trim().is_empty() || !replies.is_empty() {
                             out.push(ChatEvent {
                                 text: Some(text),
                                 truncated: cut,
+                                replies,
                                 ..ev("text")
                             });
                         }
@@ -2070,6 +2147,7 @@ pub fn parse_line(line: &str, mask: &dyn Fn(&str) -> String) -> Option<Vec<ChatE
         }
         Some("result") => {
             let (text, cut) = clean(v.get("result").and_then(Value::as_str).unwrap_or(""), mask);
+            let (text, _) = split_replies(&text);
             let failed = v.get("is_error").and_then(Value::as_bool).unwrap_or(false)
                 || v.get("subtype").and_then(Value::as_str).is_some_and(|s| s != "success");
             out.push(ChatEvent {
@@ -2346,6 +2424,7 @@ pub fn event(kind: &str, text: Option<String>) -> ChatEvent {
         output_tokens: None,
         truncated: false,
         images: Vec::new(),
+        replies: Vec::new(),
     }
 }
 
@@ -2484,16 +2563,153 @@ pub const MAX_INBOX: usize = 5;
 pub struct Queued {
     pub id: i64,
     pub chat: String,
+    /// 主對話附上的使用者原文 ([`quoted`])
+    pub quote: Option<String>,
     pub text: String,
     /// 主對話以 `message_thread` 排入時為它的 Agent；使用者的為 `None`
     pub sender: Option<String>,
     pub created_ms: i64,
 }
 
+/// 主對話給 Thread 的一句：附上的使用者原文 ([`quoted`]) 與主對話自己寫的文字，至少有一個。
+/// 兩者分開存：主對話寫的文字不能冒充使用者說的
+#[derive(Debug, Clone, Copy)]
+pub struct Relay<'a> {
+    pub quote: Option<&'a str>,
+    pub text: &'a str,
+}
+
+impl<'a> From<&'a str> for Relay<'a> {
+    fn from(text: &'a str) -> Self {
+        Relay { quote: None, text }
+    }
+}
+
+impl<'a> From<&'a String> for Relay<'a> {
+    fn from(text: &'a String) -> Self {
+        text.as_str().into()
+    }
+}
+
+impl Relay<'_> {
+    /// 給使用者看的：原文在前
+    pub fn shown(&self) -> String {
+        match (self.quote, self.text) {
+            (None, t) => t.to_string(),
+            (Some(q), "") => q.to_string(),
+            (Some(q), t) => format!("{q}\n\n{t}"),
+        }
+    }
+}
+
+impl Queued {
+    pub fn relay(&self) -> Relay<'_> {
+        Relay {
+            quote: self.quote.as_deref(),
+            text: &self.text,
+        }
+    }
+}
+
+impl QueuedTurn {
+    pub fn relay(&self) -> Relay<'_> {
+        Relay {
+            quote: self.quote.as_deref(),
+            text: &self.text,
+        }
+    }
+}
+
+/// 每一行標 `> `：引用的內容不能假裝成其他部分
+pub fn quoted(s: &str) -> String {
+    marked("> ", s)
+}
+
+/// 每一行以 `mark` 開頭
+pub fn marked(mark: &str, s: &str) -> String {
+    s.lines().map(|l| format!("{mark}{l}")).collect::<Vec<_>>().join("\n")
+}
+
+/// 每段對話留著幾則使用者說的話，給 `quote` 用
+pub const MAX_SAID: i64 = 50;
+
 impl Store {
+    /// 記下使用者在這段對話說的話 (`text` 已清理)；`inbox`：排入時的 id
+    pub fn said_add(&self, chat: &str, text: &str, inbox: Option<i64>) -> Result<i64> {
+        self.immediate(|| {
+            self.conn
+                .execute(
+                    "INSERT INTO chat_said (chat, text, inbox) VALUES (?1, ?2, ?3)",
+                    params![chat, text, inbox],
+                )
+                .map_err(|e| self.db(e))?;
+            let id = self.conn.last_insert_rowid();
+            self.conn
+                .execute(
+                    "DELETE FROM chat_said WHERE chat = ?1 AND id NOT IN (
+                         SELECT id FROM chat_said WHERE chat = ?1 ORDER BY id DESC LIMIT ?2)",
+                    params![chat, MAX_SAID],
+                )
+                .map_err(|e| self.db(e))?;
+            Ok(id)
+        })
+    }
+
+    /// 沒有送出的一則不能引用
+    pub fn said_remove(&self, chat: &str, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM chat_said WHERE chat = ?1 AND id = ?2", params![chat, id])
+            .map(drop)
+            .map_err(|e| self.db(e))
+    }
+
+    /// 使用者在這段對話說的、以 `opening` 開頭的最近一則 (空白不分)：(id, 原文)
+    pub fn said_find(&self, chat: &str, opening: &str) -> Result<Option<(i64, String)>> {
+        let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let want = flat(opening);
+        if want.is_empty() {
+            return Ok(None);
+        }
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, text FROM chat_said WHERE chat = ?1 ORDER BY id DESC")
+            .map_err(|e| self.db(e))?;
+        let rows = stmt
+            .query_map([chat], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| self.db(e))?;
+        for row in rows {
+            let (id, text) = row.map_err(|e| self.db(e))?;
+            if flat(&text).starts_with(&want) {
+                return Ok(Some((id, text)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// 排入的一則不送了 (取消、停止)：也不能再引用
+    pub fn inbox_cancel(&self, chat: &str, id: i64) -> Result<bool> {
+        let gone = self.inbox_remove(chat, id)?;
+        if gone {
+            self.said_forget(chat, id)?;
+        }
+        Ok(gone)
+    }
+
+    /// 排入時 id 是 `inbox` 的一則沒有送出：不能引用
+    pub fn said_forget(&self, chat: &str, inbox: i64) -> Result<()> {
+        self.conn
+            .execute(
+                "DELETE FROM chat_said WHERE chat = ?1 AND inbox = ?2",
+                params![chat, inbox],
+            )
+            .map(drop)
+            .map_err(|e| self.db(e))
+    }
+
     /// 排入一則訊息 (Agent 做完目前這一步時交給它，來不及時回合結束後自動開始)；最多 [`MAX_INBOX`] 則。
     /// `sender`：主對話的 Agent，使用者的為 `None`
-    pub fn inbox_add(&self, chat: &str, text: &str, sender: Option<&str>) -> Result<i64> {
+    pub fn inbox_add<'a>(&self, chat: &str, said: impl Into<Relay<'a>>, sender: Option<&str>) -> Result<i64> {
+        let said = said.into();
         self.immediate(|| {
             let mine = |m: &&Queued| m.sender.is_some() == sender.is_some();
             if self.inbox(chat)?.iter().filter(mine).count() >= MAX_INBOX {
@@ -2503,11 +2719,16 @@ impl Store {
             }
             self.conn
                 .execute(
-                    "INSERT INTO chat_inbox (chat, text, created_ms, sender) VALUES (?1, ?2, ?3, ?4)",
-                    params![chat, text, time::now_ms(), sender],
+                    "INSERT INTO chat_inbox (chat, text, created_ms, sender, quote) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![chat, said.text, time::now_ms(), sender, said.quote],
                 )
                 .map_err(|e| self.db(e))?;
-            Ok(self.conn.last_insert_rowid())
+            let id = self.conn.last_insert_rowid();
+            // id 會重複使用：之前用這個 id 的那則已經送達
+            self.conn
+                .execute("UPDATE chat_said SET inbox = NULL WHERE inbox = ?1", [id])
+                .map_err(|e| self.db(e))?;
+            Ok(id)
         })
     }
 
@@ -2515,7 +2736,7 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(&format!(
-                "SELECT id, chat, text, created_ms, sender FROM chat_inbox {sql} ORDER BY id"
+                "SELECT id, chat, text, created_ms, sender, quote FROM chat_inbox {sql} ORDER BY id"
             ))
             .map_err(|e| self.db(e))?;
         let rows = stmt
@@ -2526,6 +2747,7 @@ impl Store {
                     text: r.get(2)?,
                     created_ms: r.get(3)?,
                     sender: r.get(4)?,
+                    quote: r.get(5)?,
                 })
             })
             .map_err(|e| self.db(e))?;
@@ -4074,6 +4296,52 @@ mod tests {
         );
         assert!(full.feed(&use_line("TaskCreate", "n1", r#"{"subject":"fresh"}"#), &no_mask));
         assert_eq!(steps(&full), [(None, "fresh", "pending")]);
+    }
+
+    #[test]
+    fn suggested_replies_are_taken_out_of_the_reply() {
+        let ok = |s: &str| split_replies(s);
+        let v = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            ok("要合併嗎？\n\n<replies>\n合併\n- 先不要\n</replies>\n"),
+            ("要合併嗎？".into(), v(&["合併", "先不要"]))
+        );
+        assert_eq!(ok("<replies>\nyes\n</replies>"), (String::new(), v(&["yes"])));
+        // 最多三個；重複、空白行、會變成指令的不收
+        assert_eq!(
+            ok("a\n<replies>\n\none\none\n/clear\n- /compact\ntwo\nthree\nfour\n</replies>").1,
+            ["one", "two", "three"]
+        );
+        // 不是在最後、沒有成行、沒有結尾、沒有可用的建議：照原文
+        for same in [
+            "plain",
+            "<replies>\nx\n</replies>\nmore",
+            "use `<replies>\nx\n</replies>",
+            "a\n<replies>x</replies>",
+            "a\n<replies>\nx",
+            "a\n</replies>",
+            "a\n<replies>\n</replies>",
+            "a\n<replies>\n/clear\n</replies>",
+            "```\n<replies>\nx\n</replies>\n```",
+        ] {
+            assert_eq!(ok(same), (same.to_string(), vec![]), "{same:?}");
+        }
+        let long = format!("a\n<replies>\n{}\n</replies>", "字".repeat(MAX_REPLY_CHARS + 1));
+        assert_eq!(ok(&long).0, long);
+        // 秘密與看不見的字元和其他文字一樣處理；回合的結果也移除區塊
+        let mask = |s: &str| s.replace("sekrit-token-123", "[secret]");
+        let line = |kind: &str| match kind {
+            "result" => {
+                serde_json::json!({"type": "result", "subtype": "success", "result": "ok?\n<replies>\nx\n</replies>"})
+            }
+            _ => serde_json::json!({"type": "assistant", "message": {"content": [
+                {"type": "text", "text": "ok?\n<replies>\nuse sekrit-token-123\na\u{202e}b\n</replies>"}]}}),
+        };
+        let e = &parse_line(&line("text").to_string(), &mask).unwrap()[0];
+        assert_eq!(e.text.as_deref(), Some("ok?"));
+        assert_eq!(e.replies, ["use [secret]", "a\u{FFFD}b"]);
+        let e = &parse_line(&line("result").to_string(), &mask).unwrap()[0];
+        assert_eq!((e.text.as_deref(), e.replies.len()), (Some("ok?"), 0));
     }
 
     #[test]

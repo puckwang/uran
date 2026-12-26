@@ -52,7 +52,7 @@ const taskId = (v: unknown): number | null => (typeof v === "number" && Number.i
 
 const PENDING: Record<string, (n: number, task: number | null) => { text: string; label: string | null; to: string }> = {
   // WebUI 沒有重建 image 的操作：到版本頁看建議與指令
-  image_stale: (n) => ({ text: `Playwright、Chromium 已安裝 ${n} 天`, label: "查看", to: "#/settings/version" }),
+  image_stale: (n) => ({ text: `系統套件或 Chromium 已安裝 ${n} 天`, label: "查看", to: "#/settings/version" }),
   claude_code_update: () => ({ text: "Claude Code 有新版本", label: "查看", to: "#/settings/version" }),
   uran_update: () => ({ text: "uran 有新版本", label: "查看", to: "#/settings/version" }),
   uran_restart: () => ({ text: "uran 已更新：重啟後才會換成新版", label: "套用", to: "#/system" }),
@@ -217,7 +217,7 @@ export function setDismissed(d: Dismissed, key: string, at: number | null): Dism
 }
 
 /** 列入「要注意的通知」的種類 (與 core 的 `ALERT_NOTICES` 相同) */
-const ALERT_KINDS: ReadonlySet<string> = new Set(["secret", "secret_pushed", "key_shape", "dispatch", "dispatch_dropped", "schedule", "flow", "wake", "tuned"]);
+const ALERT_KINDS: ReadonlySet<string> = new Set(["secret", "secret_pushed", "key_shape", "dispatch", "dispatch_dropped", "schedule", "flow", "wake", "tuned", "flow_edit"]);
 
 /**
  * 這一種還沒讀的通知 (最近的 `count` 則) 都看過了：待處理的項目不再列。`notices` 新的在前；

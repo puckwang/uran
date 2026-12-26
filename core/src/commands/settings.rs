@@ -216,7 +216,15 @@ const KEYS: &[&str] = &[
     "agent.decoys",
     "agent.decoy_locations",
     "updates.check",
+    "sca.enabled",
+    "sca.lookup",
+    "sca.min_age_days",
+    "sca.license_agpl",
+    "sca.license_gpl",
+    "sca.license_unknown",
+    "sca.private",
     "agent.prevent_sleep",
+    "agent.remote_control",
     "gitlab.enabled",
     "gitlab.url",
     "gitlab.trigger_users",
@@ -319,6 +327,7 @@ const KEYS: &[&str] = &[
     "web.self_wakes",
     "web.watch_wakes_per_day",
     "web.chat_images",
+    "web.suggest_replies",
 ];
 
 /// WebUI 能對一個鍵做什麼 (docs/web/README.md「設定」)。表外的鍵一律拒絕 (fail closed)。
@@ -358,7 +367,16 @@ const LEVELS: &[(&str, Level)] = &[
     ("agent.decoy_locations", Level::Direct),
     // 只讀公開的版本資訊，端點固定
     ("updates.check", Level::Direct),
+    ("sca.enabled", Level::Direct),
+    ("sca.lookup", Level::Direct),
+    ("sca.min_age_days", Level::Direct),
+    ("sca.license_agpl", Level::Direct),
+    ("sca.license_gpl", Level::Direct),
+    ("sca.license_unknown", Level::Direct),
+    ("sca.private", Level::Direct),
     ("agent.prevent_sleep", Level::Direct),
+    // 重新開啟是放寬 (--yes，WebUI 稽核記 loosening)
+    ("agent.remote_control", Level::Direct),
     ("gitlab.enabled", Level::Direct),
     // 改網址時 bot token 會送到新的主機：終端機確認，套用時刪除 token
     ("gitlab.url", Level::Confirm),
@@ -471,6 +489,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("web.self_wakes", Level::Direct),
     ("web.watch_wakes_per_day", Level::Direct),
     ("web.chat_images", Level::Direct),
+    ("web.suggest_replies", Level::Direct),
 ];
 
 /// 級別表的所有鍵
@@ -507,6 +526,36 @@ pub fn apply_web(cfg: &Config, key: &str, raw: Option<&str>) -> Result<Config> {
     apply_set(cfg, key, raw)
 }
 
+/// 一次套用多個鍵 (同 [`apply_web`])，回傳每個鍵與套用它之後的設定，依實際套用的順序。
+///
+/// 每一步的結果都要合格；要等其他鍵先套用才合格的 (例如 `github.enabled` 要先有 `app_id`) 往後排，結果與送來的順序無關。
+/// 排不下去時回最後一個的錯誤：`enabled` 在表單的最前面，真正填錯的在它之後。
+pub fn apply_web_all<'a>(cfg: &Config, changes: &[(&'a str, Option<String>)]) -> Result<Vec<(&'a str, Config)>> {
+    let mut steps: Vec<(&str, Config)> = Vec::with_capacity(changes.len());
+    let mut waiting: Vec<_> = changes.iter().collect();
+    while !waiting.is_empty() {
+        let before = waiting.len();
+        let mut last = None;
+        waiting.retain(|(key, raw)| {
+            let now = steps.last().map_or(cfg, |(_, c)| c);
+            match apply_web(now, key, raw.as_deref()) {
+                Ok(next) => {
+                    steps.push((*key, next));
+                    false
+                }
+                Err(e) => {
+                    last = Some(e);
+                    true
+                }
+            }
+        });
+        if let Some(e) = last.filter(|_| waiting.len() == before) {
+            return Err(e);
+        }
+    }
+    Ok(steps)
+}
+
 /// 鍵的目前值 (TOML)；未設定為 `None`。workspace 未設定時為實際使用的位置 (同 `uran config get`)。
 pub fn current_value(cfg: &Config, key: &str) -> Option<toml::Value> {
     if let Some(m) = crate::permits::group_mode(cfg, key) {
@@ -536,11 +585,15 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 | "telemetry"
                 | "state_labels"
                 | "static_scan"
+                | "lookup"
                 | "decoys"
                 | "comment_draft"
                 | "check"
                 | "reviewed_note"
                 | "prevent_sleep"
+                | "remote_control"
+                | "chat_images"
+                | "suggest_replies"
                 | "auto_restart"
         );
     Ok(match field {
@@ -579,7 +632,8 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
         | "extra_branch_prefixes"
         | "repos"
         | "owners"
-        | "exclude" => toml::Value::Array(list().map(|a| toml::Value::String(a.to_string())).collect()),
+        | "exclude"
+        | "private" => toml::Value::Array(list().map(|a| toml::Value::String(a.to_string())).collect()),
         "app_id" => toml::Value::Integer(
             Some(raw)
                 .filter(|r| (1..=12).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_digit()))
@@ -593,7 +647,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 .ok_or_else(|| Error::new(format!("{key} must be a port number (1024..=65535)")))?
                 .into(),
         ),
-        "image_max_age_days" | "npm_min_age_days" | "mirror_retention_days" => toml::Value::Integer(
+        "image_max_age_days" | "npm_min_age_days" | "min_age_days" | "mirror_retention_days" => toml::Value::Integer(
             Some(raw)
                 .filter(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()))
                 .and_then(|r| r.parse::<u32>().ok())
@@ -789,11 +843,13 @@ fn quota_resume_loosened(old: &Config, new: &Config) -> bool {
         .any(|(name, a)| old.agents.get(name).is_some_and(|o| o.quota_resume_loosens(a)))
 }
 
-/// Agent 開啟遠端控制 (`agents.<名稱>.remote`)；新增的 Agent 一併帶著也算
+/// 開啟遠端控制：總開關 (`agent.remote_control`)，或 Agent 的 `agents.<名稱>.remote` (新增的 Agent 一併帶著也算)
 fn remote_enabled(old: &Config, new: &Config) -> bool {
-    new.agents
-        .iter()
-        .any(|(name, a)| old.agents.get(name).map_or(a.remote, |o| o.remote_loosens(a)))
+    (new.agent.remote_control && !old.agent.remote_control)
+        || new
+            .agents
+            .iter()
+            .any(|(name, a)| old.agents.get(name).map_or(a.remote, |o| o.remote_loosens(a)))
 }
 
 /// Claude Code 的使用統計開啟 (使用資料送到 Anthropic)。
@@ -813,6 +869,7 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
         || audit_from_hook(old, new)
         || decoys_reduced(old, new)
         || environments_widened(old, new)
+        || sca_loosened(old, new)
         || web_opened(old, new)
         || web_session_longer(old, new)
         || git_loosened(old, new)
@@ -864,6 +921,22 @@ fn connector_loosened(o: &GitlabConfig, n: &GitlabConfig) -> bool {
             .any(|((_, new), (_, old))| *new == "auto" && old != "auto")
 }
 
+/// 套件檢查變少，或多送出套件名稱
+fn sca_loosened(old: &Config, new: &Config) -> bool {
+    let (o, n) = (&old.sca, &new.sca);
+    let rank = |m: &str| crate::config::LICENSE_MODES.iter().position(|x| *x == m);
+    (o.enabled && !n.enabled)
+        || (n.lookup && !o.lookup)
+        || n.min_age_days < o.min_age_days
+        || o.licenses()
+            .iter()
+            .zip(n.licenses())
+            .any(|((_, o), (_, n))| rank(n) < rank(o))
+        // 少一個：名稱會送出去；多一個：那些套件不再上網查
+        || o.private.iter().any(|p| !n.private.contains(p))
+        || n.private.iter().any(|p| !o.private.contains(p))
+}
+
 /// 誘餌檔關閉或位置變少 (agent 亂翻檔案時較不會被發現)。
 fn decoys_reduced(old: &Config, new: &Config) -> bool {
     let kept = new.agent.decoy_location_list();
@@ -895,6 +968,8 @@ pub(super) fn loosening_what(old: &Config, new: &Config) -> &'static str {
         "removes decoy files, so an agent that searches for credentials is less likely to be noticed"
     } else if audit_from_hook(old, new) {
         "audits tools and prompts from a hook instead of OpenTelemetry (denials are recorded only with the next prompt)"
+    } else if sca_loosened(old, new) {
+        "reports less about dependencies, or sends more package names to registries and deps.dev"
     } else if web_session_longer(old, new) {
         "keeps WebUI logins valid or unattended chat turns running for longer"
     } else if quota_resume_loosened(old, new) {
@@ -1164,10 +1239,15 @@ pub(super) fn set_effect(key: &str) -> &'static str {
             "saved; the core daemon applies it within 20 s (or when `uran start` starts it)"
         }
         "agent.prevent_sleep" => "saved; the core daemon applies it within 10 s (macOS only)",
+        "agent.remote_control" => "saved; the core daemon applies it within 5 s",
         "agent.telemetry" => "saved; applies to the next session",
+        "sca.enabled" => "saved; applies on the next `uran start`",
+        k if k.starts_with("sca.") => "saved; applies to the next check",
         "auto_restart" => "saved; the core daemon checks it every 10 s",
         "agent.image_max_age_days" | "updates.check" => "saved; applies to the next check",
-        "web.chat_minutes" | "web.background_minutes" | "web.chat_images" => "saved; applies to the next turn",
+        "web.chat_minutes" | "web.background_minutes" | "web.chat_images" | "web.suggest_replies" => {
+            "saved; applies to the next turn"
+        }
         k if k.starts_with("permissions.") => {
             "saved; applies when the agent container is recreated (the next `uran start` with no session open)"
         }
@@ -1471,6 +1551,34 @@ mod tests {
         assert!(loosening(&cfg, &notify) && !loosening(&notify, &cfg));
         for bad in ["Notify", "off", "allow", "", " block"] {
             assert!(apply_set(&cfg, "gitlab.push_key_shapes", Some(bad)).is_err(), "{bad:?}");
+        }
+        // 套件檢查：少檢查、多送出名稱是放寬；其他方向不是
+        for (key, loose, strict) in [
+            ("sca.enabled", "false", "true"),
+            ("sca.lookup", "true", "false"),
+            ("sca.min_age_days", "3", "7"),
+            ("sca.license_agpl", "warn", "ask"),
+            ("sca.license_gpl", "off", "warn"),
+        ] {
+            let (loose, strict) = (
+                apply_set(&cfg, key, Some(loose)).unwrap(),
+                apply_set(&cfg, key, Some(strict)).unwrap(),
+            );
+            assert!(loosening(&strict, &loose) && !loosening(&loose, &strict), "{key}");
+        }
+        // 私有套件：少一個會送出名稱，多一個就不再查它
+        let private = |v: &str| apply_set(&cfg, "sca.private", Some(v)).unwrap();
+        assert!(loosening(&private("@a/*,b"), &private("@a/*")) && loosening(&private("@a/*"), &private("@a/*,*")));
+        assert!(!loosening(&private("@a/*,b"), &private("b,@a/*")));
+        for (key, bad) in [
+            ("sca.license_agpl", "deny"),
+            ("sca.license_agpl", "Warn"),
+            ("sca.min_age_days", "366"),
+            ("sca.private", "a b"),
+            ("sca.private", "https://x"),
+            ("sca.enabled", "on"),
+        ] {
+            assert!(apply_set(&cfg, key, Some(bad)).is_err(), "{key} {bad}");
         }
         // 自動靜態掃描：預設開，關閉是放寬
         for key in ["gitlab.static_scan", "github.static_scan"] {
@@ -2056,6 +2164,28 @@ mod tests {
         }
     }
 
+    /// agent.remote_control：預設開啟；重新開啟 (含 unset) 是放寬，關閉不是
+    #[test]
+    fn turning_remote_control_back_on_is_a_loosening() {
+        let cfg = Config::default();
+        assert!(cfg.agent.remote_control);
+        let off = apply_set(&cfg, "agent.remote_control", Some("false")).unwrap();
+        assert!(!off.agent.remote_control && !loosening(&cfg, &off));
+        for back in [
+            apply_set(&off, "agent.remote_control", Some("true")).unwrap(),
+            apply_set(&off, "agent.remote_control", None).unwrap(),
+        ] {
+            assert!(back.agent.remote_control && loosening(&off, &back));
+        }
+        for bad in ["1", "True", " true", "on", ""] {
+            assert!(apply_set(&cfg, "agent.remote_control", Some(bad)).is_err(), "{bad:?}");
+        }
+        let quiet = apply_set(&cfg, "web.suggest_replies", Some("false")).unwrap();
+        assert!(!quiet.web.suggest_replies && !loosening(&cfg, &quiet) && !loosening(&quiet, &cfg));
+        let no_images = apply_set(&cfg, "web.chat_images", Some("false")).unwrap();
+        assert!(!no_images.web.chat_images);
+    }
+
     /// agent.prevent_sleep：預設開啟；開關都不是放寬；只接受 true、false
     #[test]
     fn prevent_sleep_is_a_plain_switch() {
@@ -2182,6 +2312,50 @@ mod tests {
         ] {
             assert!(apply_set(&cfg, "agent.apt_packages", Some(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn web_changes_apply_in_any_order() {
+        let cfg = Config::default();
+        let all = |changes: &[(&'static str, &str)]| {
+            let c: Vec<_> = changes.iter().map(|(k, v)| (*k, Some((*v).to_string()))).collect();
+            super::apply_web_all(&cfg, &c)
+        };
+        let github = [
+            ("github.enabled", "true"),
+            ("github.app_id", "12345"),
+            ("github.repos", "acme/app"),
+        ];
+        let steps = all(&github).unwrap();
+        let on = &steps.last().unwrap().1;
+        assert!(on.github.enabled && on.github.app_id == 12345 && on.github.repos == ["acme/app"]);
+        // 每一步都合格，每個鍵只出現一次；啟用仍算放寬
+        assert_eq!(
+            steps.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+            ["github.app_id", "github.repos", "github.enabled"]
+        );
+        assert!(steps.iter().all(|(_, c)| c.check().is_ok()));
+        assert!(loosening(&steps[1].1, on));
+        let gitlab = [
+            ("gitlab.enabled", "true"),
+            ("gitlab.url", "https://gitlab.example.com"),
+            ("gitlab.bot_username", "uran-bot"),
+            ("gitlab.projects", "acme/app"),
+        ];
+        assert!(all(&gitlab).unwrap().last().unwrap().1.gitlab.enabled);
+        // 停用 Push 與開 PR：不論先後
+        let deny = [("github.allow.push", "false"), ("github.allow.create_pr", "false")];
+        assert!(!all(&deny).unwrap().last().unwrap().1.github.allow.push);
+
+        // 真的沒填、填錯的仍拒絕，錯誤指向該改的欄位
+        let err = |c: &[(&'static str, &str)]| all(c).unwrap_err().0;
+        assert_eq!(err(&github[..1]), "github: app_id is required when enabled");
+        assert_eq!(err(&github[..2]), "github: set github.repos or github.owners");
+        let bad = [github[0], github[1], ("github.repos", "https://github.com/acme/app")];
+        assert!(err(&bad).starts_with("github: repos must be owner/repo"));
+        // 唯讀、不認得的鍵不因排序而放行
+        assert!(err(&[github[1], ("network.allow", "evil.example")]).contains("unknown key"));
+        assert!(all(&[]).unwrap().is_empty());
     }
 
     #[test]

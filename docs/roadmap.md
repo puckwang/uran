@@ -62,14 +62,13 @@
     - 限制：certificate pinning 的工具在攔截的網域會失效
 - **API gateway**：Envoy 依 method 與路徑放行，token 不交給 agent
 - **review 的逐筆判定**：`checkout` MR 時的 `SINKS.md` 有位置沒判定時，拒絕 `review`
+- **套件檢查**：checkout GitHub 的 PR 時檢查；Go、Maven 等其他生態系
 - **taint 分析**：Opengrep 追蹤使用者輸入到 `uran-sinks` 的類別
     - 規則來源與授權確定後再做
-- **osv-scanner**：CI 從 github.com 下載固定版本並驗證 sha256
-    - 補上 GHSA 與 OSV MAL 資料
 - `uran tool`：登記單一 binary 工具
     - 建置 agent image 時以 https 下載並驗證 SHA-256，不符時建置失敗
     - 風險：信任只來自使用者提供的雜湊
-- **自訂 image**：使用者提供 `Containerfile`、換 base 為 Debian 或 Ubuntu、加安裝指令、不含 Playwright 的 Alpine
+- **自訂 image**：使用者提供 `Containerfile`、換 base 為 Debian 或 Ubuntu、加安裝指令、Alpine
 - **分發**：Homebrew、預建 image 並驗證簽章
 - **套件學習模式的相依分組**：審查時依相依關係分組，Portia 要記錄每個版本的相依清單
 - **PyPI lock 檔的網址**：lock 檔保留上游網址，在 uran 以外也能用

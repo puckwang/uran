@@ -134,10 +134,20 @@ pub enum Command {
         #[command(subcommand)]
         cmd: ScheduleCmd,
     },
+    /// 流程：幾個 agent 的分工，列出、查看、執行與停止 (新增與修改在 WebUI)
+    Flow {
+        #[command(subcommand)]
+        cmd: FlowCmd,
+    },
     /// 待確認：agent 先做的決定，列出、同意、改成別的作法
     Confirmations {
         #[command(subcommand)]
         cmd: ConfirmCmd,
+    },
+    /// 自我改善：回合中的狀況與核准的檢討，列出、匯出
+    Improve {
+        #[command(subcommand)]
+        cmd: ImproveCmd,
     },
     /// agent 登記的 repo (push 的依據)：列出與刪除登記
     Repo {
@@ -355,6 +365,43 @@ pub enum ScheduleCmd {
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum ImproveCmd {
+    /// 列出最近的狀況 (次數多的在前) 與核准的檢討
+    List {
+        #[arg(long, default_value_t = 7, value_parser = clap::value_parser!(u32).range(1..=30))]
+        days: u32,
+    },
+    /// 匯出 JSON 到標準輸出：只有狀況的種類、次數與用量，不含名稱、路徑與對話
+    Export {
+        #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..=30))]
+        days: u32,
+        /// 附上這則檢討的文字 (`uran improve list` 的編號，可重複)
+        #[arg(long = "lesson")]
+        lessons: Vec<i64>,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum FlowCmd {
+    /// 列出流程，與還沒結束和最近的執行
+    List,
+    /// 流程的步驟與連線
+    Show {
+        /// 流程的 id 或名稱
+        flow: String,
+    },
+    /// 執行一次 (例：uran flow run 標準開發 "登入逾時改成 30 分鐘")
+    Run {
+        /// 流程的 id 或名稱
+        flow: String,
+        /// 任務
+        text: String,
+    },
+    /// 停止一次執行 (id 見 uran flow list)；在 WebUI 可以繼續
+    Stop { run: i64 },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
 pub enum ConfirmCmd {
     /// 列出還沒回答的
     List {
@@ -456,7 +503,7 @@ pub enum EnvComponentsCmd {
         #[arg(long)]
         check: bool,
     },
-    /// 加入 node、python、rust、dotnet 的版本 (例如 node@26 dotnet@10.0)；同一種的第一個是預設版本
+    /// 加入 node、python、rust、dotnet、playwright 的版本 (例如 node@26 playwright@1)；同一種的第一個是預設版本
     Add {
         #[arg(required = true)]
         components: Vec<String>,
@@ -891,7 +938,7 @@ impl LogSource {
             }
             _ => Err(format!(
                 "unknown log source {s:?}: daemon, tasks, a service (egress, portia, audit, telemetry, miranda, oberon, \
-                 egress-oberon, oberon-github, egress-github, titania, agent, db) or agent-env-<environment>"
+                 egress-oberon, oberon-github, egress-github, cressida, egress-cressida, titania, agent, db) or agent-env-<environment>"
             )),
         }
     }
@@ -949,6 +996,10 @@ pub enum Service {
     OberonGithub,
     /// oberon-github 專用的 egress (只放行 github.com 與 api.github.com)
     EgressGithub,
+    /// 套件檢查 (sca.enabled 時)
+    Cressida,
+    /// cressida 專用的 egress (固定的白名單)
+    EgressCressida,
     /// agent 容器
     Agent,
     /// WebUI (web.enabled 時)
@@ -978,6 +1029,8 @@ impl Service {
             Service::EgressOberon => "egress-oberon",
             Service::OberonGithub => "oberon-github",
             Service::EgressGithub => "egress-github",
+            Service::Cressida => "cressida",
+            Service::EgressCressida => "egress-cressida",
             Service::Agent => "agent",
             Service::Titania => "titania",
         }

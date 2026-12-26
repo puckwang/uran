@@ -76,6 +76,7 @@
     - force push 的核准綁定新的 commit 與被覆蓋的 commit
     - 不是 uran 建立的既有分支與別人開的 MR 的來源分支：oberon 回報 `foreign`，依 [`gitlab.push_foreign`](configuration.md) 核准 (預設，每次)、直接推或拒絕
 - **create_mr**：專案有 `uran-agent` label 時加上
+    - 省略描述時 core 先以 `branch_commits` 讀分支比目標分支多的 commit 訊息 (不含作者)，範圍與開關同 `create_mr`
 - **WebUI**：[GitLab 頁](../web/gitlab.md)的讀寫同樣經 core 交給 oberon，以 bot 身分發出
     - 範圍同 agent，core 與 oberon 各檢查一次；不受 `gitlab.allow.*` 限制 (那是 agent 的開關)
     - merge 只開放給 WebUI：oberon 只在 core 帶來的 `sha` 等於 MR HEAD、`detailed_merge_status` 為 `mergeable` 時送出

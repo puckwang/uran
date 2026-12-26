@@ -52,6 +52,14 @@ export function ago(s: number): string {
   return `${Math.floor(s / 86400)} 天前`;
 }
 
+/** 執行多久：`n 秒`、`n 分`、`n 小時`、`n 天` */
+export function lasted(s: number): string {
+  if (s < 60) return `${Math.floor(s)} 秒`;
+  if (s < 3600) return `${Math.floor(s / 60)} 分`;
+  if (s < 86400) return `${Math.floor(s / 3600)} 小時`;
+  return `${Math.floor(s / 86400)} 天`;
+}
+
 /** 相對時間只用在 24 小時內 */
 export const RECENT_S = 86400;
 

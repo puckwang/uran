@@ -686,7 +686,7 @@ pub struct TermsView {
 pub struct PendingItem {
     pub kind: String,
     pub count: u64,
-    /// 發生的時間 (epoch 毫秒；Playwright 的安裝時間、第一次看到新版的時間、最新提案的建立時間、學習模式結束的時間、最新的鎖住時間、最早的提問時間)；沒有時為 null
+    /// 發生的時間 (epoch 毫秒；系統套件或 Playwright 元件的安裝時間、第一次看到新版的時間、最新提案的建立時間、學習模式結束的時間、最新的鎖住時間、最早的提問時間)；沒有時為 null
     #[serde(default)]
     pub at_ms: Option<u64>,
     /// `questions`：最早的提問所屬的任務；`drafts`：最早的 draft 所屬的任務 (其他種類省略)

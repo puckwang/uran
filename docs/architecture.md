@@ -36,6 +36,7 @@ flowchart LR
     OB["oberon<br/>選用"]
     OBG["oberon-github<br/>選用"]
     GF["github-fetch<br/>一次性"]
+    CR["cressida<br/>套件檢查"]
   end
   subgraph GATE["把關"]
     EG["egress<br/>Environment 的網域與 host:port 白名單"]
@@ -43,10 +44,11 @@ flowchart LR
     EGO["egress-oberon<br/>只有 GitLab host"]
     EGG["egress-github<br/>github.com、api.github.com"]
     EGF["egress-github-fetch<br/>只有 github.com"]
+    EGC["egress-cressida<br/>套件 registry、deps.dev、OSV"]
   end
   subgraph EXT["外部"]
     WEB["api.anthropic.com<br/>白名單網站"]
-    REG["npm、NuGet、PyPI"]
+    REG["npm、NuGet、PyPI<br/>deps.dev、OSV"]
     GL["GitLab"]
     GH["GitHub"]
   end
@@ -57,6 +59,7 @@ flowchart LR
   OB --> EGO --> GL
   OBG --> EGG --> GH
   GF --> EGF --> GH
+  CR --> EGC --> REG
   EG -- "access log" --> AUD
   EGO -- "access log" --> AUD
   EGG -- "access log" --> AUD
@@ -150,6 +153,7 @@ flowchart LR
 | | | 只有設定了 SSH 金鑰的 Environment 才有 |
 | env-store、env-tags | agent image 的 `/opt/uran/env` | 一次性容器：寫入[環境元件](#環境元件)、查詢官方 image 的版本 |
 | portia | [`moons/portia`](../moons/portia) | npm、NuGet、PyPI 套件白名單與稽核 |
+| cressida | [`moons/cressida`](../moons/cressida) | [套件檢查](packages.md)：漏洞、授權、來源；`sca.enabled` 關閉時沒有 |
 | telemetry、audit、audit-report | [`moons/prospero`](../moons/prospero) | 稽核接收、保存 90 天、報表 |
 
 ## 名詞
@@ -225,6 +229,7 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
     - [排程](web/schedules.md)：core daemon 到時間開始新對話 (定期排程) 或在原本的對話開喚醒回合 (稍後喚醒、盯的 MR 有變動)；等待期間沒有程序在執行
     - [流程](web/flows.md)：core daemon 依你畫的步驟與連線開始每一步的對話，收齊結果後選下一步；步驟之間沒有程序在執行
     - [待確認](web/confirmations.md)：回合中以 `confirm_later` 記到 `tasks.db`；你的「改成…」由 core daemon 送回原對話開新回合
+    - [自我改善](improve.md)：core daemon 由回合的輸出記下失敗與用量的狀況，不順時請 Agent 提出檢討；你核准後寫進 `~/.uran/agents/<名稱>/lessons.md`，由 `SessionStart` hook 載入新的 session
     - 每段 Thread 都有一個任務 (MR、Issue 或自訂)：core 在開始 Thread 前建立 (MR、Issue 經 oberon 讀取並檢查範圍與信任)，由 Thread claim；Thread 封存時結束。Thread 在層數上限內可以再開 Thread
     - 每個 Agent 的[工作模式](web/modes.md) (對話、指揮、任務佇列) 決定它能不能開 Thread、從佇列接單；miranda 的 tool 清單向 core 問模式
     - 工作目錄是 `/workspace/<名稱>`
@@ -247,7 +252,7 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
     - 依賴的服務都在執行時，只建立這個 Environment 的容器，不重建其他服務
 - **其他服務的重建** (`uran start`、`uran agent`)：只重建設定改變的服務，開關 db 或 connector 時不動其他的；miranda 只在 uran 的版本改變時重建
     - 只換了版本而仍有回合執行中時，服務與 core daemon 都沿用舊版，回合結束後再執行 `uran start`，或在 WebUI [套用並重啟](web/README.md#重啟)才換
-- **Claude Code、Playwright 版本**：不鎖定，建置時經 npm registry 安裝 `latest`，見 [CLI](cli/README.md#uran-start---rebuild-與-claude-code-版本)
+- **Claude Code 版本**：不鎖定，建置時經 npm registry 安裝 `latest`，見 [CLI](cli/README.md#uran-start---rebuild-與-claude-code-版本)
     - 版本字串只接受完整的 `latest` 或 x.y.z
     - Claude Code 裝在費時的步驟之後，`uran update claude` 只重跑它與之後的步驟，見 [CLI](cli/README.md#uran-update)
 - **新版的檢查**：core daemon 每天查一次，只通知，`updates.check` 可關閉
@@ -257,8 +262,6 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
 - **建置時的安裝腳本**：`npm install --ignore-scripts`：套件的 lifecycle script 不在建置時以 root 執行
     - Claude Code 的原生 binary 由 uran 的建置腳本複製到定位
     - 只複製對應平台、版本相符、不是 symlink 的 binary
-    - Chromium 由 `playwright install` 從 `cdn.playwright.dev` 下載，備援 `playwright.download.prss.microsoft.com`
-    - 只在建置時連線
 - **額外 Ubuntu 套件**：`agent.apt_packages` 在建置時從 Ubuntu 官方套件庫安裝
     - 不經 egress，來源與簽章驗證不變
     - 規則與風險見 [configuration.md](configuration.md#agentapt_packages)
@@ -274,7 +277,7 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
     - Portia 只拿到自己的憑證與私鑰
     - agent 只拿到 CA 的公開憑證 `/etc/uran/ca`
     - 沒有 `PIP_TRUSTED_HOST` 等不驗證憑證的例外
-- **npm 冷卻期**：Claude Code、Playwright、其 npm 相依與 Chromium 只裝發佈夠久的版本
+- **npm 冷卻期**：Claude Code 與其 npm 相依只裝發佈夠久的版本
     - 天數是 `agent.npm_min_age_days`，預設 3 天
     - 用來避開剛發佈、尚未被發現的惡意版本
     - 安全修補也延後同樣天數
@@ -283,7 +286,7 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
 
 ### 環境元件
 
-每個 Environment 可以選 Node.js、Python、Rust、.NET SDK 的版本 (可多個)。檔案取自各語言的官方 container image，不重建 agent image，執行中的 session 立即可用。
+每個 Environment 可以選 Node.js、Python、Rust、.NET SDK 與 Playwright 的 Chromium 的版本 (可多個)。image 只內建 Node.js 與 Python，其他要加入才有。檔案取自官方 container image，不重建 agent image，執行中的 session 立即可用。
 
 ```mermaid
 flowchart LR
@@ -291,7 +294,7 @@ flowchart LR
     CORE["uran"]
     ENG["容器引擎"]
   end
-  OFF["官方 image<br/>node、python、rust、dotnet/sdk"]
+  OFF["官方 image<br/>node、python、rust、dotnet/sdk、playwright"]
   ST["env-store<br/>一次性、無網路"]
   VOL[("env-components volume")]
   AG["agent 容器"]
@@ -303,16 +306,23 @@ flowchart LR
   VOL -. "4. /opt/env 唯讀" .-> AG
 ```
 
-- **來源**：`docker.io/library/node`、`python`、`rust` 的 `bookworm-slim` 版，與 `mcr.microsoft.com/dotnet/sdk`
+- **來源**：`docker.io/library/node`、`python`、`rust` 的 `bookworm-slim` 版，與 `mcr.microsoft.com/dotnet/sdk`、`mcr.microsoft.com/playwright` 的 `noble` 版
     - pull 後只用解析到的 digest；digest、完整版本與時間記在 `state/env-components.toml` 與主機稽核 `env_component_install`
     - image 建立未滿 3 天時拒絕，`--allow-recent` 或 WebUI 勾選後放行
-    - 只有更新時才換成新的 digest，uran 不自動更新
+    - 只有更新 (`--rebuild` 時含 Playwright) 才換成新的 digest，uran 不自動更新
     - pull 前主機沒有的 image，用完即移除
 - **Rust**：官方 image 沒有 clippy、rustfmt，所以在它的容器內執行 `rustup component add` 補裝
     - 這是唯一會執行官方 image 內程式的步驟：非 root、沒有掛載與 capability，只經 `egress-components` 連 `static.rust-lang.org`
+- **Playwright**：只取 Chromium、headless shell、ffmpeg，與 Chromium 用到的函式庫和字型；Firefox、WebKit 不取。官方 image 下載約 1 GB，留下約 850 MB
+    - `playwright@1`、`playwright@1.66` 選涵蓋的最新版；最新的建立未滿 3 天時用前一個
+    - 瀏覽器在 `/opt/env/e/<slot>/browsers` (`PLAYWRIGHT_BROWSERS_PATH`)。每版 Playwright 只認自己的 Chromium，所以元件要與專案的 `playwright` 套件同版本；可以同時裝多版
+    - 函式庫與字型由 `chromium-view.sh` 在啟動時指定，只給瀏覽器用
+    - 官方 image 沒有 npm 套件：`playwright` 指令以 `npx` 執行同版本的套件，經 Portia 安裝
+- **補裝**：設定裡有、還沒安裝的元件由 core daemon 在背景安裝，失敗時一小時後再試，原因顯示在環境頁。官方目前的 image 建立未滿 3 天時，用它涵蓋的前一個完整版本
+    - `uran start --rebuild` 也更新 Playwright，因為舊的 Chromium 有已知漏洞；已是最新的不重新下載
 - **共用**：相同的 `<種類>@<版本>` 只存一份，更新時所有使用它的 Environment 一起變
     - 沒有 Environment 使用的版本，在沒有 session 與程式使用時清除
-    - volume 被刪除時，下次建立 agent 容器會警告，以 `uran env components <名稱> update --yes` 重新安裝
+    - volume 被刪除時，下次建立 agent 容器會警告，要立刻重新安裝時用 `uran env components <名稱> update --yes`
 - **選用版本**：`/opt/env/e/<slot>/bin` 在 PATH 中排在 uran 的指令與 agent 自己安裝的之後、image 內建的之前
     - 從目前目錄往上找 `.nvmrc`、`.node-version`、`.python-version`、`rust-toolchain.toml`、`rust-toolchain`，選清單中符合的版本 (`26` 符合 `26.3.0`)
     - 版本檔只接受數字與 `.`；其他寫法 (`lts/*`、`stable`) 視為沒有指定，用清單中同種的第一個
@@ -447,11 +457,11 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
         - 固定 IP 以外從 `10.231.0.128/25` 動態分配
     - 對外：無，internal
 - `outbound`
-    - 成員：egress、portia、egress-oberon、egress-github、egress-github-fetch、egress-components
+    - 成員：egress、portia、egress-oberon、egress-github、egress-github-fetch、egress-cressida、egress-components
     - 對外：有
         - portia 另連到使用者以 `uran package upstream add` 設定的私有 registry，可在區域網路
 - `audit`
-    - 成員：egress、egress-oberon、egress-github、egress-github-fetch、egress-components、audit
+    - 成員：egress、egress-oberon、egress-github、egress-github-fetch、egress-cressida、egress-components、audit
     - 對外：無，internal
 - `oberon-net`
     - 成員：oberon、egress-oberon
@@ -462,6 +472,9 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
 - `github-fetch-net`
     - 成員：github-fetch、egress-github-fetch，只在 `uran claude add github:…` 時
     - 對外：無，internal
+- `cressida-net`
+    - 成員：cressida、egress-cressida，`sca.enabled` 關閉時沒有
+    - 對外：無，internal；egress-cressida 的白名單固定為 `osv-vulnerabilities.storage.googleapis.com`、`api.deps.dev`、`registry.npmjs.org`、`pypi.org`、`api.nuget.org`
 - `components-net`
     - 成員：env-tags (查版本)、env-rust (補裝 Rust 元件)、egress-components，都是一次性的
     - 對外：無，internal；egress-components 的白名單固定為 `registry-1.docker.io`、`auth.docker.io`、`mcr.microsoft.com`、`static.rust-lang.org`

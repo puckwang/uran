@@ -12,7 +12,7 @@
 ├── state/                   Task List tasks.db (0600)、session、daemon 的 log、主機稽核 audit/ 等狀態
 ├── agent/home/              agent 的 home (agent 可寫)
 ├── agent/claude/            agent 的 ~/.claude (agent 可寫：對話紀錄、登入狀態)
-├── agents/<名稱>/           Agent 的 Tool 權限 (agent 唯讀)
+├── agents/<名稱>/           Agent 的 Tool 權限、已核准的檢討 (agent 唯讀)
 ├── environments/<名稱>/     Environment 的 CLAUDE.md 與 settings.json
 ├── claude/                  全域的 Claude 設定 (agent 唯讀)
 ├── handoff/                 Agent 之間交接的檔案 (`<id>/`，只有 core 寫入，agent 唯讀，7 天後刪除)
@@ -101,6 +101,7 @@
 | GitHub 白名單：固定只有 `github.com`、`api.github.com` | egress-github |
 | github-fetch 的白名單：固定只有 `github.com` | egress-github-fetch |
 | 官方 image 的 registry 與 Rust 元件的白名單：固定 | egress-components |
+| [套件檢查](packages.md)的白名單：固定 | egress-cressida |
 | 套件白名單、私有 registry 的憑證與 CA | 只有 portia，唯讀 |
 | managed 設定、規則、hook、Portia 的 CA 公開憑證 | agent，唯讀 |
 | workspace 根目錄的 `CLAUDE.md`、`CLAUDE.local.md`、`.claude` | agent，以唯讀空檔佔住 |
@@ -113,6 +114,7 @@
 | `uran_db-data` | db |
 | `uran_portia-audit` | portia、audit-report (唯讀) |
 | `uran_env-components`：[環境元件](architecture.md#環境元件) | env-store、agent 的 `/opt/env` (唯讀) |
+| `uran_cressida-data`：漏洞資料，刪除後重新下載 | cressida |
 | `uran_audit-egress` | audit、audit-report (唯讀) |
 | `uran_audit-claude` | telemetry、audit-report (唯讀) |
 
@@ -143,13 +145,17 @@
 - **套用**：清單、憑證或 CA 改變時重建 portia
 - **連線**：只有 portia 連到私有 registry，不經 egress，agent 的白名單不變
 
+## sca
+
+[套件檢查](packages.md)的設定見 [packages.md](packages.md#設定)。`sca.enabled` 變更後要重新啟動，其他的下一次檢查就生效。
+
 ## agent 容器
 
 - `agent.memory`、`agent.cpus` (預設 `8g`、`4`)：`agent.memory` 需單位 (`k`、`m`、`g`)，至少 `512m`；`agent.cpus` 超過可用的 CPU 數時自動調降並警告
     - 下次 `uran start` 重建 agent 容器後生效，不中斷執行中的回合
 - `agent.git_user_name`、`agent.git_user_email` (預設 `Claude Agent`、`claude-agent@localhost`)：同上
 - `agent.image_max_age_days` (預設 `7`)：0..365，`0` 不提醒
-    - image 的 Playwright、Chromium 安裝超過這個天數時提醒 `uran start --rebuild` ([CLI](cli/README.md#uran-start---rebuild-與-claude-code-版本))
+    - image 的系統套件或使用中的 Playwright 元件安裝超過這個天數時提醒 `uran start --rebuild` ([CLI](cli/README.md#uran-start---rebuild-與-claude-code-版本))
     - `uran update claude` 不重裝它們，天數繼續計算
 - `agent.apt_packages` (預設 空)：agent image 額外安裝的 Ubuntu 套件，見[下方](#agentapt_packages)
 - `agent.telemetry` (預設 `false`)：使用統計關閉
@@ -174,9 +180,10 @@
     - 移除位置是放寬，要 `--yes`，daemon 20 秒內套用
     - 手動改成不合法的值時用全部
 - `agent.prevent_sleep` (預設 `true`)：Agent 工作時阻止 Mac 閒置休眠，結束約 2 分鐘後恢復 (`uran agent` 的終端機開著時約 30 分鐘沒有動作後)，見[工作中不休眠](#工作中不休眠)
+- `agent.remote_control` (預設 `true`)：[遠端控制](cli/agents.md#remote-control)的總開關。關閉時所有 Agent 都不能用，進行中的 (含終端機的 `--remote`) 約 5 秒內停止；各 Agent 的設定保留，再打開就恢復 (要 `--yes`)
 - `agent.lsp` (預設 空)：開 session 時載入的 LSP 語言，見[下方](#agentlsp)與 [code-analysis.md](code-analysis.md#lsp)
 - `agent.npm_min_age_days` (預設 `3`)：0..365
-    - 建置 image 時 Claude Code、Playwright 與其相依、Chromium 只用發佈超過這個天數的版本
+    - 建置 image 時 Claude Code 與其相依只用發佈超過這個天數的版本
     - 縮短或設為 `0` 要 `--yes`，`0` 是不冷卻
     - 下次 `uran start` 重建 image
 
@@ -184,7 +191,7 @@
 
 - **身分**：以 `~/.uran/agent/home` 擁有者的 uid、gid 執行，擁有者是 root 時拒絕啟動
     - `cap_drop: ALL`、`no-new-privileges`、`pids_limit`、`agent.memory`、`agent.cpus`
-- **image**：Claude Code 與 Playwright 用 `latest`，見 [architecture.md](architecture.md#agent-容器)
+- **image**：Claude Code 用 `latest`，見 [architecture.md](architecture.md#agent-容器)
 - **掛載**：可寫：workspace、agent home、`~/.claude`，其餘唯讀
 - **套件**：npm、PyPI、NuGet 指向 Portia，不跑 install script
     - 沒有私有 npm 上游時，`package-lock.json` 的 `resolved` 保留 `registry.npmjs.org`，下載仍經 Portia
@@ -247,6 +254,7 @@
 
 - **值**：全小寫的 `typescript`、`python`、`csharp` 的子集合
 - `--yes`：加入 `csharp` 時要，它會執行 repo 的程式 ([風險](security.md#已知風險))
+- `csharp` 另外需要 .NET 10 的[環境元件](architecture.md#環境元件)
     - 其他語言與移除不需要
 - **套用**：下次 `uran start` 或 `uran agent` 重建 agent image 與容器，只安裝設定的語言
     - 有 session 時沿用舊容器並警告
@@ -332,7 +340,8 @@ flowchart LR
     | `peers` | 布林 | `false` | 同一棵樹的 Thread 可以[互傳訊息](web/threads.md#互傳訊息) |
 
 - `confirm_later` (省略為 `true`)：可以把先做的決定記成[待確認](web/confirmations.md)；`false` 時 tool 不列出，已記下的仍可處理。在 WebUI 的 Agent 頁改，下一個回合生效，兩個方向都不算放寬
-- `icon` (預設 無)：WebUI 頭像的圖示，`bot`、`term`、`branch`、`shield`、`doc`、`globe`、`wand`、`chart`、`server`、`key`、`star`、`bolt`、`bug`、`rocket`、`book`、`eye`、`chat`、`home`、`box`、`sun`、`moon`、`tool`、`flow`、`diamond`、`heart`、`flame`、`leaf`、`tree`、`mountain`、`cloud`、`umbrella`、`planet`、`cat`、`paw`、`fish`、`feather`、`ghost`、`smile`、`crown`、`gift`、`cup`、`music`、`headphones`、`gamepad`、`puzzle`、`palette`、`camera`、`bulb`、`flask`、`target`、`compass`、`map`、`anchor`、`flag`、`mail`、`plane` 之一；無為名稱的第一個字
+- `retro` (省略為 `true`)：不順的回合後請 Agent 提出[檢討](improve.md#檢討)；`false` 時不請、tool 不列出，已核准的仍會載入。在 WebUI 的 Agent 頁改，下一個回合生效，兩個方向都不算放寬
+- `icon` (預設 無)：WebUI 頭像的圖示，`bot`、`term`、`branch`、`shield`、`doc`、`globe`、`wand`、`chart`、`server`、`key`、`star`、`bolt`、`bug`、`rocket`、`book`、`eye`、`chat`、`home`、`box`、`sun`、`moon`、`tool`、`flow`、`diamond`、`heart`、`flame`、`leaf`、`tree`、`mountain`、`cloud`、`umbrella`、`planet`、`cat`、`paw`、`fish`、`feather`、`ghost`、`smile`、`crown`、`gift`、`cup`、`music`、`headphones`、`gamepad`、`puzzle`、`palette`、`camera`、`bulb`、`flask`、`target`、`compass`、`map`、`anchor`、`flag`、`mail`、`plane` 之一，或 64 個表情符號之一 (清單見 WebUI 的 Agent 頁)；無為名稱的第一個字
 - `color` (預設 無)：WebUI 頭像的顏色，`blue`、`violet`、`fuchsia`、`rose`、`orange`、`amber`、`green`、`teal`、`indigo`、`sky`、`cyan`、`lime`、`pink`、`red`、`brown`、`gray` 之一；無為由名稱決定
 - `icon_only` (預設 `false`)：WebUI 頭像只有圖示上色；`false` 為圓框底色加白色圖示
 - `parallel` (預設 `1`)：同時執行的任務回合上限，1..=8
@@ -354,7 +363,7 @@ flowchart LR
 - `subagent_model` (省略為 Claude Code 的預設)：Agent 自己開的 subagent 的模型 (`CLAUDE_CODE_SUBAGENT_MODEL`)，規則同 `model`；例：`sonnet`
 - `read_gate` (省略為 `40000`)：Read 不帶 `limit` 讀超過這個大小 (bytes) 的檔案時，hook (`read-gate`) 擋下並請 Agent 先 grep 再以 `offset`/`limit` 分段讀；`0` 關閉，否則 `10000..=1000000`。帶 `limit` 仍可讀整份，只用來省用量，不是安全邊界 (`URAN_READ_GATE`)
 - 以上都寫進 session.json 的 `env`，下一個 session 或回合生效；沒有 `agents.<名稱>` 的 Agent 也帶預設的 `compact_tokens`
-- Agent 可用 MCP 的 [`tune_self`](mcp-tools.md#用量與自我調整) 調整自己的 `model`、`subagent_model`、`parallel`、`compact_tokens` (100000..=400000)、`context_1m`、`read_gate` (10000..=100000)，範圍比上面窄
+- Agent 可用 MCP 的 [`tune_self`](mcp-tools.md#用量與自我調整) 調整自己的 `model`、`subagent_model`、`effort` (`low`、`medium`、`high`)、`parallel`、`compact_tokens` (100000..=400000)、`context_1m`、`read_gate` (10000..=100000)，範圍比上面窄
 - `disabled_tools` (預設 空)：關掉的 Claude Code 內建 tool，寫進 session.json 的 `permissions.deny` (只寫名稱，tool 從 context 拿掉，省下 tool 清單的 token)
     - session 與任務回合都套用，下一個 session 或回合生效
     - 只接受這些名稱 (大小寫完全相等、不重複)：`Agent`、`AskUserQuestion`、`Bash`、`CronCreate`、`CronDelete`、`CronList`、`Edit`、`EnterPlanMode`、`EnterWorktree`、`ExitPlanMode`、`ExitWorktree`、`Glob`、`Grep`、`LSP`、`Monitor`、`NotebookEdit`、`PushNotification`、`Read`、`Skill`、`TaskCreate`、`TaskGet`、`TaskList`、`TaskStop`、`TaskUpdate`、`TodoWrite`、`ToolSearch`、`WebFetch`、`WebSearch`、`Workflow`、`Write`
@@ -387,7 +396,7 @@ flowchart LR
     - `inherit` 的 Environment 加到全域，其他加到自己的清單
     - `deny`：拒絕
 - `components` (預設 `[]`)：[環境元件](architecture.md#環境元件)，例如 `["node@26", "node@24", "rust@1.100"]`，最多 12 個
-    - 種類為 `node`、`python`、`rust`、`dotnet`，版本為一到三段數字；同種的第一個是預設版本
+    - 種類為 `node`、`python`、`rust`、`dotnet`、`playwright`，版本為一到三段數字；同種的第一個是預設版本
     - 以 `uran env components` 或 WebUI 修改：安裝成功才寫入設定，不要手動改
     - agent 以 `request_component` 申請時依 `package_requests`：`approve` 建立核准 `component`，核准後安裝並加入
 - `lifecycle` (預設 `idle`)：`idle`：沒有 session、轉送 (永久或 WebUI 的暫時轉送) 超過 `idle_minutes` 時停止容器，下次使用時再啟動
@@ -499,11 +508,12 @@ flowchart LR
 - `web.self_wakes` (預設 `20`)：你沒有回覆的期間，Agent 在一段對話 (含它的 Thread) 最多可以設幾次[稍後喚醒](web/schedules.md#稍後喚醒)：1..=1000，提高要 `--yes`
 - `web.watch_wakes_per_day` (預設 `40`)：[盯的 MR](web/schedules.md#盯-mr) 有變動時，每段對話 24 小時內最多喚醒幾次：1..=1000，提高要 `--yes`
 - `web.chat_images` (預設 `true`)：保存 Agent 讀到的圖片，在[對話](web/chats.md#圖片)中顯示；圖片不能遮蔽秘密，不想存在主機時關閉。已保存的留到對話刪除
+- `web.suggest_replies` (預設 `true`)：請 Agent 在回覆最後附上[建議的回答](web/chats.md#建議的回答)，每個回合多用一點 token
 
 <!-- -->
 
 - `web.enabled = true` 且已執行 `uran web passwd` 時，`uran start` 啟動 WebUI。
-- 改變後執行 `uran start` 套用，會重啟 core daemon；`web.idle_minutes`、`web.max_hours` 不重啟。`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.self_wakes`、`web.watch_wakes_per_day` 不用套用，下一個回合、下一次設定喚醒、下一次檢查時生效。
+- 改變後執行 `uran start` 套用，會重啟 core daemon；`web.idle_minutes`、`web.max_hours` 不重啟。`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.suggest_replies`、`web.self_wakes`、`web.watch_wakes_per_day` 不用套用，下一個回合、下一次設定喚醒、下一次檢查時生效。
 - 手動改出錯誤值時所有 uran 指令都拒絕，`uran config` 也是，要手動修正 `settings.toml`。
 
 WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#設定)。

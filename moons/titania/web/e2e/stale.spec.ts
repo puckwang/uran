@@ -58,7 +58,7 @@ test("更新後 session 失效：登入畫面也提示，重新載入並登入�
 test("有未儲存的修改：先確認，取消時不動、瀏覽器不留暫存", async ({ page }) => {
   await visit(page, "#/chats/new");
   await page.locator("#main textarea").first().fill("草稿");
-  await visit(page, "#/environments/web");
+  await visit(page, "#/environments/web?section=claude");
   const area = page.locator("[name=env-memory]");
   await area.fill("# 改到一半");
   await update(page);
@@ -266,7 +266,7 @@ test("新對話：改選 Agent 後重新登入，還是改選的 Agent", async (
 });
 
 test("等待 uran 回應時 session 到期：重新登入的畫面可以操作", async ({ page }) => {
-  await visit(page, "#/environments/web");
+  await visit(page, "#/environments/web?section=claude");
   const area = page.locator("[name=env-memory]");
   await area.fill("# 改到一半");
   await update(page);
@@ -292,7 +292,7 @@ test("等待 uran 回應時 session 到期：重新登入的畫面可以操作",
 });
 
 test("uran 沒有回應：留在原頁並說明，有回應後才重新載入", async ({ page }) => {
-  await visit(page, "#/environments/web");
+  await visit(page, "#/environments/web?section=claude");
   const area = page.locator("[name=env-memory]");
   await area.fill("# 改到一半");
   await update(page);

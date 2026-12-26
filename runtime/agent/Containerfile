@@ -1,13 +1,10 @@
-# agent 容器 image：Ubuntu 24.04 + Node + Python + .NET 10 + Playwright/Chromium + Claude Code
+# agent 容器 image：Ubuntu 24.04 + Node + Python + Claude Code (.NET、Playwright 的 Chromium 等為環境元件，見 env/)
 # 由 yado 遷移；主程序為閒置的 sleep，claude 一律由 uran CLI 以 exec 啟動
 # base image 以 digest 鎖定 (tag 可被移動)；升級時同時更新 tag 與 digest
 FROM docker.io/library/node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS node
 
 FROM docker.io/library/ubuntu:24.04@sha256:261d8cb462e9e7dba34577fd5e443220b1d9cc650157958bbab4523a5c5124e2
 
-# Playwright 與 (後面的) Claude Code：latest (預設，建置時取得最新版) 或固定版本 x.y.z。
-# 檢查由 check-versions.sh 執行；實際裝到的版本寫入 /opt/uran/ 供追溯
-ARG URAN_PLAYWRIGHT_VERSION=latest
 # npm 冷卻期 (天，`agent.npm_min_age_days`)：只裝發佈超過這麼多天的版本 (含相依)，避開剛發佈、尚未被發現的惡意版本；0 為不冷卻
 ARG URAN_NPM_MIN_AGE_DAYS=3
 # 程式分析工具 (docs/code-analysis.md)：ast-grep 一律安裝，language server 依 `agent.lsp`。版本與各架構的 SHA-256 都鎖定
@@ -26,53 +23,25 @@ ARG ROSLYN_LS_SHA256_AARCH64=
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
     DOTNET_CLI_TELEMETRY_OPTOUT=1 \
-    DOTNET_NOLOGO=1 \
-    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+    DOTNET_NOLOGO=1
 
-# 套件庫暫時連不上時重試 (含 playwright install --with-deps 內部的 apt-get)；只影響重試次數，
-# 來源與簽章驗證不變
+# 套件庫暫時連不上時重試；只影響重試次數，來源與簽章驗證不變
 RUN echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-uran-retries
 
-# gcc、libc6-dev：Rust 連結時需要；libatomic1：Node 25 以上需要 (內建的與環境元件)
+# gcc、libc6-dev：Rust 連結時需要；libatomic1：Node 25 以上需要 (內建的與環境元件)；
+# libicu74、libssl3t64、zlib1g、libstdc++6、tzdata：.NET 元件需要。/opt/uran/image-packages：系統套件的安裝時間 (過舊的提醒)，
+# 沿用快取的建置 (`uran update claude`) 不改變它
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl git ripgrep jq less procps tini \
       python3 python3-pip python3-venv postgresql-client \
       gcc libc6-dev libatomic1 \
- && rm -rf /var/lib/apt/lists/*
-
-# .NET SDK 用 Ubuntu 官方套件 (.NET 8 於 2026-11-10 EOL，不安裝)
-RUN apt-get update \
- && apt-get install -y --no-install-recommends dotnet-sdk-10.0 \
- && rm -rf /var/lib/apt/lists/*
+      libicu74 libssl3t64 zlib1g libstdc++6 tzdata \
+ && rm -rf /var/lib/apt/lists/* \
+ && mkdir -p /opt/uran && : > /opt/uran/image-packages
 
 # Node 由官方 image 複製，避免 Ubuntu 套件版本過舊
 COPY --from=node /usr/local/ /usr/local/
-
-# Playwright (Chromium 與系統相依) 裝在 image 層，執行期不需對外下載。預設 latest (Chromium 版本隨 Playwright：舊版有
-# 已知漏洞)，受 npm 冷卻期限制 (Chromium 一併冷卻)；裝完後讀 package.json 記下實際版本 (必須是 x.y.z，否則 build 失敗)，
-# 並記下 Chromium 的版本；`uran status` 顯示它們。Claude Code 在後面的步驟安裝。
-# --ignore-scripts：任何套件 (含相依) 的 lifecycle script 都不在建置時以 root 執行。Chromium 由 `playwright install` 從 Playwright 的 CDN 下載
-COPY --chmod=755 check-versions.sh /opt/uran/check-versions.sh
-# 瀏覽器畫面 (docs/web/chats.md)：Chromium 的執行檔換成 chromium-view.sh，多開只聽容器內 127.0.0.1 的 DevTools 連線
-COPY --chmod=755 chromium-view.sh /opt/uran/chromium-view.sh
-RUN /opt/uran/check-versions.sh latest "${URAN_PLAYWRIGHT_VERSION}" \
- && before="$(/opt/uran/check-versions.sh --before "${URAN_NPM_MIN_AGE_DAYS}")" \
- && npm install -g --ignore-scripts ${before:+"--before=$before"} \
-      "playwright@${URAN_PLAYWRIGHT_VERSION}" \
- && pw="$(node -p 'require(process.argv[1]).version' "$(npm root -g)/playwright/package.json")" \
- && /opt/uran/check-versions.sh --installed "$pw" \
- && printf '%s\n' "$pw" > /opt/uran/playwright-version \
- && playwright install --with-deps chromium \
- && for b in ${PLAYWRIGHT_BROWSERS_PATH}/chromium-*/*/chrome ${PLAYWRIGHT_BROWSERS_PATH}/chromium_headless_shell-*/*/chrome-headless-shell; do \
-      [ -x "$b" ] || { echo "no browser at $b" >&2; exit 1; }; \
-      mv "$b" "$b.real" && ln -s /opt/uran/chromium-view.sh "$b" || exit 1; \
-    done \
- && chmod -R a+rX ${PLAYWRIGHT_BROWSERS_PATH} \
- && (ls -d ${PLAYWRIGHT_BROWSERS_PATH}/chromium-* | sed 's|.*/chromium-||' | head -n1) > /opt/uran/chromium-build \
- && chmod 644 /opt/uran/playwright-version /opt/uran/chromium-build \
- && npm cache clean --force \
- && rm -rf /var/lib/apt/lists/*
 
 # ast-grep (uran-sinks 的底層，agent 也可直接用)：從 registry.npmjs.org 下載平台套件並驗證 SHA-256
 COPY --chmod=755 check-lsp.sh /opt/uran/check-lsp.sh
@@ -114,8 +83,9 @@ RUN set -eu; \
 # Claude Code：放在費時的步驟之後，`uran update claude` 只改這個 ARG，前面的步驟沿用快取。latest (預設) 或固定版本 x.y.z，
 # 同樣受 npm 冷卻期限制。postinstall (把原生 binary 複製到定位) 不執行，改由 install-claude-native.sh 完成
 ARG URAN_CLAUDE_CODE_VERSION=latest
+COPY --chmod=755 check-versions.sh /opt/uran/check-versions.sh
 COPY --chmod=755 install-claude-native.sh /opt/uran/install-claude-native.sh
-RUN /opt/uran/check-versions.sh "${URAN_CLAUDE_CODE_VERSION}" latest \
+RUN /opt/uran/check-versions.sh "${URAN_CLAUDE_CODE_VERSION}" \
  && before="$(/opt/uran/check-versions.sh --before "${URAN_NPM_MIN_AGE_DAYS}")" \
  && npm install -g --ignore-scripts ${before:+"--before=$before"} \
       "@anthropic-ai/claude-code@${URAN_CLAUDE_CODE_VERSION}" \
@@ -146,6 +116,8 @@ COPY --chmod=755 entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY --chmod=755 git-credential-env.sh /usr/local/bin/git-credential-env
 COPY --chmod=755 git-remote-uran.sh /usr/local/bin/git-remote-uran
 COPY --chmod=755 uran-bg.sh /usr/local/bin/uran-bg
+# 瀏覽器畫面 (docs/web/chats.md)：Playwright 元件的 Chromium 由 chromium-view.sh 啟動
+COPY --chmod=755 chromium-view.sh /opt/uran/chromium-view.sh
 COPY --chmod=644 browser-view.cjs /opt/uran/browser-view.cjs
 COPY --chmod=755 uran-map.sh /usr/local/bin/uran-map
 COPY --chmod=755 uran-connect.py /usr/local/bin/uran-connect

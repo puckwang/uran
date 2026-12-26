@@ -77,3 +77,11 @@ export function secondsLeft(untilMs: number | null | undefined, now: number = Da
   if (untilMs === null || untilMs === undefined) return null;
   return Math.max(0, Math.floor((untilMs - now) / 1000));
 }
+
+/** 毫秒 → `0.4 秒`、`12 秒`、`1 分 5 秒`；1 小時以上同 formatDuration */
+export function formatTook(ms: number): string {
+  if (ms < 9950) return `${Math.max(0.1, Math.round(ms / 100) / 10).toFixed(1)} 秒`;
+  const sec = Math.round(ms / 1000);
+  if (sec < 60 || sec >= 3600) return formatDuration(sec);
+  return `${Math.floor(sec / 60)} 分${sec % 60 === 0 ? "" : ` ${sec % 60} 秒`}`;
+}

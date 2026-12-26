@@ -16,6 +16,7 @@
 | agent 狀態 | `~/.uran/agent/` | `~/.claude/` 的其他內容、`~/.claude.json` | agent | 可寫，所有 session 共用 |
 
 - session 以 `claude --settings` 帶入 `~/.uran/agents/<名稱>/session.json`：Agent 的 Tool 權限，加上 managed 設定的 deny、ask、hooks、statusLine。
+- 同一個資料夾的 `lessons.md` 是你核准的[檢討](improve.md#核准之後)，由 managed 的 `SessionStart` hook 在 session 開始、清除或壓縮之後載入。
 - 組織的 server-managed settings 使 Claude Code 略過 uran 的 managed 設定檔時，這些規則與 hook 仍由 `--settings` 生效。env (OTel) 與 autoMode 除外，見 [security.md](security.md#已知風險)。
 - `~/.uran/agent/claude/` 下的 `settings.json`、`CLAUDE.md` 等是掛載點，不是設定，不要編輯。
 

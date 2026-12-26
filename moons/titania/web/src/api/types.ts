@@ -93,7 +93,7 @@ export interface NoticeView {
   id: number;
   created: string;
   agent: string;
-  kind: "action" | "rule" | "parent" | "grant" | "secret" | "secret_allowed" | "secret_pushed" | "key_shape" | "static_scan" | "draft" | "dispatch" | "dispatch_dropped" | "schedule" | "flow" | "wake" | "held" | "background" | string;
+  kind: "action" | "rule" | "parent" | "grant" | "secret" | "secret_allowed" | "secret_pushed" | "key_shape" | "static_scan" | "packages" | "draft" | "dispatch" | "dispatch_dropped" | "schedule" | "flow" | "wake" | "held" | "background" | string;
   text: string;
   approval_id?: number;
   /** 相關核准的狀態 (主對話的核准在 `pending` 時可取消) */
@@ -138,13 +138,24 @@ export interface AgentView {
 
 /** 遠端控制的狀態與最近的遠端對話 (唯讀) */
 export interface RemoteView {
-  /** `starting`、`on`、`login`、`setup`、`terminal`、`retry` (lib/remote) */
+  /** `starting`、`on`、`login`、`setup`、`terminal`、`retry`、`disabled` (lib/remote) */
   state: string;
   /** `retry` 的原因 */
   message?: string | null;
   /** 在 Claude 開啟的網址 (伺服器只給 https://claude.ai/code 開頭的) */
   url?: string | null;
-  chats: { title: string; last_ms: number }[];
+  /** id：可以查看內容的 (`GET /api/agents/remote-chat`) */
+  chats: { id?: string; title: string; last_ms: number }[];
+}
+
+/** 一段遠端對話最後的內容 (唯讀) */
+export interface RemoteLog {
+  /** 第一則訊息；讀不到時為空 */
+  title: string;
+  last_ms: number;
+  events: ChatEvent[];
+  /** 前面還有沒列出的 */
+  truncated: boolean;
 }
 
 export interface AuditEntry {
@@ -187,10 +198,8 @@ export interface PackageEntry {
 export interface VersionView {
   uran: string;
   claude_code: string | null;
-  playwright: string | null;
-  chromium: string | null;
   agent_image_built_ms: number | null;
-  /** 超過 agent.image_max_age_days 時為 Playwright、Chromium 已安裝的天數 */
+  /** 超過 agent.image_max_age_days 時為系統套件或 Playwright 元件 (較早的) 已安裝的天數 */
   agent_image_stale_days: number | null;
   /** 有新版時的版本 (updates.check 關閉、還沒查到或已是最新時為 null) */
   claude_code_update: string | null;
@@ -287,6 +296,27 @@ export interface PackageRequest {
   name: string;
 }
 
+/** POST /api/packages/info：審查套件時顯示的資料 (proto 的 PackageInfo) */
+export interface PackageInfo {
+  version: string | null;
+  missing: boolean;
+  license: string | null;
+  license_class: string;
+  downloads: number | null;
+  /** `downloads` 是最近一個月的；否則是全部的 */
+  downloads_monthly: boolean;
+  stars: number | null;
+  repo: string | null;
+  repo_verified: boolean;
+  first_days: number | null;
+  version_days: number | null;
+  fresh: boolean;
+  scripts: string[];
+  malware: string | null;
+  vulns: number;
+  unchecked: string | null;
+}
+
 /** POST /api/settings/packages/remove：一次移除 1 到 500 筆 (有一筆不在清單就整批拒絕) */
 export interface PackagesRemoveRequest {
   packages: PackageRequest[];
@@ -362,6 +392,7 @@ export interface Responses {
   "GET /api/settings/packages": PackageEntry[];
   "POST /api/settings/packages": Record<string, never>;
   "POST /api/settings/packages/remove": Record<string, never>;
+  "POST /api/packages/info": PackageInfo;
   "GET /api/settings/secrets": SecretView[];
   "GET /api/settings/version": VersionView;
   "POST /api/settings/secrets": Record<string, never>;
@@ -379,6 +410,7 @@ export interface Responses {
   "GET /api/approvals/{id}/reply": ReplyView;
   "GET /api/auto": AutoStatusView;
   "GET /api/agents/detail": AgentDetail;
+  "GET /api/agents/remote-chat": RemoteLog;
   "POST /api/agents/save": Record<string, never>;
   "POST /api/agents/file": AgentFileSaved;
   "POST /api/agents/delete": Record<string, never>;
@@ -438,6 +470,9 @@ export interface Responses {
   "POST /api/chats/upload": ChatUploaded;
   "GET /api/chats/commands": SlashCommands;
   "POST /api/chats/send-now": Record<string, never>;
+  "GET /api/chats/jobs": ChatJobs;
+  "GET /api/chats/job-log": ChatJobLog;
+  "POST /api/chats/job-stop": Record<string, never>;
   "GET /api/chats/browser": BrowserView;
   "POST /api/chats/browser/hold": Record<string, never>;
   "POST /api/chats/browser/input": Record<string, never>;
@@ -568,6 +603,8 @@ export interface Conduct {
 /** GET /api/agents/detail?name= */
 export interface AgentDetail {
   name: string;
+  /** 核准過的檢討；舊版 core 省略 */
+  lessons?: LessonView[];
   environment: string;
   /** claude 的 `--model`；null 為 Claude Code 的預設 */
   model: string | null;
@@ -614,6 +651,8 @@ export interface AgentDetail {
   notify?: boolean | null;
   /** 可以記下待確認；舊版 core 沒有這個欄位 (視為開) */
   confirm_later?: boolean;
+  /** 不順的回合後提出檢討；舊版 core 沒有這個欄位 (視為開) */
+  retro?: boolean;
   /** 配額用完而中斷的回合：`auto` 重置後續跑 (預設)、`notify` 只通知、`off` */
   quota_resume?: string | null;
   /** 遠端控制：用 Claude app 開對話；舊版 core 沒有這個欄位 (視為關) */
@@ -1423,6 +1462,24 @@ export interface ChatUploaded {
   done: boolean;
 }
 
+/** `GET /api/chats/jobs`：這段對話的背景工作，先開始的在前 */
+export interface ChatJobs {
+  jobs: ChatJob[];
+}
+export interface ChatJob {
+  /** `uran-bg` 啟動的 (Agent 共用)；沒有時為這個回合留在背景的指令 */
+  name?: string;
+  pid: number;
+  start: number;
+  command: string;
+  seconds: number;
+}
+/** `GET /api/chats/job-log`：`uran-bg` 的最後幾行輸出 */
+export interface ChatJobLog {
+  text: string;
+  more: boolean;
+}
+
 /** `GET /api/chats/commands`：這個 Agent 的對話可以用的 `/名稱` */
 export interface SlashCommands {
   commands: SlashCommand[];
@@ -1474,6 +1531,8 @@ export interface ChatEvent {
   truncated?: boolean;
   /** `tool_result`：結果裡的圖片 */
   images?: ChatImage[];
+  /** `text`：Agent 建議你的回答 */
+  replies?: string[];
 }
 
 /** tool 結果裡的一張圖片 (Agent 提供的，類型與寬高由 core 依檔頭判斷) */
@@ -1569,6 +1628,10 @@ export interface FlowNode {
   all: boolean;
   /** 再做一次時用新的對話 */
   fresh: boolean;
+  /** 做這一步的 Agent 可以改流程 */
+  edits?: boolean;
+  /** 文字是哪個 Agent 寫的；沒有時是使用者寫的 (由 core 記錄，不採用送出的) */
+  by?: string;
   x: number;
   y: number;
 }
@@ -1591,6 +1654,16 @@ export interface FlowBrief {
   name: string;
   steps: number;
   updated_ms: number;
+}
+/** GET /api/flows/versions：新的在前，第一個是目前的 */
+export interface FlowVersion {
+  rev: number;
+  name: string;
+  saved_ms: number;
+  /** 哪個 Agent 改的；沒有時是使用者 */
+  agent?: string;
+  /** 和前一版差在哪裡 (lib/flowChange.ts) */
+  changes: string[];
 }
 /** GET /api/flows/flow */
 export interface FlowView {
@@ -1647,6 +1720,8 @@ export interface FlowStep {
 }
 /** GET /api/flows/run */
 export interface FlowRunDetail {
+  /** 流程內容的指紋：修改這次的流程時送回 */
+  rev: string;
   run: FlowRun;
   def: FlowDef;
   steps: FlowStep[];
@@ -2027,4 +2102,11 @@ export interface UsageSessionView {
   found: boolean;
   main: TraceView | null;
   subagents: TraceView[];
+}
+
+/** 你核准過的檢討：這個 Agent 之後的 session 都會讀到 (docs/improve.md) */
+export interface LessonView {
+  id: number;
+  lesson: string;
+  reason: string;
 }

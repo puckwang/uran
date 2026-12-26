@@ -68,11 +68,13 @@ core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/
         - MR 必填，Issue 不可
         - core 的預設為 `gitlab/<group>/<project>/-/mr-<iid>/repo`
     - `static_scan`：選用，MR 掃描新增與修改的行 (`gitlab.static_scan`)
+    - `lockfiles`：選用，取出 MR 改到的 lockfile (`sca.enabled`)
     - `result`：`path`、`context`：agent 容器內的路徑
         - MR 另有容器內路徑 `repo`、`head`、`created`
         - `created: false`：已存在的同一個專案的 repo，工作目錄不動，只補仍是空目錄的 submodule
         - `submodules` (`rel`、`repo`、`project_id`、`project`、`head`)：已取得的 submodule；`skipped_submodules` (`path`、`reason`)：略過的；沒有時省略
         - `static_scan`：有要求時的掃描結果，見 [`static_scan` 的結果](#static_scan-的結果)
+        - `lockfiles`：有要求而且有改到時，見 [`lockfiles` 的結果](#lockfiles-的結果)
 - `fetch_discussion` (同 `checkout`，不帶 `repo`)：必須已 checkout
     - `include_untrusted`
     - `result`：`discussion`：`DISCUSSION.md`
@@ -312,6 +314,8 @@ core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/
     - `ci_merge_base`：選用，CI 檔和 merge base 比對 (`gitlab.push_ci_merge_base`)；沒有時照嚴格的規則
     - `merge_own_only`：選用，不掃 merge 進來、已在 GitLab 上的內容 (`gitlab.push_merge_own_only`)；沒有時全部掃
     - `static_scan`：選用，掃描新增與修改的行 (`gitlab.static_scan`、`github.static_scan`)；帶 `expect_head` 時不掃
+    - `lockfiles`：選用，取出改到的 lockfile (`sca.enabled`)；帶 `expect_head` 時不取
+    - `hold_lockfiles`：選用，有改到 lockfile 時不 push，先回報原因 `packages` (有 `sca.license_*` 為 `ask`)
     - `result`：見下表
 - `create_mr` (`project_id`、`title`)
     - `branch`：已存在於 GitLab，不可是預設分支；名稱不限前綴，規則見 [push 的分支](../../../docs/gitlab/README.md#push-的分支)
@@ -336,7 +340,7 @@ core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/
 | | `secret_id`、`secret_hits`、`secret_count`：含已設定的秘密且 `secrets` 為 `ask` 時的識別 (所有命中的 sha256)、位置與總數 |
 | | `foreign_mr`、`foreign_author`：別人開的 MR 的 iid 與作者，否則 `null` |
 
-「已 push」與「需要核准」在有要求時另有 `static_scan`。
+「已 push」與「需要核准」在有要求時另有 `static_scan`、`lockfiles`。
 
 `secret_hits` 的每一處 (不含秘密或該行的內容)：
 
@@ -372,6 +376,12 @@ core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/
 - `hits`：最多 100 筆 `{cat, file, line, test}`，先列測試程式以外的與 `supply`、`secret`、`hidden`、`prompt`、`agent`
 - `omitted`：沒有列在 `hits` 的數量
 - `unscanned`：沒有掃描的檔案數
+
+#### `lockfiles` 的結果
+
+- `{id, count}`：改到的 lockfile 寫在 oberon 自己的暫存目錄，共 `count` 個；取出失敗時為 `{error}`
+- core 以 `exec <oberon 的容器> /oberon lockfiles <id>` 讀走並刪除，再交給 [cressida](../../cressida/docs/protocol.md)；內容不經過控制通道
+- 內容為 `[{path, old, new, manifest}]`：變更前後的內容，與同一個資料夾的 `package.json`
 
 ### WebUI 的請求
 

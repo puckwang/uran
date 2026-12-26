@@ -181,6 +181,34 @@ impl World {
     }
 }
 
+/// `branch_commits`：以只讀的 token 比對；範圍外的 repo 與壞的分支名稱拒絕
+#[tokio::test]
+async fn branch_commits_come_from_the_compare_api() {
+    let mut w = World::ready().await;
+    w.clone(PRIVATE, "acme/app", "r").await.unwrap();
+    sh(&w.repo(), &["checkout", "-q", "-b", "uran/x"]);
+    commit(&w.repo(), &[("a.txt", "a\n")], "first\n\nwhy");
+    w.push(PRIVATE, "acme/app", "uran/x", json!({})).await.unwrap();
+    let ask = |branch: &str, target: Value| json!({"jwt": JWT, "path": "acme/app", "project_id": PRIVATE, "branch": branch, "target_branch": target});
+    let r = w.call("branch_commits", ask("uran/x", Value::Null)).await.unwrap();
+    assert_eq!(r, json!({"messages": ["first\n\nwhy"], "more": false}));
+    commit(&w.repo(), &[("b.txt", "b\n")], "second");
+    w.push(PRIVATE, "acme/app", "uran/x", json!({})).await.unwrap();
+    let r = w.call("branch_commits", ask("uran/x", json!("main"))).await.unwrap();
+    assert_eq!(r, json!({"messages": ["first", "second"], "more": false}));
+    for (branch, target) in [
+        ("a...b", "main"),
+        ("uran/x", "../../pulls"),
+        ("uran/x", "other:main"),
+        ("uran/x", "-x"),
+    ] {
+        let e = w.call("branch_commits", ask(branch, json!(target))).await.unwrap_err();
+        assert!(e.contains("invalid branch"), "{branch} {target}: {e}");
+    }
+    let outside = json!({"jwt": JWT, "path": "other/app", "project_id": 9, "branch": "uran/x"});
+    assert!(w.call("branch_commits", outside).await.is_err());
+}
+
 /// clone → push → 開 PR；token 只含這個 repo 與需要的權限，不留在磁碟
 #[tokio::test]
 async fn clone_push_and_open_a_pull_request() {

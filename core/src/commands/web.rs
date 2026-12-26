@@ -1366,6 +1366,23 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 },
             )
         }
+        Op::PackagesInfo(p) => {
+            uran_web_proto::parse_package(p.ecosystem, &p.name).map_err(|why| why.to_string())?;
+            let cfg = load_cfg(ctx)?;
+            if !cfg.sca.enabled {
+                return Err("the dependency check is off (sca.enabled)".into());
+            }
+            if p.name.contains('*') {
+                return Err("a pattern is not one package".into());
+            }
+            let run = ctx.engine().map(|e| crate::sca::runner(e.clone())).map_err(|e| e.0)?;
+            let name = match eco(p.ecosystem) {
+                Ecosystem::Npm => "npm",
+                Ecosystem::Nuget => "NuGet",
+                Ecosystem::Pypi => "PyPI",
+            };
+            crate::sca::info(Some(&*run), &cfg, name, &p.name, None)
+        }
         Op::PackagesRemove(p) => {
             // 批次：全部都在清單上才移除 (有一筆不在就整批拒絕，什麼都不改)；portia 只重建一次
             let items: Vec<(Ecosystem, String)> =
@@ -1420,6 +1437,14 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::EnvironmentsList(_) => super::web_agents::environments_list(ctx, mask),
         Op::EnvironmentsSave(a) => super::web_agents::environment_save(ctx, mask, actor, a),
         Op::EnvironmentsDelete(a) => super::web_agents::environment_delete(ctx, actor, a.name.as_str()),
+        Op::AgentsRemoteChat(a) => to_value(super::remote::log(
+            ctx,
+            &Store::open(&ctx.home).map_err(internal)?,
+            mask,
+            a.name.as_str(),
+            &a.id,
+        )?),
+        Op::AgentsLessonRemove(a) => super::improve::remove(ctx, mask, actor, a),
         Op::AgentsDelete(a) => super::web_agents::agent_delete(ctx, actor, a.name.as_str()),
         Op::EnvironmentsRename(a) => super::web_agents::environment_rename(ctx, actor, a),
         Op::AgentsRename(a) => super::web_agents::agent_rename(ctx, actor, a),
@@ -1493,6 +1518,9 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ChatsImage(a) => super::web_chats::image(ctx, a),
         Op::ChatsUpload(a) => super::uploads::receive(ctx, actor, a),
         Op::ChatsUploadRead(a) => super::uploads::image(ctx, a),
+        Op::ChatsJobs(a) => super::chat_jobs::list(ctx, mask, a),
+        Op::ChatsJobLog(a) => super::chat_jobs::log(ctx, mask, a),
+        Op::ChatsJobStop(a) => super::chat_jobs::stop(ctx, mask, actor, a),
         Op::ChatsBrowser(a) => super::browser_view::read(ctx, a),
         Op::ChatsBrowserHold(a) => super::browser_view::hold(ctx, actor, a),
         Op::ChatsBrowserInput(a) => super::browser_view::input(a),
@@ -1518,6 +1546,8 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::FlowsRun(a) => super::flows::run(ctx, mask, a),
         Op::FlowsSave(a) => super::flows::save(ctx, mask, actor, a),
         Op::FlowsRemove(a) => super::flows::remove(ctx, actor, a),
+        Op::FlowsVersions(a) => super::flows::versions(ctx, mask, a),
+        Op::FlowsRestore(a) => super::flows::restore(ctx, actor, a),
         Op::FlowsStart(a) => super::flows::begin(ctx, actor, a),
         Op::FlowsAct(a) => super::flows::act(ctx, mask, actor, a),
         Op::ConfirmationsList(_) => super::confirmations::list(ctx, mask),
@@ -1715,25 +1745,13 @@ fn config_get(ctx: &Context, mask: &Masker) -> OpResult {
 fn config_set(ctx: &Context, actor: &Username, set: &ConfigSet) -> OpResult {
     let (_g, _lock, cfg) = write_lock(ctx)?;
     let safe = |e: Error| crate::sanitize::terminal_safe(&e.0);
-    let mut new = cfg.clone();
-    let mut changes = Vec::new();
-    let mut loose = false;
+    let mut direct: Vec<(&str, Option<String>)> = Vec::new();
     let mut propose: Vec<(&str, Option<String>)> = Vec::new();
     for c in &set.changes {
         let key = c.key.as_str();
         let raw = c.value.as_ref().map(raw_value);
         match settings::level(key) {
-            Some(Level::Direct) => {
-                let next = settings::apply_web(&new, key, raw.as_deref()).map_err(safe)?;
-                let (old_v, new_v) = (settings::current_value(&new, key), settings::current_value(&next, key));
-                if old_v != new_v {
-                    // 放寬不需要網頁確認，但記在稽核 (core 自己重算，不信任網頁)
-                    let l = settings::loosening(&new, &next);
-                    loose |= l;
-                    changes.push(json!({"key": key, "old": toml_json(old_v), "new": toml_json(new_v), "loosening": l}));
-                }
-                new = next;
-            }
+            Some(Level::Direct) => direct.push((key, raw)),
             Some(Level::Confirm) => {
                 // 格式與 `uran config set` 相同；workspace 另做完整檢查 (`uran confirm` 套用時再檢查一次)
                 let checked = settings::apply_web(&cfg, key, raw.as_deref()).map_err(safe)?;
@@ -1749,6 +1767,19 @@ fn config_set(ctx: &Context, actor: &Username, set: &ConfigSet) -> OpResult {
             }
             Some(Level::ReadOnly) | None => return Err(format!("{key} is read-only in the WebUI")),
         }
+    }
+    let mut new = cfg.clone();
+    let mut changes = Vec::new();
+    let mut loose = false;
+    for (key, next) in settings::apply_web_all(&cfg, &direct).map_err(safe)? {
+        let (old_v, new_v) = (settings::current_value(&new, key), settings::current_value(&next, key));
+        if old_v != new_v {
+            // 放寬不需要網頁確認，但記在稽核 (core 自己重算，不信任網頁)
+            let l = settings::loosening(&new, &next);
+            loose |= l;
+            changes.push(json!({"key": key, "old": toml_json(old_v), "new": toml_json(new_v), "loosening": l}));
+        }
+        new = next;
     }
     let now = time::now_ms();
     if !propose.is_empty() {
@@ -1797,14 +1828,14 @@ fn config_set(ctx: &Context, actor: &Username, set: &ConfigSet) -> OpResult {
 /// 儲存前的檢查 (不寫入)：直接改的鍵套用後，是否變成停止處理 GitLab 任務 (警告 B)
 fn config_check(ctx: &Context, set: &ConfigSet) -> OpResult {
     let cfg = load_cfg(ctx)?;
-    let mut new = cfg.clone();
-    for c in &set.changes {
-        let key = c.key.as_str();
-        if settings::level(key) == Some(Level::Direct) {
-            let raw = c.value.as_ref().map(raw_value);
-            new = settings::apply_web(&new, key, raw.as_deref()).map_err(|e| crate::sanitize::terminal_safe(&e.0))?;
-        }
-    }
+    let direct: Vec<_> = set
+        .changes
+        .iter()
+        .filter(|c| settings::level(c.key.as_str()) == Some(Level::Direct))
+        .map(|c| (c.key.as_str(), c.value.as_ref().map(raw_value)))
+        .collect();
+    let steps = settings::apply_web_all(&cfg, &direct).map_err(|e| crate::sanitize::terminal_safe(&e.0))?;
+    let new = steps.last().map_or(&cfg, |(_, c)| c);
     let auth = crate::terms::auth(&ctx.home);
     let would = crate::terms::would_block(
         &crate::terms::Terms::new(auth, &cfg.gitlab),
@@ -1923,8 +1954,6 @@ fn version(ctx: &Context, mask: &Masker) -> OpResult {
             image_created_ms: None,
             image: None,
             claude_code: None,
-            playwright: None,
-            chromium: None,
         },
     };
     let cfg = load_cfg(ctx)?;
@@ -1935,15 +1964,14 @@ fn version(ctx: &Context, mask: &Masker) -> OpResult {
     let (updating, update_error) = super::update::progress(ctx, mask);
     to_value(VersionView {
         uran: env!("CARGO_PKG_VERSION").to_string(),
-        agent_image_stale_days: image
-            .as_ref()
-            .map(|i| i.tools_ms)
-            .or(v.image_created_ms)
-            .and_then(|c| services::stale_days(c, time::now_ms(), max_days)),
+        agent_image_stale_days: services::tools_ms(
+            ctx,
+            &cfg,
+            image.as_ref().map(|i| i.tools_ms).or(v.image_created_ms),
+        )
+        .and_then(|c| services::stale_days(c, time::now_ms(), max_days)),
         agent_image_built_ms: v.image_created_ms,
         claude_code: running.clone(),
-        playwright: v.playwright,
-        chromium: v.chromium,
         claude_code_update: new.claude_code.map(|(v, _)| v),
         claude_code_pending: image
             .map(|i| i.claude_code)
@@ -3707,8 +3735,6 @@ mod tests {
         assert_eq!(v["uran"], env!("CARGO_PKG_VERSION"));
         for k in [
             "claude_code",
-            "playwright",
-            "chromium",
             "agent_image_built_ms",
             "agent_image_stale_days",
             "claude_code_update",
@@ -4115,6 +4141,34 @@ mod tests {
     fn cfg_set(c: &Context, changes: Value) -> Value {
         let line = json!({"id": 1, "op": "config.set", "actor": "uran", "args": {"changes": changes}}).to_string();
         call(c, &line)
+    }
+
+    /// 一次填好並啟用 connector：表單的順序是「啟用」在最前面
+    #[test]
+    fn a_connector_is_enabled_in_the_same_save_as_its_fields() {
+        let (_t, c) = ctx();
+        let full = json!([
+            {"key": "github.enabled", "value": true},
+            {"key": "github.app_id", "value": 12345},
+            {"key": "github.repos", "value": ["acme/app"]},
+        ]);
+        // 缺一項：整批不寫入
+        let r = cfg_set(&c, json!([full[0], full[1]]));
+        assert_eq!(r["error"], "github: set github.repos or github.owners", "{r}");
+        assert_eq!(Config::load(&c.home).unwrap().github.app_id, 0);
+        let line = json!({"id": 1, "op": "config.check", "actor": "uran", "args": {"changes": full}}).to_string();
+        assert_eq!(call(&c, &line)["ok"], true);
+        let r = cfg_set(&c, full);
+        assert_eq!(r["result"]["saved"], 3, "{r}");
+        let cfg = Config::load(&c.home).unwrap();
+        assert!(cfg.github.enabled && cfg.github.app_id == 12345);
+        // 啟用仍記為放寬
+        let log = audit_lines(&c);
+        let saved: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert!(
+            saved.to_string().contains(r#""key":"github.enabled","loosening":true"#),
+            "{saved}"
+        );
     }
 
     /// 只影響 managed-settings 的設定存檔後立即寫出：系統頁據此列出要套用的環境，之後重建的容器用新的設定
@@ -4966,9 +5020,9 @@ mod tests {
         assert_eq!(limits(), (Value::Null, Value::Null));
     }
 
-    /// 待確認的開關：預設開，省略時保留；兩個方向都不是放寬；布林以外的拒絕且設定不變
+    /// 待確認、檢討的開關：預設開，省略時保留；兩個方向都不是放寬；布林以外的拒絕且設定不變
     #[test]
-    fn agents_save_sets_confirm_later() {
+    fn agents_save_sets_confirm_later_and_retro() {
         let (_t, c) = ctx();
         let save = |extra: Value| {
             let mut args = json!({"name": "lead", "environment": "default", "model": null, "permission_mode": null,
@@ -4982,27 +5036,24 @@ mod tests {
             )["ok"]
                 .clone()
         };
-        let on = || {
-            call(
-                &c,
-                r#"{"id":2,"op":"agents.get","actor":"uran","args":{"name":"lead"}}"#,
-            )["result"]["confirm_later"]
-                .clone()
-        };
+        let get = r#"{"id":2,"op":"agents.get","actor":"uran","args":{"name":"lead"}}"#;
+        let on = |key: &str| call(&c, get)["result"][key].clone();
         for (args, want) in [
-            (json!({}), true),
-            (json!({"confirm_later": false}), false),
-            (json!({"model": "opus"}), false),
-            (json!({"confirm_later": true}), true),
+            (json!({}), [true, true]),
+            (json!({"confirm_later": false}), [false, true]),
+            (json!({"retro": false}), [false, false]),
+            (json!({"model": "opus"}), [false, false]),
+            (json!({"confirm_later": true, "retro": true}), [true, true]),
         ] {
             assert_eq!(save(args.clone()), true, "{args}");
-            assert_eq!(on(), want, "{args}");
+            assert_eq!([on("confirm_later"), on("retro")], want, "{args}");
         }
         assert!(!audit_lines(&c).contains(r#""loosening":true"#));
         for bad in [json!("false"), json!(0), json!([])] {
             assert_eq!(save(json!({"confirm_later": bad})), false, "{bad}");
+            assert_eq!(save(json!({"retro": bad})), false, "{bad}");
         }
-        assert_eq!(on(), true);
+        assert_eq!([on("confirm_later"), on("retro")], [true, true]);
     }
 
     /// 頭像的顏色與樣式：省略保留，null 回到由名稱決定；清單外的拒絕且設定不變；都不是放寬
@@ -5172,7 +5223,7 @@ mod tests {
         assert!(
             !std::fs::read_to_string(c.home.path("settings.toml"))
                 .unwrap()
-                .contains("remote")
+                .contains("remote = ")
         );
     }
 

@@ -17,6 +17,7 @@ mod browser_view;
 mod build;
 mod chat;
 mod chat_images;
+mod chat_jobs;
 pub(crate) mod claude_cmd;
 mod claude_edit;
 mod claude_market;
@@ -29,12 +30,15 @@ pub(crate) mod decoy;
 pub mod env_components;
 pub mod env_secrets;
 pub mod envs;
+mod flow_cli;
+mod flow_edit;
 pub(crate) mod flows;
 mod forward;
 mod github;
 mod gitlab_src;
 mod handoff;
 mod hold;
+mod improve;
 mod interject;
 mod keep_awake;
 mod learn;
@@ -95,6 +99,8 @@ pub const GITHUB_PROFILE: &str = "github";
 pub const GITHUB_FETCH_PROFILE: &str = "github-fetch";
 /// 環境元件的一次性容器 (env-store、env-tags、env-rust) 與 egress-components (`uran env components`)
 pub const COMPONENTS_PROFILE: &str = "components";
+/// 套件檢查 (cressida 與 egress-cressida)：sca.enabled 時
+pub const SCA_PROFILE: &str = "sca";
 /// WebUI (titania)：web.enabled 時
 pub const WEB_PROFILE: &str = "web";
 
@@ -229,6 +235,9 @@ impl Context {
         if self.cfg.web.enabled {
             cmd.args(["--profile", WEB_PROFILE]);
         }
+        if self.cfg.sca.enabled {
+            cmd.args(["--profile", SCA_PROFILE]);
+        }
         Ok(cmd)
     }
 
@@ -251,6 +260,9 @@ pub fn services_for(home: &Home, cfg: &Config) -> Vec<Service> {
     // GitHub connector：啟用且 App 的私鑰已設定時
     if crate::github::ready(home, cfg) {
         out.extend([Service::EgressGithub, Service::OberonGithub]);
+    }
+    if cfg.sca.enabled {
+        out.extend([Service::EgressCressida, Service::Cressida]);
     }
     // WebUI：啟用且已設定密碼時 (未設定時 daemon 會記錄原因)
     if cfg.web.enabled && secrets::is_set(home, web::PASSWORD_SECRET).unwrap_or(false) {
@@ -277,6 +289,8 @@ pub fn compose_all_of(engine: &Engine) -> std::process::Command {
         GITHUB_FETCH_PROFILE,
         "--profile",
         COMPONENTS_PROFILE,
+        "--profile",
+        SCA_PROFILE,
     ]);
     cmd
 }
@@ -588,7 +602,9 @@ pub fn run(command: Command) -> Result<ExitCode> {
         Command::Env { cmd } => envs::run(&mut ctx, cmd),
         Command::Chat { cmd } => chat::cli(&ctx, cmd),
         Command::Schedule { cmd } => schedules::cli(&ctx, cmd),
+        Command::Flow { cmd } => flow_cli::cli(&ctx, cmd),
         Command::Confirmations { cmd } => confirmations::cli(&ctx, cmd),
+        Command::Improve { cmd } => improve::cli(&ctx, cmd),
         Command::Repo { cmd } => task::repo(&ctx, cmd),
         Command::Daemon => daemon::run(&ctx),
         Command::Audit { args } => return audit::run(&ctx, &args),

@@ -1,4 +1,4 @@
-// 環境頁的「環境元件」：勾選 Node.js、Python、Rust、.NET 的版本。在背景安裝，完成後執行中的 session 直接可用
+// 環境頁的「環境元件」：勾選 Node.js、Python、Rust、.NET、Playwright 的版本。在背景安裝，完成後執行中的 session 直接可用
 
 import { useState } from "react";
 import { api } from "../api/client";
@@ -11,7 +11,7 @@ import { clean } from "../lib/text";
 import { useAction } from "../lib/useApi";
 
 const HELP =
-  "為 Agent 裝指定的語言版本，取自官方的 container image。不必重建 image，執行中的 session 直接可用。\n有多個版本時，依 repo 的 .nvmrc、.python-version、rust-toolchain.toml、global.json 選，沒有時用預設版本；.NET 用最新的。\nAgent 也能用 request_component 申請。";
+  "為 Agent 裝指定版本的語言與瀏覽器，取自官方的 container image。不必重建 image，執行中的 session 直接可用。\n有多個版本時，依 repo 的 .nvmrc、.python-version、rust-toolchain.toml、global.json 選，沒有時用預設版本；.NET 用最新的。\nPlaywright 要與專案的 playwright 套件同版本；1 是最新版。\nAgent 也能用 request_component 申請。";
 
 const list = (components: readonly string[]) => (components.length === 0 ? "—" : components.map(componentLabel).join("、"));
 
@@ -61,7 +61,7 @@ function KindRow({ kind, label, example, draft, saved, disabled, outdated, onCha
             </span>
           );
         })}
-        {options.length === 0 && <span className="dim">用 image 內建的版本</span>}
+        {options.length === 0 && <span className="dim">{kind === "node" || kind === "python" ? "用 image 內建的版本" : "未安裝"}</span>}
         {quick === null && (
           <Btn busy={act.busy} onClick={load} aria-label={`列出 ${label} 的版本`}>
             列出版本

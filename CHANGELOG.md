@@ -7,13 +7,70 @@
 
 ## [Unreleased]
 
+### 升級注意
+- `tasks.db` 有遷移，自動套用
+- agent image 不再內建 .NET SDK 與 Playwright 的 Chromium，改為[環境元件](docs/architecture.md#環境元件)。現有的 Environment 自動加上 `dotnet@10.0` 與 `playwright@1`，升級後第一次 `uran start` 會重建 image，啟動後在背景下載它們 (約 1.4 GB)；下載完成前 Agent 用不到。不需要的在環境頁取消勾選
+- 之後新增的 Environment 不含這兩個，需要時在環境頁勾選，或由 Agent 申請
+- 瀏覽器不再放在 `/ms-playwright`：寫死這個路徑的腳本改用 `PLAYWRIGHT_BROWSERS_PATH`。有畫面 (headed) 模式用的 `xvfb` 也不再內建，要用時加到 `agent.apt_packages`
+
+### Added
+- 主對話可以把你說的話原文轉給 Thread (`quote`)，不必重打；Thread 把原文當成你的指示
+- 主對話直接顯示 Thread 的最後一則回覆，不必等 Agent 轉述
+- Agent 可以用 `tune_self` 調整自己的 `effort` (`low`、`medium`、`high`)
+- 系統頁多一種「拓樸」顯示：看每個容器連到哪裡，點了說明用途、為什麼要有它、網路能到哪裡。清單的說明也補上這些，含 SSH 簽章等之前沒有說明的容器
+- 對話標題列可以開關 Agent 的遠端控制，並看最近的遠端對話 (唯讀，先遮蔽秘密)；要接著聊在 Claude 開啟
+- 設定 `agent.remote_control` (預設開啟)：遠端控制的總開關，關閉時所有 Agent 都不能用
+- 建議的回答：Agent 回覆後，輸入框上方列出最多 3 個你可能想回的話，點了填入、不直接送出。會多用一點 token，可以關閉 `web.suggest_replies`
+- 對話中每個 tool 呼叫顯示執行時間，折疊時顯示合計
+- 對話標題列顯示「背景 n」：點開看 Agent 留在背景的指令與 `uran-bg` 的程式，可以停止；`uran-bg` 的還能看輸出
+- 流程執行時，正在做的步驟有流動的外框
+- Agent 的頭像可以選 64 個表情符號
+- 自我檢討：回合中失敗多次、被拒絕或用了很多 token 時，請 Agent 提出之後怎麼避免，說明見 [docs/improve.md](docs/improve.md)
+    - 在對話中以核准卡片決定，核准後它之後的 session 都會讀到；在 Agent 頁的 CLAUDE.md 檢視與移除
+    - 每個 Agent 可以關閉 (`agents.<名稱>.retro`，預設開啟，會多用一點 token)
+- 重複的狀況：Agent 以 `usage_report` 查自己最近 7 天的，你以 `uran improve list` 查全部
+- `uran improve export`：匯出可以分享的統計，不含 Agent 名稱、路徑與錯誤訊息，也不會傳送
+- 環境元件可以選 Playwright (Chromium) 的版本，可同時裝多版，對應不同專案的 `playwright` 套件
+- `uran-sinks` 與自動靜態掃描新增 `entropy` 類別：欄位名稱不像密碼、但看起來像隨機金鑰的字串，只給位置，由 Agent 判斷
+- [套件檢查](docs/packages.md)：checkout MR 與 push 改到 lockfile 時，列出惡意套件、已知漏洞、AGPL 與 GPL 等授權、剛發佈的版本、安裝腳本，以及來源或 hash 不對的套件。支援 npm、PyPI、NuGet、Cargo
+    - 預設只提醒；`sca.license_agpl`、`sca.license_gpl`、`sca.license_unknown` 可改成要核准才能 push
+    - 套件名稱與版本會送到公開的 registry 與 `api.deps.dev` 查授權；私有套件填進 `sca.private` 就不送，`sca.lookup` 可關閉
+    - 多了兩個容器 `cressida`、`egress-cressida`，每天下載約 270 MB 的漏洞資料；`sca.enabled` 可關閉
+    - Agent 可用 `scan_packages` 檢查整個資料夾
+- 審查套件時 (核准頁、學到的套件) 顯示授權、下載數、star、原始碼、第一次發佈的時間與漏洞
+- Agent 可以改流程 (`edit_flow`)：步驟勾了「可以改這個流程」時，或在開著指揮的主對話。改了會通知你；加入新的 Agent、調高次數、動到或繞過由你做的步驟等放寬，以及新增流程，都要你核准。見 [Agent 改流程](docs/web/flows.md#agent-改流程)
+    - **放寬**：升級後，已經開著指揮的 Agent 就能改存起來的流程
+- 流程頁列出每一版是誰改的、改了什麼，可以還原到之前的版本
+- `uran flow list|show|run|stop`：在終端機查看、執行與停止流程
+
 ### Changed
+- 減少 Agent 的輸出 token：
+    - `report` 的摘要、`complete_task` 的結果可以省略，以最後一則回覆代替
+    - `create_mr` 的描述可以省略，由分支的 commit 組成
+    - Thread 3 步以上的工作才列計畫
+- 只是通知 Thread 回合結束的喚醒回合改用 effort `low`，沒有要補充的時只回 👍；你替對話選的思考深度優先
+- 對話的複製鈕移到訊息下方，一直看得到
+- 管理環境改用和 Agent 頁相同的左側選單，不再捲到不對的位置
+- 內建規則沒有勾選時，不顯示整批修改的操作
+- 新增流程的範本改成附小圖的卡片，流程的操作移到操作列，和其他頁一致
+- agent image 少了約 1.6 GB
+- 設定裡有、還沒安裝的環境元件由 uran 在背景安裝，環境頁顯示進度；`uran start --rebuild` 也更新 Playwright 的 Chromium
+- 版本頁與 `uran status` 不再列 Playwright、Chromium 的版本，改在環境頁看
 - 遮蔽給 Agent 的 secret 時認得更多寫法。連線字串與一般密碼仍只比對整串，避免誤遮。見[秘密的比對](docs/security.md#秘密的比對)
     - 像亂數的 token 只印出一段 (連續 8 個英數字) 也換掉
     - 插入空白或換行、`xxd` 與 `od` 的版面、`\xNN`、大小寫轉換、反轉、base32 等也換掉
 - push 與留言的秘密掃描也認得 `user:token` 的 base64，與像亂數的 token 連續 20 個字元以上
 
 ### Fixed
+- `uran config set web.chat_images false` 會失敗，現在可以關閉
+- 設定頁一次填好 GitHub 或 GitLab 並啟用時，已填的欄位仍被說成必填而存不了；這些錯誤也改用中文
+- 紅色與綠色按鈕在滑鼠移上時變成灰底白字，看不清楚
+- 主對話有時不處理 Thread 的核准與權限詢問：
+    - 主對話回合進行中，太長的請求 (約 8 KB 以上) 送不進去，還擋住後面所有的通知，直到回合結束。現在請主對話先結束回合來看，其他通知照常送達
+    - 忙別的事時收到請求而沒有決定，或這個回合的代核准筆數已滿，之後就不再提醒。現在回合結束後再問一次
+    - 已經有人決定的核准仍佔用每小時的喚醒次數
+- 主對話想核准而不能時 (例如模型不是 Opus)，你會收到原因，稽核也記下
+- `uran stop` 或重開機後，`uran start` 有時失敗並顯示 `dependency miranda failed to start`：miranda 的容器再次啟動時，`/tmp` 變成不可寫
 - Bash 指令失敗時，輸出中的 secret 會原樣交給模型，也會存進 Claude Code 的 transcript。改為先遮蔽再交給 Claude Code
 - secret 以 base64 印出時，結尾留下 `Q=` 這類殘餘
 - WebUI、對話與 log 只遮蔽原文，沒有遮蔽 hex 與 base64 的寫法

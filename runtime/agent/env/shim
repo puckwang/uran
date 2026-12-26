@@ -19,6 +19,7 @@ case "$name" in
     export DOTNET_ROOT="$env/dotnet"
     exec "$env/dotnet/$name" "$@"
     ;;
+  playwright) kind=playwright files= ;;
   *) echo "uran: unknown component $name" >&2; exit 127 ;;
 esac
 
@@ -107,6 +108,8 @@ if [ -z "$pick" ]; then
   fi
   exit 127
 fi
+# 官方 image 只有瀏覽器：指令由同版本的 npm 套件提供，經 Portia 安裝
+[ "$kind" != playwright ] || exec npx --yes "playwright@$picked" "$@"
 bin="/opt/env/t/$pick/bin"
 if [ ! -x "$bin/$name" ]; then
   echo "uran: $kind $picked has no $name" >&2

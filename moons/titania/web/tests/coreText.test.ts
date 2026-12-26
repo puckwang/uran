@@ -7,6 +7,8 @@ import protoSchedulesRs from "../../proto/src/schedules.rs?raw";
 import mcpRs from "../../../miranda/src/mcp.rs?raw";
 import daemonRs from "../../../../core/src/commands/daemon.rs?raw";
 import chatsRs from "../../../../core/src/chats.rs?raw";
+import githubRs from "../../../../core/src/github.rs?raw";
+import configRs from "../../../../core/src/config.rs?raw";
 import policyRs from "../../../../core/src/commands/policy.rs?raw";
 import oberonRs from "../../../../core/src/commands/oberon.rs?raw";
 import webRs from "../../../../core/src/commands/web.rs?raw";
@@ -18,10 +20,22 @@ import webAgentsRs from "../../../../core/src/commands/web_agents.rs?raw";
 import { notLoaded } from "../src/pages/Agents";
 import { errorText, maybeApplied, openTaskOf, isHostPortError, hostEventLabel, noticeText, reasonText, resultText, scheduleNote, toolLabel } from "../src/lib/coreText";
 import { formatNumber, withDays } from "../src/lib/format";
-import { serviceRole } from "../src/lib/services";
+import { serviceInfo } from "../src/lib/services";
 import { withoutTests } from "./rust";
 
 describe("core 的代碼與訊息 → 中文", () => {
+  it("啟用 GitHub、GitLab 時少填或填錯的欄位", () => {
+    for (const s of ["app_id is required when enabled", "set github.repos or github.owners", "{name} must be {form}: {x:?}"]) expect(githubRs).toContain(s);
+    for (const s of ["url and bot_username are required when enabled", "set gitlab.projects or gitlab.groups"]) expect(configRs).toContain(s);
+    expect(errorText("github: app_id is required when enabled")).toBe("github：啟用前要先填 App ID");
+    expect(errorText("github: set github.repos or github.owners")).toBe("github：啟用前要先填「Repo」或「擁有者」");
+    expect(errorText('github: repos must be owner/repo: "https://github.com/o/r"')).toBe('github：「Repo」要寫成 owner/repo，不是網址："https://github.com/o/r"');
+    expect(errorText('github: exclude must be owner/repo: "x"')).toContain("「排除的 repo」");
+    expect(errorText('github: owners must be owner names: "a/b"')).toContain("「擁有者」");
+    expect(errorText("gitlab: url and bot_username are required when enabled")).toBe("gitlab：啟用前要先填網址與 Bot 帳號");
+    expect(errorText("gitlab: set gitlab.projects or gitlab.groups")).toContain("「專案」或「群組」");
+  });
+
   it("立即開始被拒：不受信任、沒有開任務佇列", () => {
     expect(webChatsRs).toContain("task {} is untrusted: confirm that you want to start it");
     expect(errorText("task 16 is untrusted: confirm that you want to start it")).toContain("任務 #16 不受信任");
@@ -128,7 +142,7 @@ describe("core 的代碼與訊息 → 中文", () => {
   it("通知：主對話的核准、批次分派暫停與放棄；字串與 core 相同，不認得的照原文", () => {
     // Rust 的 `\\` 換行接續不影響：比對各段固定文字
     const flat = (s: string) => s.replace(/\\\n\s+/g, "");
-    for (const s of ['"{who} approved {label}: "', '" — {when}"', '"runs in {secs} s unless you cancel"', '"runs in {secs} s unless you deny it in that thread"', '"takes effect now"', '"approval {id} ({})"', '"the permission prompt for {} of thread \\"{}\\""', '"{} denied {}"', '"{who} stopped thread \\"{title}\\""', '"{label} was not approved automatically and waits for your decision"', '"the permission prompt for {}"']) expect(threadsRs, s).toContain(s);
+    for (const s of ['"{who} approved {label}: "', '" — {when}"', '"runs in {secs} s unless you cancel"', '"runs in {secs} s unless you deny it in that thread"', '"takes effect now"', '"approval {id} ({})"', '"the permission prompt for {} of thread \\"{}\\""', '"{} denied {}"', '"{} could not approve {}: {why}"', '"only a chat running on Opus may approve (conduct.approve_model)"', '"it expires before the approval would take effect"', '"{who} stopped thread \\"{title}\\""', '"{label} was not approved automatically and waits for your decision"', '"the permission prompt for {}"']) expect(threadsRs, s).toContain(s);
     expect(noticeText("lead approved approval 5 (package): npm x 1.0.0\nnew — runs in 30 s unless you cancel")).toBe("主對話 lead 核准 #5 (套件申請)：npm x 1.0.0\nnew");
     expect(noticeText('lead stopped thread "Fix "x""', "parent")).toBe('主對話 lead 停止了 Thread「Fix "x"」');
     expect(noticeText("the Claude settings of environment web are ready for review", "claude_review")).toBe("環境 web 的 Claude 設定改好了，等你檢視");
@@ -151,6 +165,9 @@ describe("core 的代碼與訊息 → 中文", () => {
     expect(noticeText("approval 5 (package) was not approved automatically and waits for your decision")).toBe("#5 (套件申請) 沒有自動核准，請自行決定");
     expect(noticeText("the permission prompt for Bash was not approved automatically and waits for your decision")).toBe("Bash 的權限詢問沒有自動核准，請自行決定");
     expect(noticeText("lead denied approval 5 (package)")).toBe("主對話 lead 拒絕 #5 (套件申請)");
+    expect(noticeText("lead could not approve approval 5 (package): only a chat running on Opus may approve (conduct.approve_model)")).toBe("主對話 lead 不能核准 #5 (套件申請)，請自行決定：主對話的模型不是 Opus");
+    expect(noticeText('lead could not approve the permission prompt for Bash of thread "a": b": it expires before the approval would take effect')).toBe('主對話 lead 不能允許 Thread「a": b」執行 Bash，請自行決定：生效前就會逾時');
+    expect(noticeText("lead could not approve approval 5 (package): package is not in agents.lead.approves (or not in that of a coordinator above), or cannot be shown in full")).toBe("主對話 lead 不能核准 #5 (套件申請)，請自行決定：不在「代你核准」的範圍，或內容無法完整顯示");
     expect(flat(webChatsRs)).toContain("{agent}: its task turns keep failing right away, so {} dispatched task(s) wait until {until} (see the last failed task for the reason); after fixing it, start one of them yourself: when its turn succeeds, the queue continues");
     expect(noticeText("dev: its task turns keep failing right away, so 3 dispatched task(s) wait until 14:05 (see the last failed task for the reason); after fixing it, start one of them yourself: when its turn succeeds, the queue continues")).toBe("dev 的任務一開始就失敗，佇列中的 3 個任務等到 14:05 再開始 (原因見最近失敗的任務)；修好後自己開始其中一個，成功後佇列就繼續");
     expect(flat(webChatsRs)).toContain("{agent}: gave up starting {} dispatched task(s) ({}{more}) after about 30 minutes: {why}; they stay in the Task List, start them again when it is fixed");
@@ -254,10 +271,10 @@ describe("core 的代碼與訊息 → 中文", () => {
   });
 
   it("服務的短用途", () => {
-    expect(serviceRole("portia")).toBe("套件 proxy");
-    expect(serviceRole("agent-env-web")).toBe("Agent");
-    expect(serviceRole("agent-env-")).toBeNull();
-    expect(serviceRole("hasOwnProperty")).toBeNull();
+    expect(serviceInfo("portia")?.role).toBe("套件 proxy");
+    expect(serviceInfo("agent-env-web")?.role).toBe("Agent");
+    expect(serviceInfo("agent-env-")).toBeNull();
+    expect(serviceInfo("hasOwnProperty")).toBeNull();
   });
 });
 

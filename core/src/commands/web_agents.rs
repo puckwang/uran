@@ -126,9 +126,10 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
                     .unwrap_or_default(),
                 thread_depth: entry.map_or(1, |a| a.thread_depth),
                 effort: entry.and_then(|a| a.effort.clone()),
-                remote: entry
-                    .filter(|a| a.remote)
-                    .map(|_| super::remote::view(ctx, store, mask, name)),
+                remote: entry.filter(|a| a.remote).map(|_| match cfg.agent.remote_control {
+                    true => super::remote::view(ctx, store, mask, name),
+                    false => super::remote::switched_off(),
+                }),
             }
         })
         .collect();
@@ -201,6 +202,8 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         pending_per_action: a.pending_per_action,
         notify: a.notify,
         confirm_later: a.confirm_later,
+        retro: a.retro,
+        lessons: super::improve::views(ctx, mask, name).map_err(internal)?,
         quota_resume: a.quota_resume.clone(),
         remote: a.remote,
         memory_sha256: crate::assets::sha256_hex(memory.as_bytes()),
@@ -329,6 +332,9 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         }
         if let Some(on) = a.confirm_later {
             entry.confirm_later = on;
+        }
+        if let Some(on) = a.retro {
+            entry.retro = on;
         }
         if let Some(q) = a.quota_resume {
             entry.quota_resume = q.map(|q| q.as_str().to_string());
@@ -2017,7 +2023,14 @@ fn environment_ports(engine: &crate::engine::Engine, env: &str) -> Vec<Listening
 
 /// image 內 Chromium 的程序名稱 (Linux 只留前 15 bytes)
 fn is_chromium(process: &str) -> bool {
-    ["chrome", "chrome.real", "chrome-headless"].contains(&process)
+    [
+        "chrome",
+        "chrome.real",
+        "chrome-headless",
+        "headless_shell",
+        "headless_shell.",
+    ]
+    .contains(&process)
 }
 
 /// 讀 LISTEN 的表 (固定的指令)：主機核心停用 IPv6 時沒有 `tcp6`，仍要讀得到 `tcp`
@@ -3131,6 +3144,21 @@ mod tests {
     }
 
     /// 程序名稱：socket inode → 擁有者的 comm (pid 最小的)；格式不符的行略過，名稱清除控制字元並截斷
+    #[test]
+    fn devtools_ports_of_the_browser_are_not_listed() {
+        // 元件把執行檔改名為 `*.real` (chromium-view.sh)；程序名稱只有前 15 bytes
+        for exe in [
+            "chrome",
+            "chrome.real",
+            "chrome-headless-shell.real",
+            "headless_shell",
+            "headless_shell.real",
+        ] {
+            assert!(is_chromium(&exe[..exe.len().min(15)]), "{exe}");
+        }
+        assert!(!is_chromium("node") && !is_chromium(""));
+    }
+
     #[test]
     fn listening_ports_show_their_process() {
         let out = "s /proc/40/fd socket:[1]\n\

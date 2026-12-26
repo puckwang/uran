@@ -5,6 +5,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::admin::{agent_name_ok, model_ok, permission_mode_ok};
+use crate::chats::{ChatEvent, ChatId};
 use crate::text::{Invalid, check_text};
 use crate::wire::{Id, bounded};
 
@@ -663,13 +664,27 @@ pub const AGENT_ICONS: &[&str] = &[
     "plane",
 ];
 
+/// Agent 頭像可選的表情符號 (和 [`AGENT_ICONS`] 一樣存在 `icon`)：都是單一字元，不含變體與組合
+#[rustfmt::skip]
+pub const AGENT_EMOJI: &[&str] = &[
+    "😀", "😄", "😂", "😊", "😎", "🤓", "🧐", "🤔", "😴", "🥳", "🤩", "😇", "🤠", "🥷", "🧙", "🦸",
+    "🤖", "👾", "👽", "💀", "🎃", "🐶", "🐱", "🐭", "🐹", "🐰", "🦊", "🐻", "🐼", "🐨", "🐯", "🦁",
+    "🐮", "🐷", "🐸", "🐵", "🐔", "🐧", "🦉", "🦄", "🐝", "🐙", "🐢", "🐳", "🦖", "🐉", "🌵", "🌻",
+    "🍀", "🍄", "🌈", "🍎", "🍋", "🥑", "🍕", "🍣", "🧋", "🍩", "🎨", "🎲", "🏆", "🚀", "🔥", "💎",
+];
+
+/// 頭像的圖示：[`AGENT_ICONS`] 或 [`AGENT_EMOJI`] 之一
+pub fn agent_icon_ok(s: &str) -> bool {
+    AGENT_ICONS.contains(&s) || AGENT_EMOJI.contains(&s)
+}
+
 /// Agent 頭像可選的顏色 (沒有設定時由名稱決定)
 pub const AGENT_COLORS: &[&str] = &[
     "blue", "violet", "fuchsia", "rose", "orange", "amber", "green", "teal", "indigo", "sky", "cyan", "lime", "pink",
     "red", "brown", "gray",
 ];
 
-/// Agent 頭像的圖示 ([`AGENT_ICONS`] 之一；大小寫、空白不同都拒絕)
+/// Agent 頭像的圖示 ([`agent_icon_ok`]；大小寫、空白不同都拒絕)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct AgentIcon(String);
@@ -683,7 +698,7 @@ impl AgentIcon {
 impl<'de> Deserialize<'de> for AgentIcon {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let s = String::deserialize(d)?;
-        if AGENT_ICONS.contains(&s.as_str()) {
+        if agent_icon_ok(&s) {
             Ok(Self(s))
         } else {
             Err(serde::de::Error::custom("invalid icon"))
@@ -927,6 +942,9 @@ pub struct AgentSave {
     /// 可以記下待確認 (`docs/web/confirmations.md`)；省略為保留原值 (新建時為開)
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub confirm_later: Option<bool>,
+    /// 回合不順時請它檢討 (`docs/improve.md`)；省略為保留原值 (新建時為開)
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub retro: Option<bool>,
     /// 配額用完而中斷的回合；省略為保留原值，`null` 為 `auto` ([`QUOTA_RESUME`])
     #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
     pub quota_resume: Option<Option<QuotaResume>>,
@@ -936,8 +954,8 @@ pub struct AgentSave {
 }
 
 /// 遠端控制的狀態 ([`RemoteView::state`])：啟動中、可以連線、要先 `/login`、要先在終端機確認一次、
-/// 由終端機的 `uran agent --remote` 開著、開始不了或斷線 (稍後自動再試)
-pub const REMOTE_STATES: [&str; 6] = ["starting", "on", "login", "setup", "terminal", "retry"];
+/// 由終端機的 `uran agent --remote` 開著、開始不了或斷線 (稍後自動再試)、設定的總開關關著
+pub const REMOTE_STATES: [&str; 7] = ["starting", "on", "login", "setup", "terminal", "retry", "disabled"];
 
 /// 遠端控制的狀態與最近的遠端對話 (唯讀)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -960,9 +978,32 @@ pub struct RemoteView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RemoteChat {
+    /// `agents.remote_chat` 的 id；不是 UUID (不能查看內容) 時省略
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<ChatId>,
     /// 第一則訊息 (已遮蔽、截短)；讀不到時為空
     pub title: String,
     pub last_ms: i64,
+}
+
+/// `agents.remote_chat`：Agent 的一段遠端對話 (只能是 [`RemoteView::chats`] 列出的)
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteChatRead {
+    pub name: Name,
+    pub id: ChatId,
+}
+
+/// `agents.remote_chat` 的結果：最後的內容 (已遮蔽)，唯讀
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteLog {
+    /// 第一則訊息；讀不到時為空
+    pub title: String,
+    pub last_ms: i64,
+    pub events: Vec<ChatEvent>,
+    /// 前面還有沒列出的
+    pub truncated: bool,
 }
 
 /// `https://claude.ai/code` 開頭，之後只有網址常見的 ASCII 字元 (內容來自容器，不可信)
@@ -1420,6 +1461,23 @@ fn port<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
 
 // ---------------------------------------------------------------- 結果
 
+/// 一則核准的檢討
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LessonView {
+    pub id: u64,
+    pub lesson: String,
+    pub reason: String,
+}
+
+/// `agents.lesson_remove`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LessonRemove {
+    pub name: Name,
+    pub id: Id,
+}
+
 /// `agents.get`
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -1492,6 +1550,12 @@ pub struct AgentDetail {
     /// 可以記下待確認
     #[serde(default = "yes")]
     pub confirm_later: bool,
+    /// 回合不順時請它檢討
+    #[serde(default = "yes")]
+    pub retro: bool,
+    /// 核准的檢討 (`lessons.md`)
+    #[serde(default)]
+    pub lessons: Vec<LessonView>,
     /// 配額用完而中斷的回合 ([`QUOTA_RESUME`])；`None` 為 `auto`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_resume: Option<String>,

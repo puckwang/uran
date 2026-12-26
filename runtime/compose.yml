@@ -131,7 +131,8 @@ services:
     read_only: true
     mem_limit: 1g
     ulimits: { nofile: 4096 }          # 大於連線上限 (main.rs)，理由同 portia
-    tmpfs: [/tmp]
+    # mode 明確指定：沒有指定時，容器停止後再啟動會沿用掛載點的 0755 (root)，非 root 的 miranda 建不了控制 socket 的目錄
+    tmpfs: ["/tmp:mode=1777"]
     healthcheck:
       test: ["CMD", "/miranda", "health"]
       interval: 2s
@@ -266,6 +267,50 @@ services:
     tmpfs: [/tmp]
     volumes:
       - ./config/allowlist-github.txt:/etc/squid/allowlist.txt:ro
+
+  # cressida：套件檢查 (選用，sca.enabled)。解析不受信任的 lockfile，所以不持有任何秘密、不掛主機目錄；
+  # core 以 `exec -i uran-cressida /cressida scan|info` 送入內容。漏洞資料放在自己的 volume，對外只經 egress-cressida
+  cressida:
+    <<: *hardened
+    profiles: [sca]
+    build:
+      context: ./moons/cressida
+      dockerfile: Containerfile
+      labels: { io.uran.image: "uran" }   # 重建後舊版 (沒有 tag) 由 uran 依此清除
+    image: localhost/uran-cressida:latest
+    container_name: uran-cressida      # core daemon 以此名稱 exec
+    networks: [cressida-net]           # internal：只有 egress-cressida 在上面
+    read_only: true
+    tmpfs: ["/tmp:size=1g"]            # 一次檢查的 lockfile (完成後刪除)
+    pids_limit: 256
+    mem_limit: 2g
+    depends_on:
+      egress-cressida:
+        condition: service_started
+    environment:
+      HTTPS_PROXY: http://egress-cressida:3128
+      https_proxy: http://egress-cressida:3128
+    volumes:
+      - cressida-data:/data            # 漏洞資料 (約 270 MB，每天更新)
+    healthcheck:
+      test: ["CMD", "/cressida", "health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  # cressida 專用的 egress (Ariel)：白名單固定 (config/allowlist-cressida.txt)，與其他 egress 分開
+  egress-cressida:
+    <<: *hardened
+    profiles: [sca]
+    image: localhost/uran-ariel:latest
+    networks: [outbound, audit, cressida-net]
+    depends_on:
+      audit:
+        condition: service_healthy
+    read_only: true
+    tmpfs: [/tmp]
+    volumes:
+      - ./config/allowlist-cressida.txt:/etc/squid/allowlist.txt:ro
 
   # github-fetch：GitHub 的下載 (一次性；`uran claude add github:…` 時以 `compose run --rm` 執行，結束即移除)
   # 與 oberon 同一個 image，但不放任何 token、不掛 workspace 與 mirror；只掛輸出目錄 (~/.uran/github/<隨機>，空目錄)。
@@ -413,9 +458,8 @@ services:
       context: ./agent
       dockerfile: Containerfile
       labels: { io.uran.image: "uran" }   # 重建後舊版 (沒有 tag) 由 uran 依此清除
-      args:                            # Claude Code、Playwright 為 latest (`uran start --rebuild` 更新；`uran update claude` 以 --build-arg 指定 Claude Code 的版本)
+      args:                            # Claude Code 為 latest (`uran start --rebuild` 更新；`uran update claude` 以 --build-arg 指定 Claude Code 的版本)
         URAN_CLAUDE_CODE_VERSION: "latest"
-        URAN_PLAYWRIGHT_VERSION: "latest"
         # 程式分析工具 (docs/code-analysis.md)：版本與 SHA-256 一起改
         AST_GREP_VERSION: "0.51.3"
         AST_GREP_SHA256_X86_64: "0a09b936b32c7fa2eef27f90c07dc404eac154f62e7772b126408ce0a4278b7b"
@@ -462,6 +506,8 @@ services:
       # image 的 PATH 加上這個 Environment 的元件 (/opt/env/e/<slot>/bin，其他 Environment 在 compose.environments.yml)。
       # 編輯容器沒有掛載 /opt/env，用 image 內的版本
       PATH: /opt/uran/bin:/home/agent/.npm-global/bin:/home/agent/.local/bin:/opt/env/e/0/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      # Playwright 元件的瀏覽器 (唯讀；沒有元件時不存在)
+      PLAYWRIGHT_BROWSERS_PATH: /opt/env/e/0/browsers
       # Docker 以主機的 uid 執行 (image 沒有這個使用者，HOME 會變成 /)：明確指定為掛載的 agent home
       HOME: /home/agent
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
@@ -619,6 +665,9 @@ networks:
   # oberon-github 與它的 egress；agent、oberon 不在此網路
   oberon-github-net:
     internal: true
+  # cressida 與它的 egress；其他服務不在此網路
+  cressida-net:
+    internal: true
   # github-fetch 與它的 egress；其他服務不在此網路
   github-fetch-net:
     internal: true
@@ -628,6 +677,7 @@ networks:
 
 volumes:
   portia-audit:
+  cressida-data:                            # 漏洞資料 (可重新下載)
   db-data:
   audit-egress:
   audit-claude:

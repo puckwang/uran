@@ -408,6 +408,14 @@ test("主對話：Thread 縮排在底下、右側面板依狀態分組、Thread 
   await expect(wakes.locator(".ch-wake-t")).toHaveText(["審 MR !42，重點看權限檢查", "修登入 30 分鐘就逾時", "在報表頁加上匯出 CSV"]);
   await expect(wakes).toHaveText([/待審查$/, /失敗$/, /等你回答$/]);
   expect(await page.locator(".ch-notice").allTextContents()).not.toContainEqual(expect.stringContaining("thread:"));
+  // Thread 的回覆接在它的狀態下面：短的直接顯示，長的先收合
+  const replies = page.locator(".ch-replied");
+  await expect(replies).toHaveCount(2);
+  await expect(replies.first()).toContainText("分頁參數沒有上限");
+  await expect(replies.first().locator("strong")).toHaveText("2 個問題");
+  expect(await replies.first().locator("p").first().evaluate((e) => getComputedStyle(e).textAlign)).not.toBe("center");
+  const long = replies.nth(1);
+  await expect(long.getByText("第 20 行：auth 測試的輸出")).not.toBeVisible();
   await expect(wakes.first()).toHaveAttribute("href", `#/chats/${main}?side=00000000-0000-4000-8000-000000000004`);
   // Thread 的計畫 (Task 工具)：卡片顯示完成數，開啟後頂端有進度與進行中的項目，點開列出所有項目 (文字只當純文字)
   const login30 = board.locator(".co-card", { hasText: "修登入 30 分鐘就逾時" });

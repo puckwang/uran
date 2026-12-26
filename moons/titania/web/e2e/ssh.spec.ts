@@ -38,7 +38,7 @@ test.afterAll(async ({ request }) => {
 test("加入 SSH 主機、看公鑰、移除", async ({ page }) => {
   const done = await guard(page);
   await login(page);
-  await page.goto("/#/environments/default");
+  await page.goto("/#/environments/default?section=ssh");
   const sec = page.getByRole("region", { name: "SSH 登入" });
   await expect(sec).toContainText("沒有主機");
   await sec.getByRole("button", { name: "加入主機" }).click();

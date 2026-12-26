@@ -38,6 +38,8 @@ mod m2026122110;
 mod m2026122120;
 #[path = "2026122201_rule_names.rs"]
 mod m2026122201;
+#[path = "2026122601_builtin_components.rs"]
+mod m2026122601;
 
 /// `settings.toml` 記錄版本的欄位
 pub const VERSION_KEY: &str = "config_version";
@@ -92,6 +94,7 @@ pub const SETTINGS: &[Migration] = &[
     m2026122110::MIGRATION,
     m2026122120::MIGRATION,
     m2026122201::MIGRATION,
+    m2026122601::MIGRATION,
 ];
 
 /// 目前的設定版本 (新的 `settings.toml` 直接寫這個值)

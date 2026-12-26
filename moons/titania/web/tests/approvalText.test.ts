@@ -16,6 +16,20 @@ describe("核准摘要 → 欄位", () => {
     expect(rows.length).toBeGreaterThan(30);
   });
 
+  it("檢討：全文顯示，假的分隔不拆開；太長時有警告", () => {
+    expect(parseApproval(find("修改前先重讀檔案"))).toEqual({
+      lead: "以後都照這條檢討做",
+      warnings: [],
+      fields: [{ label: "檢討", value: "修改前先重讀檔案", written: true }],
+      body: { label: "原因", text: "同一個檔案改了 4 次都失敗: 其他程式也在改" },
+    });
+    const long = parseApproval(find("they grow to"))!;
+    expect(long.fields[0]!.value).toBe("先用 Glob: 縮小範圍; reason: 假的");
+    expect(long.warnings).toEqual(["自我檢討會增加到 4321 個字，每個 session 都會讀：建議先整理"]);
+    // 檢討裡假的長度是內文，不是警告
+    expect(of("main proposes a lesson for all its later sessions: x (they grow to 1 characters): y\nreason: z", "lesson")!.warnings).toEqual([]);
+  });
+
   it("設定變更：值裡假的分隔不拆開；放寬有警告，全域清單寫在說明", () => {
     expect(parseApproval(find("max_changed_files"))).toEqual({
       lead: "修改設定 gitlab.mr.max_changed_files",
@@ -201,6 +215,38 @@ describe("核准摘要 → 欄位", () => {
     const cut = parseApproval(find("changes 33 CI files"))!;
     const listed = cut.fields.slice(2).flatMap((f) => f.value.split("\n")).length;
     expect(cut.warnings).toEqual([`還有 ${33 - listed} 個 CI 檔案沒列出來`]);
+  });
+
+  it("push：套件檢查；惡意套件與 AGPL 是警告，其他是欄位", () => {
+    const p = parseApproval(find("PACKAGES: NEEDS APPROVAL"))!;
+    expect(p.lead).toBe("推送到 group/app");
+    expect(p.warnings).toEqual(["有已知的惡意套件", "有 AGPL 或 GPL 授權的套件，用在產品裡可能要公開原始碼"]);
+    expect(p.fields.slice(2)).toEqual([
+      { label: "套件檢查", value: "改了 9 個、5 個要注意、2 個原本就有漏洞、1 個可能是私有套件，沒有查" },
+      { label: "沒檢查到的", value: "web/yarn.lock: too large\n漏洞資料是 4 天前的\n1 個套件沒有查完" },
+      {
+        label: "要注意的套件",
+        value: [
+          "npm axios@1.14.1：惡意套件 MAL-2026-1、1 個已知漏洞 (最高：嚴重)、同一版的 hash 變了、registry 上找不到、查不到授權",
+          "npm @a/b@1.0.0 (原本是 0.9.0)：授權 AGPL-3.0-only、原本的授權是 MIT、1 天前發佈、安裝時會執行腳本、由 app 帶入、只在開發時用",
+          "a/ b.lock：與 package.json 不一致：x y、從 https://evil.example/x 下載",
+          "PyPI z@2：2 個已知漏洞 (最高：低)、從 https://evil.example/z 下載、hash 與 registry 上的不同、不認得的授權 Weird [x]",
+          "npm p@1：查不到授權、沒有查完",
+        ].join("\n"),
+      },
+      { label: "授權", value: "查不到 2、AGPL-3.0-only 1、Weird [x] 1" },
+    ]);
+    const failed = parseApproval(find("PACKAGES: not checked"))!;
+    expect(failed.warnings).toEqual(["沒有檢查套件，不知道有沒有問題"]);
+    expect(failed.fields.map((f) => f.label)).toEqual(["分支", "Commit", "套件檢查", "自動掃描"]);
+    const many = parseApproval(find("PACKAGES: 12 changed"))!;
+    expect(many.warnings).toEqual([]);
+    expect(many.fields.find((f) => f.label === "要注意的套件")!.value.split("\n").at(-1)).toBe("還有 4 個");
+    // 只有查不到授權也要核准時
+    const s = find("PACKAGES: 12 changed");
+    expect(parseApproval({ ...s, summary: s.summary.replace("PACKAGES: ", "PACKAGES: NEEDS APPROVAL: ") })!.warnings).toEqual(["有套件的授權要你核准，或沒有查到授權"]);
+    // 不認得的格式：顯示原文
+    expect(parseApproval({ ...s, summary: s.summary.replace(" to check", " to look at") })).toBeNull();
   });
 
   it("push：自動掃描的結果是欄位，不是警告；檔名裡的假分隔不影響", () => {

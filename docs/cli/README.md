@@ -7,7 +7,7 @@
 | 文件 | 命令 |
 |---|---|
 | [agents.md](agents.md) | `uran agent`、`uran repo`、`uran forward`、`uran env`、任務回合 |
-| [tasks.md](tasks.md) | `uran task`、`uran chat`、`uran schedule`、`uran confirmations`、agent 之間的協作、核准 |
+| [tasks.md](tasks.md) | `uran task`、`uran chat`、`uran schedule`、`uran confirmations`、`uran flow`、agent 之間的協作、核准 |
 | [policy.md](policy.md) | `uran network`、`uran package` (含學習模式、私有套件 registry)、`uran permission` |
 | [ssh.md](ssh.md) | `uran ssh` |
 | [claude.md](claude.md) | `uran claude` |
@@ -111,7 +111,7 @@
     - [說明](agents.md#uran-env-secret)
 - `uran status`：容器狀態、開著的 session 數
     - portia 為 `unhealthy`：稽核寫不進去，套件請求全部拒絕；清出磁碟空間後自動恢復，否則 `uran down` 後 `uran start`
-    - agent image 的建置時間與 Claude Code、Playwright 版本與 Chromium build 編號
+    - agent image 的建置時間與 Claude Code 版本
     - 有設定時：`agent.apt_packages`、`agent.lsp`
     - npm 冷卻期
     - 使用者層級 Claude 設定的位置與掛載檢查：`mounted read-only` 或 `WARNING: …`
@@ -145,8 +145,11 @@
 - `uran package upstream list|add <npm|nuget> <名稱> <網址> …|remove <npm|nuget> <名稱>|public-redirect <npm|nuget> <名稱> <deny|next>|order <npm|nuget> <名稱>…`：私有套件 registry 與查詢順序
     - [說明](policy.md#私有套件-registry)
 - `uran schedule list|add <agent> <名稱> <cron> <內容>|pause|resume|run|remove <id>`：[定期排程](../web/schedules.md)
+- `uran flow list|show <流程>|run <流程> <任務>|stop <執行的 id>`：[流程](tasks.md#流程)
 - `uran confirmations list|agree <id>…|change <id> <內容>|later <id>…`：Agent 先做、等你追認的[待確認](../web/confirmations.md)
     - [說明](tasks.md#uran-confirmations)
+- `uran improve list [--days <天>]|export [--days <天>] [--lesson <編號>]`：[自我改善](../improve.md)的狀況、檢討與匯出
+    - [說明](tasks.md#uran-improve)
 - `uran permission list|set <名稱> <模式> [--yes]|unset <名稱>`：權限模式 (詢問、通知、不通知、禁用)
     - [說明](policy.md#uran-permission)
 - `uran secret list|set <名稱>|unset <名稱>`：秘密
@@ -170,18 +173,18 @@
 
 ## `uran start --rebuild` 與 Claude Code 版本
 
-- **版本**：Claude Code 與 Playwright 為 `latest`，建置時從 npm 取得
-    - Chromium 隨 Playwright
+- **版本**：Claude Code 為 `latest`，建置時從 npm 取得
     - base image 以 digest 固定
     - 實際版本見 `uran status`
 - `--rebuild`：agent image 不用快取重建，並重建 default 與常駐 (`lifecycle = always`) 的 agent 容器
     - 其他執行中的 Environment 在下次開 session 或系統頁的「套用」時重建
     - 其他 image 缺少或過期才建置
+    - Playwright [元件](../architecture.md#環境元件)也換成最新的，其他元件不動
     - 有 session 時拒絕
     - 建置失敗時沿用舊 image 與容器
 - **舊 image**：成功後清除 uran 自己被取代的 image
     - base image、build cache 與其他 image 不動
-- **過舊提醒**：agent image 的 Playwright、Chromium 安裝超過 [`agent.image_max_age_days`](../configuration.md#agent-容器) 天時，`uran start`、`uran agent` 在 stderr 提醒
+- **過舊提醒**：agent image 的系統套件或 Playwright 元件安裝超過 [`agent.image_max_age_days`](../configuration.md#agent-容器) 天時，`uran start`、`uran agent` 在 stderr 提醒
 
 ## `uran update`
 

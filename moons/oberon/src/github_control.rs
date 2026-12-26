@@ -13,7 +13,9 @@ use serde_json::{Value, json};
 use crate::MAX_COMMENT;
 use crate::checkout::{resolve_project, scoped_project};
 use crate::config::{Allow, Init, KindConfig, Scope, valid_username};
-use crate::control::{Link, MirrorRemoveArgs, NOT_INITIALIZED};
+use crate::control::{
+    BranchCommitsArgs, Link, MAX_BRANCH_COMMITS, MirrorRemoveArgs, NOT_INITIALIZED, commit_range, commits_view,
+};
 use crate::git;
 use crate::github_app::{self, GitHub};
 use crate::gitlab::Project;
@@ -134,7 +136,10 @@ impl Link {
             let removed = self.mirrors.remove(a.project_id, std::time::SystemTime::now()).await?;
             return Ok(json!({"removed": removed}));
         }
-        if !matches!(op, "init" | "resolve_project" | "clone" | "push" | "create_mr") {
+        if !matches!(
+            op,
+            "init" | "resolve_project" | "clone" | "push" | "branch_commits" | "create_mr"
+        ) {
             return Err(format!("unknown op {op:?}"));
         }
         let jwt = take(&mut args, "jwt").ok_or("jwt is required")?;
@@ -179,6 +184,16 @@ impl Link {
             }
             "clone" => self.clone_repo(&gl, &r.cfg, parse(args)?).await,
             "push" => self.push_branch(&gl, &r.cfg, parse(args)?).await,
+            "branch_commits" => {
+                let a: BranchCommitsArgs = parse(args)?;
+                r.cfg.require(r.cfg.allow.create_mr, "create_mr")?;
+                let project: Project = scoped_project(&gl, &r.cfg, a.project_id).await?;
+                let target = commit_range(&a, project.default_branch.as_deref())?;
+                let (mut messages, total) = gl.branch_commits(a.project_id, &target, &a.branch).await?;
+                let old = messages.len().saturating_sub(MAX_BRANCH_COMMITS);
+                messages.drain(..old);
+                Ok(commits_view(messages, total > MAX_BRANCH_COMMITS))
+            }
             _ => create_pr(&gl, &r.cfg, parse(args)?).await,
         }
     }

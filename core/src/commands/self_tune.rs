@@ -32,7 +32,7 @@ const REPORT_SESSIONS: usize = 10;
 
 /// Agent 可以自己調整的設定與範圍 (低風險：只影響自己的用量與速度)。權限、網路、秘密、Environment、
 /// 監督與指揮關係不在其中
-pub const TUNABLE: [(&str, &str); 6] = [
+pub const TUNABLE: [(&str, &str); 7] = [
     (
         "model",
         "model name or alias (e.g. opus, sonnet, haiku), or null for the default",
@@ -40,6 +40,10 @@ pub const TUNABLE: [(&str, &str); 6] = [
     (
         "subagent_model",
         "model name or alias for subagents, or null for the default",
+    ),
+    (
+        "effort",
+        "low, medium or high (thinking depth), or null for the default; xhigh and max are for the user to set",
     ),
     ("parallel", "1 to 8 task turns at once"),
     (
@@ -52,6 +56,8 @@ pub const TUNABLE: [(&str, &str); 6] = [
         "10000 to 100000 bytes (Read without limit is refused above it), or null for 40000",
     ),
 ];
+/// `xhigh`、`max` 會大幅增加用量：只由使用者設定
+const TUNABLE_EFFORTS: [&str; 3] = ["low", "medium", "high"];
 const COMPACT_TOKENS: std::ops::RangeInclusive<u64> = 100_000..=400_000;
 const READ_GATE: std::ops::RangeInclusive<u64> = 10_000..=100_000;
 
@@ -93,6 +99,7 @@ pub fn current(e: &AgentEntry, setting: &str) -> Value {
     match setting {
         "model" => json!(e.model),
         "subagent_model" => json!(e.subagent_model),
+        "effort" => json!(e.effort),
         "parallel" => json!(e.parallel),
         "compact_tokens" => json!(e.compact_tokens),
         "context_1m" => json!(e.context_1m),
@@ -124,6 +131,13 @@ pub fn apply(e: &mut AgentEntry, setting: &str, v: &Value) -> Result<()> {
             } else {
                 e.subagent_model = m;
             }
+        }
+        "effort" => {
+            e.effort = match v {
+                Value::Null => None,
+                Value::String(s) if TUNABLE_EFFORTS.contains(&s.as_str()) => Some(s.clone()),
+                _ => return Err(bad()),
+            };
         }
         "parallel" => {
             let n = int_in(v, &(1..=u64::from(agents::MAX_PARALLEL))).ok_or_else(bad)?;
@@ -306,6 +320,12 @@ pub fn usage_report(
             });
         }
     }
+    let troubles: Vec<Value> = store
+        .troubles(7, Some(agent))?
+        .into_iter()
+        .take(20)
+        .map(|t| json!({"kind": t.fingerprint, "count": t.count}))
+        .collect();
     let entry = cfg.agents.get(agent).cloned().unwrap_or_default();
     Ok(json!({
         "untrusted": true,
@@ -314,6 +334,7 @@ pub fn usage_report(
         "cost_usd": (total_cost * 100.0).round() / 100.0,
         "sessions": sessions,
         "diagnosis": diagnosis,
+        "troubles_7d": troubles,
         "settings": settings_view(&entry),
         "tunes_left_today": (TUNES_PER_DAY - store.self_tunes_since(agent, now - DAY_MS)?).max(0),
         "quota": quota,
@@ -476,18 +497,8 @@ fn has_word(text: &str, word: &str) -> bool {
     })
 }
 
-/// `draft_issue`：清洗後組成預填的 GitHub 網址。含秘密、主機路徑、GitLab 主機名稱或 [`private_names`] 時拒絕 (fail closed)
-pub fn draft_issue(cfg: &Config, secrets: &[String], host_paths: &[String], a: IssueArgs) -> Result<Value> {
-    let clean = |s: &str| -> String { s.chars().filter(|&c| !sanitize::is_unsafe(c) || c == '\n').collect() };
-    let title = clean(a.title.trim()).replace('\n', " ");
-    let body = clean(a.body.trim());
-    if title.is_empty() || title.chars().count() > MAX_ISSUE_TITLE {
-        return Err(Error::new(format!("title must be 1 to {MAX_ISSUE_TITLE} characters")));
-    }
-    if body.is_empty() || body.chars().count() > MAX_ISSUE_BODY {
-        return Err(Error::new(format!("body must be 1 to {MAX_ISSUE_BODY} characters")));
-    }
-    let all = format!("{title}\n{body}");
+/// 可以公開的文字：不含秘密、主機路徑、GitLab 主機與只有這個使用者才有的名稱
+pub fn check_public(cfg: &Config, secrets: &[String], host_paths: &[String], all: &str) -> Result<()> {
     let lower = all.to_lowercase();
     let refused = |why: &str| {
         Err(Error::new(format!(
@@ -495,7 +506,7 @@ pub fn draft_issue(cfg: &Config, secrets: &[String], host_paths: &[String], a: I
         )))
     };
     // 秘密：也比對 %XX 解碼後的文字 (解到不再改變，多重編碼也擋)
-    let mut plain = all.clone();
+    let mut plain = all.to_string();
     loop {
         if sanitize::leaks_secret(&plain, secrets) {
             return refused("a secret");
@@ -527,6 +538,21 @@ pub fn draft_issue(cfg: &Config, secrets: &[String], host_paths: &[String], a: I
             return refused(&format!("{kind} ({name})"));
         }
     }
+    Ok(())
+}
+
+/// `draft_issue`：清洗後組成預填的 GitHub 網址。含秘密、主機路徑、GitLab 主機名稱或 [`private_names`] 時拒絕 (fail closed)
+pub fn draft_issue(cfg: &Config, secrets: &[String], host_paths: &[String], a: IssueArgs) -> Result<Value> {
+    let clean = |s: &str| -> String { s.chars().filter(|&c| !sanitize::is_unsafe(c) || c == '\n').collect() };
+    let title = clean(a.title.trim()).replace('\n', " ");
+    let body = clean(a.body.trim());
+    if title.is_empty() || title.chars().count() > MAX_ISSUE_TITLE {
+        return Err(Error::new(format!("title must be 1 to {MAX_ISSUE_TITLE} characters")));
+    }
+    if body.is_empty() || body.chars().count() > MAX_ISSUE_BODY {
+        return Err(Error::new(format!("body must be 1 to {MAX_ISSUE_BODY} characters")));
+    }
+    check_public(cfg, secrets, host_paths, &format!("{title}\n{body}"))?;
     let body = format!("{body}\n\n---\n_Drafted by a uran agent; reviewed and submitted by the user._");
     let url = format!(
         "https://github.com/{ISSUE_REPO}/issues/new?title={}&body={}",
@@ -553,6 +579,10 @@ mod tests {
         let mut e = AgentEntry::default();
         apply(&mut e, "model", &json!("sonnet")).unwrap();
         apply(&mut e, "subagent_model", &json!("haiku")).unwrap();
+        apply(&mut e, "effort", &json!("low")).unwrap();
+        assert_eq!(current(&e, "effort"), json!("low"));
+        apply(&mut e, "effort", &Value::Null).unwrap();
+        assert_eq!(e.effort, None);
         apply(&mut e, "parallel", &json!(3)).unwrap();
         apply(&mut e, "compact_tokens", &json!(150_000)).unwrap();
         apply(&mut e, "context_1m", &json!(false)).unwrap();
@@ -576,6 +606,11 @@ mod tests {
             ("modes", json!(["coordinate", "tasks"])),
             ("thread_depth", json!(3)),
             ("effort", json!("max")),
+            ("effort", json!("xhigh")),
+            ("effort", json!("LOW")),
+            ("effort", json!("low ")),
+            ("effort", json!("")),
+            ("effort", json!(1)),
             ("Model", json!("opus")),
             ("model ", json!("opus")),
             ("model", json!("--dangerously-skip-permissions")),
@@ -739,6 +774,10 @@ mod tests {
         assert!(ok(&"t".repeat(MAX_ISSUE_TITLE + 1), "x").is_err());
         assert!(ok("x", &"b".repeat(MAX_ISSUE_BODY + 1)).is_err());
         assert!(ok("x", &"字".repeat(MAX_ISSUE_BODY)).is_err(), "url too long");
+        // 只檢查內容時不看網址的長度
+        let long = "字".repeat(MAX_ISSUE_BODY);
+        assert!(check_public(&cfg, &secrets, &paths, &long).is_ok());
+        assert!(check_public(&cfg, &secrets, &paths, &format!("{long} s3cr3t-token-value")).is_err());
         let v = ok("a\u{202e}b\u{200b}", "c").unwrap();
         assert!(v["url"].as_str().unwrap().contains("title=ab&"));
     }

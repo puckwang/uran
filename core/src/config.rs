@@ -52,6 +52,9 @@ pub struct Config {
     /// 新版本的檢查
     #[serde(default)]
     pub updates: UpdatesConfig,
+    /// 套件檢查 (cressida)
+    #[serde(default)]
+    pub sca: ScaConfig,
     /// Environment (agent 容器、網域與套件白名單)：`default` 沒有設定時為預設值
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub environments: std::collections::BTreeMap<String, crate::agents::EnvironmentConfig>,
@@ -115,8 +118,8 @@ pub struct AgentConfig {
     /// 開 session 時載入的 LSP 語言 ([`LSP_LANGUAGES`] 的子集合，docs/code-analysis.md)：建置 agent image 時只安裝這些
     /// language server。讀取時不檢查 (同 `apt_packages`)；存檔、建置前由 [`AgentConfig::lsp_arg`] 檢查
     pub lsp: Vec<String>,
-    /// agent image 建置時，Claude Code 與 Playwright (含 npm 相依) 只用發佈超過這麼多天的版本 (`npm install --before`)；
-    /// 0 為不冷卻。Chromium 版本隨 Playwright，一併冷卻
+    /// agent image 建置時，Claude Code (含 npm 相依) 只用發佈超過這麼多天的版本 (`npm install --before`)；
+    /// 0 為不冷卻
     pub npm_min_age_days: u32,
     /// Claude Code 的使用統計 (送到 Anthropic)：預設關閉 (容器的 `DISABLE_TELEMETRY=1`)。開啟時 `uran agent`
     /// 啟動 session 前移除這個變數 (依 feature gate 開放的功能，例如 Advisor，才能使用)；錯誤回報與自動更新仍關閉
@@ -134,6 +137,8 @@ pub struct AgentConfig {
     pub decoy_locations: Vec<String>,
     /// Agent 工作時阻止 macOS 閒置休眠 (`commands/keep_awake.rs`)；其他系統沒有作用
     pub prevent_sleep: bool,
+    /// 遠端控制的總開關：關閉時所有 Agent 都不能用，各自的 `agents.<名稱>.remote` 保留
+    pub remote_control: bool,
 }
 
 /// `agent.audit_source` 的值 (第一個為預設)
@@ -162,6 +167,7 @@ impl Default for AgentConfig {
             decoys: true,
             decoy_locations: DECOY_LOCATIONS.iter().map(|s| s.to_string()).collect(),
             prevent_sleep: true,
+            remote_control: true,
         }
     }
 }
@@ -176,6 +182,84 @@ pub struct UpdatesConfig {
 impl Default for UpdatesConfig {
     fn default() -> Self {
         Self { check: true }
+    }
+}
+
+/// `[sca]`：checkout、push 與審查套件時檢查相依套件 (cressida)
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ScaConfig {
+    pub enabled: bool,
+    /// 把公開套件的名稱與版本送到 `api.deps.dev` 查授權與下載數
+    pub lookup: bool,
+    /// 發佈不到幾天的版本要提醒 (0 為不提醒)
+    pub min_age_days: u32,
+    /// 授權的處理：`off`、`warn`、`ask` (push 前要核准)
+    pub license_agpl: String,
+    pub license_gpl: String,
+    /// 沒寫、查不到或不認得的授權
+    pub license_unknown: String,
+    /// 不對外查詢的套件名稱，可用 `*`
+    pub private: Vec<String>,
+}
+
+/// `sca.license_*` 可用的值 (由寬到嚴)
+pub const LICENSE_MODES: [&str; 3] = ["off", "warn", "ask"];
+const MAX_SCA_AGE_DAYS: u32 = 365;
+
+impl Default for ScaConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            lookup: true,
+            min_age_days: 7,
+            license_agpl: "warn".into(),
+            license_gpl: "warn".into(),
+            license_unknown: "warn".into(),
+            private: Vec::new(),
+        }
+    }
+}
+
+impl ScaConfig {
+    /// (設定鍵, 值)
+    pub fn licenses(&self) -> [(&'static str, &str); 3] {
+        [
+            ("sca.license_agpl", &self.license_agpl),
+            ("sca.license_gpl", &self.license_gpl),
+            ("sca.license_unknown", &self.license_unknown),
+        ]
+    }
+
+    /// 有任何授權要先核准才能 push
+    pub fn asks(&self) -> bool {
+        self.licenses().iter().any(|(_, m)| *m == "ask")
+    }
+
+    fn check(&self) -> Result<()> {
+        for (key, mode) in self.licenses() {
+            if !LICENSE_MODES.contains(&mode) {
+                return Err(Error::new(format!("{key} must be off, warn or ask")));
+            }
+        }
+        if self.min_age_days > MAX_SCA_AGE_DAYS {
+            return Err(Error::new(format!(
+                "sca.min_age_days: expected 0..={MAX_SCA_AGE_DAYS} (0 disables the reminder): {}",
+                self.min_age_days
+            )));
+        }
+        let valid = |p: &String| {
+            (1..=214).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric() || b"@/_.-*".contains(&b))
+        };
+        if self.private.len() > 100 {
+            return Err(Error::new("sca.private: at most 100 names"));
+        }
+        if let Some(p) = self.private.iter().find(|p| !valid(p)) {
+            return Err(Error::new(format!(
+                "sca.private: expected a package name, with * for any characters: {p:?}"
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -207,6 +291,8 @@ pub struct WebConfig {
     pub watch_wakes_per_day: u32,
     /// 保存 agent 讀到的圖片 (截圖)，在 WebUI 對話中顯示
     pub chat_images: bool,
+    /// 請 Agent 在回覆最後附上幾個建議的回答
+    pub suggest_replies: bool,
 }
 
 /// `web.chat_minutes` 的預設與範圍 (分鐘)
@@ -239,6 +325,7 @@ impl Default for WebConfig {
             self_wakes: DEFAULT_SELF_WAKES,
             watch_wakes_per_day: DEFAULT_WATCH_WAKES,
             chat_images: true,
+            suggest_replies: true,
         }
     }
 }
@@ -1780,6 +1867,7 @@ impl Config {
         if !valid_policy(&self.agent.git_discard) {
             return Err(Error::new("agent.git_discard must be deny, ask or allow"));
         }
+        self.sca.check()?;
         crate::permits::check(self)?;
         if !AUDIT_SOURCES.contains(&self.agent.audit_source.as_str()) {
             return Err(Error::new("agent.audit_source must be otel or hook"));

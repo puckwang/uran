@@ -1,12 +1,13 @@
 // 環境元件 (`<種類>@<版本>`)：與 proto 的 components.rs 相同的規則，以及畫面上的版本選項
 
-export type ComponentKind = "node" | "python" | "rust" | "dotnet";
+export type ComponentKind = "node" | "python" | "rust" | "dotnet" | "playwright";
 
 export const COMPONENT_KINDS: readonly { kind: ComponentKind; label: string; example: string }[] = [
   { kind: "node", label: "Node.js", example: "26" },
   { kind: "python", label: "Python", example: "3.14" },
   { kind: "rust", label: "Rust", example: "1.100" },
   { kind: "dotnet", label: ".NET SDK", example: "10.0" },
+  { kind: "playwright", label: "Playwright (Chromium)", example: "1.66" },
 ];
 
 /** 每個環境的上限 (proto 的 MAX_COMPONENTS) */
@@ -22,10 +23,11 @@ export const kindLabel = (kind: string): string => COMPONENT_KINDS.find((k) => k
 /** `Node.js 26` */
 export const componentLabel = (component: string): string => `${kindLabel(kindOf(component))} ${versionOf(component)}`;
 
-/** 可以勾選的版本：Node.js 以主版本、其他以 `x.y` 為單位，最新的幾個 (`items` 為新到舊) */
+/** 可以勾選的版本：Node.js 以主版本、其他以 `x.y` 為單位，最新的幾個；Playwright 另有主版本 (跟著最新版) (`items` 為新到舊) */
 export function quickVersions(kind: ComponentKind, items: readonly string[], max = 6): string[] {
   const parts = kind === "node" ? 1 : 2;
-  const all = items.filter((v) => validVersion(v) && v.split(".").length === parts);
+  const all = items.filter((v) => validVersion(v) && (v.split(".").length === parts || (kind === "playwright" && !v.includes("."))));
+  if (kind === "playwright") all.sort((a, b) => a.split(".").length - b.split(".").length);
   // Node.js 的偶數版才有長期支援
   return (kind === "node" ? all.filter((v, i) => i === 0 || Number(v) % 2 === 0) : all).slice(0, max);
 }

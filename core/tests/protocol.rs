@@ -12,6 +12,7 @@
 //! | `URAN_TEST_OBERON_BIN` | `moons/oberon` 以 `--features insecure-test-transport` 編譯的 `oberon` |
 //! | `URAN_TEST_FAKE_GITLAB_BIN` | `moons/oberon` 的 example `fake_gitlab` |
 //! | `URAN_TEST_FAKE_GITHUB_BIN` | `moons/oberon` 的 example `fake_github` |
+//! | `URAN_TEST_CRESSIDA_BIN` | `moons/cressida` 的 `cressida` |
 //! | `URAN_TEST_TITANIA_BIN` | `moons/titania` 的 `titania` (WebUI；以 curl 走 HTTPS) |
 //!
 //! 沒有設定時略過並印出原因；`URAN_REQUIRE_PROTOCOL_TESTS=1` (CI) 時改為失敗，不會默默略過。
@@ -234,6 +235,79 @@ fn new_home() -> (tempfile::TempDir, PathBuf) {
     (tmp, home)
 }
 
+/// core 讀得懂 cressida 的 `scan`、`info`。連不到網路 (proxy 指到沒有服務的 port)、沒有 OSV-Scanner：
+/// 結果一律寫明沒有查成，不當成沒有問題
+#[test]
+fn cressida_speaks_the_format_core_reads() {
+    use uran::sca::{Call, Runner, Sca};
+    let Some(bin) = binary("URAN_TEST_CRESSIDA_BIN") else {
+        return;
+    };
+    let run: Arc<Runner> = Arc::new(move |call, options, _| {
+        let (op, input) = match call {
+            Call::Files(files) => ("scan", json!({"files": files, "options": options})),
+            Call::Info {
+                ecosystem,
+                name,
+                version,
+            } => (
+                "info",
+                json!({"ecosystem": ecosystem, "name": name, "version": version, "options": options}),
+            ),
+            Call::Lockfiles { .. } => unreachable!(),
+        };
+        let mut child = Command::new(&bin)
+            .arg(op)
+            .env("HTTPS_PROXY", "http://127.0.0.1:9")
+            .env("https_proxy", "http://127.0.0.1:9")
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        Ok(serde_json::from_slice(&out.stdout).unwrap())
+    });
+    let mut cfg = uran::config::Config::default();
+    let lock = |evil: bool| {
+        let url = if evil {
+            "https://evil.example/a.tgz"
+        } else {
+            "https://registry.npmjs.org/a/-/a-1.0.0.tgz"
+        };
+        json!({"name": "x", "lockfileVersion": 3, "packages": {"": {"dependencies": {"a": "1.0.0"}},
+            "node_modules/a": {"version": "1.0.0", "resolved": url, "license": "AGPL-3.0-only"}}})
+        .to_string()
+    };
+    let files = json!([{"path": "web/package-lock.json", "old": lock(false), "new": lock(true), "manifest": null}]);
+    let (sca, _) = Sca::run(Some(&*run), Call::Files(files), &cfg, |_| None);
+    let v = sca.for_agent();
+    assert!(v.get("error").is_none(), "{v}");
+    assert!(
+        v["to_check"][0]
+            .as_str()
+            .unwrap()
+            .contains("downloads from https://evil.example"),
+        "{v}"
+    );
+    assert!(!v["incomplete"].as_array().unwrap().is_empty(), "{v}");
+    assert!(sca.notice().is_some() && !sca.needs_approval());
+    cfg.sca.license_unknown = "ask".into();
+    let new = json!([{"path": "yarn.lock", "old": null, "new": lock(false)}, {"path": "package-lock.json", "old": null, "new": lock(false)}]);
+    assert!(
+        Sca::run(Some(&*run), Call::Files(new), &cfg, |_| None)
+            .0
+            .needs_approval()
+    );
+    let info = uran::sca::info(Some(&*run), &cfg, "npm", "a", None).unwrap();
+    assert!(info["unchecked"].is_string() && info["license"].is_null(), "{info}");
+}
+
 /// tools/list 依 Agent 的工作模式：開了 coordinate 的列出指揮的 tool，其他不列 (core 斷線時由 miranda 的單元測試涵蓋)
 #[test]
 fn miranda_lists_coordinate_tools_by_mode() {
@@ -361,6 +435,7 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
         "request_package",
         "uran_info",
         "propose_setting",
+        "propose_lesson",
         "request_component",
         "report",
         "set_title",
@@ -451,6 +526,7 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
             "propose_setting",
             json!({"key": "gitlab.enabled", "value": true, "reason": "x"}),
         ),
+        ("propose_lesson", json!({"lesson": "x", "reason": "x"})),
     ] {
         let refused = m.mcp.tool("main", tool, args).unwrap_err();
         assert!(refused.contains("environment"), "{tool}: {refused}");
@@ -870,7 +946,8 @@ fn github_repos_flow_from_core_through_oberon_github() {
     let pushed = mcp.tool("main", "push", with(&push, again)).unwrap();
     assert_eq!(sh(&bare, &["rev-parse", "refs/heads/uran/two"]), head);
     let id = pushed["id"].as_i64().expect("task id");
-    let create = json!({"id": id, "branch": "uran/two", "title": "Add a file", "description": "d"});
+    // 省略描述：由分支的 commit 組成 (比對 API)
+    let create = json!({"id": id, "branch": "uran/two", "title": "Add a file"});
     let ap = ask(mcp, "create_mr", &create);
     assert!(opened("acme/open").is_none(), "nothing is posted before approval");
     cli(&["approval", "approve", &ap.to_string()]);
@@ -1535,7 +1612,8 @@ fn gitlab_tasks_flow_from_oberon_through_core_and_miranda() {
     mcp.tool(
         "main",
         "create_mr",
-        json!({"id": cid, "branch": "uran/clone-1", "title": "Add notes", "description": "d"}),
+        // 省略描述：由分支的 commit 組成
+        json!({"id": cid, "branch": "uran/clone-1", "title": "Notes"}),
     )
     .unwrap();
     mcp.tool(

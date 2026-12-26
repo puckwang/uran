@@ -5,10 +5,12 @@ import { BarCell } from "../components/Charts";
 import { Icon } from "../components/Icon";
 import { POLL } from "../components/OverviewContext";
 import { RestartBanner } from "../components/RestartBanner";
+import { TopologyMap, TopologyPanel } from "../components/TopologyMap";
 import { Blade, Btn, Cmd, CmdBar, Dot, InfoTip, Dropdown, Empty, GridCount, LoadBar, MessageBar, PageTitle, Spinner, Txt } from "../components/ui";
 import { formatMs, query } from "../lib/format";
 import { containerLabel } from "../lib/labels";
-import { serviceAbout, serviceRole } from "../lib/services";
+import { href } from "../lib/router";
+import { serviceInfo } from "../lib/services";
 import { clean } from "../lib/text";
 import { cpuShare, formatBytes, formatCpu, percentOf } from "../lib/usage";
 import { useAction, useApi } from "../lib/useApi";
@@ -146,9 +148,10 @@ function Ports({ list }: { list: readonly string[] }) {
   );
 }
 
-export function System() {
+export function System({ map = false }: { map?: boolean }) {
   const { data, error, initial, refreshing, reload } = useApi<SystemView>("/api/system", POLL);
   const [log, setLog] = useState<LogSource | null>(null);
+  const [picked, setPicked] = useState<string | null>(null);
   const act = useAction();
   const rows = data?.containers ?? [];
   const outdated = data?.outdated ?? [];
@@ -168,17 +171,33 @@ export function System() {
   const open = (c: ContainerStat) => {
     if (isLogSource(c.name)) setLog(c.name);
   };
+  // 換到清單時不留著拓樸的說明
+  const node = map ? picked : null;
   return (
-    <div className={log ? "has-blade wide" : "no-blade"}>
+    <div className={log || node ? "has-blade wide" : "no-blade"}>
       <div className="page">
         <PageTitle title="系統" />
         <CmdBar>
           <Cmd icon="refresh" label="重新整理" busy={refreshing} onClick={reload} />
+          <div className="seg sys-view" role="group" aria-label="顯示方式">
+            {[false, true].map((v) => (
+              <button key={String(v)} type="button" className={v === map ? "on" : undefined} aria-pressed={v === map} onClick={() => (location.hash = href({ page: "system", map: v }))}>
+                {v ? "拓樸" : "清單"}
+              </button>
+            ))}
+          </div>
         </CmdBar>
         <MessageBar error={act.error ?? error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
         <RestartBanner />
         {outdated.length > 0 && <OutdatedBanner list={outdated} busy={act.busy} onApply={() => void apply()} />}
         <LoadBar on={refreshing && !initial} />
+        {map ? (
+          <TopologyMap rows={rows} loading={initial} error={data === null ? error : null} onRetry={reload} picked={node} onPick={(id) => {
+            setLog(null);
+            setPicked(id);
+          }} />
+        ) : (
+        <>
         <div className="tablewrap">
           <table className="grid sys-grid">
             <thead>
@@ -197,8 +216,7 @@ export function System() {
               {rows.length === 0 && <Empty cols={8} loading={initial} error={data === null ? error : null} onRetry={reload} />}
               {rows.map((c, i) => {
                 const st = containerLabel(c.state);
-                const about = serviceAbout(c.name);
-                const role = serviceRole(c.name);
+                const info = serviceInfo(c.name);
                 const ports = c.ports.split(",").map((p) => clean(p).trim()).filter(Boolean);
                 const swap = c.swap_total === null ? "—" : `${formatBytes(c.swap_used)} / ${formatBytes(c.swap_total)}`;
                 const ram = c.mem_used === null ? "—" : `${formatBytes(c.mem_used)} / ${formatBytes(c.mem_limit)}`;
@@ -210,8 +228,8 @@ export function System() {
                         <button type="button" className="lnk" onClick={() => open(c)} disabled={!isLogSource(c.name)}>
                           {c.name}
                         </button>
-                        {role && <span className="dim sys-role">{role}</span>}
-                        {about && <InfoTip id={`sys-about-${i}`} text={about} label={`${clean(c.name)} 的說明`} />}
+                        {info && <span className="dim sys-role">{info.role}</span>}
+                        {info && <InfoTip id={`sys-about-${i}`} text={`${info.about}\n${info.why}\n${info.net}`} label={`${clean(c.name)} 的說明`} />}
                       </span>
                       {/* 放不下右側的次要欄位時 (CSS 依寬度切換) */}
                       <span className="sys-more dim">
@@ -247,7 +265,10 @@ export function System() {
           </table>
         </div>
         <GridCount n={rows.length} />
+        </>
+        )}
       </div>
+      {node && !log && <TopologyPanel key={node} rows={rows} id={node} onPick={setPicked} onLog={isLogSource(node) ? () => setLog(node) : undefined} onClose={() => setPicked(null)} />}
       {log && <LogPanel key={log} source={log} onClose={() => setLog(null)} />}
     </div>
   );

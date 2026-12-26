@@ -33,12 +33,13 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
 - **環境元件** ([運作](architecture.md#環境元件))
     - 內側：官方 image 的檔案，與 agent 提出的版本
     - 外側：主機、agent image、其他服務
-    - 隔開的方式：來源固定為四個官方 repository，agent 只能選種類與數字版本
+    - 隔開的方式：來源固定為五個官方 repository，agent 只能選種類與數字版本
         - `env-components` volume 只有 env-store 能寫，agent 以唯讀掛載，建立容器後驗證
         - env-store 沒有網路與 capability、rootfs 唯讀，只有這一個掛載；以容器內的 root 執行，使檔案的擁有者不是 agent
         - 官方 image 的程式只在 agent 容器內執行；唯一例外是 Rust 補裝元件，在沒有掛載的非 root 容器
         - 取出時移除 setuid、setgid 與其他人的寫入權限
         - 官方 image 只加入已知名稱的指令，uran 自己的指令在 PATH 最前面，hook 以絕對路徑執行
+        - Playwright 只讀 ELF 標頭找出要用的函式庫，不執行；指到函式庫目錄以外的 symlink 不跟隨
         - 建立未滿 3 天的 image 預設拒絕
 - **workspace**
     - 內側：agent 的寫入
@@ -95,6 +96,13 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
         - agent 拿不到憑證，也不能指定上游或目的地
         - 私有 registry 只有 portia 連得到，不經 egress，白名單不變
         - Portia 被攻破時可用憑證讀取那些 registry
+- **cressida**
+    - 內側：漏洞資料、公開的套件資料
+    - 外側：repo 的 lockfile、套件作者填的資料
+    - 隔開的方式：不持有 token，不掛主機目錄與 workspace，不接 agents、oberon 的網路
+        - lockfile 由 oberon 取出，core 以 `exec` 讀出再送入；agent 不能直接呼叫
+        - 對外只經 egress-cressida，白名單固定；不跟隨 redirect，不使用 lockfile 裡的網址
+        - core 重新驗證結果；格式不對、逾時或沒有執行時寫明沒有檢查
 - **miranda**
     - 內側：agent 的 MCP 請求與 hook 回報
     - 外側：core
@@ -358,6 +366,10 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **「不受信任」只看任務**：Thread 處理過不受信任的任務時，代核准、執行歷程與互傳訊息都排除它
     - 它的 `report` (≤ 4000 字元) 仍交給主對話，標明是資料、每一行標 `> `：可能帶提示注入，影響主對話之後的動作。主對話不因此標為不受信任
     - 讀過惡意網頁、repo 內容或範圍外 MR 的 Thread 不會因此標為不受信任，它的請求、步驟與訊息仍可能帶提示注入
+- **轉給 Thread 的使用者原文**：Thread 把主對話以 `quote` 轉來的原文當成使用者的指示
+    - 內容由 core 從使用者在這段對話親自送出的訊息複製。主對話只能指出是哪幾則，不能改寫，也引用不到別段對話、通知、排程、代核准的接續與自己寫的文字；主對話寫的文字每一行另外標明
+    - 使用者貼上的內容含別人寫的指示時，會一併成為 Thread 的指示 (同主對話)；要不要轉、轉哪一則由主對話決定，斷章取義擋不住
+    - Thread 的權限與核准不因此放寬
 - **Thread 的執行歷程**：主對話可以讀下層 Thread 每一步的輸入與結果，跨 Environment 也可以
     - 只遮蔽登記過的秘密；沒登記的秘密會隨結果進到主對話
 - **Thread 互傳訊息** (`peers`，預設關)：訊息是另一段 Thread 寫的，可能帶提示注入
@@ -396,7 +408,8 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 連線由容器往 `api.anthropic.com`，不開 port，白名單不變
     - 在 Agent 頁打開[遠端控制](cli/agents.md#在-webui-開啟)後 server 一直開著，帳號被盜時隨時可以操作；預設關閉，開啟時稽核記 `loosening`，Agent 不能自己開
     - server 的輸出來自容器，不可信：WebUI 的連結只接受 `https://claude.ai/code` 開頭的網址，失敗原因與對話標題先遮蔽秘密並截短
-    - `--remote` 不是開關：session 內隨時可用 `/remote-control`，managed 設定沒有關閉它
+    - `agent.remote_control = false` 停用 WebUI 的遠端控制與 `--remote`，但不是安全邊界：session 內隨時可用 `/remote-control`，managed 設定沒有關閉它
+    - WebUI 讀遠端對話時只讀這個 Agent 的 server 開的 session，不跟隨 symlink；紀錄在 agent 可寫的 home，內容不可信，顯示前遮蔽秘密與看不見的字元
     - 開啟 Anthropic 的 Trusted Devices 可限制裝置；它需要 `agent.telemetry = true`
     - `--remote` 的 session 依 OAuth 的條款 (多人可觸發時不做 GitLab 任務)，但判斷靠 `X-Uran-Session`：同一個容器的程序可以從別的回合 (`list_agents`、`/proc/<pid>/environ`) 取得同一個 Agent 其他執行中 session 的 id 冒用，在 `--remote` 的期間以訂閱處理多人的 GitLab 任務。同「agent 身分可偽造」，只防誤操作
 - **agent 身分可偽造**：`X-Uran-Agent`、`X-Uran-Session` 沒有認證，v0 沒有 ACL
@@ -432,7 +445,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - WebUI 在任務回合執行超過 2 分鐘卻沒有任何回報時警示
     - 用量分析頁的 Session 詳細由 core 讀 agent 可寫的 transcript (`~/.uran/agent/claude/projects/`)：每一層都不跟隨 symlink、限制大小與行長，只取 metadata (token、tool 名稱、結果大小)，不讀內容；只讀用量表中這個 Agent 有紀錄的 session；一個 session 合計最多讀 256 MiB，回覆超過上限時減少時間軸的點數
     - `usage_report` 的 session 要屬於呼叫的 Agent (同 id 的 WebUI 對話的 Agent，沒有時為最早回報它的)；agent 容器共用 Claude 狀態目錄，本來就讀得到其他 Agent 的 transcript，這裡只防誤用
-- **Agent 可調整自己的設定**：`tune_self` 只開放低風險的欄位與窄範圍 (模型、subagent 模型、parallel、壓縮、1M context、read_gate)，每 24 小時 10 次，寫稽核
+- **Agent 可調整自己的設定**：`tune_self` 只開放低風險的欄位與窄範圍 (模型、subagent 模型、effort (不含 `xhigh`、`max`)、parallel、壓縮、1M context、read_gate)，每 24 小時 10 次，寫稽核
     - 等待中的核准上限 (`pending_approvals`、`pending_per_action`) 不開放：調高後 Agent 可以塞滿核准清單，讓重要的請求難以看到
     - 請求要來自 Agent 的 Environment；同一個 Environment 的其他 Agent 仍可冒用名稱調它的設定 (同 agent 身分可偽造)
     - 換成較大的模型、提高 parallel 會增加用量，Agent 要在回覆中告訴使用者
@@ -561,6 +574,12 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 結果只有類別、檔名與行號，core 重新驗證；格式不對時當成沒有掃描
     - `gitlab.static_scan`、`github.static_scan` 可關閉
 - **自動靜態掃描的結果只是線索**：沒列出不代表安全。掃描失敗或逾時時照常 checkout 與 push，核准頁寫明沒有掃描
+- **[套件檢查](packages.md)只是線索，預設不擋下**：沒有公告的惡意套件查不出來，下載數與 star 可以造假
+    - 檢查失敗時照常 push 並寫明；授權設成 `ask` 時改為要核准
+    - OSV-Scanner 或 lockfile 的 parser 有漏洞時，repo 的作者可能在 cressida 的容器內執行程式：能改漏洞資料與之後的檢查結果，拿不到 token 與 workspace
+- **套件名稱會送到公開的 registry 與 deps.dev**：agent 可以把資料寫成 lockfile 裡的套件名稱，由 cressida 送出
+    - 收得到的只有固定白名單內的主機，內容是網址裡的套件名稱與版本；已設定的秘密由 push 的秘密掃描擋下，`scan_packages` 沒有這一層
+    - 私有套件填進 `sca.private`，或關閉 `sca.enabled`
 - **寫給 AI 的指示只能標示，不能擋下**：`prompt` 只認得明顯的寫法，agent 直接讀 repo 的檔案時不經過掃描。真正的防線是核准關卡、權限與 egress 白名單
 - **merge 進來的內容可不掃** (`gitlab.push_merge_own_only`)：只略過從 GitLab 的分支走得到的 commit 與 merge commit 中和某個 parent 相同的內容
     - 那些內容已在 GitLab 上；其中的秘密不再回報
@@ -627,16 +646,26 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 你不在時照樣耗用配額；沒有人回答的權限詢問 10 分鐘後拒絕
 - **流程會自己接著執行**：[流程](web/flows.md)的步驟用各自 Agent 的 Tool 權限，與你開的對話相同；上一步的結果直接進到下一步的提示，前一步讀到的惡意內容可能帶到後面的步驟
     - 結果在提示中標為資料，每行加上 `> `，不能偽裝成 uran 的說明；處理過不受信任任務的步驟不能交結果，流程停下來等你
-    - 只有你能新增、修改流程；Agent 只能以 `flow_result` 交自己那一步的結果，不能代你同意
+    - Agent 只能以 `flow_result` 交自己那一步的結果，不能代你同意
+    - Agent 只在你允許的地方改流程 (`edit_flow`)：勾了「可以改這個流程」的步驟，與開著指揮的主對話。[放寬的修改](web/flows.md#要你核准的修改)一律由你核准，不能設成通知，主對話也不能代核准；核准綁定修改前後的內容
+        - 其他修改不必核准，只通知你：可以改掉別的步驟要做的事，也可以刪除或改弱由 Agent 做的審查。要把關的地方放「你」；存起來的流程可以還原
+        - 每次修改只和改之前比：先刪掉某條路上要你同意的走法、下次再接回來時，兩次都只是通知。原本一定要你同意才到得了的步驟，不能這樣繞過
+        - 改過的文字在提示中標明是哪個 Agent 寫的，不說成你寫的
+        - 處理過不受信任任務的對話不能改
     - Agent 以 `start_flow` 提出執行，一律由你核准，不能設成通知，主對話也不能代核准。核准卡顯示完整的任務；核准綁定流程的版本與任務，之後改過就不開始
     - 結果送回開始的對話時同樣標為資料；處理過不受信任任務的對話不能提出
-    - 同上，同一個容器內的程序可冒用進行中的對話回合呼叫 `flow_result`
+    - 同上，同一個容器內的程序可冒用進行中的對話回合呼叫 `flow_result`、`edit_flow`
     - 每一步 (最多 10 次) 與一次執行 (最多 50 個步驟) 都有上限；配額照樣耗用
 - **待確認由 Agent 自己判斷**：[待確認](web/confirmations.md)不擋任何事，Agent 可能把該先問你、改不回來的事記成待確認
     - 「同意」不是核准：core 的核准與權限判斷不讀這份清單
     - 文字由 Agent 寫，以純文字顯示、遮蔽已登記的秘密；內容可能與實際做的不同，push 與 MR 仍以 diff 為準
     - 「改成…」開的回合用 Agent 的 Tool 權限，與你送出下一句相同；不受信任的只送回原對話，不能帶進新對話
     - 同上，同一個容器內的程序可冒用進行中的對話回合呼叫 `confirm_later`
+- **核准的檢討會影響之後的每個 session**：[檢討](improve.md#檢討)由 Agent 寫，你核准後載入它之後的 session
+    - Agent 讀過的網頁、repo 內容可能帶提示注入，讓它提出有害的作法；核准前看內容。處理過不受信任任務的對話不能提出
+    - 只有你能核准；檔案由 core 寫、對 agent 唯讀，載入時說明它不給任何權限。權限、核准與網路白名單不因此改變
+    - 同上，同一個容器內的程序可冒用進行中的對話回合呼叫 `propose_lesson`，也讀得到同一個 Environment 其他 Agent 的檢討
+    - 狀況的紀錄只留代號；`uran improve export` 不連外，檢討的文字要你指定並通過檢查才附上。檢查只認得登記過的秘密與固定格式，送出前仍要自己看
 - **大 MR 是成本關卡**：GitLab 尚未計算檔案數時不算大
     - 核准後交付的是當下的 HEAD
     - 進行中的任務收到新的觸發直接併入，不重新確認
@@ -650,6 +679,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 可新增私有套件 registry、套用放寬的設定遷移
     - 可[套用設定](web/README.md#套用設定)，讓存檔的放寬設定立即生效，執行中的回合也適用，不必等使用者在終端機執行 `uran start`；也可反覆重啟來中斷回合。固定執行 `uran start`，不接受參數。開啟 `auto_restart` 後，之後的放寬不必有人按就生效，也不等回合結束
     - 可[更新 Claude Code](web/README.md#更新-claude-code)：重建 agent image 用掉 CPU 與磁碟，沒有 session 的容器之後換新而停止 `uran-bg` 的程式。固定執行 `uran update claude`，不接受參數，版本受 `agent.npm_min_age_days` 限制，只換 image，不套用等著的設定
+    - 可停止 agent 的[背景工作](web/chats.md#背景工作)，並讀取 `uran-bg` 遮蔽後的輸出。只能停清單上的：core 重新讀取容器的程序，名稱、PID 與開始時間都相同才停
     - 可讀取遮蔽後的 log 與 agent 的程序指令列，daemon log 含主機路徑
     - 可覆蓋 Secret，也能攔截之後在網頁輸入的 Secret
     - 可經使用者的瀏覽器送出它讀得到的資料

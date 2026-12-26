@@ -294,6 +294,12 @@ if [ ! -e "$HOME/.uran/agent/home/.claude" ]; then
     check "uran status reports the read-only mount after repair" sh -c "\"$UR\" status | grep -q 'mounted read-only'"
 fi
 
+log "uran stop, then start"
+# 沿用停止的容器：tmpfs 的權限要和第一次啟動時相同，否則 miranda 起不來
+check "uran stop" "$UR" stop
+check "uran start resumes the stopped containers" "$UR" start
+check "miranda is healthy after a restart" "$ENGINE" exec uran-miranda /miranda health
+
 log "uran update"
 # 剛建置的 image 已是冷卻期內能裝的最新版：portia 查得到版本，更新不重建 image 與容器
 before="$(agent_id)"

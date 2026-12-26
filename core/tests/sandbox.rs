@@ -130,7 +130,8 @@ fn agent_has_no_outbound_route_and_no_escalation() {
                     "egress-oberon",
                     "egress-github",
                     "egress-github-fetch",
-                    "egress-components"
+                    "egress-components",
+                    "egress-cressida"
                 ]
                 .contains(&name.as_str()),
                 "{name} has outbound"
@@ -318,6 +319,9 @@ fn the_agent_path_keeps_uran_first() {
     assert_eq!(at("/opt/uran/bin"), 0);
     assert!(at("/opt/env/e/0/bin") < at("/usr/local/bin") && at("/opt/env/e/0/bin") < at("/usr/bin"));
     assert!(uran::assets::agent_path(7).contains(":/opt/env/e/7/bin:"));
+    assert_eq!(uran::assets::browsers_path(7), "/opt/env/e/7/browsers");
+    let browsers = uran::assets::browsers_path(0);
+    assert!(read("compose.yml").contains(&format!("      PLAYWRIGHT_BROWSERS_PATH: {browsers}\n")));
     // image 的 PATH 與 compose 的一致 (只多了元件)
     assert!(
         read("agent/Containerfile")
@@ -349,6 +353,80 @@ fn on_network(svc: &HashMap<String, Vec<String>>, net: &str) -> Vec<String> {
         .collect();
     on.sort();
     on
+}
+
+/// cressida (套件檢查)：解析不受信任的 lockfile，所以沒有秘密、不掛主機目錄、不在其他服務的網路；
+/// 對外只經自己的 egress，白名單固定。
+#[test]
+fn cressida_is_isolated() {
+    let compose = read("compose.yml");
+    let svc = services(&compose);
+    let c = &svc["cressida"];
+    for want in [
+        "<<: *hardened",
+        "profiles: [sca]",
+        "container_name: uran-cressida",
+        "networks: [cressida-net]",
+        "read_only: true",
+        "HTTPS_PROXY: http://egress-cressida:3128",
+        "https_proxy: http://egress-cressida:3128",
+    ] {
+        assert!(has(c, want), "{want}");
+    }
+    assert_eq!(volumes(c), ["cressida-data:/data"]);
+    for word in FORBIDDEN.iter().chain(&[
+        "ports:", "TOKEN", "token", "KEY", "secrets:", "agents", "oberon", "URAN_", "user:", "outbound",
+    ]) {
+        assert!(!c.iter().any(|l| l.contains(word)), "cressida must not use {word}");
+    }
+    let egress = &svc["egress-cressida"];
+    assert!(has(egress, "networks: [outbound, audit, cressida-net]"));
+    assert_eq!(
+        volumes(egress),
+        ["./config/allowlist-cressida.txt:/etc/squid/allowlist.txt:ro"]
+    );
+    assert!(compose.contains("  cressida-net:\n    internal: true\n"));
+    assert_eq!(on_network(&svc, "cressida-net"), ["cressida", "egress-cressida"]);
+    for (name, block) in &svc {
+        if name != "cressida" {
+            assert!(!block.iter().any(|l| l.contains("cressida-data")), "{name}");
+        }
+    }
+    let list = allowlist("allowlist-cressida.txt");
+    assert_eq!(
+        list,
+        [
+            "osv-vulnerabilities.storage.googleapis.com",
+            "api.deps.dev",
+            "registry.npmjs.org",
+            "pypi.org",
+            "api.nuget.org"
+        ]
+    );
+    for host in [
+        "OSV-vulnerabilities.storage.googleapis.com.",
+        "api.deps.dev",
+        "PyPI.org",
+    ] {
+        assert!(squid_allows(&list, host), "{host}");
+    }
+    // 別的 bucket、相似的名稱、上層與下層網域都不行
+    for host in [
+        "storage.googleapis.com",
+        "evil.storage.googleapis.com",
+        "x.osv-vulnerabilities.storage.googleapis.com",
+        "deps.dev",
+        "api.deps.dev.evil.example",
+        "evilpypi.org",
+        "upload.pypi.org",
+        "files.pythonhosted.org",
+        "www.npmjs.com",
+        "github.com",
+    ] {
+        assert!(!squid_allows(&list, host), "{host}");
+    }
+    let agent = allowlist("allowlist.txt");
+    assert!(list.iter().all(|h| !squid_allows(&agent, h)));
 }
 
 /// oberon-github (GitHub connector)：與 oberon、agent 都不同網路，對外只經自己的 egress (github.com 與 api.github.com)；
@@ -502,17 +580,19 @@ fn images_and_tool_versions_are_pinned() {
     for line in containerfile.lines().filter(|l| l.starts_with("FROM ")) {
         assert!(line.contains("@sha256:"), "base image not pinned by digest: {line}");
     }
-    assert!(!containerfile.contains("dotnet-sdk-8.0"));
+    // .NET 與瀏覽器是環境元件：image 不安裝，也不連 Playwright 的 CDN
+    for gone in ["dotnet-sdk", "playwright install", "playwright@", "/ms-playwright"] {
+        assert!(!containerfile.contains(gone), "{gone}");
+    }
     let compose = read("compose.yml");
     assert!(compose.contains("postgres:17@sha256:"));
-    // Claude Code 與 Playwright (Chromium 隨 Playwright) 可以是 latest (使用者核准)；其他工具一律固定版本
+    // Claude Code 可以是 latest (使用者核准)；其他工具一律固定版本
     let versions: Vec<&str> = compose.lines().filter(|l| l.contains("_VERSION:")).collect();
-    assert_eq!(versions.len(), 6, "{versions:?}");
+    assert_eq!(versions.len(), 5, "{versions:?}");
     for line in &versions {
         let (key, value) = line.trim().split_once(": ").unwrap();
         match key {
             "URAN_CLAUDE_CODE_VERSION" => assert_eq!(value, r#""latest""#),
-            "URAN_PLAYWRIGHT_VERSION" => assert_eq!(value, r#""latest""#),
             "AST_GREP_VERSION" => assert_eq!(value, r#""0.51.3""#),
             "TS_LSP_VERSION" => assert_eq!(value, r#""7.0.2""#),
             "PYRIGHT_VERSION" => assert_eq!(value, r#""1.1.414""#),
@@ -522,23 +602,12 @@ fn images_and_tool_versions_are_pinned() {
     }
     assert_eq!(
         compose.matches("\"latest\"").count(),
-        2,
-        "only URAN_CLAUDE_CODE_VERSION and URAN_PLAYWRIGHT_VERSION"
+        1,
+        "only URAN_CLAUDE_CODE_VERSION"
     );
-    // Containerfile 的預設值也一樣：兩者 latest
+    // Containerfile 的預設值也一樣
     assert!(containerfile.contains("\nARG URAN_CLAUDE_CODE_VERSION=latest\n"));
-    assert!(containerfile.contains("\nARG URAN_PLAYWRIGHT_VERSION=latest\n"));
-    // Playwright 的實際版本在 install chromium 之前檢查並記錄；Chromium 的 build 也記錄
-    let pw_check = containerfile
-        .find("/opt/uran/check-versions.sh --installed \"$pw\"")
-        .expect("playwright check");
-    let pw_write = containerfile
-        .find(r#"printf '%s\n' "$pw" > /opt/uran/playwright-version"#)
-        .unwrap();
-    let chromium = containerfile.find("playwright install --with-deps chromium").unwrap();
-    assert!(pw_check < pw_write && pw_write < chromium);
-    assert!(containerfile.contains("> /opt/uran/chromium-build"));
-    // Playwright 與 Claude Code 各一步：版本由 check-versions.sh 檢查、npm 冷卻期 (檢查天數並算出時間) 都在 npm install 之前。
+    // 版本由 check-versions.sh 檢查、npm 冷卻期 (檢查天數並算出時間) 都在 npm install 之前。
     // 建置時不執行任何套件的 lifecycle script (root)；compose 由 CLI 設定天數，預設 3
     let step = |check: &str| {
         let at = containerfile.find(check).expect("version check");
@@ -552,11 +621,10 @@ fn images_and_tool_versions_are_pinned() {
         assert!(before < install && install < rest.find("\n\n").unwrap(), "{check}");
         (at, at + install)
     };
-    let (pw_step, _) = step(r#"RUN /opt/uran/check-versions.sh latest "${URAN_PLAYWRIGHT_VERSION}""#);
-    let (check, install) = step(r#"RUN /opt/uran/check-versions.sh "${URAN_CLAUDE_CODE_VERSION}" latest"#);
+    let (check, install) = step(r#"RUN /opt/uran/check-versions.sh "${URAN_CLAUDE_CODE_VERSION}""#);
     // `uran update claude` 只重跑 Claude Code 之後的步驟：ARG 在所有費時的步驟之後、網路工具的檢查與 USER agent 之前
     let arg = containerfile.find("\nARG URAN_CLAUDE_CODE_VERSION=latest\n").unwrap();
-    assert!(pw_step < arg && arg < check);
+    assert!(arg < check);
     assert!(containerfile.rfind("apt-get install").unwrap() < arg);
     assert!(containerfile.rfind("RUN /opt/uran/install-code-tools.sh").unwrap() < arg);
     assert!(check < containerfile.find("unexpected network tool").unwrap());
@@ -565,7 +633,7 @@ fn images_and_tool_versions_are_pinned() {
     assert!(compose.contains("URAN_NPM_MIN_AGE_DAYS: ${URAN_NPM_MIN_AGE_DAYS:-3}"));
     assert_eq!(
         containerfile.matches("npm install").count(),
-        2,
+        1,
         "every npm install is under the cooldown"
     );
     let record = containerfile
@@ -585,7 +653,6 @@ fn images_and_tool_versions_are_pinned() {
         "the package's postinstall is never run"
     );
     assert!(containerfile.contains(r#""@anthropic-ai/claude-code@${URAN_CLAUDE_CODE_VERSION}""#));
-    assert!(containerfile.contains(r#""playwright@${URAN_PLAYWRIGHT_VERSION}""#));
     // 版本隨 binary 固定，不由環境變數決定
     for line in compose
         .lines()
@@ -830,13 +897,13 @@ fn npm_cooldown_rejects_bypasses() {
     }
 }
 
-/// 建置時的版本檢查 (Containerfile 執行的同一支腳本)：Claude Code 只接受 `latest` 或 x.y.z，
-/// Playwright 只接受 x.y.z；比對整個字串，換行、空白、shell 字元、大小寫變形、範圍與 tag 都拒絕。
+/// 建置時的版本檢查 (Containerfile 執行的同一支腳本)：Claude Code 只接受 `latest` 或 x.y.z；
+/// 比對整個字串，換行、空白、shell 字元、大小寫變形、範圍與 tag 都拒絕。
 #[test]
 fn version_check_rejects_bypasses() {
-    let ok = |c: &str, p: &str| check_versions(&[c, p]).status.success();
+    let ok = |v: &str| check_versions(&[v]).status.success();
     for good in ["latest", "2.1.318", "0.0.0", "10.200.3000"] {
-        assert!(ok(good, "1.64.1"), "{good:?}");
+        assert!(ok(good), "{good:?}");
     }
     let bad = [
         "latest; rm -rf /",
@@ -875,24 +942,16 @@ fn version_check_rejects_bypasses() {
         "https://evil.example/x.tgz",
     ];
     for v in bad {
-        assert!(!ok(v, "1.64.1"), "claude code {v:?}");
-        assert!(!ok("2.1.318", v), "playwright {v:?}");
+        assert!(!ok(v), "{v:?}");
     }
-    assert!(ok("latest", "latest"), "both may be latest");
-    let out = check_versions(&["latest", "LATEST"]);
-    assert!(
-        String::from_utf8_lossy(&out.stderr)
-            .contains("URAN_PLAYWRIGHT_VERSION must be latest or a fixed x.y.z version")
-    );
-    let out = check_versions(&["next", "1.64.1"]);
+    let out = check_versions(&["next"]);
     assert!(
         String::from_utf8_lossy(&out.stderr)
             .contains("URAN_CLAUDE_CODE_VERSION must be latest or a fixed x.y.z version")
     );
     // 參數數量錯誤
     assert!(!check_versions(&[]).status.success());
-    assert!(!check_versions(&["latest"]).status.success());
-    assert!(!check_versions(&["latest", "1.64.1", "x"]).status.success());
+    assert!(!check_versions(&["latest", "1.64.1"]).status.success());
     // 安裝後讀到的版本：只接受 x.y.z (不接受 latest)
     assert!(check_versions(&["--installed", "2.1.318"]).status.success());
     for v in ["latest", "", "2.1.318\n", "2.1.318-beta", "2.1"] {
@@ -903,7 +962,7 @@ fn version_check_rejects_bypasses() {
 #[test]
 fn apt_retries_without_weakening_verification() {
     let containerfile = read("agent/Containerfile");
-    // 重試設定在第一個 apt-get 之前 (playwright install --with-deps 也會用到)
+    // 重試設定在第一個 apt-get 之前
     let retries = containerfile
         .find(r#"RUN echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-uran-retries"#)
         .expect("apt retries");
@@ -1548,7 +1607,8 @@ fn miranda_is_transport_only() {
     // core daemon 以固定名稱 exec；只在 internal 的 agents，不 publish、沒有掛載與秘密
     assert!(has(m, "container_name: uran-miranda"));
     assert!(has(m, "networks: [agents]"));
-    assert!(has(m, "tmpfs: [/tmp]"));
+    // 沒有 mode 時，停止後再啟動的容器 /tmp 變成 root 的 0755：控制 socket 建不起來，miranda 結束 (exit 2)
+    assert!(has(m, r#"tmpfs: ["/tmp:mode=1777"]"#));
     for word in ["ports:", "volumes:", "environment:", "outbound", "audit"] {
         assert!(!m.iter().any(|l| l.contains(word)), "miranda must not use {word}");
     }
@@ -2393,6 +2453,9 @@ fn managed_status_line_and_hooks_are_fixed_scripts() {
         assert_eq!(v["hooks"][event][2]["matcher"], "*");
     }
     assert!(v["hooks"].get("UserPromptSubmit").is_none());
+    assert_eq!(commands("SessionStart"), ["sh /opt/uran/hooks/lessons"]);
+    // resume 時 context 裡已經有
+    assert_eq!(v["hooks"]["SessionStart"][0]["matcher"], "startup|clear|compact");
     assert_eq!(commands("UserPromptExpansion"), ["sh /opt/uran/hooks/report"]);
     assert_eq!(
         commands("PreToolUse"),
@@ -2408,6 +2471,7 @@ fn managed_status_line_and_hooks_are_fixed_scripts() {
         "statusline",
         "report",
         "inbox",
+        "lessons",
         "read-gate",
         "bash-rules.py",
         "package-denied.py",
@@ -2449,6 +2513,60 @@ fn secret_names_blocked_in_commands_are_refused() {
         let name = format!("MY_{w}_X");
         assert!(uran_web_proto::env_secrets::check_name(&name).is_err(), "{name}");
     }
+}
+
+/// lessons hook：只輸出自己的一般檔案，最多 9,000 字元 (每個 4 bytes)；路徑穿越、大小寫、萬用字元、symlink、目錄都沒有輸出
+#[test]
+fn lessons_hook_prints_only_the_agents_own_file() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("agents");
+    let write = |rel: &str, text: &str| {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    write("main/lessons.md", "- grep first\n");
+    write("big/lessons.md", &"x".repeat(40_000));
+    // 不用 Main：macOS 的檔案系統不分大小寫，會蓋掉 main
+    write("Upper/lessons.md", "upper");
+    write("lessons.md", "root");
+    std::fs::create_dir_all(root.join("dir/lessons.md")).unwrap();
+    std::fs::create_dir_all(root.join("link")).unwrap();
+    std::os::unix::fs::symlink(root.join("main/lessons.md"), root.join("link/lessons.md")).unwrap();
+    let script = read("config/hooks/lessons").replace("/etc/uran/agents", root.to_str().unwrap());
+    let run = |agent: Option<&str>| {
+        let mut c = Command::new("sh");
+        c.args(["-c", &script]).env_remove("URAN_AGENT");
+        if let Some(a) = agent {
+            c.env("URAN_AGENT", a);
+        }
+        let out = c.output().unwrap();
+        assert!(out.status.success(), "{agent:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(run(Some("main")), "- grep first\n");
+    assert_eq!(run(Some("big")).len(), 36_000);
+    for bad in [
+        "",
+        ".",
+        "..",
+        "../agents/main",
+        "main/../main",
+        "main/",
+        "Main",
+        "Upper",
+        "m*",
+        "ma?n",
+        "main\n",
+        "$(id)",
+        "none",
+        "dir",
+        "link",
+        "máin",
+    ] {
+        assert_eq!(run(Some(bad)), "", "{bad:?}");
+    }
+    assert_eq!(run(None), "");
 }
 
 /// mask-secrets hook：tool 結果中的 secret 換成名稱，形狀與其他內容不變。變形 (base64 的各種位置與折行、hex、URL、JSON 跳脫、

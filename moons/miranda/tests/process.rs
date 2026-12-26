@@ -60,3 +60,21 @@ fn stops_with_a_request_still_waiting() {
     assert!(status.success());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 建不了控制 socket 的目錄時 (例如 `/tmp` 不可寫) 說明是目錄的問題，不是之後 bind 的 ENOENT
+#[test]
+fn says_why_the_control_socket_directory_cannot_be_created() {
+    let file = std::env::temp_dir().join(format!("miranda-not-a-directory-{}", std::process::id()));
+    std::fs::write(&file, "").unwrap();
+    let dir = file.join("s");
+    let out = Command::new(env!("CARGO_BIN_EXE_miranda"))
+        .arg("serve")
+        .env("MIRANDA_LISTEN", "127.0.0.1:0")
+        .env("MIRANDA_SOCKET", dir.join("control.sock"))
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&file);
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.starts_with(&format!("miranda: {}: ", dir.display())), "{err}");
+}

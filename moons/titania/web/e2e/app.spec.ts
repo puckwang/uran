@@ -1813,8 +1813,9 @@ test("設定：版本唯讀，agent image 過舊時顯示天數", async ({ page 
   await expect(row("Claude Code").locator(".tag")).toHaveText("新版 2.1.353");
   await expect(row("Claude Code").getByRole("button", { name: "更新" })).toBeVisible();
   await expect(row("上次檢查新版")).toContainText(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
-  await expect(row("Playwright")).toContainText("1.65.1");
-  await expect(row("Chromium")).toContainText("—");
+  // 改成環境元件，版本在環境頁看
+  await expect(row("Playwright")).toHaveCount(0);
+  await expect(row("Chromium")).toHaveCount(0);
   await expect(row("Agent image").locator(".tag")).toHaveText("建議重建");
   await expect(row("Agent image").locator("[data-tip]")).toHaveAttribute("data-tip", /已安裝 9 天/);
   await expect(row("Agent image")).toContainText("uran start --rebuild");

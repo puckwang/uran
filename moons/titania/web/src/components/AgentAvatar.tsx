@@ -2,7 +2,7 @@
 // 只是裝飾：旁邊一定有名稱的文字。狀態 (status) 以外框顏色表示 (對話清單)，文字另外提供。
 
 import { createContext, useContext } from "react";
-import { AGENT_ICONS, type AgentIconName, agentInitial, type AgentLook, lookTone } from "../lib/agentColor";
+import { AGENT_EMOJI, AGENT_ICONS, type AgentIconName, agentInitial, type AgentLook, lookTone } from "../lib/agentColor";
 import { clean } from "../lib/text";
 import { Icon } from "./Icon";
 
@@ -25,10 +25,11 @@ export function AgentAvatar({ name, size = "md", look, ring, progress = null }: 
   const saved = useContext(AgentLooks).get(name);
   const { icon: pick = null, color = null, plain = false } = look ?? saved ?? {};
   const shown = pick && (AGENT_ICONS as readonly string[]).includes(pick) ? (pick as AgentIconName) : null;
+  const emoji = pick && AGENT_EMOJI.includes(pick) ? pick : null;
   const prog = ring && progress !== null && Number.isFinite(progress);
   const av = (
-    <span className={`av av-${lookTone(name, color)} av-${size}${plain ? " av-plain" : ""}${ring && !prog ? ` av-ring av-ring-${ring}` : ""}`} aria-hidden="true">
-      {shown ? <Icon name={shown} size={(plain ? PLAIN_SIZE : ICON_SIZE)[size]} /> : agentInitial(clean(name))}
+    <span className={`av av-${lookTone(name, color)} av-${size}${plain ? " av-plain" : ""}${emoji ? " av-emoji" : ""}${ring && !prog ? ` av-ring av-ring-${ring}` : ""}`} aria-hidden="true">
+      {shown ? <Icon name={shown} size={(plain ? PLAIN_SIZE : ICON_SIZE)[size]} /> : emoji ?? agentInitial(clean(name))}
     </span>
   );
   if (!prog) return av;

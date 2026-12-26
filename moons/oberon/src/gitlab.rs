@@ -1442,6 +1442,21 @@ impl GitLab {
         .await
     }
 
+    /// `branch` 有而 `target` 沒有的 commit (新到舊)，最多 `max` 個；分支名稱已驗證
+    pub async fn branch_commits(
+        &self,
+        project: u64,
+        target: &str,
+        branch: &str,
+        max: usize,
+    ) -> Result<Vec<Commit>, String> {
+        let range = encode(&format!("{target}..{branch}"));
+        self.get(&format!(
+            "/projects/{project}/repository/commits?ref_name={range}&per_page={max}"
+        ))
+        .await
+    }
+
     /// 解決或重新開啟 MR 的討論串
     pub async fn resolve_discussion(
         &self,

@@ -364,6 +364,7 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, s: &Schedule) -> std::resul
             prompt: run_prompt(s),
             task: None,
             untrusted: false,
+            light: false,
         },
     );
     match started {
@@ -640,7 +641,7 @@ fn visible(s: &Schedule, agent: &str, chat: &str) -> bool {
 }
 
 /// 給 agent 與 CLI 看的當地時間
-fn local(ms: Option<i64>) -> Option<String> {
+pub(super) fn local(ms: Option<i64>) -> Option<String> {
     Some(time::local(ms?, time::host_offset()?))
 }
 

@@ -98,12 +98,15 @@ test("環境的放寬：含子網域或 * 的項目先確認；一般的項目�
   await page.goto("/#/environments/web");
   const save = page.getByRole("button", { name: "儲存環境設定" });
   await page.locator("[name=domains]").fill("registry.example.com\n.github.com");
+  await page.getByRole("navigation", { name: "環境的區塊" }).getByRole("link", { name: "套件", exact: true }).click();
   await page.locator("[name=npm]").fill("react\nvite\n@scope/*");
   await save.click();
   const ask = page.getByRole("dialog", { name: "確認放寬環境" });
   await expect(ask).toContainText(".github.com (含子網域)、npm @scope/*");
   await ask.getByRole("button", { name: "取消" }).click();
+  await page.getByRole("navigation", { name: "環境的區塊" }).getByRole("link", { name: "網域", exact: true }).click();
   await page.locator("[name=domains]").fill("registry.example.com\na.example.com");
+  await page.getByRole("navigation", { name: "環境的區塊" }).getByRole("link", { name: "套件", exact: true }).click();
   await page.locator("[name=npm]").fill("react\nvite\nleft-pad");
   await save.click();
   await expect(page.getByText("已儲存 web")).toBeVisible();
@@ -145,7 +148,7 @@ test("一鍵允許：暫停中的到設定恢復，只用自己清單的環境�
   await page.route(/\/api\/audit\/records\?kind=packages/, (r) => r.fulfill({ json: { total: 1, entries: [{ ts: new Date().toISOString(), agent: "web", name: "left-pad", group: "npm", detail: "download 1.3.0", outcome: "deny:not-allowlisted" }] } }));
   await page.goto("/#/audit/packages");
   await expect(page.getByRole("button", { name: "允許", exact: true })).toHaveCount(0);
-  await expect(page.getByRole("link", { name: /^到環境加入：環境 web 的套件只用自己的清單/ })).toHaveAttribute("href", "#/environments/web");
+  await expect(page.getByRole("link", { name: /^到環境加入：環境 web 的套件只用自己的清單/ })).toHaveAttribute("href", "#/environments/web?section=packages");
   await page.route("**/api/settings/network", (r) => r.fulfill({ json: [{ domain: "blocked0.example.com", include_subdomains: false, paused: true }] }));
   await page.goto("/#/audit/hosts");
   await expect(page.getByRole("link", { name: /^已暫停：/ }).first()).toHaveAttribute("href", "#/settings/network");

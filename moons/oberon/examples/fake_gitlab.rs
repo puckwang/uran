@@ -418,6 +418,22 @@ fn api(st: &mut State, req: &Req) -> Resp {
                 None => not_found(),
             }
         }
+        // `ref_name` 為 `<目標>..<分支>`；由新到舊
+        ("GET", ["projects", pid, "repository", "commits"]) => {
+            let Some(repo) = num(pid).and_then(|p| st.repo(p)) else {
+                return not_found();
+            };
+            let range = req.query("ref_name").unwrap_or_default();
+            let Some(out) = git(&repo, &["log", "--format=%H%n%B%x00", &range]) else {
+                return not_found();
+            };
+            let list = out.split('\0').filter_map(|c| c.trim().split_once('\n'));
+            json_resp(
+                200,
+                list.map(|(id, message)| json!({"id": id, "message": message}))
+                    .collect(),
+            )
+        }
         ("GET", ["projects", pid, "labels"]) => {
             let pid = num(pid).unwrap_or(0);
             // `search`：名稱含這個字串 (不分大小寫)，與 GitLab 相同

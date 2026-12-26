@@ -139,6 +139,23 @@ fn api(st: &mut State, req: &Req) -> Resp {
                     let rules = r["rules"][*b].as_array().cloned().unwrap_or_default();
                     json_resp(200, rules.iter().map(|t| json!({"type": t})).collect())
                 }
+                ("GET", ["compare", range]) if has("contents", false) => {
+                    let Some((base, head)) = range.split_once("...") else {
+                        return not_found();
+                    };
+                    let (Some(base), Some(head)) = (tip(base), tip(head)) else {
+                        return not_found();
+                    };
+                    let range = format!("{base}..{head}");
+                    let out = git(&bare, &["log", "--reverse", "--format=%B%x00", &range]).unwrap_or_default();
+                    let all: Vec<Value> = out
+                        .split('\0')
+                        .map(str::trim)
+                        .filter(|m| !m.is_empty())
+                        .map(|m| json!({"commit": {"message": m}}))
+                        .collect();
+                    json_resp(200, json!({"total_commits": all.len(), "commits": all}))
+                }
                 ("GET", ["pulls"]) if has("pull_requests", false) => {
                     let head = req.query("head").unwrap_or_default();
                     let branch = head.split_once(':').map_or("", |(_, b)| b).to_string();

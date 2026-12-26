@@ -1,4 +1,4 @@
-//! 環境元件 (`environments.<名稱>.components`)：從官方 image 取出 Node.js、Python、Rust、.NET 的檔案，放進
+//! 環境元件 (`environments.<名稱>.components`)：從官方 image 取出 Node.js、Python、Rust、.NET 與 Playwright 的 Chromium 的檔案，放進
 //! `env-components` volume，唯讀掛在 agent 容器的 `/opt/env` (docs/architecture.md「環境元件」)。
 //!
 //! - 主機的容器引擎 pull 官方 image，之後只用解析到的 digest；`create` (不啟動) 後以 `cp` 取出檔案，
@@ -86,10 +86,12 @@ fn image(t: &Component) -> (&'static str, String) {
         ComponentKind::Python => ("docker.io/library/python", format!("{v}-slim-bookworm")),
         ComponentKind::Rust => ("docker.io/library/rust", format!("{v}-slim-bookworm")),
         ComponentKind::Dotnet => ("mcr.microsoft.com/dotnet/sdk", v.clone()),
+        // noble：與 agent image 同一版 Ubuntu，取出的函式庫才能用
+        ComponentKind::Playwright => ("mcr.microsoft.com/playwright", format!("v{v}-noble")),
     }
 }
 
-/// image 內要取出的目錄，與記著完整版本的環境變數
+/// image 內要取出的目錄，與記著完整版本的環境變數 (Playwright 沒有：tag 就是完整版本)
 fn layout(kind: ComponentKind) -> (&'static [&'static str], &'static str) {
     match kind {
         ComponentKind::Node => (
@@ -102,7 +104,44 @@ fn layout(kind: ComponentKind) -> (&'static [&'static str], &'static str) {
         ),
         ComponentKind::Rust => (&["/usr/local/rustup/toolchains"], "RUST_VERSION"),
         ComponentKind::Dotnet => (&["/usr/share/dotnet"], "DOTNET_SDK_VERSION"),
+        ComponentKind::Playwright => (
+            &[
+                "/ms-playwright",
+                "/usr/share/fonts",
+                "/usr/share/fontconfig",
+                "/etc/fonts",
+            ],
+            "",
+        ),
     }
+}
+
+/// Chromium 需要的系統函式庫所在 (agent image 沒有)；由 env-store 留下用到的
+fn library_dir(arch: &str) -> Option<&'static str> {
+    match arch {
+        "amd64" => Some("/usr/lib/x86_64-linux-gnu"),
+        "arm64" => Some("/usr/lib/aarch64-linux-gnu"),
+        _ => None,
+    }
+}
+
+/// `10.0` 涵蓋的完整版本，由新到舊的前幾個：官方一直重建最新的那個，它建立未滿 [`MIN_AGE_DAYS`] 天時用前一個。
+/// Playwright 只有完整版本的 tag，一律由此選
+fn full_versions(t: &Component, available: &[String]) -> Vec<Component> {
+    available
+        .iter()
+        .filter(|v| exact(v) && covers(&t.version, v))
+        .take(3)
+        .map(|v| Component {
+            kind: t.kind,
+            version: v.clone(),
+        })
+        .collect()
+}
+
+/// 完整版本 (三段)
+fn exact(version: &str) -> bool {
+    version.split('.').count() == 3
 }
 
 fn valid_digest(d: &str) -> bool {
@@ -122,6 +161,7 @@ struct Image {
     digests: Vec<String>,
     created_ms: i64,
     version: String,
+    arch: String,
 }
 
 /// 由 `image inspect --format '{{json .}}'` 取 digest、建立時間與完整版本；缺少或不符時拒絕
@@ -146,12 +186,17 @@ fn parse_inspect(t: &Component, raw: &str) -> Result<Image> {
         .and_then(services::parse_image_created)
         .ok_or_else(|| bad("creation time"))?;
     let name = format!("{}=", layout(t.kind).1);
-    let version = v["Config"]["Env"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .find_map(|e| e.strip_prefix(&name))
+    let version = if t.kind == ComponentKind::Playwright {
+        Some(t.version.as_str())
+    } else {
+        v["Config"]["Env"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .find_map(|e| e.strip_prefix(&name))
+    };
+    let version = version
         .filter(|x| valid_component_version(x) && x.contains('.') && covers(&t.version, x))
         .ok_or_else(|| bad("version"))?
         .to_string();
@@ -160,6 +205,7 @@ fn parse_inspect(t: &Component, raw: &str) -> Result<Image> {
         digests,
         created_ms,
         version,
+        arch: v["Architecture"].as_str().unwrap_or_default().to_string(),
     })
 }
 
@@ -313,8 +359,69 @@ fn copy(ctx: &Context, path: &str, key: &str) -> Result<()> {
     }
 }
 
-/// 取得一個版本：pull → 檢查 → 取出。`have` 中已有相同 image 的 (含別的寫法，例如 `rust@1.100` 與 `rust@1.100.1`) 不重做
-fn obtain(ctx: &Context, t: &Component, have: &State, allow_recent: bool) -> Result<Installed> {
+/// 取得一個版本。`older`：官方目前的 image 太新時，改用它涵蓋的前一個完整版本
+fn obtain(ctx: &Context, t: &Component, have: &State, allow_recent: bool, older: bool) -> Result<Installed> {
+    choose(
+        t,
+        have,
+        older,
+        || versions(ctx, t.kind),
+        |c| obtain_exact(ctx, c, have, allow_recent),
+    )
+}
+
+/// [`obtain`] 選版本的規則；`list` 查 registry 的 tag，`get` 取得一個版本 (內層的錯誤是建立未滿 [`MIN_AGE_DAYS`] 天)
+fn choose(
+    t: &Component,
+    have: &State,
+    older: bool,
+    list: impl FnOnce() -> Result<Vec<String>>,
+    mut get: impl FnMut(&Component) -> Result<std::result::Result<Installed, Error>>,
+) -> Result<Installed> {
+    let only_full = t.kind == ComponentKind::Playwright;
+    let mut recent = None;
+    if !only_full || exact(&t.version) {
+        match get(t)? {
+            Ok(i) => return Ok(i),
+            Err(why) => recent = Some(why),
+        }
+    }
+    if !exact(&t.version) && (older || only_full) {
+        for c in full_versions(t, &list()?) {
+            // 退回的就是已安裝的：不再下載。使用者要求更新時說明為什麼沒有換
+            if let Some(why) = &recent
+                && let Some(i) = have.components.get(&t.to_string()).filter(|i| i.version == c.version)
+            {
+                return if older {
+                    Ok(Installed {
+                        installed_ms: time::now_ms(),
+                        ..i.clone()
+                    })
+                } else {
+                    Err(Error::new(why.0.clone()))
+                };
+            }
+            match get(&c)? {
+                Ok(i) => {
+                    if let Some(why) = &recent {
+                        eprintln!("[uran] {}; using {} instead", why.0, i.version);
+                    }
+                    return Ok(i);
+                }
+                Err(why) => recent = recent.or(Some(why)),
+            }
+        }
+    }
+    Err(recent.unwrap_or_else(|| Error::new(format!("{t}: no such version"))))
+}
+
+/// pull → 檢查 → 取出；內層的錯誤是建立未滿 [`MIN_AGE_DAYS`] 天。`have` 中已有相同 image 的 (含別的寫法，例如 `rust@1.100` 與 `rust@1.100.1`) 不重做
+fn obtain_exact(
+    ctx: &Context,
+    t: &Component,
+    have: &State,
+    allow_recent: bool,
+) -> Result<std::result::Result<Installed, Error>> {
     let engine = ctx.engine()?;
     let (repo, tag) = image(t);
     let name = format!("{repo}:{tag}");
@@ -334,24 +441,30 @@ fn obtain(ctx: &Context, t: &Component, have: &State, allow_recent: bool) -> Res
         let img = parse_inspect(t, &raw)?;
         let key = key(t, &img);
         if let Some(h) = same_image(t, &img, have) {
-            return Ok(Installed {
+            // 已是最新的：時間也更新 (過舊的提醒重新計算)
+            return Ok(Ok(Installed {
                 digests: img.digests,
+                installed_ms: time::now_ms(),
                 ..h.clone()
-            });
+            }));
         }
-        if !allow_recent {
-            check_age(t, img.created_ms, time::now_ms())?;
+        if !allow_recent && let Err(why) = check_age(t, img.created_ms, time::now_ms()) {
+            return Ok(Err(why));
         }
         eprintln!("[uran] installing {} {} ({})", t.kind.name(), img.version, img.digest);
-        extract(ctx, t, &format!("{repo}@{}", img.digest), &key)?;
-        Ok(Installed {
+        let mut paths = layout(t.kind).0.to_vec();
+        if t.kind == ComponentKind::Playwright {
+            paths.push(library_dir(&img.arch).ok_or_else(|| Error::new(format!("{t}: unsupported architecture")))?);
+        }
+        extract(ctx, t, &format!("{repo}@{}", img.digest), &key, &paths)?;
+        Ok(Ok(Installed {
             version: img.version,
             digest: img.digest,
             digests: img.digests,
             key,
             created_ms: img.created_ms,
             installed_ms: time::now_ms(),
-        })
+        }))
     })();
     // 官方 image 已不需要；使用者原本就有的不動
     if !had {
@@ -369,7 +482,7 @@ fn same_image<'a>(t: &Component, img: &Image, have: &'a State) -> Option<&'a Ins
 }
 
 /// 由固定 digest 的 image 取出檔案，寫進 volume 的 `key`
-fn extract(ctx: &Context, t: &Component, pinned: &str, key: &str) -> Result<()> {
+fn extract(ctx: &Context, t: &Component, pinned: &str, key: &str, paths: &[&str]) -> Result<()> {
     remove_source(ctx);
     let out = (|| {
         if t.kind == ComponentKind::Rust {
@@ -378,7 +491,7 @@ fn extract(ctx: &Context, t: &Component, pinned: &str, key: &str) -> Result<()> 
             process::run_timeout(ctx.engine()?.cli().args(create_args(pinned)), STEP_TIMEOUT)?;
         }
         store_ok(ctx, &["begin", key], String::new())?;
-        for path in layout(t.kind).0 {
+        for path in paths {
             copy(ctx, path, key)?;
         }
         store_ok(ctx, &["commit", key], String::new())
@@ -540,6 +653,157 @@ pub fn sync(ctx: &Context) {
     }
 }
 
+/// 補裝失敗後隔多久再試
+const RETRY_MISSING: Duration = Duration::from_secs(3600);
+
+/// core daemon：在背景裝設定裡有、還沒安裝的元件 (升級後由 image 內建改成元件的、volume 被刪除的)。
+/// 進行中與失敗的原因和從環境頁安裝的一樣顯示；失敗時 [`RETRY_MISSING`] 後再試
+pub fn watch(ctx: &Context) {
+    let mut tried: BTreeMap<String, (Vec<Component>, Instant)> = BTreeMap::new();
+    loop {
+        if let Err(e) = install_missing(ctx, &mut tried) {
+            dlog!("development components: {}", terminal_safe(&e.0));
+        }
+        std::thread::sleep(Duration::from_secs(20));
+    }
+}
+
+fn install_missing(ctx: &Context, tried: &mut BTreeMap<String, (Vec<Component>, Instant)>) -> Result<()> {
+    let (cfg, state) = (Config::load_readonly(&ctx.home)?, load(&ctx.home)?);
+    for env in agents::environment_names(&cfg.environments) {
+        let list = missing(&cfg, &state, &env);
+        if list.is_empty() {
+            tried.remove(&env);
+            continue;
+        }
+        let waiting = tried
+            .get(&env)
+            .is_some_and(|(l, at)| *l == list && at.elapsed() < RETRY_MISSING);
+        // 服務還沒起來時下一輪再看
+        if waiting || services::require_services(ctx).is_err() {
+            continue;
+        }
+        // 畫面以工作的清單顯示勾選：給完整的，不只缺的
+        let names = agents::environment(&cfg.environments, &env)
+            .map(|e| e.components.clone())
+            .unwrap_or_default();
+        let target = env.clone();
+        if spawn(ctx, &env, names, move |ctx| {
+            install_all(ctx, |cfg, state| missing(cfg, state, &target))
+        }) {
+            tried.insert(env, (list, Instant::now()));
+        }
+    }
+    Ok(())
+}
+
+/// `uran start --rebuild`：使用中的 Playwright 換成最新的，因為舊的 Chromium 有已知漏洞。失敗只警告。
+/// 呼叫端不可持有全域鎖
+pub fn refresh_browsers(ctx: &Context) {
+    if let Err(e) = install_all(ctx, browsers) {
+        eprintln!("[uran] warning: development components: {}", terminal_safe(&e.0));
+    }
+}
+
+/// 安裝或更新 `pick` 選出的；一個失敗不影響其他的，錯誤合併回傳
+fn install_all(ctx: &Context, pick: impl Fn(&Config, &State) -> Vec<Component>) -> Result<()> {
+    // 沒有要裝的：不等鎖
+    if pick(&Config::load_readonly(&ctx.home)?, &load(&ctx.home)?).is_empty() {
+        return Ok(());
+    }
+    let _lock = Lock::wait_at(&ctx.path(LOCK), "another component installation is running", 1800)?;
+    let (cfg, mut state) = (Config::load_readonly(&ctx.home)?, load(&ctx.home)?);
+    let list = pick(&cfg, &state);
+    // 已是最新的不必再下載 (Playwright 的 image 約 1 GB)
+    let known: Vec<String> = list
+        .iter()
+        .map(ToString::to_string)
+        .filter(|t| state.components.contains_key(t))
+        .collect();
+    let current = if known.is_empty() {
+        Vec::new()
+    } else {
+        unchanged(&registry_digests(ctx, &known)?, &state.components)
+    };
+    let mut failed = Vec::new();
+    for t in &list {
+        let name = t.to_string();
+        if current.contains(&name) {
+            if let Some(i) = state.components.get_mut(&name) {
+                i.installed_ms = time::now_ms();
+            }
+            continue;
+        }
+        let res = obtain(ctx, t, &state, false, true);
+        let mut event = json!({"component": name, "ok": res.is_ok(), "allow_recent": false, "via": "auto"});
+        if let Ok(i) = &res {
+            event["version"] = json!(i.version);
+            event["digest"] = json!(i.digest);
+        }
+        audit(ctx, "env_component_install", event)?;
+        match res {
+            Ok(i) => {
+                state.components.insert(name, i);
+                home::write_state(&ctx.home, STATE, &state)?;
+            }
+            Err(e) => failed.push(e.0),
+        }
+    }
+    // volume 裡不見的從紀錄拿掉，下一輪補裝
+    render(ctx, &cfg, &mut state, false)?;
+    home::write_state(&ctx.home, STATE, &state)?;
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::new(failed.join("; ")))
+    }
+}
+
+/// Environment 的設定裡有、還沒安裝的
+fn missing(cfg: &Config, state: &State, env: &str) -> Vec<Component> {
+    agents::environment(&cfg.environments, env)
+        .and_then(|e| parse_components(&e.components).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| !state.components.contains_key(&t.to_string()))
+        .collect()
+}
+
+/// 所有 Environment 還沒安裝的 (`uran start` 顯示)
+pub fn missing_names(home: &home::Home, cfg: &Config) -> Vec<String> {
+    let have = installed(home);
+    let mut out: Vec<String> = slots(cfg).into_iter().flat_map(|(_, list)| list).collect();
+    out.retain(|t| !have.contains_key(t));
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// 使用中而且已安裝的 Playwright
+fn browsers(cfg: &Config, state: &State) -> Vec<Component> {
+    let mut out: Vec<Component> = Vec::new();
+    for (_, list) in slots(cfg) {
+        for t in parse_components(&list).unwrap_or_default() {
+            if t.kind == ComponentKind::Playwright && state.components.contains_key(&t.to_string()) && !out.contains(&t)
+            {
+                out.push(t);
+            }
+        }
+    }
+    out
+}
+
+/// 使用中的 Playwright 裡最早安裝的時間 (過舊的提醒)
+pub fn browser_ms(home: &home::Home, cfg: &Config) -> Option<i64> {
+    let have = installed(home);
+    slots(cfg)
+        .iter()
+        .flat_map(|(_, list)| list)
+        .filter(|t| t.starts_with("playwright@"))
+        .filter_map(|t| have.get(t).map(|i| i.installed_ms))
+        .min()
+}
+
 // ---------------------------------------------------------------- 變更
 
 /// 變更的選項
@@ -593,18 +857,22 @@ pub fn set_components(
             .map(|e| e.components.clone())
             .ok_or_else(|| refused(Error::new(format!("no environment {env}"))))
     };
-    let components = change(&current(&Config::load_readonly(&ctx.home)?)?).map_err(refused)?;
+    let before = current(&Config::load_readonly(&ctx.home)?)?;
+    let components = change(&before).map_err(refused)?;
     let wanted = parse_components(&components).map_err(|e| refused(Error::new(e)))?;
     let mut state = load(&ctx.home)?;
     // 全部成功才記下：否則更新到一半失敗後，先完成的會在下次建立容器時換掉
-    let install = |state: &mut State| -> std::result::Result<(), Failure> {
+    // `all` 為否時，設定裡原本就有、還沒安裝的由 [`watch`] 補裝：它失敗時不擋住其他變更
+    let install = |state: &mut State, all: bool| -> std::result::Result<(), Failure> {
         let mut next = state.clone();
         for t in &wanted {
-            if next.components.contains_key(&t.to_string()) && !opts.update {
+            let name = t.to_string();
+            let (have, listed) = (next.components.contains_key(&name), before.contains(&name));
+            if have && !opts.update || !have && listed && !all {
                 continue;
             }
             services::require_services(ctx).map_err(|e| Error::new(format!("{} (run `uran start` first)", e.0)))?;
-            let res = obtain(ctx, t, &next, opts.allow_recent);
+            let res = obtain(ctx, t, &next, opts.allow_recent, !have && listed);
             let mut event = json!({"component": t.to_string(), "ok": res.is_ok(), "allow_recent": opts.allow_recent});
             if let Ok(i) = &res {
                 event["version"] = json!(i.version);
@@ -617,7 +885,7 @@ pub fn set_components(
         home::write_state(&ctx.home, STATE, state)?;
         Ok(())
     };
-    install(&mut state)?;
+    install(&mut state, opts.update)?;
 
     let cfg = {
         let _settings = super::web::settings_lock(ctx).map_err(Error::new)?;
@@ -658,7 +926,7 @@ pub fn set_components(
     let missing = render(ctx, &cfg, &mut state, opts.update)?;
     home::write_state(&ctx.home, STATE, &state)?;
     if !missing.is_empty() {
-        install(&mut state)?;
+        install(&mut state, true)?;
         let still = render(ctx, &cfg, &mut state, true)?;
         home::write_state(&ctx.home, STATE, &state)?;
         if !still.is_empty() {
@@ -748,15 +1016,28 @@ pub fn outdated(ctx: &Context, components: &[String]) -> Result<Vec<String>> {
     if known.is_empty() {
         return Ok(Vec::new());
     }
+    Ok(parse_outdated(&registry_digests(ctx, &known)?, &have))
+}
+
+fn registry_digests<S: AsRef<str>>(ctx: &Context, components: &[S]) -> Result<String> {
     let mut args = vec!["digest"];
-    args.extend(&known);
-    Ok(parse_outdated(&query(ctx, &args)?, &have))
+    args.extend(components.iter().map(AsRef::as_ref));
+    query(ctx, &args)
 }
 
 fn parse_outdated(out: &str, have: &BTreeMap<String, Installed>) -> Vec<String> {
+    compare(out, have, false)
+}
+
+/// registry 目前的 digest 就是已安裝的 (查不到的不算)
+fn unchanged(out: &str, have: &BTreeMap<String, Installed>) -> Vec<String> {
+    compare(out, have, true)
+}
+
+fn compare(out: &str, have: &BTreeMap<String, Installed>, same: bool) -> Vec<String> {
     out.lines()
         .filter_map(|l| l.split_once(' '))
-        .filter(|(t, d)| valid_digest(d) && have.get(*t).is_some_and(|i| !i.digests.iter().any(|x| x == d)))
+        .filter(|(t, d)| valid_digest(d) && have.get(*t).is_some_and(|i| i.digests.iter().any(|x| x == d) == same))
         .map(|(t, _)| t.to_string())
         .collect()
 }
@@ -893,7 +1174,9 @@ fn list(ctx: &Context, env: &str, check: bool) -> Result<()> {
                 i.digest,
                 if old.contains(t) { ", update available" } else { "" }
             ),
-            None => println!("{t}: not installed; run `uran env components {env} update --yes`"),
+            None => println!(
+                "{t}: not installed yet; uran installs it in the background, or run `uran env components {env} update --yes`"
+            ),
         }
     }
     Ok(())
@@ -918,6 +1201,34 @@ fn jobs() -> std::sync::MutexGuard<'static, BTreeMap<String, Job>> {
 
 pub fn job(env: &str) -> Option<Job> {
     jobs().get(env).cloned()
+}
+
+#[cfg(test)]
+pub fn record_for_tests(home: &home::Home, component: &str) {
+    let mut state = load(home).unwrap();
+    let new = Installed {
+        version: "1.0.0".into(),
+        digest: String::new(),
+        digests: Vec::new(),
+        key: String::new(),
+        created_ms: 0,
+        installed_ms: 0,
+    };
+    state.components.insert(component.into(), new);
+    home::write_state(home, STATE, &state).unwrap();
+}
+
+#[cfg(test)]
+pub fn fail_for_tests(env: &str, why: Option<&str>) {
+    let mut all = jobs();
+    all.remove(env);
+    if let Some(why) = why {
+        let job = Job {
+            components: Vec::new(),
+            error: Some(why.into()),
+        };
+        all.insert(env.into(), job);
+    }
 }
 
 /// 開始一個背景安裝；這個 Environment 已有進行中的時為 `false`。成功後移除紀錄，失敗時留下原因
@@ -986,6 +1297,7 @@ mod tests {
             digests: vec![digest.into()],
             created_ms: 0,
             version: version.into(),
+            arch: "amd64".into(),
         };
         (
             t.to_string(),
@@ -1011,6 +1323,138 @@ mod tests {
         assert_eq!(of("python@3.14"), "docker.io/library/python:3.14-slim-bookworm");
         assert_eq!(of("rust@1.100"), "docker.io/library/rust:1.100-slim-bookworm");
         assert_eq!(of("dotnet@10.0"), "mcr.microsoft.com/dotnet/sdk:10.0");
+        assert_eq!(of("playwright@1.66.1"), "mcr.microsoft.com/playwright:v1.66.1-noble");
+    }
+
+    /// 只取涵蓋的完整版本，由新到舊最多 3 個
+    #[test]
+    fn short_versions_resolve_to_full_ones() {
+        let list = ["1", "1.66", "1.66.1", "1.66.0", "1.6.2", "1.6.1", "1.6.0", "1.5.9"].map(String::from);
+        let of = |s: &str| -> Vec<String> {
+            full_versions(&component(s), &list)
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        };
+        assert_eq!(
+            of("playwright@1"),
+            ["playwright@1.66.1", "playwright@1.66.0", "playwright@1.6.2"]
+        );
+        assert_eq!(of("dotnet@1.6"), ["dotnet@1.6.2", "dotnet@1.6.1", "dotnet@1.6.0"]);
+        assert!(of("playwright@2").is_empty());
+        // 版本來自 tag；digest 的檢查與其他的相同
+        let t = component("playwright@1.66.1");
+        let i = parse_inspect(&t, &inspect("mcr.microsoft.com/playwright", D1, "X=1")).unwrap();
+        assert_eq!(key(&t, &i), "playwright/1.66.1-0123456789ab");
+        assert!(parse_inspect(&t, &inspect("evil/playwright", D1, "X=1")).is_err());
+        assert_eq!(library_dir("arm64"), Some("/usr/lib/aarch64-linux-gnu"));
+        assert_eq!(library_dir("../x"), None);
+    }
+
+    /// 太新的版本退回前一個；退回的已經裝好時不再下載，使用者要求更新的說明原因
+    #[test]
+    fn a_too_recent_version_falls_back_without_downloading_again() {
+        let run = |t: &str, have: &State, older: bool, all: &[&str], recent: &[&str]| {
+            let mut got = Vec::new();
+            let r = choose(
+                &component(t),
+                have,
+                older,
+                || Ok(all.iter().map(ToString::to_string).collect()),
+                |c| {
+                    got.push(c.version.clone());
+                    Ok(if recent.contains(&c.version.as_str()) {
+                        Err(Error::new(format!("{c} is too recent")))
+                    } else {
+                        Ok(inst("playwright@1", &c.version, D1).1)
+                    })
+                },
+            );
+            (r.map(|i| i.version).map_err(|e| e.0), got.join(" "))
+        };
+        let (none, all) = (State::default(), ["1.66.1", "1.66.0", "1.65.0"]);
+        let ok = |v: &str| Ok::<_, String>(v.to_string());
+        assert_eq!(
+            run("playwright@1", &none, false, &all, &[]),
+            (ok("1.66.1"), "1.66.1".into())
+        );
+        assert_eq!(
+            run("playwright@1", &none, false, &all, &["1.66.1"]),
+            (ok("1.66.0"), "1.66.1 1.66.0".into())
+        );
+        let have = State {
+            components: [inst("playwright@1", "1.66.0", D1)].into(),
+            ..Default::default()
+        };
+        let too_recent = Err("playwright@1.66.1 is too recent".to_string());
+        assert_eq!(
+            run("playwright@1", &have, false, &all, &["1.66.1"]),
+            (too_recent, "1.66.1".into())
+        );
+        assert_eq!(
+            run("playwright@1", &have, true, &all, &["1.66.1"]),
+            (ok("1.66.0"), "1.66.1".into())
+        );
+        // 其他種類只有自動安裝才退回
+        let (net, new) = (["10.0.102", "10.0.101"], ["10.0", "10.0.102"]);
+        assert_eq!(
+            run("dotnet@10.0", &none, true, &net, &new),
+            (ok("10.0.101"), "10.0 10.0.102 10.0.101".into())
+        );
+        assert_eq!(
+            run("dotnet@10.0", &none, false, &net, &new),
+            (Err("dotnet@10.0 is too recent".into()), "10.0".into())
+        );
+    }
+
+    #[test]
+    fn missing_components_are_installed_and_rebuild_refreshes_the_browser() {
+        let mut cfg = Config::default();
+        for (name, slot, list) in [
+            ("default", 0, vec!["dotnet@10.0", "playwright@1"]),
+            ("web", 1, vec!["playwright@1", "node@26"]),
+        ] {
+            cfg.environments.insert(
+                name.into(),
+                agents::EnvironmentConfig {
+                    slot,
+                    components: list.into_iter().map(String::from).collect(),
+                    ..Default::default()
+                },
+            );
+        }
+        let state = State {
+            components: [
+                inst("playwright@1", "1.66.1", D1),
+                inst("node@26", "26.3.0", D2),
+                inst("playwright@1.60", "1.60.0", D2),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        assert_eq!(missing(&cfg, &state, "default"), [component("dotnet@10.0")]);
+        assert!(missing(&cfg, &state, "web").is_empty() && missing(&cfg, &state, "gone").is_empty());
+        assert_eq!(browsers(&cfg, &state), [component("playwright@1")]);
+        assert!(
+            browsers(&cfg, &State::default()).is_empty(),
+            "missing ones are not refreshed"
+        );
+        // 查不到、digest 不同的不算最新
+        let same = |out: &str| unchanged(out, &state.components);
+        assert_eq!(same(&format!("playwright@1 {D1}\nnode@26 {D1}\n")), ["playwright@1"]);
+        assert!(same("").is_empty());
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = home::Home::open_at(&dir.path().join("h")).unwrap();
+        assert_eq!(browser_ms(&home, &cfg), None);
+        assert_eq!(missing_names(&home, &cfg), ["dotnet@10.0", "node@26", "playwright@1"]);
+        let mut state = state;
+        // 沒有 Environment 使用的 (1.60) 不看
+        for (t, ms) in [("playwright@1", 50), ("node@26", 10), ("playwright@1.60", 5)] {
+            state.components.get_mut(t).unwrap().installed_ms = ms;
+        }
+        home::write_state(&home, STATE, &state).unwrap();
+        assert_eq!(browser_ms(&home, &cfg), Some(50));
     }
 
     #[test]
