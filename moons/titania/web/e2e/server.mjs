@@ -416,6 +416,9 @@ const state = {
   /** 對話：{ view, events }；回合由 chatScript 以計時器模擬 */
   chats: [],
   requests: [], // { method, path, poll } (測試確認哪些請求是背景請求)
+  jobs: [],
+  jobsFail: false,
+  jobStuck: 0,
   streams: [], // 每次 /api/stream 訂閱的 topic
   openStreams: 0, // 目前開著的 /api/stream
   cspReports: [],
@@ -1133,6 +1136,13 @@ function seedCoordinator() {
   return all;
 }
 
+/** 背景工作 (`/__e2e/jobs?set=1` 加入) 與 `uran-bg` 的輸出 */
+const JOBS = [
+  { name: "dev-server", pid: 41, start: 900, command: "npm run dev -- --port 5173", seconds: 3700 },
+  { pid: 52, start: 9000, command: "npm test -- --watch --reporter=verbose packages/very-long-package-name/src/components", seconds: 190 },
+];
+const JOB_LOG = [...Array.from({ length: 40 }, (_, i) => `12:00:${String(i).padStart(2, "0")} [vite] hmr update /src/pages/Page${i}.tsx`), "VITE v7.1.0  ready in 412 ms", "➜  Local:   http://localhost:5173/"];
+
 const SLASH = [
   { name: "code-review", description: "檢查目前的變更有沒有錯", hint: "[low|medium|high]" },
   { name: "concise:concise", description: "把文字寫得簡單扼要" },
@@ -1190,6 +1200,15 @@ async function chatsApi(path, method, url, req, res) {
     // 分兩段，各自編碼
     const raw = [SHOT.subarray(0, 100), SHOT.subarray(100)];
     return send(res, 200, { mime: "image/png", data: raw[Number(url.searchParams.get("part"))].toString("base64"), parts: 2 });
+  }
+  if (path === "/api/chats/jobs" && method === "GET") {
+    if (state.jobsFail) return send(res, 409, { error: "cannot read the background jobs" });
+    return send(res, 200, { jobs: state.jobs });
+  }
+  if (path === "/api/chats/job-log" && method === "GET") {
+    const lines = Number(url.searchParams.get("lines"));
+    if (!state.jobs.some((j) => j.name === url.searchParams.get("name"))) return send(res, 409, { error: "the background job has already ended" });
+    return send(res, 200, { text: JOB_LOG.slice(-lines).join("\n"), more: lines < Math.min(JOB_LOG.length, 500) });
   }
   if (path === "/api/chats/commands" && method === "GET") return send(res, 200, { commands: SLASH });
   if (path === "/api/chats/upload-part" && method === "GET") {
@@ -1270,6 +1289,13 @@ async function chatsApi(path, method, url, req, res) {
     }
     if (c.view.state !== "idle" && c.view.state !== "failed") return send(res, 409, { error: "the chat has a running turn; stop it first" });
     chatTurn(c, b.text);
+    return send(res, 200, {});
+  }
+  if (path === "/api/chats/job-stop") {
+    if (b.pid === state.jobStuck) return send(res, 409, { error: "could not stop the background job" });
+    const at = state.jobs.findIndex((j) => j.name === b.name && j.pid === b.pid && j.start === b.start);
+    if (at < 0) return send(res, 409, { error: "the background job has already ended" });
+    state.jobs.splice(at, 1);
     return send(res, 200, {});
   }
   if (path === "/api/chats/browser/hold") {
@@ -2655,6 +2681,12 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/__e2e/flow-calls") return send(res, 200, state.flowCalls);
     if (url.pathname === "/__e2e/schedule-calls") return send(res, 200, state.scheduleCalls);
+    if (url.pathname === "/__e2e/jobs") {
+      state.jobs = url.searchParams.has("set") ? structuredClone(JOBS) : [];
+      state.jobsFail = url.searchParams.has("fail");
+      state.jobStuck = Number(url.searchParams.get("stuck") ?? 0);
+      return send(res, 200, { id: state.chats.find((x) => x.view.state === "idle" && !x.view.parent).view.id });
+    }
     if (url.pathname === "/__e2e/wakes") {
       const c = state.chats.find((x) => x.view.state === "idle" && !x.view.parent);
       if (!c) return send(res, 409, { error: "no idle chat" });
@@ -2705,6 +2737,7 @@ const server = createServer(async (req, res) => {
       state.build = "0123456789abcdef";
       state.browserTab = null;
       state.browserHeld = false;
+      Object.assign(state, { jobs: [], jobsFail: false, jobStuck: 0 });
       state.drafts = initialDrafts();
       state.schedules = initialSchedules();
       state.flows = initialFlows();

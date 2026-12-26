@@ -1385,8 +1385,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 160 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 160, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 163 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 163, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -4279,6 +4279,10 @@ async fn chats_are_strict() {
             "chats.diff" => json!({"repos": ["work/app"], "diff": "a\n", "truncated": true, "running": true}),
             "chats.image" if req["args"]["n"] == 1 => json!({"mime": "", "data": "", "parts": 0, "x": 1}),
             "chats.image" => json!({"mime": "image/png", "data": "QQ==", "parts": 1}),
+            "chats.jobs" => json!({"jobs": [{"pid": 7, "start": 9, "command": "npm test", "seconds": 3},
+                {"name": "web", "pid": 8, "start": 9, "command": "npm run dev", "seconds": 4}]}),
+            "chats.job_log" if req["args"]["lines"] == 9 => json!({"text": "", "more": false, "path": "/x"}),
+            "chats.job_log" => json!({"text": "ready\n", "more": true}),
             "chats.browser" if req["args"]["after"] == 9 => json!({"seq": 9, "open": true}),
             "chats.browser" => {
                 json!({"seq": 3, "open": true, "shown": TAB, "picked": false, "held": false, "holdable": true,
@@ -4293,7 +4297,7 @@ async fn chats_are_strict() {
             "chats.threads" => json!({"threads": [], "truncated": false, "x": 1}),
             "chats.start" => json!({"id": ID}),
             "confirmations.change" => json!({"chat": ID}),
-            "chats.browser_hold" | "chats.browser_input" | "chats.send" | "chats.stop" | "chats.close" | "chats.reopen" | "chats.rename" | "chats.model"
+            "chats.browser_hold" | "chats.browser_input" | "chats.send" | "chats.stop" | "chats.job_stop" | "chats.close" | "chats.reopen" | "chats.rename" | "chats.model"
             | "chats.permit" => json!({}),
             _ => return default_answer()(req),
         };
@@ -4379,6 +4383,32 @@ async fn chats_are_strict() {
     assert_eq!(h.core.last()["args"], json!({"id": ID, "seq": 3, "n": 0, "part": 0}));
     let r = send(h.addr, "GET", &image("seq=3&n=1&part=0"), &l.get(), "").await;
     assert_eq!(r.status, 502, "extra field from core: {}", r.body);
+    // 背景工作：清單、輸出
+    let r = send(h.addr, "GET", &format!("/api/chats/jobs?id={ID}"), &l.get(), "").await;
+    assert_eq!(
+        (r.status, r.json()["jobs"][1]["name"].clone()),
+        (200, json!("web")),
+        "{}",
+        r.body
+    );
+    assert_eq!(h.core.last()["args"], json!({"id": ID}));
+    let log = |q: &str| format!("/api/chats/job-log?id={ID}&{q}");
+    let r = send(h.addr, "GET", &log("name=web&lines=10"), &l.get(), "").await;
+    assert_eq!((r.status, r.json()["more"].clone()), (200, json!(true)), "{}", r.body);
+    assert_eq!(h.core.last()["args"], json!({"id": ID, "name": "web", "lines": 10}));
+    let r = send(h.addr, "GET", &log("name=web&lines=9"), &l.get(), "").await;
+    assert_eq!(r.status, 502, "extra field from core: {}", r.body);
+    for bad in [
+        "name=..%2Fweb&lines=10",
+        "name=Web&lines=10",
+        "name=-n&lines=10",
+        "name=web&lines=501",
+        "name=web&lines=0",
+        "name=web",
+    ] {
+        let r = send(h.addr, "GET", &log(bad), &l.get(), "").await;
+        assert_eq!(r.status, 400, "{bad}: {}", r.body);
+    }
     let browser = |q: &str| format!("/api/chats/browser?id={ID}&{q}");
     let r = send(h.addr, "GET", &browser("after=1&tab="), &l.get(), "").await;
     assert_eq!((r.status, r.json()["data"].clone()), (200, json!("/9j/")), "{}", r.body);
@@ -4473,6 +4503,12 @@ async fn chats_are_strict() {
         ("/api/chats/send", format!(r#"{{"id":"{upper}","text":"hi"}}"#)),
         ("/api/chats/send", format!(r#"{{"id":"{ID}"}}"#)),
         ("/api/chats/stop", format!(r#"{{"id":"{ID}","force":true}}"#)),
+        ("/api/chats/job-stop", format!(r#"{{"id":"{ID}","pid":7}}"#)),
+        ("/api/chats/job-stop", format!(r#"{{"id":"{ID}","pid":-7,"start":9}}"#)),
+        (
+            "/api/chats/job-stop",
+            format!(r#"{{"id":"{ID}","name":"a b","pid":7,"start":9}}"#),
+        ),
         ("/api/chats/browser/hold", format!(r#"{{"id":"{ID}"}}"#)),
         ("/api/chats/browser/hold", format!(r#"{{"id":"{ID}","hold":1}}"#)),
         (
@@ -4780,6 +4816,11 @@ async fn chats_are_strict() {
             "chats.send",
         ),
         ("/api/chats/stop", format!(r#"{{"id":"{ID}"}}"#), "chats.stop"),
+        (
+            "/api/chats/job-stop",
+            format!(r#"{{"id":"{ID}","name":"web","pid":7,"start":9}}"#),
+            "chats.job_stop",
+        ),
         (
             "/api/chats/browser/hold",
             format!(r#"{{"id":"{ID}","hold":true}}"#),

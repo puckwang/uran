@@ -14,6 +14,7 @@ import { RenameChatDialog } from "../components/ChatMenu";
 import { ModelMenu } from "../components/ModelMenu";
 import type { TurnChoice } from "../lib/agentModel";
 import { ChatWakes } from "../components/ChatWakes";
+import { JobsMenu } from "../components/JobsMenu";
 import { RemoteMenu } from "../components/RemoteMenu";
 import { Composer, isTouch, NOW_KEY, type ComposerFiles } from "../components/Composer";
 import { FlowCard } from "../components/FlowCard";
@@ -811,6 +812,7 @@ function ChatPane({ id, lead, tail, onChat, browser, sideOf, beside, side = fals
         {/* 換行時整組靠右：「⋯」的選單往左展開，靠左會被導覽蓋住 */}
         <span className="ch-tools">
           {chat && !canReopen(state) && <ChatWakes chat={id} />}
+          {chat && !canReopen(state) && <JobsMenu key={id} chat={id} />}
           {chat && !side && !canReopen(state) && <RemoteMenu agent={chat.agent} />}
           {canStop(state) && (
             <Btn className="danger sm" busy={act.busy && doing === "stop"} disabled={act.busy} onClick={() => (chat && confirmStop(chat) ? setStopping(true) : stop())}>

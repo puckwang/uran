@@ -449,6 +449,100 @@ pub struct ChatImageRead {
     pub part: u64,
 }
 
+/// `uran-bg` 的名稱：`[a-z0-9][a-z0-9-]{0,31}` (同 `runtime/agent/uran-bg.sh`)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct JobName(String);
+
+impl JobName {
+    pub fn parse(s: &str) -> Result<Self, Invalid> {
+        let ok = (1..=32).contains(&s.len())
+            && !s.starts_with('-')
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase() || b == b'-');
+        if ok {
+            Ok(Self(s.to_string()))
+        } else {
+            Err(Invalid {
+                field: "name",
+                reason: "must be [a-z0-9-], up to 32 characters",
+            })
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for JobName {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        JobName::parse(&String::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
+
+/// `chats.jobs` 的結果：這段對話的背景工作，先開始的在前
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatJobs {
+    pub jobs: Vec<ChatJob>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatJob {
+    /// `uran-bg` 啟動的 (同一個 Agent 的對話共用)；省略為這個回合留在背景的指令
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<JobName>,
+    pub pid: Id,
+    /// 程序的開始時間 (容器開機後的 clock tick)：pid 重用時分得出來
+    pub start: Id,
+    /// 已遮蔽、截短
+    pub command: String,
+    /// 已執行多久
+    pub seconds: u64,
+}
+
+/// `chats.job_stop`：停止 [`ChatJobs`] 列出的一個，三個欄位都要與現在的相同
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatJobStop {
+    pub id: ChatId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<JobName>,
+    pub pid: Id,
+    pub start: Id,
+}
+
+/// `chats.job_log` 一次最多的行數 (同 `uran-bg logs`)
+pub const MAX_JOB_LINES: u64 = 500;
+
+/// `chats.job_log`：`uran-bg` 啟動的程式最後幾行輸出
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatJobRead {
+    pub id: ChatId,
+    pub name: JobName,
+    #[serde(deserialize_with = "job_lines")]
+    pub lines: u64,
+}
+
+fn job_lines<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    match u64::deserialize(d)? {
+        n @ 1..=MAX_JOB_LINES => Ok(n),
+        _ => Err(serde::de::Error::custom("lines must be 1-500")),
+    }
+}
+
+/// `chats.job_log` 的結果 (已遮蔽)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatJobLog {
+    pub text: String,
+    /// 前面還有沒列出的行
+    pub more: bool,
+}
+
 /// `chats.browser`：這段對話的 Agent 正在用的瀏覽器畫面。`after` 為手上畫面的 `seq` (沒有時為 1)
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

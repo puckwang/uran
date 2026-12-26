@@ -254,6 +254,20 @@ Agent 可以在一則訊息裡呼叫好幾個 tool。Claude Code 依 tool 決定
 - 每個最多 200 字；以 `/` 開頭的不收，以免變成指令。格式不對時照原文顯示
 - 內容和其他文字一樣先遮蔽秘密
 
+### 背景工作
+
+標題列的「背景 n」列出還在背景執行的指令與執行多久，可以停止。沒有時不顯示。
+
+| 種類 | 列在 | 輸出 |
+|---|---|---|
+| 這個回合留在背景的指令 | 這段對話 | 不顯示 (由 Claude Code 保存) |
+| `uran-bg` 啟動的程式，標「Agent 共用」 | 同一個 Agent 的每段對話 | 最後 10 行，按「更多輸出」顯示最後 500 行，最多 64 KiB |
+
+- 開著對話時每 5 秒更新。讀不到時顯示「背景 ?」，點開可以重試；已經開著的保留上次的清單
+- 停止不另外確認：先送 TERM，5 秒後還在就 KILL，包含它開的子程序，以及離開 `uran-bg` process group 的同名程式。停不了時留在清單並寫原因
+- 等著結果的指令是前景的，不列；背景的 subagent 不是指令，也不列
+- 指令與輸出由 Agent 產生，先遮蔽秘密，只當文字顯示。Agent 能改寫自己的程序名稱與環境變數，清單只供查看，不是安全邊界
+
 ### 遠端控制的對話
 
 主對話標題列的手機圖示：開關這個 Agent 的[遠端控制](../cli/agents.md#在-webui-開啟)、看狀態、在 Claude 開啟，並列出最近 3 段遠端的對話。設定的總開關關著時不能開，附上到設定的連結。
@@ -374,12 +388,15 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 | `POST /api/chats/permit` | 回答權限詢問：`{id, request_id, allow, grant?}`；`grant` 為 `hour` (1 小時)、`chat` (這段對話)、`always` (改為通知，放寬)，只限可以暫時或永久允許的詢問 |
 | `GET /api/chats/diff?id=&repo=` | Agent 登記的 repo 相對 `HEAD` 的 diff (core 在容器內以 agent 身分執行 `git diff`，關閉 fsmonitor、hooks、external diff、textconv，不讀全域的 gitattributes；輸出 2 MiB、15 秒；遮蔽秘密)；回覆只放得下約 768 KiB，超過時留下前面完整的行並標 `truncated`。對話頁目前不顯示 |
 | `GET /api/chats/image?id=&seq=&n=&part=` | 事件 `seq` 的第 `n` 張圖片的第 `part` 段 (都從 0；一段 512 KiB)：`{mime, data, parts}`；已清除時 `parts` 為 0 |
+| `GET /api/chats/jobs?id=` | [背景工作](#背景工作)：`{jobs: [{name?, pid, start, command, seconds}]}`，先開始的在前，最多 30 個；有 `name` 的是 `uran-bg`。`start` 是程序的開始時間 (clock tick) |
+| `GET /api/chats/job-log?id=&name=&lines=` | `uran-bg` 的最後 `lines` 行 (1–500)：`{text, more}`；不在這段對話的清單上時 409 |
+| `POST /api/chats/job-stop` | 停止：`{id, name?, pid, start}`，與現在的清單完全相同才停，否則 409 |
 | `GET /api/chats/browser?id=&after=&tab=` | 瀏覽器最新的畫面：`{seq, open, tabs: [{id, url, title}], shown, picked, held, holdable, width, height, data}`；`after` 是手上畫面的 `seq` (沒有時為 1)，沒有新的時 `data` 為 `null`。`tab` 平常為空，換分頁時帶一次：分頁的 `id` 或 `latest`。網址不含參數。只收寬高 4096 以內的 JPEG |
 | `POST /api/chats/browser/hold` | 接手或交還：`{id, hold}`；要先打開畫面。實際的狀態看 `held` |
 | `POST /api/chats/browser/input` | 接手時的操作：`{id, tab, events}`，1–64 個。`tab` 不是畫面上的分頁時不做。座標為畫面寬高的萬分比 (0–10000)：`{type: move, x, y}`、`{type: down\|up, x, y, count}`、`{type: wheel, x, y, dx, dy}`、`{type: key, key, shift, ctrl}` (只限固定的按鍵)、`{type: text, text}` (最多 2000 字) |
 | `GET /api/chats/threads?id=` | 主對話的 Thread，見 [Thread](threads.md#前端-api) |
 
-`/api/chats`、`/api/chats/events` 可以訂閱。
+`/api/chats`、`/api/chats/events`、`/api/chats/jobs`、`/api/chats/job-log` 可以訂閱。
 
 | 欄位 | 規則 |
 |---|---|
@@ -398,7 +415,7 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 
 ### op
 
-`chats.list`、`chats.events`、`chats.start`、`chats.send`、`chats.stop`、`chats.unqueue`、`chats.send_now`、`chats.commands`、`chats.upload`、`chats.upload_read`、`chats.close`、`chats.reopen`、`chats.rename`、`chats.model`、`chats.permit`、`chats.diff`、`chats.image`、`chats.browser`、`chats.browser_hold`、`chats.browser_input`、`chats.threads`。`chats.start`、`chats.send` 與接手 (`chats.browser_hold`) 屬於放寬的操作。
+`chats.list`、`chats.events`、`chats.start`、`chats.send`、`chats.stop`、`chats.unqueue`、`chats.send_now`、`chats.commands`、`chats.upload`、`chats.upload_read`、`chats.close`、`chats.reopen`、`chats.rename`、`chats.model`、`chats.permit`、`chats.diff`、`chats.image`、`chats.jobs`、`chats.job_log`、`chats.job_stop`、`chats.browser`、`chats.browser_hold`、`chats.browser_input`、`chats.threads`。`chats.start`、`chats.send` 與接手 (`chats.browser_hold`) 屬於放寬的操作。
 
 ### CLI
 
@@ -413,6 +430,7 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 | `chat`，`action: upload` | 附加檔案：id、Agent、檔名、大小、SHA-256，寫不進去就不收 |
 | `chat`，`action: model` | 對話 id、改成的模型、effort (`null` 為 Agent 的設定) |
 | `chat`，`action: stop`、`close`、`reopen` | 對話 id |
+| `chat`，`action: job_stop` | 停止背景工作：對話 id、`uran-bg` 的名稱、遮蔽後的指令 |
 | `chat`，`action: rename` | 對話 id、標題的 SHA-256 |
 | `chat`，`action: title`，`via: agent` | Agent 以 `set_title` 命名：對話 id、標題的 SHA-256 |
 | `chat`，`action: browser`，`via: agent` | Agent 以 `show_browser` 打開瀏覽器畫面：對話 id |

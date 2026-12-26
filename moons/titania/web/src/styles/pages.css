@@ -5085,6 +5085,81 @@ button.ch-opt:disabled {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 背景工作：標題列的按鈕同稍後喚醒；選單較寬，對齊標題列的右邊，按鈕在哪裡都不會超出畫面 */
+.ch-head .menu-wrap:has(> .ch-jobs) {
+  position: static;
+}
+.ch-head .menu-wrap:has(> .ch-jobs) > .menu {
+  top: 100%;
+  right: 12px;
+  width: 420px;
+  max-width: calc(100% - 24px);
+  max-height: min(560px, 70vh);
+  overflow-y: auto;
+}
+.ch-jobs {
+  color: var(--fg);
+}
+.ch-job {
+  padding: 8px 12px;
+}
+.ch-job + .ch-job {
+  border-top: 1px solid var(--line);
+}
+.ch-job-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ch-job-n {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.ch-job-c {
+  margin: 2px 0 0;
+  color: var(--dim);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.ch-job-n code,
+.ch-job-c code {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-family: var(--mono);
+  font-size: 13px;
+}
+.ch-job .linkbtn {
+  padding-inline: 0;
+}
+.ch-job-log {
+  max-height: 240px;
+  margin: 8px 0 4px;
+  padding: 8px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 640px) {
+  .ch-head .menu-wrap:has(> .ch-jobs) > .menu {
+    position: fixed;
+    inset: auto 0 0;
+    width: auto;
+    max-width: none;
+    padding-bottom: max(8px, env(safe-area-inset-bottom));
+    border-width: 1px 0 0;
+    border-radius: var(--radius) var(--radius) 0 0;
+  }
+}
 /* 瀏覽器畫面：在對話上方 */
 .ch-browser {
   position: relative;

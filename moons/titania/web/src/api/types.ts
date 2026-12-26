@@ -470,6 +470,9 @@ export interface Responses {
   "POST /api/chats/upload": ChatUploaded;
   "GET /api/chats/commands": SlashCommands;
   "POST /api/chats/send-now": Record<string, never>;
+  "GET /api/chats/jobs": ChatJobs;
+  "GET /api/chats/job-log": ChatJobLog;
+  "POST /api/chats/job-stop": Record<string, never>;
   "GET /api/chats/browser": BrowserView;
   "POST /api/chats/browser/hold": Record<string, never>;
   "POST /api/chats/browser/input": Record<string, never>;
@@ -1457,6 +1460,24 @@ export interface QueuedView {
 export interface ChatUploaded {
   id: string;
   done: boolean;
+}
+
+/** `GET /api/chats/jobs`：這段對話的背景工作，先開始的在前 */
+export interface ChatJobs {
+  jobs: ChatJob[];
+}
+export interface ChatJob {
+  /** `uran-bg` 啟動的 (Agent 共用)；沒有時為這個回合留在背景的指令 */
+  name?: string;
+  pid: number;
+  start: number;
+  command: string;
+  seconds: number;
+}
+/** `GET /api/chats/job-log`：`uran-bg` 的最後幾行輸出 */
+export interface ChatJobLog {
+  text: string;
+  more: boolean;
 }
 
 /** `GET /api/chats/commands`：這個 Agent 的對話可以用的 `/名稱` */

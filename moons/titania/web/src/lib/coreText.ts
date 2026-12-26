@@ -281,6 +281,11 @@ export function openTaskOf(message: string): number | null {
 const CONFIRM_STATE: Record<string, string> = { open: "未回答", sending: "送出中", later: "之後再說", agreed: "已同意", changed: "已改", withdrawn: "已撤回" };
 
 const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
+  // 背景工作 (chat_jobs.rs)
+  [/^the background job has already ended$/, () => "已經結束了"],
+  [/^could not stop the background job$/, () => "停不了，請再試一次"],
+  [/^cannot read the background jobs$/, () => "讀不到背景工作"],
+  [/^cannot read the output of the background job$/, () => "讀不到輸出"],
   [
     /^the environment is waiting to be rebuilt: (?:.*? has unexpected mounts or managed settings \((.+)\); [0-9]+ session\(s\) are open.*|.*)$/s,
     (m) => `Environment 的容器要重建，正等執行中的 session 結束${m[1] ? `。原因：${m[1]}` : ""}`,

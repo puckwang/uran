@@ -143,6 +143,7 @@ uran start
     - 查詢參數的檢查同該 API
     - 每條 1–32 個，完全相同的重複時 400
 - **抓取間隔**：`/api/approvals`、`/api/notices`、`/api/pending`、`/api/tasks`、`/api/chats`、`/api/chats/events`、`/api/chats/threads`、`/api/schedules`、`/api/flows`、`/api/flows/run`、`/api/system/restart/status`、`/api/confirmations`：3 秒
+    - `/api/chats/jobs`、`/api/chats/job-log`：5 秒
     - `/api/gitlab/mine`、`/api/gitlab/watch`：60 秒
     - 其他：10 秒
     - WebUI 的寫入成功或逾時 (504) 後，所有 topic 立即重取；逾時或瀏覽器斷線後 core 才完成的，完成時再重取
@@ -161,7 +162,8 @@ uran start
 | `/api/tasks` | `status`、`q` |
 | `/api/approvals`、`/api/chats` | `status` |
 | `/api/chats/events` | `id`、`after` |
-| `/api/chats/threads` | `id` |
+| `/api/chats/threads`、`/api/chats/jobs` | `id` |
+| `/api/chats/job-log` | `id`、`name`、`lines` |
 | `/api/dashboard`、`/api/usage` | `range` |
 | `/api/usage/session` | `agent`、`session` |
 | `/api/gitlab/mine` | `tab` |
@@ -398,6 +400,7 @@ stateDiagram-v2
 | 查看用量分析與 session 的時間軸 | `usage.get`、`usage.session` |
 | 解除誘餌檔的鎖 | `decoy.ack` |
 | 查看對話、事件、Thread 與 repo 的變更 | `chats.list`、`chats.events`、`chats.threads`、`chats.diff`、`chats.image`、`chats.browser`、`chats.upload_read`、`chats.commands` |
+| 查看背景工作與輸出；停止 | `chats.jobs`、`chats.job_log`；`chats.job_stop` |
 | 接手瀏覽器與交還；接手時的滑鼠與鍵盤 | `chats.browser_hold`；`chats.browser_input` |
 | 開始對話、送出下一句 (回合中排入)、立即送出、附加檔案、取消排入、停止、封存、取消封存、改名、改模型與思考深度 | `chats.start`、`chats.send`、`chats.send_now`、`chats.upload`、`chats.unqueue`、`chats.stop`、`chats.close`、`chats.reopen`、`chats.rename`、`chats.model` |
 | 查看排程；新增、修改；啟用、暫停、立即執行、刪除 | `schedules.list`、`schedules.save`、`schedules.act` |
