@@ -1385,8 +1385,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 157 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 157, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 158 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 158, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -2819,6 +2819,15 @@ async fn auto_and_learn_writes_are_strict() {
         ),
         ("/api/environments/components/versions", r#"{"kind":"ruby"}"#),
         ("/api/environments/components/versions", r#"{"kind":"Node"}"#),
+        // 套件資料：名稱會放進網址，穿越、編碼、多的欄位都拒絕
+        ("/api/packages/info", r#"{"ecosystem":"npm","name":"a b"}"#),
+        ("/api/packages/info", r#"{"ecosystem":"npm","name":"a%2Fb"}"#),
+        ("/api/packages/info", r#"{"ecosystem":"npm","name":"a?x=1"}"#),
+        ("/api/packages/info", r#"{"ecosystem":"cargo","name":"serde"}"#),
+        (
+            "/api/packages/info",
+            r#"{"ecosystem":"npm","name":"a","url":"https://evil.example"}"#,
+        ),
         ("/api/environments/components/check", r#"{"name":"web","kind":"node"}"#),
         // 加入 skill、plugin：本機路徑、其他協定、穿越、大小寫、重複的 key、未知欄位、型別混淆
         ("/api/settings/claude/add", r#"{"source":"/etc/passwd"}"#),
@@ -3677,6 +3686,32 @@ async fn slow_ops_never_take_every_slot() {
         // 回覆的結構不符 (502) 也表示已送到 core 並收到回覆
         assert_ne!(s.await.unwrap().status, 504);
     }
+}
+
+/// 核准頁一次查很多套件的資料時，核准不必排隊等它們
+#[tokio::test]
+async fn package_info_does_not_hold_back_approvals() {
+    let (addr, mut core, _dir) = start_manual().await;
+    let l = login(addr).await;
+    for i in 0..12 {
+        let h = l.post();
+        tokio::spawn(async move {
+            let body = format!(r#"{{"ecosystem":"npm","name":"p{i}"}}"#);
+            send(addr, "POST", "/api/packages/info", &h, &body).await
+        });
+    }
+    let mut got = Vec::new();
+    while let Some(r) = core.next(Duration::from_millis(300)).await {
+        got.push(r);
+    }
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(got.iter().all(|r| r["op"] == "packages.info"), "{got:?}");
+    let h = l.post();
+    let write = tokio::spawn(async move { send(addr, "POST", "/api/tasks/7/cancel", &h, "").await });
+    let req = core.next(Duration::from_secs(2)).await.expect("the write is sent");
+    assert_eq!(req["op"], "tasks.cancel");
+    core.reply(&req, json!({}));
+    assert_eq!(write.await.unwrap().status, 200);
 }
 
 /// 總覽還在等 core 時，寫入照常立即回應；讀取期間有寫入的總覽不存入快取

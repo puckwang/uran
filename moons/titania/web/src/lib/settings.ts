@@ -53,6 +53,7 @@ export function checkCpus(s: string): Check {
 /** 未設定時沿用全域 (`gitlab.trigger_users`、`gitlab.trusted_users`) 的清單：清空 = 恢復未設定 (送 null) */
 const INHERIT_LIST: Kind = { t: "list", inherit: true };
 const choice = (...o: [string, string][]): Kind => ({ t: "choice", options: o.map(([value, label]) => ({ value, label })) });
+const LICENSE = choice(["warn", "提醒"], ["ask", "要核准才能 push"], ["off", "不提醒"]);
 const POLICY = choice(["deny", "禁止"], ["ask", "詢問"], ["allow", "允許"]);
 /** 權限頁的三態 (值同 POLICY，順序與文字同權限的其他列) */
 const PERM3 = choice(["allow", "允許"], ["ask", "詢問"], ["deny", "拒絕"]);
@@ -326,6 +327,18 @@ export const FORMS: Record<FormSection, Group[]> = {
       ],
     },
     {
+      title: "改到的套件",
+      rows: [
+        { key: "sca.enabled", label: "檢查改到的套件", kind: BOOL },
+        { key: "sca.license_agpl", label: "AGPL、SSPL 授權", kind: LICENSE },
+        { key: "sca.license_gpl", label: "GPL 授權", kind: LICENSE },
+        { key: "sca.license_unknown", label: "查不到授權", kind: LICENSE },
+        { key: "sca.min_age_days", label: "剛發佈的版本 (天)", kind: INT },
+        { key: "sca.lookup", label: "上網查套件資料", kind: BOOL },
+        { key: "sca.private", label: "私有套件", kind: LIST },
+      ],
+    },
+    {
       title: "Bash 指令",
       rows: [
         { key: "permissions.redefine", label: "定義 alias、hash -p、git include.path", kind: RULE_MODE },
@@ -464,6 +477,13 @@ export const HELP: Record<string, string> = {
   "github.force_push": "Agent 要覆蓋遠端的 commit 時怎麼辦，含容器內的 git push --force。預設詢問。\n詢問時，每次核准只放行那一次的新舊 commit。",
   "github.push_key_shapes": "內容有像金鑰的字串 (例如 ghp_、PRIVATE KEY) 時怎麼辦。\n擋下 (預設)。\n通知：照常 push，通知你並寫稽核。",
   "github.push_secrets": "內容和「Secret」頁的秘密相同時怎麼辦。\n詢問 (預設)：列出檔案與行號，核准只放行這一次。\n執行並通知：照常 push，通知你並寫稽核。\n分支名稱含秘密或掃描不完整時一律擋下。",
+  "sca.enabled": "checkout MR 與 push 改到 lockfile 時，檢查漏洞、惡意套件、授權與可疑的來源。預設開啟。\n變更後要重新啟動。",
+  "sca.license_agpl": "這類授權會要求公開網路服務的原始碼。預設提醒。",
+  "sca.license_gpl": "散布程式時要一起公開原始碼的授權。預設提醒；LGPL、MPL 不算。",
+  "sca.license_unknown": "套件沒寫授權，或寫法不認得。預設提醒；私有套件不算。",
+  "sca.min_age_days": "發佈不到這麼多天的版本會提醒，惡意版本多半在幾天內被發現。預設 7；0 為不提醒。",
+  "sca.lookup": "向套件的 registry 與 api.deps.dev 查授權、發佈時間、下載數與 star，只送套件名稱與版本。預設開啟。\n漏洞資料每天下載後在本機比對，不受影響。",
+  "sca.private": "名稱符合的套件不上網查，也不會送出名稱。\n一項一個，例如 @acme/*；* 為萬用字元。",
   "github.static_scan": "push 時掃描新增與修改的行，列出要多看一眼的地方，例如寫死的秘密、會執行的外部內容。預設開啟。\n只提醒，不會擋。",
   "db.enabled": "啟動 PostgreSQL 給 Agent 用。預設關閉。",
   "web.enabled": "只能在終端機改。",
@@ -500,6 +520,12 @@ const RISKS: Record<string, readonly Risk[]> = {
   "gitlab.push_key_shapes": [[is("notify"), "如果是真的金鑰，會留在 GitLab 上"]],
   "gitlab.push_secrets": [[is("notify"), "秘密會留在 GitLab 上"]],
   "gitlab.static_scan": [[is(false), "核准頁不再顯示掃描結果，要靠 Agent 自己檢查"]],
+  "sca.enabled": [[is(false), "有漏洞、惡意或 AGPL 的套件不會提醒你"]],
+  "sca.license_agpl": [[is("off"), "用到 AGPL 套件時不會提醒你"]],
+  "sca.license_gpl": [[is("off"), "用到 GPL 套件時不會提醒你"]],
+  "sca.license_unknown": [[is("off"), "查不到授權的套件不會提醒你"]],
+  "sca.min_age_days": [[(v) => /^[0-9]+$/.test(String(v)) && Number(v) < 3, "剛發佈的惡意版本比較不會被提醒"]],
+  "sca.lookup": [[is(false), "多數套件查不到授權與發佈時間"]],
   "gitlab.force_push": [[is("allow"), "遠端的 commit 可能遺失"]],
   "gitlab.comment_any": [[is("allow"), "Agent 會直接在沒接手的 MR、Issue 留言，不再問你"]],
   "gitlab.label_any": [[is("allow"), "Agent 可能加上觸發 label，讓 bot 開始新任務，不再問你"]],

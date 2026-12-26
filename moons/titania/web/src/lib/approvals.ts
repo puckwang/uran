@@ -46,7 +46,7 @@ export function approvalRisk(action: string, summary = ""): RiskInfo {
 
 /** 動作 (core 的固定名稱) → 畫面上的名稱、類型 icon 與較長的說明；不認得的照原樣 (呼叫端經 clean 顯示) */
 const ACTIONS: Record<string, { label: string; icon: IconName; hint?: string }> = {
-  "push ci": { label: "推送", icon: "push", hint: "這些情況會先問你：改到 CI、第一次推送、變更很多、force push、推到別人的分支、有 commit 無法檢查秘密、內容和 uran 設定的秘密相同、repo 是公開的。" },
+  "push ci": { label: "推送", icon: "push", hint: "這些情況會先問你：改到 CI、第一次推送、變更很多、force push、推到別人的分支、有 commit 無法檢查秘密、內容和 uran 設定的秘密相同、repo 是公開的、有套件的授權要你核准。" },
   approve: { label: "核准 MR", icon: "check" },
   "review approve": { label: "核准 MR", icon: "check" },
   "review unapprove": { label: "撤回核准 MR", icon: "check" },

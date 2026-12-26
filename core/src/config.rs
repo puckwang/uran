@@ -52,6 +52,9 @@ pub struct Config {
     /// 新版本的檢查
     #[serde(default)]
     pub updates: UpdatesConfig,
+    /// 套件檢查 (cressida)
+    #[serde(default)]
+    pub sca: ScaConfig,
     /// Environment (agent 容器、網域與套件白名單)：`default` 沒有設定時為預設值
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub environments: std::collections::BTreeMap<String, crate::agents::EnvironmentConfig>,
@@ -179,6 +182,84 @@ pub struct UpdatesConfig {
 impl Default for UpdatesConfig {
     fn default() -> Self {
         Self { check: true }
+    }
+}
+
+/// `[sca]`：checkout、push 與審查套件時檢查相依套件 (cressida)
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ScaConfig {
+    pub enabled: bool,
+    /// 把公開套件的名稱與版本送到 `api.deps.dev` 查授權與下載數
+    pub lookup: bool,
+    /// 發佈不到幾天的版本要提醒 (0 為不提醒)
+    pub min_age_days: u32,
+    /// 授權的處理：`off`、`warn`、`ask` (push 前要核准)
+    pub license_agpl: String,
+    pub license_gpl: String,
+    /// 沒寫、查不到或不認得的授權
+    pub license_unknown: String,
+    /// 不對外查詢的套件名稱，可用 `*`
+    pub private: Vec<String>,
+}
+
+/// `sca.license_*` 可用的值 (由寬到嚴)
+pub const LICENSE_MODES: [&str; 3] = ["off", "warn", "ask"];
+const MAX_SCA_AGE_DAYS: u32 = 365;
+
+impl Default for ScaConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            lookup: true,
+            min_age_days: 7,
+            license_agpl: "warn".into(),
+            license_gpl: "warn".into(),
+            license_unknown: "warn".into(),
+            private: Vec::new(),
+        }
+    }
+}
+
+impl ScaConfig {
+    /// (設定鍵, 值)
+    pub fn licenses(&self) -> [(&'static str, &str); 3] {
+        [
+            ("sca.license_agpl", &self.license_agpl),
+            ("sca.license_gpl", &self.license_gpl),
+            ("sca.license_unknown", &self.license_unknown),
+        ]
+    }
+
+    /// 有任何授權要先核准才能 push
+    pub fn asks(&self) -> bool {
+        self.licenses().iter().any(|(_, m)| *m == "ask")
+    }
+
+    fn check(&self) -> Result<()> {
+        for (key, mode) in self.licenses() {
+            if !LICENSE_MODES.contains(&mode) {
+                return Err(Error::new(format!("{key} must be off, warn or ask")));
+            }
+        }
+        if self.min_age_days > MAX_SCA_AGE_DAYS {
+            return Err(Error::new(format!(
+                "sca.min_age_days: expected 0..={MAX_SCA_AGE_DAYS} (0 disables the reminder): {}",
+                self.min_age_days
+            )));
+        }
+        let valid = |p: &String| {
+            (1..=214).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric() || b"@/_.-*".contains(&b))
+        };
+        if self.private.len() > 100 {
+            return Err(Error::new("sca.private: at most 100 names"));
+        }
+        if let Some(p) = self.private.iter().find(|p| !valid(p)) {
+            return Err(Error::new(format!(
+                "sca.private: expected a package name, with * for any characters: {p:?}"
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -1786,6 +1867,7 @@ impl Config {
         if !valid_policy(&self.agent.git_discard) {
             return Err(Error::new("agent.git_discard must be deny, ask or allow"));
         }
+        self.sca.check()?;
         crate::permits::check(self)?;
         if !AUDIT_SOURCES.contains(&self.agent.audit_source.as_str()) {
             return Err(Error::new("agent.audit_source must be otel or hook"));

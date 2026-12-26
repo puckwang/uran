@@ -11,6 +11,7 @@ import { ReplyReview } from "../components/ReplyReview";
 import { POLL, useOverview } from "../components/OverviewContext";
 import { Btn, Cmd, CmdBar, Confirm, Dot, activeCount, Dropdown, Filters, InfoTip, LoadBar, LoadFailed, MessageBar, PageTitle, Pager, SearchBox, Txt, When, type Fact } from "../components/ui";
 import { actionHint, actionIcon, actionLabel, approvalRisk, approvalTask, groupByTask, noticeStale, parentDueMs, RISK_TEXT } from "../lib/approvals";
+import { PackageInfo } from "../components/PackageInfo";
 import { approvalLine, approveStep, batchable, needsReading, parseApproval } from "../lib/approvalText";
 import { isDismissed, noticesShown, setDismissed, useDismissed } from "../lib/alerts";
 import { noticeTo } from "../lib/notify";
@@ -198,6 +199,7 @@ function PendingCard({ a, now, scheduled, busy, paused, deciding, onDecide }: { 
       )}
       <div className="ap-c">
         <ApprovalSummary a={a} card />
+        {p?.pkg !== undefined && <PackageInfo eco={p.pkg.eco} name={p.pkg.name} />}
         <ConfirmReminder items={waiting} />
         <Warnings list={warnings} />
       </div>
@@ -253,6 +255,7 @@ const NOTICE_KIND: Record<string, string> = {
   secret: "擋下秘密",
   key_shape: "Push 含 key 形狀",
   static_scan: "自動掃描",
+  packages: "套件檢查",
   draft: "Draft 留言",
   dispatch: "批次分派暫停",
   dispatch_dropped: "批次分派未開始",

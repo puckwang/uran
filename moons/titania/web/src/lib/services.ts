@@ -26,6 +26,8 @@ const SERVICES: Record<string, Service> = {
   "egress-github": { role: "GitHub 連線", about: "oberon-github 專用的對外 proxy，只能連到 github.com 與 api.github.com", why: "持有 token 的 oberon-github 連不到 GitHub 以外的地方", net: OUT },
   "github-fetch": { role: "GitHub 下載", about: "下載 GitHub 上的 Skill 與 plugin，做完就移除", why: "下載的內容不可信，和持有 token 的容器分開", net: INTERNAL },
   "egress-github-fetch": { role: "GitHub 下載連線", about: "github-fetch 專用的對外 proxy，只能連到 github.com", why: "下載時連不到 github.com 以外的地方", net: OUT },
+  cressida: { role: "套件檢查", about: "檢查 lockfile 的漏洞、授權與來源，並查套件的下載數等資料", why: "內容不可信，和持有 token 的容器分開", net: INTERNAL },
+  "egress-cressida": { role: "套件檢查連線", about: "cressida 專用的對外 proxy，只能連到漏洞與套件資料的來源", why: "檢查套件時連不到其他地方", net: OUT },
   telemetry: { role: "Agent 稽核", about: "接收 Claude Code 的稽核紀錄 (OpenTelemetry)", why: "紀錄存在 Agent 碰不到的地方，不能事後竄改", net: INTERNAL },
   audit: { role: "連線稽核", about: "接收每個對外 proxy 的連線紀錄", why: "放在 Agent 連不到的網路，不能偽造連線紀錄", net: INTERNAL },
   "audit-report": { role: "稽核報表", about: "產生稽核報表，做完就移除", why: "只能讀稽核紀錄，不能修改", net: NONE },

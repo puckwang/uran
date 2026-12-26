@@ -59,6 +59,7 @@ uran web open                            # https://uran.localhost:1781
 | 讓 agent 在 GitHub clone、push、開 PR，不給 token | [GitHub](docs/github/README.md)、[建立 GitHub App](docs/github/README.md#建立-github-app) |
 | 讓 agent 處理 GitLab 的 MR 與 Issue | [GitLab](docs/gitlab/README.md)、[建立 bot token](docs/gitlab/README.md#建立-bot-token) |
 | agent 經 MCP 能做什麼、哪些要你核准 | [MCP tool](docs/mcp-tools.md) |
+| 檢查改到的套件：漏洞、授權、剛發佈的版本 | [套件檢查](docs/packages.md) |
 | agent 的 LSP 與敏感呼叫清單 | [程式分析工具](docs/code-analysis.md) |
 | 怎麼編譯、測試、釋出版本 | [開發](docs/development.md) |
 | 各版本的變更 | [CHANGELOG](CHANGELOG.md) (0.2.0 以前：[CHANGELOG-archive](CHANGELOG-archive.md)) |
@@ -71,6 +72,7 @@ uran web open                            # https://uran.localhost:1781
 | [Portia](moons/portia) | 套件 | [架構](moons/portia/docs/architecture.md)、[設定](moons/portia/docs/configuration.md)、[稽核紀錄](moons/portia/docs/audit-log.md)、[部署](moons/portia/docs/deployment.md)、[開發](moons/portia/docs/development.md) |
 | [Prospero](moons/prospero) | 稽核 | [架構](moons/prospero/docs/architecture.md)、[設定](moons/prospero/docs/configuration.md)、[稽核紀錄](moons/prospero/docs/audit-log.md)、[開發](moons/prospero/docs/development.md) |
 | [Miranda](moons/miranda) | agent 與 core 之間的訊息轉送 | [架構](moons/miranda/docs/architecture.md)、[協定](moons/miranda/docs/protocol.md)、[開發](moons/miranda/docs/development.md) |
+| [Cressida](moons/cressida) | 套件檢查：漏洞、授權、來源 | [架構](moons/cressida/docs/architecture.md)、[協定](moons/cressida/docs/protocol.md) |
 | [Oberon](moons/oberon) | 選用的 GitLab 與 GitHub connector | [架構](moons/oberon/docs/architecture.md)、[協定](moons/oberon/docs/protocol.md)、[開發](moons/oberon/docs/development.md) |
 | [Titania](moons/titania) | 選用的 WebUI | [架構](moons/titania/docs/architecture.md)、[協定](moons/titania/docs/protocol.md)、[開發](moons/titania/docs/development.md) |
 

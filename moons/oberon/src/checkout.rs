@@ -267,6 +267,9 @@ pub struct Checkout {
     /// 自動靜態掃描的結果 ([`crate::sinks::scan`])
     #[serde(skip_serializing_if = "Option::is_none")]
     pub static_scan: Option<Value>,
+    /// MR 改到的 lockfile ([`crate::lockfiles::collect`])
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lockfiles: Option<Value>,
 }
 
 /// oberon 的檔案系統與 git：workspace (`/workspace`)、私有暫存目錄、mirror。
@@ -868,6 +871,8 @@ pub struct Request<'a> {
     pub note: Option<u64>,
     /// MR：掃描變更的行，寫 `SINKS.md` ([`crate::sinks`])
     pub static_scan: bool,
+    /// 取出 MR 改到的 lockfile
+    pub lockfiles: bool,
 }
 
 /// 專案在範圍內且 repo 網址在設定的 GitLab 之下。
@@ -1016,19 +1021,22 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
         crate::submodule::deliver_or_skip(gl, cfg, env, &project, req.agent, rel, d, &mut subs).await;
     }
     // 只是線索：失敗時回報原因，不影響 checkout
-    let static_scan = match (&delivered, &mr) {
-        (Some(d), Some(mr)) if req.static_scan => {
-            let mirror = env.mirrors.path(project.id);
-            let target = format!("refs/heads/{}", mr.target_branch);
-            let base = match env.git.merge_base(&mirror, &target, &d.head).await {
-                Ok(Some(b)) => b,
-                _ => target,
-            };
+    let (mut static_scan, mut lockfiles) = (None, None);
+    if let (Some(d), Some(mr), true) = (&delivered, &mr, req.static_scan || req.lockfiles) {
+        let mirror = env.mirrors.path(project.id);
+        let target = format!("refs/heads/{}", mr.target_branch);
+        let base = match env.git.merge_base(&mirror, &target, &d.head).await {
+            Ok(Some(b)) => b,
+            _ => target,
+        };
+        if req.static_scan {
             let work = env.stage.join(format!("scan-{}-{}-{}", req.agent, project.id, req.iid));
-            Some(crate::sinks::scan(env.git, env.tools, &mirror, &base, &d.head, &work).await)
+            static_scan = Some(crate::sinks::scan(env.git, env.tools, &mirror, &base, &d.head, &work).await);
         }
-        _ => None,
-    };
+        if req.lockfiles {
+            lockfiles = crate::lockfiles::collect(env.git, &mirror, env.stage, &base, &d.head).await;
+        }
+    }
     let dest = context_dir(env.root, req.agent, &project.path_with_namespace, req.kind, req.iid)?;
     let (head, stat) = delivered
         .as_ref()
@@ -1057,6 +1065,7 @@ pub async fn run(gl: &GitLab, cfg: &Init, env: &Env<'_>, req: &Request<'_>) -> R
         submodules: subs.submodules,
         skipped_submodules: subs.skipped,
         static_scan,
+        lockfiles,
     })
 }
 

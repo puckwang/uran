@@ -188,6 +188,13 @@ const CONFIG_DEFAULTS = {
   "gitlab.force_push_branches": [],
   "gitlab.push_secrets": "ask",
   "gitlab.static_scan": true,
+  "sca.enabled": true,
+  "sca.lookup": true,
+  "sca.min_age_days": 7,
+  "sca.license_agpl": "warn",
+  "sca.license_gpl": "warn",
+  "sca.license_unknown": "warn",
+  "sca.private": [],
   "gitlab.push_key_shapes": "block",
   "gitlab.push_ci_merge_base": [],
   "gitlab.push_merge_own_only": [],
@@ -1705,6 +1712,14 @@ async function handleApi(req, res, url) {
     e[b.file] = b.text;
     return send(res, 200, { saved: true, needs_confirm: [] });
   }
+  if (path === "/api/packages/info" && method === "POST") {
+    const b = await readBody(req);
+    const bad = b.name === "left-pad";
+    return send(res, 200, {
+      version: "1.3.0", missing: false, license: bad ? "AGPL-3.0-only" : "MIT", license_class: bad ? "agpl" : "ok", downloads: 1234567, downloads_monthly: b.ecosystem !== "nuget",
+      stars: 1280, repo: "github.com/example/repo", repo_verified: !bad, first_days: 2900, version_days: bad ? 2 : 400, fresh: bad, scripts: bad ? ["postinstall: node setup.js"] : [], malware: null, vulns: bad ? 1 : 0, unchecked: null,
+    });
+  }
   if (path === "/api/environments/components/versions" && method === "POST") {
     const b = await readBody(req);
     const all = { node: ["26.3.0", "26", "25.9.0", "25", "24", "23", "22"], python: ["3.14.2", "3.14", "3.13"], rust: ["1.100.1", "1.100", "1.99"], dotnet: ["10.0.405", "10.0", "9.0", "8.0"] };
@@ -2855,6 +2870,12 @@ const server = createServer(async (req, res) => {
           ...state.approvals,
           ...Array.from({ length: many }, (_, i) => ({ id: 100 + i, action: "package", agent: "main", task_id: 0, summary: `main asks to allow the npm package pkg-${i} in the default environment; reason: x`, status: "pending", created: isoNow(-1), expires: isoNow(60 + i) })),
         ];
+      // ?packages=1：push 改到有問題的套件、請求一個 AGPL 套件
+      if (url.searchParams.get("packages") === "1") {
+        const { summary } = JSON.parse(await readFile(new URL("../tests/fixtures/approvals.json", import.meta.url), "utf8")).find((x) => x.summary.startsWith("PACKAGES: NEEDS APPROVAL"));
+        const base = { agent: "main", task_id: 0, status: "pending", created: isoNow(-1), expires: isoNow(60) };
+        state.approvals = [{ id: 40, action: "push ci", summary, ...base }, { id: 41, action: "package", summary: "main asks to allow the npm package left-pad in the web environment; reason: 補空白", ...base }];
+      }
       // ?reply=1：agent 以 propose_reply 提出的回覆
       if (url.searchParams.get("reply") === "1") state.approvals = [...state.approvals.filter((a) => a.id !== 30), { id: 30, action: "reply", agent: "main", task_id: 12, summary: "main proposes a reply on group/app!34", status: "pending", created: isoNow(-1), expires: isoNow(60) }];
       // ?long=1：摘要沒有列出全部的留言

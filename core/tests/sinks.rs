@@ -95,7 +95,7 @@ fn every_rule_matches_and_excludes() {
     let Some(o) = sinks(t.path(), &[]) else { return };
     let out = stdout(&o);
     let expected = "\
-uran-sinks: eval 12, process 11, http 12, net 0, file 8, deserialize 6, sql 7, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0, supply 0, secret 0, hidden 0, agent 0, prompt 0
+uran-sinks: eval 12, process 11, http 12, net 0, file 8, deserialize 6, sql 7, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0, supply 0, secret 0, hidden 0, agent 0, prompt 0, entropy 0
 [eval] cs/All.cs:4  var r = await CSharpScript.EvaluateAsync(code);
 [eval] cs/All.cs:5  var asm = Assembly.LoadFrom(path);
 [eval] cs/All.cs:6  var o = Activator.CreateInstance(t);
@@ -163,7 +163,7 @@ fn vulnerability_rules_match_and_exclude() {
     let t = repo(&["ts-vuln", "cs-vuln"]);
     let Some(o) = sinks(t.path(), &[]) else { return };
     let expected = "\
-uran-sinks: eval 4, process 0, http 0, net 2, file 9, deserialize 1, sql 7, xss 16, redirect 9, xml 7, ldap 3, regex 4, proto 3, crypto 9, config 18, memory 0, supply 0, secret 0, hidden 0, agent 0, prompt 0
+uran-sinks: eval 4, process 0, http 0, net 2, file 9, deserialize 1, sql 7, xss 16, redirect 9, xml 7, ldap 3, regex 4, proto 3, crypto 9, config 18, memory 0, supply 0, secret 0, hidden 0, agent 0, prompt 0, entropy 0
 [xss] cs-vuln/Web.cs:3  var h = Html.Raw(s);
 [xss] cs-vuln/Web.cs:4  var hs = new HtmlString(s);
 [xss] cs-vuln/Web.cs:5  Response.Write(s);
@@ -270,7 +270,7 @@ fn net_dynamic_loading_and_rust_rules() {
     let t = repo(&["net"]);
     let Some(o) = sinks(t.path(), &[]) else { return };
     let expected = "\
-uran-sinks: eval 9, process 4, http 0, net 26, file 1, deserialize 0, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 4, supply 0, secret 0, hidden 0, agent 0, prompt 0
+uran-sinks: eval 9, process 4, http 0, net 26, file 1, deserialize 0, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 4, supply 0, secret 0, hidden 0, agent 0, prompt 0, entropy 0
 [eval] net/Net.cs:2  [DllImport(\"user32.dll\")] static extern int A();
 [eval] net/Net.cs:3  [LibraryImport(\"lib\")] static partial int B();
 [net] net/Net.cs:5  var c = new TcpClient(h, p);
@@ -339,7 +339,7 @@ fn bypass_forms_are_matched() {
     let Some(o) = sinks(t.path(), &[]) else { return };
     assert_eq!(
         stdout(&o),
-        "uran-sinks: eval 1, process 1, http 0, net 0, file 2, deserialize 1, sql 1, xss 3, redirect 3, xml 0, ldap 0, regex 2, proto 1, crypto 2, config 0, memory 0, supply 0, secret 0, hidden 0, agent 0, prompt 0\n\
+        "uran-sinks: eval 1, process 1, http 0, net 0, file 2, deserialize 1, sql 1, xss 3, redirect 3, xml 0, ldap 0, regex 2, proto 1, crypto 2, config 0, memory 0, supply 0, secret 0, hidden 0, agent 0, prompt 0, entropy 0\n\
          [sql] b.cs:2  ctx?.Users?.FromSqlRaw(x);\n\
          [file] b.cs:3  global::System.IO.File.Delete(p);\n\
          [regex] b.cs:4  var r = new System.Text.RegularExpressions.Regex(p);\n\
@@ -637,7 +637,7 @@ fn diff_lists_only_changed_lines() {
     };
     assert_eq!(
         stdout(&o),
-        "uran-sinks: eval 1, process 0, http 1, net 0, file 0, deserialize 1, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0, supply 0, secret 0, hidden 0, agent 0, prompt 0\n\
+        "uran-sinks: eval 1, process 0, http 1, net 0, file 0, deserialize 1, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0, supply 0, secret 0, hidden 0, agent 0, prompt 0, entropy 0\n\
          [eval] py/all.py:4  eval(code2)\n\
          [http] py/all.py:25  requests.post(\n\
          [deserialize] py/new.py:2  pickle.load(f)\n"
@@ -648,13 +648,13 @@ fn diff_lists_only_changed_lines() {
     let o = sinks(t.path(), &["--diff", "HEAD~1", "py/new.py"]).unwrap();
     assert_eq!(
         stdout(&o),
-        "uran-sinks: eval 0, process 0, http 0, net 0, file 0, deserialize 1, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0, supply 0, secret 0, hidden 0, agent 0, prompt 0\n\
+        "uran-sinks: eval 0, process 0, http 0, net 0, file 0, deserialize 1, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0, supply 0, secret 0, hidden 0, agent 0, prompt 0, entropy 0\n\
          [deserialize] py/new.py:2  pickle.load(f)\n"
     );
     let o = sinks(t.path(), &["--diff", "HEAD"]).unwrap();
     assert_eq!(
         stdout(&o),
-        "uran-sinks: eval 0, process 0, http 0, net 0, file 0, deserialize 0, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0, supply 0, secret 0, hidden 0, agent 0, prompt 0\n"
+        "uran-sinks: eval 0, process 0, http 0, net 0, file 0, deserialize 0, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0, supply 0, secret 0, hidden 0, agent 0, prompt 0, entropy 0\n"
     );
 }
 
@@ -672,7 +672,7 @@ fn diff_file_names_cannot_hide_sinks() {
     };
     assert_eq!(
         stdout(&o),
-        "uran-sinks: eval 1, process 1, http 0, net 0, file 0, deserialize 0, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0, supply 0, secret 0, hidden 0, agent 0, prompt 0\n\
+        "uran-sinks: eval 1, process 1, http 0, net 0, file 0, deserialize 0, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0, supply 0, secret 0, hidden 0, agent 0, prompt 0, entropy 0\n\
          [eval] 中文.py:2  eval(x)\n\
          [process] 新 檔.py:1  os.system(c)\n"
     );
@@ -889,7 +889,7 @@ fn repo_rules_and_ignored_files_are_not_used() {
     let Some(o) = sinks(t.path(), &[]) else { return };
     assert_eq!(
         stdout(&o),
-        "uran-sinks: eval 0, process 0, http 0, net 0, file 0, deserialize 0, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0, supply 0, secret 0, hidden 0, agent 0, prompt 0\n"
+        "uran-sinks: eval 0, process 0, http 0, net 0, file 0, deserialize 0, sql 0, xss 0, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0, supply 0, secret 0, hidden 0, agent 0, prompt 0, entropy 0\n"
     );
 }
 
@@ -1264,6 +1264,48 @@ fn hard_coded_secrets_are_listed_without_the_value() {
     // .env 的值不必加引號；鎖定檔的雜湊不列
     assert!(sinks_of(".env", "DB_PASSWORD=abcd1234\nNAME=abcd1234\n").contains("secret 1,"));
     assert!(sinks_of("yarn.lock", "token: \"abcd1234efgh\"\n").contains("secret 0,"));
+}
+
+/// entropy：欄位名稱不像密碼的隨機字串列出位置但不顯示值；已列在 secret 的不重複；
+/// 雜湊、UUID、checksum、含單字的、編碼表、太短與重複的字元不列
+#[test]
+fn random_looking_strings_are_listed_without_the_value() {
+    if ast_grep().is_none() {
+        return;
+    }
+    let key = ["q7Rk2ZpX9v", "Lm4TsWb8Yd", "H3nGc6"].concat(); // 26 個相異字元：log2(26) = 4.70 bits
+    let four = "a1c2e3g4i5k6m7o8".repeat(2); // 16 種各 2 次：剛好 4 bits
+    let below = format!("{}aa", &four[..30]); // 少於 4 bits
+    let code = format!(
+        "f(\"{key}\");\nconst apiKey = \"{key}\";\nconst a = [\n  '{four}',\n  '{below}',\n  '{}',\n  '0f8fad5b-d9cb-469f-a165-70867728950e',\n\
+           'sha512-{key}',\n  '/workspace/{key}',\n  'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789',\n  '{}',\n  '{key}.{key}',\n];\n",
+        "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+        &key[..19],
+    );
+    let out = sinks_of("a.ts", &code);
+    let lines: Vec<&str> = out.lines().skip(1).collect();
+    assert_eq!(
+        lines,
+        [
+            "[entropy] a.ts:1  f(\"…",
+            "[secret] a.ts:2  const apiKey = \"…",
+            "[entropy] a.ts:4  '…',",
+            "[entropy] a.ts:12  '…',",
+        ]
+    );
+    // 沒有引號的值只看設定檔；鎖定檔不看
+    for (file, line, n) in [
+        (".env", format!("STRIPE={key}\n"), 1),
+        ("a.yml", format!("stripe: {key}\n"), 1),
+        ("a.rs", format!("// stripe: {key}\n"), 0),
+        ("yarn.lock", format!("x \"{key}\"\n"), 0),
+    ] {
+        let out = sinks_of(file, &line);
+        assert!(
+            out.contains(&format!("entropy {n}")) && !out.contains(&key[..8]),
+            "{file}: {out}"
+        );
+    }
 }
 
 /// hidden：讓畫面與實際內容不同的字元，任何語言都檢查，輸出寫成 <U+…>；

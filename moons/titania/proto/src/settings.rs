@@ -35,6 +35,7 @@ pub const MAX_CHANGES: usize = 64;
 
 const ENGINES: &[&str] = &["auto", "podman", "docker"];
 const ASK_AUTO: &[&str] = &["ask", "auto"];
+const LICENSE_MODES: &[&str] = &["off", "warn", "ask"];
 const POLICY: &[&str] = &["deny", "ask", "allow"];
 /// 權限規則的模式 (`mixed`：一組規則各自不同，只由 core 顯示，不能設定)
 const RULE_MODES: &[&str] = &["deny", "ask", "notify", "silent"];
@@ -60,6 +61,13 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("agent.decoys", Kind::Bool),
     ("agent.decoy_locations", Kind::Subset(DECOY_LOCATIONS)),
     ("updates.check", Kind::Bool),
+    ("sca.enabled", Kind::Bool),
+    ("sca.lookup", Kind::Bool),
+    ("sca.min_age_days", Kind::Int),
+    ("sca.license_agpl", Kind::Choice(LICENSE_MODES)),
+    ("sca.license_gpl", Kind::Choice(LICENSE_MODES)),
+    ("sca.license_unknown", Kind::Choice(LICENSE_MODES)),
+    ("sca.private", Kind::List),
     ("agent.prevent_sleep", Kind::Bool),
     ("agent.remote_control", Kind::Bool),
     ("gitlab.enabled", Kind::Bool),

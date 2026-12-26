@@ -1696,6 +1696,17 @@
   white-space: pre-wrap;
 }
 
+.pk-info {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.pk-review-t .pk-info {
+  padding: 8px 0;
+}
+
 .ap-body {
   display: grid;
   gap: 4px;

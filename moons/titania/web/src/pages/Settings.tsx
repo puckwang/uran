@@ -36,6 +36,7 @@ import { PermissionRules } from "./SettingsPermissions";
 import { Registries } from "./SettingsUpkeep";
 import { useSelection } from "../lib/useSelection";
 import { useSort } from "../lib/sort";
+import { PackageInfo } from "../components/PackageInfo";
 import { PackageName } from "../components/PackageName";
 import { checkDomain, checkPackage, isEcosystem, splitPort } from "../lib/validate";
 
@@ -716,6 +717,8 @@ function LearnReview({ review, busy, onApply, onDiscard, onCancel }: { review: L
   const [eco, setEco] = useState<LearnEco>("all");
   const [q, setQ] = useState("");
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  /** 展開資料的套件 */
+  const [shown, setShown] = useState<string | null>(null);
   useVolatile(selected.size > 0);
   const visible = useMemo(() => filterCandidates(list, { eco, q }), [list, eco, q]);
   const head = headerState(visible, selected);
@@ -785,7 +788,8 @@ function LearnReview({ review, busy, onApply, onDiscard, onCancel }: { review: L
               const on = selected.has(k);
               const unaffected = unaffectedEnvs(c, envs.data ?? []);
               return (
-                <tr key={k} className={on ? "picked" : undefined}>
+                <Fragment key={k}>
+                <tr className={on ? "picked" : undefined}>
                   <td className="cb">
                     <input type="checkbox" aria-label={`選取 ${clean(c.name)}`} checked={on} onChange={() => toggle(k)} />
                   </td>
@@ -793,7 +797,10 @@ function LearnReview({ review, busy, onApply, onDiscard, onCancel }: { review: L
                     <Txt value={ecoLabel(c.ecosystem)} />
                   </td>
                   <td className="mono pk-col-name" title={clean(c.name)}>
-                    <PackageName eco={c.ecosystem} name={c.name} />
+                    <PackageName eco={c.ecosystem} name={c.name} />{" "}
+                    <button type="button" className="linkbtn" aria-expanded={shown === k} aria-label={`${shown === k ? "收合" : "查看"} ${clean(c.name)} 的資料`} onClick={() => setShown(shown === k ? null : k)}>
+                      {shown === k ? "收合" : "資料"}
+                    </button>
                   </td>
                   <ListCell items={c.versions} className="mono pk-col-ver" />
                   <td className="num">
@@ -816,6 +823,15 @@ function LearnReview({ review, busy, onApply, onDiscard, onCancel }: { review: L
                     )}
                   </td>
                 </tr>
+                {shown === k && (
+                  <tr>
+                    <td />
+                    <td colSpan={7}>
+                      <PackageInfo eco={c.ecosystem} name={c.name} />
+                    </td>
+                  </tr>
+                )}
+                </Fragment>
               );
             })}
           </tbody>

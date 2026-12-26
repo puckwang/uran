@@ -34,7 +34,8 @@ use uran_web_proto::usage::{UsageArgs, UsageSessionArgs, UsageSessionView, Usage
 use uran_web_proto::wire::{
     AUDIT_PAGE_SIZES, AddTask, AgentView, ApprovalView, AuditEntry, AuditPage, AuditQuery, AuditSource, ById, Created,
     Decide, Empty, Id, LearnReview, ListArgs, NetworkAllow, NetworkEntry, NetworkPause, NetworkRemove, NetworkRemoved,
-    Op, Package, PackageEntry, PackagesRemove, Query, SecretView, StatusView, TaskListArgs, TaskView, VersionView,
+    Op, Package, PackageEntry, PackageInfo, PackagesRemove, Query, SecretView, StatusView, TaskListArgs, TaskView,
+    VersionView,
 };
 use uran_web_proto::{Ecosystem, Invalid, Password, TaskBody, TaskTitle, Username, domain, json as pjson, text};
 
@@ -916,12 +917,15 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             write_op!(Op::NetworkPause(args))
         }
         Route::Packages => list!(PackageEntry, Op::PackagesList(Empty {})),
-        Route::PackagesAllow => {
+        Route::PackagesAllow | Route::PackagesInfo => {
             let raw: RawPackage = try_parse!(structure(body));
             try_parse!(typed::<Ecosystem>(json!(raw.ecosystem), "ecosystem"));
             let args: Package = try_parse!(typed(json!({"ecosystem": raw.ecosystem, "name": raw.name}), "name"));
             if let Err(reason) = domain::parse_package(args.ecosystem, &args.name) {
                 return invalid(Invalid { field: "name", reason });
+            }
+            if route == Route::PackagesInfo {
+                return view!(PackageInfo, Op::PackagesInfo(args));
             }
             write_op!(Op::PackagesAllow(args))
         }

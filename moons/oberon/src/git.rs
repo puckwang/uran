@@ -1579,8 +1579,12 @@ impl Git {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ChangedBlobs {
     pub blobs: Vec<(String, String)>,
+    /// `blobs` 中原本就有的一般檔案：路徑 → 變更前的物件 id
+    pub before: std::collections::BTreeMap<String, String>,
     /// 其他有變更的路徑：刪除、只改權限、symlink、submodule
     pub others: Vec<String>,
+    /// 內容沒有讀的：新增或換過內容的 symlink、submodule，與不是 UTF-8 的路徑 (看不懂的字元換成 `\u{fffd}`)
+    pub unread: Vec<String>,
     /// symlink、submodule (內容不在這個 repo) 與不是 UTF-8 的路徑
     pub skipped: u64,
 }
@@ -1597,12 +1601,13 @@ fn parse_raw_diff(out: &[u8], max: usize) -> Result<ChangedBlobs, String> {
         let path = items.next().ok_or_else(bad)?;
         let head = std::str::from_utf8(head).map_err(|_| bad())?;
         let f: Vec<&str> = head.strip_prefix(':').ok_or_else(bad)?.split(' ').collect();
-        let [_, mode, old, id, _] = f[..] else {
+        let [old_mode, mode, old, id, _] = f[..] else {
             return Err(bad());
         };
         if !valid_sha(id) {
             return Err(bad());
         }
+        let shown = String::from_utf8_lossy(path).into_owned();
         let path = std::str::from_utf8(path).map(String::from);
         // 只改權限 (內容沒有變) 與刪除：沒有要掃描的內容
         if old == id || mode == "000000" {
@@ -1610,9 +1615,15 @@ fn parse_raw_diff(out: &[u8], max: usize) -> Result<ChangedBlobs, String> {
             continue;
         }
         match (mode, path) {
-            ("100644" | "100755", Ok(p)) => r.blobs.push((p, id.to_string())),
+            ("100644" | "100755", Ok(p)) => {
+                if matches!(old_mode, "100644" | "100755") && valid_sha(old) {
+                    r.before.insert(p.clone(), old.to_string());
+                }
+                r.blobs.push((p, id.to_string()));
+            }
             (_, path) => {
                 r.skipped += 1;
+                r.unread.push(shown);
                 r.others.extend(path);
             }
         }
@@ -1887,5 +1898,6 @@ mod tests {
         let r = super::parse_raw_diff(raw.as_bytes(), 9).unwrap();
         assert_eq!((r.blobs, r.skipped), (vec![("x".to_string(), b)], 2));
         assert_eq!(r.others, ["sub", "l", "d", "m"]);
+        assert_eq!(r.unread, ["sub", "l"]);
     }
 }

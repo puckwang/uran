@@ -61,6 +61,7 @@ The documentation under `docs/` is written in Traditional Chinese.
 | Letting agents clone, push and open PRs on GitHub without a token | [GitHub](docs/github/README.md), [Create the GitHub App](docs/github/README.md#建立-github-app) |
 | Letting agents handle GitLab MRs and issues | [GitLab](docs/gitlab/README.md), [Create the bot token](docs/gitlab/README.md#建立-bot-token) |
 | What agents can do through MCP, and what needs your approval | [MCP tools](docs/mcp-tools.md) |
+| Checking changed packages: vulnerabilities, licenses, new releases | [Package checks](docs/packages.md) |
 | The agent's LSP and sensitive-call list | [Code analysis tools](docs/code-analysis.md) |
 | How to build, test, and release | [Development](docs/development.md) |
 | Changes in each version | [CHANGELOG](CHANGELOG.md) (0.2.0 and earlier: [CHANGELOG-archive](CHANGELOG-archive.md)) |
@@ -73,6 +74,7 @@ The documentation under `docs/` is written in Traditional Chinese.
 | [Portia](moons/portia) | Packages | [Architecture](moons/portia/docs/architecture.md), [Configuration](moons/portia/docs/configuration.md), [Audit log](moons/portia/docs/audit-log.md), [Deployment](moons/portia/docs/deployment.md), [Development](moons/portia/docs/development.md) |
 | [Prospero](moons/prospero) | Audit | [Architecture](moons/prospero/docs/architecture.md), [Configuration](moons/prospero/docs/configuration.md), [Audit log](moons/prospero/docs/audit-log.md), [Development](moons/prospero/docs/development.md) |
 | [Miranda](moons/miranda) | Relays messages between the agent and core | [Architecture](moons/miranda/docs/architecture.md), [Protocol](moons/miranda/docs/protocol.md), [Development](moons/miranda/docs/development.md) |
+| [Cressida](moons/cressida) | Package checks: vulnerabilities, licenses, sources | [Architecture](moons/cressida/docs/architecture.md), [Protocol](moons/cressida/docs/protocol.md) |
 | [Oberon](moons/oberon) | Optional GitLab and GitHub connector | [Architecture](moons/oberon/docs/architecture.md), [Protocol](moons/oberon/docs/protocol.md), [Development](moons/oberon/docs/development.md) |
 | [Titania](moons/titania) | Optional WebUI | [Architecture](moons/titania/docs/architecture.md), [Protocol](moons/titania/docs/protocol.md), [Development](moons/titania/docs/development.md) |
 

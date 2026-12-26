@@ -130,7 +130,8 @@ fn agent_has_no_outbound_route_and_no_escalation() {
                     "egress-oberon",
                     "egress-github",
                     "egress-github-fetch",
-                    "egress-components"
+                    "egress-components",
+                    "egress-cressida"
                 ]
                 .contains(&name.as_str()),
                 "{name} has outbound"
@@ -352,6 +353,80 @@ fn on_network(svc: &HashMap<String, Vec<String>>, net: &str) -> Vec<String> {
         .collect();
     on.sort();
     on
+}
+
+/// cressida (套件檢查)：解析不受信任的 lockfile，所以沒有秘密、不掛主機目錄、不在其他服務的網路；
+/// 對外只經自己的 egress，白名單固定。
+#[test]
+fn cressida_is_isolated() {
+    let compose = read("compose.yml");
+    let svc = services(&compose);
+    let c = &svc["cressida"];
+    for want in [
+        "<<: *hardened",
+        "profiles: [sca]",
+        "container_name: uran-cressida",
+        "networks: [cressida-net]",
+        "read_only: true",
+        "HTTPS_PROXY: http://egress-cressida:3128",
+        "https_proxy: http://egress-cressida:3128",
+    ] {
+        assert!(has(c, want), "{want}");
+    }
+    assert_eq!(volumes(c), ["cressida-data:/data"]);
+    for word in FORBIDDEN.iter().chain(&[
+        "ports:", "TOKEN", "token", "KEY", "secrets:", "agents", "oberon", "URAN_", "user:", "outbound",
+    ]) {
+        assert!(!c.iter().any(|l| l.contains(word)), "cressida must not use {word}");
+    }
+    let egress = &svc["egress-cressida"];
+    assert!(has(egress, "networks: [outbound, audit, cressida-net]"));
+    assert_eq!(
+        volumes(egress),
+        ["./config/allowlist-cressida.txt:/etc/squid/allowlist.txt:ro"]
+    );
+    assert!(compose.contains("  cressida-net:\n    internal: true\n"));
+    assert_eq!(on_network(&svc, "cressida-net"), ["cressida", "egress-cressida"]);
+    for (name, block) in &svc {
+        if name != "cressida" {
+            assert!(!block.iter().any(|l| l.contains("cressida-data")), "{name}");
+        }
+    }
+    let list = allowlist("allowlist-cressida.txt");
+    assert_eq!(
+        list,
+        [
+            "osv-vulnerabilities.storage.googleapis.com",
+            "api.deps.dev",
+            "registry.npmjs.org",
+            "pypi.org",
+            "api.nuget.org"
+        ]
+    );
+    for host in [
+        "OSV-vulnerabilities.storage.googleapis.com.",
+        "api.deps.dev",
+        "PyPI.org",
+    ] {
+        assert!(squid_allows(&list, host), "{host}");
+    }
+    // 別的 bucket、相似的名稱、上層與下層網域都不行
+    for host in [
+        "storage.googleapis.com",
+        "evil.storage.googleapis.com",
+        "x.osv-vulnerabilities.storage.googleapis.com",
+        "deps.dev",
+        "api.deps.dev.evil.example",
+        "evilpypi.org",
+        "upload.pypi.org",
+        "files.pythonhosted.org",
+        "www.npmjs.com",
+        "github.com",
+    ] {
+        assert!(!squid_allows(&list, host), "{host}");
+    }
+    let agent = allowlist("allowlist.txt");
+    assert!(list.iter().all(|h| !squid_allows(&agent, h)));
 }
 
 /// oberon-github (GitHub connector)：與 oberon、agent 都不同網路，對外只經自己的 egress (github.com 與 api.github.com)；

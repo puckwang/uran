@@ -93,7 +93,7 @@ export interface NoticeView {
   id: number;
   created: string;
   agent: string;
-  kind: "action" | "rule" | "parent" | "grant" | "secret" | "secret_allowed" | "secret_pushed" | "key_shape" | "static_scan" | "draft" | "dispatch" | "dispatch_dropped" | "schedule" | "flow" | "wake" | "held" | "background" | string;
+  kind: "action" | "rule" | "parent" | "grant" | "secret" | "secret_allowed" | "secret_pushed" | "key_shape" | "static_scan" | "packages" | "draft" | "dispatch" | "dispatch_dropped" | "schedule" | "flow" | "wake" | "held" | "background" | string;
   text: string;
   approval_id?: number;
   /** 相關核准的狀態 (主對話的核准在 `pending` 時可取消) */
@@ -296,6 +296,27 @@ export interface PackageRequest {
   name: string;
 }
 
+/** POST /api/packages/info：審查套件時顯示的資料 (proto 的 PackageInfo) */
+export interface PackageInfo {
+  version: string | null;
+  missing: boolean;
+  license: string | null;
+  license_class: string;
+  downloads: number | null;
+  /** `downloads` 是最近一個月的；否則是全部的 */
+  downloads_monthly: boolean;
+  stars: number | null;
+  repo: string | null;
+  repo_verified: boolean;
+  first_days: number | null;
+  version_days: number | null;
+  fresh: boolean;
+  scripts: string[];
+  malware: string | null;
+  vulns: number;
+  unchecked: string | null;
+}
+
 /** POST /api/settings/packages/remove：一次移除 1 到 500 筆 (有一筆不在清單就整批拒絕) */
 export interface PackagesRemoveRequest {
   packages: PackageRequest[];
@@ -371,6 +392,7 @@ export interface Responses {
   "GET /api/settings/packages": PackageEntry[];
   "POST /api/settings/packages": Record<string, never>;
   "POST /api/settings/packages/remove": Record<string, never>;
+  "POST /api/packages/info": PackageInfo;
   "GET /api/settings/secrets": SecretView[];
   "GET /api/settings/version": VersionView;
   "POST /api/settings/secrets": Record<string, never>;

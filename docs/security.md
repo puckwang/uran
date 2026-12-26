@@ -96,6 +96,13 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
         - agent 拿不到憑證，也不能指定上游或目的地
         - 私有 registry 只有 portia 連得到，不經 egress，白名單不變
         - Portia 被攻破時可用憑證讀取那些 registry
+- **cressida**
+    - 內側：漏洞資料、公開的套件資料
+    - 外側：repo 的 lockfile、套件作者填的資料
+    - 隔開的方式：不持有 token，不掛主機目錄與 workspace，不接 agents、oberon 的網路
+        - lockfile 由 oberon 取出，core 以 `exec` 讀出再送入；agent 不能直接呼叫
+        - 對外只經 egress-cressida，白名單固定；不跟隨 redirect，不使用 lockfile 裡的網址
+        - core 重新驗證結果；格式不對、逾時或沒有執行時寫明沒有檢查
 - **miranda**
     - 內側：agent 的 MCP 請求與 hook 回報
     - 外側：core
@@ -545,6 +552,12 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 結果只有類別、檔名與行號，core 重新驗證；格式不對時當成沒有掃描
     - `gitlab.static_scan`、`github.static_scan` 可關閉
 - **自動靜態掃描的結果只是線索**：沒列出不代表安全。掃描失敗或逾時時照常 checkout 與 push，核准頁寫明沒有掃描
+- **[套件檢查](packages.md)只是線索，預設不擋下**：沒有公告的惡意套件查不出來，下載數與 star 可以造假
+    - 檢查失敗時照常 push 並寫明；授權設成 `ask` 時改為要核准
+    - OSV-Scanner 或 lockfile 的 parser 有漏洞時，repo 的作者可能在 cressida 的容器內執行程式：能改漏洞資料與之後的檢查結果，拿不到 token 與 workspace
+- **套件名稱會送到公開的 registry 與 deps.dev**：agent 可以把資料寫成 lockfile 裡的套件名稱，由 cressida 送出
+    - 收得到的只有固定白名單內的主機，內容是網址裡的套件名稱與版本；已設定的秘密由 push 的秘密掃描擋下，`scan_packages` 沒有這一層
+    - 私有套件填進 `sca.private`，或關閉 `sca.enabled`
 - **寫給 AI 的指示只能標示，不能擋下**：`prompt` 只認得明顯的寫法，agent 直接讀 repo 的檔案時不經過掃描。真正的防線是核准關卡、權限與 egress 白名單
 - **merge 進來的內容可不掃** (`gitlab.push_merge_own_only`)：只略過從 GitLab 的分支走得到的 commit 與 merge commit 中和某個 parent 相同的內容
     - 那些內容已在 GitLab 上；其中的秘密不再回報
