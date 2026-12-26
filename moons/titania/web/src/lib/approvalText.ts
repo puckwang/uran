@@ -318,6 +318,7 @@ const SCAN_CATEGORIES: Record<string, string> = {
   crypto: "較弱的加密或亂數",
   config: "放寬安全設定",
   memory: "unsafe 程式碼",
+  entropy: "疑似隨機金鑰的字串",
 };
 const CATEGORY = `(?:${Object.keys(SCAN_CATEGORIES).join("|")})`;
 const SCAN_COUNTS = `(nothing found|${CATEGORY} [0-9]+(?:, ${CATEGORY} [0-9]+)*)(?:, ([0-9]+) in tests)?(?:, ([0-9]+) file\\(s\\) not scanned)?`;

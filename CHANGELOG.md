@@ -30,6 +30,7 @@
 - 重複的狀況：Agent 以 `usage_report` 查自己最近 7 天的，你以 `uran improve list` 查全部
 - `uran improve export`：匯出可以分享的統計，不含 Agent 名稱、路徑與錯誤訊息，也不會傳送
 - 環境元件可以選 Playwright (Chromium) 的版本，可同時裝多版，對應不同專案的 `playwright` 套件
+- `uran-sinks` 與自動靜態掃描新增 `entropy` 類別：欄位名稱不像密碼、但看起來像隨機金鑰的字串，只給位置，由 Agent 判斷
 
 ### Changed
 - 減少 Agent 的輸出 token：

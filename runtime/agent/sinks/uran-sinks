@@ -3,7 +3,7 @@
 # 只解析原始碼 (ast-grep 與 uran 內建的規則)，不執行 repo 的程式。規格見 docs/code-analysis.md。
 set -euo pipefail
 
-CATEGORIES=(eval process http net file deserialize sql xss redirect xml ldap regex proto crypto config memory supply secret hidden agent prompt)
+CATEGORIES=(eval process http net file deserialize sql xss redirect xml ldap regex proto crypto config memory supply secret hidden agent prompt entropy)
 # 沒有專屬規則的程式語言與樣板的副檔名 (規則在 rules/；shell 只有 eval 與下載後執行)
 NO_RULES="c cc cpp cxx h hh hpp hxx m mm go java kt kts scala groovy clj php phtml rb erb swift dart ex exs erl hs lua pl pm r jl zig nim fs vb cshtml razor vue svelte astro sh bash zsh ps1 psm1"
 MAX_HITS=500
@@ -311,6 +311,19 @@ text secret code "$NAME[\"'\`]?\]?\s*(:[^=;\"'\`]{1,60}=|:?=|=>|:)\s*([a-z]{1,2}
 # 沒有引號的值：.env、YAML、shell、Dockerfile 等
 text secret plain "(^|[\s;&,{])[\w.-]{0,60}$NAME(\s*:\s+|\s*=\s*)$VALUE[^\"'\`\s\\\\\$*&|>{\[(!%<#][^\"'\`\s\\\\,()]{7,}|^\s*(?i:env|arg)\s+\w{0,60}$NAME\s+[\"']?$VALUE[^\"'\`\s\\\\]{8,}"
 text secret all '-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----([^"'\''`]|$)|\b(glpat-|sk-ant-|xox[abprs]-)[\w-]{20}|\bgh[pousr]_[A-Za-z0-9]{30}|\bgithub_pat_\w{22}|\bA[KS]IA[0-9A-Z]{16}\b'
+# 看起來像隨機金鑰的字串：20 字元以上、含字母與數字、每個字元的 entropy 至少 4 bits。欄位名稱不像密碼的金鑰靠它找。
+# 純 hex 與 UUID (多半是雜湊、commit、id)、含單字的 (路徑、名稱)、`sha512-` 這類 checksum 與編碼表不列
+RANDOM_CHARS='[A-Za-z0-9_+/=.-]{20,200}'
+{
+	find_lines code "[\"'\`]$RANDOM_CHARS[\"'\`]"
+	# 沒有引號的值：.env、YAML 等
+	find_lines plain "[=:]\s*$RANDOM_CHARS\s*\$"
+} | add entropy '
+	def entropy: explode | length as $n | group_by(.) | map(length / $n | -. * log2) | add;
+	def word: [splits("[-_./=0-9]+")] | any(.[]; test("^([a-z]{5,}|[A-Z]{5,}|[A-Z][a-z]{4,})$"));
+	hits | select([.t[:100000] | (match("(?<=[\"\u0027`])[A-Za-z0-9_+/=.-]{20,200}(?=[\"\u0027`])|(?<=[=:\\s])[A-Za-z0-9_+/=.-]{20,200}(?=\\s*$)"; "g") | .string)
+		| select(test("[0-9]") and test("[A-Za-z]") and (test("^[0-9A-Fa-f-]+$|^sha[0-9]+-|ABCDEFGH|abcdefgh") or word | not) and entropy >= 4)]
+		| length > 0)'
 
 # 寫給 AI 的指示：agent 會讀 repo 的文字，內容可以藉此要它略過問題。只抓明顯的寫法，結果不附原文 (附上等於再給 agent 讀一次)。
 # 看不見的字元可以拆開關鍵字：含有的檔案另外比對去掉這些字元的複本 (行號不變)。這裡也去掉 emoji 會用、不列在 hidden 的
@@ -370,7 +383,7 @@ jq -rn \
 		def clean: gsub("[\u0000-\u001f\u007f-\u009f]"; "�")
 			| gsub("(?<c>[\u200b\u200e\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\u00ad\u061c\u115f\u1160\u180e\u3164\ufe00-\ufe0f\ufeff\uffa0\udb40\udc00-\udb40\udc7f\udb40\udd00-\udb40\uddef])"; "<U+\(.c | explode[0] | hex)>");
 		# 寫死的秘密只顯示欄位名稱，不顯示值
-		def mask: sub("^(?<k>\\s*(env|arg)\\s+\\S+\\s).*$"; "\(.k)…"; "i") | sub("(?<k>[=:>(]\\s*[\"\u0027`]?)\\S.*$"; "\(.k)…") | gsub("[A-Za-z0-9_+/-]{20,}"; "…");
+		def mask: sub("^(?<k>\\s*(env|arg)\\s+\\S+\\s).*$"; "\(.k)…"; "i") | sub("(?<k>[=:>(]\\s*[\"\u0027`]?)\\S.*$"; "\(.k)…") | gsub("[A-Za-z0-9_+/=.-]{20,}"; "…");
 		def counts($hits): [$ARGS.positional[] as $c | "\($c) \([$hits[] | select(.cat == $c)] | length)"] | join(", ");
 		($names | split("\u0000")) as $names
 		| $ARGS.positional as $cats
@@ -383,9 +396,11 @@ jq -rn \
 			   code: (.lines | split("\n")[0] | sub("^\\s+"; ""))}] as $all
 		# 測試程式：路徑或檔名，或 Rust 的 #[cfg(test)] module
 		| (reduce ($all[] | select(.cat == "testcode")) as $r ({}; .[$r.file] += [[$r.start, $r.end]])) as $ranges
-		| (reduce ($all[] | select(.cat == "secret")) as $r ({}; .["\($r.file)\u0000\($r.start)"] = true)) as $masked
+		| (reduce ($all[] | select(.cat | IN("secret", "entropy"))) as $r ({}; .["\($r.file)\u0000\($r.start)"] = true)) as $masked
 		| (reduce ($all[] | select(.cat == "prompt")) as $r ({}; .["\($r.file)\u0000\($r.start)"] = true)) as $prompts
-		| [$all[] | select(.cat as $c | $cats | index($c))
+		# 已經列在 secret 的行不再列為 entropy
+		| (reduce ($all[] | select(.cat == "secret")) as $r ({}; .["\($r.file)\u0000\($r.start)"] = true)) as $secrets
+		| [$all[] | select(.cat as $c | $cats | index($c)) | select(.cat != "entropy" or ($secrets["\(.file)\u0000\(.start)"] | not))
 			| select($diff == 0 or .cat == "agent" or (.file as $f | .start as $s | .end as $e
 				| any(($changed[0][$f] // [])[]; .[0] <= $e and .[1] >= $s)))]
 		| unique_by([.file, .start, .cat])
