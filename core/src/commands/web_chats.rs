@@ -184,7 +184,7 @@ pub fn approvals_prompt(decided: &[(i64, String, String)]) -> String {
     }
     if approved(&applied) {
         hints.push(
-            "approved package, component, forward, transfer, reply, setting, flow: uran carries it out itself, do not call the tool again (package: install it again; component: run it again; flow: you get its result when it ends)",
+            "approved package, component, forward, transfer, reply, setting, flow, edit flow: uran carries it out itself, do not call the tool again (package: install it again; component: run it again; flow: you get its result when it ends; edit flow: the flow is changed)",
         );
     }
     if approved(&|a| a == ASK_ACTION) {

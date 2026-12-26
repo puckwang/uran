@@ -7,7 +7,7 @@
 | 文件 | 命令 |
 |---|---|
 | [agents.md](agents.md) | `uran agent`、`uran repo`、`uran forward`、`uran env`、任務回合 |
-| [tasks.md](tasks.md) | `uran task`、`uran chat`、`uran schedule`、`uran confirmations`、agent 之間的協作、核准 |
+| [tasks.md](tasks.md) | `uran task`、`uran chat`、`uran schedule`、`uran confirmations`、`uran flow`、agent 之間的協作、核准 |
 | [policy.md](policy.md) | `uran network`、`uran package` (含學習模式、私有套件 registry)、`uran permission` |
 | [ssh.md](ssh.md) | `uran ssh` |
 | [claude.md](claude.md) | `uran claude` |
@@ -145,6 +145,7 @@
 - `uran package upstream list|add <npm|nuget> <名稱> <網址> …|remove <npm|nuget> <名稱>|public-redirect <npm|nuget> <名稱> <deny|next>|order <npm|nuget> <名稱>…`：私有套件 registry 與查詢順序
     - [說明](policy.md#私有套件-registry)
 - `uran schedule list|add <agent> <名稱> <cron> <內容>|pause|resume|run|remove <id>`：[定期排程](../web/schedules.md)
+- `uran flow list|show <流程>|run <流程> <任務>|stop <執行的 id>`：[流程](tasks.md#流程)
 - `uran confirmations list|agree <id>…|change <id> <內容>|later <id>…`：Agent 先做、等你追認的[待確認](../web/confirmations.md)
     - [說明](tasks.md#uran-confirmations)
 - `uran improve list [--days <天>]|export [--days <天>] [--lesson <編號>]`：[自我改善](../improve.md)的狀況、檢討與匯出
@@ -241,16 +242,15 @@
 
 ```
 uran secret set anthropic-api-key          # 從 stdin 讀入 (終端機不回顯)
-uran secret set github
 uran secret list
 ```
 
 - `anthropic-api-key`、`claude-oauth-token`：agent 的認證，也可在容器內 `/login`
     - `anthropic-api-key` 有值時以 API key 執行；其他為 Claude 訂閱 (OAuth)，可觸發 GitLab 任務的人只能有一位 ([規則](../tasks.md#claude-訂閱的觸發者限制))
     - `unset anthropic-api-key` 後會停止處理 GitLab 任務時印出警告 (仍會移除)
-- `github`：agent 的 GitHub fine-grained PAT，只對 `https://github.com` 提供
-    - `github.com` 需另加入白名單
-    - 啟用 [GitHub connector](../github/README.md) 後不再提供給 agent
+- `github`：舊版直接交給 agent 的 GitHub PAT，不再使用，改用 [GitHub App](../github/README.md)
+    - `set` 拒絕，`list` 只在還存著時列出，`uran start` 提醒移除
+    - 移除：`uran secret unset github`，並到 GitHub 撤銷
 - `github-app-key`：GitHub App 的私鑰：只留在主機，任何容器都拿不到
     - 從檔案讀入：`uran secret set github-app-key < <檔案>.pem`，不能在終端機貼上
 - `gitlab-bot-token`：GitLab bot 的 token：只交給 oberon，agent 拿不到

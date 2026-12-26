@@ -2,6 +2,7 @@
 // 只翻譯認得的 (整句比對)；不認得的照原文 (清洗後)。畫面上原文放 title 或「展開」。
 
 import { actionLabel } from "./approvals";
+import { changeList, loosenText } from "./flowChange";
 
 const lookup = (table: Record<string, string>, v: string): string | null => (Object.hasOwn(table, v) ? table[v]! : null);
 
@@ -85,6 +86,7 @@ const TOOL: Record<string, string> = {
   list_peers: "其他 Thread",
   send_peer: "傳訊息給其他 Thread",
   read_peers: "讀取其他 Thread 的訊息",
+  scan_packages: "檢查套件",
   share_files: "交接檔案",
   list_handoffs: "收到的檔案",
   report: "回報進度",
@@ -95,6 +97,7 @@ const TOOL: Record<string, string> = {
   schedule: "排程",
   flow_result: "交出步驟的結果",
   start_flow: "提出執行流程",
+  edit_flow: "改流程",
   confirm_later: "記下待確認",
   tune_self: "調整自己的設定",
   resume_after_reset: "預約配額重置後續跑",
@@ -166,6 +169,9 @@ const FLOW_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^flow run [0-9]+ "(.*)" is stuck: no step can start$/s, (m) => `流程「${m[1]}」停住了：沒有步驟能開始`],
   [/^flow run [0-9]+ "(.*)" finished$/s, (m) => `流程「${m[1]}」完成`],
 ];
+const FLOW_EDIT_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
+  [new RegExp(`^${AGENT} changed (?:the flow|run ([0-9]+) of the flow) ("(?:[^"\\\\]|\\\\.)*"): (.+)$`, "s"), (m) => `${m[1]} 改了${m[2] === undefined ? "" : "執行中的"}流程「${m[3]!.replace(/^"([^\\]*)"$/s, "$1")}」：${changeList(m[4]!)}`],
+];
 const WAKE_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^(?:(.+?): )?the wake "(.*)" could not start and was dropped: (.+)$/s, (m) => `${m[1] ? `${m[1]}：` : ""}喚醒「${m[2]}」無法開始，已取消：${errorText(m[3]!) ?? m[3]}`],
 ];
@@ -214,6 +220,7 @@ const TUNED_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
 const NOTICE = new Map([
   ["schedule", SCHEDULE_NOTICE],
   ["flow", FLOW_NOTICE],
+  ["flow_edit", FLOW_EDIT_NOTICE],
   ["wake", WAKE_NOTICE],
   ["held", HELD_NOTICE],
   ["background", BACKGROUND_NOTICE],
@@ -274,6 +281,11 @@ export function openTaskOf(message: string): number | null {
 const CONFIRM_STATE: Record<string, string> = { open: "未回答", sending: "送出中", later: "之後再說", agreed: "已同意", changed: "已改", withdrawn: "已撤回" };
 
 const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
+  // 背景工作 (chat_jobs.rs)
+  [/^the background job has already ended$/, () => "已經結束了"],
+  [/^could not stop the background job$/, () => "停不了，請再試一次"],
+  [/^cannot read the background jobs$/, () => "讀不到背景工作"],
+  [/^cannot read the output of the background job$/, () => "讀不到輸出"],
   [
     /^the environment is waiting to be rebuilt: (?:.*? has unexpected mounts or managed settings \((.+)\); [0-9]+ session\(s\) are open.*|.*)$/s,
     (m) => `Environment 的容器要重建，正等執行中的 session 結束${m[1] ? `。原因：${m[1]}` : ""}`,
@@ -413,6 +425,9 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^a step of a flow cannot start a flow$/, () => "流程的步驟裡不能再開始流程"],
   [/^the flow was changed or removed after the request; ask again$/, () => "提出之後流程被改過或刪除了：請 Agent 重新提出"],
   [/^the chat that asked (no longer exists|handled an untrusted task)$/, (m) => (m[1] === "no longer exists" ? "提出的對話已不存在" : "提出的對話處理過不受信任的任務，不能開始流程")],
+  [/^the flow was changed after the request; ask again$/, () => "提出之後流程又改過：請 Agent 重新提出"],
+  [/^the flow moved on, and now this change also needs the user's approval \((.*)\); read it again and ask again$/, (m) => `流程又往下走了，這時套用${loosenText(m[1]!)}：請 Agent 重新提出`],
+  [/^version [0-9]+ of this flow does not exist$/, () => "這個版本已不在：重新整理"],
   // 排程 (schedules.rs、proto 的 schedules.rs)
   [/^must be 5 fields: minute hour day month weekday \(.*\)$/, () => "格式或範圍不對：分 0–59、時 0–23、日 1–31、月 1–12、星期 0–7"],
   [/^(?:schedule [0-9]+: )?(?:cron )?never matches a date$/, () => "這個 cron 永遠不會執行 (例如 2 月 30 日)"],
@@ -453,6 +468,8 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^(\S+) already exists in (\S+); replace its value instead$/, (m) => `已有 ${m[1]}：請改用「修改」`],
   [/^no secret (\S+) in (\S+)$/, (m) => `${m[1]} 已經移除`],
   [/^at most ([0-9]+) secrets$/, (m) => `每個環境最多 ${m[1]} 個 Secret`],
+  [/^the dependency check is off \(sca\.enabled\)$/, () => "設定關閉了套件檢查"],
+  [/^the dependency check service \(cressida\) is not running or timed out$/, () => "套件檢查的服務沒有執行，或查太久"],
   [/^already exists$/, () => "已存在"],
   [/^must not be blank$/, () => "不可空白"],
   [/^too long$/, () => "太長"],

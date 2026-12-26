@@ -32,6 +32,7 @@ pub const DOCS: &[(&str, &str)] = docs![
     "improve.md",
     "installation.md",
     "mcp-tools.md",
+    "packages.md",
     "quickstart.md",
     "tasks.md",
     "web/README.md",

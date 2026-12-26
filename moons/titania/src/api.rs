@@ -34,7 +34,8 @@ use uran_web_proto::usage::{UsageArgs, UsageSessionArgs, UsageSessionView, Usage
 use uran_web_proto::wire::{
     AUDIT_PAGE_SIZES, AddTask, AgentView, ApprovalView, AuditEntry, AuditPage, AuditQuery, AuditSource, ById, Created,
     Decide, Empty, Id, LearnReview, ListArgs, NetworkAllow, NetworkEntry, NetworkPause, NetworkRemove, NetworkRemoved,
-    Op, Package, PackageEntry, PackagesRemove, Query, SecretView, StatusView, TaskListArgs, TaskView, VersionView,
+    Op, Package, PackageEntry, PackageInfo, PackagesRemove, Query, SecretView, StatusView, TaskListArgs, TaskView,
+    VersionView,
 };
 use uran_web_proto::{Ecosystem, Invalid, Password, TaskBody, TaskTitle, Username, domain, json as pjson, text};
 
@@ -916,12 +917,15 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             write_op!(Op::NetworkPause(args))
         }
         Route::Packages => list!(PackageEntry, Op::PackagesList(Empty {})),
-        Route::PackagesAllow => {
+        Route::PackagesAllow | Route::PackagesInfo => {
             let raw: RawPackage = try_parse!(structure(body));
             try_parse!(typed::<Ecosystem>(json!(raw.ecosystem), "ecosystem"));
             let args: Package = try_parse!(typed(json!({"ecosystem": raw.ecosystem, "name": raw.name}), "name"));
             if let Err(reason) = domain::parse_package(args.ecosystem, &args.name) {
                 return invalid(Invalid { field: "name", reason });
+            }
+            if route == Route::PackagesInfo {
+                return view!(PackageInfo, Op::PackagesInfo(args));
             }
             write_op!(Op::PackagesAllow(args))
         }
@@ -1346,6 +1350,25 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             ));
             view!(chats::ImagePart, Op::ChatsImage(args))
         }
+        Route::ChatsJobs => {
+            let args: chats::ChatById = try_parse!(query_args(
+                json!({"id": "00000000-0000-4000-8000-000000000000"}),
+                &[("id", json!(param(q, "id")))]
+            ));
+            view!(chats::ChatJobs, Op::ChatsJobs(args))
+        }
+        Route::ChatsJobLog => {
+            let args: chats::ChatJobRead = try_parse!(query_args(
+                json!({"id": "00000000-0000-4000-8000-000000000000", "name": "x", "lines": 1}),
+                &[
+                    ("id", json!(param(q, "id"))),
+                    ("name", json!(param(q, "name"))),
+                    ("lines", num(q, "lines"))
+                ]
+            ));
+            view!(chats::ChatJobLog, Op::ChatsJobLog(args))
+        }
+        Route::ChatsJobStop => write_op!(Op::ChatsJobStop(try_parse!(structure(body)))),
         Route::ChatsBrowser => {
             let args: chats::BrowserRead = try_parse!(optional_args(
                 json!({"id": "00000000-0000-4000-8000-000000000000", "after": 1}),
@@ -1430,6 +1453,14 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             view!(flows::FlowSaved, Op::FlowsSave(args))
         }
         Route::FlowsRemove => write_op!(Op::FlowsRemove(try_parse!(structure(body)))),
+        Route::FlowsVersions => {
+            let args: flows::FlowById = try_parse!(query_args(json!({"id": 1}), &[("id", num(q, "id"))]));
+            list!(flows::FlowVersion, Op::FlowsVersions(args))
+        }
+        Route::FlowsRestore => {
+            let args: flows::FlowRestore = try_parse!(structure(body));
+            view!(flows::FlowSaved, Op::FlowsRestore(args))
+        }
         Route::FlowsStart => {
             let args: flows::FlowStart = try_parse!(structure(body));
             view!(Created, Op::FlowsStart(args))

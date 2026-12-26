@@ -134,6 +134,11 @@ pub enum Command {
         #[command(subcommand)]
         cmd: ScheduleCmd,
     },
+    /// 流程：幾個 agent 的分工，列出、查看、執行與停止 (新增與修改在 WebUI)
+    Flow {
+        #[command(subcommand)]
+        cmd: FlowCmd,
+    },
     /// 待確認：agent 先做的決定，列出、同意、改成別的作法
     Confirmations {
         #[command(subcommand)]
@@ -374,6 +379,26 @@ pub enum ImproveCmd {
         #[arg(long = "lesson")]
         lessons: Vec<i64>,
     },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum FlowCmd {
+    /// 列出流程，與還沒結束和最近的執行
+    List,
+    /// 流程的步驟與連線
+    Show {
+        /// 流程的 id 或名稱
+        flow: String,
+    },
+    /// 執行一次 (例：uran flow run 標準開發 "登入逾時改成 30 分鐘")
+    Run {
+        /// 流程的 id 或名稱
+        flow: String,
+        /// 任務
+        text: String,
+    },
+    /// 停止一次執行 (id 見 uran flow list)；在 WebUI 可以繼續
+    Stop { run: i64 },
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
@@ -913,7 +938,7 @@ impl LogSource {
             }
             _ => Err(format!(
                 "unknown log source {s:?}: daemon, tasks, a service (egress, portia, audit, telemetry, miranda, oberon, \
-                 egress-oberon, oberon-github, egress-github, titania, agent, db) or agent-env-<environment>"
+                 egress-oberon, oberon-github, egress-github, cressida, egress-cressida, titania, agent, db) or agent-env-<environment>"
             )),
         }
     }
@@ -971,6 +996,10 @@ pub enum Service {
     OberonGithub,
     /// oberon-github 專用的 egress (只放行 github.com 與 api.github.com)
     EgressGithub,
+    /// 套件檢查 (sca.enabled 時)
+    Cressida,
+    /// cressida 專用的 egress (固定的白名單)
+    EgressCressida,
     /// agent 容器
     Agent,
     /// WebUI (web.enabled 時)
@@ -1000,6 +1029,8 @@ impl Service {
             Service::EgressOberon => "egress-oberon",
             Service::OberonGithub => "oberon-github",
             Service::EgressGithub => "egress-github",
+            Service::Cressida => "cressida",
+            Service::EgressCressida => "egress-cressida",
             Service::Agent => "agent",
             Service::Titania => "titania",
         }
@@ -1265,9 +1296,11 @@ mod tests {
             }
         );
         assert_eq!(
-            parse(&["secret", "set", "github"]).unwrap(),
+            parse(&["secret", "set", "claude-oauth-token"]).unwrap(),
             Command::Secret {
-                cmd: SecretCmd::Set { name: "github".into() }
+                cmd: SecretCmd::Set {
+                    name: "claude-oauth-token".into()
+                }
             }
         );
         assert_eq!(
@@ -1620,7 +1653,7 @@ mod tests {
             &["network", "deny", "x"],
             &["package", "allow", "cargo", "x"],
             &["secret", "set"],
-            &["secret", "set", "github", "value-on-argv"],
+            &["secret", "set", "claude-oauth-token", "value-on-argv"],
             &["db", "on"],
             &["nope"],
         ] {

@@ -509,11 +509,11 @@ mod tests {
         secrets::set(&ctx.home, "ssh-prod", &ssh::tests::private_key(1)).unwrap();
         let remove = |ctx: &mut Context, name: &str| run(ctx, SshCmd::Remove { name: name.into() });
         // 不能藉此刪掉其他秘密
-        secrets::set(&ctx.home, "github", "ghp_xxxxxxxxxxxx").unwrap();
-        for other in ["../github", "github", "PROD", "", "dev"] {
+        secrets::set(&ctx.home, "claude-oauth-token", "sk-xxxxxxxxxxxx").unwrap();
+        for other in ["../claude-oauth-token", "claude-oauth-token", "PROD", "", "dev"] {
             assert!(remove(&mut ctx, other).is_err(), "{other}");
         }
-        assert!(file.exists() && secrets::is_set(&ctx.home, "github").unwrap());
+        assert!(file.exists() && secrets::is_set(&ctx.home, "claude-oauth-token").unwrap());
         remove(&mut ctx, "prod").unwrap();
         assert!(!file.exists());
         assert!(remove(&mut ctx, "prod").is_err());

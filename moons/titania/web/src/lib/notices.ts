@@ -59,8 +59,8 @@ export function closeNotices(closed: string, list: readonly NoticeView[], rows: 
 
 const NOTICES_SHOWN = 8;
 const AGENT_NOTICES_SHOWN = 3;
-/** Agent 自己就能觸發的種類：`notify_user` 與 `tune_self` */
-const byAgent = (n: Pick<NoticeView, "kind">) => n.kind === "agent" || n.kind === "tuned";
+/** Agent 自己就能觸發的種類：`notify_user`、`tune_self` 與 `edit_flow` */
+const byAgent = (n: Pick<NoticeView, "kind">) => n.kind === "agent" || n.kind === "tuned" || n.kind === "flow_edit";
 
 /** 收合時顯示的通知：Agent 能觸發的另計，不會把警告擠到「全部」裡 */
 export const topNotices = <T extends Pick<NoticeView, "kind">>(list: readonly T[]): ReadonlySet<T> =>

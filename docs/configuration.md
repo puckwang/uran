@@ -77,7 +77,7 @@
 
 | 功能 | 鍵 | 生效 | 關閉時 |
 |---|---|---|---|
-| [流程](web/flows.md) | `flows.enabled` | 立即 | 不能新增、修改與開始流程，agent 看不到 `start_flow`；進行中的執行停在目前的步驟，重新開啟後接著做，仍可停止 |
+| [流程](web/flows.md) | `flows.enabled` | 立即 | 不能新增、修改與開始流程 (含 `uran flow run`)，agent 看不到 `start_flow`、`edit_flow`；進行中的執行停在目前的步驟，重新開啟後接著做，仍可停止 |
 | [排程](web/schedules.md) | `schedules.enabled` | 立即 | 定期排程與盯 MR 不執行也不能新增；仍可看清單、暫停與刪除。對話的稍後喚醒照常 |
 | [GitLab](gitlab/README.md) | `gitlab.enabled` | `uran start` | 不啟動 connector，任務佇列不輪詢 |
 | [GitHub](github/README.md) | `github.enabled` | `uran start` | 不啟動 connector |
@@ -120,6 +120,7 @@
 | GitHub 白名單：固定只有 `github.com`、`api.github.com` | egress-github |
 | github-fetch 的白名單：固定只有 `github.com` | egress-github-fetch |
 | 官方 image 的 registry 與 Rust 元件的白名單：固定 | egress-components |
+| [套件檢查](packages.md)的白名單：固定 | egress-cressida |
 | 套件白名單、私有 registry 的憑證與 CA | 只有 portia，唯讀 |
 | managed 設定、規則、hook、Portia 的 CA 公開憑證 | agent，唯讀 |
 | workspace 根目錄的 `CLAUDE.md`、`CLAUDE.local.md`、`.claude` | agent，以唯讀空檔佔住 |
@@ -132,6 +133,7 @@
 | `uran_db-data` | db |
 | `uran_portia-audit` | portia、audit-report (唯讀) |
 | `uran_env-components`：[環境元件](architecture.md#環境元件) | env-store、agent 的 `/opt/env` (唯讀) |
+| `uran_cressida-data`：漏洞資料，刪除後重新下載 | cressida |
 | `uran_audit-egress` | audit、audit-report (唯讀) |
 | `uran_audit-claude` | telemetry、audit-report (唯讀) |
 
@@ -161,6 +163,10 @@
 - **上限**：每個生態系 8 個上游
 - **套用**：清單、憑證或 CA 改變時重建 portia
 - **連線**：只有 portia 連到私有 registry，不經 egress，agent 的白名單不變
+
+## sca
+
+[套件檢查](packages.md)的設定見 [packages.md](packages.md#設定)。`sca.enabled` 變更後要重新啟動，其他的下一次檢查就生效。
 
 ## agent 容器
 

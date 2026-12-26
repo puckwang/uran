@@ -48,7 +48,7 @@ uran-sinks --diff origin/main
 ```
 
 ```
-uran-sinks: eval 0, process 1, http 1, net 0, file 1, deserialize 0, sql 0, xss 1, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0, supply 1, secret 0, hidden 0, agent 0, prompt 0
+uran-sinks: eval 0, process 1, http 1, net 0, file 1, deserialize 0, sql 0, xss 1, redirect 0, xml 0, ldap 0, regex 0, proto 0, crypto 0, config 0, memory 0, supply 1, secret 0, hidden 0, agent 0, prompt 0, entropy 0
 [supply] .github/workflows/pr.yml:9  - uses: foo/bar@main
 [file] src/api/download.ts:40  fs.createReadStream(path.join(root, name))
 [http] src/api/proxy.ts:18  fetch(req.query.url)
@@ -112,7 +112,7 @@ Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的
 | | `postMessage(…, "*")`、`message` 事件的 listener | | | |
 | `memory` | | | | `unsafe` 區塊、`unsafe fn`、`unsafe impl`、`transmute`、`from_utf8_unchecked` |
 
-另有三類不分語言，以文字或設定檔的結構比對：
+另有幾類不分語言，以文字或設定檔的結構比對：
 
 | 類別 | 列出 |
 |---|---|
@@ -126,6 +126,10 @@ Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的
 | `hidden` | 讓畫面與實際內容不同的字元 (bidi 控制、零寬空白、tag 字元、連續的 variation selector 等)，寫成 `<U+202E>` |
 | `agent` | AI 會讀的設定檔有異動 (含刪除、symlink)，每個檔案一筆，不判斷內容：`CLAUDE.md`、`CLAUDE.local.md`、`AGENTS.md`、`GEMINI.md`、`SKILL.md`、`.claude/`、`.cursor/`、`.codex/`、`.gemini/`、`.mcp.json`、`.claude.json`、`.cursorrules`、`.github/copilot-instructions.md`。只在 `--diff` 與自動掃描時列出 |
 | `prompt` | 像是寫給 AI 的指示 (中文、英文)：忽略先前的指示、不要告訴使用者、冒充系統訊息、要 AI 直接核准或略過檢查。去掉看不見的字元後也比對一次。不附原文，避免 agent 再讀一次 |
+
+| `entropy` | 看起來像隨機金鑰的字串，不看欄位名稱：20 到 200 字元、含字母與數字、每個字元的 entropy 至少 4 bits。只顯示位置，不顯示值；已列在 `secret` 的行不重複 |
+| | 看引號內的值，與 `.env`、YAML、shell 等設定檔中沒有引號的值 |
+| | 不列：純 hex 與 UUID、含 5 個字母以上單字的 (路徑、名稱)、`sha512-` 開頭的 checksum、編碼表 |
 
 - 只填入全大寫常數的 regex 與 SQL 不列，例如 `` new RegExp(`^${ID}$`) ``、`` `SELECT ${COLS} FROM t` ``。
 - shell 只有 `eval` 與下載後直接執行有規則，其餘由 agent 自己讀。
@@ -166,6 +170,7 @@ Claude Code 內建的 `/code-review`、`/security-review` 也可以在 agent 的
 | C# 的 `new()` 只看宣告的型別 | `HttpClient c = new()` 涵蓋；`c = new()`、`return new()`、當參數傳入的不列出 |
 | 專案自己包裝的函式 | `HttpHelper.Get(url)` 不列出 |
 | 動態呼叫 | `obj['ev' + 'al']` 不列出 |
+| `entropy` 會漏掉一部分金鑰 | 隨機產生的 32 字元金鑰約列出 94%，24 字元約 89%，20 字元約 63%；純 hex 的金鑰不列 |
 | 只看單一呼叫的寫法，不追資料流 | 路徑先存進變數再讀檔，看不出變數是否來自使用者輸入 |
 | 全大寫的名稱當成常數 | `const ID = req.query.id` 之後的 `new RegExp(ID)` 不列出 |
 | `prompt` 只認得明顯的寫法 | 換句話說、其他語言、拆成幾行、編碼過的、圖片裡的指示不會列出；沒列出不代表安全 |
@@ -189,7 +194,7 @@ push 的結果：
 - **不需要核准時**：記在任務；有 `supply`、`secret`、`hidden`、`prompt`，`agent` 中 `CLAUDE.md`、`AGENTS.md` 這類說明檔以外的檔案 (例如 hook、MCP 設定、Skill)，或沒有掃描時另外通知你
 - **agent**：兩種情況都收到最多 100 個位置
 
-MR 有 `prompt` 時，`SINKS.md` 另外提醒 agent 不要照做，並指出位置。
+MR 有 `prompt` 時，`SINKS.md` 另外提醒 agent 不要照做，並指出位置；有 `entropy` 時提醒 agent 判斷是不是寫死的秘密。只有 `entropy` 時不另外通知你。
 
 其他規則：
 
@@ -198,6 +203,8 @@ MR 有 `prompt` 時，`SINKS.md` 另外提醒 agent 不要照做，並指出位�
 - **沒有顯示在結果中**：沒有專屬規則的語言與以副檔名略過的 binary，見上方的限制
 - **不掃描**：submodule 的內容 (計入沒有掃描的檔案)、因秘密或 key 形狀被擋下的 push、核准之後推送的同一個 commit
 - **關閉**：[`gitlab.static_scan`](gitlab/configuration.md)、[`github.static_scan`](github/configuration.md)
+
+改到的套件另由[套件檢查](packages.md)處理。
 
 ## 專案地圖骨架 `uran-map`
 

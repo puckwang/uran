@@ -22,6 +22,7 @@ pub mod gitlab;
 pub mod host;
 pub mod joblog;
 pub mod listing;
+pub mod lockfiles;
 pub mod markup;
 pub mod mirror;
 pub mod poll;

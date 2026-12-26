@@ -1,6 +1,7 @@
 //! `oberon serve`：容器主程序 (控制通道的 unix socket、定期輪詢 GitLab)
 //! `oberon serve-github`：同上，但連 GitHub (不輪詢)
 //! `oberon control`：core 以 `exec -i` 執行，把 stdin/stdout 接到控制 socket
+//! `oberon lockfiles <id>`：core 以 `exec` 讀走 push、checkout 改到的 lockfile
 //! `oberon health`：compose healthcheck (image 沒有 shell)
 
 use std::path::PathBuf;
@@ -40,9 +41,10 @@ async fn main() -> ExitCode {
         ["serve-github"] => serve(true).await,
         ["control"] => control().await,
         ["health"] => health(),
+        ["lockfiles", id] => lockfiles(id),
         ["github-fetch", spec] => github_fetch(spec).await,
         _ => Err(
-            "usage: oberon serve | serve-github | control | health | github-fetch <owner>/<repo>@<sha>[/<path>] | github-fetch <owner>/<repo>:<branch or tag>[/<path>]"
+            "usage: oberon serve | serve-github | control | health | lockfiles <id> | github-fetch <owner>/<repo>@<sha>[/<path>] | github-fetch <owner>/<repo>:<branch or tag>[/<path>]"
                 .to_string(),
         ),
     };
@@ -53,6 +55,13 @@ async fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// core 讀走改到的 lockfile ([`oberon::lockfiles`])
+fn lockfiles(id: &str) -> Result<(), String> {
+    use std::io::Write;
+    let out = oberon::lockfiles::take(&PathBuf::from(env("OBERON_STAGE", DEFAULT_STAGE)), id)?;
+    std::io::stdout().write_all(&out).map_err(|e| e.to_string())
 }
 
 /// `github-fetch` 容器 (一次性)：依 commit SHA 取得 github.com 公開 repo 的子目錄，寫到 `OBERON_GITHUB_OUT`。

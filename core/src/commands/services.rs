@@ -33,6 +33,7 @@ const IMAGES: [&str; 6] = [
 ];
 /// WebUI (web.enabled 時才建置)
 const TITANIA_IMAGE: &str = "localhost/uran-titania:latest";
+const CRESSIDA_IMAGE: &str = "localhost/uran-cressida:latest";
 
 /// daemon 也會執行的 compose 與引擎指令的時間上限：引擎卡住 (VM 休眠、Docker Desktop 更新) 時不會一直持有全域鎖
 const UP_TIMEOUT: Duration = Duration::from_secs(600);
@@ -113,6 +114,12 @@ fn start_inner(ctx: &mut Context, rebuild: bool) -> Result<()> {
     retry_webui(ctx)?;
     daemon::ensure_running(ctx)?;
     warn_if_image_stale(ctx);
+    if crate::secrets::is_set(&ctx.home, crate::secrets::OLD_GITHUB_PAT)? {
+        eprintln!(
+            "[uran] warning: the stored `github` token is no longer used: revoke it on GitHub and run `uran secret unset github` \
+             (agent containers with an open session keep it until they are recreated); to use private repositories, connect a GitHub App (WebUI: Settings > GitHub)"
+        );
+    }
     warn_terms(ctx);
     warn_webui(ctx, deferred);
     if !failed.is_empty() {
@@ -578,6 +585,8 @@ fn build_hash(ctx: &Context) -> Result<String> {
     buf.push(u8::from(ctx.cfg.web.enabled));
     // 有第一把 SSH 金鑰時才安裝 openssh-client
     buf.push(u8::from(!ctx.cfg.ssh.is_empty()));
+    // 套件檢查啟用時才建置 cressida
+    buf.push(u8::from(ctx.cfg.sca.enabled));
     Ok(assets::sha256_hex(&buf))
 }
 
@@ -589,6 +598,7 @@ fn ensure_images(ctx: &Context) -> Result<()> {
         .iter()
         .copied()
         .chain(web)
+        .chain(ctx.cfg.sca.enabled.then_some(CRESSIDA_IMAGE))
         .all(|i| process::succeeds(engine.cli().args(["image", "inspect", i])));
     if present && read_stamp(ctx, BUILD_STAMP) == want {
         return Ok(());
@@ -643,7 +653,13 @@ fn services_hash(ctx: &Context) -> Result<String> {
         assets::sha256_hex(workspace.as_os_str().as_encoded_bytes())
     ));
     let enabled = ctx.services();
-    for s in [Service::Db, Service::Titania, Service::OberonGithub, Service::Oberon] {
+    for s in [
+        Service::Db,
+        Service::Titania,
+        Service::OberonGithub,
+        Service::Oberon,
+        Service::Cressida,
+    ] {
         let mut buf = vec![u8::from(enabled.contains(&s))];
         if s == Service::Oberon {
             hash_files(ctx, &mut buf, &[assets::ALLOWLIST_OBERON])?;
@@ -663,6 +679,7 @@ fn optional_line(s: Service) -> &'static str {
     match s {
         Service::EgressOberon => Service::Oberon.name(),
         Service::OberonGithub | Service::EgressGithub => "github",
+        Service::EgressCressida => Service::Cressida.name(),
         s => s.name(),
     }
 }
@@ -1984,6 +2001,8 @@ fn remove_disabled(ctx: &Context) -> Result<()> {
         Service::EgressOberon,
         Service::OberonGithub,
         Service::EgressGithub,
+        Service::Cressida,
+        Service::EgressCressida,
     ]
     .into_iter()
     .filter(|s| !enabled.contains(s))
@@ -3155,6 +3174,14 @@ mod tests {
         }
         assert_eq!(s0, s1, "other services are not recreated");
         assert_eq!(hashes(&["ffmpeg"]).0, b1, "stable");
+        // 關閉後重新啟用套件檢查：要建置 cressida
+        let build = |enabled| {
+            let home = home::Home::open_at(&tmp.path().join("u")).unwrap();
+            let mut cfg = Config::default();
+            cfg.sca.enabled = enabled;
+            build_hash(&Context::for_test(home, cfg)).unwrap()
+        };
+        assert!(build(true) != build(false) && build(true) == b0);
         // 與只含內嵌原始碼的舊版 stamp 不同：升級後建置一次 (沿用快取)
         assert_ne!(b0, assets::image_inputs_hash());
         let home = home::Home::open_at(&tmp.path().join("u")).unwrap();

@@ -62,10 +62,9 @@
     - 限制：certificate pinning 的工具在攔截的網域會失效
 - **API gateway**：Envoy 依 method 與路徑放行，token 不交給 agent
 - **review 的逐筆判定**：`checkout` MR 時的 `SINKS.md` 有位置沒判定時，拒絕 `review`
+- **套件檢查**：checkout GitHub 的 PR 時檢查；Go、Maven 等其他生態系
 - **taint 分析**：Opengrep 追蹤使用者輸入到 `uran-sinks` 的類別
     - 規則來源與授權確定後再做
-- **osv-scanner**：CI 從 github.com 下載固定版本並驗證 sha256
-    - 補上 GHSA 與 OSV MAL 資料
 - `uran tool`：登記單一 binary 工具
     - 建置 agent image 時以 https 下載並驗證 SHA-256，不符時建置失敗
     - 風險：信任只來自使用者提供的雜湊

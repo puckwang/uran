@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dir: [core, moons/miranda, moons/oberon, moons/portia, moons/prospero, moons/titania, moons/titania/proto]
+        dir: [core, moons/cressida, moons/miranda, moons/oberon, moons/portia, moons/prospero, moons/titania, moons/titania/proto]
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -111,7 +111,7 @@ jobs:
       - run: |
           set -u
           failed=""
-          for m in core moons/miranda moons/oberon moons/portia moons/prospero moons/titania moons/titania/proto; do
+          for m in core moons/cressida moons/miranda moons/oberon moons/portia moons/prospero moons/titania moons/titania/proto; do
             echo "::group::cargo deny $m"
             cargo deny --log-level warn --manifest-path "$m/Cargo.toml" --all-features check || failed="$failed $m"
             echo "::endgroup::"
@@ -242,6 +242,20 @@ jobs:
           persist-credentials: false
       - run: docker build -f Containerfile -t portia:ci .
 
+  # Cressida：image 可以建置，唯讀、無 capability、沒有網路也能啟動；沒有漏洞資料時不能當成檢查過
+  cressida:
+    if: inputs.full || contains(github.event.pull_request.labels.*.name, 'ci:full')
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: moons/cressida
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: docker build -f Containerfile -t cressida:ci .
+      - run: sh tests/image.sh docker cressida:ci
+
   # Prospero：真實 collector 的冒煙測試
   prospero:
     if: inputs.full || contains(github.event.pull_request.labels.*.name, 'ci:full')
@@ -272,6 +286,7 @@ jobs:
         with:
           workspaces: |
             core
+            moons/cressida
             moons/miranda
             moons/oberon
             moons/titania
@@ -279,6 +294,8 @@ jobs:
         working-directory: moons/miranda
       - run: cargo build --locked
         working-directory: moons/titania
+      - run: cargo build --locked
+        working-directory: moons/cressida
       - run: cargo clippy --locked --all-targets --features insecure-test-transport -- -D warnings
         working-directory: moons/oberon
       - run: cargo build --locked --features insecure-test-transport --bin oberon --example fake_gitlab --example fake_github
@@ -291,6 +308,7 @@ jobs:
           URAN_TEST_OBERON_BIN: ${{ github.workspace }}/moons/oberon/target/debug/oberon
           URAN_TEST_FAKE_GITLAB_BIN: ${{ github.workspace }}/moons/oberon/target/debug/examples/fake_gitlab
           URAN_TEST_FAKE_GITHUB_BIN: ${{ github.workspace }}/moons/oberon/target/debug/examples/fake_github
+          URAN_TEST_CRESSIDA_BIN: ${{ github.workspace }}/moons/cressida/target/debug/cressida
           URAN_TEST_TITANIA_BIN: ${{ github.workspace }}/moons/titania/target/debug/titania
 
   # core 在 macOS arm64 (與 release.yml 的 build 相同的 runner) 的測試：檔案系統、BSD 工具等 macOS 專有的問題在合併前發現。

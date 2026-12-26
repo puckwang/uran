@@ -1079,15 +1079,19 @@ mod tests {
                 .unwrap_err()
                 .contains("uran secret")
         );
-        crate::secrets::set(&c.home, "github", key).unwrap();
+        crate::secrets::set(&c.home, "claude-oauth-token", key).unwrap();
         for v in [note.clone(), with(&note, "confirm", ok.clone())] {
             let e = run(&v).unwrap_err();
             assert!(e.contains("uran secret") && !e.contains("a1B2c3"), "{e}");
         }
         // 有秘密讀不到：不能確定它不是已設定的，拒絕
-        crate::secrets::set(&c.home, "github", "another-secret-value").unwrap();
+        crate::secrets::set(&c.home, "claude-oauth-token", "another-secret-value").unwrap();
         assert!(run(&note).is_ok());
-        std::fs::write(crate::secrets::path(&c.home, "github").unwrap(), [0xff, 0xfe]).unwrap();
+        std::fs::write(
+            crate::secrets::path(&c.home, "claude-oauth-token").unwrap(),
+            [0xff, 0xfe],
+        )
+        .unwrap();
         for v in [note.clone(), with(&note, "confirm", ok.clone())] {
             assert!(run(&v).unwrap_err().contains("cannot be checked"));
         }

@@ -5,7 +5,6 @@
 執行中的 core daemon 以「套用中的設定」與「目前存檔的設定」中較嚴格的一方處理請求：收緊立即生效，放寬在下次 `uran start` 生效，執行中的回合之後的操作也依新的設定。設定讀不到或 `app_id` 改變時停止處理 GitHub。
 
 - `github.enabled` (預設 `false`)：為 `true`、有 `app_id` 且已設定 `github-app-key` 時，`uran start` 才啟動 oberon-github 與 egress-github
-    - 啟用後 agent 不再拿到 `github` 這個 PAT，缺少私鑰時也一樣
     - 開啟需 `--yes`
 - `github.app_id` (預設 無)：GitHub App 的 App ID
 - `github.owners`、`github.repos` (預設 無)：可以使用的擁有者與 repo (`owner/repo`)，各最多 100
@@ -23,7 +22,7 @@
     - 規則同 [`gitlab.force_push`](../gitlab/configuration.md)
 - `github.push_foreign` (預設 `ask`)：push 到不是 uran 建立的既有分支：`deny`、`ask`、`allow`
 - `github.push_key_shapes` (預設 `block`)：內容有 key 形狀時：`block`、`notify`
-- `github.push_secrets` (預設 `ask`)：內容和已設定的秘密相同時：`block`、`ask`、`notify`
+- `github.push_secrets` (預設 `ask`)：內容含已設定的秘密時：`block`、`ask`、`notify`。規則同 [`gitlab.push_secrets`](../gitlab/configuration.md)
 - `github.static_scan` (預設 `true`)：push 時[自動掃描](../code-analysis.md#自動掃描)新增與修改的行，只提醒，不擋下；關閉需 `--yes`
 - `github.repo_claude.keep` (預設 `claude_md`、`claude_rules`)：clone 的 repo 保留哪些 Claude 設定，同 [`gitlab.repo_claude.keep`](../gitlab/configuration.md)
 

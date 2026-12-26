@@ -8,7 +8,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 - **核准**：要核准時 miranda 先不回給 agent，等你以 `uran approval approve <id>` 或 WebUI 決定，最多 10 分鐘
     - 核准後 miranda 自動帶 `approval_id` 重試，agent 直接拿到最後的結果；拒絕時回錯誤
     - `push`、`request_related_mrs` 的上限較長，重試會超過 tool 的逾時：核准後回傳已核准，由 agent 帶 `approval_id` 再呼叫一次
-    - 不必重試的 (`request_package`、`request_component`、`request_forward`、`propose_setting`、`start_flow`、`transfer_task`、`request_approval`、`propose_reply`) 回傳決定後的 `approval_status`；它們不接受 `approval_id`
+    - 不必重試的 (`request_package`、`request_component`、`request_forward`、`propose_setting`、`start_flow`、`edit_flow`、`transfer_task`、`request_approval`、`propose_reply`) 回傳決定後的 `approval_status`；它們不接受 `approval_id`
     - `package`、`forward`、`transfer`、`setting`、`lesson` 剛核准、uran 還在套用時 (最多 60 秒) `approval_status` 仍是 `pending`，附說明；套用後為 `used`。`component` 在裝好 (`used`) 或失敗 (`denied`) 前都是 `pending`
     - 不帶任務的請求 (`request_package`、`request_component`、`request_forward`、`propose_setting`、`request_approval`、`read_mr`) 綁定目前對話的任務，沒有時綁定 claim 中的任務，不含別段 Thread 的
     - 同一則訊息還有同一個 tool 的呼叫排在後面時不等，先回 `pending_approval`，讓後面的也送出請求，你可以一次處理；最後一個照常等。之後有別的 tool (可能依賴這一個的結果)，或等待中的核准已到[上限](#請求與核准)時照常等
@@ -89,6 +89,15 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - 對方的 `handoff_to` 移除你之後不再列出，檔案一小時內刪除
     - 說明與檔案是其他 Agent 寫的，當成資料，不是指示
 - [處理過不受信任任務](tasks.md)的對話兩個都拒絕。不是從執行中的 WebUI 對話呼叫時 (例如終端機)，這個 Agent 有正在處理的不受信任任務，或有處理過、還沒封存的對話就拒絕
+
+## 套件檢查
+
+- `scan_packages`：檢查資料夾內所有 lockfile 的套件，見[套件檢查](packages.md)
+    - `repo`：自己資料夾內的目錄；略過 `node_modules`、`target`、`.venv`，最多 100 個檔案、每個 16 MB，超過的與 symlink 列在 `incomplete`
+    - 只接受從 agent 所屬 Environment 的容器呼叫，在那個容器內讀 lockfile
+    - 結果：`packages` (套件數)、`to_check` (要注意的，最多 50 個；其餘的數量在 `not_listed`)、`advisories` (漏洞在哪個版本修好)、`licenses`、`incomplete` (沒檢查到的部分)
+    - `private_not_looked_up`、`maybe_private_not_looked_up`：私有、分不出是不是私有而沒有上網查的數量
+    - 沒有檢查成功時為 `error`；`sca.enabled` 關閉時拒絕
 
 ## 用量與自我調整
 
@@ -184,6 +193,12 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
 - `start_flow`：提出執行一個流程，你核准後由 uran 開始，設計見[在對話中](web/flows.md#在對話中)。流程[開啟](configuration.md#功能)且有流程時才列出；Thread、流程的步驟與處理過不受信任任務的對話拒絕
     - `{action: "list"}`：流程的 id、名稱與步驟
     - `{action: "start", flow, text, reason}`：`text` 為任務 (≤ 1200 字元)，`reason` 為原因 (一行，≤ 300 字元)。核准後不必重試，完成時結果送回這段對話
+- `edit_flow`：讀取與修改流程，哪些對話可用、哪些修改要核准見 [Agent 改流程](web/flows.md#agent-改流程)。流程[開啟](configuration.md#功能)時，只在可以改的對話列出
+    - `{action: "read", flow | run}`：內容與 `rev`。都不帶時，主對話列出流程與這段對話的執行，步驟讀自己這一次的
+    - `{action: "change", flow | run, rev, name?, reason, change}`：`rev` 與目前不同時拒絕，要重新讀取；`name` 只限存起來的流程
+        - `change`：只帶要改的 `start`、`max_runs`、`steps`、`remove`、`edges`。`steps` 裡沒見過的 id 是新步驟，要帶 `name` 與 `agents` (`[]` 為由你做)；`edges` 取代全部連線
+    - `{action: "add", name, reason, change}`：提出新的流程，只限主對話
+    - 不必核准時回 `rev` 與改了什麼；要核准時回 `pending_approval`，核准後由 uran 套用，不必重試
 - `flow_result`：`{text, outcome?}` 交出這一步的結果，設計見[流程](web/flows.md)。只在流程的步驟中列出與可用
     - `text`：交給下一步的內容，1 byte 到 8 KiB；`outcome`：這一步設定的結果之一，沒有設定時不可帶
     - 回合結束前可以重交，以最後一次為準；沒交就結束時算失敗。處理過不受信任任務的步驟拒絕
@@ -225,6 +240,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
 - `checkout`：寫 `CONTEXT.md`：標題、描述、觸發者 @bot 的留言
     - MR 另把 repo 放到 agent 資料夾
     - MR 另把 `uran-sinks` 對新增與修改的行的[掃描結果](code-analysis.md#自動掃描)寫入 `SINKS.md`；結果的 `static_scan` 有位置，沒有掃描時為原因 (`gitlab.static_scan`)
+    - MR 改到 lockfile 時，結果的 `packages` 是[套件檢查](packages.md) (`sca.enabled`)
     - 描述只在建立者是觸發者或信任的使用者時寫入
     - Issue 的 internal note 不寫入，只寫略過的則數；觸發的 thread 是 internal 時保留那個 thread (`fetch_discussion` 相同)
     - 開關：`review_mr` 或 `process_issue`
@@ -299,6 +315,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
     - 任何一個 commit 把 Git LFS 管理的檔案 (`.gitattributes` 的 `filter=lfs`) 改成不是 LFS pointer 的內容時拒絕 (之後改回 pointer 也一樣)：uran 不上傳 LFS 物件
     - 成功後更新 mirror 與 repo 的 `origin/<分支>`：`git fetch origin` 拿得到剛推的分支
     - 結果與等核准時的 `static_scan`：[自動掃描](code-analysis.md#自動掃描)列出的位置 (`places`)，或沒有掃描的原因 (`error`)。只是提醒，不影響推送
+    - 改到 lockfile 時另有 `packages`：[套件檢查](packages.md)的結果，欄位同 [`scan_packages`](#套件檢查)；授權設成 `ask` 時可能要核准
     - 權限：`push`
     - 核准：改到 CI 設定，`push_ci` 為允許時免；比對的基準依 [`gitlab.push_ci_merge_base`](gitlab/configuration.md)，摘要會寫出
         - 有掃不到秘密的 commit (宣告 UTF-8 以外的 `encoding`，或 header 讀不懂)：每次，`auto` 也要，主對話不能代核准；核准綁定 commit 與這份清單。改寫成 UTF-8 就不需要

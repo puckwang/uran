@@ -1,10 +1,11 @@
 // 流程畫布右側的面板：修改流程與步驟 (手機與鍵盤也在這裡連線)，以及執行中每一步的結果與動作。
 
 import { useEffect, useId, useState } from "react";
-import type { FlowDef, FlowEdge, FlowNode, FlowRunDetail, FlowStep } from "../api/types";
+import type { FlowDef, FlowEdge, FlowNode, FlowRunDetail, FlowStep, FlowVersion } from "../api/types";
 import { shortTime } from "../lib/format";
 import { checkBody, connect, END, human, lastStep, MAX_DO, MAX_LABEL, MAX_OUTCOMES, MAX_RUNS, MAX_SEATS, outcomeText, patchNode, removeNode, results, stepState } from "../lib/flows";
 import { errorText } from "../lib/coreText";
+import { changeText } from "../lib/flowChange";
 import { href } from "../lib/router";
 import { clean } from "../lib/text";
 import { AgentName } from "./AgentAvatar";
@@ -20,8 +21,12 @@ const HELP = {
   need: "選第一個結果的人數達到這個數字，才算第一個結果；否則算第二個。",
   all: "連到這裡的步驟都做完才開始。沒有勾時，任何一個做完就開始。",
   fresh: "再做一次時不看上一次的內容，適合審查。沒有勾時接著同一段對話做。",
+  edits: "做這一步的 Agent 可以改這次的流程，也可以改存起來的流程。\n加入新的 Agent、增加次數、讓別的步驟也能改、動到由你做的步驟，都會先問你。",
   you: "流程停在這裡，等你選「同意」或「退回」。這不會代替 push 等操作的核准。",
 };
+
+/** 選了才顯示：不問使用者就能做的事 */
+const EDITS_ON = "其他步驟不用問你就能改，改了會通知你";
 
 type Change = (d: FlowDef) => void;
 
@@ -116,8 +121,9 @@ export function NodeEditor({ def, node, agents, locked, onChange, onPick }: { de
         })}
       </fieldset>
       <Field label={mine ? "提醒自己看什麼" : "要做的事"} help={mine ? undefined : HELP.text} htmlFor={mine ? undefined : "fl-do"} error={node.text === "" ? null : checkBody(node.text, MAX_DO, true)}>
-        <textarea id="fl-do" rows={6} value={node.text} onChange={(e) => set({ text: e.target.value })} />
+        <textarea id="fl-do" rows={6} value={node.text} onChange={(e) => set({ text: e.target.value, by: undefined })} />
       </Field>
+      {node.by !== undefined && <p className="fl-by dim">由 {clean(node.by)} 寫</p>}
       {!mine && (
         <Labeled label="結果" help={HELP.outcomes}>
           <span className="fl-outs">
@@ -163,6 +169,8 @@ export function NodeEditor({ def, node, agents, locked, onChange, onPick }: { de
       </div>
       {joins && <Check label="等全部做完" help={HELP.all} on={node.all} onChange={(all) => set({ all })} />}
       {!mine && <Check label="每次重開對話" help={HELP.fresh} on={node.fresh} onChange={(fresh) => set({ fresh })} />}
+      {!mine && <Check label="可以改這個流程" help={HELP.edits} on={node.edits ?? false} onChange={(edits) => set({ edits: edits || undefined })} />}
+      {node.edits && <p className="fl-warn">{EDITS_ON}</p>}
       <Btn
         className="danger"
         disabled={locked || def.nodes.length === 1}
@@ -173,6 +181,53 @@ export function NodeEditor({ def, node, agents, locked, onChange, onPick }: { de
       >
         刪除步驟
       </Btn>
+    </>
+  );
+}
+
+/** 存過的版本；只有一版時不顯示 */
+export function Versions({ list, busy, dirty, onRestore }: { list: readonly FlowVersion[]; busy: boolean; dirty: boolean; onRestore: (v: FlowVersion) => void }) {
+  const now = Date.now();
+  if (list.length < 2) return null;
+  return (
+    <section className="fl-vers">
+      <h3 className="field-l">版本</h3>
+      {list.map((v, i) => (
+        <section key={v.rev} className="fl-ver" aria-label={i === 0 ? "目前的版本" : `${shortTime(v.saved_ms, now)} 的版本`}>
+          <span className="fl-row">
+            {v.agent === undefined ? <span>你</span> : <AgentName name={v.agent} />}
+            <span className="dim">{shortTime(v.saved_ms, now)}</span>
+            <span className="sp" />
+            {i === 0 ? (
+              <span className="tag">目前</span>
+            ) : (
+              <Btn className="sm" paused={busy} disabled={dirty} title={dirty ? "先儲存" : undefined} onClick={() => onRestore(v)}>
+                還原
+              </Btn>
+            )}
+          </span>
+          <Changes all={v.changes} />
+        </section>
+      ))}
+    </section>
+  );
+}
+
+const CHANGES_SHOWN = 3;
+
+function Changes({ all }: { all: readonly string[] }) {
+  const line = (c: string, i: number) => <li key={i}>{clean(changeText(c))}</li>;
+  const more = all.length > CHANGES_SHOWN + 1 ? all.slice(CHANGES_SHOWN) : [];
+  if (all.length === 0) return null;
+  return (
+    <>
+      <ul>{all.slice(0, all.length - more.length).map(line)}</ul>
+      {more.length > 0 && (
+        <details>
+          <summary>還有 {more.length} 項</summary>
+          <ul>{more.map(line)}</ul>
+        </details>
+      )}
     </>
   );
 }
@@ -208,7 +263,7 @@ export function EdgeEditor({ def, edge, onChange, onPick }: { def: FlowDef; edge
 
 // ---------------------------------------------------------------- 執行
 
-export type RunAct = { action: "decide"; node: string; yes: boolean; note: string } | { action: "retry"; node: string } | { action: "jump"; node: string | null; to: string } | { action: "stop" } | { action: "resume" } | { action: "edit"; def: FlowDef };
+export type RunAct = { action: "decide"; node: string; yes: boolean; note: string } | { action: "retry"; node: string } | { action: "jump"; node: string | null; to: string } | { action: "stop" } | { action: "resume" } | { action: "edit"; def: FlowDef; rev: string };
 
 export function StepHistory({ run, node, busy, act }: { run: FlowRunDetail; node: string; busy: boolean; act: (a: RunAct) => void }) {
   const steps = run.steps.filter((s) => s.node === node).reverse();

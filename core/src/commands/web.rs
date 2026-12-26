@@ -35,6 +35,7 @@ use crate::cli::{Ecosystem, Service, WebCmd};
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::lock::{self, Lock};
+use crate::mask::{self, Finder};
 use crate::tasks::{Approval, Store, Task};
 use crate::{assets, home, process, proposals, secrets, time, tls};
 
@@ -922,12 +923,14 @@ impl Limiter {
 pub struct Masker {
     /// 長的在前；網頁寫入 Secret 後立即加入 ([`Masker::add`])
     secrets: RwLock<Vec<String>>,
+    finder: RwLock<Finder>,
 }
 
 impl Masker {
     pub fn new(secrets: &[String]) -> Self {
         let m = Self {
             secrets: RwLock::new(Vec::new()),
+            finder: RwLock::new(Finder::new::<&str>(&[], mask::SHOWN)),
         };
         for s in secrets {
             m.add(s);
@@ -942,6 +945,7 @@ impl Masker {
         }
         let mut list = self.secrets.write().unwrap_or_else(|e| e.into_inner());
         if !list.iter().any(|s| s == secret) {
+            self.finder.write().unwrap_or_else(|e| e.into_inner()).add(secret);
             list.push(secret.to_string());
             // 長的先換：一個秘密包含另一個時不會留下片段
             list.sort_by_key(|s| std::cmp::Reverse(s.len()));
@@ -949,21 +953,25 @@ impl Masker {
     }
 
     pub fn text(&self, s: &str, max_chars: usize) -> String {
-        let mut out = s.to_string();
-        let secrets = self.secrets.read().unwrap_or_else(|e| e.into_inner());
-        for secret in secrets.iter() {
-            if out.contains(secret.as_str()) {
-                out = out.replace(secret.as_str(), MASKED_SECRET);
-            }
-        }
-        let out = visible(&out);
+        let out = visible(&self.found(s));
         match out.char_indices().nth(max_chars) {
             Some((i, _)) => format!("{}…", &out[..i]),
             None => out,
         }
     }
 
-    /// 編輯器顯示用：秘密換成 `[secret]`、隱藏字元換成 `�`，保留 `\t`、`\r`、`\n`，不截斷 (檔案已有大小上限)。
+    /// 秘密 (含 hex、base64 與 token 的片段) 換成 `[secret]`
+    fn found(&self, s: &str) -> String {
+        let finder = self.finder.read().unwrap_or_else(|e| e.into_inner());
+        finder.replace(s, MASKED_SECRET)
+    }
+
+    /// 存進對話與流程前：同 [`Masker::text`]，但保留換行、不截斷
+    pub fn stored(&self, s: &str) -> String {
+        self.editable(&self.found(s))
+    }
+
+    /// 編輯器顯示用：秘密的原文換成 `[secret]`、隱藏字元換成 `�`，保留 `\t`、`\r`、`\n`，不截斷 (檔案已有大小上限)。
     /// 存檔前以 [`Masker::check_edit`] 確認不會把遮蔽的結果寫回
     pub(super) fn editable(&self, s: &str) -> String {
         let mut out = s.to_string();
@@ -1358,6 +1366,23 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 },
             )
         }
+        Op::PackagesInfo(p) => {
+            uran_web_proto::parse_package(p.ecosystem, &p.name).map_err(|why| why.to_string())?;
+            let cfg = load_cfg(ctx)?;
+            if !cfg.sca.enabled {
+                return Err("the dependency check is off (sca.enabled)".into());
+            }
+            if p.name.contains('*') {
+                return Err("a pattern is not one package".into());
+            }
+            let run = ctx.engine().map(|e| crate::sca::runner(e.clone())).map_err(|e| e.0)?;
+            let name = match eco(p.ecosystem) {
+                Ecosystem::Npm => "npm",
+                Ecosystem::Nuget => "NuGet",
+                Ecosystem::Pypi => "PyPI",
+            };
+            crate::sca::info(Some(&*run), &cfg, name, &p.name, None)
+        }
         Op::PackagesRemove(p) => {
             // 批次：全部都在清單上才移除 (有一筆不在就整批拒絕，什麼都不改)；portia 只重建一次
             let items: Vec<(Ecosystem, String)> =
@@ -1493,6 +1518,9 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ChatsImage(a) => super::web_chats::image(ctx, a),
         Op::ChatsUpload(a) => super::uploads::receive(ctx, actor, a),
         Op::ChatsUploadRead(a) => super::uploads::image(ctx, a),
+        Op::ChatsJobs(a) => super::chat_jobs::list(ctx, mask, a),
+        Op::ChatsJobLog(a) => super::chat_jobs::log(ctx, mask, a),
+        Op::ChatsJobStop(a) => super::chat_jobs::stop(ctx, mask, actor, a),
         Op::ChatsBrowser(a) => super::browser_view::read(ctx, a),
         Op::ChatsBrowserHold(a) => super::browser_view::hold(ctx, actor, a),
         Op::ChatsBrowserInput(a) => super::browser_view::input(a),
@@ -1518,6 +1546,8 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::FlowsRun(a) => super::flows::run(ctx, mask, a),
         Op::FlowsSave(a) => super::flows::save(ctx, mask, actor, a),
         Op::FlowsRemove(a) => super::flows::remove(ctx, actor, a),
+        Op::FlowsVersions(a) => super::flows::versions(ctx, mask, a),
+        Op::FlowsRestore(a) => super::flows::restore(ctx, actor, a),
         Op::FlowsStart(a) => super::flows::begin(ctx, actor, a),
         Op::FlowsAct(a) => super::flows::act(ctx, mask, actor, a),
         Op::ConfirmationsList(_) => super::confirmations::list(ctx, mask),
@@ -1898,8 +1928,7 @@ fn package_list(cfg: &Config) -> Vec<PackageEntry> {
 }
 
 fn secret_views(ctx: &Context) -> Vec<SecretView> {
-    secrets::SPECS
-        .iter()
+    secrets::listed(&ctx.home)
         .map(|s| {
             let meta = secrets::path(&ctx.home, s.name)
                 .ok()
@@ -2682,8 +2711,9 @@ mod tests {
             let _ = serve_control(&c, &mask, child, "INIT", None);
             std::fs::read_to_string(&out).unwrap()
         };
-        let r =
-            connect(r#"{"id":1,"op":"secrets.set","actor":"uran","args":{"name":"github","value":"newly-set-value"}}"#);
+        let r = connect(
+            r#"{"id":1,"op":"secrets.set","actor":"uran","args":{"name":"claude-oauth-token","value":"newly-set-value"}}"#,
+        );
         assert!(r.contains(r#""ok":true"#), "{r}");
         Store::open(&c.home)
             .unwrap()
@@ -3479,18 +3509,18 @@ mod tests {
     #[test]
     fn secrets_status_never_includes_values() {
         let (_t, c) = ctx();
-        secrets::set(&c.home, "github", "topsecretvalue").unwrap();
+        secrets::set(&c.home, "claude-oauth-token", "topsecretvalue").unwrap();
         let r = call(&c, r#"{"id":1,"op":"secrets.status","actor":"uran","args":{}}"#);
         let text = r.to_string();
         assert!(!text.contains("topsecretvalue"));
-        let gh = r["result"]
+        let status = r["result"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|s| s["name"] == "github")
+            .find(|s| s["name"] == "claude-oauth-token")
             .unwrap();
-        assert_eq!(gh["set"], true);
-        assert!(gh["updated"].as_str().unwrap().ends_with('Z'));
+        assert_eq!(status["set"], true);
+        assert!(status["updated"].as_str().unwrap().ends_with('Z'));
     }
 
     #[test]
@@ -4255,7 +4285,7 @@ mod tests {
     #[test]
     fn config_get_has_fixed_fields_and_no_secrets() {
         let (_t, c) = ctx();
-        secrets::set(&c.home, "github", "topsecretvalue").unwrap();
+        secrets::set(&c.home, "claude-oauth-token", "topsecretvalue").unwrap();
         let r = call(&c, r#"{"id":1,"op":"config.get","actor":"uran","args":{}}"#);
         assert_eq!(r["ok"], true, "{r}");
         assert!(!r.to_string().contains("topsecretvalue"));
@@ -4503,8 +4533,9 @@ mod tests {
             ("db-agent-password", "abcdefghijkl"),
             ("web-password", "abcdefghijkl"),
             ("GitHub", "abcdefghijkl"),
-            ("github", "has space inside"),
-            ("github", "tab\tinside!!"),
+            ("github", "abcdefghijkl"),
+            ("claude-oauth-token", "has space inside"),
+            ("claude-oauth-token", "tab\tinside!!"),
         ] {
             let r = set(name, value);
             assert_eq!(r["ok"], false, "{name}");
@@ -4518,7 +4549,8 @@ mod tests {
         let (_t, c) = ctx();
         let m = Masker::new(&[]);
         let l = Limiter::default();
-        let line = br#"{"id":1,"op":"secrets.set","actor":"uran","args":{"name":"github","value":"ghp_abcdefgh"}}"#;
+        let line =
+            br#"{"id":1,"op":"secrets.set","actor":"uran","args":{"name":"claude-oauth-token","value":"sk-abcdefgh"}}"#;
         for _ in 0..5 {
             assert!(handle(&c, &m, &l, line).contains(r#""ok":true"#));
         }

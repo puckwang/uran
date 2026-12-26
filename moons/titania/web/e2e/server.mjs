@@ -190,6 +190,13 @@ const CONFIG_DEFAULTS = {
   "gitlab.force_push_branches": [],
   "gitlab.push_secrets": "ask",
   "gitlab.static_scan": true,
+  "sca.enabled": true,
+  "sca.lookup": true,
+  "sca.min_age_days": 7,
+  "sca.license_agpl": "warn",
+  "sca.license_gpl": "warn",
+  "sca.license_unknown": "warn",
+  "sca.private": [],
   "gitlab.push_key_shapes": "block",
   "gitlab.push_ci_merge_base": [],
   "gitlab.push_merge_own_only": [],
@@ -214,7 +221,7 @@ const READ_ONLY = new Set(["web.enabled", "web.port", "web.hostname", "web.user"
 /** 要重啟才生效的鍵 (src/lib/settings.ts 的 START_KEYS) */
 const START_KEYS = new Set(["workspace", "engine", "agent.memory", "agent.cpus", "agent.git_user_name", "agent.git_user_email", "agent.npm_min_age_days", "agent.apt_packages", "agent.lsp", "db.enabled", "web.idle_minutes", "web.max_hours"]);
 const CONFIRM = new Set(["workspace", "gitlab.url"]);
-const WEB_SECRETS = ["anthropic-api-key", "claude-oauth-token", "github", "gitlab-bot-token"];
+const WEB_SECRETS = ["anthropic-api-key", "claude-oauth-token", "gitlab-bot-token"];
 
 /** agent 提出的回覆：markdown 與 XSS 的嘗試 */
 const REPLY_BODY = [
@@ -277,7 +284,7 @@ function initialPending() {
   return new Map([["workspace", "/Volumes/Data/uran-workspace"]]);
 }
 
-/** 流程 (docs/web/flows.md)：一個存好的流程；執行由畫面的「執行」加入 */
+/** 流程 (docs/web/flows.md)：一個存好的流程；執行由畫面的「執行」加入，Agent 改過的由 `/__e2e/flow-edited` */
 function initialFlow() {
   const node = (id, name, agents, x, y, more = {}) => ({ id, name, agents, text: `${name} <b>`, outcomes: [], need: null, all: false, fresh: false, x, y, ...more });
   return {
@@ -302,6 +309,16 @@ function initialFlow() {
 
 const initialFlows = () => [{ id: 1, rev: 1, name: "標準開發", def: initialFlow(), updated_ms: Date.now() - 3_600_000 }];
 
+/** `/__e2e/flow-edited`：Agent 改過一次的流程與它的舊版 */
+function agentEdits() {
+  const f = state.flows[0];
+  const def = structuredClone(f.def);
+  Object.assign(def.nodes[1], { text: "先寫測試再實作", by: "main", fresh: true });
+  def.nodes[0].edits = true;
+  state.flowOld = [{ ...f, changes: ['step "計畫" can change the flow'] }, { ...f, rev: 0, updated_ms: f.updated_ms - 86_400_000, changes: [] }];
+  state.flows[0] = { ...f, rev: 2, def, agent: "main", updated_ms: Date.now() - 600_000, changes: ['step "實作" does something else', 'step "實作" starts a new chat each time', 'connected "實作" → the end on "stuck"', "runs each step up to 3 times (was 5)", 'renamed step "Plan" to "計畫"'] };
+}
+
 /** 走到人審的一次執行：審查退回過一次 */
 function sampleRun(id, text) {
   const at = Date.now() - 600_000;
@@ -311,6 +328,7 @@ function sampleRun(id, text) {
   return {
     run: { id, flow: 1, name: "標準開發", text, status: "waiting", created_ms: at, updated_ms: at },
     def: initialFlow(),
+    rev: "0123456789abcdef",
     steps: [
       step("plan", "計畫", 1, [seat("main", "改 login.ts 的逾時")], []),
       step("dev", "實作", 1, [seat("reviewer", "改好了")], ["plan"]),
@@ -372,6 +390,7 @@ const state = {
   remote: remoteView("starting"),
   schedules: initialSchedules(),
   flows: initialFlows(),
+  flowOld: [],
   flowRuns: [],
   /** 上傳的檔案 (id → 內容) */
   uploads: new Map(),
@@ -401,6 +420,9 @@ const state = {
   /** 對話：{ view, events }；回合由 chatScript 以計時器模擬 */
   chats: [],
   requests: [], // { method, path, poll } (測試確認哪些請求是背景請求)
+  jobs: [],
+  jobsFail: false,
+  jobStuck: 0,
   streams: [], // 每次 /api/stream 訂閱的 topic
   openStreams: 0, // 目前開著的 /api/stream
   cspReports: [],
@@ -453,7 +475,6 @@ const state = {
   secrets: [
     { name: "anthropic-api-key", set: false, updated: null },
     { name: "claude-oauth-token", set: true, updated: iso(-60 * 24 * 3) },
-    { name: "github", set: false, updated: null },
     { name: "gitlab-bot-token", set: true, updated: iso(-60 * 24) },
     { name: "web-password", set: true, updated: iso(-60) },
     { name: "db-password", set: true, updated: iso(-60) },
@@ -1118,6 +1139,13 @@ function seedCoordinator() {
   return all;
 }
 
+/** 背景工作 (`/__e2e/jobs?set=1` 加入) 與 `uran-bg` 的輸出 */
+const JOBS = [
+  { name: "dev-server", pid: 41, start: 900, command: "npm run dev -- --port 5173", seconds: 3700 },
+  { pid: 52, start: 9000, command: "npm test -- --watch --reporter=verbose packages/very-long-package-name/src/components", seconds: 190 },
+];
+const JOB_LOG = [...Array.from({ length: 40 }, (_, i) => `12:00:${String(i).padStart(2, "0")} [vite] hmr update /src/pages/Page${i}.tsx`), "VITE v7.1.0  ready in 412 ms", "➜  Local:   http://localhost:5173/"];
+
 const SLASH = [
   { name: "code-review", description: "檢查目前的變更有沒有錯", hint: "[low|medium|high]" },
   { name: "concise:concise", description: "把文字寫得簡單扼要" },
@@ -1175,6 +1203,15 @@ async function chatsApi(path, method, url, req, res) {
     // 分兩段，各自編碼
     const raw = [SHOT.subarray(0, 100), SHOT.subarray(100)];
     return send(res, 200, { mime: "image/png", data: raw[Number(url.searchParams.get("part"))].toString("base64"), parts: 2 });
+  }
+  if (path === "/api/chats/jobs" && method === "GET") {
+    if (state.jobsFail) return send(res, 409, { error: "cannot read the background jobs" });
+    return send(res, 200, { jobs: state.jobs });
+  }
+  if (path === "/api/chats/job-log" && method === "GET") {
+    const lines = Number(url.searchParams.get("lines"));
+    if (!state.jobs.some((j) => j.name === url.searchParams.get("name"))) return send(res, 409, { error: "the background job has already ended" });
+    return send(res, 200, { text: JOB_LOG.slice(-lines).join("\n"), more: lines < Math.min(JOB_LOG.length, 500) });
   }
   if (path === "/api/chats/commands" && method === "GET") return send(res, 200, { commands: SLASH });
   if (path === "/api/chats/upload-part" && method === "GET") {
@@ -1255,6 +1292,13 @@ async function chatsApi(path, method, url, req, res) {
     }
     if (c.view.state !== "idle" && c.view.state !== "failed") return send(res, 409, { error: "the chat has a running turn; stop it first" });
     chatTurn(c, b.text);
+    return send(res, 200, {});
+  }
+  if (path === "/api/chats/job-stop") {
+    if (b.pid === state.jobStuck) return send(res, 409, { error: "could not stop the background job" });
+    const at = state.jobs.findIndex((j) => j.name === b.name && j.pid === b.pid && j.start === b.start);
+    if (at < 0) return send(res, 409, { error: "the background job has already ended" });
+    state.jobs.splice(at, 1);
     return send(res, 200, {});
   }
   if (path === "/api/chats/browser/hold") {
@@ -1708,6 +1752,14 @@ async function handleApi(req, res, url) {
     }
     e[b.file] = b.text;
     return send(res, 200, { saved: true, needs_confirm: [] });
+  }
+  if (path === "/api/packages/info" && method === "POST") {
+    const b = await readBody(req);
+    const bad = b.name === "left-pad";
+    return send(res, 200, {
+      version: "1.3.0", missing: false, license: bad ? "AGPL-3.0-only" : "MIT", license_class: bad ? "agpl" : "ok", downloads: 1234567, downloads_monthly: b.ecosystem !== "nuget",
+      stars: 1280, repo: "github.com/example/repo", repo_verified: !bad, first_days: 2900, version_days: bad ? 2 : 400, fresh: bad, scripts: bad ? ["postinstall: node setup.js"] : [], malware: null, vulns: bad ? 1 : 0, unchecked: null,
+    });
   }
   if (path === "/api/environments/components/versions" && method === "POST") {
     const b = await readBody(req);
@@ -2301,6 +2353,10 @@ async function handleApi(req, res, url) {
     const f = state.flows.find((x) => x.id === Number(url.searchParams.get("id")));
     return f ? send(res, 200, f) : send(res, 409, { error: "flow 9 does not exist" });
   }
+  if (path === "/api/flows/versions" && method === "GET") {
+    const f = state.flows.find((x) => x.id === Number(url.searchParams.get("id")));
+    return send(res, 200, [f, ...state.flowOld].map((v) => ({ rev: v.rev, name: v.name, saved_ms: v.updated_ms, ...(v.agent ? { agent: v.agent } : {}), changes: v.changes ?? [] })));
+  }
   if (path === "/api/flows/run" && method === "GET") {
     const r = state.flowRuns.find((x) => x.run.id === Number(url.searchParams.get("id")));
     return r ? send(res, 200, r) : send(res, 409, { error: "run 9 does not exist" });
@@ -2315,6 +2371,14 @@ async function handleApi(req, res, url) {
       const f = { id: old?.id ?? 10 + state.flows.length, rev: (old?.rev ?? 0) + 1, name: b.name, def: b.def, updated_ms: Date.now() };
       state.flows = old ? state.flows.map((x) => (x === old ? f : x)) : [...state.flows, f];
       return send(res, 200, { id: f.id, rev: f.rev });
+    }
+    if (op === "restore") {
+      const f = state.flows.find((x) => x.id === b.id);
+      if (f.rev !== b.rev) return send(res, 409, { error: "this flow was changed or removed in the meantime; reload it" });
+      const old = state.flowOld.find((v) => v.rev === b.to);
+      state.flowOld = [f, ...state.flowOld];
+      state.flows = state.flows.map((x) => (x === f ? { ...old, rev: f.rev + 1, updated_ms: Date.now(), changes: ['step "實作" does something else'] } : x));
+      return send(res, 200, { id: f.id, rev: f.rev + 1 });
     }
     if (op === "remove") state.flows = state.flows.filter((f) => f.id !== b.id);
     if (op === "start") {
@@ -2612,8 +2676,20 @@ const server = createServer(async (req, res) => {
       return send(res, 200, { main: main.view.id, thread: thread.view.id });
     }
     // 測試用：排程頁收到的 body；替第一段閒置的對話加兩個稍後喚醒與一個喚醒開始的回合
+    if (url.pathname === "/__e2e/flow-edited") {
+      agentEdits();
+      const summary = 'main asks to change the flow "標準開發"; LOOSENS: adds the agent auto-1; changes your step "你確認"; reason: 上線前要先部署到測試環境\nadded step "部署" by auto-1:\n> 部署到測試環境\nstep "你確認" does something else:\n> 看測試環境\nconnected "委員會" → "部署" on "通過"';
+      state.approvals = [{ id: 91, action: "edit flow", agent: "main", task_id: 0, summary, status: "pending", created: isoNow(-1), expires: isoNow(60) }, ...state.approvals.filter((a) => a.id !== 91)];
+      return send(res, 200, {});
+    }
     if (url.pathname === "/__e2e/flow-calls") return send(res, 200, state.flowCalls);
     if (url.pathname === "/__e2e/schedule-calls") return send(res, 200, state.scheduleCalls);
+    if (url.pathname === "/__e2e/jobs") {
+      state.jobs = url.searchParams.has("set") ? structuredClone(JOBS) : [];
+      state.jobsFail = url.searchParams.has("fail");
+      state.jobStuck = Number(url.searchParams.get("stuck") ?? 0);
+      return send(res, 200, { id: state.chats.find((x) => x.view.state === "idle" && !x.view.parent).view.id });
+    }
     if (url.pathname === "/__e2e/wakes") {
       const c = state.chats.find((x) => x.view.state === "idle" && !x.view.parent);
       if (!c) return send(res, 409, { error: "no idle chat" });
@@ -2664,9 +2740,11 @@ const server = createServer(async (req, res) => {
       state.build = "0123456789abcdef";
       state.browserTab = null;
       state.browserHeld = false;
+      Object.assign(state, { jobs: [], jobsFail: false, jobStuck: 0 });
       state.drafts = initialDrafts();
       state.schedules = initialSchedules();
       state.flows = initialFlows();
+      state.flowOld = [];
       state.flowRuns = [];
       state.flowCalls = [];
       state.ssh = [];
@@ -2859,6 +2937,12 @@ const server = createServer(async (req, res) => {
           ...state.approvals,
           ...Array.from({ length: many }, (_, i) => ({ id: 100 + i, action: "package", agent: "main", task_id: 0, summary: `main asks to allow the npm package pkg-${i} in the default environment; reason: x`, status: "pending", created: isoNow(-1), expires: isoNow(60 + i) })),
         ];
+      // ?packages=1：push 改到有問題的套件、請求一個 AGPL 套件
+      if (url.searchParams.get("packages") === "1") {
+        const { summary } = JSON.parse(await readFile(new URL("../tests/fixtures/approvals.json", import.meta.url), "utf8")).find((x) => x.summary.startsWith("PACKAGES: NEEDS APPROVAL"));
+        const base = { agent: "main", task_id: 0, status: "pending", created: isoNow(-1), expires: isoNow(60) };
+        state.approvals = [{ id: 40, action: "push ci", summary, ...base }, { id: 41, action: "package", summary: "main asks to allow the npm package left-pad in the web environment; reason: 補空白", ...base }];
+      }
       // ?reply=1：agent 以 propose_reply 提出的回覆
       if (url.searchParams.get("reply") === "1") state.approvals = [...state.approvals.filter((a) => a.id !== 30), { id: 30, action: "reply", agent: "main", task_id: 12, summary: "main proposes a reply on group/app!34", status: "pending", created: isoNow(-1), expires: isoNow(60) }];
       // ?long=1：摘要沒有列出全部的留言

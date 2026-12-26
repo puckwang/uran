@@ -302,11 +302,11 @@ mod tests {
             assert!(!secrets::is_set(&c.home, "ssh-prod").unwrap(), "{a}");
         }
         // 移除只認得設定中的 key：其他秘密刪不掉
-        secrets::set(&c.home, "github", "ghp_xxxxxxxxxxxx").unwrap();
-        for name in ["github", "../github", "ssh-prod", ""] {
+        secrets::set(&c.home, "claude-oauth-token", "sk-xxxxxxxxxxxx").unwrap();
+        for name in ["claude-oauth-token", "../claude-oauth-token", "ssh-prod", ""] {
             err(&call(&c, "ssh.remove", json!({"name": name})));
         }
-        assert!(secrets::is_set(&c.home, "github").unwrap());
+        assert!(secrets::is_set(&c.home, "claude-oauth-token").unwrap());
     }
 
     /// 稽核寫不進去：不加入、不移除、不連線

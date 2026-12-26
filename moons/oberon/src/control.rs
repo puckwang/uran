@@ -87,6 +87,9 @@ struct CheckoutArgs {
     /// MR 的 checkout：自動靜態掃描 (`gitlab.static_scan`)
     #[serde(default)]
     static_scan: bool,
+    /// MR 的 checkout：取出改到的 lockfile (`sca.enabled`)
+    #[serde(default)]
+    lockfiles: bool,
 }
 
 #[derive(Deserialize)]
@@ -844,6 +847,12 @@ pub(crate) struct PushArgs {
     /// 自動靜態掃描 (`gitlab.static_scan`)
     #[serde(default)]
     static_scan: bool,
+    /// 取出改到的 lockfile (`sca.enabled`)
+    #[serde(default)]
+    lockfiles: bool,
+    /// 改到 lockfile 時先不 push (授權設為要核准)
+    #[serde(default)]
+    hold_lockfiles: bool,
 }
 
 #[derive(Deserialize)]
@@ -1212,8 +1221,8 @@ async fn named_thread(r: &Ready, kind: Kind, a: &CommentArgs, id: &str) -> Resul
     Ok(d.id)
 }
 
-/// push 要比對的秘密指紋：每個秘密 3 筆。32 個 Environment 各 32 個給 agent 的 secret，加上換掉的舊值，仍在一行以內
-const MAX_DIGESTS: usize = 6000;
+/// push 要比對的秘密指紋：每個秘密整串的 5 筆，加上 token 的片段 (core 只在還有空間時加)。仍在一行以內
+pub const MAX_DIGESTS: usize = 6000;
 /// 重送的判斷範圍：最新的留言是 bot 在這段時間內發出的同樣內容
 pub const RESEND_WINDOW_MS: i64 = 10 * 60 * 1000;
 
@@ -1570,6 +1579,8 @@ impl Link {
                 ci_merge_base: a.ci_merge_base,
                 merge_own_only: a.merge_own_only,
                 static_scan: a.static_scan,
+                lockfiles: a.lockfiles,
+                hold_lockfiles: a.hold_lockfiles,
             },
         )
         .await;
@@ -1653,6 +1664,7 @@ impl Link {
                     repo: a.repo.as_deref(),
                     note: a.note_id,
                     static_scan: a.static_scan,
+                    lockfiles: a.lockfiles,
                 };
                 let out = if req.op == "checkout" {
                     checkout::run(&r.gl, &r.cfg, &self.env(), &creq).await.map(|c| json!(c))

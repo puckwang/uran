@@ -15,8 +15,13 @@ describe("系統頁的拓樸", () => {
     expect(has(t, "agent", "web"), "Agent 不直接連外").toBe(false);
     expect(ids(topology(rows(...base, "oberon", "egress-oberon")))).toContain("gitlab");
   });
+  it("套件檢查只經自己的 proxy 連外", () => {
+    const t = topology(rows(...base, "cressida", "egress-cressida"));
+    expect(has(t, "core", "cressida") && has(t, "cressida", "egress-cressida") && has(t, "egress-cressida", "packages")).toBe(true);
+    expect(t.edges.filter((e) => e.from === "cressida")).toHaveLength(1);
+  });
   it("每條連線的兩端都在圖上；方塊不重疊、不超出範圍", () => {
-    const t = topology(rows(...base, "agent-env-web", "ssh-web", "ssh-default", "db", "oberon", "egress-oberon", "oberon-github", "egress-github", "github-fetch", "egress-github-fetch", "env-store", "env-tags", "env-rust", "egress-components", "agent-edit", "audit-report", "mystery"));
+    const t = topology(rows(...base, "agent-env-web", "ssh-web", "ssh-default", "db", "oberon", "egress-oberon", "oberon-github", "egress-github", "github-fetch", "egress-github-fetch", "cressida", "egress-cressida", "env-store", "env-tags", "env-rust", "egress-components", "agent-edit", "audit-report", "mystery"));
     const known = new Set(ids(t));
     for (const e of t.edges) expect(known.has(e.from) && known.has(e.to), `${e.from}>${e.to}`).toBe(true);
     expect(known.size).toBe(t.nodes.length);

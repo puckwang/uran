@@ -1385,8 +1385,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 157 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 157, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 163 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 163, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -2026,7 +2026,7 @@ async fn secrets_are_write_only_and_strict() {
     let h = start().await;
     let l = login(h.addr).await;
     let value = "glpat-SECRETVALUE-1234567890";
-    for name in ["anthropic-api-key", "claude-oauth-token", "github", "gitlab-bot-token"] {
+    for name in ["anthropic-api-key", "claude-oauth-token", "gitlab-bot-token"] {
         let body = json!({"name": name, "value": value}).to_string();
         let r = send(h.addr, "POST", "/api/settings/secrets", &l.post(), &body).await;
         assert_eq!((r.status, r.json()), (200, json!({})), "{name}");
@@ -2042,28 +2042,44 @@ async fn secrets_are_write_only_and_strict() {
         // 名稱
         (json!({"name": "web-password", "value": value}), Some("name")),
         (json!({"name": "db-password", "value": value}), Some("name")),
+        (json!({"name": "github", "value": value}), Some("name")),
         (json!({"name": "db-admin-password", "value": value}), Some("name")),
-        (json!({"name": "GitHub", "value": value}), Some("name")),
-        (json!({"name": "github ", "value": value}), Some("name")),
-        (json!({"name": "github\u{200b}", "value": value}), Some("name")),
-        (json!({"name": "gitlab_bot_token", "value": value}), Some("name")),
-        (json!({"name": "../github", "value": value}), Some("name")),
-        (json!({"name": ["github"], "value": value}), None),
-        // 值
-        (json!({"name": "github", "value": ""}), Some("value")),
-        (json!({"name": "github", "value": format!("{value} ")}), Some("value")),
-        (json!({"name": "github", "value": format!("{value}\n")}), Some("value")),
+        (json!({"name": "GitLab-Bot-Token", "value": value}), Some("name")),
+        (json!({"name": "gitlab-bot-token ", "value": value}), Some("name")),
         (
-            json!({"name": "github", "value": format!("{value}\u{202e}")}),
+            json!({"name": "gitlab-bot-token\u{200b}", "value": value}),
+            Some("name"),
+        ),
+        (json!({"name": "gitlab_bot_token", "value": value}), Some("name")),
+        (json!({"name": "../gitlab-bot-token", "value": value}), Some("name")),
+        (json!({"name": ["gitlab-bot-token"], "value": value}), None),
+        // 值
+        (json!({"name": "gitlab-bot-token", "value": ""}), Some("value")),
+        (
+            json!({"name": "gitlab-bot-token", "value": format!("{value} ")}),
             Some("value"),
         ),
-        (json!({"name": "github", "value": format!("{value}é")}), Some("value")),
-        (json!({ "name": "github", "value": long }), Some("value")),
-        (json!({"name": "github", "value": 1}), None),
-        (json!({"name": "github", "value": null}), None),
+        (
+            json!({"name": "gitlab-bot-token", "value": format!("{value}\n")}),
+            Some("value"),
+        ),
+        (
+            json!({"name": "gitlab-bot-token", "value": format!("{value}\u{202e}")}),
+            Some("value"),
+        ),
+        (
+            json!({"name": "gitlab-bot-token", "value": format!("{value}é")}),
+            Some("value"),
+        ),
+        (json!({ "name": "gitlab-bot-token", "value": long }), Some("value")),
+        (json!({"name": "gitlab-bot-token", "value": 1}), None),
+        (json!({"name": "gitlab-bot-token", "value": null}), None),
         // 結構
-        (json!({"name": "github"}), None),
-        (json!({"name": "github", "value": value, "replace": true}), None),
+        (json!({"name": "gitlab-bot-token"}), None),
+        (
+            json!({"name": "gitlab-bot-token", "value": value, "replace": true}),
+            None,
+        ),
     ];
     for (body, field) in &cases {
         let r = send(h.addr, "POST", "/api/settings/secrets", &l.post(), &body.to_string()).await;
@@ -2072,16 +2088,16 @@ async fn secrets_are_write_only_and_strict() {
         assert!(!r.body.contains(value), "the value never comes back: {}", r.body);
     }
     for body in [
-        format!(r#"{{"name":"github","name":"web-password","value":"{value}"}}"#),
-        format!(r#"{{"name":"github","value":"{value}","value":"x"}}"#),
-        format!(r#"["github","{value}"]"#),
+        format!(r#"{{"name":"gitlab-bot-token","name":"web-password","value":"{value}"}}"#),
+        format!(r#"{{"name":"gitlab-bot-token","value":"{value}","value":"x"}}"#),
+        format!(r#"["gitlab-bot-token","{value}"]"#),
     ] {
         let r = send(h.addr, "POST", "/api/settings/secrets", &l.post(), &body).await;
         assert_eq!(r.status, 400, "{body}");
         assert!(!r.body.contains(value));
     }
     // 上限 8 KiB；刪除、讀值沒有 API
-    let big = json!({"name": "github", "value": "a".repeat(9 * 1024)}).to_string();
+    let big = json!({"name": "gitlab-bot-token", "value": "a".repeat(9 * 1024)}).to_string();
     assert_eq!(
         send(h.addr, "POST", "/api/settings/secrets", &l.post(), &big)
             .await
@@ -2819,6 +2835,15 @@ async fn auto_and_learn_writes_are_strict() {
         ),
         ("/api/environments/components/versions", r#"{"kind":"ruby"}"#),
         ("/api/environments/components/versions", r#"{"kind":"Node"}"#),
+        // 套件資料：名稱會放進網址，穿越、編碼、多的欄位都拒絕
+        ("/api/packages/info", r#"{"ecosystem":"npm","name":"a b"}"#),
+        ("/api/packages/info", r#"{"ecosystem":"npm","name":"a%2Fb"}"#),
+        ("/api/packages/info", r#"{"ecosystem":"npm","name":"a?x=1"}"#),
+        ("/api/packages/info", r#"{"ecosystem":"cargo","name":"serde"}"#),
+        (
+            "/api/packages/info",
+            r#"{"ecosystem":"npm","name":"a","url":"https://evil.example"}"#,
+        ),
         ("/api/environments/components/check", r#"{"name":"web","kind":"node"}"#),
         // 加入 skill、plugin：本機路徑、其他協定、穿越、大小寫、重複的 key、未知欄位、型別混淆
         ("/api/settings/claude/add", r#"{"source":"/etc/passwd"}"#),
@@ -3679,6 +3704,32 @@ async fn slow_ops_never_take_every_slot() {
     }
 }
 
+/// 核准頁一次查很多套件的資料時，核准不必排隊等它們
+#[tokio::test]
+async fn package_info_does_not_hold_back_approvals() {
+    let (addr, mut core, _dir) = start_manual().await;
+    let l = login(addr).await;
+    for i in 0..12 {
+        let h = l.post();
+        tokio::spawn(async move {
+            let body = format!(r#"{{"ecosystem":"npm","name":"p{i}"}}"#);
+            send(addr, "POST", "/api/packages/info", &h, &body).await
+        });
+    }
+    let mut got = Vec::new();
+    while let Some(r) = core.next(Duration::from_millis(300)).await {
+        got.push(r);
+    }
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(got.iter().all(|r| r["op"] == "packages.info"), "{got:?}");
+    let h = l.post();
+    let write = tokio::spawn(async move { send(addr, "POST", "/api/tasks/7/cancel", &h, "").await });
+    let req = core.next(Duration::from_secs(2)).await.expect("the write is sent");
+    assert_eq!(req["op"], "tasks.cancel");
+    core.reply(&req, json!({}));
+    assert_eq!(write.await.unwrap().status, 200);
+}
+
 /// 總覽還在等 core 時，寫入照常立即回應；讀取期間有寫入的總覽不存入快取
 #[tokio::test]
 async fn a_slow_overview_does_not_hold_back_writes() {
@@ -4244,6 +4295,10 @@ async fn chats_are_strict() {
             "chats.diff" => json!({"repos": ["work/app"], "diff": "a\n", "truncated": true, "running": true}),
             "chats.image" if req["args"]["n"] == 1 => json!({"mime": "", "data": "", "parts": 0, "x": 1}),
             "chats.image" => json!({"mime": "image/png", "data": "QQ==", "parts": 1}),
+            "chats.jobs" => json!({"jobs": [{"pid": 7, "start": 9, "command": "npm test", "seconds": 3},
+                {"name": "web", "pid": 8, "start": 9, "command": "npm run dev", "seconds": 4}]}),
+            "chats.job_log" if req["args"]["lines"] == 9 => json!({"text": "", "more": false, "path": "/x"}),
+            "chats.job_log" => json!({"text": "ready\n", "more": true}),
             "chats.browser" if req["args"]["after"] == 9 => json!({"seq": 9, "open": true}),
             "chats.browser" => {
                 json!({"seq": 3, "open": true, "shown": TAB, "picked": false, "held": false, "holdable": true,
@@ -4258,7 +4313,7 @@ async fn chats_are_strict() {
             "chats.threads" => json!({"threads": [], "truncated": false, "x": 1}),
             "chats.start" => json!({"id": ID}),
             "confirmations.change" => json!({"chat": ID}),
-            "chats.browser_hold" | "chats.browser_input" | "chats.send" | "chats.stop" | "chats.close" | "chats.reopen" | "chats.rename" | "chats.model"
+            "chats.browser_hold" | "chats.browser_input" | "chats.send" | "chats.stop" | "chats.job_stop" | "chats.close" | "chats.reopen" | "chats.rename" | "chats.model"
             | "chats.permit" => json!({}),
             _ => return default_answer()(req),
         };
@@ -4344,6 +4399,32 @@ async fn chats_are_strict() {
     assert_eq!(h.core.last()["args"], json!({"id": ID, "seq": 3, "n": 0, "part": 0}));
     let r = send(h.addr, "GET", &image("seq=3&n=1&part=0"), &l.get(), "").await;
     assert_eq!(r.status, 502, "extra field from core: {}", r.body);
+    // 背景工作：清單、輸出
+    let r = send(h.addr, "GET", &format!("/api/chats/jobs?id={ID}"), &l.get(), "").await;
+    assert_eq!(
+        (r.status, r.json()["jobs"][1]["name"].clone()),
+        (200, json!("web")),
+        "{}",
+        r.body
+    );
+    assert_eq!(h.core.last()["args"], json!({"id": ID}));
+    let log = |q: &str| format!("/api/chats/job-log?id={ID}&{q}");
+    let r = send(h.addr, "GET", &log("name=web&lines=10"), &l.get(), "").await;
+    assert_eq!((r.status, r.json()["more"].clone()), (200, json!(true)), "{}", r.body);
+    assert_eq!(h.core.last()["args"], json!({"id": ID, "name": "web", "lines": 10}));
+    let r = send(h.addr, "GET", &log("name=web&lines=9"), &l.get(), "").await;
+    assert_eq!(r.status, 502, "extra field from core: {}", r.body);
+    for bad in [
+        "name=..%2Fweb&lines=10",
+        "name=Web&lines=10",
+        "name=-n&lines=10",
+        "name=web&lines=501",
+        "name=web&lines=0",
+        "name=web",
+    ] {
+        let r = send(h.addr, "GET", &log(bad), &l.get(), "").await;
+        assert_eq!(r.status, 400, "{bad}: {}", r.body);
+    }
     let browser = |q: &str| format!("/api/chats/browser?id={ID}&{q}");
     let r = send(h.addr, "GET", &browser("after=1&tab="), &l.get(), "").await;
     assert_eq!((r.status, r.json()["data"].clone()), (200, json!("/9j/")), "{}", r.body);
@@ -4438,6 +4519,12 @@ async fn chats_are_strict() {
         ("/api/chats/send", format!(r#"{{"id":"{upper}","text":"hi"}}"#)),
         ("/api/chats/send", format!(r#"{{"id":"{ID}"}}"#)),
         ("/api/chats/stop", format!(r#"{{"id":"{ID}","force":true}}"#)),
+        ("/api/chats/job-stop", format!(r#"{{"id":"{ID}","pid":7}}"#)),
+        ("/api/chats/job-stop", format!(r#"{{"id":"{ID}","pid":-7,"start":9}}"#)),
+        (
+            "/api/chats/job-stop",
+            format!(r#"{{"id":"{ID}","name":"a b","pid":7,"start":9}}"#),
+        ),
         ("/api/chats/browser/hold", format!(r#"{{"id":"{ID}"}}"#)),
         ("/api/chats/browser/hold", format!(r#"{{"id":"{ID}","hold":1}}"#)),
         (
@@ -4745,6 +4832,11 @@ async fn chats_are_strict() {
             "chats.send",
         ),
         ("/api/chats/stop", format!(r#"{{"id":"{ID}"}}"#), "chats.stop"),
+        (
+            "/api/chats/job-stop",
+            format!(r#"{{"id":"{ID}","name":"web","pid":7,"start":9}}"#),
+            "chats.job_stop",
+        ),
         (
             "/api/chats/browser/hold",
             format!(r#"{{"id":"{ID}","hold":true}}"#),
@@ -5405,8 +5497,9 @@ async fn flows_are_strict() {
                 json!({"flows": [{"id": 1, "rev": 2, "name": "標準", "steps": 1, "updated_ms": 1}], "runs": [run2]})
             }
             "flows.get" => json!({"id": 1, "rev": 2, "name": "標準", "def": def2, "updated_ms": 1}),
-            "flows.run" => json!({"run": run2, "def": def2, "steps": [], "ended": []}),
-            "flows.save" => json!({"id": 1, "rev": 3}),
+            "flows.run" => json!({"run": run2, "rev": "0123456789abcdef", "def": def2, "steps": [], "ended": []}),
+            "flows.save" | "flows.restore" => json!({"id": 1, "rev": 3}),
+            "flows.versions" => json!([{"rev": 2, "name": "標準", "saved_ms": 1, "agent": "main", "changes": ["x"]}]),
             "flows.start" => json!({"id": 5}),
             _ => json!({}),
         };
@@ -5435,6 +5528,10 @@ async fn flows_are_strict() {
         ("start", r#"{"id":1,"text":"x","agent":"main"}"#.into()),
         ("start", json!({"id": 1, "text": "x".repeat(8193)}).to_string()),
         ("remove", r#"{"id":0}"#.into()),
+        ("restore", r#"{"id":1,"rev":2}"#.into()),
+        ("restore", r#"{"id":1,"rev":2,"to":0}"#.into()),
+        ("restore", r#"{"id":1,"rev":2,"to":"1"}"#.into()),
+        ("restore", r#"{"id":1,"rev":2,"to":1,"agent":"main"}"#.into()),
         ("act", act(json!({"action": "approve", "node": "a"}))),
         (
             "act",
@@ -5443,6 +5540,7 @@ async fn flows_are_strict() {
         ("act", act(json!({"action": "decide", "node": "a", "yes": true}))),
         ("act", act(json!({"action": "stop", "node": "a"}))),
         ("act", act(json!({"action": "Stop"}))),
+        ("act", act(json!({"action": "edit", "def": def}))),
         ("act", r#"{"id":5,"action":"stop"}"#.into()),
         ("act", r#"{"id":5,"do":{"action":"stop","action":"resume"}}"#.into()),
     ] {
@@ -5454,7 +5552,7 @@ async fn flows_are_strict() {
             r.body
         );
     }
-    for path in ["save", "remove", "start", "act"] {
+    for path in ["save", "remove", "restore", "start", "act"] {
         let r = send(h.addr, "GET", &format!("/api/flows/{path}"), &l.get(), "").await;
         assert_ne!(r.status, 200, "{path}");
     }
@@ -5469,7 +5567,7 @@ async fn flows_are_strict() {
         "?id=1%20",
         "?ID=1",
     ] {
-        for path in ["flow", "run"] {
+        for path in ["flow", "run", "versions"] {
             let r = send(h.addr, "GET", &format!("/api/flows/{path}{q}"), &l.get(), "").await;
             assert_eq!(r.status, 400, "{path}{q}");
         }
@@ -5489,6 +5587,7 @@ async fn flows_are_strict() {
             act(json!({"action": "jump", "node": null, "to": "a"})),
         ),
         ("remove", "flows.remove", r#"{"id":1}"#.into()),
+        ("restore", "flows.restore", r#"{"id":1,"rev":2,"to":1}"#.into()),
     ] {
         let r = send(h.addr, "POST", &format!("/api/flows/{path}"), &l.post(), &body).await;
         assert_eq!(r.status, 200, "{path}: {}", r.body);
@@ -5501,4 +5600,11 @@ async fn flows_are_strict() {
         assert_eq!(r.status, 200, "{path}: {}", r.body);
         assert!(!r.json()[field].is_null(), "{path}");
     }
+    let r = send(h.addr, "GET", "/api/flows/versions?id=1", &l.get(), "").await;
+    assert_eq!(
+        (r.status, r.json()[0]["agent"].as_str()),
+        (200, Some("main")),
+        "{}",
+        r.body
+    );
 }
