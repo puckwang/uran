@@ -3105,6 +3105,7 @@ pub(in crate::commands) mod tests {
             ..Default::default()
         };
         cfg.agents.insert("main".into(), Default::default());
+        (cfg.flows.enabled, cfg.schedules.enabled) = (true, true);
         std::fs::create_dir_all(tmp.path().join("ws")).unwrap();
         let args = tmp.path().join("args");
         let prog = tmp.path().join("claude.sh");

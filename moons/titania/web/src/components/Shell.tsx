@@ -20,6 +20,7 @@ import { THEMES, useTheme, type Theme } from "../lib/theme";
 import { useConnection } from "../lib/stream";
 import { unsavedCount } from "../lib/unsaved";
 import { useApi } from "../lib/useApi";
+import { PAGE_FEATURE, useFeatures } from "../lib/features";
 import { trackVisualViewport, useCover, useNarrow } from "../lib/viewport";
 import { AgentLooks } from "./AgentAvatar";
 import { agentLook, type AgentLook } from "../lib/agentColor";
@@ -45,6 +46,7 @@ const confirmRoom = (wrap: HTMLElement) => Math.max(confirmWidth.range.min, Math
 
 type NavItem = { page: Page; to: Route; icon: IconName; label: string };
 
+/** 屬於某個功能的 (PAGE_FEATURE) 只在開著時顯示 */
 const NAV: NavItem[] = [
   { page: "overview", to: { page: "overview" }, icon: "home", label: "總覽" },
   { page: "newChat", to: { page: "newChat", agent: null }, icon: "add", label: "新增對話" },
@@ -63,7 +65,7 @@ const USER_PAGES: NavItem[] = [
 ];
 
 /** 頁面名稱 (分頁標題、待核准通知用) */
-const PAGE_NAMES: Partial<Record<Page, string>> = {
+export const PAGE_NAMES: Partial<Record<Page, string>> = {
   overview: "總覽",
   newChat: "新增對話",
   chats: "對話",
@@ -363,6 +365,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
   const current = route.page === "chats" && route.id !== null ? null : page;
   // 在單一對話中 (寬螢幕) 核准開在右分割，不離開對話；再按一次關閉
   const sideApprovals = sideApprovalsOpen(route, narrow);
+  const features = useFeatures();
   const looks = useAgentLooks();
   const pageName = PAGE_NAMES[route.page] ?? "";
   const detail = useDetail();
@@ -481,7 +484,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
       <StaleBar />
       <div className={["wrap", folded ? "col" : "", narrow ? "drawer" : "", drawer ? "open" : "", cfOpen ? (cover ? "cf-over" : "cf-on") : ""].filter(Boolean).join(" ")}>
         <nav id="nav" className="nav" aria-label="主要" hidden={narrow && !drawer} inert={cover && !narrow && cfOpen}>
-          {NAV.map(link)}
+          {NAV.filter(({ page: p }) => PAGE_FEATURE[p] === undefined || features.on(PAGE_FEATURE[p])).map(link)}
           {!folded && <NavChats current={chatId} onPick={() => setDrawer(false)} />}
         </nav>
         {!narrow && !folded && <Splitter store={navWidth} name="--nav-w" grow={1} room={navRoom} label="導覽的寬度" controls="nav" className="nav-sep" />}

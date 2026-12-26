@@ -16,6 +16,7 @@ import { unaffectedEnvs } from "../lib/environments";
 import { loginEventText, summaryFields } from "../lib/labels";
 import { formatMs, formatTime, query } from "../lib/format";
 import { ecoLabel, filterCandidates, headerState, hiddenPicked, isRisky, LEARN_APPLY_MAX, LEARN_ECO_OPTIONS, learnKey, learnNotice, overApplyLimit, pickedPackages, toggleVisible, type LearnEco } from "../lib/learn";
+import { canTurnOn, FEATURE_KEYS, SECRET_FEATURE, SECTION_FEATURE, sectionShown, SETUP, useFeatures, type Feature } from "../lib/features";
 import { usePageDetail } from "../lib/pageTitle";
 import { clean } from "../lib/text";
 import { disableNotify, enableNotify, useNotifyPref, useNotifyText, type NotifyKind, type NotifyResult } from "../lib/notify";
@@ -41,6 +42,7 @@ import { checkDomain, checkPackage, isEcosystem, splitPort } from "../lib/valida
 
 const SECTIONS: { id: SettingsSection; label: string; sub?: boolean }[] = [
   { id: "general", label: "一般" },
+  { id: "features", label: "功能" },
   { id: "modes", label: "工作模式" },
   { id: "queue", label: "任務佇列" },
   { id: "agent", label: "Agent 共用設定" },
@@ -953,8 +955,30 @@ function FormFailed({ error, onRetry }: { error: string; onRetry: () => void }) 
   );
 }
 
+/** 功能關著時，它的設定頁頂部：到哪裡開啟 */
+function FeatureOff({ setup }: { setup: boolean }) {
+  return (
+    <section className="fcard" aria-label="狀態">
+      <FormRow label="狀態" labelId="set-feature-off">
+        <span className="frow-t">
+          沒有開啟，{setup ? "連線填好後" : ""}到 <a href={href({ page: "settings", section: "features" })}>設定 → 功能</a> 開啟
+        </span>
+      </FormRow>
+    </section>
+  );
+}
+
+/** 「功能」頁的列：要先填好連線才能開的，連到填的地方；開著的一律可以關 */
+function setupOf(key: string, entries: ReadonlyMap<string, ConfigEntry>): { section: SettingsSection; ready: boolean } | null {
+  const f = (Object.keys(SETUP) as Feature[]).find((x) => FEATURE_KEYS[x] === key);
+  if (f === undefined || !entries.has(key)) return null;
+  return { section: SETUP[f]!.section, ready: canTurnOn(f, (k) => entries.get(k)?.value) };
+}
+
 function ConfigForm({ section, head, onSaved }: { section: FormSection; head?: ReactNode; onSaved: () => void }) {
-  const groups = FORMS[section];
+  const features = useFeatures();
+  const off = SECTION_FEATURE[section];
+  const groups = useMemo(() => FORMS[section].filter((g) => g.feature === undefined || features.on(g.feature)), [section, features]);
   const webui = section === "webui";
   const { data, error, loading, reload } = useApi<ConfigView>("/api/settings/config");
   const entries = useMemo(() => new Map((data?.entries ?? []).map((e) => [e.key, e])), [data]);
@@ -1013,6 +1037,7 @@ function ConfigForm({ section, head, onSaved }: { section: FormSection; head?: R
         setForm((f) => ({ ...f, base: draft }));
         onSaved();
         reload();
+        features.reload();
         terms.reload();
       }
     };
@@ -1057,6 +1082,7 @@ function ConfigForm({ section, head, onSaved }: { section: FormSection; head?: R
       />
       <div className="form" aria-busy={loading && !data ? true : undefined}>
         {head}
+        {features.ready && off !== undefined && !features.on(off) && <FeatureOff setup={SETUP[off] !== undefined} />}
         {failed !== null && <FormFailed error={failed} onRetry={reload} />}
         {failed === null && groups.map((g, i) => (
           <section key={i} id={groupId(section, i)} tabIndex={-1} className="fcard" aria-label={g.title}>
@@ -1065,10 +1091,16 @@ function ConfigForm({ section, head, onSaved }: { section: FormSection; head?: R
             {!data && loading && <FormSkeleton rows={g.rows.length} />}
             {(data || !loading) && g.rows.map((r) => {
               const e = entryOf(r, entries);
+              const setup = section === "features" ? setupOf(r.key, entries) : null;
               const risk = e === undefined ? null : riskOf(r.key, draft[r.key] ?? "");
               const row = (
                 <FormRow key={r.key} label={r.label} labelId={rowId(r.key)} error={errors[r.key] ?? live[r.key]} help={HELP[r.key]}>
-                  <Control row={r} entry={e} value={draft[r.key] ?? ""} onChange={(v) => setForm((f) => ({ ...f, draft: { ...f.draft, [r.key]: v } }))} />
+                  <Control row={r} entry={setup !== null && !setup.ready ? { ...e!, writable: false } : e} value={draft[r.key] ?? ""} onChange={(v) => setForm((f) => ({ ...f, draft: { ...f.draft, [r.key]: v } }))} />
+                  {setup !== null && (
+                    <span className="frow-t">
+                      <a href={href({ page: "settings", section: setup.section })}>{setup.ready ? "連線設定" : "先完成連線設定"}</a>
+                    </span>
+                  )}
                   {r.key === "gitlab.bot_username" && (
                     <span className="frow-t">
                       <GitLabTokenLink base={typeof draft["gitlab.url"] === "string" ? draft["gitlab.url"] : null} />
@@ -1112,7 +1144,7 @@ function ConfigForm({ section, head, onSaved }: { section: FormSection; head?: R
         ))}
         {section === "general" && <BrowserNotify />}
         {webui && <SessionCards />}
-        {section === "db" && data && <DbForward enabled={entries.get("db.enabled")?.value === true} />}
+        {section === "db" && features.on("db") && <DbForward />}
       </div>
       <ClashConfirm
         rows={clash}
@@ -1170,11 +1202,8 @@ export const DB_FORWARD_PORT = 15432;
 const DB_FORWARD_HELP =
   "把內建的 PostgreSQL 轉到主機的 127.0.0.1，用 TablePlus、DBeaver 或 psql 開啟。\n帳號 agent_db_user，資料庫 agent_db；密碼用終端機的 uran db url 取得。\n暫時轉送到期後停止；永久轉送在重啟後仍會轉送。停用資料庫時一併移除。";
 
-/** 資料庫未啟用時轉送區停用 (標題旁的 `!`) */
-export const DB_OFF_HELP = "先啟用資料庫並套用，才能轉送。";
-
 /** 資料庫分頁：轉送到主機 (暫時或永久；預設關閉) */
-function DbForward({ enabled }: { enabled: boolean }) {
+function DbForward() {
   const fwd = useApi<ForwardView[]>("/api/forwards", POLL);
   const act = useAction();
   const [port, setPort] = useState(String(DB_FORWARD_PORT));
@@ -1206,11 +1235,10 @@ function DbForward({ enabled }: { enabled: boolean }) {
       .then(() => fwd.reload());
   };
   return (
-    <section className={enabled ? "fcard" : "fcard db-off"} aria-label="轉送到主機" aria-disabled={enabled ? undefined : true}>
+    <section className="fcard" aria-label="轉送到主機">
       <h3>
         轉送到主機
         <InfoTip id="db-forward-help" text={DB_FORWARD_HELP} />
-        {!enabled && <Tip text={DB_OFF_HELP} />}
       </h3>
       <MessageBar error={act.error ?? fwd.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       {current.map((f) => (
@@ -1226,11 +1254,11 @@ function DbForward({ enabled }: { enabled: boolean }) {
       ))}
       {current.length === 0 && (
         <FormRow label="主機 port" labelId="db-fwd-port" error={portErr}>
-          <input name="db_forward_port" className="inp mono" inputMode="numeric" aria-labelledby="db-fwd-port" value={port} disabled={!enabled} onChange={(e) => setPort(e.target.value)} />
-          <Btn disabled={!enabled || act.busy} onClick={() => pick("temporary")}>
+          <input name="db_forward_port" className="inp mono" inputMode="numeric" aria-labelledby="db-fwd-port" value={port} onChange={(e) => setPort(e.target.value)} />
+          <Btn disabled={act.busy} onClick={() => pick("temporary")}>
             暫時轉送
           </Btn>
-          <Btn disabled={!enabled || act.busy} busy={act.busy && doing === "permanent"} onClick={() => pick("permanent")}>
+          <Btn disabled={act.busy} busy={act.busy && doing === "permanent"} onClick={() => pick("permanent")}>
             永久轉送
           </Btn>
         </FormRow>
@@ -1318,10 +1346,13 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
   const { data, error, reload } = useApi<SecretView[]>("/api/settings/secrets");
   const config = useApi<ConfigView>("/api/settings/config");
   const gitlabUrl = config.data?.entries.find((e) => e.key === "gitlab.url")?.value;
+  const features = useFeatures();
   const empty = useMemo(() => Object.fromEntries(SECRET_NAMES.map((n) => [n, ""])) as Record<string, string>, []);
   const [draft, setDraft] = useState<Record<string, string>>(empty);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const save = useAction();
+  // 沒開的功能專用的不列；已設定的照列，才能更換
+  const names = SECRET_NAMES.filter((n) => SECRET_FEATURE[n] === undefined || features.setUp(SECRET_FEATURE[n]) || data?.some((s) => s.name === n && s.set));
   const count = SECRET_NAMES.filter((n) => draft[n] !== "").length;
   const dirty = count > 0;
   // session 到期時立即清掉輸入的值 (不留在隱藏的頁面)
@@ -1359,8 +1390,8 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
         {!data && error !== null && <FormFailed error={error} onRetry={reload} />}
         <section className="fcard" aria-label="Secret" hidden={!data && error !== null}>
           <h3>Secret</h3>
-          {!data && !error && <FormSkeleton rows={SECRET_NAMES.length} />}
-          {data && SECRET_NAMES.map((n) => {
+          {!data && !error && <FormSkeleton rows={names.length} />}
+          {data && names.map((n) => {
             const st = data.find((s) => s.name === n);
             return (
               <FormRow key={n} label={n} labelId={rowId(n)} error={errors[n]} help={SECRET_HELP[n]}>
@@ -1508,7 +1539,8 @@ function Version() {
 const SIDE_MIN = 760;
 
 export function SettingsSide({ current, children }: { current: SettingsSection | "agents" | "environments"; children: ReactNode }) {
-  const items = SECTIONS.flatMap((s) => {
+  const { on } = useFeatures();
+  const items = SECTIONS.filter((s) => sectionShown(s.id, current, on)).flatMap((s) => {
     const item = { key: s.id as SettingsSection | "agents" | "environments", label: s.label, href: href({ page: "settings", section: s.id }), sub: s.sub };
     if (s.id !== "registries") return [item];
     return [item, { key: "agents" as const, label: "管理 Agent", href: href({ page: "agents" }) }, { key: "environments" as const, label: "管理環境", href: href({ page: "environments" }) }];

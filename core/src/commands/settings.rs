@@ -218,6 +218,8 @@ const KEYS: &[&str] = &[
     "updates.check",
     "agent.prevent_sleep",
     "agent.remote_control",
+    "flows.enabled",
+    "schedules.enabled",
     "gitlab.enabled",
     "gitlab.url",
     "gitlab.trigger_users",
@@ -363,6 +365,9 @@ const LEVELS: &[(&str, Level)] = &[
     ("agent.prevent_sleep", Level::Direct),
     // 重新開啟是放寬 (--yes，WebUI 稽核記 loosening)
     ("agent.remote_control", Level::Direct),
+    // 開啟是放寬：之後會自己開始 Agent 的回合 (--yes，WebUI 稽核記 loosening)
+    ("flows.enabled", Level::Direct),
+    ("schedules.enabled", Level::Direct),
     ("gitlab.enabled", Level::Direct),
     // 改網址時 bot token 會送到新的主機：終端機確認，套用時刪除 token
     ("gitlab.url", Level::Confirm),
@@ -863,6 +868,7 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
             .any(|(name, a)| old.agents.get(name).is_some_and(|o| o.pending_loosens(a)))
         || quota_resume_loosened(old, new)
         || remote_enabled(old, new)
+        || crate::features::turned_on(old, new)
         || new.agents.keys().filter(|a| old.agents.contains_key(*a)).any(|a| {
             let before = crate::permits::approves(old, a);
             crate::permits::approves(new, a).iter().any(|n| !before.contains(n))
@@ -941,6 +947,8 @@ pub(super) fn loosening_what(old: &Config, new: &Config) -> &'static str {
         "lets core start agent turns by itself after a subscription quota resets (quota_resume = auto)"
     } else if remote_enabled(old, new) {
         "lets the claude.ai account operate the agent from other devices (Remote Control)"
+    } else if crate::features::turned_on(old, new) {
+        "turns on a feature that starts agent turns by itself (flows or schedules)"
     } else if git_loosened(old, new) {
         "allows more force pushes or discarding of git changes"
     } else if new.gitlab.comment_visibility == "public" && old.gitlab.comment_visibility != "public" {
@@ -1205,6 +1213,7 @@ pub(super) fn set_effect(key: &str) -> &'static str {
         }
         "agent.prevent_sleep" => "saved; the core daemon applies it within 10 s (macOS only)",
         "agent.remote_control" => "saved; the core daemon applies it within 5 s",
+        "flows.enabled" | "schedules.enabled" => "saved; applies now",
         "agent.telemetry" => "saved; applies to the next session",
         "auto_restart" => "saved; the core daemon checks it every 10 s",
         "agent.image_max_age_days" | "updates.check" => "saved; applies to the next check",
@@ -2099,18 +2108,28 @@ mod tests {
         }
     }
 
-    /// agent.remote_control：預設開啟；重新開啟 (含 unset) 是放寬，關閉不是
+    /// 功能的開關：預設關閉；開啟是放寬，關閉 (含 unset) 不是
     #[test]
-    fn turning_remote_control_back_on_is_a_loosening() {
+    fn turning_a_feature_on_is_a_loosening() {
         let cfg = Config::default();
-        assert!(cfg.agent.remote_control);
-        let off = apply_set(&cfg, "agent.remote_control", Some("false")).unwrap();
-        assert!(!off.agent.remote_control && !loosening(&cfg, &off));
-        for back in [
-            apply_set(&off, "agent.remote_control", Some("true")).unwrap(),
-            apply_set(&off, "agent.remote_control", None).unwrap(),
-        ] {
-            assert!(back.agent.remote_control && loosening(&off, &back));
+        let keys = crate::features::Feature::ALL.map(crate::features::Feature::key);
+        for key in keys.into_iter().chain(["agent.remote_control"]) {
+            let value = |c: &Config| current_value(c, key).and_then(|v| v.as_bool());
+            assert_eq!(value(&cfg), Some(false), "{key}");
+            let on = apply_web(&cfg, key, Some("true")).unwrap();
+            assert!(value(&on) == Some(true) && loosening(&cfg, &on), "{key}");
+            assert_ne!(
+                loosening_what(&cfg, &on),
+                "allows agents to do more than before",
+                "{key}"
+            );
+            for off in [Some("false"), None] {
+                let off = apply_set(&on, key, off).unwrap();
+                assert!(value(&off) == Some(false) && !loosening(&on, &off), "{key}");
+            }
+            for bad in ["1", "True", "yes"] {
+                assert!(apply_web(&cfg, key, Some(bad)).is_err(), "{key} {bad}");
+            }
         }
         for bad in ["1", "True", " true", "on", ""] {
             assert!(apply_set(&cfg, "agent.remote_control", Some(bad)).is_err(), "{bad:?}");

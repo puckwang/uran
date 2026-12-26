@@ -256,7 +256,7 @@ Agent 可以在一則訊息裡呼叫好幾個 tool。Claude Code 依 tool 決定
 
 ### 遠端控制的對話
 
-主對話標題列的手機圖示：開關這個 Agent 的[遠端控制](../cli/agents.md#在-webui-開啟)、看狀態、在 Claude 開啟，並列出最近 3 段遠端的對話。設定的總開關關著時不能開，附上到設定的連結。
+主對話標題列的手機圖示：開關這個 Agent 的[遠端控制](../cli/agents.md#在-webui-開啟)、看狀態、在 Claude 開啟，並列出最近 3 段遠端的對話。「設定 → [功能](../configuration.md#功能)」沒有開啟時不顯示。
 
 - 點一段對話 (`#/agents/<Agent>/remote/<對話 id>`) 以同樣的樣式看內容，只能看；要接著聊在 Claude 開啟
 - 開著時自動更新。內容來自 Agent 的 session 紀錄，先遮蔽秘密

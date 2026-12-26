@@ -4160,7 +4160,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 .config_or("")
                 .is_ok_and(|c| c.agents.get(agent).is_some_and(crate::agents::AgentEntry::notifies));
             let flow = super::flows::available(store, agent, &req.session);
-            let flows = super::flows::startable(store, agent, &req.session);
+            let flows = super::flows::startable(store, &cfg, agent, &req.session);
             Ok(
                 json!({"modes": modes, "peers": peers, "handoff": handoff, "notify": notify, "flow": flow, "flows": flows}),
             )

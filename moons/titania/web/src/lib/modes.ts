@@ -3,6 +3,7 @@
 // modes、thread_depth、approves、effort 只在使用者改過時才送 (省略時 core 保留原值)。
 
 import type { AgentDetail, AgentView, Conduct } from "../api/types";
+import type { Feature } from "./features";
 
 /** 指揮其他 Agent 的範圍：不行、勾選的、全部 */
 export type CoordScope = "none" | "picked" | "all";
@@ -51,6 +52,19 @@ export const APPROVE_GROUPS: readonly { value: ApproveGroup; label: string }[] =
   { value: "other", label: "其他" },
   { value: "prompt", label: "權限詢問" },
 ];
+/** GitHub 也用同一個名稱請求核准的 */
+const SHARED = ["create_mr", "clone"];
+/** 代你核准的分組與其中的請求；沒開 GitLab、GitHub 時用不到的不列 (勾選過的仍保留) */
+export function approveGroups(on: (f: Feature) => boolean): { value: ApproveGroup; label: string; items: typeof APPROVABLE }[] {
+  const lab = on("gitlab");
+  const hub = on("github");
+  return APPROVE_GROUPS.flatMap((g) => {
+    const items = APPROVABLE.filter((a) => a.group === g.value);
+    if (lab || (g.value !== "gitlab" && g.value !== "push")) return [{ ...g, items }];
+    if (!hub) return [];
+    return [g.value === "push" ? { ...g, items } : { ...g, label: "GitHub", items: items.filter((a) => SHARED.includes(a.value)) }];
+  });
+}
 /** 勾選後要特別說明的後果 (放寬確認時列出) */
 const APPROVE_RISK: Record<string, string> = {
   push_foreign: "會改到別人的分支",
@@ -202,7 +216,7 @@ export const approveRisks = (before: ModeState, after: ModeState): [string, stri
 export const conductError = (c: Conduct): string | null => (c.max_active > c.max_tree ? `「同時進行」(${c.max_active}) 不能超過「整棵樹」(${c.max_tree})` : null);
 
 /** 整組勾選或清除；依 core 的順序 */
-export const toggleGroup = (approves: readonly string[], group: ApproveGroup, on: boolean): string[] => APPROVABLE.filter((a) => (a.group === group ? on : approves.includes(a.value))).map((a) => a.value);
+export const toggleGroup = (approves: readonly string[], items: typeof APPROVABLE, on: boolean): string[] => APPROVABLE.filter((a) => (items.includes(a) ? on : approves.includes(a.value))).map((a) => a.value);
 
 export const approveLabel = (v: string) => APPROVABLE.find((a) => a.value === v)?.label ?? v;
 

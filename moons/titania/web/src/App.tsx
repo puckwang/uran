@@ -10,9 +10,10 @@ import { clearChatCache } from "./lib/useChat";
 import { Announcer } from "./components/Announcer";
 import { KeyWarningDialog } from "./components/KeyWarningDialog";
 import { OverviewProvider } from "./components/OverviewContext";
+import { FeatureGate, FeaturesProvider } from "./components/FeatureGate";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { LeaveGuard } from "./components/LeaveGuard";
-import { Shell } from "./components/Shell";
+import { PAGE_NAMES, Shell } from "./components/Shell";
 import { TipLayer } from "./components/TipLayer";
 import { useRoute, type Route } from "./lib/router";
 import { AgentPage, Agents } from "./pages/Agents";
@@ -196,15 +197,19 @@ export function App() {
         <Fragment key={auth.user}>
           <div className={held ? "app-held" : "app-shown"}>
             <OverviewProvider>
+            <FeaturesProvider at={route.page === "settings" ? route.section : route.page}>
               <Shell route={route} user={auth.user} onLogout={onLogout}>
                 <ErrorBoundary resetKey={route}>
-                  <PageFor key={gen} route={route} />
+                  <FeatureGate key={gen} page={route.page} title={PAGE_NAMES[route.page] ?? ""}>
+                    <PageFor route={route} />
+                  </FeatureGate>
                 </ErrorBoundary>
               </Shell>
               <LeaveGuard paused={held} />
               <Announcer />
               <KeyWarningDialog page={route} />
               <TipLayer />
+            </FeaturesProvider>
             </OverviewProvider>
           </div>
           {auth.state === "held" && <Relogin user={auth.user} dropped={auth.dropped} onLogin={onLogin} />}

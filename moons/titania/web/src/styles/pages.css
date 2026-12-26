@@ -6607,11 +6607,6 @@ button.ch-opt:disabled {
   font-size: 12px;
 }
 
-/* 資料庫未啟用：轉送區停用 (變淡) */
-.db-off .frow {
-  opacity: 0.6;
-}
-
 /* 設定第一次載入的骨架列 */
 .frow-skel {
   padding: 10px 0;

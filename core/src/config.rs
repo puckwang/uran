@@ -40,6 +40,12 @@ pub struct Config {
     pub agent: AgentConfig,
     #[serde(default)]
     pub db: DbConfig,
+    /// 流程 (`crate::features`)
+    #[serde(default)]
+    pub flows: FeatureConfig,
+    /// 定期排程與盯 MR (`crate::features`)
+    #[serde(default)]
+    pub schedules: FeatureConfig,
     /// GitLab connector (oberon)
     #[serde(default)]
     pub gitlab: GitlabConfig,
@@ -164,7 +170,7 @@ impl Default for AgentConfig {
             decoys: true,
             decoy_locations: DECOY_LOCATIONS.iter().map(|s| s.to_string()).collect(),
             prevent_sleep: true,
-            remote_control: true,
+            remote_control: false,
         }
     }
 }
@@ -399,6 +405,13 @@ impl AgentConfig {
         })?;
         Ok(self.apt_packages.join(" "))
     }
+}
+
+/// 只有開關的功能 (`[flows]`、`[schedules]`)
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct FeatureConfig {
+    pub enabled: bool,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -1623,10 +1636,11 @@ impl GitlabConfig {
 }
 
 /// 遷移參考的資料目錄狀態
-fn migrate_env(home: &Home, confirmed: bool) -> crate::migrations::Env {
+fn migrate_env<'a>(home: &Home, confirmed: bool, tasks_db: &'a std::path::Path) -> crate::migrations::Env<'a> {
     crate::migrations::Env {
         confirmed,
         web_custom_cert: crate::tls::has_custom_web_files(home),
+        tasks_db: Some(tasks_db),
     }
 }
 
@@ -1679,7 +1693,7 @@ impl Config {
         let Some(text) = read_settings(home)? else {
             return Ok(Self::default());
         };
-        let (cfg, rewrite) = Self::parse_migrated(&text, &migrate_env(home, false))?;
+        let (cfg, rewrite) = Self::parse_migrated(&text, &migrate_env(home, false, &home.path(crate::tasks::FILE)))?;
         if let Some(new) = rewrite {
             write_migrated(home, &text, &new)?;
         }
@@ -1689,7 +1703,8 @@ impl Config {
     /// 只讀取、不寫回遷移結果 (daemon 每輪重讀用；寫回交給 CLI，避免同時寫入)。
     pub fn load_readonly(home: &Home) -> Result<Self> {
         match read_settings(home)? {
-            Some(text) => Self::parse_migrated(&text, &migrate_env(home, false)).map(|(cfg, _)| cfg),
+            Some(text) => Self::parse_migrated(&text, &migrate_env(home, false, &home.path(crate::tasks::FILE)))
+                .map(|(cfg, _)| cfg),
             None => Ok(Self::default()),
         }
     }
@@ -1702,7 +1717,7 @@ impl Config {
         }
         home::check_private(&path, false)?;
         let text = std::fs::read_to_string(&path).map_err(|e| Error::io(path.display(), e))?;
-        let (_, rewrite) = Self::parse_migrated(&text, &migrate_env(home, true))?;
+        let (_, rewrite) = Self::parse_migrated(&text, &migrate_env(home, true, &home.path(crate::tasks::FILE)))?;
         match rewrite {
             Some(new) => write_migrated(home, &text, &new).map(|()| true),
             None => Ok(false),

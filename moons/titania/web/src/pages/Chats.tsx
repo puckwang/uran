@@ -84,6 +84,7 @@ import {
   type Item,
   type PermitState,
 } from "../lib/chat";
+import { useFeatures } from "../lib/features";
 import { flowCommand } from "../lib/flows";
 import { askedBrowser, takeAsked } from "../lib/browserView";
 import { closeConfirmations, openConfirmations, useConfirmPanel } from "../lib/confirmations";
@@ -382,6 +383,7 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
   const boardMain = current && (current.threads ?? 0) > 0 ? current.id : null;
   const parent = current?.parent ?? null;
   const flow = current?.flow ?? null;
+  const flowsOn = useFeatures().on("flows");
   const [boardPref, setBoardPref] = threadBoardShown.use();
   const board = useApi<ThreadList>(boardMain === null ? null : `/api/chats/threads${query({ id: boardMain })}`, { ...POLL, keep: true, keepKey: boardMain ?? "" });
   const threads = board.data?.threads ?? [];
@@ -468,7 +470,7 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
                   <Icon name="prev" />
                   主對話
                 </a>
-              ) : flow !== null ? (
+              ) : flow !== null && ((flow.chat ?? null) !== null || flowsOn) ? (
                 <a className="btn sm co-back" href={href((flow.chat ?? null) !== null ? { page: "chats", id: flow.chat! } : { page: "flows", open: { kind: "run", id: flow.run } })} title={(flow.chat ?? null) !== null ? "回到開始流程的對話" : "回到這次執行"}>
                   <Icon name="prev" />
                   {(flow.chat ?? null) !== null ? "對話" : "流程"}
@@ -1086,7 +1088,7 @@ function SendBox({ chat, replies, side, beside, busy: acting, turning, reopening
   const ok = canType(chat.state);
   const queued = chat.queued ?? [];
   // `/流程`：Thread 與流程的步驟不能開始流程，照一般訊息送出
-  const canFlow = (chat.parent ?? null) === null && chat.origin !== "flow";
+  const canFlow = useFeatures().on("flows") && (chat.parent ?? null) === null && chat.origin !== "flow";
   const typing = canFlow && text.trimStart().startsWith("/");
   const flows = useApi<FlowList>(typing ? "/api/flows" : null);
   const attach = useComposerFiles(chat.id, setErr);
