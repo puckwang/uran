@@ -138,13 +138,24 @@ export interface AgentView {
 
 /** 遠端控制的狀態與最近的遠端對話 (唯讀) */
 export interface RemoteView {
-  /** `starting`、`on`、`login`、`setup`、`terminal`、`retry` (lib/remote) */
+  /** `starting`、`on`、`login`、`setup`、`terminal`、`retry`、`disabled` (lib/remote) */
   state: string;
   /** `retry` 的原因 */
   message?: string | null;
   /** 在 Claude 開啟的網址 (伺服器只給 https://claude.ai/code 開頭的) */
   url?: string | null;
-  chats: { title: string; last_ms: number }[];
+  /** id：可以查看內容的 (`GET /api/agents/remote-chat`) */
+  chats: { id?: string; title: string; last_ms: number }[];
+}
+
+/** 一段遠端對話最後的內容 (唯讀) */
+export interface RemoteLog {
+  /** 第一則訊息；讀不到時為空 */
+  title: string;
+  last_ms: number;
+  events: ChatEvent[];
+  /** 前面還有沒列出的 */
+  truncated: boolean;
 }
 
 export interface AuditEntry {
@@ -379,6 +390,7 @@ export interface Responses {
   "GET /api/approvals/{id}/reply": ReplyView;
   "GET /api/auto": AutoStatusView;
   "GET /api/agents/detail": AgentDetail;
+  "GET /api/agents/remote-chat": RemoteLog;
   "POST /api/agents/save": Record<string, never>;
   "POST /api/agents/file": AgentFileSaved;
   "POST /api/agents/delete": Record<string, never>;
@@ -1474,6 +1486,8 @@ export interface ChatEvent {
   truncated?: boolean;
   /** `tool_result`：結果裡的圖片 */
   images?: ChatImage[];
+  /** `text`：Agent 建議你的回答 */
+  replies?: string[];
 }
 
 /** tool 結果裡的一張圖片 (Agent 提供的，類型與寬高由 core 依檔頭判斷) */

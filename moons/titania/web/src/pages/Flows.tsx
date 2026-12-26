@@ -4,12 +4,12 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { AgentView, FlowDef, FlowList, FlowRunDetail, FlowView } from "../api/types";
 import { AddDialog, type Errors } from "../components/AddDialog";
-import { FlowCanvas, type Picked } from "../components/FlowCanvas";
+import { FlowCanvas, FlowThumb, type Picked } from "../components/FlowCanvas";
 import { EdgeEditor, FlowSettings, Jump, NodeEditor, StepHistory, type RunAct } from "../components/FlowPanel";
 import { Icon } from "../components/Icon";
 import { POLL } from "../components/OverviewContext";
 import { Splitter } from "../components/Splitter";
-import { Btn, Confirm, Dot, Field, FormSkeleton, LoadFailed, MessageBar, Txt } from "../components/ui";
+import { Btn, Cmd, CmdBar, Confirm, Dot, Field, FormSkeleton, LoadFailed, MessageBar, Txt } from "../components/ui";
 import { addNode, checkBody, checkFlow, checkLabel, connect, defBody, lastStep, MAX_NODES, MAX_TEXT, needsYou, runState, template, TEMPLATES, waiting, type Template } from "../lib/flows";
 import { shortTime } from "../lib/format";
 import { flowPanelWidth } from "../lib/prefs";
@@ -26,7 +26,8 @@ const PanelSplitter = () => <Splitter store={flowPanelWidth} name="--fl-panel-w"
 
 export function Flows({ open }: { open: FlowOpen | null }) {
   const list = useApi<FlowList>("/api/flows", { ...POLL, keep: true });
-  const names = (useApi<AgentView[]>("/api/agents", POLL).data ?? []).map((a) => a.name);
+  const agents = useApi<AgentView[]>("/api/agents", POLL).data;
+  const names = (agents ?? []).map((a) => a.name);
   const narrow = useNarrow();
   const same = (o: FlowOpen) => open !== null && open.kind === o.kind && ("id" in open ? open.id : 0) === ("id" in o ? o.id : 0);
   const now = Date.now();
@@ -43,7 +44,7 @@ export function Flows({ open }: { open: FlowOpen | null }) {
         <h1>流程</h1>
         <span className="sp" />
         {!(narrow && open !== null) && (
-          <Btn primary={open === null} onClick={() => go({ page: "flows", open: { kind: "new" } })}>
+          <Btn primary onClick={() => go({ page: "flows", open: { kind: "new" } })}>
             <Icon name="add" />
             新增流程
           </Btn>
@@ -74,7 +75,7 @@ export function Flows({ open }: { open: FlowOpen | null }) {
             ))}
           </nav>
         )}
-        {open?.kind === "new" && <NewFlow agents={names} onSaved={list.reload} />}
+        {open?.kind === "new" && <NewFlow agents={agents === null ? null : names} onSaved={list.reload} />}
         {open?.kind === "flow" && <Saved key={open.id} id={open.id} agents={names} onChanged={list.reload} />}
         {open?.kind === "run" && <Run key={open.id} id={open.id} agents={names} />}
       </div>
@@ -84,18 +85,37 @@ export function Flows({ open }: { open: FlowOpen | null }) {
 
 // ---------------------------------------------------------------- 新增與修改
 
-function NewFlow({ agents, onSaved }: { agents: string[]; onSaved: () => void }) {
+function NewFlow({ agents, onSaved }: { /** null：還沒讀到 */ agents: string[] | null; onSaved: () => void }) {
   const [from, setFrom] = useState<Template | null>(null);
-  if (from === null) {
+  if (from === null || agents === null) {
     return (
-      <div className="fl-tpls">
-        {TEMPLATES.map((t) => (
-          <button key={t.key} type="button" className="fl-tpl" disabled={agents.length === 0} onClick={() => setFrom(t.key)}>
-            <strong>{t.name}</strong>
-            <span className="dim">{t.about}</span>
-          </button>
-        ))}
-        {agents.length === 0 && <p className="dim">先到設定新增 Agent</p>}
+      <div className="fl-main">
+        <div className="fl-bar">
+          <h2>選一個範本</h2>
+        </div>
+        {agents === null ? (
+          <FormSkeleton rows={4} />
+        ) : agents.length === 0 ? (
+          <div className="empty">
+            沒有設定好的 Agent
+            <span className="empty-act">
+              <a className="btn" href={href({ page: "agents" })}>
+                <Icon name="add" />
+                新增 Agent
+              </a>
+            </span>
+          </div>
+        ) : (
+          <div className="cards">
+            {TEMPLATES.map((t) => (
+              <button key={t.key} type="button" className="acard fl-tpl" onClick={() => setFrom(t.key)}>
+                <FlowThumb def={template(t.key, agents)} />
+                <strong>{t.name}</strong>
+                <span className="dim">{t.about}</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
     );
   }
@@ -157,23 +177,19 @@ function Editor({ from, agents, onSaved }: { from: Source; agents: string[]; onS
       onCloseError={() => act.setError(null)}
       notice={act.notice}
       title={<h2>{name.trim() === "" ? "未命名" : clean(name)}</h2>}
+      commands={
+        first.id !== null && (
+          <>
+            <Cmd icon="play" label="執行" disabled={dirty} onClick={() => setStarting(true)} />
+            <Cmd icon="x" label="刪除流程" danger disabled={act.busy} onClick={() => setRemoving(true)} />
+          </>
+        )
+      }
+      hint={dirty && first.id !== null ? "有未儲存的變更" : null}
       buttons={
-        <>
-          <Btn primary={dirty} paused={act.busy} disabled={!dirty || problem !== null || nameError !== null} onClick={() => void save()}>
-            儲存
-          </Btn>
-          {first.id !== null && (
-            <>
-              <Btn primary={!dirty} disabled={dirty} title={dirty ? "先儲存" : undefined} onClick={() => setStarting(true)}>
-                <Icon name="play" size={14} />
-                執行
-              </Btn>
-              <Btn paused={act.busy} onClick={() => setRemoving(true)}>
-                刪除
-              </Btn>
-            </>
-          )}
-        </>
+        <Btn primary paused={act.busy} disabled={!dirty || problem !== null || nameError !== null} onClick={() => void save()}>
+          儲存流程
+        </Btn>
       }
     >
       {starting && first.id !== null && <StartDialog id={first.id} name={first.name} onClose={() => setStarting(false)} />}
@@ -198,7 +214,7 @@ function Editor({ from, agents, onSaved }: { from: Source; agents: string[]; onS
 }
 
 /** 畫布與右側的面板：修改存起來的流程，或一次執行的流程 */
-function Workbench({ def, onChange, agents, settings, locked, problem, title, buttons, error, onCloseError, notice, children }: { def: FlowDef; onChange: (d: FlowDef) => void; agents: string[]; settings: React.ReactNode; locked?: (node: string) => boolean; problem: ReturnType<typeof checkFlow>; title: React.ReactNode; buttons: React.ReactNode; error: string | null; onCloseError: () => void; notice?: string | null; children?: React.ReactNode }) {
+function Workbench({ def, onChange, agents, settings, locked, problem, title, commands, hint = null, buttons, error, onCloseError, notice, children }: { def: FlowDef; onChange: (d: FlowDef) => void; agents: string[]; settings: React.ReactNode; locked?: (node: string) => boolean; problem: ReturnType<typeof checkFlow>; title: React.ReactNode; /** 儲存以外的動作 */ commands?: React.ReactNode; hint?: string | null; buttons: React.ReactNode; error: string | null; onCloseError: () => void; notice?: string | null; children?: React.ReactNode }) {
   const [picked, setPicked] = useState<Picked>(null);
   const node = picked !== null && "node" in picked ? def.nodes.find((n) => n.id === picked.node) : undefined;
   const bad = problem && def.nodes.find((n) => n.id === problem.node);
@@ -207,19 +223,22 @@ function Workbench({ def, onChange, agents, settings, locked, problem, title, bu
       <div className="fl-bar">
         {title}
         <span className="sp" />
-        <Btn
+        {hint !== null && <span className="c-warn ag-dirty">{hint}</span>}
+        {buttons}
+      </div>
+      <CmdBar>
+        <Cmd
+          icon="add"
+          label="新增步驟"
           disabled={def.nodes.length >= MAX_NODES}
           onClick={() => {
             const next = addNode(def, agents.slice(0, 1), node?.id ?? null);
             onChange(next.def);
             setPicked({ node: next.id });
           }}
-        >
-          <Icon name="add" />
-          新增步驟
-        </Btn>
-        {buttons}
-      </div>
+        />
+        {commands}
+      </CmdBar>
       <MessageBar error={error} notice={notice} onClose={error ? onCloseError : undefined} />
       {problem && (
         <p className="fl-problem" role="status">
@@ -308,20 +327,13 @@ function Run({ id, agents }: { id: number; agents: string[] }) {
       <div className="fl-bar">
         <h2>{clean(data.run.name)}</h2>
         <Dot tone={state.tone}>{state.label}</Dot>
-        <span className="sp" />
-        {!over && <Btn onClick={() => setEditing(true)}>修改這次的流程</Btn>}
-        {data.run.status === "stopped" ? (
-          <Btn primary paused={act.busy} onClick={() => void send({ action: "resume" })}>
-            繼續
-          </Btn>
-        ) : (
-          !over && (
-            <Btn paused={act.busy} onClick={() => void send({ action: "stop" })}>
-              停止
-            </Btn>
-          )
-        )}
       </div>
+      {!over && (
+        <CmdBar>
+          {data.run.status === "stopped" ? <Cmd icon="play" label="繼續" disabled={act.busy} onClick={() => void send({ action: "resume" })} /> : <Cmd icon="x" label="停止" danger disabled={act.busy} onClick={() => void send({ action: "stop" })} />}
+          <Cmd icon="edit" label="修改這次的流程" onClick={() => setEditing(true)} />
+        </CmdBar>
+      )}
       <MessageBar error={act.error ?? error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       <div className="fl-work">
         <FlowCanvas def={data.def} run={data} picked={picked} onPick={setPicked} />

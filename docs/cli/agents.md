@@ -70,7 +70,7 @@ uran agent main --remote -- --capacity 8 --permission-mode plan
 
 #### 在 WebUI 開啟
 
-Agent 頁「模式」的「遠端控制」打開後，由 core daemon 執行 server，不必留著終端機。設定、Tool 權限與帳號的規則同 `--remote`，參數固定為預設 (4 個 session)。
+Agent 頁「模式」或對話標題列的「遠端控制」打開後，由 core daemon 執行 server，不必留著終端機。設定、Tool 權限與帳號的規則同 `--remote`，參數固定為預設 (4 個 session)。
 
 第一次要在終端機完成兩件事，畫面會顯示要執行的指令：
 
@@ -89,7 +89,8 @@ Agent 頁「模式」的「遠端控制」打開後，由 core daemon 執行 ser
 | 改名、刪除 Agent | 先關閉遠端控制 |
 
 - 開著時容器不因閒置停止，Mac 不閒置休眠 ([工作中不休眠](../configuration.md#工作中不休眠)可關閉)
-- 「最近的對話」只列這次 daemon 啟動後的遠端對話，標題是第一則訊息
+- [`agent.remote_control`](../configuration.md#agent) 是所有 Agent 的總開關：關閉時 `--remote` 也拒絕
+- 「最近的對話」只列這次 daemon 啟動後的遠端對話，標題是第一則訊息，點了看[內容](../web/chats.md#遠端控制的對話)
 - core daemon 要執行中 (`uran start`)
 
 ### 改名

@@ -1412,6 +1412,13 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::EnvironmentsList(_) => super::web_agents::environments_list(ctx, mask),
         Op::EnvironmentsSave(a) => super::web_agents::environment_save(ctx, mask, actor, a),
         Op::EnvironmentsDelete(a) => super::web_agents::environment_delete(ctx, actor, a.name.as_str()),
+        Op::AgentsRemoteChat(a) => to_value(super::remote::log(
+            ctx,
+            &Store::open(&ctx.home).map_err(internal)?,
+            mask,
+            a.name.as_str(),
+            &a.id,
+        )?),
         Op::AgentsDelete(a) => super::web_agents::agent_delete(ctx, actor, a.name.as_str()),
         Op::EnvironmentsRename(a) => super::web_agents::environment_rename(ctx, actor, a),
         Op::AgentsRename(a) => super::web_agents::agent_rename(ctx, actor, a),
@@ -5164,7 +5171,7 @@ mod tests {
         assert!(
             !std::fs::read_to_string(c.home.path("settings.toml"))
                 .unwrap()
-                .contains("remote")
+                .contains("remote = ")
         );
     }
 

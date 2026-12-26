@@ -183,23 +183,27 @@ test("Environment：設定裡的獨立頁面、每個 Environment 的卡片；�
   await expect(bar.getByRole("button")).toHaveText(["重新整理"]);
   await expect(form.getByRole("button").last()).toHaveText("儲存環境設定");
   const formBox = (await form.boundingBox())!;
-  const boxBox = (await form.getByRole("region", { name: "容器" }).boundingBox())!;
+  const boxBox = (await form.getByRole("region", { name: "網域" }).boundingBox())!;
   const saveBox = (await saveEnv.boundingBox())!;
   expect(saveBox.y).toBeGreaterThanOrEqual(boxBox.y + boxBox.height);
-  expect(saveBox.y).toBeLessThan((await page.getByRole("region", { name: "Claude 設定" }).boundingBox())!.y);
+  // 一次只顯示一個區塊
+  await expect(page.getByRole("region", { name: "Claude 設定" })).toBeHidden();
   expect(Math.abs(formBox.x + formBox.width - (saveBox.x + saveBox.width))).toBeLessThan(2);
   // 沒有修改時停用；改回原值也停用
   await expect(saveEnv).toBeDisabled();
+  await page.getByRole("navigation", { name: "環境的區塊" }).getByRole("link", { name: "容器", exact: true }).click();
   await form.getByLabel("閒置多久停止 (分鐘，5–1440)").fill("31");
   await expect(saveEnv).toBeEnabled();
   await form.getByLabel("閒置多久停止 (分鐘，5–1440)").fill("30");
   await expect(saveEnv).toBeDisabled();
+  await page.getByRole("navigation", { name: "環境的區塊" }).getByRole("link", { name: "網域", exact: true }).click();
   await choose(page, "網域與全域白名單", "全域加上自己的");
   await expect(saveEnv).toBeEnabled();
   await form.getByRole("textbox", { name: "網域", exact: true }).fill("evil.test");
   await saveEnv.click();
   await expect(page.locator("#toasts").getByRole("alert")).toContainText("evil.test is not allowed");
   await form.getByRole("textbox", { name: "網域", exact: true }).fill("docs.example.com\nregistry.example.com");
+  await page.getByRole("navigation", { name: "環境的區塊" }).getByRole("link", { name: "容器", exact: true }).click();
   await form.getByLabel("閒置多久停止 (分鐘，5–1440)").fill("3");
   await saveEnv.click();
   await expect(form).toContainText("5 到 1440 分鐘");
@@ -221,19 +225,21 @@ test("Environment：設定裡的獨立頁面、每個 Environment 的卡片；�
     idle_minutes: 60,
   });
   await expect(page.locator("#toasts").getByRole("status")).toHaveText("已儲存 default");
-  await expect(page).toHaveURL(/#\/environments\/default$/);
+  await expect(page).toHaveURL(/#\/environments\/default\?section=container$/);
   // 儲存後重新讀取，回到停用
   await expect(saveEnv).toBeDisabled();
   // 瀏覽器的上一頁回到清單
-  await page.goBack();
-  await expect(page).toHaveURL(/#\/environments$/);
+  await expect(async () => {
+    await page.goBack();
+    await expect(page).toHaveURL(/#\/environments$/, { timeout: 500 });
+  }).toPass();
   await expect(def).toContainText("全域加上自己的 · 5 個");
   await expect(def).toContainText("閒置 60 分鐘停止");
   // 有 Agent 使用時不能刪除 (直接開網址)
   await page.goto("/#/environments/web");
   await expect(bar.getByRole("button", { name: "刪除環境" })).toBeDisabled();
-  await expect(form.locator(".env-agents")).toContainText("使用中的 Agent");
-  await expect(form.getByRole("link", { name: "reviewer" })).toHaveAttribute("href", "#/agents/reviewer");
+  await expect(page.locator(".detail .env-agents")).toContainText("使用中的 Agent");
+  await expect(page.locator(".detail .env-agents").getByRole("link", { name: "reviewer" })).toHaveAttribute("href", "#/agents/reviewer");
   // 新增 (整頁)
   await page.goto("/#/environments");
   await bar.getByRole("button", { name: "新增環境" }).click();
@@ -1357,7 +1363,7 @@ test("Agent 改完設定：只開「核准通知」也發，點了開啟要檢�
   await page.goto("/#/environments");
   await expect(page.getByRole("region", { name: "環境 web" }).getByRole("link", { name: "Claude 設定待檢視" })).toBeVisible();
   await page.evaluate(() => (window as unknown as { __made: Made[] }).__made[1]!.onclick());
-  await expect(page).toHaveURL(/#\/environments\/web$/);
+  await expect(page).toHaveURL(/#\/environments\/web\?section=claude$/);
 
   await page.getByRole("button", { name: /^待處理/ }).click();
   await expect(page.getByText("1 個環境的 Claude 設定改好了，等你檢視")).toBeVisible();
@@ -1473,7 +1479,7 @@ test("Agent 通知：收合的不算看過，看過的收合後仍算；頁面�
   const first = page.waitForResponse((r) => r.url().endsWith("/api/notices"));
   await page.reload();
   await first;
-  await page.goto("/#/environments/web");
+  await page.goto("/#/environments/web?section=claude");
   await page.getByRole("textbox", { name: "環境的 CLAUDE.md" }).fill("# 草稿");
   await page.request.get(`/__e2e/advance?ms=${31 * 60_000}`);
   await page.getByRole("button", { name: "儲存 CLAUDE.md" }).click({ timeout: 2_000 }).catch(() => undefined);

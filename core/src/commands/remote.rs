@@ -12,12 +12,13 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use uran_web_proto::agents::{RemoteChat, RemoteView, remote_url_byte, remote_url_ok};
+use uran_web_proto::agents::{RemoteChat, RemoteLog, RemoteView, remote_url_byte, remote_url_ok};
+use uran_web_proto::chats::{ChatEvent, ChatId, MAX_EVENTS};
 
 use super::{Context, agent, services};
 use crate::config::Config;
 use crate::error::{Error, Result};
-use crate::tasks::Store;
+use crate::tasks::{Store, chats};
 use crate::{home, sanitize, time, transcript};
 
 /// 多久檢查一次
@@ -79,6 +80,16 @@ pub(super) fn uses(env: &str) -> bool {
     status().values().any(|s| s.environment == env)
 }
 
+/// 總開關關閉時的狀態
+pub(super) fn switched_off() -> RemoteView {
+    RemoteView {
+        state: "disabled".into(),
+        message: None,
+        url: None,
+        chats: Vec::new(),
+    }
+}
+
 /// WebUI 的狀態與最近的遠端對話。標題與網址來自容器，不可信：遮蔽、檢查格式，只供顯示
 pub(super) fn view(ctx: &Context, store: &Store, mask: &super::web::Masker, agent: &str) -> RemoteView {
     let Some(s) = status().get(agent).cloned() else {
@@ -98,11 +109,106 @@ pub(super) fn view(ctx: &Context, store: &Store, mask: &super::web::Masker, agen
         chats: chats
             .into_iter()
             .map(|(id, last_ms)| RemoteChat {
+                id: ChatId::parse(&id).ok(),
                 title: mask.field(&transcript::first_prompt(&claude, &id).unwrap_or_default()),
                 last_ms,
             })
             .collect(),
     }
+}
+
+/// 一段遠端對話的內容最多幾個事件 (整個回覆另以 [`LOG_BYTES`] 限制)
+const LOG_EVENTS: usize = 5 * MAX_EVENTS;
+const LOG_BYTES: usize = 700 * 1024;
+
+/// 一段遠端對話的內容 (唯讀)：由 agent 容器裡的 session 紀錄讀出，不可信，遮蔽後只供顯示。
+/// 只讀 [`view`] 列得出來的對話：別的 session id 一律拒絕
+pub(super) fn log(
+    ctx: &Context,
+    store: &Store,
+    mask: &super::web::Masker,
+    agent: &str,
+    id: &ChatId,
+) -> std::result::Result<RemoteLog, String> {
+    let ids = status().get(agent).map(|s| s.ids.clone()).unwrap_or_default();
+    let chats = store
+        .claude_sessions_of(agent, &ids, MAX_CHATS)
+        .map_err(|e| mask.field(&e.0))?;
+    let Some((_, last_ms)) = chats.into_iter().find(|(c, _)| c == id.as_str()) else {
+        return Err("no such remote conversation".into());
+    };
+    let claude = agent::agent_claude_path(&ctx.home);
+    let (lines, cut) = transcript::tail_lines(&claude, id.as_str())
+        .map_err(|e| mask.field(&e.0))?
+        .ok_or("the conversation is no longer on this machine")?;
+    let (events, dropped) = log_events(&lines, &|s| mask.editable(s));
+    Ok(RemoteLog {
+        title: mask.field(&transcript::first_prompt(&claude, id.as_str()).unwrap_or_default()),
+        last_ms,
+        events,
+        truncated: cut || dropped,
+    })
+}
+
+/// session 紀錄 → 對話的事件 (同 [`chats::parse_line`]，另外加上使用者的文字)，只留放得下的最後幾個
+fn log_events(lines: &[serde_json::Value], mask: &dyn Fn(&str) -> String) -> (Vec<ChatEvent>, bool) {
+    let mut out: VecDeque<ChatEvent> = VecDeque::new();
+    let (mut bytes, mut dropped) = (0, false);
+    // 新的在前：放滿就停，不必處理更舊的
+    'lines: for v in lines.iter().rev() {
+        let ts = v
+            .get("timestamp")
+            .and_then(serde_json::Value::as_str)
+            .and_then(time::parse_rfc3339)
+            .unwrap_or(0);
+        let mut events: Vec<ChatEvent> = user_text(v)
+            .map(|t| {
+                let (text, truncated) = chats::clean(&t, mask);
+                ChatEvent {
+                    truncated,
+                    ..chats::event("user", Some(text))
+                }
+            })
+            .into_iter()
+            .collect();
+        events.extend(chats::parse_line(&v.to_string(), mask).unwrap_or_default());
+        for mut e in events.into_iter().rev().filter(|e| e.kind != "turn_end") {
+            e.ts_ms = ts;
+            e.turn = 1;
+            bytes += serde_json::to_string(&e).map_or(0, |s| s.len());
+            if out.len() >= LOG_EVENTS || bytes > LOG_BYTES {
+                dropped = true;
+                break 'lines;
+            }
+            out.push_front(e);
+        }
+    }
+    for (e, seq) in out.iter_mut().zip(1..) {
+        e.seq = seq;
+    }
+    (out.into(), dropped)
+}
+
+/// 使用者說的文字；Claude Code 自己加的 (`<` 開頭的標籤) 與只有 tool 結果的為 `None`
+fn user_text(v: &serde_json::Value) -> Option<String> {
+    use serde_json::Value;
+    // 壓縮後的摘要也記成使用者的訊息
+    if v.get("type")?.as_str()? != "user" || v.get("isCompactSummary") == Some(&Value::Bool(true)) {
+        return None;
+    }
+    let text = match v.pointer("/message/content")? {
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a
+            .iter()
+            .filter(|c| c.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|c| c.get("text")?.as_str())
+            .filter(|t| !t.trim_start().starts_with('<'))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => return None,
+    };
+    let text = text.trim();
+    (!text.is_empty() && !text.starts_with('<')).then(|| text.to_string())
 }
 
 /// 執行中的 server
@@ -303,7 +409,9 @@ struct Launch<'a> {
 }
 
 fn tick(ctx: &Context, slots: &mut BTreeMap<String, Slot>, launch: &Launch<'_>) {
-    let on = |name: &str| ctx.cfg.agents.get(name).is_some_and(|a| a.remote);
+    // 總開關 (`agent.remote_control`) 關閉時全部停止
+    let allowed = ctx.cfg.agent.remote_control;
+    let on = |name: &str| allowed && ctx.cfg.agents.get(name).is_some_and(|a| a.remote);
     // 先停止關掉的：啟動別的 Agent 可能要等容器
     slots.retain(|name, slot| {
         if !on(name) {
@@ -314,7 +422,10 @@ fn tick(ctx: &Context, slots: &mut BTreeMap<String, Slot>, launch: &Launch<'_>) 
         }
         on(name)
     });
-    for (name, a) in ctx.cfg.agents.iter().filter(|(_, a)| a.remote) {
+    if !allowed {
+        agent::stop_remote_servers(ctx);
+    }
+    for (name, a) in ctx.cfg.agents.iter().filter(|(name, _)| on(name)) {
         let slot = slots.entry(name.clone()).or_default();
         if slot.state.is_empty() {
             slot.set("starting", None);
@@ -862,6 +973,129 @@ mod tests {
         assert_eq!(slots["busy"].ids.len(), 2, "earlier chats stay listed");
         finish(&ctx, "busy", slots.remove("busy").unwrap().server.unwrap());
         assert!(agent::live_session_list(&ctx.path(home::STATE)).is_empty());
+    }
+
+    /// 總開關關閉：執行中的 server 停止、不再啟動；各 Agent 自己的設定保留，重新開啟後恢復
+    #[test]
+    fn the_main_switch_stops_every_server() {
+        let (_t, mut ctx) = setup("all");
+        let mut slots = BTreeMap::new();
+        let start = fake("exec sleep 60");
+        run(&ctx, &mut slots, &start);
+        assert!(slots["all"].server.is_some() && uses("default"));
+        // 另一個終端機的 `uran agent --remote` (持有紀錄的鎖)：總開關開著時不碰，關閉時也停止
+        let (terminal, home_state) = (agent::new_session_id(), ctx.path(home::STATE));
+        let record = agent::record_remote_server(&home_state, &terminal, "default", "all").unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(30);
+        let file = home_state.join("remote").join(&terminal);
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let asked = || agent::TEST_STOPS.with_borrow(|x| x.contains(&terminal));
+        run(&ctx, &mut slots, &start);
+        assert!(!asked());
+        ctx.cfg.agent.remote_control = false;
+        run(&ctx, &mut slots, &start);
+        assert!(slots.is_empty() && state("all").is_none() && !uses("default"));
+        assert!(asked());
+        assert!(record.stop(&ctx, "default", &terminal));
+        assert!(agent::remote_servers(&home_state).unwrap().is_empty());
+        ctx.cfg.agent.remote_control = true;
+        run(&ctx, &mut slots, &start);
+        finish(&ctx, "all", slots.remove("all").unwrap().server.unwrap());
+    }
+
+    /// 遠端對話的內容：只能看列得出來的，秘密遮蔽，不跟隨 symlink，subagent 與 Claude Code 自己加的不列
+    #[test]
+    fn only_listed_remote_chats_can_be_read() {
+        let (_t, ctx) = setup("logs");
+        let mut slots = BTreeMap::new();
+        run(&ctx, &mut slots, &fake("exec sleep 60"));
+        let server = slots["logs"].server.as_ref().unwrap().id.clone();
+        let store = Store::open(&ctx.home).unwrap();
+        let claude = "11111111-2222-4333-8444-555555555555";
+        let local = "22222222-2222-4333-8444-555555555555";
+        let used = |session: &str, claude: &str| {
+            let ev = UsageEvent {
+                kind: "tool".into(),
+                tool: Some("Bash".into()),
+                claude_session: Some(claude.into()),
+                ..Default::default()
+            };
+            assert!(store.usage_add("logs", session, &ev).unwrap());
+        };
+        used(&server, claude);
+        // 終端機的 session：有紀錄，但不是遠端對話
+        used(&agent::new_session_id(), local);
+        let dir = agent::agent_claude_path(&ctx.home).join("projects/-workspace-logs");
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = "2026-12-17T14:00:01Z";
+        let lines = [
+            serde_json::json!({"type": "user", "isMeta": true, "message": {"content": "meta"}}),
+            serde_json::json!({"type": "user", "message": {"content": "<command-name>/x</command-name>"}}),
+            serde_json::json!({"type": "user", "timestamp": at, "message": {"content": "fix hunter2secret"}}),
+            serde_json::json!({"type": "user", "isCompactSummary": true, "message": {"content": "continued summary"}}),
+            serde_json::json!({"type": "assistant", "isSidechain": true, "message": {"content": [{"type": "text", "text": "sub"}]}}),
+            serde_json::json!({"type": "assistant", "message": {"content": [
+                {"type": "thinking", "thinking": "hidden"},
+                {"type": "text", "text": "using hunter2secret\u{202e}"},
+                {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "echo hunter2secret"}}]}}),
+            serde_json::json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "hunter2secret"}]}}),
+        ];
+        let text = lines.iter().map(|l| format!("{l}\n")).collect::<String>() + "not json\n";
+        for id in [claude, local] {
+            std::fs::write(dir.join(format!("{id}.jsonl")), &text).unwrap();
+        }
+        let mask = crate::commands::web::Masker::new(&["hunter2secret".to_string()]);
+        let read = |agent: &str, id: &str| log(&ctx, &store, &mask, agent, &ChatId::parse(id).unwrap());
+        let got = read("logs", claude).unwrap();
+        let kinds: Vec<_> = got.events.iter().map(|e| (e.seq, e.kind.as_str())).collect();
+        assert_eq!(kinds, [(1, "user"), (2, "text"), (3, "tool_use"), (4, "tool_result")]);
+        assert_eq!(got.events[0].ts_ms, 1_797_516_001_000);
+        assert!(!got.truncated && got.title.starts_with("fix "));
+        let json = serde_json::to_string(&got).unwrap();
+        for hidden in [
+            "hunter2",
+            "\u{202e}",
+            "hidden",
+            "meta",
+            "continued",
+            "command-name",
+            "\"sub\"",
+        ] {
+            assert!(!json.contains(hidden), "{hidden}");
+        }
+        // 別的 session、別的 Agent、沒開遠端控制的 Agent
+        assert!(read("logs", local).is_err());
+        assert!(read("other", claude).is_err());
+        assert!(read("logs", "33333333-2222-4333-8444-555555555555").is_err());
+        // agent 把紀錄換成 symlink：不跟隨
+        let file = dir.join(format!("{claude}.jsonl"));
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(dir.join(format!("{local}.jsonl")), &file).unwrap();
+        assert!(read("logs", claude).is_err());
+        std::fs::remove_file(&file).unwrap();
+        assert!(read("logs", claude).unwrap_err().contains("no longer"));
+        // 太長：只留放得進一行回覆的最後幾個
+        let big = |i: usize| {
+            let text = format!("{i} {}", "x".repeat(60 * 1024));
+            format!(
+                "{}\n",
+                serde_json::json!({"type": "user", "message": {"content": text}})
+            )
+        };
+        std::fs::write(&file, (0..200).map(big).collect::<String>()).unwrap();
+        let got = read("logs", claude).unwrap();
+        assert!(got.truncated && got.events[0].seq == 1);
+        assert!(got.events.last().unwrap().text.as_ref().unwrap().starts_with("199 "));
+        assert!(serde_json::to_string(&got).unwrap().len() < uran_web_proto::wire::MAX_LINE);
+        finish(&ctx, "logs", slots.remove("logs").unwrap().server.unwrap());
+        // 關掉之後就看不到了
+        status().remove("logs");
+        assert!(read("logs", claude).is_err());
     }
 
     #[test]

@@ -201,8 +201,8 @@ export type Item =
   /** 系統說明 (例如 Thread 的指示來源) */
   | { kind: "notice"; seq: number; text: string }
   | { kind: "text"; seq: number; text: string; truncated: boolean }
-  /** startedMs：呼叫的時間 (結果單獨出現時為 null) */
-  | { kind: "tool"; seq: number; tool: string; input: string; inputTruncated: boolean; summary: string; result: ToolResult | null; startedMs: number | null }
+  /** startedMs：呼叫的時間 (結果單獨出現時為 null)；endedMs：有結果的時間 */
+  | { kind: "tool"; seq: number; tool: string; input: string; inputTruncated: boolean; summary: string; result: ToolResult | null; startedMs: number | null; endedMs?: number }
   /** 權限詢問：allow 為 null 時還沒有回答 (或回合已結束)；text 為逾時等原因 */
   | { kind: "permit"; seq: number; tool: string; input: string; truncated: boolean; allow: boolean | null; answeredMs: number | null; reason: string; /** 詢問的 id (之前記錄的事件沒有) */ rid?: string; /** 沒有詢問、依先前的允許自動允許的規則 */ auto?: string; /** 代你回答的主對話的 Agent */ by?: string }
   | { kind: "end"; seq: number; text: string; error: boolean; truncated: boolean; durationMs: number | null; tokens: { input: number; output: number } | null }
@@ -325,6 +325,8 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
             break;
           }
         }
+        // 只有建議的回答，沒有文字
+        if (text === "" && (e.replies?.length ?? 0) > 0) break;
         if (r !== null && user !== undefined) {
           user.reaction = r.reaction;
           if (r.rest !== "") out.push({ kind: "text", seq: e.seq, text: r.rest, truncated: false });
@@ -340,7 +342,7 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
       case "tool_result": {
         const result = { text: cleaned(e).text, error: e.error === true, truncated: e.truncated === true };
         const i = openTools.findIndex((t) => t.turn === e.turn && t.id === e.tool_use_id);
-        if (i >= 0) openTools.splice(i, 1)[0]!.item.result = result;
+        if (i >= 0) Object.assign(openTools.splice(i, 1)[0]!.item, { result, endedMs: e.ts_ms });
         else out.push({ kind: "tool", seq: e.seq, tool: "", input: "", inputTruncated: false, summary: "", result, startedMs: null });
         const images = visibleImages(e.images);
         if (images.length > 0) out.push({ kind: "images", seq: e.seq, images });
@@ -376,6 +378,30 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
     }
   }
   return out;
+}
+
+/** tool 的執行時間 (毫秒；含等你回答權限詢問的時間)；還沒有結果或不知道時為 null */
+export function tookMs(it: Item): number | null {
+  if (it.kind !== "tool" || it.startedMs === null || it.endedMs === undefined || it.endedMs < it.startedMs) return null;
+  return it.endedMs - it.startedMs;
+}
+
+/** 幾個 tool 合計的時間：同時執行的不重複算；都不知道時為 null */
+export function tookTotal(items: readonly Item[]): number | null {
+  const spans = items.flatMap((it) => (it.kind === "tool" && tookMs(it) !== null ? [[it.startedMs!, it.endedMs!] as const] : [])).sort((a, b) => a[0] - b[0]);
+  if (spans.length === 0) return null;
+  let [total, until] = [0, -Infinity];
+  for (const [from, to] of spans) {
+    total += Math.max(0, to - Math.max(from, until));
+    until = Math.max(until, to);
+  }
+  return total;
+}
+
+/** Agent 附在最後一則回覆的建議回答；之後還有別的內容 (你的下一句、tool) 時沒有 */
+export function suggestedReplies(events: readonly ChatEvent[]): string[] {
+  const last = events.filter((e) => e.kind !== "turn_end").at(-1);
+  return last?.kind === "text" ? (last.replies ?? []).map(clean).filter((r) => r.trim() !== "") : [];
 }
 
 /** 執行中的 tool：最後一項是還沒有結果的呼叫時，回名稱與開始時間 (回合進行中才有意義) */

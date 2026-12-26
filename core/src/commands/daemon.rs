@@ -8131,13 +8131,14 @@ fn stamped_settings(cfg: &crate::config::Config) -> Result<Vec<u8>> {
     buf.push(0);
     buf.extend_from_slice(super::agent::workspace_path(cfg)?.as_os_str().as_encoded_bytes());
     buf.push(0);
-    // web.chat_minutes、web.background_minutes、web.chat_images 在每個回合開始時讀取，web.self_wakes 在設定喚醒時讀取、web.watch_wakes_per_day 在喚醒前讀取，不需要重啟 daemon：不列入
+    // web.chat_minutes、web.background_minutes、web.chat_images、web.suggest_replies 在每個回合開始時讀取，web.self_wakes 在設定喚醒時讀取、web.watch_wakes_per_day 在喚醒前讀取，不需要重啟 daemon：不列入
     let web = crate::config::WebConfig {
         chat_minutes: crate::config::DEFAULT_CHAT_MINUTES,
         background_minutes: crate::config::DEFAULT_BACKGROUND_MINUTES,
         self_wakes: crate::config::DEFAULT_SELF_WAKES,
         watch_wakes_per_day: crate::config::DEFAULT_WATCH_WAKES,
         chat_images: true,
+        suggest_replies: true,
         ..cfg.web.clone()
     };
     buf.extend_from_slice(toml::to_string(&web).map_err(|e| Error::new(e.to_string()))?.as_bytes());
@@ -18487,6 +18488,7 @@ mod tests {
         chat.web.self_wakes = 50;
         chat.web.watch_wakes_per_day = 50;
         chat.web.chat_images = false;
+        chat.web.suggest_replies = false;
         assert!(!start_needed(&ctx.home, &chat), "these are read when they are used");
         // agent 容器的 compose 變數 (daemon 的 Auto、WebUI 以啟動時的值重建容器) 與 db 的開關
         for (what, f) in [
@@ -18514,6 +18516,12 @@ mod tests {
         assert!(
             !start_needed(&ctx.home, &sleep),
             "agent.prevent_sleep is read every 10 s"
+        );
+        let mut remote = cfg.clone();
+        remote.agent.remote_control = !remote.agent.remote_control;
+        assert!(
+            !start_needed(&ctx.home, &remote),
+            "agent.remote_control is read every 5 s"
         );
         std::fs::create_dir_all(ctx.path("secrets")).unwrap();
         crate::secrets::set(&ctx.home, "gitlab-bot-token", "glpat-x").unwrap();

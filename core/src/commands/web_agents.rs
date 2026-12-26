@@ -126,9 +126,10 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
                     .unwrap_or_default(),
                 thread_depth: entry.map_or(1, |a| a.thread_depth),
                 effort: entry.and_then(|a| a.effort.clone()),
-                remote: entry
-                    .filter(|a| a.remote)
-                    .map(|_| super::remote::view(ctx, store, mask, name)),
+                remote: entry.filter(|a| a.remote).map(|_| match cfg.agent.remote_control {
+                    true => super::remote::view(ctx, store, mask, name),
+                    false => super::remote::switched_off(),
+                }),
             }
         })
         .collect();

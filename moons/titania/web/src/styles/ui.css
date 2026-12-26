@@ -1795,34 +1795,6 @@ div.empty {
   min-width: 10px;
 }
 
-/* 頁內的區段導覽 (Agent 頁、Environment 頁、設定 GitLab) */
-.secnav {
-  position: sticky;
-  top: 0;
-  z-index: 3;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 6px 0;
-  background: var(--bg);
-}
-
-.secnav-b {
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface);
-  color: var(--fg);
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.secnav-b:hover {
-  background: var(--hover);
-}
-
 [tabindex="-1"]:focus {
   outline: none;
 }

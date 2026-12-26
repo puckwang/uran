@@ -144,6 +144,10 @@ export const FORMS: Record<FormSection, Group[]> = {
       ],
     },
     {
+      title: "遠端控制",
+      rows: [{ key: "agent.remote_control", label: "允許遠端控制", kind: BOOL }],
+    },
+    {
       title: "電源",
       rows: [{ key: "agent.prevent_sleep", label: "工作中不休眠 (macOS)", kind: BOOL }],
     },
@@ -354,6 +358,7 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "web.self_wakes", label: "Agent 連續自己喚醒的次數", kind: INT },
         { key: "web.watch_wakes_per_day", label: "MR 變動每日喚醒上限", kind: INT },
         { key: "web.chat_images", label: "保存對話中的圖片", kind: BOOL },
+        { key: "web.suggest_replies", label: "建議回答", kind: BOOL },
       ],
     },
   ],
@@ -376,6 +381,7 @@ export const HELP: Record<string, string> = {
   "agent.decoys": "在執行中的環境放假的憑證檔。有程式碰到就停止整個環境並通知你，解除後才能再啟動。",
   "agent.decoy_locations": "預設全部。\n系統目錄：/opt/backup、/srv/deploy、/var/backups。\nagent home：~/.ssh 的私鑰與 ~/.kube/config。所有環境共用，碰到時執行中的環境全部停止。\n/root：提權後才讀得到。",
   "agent.prevent_sleep": "Agent 執行時 Mac 不會閒置休眠，用電池時也一樣；結束約 2 分鐘後恢復。預設開啟。\n終端機開著 session 時，約 30 分鐘沒有動作才恢復。\n螢幕照常關閉；闔上筆電仍會休眠。",
+  "agent.remote_control": "所有 Agent 的總開關。開啟時，各 Agent 可以在對話標題列或 Agent 頁自己開關。預設開啟。\n關閉後，連著的 (含終端機的 `--remote`) 幾秒內中斷；各 Agent 原本的開關會保留。",
   "agent.telemetry": "把 Claude Code 的使用統計傳給 Anthropic。預設關閉。\n關閉時不能用 Anthropic 分批開放的功能 (例如 Advisor)。下一個 session 生效。",
   "gitlab.enabled": "讓 uran 連到 GitLab。預設關閉；還要設定 bot token。",
   "gitlab.url": "格式 https://host[:port]。儲存後要在終端機確認。",
@@ -471,6 +477,7 @@ export const HELP: Record<string, string> = {
   "web.chat_minutes": "一個回合最多跑多久，1 到 1440 分鐘。預設 300。\n時間到就停止，你送下一句會接著做。等你回答的時間不算，最多扣同樣的長度；逾時沒回答的照算。下一個回合生效。",
   "web.background_minutes": "回合已回答完，但背景指令還沒結束時，再等多久就停止並通知，0 到 1440 分鐘。預設 10；0 為不停止。\n以 uran-bg 啟動的程式不受影響。下一個回合生效。",
   "web.chat_images": "保存 Agent 讀到的圖片 (例如截圖)，在對話中顯示。預設開啟。\n圖片裡的秘密不會遮蔽。圖片存在 ~/.uran/state/chats，對話刪除時一併刪除。下一個回合生效。",
+  "web.suggest_replies": "Agent 在回覆後附上最多三個你可能的回答，點了會填進輸入框。預設開啟。\n每次回覆會多用一點 token。Thread、流程與任務的對話沒有。下一個回合生效。",
 };
 
 type Risk = readonly [when: (v: string | boolean) => boolean, text: string];

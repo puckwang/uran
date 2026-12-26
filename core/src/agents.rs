@@ -640,10 +640,10 @@ pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeM
             )));
         }
         if let Some(i) = &a.icon
-            && !uran_web_proto::agents::AGENT_ICONS.contains(&i.as_str())
+            && !uran_web_proto::agents::agent_icon_ok(i)
         {
             return Err(Error::new(format!(
-                "agents.{name}.icon must be one of {}",
+                "agents.{name}.icon must be one of {} or an emoji listed on the agent page",
                 uran_web_proto::agents::AGENT_ICONS.join(", ")
             )));
         }

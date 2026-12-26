@@ -1315,6 +1315,13 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                 Err(e) => core_error(e),
             }
         }
+        Route::AgentRemoteChat => {
+            let args: ag::RemoteChatRead = try_parse!(query_args(
+                json!({"name": "x", "id": "00000000-0000-4000-8000-000000000000"}),
+                &[("name", json!(param(q, "name"))), ("id", json!(param(q, "id")))]
+            ));
+            view!(ag::RemoteLog, Op::AgentsRemoteChat(args))
+        }
         Route::ChatsDiff => {
             let args: chats::ChatDiff = try_parse!(query_args(
                 json!({"id": "00000000-0000-4000-8000-000000000000", "repo": "x"}),

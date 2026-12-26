@@ -921,32 +921,6 @@ export function Confirm({
   );
 }
 
-/**
- * 頁內的區段導覽 (長頁面)：按了捲到該區段並移動焦點。
- * 路由用 hash，所以不用 `<a href="#id">`；區段需有 `id` 與 `tabIndex={-1}`。
- */
-export function SectionNav({ label, items }: { label: string; items: readonly { id: string; label: string }[] }) {
-  return (
-    <nav className="secnav" aria-label={label}>
-      {items.map((i) => (
-        <button
-          key={i.id}
-          type="button"
-          className="secnav-b"
-          onClick={() => {
-            const el = document.getElementById(i.id);
-            if (!el) return;
-            el.scrollIntoView({ block: "start" });
-            el.focus({ preventScroll: true });
-          }}
-        >
-          {i.label}
-        </button>
-      ))}
-    </nav>
-  );
-}
-
 /** 分頁列 (`TabList`) 中一個分頁的 id；內容以 `role="tabpanel"`、`id={panel}`、`aria-labelledby={tabId(panel, 目前的分頁)}` 對應 */
 export const tabId = (panel: string, key: string) => `${panel}-${key}`;
 

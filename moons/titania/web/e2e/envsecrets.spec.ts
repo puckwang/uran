@@ -17,7 +17,7 @@ test("新增、修改、移除 Secret", async ({ page }) => {
   await page.getByLabel("密碼").fill("correct horse battery");
   await page.getByRole("button", { name: "登入" }).click();
   await expect(page.locator("#main")).toBeVisible();
-  await page.goto("/#/environments/default");
+  await page.goto("/#/environments/default?section=secrets");
   const sec = page.getByRole("region", { name: "Agent 的 Secret", exact: true });
   await expect(sec).toContainText("沒有 Secret");
   await sec.getByRole("button", { name: "新增 Secret" }).click();

@@ -724,6 +724,9 @@ pub struct ChatEvent {
     /// `tool_result`：結果裡的圖片 (內容以 `chats.image` 讀)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ChatImage>,
+    /// `text`：Agent 附在回覆最後、建議使用者的回答 (已從 `text` 移除)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replies: Vec<String>,
 }
 
 /// tool 結果裡的一張圖片 (agent 提供的，類型與寬高由檔頭判斷)

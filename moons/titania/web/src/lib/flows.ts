@@ -355,6 +355,9 @@ export function stepState(s: FlowStep): { tone: Tone; label: string } {
   }
 }
 
+/** Agent 正在做 (不是在等你) */
+export const stepLive = (s: FlowStep | undefined): boolean => s !== undefined && stepState(s).tone === "run";
+
 /** 步驟最近一次；還沒走到時為 undefined */
 export const lastStep = (r: FlowRunDetail, node: string): FlowStep | undefined => r.steps.filter((s) => s.node === node).at(-1);
 

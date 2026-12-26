@@ -14,6 +14,7 @@ import { RenameChatDialog } from "../components/ChatMenu";
 import { ModelMenu } from "../components/ModelMenu";
 import type { TurnChoice } from "../lib/agentModel";
 import { ChatWakes } from "../components/ChatWakes";
+import { RemoteMenu } from "../components/RemoteMenu";
 import { Composer, isTouch, NOW_KEY, type ComposerFiles } from "../components/Composer";
 import { FlowCard } from "../components/FlowCard";
 import { useSlashMenu } from "../components/SlashMenu";
@@ -55,6 +56,9 @@ import {
   foldRows,
   rowKeys,
   foldLabel,
+  suggestedReplies,
+  tookMs,
+  tookTotal,
   canSend,
   canType,
   canStop,
@@ -102,7 +106,7 @@ import { modeTags } from "../lib/modes";
 import { useAgentModes } from "../lib/useAgentModes";
 import { useAction, useApi } from "../lib/useApi";
 import { useChatEvents } from "../lib/useChat";
-import { formatDuration } from "../lib/usage";
+import { formatDuration, formatTook } from "../lib/usage";
 import { isNarrow, useNarrow, useTight } from "../lib/viewport";
 
 
@@ -752,6 +756,7 @@ function ChatPane({ id, lead, tail, onChat, browser, sideOf, beside, side = fals
     if (asked !== null && takeAsked(id, asked)) openBrowser();
   }, [asked, id, openBrowser]);
   const state = chat?.state ?? "";
+  const replies = useMemo(() => suggestedReplies(ev.events), [ev.events]);
   // 讀不到這段對話 (不存在、已刪除)：在內容區說明
   const missing = chat === null && ev.error !== null;
   const taskId = chat?.task_id ?? null;
@@ -779,113 +784,116 @@ function ChatPane({ id, lead, tail, onChat, browser, sideOf, beside, side = fals
             )}
           </span>
         )}
-        <span className="sp" />
-        {chat && !canReopen(state) && <ChatWakes chat={id} />}
-        {canStop(state) && (
-          <Btn className="danger sm" busy={act.busy && doing === "stop"} disabled={act.busy} onClick={() => (chat && confirmStop(chat) ? setStopping(true) : stop())}>
-            停止
-          </Btn>
-        )}
-        {tail}
-        {/* 不常用、不急的操作與檢視設定收在「⋯」選單 (停止要即時，留在外面) */}
-        <Menu label="對話操作" title="對話操作" buttonClass="icon-btn ch-menu" disabled={act.busy} button={act.busy && (doing === "close" || doing === "reopen") ? <Spinner size={16} /> : <Icon name="more" />}>
-          {({ close }) => (
-            <>
-              <button type="button" role="menuitemcheckbox" aria-checked={autoImages === "auto"} className="menu-item" onClick={() => setAutoImages(autoImages === "auto" ? "click" : "auto")}>
-                <Icon name={autoImages === "auto" ? "check" : "eye"} />
-                自動顯示圖片
-              </button>
-              <button type="button" role="menuitemcheckbox" aria-checked={tools === "shown"} className="menu-item" onClick={() => setTools(tools === "shown" ? "hidden" : "shown")}>
-                <Icon name={tools === "shown" ? "check" : "tool"} />
-                顯示所有 tool 呼叫
-              </button>
-              <button type="button" role="menuitemcheckbox" aria-checked={view.on} className="menu-item" onClick={() => (close(true), view.set(!view.on))}>
-                <Icon name={view.on ? "check" : "globe"} />
-                瀏覽器畫面
-              </button>
-              {!side && (
-                <>
-                  <div className="menu-sep" role="separator" />
-                  <div className="menu-label" id={`cw-${id}`}>
-                    內容寬度
-                  </div>
-                  <div role="group" aria-labelledby={`cw-${id}`}>
-                    {CHAT_WIDTHS.map((w) => (
-                      <button key={w} type="button" role="menuitemradio" aria-checked={w === width} className="menu-item" onClick={() => setWidth(w)}>
-                        <Icon name={w === width ? "check" : WIDTH_ICON[w]} />
-                        {WIDTH_LABEL[w]}
-                      </button>
-                    ))}
-                  </div>
-                </>
-              )}
-              {chat && (
-                <>
-                  <div className="menu-sep" role="separator" />
-                  {side && (
-                    <a role="menuitem" className="menu-item" href={href({ page: "chats", id })} onClick={() => close()}>
-                      <Icon name="expand" />
-                      開成整頁
+        {/* 換行時整組靠右：「⋯」的選單往左展開，靠左會被導覽蓋住 */}
+        <span className="ch-tools">
+          {chat && !canReopen(state) && <ChatWakes chat={id} />}
+          {chat && !side && !canReopen(state) && <RemoteMenu agent={chat.agent} />}
+          {canStop(state) && (
+            <Btn className="danger sm" busy={act.busy && doing === "stop"} disabled={act.busy} onClick={() => (chat && confirmStop(chat) ? setStopping(true) : stop())}>
+              停止
+            </Btn>
+          )}
+          {tail}
+          {/* 不常用、不急的操作與檢視設定收在「⋯」選單 (停止要即時，留在外面) */}
+          <Menu label="對話操作" title="對話操作" buttonClass="icon-btn ch-menu" disabled={act.busy} button={act.busy && (doing === "close" || doing === "reopen") ? <Spinner size={16} /> : <Icon name="more" />}>
+            {({ close }) => (
+              <>
+                <button type="button" role="menuitemcheckbox" aria-checked={autoImages === "auto"} className="menu-item" onClick={() => setAutoImages(autoImages === "auto" ? "click" : "auto")}>
+                  <Icon name={autoImages === "auto" ? "check" : "eye"} />
+                  自動顯示圖片
+                </button>
+                <button type="button" role="menuitemcheckbox" aria-checked={tools === "shown"} className="menu-item" onClick={() => setTools(tools === "shown" ? "hidden" : "shown")}>
+                  <Icon name={tools === "shown" ? "check" : "tool"} />
+                  顯示所有 tool 呼叫
+                </button>
+                <button type="button" role="menuitemcheckbox" aria-checked={view.on} className="menu-item" onClick={() => (close(true), view.set(!view.on))}>
+                  <Icon name={view.on ? "check" : "globe"} />
+                  瀏覽器畫面
+                </button>
+                {!side && (
+                  <>
+                    <div className="menu-sep" role="separator" />
+                    <div className="menu-label" id={`cw-${id}`}>
+                      內容寬度
+                    </div>
+                    <div role="group" aria-labelledby={`cw-${id}`}>
+                      {CHAT_WIDTHS.map((w) => (
+                        <button key={w} type="button" role="menuitemradio" aria-checked={w === width} className="menu-item" onClick={() => setWidth(w)}>
+                          <Icon name={w === width ? "check" : WIDTH_ICON[w]} />
+                          {WIDTH_LABEL[w]}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+                {chat && (
+                  <>
+                    <div className="menu-sep" role="separator" />
+                    {side && (
+                      <a role="menuitem" className="menu-item" href={href({ page: "chats", id })} onClick={() => close()}>
+                        <Icon name="expand" />
+                        開成整頁
+                      </a>
+                    )}
+                    <NewWindowItem url={href({ page: "chats", id })} close={close} />
+                    <a role="menuitem" className="menu-item" href={href({ page: "agent", name: chat.agent })} onClick={() => close()}>
+                      <Icon name="bot" />
+                      Agent：{clean(chat.agent)}
                     </a>
-                  )}
-                  <NewWindowItem url={href({ page: "chats", id })} close={close} />
-                  <a role="menuitem" className="menu-item" href={href({ page: "agent", name: chat.agent })} onClick={() => close()}>
-                    <Icon name="bot" />
-                    Agent：{clean(chat.agent)}
-                  </a>
-                  <a role="menuitem" className="menu-item" href={href({ page: "environment", name: chat.environment })} onClick={() => close()}>
-                    <Icon name="box" />
-                    環境：{clean(chat.environment)}
-                  </a>
-                </>
-              )}
-              {chat && (
-                <>
-                  <div className="menu-sep" role="separator" />
+                    <a role="menuitem" className="menu-item" href={href({ page: "environment", name: chat.environment })} onClick={() => close()}>
+                      <Icon name="box" />
+                      環境：{clean(chat.environment)}
+                    </a>
+                  </>
+                )}
+                {chat && (
+                  <>
+                    <div className="menu-sep" role="separator" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="menu-item"
+                      onClick={() => {
+                        close();
+                        setRenaming(true);
+                      }}
+                    >
+                      <Icon name="edit" />
+                      改名…
+                    </button>
+                  </>
+                )}
+                {(canClose(state) || canReopen(state)) && <div className="menu-sep" role="separator" />}
+                {canClose(state) && (
                   <button
                     type="button"
                     role="menuitem"
                     className="menu-item"
                     onClick={() => {
                       close();
-                      setRenaming(true);
+                      setClosing(true);
                     }}
                   >
-                    <Icon name="edit" />
-                    改名…
+                    封存…
                   </button>
-                </>
-              )}
-              {(canClose(state) || canReopen(state)) && <div className="menu-sep" role="separator" />}
-              {canClose(state) && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="menu-item"
-                  onClick={() => {
-                    close();
-                    setClosing(true);
-                  }}
-                >
-                  封存…
-                </button>
-              )}
-              {canReopen(state) && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="menu-item"
-                  onClick={() => {
-                    close(true);
-                    reopen();
-                  }}
-                >
-                  取消封存
-                </button>
-              )}
-            </>
-          )}
-        </Menu>
+                )}
+                {canReopen(state) && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="menu-item"
+                    onClick={() => {
+                      close(true);
+                      reopen();
+                    }}
+                  >
+                    取消封存
+                  </button>
+                )}
+              </>
+            )}
+          </Menu>
+        </span>
       </div>
       {chat && <PlanBar plan={chat.plan} id={id} />}
       {chat && view.on && view.pane}
@@ -912,6 +920,7 @@ function ChatPane({ id, lead, tail, onChat, browser, sideOf, beside, side = fals
         <SendBox
           key={id}
           chat={chat}
+          replies={replies}
           side={side}
           beside={beside}
           busy={act.busy}
@@ -1044,10 +1053,11 @@ function QuotaWaitBar({ wait, busy, onNow, onCancel }: { wait: QuotaWaitView; bu
   );
 }
 
-function SendBox({ chat, side, beside, busy: acting, turning, reopening, onSend, onSendNow, onFlow, onTurn, onUnqueue, onReopen, onResumeNow, onResumeCancel }: { chat: ChatView; side: boolean; beside?: ChatView; busy: boolean; turning: boolean; reopening: boolean; onSend: (message: { text?: string; files?: string[] }, now: boolean) => Promise<boolean>; onSendNow: (id: number) => void; onFlow: (flow: number, text: string) => Promise<boolean>; onTurn: (change: Partial<TurnChoice>) => void; onUnqueue: (id: number) => void; onReopen: () => void; onResumeNow: () => void; onResumeCancel: () => void }) {
+function SendBox({ chat, replies, side, beside, busy: acting, turning, reopening, onSend, onSendNow, onFlow, onTurn, onUnqueue, onReopen, onResumeNow, onResumeCancel }: { chat: ChatView; replies: readonly string[]; side: boolean; beside?: ChatView; busy: boolean; turning: boolean; reopening: boolean; onSend: (message: { text?: string; files?: string[] }, now: boolean) => Promise<boolean>; onSendNow: (id: number) => void; onFlow: (flow: number, text: string) => Promise<boolean>; onTurn: (change: Partial<TurnChoice>) => void; onUnqueue: (id: number) => void; onReopen: () => void; onResumeNow: () => void; onResumeCancel: () => void }) {
   const [text, setText] = useChatDraft(chat.id);
   const [err, setErr] = useState<string | null>(null);
   const [failed, setFailed] = useState(0);
+  const suggested = useRef<HTMLDivElement>(null);
   const busy = useSending(chat.id);
   const ok = canType(chat.state);
   const queued = chat.queued ?? [];
@@ -1143,6 +1153,25 @@ function SendBox({ chat, side, beside, busy: acting, turning, reopening, onSend,
           })}
         </ul>
       )}
+      {/* 打了字就收起來：點了不會蓋掉正在寫的 */}
+      {replies.length > 0 && canSend(chat.state) && text === "" && (
+        <div ref={suggested} className="ch-replies" role="group" aria-label="建議的回答">
+          {replies.map((r) => (
+            <button
+              key={r}
+              type="button"
+              className="ch-reply"
+              title="填入輸入框"
+              onClick={() => {
+                suggested.current?.closest("[data-composer]")?.querySelector("textarea")?.focus();
+                setText(r);
+              }}
+            >
+              {r}
+            </button>
+          ))}
+        </div>
+      )}
       <Composer
         value={text}
         onChange={setText}
@@ -1182,7 +1211,7 @@ function useStable<A extends unknown[]>(fn: (...a: A) => void): (...a: A) => voi
 const STICK_PX = 80;
 
 /** sent：在這裡送出過幾次 (增加時捲到最新) */
-const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideTools, sideOf, onPermit, onPermitAll, onAnswer }: { ev: ReturnType<typeof useChatEvents>; sent: number; agent: string; busy: boolean; hideTools: boolean; sideOf?: (thread: string) => string; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onPermitAll: (requestIds: string[]) => void; onAnswer: (text: string) => void }) {
+export const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideTools, sideOf, onPermit, onPermitAll, onAnswer }: { ev: ReturnType<typeof useChatEvents>; sent: number; agent: string; busy: boolean; hideTools: boolean; sideOf?: (thread: string) => string; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onPermitAll: (requestIds: string[]) => void; onAnswer: (text: string) => void }) {
   // 完成未讀 (左側清單)：畫面上的對話 (含右分割的 Thread) 記為看過，含之後的更新
   const [, markSeen] = useSeen();
   const seenId = ev.chat?.id;
@@ -1365,6 +1394,7 @@ const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideToo
                 <summary>
                   <Icon name="next" size={12} />
                   {foldLabel(row.items)}
+                  <Took ms={tookTotal(row.items)} />
                 </summary>
                 {row.items.map((it) => (
                   <div key={it.seq} className={`ch-i-${it.kind}`}>
@@ -1421,6 +1451,16 @@ function RunningLine({ tool }: { tool: { tool: string; startedMs: number } | nul
   );
 }
 
+/** tool 執行了多久 */
+function Took({ ms }: { ms: number | null }) {
+  if (ms === null) return null;
+  return (
+    <span className="ch-took num" title="執行時間，含等你允許的時間">
+      {formatTook(ms)}
+    </span>
+  );
+}
+
 /** 長內容：先顯示前段，按「顯示全部」展開 */
 function LongPre({ text, className }: { text: string; className?: string }) {
   const [all, setAll] = useState(false);
@@ -1451,16 +1491,18 @@ function SaidText({ text }: { text: string }) {
 function UserBubble({ text, reaction }: { text: string; reaction?: string }) {
   const said = useMemo(() => splitFiles(text), [text]);
   return (
-    <div className="ch-bubble">
-      {said.files.length > 0 && <SentFiles files={said.files} />}
-      {said.text !== "" && <SaidText text={said.text} />}
-      {reaction !== undefined && <Reacted r={reaction} />}
+    <>
+      <div className="ch-bubble">
+        {said.files.length > 0 && <SentFiles files={said.files} />}
+        {said.text !== "" && <SaidText text={said.text} />}
+        {reaction !== undefined && <Reacted r={reaction} />}
+      </div>
       {said.text !== "" && <MsgCopy text={said.text} />}
-    </div>
+    </>
   );
 }
 
-/** 複製訊息 (原文；滑過或聚焦訊息時出現) */
+/** 複製訊息 (原文)：在訊息下方 */
 function MsgCopy({ text }: { text: string }) {
   return (
     <span className="ch-copy">
@@ -1485,24 +1527,26 @@ const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = fal
       return it.from === null ? (
         <UserBubble text={it.text} reaction={it.reaction} />
       ) : (
-        <div className="ch-bubble from-main">
-          <span className="ch-from">
-            <Icon name="org" />
-            主對話 <Txt value={it.from} />
-          </span>
-          <SaidText text={it.text} />
-          {it.reaction !== undefined && <Reacted r={it.reaction} />}
+        <>
+          <div className="ch-bubble from-main">
+            <span className="ch-from">
+              <Icon name="org" />
+              主對話 <Txt value={it.from} />
+            </span>
+            <SaidText text={it.text} />
+            {it.reaction !== undefined && <Reacted r={it.reaction} />}
+          </div>
           <MsgCopy text={it.text} />
-        </div>
+        </>
       );
     case "notice":
       return <Notice text={it.text} sideOf={sideOf} />;
     case "text":
       return (
         <div className="ch-text">
-          <MsgCopy text={it.text} />
           <ReplyMarkdown text={it.text} />
           {it.truncated && <p className="dim">{TRUNCATED_MARK}</p>}
+          <MsgCopy text={it.text} />
         </div>
       );
     case "tool": {
@@ -1520,6 +1564,7 @@ const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = fal
             <strong>{it.tool === "" ? "tool 結果" : it.tool}</strong>
             <span className="mono ch-tool-s">{it.summary}</span>
             <span className="sp" />
+            <Took ms={tookMs(it)} />
             {it.result === null ? <Spinner size={14} /> : it.result.error ? <span className="c-bad" role="img" aria-label="失敗"><Icon name="alert" size={14} /></span> : <span className="c-ok" role="img" aria-label="完成"><Icon name="check" size={14} /></span>}
           </summary>
           {it.input !== "" && <LongPre text={shown(it.input, it.inputTruncated)} />}

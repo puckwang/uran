@@ -134,6 +134,8 @@ pub struct AgentConfig {
     pub decoy_locations: Vec<String>,
     /// Agent 工作時阻止 macOS 閒置休眠 (`commands/keep_awake.rs`)；其他系統沒有作用
     pub prevent_sleep: bool,
+    /// 遠端控制的總開關：關閉時所有 Agent 都不能用，各自的 `agents.<名稱>.remote` 保留
+    pub remote_control: bool,
 }
 
 /// `agent.audit_source` 的值 (第一個為預設)
@@ -162,6 +164,7 @@ impl Default for AgentConfig {
             decoys: true,
             decoy_locations: DECOY_LOCATIONS.iter().map(|s| s.to_string()).collect(),
             prevent_sleep: true,
+            remote_control: true,
         }
     }
 }
@@ -207,6 +210,8 @@ pub struct WebConfig {
     pub watch_wakes_per_day: u32,
     /// 保存 agent 讀到的圖片 (截圖)，在 WebUI 對話中顯示
     pub chat_images: bool,
+    /// 請 Agent 在回覆最後附上幾個建議的回答
+    pub suggest_replies: bool,
 }
 
 /// `web.chat_minutes` 的預設與範圍 (分鐘)
@@ -239,6 +244,7 @@ impl Default for WebConfig {
             self_wakes: DEFAULT_SELF_WAKES,
             watch_wakes_per_day: DEFAULT_WATCH_WAKES,
             chat_images: true,
+            suggest_replies: true,
         }
     }
 }

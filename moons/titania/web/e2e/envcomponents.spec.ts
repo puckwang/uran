@@ -51,7 +51,7 @@ const saves = (page: Page) => page.waitForRequest((r) => r.url().endsWith("/api/
 test("勾選版本：列出版本、預設版本、Rust 才問 crates.io；確認後送出", async ({ page }) => {
   const done = await guard(page);
   await login(page);
-  await page.goto("/#/environments/web");
+  await page.goto("/#/environments/web?section=components");
   const s = section(page);
   const apply = s.getByRole("button", { name: "套用環境元件" });
   await expect(apply).toBeDisabled();
@@ -97,7 +97,7 @@ test("安裝失敗：顯示原因，清單不變；手機寬度不超出畫面",
   const done = await guard(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await login(page);
-  await page.goto("/#/environments/web");
+  await page.goto("/#/environments/web?section=components");
   const s = section(page);
   const node = s.getByRole("textbox", { name: "Node.js 的其他版本" });
   await node.fill("99");

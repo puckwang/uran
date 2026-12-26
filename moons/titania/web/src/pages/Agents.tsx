@@ -2,7 +2,7 @@ import { BUILTIN_TOOLS, TOOLS_HELP } from "../lib/builtinTools";
 import { editorKind, FileEditor } from "../components/FileEditor";
 import { AgentRepos } from "./AgentRepos";
 import { AgentAvatar } from "../components/AgentAvatar";
-import { AGENT_COLOR_LABEL, AGENT_COLORS, AGENT_ICON_LABEL, AGENT_ICONS, type AgentIconName, type AgentLook } from "../lib/agentColor";
+import { AGENT_COLOR_LABEL, AGENT_COLORS, AGENT_EMOJI, AGENT_EMOJI_LABEL, AGENT_ICON_LABEL, AGENT_ICONS, type AgentIconName, type AgentLook } from "../lib/agentColor";
 import { formatUsd } from "../lib/board";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError } from "../api/client";
@@ -183,6 +183,8 @@ function LookPicker({ name, look, onChange }: { name: string; look: AgentLook; o
       />
       <h3 className="ag-h3">圖示</h3>
       <PickGroup label="頭像的圖示" value={look.icon ?? ""} onChange={(v) => onChange({ icon: v || null })} options={["", ...AGENT_ICONS].map((i) => ({ value: i, label: i === "" ? INITIAL_LABEL : AGENT_ICON_LABEL[i as AgentIconName], show: <AgentAvatar name={name} look={{ ...look, icon: i || null }} /> }))} />
+      <h3 className="ag-h3">表情符號</h3>
+      <PickGroup label="頭像的表情符號" value={look.icon ?? ""} onChange={(v) => onChange({ icon: v })} options={AGENT_EMOJI.map((i) => ({ value: i, label: AGENT_EMOJI_LABEL[i]!, show: <AgentAvatar name={name} look={{ ...look, icon: i }} /> }))} />
     </div>
   );
 }
@@ -274,7 +276,7 @@ function RemoteCard({ name, on, onToggle, saved }: { name: string; on: boolean; 
                     {saved.chats.map((c, i) => (
                       <li key={i}>
                         <span className="ellipsis" title={clean(c.title) || undefined}>
-                          {c.title ? <Txt value={c.title} /> : <span className="dim">(沒有標題)</span>}
+                          <RemoteTitle name={name} chat={c} />
                         </span>
                         <When ts={c.last_ms} className="dim" />
                       </li>
@@ -288,6 +290,12 @@ function RemoteCard({ name, on, onToggle, saved }: { name: string; on: boolean; 
       )}
     </ModeCard>
   );
+}
+
+/** 遠端對話的標題：能看內容的為連結 */
+function RemoteTitle({ name, chat: c }: { name: string; chat: RemoteView["chats"][number] }) {
+  const title = c.title ? <Txt value={c.title} /> : "(沒有標題)";
+  return c.id ? <a href={href({ page: "remoteChat", name, id: c.id })}>{title}</a> : <span className={c.title ? undefined : "dim"}>{title}</span>;
 }
 
 /** 「模式」區塊：對話 (固定開)、指揮、任務佇列，最後是遠端控制 (children) */
