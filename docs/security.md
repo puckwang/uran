@@ -657,6 +657,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 可新增私有套件 registry、套用放寬的設定遷移
     - 可[套用設定](web/README.md#套用設定)，讓存檔的放寬設定立即生效，執行中的回合也適用，不必等使用者在終端機執行 `uran start`；也可反覆重啟來中斷回合。固定執行 `uran start`，不接受參數。開啟 `auto_restart` 後，之後的放寬不必有人按就生效，也不等回合結束
     - 可[更新 Claude Code](web/README.md#更新-claude-code)：重建 agent image 用掉 CPU 與磁碟，沒有 session 的容器之後換新而停止 `uran-bg` 的程式。固定執行 `uran update claude`，不接受參數，版本受 `agent.npm_min_age_days` 限制，只換 image，不套用等著的設定
+    - 可停止 agent 的[背景工作](web/chats.md#背景工作)，並讀取 `uran-bg` 遮蔽後的輸出。只能停清單上的：core 重新讀取容器的程序，名稱、PID 與開始時間都相同才停
     - 可讀取遮蔽後的 log 與 agent 的程序指令列，daemon log 含主機路徑
     - 可覆蓋 Secret，也能攔截之後在網頁輸入的 Secret
     - 可經使用者的瀏覽器送出它讀得到的資料

@@ -1350,6 +1350,25 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             ));
             view!(chats::ImagePart, Op::ChatsImage(args))
         }
+        Route::ChatsJobs => {
+            let args: chats::ChatById = try_parse!(query_args(
+                json!({"id": "00000000-0000-4000-8000-000000000000"}),
+                &[("id", json!(param(q, "id")))]
+            ));
+            view!(chats::ChatJobs, Op::ChatsJobs(args))
+        }
+        Route::ChatsJobLog => {
+            let args: chats::ChatJobRead = try_parse!(query_args(
+                json!({"id": "00000000-0000-4000-8000-000000000000", "name": "x", "lines": 1}),
+                &[
+                    ("id", json!(param(q, "id"))),
+                    ("name", json!(param(q, "name"))),
+                    ("lines", num(q, "lines"))
+                ]
+            ));
+            view!(chats::ChatJobLog, Op::ChatsJobLog(args))
+        }
+        Route::ChatsJobStop => write_op!(Op::ChatsJobStop(try_parse!(structure(body)))),
         Route::ChatsBrowser => {
             let args: chats::BrowserRead = try_parse!(optional_args(
                 json!({"id": "00000000-0000-4000-8000-000000000000", "after": 1}),
