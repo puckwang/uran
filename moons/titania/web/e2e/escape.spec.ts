@@ -30,6 +30,52 @@ test("對話框內的 ⓘ：第一次 Esc 只收提示，第二次才關閉對�
   await expect(dialog).toHaveCount(0);
 });
 
+test("鍵盤焦點的提示：滑鼠沒動而版面移到它下面時留著，滑鼠移開才收", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/settings/network");
+  await page.getByRole("button", { name: "新增", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "新增網域" });
+  await dialog.getByRole("button", { name: "符合的網域" }).focus();
+  const tip = page.locator(".tip-layer");
+  await expect(tip).toBeVisible();
+  // 對話框蓋滿畫面：瀏覽器對沒有動的滑鼠補送 pointerover
+  await dialog.evaluate((d) => {
+    d.addEventListener("pointerover", () => d.setAttribute("data-over", ""), { once: true });
+    d.style.cssText = "width:100vw;max-width:none;height:100vh;max-height:none";
+  });
+  await expect(dialog).toHaveAttribute("data-over", "");
+  await expect(tip).toBeVisible();
+  // 還在同一個元素內，只要滑鼠真的動了就收
+  const at = await dialog.evaluate((d) => {
+    const r = d.getBoundingClientRect();
+    return { x: r.right - 3, y: r.bottom - 3 };
+  });
+  await page.mouse.move(at.x, at.y);
+  await expect(tip).toBeHidden();
+});
+
+test("鍵盤焦點的提示：版面把別的提示移到滑鼠下面時，滑鼠一動就換成它", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/settings/network");
+  await page.getByRole("button", { name: "新增", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "新增網域" });
+  await page.mouse.move(300, 300);
+  await dialog.getByRole("button", { name: "符合的網域" }).focus();
+  const tip = page.locator(".tip-layer");
+  await expect(tip).toBeVisible();
+  await dialog.evaluate((d) => {
+    const b = document.createElement("div");
+    b.dataset.tip = "另一個提示";
+    b.style.cssText = "position:fixed;left:250px;top:250px;width:100px;height:100px;z-index:9";
+    b.addEventListener("pointerover", () => d.setAttribute("data-over", ""), { once: true });
+    d.append(b);
+  });
+  await expect(dialog).toHaveAttribute("data-over", "");
+  await expect(tip).not.toHaveText("另一個提示");
+  await page.mouse.move(304, 304);
+  await expect(tip).toHaveText("另一個提示");
+});
+
 test("任務面板：回答打到一半按 Esc 不關閉；焦點離開輸入框後 Esc 才關閉", async ({ page }) => {
   await login(page);
   await page.goto("/#/tasks?id=18");

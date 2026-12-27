@@ -49,11 +49,27 @@ export function TipLayer() {
       setRootVar("--tip-x", p.x);
       setRootVar("--tip-y", p.y);
     };
-    const over = (e: Event) => {
-      const h = hostOf(e.target);
+    const point = (t: EventTarget | null) => {
+      const h = hostOf(t);
       if (h === host) return;
       if (h) show(h);
       else hide();
+    };
+    // 滑鼠沒動、版面在它下面移動 (例如開啟對話框) 時，瀏覽器也會送 pointerover：不收焦點所在的提示，等滑鼠真的移動才處理
+    let last: { x: number; y: number } | null = null;
+    let pending = false;
+    const over = (e: PointerEvent) => {
+      const still = last !== null && last.x === e.clientX && last.y === e.clientY;
+      last = { x: e.clientX, y: e.clientY };
+      pending = still && host !== null && host === document.activeElement;
+      if (!pending) point(e.target);
+    };
+    const move = (e: PointerEvent) => {
+      const still = last !== null && last.x === e.clientX && last.y === e.clientY;
+      last = { x: e.clientX, y: e.clientY };
+      if (!pending || still) return;
+      pending = false;
+      point(e.target);
     };
     const focusIn = (e: Event) => {
       const h = hostOf(e.target);
@@ -79,6 +95,7 @@ export function TipLayer() {
       hide();
     };
     document.addEventListener("pointerover", over);
+    document.addEventListener("pointermove", move, { passive: true });
     document.addEventListener("focusin", focusIn);
     document.addEventListener("focusout", hide);
     document.addEventListener("click", click);
@@ -87,6 +104,7 @@ export function TipLayer() {
     window.addEventListener("resize", hide);
     return () => {
       document.removeEventListener("pointerover", over);
+      document.removeEventListener("pointermove", move);
       document.removeEventListener("focusin", focusIn);
       document.removeEventListener("focusout", hide);
       document.removeEventListener("click", click);
