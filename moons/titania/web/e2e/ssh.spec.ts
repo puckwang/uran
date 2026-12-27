@@ -35,7 +35,8 @@ test.afterAll(async ({ request }) => {
   await request.get("/__e2e/reset");
 });
 
-test("加入 SSH 主機、看公鑰、移除", async ({ page }) => {
+test("加入 SSH 主機、看公鑰、移除", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-write"]);
   const done = await guard(page);
   await login(page);
   await page.goto("/#/environments/default?section=ssh");

@@ -75,6 +75,16 @@ test("Secret：session 到期時立即從 DOM 與 state 清掉，不留在隱藏
   await expect(page.locator("[name=gitlab-bot-token]")).toHaveValue("");
 });
 
+test("Secret：焦點還在輸入框時由背景的讀取發現到期，也不留在 state", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/settings/secrets");
+  await page.locator("[name=gitlab-bot-token]").fill(TOKEN);
+  await advance(page);
+  await expect(page.getByLabel("密碼")).toBeVisible();
+  expect(await leaks(page, TOKEN)).toBe(false);
+  expect(await inState(page, TOKEN)).toBe(false);
+});
+
 test("私有 registry 的憑證：session 到期時立即清掉", async ({ page }) => {
   await login(page);
   await page.goto("/#/settings/registries");

@@ -177,6 +177,8 @@ export function App() {
       if (now.current === "in") focused.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       const dropped = dropSecrets();
       const keep = unsavedCount() > 0;
+      // 頁面不留時也放掉焦點所在的元素：它若是 Secret 的輸入框，值會跟著留在記憶體
+      if (!keep) focused.current = null;
       setAuth((a) => {
         const lost = dropped || ((a.state === "out" || a.state === "held") && a.dropped === true);
         return (a.state === "in" || a.state === "held") && keep ? { state: "held", user: a.user, dropped: lost } : { state: "out", dropped: lost };

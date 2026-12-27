@@ -116,7 +116,10 @@ test("讀不到背景工作時不顯示成沒有，可以重試", async ({ page,
   await expect(page.getByRole("button", { name: "重試" })).toBeFocused();
   const menu = page.getByRole("dialog", { name: "讀不到背景工作" });
   await expect(menu.getByRole("alert")).toContainText("讀不到背景工作");
-  await jobs(request, "set=1");
+  // 恢復後的即時更新會自己收起「重試」：還讀不到時就按，確認有重新讀取
+  const retried = page.waitForRequest("**/api/chats/jobs?*");
   await menu.getByRole("button", { name: "重試" }).click();
+  await retried;
+  await jobs(request, "set=1");
   await expect(page.getByRole("button", { name: /在背景執行的指令$/ })).toHaveText("背景 2");
 });

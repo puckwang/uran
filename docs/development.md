@@ -99,7 +99,7 @@ cd core && URAN_REQUIRE_PROTOCOL_TESTS=1 \
 
 | 模式 | job | 時間 |
 |---|---|---|
-| 預設 | `check`、`sinks`、`licenses`、`third-party-licenses`、`web`、`protocol` | 每個 job 1 分鐘內 |
+| 預設 | `check`、`sinks`、`licenses`、`third-party-licenses`、`web`、`web-e2e`、`protocol` | 每個 job 約 5 分鐘內 |
 | 手動勾選 `full`，或 PR 加上 `ci:full` label | 另跑 image 建置、冒煙測試、e2e 與 macOS 測試 | 數分鐘到十幾分鐘 |
 
 只在必要時跑 `full`，例如合併前、改了 compose 或 Containerfile。
@@ -112,6 +112,7 @@ cd core && URAN_REQUIRE_PROTOCOL_TESTS=1 \
 | | cargo-deny 以 `cargo install --locked` 安裝，不用第三方 action |
 | `third-party-licenses` | 確認 `core/about.toml` 的 `accepted` 與 `deny.toml` 相同，離線產生 `THIRD-PARTY-LICENSES` |
 | `web` | WebUI 前端：在 digest 鎖定的 node image 內 `npm ci --ignore-scripts`、typecheck、vitest、build |
+| `web-e2e` | WebUI 的 Playwright 測試，分 4 份平行跑；用 digest 鎖定的官方 image `mcr.microsoft.com/playwright`，升級 `@playwright/test` 時一起換 |
 | `ariel` | image 建置與繞過測試 |
 | `miranda`、`oberon` | 唯讀、無 capability 實際啟動 image：healthcheck、控制通道，oberon 另確認 git |
 | `portia` | image 建置 |

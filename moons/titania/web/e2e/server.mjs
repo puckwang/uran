@@ -937,7 +937,7 @@ async function serveStatic(res, path) {
 
 /** 一個 topic 的資料：以同一個 session 對自己送 GET (不記進 requests) */
 async function snapshot(topic, req, session) {
-  const r = await fetch(`${ORIGIN}${topic}`, {
+  const r = await fetch(`http://127.0.0.1:${PORT}${topic}`, {
     headers: { Cookie: req.headers.cookie ?? "", "X-Uran-CSRF": session.csrf, "X-Uran-Poll": "1", "Sec-Fetch-Site": "same-origin", "X-E2E-Internal": "1" },
   });
   return { status: r.status, text: await r.text() };
@@ -3271,11 +3271,17 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/" || url.pathname === "/index.html") return await serveIndex(res);
     return await serveStatic(res, url.pathname);
   } catch (e) {
+    // 已開始回應 (即時更新) 時不能再送標頭，否則整個 server 會結束：只中斷這個連線，並印出原因
+    if (res.headersSent) {
+      console.error(`${req.method} ${req.url}:`, e);
+      return res.destroy();
+    }
     send(res, e.status ?? 500, { error: String(e.message ?? e) });
   }
 });
 
-server.listen(PORT, "localhost", () => {
+// CI 的 localhost 同時有 ::1 與 127.0.0.1，由 Node 選時 listen 與 fetch 可能選到不同的：固定用 127.0.0.1
+server.listen(PORT, "127.0.0.1", () => {
   process.stdout.write(`e2e server on ${ORIGIN}\n`);
 });
 
@@ -3290,4 +3296,4 @@ const other = createServer((req, res) => {
   res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
   res.end("<!doctype html><title>other</title><p>other local server</p>");
 });
-other.listen(OTHER_PORT, "localhost");
+other.listen(OTHER_PORT, "127.0.0.1");
