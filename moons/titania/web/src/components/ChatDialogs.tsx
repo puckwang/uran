@@ -2,15 +2,16 @@
 // 「交給其他 Agent」(失敗、取消的任務)：先重新排入，再由選的 Agent 立即開始 (只用既有的 requeue 與 chats/start)。
 // 新對話不是對話框：在對話頁的「新對話」畫面輸入第一句 (pages/Chats.tsx)。
 
+import { useHostApi, useHref } from "../lib/hosts";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { api, ApiError } from "../api/client";
+import { ApiError } from "../api/client";
 import type { AgentView, ChatList, ChatStarted, TaskDetail, TaskView } from "../api/types";
 import { announce } from "../lib/announce";
 import { resumable } from "../lib/chat";
 import { errorText } from "../lib/coreText";
 import { query } from "../lib/format";
 import { queueNames } from "../lib/modes";
-import { go, href } from "../lib/router";
+
 import { originLinks, sourceLabel } from "../lib/taskList";
 import { clean } from "../lib/text";
 import { useApi } from "../lib/useApi";
@@ -25,6 +26,7 @@ export function useAgentList(): { names: string[] | null; error: string | null; 
 
 /** 沒有可以指定任務的 Agent (`name`：任務已指派的那個沒有開)：原因與設定的連結 */
 export function NoQueueAgent({ name = null, other = false }: { name?: string | null; other?: boolean }) {
+  const href = useHref();
   return (
     <span className="field-e" role="status">
       {name !== null ? `${clean(name)} 沒有開任務佇列` : other ? "沒有其他 Agent 開著任務佇列" : "沒有 Agent 開著任務佇列"}：<a href={href({ page: "settings", section: "modes" })}>設定 → 工作模式</a>
@@ -82,10 +84,13 @@ export function useMounted(): () => boolean {
 }
 
 /** 對話已開始：還在原處時開啟它；已離開或取消時不換頁，以通知附連結 */
-export function openStarted(id: string, here: boolean): void {
-  const to = { page: "chats", id } as const;
-  if (here) go(to);
-  else announce({ notice: "已開始對話", link: { href: href(to), label: "開啟對話" } });
+export function useOpenStarted(): (id: string, here: boolean) => void {
+  const href = useHref();
+  return (id, here) => {
+    const to = href({ page: "chats", id });
+    if (here) window.location.hash = to;
+    else announce({ notice: "已開始對話", link: { href: to, label: "開啟對話" } });
+  };
 }
 
 /** 立即開始 (`queued` 的任務)：Agent (任務已指定時固定)、開一段新對話或接續它的一段 idle 對話 */
@@ -109,6 +114,8 @@ export function HandoffDialog({ task, onClose, onFailed }: { task: TaskView | nu
 const NEW = "";
 
 function StartTaskForm({ task, onClose, exclude = null, requeueId = null, onRequeued }: { task: TaskView; onClose: () => void; exclude?: string | null; requeueId?: number | null; onRequeued?: () => void }) {
+  const openStarted = useOpenStarted();
+  const api = useHostApi();
   const list = useApi<AgentView[]>("/api/agents", POLL);
   // 只有開著任務佇列的能開始任務 (core 也檢查)
   const queue = list.data ? queueNames(list.data) : null;

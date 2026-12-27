@@ -38,7 +38,8 @@ sequenceDiagram
 
 - Agent 開了[指揮](modes.md) ([`modes`](../configuration.md#agents名稱) 含 `coordinate`) 時，它的主對話可以指揮：
     - 自己 (一律可以)
-    - [`coordinates`](../configuration.md#agents名稱) 列出的 Agent；`["*"]` 為全部 Agent
+    - [`coordinates`](../configuration.md#agents名稱) 列出的 Agent；`["*"]` 為這台的全部 Agent
+    - 其他主機的 Agent (`<主機>/<Agent>`)，見[遠端的 uran](../hosts.md#指揮)
 - Thread 也可以當主對話，層數見[層數](#層數)
 - 上限、代核准的條件與互傳訊息在 [`conduct`](../configuration.md#agents名稱)，每個 Agent 各自設定，以整棵樹最上層主對話的 Agent 為準；調低只擋新的，不動進行中的
 - 沒開指揮時，指揮用的 tool (`spawn_thread`、`message_thread`、`stop_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 一律拒絕，也不列在 tool 清單

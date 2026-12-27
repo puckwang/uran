@@ -1,7 +1,9 @@
+import { useHost, useHostApi, useHref } from "../lib/hosts";
 import { useState } from "react";
-import { api } from "../api/client";
+
 import type { ContainerStat, LogEntry, LogSource, LogView, OutdatedEnv, SystemApplied, SystemView } from "../api/types";
 import { BarCell } from "../components/Charts";
+import { HostsPanel } from "../components/HostsPanel";
 import { Icon } from "../components/Icon";
 import { POLL } from "../components/OverviewContext";
 import { RestartBanner } from "../components/RestartBanner";
@@ -9,7 +11,7 @@ import { TopologyMap, TopologyPanel } from "../components/TopologyMap";
 import { Blade, Btn, Cmd, CmdBar, Dot, InfoTip, Dropdown, Empty, GridCount, LoadBar, MessageBar, PageTitle, Spinner, Txt } from "../components/ui";
 import { formatMs, query } from "../lib/format";
 import { containerLabel } from "../lib/labels";
-import { href } from "../lib/router";
+
 import { serviceInfo } from "../lib/services";
 import { clean } from "../lib/text";
 import { cpuShare, formatBytes, formatCpu, percentOf } from "../lib/usage";
@@ -32,6 +34,7 @@ export function failedText(r: SystemApplied | null | undefined): string | null {
 
 /** 設定已改變、需要重建的環境容器 */
 function OutdatedBanner({ list, busy, onApply }: { list: OutdatedEnv[]; busy: boolean; onApply: () => void }) {
+  const href = useHref();
   return (
     <div className="sys-outdated" role="region" aria-label="待重建的環境">
       <Icon name="alert" />
@@ -40,7 +43,7 @@ function OutdatedBanner({ list, busy, onApply }: { list: OutdatedEnv[]; busy: bo
         <ul>
           {list.map((o) => (
             <li key={o.environment}>
-              <a className="mono" href={`#/environments/${encodeURIComponent(o.environment)}`}>
+              <a className="mono" href={href({ page: "environment", name: o.environment })}>
                 {clean(o.environment)}
               </a>
               {o.sessions > 0 && <span className="dim"> · 有 {o.sessions} 個 session，結束後套用</span>}
@@ -149,9 +152,15 @@ function Ports({ list }: { list: readonly string[] }) {
 }
 
 export function System({ map = false }: { map?: boolean }) {
+  const api = useHostApi();
+  const href = useHref();
   const { data, error, initial, refreshing, reload } = useApi<SystemView>("/api/system", POLL);
   const [log, setLog] = useState<LogSource | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
+  const [hostsOpen, setHosts] = useState(false);
+  // 主機清單只屬於這台
+  const local = useHost() === null;
+  const hosts = hostsOpen && local;
   const act = useAction();
   const rows = data?.containers ?? [];
   const outdated = data?.outdated ?? [];
@@ -169,16 +178,29 @@ export function System({ map = false }: { map?: boolean }) {
     reload();
   };
   const open = (c: ContainerStat) => {
-    if (isLogSource(c.name)) setLog(c.name);
+    if (!isLogSource(c.name)) return;
+    setHosts(false);
+    setLog(c.name);
   };
   // 換到清單時不留著拓樸的說明
   const node = map ? picked : null;
   return (
-    <div className={log || node ? "has-blade wide" : "no-blade"}>
+    <div className={log || node || hosts ? "has-blade wide" : "no-blade"}>
       <div className="page">
         <PageTitle title="系統" />
         <CmdBar>
           <Cmd icon="refresh" label="重新整理" busy={refreshing} onClick={reload} />
+          {local && (
+            <Cmd
+              icon="server"
+              label="其他主機"
+              onClick={() => {
+                setLog(null);
+                setPicked(null);
+                setHosts(true);
+              }}
+            />
+          )}
           <div className="seg sys-view" role="group" aria-label="顯示方式">
             {[false, true].map((v) => (
               <button key={String(v)} type="button" className={v === map ? "on" : undefined} aria-pressed={v === map} onClick={() => (location.hash = href({ page: "system", map: v }))}>
@@ -194,6 +216,7 @@ export function System({ map = false }: { map?: boolean }) {
         {map ? (
           <TopologyMap rows={rows} loading={initial} error={data === null ? error : null} onRetry={reload} picked={node} onPick={(id) => {
             setLog(null);
+            setHosts(false);
             setPicked(id);
           }} />
         ) : (
@@ -269,6 +292,7 @@ export function System({ map = false }: { map?: boolean }) {
         )}
       </div>
       {node && !log && <TopologyPanel key={node} rows={rows} id={node} onPick={setPicked} onLog={isLogSource(node) ? () => setLog(node) : undefined} onClose={() => setPicked(null)} />}
+      {hosts && <HostsPanel onClose={() => setHosts(false)} />}
       {log && <LogPanel key={log} source={log} onClose={() => setLog(null)} />}
     </div>
   );

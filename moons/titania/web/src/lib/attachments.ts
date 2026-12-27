@@ -1,6 +1,7 @@
 // 對話輸入框附加的檔案 (docs/web/chats.md「附加檔案」)：選好時留在瀏覽器，按下送出才分段上傳，拿到 id 後附在訊息。
 // 依對話 id 留在記憶體 (同 chatDrafts)：換頁再回來還在，登出時清除，重新載入後不在。
 
+import { hostPath, type HostName } from "./hostScope";
 import { useSyncExternalStore } from "react";
 import { api } from "../api/client";
 import type { ChatUploaded } from "../api/types";
@@ -119,17 +120,19 @@ async function readPreview(chat: string, a: Attachment): Promise<void> {
 }
 
 /** 上傳還沒傳的，回傳全部的 id (依顯示的順序)；失敗時丟出，已傳完的下次不重傳 */
-export async function uploadAll(chat: string, agent: string, signal: AbortSignal): Promise<string[]> {
+export async function uploadAll(chat: string, agent: string, signal: AbortSignal, host: HostName = null): Promise<string[]> {
+  // 傳到哪一台的哪個 Agent：換了就重傳
+  const to = host === null ? agent : `${host}/${agent}`;
   const ids: string[] = [];
   for (const a of attachments(chat)) {
-    if (a.sent?.agent === agent) {
+    if (a.sent?.agent === to) {
       ids.push(a.sent.id);
       continue;
     }
     patch(chat, a.key, { progress: 0 });
     try {
-      const id = await upload(a, agent, signal, (progress) => patch(chat, a.key, { progress }));
-      patch(chat, a.key, { sent: { id, agent } });
+      const id = await upload(a, agent, host, signal, (progress) => patch(chat, a.key, { progress }));
+      patch(chat, a.key, { sent: { id, agent: to } });
       ids.push(id);
     } finally {
       patch(chat, a.key, { progress: null });
@@ -138,12 +141,12 @@ export async function uploadAll(chat: string, agent: string, signal: AbortSignal
   return ids;
 }
 
-async function upload(a: Attachment, agent: string, signal: AbortSignal, onProgress: (p: number) => void): Promise<string> {
+async function upload(a: Attachment, agent: string, host: HostName, signal: AbortSignal, onProgress: (p: number) => void): Promise<string> {
   let id: string | null = null;
   for (let offset = 0; offset < a.file.size; offset += PART) {
     const data = base64(new Uint8Array(await a.file.slice(offset, offset + PART).arrayBuffer()));
     const body = id === null ? { agent, name: a.name, bytes: a.file.size, offset, data } : { id, offset, data };
-    const r: ChatUploaded = await api<ChatUploaded>("/api/chats/upload", { method: "POST", body, signal });
+    const r: ChatUploaded = await api<ChatUploaded>(hostPath(host, "/api/chats/upload"), { method: "POST", body, signal });
     id = r.id;
     onProgress(Math.min(1, (offset + PART) / a.file.size));
   }

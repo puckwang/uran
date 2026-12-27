@@ -97,6 +97,8 @@ flowchart LR
   CORE -- "compose run" --> GF
 ```
 
+其他電腦上的 uran 由 core daemon 以主機的 `ssh` 連線，見[遠端的 uran](hosts.md#運作)。
+
 ### 資料
 
 主機上的資料只以掛載交給容器。agent 只能寫 workspace 與自己的 home，設定唯讀，秘密不掛給它。

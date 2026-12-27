@@ -3,7 +3,7 @@
 //! | 方向 | 內容 |
 //! |---|---|
 //! | core → titania (第一行) | [`Init`] |
-//! | titania → core | `{"id":N,"op":"<op>","actor":"<帳號>","args":{…}}` ([`Request`]) |
+//! | titania → core | `{"id":N,"op":"<op>","actor":"<帳號>","args":{…}}`，在加入的主機執行時另有 `"host":"<名稱>"` ([`Request`]) |
 //! | core → titania | `{"id":N,"ok":true,"result":…}` 或 `{"id":N,"ok":false,"error":"…"}` ([`Reply`]) |
 //!
 //! core 只接受 [`Op`] 列出的 op；每個 op 的參數都是 `deny_unknown_fields` 的型別。
@@ -21,7 +21,8 @@ use crate::admin::{
 use crate::agents::{
     AgentFile, AgentSave, ByName, ClaudeAdd, ClaudeAddConfirm, ClaudeRemove, ClaudeSet, ComponentVersions,
     DbForwardStart, EnvClaudeEdit, EnvClaudeReview, EnvClaudeSet, EnvComponentsSet, EnvironmentSave, ForwardStart,
-    ForwardStop, MarketAdd, MarketName, RemoteChatRead, Rename, TaskAnswer, TaskDispatch, TaskMr, TaskTransfer,
+    ForwardStop, HostPort, MarketAdd, MarketName, Name, RemoteChatRead, Rename, TaskAnswer, TaskDispatch, TaskMr,
+    TaskTransfer,
 };
 use crate::chats::{
     BrowserRead, ChatById, ChatDiff, ChatEvents, ChatImageRead, ChatModel, ChatPermit, ChatRename, ChatSend, ChatStart,
@@ -34,6 +35,8 @@ use crate::text::{Invalid, TaskBody, TaskTitle, Username, check_text};
 pub const MAX_LINE: usize = 1024 * 1024;
 /// core 同時處理的請求上限：core 超過時拒絕，titania 依此排隊 (送出、還沒收到回覆的不超過這個數)
 pub const MAX_INFLIGHT: usize = 8;
+/// 最多加入幾台主機 (`hosts.<名稱>`)。每台有自己的 [`MAX_INFLIGHT`]，一台慢不會占用其他台的名額
+pub const MAX_HOSTS: usize = 16;
 /// JavaScript 能精確表示的最大整數 (前端以 number 處理 ID)
 pub const MAX_ID: u64 = (1 << 53) - 1;
 
@@ -390,6 +393,11 @@ pub struct LoginFailed {
 pub enum Op {
     Status(Empty),
     AgentsList(Empty),
+    /// 加入的主機與連線狀態 (`docs/hosts.md`)
+    HostsList(Empty),
+    HostsPort(HostPort),
+    /// 移除這台在跟著的設定之外另外允許的一項 (`docs/hosts.md`「設定跟著」)
+    FollowDrop(FollowExtra),
     TasksList(TaskListArgs),
     TasksAdd(AddTask),
     TasksCancel(ById),
@@ -631,6 +639,9 @@ impl Op {
         match self {
             Op::Status(_) => "status",
             Op::AgentsList(_) => "agents.list",
+            Op::HostsList(_) => "hosts.list",
+            Op::HostsPort(_) => "hosts.port",
+            Op::FollowDrop(_) => "follow.drop",
             Op::TasksList(_) => "tasks.list",
             Op::TasksAdd(_) => "tasks.add",
             Op::TasksCancel(_) => "tasks.cancel",
@@ -800,6 +811,228 @@ impl Op {
         }
     }
 
+    /// 改的是跟著另一台電腦的設定：跟著別台的 uran 不接受 (`docs/hosts.md`「設定跟著」)。
+    /// 只有各台自己的設定 ([`own_key`]) 與不算設定的操作可以
+    pub fn followed(&self) -> bool {
+        match self {
+            Op::ConfigSet(a) => !a.changes.iter().all(|c| own_key(c.key.as_str())),
+            Op::ConfigCancel(_)
+            | Op::EnvComponentsCheck(_)
+            | Op::EnvClaudeEditStop(_)
+            | Op::FollowDrop(_)
+            | Op::MarketBrowse(_)
+            | Op::MigrationsApply(_)
+            | Op::MirrorsDelete(_)
+            | Op::ReposRemove(_)
+            | Op::SystemApply(_)
+            | Op::SystemRestart(_)
+            | Op::SystemUpdateClaude(_) => false,
+            Op::UpstreamsAdd(_) | Op::EnvSecretsUnset(_) => true,
+            // 已列出的可以換值；新的名稱是設定
+            Op::EnvSecretsSet(s) => s.create,
+            Op::ForwardStart(f) => f.permanent,
+            // 沒有 Environment 的是資料庫：`db.forward` 是各台自己的
+            Op::ForwardDb(_) => false,
+            Op::ForwardStop(f) => f.permanent && f.environment.is_some(),
+            // 永久允許會改 `permissions.rules`
+            Op::ChatsPermit(p) => p.grant == Some(crate::chats::PermitGrant::Always),
+            _ => self.from_host() == FromHost::Settings,
+        }
+    }
+
+    /// 另一台主機的 uran 經 SSH 送來時的分類 (`docs/hosts.md`)。沒有萬用的分支：新增 op 時必須決定
+    pub fn from_host(&self) -> FromHost {
+        match self {
+            Op::Status(_)
+            | Op::AgentsList(_)
+            | Op::TasksList(_)
+            | Op::TasksAdd(_)
+            | Op::TasksCancel(_)
+            | Op::TasksRequeue(_)
+            | Op::TasksReopen(_)
+            | Op::ApprovalsList(_)
+            | Op::NoticesList(_)
+            | Op::ApprovalsDecide(_)
+            | Op::AuditQuery(_)
+            | Op::NetworkList(_)
+            | Op::PackagesList(_)
+            | Op::SecretsStatus(_)
+            | Op::Version(_)
+            | Op::ConfigGet(_)
+            | Op::ConfigCheck(_)
+            | Op::TermsGet(_)
+            | Op::SystemStats(_)
+            | Op::AgentsUsage(_)
+            | Op::AgentsRemoteChat(_)
+            | Op::TasksDetail(_)
+            | Op::AutoStatus(_)
+            | Op::AgentsGet(_)
+            | Op::EnvironmentsList(_)
+            | Op::TasksMr(_)
+            | Op::TasksDispatch(_)
+            | Op::TasksTransfer(_)
+            | Op::TasksAnswer(_)
+            | Op::MirrorsList(_)
+            | Op::ClaudeGet(_)
+            | Op::EnvComponentVersions(_)
+            | Op::SystemRestartStatus(_)
+            | Op::ForwardList(_)
+            | Op::ForwardPorts(_)
+            | Op::ForwardStart(_)
+            | Op::ForwardDb(_)
+            | Op::ForwardStop(_)
+            | Op::AuditSummary(_)
+            | Op::AuditRecords(_)
+            | Op::AuditHost(_)
+            | Op::PendingList(_)
+            | Op::LogsGet(_)
+            | Op::LearnStatus(_)
+            | Op::LearnReview(_)
+            | Op::QuotaGet(_)
+            | Op::DashboardGet(_)
+            | Op::UsageGet(_)
+            | Op::UsageSession(_)
+            | Op::DecoyAck(_)
+            | Op::TasksDrafts(_)
+            | Op::TasksDraftPublish(_)
+            | Op::TasksDraftDelete(_)
+            | Op::ApprovalsReply(_)
+            | Op::ApprovalsText(_)
+            | Op::ChatsList(_)
+            | Op::ChatsEvents(_)
+            | Op::ChatsDiff(_)
+            | Op::ChatsImage(_)
+            | Op::ChatsBrowser(_)
+            | Op::ChatsBrowserHold(_)
+            | Op::ChatsBrowserInput(_)
+            | Op::ChatsThreads(_)
+            | Op::ChatsStart(_)
+            | Op::ChatsSend(_)
+            | Op::ChatsStop(_)
+            | Op::ChatsResumeNow(_)
+            | Op::ChatsResumeCancel(_)
+            | Op::ChatsClose(_)
+            | Op::ChatsReopen(_)
+            | Op::ChatsRename(_)
+            | Op::ChatsModel(_)
+            | Op::ChatsPermit(_)
+            | Op::ChatsUnqueue(_)
+            | Op::ChatsSendNow(_)
+            | Op::ChatsCommands(_)
+            | Op::ChatsUpload(_)
+            | Op::ChatsUploadRead(_)
+            | Op::SchedulesList(_)
+            | Op::SchedulesSave(_)
+            | Op::SchedulesAct(_)
+            | Op::FlowsList(_)
+            | Op::FlowsGet(_)
+            | Op::FlowsRun(_)
+            | Op::FlowsSave(_)
+            | Op::FlowsRemove(_)
+            | Op::FlowsStart(_)
+            | Op::FlowsAct(_)
+            | Op::ConfirmationsList(_)
+            | Op::ConfirmationsAct(_)
+            | Op::ConfirmationsChange(_)
+            | Op::UpstreamsList(_)
+            | Op::PermissionsList(_)
+            | Op::MigrationsList(_)
+            | Op::GitLabList(_)
+            | Op::GitLabItem(_)
+            | Op::GitLabMilestones(_)
+            | Op::GitLabMine(_)
+            | Op::GitLabWatchList(_)
+            | Op::GitLabUpdate(_)
+            | Op::GitLabWatch(_)
+            | Op::GitLabSeen(_)
+            | Op::PackagesInfo(_)
+            | Op::AgentsLessonRemove(_)
+            | Op::ChatsJobs(_)
+            | Op::ChatsJobLog(_)
+            | Op::ChatsJobStop(_)
+            | Op::FlowsVersions(_)
+            | Op::FlowsRestore(_)
+            | Op::LobbyList(_)
+            | Op::LobbySend(_)
+            | Op::LobbyAct(_) => FromHost::Allowed,
+            Op::EnvSecretsSet(_)
+            | Op::EnvSecretsUnset(_)
+            | Op::SecretsSet(_)
+            | Op::SshAdd(_)
+            | Op::SshRemove(_)
+            | Op::SshScan(_) => FromHost::Keys,
+            Op::UpstreamsAdd(u) if u.credential.is_some() => FromHost::Keys,
+            Op::AgentsDelete(_)
+            | Op::AgentsFile(_)
+            | Op::AgentsRename(_)
+            | Op::AgentsSave(_)
+            | Op::ClaudeAdd(_)
+            | Op::ClaudeAddConfirm(_)
+            | Op::MarketAdd(_)
+            | Op::MarketBrowse(_)
+            | Op::MarketRemove(_)
+            | Op::McpAdd(_)
+            | Op::McpRemove(_)
+            | Op::ClaudeRemove(_)
+            | Op::ClaudeSet(_)
+            | Op::ClaudeUpdate(_)
+            | Op::ConfigCancel(_)
+            | Op::ConfigSet(_)
+            | Op::EnvClaudeEdit(_)
+            | Op::EnvClaudeEditStop(_)
+            | Op::EnvClaudeReview(_)
+            | Op::EnvClaudeSet(_)
+            | Op::EnvComponentsCheck(_)
+            | Op::EnvComponentsSet(_)
+            | Op::EnvironmentsDelete(_)
+            | Op::EnvironmentsRename(_)
+            | Op::EnvironmentsSave(_)
+            | Op::LearnApply(_)
+            | Op::LearnStart(_)
+            | Op::LearnStop(_)
+            | Op::MigrationsApply(_)
+            | Op::MirrorsDelete(_)
+            | Op::NetworkAllow(_)
+            | Op::NetworkPause(_)
+            | Op::NetworkRemove(_)
+            | Op::PackagesAllow(_)
+            | Op::PackagesRemove(_)
+            | Op::PermissionsSet(_)
+            | Op::ReposRemove(_)
+            | Op::FollowDrop(_)
+            | Op::SystemApply(_)
+            | Op::SystemRestart(_)
+            | Op::SystemUpdateClaude(_)
+            | Op::UpstreamsAdd(_)
+            | Op::UpstreamsOrder(_)
+            | Op::UpstreamsRedirect(_)
+            | Op::UpstreamsRemove(_) => FromHost::Settings,
+            // 只列直接加入的，不經過另一台再連到第三台
+            Op::HostsList(_)
+            | Op::HostsPort(_)
+            | Op::LoginFailed(_)
+            | Op::CspReport(_)
+            | Op::SessionLogin(_)
+            | Op::SessionLogout(_)
+            | Op::WebView(_)
+            | Op::WebSuppressed(_) => FromHost::WebOnly,
+        }
+    }
+
+    /// 要連到外部取得內容：等得比寫入更久
+    pub fn fetches(&self) -> bool {
+        matches!(
+            self,
+            Op::ClaudeAdd(_)
+                | Op::ClaudeUpdate(_)
+                | Op::MarketAdd(_)
+                | Op::MarketBrowse(_)
+                | Op::EnvComponentVersions(_)
+                | Op::PackagesInfo(_)
+                | Op::EnvComponentsCheck(_)
+        )
+    }
+
     /// 寫入類 (要寫稽核)
     pub fn writes(&self) -> bool {
         matches!(
@@ -847,6 +1080,8 @@ impl Op {
                 | Op::ForwardStart(_)
                 | Op::ForwardDb(_)
                 | Op::ForwardStop(_)
+                | Op::HostsPort(_)
+                | Op::FollowDrop(_)
                 | Op::LearnStart(_)
                 | Op::LearnStop(_)
                 | Op::LearnApply(_)
@@ -940,7 +1175,7 @@ impl Op {
         self.writes() || self.heavy_read()
     }
 
-    fn args_json(&self) -> serde_json::Value {
+    pub fn args_json(&self) -> serde_json::Value {
         let v = match self {
             Op::Status(a)
             | Op::AgentsList(a)
@@ -949,6 +1184,7 @@ impl Op {
             | Op::PackagesList(a)
             | Op::SecretsStatus(a)
             | Op::Version(a)
+            | Op::HostsList(a)
             | Op::ConfigGet(a)
             | Op::SystemStats(a)
             | Op::SystemRestartStatus(a)
@@ -1017,6 +1253,8 @@ impl Op {
             Op::ForwardStart(a) => serde_json::to_value(a),
             Op::ForwardDb(a) => serde_json::to_value(a),
             Op::ForwardStop(a) => serde_json::to_value(a),
+            Op::HostsPort(a) => serde_json::to_value(a),
+            Op::FollowDrop(a) => serde_json::to_value(a),
             Op::AuditSummary(a) => serde_json::to_value(a),
             Op::AuditRecords(a) => serde_json::to_value(a),
             Op::AuditHost(a) => serde_json::to_value(a),
@@ -1108,6 +1346,8 @@ impl Op {
 pub struct Request {
     pub id: u64,
     pub actor: Username,
+    /// 在哪一台執行 (`hosts.<名稱>`)；`None` 為這一台
+    pub host: Option<Name>,
     pub op: Op,
 }
 
@@ -1117,6 +1357,8 @@ struct RawRequest<'a> {
     id: u64,
     op: &'a str,
     actor: Username,
+    #[serde(default)]
+    host: Option<Name>,
     #[serde(borrow)]
     args: &'a RawValue,
 }
@@ -1164,6 +1406,9 @@ impl Request {
         let id = raw.id;
         let op = match raw.op {
             "status" => Op::Status(args(raw.args).map_err(|e| (Some(id), e))?),
+            "hosts.port" => Op::HostsPort(args(raw.args).map_err(|e| (Some(id), e))?),
+            "follow.drop" => Op::FollowDrop(args(raw.args).map_err(|e| (Some(id), e))?),
+            "hosts.list" => Op::HostsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.list" => Op::AgentsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.list" => Op::TasksList(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.add" => Op::TasksAdd(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1352,19 +1597,35 @@ impl Request {
         Ok(Request {
             id,
             actor: raw.actor,
+            host: raw.host,
             op,
         })
     }
 
     pub fn to_line(&self) -> String {
-        serde_json::json!({
+        let mut v = serde_json::json!({
             "id": self.id,
             "op": self.op.name(),
             "actor": self.actor.as_str(),
             "args": self.op.args_json(),
-        })
-        .to_string()
+        });
+        if let Some(h) = &self.host {
+            v["host"] = h.as_str().into();
+        }
+        v.to_string()
     }
+}
+
+/// 一個 op 能不能由另一台主機的 uran 送來 ([`Op::from_host`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FromHost {
+    Allowed,
+    /// 改設定、白名單、Agent 或 Environment 的內容：那台的設定跟著這一台時才行，而且只有各台自己的 ([`Op::followed`])
+    Settings,
+    /// 秘密與金鑰：只能在那台主機上做
+    Keys,
+    /// WebUI 自己的事件 (登入、查看)：每台只記自己的
+    WebOnly,
 }
 
 /// core 的回覆
@@ -1396,6 +1657,118 @@ pub struct TaskCounts {
     pub claimed: u64,
     pub done_today: u64,
     pub failed_today: u64,
+}
+
+/// 各台自己的設定，不跟著別台：依機器而定的，與連到外部服務的身分
+pub const OWN_KEYS: [&str; 19] = [
+    "engine",
+    "auto_restart",
+    "workspace",
+    "updates.check",
+    "agent.memory",
+    "agent.cpus",
+    "agent.prevent_sleep",
+    "db.forward",
+    "gitlab.enabled",
+    "gitlab.url",
+    "github.enabled",
+    "github.app_id",
+    "web.enabled",
+    "web.port",
+    "web.hostname",
+    "web.dev_port",
+    "web.user",
+    "web.idle_minutes",
+    "web.max_hours",
+];
+
+pub fn own_key(key: &str) -> bool {
+    OWN_KEYS.contains(&key)
+}
+
+/// 加入的一台主機 (`hosts.list`)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct HostView {
+    pub name: String,
+    /// `帳號@主機:port`
+    pub destination: String,
+    /// `connecting`、`connected`、`failed`、`version` (兩邊的協定不同)
+    pub state: String,
+    /// 那一台的 uran 版本 (`connected`、`version`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uran: Option<String>,
+    /// 連不上的原因 (`failed`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// 它的設定跟著這一台 (那一台以 `uran host allow --follow` 允許；`connected`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<FollowView>,
+}
+
+/// 設定跟著這一台的主機目前的狀況
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FollowView {
+    /// 目前的設定已經寫進那一台；`false` 為正在送，或 `problem`
+    pub done: bool,
+    /// 寫不進去的原因 (會再試)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// 還要等重啟才生效
+    #[serde(default)]
+    pub restart: bool,
+    /// 這裡已刪除，但那一台還不能刪的 (原因)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<String>,
+    /// 設定用到、但那一台還沒有值的 Secret 與金鑰
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<FollowMissing>,
+    /// 那一台另外允許的 (核准它的 Agent 請求時加入)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extras: Vec<FollowExtra>,
+    /// 只在那一台的 Agent、Environment (開始跟著之前就有的)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FollowMissing {
+    pub kind: MissingKind,
+    /// Environment 的 Secret 所屬的
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MissingKind {
+    EnvSecret,
+    Registry,
+    Ssh,
+}
+
+/// 一項另外允許的；`environment` 省略為全域的清單
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FollowExtra {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<Name>,
+    pub kind: ExtraKind,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtraKind {
+    Domain,
+    Npm,
+    Nuget,
+    Pypi,
+    Forward,
+    Component,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1656,6 +2029,42 @@ pub struct Created {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_can_name_a_host() {
+        let line = r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"q":""},"host":"gpu-1"}"#;
+        let r = ok(line);
+        assert_eq!(r.host.as_ref().map(Name::as_str), Some("gpu-1"));
+        assert_eq!(Request::parse(r.to_line().as_bytes()).unwrap(), r);
+        let here = ok(&line.replace(r#","host":"gpu-1""#, ""));
+        assert_eq!(here.host, None);
+        assert!(!here.to_line().contains("host"));
+        for bad in [
+            r#""GPU""#,
+            r#""""#,
+            r#""a/b""#,
+            r#""../a""#,
+            r#""a b""#,
+            "1",
+            "[]",
+            r#"{"name":"a"}"#,
+        ] {
+            assert!(
+                Request::parse(line.replace(r#""gpu-1""#, bad).as_bytes()).is_err(),
+                "{bad}"
+            );
+        }
+        // 參數內不能指定
+        let inner = r#"{"id":1,"op":"status","actor":"uran","args":{"host":"gpu"}}"#;
+        assert!(Request::parse(inner.as_bytes()).is_err());
+        assert_eq!(Op::HostsList(Empty {}).from_host(), FromHost::WebOnly);
+        let port = HostPort {
+            host: Name::parse("a").unwrap(),
+            port: 3000,
+            local_port: None,
+        };
+        assert_eq!(Op::HostsPort(port).from_host(), FromHost::WebOnly);
+    }
 
     fn ok(line: &str) -> Request {
         Request::parse(line.as_bytes()).unwrap_or_else(|e| panic!("{line}: {e:?}"))
@@ -2084,6 +2493,101 @@ mod tests {
         assert_eq!(e.0, Some(7));
         let e = Request::parse(b"garbage").unwrap_err();
         assert_eq!(e.0, None);
+    }
+
+    /// 另一台主機送來時：讀取、任務、對話放行；設定、白名單、金鑰、Agent 的內容與 WebUI 的事件不放行
+    #[test]
+    fn host_ops_are_classified() {
+        let of = |op: &str, args: &str| {
+            ok(&format!(r#"{{"id":1,"op":"{op}","actor":"uran","args":{args}}}"#))
+                .op
+                .from_host()
+        };
+        for (op, args) in [
+            ("status", "{}"),
+            ("tasks.add", r#"{"title":"a","body":""}"#),
+            ("approvals.decide", r#"{"id":3,"approve":true}"#),
+            ("network.list", "{}"),
+            ("secrets.status", "{}"),
+        ] {
+            assert_eq!(of(op, args), FromHost::Allowed, "{op}");
+        }
+        for (op, args) in [
+            (
+                "network.allow",
+                r#"{"domain":"example.com","include_subdomains":false}"#,
+            ),
+            ("agents.delete", r#"{"name":"dev"}"#),
+            ("environments.delete", r#"{"name":"dev"}"#),
+            ("system.apply", "{}"),
+            ("config.set", r#"{"changes":[{"key":"gitlab.enabled","value":true}]}"#),
+            (
+                "upstreams.add",
+                r#"{"ecosystem":"npm","name":"corp","url":"https://npm.example.com/","auth":"none"}"#,
+            ),
+        ] {
+            assert_eq!(of(op, args), FromHost::Settings, "{op}");
+        }
+        for (op, args) in [
+            ("ssh.remove", r#"{"name":"dev"}"#),
+            (
+                "upstreams.add",
+                r#"{"ecosystem":"npm","name":"corp","url":"https://npm.example.com/","auth":"bearer","credential":"x"}"#,
+            ),
+        ] {
+            assert_eq!(of(op, args), FromHost::Keys, "{op}");
+        }
+        assert_eq!(of("session.login", "{}"), FromHost::WebOnly);
+    }
+
+    /// 跟著別台的設定不能在這裡改；依機器而定的、不算設定的可以
+    #[test]
+    fn followed_ops_are_classified() {
+        let of = |op: &str, args: &str| {
+            ok(&format!(r#"{{"id":1,"op":"{op}","actor":"uran","args":{args}}}"#))
+                .op
+                .followed()
+        };
+        let secret = |create: bool| {
+            format!(r#"{{"environment":"dev","name":"TOKEN","about":"x","value":"v-1234567","create":{create}}}"#)
+        };
+        for (op, args) in [
+            (
+                "network.allow",
+                r#"{"domain":"example.com","include_subdomains":false}"#,
+            ),
+            ("agents.delete", r#"{"name":"dev"}"#),
+            (
+                "config.set",
+                r#"{"changes":[{"key":"agent.memory","value":"4g"},{"key":"agent.lsp","value":[]}]}"#,
+            ),
+            (
+                "forward.start",
+                r#"{"environment":"dev","port":3000,"minutes":1,"permanent":true}"#,
+            ),
+            ("forward.stop", r#"{"environment":"dev","port":3000,"permanent":true}"#),
+            ("env_secrets.unset", r#"{"environment":"dev","name":"TOKEN"}"#),
+            ("env_secrets.set", &secret(true)),
+        ] {
+            assert!(of(op, args), "{op}");
+        }
+        for (op, args) in [
+            ("config.set", r#"{"changes":[{"key":"agent.memory","value":"4g"}]}"#),
+            (
+                "forward.start",
+                r#"{"environment":"dev","port":3000,"minutes":1,"permanent":false}"#,
+            ),
+            // 資料庫的轉送是各台自己的
+            ("forward.db", r#"{"port":15432,"minutes":1,"permanent":true}"#),
+            ("forward.stop", r#"{"port":15432,"permanent":true}"#),
+            ("env_secrets.set", &secret(false)),
+            ("ssh.remove", r#"{"name":"dev"}"#),
+            ("system.apply", "{}"),
+            ("follow.drop", r#"{"kind":"domain","value":"example.com"}"#),
+            ("tasks.add", r#"{"title":"a","body":""}"#),
+        ] {
+            assert!(!of(op, args), "{op}");
+        }
     }
 
     #[test]

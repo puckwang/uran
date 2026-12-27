@@ -1,7 +1,8 @@
 // 環境頁的「環境元件」：勾選 Node.js、Python、Rust、.NET、Playwright 的版本。在背景安裝，完成後執行中的 session 直接可用
 
+import { useHostApi } from "../lib/hosts";
 import { useState } from "react";
-import { api } from "../api/client";
+
 import type { EnvironmentView, EnvComponentsSet, ComponentList } from "../api/types";
 import { Icon } from "../components/Icon";
 import { Btn, Confirm, type Fact, InfoTip, MessageBar, Txt } from "../components/ui";
@@ -16,6 +17,7 @@ const HELP =
 const list = (components: readonly string[]) => (components.length === 0 ? "—" : components.map(componentLabel).join("、"));
 
 function KindRow({ kind, label, example, draft, saved, disabled, outdated, onChange }: { kind: ComponentKind; label: string; example: string; draft: string[]; saved: EnvironmentView["components"]; disabled: boolean; outdated: readonly string[]; onChange: (t: string[]) => void }) {
+  const api = useHostApi();
   const [quick, setQuick] = useState<string[] | null>(null);
   const [other, setOther] = useState("");
   const [bad, setBad] = useState<string | null>(null);
@@ -91,6 +93,7 @@ function KindRow({ kind, label, example, draft, saved, disabled, outdated, onCha
 }
 
 export function EnvComponents({ env, onReload }: { env: EnvironmentView; onReload: () => void }) {
+  const api = useHostApi();
   const saved = env.components.map((t) => t.component);
   /** 修改中的清單；沒有修改時跟著伺服器 */
   const [edit, setEdit] = useState<{ from: string[]; components: string[] } | null>(null);

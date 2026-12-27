@@ -1,7 +1,8 @@
 // 改名對話框 (Agent、環境共用)：名稱格式先在前端檢查，伺服器的錯誤顯示在欄位或表單下方
 
+import { useHostApi } from "../lib/hosts";
 import { useState, type FormEvent } from "react";
-import { api, ApiError } from "../api/client";
+import { ApiError } from "../api/client";
 import { checkName, liveName, NAME_MAX, NAME_RULE } from "../lib/fields";
 import { errorText } from "../lib/coreText";
 import { useLeaving } from "../lib/unsaved";
@@ -9,6 +10,7 @@ import { useBusy, useLeft } from "../lib/useApi";
 import { Btn, Dialog, Field, InlineError, MessageBar } from "./ui";
 
 export function RenameDialog({ open, kind, name, path, facts, onClose, onRenamed }: { open: boolean; kind: string; name: string; path: "/api/agents/rename" | "/api/environments/rename"; facts: readonly (readonly [string, string])[]; onClose: () => void; onRenamed: (to: string) => void }) {
+  const api = useHostApi();
   const [to, setTo] = useState("");
   const [errors, setErrors] = useState<{ to?: string | null; form?: string | null }>({});
   const { busy, run } = useBusy();

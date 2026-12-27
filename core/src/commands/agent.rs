@@ -729,6 +729,10 @@ pub fn remove_agent(
         a.coordinates.retain(|n| n != name);
         a.handoff_to.retain(|n| n != name);
     }
+    // 之後建立的同名 Agent 要重新允許其他主機指揮
+    for h in next.hosts.values_mut() {
+        h.directs.retain(|n| n != name);
+    }
     next.check()?;
     store.revoke_agent_approvals(name, actor)?;
     next.save(home)?;
@@ -1050,6 +1054,7 @@ pub fn rename_agent(
         .agents
         .values_mut()
         .flat_map(|a| a.coordinates.iter_mut().chain(a.handoff_to.iter_mut()))
+        .chain(next.hosts.values_mut().flat_map(|h| h.directs.iter_mut()))
         .filter(|n| *n == old)
     {
         *n = new.to_string();
@@ -1071,6 +1076,7 @@ pub fn rename_agent(
         return Err(e);
     }
     *cfg = next;
+    super::host_follow::renamed(home, super::host_follow::Renamed::Agent, old, new);
     Ok(())
 }
 
@@ -1925,6 +1931,14 @@ mod tests {
         let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
         let mut cfg = crate::config::Config::default();
         cfg.agents.insert("x".into(), Default::default());
+        cfg.hosts.insert(
+            "vm".into(),
+            crate::hosts::Host {
+                destination: "me@vm.local:22".into(),
+                host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl".into(),
+                directs: vec!["x".into()],
+            },
+        );
         let store = crate::tasks::Store::open(&home).unwrap();
         let id = "0f8fad5b-d9cb-469f-a165-70867728950e";
         store.chat_create(id, "x", "default", "web", None, "hi").unwrap();
@@ -1939,6 +1953,10 @@ mod tests {
         std::fs::remove_dir(&settings).unwrap();
         remove_agent(&home, &mut cfg, &store, "x", "cli").unwrap();
         assert!(!cfg.agents.contains_key("x"));
+        assert!(
+            cfg.hosts["vm"].directs.is_empty(),
+            "a new x is not open to the other host"
+        );
         assert_eq!(open(), 0);
     }
 

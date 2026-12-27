@@ -33,12 +33,18 @@ pub mod env_secrets;
 pub mod envs;
 mod flow_cli;
 mod flow_edit;
+mod flow_far;
 pub(crate) mod flows;
 mod forward;
 mod github;
 mod gitlab_src;
 mod handoff;
 mod hold;
+mod host_agents;
+pub mod host_follow;
+pub mod host_forward;
+pub mod host_link;
+pub mod hosts;
 pub mod https_forward;
 mod improve;
 mod interject;
@@ -69,6 +75,8 @@ mod watches;
 pub mod web;
 mod web_admin;
 mod web_agents;
+/// 整合測試以它開始轉送
+pub use web_agents::reconcile_forwards;
 mod web_chats;
 mod web_claude;
 mod web_dashboard;
@@ -484,7 +492,15 @@ pub fn home_id(home: &Home) -> String {
 }
 
 pub fn run(command: Command) -> Result<ExitCode> {
+    // 每次連線都執行：不讀設定、不寫 build 目錄
+    if let Command::Host {
+        cmd: crate::cli::HostCmd::Serve { key },
+    } = &command
+    {
+        return hosts::serve_stdio(key);
+    }
     let mut ctx = Context::load()?;
+    host_follow::guard_cli(&ctx, &command)?;
     if !matches!(
         command,
         Command::Package {
@@ -626,6 +642,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
         Command::Logs { follow, service } => services::logs(&ctx, follow, service),
         Command::Network { cmd } => policy::network(&mut ctx, cmd),
         Command::Package { cmd } => policy::package(&mut ctx, cmd),
+        Command::Host { cmd } => hosts::run(&mut ctx, cmd),
         Command::Ssh { cmd } => ssh::run(&mut ctx, cmd),
         Command::Permission { cmd } => policy::permission(&mut ctx, cmd),
         Command::Secret { cmd } => settings::secret(&ctx, cmd),

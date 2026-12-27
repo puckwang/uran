@@ -5,8 +5,8 @@ use std::time::Duration;
 use serde_json::json;
 use uran_web_proto::Username;
 use uran_web_proto::chats::{
-    ChatById, ChatCommands, ChatDiff, ChatEvents, ChatEventsPage, ChatImageRead, ChatList, ChatModel, ChatPermit,
-    ChatRename, ChatSend, ChatStart, ChatStarted, ChatUnqueue, ChatView, DiffView, ImagePart, QueuedView,
+    ChatById, ChatCommands, ChatDiff, ChatEvents, ChatEventsPage, ChatImageRead, ChatList, ChatMain, ChatModel,
+    ChatPermit, ChatRename, ChatSend, ChatStart, ChatStarted, ChatUnqueue, ChatView, DiffView, ImagePart, QueuedView,
     SlashCommands, ThreadList,
 };
 
@@ -52,6 +52,7 @@ fn store(ctx: &Context) -> Result<Store, String> {
 fn get(s: &Store, id: &str) -> Result<Chat, String> {
     s.chat(id)
         .map_err(internal)?
+        .filter(|c| c.origin != "host")
         .ok_or_else(|| format!("chat {id} does not exist"))
 }
 
@@ -114,6 +115,21 @@ pub(super) fn events(ctx: &Context, a: &ChatEvents) -> OpResult {
         .map(quota_view);
     view.threads = s.thread_totals().map_err(internal)?.get(&c.id).copied().unwrap_or(0);
     view.flow = super::flows::step_of(&s, &c.id).map_err(internal)?;
+    let joined = |peer: &str| peer.strip_prefix("host:").map(str::to_string);
+    view.thread_hosts = s
+        .host_directs(&c.id)
+        .map_err(internal)?
+        .iter()
+        .map(|p| joined(p).unwrap_or_else(|| ".".into()))
+        .collect();
+    view.thread_hosts.dedup();
+    view.main = match &c.parent {
+        Some(p) => s.host_chat(p).map_err(internal)?.map(|h| ChatMain {
+            host: joined(&h.peer),
+            agent: h.agent,
+        }),
+        None => None,
+    };
     view.queued = s
         .inbox(&c.id)
         .map_err(internal)?
@@ -375,8 +391,12 @@ pub(super) fn ready(ctx: &Context, cfg: &Config, c: &store_chats::Chat) -> Resul
 /// 主對話的所有 Thread (含已結束的)：未封存的帶計畫的項目 (主對話的勾選清單)，已封存的只帶進度
 pub(super) fn threads(ctx: &Context, a: &ChatById) -> OpResult {
     let s = store(ctx)?;
-    let c = get(&s, a.id.as_str())?;
-    let list = s.threads(&c.id).map_err(internal)?;
+    // 其他主機的主對話也可以：它在這台的 Thread
+    let id = a.id.as_str();
+    if s.host_chat(id).map_err(internal)?.is_none() {
+        get(&s, id)?;
+    }
+    let list = s.threads(id).map_err(internal)?;
     let threads = fit(list.iter().map(|c| {
         let mut v = chat::view(c);
         if v.state == "closed" {
@@ -3394,6 +3414,35 @@ mod tests {
         assert_eq!(s.inbox(&id).unwrap().len(), 1);
         assert_eq!(s.thread_queue().unwrap().len(), 1);
         assert_eq!(s.chat(&id).unwrap().unwrap().turn, 0);
+    }
+
+    /// 主對話與 Thread 不在同一台：主對話列出開過 Thread 的主機，Thread 指出主對話在哪一台
+    #[test]
+    fn threads_across_hosts_name_the_other_host() {
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let lead = chat_in(&c, "idle");
+        let view = |id: &str| call(&c, "chats.events", json!({"id": id, "after": 0}))["result"]["chat"].clone();
+        assert!(view(&lead).get("thread_hosts").is_none());
+        for peer in ["host:vm", "host:build", "key:SHA256:a", "key:SHA256:b"] {
+            s.host_direct_add(&lead, peer).unwrap();
+        }
+        assert_eq!(view(&lead)["thread_hosts"], json!(["build", "vm", "."]));
+        assert!(view(&lead).get("main").is_none());
+        for (n, peer, host) in [(1, "host:vm", json!("vm")), (2, "key:SHA256:a", Value::Null)] {
+            let far = crate::tasks::host_mail::HostChat {
+                chat: format!("0f8fad5b-d9cb-469f-a165-70867728950{n}"),
+                peer: peer.into(),
+                agent: "vm/main".into(),
+                directs: "{}".into(),
+            };
+            s.host_chat_set(&far, "far").unwrap();
+            let (id, _) = thread_in(&s, &far.chat, false);
+            assert_eq!(view(&id)["main"]["agent"], "vm/main");
+            assert_eq!(view(&id)["main"]["host"], host);
+            // 其他主機的主對話不是這台的對話
+            assert!(err(&call(&c, "chats.events", json!({"id": far.chat, "after": 0}))).contains("does not exist"));
+        }
     }
 
     /// 任務已取消的 Thread：送訊息拒絕並說明要先重新開啟任務；重新開啟後不再因此拒絕。沒有任務的 Thread、一般對話不受影響

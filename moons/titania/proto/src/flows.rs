@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::agents::{Document, Name};
+use crate::admin::agent_name_ok;
+use crate::agents::{Document, host_agent};
 use crate::chats::ChatId;
 use crate::text::{Invalid, check_text};
 use crate::wire::Id;
@@ -119,6 +120,32 @@ impl<'de> Deserialize<'de> for To {
     }
 }
 
+/// 做步驟的 Agent：這台的 `<Agent>`，或其他主機的 `<主機>/<Agent>`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Doer(String);
+
+impl Doer {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// 在哪台主機；這台為 None
+    pub fn host(&self) -> Option<&str> {
+        host_agent(&self.0).map(|(h, _)| h)
+    }
+}
+
+impl<'de> Deserialize<'de> for Doer {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        if agent_name_ok(&s) || host_agent(&s).is_some() {
+            return Ok(Doer(s));
+        }
+        Err(serde::de::Error::custom("must be <agent> or <host>/<agent>"))
+    }
+}
+
 /// 一個步驟
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -126,7 +153,7 @@ pub struct FlowNode {
     pub id: Key,
     pub name: Label,
     /// 誰做；空的是使用者 (人審)
-    pub agents: Vec<Name>,
+    pub agents: Vec<Doer>,
     /// 要做的事
     pub text: Document<MAX_DO>,
     /// Agent 可以選的結果；人審固定是 [`YES`]、[`NO`]，這裡為空
@@ -142,7 +169,7 @@ pub struct FlowNode {
     pub edits: bool,
     /// `text` 是哪個 Agent 改的；你寫的為 None。由 core 設定，送來的不採用
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub by: Option<Name>,
+    pub by: Option<crate::agents::Name>,
     pub x: i32,
     pub y: i32,
 }
@@ -266,7 +293,7 @@ impl FlowDef {
 fn check_node(n: &FlowNode) -> Result<(), String> {
     let name = n.name.as_str();
     let bad = |why: &str| Err(format!("step \"{name}\": {why}"));
-    let agents: BTreeSet<&str> = n.agents.iter().map(Name::as_str).collect();
+    let agents: BTreeSet<&str> = n.agents.iter().map(Doer::as_str).collect();
     let outcomes: BTreeSet<&str> = n.outcomes.iter().map(Label::as_str).collect();
     if !n.human() && n.text.as_str().trim().is_empty() {
         return bad("say what to do");
@@ -467,7 +494,7 @@ pub struct RunView {
     /// 由哪個 Agent 提出；你自己開始的為 None
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
-    /// 在等你回答權限詢問的步驟對話
+    /// 在等你回答權限詢問的步驟對話 (可能在其他主機)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asks: Option<String>,
 }
@@ -494,6 +521,12 @@ pub struct SeatView {
     /// 較舊的結果太多時不帶內容 (在對話裡看)
     pub cut: bool,
     pub error: Option<String>,
+    /// 對話在哪台主機 (同 `ChatFlow::host`)；這台為 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// 在其他主機，現在連不上：連上後才會有進度
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
 }
 
 /// 走過的一步
@@ -625,6 +658,11 @@ mod tests {
             |v| v["nodes"][0]["name"] = json!(" a"),
             |v| v["nodes"][0]["name"] = json!("x".repeat(41)),
             |v| v["nodes"][0]["agents"] = json!(["../main"]),
+            |v| v["nodes"][0]["agents"] = json!(["vm/../main"]),
+            |v| v["nodes"][0]["agents"] = json!(["vm/"]),
+            |v| v["nodes"][0]["agents"] = json!(["/main"]),
+            |v| v["nodes"][0]["agents"] = json!(["Vm/main"]),
+            |v| v["nodes"][0]["agents"] = json!(["vm/*"]),
             |v| v["nodes"][0]["text"] = json!("x".repeat(4097)),
             |v| v["nodes"][0]["text"] = json!("a\u{200b}b"),
             |v| v["nodes"][0]["approve"] = json!(true),

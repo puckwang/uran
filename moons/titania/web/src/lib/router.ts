@@ -1,9 +1,12 @@
 // hash 路由：#/lobby[/archived][?side=<對話 id> (右分割的過程)]、#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system[?view=map]、#/usage、#/flows[/<id>|/new|/run-<id>]、#/agents[/<名稱>[?section=<區塊>|/remote/<遠端對話 id>]]、#/chats (全部對話)[/<對話 id>[?side=<Thread id>|approvals (右分割)]|/new[?agent=<名稱>]]、#/tasks[?id=<id> (右側面板)&status=&q=]、#/schedules、#/approvals、#/environments[/<名稱>[?section=<區塊>]|/_new]、
 // #/approvals[?status=&kind=&agent=&q=]、#/gitlab[?kind=&state=&project=&q=&item=&tab=]、#/audit/<分頁>[?q=關鍵字]、#/settings/<分頁> (預設 general)、#/settings/claude/<memory|settings|statusline> (整頁編輯)
+//
+// 加入的主機 (docs/hosts.md)：#/h/<主機>/<上面的路徑>。合在一起顯示的清單 (總覽、全部對話、任務、核准) 沒有主機
 
 import { useEffect, useState } from "react";
 import type { ClaudeUserFile } from "../api/types";
 import { CHAT_ID_RE } from "./chat";
+import { HERE_REF, HOST_RE } from "./hostScope";
 import { holdLeave, takeDiscarded } from "./unsaved";
 import { gitlabQuery, gitlabSearch, type GitLabQuery } from "./gitlab";
 
@@ -11,10 +14,24 @@ export type SettingsSection = "general" | "features" | "modes" | "queue" | "agen
 
 export type AuditTab = "summary" | "host" | "tasks" | "tools" | "rejected" | "hosts" | "packages" | "runs" | "daemon";
 
+/** 右分割的 Thread：`<小寫 UUID>` 在同一台，`<主機>/<UUID>` 在那一台 (`host` 同 lib/hostScope 的 hostOf)；格式不合時為 null */
+export function sideAt(side: string): { id: string; host?: string } | null {
+  const i = side.lastIndexOf("/");
+  const [host, id] = i < 0 ? [undefined, side] : [side.slice(0, i), side.slice(i + 1)];
+  if (!CHAT_ID_RE.test(id!) || (host !== undefined && host !== HERE_REF && !HOST_RE.test(host))) return null;
+  return host === undefined ? { id: id! } : { id: id!, host };
+}
+
+/** 一段對話的整頁；`host` 同 lib/hostScope 的 hostOf */
+export const chatRoute = (c: { id: string; host?: string }): Route => ({ page: "chats", id: c.id, ...(c.host === undefined ? {} : { host: c.host === HERE_REF ? null : c.host }) });
+
 /** 對話頁的右分割顯示核准 (`#/chats/<id>?side=approvals`) */
 export const SIDE_APPROVALS = "approvals";
 
-export type Route =
+/** host：在哪一台主機。省略：與這一段畫面相同 (lib/hosts 的 useHref)；null：這台電腦 */
+export type Route = { host?: string | null } & RouteBase;
+
+type RouteBase =
   /** task：右側面板顯示的任務 (省略或 null：不開) */
   | { page: "overview"; task?: number | null }
   /** map：以拓樸圖顯示 (`?view=map`) */
@@ -180,8 +197,23 @@ function auditQuery(search: string): string {
   }
 }
 
+/** 各台合在一起的頁；開著的任務可以在任何一台 */
+export const mergedPage = (r: Route): boolean => r.page === "overview" || r.page === "tasks" || isMerged(r);
+/** 各台合在一起的清單：網址不屬於哪一台 */
+const isMerged = (r: Route): boolean =>
+  r.page === "approvals" || (r.page === "overview" && (r.task ?? null) === null) || ((r.page === "chats" || r.page === "tasks") && r.id === null);
+
 /** 不認得的路徑一律回到總覽 */
 export function parseRoute(hash: string): Route {
+  const m = /^#?\/h\/([^/?]*)(\/.*)?$/.exec(hash);
+  if (!m) return parseLocal(hash);
+  // 名稱不合格時不當成這台電腦的
+  if (!HOST_RE.test(m[1]!)) return { page: "overview" };
+  const route = parseLocal(m[2] ?? "");
+  return isMerged(route) ? route : { ...route, host: m[1]! };
+}
+
+function parseLocal(hash: string): RouteBase {
   const raw = hash.replace(/^#/, "");
   const qi = raw.indexOf("?");
   const path = (qi < 0 ? raw : raw.slice(0, qi)).replace(/\/+$/, "");
@@ -250,10 +282,10 @@ export function parseRoute(hash: string): Route {
       if (sub === "") return search === "" ? { page, id: null } : { page: "overview" };
       if (!CHAT_ID_RE.test(sub)) return { page: "overview" };
       if (search === "") return { page, id: sub };
-      // 右分割的 Thread：只認 `side=<小寫 UUID>`，與開啟的對話相同時不開；`side=approvals` 為核准
+      // 右分割的 Thread：只認 [`sideAt`] 的格式，與開啟的對話相同時不開；`side=approvals` 為核准
       const side = /^side=([^&=]*)$/.exec(search)?.[1] ?? "";
       if (side === SIDE_APPROVALS) return { page, id: sub, side };
-      if (!CHAT_ID_RE.test(side)) return { page, id: sub };
+      if (sideAt(side) === null) return { page, id: sub };
       return side === sub ? { page, id: sub } : { page, id: sub, side };
     }
     case "tasks": {
@@ -289,6 +321,11 @@ export function parseRoute(hash: string): Route {
 }
 
 export function href(route: Route): string {
+  const local = localHref(route);
+  return route.host && !isMerged(route) ? `#/h/${route.host}${local.slice(1)}` : local;
+}
+
+function localHref(route: Route): string {
   switch (route.page) {
     case "overview":
       return route.task === undefined || route.task === null ? "#/" : `#/?task=${route.task}`;
@@ -329,6 +366,9 @@ export function href(route: Route): string {
   }
 }
 
+/** 寫成網址的連結改成在 `host` 的 (合在一起的清單不變) */
+export const hashOn = (host: string | null, hash: string): string => (host === null ? hash : href({ ...parseRoute(hash), host }));
+
 /** 詳細頁屬於哪個導覽項目 (Agent 與環境在設定裡) */
 export function navPage(route: Route): Page {
   switch (route.page) {
@@ -353,7 +393,9 @@ export function go(route: Route, replace = false) {
 
 /** 換了網址而頁面不變 (Agent 頁、環境頁的區塊)：修改中的內容不會不見 */
 export function samePage(a: Route, b: Route): boolean {
-  return href(a) === href(b) || (a.page === "lobby" && b.page === "lobby") || (a.page === "agent" && b.page === "agent" && a.name === b.name) || (a.page === "environment" && b.page === "environment" && a.name === b.name);
+  if (href(a) === href(b)) return true;
+  if ((a.host ?? null) !== (b.host ?? null)) return false;
+  return (a.page === "lobby" && b.page === "lobby") || (a.page === "agent" && b.page === "agent" && a.name === b.name) || (a.page === "environment" && b.page === "environment" && a.name === b.name);
 }
 
 /** 瀏覽紀錄的位置 (Navigation API)；瀏覽器不支援時為 null */

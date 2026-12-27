@@ -1,7 +1,8 @@
 // 設定的內建規則：逐條調整 managed-settings 的規則與要核准的動作 (docs/web/screens.md「設定」)。
 
+import { useHostApi } from "../lib/hosts";
 import { useMemo, useState } from "react";
-import { api } from "../api/client";
+
 import type { PermissionMode, PermissionView } from "../api/types";
 import { Select } from "../components/Select";
 import { activeCount, Btn, Cmd, CmdBar, CmdSep, Confirm, Dropdown, Empty, Filters, InfoTip, LoadBar, MessageBar, Pager, SearchBox, Txt, type Fact } from "../components/ui";
@@ -29,6 +30,7 @@ interface Ask {
 }
 
 export function PermissionRules() {
+  const api = useHostApi();
   const { data, error, initial, refreshing, reload } = useApi<PermissionView[]>("/api/settings/permissions");
   const [q, setQ] = useState("");
   const [kind, setKind] = useState("all");

@@ -4,8 +4,9 @@
 // 「換 commit」：以原本的來源、種類與名稱開啟，只換 commit SHA (取代同一個項目，流程相同)。
 // `request`：開啟時直接取得預覽 (以分支、marketplace 加入的「更新」與 marketplace 的「加入」)
 
+import { useHostApi } from "../lib/hosts";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { api, ApiError } from "../api/client";
+import { ApiError } from "../api/client";
 import type { ClaudeAddKind, ClaudeAddPreview, ClaudeChanged } from "../api/types";
 import { announce } from "../lib/announce";
 import { codeText, confirmWord, itemsAction, itemsLabel, shownFiles, KIND_OPTIONS, nameError, shaRange, sourceError, zh, type UpdateDraft } from "../lib/claudeAdd";
@@ -36,6 +37,7 @@ export function ClaudeAddDialog({
   onClose: () => void;
   onAdded: (item: string) => void;
 }) {
+  const api = useHostApi();
   const [source, setSource] = useState(update?.source ?? "");
   const [kind, setKind] = useState<ClaudeAddKind | "">(update?.kind ?? "");
   const [name, setName] = useState(update?.name ?? "");

@@ -1,8 +1,9 @@
 // 待確認 (docs/web/confirmations.md)：側欄的開關、分組、筆數與「改成…」的草稿。
 
-import { createContext, useContext, useSyncExternalStore } from "react";
+import { createContext, useContext, useMemo, useSyncExternalStore } from "react";
 import type { ApprovalView, ConfirmationView } from "../api/types";
 import { chatDraft } from "./chatDrafts";
+import { hostKey, useHost, type HostName, type OnHost } from "./hostScope";
 import { clean } from "./text";
 import { checkText, nfc, RUST_BLANK, utf8Bytes, type Check } from "./validate";
 
@@ -11,7 +12,7 @@ import { checkText, nfc, RUST_BLANK, utf8Bytes, type Check } from "./validate";
 interface Panel {
   open: boolean;
   /** 要顯示的那一筆 (從對話中的一行、核准卡打開)；每次打開都是新的物件 */
-  focus: { id: number } | null;
+  focus: { id: number; host: HostName } | null;
 }
 
 let panel: Panel = { open: false, focus: null };
@@ -21,7 +22,7 @@ const set = (next: Panel) => {
   for (const l of listeners) l();
 };
 
-export const openConfirmations = (id?: number): void => set({ open: true, focus: id === undefined ? null : { id } });
+export const openConfirmations = (id?: number, host: HostName = null): void => set({ open: true, focus: id === undefined ? null : { id, host } });
 export const closeConfirmations = (): void => set({ open: false, focus: null });
 
 export function useConfirmPanel(): Panel {
@@ -39,12 +40,24 @@ export function useConfirmPanel(): Panel {
 // ---------------------------------------------------------------- 資料 (Shell 讀一次，各處共用)
 
 export interface ConfirmData {
-  list: readonly ConfirmationView[] | null;
+  list: readonly OnHost<ConfirmationView>[] | null;
   error: string | null;
   reload: () => void;
+  /** 只含這一台的 (畫面屬於某一台時) */
+  host?: HostName;
+  /** 還沒讀到的主機 */
+  unread?: ReadonlySet<string>;
 }
 export const Confirmations = createContext<ConfirmData>({ list: null, error: null, reload: () => {} });
-export const useConfirmations = (): ConfirmData => useContext(Confirmations);
+/** 畫面屬於加入的主機時只含那一台的，其他時候為全部 */
+export function useConfirmations(): ConfirmData {
+  const all = useContext(Confirmations);
+  const host = useHost();
+  return useMemo(() => (host === null ? all : { ...all, host, error: null, list: all.unread?.has(host) ? null : (all.list?.filter((c) => c.host === host) ?? null) }), [all, host]);
+}
+
+/** 只含這一台的 */
+export const onHost = (list: readonly OnHost<ConfirmationView>[] | null, host: HostName): readonly OnHost<ConfirmationView>[] | null => list?.filter((c) => (c.host ?? null) === host) ?? null;
 
 export type ConfirmTab = "open" | "later" | "done";
 
@@ -65,12 +78,12 @@ export function openByChat(list: readonly ConfirmationView[] | null, threads: bo
 
 export interface ConfirmGroup {
   chat: string;
-  items: ConfirmationView[];
+  items: OnHost<ConfirmationView>[];
 }
 
 /** 一個分頁的內容：目前對話 (含它的 Thread) 的在前，其他的在後；同一段對話一組，舊的在前 (已處理的新的在前) */
-export function groupConfirmations(list: readonly ConfirmationView[], tab: ConfirmTab, current: string | null): { here: ConfirmGroup[]; others: ConfirmGroup[] } {
-  const items = list.filter((c) => tabOf(c) === tab).sort((a, b) => (tab === "done" ? b.updated_ms - a.updated_ms || b.id - a.id : a.id - b.id));
+export function groupConfirmations(list: readonly OnHost<ConfirmationView>[], tab: ConfirmTab, current: string | null): { here: ConfirmGroup[]; others: ConfirmGroup[] } {
+  const items = list.filter((c) => tabOf(c) === tab).sort((a, b) => (tab === "done" ? b.updated_ms - a.updated_ms || b.id - a.id : a.created_ms - b.created_ms || a.id - b.id));
   const groups = new Map<string, ConfirmGroup>();
   for (const c of items) {
     const g = groups.get(c.chat);
@@ -87,10 +100,10 @@ export function groupConfirmations(list: readonly ConfirmationView[], tab: Confi
 /** 還能「改成…」：沒處理的與已同意的；不受信任又不能送回原對話的除外 */
 export const canChange = (c: Pick<ConfirmationView, "state" | "route">): boolean => (c.state === "open" || c.state === "later" || c.state === "agreed") && c.route !== "none";
 
-export const draftOf = (id: number): string => `confirm:${id}`;
+export const draftOf = (id: number, host?: HostName): string => `confirm:${hostKey(host, id)}`;
 
 /** 一組裡寫好修改的 (草稿不為空) */
-export const drafted = (items: readonly ConfirmationView[]): ConfirmationView[] => items.filter((c) => canChange(c) && !RUST_BLANK.test(chatDraft(draftOf(c.id))));
+export const drafted = (items: readonly OnHost<ConfirmationView>[]): OnHost<ConfirmationView>[] => items.filter((c) => canChange(c) && !RUST_BLANK.test(chatDraft(draftOf(c.id, c.host))));
 
 /** 一次最多送出幾筆修改 (proto 的 confirmations::MAX_CHANGE) */
 export const CHANGE_MAX = 20;
@@ -117,13 +130,17 @@ const pending = (c: ConfirmationView) => c.state === "open" || c.state === "late
 export const unansweredCount = (list: readonly ConfirmationView[] | null): number => (list ?? []).filter(pending).length;
 
 /** 這些任務、對話 (含它們的 Thread) 還沒回答的，含之後再說、還沒送到的修改與帶進別段對話的 */
-export function unansweredOf(list: readonly ConfirmationView[], tasks: readonly number[], chats: readonly string[]): ConfirmationView[] {
+export function unansweredOf(list: readonly OnHost<ConfirmationView>[], tasks: readonly number[], chats: readonly string[]): OnHost<ConfirmationView>[] {
   return list.filter((c) => pending(c) && ([...c.path, ...c.from].some((p) => chats.includes(p)) || c.tasks.some((t) => tasks.includes(t))));
 }
 
 /** 核准的提醒；清單讀不到時為 null (還在讀時先不列) */
-export function unansweredFor({ list, error }: Pick<ConfirmData, "list" | "error">, a: Pick<ApprovalView, "action" | "task_id" | "chat">): ConfirmationView[] | null {
+export function unansweredFor({ list: all, error, host = null, unread }: Pick<ConfirmData, "list" | "error" | "host" | "unread">, a: OnHost<Pick<ApprovalView, "action" | "task_id" | "chat">>): OnHost<ConfirmationView>[] | null {
   if (!SHIPS.has(a.action)) return [];
+  // 只看它自己那一台的：兩台的任務編號會相同
+  const on = a.host ?? host;
+  if (on !== null && unread?.has(on)) return null;
+  const list = onHost(all, on);
   if (list === null) return error === null ? [] : null;
   return unansweredOf(list, a.task_id > 0 ? [a.task_id] : [], a.chat ? [a.chat] : []);
 }

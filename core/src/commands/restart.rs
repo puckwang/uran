@@ -651,7 +651,7 @@ impl Auto {
     }
 }
 
-/// 可以自動套用的設定 (的 hash)。不自動進行：沒有開啟、設定沒變或讀不到、有等待確認的遷移、同一份設定試過或取消過、
+/// 可以自動套用的設定 (的 hash)。不自動進行：沒有開啟 (設定跟著別台時一律開啟)、設定沒變或讀不到、有等待確認的遷移、同一份設定試過或取消過、
 /// 會重建 image 或所有服務、改變 WebUI 的登入方式、執行檔換過 (新版由使用者自己啟動)
 fn wanted(ctx: &Context) -> Option<String> {
     let cfg = waiting(&ctx.home)?;
@@ -670,13 +670,19 @@ fn wanted(ctx: &Context) -> Option<String> {
         }
         super::settings::write_build(&ctx.home, &now).ok()?;
     }
-    (!touches_services(ctx, &cfg) && !moves_web(ctx, &cfg) && !images_changed(ctx, &cfg)).then_some(config)
+    // 設定跟著別台時沒有人在這裡按：要重建服務或 image 的也自動進行
+    let follows = cfg.host_access.follows.is_some();
+    (!moves_web(ctx, &cfg) && (follows || (!touches_services(ctx, &cfg) && !images_changed(ctx, &cfg))))
+        .then_some(config)
 }
 
 /// 等著自動套用的設定；沒有開啟、不必重啟、讀不到或要先確認遷移時為 `None`
 fn waiting(home: &Home) -> Option<Config> {
     let cfg = Config::load_readonly(home).ok()?;
-    (cfg.auto_restart && cfg.pending_migration.is_none() && daemon::start_needed(home, &cfg)).then_some(cfg)
+    ((cfg.auto_restart || cfg.host_access.follows.is_some())
+        && cfg.pending_migration.is_none()
+        && daemon::start_needed(home, &cfg))
+    .then_some(cfg)
 }
 
 /// 同一份設定不再自動試：取消過，或自動重啟過。成功後設定又經過別的 daemon (改走再改回來) 的不算；
@@ -783,6 +789,7 @@ pub fn status(ctx: &Context, mask: &Masker) -> OpResult {
         turns: turns(&ctx.home) as u32,
         // 執行檔換過：新版的 image 與服務都可能不同
         services: needed && (updated || cfg.as_ref().is_none_or(|c| rebuilds_services(ctx, c))),
+        follows: cfg.as_ref().and_then(super::host_follow::leader),
         web: needed && cfg.is_some_and(|c| moves_web(ctx, &c)),
         last,
     })

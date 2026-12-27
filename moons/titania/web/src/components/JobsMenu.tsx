@@ -1,7 +1,7 @@
 // 對話標題列的背景工作 (docs/web/chats.md「背景工作」)：在跑什麼、`uran-bg` 的輸出、停止。沒有時不顯示。
 
+import { useHostApi } from "../lib/hosts";
 import { useLayoutEffect, useRef, useState } from "react";
-import { api } from "../api/client";
 import type { ChatJob, ChatJobLog, ChatJobs } from "../api/types";
 import { errorText } from "../lib/coreText";
 import { cleanBlock } from "../lib/chat";
@@ -64,6 +64,7 @@ export function JobsMenu({ chat }: { chat: string }) {
 }
 
 function Job({ chat, job, open, onStopped }: { chat: string; job: ChatJob; open: boolean; onStopped: () => void }) {
+  const api = useHostApi();
   const act = useAction();
   const [log, setLog] = useState(open);
   const { name, pid, start } = job;

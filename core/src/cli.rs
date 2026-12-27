@@ -200,6 +200,11 @@ pub enum Command {
         #[command(subcommand)]
         cmd: NetworkCmd,
     },
+    /// 遠端的 uran：加入本機的 WebUI，或讓其他電腦的 uran 連到這台
+    Host {
+        #[command(subcommand)]
+        cmd: HostCmd,
+    },
     /// SSH 金鑰：agent 能登入指定的帳號@主機，但讀不到私鑰
     Ssh {
         #[command(subcommand)]
@@ -780,6 +785,55 @@ pub enum LearnCmd {
         #[arg(long)]
         yes: bool,
     },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum HostCmd {
+    /// 名稱、位址、連線狀態
+    List,
+    /// 加入一台遠端的 uran。先不帶 --fingerprint 執行一次，核對印出的指紋
+    Add {
+        name: String,
+        /// user@host[:port]
+        destination: String,
+        /// 核對過的 host key 指紋 (SHA256:…)
+        #[arg(long)]
+        fingerprint: Option<String>,
+    },
+    /// 移除並刪除它的私鑰
+    Remove { name: String },
+    /// 在遠端執行：接受連線，並印出要加進 ~/.ssh/authorized_keys 的一行
+    Allow {
+        /// `uran host add` 印出的公鑰
+        #[arg(required_unless_present = "stop")]
+        key: Option<String>,
+        /// 那台電腦在這裡的名稱：這裡的 Agent 要指揮它的 Agent 時才需要 (<名稱>/<Agent>)
+        #[arg(long, requires = "key")]
+        name: Option<String>,
+        /// 這台的設定、白名單、Agent 與 Environment 跟著那台電腦 (取代這台的；秘密與金鑰除外)；不帶時各自設定
+        #[arg(long, requires = "key")]
+        follow: bool,
+        /// 不再接受連線，並切斷現有的
+        #[arg(long, conflicts_with = "key")]
+        stop: bool,
+    },
+    /// 讓那台主機的主對話指揮這台電腦的 Agent (預設不行)
+    #[command(group(clap::ArgGroup::new("who").required(true)))]
+    Direct {
+        name: String,
+        /// 可以指揮的 Agent (可重複)；取代之前的
+        #[arg(long, group = "who")]
+        agent: Vec<String>,
+        /// 全部的 Agent
+        #[arg(long, group = "who")]
+        all: bool,
+        /// 不再讓它指揮
+        #[arg(long, group = "who")]
+        stop: bool,
+    },
+    /// 由 sshd 執行 (authorized_keys 的 command=)
+    #[command(hide = true)]
+    Serve { key: String },
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]

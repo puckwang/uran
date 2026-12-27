@@ -1,7 +1,8 @@
 // 環境頁的「Agent 的 Secret」：給 Agent 的環境變數。新增、換值、改說明、移除；值存入後不能讀出。
 
+import { KeysThere, useConfigurable, useReadOnly, useHostApi, useWhere } from "../lib/hosts";
 import { useEffect, useState, type FormEvent } from "react";
-import { api, ApiError } from "../api/client";
+import { ApiError } from "../api/client";
 import type { EnvironmentView, EnvSecretView } from "../api/types";
 import { Btn, Confirm, Dialog, Field, InfoTip, InlineError, MessageBar, RiskNote, Txt } from "../components/ui";
 import { ABOUT_MAX, bypassesConnector, checkSecret, EMPTY_SECRET, type SecretForm } from "../lib/envSecrets";
@@ -14,6 +15,7 @@ const HELP =
 
 /** `secret` 為 null：新增 */
 function SecretDialog({ env, secret, onClose, onSaved }: { env: EnvironmentView; secret: EnvSecretView | null; onClose: () => void; onSaved: (name: string) => void }) {
+  const api = useHostApi();
   const [form, setForm] = useState<SecretForm>(secret ? { name: secret.name, value: "", about: secret.about } : EMPTY_SECRET);
   const [errors, setErrors] = useState<Partial<Record<keyof SecretForm, string>>>({});
   const [error, setError] = useState<string | null>(null);
@@ -89,10 +91,16 @@ function SecretDialog({ env, secret, onClose, onSaved }: { env: EnvironmentView;
 }
 
 export function EnvSecrets({ env, onReload }: { env: EnvironmentView; onReload: () => void }) {
+  const api = useHostApi();
   /** 開啟的對話框：`new` 為新增 */
   const [editing, setEditing] = useState<EnvSecretView | "new" | null>(null);
   const [removing, setRemoving] = useState<EnvSecretView | null>(null);
   const act = useAction();
+  const locked = useReadOnly();
+  // 設定跟著別台：有哪些 Secret 由那台決定，值在這裡填
+  const own = useConfigurable() === "own";
+  const where = useWhere();
+  const listed = own && !locked ? `有哪些 Secret ${where}` : undefined;
   const remove = (s: EnvSecretView) =>
     void act
       .run(() => api("/api/environments/secrets/unset", { method: "POST", body: { environment: env.name, name: s.name } }), `已移除 ${clean(s.name)}`)
@@ -101,9 +109,9 @@ export function EnvSecrets({ env, onReload }: { env: EnvironmentView; onReload: 
     <section id="env-sec-secrets" tabIndex={-1} className="dsec" aria-label="Agent 的 Secret">
       <div className="env-ssh-h">
         <h2 className="ag-h">
-          Agent 的 Secret <InfoTip id="env-secrets-help" text={HELP} label="Agent 的 Secret 的說明" />
+          Agent 的 Secret <InfoTip id="env-secrets-help" text={HELP} label="Agent 的 Secret 的說明" /> <KeysThere />
         </h2>
-        <Btn onClick={() => setEditing("new")} disabled={act.busy}>
+        <Btn onClick={() => setEditing("new")} disabled={act.busy || locked || own} title={listed}>
           新增 Secret
         </Btn>
       </div>
@@ -128,13 +136,13 @@ export function EnvSecrets({ env, onReload }: { env: EnvironmentView; onReload: 
                     <Txt className="mono" value={s.name} />
                   </td>
                   <td className="ssh-fp t-full" data-label="說明">
-                    {s.ready ? <Txt value={s.about} /> : <span className="c-warn">讀不到值，這個環境的 Agent 無法開始：請重新輸入或移除</span>}
+                    {s.ready ? <Txt value={s.about} /> : <span className="c-warn">{own ? "還沒有值，Agent 拿不到" : "讀不到值，這個環境的 Agent 無法開始：請重新輸入或移除"}</span>}
                   </td>
                   <td className="ssh-act t-full">
-                    <Btn className="sm" aria-label={`修改 ${clean(s.name)}`} disabled={act.busy} onClick={() => setEditing(s)}>
+                    <Btn className="sm" aria-label={`修改 ${clean(s.name)}`} disabled={act.busy || locked} onClick={() => setEditing(s)}>
                       修改
                     </Btn>
-                    <Btn className="sm danger" aria-label={`移除 ${clean(s.name)}`} disabled={act.busy} onClick={() => setRemoving(s)}>
+                    <Btn className="sm danger" aria-label={`移除 ${clean(s.name)}`} disabled={act.busy || locked || own} title={listed} onClick={() => setRemoving(s)}>
                       移除
                     </Btn>
                   </td>

@@ -360,6 +360,7 @@ function initialSchedules() {
 }
 
 /** 一段遠端對話的內容 (core 的 RemoteLog) */
+const FAR_THREAD = "30000000-0000-4000-8000-000000000001";
 const REMOTE_CHAT = "5c1d7a90-3f2e-4b6a-9c8d-0e1f2a3b4c5d";
 const remoteLog = () => {
   const at = Date.now() - 5 * 60_000;
@@ -431,6 +432,12 @@ const state = {
   jobsFail: false,
   jobStuck: 0,
   streams: [], // 每次 /api/stream 訂閱的 topic
+  /** 加入的主機與在它們上面的寫入 */
+  hosts: [],
+  hostPorts: {},
+  /** 只在加入的主機開著的功能 (`/__e2e/hosts?on=`) */
+  hostOn: [],
+  hostCalls: [],
   openStreams: 0, // 目前開著的 /api/stream
   cspReports: [],
   /** 核准與拒絕的請求 (回覆的編輯內容) */
@@ -839,7 +846,15 @@ function overview() {
 
 // ---- HTTP ----
 
+/** 其他主機的資料 (與這台相同，標題加上主機名稱) */
+function onHost(host, v) {
+  if (Array.isArray(v)) return v.map((x) => onHost(host, x));
+  if (v === null || typeof v !== "object") return v;
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === "title" && typeof x === "string" ? `${x} (${host})` : onHost(host, x)]));
+}
+
 function send(res, status, body, extra = {}) {
+  if (res.uranHost && status === 200) body = onHost(res.uranHost, body);
   const data = body === undefined ? "" : JSON.stringify(body);
   res.writeHead(status, { ...securityHeaders(randomBytes(16).toString("base64")), "X-Uran-Build": state.build, "Content-Type": "application/json", ...extra });
   res.end(data);
@@ -1238,6 +1253,11 @@ async function chatsApi(path, method, url, req, res) {
     const list = state.chats.map((c) => c.view).filter((v) => all || v.state !== "closed").sort((a, b) => b.updated_ms - a.updated_ms);
     return send(res, 200, { chats: list.slice(0, 200), truncated: list.length > 200, runs: state.flowRuns.map((r) => r.run).filter((r) => !["done", "stopped"].includes(r.status)) });
   }
+  // 主對話在其他主機的 Thread：每台主機上有一段，掛在開了 6 段 Thread 的主對話下
+  const lead = state.farThread && state.chats.find((c) => state.chats.filter((t) => t.view.parent === c.view.id).length >= 6)?.view.id;
+  const far = { id: FAR_THREAD, agent: "reviewer", environment: "web", origin: "web", state: "waiting", task_id: null, title: "在 build-box 跑整合測試", turn: 1, created_ms: clock(), updated_ms: clock(), permits: [], parent: lead, report: null, threads: 0, main: { agent: "laptop/main", host: null } };
+  if (res.uranHost && path === "/api/chats/threads" && url.searchParams.get("id") === lead) return send(res, 200, { threads: [far], truncated: false });
+  if (res.uranHost && path === "/api/chats/events" && url.searchParams.get("id") === FAR_THREAD) return send(res, 200, { chat: far, events: [], more: false });
   if (path === "/api/chats/threads" && method === "GET") {
     const c = chatOf(url.searchParams.get("id"));
     if (!c) return send(res, 409, { error: "no such chat" });
@@ -1249,13 +1269,14 @@ async function chatsApi(path, method, url, req, res) {
     if (!c) return send(res, 409, { error: "no such chat" });
     const after = Number(url.searchParams.get("after"));
     const before = url.searchParams.get("before");
+    const chat = !res.uranHost && c.view.id === lead && state.hosts.length > 0 ? { ...c.view, thread_hosts: state.hosts.map((h) => h.name) } : c.view;
     if (before === null) return send(res, 400, { error: "missing parameter", field: "query" });
     if (before !== "") {
       const older = c.events.filter((e) => e.seq > after && e.seq < Number(before));
-      return send(res, 200, { chat: c.view, events: older.slice(-(c.page ?? 200)), more: older.length > (c.page ?? 200) });
+      return send(res, 200, { chat, events: older.slice(-(c.page ?? 200)), more: older.length > (c.page ?? 200) });
     }
     const rest = c.events.filter((e) => e.seq > after);
-    return send(res, 200, { chat: c.view, events: rest.slice(0, 200), more: rest.length > 200 });
+    return send(res, 200, { chat, events: rest.slice(0, 200), more: rest.length > 200 });
   }
   if (path === "/api/chats/image" && method === "GET") {
     const c = chatOf(url.searchParams.get("id"));
@@ -1436,7 +1457,7 @@ async function chatsApi(path, method, url, req, res) {
 }
 
 async function handleApi(req, res, url) {
-  const path = url.pathname;
+  let path = url.pathname;
   const method = req.method;
   // 與 titania 相同的請求檢查 (Sec-Fetch-Site、Origin、CSRF、Content-Type)
   if (req.headers["sec-fetch-site"] !== "same-origin") return send(res, 403, { error: "cross-site" });
@@ -1478,6 +1499,21 @@ async function handleApi(req, res, url) {
   // 背景請求與串流不延長閒置時間
   if (!poll && path !== "/api/stream") session.last = clock();
   if (path === "/api/stream" && method === "POST") return await stream(req, res, sid, session);
+
+  // 加入的主機 (docs/hosts.md)：讀取回同一份資料，寫入只記下來
+  if (path === "/api/hosts" && method === "GET") return send(res, 200, state.hosts);
+  if (path.startsWith("/api/h/")) {
+    const [, name, rest] = /^\/api\/h\/([a-z][a-z0-9-]{0,31})\/(.+)$/.exec(path) ?? [];
+    const h = state.hosts.find((x) => x.name === name);
+    if (!h) return send(res, 404, { error: "not found" });
+    if (h.state !== "connected") return send(res, 502, { error: `${h.name}: ${h.why ?? "connecting"}` });
+    if (method === "POST") {
+      state.hostCalls.push({ host: h.name, path: `/api/${rest}`, body: await readBody(req) });
+      return send(res, 200, { id: 99 });
+    }
+    res.uranHost = h.name;
+    path = `/api/${rest}`;
+  }
 
   if (path === "/api/session" && method === "GET") return send(res, 200, { user: USER });
   if (path === "/api/logout" && method === "POST") {
@@ -2163,6 +2199,13 @@ async function handleApi(req, res, url) {
     state.claude.items = state.claude.items.filter((i) => i.key !== b.item);
     return send(res, 200, { item: b.item });
   }
+  if (path === "/api/hosts/port" && method === "POST") {
+    const b = await readBody(req);
+    if (b.local_port === 9999) return send(res, 409, { error: "port 9999 is in use on this computer" });
+    state.hostPorts[b.port] = b.local_port;
+    state.hostCalls.push({ host: "", path, body: b });
+    return send(res, 200, null);
+  }
   if (path === "/api/forwards" && method === "GET") {
     const running = (env) => state.environments.find((e) => e.name === env)?.container === "running";
     return send(
@@ -2171,7 +2214,9 @@ async function handleApi(req, res, url) {
       state.forwards
         .filter((f) => f.permanent || f.until_ms > Date.now())
         .filter((f) => !f.db || state.config.get("db.enabled") === true)
-        .map((f) => ({ ...f, active: f.db ? true : running(f.environment) && listening().some((p) => p.environment === f.environment && p.port === f.container_port) })),
+        .map((f) => ({ ...f, active: f.db ? true : running(f.environment) && listening().some((p) => p.environment === f.environment && p.port === f.container_port) }))
+        // 其他主機的：這台電腦另外開的 port
+        .map((f) => (res.uranHost ? { ...f, ...(state.hostPorts[f.port] === 1781 ? { local_error: "port 1781 is used by the uran on this computer" } : { local_port: state.hostPorts[f.port] ?? f.port + 1 }) } : f)),
     );
   }
   if (path === "/api/forwards/ports" && method === "GET") return send(res, 200, listening());
@@ -2441,7 +2486,7 @@ async function handleApi(req, res, url) {
     return send(res, 200, { chat: b.agent ? "00000000-0000-4000-8000-000000000001" : list[0][0].chat });
   }
   if (path === "/api/lobby" && method === "GET") {
-    if (!state.config.get("lobby.enabled")) return send(res, 409, { error: "this feature is off (lobby.enabled = false); the user can turn it on in the WebUI under Settings > Features, or with `uran config set lobby.enabled true --yes`" });
+    if (!state.config.get("lobby.enabled") && !(res.uranHost && state.hostOn.includes("lobby.enabled"))) return send(res, 409, { error: "this feature is off (lobby.enabled = false); the user can turn it on in the WebUI under Settings > Features, or with `uran config set lobby.enabled true --yes`" });
     const closed = url.searchParams.get("status") === "closed";
     return send(res, 200, { topics: closed ? [] : [...state.lobby].sort((a, b) => b.updated_ms - a.updated_ms), truncated: false, mentions: 6 });
   }
@@ -2690,7 +2735,7 @@ async function handleApi(req, res, url) {
     return send(res, 200, {});
   }
   if (path === "/api/settings/config" && method === "GET") {
-    const entries = [...state.config].map(([key, value]) => ({ key, value, writable: !READ_ONLY.has(key), pending: state.pending.has(key), proposed: state.pending.get(key) ?? null }));
+    const entries = [...state.config].map(([key, value]) => ({ key, value: (res.uranHost && state.hostOn.includes(key)) || value, writable: !READ_ONLY.has(key), pending: state.pending.has(key), proposed: state.pending.get(key) ?? null }));
     return send(res, 200, { entries });
   }
   if (path === "/api/settings/config" && method === "POST") {
@@ -2746,6 +2791,21 @@ const server = createServer(async (req, res) => {
     // 測試用：查看收到的 CSP 回報
     if (url.pathname === "/__e2e/csp-reports") return send(res, 200, state.cspReports);
     // 測試用：重啟的狀態 (JSON 併入，needed 為有設定待套用)；回傳收到的動作
+    // 加入主機：?set=build-box,old-mac:failed (名稱[:狀態])
+    if (url.pathname === "/__e2e/hosts") {
+      // &follow=<JSON>：它們的設定跟著這台電腦 (目前的狀況)
+      const follow = JSON.parse(url.searchParams.get("follow") ?? "null");
+      // &far=1：主對話在各台主機各有一段 Thread
+      state.farThread = url.searchParams.has("far");
+      // &on=lobby.enabled：只在它們開著的功能
+      state.hostOn = (url.searchParams.get("on") ?? "").split(",").filter(Boolean);
+      state.hosts = (url.searchParams.get("set") ?? "").split(",").filter(Boolean).map((x) => {
+        const [name, st = "connected"] = x.split(":");
+        return { name, destination: `puck@${name}.local`, state: st, ...(follow && st === "connected" ? { follow } : {}), ...(st === "version" ? { uran: "0.8.0" } : {}), ...(st === "failed" ? { why: "cannot connect: Connection refused" } : {}) };
+      });
+      return send(res, 200, state.hosts);
+    }
+    if (url.pathname === "/__e2e/host-calls") return send(res, 200, state.hostCalls);
     if (url.pathname === "/__e2e/restart") {
       const { needed, ...r } = JSON.parse(url.searchParams.get("set") ?? "{}");
       if (needed !== undefined) state.startNeeded = needed;
@@ -2860,6 +2920,9 @@ const server = createServer(async (req, res) => {
       return send(res, 200, {});
     }
     if (url.pathname === "/__e2e/reset") {
+      state.hosts = [];
+      state.hostCalls = [];
+      state.hostOn = [];
       delete state.agents.main.lessons;
       state.remote = remoteView("starting");
       state.build = "0123456789abcdef";
@@ -2989,6 +3052,12 @@ const server = createServer(async (req, res) => {
       r.steps = r.steps.slice(0, 2);
       Object.assign(r.steps[1], { state: "run", ended_ms: null });
       Object.assign(r.steps[1].seats[0], { chat_state: "running", done: false });
+      // ?far=<主機>[&off=1]：這一步在另一台主機
+      const far = url.searchParams.get("far");
+      if (far !== null) {
+        r.def.nodes.find((n) => n.id === "dev").agents = [`${far}/reviewer`];
+        Object.assign(r.steps[1].seats[0], { agent: `${far}/reviewer`, chat: FAR_THREAD, text: "", host: far, ...(url.searchParams.has("off") ? { off: true } : {}) });
+      }
       return send(res, 200, {});
     }
     if (url.pathname === "/__e2e/flow-gone") {

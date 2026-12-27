@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 use uran_web_proto::agents::{Document, Name};
-use uran_web_proto::flows::{END, FlowDef, FlowEdge, FlowNode, Key, Label, MAX_DO, MAX_NODES, MAX_POS, NO, YES};
+use uran_web_proto::flows::{Doer, END, FlowDef, FlowEdge, FlowNode, Key, Label, MAX_DO, MAX_NODES, MAX_POS, NO, YES};
 
 /// 由你做的步驟超過這個數量時不逐一比對路線：動到路線就算放寬
 const MAX_GATES: usize = 6;
@@ -42,7 +42,7 @@ pub struct StepPatch {
     #[serde(default)]
     pub name: Option<Label>,
     #[serde(default)]
-    pub agents: Option<Vec<Name>>,
+    pub agents: Option<Vec<Doer>>,
     #[serde(default)]
     pub text: Option<Document<MAX_DO>>,
     #[serde(default)]
@@ -128,7 +128,7 @@ pub fn patched(old: &FlowDef, p: Patch, by: &Name) -> Result<FlowDef, String> {
     Ok(d)
 }
 
-fn blank(id: Key, name: Label, agents: Vec<Name>) -> Result<FlowNode, String> {
+fn blank(id: Key, name: Label, agents: Vec<Doer>) -> Result<FlowNode, String> {
     let text = serde_json::from_value(serde_json::json!("")).map_err(|e| e.to_string())?;
     Ok(FlowNode {
         id,
@@ -189,13 +189,13 @@ fn same(a: &FlowNode, b: &FlowNode) -> bool {
 }
 
 fn agents(d: &FlowDef) -> BTreeSet<&str> {
-    d.nodes.iter().flat_map(|n| &n.agents).map(Name::as_str).collect()
+    d.nodes.iter().flat_map(|n| &n.agents).map(Doer::as_str).collect()
 }
 
 /// 可以改流程的 Agent
 fn editors(d: &FlowDef) -> BTreeSet<&str> {
     let on = d.nodes.iter().filter(|n| n.edits);
-    on.flat_map(|n| &n.agents).map(Name::as_str).collect()
+    on.flat_map(|n| &n.agents).map(Doer::as_str).collect()
 }
 
 /// 一次執行走到哪裡；預設為還沒開始 (存起來的流程)
@@ -418,7 +418,7 @@ pub fn loosens(old: &FlowDef, new: &FlowDef, live: &Live, directs: impl Fn(&str)
         if a.zip(b).is_some_and(|(a, b)| same(a, b)) {
             continue;
         }
-        let who = a.iter().chain(&b).flat_map(|n| &n.agents).map(Name::as_str);
+        let who = a.iter().chain(&b).flat_map(|n| &n.agents).map(Doer::as_str);
         // 新加入的 Agent 上面已經列了
         touched.extend(who.filter(|w| was.contains(w) && !directs(w)));
     }
@@ -453,7 +453,7 @@ fn who(n: &FlowNode) -> String {
     if n.human() {
         return "you".into();
     }
-    n.agents.iter().map(Name::as_str).collect::<Vec<_>>().join(", ")
+    n.agents.iter().map(Doer::as_str).collect::<Vec<_>>().join(", ")
 }
 
 fn labels(all: &[Label]) -> String {

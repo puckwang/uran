@@ -1,8 +1,9 @@
 // 設定 → 工作模式 (三種模式的說明與 Agent × 模式的表) 與 設定 → 任務佇列 的頂部 (開著的 Agent)。
 // 表上的勾選直接儲存該 Agent (其他欄位維持原值)；放寬時先確認 (docs/web/screens.md#設定)。
 
+import { useHostApi, useHref } from "../lib/hosts";
 import { useState } from "react";
-import { api } from "../api/client";
+
 import type { AgentDetail } from "../api/types";
 import { AgentAvatar } from "../components/AgentAvatar";
 import { Icon } from "../components/Icon";
@@ -11,7 +12,7 @@ import { Btn, Confirm, InfoTip, LoadFailed, MessageBar, Tip, Txt } from "../comp
 import { baseBody, coordinateSummary, loosening, LOOSEN_FACTS, MODE_HELP, MODE_LABEL, modeFields, modeState, type ModeState } from "../lib/modes";
 import { errorText } from "../lib/coreText";
 import { query } from "../lib/format";
-import { href } from "../lib/router";
+
 import { clean } from "../lib/text";
 import { useAction } from "../lib/useApi";
 import { useAgentModes } from "../lib/useAgentModes";
@@ -27,6 +28,8 @@ export function toggleMode(d: AgentDetail, mode: "coordinate" | "tasks", on: boo
 }
 
 export function WorkModes() {
+  const api = useHostApi();
+  const href = useHref();
   const { agents, details, failed, error, reload } = useAgentModes();
   const overview = useOverview();
   const act = useAction();
@@ -172,6 +175,7 @@ export function WorkModes() {
 
 /** 設定 → 任務佇列的頂部：開著任務佇列的 Agent；沒有時不輪詢 GitLab To-Do */
 export function QueueAgents() {
+  const href = useHref();
   const { agents, details, failed, error, reload } = useAgentModes();
   const on = (agents ?? []).filter((a) => a.configured && details?.get(a.name) && modeState(details.get(a.name)!).tasks);
   const ready = agents !== null && details !== null;

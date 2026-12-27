@@ -1,12 +1,13 @@
 // 流程畫布右側的面板：修改流程與步驟 (手機與鍵盤也在這裡連線)，以及執行中每一步的結果與動作。
 
+import { chatRoute } from "../lib/router";
+import { isFar } from "../lib/coordinate";
+import { useHref, useReach } from "../lib/hosts";
 import { useEffect, useId, useState } from "react";
 import type { FlowDef, FlowEdge, FlowNode, FlowRunDetail, FlowStep, FlowVersion } from "../api/types";
 import { shortTime } from "../lib/format";
-import { checkBody, connect, END, human, lastStep, MAX_DO, MAX_LABEL, MAX_OUTCOMES, MAX_RUNS, MAX_SEATS, outcomeText, patchNode, removeNode, results, stepState } from "../lib/flows";
-import { errorText } from "../lib/coreText";
+import { checkBody, connect, END, human, lastStep, MAX_DO, MAX_LABEL, MAX_OUTCOMES, MAX_RUNS, MAX_SEATS, outcomeText, patchNode, removeNode, results, seatError, stepState } from "../lib/flows";
 import { changeText } from "../lib/flowChange";
-import { href } from "../lib/router";
 import { clean } from "../lib/text";
 import { AgentName } from "./AgentAvatar";
 import type { Picked } from "./FlowCanvas";
@@ -115,7 +116,7 @@ export function NodeEditor({ def, node, agents, locked, onChange, onPick }: { de
             <label key={a}>
               <input type="checkbox" checked={on} disabled={(locked && (mine || (on && node.agents.length === 1))) || (!on && node.agents.length >= MAX_SEATS)} onChange={() => set({ agents: on ? node.agents.filter((x) => x !== a) : [...node.agents, a] })} />
               <AgentName name={a} />
-              {!agents.includes(a) && <span className="tag warn">已刪除</span>}
+              {!agents.includes(a) && <span className="tag warn">{isFar(a) ? "讀不到" : "已刪除"}</span>}
             </label>
           );
         })}
@@ -318,7 +319,15 @@ export function Jump({ run, from, busy, act }: { run: FlowRunDetail; from: strin
   return <Select label="跳到別的步驟" value="" options={[{ value: "", label: busy ? "處理中" : "跳到…" }, ...to.map((n) => ({ value: n.id, label: clean(n.name) }))]} disabled={busy} onChange={(id) => id !== "" && act({ action: "jump", node: from, to: id })} />;
 }
 
+/** 步驟的對話；這個畫面看不到那台主機時為 null */
+export function useSeatLink(open: (chat: { id: string; host?: string }) => string): (s: { chat: string | null; host?: string }) => string | null {
+  const reach = useReach();
+  return (s) => (s.chat === null || !reach(s.host) ? null : open({ id: s.chat, ...(s.host === undefined ? {} : { host: s.host }) }));
+}
+
 function StepCard({ step, def }: { step: FlowStep; def: FlowNode | undefined }) {
+  const href = useHref();
+  const link = useSeatLink((c) => href(chatRoute(c)));
   const state = stepState(step);
   const now = Date.now();
   return (
@@ -334,15 +343,16 @@ function StepCard({ step, def }: { step: FlowStep; def: FlowNode | undefined }) 
             <AgentName name={s.agent} />
             {step.seats.length > 1 && s.outcome !== null && <span className="tag">{clean(s.outcome)}</span>}
             {!s.done && s.chat_state === "waiting" && <Dot tone="warn">等你回答</Dot>}
-            {s.chat !== null && (
-              <a href={href({ page: "chats", id: s.chat })} aria-label={`開啟 ${clean(s.agent)} 第 ${step.nth} 次的對話`}>
+            {step.seats.length > 1 && s.off && <Dot tone="warn">等主機連上</Dot>}
+            {link(s) !== null && (
+              <a href={link(s)!} aria-label={`開啟 ${clean(s.agent)} 第 ${step.nth} 次的對話`}>
                 對話
               </a>
             )}
           </span>
           {s.error !== null && (
             <span className="fl-bad">
-              <Txt value={errorText(s.error) ?? s.error} />
+              <Txt value={seatError(s)!} />
             </span>
           )}
           {s.cut ? <span className="dim">較舊的結果請到對話看</span> : s.text !== "" && <Txt className="fl-text" value={s.text} />}

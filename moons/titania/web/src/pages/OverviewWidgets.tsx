@@ -1,6 +1,8 @@
 // 總覽的各 widget 內容。`full` 為側邊欄的完整版 (不限列數)。
 // 一般資料用淺灰藍，只有異常用紅、黃；說明放在標題的 ⓘ，不放內文。畫面只用 SVG 屬性與 class (CSP 不允許 style 屬性)。
 
+import { useGo, useHref, useHostApi } from "../lib/hosts";
+import { ForwardAt } from "../components/ForwardAt";
 import { IntField } from "../components/IntField";
 import { useMemo, useState, type ReactNode } from "react";
 import type {
@@ -63,7 +65,7 @@ import {
   type LogLevel,
 } from "../lib/dashboard";
 import { ago, formatUsd, secondsUntil, ticketState, usageTip } from "../lib/board";
-import { APPROVAL_QUERY, go, href, type Route } from "../lib/router";
+import { APPROVAL_QUERY, type Route } from "../lib/router";
 import { errorText } from "../lib/coreText";
 import { forwardName } from "../lib/forwards";
 import { formatClock, formatMs, parseIso, shortTime } from "../lib/format";
@@ -272,6 +274,7 @@ function loadClosedEnvs(): string[] {
 }
 
 export function SystemBody({ s }: { s: Shared }) {
+  const href = useHref();
   // 收合的環境存在這個瀏覽器
   const [closed, setClosedState] = useState<ReadonlySet<string>>(() => new Set(loadClosedEnvs()));
   const setClosed = (f: (p: ReadonlySet<string>) => ReadonlySet<string>) =>
@@ -466,7 +469,7 @@ export function SystemBody({ s }: { s: Shared }) {
             <td>
               <span className="ov-tg" aria-hidden="true" />
               <i className="sq k-uran" aria-hidden="true" />
-              <a className="ov-plain" href="#/system">uran 其他容器</a>
+              <a className="ov-plain" href={href({ page: "system" })}>uran 其他容器</a>
             </td>
             <td className="num">{pct(g.others.cpu_x10)}</td>
             <td className="num">{formatBytes(g.others.mem)}</td>
@@ -610,6 +613,8 @@ export function approvalRowLink(taskId: number): Route {
 }
 
 function ApprovalRow({ a, s, now, paused }: { a: ApprovalView; s: Shared; now: number; paused: boolean }) {
+  const href = useHref();
+  const go = useGo();
   const waited = waitedMinutes(a.created, now);
   const late = waited !== null && waited >= s.layout.opts.overdueMin;
   const waiting = waitingFacts(unansweredFor(useConfirmations(), a));
@@ -1381,6 +1386,8 @@ function Histogram({ all, bad, label, tip }: { all: readonly number[]; bad: read
 }
 
 export function NetworkBody({ s, full }: { s: Shared; full: boolean }) {
+  const api = useHostApi();
+  const href = useHref();
   // 網站紀錄與摘要要啟動報表容器：只在開啟時讀一次，按重新讀取再讀
   const records = useApi<RecordPage>("/api/audit/records?kind=hosts&days=1&q=&agent=&page=1&size=100", HEAVY);
   const summary = useApi<AuditSummary>("/api/audit/summary?days=1", HEAVY);
@@ -1416,7 +1423,7 @@ export function NetworkBody({ s, full }: { s: Shared; full: boolean }) {
     [entries],
   );
   // 一鍵允許用組內最新一筆，網域與顯示一樣用小寫
-  const allow = (r: HostRow) => allowFor("hosts", { ...entries[r.last]!, name: entries[r.last]!.name.toLowerCase() }, { network: network.data, packages: null, env: envs.data?.find((e) => e.name === r.environment) });
+  const allow = (r: HostRow) => allowFor("hosts", { ...entries[r.last]!, name: entries[r.last]!.name.toLowerCase() }, { network: network.data, packages: null, env: envs.data?.find((e) => e.name === r.environment) }, href, api);
   const sum = summary.data;
   return (
     <>
@@ -1748,6 +1755,7 @@ export function EnvsBody({ s, full }: { s: Shared; full: boolean }) {
 
 /** Portia (套件)：最近 24 小時的請求與拒絕 (稽核摘要，要啟動報表容器，只在開啟時讀一次)、學習模式待勾選 */
 export function PortiaBody() {
+  const href = useHref();
   const summary = useApi<AuditSummary>("/api/audit/summary?days=1", HEAVY);
   const learn = useApi<LearnView>("/api/learn", POLL);
   const sum = summary.data;
@@ -1760,7 +1768,7 @@ export function PortiaBody() {
         拒絕 <b className={sum && sum.package_denied > 0 ? "num c-bad" : "num"}>{sum ? compact(sum.package_denied) : "—"}</b>
       </span>
       {learn.data?.state === "review" && (
-        <a href="#/settings/packages">
+        <a href={href({ page: "settings", section: "packages" })}>
           待勾選 <Tip text="套件學習已結束，到設定勾選要加入白名單的套件" />
         </a>
       )}
@@ -1775,6 +1783,7 @@ export function PortiaBody() {
 }
 
 export function ForwardBody({ s }: { s: Shared }) {
+  const href = useHref();
   const f = useApi<ForwardView[]>("/api/forwards", POLL);
   const list = f.data ?? [];
   const now = Date.now();
@@ -1788,17 +1797,15 @@ export function ForwardBody({ s }: { s: Shared }) {
           <li key={`${x.db ? "db" : x.environment}-${forwardName(x)}`}>
             {x.db ? (
               <>
-                <a href="#/settings/db">資料庫</a>
-                <span className="mono">:5432 → 127.0.0.1:{x.port}</span>
+                <a href={href({ page: "settings", section: "db" })}>資料庫</a>
+                <span className="mono">:5432 →</span> <ForwardAt f={x} />
               </>
             ) : (
               <>
                 <Open s={s} to={{ kind: "env", name: x.environment }}>
                   <Txt value={x.environment} />
                 </Open>
-                <span className="mono">
-                  :{x.container_port} → {x.https ? forwardName(x) : `127.0.0.1:${x.port}`}
-                </span>
+                <span className="mono">:{x.container_port} →</span> <ForwardAt f={x} />
               </>
             )}
             {!x.active && <Tip text={x.error ? `沒有在轉送：${clean(errorText(x.error) ?? x.error)} (每 30 秒重試)` : "沒有在轉送：容器沒在執行或 port 被占用 (每 30 秒重試)"} />}
@@ -1873,6 +1880,7 @@ export function AuditBody({ s, full }: { s: Shared; full: boolean }) {
 
 /** Agent 的摘要 (側邊欄)：狀態、設定、範圍內的活動；更詳細的在 Agent 頁 */
 export function AgentBlade({ s, name }: { s: Shared; name: string }) {
+  const href = useHref();
   const a = s.overview?.agents.find((x) => x.name === name);
   const m = s.dash?.agent_meta.find((x) => x.name === name);
   const act = s.dash?.agents.find((x) => x.name === name);
@@ -1935,7 +1943,7 @@ export function AgentBlade({ s, name }: { s: Shared; name: string }) {
                   {t.taskId === null ? (
                     <Txt value={t.title ?? ""} />
                   ) : (
-                    <a href={`#/?task=${t.taskId}`}>
+                    <a href={href({ page: "overview", task: t.taskId })}>
                       #{t.taskId} {t.title ? <Txt value={t.title} /> : null}
                     </a>
                   )}
@@ -1970,7 +1978,7 @@ export function AgentBlade({ s, name }: { s: Shared; name: string }) {
       </dl>
       {a.configured && (
         <p>
-          <a className="btn" href={`#/agents/${encodeURIComponent(name)}`}>
+          <a className="btn" href={href({ page: "agent", name })}>
             開啟 Agent 頁 <Icon name="next" size={12} />
           </a>
         </p>
@@ -1981,6 +1989,7 @@ export function AgentBlade({ s, name }: { s: Shared; name: string }) {
 
 /** 環境的摘要 (側邊欄)：容器、其中的 Agent 與用量 */
 export function EnvBlade({ s, name }: { s: Shared; name: string }) {
+  const href = useHref();
   const c = s.sys?.containers.find((x) => x.name === (name === "default" ? "agent" : `agent-env-${name}`));
   const st = c ? containerLabel(c.state) : null;
   const agents = (s.overview?.agents ?? []).filter((a) => a.environment === name);
@@ -2016,7 +2025,7 @@ export function EnvBlade({ s, name }: { s: Shared; name: string }) {
         </ul>
       )}
       <p>
-        <a className="btn" href={`#/environments/${encodeURIComponent(name)}`}>
+        <a className="btn" href={href({ page: "environment", name })}>
           開啟環境頁 <Icon name="next" size={12} />
         </a>
       </p>

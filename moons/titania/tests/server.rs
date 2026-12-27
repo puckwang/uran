@@ -1385,8 +1385,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 168 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 168, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 171 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 171, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -4214,7 +4214,7 @@ async fn stream_requests_are_checked_like_other_writes() {
     assert_eq!(r.status, 405);
     let big = topics(&[&format!(
         "/api/audit/host?days=1&q={}&category=main&origin=all&event=&page=1&size=20",
-        "a".repeat(5000)
+        "a".repeat(70_000)
     )]);
     let r = send(h.addr, "POST", "/api/stream", &l.post(), &big).await;
     assert_eq!(r.status, 413);
@@ -5777,4 +5777,191 @@ async fn the_lobby_is_strict() {
     let r = send(h.addr, "GET", "/api/lobby?status=closed", &l.get(), "").await;
     assert_eq!((r.status, r.json()["mentions"].as_u64()), (200, Some(6)), "{}", r.body);
     assert_eq!(h.core.last()["args"], json!({"closed": true}));
+}
+
+// ---- 加入的主機 (`/api/h/<主機>/…`) ----
+
+#[tokio::test]
+async fn host_requests_name_the_host_and_nothing_else_reaches_it() {
+    let h = start().await;
+    let l = login(h.addr).await;
+    let r = send(h.addr, "GET", "/api/h/gpu/tasks?status=all&q=", &l.get(), "").await;
+    assert_eq!((r.status, r.json()[0]["id"].as_u64()), (200, Some(7)), "{}", r.body);
+    assert_eq!(
+        (h.core.last()["host"].clone(), h.core.last()["op"].clone()),
+        (json!("gpu"), json!("tasks.list"))
+    );
+    // 這一台的請求不帶 host
+    send(h.addr, "GET", "/api/tasks?status=all&q=", &l.get(), "").await;
+    assert_eq!(h.core.last().get("host"), None);
+    let r = send(
+        h.addr,
+        "POST",
+        "/api/h/gpu/tasks",
+        &l.post(),
+        r#"{"title":"x","body":""}"#,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(h.core.last()["host"], "gpu");
+    // 查看的稽核寫得出是哪一台
+    let seen = h.core.events().await;
+    assert!(
+        seen.iter()
+            .any(|e| e["op"] == "web.view" && e["args"]["path"] == "/api/h/gpu/tasks" && e.get("host").is_none()),
+        "{seen:?}"
+    );
+
+    let n = h.core.ops().len();
+    // 同一套檢查：session、CSRF、Origin、method、參數
+    for (method, path, headers, want) in [
+        ("GET", "/api/h/gpu/agents", base(), 401),
+        ("GET", "/api/h/gpu/agents", l.cookie_only(), 403),
+        ("POST", "/api/h/gpu/tasks", l.get(), 403),
+        ("POST", "/api/h/gpu/agents", l.post(), 405),
+        ("GET", "/api/h/gpu/agents?host=nas", l.get(), 400),
+        ("GET", "/api/h/gpu/hosts", l.get(), 404),
+        ("GET", "/api/h/gpu/h/nas/agents", l.get(), 404),
+        ("GET", "/api/h/gpu/session", l.get(), 404),
+        ("GET", "/api/h/GPU/agents", l.get(), 404),
+        ("GET", "/api/h/gpu/%61gents", l.get(), 404),
+        ("GET", "/api/h/gpu/../agents", l.get(), 404),
+        ("POST", "/api/h/gpu/login", write_headers(), 404),
+        ("POST", "/api/h/gpu/csp-report", write_headers(), 404),
+    ] {
+        let r = send(h.addr, method, path, &headers, "").await;
+        assert_eq!(r.status, want, "{method} {path}: {}", r.body);
+    }
+    // body 不能指定主機
+    let r = send(
+        h.addr,
+        "POST",
+        "/api/tasks",
+        &l.post(),
+        r#"{"title":"x","body":"","host":"gpu"}"#,
+    )
+    .await;
+    assert_eq!(r.status, 400);
+    // 改金鑰：不送到 core；改設定的由那一台決定
+    for (path, body) in [
+        (
+            "/api/h/gpu/settings/secrets",
+            r#"{"name":"gitlab-bot-token","value":"xxxxxxxxxxxxxxxx"}"#,
+        ),
+        ("/api/h/gpu/environments/ssh/remove", r#"{"name":"nas"}"#),
+        (
+            "/api/h/gpu/environments/secrets/unset",
+            r#"{"environment":"default","name":"TOKEN"}"#,
+        ),
+    ] {
+        let r = send(h.addr, "POST", path, &l.post(), body).await;
+        assert_eq!(r.status, 409, "{path}: {}", r.body);
+        assert!(r.body.contains("do it on gpu"), "{}", r.body);
+    }
+    assert_eq!(h.core.ops().len(), n, "{:?}", h.core.ops());
+    let body = r#"{"domain":"example.com","include_subdomains":false}"#;
+    let r = send(h.addr, "POST", "/api/h/gpu/settings/network", &l.post(), body).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        (h.core.last()["host"].clone(), h.core.last()["op"].clone()),
+        (json!("gpu"), json!("network.allow"))
+    );
+}
+
+/// 一台不回覆：它的請求排隊、逾時；這一台、其他主機與即時更新照常
+#[tokio::test]
+async fn a_stuck_host_does_not_hold_back_the_others() {
+    let ok = default_answer();
+    let h = start_with(Arc::new(move |req: &Value| {
+        if req.get("host") == Some(&json!("stuck")) {
+            return None;
+        }
+        ok(req)
+    }))
+    .await;
+    let l = Arc::new(login(h.addr).await);
+    let mut stuck = Vec::new();
+    for i in 0..20 {
+        let (l, addr) = (l.clone(), h.addr);
+        let path = [
+            "/api/h/stuck/tasks?status=all&q=",
+            "/api/h/stuck/overview",
+            "/api/h/stuck/agents",
+        ][i % 3];
+        stuck.push(tokio::spawn(async move {
+            send(addr, "GET", path, &l.get(), "").await.status
+        }));
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let sent = h
+        .core
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.get("host") == Some(&json!("stuck")))
+        .count();
+    assert_eq!(sent, 8, "one host uses at most its own slots");
+    let quick = async {
+        for path in [
+            "/api/overview",
+            "/api/agents",
+            "/api/h/gpu/overview",
+            "/api/h/gpu/tasks?status=all&q=",
+        ] {
+            assert_eq!(send(h.addr, "GET", path, &l.get(), "").await.status, 200, "{path}");
+        }
+        let r = send(h.addr, "POST", "/api/tasks", &l.post(), r#"{"title":"x","body":""}"#).await;
+        assert_eq!(r.status, 200);
+    };
+    tokio::time::timeout(Duration::from_millis(500), quick)
+        .await
+        .expect("other hosts are not delayed");
+    for s in stuck {
+        assert_eq!(s.await.unwrap(), 504);
+    }
+}
+
+/// 兩台的 ID 相同也不會混在一起：總覽的快取、共用的抓取各台分開；寫入只重取那一台
+#[tokio::test]
+async fn hosts_with_the_same_ids_are_kept_apart() {
+    let ok = default_answer();
+    let h = start_with(Arc::new(move |req: &Value| {
+        let mut r = ok(req)?;
+        if req["op"] == "agents.list" {
+            r["result"][0]["name"] = req.get("host").cloned().unwrap_or(json!("here"));
+        }
+        Some(r)
+    }))
+    .await;
+    let l = login(h.addr).await;
+    for _ in 0..2 {
+        for (path, want) in [
+            ("/api/overview", "here"),
+            ("/api/h/gpu/overview", "gpu"),
+            ("/api/h/nas/overview", "nas"),
+        ] {
+            let r = send(h.addr, "GET", path, &l.get(), "").await;
+            assert_eq!(r.json()["agents"][0]["name"], want, "{path}");
+        }
+    }
+    let reads = |host: Option<&str>| {
+        let seen = h.core.seen.lock().unwrap();
+        seen.iter()
+            .filter(|r| r["op"] == "agents.list" && r.get("host").and_then(Value::as_str) == host)
+            .count()
+    };
+    assert_eq!((reads(None), reads(Some("gpu")), reads(Some("nas"))), (1, 1, 1));
+    send(
+        h.addr,
+        "POST",
+        "/api/h/gpu/tasks",
+        &l.post(),
+        r#"{"title":"x","body":""}"#,
+    )
+    .await;
+    for path in ["/api/overview", "/api/h/gpu/overview", "/api/h/nas/overview"] {
+        send(h.addr, "GET", path, &l.get(), "").await;
+    }
+    assert_eq!((reads(None), reads(Some("gpu")), reads(Some("nas"))), (1, 2, 1));
 }

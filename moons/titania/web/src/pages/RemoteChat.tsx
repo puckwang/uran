@@ -1,6 +1,7 @@
 // 一段遠端控制的對話 (docs/web/chats.md 的「遠端控制的對話」)：由 Agent 的 session 紀錄讀出最後的內容，唯讀。
 // 要接著聊在 Claude 開啟：兩邊同時寫同一段對話會互相蓋掉。
 
+import { useHref } from "../lib/hosts";
 import { useMemo } from "react";
 import type { AgentView, RemoteLog } from "../api/types";
 import { Icon } from "../components/Icon";
@@ -10,7 +11,7 @@ import { query } from "../lib/format";
 import { usePageDetail } from "../lib/pageTitle";
 import { chatToolsShown } from "../lib/prefs";
 import { remoteHref } from "../lib/remote";
-import { href } from "../lib/router";
+
 import { clean } from "../lib/text";
 import { useApi } from "../lib/useApi";
 import type { ChatEvents } from "../lib/useChat";
@@ -19,6 +20,7 @@ import { Conversation } from "./Chats";
 const nothing = () => {};
 
 export function RemoteChatPage({ name, id }: { name: string; id: string }) {
+  const href = useHref();
   const log = useApi<RemoteLog>(`/api/agents/remote-chat${query({ name, id })}`, { ...POLL, keep: true });
   const remote = useApi<AgentView[]>("/api/agents", POLL).data?.find((a) => a.name === name)?.remote;
   const [tools, setTools] = chatToolsShown.use();

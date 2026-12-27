@@ -5,10 +5,11 @@
 //! titania 被攻破時的最後一道防線在這裡：只接受 op 白名單 ([`Op`])、每個參數以 `uran-web-proto` 再驗證一次、
 //! 寫入類 op 先寫稽核 (寫不進去就拒絕)，且回給 titania 的文字一律遮蔽秘密。
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
 use std::process::{Command, ExitCode, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -651,7 +652,7 @@ fn channel_checked(
                     .status();
             });
         }
-        let res = serve_lines(stdout, stdin, init, handler);
+        let res = serve_lines(stdout, stdin, init, 1 + wire::MAX_HOSTS, handler);
         drop(done);
         res
     });
@@ -665,11 +666,22 @@ fn channel_checked(
     res
 }
 
-/// 先送 `init`，之後每行一個請求、每個請求一個回覆 (可並行，上限 [`MAX_INFLIGHT`])。超長的行結束通道。
+/// 請求要在哪一台執行 (`host`)：只用來分開計算名額，不檢查其他欄位
+fn lane(line: &[u8]) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Lane {
+        host: Option<String>,
+    }
+    serde_json::from_slice::<Lane>(line).ok()?.host
+}
+
+/// 先送 `init`，之後每行一個請求、每個請求一個回覆 (可並行，每台主機各 [`MAX_INFLIGHT`]，最多 `lanes` 台)。
+/// 超長的行結束通道。
 pub fn serve_lines<R: Read, W: Write + Send>(
     reader: R,
     writer: W,
     init: &str,
+    lanes: usize,
     handler: &(dyn Fn(&[u8]) -> String + Sync),
 ) -> Result<()> {
     let writer = Mutex::new(writer);
@@ -682,7 +694,18 @@ pub fn serve_lines<R: Read, W: Write + Send>(
     };
     send(init)?;
     let mut reader = BufReader::new(reader);
-    let inflight = AtomicUsize::new(0);
+    // 只有一種時不看內容 (另一台主機送來的請求)
+    let lane = |line: &[u8]| if lanes > 1 { lane(line) } else { None };
+    let inflight = Mutex::new(HashMap::<Option<String>, usize>::new());
+    let release = |lane: &Option<String>| {
+        let mut m = inflight.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = m.get_mut(lane) {
+            *n -= 1;
+            if *n == 0 {
+                m.remove(lane);
+            }
+        }
+    };
     std::thread::scope(|scope| -> Result<()> {
         loop {
             let line = match daemon::read_line(&mut reader, wire::MAX_LINE) {
@@ -690,17 +713,26 @@ pub fn serve_lines<R: Read, W: Write + Send>(
                 Ok(None) => return Ok(()),
                 Err(e) => return Err(Error::io("titania control channel", e)),
             };
-            if inflight.fetch_add(1, Ordering::SeqCst) >= MAX_INFLIGHT {
-                inflight.fetch_sub(1, Ordering::SeqCst);
+            let lane = lane(&line);
+            let full = {
+                let mut m = inflight.lock().unwrap_or_else(|e| e.into_inner());
+                let used = m.get(&lane).copied().unwrap_or(0);
+                let full = used >= MAX_INFLIGHT || (used == 0 && m.len() >= lanes);
+                if !full {
+                    m.insert(lane.clone(), used + 1);
+                }
+                full
+            };
+            if full {
                 let id = Request::parse(&line).map_or_else(|(id, _)| id.unwrap_or(0), |r| r.id);
                 send(&reply_line(id, Err("the core daemon is busy; try again".into())))?;
                 continue;
             }
-            let (send, inflight) = (&send, &inflight);
+            let (send, release) = (&send, &release);
             scope.spawn(move || {
                 let reply = handler(&line);
                 // 送出回覆之前釋放名額：titania 收到回覆後立即送出的下一個請求不會被拒
-                inflight.fetch_sub(1, Ordering::SeqCst);
+                release(&lane);
                 let _ = send(&reply);
             });
         }
@@ -741,24 +773,72 @@ pub fn handle(ctx: &Context, mask: &Masker, limiter: &Limiter, line: &[u8]) -> S
         Err((id, invalid)) => reply_line(id.unwrap_or(0), Err(invalid.to_string())),
         // titania 送來的帳號必須是設定的帳號 (被攻破的 titania 不能把操作記到別人名下)
         Ok(req) if req.actor.as_str() != ctx.cfg.web.user => reply_line(req.id, Err("unknown actor".into())),
-        Ok(req) => {
-            let class = OpClass::for_request(ctx, &req.op);
-            match limiter.check(class, time::now_ms()) {
-                Verdict::Allowed => reply_line(req.id, dispatch(ctx, mask, &req)),
-                verdict => {
-                    // 超過上限時每分鐘只寫一筆「已抑制」(證據保留，數量有上限)
-                    if verdict == Verdict::FirstRejected
-                        && let Some(event) = class.suppressed_event()
-                    {
-                        let mut fields = json!({"per_minute": class.per_minute()});
-                        if class == OpClass::LoginSelf {
-                            fields["user"] = json!(ctx.cfg.web.user);
-                        }
-                        let _ = audit_first(ctx, event, None, fields);
-                    }
-                    reply_line(req.id, Err("too many requests; try again in a minute".into()))
+        Ok(req) => match &req.host {
+            None => reply_line(req.id, execute(ctx, mask, limiter, &req)),
+            Some(host) => reply_line(req.id, forward(ctx, limiter, host.as_str(), &req)),
+        },
+    }
+}
+
+/// 在加入的主機執行：改金鑰的，與那一台不允許的設定變更不送出 (那一台也會拒絕)；寫入在這一台也記一筆稽核
+fn forward(ctx: &Context, limiter: &Limiter, host: &str, req: &Request) -> OpResult {
+    let link = super::host_link::find(host).ok_or_else(|| format!("{host} is not one of the hosts"))?;
+    match req.op.from_host() {
+        wire::FromHost::Allowed => {}
+        // 沒有連上時由下面的 `call` 說明原因
+        wire::FromHost::Settings if req.op.followed() || link.follows() == Some(false) => {
+            return Err(format!(
+                "the settings of {host} cannot be changed from here; if they follow this computer, change them here instead",
+            ));
+        }
+        wire::FromHost::Settings => {}
+        wire::FromHost::Keys => {
+            return Err(format!(
+                "{} changes the secrets or keys of {host}; do it there (its own WebUI, or uran in its terminal)",
+                req.op.name()
+            ));
+        }
+        wire::FromHost::WebOnly => return Err(format!("{} is not available for another host", req.op.name())),
+    }
+    let class = OpClass::of(&req.op);
+    match limiter.check_on(host, class, time::now_ms()) {
+        Verdict::Allowed => {}
+        _ => return Err(format!("too many requests to {host}; try again in a minute")),
+    }
+    // 上傳的每一段與滑鼠、鍵盤不記 (由送出訊息與接手的那一筆代表)，同本機
+    if req.op.writes() && !matches!(class, OpClass::Upload | OpClass::BrowserInput) {
+        audit_first(
+            ctx,
+            "host_forward",
+            Some(&req.actor),
+            json!({"host": host, "op": req.op.name()}),
+        )?;
+    }
+    let result = link.call(&req.op)?;
+    Ok(match req.op {
+        Op::ForwardList(_) => link.with_local_ports(result),
+        _ => result,
+    })
+}
+
+/// 檢查過的請求：限流後執行
+pub(super) fn execute(ctx: &Context, mask: &Masker, limiter: &Limiter, req: &Request) -> OpResult {
+    super::host_follow::guard(&ctx.home, &req.op)?;
+    let class = OpClass::for_request(ctx, &req.op);
+    match limiter.check(class, time::now_ms()) {
+        Verdict::Allowed => dispatch(ctx, mask, req),
+        verdict => {
+            // 超過上限時每分鐘只寫一筆「已抑制」(證據保留，數量有上限)
+            if verdict == Verdict::FirstRejected
+                && let Some(event) = class.suppressed_event()
+            {
+                let mut fields = json!({"per_minute": class.per_minute()});
+                if class == OpClass::LoginSelf {
+                    fields["user"] = json!(ctx.cfg.web.user);
                 }
+                let _ = audit_first(ctx, event, None, fields);
             }
+            Err("too many requests; try again in a minute".into())
         }
     }
 }
@@ -875,11 +955,13 @@ impl OpClass {
     }
 }
 
+/// (送往的主機，這一台為空字串；類別) → (分鐘, 已允許數, 已拒絕數)
+type Windows = HashMap<(String, OpClass), (i64, u32, u32)>;
+
 /// 每個類別以 1 分鐘的固定視窗計數。
 #[derive(Default)]
 pub struct Limiter {
-    /// 類別 → (分鐘, 已允許數, 已拒絕數)
-    windows: Mutex<std::collections::HashMap<OpClass, (i64, u32, u32)>>,
+    windows: Mutex<Windows>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -896,9 +978,14 @@ impl Limiter {
     }
 
     pub fn check(&self, class: OpClass, now_ms: i64) -> Verdict {
+        self.check_on("", class, now_ms)
+    }
+
+    /// 每台主機分開計數：對一台操作太多，不影響其他台
+    pub fn check_on(&self, host: &str, class: OpClass, now_ms: i64) -> Verdict {
         let minute = now_ms.div_euclid(60_000);
         let mut w = self.windows.lock().unwrap_or_else(|e| e.into_inner());
-        let slot = w.entry(class).or_insert((minute, 0, 0));
+        let slot = w.entry((host.to_string(), class)).or_insert((minute, 0, 0));
         if slot.0 != minute {
             *slot = (minute, 0, 0);
         }
@@ -1045,7 +1132,34 @@ pub(super) fn eco(e: uran_web_proto::Ecosystem) -> Ecosystem {
     }
 }
 
-/// 寫入類 op 執行前的稽核 (`via: web`)；寫不進去就拒絕。
+thread_local! {
+    /// 這個 thread 正在執行另一台主機送來的請求：對方的 key ([`for_host`])
+    static FROM_HOST: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// 執行另一台主機送來的請求：稽核記 `via: host` 與對方的 key，而不是這台的 WebUI
+pub(super) fn for_host<T>(key: &str, f: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            FROM_HOST.with(|h| *h.borrow_mut() = None);
+        }
+    }
+    FROM_HOST.with(|h| *h.borrow_mut() = Some(key.to_string()));
+    let _reset = Reset;
+    f()
+}
+
+/// 稽核的 `via`：`web`，或另一台主機送來的 `host`
+pub(super) fn via() -> &'static str {
+    if FROM_HOST.with(|h| h.borrow().is_some()) {
+        "host"
+    } else {
+        "web"
+    }
+}
+
+/// 寫入類 op 執行前的稽核 (`via`：[`via`])；寫不進去就拒絕。
 pub(super) fn audit_first(
     ctx: &Context,
     event: &str,
@@ -1053,7 +1167,10 @@ pub(super) fn audit_first(
     mut fields: Value,
 ) -> std::result::Result<(), String> {
     if let Value::Object(m) = &mut fields {
-        m.insert("via".into(), json!("web"));
+        m.insert("via".into(), json!(via()));
+        if let Some(key) = FROM_HOST.with(|h| h.borrow().clone()) {
+            m.insert("host_key".into(), json!(key));
+        }
         if let Some(a) = actor {
             m.insert("actor".into(), json!(a.as_str()));
         }
@@ -1400,6 +1517,19 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         }
         Op::SecretsStatus(_) => to_value(secret_views(ctx)),
         Op::Version(_) => version(ctx, mask),
+        Op::FollowDrop(a) => super::host_follow::drop_extra(ctx, actor, a),
+        Op::HostsPort(a) => {
+            let link = super::host_link::find(a.host.as_str())
+                .ok_or_else(|| format!("{} is not one of the hosts", a.host.as_str()))?;
+            audit_first(
+                ctx,
+                "host_forward",
+                Some(actor),
+                json!({"host": a.host.as_str(), "op": "hosts.port", "port": a.port, "local_port": a.local_port}),
+            )?;
+            link.choose_port(&ctx.home, a.port, a.local_port)
+        }
+        Op::HostsList(_) => to_value(super::host_link::views()),
         Op::ConfigGet(_) => config_get(ctx, mask),
         Op::ConfigSet(a) => config_set(ctx, actor, a),
         Op::ConfigCheck(a) => config_check(ctx, a),
@@ -1727,12 +1857,14 @@ fn toml_json(v: Option<toml::Value>) -> Value {
 fn config_get(ctx: &Context, mask: &Masker) -> OpResult {
     let cfg = load_cfg(ctx)?;
     let pending = proposals::valid(&ctx.home, time::now_ms()).map_err(internal)?;
+    let follows = cfg.host_access.follows.is_some();
     let entries = WEB_SETTINGS
         .iter()
         .map(|(key, _)| ConfigEntry {
             key: (*key).to_string(),
             value: settings::current_value(&cfg, key).and_then(|v| setting_value(&v, mask)),
-            writable: matches!(settings::level(key), Some(Level::Direct | Level::Confirm)),
+            writable: matches!(settings::level(key), Some(Level::Direct | Level::Confirm))
+                && (!follows || wire::own_key(key)),
             pending: pending.iter().any(|p| p.key == *key),
             proposed: pending
                 .iter()
@@ -2545,7 +2677,7 @@ mod tests {
     fn channel_sends_init_first_then_one_reply_per_line() {
         let out = Arc::new(Mutex::new(Vec::new()));
         let input = b"{\"id\":1}\n{\"id\":2}\n".to_vec();
-        serve_lines(&input[..], Shared(out.clone()), "INIT", &|l| {
+        serve_lines(&input[..], Shared(out.clone()), "INIT", 1, &|l| {
             format!("R{}", String::from_utf8_lossy(l))
         })
         .unwrap();
@@ -2554,6 +2686,63 @@ mod tests {
         assert_eq!(lines.remove(0), "INIT");
         lines.sort();
         assert_eq!(lines, [r#"R{"id":1}"#, r#"R{"id":2}"#]);
+    }
+
+    /// 一台主機的請求都卡住時，這一台與其他主機照常；主機數也有上限
+    #[test]
+    fn each_host_has_its_own_slots() {
+        let line = |id: usize, host: &str| match host {
+            "" => format!("{{\"id\":{id}}}\n"),
+            h => format!("{{\"id\":{id},\"host\":\"{h}\"}}\n"),
+        };
+        let mut input = String::new();
+        for id in 0..MAX_INFLIGHT + 2 {
+            input += &line(id, "slow");
+        }
+        for id in 100..100 + MAX_INFLIGHT {
+            input += &line(id, "");
+        }
+        input += &line(200, "other");
+        input += &line(300, "third");
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let fast = AtomicUsize::new(0);
+        serve_lines(input.as_bytes(), Shared(out.clone()), "INIT", 3, &|l| {
+            use std::sync::atomic::Ordering::SeqCst;
+            // slow 等其他的都做完；其他的等到齊才結束 (同時占著名額)
+            let id = serde_json::from_slice::<Value>(l).unwrap()["id"].as_u64().unwrap();
+            if id >= 100 {
+                fast.fetch_add(1, SeqCst);
+            }
+            let until = Instant::now() + Duration::from_secs(10);
+            while fast.load(SeqCst) < MAX_INFLIGHT + 1 && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            reply_line(id, Ok(Value::Null))
+        })
+        .unwrap();
+        let text = String::from_utf8(out.lock().unwrap().clone()).unwrap();
+        let mut busy: Vec<u64> = text
+            .lines()
+            .skip(1)
+            .filter(|l| l.contains("busy"))
+            .map(|l| serde_json::from_str::<Value>(l).unwrap()["id"].as_u64().unwrap())
+            .collect();
+        busy.sort();
+        // slow 的第 9、10 個，與超過主機數的第 4 種
+        assert_eq!(busy, [MAX_INFLIGHT as u64, MAX_INFLIGHT as u64 + 1, 300]);
+        assert_eq!(text.lines().count(), 1 + MAX_INFLIGHT * 2 + 4);
+    }
+
+    #[test]
+    fn limits_are_counted_per_host() {
+        let l = Limiter::default();
+        for _ in 0..OpClass::Secret.per_minute() {
+            assert_eq!(l.check_on("gpu", OpClass::Secret, 0), Verdict::Allowed);
+        }
+        assert_eq!(l.check_on("gpu", OpClass::Secret, 0), Verdict::FirstRejected);
+        assert_eq!(l.check_on("nas", OpClass::Secret, 0), Verdict::Allowed);
+        assert!(l.allow(OpClass::Secret, 0));
     }
 
     /// 名額在送出回覆之前釋放：titania 收到回覆後立即送出的下一個請求不會被拒 (同時第 9 個仍被拒)
@@ -2592,7 +2781,7 @@ mod tests {
             let _release = Release(gate.clone());
             let (out2, gate2) = (out.clone(), gate.clone());
             scope.spawn(move || {
-                serve_lines(reader, Shared(out2), "INIT", &|l| {
+                serve_lines(reader, Shared(out2), "INIT", 1, &|l| {
                     let v: Value = serde_json::from_slice(l).unwrap();
                     let id = v["id"].as_u64().unwrap();
                     if id <= 8 || id == 11 {
@@ -2637,7 +2826,7 @@ mod tests {
         let out = Arc::new(Mutex::new(Vec::new()));
         let mut input = vec![b'x'; wire::MAX_LINE + 1];
         input.push(b'\n');
-        assert!(serve_lines(&input[..], Shared(out), "INIT", &|_| String::new()).is_err());
+        assert!(serve_lines(&input[..], Shared(out), "INIT", 1, &|_| String::new()).is_err());
     }
 
     fn piped(prog: &str, args: &[&str]) -> std::process::Child {

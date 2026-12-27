@@ -52,6 +52,10 @@ pub mod flows;
 pub mod gitlab_watch;
 #[path = "handoffs.rs"]
 pub mod handoffs;
+#[path = "host_mail.rs"]
+pub mod host_mail;
+#[path = "host_requests.rs"]
+pub mod host_requests;
 #[path = "improve.rs"]
 pub mod improve;
 #[path = "lobby.rs"]

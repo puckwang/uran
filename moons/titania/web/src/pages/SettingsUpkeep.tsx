@@ -1,7 +1,8 @@
 // 設定的維護類分頁：私有 registry (docs/web/screens.md「設定」) 與 Agent 頁的負責的 Repository。
 
+import { useHost, useHostApi } from "../lib/hosts";
 import { Fragment, useState } from "react";
-import { api } from "../api/client";
+
 import { UPSTREAM_ECOSYSTEMS, type UpstreamAuth, type UpstreamEcosystem, type UpstreamView } from "../api/types";
 import { AddDialog, type AddAsk, type Errors } from "../components/AddDialog";
 import { Icon } from "../components/Icon";
@@ -71,8 +72,11 @@ function Credential({ u }: { u: UpstreamView }) {
 }
 
 export function Registries() {
+  const api = useHostApi();
   const { data, error, initial, refreshing, reload } = useApi<UpstreamView[]>("/api/settings/upstreams");
   const act = useAction();
+  // 憑證是 Secret：其他主機的只能在那台填
+  const keysHere = useHost() === null;
   const [adding, setAdding] = useState(false);
   const [form, setForm] = useState<UpstreamForm>(EMPTY_UPSTREAM);
   const hint = credentialHint(form.ecosystem, form.auth);
@@ -299,8 +303,8 @@ export function Registries() {
             autoComplete="off"
           />
         </Field>
-        <Field label="認證" error={errors.auth} help={HELP.auth}>
-          <Select<UpstreamAuth> name="auth" label="認證" value={form.auth} options={authOptions(form.ecosystem).map((a) => ({ value: a, label: AUTH_LABEL[a] }))} onChange={(a) => setForm((f) => ({ ...f, auth: a, credential: "" }))} />
+        <Field label="認證" error={errors.auth} help={keysHere ? HELP.auth : `${HELP.auth}\n要帶憑證的 registry，請到那台主機新增。`}>
+          <Select<UpstreamAuth> name="auth" label="認證" value={form.auth} options={(keysHere ? authOptions(form.ecosystem) : (["none"] as const)).map((a) => ({ value: a, label: AUTH_LABEL[a] }))} onChange={(a) => setForm((f) => ({ ...f, auth: a, credential: "" }))} />
         </Field>
         {form.auth !== "none" && (
           <Field label="憑證" error={errors.credential} help={`${hint.help}\n${AUTH_HELP}`} htmlFor="up-credential">

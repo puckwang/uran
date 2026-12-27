@@ -34,7 +34,7 @@ How it works: [Architecture](docs/architecture.md). Trust boundaries and known r
 
 ## Quick start
 
-Requires macOS on Apple Silicon and Podman or Docker. Install with Homebrew (`brew install puckwang/tap/uran`), or see [Installation](docs/installation.md).
+Requires macOS on Apple Silicon or Linux, and Podman or Docker. On macOS install with Homebrew (`brew install puckwang/tap/uran`); for Linux see [Installation](docs/installation.md).
 
 ```sh
 uran web passwd                          # set the WebUI password (user: uran)
@@ -59,6 +59,7 @@ Except for the Quick start, the documents below are in Traditional Chinese.
 | Task List, approvals, usage, decoys | [Task List](docs/tasks.md) |
 | Trust boundaries, credentials, known risks | [Security](docs/security.md) |
 | The commands | [CLI](docs/cli/README.md): [Agents and Environments](docs/cli/agents.md), [Tasks and approvals](docs/cli/tasks.md), [Network and packages](docs/cli/policy.md), [SSH](docs/cli/ssh.md), [Claude settings](docs/cli/claude.md) |
+| Using uran on other computers | [Remote uran](docs/hosts.md) |
 | Data directory, settings, secrets | [Configuration](docs/configuration.md) |
 | Layers of Claude settings | [Claude settings](docs/claude-settings.md) |
 | The web admin UI | [WebUI](docs/web/README.md), [Data validation](docs/web/validation.md), [Shared components](docs/web/components.md), [GitLab page](docs/web/gitlab.md) |

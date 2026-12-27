@@ -2,6 +2,8 @@
 // MR 上待送出的 bot draft note。
 // 略過的項目存在這個瀏覽器 (localStorage)，24 小時後再出現；誘餌檔 (紅) 與設定遷移不能略過。
 
+import { hashOn } from "./router";
+import { hostKey } from "./hostScope";
 import type { DecoyLock, PendingItem, QuotaView, TermsView } from "../api/types";
 import { liveQuota, quotaLabel } from "./dashboard";
 import { loadPref, prefStore } from "./prefs";
@@ -21,6 +23,8 @@ export interface Alert {
   link?: { label: string; href: string };
   /** 設定遷移：在待處理直接套用 (先確認) */
   migrate?: true;
+  /** 哪一台主機 (這台電腦的沒有) */
+  host?: string;
   /** 不能略過 (處理後才消失) */
   sticky?: true;
 }
@@ -153,6 +157,18 @@ export function allAlerts(s: AlertSource, now: number = Date.now()): Alert[] {
   }
   return out;
 }
+
+/** 其他主機的待處理：連到那一台。設定只能在那一台改，這裡只能看 */
+export const onHostAlerts = (host: string, list: readonly Alert[]): Alert[] =>
+  list.map(({ migrate, sticky, ...a }) => ({
+    ...a,
+    host,
+    key: hostKey(host, a.key),
+    go: migrate ? { label: "查看", to: hashOn(host, "#/settings/general") } : a.go && { label: IN_SETTINGS.test(a.go.to) ? "查看" : a.go.label, to: hashOn(host, a.go.to) },
+    // 設定遷移在這裡不能套用：可以略過
+    ...(sticky && !migrate ? { sticky } : {}),
+  }));
+const IN_SETTINGS = /^#\/(settings|system|environments)\b/;
 
 /**
  * 略過用的 key：種類、數量、最早一項的時間與任務 (新的一項出現時 key 不同，不會被舊的略過蓋掉)。

@@ -2,8 +2,9 @@
 // 詳細 (GitLabDetail) 也用在總覽「我的 GitLab」與「追蹤」的側邊欄。
 // 內容都來自 GitLab (不可信)：markdown 只組成 React 元素 (lib/markdown)，作者不在信任名單的標 `!`。
 
+import { useGo, useHostApi, useHref, type Href, useSendText, useHost, hostKey } from "../lib/hosts";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { api, ApiError } from "../api/client";
+import { ApiError } from "../api/client";
 import type {
   AgentView,
   ConfigView,
@@ -77,10 +78,9 @@ import {
 import { actionLabel } from "../lib/approvals";
 import { approvalLine } from "../lib/approvalText";
 import { maybeApplied } from "../lib/coreText";
-import { sendText } from "../lib/keyWarning";
 import { GitLabMarkdown, type GitLabContext } from "../lib/markdown";
 import { taskLabel } from "../lib/labels";
-import { APPROVAL_QUERY, go, href } from "../lib/router";
+import { APPROVAL_QUERY } from "../lib/router";
 import { TICK_MS, useTick } from "../lib/stamp";
 import { clean } from "../lib/text";
 import { useRowGuard } from "../lib/useRowGuard";
@@ -88,7 +88,7 @@ import { useServerDraft } from "../lib/serverDraft";
 import { useAction, useApi, useBusy, useReloadOn, type ApiState } from "../lib/useApi";
 import { accPage, accRows, useDebounced, type PageAcc } from "../lib/paging";
 import { ConfirmReminder } from "../components/ConfirmPanel";
-import { unansweredCount, unansweredOf, useConfirmations, waitingFacts } from "../lib/confirmations";
+import { onHost, unansweredCount, unansweredOf, useConfirmations, waitingFacts } from "../lib/confirmations";
 import { createdLink, createdText, MrDialog, type MrDraft } from "./Tasks";
 import { useVolatile } from "../lib/unsaved";
 import { chatDraft, INTERNAL, markSending, setChatDraft, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
@@ -148,6 +148,7 @@ export function LabelChip({ name }: { name: string }) {
 
 /** 追蹤 (☆) 的切換 */
 export function WatchButton({ r, watched, onDone }: { r: ItemRef; watched: boolean; onDone: (msg: string | null, err?: string) => void }) {
+  const api = useHostApi();
   const { busy, run } = useBusy();
   return (
     <PlainBtn
@@ -174,6 +175,7 @@ export function WatchButton({ r, watched, onDone }: { r: ItemRef; watched: boole
 
 /** 任務的連結；`text`：另寫出狀態 (總覽的 widget) */
 export function TaskChip({ task, text = false }: { task: { id: number; status: string } | null; text?: boolean }) {
+  const href = useHref();
   if (task === null) return null;
   const l = taskLabel(task.status);
   return (
@@ -223,6 +225,8 @@ export function PathText({ path }: { path: string }) {
 }
 
 export function GitLab({ query }: { query: GitLabQuery }) {
+  const href = useHref();
+  const go = useGo();
   // 相對時間 (更新) 每分鐘前進
   useTick(TICK_MS);
   const [page, setPage] = useState(1);
@@ -551,6 +555,7 @@ const FILTER_NAME = { author: "作者", assignee: "Assignee", reviewer: "Reviewe
 
 /** 各專案的 milestone 合在一起；讀不到的專案略過，`failed` 為全部讀不到 */
 function useMilestones(projects: readonly number[]): { titles: { title: string; note: string }[]; failed: boolean } {
+  const api = useHostApi();
   const [state, setState] = useState<{ titles: { title: string; note: string }[]; failed: boolean }>({ titles: [], failed: false });
   const key = projects.join(",");
   useEffect(() => {
@@ -723,6 +728,7 @@ function GitLabCards({ rows, loading, error, onRetry, current, picked, full, onP
 
 /** 批次分派：選取的 MR、Issue 各建立一個指定給 Agent 的任務；可選立即開始 (依 Agent 的同時執行數，超過的排隊) */
 function DispatchDialog({ rows, onClose, onDispatched, onDone }: { rows: GitLabRow[]; onClose: () => void; onDispatched: (done: GitLabRow[]) => void; onDone: (msg: string) => void }) {
+  const api = useHostApi();
   const agentList = useApi<AgentView[]>("/api/agents");
   const agents = queueNames(agentList.data ?? []);
   const [agent, setAgent] = useState("");
@@ -817,7 +823,7 @@ const MERGE_POLLS = 6;
 
 /** 由 Issue 建立 MR 後的訊息與它的連結 */
 const mrCreatedText = (iid: number) => `已建立分支與 MR !${iid}`;
-function mrCreatedLink(notice: string | null, project: number): ToastLink | null {
+function mrCreatedLink(notice: string | null, project: number, href: Href): ToastLink | null {
   const iid = /^已建立分支與 MR !([1-9][0-9]*)$/.exec(notice ?? "")?.[1];
   return iid === undefined ? null : { href: href({ page: "gitlab", query: { ...GITLAB_QUERY, item: { kind: "mr", project, iid: Number(iid) } } }), label: `查看 !${iid}` };
 }
@@ -832,6 +838,8 @@ type Pending = { title: string; message: string; label: string; danger?: boolean
  * `tab`、`onTab`：分頁由網址決定時 (GitLab 頁)；`onGone`：項目不再能在 uran 讀取 (設為機密)
  */
 export function GitLabDetail({ r, tab, onTab, onChanged, onGone }: { r: ItemRef; tab?: Tab | undefined; onTab?: (t: Tab | undefined) => void; onChanged?: () => void; onGone: (msg: string) => void }) {
+  const href = useHref();
+  const api = useHostApi();
   const [own, setOwn] = useState<Tab | undefined>();
   const section = (onTab ? tab : own) ?? "overview";
   const setSection = (s: Tab | "overview") => (onTab ?? setOwn)(s === "overview" ? undefined : s);
@@ -891,6 +899,7 @@ export function GitLabDetail({ r, tab, onTab, onChanged, onGone }: { r: ItemRef;
   /** 送出中的操作 (只有按下的那顆轉圈，其他停用)；`key` 預設為 action，同一種操作有多個按鈕時另外指定 */
   const [doing, setDoing] = useState<string | null>(null);
   const on = (key: string) => action.busy && doing === key;
+  const sendText = useSendText();
   const send: Send = async (body, done, key = String(body.action)) => {
     if (action.busy) return false;
     setDoing(key);
@@ -919,7 +928,7 @@ export function GitLabDetail({ r, tab, onTab, onChanged, onGone }: { r: ItemRef;
   };
 
   // merge 前的提醒：開這個 MR 或接手它任務的對話、這個 MR 的任務與待核准所屬對話還沒回答的待確認 (都沒有待確認時不讀)
-  const confirms = useConfirmations().list;
+  const confirms = onHost(useConfirmations().list, useHost());
   const uran = useApi<GitLabUranView>(r.kind === "mr" && o?.state === "opened" && unansweredCount(confirms) > 0 ? itemPath(r, "uran") : null);
   useReloadOn(rev, uran.reload);
   // 還沒讀到或讀取失敗 (null)：在按鈕旁與對話框說明
@@ -972,7 +981,7 @@ export function GitLabDetail({ r, tab, onTab, onChanged, onGone }: { r: ItemRef;
           </Btn>
         </div>
       </header>
-      <MessageBar error={action.error} notice={action.notice} link={createdLink(action.notice) ?? mrCreatedLink(action.notice, r.project)} onClose={action.error ? () => action.setError(null) : undefined} />
+      <MessageBar error={action.error} notice={action.notice} link={createdLink(action.notice, href) ?? mrCreatedLink(action.notice, r.project, href)} onClose={action.error ? () => action.setError(null) : undefined} />
       {ov.data && <InlineError error={ov.error && `重新讀取失敗，顯示的可能不是最新：${ov.error}`} onRetry={ov.reload} />}
       <TabList label="分頁" items={sections(r.kind)} current={section} onPick={setSection} panel={panel} className="tabs gl-tabs" tabClass={(on) => (on ? "tab on" : "tab")} />
       {/* 變更的 diff 用整個寬度：屬性欄收起 */}
@@ -1202,6 +1211,7 @@ function Activity({ r, o, gl, isMr, bot, send, busy, on, askDelete }: { r: ItemR
   const [reply, setReply] = useState<string | null>(null);
   const items: GitLabDiscussion[] = o.discussions;
   const idOf = (d: GitLabDiscussion, i: number) => d.discussion_id ?? `n${i}`;
+  const host = useHost();
   const { box } = useRowGuard(items.map(idOf));
   const toggle = (id: string) => {
     const s = new Set(shown);
@@ -1268,7 +1278,7 @@ function Activity({ r, o, gl, isMr, bot, send, busy, on, askDelete }: { r: ItemR
                 onSend={async (body) => {
                   const ok = await send({ action: "comment", body, discussion_id: d.discussion_id }, "已回覆", `reply:${id}`);
                   // 送出期間又打了字時不收起；已改開別串的也不動
-                  if (ok && chatDraft(draftKey(r, id)) === "") setReply((x) => (x === id ? null : x));
+                  if (ok && chatDraft(hostKey(host, draftKey(r, id))) === "") setReply((x) => (x === id ? null : x));
                   return ok;
                 }}
                 busy={on(`reply:${id}`)}
@@ -1286,7 +1296,9 @@ function Activity({ r, o, gl, isMr, bot, send, busy, on, askDelete }: { r: ItemR
 const draftKey = (r: ItemRef, thread = "") => `gitlab ${r.kind} ${r.project} ${r.iid} ${thread}`;
 
 /** 留言 (預覽為 markdown；送出的內容由 core 清洗)。`draft`：草稿的 key；`locked`：有其他操作送出中，先不能送出 */
-function Composer({ draft, onSend, busy, locked, reply = false }: { draft: string; onSend: (body: string, internal: boolean) => Promise<boolean>; busy: boolean; locked: boolean; reply?: boolean }) {
+function Composer({ draft: item, onSend, busy, locked, reply = false }: { draft: string; onSend: (body: string, internal: boolean) => Promise<boolean>; busy: boolean; locked: boolean; reply?: boolean }) {
+  // 各台的專案編號會相同
+  const draft = hostKey(useHost(), item);
   const [text, onText] = useChatDraft(draft);
   const [error, setError] = useState<string | null>(null);
   // 「internal note」與文字一起保留：換項目再回來、送出失敗還原時不會變成公開留言
@@ -1509,6 +1521,7 @@ function Changes({ r, rev, url }: { r: ItemRef; rev: number; url: string }) {
 }
 
 function UranSection({ r, rev }: { r: ItemRef; rev: number }) {
+  const href = useHref();
   const v = useApi<GitLabUranView>(itemPath(r, "uran"));
   useReloadOn(rev, v.reload);
   if (v.error) return <InlineError error={v.error} onRetry={v.reload} />;

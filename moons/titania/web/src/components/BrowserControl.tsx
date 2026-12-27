@@ -1,7 +1,8 @@
 // 接手瀏覽器：畫面上蓋一個看不見的輸入框，滑鼠、鍵盤與輸入法 (中文) 都由它收，送到 Agent 的瀏覽器
 
+import { useHostApi } from "../lib/hosts";
 import { useEffect, useRef, type PointerEvent } from "react";
-import { api, ApiError } from "../api/client";
+import { ApiError } from "../api/client";
 import { enqueue, FLUSH_MS, keyInput, ratio, takeBatch, textInput, type InputEvent } from "../lib/browserInput";
 
 /** 這麼久以內、差不多的位置再按一次算連點 */
@@ -10,6 +11,7 @@ const CLICK_MS = 400;
 const TAP_PX = 8;
 
 export function BrowserControl({ chat, tab, image, onError, onLeave }: { chat: string; tab: string; image: string; onError: (error: string) => void; onLeave: () => void }) {
+  const api = useHostApi();
   const ref = useRef<HTMLTextAreaElement>(null);
   const queue = useRef<{ tab: string; event: InputEvent }[]>([]);
   const sending = useRef(false);

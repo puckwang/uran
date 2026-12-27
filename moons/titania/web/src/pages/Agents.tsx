@@ -1,3 +1,4 @@
+import { HostTag, useGo, useHostApi, useHref, type Href, useReadOnly, useRemotes } from "../lib/hosts";
 import { BUILTIN_TOOLS, TOOLS_HELP } from "../lib/builtinTools";
 import { editorKind, FileEditor } from "../components/FileEditor";
 import { AgentRepos } from "./AgentRepos";
@@ -5,7 +6,7 @@ import { AgentAvatar } from "../components/AgentAvatar";
 import { AGENT_COLOR_LABEL, AGENT_COLORS, AGENT_EMOJI, AGENT_EMOJI_LABEL, AGENT_ICON_LABEL, AGENT_ICONS, type AgentIconName, type AgentLook } from "../lib/agentColor";
 import { formatUsd } from "../lib/board";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { api, ApiError } from "../api/client";
+import { ApiError } from "../api/client";
 import { type AgentDetail, type Conduct, type AgentFileSaved, type ChatList, type AgentFileKind, type AgentUsage, type AgentView, type LessonView, type AutoStatusView, type HookUsage, type EnvironmentView, type RemoteView, type SystemView, type UsageView } from "../api/types";
 import { BarCell, UsagePie } from "../components/Charts";
 import { ClaudeLayers } from "../components/ClaudeLayers";
@@ -20,7 +21,7 @@ import { Select } from "../components/Select";
 import { errorText } from "../lib/coreText";
 import { setFlash, useFlash } from "../lib/flash";
 import { useFeatures } from "../lib/features";
-import { AGENT_SECTIONS, go, href, type AgentSection } from "../lib/router";
+import { AGENT_SECTIONS, href as localLink, type AgentSection } from "../lib/router";
 import { checkName, checkSettingsJson, liveName, NAME_MAX, NAME_RULE, runSeconds } from "../lib/fields";
 import { formatMs, formatNumber, query } from "../lib/format";
 import { agentLabel, chatLabel } from "../lib/labels";
@@ -34,8 +35,8 @@ import { useAction, useApi, useBusy, useLeft } from "../lib/useApi";
 import { nfc } from "../lib/validate";
 import { moveWidens } from "../lib/environments";
 import { clean } from "../lib/text";
-import { COORDINATE_HELP, coordinateOptions, MAX_COORDINATES } from "../lib/coordinate";
-import { ALL_AGENTS, APPROVABLE, approveGroups, APPROVE_MODEL_LABEL, approveRisks, CONDUCT_RANGE, conductError, depthHint, EFFORTS, instantApproval, loosening, LOOSEN_FACTS, MAX_DEPTH, MODE_HELP, MODE_LABEL, modeState, toggleGroup, TREE_MEMORY_HINT, type CoordScope, type ModeState } from "../lib/modes";
+import { COORDINATE_HELP, coordinateOptions, farOptions, isFar, MAX_COORDINATES, readTargets, writeTargets } from "../lib/coordinate";
+import { APPROVABLE, approveGroups, APPROVE_MODEL_LABEL, approveRisks, CONDUCT_RANGE, conductError, coordinatesOf, depthHint, EFFORTS, instantApproval, loosening, LOOSEN_FACTS, MAX_DEPTH, MODE_HELP, MODE_LABEL, modeState, toggleGroup, TREE_MEMORY_HINT, type CoordScope, type ModeState } from "../lib/modes";
 import { isCustomModel, MODEL_CUSTOM, modelOptions, parseModel, PERMISSION_MODE_HELP, PERMISSION_MODE_OPTIONS, toggle, usedModels } from "../lib/agentModel";
 
 const CHIP: Record<string, string> = { run: "chip run", warn: "chip warn", ok: "chip ok" };
@@ -88,6 +89,24 @@ function ProcSection({ agent, environment, sys }: { agent: AgentUsage; environme
   );
 }
 
+/** 加入的主機的 Agent，加上已勾選但讀不到的 (連不上、已移除) */
+function useFarAgents(picked: readonly string[]): string[] {
+  const hosts = useRemotes<AgentView[]>("/api/agents");
+  return [...new Set([...farOptions(hosts), ...picked.filter(isFar)])];
+}
+
+/** 指揮、交接檔案的對象；其他主機的標出主機 */
+function TargetName({ name }: { name: string }) {
+  const i = name.indexOf("/");
+  if (i < 0) return <Txt value={name} />;
+  return (
+    <>
+      <Txt value={name.slice(i + 1)} />
+      <HostTag host={name.slice(0, i)} />
+    </>
+  );
+}
+
 /** 名稱的勾選清單 (可指揮的 Agent、可用的內建 tool)；已勾選但不在選項內的也列出 */
 function AgentChecks({ label, options, picked, onChange, empty }: { label: string; options: readonly string[]; picked: readonly string[]; onChange: (v: string[]) => void; empty: string }) {
   const all = [...options, ...picked.filter((n) => !options.includes(n))];
@@ -100,7 +119,7 @@ function AgentChecks({ label, options, picked, onChange, empty }: { label: strin
         all.map((n) => (
           <label key={n} className="check">
             <input type="checkbox" checked={picked.includes(n)} onChange={(e) => onChange(toggle(all, picked, n, e.target.checked))} />
-            <Txt value={n} />
+            <TargetName name={n} />
           </label>
         ))
       )}
@@ -296,12 +315,14 @@ function RemoteCard({ name, on, onToggle, saved }: { name: string; on: boolean; 
 
 /** 遠端對話的標題：能看內容的為連結 */
 function RemoteTitle({ name, chat: c }: { name: string; chat: RemoteView["chats"][number] }) {
+  const href = useHref();
   const title = c.title ? <Txt value={c.title} /> : "(沒有標題)";
   return c.id ? <a href={href({ page: "remoteChat", name, id: c.id })}>{title}</a> : <span className={c.title ? undefined : "dim"}>{title}</span>;
 }
 
 /** 「模式」區塊：對話 (固定開)、指揮、任務佇列，最後是遠端控制 (children) */
 function ModeCards({ name, modes, onChange, agents, chats, errors, children }: { children: ReactNode; name: string; modes: ModeState; onChange: (m: ModeState) => void; agents: readonly AgentView[]; chats: number | null; errors: Record<string, string | null> }) {
+  const href = useHref();
   const set = (patch: Partial<ModeState>) => onChange({ ...modes, ...patch });
   const conduct = (patch: Partial<Conduct>) => set({ conduct: { ...modes.conduct, ...patch } });
   const int = (k: keyof typeof CONDUCT_RANGE, label: string) => (
@@ -311,7 +332,9 @@ function ModeCards({ name, modes, onChange, agents, chats, errors, children }: {
   );
   const features = useFeatures();
   const options = coordinateOptions(agents, name);
-  const all = [...options, ...modes.picked.filter((n) => !options.includes(n))];
+  // 「全部」只包含這台的 Agent：其他主機的另外勾選
+  const far = useFarAgents(modes.picked);
+  const all = [...(modes.scope === "all" ? [] : [...options, ...modes.picked.filter((n) => !isFar(n) && !options.includes(n))]), ...far];
   return (
     <div className="mode-cards">
       <ModeCard title={MODE_LABEL.chat} on fixed help={MODE_HELP.chat}>
@@ -324,15 +347,15 @@ function ModeCards({ name, modes, onChange, agents, chats, errors, children }: {
         <ModeRow label="其他 Agent">
           <Seg label="其他 Agent" value={modes.scope} options={SCOPE_OPTIONS} onChange={(v) => set({ scope: v })} disabled={!modes.coordinate} />
         </ModeRow>
-        {modes.scope === "picked" && (
-          <ModeRow label="">
-            <div className="mode-chips" role="group" aria-label="可指揮的 Agent">
+        {(modes.scope === "picked" || (modes.scope === "all" && far.length > 0)) && (
+          <ModeRow label={modes.scope === "all" ? "其他主機的 Agent" : ""}>
+            <div className="mode-chips" role="group" aria-label={modes.scope === "all" ? "可指揮的其他主機的 Agent" : "可指揮的 Agent"}>
               {all.length === 0 && <span className="dim">沒有其他 Agent</span>}
               {all.map((n) => (
                 <label key={n} className={modes.picked.includes(n) ? "mode-chip on" : "mode-chip"}>
                   <input type="checkbox" checked={modes.picked.includes(n)} disabled={!modes.coordinate} onChange={(e) => set({ picked: toggle(all, modes.picked, n, e.target.checked) })} />
                   <AgentAvatar name={n} />
-                  <Txt value={n} />
+                  <TargetName name={n} />
                 </label>
               ))}
             </div>
@@ -464,6 +487,9 @@ const CONFIRM_LATER_HELP = "Agent 遇到之後改得回來的決定，先做並�
 /** Agent 的設定：基本資料、模式、執行、Context、Tool 五個區塊共用一張表單，由底部的「儲存 Agent 設定」送出 (換區塊不會丟掉修改)。
  * 開指揮、開任務佇列、擴大指揮範圍等放寬先確認 */
 function AgentSettings({ detail, at, envs, agents, chats, section, onSaved, onRename }: { detail: AgentDetail; at: number; envs: EnvironmentView[]; agents: readonly AgentView[]; chats: number | null; section: AgentSection; onSaved: () => void; onRename: () => void }) {
+  const href = useHref();
+  const api = useHostApi();
+  const go = useGo();
   const act = useAction();
   // 沒改過的欄位跟著伺服器 (重新整理、儲存後)，改過的保留
   const draft = useServerDraft(agentForm(detail), at);
@@ -479,18 +505,19 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved, onRe
   // 選了「勾選的」而還沒勾，或改成不行、全部之後：記住勾選過的 (不是要存的值)
   const [picks, setPicks] = useState<{ open: boolean; names: string[] }>(() => ({ open: false, names: formModes(f).picked }));
   const stored = formModes(f);
-  const modes: ModeState = stored.scope === "picked" ? stored : { ...stored, scope: stored.scope === "none" && picks.open ? "picked" : stored.scope, picked: stored.scope === "none" && picks.open ? [] : picks.names };
+  const modes: ModeState = stored.scope === "picked" ? stored : { ...stored, scope: stored.scope === "none" && picks.open ? "picked" : stored.scope, picked: stored.scope === "none" && picks.open ? [] : [...picks.names.filter((n) => stored.scope === "none" || !isFar(n)), ...stored.picked] };
   const setModes = (m: ModeState) => {
     setPicks({ open: m.scope === "picked", names: m.picked });
     draft.edit(modesForm(m));
   };
   // 選了「勾選的」而還沒勾
   const [handoffOpen, setHandoffOpen] = useState(false);
-  const handoffPicked = splitNames(f.handoff_to).filter((n) => n !== ALL_AGENTS);
-  const handoffScope: CoordScope = f.handoff_to === ALL_AGENTS ? "all" : handoffPicked.length > 0 || handoffOpen ? "picked" : "none";
+  const { scope: handoffStored, picked: handoffPicked } = readTargets(splitNames(f.handoff_to));
+  const handoffScope: CoordScope = handoffStored === "none" && handoffOpen ? "picked" : handoffStored;
+  const handoffFar = useFarAgents(handoffPicked);
   const setHandoffScope = (v: CoordScope) => {
     setHandoffOpen(v === "picked");
-    set("handoff_to")(v === "all" ? ALL_AGENTS : v === "none" ? "" : joinList(handoffPicked));
+    set("handoff_to")(joinList(writeTargets(v, handoffPicked)));
   };
   // 讀不到環境時為 null：不當成沒有
   const servers = envs.find((e) => e.name === env)?.mcp.map((m) => m.name) ?? null;
@@ -532,9 +559,9 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved, onRe
     const m = parseModel(model);
     const local = {
       model: "error" in m ? m.error : null,
-      coordinate: modes.scope === "picked" && modes.picked.length > MAX_COORDINATES ? `最多 ${MAX_COORDINATES} 個 Agent` : null,
+      coordinate: coordinatesOf(modes).length > MAX_COORDINATES ? `最多 ${MAX_COORDINATES} 個 Agent` : null,
       conduct: conductError(modes.conduct),
-      handoff: handoffPicked.length > MAX_COORDINATES ? `最多 ${MAX_COORDINATES} 個 Agent` : null,
+      handoff: splitNames(f.handoff_to).length > MAX_COORDINATES ? `最多 ${MAX_COORDINATES} 個 Agent` : null,
     };
     setErrors(local);
     const bad = local.model ? ({ section: "run", field: "[name=model]" } as const) : local.coordinate ? ({ section: "modes", field: ".mode-chips input" } as const) : local.conduct ? ({ section: "modes", field: "[data-field=max_active] input" } as const) : local.handoff ? ({ section: "tools", field: "[data-field=handoff_to] input" } as const) : null;
@@ -657,9 +684,9 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved, onRe
           交接檔案 <InfoTip id="ag-handoff-help" text={HANDOFF_HELP} label="交接檔案的說明" />
         </h2>
         <Seg label="可以交接檔案給" value={handoffScope} options={SCOPE_OPTIONS} onChange={setHandoffScope} />
-        {handoffScope === "picked" && (
+        {(handoffScope === "picked" || (handoffScope === "all" && handoffFar.length > 0)) && (
           <div data-field="handoff_to">
-            <AgentChecks label="可以交接檔案給的 Agent" options={coordinateOptions(agents, detail.name)} picked={handoffPicked} onChange={(v) => (setHandoffOpen(true), set("handoff_to")(joinList(v)))} empty="沒有其他 Agent" />
+            <AgentChecks label={handoffScope === "all" ? "可以交接檔案給的其他主機的 Agent" : "可以交接檔案給的 Agent"} options={[...(handoffScope === "all" ? [] : coordinateOptions(agents, detail.name)), ...handoffFar]} picked={handoffPicked} onChange={(v) => (setHandoffOpen(handoffScope === "picked"), set("handoff_to")(joinList(writeTargets(handoffScope, v))))} empty="沒有其他 Agent" />
           </div>
         )}
         {errors.handoff && (
@@ -756,6 +783,7 @@ const LESSONS_HELP = "Agent 從不順的回合學到、你核准過的作法。�
 
 /** 核准過的檢討：檢視與移除；一則都沒有時不顯示 */
 function AgentLessons({ name, lessons, onRemoved }: { name: string; lessons: readonly LessonView[]; onRemoved: () => void }) {
+  const api = useHostApi();
   const act = useAction();
   const [asking, setAsking] = useState<LessonView | null>(null);
   if (lessons.length === 0) return null;
@@ -807,6 +835,7 @@ function AgentLessons({ name, lessons, onRemoved }: { name: string; lessons: rea
 }
 
 function AgentFile({ name, file, text, base, loaded, loadedAt, onSaved }: { name: string; file: AgentFileKind; text: string; base: string; loaded: object; loadedAt: number; onSaved: () => void }) {
+  const api = useHostApi();
   const [draft, setDraft] = useState(text);
   // 草稿的起點 (內容與 SHA-256)：沒有未儲存的修改時跟著重新讀到的檔案；有草稿時保留草稿與原本的基準，
   // 存檔時以原本的基準送出，檔案已被改過 (例如 Agent 自己改了) 時由伺服器拒絕，不蓋掉別人的修改
@@ -1001,6 +1030,9 @@ function HookUsageSection({ usage }: { usage: HookUsage }) {
 
 /** Agent 的詳細頁 (#/agents/<名稱>[?section=<區塊>])：左側選單切換區塊 (模式、執行、Context、Tool、Tool 權限、CLAUDE.md、用量、對話、Repository、程序) */
 export function AgentPage({ name, section: asked }: { name: string; section?: AgentSection }) {
+  const api = useHostApi();
+  const href = useHref();
+  const go = useGo();
   usePageDetail(clean(name));
   const detail = useApi<AgentDetail>(`/api/agents/detail${query({ name })}`);
   const list = useApi<AgentView[]>("/api/agents", POLL);
@@ -1019,7 +1051,7 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
   const agentUsage = usage.data?.agents.find((a) => a.name === name);
   const refreshing = detail.refreshing || list.refreshing || usage.refreshing;
   // 程序：有資料時才出現在選單；沒有時回到基本資料
-  const items = agentMenu(name, agentUsage !== undefined);
+  const items = agentMenu(name, agentUsage !== undefined, href);
   const section: AgentSection = items.some((i) => i.key === asked) ? asked! : "basic";
   const refresh = () => {
     detail.reload();
@@ -1178,7 +1210,7 @@ export const AGENT_SECTION_LABEL: Record<AgentSection, string> = {
 };
 
 /** Agent 頁左側選單的項目：程序只在有資料時出現 */
-export function agentMenu(name: string, procs: boolean): { key: AgentSection; label: string; href: string }[] {
+export function agentMenu(name: string, procs: boolean, href: Href = localLink): { key: AgentSection; label: string; href: string }[] {
   return AGENT_SECTIONS.filter((s) => s !== "procs" || procs).map((s) => ({ key: s, label: AGENT_SECTION_LABEL[s], href: href({ page: "agent", name, section: s }) }));
 }
 
@@ -1194,6 +1226,7 @@ const AGENT_RENAME_FACTS = [
 const NEW_AGENT_HELP = "模型與權限先用預設值，建立後在 Agent 頁修改。";
 /** 新增 Agent：名稱、環境。其他設定在 Agent 頁 */
 function NewAgentDialog({ open, envs, agents, onClose, onCreated }: { open: boolean; envs: EnvironmentView[]; agents: readonly AgentView[]; onClose: () => void; /** closed：送出中已關閉對話框 (不換頁) */ onCreated: (name: string, closed: boolean) => void }) {
+  const api = useHostApi();
   const [name, setName] = useState("");
   const [env, setEnv] = useState("default");
   const [errors, setErrors] = useState<{ name?: string | null; form?: string | null }>({});
@@ -1260,6 +1293,8 @@ function NewAgentDialog({ open, envs, agents, onClose, onCreated }: { open: bool
 }
 
 export function Agents() {
+  const href = useHref();
+  const go = useGo();
   const { data, error, loading, initial, refreshing, reload } = useApi<AgentView[]>("/api/agents", POLL);
   const usage = useApi<UsageView>("/api/agents/usage", POLL);
   const sys = useApi<SystemView>("/api/system", POLL);
@@ -1347,7 +1382,7 @@ export function Agents() {
         <DetailTitle parent="設定" parentHref={href({ page: "settings", section: "general" })} title="管理 Agent" />
         <SettingsSide current="agents">
         <CmdBar>
-          <Cmd icon="add" label="新增 Agent" onClick={() => setAdding(true)} />
+          <Cmd icon="add" label="新增 Agent" disabled={useReadOnly()} onClick={() => setAdding(true)} />
           <CmdSep />
           <Cmd icon="refresh" label="重新整理" onClick={refresh} busy={refreshing} />
         </CmdBar>

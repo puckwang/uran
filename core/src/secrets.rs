@@ -87,6 +87,12 @@ pub fn ssh_key(name: &str) -> Option<&str> {
         .filter(|n| crate::ssh::valid_name(n))
 }
 
+/// `host-<名稱>`：連到遠端 uran 的 SSH 私鑰 (`uran host add` 產生，只有 core daemon 使用)；回傳主機的名稱
+pub fn host_key(name: &str) -> Option<&str> {
+    name.strip_prefix(crate::hosts::SECRET_PREFIX)
+        .filter(|n| crate::ssh::valid_name(n))
+}
+
 /// 給 agent 的 secret ([`crate::commands::env_secrets`]) 的檔名：`env-<Environment>.<環境變數>`。
 /// Environment 的名稱不含 `.`，不同的 Environment 與名稱不會是同一個檔
 pub fn env_file(env: &str, name: &str) -> String {
@@ -100,10 +106,14 @@ pub fn env_secret(file: &str) -> Option<(&str, &str)> {
         .filter(|(env, name)| crate::agents::valid_name(env) && uran_web_proto::env_secrets::check_name(name).is_ok())
 }
 
-/// 秘密檔的路徑 (名稱必須是 [`SPECS`] 之一，或 `registry-<上游名稱>`、`ssh-<名稱>`、`env-<Environment>.<環境變數>`)。
+/// 秘密檔的路徑 (名稱必須是 [`SPECS`] 之一，或 `registry-<上游名稱>`、`ssh-<名稱>`、`host-<名稱>`、`env-<Environment>.<環境變數>`)。
 /// 舊版的 `github` 是每專案一個檔的目錄 (`secrets/github/<id>`)：不再使用，`unset` 時一併移除。
 pub fn path(home: &Home, name: &str) -> Result<PathBuf> {
-    let file = if registry_upstream(name).is_some() || ssh_key(name).is_some() || env_secret(name).is_some() {
+    let file = if registry_upstream(name).is_some()
+        || ssh_key(name).is_some()
+        || host_key(name).is_some()
+        || env_secret(name).is_some()
+    {
         name
     } else {
         spec(name)?.name

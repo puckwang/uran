@@ -139,7 +139,7 @@ uran start
     - 連不上 (網路錯誤或 5xx) 時頂端顯示斷線與重試的秒數
     - 瀏覽器 15 秒不讀取時結束
 - **第一次載入、重新整理按鈕**：用一般的 `GET`，算使用者操作
-- **topic**：下表 `GET` API 的路徑加查詢字串，例如 `/api/logs?service=egress&lines=100`
+- **topic**：下表 `GET` API 的路徑加查詢字串，例如 `/api/logs?service=egress&lines=100`；[其他主機](../hosts.md)的為 `/api/h/<主機>/…`
     - 查詢參數的檢查同該 API
     - 每條 1–32 個，完全相同的重複時 400
 - **抓取間隔**：`/api/approvals`、`/api/notices`、`/api/pending`、`/api/tasks`、`/api/chats`、`/api/chats/events`、`/api/chats/threads`、`/api/schedules`、`/api/flows`、`/api/flows/run`、`/api/lobby`、`/api/system/restart/status`、`/api/confirmations`：3 秒

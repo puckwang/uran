@@ -291,6 +291,11 @@ fn read_bytes(path: &Path, max: u64) -> Result<Vec<u8>> {
 }
 
 /// [`read_bytes`] (上限 [`MAX_FILE_BYTES`])，且為 UTF-8。
+/// `~/.uran/claude/` 的一個檔案 (大小與型別檢查過，內容未檢查)
+pub fn read_asset(path: &Path) -> Result<Vec<u8>> {
+    read_bytes(path, MAX_ASSET_BYTES)
+}
+
 fn read_file(path: &Path) -> Result<Vec<u8>> {
     let data = read_bytes(path, MAX_FILE_BYTES)?;
     if std::str::from_utf8(&data).is_err() {

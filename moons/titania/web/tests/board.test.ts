@@ -1,7 +1,7 @@
 import taskRunRs from "../../../../core/src/commands/task_run.rs?raw";
 import { describe, expect, it } from "vitest";
 import type { AgentView, ApprovalView, AutoActive, AutoRunView, AutoStatusView, FinishedView } from "../src/api/types";
-import { ago, buildBoard, busyAgents, ticketState, DONE_LIMIT, earliest, keepOrder, secondsUntil, needsYou, resultText, workerName, waitReason, WAIT_LIMIT, type Ticket, compactCount, formatUsd, usageTip, originText, originLabel } from "../src/lib/board";
+import { ago, buildBoard, busyAgents, ticketState, DONE_LIMIT, earliest, joinBoards, keepOrder, secondsUntil, needsYou, resultText, workerName, waitReason, WAIT_LIMIT, type Ticket, compactCount, formatUsd, usageTip, originText, originLabel } from "../src/lib/board";
 
 // 本地時間 2026-12-06 15:00:00 (與時區無關)
 const NOW = new Date(2026, 11, 6, 15, 0, 0).getTime();
@@ -305,6 +305,24 @@ describe("完成序列以任務結束為準", () => {
       [32, "session", "failed", "測試失敗", null, "t32"],
       [33, "session", "other", "已取消", null, "t33"],
     ]);
+  });
+});
+
+describe("joinBoards", () => {
+  it("各台的同編號各一張，待核准帶主機，數量相加；沒有其他主機時是同一個物件", () => {
+    const one = () => buildBoard(status(), [agentView("reviewer", 1)], [approval(9, "reviewer", 2, 30)], NOW);
+    const here = one();
+    expect(joinBoards(here, [])).toBe(here);
+    const all = joinBoards(here, [{ host: "a", board: one() }]);
+    expect(all.tickets).toHaveLength(here.tickets.length * 2);
+    expect(new Set(all.tickets.map((t) => t.key)).size).toBe(all.tickets.length);
+    for (const t of all.tickets) for (const x of t.approvals) expect(x.host).toBe(t.host);
+    expect(all.counts).toEqual(Object.fromEntries(Object.entries(here.counts).map(([k, n]) => [k, n * 2])));
+    // 等待中的都在後面
+    const waits = all.tickets.map((t) => t.wait !== null);
+    expect(waits).toEqual([...waits].sort((x, y) => Number(x) - Number(y)));
+    expect(all.done.map((d) => d.endedMs)).toEqual([...all.done.map((d) => d.endedMs)].sort((x, y) => y - x));
+    expect(all.done.length).toBeLessThanOrEqual(DONE_LIMIT);
   });
 });
 

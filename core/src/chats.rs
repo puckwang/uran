@@ -451,11 +451,11 @@ impl Store {
     pub fn chats_page(&self, all: bool, limit: usize) -> Result<(Vec<Chat>, bool)> {
         let limit = limit.min(MAX_LIST);
         // 全部：未封存的在前 (封存的多時也不會擠掉很久沒有活動的未封存對話)；大廳的不擠掉其他未封存的 (側欄不列它們)
-        let filter = if all { "" } else { "WHERE state != 'closed'" };
+        let filter = if all { "" } else { "AND state != 'closed'" };
         let mut stmt = self
             .conn
             .prepare(&format!(
-                "SELECT {COLS} FROM chats {filter} ORDER BY CASE WHEN state = 'closed' THEN 2 WHEN origin = 'lobby' THEN 1 ELSE 0 END, updated_ms DESC, id LIMIT {}",
+                "SELECT {COLS} FROM chats WHERE origin != 'host' {filter} ORDER BY CASE WHEN state = 'closed' THEN 2 WHEN origin = 'lobby' THEN 1 ELSE 0 END, updated_ms DESC, id LIMIT {}",
                 limit + 1
             ))
             .map_err(|e| self.db(e))?;
@@ -497,6 +497,9 @@ impl Store {
         let to = next(c.state, t)
             .ok_or_else(|| Error::new(format!("the chat is {}; it cannot {}", c.state.as_str(), describe(t))))?;
         let start = t == Transition::StartTurn;
+        if start && c.origin == "host" {
+            return Err(Error::new("this chat runs on another host"));
+        }
         let turn = c.turn + i64::from(start);
         self.conn
             .execute(
@@ -798,6 +801,9 @@ impl Store {
                     .execute("DELETE FROM chat_inbox WHERE chat = ?1", [id])
                     .map_err(|e| self.db(e))?;
                 self.conn
+                    .execute("DELETE FROM host_chats WHERE chat = ?1", [id])
+                    .map_err(|e| self.db(e))?;
+                self.conn
                     .execute("DELETE FROM chat_said WHERE chat = ?1", [id])
                     .map_err(|e| self.db(e))?;
             }
@@ -825,7 +831,7 @@ impl Store {
     /// 對話所屬的樹的 [`Conduct`]：最上層主對話的 Agent 的設定；Agent 已不在設定時為預設
     pub fn conduct(&self, agents: &Agents, chat: &str) -> Result<Conduct> {
         let root = self.chat_root(chat)?;
-        Ok(agents.get(&root.agent).map(|a| a.conduct.clone()).unwrap_or_default())
+        Ok(self.agent_of(agents, &root)?.map(|a| a.conduct).unwrap_or_default())
     }
 
     /// `active` 段 Thread 進行中 (含排入的) 達 `max_active` 時拒絕
@@ -1545,11 +1551,29 @@ impl Store {
         rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
     }
 
-    /// 有通知還沒送達、要喚醒的對話 (只有 `quiet` 的不算)
+    /// 最近送達的通知 (新的在前)
+    pub fn wakes_recent(&self, chat: &str) -> Result<Vec<(i64, String, Option<String>)>> {
+        let mut st = self
+            .conn
+            .prepare(
+                "SELECT id, text, shown FROM chat_wakes WHERE chat = ?1 AND delivered_ms IS NOT NULL
+                 ORDER BY id DESC LIMIT 100",
+            )
+            .map_err(|e| self.db(e))?;
+        let rows = st
+            .query_map([chat], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(|e| self.db(e))?;
+        rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
+    }
+
+    /// 有通知還沒送達、要喚醒的對話 (只有 `quiet` 的不算；其他主機的主對話由 [`Store::host_wake_send`] 送)
     pub fn wake_chats(&self) -> Result<Vec<String>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT DISTINCT chat FROM chat_wakes WHERE delivered_ms IS NULL AND quiet = 0 ORDER BY chat")
+            .prepare(
+                "SELECT DISTINCT chat FROM chat_wakes WHERE delivered_ms IS NULL AND quiet = 0
+                 AND chat NOT IN (SELECT id FROM chats WHERE origin = 'host') ORDER BY chat",
+            )
             .map_err(|e| self.db(e))?;
         let rows = stmt.query_map([], |r| r.get(0)).map_err(|e| self.db(e))?;
         rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))

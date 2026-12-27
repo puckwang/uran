@@ -24,8 +24,11 @@ pub fn values(home: &Home, cfg: &Config, env: &str) -> Result<Vec<(String, Strin
     let Some(e) = agents::environment(&cfg.environments, env) else {
         return Ok(Vec::new());
     };
+    // 設定跟著別台時，這台還沒有值的先略過：畫面會列出來，不讓整個 Environment 都不能用
+    let follows = cfg.host_access.follows.is_some();
     e.secrets
         .keys()
+        .filter(|name| !follows || !matches!(secrets::is_set(home, &secrets::env_file(env, name)), Ok(false)))
         .map(|name| {
             let missing = |why: &str| {
                 Error::new(format!(

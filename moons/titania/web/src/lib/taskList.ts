@@ -1,5 +1,6 @@
 // 任務清單的排序與失敗任務的下一步 (docs/web/screens.md「任務」)
 
+import { hostKey, type OnHost } from "./hostScope";
 import type { ChatView, TaskDetail, TaskView } from "../api/types";
 import { isOpenTask } from "./labels";
 import type { SortValue } from "./sort";
@@ -87,7 +88,9 @@ export interface TaskChat {
   parentTitle: string | null;
 }
 
-export function taskChat(t: Pick<TaskView, "id" | "chat_id" | "chat_title">, chats: readonly ChatView[]): TaskChat | null {
+/** 各台的任務編號會相同：只看同一台的對話 */
+export function taskChat(t: OnHost<Pick<TaskView, "id" | "chat_id" | "chat_title">>, all: readonly OnHost<ChatView>[]): TaskChat | null {
+  const chats = all.filter((c) => c.host === t.host);
   const byTask = chats.filter((c) => c.task_id === t.id).sort((a, b) => b.updated_ms - a.updated_ms)[0];
   const c = (t.chat_id ? chats.find((x) => x.id === t.chat_id) : null) ?? byTask ?? null;
   if (!c) return t.chat_id ? { id: t.chat_id, thread: true, parentTitle: t.chat_title ?? null } : null;
@@ -120,26 +123,32 @@ export function sourceLabel(t: Pick<TaskView, "source" | "parent" | "chat_title"
 }
 
 /** Thread 的任務接在父任務下方並縮排 (父任務在清單內時)；其他照原順序 */
-export function threadOrder<T extends Pick<TaskView, "id" | "parent">>(rows: readonly T[]): { task: T; depth: number }[] {
-  const ids = new Set(rows.map((t) => t.id));
-  const children = new Map<number, T[]>();
-  for (const t of rows) if (t.parent != null && t.parent !== t.id && ids.has(t.parent)) children.set(t.parent, [...(children.get(t.parent) ?? []), t]);
+export function threadOrder<T extends OnHost<Pick<TaskView, "id" | "parent">>>(rows: readonly T[]): { task: T; depth: number }[] {
+  const self = (t: T) => hostKey(t.host, t.id);
+  const ids = new Set(rows.map(self));
+  /** 清單中的父任務 (同一台的)；沒有時為 null */
+  const up = (t: T) => (t.parent != null && t.parent !== t.id && ids.has(hostKey(t.host, t.parent)) ? hostKey(t.host, t.parent) : null);
+  const children = new Map<string, T[]>();
+  for (const t of rows) {
+    const p = up(t);
+    if (p !== null) children.set(p, [...(children.get(p) ?? []), t]);
+  }
   const out: { task: T; depth: number }[] = [];
-  const seen = new Set<number>();
+  const seen = new Set<string>();
   const walk = (t: T, depth: number) => {
-    if (seen.has(t.id)) return;
-    seen.add(t.id);
+    if (seen.has(self(t))) return;
+    seen.add(self(t));
     out.push({ task: t, depth });
-    for (const c of children.get(t.id) ?? []) walk(c, Math.min(depth + 1, 3));
+    for (const c of children.get(self(t)) ?? []) walk(c, Math.min(depth + 1, 3));
   };
-  for (const t of rows) if (!(t.parent != null && t.parent !== t.id && ids.has(t.parent))) walk(t, 0);
+  for (const t of rows) if (up(t) === null) walk(t, 0);
   // 父子成環 (不應發生)：照原順序補上
-  for (const t of rows) if (!seen.has(t.id)) walk(t, 0);
+  for (const t of rows) if (!seen.has(self(t))) walk(t, 0);
   return out;
 }
 
 /** 近 24 小時建立的任務依來源計數 (流程列) */
-export function sourceCounts(tasks: readonly TaskView[], chats: readonly ChatView[], now: number): Record<SourceGroup, number> {
+export function sourceCounts(tasks: readonly OnHost<TaskView>[], chats: readonly OnHost<ChatView>[], now: number): Record<SourceGroup, number> {
   const out: Record<SourceGroup, number> = { chat: 0, gitlab: 0, user: 0, other: 0 };
   for (const t of tasks) {
     const ms = Date.parse(t.created);

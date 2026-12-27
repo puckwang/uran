@@ -1,8 +1,9 @@
 // 環境頁的 Claude 設定：環境層的 CLAUDE.md、settings.json、「讓 Agent 修改」與修改後的檢視
 
+import { useHostApi } from "../lib/hosts";
 import { editorKind, FileEditor } from "../components/FileEditor";
 import { useState } from "react";
-import { api } from "../api/client";
+
 import type { AgentFileKind, ClaudeEditView, ClaudeProposal, EnvironmentView } from "../api/types";
 import { FILE_TITLE, RiskyConfirm, useClaudeFile } from "../components/ClaudeFile";
 import { StaleNote } from "../components/Conflict";
@@ -187,6 +188,7 @@ function EditControl({ env, edit, act, onStart, onStop }: { env: string; edit: C
 }
 
 export function EnvClaude({ env, at, onReload }: { env: EnvironmentView; at: number; onReload: () => void }) {
+  const api = useHostApi();
   const edit = env.claude_edit ?? null;
   const act = useAction();
   const [starting, setStarting] = useState(false);

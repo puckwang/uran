@@ -1631,6 +1631,10 @@ fn finish_loop(ctx: &Context) -> ! {
                 ("chat", prune(&ctx.home)),
                 ("handoff", prune_handoffs(&ctx.home)),
                 ("uploads", prune_uploads(&ctx.home)),
+                (
+                    "hosts",
+                    Store::open(&ctx.home).and_then(|s| s.host_requests_prune(time::now_ms())),
+                ),
             ] {
                 if let Err(e) = r {
                     dlog!("{what}: {}", sanitize::terminal_safe(&e.0));
@@ -2700,6 +2704,8 @@ pub fn view(c: &Chat) -> ChatView {
         effort: c.turn_effort.clone(),
         quota_wait: None,
         flow: None,
+        thread_hosts: Vec::new(),
+        main: None,
         report: c.report.as_ref().map(|r| uran_web_proto::chats::ReportView {
             status: r.status.clone(),
             summary: mask().field(&r.summary),
@@ -5970,6 +5976,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
                 agent,
                 session: sess,
                 source: Some(ip.as_str()),
+                host: None,
             };
             super::super::threads::spawn(&s, &f.ctx.home, &|| cfg.clone(), &from, args, &resolve)
         };
@@ -6015,6 +6022,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
                 agent: "main",
                 session: &session,
                 source: Some(ip.as_str()),
+                host: None,
             };
             let config = || if read.get() { tightened.clone() } else { f.cfg.clone() };
             let slow = |t: &Target| {
@@ -6145,6 +6153,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             agent: "dev",
             session: &ts,
             source: Some(ip.as_str()),
+            host: None,
         };
         let e =
             super::super::threads::approve(&s, &f.ctx.home, &f.cfg, &o, json!({"approval_id": 1, "approve": false}))
@@ -6159,6 +6168,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             agent: "main",
             session: &session,
             source: Some(ip.as_str()),
+            host: None,
         };
         let closed =
             super::super::threads::op(&s, &f.ctx.home, &f.cfg, &o, "close_thread", json!({"thread_id": tid})).unwrap();
@@ -6198,6 +6208,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
                 agent: "main",
                 session: sess,
                 source: src,
+                host: None,
             };
             super::super::threads::approve(&s, &f.ctx.home, &f.cfg, &o, args)
         };
@@ -6205,6 +6216,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             agent: "main",
             session: &session,
             source: Some(&ip),
+            host: None,
         };
         let r = super::super::threads::op(
             &s,
@@ -6245,6 +6257,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             agent: "dev",
             session: &ts,
             source: Some(&ip),
+            host: None,
         };
         assert!(super::super::threads::approve(&s, &f.ctx.home, &f.cfg, &o, yes(ap)).is_err());
         for bad in [
@@ -6386,7 +6399,12 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         let session = session_of(&main.id);
         let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
         let op = |agent: &str, session: &str, source: Option<&str>, args: Value| {
-            let from = super::super::threads::Origin { agent, session, source };
+            let from = super::super::threads::Origin {
+                agent,
+                session,
+                source,
+                host: None,
+            };
             super::super::threads::op(&s, &f.ctx.home, &f.cfg, &from, "set_title", args)
         };
         let ok = json!({"title": "拆分工作"});
@@ -6440,7 +6458,12 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         let session = session_of(&main.id);
         let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
         let op = |agent: &str, session: &str, source: Option<&str>, args: Value| {
-            let from = super::super::threads::Origin { agent, session, source };
+            let from = super::super::threads::Origin {
+                agent,
+                session,
+                source,
+                host: None,
+            };
             super::super::threads::op(&s, &f.ctx.home, &f.cfg, &from, "show_browser", args)
         };
         assert_eq!(
@@ -6477,6 +6500,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
                 agent: "main",
                 session: &session,
                 source: Some(&ip),
+                host: None,
             };
             super::super::threads::op(
                 &s,
@@ -6507,6 +6531,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
                 agent: "main",
                 session: &session,
                 source: Some(&ip),
+                host: None,
             };
             for name in ["list_threads", "read_thread", "message_thread", "close_thread"] {
                 let args = match name {
@@ -6556,7 +6581,12 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         let session = session_of(&main.id);
         let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
         let op = |agent: &str, session: &str, source: Option<&str>, name: &str, args: Value| {
-            let from = super::super::threads::Origin { agent, session, source };
+            let from = super::super::threads::Origin {
+                agent,
+                session,
+                source,
+                host: None,
+            };
             super::super::threads::op(&s, &f.ctx.home, &f.cfg, &from, name, args)
         };
         let spawn = json!({"agent": "dev", "text": "fix the login timeout"});
@@ -6734,7 +6764,12 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
         let op = |agent: &str, session: &str, name: &str, args: Value| {
             let source = Some(ip.as_str());
-            let from = threads::Origin { agent, session, source };
+            let from = threads::Origin {
+                agent,
+                session,
+                source,
+                host: None,
+            };
             threads::op(&s, &f.ctx.home, &f.cfg, &from, name, args)
         };
         let r = op("main", &session, "spawn_thread", json!({"agent": "dev", "text": "go"})).unwrap();
@@ -6824,6 +6859,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
                 agent: "main",
                 session: &session,
                 source,
+                host: None,
             };
             threads::op(&s, &f.ctx.home, &f.cfg, &from, name, args)
         };
@@ -7022,6 +7058,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
                 agent: "main",
                 session: &session,
                 source: Some(&ip),
+                host: None,
             };
             super::super::threads::op(&s, &f.ctx.home, &f.cfg, &from, name, args)
         };
@@ -7190,6 +7227,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             agent: "main",
             session: &session,
             source: Some(&ip),
+            host: None,
         };
         let e = super::super::threads::op(
             &s,
@@ -7222,6 +7260,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
                 agent,
                 session,
                 source: Some(source),
+                host: None,
             };
             // daemon 的請求各有自己的連線
             super::super::threads::op(&Store::open(&f.ctx.home).unwrap(), &f.ctx.home, cfg, &o, name, args)
@@ -7543,6 +7582,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             agent: "main",
             session: &session,
             source: Some(&ip),
+            host: None,
         };
         let r = super::super::threads::op(
             &s,
@@ -7583,6 +7623,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             agent,
             session,
             source: Some(&ip),
+            host: None,
         };
         match name {
             "approve_request" => threads::approve(s, &f.ctx.home, &f.cfg, &from, args),
@@ -7665,6 +7706,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
                 agent: "main",
                 session: &ms,
                 source: Some(&ip),
+                host: None,
             };
             schedules::tool(
                 &s,

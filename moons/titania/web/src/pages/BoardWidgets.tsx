@@ -4,9 +4,10 @@
 // 點任務在總覽右側開任務面板 (#/?task=<id>)；點 Agent 名稱在側邊欄看 Agent。
 // 狀態 (等待中、處理中、待核准、今天完成、今天失敗) 在頂列 (components/Shell)
 
+import { useHref, apiOn, type HostName, type OnHost, hostKey, HostTag, ItemScope, tagged, useGo, useHost, useRemotes } from "../lib/hosts";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { setRootVar } from "../lib/rootVars";
-import { api } from "../api/client";
+
 import type { AgentView, ApprovalView, AutoStatusView, RunUsage, TaskOrigin } from "../api/types";
 import { POLL, useOverview } from "../components/OverviewContext";
 import { ApprovalLine } from "../components/ApprovalSummary";
@@ -20,24 +21,25 @@ import { Btn, Confirm, Ii, Tip, Txt } from "../components/ui";
 import type { IconName } from "../components/Icon";
 import { actionIcon, actionLabel, approvalRisk } from "../lib/approvals";
 import { approvalLine, approveStep } from "../lib/approvalText";
-import { ago, APPROVAL_WARN_S, buildBoard, compactCount, earliest, formatUsd, usageTip, keepOrder, originLabel, originText, secondsUntil, workerName, type DoneItem, type Ticket, SOURCE_TEXT, ticketState } from "../lib/board";
+import { ago, APPROVAL_WARN_S, buildBoard, compactCount, earliest, formatUsd, usageTip, joinBoards, keepOrder, originLabel, originText, secondsUntil, workerName, type DoneItem, type Ticket, SOURCE_TEXT, ticketState } from "../lib/board";
 import { applyCardMin, CARD_MAX, CARD_MIN, CARD_STEP, useCardMin, DONE_MAX, DONE_MIN, useDoneMin } from "../lib/cardWidth";
-import { href } from "../lib/router";
+
 import { safeLink } from "../lib/taskList";
 import { formatHm, formatTime } from "../lib/format";
 import { formatDuration } from "../lib/usage";
 import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
 import { useRowGuard } from "../lib/useRowGuard";
-import { highRiskFacts, highRiskMessage, useDecide, type Verb } from "../lib/useDecide";
+import { decidingOf, highRiskFacts, highRiskMessage, useDecide, type Deciding, type Verb } from "../lib/useDecide";
 
 /** 計時的更新間隔 */
 const TICK_MS = 15_000;
 
-type Pending = { kind: "approve"; a: ApprovalView } | { kind: "cancel"; id: number; title: string | null };
+type Pending = { kind: "approve"; a: OnHost<ApprovalView> } | { kind: "cancel"; id: number; title: string | null; host: HostName };
 
 /** 任務連結：#id 標題 (在看板右側開任務面板：取消、轉移、重新排入都在那裡) */
 function TaskRef({ id, title }: { id: number; title: string | null }) {
+  const href = useHref();
   return (
     <a className="bd-task" href={href({ page: "overview", task: id })} title={title ? clean(title) : undefined}>
       <b>#{id}</b> {title ? <Txt value={title} /> : null}
@@ -49,9 +51,9 @@ interface TicketActions {
   busy: boolean;
   /** 卡片剛移位：核准、拒絕先停用 */
   paused: boolean;
-  deciding: { id: number; verb: Verb } | null;
-  onDecide: (a: ApprovalView, v: Verb) => void;
-  onCancel: (id: number, title: string | null) => void;
+  deciding: Deciding | null;
+  onDecide: (a: OnHost<ApprovalView>, v: Verb) => void;
+  onCancel: (t: OnHost<Ticket>) => void;
 }
 
 /** 卡片頭右側的狀態 (所有卡片同一個位置；圓點與上方狀態列同色)：待核准、卡住、處理中、等待中、完成、失敗 */
@@ -159,7 +161,8 @@ function AgentName({ agent, label, title, known, onAgent }: { agent: string; lab
 }
 
 /** 等待中的任務 (縮小版)：編號、標題、目標 Agent；要你處理才會動的原因以 ! 標示 (滑過看原因) */
-function WaitChip({ t }: { t: Ticket }) {
+function WaitChip({ t }: { t: OnHost<Ticket> }) {
+  const href = useHref();
   return (
     <li className="bd-chip">
       {t.taskId !== null && (
@@ -168,6 +171,7 @@ function WaitChip({ t }: { t: Ticket }) {
         </a>
       )}
       <span className="dim">{t.agent === null ? "未分派" : <Txt value={t.agent} />}</span>
+      <HostTag host={t.host} />
       {t.wait?.attention && <Tip text={t.wait.text} />}
       {/* 認不得的等待原因：照原樣放在 i 裡 */}
       {t.wait && !t.wait.attention && t.wait.text !== "" && <Tip tone="info" text={t.wait.text} />}
@@ -187,7 +191,8 @@ function EndIcon({ d, size }: { d: DoneItem; size: number }) {
 }
 
 /** 結束的執行 (縮小版)：結果、編號、標題、Agent、多久以前 */
-function DoneChip({ d }: { d: DoneItem }) {
+function DoneChip({ d }: { d: OnHost<DoneItem> }) {
+  const href = useHref();
   return (
     <li className={d.outcome === "failed" ? "bd-chip bad" : "bd-chip"} title={d.text ? clean(d.text) : undefined}>
       <EndIcon d={d} size={14} />
@@ -198,6 +203,7 @@ function DoneChip({ d }: { d: DoneItem }) {
       <span className="dim">
         <Txt value={d.agent ?? "—"} /> · {SOURCE_TEXT[d.source] ?? d.source} · {ago(d.ago)}
       </span>
+      <HostTag host={d.host} />
     </li>
   );
 }
@@ -228,7 +234,8 @@ const CARD_GAP = 12;
 /** 處理序列在 widget 中最多幾列 (其餘在側邊欄) */
 const QUEUE_ROWS = 2;
 
-function TicketCard({ t, act, now, known, onAgent }: { t: Ticket; act: TicketActions; now: number; known: ReadonlySet<string>; onAgent: (name: string, from?: EventTarget | null) => void }) {
+function TicketCard({ t, act, now, known, onAgent }: { t: OnHost<Ticket>; act: TicketActions; now: number; known: ReadonlySet<string>; onAgent: (name: string, from?: EventTarget | null) => void }) {
+  const href = useHref();
   const cls = t.stuck || (t.active?.state === "failed" && t.approvals.length === 0) ? "bd-tk bad" : t.approvals.length > 0 || t.active?.state === "waiting" ? "bd-tk wait" : t.wait ? "bd-tk queued" : "bd-tk";
   // 一張卡片只處理最先到期的一筆待核准，其他的到核准頁 (卡片不因多筆而變高)
   const a = earliest(t.approvals);
@@ -240,8 +247,9 @@ function TicketCard({ t, act, now, known, onAgent }: { t: Ticket; act: TicketAct
         {t.agent === null ? (
           <span className="bd-tk-a none">未分派</span>
         ) : (
-          <AgentName agent={t.agent} label={name} title={t.session ? `${clean(t.agent)} · session ${t.session}` : clean(t.agent)} known={known.has(t.agent)} onAgent={onAgent} />
+          <AgentName agent={t.agent} label={name} title={t.session ? `${clean(t.agent)} · session ${t.session}` : clean(t.agent)} known={known.has(hostKey(t.host, t.agent))} onAgent={onAgent} />
         )}
+        <HostTag host={t.host} />
         <TicketState t={t} />
       </header>
       {/* 執行時間相對每個任務的分鐘上限：原生 progress (報讀百分比)；沒有計時的卡片只留空軌 */}
@@ -279,7 +287,7 @@ function TicketCard({ t, act, now, known, onAgent }: { t: Ticket; act: TicketAct
       {t.stuck && (
         <footer>
           <span className="sp" />
-          <Btn className="sm" disabled={act.busy} onClick={() => act.onCancel(t.taskId!, t.title)}>
+          <Btn className="sm" disabled={act.busy} onClick={() => act.onCancel(t)}>
             取消任務
           </Btn>
         </footer>
@@ -289,9 +297,9 @@ function TicketCard({ t, act, now, known, onAgent }: { t: Ticket; act: TicketAct
   );
 }
 
-function ApprovalFooter({ a, more, showSummary, act, now }: { a: ApprovalView; more: number; showSummary: boolean; act: TicketActions; now: number }) {
+function ApprovalFooter({ a, more, showSummary, act, now }: { a: OnHost<ApprovalView>; more: number; showSummary: boolean; act: TicketActions; now: number }) {
   const high = approvalRisk(a.action, a.summary).risk === "high";
-  const deciding = act.deciding?.id === a.id ? act.deciding.verb : null;
+  const deciding = decidingOf(act.deciding, a);
   const left = secondsUntil(a.expires, now);
   const waiting = unansweredFor(useConfirmations(), a);
   return (
@@ -323,7 +331,7 @@ function ApprovalFooter({ a, more, showSummary, act, now }: { a: ApprovalView; m
   );
 }
 
-function DoneCard({ d, known, onAgent }: { d: DoneItem; known: boolean; onAgent: (name: string, from?: EventTarget | null) => void }) {
+function DoneCard({ d, known, onAgent }: { d: OnHost<DoneItem>; known: boolean; onAgent: (name: string, from?: EventTarget | null) => void }) {
   const agent = d.agent ?? "";
   const name = d.agent === null ? "—" : workerName(agent, d.slot);
   const title = d.run?.session ? `${clean(agent)} · session ${d.run.session}` : clean(agent);
@@ -333,6 +341,7 @@ function DoneCard({ d, known, onAgent }: { d: DoneItem; known: boolean; onAgent:
       <header>
         {/* 已改名或移除的 Agent (歷史紀錄不改) 沒有資料：不給連結 */}
         {d.agent === null ? <span className="dim">—</span> : <AgentName agent={agent} label={name} title={title} known={known} onAgent={onAgent} />}
+        <HostTag host={d.host} />
         <CardState tone={TONE[d.outcome]} label={d.label}>
           <span className="bd-ago" title={`結束：${formatTime(new Date(d.endedMs).toISOString())}`}>
             {" · "}
@@ -395,7 +404,8 @@ function DoneWidth() {
 }
 
 /** 完成序列的一行 (清單模式)：結果、任務、Agent、來源、用時、結束、tool、token */
-function DoneRow({ d }: { d: DoneItem }) {
+function DoneRow({ d }: { d: OnHost<DoneItem> }) {
+  const href = useHref();
   const u = d.usage;
   return (
     <tr title={d.text ? clean(d.text) : undefined}>
@@ -406,7 +416,7 @@ function DoneRow({ d }: { d: DoneItem }) {
         <a href={href({ page: "overview", task: d.taskId })}>#{d.taskId}</a> <Txt value={d.title ?? ""} />
       </td>
       <td>
-        <Txt className="t-name" value={d.agent ?? "—"} /> <span className="dim t-opt-s">· {SOURCE_TEXT[d.source] ?? d.source}</span>
+        <Txt className="t-name" value={d.agent ?? "—"} /> <span className="dim t-opt-s">· {SOURCE_TEXT[d.source] ?? d.source}</span> <HostTag host={d.host} />
       </td>
       <td className="dim t-opt-s">{d.origin ? <Txt value={originLabel(d.origin)} /> : "—"}</td>
       <td className="num dim">{d.seconds === null ? "—" : formatDuration(d.seconds)}</td>
@@ -421,26 +431,43 @@ function DoneRow({ d }: { d: DoneItem }) {
 
 /** 處理序列與完成序列 (總覽的 widget)：資料、計時、就地核准與取消；任務面板在總覽右側 (#/?task=<id>) */
 /** `on` 為 false 時 (用到它的 widget 都隱藏) 不讀取；`onAgent`：點 Agent 名稱 (在側邊欄開啟) */
-export function useBoard(on: boolean = true, onAgent: (name: string, from?: EventTarget | null) => void = () => {}, mode: { wait: "mini" | "card" | "hide"; recent: "list" | "mini" | "card"; agent?: string } = { wait: "mini", recent: "list" }) {
+export function useBoard(on: boolean = true, openAgent: (name: string, from?: EventTarget | null) => void = () => {}, mode: { wait: "mini" | "card" | "hide"; recent: "list" | "mini" | "card"; agent?: string } = { wait: "mini", recent: "list" }) {
+  const pageHost = useHost();
+  const href = useHref();
+  const go = useGo();
+  /** 其他主機的 Agent 沒有側邊欄的資料：開它的頁面 */
+  const agentOf = (x: { host?: string }) => (x.host === undefined ? openAgent : (name: string) => go({ page: "agent", name, host: x.host }));
   const auto = useApi<AutoStatusView>(on ? "/api/auto" : null, POLL);
   const agents = useApi<AgentView[]>(on ? "/api/agents" : null, POLL);
   const approvals = useApi<ApprovalView[]>(on ? "/api/approvals?status=pending" : null, POLL);
+  const autos = useRemotes<AutoStatusView>(on ? "/api/auto" : null);
+  const agentsBy = useRemotes<AgentView[]>(on ? "/api/agents" : null);
+  const approvalsBy = useRemotes<ApprovalView[]>(on ? "/api/approvals?status=pending" : null);
   const overview = useOverview();
   const action = useAction();
   const [confirming, setConfirming] = useState<Pending | null>(null);
   // 回覆 (propose_reply)：核准前一定先看過內容
-  const [reviewing, setReviewing] = useState<ApprovalView | null>(null);
+  const [reviewing, setReviewing] = useState<OnHost<ApprovalView> | null>(null);
   // 摘要沒有列出全部的：核准前先看全文
-  const [reading, setReading] = useState<ApprovalView | null>(null);
+  const [reading, setReading] = useState<OnHost<ApprovalView> | null>(null);
   // 時間以同一個 now 計算：資料更新時與每 TICK_MS 更新 (資料沒有改變時計時仍會走)
   const [now, setNow] = useState(() => Date.now());
-  useEffect(() => setNow(Date.now()), [auto.data, agents.data, approvals.data]);
+  useEffect(() => setNow(Date.now()), [auto.data, agents.data, approvals.data, autos, agentsBy, approvalsBy]);
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), TICK_MS);
     return () => window.clearInterval(id);
   }, []);
-  const known = useMemo(() => new Set((agents.data ?? []).filter((a) => a.configured).map((a) => a.name)), [agents.data]);
-  const board = useMemo(() => (auto.data && agents.data && approvals.data ? buildBoard(auto.data, agents.data, approvals.data, now) : null), [auto.data, agents.data, approvals.data, now]);
+  const names = useMemo((): OnHost<AgentView>[] => [...(agents.data ?? []), ...agentsBy.flatMap((r) => tagged(r.host, r.data ?? []))].filter((a) => a.configured), [agents.data, agentsBy]);
+  const known = useMemo(() => new Set(names.map((a) => hostKey(a.host, a.name))), [names]);
+  const board = useMemo(() => {
+    if (!auto.data || !agents.data || !approvals.data) return null;
+    // 各台分開整理 (編號與 Agent 名稱會相同)，再合在一起
+    const remotes = autos.flatMap((r, i) => {
+      const [list, waits] = [agentsBy[i]?.data, approvalsBy[i]?.data];
+      return r.host !== null && r.data && list && waits ? [{ host: r.host, board: buildBoard(r.data, list, waits, now) }] : [];
+    });
+    return joinBoards(buildBoard(auto.data, agents.data, approvals.data, now), remotes);
+  }, [auto.data, agents.data, approvals.data, autos, agentsBy, approvalsBy, now]);
   // 滑鼠停在卡片區或焦點在卡片內時固定順序 (自動更新不讓要按的卡片移位)
   const [pointer, setPointer] = useState(false);
   const [focus, setFocus] = useState(false);
@@ -465,8 +492,8 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
 
   const confirmations = useConfirmations();
   const { deciding, decide } = useDecide(action, refresh);
-  const cancel = async (id: number) => {
-    await action.run(() => api(`/api/tasks/${id}/cancel`, { method: "POST" }), `已取消任務 #${id}`);
+  const cancel = async (id: number, host: HostName) => {
+    await action.run(() => apiOn(host)(`/api/tasks/${id}/cancel`, { method: "POST" }), `已取消任務 #${id}`);
     refresh();
   };
   // 等待中 (只是排隊) 的任務：齒輪選縮小版 (預設)、完整卡片或不顯示；需要處理的與執行中的才是卡片
@@ -491,7 +518,7 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
       else if (step === "confirm") setConfirming({ kind: "approve", a });
       else void decide(a, v);
     },
-    onCancel: (id, title) => setConfirming({ kind: "cancel", id, title }),
+    onCancel: (t) => setConfirming({ kind: "cancel", id: t.taskId!, title: t.title, host: t.host ?? pageHost }),
   };
 
   const skeleton = initial ? <span className="skel skel-line" aria-hidden="true" /> : null;
@@ -533,7 +560,9 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
           }}
         >
           {cards.slice(0, limit).map((t) => (
-            <TicketCard key={t.key} t={t} act={act} now={now} known={known} onAgent={onAgent} />
+            <ItemScope key={t.key} of={t}>
+              <TicketCard t={t} act={act} now={now} known={known} onAgent={agentOf(t)} />
+            </ItemScope>
           ))}
         </div>
         {pick === "" && board.activeMore > 0 && (
@@ -544,7 +573,9 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
         {waiting.length > 0 && (
           <ul className="bd-chips" aria-label="等待中的任務">
             {waiting.map((t) => (
-              <WaitChip key={t.key} t={t} />
+              <ItemScope key={t.key} of={t}>
+                <WaitChip t={t} />
+              </ItemScope>
             ))}
             {mode.wait === "mini" && pick === "" && board.waitingMore > 0 && (
               <li className="bd-chip more">
@@ -568,13 +599,17 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
         {doneShown.length === 0 && <p className="bd-empty">還沒有完成的任務</p>}
         <div ref={full ? undefined : recentRef} className={full ? "bd-tks done one" : "bd-tks done"}>
           {doneShown.slice(0, first).map((d) => (
-            <DoneCard key={d.key} d={d} known={d.agent !== null && known.has(d.agent)} onAgent={onAgent} />
+            <ItemScope key={d.key} of={d}>
+              <DoneCard d={d} known={d.agent !== null && known.has(hostKey(d.host, d.agent))} onAgent={agentOf(d)} />
+            </ItemScope>
           ))}
         </div>
         {rest.length > 0 && mode.recent === "mini" && (
           <ul className="bd-chips" aria-label="更早完成的任務">
             {rest.map((d) => (
-              <DoneChip key={d.key} d={d} />
+              <ItemScope key={d.key} of={d}>
+                <DoneChip d={d} />
+              </ItemScope>
             ))}
           </ul>
         )}
@@ -595,7 +630,9 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
             </thead>
             <tbody>
               {rest.map((d) => (
-                <DoneRow key={d.key} d={d} />
+                <ItemScope key={d.key} of={d}>
+                  <DoneRow d={d} />
+                </ItemScope>
               ))}
             </tbody>
           </table>
@@ -606,19 +643,23 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
   };
   const dialogs = (
     <>
-    <FullReview
-      a={reading}
-      busy={action.busy}
-      onClose={() => setReading(null)}
-      onDecide={(a, v) => void decide(a, v).then((ok) => ok && setReading(null))}
-    />
-    <ReplyReview
-      a={reviewing}
-      busy={action.busy}
-      onClose={() => setReviewing(null)}
-      onApprove={(a, text) => void decide(a, "approve", text).then((ok) => ok && setReviewing(null))}
-      onDeny={(a) => void decide(a, "deny").then((ok) => ok && setReviewing(null))}
-    />
+    <ItemScope of={reading}>
+      <FullReview
+        a={reading}
+        busy={action.busy}
+        onClose={() => setReading(null)}
+        onDecide={(a, v) => void decide(a, v).then((ok) => ok && setReading(null))}
+      />
+    </ItemScope>
+    <ItemScope of={reviewing}>
+      <ReplyReview
+        a={reviewing}
+        busy={action.busy}
+        onClose={() => setReviewing(null)}
+        onApprove={(a, text) => void decide(a, "approve", text).then((ok) => ok && setReviewing(null))}
+        onDeny={(a) => void decide(a, "deny").then((ok) => ok && setReviewing(null))}
+      />
+    </ItemScope>
     <Confirm
       message={confirming === null ? null : confirming.kind === "approve" ? highRiskMessage(confirming.a) : `確定取消任務 #${confirming.id}？`}
       title={confirming?.kind === "approve" ? "核准高風險的操作" : "取消任務"}
@@ -636,7 +677,7 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
         const c = confirming;
         setConfirming(null);
         if (c?.kind === "approve") void decide(c.a, "approve");
-        else if (c?.kind === "cancel") void cancel(c.id);
+        else if (c?.kind === "cancel") void cancel(c.id, c.host);
       }}
     />
     </>
@@ -648,17 +689,17 @@ export function useBoard(on: boolean = true, onAgent: (name: string, from?: Even
     refresh,
     counts: board?.counts ?? null,
     approvals: approvals.data,
-    /** 處理中、待核准、卡住、等待中的任務 (Agent 的側邊欄用) */
-    tickets,
-    /** 最近結束的執行 (新的在前) */
-    done: board?.done ?? [],
+    /** 處理中、待核准、卡住、等待中的任務 (Agent 的側邊欄用；不含其他主機的) */
+    tickets: tickets.filter((t) => t.host === undefined),
+    /** 最近結束的執行 (新的在前；同上) */
+    done: (board?.done ?? []).filter((d) => d.host === undefined),
     act,
     queue,
     queueHidden,
     recent,
     dialogs,
     /** 設定中的 Agent (齒輪的篩選選項) */
-    agentNames: [...known].sort(),
+    agentNames: [...new Set(names.map((a) => a.name))].sort(),
     /** 卡片最小寬度的設定 (widget 的齒輪) */
     cardWidth: <CardWidth />,
     doneWidth: <DoneWidth />,

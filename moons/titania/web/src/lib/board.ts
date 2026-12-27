@@ -1,5 +1,6 @@
 // 看板 (#/board) 的純函式：由 Auto 狀態、Agent、待核准組出上方的狀態列、任務卡、最近完成
 
+import { hostKey, type OnHost } from "./hostScope";
 import { reasonText } from "./coreText";
 import type { AgentView, ApprovalView, AutoActive, AutoRunView, AutoStatusView, FinishedView, RunUsage, TaskOrigin } from "../api/types";
 import { approvalTask } from "./approvals";
@@ -63,7 +64,7 @@ export interface Ticket {
   /** 只有 Auto 執行有 */
   timer: Timer | null;
   /** 這張卡片的待核准 */
-  approvals: ApprovalView[];
+  approvals: OnHost<ApprovalView>[];
   /** claim 中卻沒有 session */
   stuck: boolean;
   /** 處理中但沒有任務回合的任務：狀態與處理它的對話 (Thread，或接手它的對話) */
@@ -139,12 +140,12 @@ export function doneItem(f: FinishedView, now: number): DoneItem {
 export interface Board {
   counts: Counts;
   /** 需要處理的 (待核准、卡住) 在前，其餘跑最久的在前 */
-  tickets: Ticket[];
+  tickets: OnHost<Ticket>[];
   /** 超過 WAIT_LIMIT 沒有顯示的等待中任務數 */
   waitingMore: number;
   /** core 沒有列出的處理中任務數 (超過 100 筆時) */
   activeMore: number;
-  done: DoneItem[];
+  done: OnHost<DoneItem>[];
 }
 
 /** `done: …`、`failed: …` → 第一行的說明 (core 的停止原因轉成中文) */
@@ -296,6 +297,10 @@ export function autoCounts(auto: AutoStatusView, approvals: number): Counts {
   };
 }
 
+/** 各台主機的合計 */
+export const sumCounts = (all: readonly Counts[], approvals: number): Counts =>
+  all.reduce((a, c) => ({ waiting: a.waiting + c.waiting, running: a.running + c.running, approvals, done: a.done + c.done, failed: a.failed + c.failed }), { waiting: 0, running: 0, approvals, done: 0, failed: 0 });
+
 /** 執行中的 Agent 與它執行中的任務數：任務回合、進行中的 Thread (含等你回答)、在對話或 session 中接手的 */
 export function busyAgents(auto: AutoStatusView): { name: string; count: number }[] {
   const n = new Map(auto.agents.map((a) => [a.name, a.running.length]));
@@ -392,11 +397,26 @@ export function buildBoard(auto: AutoStatusView, agents: readonly AgentView[], a
   return { counts, tickets, waitingMore: Math.max(0, queue.length - WAIT_LIMIT) + unlisted, activeMore: Math.max(0, (auto.active_total ?? 0) - (auto.active?.length ?? 0)), done };
 }
 
+/** 各台主機的合在一起：卡片與它的待核准帶 `host`，順序同單一台 */
+export function joinBoards(here: Board, remotes: readonly { host: string; board: Board }[]): Board {
+  if (remotes.length === 0) return here;
+  const on = <T extends { key: string }>(host: string, x: T): OnHost<T> => ({ ...x, host, key: hostKey(host, x.key) });
+  const tickets: Board["tickets"] = [...here.tickets, ...remotes.flatMap(({ host, board }) => board.tickets.map((t) => ({ ...on(host, t), approvals: t.approvals.map((a) => ({ ...a, host })) })))];
+  const boards = [here, ...remotes.map((r) => r.board)];
+  return {
+    counts: sumCounts(boards.map((b) => b.counts), boards.reduce((n, b) => n + b.counts.approvals, 0)),
+    tickets: [...tickets.filter((t) => t.wait === null).sort(byUrgency), ...tickets.filter((t) => t.wait !== null)],
+    waitingMore: boards.reduce((n, b) => n + b.waitingMore, 0),
+    activeMore: boards.reduce((n, b) => n + b.activeMore, 0),
+    done: [...here.done, ...remotes.flatMap(({ host, board }) => board.done.map((d) => on(host, d)))].sort((x, y) => y.endedMs - x.endedMs).slice(0, DONE_LIMIT),
+  };
+}
+
 /**
  * 滑鼠停在卡片區時固定順序 (避免自動更新讓要按的卡片移位)：
  * 照上一次畫面的順序排，新出現的卡片接在後面 (維持自身順序)，消失的卡片移除。
  */
-export function keepOrder(tickets: readonly Ticket[], prev: readonly string[]): Ticket[] {
+export function keepOrder<T extends Ticket>(tickets: readonly T[], prev: readonly string[]): T[] {
   const at = new Map(prev.map((k, i) => [k, i]));
   return tickets
     .map((t, i) => ({ t, i }))

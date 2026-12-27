@@ -1,6 +1,7 @@
 // 條款風險的警告 (判斷在 core，`GET /api/terms`)：A (OAuth 多人)、D (容器沒有 API key) 為紅色、不可關閉；
 // C (OAuth 一人) 為灰色說明。條件解除後下一次讀取就消失。帳號以純文字顯示。
 
+import { useHash } from "../lib/hosts";
 import type { TermsView } from "../api/types";
 import { TERMS_URL } from "../lib/alerts";
 import { Callout } from "./Callout";
@@ -24,6 +25,7 @@ export function LegalLink() {
 
 /** `single`：也顯示 C；`settings`：A 附「前往設定」(已在設定頁時不附) */
 export function TermsCallout({ view, single = false, settings = true }: { view: TermsView | null | undefined; single?: boolean; settings?: boolean }) {
+  const onHash = useHash();
   if (!view?.message) return null;
   if (termsStopped(view)) {
     const a = view.level === "blocked";
@@ -35,7 +37,7 @@ export function TermsCallout({ view, single = false, settings = true }: { view: 
             <>
               <LegalLink />
               {settings && (
-                <a className="btn sm" href={GITLAB_SETTINGS}>
+                <a className="btn sm" href={onHash(GITLAB_SETTINGS)}>
                   前往設定
                 </a>
               )}

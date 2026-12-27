@@ -1294,7 +1294,12 @@ mod tests {
         }
 
         fn call_as(&self, agent: &str, session: &str, source: Option<&str>, a: Value) -> Result<Value> {
-            let from = Origin { agent, session, source };
+            let from = Origin {
+                agent,
+                session,
+                source,
+                host: None,
+            };
             let resolve = |on: watches::On| watches::resolve(&self.gitlab, self.link.as_deref(), on);
             tool(&open(&self.f), &self.f.ctx.home, &self.f.cfg, &from, &resolve, a)
         }

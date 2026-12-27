@@ -49,10 +49,10 @@ pub fn category_of(event: &str) -> Category {
     }
 }
 
-/// 來源：`via` 為 `web` 或 `web_*` 事件為 WebUI；`via` 為 `agent`、`mcp` (agent 自己做的)、`daemon`，或 actor 不是 `user` 的任務轉換 (agent、auto、GitLab) 為 daemon；其他為 CLI
+/// 來源：`via` 為 `web`、`host` (另一台主機的 WebUI) 或 `web_*` 事件為 WebUI；`via` 為 `agent`、`mcp` (agent 自己做的)、`daemon`，或 actor 不是 `user` 的任務轉換 (agent、auto、GitLab) 為 daemon；其他為 CLI
 pub fn origin_of(obj: &serde_json::Map<String, Value>) -> Origin {
     let s = |k: &str| obj.get(k).and_then(Value::as_str).unwrap_or_default();
-    if s("via") == "web" || s("event").starts_with("web_") {
+    if matches!(s("via"), "web" | "host") || s("event").starts_with("web_") {
         Origin::Web
     } else if matches!(s("via"), "agent" | "mcp" | "daemon")
         || (s("event") == "task" && s("actor") != "user")

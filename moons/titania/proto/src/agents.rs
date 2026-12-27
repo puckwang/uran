@@ -10,7 +10,7 @@ use crate::text::{Invalid, check_text};
 use crate::wire::{Id, bounded};
 
 /// Agent 或 Environment 的名稱 (`[a-z][a-z0-9-]{0,31}`)
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 #[serde(transparent)]
 pub struct Name(String);
 
@@ -355,15 +355,21 @@ pub fn effort_ok(s: &str) -> bool {
     EFFORTS.contains(&s)
 }
 
-/// 可指揮的 Agent：`["*"]` (全部)，或最多 [`MAX_COORDINATES`] 個不重複的 Agent 名稱 (`*` 不可與名稱混用)
+/// 可指揮的 Agent：最多 [`MAX_COORDINATES`] 個，不重複。這台電腦的列名稱，或以 `*` 代表全部 (不可與名稱混用)；
+/// 其他主機的一律逐個列 `<主機>/<Agent>` ([`host_agent`])，`*` 不含它們
 pub fn coordinates_ok(v: &[String]) -> bool {
-    if v.len() == 1 && v[0] == COORDINATE_ALL {
-        return true;
-    }
+    let here = v.iter().filter(|n| host_agent(n).is_none());
+    let all = v.iter().any(|n| n == COORDINATE_ALL);
     v.len() <= MAX_COORDINATES
-        && v.iter()
-            .enumerate()
-            .all(|(i, n)| agent_name_ok(n) && !v[..i].contains(n))
+        && v.iter().enumerate().all(|(i, n)| !v[..i].contains(n))
+        && here.clone().all(|n| n == COORDINATE_ALL || agent_name_ok(n))
+        && (!all || here.count() == 1)
+}
+
+/// `<主機>/<Agent>`：其他主機的 Agent
+pub fn host_agent(s: &str) -> Option<(&str, &str)> {
+    s.split_once('/')
+        .filter(|(host, agent)| agent_name_ok(host) && agent_name_ok(agent))
 }
 
 /// 工作模式 ([`modes_ok`])
@@ -637,7 +643,7 @@ impl<'de> Deserialize<'de> for Coordinates {
             Ok(Self(v))
         } else {
             Err(serde::de::Error::custom(
-                "must be [\"*\"] or at most 16 agent names, each once",
+                "must be at most 16 agent names, each once; \"*\" stands for all agents here",
             ))
         }
     }
@@ -1466,6 +1472,19 @@ pub struct ForwardStop {
     pub https: Option<HttpsName>,
 }
 
+/// `hosts.port`：其他主機的轉送在這台電腦用哪個 port
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct HostPort {
+    pub host: Name,
+    /// 那一台的主機 port
+    #[serde(deserialize_with = "port")]
+    pub port: u16,
+    /// 這台電腦的 port；省略時自動選
+    #[serde(default, deserialize_with = "host_port", skip_serializing_if = "Option::is_none")]
+    pub local_port: Option<u16>,
+}
+
 /// 有給就要是名稱 (`null` 不等於省略：拒絕)
 fn some_name<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Name>, D::Error> {
     Name::deserialize(d).map(Some)
@@ -2291,6 +2310,12 @@ pub struct ForwardView {
     /// HTTPS 轉送的名稱：網址為 `https://<名稱>.localhost:<port>`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub https: Option<String>,
+    /// 其他主機的轉送：在這台電腦的 port (由這台的 core 填；還沒開時省略)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_port: Option<u16>,
+    /// 其他主機的轉送：在這台電腦開不了的原因
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_error: Option<String>,
 }
 
 /// `forward.ports`：Environment 容器內正在 listen 的 TCP port

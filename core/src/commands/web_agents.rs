@@ -399,6 +399,9 @@ pub(super) fn agent_self_set(
     reason: &str,
 ) -> std::result::Result<(Value, Value), String> {
     let (_g, _lock, mut cfg) = write_lock(ctx)?;
+    if let Some(why) = super::host_follow::refusal(&cfg) {
+        return Err(why);
+    }
     let environments = cfg.environments.clone();
     let entry = cfg
         .agents
@@ -836,7 +839,10 @@ pub(super) fn env_components_set(
         crates_io: a.crates_io,
     };
     let (from, components) = (a.from.items().to_vec(), a.components.items().to_vec());
-    let (target, extra) = (env.to_string(), json!({"via": "web", "actor": actor.as_str()}));
+    let (target, extra) = (
+        env.to_string(),
+        json!({"via": super::web::via(), "actor": actor.as_str()}),
+    );
     let started = super::env_components::spawn(ctx, env, components.clone(), move |ctx| {
         let change = |now: &[String]| {
             if now == from {
@@ -1870,6 +1876,16 @@ pub fn forwarded_environments() -> Vec<String> {
         .collect()
 }
 
+/// 正在轉送的主機 port：其他電腦只能連到這些
+pub(super) fn forwarded_ports() -> Vec<u16> {
+    let plain = forwards()
+        .iter()
+        .filter(|f| f.https.is_none())
+        .map(|f| f.port)
+        .collect::<Vec<_>>();
+    plain.into_iter().chain(super::https_forward::listening()).collect()
+}
+
 /// 停止一個 Environment 的暫時轉送 (刪除 Environment 時)
 fn stop_forwards_of(env: &str) {
     for f in forwards().iter().filter(|f| f.environment == env) {
@@ -2012,6 +2028,8 @@ pub(super) fn forward_list(ctx: &Context) -> OpResult {
                 db: f.db,
                 error,
                 https: f.https.clone(),
+                local_port: None,
+                local_error: None,
             }
         })
         .collect();
@@ -2037,6 +2055,8 @@ pub(super) fn forward_list(ctx: &Context) -> OpResult {
                 db: true,
                 error: forward_error(None, p),
                 https: None,
+                local_port: None,
+                local_error: None,
             });
         }
         for (env, e) in &cfg.environments {
@@ -2055,6 +2075,8 @@ pub(super) fn forward_list(ctx: &Context) -> OpResult {
                         db: false,
                         error: https_errors().get(name).cloned(),
                         https: Some(name.to_string()),
+                        local_port: None,
+                        local_error: None,
                     });
                 }
             }
@@ -2070,6 +2092,8 @@ pub(super) fn forward_list(ctx: &Context) -> OpResult {
                         db: false,
                         error: forward_error(Some(env), p),
                         https: None,
+                        local_port: None,
+                        local_error: None,
                     });
                 }
             }

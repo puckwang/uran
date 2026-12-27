@@ -17,6 +17,11 @@
     - 存著的 PAT 不會自動刪除，`uran start` 與「設定 → Secret」會提醒。以 `uran secret unset github` 移除，並到 GitHub 撤銷
 
 ### Added
+- 連到其他電腦上的 uran (`uran host`)，在同一個 WebUI 操作全部。檔案、容器與秘密留在各自那台，見 [docs/hosts.md](docs/hosts.md)
+    - 任務、核准、對話與通知合在一起，也可以只看一台；其他主機的設定、Agent 與環境可以持續跟著這台 (`uran host allow --follow`)，Secret 與金鑰留在各自那台
+    - 其他主機轉送的 port，在這台電腦的瀏覽器直接開啟
+    - 主對話可以指揮其他主機的 Agent，Agent 可以把檔案交給它們，流程的步驟也可以選它們
+- Release 另附 Linux 的 binary (x86-64、arm64，glibc 2.35 以上)，安裝見 [docs/installation.md](docs/installation.md#手動下載)
 - Agent 可以使用外部的 MCP Server (HTTPS)：在環境頁的「MCP Server」或以 `uran env mcp add` 新增，再到 Agent 頁勾選。以「Agent 的 Secret」中的 token 登入，或用 `uran env mcp login` 以 OAuth 登入；下一個回合生效，不重啟。見 [docs/mcp-servers.md](docs/mcp-servers.md)
 - 主對話可以把你說的話原文轉給 Thread (`quote`)，不必重打；Thread 把原文當成你的指示
 - 主對話直接顯示 Thread 的最後一則回覆，不必等 Agent 轉述

@@ -168,7 +168,7 @@
 - `POST /api/agents/file` `{name, file, text, base}`：`{text, sha256}` (存好的內容，遮蔽後；`sha256` 為接著儲存的 `base`)；`base` 為 64 個小寫 hex，與目前檔案 (遮蔽後) 的 SHA-256 不符時 409 (op `agents.file`)
 - `POST /api/system/update-claude` `{}`：`{}`；在背景執行 `uran update claude` (op `system.update_claude`)
 - `POST /api/system/apply`：`{applied, waiting}`：立即重建的、等 session 結束後重建的 Environment
-- `GET /api/system/restart/status`：`{needed, updated, restart, phase, turns, services, web, last}`；`phase` 為 `idle`、`waiting`、`running`，`last` 為 `{at_ms, auto, error}` 或 `null` (op `system.restart_status`)
+- `GET /api/system/restart/status`：`{needed, updated, restart, phase, turns, services, web, last, follows?}`；`follows` 為這台的設定跟著哪一台 (沒有取名為空字串)；`phase` 為 `idle`、`waiting`、`running`，`last` 為 `{at_ms, auto, error}` 或 `null` (op `system.restart_status`)
 - `POST /api/system/restart` `{action}`：`{}`；`action` 為 `wait`、`now`、`cancel` (op `system.restart`)
 - `GET /api/sessions`：`[{current, created_ms, last_ms}]`
     - 新登入的在前，不含 id 與 token
@@ -200,6 +200,10 @@
     - 回應為 core 的結果 (已遮蔽秘密、標示不可信)，以 `proto` 的 `gitlab_view` 嚴格解析後再序列化 (多的欄位、型別不符為 502)
     - `POST /api/gitlab/update`：core 的結果 (`confirm` 選用，`comment`、`edit`、`create_mr` 用)；`POST /api/gitlab/watch`、`/seen`：`{}`
     - 可訂閱的 `/api/gitlab/mine`、`/api/gitlab/watch` 每 60 秒抓取一次
+- `GET /api/hosts`：`HostView[]`：`{name, destination, state, uran?, why?, follow?}`；`follow` 為它的設定跟著這台時的狀況 `{done, problem?, restart, waiting, missing, extras, kept}`；`state` 為 `connecting`、`connected`、`failed` (`why` 為原因)、`version` (兩邊的協定不同)
+- `POST /api/follow/drop` `{environment?, kind, value}`：`{}`；設定跟著別台時，移除只在這台允許的一項。`kind` 為 `domain`、`npm`、`nuget`、`pypi`、`forward`、`component` (op `follow.drop`)
+- `POST /api/hosts/port` `{host, port, local_port?}`：`{}`；其他主機的轉送 `port` 在這台電腦用哪個 port，省略 `local_port` 時自動選
+- `/api/h/<主機>/…`：在加入的主機執行，回應相同
 - `POST /api/stream` `{topics: string[]}`：`text/event-stream`；事件見下表
 - **其他 POST**：`{}`，不轉送 core 的結果
 

@@ -1,5 +1,6 @@
 // 共用的小元件：純文字、狀態點、標題列、操作列、按鈕 (送出中)、訊息列、篩選列、下拉與開關、骨架、底部列 (分頁)
 
+import { HostTag, useHost, useReadOnly } from "../lib/hosts";
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ApiError } from "../api/client";
@@ -147,7 +148,9 @@ export function Cmd({ icon, label, onClick, disabled, busy = false, danger = fal
 
 /** 一般按鈕 (`.btn`)；busy 時顯示轉圈並停用，防止重複送出；paused 為暫時停用 (保留焦點，不轉圈) */
 export function Btn({ primary = false, success = false, busy = false, paused = false, disabled, className, children, type = "button", onClick, ...rest }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "onBlur"> & { primary?: boolean; success?: boolean; busy?: boolean; paused?: boolean }) {
-  const { inert, props } = useInert(busy || paused, disabled);
+  // 其他主機的設定只能看
+  const locked = useReadOnly() && (primary || type === "submit");
+  const { inert, props } = useInert(busy || paused, disabled || locked);
   return (
     <button
       {...rest}
@@ -331,8 +334,9 @@ export function Dropdown<V extends string | number>({
 
 /** 開關 (role="switch")：外框 32px 高，與輸入框同一列置中 */
 export function Switch({ checked, onChange, label, disabled = false }: { checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
+  const locked = useReadOnly();
   return (
-    <button type="button" role="switch" className="switch" aria-checked={checked} aria-label={label} disabled={disabled} onClick={() => onChange(!checked)}>
+    <button type="button" role="switch" className="switch" aria-checked={checked} aria-label={label} disabled={disabled || locked} onClick={() => onChange(!checked)}>
       <span className="switch-t" aria-hidden="true" />
     </button>
   );
@@ -1095,7 +1099,9 @@ export function Blade({ title, sub, onClose, children }: { title: ReactNode; sub
       />
       <div className="blade-in">
         <div className="blade-h">
-          <h2 tabIndex={-1}>{title}</h2>
+          <h2 tabIndex={-1}>
+            {title} <HostTag host={useHost()} />
+          </h2>
           {tools}
           <button type="button" className="icon-btn" aria-label="關閉" onClick={onClose}>
             <Icon name="x" />

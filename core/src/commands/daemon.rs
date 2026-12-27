@@ -634,7 +634,7 @@ pub type SettingsCache = std::sync::Mutex<Option<(SettingsKey, Arc<GitlabConfig>
 
 impl Env {
     /// 目前的設定 (Agent、Environment)：讀不到時為預設值 (沒有 Agent 的規則：接手一律要核准，fail closed)
-    fn config(&self) -> crate::config::Config {
+    pub(super) fn config(&self) -> crate::config::Config {
         if let Some(c) = &self.cfg_override {
             return (**c).clone();
         }
@@ -1268,7 +1268,7 @@ fn resolve_item_requests(store: &Store, env: &Env, link: &Oberon, retry: &mut It
 /// `spawn_thread` 的 `target` (`docs/web/threads.md`「任務」)：同使用者指定 MR、Issue 的規則 (`tasks.mr`) 但當場檢查：
 /// 參照的格式、`gitlab.exclude` (送到 oberon 之前)、類型開關、觸發者限制 (OAuth 多人時拒絕)、oberon 連線，
 /// oberon 讀到的範圍、開啟中、建立者信任與 `allow_untrusted_creators` (`mr_info`、`issue_info`)
-fn thread_target(env: &Env, t: &super::threads::Target) -> Result<super::threads::Resolved> {
+pub(super) fn thread_target(env: &Env, t: &super::threads::Target) -> Result<super::threads::Resolved> {
     if !valid_project_ref(&t.project) {
         return Err(Error::new("project must be a numeric id or a group/project path"));
     }
@@ -4077,7 +4077,11 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 agent,
                 session: &req.session,
                 source: req.source.as_deref(),
+                host: None,
             };
+            if let Some(r) = super::host_agents::tool(store, home, &env.config(), &from, "spawn_thread", &req.args) {
+                return r;
+            }
             super::threads::spawn(store, home, &|| env.config(), &from, req.args, &|t| {
                 thread_target(env, t)
             })
@@ -4089,8 +4093,18 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 agent,
                 session: &req.session,
                 source: req.source.as_deref(),
+                host: None,
             };
-            super::threads::op(store, home, &env.config(), &from, req.op.as_str(), req.args)
+            let cfg = env.config();
+            if let Some(r) = super::host_agents::tool(store, home, &cfg, &from, &req.op, &req.args) {
+                return r;
+            }
+            let args = req.args.clone();
+            let mut out = super::threads::op(store, home, &cfg, &from, &req.op, req.args)?;
+            if req.op == "list_threads" {
+                super::host_agents::add_threads(store, home, &cfg, &from, &args, &mut out)?;
+            }
+            Ok(out)
         }
         "scan_packages" => scan_packages(env, agent, req.source.as_deref(), args(req.args)?),
         // 交接檔案 (docs/mcp-tools.md「交接檔案」)
@@ -4122,6 +4136,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 agent,
                 session: &req.session,
                 source: req.source.as_deref(),
+                host: None,
             };
             let resolve = |on: super::watches::On| super::watches::resolve(&env.gitlab(), env.oberon.as_deref(), on);
             super::schedules::tool(store, home, &env.config(), &from, &resolve, req.args)
@@ -4133,6 +4148,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 agent,
                 session: &req.session,
                 source: req.source.as_deref(),
+                host: None,
             };
             super::lobby::tool(store, home, &env.config(), &from, req.op.as_str(), req.args)
         }
@@ -4143,6 +4159,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 agent,
                 session: &req.session,
                 source: req.source.as_deref(),
+                host: None,
             };
             super::flows::tool(store, home, &env.config(), &from, req.args)
         }
@@ -4152,6 +4169,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 agent,
                 session: &req.session,
                 source: req.source.as_deref(),
+                host: None,
             };
             super::flows::propose(store, env, &from, req.args)
         }
@@ -4161,6 +4179,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 agent,
                 session: &req.session,
                 source: req.source.as_deref(),
+                host: None,
             };
             super::flow_edit::tool(store, env, &from, req.args)
         }
@@ -4171,6 +4190,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 agent,
                 session: &req.session,
                 source: req.source.as_deref(),
+                host: None,
             };
             let cfg = env.config_or("notifications cannot be sent")?;
             // 移到別的 Environment 後，舊容器裡還在執行的 session 仍可以發
@@ -4184,6 +4204,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 agent,
                 session: &req.session,
                 source: req.source.as_deref(),
+                host: None,
             };
             super::confirmations::tool(store, home, &env.config(), &from, req.args)
         }
@@ -4243,9 +4264,14 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 agent,
                 session: &req.session,
                 source: req.source.as_deref(),
+                host: None,
             };
             let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
-            super::threads::approve(store, home, &env.config(), &from, req.args)
+            let cfg = env.config();
+            if let Some(r) = super::host_agents::tool(store, home, &cfg, &from, "approve_request", &req.args) {
+                return r;
+            }
+            super::threads::approve(store, home, &cfg, &from, req.args)
         }
         // statusLine (`/opt/uran/hooks/statusline`) 回報的訂閱配額
         "quota_report" => {
@@ -4366,7 +4392,11 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
         }
         "list_agents" => {
             let _: NoArgs = args(req.args)?;
-            list_agents(store, env)
+            let mut out = list_agents(store, env)?;
+            if let Some(home) = &env.home {
+                super::host_agents::add_agents(home, &env.config(), agent, &mut out);
+            }
+            Ok(out)
         }
         "transfer_task" => {
             let a: TransferArgs = args(req.args)?;
@@ -5676,7 +5706,7 @@ fn request_component(
 
 /// `list_agents`：Agent (名稱、Environment) 與執行中的 Session (id、類型、任務)。對話的 session 不給 id：
 /// 同一個容器的程序可以拿它冒充主對話 (例如代自己核准)。只提高難度，不是身分驗證 (docs/security.md)
-fn list_agents(store: &Store, env: &Env) -> Result<Value> {
+pub(super) fn list_agents(store: &Store, env: &Env) -> Result<Value> {
     let cfg = env.config();
     let sessions = env.sessions();
     let mut names: Vec<String> = cfg.agents.keys().cloned().collect();
@@ -7205,10 +7235,17 @@ fn slow_request(line: &[u8]) -> Option<(bool, String)> {
     // 帶 target 的 spawn_thread 向 oberon 讀取 MR、Issue
     let slow = (op == "spawn_thread" && v.pointer("/args/target").is_some_and(|t| !t.is_null()))
         || TRANSFER_OPS.contains(&op)
+        // 對象在其他主機 (`<主機>/…`)：等那台回答
+        || ["agent", "thread_id", "request_id", "approval_id"]
+            .iter()
+            .any(|k| v["args"][*k].as_str().is_some_and(|s| s.contains('/')))
         || matches!(
             op,
             // 讀整份 transcript；查容器引擎
             "usage_report"
+            // 可能要問其他主機
+            | "list_threads"
+            | "list_agents"
             | "uran_info"
             | "fetch_discussion"
             | "comment"
@@ -7539,7 +7576,7 @@ fn run_channel(
 }
 
 /// 重連間隔加倍，上限 [`MAX_BACKOFF`] 秒。
-fn next_backoff(cur: u64) -> u64 {
+pub(super) fn next_backoff(cur: u64) -> u64 {
     cur.saturating_mul(2).min(MAX_BACKOFF)
 }
 
@@ -7586,6 +7623,11 @@ pub fn known_secrets(home: &crate::home::Home, cfg: &crate::config::Config) -> (
     (found.into_iter().map(|(_, v)| v).collect(), unreadable)
 }
 
+/// 連到遠端 uran 的私鑰的檔名
+fn host_secret_files(cfg: &crate::config::Config) -> impl Iterator<Item = String> + '_ {
+    cfg.hosts.keys().map(|n| crate::hosts::secret(n))
+}
+
 /// 給 agent 的 secret 的檔名
 fn env_secret_files(cfg: &crate::config::Config) -> impl Iterator<Item = String> + '_ {
     cfg.environments
@@ -7593,9 +7635,10 @@ fn env_secret_files(cfg: &crate::config::Config) -> impl Iterator<Item = String>
         .flat_map(|(env, e)| e.secrets.keys().map(move |n| secrets::env_file(env, n)))
 }
 
-/// 給 agent 的 secret 的 (名稱, 值)：執行中加入遮蔽與比對用 ([`super::reload::serve`])；讀不到的略過 (用到它的回合不會開始)
+/// 給 agent 的 secret 與連到遠端 uran 的私鑰的 (名稱, 值)：執行中加入遮蔽與比對用 ([`super::reload::serve`])；讀不到的略過 (用到它的回合不會開始)
 pub(super) fn env_secret_values(home: &crate::home::Home, cfg: &crate::config::Config) -> Vec<(String, String)> {
     env_secret_files(cfg)
+        .chain(host_secret_files(cfg))
         .filter_map(|n| secrets::get(home, &n).ok().flatten().map(|v| (n, v)))
         .collect()
 }
@@ -7617,7 +7660,7 @@ fn named_secrets(home: &crate::home::Home, cfg: &crate::config::Config) -> Named
         .map(|s| (s.name.to_string(), false))
         .chain(registry)
         .chain(cfg.ssh.keys().map(|n| (super::ssh::secret(n), false)))
-        .chain(env_secret_files(cfg).map(|n| (n, false)));
+        .chain(env_secret_files(cfg).chain(host_secret_files(cfg)).map(|n| (n, false)));
     for (name, basic) in names {
         match secrets::get(home, &name) {
             Ok(Some(v)) => {
@@ -7804,6 +7847,10 @@ pub fn run(ctx: &Context) -> Result<()> {
                 std::thread::sleep(Duration::from_secs(30));
             }
         });
+        // 其他電腦的 uran 連到這台 (`uran host allow`)，與連到加入的主機 (`uran host add`)
+        scope.spawn(move || super::hosts::serve(ctx, mask));
+        scope.spawn(move || super::host_link::serve(ctx));
+        scope.spawn(move || super::host_agents::serve(ctx, env_ref));
         // 永久轉送 (Environment 的 forwards)：啟動時與每 30 秒對齊設定 (port 被占用時之後再試)
         scope.spawn(move || {
             loop {
@@ -8435,8 +8482,9 @@ pub fn cold_stamp_of(home: &crate::home::Home, cfg: &crate::config::Config) -> R
 pub fn config_stamp_of(home: &crate::home::Home, cfg: &crate::config::Config) -> Result<String> {
     let mut buf = stamped_settings(cfg)?;
     let (found, unreadable) = named_secrets(home, cfg);
-    // 給 agent 的 secret 不必套用：每個回合開始時才讀，由 daemon 自己加入比對清單
-    for (_, s) in found.iter().filter(|(n, _)| secrets::env_secret(n).is_none()) {
+    // 給 agent 的 secret 與連到遠端 uran 的私鑰不必套用：用到時才讀，由 daemon 自己加入比對清單
+    let live = |n: &str| secrets::env_secret(n).is_some() || secrets::host_key(n).is_some();
+    for (_, s) in found.iter().filter(|(n, _)| !live(n)) {
         buf.push(0);
         buf.extend_from_slice(crate::assets::sha256_hex(s.as_bytes()).as_bytes());
     }
@@ -8680,11 +8728,29 @@ mod bounds {
             "spawn_thread",
             json!({"agent": "dev", "text": "x", "target": "g/p!1"})
         ));
-        for op in ["claim_task", "transfer_task", "push", "usage_report", "stop_thread"] {
+        for args in [
+            json!({"agent": "vm/dev", "text": "x"}),
+            json!({"thread_id": "vm/0f8fad5b-d9cb-469f-a165-70867728950e"}),
+            json!({"approval_id": "vm/3", "approve": true}),
+        ] {
+            assert!(slow("message_thread", args.clone()), "{args}");
+        }
+        for op in [
+            "claim_task",
+            "transfer_task",
+            "push",
+            "usage_report",
+            "stop_thread",
+            "list_threads",
+            "list_agents",
+        ] {
             assert!(slow(op, json!({"id": 1})), "{op}");
         }
         for (op, args) in [
-            ("list_agents", json!({})),
+            (
+                "message_thread",
+                json!({"thread_id": "0f8fad5b-d9cb-469f-a165-70867728950e", "text": "a/b"}),
+            ),
             ("spawn_thread", json!({"agent": "dev", "text": "x"})),
             ("spawn_thread", json!({"agent": "dev", "text": "x", "target": null})),
             ("permit_poll", json!({})),

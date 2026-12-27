@@ -79,6 +79,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 - `share_files`：`{to, files, note?}` 複製 `files` (相對於自己的資料夾，1–20 個、共 20 MiB) 給 `to`；`note` ≤ 500 字元
     - 回傳 `id`、`path` (`/handoff/<id>/`)、`files` (檔名)、`expires_at`；7 天後刪除
     - 複製的是當下的內容，之後修改原檔不影響；對方唯讀
+    - `to` 為 `<主機>/<Agent>` 時送到[其他主機](hosts.md#交接檔案)，`path` 是那台的路徑
     - 不通知對方：把路徑寫在回報或訊息裡，或由對方呼叫 `list_handoffs`
     - 一個檔案不合規定就整次拒絕，並說明原因
         - 含登記過的秘密或 key 形狀：列出檔案、行號與類別，不顯示內容
@@ -135,7 +136,7 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
 
 指揮用的 tool (`spawn_thread`、`message_thread`、`stop_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只給開了[指揮](web/modes.md)的 Agent：沒開時 core 拒絕，miranda 的 `tools/list` 也不列 (問不到 core 時不列)。`report`、`set_title` 照列。
 
-- `spawn_thread`：`{agent, text?, quote?, title?, target?, model?, effort?}` 開一段 Thread (`title` 是給你看的短標題，1–60 字元；沒有時用 `text` 的第一行，沒有 `text` 時用原文的)，Agent 是自己、在 [`coordinates`](configuration.md#agents名稱) 內或 `coordinates = ["*"]`
+- `spawn_thread`：`{agent, text?, quote?, title?, target?, model?, effort?}` 開一段 Thread (`title` 是給你看的短標題，1–60 字元；沒有時用 `text` 的第一行，沒有 `text` 時用原文的)，Agent 是自己、在 [`coordinates`](configuration.md#agents名稱) 內或 `coordinates = ["*"]`；其他主機的寫成 `<主機>/<Agent>` ([規則](hosts.md#指揮))
     - `text` 與 `quote` 至少一個，合計 64 KiB；回 `thread_id`、`task_id`、`quoted` (引用了哪幾則的開頭)
     - `quote`：把[使用者的原文](web/threads.md#轉給-thread-的原文)轉給 Thread，每則只寫開頭幾個字 (最多 8 則、各 200 字元)，內容由 core 複製
     - 開關：`modes` 含 `coordinate`

@@ -3,14 +3,15 @@
 // 頂列右側：狀態 (等待中、處理中、待核准、今天完成、今天失敗；窄螢幕併成一顆)、配額 (兩個圓餅圖)、通知、主題、使用者選單 (設定、系統、稽核紀錄)；下緣為請求進度條。
 // 窄螢幕 (≤ 720px)：導覽預設隱藏，☰ 開成蓋在內容上的抽屜，點連結、背景或 Esc 關閉。
 
+import { useHref, hostKey, HostScope, ONLY_HERE, useMerged, usePick, useRemotes, useHost, type HostName } from "../lib/hosts";
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { activeRequests, subscribeActivity } from "../api/client";
-import type { AgentView, AutoStatusView, PendingItem, QuotaView, ConfirmationView } from "../api/types";
-import { autoCounts, type Counts } from "../lib/board";
+import type { AgentView, AutoStatusView, Overview, PendingItem, QuotaView, ConfirmationView } from "../api/types";
+import { autoCounts, sumCounts, type Counts } from "../lib/board";
 import { DEFAULT_OPTIONS, liveQuota, loadLayout, quotaLabel, toneAt, type Options } from "../lib/dashboard";
 import { shortTime } from "../lib/format";
 import { GITLAB_QUERY } from "../lib/gitlab";
-import { href, navPage, type Page, type Route } from "../lib/router";
+import { navPage, type Page, type Route } from "../lib/router";
 import { compactLabel, sideApprovalsOpen, stateLabel, stateLink, TOP_STATES, type TopState } from "../lib/topbar";
 import { useAgentNotices, usePendingAlerts } from "../lib/notify";
 import { pageTitle, useDetail } from "../lib/pageTitle";
@@ -24,6 +25,8 @@ import { PAGE_FEATURE, useFeatures } from "../lib/features";
 import { trackVisualViewport, useCover, useNarrow } from "../lib/viewport";
 import { AgentLooks } from "./AgentAvatar";
 import { agentLook, type AgentLook } from "../lib/agentColor";
+import { HostBar, HostsDown } from "./HostBar";
+import { useFarFeature } from "./FeatureGate";
 import { Bell } from "./Bell";
 import { ConfirmPanel } from "./ConfirmPanel";
 import { closeConfirmations, Confirmations, countOpen, openConfirmations, useConfirmPanel } from "../lib/confirmations";
@@ -125,6 +128,7 @@ function Donut({ used, o }: { used: number; o: Pick<Options, "warn" | "bad"> }) 
 
 /** 頂列的配額：5h、7d 各一個圓餅圖，大小同旁邊的圖示按鈕，各自有 hover 提示 (quotaText 的對應行) */
 function Quota() {
+  const href = useHref();
   const q = useApi<QuotaView>("/api/quota", POLL).data;
   const nowS = Math.floor(Date.now() / 1000);
   const o = loadLayout().opts;
@@ -135,7 +139,8 @@ function Quota() {
     { key: "7d", w: liveQuota(q?.seven_day, nowS) },
   ];
   const lines = v.tip.split("\n");
-  const note = lines[lines.length - 1];
+  const host = useHost();
+  const note = `${lines[lines.length - 1]}${host === null ? "" : `\n${host} 的`}`;
   return (
     <>
       {wins.map(({ key, w }) =>
@@ -245,7 +250,8 @@ function ThemeMenu() {
   );
 }
 
-function UserMenu({ name, onLogout }: { name: string; onLogout: () => Promise<void> }) {
+function UserMenu({ name, host, onLogout }: { name: string; host: string | null; onLogout: () => Promise<void> }) {
+  const href = useHref();
   const [busy, setBusy] = useState(false);
   /** 有未儲存的修改時先確認：確認中的項數 */
   const [leaving, setLeaving] = useState<number | null>(null);
@@ -280,7 +286,7 @@ function UserMenu({ name, onLogout }: { name: string; onLogout: () => Promise<vo
           </div>
           <div className="menu-sep" role="separator" />
           {USER_PAGES.map((p) => (
-            <a key={p.page} role="menuitem" className="menu-item" href={href(p.to)} onClick={() => close()}>
+            <a key={p.page} role="menuitem" className="menu-item" href={href({ ...p.to, host })} onClick={() => close()}>
               <Icon name={p.icon} />
               {p.label}
             </a>
@@ -351,17 +357,22 @@ export function liveCounts(pending: number, waiting: number): string {
 }
 
 export function Shell({ route, user, onLogout, children }: { route: Route; user: string; onLogout: () => Promise<void>; children: ReactNode }) {
+  const href = useHref();
   const [collapsed, setCollapsed] = useState(loadNavCollapsed);
   const narrow = useNarrow();
   const cover = useCover();
   const [drawer, setDrawer] = useState(false);
   const { data } = useOverview();
-  const pending = data?.status.approvals_pending ?? 0;
+  // 頂列的數字含所有主機
+  const others = useRemotes<Overview>("/api/overview");
+  const pendingBy = new Map<string, number | null>([["", data?.status.approvals_pending ?? null], ...others.map((r) => [r.host ?? "", r.data?.status.approvals_pending ?? null] as const)]);
+  const pending = [...pendingBy.values()].reduce<number>((a, n) => a + (n ?? 0), 0);
   // 等待回答的權限詢問 (與鈴鐺同一個即時更新的 topic)
-  const waiting = useApi<PendingItem[]>("/api/pending", POLL).data?.find((p) => p.kind === "chat_permit")?.count ?? 0;
+  const waiting = (useMerged<PendingItem>("/api/pending", POLL).data ?? []).reduce((n, p) => n + (p.kind === "chat_permit" ? p.count : 0), 0);
   // 頂列的狀態：等待中、處理中、今天完成與失敗由 Auto 狀態 (與總覽同一個即時更新的 topic)
   const auto = useApi<AutoStatusView>("/api/auto", POLL).data;
-  const counts = useMemo(() => (auto ? autoCounts(auto, pending) : null), [auto, pending]);
+  const autos = useRemotes<AutoStatusView>("/api/auto");
+  const counts = useMemo(() => (auto ? sumCounts([auto, ...autos.flatMap((r) => r.data ?? [])].map((a) => autoCounts(a, 0)), pending) : null), [auto, autos, pending]);
   const page = navPage(route);
   // 「全部對話」只在清單頁亮起 (單一對話由下方的對話清單標出)
   const current = route.page === "chats" && route.id !== null ? null : page;
@@ -371,7 +382,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
   const looks = useAgentLooks();
   const pageName = PAGE_NAMES[route.page] ?? "";
   const detail = useDetail();
-  usePendingAlerts(data ? pending : null, pageTitle(detail, pageName), waiting);
+  usePendingAlerts(pendingBy, pageTitle(detail, pageName), waiting);
   useAgentNotices(route);
   const name = clean(user);
   // 換頁、變寬時關閉抽屜
@@ -399,16 +410,25 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
   };
   // 窄螢幕不用收合 (抽屜一律顯示名稱)
   const folded = collapsed && !narrow;
+  // 選了一台主機時，各台分開的頁也開那一台的
+  const [pick] = usePick();
+  const pickHost = pick === "" || pick === ONLY_HERE ? null : pick;
+  const farFeature = useFarFeature();
+  /** 功能這台關著時，在開著它的主機；都關著時為 undefined */
+  const shownOn = (p: Page): HostName | undefined => {
+    const f = PAGE_FEATURE[p];
+    return f === undefined || features.on(f) ? pickHost : (farFeature(f) ?? undefined);
+  };
   const link = (item: NavItem) => (
-    <a key={item.page} href={href(item.to)} className={current === item.page ? "on" : undefined} aria-current={current === item.page ? "page" : undefined} aria-label={folded ? item.label : undefined} title={folded ? item.label : undefined} onClick={() => setDrawer(false)}>
+    <a key={item.page} href={href({ ...item.to, host: shownOn(item.page) ?? null })} className={current === item.page ? "on" : undefined} aria-current={current === item.page ? "page" : undefined} aria-label={folded ? item.label : undefined} title={folded ? item.label : undefined} onClick={() => setDrawer(false)}>
       <Icon name={item.icon} size={folded ? 18 : 16} />
       <span className="nav-label">{item.label}</span>
     </a>
   );
   const chatId = route.page === "chats" ? route.id : null;
   // 待確認的側欄：各處 (對話清單、對話、核准) 共用這一份資料
-  const cf = useApi<ConfirmationView[]>("/api/confirmations", { ...POLL, keep: true });
-  const confirms = useMemo(() => ({ list: cf.data, error: cf.error, reload: cf.reload }), [cf.data, cf.error, cf.reload]);
+  const cf = useMerged<ConfirmationView>("/api/confirmations", { ...POLL, keep: true });
+  const confirms = useMemo(() => ({ list: cf.data, error: cf.error, reload: cf.reload, unread: cf.unread }), [cf.data, cf.error, cf.reload, cf.unread]);
   const cfOpen = useConfirmPanel().open;
   const cfCount = countOpen(cf.data);
   // 蓋滿畫面時：換頁就關閉 (同一段對話只收起右分割的不算：打開側欄時會收起它)
@@ -473,10 +493,12 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
           <span className="num">{num(cfCount)}</span>
         </button>
         <span className="hdr-vsep" aria-hidden="true" />
-        <Quota />
+        <HostScope host={pickHost}>
+          <Quota />
+        </HostScope>
         <Bell />
         <ThemeMenu />
-        <UserMenu name={name} onLogout={onLogout} />
+        <UserMenu name={name} host={pickHost} onLogout={onLogout} />
         <TopProgress />
         <span className="sr-only" aria-live="polite">
           {liveCounts(pending, waiting)}
@@ -484,14 +506,16 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
       </header>
       <Offline />
       <StaleBar />
+      <HostsDown route={route} />
       <div className={["wrap", folded ? "col" : "", narrow ? "drawer" : "", drawer ? "open" : "", cfOpen ? (cover ? "cf-over" : "cf-on") : ""].filter(Boolean).join(" ")}>
         <nav id="nav" className="nav" aria-label="主要" hidden={narrow && !drawer} inert={cover && !narrow && cfOpen}>
-          {NAV.filter(({ page: p }) => PAGE_FEATURE[p] === undefined || features.on(PAGE_FEATURE[p])).map(link)}
+          {NAV.filter(({ page: p }) => shownOn(p) !== undefined).map(link)}
           {!folded && <NavChats current={chatId} onPick={() => setDrawer(false)} />}
         </nav>
         {!narrow && !folded && <Splitter store={navWidth} name="--nav-w" grow={1} room={navRoom} label="導覽的寬度" controls="nav" className="nav-sep" />}
         {narrow && drawer && <button type="button" className="nav-back" aria-label="關閉導覽" tabIndex={-1} onClick={() => setDrawer(false)} />}
         <main id="main" className="main" tabIndex={-1} inert={cover && cfOpen} aria-label={pageName || "主要內容"}>
+          <HostBar route={route} />
           {children}
         </main>
         {cfOpen && !cover && <Splitter store={confirmWidth} name="--cf-w" grow={-1} room={confirmRoom} label="待確認的寬度" className="cf-sep" />}
@@ -505,6 +529,6 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
 
 /** Agent 頭像的設定 (/api/agents；名稱 → 設定) */
 function useAgentLooks(): ReadonlyMap<string, AgentLook> {
-  const list = useApi<AgentView[]>("/api/agents", { ...POLL, keep: true }).data;
-  return useMemo(() => new Map((list ?? []).map((a) => [a.name, agentLook(a)] as const)), [list]);
+  const list = useMerged<AgentView>("/api/agents", { ...POLL, keep: true }).data;
+  return useMemo(() => new Map((list ?? []).map((a) => [hostKey(a.host, a.name), agentLook(a)] as const)), [list]);
 }

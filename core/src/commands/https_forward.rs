@@ -113,6 +113,11 @@ fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// 正在監聽的 port；沒有 HTTPS 轉送或還沒準備好時為 `None`
+pub(super) fn listening() -> Option<u16> {
+    STATE.lock().unwrap_or_else(|e| e.into_inner()).port
+}
+
 /// 這個名稱還不能連線的原因；可以連線時為 `None`
 pub(super) fn pending(name: &str) -> Option<String> {
     let s = state();

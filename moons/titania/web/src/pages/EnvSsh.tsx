@@ -1,7 +1,8 @@
 // 環境頁的「SSH 登入」：列出 key、加入主機 (填主機 → 核對指紋 → 把公鑰加到主機)、移除。私鑰不經瀏覽器。
 
+import { KeysThere, useReadOnly, useHostApi } from "../lib/hosts";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { api, ApiError } from "../api/client";
+import { ApiError } from "../api/client";
 import type { EnvironmentView, SshAdded, SshKeyView, SshScanned } from "../api/types";
 import { Btn, Confirm, CopyButton, Dialog, Field, InfoTip, InlineError, MessageBar, RiskNote, Txt } from "../components/ui";
 import { NAME_MAX, NAME_RULE } from "../lib/fields";
@@ -27,6 +28,7 @@ type Step = { at: "host" } | { at: "check"; scan: SshScanned } | { at: "done"; a
 const STEP_TITLE = { host: "1/3 填寫主機", check: "2/3 核對主機指紋", done: "3/3 把公鑰加到主機" } as const;
 
 function AddDialog({ env, firstKey, onClose, onAdded }: { env: EnvironmentView; firstKey: boolean; onClose: () => void; onAdded: () => void }) {
+  const api = useHostApi();
   const [form, setForm] = useState<SshForm>(EMPTY_SSH);
   const [errors, setErrors] = useState<Partial<Record<keyof SshForm, string>>>({});
   const [error, setError] = useState<string | null>(null);
@@ -187,7 +189,6 @@ function AddDialog({ env, firstKey, onClose, onAdded }: { env: EnvironmentView; 
 /** 在主機上查指紋的指令 */
 const KEY_FILE: Record<string, string> = { "ssh-ed25519": "ed25519", "ssh-rsa": "rsa" };
 
-
 function HostCommand({ kind }: { kind: string }) {
   const cmd = `ssh-keygen -lf /etc/ssh/ssh_host_${KEY_FILE[kind] ?? "ecdsa"}_key.pub`;
   return (
@@ -202,10 +203,12 @@ function HostCommand({ kind }: { kind: string }) {
 
 /** `firstKey`：所有環境都還沒有 key */
 export function EnvSsh({ env, firstKey, onReload }: { env: EnvironmentView; firstKey: boolean; onReload: () => void }) {
+  const api = useHostApi();
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<SshKeyView | null>(null);
   const [showing, setShowing] = useState<SshKeyView | null>(null);
   const act = useAction();
+  const locked = useReadOnly();
   const remove = (k: SshKeyView) =>
     void act
       .run(() => api("/api/environments/ssh/remove", { method: "POST", body: { name: k.name } }), `已移除 ${clean(k.name)}`)
@@ -214,9 +217,9 @@ export function EnvSsh({ env, firstKey, onReload }: { env: EnvironmentView; firs
     <section id="env-sec-ssh" tabIndex={-1} className="dsec" aria-label="SSH 登入">
       <div className="env-ssh-h">
         <h2 className="ag-h">
-          SSH 登入 <InfoTip id="env-ssh-help" text={HELP} label="SSH 登入的說明" />
+          SSH 登入 <InfoTip id="env-ssh-help" text={HELP} label="SSH 登入的說明" /> <KeysThere />
         </h2>
-        <Btn onClick={() => setAdding(true)} disabled={act.busy}>
+        <Btn onClick={() => setAdding(true)} disabled={act.busy || locked}>
           加入主機
         </Btn>
       </div>
@@ -251,7 +254,7 @@ export function EnvSsh({ env, firstKey, onReload }: { env: EnvironmentView; firs
                         公鑰
                       </Btn>
                     )}
-                    <Btn className="sm danger" aria-label={`移除 ${clean(k.name)}`} disabled={act.busy} onClick={() => setRemoving(k)}>
+                    <Btn className="sm danger" aria-label={`移除 ${clean(k.name)}`} disabled={act.busy || locked} onClick={() => setRemoving(k)}>
                       移除
                     </Btn>
                   </td>

@@ -586,6 +586,9 @@ pub struct RestartView {
     /// WebUI 的登入方式改變 (開關、網址、帳號或密碼)：要重新登入
     pub web: bool,
     pub last: Option<RestartLast>,
+    /// 這台的設定跟著哪一台 (名稱；沒有取名時為空字串)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follows: Option<String>,
 }
 
 /// agent 的一個程序 (指令已遮蔽秘密、清除控制字元、截斷)

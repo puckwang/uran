@@ -6,13 +6,31 @@ import type { ChatView, FlowDef, FlowRunDetail } from "../src/api/types";
 import { flowsWaiting, withRuns } from "../src/components/NavChats";
 import type { ChatGroup } from "../src/lib/chat";
 import { noticeLines } from "../src/lib/chat";
-import { addNode, bounds, cardNodes, checkBody, checkFlow, checkLabel, commandOf, connect, cut, defBody, END, endAt, flowChoices, flowCommand, hit, lastResult, lines, MAX_DO, MAX_EDGES, MAX_LABEL, MAX_NODES, MAX_OUTCOMES, MAX_POS, MAX_RUNS, MAX_SEATS, MAX_TEXT, needsYou, NODE_H, NODE_W, patchNode, removeNode, snap, summary, template, TEMPLATES, waiting, walked } from "../src/lib/flows";
+import { addNode, bounds, cardNodes, checkBody, checkFlow, checkLabel, commandOf, connect, cut, defBody, END, endAt, flowChoices, flowCommand, hit, lastResult, lines, MAX_DO, MAX_EDGES, MAX_LABEL, MAX_NODES, MAX_OUTCOMES, MAX_POS, MAX_RUNS, MAX_SEATS, MAX_TEXT, needsYou, NODE_H, NODE_W, patchNode, removeNode, snap, seatError, stepState, summary, template, TEMPLATES, waiting, walked } from "../src/lib/flows";
 import { errorText, noticeText } from "../src/lib/coreText";
 
 const AGENTS = ["main", "dev", "qa", "ops"];
 const std = () => template("standard", AGENTS);
 /** 範本之外要自己寫「要做的事」 */
 const filled = (d: FlowDef): FlowDef => ({ ...d, nodes: d.nodes.map((n) => ({ ...n, text: n.text || "x" })) });
+
+describe("其他主機的步驟", () => {
+  it("失敗的原因帶主機的名稱；這台的 Agent 照原樣", () => {
+    const e = (agent: string, error: string | null) => seatError({ agent, error });
+    expect(e("vm/dev", "vm: it ended without a result")).toBe("vm：沒有交出結果就結束了");
+    expect(e("vm/dev", "vm: something new")).toBe("vm：something new");
+    expect(e("vm/dev", "it ended without a result")).toBe("沒有交出結果就結束了");
+    expect(e("dev", "vm: x")).toBe("vm: x");
+    expect(e("dev", null)).toBeNull();
+  });
+  it("連不上時不顯示成進行中；等你回答的優先", () => {
+    const seat = { agent: "vm/dev", chat: null, chat_state: "running", done: false, outcome: null, text: "", cut: false, error: null, host: "vm" };
+    const step = (seats: object[]) => stepState({ node: "a", name: "a", nth: 1, state: "run", outcome: null, note: "", from: [], seats: seats as never, started_ms: 0, ended_ms: null }).label;
+    expect(step([seat])).toBe("進行中");
+    expect(step([seat, { ...seat, off: true }])).toBe("等主機連上");
+    expect(step([{ ...seat, off: true }, { ...seat, chat_state: "waiting" }])).toBe("等你回答");
+  });
+});
 
 describe("流程的檢查", () => {
   it("上限同 proto", () => {
@@ -163,7 +181,7 @@ describe("執行", () => {
       expect(errorText(e), e).toMatch(/[一-龥]/);
     }
     expect(core).toContain("already has a result, so its outcomes cannot change until it is over");
-    for (const e of ["there are already 100 flows; remove some first", "there are already 50 runs going; stop some first", "flow 3 does not exist", "run 3 does not exist", 'step "a": agent dev does not exist', 'step "a" is still going, so it cannot be removed or change hands between you and an agent', 'step "a" already has a result, so its outcomes cannot change until it is over']) expect(errorText(e), e).toMatch(/[一-龥]/);
+    for (const e of ["there are already 100 flows; remove some first", "there are already 50 runs going; stop some first", "flow 3 does not exist", "run 3 does not exist", 'step "a": agent dev does not exist', 'step "a": host vm does not exist', "host vm was removed or replaced", "that computer has no agent dev, or does not let your flows use it; its user can allow it there: uran host direct mac --agent <agent>", 'step "a" is still going, so it cannot be removed or change hands between you and an agent', 'step "a" already has a result, so its outcomes cannot change until it is over']) expect(errorText(e), e).toMatch(/[一-龥]/);
   });
 });
 

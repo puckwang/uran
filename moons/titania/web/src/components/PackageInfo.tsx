@@ -1,7 +1,8 @@
 // 套件資料：授權、下載數、star、原始碼、漏洞 (lib/packageInfo)。決定要不要允許套件時顯示。
 
+import { useHostApi } from "../lib/hosts";
 import { useCallback, useEffect, useState } from "react";
-import { api, ApiError } from "../api/client";
+import { ApiError } from "../api/client";
 import type { PackageInfo as Info } from "../api/types";
 import { Warnings } from "./ApprovalSummary";
 import { errorText } from "../lib/coreText";
@@ -23,6 +24,7 @@ export function PackageInfo({ eco, name }: { eco: string; name: string }) {
 }
 
 function Loaded({ eco, name }: { eco: string; name: string }) {
+  const api = useHostApi();
   const [state, setState] = useState<State>(null);
   const load = useCallback(() => {
     let gone = false;

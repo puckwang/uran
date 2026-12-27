@@ -3,10 +3,11 @@
 // modes、thread_depth、approves、effort 只在使用者改過時才送 (省略時 core 保留原值)。
 
 import type { AgentDetail, AgentView, Conduct } from "../api/types";
+import { addedTargets, readTargets, type Scope, writeTargets } from "./coordinate";
 import type { Feature } from "./features";
 
 /** 指揮其他 Agent 的範圍：不行、勾選的、全部 */
-export type CoordScope = "none" | "picked" | "all";
+export type CoordScope = Scope;
 
 /** Thread 最多幾層 (core 的上限) */
 export const MAX_DEPTH = 3;
@@ -124,13 +125,10 @@ type Source = Pick<AgentDetail, "coordinates" | "modes" | "thread_depth" | "appr
 
 /** 伺服器的值 → 模式的狀態。沒有 `modes` 的舊版 core：coordinates 有值就是開著指揮，任務佇列關閉 (同遷移的規則) */
 export function modeState(d: Source): ModeState {
-  const all = d.coordinates.includes(ALL_AGENTS);
-  const picked = d.coordinates.filter((n) => n !== ALL_AGENTS);
   return {
     coordinate: d.modes ? d.modes.includes("coordinate") : d.coordinates.length > 0,
     tasks: d.modes ? d.modes.includes("tasks") : false,
-    scope: all ? "all" : picked.length > 0 ? "picked" : "none",
-    picked,
+    ...readTargets(d.coordinates),
     depth: Math.min(MAX_DEPTH, Math.max(1, d.thread_depth ?? 1)),
     parallel: d.parallel ?? 1,
     approves: d.approves ?? DEFAULT_APPROVES,
@@ -138,10 +136,9 @@ export function modeState(d: Source): ModeState {
   };
 }
 
-/** 要存的 `coordinates`：全部為 `["*"]`，勾選的為清單，不行為空 */
+/** 要存的 `coordinates`：全部為 `*` (加上勾選的其他主機的)，勾選的為清單，不行為空 */
 export function coordinatesOf(s: ModeState): string[] {
-  if (s.scope === "all") return [ALL_AGENTS];
-  return s.scope === "picked" ? [...s.picked].sort() : [];
+  return writeTargets(s.scope, s.picked);
 }
 
 export function modesOf(s: ModeState): string[] {
@@ -174,13 +171,10 @@ export function loosening(before: ModeState, after: ModeState): string[] {
   if (after.coordinate && !before.coordinate) out.push("開啟指揮");
   if (after.tasks && !before.tasks) out.push("開啟任務佇列");
   if (after.coordinate) {
-    const had = before.coordinate ? before.scope : "none";
-    if (after.scope === "all" && had !== "all") out.push("指揮全部 Agent");
-    if (after.scope === "picked") {
-      const old = had === "all" ? null : had === "picked" ? before.picked : [];
-      const added = old === null ? [] : after.picked.filter((n) => !old.includes(n));
-      if (added.length > 0) out.push(`可指揮 ${added.join("、")}`);
-    }
+    const added = addedTargets(before.coordinate ? coordinatesOf(before) : [], coordinatesOf(after));
+    if (added.includes(ALL_AGENTS)) out.push("指揮全部 Agent");
+    const names = added.filter((n) => n !== ALL_AGENTS);
+    if (names.length > 0) out.push(`可指揮 ${names.join("、")}`);
     const oldDepth = before.coordinate ? before.depth : 1;
     if (after.depth > oldDepth) out.push(`Thread 最多 ${after.depth} 層`);
   }
@@ -230,7 +224,8 @@ export const LOOSEN_FACTS = [
 
 /** 表上「指揮」欄的摘要：`reviewer／2 層`、`只有自己／1 層`、`全部／1 層` */
 export function coordinateSummary(s: ModeState): string {
-  const who = s.scope === "all" ? "全部" : s.scope === "picked" && s.picked.length > 0 ? [...s.picked].sort().join("、") : "只有自己";
+  const names = coordinatesOf(s).map((n) => (n === ALL_AGENTS ? "全部" : n));
+  const who = names.length > 0 ? names.join("、") : "只有自己";
   return `${who}／${s.depth} 層`;
 }
 

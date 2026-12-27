@@ -193,6 +193,16 @@ fn open_new_private(path: &Path) -> std::io::Result<std::fs::File> {
     opts.open(path)
 }
 
+/// 寫入開啟一般檔案，沒有時建立 (0600)；不跟隨 symlink (檢查同 [`open_nofollow`])
+pub fn open_write_private(path: &Path) -> Result<std::fs::File> {
+    match open_new_private(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            open_checked(path, std::fs::OpenOptions::new().write(true))
+        }
+        r => r.map_err(|e| Error::io(path.display(), e)),
+    }
+}
+
 /// 唯讀開啟一般檔案，不跟隨 symlink：開啟前 `lstat` 必須是一般檔案，開啟後的檔案 (dev、inode) 必須是同一個
 /// (期間被換成 symlink 時拒絕)
 pub fn open_nofollow(path: &Path) -> Result<std::fs::File> {

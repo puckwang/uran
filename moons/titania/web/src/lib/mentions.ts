@@ -1,7 +1,8 @@
 // 對話文字中提到的 Thread (docs/web/threads.md「對話頁」)：以已知的 Thread 比對標題與 id，不猜沒有把握的。純函式。
 
 import type { ChatView } from "../api/types";
-import { href } from "./router";
+import { hostKey, type OnHost } from "./hostScope";
+import { chatRoute, href as localLink, type Route } from "./router";
 import { clean } from "./text";
 
 export interface MentionTarget {
@@ -26,7 +27,7 @@ export const NO_MENTIONS: Mentions = { re: null, byTitle: new Map(), ids: [] };
 const MIN_WIDTH = 10;
 const PAIRS: Readonly<Record<string, string>> = { "「": "」", "『": "』", "“": "”", '"': '"' };
 /** 完整的 id，或開頭 8 碼 (像 git 的短 SHA)；前後不接英數、`-`、`/` (網址、路徑、較長的 SHA) */
-const ID = "(?<![\\w/-])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![\\w/-])|(?<![\\w/-])[0-9a-f]{8}(?![\\w/-])";
+const ID = "(?<![\\w/-])(?:[a-z][a-z0-9-]{0,31}/)?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![\\w/-])|(?<![\\w/-])[0-9a-f]{8}(?![\\w/-])";
 
 const width = (s: string) => [...s].reduce((n, c) => n + (c.codePointAt(0)! >= 0x1100 ? 2 : 1), 0);
 /** 夠明確，不必加引號：夠長，而且不是單一個英文字 (`refactoring`、`feature-x`) */
@@ -34,7 +35,7 @@ const distinct = (title: string) => width(title) >= MIN_WIDTH && !/^[\w.-]+$/.te
 const escape = (s: string) => s.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
 
 /** main：在這段主對話的右分割開啟；null 時開成整頁。self：這段對話自己，不算提到 */
-export function mentionsOf(threads: readonly Pick<ChatView, "id" | "title">[], main: string | null, self: string): Mentions {
+export function mentionsOf(threads: readonly OnHost<Pick<ChatView, "id" | "title">>[], main: string | null, self: string, href: (route: Route) => string = localLink): Mentions {
   const ids: { id: string; target: MentionTarget }[] = [];
   const byTitle = new Map<string, MentionTarget | null>();
   for (const t of threads) {
@@ -43,8 +44,10 @@ export function mentionsOf(threads: readonly Pick<ChatView, "id" | "title">[], m
       if (title !== "") byTitle.set(title, null);
       continue;
     }
-    const target = { title, href: href(main === null ? { page: "chats", id: t.id } : { page: "chats", id: main, side: t.id }) };
+    const target = { title, href: href(main === null ? chatRoute(t) : { page: "chats", id: main, side: hostKey(t.host, t.id) }) };
     ids.push({ id: t.id.toLowerCase(), target });
+    // 其他主機的也寫成 `<主機>/<id>`
+    if (t.host !== undefined) ids.push({ id: hostKey(t.host, t.id).toLowerCase(), target });
     // 標題相同的看不出是哪一段：只認 id
     if (title !== "") byTitle.set(title, byTitle.has(title) ? null : target);
   }

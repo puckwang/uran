@@ -842,7 +842,12 @@ mod tests {
         }
 
         fn call_as(&self, agent: &str, session: &str, source: Option<&str>, a: Value) -> Result<Value> {
-            let from = Origin { agent, session, source };
+            let from = Origin {
+                agent,
+                session,
+                source,
+                host: None,
+            };
             tool(&open(&self.f), &self.f.ctx.home, &self.f.cfg, &from, a)
         }
 

@@ -5,18 +5,20 @@
 //! 主機跟著讀就會讀到 `~/.ssh` 等檔案；在容器內最多讀到它原本就讀得到的。
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::agent;
 use super::daemon::ContainerExec;
+use super::{agent, host_agents};
+use crate::agents::host_agent;
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::home::{self, Home};
-use crate::sanitize;
 use crate::tasks::Store;
 use crate::time;
+use crate::{hosts, sanitize};
 
 /// 容器內的掛載點
 pub const MOUNT: &str = "/handoff";
@@ -28,7 +30,15 @@ const MAX_BYTES: usize = 20 * 1024 * 1024;
 const MAX_PATH: usize = 1024;
 const MAX_NAME: usize = 200;
 /// 開始讀下一個檔案的期限：加上一次讀取的上限 (60 秒)，仍短於 miranda 等待的 130 秒 (不會已回報逾時卻交接了)
-const READ_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
+const READ_WITHIN: Duration = Duration::from_secs(60);
+/// 送到其他主機的期限 (從開始讀檔算起)，同樣短於 130 秒
+const SEND_WITHIN: Duration = Duration::from_secs(125);
+/// 其他主機送來、還沒收完的 (資料目錄內，不掛進容器)
+const INCOMING: &str = "state/incoming";
+/// 每台主機同時最多幾筆還沒收完的
+const MAX_INCOMING: usize = 16;
+/// 這麼久沒有收到下一段的當作中斷；長於 [`SEND_WITHIN`]
+const INCOMING_IDLE: Duration = Duration::from_secs(300);
 /// `note` 的長度 (字元)
 const MAX_NOTE: usize = 500;
 
@@ -78,17 +88,23 @@ pub struct From<'a> {
 
 /// 這個 Agent 可以交接 (可以交給別人，或有人可以交給它)：miranda 才列這兩個 tool
 pub fn available(cfg: &Config, agent: &str) -> bool {
-    cfg.agents.get(agent).is_some_and(|a| !a.handoff_to.is_empty()) || !senders(cfg, agent).is_empty()
+    cfg.agents.get(agent).is_some_and(|a| !a.handoff_to.is_empty())
+        || cfg.agents.keys().any(|n| permitted(cfg, n, agent))
+        || hosts::names(cfg).any(|h| host_agents::may_hand(cfg, h, agent))
+        // 沒有取名的電腦
+        || (cfg.host_access.enabled && host_agents::may_hand(cfg, host_agents::UNNAMED, agent))
 }
 
+/// 兩邊其中一個可以在其他主機 (`<主機>/<Agent>`)：交出的在那台檢查，收的這台依 [`host_agents::may_hand`]
 fn permitted(cfg: &Config, from: &str, to: &str) -> bool {
-    cfg.agents.contains_key(to) && cfg.agents.get(from).is_some_and(|a| a.may_hand_to(from, to))
-}
-
-/// 可以交給 `to` 的 Agent
-fn senders<'a>(cfg: &'a Config, to: &str) -> Vec<&'a str> {
-    let names = cfg.agents.keys().map(String::as_str);
-    names.filter(|n| permitted(cfg, n, to)).collect()
+    if let Some((host, _)) = host_agent(from) {
+        return host_agents::may_hand(cfg, host, to);
+    }
+    let exists = match host_agent(to) {
+        Some((host, _)) => hosts::peer_of(cfg, host).is_some(),
+        None => cfg.agents.contains_key(to),
+    };
+    exists && cfg.agents.get(from).is_some_and(|a| a.may_hand_to(from, to))
 }
 
 /// 處理過不受信任任務的對話不能交接。session 不是執行中的 WebUI 回合時 (終端機、沒帶或亂填的 header)，
@@ -232,7 +248,12 @@ pub fn share(
     a: Value,
 ) -> Result<Value> {
     let a: ShareArgs = serde_json::from_value(a).map_err(|e| Error::new(format!("invalid arguments: {e}")))?;
-    let to = agent::parse_name(&a.to)?;
+    let there = host_agent(&a.to);
+    let to = if there.is_some() {
+        a.to.as_str()
+    } else {
+        agent::parse_name(&a.to)?
+    };
     let me = from.agent;
     let allowed = || {
         if !permitted(&config(), me, to) {
@@ -243,13 +264,13 @@ pub fn share(
         trusted(store, me, from.session)
     };
     allowed()?;
+    if let Some((host, _)) = there {
+        host_agents::reachable(home, &config(), host)?;
+    }
     if a.files.is_empty() || a.files.len() > MAX_FILES {
         return Err(Error::new(format!("files must list 1 to {MAX_FILES} paths")));
     }
-    let note: String = a.note.chars().filter(|c| !sanitize::is_unsafe(*c)).collect();
-    if note.chars().count() > MAX_NOTE {
-        return Err(Error::new(format!("note is longer than {MAX_NOTE} characters")));
-    }
+    let note = clean_note(&a.note)?;
     if sanitize::leaks_secret(&note, secrets) {
         return Err(Error::new("note contains a secret; nothing was shared"));
     }
@@ -259,15 +280,10 @@ pub fn share(
         if sanitize::leaks_secret(f, secrets) {
             return Err(Error::new("a file path contains a secret; nothing was shared"));
         }
-        if names.iter().any(|n| fold(n) == fold(name)) {
-            return Err(Error::new(format!(
-                "two files are named {name:?}; rename one or share them separately"
-            )));
-        }
-        names.push(name.to_string());
+        add_name(&mut names, name)?;
     }
     let (mut bodies, mut room, mut found) = (Vec::new(), MAX_BYTES, Vec::new());
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     for f in &a.files {
         if started.elapsed() > READ_WITHIN {
             return Err(Error::new("reading the files took too long; nothing was shared"));
@@ -283,20 +299,77 @@ pub fn share(
             found.join("; ")
         )));
     }
-    let bytes = (MAX_BYTES - room) as u64;
-    let id = store.handoff_begin(me, to, &note, &names, bytes)?;
+    let mut out = match there {
+        Some((host, agent)) => {
+            allowed()?;
+            audit(home, me, to, None, &names, &bodies)?;
+            let sent = Sent {
+                id: super::chat::new_uuid()?,
+                to: agent.into(),
+                note,
+                files: names.iter().zip(&bodies).map(|(n, b)| SentFile::of(n, b)).collect(),
+            };
+            host_agents::hand_over(
+                home,
+                &config(),
+                me,
+                host,
+                &sent,
+                &bodies.concat(),
+                started + SEND_WITHIN,
+            )?
+        }
+        None => place(store, home, me, to, &note, &names, &bodies, &allowed)?,
+    };
+    out["to"] = json!(to);
+    out["note"] = json!(format!(
+        "{to} is not notified: give it this path, or it can call list_handoffs. This is a copy; later changes to your files are not shared."
+    ));
+    Ok(out)
+}
+
+fn clean_note(note: &str) -> Result<String> {
+    let note: String = note.chars().filter(|c| !sanitize::is_unsafe(*c)).collect();
+    if note.chars().count() > MAX_NOTE {
+        return Err(Error::new(format!("note is longer than {MAX_NOTE} characters")));
+    }
+    Ok(note)
+}
+
+fn add_name(names: &mut Vec<String>, name: &str) -> Result<()> {
+    if names.iter().any(|n| fold(n) == fold(name)) {
+        return Err(Error::new(format!(
+            "two files are named {name:?}; rename one or share them separately"
+        )));
+    }
+    names.push(name.to_string());
+    Ok(())
+}
+
+/// 把檔案放到這台電腦的 `/handoff`，讓 `to` 看得到
+#[allow(clippy::too_many_arguments)]
+fn place(
+    store: &Store,
+    home: &Home,
+    from: &str,
+    to: &str,
+    note: &str,
+    names: &[String],
+    bodies: &[Vec<u8>],
+    allowed: &dyn Fn() -> Result<()>,
+) -> Result<Value> {
+    let bytes = bodies.iter().map(Vec::len).sum::<usize>() as u64;
+    let id = store.handoff_begin(from, to, note, names, bytes)?;
     let dest = dir(home).join(id.to_string());
     // 讀檔可能要兩分鐘：登記之後再確認一次。刪除 Agent 是先存設定再刪登記，所以之後才刪的由 handoff_ready 發現
     let done = allowed()
-        .and_then(|()| audit(home, me, to, id, &names, &bodies))
-        .and_then(|()| write(&dest, &names, &bodies))
+        .and_then(|()| audit(home, from, to, Some(id), names, bodies))
+        .and_then(|()| write(&dest, names, bodies))
         .and_then(|()| store.handoff_ready(id));
     match done {
-        Ok(until) => Ok(
-            json!({"id": id, "to": to, "path": format!("{MOUNT}/{id}/"), "files": names,
-            "expires_at": time::rfc3339(until),
-            "note": format!("{to} is not notified: give it this path, or it can call list_handoffs. This is a copy; later changes to your files are not shared.")}),
-        ),
+        Ok(until) => {
+            Ok(json!({"id": id, "path": format!("{MOUNT}/{id}/"), "files": names, "expires_at": time::rfc3339(until)}))
+        }
         Err(e) => {
             let _ = crate::assets::remove_tree(&dest);
             let _ = store.handoff_drop(id);
@@ -305,8 +378,164 @@ pub fn share(
     }
 }
 
+// ---------------------------------------------------------------- 其他主機送來的
+
+/// 內容的一段 (base64)，寫到 `at`
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Part {
+    pub id: String,
+    pub to: String,
+    pub at: u64,
+    pub data: String,
+}
+
+/// 內容 (各檔案依序接在一起) 都送到之後：放到 `/handoff`
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sent {
+    pub id: String,
+    pub to: String,
+    pub note: String,
+    files: Vec<SentFile>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SentFile {
+    name: String,
+    bytes: u64,
+    sha256: String,
+}
+
+impl SentFile {
+    fn of(name: &str, body: &[u8]) -> Self {
+        Self {
+            name: name.into(),
+            bytes: body.len() as u64,
+            sha256: crate::assets::sha256_hex(body),
+        }
+    }
+}
+
+/// `peer` 送來的 `id` 暫存的地方：不同主機的不會相同
+fn incoming(home: &Home, peer: &str, id: &str) -> Result<PathBuf> {
+    uran_web_proto::chats::ChatId::parse(id).map_err(|_| Error::new("malformed id"))?;
+    Ok(home.path(INCOMING).join(format!("{}{id}", incoming_of(peer))))
+}
+
+/// `peer` 的暫存檔的開頭
+fn incoming_of(peer: &str) -> String {
+    format!("{}-", &crate::assets::sha256_hex(peer.as_bytes())[..16])
+}
+
+/// 收下一段。同一段寫幾次都一樣
+pub fn take_part(home: &Home, peer: &str, p: &Part) -> Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+    let data = crate::ssh::decode64(&p.data).ok_or_else(|| Error::new("malformed data"))?;
+    if p.at.saturating_add(data.len() as u64) > MAX_BYTES as u64 {
+        return Err(Error::new("the files are too large"));
+    }
+    let path = incoming(home, peer, &p.id)?;
+    let root = home.path(INCOMING);
+    home::ensure_private_dir(&root)?;
+    let io = |e| Error::io(path.display(), e);
+    if std::fs::symlink_metadata(&path).is_err() {
+        prune_incoming(home)?;
+        let mine = incoming_of(peer);
+        let n = std::fs::read_dir(&root)
+            .map_err(io)?
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(&mine))
+            .count();
+        if n >= MAX_INCOMING {
+            return Err(Error::new(
+                "too many files are being received; try again in a few minutes",
+            ));
+        }
+    }
+    let mut f = home::open_write_private(&path)?;
+    f.seek(SeekFrom::Start(p.at))
+        .and_then(|_| f.write_all(&data))
+        .map_err(io)
+}
+
+/// 內容收齊了：核對大小與雜湊，檔名與秘密照這台的再檢查一次 (那台不知道這台的秘密，也可能沒有檢查)
+pub fn take(
+    store: &Store,
+    home: &Home,
+    peer: &str,
+    from: &str,
+    s: &Sent,
+    secrets: &[String],
+    allowed: &dyn Fn() -> Result<()>,
+) -> Result<Value> {
+    let path = incoming(home, peer, &s.id)?;
+    let all = std::fs::read(&path);
+    let _ = std::fs::remove_file(&path);
+    if s.files.is_empty() || s.files.len() > MAX_FILES {
+        return Err(Error::new(format!("files must list 1 to {MAX_FILES} files")));
+    }
+    let note = clean_note(&s.note)?;
+    if sanitize::leaks_secret(&note, secrets) {
+        return Err(Error::new("note contains a secret; nothing was shared"));
+    }
+    let mut names = Vec::new();
+    for f in &s.files {
+        if sanitize::leaks_secret(&f.name, secrets) {
+            return Err(Error::new("a file name contains a secret; nothing was shared"));
+        }
+        if check_path(&f.name)? != f.name {
+            return Err(Error::new(format!("{:?} is not a file name", f.name)));
+        }
+        add_name(&mut names, &f.name)?;
+    }
+    let total = s.files.iter().fold(0u64, |n, f| n.saturating_add(f.bytes));
+    let all = match all {
+        Ok(b) => b,
+        Err(e) if total == 0 && e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(Error::io(path.display(), e)),
+    };
+    let broken = || Error::new("the files did not arrive complete; nothing was shared");
+    if all.len() as u64 != total {
+        return Err(broken());
+    }
+    let (mut rest, mut bodies, mut found) = (all.as_slice(), Vec::new(), Vec::new());
+    for f in &s.files {
+        let (body, next) = rest.split_at(f.bytes as usize);
+        if crate::assets::sha256_hex(body) != f.sha256 {
+            return Err(broken());
+        }
+        let spots = secret_spots(body, secrets);
+        found.extend(spots.into_iter().map(|x| format!("{:?} {x}", f.name)));
+        bodies.push(body.to_vec());
+        rest = next;
+    }
+    if !found.is_empty() {
+        return Err(Error::new(format!(
+            "nothing was shared: the files contain secrets: {}",
+            found.join("; ")
+        )));
+    }
+    place(store, home, from, &s.to, &note, &names, &bodies, allowed)
+}
+
+/// 沒有收完就中斷的
+fn prune_incoming(home: &Home) -> Result<()> {
+    let Ok(list) = std::fs::read_dir(home.path(INCOMING)) else {
+        return Ok(());
+    };
+    for e in list.flatten() {
+        let old = e.metadata().and_then(|m| m.modified());
+        if old.is_ok_and(|t| t.elapsed().is_ok_and(|d| d > INCOMING_IDLE)) {
+            std::fs::remove_file(e.path()).map_err(|x| Error::io(e.path().display(), x))?;
+        }
+    }
+    Ok(())
+}
+
 /// 先寫稽核，寫不進去就不交接；只記檔名、大小與雜湊，不記內容
-fn audit(home: &Home, from: &str, to: &str, id: i64, names: &[String], bodies: &[Vec<u8>]) -> Result<()> {
+fn audit(home: &Home, from: &str, to: &str, id: Option<i64>, names: &[String], bodies: &[Vec<u8>]) -> Result<()> {
     let files: Vec<Value> = names
         .iter()
         .zip(bodies)
@@ -343,7 +572,7 @@ fn write(dest: &Path, names: &[String], bodies: &[Vec<u8>]) -> Result<()> {
 pub fn list(store: &Store, cfg: &Config, agent: &str, session: &str) -> Result<Value> {
     trusted(store, agent, session)?;
     let list: Vec<Value> = store
-        .handoffs_for(agent, &senders(cfg, agent))?
+        .handoffs_for(agent, &|from| permitted(cfg, from, agent))?
         .into_iter()
         .map(|h| {
             json!({"id": h.id, "from": h.from, "note": h.note, "path": format!("{MOUNT}/{}/", h.id), "files": h.files,
@@ -357,6 +586,7 @@ pub fn list(store: &Store, cfg: &Config, agent: &str, session: &str) -> Result<V
 /// 刪除到期的、已收回許可的檔案，以及資料庫沒有的目錄 (刪除中斷、Agent 已刪除)；正在寫的在資料庫裡，不會刪到。
 /// 設定沒有的名稱不算收回：改名時資料庫與設定不是同時改
 pub fn prune(home: &Home, store: &Store, cfg: &Config, now: i64) -> Result<()> {
+    prune_incoming(home)?;
     let dir = dir(home);
     home::ensure_private_dir(&dir)?;
     // 先列目錄再查資料庫：之後才開始的交接不在清單內
@@ -366,7 +596,8 @@ pub fn prune(home: &Home, store: &Store, cfg: &Config, now: i64) -> Result<()> {
         .collect::<Result<_>>()?;
     let keep: Vec<String> = store
         .handoffs_prune(now, |from, to| {
-            cfg.agents.contains_key(from) && cfg.agents.contains_key(to) && !permitted(cfg, from, to)
+            let known = |n: &str| host_agent(n).is_some() || cfg.agents.contains_key(n);
+            known(from) && known(to) && !permitted(cfg, from, to)
         })?
         .iter()
         .map(i64::to_string)

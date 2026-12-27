@@ -233,6 +233,7 @@ pub fn rename_environment(ctx: &Context, cfg: &mut Config, store: &Store, old: &
 /// 失敗只警告：那些對話不能接續，要開新對話
 pub fn finish_rename(home: &crate::home::Home, store: &Store, old: &str, new: &str) {
     super::env_secrets::remove_files(home, old);
+    super::host_follow::renamed(home, super::host_follow::Renamed::Environment, old, new);
     if let Err(e) = store.chats_rename_environment(old, new) {
         eprintln!(
             "[uran] warning: the chats of {old} still name it, so they cannot be continued: {}",

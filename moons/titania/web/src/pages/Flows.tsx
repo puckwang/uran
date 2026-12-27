@@ -1,7 +1,8 @@
 // 流程頁 (#/flows，docs/web/flows.md)：左側是流程與最近的執行，右側是畫布 (修改流程，或看一次執行)。
 
+import { farOptions } from "../lib/coordinate";
+import { useGo, useHostApi, useHref, useRemotes } from "../lib/hosts";
 import { useEffect, useRef, useState } from "react";
-import { api } from "../api/client";
 import type { AgentView, FlowDef, FlowList, FlowRunDetail, FlowVersion, FlowView } from "../api/types";
 import { AddDialog, type Errors } from "../components/AddDialog";
 import { FlowCanvas, FlowThumb, type Picked } from "../components/FlowCanvas";
@@ -13,7 +14,7 @@ import { Btn, Cmd, CmdBar, Confirm, Dot, Field, FormSkeleton, LoadFailed, Messag
 import { addNode, checkBody, checkFlow, checkLabel, connect, defBody, lastStep, MAX_NODES, MAX_TEXT, needsYou, runState, template, TEMPLATES, waiting, type Template } from "../lib/flows";
 import { shortTime } from "../lib/format";
 import { flowPanelWidth } from "../lib/prefs";
-import { go, href, type FlowOpen } from "../lib/router";
+import { type FlowOpen } from "../lib/router";
 import { clean } from "../lib/text";
 import { discardUnsaved, useUnsaved } from "../lib/unsaved";
 import { useAction, useApi } from "../lib/useApi";
@@ -25,9 +26,13 @@ const panelRoom = (work: HTMLElement) => Math.floor(work.clientWidth / 2);
 const PanelSplitter = () => <Splitter store={flowPanelWidth} name="--fl-panel-w" grow={-1} room={panelRoom} label="面板的寬度" />;
 
 export function Flows({ open }: { open: FlowOpen | null }) {
+  const href = useHref();
+  const go = useGo();
   const list = useApi<FlowList>("/api/flows", { ...POLL, keep: true });
   const agents = useApi<AgentView[]>("/api/agents", POLL).data;
-  const names = (agents ?? []).map((a) => a.name);
+  const far = farOptions(useRemotes<AgentView[]>("/api/agents"));
+  const own = (agents ?? []).map((a) => a.name);
+  const names = [...own, ...far];
   const narrow = useNarrow();
   const same = (o: FlowOpen) => open !== null && open.kind === o.kind && ("id" in open ? open.id : 0) === ("id" in o ? o.id : 0);
   const now = Date.now();
@@ -75,7 +80,7 @@ export function Flows({ open }: { open: FlowOpen | null }) {
             ))}
           </nav>
         )}
-        {open?.kind === "new" && <NewFlow agents={agents === null ? null : names} onSaved={list.reload} />}
+        {open?.kind === "new" && <NewFlow agents={agents === null ? null : own} far={far} onSaved={list.reload} />}
         {open?.kind === "flow" && <Saved key={open.id} id={open.id} agents={names} onChanged={list.reload} />}
         {open?.kind === "run" && <Run key={open.id} id={open.id} agents={names} />}
       </div>
@@ -85,7 +90,8 @@ export function Flows({ open }: { open: FlowOpen | null }) {
 
 // ---------------------------------------------------------------- 新增與修改
 
-function NewFlow({ agents, onSaved }: { /** null：還沒讀到 */ agents: string[] | null; onSaved: () => void }) {
+function NewFlow({ agents, far, onSaved }: { /** null：還沒讀到；範本只用這台的 */ agents: string[] | null; far: string[]; onSaved: () => void }) {
+  const href = useHref();
   const [from, setFrom] = useState<Template | null>(null);
   if (from === null || agents === null) {
     return (
@@ -120,7 +126,7 @@ function NewFlow({ agents, onSaved }: { /** null：還沒讀到 */ agents: strin
     );
   }
   const def = template(from, agents);
-  return <Editor from={{ id: null, rev: null, name: from === "blank" ? "" : TEMPLATES.find((t) => t.key === from)!.name, def }} agents={agents} onSaved={onSaved} />;
+  return <Editor from={{ id: null, rev: null, name: from === "blank" ? "" : TEMPLATES.find((t) => t.key === from)!.name, def }} agents={[...agents, ...far]} onSaved={onSaved} />;
 }
 
 function Saved({ id, agents, onChanged }: { id: number; agents: string[]; onChanged: () => void }) {
@@ -137,6 +143,8 @@ interface Source {
 }
 
 function Editor({ from, agents, onSaved }: { from: Source; agents: string[]; onSaved: () => void }) {
+  const api = useHostApi();
+  const go = useGo();
   const act = useAction();
   // 存起來的內容 (每次儲存後更新)
   const [first, setFirst] = useState(from);
@@ -291,6 +299,8 @@ function Workbench({ def, onChange, agents, settings, locked, problem, title, co
 }
 
 function StartDialog({ id, name, onClose }: { id: number; name: string; onClose: () => void }) {
+  const api = useHostApi();
+  const go = useGo();
   const [text, setText] = useState("");
   const [errors, setErrors] = useState<Errors>({});
   return (
@@ -319,6 +329,7 @@ function StartDialog({ id, name, onClose }: { id: number; name: string; onClose:
 // ---------------------------------------------------------------- 執行
 
 function Run({ id, agents }: { id: number; agents: string[] }) {
+  const api = useHostApi();
   const { data, error, reload } = useApi<FlowRunDetail>(`/api/flows/run?id=${id}`, POLL);
   const act = useAction();
   const [picked, setPicked] = useState<Picked>(null);

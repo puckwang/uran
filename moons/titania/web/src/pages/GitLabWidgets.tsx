@@ -1,12 +1,13 @@
 // 總覽的「我的 GitLab」與「追蹤」widget (docs/web/gitlab.md)：點一列在側邊欄開詳細 (GitLabDetail)。
 // 資料由即時更新每 60 秒推送 (titania 的 GITLAB_INTERVAL)。
 
+import { useHref } from "../lib/hosts";
 import { useId, useState } from "react";
 import type { GitLabRow, GitLabWatchItem } from "../api/types";
 import { Icon } from "../components/Icon";
 import { Btn, InlineError, TabList, tabId, When } from "../components/ui";
 import { GITLAB_QUERY, minePath, refText, stateText, WATCH_PATH, type MineTab } from "../lib/gitlab";
-import { href } from "../lib/router";
+
 import { clean } from "../lib/text";
 import { useApi } from "../lib/useApi";
 import { AssignDialog, Author, LabelChip, NewsTag, refOf, TaskChip, WatchButton } from "./GitLab";
@@ -76,6 +77,7 @@ export function GitLabMineBody({ s, full }: { s: Shared; full: boolean }) {
 }
 
 export function GitLabWatchBody({ s, full }: { s: Shared; full: boolean }) {
+  const href = useHref();
   const v = useApi<{ items: GitLabWatchItem[] }>(WATCH_PATH, { poll: true });
   const [err, setErr] = useState<string | null>(null);
   const all = v.data?.items ?? [];

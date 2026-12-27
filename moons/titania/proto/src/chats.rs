@@ -668,6 +668,23 @@ pub struct ChatView {
     /// 流程的步驟：哪次執行 (只有事件頁帶上)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<ChatFlow>,
+    /// 這段主對話在哪些主機開過 Thread：加入的主機的名稱，`.` 為連進來的電腦 (只有事件頁帶上)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thread_hosts: Vec<String>,
+    /// 主對話在另一台主機的 Thread (只有事件頁帶上)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main: Option<ChatMain>,
+}
+
+/// Thread 的主對話所在的主機
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatMain {
+    /// 主對話的 Agent (`<主機>/<Agent>`)
+    pub agent: String,
+    /// 加入的主機的名稱；連進來的電腦為 None (從這台連不過去)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 /// 對話是哪次執行的步驟
@@ -675,6 +692,9 @@ pub struct ChatView {
 #[serde(deny_unknown_fields)]
 pub struct ChatFlow {
     pub run: u64,
+    /// 執行在哪台主機：連過去的為名稱，連進來的電腦為 `.`；這台為 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
     /// 從哪段對話開始的
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<String>,

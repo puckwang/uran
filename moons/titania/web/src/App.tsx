@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { clearSignedOutNote, notifySignedOut } from "./lib/notify";
 import { loadSession, logout, setUnauthorizedHandler } from "./api/client";
 import { onOtherAuth, tellAuth } from "./lib/authChannel";
@@ -13,8 +13,10 @@ import { OverviewProvider } from "./components/OverviewContext";
 import { FeatureGate, FeaturesProvider } from "./components/FeatureGate";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { LeaveGuard } from "./components/LeaveGuard";
+import { VIEW_ONLY } from "./components/HostBar";
 import { PAGE_NAMES, Shell } from "./components/Shell";
 import { TipLayer } from "./components/TipLayer";
+import { clearHostData, HostsProvider, PageScope, pageScope, usePick, ReadOnlyScope, useCanConfigure } from "./lib/hosts";
 import { useRoute, type Route } from "./lib/router";
 import { AgentPage, Agents } from "./pages/Agents";
 import { RemoteChatPage } from "./pages/RemoteChat";
@@ -40,10 +42,49 @@ import { Usage } from "./pages/Usage";
  */
 type Auth = { state: "loading" } | { state: "out"; dropped?: boolean } | { state: "in"; user: string } | { state: "held"; user: string; dropped: boolean } | { state: "error" };
 
+/** 頁面屬於哪一台主機；換一台時重新掛載 (另一台的同名 Agent、同編號的項目不沿用畫面上的狀態) */
 function PageFor({ route }: { route: Route }) {
+  const [pick] = usePick();
+  const { host, solo } = pageScope(route, pick);
+  return (
+    <PageScope key={`${host ?? ""}${solo ? "." : ""}`} host={host} solo={solo}>
+      {host === null ? (
+        <Gated route={route} />
+      ) : (
+        <OverviewProvider>
+          <FeaturesProvider at={featuresAt(route)}>
+            <Gated route={route} />
+          </FeaturesProvider>
+        </OverviewProvider>
+      )}
+    </PageScope>
+  );
+}
+
+/** 換到這裡時重讀功能的開關 */
+const featuresAt = (route: Route): string => (route.page === "settings" ? route.section : route.page);
+
+/** 那一台的功能關著時不顯示頁面 */
+function Gated({ route }: { route: Route }) {
+  return (
+    <FeatureGate page={route.page} title={PAGE_NAMES[route.page] ?? ""}>
+      <SettingsScope route={route}>
+        <PageIn route={route} />
+      </SettingsScope>
+    </FeatureGate>
+  );
+}
+
+/** 設定頁：其他主機的，或這台的設定跟著別台時只能看 */
+function SettingsScope({ route, children }: { route: Route; children: ReactNode }) {
+  const can = useCanConfigure();
+  return <ReadOnlyScope on={VIEW_ONLY.has(route.page) && !can}>{children}</ReadOnlyScope>;
+}
+
+function PageIn({ route }: { route: Route }) {
   switch (route.page) {
     case "overview":
-      return <Overview task={route.task ?? null} />;
+      return <Overview task={route.task ?? null} taskHost={route.host ?? null} />;
     case "agents":
       return <Agents />;
     case "agent":
@@ -59,7 +100,7 @@ function PageFor({ route }: { route: Route }) {
     case "environment":
       return <EnvironmentPage key={route.name ?? "_new"} name={route.name} section={route.section} />;
     case "tasks":
-      return <Tasks id={route.id} filter={route.filter} />;
+      return <Tasks id={route.id} taskHost={route.host ?? null} filter={route.filter} />;
     case "flows":
       return <Flows open={route.open} />;
     case "lobby":
@@ -108,6 +149,7 @@ export function App() {
     setDraftOwner(null);
     dropStash();
     clearChatCache();
+    clearHostData();
     clearChatDrafts();
     discardUnsaved();
     setAuth({ state: "out" });
@@ -130,6 +172,7 @@ export function App() {
     // session 到期：秘密類的輸入立即清掉，只留草稿；有未儲存的修改時頁面也留著，但不顯示
     setUnauthorizedHandler(() => {
       clearChatCache();
+      clearHostData();
       if (now.current === "in") notifySignedOut();
       if (now.current === "in") focused.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       const dropped = dropSecrets();
@@ -199,13 +242,12 @@ export function App() {
       return (
         <Fragment key={auth.user}>
           <div className={held ? "app-held" : "app-shown"}>
+            <HostsProvider>
             <OverviewProvider>
-            <FeaturesProvider at={route.page === "settings" ? route.section : route.page}>
+            <FeaturesProvider at={featuresAt(route)}>
               <Shell route={route} user={auth.user} onLogout={onLogout}>
                 <ErrorBoundary resetKey={route}>
-                  <FeatureGate key={gen} page={route.page} title={PAGE_NAMES[route.page] ?? ""}>
-                    <PageFor route={route} />
-                  </FeatureGate>
+                  <PageFor key={gen} route={route} />
                 </ErrorBoundary>
               </Shell>
               <LeaveGuard paused={held} />
@@ -214,6 +256,7 @@ export function App() {
               <TipLayer />
             </FeaturesProvider>
             </OverviewProvider>
+            </HostsProvider>
           </div>
           {auth.state === "held" && <Relogin user={auth.user} dropped={auth.dropped} onLogin={onLogin} />}
         </Fragment>

@@ -16,7 +16,10 @@ use serde::de::DeserializeOwned;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio_rustls::rustls::ServerConfig;
-use uran_web_proto::wire::{IDLE_MINUTES, Init, InitLine, MAX_HOURS, MAX_INFLIGHT, MAX_LINE, Op, Reply, Request};
+use uran_web_proto::agents::Name;
+use uran_web_proto::wire::{
+    FromHost, IDLE_MINUTES, Init, InitLine, MAX_HOSTS, MAX_HOURS, MAX_INFLIGHT, MAX_LINE, Op, Reply, Request,
+};
 use uran_web_proto::{Username, WebHost};
 
 /// 寫入類 op 的等待時間是一般的幾倍 (15 秒 → 90 秒)
@@ -66,6 +69,8 @@ struct Waiter {
     reply: oneshot::Sender<Result<serde_json::Value, String>>,
     /// 寫入類的 op ([`Op::writes`])
     writes: bool,
+    /// 在哪一台執行 (`None` 為這一台)
+    host: Option<Name>,
     _permit: OwnedSemaphorePermit,
     _slow: Option<OwnedSemaphorePermit>,
 }
@@ -82,16 +87,60 @@ pub struct Core {
     inner: Mutex<Inner>,
     next_id: AtomicU64,
     pending_conns: AtomicUsize,
-    /// 送往 core、還沒收到回覆的請求 (core 的上限 [`MAX_INFLIGHT`])：滿了就排隊，不讓 core 回 busy
-    slots: Arc<Semaphore>,
-    /// 慢的 op 另外要拿的名額 ([`MAX_SLOW`])：先拿這個再拿 `slots`，慢的 op 再多也不會佔滿 `slots`
-    slow_slots: Arc<Semaphore>,
-    /// `packages.info` 的名額 ([`MAX_PACKAGE_INFO`])，取代 `slow_slots`
-    info_slots: Arc<Semaphore>,
+    slots: Slots,
+    /// 加入的主機各自的名額：一台很慢時，其他台與這一台不受影響
+    host_slots: std::sync::Mutex<HashMap<Name, Slots>>,
     timeout: Duration,
     config: watch::Sender<Option<Arc<Config>>>,
     /// 寫入的回覆到達時已沒有人在等 (逾時或瀏覽器斷線) 時呼叫 ([`Core::on_late_write`])
-    late_write: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    late_write: OnceLock<LateWrite>,
+}
+
+type LateWrite = Box<dyn Fn(Option<&Name>) + Send + Sync>;
+
+/// 送往 core、還沒收到回覆的請求 (每台主機一組)
+#[derive(Clone)]
+struct Slots {
+    /// core 的上限 [`MAX_INFLIGHT`]：滿了就排隊，不讓 core 回 busy
+    all: Arc<Semaphore>,
+    /// 慢的 op 另外要拿的名額 ([`MAX_SLOW`])：先拿這個再拿 `all`，慢的 op 再多也不會佔滿 `all`
+    slow: Arc<Semaphore>,
+    /// `packages.info` 的名額 ([`MAX_PACKAGE_INFO`])，取代 `slow`
+    info: Arc<Semaphore>,
+}
+
+impl Slots {
+    fn new() -> Self {
+        Self {
+            all: Arc::new(Semaphore::new(MAX_INFLIGHT)),
+            slow: Arc::new(Semaphore::new(MAX_SLOW)),
+            info: Arc::new(Semaphore::new(MAX_PACKAGE_INFO)),
+        }
+    }
+
+    fn idle(&self) -> bool {
+        self.all.available_permits() == MAX_INFLIGHT
+            && self.slow.available_permits() == MAX_SLOW
+            && self.info.available_permits() == MAX_PACKAGE_INFO
+    }
+}
+
+/// 送往哪一台的 op：[`Core`] 加上主機
+#[derive(Clone, Copy)]
+pub struct Target<'a> {
+    core: &'a Core,
+    pub host: Option<&'a Name>,
+}
+
+impl Target<'_> {
+    pub async fn call<T: DeserializeOwned>(&self, actor: &Username, op: Op) -> Result<T, CallError> {
+        let value = self.call_raw(actor, op).await?;
+        serde_json::from_value(value).map_err(|_| CallError::BadReply)
+    }
+
+    pub async fn call_raw(&self, actor: &Username, op: Op) -> Result<serde_json::Value, CallError> {
+        self.core.call_on(self.host, actor, op).await
+    }
 }
 
 /// 讀一行 (不含換行)；EOF 為 `None`；超過 `limit` 或非 UTF-8 為錯誤。
@@ -186,9 +235,8 @@ impl Core {
             inner: Mutex::new(Inner::default()),
             next_id: AtomicU64::new(1),
             pending_conns: AtomicUsize::new(0),
-            slots: Arc::new(Semaphore::new(MAX_INFLIGHT)),
-            slow_slots: Arc::new(Semaphore::new(MAX_SLOW)),
-            info_slots: Arc::new(Semaphore::new(MAX_PACKAGE_INFO)),
+            slots: Slots::new(),
+            host_slots: std::sync::Mutex::default(),
             timeout,
             config: watch::channel(None).0,
             late_write: OnceLock::new(),
@@ -196,7 +244,7 @@ impl Core {
     }
 
     /// core 晚完成的寫入 (HTTP 端已回 504 或已斷線) 由 `f` 更新畫面的資料；只設定一次
-    pub fn on_late_write(&self, f: impl Fn() + Send + Sync + 'static) {
+    pub fn on_late_write(&self, f: impl Fn(Option<&Name>) + Send + Sync + 'static) {
         let _ = self.late_write.set(Box::new(f));
     }
 
@@ -215,28 +263,61 @@ impl Core {
 
     /// 送出 op 並以 `T` 嚴格解析結果
     pub async fn call<T: DeserializeOwned>(&self, actor: &Username, op: Op) -> Result<T, CallError> {
-        let value = self.call_raw(actor, op).await?;
-        serde_json::from_value(value).map_err(|_| CallError::BadReply)
+        self.on(None).call(actor, op).await
     }
 
     pub async fn call_raw(&self, actor: &Username, op: Op) -> Result<serde_json::Value, CallError> {
+        self.call_on(None, actor, op).await
+    }
+
+    /// 之後的 op 都送往 `host` (`None` 為這一台)
+    pub fn on<'a>(&'a self, host: Option<&'a Name>) -> Target<'a> {
+        Target { core: self, host }
+    }
+
+    /// 這台主機的名額。沒有在用的主機 (已移除、網址亂填的名稱) 不留著
+    fn slots(&self, host: Option<&Name>) -> Result<Slots, CallError> {
+        let Some(host) = host else {
+            return Ok(self.slots.clone());
+        };
+        let mut all = self.host_slots.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = all.get(host) {
+            return Ok(s.clone());
+        }
+        if all.len() >= MAX_HOSTS {
+            all.retain(|_, s| !s.idle());
+            if all.len() >= MAX_HOSTS {
+                return Err(CallError::Rejected("too many hosts are in use; try again".into()));
+            }
+        }
+        Ok(all.entry(host.clone()).or_insert_with(Slots::new).clone())
+    }
+
+    async fn call_on(&self, host: Option<&Name>, actor: &Username, op: Op) -> Result<serde_json::Value, CallError> {
+        // 金鑰與 WebUI 自己的事件不送往別台：core 與那一台也各自拒絕。改設定的由那一台決定
+        if let Some(h) = host {
+            match op.from_host() {
+                FromHost::Allowed | FromHost::Settings => {}
+                FromHost::Keys => {
+                    return Err(CallError::Rejected(format!(
+                        "this changes the secrets or keys of {0}; do it on {0}",
+                        h.as_str()
+                    )));
+                }
+                FromHost::WebOnly => {
+                    return Err(CallError::Rejected("not available for another host".into()));
+                }
+            }
+        }
+        let slots = self.slots(host)?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         // 白名單的變更要重建 egress 或 Portia (數秒到數十秒)：寫入類等待較久，避免已套用卻回 504、重試又得到「已存在」
-        let fetch = matches!(
-            op,
-            Op::ClaudeAdd(_)
-                | Op::ClaudeUpdate(_)
-                | Op::MarketAdd(_)
-                | Op::MarketBrowse(_)
-                | Op::EnvComponentVersions(_)
-                | Op::PackagesInfo(_)
-                | Op::EnvComponentsCheck(_)
-        );
+        let fetch = op.fetches();
         let slow = fetch || op.slow();
         let writes = op.writes();
         let slow_slots = match op {
-            Op::PackagesInfo(_) => &self.info_slots,
-            _ => &self.slow_slots,
+            Op::PackagesInfo(_) => &slots.info,
+            _ => &slots.slow,
         }
         .clone();
         let wait = if fetch {
@@ -249,6 +330,7 @@ impl Core {
         let line = Request {
             id,
             actor: actor.clone(),
+            host: host.cloned(),
             op,
         }
         .to_line();
@@ -265,7 +347,7 @@ impl Core {
         } else {
             None
         };
-        let Ok(Ok(permit)) = tokio::time::timeout_at(deadline, self.slots.clone().acquire_owned()).await else {
+        let Ok(Ok(permit)) = tokio::time::timeout_at(deadline, slots.all.clone().acquire_owned()).await else {
             return Err(CallError::Timeout);
         };
         let (otx, orx) = oneshot::channel();
@@ -278,6 +360,7 @@ impl Core {
             let waiter = Waiter {
                 reply: otx,
                 writes,
+                host: host.cloned(),
                 _permit: permit,
                 _slow: slow_permit,
             };
@@ -375,7 +458,7 @@ impl Core {
                 && w.writes
                 && let Some(f) = self.late_write.get()
             {
-                f();
+                f(w.host.as_ref());
             }
         }
         write.abort();

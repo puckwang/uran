@@ -1,13 +1,14 @@
 // 待確認的側欄 (docs/web/confirmations.md)：Agent 先做的決定，逐筆同意、改成別的作法或之後再說。
 // 掛在 Shell，任何頁面都能打開；打到一半的「改成…」存在 lib/chatDrafts，關閉、換頁後還在。
 
+import { apiOn, hostKey, hostPath, HostTag, useHost, useHref, type OnHost } from "../lib/hosts";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../api/client";
+
 import type { AgentView, ConfirmationView } from "../api/types";
 import { chatDraft, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
 import { canChange, CHANGE_MAX, checkAnswer, WAITING_UNKNOWN, closeConfirmations, countOpen, drafted, draftOf, groupConfirmations, openConfirmations, tabOf, useConfirmations, useConfirmPanel, type ConfirmGroup, type ConfirmTab } from "../lib/confirmations";
 import { errorText } from "../lib/coreText";
-import { href } from "../lib/router";
+
 import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
 import { nfc } from "../lib/validate";
@@ -24,8 +25,11 @@ const DONE: Record<string, { text: string; tone: "ok" | "run" | "off" }> = {
   withdrawn: { text: "已撤回", tone: "off" },
 };
 
-function Card({ c, busy, focused, onAct, onDraft }: { c: ConfirmationView; busy: boolean; focused: boolean; onAct: (ids: number[], a: Act) => void; onDraft: () => void }) {
-  const [text, setText] = useChatDraft(draftOf(c.id));
+const cardId = (c: OnHost<ConfirmationView>) => `cf-${hostKey(c.host, c.id).replace("/", "-")}`;
+const isFocus = (c: OnHost<ConfirmationView>, f: { id: number; host: string | null }) => c.id === f.id && (c.host ?? null) === f.host;
+
+function Card({ c, busy, focused, onAct, onDraft }: { c: OnHost<ConfirmationView>; busy: boolean; focused: boolean; onAct: (c: readonly OnHost<ConfirmationView>[], a: Act) => void; onDraft: () => void }) {
+  const [text, setText] = useChatDraft(draftOf(c.id, c.host));
   const [editing, setEditing] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   // 送出、送不出去或取消後收起輸入框，看得到上次寫的
@@ -35,7 +39,7 @@ function Card({ c, busy, focused, onAct, onDraft }: { c: ConfirmationView; busy:
   const done = DONE[c.state];
   const err = text === "" ? null : checkAnswer(text);
   return (
-    <li className={focused ? "cf-card on" : "cf-card"} id={`cf-${c.id}`} tabIndex={-1} aria-label={name}>
+    <li className={focused ? "cf-card on" : "cf-card"} id={cardId(c)} tabIndex={-1} aria-label={name}>
       <h4>
         <Txt value={c.question} />
       </h4>
@@ -80,7 +84,7 @@ function Card({ c, busy, focused, onAct, onDraft }: { c: ConfirmationView; busy:
       </p>
       <div className="cf-acts">
         {(c.state === "open" || c.state === "later") && (
-          <Btn className="sm" disabled={busy} aria-label={`同意：${name}`} onClick={() => onAct([c.id], "agree")}>
+          <Btn className="sm" disabled={busy} aria-label={`同意：${name}`} onClick={() => onAct([c], "agree")}>
             同意
           </Btn>
         )}
@@ -104,12 +108,12 @@ function Card({ c, busy, focused, onAct, onDraft }: { c: ConfirmationView; busy:
           </Btn>
         )}
         {c.state === "open" && (
-          <Btn className="sm" disabled={busy} aria-label={`之後再說：${name}`} onClick={() => onAct([c.id], "later")}>
+          <Btn className="sm" disabled={busy} aria-label={`之後再說：${name}`} onClick={() => onAct([c], "later")}>
             之後再說
           </Btn>
         )}
         {(c.state === "later" || c.state === "sending" || c.state === "withdrawn") && (
-          <Btn className="sm" disabled={busy} aria-label={`${c.state === "later" ? "移回未回答" : c.state === "sending" ? "取消送出" : "找回"}：${name}`} onClick={() => onAct([c.id], "reopen")}>
+          <Btn className="sm" disabled={busy} aria-label={`${c.state === "later" ? "移回未回答" : c.state === "sending" ? "取消送出" : "找回"}：${name}`} onClick={() => onAct([c], "reopen")}>
             {c.state === "later" ? "移回未回答" : c.state === "sending" ? "取消送出" : "找回"}
           </Btn>
         )}
@@ -142,7 +146,7 @@ function Card({ c, busy, focused, onAct, onDraft }: { c: ConfirmationView; busy:
 }
 
 /** 送出前要先說明的：取消封存，或選 Agent 開新對話 */
-function RouteDialog({ items, agents, busy, onClose, onSend }: { items: ConfirmationView[] | null; agents: readonly string[]; busy: boolean; onClose: () => void; onSend: (items: ConfirmationView[], agent: string | null) => void }) {
+function RouteDialog({ items, agents, busy, onClose, onSend }: { items: OnHost<ConfirmationView>[] | null; agents: readonly string[]; busy: boolean; onClose: () => void; onSend: (items: OnHost<ConfirmationView>[], agent: string | null) => void }) {
   const first = items?.[0];
   const fresh = first?.route === "new";
   const own = first && agents.includes(first.agent) ? first.agent : (agents[0] ?? "");
@@ -180,14 +184,15 @@ function RouteDialog({ items, agents, busy, onClose, onSend }: { items: Confirma
 
 /** `current`：目前頁面的對話；`cover`：蓋滿畫面 */
 export function ConfirmPanel({ current, cover }: { current: string | null; cover: boolean }) {
+  const href = useHref();
   const { list, error, reload } = useConfirmations();
   const { focus } = useConfirmPanel();
   const [tab, setTab] = useState<ConfirmTab>("open");
   const act = useAction();
   const [, redraw] = useState(0);
-  const [asking, setAsking] = useState<ConfirmationView[] | null>(null);
+  const [asking, setAsking] = useState<OnHost<ConfirmationView>[] | null>(null);
   const [made, setMade] = useState<ToastLink | null>(null);
-  const agents = (useApi<AgentView[]>(asking?.[0]?.route === "new" ? "/api/agents" : null).data ?? []).filter((a) => a.configured).map((a) => a.name);
+  const agents = (useApi<AgentView[]>(asking?.[0]?.route === "new" ? hostPath(asking[0].host, "/api/agents") : null).data ?? []).filter((a) => a.configured).map((a) => a.name);
   const title = useRef<HTMLHeadingElement>(null);
   const all = useMemo(() => list ?? [], [list]);
 
@@ -201,12 +206,12 @@ export function ConfirmPanel({ current, cover }: { current: string | null; cover
   }, []);
   // 指定的那一筆：切到它的分頁並捲到它 (資料可能晚一點才到)
   const shown = useRef<object | null>(null);
-  const target = focus && all.find((c) => c.id === focus.id);
+  const target = focus && all.find((c) => isFocus(c, focus));
   useEffect(() => {
     if (!focus || !target || shown.current === focus) return;
     if (tabOf(target) !== tab) return setTab(tabOf(target));
     shown.current = focus;
-    const el = document.getElementById(`cf-${target.id}`);
+    const el = document.getElementById(cardId(target));
     el?.scrollIntoView({ block: "nearest" });
     el?.focus({ preventScroll: true });
   }, [focus, target, tab]);
@@ -220,25 +225,26 @@ export function ConfirmPanel({ current, cover }: { current: string | null; cover
       return ok;
     });
   };
-  const send = (ids: number[], action: Act) => void run(() => api("/api/confirmations/act", { method: "POST", body: { ids, action } }));
+  // 一次送出的都屬於同一段對話 (含它的 Thread)，也就在同一台
+  const send = (items: readonly OnHost<ConfirmationView>[], action: Act) => void run(() => apiOn(items[0]!.host ?? null)("/api/confirmations/act", { method: "POST", body: { ids: items.map((c) => c.id), action } }));
   /** 同一段對話的修改一次送出；送不出去時草稿還原 */
-  const change = async (items: ConfirmationView[], agent: string | null) => {
+  const change = async (items: OnHost<ConfirmationView>[], agent: string | null) => {
     if (act.busy) return;
     const first = items[0]!;
-    const body = { items: items.map((c) => ({ id: c.id, text: nfc(chatDraft(draftOf(c.id))) })), reopen: first.route === "reopen", ...(agent === null ? {} : { agent }) };
-    const restore = items.map((c) => takeChatDraft(draftOf(c.id)));
+    const body = { items: items.map((c) => ({ id: c.id, text: nfc(chatDraft(draftOf(c.id, c.host))) })), reopen: first.route === "reopen", ...(agent === null ? {} : { agent }) };
+    const restore = items.map((c) => takeChatDraft(draftOf(c.id, c.host)));
     let to = "";
     const ok = await run(
       async () => {
-        to = (await api<{ chat: string }>("/api/confirmations/change", { method: "POST", body })).chat;
+        to = (await apiOn(first.host ?? null)<{ chat: string }>("/api/confirmations/change", { method: "POST", body })).chat;
       },
       agent === null ? `${items.length} 筆修改會在這段對話的下一個回合送出` : "已開新對話，修改會送到那裡",
     );
     if (!ok) restore.forEach((r) => r());
-    else if (agent !== null) setMade({ label: "開啟對話", href: href({ page: "chats", id: to }) });
+    else if (agent !== null) setMade({ label: "開啟對話", href: href({ page: "chats", id: to, host: first.host ?? null }) });
     setAsking(null);
   };
-  const ask = (items: ConfirmationView[]) => {
+  const ask = (items: OnHost<ConfirmationView>[]) => {
     if (items[0]!.route === "send") void change(items, null);
     else setAsking(items);
   };
@@ -246,7 +252,7 @@ export function ConfirmPanel({ current, cover }: { current: string | null; cover
   const group = (g: ConfirmGroup, head: boolean) => {
     const all = drafted(g.items);
     const ready = all.slice(0, CHANGE_MAX);
-    const bad = ready.some((c) => checkAnswer(chatDraft(draftOf(c.id))) !== null);
+    const bad = ready.some((c) => checkAnswer(chatDraft(draftOf(c.id, c.host))) !== null);
     const c = g.items[0]!;
     return (
       <section key={g.chat} className="cf-group" aria-label={clean(c.title)}>
@@ -259,16 +265,17 @@ export function ConfirmPanel({ current, cover }: { current: string | null; cover
                 <Txt value={c.title} /> <span className="dim">(已刪除)</span>
               </span>
             ) : (
-              <a className="cf-from-t" href={href({ page: "chats", id: g.chat })}>
+              <a className="cf-from-t" href={href({ page: "chats", id: g.chat, host: c.host ?? null })}>
                 <Txt value={c.title} />
               </a>
             )}
             {c.chat_state === "closed" && <span className="dim">已封存</span>}
+            <HostTag host={c.host} />
           </div>
         )}
         <ul className="cf-list">
           {g.items.map((x) => (
-            <Card key={x.id} c={x} busy={act.busy} focused={focus?.id === x.id} onAct={send} onDraft={() => redraw((n) => n + 1)} />
+            <Card key={hostKey(x.host, x.id)} c={x} busy={act.busy} focused={focus !== null && isFocus(x, focus)} onAct={send} onDraft={() => redraw((n) => n + 1)} />
           ))}
         </ul>
         {ready.length > 0 && (
@@ -282,7 +289,7 @@ export function ConfirmPanel({ current, cover }: { current: string | null; cover
     );
   };
   // 全部同意：只含畫面上列出、沒寫過修改的 (含沒送出去、取消送出的)
-  const agreeable = here.flatMap((g) => g.items).filter((c) => c.state === "open" && c.answer === null && chatDraft(draftOf(c.id)) === "");
+  const agreeable = here.flatMap((g) => g.items).filter((c) => c.state === "open" && c.answer === null && chatDraft(draftOf(c.id, c.host)) === "");
   const n = (gs: ConfirmGroup[]) => gs.reduce((s, g) => s + g.items.length, 0);
   const open = countOpen(list);
 
@@ -334,7 +341,7 @@ export function ConfirmPanel({ current, cover }: { current: string | null; cover
                 這段對話 <span className="num">{n(here)}</span>
               </h3>
               {tab === "open" && agreeable.length > 0 && (
-                <Btn className="sm" disabled={act.busy} title="同意這段對話目前列出、還沒寫修改的。這只接受作法，不是核准" onClick={() => send(agreeable.map((c) => c.id), "agree")}>
+                <Btn className="sm" disabled={act.busy} title="同意這段對話目前列出、還沒寫修改的。這只接受作法，不是核准" onClick={() => send(agreeable, "agree")}>
                   全部同意
                 </Btn>
               )}
@@ -364,7 +371,8 @@ export function ConfirmPanel({ current, cover }: { current: string | null; cover
 const REMIND = 5;
 
 /** 核准 push、開 MR 與 merge 前：還沒回答的待確認 (只提醒，不擋) */
-export function ConfirmReminder({ items }: { items: readonly ConfirmationView[] | null }) {
+export function ConfirmReminder({ items }: { items: readonly OnHost<ConfirmationView>[] | null }) {
+  const host = useHost();
   if (items === null) return <p className="dim">{WAITING_UNKNOWN}</p>;
   if (items.length === 0) return null;
   return (
@@ -379,7 +387,7 @@ export function ConfirmReminder({ items }: { items: readonly ConfirmationView[] 
         ))}
         {items.length > REMIND && <li className="dim">另外 {items.length - REMIND} 筆</li>}
       </ul>
-      <Btn className="sm" onClick={() => openConfirmations(items[0]!.id)}>
+      <Btn className="sm" onClick={() => openConfirmations(items[0]!.id, items[0]!.host ?? host)}>
         先看待確認
       </Btn>
     </div>

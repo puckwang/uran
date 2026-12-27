@@ -1,11 +1,11 @@
 // 環境頁的「MCP Server」：新增、移除、登入的指令。哪些 Agent 能用在 Agent 頁勾選。
 
+import { useHref, useHostApi } from "../lib/hosts";
 import { useEffect, useState, type FormEvent } from "react";
-import { api, ApiError } from "../api/client";
+import { ApiError } from "../api/client";
 import type { EnvironmentView, McpServerView } from "../api/types";
 import { Btn, Confirm, CopyButton, Dialog, Field, InfoTip, InlineError, MessageBar, RiskNote, SelectField, Txt } from "../components/ui";
 import { checkMcp, EMPTY_MCP, MCP_URL_MAX, mcpHost, mcpLoginCommand, type McpForm } from "../lib/envMcp";
-import { href } from "../lib/router";
 import { clean } from "../lib/text";
 import { useAction, useBusy, useLeft } from "../lib/useApi";
 
@@ -13,6 +13,7 @@ const HELP = "讓 Agent 使用外部服務的 tool，例如 Sentry、Notion。\n
 const LOGIN_HELP = "OAuth：新增後，在終端機執行顯示的指令登入。\nToken：先存成這個環境的「Agent 的 Secret」，再選它。uran 以 Authorization: Bearer 送出。";
 
 function McpDialog({ env, onClose, onSaved }: { env: EnvironmentView; onClose: () => void; onSaved: (f: McpForm) => void }) {
+  const api = useHostApi();
   const [form, setForm] = useState<McpForm>(EMPTY_MCP);
   const [errors, setErrors] = useState<Partial<Record<keyof McpForm, string>>>({});
   const [error, setError] = useState<string | null>(null);
@@ -90,6 +91,8 @@ function LoginCommand({ env, server }: { env: string; server: string }) {
 }
 
 export function EnvMcp({ env, onReload }: { env: EnvironmentView; onReload: () => void }) {
+  const api = useHostApi();
+  const href = useHref();
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<McpServerView | null>(null);
   const act = useAction();

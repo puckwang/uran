@@ -1,10 +1,11 @@
 // 對話裡的圖片 (tool 結果裡的、你附加的)：預設按了才讀取 (「⋯」選單可改為自動顯示)，點圖片放大。
 
+import { useHost } from "../lib/hosts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError } from "../api/client";
 import type { ChatImage } from "../api/types";
 import type { SentFile } from "../lib/chat";
-import { cachedImage, dropImage, imageSize, loadImage, skippedText, toolImage, uploadedImage, type ImageSource } from "../lib/chatImages";
+import { cachedImage, dropImage, imageOn, imageSize, loadImage, skippedText, toolImage, uploadedImage, type ImageSource } from "../lib/chatImages";
 import { chatImagesAuto } from "../lib/prefs";
 import { clean } from "../lib/text";
 import { Icon } from "./Icon";
@@ -57,7 +58,9 @@ function SentImage({ file }: { file: SentFile }) {
 }
 
 /** `dims`：先知道的寬高；不知道時不留位置 */
-function OneImage({ source, label, show, about, title, dims }: { source: ImageSource; label: string; show: string; about: string; title: string; dims: { width: number; height: number } | null }) {
+function OneImage({ source: from, label, show, about, title, dims }: { source: ImageSource; label: string; show: string; about: string; title: string; dims: { width: number; height: number } | null }) {
+  const host = useHost();
+  const source = useMemo(() => imageOn(host, from), [host, from]);
   const [auto] = chatImagesAuto.use();
   const [url, setUrl] = useState(() => cachedImage(source));
   const [state, setState] = useState<"idle" | "loading" | "gone" | "error">("idle");

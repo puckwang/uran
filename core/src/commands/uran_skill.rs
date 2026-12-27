@@ -221,6 +221,7 @@ pub fn propose(
         }
     } else {
         check_key(&a.key)?;
+        follows(&cfg, &a.key)?;
         let key = a.key;
         let raw = raw_value(&a.value)?;
         let next = settings::apply_web(&cfg, &key, raw.as_deref())?;
@@ -340,6 +341,14 @@ fn add_domain(cfg: &mut Config, env: &str, domain: &str) -> Result<()> {
     Ok(())
 }
 
+/// 跟著另一台電腦的設定不能在這裡改 (`docs/hosts.md`)
+fn follows(cfg: &Config, key: &str) -> Result<()> {
+    match super::host_follow::refusal(cfg) {
+        Some(why) if !uran_web_proto::wire::own_key(key) => Err(Error::new(why)),
+        _ => Ok(()),
+    }
+}
+
 /// 套用使用者核准的變更 (由 [`super::envs::after_approval`] 呼叫；失敗的處理同該處的表)。
 /// 等待期間目前值、清單的範圍或「是否放寬」與使用者看到的不同時不套用
 pub fn apply(ctx: &Context, store: &Store, ap: &Approval) -> Result<Option<String>> {
@@ -372,6 +381,9 @@ pub fn apply(ctx: &Context, store: &Store, ap: &Approval) -> Result<Option<Strin
         } => {
             // 建立核准後 uran 可能升級、縮小了可提出的範圍：再檢查一次
             if let Err(e) = check_key(key) {
+                return refuse_approved(store, ap, &e.0);
+            }
+            if let Err(e) = follows(&cfg, key) {
                 return refuse_approved(store, ap, &e.0);
             }
             if current(&cfg, key) != *old {

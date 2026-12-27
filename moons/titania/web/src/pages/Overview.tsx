@@ -3,6 +3,7 @@
 // 細節在右側的側邊欄 (widget 標題、Agent、環境、任務)，要更詳細再開到該頁；側邊欄可放大到視窗的 50%。
 // 隱藏的 widget 不讀取資料；畫面只用 SVG 屬性與 class (CSP 不允許 style 屬性)。
 
+import { useGo, useHref, HostScope, HostTag, useHash, useMerging } from "../lib/hosts";
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import type { DashboardView, QuotaView, SystemView, UsageView } from "../api/types";
 import { Icon, type IconName } from "../components/Icon";
@@ -12,7 +13,6 @@ import { defaultLayout, dropItem, loadLayout, moveItem, RANGES, saveLayout, setI
 import { formatClock, formatHm } from "../lib/format";
 import { loadPref, savePref } from "../lib/prefs";
 import { useFeatures } from "../lib/features";
-import { go, href } from "../lib/router";
 import { useAction, useApi } from "../lib/useApi";
 import { stampOf, useArrival, useTick } from "../lib/stamp";
 import { useConnection } from "../lib/stream";
@@ -269,6 +269,7 @@ function Frame({
             <Icon name="next" size={12} />
           </button>
         </h2>
+        <WidgetHost id={item.id} />
         {def.info && <InfoTip id={`w-info-${item.id}`} text={def.info} />}
         {!editing && stamp && stamp.at !== null && <Updated at={stamp.at} live={stamp.live} />}
         <span className="sp" />
@@ -317,6 +318,13 @@ function Frame({
   );
 }
 
+/** 不合併其他主機的 widget 標出「這台電腦」 (沒有加入主機、只看一台時不標) */
+const MERGED_WIDGETS: ReadonlySet<WidgetId> = new Set(["queue", "recent"]);
+
+function WidgetHost({ id }: { id: WidgetId }) {
+  return useMerging() && !MERGED_WIDGETS.has(id) ? <HostTag host={null} here /> : null;
+}
+
 /** 側邊欄標題列的按鈕：放大到視窗的 50% / 還原 */
 function HalfToggle({ half, onToggle, onBack }: { half: boolean; onToggle: () => void; onBack: (() => void) | null }) {
   return (
@@ -333,14 +341,18 @@ function HalfToggle({ half, onToggle, onBack }: { half: boolean; onToggle: () =>
   );
 }
 
-/** 連結的頁名 (側邊欄的「開啟 X 頁」) */
+/** 連結的頁名 (`href` 可帶主機) (側邊欄的「開啟 X 頁」) */
 function pageName(href: string): string {
-  const p = href.replace(/^#\//, "").split(/[/?]/)[0] ?? "";
+  const p = href.replace(/^#\/(h\/[^/]+\/)?/, "").split(/[/?]/)[0] ?? "";
   const names: Record<string, string> = { gitlab: " GitLab ", tasks: "任務", agents: " Agent ", system: "系統", audit: "稽核紀錄", environments: "環境", auto: " Auto ", approvals: "核准", settings: "設定" };
   return names[p] ?? "";
 }
 
-export function Overview({ task = null }: { task?: number | null }) {
+/** `taskHost`：右側任務所在的主機 */
+export function Overview({ task = null, taskHost = null }: { task?: number | null; taskHost?: string | null }) {
+  const onHash = useHash();
+  const href = useHref();
+  const go = useGo();
   const overview = useOverview();
   const { data, error } = overview;
   const [layout, setLayoutState] = useState<Layout>(loadLayout);
@@ -453,9 +465,9 @@ export function Overview({ task = null }: { task?: number | null }) {
               : (source ?? "詳細");
   const page =
     target?.kind === "widget"
-      ? WIDGETS[target.id].to
+      ? (WIDGETS[target.id].to && onHash(WIDGETS[target.id].to!))
       : target?.kind === "row"
-        ? target.to
+        ? (target.to && onHash(target.to))
         : target?.kind === "gitlab"
             ? href({ page: "gitlab", query: { ...GITLAB_QUERY, kind: target.ref.kind, item: target.ref } })
             : undefined;
@@ -538,7 +550,7 @@ export function Overview({ task = null }: { task?: number | null }) {
             </Btn>
           </div>
         )}
-        <MessageBar error={err} notice={action.notice ?? board.action.notice} link={createdLink(action.notice)} onClose={action.error ? () => action.setError(null) : board.action.error ? () => board.action.setError(null) : undefined} />
+        <MessageBar error={err} notice={action.notice ?? board.action.notice} link={createdLink(action.notice, href)} onClose={action.error ? () => action.setError(null) : board.action.error ? () => board.action.setError(null) : undefined} />
         <LoadBar on={board.refreshing} />
         {!data && !error && <OverviewSkeleton />}
         {data && (
@@ -565,14 +577,16 @@ export function Overview({ task = null }: { task?: number | null }) {
       </div>
       <BladeTools.Provider value={<HalfToggle half={half} onToggle={toggleHalf} onBack={back} />}>
         {task !== null && (
-          <TaskPanel
-            id={task}
-            onClose={() => go({ page: "overview" })}
-            onChanged={(msg) => {
-              board.action.setNotice(msg);
-              board.refresh();
-            }}
-          />
+          <HostScope key={taskHost ?? ""} host={taskHost}>
+            <TaskPanel
+              id={task}
+              onClose={() => go({ page: "overview" })}
+              onChanged={(msg) => {
+                board.action.setNotice(msg);
+                board.refresh();
+              }}
+            />
+          </HostScope>
         )}
         {task === null && target !== null && (
           <Blade title={<Txt value={bladeTitle} />} sub={bladeSub} onClose={() => setTarget(null)}>

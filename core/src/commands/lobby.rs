@@ -635,6 +635,7 @@ echo '{"type":"result","subtype":"success","is_error":true,"duration_ms":5,"resu
             agent: &c.agent,
             session: "s",
             source: Some(&ip),
+            host: None,
         };
         tool(&open(f), &f.ctx.home, &f.cfg, &from, op, args)
     }
@@ -967,7 +968,12 @@ echo '{"type":"result","subtype":"success","is_error":true,"duration_ms":5,"resu
             ("dev", "x", Some(ip.as_str())),
             ("reviewer", "s", Some(ip.as_str())),
         ] {
-            let from = Origin { agent, session, source };
+            let from = Origin {
+                agent,
+                session,
+                source,
+                host: None,
+            };
             let a = json!({"agents": ["reviewer"], "text": "x"});
             assert!(tool(&open(&f), &f.ctx.home, &f.cfg, &from, "mention_agent", a).is_err());
         }
