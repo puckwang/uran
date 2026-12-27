@@ -1499,7 +1499,7 @@ pub fn take_outcome(chat: &str, turn: i64) -> Option<Outcome> {
 }
 
 /// 執行中 (沒有被停止) 的回合：`session` 是它的 `URAN_SESSION`、`agent` 是它的 Agent。回傳 (對話, Environment)
-/// 回合實際使用的模型 (claude 的 init 回報；session → model)：主對話代核准只限 Opus (docs/web/threads.md)
+/// 回合實際使用的模型 (claude 的 init 回報；session → model)：主對話代核准預設只限 Opus 與 Fable (docs/web/threads.md)
 static TURN_MODELS: std::sync::Mutex<std::collections::BTreeMap<String, String>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
@@ -5911,6 +5911,7 @@ exit 1"#,
     /// 主對話 `main` (coordinates = [dev])、Thread 的 Agent `dev`、不能指揮的 `other`。
     /// `dev` 的回合等 `$ARGS.go` 出現才正常結束；其他回合一直執行
     fn coordinator_fake() -> Fake {
+        threads::forget_approvals();
         let mut f = fake(
             r#"case "$*" in *" dev]"*|*" dev task "*) while [ ! -f "$ARGS.go" ]; do sleep 0.05; done
 echo '{"type":"system","subtype":"init"}'
@@ -6179,9 +6180,9 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         settle(&f, &main.id);
     }
 
-    /// 主對話代核准 (approve_request)：只限自己開的、執行中的 Thread 回合的核准，在 approves 內，主對話是 Opus；
+    /// 主對話代核准 (approve_request)：只限自己開的 Thread 的核准，在 approves 內，主對話是 Opus 或 Fable；
     /// 核准 30 秒後才生效 (期間你可以拒絕)，每回合最多 5 筆；拒絕立即生效。
-    /// 繞過：別的 session、別的 IP、Thread 自己、不在 approves (套件、別人的分支、force push)、非 Opus 的模型、
+    /// 繞過：別的 session、別的 IP、Thread 自己、不在 approves (套件、別人的分支、force push)、其他模型、
     /// 不是 Thread 請求的、已用掉或拒絕的、未知欄位
     #[test]
     fn coordinator_approves_its_threads_requests_after_a_delay() {
@@ -6227,7 +6228,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         };
         let ap = ask("gitlab comment", "", "h1", &ts);
         let yes = |id: i64| json!({"approval_id": id, "approve": true});
-        // 模型不明 (或不是 Opus)：留給你
+        // 模型不明 (或不是 Opus、Fable)：留給你
         assert!(from(&session, Some(&ip), yes(ap)).unwrap_err().0.contains("Opus"));
         set_turn_model_for_test(&session, "claude-sonnet-5-5");
         assert!(from(&session, Some(&ip), yes(ap)).unwrap_err().0.contains("Opus"));
@@ -7976,6 +7977,141 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         assert!(!notes().contains(&key(y)));
     }
 
+    /// Thread 的回合正常結束後，核准仍可由主對話決定 (Fable 也可以)，通知也留著。
+    /// 繞過：回合結束後才以它的 session 提出或改掛的、之後開始了下一個回合、停止、封存、處理過不受信任任務的都留給你
+    #[test]
+    fn approvals_can_be_decided_after_the_thread_turn_ended() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f = coordinator_fake();
+        approves(&mut f, "main", &["comment"]);
+        conduct(&mut f, "main", |c| c.approve_per_turn = 20);
+        let s = Store::open(&f.ctx.home).unwrap();
+        let main = new_chat(&f);
+        turn(&f, &main, "go").unwrap();
+        let ms = session_of(&main.id);
+        let threads: Vec<_> = (0..4).map(|_| thread_turn(&f, &s, "main", &ms, "dev")).collect();
+        let ask = |ts: &str| {
+            let h = new_uuid().unwrap();
+            let ap = s.request_approval(0, "dev", "gitlab comment", &h, &h, "").unwrap();
+            s.approval_set_session(ap, "dev", ts).unwrap();
+            threads::on_approval(&s, &f.cfg, "dev", ts, ap);
+            ap
+        };
+        let (tid, ts) = &threads[0];
+        let (ok, no, late) = (ask(ts), ask(ts), ask(ts));
+        // 別的對話的 session 提出，之後才改掛到這個 Thread
+        let moved = ask("0123456789abcdef");
+        let (closed, tainted, stopped) = (ask(&threads[1].1), ask(&threads[2].1), ask(&threads[3].1));
+        end_all(&f, &[&threads[3].0]);
+        let go = f.args.with_extension("go");
+        std::fs::write(&go, "").unwrap();
+        for id in [&threads[0].0, &threads[1].0, &threads[2].0] {
+            settle(&f, id);
+        }
+        std::fs::remove_file(&go).unwrap();
+        assert!(live_turn("dev", ts).is_none());
+        // 收尾中 (狀態還沒寫入)：通知留著，排定的也留著，之後才決定
+        let state = |id: &str, v: &str| {
+            let sql = "UPDATE chats SET state = ?2 WHERE id = ?1";
+            s.conn_for_tests().execute(sql, rusqlite::params![id, v]).unwrap();
+        };
+        let has = |ap: i64| {
+            let notes = threads::pending(&s, &main.id, threads::MAX_PROMPT).1;
+            notes.contains(&format!("{{approval_id: {ap},"))
+        };
+        state(tid, "running");
+        assert!(has(ok));
+        let args = json!({"approval_id": ok, "approve": true});
+        let e = tool_as(&f, &s, "main", &ms, "approve_request", args).unwrap_err().0;
+        assert!(e.contains("try again"), "{e}");
+        state(tid, "idle");
+        s.chat_transition(&threads[1].0, Transition::Close).unwrap();
+        s.chat_set_task(&threads[2].0, 999_999).unwrap();
+        let forged = ask(ts);
+        s.approval_set_session(moved, "dev", ts).unwrap();
+        threads::on_approval(&s, &f.cfg, "dev", ts, moved);
+
+        let notes = threads::pending(&s, &main.id, threads::MAX_PROMPT).1;
+        for (ap, told) in [
+            (ok, true),
+            (no, true),
+            (forged, false),
+            (moved, false),
+            (closed, false),
+            (stopped, false),
+        ] {
+            assert_eq!(notes.contains(&format!("{{approval_id: {ap},")), told, "{ap}: {notes}");
+        }
+        assert!(notes.contains(" and waits for a decision on approval "), "{notes}");
+
+        set_turn_model_for_test(&ms, "claude-fable-5-2");
+        let decide = |ap: i64, yes: bool| {
+            let args = json!({"approval_id": ap, "approve": yes});
+            tool_as(&f, &s, "main", &ms, "approve_request", args)
+        };
+        for ap in [forged, moved, closed, tainted, stopped] {
+            for yes in [true, false] {
+                assert!(decide(ap, yes).is_err(), "{ap} {yes}");
+            }
+            assert_eq!(s.approval(ap).unwrap().unwrap().status, "pending");
+        }
+        let by = |ap: i64| {
+            let a = s.approval(ap).unwrap().unwrap();
+            (a.status, a.decided_by)
+        };
+        let main_by = Some("agent:main".to_string());
+        // 大廳的對話不是主對話：不能代核准
+        let origin = |v: &str| {
+            let sql = "UPDATE chats SET origin = ?2 WHERE id = ?1";
+            s.conn_for_tests().execute(sql, rusqlite::params![main.id, v]).unwrap();
+        };
+        origin("lobby");
+        for yes in [true, false] {
+            assert!(decide(ok, yes).is_err());
+        }
+        origin("web");
+        // 失敗的回合、任務已取消的 Thread：留給你
+        state(tid, "failed");
+        assert!(decide(ok, true).is_err());
+        state(tid, "idle");
+        let task = s.chat(tid).unwrap().unwrap().task_id.unwrap();
+        let task_state = |v: &str| {
+            let sql = "UPDATE tasks SET status = ?2 WHERE id = ?1";
+            s.conn_for_tests().execute(sql, rusqlite::params![task, v]).unwrap();
+        };
+        task_state("cancelled");
+        assert!(decide(ok, true).is_err());
+        task_state("claimed");
+        assert_eq!(decide(ok, true).unwrap()["status"], "scheduled");
+        state(tid, "running");
+        threads::approve_due(&s, &f.ctx.home, &f.cfg, time::now_ms() + 31_000);
+        assert_eq!(by(ok).0, "pending");
+        state(tid, "idle");
+        threads::approve_due(&s, &f.ctx.home, &f.cfg, time::now_ms() + 31_000);
+        assert_eq!(by(ok), ("approved".into(), main_by.clone()));
+        decide(no, false).unwrap();
+        assert_eq!(by(no), ("denied".into(), main_by));
+        // 等待期間 Thread 開始了下一個回合：不核准，留給你
+        assert_eq!(decide(late, true).unwrap()["status"], "scheduled");
+        turn(&f, &s.chat(tid).unwrap().unwrap(), "next").unwrap();
+        threads::approve_due(&s, &f.ctx.home, &f.cfg, time::now_ms() + 31_000);
+        assert_eq!(by(late), ("pending".into(), None));
+        assert!(decide(late, true).is_err());
+        // 新的回合提出同一個核准：先前排定的換成新的
+        let now = session_of(tid);
+        let again = ask(&now);
+        assert_eq!(decide(again, true).unwrap()["runs_in_seconds"], 30);
+        end_all(&f, &[tid]);
+        turn(&f, &s.chat(tid).unwrap().unwrap(), "more").unwrap();
+        let now = session_of(tid);
+        s.approval_set_session(again, "dev", &now).unwrap();
+        threads::on_approval(&s, &f.cfg, "dev", &now, again);
+        assert_eq!(decide(again, true).unwrap()["runs_in_seconds"], 30);
+        threads::approve_due(&s, &f.ctx.home, &f.cfg, time::now_ms() + 31_000);
+        assert_eq!(by(again).0, "approved");
+        end_all(&f, &[tid, &main.id]);
+    }
+
     /// 你停止了主對話的回合：裡面收到而沒決定的請求不會讓它又開始
     #[test]
     fn stopping_the_coordinator_does_not_ask_again() {
@@ -8039,7 +8175,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         assert_eq!(
             told[0].text,
             format!(
-                "main could not approve approval {ap} (gitlab comment): only a chat running on Opus may approve \
+                "main could not approve approval {ap} (gitlab comment): only a chat running on Opus or Fable may approve \
                  (conduct.approve_model)"
             )
         );
@@ -8368,7 +8504,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         assert!(s.wakes_pending(&mid).unwrap().is_empty());
         conduct(&mut f, "main", |c| c.approve_nested = true);
         threads::on_approval(&s, &f.cfg, "dev", &subs, ap);
-        assert!(s.wakes_pending(&mid).unwrap()[0].1.contains("only on Opus"));
+        assert!(s.wakes_pending(&mid).unwrap()[0].1.contains("only on Opus or Fable"));
         // 最上層不能越級決定；下層不能決定自己的
         assert!(
             decide(&f, "main", &ms, ap, true)

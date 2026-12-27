@@ -356,7 +356,7 @@ flowchart LR
     | `max_active` | 1..=16 | `4` | 一段對話同時進行的 Thread，不能超過 `max_tree` |
     | `max_tree` | 1..=32 | `8` | 整棵樹同時進行的 Thread |
     | `wakes_per_hour` | 1..=120 | `12` | 一段對話每小時的喚醒 |
-    | `approve_model` | `opus`、`any` | `opus` | 可以代核准的模型 |
+    | `approve_model` | `opus`、`any` | `opus` | 可以代核准的模型：`opus` 為 Opus 與 Fable |
     | `approve_delay` | 0..=300 | `30` | 代核准後等幾秒生效；`0` 立即生效，不能取消 |
     | `approve_per_turn` | 1..=50 | `5` | 一個回合最多代核准幾筆 |
     | `approve_nested` | 布林 | `false` | Thread 也能代核准它開的 Thread |

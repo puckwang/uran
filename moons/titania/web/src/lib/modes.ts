@@ -89,7 +89,7 @@ export const CONDUCT_RANGE = {
 export const DEFAULT_CONDUCT: Conduct = { max_threads: 20, max_active: 4, max_tree: 8, wakes_per_hour: 12, approve_model: "opus", approve_delay: 30, approve_per_turn: 5, approve_nested: false, peers: false };
 /** 整棵樹超過這個數量時提醒記憶體 */
 export const TREE_MEMORY_HINT = 8;
-export const APPROVE_MODEL_LABEL: Record<string, string> = { opus: "只有 Opus", any: "任何模型" };
+export const APPROVE_MODEL_LABEL: Record<string, string> = { opus: "Opus 與 Fable", any: "任何模型" };
 /** 預設不勾選的 (proto 的 `APPROVES_OFF`)；`approves` 省略時其他的都開 */
 const APPROVES_OFF = ["push_force", "label_any", "package", "claude_files"];
 export const DEFAULT_APPROVES = APPROVABLE.map((a) => a.value).filter((v) => !APPROVES_OFF.includes(v));

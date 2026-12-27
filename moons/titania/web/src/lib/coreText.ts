@@ -188,7 +188,7 @@ const BACKGROUND_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
 ];
 /** 主對話不能代核准的原因 (`threads.rs` 的 `approve`) */
 const refusedText = (why: string): string =>
-  why.startsWith("only a chat running on Opus") ? "主對話的模型不是 Opus" : why.startsWith("it expires before") ? "生效前就會逾時" : /is not in agents\..+\.approves/.test(why) ? "不在「代你核准」的範圍，或內容無法完整顯示" : why;
+  why.startsWith("only a chat running on Opus") ? "主對話的模型不是 Opus 或 Fable" : why.startsWith("it expires before") ? "生效前就會逾時" : /is not in agents\..+\.approves/.test(why) ? "不在「代你核准」的範圍，或內容無法完整顯示" : why;
 const PARENT_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
   [new RegExp(`^${AGENT} stopped thread "(.*)"$`, "s"), (m) => `主對話 ${m[1]} 停止了 Thread「${m[2]}」`],
   [new RegExp(`^${AGENT} approved approval ([0-9]+) \\((.+?)\\): (.*?)(?: — (?:runs in [0-9]+ s unless you cancel|takes effect now))?$`, "s"), (m) => `主對話 ${m[1]} 核准 #${m[2]} (${actionLabel(m[3]!)})：${m[4]}`],

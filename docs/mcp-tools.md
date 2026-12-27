@@ -159,7 +159,7 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
 - `approve_request`：`{approval_id 或 request_id, approve}` 主對話[代你決定](web/threads.md#代你核准)自己開的 Thread 的核准 (`approval_id`) 或權限詢問 (`request_id`)；Thread 要開了 `approve_nested` 才能用
     - Thread 請求的核准在 [`approves`](configuration.md#agents名稱) 內時，主對話被喚醒並收到 id 與完整的內容 (標為 Thread 寫的資料)
     - 拒絕立即生效
-    - 模型、筆數與等待的時間依 [`conduct`](configuration.md#agents名稱)，預設為 Opus (claude 回報的，不看設定)、每回合 5 筆、30 秒
+    - 模型、筆數與等待的時間依 [`conduct`](configuration.md#agents名稱)，預設為 Opus 或 Fable (claude 回報的，不看設定)、每回合 5 筆、30 秒
     - 回傳 `status` (`denied`、`scheduled`) 、`runs_in_seconds` 與 `request` (決定的是哪一個請求)
     - 核准者記為 `agent:<名稱>`
 - `list_peers`、`send_peer`、`read_peers`：Thread [互傳訊息](web/threads.md#互傳訊息)，只列給開了 `peers` 的樹裡的 Thread

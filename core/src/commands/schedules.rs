@@ -1812,7 +1812,7 @@ mod tests {
             }
             assert_eq!(notes().len(), before + 1);
             let text = notes().pop().unwrap().1;
-            let want = format!("finished its turn and waits for the user to decide approval {ap} (package).");
+            let want = format!("finished its turn and waits for a decision on approval {ap} (package):");
             assert!(text.contains(&want), "{text}");
             // 送達後 (喚醒仍等著) 與取消喚醒都不再通知
             threads::tick(&f.ctx);
