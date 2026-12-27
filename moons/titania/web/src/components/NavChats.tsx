@@ -219,7 +219,8 @@ export function NavChats({ current, onPick }: { current: string | null; onPick: 
   const list = useApi<ChatList>("/api/chats?status=all", { ...POLL, keep: true });
   const [picked] = navAgentFilter.use();
   const [arch, setArch] = archivedOpen.use();
-  const all = (list.data?.chats ?? []).filter((c) => c.origin !== "flow");
+  // 流程的步驟在流程看，大廳的在大廳看
+  const all = (list.data?.chats ?? []).filter((c) => c.origin !== "flow" && c.origin !== "lobby");
   const runs = useFeatures().on("flows") ? (list.data?.runs ?? []) : [];
   const flowWaits = flowsWaiting(runs);
   const agents = [...new Set(all.map((c) => c.agent))].sort();

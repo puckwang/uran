@@ -1,0 +1,485 @@
+// 對話大廳 (#/lobby，docs/web/lobby.md)：以 @ 指定 Agent 發話。你的一則訊息是一個話題，回覆排在它下面；
+// 只顯示結論、進度與要你回答的事，完整的過程在右分割打開。
+
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { api } from "../api/client";
+import type { AgentView, LobbyMessage, LobbySeat, LobbyTopic, LobbyTopics, PermitGrant } from "../api/types";
+import { AgentAvatar } from "../components/AgentAvatar";
+import { errText, useMounted } from "../components/ChatDialogs";
+import { Composer } from "../components/Composer";
+import { Icon } from "../components/Icon";
+import { chatRing } from "../components/NavChats";
+import { POLL } from "../components/OverviewContext";
+import { useTextMenu } from "../components/SlashMenu";
+import { Splitter } from "../components/Splitter";
+import { Btn, Confirm, CopyButton, Dot, InlineError, MessageBar, SearchBox, Txt, When } from "../components/ui";
+import { announce } from "../lib/announce";
+import { APPROVAL_QUERY, go, href } from "../lib/router";
+import { chatDraft, markSending, setChatDraft, useChatDraft } from "../lib/chatDrafts";
+import { checkChatText } from "../lib/chat";
+import { closeConfirmations, useConfirmPanel } from "../lib/confirmations";
+import { reasonText } from "../lib/coreText";
+import { formatMs } from "../lib/format";
+import { agentLabel } from "../lib/labels";
+import { ALL, insertMention, isLong, mentions, onlyAgent, quote, recipients, RECENT, replies, saidParts, seatLabel, seatPlan, seatShown, topicBusy, topicOrder, topicTitle, topicWaits, typingMention } from "../lib/lobby";
+import { Markdown } from "../lib/markdown";
+import { chatSideWidth } from "../lib/prefs";
+import { TICK_MS, useTick } from "../lib/stamp";
+import { clean } from "../lib/text";
+import { useAction, useApi, useBusy } from "../lib/useApi";
+import { nfc } from "../lib/validate";
+import { useNarrow, useTight } from "../lib/viewport";
+import { ChatPane, chatRoom, GRANT_DONE, PermitGroup, SPLIT_MIN } from "./Chats";
+
+/** 新話題的草稿；回覆為 `lobby <話題 id>`。選過的 Agent 記在同名加 ` to` */
+const NEW_TOPIC = "lobby";
+const draftKey = (topic: number | null): string => (topic === null ? NEW_TOPIC : `${NEW_TOPIC} ${topic}`);
+const picksOf = (raw: string): string[] => (raw === "" ? [] : raw.split("\n"));
+
+export function Lobby({ closed, side }: { closed: boolean; side: string | null }) {
+  const list = useApi<LobbyTopics>(`/api/lobby?status=${closed ? "closed" : "open"}`, { ...POLL, keep: true, keepKey: String(closed) });
+  const agents = useApi<AgentView[]>("/api/agents", POLL).data;
+  const act = useAction();
+  const [q, setQ] = useState("");
+  useTick(TICK_MS);
+  const now = Date.now();
+  const all = topicOrder(list.data?.topics ?? []);
+  const needle = q.trim().toLowerCase();
+  const topics = needle === "" ? all : all.filter((t) => t.messages.some((m) => clean(m.text).toLowerCase().includes(needle)));
+  const waiting = all.filter(topicWaits);
+
+  const wrap = useRef<HTMLDivElement>(null);
+  const tight = useTight(wrap, SPLIT_MIN);
+  const narrow = useNarrow() || tight;
+  const seat = side === null ? null : (all.flatMap((t) => t.seats).find((s) => s.chat === side) ?? null);
+  // 待確認的側欄與右分割一次只開一個：後開的為準 (同對話頁)
+  const confirming = useConfirmPanel().open;
+  const shown = useRef({ side: null as string | null, confirming: false });
+  useEffect(() => {
+    const was = shown.current;
+    shown.current = { side, confirming };
+    if (!confirming || side === null || (was.side === side && was.confirming)) return;
+    if (was.side !== side) closeConfirmations();
+    else go({ page: "lobby", closed }, true);
+  }, [side, confirming, closed]);
+  const split = !narrow && side !== null;
+  const openSide = (chat: string): string => (narrow ? href({ page: "chats", id: chat }) : href({ page: "lobby", closed, side: chat }));
+  // 焦點：開啟時移到右分割的標題，關閉時回到原本的「看過程」
+  const last = useRef(side);
+  useEffect(() => {
+    const from = last.current;
+    last.current = side;
+    if (from === side || narrow) return;
+    const to = side !== null ? "#ch-side h2" : `.lb a[href="${CSS.escape(openSide(from!))}"]`;
+    document.querySelector<HTMLElement>(to)?.focus({ preventScroll: true });
+  }, [side, narrow]);
+
+  // 進來時、送出新話題後停在最下面
+  const body = useRef<HTMLDivElement>(null);
+  const [toEnd, setToEnd] = useState(0);
+  const loaded = list.data !== null;
+  useLayoutEffect(() => {
+    if (loaded) body.current?.scrollTo({ top: body.current.scrollHeight });
+  }, [loaded, closed, toEnd]);
+
+  // 展開過的不自己收起來 (做完、變成舊話題時正在看)；進行中與等你的一律展開
+  const [folds, setFolds] = useState<Record<number, boolean>>({});
+  const open = new Set(topics.filter((t, i) => topicBusy(t) || (folds[t.id] ?? (needle !== "" || i >= topics.length - RECENT))).map((t) => t.id));
+  const openKey = [...open].join();
+  useEffect(() => setFolds((f) => (openKey === "" || openKey.split(",").every((id) => f[Number(id)]) ? f : { ...f, ...Object.fromEntries(openKey.split(",").map((id) => [id, true])) })), [openKey]);
+
+  const names = agents === null ? null : agents.filter((a) => a.configured);
+  const post = (path: string, body: unknown, done?: string) => act.run(() => api(path, { method: "POST", body }), done).then((ok) => (list.reload(), ok));
+  const jump = () => {
+    const el = document.getElementById(`lb-${waiting[0]!.id}`);
+    el?.scrollIntoView({ block: "start" });
+    el?.focus({ preventScroll: true });
+  };
+  return (
+    <div className="page ch-page">
+      <div ref={wrap} className={split ? "ch-wrap split" : "ch-wrap"}>
+        <section className="ch-main lb" aria-label="大廳">
+          <div className="ch-head">
+            {closed && (
+              <a className="btn sm" href={href({ page: "lobby" })}>
+                <Icon name="prev" />
+                大廳
+              </a>
+            )}
+            <h1 className="ch-title">{closed ? "已封存的話題" : "大廳"}</h1>
+            <span className="ch-tools">
+              {waiting.length > 0 && (
+                <button type="button" className="btn sm lb-wait" onClick={jump}>
+                  {waiting.length} 個話題等你
+                </button>
+              )}
+              <SearchBox className="lb-q" value={q} onChange={setQ} placeholder="搜尋話題" />
+              {!closed && (
+                <a className="btn sm" href={href({ page: "lobby", closed: true })}>
+                  已封存
+                </a>
+              )}
+            </span>
+          </div>
+          <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
+          <div ref={body} className="lb-b" tabIndex={-1}>
+            <div className="lb-c">
+              {list.error !== null && <InlineError error={list.error} onRetry={list.reload} />}
+              {list.initial && <span className="skel skel-line" aria-hidden="true" />}
+              {list.data?.truncated && <p className="dim lb-more">只列出最近的 {list.data.topics.length} 個話題</p>}
+              {list.data && topics.length === 0 && <div className="empty">{needle !== "" ? "沒有符合的話題" : closed ? "沒有已封存的話題" : "還沒有話題"}</div>}
+              {topics.map((t) => (
+                <Topic
+                  key={t.id}
+                  t={t}
+                  open={open.has(t.id)}
+                  onFold={(v) => setFolds((f) => ({ ...f, [t.id]: v }))}
+                  now={now}
+                  agents={names}
+                  side={side}
+                  busy={act.busy}
+                  relay={list.data?.mentions ?? 0}
+                  openSide={openSide}
+                  post={post}
+                  onSent={list.reload}
+                  onQuote={(m) => {
+                    setChatDraft(NEW_TOPIC, quote(m, chatDraft(NEW_TOPIC)));
+                    if (closed) go({ page: "lobby" });
+                    else document.querySelector<HTMLElement>(".lb-s textarea")?.focus();
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+          {!closed && (
+            <div className="lb-s">
+              <div className="lb-c">
+                <Say topic={null} fallback={null} agents={names} label="新話題" placeholder="開始新話題，輸入 @ 指定 Agent" onSent={() => (list.reload(), setToEnd((n) => n + 1))} />
+              </div>
+            </div>
+          )}
+        </section>
+        {split && <Splitter store={chatSideWidth} name="--ch-side-w" grow={-1} room={chatRoom} label="右分割的寬度" controls="ch-side" />}
+        {split && (
+          <ChatPane
+            key={side}
+            id={side}
+            side
+            title={seat ? `${clean(seat.agent)} 的過程` : undefined}
+            lead={
+              <a className="icon-btn" href={href({ page: "lobby", closed })} aria-label="關閉右分割" title="關閉">
+                <Icon name="x" />
+              </a>
+            }
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- 話題
+
+const At = ({ name }: { name: string }) => <span className="lb-at">@{clean(name)}</span>;
+
+function Topic({ t, open, onFold, now, agents, side, busy, relay, openSide, post, onSent, onQuote }: { t: LobbyTopic; open: boolean; onFold: (open: boolean) => void; now: number; agents: AgentView[] | null; side: string | null; busy: boolean; relay: number; openSide: (chat: string) => string; post: (path: string, body: unknown, done?: string) => Promise<boolean>; onSent: () => void; onQuote: (m: LobbyMessage) => void }) {
+  const title = topicTitle(t);
+  const n = replies(t);
+  if (!open)
+    return (
+      <article id={`lb-${t.id}`} className="lbtp">
+        <button type="button" className="lb-mini" aria-expanded={false} onClick={() => onFold(true)}>
+          <Icon name="next" size={14} />
+          <b>
+            <Txt value={title} />
+          </b>
+          <span className="dim">{n > 0 ? `${n} 則回覆` : "沒有回覆"}</span>
+          <When ts={t.updated_ms} now={now} className="lb-t" />
+        </button>
+      </article>
+    );
+  const held = t.held ?? [];
+  const waits = topicWaits(t);
+  const on = side !== null && t.seats.some((s) => s.chat === side);
+  const doAct = (act: unknown, done?: string) => void post("/api/lobby/act", { topic: t.id, do: act }, done);
+  return (
+    <article id={`lb-${t.id}`} className={`lbtp${waits ? " ask" : on ? " on" : ""}`} tabIndex={-1} aria-label={`話題：${title}`}>
+      {t.messages.map((m, i) => (
+        <div key={m.id} className="lb-m">
+          {(m.agent ?? null) === null ? (
+            <Said m={m} now={now} first={i === 0} onFold={i === 0 && !topicBusy(t) ? () => onFold(false) : undefined} />
+          ) : (
+            <Reply m={m} now={now} process={m.chat !== undefined && t.seats.some((s) => s.chat === m.chat) ? openSide(m.chat) : null} onQuote={() => onQuote(m)} />
+          )}
+          {i === 0 && t.skipped > 0 && <p className="dim lb-more">中間還有 {t.skipped} 則，在「看過程」裡看</p>}
+        </div>
+      ))}
+      {t.seats.filter(seatShown).map((s) => (
+        <Seat key={s.chat} s={s} busy={busy} process={openSide(s.chat)} post={post} onRetry={() => doAct({ action: "retry", chat: s.chat }, `已請 ${clean(s.agent)} 再試一次`)} />
+      ))}
+      {held.map((h) => (
+        <div key={h.message} className="lb-held" role="status">
+          <span>
+            Agent 之間已經接力 {relay} 次，還有 {h.count} 則沒送出
+          </span>
+          <Btn className="sm" disabled={busy} onClick={() => doAct({ action: "continue", message: h.message }, "已繼續")}>
+            繼續
+          </Btn>
+        </div>
+      ))}
+      <ReplyBox t={t} agents={agents} onSent={onSent} />
+    </article>
+  );
+}
+
+/** 你說的 */
+function Said({ m, now, first, onFold }: { m: LobbyMessage; now: number; first: boolean; onFold?: () => void }) {
+  return (
+    <div className={first ? "lb-me" : "lb-me next"}>
+      <span className="lb-me-x">{saidParts(clean(m.text), m.to).map((p, i) => (typeof p === "string" ? p : <At key={i} name={p.agent} />))}</span>
+      <When ts={m.created_ms} now={now} className="lb-t" />
+      {onFold && (
+        <button type="button" className="icon-btn sm" aria-label="收合話題" title="收合" aria-expanded onClick={onFold}>
+          <Icon name="down" size={14} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+function Row({ agent, state, children, head }: { agent: string; state?: LobbySeat; head: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="lb-r">
+      <AgentAvatar name={agent} size="sm" ring={state ? chatRing(state.state === "queued" ? "idle" : state.state) : undefined} />
+      <div className="lb-n">
+        <b>{clean(agent)}</b>
+        {head}
+      </div>
+      <div className="lb-x">{children}</div>
+    </div>
+  );
+}
+
+/** Agent 說的：回合的結論，或交給別的 Agent 的話 */
+function Reply({ m, now, process, onQuote }: { m: LobbyMessage; now: number; process: string | null; onQuote: () => void }) {
+  const [all, setAll] = useState(false);
+  const handed = m.to.length > 0;
+  const long = isLong(m.text);
+  const held = new Set(m.held ?? []);
+  return (
+    <Row
+      agent={m.agent!}
+      head={
+        <>
+          {handed && (
+            <span className="dim">
+              交給{" "}
+              {m.to.map((a) => (
+                <span key={a}>
+                  <At name={a} />
+                  {held.has(a) && " (還沒送出)"}{" "}
+                </span>
+              ))}
+            </span>
+          )}
+          {m.untrusted && (
+            <span className="tag warn" title="這段對話處理過不受信任的任務，其他 Agent 讀不到這則回覆">
+              只有你看得到
+            </span>
+          )}
+          <When ts={m.created_ms} now={now} className="lb-t" />
+        </>
+      }
+    >
+      <div className={`${handed ? "lb-via" : "ch-text"}${long && !all ? " lb-cut" : ""}`}>
+        <Markdown source={m.text} linkify />
+      </div>
+      <div className="lb-go">
+        {long && (
+          <button type="button" aria-expanded={all} onClick={() => setAll(!all)}>
+            {all ? "收合" : "顯示全部"}
+          </button>
+        )}
+        {process !== null && <a href={process}>看過程</a>}
+        {!handed && (
+          <button type="button" title="帶到新話題" onClick={onQuote}>
+            引用
+          </button>
+        )}
+        <CopyButton text={m.text} label="回覆" />
+      </div>
+    </Row>
+  );
+}
+
+/** 還沒做完的：狀態、進度、等你回答的詢問、失敗的原因 */
+function Seat({ s, busy, process, post, onRetry }: { s: LobbySeat; busy: boolean; process: string; post: (path: string, body: unknown, done?: string) => Promise<boolean>; onRetry: () => void }) {
+  const l = seatLabel(s);
+  const plan = seatPlan(s);
+  const permits = s.permits ?? [];
+  const permit = (request_id: string, allow: boolean, grant?: PermitGrant) => void post("/api/chats/permit", { id: s.chat, request_id, allow, ...(grant ? { grant } : {}) }, allow ? (grant ? GRANT_DONE[grant] : "已允許") : "已拒絕");
+  // 逐個送出：各自綁定內容、各記一筆稽核；有一個失敗就停下來顯示原因
+  const permitAll = async (ids: string[]) => {
+    for (const id of ids) if (!(await post("/api/chats/permit", { id: s.chat, request_id: id, allow: true }, `已允許 ${ids.length} 個`))) return;
+  };
+  const failed = s.error ?? null;
+  return (
+    <Row
+      agent={s.agent}
+      state={s}
+      head={
+        <>
+          <Dot tone={l.tone}>{l.text}</Dot>
+          {(s.resume_ms ?? null) !== null && <span className="dim">{formatMs(s.resume_ms!)} 自動繼續</span>}
+          {plan !== "" && <span className="dim lb-plan">{plan}</span>}
+        </>
+      }
+    >
+      {failed !== null && s.state !== "running" && (
+        <p className="lb-err">
+          <Txt value={reasonText(failed) ?? failed} />
+        </p>
+      )}
+      {permits.length > 0 && <PermitGroup permits={permits} busy={busy} onPermit={permit} onPermitAll={(ids) => void permitAll(ids)} />}
+      <div className="lb-go">
+        {failed !== null && s.state !== "running" && s.state !== "gone" && (
+          <button type="button" disabled={busy} onClick={onRetry}>
+            再試一次
+          </button>
+        )}
+        {s.approval && <a href={href({ page: "approvals", filter: { ...APPROVAL_QUERY, agent: s.agent } })}>檢視並核准</a>}
+        <a href={process}>看過程</a>
+      </div>
+    </Row>
+  );
+}
+
+/** 話題下的回覆：平時只是一行，點了才打開輸入框 */
+function ReplyBox({ t, agents, onSent }: { t: LobbyTopic; agents: AgentView[] | null; onSent: () => void }) {
+  const [text] = useChatDraft(draftKey(t.id));
+  const [open, setOpen] = useState(false);
+  const only = onlyAgent(t);
+  if (!open && text === "")
+    return (
+      <button type="button" className="lb-rp" onClick={() => setOpen(true)}>
+        {only !== null ? `回覆 ${clean(only)}` : "回覆，輸入 @ 指定 Agent"}
+      </button>
+    );
+  return (
+    <div className="lb-reply">
+      <Say topic={t.id} fallback={only} agents={agents} label="回覆" placeholder={only !== null ? `回覆 ${clean(only)}，或輸入 @ 指定別的 Agent` : "輸入 @ 指定 Agent"} autoFocus={open} onSent={() => (setOpen(false), onSent())} />
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- 輸入框
+
+type Target = { key: string; agent: AgentView | null };
+
+function Say({ topic, fallback, agents, label, placeholder, autoFocus = false, onSent }: { topic: number | null; fallback: string | null; agents: AgentView[] | null; label: string; placeholder: string; autoFocus?: boolean; onSent: () => void }) {
+  const key = draftKey(topic);
+  const [text, setText] = useChatDraft(key);
+  const [raw, setRaw] = useChatDraft(`${key} to`);
+  const [caret, setCaret] = useState(text.length);
+  const [want, setWant] = useState<{ at: number } | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const { busy, run } = useBusy();
+  const mounted = useMounted();
+  const names = (agents ?? []).map((a) => a.name);
+  const picks = picksOf(raw);
+  const to = recipients(text, picks, names, fallback);
+
+  const typing = typingMention(text, caret);
+  const found = typing === null ? [] : (agents ?? []).filter((a) => a.name.includes(typing.query)).sort((a, b) => Number(b.name.startsWith(typing.query)) - Number(a.name.startsWith(typing.query)));
+  const choices: Target[] = [...found.map((a) => ({ key: a.name, agent: a })), ...(typing?.query === "" && names.length > 1 ? [{ key: ALL, agent: null }] : [])];
+  const menu = useTextMenu(`${text}\n${typing?.from ?? -1}`, choices, {
+    label: "Agent",
+    pick: (c) => {
+      if (typing === null) return;
+      const next = insertMention(text, typing.from, caret, c.key);
+      setText(next.text);
+      setRaw([...new Set([...picks, c.key])].join("\n"));
+      setCaret(next.caret);
+      setWant({ at: next.caret });
+    },
+    row: (c) =>
+      c.agent === null ? (
+        <>
+          <span>{ALL}</span>
+          <span className="dim fm-hint">{names.length} 個</span>
+        </>
+      ) : (
+        <>
+          <AgentAvatar name={c.agent.name} size="sm" />
+          <span>{clean(c.agent.name)}</span>
+          <span className="dim fm-hint">{agentLabel(c.agent.state).text}</span>
+        </>
+      ),
+  });
+
+  const post = () =>
+    run(async () => {
+      const done = [markSending(key), markSending(`${key} to`)];
+      try {
+        await api("/api/lobby/send", { method: "POST", body: { ...(topic === null ? {} : { topic }), agents: to, text: nfc(text) } });
+        setText("");
+        setRaw("");
+        onSent();
+      } catch (x) {
+        if (mounted()) setErr(errText(x));
+        else announce({ error: errText(x) });
+      } finally {
+        for (const f of done) f();
+      }
+    });
+  const submit = () => {
+    const local = to.length === 0 ? (names.some((n) => mentions(text, n)) ? "從 @ 的選單選 Agent，自己打的不算" : "輸入 @，選一個 Agent") : checkChatText(nfc(text));
+    setErr(local);
+    if (local !== null) return;
+    if (picks.includes(ALL) && mentions(text, ALL)) setConfirming(true);
+    else void post();
+  };
+  return (
+    <>
+      <Composer
+        value={text}
+        onChange={(v) => {
+          setText(v);
+          setErr(null);
+          if (v === "") setRaw("");
+        }}
+        onSubmit={submit}
+        label={label}
+        placeholder={placeholder}
+        disabled={agents === null || names.length === 0 || busy}
+        busy={busy}
+        error={err}
+        autoFocus={autoFocus}
+        menu={menu}
+        caret={{ onMove: setCaret, want }}
+        tools={
+          text.trim() !== "" && to.length > 0 ? (
+            <span className="lb-to">
+              給 {to.length > 3 ? `${to.length} 個 Agent` : to.map(clean).join("、")}
+            </span>
+          ) : null
+        }
+      />
+      <Confirm
+        message={confirming ? `要讓 ${to.length} 個 Agent 都開始嗎？` : null}
+        title="送給所有 Agent"
+        confirmLabel={`送給 ${to.length} 個`}
+        facts={[
+          ["同時", "最多 8 個，其他排隊"],
+          ["用量", "每個 Agent 各算各的"],
+        ]}
+        onCancel={() => setConfirming(false)}
+        onConfirm={() => {
+          setConfirming(false);
+          void post();
+        }}
+      />
+    </>
+  );
+}

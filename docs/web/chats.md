@@ -173,7 +173,7 @@ titania 只轉送請求與顯示結果，不啟動程序，也不保存對話。
 | | daemon 重啟時回合還在執行 (新的 daemon 在開始任何回合之前，停止容器內留下的回合) | |
 | `closed` (已封存) | 使用者封存 | 看、取消封存 (回到 `idle`，原本的 `review`、`failed` 不保留) |
 | | Agent 被刪除或改名 (之後不能取消封存，同名的新 Agent 也不接手) | |
-| | 30 天沒有活動 | |
+| | 30 天沒有活動；[大廳](lobby.md)的對話隨話題，7 天 | |
 
 Agent 有 `running`、`waiting` 的對話時，改名、刪除、`uran stop`、`uran down` 都拒絕。
 

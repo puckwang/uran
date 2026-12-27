@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use super::threads::{self, Peers};
-use super::{chat, slash};
+use super::{chat, lobby, slash};
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::home::Home;
@@ -56,6 +56,8 @@ const LONG_REQUEST: &str = "[uran] One of your threads stopped at a request that
 /// 要交給 claude 的一批訊息
 pub(super) struct Offer {
     chat: String,
+    /// 大廳的對話：排入的 Agent 訊息是 @，不是主對話的
+    lobby: bool,
     /// 使用者或主對話的訊息 (先到的在前)
     messages: Vec<Queued>,
     /// Thread 的通知
@@ -71,9 +73,11 @@ pub(super) struct Offer {
     retro: Vec<String>,
 }
 
-fn block_of(m: &Queued) -> String {
+/// 一則訊息：誰寫的與內容
+fn block_of(m: &Queued, lobby: bool) -> String {
     match &m.sender {
         None => format!("{FROM_USER}\n\n{}", m.text),
+        Some(agent) if lobby => lobby::mentioned(agent, &m.text),
         Some(agent) => threads::relayed(agent, m.relay()),
     }
 }
@@ -89,6 +93,10 @@ impl Offer {
         skip: &BTreeSet<i64>,
         told: &mut BTreeSet<i64>,
     ) -> Option<Offer> {
+        // 大廳關著：留著，再啟用時送達
+        if lobby::paused(cfg, c) {
+            return None;
+        }
         let mut room = ROOM - FRAME;
         let mut long = false;
         let mut messages = Vec::new();
@@ -97,7 +105,7 @@ impl Offer {
             if m.sender.is_none() && slash::is_command(store, home, &c.agent, &m.text) {
                 break;
             }
-            let size = block_of(&m).len() + 2;
+            let size = block_of(&m, lobby::is_lobby(c)).len() + 2;
             if size > room {
                 // 只是這次放不下的，下一個 tool 做完時再交；單獨也放不下的才請 Agent 結束回合
                 long = size > ROOM - FRAME && told.insert(m.id);
@@ -119,6 +127,7 @@ impl Offer {
         }
         Some(Offer {
             chat: c.id.clone(),
+            lobby: lobby::is_lobby(c),
             messages,
             notes,
             updates,
@@ -134,6 +143,7 @@ impl Offer {
     pub fn retro(chat: &str, about: Vec<String>) -> Offer {
         Offer {
             chat: chat.to_string(),
+            lobby: false,
             messages: Vec::new(),
             notes: Vec::new(),
             updates: String::new(),
@@ -159,7 +169,7 @@ impl Offer {
         if !self.messages.is_empty() || !self.updates.is_empty() || !self.peers.is_empty() {
             parts.push(HEAD.to_string());
         }
-        parts.extend(self.messages.iter().map(block_of));
+        parts.extend(self.messages.iter().map(|m| block_of(m, self.lobby)));
         parts.extend(
             [self.updates.trim(), self.peers.prompt().trim()]
                 .into_iter()
@@ -442,8 +452,8 @@ cat >/dev/null"#;
         )
         .unwrap();
         let q = s.inbox(&id).unwrap();
-        assert!(block_of(&q[2]).len() > ROOM);
-        let own = block_of(&q[1]);
+        assert!(block_of(&q[2], false).len() > ROOM);
+        let own = block_of(&q[1], false);
         let (user, lead) = own.split_once("Message from your coordinator chat").unwrap();
         assert!(
             user.contains("\n> push it") && !user.contains("force") && lead.contains("force push"),

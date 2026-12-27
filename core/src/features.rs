@@ -11,16 +11,19 @@ pub enum Feature {
     Flows,
     /// 定期排程與盯 MR。Agent 的「稍後喚醒」屬於對話，不受影響
     Schedules,
+    /// 對話大廳
+    Lobby,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 2] = [Feature::Flows, Feature::Schedules];
+    pub const ALL: [Feature; 3] = [Feature::Flows, Feature::Schedules, Feature::Lobby];
 
     /// 開關的設定鍵
     pub const fn key(self) -> &'static str {
         match self {
             Feature::Flows => "flows.enabled",
             Feature::Schedules => "schedules.enabled",
+            Feature::Lobby => "lobby.enabled",
         }
     }
 
@@ -28,6 +31,7 @@ impl Feature {
         match self {
             Feature::Flows => cfg.flows.enabled,
             Feature::Schedules => cfg.schedules.enabled,
+            Feature::Lobby => cfg.lobby.enabled,
         }
     }
 

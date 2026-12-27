@@ -889,7 +889,8 @@ impl Forward {
 }
 
 /// `report` 的摘要：1..=[`chats::MAX_REPORT`] 字元，不全是空白；控制、bidi、零寬字元換成空白
-fn clean_summary(s: &str) -> Result<String> {
+/// 去掉控制與隱藏字元 (保留換行與 tab)；空白或超過 `max` 字元時為 `None`
+pub(super) fn clean_text(s: &str, max: usize) -> Option<String> {
     let out: String = s
         .chars()
         .map(|c| {
@@ -902,14 +903,12 @@ fn clean_summary(s: &str) -> Result<String> {
             }
         })
         .collect();
-    let n = out.chars().count();
-    if out.trim().is_empty() || n > chats::MAX_REPORT {
-        return Err(Error::new(format!(
-            "summary must be 1 to {} characters",
-            chats::MAX_REPORT
-        )));
-    }
-    Ok(out)
+    (!out.trim().is_empty() && out.chars().count() <= max).then_some(out)
+}
+
+fn clean_summary(s: &str) -> Result<String> {
+    clean_text(s, chats::MAX_REPORT)
+        .ok_or_else(|| Error::new(format!("summary must be 1 to {} characters", chats::MAX_REPORT)))
 }
 
 fn report_json(c: &Chat) -> Value {

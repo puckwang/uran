@@ -5,12 +5,13 @@ import { createContext, useContext } from "react";
 import type { ConfigEntry } from "../api/types";
 import type { Page, SettingsSection } from "./router";
 
-export type Feature = "flows" | "schedules" | "gitlab" | "github" | "db" | "remote";
+export type Feature = "flows" | "schedules" | "lobby" | "gitlab" | "github" | "db" | "remote";
 
 /** 各功能的開關 (同 core 的設定；順序同「設定 → 功能」) */
 export const FEATURE_KEYS: Readonly<Record<Feature, string>> = {
   flows: "flows.enabled",
   schedules: "schedules.enabled",
+  lobby: "lobby.enabled",
   gitlab: "gitlab.enabled",
   github: "github.enabled",
   db: "db.enabled",
@@ -24,7 +25,7 @@ export const SETUP: Partial<Record<Feature, { keys: readonly string[]; scope: re
 };
 
 /** 屬於某個功能的頁面 */
-export const PAGE_FEATURE: Partial<Record<Page, Feature>> = { flows: "flows", schedules: "schedules", gitlab: "gitlab" };
+export const PAGE_FEATURE: Partial<Record<Page, Feature>> = { flows: "flows", schedules: "schedules", lobby: "lobby", gitlab: "gitlab" };
 
 /** 屬於某個功能的設定頁 */
 export const SECTION_FEATURE: Partial<Record<SettingsSection, Feature>> = { queue: "gitlab", gitlab: "gitlab", "gitlab-mr": "gitlab", "gitlab-push": "gitlab", github: "github", db: "db" };

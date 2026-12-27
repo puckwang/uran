@@ -299,7 +299,12 @@ pub(super) fn send_due(ctx: &Context, cfg: &Config, store: &Store, here: &dyn Fn
                 fail(&all(), "the chat was deleted before this was sent");
                 continue;
             }
-            Ok(Some(c)) if free(&c) => {
+            // 大廳關著：再開啟時才送
+            Ok(Some(c)) if free(&c) && !super::lobby::paused(cfg, &c) => {
+                // 大廳同時進行的回合滿了：之後再試
+                let Ok(_slot) = super::lobby::slot(store, &c) else {
+                    continue;
+                };
                 // 可能要等容器啟動：之後重讀 (期間可能開始別的回合，或取消了送出)
                 let ready = web_chats::prepare_send(ctx, cfg, store, &c);
                 let c = match store.chat(&id) {

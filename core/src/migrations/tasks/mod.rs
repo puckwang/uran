@@ -132,6 +132,8 @@ mod m2026122610;
 mod m2026122620;
 #[path = "2026122630_flow_versions.rs"]
 mod m2026122630;
+#[path = "2026122670_lobby.rs"]
+mod m2026122670;
 
 pub struct Migration {
     pub id: i64,
@@ -200,6 +202,7 @@ pub const ALL: &[Migration] = &[
     m2026122610::MIGRATION,
     m2026122620::MIGRATION,
     m2026122630::MIGRATION,
+    m2026122670::MIGRATION,
 ];
 
 /// 舊版以序號 (1..) 記錄版本：換成對應遷移的 id。

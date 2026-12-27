@@ -33,7 +33,7 @@ pub const FAST_INTERVAL: Duration = Duration::from_secs(3);
 pub const JOBS_INTERVAL: Duration = Duration::from_secs(5);
 /// GitLab 的 topic (要等 GitLab)：我的 GitLab、追蹤
 pub const GITLAB_INTERVAL: Duration = Duration::from_secs(60);
-/// topic 的抓取間隔：待核准、通知 (主對話的核准 30 秒內可取消)、待處理、任務、對話 (清單、事件、Thread)、重啟的狀態用 [`FAST_INTERVAL`]，背景工作用 [`JOBS_INTERVAL`]，GitLab 用 [`GITLAB_INTERVAL`]，其他 [`INTERVAL`]
+/// topic 的抓取間隔：待核准、通知 (主對話的核准 30 秒內可取消)、待處理、任務、對話 (清單、事件、Thread)、大廳、重啟的狀態用 [`FAST_INTERVAL`]，背景工作用 [`JOBS_INTERVAL`]，GitLab 用 [`GITLAB_INTERVAL`]，其他 [`INTERVAL`]
 pub fn interval(route: Route) -> Duration {
     match route {
         Route::Approvals
@@ -46,6 +46,7 @@ pub fn interval(route: Route) -> Duration {
         | Route::Schedules
         | Route::Flows
         | Route::FlowsRun
+        | Route::Lobby
         | Route::SystemRestartStatus
         | Route::Confirmations => FAST_INTERVAL,
         Route::ChatsJobs | Route::ChatsJobLog => JOBS_INTERVAL,
@@ -493,6 +494,7 @@ mod tests {
             Route::Schedules,
             Route::Flows,
             Route::FlowsRun,
+            Route::Lobby,
             Route::SystemRestartStatus,
             Route::Confirmations,
         ];

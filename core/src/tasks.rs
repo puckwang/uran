@@ -54,6 +54,8 @@ pub mod gitlab_watch;
 pub mod handoffs;
 #[path = "improve.rs"]
 pub mod improve;
+#[path = "lobby.rs"]
+pub mod lobby;
 #[path = "quota_waits.rs"]
 pub mod quota_waits;
 #[path = "schedules.rs"]

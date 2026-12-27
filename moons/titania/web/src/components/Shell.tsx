@@ -50,6 +50,7 @@ type NavItem = { page: Page; to: Route; icon: IconName; label: string };
 const NAV: NavItem[] = [
   { page: "overview", to: { page: "overview" }, icon: "home", label: "總覽" },
   { page: "newChat", to: { page: "newChat", agent: null }, icon: "add", label: "新增對話" },
+  { page: "lobby", to: { page: "lobby" }, icon: "lobby", label: "大廳" },
   { page: "chats", to: { page: "chats", id: null }, icon: "chat", label: "全部對話" },
   { page: "tasks", to: { page: "tasks", id: null }, icon: "list", label: "任務" },
   { page: "flows", to: { page: "flows", open: null }, icon: "flow", label: "流程" },
@@ -68,6 +69,7 @@ const USER_PAGES: NavItem[] = [
 export const PAGE_NAMES: Partial<Record<Page, string>> = {
   overview: "總覽",
   newChat: "新增對話",
+  lobby: "大廳",
   chats: "對話",
   tasks: "任務",
   flows: "流程",

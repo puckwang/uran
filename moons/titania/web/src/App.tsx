@@ -24,6 +24,7 @@ import { Audit } from "./pages/Audit";
 import { Chats } from "./pages/Chats";
 import { EnvironmentPage, Environments } from "./pages/Environments";
 import { Flows } from "./pages/Flows";
+import { Lobby } from "./pages/Lobby";
 import { GitLab } from "./pages/GitLab";
 import { Login, Relogin } from "./pages/Login";
 import { Overview } from "./pages/Overview";
@@ -61,6 +62,8 @@ function PageFor({ route }: { route: Route }) {
       return <Tasks id={route.id} filter={route.filter} />;
     case "flows":
       return <Flows open={route.open} />;
+    case "lobby":
+      return <Lobby closed={route.closed ?? false} side={route.side ?? null} />;
     case "schedules":
       return <Schedules />;
     case "approvals":

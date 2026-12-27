@@ -608,7 +608,7 @@ pub(super) fn tool(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: V
     Ok(json!({"ok": true, "note": "Recorded. End your turn now; uran starts the next step."}))
 }
 
-/// 可以從這段對話開始流程：沒有封存，不是 Thread，也不是流程的步驟 (流程不能再開流程)
+/// 可以從這段對話開始流程：沒有封存，不是 Thread、大廳的對話，也不是流程的步驟 (流程不能再開流程)
 pub(super) fn host(store: &Store, c: &Chat) -> Result<()> {
     let why = if c.state == State::Closed {
         "this chat is archived"
@@ -616,6 +616,8 @@ pub(super) fn host(store: &Store, c: &Chat) -> Result<()> {
         "a flow cannot be started from a thread; start it from the main chat"
     } else if c.origin == ORIGIN || store.flow_of_chat(&c.id)?.is_some() {
         "a step of a flow cannot start a flow"
+    } else if super::lobby::is_lobby(c) {
+        "a lobby chat cannot start a flow"
     } else {
         return Ok(());
     };
