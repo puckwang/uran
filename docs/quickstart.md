@@ -41,7 +41,7 @@ uran web open                            # 開啟 https://uran.localhost:1781
 - **中途補充**：回合進行中也能送出，Agent 做完目前這一步就收到。按「立即送出」會中斷它，馬上處理。
 - **回答 Agent**：它要你允許操作或選擇時，在對話中按按鈕回答。
 - **建議的回答**：輸入框上方有時會列出幾句可能的回覆，點了填入輸入框，不會直接送出。
-- **看成品**：說「用瀏覽器打開給我看」，Agent 的瀏覽器畫面會顯示在對話旁。
+- **看成品**：說「用瀏覽器打開給我看」，Agent 的瀏覽器畫面會顯示在對話旁。要先到「設定 → 管理環境」打開 `default`，在「環境元件」勾選 Playwright 並套用，下載約 1 GB。
 
 檔案在主機的 `~/uran-workspace/default`，打開前先看[注意](#注意不要在主機上操作-agent-的-repo)。其他操作見[對話](web/chats.md)。
 
@@ -120,14 +120,16 @@ workspace 內的檔案由 agent 寫入，包括 `.git/config` 與 hooks。在主
 
 ## 接下來
 
+GitHub、GitLab 與流程預設關閉，開啟後才出現在畫面上。
+
 | 想做 | WebUI | 文件 |
 |---|---|---|
-| 讓 Agent 用 GitHub | 「設定 → GitHub」 | [GitHub](github/README.md) |
-| 讓 Agent 處理 GitLab 的 MR 與 Issue | 「設定 → GitLab」<br>「設定 → 任務佇列」 | [GitLab](gitlab/README.md) |
+| 讓 Agent 用 GitHub | 「設定 → 功能」 | [GitHub](github/README.md) |
+| 讓 Agent 處理 GitLab 的 MR 與 Issue | 「設定 → 功能」<br>「設定 → 任務佇列」 | [GitLab](gitlab/README.md) |
 | 調整 Agent 的 Git 權限 | 「設定 → 權限」 | [GitLab 設定](gitlab/configuration.md)<br>[GitHub 設定](github/configuration.md) |
 | 不同 Agent 用不同白名單 | 「設定 → 管理環境」 | [Environment](cli/agents.md#uran-env) |
-| 先排好任務，再交給 Agent | 「任務」<br>「設定 → 任務佇列」 | [工作模式](web/modes.md)、[Task List](tasks.md) |
-| 固定步驟的多 Agent 流程 | 「流程」 | [流程](web/flows.md) |
+| 先排好任務，再交給 Agent | 「任務」<br>「設定 → 工作模式」 | [工作模式](web/modes.md)、[Task List](tasks.md) |
+| 固定步驟的多 Agent 流程 | 「設定 → 功能」<br>「流程」 | [流程](web/flows.md) |
 | 加入 skill、plugin、CLAUDE.md | 「設定 → Claude」 | [Claude 設定](claude-settings.md) |
 | 在終端機開 session | | [CLI](cli/agents.md#uran-agent) |
 | 了解防護怎麼運作 | | [架構](architecture.md)、[安全](security.md) |
