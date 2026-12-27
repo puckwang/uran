@@ -48,10 +48,10 @@ test("標註畫面：方框、箭頭、復原，加入對話後送出", async ({
   const dialog = page.getByRole("dialog", { name: "標註畫面" });
   const canvas = dialog.getByRole("img");
   await expect(canvas).toHaveAttribute("aria-label", /0 個標記/);
+  // 整張看得到，比例不變 (圖片讀完才有大小)
+  await expect.poll(async () => canvas.boundingBox().then((x) => x!.width / x!.height)).toBeCloseTo(1.6, 1);
   const b = (await canvas.boundingBox())!;
-  // 整張看得到，比例不變
   expect(b.y + b.height).toBeLessThanOrEqual(900);
-  expect(b.width / b.height).toBeCloseTo(1.6, 1);
   const drag = async (x1: number, y1: number, x2: number, y2: number) => {
     const at = (x: number, y: number) => [b.x + (x / 1280) * b.width, b.y + (y / 800) * b.height] as const;
     await page.mouse.move(...at(x1, y1));

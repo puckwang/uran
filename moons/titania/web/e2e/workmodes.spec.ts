@@ -245,7 +245,7 @@ test("Agent：遠端控制 (打開時直接顯示後果、儲存只送這個欄�
   await expect(card.locator("img")).toHaveCount(0);
   // 窄螢幕：不超出畫面
   await page.setViewportSize({ width: 390, height: 800 });
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
   // 關閉
   await toggle.click();

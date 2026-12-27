@@ -89,8 +89,11 @@ test("遠端控制：在對話開關，看最近的對話 (唯讀)；功能關�
     const body = (await res.json()) as { entries: { key: string; value: unknown }[] };
     await route.fulfill({ response: res, json: { ...body, entries: body.entries.map((e) => (e.key === "agent.remote_control" ? { ...e, value: false } : e)) } });
   });
+  // 等讀完設定才檢查：還沒讀到時本來就不顯示
+  await page.goto("about:blank");
+  const loaded = page.waitForResponse("**/api/settings/config");
   await page.goto(`/#/chats/${CHAT}`);
-  await page.reload();
+  await (await loaded).finished();
   await expect(page.locator(".chat, .ch-main").first()).toBeVisible();
   await expect(page.locator(".ch-remote")).toHaveCount(0);
   await done();

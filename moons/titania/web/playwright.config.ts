@@ -14,7 +14,8 @@ export default defineConfig({
     baseURL: `http://localhost:${port}`,
     trace: "off",
     launchOptions: {
-      executablePath: env.URAN_CHROMIUM ?? "/opt/pw-browsers/chromium",
+      // 設為空字串時用 Playwright 自己的瀏覽器 (CI 的官方 image)
+      executablePath: (env.URAN_CHROMIUM ?? "/opt/pw-browsers/chromium") || undefined,
     },
   },
   webServer: {
