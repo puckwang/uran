@@ -43,7 +43,7 @@ The page shows the agent's replies and the running tool as they happen.
 - **Add something midway**: you can send while a turn is running. The agent gets the message after its current step. 「立即送出」 (Send now) interrupts it instead.
 - **Answer the agent**: when it asks for permission or a choice, click a button in the chat.
 - **Suggested replies**: the agent sometimes offers a few replies above the input box. Clicking one fills in the box without sending it.
-- **See the result**: say "Open it in the browser and show me". The agent's browser appears beside the chat.
+- **See the result**: say "Open it in the browser and show me". The agent's browser appears beside the chat. First open `default` under 「設定 → 管理環境」 (Settings → Manage environments), tick Playwright in 「環境元件」 (Environment components) and apply. The download is about 1 GB.
 
 The files are in `~/uran-workspace/default` on the host. Read the [warning](#warning-do-not-work-on-the-agents-repos-from-the-host) before opening them. For everything else a chat can do, see [Chats](web/chats.md).
 
@@ -122,14 +122,16 @@ The agent writes the files in the workspace, including `.git/config` and hooks. 
 
 ## Next steps
 
+GitHub, GitLab and flows are off by default and only appear in the WebUI once you turn them on.
+
 | To | In the WebUI | Document |
 |---|---|---|
-| Let agents use GitHub | 「設定 → GitHub」 | [GitHub](github/README.md) |
-| Let agents handle GitLab MRs and issues | 「設定 → GitLab」<br>「設定 → 任務佇列」 (Task queue) | [GitLab](gitlab/README.md) |
+| Let agents use GitHub | 「設定 → 功能」 (Features) | [GitHub](github/README.md) |
+| Let agents handle GitLab MRs and issues | 「設定 → 功能」 (Features)<br>「設定 → 任務佇列」 (Task queue) | [GitLab](gitlab/README.md) |
 | Change what agents may do with Git | 「設定 → 權限」 (Permissions) | [GitLab settings](gitlab/configuration.md)<br>[GitHub settings](github/configuration.md) |
 | Give agents different allowlists | 「設定 → 管理環境」 (Manage environments) | [Environments](cli/agents.md#uran-env) |
-| Queue tasks and hand them to agents | 「任務」 (Tasks)<br>「設定 → 任務佇列」 (Task queue) | [Work modes](web/modes.md), [Task List](tasks.md) |
-| Run multi-agent flows with fixed steps | 「流程」 (Flows) | [Flows](web/flows.md) |
+| Queue tasks and hand them to agents | 「任務」 (Tasks)<br>「設定 → 工作模式」 (Work modes) | [Work modes](web/modes.md), [Task List](tasks.md) |
+| Run multi-agent flows with fixed steps | 「設定 → 功能」 (Features)<br>「流程」 (Flows) | [Flows](web/flows.md) |
 | Add skills, plugins or a CLAUDE.md | 「設定 → Claude」 | [Claude settings](claude-settings.md) |
 | Open a session in the terminal | | [CLI](cli/agents.md#uran-agent) |
 | Learn how the protections work | | [Architecture](architecture.md), [Security](security.md) |
