@@ -44,6 +44,9 @@ describe("Thread 面板", () => {
     expect(spawnedThread(tool({ text: `thread_id: ${ID.toUpperCase()}`, error: false }))).toBeNull();
     expect(spawnedThread(tool({ text: `x thread_id: ${ID}`, error: false }))).toBeNull();
     expect(spawnedThread(tool({ text: JSON.stringify({ thread_id: `../${ID}` }), error: false }))).toBeNull();
+    // 在其他主機開的
+    expect(spawnedThread(tool({ text: JSON.stringify({ thread_id: `vm/${ID}`, agent: "vm/dev" }), error: false }))).toEqual({ id: ID, host: "vm", agent: "vm/dev" });
+    for (const bad of [`a/b/${ID}`, `VM/${ID}`, `./${ID}`, `/${ID}`]) expect(spawnedThread(tool({ text: JSON.stringify({ thread_id: bad }), error: false })), bad).toBeNull();
     expect(spawnedThread(tool({ text: "not json", error: false }))).toBeNull();
     expect(spawnedThread(tool({ text: JSON.stringify({ thread_id: ID }), error: true }))).toBeNull();
     expect(spawnedThread(tool(null))).toBeNull();

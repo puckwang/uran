@@ -1,5 +1,6 @@
+import { useHref, apiOn, type HostName, type OnHost, hostKey, HostTag, ItemScope, joinByTime, useHost, useMerged } from "../lib/hosts";
 import { useEffect, useId, useMemo, useState } from "react";
-import { api, ApiError } from "../api/client";
+import { ApiError } from "../api/client";
 import type { ApprovalView, NoticeView, PendingItem } from "../api/types";
 import { ApprovalLead, ApprovalLine, ApprovalSummary, approvalWarnings, Warnings } from "../components/ApprovalSummary";
 import { ConfirmReminder } from "../components/ConfirmPanel";
@@ -17,16 +18,16 @@ import { isDismissed, noticesShown, setDismissed, useDismissed } from "../lib/al
 import { noticeTo } from "../lib/notify";
 import { addSeen, closedNotices, closeNotices, hasNotice, openNotices, seenNotices, topNotices, usePageVisible } from "../lib/notices";
 import { noticeText } from "../lib/coreText";
-import { APPROVAL_QUERY, href, type ApprovalQuery } from "../lib/router";
+import { APPROVAL_QUERY, type ApprovalQuery } from "../lib/router";
 import { APPROVAL_WARN_S, secondsUntil } from "../lib/board";
 import { formatRemaining, formatTime, parseIso, query } from "../lib/format";
 import { approvalLabel } from "../lib/labels";
 import { matchText, PAGE_SIZES, useFilteredPage } from "../lib/paging";
 import { useTick } from "../lib/stamp";
 import { clean } from "../lib/text";
-import { useAction, useApi } from "../lib/useApi";
+import { useAction } from "../lib/useApi";
 import { useRowGuard } from "../lib/useRowGuard";
-import { highRiskFacts, highRiskMessage, useDecide, type Verb } from "../lib/useDecide";
+import { decidingOf, highRiskFacts, highRiskMessage, useDecide, type Verb } from "../lib/useDecide";
 
 export type Scope = "pending" | "done";
 const SCOPES = [
@@ -57,8 +58,8 @@ const expiresAt = (a: ApprovalView) => {
 /** 先到期的在前 */
 export const byExpiry = (a: ApprovalView, b: ApprovalView) => expiresAt(a) - expiresAt(b) || a.id - b.id;
 
-/** 新建立的在前 (id 遞增) */
-export const byNewest = (a: ApprovalView, b: ApprovalView) => b.id - a.id;
+/** 新建立的在前 (同一台的 id 遞增) */
+export const byNewest = (a: OnHost<ApprovalView>, b: OnHost<ApprovalView>) => (a.host === b.host ? b.id - a.id : Date.parse(b.created) - Date.parse(a.created));
 
 /** 排序：到期 (待核准的預設)、建立時間 (新的在前；已處理的預設)、狀態、Agent；相同時新的在前 */
 export type ApprovalSort = "expiry" | "created" | "status" | "agent";
@@ -112,6 +113,12 @@ export function scheduledApprovals(notices: readonly NoticeView[], now: number):
   return out;
 }
 
+/** 各台分開算 (編號會相同)，以 hostKey 為 key */
+function scheduledByHost(notices: readonly OnHost<NoticeView>[], now: number): Map<string, number> {
+  const hosts = new Set(notices.map((n) => n.host));
+  return new Map([...hosts].flatMap((h) => [...scheduledApprovals(notices.filter((n) => n.host === h), now)].map(([id, left]) => [hostKey(h, id), left] as const)));
+}
+
 const effectText = (left: number) => (left > 0 ? `${left} 秒後生效` : "即將生效");
 
 /** 決定者 (core 的 `decided_by`)；逾期等沒有人決定的為 null */
@@ -141,7 +148,8 @@ function ActionName({ action, className }: { action: string; className?: string 
 }
 
 /** Agent 與任務 (沒有任務時只有 Agent) */
-function AgentTask({ a, link }: { a: ApprovalView; link: boolean }) {
+function AgentTask({ a, link }: { a: OnHost<ApprovalView>; link: boolean }) {
+  const href = useHref();
   const task = approvalTask(a.task_id);
   return (
     <>
@@ -149,16 +157,17 @@ function AgentTask({ a, link }: { a: ApprovalView; link: boolean }) {
       {task !== null && (
         <>
           {" · "}
-          {link ? <a href={`#/tasks?id=${task}`}>任務 #{task}</a> : <>任務 #{task}</>}
+          {link ? <a href={href({ page: "tasks", id: task })}>任務 #{task}</a> : <>任務 #{task}</>}
         </>
-      )}
+      )}{" "}
+      <HostTag host={a.host} />
     </>
   );
 }
 
 /** 待核准的卡片：標題列 (風險、要做什麼與 ⓘ、Agent 與任務、剩餘時間)、內容與警告、拒絕與核准 */
 /** paused：剛補到這個位置，按鈕先停用 (連按兩下不會處理到它) */
-function PendingCard({ a, now, scheduled, busy, paused, deciding, onDecide }: { a: ApprovalView; now: number; scheduled?: number; busy: boolean; paused: boolean; deciding: Verb | null; onDecide: (v: Verb) => void }) {
+function PendingCard({ a, now, scheduled, busy, paused, deciding, onDecide }: { a: OnHost<ApprovalView>; now: number; scheduled?: number; busy: boolean; paused: boolean; deciding: Verb | null; onDecide: (v: Verb) => void }) {
   const r = approvalRisk(a.action, a.summary);
   const left = secondsUntil(a.expires, now);
   const waiting = unansweredFor(useConfirmations(), a);
@@ -171,14 +180,14 @@ function PendingCard({ a, now, scheduled, busy, paused, deciding, onDecide }: { 
     .join("\n");
   const warnings = [...(r.untrusted ? ["內容是不受信任的人寫的，請逐字看過"] : []), ...approvalWarnings(a)];
   return (
-    <article className={`ap-card ap-${r.risk}`} aria-label={clean(actionLabel(a.action))} data-row={a.id}>
+    <article className={`ap-card ap-${r.risk}`} aria-label={clean(actionLabel(a.action))} data-row={hostKey(a.host, a.id)}>
       <div className="ap-h">
         <span className={`ap-risk ap-risk-${r.risk}`}>{RISK_TEXT[r.risk]}</span>
         <div className="ap-t">
           <h2 tabIndex={-1} data-row-focus="">
             {p === null ? clean(actionLabel(a.action)) : <ApprovalLead p={p} />}
           </h2>
-          <InfoTip id={`ap-help-${a.id}`} text={help} />
+          <InfoTip id={`ap-help-${a.host ?? ""}-${a.id}`} text={help} />
         </div>
         <span className="sp" />
         <span className="ap-meta">
@@ -211,7 +220,7 @@ function PendingCard({ a, now, scheduled, busy, paused, deciding, onDecide }: { 
 }
 
 /** 已處理：一行，附一行的說明，可展開全文 */
-function DoneLine({ a }: { a: ApprovalView }) {
+function DoneLine({ a }: { a: OnHost<ApprovalView> }) {
   const l = approvalLabel(a.status);
   const r = approvalRisk(a.action, a.summary);
   const line = clean(approvalLine(a));
@@ -272,15 +281,18 @@ const NOTICE_KIND: Record<string, string> = {
 };
 
 /** 最近的通知：權限模式 notify 的動作與規則、主對話代核准 (等待期間可取消)、暫時允許 */
-function Notices({ data, scheduled, action, onChange }: { data: NoticeView[] | null; scheduled: ReadonlyMap<number, number>; action: ReturnType<typeof useAction>; onChange: () => void }) {
+function Notices({ data, scheduled, action, onChange }: { data: OnHost<NoticeView>[] | null; scheduled: ReadonlyMap<string, number>; action: ReturnType<typeof useAction>; onChange: () => void }) {
+  const pageHost = useHost();
+  const href = useHref();
   // 看過了：待處理 (鈴鐺) 的通知項目不再列
-  const pending = useApi<PendingItem[]>("/api/pending", { ...POLL, keep: true }).data;
+  const pending = useMerged<PendingItem>("/api/pending", { ...POLL, keep: true }).data;
   const [dismissed, saveDismissed] = useDismissed();
   const [all, setAll] = useState(false);
   const now = useTick(5_000);
   const [closed, setClosed] = closedNotices.use();
   // 還能取消的主對話核准不能關 (倒數結束前要看得到)
-  const canClose = (n: NoticeView) => !(n.approval_id !== undefined && scheduled.has(n.approval_id));
+  const due = (n: OnHost<NoticeView>) => (n.approval_id === undefined ? undefined : scheduled.get(hostKey(n.host, n.approval_id)));
+  const canClose = (n: OnHost<NoticeView>) => due(n) === undefined;
   const list = openNotices(data ?? [], closed, canClose);
   const top = topNotices(list);
   const rows = all ? list : list.filter((n) => top.has(n));
@@ -292,17 +304,23 @@ function Notices({ data, scheduled, action, onChange }: { data: NoticeView[] | n
     if (seenNow !== seenRaw) setSeen(seenNow);
   }, [seenNow, seenRaw]);
   const seen = hasNotice(seenNow);
-  const shownKeys = [noticesShown(pending, data, seen), noticesShown(pending, data, seen, "agent_notices")].filter((k) => k !== null).join("\n");
+  // 鈴鐺的項目依主機分開
+  const shownKeys = [...new Set((pending ?? []).map((p) => p.host))]
+    .flatMap((h) => {
+      const [p, d] = [pending!.filter((x) => x.host === h), data?.filter((x) => x.host === h) ?? null];
+      return [noticesShown(p, d, seen), noticesShown(p, d, seen, "agent_notices")].flatMap((k) => (k === null ? [] : [hostKey(h ?? pageHost, k)]));
+    })
+    .join("\n");
   useEffect(() => {
     const fresh = shownKeys.split("\n").filter((k) => k !== "" && !isDismissed(dismissed, k));
     if (fresh.length > 0) saveDismissed(fresh.reduce((d, k) => setDismissed(d, k, Date.now()), dismissed));
   }, [shownKeys]);
   if (!data || list.length === 0) return null;
-  const close = (rows: readonly NoticeView[]) => setClosed(closeNotices(closed, data, rows));
+  const close = (rows: readonly OnHost<NoticeView>[]) => setClosed(closeNotices(closed, data, rows));
   const closable = list.filter(canClose);
-  const cancel = (id: number) =>
+  const cancel = (id: number, host: HostName) =>
     void action
-      .run(() => api(`/api/approvals/${id}/deny`, { method: "POST", body: {} }), `已取消核准 #${id}`)
+      .run(() => apiOn(host)(`/api/approvals/${id}/deny`, { method: "POST", body: {} }), `已取消核准 #${id}`)
       .then(onChange);
   return (
     <section className="ap-notices" aria-label="通知">
@@ -315,21 +333,22 @@ function Notices({ data, scheduled, action, onChange }: { data: NoticeView[] | n
         )}
       </div>
       {rows.map((n) => (
-        <article key={n.id} className="ap-line">
+        <article key={hostKey(n.host, n.id)} className="ap-line">
           <span className="tag">{NOTICE_KIND[n.kind] ?? n.kind}</span>
           <span className="ap-line-a">{clean(n.kind === "agent" ? `${n.agent}：${n.text}` : noticeText(n.text, n.kind))}</span>
           {n.untrusted && <span className="tag warn">不受信任</span>}
+          <HostTag host={n.host} />
           <span className="sp" />
-          {n.kind === "agent" && n.chat && <a href={noticeTo(n)}>開啟對話</a>}
-          {n.kind === "lobby" && <a href={noticeTo(n)}>開啟大廳</a>}
-          {n.kind === "claude_review" && <a href={noticeTo(n)}>檢視</a>}
-          {n.kind === "flow_edit" && <a href={href({ page: "flows", open: null })}>開啟流程</a>}
-          {n.kind === "tuned" && <a href={noticeTo(n)}>開啟 Agent</a>}
-          {!(n.approval_id !== undefined && scheduled.has(n.approval_id)) && noticeStale(n, now) && <span className="dim">沒有自動核准，請自行決定</span>}
-          {n.kind === "parent" && n.approval_id !== undefined && scheduled.has(n.approval_id) && (
+          {n.kind === "agent" && n.chat && <a href={noticeTo(n, href)}>開啟對話</a>}
+          {n.kind === "lobby" && <a href={noticeTo(n, href)}>開啟大廳</a>}
+          {n.kind === "claude_review" && <a href={noticeTo(n, href)}>檢視</a>}
+          {n.kind === "flow_edit" && <a href={href({ page: "flows", open: null, ...(n.host === undefined ? {} : { host: n.host }) })}>開啟流程</a>}
+          {n.kind === "tuned" && <a href={noticeTo(n, href)}>開啟 Agent</a>}
+          {due(n) === undefined && noticeStale(n, now) && <span className="dim">沒有自動核准，請自行決定</span>}
+          {n.kind === "parent" && due(n) !== undefined && (
             <>
-              <span className="ap-left warn">{effectText(scheduled.get(n.approval_id)!)}</span>
-              <Btn className="danger" disabled={action.busy} onClick={() => cancel(n.approval_id!)}>
+              <span className="ap-left warn">{effectText(due(n)!)}</span>
+              <Btn className="danger" disabled={action.busy} onClick={() => cancel(n.approval_id!, n.host ?? pageHost)}>
                 取消
               </Btn>
             </>
@@ -353,6 +372,8 @@ function Notices({ data, scheduled, action, onChange }: { data: NoticeView[] | n
 
 /** side：在對話頁的右分割 (不顯示頁首，篩選不寫進網址) */
 export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: ApprovalQuery; side?: boolean }) {
+  const pageHost = useHost();
+  const href = useHref();
   const [scope, setScope] = useState<Scope>(filter.status);
   const [type, setType] = useState(filter.kind);
   const [agent, setAgent] = useState(filter.agent);
@@ -378,7 +399,7 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
     if (!side && window.location.hash !== h) window.history.replaceState(window.history.state, "", h);
   };
   // 即時更新：CLI、其他分頁處理或到期的核准自動從清單消失
-  const { data, error, initial, refreshing, reload } = useApi<ApprovalView[]>(`/api/approvals${query({ status: scope === "pending" ? "pending" : "all" })}`, { ...POLL, keep: true, keepKey: scope });
+  const { data, error, initial, refreshing, reload } = useMerged<ApprovalView>(`/api/approvals${query({ status: scope === "pending" ? "pending" : "all" })}`, { ...POLL, keep: true, keepKey: scope });
   const overview = useOverview();
   const action = useAction();
   const [sortPick, setSort] = useState<ApprovalSort | null>(null);
@@ -387,19 +408,19 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
   const view = useFilteredPage(sorted, { scope, action: type, agent, q }, matches);
   const typeOptions = useMemo(() => optionsOf((data ?? []).map((a) => a.action), type, actionLabel), [data, type]);
   const agentOptions = useMemo(() => optionsOf((data ?? []).map((a) => a.agent), agent), [data, agent]);
-  const notices = useApi<NoticeView[]>(scope === "pending" ? "/api/notices" : null, { ...POLL, keep: true });
+  const notices = useMerged<NoticeView>(scope === "pending" ? "/api/notices" : null, { ...POLL, keep: true }, joinByTime((n) => Date.parse(n.created)));
   // 有主對話剛核准的：每秒倒數
   const [counting, setCounting] = useState(false);
   const now = useTick(counting ? 1000 : TICK_MS);
-  const scheduled = scheduledApprovals(notices.data ?? [], Math.max(now, Date.now()));
+  const scheduled = scheduledByHost(notices.data ?? [], Math.max(now, Date.now()));
   if (counting !== scheduled.size > 0) setCounting(scheduled.size > 0);
   const filtered = type !== ALL || agent !== ALL || q.trim() !== "";
   // 防呆：高風險的核准先確認 (拒絕與中低風險直接送出)
-  const [confirming, setConfirming] = useState<ApprovalView | null>(null);
+  const [confirming, setConfirming] = useState<OnHost<ApprovalView> | null>(null);
   // 回覆 (propose_reply)：核准前一定先看過內容 (預覽、可編輯)
-  const [reviewing, setReviewing] = useState<ApprovalView | null>(null);
+  const [reviewing, setReviewing] = useState<OnHost<ApprovalView> | null>(null);
   // 摘要沒有列出全部的：核准前先看全文
-  const [reading, setReading] = useState<ApprovalView | null>(null);
+  const [reading, setReading] = useState<OnHost<ApprovalView> | null>(null);
 
   const refresh = () => {
     reload();
@@ -408,18 +429,18 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
   const confirmations = useConfirmations();
   const { deciding, decide, link } = useDecide(action, refresh);
   // 一次核准：這一頁列出的，按下當時的那幾筆 (之後才出現的不算)，確認時再列一次
-  const batch = scope === "pending" ? batchable(view.rows, scheduled) : [];
-  const [approving, setApproving] = useState<ApprovalView[] | null>(null);
-  const approveAll = async (list: ApprovalView[]) => {
+  const batch = scope === "pending" ? batchable(view.rows, (a) => scheduled.has(hostKey(a.host, a.id))) : [];
+  const [approving, setApproving] = useState<OnHost<ApprovalView>[] | null>(null);
+  const approveAll = async (list: OnHost<ApprovalView>[]) => {
     let done = 0;
     const failed: string[] = [];
     await action.run(async () => {
       for (const a of list) {
         try {
-          await api(`/api/approvals/${a.id}/approve`, { method: "POST", body: {} });
+          await apiOn(a.host ?? pageHost)(`/api/approvals/${a.id}/approve`, { method: "POST", body: {} });
           done++;
         } catch (e) {
-          failed.push(`#${a.id} ${e instanceof ApiError ? e.message : "請求失敗"}`);
+          failed.push(`#${hostKey(a.host, a.id)} ${e instanceof ApiError ? e.message : "請求失敗"}`);
         }
       }
     });
@@ -429,7 +450,7 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
   };
   // 待核准：同一個任務的多個核准放在一組
   const groups = scope === "pending" ? groupByTask(view.rows) : [];
-  const { paused, box } = useRowGuard(groups.flatMap((g) => g.items.map((a) => String(a.id))));
+  const { paused, box } = useRowGuard(groups.flatMap((g) => g.items.map((a) => hostKey(a.host, a.id))));
 
   return (
     <div className={side ? "ap-side" : "page"}>
@@ -476,34 +497,40 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
               {batch.length < view.rows.length && <InfoTip id="ap-batch-help" text="不含高風險、回覆、要先看全文的，以及主對話正在代你核准的。" />}
             </div>
           )}
-          {scope === "done" && view.rows.map((a) => <DoneLine key={a.id} a={a} />)}
+          {scope === "done" && view.rows.map((a) => (
+            <ItemScope key={hostKey(a.host, a.id)} of={a}>
+              <DoneLine a={a} />
+            </ItemScope>
+          ))}
           {groups.map((g) => {
             const cards = g.items.map((a) => (
-              <PendingCard
-                key={a.id}
-                a={a}
-                now={now}
-                scheduled={scheduled.get(a.id)}
-                busy={action.busy}
-                paused={paused}
-                deciding={deciding?.id === a.id ? deciding.verb : null}
-                onDecide={(v) => {
-                  const step = v === "deny" ? "send" : approveStep(a, false);
-                  if (step === "reply") setReviewing(a);
-                  else if (step === "read") setReading(a);
-                  else if (step === "confirm") setConfirming(a);
-                  else void decide(a, v);
-                }}
-              />
+              <ItemScope key={hostKey(a.host, a.id)} of={a}>
+                <PendingCard
+                  a={a}
+                  now={now}
+                  scheduled={scheduled.get(hostKey(a.host, a.id))}
+                  busy={action.busy}
+                  paused={paused}
+                  deciding={decidingOf(deciding, a)}
+                  onDecide={(v) => {
+                    const step = v === "deny" ? "send" : approveStep(a, false);
+                    if (step === "reply") setReviewing(a);
+                    else if (step === "read") setReading(a);
+                    else if (step === "confirm") setConfirming(a);
+                    else void decide(a, v);
+                  }}
+                />
+              </ItemScope>
             ));
             if (g.items.length === 1) return cards[0];
             return (
-              <section key={`t${g.task}`} className="ap-group" aria-label={`任務 #${g.task} 的核准`}>
+              <section key={`t${hostKey(g.items[0]!.host, g.task ?? 0)}`} className="ap-group" aria-label={`任務 #${g.task} 的核准`}>
                 <h2 className="ap-group-h">
-                  <a href={`#/tasks?id=${g.task}`}>任務 #{g.task}</a>
+                  <a href={href({ page: "tasks", id: g.task, host: g.items[0]!.host })}>任務 #{g.task}</a>
                   <span className="dim">
                     <Txt value={[...new Set(g.items.map((a) => a.agent))].join("、")} />
                   </span>
+                  <HostTag host={g.items[0]!.host} />
                   <span className="ag-h-n">{g.items.length}</span>
                 </h2>
                 {cards}
@@ -514,24 +541,28 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
         {/* 分頁列跟在卡片後面 (不貼在視窗底部)；只有一頁時不顯示 */}
         {(scope === "done" || view.pages > 1 || view.total > PAGE_SIZES[0]) && <Pager page={view.page} pages={view.pages} total={view.total} onPage={view.setPage} />}
       </div>
-      <FullReview
-        a={reading}
-        busy={action.busy}
-        onClose={() => setReading(null)}
-        onDecide={(a, v) => void decide(a, v).then((ok) => ok && setReading(null))}
-      />
-      <ReplyReview
-        a={reviewing}
-        busy={action.busy}
-        onClose={() => setReviewing(null)}
-        onApprove={(a, text) => void decide(a, "approve", text).then((ok) => ok && setReviewing(null))}
-        onDeny={(a) => void decide(a, "deny").then((ok) => ok && setReviewing(null))}
-      />
+      <ItemScope of={reading}>
+        <FullReview
+          a={reading}
+          busy={action.busy}
+          onClose={() => setReading(null)}
+          onDecide={(a, v) => void decide(a, v).then((ok) => ok && setReading(null))}
+        />
+      </ItemScope>
+      <ItemScope of={reviewing}>
+        <ReplyReview
+          a={reviewing}
+          busy={action.busy}
+          onClose={() => setReviewing(null)}
+          onApprove={(a, text) => void decide(a, "approve", text).then((ok) => ok && setReviewing(null))}
+          onDeny={(a) => void decide(a, "deny").then((ok) => ok && setReviewing(null))}
+        />
+      </ItemScope>
       <Confirm
         message={approving ? `要核准下面 ${approving.length} 筆嗎？` : null}
         title="一次核准多筆"
         confirmLabel={`核准 ${approving?.length ?? 0} 筆`}
-        facts={approving?.map((a): Fact => [`#${a.id} ${clean(actionLabel(a.action))}`, <ApprovalLine a={a} />])}
+        facts={approving?.map((a): Fact => [`#${hostKey(a.host, a.id)} ${clean(actionLabel(a.action))}`, <ApprovalLine a={a} />])}
         onCancel={() => setApproving(null)}
         onConfirm={() => {
           const list = approving;

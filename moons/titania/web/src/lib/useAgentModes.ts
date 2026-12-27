@@ -1,8 +1,9 @@
 // 每個 Agent 的工作模式 (設定 → 工作模式、任務佇列，新增對話)：Agent 清單 (即時更新) 與各自的詳細資料。
 // `details` 為 "auto" 時只在 Agent 清單沒帶 modes (舊版 core) 才讀詳細資料 (任務頁、新增對話只需要開關)。
 
+import { useHostApi } from "./hosts";
 import { useEffect, useState } from "react";
-import { api, ApiError } from "../api/client";
+import { ApiError } from "../api/client";
 import type { AgentDetail, AgentView } from "../api/types";
 import { modeState } from "./modes";
 import { POLL } from "../components/OverviewContext";
@@ -22,6 +23,7 @@ export interface AgentModes {
 }
 
 export function useAgentModes(want: boolean | "auto" = true): AgentModes {
+  const api = useHostApi();
   const list = useApi<AgentView[]>("/api/agents", POLL);
   const details = want === true || (want === "auto" && (list.data ?? []).some((a) => a.configured && a.modes === undefined));
   const names = (list.data ?? []).filter((a) => a.configured).map((a) => a.name);

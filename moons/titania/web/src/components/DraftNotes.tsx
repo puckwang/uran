@@ -1,7 +1,8 @@
 // MR 任務上 bot 的 draft note (gitlab.mr.comment_draft)：純文字列出，全部送出與逐則刪除 (都先確認)
 
+import { useHostApi } from "../lib/hosts";
 import { type ReactNode, useState } from "react";
-import { api } from "../api/client";
+
 import type { DraftList, DraftView, Published } from "../api/types";
 import { currentIds, MAX_DRAFTS_SHOWN, originLabel, publishMessage, publishableIds, staleDraft, staleFactLabel } from "../lib/drafts";
 import { clean } from "../lib/text";
@@ -17,6 +18,7 @@ type Pending = { kind: "publish"; ids: number[]; stale: DraftView[]; all: boolea
 const where = (d: DraftView) => (d.path ? `${d.path}${d.line ? `:${d.line}` : ""}` : d.reply ? "回覆討論串" : "MR 留言");
 
 export function DraftNotes({ taskId }: { taskId: number }) {
+  const api = useHostApi();
   const [open, setOpen] = useState(false);
   const { data, error, initial, refreshing, reload } = useApi<DraftList>(open ? `/api/tasks/${taskId}/drafts` : null);
   const action = useAction();

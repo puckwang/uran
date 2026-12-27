@@ -1,8 +1,9 @@
 // 設定 → Claude (使用者層級的 CLAUDE.md、settings.json、status line：卡片預覽，整頁編輯) 與 Mirror (GitLab repo 的共用 mirror，唯讀)
 
+import { useGo, useHostApi, useHref } from "../lib/hosts";
 import { editorKind, FileEditor } from "../components/FileEditor";
 import { useEffect, useRef, useState } from "react";
-import { api } from "../api/client";
+
 import type { AgentFileKind, ClaudeItem, ClaudeUserFile, ClaudeView, MarketItem, MarketView, MirrorView } from "../api/types";
 import { ClaudeAddDialog } from "../components/ClaudeAddDialog";
 import { FILE_TITLE, RiskyConfirm, useClaudeFile } from "../components/ClaudeFile";
@@ -13,7 +14,7 @@ import { Btn, Cmd, Confirm, Field, InfoTip, LIVE_HELP, CmdBar, DetailTitle, Empt
 import { useSort } from "../lib/sort";
 import { firstLines } from "../lib/approvals";
 import { MARKET_STATUS, marketSourceError, nameError, shortSource, updateDraft, type UpdateDraft } from "../lib/claudeAdd";
-import { go, href } from "../lib/router";
+
 import { formatBytes } from "../lib/usage";
 import { useAction, useApi } from "../lib/useApi";
 import { usePageDetail } from "../lib/pageTitle";
@@ -29,10 +30,11 @@ export const STATUSLINE_HELP =
   "終端機底部的狀態列，所有 Agent 共用。填 shell 腳本，印出的第一行就是狀態列，5 秒內要結束。\nstdin 是 Claude Code 的 JSON，例如 model、rate_limits。存在 ~/.uran/claude/hooks/statusline.sh，儲存前要確認。\nsettings.json 有 statusLine 時以它為準。清空後儲存，恢復成模型與配額。";
 /** 卡片上的預覽行數 */
 const PREVIEW_LINES = 8;
-const BACK = href({ page: "settings", section: "claude" });
+const BACK = { page: "settings", section: "claude" } as const;
 
 /** 設定 → Claude：檔案的預覽，編輯在整頁 */
 function ClaudeCard({ file, text }: { file: ClaudeUserFile; text: string }) {
+  const href = useHref();
   const { head, more } = firstLines(text, PREVIEW_LINES);
   const to = href({ page: "claudeFile", file });
   return (
@@ -83,6 +85,7 @@ type Request = NonNullable<Parameters<typeof ClaudeAddDialog>[0]["request"]>;
 
 /** 設定 → Claude：已加入的 Skill、Rule、Plugin 等；新增 (GitHub、範圍內的 GitLab，預覽後確認) 與移除 */
 function ClaudeItems({ items, request, setRequest, onChanged }: { items: ClaudeItem[]; request: Request | null; setRequest: (r: Request | null) => void; onChanged: () => void }) {
+  const api = useHostApi();
   const [adding, setAdding] = useState(false);
   const [updating, setUpdating] = useState<UpdateDraft | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
@@ -204,6 +207,7 @@ function ClaudeItems({ items, request, setRequest, onChanged }: { items: ClaudeI
 
 /** 設定 → Claude：登錄的 marketplace (.claude-plugin/marketplace.json)；瀏覽列出 plugin 與狀態，加入與更新都走預覽確認 */
 function Marketplaces({ markets, items, onRequest, onChanged }: { markets: MarketItem[]; items: ClaudeItem[] | undefined; onRequest: (r: Request) => void; onChanged: () => void }) {
+  const api = useHostApi();
   const [url, setUrl] = useState("");
   const [name, setName] = useState("");
   useVolatile(url !== "" || name !== "");
@@ -392,11 +396,12 @@ export function ClaudeSettings() {
 
 /** 設定 → Claude → CLAUDE.md、settings.json 或 status line (整頁編輯) */
 export function ClaudeFilePage({ file }: { file: ClaudeUserFile }) {
+  const href = useHref();
   const { data, error, at, reload } = useApi<ClaudeView>("/api/settings/claude");
   usePageDetail(FILE_TITLE[file]);
   return (
     <div className="page">
-      <DetailTitle parent="設定" parentHref={href({ page: "settings", section: "general" })} more={[{ label: "Claude", href: BACK }]} title={FILE_TITLE[file]} />
+      <DetailTitle parent="設定" parentHref={href({ page: "settings", section: "general" })} more={[{ label: "Claude", href: href(BACK) }]} title={FILE_TITLE[file]} />
       <MessageBar error={error} />
       {!data && !error && (
         <div className="detail">
@@ -409,6 +414,7 @@ export function ClaudeFilePage({ file }: { file: ClaudeUserFile }) {
 }
 
 function ClaudeFileEditor({ file, text, at, onSaved }: { file: ClaudeUserFile; text: string; at: number; onSaved: () => void }) {
+  const go = useGo();
   const s = useClaudeFile({ file, text, at, path: "/api/settings/claude/save", onSaved });
   return (
     <>
@@ -445,6 +451,7 @@ const MIRROR_HELP =
   "uran 為每個 GitLab 專案保留一份 mirror，Agent 的 repo 靠它讀取物件。刪除可以釋放空間，下次 clone 會重新下載。\n還有 repo 使用時，先到 Agent 頁刪除登記，再刪除那個 repo 的資料夾。\n最近 10 分鐘內用過的不能刪除。";
 
 export function Mirrors() {
+  const api = useHostApi();
   const { data, error, initial, refreshing, reload } = useApi<MirrorView[]>("/api/mirrors");
   const { sort, sorted, onSort } = useSort<MirrorView, MirrorSort>(data, null, mirrorValue);
   const rows = sorted ?? [];

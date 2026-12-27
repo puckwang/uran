@@ -27,6 +27,7 @@ pub const DOCS: &[(&str, &str)] = docs![
     "configuration.md",
     "github/README.md",
     "github/configuration.md",
+    "hosts.md",
     "gitlab/README.md",
     "gitlab/configuration.md",
     "improve.md",

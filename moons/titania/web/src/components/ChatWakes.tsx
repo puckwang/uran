@@ -1,6 +1,6 @@
 // 對話標題列的稍後喚醒 (Agent 設的，docs/web/schedules.md)：只顯示下一次的時間，點開看內容、立即喚醒或取消。
 
-import { api } from "../api/client";
+import { useHostApi } from "../lib/hosts";
 import type { ScheduleView } from "../api/types";
 import { shortTime } from "../lib/format";
 import { wakesOf } from "../lib/schedules";
@@ -14,6 +14,7 @@ import { MessageBar, Txt } from "./ui";
 const when = (w: ScheduleView) => (w.next_ms !== null && w.next_ms > Date.now() ? `${shortTime(w.next_ms)} 喚醒` : "等著喚醒");
 
 export function ChatWakes({ chat }: { chat: string }) {
+  const api = useHostApi();
   const { data, reload } = useApi<ScheduleView[]>("/api/schedules", { ...POLL, keep: true });
   const act = useAction();
   const wakes = wakesOf(data ?? [], chat);

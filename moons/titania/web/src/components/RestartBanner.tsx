@@ -1,5 +1,6 @@
+import { useHostApi } from "../lib/hosts";
 import { useEffect, useRef, useState } from "react";
-import { api } from "../api/client";
+
 import type { RestartView } from "../api/types";
 import { errorText } from "../lib/coreText";
 import { asksFirst, restartBar, restarted, restartEffects } from "../lib/restart";
@@ -11,6 +12,7 @@ import { Btn, Dialog, MessageBar, Spinner } from "./ui";
 
 /** 有設定還沒套用時的橫幅：套用 (要重啟時先確認)、等待中的取消、進行中與失敗的原因 (系統頁、設定頁)；`saves` 改變時立即重讀 (儲存了設定) */
 export function RestartBanner({ saves = 0 }: { saves?: number }) {
+  const api = useHostApi();
   const { data, reload } = useApi<RestartView>("/api/system/restart/status", POLL);
   const act = useAction();
   const [open, setOpen] = useState(false);

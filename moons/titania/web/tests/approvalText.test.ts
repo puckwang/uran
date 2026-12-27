@@ -159,7 +159,7 @@ describe("核准摘要 → 欄位", () => {
     const ok = a(1, "comment", COMMENT);
     const rows = [ok, a(2, "comment", COMMENT, { partial: true }), a(3, "reply", COMMENT), a(4, "push ci", "SOMETHING NEW: x"), a(5, "comment", COMMENT)];
     for (const r of rows.slice(1, 4)) expect(approveStep(r, false)).not.toBe("send");
-    expect(batchable(rows, new Map([[5, 0]]))).toEqual([ok]);
+    expect(batchable(rows, (r) => r.id === 5)).toEqual([ok]);
   });
 
   it("GitHub：公開的 repo 有警告而且要確認；標題或描述裡假的 PUBLIC 不算，也拿不掉真的", () => {

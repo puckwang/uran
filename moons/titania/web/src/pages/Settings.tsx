@@ -1,7 +1,9 @@
+import { KeysScope, KeysThere, OwnScope, ReadOnlyScope, useWhere, useCanConfigure, useHost, useReadOnly, useHostApi, useHref } from "../lib/hosts";
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { api, ApiError } from "../api/client";
+import { ApiError } from "../api/client";
 import { AddDialog, type Errors } from "../components/AddDialog";
 import { ECOSYSTEMS, type AuditPage, type ForwardView, type LearnView, type SessionItem, type ConfigChange, type ConfigEntry, type ConfigCheck, type ConfigSaved, type TermsView, type ConfigView, type Ecosystem, type EnvironmentView, type LearnReviewView, type NetworkEntry, type NetworkRemoved, type PackageEntry, type SecretView, type VersionView } from "../api/types";
+import { ForwardAt } from "../components/ForwardAt";
 import { Icon } from "../components/Icon";
 import { Callout } from "../components/Callout";
 import { ClashConfirm, type Clash } from "../components/Conflict";
@@ -23,7 +25,7 @@ import { disableNotify, enableNotify, useNotifyPref, useNotifyText, type NotifyK
 import { formatDuration, secondsLeft } from "../lib/usage";
 import { FORWARD_MAX, forwardable, forwardPeriod, stopBody } from "../lib/forwards";
 import { matchText, useFilteredPage } from "../lib/paging";
-import { href, type SettingsSection } from "../lib/router";
+import { type SettingsSection } from "../lib/router";
 import { GITHUB_APP_URL, GITLAB_FINE_GRAINED, gitlabTokenUrl } from "../lib/tokens";
 import { buildChanges, secretValue, changedRows, checkSecret, configClash, draftOf, draftText, FORMS, HELP, MAX_TEXT, pendingTip, PERM_OPTIONS, riskOf, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
 import { rebase, type ServerDraft } from "../lib/serverDraft";
@@ -63,7 +65,6 @@ const SECTIONS: { id: SettingsSection; label: string; sub?: boolean }[] = [
   { id: "mirror", label: "維護" },
   { id: "version", label: "版本" },
 ];
-
 
 type EcoFilter = Ecosystem | "all";
 const ECO_OPTIONS: readonly { value: EcoFilter; label: string }[] = [{ value: "all", label: "全部" }, ...ECOSYSTEMS.map((e) => ({ value: e, label: e }))];
@@ -138,6 +139,7 @@ const REQUIRED_DOMAINS = ["api.anthropic.com", "platform.claude.com"];
 const PAUSE_HELP = "暫停的網域留在清單上，但 Agent 不能連線。環境自己的網域不受影響。";
 
 function Network() {
+  const api = useHostApi();
   const { data, error, loading, refreshing, reload } = useApi<NetworkEntry[]>("/api/settings/network");
   const [q, setQ] = useState("");
   const { sort, sorted, onSort } = useSort<NetworkEntry, NetSort>(data, null, netValue);
@@ -318,6 +320,7 @@ function Network() {
 }
 
 function Packages() {
+  const api = useHostApi();
   const { data, error, loading, refreshing, reload } = useApi<PackageEntry[]>("/api/settings/packages");
   const [q, setQ] = useState("");
   const [ecoFilter, setEcoFilter] = useState<EcoFilter>("all");
@@ -600,6 +603,7 @@ const LEARN_MAX = 60;
 
 /** 學習模式的狀態與操作 (操作在工具列，狀態與審查在工具列下方) */
 function useLearn(onApplied: () => void) {
+  const api = useHostApi();
   const { data, reload } = useApi<LearnView>("/api/learn", POLL);
   const overview = useOverview();
   const act = useAction();
@@ -649,6 +653,7 @@ function LearnLeft({ until }: { until: number | null }) {
 
 /** 學習模式的狀態 (關閉時不顯示)、審查表格與對話框 */
 function LearnPanel({ learn }: { learn: Learn }) {
+  const api = useHostApi();
   const { data, review } = learn;
   if (!data) return null;
   const tone = data.state === "active" ? "warn" : data.state === "review" ? "run" : "off";
@@ -864,6 +869,7 @@ function LearnReview({ review, busy, onApply, onDiscard, onCancel }: { review: L
 
 /** WebUI：登入中的 session (登出其他) 與最近的登入紀錄 */
 function SessionCards() {
+  const api = useHostApi();
   const { data, error, reload } = useApi<SessionItem[]>("/api/sessions");
   const logins = useApi<AuditPage>(`/api/audit/host${query({ days: 30, q: "", category: "logins", origin: "all", event: "", page: 1, size: 20 })}`);
   const act = useAction();
@@ -982,6 +988,7 @@ function FormFailed({ error, onRetry }: { error: string; onRetry: () => void }) 
 
 /** 功能關著時，它的設定頁頂部：到哪裡開啟 */
 function FeatureOff({ setup }: { setup: boolean }) {
+  const href = useHref();
   return (
     <section className="fcard" aria-label="狀態">
       <FormRow label="狀態" labelId="set-feature-off">
@@ -1001,6 +1008,8 @@ function setupOf(key: string, entries: ReadonlyMap<string, ConfigEntry>): { sect
 }
 
 function ConfigForm({ section, head, onSaved }: { section: FormSection; head?: ReactNode; onSaved: () => void }) {
+  const href = useHref();
+  const api = useHostApi();
   const features = useFeatures();
   const off = SECTION_FEATURE[section];
   const groups = useMemo(() => FORMS[section].filter((g) => g.feature === undefined || features.on(g.feature)), [section, features]);
@@ -1229,6 +1238,10 @@ const DB_FORWARD_HELP =
 
 /** 資料庫分頁：轉送到主機 (暫時或永久；預設關閉) */
 function DbForward() {
+  const api = useHostApi();
+  const host = useHost();
+  const can = useCanConfigure();
+  const dbThere = `永久轉送寫在設定，${useWhere()}`;
   const fwd = useApi<ForwardView[]>("/api/forwards", POLL);
   const act = useAction();
   const [port, setPort] = useState(String(DB_FORWARD_PORT));
@@ -1268,11 +1281,11 @@ function DbForward() {
       <MessageBar error={act.error ?? fwd.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       {current.map((f) => (
         <FormRow key={f.port} label="轉送中" labelId={`db-fwd-${f.port}`}>
-          <span className="mono">127.0.0.1:{f.port}</span>
+          <ForwardAt f={f} onChanged={fwd.reload} />
           <span className={f.permanent ? "env-period" : "env-period dim"}>{forwardPeriod(f)}</span>
           {f.active ? <Dot tone="ok">轉送中</Dot> : <Dot tone="warn">尚未開始</Dot>}
           {!f.active && f.error && <Tip text={`${clean(f.error)}；每 30 秒重試`} />}
-          <Btn disabled={act.busy} busy={act.busy && doing === f.port} onClick={() => (f.permanent ? setAsk("stop") : stop(f))} aria-label={`停止轉送 ${f.port}`}>
+          <Btn disabled={act.busy || (!can && f.permanent)} title={!can && f.permanent ? dbThere : undefined} busy={act.busy && doing === f.port} onClick={() => (f.permanent ? setAsk("stop") : stop(f))} aria-label={`停止轉送 ${f.port}`}>
             停止
           </Btn>
         </FormRow>
@@ -1283,12 +1296,13 @@ function DbForward() {
           <Btn disabled={act.busy} onClick={() => pick("temporary")}>
             暫時轉送
           </Btn>
-          <Btn disabled={act.busy} busy={act.busy && doing === "permanent"} onClick={() => pick("permanent")}>
+          <Btn disabled={act.busy || !can} title={can ? undefined : dbThere} busy={act.busy && doing === "permanent"} onClick={() => pick("permanent")}>
             永久轉送
           </Btn>
         </FormRow>
       )}
       {ask === "temporary" && (
+        <ReadOnlyScope on={false}>
         <MinutesDialog
           open
           title="暫時轉送資料庫"
@@ -1299,9 +1313,10 @@ function DbForward() {
           onClose={() => setAsk(null)}
           onSubmit={async (minutes) => {
             await start(minutes, false);
-            act.setNotice(`已轉送到 127.0.0.1:${n}`);
+            act.setNotice(host === null ? `已轉送到 127.0.0.1:${n}` : "已轉送，位址在「轉送中」");
           }}
         />
+        </ReadOnlyScope>
       )}
       <Confirm
         message={ask === "permanent" ? "永久轉送會一直放寬，重啟後仍會轉送。" : null}
@@ -1370,6 +1385,8 @@ const dateOf = (s: string | null) => formatTime(s, false).slice(0, 10);
 
 /** Secret：只寫；已設定的顯示設定日期，不回填、不顯示輸入的值 */
 function Secrets({ onSaved }: { onSaved: () => void }) {
+  const api = useHostApi();
+  const locked = useReadOnly();
   const { data, error, reload } = useApi<SecretView[]>("/api/settings/secrets");
   const config = useApi<ConfigView>("/api/settings/config");
   const gitlabUrl = config.data?.entries.find((e) => e.key === "gitlab.url")?.value;
@@ -1416,7 +1433,9 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
       <div className="form">
         {!data && error !== null && <FormFailed error={error} onRetry={reload} />}
         <section className="fcard" aria-label="Secret" hidden={!data && error !== null}>
-          <h3>Secret</h3>
+          <h3>
+            Secret <KeysThere />
+          </h3>
           {!data && !error && <FormSkeleton rows={names.length} />}
           {data && names.map((n) => {
             const st = data.find((s) => s.name === n);
@@ -1428,6 +1447,7 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
                   aria-labelledby={rowId(n)}
                   name={n}
                   value={draft[n]}
+                  disabled={locked}
                   maxLength={n === "github-app-key" ? 8192 : 4095}
                   placeholder={st?.set ? "輸入新值以更換" : "輸入新值"}
                   autoComplete="new-password"
@@ -1471,6 +1491,7 @@ const BREW_CMD = "brew update && brew upgrade uran";
 
 /** 版本：agent image 超過 agent.image_max_age_days 時建議重建；Claude Code 有新版時可在這裡更新 */
 function Version() {
+  const api = useHostApi();
   // 更新要一兩分鐘：進行中時才即時更新這一頁
   const [live, setLive] = useState(false);
   const { data, error, loading, reload } = useApi<VersionView>("/api/settings/version", { poll: live });
@@ -1572,6 +1593,7 @@ function Version() {
 const SIDE_MIN = 760;
 
 export function SettingsSide({ current, children }: { current: SettingsSection | "agents" | "environments"; children: ReactNode }) {
+  const href = useHref();
   const { on } = useFeatures();
   const items = SECTIONS.filter((s) => sectionShown(s.id, current, on)).flatMap((s) => {
     const item = { key: s.id as SettingsSection | "agents" | "environments", label: s.label, href: href({ page: "settings", section: s.id }), sub: s.sub };
@@ -1600,12 +1622,20 @@ export function Settings({ section }: { section: SettingsSection }) {
       <SettingsSide current={section}>
         <h2 className="sr-only">{label}</h2>
         <RestartBanner saves={saves} />
-        {isForm(section) && <ConfigForm key={section} section={section} onSaved={saved} head={section === "queue" ? <QueueAgents /> : undefined} />}
+        {isForm(section) && (
+          <OwnScope>
+            <ConfigForm key={section} section={section} onSaved={saved} head={section === "queue" ? <QueueAgents /> : undefined} />
+          </OwnScope>
+        )}
         {section === "modes" && <WorkModes />}
         {section === "rules" && <PermissionRules />}
         {section === "network" && <Network />}
         {section === "packages" && <Packages />}
-        {section === "secrets" && <Secrets onSaved={saved} />}
+        {section === "secrets" && (
+          <KeysScope>
+            <Secrets onSaved={saved} />
+          </KeysScope>
+        )}
         {section === "claude" && <ClaudeSettings />}
         {section === "registries" && <Registries />}
         {section === "mirror" && <Mirrors />}

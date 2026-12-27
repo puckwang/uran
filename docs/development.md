@@ -144,18 +144,19 @@ docker exec uran-agent curl -s -H 'X-Uran-Agent: main' -H 'Content-Type: applica
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' http://miranda:8080/mcp   # tool 清單
 ```
 
-## macOS binary
+## Release 的 binary
 
-CLI 在主機 (Apple Silicon) 上執行，不做跨平台編譯。下載、驗證與安裝 binary 見 [installation.md](installation.md)。
+macOS arm64、Linux x86-64 與 arm64，各自在同架構的 runner 上原生建置，不做跨平台編譯。下載、驗證與安裝 binary 見 [installation.md](installation.md)。
 
-- **GitHub Release**：手動執行 `.github/workflows/release.yml`，在 macOS arm64 runner 上建置，步驟見[釋出版本](#釋出版本)
-    - 以 `release.yml` 的 `RUST_VERSION` 執行 `cargo test` 與建置，升級相依套件後要確認能建置
+- **GitHub Release**：手動執行 `.github/workflows/release.yml`，在各平台的 runner 上建置，步驟見[釋出版本](#釋出版本)
+    - 以 `release.yml` 的 `RUST_VERSION` 建置，升級相依套件後要確認能建置；macOS 另執行 `cargo test` (Linux 的測試在 CI)
+    - Linux 在 Ubuntu 22.04 建置，`core/check-linux.sh` 確認不需要比 2.35 新的 glibc，也不依賴 glibc 與 libgcc 以外的函式庫
     - 建置的 job 只有讀取權限，拿不到寫入 repo 與簽署 provenance 的 token
     - `THIRD-PARTY-LICENSES` 由另一個 runner 以 cargo-about 產生，授權不在 `deny.toml` 白名單內就失敗
     - 發佈的 job 比對 SHA-256 後建立 tag 與 Release，附 build provenance attestation
     - 最後由 `homebrew` job 更新 Homebrew formula，見 [Homebrew formula](#homebrew-formula)
     - 只有對 repo 有寫入權限的人能執行 workflow
-- **macOS VM 原生建置**：`cd core && cargo build --release --locked`，產出 `core/target/release/uran`
+- **自行建置**：`cd core && cargo build --release --locked`，產出 `core/target/release/uran`
 
 ### 釋出版本
 
@@ -166,7 +167,7 @@ CLI 在主機 (Apple Silicon) 上執行，不做跨平台編譯。下載、驗�
 - **2. 合併**：PR 加上 `ci:full` label (或手動執行並勾選 `full`)，PR 經 approve 後合併進 `master`
 - **3. 釋出**：Actions 的 Release 按 Run workflow，分支選 `master`，輸入 `x.y.z`
     - 建置與測試成功後，workflow 在該 commit 建立 tag `vx.y.z` 與 GitHub Release
-- **4. 確認**：Release 有 `uran-macos-arm64.tar.gz`、`.sha256`、`THIRD-PARTY-LICENSES` 與 release notes
+- **4. 確認**：Release 有 `uran-macos-arm64.tar.gz`、`uran-linux-x86-64.tar.gz`、`uran-linux-arm64.tar.gz` 與各自的 `.sha256`、`THIRD-PARTY-LICENSES` 與 release notes
     - `puckwang/homebrew-tap` 多一個更新 `Formula/uran.rb` 的 commit
 
 release notes 不列功能 (太長)：只放該版本段落中的「升級注意」(沒有就省略)、指向該 tag 的 `CHANGELOG.md` 段落的連結，以及驗證 binary 的說明。

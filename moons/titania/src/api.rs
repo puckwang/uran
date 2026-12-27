@@ -35,13 +35,13 @@ use uran_web_proto::settings::{
 use uran_web_proto::usage::{UsageArgs, UsageSessionArgs, UsageSessionView, UsageView as UsageStatsView};
 use uran_web_proto::wire::{
     AUDIT_PAGE_SIZES, AddTask, AgentView, ApprovalView, AuditEntry, AuditPage, AuditQuery, AuditSource, ById, Created,
-    Decide, Empty, Id, LearnReview, ListArgs, NetworkAllow, NetworkEntry, NetworkPause, NetworkRemove, NetworkRemoved,
-    Op, Package, PackageEntry, PackageInfo, PackagesRemove, Query, SecretView, StatusView, TaskListArgs, TaskView,
-    VersionView,
+    Decide, Empty, HostView, Id, LearnReview, ListArgs, MAX_HOSTS, NetworkAllow, NetworkEntry, NetworkPause,
+    NetworkRemove, NetworkRemoved, Op, Package, PackageEntry, PackageInfo, PackagesRemove, Query, SecretView,
+    StatusView, TaskListArgs, TaskView, VersionView,
 };
 use uran_web_proto::{Ecosystem, Invalid, Password, TaskBody, TaskTitle, Username, domain, json as pjson, text};
 
-use uran_web_proto::agents as ag;
+use uran_web_proto::agents::{self as ag, Name};
 use uran_web_proto::chats;
 use uran_web_proto::flows;
 use uran_web_proto::gitlab as gl;
@@ -85,9 +85,8 @@ pub struct App {
     backoff: Mutex<Backoff>,
     /// 登入一次只驗證一個 (argon2 很耗資源；也讓退避計數精確)
     login: tokio::sync::Semaphore,
-    overview: Mutex<OverviewCache>,
-    /// 一次只有一個總覽在讀 core；寫入不等它
-    overview_read: tokio::sync::Mutex<()>,
+    /// 每台主機的總覽 (`None` 為這一台)
+    overviews: Mutex<HashMap<Option<Name>, Arc<OverviewSlot>>>,
     csp: Mutex<(Instant, u32)>,
     /// 最近記過的查看 (`路徑?正規化的查詢字串` → 時間)
     views: Mutex<HashMap<String, Instant>>,
@@ -104,28 +103,39 @@ impl App {
             sessions: Mutex::new(Sessions::new()),
             backoff: Mutex::new(Backoff::default()),
             login: tokio::sync::Semaphore::new(1),
-            overview: Mutex::default(),
-            overview_read: tokio::sync::Mutex::new(()),
+            overviews: Mutex::default(),
             csp: Mutex::new((Instant::now(), 0)),
             views: Mutex::new(HashMap::new()),
             events: WebEvents::new(core.clone()),
             hub: Hub::default(),
         });
         let weak = Arc::downgrade(&app);
-        core.on_late_write(move || {
+        core.on_late_write(move |host| {
             if let Some(app) = weak.upgrade() {
-                app.invalidate_overview();
-                app.hub.poke();
+                app.invalidate_overview(host);
+                app.hub.poke(host);
             }
         });
         app
     }
 
     /// 寫入後總覽要立即反映：清除快取，正在讀的那一次也不存入快取。不等進行中的讀取
-    fn invalidate_overview(&self) {
-        let mut c = lock(&self.overview);
+    fn invalidate_overview(&self, host: Option<&Name>) {
+        let Some(slot) = lock(&self.overviews).get(&host.cloned()).cloned() else {
+            return;
+        };
+        let mut c = lock(&slot.cache);
         c.generation += 1;
         c.data = None;
+    }
+
+    fn overview_slot(&self, host: Option<&Name>) -> Arc<OverviewSlot> {
+        let mut all = lock(&self.overviews);
+        // 移除的主機、網址亂填的名稱：不一直留著
+        if all.len() > MAX_HOSTS && !all.contains_key(&host.cloned()) {
+            all.retain(|h, _| h.is_none());
+        }
+        all.entry(host.cloned()).or_default().clone()
     }
 
     pub fn cookie_name(&self) -> String {
@@ -176,6 +186,13 @@ struct SessionOut<'a> {
 struct AuditOut {
     entries: Vec<AuditEntry>,
     total: u64,
+}
+
+#[derive(Default)]
+struct OverviewSlot {
+    cache: Mutex<OverviewCache>,
+    /// 一次只有一個總覽在讀 core；寫入不等它
+    read: tokio::sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -516,7 +533,11 @@ async fn dispatch(app: &Arc<App>, req: Request<Body>, nonce: &str) -> Response<B
     if !checks::sec_fetch_site(headers, routes::is_api(path)) {
         return error(StatusCode::FORBIDDEN, "cross-site requests are not allowed");
     }
-    let Some(base) = routes::route(path) else {
+    // 加入的主機：`/api/h/<主機>/…`。之後的檢查 (method、session、CSRF、大小) 與這一台的 API 完全相同
+    let Some((host, inner)) = routes::split_host(path) else {
+        return error(StatusCode::NOT_FOUND, "not found");
+    };
+    let Some(base) = routes::route(&inner) else {
         return error(StatusCode::NOT_FOUND, "not found");
     };
     let route = routes::for_method(base, &parts.method);
@@ -620,13 +641,13 @@ async fn dispatch(app: &Arc<App>, req: Request<Body>, nonce: &str) -> Response<B
             // 查看的稽核：使用者操作的 GET (確認 session 本身除外)，驗證通過且成功回應之後才記
             let view = route.method() == Method::GET && !poll && route != Route::Session;
             let user = a.user.clone();
-            let res = authed_api(app, route, a, &body, &query, &cfg).await;
+            let res = authed_api(app, host.as_ref(), route, a, &body, &query, &cfg).await;
             if view && res.status().is_success() {
                 record_view(app, &user, path, route, &query);
             }
             // 寫入成功：即時更新的 topic 立即重取。逾時的可能已完成，也重取一次 (core 晚到的回覆另外再觸發)
             if route.changes_data() && (res.status().is_success() || res.status() == StatusCode::GATEWAY_TIMEOUT) {
-                app.hub.poke();
+                app.hub.poke(host.as_ref());
             }
             res
         }
@@ -653,7 +674,7 @@ fn authorize(app: &App, cfg: &Config, id: Option<&str>, token: Option<&[u8]>, po
 // ---- 即時更新 ----
 
 /// 一個 topic 的資料：以 `web.user` 呼叫同一套 API (不帶 session；可訂閱的 API 都不依 session 而不同)
-pub async fn topic_snapshot(app: &App, route: Route, q: &Params) -> stream::Snapshot {
+pub async fn topic_snapshot(app: &App, host: Option<&Name>, route: Route, q: &Params) -> stream::Snapshot {
     /// 一份資料的上限 (清單約 768 KiB 內)
     const MAX_SNAPSHOT: usize = 4 * 1024 * 1024;
     let fail = |status: StatusCode, msg: &str| stream::Snapshot {
@@ -674,7 +695,7 @@ pub async fn topic_snapshot(app: &App, route: Route, q: &Params) -> stream::Snap
         id: String::new(),
         user: cfg.user.clone(),
     };
-    let res = authed_api(app, route, a, b"", q, &cfg).await;
+    let res = authed_api(app, host, route, a, b"", q, &cfg).await;
     let status = res.status();
     match to_bytes(res.into_body(), MAX_SNAPSHOT).await {
         // 事件的 data 只能有一行：body 都由 json_response 產生 (不含換行)，仍再確認
@@ -731,8 +752,16 @@ fn param<'a>(q: &'a Params, key: &str) -> &'a str {
     q.get(key).map(String::as_str).unwrap_or("")
 }
 
-async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params, cfg: &Config) -> Response<Body> {
-    let core = &app.core;
+async fn authed_api(
+    app: &App,
+    host: Option<&Name>,
+    route: Route,
+    a: Authed,
+    body: &[u8],
+    q: &Params,
+    cfg: &Config,
+) -> Response<Body> {
+    let core = app.core.on(host);
     let user = &a.user;
     macro_rules! list {
         ($t:ty, $op:expr) => {
@@ -746,7 +775,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         ($op:expr) => {{
             let r = core.call_raw(user, $op).await;
             // 寫入後總覽要立即反映
-            app.invalidate_overview();
+            app.invalidate_overview(host);
             match r {
                 Ok(_) => ok(),
                 Err(e) => core_error(e),
@@ -793,8 +822,9 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                 .insert("clear-site-data", HeaderValue::from_static("\"cache\", \"storage\""));
             res
         }
-        Route::Overview => overview(app, user).await,
+        Route::Overview => overview(app, host, user).await,
         Route::Agents => list!(AgentView, Op::AgentsList(Empty {})),
+        Route::Hosts => list!(HostView, Op::HostsList(Empty {})),
         Route::Tasks => {
             let all = try_parse!(status_all(param(q, "status"), "open"));
             let q = try_parse!(Query::parse(param(q, "q")));
@@ -812,7 +842,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                 body: try_parse!(TaskBody::parse(&raw.body)),
             };
             let r = core.call::<Created>(user, Op::TasksAdd(args)).await;
-            app.invalidate_overview();
+            app.invalidate_overview(host);
             match r {
                 Ok(c) => json_response(StatusCode::OK, &c),
                 Err(e) => core_error(e),
@@ -860,7 +890,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                 )
                 .await;
             // 決定後總覽要立即反映；失敗時也清 (可能已經處理)
-            app.invalidate_overview();
+            app.invalidate_overview(host);
             match r {
                 Ok(uran_web_proto::admin::DecideResult {
                     key_warning: Some(w), ..
@@ -906,7 +936,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             // (舊版允許、現在被禁止的網域也要能移除)；是否在清單上由 core 確認
             let args: NetworkRemove = try_parse!(typed(json!({"domain": raw.domain}), "domain"));
             let r = core.call::<NetworkRemoved>(user, Op::NetworkRemove(args)).await;
-            app.invalidate_overview();
+            app.invalidate_overview(host);
             match r {
                 Ok(v) => json_response(StatusCode::OK, &v),
                 Err(e) => core_error(e),
@@ -917,7 +947,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             // 清單上的原樣 (同移除)；是否在清單上由 core 確認
             let args: NetworkPause = try_parse!(typed(json!({"domain": raw.domain, "paused": raw.paused}), "domain"));
             let r = core.call::<NetworkRemoved>(user, Op::NetworkPause(args)).await;
-            app.invalidate_overview();
+            app.invalidate_overview(host);
             match r {
                 Ok(v) => json_response(StatusCode::OK, &v),
                 Err(e) => core_error(e),
@@ -961,7 +991,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::ConfigSave => {
             let set = try_parse!(config_set(body));
             let r = core.call::<ConfigSaved>(user, Op::ConfigSet(set)).await;
-            app.invalidate_overview();
+            app.invalidate_overview(host);
             match r {
                 Ok(v) => json_response(
                     StatusCode::OK,
@@ -1002,7 +1032,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
                     }),
                 )
                 .await;
-            app.invalidate_overview();
+            app.invalidate_overview(host);
             match r {
                 Ok(v) => json_response(StatusCode::OK, &v),
                 Err(e) => core_error(e),
@@ -1026,7 +1056,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::AgentFile => {
             let args: ag::AgentFile = try_parse!(structure(body));
             let r = core.call::<ag::AgentFileSaved>(user, Op::AgentsFile(args)).await;
-            app.invalidate_overview();
+            app.invalidate_overview(host);
             match r {
                 Ok(v) => json_response(StatusCode::OK, &v),
                 Err(e) => core_error(e),
@@ -1042,7 +1072,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::TaskMr => {
             let args: ag::TaskMr = try_parse!(structure(body));
             let r = core.call::<Created>(user, Op::TasksMr(args)).await;
-            app.invalidate_overview();
+            app.invalidate_overview(host);
             match r {
                 Ok(c) => json_response(StatusCode::OK, &c),
                 Err(e) => core_error(e),
@@ -1051,7 +1081,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::TaskDispatch => {
             let args: ag::TaskDispatch = try_parse!(structure(body));
             let r = core.call::<ag::Dispatched>(user, Op::TasksDispatch(args)).await;
-            app.invalidate_overview();
+            app.invalidate_overview(host);
             match r {
                 Ok(d) => json_response(StatusCode::OK, &d),
                 Err(e) => core_error(e),
@@ -1179,6 +1209,8 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::ForwardPorts => list!(ag::ListeningPort, Op::ForwardPorts(Empty {})),
         Route::ForwardStart => write_op!(Op::ForwardStart(try_parse!(structure(body)))),
         Route::ForwardDb => write_op!(Op::ForwardDb(try_parse!(structure(body)))),
+        Route::FollowDrop => write_op!(Op::FollowDrop(try_parse!(structure(body)))),
+        Route::HostPort => write_op!(Op::HostsPort(try_parse!(structure(body)))),
         Route::ForwardStop => write_op!(Op::ForwardStop(try_parse!(structure(body)))),
         Route::AuditSummary => {
             let args: Days = try_parse!(query_args(json!({"days": 1}), &[("days", num(q, "days"))]));
@@ -1320,7 +1352,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::GitLabUpdate => {
             let args: gl::GitLabUpdate = try_parse!(structure(body));
             let r = core.call::<gv::Updated>(user, Op::GitLabUpdate(args)).await;
-            app.invalidate_overview();
+            app.invalidate_overview(host);
             match r {
                 Ok(gv::Updated {
                     key_warning: Some(w), ..
@@ -1399,7 +1431,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
         Route::ChatsStart => {
             let args: chats::ChatStart = try_parse!(structure(body));
             let r = core.call::<chats::ChatStarted>(user, Op::ChatsStart(args)).await;
-            app.invalidate_overview();
+            app.invalidate_overview(host);
             match r {
                 Ok(v) => json_response(StatusCode::OK, &v),
                 Err(e) => core_error(e),
@@ -1507,7 +1539,7 @@ async fn authed_api(app: &App, route: Route, a: Authed, body: &[u8], q: &Params,
             let r = core
                 .call::<uran_web_proto::confirmations::ConfirmChanged>(user, op)
                 .await;
-            app.invalidate_overview();
+            app.invalidate_overview(host);
             match r {
                 Ok(v) => json_response(StatusCode::OK, &v),
                 Err(e) => core_error(e),
@@ -1965,9 +1997,10 @@ async fn login(app: &App, cfg: &Config, headers: &axum::http::HeaderMap, body: &
     res
 }
 
-async fn overview(app: &App, user: &Username) -> Response<Body> {
+async fn overview(app: &App, host: Option<&Name>, user: &Username) -> Response<Body> {
+    let slot = app.overview_slot(host);
     let cached = || {
-        lock(&app.overview)
+        lock(&slot.cache)
             .data
             .as_ref()
             .filter(|(at, _)| at.elapsed() < OVERVIEW_TTL)
@@ -1977,12 +2010,12 @@ async fn overview(app: &App, user: &Username) -> Response<Body> {
         return res;
     }
     let asked = Instant::now();
-    let _reading = app.overview_read.lock().await;
+    let _reading = slot.read.lock().await;
     if let Some(res) = cached() {
         return res;
     }
     let generation = {
-        let c = lock(&app.overview);
+        let c = lock(&slot.cache);
         if let Some((at, e)) = &c.failed
             && *at >= asked
         {
@@ -1990,7 +2023,7 @@ async fn overview(app: &App, user: &Username) -> Response<Body> {
         }
         c.generation
     };
-    let core = &app.core;
+    let core = app.core.on(host);
     let audit = AuditQuery {
         source: AuditSource::Host,
         days: 1,
@@ -2021,11 +2054,11 @@ async fn overview(app: &App, user: &Username) -> Response<Body> {
             }
         }
         (Err(e), ..) | (_, Err(e), ..) | (_, _, Err(e), _) | (.., Err(e)) => {
-            lock(&app.overview).failed = Some((Instant::now(), e.clone()));
+            lock(&slot.cache).failed = Some((Instant::now(), e.clone()));
             return core_error(e);
         }
     };
-    let mut c = lock(&app.overview);
+    let mut c = lock(&slot.cache);
     if c.generation == generation {
         c.data = Some((Instant::now(), v.clone()));
     }

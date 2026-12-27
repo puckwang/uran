@@ -1,5 +1,6 @@
 // 核准的風險分級 (依 core 的動作名稱) 與摘要的折疊
 
+import { hostKey } from "./hostScope";
 import type { ApprovalView, NoticeView } from "../api/types";
 import type { IconName } from "../components/Icon";
 import { parseIso } from "./format";
@@ -105,20 +106,20 @@ export function firstLines(text: string, n: number): { head: string; more: boole
 }
 
 /** 同一個任務的核准分組：依第一次出現的順序；沒有任務的各自一組 */
-export function groupByTask<T extends { id: number; task_id: number }>(rows: readonly T[]): { task: number | null; items: T[] }[] {
+export function groupByTask<T extends { id: number; task_id: number; host?: string }>(rows: readonly T[]): { task: number | null; items: T[] }[] {
   const out: { task: number | null; items: T[] }[] = [];
-  const byTask = new Map<number, { task: number | null; items: T[] }>();
+  const byTask = new Map<string, { task: number | null; items: T[] }>();
   for (const r of rows) {
     const t = approvalTask(r.task_id);
     if (t === null) {
       out.push({ task: null, items: [r] });
       continue;
     }
-    const g = byTask.get(t);
+    const g = byTask.get(hostKey(r.host, t));
     if (g) g.items.push(r);
     else {
       const n = { task: t, items: [r] };
-      byTask.set(t, n);
+      byTask.set(hostKey(r.host, t), n);
       out.push(n);
     }
   }

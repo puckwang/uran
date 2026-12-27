@@ -1,6 +1,7 @@
 // 對話中的圖片 (Agent 以 Read、MCP tool 讀到的)：分段讀回，組成 data: 網址 (CSP 只允許 data: 的圖片)。
 // 類型只認 core 由檔頭判斷的四種；內容是 Agent 提供的，只放進 <img>。
 
+import { hostPath, type HostName } from "./hostScope";
 import { api } from "../api/client";
 import type { ChatImage, ImagePart } from "../api/types";
 import { query } from "./format";
@@ -74,6 +75,9 @@ export function cacheImage(s: ImageSource, url: string): void {
 export const dropImage = (s: ImageSource): void => void loaded.delete(s.key);
 /** 登出、session 失效時清除 */
 export const clearImages = (): void => loaded.clear();
+
+/** 在那一台主機的圖片 */
+export const imageOn = (host: HostName, s: ImageSource): ImageSource => (host === null ? s : { ...s, key: `${host}/${s.key}`, path: (part) => hostPath(host, s.path(part)) });
 
 /** 讀一張圖片：data: 網址；已清除時為 `gone`。讀取失敗時丟出 ApiError */
 export async function loadImage(s: ImageSource): Promise<{ url: string } | "gone" | "bad"> {

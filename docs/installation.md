@@ -4,7 +4,8 @@ uran 只有一個 binary。compose、預設設定與各容器的原始碼都內�
 
 ## 需求
 
-- **主機**：macOS，Apple Silicon
+- **主機**：macOS (Apple Silicon)，或 Linux (x86-64、arm64，glibc 2.35 以上，例如 Ubuntu 22.04、Debian 12)
+    - Linux 上只以 Docker Engine 測過；目前的帳號要能直接執行 `docker` (加入 `docker` 群組，等同該主機的 root)
 - **容器引擎**：Podman 或 Docker，服務要在執行
 - **compose**：Docker Compose
     - Podman 不支援 podman-compose，設定見下方
@@ -28,7 +29,7 @@ uran 只有一個 binary。compose、預設設定與各容器的原始碼都內�
 
 | 引擎 | 準備 |
 |---|---|
-| Docker | 啟動 Docker Desktop 或其他 Docker 服務 |
+| Docker | 啟動 Docker Desktop 或其他 Docker 服務；Linux 安裝 Docker Engine 與 compose plugin |
 | Podman | 啟動 Podman machine，再把 compose provider 設為 Docker Compose |
 
 VM 的記憶體：Docker Desktop 在 Settings > Resources 調整。Podman 用下列指令，單位為 MiB：
@@ -58,7 +59,7 @@ podman compose version   # 應顯示 Docker Compose version …
 
 ## 安裝 binary
 
-兩種方式擇一：Homebrew，或手動下載 Release。
+macOS 用 Homebrew 或手動下載 Release，Linux 手動下載。
 
 ### Homebrew
 
@@ -91,6 +92,16 @@ gh attestation verify uran-macos-arm64.tar.gz --repo puckwang/uran \
 | `shasum -c` | 確認下載完整 |
 | `xattr -d` | binary 沒有 Apple 簽章，移除下載標記 |
 
+Linux 的檔名是 `uran-linux-x86-64.tar.gz` 或 `uran-linux-arm64.tar.gz`，不需要 `xattr`：
+
+```sh
+f="uran-linux-$(uname -m | sed 's/_/-/; s/aarch64/arm64/').tar.gz"
+gh attestation verify "$f" --repo puckwang/uran \
+  && sha256sum -c "$f.sha256" \
+  && tar -xzf "$f" \
+  && mkdir -p ~/.local/bin && mv uran ~/.local/bin/
+```
+
 任一步失敗就停止，不會安裝未通過驗證的 binary。
 
 `~/.local/bin` 要在 `PATH` 中。
@@ -98,7 +109,7 @@ gh attestation verify uran-macos-arm64.tar.gz --repo puckwang/uran \
 - repo 為私有時建置的版本沒有 attestation，只能比對 sha256。
 - tarball 內另有 `THIRD-PARTY-LICENSES`：binary 使用的第三方套件授權，Release 也單獨附上。
 
-自行編譯見 [development.md](development.md#macos-binary)。
+自行編譯見 [development.md](development.md#release-的-binary)。
 
 ## 確認安裝
 

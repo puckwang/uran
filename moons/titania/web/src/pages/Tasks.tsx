@@ -1,8 +1,9 @@
+import { useGo, useHostApi, useHref, type Href, apiOn, type HostName, type OnHost, HostChoice, HostField, hostKey, HostScope, HostTag, ItemScope, joinByTime, joinChats, tagged, useHost, useJoined, useMerged, useRemotes } from "../lib/hosts";
 import { useEffect, useId, useMemo, useState, type FormEvent } from "react";
-import { api, ApiError } from "../api/client";
+import { ApiError } from "../api/client";
 import type { AgentView, AutoStatusView, ChatList, ChatView, ConfigView, Created, QuestionView, TaskDetail, TaskView } from "../api/types";
 import { AgentAvatar } from "../components/AgentAvatar";
-import { autoCounts, busyAgents } from "../lib/board";
+import { autoCounts, sumCounts, busyAgents } from "../lib/board";
 import { useAgentModes } from "../lib/useAgentModes";
 import { HandoffDialog, NoQueueAgent, StartTaskDialog } from "../components/ChatDialogs";
 import { queueNames } from "../lib/modes";
@@ -14,7 +15,7 @@ import { Select } from "../components/Select";
 import { gitlabRef, isMrTask, looksLikeUrl, mrRef } from "../lib/fields";
 import { Icon } from "../components/Icon";
 import { useFeatures } from "../lib/features";
-import { go, href, TASK_QUERY, type TaskQuery, type TaskScope } from "../lib/router";
+import { href as localLink, TASK_QUERY, type TaskQuery, type TaskScope } from "../lib/router";
 import { POLL, useOverview } from "../components/OverviewContext";
 import { activeCount, Blade, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, InfoTip, LoadBar, InlineError, MessageBar, PageTitle, Pager, SearchBox, SelectField, SortTh, Tip, Txt, When, type ToastLink } from "../components/ui";
 import { eachInOrder, partialError } from "../lib/batch";
@@ -57,7 +58,7 @@ export function inScope(t: Pick<TaskView, "status" | "result" | "question">, sco
 const apiStatus = (s: TaskScope) => (s === "open" || s === "running" ? "open" : "all");
 const byTitle = (t: TaskView, f: { q: string; scope: TaskScope }) => matchText(t.title, f.q) && inScope(t, f.scope);
 /** 流程列的連結：只看這個狀態 */
-const scopeHref = (status: TaskScope) => href({ page: "tasks", id: null, filter: { status, q: "" } });
+const scopeHref = (status: TaskScope) => localLink({ page: "tasks", id: null, filter: { status, q: "" } });
 /** 失敗或取消的任務可以送回佇列 */
 export const canRequeue = (status: string) => status === "failed" || status === "cancelled";
 
@@ -71,8 +72,8 @@ export const CANCEL_FACTS = [
 export const batchError = (verb: string, done: number, total: number, id: number, error: unknown): string => partialError(verb, "任務", done, total, `任務 #${id}`, error);
 
 /** 對多個任務逐筆送出同一個請求；中途失敗時丟出說明已完成幾個的錯誤 */
-async function batch(list: readonly TaskView[], verb: string, path: (t: TaskView) => string): Promise<void> {
-  const r = await eachInOrder(list, (t) => api(path(t), { method: "POST" }));
+async function batch(hostOf: (t: OnHost<TaskView>) => HostName, list: readonly OnHost<TaskView>[], verb: string, path: (t: TaskView) => string): Promise<void> {
+  const r = await eachInOrder(list, (t) => apiOn(hostOf(t))(path(t), { method: "POST" }));
   if (r.failed) throw new ApiError(0, batchError(verb, r.done, list.length, r.failed.item.id, r.failed.error));
 }
 
@@ -80,12 +81,14 @@ async function batch(list: readonly TaskView[], verb: string, path: (t: TaskView
 export const createdText = (id: number): string => `已建立任務 #${id}`;
 
 /** 建立任務的訊息附任務的連結 (其他訊息沒有) */
-export function createdLink(notice: string | null): ToastLink | null {
+export function createdLink(notice: string | null, href: Href): ToastLink | null {
   const id = /^已建立任務 #([1-9][0-9]*)$/.exec(notice ?? "")?.[1];
   return id === undefined ? null : { href: href({ page: "tasks", id: Number(id) }), label: "查看任務" };
 }
 
-function NewTaskDialog({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (id: number) => void }) {
+function NewTaskDialog({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (id: number, host: HostName) => void }) {
+  const host = useHost();
+  const api = useHostApi();
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [errors, setErrors] = useState<{ title?: string | null; body?: string | null; form?: string | null }>({});
@@ -115,7 +118,7 @@ function NewTaskDialog({ open, onClose, onCreated }: { open: boolean; onClose: (
     await run(async () => {
       try {
         const r = await api<Created>("/api/tasks", { method: "POST", body: input });
-        onCreated(r.id);
+        onCreated(r.id, host);
         if (!gone()) reset();
       } catch (err) {
         const msg = err instanceof ApiError ? err.message : "請求失敗";
@@ -132,6 +135,7 @@ function NewTaskDialog({ open, onClose, onCreated }: { open: boolean; onClose: (
     <Dialog open={open} title="新增任務" onClose={close}>
       <form onSubmit={submit} noValidate>
         <div className="dialog-b">
+        <HostField />
         <Field label="標題" error={errors.title}>
           <input name="title" value={title} maxLength={200} onChange={(e) => setTitle(e.target.value)} autoFocus />
         </Field>
@@ -194,7 +198,11 @@ export function checkIid(s: string): string | null {
  * `assign`：在 GitLab 的項目上「指派給 Agent」(docs/web/gitlab.md)：先選 Agent (預設上次的)，建立後立即開始。
  * `agents` 為 null：還在讀取。`onLate`：送出中關閉後才失敗的訊息
  */
-export function MrDialog({ initial, agents, agentsError = null, onAgentsRetry, onClose, onCreated, onLate, assign = false }: { initial: MrDraft | null; agents: string[] | null; agentsError?: string | null; onAgentsRetry?: () => void; onClose: () => void; onCreated: (id: number) => void; onLate: (msg: string) => void; assign?: boolean }) {
+export function MrDialog({ initial, agents, agentsError = null, onAgentsRetry, onClose, onCreated, onLate, assign = false }: { initial: MrDraft | null; agents: string[] | null; agentsError?: string | null; onAgentsRetry?: () => void; onClose: () => void; onCreated: (id: number, host: HostName) => void; onLate: (msg: string) => void; assign?: boolean }) {
+  const host = useHost();
+  const api = useHostApi();
+  const href = useHref();
+  const go = useGo();
   const [d, setD] = useState<MrDraft>(initial ?? EMPTY_MR);
   /** 建立後立即開始 (選了 Agent 時；docs/web/gitlab.md「指派給 Agent」) */
   const [startNow, setStartNow] = useState(assign);
@@ -253,7 +261,7 @@ export function MrDialog({ initial, agents, agentsError = null, onAgentsRetry, o
         const start = assign && startNow && agent !== BY_RULES;
         const r = await api<Created>("/api/tasks/mr", { method: "POST", body: { ...mrRequest({ ...d, body: nfc(d.body), agent }, initial), ...(start ? { start: true } : {}) } });
         if (assign && agent !== BY_RULES) lastAssigned.set(agent);
-        onCreated(r.id);
+        onCreated(r.id, host);
         // 送出中已關閉：只顯示通知，不換頁
         if (gone()) return;
         onClose();
@@ -272,6 +280,7 @@ export function MrDialog({ initial, agents, agentsError = null, onAgentsRetry, o
     <Dialog open title={title} onClose={close} focus={assign ? "[name=agent]" : undefined}>
       <form onSubmit={(e) => void submit(e)} noValidate>
         <div className="dialog-b">
+          <HostField />
         <SelectField name="kind" label="類型" value={kind} options={KINDS} onChange={(v) => set("kind")(v === "issue" ? "issue" : "mr")} />
         <div className="tk-mr">
           <Field label="專案" error={errors.project}>
@@ -320,6 +329,7 @@ export function MrDialog({ initial, agents, agentsError = null, onAgentsRetry, o
 
 /** claim 中的任務轉給另一個 Agent (開著任務佇列的) */
 function TransferBox({ task, agents, onDone }: { task: TaskView; agents: string[]; onDone: (msg: string) => void }) {
+  const api = useHostApi();
   const others = agents.filter((a) => a !== task.agent);
   const [to, setTo] = useState("");
   const act = useAction();
@@ -343,8 +353,9 @@ function TransferBox({ task, agents, onDone }: { task: TaskView; agents: string[
 
 /** agent 的提問 (`ask_human`)：回答後任務重新排隊給提問的 agent */
 function AnswerBox({ question, onDone }: { question: QuestionView; onDone: (msg: string) => void }) {
+  const api = useHostApi();
   // 換任務、換頁再回來還在
-  const draft = `answer ${question.id}`;
+  const draft = hostKey(useHost(), `answer ${question.id}`);
   const [text, setText] = useChatDraft(draft);
   const [error, setError] = useState<string | null>(null);
   const act = useAction();
@@ -389,6 +400,7 @@ export function checkAnswer(s: string): string | null {
 
 /** 任務詳情：事件時間軸、來源的外部連結、跳到稽核 (帶入篩選) */
 function TaskTimeline({ id, detail }: { id: number; detail: { data: TaskDetail | null; error: string | null; initial: boolean } }) {
+  const href = useHref();
   const { data, error, initial } = detail;
   return (
     <section className="tk-detail" aria-label="事件">
@@ -430,6 +442,7 @@ function TaskTimeline({ id, detail }: { id: number; detail: { data: TaskDetail |
 /** 失敗或取消的任務的下一步 (依失敗原因排序，第一個為主要按鈕) */
 /** `busy`：面板有動作進行中 (按鈕停用)；`doing`：按下的動作 (只有那顆按鈕轉圈) */
 function NextSteps({ steps, task, chat, busy, doing, onRequeue, onReopen, onHandoff }: { steps: NextStep[]; task: TaskView; chat: ChatView | null; busy: boolean; doing: PanelAction | null; onRequeue: () => void; onReopen: () => void; onHandoff: () => void }) {
+  const href = useHref();
   const logHref = chat ? href({ page: "chats", id: chat.id }) : href({ page: "audit", tab: "tasks", q: `task=${task.id} ` });
   return (
     <div className="tk-actions tk-next" role="group" aria-label="下一步">
@@ -479,6 +492,7 @@ type PanelAction = "requeue" | "reopen" | "cancel";
 
 /** 右側面板 (#/tasks?id=<id>)：內容、結果、重新排入、轉移、amend、事件 */
 function TaskBlade({ task, agents, queueAgents, chat, busy, doing, error, onClearError, onClose, onRequeue, onReopen, onCancel, onAmend, onTransferred, onStart, onHandoff, origin }: { task: TaskView; agents: string[]; queueAgents: string[]; chat: ChatView | null; origin: TaskChat | null; busy: boolean; doing: PanelAction | null; error: string | null; onClearError: () => void; onClose: () => void; onRequeue: () => void; onReopen: () => void; onCancel: () => void; onAmend: (d: MrDraft) => void; onTransferred: (msg: string) => void; onStart: () => void; onHandoff: () => void }) {
+  const href = useHref();
   const detail = useApi<TaskDetail>(`/api/tasks/${task.id}/events`);
   // 事件沒有即時更新：任務 (即時更新的清單) 有變動時重新讀取
   useReloadOn(task.updated, detail.reload);
@@ -573,6 +587,7 @@ function TaskBlade({ task, agents, queueAgents, chat, busy, doing, error, onClea
  * `tasks` 是頁面已有的清單 (null：還在讀取；省略：沒有清單，直接讀全部)；找不到時另外讀全部 (例如已完成)。
  */
 export function TaskPanel({ id, tasks, onClose, onChanged }: { id: number; tasks?: TaskView[] | null; onClose: () => void; onChanged: (msg: string) => void }) {
+  const api = useHostApi();
   const inList = (tasks ?? []).some((t) => t.id === id);
   // 沒有頁面的清單 (看板) 時跟著輪詢，狀態才會跟看板一起更新
   const all = useApi<TaskView[]>(tasks === null || inList ? null : `/api/tasks${query({ status: "all", q: "" })}`, POLL);
@@ -644,15 +659,18 @@ export function TaskPanel({ id, tasks, onClose, onChanged }: { id: number; tasks
 }
 
 /** 任務頁頂端：一句說明、自動接單的狀態與流程列 (來源 → 佇列中 → 處理中 → 今天完成／失敗 → 執行中的 Agent) */
-function TaskOverview({ chats }: { chats: readonly ChatView[] }) {
+function TaskOverview({ chats }: { chats: readonly OnHost<ChatView>[] }) {
+  const href = useHref();
   const auto = useApi<AutoStatusView>("/api/auto", POLL);
-  const all = useApi<TaskView[]>(`/api/tasks${query({ status: "all", q: "" })}`, POLL);
-  const overview = useOverview();
+  const autos = useRemotes<AutoStatusView>("/api/auto");
+  const all = useMerged<TaskView>(`/api/tasks${query({ status: "all", q: "" })}`, POLL);
   const modes = useAgentModes("auto");
-  const counts = auto.data ? autoCounts(auto.data, overview.data?.status.approvals_pending ?? 0) : null;
+  const counts = auto.data ? sumCounts([auto.data, ...autos.flatMap((r) => r.data ?? [])].map((a) => autoCounts(a, 0)), 0) : null;
   const src = all.data ? sourceCounts(all.data, chats, Date.now()) : null;
   const queue = (modes.agents ?? []).filter((a) => a.configured && modes.modesOf(a.name)?.tasks);
-  const running = auto.data ? busyAgents(auto.data) : [];
+  const running: OnHost<{ name: string; count: number }>[] = auto.data ? [...busyAgents(auto.data), ...autos.flatMap((r) => (r.data ? tagged(r.host, busyAgents(r.data)) : []))] : [];
+  // 各台的設定分開：合在一起時標出這是哪一台的
+  const merged = autos.length > 0;
   const human = humanCounts(all.data ?? [], Date.now());
   const n = (v: number | undefined) => (v === undefined ? "—" : String(v));
   // 窄螢幕：收成一行摘要，清單才有位置
@@ -678,6 +696,7 @@ function TaskOverview({ chats }: { chats: readonly ChatView[] }) {
           </span>
           <a className="tk-flow-src" href={href({ page: "settings", section: "queue" })} title="設定 → 任務佇列">
             {modes.agents === null ? "—" : queue.length === 0 ? "關閉 (不輪詢 To-Do)" : queue.map((a) => clean(a.name)).join("、")}
+            {merged && <HostTag host={null} here />}
           </a>
         </li>}
         <li>
@@ -723,10 +742,13 @@ function TaskOverview({ chats }: { chats: readonly ChatView[] }) {
           <span className="tk-flow-ag">
             {running.length === 0 && <span className="dim">沒有</span>}
             {running.map((a) => (
-              <a key={a.name} className="mode-chip on" href={href({ page: "agent", name: a.name })}>
-                <AgentAvatar name={a.name} size="sm" />
-                <Txt value={a.name} /> {a.count}
-              </a>
+              <ItemScope key={hostKey(a.host, a.name)} of={a}>
+                <a className="mode-chip on" href={href({ page: "agent", name: a.name, host: a.host })}>
+                  <AgentAvatar name={a.name} size="sm" />
+                  <Txt value={a.name} /> {a.count}
+                  <HostTag host={a.host} />
+                </a>
+              </ItemScope>
             ))}
           </span>
         </li>
@@ -735,7 +757,18 @@ function TaskOverview({ chats }: { chats: readonly ChatView[] }) {
   );
 }
 
-export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: number | null; filter?: TaskQuery }) {
+/** 由 MR 或 Issue 建立：可指定的 Agent 依選的主機 */
+function MrFromHere({ draft, onClose, onCreated, onLate }: { draft: MrDraft; onClose: () => void; onCreated: (id: number, host: HostName) => void; onLate: (msg: string) => void }) {
+  const list = useApi<AgentView[]>("/api/agents");
+  return <MrDialog initial={draft} agents={list.data ? queueNames(list.data) : null} agentsError={list.error} onAgentsRetry={list.reload} onClose={onClose} onCreated={onCreated} onLate={onLate} />;
+}
+
+/** `taskHost`：開著的任務在哪一台 */
+export function Tasks({ id = null, taskHost = null, filter: urlFilter = TASK_QUERY }: { id?: number | null; taskHost?: HostName; filter?: TaskQuery }) {
+  const pageHost = useHost();
+  const hostOf = (t: { host?: string }): HostName => t.host ?? pageHost;
+  const href = useHref();
+  const go = useGo();
   const [scope, setScope] = useState<TaskScope>(urlFilter.status);
   const [filter, setFilter] = useState(urlFilter.q);
   // 網址換了 (導覽、上一頁：每次 hashchange 都是新的 filter 物件) 時以網址的篩選為準
@@ -752,61 +785,62 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
     const f = { ...current, ...patch };
     if (patch.status !== undefined) setScope(patch.status);
     if (patch.q !== undefined) setFilter(patch.q);
-    const h = href({ page: "tasks", id, filter: f });
+    const h = href({ page: "tasks", id, filter: f, host: taskHost });
     if (window.location.hash !== h) window.history.replaceState(window.history.state, "", h);
   };
   const [adding, setAdding] = useState(false);
   // 即時更新：Agent、CLI 或其他分頁改變的狀態 (含提問) 自動反映
   // 關鍵字在伺服器篩選 (最新 200 筆以外的也找得到)；打字停下 300 ms 後才換查詢，畫面上另外即時篩選
   const keyword = useDebounced(serverKeyword(filter), 300);
-  const { data, error, initial, refreshing, reload } = useApi<TaskView[]>(`/api/tasks${query({ status: apiStatus(scope), q: keyword })}`, { ...POLL, keep: true });
+  const { data, error, initial, refreshing, reload } = useMerged<TaskView>(`/api/tasks${query({ status: apiStatus(scope), q: keyword })}`, { ...POLL, keep: true }, joinByTime((t) => Date.parse(t.created)));
   const overview = useOverview();
   const action = useAction();
   const gitlab = useFeatures().on("gitlab");
-  const agentList = useApi<AgentView[]>("/api/agents");
-  const agents = agentList.data ? queueNames(agentList.data) : null;
   const [mr, setMr] = useState<MrDraft | null>(null);
   /** 確認中的批次取消 (按下時的選取) */
-  const [cancelling, setCancelling] = useState<TaskView[] | null>(null);
+  const [cancelling, setCancelling] = useState<OnHost<TaskView>[] | null>(null);
   const select = (tid: number | null) => go({ page: "tasks", id: tid, filter: current });
 
   // clone、push 自動建的 repo 任務不列 (只是持有 repo)
   const listed = useMemo(() => (data ? data.filter((t) => !isRepoTask(t)) : null), [data]);
-  const chatList = useApi<ChatList>(`/api/chats${query({ status: "all" })}`, POLL);
+  const chatList = useJoined<ChatList>(`/api/chats${query({ status: "all" })}`, joinChats, POLL);
   const chats = chatList.data?.chats ?? [];
   // 欄位排序 (前端，最新 200 筆內)；預設照伺服器的順序 (新的在前)，Thread 的任務接在父任務下方
-  const { sort, sorted, onSort } = useSort<TaskView, TaskSort>(listed, null, taskValue);
+  const { sort, sorted, onSort } = useSort<OnHost<TaskView>, TaskSort>(listed, null, taskValue);
   const view = useFilteredPage(sorted, { q: filter, scope }, byTitle);
   const rows = view.rows;
   const ordered = useMemo(() => (sort === null ? threadOrder(rows) : rows.map((task) => ({ task, depth: 0 }))), [rows, sort]);
-  const ids = useMemo(() => rows.map((t) => t.id), [rows]);
+  const ids = useMemo(() => rows.map((t) => hostKey(t.host, t.id)), [rows]);
   const sel = useSelection(ids);
-  const cancellable = rows.filter((t) => sel.selected.has(t.id) && isOpenTask(t.status));
-  const requeueable = rows.filter((t) => sel.selected.has(t.id) && canRequeueTask(t));
+  const cancellable = rows.filter((t) => sel.selected.has(hostKey(t.host, t.id)) && isOpenTask(t.status));
+  const requeueable = rows.filter((t) => sel.selected.has(hostKey(t.host, t.id)) && canRequeueTask(t));
 
   const refresh = () => {
     reload();
     overview.reload();
   };
 
-  const created = (id: number) => {
+  /** 剛建立的任務在哪一台 (訊息的連結) */
+  const [madeOn, setMadeOn] = useState<HostName>(null);
+  const created = (id: number, host: HostName) => {
+    setMadeOn(host);
     action.setNotice(createdText(id));
     refresh();
   };
 
   /** 批次動作中按下的那顆 (只有它轉圈) */
   const [batchDoing, setBatchDoing] = useState<PanelAction | null>(null);
-  const cancel = async (list: TaskView[]) => {
+  const cancel = async (list: OnHost<TaskView>[]) => {
     setBatchDoing("cancel");
-    const ok = await action.run(() => batch(list, "取消", (t) => `/api/tasks/${t.id}/cancel`), `已取消 ${list.length} 個任務`);
+    const ok = await action.run(() => batch(hostOf, list, "取消", (t) => `/api/tasks/${t.id}/cancel`), `已取消 ${list.length} 個任務`);
     if (ok) sel.clear();
     refresh();
   };
 
   /** 失敗或取消的任務送回佇列 (同一個任務) */
-  const requeue = async (list: TaskView[]) => {
+  const requeue = async (list: OnHost<TaskView>[]) => {
     setBatchDoing("requeue");
-    const ok = await action.run(() => batch(list, "重新排入", (t) => `/api/tasks/${t.id}/requeue`), `已重新排入 ${list.length} 個任務`);
+    const ok = await action.run(() => batch(hostOf, list, "重新排入", (t) => `/api/tasks/${t.id}/requeue`), `已重新排入 ${list.length} 個任務`);
     if (ok) sel.clear();
     refresh();
   };
@@ -824,7 +858,7 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
           <CmdSep />
           <Cmd icon="refresh" label="重新整理" onClick={refresh} busy={refreshing} />
         </CmdBar>
-        <MessageBar error={action.error ?? error} notice={action.notice} link={createdLink(action.notice)} onClose={action.error ? () => action.setError(null) : undefined} />
+        <MessageBar error={action.error ?? error} notice={action.notice} link={createdLink(action.notice, (r) => href({ ...r, host: madeOn }))} onClose={action.error ? () => action.setError(null) : undefined} />
         <Filters active={activeCount([[filter, ""], [scope, SCOPES[0]!.value]])}>
           <SearchBox value={filter} onChange={(v) => set({ q: v })} placeholder="依標題篩選" />
           <Dropdown label="狀態" value={scope} options={SCOPES} onChange={(v) => set({ status: v })} />
@@ -863,9 +897,9 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
                 const chat = taskChat(t, chats);
                 const waiting = waitingText(t);
                 return (
-                  <tr key={t.id} className={sel.selected.has(t.id) || id === t.id ? "picked" : undefined}>
+                  <tr key={hostKey(t.host, t.id)} className={sel.selected.has(hostKey(t.host, t.id)) || (id === t.id && hostOf(t) === taskHost) ? "picked" : undefined}>
                     <td className="cb">
-                      <input type="checkbox" aria-label={`選取 ${t.id}`} checked={sel.selected.has(t.id)} onChange={() => sel.toggle(t.id)} />
+                      <input type="checkbox" aria-label={`選取 ${hostKey(t.host, t.id)}`} checked={sel.selected.has(hostKey(t.host, t.id))} onChange={() => sel.toggle(hostKey(t.host, t.id))} />
                     </td>
                     <td className="tk-id">{t.id}</td>
                     <td className={depth > 0 ? `ellipsis wide tk-title tk-child tk-d${depth}` : "ellipsis wide tk-title"}>
@@ -874,9 +908,10 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
                           └
                         </span>
                       )}
-                      <a className="lnk" href={href({ page: "tasks", id: t.id, filter: current })}>
+                      <a className="lnk" href={href({ page: "tasks", id: t.id, filter: current, host: t.host })}>
                         {clean(t.title)}
-                      </a>
+                      </a>{" "}
+                      <HostTag host={t.host} />
                     </td>
                     <td className="tk-opt tk-kind">{taskKind(t)}</td>
                     <td className="tk-opt">
@@ -898,7 +933,7 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
                     <td>{t.agent ? <Txt className="t-name" value={t.agent} /> : t.assignee ? <span className="dim t-name" title={`指派給 ${clean(t.assignee)}`}>指派給 {clean(t.assignee)}</span> : <span className="mute">—</span>}</td>
                     <td className="tk-chat">
                       {chat ? (
-                        <a href={href({ page: "chats", id: chat.id })}>
+                        <a href={href({ page: "chats", id: chat.id, host: t.host })}>
                           {chat.thread ? "Thread" : "對話"} <Icon name="next" size={12} />
                         </a>
                       ) : t.status === "claimed" && t.agent ? (
@@ -920,28 +955,27 @@ export function Tasks({ id = null, filter: urlFilter = TASK_QUERY }: { id?: numb
         <Pager page={view.page} pages={view.pages} total={view.total} onPage={view.setPage} selected={sel.selected.size} />
       </div>
       {id !== null && (
-        <TaskPanel
-          id={id}
-          tasks={data}
-          onClose={() => select(null)}
-          onChanged={(msg) => {
-            action.setNotice(msg);
-            refresh();
-          }}
-        />
+        <HostScope key={taskHost ?? ""} host={taskHost}>
+          <TaskPanel
+            id={id}
+            tasks={data?.filter((t) => hostOf(t) === taskHost) ?? null}
+            onClose={() => select(null)}
+            onChanged={(msg) => {
+              setMadeOn(taskHost);
+              action.setNotice(msg);
+              refresh();
+            }}
+          />
+        </HostScope>
       )}
       {mr && (
-        <MrDialog
-          initial={mr}
-          agents={agents}
-          agentsError={agentList.error}
-          onAgentsRetry={agentList.reload}
-          onClose={() => setMr(null)}
-          onCreated={created}
-          onLate={action.setError}
-        />
+        <HostChoice>
+          <MrFromHere draft={mr} onClose={() => setMr(null)} onCreated={created} onLate={action.setError} />
+        </HostChoice>
       )}
-      <NewTaskDialog open={adding} onClose={() => setAdding(false)} onCreated={created} />
+      <HostChoice>
+        <NewTaskDialog open={adding} onClose={() => setAdding(false)} onCreated={created} />
+      </HostChoice>
       <Confirm
         message={cancelling ? (cancelling.length === 1 ? `取消任務 #${cancelling[0]!.id}？` : `取消 ${cancelling.length} 個任務？`) : null}
         facts={CANCEL_FACTS}

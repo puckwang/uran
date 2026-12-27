@@ -1,8 +1,9 @@
 // 瀏覽器畫面 (docs/web/chats.md)：Agent 正在用的 Chromium。打開時才讀，關閉或切到別的分頁就停；接手時才能操作。
 // 內容是 Agent 提供的：只收 JPEG，只放進 <img>。
 
+import { useHostApi } from "../lib/hosts";
 import { useEffect, useRef, useState } from "react";
-import { api, ApiError } from "../api/client";
+import { ApiError } from "../api/client";
 import type { BrowserView } from "../api/types";
 import { frameUrl, LATEST, pageLabel, pageUrl, POLL_IDLE_MS, POLL_MS, tabOptions } from "../lib/browserView";
 import { useSending } from "../lib/attachments";
@@ -35,6 +36,7 @@ const topRoom = (pane: HTMLElement) => {
 /** onMark：標註這張畫面 (page：哪一頁，沒有網址時為 null)；不能標註時沒有 (對話已封存) */
 /** side：在對話的右邊 (否則在上方)；onMove：換到另一邊，沒有時不能換 (窄螢幕、右分割的 Thread) */
 export function BrowserPane({ chat, side = false, onMark, onMove, onClose }: { chat: string; side?: boolean; onMark?: (image: string, page: string | null) => void; onMove?: () => void; onClose: () => void }) {
+  const api = useHostApi();
   const [view, setView] = useState<BrowserView | null>(null);
   /** 最後一張畫面：瀏覽器關閉後還看得到 */
   const [image, setImage] = useState<string | null>(() => (last?.chat === chat ? last.image : null));

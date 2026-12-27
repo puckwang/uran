@@ -1,14 +1,14 @@
 // 對話標題列的遠端控制 (docs/web/chats.md)：開關、狀態、在 Claude 開啟、最近的遠端對話。
 // 同 Agent 頁「模式」的遠端控制；「設定 → 功能」關著時不顯示。
 
-import { api } from "../api/client";
+import { useHostApi, useHref } from "../lib/hosts";
 import type { AgentDetail, AgentView } from "../api/types";
 import { agentBody, agentForm } from "../lib/agentForm";
 import { useFeatures } from "../lib/features";
 import { shortTime } from "../lib/format";
 import { REMOTE_RISK, remoteHref, remoteStep } from "../lib/remote";
 import { query } from "../lib/format";
-import { href } from "../lib/router";
+
 import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
 import { Icon } from "./Icon";
@@ -20,6 +20,8 @@ import { CopyButton, Dot, MessageBar, Txt } from "./ui";
 const RECENT = 3;
 
 export function RemoteMenu({ agent }: { agent: string }) {
+  const api = useHostApi();
+  const href = useHref();
   const list = useApi<AgentView[]>("/api/agents", { ...POLL, keep: true });
   const allowed = useFeatures().on("remote");
   const act = useAction();

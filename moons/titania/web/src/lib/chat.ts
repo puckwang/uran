@@ -576,15 +576,16 @@ function resultFields(text: string): Record<string, unknown> | null {
   }
 }
 
-/** 主對話以 `spawn_thread` 開的 Thread：結果的 `thread_id` (小寫 UUID) 與 Agent；不是或結果不合格式時為 null */
-export function spawnedThread(it: Item): { id: string; agent: string } | null {
+/** 主對話以 `spawn_thread` 開的 Thread：結果的 `thread_id` (小寫 UUID，在其他主機的為 `<主機>/<UUID>`) 與 Agent；不是或結果不合格式時為 null */
+export function spawnedThread(it: Item): { id: string; host?: string; agent: string } | null {
   if (it.kind !== "tool" || it.tool !== "mcp__uran__spawn_thread" || it.result === null || it.result.error) return null;
   try {
     const v = resultFields(it.result.text);
     if (v === null) return null;
     const { thread_id: id, agent } = v as { thread_id?: unknown; agent?: unknown };
-    if (typeof id !== "string" || !CHAT_ID_RE.test(id)) return null;
-    return { id, agent: typeof agent === "string" ? clean(agent) : "" };
+    const at = typeof id === "string" ? /^(?:([a-z][a-z0-9-]{0,31})\/)?([0-9a-f-]+)$/.exec(id) : null;
+    if (at === null || !CHAT_ID_RE.test(at[2]!)) return null;
+    return { id: at[2]!, ...(at[1] === undefined ? {} : { host: at[1] }), agent: typeof agent === "string" ? clean(agent) : "" };
   } catch {
     return null;
   }
@@ -843,7 +844,7 @@ export type WakeState = "waiting" | "review" | "idle" | "failed" | "approval";
  * 排入後沒送出的一則為 `unsent` (整段原文，保留空行) */
 export type NoticeLine =
   | { kind: "unsent"; text: string }
-  | { kind: "thread"; id: string; state: WakeState; text?: string }
+  | { kind: "thread"; id: string; host?: string; state: WakeState; text?: string }
   | { kind: "peer"; id: string; text: string }
   | { kind: "schedule"; title: string }
   | { kind: "wake"; title: string }
@@ -852,7 +853,8 @@ export type NoticeLine =
   | { kind: "run"; id: number; state: "start" | "done" | "stopped"; title: string }
   | { kind: "text"; text: string };
 
-const WAKE_LINE = /^thread:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(waiting|review|idle|failed|approval)$/;
+/** 在其他主機的 Thread 前面有主機的名稱 */
+const WAKE_LINE = /^thread:(?:([a-z][a-z0-9-]{0,31})\/)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(waiting|review|idle|failed|approval)$/;
 
 /** 其他 Thread 送來的訊息：這一行之後以 `> ` 開頭的各行是訊息 (core 加上的，訊息不能偽造其他通知)；Thread 通知之後的是它的回覆 */
 const PEER_LINE = /^peer:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
@@ -886,7 +888,7 @@ export function noticeLines(text: string): NoticeLine[] {
     const timed = TIMED_LINE.exec(line);
     const run = RUN_LINE.exec(line);
     if (run) out.push({ kind: "run", id: Number(run[1]), state: run[2] as "start" | "done" | "stopped", title: run[3]! });
-    else if (m) out.push({ kind: "thread", id: m[1]!, state: m[2] as WakeState });
+    else if (m) out.push({ kind: "thread", id: m[2]!, ...(m[1] === undefined ? {} : { host: m[1] }), state: m[3] as WakeState });
     else if (timed) out.push({ kind: timed[1] as "schedule" | "wake" | "watch", title: timed[2]! });
     else if (line.trim() !== "") {
       const last = out[out.length - 1];

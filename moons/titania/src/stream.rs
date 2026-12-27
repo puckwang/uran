@@ -7,7 +7,7 @@
 //!                                     └─ …  (沒有訂閱者時，下一次等待結束就停止)
 //! ```
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -18,6 +18,8 @@ use axum::body::Bytes;
 use hyper::body::Frame;
 use serde::Deserialize;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
+use uran_web_proto::agents::Name;
+use uran_web_proto::wire::MAX_HOSTS;
 use uran_web_proto::{Invalid, json as pjson};
 
 use crate::api::{self, App, Params};
@@ -48,6 +50,7 @@ pub fn interval(route: Route) -> Duration {
         | Route::FlowsRun
         | Route::Lobby
         | Route::SystemRestartStatus
+        | Route::Hosts
         | Route::Confirmations => FAST_INTERVAL,
         Route::ChatsJobs | Route::ChatsJobLog => JOBS_INTERVAL,
         Route::GitLabMine | Route::GitLabWatchList => GITLAB_INTERVAL,
@@ -56,9 +59,9 @@ pub fn interval(route: Route) -> Duration {
 }
 /// 同時的串流上限
 pub const MAX_STREAMS: usize = 16;
-/// 每條串流的 topic 上限
+/// 每條串流的 topic 上限 (每台主機)
 pub const MAX_TOPICS: usize = 32;
-/// 所有串流合計的 topic 上限 (相同的 topic 只算一個)
+/// 所有串流合計的 topic 上限 (每台主機；相同的 topic 只算一個)
 pub const MAX_HUB_TOPICS: usize = 64;
 /// 重新驗證 session、檢查新資料的間隔
 pub const CHECK: Duration = Duration::from_secs(1);
@@ -69,7 +72,7 @@ pub const PING: Duration = Duration::from_secs(1);
 pub const SEND_TIMEOUT: Duration = Duration::from_secs(15);
 /// 每條串流送往瀏覽器的佇列 (一個事件 3 段)
 const QUEUE: usize = 12;
-/// 同時進行的抓取上限：core 的 [`wire::MAX_INFLIGHT`] 至少留一半給使用者的請求 (寫入後全部重取時也一樣)
+/// 每台主機同時進行的抓取上限：core 的 [`wire::MAX_INFLIGHT`] 至少留一半給使用者的請求 (寫入後全部重取時也一樣)
 ///
 /// [`wire::MAX_INFLIGHT`]: uran_web_proto::wire::MAX_INFLIGHT
 pub const MAX_FETCHES: usize = uran_web_proto::wire::MAX_INFLIGHT / 2;
@@ -86,6 +89,8 @@ pub struct Snapshot {
 pub struct Topic {
     /// 請求中原樣的字串 (事件的 `topic`)
     pub raw: String,
+    /// 加入的主機 (`/api/h/<主機>/…`)；`None` 為這一台
+    pub host: Option<Name>,
     pub route: Route,
     pub query: Params,
     /// `路徑?正規化的參數`：共用抓取的 key
@@ -112,8 +117,8 @@ pub fn parse(body: &[u8]) -> Result<Vec<Topic>, Invalid> {
         field: "",
         reason: e.reason,
     })?;
-    if input.topics.is_empty() || input.topics.len() > MAX_TOPICS {
-        return Err(bad("1 to 32 topics"));
+    if input.topics.is_empty() || input.topics.len() > MAX_TOPICS * (1 + MAX_HOSTS) {
+        return Err(bad("1 to 32 topics for each host"));
     }
     let mut out: Vec<Topic> = Vec::with_capacity(input.topics.len());
     for raw in input.topics {
@@ -121,9 +126,10 @@ pub fn parse(body: &[u8]) -> Result<Vec<Topic>, Invalid> {
             Some((p, q)) => (p, Some(q)),
             None => (raw.as_str(), None),
         };
+        let (host, path) = routes::split_host(path).ok_or(bad("not a streamable API"))?;
         // 路由白名單 (未解碼的原樣比對)；頁面、靜態檔、帶 ID 的 API 都不在可訂閱清單
-        let route = routes::route(path)
-            .filter(|r| routes::is_api(path) && r.streamable())
+        let route = routes::route(&path)
+            .filter(|r| routes::is_api(&path) && r.streamable())
             .ok_or(bad("not a streamable API"))?;
         let keys = route.query_keys().ok_or(bad("not a streamable API"))?;
         let query = checks::query(query, keys).map_err(|e| bad(e.reason))?;
@@ -131,8 +137,12 @@ pub fn parse(body: &[u8]) -> Result<Vec<Topic>, Invalid> {
         if out.iter().any(|t| t.raw == raw) {
             return Err(bad("duplicate topic"));
         }
+        if out.iter().filter(|t| t.host == host).count() >= MAX_TOPICS {
+            return Err(bad("1 to 32 topics for each host"));
+        }
         out.push(Topic {
             raw: raw.clone(),
+            host,
             route,
             query,
             key,
@@ -153,14 +163,29 @@ type Sub = watch::Receiver<Option<Arc<Fetched>>>;
 
 /// 所有串流共用的抓取
 pub struct Hub {
-    feeds: Mutex<HashMap<String, Arc<Slot>>>,
+    /// 每台主機的抓取；沒有 topic 的主機不留著
+    hosts: Mutex<HashMap<Option<Name>, HostFeeds>>,
     streams: Arc<Semaphore>,
-    /// 同時進行的抓取 ([`MAX_FETCHES`])
-    fetches: Semaphore,
-    /// 寫入成功後加 1：所有 topic 立即重取 (抓取中收到的也不會漏掉)
-    poke: watch::Sender<u64>,
+    /// 寫入成功後那一台加 1：它的 topic 立即重取 (抓取中收到的也不會漏掉)
+    poke: watch::Sender<HashMap<Option<Name>, u64>>,
     /// 任一 topic 的資料改變時加 1：串流立即檢查並推送 (不等下一次 [`CHECK`])
     updated: watch::Sender<u64>,
+}
+
+/// 一台主機的 topic；一台很慢時不佔用其他台的名額
+struct HostFeeds {
+    /// 同時進行的抓取 ([`MAX_FETCHES`])
+    fetches: Arc<Semaphore>,
+    feeds: HashMap<String, Arc<Slot>>,
+}
+
+impl Default for HostFeeds {
+    fn default() -> Self {
+        Self {
+            fetches: Arc::new(Semaphore::new(MAX_FETCHES)),
+            feeds: HashMap::new(),
+        }
+    }
 }
 
 /// 串流或 topic 超過上限 (503)
@@ -173,10 +198,9 @@ pub enum Full {
 impl Default for Hub {
     fn default() -> Self {
         Self {
-            feeds: Mutex::new(HashMap::new()),
+            hosts: Mutex::default(),
             streams: Arc::new(Semaphore::new(MAX_STREAMS)),
-            fetches: Semaphore::new(MAX_FETCHES),
-            poke: watch::channel(0).0,
+            poke: watch::channel(HashMap::new()).0,
             updated: watch::channel(0).0,
         }
     }
@@ -187,14 +211,21 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Hub {
-    /// 寫入成功：所有 topic 立即重取
-    pub fn poke(&self) {
-        self.poke.send_modify(|n| *n = n.wrapping_add(1));
+    /// 寫入成功：那一台的 topic 立即重取
+    pub fn poke(&self, host: Option<&Name>) {
+        // 只記正在抓取的主機
+        if !lock(&self.hosts).contains_key(&host.cloned()) {
+            return;
+        }
+        self.poke.send_modify(|m| {
+            let n = m.entry(host.cloned()).or_default();
+            *n = n.wrapping_add(1);
+        });
     }
 
     /// 目前共用抓取中的 topic 數 (測試用)
     pub fn topics(&self) -> usize {
-        lock(&self.feeds).len()
+        lock(&self.hosts).values().map(|h| h.feeds.len()).sum()
     }
 
     /// 佔一條串流的名額
@@ -202,45 +233,63 @@ impl Hub {
         self.streams.clone().try_acquire_owned().map_err(|_| Full::Streams)
     }
 
-    /// 訂閱 `topics`：沒有在抓的開始抓 (立即取第一次)；超過 [`MAX_HUB_TOPICS`] 時全部不訂閱
+    /// 訂閱 `topics`：沒有在抓的開始抓 (立即取第一次)；有一台超過 [`MAX_HUB_TOPICS`] 時全部不訂閱
     pub fn subscribe(&self, app: &Arc<App>, topics: &[Topic]) -> Result<Vec<Sub>, Full> {
-        let mut feeds = lock(&self.feeds);
-        let new = |feeds: &HashMap<String, Arc<Slot>>| {
-            let keys: std::collections::HashSet<&str> = topics.iter().map(|t| t.key.as_str()).collect();
-            keys.into_iter().filter(|k| !feeds.contains_key(*k)).count()
-        };
-        if feeds.len() + new(&feeds) > MAX_HUB_TOPICS {
+        let mut hosts = lock(&self.hosts);
+        if !fits(&hosts, topics) {
             // 沒有訂閱者、等著停止的先移除 (它的抓取醒來時發現已不在表中就停止)
-            feeds.retain(|_, slot| slot.receiver_count() > 0);
-            if feeds.len() + new(&feeds) > MAX_HUB_TOPICS {
+            for h in hosts.values_mut() {
+                h.feeds.retain(|_, slot| slot.receiver_count() > 0);
+            }
+            hosts.retain(|_, h| !h.feeds.is_empty());
+            if !fits(&hosts, topics) {
                 return Err(Full::Topics);
             }
         }
         Ok(topics
             .iter()
             .map(|t| {
-                if let Some(slot) = feeds.get(&t.key) {
+                let host = hosts.entry(t.host.clone()).or_default();
+                if let Some(slot) = host.feeds.get(&t.key) {
                     return slot.subscribe();
                 }
                 let slot = Arc::new(watch::channel(None).0);
                 let rx = slot.subscribe();
-                feeds.insert(t.key.clone(), slot.clone());
-                tokio::spawn(feed(app.clone(), t.clone(), slot));
+                host.feeds.insert(t.key.clone(), slot.clone());
+                tokio::spawn(feed(app.clone(), t.clone(), slot, host.fetches.clone()));
                 rx
             })
             .collect())
     }
 }
 
+/// 加上 `topics` 後，每台都不超過 [`MAX_HUB_TOPICS`]，加入的主機不超過 [`MAX_HOSTS`]
+fn fits(hosts: &HashMap<Option<Name>, HostFeeds>, topics: &[Topic]) -> bool {
+    let mut new: HashMap<&Option<Name>, HashSet<&str>> = HashMap::new();
+    for t in topics {
+        let known = hosts.get(&t.host).is_some_and(|h| h.feeds.contains_key(&t.key));
+        let keys = new.entry(&t.host).or_default();
+        if !known {
+            keys.insert(&t.key);
+        }
+    }
+    let added = new.keys().filter(|h| !hosts.contains_key(**h)).count();
+    hosts.len() + added <= 1 + MAX_HOSTS
+        && new
+            .iter()
+            .all(|(h, keys)| hosts.get(*h).map_or(0, |f| f.feeds.len()) + keys.len() <= MAX_HUB_TOPICS)
+}
+
 /// 一個 topic 的抓取：取完等 [`interval`] (或寫入後立即)；等待結束時沒有訂閱者就停止
-async fn feed(app: Arc<App>, topic: Topic, slot: Arc<Slot>) {
+async fn feed(app: Arc<App>, topic: Topic, slot: Arc<Slot>, fetches: Arc<Semaphore>) {
     let mut poke = app.hub.poke.subscribe();
+    let count = |m: &HashMap<Option<Name>, u64>| m.get(&topic.host).copied().unwrap_or(0);
     loop {
-        poke.borrow_and_update();
+        let seen = count(&poke.borrow_and_update());
         let fetched = {
-            let _fetch = app.hub.fetches.acquire().await;
+            let _fetch = fetches.acquire().await;
             let at = tokio::time::Instant::now();
-            let snap = api::topic_snapshot(&app, topic.route, &topic.query).await;
+            let snap = api::topic_snapshot(&app, topic.host.as_ref(), topic.route, &topic.query).await;
             Fetched { snap, at }
         };
         let changed = slot.send_if_modified(|cur| {
@@ -255,13 +304,22 @@ async fn feed(app: Arc<App>, topic: Topic, slot: Arc<Slot>) {
         }
         tokio::select! {
             _ = tokio::time::sleep(interval(topic.route)) => {}
-            _ = poke.changed() => {}
+            _ = poke.wait_for(|m| count(m) != seen) => {}
         }
         // 與 subscribe 在同一把鎖內判斷：不會刪掉剛被訂閱的
-        let mut feeds = lock(&app.hub.feeds);
+        let mut hosts = lock(&app.hub.hosts);
         if slot.receiver_count() == 0 {
-            if feeds.get(&topic.key).is_some_and(|s| Arc::ptr_eq(s, &slot)) {
-                feeds.remove(&topic.key);
+            if let Some(h) = hosts.get_mut(&topic.host) {
+                if h.feeds.get(&topic.key).is_some_and(|s| Arc::ptr_eq(s, &slot)) {
+                    h.feeds.remove(&topic.key);
+                }
+                if h.feeds.is_empty() {
+                    hosts.remove(&topic.host);
+                    app.hub.poke.send_if_modified(|m| {
+                        m.remove(&topic.host);
+                        false
+                    });
+                }
             }
             return;
         }
@@ -389,6 +447,69 @@ mod tests {
         let t = parse(&body(&["/api/tasks?status=all&q="])).unwrap();
         assert_eq!(t[0].raw, "/api/tasks?status=all&q=");
         assert_eq!(t[0].route, Route::Tasks);
+    }
+
+    #[test]
+    fn hosts_have_their_own_topics() {
+        assert_eq!(
+            keys(&["/api/agents", "/api/h/gpu/agents", "/api/h/nas/agents?"]).unwrap(),
+            ["/api/agents?", "/api/agents?", "/api/agents?"]
+        );
+        let hosts: Vec<Option<String>> = parse(&body(&["/api/agents", "/api/h/gpu/agents"]))
+            .unwrap()
+            .into_iter()
+            .map(|t| t.host.map(|h| h.as_str().to_string()))
+            .collect();
+        assert_eq!(hosts, [None, Some("gpu".into())]);
+        for bad in [
+            "/api/h/gpu/hosts",
+            "/api/h/gpu/sessions",
+            "/api/h/gpu/agents/detail?name=main",
+            "/api/h/gpu/h/nas/agents",
+            "/api/h/GPU/agents",
+            "/api/h//agents",
+            "/api/h/gpu/../agents",
+            "/api/h/gpu/tasks",
+        ] {
+            assert!(keys(&[bad]).is_err(), "{bad}");
+        }
+        // 上限以每台計算
+        let many = |host: &str, n: usize| -> Vec<String> {
+            (0..n).map(|i| format!("{host}/tasks?status=all&q={i}")).collect()
+        };
+        let mut t = many("/api", MAX_TOPICS);
+        t.extend(many("/api/h/gpu", MAX_TOPICS));
+        let refs =
+            |t: &[String]| -> Result<Vec<String>, Invalid> { keys(&t.iter().map(String::as_str).collect::<Vec<_>>()) };
+        assert_eq!(refs(&t).unwrap().len(), 2 * MAX_TOPICS);
+        t.extend(many("/api/h/nas", MAX_TOPICS + 1));
+        assert!(refs(&t).is_err());
+    }
+
+    #[test]
+    fn each_host_has_its_own_topic_limit() {
+        let topics = |host: &str, n: usize| -> Vec<Topic> {
+            let t: Vec<String> = (0..n).map(|i| format!("{host}/tasks?status=all&q={i}")).collect();
+            t.chunks(MAX_TOPICS)
+                .flat_map(|c| parse(&body(&c.iter().map(String::as_str).collect::<Vec<_>>())).unwrap())
+                .collect()
+        };
+        let mut hosts = HashMap::new();
+        let mut full = HostFeeds::default();
+        for t in topics("/api/h/gpu", MAX_HUB_TOPICS) {
+            full.feeds.insert(t.key, Arc::new(watch::channel(None).0));
+        }
+        hosts.insert(Some(Name::parse("gpu").unwrap()), full);
+        assert!(fits(&hosts, &topics("/api/h/gpu", 3)), "already shared");
+        assert!(!fits(&hosts, &topics("/api/h/gpu", MAX_HUB_TOPICS + 1)));
+        assert!(fits(&hosts, &topics("/api", MAX_HUB_TOPICS)));
+        assert!(!fits(&hosts, &topics("/api", MAX_HUB_TOPICS + 1)));
+        // 主機數的上限
+        for i in 0..MAX_HOSTS {
+            hosts.insert(Some(Name::parse(&format!("h{i}")).unwrap()), HostFeeds::default());
+        }
+        assert!(!fits(&hosts, &topics("/api", 1)));
+        assert!(fits(&hosts, &topics("/api/h/h1", 1)));
     }
 
     #[test]

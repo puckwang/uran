@@ -134,6 +134,12 @@ mod m2026122620;
 mod m2026122630;
 #[path = "2026122670_lobby.rs"]
 mod m2026122670;
+#[path = "2026122710_host_requests.rs"]
+mod m2026122710;
+#[path = "2026122711_host_agents.rs"]
+mod m2026122711;
+#[path = "2026122712_flow_far.rs"]
+mod m2026122712;
 
 pub struct Migration {
     pub id: i64,
@@ -203,6 +209,9 @@ pub const ALL: &[Migration] = &[
     m2026122620::MIGRATION,
     m2026122630::MIGRATION,
     m2026122670::MIGRATION,
+    m2026122710::MIGRATION,
+    m2026122711::MIGRATION,
+    m2026122712::MIGRATION,
 ];
 
 /// 舊版以序號 (1..) 記錄版本：換成對應遷移的 id。

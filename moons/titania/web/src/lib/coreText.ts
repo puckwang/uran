@@ -10,6 +10,7 @@ const lookup = (table: Record<string, string>, v: string): string | null => (Obj
 
 const HOST_EVENT: Record<string, string> = {
   settings_changed: "設定變更",
+  host_forward: "其他主機的操作",
   task: "任務",
   task_added: "新增任務",
   decoy: "誘餌檔",
@@ -275,7 +276,7 @@ export function scheduleNote(text: string): string {
 const CHECK_FIRST = "先確認 GitLab 上的內容，再決定要不要重試";
 
 /** 送出後結果不明 (GitLab 或中間的服務沒有正常回應)：操作可能已生效，要重讀才知道 */
-export const maybeApplied = (message: string): boolean => /\bmay (?:already )?have been applied\b|^(?:oberon: )?oberon (?:did not answer in time|disconnected)|^uran core did not answer in time$/.test(message);
+export const maybeApplied = (message: string): boolean => /\bmay (?:already )?have been applied\b|^(?:oberon: )?oberon (?:did not answer in time|disconnected)|^uran core did not answer in time$|\bso the result is unknown\b/.test(message);
 
 /** 「已有進行中的任務」的訊息中的任務 id (不是這種訊息時為 null) */
 export function openTaskOf(message: string): number | null {
@@ -284,6 +285,34 @@ export function openTaskOf(message: string): number | null {
 }
 
 const CONFIRM_STATE: Record<string, string> = { open: "未回答", sending: "送出中", later: "之後再說", agreed: "已同意", changed: "已改", withdrawn: "已撤回" };
+
+/** 加入的主機的錯誤 (host_link.rs、titania 的 control.rs)：開頭是主機名稱，以整句比對 */
+const HOST_ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
+  [/^this changes the secrets or keys of (\S+); do it on \1$/, (m) => `${m[1]} 的 Secret 與金鑰只能在那台改`],
+  [/^\S+ changes the secrets or keys of (\S+); do it there \(its own WebUI, or uran in its terminal\)$/, (m) => `${m[1]} 的 Secret 與金鑰只能在那台改`],
+  [/^the settings of ([a-z][a-z0-9-]*) cannot be changed from here; .*$/, (m) => `${m[1]} 的設定不能從這裡改。跟著這台電腦的，改這台的就會跟著改`],
+  [/^the settings here follow another computer; change them there$/, () => "這台的設定跟著另一台電腦，請到那台改"],
+  [/^the settings here follow ([a-z][a-z0-9-]*); change them there$/, (m) => `這台的設定跟著 ${m[1]}，請到那台改`],
+  [/^this is no longer allowed only here$/, () => "這一項已經不是另外允許的，請重新整理"],
+  // 設定跟著時的進度 (host_follow.rs)
+  [/^the settings here need a confirmed migration first \(uran config migrate --yes\)$/, () => "這台的設定要先確認遷移：在終端機執行 uran config migrate --yes"],
+  [/^the settings here follow another computer, so they are not passed on$/, () => "這台的設定也跟著別台，所以不再往下傳"],
+  [/^the settings changed while they were sent; trying again$|^the settings did not arrive whole; trying again$/, () => "設定沒有完整送到，會自動再送"],
+  [/^saved, but restarting egress or portia failed \(details in `uran logs daemon` there\)$/, () => "設定已存檔，但白名單的服務沒有重啟成功：在那台執行 uran logs daemon 看原因"],
+  [/^cannot rename (\S+) to (\S+) yet: (.+)$/s, (m) => `還不能把 ${m[1]} 改名成 ${m[2]}：${errorText(m[3]!) ?? m[3]}`],
+  [/^installing the components of (\S+)$/, (m) => `正在安裝 ${m[1]} 的環境元件`],
+  [/^components of ([a-z][a-z0-9-]*): (.+)$/s, (m) => `${m[1]} 的環境元件沒有裝好：${errorText(m[2]!) ?? m[2]}`],
+  [/^([a-z][a-z0-9-]*) is not one of the hosts$/, (m) => `沒有加入 ${m[1]}，可能已經移除`],
+  [/^([a-z][a-z0-9-]*): the connection was lost; try again$/, (m) => `${m[1]} 斷線了，請再試一次`],
+  [/^([a-z][a-z0-9-]*): connecting$/, (m) => `還在連 ${m[1]}，請稍候`],
+  [/^([a-z][a-z0-9-]*): different version: uran (\S+) there, (\S+) here; .*$/, (m) => `${m[1]} 的 uran 是 ${m[2]}，這台是 ${m[3]}：更新到同一版才能連`],
+  [/^the connection to ([a-z][a-z0-9-]*) was lost before it answered, so the result is unknown; .*$/, (m) => `${m[1]} 斷線了，操作可能已完成：到那台確認後再試`],
+  [/^([a-z][a-z0-9-]*) did not answer in time, so the result is unknown; .*$/, (m) => `${m[1]} 沒有及時回應，操作可能已完成：到那台確認後再試`],
+  [/^([a-z][a-z0-9-]*): cannot connect: (.+)$/s, (m) => `連不上 ${m[1]}：${m[2]}`],
+  [/^(?!oberon )([a-z][a-z0-9-]*) did not answer in time$/, (m) => `${m[1]} 沒有及時回應，請再試一次`],
+  [/^([a-z][a-z0-9-]*) is busy; try again$/, (m) => `${m[1]} 忙碌中，請再試一次`],
+  [/^too many requests to ([a-z][a-z0-9-]*); try again in a minute$/, () => "請求太頻繁，請稍後再試"],
+];
 
 const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   // 背景工作 (chat_jobs.rs)
@@ -324,6 +353,9 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
     (m) => `主機的 port ${m[1]} 由資料庫的永久轉送使用${m[2] ? "：先到「設定 → 資料庫」停止，再核准一次" : ""}`,
   ],
   [/^port ([0-9]+) is uran's WebUI port and cannot be forwarded$/, (m) => `主機的 port ${m[1]} 由 uran 的 WebUI 使用，不能轉送`],
+  [/^port ([0-9]+) is in use on this computer$/, (m) => `這台電腦的 port ${m[1]} 已被占用`],
+  [/^port ([0-9]+) and the next ([0-9]+) are in use on this computer$/, (m) => `這台電腦的 port ${m[1]} 和之後的 ${m[2]} 個都被占用，請自己選一個`],
+  [/^port ([0-9]+) is used by the uran on this computer$/, (m) => `port ${m[1]} 是這台電腦的 uran 要用的，請換一個`],
   [/^(\S+\.localhost) is already used by port ([0-9]+) of environment (\S+); pick another name( \(not approved: approval [0-9]+ is still pending\))?$/, (m) => `${m[1]} 已由 ${m[3]} 的 port ${m[2]} 使用，${m[4] ? "先停止那個轉送，再核准一次" : "請換一個名稱"}`],
   [/^(\S+\.localhost) is used by the WebUI \(web\.hostname\); pick another name$/, (m) => `${m[1]} 由 WebUI 使用，請換一個名稱`],
   [/^at most ([0-9]+) HTTPS names$/, (m) => `最多 ${m[1]} 個 HTTPS 名稱，先停止一個`],
@@ -420,6 +452,9 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^there are already ([0-9]+) runs going; stop some first$/, (m) => `進行中的執行已達上限 (${m[1]} 次)：先停止一些`],
   [/^(flow|run) [0-9]+ does not exist$/, (m) => (m[1] === "flow" ? "流程已不存在" : "這次執行的紀錄已不存在")],
   [new RegExp(`^step "(.*)": agent ${AGENT} does not exist$`, "s"), (m) => `步驟「${m[1]}」的 Agent ${m[2]} 不存在：換一個`],
+  [/^step "(.*)": host ([a-z][a-z0-9-]{0,31}) does not exist$/s, (m) => `步驟「${m[1]}」的主機 ${m[2]} 已經移除：換一個 Agent`],
+  [/^host ([a-z][a-z0-9-]{0,31}) was removed or replaced$/, (m) => `主機 ${m[1]} 移除或換過了`],
+  [new RegExp(`^that computer has no agent ${AGENT}, or does not let your flows use it; .*$`, "s"), (m) => `那台沒有 Agent ${m[1]}，或沒有允許你的流程使用`],
   [/^step "(.*)" is still going, so it cannot be removed or change hands between you and an agent$/s, (m) => `步驟「${m[1]}」還沒做完：不能刪除，也不能改由你或 Agent 來做`],
   [/^step "(.*)" already has a result, so its outcomes cannot change until it is over$/s, (m) => `步驟「${m[1]}」已經交出結果：做完之後才能改它的結果選項`],
   [/^this step is not waiting for you$/, () => "這一步已經不在等你確認"],
@@ -523,6 +558,10 @@ export const isHostPortError = (message: string): boolean => /^(?:port [0-9]+ is
  * 回傳 null：不認得 (照原文顯示)
  */
 export function errorText(message: string): string | null {
+  for (const [re, f] of HOST_ERROR) {
+    const x = re.exec(message);
+    if (x) return f(x);
+  }
   // oberon 的錯誤由 core 加上 `oberon: `
   const m = /^([A-Za-z0-9_.[\]-]{1,64}): (.+)$/.exec(message.replace(/^oberon: /, ""));
   const [prefix, body] = m?.[1] === "conflict" ? ["", m[2]!] : m ? [`${m[1]}：`, m[2]!] : ["", message.replace(/^oberon: /, "")];

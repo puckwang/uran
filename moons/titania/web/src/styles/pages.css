@@ -6631,6 +6631,14 @@ button.ch-opt:disabled {
   display: inline-block;
 }
 
+/* 轉送在這台電腦的位址 */
+.fwd-at {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
 .env-wait {
   display: inline-flex;
   align-items: center;
@@ -7293,6 +7301,11 @@ button.ch-opt:disabled {
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: anywhere;
+}
+.co-unread {
+  margin: 0;
+  font-size: 12px;
+  color: var(--dim);
 }
 .co-card-w {
   flex: none;

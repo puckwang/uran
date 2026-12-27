@@ -1,10 +1,11 @@
 //! 流程的執行 (`docs/web/flows.md`)：狀態與規則 ([`Run`]，不碰資料庫與對話)，以及資料表 (是 [`Store`] 的子模組)。
 //! 開始回合與結算在 `commands/flows.rs`。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use uran_web_proto::agents::Name;
 use uran_web_proto::flows::{FlowDef, FlowNode, Label, NO, To, YES};
 
 use super::Store;
@@ -34,6 +35,9 @@ pub struct Run {
     /// 走到結束的步驟
     pub ended: Vec<String>,
     pub stopped: bool,
+    /// 交給過哪些主機 (信箱的代號)：執行結束時請它們封存對話
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub peers: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +114,26 @@ pub struct Seat {
     pub text: String,
     pub done: bool,
     pub error: Option<String>,
+    /// 交給其他主機的這個回合；`chat` 是那台的對話
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub far: Option<Far>,
+}
+
+/// 交給其他主機的一個回合
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Far {
+    /// 編號：那台的回報依它對上，換過回合的不算
+    pub n: String,
+    pub peer: String,
+    /// 對話在那台的狀態
+    pub state: Option<String>,
+}
+
+/// 按了停止：要停的對話、要停的其他主機的回合
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Halt {
+    pub chats: Vec<String>,
+    pub far: Vec<Far>,
 }
 
 impl Seat {
@@ -125,6 +149,7 @@ impl Seat {
             text: String::new(),
             done: false,
             error: None,
+            far: None,
         }
     }
 
@@ -186,6 +211,7 @@ impl Run {
             arrived: BTreeMap::new(),
             ended: Vec::new(),
             stopped: false,
+            peers: BTreeSet::new(),
         };
         let start = r.def.start.as_str().to_string();
         r.open(&start, Vec::new(), false, now);
@@ -342,10 +368,17 @@ impl Run {
             .filter(|s| !s.settled())
     }
 
-    /// 對話正在做的位置
+    /// 對話正在做的位置。其他主機的對話不算：編號由那台給，可能和這台的相同
     pub fn at(&self, chat: &str) -> Option<At> {
         self.seats()
-            .find(|(_, s)| !s.settled() && s.chat.as_deref() == Some(chat))
+            .find(|(_, s)| !s.settled() && s.far.is_none() && s.chat.as_deref() == Some(chat))
+            .map(|(at, _)| at)
+    }
+
+    /// 交給 `peer` 的回合 `n` 的位置
+    pub fn at_far(&self, peer: &str, n: &str) -> Option<At> {
+        self.seats()
+            .find(|(_, s)| s.going() && s.far.as_ref().is_some_and(|f| f.peer == peer && f.n == n))
             .map(|(at, _)| at)
     }
 
@@ -355,22 +388,15 @@ impl Run {
             .at(chat)
             .filter(|_| !self.stopped)
             .ok_or_else(|| Error::new("this step is already over, so its result cannot change"))?;
+        self.give_at(at, outcome, text)
+    }
+
+    pub fn give_at(&mut self, at: At, outcome: Option<&str>, text: &str) -> Result<()> {
         let allowed = self
             .node(&self.steps[at.0].node)
             .map(|n| n.outcomes.clone())
             .unwrap_or_default();
-        match outcome {
-            None if !allowed.is_empty() => {
-                return Err(Error::new(format!("outcome is required: {}", list(&allowed))));
-            }
-            Some(_) if allowed.is_empty() => {
-                return Err(Error::new("this step has no outcomes; leave outcome out"));
-            }
-            Some(o) if !allowed.iter().any(|a| a.as_str() == o) => {
-                return Err(Error::new(format!("outcome must be one of: {}", list(&allowed))));
-            }
-            _ => {}
-        }
+        check_outcome(&allowed, outcome)?;
         if let Some(s) = self.seat_mut(at) {
             s.given = true;
             s.outcome = outcome.map(String::from);
@@ -527,20 +553,25 @@ impl Run {
         Ok(())
     }
 
-    /// 停止；回傳要停止的對話。進行中的之後從頭再做
-    pub fn stop(&mut self) -> Result<Vec<String>> {
+    /// 停止；回傳要停止的。進行中的之後從頭再做
+    pub fn stop(&mut self) -> Result<Halt> {
         if matches!(self.status(), Status::Stopped | Status::Done) {
             return Err(Error::new("this run is already over"));
         }
         self.stopped = true;
-        let mut chats = Vec::new();
+        let mut halt = Halt::default();
         for s in self.steps.iter_mut().filter(|s| s.state == StepState::Run) {
             for x in s.seats.iter_mut().filter(|x| x.going()) {
-                chats.extend(x.chat.clone());
+                match x.far.take() {
+                    Some(f) => halt.far.push(f),
+                    // 其他主機的對話不是這台的，編號由那台回報
+                    None if crate::agents::host_agent(&x.agent).is_none() => halt.chats.extend(x.chat.clone()),
+                    None => {}
+                }
                 x.again();
             }
         }
-        Ok(chats)
+        Ok(halt)
     }
 
     pub fn resume(&mut self, now: i64) -> Result<()> {
@@ -596,6 +627,18 @@ impl Run {
     }
 }
 
+/// 交出的結果是步驟的選項之一
+pub fn check_outcome(allowed: &[Label], outcome: Option<&str>) -> Result<()> {
+    match outcome {
+        None if !allowed.is_empty() => Err(Error::new(format!("outcome is required: {}", list(allowed)))),
+        Some(_) if allowed.is_empty() => Err(Error::new("this step has no outcomes; leave outcome out")),
+        Some(o) if !allowed.iter().any(|a| a.as_str() == o) => {
+            Err(Error::new(format!("outcome must be one of: {}", list(allowed))))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn list(all: &[Label]) -> String {
     all.iter().map(Label::as_str).collect::<Vec<_>>().join(", ")
 }
@@ -611,6 +654,59 @@ fn tally(n: &FlowNode, seats: &[Seat]) -> Option<String> {
         .count();
     let need = n.need.map_or(seats.len(), usize::from);
     Some(if votes >= need { first } else { second }.as_str().into())
+}
+
+/// 給步驟的提示的內容 (`commands/flows.rs` 組成文字)
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Brief {
+    pub flow: String,
+    pub step: String,
+    pub nth: u32,
+    pub outcomes: Vec<Label>,
+    /// 這一步要做的事
+    pub text: String,
+    /// `text` 是哪個 Agent 改的；使用者寫的為 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<Name>,
+    /// 這一步可以改流程：(執行, 流程)。只在執行流程的那台
+    #[serde(skip)]
+    pub edits: Option<(i64, i64)>,
+    /// 這次執行的任務
+    pub task: String,
+    /// 其他步驟的結果，已經標成引用
+    pub results: String,
+}
+
+/// 其他主機的流程交給這台的回合
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FarTurn {
+    pub n: String,
+    pub peer: String,
+    pub run: i64,
+    pub agent: String,
+    pub chat: Option<String>,
+    pub open: bool,
+    pub state: FarState,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FarState {
+    pub brief: Brief,
+    /// 執行從那台的哪段對話開始
+    pub lead: Option<String>,
+    /// 還沒開始的回合；開始後為 None
+    pub todo: Option<Todo>,
+    /// 接續的對話
+    pub last: Option<String>,
+    pub stop: bool,
+    /// daemon 重啟後重做過
+    pub retried: bool,
+    pub given: bool,
+    pub outcome: Option<String>,
+    pub text: String,
+    /// 上次回報的對話狀態
+    pub said: Option<String>,
 }
 
 // ---------------------------------------------------------------- 資料表
@@ -906,11 +1002,95 @@ impl Store {
         rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
     }
 
+    // ------------------------------------------------------------ 其他主機的流程交給這台的
+
+    fn far_where(&self, cond: &str, p: &[&dyn rusqlite::ToSql]) -> Result<Vec<FarTurn>> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT n, peer, run, agent, chat, open, body FROM flow_far WHERE {cond}"
+            ))
+            .map_err(|e| self.db(e))?;
+        let rows = stmt
+            .query_map(p, |r| {
+                Ok(FarTurn {
+                    n: r.get(0)?,
+                    peer: r.get(1)?,
+                    run: r.get(2)?,
+                    agent: r.get(3)?,
+                    chat: r.get(4)?,
+                    open: r.get(5)?,
+                    state: parse(&r.get::<_, String>(6)?)?,
+                })
+            })
+            .map_err(|e| self.db(e))?;
+        rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
+    }
+
+    pub fn far_turn(&self, n: &str) -> Result<Option<FarTurn>> {
+        Ok(self.far_where("n = ?1", &[&n])?.pop())
+    }
+
+    /// 還沒有結論的，先收到的在前
+    pub fn far_open(&self) -> Result<Vec<FarTurn>> {
+        self.far_where("open ORDER BY id", &[])
+    }
+
+    /// 對話最近做的
+    pub fn far_of_chat(&self, chat: &str) -> Result<Option<FarTurn>> {
+        Ok(self.far_where("chat = ?1 ORDER BY id DESC LIMIT 1", &[&chat])?.pop())
+    }
+
+    /// 一次執行在這台的對話
+    pub fn far_chats(&self, peer: &str, run: i64) -> Result<BTreeSet<String>> {
+        let all = self.far_where("peer = ?1 AND run = ?2 AND chat IS NOT NULL", &[&peer, &run])?;
+        Ok(all.into_iter().filter_map(|t| t.chat).collect())
+    }
+
+    /// 新增；有結論的只留最近 `keep` 筆
+    pub fn far_add(&self, t: &FarTurn, keep: usize) -> Result<()> {
+        let body = json(&t.state)?;
+        self.immediate(|| {
+            self.conn
+                .execute(
+                    "INSERT INTO flow_far (n, peer, run, agent, chat, open, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![t.n, t.peer, t.run, t.agent, t.chat, t.open, body],
+                )
+                .and_then(|_| {
+                    self.conn.execute(
+                        "DELETE FROM flow_far WHERE NOT open AND id IN
+                             (SELECT id FROM flow_far WHERE NOT open ORDER BY id DESC LIMIT -1 OFFSET ?1)",
+                        [keep as i64],
+                    )
+                })
+                .map(drop)
+                .map_err(|e| self.db(e))
+        })
+    }
+
+    /// 在一個 transaction 內讀、改、寫；已有結論的不改，回傳 None
+    pub fn far_update<T>(&self, n: &str, f: impl FnOnce(&mut FarTurn) -> Result<T>) -> Result<Option<T>> {
+        self.immediate(|| {
+            let Some(mut t) = self.far_turn(n)?.filter(|t| t.open) else {
+                return Ok(None);
+            };
+            let out = f(&mut t)?;
+            self.conn
+                .execute(
+                    "UPDATE flow_far SET chat = ?2, open = ?3, body = ?4 WHERE n = ?1",
+                    params![n, t.chat, t.open, json(&t.state)?],
+                )
+                .map_err(|e| self.db(e))?;
+            Ok(Some(out))
+        })
+    }
+
     /// 流程的對話中，回合進行中的有幾段
     pub fn flow_turns_active(&self) -> Result<usize> {
         self.conn
             .query_row(
-                "SELECT COUNT(*) FROM chats WHERE state IN ('running', 'waiting') AND id IN (SELECT chat FROM flow_chats)",
+                "SELECT COUNT(*) FROM chats WHERE state IN ('running', 'waiting') AND (id IN (SELECT chat FROM flow_chats)
+                 OR id IN (SELECT chat FROM flow_far))",
                 [],
                 |r| r.get::<_, i64>(0),
             )
@@ -1139,7 +1319,7 @@ pub mod tests {
         begin(&mut r, (0, 1), "cy");
         // 交了結果但回合還沒結束就停止：不採用
         r.give("cy", None, "half").unwrap();
-        assert_eq!(r.stop().unwrap(), ["cy"]);
+        assert_eq!(r.stop().unwrap().chats, ["cy"]);
         assert!(r.todo().next().is_none() && r.stop().is_err());
         assert!(r.give("cy", None, "x").is_err() && r.retry("a", 1).is_err());
         r.resume(1).unwrap();
@@ -1150,6 +1330,13 @@ pub mod tests {
         begin(&mut r, (0, 1), "cy");
         r.interrupted((0, 1), 1);
         assert_eq!(r.status(), Status::Failed);
+
+        // 還沒送出的其他主機步驟：那台回報的編號不會停到這台的對話
+        let d = def(1, vec![node("a", &["vm/x"], &[], None, false)], &[("a", "end", None)]);
+        let mut r = Run::new(d, 0);
+        begin(&mut r, (0, 0), "local-chat");
+        let halt = r.stop().unwrap();
+        assert!(halt.chats.is_empty() && halt.far.is_empty());
     }
 
     #[test]

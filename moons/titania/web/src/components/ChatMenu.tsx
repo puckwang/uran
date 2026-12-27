@@ -1,10 +1,11 @@
 // 對話的改名對話框與左側清單每列的「⋯」選單 (改名、封存 (沒有任務的)、取消封存、Agent)
 
+import { useHostApi, useHref } from "../lib/hosts";
 import { useState, type FormEvent } from "react";
-import { api, ApiError } from "../api/client";
+import { ApiError } from "../api/client";
 import type { ChatView } from "../api/types";
 import { canClose, canReopen } from "../lib/chat";
-import { href } from "../lib/router";
+
 import { clean } from "../lib/text";
 import { useBusy } from "../lib/useApi";
 import { checkTaskTitle, nfc } from "../lib/validate";
@@ -17,6 +18,7 @@ const TITLE_MAX = 200;
 
 /** 改名：之後 Agent 不再自動命名這段對話 */
 export function RenameChatDialog({ chat, onClose, onDone }: { chat: Pick<ChatView, "id" | "title"> | null; onClose: () => void; onDone: () => void }) {
+  const api = useHostApi();
   const [title, setTitle] = useState("");
   const [errors, setErrors] = useState<{ title?: string | null; form?: string | null }>({});
   const { busy, run } = useBusy();
@@ -69,6 +71,8 @@ export function RenameChatDialog({ chat, onClose, onDone }: { chat: Pick<ChatVie
 
 /** 左側對話清單一列的「⋯」：改名、封存 / 取消封存、Agent */
 export function ChatRowMenu({ c, onRename, onChanged }: { c: ChatView; onRename: () => void; onChanged: () => void }) {
+  const api = useHostApi();
+  const href = useHref();
   const { busy, run } = useBusy();
   // 失敗 (例如未結束的對話已達上限、Agent 已刪除) 以對話框說明；清單照樣重新讀取
   const [error, setError] = useState<{ title: string; message: string } | null>(null);

@@ -159,8 +159,11 @@ fn stop(ctx: &Context, st: &Store, id: i64) -> Result<()> {
     // 先試一次：做不到的不記成做了
     run.stop()?;
     record(&ctx.home, json!({"action": "stop", "via": "cli", "id": id}))?;
-    let chats = update(st, id, |r| r.stop())?;
-    for c in &chats {
+    let halt = update(st, id, |r| r.stop())?;
+    for far in &halt.far {
+        super::flow_far::send_stop(st, far)?;
+    }
+    for c in &halt.chats {
         if st.chat(c)?.is_some_and(|c| c.state.active()) {
             let req = crate::tasks::chats::stop_path(&ctx.home, c)?;
             if std::fs::symlink_metadata(&req).is_err() {
@@ -168,7 +171,7 @@ fn stop(ctx: &Context, st: &Store, id: i64) -> Result<()> {
             }
         }
     }
-    rest(st, &chats)?;
+    rest(st, &halt.chats)?;
     println!("stopped run {id}; resume it in the WebUI");
     Ok(())
 }

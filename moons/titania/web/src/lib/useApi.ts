@@ -5,6 +5,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
+import { hostPath, useHost } from "./hostScope";
 import { onSignedBackIn } from "./session";
 import { olderThan, subscribe } from "./stream";
 
@@ -29,8 +30,10 @@ export interface ApiOptions {
   keepKey?: string;
 }
 
-/** path 為 null 時不讀取 (data 維持 null) */
-export function useApi<T>(path: string | null, opts: ApiOptions = {}): ApiState<T> {
+/** 路徑為 null 時不讀取 (data 維持 null)；在加入的主機的畫面中 (HostScope) 讀那一台的 */
+export function useApi<T>(apiPath: string | null, opts: ApiOptions = {}): ApiState<T> {
+  const host = useHost();
+  const path = apiPath === null ? null : hostPath(host, apiPath);
   const { poll: live = false, keep = false, keepKey = "" } = opts;
   const [data, setData] = useState<T | null>(null);
   const [dataAt, setDataAt] = useState(-Infinity);

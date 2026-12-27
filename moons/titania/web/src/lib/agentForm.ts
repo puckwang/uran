@@ -4,6 +4,7 @@ import type { AgentDetail, Conduct } from "../api/types";
 import { AGENT_COLOR_LABEL, AGENT_ICON_LABEL } from "./agentColor";
 import { parsePermissionMode } from "./agentModel";
 import { BUILTIN_TOOLS } from "./builtinTools";
+import { addedTargets, readTargets } from "./coordinate";
 import { ALL_AGENTS, APPROVE_MODEL_LABEL, approveLabel, CONDUCT_KEYS, coordinatesOf, modeFields, modeState, type ModeState } from "./modes";
 import { conflicts, rebase, type ServerDraft } from "./serverDraft";
 
@@ -66,8 +67,7 @@ export function modesForm(m: ModeState): Pick<AgentForm, "coordinate" | "tasks" 
 
 /** 表單的欄位 → 模式的狀態 */
 export function formModes(f: AgentForm): ModeState {
-  const picked = splitNames(f.coordinates).filter((n) => n !== ALL_AGENTS);
-  return { coordinate: f.coordinate, tasks: f.tasks, scope: f.coordinates === ALL_AGENTS ? "all" : picked.length > 0 ? "picked" : "none", picked, depth: f.depth, parallel: f.parallel, approves: splitNames(f.approves), conduct: Object.fromEntries(CONDUCT_KEYS.map((k) => [k, f[k]])) as unknown as Conduct };
+  return { coordinate: f.coordinate, tasks: f.tasks, ...readTargets(splitNames(f.coordinates)), depth: f.depth, parallel: f.parallel, approves: splitNames(f.approves), conduct: Object.fromEntries(CONDUCT_KEYS.map((k) => [k, f[k]])) as unknown as Conduct };
 }
 
 export function agentForm(d: AgentDetail): AgentForm {
@@ -110,10 +110,7 @@ export function pendingLoosening(before: AgentForm, after: AgentForm): string[] 
 
 /** 多了可以交接檔案的對象 (放寬，存檔前確認) */
 export function handoffLoosening(before: AgentForm, after: AgentForm): string[] {
-  if (before.handoff_to === ALL_AGENTS) return [];
-  if (after.handoff_to === ALL_AGENTS) return ["全部 Agent"];
-  const had = splitNames(before.handoff_to);
-  return splitNames(after.handoff_to).filter((n) => !had.includes(n));
+  return addedTargets(splitNames(before.handoff_to), splitNames(after.handoff_to)).map((n) => (n === ALL_AGENTS ? "全部 Agent" : n));
 }
 
 /** 多了可以使用的 MCP Server (放寬，存檔前確認)；換了環境時，同名的是另一個 */
@@ -231,7 +228,7 @@ export function agentFieldText(k: keyof AgentForm, f: AgentForm): string {
   if (k === "icon") return v === "" ? INITIAL_LABEL : ((AGENT_ICON_LABEL as Record<string, string>)[String(v)] ?? String(v));
   if (k === "color") return v === "" ? AUTO_COLOR_LABEL : ((AGENT_COLOR_LABEL as Record<string, string>)[String(v)] ?? String(v));
   if (typeof v === "boolean") return v ? "開" : "關";
-  if (k === "coordinates" || k === "handoff_to") return v === ALL_AGENTS ? "全部" : v === "" ? "不行" : splitNames(String(v)).join("、");
+  if (k === "coordinates" || k === "handoff_to") return v === "" ? "不行" : splitNames(String(v)).map((n) => (n === ALL_AGENTS ? "全部" : n)).join("、");
   if (k === "mcp") return v === "" ? "沒有" : splitNames(String(v)).join("、");
   if (k === "approves") return v === "" ? "沒有" : splitNames(String(v)).map(approveLabel).join("、");
   if (k === "approve_model") return APPROVE_MODEL_LABEL[String(v)] ?? String(v);

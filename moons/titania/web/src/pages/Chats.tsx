@@ -1,12 +1,13 @@
 // 對話頁 (#/chats[/<id>|/new]，docs/web/chats.md)：全部對話 (未封存、已封存兩群) 與單一對話：對話 (即時更新、權限詢問、下一句)；
 // 新對話與 Claude 網頁版相同：在右側直接輸入第一句 (選 Agent)，送出後開始。Agent 以頭像的顏色與名稱區分
 
+import { useGo, useHostApi, useHref, type Href, useHost, HostScope, HostTag, ItemScope, joinChats, type OnHost, useJoined, hostKey, hostOf, rehost, useCanConfigure, useHosts, useThreads, useReach } from "../lib/hosts";
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { api } from "../api/client";
+
 import type { FlowBrief, FlowList, ApprovalView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, QuotaWaitView, SlashCommand, SlashCommands, TaskDetail, ThreadList } from "../api/types";
 import { ApprovalLine } from "../components/ApprovalSummary";
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
-import { errText, openStarted, useAgentList, useMounted } from "../components/ChatDialogs";
+import { errText, useAgentList, useMounted, useOpenStarted } from "../components/ChatDialogs";
 import { ChatImages, SentFiles } from "../components/ChatImages";
 import { BrowserPane } from "../components/BrowserPane";
 import { useAnnotate } from "../components/useAnnotate";
@@ -26,7 +27,7 @@ import { Menu } from "../components/Menu";
 import { PlanBar } from "../components/PlanBar";
 import { announce } from "../lib/announce";
 import { addAttachments, attachments, beginSend, clearAttachments, removeAttachment, sendFailed, uploadAll, useAttachments, useSending } from "../lib/attachments";
-import { cacheImage, uploadedImage } from "../lib/chatImages";
+import { cacheImage, imageOn, uploadedImage } from "../lib/chatImages";
 import { planFraction, planText } from "../lib/plan";
 import { Splitter } from "../components/Splitter";
 import { boardVisible, ChatAvatar, ThreadBoard, ThreadBoardToggle, ThreadPlanCard } from "../components/ThreadBoard";
@@ -95,7 +96,7 @@ import { reasonText } from "../lib/coreText";
 import { chatLabel } from "../lib/labels";
 import { Markdown } from "../lib/markdown";
 import { mentionsOf, NO_MENTIONS, type Mentions } from "../lib/mentions";
-import { APPROVAL_QUERY, go, href, parseRoute, SIDE_APPROVALS } from "../lib/router";
+import { APPROVAL_QUERY, chatRoute, href as localLink, parseRoute, SIDE_APPROVALS, sideAt } from "../lib/router";
 import { Approvals } from "./Approvals";
 import { actionIcon, actionLabel, chatApprovals, paneApprovals } from "../lib/approvals";
 import { usePageDetail } from "../lib/pageTitle";
@@ -111,12 +112,12 @@ import { useChatEvents } from "../lib/useChat";
 import { formatDuration, formatTook } from "../lib/usage";
 import { isNarrow, useNarrow, useTight } from "../lib/viewport";
 
-
 const WIDTH_LABEL: Record<ChatWidth, string> = { narrow: "窄", normal: "標準", wide: "寬", full: "全寬" };
 const WIDTH_ICON: Record<ChatWidth, IconName> = { narrow: "shrink", normal: "doc", wide: "expand", full: "expand" };
 
 /** 清單的一列：標題、狀態 · Agent · 來源 · 最後活動。level：縮排在主對話底下的第幾層 Thread (0 為不縮排) */
-function ChatRow({ c, on, now, threads, fold, level = 0 }: { c: ChatView; on: boolean; now: number; threads: number; fold?: ReactNode; level?: number }) {
+function ChatRow({ c, on, now, threads, fold, level = 0 }: { c: OnHost<ChatView>; on: boolean; now: number; threads: number; fold?: ReactNode; level?: number }) {
+  const href = useHref();
   const l = chatLabel(c.state);
   return (
     <li className={level > 0 ? levelClass("ch-nested", level) : undefined}>
@@ -128,6 +129,7 @@ function ChatRow({ c, on, now, threads, fold, level = 0 }: { c: ChatView; on: bo
           <Txt value={c.title} />
         </span>
         <span className="ch-row-m">
+          {level === 0 && <HostTag host={c.host} />}
           <Dot tone={l.tone}>{l.text}</Dot>
           {planText(c.plan) !== "" && <span className="sr-only">{planText(c.plan)}</span>}
           <span>· {clean(c.agent)}</span>
@@ -146,7 +148,7 @@ function ChatRow({ c, on, now, threads, fold, level = 0 }: { c: ChatView; on: bo
 }
 
 /** 一組：對話與縮排在底下的 Thread。預設收合；開啟的是這組的對話，或有 Thread 等你回答時展開 */
-function ChatGroupRows({ group, id, now, threads }: { group: ChatGroup<ChatView>; id: string | null; now: number; threads: number }) {
+function ChatGroupRows({ group, id, now, threads }: { group: ChatGroup<OnHost<ChatView>>; id: string | null; now: number; threads: number }) {
   const { chat, threads: rows } = group;
   const auto = chat.id === id || rows.some((t) => t.chat.id === id || t.chat.state === "waiting");
   const [pref, setPref] = useState<boolean | null>(null);
@@ -186,7 +188,8 @@ function NewChatPage({ agent }: { agent: string | null }) {
 
 /** 全部對話 (#/chats)：放大顯示的對話清單。未封存與已封存 (預設收合) 兩群；依 Agent 篩選、搜尋標題；Thread 依層級縮排在開它的對話底下 */
 function AllChats() {
-  const list = useApi<ChatList>("/api/chats?status=all", { ...POLL, keep: true });
+  const go = useGo();
+  const list = useJoined<ChatList>("/api/chats?status=all", joinChats, { ...POLL, keep: true });
   const [agent, setAgent] = useState("");
   const [q, setQ] = useState("");
   const [arch, setArch] = archivedOpen.use();
@@ -233,7 +236,9 @@ function AllChats() {
       <div className="ch-all-b">
       <ul className="ch-rows ch-all-rows" aria-label="對話">
         {open.map((g) => (
-          <ChatGroupRows key={g.chat.id} group={g} id={null} now={now} threads={g.chat.threads ?? 0} />
+          <ItemScope key={g.chat.id} of={g.chat}>
+            <ChatGroupRows group={g} id={null} now={now} threads={g.chat.threads ?? 0} />
+          </ItemScope>
         ))}
       </ul>
       {archived.length > 0 && (
@@ -245,7 +250,9 @@ function AllChats() {
           {arch === "open" && (
             <ul className="ch-rows ch-all-rows" aria-label="已封存的對話">
               {archived.map((g) => (
-                <ChatGroupRows key={g.chat.id} group={g} id={null} now={now} threads={g.chat.threads ?? 0} />
+                <ItemScope key={g.chat.id} of={g.chat}>
+                  <ChatGroupRows group={g} id={null} now={now} threads={g.chat.threads ?? 0} />
+                </ItemScope>
               ))}
             </ul>
           )}
@@ -259,7 +266,22 @@ function AllChats() {
 /** 放不下左右分割 (窄螢幕，或對話區太窄) */
 const NoSplit = createContext(false);
 /** 主對話的 Thread (Thread 通知以標題與頭像顯示) */
-const ThreadsOf = createContext<readonly ChatView[]>([]);
+const ThreadsOf = createContext<readonly OnHost<ChatView>[]>([]);
+
+/** 文字中的 Thread：清單裡的那一段，與打開它的網址 (在連不過去的主機時為 null) */
+function useThreadLink(sideOf?: (thread: string) => string): (id: string, host?: string) => { t: OnHost<ChatView> | undefined; to: string | null } {
+  const href = useHref();
+  const scope = useHost();
+  const hosts = useHosts();
+  const threads = useContext(ThreadsOf);
+  return (id, host) => {
+    const t = threads.find((c) => c.id === id);
+    // 主機的名稱是主對話那一台取的：清單沒有這段時，只有這台電腦的畫面認得
+    const known = host === undefined || (scope === null && hosts.some((h) => h.name === host));
+    const at = t ?? (known ? { id, ...(host === undefined ? {} : { host }) } : null);
+    return { t, to: at === null ? null : sideOf ? sideOf(hostKey(at.host, at.id)) : href(chatRoute(at)) };
+  };
+}
 /** 對話文字中提到時標示的 Thread (標題與 id 沒變時為同一個物件，不重新解析文字) */
 const MentionsOf = createContext<Mentions>(NO_MENTIONS);
 /** 設定的 gitlab.url (對話中的 GitLab 參照換成連結；未設定時為 null) */
@@ -272,12 +294,13 @@ const CardChat = createContext<string | null>(null);
 
 /** Thread 通知：頭像、Thread 標題與狀態 (點開在右分割)；其他通知照原文 */
 function Notice({ text, sideOf }: { text: string; sideOf?: (thread: string) => string }) {
-  const threads = useContext(ThreadsOf);
+  const href = useHref();
+  const find = useThreadLink(sideOf);
   const main = useContext(CardChat);
   const narrow = useContext(NoSplit);
   const lines = noticeLines(text);
   if (lines[0]?.kind === "run" && lines[0].state === "start") {
-    return <FlowCard id={lines[0].id} name={lines[0].title} open={(c) => href(narrow || main === null ? { page: "chats", id: c } : { page: "chats", id: main, side: c })} />;
+    return <FlowCard id={lines[0].id} name={lines[0].title} open={(c) => href(narrow || main === null ? chatRoute(c) : { page: "chats", id: main, side: hostKey(c.host, c.id) })} />;
   }
   if (lines[0]?.kind === "unsent") {
     return (
@@ -312,12 +335,17 @@ function Notice({ text, sideOf }: { text: string; sideOf?: (thread: string) => s
           );
         }
         if (l.kind !== "thread" && l.kind !== "peer") return <p key={i}>{l.text}</p>;
-        const t = threads.find((c) => c.id === l.id);
+        const { t, to } = find(l.id, l.kind === "thread" ? l.host : undefined);
+        const face = t && (
+          <ItemScope of={t}>
+            <AgentAvatar name={t.agent} size="sm" />
+          </ItemScope>
+        );
         if (l.kind === "peer") {
           return (
             <div key={i} className="ch-peer">
-              <a className="ch-wake" href={sideOf ? sideOf(l.id) : href({ page: "chats", id: l.id })}>
-                {t && <AgentAvatar name={t.agent} size="sm" />}
+              <a className="ch-wake" href={to ?? undefined}>
+                {face}
                 <span className="ch-wake-t">{t ? <Txt value={t.title} /> : "Thread"}</span>
                 <Dot tone="off">傳來訊息</Dot>
               </a>
@@ -327,9 +355,10 @@ function Notice({ text, sideOf }: { text: string; sideOf?: (thread: string) => s
         }
         const label = WAKE_TEXT[l.state];
         const chip = (
-          <a key={i} className="ch-wake" href={sideOf ? sideOf(l.id) : href({ page: "chats", id: l.id })}>
-            {t && <AgentAvatar name={t.agent} size="sm" />}
+          <a key={i} className="ch-wake" href={to ?? undefined}>
+            {face}
             <span className="ch-wake-t">{t ? <Txt value={t.title} /> : "Thread"}</span>
+            <HostTag host={t ? t.host : l.host} />
             <Dot tone={l.state === "failed" ? "bad" : l.state === "waiting" || l.state === "approval" ? "warn" : l.state === "review" ? "ok" : "off"}>{label}</Dot>
           </a>
         );
@@ -363,11 +392,11 @@ function ThreadReply({ text }: { text: string }) {
 }
 
 /** 開出的 Thread：在主對話的 Thread 清單裡時為卡片 (狀態與計畫的勾選清單)，否則 (還沒讀到、清單截斷) 為連結 */
-function SpawnedThread({ id, agent, link }: { id: string; agent: string; link: string }) {
-  const t = useContext(ThreadsOf).find((c) => c.id === id);
-  if (t) return <ThreadPlanCard c={t} link={link} />;
+function SpawnedThread({ id, host, agent, sideOf }: { id: string; host?: string; agent: string; sideOf?: (thread: string) => string }) {
+  const { t, to } = useThreadLink(sideOf)(id, host);
+  if (t && to !== null) return <ThreadPlanCard c={t} link={to} />;
   return (
-    <a className="co-chip" href={link}>
+    <a className="co-chip" href={to ?? undefined}>
       <Icon name="org" size={14} />
       開了 Thread{agent !== "" && <> · <AgentName name={agent} /></>}
       <Icon name="next" size={12} />
@@ -375,22 +404,68 @@ function SpawnedThread({ id, agent, link }: { id: string; agent: string; link: s
   );
 }
 
+/** 開過 Thread，含在其他主機的 */
+const hasThreads = (c: ChatView | null | undefined): boolean => (c?.threads ?? 0) > 0 || (c?.thread_hosts ?? []).length > 0;
+
+/** 主對話在另一台主機：連得過去時為連結，否則只寫出是誰 */
+function FarMain({ id, main }: { id: string; main: NonNullable<ChatView["main"]> }) {
+  const scope = useHost();
+  const hosts = useHosts();
+  const href = useHref();
+  const joined = scope === null && main.host != null && hosts.some((h) => h.name === main.host) ? main.host : null;
+  const back = (to: string) => (
+    <a className="btn sm co-back" href={to} title={`回到主對話 (${clean(main.agent)})`}>
+      <Icon name="prev" />
+      主對話
+    </a>
+  );
+  const name = (
+    <span className="tag" title="主對話在另一台主機">
+      主對話：
+      <Txt value={main.agent} />
+    </span>
+  );
+  if (joined !== null) return back(href({ page: "chats", id, host: joined }));
+  if (scope === null || main.host != null) return name;
+  // 從其他主機的畫面看：主對話可能就在這台電腦
+  return (
+    <HostScope host={null}>
+      <HereMain id={id} link={back} other={name} />
+    </HostScope>
+  );
+}
+
+/** 主對話在這台電腦時為連結 (也可能在另一台連到同一個主機的電腦) */
+function HereMain({ id, link, other }: { id: string; link: (to: string) => ReactNode; other: ReactNode }) {
+  const href = useHref();
+  const { data } = useApi<ThreadList>(`/api/chats/threads${query({ id })}`, { keep: true });
+  return data === null ? other : link(href({ page: "chats", id }));
+}
+
 /** 左右分割需要的寬度 (主對話與右分割各至少 320px) */
 export const SPLIT_MIN = 2 * SIDE_WIDTH.min;
 
 /** 單一對話 (#/chats/<id>[?side=<Thread id>])：主對話開過 Thread 時，右邊為 Thread 面板或點選的 Thread (左右分割) */
 function ChatPage({ id, side }: { id: string; side: string | null }) {
+  const href = useHref();
+  const go = useGo();
   const [current, setCurrent] = useState<ChatView | null>(null);
   const annotate = useAnnotate(id);
   usePageDetail(current ? clean(current.title) : "");
   // 開過 Thread 的對話 (含自己也開了 Thread 的 Thread) 才有面板；沒開過的只有回上一層的連結
-  const boardMain = current && (current.threads ?? 0) > 0 ? current.id : null;
+  const boardMain = hasThreads(current) ? current!.id : null;
   const parent = current?.parent ?? null;
   const flow = current?.flow ?? null;
+  const reach = useReach();
   const flowsOn = useFeatures().on("flows");
   const [boardPref, setBoardPref] = threadBoardShown.use();
-  const board = useApi<ThreadList>(boardMain === null ? null : `/api/chats/threads${query({ id: boardMain })}`, { ...POLL, keep: true, keepKey: boardMain ?? "" });
-  const threads = board.data?.threads ?? [];
+  const board = useThreads(boardMain === null ? null : current);
+  const threads = board.threads;
+  const scope = useHost();
+  // 右分割的對話在哪一台
+  const beside = side === null || side === SIDE_APPROVALS ? null : sideAt(side);
+  const besideHost = hostOf(scope, beside);
+  const besideThreads = useMemo(() => threads.map((t) => rehost(t, scope, besideHost)), [threads, scope, besideHost]);
   const wrap = useRef<HTMLDivElement>(null);
   // 視窗或這一區放不下左右分割 (平板開著導覽)
   const tight = useTight(wrap, SPLIT_MIN);
@@ -409,7 +484,7 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
   useEffect(() => {
     // 待確認的側欄剛關閉時，`tight` 還是側欄佔著寬度時量的：以現在的寬度為準
     if (narrow && !isNarrow() && (wrap.current?.clientWidth ?? 0) >= SPLIT_MIN) return;
-    if (narrow && !confirming && side !== null) go(side === SIDE_APPROVALS ? { page: "approvals", filter: APPROVAL_QUERY } : { page: "chats", id: side }, true);
+    if (narrow && !confirming && side !== null) go(side === SIDE_APPROVALS ? { page: "approvals", filter: APPROVAL_QUERY } : chatRoute(sideAt(side)!), true);
   }, [narrow, side, confirming]);
   // 瀏覽器畫面：預設在右邊。右邊開著 Thread、核准或待確認時移到上方，兩個都看得到；窄螢幕一律在上方
   const [browser, setBrowser] = useState(false);
@@ -466,16 +541,20 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
             id={id}
             onChat={setCurrent}
             browser={{ on: browser, set: setBrowser, pane: browserRight ? null : browserPane }}
-            beside={split && side !== null ? threads.find((t) => t.id === side) : undefined}
+            beside={split && beside !== null && besideHost === scope ? threads.find((t) => t.id === beside.id) : undefined}
             sideOf={sideOf}
             lead={
-              parent !== null ? (
+              parent !== null && current?.main ? (
+                <FarMain id={parent} main={current.main} />
+              ) : parent !== null ? (
                 <a className="btn sm co-back" href={href({ page: "chats", id: parent })} title="回到主對話">
                   <Icon name="prev" />
                   主對話
                 </a>
+              ) : flow !== null && !reach(flow.host) ? (
+                <span className="tag">流程在另一台主機</span>
               ) : flow !== null && ((flow.chat ?? null) !== null || flowsOn) ? (
-                <a className="btn sm co-back" href={href((flow.chat ?? null) !== null ? { page: "chats", id: flow.chat! } : { page: "flows", open: { kind: "run", id: flow.run } })} title={(flow.chat ?? null) !== null ? "回到開始流程的對話" : "回到這次執行"}>
+                <a className="btn sm co-back" href={href({ ...((flow.chat ?? null) !== null ? { page: "chats", id: flow.chat! } : { page: "flows", open: { kind: "run", id: flow.run } }), ...(flow.host === undefined ? {} : { host: hostOf(scope, flow) }) })} title={(flow.chat ?? null) !== null ? "回到開始流程的對話" : "回到這次執行"}>
                   <Icon name="prev" />
                   {(flow.chat ?? null) !== null ? "對話" : "流程"}
                 </a>
@@ -501,23 +580,29 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
                   核准
                 </h2>
               </div>
-              <Approvals side />
+              <HostScope host={null}>
+                <Approvals side />
+              </HostScope>
             </section>
           )}
-          {split && side !== null && side !== SIDE_APPROVALS && (
-            <ChatPane
-              key={side}
-              id={side}
-              side
-              beside={current ?? undefined}
-              lead={
-                <a className="icon-btn" href={href({ page: "chats", id })} aria-label="關閉右分割" title="關閉">
-                  <Icon name="x" />
-                </a>
-              }
-            />
+          {split && beside !== null && (
+            <ThreadsOf.Provider value={besideThreads}>
+              <ItemScope of={beside}>
+                <ChatPane
+                  key={beside.id}
+                  id={beside.id}
+                  side
+                  beside={besideHost === scope ? (current ?? undefined) : undefined}
+                  lead={
+                    <a className="icon-btn" href={href({ page: "chats", id, host: scope })} aria-label="關閉右分割" title="關閉">
+                      <Icon name="x" />
+                    </a>
+                  }
+                />
+              </ItemScope>
+            </ThreadsOf.Provider>
           )}
-          {boardShown && <ThreadBoard threads={threads} open={null} main={id} onHide={() => setBoardPref("hidden")} onChanged={board.reload} />}
+          {boardShown && <ThreadBoard threads={threads} unread={board.unread} open={null} main={id} onHide={() => setBoardPref("hidden")} onChanged={board.reload} />}
         </div>
       </div>
     </ThreadsOf.Provider>
@@ -548,6 +633,12 @@ const AGENT_TURN: TurnChoice = { model: null, effort: null };
 
 /** 新對話：選 Agent、輸入第一句，送出後開始並開啟那段對話 */
 function NewChatPane({ want: asked, entry }: { want: string | null; entry: string }) {
+  const openStarted = useOpenStarted();
+  // 各台的草稿分開：同名的 Agent 不是同一個
+  const host = useHost();
+  const [newKey, newAgent] = [hostKey(host, NEW), hostKey(host, NEW_AGENT)];
+  const api = useHostApi();
+  const href = useHref();
   // 以目前的網址為準：改選時只改網址 (pick)，重新登入後掛載時 `asked` 還是改選前的
   const [want] = useState(() => {
     const now = parseRoute(window.location.hash);
@@ -556,20 +647,20 @@ function NewChatPane({ want: asked, entry }: { want: string | null; entry: strin
   const list = useAgentList();
   const loaded = list.names;
   const names = loaded ?? [];
-  const [text, setText] = useChatDraft(NEW);
-  const [kept] = useChatDraft(NEW_AGENT);
+  const [text, setText] = useChatDraft(newKey);
+  const [kept] = useChatDraft(newAgent);
   const [chosen, setChosen] = useState<string | null>(want ?? (text !== "" && kept !== "" ? kept : null));
   // 指定的 Agent 不存在時不改選別的 (避免把第一句送給另一個 Agent)
   const agent = chosen !== null ? (names.includes(chosen) ? chosen : "") : (names[0] ?? "");
   const missing = loaded !== null && chosen !== null && !names.includes(chosen);
   // 帶著先前的草稿改由網址指定 Agent：記下來，之後不會回到先前的 Agent
   useEffect(() => {
-    if (want !== null && chatDraft(NEW) !== "") setChatDraft(NEW_AGENT, want);
+    if (want !== null && chatDraft(newKey) !== "") setChatDraft(newAgent, want);
   }, [want]);
   /** 第一句與要給的 Agent 一起記：換頁、重新載入後不會送給另一個 Agent */
   const write = (t: string, to = agent) => {
     setText(t);
-    setChatDraft(NEW_AGENT, t === "" ? "" : to);
+    setChatDraft(newAgent, t === "" ? "" : to);
   };
   /** 這段對話的模型與思考深度；換 Agent 時回到那個 Agent 的設定 */
   const [turn, setTurn] = useState<TurnChoice>(AGENT_TURN);
@@ -581,18 +672,18 @@ function NewChatPane({ want: asked, entry }: { want: string | null; entry: strin
     window.history.replaceState(window.history.state, "", href({ page: "newChat", agent: to }));
   };
   const [err, setErr] = useState<string | null>(null);
-  const busy = useSending(NEW);
+  const busy = useSending(newKey);
   const mounted = useMounted();
-  const attach = useComposerFiles(NEW, setErr);
+  const attach = useComposerFiles(newKey, setErr);
   const commands = useCommands(agent, text);
   const menu = useSlashMenu(text, NO_FLOWS, commands, (t) => write(t));
   const submit = async () => {
     const first = nfc(text);
     const local = agent === "" ? "請選擇 Agent" : checkMessage(first, attach.files.list.length);
     setErr(local);
-    const run = local ? null : beginSend(NEW);
+    const run = local ? null : beginSend(newKey);
     if (!run) return;
-    const sent = [markSending(NEW), markSending(NEW_AGENT)];
+    const sent = [markSending(newKey), markSending(newAgent)];
     try {
       const r = await api<ChatStarted>("/api/chats/start", { method: "POST", body: { agent, ...(turn.model === null ? {} : { model: turn.model }), ...(turn.effort === null ? {} : { effort: turn.effort }), ...(await attach.message(first, agent, run.signal)) } });
       write("");
@@ -601,7 +692,7 @@ function NewChatPane({ want: asked, entry }: { want: string | null; entry: strin
       openStarted(r.id, mounted());
     } catch (x) {
       if (isAbort(x)) return;
-      sendFailed(NEW, x);
+      sendFailed(newKey, x);
       if (mounted()) setErr(errText(x));
       else announce({ error: errText(x) });
     } finally {
@@ -613,6 +704,7 @@ function NewChatPane({ want: asked, entry }: { want: string | null; entry: strin
     <section className="ch-main ch-new" aria-label="新對話">
       <div className="ch-head">
         <h1 className="ch-title">新增對話</h1>
+        <HostTag host={host} always />
       </div>
       <div className="ch-new-b">
         <div className="ch-hello">
@@ -680,6 +772,7 @@ function useCommands(agent: string, text: string): SlashCommand[] {
 
 /** 輸入框附加的檔案。`key`：對話 id (新對話為 NEW)；`message`：上傳後回傳要送出的內容，移除上傳中的檔案時中止 (AbortError) */
 function useComposerFiles(key: string, onError: (e: string | null) => void) {
+  const host = useHost();
   const list = useAttachments(key);
   const files: ComposerFiles = {
     list,
@@ -690,12 +783,12 @@ function useComposerFiles(key: string, onError: (e: string | null) => void) {
     files,
     message: async (text: string, agent: string, signal: AbortSignal): Promise<{ text?: string; files?: string[] }> => {
       if (list.length === 0) return { text };
-      const ids = await uploadAll(key, agent, signal);
+      const ids = await uploadAll(key, agent, signal, host);
       return text.trim() === "" ? { files: ids } : { text, files: ids };
     },
     /** 送出了：對話中直接顯示，不必再讀回來 */
     done: () => {
-      for (const a of attachments(key)) if (a.sent && a.preview) cacheImage(uploadedImage(a.sent.id), a.preview);
+      for (const a of attachments(key)) if (a.sent && a.preview) cacheImage(imageOn(host, uploadedImage(a.sent.id)), a.preview);
       clearAttachments(key);
     },
   };
@@ -714,6 +807,8 @@ interface BrowserSlot {
 }
 
 export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, beside, side = false }: { id: string; browser?: BrowserSlot; lead: ReactNode; tail?: ReactNode; title?: string; onChat?: (c: ChatView | null) => void; sideOf?: (thread: string) => string; beside?: ChatView; side?: boolean }) {
+  const api = useHostApi();
+  const href = useHref();
   const ev = useChatEvents(id);
   const chat = ev.chat;
   useEffect(() => onChat?.(chat ?? null), [chat, onChat]);
@@ -799,16 +894,18 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
   const task = useApi<TaskDetail>(stopping && taskId !== null ? `/api/tasks/${taskId}/events` : null);
   // 右分割的 Thread 自己開過 Thread：通知與連結用它的清單，不是主對話的
   const outer = useContext(ThreadsOf);
-  const own = useApi<ThreadList>(side && (chat?.threads ?? 0) > 0 ? `/api/chats/threads${query({ id })}` : null, { ...POLL, keep: true });
-  const known = own.data?.threads ?? outer;
+  const at = useHost();
+  const own = useThreads(side && hasThreads(chat) ? chat : null);
+  const known = own.threads.length > 0 ? own.threads : outer;
   // 清單定期更新：只在標題或 id 變了才重算
-  const knownKey = JSON.stringify(known.map((t) => [t.id, t.title]));
-  const mentions = useMemo(() => mentionsOf(known, sideOf ? id : null, id), [knownKey, sideOf === undefined, id]);
+  const knownKey = JSON.stringify(known.map((t) => [hostKey(t.host, t.id), t.title]));
+  const mentions = useMemo(() => mentionsOf(known, sideOf ? id : null, id, href), [knownKey, sideOf === undefined, id, href]);
   return (
     <section id={side ? "ch-side" : undefined} className={side ? "ch-main ch-side" : `ch-main cw-${width}`} aria-label={side ? (chat?.origin === "flow" ? "步驟" : chat?.origin === "lobby" ? "過程" : "Thread") : "對話"}>
       <div className="ch-head">
         {lead}
         {side ? <h2 className="ch-title" tabIndex={-1}>{title ?? (chat ? <Txt value={chat.title} /> : missing ? "對話" : "…")}</h2> : <h1 className="ch-title">{chat ? <Txt value={chat.title} /> : missing ? "對話" : "…"}</h1>}
+        <HostTag host={at} always={!side} />
         {chat && (
           <span className="ch-tags">
             <Dot tone={chatLabel(state).tone}>{chatLabel(state).text}</Dot>
@@ -1027,18 +1124,19 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
 const MAX_CHAT_APPROVALS = 3;
 
 /** 「檢視並核准」：放得下左右分割時開在右分割 (`main`：右分割的 Thread 旁邊的主對話)，否則為這個 Agent 的核准頁 */
-export function approvalLink(chat: Pick<ChatView, "id" | "agent">, main: Pick<ChatView, "id"> | undefined, narrow: boolean): string {
+export function approvalLink(chat: Pick<ChatView, "id" | "agent">, main: Pick<ChatView, "id"> | undefined, narrow: boolean, href: Href = localLink): string {
   return narrow ? href({ page: "approvals", filter: { ...APPROVAL_QUERY, agent: chat.agent } }) : href({ page: "chats", id: (main ?? chat).id, side: SIDE_APPROVALS });
 }
 
 /** 輸入框上方的待核准：這段對話的 Agent 有等你核准的操作時醒目列出，點了開啟核准 (寬螢幕在右分割，不離開對話) */
 function ChatApprovalBar({ chat, side, beside }: { chat: ChatView; side: boolean; beside?: ChatView }) {
+  const href = useHref();
   const narrow = useContext(NoSplit);
   const { data } = useApi<ApprovalView[]>("/api/approvals?status=pending", { ...POLL, keep: true });
   const list = paneApprovals(chatApprovals(data, chat.agent), chat.agent, side, beside ?? null, chat.task_id);
   if (list.length === 0) return null;
   // 右分割的 Thread：核准取代右分割，左側的主對話不變
-  const to = approvalLink(chat, side ? beside : undefined, narrow);
+  const to = approvalLink(chat, side ? beside : undefined, narrow, href);
   return (
     <div className="ch-appr" role="status">
       <div className="ch-appr-head">
@@ -1560,6 +1658,7 @@ function Reacted({ r }: { r: string }) {
 /** chipOnly：隱藏 tool 呼叫時，開了 Thread 的 spawn_thread 只留連結。內容沒變時不重畫 (sameProps) */
 /** questions：這張選擇題的題目 (含合併進來的)；asking：還沒有下一句；answerable：可以回答 */
 const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = false, questions: merged, asking = false, answerable = false, onAnswer }: { chat: string; it: Item; busy: boolean; sideOf?: (thread: string) => string; chipOnly?: boolean; questions?: Question[]; asking?: boolean; answerable?: boolean; onAnswer?: (text: string) => void }) {
+  const host = useHost();
   const inLobby = useContext(InLobby);
   switch (it.kind) {
     case "user":
@@ -1612,9 +1711,9 @@ const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = fal
           {it.result && <LongPre text={shown(it.result.text, it.result.truncated)} className={it.result.error ? "ch-err" : undefined} />}
         </details>
         )}
-        {spawned && <SpawnedThread id={spawned.id} agent={spawned.agent} link={sideOf ? sideOf(spawned.id) : href({ page: "chats", id: spawned.id })} />}
+        {spawned && <SpawnedThread {...spawned} sideOf={sideOf} />}
         {noted && (
-          <button type="button" className="cf-noted" onClick={() => openConfirmations(noted.id)}>
+          <button type="button" className="cf-noted" onClick={() => openConfirmations(noted.id, host)}>
             <Icon name="diamond" size={12} />
             <span>
               {noted.answered ? "沿用你回答過的" : "記下待確認"}：{noted.question}
@@ -1676,11 +1775,11 @@ const GRANTS: { value: PermitGrant; label: string }[] = [
   { value: "always", label: "永久允許 (改為通知)" },
 ];
 /** 詢問的說明：可延長時列出各選項的範圍 */
-export const permitHelp = (grantable: boolean, queued = false) =>
+export const permitHelp = (grantable: boolean, queued = false, far = false) =>
   queued
     ? "Agent 還在做前一個。先允許後，輪到時內容完全相同才套用，不同就重新問你。\n要拒絕時，等輪到再回答，或停止回合。"
     : grantable
-    ? "允許、拒絕：只有這一次。\n允許 1 小時：這個 Agent 的所有對話。\n這段對話都允許：最多 24 小時。\n永久允許：所有 Agent，之後改為通知。\n10 分鐘沒有回答視為拒絕。"
+    ? `允許、拒絕：只有這一次。\n允許 1 小時：這個 Agent 的所有對話。\n這段對話都允許：最多 24 小時。\n${far ? "要永久允許時，到那台主機改規則。" : "永久允許：所有 Agent，之後改為通知。"}\n10 分鐘沒有回答視為拒絕。`
     : "只有這一次。要一律允許時，改 Agent 的「Tool 權限」。\n10 分鐘沒有回答視為拒絕。";
 export const GRANT_DONE: Record<PermitGrant, string> = { hour: "已允許 1 小時", chat: "這段對話都允許", always: "已永久允許，之後改為通知" };
 
@@ -1741,6 +1840,7 @@ export function PermitGroup({ permits, busy: acting, onPermit, onPermitAll }: { 
 }
 
 function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: "permit" }>; permit: PermitView | null; busy: boolean; onPermit?: (requestId: string, allow: boolean, grant?: PermitGrant) => void }) {
+  const can = useCanConfigure();
   const [now, setNow] = useState(() => Date.now());
   const live = permit !== null;
   useEffect(() => {
@@ -1826,13 +1926,13 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
             允許
           </Btn>
           {permit.grantable &&
-            GRANTS.map((g) => (
+            GRANTS.filter((g) => can || g.value !== "always").map((g) => (
               <Btn key={g.value} busy={busy && answer === g.value} disabled={busy} onClick={() => answerWith(true, g.value)}>
                 {g.label}
               </Btn>
             ))}
           <span className="sp" />
-          <InfoTip id={`permit-${permit.request_id}`} text={permitHelp(Boolean(permit.grantable), permit.queued)} />
+          <InfoTip id={`permit-${permit.request_id}`} text={permitHelp(Boolean(permit.grantable), permit.queued, !can)} />
         </div>
       ) : (
         st !== "ask" && (

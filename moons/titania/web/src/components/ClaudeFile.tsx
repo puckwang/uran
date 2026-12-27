@@ -1,8 +1,9 @@
 // CLAUDE.md、settings.json、status line 腳本的編輯 (設定 → Claude 的全域、環境層共用)：草稿、settings.json 的格式檢查、
 // 高風險欄位的確認 (伺服器回 needs_confirm 時，確認後帶 confirmed 再送)
 
+import { useHostApi } from "../lib/hosts";
 import { useState } from "react";
-import { api } from "../api/client";
+
 import type { ClaudeSaved, ClaudeUserFile } from "../api/types";
 import { checkSettingsJson } from "../lib/fields";
 import { useServerDraft } from "../lib/serverDraft";
@@ -17,6 +18,7 @@ export const FILE_TITLE: Record<ClaudeUserFile, string> = { memory: "CLAUDE.md",
  * onSaved 在伺服器寫入後呼叫 (重新讀取)。
  */
 export function useClaudeFile({ file, text, at, path, extra, onSaved }: { file: ClaudeUserFile; text: string; at: number; path: string; extra?: Record<string, string>; onSaved: () => void }) {
+  const api = useHostApi();
   const d = useServerDraft({ text }, at);
   const draft = d.draft.text;
   const [risky, setRisky] = useState<string[] | null>(null);

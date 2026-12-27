@@ -3,9 +3,10 @@
 // 推送與 GET 以 seq 合併 (lib/chat 的 mergeEvents)，重複或較舊的不重複顯示。
 // 最近開過的幾段對話留在記憶體 (lib/chat 的 ChatCache)：再開時先顯示，只讀之後的事件，不必每次重讀與顯示載入中。
 
+import { hostKey, hostPath, useHost, useHostApi, type HostApi } from "./hosts";
 import { clearImages } from "./chatImages";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError } from "../api/client";
+import { ApiError } from "../api/client";
 import type { ChatEvent, ChatEventsPage, ChatView } from "../api/types";
 import { keepNewest, LIVE_CHARS, LIVE_EVENTS, CACHED_CHARS, CACHED_CHATS, CACHED_EVENTS, ChatCache, lastSeq, missesAfter, mergeEvents, prependEvents, streamBase, textLength } from "./chat";
 import { query } from "./format";
@@ -61,7 +62,7 @@ const transient = (e: unknown): boolean => !(e instanceof ApiError) || e.status 
 const message = (e: unknown): string => (e instanceof ApiError ? e.message : "請求失敗");
 
 /** 由 `before` 往前讀 (不含)，讀到的一定接著 `before`。中途失敗時回傳已讀到的與原因；chat 為 null 是一頁都沒讀到 */
-async function readBack(id: string, before: number, want: Amount, r: { live: boolean }, poll: boolean): Promise<{ chat: ChatView | null; events: ChatEvent[]; more: boolean; failed: unknown }> {
+async function readBack(api: HostApi, id: string, before: number, want: Amount, r: { live: boolean }, poll: boolean): Promise<{ chat: ChatView | null; events: ChatEvent[]; more: boolean; failed: unknown }> {
   let events: ChatEvent[] = [];
   let chat: ChatView | null = null;
   let more = false;
@@ -81,6 +82,10 @@ async function readBack(id: string, before: number, want: Amount, r: { live: boo
 }
 
 export function useChatEvents(id: string): ChatEvents {
+  const api = useHostApi();
+  const host = useHost();
+  // 其他主機為這台的主對話留的一段，編號和這台的相同
+  const key = hostKey(host, id);
   const [chat, setChat] = useState<ChatView | null>(null);
   const [events, setEvents] = useState<ChatEvent[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -118,15 +123,15 @@ export function useChatEvents(id: string): ChatEvents {
         chatRef.current = page.chat;
         setChat(page.chat);
       }
-      cache.put(id, { chat: chatRef.current ?? page.chat, events: ref.current, older: olderRef.current });
+      cache.put(key, { chat: chatRef.current ?? page.chat, events: ref.current, older: olderRef.current });
     },
-    [id],
+    [key],
   );
 
   // 第一次開啟，或手上的之後有一段已刪除、落後太多：從最新的往前讀，取代手上的，讀完才一次顯示；中途失敗時顯示已讀到的 (都接著最新的)
   const fetchLatest = useCallback(
     async (r: { live: boolean }, poll: boolean) => {
-      const got = await readBack(id, LATEST, OPEN, r, poll);
+      const got = await readBack(api, id, LATEST, OPEN, r, poll);
       if (!r.live) return;
       if (got.chat) {
         markOlder(got.more);
@@ -136,7 +141,7 @@ export function useChatEvents(id: string): ChatEvents {
       }
       if (got.failed !== null) throw got.failed;
     },
-    [id, apply, markOlder],
+    [api, id, key, apply, markOlder],
   );
 
   const fetchNew = useCallback(
@@ -196,7 +201,7 @@ export function useChatEvents(id: string): ChatEvents {
         if (r.live) setLoading(false);
       }
     },
-    [id, apply, fetchLatest],
+    [api, id, apply, fetchLatest],
   );
 
   const loadOlder = useCallback(
@@ -205,7 +210,7 @@ export function useChatEvents(id: string): ChatEvents {
       const first = ref.current[0]?.seq;
       if (!r || r.paging || first === undefined) return false;
       r.paging = true;
-      const got = await readBack(id, first, OLDER, r, false);
+      const got = await readBack(api, id, first, OLDER, r, false);
       r.paging = false;
       // 讀的時候手上的已換掉 (從最新的重讀、放掉最舊的)：讀到的接不上，丟掉
       if (!r.live || ref.current[0]?.seq !== first) return false;
@@ -218,18 +223,18 @@ export function useChatEvents(id: string): ChatEvents {
         ref.current = all;
         setEvents(all);
       }
-      if (chatRef.current) cache.put(id, { chat: chatRef.current, events: all, older: olderRef.current });
+      if (chatRef.current) cache.put(key, { chat: chatRef.current, events: all, older: olderRef.current });
       setError(got.failed === null ? null : message(got.failed));
       return added;
     },
-    [id, markOlder],
+    [api, id, key, markOlder],
   );
 
   // 開啟：最近開過的先顯示，讀之後的事件；沒有時從最新的往前讀
   useEffect(() => {
     const r = { busy: false, again: false, paging: false, asked: { events: 0, chars: 0 }, live: true };
     run.current = r;
-    const kept = cache.get(id);
+    const kept = cache.get(key);
     ref.current = kept?.events ?? [];
     chatRef.current = kept?.chat ?? null;
     setEvents(ref.current);
@@ -243,7 +248,7 @@ export function useChatEvents(id: string): ChatEvents {
     return () => {
       r.live = false;
     };
-  }, [id, fetchNew, markOlder]);
+  }, [id, key, fetchNew, markOlder]);
 
   useEffect(() => {
     if (!retry) return;
@@ -258,7 +263,7 @@ export function useChatEvents(id: string): ChatEvents {
   }, [last, loading]);
   useEffect(() => {
     if (loading || base === null) return;
-    return subscribe(path(id, base), (e) => {
+    return subscribe(hostPath(host, path(id, base)), (e) => {
       if (e.status >= 200 && e.status < 300 && typeof e.body === "object" && e.body !== null) {
         const page = e.body as ChatEventsPage;
         // 第一次讀取失敗 (推送的是從頭開始的)、中間有一段已刪除：重新從最新的往前讀
@@ -274,7 +279,7 @@ export function useChatEvents(id: string): ChatEvents {
       const msg = typeof e.body === "object" && e.body !== null && typeof (e.body as { error?: unknown }).error === "string" ? (e.body as { error: string }).error : "請求失敗";
       setError(msg);
     });
-  }, [id, base, loading, apply, fetchNew]);
+  }, [id, host, base, loading, apply, fetchNew]);
 
   const release = useCallback(() => {
     const r = run.current;

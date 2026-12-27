@@ -470,13 +470,14 @@ describe("noticeLines", () => {
       { kind: "thread", id, state: "idle" },
     ]);
     expect(noticeLines(`thread:${id}:approval`)).toEqual([{ kind: "thread", id, state: "approval" }]);
+    expect(noticeLines(`thread:vm/${id}:approval`)).toEqual([{ kind: "thread", id, host: "vm", state: "approval" }]);
     expect(WAKE_TEXT.approval).toBe("請求核准");
     // core 送出的每種狀態都認得
     const states = [...withoutTests(threadsRs).matchAll(/shown\(&[a-z]\.id, "([a-z]+)"\)/g)].map((m) => m[1]!);
     expect(states).toEqual(expect.arrayContaining(["approval", "failed"]));
     for (const s of states) expect(noticeLines(`thread:${id}:${s}`)[0], s).toMatchObject({ kind: "thread", state: s });
   });
-  it.each([`thread:${id}:closed`, `thread:${id.toUpperCase()}:review`, ` thread:${id}:review`, `thread:${id}:review x`, `thread:${id}x:review`, `thread:../x:review`])("格式不符時照原文：%s", (t) => {
+  it.each([`thread:${id}:closed`, `thread:${id.toUpperCase()}:review`, ` thread:${id}:review`, `thread:${id}:review x`, `thread:${id}x:review`, `thread:../x:review`, `thread:../${id}:review`, `thread:a/b/${id}:review`, `thread:VM/${id}:review`])("格式不符時照原文：%s", (t) => {
     expect(noticeLines(t)).toEqual([{ kind: "text", text: t }]);
   });
 });

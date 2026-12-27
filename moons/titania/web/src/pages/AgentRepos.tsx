@@ -1,7 +1,8 @@
 // Agent 頁的「負責的 Repository」：這個 Agent 登記的 repo (push 只能推這些)，可刪除登記 (docs/web/screens.md「Agent 頁」)。
 
+import { useHostApi } from "../lib/hosts";
 import { useMemo, useState } from "react";
-import { api } from "../api/client";
+
 import type { DashboardView, RepoEntry } from "../api/types";
 import { POLL } from "../components/OverviewContext";
 import { Confirm, Empty, InfoTip, InlineError, MessageBar, Txt, When } from "../components/ui";
@@ -14,6 +15,7 @@ const HELP =
   "Agent 只能 push 這裡列出的 repo，而且只能推到登記的專案。checkout、clone 後自動登記，最多 500 筆。\n刪除後不能再 push，檔案會留著；Agent 再次登記後恢復。";
 
 export function AgentRepos({ agent }: { agent: string }) {
+  const api = useHostApi();
   const { data, error, initial, reload } = useApi<DashboardView>("/api/dashboard?range=1h", POLL);
   const rows = useMemo(() => sortRepos(data?.repos ?? []).filter((r) => r.agent === agent), [data, agent]);
   const act = useAction();

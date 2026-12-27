@@ -100,7 +100,7 @@ test("系統：每個容器的狀態 (中文)、CPU (占全部 CPU) 與 RAM 長�
   await page.getByRole("option", { name: "500 行" }).click();
   await req;
   // Auto、Daemon 的 log 移到稽核紀錄；轉送移到 Environment
-  await expect(page.getByRole("toolbar", { name: "操作" }).getByRole("button")).toHaveText(["重新整理", "清單", "拓樸"]);
+  await expect(page.getByRole("toolbar", { name: "操作" }).getByRole("button")).toHaveText(["重新整理", "其他主機", "清單", "拓樸"]);
   await expect(page.getByRole("button", { name: /log/ })).toHaveCount(0);
   await expect(page.getByRole("region", { name: "轉送" })).toHaveCount(0);
   await done();

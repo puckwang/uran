@@ -329,7 +329,8 @@ flowchart LR
     - 大小寫完全相等、不重複；不認得的值拒絕
     - 開 `coordinate`、`tasks` 屬於放寬
 - `coordinates` (預設 空)：開了 `coordinate` 時它的 WebUI 對話可以指揮 (開 [Thread](web/threads.md)) 的其他 Agent
-    - 空為只有自己；`["*"]` 為全部 Agent；自己一律可以，不列
+    - 空為只有自己；`["*"]` 為這台的全部 Agent；自己一律可以，不列
+    - 其他主機的 Agent 寫成 `<主機>/<Agent>` 或 `<主機>/*`，見[遠端的 uran](hosts.md#指揮)
     - 最多 16 個，要已存在，不能是自己或重複；`*` 只能單獨一項
     - 沒開 `coordinate` 時沒有作用
     - 新增或改成 `*` 屬於放寬；Agent 刪除時自動移除，改名時跟著改
@@ -460,6 +461,20 @@ flowchart LR
     - `uran start` 移除已刪除的 Environment 留下的容器，有 session 時保留並警告
 - **重建**：每個 Environment 的容器各自判斷，仍有 session 時沿用舊容器
     - 沿用時掛載或 managed 設定不符就拒絕開新 session；排入的回合等重建後[自動開始](web/chats.md#回合)
+
+## `[hosts.<名稱>]`
+
+加入的[遠端 uran](hosts.md)，以 `uran host add`、`remove` 修改，2 秒內生效，不必 `uran start`。最多 16 台。私鑰在 `secrets/host-<名稱>`。
+
+- `destination`：`帳號@主機:port`，主機可以是區域網路或本機的位址，IPv6 寫成 `[::1]`
+- `host_key`：`類型 base64`，不同時不連線
+- `directs` (預設 空)：那台可以[指揮](hosts.md#指揮)、交接檔案與用在流程的本機 Agent，`["*"]` 為全部；以 `uran host direct` 修改，新增屬於放寬
+
+## `[host_access]`
+
+- `enabled`：讓其他電腦的 uran 連到這台，預設 `false`；`uran host allow` 開啟 (放寬)，`uran host allow --stop` 關閉並切斷現有的連線
+- `follows`：這台的設定[跟著](hosts.md#設定跟著)哪一台電腦 (key 的指紋)，預設沒有；`uran host allow --follow` 設定 (放寬)，不帶時停止
+- `names`：連進來的電腦 (key 的指紋) 在這台的名稱，以 `uran host allow --name` 設定；這台的 Agent 以 `<名稱>/<Agent>` 指揮它的 Agent
 
 ## `[ssh.<名稱>]`
 

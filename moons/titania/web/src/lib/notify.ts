@@ -1,9 +1,10 @@
 // 瀏覽器通知與分頁標題 `(N) uran`：待核准 (只寫筆數) 與 Agent 以 `notify_user` 發的 (可以不顯示內容)。兩種各自開關
 
+import { apiOn, hostKey, tagged, useHosts, useRemotes, type HostName, type OnHost } from "./hosts";
 import { useEffect, useRef, useState } from "react";
-import { api } from "../api/client";
+
 import type { NoticeView, Overview } from "../api/types";
-import { href, type Route } from "./router";
+import { href as localLink, type Route } from "./router";
 import { loadPref, prefStore, savePref } from "./prefs";
 import { noticeText, tunedSetting } from "./coreText";
 import { clean } from "./text";
@@ -125,7 +126,7 @@ function pollHidden(tick: () => void, shown: () => void): () => void {
 type AgentNotice = Pick<NoticeView, "id" | "created" | "agent" | "kind" | "text" | "chat" | "chat_title" | "untrusted">;
 
 /** 編號與時間一起記：資料庫由備份還原後編號會重複 */
-const noticeKey = (n: Pick<NoticeView, "id" | "created">) => `${n.id}@${n.created}`;
+const noticeKey = (n: OnHost<Pick<NoticeView, "id" | "created">>) => `${hostKey(n.host, n.id)}@${n.created}`;
 
 /** Agent 改完設定的通知 (「讓 Agent 修改」等你檢視、`tune_self`)：uran 寫的文字，跟著「核准通知」的開關 */
 const SETTINGS_KINDS: ReadonlySet<string> = new Set(["claude_review", "tuned"]);
@@ -142,31 +143,32 @@ export function freshNotices<T extends AgentNotice>(known: ReadonlySet<string> |
  * 通知的標題與內容。標題一律由 Agent 名稱開頭，看得出不是 uran 自己發的；
  * 關掉「顯示內容」或處理過不受信任的內容時，不含 Agent 寫的任何文字 (對話標題也是它寫的)
  */
-export function agentNotifyText(n: AgentNotice, showText: boolean): { title: string; body: string } {
-  const agent = `Agent ${clean(n.agent)}`;
+export function agentNotifyText(n: OnHost<AgentNotice>, showText: boolean): { title: string; body: string } {
+  const agent = `Agent ${clean(n.agent)}${n.host ? ` (${n.host})` : ""}`;
   if (!showText || n.untrusted) return { title: agent, body: "有一則通知，到 uran 看內容" };
   return { title: n.chat_title ? `${agent} · ${clean(n.chat_title)}` : agent, body: clean(n.text) };
 }
 
 /** 改完設定的通知的內容。`tuned` 不寫值：模型名稱只限字元與長度，Agent 可以拿來寫字；前後值在核准頁看 */
-export const settingsNotifyText = (n: Pick<NoticeView, "kind" | "agent" | "text">): string => clean(n.kind === "tuned" ? `Agent ${n.agent} 改了自己的${tunedSetting(n.text)}` : noticeText(n.text, n.kind));
+export const settingsNotifyText = (n: OnHost<Pick<NoticeView, "kind" | "agent" | "text">>): string => (n.host ? `${n.host}：` : "") + clean(n.kind === "tuned" ? `Agent ${n.agent} 改了自己的${tunedSetting(n.text)}` : noticeText(n.text, n.kind));
 
 /** 等你檢視的 Environment (`claude_review` 的通知)；其他為 null */
 const reviewEnv = (n: Pick<NoticeView, "kind" | "text">): string | null => (n.kind === "claude_review" ? (/^the Claude settings of environment ([a-z0-9][a-z0-9-]*) are/.exec(n.text)?.[1] ?? null) : null);
 
 /** 點了開啟的頁面：那段對話、大廳、要檢視的 Environment 或改了設定的 Agent；其他 (終端機的 session) 到核准頁的通知 */
-export function noticeTo(n: Pick<NoticeView, "kind" | "text" | "agent" | "chat">): string {
+export function noticeTo(n: OnHost<Pick<NoticeView, "kind" | "text" | "agent" | "chat">>, href: (route: Route) => string = localLink): string {
   const env = reviewEnv(n);
-  if (env !== null) return href({ page: "environment", name: env, section: "claude" });
-  if (n.kind === "lobby") return href({ page: "lobby" });
-  if (n.kind === "tuned") return href({ page: "agent", name: n.agent });
-  return n.chat ? href({ page: "chats", id: n.chat }) : "#/approvals";
+  const host = n.host;
+  if (env !== null) return href({ page: "environment", name: env, section: "claude", host });
+  if (n.kind === "lobby") return href({ page: "lobby", host });
+  if (n.kind === "tuned") return href({ page: "agent", name: n.agent, host });
+  return n.chat ? href({ page: "chats", id: n.chat, host }) : "#/approvals";
 }
 
 /** 正在看這則通知的頁面：不必再跳出 */
-export function watching(route: Route, n: Pick<NoticeView, "kind" | "text" | "chat">): boolean {
+export function watching(route: Route, n: OnHost<Pick<NoticeView, "kind" | "text" | "chat">>): boolean {
   const env = reviewEnv(n);
-  return env !== null ? route.page === "environment" && route.name === env : viewingChat(route, n.chat);
+  return env !== null ? route.page === "environment" && route.name === env && (route.host ?? null) === (n.host ?? null) : viewingChat(route, n.chat);
 }
 
 /** 正在看的對話 (右分割開啟的 Thread 也算) */
@@ -179,7 +181,7 @@ const CLAIMED_KEY = "uran.notify.agent.shown";
 const CLAIMED_MAX = 100;
 
 /** 這個瀏覽器的分頁中第一個處理這則通知的為 true (其他分頁不再發) */
-export function claimNotice(n: Pick<NoticeView, "id" | "created">): boolean {
+export function claimNotice(n: OnHost<Pick<NoticeView, "id" | "created">>): boolean {
   let seen: string[] = [];
   try {
     const v: unknown = JSON.parse(loadPref(CLAIMED_KEY) ?? "[]");
@@ -195,17 +197,22 @@ export function claimNotice(n: Pick<NoticeView, "id" | "created">): boolean {
 
 /** Agent 發的與改完設定的通知：前景由即時更新、隱藏時每分鐘讀一次；正在看那一頁時不發 */
 export function useAgentNotices(route: Route) {
+  const hosts = useHosts();
   const [agent] = useNotifyPref("agent");
   const [approvals] = useNotifyPref("approvals");
   const on = agent === "on" || approvals === "on";
   const list = useApi<NoticeView[]>(on ? "/api/notices" : null, { poll: true }).data;
+  const remotes = useRemotes<NoticeView[]>(on ? "/api/notices" : null);
   const at = useRef(route);
   at.current = route;
-  const known = useRef<Set<string> | null>(null);
+  // 各台分開：後來才連上的，第一次讀到的也不補發
+  const known = useRef(new Map<string, Set<string>>());
   const waiting = useRef(new Set<number>());
-  const observe = useRef((rows: readonly NoticeView[]) => {
-    const fresh = freshNotices(known.current, rows);
-    known.current = new Set([...(known.current ?? []), ...rows.map(noticeKey)]);
+  const observe = useRef((data: readonly NoticeView[], host: HostName = null) => {
+    const rows = tagged(host, data);
+    const before = known.current.get(host ?? "") ?? null;
+    const fresh = freshNotices(before, rows);
+    known.current.set(host ?? "", new Set([...(before ?? []), ...rows.map(noticeKey)]));
     for (const n of fresh) {
       if (document.visibilityState === "visible" && document.hasFocus() && watching(at.current, n)) {
         // 正在看：先記下，其他分頁也不發
@@ -217,7 +224,7 @@ export function useAgentNotices(route: Route) {
         const by = noticeSwitch(n.kind);
         if (by === null || PREFS[by].get() !== "on" || !canNotify() || !claimNotice(n)) return;
         const { title, body } = by === "agent" ? agentNotifyText(n, textPref.get() === "on") : { title: BASE_TITLE, body: settingsNotifyText(n) };
-        notify(body, title, `uran-agent-${n.id}`, noticeTo(n));
+        notify(body, title, `uran-agent-${hostKey(n.host, n.id)}`, noticeTo(n));
       }, watchWaitMs());
       waiting.current.add(timer);
     }
@@ -227,7 +234,7 @@ export function useAgentNotices(route: Route) {
     const reset = () => {
       for (const t of waiting.current) window.clearTimeout(t);
       waiting.current.clear();
-      known.current = null;
+      known.current.clear();
     };
     signedOutResets.add(reset);
     return () => {
@@ -236,55 +243,76 @@ export function useAgentNotices(route: Route) {
     };
   }, []);
   useEffect(() => {
-    if (!on) known.current = null;
+    if (!on) known.current.clear();
     else if (list !== null) observe.current(list);
   }, [on, list]);
   useEffect(() => {
+    for (const r of remotes) if (r.data !== null) observe.current(r.data, r.host);
+  }, [remotes]);
+  useEffect(() => {
     if (!on) return;
     const tick = () => {
-      api<NoticeView[]>("/api/notices", { poll: true })
-        .then((rows) => observe.current(rows))
-        .catch(() => {});
+      for (const host of [null, ...hosts.map((h) => h.name)])
+        apiOn(host)<NoticeView[]>("/api/notices", { poll: true })
+          .then((rows) => observe.current(rows, host))
+          .catch(() => {});
     };
     return pollHidden(tick, () => {});
-  }, [on]);
+  }, [on, hosts]);
 }
 
 /**
  * 標題與通知 (筆數增加時才通知)。
  * 分頁隱藏時即時更新的串流關閉：開著通知時改以背景請求 (`X-Uran-Poll`，不延長 session) 每分鐘讀一次待核准數。
  */
-/** `waiting`：等你回答的權限詢問數，只加進分頁標題的數字 (通知只看待核准) */
-export function usePendingAlerts(pending: number | null, page = "", waiting = 0) {
+/**
+ * `pending`：這台電腦與各主機 (名稱) 的待核准數，還沒讀到的為 null；
+ * `waiting`：等你回答的權限詢問數，只加進分頁標題的數字 (通知只看待核准)
+ */
+export function usePendingAlerts(pending: ReadonlyMap<string, number | null>, page = "", waiting = 0) {
   const [pref] = useNotifyPref("approvals");
-  const last = useRef<number | null>(null);
+  // 各台分開記：後來才連上的主機不算增加
+  const last = useRef(new Map<string, number>());
   const shown = useRef<number | null>(null);
   // 分頁隱藏時背景讀到的待核准數 (回到前景後改用即時更新的)
-  const [polled, setPolled] = useState<number | null>(null);
-  const count = polled ?? pending;
-  const observe = useRef((n: number, on: boolean) => {
-    const before = last.current;
-    last.current = n;
-    if (on && shouldNotify(before, n) && canNotify()) notify(notifyText(n));
+  const [polled, setPolled] = useState<ReadonlyMap<string, number>>(new Map());
+  const names = [...pending.keys()].join("\n");
+  const now = [...pending].map(([k, n]) => polled.get(k) ?? n);
+  const count = now.every((n) => n === null) ? null : sum(now);
+  const observe = useRef((seen: ReadonlyMap<string, number | null>, on: boolean) => {
+    let more = false;
+    for (const [k, n] of seen) {
+      if (n === null) continue;
+      more ||= shouldNotify(last.current.get(k) ?? null, n);
+      last.current.set(k, n);
+    }
+    if (on && more && canNotify()) notify(notifyText(sum([...last.current.values()])));
   });
   useEffect(() => {
     if (count !== null) shown.current = count;
     if (shown.current !== null) document.title = titleFor(shown.current + waiting, page);
   }, [count, page, waiting]);
+  const key = JSON.stringify([...pending]);
   useEffect(() => {
-    if (pending !== null) observe.current(pending, pref === "on");
-  }, [pending, pref]);
+    // 移除的主機不再算
+    for (const k of last.current.keys()) if (!pending.has(k)) last.current.delete(k);
+    observe.current(pending, pref === "on");
+  }, [key, pref]);
   useEffect(() => {
     if (pref !== "on" || typeof document === "undefined") return;
     const tick = () => {
-      api<Overview>("/api/overview", { poll: true })
-        .then((o) => {
-          observe.current(o.status.approvals_pending, true);
-          if (document.visibilityState === "hidden") setPolled(o.status.approvals_pending);
-        })
-        .catch(() => {});
+      for (const k of names.split("\n"))
+        apiOn(k === "" ? null : k)<Overview>("/api/overview", { poll: true })
+          .then((o) => {
+            const n = o.status.approvals_pending;
+            observe.current(new Map([[k, n]]), true);
+            if (document.visibilityState === "hidden") setPolled((p) => new Map(p).set(k, n));
+          })
+          .catch(() => {});
     };
-    return pollHidden(tick, () => setPolled(null));
-  }, [pref]);
+    return pollHidden(tick, () => setPolled(new Map()));
+  }, [pref, names]);
   useEffect(() => () => void (document.title = BASE_TITLE), []);
 }
+
+const sum = (list: readonly (number | null)[]): number => list.reduce<number>((a, n) => a + (n ?? 0), 0);

@@ -431,6 +431,7 @@ export interface Responses {
   "POST /api/system/update-claude": Record<string, never>;
   "POST /api/system/restart": Record<string, never>;
   "GET /api/system/restart/status": RestartView;
+  "POST /api/follow/drop": Record<string, never>;
   "POST /api/tasks/mr": Created;
   "POST /api/tasks/transfer": Record<string, never>;
   "POST /api/tasks/answer": { task: number };
@@ -449,6 +450,7 @@ export interface Responses {
   "POST /api/forwards/start": Record<string, never>;
   "POST /api/forwards/db": Record<string, never>;
   "POST /api/forwards/stop": Record<string, never>;
+  "POST /api/hosts/port": null;
   "GET /api/audit/summary": AuditSummary;
   "GET /api/audit/records": RecordPage;
   "GET /api/audit/host": AuditPage;
@@ -535,8 +537,50 @@ export interface SystemApplied {
   failed?: { environment: string; reason: string }[];
 }
 
+/** GET /api/hosts：加入的主機 (docs/hosts.md) */
+export interface HostView {
+  name: string;
+  /** `帳號@主機:port` */
+  destination: string;
+  /** version：兩邊的 uran 版本不同，不能連 */
+  state: "connecting" | "connected" | "failed" | "version";
+  /** 那一台的 uran 版本 */
+  uran?: string;
+  /** 連不上的原因 */
+  why?: string;
+  /** 它的設定跟著這台電腦 (那一台以 `uran host allow --follow` 允許) */
+  follow?: FollowView;
+}
+
+/** 設定跟著這台電腦的主機目前的狀況 */
+export interface FollowView {
+  /** 目前的設定已經寫進那一台 */
+  done: boolean;
+  /** 寫不進去的原因 (會再試) */
+  problem?: string;
+  /** 還要等重啟才生效 */
+  restart: boolean;
+  /** 還沒做完的 (原因) */
+  waiting?: string[];
+  /** 那一台還沒有值的 Secret 與金鑰 */
+  missing?: { kind: "env_secret" | "registry" | "ssh"; environment?: string; name: string }[];
+  /** 那一台另外允許的 */
+  extras?: FollowExtra[];
+  /** 只在那一台的 Agent、Environment */
+  kept?: string[];
+}
+
+/** POST /api/follow/drop (在那一台執行)；沒有 environment 為全域的清單 */
+export interface FollowExtra {
+  environment?: string;
+  kind: "domain" | "npm" | "nuget" | "pypi" | "forward" | "component";
+  value: string;
+}
+
 /** GET /api/system/restart/status：套用設定，必要時重啟 core daemon */
 export interface RestartView {
+  /** 這台的設定跟著哪一台電腦 (沒有取名為空字串) */
+  follows?: string;
   /** 有設定或新版的 uran 還沒套用 */
   needed: boolean;
   /** uran 已換成新版，執行中的還是舊版 */
@@ -1041,6 +1085,10 @@ export interface ForwardView {
   db?: boolean;
   /** 還沒開始時，最近一次失敗的原因 */
   error?: string | null;
+  /** 其他主機的轉送：在這台電腦的 port */
+  local_port?: number;
+  /** 其他主機的轉送：在這台電腦開不了的原因 */
+  local_error?: string;
   /** HTTPS 名稱：網址是 `https://<名稱>.localhost:<port>` (`port` 為 `web.dev_port`) */
   https?: string | null;
 }
@@ -1425,8 +1473,12 @@ export interface ChatView {
   report?: ChatReport | null;
   /** 這段對話開過的 Thread 數 (含已封存的) */
   threads?: number;
-  /** 流程的步驟：哪次執行、從哪段對話開始 (只有事件頁帶上) */
-  flow?: { run: number; chat?: string | null } | null;
+  /** 流程的步驟：哪次執行、從哪段對話開始，與執行在哪台主機 (`.` 為連進來的電腦，同一台時沒有)；只有事件頁帶上 */
+  flow?: { run: number; chat?: string | null; host?: string } | null;
+  /** 這段主對話在哪些主機開過 Thread：加入的主機的名稱，`.` 為連進來的電腦 (只有事件頁帶上) */
+  thread_hosts?: string[];
+  /** 主對話在另一台主機的 Thread：主對話的 Agent (`<主機>/<Agent>`) 與加入的主機的名稱 (連進來的電腦為 null)；只有事件頁帶上 */
+  main?: { agent: string; host?: string | null } | null;
   /** 回合進行中排入的訊息 (Agent 做完目前這一步就收到，來不及的成為下一個回合；只有事件頁帶上) */
   queued?: QueuedView[];
   /** agent 以 Task 工具列出的計畫 (文字是 agent 寫的，core 已遮蔽、截斷，只以純文字顯示) */
@@ -1671,11 +1723,12 @@ export interface DiffView {
 
 /** `GET /api/chats`：最近有活動的在前，最多 200 段 */
 export interface ChatList {
-  chats: ChatView[];
+  /** `host`：合在一起時所在的主機 (lib/hosts) */
+  chats: (ChatView & { host?: string })[];
   /** 還有更舊的對話沒有列出 */
   truncated: boolean;
   /** 還沒結束的流程 */
-  runs?: FlowRun[];
+  runs?: (FlowRun & { host?: string })[];
 }
 
 export interface ChatStarted {
@@ -1692,6 +1745,7 @@ export type PublicRedirect = "deny" | "next";
 export interface FlowNode {
   id: string;
   name: string;
+  /** 這台的 `<Agent>`，或其他主機的 `<主機>/<Agent>` */
   agents: string[];
   text: string;
   outcomes: string[];
@@ -1777,6 +1831,10 @@ export interface FlowSeat {
   /** 結果太多，較舊的不帶內容 */
   cut: boolean;
   error: string | null;
+  /** 對話在哪台主機 (同 `ChatView.flow`)；同一台時沒有 */
+  host?: string;
+  /** 在其他主機，現在連不上 */
+  off?: boolean;
 }
 export interface FlowStep {
   node: string;

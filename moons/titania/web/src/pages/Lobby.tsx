@@ -1,8 +1,8 @@
 // 對話大廳 (#/lobby，docs/web/lobby.md)：以 @ 指定 Agent 發話。你的一則訊息是一個話題，回覆排在它下面；
 // 只顯示結論、進度與要你回答的事，完整的過程在右分割打開。
 
+import { hostKey, useHost, useHostApi, useHref, useGo, type HostName } from "../lib/hosts";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { api } from "../api/client";
 import type { AgentView, LobbyMessage, LobbySeat, LobbyTopic, LobbyTopics, PermitGrant } from "../api/types";
 import { AgentAvatar } from "../components/AgentAvatar";
 import { errText, useMounted } from "../components/ChatDialogs";
@@ -14,7 +14,7 @@ import { useTextMenu } from "../components/SlashMenu";
 import { Splitter } from "../components/Splitter";
 import { Btn, Confirm, CopyButton, Dot, InlineError, MessageBar, SearchBox, Txt, When } from "../components/ui";
 import { announce } from "../lib/announce";
-import { APPROVAL_QUERY, go, href } from "../lib/router";
+import { APPROVAL_QUERY } from "../lib/router";
 import { chatDraft, markSending, setChatDraft, useChatDraft } from "../lib/chatDrafts";
 import { checkChatText } from "../lib/chat";
 import { closeConfirmations, useConfirmPanel } from "../lib/confirmations";
@@ -31,15 +31,19 @@ import { nfc } from "../lib/validate";
 import { useNarrow, useTight } from "../lib/viewport";
 import { ChatPane, chatRoom, GRANT_DONE, PermitGroup, SPLIT_MIN } from "./Chats";
 
-/** 新話題的草稿；回覆為 `lobby <話題 id>`。選過的 Agent 記在同名加 ` to` */
+/** 新話題的草稿；回覆為 `lobby <話題 id>`，其他主機的前面加上主機。選過的 Agent 記在同名加 ` to` */
 const NEW_TOPIC = "lobby";
-const draftKey = (topic: number | null): string => (topic === null ? NEW_TOPIC : `${NEW_TOPIC} ${topic}`);
+const draftKey = (host: HostName, topic: number | null): string => hostKey(host, topic === null ? NEW_TOPIC : `${NEW_TOPIC} ${topic}`);
 const picksOf = (raw: string): string[] => (raw === "" ? [] : raw.split("\n"));
 
 export function Lobby({ closed, side }: { closed: boolean; side: string | null }) {
+  const api = useHostApi();
+  const go = useGo();
+  const href = useHref();
   const list = useApi<LobbyTopics>(`/api/lobby?status=${closed ? "closed" : "open"}`, { ...POLL, keep: true, keepKey: String(closed) });
   const agents = useApi<AgentView[]>("/api/agents", POLL).data;
   const act = useAction();
+  const newKey = draftKey(useHost(), null);
   const [q, setQ] = useState("");
   useTick(TICK_MS);
   const now = Date.now();
@@ -143,7 +147,7 @@ export function Lobby({ closed, side }: { closed: boolean; side: string | null }
                   post={post}
                   onSent={list.reload}
                   onQuote={(m) => {
-                    setChatDraft(NEW_TOPIC, quote(m, chatDraft(NEW_TOPIC)));
+                    setChatDraft(newKey, quote(m, chatDraft(newKey)));
                     if (closed) go({ page: "lobby" });
                     else document.querySelector<HTMLElement>(".lb-s textarea")?.focus();
                   }}
@@ -314,6 +318,7 @@ function Reply({ m, now, process, onQuote }: { m: LobbyMessage; now: number; pro
 
 /** 還沒做完的：狀態、進度、等你回答的詢問、失敗的原因 */
 function Seat({ s, busy, process, post, onRetry }: { s: LobbySeat; busy: boolean; process: string; post: (path: string, body: unknown, done?: string) => Promise<boolean>; onRetry: () => void }) {
+  const href = useHref();
   const l = seatLabel(s);
   const plan = seatPlan(s);
   const permits = s.permits ?? [];
@@ -356,7 +361,7 @@ function Seat({ s, busy, process, post, onRetry }: { s: LobbySeat; busy: boolean
 
 /** 話題下的回覆：平時只是一行，點了才打開輸入框 */
 function ReplyBox({ t, agents, onSent }: { t: LobbyTopic; agents: AgentView[] | null; onSent: () => void }) {
-  const [text] = useChatDraft(draftKey(t.id));
+  const [text] = useChatDraft(draftKey(useHost(), t.id));
   const [open, setOpen] = useState(false);
   const only = onlyAgent(t);
   if (!open && text === "")
@@ -377,7 +382,8 @@ function ReplyBox({ t, agents, onSent }: { t: LobbyTopic; agents: AgentView[] | 
 type Target = { key: string; agent: AgentView | null };
 
 function Say({ topic, fallback, agents, label, placeholder, autoFocus = false, onSent }: { topic: number | null; fallback: string | null; agents: AgentView[] | null; label: string; placeholder: string; autoFocus?: boolean; onSent: () => void }) {
-  const key = draftKey(topic);
+  const api = useHostApi();
+  const key = draftKey(useHost(), topic);
   const [text, setText] = useChatDraft(key);
   const [raw, setRaw] = useChatDraft(`${key} to`);
   const [caret, setCaret] = useState(text.length);

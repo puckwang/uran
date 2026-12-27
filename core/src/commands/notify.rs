@@ -145,7 +145,12 @@ mod tests {
 
     impl Fx {
         fn from(&self, agent: &str, session: &str, source: Option<&str>, args: Value) -> Result<Value> {
-            let from = Origin { agent, session, source };
+            let from = Origin {
+                agent,
+                session,
+                source,
+                host: None,
+            };
             notify_user(&self.store, &self.home, &self.cfg, &from, Ok(DEFAULT_ENV.into()), args)
         }
 

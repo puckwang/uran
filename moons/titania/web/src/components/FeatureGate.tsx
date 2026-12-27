@@ -1,10 +1,10 @@
 // 可開關的功能：全站共用的狀態，與關著的頁面 (docs/configuration.md「功能」)。
 
-import { useEffect, useMemo, type ReactNode } from "react";
-import { api } from "../api/client";
+import { apiOn, useHostApi, useHosts, useHref } from "../lib/hosts";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { ConfigView, FlowList } from "../api/types";
-import { Features, featureState, PAGE_FEATURE, useFeatures } from "../lib/features";
-import { href, type Page } from "../lib/router";
+import { Features, featureState, PAGE_FEATURE, useFeatures, type Feature, type FeatureState } from "../lib/features";
+import { type Page } from "../lib/router";
 import { clean } from "../lib/text";
 import { useAction, useApi, useReloadOn } from "../lib/useApi";
 import { POLL } from "./OverviewContext";
@@ -30,8 +30,33 @@ export function FeaturesProvider({ at, children }: { at: string; children: React
   return <Features.Provider value={state}>{children}</Features.Provider>;
 }
 
+/** 這台電腦關著、其他主機開著的功能在哪一台：選單照樣列出那一頁。每次連上時讀一次 */
+export function useFarFeature(): (f: Feature) => string | null {
+  const up = useHosts()
+    .filter((h) => h.state === "connected")
+    .map((h) => h.name)
+    .join("\n");
+  const [states, setStates] = useState<ReadonlyMap<string, FeatureState>>(new Map());
+  useEffect(() => {
+    let gone = false;
+    setStates(new Map());
+    for (const host of up === "" ? [] : up.split("\n")) {
+      // 讀不到時當作關著：只影響選單
+      apiOn(host)<ConfigView>("/api/settings/config").then(
+        (c) => gone || setStates((s) => new Map(s).set(host, featureState(c.entries))),
+        () => undefined,
+      );
+    }
+    return () => {
+      gone = true;
+    };
+  }, [up]);
+  return (f) => [...states].find(([, s]) => s.on(f))?.[0] ?? null;
+}
+
 /** 功能關著時 (直接開網址、舊書籤)：說明與開啟的連結，取代頁面 */
 export function FeatureGate({ page, title, children }: { page: Page; title: string; children: ReactNode }) {
+  const href = useHref();
   const features = useFeatures();
   const f = PAGE_FEATURE[page];
   if (f === undefined || features.on(f)) return children;
@@ -54,6 +79,7 @@ export function FeatureGate({ page, title, children }: { page: Page; title: stri
 
 /** 流程關著：還沒結束的執行停在目前的步驟，只能停止 */
 function OpenRuns() {
+  const api = useHostApi();
   const { data, reload } = useApi<FlowList>("/api/flows", POLL);
   const act = useAction();
   const runs = (data?.runs ?? []).filter((r) => r.status !== "done" && r.status !== "stopped");

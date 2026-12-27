@@ -153,6 +153,16 @@ impl PermanentForward {
     }
 }
 
+/// [`PermanentForward::parse`] 的寫法
+impl std::fmt::Display for PermanentForward {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Port(p) => write!(f, "{p}"),
+            Self::Https(h) => write!(f, "{}={}", h.host, h.port),
+        }
+    }
+}
+
 #[cfg(test)]
 impl PartialEq<u16> for PermanentForward {
     fn eq(&self, port: &u16) -> bool {
@@ -567,6 +577,12 @@ pub const MAX_THREAD_DEPTH: u8 = uran_web_proto::agents::MAX_THREAD_DEPTH;
 pub const EFFORTS: &[&str] = uran_web_proto::agents::EFFORTS;
 /// `coordinates` 的「全部 Agent」
 pub const COORDINATE_ALL: &str = uran_web_proto::agents::COORDINATE_ALL;
+pub use uran_web_proto::agents::host_agent;
+
+/// `hosts.<名稱>.directs`：`["*"]`，或不重複的 Agent 名稱
+pub fn directs_ok(v: &[String]) -> bool {
+    v.iter().all(|n| host_agent(n).is_none()) && uran_web_proto::agents::coordinates_ok(v)
+}
 
 impl AgentEntry {
     /// 開了這個工作模式 (位元組完全相等)
@@ -584,23 +600,24 @@ impl AgentEntry {
         self.has_mode(MODE_TASKS)
     }
 
-    /// 名為 `me` 的這個 Agent 的主對話可以指揮 `to`：開了指揮，且 `to` 是自己、在 `coordinates` 內或 `coordinates` 為 `["*"]`。
+    /// 名為 `me` 的這個 Agent 的主對話可以指揮 `to`：開了指揮，且 `to` 是自己、在 `coordinates` 內，或 `coordinates` 含 `*` (只代表這台電腦的)。
     /// `to` 是否存在由呼叫端確認
     pub fn may_coordinate(&self, me: &str, to: &str) -> bool {
         self.coordinates_on()
             && (to == me
                 || self.coordinates.iter().any(|c| c == to)
-                || (self.coordinates.len() == 1 && self.coordinates[0] == COORDINATE_ALL))
+                || (names_all(&self.coordinates) && host_agent(to).is_none()))
     }
 
     /// 名為 `me` 的這個 Agent 可以把檔案交給 `to` (`to` 是否存在由呼叫端確認)
     pub fn may_hand_to(&self, me: &str, to: &str) -> bool {
-        to != me && (names_all(&self.handoff_to) || self.handoff_to.iter().any(|n| n == to))
+        to != me
+            && (self.handoff_to.iter().any(|n| n == to) || (names_all(&self.handoff_to) && host_agent(to).is_none()))
     }
 
     /// 改成 `next` 是否多了可以交接的對象 (放寬)
     pub fn handoff_loosens(&self, next: &AgentEntry) -> bool {
-        !names_all(&self.handoff_to) && next.handoff_to.iter().any(|n| !self.handoff_to.contains(n))
+        names_added(&self.handoff_to, &next.handoff_to)
     }
 
     /// 改成 `next` 是否多了可以使用的 MCP Server (放寬)
@@ -640,9 +657,8 @@ impl AgentEntry {
     /// 改成 `next` 是否放寬 (稽核的 `loosening`)：開了新的模式、多了可指揮的 Agent 或改成 `*`、Thread 層數變大、
     /// 指揮的細項變寬 ([`Conduct::loosens`])
     pub fn modes_loosen(&self, next: &AgentEntry) -> bool {
-        let all = |a: &AgentEntry| a.coordinates.len() == 1 && a.coordinates[0] == COORDINATE_ALL;
         next.modes.iter().any(|m| !self.modes.contains(m))
-            || (!all(self) && next.coordinates.iter().any(|c| !self.coordinates.contains(c)))
+            || names_added(&self.coordinates, &next.coordinates)
             || next.thread_depth > self.thread_depth
             || self.conduct.loosens(&next.conduct)
     }
@@ -904,22 +920,30 @@ pub fn check(environments: &BTreeMap<String, EnvironmentConfig>, agents: &BTreeM
     Ok(())
 }
 
-/// 名稱清單是「全部 Agent」
+/// 名稱清單含這台電腦的全部 Agent
 fn names_all(v: &[String]) -> bool {
-    matches!(v, [n] if n == COORDINATE_ALL)
+    v.iter().any(|n| n == COORDINATE_ALL)
 }
 
-/// `coordinates`、`handoff_to`：`["*"]`，或最多 [`MAX_COORDINATES`] 個設定內的其他 Agent，不重複
+/// `next` 比 `old` 多了 Agent (放寬)
+fn names_added(old: &[String], next: &[String]) -> bool {
+    next.iter()
+        .any(|n| !old.contains(n) && (host_agent(n).is_some() || !names_all(old)))
+}
+
+/// `coordinates`、`handoff_to`：最多 [`MAX_COORDINATES`] 個，不重複。這台電腦的是 `*` 或設定內的其他 Agent；
+/// 其他主機的是 `<主機>/<Agent>` (主機在不在設定內由 [`crate::hosts::check`] 檢查)
 fn check_names(agents: &BTreeMap<String, AgentEntry>, name: &str, field: &str, list: &[String]) -> Result<()> {
     let bad = |why: String| Err(Error::new(format!("agents.{name}.{field}: {why}")));
     if list.len() > MAX_COORDINATES {
         return bad(format!("at most {MAX_COORDINATES} agents"));
     }
-    for (i, n) in list.iter().enumerate().filter(|_| !names_all(list)) {
-        if n == COORDINATE_ALL {
-            return bad("\"*\" must be the only entry".into());
+    for (i, n) in list.iter().enumerate() {
+        let there = host_agent(n).is_some();
+        if !there && n != COORDINATE_ALL && names_all(list) {
+            return bad("\"*\" already stands for every agent here".into());
         }
-        if !agents.contains_key(n) {
+        if !there && n != COORDINATE_ALL && !agents.contains_key(n) {
             return bad(format!("no agent {n:?}"));
         }
         if n == name || list[..i].contains(n) {

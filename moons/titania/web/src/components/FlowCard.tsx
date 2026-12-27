@@ -1,16 +1,18 @@
 // 對話中的流程進度卡 (docs/web/flows.md)：每一步一行，點了看那一步的對話；等你確認、失敗時直接在卡上處理。
 
+import { isFar } from "../lib/coordinate";
+import { useHostApi, useHref, HostTag } from "../lib/hosts";
 import { useEffect, useState } from "react";
-import { api } from "../api/client";
+
 import type { FlowNode, FlowRunDetail, FlowStep } from "../api/types";
 import { errorText } from "../lib/coreText";
 import { useFeatures } from "../lib/features";
 import { cardNodes, human, lastResult, lastStep, outcomeText, runState, stepState, summary, waiting } from "../lib/flows";
-import { href } from "../lib/router";
+
 import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
-import { AgentAvatar } from "./AgentAvatar";
-import { Decide, Jump, type RunAct } from "./FlowPanel";
+import { AgentAvatar, AgentName } from "./AgentAvatar";
+import { Decide, Jump, type RunAct, useSeatLink } from "./FlowPanel";
 import { Icon } from "./Icon";
 import { BadText, Btn, Dot, Txt } from "./ui";
 
@@ -19,7 +21,9 @@ const OVER = ["done", "stopped"];
 const ICON: Record<string, string> = { done: "completed", run: "in_progress", wait: "need", limit: "need", failed: "bad" };
 
 /** `open`：步驟的對話開在哪裡 (右分割，或整頁) */
-export function FlowCard({ id, name, open }: { id: number; name: string; open: (chat: string) => string }) {
+export function FlowCard({ id, name, open }: { id: number; name: string; open: (chat: { id: string; host?: string }) => string }) {
+  const api = useHostApi();
+  const href = useHref();
   // 結束的不訂閱：一段對話可以有很多張卡，伺服器能同時訂閱的數量有限
   const [going, setGoing] = useState(false);
   const { data, error, reload } = useApi<FlowRunDetail>(`/api/flows/run?id=${id}`, { poll: going });
@@ -114,14 +118,15 @@ export function FlowCard({ id, name, open }: { id: number; name: string; open: (
   );
 }
 
-function Row({ node, step, open }: { node: FlowNode; step: FlowStep | undefined; open: (chat: string) => string }) {
-  const seats = step && step.seats.length > 0 ? step.seats : node.agents.map((agent) => ({ agent, chat: null, chat_state: null }));
+function Row({ node, step, open }: { node: FlowNode; step: FlowStep | undefined; open: (chat: { id: string; host?: string }) => string }) {
+  const seats = step && step.seats.length > 0 ? step.seats : node.agents.map((agent) => ({ agent, chat: null, chat_state: null, host: undefined }));
   const state = step ? stepState(step) : null;
   const asks = seats.filter((s) => s.chat_state === "waiting" && step?.state === "run");
   const label = step === undefined ? "還沒開始" : state!.label;
   const text = step === undefined ? "" : step.outcome !== null ? outcomeText(node, step.outcome) : "";
   const about = step ? summary(step) : "";
-  const to = asks[0]?.chat ?? (seats.length === 1 ? seats[0]!.chat : null);
+  const link = useSeatLink(open);
+  const to = asks.length > 0 ? link(asks[0]!) : seats.length === 1 ? link(seats[0]!) : null;
   const inner = (
     <>
       <span className={`plan-s ${ICON[step?.state ?? ""] ?? ""}`}>
@@ -132,18 +137,19 @@ function Row({ node, step, open }: { node: FlowNode; step: FlowStep | undefined;
       </span>
       {seats.length === 1 && <AgentAvatar name={seats[0]!.agent} size="sm" />}
       <strong className={step ? undefined : "dim"}>{clean(step?.name ?? node.name)}</strong>
+      {seats.length === 1 && isFar(seats[0]!.agent) && <HostTag host={seats[0]!.agent.split("/", 1)[0]} always />}
       <span className="fc-sum">
         {text !== "" && <span>{clean(text)}</span>}
         {about !== "" && <Txt value={about} />}
       </span>
-      {asks.length > 0 && <Dot tone="warn">等你回答</Dot>}
+      {step?.state === "run" && state!.tone === "warn" && <Dot tone="warn">{state!.label}</Dot>}
       {step && step.nth > 1 && <span className="fc-n">第 {step.nth} 次</span>}
     </>
   );
   return (
     <li>
       {to !== null ? (
-        <a className="fc-s" href={open(to)}>
+        <a className="fc-s" href={to}>
           {inner}
         </a>
       ) : (
@@ -154,12 +160,12 @@ function Row({ node, step, open }: { node: FlowNode; step: FlowStep | undefined;
           {seats.map((s) => {
             const who = (
               <>
-                <AgentAvatar name={s.agent} size="sm" />
-                {clean(s.agent)}
+                <AgentName name={s.agent} />
               </>
             );
-            return s.chat !== null ? (
-              <a key={s.agent} href={open(s.chat)}>
+            const to = link(s);
+            return to !== null ? (
+              <a key={s.agent} href={to}>
                 {who}
               </a>
             ) : (

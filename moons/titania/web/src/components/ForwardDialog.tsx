@@ -6,6 +6,7 @@ import type { ConfigView, ForwardStart, ListeningPort } from "../api/types";
 import { errorText, isHostPortError, isHttpsNameError } from "../lib/coreText";
 import { endAt } from "../lib/format";
 import { FORWARD_MAX, forwardUrl, httpsUrl } from "../lib/forwards";
+import { useHost } from "../lib/hosts";
 import { useTick } from "../lib/stamp";
 import { clean } from "../lib/text";
 import { useApi } from "../lib/useApi";
@@ -33,6 +34,7 @@ export function ForwardDialog({
   /** 丟出錯誤時顯示在欄位下方，成功才關閉 */
   onSubmit: (body: ForwardStart, url: string) => Promise<void>;
 }) {
+  const where = useHost();
   const [https, setHttps] = useState(false);
   const [name, setName] = useState(initialName);
   const [minutes, setMinutes] = useState("30");
@@ -45,8 +47,10 @@ export function ForwardDialog({
   const minutesOk = checkMinutes(minutes, FORWARD_MAX) === null;
   /** 確認後開啟的網址；欄位還不合格時為 null */
   const url = https ? (checkHttpsName(name) ? null : httpsUrl(name, typeof devPort === "number" ? devPort : null)) : checkHostPort(host) ? null : forwardUrl(Number(host));
+  // 其他主機的 http 轉送：這台電腦另開的 port 可能不同，開始後才知道
+  const there = where !== null && !https ? `${where} 與這台電腦的 127.0.0.1` : null;
   const facts: Fact[] = [
-    ["轉送", `${clean(port.environment)} 的 port ${port.port} → ${url ?? "主機"}`],
+    ["轉送", `${clean(port.environment)} 的 port ${port.port} → ${there ?? url ?? "主機"}`],
     ["網頁可以", "連到任何網站、讀取本機 localhost 的其他服務"],
     ["期間", permanent ? "寫進設定，直到你停止" : "到期後自動停止"],
     ["建議", "只開啟你信任的內容，用完就停止"],

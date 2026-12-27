@@ -140,6 +140,9 @@
 - `uran network list|allow <網域>|remove <網域>|pause <網域>|resume <網域>`：網站白名單
     - [說明](policy.md#uran-networkuran-package)
     - `<網域>` 可為 `<主機>:<port>`：[說明](policy.md#hostport)
+- `uran host list|add <名稱> <帳號@主機[:port]> [--fingerprint <指紋>]|remove <名稱>`：加入[遠端的 uran](../hosts.md)
+    - `allow <公鑰> [--name <名稱>] [--follow]|allow --stop`：在遠端執行，讓其他電腦的 uran 連到這台；`--follow` 讓這台的設定[跟著](../hosts.md#設定跟著)那台，不帶時停止跟著
+    - `direct <名稱> --agent <Agent>|--all|--stop`：讓那台的主對話與流程使用這台的 Agent，預設不行
 - `uran ssh list|add <名稱> --to <帳號@主機[:port]> --key <檔> --known-hosts <檔> [--env 名稱] --yes|remove <名稱>`：讓 agent 以 SSH 登入指定的主機；`list` 也列出公鑰
     - [說明](ssh.md)
 - `uran package list|allow <npm|nuget|pypi> <名稱>|remove …`：套件白名單

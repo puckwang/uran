@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use uran_web_proto::Username;
 use uran_web_proto::chats::ChatFlow;
 use uran_web_proto::flows::{
-    FlowAct, FlowBrief, FlowById, FlowDef, FlowDo, FlowList, FlowRestore, FlowSave, FlowStart, FlowVersion, FlowView,
-    Label, MAX_TEXT, RunDetail, RunView, SeatView, StepView,
+    Doer, FlowAct, FlowBrief, FlowById, FlowDef, FlowDo, FlowList, FlowRestore, FlowSave, FlowStart, FlowVersion,
+    FlowView, Label, MAX_TEXT, RunDetail, RunView, SeatView, StepView,
 };
 
 use super::chat::{self, Spec};
@@ -19,15 +19,17 @@ use super::envs::{refuse_approved, still_approved};
 use super::schedules::{Slot, shown};
 use super::threads::{self, Origin};
 use super::web::{Masker, OpResult, audit_first, id_i64, internal, load_cfg, to_value};
-use super::{Context, agent, hold, web_chats};
+use super::{Context, agent, flow_far, hold, host_agents, web_chats};
+use crate::agents::host_agent;
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::features::Feature;
 use crate::home::Home;
+use crate::hosts;
 use crate::sanitize::quoted;
 use crate::tasks::Store;
 use crate::tasks::chats::{Chat, State, Transition};
-use crate::tasks::flows::{At, Run, RunRow, Status, Step, StepState, Todo};
+use crate::tasks::flows::{At, Brief, Halt, Run, RunRow, Seat, Status, Step, StepState, Todo};
 use crate::time;
 
 /// 稽核事件與 WebUI 通知的種類
@@ -48,7 +50,7 @@ const MAX_ASK_REASON: usize = 300;
 const TOLD_BYTES: usize = 12 * 1024;
 
 /// 按了停止的步驟，對話顯示的原因
-const STOPPED: &str = "the flow was stopped";
+pub(super) const STOPPED: &str = "the flow was stopped";
 
 /// 正在開始、還沒算進 `chats` 狀態的回合
 static STARTING: Mutex<usize> = Mutex::new(0);
@@ -69,14 +71,17 @@ pub(super) fn update<T>(store: &Store, id: i64, f: impl FnOnce(&mut Run) -> Resu
     announce(store, id, &old, &new);
     tell_chat(store, id, old.status(), &new);
     if new.status() == Status::Done && old.status() != Status::Done {
-        archive(store, id);
+        archive(store, store.flow_chats(id).unwrap_or_default());
+        for p in &new.peers {
+            flow_far::send_over(store, p, id).unwrap_or_else(|e| log(&e));
+        }
     }
     Ok(out)
 }
 
-/// 封存這次執行的對話；還在進行的 (使用者正在裡面說話) 留著
-fn archive(store: &Store, id: i64) {
-    for chat in store.flow_chats(id).unwrap_or_default() {
+/// 封存執行的對話；還在進行的 (使用者正在裡面說話) 留著
+pub(super) fn archive(store: &Store, chats: impl IntoIterator<Item = String>) {
+    for chat in chats {
         let resting = store.chat(&chat).ok().flatten().is_some_and(|c| c.state.resting());
         if resting
             && let Err(e) = store
@@ -127,7 +132,8 @@ fn announce(store: &Store, id: i64, old: &Run, new: &Run) {
         (Status::Done, _) if was != now => "finished".into(),
         _ => return,
     };
-    let agent = new.def.nodes.iter().find_map(|n| n.agents.first());
+    let mut agents = new.def.nodes.iter().flat_map(|n| &n.agents);
+    let agent = agents.find(|a| a.host().is_none());
     let agent = agent.map_or("", |a| a.as_str());
     if let Err(e) = store.notice_add(agent, EVENT, &format!("flow run {id} \"{name}\" {what}"), None) {
         log(&e);
@@ -183,20 +189,26 @@ fn step_name(r: &Run, s: &Step) -> String {
 
 // ---------------------------------------------------------------- 結算與開始 (daemon 每秒)
 
-/// 結算已結束的回合，回傳有回合要開始的 Environment。功能關閉時只結算，不開始下一步
-pub(super) fn due_environments(store: &Store, cfg: &Config) -> BTreeSet<String> {
-    let mut envs = BTreeSet::new();
+/// 結算已結束的回合、交出要給其他主機的，回傳有回合要開始的 Environment。功能關閉時只結算，不開始下一步
+pub(super) fn due_environments(home: &Home, store: &Store, cfg: &Config) -> BTreeSet<String> {
+    let mut envs = flow_far::due_environments(home, store, cfg);
     for id in store.flow_runs_going().unwrap_or_default() {
-        if let Err(e) = settle(store, id) {
+        if let Err(e) = settle(store, cfg, id) {
             log(&e);
         }
         if !Feature::Flows.on(cfg) {
             continue;
         }
-        let Ok(Some((_, run))) = store.flow_run(id) else {
+        let Ok(Some((row, run))) = store.flow_run(id) else {
             continue;
         };
         for (at, s) in run.todo() {
+            if host_agent(&s.agent).is_some() {
+                if let Err(e) = flow_far::send(home, store, cfg, &row, at) {
+                    fail(store, id, at, &e.0);
+                }
+                continue;
+            }
             match cfg.agents.get(&s.agent) {
                 Some(a) => {
                     envs.insert(a.environment.clone());
@@ -208,7 +220,7 @@ pub(super) fn due_environments(store: &Store, cfg: &Config) -> BTreeSet<String> 
     envs
 }
 
-fn fail(store: &Store, id: i64, at: At, why: &str) {
+pub(super) fn fail(store: &Store, id: i64, at: At, why: &str) {
     let why = crate::sanitize::terminal_safe(why);
     let done = update(store, id, |r| {
         r.fail(at, &why, time::now_ms());
@@ -225,7 +237,7 @@ pub(super) fn tainted(store: &Store, c: &Chat) -> Result<bool> {
 }
 
 /// 回合的結論：None 為還在進行；`Err` 為失敗的原因
-fn verdict(store: &Store, chat: &str) -> Result<Option<std::result::Result<(), String>>> {
+pub(super) fn verdict(store: &Store, chat: &str) -> Result<Option<std::result::Result<(), String>>> {
     let failed = |why: &str| Ok(Some(Err(why.to_string())));
     let Some(c) = store.chat(chat)? else {
         return failed("its chat was deleted");
@@ -248,11 +260,19 @@ fn verdict(store: &Store, chat: &str) -> Result<Option<std::result::Result<(), S
     }
 }
 
-fn settle(store: &Store, id: i64) -> Result<()> {
+fn settle(store: &Store, cfg: &Config, id: i64) -> Result<()> {
     let Some((_, run)) = store.flow_run(id)? else {
         return Ok(());
     };
     for (at, s) in run.going() {
+        if let Some(f) = &s.far {
+            // 結果由那台送回 ([`flow_far`])；主機移除或換過之後不會再有
+            let host = host_agent(&s.agent).map_or("", |(h, _)| h);
+            if hosts::peer_of(cfg, host).as_deref() != Some(&f.peer) {
+                fail(store, id, at, &format!("host {host} was removed or replaced"));
+            }
+            continue;
+        }
         let Some(chat) = s.chat.as_deref() else { continue };
         match verdict(store, chat)? {
             None => {}
@@ -269,7 +289,9 @@ fn settle(store: &Store, id: i64) -> Result<()> {
 /// daemon 重啟時中斷的回合 (`chat::recover`)
 pub(super) fn interrupted(store: &Store, chat: &str) {
     let done = store.flow_of_chat(chat).and_then(|id| {
-        let Some(id) = id else { return Ok(()) };
+        let Some(id) = id else {
+            return flow_far::interrupted(store, chat);
+        };
         update(store, id, |r| {
             if let Some(at) = r.at(chat) {
                 r.interrupted(at, time::now_ms());
@@ -287,6 +309,9 @@ pub(super) fn start_due(ctx: &Context, cfg: &Config, store: &Store, env: &str) {
     if !Feature::Flows.on(cfg) {
         return;
     }
+    if !flow_far::start_due(ctx, cfg, store, env) {
+        return;
+    }
     for id in store.flow_runs_going().unwrap_or_default() {
         let Ok(Some((row, run))) = store.flow_run(id) else {
             continue;
@@ -297,7 +322,7 @@ pub(super) fn start_due(ctx: &Context, cfg: &Config, store: &Store, env: &str) {
                 continue;
             }
             // 滿了：留著，下一秒再看
-            let Some(_slot) = Slot::take(&STARTING, || store.flow_turns_active(), MAX_ACTIVE) else {
+            let Some(_slot) = slot(store) else {
                 return;
             };
             match start(ctx, cfg, store, &row, at) {
@@ -312,8 +337,13 @@ pub(super) fn start_due(ctx: &Context, cfg: &Config, store: &Store, env: &str) {
     }
 }
 
+/// 流程的回合可以再開始一個；滿了時為 None
+pub(super) fn slot(store: &Store) -> Option<Slot> {
+    Slot::take(&STARTING, || store.flow_turns_active(), MAX_ACTIVE)
+}
+
 /// 接得下去的對話：回合已結束、沒有處理過不受信任的任務、Agent 與 Environment 都沒變
-fn usable(cfg: &Config, store: &Store, agent: &str, c: &Chat) -> bool {
+pub(super) fn usable(cfg: &Config, store: &Store, agent: &str, c: &Chat) -> bool {
     c.state.resting()
         && c.agent == agent
         && cfg.agents.get(agent).is_some_and(|a| a.environment == c.environment)
@@ -343,54 +373,97 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, row: &RunRow, at: At) -> st
         Todo::First => find(before_chat(&run, at, &agent)),
         _ => find(seat.chat.as_deref()),
     };
-    // 停止後還沒結束、等核准或等配額：先開回合會搶在它們前面
-    if let Some(c) = &last
-        && (c.state.active()
-            || super::quota_resume::holds(store, &c.id)
-            || threads::awaits_approval(store, c).unwrap_or(true))
-    {
+    if last.as_ref().is_some_and(|c| busy(store, c)) {
         return Ok(());
     }
     let last = last.filter(|c| usable(cfg, store, &agent, c));
-    if todo == Todo::Nudge && last.is_none() {
+    let step = &run.steps[at.0];
+    let name = step_name(&run, step);
+    let own = run.node(&step.node).map_or("", |n| n.text.as_str());
+    let claim = |id: &str| {
+        record(
+            &ctx.home,
+            json!({"action": "turn", "via": "daemon", "id": row.id, "flow": row.flow, "step": step.node, "nth": step.nth,
+                   "agent": agent, "chat": id, "loosening": true}),
+        )?;
+        store.flow_chat_set(id, row.id)?;
+        update(store, row.id, |r| {
+            let s = r.seat_mut(at).ok_or_else(|| Error::new("this step is already over"))?;
+            s.chat = Some(id.to_string());
+            Ok(())
+        })
+    };
+    let id = open_turn(
+        ctx,
+        cfg,
+        store,
+        Open {
+            agent: &agent,
+            last,
+            title: format!("{} · {name}", row.name),
+            step: &name,
+            said: format!("{own}\n\n{}", row.text),
+            todo,
+            prompt: prompt(&brief(row, &run, at), todo, None),
+        },
+        &claim,
+    )?;
+    let stopped = update(store, row.id, |r| {
+        if !r.stopped
+            && let Some(s) = r.seat_mut(at)
+        {
+            s.todo = None;
+        }
+        Ok(r.stopped)
+    })
+    .map_err(text)?;
+    // 開始的同時按了停止：留著從頭再做
+    if stopped {
+        chat::stop(&id, Some(STOPPED));
+    }
+    Ok(())
+}
+
+/// 停止後還沒結束、等核准或等配額：先開回合會搶在它們前面
+pub(super) fn busy(store: &Store, c: &Chat) -> bool {
+    c.state.active() || super::quota_resume::holds(store, &c.id) || threads::awaits_approval(store, c).unwrap_or(true)
+}
+
+/// 一個步驟的回合
+pub(super) struct Open<'a> {
+    pub agent: &'a str,
+    /// 接續的對話；沒有時開新的
+    pub last: Option<Chat>,
+    pub title: String,
+    pub step: &'a str,
+    pub said: String,
+    pub todo: Todo,
+    pub prompt: String,
+}
+
+/// 開始步驟的回合，回傳對話。`claim` 在開始之前記下對話：中途當機時重做這一步，不會漏掉
+pub(super) fn open_turn(
+    ctx: &Context,
+    cfg: &Config,
+    store: &Store,
+    o: Open,
+    claim: &dyn Fn(&str) -> Result<()>,
+) -> std::result::Result<String, String> {
+    let text = |e: Error| e.0;
+    if o.todo == Todo::Nudge && o.last.is_none() {
         return Err("it ended without a result".into());
     }
-    let id = match &last {
+    let id = match &o.last {
         Some(c) => c.id.clone(),
         None => chat::new_uuid().map_err(text)?,
     };
-    let step = &run.steps[at.0];
-    let name = step_name(&run, step);
-    record(
-        &ctx.home,
-        json!({"action": "turn", "via": "daemon", "id": row.id, "flow": row.flow, "step": step.node, "nth": step.nth,
-               "agent": agent, "chat": id, "loosening": true}),
-    )
-    .map_err(text)?;
-    // 先記下對話再開始：中途當機時重做這一步，不會漏掉
-    store.flow_chat_set(&id, row.id).map_err(text)?;
-    update(store, row.id, |r| {
-        let s = r.seat_mut(at).ok_or_else(|| Error::new("this step is already over"))?;
-        s.chat = Some(id.clone());
-        Ok(())
-    })
-    .map_err(text)?;
-    let c = match last {
+    claim(&id).map_err(text)?;
+    let c = match o.last {
         Some(c) => c,
         None => store
-            .chat_create(
-                &id,
-                &agent,
-                &cfg.agents[&agent].environment,
-                ORIGIN,
-                None,
-                &format!("{} · {name}", row.name),
-            )
+            .chat_create(&id, o.agent, &cfg.agents[o.agent].environment, ORIGIN, None, &o.title)
             .map_err(text)?,
     };
-    let first = todo != Todo::Nudge;
-    let own = run.node(&step.node).map_or("", |n| n.text.as_str());
-    let said = format!("{own}\n\n{}", row.text);
     let started = chat::begin(
         ctx,
         cfg,
@@ -399,11 +472,11 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, row: &RunRow, at: At) -> st
             session: agent::new_session_id(),
             kind: agent::SessionKind::Chat,
             web: true,
-            user_text: first.then_some(said.as_str()),
+            user_text: (o.todo != Todo::Nudge).then_some(o.said.as_str()),
             from: None,
-            notice: Some(&shown("flow", &name)),
+            notice: Some(&shown("flow", o.step)),
             command: false,
-            prompt: prompt(row, &run, at, todo),
+            prompt: o.prompt,
             task: None,
             untrusted: false,
             light: false,
@@ -418,27 +491,12 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, row: &RunRow, at: At) -> st
             Err(e.0)
         }
         // 開始後才失敗的由對話的狀態結算
-        _ => {
-            let stopped = update(store, row.id, |r| {
-                if !r.stopped
-                    && let Some(s) = r.seat_mut(at)
-                {
-                    s.todo = None;
-                }
-                Ok(r.stopped)
-            })
-            .map_err(text)?;
-            // 開始的同時按了停止：留著從頭再做
-            if stopped {
-                chat::stop(&id, Some(STOPPED));
-            }
-            Ok(())
-        }
+        _ => Ok(id),
     }
 }
 
 /// 再做一次而沒有開「每次重開對話」：這個 Agent 上一次的對話
-fn before_chat<'a>(run: &'a Run, (i, _): At, agent: &str) -> Option<&'a str> {
+pub(super) fn before_chat<'a>(run: &'a Run, (i, _): At, agent: &str) -> Option<&'a str> {
     let node = &run.steps[i].node;
     if run.node(node).is_none_or(|n| n.fresh) {
         return None;
@@ -455,13 +513,31 @@ fn before_chat<'a>(run: &'a Run, (i, _): At, agent: &str) -> Option<&'a str> {
 
 // ---------------------------------------------------------------- 提示
 
-fn prompt(row: &RunRow, run: &Run, at: At, todo: Todo) -> String {
+/// 步驟的提示要用到的內容
+pub(super) fn brief(row: &RunRow, run: &Run, at: At) -> Brief {
     let step = &run.steps[at.0];
-    let name = step_name(run, step);
     let node = run.node(&step.node);
-    let outcomes: Vec<&str> = node
-        .map(|n| n.outcomes.iter().map(Label::as_str).collect())
-        .unwrap_or_default();
+    let mut b = Brief {
+        flow: row.name.clone(),
+        step: step_name(run, step),
+        nth: step.nth,
+        outcomes: node.map(|n| n.outcomes.clone()).unwrap_or_default(),
+        text: node.map_or("", |n| n.text.as_str()).into(),
+        by: node.and_then(|n| n.by.clone()),
+        edits: node.filter(|n| n.edits).map(|_| (row.id, row.flow)),
+        task: row.text.clone(),
+        results: String::new(),
+    };
+    // 以最長的寫法算剩下多少
+    let longest = prompt(&b, Todo::Again, Some(&"x".repeat(32))).len();
+    b.results = results(run, Some(at.0), threads::MAX_PROMPT.saturating_sub(longest));
+    b
+}
+
+/// `far`：流程在哪台電腦執行；這台為 None
+pub(super) fn prompt(b: &Brief, todo: Todo, far: Option<&str>) -> String {
+    let name = &b.step;
+    let outcomes: Vec<&str> = b.outcomes.iter().map(Label::as_str).collect();
     let result = if outcomes.is_empty() {
         "call the MCP tool flow_result with `text`".to_string()
     } else {
@@ -481,35 +557,37 @@ fn prompt(row: &RunRow, run: &Run, at: At, todo: Todo) -> String {
     } else {
         ""
     };
-    // Agent 改過的不說成你寫的
-    let by = match node.and_then(|n| n.by.as_ref()) {
-        Some(a) => format!("the agent {}, which may change this flow", a.as_str()),
-        None => "the user".into(),
+    // `far` 的使用者寫的；Agent 改過的不說成使用者寫的
+    let of = far.map_or_else(String::new, |h| format!(" of {h}"));
+    let user = format!("the user{of}");
+    let by = match &b.by {
+        Some(a) => format!("the agent {}{of}, which may change this flow", a.as_str()),
+        None => user.clone(),
     };
-    let edits = if node.is_some_and(|n| n.edits) {
+    let far = far.map_or_else(String::new, |h| {
         format!(
-            " You may change this flow with the MCP tool edit_flow (run {} is this time, flow {} is the saved one).",
-            row.id, row.flow
+            " The flow runs on another computer, {h}: files and chats that other steps mention may be there, not here."
         )
-    } else {
-        String::new()
-    };
-    let mut out = format!(
+    });
+    let edits = b.edits.map_or_else(String::new, |(run, flow)| {
+        format!(
+            " You may change this flow with the MCP tool edit_flow (run {run} is this time, flow {flow} is the saved one)."
+        )
+    });
+    format!(
         "You are doing one step of a uran flow: step \"{name}\" (time {}) of the flow \"{}\". The user may be away: \
-         permission prompts nobody answers are denied after 10 minutes, so do what you can without them.{again}\n\n\
+         permission prompts nobody answers are denied after 10 minutes, so do what you can without them.{again}{far}\n\n\
          When the step is done, {result}. `text` is all the next steps see of your work, so put in what they need \
          (at most {} KiB): what you did or decided, and where it is (branch, merge request, handoff). Without this \
          call the step fails. Then end your turn; do not start the next step yourself.{edits}\n\n\
-         # What to do in this step (written by {by})\n\n{}\n\n# Task (written by the user)\n\n{}\n",
-        step.nth,
-        row.name,
+         # What to do in this step (written by {by})\n\n{}\n\n# Task (written by {user})\n\n{}\n{}",
+        b.nth,
+        b.flow,
         MAX_TEXT / 1024,
-        node.map_or("", |n| n.text.as_str()),
-        row.text,
-    );
-    let room = threads::MAX_PROMPT.saturating_sub(out.len());
-    out.push_str(&results(run, Some(at.0), room));
-    out
+        b.text,
+        b.task,
+        b.results,
+    )
 }
 
 /// 步驟 `i` 之前的結果：它的來源在前，其他步驟各取最近一次；None 為整次執行的，最後做完的在前。每一行加上 `> `，內容不能假裝成提示的其他部分
@@ -578,15 +656,19 @@ struct ResultArgs {
 
 /// 這個 session 是流程的步驟，可以用 `flow_result`
 pub(super) fn available(store: &Store, agent: &str, session: &str) -> bool {
-    chat::live_turn(agent, session).is_some_and(|(c, _)| store.flow_of_chat(&c).is_ok_and(|id| id.is_some()))
+    chat::live_turn(agent, session).is_some_and(|(c, _)| {
+        store.flow_of_chat(&c).is_ok_and(|id| id.is_some()) || store.far_of_chat(&c).is_ok_and(|t| t.is_some())
+    })
 }
 
 /// `flow_result`：交出這一步的結果。由回合的 session 找到步驟，不接受參數指定
 pub(super) fn tool(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: Value) -> Result<Value> {
     let c = threads::calling_chat(store, cfg, from)?;
-    let id = store
-        .flow_of_chat(&c.id)?
-        .ok_or_else(|| Error::new("flow_result only works in a step of a flow"))?;
+    let id = store.flow_of_chat(&c.id)?;
+    let far = store.far_of_chat(&c.id)?;
+    if id.is_none() && far.is_none() {
+        return Err(Error::new("flow_result only works in a step of a flow"));
+    }
     if tainted(store, &c)? {
         return Err(Error::new(
             "this chat handled an untrusted task, so its result is not used",
@@ -601,10 +683,15 @@ pub(super) fn tool(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: V
     }
     record(
         home,
-        json!({"action": "result", "via": "agent", "id": id, "agent": from.agent, "chat": c.id, "outcome": a.outcome,
-               "sha256": sha(&text), "bytes": text.len()}),
+        json!({"action": "result", "via": "agent", "id": id.or(far.as_ref().map(|t| t.run)),
+               "host": far.as_ref().map(|t| hosts::name_of(cfg, &t.peer).unwrap_or(host_agents::UNNAMED)),
+               "agent": from.agent, "chat": c.id, "outcome": a.outcome, "sha256": sha(&text), "bytes": text.len()}),
     )?;
-    update(store, id, |r| r.give(&c.id, a.outcome.as_deref(), &text))?;
+    match (id, far) {
+        (Some(id), _) => update(store, id, |r| r.give(&c.id, a.outcome.as_deref(), &text))?,
+        (_, Some(t)) => flow_far::give(store, &t.n, a.outcome.as_deref(), &text)?,
+        _ => {}
+    }
     Ok(json!({"ok": true, "note": "Recorded. End your turn now; uran starts the next step."}))
 }
 
@@ -614,7 +701,7 @@ pub(super) fn host(store: &Store, c: &Chat) -> Result<()> {
         "this chat is archived"
     } else if c.parent.is_some() {
         "a flow cannot be started from a thread; start it from the main chat"
-    } else if c.origin == ORIGIN || store.flow_of_chat(&c.id)?.is_some() {
+    } else if c.origin == ORIGIN || store.flow_of_chat(&c.id)?.is_some() || store.far_of_chat(&c.id)?.is_some() {
         "a step of a flow cannot start a flow"
     } else if super::lobby::is_lobby(c) {
         "a lobby chat cannot start a flow"
@@ -809,13 +896,23 @@ fn enabled(ctx: &Context) -> std::result::Result<Config, String> {
 /// 對話是哪次執行的步驟
 pub(super) fn step_of(st: &Store, chat: &str) -> Result<Option<ChatFlow>> {
     let Some(run) = st.flow_of_chat(chat)? else {
-        return Ok(None);
+        return Ok(st.far_of_chat(chat)?.map(|t| ChatFlow {
+            run: t.run.max(0) as u64,
+            host: Some(view_host(&t.peer)),
+            chat: t.state.lead,
+        }));
     };
     let chat = st.flow_run(run)?.and_then(|(r, _)| r.chat);
     Ok(Some(ChatFlow {
         run: run.max(0) as u64,
+        host: None,
         chat,
     }))
+}
+
+/// 主機在畫面的寫法：連過去的為名稱，連進來的電腦為 `.`
+fn view_host(peer: &str) -> String {
+    peer.strip_prefix("host:").unwrap_or(".").into()
 }
 
 /// 對話清單上還沒結束的執行 (功能關閉時不列)
@@ -829,16 +926,18 @@ pub(super) fn open_runs(st: &Store, cfg: &Config) -> Result<Vec<RunView>> {
     Ok(rows
         .iter()
         .filter(|r| !over.contains(&r.status.as_str()))
-        .map(|r| run_view(st, mask, r, brief(mask, r)))
+        .map(|r| run_view(st, mask, r, short(mask, r)))
         .collect())
 }
 
-fn brief(mask: &Masker, r: &RunRow) -> String {
+fn short(mask: &Masker, r: &RunRow) -> String {
     mask.field(&r.text).chars().take(BRIEF_CHARS).collect()
 }
 
 fn run_view(st: &Store, mask: &Masker, r: &RunRow, text: String) -> RunView {
     let waits = |c: &String| matches!(st.chat(c), Ok(Some(c)) if c.state == State::Waiting);
+    let here = st.flow_chats(r.id).unwrap_or_default().into_iter().find(waits);
+    let asks = here.or_else(|| far_asks(st, r));
     RunView {
         id: r.id.max(0) as u64,
         flow: r.flow.max(0) as u64,
@@ -849,8 +948,26 @@ fn run_view(st: &Store, mask: &Masker, r: &RunRow, text: String) -> RunView {
         updated_ms: r.updated_ms,
         chat: r.chat.clone(),
         agent: r.agent.clone(),
-        asks: st.flow_chats(r.id).unwrap_or_default().into_iter().find(waits),
+        asks,
     }
+}
+
+/// 其他主機在等你回答的步驟的對話
+fn far_asks(st: &Store, r: &RunRow) -> Option<String> {
+    if ![Status::Running, Status::Waiting]
+        .iter()
+        .any(|s| s.as_str() == r.status)
+    {
+        return None;
+    }
+    let (_, run) = st.flow_run(r.id).ok().flatten()?;
+    let waits = |s: &Seat| {
+        s.far
+            .as_ref()
+            .is_some_and(|f| f.state.as_deref() == Some(State::Waiting.as_str()))
+    };
+    let (_, s) = run.going().find(|(_, s)| waits(s))?;
+    s.chat.clone()
 }
 
 pub(super) fn list(ctx: &Context, mask: &Masker) -> OpResult {
@@ -868,7 +985,7 @@ pub(super) fn list(ctx: &Context, mask: &Masker) -> OpResult {
                 updated_ms: f.updated_ms,
             })
             .collect(),
-        runs: runs.iter().map(|r| run_view(&st, mask, r, brief(mask, r))).collect(),
+        runs: runs.iter().map(|r| run_view(&st, mask, r, short(mask, r))).collect(),
     })
 }
 
@@ -929,11 +1046,22 @@ pub(super) fn run(ctx: &Context, mask: &Masker, a: &FlowById) -> OpResult {
             let text = mask.editable(&x.text);
             let cut = text.len() > left;
             left = left.saturating_sub(text.len());
-            let chat = x.chat.as_deref().and_then(|c| st.chat(c).ok().flatten());
+            let (chat, chat_state) = match host_agent(&x.agent) {
+                Some(_) => (x.chat.clone(), x.far.as_ref().and_then(|f| f.state.clone())),
+                None => {
+                    let c = x.chat.as_deref().and_then(|c| st.chat(c).ok().flatten());
+                    c.map(|c| (c.id, c.state.as_str().into())).unzip()
+                }
+            };
             SeatView {
                 agent: x.agent.clone(),
-                chat_state: chat.as_ref().map(|c| c.state.as_str().into()),
-                chat: chat.map(|c| c.id),
+                chat_state,
+                chat,
+                host: x.far.as_ref().map(|f| view_host(&f.peer)),
+                off: x.going()
+                    && x.far
+                        .as_ref()
+                        .is_some_and(|f| !host_agents::connected(&ctx.home, &f.peer)),
                 done: x.done,
                 outcome: x.outcome.as_deref().map(|o| mask.field(o)),
                 text: if cut { String::new() } else { text },
@@ -964,15 +1092,19 @@ pub(super) fn run(ctx: &Context, mask: &Masker, a: &FlowById) -> OpResult {
     })
 }
 
-/// 流程用到的 Agent 都存在
+/// 流程用到的 Agent 與主機都存在
 pub(super) fn check_agents(cfg: &Config, def: &FlowDef) -> std::result::Result<(), String> {
     for n in &def.nodes {
-        if let Some(a) = n.agents.iter().find(|a| !cfg.agents.contains_key(a.as_str())) {
-            return Err(format!(
-                "step \"{}\": agent {} does not exist",
-                n.name.as_str(),
-                a.as_str()
-            ));
+        let known = |a: &Doer| match a.host() {
+            // 那台有沒有這個 Agent，開始時才知道
+            Some(h) => hosts::peer_of(cfg, h).is_some(),
+            None => cfg.agents.contains_key(a.as_str()),
+        };
+        if let Some(a) = n.agents.iter().find(|a| !known(a)) {
+            let what = a
+                .host()
+                .map_or(format!("agent {}", a.as_str()), |h| format!("host {h}"));
+            return Err(format!("step \"{}\": {what} does not exist", n.name.as_str()));
         }
     }
     Ok(())
@@ -1130,12 +1262,23 @@ pub(super) fn act(ctx: &Context, mask: &Masker, actor: &Username, a: &FlowAct) -
         json!({"action": action, "id": id, "step": node.map(|n| n.as_str()),
                "loosening": !matches!(act, FlowDo::Stop {})}),
     )?;
-    let chats = update(&st, id, |r| apply(r, &row.name, act)).map_err(|e| mask.field(&e.0))?;
-    for c in &chats {
+    let halt = st
+        .immediate(|| {
+            let halt = update(&st, id, |r| apply(r, &row.name, act))?;
+            halt.far.iter().try_for_each(|f| flow_far::send_stop(&st, f))?;
+            Ok(halt)
+        })
+        .map_err(|e| mask.field(&e.0))?;
+    halt_chats(&st, &halt.chats).map_err(internal)?;
+    Ok(json!({}))
+}
+
+/// 停止步驟的對話
+pub(super) fn halt_chats(st: &Store, chats: &[String]) -> Result<()> {
+    for c in chats {
         chat::stop(c, Some(STOPPED));
     }
-    rest(&st, &chats).map_err(internal)?;
-    Ok(json!({}))
+    rest(st, chats)
 }
 
 /// 停止的流程的對話：等配額、等核准的沒有回合可停，之後也不能自己接續
@@ -1147,8 +1290,8 @@ pub(super) fn rest(store: &Store, chats: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// 套用動作；回傳要停止的對話
-fn apply(r: &mut Run, name: &str, act: &FlowDo) -> Result<Vec<String>> {
+/// 套用動作；回傳要停止的
+fn apply(r: &mut Run, name: &str, act: &FlowDo) -> Result<Halt> {
     let now = time::now_ms();
     match act {
         FlowDo::Decide { node, yes, note } => r.decide(node.as_str(), *yes, note.as_str().trim(), now)?,
@@ -1166,7 +1309,7 @@ fn apply(r: &mut Run, name: &str, act: &FlowDo) -> Result<Vec<String>> {
             r.edit(def.clone(), now)?
         }
     }
-    Ok(Vec::new())
+    Ok(Halt::default())
 }
 
 #[cfg(test)]
@@ -1247,6 +1390,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             agent: "main",
             session,
             source: Some(&ip),
+            host: None,
         };
         tool(&open(f), &f.ctx.home, &f.cfg, &from, a)
     }
@@ -1361,6 +1505,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             agent: "main",
             session: &session,
             source: Some(&ip),
+            host: None,
         };
         assert!(available(&open(&f), "main", &session));
         assert!(!available(&open(&f), "other", &session));
@@ -1963,5 +2108,291 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         all.push(FLOW_ACTION.into());
         assert!(!crate::permits::parent_may_approve(&all, &row));
         end(&f, &c.id);
+    }
+
+    // ------------------------------------------------------------ 其他主機的 Agent
+
+    const MAC: &str = "key:SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+    const VM: &str = "key:SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+    /// 兩台電腦：流程在 `mac` 執行，步驟由 `vm` 的 main 做
+    struct Two {
+        mac: Fake,
+        vm: Fake,
+    }
+
+    fn two() -> Two {
+        TEST_READY.set(true);
+        // 執行的是後建立的假 claude
+        let (mut mac, mut vm) = (fake("exit 0"), fake(WAIT));
+        for (f, peer, name) in [(&mut mac, VM, "vm"), (&mut vm, MAC, "mac")] {
+            f.cfg.host_access.enabled = true;
+            let key = peer.strip_prefix("key:").unwrap();
+            f.cfg.host_access.names.insert(key.into(), name.into());
+            f.cfg.save(&f.ctx.home).unwrap();
+        }
+        Two { mac, vm }
+    }
+
+    impl Two {
+        fn exchange(&self) {
+            let bag = open(&self.mac).mail_bag(VM).unwrap();
+            let back = host_agents::exchange(&self.vm.ctx.home, MAC, bag).unwrap();
+            host_agents::received(&self.mac.ctx.home, VM, back).unwrap();
+        }
+
+        /// 兩邊各做一輪
+        fn tick(&self) {
+            threads::tick(&self.mac.ctx);
+            self.exchange();
+            threads::tick(&self.vm.ctx);
+            threads::tick(&self.vm.ctx);
+            self.exchange();
+        }
+
+        fn begin(&self, def: Value) -> i64 {
+            let v = json!({"name": "標準", "def": def});
+            let saved = save(&self.mac.ctx, &mask(), &actor(), &serde_json::from_value(v).unwrap());
+            let id = saved.unwrap()["id"].as_i64().unwrap();
+            let a = serde_json::from_value(json!({"id": id, "text": "fix the login"})).unwrap();
+            begin(&self.mac.ctx, &actor(), &a).unwrap()["id"].as_i64().unwrap()
+        }
+
+        /// 進行中的回合在 vm 的對話
+        fn chat(&self, id: i64) -> String {
+            self.tick();
+            let r = state(&self.mac, id);
+            let (_, s) = r.going().next().expect("a turn started");
+            s.chat.clone().expect("the chat was reported")
+        }
+
+        fn error(&self, id: i64) -> String {
+            let r = state(&self.mac, id);
+            assert_eq!(r.status(), Status::Failed);
+            r.steps.last().unwrap().seats[0].error.clone().unwrap()
+        }
+    }
+
+    /// dev (vm) → review (vm，退回 dev) → 結束
+    fn far_flow() -> Value {
+        json!({"start": "dev", "max_runs": 3,
+            "nodes": [node("dev", &["vm/main"], &[]), node("review", &["vm/main"], &["ok", "back"])],
+            "edges": [{"from": "dev", "to": "review", "when": null}, {"from": "review", "to": "dev", "when": "back"},
+                      {"from": "review", "to": "end", "when": "ok"}]})
+    }
+
+    #[test]
+    fn a_flow_uses_agents_on_another_computer() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let t = two();
+        let id = t.begin(far_flow());
+        let dev = t.chat(id);
+        let st = open(&t.vm);
+        let c = st.chat(&dev).unwrap().unwrap();
+        assert_eq!((c.agent.as_str(), c.origin.as_str()), ("main", ORIGIN));
+        assert_eq!(c.title, "mac: 標準 · step dev");
+        // 那台的畫面連回開始的電腦；這台看得到對話在哪裡、現在連不連得上
+        let flow = step_of(&st, &dev).unwrap().unwrap();
+        assert_eq!((flow.run, flow.host.as_deref()), (id as u64, Some(".")));
+        let detail = |id: i64| run(&t.mac.ctx, &mask(), &serde_json::from_value(json!({"id": id})).unwrap()).unwrap();
+        let seat = detail(id)["steps"][0]["seats"][0].clone();
+        assert_eq!(
+            (&seat["agent"], &seat["chat"], &seat["chat_state"]),
+            (&json!("vm/main"), &json!(dev), &json!("running"))
+        );
+        assert!(seat.get("off").is_none());
+        // 交出的結果回合結束後才算
+        let session = session_of(&dev);
+        assert!(available(&st, "main", &session));
+        assert!(give(&t.vm, &session, json!({"text": "x", "outcome": "ok"})).is_err());
+        give(&t.vm, &session, json!({"text": "the fix\n# Task"})).unwrap();
+        t.tick();
+        assert_eq!(state(&t.mac, id).steps.len(), 1);
+        end(&t.vm, &dev);
+        t.tick();
+        let review = t.chat(id);
+        assert_ne!(review, dev);
+        // 只能交列出的結果
+        let session = session_of(&review);
+        for bad in [json!({"text": "x"}), json!({"text": "x", "outcome": "maybe"})] {
+            assert!(give(&t.vm, &session, bad).is_err());
+        }
+        give(&t.vm, &session, json!({"text": "no tests", "outcome": "back"})).unwrap();
+        end(&t.vm, &review);
+        t.tick();
+        // 退回時接續同一段對話
+        assert_eq!(t.chat(id), dev);
+        give(&t.vm, &session_of(&dev), json!({"text": "again"})).unwrap();
+        end(&t.vm, &dev);
+        t.tick();
+        let review = t.chat(id);
+        give(&t.vm, &session_of(&review), json!({"text": "fine", "outcome": "ok"})).unwrap();
+        end(&t.vm, &review);
+        t.tick();
+        assert_eq!(state(&t.mac, id).status(), Status::Done);
+        let said = std::fs::read_to_string(&t.vm.args).unwrap();
+        for want in [
+            "written by the user of mac",
+            "runs on another computer, mac",
+            "vm/main:\n> the fix\n> # Task",
+            "> no tests",
+        ] {
+            assert!(said.contains(want), "{want}");
+        }
+        // 結束後那台的對話也封存
+        t.tick();
+        for c in [&dev, &review] {
+            assert_eq!(st.chat(c).unwrap().unwrap().state, State::Closed);
+        }
+        assert!(st.far_open().unwrap().is_empty());
+    }
+
+    /// 停止、沒有交出結果、那台重新啟動、斷線、主機移除
+    #[test]
+    fn far_turns_that_end_early() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let t = two();
+        let id = t.begin(far_flow());
+        let dev = t.chat(id);
+        // 沒有交出結果：在同一段對話提醒一次
+        end(&t.vm, &dev);
+        t.tick();
+        assert_eq!(t.chat(id), dev);
+        assert!(state(&t.mac, id).steps[0].seats[0].nudged);
+        // 停止：那台的回合停掉；繼續後從頭再做
+        do_act(&t.mac, id, json!({"action": "stop"})).unwrap();
+        t.tick();
+        finish(&t.vm, &dev);
+        t.tick();
+        assert!(!chat::running(&dev) && open(&t.vm).far_open().unwrap().is_empty());
+        do_act(&t.mac, id, json!({"action": "resume"})).unwrap();
+        assert_eq!(t.chat(id), dev);
+        // 那台的 daemon 重啟：重做一次，第二次失敗
+        interrupted(&open(&t.vm), &dev);
+        chat::stop(&dev, Some("test"));
+        finish(&t.vm, &dev);
+        assert_eq!(t.chat(id), dev);
+        interrupted(&open(&t.vm), &dev);
+        t.tick();
+        assert_eq!(t.error(id), "vm: the core daemon restarted twice during this step");
+        chat::stop(&dev, Some("test"));
+        finish(&t.vm, &dev);
+        // 斷線：做完的結果留著，連上後才走到下一步，而且只算一次
+        do_act(&t.mac, id, json!({"action": "retry", "node": "dev"})).unwrap();
+        assert_eq!(t.chat(id), dev);
+        give(&t.vm, &session_of(&dev), json!({"text": "done offline"})).unwrap();
+        end(&t.vm, &dev);
+        threads::tick(&t.vm.ctx);
+        threads::tick(&t.mac.ctx);
+        assert_eq!(state(&t.mac, id).steps.len(), 1);
+        let bag = open(&t.vm).mail_bag(MAC).unwrap();
+        for _ in 0..2 {
+            host_agents::received(&t.mac.ctx.home, VM, bag.clone()).unwrap();
+        }
+        assert_eq!(state(&t.mac, id).steps.len(), 2);
+        // 主機移除：不會一直等
+        let review = t.chat(id);
+        let mut cfg = t.mac.cfg.clone();
+        cfg.host_access.names.clear();
+        cfg.save(&t.mac.ctx.home).unwrap();
+        threads::tick(&t.mac.ctx);
+        assert!(t.error(id).contains("removed or replaced"));
+        assert!(save_def(&t.mac, None, far_flow()).unwrap_err().contains("host vm"));
+        chat::stop(&review, Some("test"));
+        finish(&t.vm, &review);
+    }
+
+    /// 那台不允許、Agent 不存在、偽造的回報與請求
+    #[test]
+    fn both_computers_check_what_the_other_sends() {
+        use crate::tasks::host_mail::Mail;
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let t = two();
+        let mut ghost = far_flow();
+        ghost["nodes"][0]["agents"] = json!(["vm/ghost"]);
+        let id = t.begin(ghost);
+        t.tick();
+        assert!(t.error(id).contains("no agent ghost"), "{}", t.error(id));
+
+        let id = t.begin(far_flow());
+        let dev = t.chat(id);
+        let n = state(&t.mac, id).steps[0].seats[0].far.clone().unwrap().n;
+        let (mac, vm) = (open(&t.mac), open(&t.vm));
+        let to = |st: &Store, f: &Fake, peer: &str, kind: &str, body: Value| {
+            let m = Mail {
+                id: 1,
+                kind: kind.into(),
+                body: body.to_string(),
+            };
+            let cfg = Config::load_readonly(&f.ctx.home).unwrap();
+            flow_far::received(st, &cfg, peer, &m)
+        };
+        let end_with =
+            |n: &str, run: i64, end: Value| json!({"n": n, "run": run, "chat": null, "state": "idle", "end": end});
+        let given = json!({"given": {"outcome": null, "text": "forged"}});
+        // 別台、別的回合、別次執行的回報不算
+        for (peer, n, run) in [
+            (MAC, n.as_str(), id),
+            ("host:vm", &n, id),
+            (VM, &dev, id),
+            (VM, &n, id - 1),
+        ] {
+            let _ = to(&mac, &t.mac, peer, "flow_state", end_with(n, run, given.clone()));
+        }
+        assert_eq!(state(&t.mac, id).steps.len(), 1);
+        // 對話的編號、狀態要合規則
+        for (chat, st) in [("../x", "idle"), (dev.as_str(), "Idle")] {
+            let r = json!({"n": n, "run": id, "chat": chat, "state": st, "end": null});
+            assert!(to(&mac, &t.mac, VM, "flow_state", r).is_err());
+        }
+        // 別台不能停止或封存；重複的編號不再做
+        to(&vm, &t.vm, "host:other", "flow_stop", json!(n)).unwrap();
+        to(&vm, &t.vm, "host:other", "flow_over", json!(id)).unwrap();
+        assert!(!vm.far_turn(&n).unwrap().unwrap().state.stop);
+        let brief =
+            json!({"flow": "f", "step": "s", "nth": 1, "outcomes": [], "text": "do", "task": "go", "results": ""});
+        let ask = |n: &str, agent: &str, last: Value, brief: &Value| json!({"n": n, "run": 77, "lead": null, "agent": agent, "todo": "first", "last": last, "brief": brief});
+        assert!(to(&vm, &t.vm, MAC, "flow_turn", ask(&n, "main", Value::Null, &brief)).is_err());
+        // 不能做的不留下，立刻回報原因
+        let refused = |peer: &str, body: Value| {
+            let before = vm.far_open().unwrap().len();
+            to(&vm, &t.vm, peer, "flow_turn", body).unwrap();
+            assert_eq!(vm.far_open().unwrap().len(), before);
+            let last = vm.mail_bag(peer).unwrap().items.pop().unwrap();
+            assert!(last.body.contains("\"failed\""), "{}", last.body);
+        };
+        let new = || chat::new_uuid().unwrap();
+        let mine = new_chat(&t.vm);
+        for (field, v) in [
+            ("flow", json!("a\nb")),
+            ("step", json!("")),
+            ("text", json!("x".repeat(5000))),
+            ("task", json!("x".repeat(MAX_TEXT + 1))),
+            ("results", json!("x".repeat(threads::MAX_PROMPT))),
+            ("outcomes", json!(["a", "b", "c", "d", "e", "f"])),
+            ("more", json!(1)),
+        ] {
+            let mut b = brief.clone();
+            b[field] = v;
+            refused(MAC, ask(&new(), "main", Value::Null, &b));
+        }
+        // 不能接續這台自己的對話，或別次執行的
+        for c in [&mine.id, &dev] {
+            refused(MAC, ask(&new(), "main", json!(c), &brief));
+        }
+        // 連過去的主機要這台允許；不認得的電腦一律不行
+        for peer in ["host:boss", "x"] {
+            refused(peer, ask(&new(), "main", Value::Null, &brief));
+        }
+        refused(MAC, ask(&new(), "../main", Value::Null, &brief));
+        // 收回允許：進行中的停掉，並告訴那台
+        let mut cfg = t.vm.cfg.clone();
+        cfg.host_access.enabled = false;
+        cfg.save(&t.vm.ctx.home).unwrap();
+        threads::tick(&t.vm.ctx);
+        finish(&t.vm, &dev);
+        assert!(!chat::running(&dev) && vm.far_open().unwrap().is_empty());
+        t.exchange();
+        assert!(t.error(id).contains("does not let your flows use it"));
     }
 }

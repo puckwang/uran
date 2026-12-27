@@ -2,13 +2,15 @@
 // 只分處理中與已封存 (收合)，細部狀態以頭像外框顏色表示；卡片顯示計畫的完成數與進行中的那一項 (可展開全部)。預設收起，有 Thread 等你處理時自動展開；
 // 你打開或收起後依你的選擇。收起時由標題列的按鈕打開
 
+import { apiOn, hostKey, hostOf, HostTag, ItemScope, useHost, useHref, type OnHost } from "../lib/hosts";
+import { chatRoute } from "../lib/router";
 import { useState } from "react";
 import type { ChatView } from "../api/types";
 import { AgentAvatar, type AvatarRing } from "./AgentAvatar";
 import { Icon } from "./Icon";
 import { NewWindowItem } from "./NewWindowItem";
 import { chatRing } from "./NavChats";
-import { api } from "../api/client";
+
 import { archiveTaskFacts, canClose } from "../lib/chat";
 import { useAction } from "../lib/useApi";
 import { Menu } from "./Menu";
@@ -16,7 +18,7 @@ import { Confirm, Dot, MessageBar, Txt, When, type Tone } from "./ui";
 import { chatLabel } from "../lib/labels";
 import { cardOpen, moreText, panelStep, planFraction, planProgress, planText } from "../lib/plan";
 import { PlanSteps } from "./PlanBar";
-import { href } from "../lib/router";
+
 import { TICK_MS, useTick } from "../lib/stamp";
 import { clean } from "../lib/text";
 
@@ -60,19 +62,23 @@ function CardPlan({ c }: { c: ChatView }) {
   );
 }
 
-function ThreadCard({ c, on, now, main, busy = false, onArchive }: { c: ChatView; on: boolean; now: number; main: string | null; busy?: boolean; onArchive?: (c: ChatView) => void }) {
+function ThreadCard({ c, on, now, main, busy = false, onArchive }: { c: OnHost<ChatView>; on: boolean; now: number; main: string | null; busy?: boolean; onArchive?: (c: OnHost<ChatView>) => void }) {
+  const href = useHref();
   const p = planProgress(c.plan);
   return (
     <li className={on ? "co-li on" : "co-li"}>
-      <a href={main === null ? href({ page: "chats", id: c.id }) : href({ page: "chats", id: main, side: c.id })} className={on ? "co-card on" : "co-card"} aria-current={on ? "page" : undefined}>
+      <a href={href(main === null ? chatRoute(c) : { page: "chats", id: main, side: hostKey(c.host, c.id) })} className={on ? "co-card on" : "co-card"} aria-current={on ? "page" : undefined}>
         <span title={`${clean(c.agent)}：${chatLabel(c.state).text}${planNote(c.plan)}`}>
-          <AgentAvatar name={c.agent} size="sm" ring={chatRing(c.state)} progress={planFraction(c.plan)} />
+          <ItemScope of={c}>
+            <AgentAvatar name={c.agent} size="sm" ring={chatRing(c.state)} progress={planFraction(c.plan)} />
+          </ItemScope>
         </span>
         <span className="co-card-c">
           <span className="co-card-t">
             <span className="co-card-tt" title={clean(c.title)}>
               <Txt value={c.title} />
             </span>
+            <HostTag host={c.host} />
             {c.state === "waiting" && (
               <span className="tag warn" aria-hidden="true">
                 等你
@@ -101,11 +107,11 @@ function ThreadCard({ c, on, now, main, busy = false, onArchive }: { c: ChatView
       <Menu label={`Thread 操作：${clean(c.title)}`} title="Thread 操作" buttonClass="icon-btn co-more" disabled={busy} button={<Icon name="more" />}>
         {({ close }) => (
           <>
-            <a role="menuitem" className="menu-item" href={href({ page: "chats", id: c.id })} onClick={() => close()}>
+            <a role="menuitem" className="menu-item" href={href(chatRoute(c))} onClick={() => close()}>
               <Icon name="expand" />
               開成整頁
             </a>
-            <NewWindowItem url={href({ page: "chats", id: c.id })} close={close} />
+            <NewWindowItem url={href(chatRoute(c))} close={close} />
             {onArchive && canClose(c.state) && (
               <button
                 type="button"
@@ -128,12 +134,13 @@ function ThreadCard({ c, on, now, main, busy = false, onArchive }: { c: ChatView
 }
 
 /** main：主對話的 id (卡片在主對話的右分割開啟 Thread)；null 時開成整頁 */
-export function ThreadBoard({ threads, open, main = null, onHide, onChanged }: { threads: ChatView[]; open: string | null; main?: string | null; onHide: () => void; onChanged?: () => void }) {
+export function ThreadBoard({ threads, unread = [], open, main = null, onHide, onChanged }: { threads: readonly OnHost<ChatView>[]; unread?: readonly string[]; open: string | null; main?: string | null; onHide: () => void; onChanged?: () => void }) {
+  const scope = useHost();
   // 資料沒有變化時相對時間也要前進
   useTick(TICK_MS);
   const now = Date.now();
   const [showClosed, setShowClosed] = useState(false);
-  const [archiving, setArchiving] = useState<ChatView | null>(null);
+  const [archiving, setArchiving] = useState<OnHost<ChatView> | null>(null);
   const act = useAction();
   const active = threads.filter((t) => t.state !== "closed").length;
   return (
@@ -147,7 +154,10 @@ export function ThreadBoard({ threads, open, main = null, onHide, onChanged }: {
         </button>
       </div>
       <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
-      {threads.length === 0 && <div className="empty">主對話還沒有開 Thread</div>}
+      {unread.map((h) => (
+        <p key={h} className="co-unread">連不上 {h}，它的 Thread 可能不是最新的</p>
+      ))}
+      {threads.length === 0 && unread.length === 0 && <div className="empty">主對話還沒有開 Thread</div>}
       {THREAD_GROUPS.map((g) => {
         const rows = threads.filter((t) => g.states.includes(t.state)).sort(byNeed);
         if (rows.length === 0) return null;
@@ -180,9 +190,9 @@ export function ThreadBoard({ threads, open, main = null, onHide, onChanged }: {
         ]}
         onCancel={() => setArchiving(null)}
         onConfirm={() => {
-          const id = archiving?.id;
+          const t = archiving;
           setArchiving(null);
-          if (id) void act.run(() => api("/api/chats/close", { method: "POST", body: { id } }), "已封存").then((ok) => ok && onChanged?.());
+          if (t) void act.run(() => apiOn(hostOf(scope, t))("/api/chats/close", { method: "POST", body: { id: t.id } }), "已封存").then((ok) => ok && onChanged?.());
         }}
       />
     </aside>
@@ -224,7 +234,7 @@ export function threadMeta(c: Pick<ChatView, "task_id" | "agent" | "model" | "ef
   return [c.task_id != null ? `任務 #${c.task_id}` : null, clean(c.agent), c.model ? clean(c.model) : null, c.effort ? clean(c.effort) : null].filter((x) => x !== null && x !== "").join(" · ");
 }
 
-export function ThreadPlanCard({ c, link }: { c: ChatView; link: string }) {
+export function ThreadPlanCard({ c, link }: { c: OnHost<ChatView>; link: string }) {
   const [pref, setPref] = useState<boolean | null>(null);
   const p = planProgress(c.plan);
   const steps = c.plan?.steps ?? [];
@@ -235,11 +245,14 @@ export function ThreadPlanCard({ c, link }: { c: ChatView; link: string }) {
     <div className="co-tc" role="group" aria-label={`Thread：${clean(c.title)}`}>
       <div className="co-tc-h">
         <a className="co-tc-a" href={link}>
-          <AgentAvatar name={c.agent} size="sm" ring={chatRing(c.state)} />
+          <ItemScope of={c}>
+            <AgentAvatar name={c.agent} size="sm" ring={chatRing(c.state)} />
+          </ItemScope>
           <span className="co-tc-t">
             <Txt value={c.title} />
           </span>
         </a>
+        <HostTag host={c.host} />
         <span className="co-tc-m" title={threadMeta(c)}>
           {threadMeta(c)}
         </span>

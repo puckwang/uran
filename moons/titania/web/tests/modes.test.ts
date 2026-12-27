@@ -93,6 +93,7 @@ describe("放寬 (先確認)", () => {
     expect(loosening(picked, { ...picked, picked: ["reviewer", "web"] })).toEqual(["可指揮 web"]);
     expect(loosening(picked, { ...picked, picked: [] })).toEqual([]);
     expect(loosening(picked, { ...picked, scope: "all" })).toEqual(["指揮全部 Agent"]);
+    expect(loosening({ ...picked, scope: "all" }, { ...picked, scope: "all", picked: ["reviewer", "vm/dev"] })).toEqual(["可指揮 vm/dev"]);
     expect(loosening({ ...base, scope: "all" }, { ...base, scope: "picked", picked: ["web"] })).toEqual([]);
     // 原本沒開指揮：原有的範圍不算 (重新開啟時整個都是放寬)
     expect(loosening({ ...off, scope: "picked", picked: ["web"] }, { ...base, scope: "picked", picked: ["web"] })).toEqual(["開啟指揮", "可指揮 web"]);

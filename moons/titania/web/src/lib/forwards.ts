@@ -19,6 +19,9 @@ export const urlOf = (f: Pick<ForwardView, "port" | "https">) => (f.https ? http
 /** 這個轉送的簡稱 (按鈕與通知；HTTPS 轉送的 port 都相同，用名稱) */
 export const forwardName = (f: Pick<ForwardView, "port" | "https">) => (f.https ? `${f.https}.localhost` : String(f.port));
 
+/** 在這台電腦開的 port；`host` 是其他主機時由這台電腦另外開 (還沒開或開不了時為 null) */
+export const forwardAt = (f: Pick<ForwardView, "port" | "local_port">, host: string | null): number | null => (host === null ? f.port : (f.local_port ?? null));
+
 /** 停止轉送的 body：主機的 port 與對象 (db 不帶 environment)；HTTPS 轉送帶名稱；永久轉送帶 `permanent` (從設定移除) */
 export const stopBody = (f: Pick<ForwardView, "port" | "environment" | "db" | "permanent" | "https">): ForwardStop => ({
   ...(f.db ? { port: f.port } : { port: f.port, environment: f.environment }),

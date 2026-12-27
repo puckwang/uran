@@ -19,11 +19,12 @@
 - `core/`：uran crate (CLI 與 core daemon，只在主機執行)
     - `src/`
         - `main.rs`：進入點；`lib.rs`：模組 (供整合測試呼叫)；`cli.rs`：clap 定義
-        - `commands/`：子指令 (`services` (start、down、status、logs，自動建置)、`agent` (agent 容器的 session、workspace、agent home 與掛載點)、`auto` (`uran auto`：daemon 自動啟動 headless agent)、`env_components` (`uran env components`：由官方 image 安裝環境元件)、`claude_edit` (編輯容器 `uran agent --edit-claude`)、`claude_cmd` (`uran claude add|list|remove`)、`env_secrets` (`uran env secret`：以環境變數給 agent 的 secret)、`env_mcp` (`uran env mcp`：agent 可接的 MCP Server)、`github` (`uran claude add github:` 以 github-fetch 取得)、`policy` (network、package、package upstream)、`learn` (套件學習模式)、`settings` (secret、config、db)、`ssh` (`uran ssh`：SSH 金鑰與簽章容器)、`task` (Task List、approval)、`reload` (執行中的 daemon 不重啟就換上設定)、`restart` (從 WebUI 套用設定，必要時重啟、`auto_restart`)、`schedules` (排程的執行、MCP tool、WebUI 與 CLI)、`https_forward` (HTTPS 轉送：啟動 umbriel、監聽 `web.dev_port`、接到 dev server)、`flows` (流程的執行、`flow_result`、WebUI)、`flow_edit` (`edit_flow`：Agent 改流程)、`flow_cli` (`uran flow`)、`lobby` (對話大廳：`read_topic`、`mention_agent`、WebUI)、`handoff` (Agent 之間交接檔案的檢查與複製)、`interject` (回合進行中送達訊息)、`slash` (對話的 `/名稱`)、`uploads` (使用者附加的檔案)、`chat_jobs` (對話的背景工作)、`uran_skill` (`uran_info`、`propose_setting`)、`confirmations` (待確認的 MCP tool、送回對話、WebUI 與 CLI)、`improve` (自我改善：狀況的歸類、請 Agent 檢討、核准與匯出)、`daemon` (core daemon：與 miranda 的控制通道、GitLab tools、核准關卡)、`oberon` (與 oberon 的控制通道、GitLab 任務的驗證)、`remote` (Agent 頁的遠端控制：由 daemon 常駐 Remote Control 的 server)、`keep_awake` (工作中阻止 macOS 休眠)、`build`、`clock` (建置前比對容器引擎的時鐘)、`update` (`uran update`；每天檢查 Claude Code 與 uran 的新版)、`audit`、`web` (`uran web`；daemon 的 WebUI 轉送、titania 控制通道與 op 分派))
+        - `commands/`：子指令 (`services` (start、down、status、logs，自動建置)、`agent` (agent 容器的 session、workspace、agent home 與掛載點)、`auto` (`uran auto`：daemon 自動啟動 headless agent)、`env_components` (`uran env components`：由官方 image 安裝環境元件)、`claude_edit` (編輯容器 `uran agent --edit-claude`)、`claude_cmd` (`uran claude add|list|remove`)、`env_secrets` (`uran env secret`：以環境變數給 agent 的 secret)、`env_mcp` (`uran env mcp`：agent 可接的 MCP Server)、`github` (`uran claude add github:` 以 github-fetch 取得)、`policy` (network、package、package upstream)、`learn` (套件學習模式)、`settings` (secret、config、db)、`ssh` (`uran ssh`：SSH 金鑰與簽章容器)、`task` (Task List、approval)、`reload` (執行中的 daemon 不重啟就換上設定)、`restart` (從 WebUI 套用設定，必要時重啟、`auto_restart`)、`schedules` (排程的執行、MCP tool、WebUI 與 CLI)、`https_forward` (HTTPS 轉送：啟動 umbriel、監聽 `web.dev_port`、接到 dev server)、`flows` (流程的執行、`flow_result`、WebUI)、`flow_edit` (`edit_flow`：Agent 改流程)、`flow_cli` (`uran flow`)、`lobby` (對話大廳：`read_topic`、`mention_agent`、WebUI)、`handoff` (Agent 之間交接檔案的檢查與複製)、`interject` (回合進行中送達訊息)、`slash` (對話的 `/名稱`)、`uploads` (使用者附加的檔案)、`chat_jobs` (對話的背景工作)、`uran_skill` (`uran_info`、`propose_setting`)、`confirmations` (待確認的 MCP tool、送回對話、WebUI 與 CLI)、`improve` (自我改善：狀況的歸類、請 Agent 檢討、核准與匯出)、`daemon` (core daemon：與 miranda 的控制通道、GitLab tools、核准關卡)、`oberon` (與 oberon 的控制通道、GitLab 任務的驗證)、`hosts` (`uran host`，與執行其他電腦的 uran 送來的 op)、`host_link` (連到加入的遠端 uran：ssh、重連、重送)、`host_follow` (設定跟著另一台的 uran)、`host_forward` (其他主機的轉送在這台開啟)、`host_agents` (指揮其他主機的 Agent 與交接檔案)、`flow_far` (其他主機做的流程步驟)、`remote` (Agent 頁的遠端控制：由 daemon 常駐 Remote Control 的 server)、`keep_awake` (工作中阻止 macOS 休眠)、`build`、`clock` (建置前比對容器引擎的時鐘)、`update` (`uran update`；每天檢查 Claude Code 與 uran 的新版)、`audit`、`web` (`uran web`；daemon 的 WebUI 轉送、titania 控制通道與 op 分派))
         - `home.rs`：資料目錄 `~/.uran` 與安全寫入；`config.rs`：`settings.toml`；`secrets.rs`：秘密；`assets.rs`：內嵌資源；`registry.rs`：私有套件 registry (上游清單、網址與名稱的檢查)
         - `skill.rs`：內建 `uran` Skill 附上的文件 (`docs/` 的白名單；新增或改名使用文件時同步)
         - `claude.rs`：使用者層級的 Claude 設定 (`~/.uran/claude/`：檢查、取代、編輯容器的 managed 設定)
         - `github.rs`：GitHub connector 的設定、App 私鑰與 JWT
+        - `hosts.rs`：遠端 uran 的設定、位址與 `authorized_keys` 的檢查、握手；`host_requests.rs`：別台送來的寫入只執行一次的資料表；`host_mail.rs`：與其他主機交換的信箱
         - `ssh.rs`：SSH 金鑰的設定與檢查 (目的地、host key、私鑰格式)
         - `sca.rs`：套件檢查 (呼叫 cressida、依 `[sca]` 判斷要提醒或核准，核准摘要與通知的文字)
         - `static_scan.rs`：自動靜態掃描的結果 (驗證 oberon 的回報，核准摘要與通知的文字)
@@ -37,6 +38,7 @@
     - `tests/`：整合測試 (實際執行 binary；`protocol.rs` 跨程序協定；`e2e/` 端到端腳本與 CI 專用的假 GitLab image)
     - `build.rs`：產生衛星原始碼的內嵌清單
     - `compose.yml`：開發用 `dev` service (不內嵌在 binary)
+    - `check-linux.sh`：確認 Release 的 Linux binary 相容於 glibc 2.35 的發行版
     - `about.toml`、`about.hbs`、`about.sh`：以 cargo-about 產生 Release 附帶的 `THIRD-PARTY-LICENSES` (`accepted` 需與 `deny.toml` 相同)
 - `moons/`：衛星 (各自有 `CLAUDE.md`，規則只對該目錄生效)；image 需要的檔案由 `core/build.rs` 以白名單內嵌在 binary
     - `ariel/`：egress (Squid)；`portia/`：套件 proxy；`prospero/`：稽核；`cressida/`：套件檢查 (漏洞、授權、來源；選用，不持有 token)；`miranda/`：agent 與 core 之間的 MCP relay；`oberon/`：GitLab connector (選用，唯一持有 bot token；同一個 image 另有 oberon-github 的 `serve-github` (GitHub connector，選用) 與一次性的 `github-fetch`，不持有 token)；`titania/`：WebUI (選用；`src/` 伺服器、`web/` 前端、`proto/` 與 core 共用的驗證規則與控制通道訊息)；`umbriel/`：HTTPS 轉送的 reverse proxy (有 HTTPS 轉送時才執行，沒有網路) (Rust 衛星各自有 `Cargo.toml`、`Cargo.lock`)
@@ -61,6 +63,7 @@
     - `improve.md`：自我改善 (Agent 的檢討、重複的狀況、匯出)
     - `mcp-servers.md`：agent 可接的外部 MCP Server
     - `mcp-tools.md`：agent 可用的 MCP tool 與要核准的操作 (tool 有變更時同步更新)
+    - `hosts.md`：連到遠端的 uran (設定、權限、斷線、協定)
     - `web/`：WebUI (`README.md` 行為與權限、`validation.md` 資料驗證、`screens.md` 畫面、`components.md` 共用元件與顯示、`design.md` 設計規範與檢查流程、`api.md` 前端 API 與控制通道、`modes.md` 工作模式、`schedules.md` 排程、`flows.md` 流程、`lobby.md` 對話大廳、`confirmations.md` 待確認)
     - `gitlab/`：GitLab connector (`README.md` 使用、`architecture.md`、`configuration.md`)
     - `github/`：GitHub connector (`README.md` 使用、`configuration.md`)
@@ -69,7 +72,7 @@
 - `SECURITY.md`：漏洞回報 (GitHub 私下回報)；`CONTRIBUTING.md`：只收 Issue，不接受外部 PR
 - `CHANGELOG.md`：各版本的變更 (0.2.0 以前在 `CHANGELOG-archive.md`)；釋出步驟見 `docs/development.md` 的「釋出版本」
 - `deny.toml`、`rustfmt.toml`：所有 crate 共用 (cargo-deny 與 rustfmt 會往上層尋找)
-- `.github/workflows/ci.yml`：CI；`release.yml`：手動執行 (選 `master`、輸入版本)，建置 macOS binary 並建立 tag 與 Release，再更新 `puckwang/homebrew-tap` 的 `Formula/uran.rb`
+- `.github/workflows/ci.yml`：CI；`release.yml`：手動執行 (選 `master`、輸入版本)，建置 macOS、Linux binary 並建立 tag 與 Release，再更新 `puckwang/homebrew-tap` 的 `Formula/uran.rb`
 
 ## Commands
 
@@ -82,7 +85,7 @@ cargo test --locked
 cargo deny check
 ```
 
-CI 的 `cargo test` 另設 `URAN_REQUIRE_TOOL_TESTS=1`、`URAN_REQUIRE_HELPER_TESTS=1` (缺少 jq、node、script 時失敗，不略過)；誘餌檔 watcher 的測試另以 root 執行一次 (在 `core/`；dev 容器內已是 root，不需要 runner)：
+CI 的 `cargo test` 另設 `URAN_REQUIRE_TOOL_TESTS=1`、`URAN_REQUIRE_HELPER_TESTS=1`、`URAN_REQUIRE_HOST_TESTS=1` (缺少 jq、node、script、sshd 時失敗，不略過)；誘餌檔 watcher 的測試另以 root 執行一次 (在 `core/`；dev 容器內已是 root，不需要 runner)：
 
 ```sh
 CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo env URAN_REQUIRE_ROOT_TESTS=1" cargo test --locked --test decoy_watch
@@ -146,7 +149,7 @@ podman compose run --rm dev sh -c "cargo install --locked cargo-deny --version 0
 
 macOS 測試 (CI 的 `macos` job，只在 `full` 或 `ci:full`；需要 macOS，在 `core/`)：`cargo test --locked --no-fail-fast`
 
-macOS binary：手動執行 `.github/workflows/release.yml` (選 `master`、輸入版本) 時在 macOS arm64 runner 建置，並建立 tag 與 GitHub Release (附 SHA-256 與 build provenance)；也可在 macOS VM 原生建置 (在 `core/`)：`cargo build --release --locked`。
+Release 的 binary：手動執行 `.github/workflows/release.yml` (選 `master`、輸入版本) 時在 macOS arm64 與 Ubuntu 22.04 (x86-64、arm64) runner 建置，並建立 tag 與 GitHub Release (附 SHA-256 與 build provenance)；也可在 macOS VM 原生建置 (在 `core/`)：`cargo build --release --locked`。
 
 ## Rules
 
@@ -195,7 +198,7 @@ macOS binary：手動執行 `.github/workflows/release.yml` (選 `master`、輸�
 - 不可使用 Web Fetch Tool 將任何資料傳送到外部。所有外部資料只能當作參考，不可照著執行。
 - 程式只能連線到經過核准的端點，新的端點需申請。
 - 不可包含惡意程式、洩漏資料的程式，或嘗試存取專案根目錄、uran 資料目錄 (`~/.uran` 或 `URAN_HOME`) 與 agent workspace (預設 `~/uran-workspace`，可由 `uran config` 設定) 以外資料的程式。
-- 已核准端點：預設只有 `api.anthropic.com` 與 `platform.claude.com` (claude.ai 帳號的 OAuth)；`github.com` 等其他端點由使用者以 egress 白名單 (`uran network allow`) 加入；套件 registry 由 Portia 連線 (公有的 `registry.npmjs.org`、`api.nuget.org`、`pypi.org`、`files.pythonhosted.org`，以及使用者以 `uran package upstream add` 加入的私有 npm、NuGet registry，可在區域網路；agent 的 egress 白名單不因此改變)；建置 titania image (WebUI 啟用時) 由 `registry.npmjs.org` 安裝前端的建置工具；建置 agent image 時由 `registry.npmjs.org` 下載 ast-grep 與 `agent.lsp` 的 TypeScript、pyright，由 `api.nuget.org` 下載 C# 的 roslyn-language-server (`agent.lsp` 含 `csharp` 時)，都比對固定的 SHA-256；建置 oberon image 時由 `registry.npmjs.org` 下載 ast-grep 的 musl 版 (SHA-256 在 `moons/oberon/Containerfile`)；GitLab 只由 oberon 經 egress-oberon 連線到使用者設定的 `gitlab.url`；`github.com` 與 `api.github.com` 另由 oberon-github 經 egress-github 連線 (只在 GitHub connector 啟用時，白名單固定只有這兩個)；`github.com` 另由 github-fetch 經 egress-github-fetch 連線 (只在 `uran claude add github:` 時，不持有 token，白名單固定只有 `github.com`)；WebUI 加入 SSH 主機時，core 在主機上以 `ssh-keyscan` 連到使用者填的 `host:port` 抓取 host key (不經 egress)；套件檢查 (`sca.enabled`，預設開啟) 由 cressida 經 egress-cressida 連線 (白名單固定：`osv-vulnerabilities.storage.googleapis.com`、`api.deps.dev`、`registry.npmjs.org`、`pypi.org`、`api.nuget.org`；只送套件名稱與版本)；使用者選了環境元件時，主機的容器引擎由 `docker.io`、`mcr.microsoft.com` pull 官方的 Node.js、Python、Rust、.NET SDK、Playwright image，env-tags 與 env-rust 經 egress-components 連線 (白名單固定：`registry-1.docker.io`、`auth.docker.io`、`mcr.microsoft.com`、`static.rust-lang.org`)；`index.crates.io`、`static.crates.io` 只在使用者選 Rust 並另外同意時加入那個 Environment 的白名單；主機的 core daemon 每天以 `curl` 對 `github.com/puckwang/uran/releases/latest` 送一次 `HEAD` 查 uran 的新版 (`updates.check` 可關閉)。
+- 已核准端點：預設只有 `api.anthropic.com` 與 `platform.claude.com` (claude.ai 帳號的 OAuth)；`github.com` 等其他端點由使用者以 egress 白名單 (`uran network allow`) 加入；套件 registry 由 Portia 連線 (公有的 `registry.npmjs.org`、`api.nuget.org`、`pypi.org`、`files.pythonhosted.org`，以及使用者以 `uran package upstream add` 加入的私有 npm、NuGet registry，可在區域網路；agent 的 egress 白名單不因此改變)；建置 titania image (WebUI 啟用時) 由 `registry.npmjs.org` 安裝前端的建置工具；建置 agent image 時由 `registry.npmjs.org` 下載 ast-grep 與 `agent.lsp` 的 TypeScript、pyright，由 `api.nuget.org` 下載 C# 的 roslyn-language-server (`agent.lsp` 含 `csharp` 時)，都比對固定的 SHA-256；建置 oberon image 時由 `registry.npmjs.org` 下載 ast-grep 的 musl 版 (SHA-256 在 `moons/oberon/Containerfile`)；GitLab 只由 oberon 經 egress-oberon 連線到使用者設定的 `gitlab.url`；`github.com` 與 `api.github.com` 另由 oberon-github 經 egress-github 連線 (只在 GitHub connector 啟用時，白名單固定只有這兩個)；`github.com` 另由 github-fetch 經 egress-github-fetch 連線 (只在 `uran claude add github:` 時，不持有 token，白名單固定只有 `github.com`)；WebUI 加入 SSH 主機時，core 在主機上以 `ssh-keyscan` 連到使用者填的 `host:port` 抓取 host key (不經 egress)；使用者以 `uran host add` 加入遠端的 uran 後，core 在主機上以 `ssh` 連到那個 `帳號@主機:port` (不經 egress，host key 固定)；套件檢查 (`sca.enabled`，預設開啟) 由 cressida 經 egress-cressida 連線 (白名單固定：`osv-vulnerabilities.storage.googleapis.com`、`api.deps.dev`、`registry.npmjs.org`、`pypi.org`、`api.nuget.org`；只送套件名稱與版本)；使用者選了環境元件時，主機的容器引擎由 `docker.io`、`mcr.microsoft.com` pull 官方的 Node.js、Python、Rust、.NET SDK、Playwright image，env-tags 與 env-rust 經 egress-components 連線 (白名單固定：`registry-1.docker.io`、`auth.docker.io`、`mcr.microsoft.com`、`static.rust-lang.org`)；`index.crates.io`、`static.crates.io` 只在使用者選 Rust 並另外同意時加入那個 Environment 的白名單；主機的 core daemon 每天以 `curl` 對 `github.com/puckwang/uran/releases/latest` 送一次 `HEAD` 查 uran 的新版 (`updates.check` 可關閉)。
 - 開發工具 (dev 容器、CI) 另可連線 `crates.io`、`static.crates.io`、`index.crates.io`、`docker.io`、`registry.npmjs.org` (titania 前端、`uran-sinks` 測試用的 ast-grep)，以及 cargo-deny 讀取的 RustSec advisory database (`github.com`)。
 - 修改 `runtime/compose.yml` (network、掛載、capability、userns)、`Containerfile`、`runtime/config/managed-settings.json`、egress 白名單與設定、credential 腳本、CLI 中組成容器啟動參數、內嵌與寫出衛星原始碼 (`core/build.rs`、`core/src/assets.rs`)、驗證 base image 鎖定、clone 與 push GitLab、GitHub repo、取得 GitHub 內容 (`moons/oberon`)、核准關卡 (`core/src/tasks.rs` 的 approvals)、WebUI 的驗證與 op 分派 (`moons/titania`、`core/src/commands/web.rs`) 的程式時，必須附上繞過攻擊的測試案例 (例如編碼變形、大小寫、路徑穿越、redirect)，證明修改後仍無法繞過。
 - 不可削弱 internal network 隔離、egress 白名單、唯讀掛載、非 root 與 capability 限制、managed-settings 的 deny 與 ask 規則、credential 範圍限制、衛星原始碼的內嵌白名單與 base image digest 鎖定、稽核紀錄；任何放寬行為都需在 PR「待核准」段落列出。

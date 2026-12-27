@@ -18,7 +18,7 @@ pub const MAX_COUNT: i64 = 1000;
 pub const MAX_TOTAL_EACH: u64 = 100 * 1024 * 1024;
 pub const MAX_COUNT_EACH: i64 = 200;
 /// `list_handoffs` 最多列幾筆 (新的在前)
-const LIST_LIMIT: i64 = 50;
+const LIST_LIMIT: usize = 50;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Handoff {
@@ -89,18 +89,16 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
-    /// 給 `to` 的、還沒到期的 (新的在前)；`from` 是現在還可以交給它的 Agent
-    pub fn handoffs_for(&self, to: &str, from: &[&str]) -> Result<Vec<Handoff>> {
-        let from = serde_json::to_string(from).map_err(|e| Error::new(e.to_string()))?;
+    /// 給 `to` 的、還沒到期的 (新的在前)；只列 `from` (現在還可以交給它的) 交出的
+    pub fn handoffs_for(&self, to: &str, from: &dyn Fn(&str) -> bool) -> Result<Vec<Handoff>> {
         let mut q = self
             .conn
             .prepare(
                 "SELECT id, from_agent, note, files, created_ms, expires_ms FROM handoffs
-                 WHERE to_agent = ?1 AND expires_ms > ?2 AND from_agent IN (SELECT value FROM json_each(?3))
-                 ORDER BY id DESC LIMIT ?4",
+                 WHERE to_agent = ?1 AND expires_ms > ?2 ORDER BY id DESC",
             )
             .map_err(|e| self.db(e))?;
-        q.query_map(params![to, time::now_ms(), from, LIST_LIMIT], |r| {
+        q.query_map(params![to, time::now_ms()], |r| {
             Ok(Handoff {
                 id: r.get(0)?,
                 from: r.get(1)?,
@@ -111,6 +109,8 @@ impl Store {
             })
         })
         .map_err(|e| self.db(e))?
+        .filter(|h| h.as_ref().map_or(true, |h| from(&h.from)))
+        .take(LIST_LIMIT)
         .collect::<rusqlite::Result<_>>()
         .map_err(|e| self.db(e))
     }

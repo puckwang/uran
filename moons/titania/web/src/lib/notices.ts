@@ -1,5 +1,6 @@
 // 核准頁的「通知」：關閉的記在這個瀏覽器 (core 照樣保留最近的，稽核也查得到)。
 
+import { hostKey, type OnHost } from "./hostScope";
 import { useSyncExternalStore } from "react";
 import type { NoticeView } from "../api/types";
 import { prefStore } from "./prefs";
@@ -17,7 +18,10 @@ const onVisibility = (l: () => void) => {
 /** 分頁在前景：背景的分頁也會收到新資料，但沒有人看到 */
 export const usePageVisible = () => useSyncExternalStore(onVisibility, () => document.visibilityState === "visible");
 
-const keyOf = (n: Pick<NoticeView, "id" | "created">) => `${n.id}@${n.created}`;
+const keyOf = (n: OnHost<Pick<NoticeView, "id" | "created">>) => `${hostKey(n.host, n.id)}@${n.created}`;
+
+/** key 屬於哪一台 (這台電腦為空字串) */
+const hostOfKey = (k: string) => (k.includes("/") ? k.slice(0, k.indexOf("/")) : "");
 
 function parse(raw: string): Set<string> {
   try {
@@ -29,7 +33,7 @@ function parse(raw: string): Set<string> {
 }
 
 /** 記在 `raw` 裡 */
-export function hasNotice(raw: string): (n: Pick<NoticeView, "id" | "created">) => boolean {
+export function hasNotice(raw: string): (n: OnHost<Pick<NoticeView, "id" | "created">>) => boolean {
   const set = parse(raw);
   return (n) => set.has(keyOf(n));
 }
@@ -54,7 +58,10 @@ export function addSeen(raw: string, rows: readonly NoticeView[]): string {
 export function closeNotices(closed: string, list: readonly NoticeView[], rows: readonly NoticeView[]): string {
   const set = parse(closed);
   for (const n of rows) set.add(keyOf(n));
-  return JSON.stringify(list.map(keyOf).filter((k) => set.has(k)));
+  const listed = new Set(list.map(keyOf));
+  // 沒有列出的主機 (連不上、只看其中一台) 的先留著
+  const hosts = new Set([...listed].map(hostOfKey));
+  return JSON.stringify([...list.map(keyOf).filter((k) => set.has(k)), ...[...set].filter((k) => !listed.has(k) && !hosts.has(hostOfKey(k)) && hostOfKey(k) !== "")].slice(0, SEEN_MAX));
 }
 
 const NOTICES_SHOWN = 8;

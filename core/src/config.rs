@@ -73,6 +73,12 @@ pub struct Config {
     /// SSH 金鑰 (`uran ssh`；`crate::ssh`)，私鑰在 `secrets/ssh-<名稱>`
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub ssh: std::collections::BTreeMap<String, crate::ssh::Key>,
+    /// 加入的遠端 uran (`uran host add`；[`crate::hosts`])，私鑰在 `secrets/host-<名稱>`
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub hosts: std::collections::BTreeMap<String, crate::hosts::Host>,
+    /// 讓其他電腦的 uran 連到這台 (`uran host allow`)
+    #[serde(default, skip_serializing_if = "crate::hosts::HostAccess::is_off")]
+    pub host_access: crate::hosts::HostAccess,
     /// 權限模式 (`crate::permits`)
     #[serde(default, skip_serializing_if = "Permissions::is_empty")]
     pub permissions: Permissions,
@@ -1913,6 +1919,7 @@ impl Config {
         check_apt_packages(&self.agent.apt_packages)?;
         check_lsp(&self.agent.lsp)?;
         crate::ssh::check(self)?;
+        crate::hosts::check(self)?;
         check_decoy_locations(&self.agent.decoy_locations)
     }
 

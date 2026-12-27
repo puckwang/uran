@@ -234,6 +234,7 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
     - 自備憑證在 `init` 交給 titania
     - titania 確認 SAN 涵蓋 `web.hostname`、私鑰與憑證配對
 - **github-fetch**：不持有 token，只取公開 repo
+- **遠端的 uran**：私鑰 `host-<名稱>` 由 core 產生，只交給主機上的 `ssh`，見[遠端的 uran](hosts.md#安全)
 - **SSH**：私鑰 `ssh-<名稱>` 只交給那個 Environment 的簽章容器，見 [`uran ssh`](cli/ssh.md#運作)
     - 經 `exec` 的 stdin 交付，不在環境變數、image、compose、log
     - 在 WebUI 加入時由 core 產生，不經過瀏覽器與 titania；沒有讀出或匯入私鑰的 op
@@ -293,6 +294,10 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **SSH 主機可成為跳板**：主機允許轉發時，agent 可經它連到白名單以外的地方，且不在稽核內
     - 在 `authorized_keys` 加 `restrict,pty` 關閉；agent 在主機上能執行的程式仍可對外連線
     - agent 在那台主機上做的事不受 uran 限制，也沒有稽核
+- **放寬：遠端的 uran**：能操作本機 WebUI 的人，也能操作加入的每一台，含核准它們的 push；見[遠端的 uran](hosts.md#安全)
+    - 遠端以 `uran host allow --follow` 允許時，它的設定與白名單跟著本機，本機放寬時一起放寬，也自動重啟套用。Secret 與金鑰不送出
+    - 遠端轉送的網頁在本機的瀏覽器執行，可以對本機的 localhost 服務發請求
+    - `uran host direct` 允許的 Agent，會收到那台主對話與流程寫的指示；核准與權限詢問仍等你決定
 - **SSH 金鑰由 Environment 共用**：同一個 Environment 的 agent 都能使用
     - 其他 Environment 的 agent 可經共用的 workspace 或 `agents` 網路請它代為執行，見下方的 Environment
     - `ssh` 指令的權限規則對所有 Environment 生效，沒有金鑰的 Environment 連不到也簽不了

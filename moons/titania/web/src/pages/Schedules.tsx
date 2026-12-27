@@ -1,7 +1,8 @@
 // 排程頁 (#/schedules，docs/web/schedules.md)：定期排程與盯 MR 的清單、新增、修改、暫停、立即執行；Agent 提出的在這裡啟用。
 
+import { useHostApi, useHref } from "../lib/hosts";
 import { useState } from "react";
-import { api } from "../api/client";
+
 import type { AgentView, ScheduleView } from "../api/types";
 import { AddDialog, type Errors } from "../components/AddDialog";
 import { AgentName } from "../components/AgentAvatar";
@@ -12,7 +13,7 @@ import { Select } from "../components/Select";
 import { Btn, Confirm, Dot, Empty, Field, GridCount, LoadBar, MessageBar, SelectField, Txt } from "../components/ui";
 import { scheduleNote } from "../lib/coreText";
 import { shortTime } from "../lib/format";
-import { href } from "../lib/router";
+
 import { checkSchedule, cronText, EMPTY_SCHEDULE, formOf, FREQS, lastChat, lastOf, scheduleBody, sortSchedules, stateOf, watchText, WEEKDAYS, type ScheduleForm } from "../lib/schedules";
 import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
@@ -26,6 +27,8 @@ const HELP = {
 type Editing = { id: number | null; from: ScheduleForm };
 
 export function Schedules() {
+  const api = useHostApi();
+  const href = useHref();
   const { data, error, initial, refreshing, reload } = useApi<ScheduleView[]>("/api/schedules", { ...POLL, keep: true });
   const act = useAction();
   const [edit, setEdit] = useState<Editing | null>(null);
@@ -180,6 +183,7 @@ export function Schedules() {
 }
 
 function EditDialog({ edit, onClose, onSaved }: { edit: Editing; onClose: () => void; onSaved: (title: string) => void }) {
+  const api = useHostApi();
   const agents = useApi<AgentView[]>("/api/agents", POLL).data;
   const [form, setForm] = useState(edit.from);
   const [errors, setErrors] = useState<Errors>({});

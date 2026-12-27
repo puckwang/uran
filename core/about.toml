@@ -11,8 +11,8 @@ accepted = [
     "Zlib",
     "CDLA-Permissive-2.0",
 ]
-# Release 只有 macOS arm64 的 binary
-targets = ["aarch64-apple-darwin"]
+# Release 的 binary：macOS arm64、Linux x86-64 與 arm64
+targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
 # 不連結進 binary 的相依不列入
 ignore-build-dependencies = true
 ignore-dev-dependencies = true

@@ -81,7 +81,7 @@ pub fn container(env: &str) -> String {
     format!("uran-ssh-{env}")
 }
 
-fn valid_host_key(kind: &str, blob: &str) -> bool {
+pub(crate) fn valid_host_key(kind: &str, blob: &str) -> bool {
     HOST_KEY_KINDS.contains(&kind)
         && (16..=2048).contains(&blob.len())
         && decode64(blob)
@@ -364,6 +364,11 @@ pub fn fingerprint(line: &str) -> Result<String> {
 
 /// 秘密的值 → 要加進主機 `authorized_keys` 的一行
 pub fn authorized_key(name: &str, line: &str) -> Result<String> {
+    Ok(format!("{AUTHORIZED_KEYS_HINT} {} uran-{name}", public_key(line)?))
+}
+
+/// 秘密的值 → 公鑰 (`類型 base64`)
+pub fn public_key(line: &str) -> Result<String> {
     let blob = public_blob(line)?;
     let kind = blob
         .split_at_checked(4)
@@ -371,8 +376,7 @@ pub fn authorized_key(name: &str, line: &str) -> Result<String> {
         .and_then(|k| std::str::from_utf8(k).ok())
         .filter(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_graphic()))
         .ok_or_else(|| Error::new("not an OpenSSH private key"))?;
-    let blob = crate::sanitize::base64(&blob);
-    Ok(format!("{AUTHORIZED_KEYS_HINT} {kind} {blob} uran-{name}"))
+    Ok(format!("{kind} {}", crate::sanitize::base64(&blob)))
 }
 
 /// 產生一把 ed25519 key，回傳秘密的值 (同 [`parse_private_key`])

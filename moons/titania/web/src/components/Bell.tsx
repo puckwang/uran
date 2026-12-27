@@ -1,10 +1,11 @@
 // 頂列的鈴鐺：待處理的數量 (紅為有嚴重的)，點開為清單。
 // 浮層：Esc 關閉並回到鈴鐺、點外面關閉；打開時才讀總覽資料 (誘餌檔停止的環境與解除)。
 
+import { apiOn, HostTag, type HostName, useRemotes } from "../lib/hosts";
 import { useEffect, useRef, useState } from "react";
-import { api } from "../api/client";
+
 import type { DashboardView, MigrationView, PendingItem, QuotaView, SystemView, TermsView } from "../api/types";
-import { allAlerts, canSkip, isDismissed, setDismissed, useDismissed, type Alert } from "../lib/alerts";
+import { allAlerts, canSkip, isDismissed, setDismissed, useDismissed, type Alert, onHostAlerts } from "../lib/alerts";
 import { formatMs, shortTime } from "../lib/format";
 import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
@@ -19,7 +20,7 @@ function Row({ a, now, busy, onSkip, onAck, onApply }: { a: Alert; now: number; 
         !
       </span>
       <span className="bell-t">
-        <Txt value={a.text} />
+        <Txt value={a.text} /> <HostTag host={a.host} />
         {a.at && (
           <span className="dim num bell-time" title={formatMs(a.at.getTime())}>
             {shortTime(a.at.getTime(), now)}
@@ -60,7 +61,7 @@ function Row({ a, now, busy, onSkip, onAck, onApply }: { a: Alert; now: number; 
 
 export function Bell() {
   const [open, setOpen] = useState(false);
-  const [acking, setAcking] = useState<string | null>(null);
+  const [acking, setAcking] = useState<{ env: string; host: HostName } | null>(null);
   const wrap = useRef<HTMLDivElement>(null);
   const btn = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -70,20 +71,22 @@ export function Bell() {
   const terms = useApi<TermsView>("/api/terms", POLL);
   // 誘餌檔的細節 (哪個環境、解除)：只在打開時讀
   const dash = useApi<DashboardView>(open ? "/api/dashboard?range=1h" : null, POLL);
+  // 其他主機的
+  const [pendings, systems, quotas, termsBy, dashes] = [useRemotes<PendingItem[]>("/api/pending"), useRemotes<SystemView>("/api/system"), useRemotes<QuotaView>("/api/quota"), useRemotes<TermsView>("/api/terms"), useRemotes<DashboardView>(open ? "/api/dashboard?range=1h" : null)];
   const action = useAction();
   const [applying, setApplying] = useState<MigrationView | null>(null);
   const [dismissed, saveDismissed] = useDismissed();
   const now = Date.now();
-  const all = allAlerts(
-    {
-      pending: pending.data,
-      outdated: sys.data?.outdated?.length ?? 0,
-      quota: quota.data,
-      terms: terms.data,
-      ...(dash.data ? { decoys: dash.data.decoys, agents: dash.data.agent_meta } : {}),
-    },
-    now,
-  );
+  const alertsOf = (p: PendingItem[] | null, s: SystemView | null, q: QuotaView | null, t: TermsView | null, d: DashboardView | null) =>
+    allAlerts({ pending: p, outdated: s?.outdated?.length ?? 0, quota: q, terms: t, ...(d ? { decoys: d.decoys, agents: d.agent_meta } : {}) }, now);
+  const all = [
+    ...alertsOf(pending.data, sys.data, quota.data, terms.data, dash.data),
+    ...pendings.flatMap(({ host, data }) => {
+      const of = <T,>(rows: readonly { host: HostName; data: T | null }[]): T | null => rows.find((r) => r.host === host)?.data ?? null;
+      return host === null ? [] : onHostAlerts(host, alertsOf(data, of(systems), of(quotas), of(termsBy), of(dashes)));
+    }),
+    // 嚴重的在前 (各台內的順序不變)
+  ].sort((a, b) => Number(b.tone === "bad") - Number(a.tone === "bad"));
   // 紅色 (誘餌檔、條款風險) 不能略過：存的略過紀錄也不採用
   const skippable = (a: Alert) => canSkip(a) && isDismissed(dismissed, a.key, now);
   const items = all.filter((a) => !skippable(a));
@@ -159,7 +162,7 @@ export function Bell() {
                   now={now}
                   busy={action.busy}
                   onSkip={() => saveDismissed(setDismissed(dismissed, a.key, now))}
-                  onAck={() => setAcking(a.ack!)}
+                  onAck={() => setAcking({ env: a.ack!, host: a.host ?? null })}
                   onApply={migration ? () => setApplying(migration) : null}
                 />
               ))}
@@ -175,7 +178,7 @@ export function Bell() {
                       !
                     </span>
                     <span className="bell-t dim">
-                      <Txt value={a.text} />
+                      <Txt value={a.text} /> <HostTag host={a.host} />
                     </span>
                     <span className="bell-acts">
                       <button type="button" className="apb" onClick={() => saveDismissed(setDismissed(dismissed, a.key, null))}>
@@ -200,22 +203,22 @@ export function Bell() {
         onConfirm={() => {
           const target = applying!;
           setApplying(null);
-          void action.run(() => api("/api/settings/migrations/apply", { method: "POST", body: { name: target.name } }), "已寫入設定；套用後才會生效").then(() => {
+          void action.run(() => apiOn(null)("/api/settings/migrations/apply", { method: "POST", body: { name: target.name } }), "已寫入設定；套用後才會生效").then(() => {
             migrations.reload();
             pending.reload();
           });
         }}
       />
       <Confirm
-        message={acking === null ? null : `解除 ${acking} 的鎖？下一個 session 會再啟動這個環境。請先在稽核紀錄確認是誰碰了誘餌檔。`}
+        message={acking === null ? null : `解除 ${acking.host === null ? "" : `${acking.host} 上 `}${acking.env} 的鎖？下一個 session 會再啟動這個環境。請先在稽核紀錄確認是誰碰了誘餌檔。`}
         title="解除誘餌檔的鎖"
         confirmLabel="解除"
         danger
         onCancel={() => setAcking(null)}
         onConfirm={() => {
-          const env = acking!;
+          const { env, host } = acking!;
           setAcking(null);
-          void action.run(() => api("/api/decoy/ack", { method: "POST", body: { name: env } })).then(() => {
+          void action.run(() => apiOn(host)("/api/decoy/ack", { method: "POST", body: { name: env } })).then(() => {
             dash.reload();
             pending.reload();
           });

@@ -1,6 +1,9 @@
 //! 路徑與 method 的白名單 (docs/web/api.md「前端 API」)。路徑以未解碼的原樣比對。
 
 use axum::http::Method;
+use std::borrow::Cow;
+
+use uran_web_proto::agents::Name;
 use uran_web_proto::wire::Id;
 
 use crate::checks::decimal;
@@ -12,6 +15,10 @@ pub enum Route {
     Session,
     Overview,
     Agents,
+    /// 加入的主機與連線狀態 (`docs/hosts.md`)
+    Hosts,
+    HostPort,
+    FollowDrop,
     Tasks,
     AddTask,
     CancelTask(Id),
@@ -243,16 +250,17 @@ impl Route {
             | AgentDelete | AgentLessonRemove | EnvironmentRename | AgentRename | TaskMr | TaskDispatch
             | TaskTransfer | TaskAnswer | ClaudeSave | ClaudeAdd | ClaudeAddConfirm | ClaudeRemove | ClaudeUpdate
             | MarketAdd | MarketRemove | MarketBrowse | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop
-            | EnvClaudeReview | SystemApply | ForwardStart | ForwardDb | ForwardStop | LearnStart | LearnStop
-            | LearnApply | DecoyAck | SessionsRevoke | Stream | TaskDraftPublish(_) | TaskDraftDelete(_)
-            | ChatsStart | ChatsSend | ChatsBrowserHold | ChatsBrowserInput | ChatsJobStop | ChatsStop | ChatsClose
-            | ChatsReopen | ChatsRename | ChatsModel | ChatsUnqueue | ChatsSendNow | ChatsUpload | ChatsPermit
-            | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | PermissionsSet | ReposRemove
-            | MirrorsDelete | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave
-            | SchedulesAct | SshScan | FlowsSave | FlowsRemove | FlowsRestore | FlowsStart | FlowsAct | LobbySend
-            | LobbyAct | SshAdd | SshRemove | EnvSecretsSet | EnvSecretsUnset | McpAdd | McpRemove | SystemRestart
-            | EnvComponentsSave | EnvComponentVersions | PackagesInfo | EnvComponentsCheck | ConfirmationsAct
-            | ConfirmationsChange | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude => Method::POST,
+            | EnvClaudeReview | SystemApply | ForwardStart | ForwardDb | ForwardStop | HostPort | FollowDrop
+            | LearnStart | LearnStop | LearnApply | DecoyAck | SessionsRevoke | Stream | TaskDraftPublish(_)
+            | TaskDraftDelete(_) | ChatsStart | ChatsSend | ChatsBrowserHold | ChatsBrowserInput | ChatsJobStop
+            | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsModel | ChatsUnqueue | ChatsSendNow
+            | ChatsUpload | ChatsPermit | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect
+            | PermissionsSet | ReposRemove | MirrorsDelete | MigrationsApply | GitLabWatch | GitLabUpdate
+            | GitLabSeen | SchedulesSave | SchedulesAct | SshScan | FlowsSave | FlowsRemove | FlowsRestore
+            | FlowsStart | FlowsAct | LobbySend | LobbyAct | SshAdd | SshRemove | EnvSecretsSet | EnvSecretsUnset
+            | McpAdd | McpRemove | SystemRestart | EnvComponentsSave | EnvComponentVersions | PackagesInfo
+            | EnvComponentsCheck | ConfirmationsAct | ConfirmationsChange | ChatsResumeNow | ChatsResumeCancel
+            | SystemUpdateClaude => Method::POST,
             _ => Method::GET,
         }
     }
@@ -293,6 +301,8 @@ impl Route {
             // GitLab 的留言與描述 64 KiB (跳脫後最多約兩倍)
             Route::GitLabUpdate => DOCUMENT_BODY,
             Route::EnvironmentSave => ENVIRONMENT_BODY,
+            // 每台主機 32 個 topic
+            Route::Stream => CONFIG_BODY,
             // 一段 512 KiB，base64 後約 683 KiB
             Route::ChatsUpload => UPLOAD_BODY,
             Route::ClaudeSave | Route::EnvClaudeSave => CLAUDE_BODY,
@@ -327,6 +337,28 @@ impl Route {
             )
     }
 
+    /// 可以在加入的主機執行 (`/api/h/<主機>/…`)。登入、session、即時更新與主機清單只屬於這一台；
+    /// 改設定的 op 另由 [`Op::from_host`] 擋下
+    ///
+    /// [`Op::from_host`]: uran_web_proto::wire::Op::from_host
+    pub fn on_host(self) -> bool {
+        use Route::*;
+        !matches!(
+            self,
+            Login
+                | Logout
+                | Session
+                | Sessions
+                | SessionsRevoke
+                | Stream
+                | CspReport
+                | Hosts
+                | HostPort
+                | Asset
+                | Index
+        )
+    }
+
     /// 可以經即時更新 (`/api/stream`) 訂閱的 GET API：畫面會自動更新的資料。
     /// 結果不依 session 而不同 (共用的抓取以 `web.user` 呼叫，不帶 session)；`/api/sessions` 等不可加入
     pub fn streamable(self) -> bool {
@@ -335,6 +367,8 @@ impl Route {
             self,
             Overview
                 | Agents
+                | Hosts
+                | HostPort
                 | AgentsUsage
                 | System
                 | SystemRestartStatus
@@ -427,12 +461,15 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 151] = [
+pub const FIXED: [(&str, Route); 154] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
     ("/api/overview", Route::Overview),
     ("/api/agents", Route::Agents),
+    ("/api/hosts", Route::Hosts),
+    ("/api/hosts/port", Route::HostPort),
+    ("/api/follow/drop", Route::FollowDrop),
     ("/api/tasks", Route::Tasks),
     ("/api/approvals", Route::Approvals),
     ("/api/notices", Route::Notices),
@@ -597,6 +634,8 @@ pub const WITH_ID: [&str; 11] = [
 ];
 
 /// 路徑 → 路由；API 以外的路徑一律是頁面或靜態檔。未知的 API 路徑為 `None` (404)。
+///
+/// 加入的主機先以 [`split_host`] 取下主機名稱
 pub fn route(path: &str) -> Option<Route> {
     use Route::*;
     if !is_api(path) {
@@ -629,6 +668,20 @@ pub fn route(path: &str) -> Option<Route> {
     }
 }
 
+/// 加入的主機的 API：`/api/h/<主機>/…` 對應這一台的 `/api/…`。
+///
+/// 以 `/api/h/` 開頭而名稱不合格，或那個 API 不能在別台執行 ([`Route::on_host`]) 時為 `None`
+pub fn split_host(path: &str) -> Option<(Option<Name>, Cow<'_, str>)> {
+    let Some(rest) = path.strip_prefix("/api/h/") else {
+        return Some((None, Cow::Borrowed(path)));
+    };
+    let (host, api) = rest.split_once('/')?;
+    let host = Name::parse(host).ok()?;
+    let inner = format!("/api/{api}");
+    // 不能再指定另一台 (`/api/h/a/h/b/…`)：FIXED 沒有 `/api/h/…`
+    route(&inner)?.on_host().then_some((Some(host), Cow::Owned(inner)))
+}
+
 /// 同一路徑的 GET 與 POST (`/api/tasks`、`/api/settings/network`、`/api/settings/packages`、`/api/settings/config`、`/api/settings/secrets`、`/api/settings/upstreams`、`/api/settings/permissions`)
 pub fn for_method(route: Route, method: &Method) -> Route {
     match (route, *method == Method::POST) {
@@ -647,6 +700,55 @@ pub fn for_method(route: Route, method: &Method) -> Route {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_paths() {
+        let split = |p: &str| split_host(p).map(|(h, i)| (h.map(|h| h.as_str().to_string()), i.into_owned()));
+        assert_eq!(split("/api/chats"), Some((None, "/api/chats".into())));
+        assert_eq!(split("/"), Some((None, "/".into())));
+        assert_eq!(
+            split("/api/h/gpu-1/chats/events"),
+            Some((Some("gpu-1".into()), "/api/chats/events".into()))
+        );
+        assert_eq!(
+            split("/api/h/gpu/tasks/7/cancel"),
+            Some((Some("gpu".into()), "/api/tasks/7/cancel".into()))
+        );
+        for bad in [
+            "/api/h/gpu/login",
+            "/api/h/gpu/logout",
+            "/api/h/gpu/session",
+            "/api/h/gpu/sessions",
+            "/api/h/gpu/sessions/revoke-others",
+            "/api/h/gpu/stream",
+            "/api/h/gpu/csp-report",
+            // 不經過另一台再連到第三台
+            "/api/h/gpu/hosts",
+            "/api/h/gpu/h/nas/chats",
+            "/api/h/gpu/api/chats",
+            "/api/h/gpu/",
+            "/api/h/gpu",
+            "/api/h/",
+            "/api/h//chats",
+            "/api/h/GPU/chats",
+            "/api/h/%67pu/chats",
+            "/api/h/gpu%2fchats",
+            "/api/h/../chats",
+            "/api/h/gpu/../chats",
+            "/api/h/gpu/./chats",
+            "/api/h/gpu//chats",
+            "/api/h/gpu/chats/",
+            "/api/h/1gpu/chats",
+            "/api/h/gpu_1/chats",
+            "/api/h/gpu.example/chats",
+            "/api/h/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/chats",
+            "/api/h/gpu/nope",
+        ] {
+            assert_eq!(split(bad), None, "{bad}");
+        }
+        // 沒有取下主機名稱時不是任何 API
+        assert_eq!(route("/api/h/gpu/chats"), None);
+    }
 
     #[test]
     fn api_paths() {

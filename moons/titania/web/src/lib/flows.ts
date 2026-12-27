@@ -1,6 +1,7 @@
 // 流程頁的資料 (docs/web/flows.md)：範本、檢查 (同 proto 的 flows.rs，以伺服器為準)、修改、畫布的位置與連線。
 
-import type { FlowBrief, FlowDef, FlowEdge, FlowNode, FlowRun, FlowRunDetail, FlowStep } from "../api/types";
+import { isFar } from "./coordinate";
+import type { FlowBrief, FlowDef, FlowEdge, FlowNode, FlowRun, FlowRunDetail, FlowSeat, FlowStep } from "../api/types";
 import type { Tone } from "../components/ui";
 import { errorText } from "./coreText";
 import { checkText, nfc, utf8Bytes, type Check } from "./validate";
@@ -343,7 +344,8 @@ export function runState(status: string): { tone: Tone; label: string } {
 export function stepState(s: FlowStep): { tone: Tone; label: string } {
   switch (s.state) {
     case "run":
-      return s.seats.some((x) => x.chat_state === "waiting") ? { tone: "warn", label: "等你回答" } : { tone: "run", label: "進行中" };
+      if (s.seats.some((x) => x.chat_state === "waiting")) return { tone: "warn", label: "等你回答" };
+      return s.seats.some((x) => x.off) ? { tone: "warn", label: "等主機連上" } : { tone: "run", label: "進行中" };
     case "wait":
       return { tone: "warn", label: "等你確認" };
     case "limit":
@@ -394,10 +396,19 @@ export function cardNodes(r: FlowRunDetail): FlowNode[] {
   return [...r.def.nodes].sort((a, b) => at(a) - at(b));
 }
 
+/** 失敗的原因；其他主機的前面有主機的名稱 */
+export function seatError(x: Pick<FlowSeat, "agent" | "error">): string | null {
+  if (x.error === null) return null;
+  const host = isFar(x.agent) ? `${x.agent.split("/", 1)[0]}: ` : "";
+  if (host === "" || !x.error.startsWith(host)) return errorText(x.error) ?? x.error;
+  const why = x.error.slice(host.length);
+  return `${host.slice(0, -2)}：${errorText(why) ?? why}`;
+}
+
 /** 一行的摘要：失敗的原因，或結果的第一行 */
 export function summary(s: FlowStep): string {
-  const bad = s.seats.find((x) => x.error !== null)?.error;
-  if (s.state === "failed" && bad) return errorText(bad) ?? bad;
+  const bad = s.seats.find((x) => x.error !== null);
+  if (s.state === "failed" && bad) return seatError(bad) ?? "";
   if (s.seats.length > 1) return "";
   const text = s.seats.length === 0 ? s.note : s.seats[0]!.text;
   return text.trim().split(/[\r\n]/, 1)[0]!;
