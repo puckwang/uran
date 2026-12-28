@@ -2468,7 +2468,11 @@ fn clean_known(env: &Env, policy: &Policy, text: &str) -> Result<String> {
     if sanitize::has_secret(text, &env.secrets()?) {
         return Err(Error::new(SECRET_REFUSAL));
     }
-    check_sanitized_len(sanitize::sanitize_comment(text, policy))
+    let body = sanitize::sanitize_comment(text, policy);
+    if body.trim().is_empty() {
+        return Err(Error::new("text has no visible characters"));
+    }
+    check_sanitized_len(body)
 }
 
 /// agent 的文字的清洗規則。可以 @ 的人：這個任務類型的觸發者與信任的使用者 (套用中的設定)；
@@ -12563,7 +12567,7 @@ mod tests {
             true
         );
         let body = last().1["body"].as_str().unwrap().to_string();
-        assert!(body.contains("\nLGTM\n"), "{body}");
+        assert!(body.starts_with("LGTM\n"), "{body}");
         assert!(
             !body.contains("\n/approve") && !body.contains("<img") && !body.contains("@all"),
             "{body}"
@@ -16062,6 +16066,12 @@ mod tests {
         let c = body("comment", json!({"id": mr, "body": "<sub>x</sub>\n/merge"}));
         assert!(c.starts_with("**main**\n\n"), "{c}");
         assert!(c.ends_with("\n\n<sub>此內容由 main 產生。</sub>"), "{c}");
+        // 沒有固定的前綴；只有看不見的字元時拒絕，不送出空白的留言
+        assert!(!c.contains("agent 回覆"), "{c}");
+        let line =
+            json!({"id": 1, "op": "comment", "agent": "main", "args": {"id": mr, "body": "\u{200b}"}}).to_string();
+        let r: Value = serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap();
+        assert!(r["error"].as_str().is_some_and(|e| e.contains("visible")), "{r}");
         // agent 寫的 HTML 與 quick action 仍被清洗
         assert!(!c.contains("<sub>x</sub>") && !c.contains("\n/merge"), "{c}");
         let r = body("review", json!({"id": mr, "action": "request_changes", "body": "fix"}));

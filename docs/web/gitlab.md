@@ -120,7 +120,7 @@ sequenceDiagram
 | 指派給 Agent | ✓ | ✓ | 見[指派給 Agent](#指派給-agent) |
 
 - **不提供**：push、刪除分支、刪除 MR 或 Issue、改其他人的留言
-- **留言**：照 agent 的規則清洗 (不加 agent 的前綴)：比對秘密 (含有時拒絕)、清掉 quick actions，見 [GitLab](../gitlab/README.md#能力與核准)
+- **留言**：照 agent 的規則清洗 (不加 `gitlab.comment_prefix`、`comment_suffix`)：比對秘密 (含有時拒絕)、清掉 quick actions，見 [GitLab](../gitlab/README.md#能力與核准)
     - 預覽為 markdown 的原文；送出的是清洗後的內容
     - 不受 `gitlab.allow.*`、`gitlab.comment_any` 限制：那是 agent 的開關，這裡是你本人操作
 - **衝突**：編輯描述、標題時帶開啟時的 `updated_at`；GitLab 上之後有更新 (含留言) 時回 409，頁面自動重讀並保留草稿

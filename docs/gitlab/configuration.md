@@ -67,7 +67,7 @@
     - `public`：需 `--yes`，下次 `uran start` 生效
     - `uran status` 顯示目前的設定
     - 觸發的 thread 是 internal 時，回覆與新的 thread 都是 internal
-- `gitlab.comment_prefix` (預設 空)：agent 的留言與回覆、送出審查的總結、MR 描述之前加上的文字，以空行分隔
+- `gitlab.comment_prefix` (預設 空)：agent 的留言與回覆、送出審查的總結、MR 描述之前加上的文字，以空行分隔；空白時不加任何文字
     - 例：`<sub>此內容由 {agent} 產生。</sub>`；`{agent}` 換成 Agent 名稱
     - 清洗 agent 的內容之後才加上，不改寫；改以留言清洗的規則檢查，不合時拒絕
     - 一行、最多 255 字，不可有控制字元與隱藏字元
@@ -183,7 +183,7 @@
     - `embeds` (預設 `true`)：擋圖片與影音嵌入、HTML、圍欄的 info string (PlantUML、Kroki 等由伺服器渲染，會向外部發出請求)
         - 關閉後 HTML 仍跳脫，直到 `refs`、`links` 也關閉且 `mentions = any`：HTML 區塊會改變 GitLab 的區塊切分，讓其他規則被繞過
     - agent 開 MR 的標題同樣依 `mentions`、`refs`、`links` 清洗：GitLab 不解析標題的 markdown，反引號不能保護，不允許的 mention 與跨專案引用的符號換成全形 (`＠all`、`proj＃1`)
-    - 不受這些設定影響：行首的 quick action (`/merge` 等) 一律跳脫、含秘密的拒絕、看不見的字元移除
+    - 不受這些設定影響：行首的 quick action (`/merge` 等) 與內容開頭的 front matter 分隔線 (`---`、`+++`、`;;;`) 一律跳脫、含秘密的拒絕、看不見的字元移除
 - `gitlab.push_key_shapes` (預設 `block`)：push 的內容有 key 形狀 (`glpat-`、`PRIVATE KEY` 等) 時
     - `block`：擋下，錯誤列出位置
     - `notify`：照常推送；WebUI 核准頁的通知、稽核 (`push_key_shape`) 與總覽的安全事件列出位置，agent 的結果也列出

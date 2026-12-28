@@ -487,7 +487,7 @@ pub(super) fn seen(store: &Store, actor: &Username, a: &GitLabRef) -> OpResult {
     Ok(json!({"recorded": recorded}))
 }
 
-/// 留言與描述的清洗 (秘密與 key 形狀已由 [`update`] 檢查)：照 agent 的規則清洗 (不加 agent 的前綴)
+/// 留言與描述的清洗 (秘密與 key 形狀已由 [`update`] 檢查)：照 agent 的規則清洗 (不加 `gitlab.comment_prefix`、`comment_suffix`)
 fn clean_body(ctx: &Context, kind: &str, body: &str, allow_empty: bool) -> std::result::Result<String, String> {
     if body.is_empty() && allow_empty {
         return Ok(String::new());
@@ -497,7 +497,7 @@ fn clean_body(ctx: &Context, kind: &str, body: &str, allow_empty: bool) -> std::
     let applied = ctx.applied();
     let mut policy = Policy::for_gitlab(&applied.gitlab, kind);
     policy.off = Policy::for_gitlab(&applied.gitlab.stricter(&saved.gitlab), kind).off;
-    let out = sanitize::sanitize_user(body, &policy);
+    let out = sanitize::sanitize_comment(body, &policy);
     if !allow_empty && out.trim().is_empty() {
         return Err("the text is empty after cleaning".into());
     }
@@ -905,13 +905,12 @@ mod tests {
         .unwrap_err();
         assert!(e.contains("secret"), "base64: {e}");
         assert!(log().is_empty());
-        // quick action 清掉、mention 白名單外的去掉、不加 agent 前綴
+        // quick action 清掉、mention 白名單外的去掉
         update(&c, &l, &s, &m, &actor(), &update_of(json!({"kind": "mr", "project": 1, "iid": 2, "action": "comment", "body": "/merge\nhi @mallory @alice"}))).unwrap();
         let (op, a) = log()[0].clone();
         assert_eq!(op, "web_update");
         let body = a["body"].as_str().unwrap();
         assert!(!body.starts_with('/') && !body.contains("\n/merge"), "{body}");
-        assert!(!body.contains(sanitize::AGENT_PREFIX));
         assert!(!body.contains("@mallory") && body.contains("@alice"), "{body}");
         assert_eq!(
             (a["kind"].clone(), a["project_id"].clone(), a["iid"].clone()),

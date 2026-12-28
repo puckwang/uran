@@ -8,11 +8,13 @@
 ## [Unreleased]
 
 ### Changed
+- Agent 在 GitLab 的留言、回覆、審查總結與 MR 描述，開頭不再固定加上「agent 回覆：」。想保留時設定 [`gitlab.comment_prefix`](docs/gitlab/configuration.md) (WebUI「設定 → GitLab → 留言前綴」)
 - 白名單的 `host:port` 也收一般 HTTP 請求：容器內的服務可直接連 `http://192.168.1.10:8080`，不用 `uran-connect` 轉接。只由 SSH 金鑰放行的目的地仍只收 CONNECT
 - 白名單可以只寫 IPv4 (`uran network allow 192.168.1.10 --yes`)，放行那台的 80、443
 - WebUI「稽核 → 網站」：其他 port 的一般 HTTP 請求與 IP 被封鎖時，也可以一鍵允許
 
 ### Fixed
+- WebUI：開啟「審查回覆」時，核准按鈕不再閃過「核准編輯後的回覆」
 - 專案的 `.npmrc` 為 scope 指定 registry (`@corp:registry=…`) 時，`npm install` 因直接連線而失敗：以 [`uran package upstream add npm`](docs/cli/policy.md#私有套件-registry) 加入同一個網址後，不必改專案就會經 uran 安裝，白名單與稽核照舊。還沒加入時，uran 會告訴 Agent 原因
     - agent 容器內，`registry.npmjs.org` 與設定的 npm registry 都指到 Portia；Portia 的 CA 與憑證多涵蓋這些主機
 - 在 WebUI 加入需要憑證的私有 registry 後，Portia 沒拿到憑證而無法啟動
