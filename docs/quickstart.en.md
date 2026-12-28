@@ -42,7 +42,7 @@ The page shows the agent's replies and the running tool as they happen.
 - **Follow up**: when the turn ends, type the next message, such as "Add a pause button".
 - **Add something midway**: you can send while a turn is running. The agent gets the message after its current step. 「立即送出」 (Send now) interrupts it instead.
 - **Answer the agent**: when it asks for permission or a choice, click a button in the chat.
-- **Suggested replies**: the agent sometimes offers a few replies above the input box. Clicking one fills in the box without sending it.
+- **Suggested replies**: the agent sometimes offers a few replies above the input box. Clicking one sends it right away.
 - **See the result**: say "Open it in the browser and show me". The agent's browser appears beside the chat. First open `default` under 「設定 → 管理環境」 (Settings → Manage environments), tick Playwright in 「環境元件」 (Environment components) and apply. The download is about 1 GB.
 
 The files are in `~/uran-workspace/default` on the host. Read the [warning](#warning-do-not-work-on-the-agents-repos-from-the-host) before opening them. For everything else a chat can do, see [Chats](web/chats.md).
