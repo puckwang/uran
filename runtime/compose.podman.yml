@@ -20,3 +20,6 @@ services:
   env-store:
     userns_mode: "keep-id:uid=1000,gid=1000"
     user: "0:0"
+  env-owner:
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    user: "0:0"

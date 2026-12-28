@@ -14,6 +14,8 @@ readonly KEY_RE='^(node|python|rust|dotnet|playwright)/[0-9]{1,5}(\.[0-9]{1,5}){
 readonly LINE_RE='^(node|python|rust|dotnet|playwright) [0-9.]{1,17} [0-9.]{1,17} [a-z]+/[0-9.]+-[0-9a-f]{12}$'
 
 die() { echo "env-store: $*" >&2; exit 1; }
+# volume 的擁有者不是自己時寫不進去：以 4 結束，uran 據此先執行 env-owner 再重試一次
+owned() { [[ -O "$ROOT" ]] || { echo "env-store: the volume is not owned by root" >&2; exit 4; }; }
 key() { [[ "$1" =~ $KEY_RE ]] || die "invalid key"; }
 
 # 加進 PATH 的指令：只收這些名稱，官方 image 的 /usr/local/bin 其他檔案不加
@@ -227,7 +229,7 @@ gc() {
 
 cmd="${1:-}"
 case "$cmd" in
-  begin | extract | commit | render) [[ $# == 2 ]] || die "usage: env-store $cmd <argument>"; "$cmd" "$2" ;;
-  gc) gc ;;
+  begin | extract | commit | render) [[ $# == 2 ]] || die "usage: env-store $cmd <argument>"; owned; "$cmd" "$2" ;;
+  gc) owned; gc ;;
   *) die "unknown command" ;;
 esac

@@ -108,7 +108,7 @@ pub const EDIT_PROFILE: &str = "edit";
 pub const GITHUB_PROFILE: &str = "github";
 /// github-fetch 與 egress-github-fetch (一次性；`uran claude add github:…`)
 pub const GITHUB_FETCH_PROFILE: &str = "github-fetch";
-/// 環境元件的一次性容器 (env-store、env-tags、env-rust) 與 egress-components (`uran env components`)
+/// 環境元件的一次性容器 (env-store、env-owner、env-tags、env-rust) 與 egress-components (`uran env components`)
 pub const COMPONENTS_PROFILE: &str = "components";
 /// 套件檢查 (cressida 與 egress-cressida)：sca.enabled 時
 pub const SCA_PROFILE: &str = "sca";

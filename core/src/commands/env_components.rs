@@ -21,6 +21,7 @@ use super::{COMPONENTS_PROFILE as PROFILE, Context, services};
 use crate::agents::{self, Inherit};
 use crate::cli::EnvComponentsCmd;
 use crate::config::Config;
+use crate::engine::Kind;
 use crate::error::{Error, Result};
 use crate::lock::Lock;
 use crate::sanitize::terminal_safe;
@@ -251,8 +252,19 @@ fn slots(cfg: &Config) -> Vec<(u32, Vec<String>)> {
 
 // ---------------------------------------------------------------- 容器
 
-/// 執行並等結束 (有時間上限)：`input` 送進 stdin，回傳是否成功、結束碼與 stdout。stderr 照常輸出
-fn run(cmd: &mut std::process::Command, input: Input, timeout: Duration) -> Result<(Option<i32>, String)> {
+/// 一次性容器的結果
+struct Finished {
+    code: Option<i32>,
+    stdout: String,
+    /// stderr 的開頭 (最多 [`MAX_STDERR`])，見 [`reason`]
+    stderr: String,
+}
+
+/// 保留多少 stderr
+const MAX_STDERR: u64 = 64 * 1024;
+
+/// 執行並等結束 (有時間上限)：`input` 送進 stdin。stderr 照常輸出，另外保留開頭
+fn run(cmd: &mut std::process::Command, input: Input, timeout: Duration) -> Result<Finished> {
     let what = "the container engine";
     let (stdin, data) = match input {
         Input::Text(t) => (Stdio::piped(), Some(t)),
@@ -261,8 +273,10 @@ fn run(cmd: &mut std::process::Command, input: Input, timeout: Duration) -> Resu
     let mut child = cmd
         .stdin(stdin)
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| Error::io(what, e))?;
+    let messages = child.stderr.take().map(|err| std::thread::spawn(move || relay(err)));
     let writer = child.stdin.take().zip(data).map(|(mut pipe, t)| {
         std::thread::spawn(move || {
             let _ = pipe.write_all(t.as_bytes());
@@ -293,7 +307,66 @@ fn run(cmd: &mut std::process::Command, input: Input, timeout: Duration) -> Resu
     if let Some(w) = writer {
         let _ = w.join();
     }
-    Ok((code, reader.and_then(|r| r.join().ok()).unwrap_or_default()))
+    Ok(Finished {
+        code,
+        stdout: reader.and_then(|r| r.join().ok()).unwrap_or_default(),
+        stderr: messages.and_then(|m| m.join().ok()).unwrap_or_default(),
+    })
+}
+
+/// 邊讀邊寫到自己的 stderr (終端機或 daemon.log)，回傳開頭
+fn relay(mut from: impl Read) -> String {
+    let (mut kept, mut buf) = (Vec::new(), [0; 8192]);
+    while let Ok(n @ 1..) = from.read(&mut buf) {
+        let _ = std::io::stderr().write_all(&buf[..n]);
+        let room = (MAX_STDERR as usize).saturating_sub(kept.len());
+        kept.extend_from_slice(&buf[..n.min(room)]);
+    }
+    String::from_utf8_lossy(&kept).into_owned()
+}
+
+/// 失敗的原因：stderr 去掉 compose 的進度與提示、色碼與控制字元後接成一行；沒有內容時為結束碼
+fn reason(done: &Finished) -> String {
+    const MAX_CHARS: usize = 300;
+    let lines: Vec<String> = done
+        .stderr
+        .lines()
+        .map(|l| terminal_safe(&without_colors(l)).trim().to_string())
+        .filter(|l| !l.is_empty() && !compose_noise(l))
+        .collect();
+    if lines.is_empty() {
+        return match done.code {
+            Some(c) => format!("exit status {c}"),
+            None => "stopped by a signal".into(),
+        };
+    }
+    lines.join("; ").chars().take(MAX_CHARS).collect()
+}
+
+/// compose 自己的輸出，不是失敗的原因
+fn compose_noise(line: &str) -> bool {
+    let progress = ["Container ", "Volume ", "Network "]
+        .iter()
+        .any(|p| line.starts_with(p))
+        && ["Creating", "Created", "Starting", "Started"]
+            .iter()
+            .any(|s| line.ends_with(s));
+    progress
+        || line.contains("Executing external compose provider")
+        || line.contains("level=warning")
+        // `podman compose` 重複整個指令與結束碼
+        || line.starts_with("Error: executing ") && line.contains("exit status")
+}
+
+/// 去掉終端機的色碼 (`ESC [ 數字 m`)
+fn without_colors(line: &str) -> String {
+    let mut parts = line.split("\x1b[");
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for p in parts {
+        let rest = p.trim_start_matches(|c: char| c.is_ascii_digit() || c == ';');
+        out.push_str(rest.strip_prefix('m').unwrap_or(p));
+    }
+    out
 }
 
 enum Input {
@@ -307,17 +380,63 @@ fn store_args<'a>(args: &[&'a str]) -> Vec<&'a str> {
     v
 }
 
-fn store(ctx: &Context, args: &[&str], input: Input) -> Result<(Option<i32>, String)> {
+fn store(ctx: &Context, args: &[&str], input: Input) -> Result<Finished> {
     run(ctx.engine()?.compose().args(store_args(args)), input, COPY_TIMEOUT)
 }
 
+/// env-store 的結束碼：volume 的擁有者不是容器內的 root
+const NOT_OWNED: i32 = 4;
+
+/// 參數固定在 `runtime/compose.yml`，這裡不加任何參數
+const OWNER_ARGS: [&str; 6] = ["--profile", PROFILE, "run", "--rm", "-T", "env-owner"];
+
+/// [`store`]；Podman 5.0 到 5.2 第一次掛載時把 volume 的擁有者設成 agent，遇到時改回 root 再重試一次
+fn store_text(ctx: &Context, args: &[&str], input: &str) -> Result<Finished> {
+    let podman = ctx.engine()?.kind == Kind::Podman;
+    retry_owned(
+        podman,
+        || store(ctx, args, Input::Text(input.to_string())),
+        || {
+            eprintln!("[uran] fixing the owner of the env-components volume");
+            let done = run(
+                ctx.engine()?.compose().args(OWNER_ARGS),
+                Input::Text(String::new()),
+                STEP_TIMEOUT,
+            )?;
+            if done.code == Some(0) {
+                return Ok(());
+            }
+            Err(Error::new(format!(
+                "cannot fix the owner of the env-components volume: {}",
+                reason(&done)
+            )))
+        },
+    )
+}
+
+/// 只有 Podman 而且結束碼是 [`NOT_OWNED`] 才修正，最多一次
+fn retry_owned(
+    podman: bool,
+    mut work: impl FnMut() -> Result<Finished>,
+    fix: impl FnOnce() -> Result<()>,
+) -> Result<Finished> {
+    let done = work()?;
+    if !podman || done.code != Some(NOT_OWNED) {
+        return Ok(done);
+    }
+    fix()?;
+    work()
+}
+
+fn store_failed(what: &str, done: &Finished) -> Error {
+    Error::new(format!("env-store {what} failed: {}", reason(done)))
+}
+
 fn store_ok(ctx: &Context, args: &[&str], input: String) -> Result<()> {
-    match store(ctx, args, Input::Text(input))?.0 {
+    let done = store_text(ctx, args, &input)?;
+    match done.code {
         Some(0) => Ok(()),
-        _ => Err(Error::new(format!(
-            "env-store {} failed; see the message above",
-            args[0]
-        ))),
+        _ => Err(store_failed(args[0], &done)),
     }
 }
 
@@ -349,13 +468,18 @@ fn copy(ctx: &Context, path: &str, key: &str) -> Result<()> {
     let out = cp.stdout.take().map_or_else(Stdio::null, Stdio::from);
     let stored = store(ctx, &["extract", key], Input::Pipe(out));
     // env-store 先失敗時 cp 會因 pipe 關閉而結束；仍在執行 (逾時) 時終止
-    if !matches!(stored, Ok((Some(0), _))) {
+    if !matches!(&stored, Ok(d) if d.code == Some(0)) {
         let _ = cp.kill();
     }
     let copied = cp.wait().is_ok_and(|s| s.success());
-    match stored? {
-        (Some(0), _) if copied => Ok(()),
-        _ => Err(Error::new(format!("cannot copy {path} from the image"))),
+    let stored = stored?;
+    match stored.code {
+        Some(0) if copied => Ok(()),
+        Some(0) => Err(Error::new(format!("cannot copy {path} from the image"))),
+        _ => Err(Error::new(format!(
+            "cannot copy {path} from the image: {}",
+            reason(&stored)
+        ))),
     }
 }
 
@@ -578,21 +702,22 @@ fn render(ctx: &Context, cfg: &Config, state: &mut State, force: bool) -> Result
         if now == Some(&want) && !force || now.is_none() && want.is_empty() {
             continue;
         }
-        match store(ctx, &["render", &id], Input::Text(want.clone()))? {
-            (Some(0), _) => {
+        let done = store_text(ctx, &["render", &id], &want)?;
+        match done.code {
+            Some(0) => {
                 state.rendered.insert(id, want);
                 changed = true;
             }
-            (Some(3), out) => {
-                let gone = parse_missing(&out);
+            Some(3) => {
+                let gone = parse_missing(&done.stdout);
                 if gone.is_empty() {
-                    return Err(Error::new("env-store render failed; see the message above"));
+                    return Err(store_failed("render", &done));
                 }
                 state.components.retain(|_, i| !gone.contains(&i.key));
                 state.rendered.remove(&id);
                 missing.extend(gone);
             }
-            _ => return Err(Error::new("env-store render failed; see the message above")),
+            _ => return Err(store_failed("render", &done)),
         }
     }
     let stale: Vec<String> = state
@@ -978,8 +1103,9 @@ fn query(ctx: &Context, args: &[&str]) -> Result<String> {
         .args(args);
     let out = run(&mut cmd, Input::Text(String::new()), STEP_TIMEOUT);
     remove_egress(ctx);
-    match out? {
-        (Some(0), text) => Ok(text),
+    let out = out?;
+    match out.code {
+        Some(0) => Ok(out.stdout),
         _ => Err(Error::new("cannot read the versions from the registry")),
     }
 }
@@ -1582,6 +1708,93 @@ mod tests {
         let mut e = agents::EnvironmentConfig::default();
         allow_crates(&mut e, &CRATES_DOMAINS.map(String::from));
         assert_eq!(e, agents::EnvironmentConfig::default());
+    }
+
+    fn finished(code: i32, stderr: &str) -> Finished {
+        Finished {
+            code: Some(code),
+            stdout: String::new(),
+            stderr: stderr.into(),
+        }
+    }
+
+    /// Podman 5.0.1 的實際輸出：只留失敗的原因，色碼、compose 的進度與重複的指令都去掉
+    #[test]
+    fn a_failure_shows_the_real_reason() {
+        let podman = "\x1b[4m>>>> Executing external compose provider \"/x/docker-compose\". Please refer to the documentation for details. <<<<\n\n\x1b[0m Container uran-env-store-run-1 Creating \n Container uran-env-store-run-1 Created \nmkdir: cannot create directory ‘/opt/env/t’: Permission denied\nmkdir: cannot create directory ‘/opt/env/g’: Permission denied\nError: executing /x/docker-compose -p uran run env-store begin node/1: exit status 1\n";
+        assert_eq!(
+            store_failed("begin", &finished(1, podman)).0,
+            "env-store begin failed: mkdir: cannot create directory ‘/opt/env/t’: Permission denied; mkdir: cannot create directory ‘/opt/env/g’: Permission denied"
+        );
+        // 引擎本身的錯誤要留著，即使開頭像進度
+        assert_eq!(
+            reason(&finished(1, "Container x Error response from daemon: no such image\n")),
+            "Container x Error response from daemon: no such image"
+        );
+        assert_eq!(
+            reason(&finished(125, "\x1b[0m\n Container x Creating\n")),
+            "exit status 125"
+        );
+        // 控制字元不留，長度有上限
+        assert!(!reason(&finished(1, "a\x1b]0;title\x07b\x1b[2Jc")).contains(['\x1b', '\x07']));
+        assert_eq!(reason(&finished(1, &"字".repeat(1000))).chars().count(), 300);
+    }
+
+    #[test]
+    fn the_owner_is_fixed_once_and_only_when_podman_got_it_wrong() {
+        // (Podman, 每次的結束碼) → (執行次數, 修正次數, 最後的結束碼)
+        for (podman, codes, want) in [
+            (true, vec![0], (1, 0, 0)),
+            (true, vec![4, 0], (2, 1, 0)),
+            (true, vec![4, 4], (2, 1, 4)),
+            (true, vec![1], (1, 0, 1)),
+            (true, vec![3], (1, 0, 3)),
+            (false, vec![4], (1, 0, 4)),
+        ] {
+            let (mut runs, mut fixes) = (0, 0);
+            let done = retry_owned(
+                podman,
+                || {
+                    runs += 1;
+                    Ok(finished(codes[runs - 1], ""))
+                },
+                || {
+                    fixes += 1;
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!((runs, fixes, done.code), (want.0, want.1, Some(want.2)), "{codes:?}");
+        }
+        // 修正失敗時不再重試，回報修正的錯誤
+        let mut runs = 0;
+        let res = retry_owned(
+            true,
+            || {
+                runs += 1;
+                Ok(finished(4, ""))
+            },
+            || Err(Error::new("no")),
+        );
+        assert_eq!((res.err().unwrap().0.as_str(), runs), ("no", 1));
+        // 參數都在 compose.yml：最後一個是服務名稱
+        assert_eq!(OWNER_ARGS.last(), Some(&"env-owner"));
+    }
+
+    #[test]
+    fn stderr_is_kept_with_the_output_and_exit_code() {
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", "cat; echo why >&2; exit 4"]);
+        let done = run(&mut cmd, Input::Text("in".into()), STEP_TIMEOUT).unwrap();
+        assert_eq!(
+            (done.code, done.stdout.as_str(), done.stderr.as_str()),
+            (Some(4), "in", "why\n")
+        );
+        // 大量輸出不會卡住，只留開頭
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", "head -c 300000 /dev/zero | tr '\\0' '\\n' >&2"]);
+        let done = run(&mut cmd, Input::Text(String::new()), STEP_TIMEOUT).unwrap();
+        assert_eq!(done.stderr.len() as u64, MAX_STDERR);
     }
 
     #[test]

@@ -115,6 +115,41 @@ fn tar(files: &[(&str, &str)]) -> Vec<u8> {
     out.stdout
 }
 
+/// Podman 5.0 到 5.2 會把 volume 的擁有者設成 agent：以 4 結束 (uran 據此修正)，不寫入
+#[test]
+fn a_volume_owned_by_someone_else_is_reported() {
+    let s = Store::new();
+    // root 執行時 chown；不是 root 時用 root 擁有的資料夾 (寫不進去)
+    let root = if std::os::unix::fs::chown(s.root(), Some(12345), None).is_ok() {
+        s.root()
+    } else {
+        PathBuf::from("/usr/share")
+    };
+    let before = fs::read_dir(&root).unwrap().count();
+    let key = format!("node/26.3.0-{A}");
+    for args in [
+        &["begin", &key][..],
+        &["extract", &key],
+        &["commit", &key],
+        &["render", "0"],
+        &["gc"],
+    ] {
+        let o = Command::new("bash")
+            .arg(script("env-store.sh"))
+            .args(args)
+            .env("URAN_ENV_ROOT", &root)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(4), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&o.stderr).contains("not owned by root"),
+            "{args:?}"
+        );
+    }
+    assert_eq!(fs::read_dir(&root).unwrap().count(), before);
+}
+
 /// 印出自己是哪個版本的假執行檔
 fn says(what: &str) -> String {
     format!("#!/bin/sh\necho {what} \"$@\"\n")
