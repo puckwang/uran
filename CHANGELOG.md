@@ -14,6 +14,7 @@
 - WebUI「稽核 → 網站」：其他 port 的一般 HTTP 請求與 IP 被封鎖時，也可以一鍵允許
 
 ### Fixed
+- WebUI：開啟「審查回覆」時，核准按鈕不再閃過「核准編輯後的回覆」
 - 專案的 `.npmrc` 為 scope 指定 registry (`@corp:registry=…`) 時，`npm install` 因直接連線而失敗：以 [`uran package upstream add npm`](docs/cli/policy.md#私有套件-registry) 加入同一個網址後，不必改專案就會經 uran 安裝，白名單與稽核照舊。還沒加入時，uran 會告訴 Agent 原因
     - agent 容器內，`registry.npmjs.org` 與設定的 npm registry 都指到 Portia；Portia 的 CA 與憑證多涵蓋這些主機
 - 在 WebUI 加入需要憑證的私有 registry 後，Portia 沒拿到憑證而無法啟動

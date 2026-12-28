@@ -31,14 +31,13 @@ export function ReplyReview({
   onDeny: (a: ApprovalView) => void;
 }) {
   const { data, error, initial, reload } = useApi<ReplyView>(a ? `/api/approvals/${a.id}/reply` : null);
-  const [text, setText] = useState("");
+  /** 編輯後的內容；`of` 不是目前的回覆時不算 (內容剛載入的那一刻就顯示原文，不當成編輯過) */
+  const [edit, setEdit] = useState<{ of: ReplyView; text: string } | null>(null);
   const [editing, setEditing] = useState(false);
   /** 按下的是拒絕 (轉圈只在按下的那顆) */
   const [denying, setDenying] = useState(false);
-  useEffect(() => {
-    if (data) setText(data.body);
-    setEditing(false);
-  }, [data]);
+  useEffect(() => setEditing(false), [data]);
+  const text = data ? (edit?.of === data ? edit.text : data.body) : "";
   const draft = data ? replyDraft(data.body, text) : null;
   const leave = useDirtyClose({ dirty: draft?.edited === true, title: "關閉審查", onClose });
   return (
@@ -67,7 +66,7 @@ export function ReplyReview({
               </button>
             </div>
             {editing && (
-              <textarea className="mono reply-edit" aria-label="回覆內容" rows={12} value={text} spellCheck={false} onChange={(e) => setText(e.target.value)} />
+              <textarea className="mono reply-edit" aria-label="回覆內容" rows={12} value={text} spellCheck={false} onChange={(e) => setEdit({ of: data, text: e.target.value })} />
             )}
             <Markdown className="reply-preview" source={draft?.text ?? data.body} />
             {draft?.error && <InlineError error={draft.error} />}

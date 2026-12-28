@@ -160,6 +160,25 @@ test("核准的按鈕：核准頁、總覽、審查回覆與對話的詢問都�
   expect((await page.locator(".ch-permit-a").getByRole("button").allTextContents()).slice(0, 2)).toEqual(["拒絕", "允許"]);
 });
 
+test("審查回覆：內容載入時，核准按鈕不會閃過「編輯後的回覆」", async ({ page }) => {
+  await login(page);
+  await page.request.get("/__e2e/approvals?reply=1");
+  await page.goto("/#/approvals");
+  const open = page.getByRole("button", { name: "審查並核准" });
+  await expect(open).toBeVisible();
+  await page.evaluate(() => {
+    const seen: string[] = ((window as unknown as { seen: string[] }).seen = []);
+    new MutationObserver(() => seen.push(document.querySelector("dialog[open] .dialog-f")?.textContent ?? "")).observe(document.body, { subtree: true, childList: true, characterData: true });
+  });
+  await open.click();
+  const dialog = page.getByRole("dialog", { name: "審查回覆" });
+  await expect(dialog.locator(".reply-preview")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "核准並發出" })).toBeEnabled();
+  const seen = await page.evaluate(() => (window as unknown as { seen: string[] }).seen);
+  expect(seen.some((s) => s.includes("核准並發出"))).toBe(true);
+  expect(seen.filter((s) => s.includes("編輯後"))).toEqual([]);
+});
+
 test("任務的回答：換到別的任務再回來還在", async ({ page }) => {
   await login(page);
   await page.goto("/#/tasks?id=18");
