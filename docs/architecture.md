@@ -534,7 +534,7 @@ flowchart LR
     3. Squid 的 log 出現新的 `Reconfiguring Squid Cache` 與 `Accepting HTTP Socket connections`，再確認一次檔案
     - 任一步失敗或逾時就改為重建 egress；重建也失敗時回報錯誤，不回報成功
     - `access.conf` 在 Environment 增減時改變，因此 Environment 增減一律重建
-    - `host:port` 的規則在 `config/egress/ports.conf`；移除、暫停 `host:port` 或 SSH 金鑰時 `access.conf` 的 `ports-revision` 加一，因此重建，切斷既有的連線
+    - `host:port` 與 IP 的規則在 `config/egress/ports.conf`；移除、暫停它們或 SSH 金鑰時 `access.conf` 的 `ports-revision` 加一，因此重建，切斷既有的連線
     - 重新載入前已建立的 CONNECT tunnel 到關閉前不受新白名單影響
 - **portia**：沒有重新載入，重建
     - WebUI 一次移除多個套件是一個操作，只重建一次

@@ -2,7 +2,7 @@
 
 import { ECOSYSTEMS, type Ecosystem, type EnvironmentView, type LearnCandidate, type NetworkEntry } from "../api/types";
 import { mcpHosts } from "./envMcp";
-import { splitPort } from "./validate";
+import { exactPorts, splitPort } from "./validate";
 
 export type EnvLists = Pick<EnvironmentView, "domains_mode" | "domains" | "packages_mode" | Ecosystem>;
 
@@ -24,7 +24,7 @@ export const sshLogins = (e: Pick<EnvironmentView, "ssh">): string[] => [...new 
 
 /** 儲存環境前要確認的放寬 (同全域白名單與 CLI 的 `--yes`)：改成也用全域白名單、新增含子網域或 `*` 的項目 */
 export function wideAdditions(before: EnvLists, after: EnvLists): string[] {
-  const wide = (k: (typeof KINDS)[number], x: string) => (k === "domains" ? x.startsWith(".") || splitPort(x).port !== null : x.includes("*"));
+  const wide = (k: (typeof KINDS)[number], x: string) => (k === "domains" ? x.startsWith(".") || exactPorts(x) !== null : x.includes("*"));
   return [...addedGlobal(before, after), ...KINDS.flatMap((k) => own(after, k).filter((x) => wide(k, x) && !own(before, k).includes(x)).map((x) => (k === "domains" ? (x.startsWith(".") ? `${x} (含子網域)` : `${x} (任何 TCP 連線)`) : `${LABEL[k]} ${x}`)))];
 }
 
@@ -52,7 +52,9 @@ export function moveWidens(from: MoveEnv | undefined, to: MoveEnv | undefined): 
   ];
 }
 
-const covers = (entry: string, domain: string) => (entry.startsWith(".") ? domain === entry.slice(1) || domain.endsWith(entry) : domain === entry);
+/** 含子網域的項目也涵蓋網域本身；只寫 IP 的項目也涵蓋它的 80、443 (`10.0.0.5` 涵蓋 `10.0.0.5:80`) */
+const covers = (entry: string, domain: string) =>
+  entry.startsWith(".") ? domain === entry.slice(1) || domain.endsWith(entry) : domain === entry || (splitPort(domain).host === entry && (exactPorts(entry) ?? []).includes(splitPort(domain).port ?? 0));
 
 /** 網域是否已被白名單涵蓋 (含子網域的項目以 `.` 開頭，也涵蓋網域本身)；只有暫停中的項目涵蓋時為 `paused` */
 export function domainCovered(domain: string, list: readonly NetworkEntry[] | null | undefined): boolean | "paused" {

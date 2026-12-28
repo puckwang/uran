@@ -73,7 +73,7 @@ describe("一鍵允許的條件", () => {
     for (const d of ["xn--pple-43d.com", "XN--pple-43d.com", "a.xn--fiqs8s", "аpple.com", "exa\u200bmple.com"]) expect(lookalikeDomain(d), d).toBe(true);
     for (const d of ["github.com", "x-n.example.com", "xn-.example.com", "pypi.org"]) expect(lookalikeDomain(d), d).toBe(false);
   });
-  it("網站：可以加入白名單的列 (80、443 加網域；CONNECT 的其他 port 加 host:port)", () => {
+  it("網站：可以加入白名單的列 (80、443 加網域；其他 port 與 IP 加 host:port)", () => {
     expect(blockedByAllowlist("github.com:443", "CONNECT")).toEqual({ domain: "github.com" });
     expect(blockedByAllowlist("github.com:443", "GET")).toEqual({ domain: "github.com" });
     expect(blockedByAllowlist("github.com:80", "GET")).toEqual({ domain: "github.com" });
@@ -83,15 +83,19 @@ describe("一鍵允許的條件", () => {
     expect(blockedByAllowlist("github.com:22", "CONNECT")).toEqual({ domain: "github.com:22" });
     expect(blockedByAllowlist("github.com:80", "CONNECT")).toEqual({ domain: "github.com:80" });
     expect(blockedByAllowlist("192.168.1.10:443", "CONNECT")).toEqual({ domain: "192.168.1.10:443" });
-    // 本機、metadata、uran 內部與非 CONNECT 的其他 port 不提供
+    expect(blockedByAllowlist("192.168.1.10:8080", "GET")).toEqual({ domain: "192.168.1.10:8080" });
+    expect(blockedByAllowlist("192.168.1.10", "GET")).toEqual({ domain: "192.168.1.10:80" });
+    expect(blockedByAllowlist("nas.lan", "GET")).toEqual({ domain: "nas.lan:80" });
+    expect(blockedByAllowlist("github.com:8080", "POST")).toEqual({ domain: "github.com:8080" });
+    // 本機、metadata、uran 內部不提供
     for (const [h, m] of [
       ["169.254.169.254:80", "CONNECT"],
       ["127.0.0.1:22", "CONNECT"],
       ["audit.invalid:5140", "CONNECT"],
       ["db.internal:5432", "CONNECT"],
-      ["192.168.1.10", "GET"],
-      ["github.com:8080", "GET"],
-      ["github.com:4430", "GET"],
+      ["169.254.169.254", "GET"],
+      ["127.0.0.1:8080", "GET"],
+      ["10.231.0.5:8080", "GET"],
       ["github.com", "CONNECT"],
     ] as const) {
       expect("why" in blockedByAllowlist(h, m), `${h} ${m}`).toBe(true);
@@ -110,6 +114,11 @@ describe("一鍵允許的條件", () => {
     expect(domainCovered("api.example.com", list)).toBe(true);
     expect(domainCovered("x.api.example.com", list)).toBe(false);
     expect(domainCovered("crates.io", list)).toBe(true);
+    // 只寫 IP 的項目涵蓋它的 80、443，不含其他 port
+    const ip = [{ domain: "10.0.0.5", include_subdomains: false, paused: false }];
+    expect(domainCovered("10.0.0.5:80", ip)).toBe(true);
+    expect(domainCovered("10.0.0.5:8080", ip)).toBe(false);
+    expect(domainCovered("10.0.0.50:80", ip)).toBe(false);
     expect(domainCovered("static.crates.io", list)).toBe(true);
     expect(domainCovered("evilcrates.io", list)).toBe(false);
     expect(domainCovered("example.com", list)).toBe(false);

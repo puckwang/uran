@@ -141,8 +141,8 @@
     - 惡意、AGPL、GPL、漏洞、剛發佈與 registry 上找不到的列為警告
     - 查過的結果在這個分頁保留 10 分鐘；查不到時可重試，不影響核准
 - **一鍵允許：網站**：只有因不在白名單而被封鎖的列
-    - port 80、443，CONNECT 為 443：去掉 port 後以網域規則檢查
-    - 其他 port 的 CONNECT：以 [`host:port`](../cli/policy.md#hostport) 加入，不合規則的沒有按鈕
+    - 網域的 80、443，CONNECT 為 443：去掉 port 後以網域規則檢查
+    - 其他 port、IP 與內網名稱：以 [`host:port`](../cli/policy.md#hostport) 加入，不合規則的沒有按鈕
 - **一鍵允許：套件**：只有 `deny:not-allowlisted`，以套件規則檢查
 - **一鍵允許：不適用的列**：
     - 只有暫停中的項目涵蓋時標「已暫停」，連到設定恢復

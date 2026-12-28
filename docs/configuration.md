@@ -412,7 +412,7 @@ flowchart LR
     - `inherit`：用全域的 `uran network` (暫停的網域除外)
     - `append`：全域加上 `domains`
     - `ignore`：只用 `domains`
-- `domains` (預設 空)：規則同 `uran network allow` (含 `host:port`)，最多 500
+- `domains` (預設 空)：規則同 `uran network allow` (含 `host:port` 與 IP)，最多 500
 - `packages_mode` (預設 `inherit`)：套件白名單，同 `domains_mode`
 - `npm`、`nuget`、`pypi` (預設 空)：規則同 `uran package allow`，各最多 500
 - `package_requests` (預設 `approve`)：agent 以 `request_package` 申請白名單外的套件時

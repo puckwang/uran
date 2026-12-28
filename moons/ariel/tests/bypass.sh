@@ -92,13 +92,13 @@ check deny "CONNECT 非 443 port" "$(connect allowed.test:80)"
 check deny "CONNECT 非 443 port (22)" "$(connect allowed.test:22)"
 check deny "GET 非 80/443 port" "$(get http://allowed.test:8080/ allowed.test:8080)"
 
-# host:port 規則 (ports.conf)：只開列出的來源、主機與 port，只限 CONNECT
+# host:port 規則 (ports.conf)：只開列出的來源、主機與 port。ssh.test 只收 CONNECT
 check allow "host:port：列出的主機與 port" "$(connect ssh.test:22)"
 check allow "host:port：大小寫不同，同一主機" "$(connect SSH.test:22)"
 check deny "host:port：同一主機的其他 port" "$(connect ssh.test:2222)"
 check deny "host:port：不連帶開 443" "$(connect ssh.test:443)"
 check deny "host:port：不連帶開 80" "$(get http://ssh.test/ ssh.test)"
-check deny "host:port：GET 不放行" "$(get http://ssh.test:22/ ssh.test:22)"
+check deny "host:port：只收 CONNECT 的項目，GET 不放行" "$(get http://ssh.test:22/ ssh.test:22)"
 check deny "host:port：不含子網域" "$(connect sub.ssh.test:22)"
 check deny "host:port：改用同一主機的 IP" "$(connect "$target_ip":22)"
 check deny "host:port：其他白名單網域的 22" "$(connect wild.test:22)"
@@ -108,9 +108,41 @@ check reject "host:port：port 溢位 (65558 = 22 + 65536)" "$(connect ssh.test:
 check reject "host:port：userinfo 混淆" "$(connect ssh.test@denied.test:22)"
 check deny "host:port：Host 偽造" "$(printf 'CONNECT denied.test:22 HTTP/1.1\r\nHost: ssh.test:22')"
 
+# host:port 與 IP 的一般 HTTP 請求：只限 http://，其他條件與 CONNECT 相同
+ip=10.231.250.80
+check allow "HTTP：列出的主機與 port" "$(get http://web.test:8080/ web.test:8080)"
+check allow "HTTP：同一項目的 CONNECT" "$(connect web.test:8080)"
+check allow "HTTP：POST" "$(printf 'POST http://web.test:8080/ HTTP/1.1\r\nHost: web.test:8080\r\nContent-Length: 0\r\nConnection: close')"
+check allow "HTTP：列出的 IP 與 port" "$(get "http://$ip:8080/" "$ip:8080")"
+check allow "HTTP：只寫 IP 的 80" "$(get "http://$ip/" "$ip")"
+check allow "HTTP：只寫 IP 的 443 (CONNECT)" "$(connect "$ip:443")"
+check allow "HTTP：只寫 IP 的 80 (CONNECT)" "$(connect "$ip:80")"
+check deny "HTTP：同一主機的其他 port" "$(get http://web.test:2222/ web.test:2222)"
+check deny "HTTP：host:port 不連帶開 80" "$(get http://web.test/ web.test)"
+check deny "HTTP：IP 的其他 port" "$(get "http://$ip:2222/" "$ip:2222")"
+check deny "HTTP：不含子網域" "$(get http://sub.web.test:8080/ sub.web.test:8080)"
+check deny "HTTP：改用列出主機的 IP" "$(get "http://$target_ip:8080/" "$target_ip:8080")"
+check deny "HTTP：指向列出 IP 的其他名稱" "$(get http://byname.test/ byname.test)"
+check deny "HTTP：Host 偽造為列出的主機" "$(get http://denied.test:8080/ web.test:8080)"
+check deny "HTTP：其他來源的規則" "$(get http://denied.test:8080/ denied.test:8080)"
+check deny "HTTP：解析到本機的名稱" "$(get http://loop.test:8080/ loop.test:8080)"
+check deny "HTTP：雲端 metadata" "$(get http://169.254.169.254/ 169.254.169.254)"
+check deny "HTTP：loopback" "$(get http://127.0.0.1:8080/ 127.0.0.1:8080)"
+check deny "HTTP：loopback 的數字寫法" "$(get http://2130706433:8080/ web.test:8080)"
+# Squid 把 IPv4-mapped IPv6 換成 IPv4 再比對：同一個目的地，結果與 IPv4 的寫法相同
+check allow "HTTP：列出的 IP 的 IPv4-mapped IPv6" "$(get "http://[::ffff:$ip]:8080/" "$ip:8080")"
+check deny "HTTP：loopback 的 IPv4-mapped IPv6" "$(get "http://[::ffff:127.0.0.1]:8080/" "$ip:8080")"
+check deny "HTTP：未列出 IP 的 IPv4-mapped IPv6" "$(get "http://[::ffff:$target_ip]:8080/" "$ip:8080")"
+check reject "HTTP：userinfo 混淆" "$(get http://web.test:8080@denied.test:8080/ web.test:8080)"
+check reject "HTTP：port 溢位 (73616 = 8080 + 65536)" "$(get http://web.test:73616/ web.test:73616)"
+check deny "HTTP：ftp:// 不放行" "$(get ftp://web.test:8080/ web.test:8080)"
+check reject "HTTP：https:// 不由 Squid 代連" "$(get https://web.test:8080/ web.test:8080)"
+
 # 本次執行的唯一標記：稽核 log 檢查只認這次的紀錄 (volume 若殘留舊紀錄也不會誤判)
 run_id="run$$x$(date +%s)"
 check deny "最後一筆請求 (含本次標記)" "$(get "http://allowed.test:8080/$run_id" allowed.test:8080)"
+
+check allow "網址含 query 與帳密 (下面檢查 log)" "$(get "http://u:USERSECRET@web.test:8080/q?k=QUERYSECRET" web.test:8080)"
 
 # 不經 proxy 無法直連外部：internal network 沒有 default route (不實際連線外部位址)
 if ip route 2>/dev/null | grep -q '^default'; then
@@ -149,6 +181,9 @@ if [ -n "$AUDIT_LOG" ]; then
     log_has "稽核 log：被拒絕的 IP 目的地" "TCP_DENIED/403 +[0-9]+ CONNECT $target_ip:443 "
     log_has "稽核 log：被拒絕的非 443 port" 'TCP_DENIED/403 +[0-9]+ CONNECT allowed\.test:22 '
     log_has "稽核 log：最後一筆請求即時送達 (不被暫存)" "TCP_DENIED/403 +[0-9]+ GET http://allowed\\.test:8080/$run_id "
+    # query 與帳密不寫進 log (Squid 的 strip_query_terms)
+    log_has "稽核 log：host:port 的 GET" 'TCP_MISS/[0-9]{3} +[0-9]+ GET http://web\.test:8080/q\? '
+    if grep -qE 'QUERYSECRET|USERSECRET' "$AUDIT_LOG"; then fail "稽核 log 含 query 或帳密"; else pass "稽核 log 不含 query 與帳密"; fi
     # client 不在 audit network，無法直接寫入稽核端
     if nc -z -w 2 audit.invalid 5140 2>/dev/null; then fail "client 可連到稽核端"; else pass "client 連不到稽核端 (無法偽造紀錄)"; fi
     log_has "稽核 log：放行的 CONNECT" 'TCP_TUNNEL/200 +[0-9]+ CONNECT allowed\.test:443 '

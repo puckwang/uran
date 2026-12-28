@@ -41,7 +41,7 @@ import { useSelection } from "../lib/useSelection";
 import { useSort } from "../lib/sort";
 import { PackageInfo } from "../components/PackageInfo";
 import { PackageName } from "../components/PackageName";
-import { checkDomain, checkPackage, isEcosystem, splitPort } from "../lib/validate";
+import { checkDomain, checkPackage, exactPorts, isEcosystem, splitPort } from "../lib/validate";
 
 const SECTIONS: { id: SettingsSection; label: string; sub?: boolean }[] = [
   { id: "general", label: "一般" },
@@ -100,23 +100,26 @@ export function domainMatchText(domain: string, sub: boolean): string {
   const d = domain.trim() === "" ? "example.com" : domain.trim();
   const { host, port } = splitPort(d);
   if (port !== null) return `只符合 ${host} 的 TCP port ${port}，不含 80、443 與子網域`;
+  if (exactPorts(d)) return `只符合 ${d} 的 80、443，其他 port 請寫 ${d}:8080`;
   return sub ? `符合 ${d} 本身與所有子網域 (例如 api.${d}、a.b.${d})` : `只符合 ${d}，不含子網域 (api.${d} 不符合)`;
 }
 
-/** 新增前要確認的放寬：所有子網域，或 `host:port` */
+/** 新增前要確認的放寬：所有子網域，或 `host:port` 與 IP */
 export function allowWarning(domain: string, sub: boolean): string | null {
   if (sub) return `允許 ${domain} 的所有子網域`;
-  return splitPort(domain).port === null ? null : `允許 agent 對 ${domain} 建立任何 TCP 連線。稽核只記目的地、時間與流量，看不到內容`;
+  const ports = exactPorts(domain);
+  return ports === null ? null : `允許 agent 對 ${domain}${ports.length > 1 ? ` 的 ${ports.join("、")} port` : ""} 建立任何 TCP 連線。稽核只記目的地、時間與流量，看不到內容`;
 }
 
-/** 移除、暫停的項目含 `host:port` 時 egress 重建 */
-export const cutsConnections = (domains: readonly string[]): boolean => domains.some((d) => splitPort(d).port !== null);
+/** 移除、暫停的項目含 `host:port` 或 IP 時 egress 重建 */
+export const cutsConnections = (domains: readonly string[]): boolean => domains.some((d) => exactPorts(d) !== null);
 
 const CUT_TEXT = "立即切斷既有連線，所有 agent 的對外連線會中斷一次";
 
 /** 網域的檢查：以 `*.` 開頭時說明改用「含子網域」(白名單沒有萬用字元；含子網域也包含網域本身) */
 export function checkAllowDomain(domain: string, sub = false): string | null {
   if (sub && splitPort(domain).port !== null) return "寫明 port 時只能是單一主機，不能含子網域";
+  if (sub && exactPorts(domain) !== null) return "IP 沒有子網域";
   const m = /^\*\.(.+)$/.exec(domain);
   if (m) return `不用 *：輸入 ${m[1]} 並勾選「含子網域」(也包含 ${m[1]} 本身)`;
   return checkDomain(domain);
@@ -216,8 +219,8 @@ function Network() {
           <tbody>
             {rows.length === 0 && <Empty cols={4} loading={loading} error={data === null ? error : null} onRetry={reload} />}
             {rows.map((r) => {
-              const port = splitPort(r.domain).port;
-              const scope = port !== null ? `TCP ${port}` : r.include_subdomains ? "含子網域" : "精確";
+              const ports = exactPorts(r.domain);
+              const scope = ports !== null ? `TCP ${ports.join("、")}` : r.include_subdomains ? "含子網域" : "精確";
               return (
               <tr key={r.domain} className={sel.selected.has(r.domain) ? "picked" : undefined}>
                 <td className="cb">
@@ -305,7 +308,7 @@ function Network() {
         }}
       >
         <Field label="網域" error={errors.domain ?? (domain.startsWith("*.") ? checkAllowDomain(domain) : null)}>
-          <input name="domain" className="mono" value={domain} maxLength={255} onChange={(e) => setDomain(e.target.value)} placeholder="example.com 或 example.com:22" spellCheck={false} autoCapitalize="none" autoFocus />
+          <input name="domain" className="mono" value={domain} maxLength={255} onChange={(e) => setDomain(e.target.value)} placeholder="example.com 或 192.168.1.10:8080" spellCheck={false} autoCapitalize="none" autoFocus />
         </Field>
         <span className="check-row">
           <label className="check">

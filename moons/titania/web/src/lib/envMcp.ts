@@ -23,8 +23,9 @@ export function mcpHost(url: string): { host: string } | { error: string } {
   const authority = url.slice("https://".length).split(/[/?]/)[0] ?? "";
   if (authority.includes("@")) return { error: "網址不可帶帳號或密碼" };
   const { host, port } = splitPort(authority);
-  const bad = checkDomain(host) ?? (/^[0-9]/.test(host.split(".").pop() ?? "") ? "不可用 IP 位址" : null);
-  // 內網的名稱與 IP 在白名單可以加 port 開放，MCP Server 不行：不沿用「請寫明 port」的提示
+  // 內網的名稱與 IP 在白名單可以開放，MCP Server 不行：不沿用白名單的說明
+  if (/^[0-9]/.test(host.split(".").pop() ?? "")) return { error: "只能用公開的網域，不可用 IP 位址或內網名稱" };
+  const bad = checkDomain(host);
   if (bad) return { error: bad.includes("port") ? "只能用公開的網域，不可用 IP 位址或內網名稱" : bad };
   const badPort = port === null ? null : checkDomain(authority);
   if (badPort) return { error: badPort };

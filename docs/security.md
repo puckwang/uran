@@ -87,7 +87,7 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
         - 每個 Environment 的固定 IP 對應自己的白名單
         - 動態位址用全域白名單
         - 其他來源沒有放行規則
-        - `host:port` 只限那個 Environment 的來源 IP、那台主機與 port，解析到 loopback、metadata 或 uran 網段時拒絕
+        - `host:port` 與 IP 只限那個 Environment 的來源 IP、那台主機與 port，只收 CONNECT 與 `http://`，解析到 loopback、metadata 或 uran 網段時拒絕
         - access log 送稽核
 - **簽章容器** (`uran-ssh-<Environment>`)
     - 內側：SSH 私鑰
@@ -277,7 +277,8 @@ uran 在三個地方找已設定的秘密。都只防不小心印出或貼出，
 v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 
 - **白名單網域可外洩資料**：只能稽核，無法完全阻擋
-- **`host:port` 看不到內容**：稽核只有目的地、時間與位元組數，連線結束才寫入
+- **`host:port` 與 IP 看不到內容**：稽核只有目的地、時間與位元組數，CONNECT 在連線結束才寫入
+    - `http://` 的原始紀錄另有網址的路徑 (不含 query 與帳密)：放在路徑裡的 token 會留在稽核資料中
     - 放行資料庫、內部服務等於讓 agent 使用它們的全部功能，用權限最小的帳號
     - 名稱解析到區域網路的位址時照常放行；egress 每次連線各自解析，DNS 由他人控制的名稱可以改指向區域網路
 - **放寬：Chromium 的 DevTools 連線**：為了[瀏覽器畫面](web/chats.md#瀏覽器畫面)，Playwright 啟動的 Chromium 都多聽一個隨機 port，只在容器內的 `127.0.0.1`
@@ -323,7 +324,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - Server 的網域是公開網域時不檢查解析到的位址，同其他白名單網域
     - uran 不審查 Server 的 tool 與回傳的內容；uran 自己的稽核記不到 tool 的參數，只有 egress 的連線
 - **移除網域不切斷既有連線**：egress 以重新載入套用白名單，移除前已建立的 CONNECT tunnel 到關閉前仍可使用
-    - `host:port` 與 SSH 金鑰例外：移除、暫停時重建 egress，立即切斷
+    - `host:port`、IP 與 SSH 金鑰例外：移除、暫停時重建 egress，立即切斷
     - 新的連線立即依新白名單判斷；要立刻切斷時 `uran stop` 後 `uran start`
 - **官方 image 被入侵時，元件會在 agent 容器內執行惡意程式**：能做的事與 agent 相同，拿得到 agent 看得到的憑證
     - Docker Hub 的官方 image 沒有可驗證的簽章；uran 只固定第一次取得的 digest，並等 3 天
