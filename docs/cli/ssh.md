@@ -1,6 +1,6 @@
 # SSH 的命令
 
-`uran ssh`：讓 agent 登入你指定的主機，但讀不到私鑰。也可以在 WebUI 的[環境頁](../web/screens.md#environment-頁)加入，不用自己產生 key。共通行為見 [CLI](README.md)。
+`uran ssh`：讓 agent 登入你指定的主機，但讀不到私鑰。也可以在 WebUI 的[環境頁](../web/screens.md#environment-頁)加入與修改，不用自己產生 key。共通行為見 [CLI](README.md)。
 
 ```
 ssh-keygen -t ed25519 -N '' -f ./uran-prod                       # 專用的 key，不要用你自己的
@@ -8,7 +8,9 @@ ssh-keyscan -p 22 prod.example.com > ./known                     # 以 ssh-keyge
 uran ssh add prod --to deploy@prod.example.com --key ./uran-prod --known-hosts ./known --yes
 uran start                                                       # 第一把 key：安裝 SSH client、建立簽章容器
 uran ssh list                                                    # 名稱、Environment、目的地、fingerprint、要加進主機的公鑰
-uran ssh remove prod
+uran ssh set prod --to deploy@192.168.1.35 --known-hosts ./known --yes   # 換主機，key 不變
+uran ssh set prod --name web                                     # 改名
+uran ssh remove web
 ```
 
 主機上把公鑰加進 `~/.ssh/authorized_keys`，行首加 `restrict,pty` (`uran ssh list` 的最後一欄就是這一行)：
@@ -30,9 +32,16 @@ restrict,pty ssh-ed25519 AAAA… uran-prod
     - `--env`：可使用的 Environment，預設 `default`；同一個 Environment 的 agent 都能用
     - 目的地自動放行，不必另外 `uran network allow`
     - 同一個 Environment 不能重複加入同一把 key；要多個目的地時一次列出
+- `set`：修改名稱 (`--name`)、目的地 (`--to`、`--known-hosts`) 或換 key (`--key`)，可以一起用，沒寫的不變
+    - 改名稱以外的都要 `--yes`
+    - `--to` 取代原本全部的目的地。有新的 `主機:port` 時要附 `--known-hosts`；只換帳號時沿用原本的 host key。同一台主機少了一個 port 時也要附
+    - 主機重灌、host key 改變時，只給 `--known-hosts`
+    - 先收回原本的 key，再存檔，並重建 egress 切斷既有的連線；收不回來時不修改。其他 agent 的連線也會中斷一次
+    - 換 key 後舊的立刻失效，把印出的公鑰加到主機後 agent 才能登入
+    - 只改名稱時不中斷連線
+    - 所屬的 Environment 不能改：移除後再 `add`
 - `remove`：清掉簽章容器記憶體中的 key、刪除秘密，並重建 egress 切斷既有的連線
     - 其他 agent 的連線也會中斷一次
-    - 換 key：移除後再 `add`，然後 `uran start` 重新啟動簽章容器
     - `add` 中途被中止而留下的私鑰也以 `remove` 刪除
     - 要完全撤銷時，也從主機的 `authorized_keys` 移除
 - **權限**：有任何一把 key 後，`Bash(ssh *)` 的預設由 `deny` 改為 `notify`，對所有 Environment 生效

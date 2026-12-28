@@ -311,7 +311,12 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - `ssh` 指令的權限規則對所有 Environment 生效，沒有金鑰的 Environment 連不到也簽不了
     - agent 可以清掉或鎖住 `ssh-agent`，最多 30 秒後恢復
 - **SSH 可繞過 GitLab connector**：放行 GitLab 主機的 SSH 並把公鑰加到 GitLab 時，push 不經 uran 的秘密掃描與核准；`uran ssh add` 與 WebUI 會警告
-- **從 WebUI 加入 SSH 主機**：能登入 WebUI 的人就能放行一台主機，不需要終端機確認
+- **從 WebUI 加入與修改 SSH 主機**：能登入 WebUI 的人就能放行一台主機，或把既有的 key 改指到別台，不需要終端機確認
+    - 改指後，key 只能登入新的主機；那台要有這把公鑰才登入得了
+    - 主機改變而指紋相同時不再核對：固定的 host key 沒有改變，假冒的主機沒有對應的私鑰，登入時會被拒絕
+- **放寬：在 WebUI 貼上 SSH 私鑰**：換 key 時貼上的私鑰會經過瀏覽器與 titania，兩者之一被攻破時會外流。由 uran 產生的不經過它們
+    - 不記錄、不回傳，存入後沒有讀出它的 op；一分鐘最多 5 次
+    - 請用專用的 key，不要貼自己平常用的
     - titania 被攻破時，可以在畫面上換掉公鑰，你貼到主機後攻擊者就能登入；也可以顯示假的主機指紋。貼上前以 `uran ssh list` 核對公鑰
     - 抓取主機指紋由主機直接連線，不經 egress，可用來探測區域網路有哪些 SSH 主機。解析到 loopback、metadata 或 uran 網段時不連線，失敗的原因不分辨，每分鐘最多 10 次，連線前先寫稽核
     - 移除只收回 uran 的 key，主機 `authorized_keys` 的那一行要自己刪除

@@ -7,6 +7,11 @@
 
 ## [Unreleased]
 
+### Added
+- 修改已加入的 SSH 登入：主機、port、帳號、名稱都能改，也能換 key，不必移除後重新加入。在 WebUI 的環境頁按「修改」，或用 [`uran ssh set`](docs/cli/ssh.md)
+    - 只換 IP 時 key 不變。主機指紋和原本的相同就直接儲存，不同時才要核對
+    - 換 key 時由 uran 產生，或貼上自己的私鑰。貼上的私鑰會經過瀏覽器與 WebUI，存入後不能讀出
+
 ### Changed
 - Agent 在 GitLab 的留言、回覆、審查總結與 MR 描述，開頭不再固定加上「agent 回覆：」。想保留時設定 [`gitlab.comment_prefix`](docs/gitlab/configuration.md) (WebUI「設定 → GitLab → 留言前綴」)
 - 白名單的 `host:port` 也收一般 HTTP 請求：容器內的服務可直接連 `http://192.168.1.10:8080`，不用 `uran-connect` 轉接。只由 SSH 金鑰放行的目的地仍只收 CONNECT

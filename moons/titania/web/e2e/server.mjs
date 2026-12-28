@@ -403,6 +403,8 @@ const state = {
   flowCalls: [],
   /** SSH 登入的 key (environment 是它的環境) */
   ssh: [],
+  /** 收到的 ssh/edit */
+  sshEdits: [],
   /** /api/schedules/save、act 收到的 body */
   scheduleCalls: [],
   /** 待確認 (`/__e2e/confirmations` 加入) 與收到的 body */
@@ -1986,6 +1988,8 @@ async function handleApi(req, res, url) {
     const b = await readBody(req);
     if (Object.keys(b).join() !== "host" || !/^[a-z0-9.-]+:[1-9][0-9]*$/.test(b.host)) return send(res, 400, { error: "invalid value", field: "host" });
     if (b.host.startsWith("down.")) return send(res, 409, { error: "no SSH host key from this host; check the host and port, or use `uran ssh add`" });
+    if (b.host.startsWith("slow.")) await new Promise((r) => setTimeout(r, 600));
+    if (b.host.startsWith("moved.")) return send(res, 200, { host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl", fingerprint: "SHA256:Vd2Lk8sPz0QeR5uWm1TnYb7HxGc4JfAo9iKq6CtNw3E", gitlab: false });
     return send(res, 200, { host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILZ4FXtKVw/c4NjSRemdcUTpaIT+xe0ITOYSmHpG9lg5", fingerprint: "SHA256:q7Yw0m3R2vN8xKcT5bLhZ1dPfUeJ9sGaXoVi4tMn6Ek", gitlab: b.host.startsWith("gitlab.") });
   }
   if (path === "/api/environments/ssh/add" && method === "POST") {
@@ -1993,9 +1997,28 @@ async function handleApi(req, res, url) {
     if (Object.keys(b).sort().join() !== "environment,host,host_key,name,user") return send(res, 400, { error: "unknown field" });
     if (state.ssh.some((k) => k.name === b.name)) return send(res, 409, { error: `${b.name} already exists; remove it first or choose another name` });
     const start = !state.ssh.some((k) => k.environment === b.environment); // 簽章容器沒在執行
-    const key = { name: b.name, destinations: [`${b.user}@${b.host}`], fingerprint: "SHA256:AMdYok+HjPxf5b29H1WXX0If4lgFDe8WkY1HD6M4sbk", authorized_key: `restrict,pty ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH3pzfECIx2KiY95x5+gLBkwCvwG8c/8ppMOdQQ6SSnk uran-${b.name}` };
+    const key = { name: b.name, destinations: [`${b.user}@${b.host}`], fingerprint: "SHA256:AMdYok+HjPxf5b29H1WXX0If4lgFDe8WkY1HD6M4sbk", authorized_key: `restrict,pty ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH3pzfECIx2KiY95x5+gLBkwCvwG8c/8ppMOdQQ6SSnk uran-${b.name}`, host_fingerprints: ["SHA256:q7Yw0m3R2vN8xKcT5bLhZ1dPfUeJ9sGaXoVi4tMn6Ek"] };
     state.ssh.push({ environment: b.environment, ...key });
     return send(res, 200, { key, start });
+  }
+  if (path === "/api/environments/ssh/edit" && method === "POST") {
+    const b = await readBody(req);
+    state.sshEdits.push(b);
+    if (Object.keys(b).sort().join() !== "login,name,new_key,new_name") return send(res, 400, { error: "unknown field" });
+    const k = state.ssh.find((x) => x.name === b.name);
+    if (!k) return send(res, 409, { error: `no SSH key ${b.name}` });
+    if (b.new_key?.paste?.includes("bG9ja2Vk")) return send(res, 409, { error: "the key has a passphrase, which the signing container cannot ask for; use a dedicated key without one" });
+    if (b.login) {
+      const kept = k.destinations[0].endsWith(`@${b.login.host}`);
+      if (!kept && !b.login.host_key) return send(res, 409, { error: "the host changed; check its fingerprint first" });
+      k.destinations = [`${b.login.user}@${b.login.host}`];
+      if (b.login.host_key) k.host_fingerprints = [b.login.host.startsWith("moved.") ? "SHA256:Vd2Lk8sPz0QeR5uWm1TnYb7HxGc4JfAo9iKq6CtNw3E" : "SHA256:q7Yw0m3R2vN8xKcT5bLhZ1dPfUeJ9sGaXoVi4tMn6Ek"];
+    }
+    if (b.new_key) k.fingerprint = "SHA256:gNSIRW+2Iyiuvsdp/bgjy38bvWHw6wQm3tuoXrl3WjQ";
+    k.name = b.new_name;
+    k.authorized_key = k.authorized_key.replace(/uran-.*$/, `uran-${b.new_name}`);
+    const { environment: _, ...key } = k;
+    return send(res, 200, { key, start: false, problems: b.new_name === "stuck" ? ["egress"] : [] });
   }
   if (path === "/api/environments/ssh/remove" && method === "POST") {
     const b = await readBody(req);
@@ -2820,6 +2843,7 @@ const server = createServer(async (req, res) => {
       return send(res, 200, { was });
     }
     // 測試用：收到的 Secret 寫入 (只有名稱)
+    if (url.pathname === "/__e2e/ssh-edits") return send(res, 200, state.sshEdits);
     if (url.pathname === "/__e2e/secret-writes") return send(res, 200, state.secretWrites);
     if (url.pathname === "/__e2e/confirm-calls") return send(res, 200, state.confirmCalls);
     // 測試用：指揮的假對話，加上它與 Thread、已刪除對話的待確認
@@ -2936,6 +2960,7 @@ const server = createServer(async (req, res) => {
       state.flowRuns = [];
       state.flowCalls = [];
       state.ssh = [];
+      state.sshEdits = [];
       state.scheduleCalls = [];
       state.lobby = [];
       state.lobbyCalls = [];

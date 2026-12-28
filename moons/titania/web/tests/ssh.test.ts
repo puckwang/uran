@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { errorText } from "../src/lib/coreText";
-import { checkSshForm, checkSshUser, EMPTY_SSH, splitSshHost } from "../src/lib/ssh";
+import { checkPrivateKey, checkSshForm, checkSshUser, EMPTY_SSH, splitSshHost, sshFormOf } from "../src/lib/ssh";
 
 const ok = { user: "deploy", host: "prod.example.com", port: "22", name: "prod" };
 
@@ -27,7 +27,7 @@ describe("加入 SSH 主機的表單", () => {
   });
 
   it("名稱重複", () => {
-    expect(checkSshForm(ok, [{ name: "prod", destinations: [], fingerprint: null, authorized_key: null }])).toEqual({ name: "已有 prod" });
+    expect(checkSshForm(ok, [{ name: "prod", destinations: [], fingerprint: null, authorized_key: null, host_fingerprints: [] }])).toEqual({ name: "已有 prod" });
   });
 
   it("主機欄位的 主機:port 拆開", () => {
@@ -36,7 +36,23 @@ describe("加入 SSH 主機的表單", () => {
     expect(splitSshHost({ ...ok, host: "::1" })).toEqual({ ...ok, host: "::1" });
   });
 
+  it("修改時的表單由目的地拆出；多個目的地不能改", () => {
+    const key = { name: "prod", fingerprint: null, authorized_key: null, host_fingerprints: [] };
+    expect(sshFormOf({ ...key, destinations: ["deploy@prod.example.com:2222"] })).toEqual({ ...ok, port: "2222" });
+    expect(sshFormOf({ ...key, destinations: ["a@x.example:22", "b@x.example:22"] })).toBeNull();
+  });
+
+  it("貼上的私鑰", () => {
+    const file = "-----BEGIN OPENSSH PRIVATE KEY-----\r\nb3BlbnNzaA==\r\n-----END OPENSSH PRIVATE KEY-----\n";
+    expect(checkPrivateKey(file)).toBeNull();
+    expect(checkPrivateKey(" ")).toContain("請貼上");
+    expect(checkPrivateKey("-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----")).toContain("ssh-keygen -p");
+    for (const bad of ["ssh-ed25519 AAAA", file.slice(0, 50), file.replace("b3Bl", "密")]) expect(checkPrivateKey(bad), bad).toContain("BEGIN");
+    expect(checkPrivateKey(file.replace("b3Bl", "A".repeat(5200)))).toContain("5 KiB");
+  });
+
   it("core 的錯誤有中文", () => {
+    for (const e of ["the key has a passphrase, which the signing container cannot ask for; use a dedicated key without one", "the private key is incomplete or damaged; copy the whole file", "other already uses this key in default", "nothing changed: x"]) expect(errorText(e), e).toMatch(/[一-龥]/);
     expect(errorText("no SSH host key from this host; check the host and port, or use `uran ssh add`")).toContain("抓不到");
     expect(errorText("prod already exists; remove it first or choose another name")).toContain("已有 prod");
   });

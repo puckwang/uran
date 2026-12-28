@@ -34,7 +34,7 @@
 | `POST /api/agents/delete` | 刪除 Agent：`{name}` |
 | | 有 session、持有或被指定任務時拒絕 |
 | `POST /api/agents/rename` | Agent 改名：`{name, to}`，條件同 `uran agent --rename` |
-| `GET /api/environments` | Environment，含 `settings`、`claude_edit`、`ssh` (每把 key 的名稱、目的地、公鑰；私鑰讀不到時 `fingerprint`、`authorized_key` 為 `null`)、`secrets` (名稱、說明、值是否讀得到，不含值)、`mcp` (名稱、網址、登入用的 secret 名稱、可用的 Agent)、`components`、`components_job` |
+| `GET /api/environments` | Environment，含 `settings`、`claude_edit`、`ssh` (每把 key 的名稱、目的地、公鑰、主機指紋；私鑰讀不到時 `fingerprint`、`authorized_key` 為 `null`)、`secrets` (名稱、說明、值是否讀得到，不含值)、`mcp` (名稱、網址、登入用的 secret 名稱、可用的 Agent)、`components`、`components_job` |
 | `POST /api/environments/save`、`/api/environments/delete` | 儲存、刪除 |
 | | 儲存時 `memory` (Environment 的 CLAUDE.md) 可省略，省略時不變 |
 | | 新增時帶 `create: true`：同名的已存在時回錯誤 `name: already exists`，什麼都不改；省略或 `false` 時覆寫 |
@@ -53,7 +53,11 @@
 | `POST /api/environments/mcp/remove` | 移除，並取消所有 Agent 的勾選：`{environment, name}` |
 | `POST /api/environments/ssh/scan` | 抓取 SSH 主機的指紋：`{host}`，回 `{host_key, fingerprint, gitlab}`；`gitlab` 為設定的 GitLab 主機 |
 | `POST /api/environments/ssh/add` | 產生 key 並加入：`{name, environment, user, host, host_key}`，`host_key` 是核對過的那一把，放寬 |
-| | 回 `{key: {name, destinations, fingerprint, authorized_key}, start}`；`start` 為 `true` 時簽章容器沒有在執行 (例如 Environment 的第一把 key)，要執行 `uran start` |
+| | 回 `{key: {name, destinations, fingerprint, authorized_key, host_fingerprints}, start}`；`start` 為 `true` 時簽章容器沒有在執行 (例如 Environment 的第一把 key)，要執行 `uran start` |
+| `POST /api/environments/ssh/edit` | 修改：`{name, new_name, login, new_key}`，回 `{key, start, problems}`。改 `login` 或 `new_key` 是放寬 |
+| | `login`：`null` 為不變，或 `{user, host, host_key}`；`host` 不變時 `host_key` 可為 `null` |
+| | `new_key`：`null` 為不換、`"generate"` 由 core 產生、`{"paste": 私鑰檔的內容}` |
+| | `problems`：已存檔但沒有完全套用的部分。`egress` 沒有重建、`load` 簽章容器還沒載入 key、`old_file` 舊名稱的私鑰檔刪不掉 |
 | `POST /api/environments/ssh/remove` | 移除：`{name}`，先收回 key 再切斷連線 |
 | `POST /api/system/apply` | 重建設定已變更的 Environment 容器，即 `GET /api/system` 的 `outdated` |
 | | 有 session 的等結束後由 daemon 重建，失敗時每 30 秒重試 |
@@ -246,6 +250,7 @@
     - `ssh.scan`：主機以 `ssh-keyscan` 連線，每次最多 15 秒；名稱只解析一次，解析到的位址有一個是 loopback、metadata 或 uran 網段就不連線
     - 連不上、解析不到、位址不允許都回同一句錯誤
     - `ssh.add`：私鑰由 core 產生，任何回覆都不含私鑰；同名的已存在時拒絕，不覆寫
+    - `ssh.edit`：`host` 改變卻沒有 `host_key` 時拒絕；有多個目的地的 key 不能改 `login`。貼上的私鑰不記錄、不回傳
     - 固定的 host key 就是 `host_key`，不會再抓一次
     - 每條連線以 `exec` 接到 Environment 容器內的 `port`，同 `uran forward`
     - 同時 64 條
@@ -273,7 +278,7 @@
 | 啟動容器或讀 GitLab 的讀取：`audit.summary`、`audit.records`、`learn.review`、`claude.market_browse`、`tasks.drafts`、`chats.diff` | 30 | |
 | 寫入 | 60 | |
 | 抓取 SSH 主機的指紋：`ssh.scan` | 10 | |
-| Secret 寫入，含私有 registry 的新增與 `env_secrets.set` | 5 | |
+| Secret 寫入，含私有 registry 的新增、`env_secrets.set` 與貼上 SSH 私鑰 | 5 | |
 | 開始對話、送出下一句、立即送出 | 20 | |
 | 附加檔案 (`chats.upload`，每段一次) | 900 | |
 | GitLab 頁的讀取：`gitlab.list`、`gitlab.item`、`gitlab.milestones`、`gitlab.mine`、`gitlab.watch_list` | 120 | |

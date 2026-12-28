@@ -93,6 +93,18 @@ impl Key {
         self.destinations.iter().map(|d| Destination::parse(d)).collect()
     }
 
+    /// 固定的 host key 的指紋
+    pub fn host_fingerprints(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .host_keys
+            .iter()
+            .filter_map(|l| host_key_fingerprint(l.split_once(' ')?.1).ok())
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
     fn check(&self, name: &str) -> Result<()> {
         let bad = |why: String| Err(Error::new(format!("ssh.{name}: {why}")));
         if !valid_name(name) {
@@ -167,6 +179,7 @@ pub fn view(home: &crate::home::Home, name: &str, k: &Key) -> uran_web_proto::ss
         destinations: k.destinations.clone(),
         fingerprint: line.as_deref().and_then(|l| fingerprint(l).ok()),
         authorized_key: line.as_deref().and_then(|l| authorized_key(name, l).ok()),
+        host_fingerprints: k.host_fingerprints(),
     }
 }
 
@@ -321,8 +334,39 @@ pub fn parse_private_key(text: &str) -> Result<String> {
         .and_then(|t| t.strip_suffix(END))
         .ok_or_else(bad)?;
     let line: String = body.split_whitespace().collect();
-    fingerprint(&line)?;
+    // 不支援的類型 (DSA、需要實體金鑰的 sk-*) 載入時才會失敗，那時舊的 key 已經收回
+    let kind = public_key(&line)?;
+    if !HOST_KEY_KINDS.contains(&kind.split(' ').next().unwrap_or_default()) {
+        return Err(Error::new("unsupported key type; use ed25519, ECDSA or RSA"));
+    }
+    if !complete(&line) {
+        return Err(Error::new(
+            "the private key is incomplete or damaged; copy the whole file",
+        ));
+    }
     Ok(line)
+}
+
+/// 公鑰之後剛好是一段私鑰，且開頭兩個 checkint 相同 (沒有密語時)：貼上時少了一段就不會符合
+fn complete(line: &str) -> bool {
+    let check = || -> Option<bool> {
+        let data = decode64(line)?;
+        let mut rest = data.strip_prefix(b"openssh-key-v1\0")?;
+        let field = |rest: &mut &[u8]| -> Option<Vec<u8>> {
+            let (len, tail) = rest.split_at_checked(4)?;
+            let (value, tail) = tail.split_at_checked(u32::from_be_bytes(len.try_into().ok()?) as usize)?;
+            *rest = tail;
+            Some(value.to_vec())
+        };
+        for _ in 0..3 {
+            field(&mut rest)?;
+        }
+        rest = rest.get(4..)?;
+        field(&mut rest)?;
+        let private = field(&mut rest)?;
+        Some(rest.is_empty() && private.len() > 8 && private[..4] == private[4..8])
+    };
+    check().unwrap_or(false)
 }
 
 /// 秘密的值 → 公鑰。有密語或格式不對時失敗
@@ -446,8 +490,12 @@ pub mod tests {
 
     /// OpenSSH 私鑰的格式 (內容是假的)：magic、cipher、kdf、kdf 選項、1、公鑰、私鑰
     fn key_blob(cipher: &str, seed: u8) -> String {
+        blob_of("ssh-ed25519", cipher, seed)
+    }
+
+    fn blob_of(kind: &str, cipher: &str, seed: u8) -> String {
         let field = |b: &[u8]| [&(b.len() as u32).to_be_bytes()[..], b].concat();
-        let public = [field(b"ssh-ed25519"), field(&[seed; 32])].concat();
+        let public = [field(kind.as_bytes()), field(&[seed; 32])].concat();
         crate::sanitize::base64(
             &[
                 b"openssh-key-v1\0".to_vec(),
@@ -540,6 +588,19 @@ pub mod tests {
             assert!(parse_private_key(bad).is_err());
         }
         assert!(fingerprint(&line[..40]).is_err());
+        for kind in ["ssh-dss", "sk-ssh-ed25519@openssh.com"] {
+            let e = parse_private_key(&private_key_file(&blob_of(kind, "none", 7))).unwrap_err();
+            assert!(e.0.contains("unsupported"), "{}", e.0);
+        }
+        // 少了中間或結尾的一段：公鑰還讀得到，但不完整
+        for cut in [
+            line[..line.len() - 40].to_string(),
+            format!("{}{}", &line[..160], &line[200..]),
+        ] {
+            assert!(fingerprint(&cut).is_ok());
+            let e = parse_private_key(&private_key_file(&cut)).unwrap_err();
+            assert!(e.0.contains("incomplete"), "{}", e.0);
+        }
     }
 
     #[test]

@@ -1580,6 +1580,23 @@ fn container_lock(env: &str) -> std::sync::Arc<std::sync::Mutex<()>> {
         .clone()
 }
 
+/// 不讓這個程序同時準備這個 Environment 的容器 (會以較早讀到的設定載入 SSH 金鑰)。準備中時最多等 10 秒
+pub fn with_container<T>(env: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    use std::sync::TryLockError;
+    let lock = container_lock(env);
+    for _ in 0..100 {
+        match lock.try_lock() {
+            Ok(_held) => return f(),
+            Err(TryLockError::Poisoned(e)) => {
+                let _held = e.into_inner();
+                return f();
+            }
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+    Err(Error::new(format!("environment {env} is starting; try again")))
+}
+
 /// [`ensure_environment`] 確認容器可用的時間 (之後呼叫端馬上開始 session)
 static READY: std::sync::Mutex<std::collections::BTreeMap<String, std::time::Instant>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
@@ -2597,7 +2614,7 @@ pub fn logs(ctx: &Context, follow: bool, source: Option<crate::cli::LogSource>) 
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::cell::{Cell, RefCell};
 
     /// 假的 egress：每一步的結果可設定，記錄呼叫
@@ -3647,7 +3664,7 @@ mod tests {
     }
 
     /// 假的 `docker` (compose 以 `PATH` 找到它)：`ps` 列出 `running`，其他指令執行 `script`
-    fn fake_docker(running: &str, script: &str) -> (tempfile::TempDir, Context) {
+    pub(in crate::commands) fn fake_docker(running: &str, script: &str) -> (tempfile::TempDir, Context) {
         use std::os::unix::fs::PermissionsExt;
         let t = tempfile::tempdir().unwrap();
         let bin = t.path().join("bin");

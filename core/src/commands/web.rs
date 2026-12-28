@@ -896,6 +896,7 @@ impl OpClass {
             Op::LoginFailed(_) => OpClass::Login,
             Op::CspReport(_) => OpClass::Report,
             Op::SecretsSet(_) | Op::UpstreamsAdd(_) | Op::EnvSecretsSet(_) => OpClass::Secret,
+            Op::SshEdit(a) if matches!(a.new_key, Some(uran_web_proto::ssh::SshNewKey::Paste(_))) => OpClass::Secret,
             Op::SshScan(_) => OpClass::Scan,
             Op::ChatsUpload(_) => OpClass::Upload,
             Op::ChatsBrowser(_) => OpClass::Browser,
@@ -1604,6 +1605,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         }
         Op::SshScan(a) => super::web_ssh::scan(ctx, actor, a),
         Op::SshAdd(a) => super::web_ssh::add(ctx, mask, actor, a),
+        Op::SshEdit(a) => super::web_ssh::edit(ctx, mask, actor, a),
         Op::SshRemove(a) => super::web_ssh::remove(ctx, actor, a),
         Op::EnvSecretsSet(a) => super::env_secrets::set(ctx, mask, actor, a),
         Op::EnvSecretsUnset(a) => super::env_secrets::unset(ctx, actor, a),

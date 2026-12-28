@@ -113,6 +113,81 @@ pub struct SshAdd {
     pub host_key: String,
 }
 
+/// `ssh.edit` 的登入對象
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SshLogin {
+    #[serde(deserialize_with = "user")]
+    pub user: String,
+    pub host: HostPort,
+    /// 使用者核對過指紋的 host key；`主機:port` 不變時為 `null` (沿用原本固定的)
+    #[serde(deserialize_with = "optional_host_key")]
+    pub host_key: Option<String>,
+}
+
+fn optional_host_key<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    #[derive(Deserialize)]
+    struct Checked(#[serde(deserialize_with = "host_key")] String);
+    Ok(Option::<Checked>::deserialize(d)?.map(|c| c.0))
+}
+
+/// 私鑰檔文字的長度上限 (存成一行後另有 4095 bytes 的上限)
+pub const MAX_PRIVATE_KEY: usize = 5 * 1024;
+
+/// 貼上的私鑰檔；內容由 core 檢查。Debug 不顯示內容，錯誤訊息不含值
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct SshPrivateKey(String);
+
+impl SshPrivateKey {
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for SshPrivateKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SshPrivateKey(..)")
+    }
+}
+
+impl<'de> Deserialize<'de> for SshPrivateKey {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        // 不是字串時 serde 的訊息會含那個值 (例如數字)：一律換成固定的文字
+        let bad = || de::Error::custom("invalid private key");
+        let s = String::deserialize(d).map_err(|_| bad())?;
+        let ok = (1..=MAX_PRIVATE_KEY).contains(&s.len())
+            && s.bytes()
+                .all(|b| b.is_ascii_graphic() || matches!(b, b' ' | b'\n' | b'\r'));
+        if ok { Ok(Self(s)) } else { Err(bad()) }
+    }
+}
+
+/// 換 key 的方式
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SshNewKey {
+    /// core 產生
+    Generate,
+    /// 使用者貼上的
+    Paste(SshPrivateKey),
+}
+
+/// `ssh.edit`：修改已加入的 key。改登入對象或換 key 是放寬
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SshEdit {
+    pub name: Name,
+    /// 修改後的名稱；不改時與 `name` 相同
+    pub new_name: Name,
+    /// `null`：不變 (有多個目的地的 key 只能不變)
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub login: Option<SshLogin>,
+    /// `null`：不換 key
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub new_key: Option<SshNewKey>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SshRemove {
@@ -140,6 +215,28 @@ pub struct SshAdded {
     pub start: bool,
 }
 
+/// `ssh.edit` 已存檔，但沒有完全套用的部分
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SshProblem {
+    /// egress 沒有重建：既有的連線可能還在，要 `uran start`
+    Egress,
+    /// 簽章容器還沒載入 key，daemon 會再試
+    Load,
+    /// 改名後，舊名稱的私鑰檔刪不掉
+    OldFile,
+}
+
+/// 已存檔時一律回修改後的 key，沒有套用的部分在 `problems`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SshEdited {
+    pub key: SshKeyView,
+    /// 同 [`SshAdded::start`]
+    pub start: bool,
+    pub problems: Vec<SshProblem>,
+}
+
 /// `environments.list` 中的一把 key
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -151,6 +248,8 @@ pub struct SshKeyView {
     pub fingerprint: Option<String>,
     /// 要加進主機 `authorized_keys` 的一行；私鑰讀不到時為 null
     pub authorized_key: Option<String>,
+    /// 固定的 host key 的指紋
+    pub host_fingerprints: Vec<String>,
 }
 
 #[cfg(test)]
@@ -198,6 +297,61 @@ mod tests {
         }
         assert!(serde_json::from_str::<SshScan>(r#"{"host":"a.example:22","port":22}"#).is_err());
         assert!(serde_json::from_str::<SshScan>(r#"{"host":"a.example:22","host":"b.example:22"}"#).is_err());
+    }
+
+    #[test]
+    fn edits_are_strict_and_never_show_the_pasted_key() {
+        let base = serde_json::json!({"name": "prod", "new_name": "web",
+            "login": {"user": "deploy", "host": "prod.example.com:22", "host_key": KEY},
+            "new_key": {"paste": "-----BEGIN X-----\r\nc2VjcmV0\n-----END X-----\n"}});
+        let with = |path: &str, v: serde_json::Value| {
+            let mut a = base.clone();
+            match path.split_once('.') {
+                Some((o, k)) => a[o][k] = v,
+                None => a[path] = v,
+            }
+            serde_json::from_value::<SshEdit>(a)
+        };
+        let ok = with("name", "prod".into()).unwrap();
+        assert!(!format!("{ok:?}").contains("c2VjcmV0"));
+        assert_eq!(serde_json::to_value(&ok).unwrap(), base);
+        for (k, v) in [
+            ("login", serde_json::Value::Null),
+            ("login.host_key", serde_json::Value::Null),
+            ("new_key", serde_json::Value::Null),
+            ("new_key", "generate".into()),
+        ] {
+            assert!(with(k, v.clone()).is_ok(), "{k} {v}");
+        }
+        for (k, v) in [
+            ("name", serde_json::json!("../github")),
+            ("new_name", serde_json::json!("Prod")),
+            ("new_name", serde_json::json!(null)),
+            ("environment", serde_json::json!("other")),
+            ("login.user", serde_json::json!("*")),
+            ("login.host", serde_json::json!("127.0.0.1:22")),
+            ("login.host", serde_json::json!("Prod.example.com:22")),
+            ("login.host_key", serde_json::json!(format!("{KEY}\n* {KEY}"))),
+            ("login.port", serde_json::json!(22)),
+            ("new_key", serde_json::json!("paste")),
+            ("new_key", serde_json::json!({"paste": ""})),
+            ("new_key", serde_json::json!({"paste": 73737373})),
+            ("new_key", serde_json::json!({"paste": "73737373\u{0}"})),
+            ("new_key", serde_json::json!({"paste": "73737373 密"})),
+            ("new_key", serde_json::json!({"paste": "7".repeat(MAX_PRIVATE_KEY + 1)})),
+            ("new_key", serde_json::json!({"paste": "73737373", "generate": null})),
+        ] {
+            let e = with(k, v.clone()).expect_err(&format!("{k} {v}")).to_string();
+            assert!(!e.contains("73737373"), "{e}");
+        }
+        for missing in ["name", "new_name", "login", "new_key"] {
+            let mut a = base.clone();
+            a.as_object_mut().unwrap().remove(missing);
+            assert!(serde_json::from_value::<SshEdit>(a).is_err(), "{missing}");
+        }
+        let mut a = base.clone();
+        a["login"].as_object_mut().unwrap().remove("host_key");
+        assert!(serde_json::from_value::<SshEdit>(a).is_err());
     }
 
     #[test]

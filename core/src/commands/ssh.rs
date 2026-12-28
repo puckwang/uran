@@ -11,6 +11,7 @@ use super::{Context, policy};
 use crate::cli::{Service, SshCmd};
 use crate::error::{Error, Result};
 use crate::{process, secrets, ssh};
+use uran_web_proto::ssh::SshProblem as Problem;
 
 const EXEC_TIMEOUT: Duration = Duration::from_secs(20);
 /// 讀入的私鑰、`known_hosts` 檔的大小上限
@@ -74,16 +75,10 @@ pub fn run(ctx: &mut Context, cmd: SshCmd) -> Result<()> {
             dests.dedup();
             let line = ssh::parse_private_key(&read_file(&key)?)?;
             let fingerprint = ssh::fingerprint(&line)?;
-            // 同一把 key 在同一個 ssh-agent 只能有一組限定：後載入的會蓋掉前一組
-            for (other, k) in &ctx.cfg.ssh {
-                if k.environment == env
-                    && secrets::get(&ctx.home, &secret(other))?
-                        .is_some_and(|l| ssh::fingerprint(&l).is_ok_and(|f| f == fingerprint))
-                {
-                    return Err(Error::new(format!(
-                        "{other} already uses this key in {env}; remove it and add one entry with every --to"
-                    )));
-                }
+            if let Some(other) = same_key(ctx, &env, &fingerprint, None)? {
+                return Err(Error::new(format!(
+                    "{other} already uses this key in {env}; remove it and add one entry with every --to"
+                )));
             }
             let host_keys = ssh::host_keys(&read_file(&known_hosts)?, &dests)?;
             let list: Vec<String> = dests.iter().map(ToString::to_string).collect();
@@ -97,9 +92,7 @@ pub fn run(ctx: &mut Context, cmd: SshCmd) -> Result<()> {
                  its authorized_keys with `{}`",
                 ssh::AUTHORIZED_KEYS_HINT
             );
-            if dests.iter().any(|d| is_gitlab(&ctx.cfg, &d.host)) {
-                println!("warning: this is your GitLab host: pushes over SSH skip uran's secret scan and approvals");
-            }
+            warn_gitlab(&ctx.cfg, &dests);
             if !yes {
                 return Err(Error::new("add --yes to confirm"));
             }
@@ -127,6 +120,94 @@ pub fn run(ctx: &mut Context, cmd: SshCmd) -> Result<()> {
             } else if let Err(e) = added(ctx, &env, &before) {
                 eprintln!("[uran] {}; the core daemon tries again within 30 s", e.0);
             }
+            Ok(())
+        }
+        SshCmd::Set {
+            name,
+            rename,
+            to,
+            key,
+            known_hosts,
+            yes,
+        } => {
+            if rename.is_none() && to.is_empty() && key.is_none() && known_hosts.is_none() {
+                return Err(Error::new(
+                    "nothing to change; use --name, --to, --known-hosts or --key",
+                ));
+            }
+            let Some(old) = ctx.cfg.ssh.get(&name).cloned() else {
+                return Err(Error::new(format!("no SSH key {name}; see `uran ssh list`")));
+            };
+            let dests = if to.is_empty() {
+                old.parsed()?
+            } else {
+                to.iter()
+                    .map(|t| ssh::Destination::parse(t))
+                    .collect::<Result<Vec<_>>>()?
+            };
+            let host_keys = match known_hosts {
+                Some(file) => ssh::host_keys(&read_file(&file)?, &dests)?,
+                None => kept_host_keys(&old, &dests)?,
+            };
+            let mut destinations: Vec<String> = dests.iter().map(ToString::to_string).collect();
+            destinations.dedup();
+            let change = Change {
+                new_name: rename.unwrap_or_else(|| name.clone()),
+                key: ssh::Key {
+                    environment: old.environment.clone(),
+                    destinations,
+                    host_keys,
+                },
+                line: key.map(|file| ssh::parse_private_key(&read_file(&file)?)).transpose()?,
+                name,
+            };
+            let login = change.login(&old);
+            change.check(ctx)?;
+            if change.key.destinations != old.destinations {
+                println!(
+                    "{}: {} -> {}",
+                    change.name,
+                    old.destinations.join(", "),
+                    change.key.destinations.join(", ")
+                );
+                warn_gitlab(&ctx.cfg, &dests);
+            }
+            if login {
+                println!("egress restarts to cut open connections; other agents' connections drop once");
+                if !yes {
+                    return Err(Error::new("add --yes to confirm"));
+                }
+            }
+            let engine = ctx.engine().is_ok();
+            let problems = change.apply(ctx, engine, |ctx, event| {
+                policy::audit(ctx, event);
+                Ok(())
+            })?;
+            if let Some(line) = &change.line {
+                println!(
+                    "the old key no longer works. add this line to authorized_keys on the server and delete the old one:"
+                );
+                println!("{}", ssh::authorized_key(&change.new_name, line)?);
+            }
+            for (what, e) in problems {
+                let next = match what {
+                    Problem::Egress => "saved, but not applied; run `uran start`".into(),
+                    Problem::Load => "saved; the core daemon loads the key within 30 s".into(),
+                    Problem::OldFile => format!(
+                        "the old private key file is still there; run `uran ssh remove {}`",
+                        change.name
+                    ),
+                };
+                eprintln!("[uran] {next}: {}", e.0);
+            }
+            println!(
+                "saved{}",
+                if engine {
+                    ""
+                } else {
+                    "; applies when services start (uran start)"
+                }
+            );
             Ok(())
         }
         SshCmd::Remove { name } => {
@@ -161,6 +242,178 @@ pub fn run(ctx: &mut Context, cmd: SshCmd) -> Result<()> {
             }
             Ok(())
         }
+    }
+}
+
+fn warn_gitlab(cfg: &crate::config::Config, dests: &[ssh::Destination]) {
+    if dests.iter().any(|d| is_gitlab(cfg, &d.host)) {
+        println!("warning: this is your GitLab host: pushes over SSH skip uran's secret scan and approvals");
+    }
+}
+
+/// 這個 Environment 已使用這把 key 的項目 (`except` 除外)。同一把 key 在同一個 ssh-agent 只能有一組限定：後載入的會蓋掉前一組
+fn same_key(ctx: &Context, env: &str, fingerprint: &str, except: Option<&str>) -> Result<Option<String>> {
+    for (other, k) in &ctx.cfg.ssh {
+        if k.environment == env
+            && Some(other.as_str()) != except
+            && secrets::get(&ctx.home, &secret(other))?
+                .is_some_and(|l| ssh::fingerprint(&l).is_ok_and(|f| f == fingerprint))
+        {
+            return Ok(Some(other.clone()));
+        }
+    }
+    Ok(None)
+}
+
+/// 沿用已固定的 host key。只在 `主機:port` 不變時可以：同一個主機名稱的另一個 port 可能是別台機器，
+/// 而 host key 沒有記 port。所以同一台主機減少 port 時也不能沿用 (分不出哪一把屬於移除的)
+pub fn kept_host_keys(old: &ssh::Key, dests: &[ssh::Destination]) -> Result<Vec<String>> {
+    let before: Vec<String> = old.parsed()?.iter().map(ssh::Destination::entry).collect();
+    if let Some(d) = dests.iter().find(|d| !before.contains(&d.entry())) {
+        return Err(Error::new(format!("no host key for {}; add --known-hosts", d.entry())));
+    }
+    if let Some(gone) = old
+        .parsed()?
+        .iter()
+        .find(|o| !dests.iter().any(|d| d.entry() == o.entry()) && dests.iter().any(|d| d.host == o.host))
+    {
+        return Err(Error::new(format!(
+            "{} is removed but {} stays, and its host key must not be trusted there; add --known-hosts",
+            gone.entry(),
+            gone.host
+        )));
+    }
+    Ok(old
+        .host_keys
+        .iter()
+        .filter(|l| dests.iter().any(|d| l.split(' ').next() == Some(&d.host)))
+        .cloned()
+        .collect())
+}
+
+/// 修改一把 key (`uran ssh set`、WebUI 的 `ssh.edit`)
+pub struct Change {
+    pub name: String,
+    /// 不改名時與 `name` 相同
+    pub new_name: String,
+    pub key: ssh::Key,
+    /// 換成的私鑰；`None` 為不換
+    pub line: Option<String>,
+}
+
+impl Change {
+    /// 能登入的對象或使用的 key 改變 (放寬，要切斷既有的連線)；只改名時為 `false`
+    pub fn login(&self, old: &ssh::Key) -> bool {
+        self.line.is_some() || self.key != *old
+    }
+
+    /// 修改後的設定。只檢查，不改變任何東西
+    pub fn check(&self, ctx: &Context) -> Result<crate::config::Config> {
+        let mut cfg = ctx.cfg.clone();
+        if cfg.ssh.remove(&self.name).is_none() {
+            return Err(Error::new(format!("no SSH key {}", self.name)));
+        }
+        if !ssh::valid_name(&self.new_name) {
+            return Err(Error::new("names are [a-z][a-z0-9-]{0,31}"));
+        }
+        if cfg.ssh.contains_key(&self.new_name) {
+            return Err(Error::new(format!(
+                "{} already exists; remove it first or choose another name",
+                self.new_name
+            )));
+        }
+        if let Some(line) = &self.line {
+            secrets::validate(line).map_err(|_| Error::new("the private key is too long"))?;
+            let env = &self.key.environment;
+            if let Some(other) = same_key(ctx, env, &ssh::fingerprint(line)?, Some(&self.name))? {
+                return Err(Error::new(format!("{other} already uses this key in {env}")));
+            }
+        }
+        cfg.ssh.insert(self.new_name.clone(), self.key.clone());
+        cfg.check_saving()?;
+        Ok(cfg)
+    }
+
+    /// 稽核 → 收回簽章容器的 key → 存檔 → 重建 egress 切斷連線 → 載入。呼叫端持有全域鎖，成功後 `ctx` 為新的設定。
+    /// 收不回來時不修改：同一把 key 換了目的地後，[`load`] 分辨不出容器內是舊的限定。
+    /// `engine`：可以使用容器引擎
+    pub fn apply(
+        &self,
+        ctx: &mut Context,
+        engine: bool,
+        audit: impl FnOnce(&Context, serde_json::Value) -> Result<()>,
+    ) -> Result<Vec<(Problem, Error)>> {
+        let env = self.key.environment.clone();
+        super::services::with_container(&env, || self.apply_held(ctx, engine, audit))
+    }
+
+    fn apply_held(
+        &self,
+        ctx: &mut Context,
+        engine: bool,
+        audit: impl FnOnce(&Context, serde_json::Value) -> Result<()>,
+    ) -> Result<Vec<(Problem, Error)>> {
+        let cfg = self.check(ctx)?;
+        let old = ctx.cfg.ssh[&self.name].clone();
+        let (env, login) = (old.environment.as_str(), self.login(&old));
+        let renamed = self.new_name != self.name;
+        let (from, to) = (secret(&self.name), secret(&self.new_name));
+        // 不換 key 時私鑰讀得到才能改名
+        let before_line = secrets::get(&ctx.home, &from);
+        let line = match (&self.line, &before_line) {
+            (Some(line), _) => line.clone(),
+            (None, Ok(Some(line))) => line.clone(),
+            (None, _) => return Err(Error::new(format!("cannot read the SSH key {}; replace it", self.name))),
+        };
+        audit(
+            ctx,
+            json!({"key": format!("ssh.{}", self.name), "op": "set", "environment": env, "name": self.new_name,
+                   "from": old.destinations, "value": self.key.destinations, "host_key": self.key.host_fingerprints(),
+                   "fingerprint": ssh::fingerprint(&line)?, "key_changed": self.line.is_some(), "loosening": login}),
+        )?;
+        let before = stamp(ctx, env);
+        if login && engine {
+            revoke(ctx, env).map_err(|e| Error::new(format!("nothing changed: {}", e.0)))?;
+        }
+        if renamed || self.line.is_some() {
+            secrets::set(&ctx.home, &to, &line)?;
+        }
+        if let Err(e) = cfg.save(&ctx.home) {
+            // 設定不變：私鑰也換回來
+            match before_line {
+                _ if renamed => secrets::unset(&ctx.home, &to)?,
+                Ok(Some(old)) => secrets::set(&ctx.home, &from, &old)?,
+                _ => secrets::unset(&ctx.home, &from)?,
+            }
+            return Err(e);
+        }
+        ctx.cfg = cfg;
+        let mut problems = Vec::new();
+        let mut note = |what: Problem, r: Result<()>| {
+            if let Err(e) = r {
+                problems.push((what, e));
+            }
+        };
+        let built =
+            crate::assets::write_build_dir(&ctx.home.build_dir(), &ctx.cfg, super::learn::portia_until(&ctx.home));
+        let ready = built.is_ok();
+        note(Problem::Egress, built.map(|_| ()));
+        if engine && ready {
+            if login {
+                // 只改帳號或 key 時 egress 的設定不變，熱載不會切斷既有的連線
+                note(
+                    Problem::Egress,
+                    super::services::recreate(ctx, Service::Egress).map(|_| ()),
+                );
+            }
+            // 再清一次：存檔前開始的 `uran agent` (另一個程序) 可能以舊的限定載入了同一把 key
+            let clean = if login { revoke(ctx, env) } else { Ok(()) };
+            note(Problem::Load, clean.and_then(|()| added(ctx, env, &before)));
+        }
+        if renamed {
+            note(Problem::OldFile, secrets::unset(&ctx.home, &from));
+        }
+        Ok(problems)
     }
 }
 
@@ -416,7 +669,7 @@ fn settled(ctx: &Context, env: &str) -> Result<bool> {
     Ok(want == have || !running(ctx, env)?)
 }
 
-/// 簽章容器應有的 key：名稱、fingerprint (公開) 與目的地的雜湊。`uran start` 依它判斷要不要重建簽章容器
+/// 簽章容器應有的 key：名稱、fingerprint (公開)、目的地與 host key 的雜湊。`uran start` 依它判斷要不要重建簽章容器
 pub fn stamp(ctx: &Context, env: &str) -> String {
     let mut text = String::new();
     for (name, k) in ssh::keys_of(&ctx.cfg, env) {
@@ -424,7 +677,11 @@ pub fn stamp(ctx: &Context, env: &str) -> String {
             Ok(Some(line)) => ssh::fingerprint(&line).unwrap_or_default(),
             _ => String::new(),
         };
-        text.push_str(&format!("{name} {key} {}\n", k.destinations.join(" ")));
+        text.push_str(&format!(
+            "{name} {key} {} {}\n",
+            k.destinations.join(" "),
+            k.host_keys.join(" ")
+        ));
     }
     crate::assets::sha256_hex(text.as_bytes())
 }
@@ -484,6 +741,172 @@ mod tests {
         // 不合法的目的地：不載入 (不會變成沒有限定的 key)
         k.destinations = vec!["*@x.example:22".into()];
         assert!(add_args("c", "prod", &k).is_err());
+    }
+
+    fn change(name: &str, new_name: &str, key: &ssh::Key, line: Option<u8>) -> Change {
+        Change {
+            name: name.into(),
+            new_name: new_name.into(),
+            key: key.clone(),
+            line: line.map(ssh::tests::private_key),
+        }
+    }
+
+    fn quiet(_: &Context, _: serde_json::Value) -> Result<()> {
+        Ok(())
+    }
+
+    /// 改登入對象：先清空簽章容器 (key 的 fingerprint 相同，不清空就分辨不出舊的限定)，再切斷連線、載入新的限定。
+    /// 只改名時都不動；清不掉時不修改
+    #[test]
+    fn a_changed_login_revokes_the_old_one_first() {
+        let script = "echo \"$*\" >> $DIR/log\ncase \"$*\" in\n\
+            ps*) echo uran-ssh-default ;;\n\
+            restart*) [ -e $DIR/stuck ] && exit 1; : > $DIR/loaded ;;\n\
+            *'ssh-add -l') cat $DIR/loaded ;;\n\
+            *'ssh-add -q'*) cat > /dev/null; echo \"256 $(cat $DIR/next) x (ED25519)\" >> $DIR/loaded ;;\nesac";
+        let (t, mut ctx) = super::super::services::tests::fake_docker("echo egress", script);
+        let fp = |seed: u8| ssh::fingerprint(&ssh::tests::private_key(seed)).unwrap();
+        let file = |n: &str| t.path().join(n);
+        let log = || std::fs::read_to_string(file("log")).unwrap_or_default();
+        let old = ssh::tests::key("default", "deploy@x.example");
+        ctx.cfg.ssh.insert("prod".into(), old.clone());
+        ctx.cfg.save(&ctx.home).unwrap();
+        secrets::set(&ctx.home, "ssh-prod", &ssh::tests::private_key(1)).unwrap();
+        std::fs::write(file("loaded"), format!("256 {} x (ED25519)\n", fp(1))).unwrap();
+        std::fs::write(file("next"), fp(1)).unwrap();
+
+        // 只改名
+        change("prod", "web", &old, None).apply(&mut ctx, true, quiet).unwrap();
+        assert!(!log().contains("restart") && !log().contains(" up "), "{}", log());
+
+        // 換帳號：egress 的設定不變，也要重建
+        let moved = ssh::tests::key("default", "root@x.example");
+        change("web", "web", &moved, None).apply(&mut ctx, true, quiet).unwrap();
+        let l = log();
+        let at = |s: &str| l.find(s).unwrap_or_else(|| panic!("{s}: {l}"));
+        assert!(at("restart -t 1 uran-ssh-default") < at("--force-recreate egress"));
+        assert!(at("--force-recreate egress") < at("-h root@x.example"));
+        assert!(!l.contains("deploy@x.example"));
+
+        // 換 key
+        std::fs::write(file("next"), fp(2)).unwrap();
+        change("web", "web", &moved, Some(2))
+            .apply(&mut ctx, true, quiet)
+            .unwrap();
+        let loaded = std::fs::read_to_string(file("loaded")).unwrap();
+        assert!(loaded.contains(&fp(2)) && !loaded.contains(&fp(1)), "{loaded}");
+
+        // 收不回來：設定與私鑰都不變
+        std::fs::write(file("stuck"), "").unwrap();
+        let e = change("web", "next", &old, Some(3))
+            .apply(&mut ctx, true, quiet)
+            .err()
+            .unwrap();
+        assert!(e.0.contains("nothing changed"), "{}", e.0);
+        let saved = crate::config::Config::load(&ctx.home).unwrap();
+        assert!(saved.ssh["web"] == moved && ctx.cfg.ssh["web"] == moved && !saved.ssh.contains_key("next"));
+        assert_eq!(
+            secrets::get(&ctx.home, "ssh-web").unwrap().unwrap(),
+            ssh::tests::private_key(2)
+        );
+        assert!(!secrets::is_set(&ctx.home, "ssh-next").unwrap());
+    }
+
+    /// 存不了時私鑰換回原本的，不留下新名稱的
+    #[test]
+    fn an_edit_that_cannot_be_saved_keeps_the_old_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let mut ctx = Context::for_test(home, Default::default());
+        let old = ssh::tests::key("default", "deploy@x.example");
+        ctx.cfg.ssh.insert("prod".into(), old.clone());
+        ctx.cfg
+            .ssh
+            .insert("other".into(), ssh::tests::key("default", "a@y.example"));
+        secrets::set(&ctx.home, "ssh-prod", &ssh::tests::private_key(1)).unwrap();
+        secrets::set(&ctx.home, "ssh-other", &ssh::tests::private_key(5)).unwrap();
+        let settings = ctx.path(crate::home::SETTINGS);
+        let _ = std::fs::remove_file(&settings);
+        std::fs::create_dir_all(settings.join("x")).unwrap();
+        for to in ["prod", "web"] {
+            assert!(change("prod", to, &old, Some(2)).apply(&mut ctx, false, quiet).is_err());
+            assert_eq!(
+                secrets::get(&ctx.home, "ssh-prod").unwrap().unwrap(),
+                ssh::tests::private_key(1)
+            );
+            assert!(!secrets::is_set(&ctx.home, "ssh-web").unwrap() && ctx.cfg.ssh["prod"] == old);
+        }
+        // 不覆寫別的 key、不重複使用同一把、名稱不能離開 secrets/
+        for (to, line, why) in [
+            ("other", None, "already exists"),
+            ("prod", Some(5), "already uses this key"),
+            ("../github", None, "names are"),
+        ] {
+            let e = change("prod", to, &old, line)
+                .apply(&mut ctx, false, quiet)
+                .err()
+                .unwrap();
+            assert!(e.0.contains(why), "{}", e.0);
+        }
+        assert_eq!(
+            secrets::get(&ctx.home, "ssh-other").unwrap().unwrap(),
+            ssh::tests::private_key(5)
+        );
+    }
+
+    /// 固定的 host key 只沿用在相同的 `主機:port`
+    #[test]
+    fn a_new_host_or_port_needs_its_own_host_key() {
+        let old = ssh::tests::key("default", "deploy@x.example");
+        let kept = |d: &str| kept_host_keys(&old, &[ssh::Destination::parse(d).unwrap()]);
+        assert_eq!(kept("root@x.example").unwrap(), old.host_keys);
+        for d in ["deploy@x.example:2222", "deploy@y.example"] {
+            assert!(kept(d).unwrap_err().0.contains("--known-hosts"), "{d}");
+        }
+        // 同一台主機減少一個 port：它的 host key 不能留給剩下的
+        let mut two = old.clone();
+        two.destinations.push("deploy@x.example:2222".into());
+        let one = [ssh::Destination::parse("deploy@x.example").unwrap()];
+        assert!(kept_host_keys(&two, &one).unwrap_err().0.contains("--known-hosts"));
+        assert_eq!(kept_host_keys(&two, &two.parsed().unwrap()).unwrap(), two.host_keys);
+    }
+
+    #[test]
+    fn set_needs_yes_unless_only_the_name_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let mut ctx = Context::for_test(home, Default::default());
+        ctx.cfg
+            .ssh
+            .insert("prod".into(), ssh::tests::key("default", "deploy@x.example"));
+        ctx.cfg.save(&ctx.home).unwrap();
+        secrets::set(&ctx.home, "ssh-prod", &ssh::tests::private_key(1)).unwrap();
+        let key = tmp.path().join("key");
+        std::fs::write(&key, ssh::tests::key_file()).unwrap();
+        let set = |to: &[&str], key: Option<&std::path::Path>| SshCmd::Set {
+            name: "prod".into(),
+            rename: None,
+            to: to.iter().map(|s| s.to_string()).collect(),
+            key: key.map(Into::into),
+            known_hosts: None,
+            yes: false,
+        };
+        for (cmd, why) in [
+            (set(&[], None), "nothing to change"),
+            (set(&["root@x.example"], None), "--yes"),
+            (set(&[], Some(&key)), "--yes"),
+            (set(&["deploy@y.example"], None), "--known-hosts"),
+        ] {
+            let e = run(&mut ctx, cmd).unwrap_err();
+            assert!(e.0.contains(why), "{}", e.0);
+        }
+        let saved = crate::config::Config::load(&ctx.home).unwrap();
+        assert_eq!(saved.ssh["prod"].destinations, ["deploy@x.example:22"]);
+        assert_eq!(
+            secrets::get(&ctx.home, "ssh-prod").unwrap().unwrap(),
+            ssh::tests::private_key(1)
+        );
     }
 
     /// 設定存不了時不留下私鑰；`add` 被中止而留下的，`uran ssh remove` 拿得掉
