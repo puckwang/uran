@@ -43,7 +43,7 @@
 - `moons/`：衛星 (各自有 `CLAUDE.md`，規則只對該目錄生效)；image 需要的檔案由 `core/build.rs` 以白名單內嵌在 binary
     - `ariel/`：egress (Squid)；`portia/`：套件 proxy；`prospero/`：稽核；`cressida/`：套件檢查 (漏洞、授權、來源；選用，不持有 token)；`miranda/`：agent 與 core 之間的 MCP relay；`oberon/`：GitLab connector (選用，唯一持有 bot token；同一個 image 另有 oberon-github 的 `serve-github` (GitHub connector，選用) 與一次性的 `github-fetch`，不持有 token)；`titania/`：WebUI (選用；`src/` 伺服器、`web/` 前端、`proto/` 與 core 共用的驗證規則與控制通道訊息)；`umbriel/`：HTTPS 轉送的 reverse proxy (有 HTTPS 轉送時才執行，沒有網路) (Rust 衛星各自有 `Cargo.toml`、`Cargo.lock`)
 - `runtime/`：內嵌在 binary、寫到 `~/.uran/build` 的部署內容 (`core/src/assets.rs`)
-    - `compose.yml`：所有服務 (含 agent 容器，`db` 為選用 profile；`github` profile 為 GitHub connector 的 oberon-github 與 egress-github，`github-fetch` profile 為一次性的 github-fetch 與 egress-github-fetch，`sca` profile 為 cressida 與 egress-cressida，`https` profile 為 umbriel，`components` profile 為一次性的 env-store、env-tags、env-rust 與 egress-components)；`compose.podman.yml` 為 Podman 覆寫
+    - `compose.yml`：所有服務 (含 agent 容器，`db` 為選用 profile；`github` profile 為 GitHub connector 的 oberon-github 與 egress-github，`github-fetch` profile 為一次性的 github-fetch 與 egress-github-fetch，`sca` profile 為 cressida 與 egress-cressida，`https` profile 為 umbriel，`components` profile 為一次性的 env-store、env-owner、env-tags、env-rust 與 egress-components)；`compose.podman.yml` 為 Podman 覆寫
     - `agent/`：agent image (`Containerfile`、entrypoint、`uran-connect` (經 egress 的 TCP 連線)、`env/` (環境元件的寫入、查詢與版本選擇腳本))
     - `config/`：掛進容器的設定 (allowlist、portia.toml、managed-settings.json、managed-mcp.json 等)
     - `skills/uran/`：給沙箱內 agent 的 `uran` Skill (唯讀掛為 managed Skill)；tool 或行為有變更時同步更新

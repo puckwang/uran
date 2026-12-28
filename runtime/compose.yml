@@ -383,7 +383,7 @@ services:
     volumes:
       - ./config/allowlist-github-fetch.txt:/etc/squid/allowlist.txt:ro
 
-  # 環境元件 (`uran env components`；docs/architecture.md「環境元件」)：以下四個都是一次性，用完即移除。
+  # 環境元件 (`uran env components`；docs/architecture.md「環境元件」)：以下五個都是一次性，用完即移除。
   # env-store：把官方 image 取出的檔案寫進 env-components volume (唯一可寫的掛載)。沒有網路、沒有 capability，
   # 只執行 uran 的腳本；以容器內的 root 執行，檔案的擁有者不是 agent
   env-store:
@@ -399,6 +399,25 @@ services:
     mem_limit: 1g
     entrypoint: ["/opt/uran/env/env-store"]
     command: ["help"]                  # 正式的參數由 uran 在 compose run 時指定
+    volumes:
+      - env-components:/opt/env
+
+  # env-owner：把 volume 最上層資料夾的擁有者改成容器內的 root，參數固定。Podman 5.0 到 5.2 第一次掛載時會設成 agent，
+  # env-store 沒有 capability 就寫不進去；只在它回報擁有者不對時執行一次。唯一的 capability 是 CHOWN
+  env-owner:
+    <<: *hardened
+    profiles: [components]
+    restart: "no"
+    image: localhost/uran-agent:latest
+    pull_policy: never
+    network_mode: none
+    user: "0:0"
+    read_only: true
+    cap_add: [CHOWN]
+    pids_limit: 16
+    mem_limit: 64m
+    entrypoint: ["/usr/bin/chown"]
+    command: ["--no-dereference", "0:0", "/opt/env"]
     volumes:
       - env-components:/opt/env
 

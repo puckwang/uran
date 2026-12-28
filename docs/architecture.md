@@ -158,7 +158,7 @@ flowchart LR
 | egress | [`moons/ariel`](../moons/ariel) | 網域白名單 (Squid)，access log 送稽核 |
 | `uran-ssh-<Environment>` | agent image 的 `ssh-agent` | 持有 SSH 私鑰，只替指定的帳號與主機簽章，見 [`uran ssh`](cli/ssh.md#運作) |
 | | | 只有設定了 SSH 金鑰的 Environment 才有 |
-| env-store、env-tags | agent image 的 `/opt/uran/env` | 一次性容器：寫入[環境元件](#環境元件)、查詢官方 image 的版本 |
+| env-store、env-owner、env-tags | agent image | 一次性容器：寫入[環境元件](#環境元件)、修正 volume 的擁有者、查詢官方 image 的版本 |
 | portia | [`moons/portia`](../moons/portia) | npm、NuGet、PyPI 套件白名單與稽核 |
 | cressida | [`moons/cressida`](../moons/cressida) | [套件檢查](packages.md)：漏洞、授權、來源；`sca.enabled` 關閉時沒有 |
 | telemetry、audit、audit-report | [`moons/prospero`](../moons/prospero) | 稽核接收、保存 90 天、報表 |
@@ -338,8 +338,9 @@ flowchart LR
     - 瀏覽器在 `/opt/env/e/<slot>/browsers` (`PLAYWRIGHT_BROWSERS_PATH`)。每版 Playwright 只認自己的 Chromium，所以元件要與專案的 `playwright` 套件同版本；可以同時裝多版
     - 函式庫與字型由 `chromium-view.sh` 在啟動時指定，只給瀏覽器用
     - 官方 image 沒有 npm 套件：`playwright` 指令以 `npx` 執行同版本的套件，經 Portia 安裝
-- **補裝**：設定裡有、還沒安裝的元件由 core daemon 在背景安裝，失敗時一小時後再試，原因顯示在環境頁。官方目前的 image 建立未滿 3 天時，用它涵蓋的前一個完整版本
+- **補裝**：設定裡有、還沒安裝的元件由 core daemon 在背景安裝，失敗時一小時後再試，實際的錯誤顯示在環境頁，完整的輸出在 `uran logs daemon`。官方目前的 image 建立未滿 3 天時，用它涵蓋的前一個完整版本
     - `uran start --rebuild` 也更新 Playwright，因為舊的 Chromium 有已知漏洞；已是最新的不重新下載
+- **volume 的擁有者**：Podman 5.0 到 5.2 第一次掛載時，會把擁有者設成 agent，env-store 因此寫不進去。這時 uran 執行一次 env-owner 改回 root，再重試一次；使用者不必處理，現有的檔案不變
 - **共用**：相同的 `<種類>@<版本>` 只存一份，更新時所有使用它的 Environment 一起變
     - 沒有 Environment 使用的版本，在沒有 session 與程式使用時清除
     - volume 被刪除時，下次建立 agent 容器會警告，要立刻重新安裝時用 `uran env components <名稱> update --yes`
@@ -504,7 +505,7 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
     - 成員：env-tags (查版本)、env-rust (補裝 Rust 元件)、egress-components，都是一次性的
     - 對外：無，internal；egress-components 的白名單固定為 `registry-1.docker.io`、`auth.docker.io`、`mcr.microsoft.com`、`static.rust-lang.org`
 - **無：`network_mode: none`**
-    - 成員：titania、umbriel、`uran-ssh-<Environment>`、env-store
+    - 成員：titania、umbriel、`uran-ssh-<Environment>`、env-store、env-owner
     - 對外：無
         - 瀏覽器的連線由 core 經 `exec` 轉送
 

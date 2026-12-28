@@ -133,7 +133,7 @@
 |---|---|
 | `uran_db-data` | db |
 | `uran_portia-audit` | portia、audit-report (唯讀) |
-| `uran_env-components`：[環境元件](architecture.md#環境元件) | env-store、agent 的 `/opt/env` (唯讀) |
+| `uran_env-components`：[環境元件](architecture.md#環境元件) | env-store、env-owner、agent 的 `/opt/env` (唯讀) |
 | `uran_cressida-data`：漏洞資料，刪除後重新下載 | cressida |
 | `uran_audit-egress` | audit、audit-report (唯讀) |
 | `uran_audit-claude` | telemetry、audit-report (唯讀) |

@@ -224,6 +224,33 @@ fn env_components_containers_are_isolated() {
         assert!(has(store, want), "{want}");
     }
     assert_eq!(volumes(store), ["env-components:/opt/env"]);
+    // env-owner：唯一有 capability 的，所以整個區塊固定 (只有 CHOWN、沒有網路、參數不能由外部帶入)
+    assert_eq!(
+        svc["env-owner"],
+        [
+            "<<: *hardened",
+            "profiles: [components]",
+            "restart: \"no\"",
+            "image: localhost/uran-agent:latest",
+            "pull_policy: never",
+            "network_mode: none",
+            "user: \"0:0\"",
+            "read_only: true",
+            "cap_add: [CHOWN]",
+            "pids_limit: 16",
+            "mem_limit: 64m",
+            "entrypoint: [\"/usr/bin/chown\"]",
+            "command: [\"--no-dereference\", \"0:0\", \"/opt/env\"]",
+            "volumes:",
+            "- env-components:/opt/env",
+        ]
+    );
+    let caps: Vec<&str> = svc
+        .iter()
+        .filter(|(_, b)| b.iter().any(|l| l.contains("cap_add")))
+        .map(|(n, _)| n.as_str())
+        .collect();
+    assert_eq!(caps, ["env-owner"]);
     for name in ["env-tags", "env-rust"] {
         let b = &svc[name];
         for want in [
@@ -256,7 +283,7 @@ fn env_components_containers_are_isolated() {
             assert!(!svc[name].iter().any(bad), "{name} must not use {word}");
         }
     }
-    // 只有 env-store 可寫，另外只有 agent 掛載 (唯讀)
+    // 只有 env-store 與 env-owner 可寫，另外只有 agent 掛載 (唯讀)
     let mounts: Vec<(&str, String)> = svc
         .iter()
         .flat_map(|(n, b)| volumes(b).into_iter().map(move |v| (n.as_str(), v.to_string())))
@@ -268,6 +295,7 @@ fn env_components_containers_are_isolated() {
         mounts,
         [
             ("agent", "env-components:/opt/env:ro".to_string()),
+            ("env-owner", "env-components:/opt/env".to_string()),
             ("env-store", "env-components:/opt/env".to_string())
         ]
     );
@@ -1766,12 +1794,15 @@ fn podman_override_only_sets_userns() {
     let text = read("compose.podman.yml");
     let svc = services(&text);
     // env-store：同 agent 的 uid 對應，以容器內的 root 寫入 (擁有者不是 agent)
-    assert_eq!(
-        svc["env-store"],
-        ["userns_mode: \"keep-id:uid=1000,gid=1000\"", "user: \"0:0\""]
-    );
+    for name in ["env-store", "env-owner"] {
+        assert_eq!(
+            svc[name],
+            ["userns_mode: \"keep-id:uid=1000,gid=1000\"", "user: \"0:0\""],
+            "{name}"
+        );
+    }
     // agent、編輯容器、oberon 與 oberon-github (寫入 workspace)、github-fetch (寫入輸出目錄)：容器內 uid 對應主機使用者
-    assert_eq!(svc.len(), 6);
+    assert_eq!(svc.len(), 7);
     for name in ["agent", "agent-edit", "oberon", "oberon-github", "github-fetch"] {
         assert_eq!(
             svc[name],
