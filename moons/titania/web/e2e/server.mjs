@@ -85,7 +85,7 @@ const queueOff = (name) => `${name} has the task queue off; turn it on first (ur
 function initialAgents() {
   const base = (environment, extra = {}) => ({ environment, concurrency: 1, task_minutes: 15, rules: [], model: null, permission_mode: null, coordinates: [], memory: "", settings: '{\n  "permissions": { "allow": [], "ask": [], "deny": [] }\n}\n', until: null, ...extra });
   return {
-    main: base("default", { memory: "# main\n\n- 先寫測試\n", sessions: 1, modes: ["coordinate"] }),
+    main: base("default", { memory: "# main\n\n- 先寫測試\n", sessions: 1, modes: ["coordinate"], conduct: { max_threads: 20, max_active: 4, max_tree: 8, wakes_per_hour: 12, approve_model: "opus", approve_delay: 30, approve_per_turn: 5, approve_nested: false, peers: false } }),
     "auto-1": base("default", { concurrency: 2, task_minutes: 15, rules: [{ kinds: ["mr", "issue"], projects: ["group/app"], groups: [] }], until: Date.now() + 20 * 60_000, modes: ["tasks"], parallel: 2 }),
     reviewer: base("web", { rules: [{ kinds: ["mr"], projects: [], groups: ["team"] }], stuck: 15, icon: "eye", modes: [] }),
   };
@@ -838,7 +838,7 @@ function overview() {
         done_today: 6,
         failed_today: 1,
       },
-      approvals_pending: state.approvals.filter((a) => a.status === "pending").length,
+      approvals_pending: state.approvals.filter((a) => a.status === "pending" && !a.with_parent).length,
     },
     approvals: state.approvals.filter((a) => a.status === "pending"),
     agents: agents(),
@@ -1697,7 +1697,7 @@ async function handleApi(req, res, url) {
     const name = url.searchParams.get("name") ?? "";
     const a = state.agents[name];
     if (!a) return send(res, 409, { error: `agent ${name} does not exist` });
-    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, coordinates: a.coordinates ?? [], handoff_to: a.handoff_to ?? [], mcp: a.mcp ?? [], modes: a.modes ?? [], thread_depth: a.thread_depth ?? 1, approves: a.approves ?? ["comment", "push", "create_mr"], effort: a.effort ?? null, icon: a.icon ?? null, ...lookOf(a), parallel: a.parallel ?? 1, compact: a.compact ?? null, compact_tokens: a.compact_tokens ?? null, context_1m: a.context_1m ?? null, subagent_model: a.subagent_model ?? null, read_gate: a.read_gate ?? null, pending_approvals: a.pending_approvals ?? null, pending_per_action: a.pending_per_action ?? null, ...(a.notify == null ? {} : { notify: a.notify }), confirm_later: a.confirm_later ?? true, retro: a.retro ?? true, remote: a.remote ?? false, disabled_tools: a.disabled_tools ?? [], lessons: a.lessons ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
+    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, coordinates: a.coordinates ?? [], handoff_to: a.handoff_to ?? [], mcp: a.mcp ?? [], modes: a.modes ?? [], thread_depth: a.thread_depth ?? 1, approves: a.approves ?? ["comment", "push", "create_mr"], ...(a.conduct ? { conduct: a.conduct } : {}), effort: a.effort ?? null, icon: a.icon ?? null, ...lookOf(a), parallel: a.parallel ?? 1, compact: a.compact ?? null, compact_tokens: a.compact_tokens ?? null, context_1m: a.context_1m ?? null, subagent_model: a.subagent_model ?? null, read_gate: a.read_gate ?? null, pending_approvals: a.pending_approvals ?? null, pending_per_action: a.pending_per_action ?? null, ...(a.notify == null ? {} : { notify: a.notify }), confirm_later: a.confirm_later ?? true, retro: a.retro ?? true, remote: a.remote ?? false, disabled_tools: a.disabled_tools ?? [], lessons: a.lessons ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
   }
   if (path === "/api/agents/lesson-remove" && method === "POST") {
     const b = await readBody(req);
@@ -3060,6 +3060,16 @@ const server = createServer(async (req, res) => {
       state.chats = seedCoordinator();
       // 可延長的權限詢問 (編輯 CLAUDE.md、.claude/)
       if (url.searchParams.get("grantable")) for (const c of state.chats) for (const p of c.view.permits) p.grantable = "Edit(//workspace/**/CLAUDE.md)";
+      // ?held=1：Thread 的權限詢問與核准由主對話決定中 (同 core：狀態為執行中)；?held=0：主對話沒有決定
+      const held = url.searchParams.get("held");
+      if (held !== null) {
+        const t = state.chats.find((c) => c.view.permits.length > 0);
+        if (held === "1") {
+          t.view.state = "running";
+          for (const p of t.view.permits) p.with_parent = true;
+        }
+        state.approvals = [{ id: 92, action: "gitlab comment", agent: t.view.agent, task_id: 0, chat: t.view.id, summary: "comment on g/p!42: 已修正", status: "pending", created: isoNow(-1), expires: isoNow(60), ...(held === "1" ? { with_parent: true } : {}) }];
+      }
       // ?mention=1：你與 Agent 的文字提到 Thread (標題、id)，以及不該換的
       if (url.searchParams.get("mention") === "1") {
         const c = state.chats[0];

@@ -30,7 +30,7 @@ use uran_web_proto::wire::{
 use uran_web_proto::{Password, Username, WebHost};
 
 use super::settings::{self, Level};
-use super::{Context, agent, daemon, forward, services};
+use super::{Context, agent, daemon, forward, services, with_parent};
 use crate::audit::Audit;
 use crate::cli::{Ecosystem, Service, WebCmd};
 use crate::config::Config;
@@ -2144,7 +2144,9 @@ fn status(ctx: &Context, store: &Store) -> OpResult {
     let today = local_day_start(time::now_ms(), time::offset_secs(&time::display_tz()).unwrap_or(0));
     store.expire().map_err(internal)?;
     let [queued, claimed, done_today, failed_today] = store.counts(today).map_err(internal)?;
-    let approvals_pending = store.approvals(false).map_err(internal)?.len() as u64;
+    // 主對話正在決定的不算
+    let pending = store.approvals(false).map_err(internal)?;
+    let approvals_pending = pending.iter().filter(|a| !with_parent::holds_approval(a.id)).count() as u64;
     to_value(StatusView {
         services,
         tasks: TaskCounts {
@@ -2232,6 +2234,7 @@ pub(super) fn approval_view(a: &Approval, mask: &Masker) -> ApprovalView {
         decided_by: a.decided_by.clone(),
         partial: a.partial,
         chat: a.chat.clone(),
+        with_parent: a.status == "pending" && with_parent::holds_approval(a.id),
     }
 }
 

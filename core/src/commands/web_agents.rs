@@ -96,7 +96,10 @@ pub(super) fn agents_list(ctx: &Context, store: &Store, mask: &Masker) -> OpResu
                     && claimed_state(store, &sessions, t).is_ok_and(|(s, _)| s == "stuck")
                     && !waiting.iter().any(|(a, id)| a == name && *id == t.id)
             });
-            let (state, stuck) = if pending.iter().any(|a| a.agent == *name) {
+            let (state, stuck) = if pending
+                .iter()
+                .any(|a| a.agent == *name && !super::with_parent::holds_approval(a.id))
+            {
                 ("waiting", None)
             } else if task.is_some() && mine > 0 {
                 ("working", None)
@@ -1350,7 +1353,7 @@ fn claimed_state(
             .filter(|c| c.state != crate::tasks::chats::State::Closed);
         match chat {
             Some(c) if c.state.resting() && store.thread_is_queued(&c.id)? => return Ok(("queued", Some(c.id))),
-            Some(c) => return Ok((c.state.as_str(), Some(c.id))),
+            Some(c) => return Ok((super::chat::shown_state(&c), Some(c.id))),
             // Thread 的任務只有那段 Thread 能做；其他的可以在別的 session 接著做
             None if t.chat_id.is_some() => return Ok(("stuck", None)),
             None => {}

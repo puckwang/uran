@@ -126,9 +126,21 @@ export function groupByTask<T extends { id: number; task_id: number; host?: stri
   return out;
 }
 
-/** 對話中顯示的待核准：這個 Agent 的、狀態為 pending，舊的在前 (先到期的先處理) */
+/** 主對話正在決定的請求旁的說明 */
+export const WITH_PARENT = "主對話決定中，你也可以先決定";
+
+/** 要你決定的：主對話正在決定的不算 (它不決定時才列出) */
+export const yours = <T extends Pick<ApprovalView, "with_parent">>(list: readonly T[]): T[] => list.filter((a) => a.with_parent !== true);
+
+/** 核准頁列出的：要你決定的，與以 `#<編號>` 指名的那一筆 (由 Thread 的「自己決定」開啟) */
+export const listedApprovals = <T extends Pick<ApprovalView, "with_parent" | "id">>(list: readonly T[], q: string): T[] => list.filter((a) => a.with_parent !== true || q.trim() === `#${a.id}`);
+
+/** 這段 Thread 請求的、主對話正在決定的核准 */
+export const withParent = (list: readonly ApprovalView[] | null | undefined, chat: string): ApprovalView[] => (list ?? []).filter((a) => a.with_parent === true && a.status === "pending" && a.chat === chat);
+
+/** 對話中顯示的待核准：這個 Agent 的、要你決定的、狀態為 pending，舊的在前 (先到期的先處理) */
 export function chatApprovals(list: readonly ApprovalView[] | null | undefined, agent: string): ApprovalView[] {
-  return (list ?? []).filter((a) => a.agent === agent && a.status === "pending").sort((a, b) => a.id - b.id);
+  return yours(list ?? []).filter((a) => a.agent === agent && a.status === "pending").sort((a, b) => a.id - b.id);
 }
 
 /** 主對話核准後多久生效 (core 寫在通知的結尾)；讀不出來時為預設的 30 秒。只用於沒有 `due_ms` 的舊資料 */

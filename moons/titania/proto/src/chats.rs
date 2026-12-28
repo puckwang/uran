@@ -617,6 +617,9 @@ pub struct PermitView {
     /// 同一批之後的呼叫，claude 還沒問到，可以先允許：輪到時內容相同才套用；還沒開始計時 (`expires_ms` 不適用)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub queued: bool,
+    /// 主對話正在決定 (你仍可回答)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub with_parent: bool,
 }
 
 /// 一段對話

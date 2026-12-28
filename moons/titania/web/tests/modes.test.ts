@@ -127,10 +127,11 @@ describe("指揮的細項 (conduct)", () => {
   });
   it("放寬逐項列出；收窄不算；立即生效要另外確認", () => {
     expect(loosening(base, c({ max_threads: 30, max_active: 6, max_tree: 12, wakes_per_hour: 20 }))).toEqual(["一段對話最多 30 個 Thread", "同時進行 6 個", "整棵樹同時進行 12 個", "每小時喚醒 20 次"]);
-    expect(loosening(base, c({ approve_model: "any", approve_delay: 10, approve_per_turn: 9, approve_nested: true, peers: true }))).toEqual(["任何模型都能代核准", "代核准 10 秒後生效", "每回合代核准 9 筆", "Thread 也能代核准", "Thread 互傳訊息"]);
+    const slow = c({ approve_delay: 30 });
+    expect(loosening(slow, c({ approve_model: "any", approve_delay: 10, approve_per_turn: 9, approve_nested: true, peers: true }))).toEqual(["任何模型都能代核准", "代核准 10 秒後生效", "每回合代核准 9 筆", "Thread 也能代核准", "Thread 互傳訊息"]);
     expect(loosening(base, c({ max_threads: 1, max_active: 1, max_tree: 1, wakes_per_hour: 1, approve_delay: 300, approve_per_turn: 1 }))).toEqual([]);
-    expect(loosening(base, c({ approve_delay: 0 }))).toEqual(["代核准立即生效"]);
-    expect([instantApproval(base, c({ approve_delay: 0 })), instantApproval(c({ approve_delay: 0 }), c({ approve_delay: 0 })), instantApproval(base, c({ approve_delay: 1 }))]).toEqual([true, false, false]);
+    expect(loosening(slow, base)).toEqual(["代核准立即生效"]);
+    expect([instantApproval(slow, base), instantApproval(base, base), instantApproval(slow, c({ approve_delay: 1 }))]).toEqual([true, false, false]);
   });
   it("高風險的代核准說明後果；同時進行不能超過整棵樹", () => {
     expect(approveRisks(base, { ...base, approves: [...DEFAULT_APPROVES, "push_force"] })).toEqual([["Force push", "遠端的 commit 會被覆蓋；也能以 Bash 刪除遠端分支"]]);

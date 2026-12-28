@@ -11,7 +11,7 @@ import { FullReview, FullTextView } from "../components/FullReview";
 import { ReplyReview } from "../components/ReplyReview";
 import { POLL, useOverview } from "../components/OverviewContext";
 import { Btn, Cmd, CmdBar, Confirm, Dot, activeCount, Dropdown, Filters, InfoTip, LoadBar, LoadFailed, MessageBar, PageTitle, Pager, SearchBox, Txt, When, type Fact } from "../components/ui";
-import { actionHint, actionIcon, actionLabel, approvalRisk, approvalTask, groupByTask, noticeStale, parentDueMs, RISK_TEXT } from "../lib/approvals";
+import { actionHint, actionIcon, actionLabel, approvalRisk, approvalTask, groupByTask, listedApprovals, noticeStale, parentDueMs, RISK_TEXT, WITH_PARENT } from "../lib/approvals";
 import { PackageInfo } from "../components/PackageInfo";
 import { approvalLine, approveStep, batchable, needsReading, parseApproval } from "../lib/approvalText";
 import { isDismissed, noticesShown, setDismissed, useDismissed } from "../lib/alerts";
@@ -197,6 +197,12 @@ function PendingCard({ a, now, scheduled, busy, paused, deciding, onDecide }: { 
           剩餘 {formatRemaining(a.expires, now)}
         </span>
       </div>
+      {a.with_parent && (
+        <div className="ap-sched">
+          <Icon name="clock" size={14} />
+          <span>{WITH_PARENT}</span>
+        </div>
+      )}
       {scheduled !== undefined && (
         <div className="ap-sched">
           <Icon name="clock" size={14} />
@@ -399,7 +405,8 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
     if (!side && window.location.hash !== h) window.history.replaceState(window.history.state, "", h);
   };
   // 即時更新：CLI、其他分頁處理或到期的核准自動從清單消失
-  const { data, error, initial, refreshing, reload } = useMerged<ApprovalView>(`/api/approvals${query({ status: scope === "pending" ? "pending" : "all" })}`, { ...POLL, keep: true, keepKey: scope });
+  const { data: all, error, initial, refreshing, reload } = useMerged<ApprovalView>(`/api/approvals${query({ status: scope === "pending" ? "pending" : "all" })}`, { ...POLL, keep: true, keepKey: scope });
+  const data = useMemo(() => all && listedApprovals(all, q), [all, q]);
   const overview = useOverview();
   const action = useAction();
   const [sortPick, setSort] = useState<ApprovalSort | null>(null);

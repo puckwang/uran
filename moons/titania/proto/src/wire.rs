@@ -1851,6 +1851,9 @@ pub struct ApprovalView {
     /// 請求它的對話 (找得到時)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<String>,
+    /// 主對話正在決定：只在請求它的對話顯示，不計數、不通知
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub with_parent: bool,
 }
 
 /// 通知 (`notices.list`)

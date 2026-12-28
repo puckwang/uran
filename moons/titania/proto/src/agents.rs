@@ -498,7 +498,7 @@ pub struct Conduct {
     pub wakes_per_hour: u16,
     /// 可以代核准的模型：`opus` (Opus 與 Fable)、`any`
     pub approve_model: String,
-    /// 代核准後等幾秒才生效 (期間可以取消)
+    /// 代核准後等幾秒才生效 (期間可以取消)；0 為立即生效
     pub approve_delay: u16,
     /// 一個回合最多代核准幾筆
     pub approve_per_turn: u16,
@@ -519,7 +519,7 @@ impl Default for Conduct {
             max_tree: 8,
             wakes_per_hour: 12,
             approve_model: "opus".into(),
-            approve_delay: 30,
+            approve_delay: 0,
             approve_per_turn: 5,
             approve_nested: false,
             peers: false,
@@ -2518,7 +2518,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&d).unwrap(),
             serde_json::json!({"max_threads": 20, "max_active": 4, "max_tree": 8, "wakes_per_hour": 12,
-                "approve_model": "opus", "approve_delay": 30, "approve_per_turn": 5, "approve_nested": false, "peers": false})
+                "approve_model": "opus", "approve_delay": 0, "approve_per_turn": 5, "approve_nested": false, "peers": false})
         );
         assert!(!d.loosens(&d));
         let with = |v: serde_json::Value| serde_json::from_value::<Conduct>(v).unwrap();
@@ -2529,7 +2529,6 @@ mod tests {
             serde_json::json!({"max_tree": 32}),
             serde_json::json!({"wakes_per_hour": 120}),
             serde_json::json!({"approve_model": "any"}),
-            serde_json::json!({"approve_delay": 0}),
             serde_json::json!({"approve_per_turn": 50}),
             serde_json::json!({"approve_nested": true}),
             serde_json::json!({"peers": true}),
@@ -2538,6 +2537,9 @@ mod tests {
             assert_eq!(c.check(), Ok(()), "{loose}");
             assert!(d.loosens(&c) && !c.loosens(&d), "{loose}");
         }
+        // 等待變短是放寬
+        let waits = with(serde_json::json!({"approve_delay": 30}));
+        assert!(waits.loosens(&d) && !d.loosens(&waits));
         assert_eq!(
             with(
                 serde_json::json!({"max_threads": 1, "max_active": 1, "max_tree": 1, "wakes_per_hour": 1,

@@ -19,7 +19,7 @@ import { FullReview } from "../components/FullReview";
 import { ReplyReview } from "../components/ReplyReview";
 import { Btn, Confirm, Ii, Tip, Txt } from "../components/ui";
 import type { IconName } from "../components/Icon";
-import { actionIcon, actionLabel, approvalRisk } from "../lib/approvals";
+import { actionIcon, actionLabel, approvalRisk, yours } from "../lib/approvals";
 import { approvalLine, approveStep } from "../lib/approvalText";
 import { ago, APPROVAL_WARN_S, buildBoard, compactCount, earliest, formatUsd, usageTip, joinBoards, keepOrder, originLabel, originText, secondsUntil, workerName, type DoneItem, type Ticket, SOURCE_TEXT, ticketState } from "../lib/board";
 import { applyCardMin, CARD_MAX, CARD_MIN, CARD_STEP, useCardMin, DONE_MAX, DONE_MIN, useDoneMin } from "../lib/cardWidth";
@@ -464,9 +464,9 @@ export function useBoard(on: boolean = true, openAgent: (name: string, from?: Ev
     // 各台分開整理 (編號與 Agent 名稱會相同)，再合在一起
     const remotes = autos.flatMap((r, i) => {
       const [list, waits] = [agentsBy[i]?.data, approvalsBy[i]?.data];
-      return r.host !== null && r.data && list && waits ? [{ host: r.host, board: buildBoard(r.data, list, waits, now) }] : [];
+      return r.host !== null && r.data && list && waits ? [{ host: r.host, board: buildBoard(r.data, list, yours(waits), now) }] : [];
     });
-    return joinBoards(buildBoard(auto.data, agents.data, approvals.data, now), remotes);
+    return joinBoards(buildBoard(auto.data, agents.data, yours(approvals.data), now), remotes);
   }, [auto.data, agents.data, approvals.data, autos, agentsBy, approvalsBy, now]);
   // 滑鼠停在卡片區或焦點在卡片內時固定順序 (自動更新不讓要按的卡片移位)
   const [pointer, setPointer] = useState(false);
@@ -688,7 +688,7 @@ export function useBoard(on: boolean = true, openAgent: (name: string, from?: Ev
     refreshing: refreshing && !initial,
     refresh,
     counts: board?.counts ?? null,
-    approvals: approvals.data,
+    approvals: approvals.data && yours(approvals.data),
     /** 處理中、待核准、卡住、等待中的任務 (Agent 的側邊欄用；不含其他主機的) */
     tickets: tickets.filter((t) => t.host === undefined),
     /** 最近結束的執行 (新的在前；同上) */

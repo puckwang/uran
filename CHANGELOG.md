@@ -7,6 +7,9 @@
 
 ## [Unreleased]
 
+### 升級注意
+- **放寬**：主對話代你核准的請求改為立即生效，不再等 30 秒，也不能取消；自動套用，設成 30 秒的也改為 0，其他秒數不變。要保留反悔的時間，在 Agent 頁的「代你核准」把等待時間調回來
+
 ### Added
 - 修改已加入的 SSH 登入：主機、port、帳號、名稱都能改，也能換 key，不必移除後重新加入。在 WebUI 的環境頁按「修改」，或用 [`uran ssh set`](docs/cli/ssh.md)
     - 只換 IP 時 key 不變。主機指紋和原本的相同就直接儲存，不同時才要核對
@@ -15,6 +18,8 @@
 ### Changed
 - WebUI：點建議的回答直接送出，不再只填入輸入框
 - Agent 在 GitLab 的留言、回覆、審查總結與 MR 描述，開頭不再固定加上「agent 回覆：」。想保留時設定 [`gitlab.comment_prefix`](docs/gitlab/configuration.md) (WebUI「設定 → GitLab → 留言前綴」)
+- 主對話能代你核准的請求不再打斷你：主對話決定時，核准頁、總覽、鈴鐺與「等你」都不列，也不發通知。主對話不能決定、看過沒有決定，或 2 分鐘內沒有決定才列出；想先決定時在 Thread 頁處理，見 [docs/web/threads.md](docs/web/threads.md#先不打斷你)
+- 主對話核准或拒絕後不再另發通知，在核准頁的「已處理」查看 (設了等待時間的照常通知)
 - 白名單的 `host:port` 也收一般 HTTP 請求：容器內的服務可直接連 `http://192.168.1.10:8080`，不用 `uran-connect` 轉接。只由 SSH 金鑰放行的目的地仍只收 CONNECT
 - 白名單可以只寫 IPv4 (`uran network allow 192.168.1.10 --yes`)，放行那台的 80、443
 - WebUI「稽核 → 網站」：其他 port 的一般 HTTP 請求與 IP 被封鎖時，也可以一鍵允許
