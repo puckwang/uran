@@ -21,6 +21,7 @@ pub mod mcp_servers;
 pub mod permissions;
 pub mod registry;
 pub mod review;
+pub mod reviews;
 pub mod schedules;
 pub mod settings;
 pub mod ssh;

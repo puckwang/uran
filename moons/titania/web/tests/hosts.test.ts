@@ -93,7 +93,7 @@ describe("合併", () => {
   });
 });
 
-describe("其他主機的待處理", () => {
+describe("其他主機的待辦", () => {
   const a = (more: Partial<Alert>): Alert => ({ key: "k", tone: "warn", at: null, text: "x", go: null, ...more });
   it("連到那一台；設定只能看，遷移不能在這裡套用", () => {
     const [q, s, m, d] = onHostAlerts("a", [a({ go: { label: "回答", to: "#/tasks?id=3" } }), a({ go: { label: "設定", to: "#/settings/secrets" } }), a({ migrate: true, sticky: true }), a({ tone: "bad", ack: "default" })]);

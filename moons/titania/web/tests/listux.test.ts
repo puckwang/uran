@@ -52,7 +52,7 @@ describe("relTime", () => {
 describe("核准的類型", () => {
   it("core 的動作名稱都有中文與類型 icon", () => {
     const cases: [string, string, string][] = [
-      ["push ci", "推送", "push"],
+      ["push ci", "Push", "push"],
       ["approve", "核准 MR", "check"],
       ["related mrs", "相關 MR", "mr"],
       ["claim", "接手任務", "hand"],

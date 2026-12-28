@@ -1636,7 +1636,7 @@ fn mark_used(env: &str) {
 
 /// Environment 的 agent 容器載入了 API key (`ANTHROPIC_API_KEY` 非空)：以容器內的 root 檢查，值不離開容器。
 /// 容器的環境變數在建立時決定，agent 改不了；沒在執行、檢查失敗或逾時都視為沒有 (fail closed)。
-/// 結果保留 [`KEY_CHECK_TTL`]：WebUI 的鈴鐺與 Auto 每輪不必各自 `exec` (容器重建後最多晚這麼久反映)。
+/// 結果保留 [`KEY_CHECK_TTL`]：WebUI 的待辦與 Auto 每輪不必各自 `exec` (容器重建後最多晚這麼久反映)。
 pub fn container_has_api_key(ctx: &Context, env: &str) -> bool {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<KeyCache>> = std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);

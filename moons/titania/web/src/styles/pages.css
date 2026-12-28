@@ -3610,7 +3610,7 @@ button.bd-tk-a {
   background: var(--pri-bg);
 }
 
-/* 嚴重度：待處理的 ! (紅為嚴重、黃為注意) */
+/* 嚴重度：待辦的 ! (紅為嚴重、黃為注意) */
 .sev {
   display: inline-grid;
   place-items: center;
@@ -3803,7 +3803,7 @@ button.bd-tk-a {
   flex: 1;
 }
 
-/* 待處理與待核准的列：小按鈕、略過、時間；只有說明的文字會縮短 */
+/* 待辦與待核准的列：小按鈕、略過、時間；只有說明的文字會縮短 */
 .apb {
   display: inline-flex;
   align-items: center;
@@ -4094,8 +4094,8 @@ a.ov-plain:hover {
   width: 110px;
 }
 
-/* 待處理 (鈴鐺)：略過的項目淡色 */
-.bell-list li.skipped {
+/* 待辦：略過的項目淡色 */
+.al-list li.skipped {
   opacity: 0.7;
 }
 
@@ -4885,6 +4885,11 @@ a.ov-plain:hover {
 }
 .ch-q-h {
   color: var(--dim);
+  font-size: 13px;
+}
+.ch-q-w {
+  justify-self: start;
+  align-self: flex-start;
   font-size: 13px;
 }
 .ch-q-t {
@@ -7841,7 +7846,7 @@ button.co-tc-n:hover {
 .us-findings { margin: 0; padding-left: 18px; }
 .us-detail { display: grid; gap: 12px; }
 .us-legend-line { font-size: 12px; margin: 0; }
-/* 核准頁的通知 (權限模式 notify、主對話代核准) */
+/* 待辦頁的通知 (權限模式 notify、主對話代核准) */
 .ap-notices {
   display: flex;
   flex-direction: column;
@@ -8207,42 +8212,25 @@ a.mode-chip:hover {
   }
 }
 
-/* 對話輸入框上方的待核准 */
-.ch-appr {
-  max-width: var(--ch-content-w, 820px);
-  margin: 0 auto 8px;
-  padding: 8px 10px;
-  border: 1px solid var(--warn);
-  border-left-width: 4px;
-  border-radius: var(--radius);
-  background: var(--warn-bg);
-}
+/* 主對話正在決定的核准：不醒目 */
 .ch-appr.held {
-  border-color: var(--line);
-  background: transparent;
-}
-.ch-appr.held .ch-appr-head {
-  color: var(--dim);
-}
-.ch-appr.held .ch-appr-sum {
-  flex: 1;
+  margin: 8px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
 }
 .ch-appr-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  color: var(--warn);
-}
-.ch-appr-head strong {
-  flex: 1;
+  color: var(--dim);
 }
 .ch-appr-list {
-  list-style: none;
+  display: grid;
+  gap: 2px;
   margin: 6px 0 0;
   padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+  list-style: none;
   font-size: 13px;
 }
 .ch-appr-list li {
@@ -8256,14 +8244,12 @@ a.mode-chip:hover {
   font-weight: 600;
 }
 .ch-appr-sum {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
+  color: var(--dim);
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--dim);
-}
-.ch-appr-more {
-  color: var(--dim);
 }
 
 /* 窄螢幕：小型按鈕的點擊區同樣至少 44px (components.md)；放在最後，蓋過各處固定的高度 */
@@ -8427,7 +8413,7 @@ a.mode-chip:hover {
   }
 }
 
-/* 待確認的側欄 (components/ConfirmPanel)：在內容右邊；寬度不到 960px (lib/viewport 的 COVER_PX) 時蓋滿 */
+/* 待追認的側欄 (components/ConfirmPanel)：在內容右邊；寬度不到 960px (lib/viewport 的 COVER_PX) 時蓋滿 */
 .wrap.cf-over {
   position: relative;
 }
@@ -8443,7 +8429,7 @@ a.mode-chip:hover {
   grid-template-columns: 52px minmax(0, 1fr) var(--cf-now);
 }
 
-/* 總覽浮著的側邊欄 (fixed) 讓開，不蓋住待確認 */
+/* 總覽浮著的側邊欄 (fixed) 讓開，不蓋住待追認 */
 .wrap.cf-on > .main,
 .wrap.cf-over > .main {
   isolation: isolate;
@@ -8645,7 +8631,7 @@ a.mode-chip:hover {
   margin-top: 8px;
 }
 
-/* 對話中的一行：記下待確認 */
+/* 對話中的一行：記下待追認 */
 .cf-noted {
   display: flex;
   align-items: baseline;
@@ -8694,7 +8680,7 @@ a.mode-chip:hover {
   padding-left: 18px;
 }
 
-/* 對話清單：未回答的待確認筆數 */
+/* 對話清單：未回答的待追認筆數 */
 .navc-cf {
   flex: none;
   min-width: 18px;
@@ -9651,4 +9637,355 @@ a.fc-s:hover {
     display: inline-flex;
     align-items: center;
   }
+}
+
+/* 審核：視窗 */
+.rv {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.rv-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 13px;
+}
+.rv-code {
+  flex: none;
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.rv-code figcaption {
+  padding: 6px 12px;
+  background: var(--surface2);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.rv-code > p {
+  margin: 0;
+  padding: 6px 12px;
+}
+.rv-code pre {
+  margin: 0;
+  padding: 4px 0;
+  border-top: 1px solid var(--line);
+  overflow-x: auto;
+  font: 12px/20px var(--mono);
+  tab-size: 4;
+}
+.rv-code pre > span {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+  padding: 0 12px 0 0;
+  border-left: 3px solid transparent;
+}
+.rv-code pre i {
+  display: inline-block;
+  width: 44px;
+  padding-right: 10px;
+  color: var(--mute);
+  font-style: normal;
+  text-align: right;
+  user-select: none;
+}
+.rv-code .rv-at {
+  border-left-color: var(--pri);
+}
+.rv-code .d-add {
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+}
+.rv-code .d-del {
+  background: var(--bad-bg);
+}
+.rv-replied {
+  flex: none;
+  max-height: 160px;
+  margin: 0;
+  padding: 0 0 0 12px;
+  border-left: 3px solid var(--line);
+  overflow: auto;
+}
+.rv-body {
+  flex: none;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--pri);
+  border-radius: var(--radius);
+}
+.rv-done {
+  display: grid;
+  gap: 6px;
+}
+.rv-done.off .rv-body {
+  border-left-color: var(--line);
+  color: var(--dim);
+}
+.rv-list {
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  list-style: none;
+}
+.rv-list li + li {
+  border-top: 1px solid var(--line);
+}
+.rv-list button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 12px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.rv-list button:hover {
+  background: var(--hover);
+}
+.rv-list button > :not(.rv-list-t) {
+  flex: none;
+}
+.rv-list-t {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* label、reviewer 的變更 */
+.rv-ch {
+  display: grid;
+  gap: 8px;
+}
+.rv-ch h3,
+.rv-now {
+  margin: 0;
+}
+.rv-ch h3 {
+  font-size: 14px;
+}
+.rv-now {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.rv-ch-r {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 32px;
+}
+.rv-ch-n {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.rv-ch-n .tag,
+.rv-now .tag {
+  margin: 0;
+}
+.rv-ch-w {
+  color: var(--warn);
+  font-size: 13px;
+}
+.rv-ch-done {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* 審核：對話中的卡片與結果 */
+.rv-card {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.rv-card-h {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.rv-card-t {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.rv-card ul {
+  margin: 8px 0 0;
+  padding: 0;
+  font-size: 13px;
+  list-style: none;
+}
+.rv-card li {
+  overflow-wrap: anywhere;
+}
+.rv-card li .c-bad {
+  display: block;
+}
+.rv-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 13px;
+}
+.rv-line > span {
+  overflow-wrap: anywhere;
+}
+.ch-appr:focus {
+  outline: none;
+}
+/* 待追認：在記下它的地方 */
+.cf-inline {
+  display: grid;
+  gap: 4px;
+  margin-top: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.cf-inline > h4 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 14px;
+}
+.cf-inline > p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.cf-inline-f {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* 待辦頁 */
+.in-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 20px 8px;
+}
+@media (max-width: 720px) {
+  .in-bar {
+    padding: 12px 12px 4px;
+  }
+}
+.in-bar .sp {
+  flex: 1;
+}
+.in-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.in-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: none;
+  color: var(--dim);
+  font: inherit;
+  cursor: pointer;
+}
+.in-chip:hover {
+  background: var(--hover);
+}
+.in-chip.on {
+  border-color: var(--pri);
+  background: color-mix(in srgb, var(--pri) 10%, transparent);
+  color: var(--pri);
+  font-weight: 600;
+}
+.in-chip .hot {
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius);
+  background: var(--warn-dot);
+  color: #1b1f2a;
+  font-weight: 600;
+  text-align: center;
+}
+.in-sec {
+  display: grid;
+  gap: 12px;
+}
+.in-sec + .in-sec {
+  margin-top: 28px;
+}
+.in-h {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.in-h h2 {
+  margin: 0;
+  font-size: 16px;
+}
+.in-h .sp {
+  flex: 1;
+}
+.in-list {
+  display: grid;
+  gap: 12px;
+}
+.in-list > .cf-inline {
+  margin-top: 0;
+}
+.in-from {
+  color: var(--dim);
+  font-size: 13px;
+}
+.in-from a {
+  color: inherit;
+}
+.cf-inline-f > .in-from {
+  margin-right: auto;
+}
+.in-more {
+  margin-top: 16px;
+}
+/* 提醒：每一項各自一張卡片 */
+.in-sec .al-list {
+  display: grid;
+  gap: 12px;
+  border: 0;
+}
+.in-sec .al-list > li {
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.in-sec .ap-notices {
+  display: grid;
+  gap: 12px;
 }

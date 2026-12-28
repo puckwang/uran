@@ -131,7 +131,7 @@ test("提問卡片：兩張卡片的選擇互不影響；輸入法選字的 Ente
   await page.getByRole("textbox", { name: "第一句" }).fill("問我格式");
   await page.getByRole("button", { name: "送出" }).click();
   const q = page.getByRole("region", { name: "對話", exact: true }).last().getByRole("group", { name: "Agent 的問題" });
-  await q.getByRole("button", { name: "其他…" }).click();
+  await q.getByRole("button", { name: "其他" }).click();
   const other = q.getByPlaceholder("輸入其他回答");
   await other.fill("ㄗˋ");
   // Safari：compositionend 之後才送 keydown (isComposing 為 false，keyCode 為 229)
@@ -140,6 +140,24 @@ test("提問卡片：兩張卡片的選擇互不影響；輸入法選字的 Ente
   await expect(other).toBeVisible();
   await other.press("Enter");
   await expect(page.locator(".ch-bubble").last()).toHaveText("要用哪種格式？：ㄗˋ");
+});
+
+test("提問卡片：回答到一半 Agent 又問了一題，選好的與打到一半的都還在", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/chats/new?agent=main");
+  await page.getByRole("textbox", { name: "第一句" }).fill("問我複選還有");
+  await page.getByRole("button", { name: "送出" }).click();
+  const q = page.getByRole("region", { name: "對話", exact: true }).last().getByRole("group", { name: "Agent 的問題" });
+  await q.getByRole("button", { name: "JSON" }).click();
+  await q.getByRole("button", { name: "其他" }).click();
+  await q.getByPlaceholder("輸入其他回答").fill("備");
+  await expect(q).toContainText("2/3");
+  await expect(q.getByPlaceholder("輸入其他回答")).toHaveValue("備");
+  await q.getByRole("button", { name: "下一題", exact: true }).click();
+  await q.getByRole("button", { name: "不要" }).click();
+  await q.getByRole("button", { name: "送出回答" }).click();
+  await expect(page.locator(".ch-bubble").last()).toContainText("JSON");
+  await expect(page.locator(".ch-bubble").last()).toContainText("備");
 });
 
 test("分頁隱藏：待核准增加時標題跟著變，點通知到核准頁；發不出通知時說明", async ({ page }) => {

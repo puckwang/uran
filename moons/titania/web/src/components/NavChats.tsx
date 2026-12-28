@@ -119,7 +119,7 @@ function RunRow({ r, onPick }: { r: OnHost<FlowRun>; onPick: () => void }) {
   );
 }
 
-/** 主對話那列的待確認數：它與所有 Thread 的，扣掉底下列出的 Thread 自己標的 */
+/** 主對話那列的待追認數：它與所有 Thread 的，扣掉底下列出的 Thread 自己標的 */
 export const hiddenConfirms = (id: string, listed: readonly { chat: { id: string } }[], n: { own: ReadonlyMap<string, number>; all: ReadonlyMap<string, number> }): number => listed.reduce((k, t) => k - (n.own.get(t.chat.id) ?? 0), n.all.get(id) ?? 0);
 
 /** 篩選的 Agent：已經沒有它的對話 (刪除、改名) 時當成全部 (同全部對話頁) */
@@ -130,7 +130,7 @@ function Row({ c, level = 0, toggle, current, unread = false, threadWaits = fals
   const href = useHref();
   const on = c.id === current;
   const l = chatLabel(c.state);
-  const status = [unread ? `${l.text}，未讀` : l.text, threadWaits ? "有 Thread 等你回答" : "", flowWaits ? "流程等你" : "", confirms > 0 ? `${confirms} 筆待確認` : "", planText(c.plan)].filter(Boolean).join("，");
+  const status = [unread ? `${l.text}，未讀` : l.text, threadWaits ? "有 Thread 等你回答" : "", flowWaits ? "流程等你" : "", confirms > 0 ? `${confirms} 筆待追認` : "", planText(c.plan)].filter(Boolean).join("，");
   return (
     <li className={level > 0 ? levelClass("navc-li navc-nested", level) : "navc-li"}>
       {toggle}
@@ -232,7 +232,7 @@ export function NavChats({ current, onPick }: { current: string | null; onPick: 
   const { open: chats, archived } = navChats(all, agent, new Set([...waits, ...flowWaits]));
   const open = withRuns(chats, agent === "" ? runs : []);
   const cf = useConfirmations().list;
-  // 主對話的待確認含沒列出的 Thread (收合、被篩掉、超過清單上限)；`listed`：底下列出的 Thread，各標各的
+  // 主對話的待追認含沒列出的 Thread (收合、被篩掉、超過清單上限)；`listed`：底下列出的 Thread，各標各的
   const confirms = useMemo(() => ({ own: openByChat(cf, true), all: openByChat(cf, false) }), [cf]);
   const openMore = useMore(open.length);
   const archMore = useMore(arch === "open" ? archived.length : 0);

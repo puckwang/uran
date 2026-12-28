@@ -1385,8 +1385,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 175 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 175, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 178 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 178, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -4340,8 +4340,9 @@ async fn chats_are_strict() {
             "chats.threads" => json!({"threads": [], "truncated": false, "x": 1}),
             "chats.start" => json!({"id": ID}),
             "confirmations.change" => json!({"chat": ID}),
+            "reviews.decide" => json!({"updated_ms": 9}),
             "chats.browser_hold" | "chats.browser_input" | "chats.send" | "chats.stop" | "chats.job_stop" | "chats.close" | "chats.reopen" | "chats.rename" | "chats.model"
-            | "chats.permit" => json!({}),
+            | "chats.permit" | "reviews.submit" => json!({}),
             _ => return default_answer()(req),
         };
         reply_ok(req, r)
@@ -4757,6 +4758,28 @@ async fn chats_are_strict() {
             CHANGE.replace("[{", "[{\"state\":\"open\","),
         ),
         ("/api/confirmations/change", r#"{"items":[],"reopen":false}"#.into()),
+        // 留言審查：只收 id、送或不送、內容；送出要附看過的版本
+        ("/api/reviews/decide", r#"{"id":0,"choice":"send"}"#.into()),
+        ("/api/reviews/decide", r#"{"id":1,"choice":"SEND"}"#.into()),
+        (
+            "/api/reviews/decide",
+            r#"{"id":1,"choice":"send","state":"queued"}"#.into(),
+        ),
+        (
+            "/api/reviews/decide",
+            r#"{"id":1,"choice":"drop","choice":"send"}"#.into(),
+        ),
+        ("/api/reviews/decide", r#"{"id":1,"text":"a\u202eb"}"#.into()),
+        ("/api/reviews/submit", r#"{"items":[]}"#.into()),
+        ("/api/reviews/submit", r#"{"items":[{"id":1}]}"#.into()),
+        (
+            "/api/reviews/submit",
+            r#"{"items":[{"id":1,"updated_ms":5},{"id":1,"updated_ms":5}]}"#.into(),
+        ),
+        (
+            "/api/reviews/submit",
+            r#"{"items":[{"id":1,"updated_ms":5}],"all":true}"#.into(),
+        ),
     ] {
         let r = send(h.addr, "POST", path, &l.post(), &body).await;
         assert!(
@@ -4773,6 +4796,8 @@ async fn chats_are_strict() {
         "/api/schedules/act",
         "/api/confirmations/act",
         "/api/confirmations/change",
+        "/api/reviews/decide",
+        "/api/reviews/submit",
         "/api/agents/lesson-remove",
     ] {
         let r = send(h.addr, "GET", path, &l.get(), "").await;
@@ -4814,6 +4839,16 @@ async fn chats_are_strict() {
             r#"{"name":"main","id":7}"#.into(),
         ),
         ("/api/confirmations/change", "confirmations.change", CHANGE.to_string()),
+        (
+            "/api/reviews/decide",
+            "reviews.decide",
+            r#"{"id":7,"choice":"send","text":"fix **this**\n"}"#.into(),
+        ),
+        (
+            "/api/reviews/submit",
+            "reviews.submit",
+            r#"{"items":[{"id":7,"updated_ms":5}]}"#.into(),
+        ),
         (
             "/api/confirmations/change",
             "confirmations.change",

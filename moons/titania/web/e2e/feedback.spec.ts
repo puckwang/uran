@@ -51,7 +51,7 @@ test("核准：選的類型已沒有資料時，篩選框仍看得到，清單�
   await login(page);
   await page.goto("/#/approvals?kind=push%20ci");
   const main = page.locator("main");
-  await expect(main.getByRole("combobox", { name: "類型" })).toContainText("推送");
+  await expect(main.getByRole("combobox", { name: "類型" })).toContainText("Push");
   await expect(main.getByText("沒有符合的項目")).toBeVisible();
   await main.getByRole("button", { name: "清除篩選" }).click();
   await expect(main.locator(".ap-card")).toHaveCount(1);

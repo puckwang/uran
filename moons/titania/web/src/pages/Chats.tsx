@@ -4,7 +4,8 @@
 import { useGo, useHostApi, useHref, type Href, useHost, HostScope, HostTag, ItemScope, joinChats, type OnHost, useJoined, hostKey, hostOf, rehost, useCanConfigure, useHosts, useThreads, useReach } from "../lib/hosts";
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import type { FlowBrief, FlowList, ApprovalView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, QuotaWaitView, SlashCommand, SlashCommands, TaskDetail, ThreadList } from "../api/types";
+import type { FlowBrief, FlowList, ApprovalView,
+  NoticeView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, QuotaWaitView, SlashCommand, SlashCommands, TaskDetail, ThreadList } from "../api/types";
 import { ApprovalLine } from "../components/ApprovalSummary";
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
 import { errText, useAgentList, useMounted, useOpenStarted } from "../components/ChatDialogs";
@@ -31,7 +32,7 @@ import { cacheImage, imageOn, uploadedImage } from "../lib/chatImages";
 import { planFraction, planText } from "../lib/plan";
 import { Splitter } from "../components/Splitter";
 import { boardVisible, ChatAvatar, ThreadBoard, ThreadBoardToggle, ThreadPlanCard } from "../components/ThreadBoard";
-import { QuestionCard } from "../components/QuestionCard";
+import { QuestionCard, type KeptAnswers } from "../components/QuestionCard";
 import { MentionText } from "../components/ThreadMention";
 import { POLL } from "../components/OverviewContext";
 import { Select } from "../components/Select";
@@ -51,6 +52,9 @@ import {
   canClose,
   canReopen,
   notedConfirmation,
+  savedReview,
+  askedApproval,
+  decidedAt,
   spawnedThread,
   askQuestions,
   questionCards,
@@ -89,7 +93,9 @@ import {
 import { useFeatures } from "../lib/features";
 import { flowCommand } from "../lib/flows";
 import { askedBrowser, takeAsked } from "../lib/browserView";
-import { closeConfirmations, openConfirmations, useConfirmPanel } from "../lib/confirmations";
+import { ReviewCard, ReviewDone } from "../components/ReviewModal";
+import { doneAt, openGroups, useReviews, type Review } from "../lib/reviews";
+import { closeConfirmations, useConfirmPanel } from "../lib/confirmations";
 import { chatDraft, markSending, NEW, NEW_AGENT, setChatDraft, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
 import { formatMs, query, shortTime } from "../lib/format";
 import { reasonText } from "../lib/coreText";
@@ -97,7 +103,12 @@ import { chatLabel } from "../lib/labels";
 import { Markdown } from "../lib/markdown";
 import { mentionsOf, NO_MENTIONS, type Mentions } from "../lib/mentions";
 import { APPROVAL_QUERY, chatRoute, href as localLink, parseRoute, SIDE_APPROVALS, sideAt } from "../lib/router";
-import { Approvals } from "./Approvals";
+import { useApprovalFlow } from "../components/ApprovalFlow";
+import { NotedConfirmation } from "../components/NotedConfirmation";
+import { useOverview } from "../components/OverviewContext";
+import { approvalLabel } from "../lib/labels";
+import { decidingOf } from "../lib/useDecide";
+import { Approvals, PendingCard, scheduledApprovals } from "./Approvals";
 import { actionIcon, actionLabel, chatApprovals, paneApprovals, WITH_PARENT, withParent } from "../lib/approvals";
 import { usePageDetail } from "../lib/pageTitle";
 import { clean } from "../lib/text";
@@ -193,13 +204,13 @@ function AllChats() {
   const [agent, setAgent] = useState("");
   const [q, setQ] = useState("");
   const [arch, setArch] = archivedOpen.use();
-  // 流程的步驟從進度卡或流程頁開啟；等你回答的照樣列出 (鈴鐺的「回答」連到這裡)
+  // 流程的步驟從進度卡或流程頁開啟；等你回答的照樣列出 (待辦的「回答」連到這裡)
   const all = (list.data?.chats ?? []).filter((c) => c.origin !== "flow" || c.state === "waiting");
   const agents = [...new Set(all.map((c) => c.agent))].sort();
   const pick = agents.includes(agent) ? agent : "";
   const needle = q.trim().toLowerCase();
   const rows = all.filter((c) => (pick === "" || c.agent === pick) && (needle === "" || clean(c.title).toLowerCase().includes(needle)));
-  // 等你回答的 (含 Thread 在等的主對話) 排在最前：鈴鐺的「回答」連到這裡
+  // 等你回答的 (含 Thread 在等的主對話) 排在最前：待辦的「回答」連到這裡
   const waits = threadsWaiting(rows);
   const groups = waitingFirst(nestThreads(rows), (g) => g.chat.state === "waiting" || waits.has(g.chat.id));
   const open = groups.filter(groupOpen);
@@ -470,7 +481,7 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
   // 視窗或這一區放不下左右分割 (平板開著導覽)
   const tight = useTight(wrap, SPLIT_MIN);
   const narrow = useNarrow() || tight;
-  // 待確認的側欄與右分割一次只開一個：後開的為準
+  // 待追認的側欄與右分割一次只開一個：後開的為準
   const confirming = useConfirmPanel().open;
   const shown = useRef({ side: null as string | null, confirming: false });
   useEffect(() => {
@@ -482,11 +493,11 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
   }, [side, confirming, id]);
   // 窄螢幕不分割：Thread 以整頁開啟
   useEffect(() => {
-    // 待確認的側欄剛關閉時，`tight` 還是側欄佔著寬度時量的：以現在的寬度為準
+    // 待追認的側欄剛關閉時，`tight` 還是側欄佔著寬度時量的：以現在的寬度為準
     if (narrow && !isNarrow() && (wrap.current?.clientWidth ?? 0) >= SPLIT_MIN) return;
     if (narrow && !confirming && side !== null) go(side === SIDE_APPROVALS ? { page: "approvals", filter: APPROVAL_QUERY } : chatRoute(sideAt(side)!), true);
   }, [narrow, side, confirming]);
-  // 瀏覽器畫面：預設在右邊。右邊開著 Thread、核准或待確認時移到上方，兩個都看得到；窄螢幕一律在上方
+  // 瀏覽器畫面：預設在右邊。右邊開著 Thread、核准或待追認時移到上方，兩個都看得到；窄螢幕一律在上方
   const [browser, setBrowser] = useState(false);
   const [browserAt, setBrowserAt] = chatBrowserAt.use();
   const browserRight = browser && browserAt === "right" && !narrow && !confirming && side === null;
@@ -571,13 +582,13 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
           {browserRight && browserPane}
           {annotate.dialog}
           {split && side === SIDE_APPROVALS && (
-            <section id="ch-side" className="ch-main ch-side" aria-label="核准">
+            <section id="ch-side" className="ch-main ch-side" aria-label="待辦">
               <div className="ch-head">
                 <a className="icon-btn" href={href({ page: "chats", id })} aria-label="關閉右分割" title="關閉">
                   <Icon name="x" />
                 </a>
                 <h2 className="ch-title" tabIndex={-1}>
-                  核准
+                  待辦
                 </h2>
               </div>
               <HostScope host={null}>
@@ -877,6 +888,7 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
         ev.refresh();
       });
   });
+  const pendings = useMemo(() => (chat ? <ChatApprovals chat={chat} side={side} beside={beside} /> : null), [chat, side, beside]);
   const answer = useStable((text: string) => {
     setDoing(null);
     setSent((n) => n + 1);
@@ -994,7 +1006,7 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
                       }}
                     >
                       <Icon name="edit" />
-                      改名…
+                      改名
                     </button>
                   </>
                 )}
@@ -1009,7 +1021,7 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
                       setClosing(true);
                     }}
                   >
-                    封存…
+                    封存
                   </button>
                 )}
                 {canReopen(state) && (
@@ -1047,7 +1059,7 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
       <MentionsOf.Provider value={mentions}>
       <InLobby.Provider value={chat?.origin === "lobby"}>
       <CardChat.Provider value={side ? null : id}>
-        <Conversation key={id} ev={ev} sent={sent} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={permit} onPermitAll={permitAll} onAnswer={answer} />
+        <Conversation key={id} ev={ev} sent={sent} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={permit} onPermitAll={permitAll} onAnswer={answer} tail={pendings} />
       </CardChat.Provider>
       </InLobby.Provider>
       </MentionsOf.Provider>
@@ -1058,8 +1070,6 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
           key={id}
           chat={chat}
           replies={replies}
-          side={side}
-          beside={beside}
           busy={act.busy}
           turning={turnAct.busy}
           reopening={doing === "reopen"}
@@ -1125,46 +1135,51 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
 /** 對話中最多列出的待核准 (其餘以「還有 N 筆」帶過) */
 const MAX_CHAT_APPROVALS = 3;
 
-/** 「檢視並核准」：放得下左右分割時開在右分割 (`main`：右分割的 Thread 旁邊的主對話)，否則為這個 Agent 的核准頁 */
+/** 其餘的核准：放得下左右分割時開在右分割 (`main`：右分割的 Thread 旁邊的主對話)，否則為這個 Agent 的待辦頁 */
 export function approvalLink(chat: Pick<ChatView, "id" | "agent">, main: Pick<ChatView, "id"> | undefined, narrow: boolean, href: Href = localLink): string {
   return narrow ? href({ page: "approvals", filter: { ...APPROVAL_QUERY, agent: chat.agent } }) : href({ page: "chats", id: (main ?? chat).id, side: SIDE_APPROVALS });
 }
 
-/** 輸入框上方的待核准：這段對話的 Agent 有等你核准的操作時醒目列出，點了開啟核准 (寬螢幕在右分割，不離開對話) */
-function ChatApprovalBar({ chat, side, beside }: { chat: ChatView; side: boolean; beside?: ChatView }) {
+/** 對話最後的待核准：這段對話的 Agent 等你核准的操作，直接在這裡處理 */
+function ChatApprovals({ chat, side, beside }: { chat: ChatView; side: boolean; beside?: ChatView }) {
   const href = useHref();
   const narrow = useContext(NoSplit);
-  const { data } = useApi<ApprovalView[]>("/api/approvals?status=pending", { ...POLL, keep: true });
+  const { data, reload } = useApi<ApprovalView[]>("/api/approvals?status=pending", { ...POLL, keep: true });
   const list = paneApprovals(chatApprovals(data, chat.agent), chat.agent, side, beside ?? null, chat.task_id);
   const held = withParent(data, chat.id);
-  const waiting = held.length > 0 && <HeldApprovals list={held} />;
-  if (list.length === 0) return waiting;
-  // 右分割的 Thread：核准取代右分割，左側的主對話不變
-  const to = approvalLink(chat, side ? beside : undefined, narrow, href);
+  const act = useAction();
+  const overview = useOverview();
+  const flow = useApprovalFlow(act, () => {
+    reload();
+    overview.reload();
+  });
+  // 主對話剛核准、還沒生效的：倒數，可以取消
+  const notices = useApi<NoticeView[]>(list.length > 0 ? "/api/notices" : null, { ...POLL, keep: true }).data;
+  const [counting, setCounting] = useState(false);
+  const now = useTick(counting ? 1000 : 15_000);
+  const scheduled = scheduledApprovals(notices ?? [], Math.max(now, Date.now()));
+  if (counting !== scheduled.size > 0) setCounting(scheduled.size > 0);
+  const shown = list.slice(0, MAX_CHAT_APPROVALS);
+  const { paused, box } = useRowGuard(shown.map((a) => String(a.id)));
   return (
     <>
-      {waiting}
-      <div className="ch-appr" role="status">
-        <div className="ch-appr-head">
-          <Icon name="shield" size={16} />
-          <strong>{list.length} 筆等你核准</strong>
-          <a className="btn sm pri" href={to}>
-            檢視並核准
-          </a>
-        </div>
-        <ul className="ch-appr-list">
-          {list.slice(0, MAX_CHAT_APPROVALS).map((a) => (
-            <li key={a.id}>
-              <Icon name={actionIcon(a.action, a.summary)} size={14} />
-              <span className="ch-appr-act">{clean(actionLabel(a.action))}</span>
-              <span className="ch-appr-sum" title={clean(a.summary)}>
-                <ApprovalLine a={a} />
-              </span>
-            </li>
+      <MessageBar error={act.error} notice={act.notice} link={flow.link} onClose={act.error ? () => act.setError(null) : undefined} />
+      {held.length > 0 && <HeldApprovals list={held} />}
+      {list.length > 0 && (
+        <div className="ch-permits ch-appr" role="group" aria-label="等你核准" tabIndex={-1} {...box}>
+          <span className="sr-only" role="status">
+            {list.length} 筆等你核准
+          </span>
+          {shown.map((a) => (
+            <PendingCard key={a.id} a={a} now={now} scheduled={scheduled.get(a.id)} busy={act.busy} paused={paused} deciding={decidingOf(flow.deciding, a)} onDecide={(v) => flow.onDecide(a, v)} />
           ))}
-          {list.length > MAX_CHAT_APPROVALS && <li className="ch-appr-more">還有 {list.length - MAX_CHAT_APPROVALS} 筆</li>}
-        </ul>
-      </div>
+          {list.length > shown.length && (
+            // 右分割的 Thread：核准取代右分割，左側的主對話不變
+            <a href={approvalLink(chat, side ? beside : undefined, narrow, href)}>還有 {list.length - shown.length} 筆</a>
+          )}
+        </div>
+      )}
+      {flow.dialogs}
     </>
   );
 }
@@ -1221,7 +1236,7 @@ function QuotaWaitBar({ wait, busy, onNow, onCancel }: { wait: QuotaWaitView; bu
   );
 }
 
-function SendBox({ chat, replies, side, beside, busy: acting, turning, reopening, onSend, onSendNow, onFlow, onTurn, onUnqueue, onReopen, onResumeNow, onResumeCancel }: { chat: ChatView; replies: readonly string[]; side: boolean; beside?: ChatView; busy: boolean; turning: boolean; reopening: boolean; onSend: (message: { text?: string; files?: string[] }, now: boolean) => Promise<boolean>; onSendNow: (id: number) => void; onFlow: (flow: number, text: string) => Promise<boolean>; onTurn: (change: Partial<TurnChoice>) => void; onUnqueue: (id: number) => void; onReopen: () => void; onResumeNow: () => void; onResumeCancel: () => void }) {
+function SendBox({ chat, replies, busy: acting, turning, reopening, onSend, onSendNow, onFlow, onTurn, onUnqueue, onReopen, onResumeNow, onResumeCancel }: { chat: ChatView; replies: readonly string[]; busy: boolean; turning: boolean; reopening: boolean; onSend: (message: { text?: string; files?: string[] }, now: boolean) => Promise<boolean>; onSendNow: (id: number) => void; onFlow: (flow: number, text: string) => Promise<boolean>; onTurn: (change: Partial<TurnChoice>) => void; onUnqueue: (id: number) => void; onReopen: () => void; onResumeNow: () => void; onResumeCancel: () => void }) {
   const [text, setText] = useChatDraft(chat.id);
   const [err, setErr] = useState<string | null>(null);
   const [failed, setFailed] = useState(0);
@@ -1271,7 +1286,6 @@ function SendBox({ chat, replies, side, beside, busy: acting, turning, reopening
   if (canReopen(chat.state)) {
     return (
       <div className="ch-send">
-        <ChatApprovalBar chat={chat} side={side} beside={beside} />
         <div className="ch-closed">
           <span>對話已封存</span>
           <Btn
@@ -1300,7 +1314,6 @@ function SendBox({ chat, replies, side, beside, busy: acting, turning, reopening
         : "這個狀態不能送出";
   return (
     <div className="ch-send" data-composer={chat.id}>
-      <ChatApprovalBar chat={chat} side={side} beside={beside} />
       {wait && <QuotaWaitBar wait={wait} busy={acting} onNow={onResumeNow} onCancel={onResumeCancel} />}
       {queued.length > 0 && (
         <ul className="ch-queue" aria-label="排入的訊息">
@@ -1386,7 +1399,7 @@ function useStable<A extends unknown[]>(fn: (...a: A) => void): (...a: A) => voi
 const STICK_PX = 80;
 
 /** sent：在這裡送出過幾次 (增加時捲到最新) */
-export const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideTools, sideOf, onPermit, onPermitAll, onAnswer }: { ev: ReturnType<typeof useChatEvents>; sent: number; agent: string; busy: boolean; hideTools: boolean; sideOf?: (thread: string) => string; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onPermitAll: (requestIds: string[]) => void; onAnswer: (text: string) => void }) {
+export const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideTools, sideOf, onPermit, onPermitAll, onAnswer, tail }: { ev: ReturnType<typeof useChatEvents>; tail?: ReactNode; sent: number; agent: string; busy: boolean; hideTools: boolean; sideOf?: (thread: string) => string; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onPermitAll: (requestIds: string[]) => void; onAnswer: (text: string) => void }) {
   // 完成未讀 (左側清單)：畫面上的對話 (含右分割的 Thread) 記為看過，含之後的更新
   const [, markSeen] = useSeen();
   const seenId = ev.chat?.id;
@@ -1397,9 +1410,18 @@ export const Conversation = memo(function Conversation({ ev, sent, agent, busy, 
   // gitlab.url：回覆中的 `group/project!12` 換成連結 (docs/web/chats.md)
   const gitlabUrl = useApi<ConfigView>("/api/settings/config").data?.entries.find((x) => x.key === "gitlab.url")?.value;
   const grouped = useMemo(() => groupEvents(ev.events), [ev.events]);
-  // 等回答的選擇題：回合結束、可以送出時才能點。分成好幾次呼叫的合併在最後一張一起回答
+  // 等回答的選擇題：Agent 還在做時也可以回答 (排入，Agent 做完目前這一步就收到)。分成好幾次呼叫的合併在最後一張一起回答。
+  // 有你排入的訊息時視為已回答
   const asked = useMemo(() => questionCards(grouped), [grouped]);
-  const question = ev.chat && canSend(ev.chat.state) ? asked.open : null;
+  const answered = (ev.chat?.queued ?? []).some((m) => m.from == null);
+  const working = ev.chat?.state === "running";
+  const open = answered ? null : asked.open;
+  const question = ev.chat && (canSend(ev.chat.state) || working) ? open : null;
+  // 選到一半的回答：Agent 又問了一題、卡片換位置時還在；回答後清掉
+  const kept = useMemo<KeptAnswers>(() => new Map(), [ev.chat?.id]);
+  useEffect(() => {
+    if (open === null) kept.clear();
+  }, [open, kept]);
   // 還沒回答的權限詢問集中在最後
   const { items, permits } = useMemo(() => splitPermits(asked.merged.size === 0 ? grouped : grouped.filter((it) => !asked.merged.has(it.seq)), ev.chat), [grouped, asked, ev.chat]);
   // 開過 Thread 的對話：Thread 操作的 tool 折疊，留下 Thread 的通知與回覆
@@ -1461,7 +1483,15 @@ export const Conversation = memo(function Conversation({ ev, sent, agent, busy, 
   const firstSeq = ev.events[0]?.seq;
   // 正在加入較早的內容 (不讓螢幕閱讀器整串讀出)
   const [earlier, setEarlier] = useState(false);
-  const rows = foldRows(items.slice(from), coordinator, from, hideTools);
+  const reviews = useReviews().list;
+  const host = useHost();
+  const chatId = ev.chat?.id ?? "";
+  const reviewed = useMemo(() => doneAt(reviews?.filter((c) => (c.host ?? null) === host) ?? null, chatId), [reviews, chatId, host]);
+  // 這裡提出過的核准：處理完在原處留一行
+  const requested = items.some((it) => askedApproval(it) !== null);
+  const all = useApi<ApprovalView[]>(requested ? "/api/approvals?status=all" : null, { ...POLL, keep: true }).data;
+  const decided = useMemo(() => decidedAt(items, all ?? []), [items, all]);
+  const rows = foldRows(items.slice(from), coordinator, from, hideTools, (it) => reviewed.has(savedReview(it) ?? 0) || decided.has(it.seq));
   const known = useRef<ReadonlyMap<string, string>>(new Map());
   const keyed = rowKeys(rows, known.current);
   useLayoutEffect(() => {
@@ -1546,10 +1576,12 @@ export const Conversation = memo(function Conversation({ ev, sent, agent, busy, 
       )}
       {from === 0 && ev.older && (
         <button type="button" className="linkbtn ch-earlier" disabled={reading} onClick={() => void readOlder()}>
-          {reading ? "讀取中…" : "讀取更早的內容"}
+          {reading ? "讀取中" : "讀取更早的內容"}
         </button>
       )}
       {from === 0 && !ev.older && !ev.loading && firstSeq !== undefined && firstSeq > 1 && <p className="ch-earlier dim">更早的內容已刪除 (每段對話保留最近約 256 MiB)</p>}
+      <ReviewsDone.Provider value={reviewed}>
+      <Decided.Provider value={decided}>
       <GitlabUrl.Provider value={typeof gitlabUrl === "string" ? gitlabUrl : null}>
       <div role="log" aria-label="訊息" aria-live={ev.loading || earlier ? "off" : "polite"} aria-relevant="additions">
       <ol className="ch-items">
@@ -1565,7 +1597,7 @@ export const Conversation = memo(function Conversation({ ev, sent, agent, busy, 
               </div>
             )}
             {row.kind === "item" ? (
-              <ItemView chat={ev.chat?.id ?? ""} it={row.item} busy={busy && row.item.seq === question} sideOf={sideOf} chipOnly={hideTools} questions={asked.cards.get(row.item.seq)} asking={row.item.seq === asked.open} answerable={row.item.seq === question} onAnswer={onAnswer} />
+              <ItemView chat={ev.chat?.id ?? ""} it={row.item} busy={busy && row.item.seq === question} sideOf={sideOf} chipOnly={hideTools} questions={asked.cards.get(row.item.seq)} asking={row.item.seq === open} answerable={row.item.seq === question} working={working && row.item.seq === question} kept={kept} onAnswer={onAnswer} />
             ) : (
               <details className="ch-quiet">
                 <summary>
@@ -1586,6 +1618,10 @@ export const Conversation = memo(function Conversation({ ev, sent, agent, busy, 
       </ol>
       </div>
       </GitlabUrl.Provider>
+      </Decided.Provider>
+      </ReviewsDone.Provider>
+      <ChatReviews chat={ev.chat?.id ?? ""} />
+      {tail}
       {permits.length > 0 && <PermitGroup permits={permits} busy={busy} onPermit={onPermit} onPermitAll={onPermitAll} />}
       {ev.chat?.state === "running" && <RunningLine tool={runningTool(items)} />}
       {ev.chat && (ev.chat.state === "idle" || ev.chat.state === "review") && items.length > 0 && items[items.length - 1]!.kind !== "user" && (
@@ -1697,9 +1733,10 @@ function Reacted({ r }: { r: string }) {
 }
 
 /** chipOnly：隱藏 tool 呼叫時，開了 Thread 的 spawn_thread 只留連結。內容沒變時不重畫 (sameProps) */
-/** questions：這張選擇題的題目 (含合併進來的)；asking：還沒有下一句；answerable：可以回答 */
-const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = false, questions: merged, asking = false, answerable = false, onAnswer }: { chat: string; it: Item; busy: boolean; sideOf?: (thread: string) => string; chipOnly?: boolean; questions?: Question[]; asking?: boolean; answerable?: boolean; onAnswer?: (text: string) => void }) {
-  const host = useHost();
+const NO_KEPT: KeptAnswers = new Map();
+
+/** questions：這張選擇題的題目 (含合併進來的)；asking：還沒有下一句；answerable：可以回答；working：Agent 還在做 */
+const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = false, questions: merged, asking = false, answerable = false, working = false, kept = NO_KEPT, onAnswer }: { chat: string; it: Item; busy: boolean; sideOf?: (thread: string) => string; chipOnly?: boolean; questions?: Question[]; asking?: boolean; answerable?: boolean; working?: boolean; kept?: KeptAnswers; onAnswer?: (text: string) => void }) {
   const inLobby = useContext(InLobby);
   switch (it.kind) {
     case "user":
@@ -1733,12 +1770,13 @@ const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = fal
     case "tool": {
       const questions = askQuestions(it);
       // key：題數變了 (載入更早的內容) 就重新開始，選擇不會對到別題
-      if (questions !== null) return <QuestionCard key={(merged ?? questions).length} questions={merged ?? questions} open={asking} active={answerable && onAnswer !== undefined} busy={busy} onAnswer={(t) => onAnswer?.(t)} />;
+      if (questions !== null) return <QuestionCard key={(merged ?? questions).length} questions={merged ?? questions} open={asking} active={answerable && onAnswer !== undefined} waits={!working} busy={busy} kept={kept} onAnswer={(t) => (kept.clear(), onAnswer?.(t))} />;
       const spawned = spawnedThread(it);
       const noted = notedConfirmation(it);
+      const saved = savedReview(it);
       return (
         <>
-        {!(chipOnly && (spawned || noted)) && (
+        {!(chipOnly && (spawned || noted || saved !== null || askedApproval(it) !== null)) && (
         <details className="ch-tool">
           <summary>
             <Icon name="next" size={12} />
@@ -1753,14 +1791,9 @@ const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = fal
         </details>
         )}
         {spawned && <SpawnedThread {...spawned} sideOf={sideOf} />}
-        {noted && (
-          <button type="button" className="cf-noted" onClick={() => openConfirmations(noted.id, host)}>
-            <Icon name="diamond" size={12} />
-            <span>
-              {noted.answered ? "沿用你回答過的" : "記下待確認"}：{noted.question}
-            </span>
-          </button>
-        )}
+        {saved !== null && <ReviewResult id={saved} />}
+        <ApprovalResult seq={it.seq} />
+        {noted && <NotedConfirmation {...noted} />}
         </>
       );
     }
@@ -1826,6 +1859,44 @@ export const GRANT_DONE: Record<PermitGrant, string> = { hour: "已允許 1 小�
 
 /** 剛在這裡回答的詢問：卡片移回對話中的位置時，焦點跟著它 (讀出結果) */
 let answeredHere: string | null = null;
+
+/** 等你審查的留言，放在對話最後 (處理前一直看得到) */
+function ChatReviews({ chat }: { chat: string }) {
+  const host = useHost();
+  const { list } = useReviews();
+  const groups = useMemo(() => openGroups(list, chat).filter((g) => (g.items[0]!.host ?? null) === host), [list, chat, host]);
+  if (groups.length === 0) return null;
+  return (
+    <div className="ch-permits">
+      {groups.map((g) => (
+        <ReviewCard key={g.key} group={g} />
+      ))}
+    </div>
+  );
+}
+
+/** 對話 → 處理完的留言掛在哪一則 (整段對話算一次) */
+const ReviewsDone = createContext<ReadonlyMap<number, Review[]>>(new Map());
+function ReviewResult({ id }: { id: number }) {
+  const items = useContext(ReviewsDone).get(id);
+  return items ? <ReviewDone items={items} /> : null;
+}
+
+/** 處理完的核准：tool 呼叫的 seq → 那一筆 */
+const Decided = createContext<ReadonlyMap<number, ApprovalView>>(new Map());
+function ApprovalResult({ seq }: { seq: number }) {
+  const a = useContext(Decided).get(seq);
+  if (!a) return null;
+  const l = approvalLabel(a.status);
+  return (
+    <p className="rv-line">
+      <Icon name={a.status === "denied" || a.status === "expired" ? "x" : "check"} size={14} />
+      <span>
+        {l.text} <span className="dim">{clean(actionLabel(a.action))}</span> <ApprovalLine a={a} />
+      </span>
+    </p>
+  );
+}
 
 /** 還沒回答的權限詢問，集中在對話最後；兩個以上時可以全部允許 */
 export function PermitGroup({ permits, busy: acting, onPermit, onPermitAll }: { permits: PermitView[]; busy: boolean; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onPermitAll: (requestIds: string[]) => void }) {

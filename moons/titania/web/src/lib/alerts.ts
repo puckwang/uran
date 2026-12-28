@@ -1,4 +1,4 @@
-// 待處理 (頂列的鈴鐺)：誘餌檔、環境容器待重建、配額、設定類提醒 (含需要 uran start)、agent 等待回答的提問與權限詢問、
+// 待辦 (docs/web/inbox.md) 中不是核准、留言、待追認的項目：誘餌檔、環境容器待重建、配額、設定類提醒 (含需要 uran start)、agent 等待回答的提問與權限詢問、
 // MR 上待送出的 bot draft note。
 // 略過的項目存在這個瀏覽器 (localStorage)，24 小時後再出現；誘餌檔 (紅) 與設定遷移不能略過。
 
@@ -7,6 +7,7 @@ import { hostKey } from "./hostScope";
 import type { DecoyLock, PendingItem, QuotaView, TermsView } from "../api/types";
 import { liveQuota, quotaLabel } from "./dashboard";
 import { loadPref, prefStore } from "./prefs";
+import type { Kind } from "./inbox";
 import { clean } from "./text";
 
 export interface Alert {
@@ -21,15 +22,17 @@ export interface Alert {
   ack?: string;
   /** 外部的說明頁 (使用者點了才開) */
   link?: { label: string; href: string };
-  /** 設定遷移：在待處理直接套用 (先確認) */
+  /** 設定遷移：在待辦直接套用 (先確認) */
   migrate?: true;
   /** 哪一台主機 (這台電腦的沒有) */
   host?: string;
   /** 不能略過 (處理後才消失) */
   sticky?: true;
+  /** 類別 (lib/inbox)；沒有的為通知 */
+  kind?: Kind;
 }
 
-/** 計算待處理需要的資料；`decoys` 為總覽資料 (打開鈴鐺時才讀)，沒有時以 `pending` 的誘餌檔數量顯示 */
+/** 計算待辦需要的資料；`decoys` 為總覽資料 (打開待辦時才讀)，沒有時以 `pending` 的誘餌檔數量顯示 */
 export interface AlertSource {
   pending: PendingItem[] | null;
   outdated: number;
@@ -45,7 +48,7 @@ export interface AlertSource {
 /** 條款風險的說明頁 */
 export const TERMS_URL = "https://code.claude.com/docs/en/legal-and-compliance";
 
-/** 配額用到這個百分比時列入待處理 */
+/** 配額用到這個百分比時列入待辦 */
 export const QUOTA_WARN = 80;
 export const DISMISS_MS = 24 * 60 * 60 * 1000;
 /** 略過的項目最多記幾筆 (舊的先丟) */
@@ -73,29 +76,32 @@ const PENDING: Record<string, (n: number, task: number | null) => { text: string
   learn_review: () => ({ text: "套件學習已結束，待勾選加入", label: "勾選", to: "#/settings/packages" }),
   // 全部對話把等你回答的排在最前 (core 只回報數量，不知道是哪一段)
   chat_permit: (n) => ({ text: `${n} 個權限詢問等待回答`, label: "回答", to: "#/chats" }),
-  notices: (n) => ({ text: `${n} 則通知要注意 (push 含秘密、Agent 改了自己的設定等)`, label: "查看", to: "#/approvals" }),
-  agent_notices: (n) => ({ text: `${n} 則 Agent 的通知`, label: "查看", to: "#/approvals" }),
+  notices: (n) => ({ text: `${n} 則通知要注意 (push 含秘密、Agent 改了自己的設定等)`, label: "查看", to: "#/approvals?show=notice" }),
+  agent_notices: (n) => ({ text: `${n} 則 Agent 的通知`, label: "查看", to: "#/approvals?show=notice" }),
   // 連到最早的提問所屬的任務 (面板可回答)；沒有任務 id 時到任務清單
   questions: (n, task) => ({ text: `Agent 有 ${n} 個提問等待回答`, label: "回答", to: task !== null ? `#/tasks?id=${task}` : "#/tasks" }),
   // bot 在 MR 上的 draft note 等待送出 (任務取消或失敗也保留)：連到最早的 draft 所屬的任務 (面板可檢視、送出或刪除)
   drafts: (n, task) => ({ text: `MR 上有 ${n} 則 bot 的 draft note 待送出`, label: "查看", to: task !== null ? `#/tasks?id=${task}` : "#/tasks" }),
 };
 
-/** 要注意的通知 (秘密已推送、批次分派暫停等)：core 列最近 24 小時的；看過核准頁的通知後略過 (lib 的 alertKey) */
+/** 要注意的通知 (秘密已推送、批次分派暫停等)：core 列最近 24 小時的；看過待辦頁的通知後略過 (lib 的 alertKey) */
 const NOTICES = "notices";
 /** Agent 以 `notify_user` 發的通知：同上 */
 const AGENT_NOTICES = "agent_notices";
 
+/** 通知以外的類別 */
+const KIND: Record<string, Kind> = { questions: "ask", chat_permit: "review", drafts: "review", claude_review: "review", learn_review: "review", proposals: "review", migration: "review" };
+
 const DECOY_TO = "#/audit/host?q=decoy";
 
-/** 待處理項目 → 文字與連結 (不認得的種類以清洗後的原文顯示) */
+/** 待辦項目 → 文字與連結 (不認得的種類以清洗後的原文顯示) */
 export function pendingText(t: PendingItem): { text: string; to: string } {
   if (t.kind === "decoy") return { text: `${t.count} 個環境因誘餌檔被碰到而停止`, to: DECOY_TO };
   const p = PENDING[t.kind]?.(t.count, taskId(t.task_id));
   return p ? { text: p.text, to: p.to } : { text: clean(t.kind), to: "#/" };
 }
 
-/** 待處理的全部項目 (含已略過的)：嚴重的在前 */
+/** 待辦的全部項目 (含已略過的)：嚴重的在前 */
 export function allAlerts(s: AlertSource, now: number = Date.now()): Alert[] {
   const out: Alert[] = [];
   const decoy = s.pending?.find((p) => p.kind === "decoy" && p.count > 0);
@@ -146,19 +152,19 @@ export function allAlerts(s: AlertSource, now: number = Date.now()): Alert[] {
     const x = PENDING[p.kind]?.(p.count, taskId(p.task_id));
     const key = alertKey(p);
     const at = p.at_ms ? new Date(p.at_ms) : null;
-    // 設定遷移：放寬的設定等待確認，在待處理直接套用；不能略過
+    // 設定遷移：放寬的設定等待追認，在待辦直接套用；不能略過
     if (p.kind === "migration") {
-      out.push({ key, tone: "warn", at, text: x!.text, go: null, migrate: true, sticky: true });
+      out.push({ key, tone: "warn", at, text: x!.text, go: null, migrate: true, sticky: true, kind: KIND.migration });
       continue;
     }
     // 權限詢問 10 分鐘就逾時被拒絕：不能略過
     const sticky = p.kind === "chat_permit" ? ({ sticky: true } as const) : {};
-    out.push({ key, tone: "warn", at, text: x?.text ?? clean(p.kind), go: x?.label ? { label: x.label, to: x.to } : null, ...sticky });
+    out.push({ key, tone: "warn", at, text: x?.text ?? clean(p.kind), go: x?.label ? { label: x.label, to: x.to } : null, ...sticky, ...(Object.hasOwn(KIND, p.kind) ? { kind: KIND[p.kind] } : {}) });
   }
   return out;
 }
 
-/** 其他主機的待處理：連到那一台。設定只能在那一台改，這裡只能看 */
+/** 其他主機的待辦：連到那一台。設定只能在那一台改，這裡只能看 */
 export const onHostAlerts = (host: string, list: readonly Alert[]): Alert[] =>
   list.map(({ migrate, sticky, ...a }) => ({
     ...a,
@@ -236,7 +242,7 @@ export function setDismissed(d: Dismissed, key: string, at: number | null): Dism
 const ALERT_KINDS: ReadonlySet<string> = new Set(["secret", "secret_pushed", "key_shape", "dispatch", "dispatch_dropped", "schedule", "flow", "wake", "tuned", "flow_edit"]);
 
 /**
- * 這一種還沒讀的通知 (最近的 `count` 則) 都看過了：待處理的項目不再列。`notices` 新的在前；
+ * 這一種還沒讀的通知 (最近的 `count` 則) 都看過了：待辦的項目不再列。`notices` 新的在前；
  * `seen`：顯示出來或已關閉的，收合的不算
  */
 export function noticesShown<T extends { created: string; kind: string }>(pending: readonly PendingItem[] | null, notices: readonly T[] | null, seen: (n: T) => boolean, kind: "notices" | "agent_notices" = NOTICES): string | null {

@@ -94,9 +94,9 @@ Agent 會回報 403。到「稽核紀錄 → 網站」找到 `example.com`，按
 用 npm 安裝 dayjs
 ```
 
-安裝會被擋下，由 Agent 提出申請。頂列的「待核准」出現數字，點開後按核准或拒絕。
+安裝會被擋下，由 Agent 提出申請。申請出現在對話最下方，頂列的「待辦」也有數字。按核准或拒絕。
 
-![核准頁：一張套件申請與一張改到 CI 的推送](assets/screenshots/approvals.png)
+![待辦頁：一張套件申請與一張改到 CI 的推送](assets/screenshots/approvals.png)
 
 也可以在「設定」的「網路白名單」與「套件白名單」直接加入。規則見 [CLI](cli/policy.md#uran-networkuran-package)。
 

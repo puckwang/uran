@@ -336,11 +336,10 @@ test("任務：前端檢查、新增、取消", async ({ page }) => {
   await expectClean(page, w);
 });
 
-test("核准：卡片 (核准後移到已處理、導覽的待核准數)", async ({ page }) => {
+test("核准：卡片 (核准後移到已處理、頂列的待辦數)", async ({ page }) => {
   const w = await watch(page);
   await login(page);
-  await expect(page.getByRole("banner").getByRole("link", { name: /^待核准/ })).toHaveAccessibleName("待核准 1");
-  await page.getByRole("banner").getByRole("link", { name: /^待核准/ }).click();
+  await page.getByRole("banner").getByRole("link", { name: /^待辦：審核 4/ }).click();
   const card = page.getByRole("article", { name: "改 CI 的 push" });
   await expect(card).toContainText("main · 任務 #12");
   await expect(card).toHaveClass(/ap-high/);
@@ -355,9 +354,9 @@ test("核准：卡片 (核准後移到已處理、導覽的待核准數)", async
   await card.getByRole("button", { name: "核准" }).click();
   await dlg.getByRole("button", { name: "核准", exact: true }).click();
   await expect(page.getByRole("status")).toContainText(/已核准 #\d+ 改 CI 的 push \(.+\)/);
-  await expect(page.locator(".ap-list")).toContainText("沒有資料");
-  await expect(page.locator(".nav-cnt")).toHaveCount(0);
-  await choose(page, "狀態", "已處理");
+  await expect(card).toHaveCount(0);
+  await expect(page.getByRole("banner").getByRole("link", { name: /^待辦：審核 3/ })).toBeVisible();
+  await page.getByRole("button", { name: "已處理" }).click();
   await expect(page.locator(".ap-line").filter({ hasText: "改 CI 的 push" })).toContainText("已核准");
   await expectClean(page, w);
 });
@@ -819,6 +818,8 @@ test("圓角：所有可見元件都不是膠囊形或圓形 (狀態圓點、Age
   expect(await page.locator(".st").first().evaluate((e) => getComputedStyle(e, "::before").borderTopLeftRadius)).toBe("50%");
   await page.getByRole("button", { name: "展開導覽" }).click();
   await expectClean(page, w);
+  // 還在路上的 /api/overview 不留到下一個測試
+  await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
 test("深淺主題跟隨系統，頂列固定 #1b2130", async ({ page }) => {
@@ -1430,12 +1431,13 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   await expect(page.getByRole("status")).toHaveText("已儲存；收緊的立即生效，其他套用後生效");
   await expect(page.getByRole("region", { name: "套用設定" })).toContainText("有設定還沒套用");
   await expect(trusted).toHaveValue("alice\nbob\ncarol");
-  // 鈴鐺的待處理也列出 (core 比對執行中的 daemon 讀入的設定)；「套用」到系統頁
-  await page.getByRole("banner").getByRole("button", { name: /^待處理/ }).click();
-  const startRow = page.getByRole("region", { name: "待處理" }).locator("li", { hasText: "有設定還沒套用" });
+  // 待辦也列出 (core 比對執行中的 daemon 讀入的設定)；「套用」到系統頁
+  const back = page.url();
+  await page.goto("/#/approvals?show=notice");
+  const startRow = page.getByRole("region", { name: "通知", exact: true }).locator("li", { hasText: "有設定還沒套用" });
   await expect(startRow).toBeVisible();
   await expect(startRow.getByRole("link", { name: "套用" })).toHaveAttribute("href", "#/system");
-  await page.keyboard.press("Escape");
+  await page.goto(back);
 
   // WebUI：存取設定唯讀，登入的時間可改；密碼只顯示時間
   await sub.getByRole("link", { name: "WebUI" }).click();
@@ -1455,7 +1457,7 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   await expectClean(page, w);
 });
 
-test("設定：待確認的鍵存成提案，可取消", async ({ page }) => {
+test("設定：待追認的鍵存成提案，可取消", async ({ page }) => {
   const w = await watch(page);
   await login(page);
   await page.goto("/#/settings/general");

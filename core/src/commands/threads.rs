@@ -2069,7 +2069,7 @@ pub fn approve(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: Value
             return Err(full());
         }
         // 可以取消時才通知；寫不進去時你看不到也無法取消，不排程 (fail closed)。持有佇列的鎖：到期的處理看不到還沒
-        // 通知的排程。立即生效的不通知：紀錄在稽核 (上面已寫)、核准頁的「已處理」與 Thread 的對話
+        // 通知的排程。立即生效的不通知：紀錄在稽核 (上面已寫)、待辦的「已處理」與 Thread 的對話
         let secs = auth.delay_ms / 1000;
         if secs > 0 {
             let when = match id {
@@ -2919,7 +2919,7 @@ fn start_turns(ctx: &Context, env: &str) {
             super::web_chats::send_queued(ctx, &cfg, &store, &c);
         }
     }
-    // 待確認的「改成…」：在喚醒之前 (使用者的話優先)
+    // 追認的「修改」：在喚醒之前 (使用者的話優先)
     super::confirmations::send_due(ctx, &cfg, &store, &here);
     deliver(ctx, &cfg, &store, &here);
     super::schedules::run_due(ctx, &cfg, &store, env);

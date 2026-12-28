@@ -40,7 +40,7 @@ pub const ASK_USER_QUESTION: &str = "AskUserQuestion";
 /// claude 內建的排程 tool (`docs/web/schedules.md`「claude 內建的排程」)
 pub const CRON_TOOLS: [&str; 4] = ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup"];
 /// [`ASK_USER_QUESTION`] 的拒絕訊息
-pub const QUESTION_SHOWN: &str = "The question and its options are now shown to the user in the WebUI. If you have more questions that do not depend on the answers, ask them now with one more call; then end this turn without other tool calls; the user will answer in the next message.";
+pub const QUESTION_SHOWN: &str = "The question and its options are now shown to the user in the WebUI. If you have more questions that do not depend on the answers, ask them now with one more call. Do not wait for the answer: keep working on whatever it cannot change, skip anything that might have to be redone, and end this turn when nothing like that is left. The answer arrives as a message, during this turn or as the next one.";
 /// 權限詢問等待回答的時間：超過視為拒絕
 pub const PERMIT_MS: i64 = 10 * 60_000;
 /// 逾時的權限詢問給 agent 與對話紀錄的說明
@@ -707,8 +707,16 @@ fn push_capped(home: &Home, chat: &str, turn: i64, events: Vec<ChatEvent>, max_f
         .collect();
     chats::append(&path, &events, |size| {
         store.chat_appended(chat, seq as i64, (old + size) as i64)
-    })
-    .map(drop)
+    })?;
+    // 同 WebUI 的 `questionCards`：選擇題等到下一句為止
+    if let Some(asked) = events.iter().rev().find_map(|e| match e.kind.as_str() {
+        "user" => Some(false),
+        "tool_use" if e.tool.as_deref() == Some(ASK_USER_QUESTION) => Some(true),
+        _ => None,
+    }) {
+        store.chat_asked(chat, asked)?;
+    }
+    Ok(())
 }
 
 /// 回合以外的失敗 (例如核准後無法自動接續)：顯示同失敗的回合結果
@@ -1085,21 +1093,27 @@ pub fn begin(ctx: &Context, cfg: &Config, spec: Spec<'_>) -> Result<()> {
             ..cleaned_event("user", t)
         });
     }
-    // 使用者上次之後同意的待確認：不另外喚醒，附在這個回合
+    // 使用者上次之後同意的追認：不另外喚醒，附在這個回合
     // (`/名稱` 後面不能接文字：留到下一個回合)
     let (told, agreed) = if spec.command {
         Default::default()
     } else {
         super::confirmations::agreed(&store, &chat.id)
     };
-    // 使用者同意的待確認要接著做；使用者剛選了 effort：都不降
+    let (unsent, dropped) = if spec.command {
+        Default::default()
+    } else {
+        super::comment_reviews::dropped(&store, &chat.id)
+    };
+    // 使用者同意的追認要接著做；使用者剛選了 effort：都不降
     if spec.light && agreed.is_empty() && chat.turn_effort.is_none() {
         chat.turn_effort = Some(LIGHT_EFFORT.into());
     }
     // 先記：回合失敗時 (可能很快) 才會退回
-    if let Err(e) = store.confirm_told(&told) {
+    if let Err(e) = store.confirm_told(&told).and_then(|()| store.reviews_told(&unsent)) {
         dlog!("chat {}: {}", chat.id, crate::sanitize::terminal_safe(&e.0));
     }
+    let agreed = agreed + &dropped;
     let started = push(&ctx.home, &chat.id, chat.turn, first).and_then(|()| spawn(ctx, cfg, &chat, &spec, &agreed));
     match started {
         Ok(()) => Ok(()),
@@ -2013,7 +2027,7 @@ fn finish(ctx: &Context, mut l: Live) {
         }
         events.push(turn_end(STOPPED_BY_USER, false));
     } else if parent_stop {
-        // 同使用者停止，但你排入的訊息與待確認的回答不是主對話的：留著，照常送出 (主對話排入的由 `stop_thread` 先取消)
+        // 同使用者停止，但你排入的訊息與追認的回答不是主對話的：留著，照常送出 (主對話排入的由 `stop_thread` 先取消)
         let cleared = Store::open(&ctx.home).and_then(|store| {
             store.chat_clear_session(&l.chat)?;
             store.confirm_turn_failed(&l.chat, l.turn)
@@ -2638,7 +2652,7 @@ fn answer(
     Ok(done)
 }
 
-/// 等你回答的權限詢問 (WebUI 的待處理數)；主對話正在決定的不算
+/// 等你回答的權限詢問 (WebUI 的待辦數)；主對話正在決定的不算
 pub fn pending_permits() -> usize {
     rt().live
         .iter()
@@ -2716,6 +2730,7 @@ pub fn view(c: &Chat) -> ChatView {
         plan: chats::Plan::parse(c.plan.as_deref()).view(true),
         model: c.model.clone().or_else(|| c.turn_model.clone()),
         turn_model: c.turn_model.clone(),
+        asked: c.asked,
         effort: c.turn_effort.clone(),
         quota_wait: None,
         flow: None,
@@ -2903,6 +2918,7 @@ pub(in crate::commands) mod tests {
             plan: None,
             model: None,
             turn_model: None,
+            asked: false,
             turn_effort: None,
             passed_model: None,
             depth: 0,
@@ -5223,6 +5239,37 @@ exit 1"#,
         let evs = events(&f, &c.id);
         let k = kinds(&evs);
         assert_eq!(k.iter().filter(|k| **k == "permit").count(), 1, "{k:?}");
+    }
+
+    /// 選擇題等到下一句：排入的 (使用者的) 就算回答，取回後又在等；主對話排入的不算
+    #[test]
+    fn questions_wait_until_the_next_message() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake("exit 0");
+        let c = new_chat(&f);
+        let s = Store::open(&f.ctx.home).unwrap();
+        let asked = || s.chat(&c.id).unwrap().unwrap().asked;
+        let add = |kind: &str, tool: Option<&str>| {
+            let ev = ChatEvent {
+                tool: tool.map(str::to_string),
+                ..chats::event(kind, Some("x".into()))
+            };
+            push(&f.ctx.home, &c.id, 1, vec![ev]).unwrap();
+        };
+        assert!(!asked());
+        add("tool_use", Some("Bash"));
+        assert!(!asked());
+        add("tool_use", Some(ASK_USER_QUESTION));
+        add("text", None);
+        assert!(asked(), "the agent keeps working");
+        s.inbox_add(&c.id, "from main", Some("main")).unwrap();
+        assert!(asked());
+        let id = s.inbox_add(&c.id, "A", None).unwrap();
+        assert!(!asked());
+        s.inbox_remove(&c.id, id).unwrap();
+        assert!(asked());
+        add("user", None);
+        assert!(!asked());
     }
 
     /// 權限詢問：只有執行中的 web 回合、來自它的 Environment 的 IP、一次一個；回答只能一次

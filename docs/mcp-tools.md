@@ -115,7 +115,7 @@ Agent 回顧自己的用量並調整自己的設定，用法寫在 tool 的說�
     - 只有低風險的欄位；權限、網路、秘密、Environment、指揮關係不能調
     - 請求要來自自己的 Environment；每 24 小時 10 次，值沒有改變時不算也不寫稽核
     - 寫稽核 (`settings_changed`，`via: mcp`)；Agent 在回覆中告訴使用者改了什麼
-    - 列在鈴鐺與核准頁的「通知」(寫前後值)，開啟「核准通知」時另發[瀏覽器通知](web/components.md#顯示與操作) (只寫哪個設定)
+    - 列在待辦的「通知」(寫前後值)，開啟「核准通知」時另發[瀏覽器通知](web/components.md#顯示與操作) (只寫哪個設定)
 - `resume_after_reset`：配額快用完時，預約這段對話在區間 (`5h`、`7d`) 重置後[續跑](tasks.md#配額用完後續跑)，再寫交接、結束回合
     - 只在 core 開的回合 (WebUI 對話、Thread、任務回合) 內，請求要來自那個回合的 Environment；互動與 `--remote` 的 session 拒絕
     - 該區間用到 80% 以上、`quota_resume` 為 `auto`、這段對話還沒有等待時才接受
@@ -168,8 +168,8 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
     - `send_peer`：`{thread_id, text}`，`text` ≤ 4000 字元；對方回合進行中時做完目前這一步就收到
     - `read_peers`：回合中讀取還沒送達的訊息；一次最多 64 KiB，還有時 `more` 為 `true`
 - 主對話只能操作自己開的 Thread (`read_thread` 可以讀更下層的)；Thread 在[層數](web/threads.md#層數)未到上限時可以再開 Thread
-- `notify_user`：`{message}` 在你的瀏覽器跳出通知，點了開啟那段對話 (1–200 字元、一行；終端機的 session 也能用，點了到核准頁)
-    - 你要在[設定 → 一般](web/screens.md#設定)開啟「Agent 通知」，uran 的頁面開著且沒有登出才會跳出；其他時候列在鈴鐺與核准頁的「通知」
+- `notify_user`：`{message}` 在你的瀏覽器跳出通知，點了開啟那段對話 (1–200 字元、一行；終端機的 session 也能用，點了到待辦頁)
+    - 你要在[設定 → 一般](web/screens.md#設定)開啟「Agent 通知」，uran 的頁面開著且沒有登出才會跳出；其他時候列在待辦的「通知」
     - tool 說明要 Agent 只在你要求、長工作做完或卡住時用，並在回覆中也寫一次；回傳的 `notified` 只代表 uran 記下了
     - 每個 Agent 每小時 10 則，所有 Agent 合計 30 則，超過時拒絕並說明原因
     - 稽核記 `notify`：Agent、對話、是否不受信任、內容的 SHA-256，寫不進去時不發
@@ -214,10 +214,10 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
     - `text`：交給下一步的內容，1 byte 到 8 KiB；`outcome`：這一步設定的結果之一，沒有設定時不可帶
     - 回合結束前可以重交，以最後一次為準；沒交就結束時算失敗。處理過不受信任任務的步驟拒絕
 
-## 待確認
+## 追認
 
-- `confirm_later`：把先做了、之後改得回來的決定記給你追認，不停下來等；門檻與設計見[待確認](web/confirmations.md)。只在 WebUI 對話 (含 Thread) 的回合中可用；[`confirm_later = false`](configuration.md#agents名稱) 的 Agent 不列出
-    - `{action: "add", question, chose, undo}`：問題、先採用的作法、怎麼改回來，各 1–500 字元、一行；回 `id` 與這段對話其他未回答的。你已經回答過相同的問題時直接回你的答案 (修改還沒送到這段對話時附上怎麼改回來)
+- `confirm_later`：把先做了、之後改得回來的決定記給你追認，不停下來等；門檻與設計見[追認](web/confirmations.md)。只在 WebUI 對話 (含 Thread) 的回合中可用；[`confirm_later = false`](configuration.md#agents名稱) 的 Agent 不列出
+    - `{action: "add", question, chose, undo}`：問題、已先採用的作法、怎麼改回來，各 1–500 字元、一行；回 `id` 與這段對話其他未回答的。你已經回答過相同的問題時直接回你的答案 (修改還沒送到這段對話時附上怎麼改回來)
     - `{action: "list"}`：這段對話與它的 Thread 還沒回答的
     - `{action: "withdraw", id, reason}`：撤回自己或自己 Thread 記下的，附原因
     - 你的同意只接受作法，不能用來通過核准
@@ -376,7 +376,7 @@ GitLab 的 CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml
     - MR 可留在程式碼行上：同 `comment` 的 `file`、`line`、`side`、`sha`
     - 核准綁定行的位置，摘要列出 `檔案:行`
     - 開關：`comment` 與對應的 `review_mr`、`process_issue`
-    - 核准：依 `gitlab.comment_any`，預設每則核准
+    - 預設[先審核](web/reviews.md) (`gitlab.mr.comments`、`gitlab.issue.comments`)；不審核時依 `gitlab.comment_any`，預設每則核准
         - 摘要放不下的留言同 `comment`，核准前可看全文
     - 存成 draft note 時通知你 (沒有任務會列出它)
 - `review`
@@ -397,13 +397,14 @@ GitLab 的 CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml
     - 開關：`comment`
     - 核准：`comment` 為詢問時每次
 - `issue_update`：加或移除既有的 label、關閉或重新開啟 Issue
+    - label 依 `gitlab.label_any`，同 `label_on`；關閉與重新開啟不經審核
     - 開關：`issue_update`
 - `label_on`：加或移除範圍內任一 MR、Issue 的 label，不需 claim，一次合計 1..=20
     - 只能加專案 (含上層群組) 已有的 label，不存在時拒絕，不會自動建立
     - 機密 Issue 拒絕
     - GitLab 沒有照做時 (例如 bot 權限不足) 回錯誤，列出沒加上、沒移除的 label
     - 開關：MR 為 `mr_update` 與 `review_mr`，Issue 為 `issue_update` 與 `process_issue`；為拒絕時不能改
-    - 核准：依 `gitlab.label_any`，預設每次核准；核准綁定 MR 或 Issue 與 label
+    - 依 `gitlab.label_any`，預設[先審核](web/reviews.md)；沒有地方可以審核時每次核准，核准綁定 MR 或 Issue 與 label
         - 請求核准之前先查 label 是否存在；名稱太長、摘要列不完時拒絕，請分次改
 - `mr_update`：設定 MR 的 reviewer，一次合計 ≤ 10
     - `mr`：這個任務開的 MR 的編號，省略時為 MR 任務本身；任務在不同專案開了相同編號的 MR 時要加 `project` (id 或路徑)

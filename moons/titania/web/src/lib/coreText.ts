@@ -16,7 +16,7 @@ const HOST_EVENT: Record<string, string> = {
   decoy: "誘餌檔",
   chat: "對話",
   notify: "Agent 發的通知",
-  confirmation: "待確認",
+  confirmation: "待追認",
   claude_marketplace_remove: "移除 Marketplace",
   claude_gitlab_fetch: "從 GitLab 取得 Claude 設定",
   claude_github_fetch: "從 GitHub 取得 Claude 設定",
@@ -101,7 +101,7 @@ const TOOL: Record<string, string> = {
   flow_result: "交出步驟的結果",
   start_flow: "提出執行流程",
   edit_flow: "改流程",
-  confirm_later: "記下待確認",
+  confirm_later: "記下待追認",
   tune_self: "調整自己的設定",
   resume_after_reset: "預約配額重置後續跑",
   usage_report: "用量報告",
@@ -157,7 +157,7 @@ export function resultText(result: string): string {
   return [reasonText(first), ...rest].join("\n");
 }
 
-// ---------------------------------------------------------------- 通知 (核准頁)
+// ---------------------------------------------------------------- 通知 (待辦頁)
 
 const SCHEDULE_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^schedule [0-9]+ "(.*)" was paused: (.+)$/s, (m) => `排程「${m[1]}」已暫停：${scheduleNote(m[2]!)}`],
@@ -239,7 +239,7 @@ const NOTICE = new Map([
 /** 對話中的通知沒有種類：由 uran 開頭的先比對，可以有標題在前的喚醒最後 */
 const CHAT_NOTICE = [...PARENT_NOTICE, ...DISPATCH_NOTICE, ...SCHEDULE_NOTICE, ...BACKGROUND_NOTICE, ...WAKE_NOTICE];
 
-/** core 的通知 → 中文；不認得的照原文。核准頁的通知帶 `kind` */
+/** core 的通知 → 中文；不認得的照原文。待辦頁的通知帶 `kind` */
 export function noticeText(text: string, kind?: string): string {
   for (const [re, f] of kind === undefined ? CHAT_NOTICE : (NOTICE.get(kind) ?? [])) {
     const m = re.exec(text);
@@ -429,12 +429,23 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^(.+) is not accepted: agents may not read files with this name \(credentials or environment\)$/, (m) => `不收 ${m[1]}：Agent 不能讀這種檔名 (憑證或環境變數)`],
   [/^the upload area is full \(([0-9]+) of ([0-9]+) MiB, ([0-9]+) files\); .*$/, (m) => `上傳的檔案已滿 (${m[1]} / ${m[2]} MB，${m[3]} 個)：封存不需要的對話後再試`],
   [/^the core daemon is busy; try again$/, () => "core daemon 忙碌中，請再試一次"],
-  // 待確認 (confirmations.rs)
+  // 送出前的審核 (comment_reviews.rs)
+  [/^review ([0-9]+) is not waiting$/, () => "這一項已經處理過了"],
+  [/^review ([0-9]+) changed meanwhile; check it again$/, () => "有一項剛才改過，再看一次再送"],
+  [/^the comment contains a uran secret or hidden characters$/, () => "內容含 uran 的秘密或看不到的字元，移除後再儲存"],
+  [/^line ([0-9]+) looks like a key \((.+)\); remove it first$/, (m) => `第 ${m[1]} 行像金鑰 (${m[2]})，移除後再儲存`],
+  [/^(.+); it may already be on GitLab, so check there before sending again$/, (m) => `不確定有沒有送出 (${errorText(m[1]!) ?? m[1]})。先到 GitLab 看，再決定要不要重送`],
+  [/^an earlier comment on this merge request was not sent; check it, then send this again$/, () => "前面有留言沒送出，先處理它再送"],
+  [/^changing labels is off \(gitlab\.label_any is deny\)$/, () => "設定已改成不能改 label"],
+  [/^commenting on (merge requests|issues) is off \(gitlab\.(?:mr|issue)\.comments is deny\)$/, (m) => `設定已改成不能在 ${m[1] === "issues" ? "Issue" : "MR"} 留言`],
+  [/^(\S+) is not a trusted user or the bot$/, (m) => `${m[1]} 不在信任的使用者名單，不能加為 reviewer`],
+  [/^commenting outside tasks is off \(gitlab\.comment_any is deny\)$/, () => "設定已改成不能在沒接手的 MR、Issue 留言"],
+  // 待追認 (confirmations.rs)
   [/^lesson ([0-9]+) does not exist$/, () => "這則檢討已經移除了：重新整理"],
   [new RegExp(`^the lessons of ${AGENT} would exceed ([0-9]+) characters; the user must remove some first(?: \\(not approved: approval [0-9]+ is still pending\\))?$`), (m) => `沒有核准：${m[1]} 的自我檢討會超過 ${m[2]} 個字，先到 Agent 頁的 CLAUDE.md 移除幾則`],
-  [/^confirmation ([0-9]+) does not exist$/, (m) => `待確認 #${m[1]} 已不存在：重新整理`],
-  [/^confirmation ([0-9]+) is (open|sending|later|agreed|changed|withdrawn)$/, (m) => `待確認 #${m[1]} 剛才已變成「${CONFIRM_STATE[m[2]!]}」，沒有套用`],
-  [/^confirmation ([0-9]+) changed meanwhile; try again$/, (m) => `待確認 #${m[1]} 剛才有變動，請再試一次`],
+  [/^confirmation ([0-9]+) does not exist$/, (m) => `待追認 #${m[1]} 已不存在：重新整理`],
+  [/^confirmation ([0-9]+) is (open|sending|later|agreed|changed|withdrawn)$/, (m) => `待追認 #${m[1]} 剛才已變成「${CONFIRM_STATE[m[2]!]}」，沒有套用`],
+  [/^confirmation ([0-9]+) changed meanwhile; try again$/, (m) => `待追認 #${m[1]} 剛才有變動，請再試一次`],
   [/^the original chat can still take the change; send it there \(without an agent\)$/, () => "原對話又可以送了，請直接送出"],
   [/^the chat is archived or its task has ended; confirm that both may be reopened$/, () => "這段對話剛才被封存，或任務已結束：再按一次送出，確認重新開啟"],
   [/^the original chat cannot take the change; choose an agent for a new chat$/, () => "原對話不能再送：再按一次送出，選 Agent 開新對話"],
@@ -443,7 +454,7 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^you stopped the turn that carried this; the agent may not have applied it$/, () => "你停止了帶著這個修改的回合，Agent 可能還沒做"],
   [/^the core daemon restarted before this was sent$/, () => "送出前 core daemon 重新啟動"],
   [/^the turn that carried this failed; the agent may not have applied it$/, () => "帶著這個修改的回合失敗，Agent 可能還沒做"],
-  [/^the previous answer of confirmation ([0-9]+) has a uran secret, shown as \[secret\]; replace that mark and send it again$/, (m) => `待確認 #${m[1]} 上次寫的內容含 uran 的秘密，顯示為 [secret]：換掉這個記號再送`],
+  [/^the previous answer of confirmation ([0-9]+) has a uran secret, shown as \[secret\]; replace that mark and send it again$/, (m) => `待追認 #${m[1]} 上次寫的內容含 uran 的秘密，顯示為 [secret]：換掉這個記號再送`],
   [/^you answered the same question in another item$/, () => "你在另一筆回答過相同的問題，Agent 照那個答案做"],
   [/^the approach changed; see the other item for this question$/, () => "Agent 換了作法，看同一個問題的另一筆"],
   // 流程 (commands/flows.rs、flows.rs)

@@ -513,7 +513,7 @@ pub enum Op {
     AuditRecords(RecordQuery),
     /// 主機稽核 (類別、來源、事件、關鍵字)
     AuditHost(HostQuery),
-    /// 總覽的待處理項目 (image 過舊、秘密未設定等)
+    /// 待辦的提醒 (image 過舊、秘密未設定等)
     PendingList(Empty),
     /// 服務、auto、daemon 的 log (遮蔽、截斷)
     LogsGet(LogQuery),
@@ -606,10 +606,14 @@ pub enum Op {
     LobbyList(crate::lobby::LobbyList),
     LobbySend(crate::lobby::LobbySend),
     LobbyAct(crate::lobby::LobbyAct),
-    /// 待確認 (`docs/web/confirmations.md`)
+    /// 追認 (`docs/web/confirmations.md`)
     ConfirmationsList(Empty),
     ConfirmationsAct(crate::confirmations::ConfirmAct),
     ConfirmationsChange(crate::confirmations::ConfirmChange),
+    /// 留言送出前的審查 (`docs/web/reviews.md`)
+    ReviewsList(Empty),
+    ReviewsDecide(crate::reviews::ReviewDecide),
+    ReviewsSubmit(crate::reviews::ReviewSubmit),
     /// 私有套件 registry：清單、新增 (放寬；憑證存成秘密)、移除、順序 (`public` 排到私有之前是放寬)
     UpstreamsList(Empty),
     UpstreamsAdd(crate::registry::UpstreamAdd),
@@ -797,6 +801,9 @@ impl Op {
             Op::ConfirmationsList(_) => "confirmations.list",
             Op::ConfirmationsAct(_) => "confirmations.act",
             Op::ConfirmationsChange(_) => "confirmations.change",
+            Op::ReviewsList(_) => "reviews.list",
+            Op::ReviewsDecide(_) => "reviews.decide",
+            Op::ReviewsSubmit(_) => "reviews.submit",
             Op::UpstreamsList(_) => "upstreams.list",
             Op::UpstreamsAdd(_) => "upstreams.add",
             Op::UpstreamsRemove(_) => "upstreams.remove",
@@ -943,6 +950,9 @@ impl Op {
             | Op::ConfirmationsList(_)
             | Op::ConfirmationsAct(_)
             | Op::ConfirmationsChange(_)
+            | Op::ReviewsList(_)
+            | Op::ReviewsDecide(_)
+            | Op::ReviewsSubmit(_)
             | Op::UpstreamsList(_)
             | Op::PermissionsList(_)
             | Op::MigrationsList(_)
@@ -1136,6 +1146,8 @@ impl Op {
                 | Op::McpRemove(_)
                 | Op::ConfirmationsAct(_)
                 | Op::ConfirmationsChange(_)
+                | Op::ReviewsDecide(_)
+                | Op::ReviewsSubmit(_)
                 | Op::UpstreamsAdd(_)
                 | Op::UpstreamsRemove(_)
                 | Op::UpstreamsOrder(_)
@@ -1223,6 +1235,7 @@ impl Op {
             | Op::SchedulesList(a)
             | Op::FlowsList(a)
             | Op::ConfirmationsList(a)
+            | Op::ReviewsList(a)
             | Op::MigrationsList(a) => serde_json::to_value(a),
             Op::DashboardGet(a) => serde_json::to_value(a),
             Op::UsageGet(a) => serde_json::to_value(a),
@@ -1341,6 +1354,8 @@ impl Op {
             Op::LobbyAct(a) => serde_json::to_value(a),
             Op::ConfirmationsAct(a) => serde_json::to_value(a),
             Op::ConfirmationsChange(a) => serde_json::to_value(a),
+            Op::ReviewsDecide(a) => serde_json::to_value(a),
+            Op::ReviewsSubmit(a) => serde_json::to_value(a),
             Op::UpstreamsAdd(a) => serde_json::to_value(a),
             Op::UpstreamsRemove(a) => serde_json::to_value(a),
             Op::UpstreamsOrder(a) => serde_json::to_value(a),
@@ -1581,6 +1596,9 @@ impl Request {
             "confirmations.list" => Op::ConfirmationsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "confirmations.act" => Op::ConfirmationsAct(args(raw.args).map_err(|e| (Some(id), e))?),
             "confirmations.change" => Op::ConfirmationsChange(args(raw.args).map_err(|e| (Some(id), e))?),
+            "reviews.list" => Op::ReviewsList(args(raw.args).map_err(|e| (Some(id), e))?),
+            "reviews.decide" => Op::ReviewsDecide(args(raw.args).map_err(|e| (Some(id), e))?),
+            "reviews.submit" => Op::ReviewsSubmit(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.list" => Op::UpstreamsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.add" => Op::UpstreamsAdd(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.remove" => Op::UpstreamsRemove(args(raw.args).map_err(|e| (Some(id), e))?),

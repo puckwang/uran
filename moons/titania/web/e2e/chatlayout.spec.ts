@@ -172,7 +172,9 @@ test("貼底捲動：輸入區變高、視窗變矮時仍在底部；往上看�
   await expect(latest).toHaveCount(0);
   await expect.poll(() => gap(page)).toBeLessThanOrEqual(1);
   // 回合結束後往上看，送出下一句：捲到自己的訊息
+  // (假資料有一筆待核准的卡片接在最後，放得下才看得到回覆)
   await expect(page.locator(".ch-ended")).toBeVisible({ timeout: 10_000 });
+  await page.setViewportSize({ width: 1280, height: 900 });
   await page.mouse.wheel(0, -600);
   await expect(latest).toHaveText("回到最新");
   await box.fill("下一句");

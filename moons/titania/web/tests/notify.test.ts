@@ -28,7 +28,7 @@ describe("Agent 的瀏覽器通知", () => {
 
   it("點了只開啟 uran 的頁面", () => {
     expect(noticeTo(n(1, { chat: CHAT }))).toBe(`#/chats/${CHAT}`);
-    expect(noticeTo(n(1))).toBe("#/approvals");
+    expect(noticeTo(n(1))).toBe("#/approvals?show=notice");
   });
 
   it("正在看的對話，含右分割的 Thread", () => {
@@ -50,11 +50,11 @@ describe("Agent 的瀏覽器通知", () => {
     // 值由 Agent 選：不寫進標題為 uran 的通知
     expect(settingsNotifyText(tuned)).toBe("Agent dev 改了自己的模型");
     expect(settingsNotifyText({ ...tuned, text: "x" })).toBe("Agent dev 改了自己的設定");
-    expect(noticeTo({ ...review, text: "the Claude settings of environment ../x are ready" })).toBe("#/approvals");
+    expect(noticeTo({ ...review, text: "the Claude settings of environment ../x are ready" })).toBe("#/approvals?show=notice");
     expect(watching(parseRoute("#/environments/web?section=claude"), review)).toBe(true);
     expect(watching(parseRoute("#/environments/db"), review)).toBe(false);
     // Agent 自己寫的文字不會被當成等你檢視
-    expect(noticeTo(n(1, { text: review.text }))).toBe("#/approvals");
+    expect(noticeTo(n(1, { text: review.text }))).toBe("#/approvals?show=notice");
   });
 
   describe("多個分頁只發一次", () => {

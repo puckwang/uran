@@ -107,7 +107,7 @@ uran start
 更新 uran 後，還開著的分頁與安裝成 app 的視窗 (PWA) 仍是舊的前端。頁面與每個回應都帶 build id，兩者不同時，頁首與登入畫面顯示「這是舊版畫面，請重新整理」與「重新整理」按鈕。
 
 - **build id**：`index.html` 與所有前端檔案的 SHA-256 前 16 個 hex。前端沒有改變的更新不提示。
-- **uran 已換成新版而服務還是舊版時**：重新整理仍是舊的前端。例如有回合執行中時執行 `uran start`，服務會沿用舊版。系統頁、設定頁與鈴鐺顯示「uran 已更新」，按[套用並重啟](#重啟)後才換
+- **uran 已換成新版而服務還是舊版時**：重新整理仍是舊的前端。例如有回合執行中時執行 `uran start`，服務會沿用舊版。系統頁、設定頁與待辦顯示「uran 已更新」，按[套用並重啟](#重啟)後才換
 - **何時發現**：任何回應都會比對。另外，切回視窗時問一次 (10 秒內收到過回應就不問)；登入畫面沒有即時更新，看得到時每分鐘問一次。一直開著、沒有操作的視窗因此也會提示
 - **不自動重新整理**：按下才載入，不打斷輸入。按下後先確認 uran 有回應 (最多等 10 秒)，沒有回應時留在原頁並說明。
 - **草稿**：留言、對話與任務回答的草稿保留，新對話連同選的 Agent。離開頁面時暫存在這個分頁的 `sessionStorage`，新的頁面一載入就讀回並刪除；以別的帳號登入時清除。確認有回應之後才停止而載入失敗時，暫存留到這個分頁下次載入或關閉，在別的分頁登出不會清除。
@@ -248,7 +248,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 | | | 與目前值相同時不建提案，包括未設定時恢復預設 |
 | 唯讀 | `web.enabled`、`web.port`、`web.dev_port`、`web.hostname`、`web.user`、`agent.apt_packages` | 只顯示目前值 |
 
-- `gitlab.*` 包括 `gitlab.mr.max_related`、`gitlab.force_push*`、`gitlab.exclude.*`、`gitlab.read_mr_out_of_scope`、`gitlab.comment_prefix`、`gitlab.comment_suffix`、`gitlab.mr.triggers`、`gitlab.issue.triggers`、`gitlab.comment_any`、`gitlab.label_any`。
+- `gitlab.*` 包括 `gitlab.mr.max_related`、`gitlab.force_push*`、`gitlab.exclude.*`、`gitlab.read_mr_out_of_scope`、`gitlab.comment_prefix`、`gitlab.comment_suffix`、`gitlab.mr.triggers`、`gitlab.issue.triggers`、`gitlab.mr.comments`、`gitlab.issue.comments`、`gitlab.comment_any`、`gitlab.label_any`。
 - 直接改的放寬變更，稽核記 `loosening: true`。放寬的條件同 CLI 的 `--yes`。
 
 `[agents]`、`[environments]` 不在級別表，由 Agent、Environment 的 op 修改，規則相同。
@@ -368,7 +368,9 @@ stateDiagram-v2
 | 用 `@` 直接指揮所有 Agent、Agent 之間接力 | [對話大廳](lobby.md) |
 | 定期排程、Agent 自己的稍後喚醒、盯 MR | [排程](schedules.md) |
 | 自訂 Agent 的工作流程：接續、迴圈、委員會、分頭進行、由你確認 | [流程](flows.md) |
-| Agent 先做、之後請你追認的決定 | [待確認](confirmations.md) |
+| 等你的事：提問、通知、審核、追認 | [待辦](inbox.md) |
+| Agent 的留言、label 與 reviewer 在送出前給你審核 | [送出前的審核](reviews.md) |
+| Agent 先做、之後請你追認的決定 | [追認](confirmations.md) |
 | Agent 的檢討：提出、核准與移除 | [自我改善](../improve.md) |
 | 前端 API、core 與 titania 的控制通道 | [API](api.md) |
 
@@ -393,7 +395,7 @@ stateDiagram-v2
 | 查看任務詳情、任務回合的狀態 | `tasks.detail`、`auto.status` |
 | 查看稽核摘要與紀錄、主機稽核篩選 | `audit.summary`、`audit.records`、`audit.host` |
 | 查看通知 | `notices.list` |
-| 查看待處理、log、學習模式狀態與學到的套件 | `pending.list`、`logs.get`、`learn.status`、`learn.review` |
+| 查看待辦的提醒、log、學習模式狀態與學到的套件 | `pending.list`、`logs.get`、`learn.status`、`learn.review` |
 | 查看 Agent 的設定與用量、Environment、mirror | `agents.get`、`environments.list`、`mirrors.list` |
 | 刪除沒有使用的 mirror | `mirrors.delete` |
 | 查看使用者層級的 Claude 設定、轉送與 listen 的 port | `claude.get`、`forward.list`、`forward.ports` |
@@ -407,7 +409,8 @@ stateDiagram-v2
 | 查看排程；新增、修改；啟用、暫停、立即執行、刪除 | `schedules.list`、`schedules.save`、`schedules.act` |
 | 查看流程與執行；新增、修改、刪除、執行；同意、退回、再試、跳步、停止、繼續、修改這次的流程；版本與還原 | `flows.list`、`flows.get`、`flows.run`、`flows.versions`、`flows.save`、`flows.restore`、`flows.remove`、`flows.start`、`flows.act` |
 | 查看大廳的話題；`@` Agent；再試一次、繼續接力 | `lobby.list`、`lobby.send`、`lobby.act` |
-| 查看待確認；同意、之後再說、移回；改成… | `confirmations.list`、`confirmations.act`、`confirmations.change` |
+| 查看 Agent 等你審核的留言與變更；採用、修改、略過；送出 | `reviews.list`、`reviews.decide`、`reviews.submit` |
+| 查看追認；同意、之後再說、移回；修改 | `confirmations.list`、`confirmations.act`、`confirmations.change` |
 | 回答 Agent 的權限詢問 | `chats.permit` |
 | 查看範圍內的 MR、Issue、我的 GitLab、追蹤 | `gitlab.list`、`gitlab.item`、`gitlab.milestones`、`gitlab.mine`、`gitlab.watch_list` |
 | 以 bot 身分更新 MR、Issue 與留言，含 approve 與 merge | `gitlab.update` |
@@ -437,7 +440,7 @@ stateDiagram-v2
 | 學習模式的開始、結束、加入勾選的套件 | `learn.start`、`learn.stop`、`learn.apply` |
 | titania 自動送出：登入失敗、CSP 回報、登入、登出、查看、未送出的事件數 | `login.failed`、`csp.report`、`session.login`、`session.logout`、`web.view`、`web.suppressed` |
 
-- 放寬的操作：重新開啟任務、讓 Agent 修改、加入 SSH 登入、修改它的主機、帳號或 key、新增給 agent 的 secret、新增 MCP Server、讓 Agent 使用 MCP Server、開始轉送、開始學習模式、解除誘餌檔的鎖、開始對話、送出下一句、接手瀏覽器、新增與修改排程、啟用與立即執行排程、新增、修改與還原流程、執行流程與接續執行、送出待確認的修改、允許權限詢問、新增可指揮的 Agent、恢復暫停的網域、重新打開 Agent 關掉的內建 tool、調高 Agent 等待中的核准上限、GitLab 的 approve、merge、設為機密、新增私有 registry、把 `public` 排到私有 registry 之前、套用設定遷移、開啟 `auto_restart`。
+- 放寬的操作：重新開啟任務、讓 Agent 修改、加入 SSH 登入、修改它的主機、帳號或 key、新增給 agent 的 secret、新增 MCP Server、讓 Agent 使用 MCP Server、開始轉送、開始學習模式、解除誘餌檔的鎖、開始對話、送出下一句、接手瀏覽器、新增與修改排程、啟用與立即執行排程、新增、修改與還原流程、執行流程與接續執行、送出追認的修改、送出審核過的留言與變更、允許權限詢問、新增可指揮的 Agent、恢復暫停的網域、重新打開 Agent 關掉的內建 tool、調高 Agent 等待中的核准上限、GitLab 的 approve、merge、設為機密、新增私有 registry、把 `public` 排到私有 registry 之前、套用設定遷移、開啟 `auto_restart`。
 - 放寬的 Environment 修改，稽核記 `loosening: true`。
 - 沒有套用提案的 op。
 - 只在 CLI 的操作：加入時匯入既有的 SSH 私鑰、讓一把 key 登入多台主機、停止整套服務、沒有設定要套用時的重啟、套用提案、刪除秘密、WebUI 與 db 的密碼、WebUI 的自備憑證 `uran web cert`、唯讀的鍵、從主機上的路徑加入 skill、rule、plugin 等、終端機…
@@ -520,7 +523,7 @@ stateDiagram-v2
     - `uran web cert` 複製，私鑰 0600，各 64 KiB 以內
     - 有時優先於本機 CA 的憑證
     - 效期與更新由使用者管理
-    - 已過期的 `uran web cert` 拒絕；剩不到 30 天時警告，待處理也列出
+    - 已過期的 `uran web cert` 拒絕；剩不到 30 天時警告，待辦也列出
     - 讀不出到期日時照常存入，但不提醒
 - **session**：titania 記憶體
     - 不落地

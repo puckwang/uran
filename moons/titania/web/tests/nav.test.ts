@@ -24,7 +24,7 @@ describe("左側導覽的對話清單", () => {
     const late = [{ id: "x", state: "idle" }, { id: "m", state: "closed" }, { id: "t", parent: "m", state: "waiting" }];
     expect(ids(navChats(late))).toEqual([["m", "m>1:t", "x"], []]);
   });
-  it("主對話的待確認含沒列出的 Thread，列出的各標各的", () => {
+  it("主對話的待追認含沒列出的 Thread，列出的各標各的", () => {
     const n = { own: new Map([["m", 1], ["t", 2], ["u", 4]]), all: new Map([["m", 7], ["t", 2], ["u", 4]]) };
     const row = (id: string) => ({ chat: { id } });
     expect([[], [row("t")], [row("t"), row("u")]].map((l) => hiddenConfirms("m", l, n))).toEqual([7, 5, 1]);

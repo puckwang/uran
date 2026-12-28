@@ -32,7 +32,7 @@ describe("parseLayout", () => {
   it("範圍只收三種", () => {
     expect(parseLayout('{"range":"7d"}').range).toBe("7d");
     for (const r of ["7D", "30d", 1, null]) expect(parseLayout(JSON.stringify({ range: r })).range).toBe("1h");
-    // 舊版的待處理 widget 與略過的項目丟掉 (待處理移到頂列的鈴鐺)
+    // 舊版的待辦 widget 與略過的項目丟掉 (待辦移到頂列的鈴鐺)
     const old = parseLayout(JSON.stringify({ items: [{ id: "alerts", size: 4 }], dismissed: { a: 1 } }));
     expect(ids(old)).not.toContain("alerts");
     expect(old).not.toHaveProperty("dismissed");

@@ -88,7 +88,7 @@ added schedule 3; next: 2026-12-23 09:00
 
 ## `uran confirmations`
 
-Agent 先做、等你追認的[待確認](../web/confirmations.md)。與 `uran confirm` (套用 WebUI 提出的設定) 無關。
+Agent 先做、等你追認的[追認](../web/confirmations.md)。與 `uran confirm` (套用 WebUI 提出的設定) 無關。
 
 ```console
 $ uran confirmations list
@@ -167,7 +167,7 @@ agent 以 MCP 協調，沒有對應的 CLI，見 [MCP tool](../mcp-tools.md#協�
 | `gitlab <操作>` | 權限為「詢問」的 GitLab 操作 (`push`、`comment`、`create_mr`、`issue_update`、`mr_update` 等)，綁定 agent、任務與參數；agent 帶 `approval_id` 重試 |
 | `auto untrusted` | 舊版 Auto 留下的不受信任任務核准 (已核准的仍可用來開始) |
 | `reply` | `propose_reply`：核准後 daemon 以 bot 身分發出，agent 不重試 |
-| | CLI 核准發出原文；要先預覽、編輯請用 WebUI 的核准頁 |
+| | CLI 核准發出原文；要先預覽、編輯請用 WebUI 的待辦 |
 | | 摘要只有第一行，整則在 WebUI 看 |
 
 - **流程**：agent 呼叫 → 等你執行 `uran approval approve <id>` (或 WebUI) → miranda 自動帶 `approval_id` 重試，agent 拿到結果

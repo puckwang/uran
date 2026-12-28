@@ -475,14 +475,14 @@ function GroupCheck({ label, on, of, disabled, onChange }: { label: string; on: 
 }
 
 const APPROVES_HELP = "勾選的請求由主對話代你決定，沒勾的由你決定。\n一個 push 有好幾個原因時，每個都要勾。內容不完整，或 Thread 處理過不受信任的任務時，一律由你決定。\n權限詢問每次只允許那一次；勾 Bash 也能改到 Claude 設定。\nThread 常停下來問時，把「每小時喚醒」調高。";
-const CONDITION_HELP = "0 秒為立即生效，不能取消；其他在生效前可以到核准頁取消。\n主對話決定中的請求先不列給你，2 分鐘內沒有決定才列出。\nThread 也能代核准：Thread 可以決定它自己開的 Thread，範圍與條件取每一層最嚴的。\n以最上層主對話的 Agent 的設定為準。";
+const CONDITION_HELP = "0 秒為立即生效，不能取消；其他在生效前可以到待辦頁取消。\n主對話決定中的請求先不列給你，2 分鐘內沒有決定才列出。\nThread 也能代核准：Thread 可以決定它自己開的 Thread，範圍與條件取每一層最嚴的。\n以最上層主對話的 Agent 的設定為準。";
 const LIMITS_HELP = "整棵樹：主對話之下所有層合計。其他三項每段對話各自計算。\n調低只擋新的 Thread，不影響進行中的。以最上層主對話的 Agent 的設定為準。";
 const HANDOFF_HELP = "這個 Agent 可以把自己資料夾的檔案複製給勾選的 Agent，不再問你。對方只能讀，7 天後刪除。\n檔案可能夾帶誘導 Agent 的文字，只勾需要的對象。\n含秘密或 Claude 設定的檔案不能交接；處理過不受信任任務的對話也不能。下一個 session 生效。";
 const MCP_HELP = "勾選的 Agent 才能用這個 Server 的 tool，下一個回合生效。詢問與否依 Permission mode。\n勾選不是隔離：沒勾的 Agent 仍連得到它的網域。";
 const PEERS_HELP = "同一段主對話下的 Thread 可以直接傳訊息，閒置的會被叫醒。\n處理過不受信任任務的 Thread 不能傳也不能收。";
 
 const RETRO_HELP = "回合中失敗多次、被拒絕或用了很多 token 時，請 Agent 寫下之後怎麼避免，在對話中請你核准。預設開啟。\n每回合最多問一次，會多用一點 token。關閉後，已核准的仍會讀到。";
-const CONFIRM_LATER_HELP = "Agent 遇到之後改得回來的決定，先做並記一筆，你再到頂列的「待確認」回答。";
+const CONFIRM_LATER_HELP = "Agent 遇到之後改得回來的決定，先做並記一筆，你再到頂列的「待追認」回答。";
 
 /** Agent 的設定：基本資料、模式、執行、Context、Tool 五個區塊共用一張表單，由底部的「儲存 Agent 設定」送出 (換區塊不會丟掉修改)。
  * 開指揮、開任務佇列、擴大指揮範圍等放寬先確認 */
@@ -644,7 +644,7 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved, onRe
           <SelectField name="subagent_model" label="Subagent 模型" value={subagentModel} options={withCurrent([{ value: "", label: "預設" }, ...SUBAGENT_MODELS.map((m) => ({ value: m, label: m }))], subagentModel)} onChange={set("subagent_model")} help="Agent 開的 subagent 用的模型。讀大量程式時，用 sonnet 或 haiku 可省大半用量。" />
           <SelectField name="pending_approvals" label={agentFieldLabel("pending_approvals")} value={f.pending_approvals} options={withCurrent(PENDING_APPROVALS_OPTIONS, f.pending_approvals)} onChange={set("pending_approvals")} help="這個 Agent 的所有對話與 Thread 合計，最多幾筆等你核准。到上限時，新的請求會被拒絕。" />
           <SelectField name="pending_per_action" label={agentFieldLabel("pending_per_action")} value={f.pending_per_action} options={withCurrent(PENDING_PER_ACTION_OPTIONS, f.pending_per_action)} onChange={set("pending_per_action")} help={"同一種操作最多幾筆等你核准，例如留言、回覆、提問。\npush、接任務與套件只算在「等待核准上限」。"} />
-          <SelectField name="notify" label={agentFieldLabel("notify")} value={f.notify} options={NOTIFY_OPTIONS} onChange={set("notify")} help={"Agent 每小時最多發 10 則。\n要在「設定 → 一般」開啟 Agent 通知才會跳出來；沒開時只列在鈴鐺與核准頁。"} />
+          <SelectField name="notify" label={agentFieldLabel("notify")} value={f.notify} options={NOTIFY_OPTIONS} onChange={set("notify")} help={"Agent 每小時最多發 10 則。\n要在「設定 → 一般」開啟 Agent 通知才會跳出來；沒開時只列在待辦。"} />
           <Field label={agentFieldLabel("confirm_later")} help={CONFIRM_LATER_HELP} htmlFor="ag-confirm-later">
             <Switch label={agentFieldLabel("confirm_later")} checked={f.confirm_later} onChange={set("confirm_later")} />
           </Field>

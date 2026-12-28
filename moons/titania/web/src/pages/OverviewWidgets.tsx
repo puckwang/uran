@@ -105,7 +105,7 @@ export interface Shared {
   action: ReturnType<typeof useAction>;
   /** 開側邊欄；`from` 為點擊的元素 (在側邊欄內時疊上去可返回；在 widget 內時記下來源 widget 的名稱) */
   open: (t: BladeTarget, from?: EventTarget | null) => void;
-  /** 讀取失敗的資料 (說明，例如「待處理」)；沒有時為空 */
+  /** 讀取失敗的資料 (說明，例如「待辦」)；沒有時為空 */
   errors: string[];
 }
 
@@ -606,7 +606,7 @@ function ApprovalRows({ rows, s, now, more }: { rows: readonly ApprovalView[]; s
   );
 }
 
-/** 待核准的一列開到哪裡：任務面板；不屬於任務的 (主對話的 push 等) 到核准頁 */
+/** 待核准的一列開到哪裡：任務面板；不屬於任務的 (主對話的 push 等) 到待辦頁 */
 export function approvalRowLink(taskId: number): Route {
   const task = approvalTask(taskId);
   return task === null ? { page: "approvals", filter: APPROVAL_QUERY } : { page: "overview", task };

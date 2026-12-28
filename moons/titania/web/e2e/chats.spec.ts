@@ -217,7 +217,7 @@ test("對話：新對話 → 即時輸出 → 允許權限詢問 → 回合結�
   // 封存與取消封存收在「⋯」選單 (停止留在外面)
   await expect(main.getByRole("button", { name: "封存", exact: true })).toHaveCount(0);
   await main.getByRole("button", { name: "對話操作" }).click();
-  await page.getByRole("menuitem", { name: "封存…" }).click();
+  await page.getByRole("menuitem", { name: "封存", exact: true }).click();
   await page.getByRole("dialog", { name: "封存對話" }).getByRole("button", { name: "封存" }).click();
   // 封存後輸入框的位置改為取消封存
   await expect(box).toHaveCount(0);
@@ -239,11 +239,11 @@ test("對話：新對話 → 即時輸出 → 允許權限詢問 → 回合結�
   await expect(nav.locator(".navc-row")).toHaveCount(1);
   await page.goto(url);
   await main.getByRole("button", { name: "對話操作" }).click();
-  await expect(page.getByRole("menuitem", { name: "封存…" })).toHaveCount(0);
+  await expect(page.getByRole("menuitem", { name: "封存", exact: true })).toHaveCount(0);
   await page.getByRole("menuitem", { name: "取消封存" }).click();
   await expect(box).toBeEnabled();
   await main.getByRole("button", { name: "對話操作" }).click();
-  await expect(page.getByRole("menuitem", { name: "封存…" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "封存", exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
   await done();
 });
@@ -477,14 +477,14 @@ test("主對話：Thread 縮排在底下、右側面板依狀態分組、Thread 
   const activeN = Number((await board.locator(".co-group-h").first().locator(".co-n").textContent()) ?? "0");
   await changelog.hover();
   await changelog.getByRole("button", { name: /^Thread 操作/ }).click();
-  await page.getByRole("menuitem", { name: "封存…" }).click();
+  await page.getByRole("menuitem", { name: "封存", exact: true }).click();
   await page.getByRole("dialog", { name: "封存 Thread" }).getByRole("button", { name: "封存" }).click();
   await expect(board.locator(".co-group-h").first().locator(".co-n")).toHaveText(String(activeN - 1));
   // 執行中的 Thread 不能封存
   const running = board.locator(".co-li", { hasText: "修登入 30 分鐘就逾時" });
   await running.hover();
   await running.getByRole("button", { name: /^Thread 操作/ }).click();
-  await expect(page.getByRole("menuitem", { name: "封存…" })).toHaveCount(0);
+  await expect(page.getByRole("menuitem", { name: "封存", exact: true })).toHaveCount(0);
   await page.keyboard.press("Escape");
   // 收起面板：按鈕上的點表示有 Thread 等你處理；重新整理後仍收起
   await board.getByRole("button", { name: "收起 Thread 面板" }).click();
@@ -505,7 +505,7 @@ test("主對話：Thread 縮排在底下、右側面板依狀態分組、Thread 
   await check();
 });
 
-test("對話頁按頂列的核准：開在右分割，再按一次關閉；不離開對話", async ({ page, request }) => {
+test("對話頁按頂列的待辦：開在右分割，再按一次關閉；不離開對話", async ({ page, request }) => {
   await page.setViewportSize({ width: 1400, height: 900 });
   const check = await guard(page);
   await request.get("/__e2e/coordinator");
@@ -514,25 +514,24 @@ test("對話頁按頂列的核准：開在右分割，再按一次關閉；不�
   await login(page);
   const main = "00000000-0000-4000-8000-000000000001";
   await page.goto(`/#/chats/${main}`);
-  const btn = page.getByRole("banner").getByRole("link", { name: /^待核准/ });
+  const btn = page.getByRole("banner").getByRole("link", { name: /^待辦/ });
   await expect(btn).toHaveAttribute("href", `#/chats/${main}?side=approvals`);
-  // 有待核准：頂列按鈕醒目；這段對話的 Agent 的待核准列在輸入框上方，連到同一個右分割
+  // 有要審核的：頂列按鈕醒目；這段對話的 Agent 的核准卡片在對話最後，直接處理
   await expect(btn).toHaveClass(/\bhot\b/);
   const bar = page.locator(".ch-appr");
   await expect(bar).toContainText("1 筆等你核准");
-  await expect(bar).toContainText("改 CI 的 push");
-  await expect(bar.getByRole("link", { name: "檢視並核准" })).toHaveAttribute("href", `#/chats/${main}?side=approvals`);
+  await expect(bar.getByRole("article", { name: "改 CI 的 push" }).getByRole("button", { name: "拒絕" })).toBeVisible();
   await btn.click();
   await expect(page).toHaveURL(new RegExp(`#/chats/${main}\\?side=approvals$`));
-  const side = page.getByRole("region", { name: "核准" });
+  const side = page.getByRole("region", { name: "待辦" });
   await expect(side).toBeVisible();
-  await expect(side.getByRole("heading", { name: "核准" })).toBeVisible();
+  await expect(side.getByRole("heading", { name: "待辦" })).toBeVisible();
   await expect(page.getByRole("region", { name: "對話" })).toBeVisible();
   await page.screenshot({ path: "/tmp/side-approvals.png" });
   await expect(btn).toHaveAttribute("href", `#/chats/${main}`);
   await btn.click();
   await expect(side).toHaveCount(0);
-  // 其他頁面仍是核准頁
+  // 其他頁面仍是待辦頁
   await page.goto("/#/tasks");
   await expect(btn).toHaveAttribute("href", "#/approvals");
   await check();
@@ -728,14 +727,14 @@ test("核准頁：一次核准這一頁的，高風險的不包含；取消不�
     if (r.method() === "POST" && r.url().includes("/api/approvals/")) sent.push(new URL(r.url()).pathname);
   });
   await expect(page.locator(".ap-batch").getByRole("button", { name: "說明" })).toHaveAttribute("data-tip", /^不含高風險、回覆、要先看全文的/);
-  await page.getByRole("button", { name: /^核准這 \d+ 筆…$/ }).click();
+  await page.getByRole("button", { name: /^核准這 \d+ 筆$/ }).click();
   const box = page.getByRole("dialog", { name: "一次核准多筆" });
   await expect(box).toContainText("#102");
   // 不受信任來源的內容 (5)、改 CI 的 push (3) 是高風險，不在清單
   await expect(box).not.toContainText(/#[35] /);
   await page.keyboard.press("Escape");
   expect(sent).toEqual([]);
-  await page.getByRole("button", { name: /^核准這 \d+ 筆…$/ }).click();
+  await page.getByRole("button", { name: /^核准這 \d+ 筆$/ }).click();
   await box.getByRole("button", { name: /^核准 \d+ 筆$/ }).click();
   await expect(page.getByText(/^已核准 \d+ 筆$/).first()).toBeVisible();
   expect(sent.sort()).toEqual([100, 101, 102].map((n) => `/api/approvals/${n}/approve`));

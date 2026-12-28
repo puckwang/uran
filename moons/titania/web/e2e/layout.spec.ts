@@ -42,29 +42,30 @@ test.afterEach(async ({ request }) => {
   await request.get("/__e2e/reset");
 });
 
-test("頂列的狀態：寬螢幕五個連結 (待核准醒目)，窄螢幕併成一顆按鈕，點了展開選單", async ({ page }) => {
+test("頂列的狀態：寬螢幕四個連結，窄螢幕併成一顆按鈕，點了展開選單；待辦另外一顆，有要審核的時醒目", async ({ page }) => {
   const done = await guard(page);
   await page.setViewportSize({ width: 1400, height: 800 });
   await login(page);
   const banner = page.getByRole("banner");
   const links = banner.getByRole("list", { name: "狀態" }).getByRole("link");
-  await expect(links).toHaveCount(5);
-  await expect(links.nth(2)).toHaveClass(/\bhot\b/);
-  await expect(links.nth(0)).not.toHaveClass(/\bhot\b/);
+  await expect(links).toHaveCount(4);
+  const inbox = banner.getByRole("link", { name: /^待辦/ });
+  await expect(inbox).toHaveClass(/\bhot\b/);
   // 深色主題也用同一組頂列顏色
   await page.emulateMedia({ colorScheme: "dark" });
-  await expect(links.nth(2)).toHaveCSS("color", "rgb(255, 214, 102)");
-  await links.nth(3).click();
+  await expect(inbox).toHaveCSS("color", "rgb(255, 214, 102)");
+  await links.nth(2).click();
   await expect(page).toHaveURL(/#\/tasks\?status=all$/);
   await page.setViewportSize({ width: 600, height: 800 });
   await expect(banner.getByRole("list", { name: "狀態" })).toHaveCount(0);
-  const btn = banner.getByRole("button", { name: /^狀態：處理中 \d+，待核准 \d+$/ });
+  const btn = banner.getByRole("button", { name: /^狀態：處理中 \d+/ });
   await expect(btn).toBeVisible();
   await btn.click();
   const menu = page.getByRole("menu", { name: /^狀態：/ });
-  await expect(menu.getByRole("menuitem")).toHaveCount(5);
+  await expect(menu.getByRole("menuitem")).toHaveCount(4);
   await expect(menu.getByRole("menuitem").first()).toBeFocused();
-  await menu.getByRole("menuitem", { name: /^待核准/ }).click();
+  await page.keyboard.press("Escape");
+  await inbox.click();
   await expect(page).toHaveURL(/#\/approvals$/);
   await done();
 });
@@ -79,13 +80,13 @@ test("導覽：上面為總覽、全部對話、任務、流程、排程、GitLa
   await expect(nav.getByText(/格詢問|等你/)).toHaveCount(0);
   await expect(nav.getByRole("link", { name: "Agent" })).toHaveCount(0);
   await expect(nav.getByRole("link", { name: "設定" })).toHaveCount(0);
-  // 新增對話在左側導覽 (全部對話上方)；頁首：狀態 (待核准取代原本的核准按鈕)、配額 (兩個圓餅，各自一顆按鈕)、通知、主題、使用者選單
+  // 新增對話在左側導覽 (全部對話上方)；頁首：狀態、待辦、配額 (兩個圓餅，各自一顆按鈕)、主題、使用者選單
   await expect(nav.getByRole("link", { name: "新增對話" })).toHaveAttribute("href", "#/chats/new");
   const banner = page.getByRole("banner");
   await expect(banner.getByRole("link", { name: "新增對話" })).toHaveCount(0);
   await expect(banner.locator(".hdr-quota .donut")).toHaveCount(2);
   await expect(banner.locator(".hdr-quota.hdr-btn")).toHaveCount(2);
-  await expect(banner.getByRole("link", { name: /^待核准/ })).toHaveAttribute("href", "#/approvals");
+  await expect(banner.getByRole("link", { name: /^待辦/ })).toHaveAttribute("href", "#/approvals");
   // 狀態在配額之前
   const st = (await banner.getByRole("list", { name: "狀態" }).boundingBox())!;
   expect(st.x + st.width).toBeLessThanOrEqual((await banner.locator(".hdr-quota").first().boundingBox())!.x);
@@ -468,14 +469,13 @@ test("回覆審查：編輯後的內容像金鑰時先詢問，取消保留修�
   expect(await page.request.get("/__e2e/decided").then((r) => r.json())).toEqual([{ id: 30, verb: "approve", text: "格式：\n\nglpat-example" }]);
 });
 
-test("draft note 的來源：別的或已結束任務的標示、只送出本任務的、全部送出時列出可能過時的；鈴鐺提醒待送出", async ({ page }) => {
+test("draft note 的來源：別的或已結束任務的標示、只送出本任務的、全部送出時列出可能過時的；待辦提醒待送出", async ({ page }) => {
   const done = await guard(page);
   await login(page);
   await page.request.get("/__e2e/drafts?pending=1");
   await page.goto("/#/");
-  const bell = page.getByRole("banner").getByRole("button", { name: /^待處理/ });
-  await bell.click();
-  const row = page.getByRole("region", { name: "待處理" }).locator("li", { hasText: "MR 上有 2 則 bot 的 draft note 待送出" });
+  await page.goto("/#/approvals");
+  const row = page.getByRole("region", { name: "審核", exact: true }).locator("li", { hasText: "MR 上有 2 則 bot 的 draft note 待送出" });
   await row.getByRole("link", { name: "查看" }).click();
   await expect(page).toHaveURL(/#\/tasks\?id=12$/);
   const section = page.getByRole("region", { name: "Bot 的 draft note" });
@@ -745,7 +745,7 @@ test("核准：在對話的右分割依清單的寬度排，標題與內容用�
   await page.route("**/api/stream", (r) => r.fulfill({ contentType: "text/event-stream", body: "" }));
   await page.setViewportSize({ width: 1280, height: 800 });
   await login(page);
-  const card = page.locator("article.ap-card");
+  const card = page.locator(".ap-list article.ap-card");
   const layout = () =>
     card.evaluate((el) => {
       const box = (q: string) => el.querySelector(q)!.getBoundingClientRect();

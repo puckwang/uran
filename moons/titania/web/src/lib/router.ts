@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import type { ClaudeUserFile } from "../api/types";
 import { CHAT_ID_RE } from "./chat";
 import { HERE_REF, HOST_RE } from "./hostScope";
+import { DEFAULT_SHOW, parseShow } from "./inbox";
 import { holdLeave, takeDiscarded } from "./unsaved";
 import { gitlabQuery, gitlabSearch, type GitLabQuery } from "./gitlab";
 
@@ -80,26 +81,29 @@ export const AGENT_SECTIONS: readonly AgentSection[] = ["basic", "modes", "run",
 export type EnvSection = "domains" | "packages" | "container" | "secrets" | "mcp" | "ssh" | "components" | "claude";
 export const ENV_SECTIONS: readonly EnvSection[] = ["domains", "packages", "container", "secrets", "mcp", "ssh", "components", "claude"];
 
-/** 核准頁的篩選 (寫進網址，重新整理或分享連結後還在) */
+/** 待辦頁顯示的類別與核准的篩選 (寫進網址，重新整理或分享連結後還在) */
 export interface ApprovalQuery {
+  /** 還沒處理的，或已處理的核准 */
   status: "pending" | "done";
+  /** 顯示哪幾類 (lib/inbox 的 parseShow；空字串為全部) */
+  show: string;
   /** 動作名稱 (空字串為全部) */
   kind: string;
   /** Agent (空字串為全部) */
   agent: string;
   q: string;
 }
-export const APPROVAL_QUERY: ApprovalQuery = { status: "pending", kind: "", agent: "", q: "" };
+export const APPROVAL_QUERY: ApprovalQuery = { status: "pending", show: DEFAULT_SHOW, kind: "", agent: "", q: "" };
 /** 動作名稱：可見的 ASCII 與空白 (core 的固定名稱，例如 `push ci`) */
 const KIND_RE = /^[\x20-\x7e]{1,64}$/;
 
-/** `?status=&kind=&agent=&q=`：只認這四個鍵、各一次；任何一個不合格就整個忽略 (用預設值) */
+/** `?status=&show=&kind=&agent=&q=`：只認這五個鍵、各一次；任何一個不合格就整個忽略 (用預設值) */
 export function approvalQuery(search: string): ApprovalQuery {
   const out = { ...APPROVAL_QUERY };
   if (search === "") return out;
   const seen = new Set<string>();
   for (const part of search.split("&")) {
-    const m = /^(status|kind|agent|q)=([^&=]*)$/.exec(part);
+    const m = /^(status|show|kind|agent|q)=([^&=]*)$/.exec(part);
     if (!m || seen.has(m[1]!)) return { ...APPROVAL_QUERY };
     seen.add(m[1]!);
     let v: string;
@@ -109,9 +113,9 @@ export function approvalQuery(search: string): ApprovalQuery {
       return { ...APPROVAL_QUERY };
     }
     const ok =
-      m[1] === "status" ? v === "pending" || v === "done" : m[1] === "kind" ? KIND_RE.test(v) : m[1] === "agent" ? NAME_RE.test(v) : v !== "" && Array.from(v).length <= MAX_Q;
+      m[1] === "status" ? v === "pending" || v === "done" : m[1] === "show" ? v === "all" || (v !== "" && parseShow(v) === v) : m[1] === "kind" ? KIND_RE.test(v) : m[1] === "agent" ? NAME_RE.test(v) : v !== "" && Array.from(v).length <= MAX_Q;
     if (!ok) return { ...APPROVAL_QUERY };
-    (out as Record<string, string>)[m[1]!] = v;
+    (out as Record<string, string>)[m[1]!] = m[1] === "show" && v === "all" ? "" : v;
   }
   return out;
 }
@@ -120,6 +124,7 @@ function approvalSearch(f: ApprovalQuery | undefined): string {
   if (!f) return "";
   const parts: string[] = [];
   if (f.status !== "pending") parts.push(`status=${f.status}`);
+  if (f.show !== DEFAULT_SHOW) parts.push(`show=${f.show === "" ? "all" : encodeURIComponent(f.show)}`);
   if (f.kind !== "") parts.push(`kind=${encodeURIComponent(f.kind)}`);
   if (f.agent !== "") parts.push(`agent=${encodeURIComponent(f.agent)}`);
   if (f.q !== "") parts.push(`q=${encodeURIComponent(f.q)}`);

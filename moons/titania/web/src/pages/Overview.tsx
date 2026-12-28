@@ -344,7 +344,7 @@ function HalfToggle({ half, onToggle, onBack }: { half: boolean; onToggle: () =>
 /** 連結的頁名 (`href` 可帶主機) (側邊欄的「開啟 X 頁」) */
 function pageName(href: string): string {
   const p = href.replace(/^#\/(h\/[^/]+\/)?/, "").split(/[/?]/)[0] ?? "";
-  const names: Record<string, string> = { gitlab: " GitLab ", tasks: "任務", agents: " Agent ", system: "系統", audit: "稽核紀錄", environments: "環境", auto: " Auto ", approvals: "核准", settings: "設定" };
+  const names: Record<string, string> = { gitlab: " GitLab ", tasks: "任務", agents: " Agent ", system: "系統", audit: "稽核紀錄", environments: "環境", auto: " Auto ", approvals: "待辦", settings: "設定" };
   return names[p] ?? "";
 }
 
@@ -537,7 +537,7 @@ export function Overview({ task = null, taskHost = null }: { task?: number | nul
             <span className="sp" />
             <Btn
               onClick={() => {
-                // 版面、時間範圍、設定、卡片寬度回到預設；略過 24 小時的待處理保留
+                // 版面、時間範圍、設定、卡片寬度回到預設；略過 24 小時的待辦保留
                 setLayout(defaultLayout());
                 setCardMin(CARD_DEFAULT);
                 setDoneMin(DONE_DEFAULT);

@@ -6,7 +6,7 @@ import { alertKey, allAlerts, canSkip, DISMISS_MS, isDismissed, parseDismissed, 
 const base = (over: Partial<AlertSource> = {}): AlertSource => ({ pending: [], outdated: 0, quota: null, ...over });
 const now = Date.parse("2026-12-08T03:00:00Z");
 
-describe("待處理 (鈴鐺)", () => {
+describe("待辦", () => {
   it("誘餌列出被停的 Agent；容器待重建；配額 80% 以上；image 過舊的 key 只用種類", () => {
     const a = allAlerts(
       base({
@@ -40,7 +40,7 @@ describe("待處理 (鈴鐺)", () => {
 
   it("agent 的提問：連到最早的提問所屬的任務；沒有或不合法的任務 id 時到任務清單", () => {
     const [a] = allAlerts(base({ pending: [{ kind: "questions", count: 2, at_ms: 7, task_id: 41 }] }), now);
-    expect(a).toEqual({ key: "questions:2:41:7", tone: "warn", at: new Date(7), text: "Agent 有 2 個提問等待回答", go: { label: "回答", to: "#/tasks?id=41" } });
+    expect(a).toEqual({ key: "questions:2:41:7", tone: "warn", at: new Date(7), text: "Agent 有 2 個提問等待回答", go: { label: "回答", to: "#/tasks?id=41" }, kind: "ask" });
     expect(pendingText({ kind: "questions", count: 1, task_id: 3 })).toEqual({ text: "Agent 有 1 個提問等待回答", to: "#/tasks?id=3" });
     for (const bad of [undefined, 0, -1, 1.5, Number.NaN, 2 ** 60, "5" as unknown as number]) {
       expect(pendingText({ kind: "questions", count: 1, task_id: bad }).to).toBe("#/tasks");
@@ -50,7 +50,7 @@ describe("待處理 (鈴鐺)", () => {
 
   it("MR 上待送出的 draft note：連到最早的 draft 所屬的任務 (可略過)；沒有任務 id 時到任務清單", () => {
     const [a] = allAlerts(base({ pending: [{ kind: "drafts", count: 3, at_ms: 5, task_id: 12 }] }), now);
-    expect(a).toEqual({ key: "drafts:3:12:5", tone: "warn", at: new Date(5), text: "MR 上有 3 則 bot 的 draft note 待送出", go: { label: "查看", to: "#/tasks?id=12" } });
+    expect(a).toEqual({ key: "drafts:3:12:5", tone: "warn", at: new Date(5), text: "MR 上有 3 則 bot 的 draft note 待送出", go: { label: "查看", to: "#/tasks?id=12" }, kind: "review" });
     expect(pendingText({ kind: "drafts", count: 1 }).to).toBe("#/tasks");
     expect(pendingText({ kind: "drafts", count: 1, task_id: -3 }).to).toBe("#/tasks");
     expect(allAlerts(base({ pending: [{ kind: "drafts", count: 0, task_id: 1 }] }), now)).toEqual([]);
@@ -58,7 +58,7 @@ describe("待處理 (鈴鐺)", () => {
 
   it("等待回答的權限詢問：「回答」到對話頁", () => {
     const [a] = allAlerts(base({ pending: [{ kind: "chat_permit", count: 2, at_ms: 9 }] }), now);
-    expect(a).toEqual({ key: "chat_permit:2:9", tone: "warn", at: new Date(9), text: "2 個權限詢問等待回答", go: { label: "回答", to: "#/chats" }, sticky: true });
+    expect(a).toEqual({ key: "chat_permit:2:9", tone: "warn", at: new Date(9), text: "2 個權限詢問等待回答", go: { label: "回答", to: "#/chats" }, sticky: true, kind: "review" });
     // 權限詢問不能略過 (10 分鐘就逾時)
     expect(canSkip(a!)).toBe(false);
     expect(allAlerts(base({ pending: [{ kind: "chat_permit", count: 0 }] }), now)).toEqual([]);
@@ -108,7 +108,7 @@ describe("條款風險 (鈴鐺)", () => {
 });
 
 describe("設定遷移 (鈴鐺)", () => {
-  it("在待處理直接套用 (沒有連結)，不能略過；其他提醒照常可略過", () => {
+  it("在待辦直接套用 (沒有連結)，不能略過；其他提醒照常可略過", () => {
     const a = allAlerts({ pending: [{ kind: "migration", count: 1 }, { kind: "proposals", count: 1 }], outdated: 0, quota: null });
     const m = a.find((x) => x.text === "設定遷移等你套用")!;
     expect(m).toMatchObject({ tone: "warn", go: null, migrate: true, sticky: true });
@@ -145,7 +145,7 @@ describe("要注意的通知", () => {
   const p = (count: number, at_ms: number): PendingItem => ({ kind: "notices", count, at_ms });
   it("列在鈴鐺並連到核准頁；舊的過期、數量變少時不算新的一項", () => {
     const [a] = allAlerts({ pending: [p(2, 1000)], outdated: 0, quota: null });
-    expect(a).toMatchObject({ key: "notices:1000", tone: "warn", text: "2 則通知要注意 (push 含秘密、Agent 改了自己的設定等)", go: { label: "查看", to: "#/approvals" } });
+    expect(a).toMatchObject({ key: "notices:1000", tone: "warn", text: "2 則通知要注意 (push 含秘密、Agent 改了自己的設定等)", go: { label: "查看", to: "#/approvals?show=notice" } });
     expect(alertKey(p(1, 1000))).toBe(alertKey(p(2, 1000)));
     expect(alertKey(p(2, 2000))).not.toBe(alertKey(p(2, 1000)));
   });

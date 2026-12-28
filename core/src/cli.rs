@@ -142,7 +142,7 @@ pub enum Command {
         #[command(subcommand)]
         cmd: FlowCmd,
     },
-    /// 待確認：agent 先做的決定，列出、同意、改成別的作法
+    /// 追認：agent 先做的決定，列出、同意、改成別的作法
     Confirmations {
         #[command(subcommand)]
         cmd: ConfirmCmd,

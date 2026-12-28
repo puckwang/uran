@@ -44,7 +44,7 @@ test("等待中的核准上限：提高要先確認 (取消不送出)，降低�
     await page.getByRole("option", { name: option, exact: true }).click();
   };
   // 開關有看得到的名稱
-  await expect(form.getByText("記下待確認", { exact: true })).toBeVisible();
+  await expect(form.getByText("記下待追認", { exact: true })).toBeVisible();
   const save = form.getByRole("button", { name: "儲存 Agent 設定" });
   await pick("等待核准上限", "50 筆");
   await save.click();
@@ -164,7 +164,7 @@ test("有未儲存的修改時按上一頁：取消後瀏覽紀錄不變；放�
   await expect(area).toHaveValue(old);
 });
 
-test("設定：取消待確認的變更時，其他未儲存的修改留著", async ({ page }) => {
+test("設定：取消待追認的變更時，其他未儲存的修改留著", async ({ page }) => {
   await login(page);
   await page.goto("/#/settings/general");
   const ws = page.locator(".frow", { hasText: "Workspace" });

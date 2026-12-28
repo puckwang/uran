@@ -118,7 +118,8 @@
 | `/api/flows…` | 流程，見[流程的 API](flows.md#前端-api) |
 | `/api/lobby…` | 大廳，見[大廳的 API](lobby.md#前端-api) |
 | `/api/schedules…` | 排程，見[排程的 API](schedules.md#前端-api) |
-| `/api/confirmations…` | 待確認，見[待確認的 API](confirmations.md#前端-api) |
+| `/api/confirmations…` | 追認，見[追認的 API](confirmations.md#前端-api) |
+| `/api/reviews…` | 送出前的審核，見[審核的 API](reviews.md#前端-api) |
 | `/api/gitlab/…` | GitLab 頁與總覽的 GitLab widget，見 [GitLab 頁的 API](gitlab.md#前端-api) |
 | `GET`、`POST /api/settings/upstreams` | 私有 registry：清單、新增 `{ecosystem, name, url, auth, credential?, ca?, allow_http?, public_redirect?}` |
 | `POST /api/settings/upstreams/remove`、`…/order` | 移除 `{ecosystem, name}`、順序 `{ecosystem, names}` |
@@ -157,7 +158,7 @@
 | `GET /api/audit/summary?days=` | Prospero 報表的摘要 |
 | `GET /api/audit/records?kind=&days=&q=&agent=&page=&size=` | Prospero 的逐筆紀錄 |
 | `GET /api/audit/host?days=&q=&category=&origin=&event=&page=&size=` | 主機稽核，可篩選 |
-| `GET /api/pending` | 待處理 |
+| `GET /api/pending` | 待辦的提醒 |
 | `GET /api/logs?service=&lines=` | log |
 | `GET /api/learn` | 學習模式的狀態 |
 | `POST /api/learn/start` | 開始：`{minutes}` |
@@ -245,7 +246,8 @@
     - 回傳的名稱、內容與結果遮蔽秘密
 - **大廳：`lobby.*`**：規則見[對話大廳](lobby.md#前端-api)；core 重新檢查大廳開著、Agent 存在、對話屬於這個話題
 - **內建規則：`permissions.*`**：規則同 `uran permission`；整批一起存，有一個不合格就全部不改
-- **待確認：`confirmations.*`**：規則見[待確認](confirmations.md#前端-api)；狀態、對話、能不能送回與不受信任都由 core 重新判斷，不採用 titania 的說法
+- **送出前的審核：`reviews.*`**：規則見[審核](reviews.md#前端-api)；`decide` 只記下決定，`submit` 只接受你看過的版本；內容、範圍與設定都由 core 在送出時重新檢查
+- **追認：`confirmations.*`**：規則見[追認](confirmations.md#前端-api)；狀態、對話、能不能送回與不受信任都由 core 重新判斷，不採用 titania 的說法
 - **私有 registry：`upstreams.*`**：規則與套用同 `uran package upstream`，憑證存成秘密後不回傳
 - **設定遷移：`migrations.apply`**：只套用名稱相符、等待確認的遷移，內容由 core 產生
 - **轉送：`forward.*`**：daemon 在 `127.0.0.1:<port>` 監聽

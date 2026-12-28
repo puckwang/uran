@@ -172,6 +172,8 @@ const CONFIG_DEFAULTS = {
   "gitlab.mr.max_changed_files": 200,
   "gitlab.mr.large_mr": "ask",
   "gitlab.mr.max_related": 5,
+  "gitlab.mr.comments": "ask",
+  "gitlab.issue.comments": "ask",
   "gitlab.mr.trigger_users": null,
   "gitlab.mr.trusted_users": null,
   "gitlab.issue.label": "agent::todo",
@@ -284,7 +286,7 @@ function initialRepos() {
   ];
 }
 
-/** 待確認的提案的初始值 (`/__e2e/reset` 也用) */
+/** 待追認的提案的初始值 (`/__e2e/reset` 也用) */
 function initialPending() {
   return new Map([["workspace", "/Volumes/Data/uran-workspace"]]);
 }
@@ -408,11 +410,14 @@ const state = {
   sshEdits: [],
   /** /api/schedules/save、act 收到的 body */
   scheduleCalls: [],
-  /** 待確認 (`/__e2e/confirmations` 加入) 與收到的 body */
+  /** 待追認 (`/__e2e/confirmations` 加入) 與收到的 body */
   /** 對話大廳的話題 (`/__e2e/lobby` 加入) 與收到的 body */
   lobby: [],
   lobbyCalls: [],
   confirmations: [],
+  /** 送出前的審核 (`/__e2e/reviews` 加入) 與收到的 body */
+  reviews: [],
+  reviewCalls: [],
   confirmCalls: [],
   /** 已刪除的 mirror (專案 id) */
   mirrorsGone: [],
@@ -473,7 +478,7 @@ const state = {
   /** 新增 registry 收到的 body (不含憑證的值，只記有沒有) 與移除 repo 收到的 body */
   upkeep: { added: [], removedRepos: [], applied: [] },
   repos: initialRepos(),
-  /** 等待確認的設定遷移 (/__e2e/migration?add=1 加入) */
+  /** 等待追認的設定遷移 (/__e2e/migration?add=1 加入) */
   migration: null,
   network: [
     { domain: "api.anthropic.com", include_subdomains: false },
@@ -499,10 +504,10 @@ const state = {
     { name: "web-password", set: true, updated: iso(-60) },
     { name: "db-password", set: true, updated: iso(-60) },
   ],
-  /** 設定值 (與 core 的級別表相同：唯讀與待確認的鍵另列) */
+  /** 設定值 (與 core 的級別表相同：唯讀與待追認的鍵另列) */
   config: new Map(Object.entries(CONFIG_DEFAULTS)),
   /** 有提案的鍵 */
-  /** 待確認的提案：鍵 → 提議的值 (null：恢復預設) */
+  /** 待追認的提案：鍵 → 提議的值 (null：恢復預設) */
   pending: initialPending(),
   /** 收到的 Secret 寫入 (只記名稱) */
   secretWrites: [],
@@ -1034,6 +1039,15 @@ function chatTurn(c, text) {
         ]),
         { kind: "text", text: "請在上面選一個。" },
       ]);
+      // 「還有」：Agent 先做別的，過一下又問一題
+      if (text.includes("還有")) {
+        const more = [{ question: "要壓縮嗎？", header: "壓縮", options: [{ label: "要" }, { label: "不要" }], multiSelect: false }];
+        setTimeout(() => {
+          chatPush(c, [{ kind: "tool_use", tool: "AskUserQuestion", input: JSON.stringify({ questions: more }, null, 2) }]);
+          chatEnd(c, "請在上面選一個。");
+        }, 3000);
+        return;
+      }
       chatEnd(c, "請在上面選一個。");
       return;
     }
@@ -2373,6 +2387,16 @@ async function handleApi(req, res, url) {
   }
   // 總覽的 GitLab widget (我的 GitLab、追蹤)：沒有 GitLab 連線的假資料為空清單
   if ((path === "/api/gitlab/mine" || path === "/api/gitlab/watch") && method === "GET") return send(res, 200, { items: [] });
+  // 審核時讀的前後文 (`/__e2e/reviews`)
+  if (path === "/api/gitlab/item" && method === "GET" && url.searchParams.get("project") === "7") {
+    if (url.searchParams.get("section") === "changes") {
+      const diff = "@@ -36,4 +37,6 @@ import log\n \n def load(user, token):\n     \"\"\"讀取登入狀態\"\"\"\n+    if token.expired():\n+        log.info(\"expired\")\n+        return None\n     return Session(user, token)\n";
+      return send(res, 200, { items: [{ old_path: "src/auth/session.py", new_path: "src/auth/session.py", diff }], next_page: null });
+    }
+    const issue = url.searchParams.get("kind") === "issue";
+    const note = { note_id: 5, author: "alice", untrusted: false, body: issue ? "用 Excel 開啟匯出的 CSV，中文都是亂碼。用文字編輯器看是正常的。" : "這會不會影響 release 分支？", created_at: iso(-60) };
+    return send(res, 200, { title: issue ? "匯出 CSV 時中文變成亂碼" : "修正登入逾時", labels: ["needs-review", "bug"], reviewers: ["bob"], discussions: [{ discussion_id: "a".repeat(40), notes: [note] }] });
+  }
   if (path === "/api/gitlab/milestones" && method === "GET") {
     const project = Number(url.searchParams.get("project"));
     const q = (url.searchParams.get("q") ?? "").toLowerCase();
@@ -2515,7 +2539,31 @@ async function handleApi(req, res, url) {
     const all = auditEntries(source).filter((e) => q === "" || e.event.includes(q) || e.summary.includes(q));
     return send(res, 200, { entries: all.slice((page - 1) * size, page * size), total: all.length });
   }
-  // 待確認 (docs/web/confirmations.md)：對話的狀態改變時 route 跟著變
+  // 送出前的審核 (docs/web/reviews.md)：送出後馬上變成已送出
+  if (path === "/api/reviews" && method === "GET") return send(res, 200, state.reviews);
+  if (path === "/api/reviews/decide" && method === "POST") {
+    const b = await readBody(req);
+    state.reviewCalls.push(b);
+    if (b.text?.includes("glpat-")) return send(res, 409, { error: "line 1 looks like a key (gitlab token); remove it first" });
+    const c = state.reviews.find((x) => x.id === b.id && x.state === "open");
+    if (!c) return send(res, 409, { error: `review ${b.id} is not waiting` });
+    Object.assign(c, { choice: b.choice ?? null, note: null, updated_ms: Math.max(Date.now(), c.updated_ms + 1) }, b.text === undefined ? {} : { body: b.text, edited: true });
+    if (b.keep) {
+      const keep = (op) => c.change[op].map((x, i) => ({ ...x, keep: b.keep[op].includes(i) }));
+      c.change = { add: keep("add"), remove: keep("remove") };
+    }
+    return send(res, 200, { updated_ms: c.updated_ms });
+  }
+  if (path === "/api/reviews/submit" && method === "POST") {
+    const b = await readBody(req);
+    state.reviewCalls.push(b);
+    const list = b.items.map((i) => state.reviews.find((c) => c.id === i.id && c.state === "open" && c.choice !== null && c.updated_ms === i.updated_ms));
+    const bad = list.indexOf(undefined);
+    if (bad >= 0) return send(res, 409, { error: `review ${b.items[bad].id} changed meanwhile; check it again` });
+    for (const c of list) Object.assign(c, { state: c.choice === "send" ? "sent" : "dropped", updated_ms: Date.now() });
+    return send(res, 200, {});
+  }
+  // 待追認 (docs/web/confirmations.md)：對話的狀態改變時 route 跟著變
   if (path === "/api/confirmations" && method === "GET") {
     const view = (c) => {
       const chat = chatOf(c.chat);
@@ -2886,11 +2934,40 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/__e2e/ssh-edits") return send(res, 200, state.sshEdits);
     if (url.pathname === "/__e2e/secret-writes") return send(res, 200, state.secretWrites);
     if (url.pathname === "/__e2e/confirm-calls") return send(res, 200, state.confirmCalls);
-    // 測試用：指揮的假對話，加上它與 Thread、已刪除對話的待確認
+    // 測試用：指揮的假對話，加上它與 Thread、已刪除對話的待追認
     if (url.pathname === "/__e2e/lobby") {
       if (url.searchParams.has("calls")) return send(res, 200, state.lobbyCalls);
       seedLobby();
       return send(res, 200, {});
+    }
+    if (url.pathname === "/__e2e/reviews") {
+      if (url.searchParams.has("calls")) return send(res, 200, state.reviewCalls);
+      state.chats = seedCoordinator();
+      const main = state.chats.find((c) => c.view.threads > 0 && !c.view.parent);
+      const now = Date.now();
+      const base = { agent: main.view.agent, chat: main.view.id, kind: "mr", project_id: 7, path: "group/app", iid: 128, source: "comment", file: null, line: null, old_side: false, discussion: null, reply_to: null, change: null, edited: false, choice: null, state: "open", note: null, created_ms: now - 60_000, updated_ms: now - 60_000 };
+      state.reviews = [
+        { ...base, id: 41, file: "src/auth/session.py", line: 42, body: "**`token` 過期時不應該回傳 `None`**\n\n呼叫端會當成「沒有登入」，使用者不知道要重新登入。\n\n```suggestion\n        raise TokenExpired(user.id)\n```" },
+        { ...base, id: 42, file: "src/client/retry.py", line: 18, body: "重試沒有上限，GitLab 停機時會一直送出請求。" + (url.searchParams.has("clean") ? "" : " <img src=x>") },
+        { ...base, id: 43, discussion: "a".repeat(40), body: "已確認，這個分支不受影響。" },
+        { ...base, id: 44, source: "reviewed", body: "整體沒問題，有兩處要先修正。" },
+        { ...base, id: 45, kind: "issue", iid: 57, discussion: "a".repeat(40), body: "原因是匯出的檔案沒有 BOM，Excel 會用系統預設的編碼開啟。\n\n修正方式：\n\n- 匯出時在開頭加上 UTF-8 BOM\n- 補一個含中文的測試\n\n用其他程式讀取的不受影響。", note: url.searchParams.has("clean") ? null : "GitLab returned HTTP 500" },
+      ];
+      const item = (name, starts = false) => ({ name, keep: true, starts });
+      if (url.searchParams.has("changes")) {
+        state.reviews.splice(1, 3);
+        state.reviews.push(
+          { ...base, id: 46, source: "labels", body: "", change: { add: [item("security"), item("uran", true)], remove: [item("needs-review")] } },
+          { ...base, id: 47, source: "reviewers", body: "", change: { add: [item("alice")], remove: [] } },
+        );
+      }
+      main.view.turn += 1;
+      const saved = (id, tool) => [
+        { kind: "tool_use", tool: `mcp__uran__${tool}`, input: JSON.stringify({ id: 1, body: "x" }) },
+        { kind: "tool_result", tool: `mcp__uran__${tool}`, text: `review: ${id}\nnote: saved for the user's review` },
+      ];
+      chatPush(main, [{ kind: "text", text: "看完了，有兩處要先修正。" }, ...saved(41, "comment"), ...saved(42, "comment"), ...saved(43, "comment"), ...saved(44, "review"), ...saved(45, "comment_on"), ...(url.searchParams.has("changes") ? [...saved(46, "issue_update"), ...saved(47, "mr_update")] : [])]);
+      return send(res, 200, { main: main.view.id });
     }
     if (url.pathname === "/__e2e/confirmations") {
       state.chats = seedCoordinator();
@@ -3006,13 +3083,15 @@ const server = createServer(async (req, res) => {
       state.lobbyCalls = [];
       state.chats = state.chats.filter((c) => c.view.origin !== "lobby");
       state.confirmations = [];
+      state.reviews = [];
+      state.reviewCalls = [];
       state.confirmCalls = [];
       state.publishedDrafts = [];
       state.failDraft = false;
       state.draftsPending = false;
       state.decided = [];
       state.approvals = structuredClone(INITIAL.approvals);
-      // 設定值與待確認的提案：前一個測試存的值 (例如 Image 過舊提醒 14) 不留給下一個測試
+      // 設定值與待追認的提案：前一個測試存的值 (例如 Image 過舊提醒 14) 不留給下一個測試
       state.config = new Map(Object.entries(CONFIG_DEFAULTS));
       state.pending = initialPending();
       state.network = structuredClone(INITIAL.network);
@@ -3176,7 +3255,7 @@ const server = createServer(async (req, res) => {
       state.agents[url.searchParams.get("name")][url.searchParams.get("file")] = url.searchParams.get("text");
       return send(res, 200, {});
     }
-    // 測試用：加入等待確認的設定遷移 (reason 含 bidi 控制字元，確認畫面換成可見字元)
+    // 測試用：加入等待追認的設定遷移 (reason 含 bidi 控制字元，確認畫面換成可見字元)
     if (url.pathname === "/__e2e/migration") {
       state.migration = { id: 2026120101, name: "2026120101_gitlab_scope", reason: "gitlab.trusted_users: 空白改為所有成員\u202e\npackage.learn: 開放 PyPI" };
       return send(res, 200, {});

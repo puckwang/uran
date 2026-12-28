@@ -171,10 +171,14 @@ pub enum Route {
     Schedules,
     SchedulesSave,
     SchedulesAct,
-    /// 待確認 (`docs/web/confirmations.md`)：清單、同意等動作、改成…
+    /// 追認 (`docs/web/confirmations.md`)：清單、同意等動作、修改
     Confirmations,
     ConfirmationsAct,
     ConfirmationsChange,
+    /// 送出前的審核 (`docs/web/reviews.md`)：清單、決定、送出
+    Reviews,
+    ReviewsDecide,
+    ReviewsSubmit,
     /// 私有套件 registry：清單 (GET)、新增 (同一路徑的 POST)、移除、順序
     Upstreams,
     UpstreamsAdd,
@@ -266,9 +270,8 @@ impl Route {
             | FlowsStart | FlowsAct | LobbySend | LobbyAct | SshAdd | SshEdit | SshRemove | EnvSecretsSet
             | EnvSecretsUnset | EnvSecretFileSet | EnvSecretFileUnset | EnvSecretFileInspect | McpAdd | McpRemove
             | SystemRestart | EnvComponentsSave | EnvComponentVersions | PackagesInfo | EnvComponentsCheck
-            | ConfirmationsAct | ConfirmationsChange | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude => {
-                Method::POST
-            }
+            | ConfirmationsAct | ConfirmationsChange | ReviewsDecide | ReviewsSubmit | ChatsResumeNow
+            | ChatsResumeCancel | SystemUpdateClaude => Method::POST,
             _ => Method::GET,
         }
     }
@@ -305,6 +308,8 @@ impl Route {
             Route::FlowsStart => DISPATCH_BODY,
             // 20 筆 × 2000 bytes (跳脫後最多約兩倍)
             Route::ConfirmationsChange => DOCUMENT_BODY,
+            // 修改後的留言 64 KiB (跳脫後最多約兩倍)；送出為 200 則的 id
+            Route::ReviewsDecide | Route::ReviewsSubmit => DOCUMENT_BODY,
             // 私有 registry：CA 64 KiB (換行跳脫後最多約兩倍) 與憑證
             Route::UpstreamsAdd => DOCUMENT_BODY,
             // 回覆的核准：使用者編輯後的內容 (64 KiB，跳脫後最多約兩倍)；拒絕不帶 body
@@ -414,6 +419,7 @@ impl Route {
                 | FlowsRun
                 | Lobby
                 | Confirmations
+                | Reviews
         )
     }
 
@@ -473,7 +479,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 158] = [
+pub const FIXED: [(&str, Route); 161] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -616,6 +622,9 @@ pub const FIXED: [(&str, Route); 158] = [
     ("/api/confirmations", Route::Confirmations),
     ("/api/confirmations/act", Route::ConfirmationsAct),
     ("/api/confirmations/change", Route::ConfirmationsChange),
+    ("/api/reviews", Route::Reviews),
+    ("/api/reviews/decide", Route::ReviewsDecide),
+    ("/api/reviews/submit", Route::ReviewsSubmit),
     ("/api/settings/upstreams", Route::Upstreams),
     ("/api/settings/upstreams/remove", Route::UpstreamsRemove),
     ("/api/settings/upstreams/order", Route::UpstreamsOrder),

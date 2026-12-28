@@ -1,4 +1,4 @@
-// 設定的私有 registry、待處理的設定遷移與 Agent 頁的負責的 Repository 的 E2E。
+// 設定的私有 registry、待辦的設定遷移與 Agent 頁的負責的 Repository 的 E2E。
 // 假伺服器 (e2e/server.mjs) 只模仿前端需要的部分。
 
 import { expect, test, type Page } from "@playwright/test";
@@ -225,30 +225,28 @@ test("Agent 頁的負責的 Repository：只列這個 Agent 的、有說明，�
   await done();
 });
 
-test("設定遷移：在待處理 (鈴鐺) 顯示名稱 (不能略過)，套用前確認放寬的項目 (隱藏字元可見)，之後提示 uran start；設定頁不再顯示", async ({ page, request }) => {
+test("設定遷移：在待辦顯示名稱 (不能略過)，套用前確認放寬的項目 (隱藏字元可見)，之後提示 uran start；設定頁不再顯示", async ({ page, request }) => {
   const done = await guard(page);
   await login(page);
-  const bell = page.locator("button.bell");
-  const panel = page.getByRole("region", { name: "待處理" });
-  const row = panel.locator(".bell-list li").filter({ hasText: "設定遷移等你套用" });
-  await bell.click();
+  const panel = page.locator("main");
+  const row = panel.getByRole("region", { name: "審核", exact: true }).locator(".al-list li").filter({ hasText: "設定遷移等你套用" });
+  await page.goto("/#/approvals");
+  await expect(panel.getByRole("article").first()).toBeVisible();
   await expect(row).toHaveCount(0);
-  await page.keyboard.press("Escape");
   await request.get("/__e2e/migration");
   await page.goto("/#/settings/network");
   await expect(page.locator(".side-main .callout")).toHaveCount(0);
-  await bell.click();
+  await page.goto("/#/approvals?show=all");
   await expect(row).toContainText("設定遷移等你套用：2026120101_gitlab_scope");
   await expect(row.getByRole("button", { name: /^略過/ })).toHaveCount(0);
 
-  // 等待確認時其他寫入被拒絕 (409)：照常顯示錯誤
-  await page.keyboard.press("Escape");
+  // 等待追認時其他寫入被拒絕 (409)：照常顯示錯誤
   await page.goto("/#/settings/registries");
   await page.getByRole("button", { name: "移除 npm 的 nexus" }).click();
   await page.getByRole("dialog", { name: "移除 registry" }).getByRole("button", { name: "確認移除" }).click();
   await expect(page.locator("#toasts")).toContainText("a settings migration is waiting for confirmation");
 
-  await bell.click();
+  await page.goto("/#/approvals?show=all");
   await row.getByRole("button", { name: "套用" }).click();
   const dialog = page.getByRole("dialog", { name: "套用設定遷移" });
   await expect(dialog).toContainText("gitlab.trusted_users: 空白改為所有成員�");
@@ -256,7 +254,7 @@ test("設定遷移：在待處理 (鈴鐺) 顯示名稱 (不能略過)，套用�
   await expect(dialog).toContainText("package.learn: 開放 PyPI");
   await expect(dialog).toContainText("下次 uran start");
   await dialog.getByRole("button", { name: "取消" }).click();
-  // 對話框關閉後待處理仍開著
+  // 對話框關閉後待辦仍開著
   await expect(row).toBeVisible();
   expect(((await (await request.get("/__e2e/upkeep")).json()) as Upkeep).applied).toEqual([]);
 

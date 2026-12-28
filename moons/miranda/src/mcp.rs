@@ -1198,7 +1198,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "comment",
-            "description": "For a GitLab task you claimed: post a Markdown comment as the bot (replies in the triggering thread; discussion_id from read_threads replies in that thread; new_thread for a separate one). For a diff line give file, line (side old for removed lines) and sha = the commit you reviewed; ```suggestion blocks are kept. uran removes images, HTML and quick actions, limits @mentions and refuses secrets. Without a claimed task (e.g. reviewing an MR you were asked about), use comment_on. Approval: see the server instructions.",
+            "description": "For a GitLab task you claimed: post a Markdown comment as the bot (replies in the triggering thread; discussion_id from read_threads replies in that thread; new_thread for a separate one). For a diff line give file, line (side old for removed lines) and sha = the commit you reviewed; ```suggestion blocks are kept. uran removes images, HTML and quick actions, limits @mentions and refuses secrets. Without a claimed task (e.g. reviewing an MR you were asked about), use comment_on. The user may review the comment before it is posted: see comment_on. Approval: see the server instructions.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1218,7 +1218,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "review",
-            "description": "For an MR task you claimed: approve or unapprove (need gitlab.allow.approve, usually approval; no body: post text with comment), request_changes (posts body as a comment), or reviewed (submits your review, sets the bot's reviewer state; body only when comments are public). With a body these follow comment's approval. Without a claimed task, leave review comments with comment_on (file, line for diff lines). Approval: see the server instructions.",
+            "description": "For an MR task you claimed: approve or unapprove (need gitlab.allow.approve, usually approval; no body: post text with comment), request_changes (posts body as a comment), or reviewed (submits your review, sets the bot's reviewer state; body only when comments are public). With a body these follow comment's approval and review. Without a claimed task, leave review comments with comment_on (file, line for diff lines). Approval: see the server instructions.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1233,7 +1233,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "issue_update",
-            "description": "For an issue task you claimed: add or remove existing labels, or close / reopen the issue.",
+            "description": "For an issue task you claimed: add or remove existing labels, or close / reopen the issue. Label changes may be saved for the user's review like in label_on (review: id in the result); closing is not.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1262,7 +1262,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "mr_update",
-            "description": "Set or remove reviewers of a merge request: the MR of an MR task you claimed, or an MR this task created (give its iid as mr). Only trusted users and the bot itself can be reviewers; adding the bot makes another agent review it (limited depth). Needs gitlab.allow.mr_update.",
+            "description": "Set or remove reviewers of a merge request: the MR of an MR task you claimed, or an MR this task created (give its iid as mr). Only trusted users and the bot itself can be reviewers; adding the bot makes another agent review it (limited depth). Needs gitlab.allow.mr_update. The change may be saved for the user's review like in label_on.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1936,7 +1936,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "comment_on",
-            "description": "Comment on any merge request or issue in the bot's scope, without claiming a task (for your own claimed tasks use comment). For a diff line of an MR give file, line (side old for removed lines) and optionally sha = the commit you reviewed. To reply in an existing thread give its discussion_id (read_mr section discussions, or read_threads). Depending on the user's setting it is posted directly, needs the user's approval (the call waits up to 10 minutes and then posts; if nobody decides in time it returns pending_approval: call wait_approval, then again with only approval_id), or is refused. The text is cleaned and checked for secrets like comment.",
+            "description": "Comment on any merge request or issue in the bot's scope, without claiming a task (for your own claimed tasks use comment). For a diff line of an MR give file, line (side old for removed lines) and optionally sha = the commit you reviewed. To reply in an existing thread give its discussion_id (read_mr section discussions, or read_threads). Depending on the user's settings it is posted directly, saved for the user to review (in WebUI chats; the result has review: id: the user edits, sends or drops it later, so go on with your work, do not post it again, and do not paste it into the chat), needs the user's approval (the call waits up to 10 minutes and then posts; if nobody decides in time it returns pending_approval: call wait_approval, then again with only approval_id), or is refused. The text is cleaned and checked for secrets like comment.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1957,7 +1957,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "label_on",
-            "description": "Add or remove labels of any merge request or issue in the bot's scope, without claiming a task. Only labels the project already has can be added: list them with gitlab_list kind labels. Depending on the user's setting it is applied directly, needs the user's approval (the call waits up to 10 minutes and then applies; if nobody decides in time it returns pending_approval: call wait_approval, then again with only approval_id), or is refused.",
+            "description": "Add or remove labels of any merge request or issue in the bot's scope, without claiming a task. Only labels the project already has can be added: list them with gitlab_list kind labels. Depending on the user's setting it is applied directly, saved for the user to review (in WebUI chats; the result has review: id: the user picks which items to apply later, so go on and do not repeat it), needs the user's approval (the call waits up to 10 minutes and then applies; if nobody decides in time it returns pending_approval: call wait_approval, then again with only approval_id), or is refused.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

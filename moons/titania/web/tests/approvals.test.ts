@@ -5,7 +5,7 @@ import { actionHint, actionLabel, approvalRisk, approvalTask, chatApprovals, lis
 describe("核准的動作名稱", () => {
   it("core 的固定名稱 → 中文", () => {
     const cases: [string, string][] = [
-      ["push ci", "推送"],
+      ["push ci", "Push"],
       ["approve", "核准 MR"],
       ["related mrs", "相關 MR"],
       ["claim", "接手任務"],

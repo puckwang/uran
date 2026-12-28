@@ -95,6 +95,10 @@ it("任務事件：GitLab 狀態通知、Review、draft、分派", () => {
   expect(eventText("notify gave up done")).toBe("放棄更新 GitLab 狀態：完成");
   expect(eventText("review request_changes abc")).toBe("Review：要求修改 abc");
   expect(eventText("auto-approved review approve")).toBe("自動核准 Review：核准");
+  expect(eventText("comment saved for review 12")).toBe("留言等你審核 12");
+  expect(eventText("reviewers saved for review 12")).toBe("Reviewer 等你審核 12");
+  expect(eventText("review sends 12")).toBe("你採用 12");
+  expect(eventText("review sent 12")).toBe("已送到 GitLab 12");
   expect(eventText("notice constructor")).toBe("待更新 GitLab 狀態 constructor");
   expect(eventText("drafts published 1 of 3 (stopped: x)")).toBe("送出 draft 1 of 3 (stopped: x)");
   expect(eventText("dispatch: waiting: oberon is not connected")).toBe("分派等待中: oberon is not connected");

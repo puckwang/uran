@@ -510,16 +510,17 @@ export type ItemRow = { kind: "item"; item: Item; index: number } | { kind: "fol
 
 /**
  * 依序分成列 (不顯示 [`hiddenItem`])：連續的可折疊項合成一個折疊列；`index` 為列的第一項在 `items` 的位置 (從 `start` 起算)。
+ * `keep`：另外要單獨成列的 (送出前審核的結果)。
  * 可折疊：`fold` 為 true (主對話) 時的 [`quietItem`]；`hideTools` 為 true (預設隱藏 tool 呼叫) 時的所有 tool 呼叫
- * (開了 Thread 的 `spawn_thread`、記下待確認的 `confirm_later` 除外：留著連結)。選擇題 ([`askQuestions`]) 一律顯示。執行中的 tool 另由對話底部的執行列顯示
+ * (開了 Thread 的 `spawn_thread`、記下待追認的 `confirm_later` 除外：留著連結)。選擇題 ([`askQuestions`]) 一律顯示。執行中的 tool 另由對話底部的執行列顯示
  */
-export function foldRows(items: readonly Item[], fold: boolean, start = 0, hideTools = false): ItemRow[] {
+export function foldRows(items: readonly Item[], fold: boolean, start = 0, hideTools = false, keep: (it: Item) => boolean = () => false): ItemRow[] {
   const rows: ItemRow[] = [];
   items.forEach((item, j) => {
     const index = start + j;
     if (hiddenItem(item)) return;
     const last = rows[rows.length - 1];
-    if (askQuestions(item) === null && ((fold && quietItem(item)) || (hideTools && item.kind === "tool" && spawnedThread(item) === null && notedConfirmation(item) === null))) {
+    if (askQuestions(item) === null && !keep(item) && ((fold && quietItem(item)) || (hideTools && item.kind === "tool" && spawnedThread(item) === null && notedConfirmation(item) === null))) {
       if (last?.kind === "fold") last.items.push(item);
       else rows.push({ kind: "fold", items: [item], index });
     } else rows.push({ kind: "item", item, index });
@@ -603,6 +604,32 @@ export function notedConfirmation(it: Item): { id: number; question: string; ans
   } catch {
     return null;
   }
+}
+
+const REVIEW_TOOLS: ReadonlySet<string> = new Set(["comment", "comment_on", "review", "label_on", "issue_update", "mr_update"].map((t) => `mcp__uran__${t}`));
+
+/** 存給你審核的留言或變更的 id；不是時為 null */
+export function savedReview(it: Item): number | null {
+  if (it.kind !== "tool" || !REVIEW_TOOLS.has(it.tool) || it.result === null || it.result.error) return null;
+  const id = Number(resultFields(it.result.text)?.["review"]);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+/** 這次呼叫等你核准的編號 (結果的 `pending_approval`)；沒有時為 null */
+export function askedApproval(it: Item): number | null {
+  if (it.kind !== "tool" || !it.tool.startsWith("mcp__uran__") || it.result === null || it.result.error) return null;
+  const id = Number(resultFields(it.result.text)?.["pending_approval"]);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+/** 處理完的核准掛在最後一次提出它的地方：tool 呼叫的 seq → 那一筆 */
+export function decidedAt<A extends { id: number; status: string }>(items: readonly Item[], approvals: readonly A[]): ReadonlyMap<number, A> {
+  const last = new Map<number, number>();
+  for (const it of items) {
+    const id = askedApproval(it);
+    if (id !== null) last.set(id, it.seq);
+  }
+  return new Map(approvals.flatMap((a) => (a.status !== "pending" && last.has(a.id) ? [[last.get(a.id)!, a] as const] : [])));
 }
 
 /** Agent 的選擇題 (AskUserQuestion) 的一題 */

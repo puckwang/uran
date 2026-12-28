@@ -172,7 +172,7 @@ describe("核准摘要 → 欄位", () => {
     expect(parseApproval(fake)!.warnings).toEqual([]);
     expect(approvalRisk("github create_mr", fake.summary).risk).toBe("medium");
     const push = (s: string) => parseApproval({ action: "push ci", agent: "main", summary: `${s}push fix (${SHA}) to github:o/r: 1 commit` })!;
-    expect(push("PUBLIC REPOSITORY: anyone can read what is pushed; ")).toMatchObject({ lead: "推送到 github:o/r", warnings: ["公開的 repo：推上去的內容所有人都看得到"] });
+    expect(push("PUBLIC REPOSITORY: anyone can read what is pushed; ")).toMatchObject({ lead: "Push 到 github:o/r", warnings: ["公開的 repo：推上去的內容所有人都看得到"] });
     expect(push("OTHER'S MR: pushes to the source branch of github:o/r!3 opened by @renovate[bot]; ").warnings).toEqual(["會推到別人的 MR：github:o/r!3 (@renovate[bot] 開的)"]);
     expect(parseApproval({ action: "push ci", agent: "main", summary: `push fix (${SHA}) to github:o/r: 1 commit, changes 1 CI file (compared with the branch on GitHub, 0123456789ab): ".github/workflows/a.yml"` })).toBeNull();
     expect(parseApproval({ action: "push ci", agent: "main", summary: `push fix (${SHA}) to github:o/r: 1 commit, changes 1 CI file (compared with the branch on GitHub, 0123456789ab); CI config: ".github/workflows/a.yml"` })!.fields).toContainEqual({ label: "CI 比對基準", value: "GitHub 上的這個分支 (0123456789ab)" });
@@ -199,10 +199,10 @@ describe("核准摘要 → 欄位", () => {
     ]);
     // Force push 寫在標題 (前面還有其他原因時也是)
     expect(parseApproval(find("FORCE PUSH"))!.lead).toMatch(/^Force push 到 /);
-    expect(parseApproval(find("FIRST PUSH"))!.lead).toMatch(/^推送到 /);
+    expect(parseApproval(find("FIRST PUSH"))!.lead).toMatch(/^Push 到 /);
     expect(parseApproval(find("FIRST PUSH"))!.warnings).toHaveLength(2);
     const ci = parseApproval(find("changes 3 CI files"))!;
-    expect(ci.lead).toBe("推送到 group/app，改到 3 個 CI 檔案");
+    expect(ci.lead).toBe("Push 到 group/app，改到 3 個 CI 檔案");
     expect(ci.warnings).toEqual([]);
     expect(ci.fields[2]).toEqual({ label: "CI 比對基準", value: "與預設分支的 merge base (0123456789ab)" });
     expect(parseApproval({ ...find("changes 3 CI files"), summary: find("changes 3 CI files").summary.replace("the merge base with", "something of") })).toBeNull();
@@ -224,7 +224,7 @@ describe("核准摘要 → 欄位", () => {
 
   it("push：套件檢查；惡意套件與 AGPL 是警告，其他是欄位", () => {
     const p = parseApproval(find("PACKAGES: NEEDS APPROVAL"))!;
-    expect(p.lead).toBe("推送到 group/app");
+    expect(p.lead).toBe("Push 到 group/app");
     expect(p.warnings).toEqual(["有已知的惡意套件", "有 AGPL 或 GPL 授權的套件，用在產品裡可能要公開原始碼"]);
     expect(p.fields.slice(2)).toEqual([
       { label: "套件檢查", value: "改了 9 個、5 個要注意、2 個原本就有漏洞、1 個可能是私有套件，沒有查" },
@@ -257,7 +257,7 @@ describe("核准摘要 → 欄位", () => {
   it("push：自動掃描的結果是欄位，不是警告；檔名裡的假分隔不影響", () => {
     const p = parseApproval(find("STATIC SCAN: supply"))!;
     expect(p.warnings).toEqual([]);
-    expect(p.lead).toBe("推送到 group/app");
+    expect(p.lead).toBe("Push 到 group/app");
     expect(p.help).toContain("不一定有問題");
     expect(p.fields.slice(2)).toEqual([
       { label: "自動掃描", value: "安裝或建置時執行的外部內容 1 處、寫死的秘密 2 處、動態執行程式碼 1 處、測試程式 3 處、1 個檔案沒有掃描" },

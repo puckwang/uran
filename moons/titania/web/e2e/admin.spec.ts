@@ -106,7 +106,21 @@ test("系統：每個容器的狀態 (中文)、CPU (占全部 CPU) 與 RAM 長�
   await done();
 });
 
-test("總覽：頂端列、待處理的動作、系統的堆疊長條與分組、任務的密集長條、Agent 的活動、各清單的篩選；分頁標題有待核准數", async ({ page }) => {
+test("待辦的提醒：分到審核、通知；嚴重度、時間與動作，誘餌檔不能略過", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/approvals?show=all");
+  const main = page.locator("main");
+  const review = main.getByRole("region", { name: "審核", exact: true });
+  await expect(review.locator(".al-list .al-t")).toHaveText([/^sandbox 讀取誘餌/, /^1 個設定變更要在終端機確認/, /^套件學習已結束，待勾選加入/]);
+  await expect(main.getByRole("region", { name: "通知", exact: true }).locator(".al-list .al-t")).toHaveText([/^2 個環境容器的設定已變更/, /^訂閱配額每週已用 87%/, /^系統套件或 Chromium 已安裝 9 天/]);
+  // 嚴重度用 ! 圖示 (紅為嚴重、黃為注意)，有時間的顯示時間
+  await expect(main.locator(".sev.bad")).toHaveCount(1);
+  const first = review.locator(".al-list li").first();
+  await expect(first.locator(".al-time")).toHaveText(/^\d{2}:\d{2}$/);
+  await expect(first.getByRole("button", { name: /^略過/ })).toHaveCount(0);
+});
+
+test("總覽：頂端列、待辦的動作、系統的堆疊長條與分組、任務的密集長條、Agent 的活動、各清單的篩選；分頁標題有待核准數", async ({ page }) => {
   const done = await guard(page);
   await login(page);
   await expect(page).toHaveTitle("(1) 總覽 · uran");
@@ -114,13 +128,13 @@ test("總覽：頂端列、待處理的動作、系統的堆疊長條與分組�
   await expect(page.getByRole("link", { name: "全部", exact: true })).toHaveCount(0);
   // 預設顯示的 widget，順序依定案
   await expect(page.locator(".wh h2 .ov-title")).toHaveText(["處理序列", "完成序列", "系統", "任務", "安全事件", "我的 GitLab", "追蹤", "Agent", "Repo", "Review 進度", "GitLab", "網路", "Logs"]);
-  // 頂端列 (不是 widget)：更新、時間範圍、自訂；狀態在頂列 (完成、失敗為今天的)，到任務頁的篩選或核准頁
+  // 頂端列 (不是 widget)：更新、時間範圍、自訂；狀態在頂列 (完成、失敗為今天的)，到任務頁的篩選
   const top = page.locator(".ovtop");
   await expect(top.locator(".bd-state, .hdr-st")).toHaveCount(0);
   const states = page.getByRole("banner").getByRole("list", { name: "狀態" }).getByRole("link");
-  await expect(states).toHaveCount(5);
-  expect(await states.evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")))).toEqual(["等待中 2", "處理中 1", "待核准 1", expect.stringMatching(/^今天完成 \d+$/), expect.stringMatching(/^今天失敗 \d+$/)]);
-  expect(await states.evaluateAll((els) => els.map((e) => e.getAttribute("href")))).toEqual(["#/tasks", "#/tasks", "#/approvals", "#/tasks?status=all", "#/tasks?status=all"]);
+  await expect(states).toHaveCount(4);
+  expect(await states.evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")))).toEqual(["等待中 2", "處理中 1", expect.stringMatching(/^今天完成 \d+$/), expect.stringMatching(/^今天失敗 \d+$/)]);
+  expect(await states.evaluateAll((els) => els.map((e) => e.getAttribute("href")))).toEqual(["#/tasks", "#/tasks", "#/tasks?status=all", "#/tasks?status=all"]);
   await expect(page.getByRole("banner").locator(".hdr-quota")).toHaveCount(2);
   await expect(page.getByRole("banner").locator(".hdr-quota").first()).toHaveAttribute("aria-label", "訂閱配額 5h 42%");
   await expect(page.getByRole("banner").locator(".hdr-quota").last()).toHaveAttribute("aria-label", "訂閱配額 7d 87%");
@@ -129,23 +143,11 @@ test("總覽：頂端列、待處理的動作、系統的堆疊長條與分組�
   await refresh.click();
   await expect(refresh).toHaveClass("ov-refresh");
   expect(await refresh.evaluate((b) => getComputedStyle(b).animationName)).toBe("none");
-  // 待處理：頂列的鈴鐺 (數量；有嚴重的為紅)，點開為清單；誘餌檔 (紅，不能略過)、配額、設定類提醒
-  const bell = page.getByRole("banner").getByRole("button", { name: /^待處理/ });
-  await expect(bell).toHaveAccessibleName("待處理 6 項");
-  await expect(bell.locator(".bell-cnt.bad")).toHaveText("6");
-  await bell.click();
-  await expect(bell).toHaveAttribute("aria-expanded", "true");
-  const alerts = page.getByRole("region", { name: "待處理" });
-  await expect(alerts.locator(".bell-list li .bell-t")).toHaveText([/^sandbox 讀取誘餌/, /^2 個環境容器的設定已變更/, /^訂閱配額每週已用 87%/, /^系統套件或 Chromium 已安裝 9 天/, /^1 個設定變更要在終端機確認/, /^套件學習已結束，待勾選加入/]);
-  await expect(alerts.locator("a.apb")).toHaveText(["查看", "套用", "查看", "查看", "勾選"]);
-  // 嚴重度用 ! 圖示 (紅為嚴重、黃為注意)，有時間的顯示時間
-  await expect(alerts.locator(".sev.bad")).toHaveCount(1);
-  await expect(alerts.locator(".bell-list li").first().locator(".bell-time")).toHaveText(/^\d{2}:\d{2}$/);
-  await expect(alerts.locator(".bell-list li").first().getByRole("button", { name: /^略過/ })).toHaveCount(0);
-  // Esc 關閉，焦點回到鈴鐺
-  await page.keyboard.press("Escape");
-  await expect(alerts).toBeHidden();
-  await expect(bell).toBeFocused();
+  // 待辦：頂列的數字為審核加追認，名稱列出各類
+  const inbox = page.getByRole("banner").getByRole("link", { name: /^待辦/ });
+  await expect(inbox).toHaveAccessibleName(/^待辦：審核 4，通知 \d+$/);
+  await expect(inbox.locator(".num")).toHaveText("4");
+  await expect(inbox).toHaveAttribute("href", "#/approvals");
   // 系統：CPU、RAM、HDD、Swap 各一條堆疊長條 (沒有圓餅)，下方依 Environment 分組
   const sys = page.getByRole("region", { name: "系統" });
   await expect(sys.locator("figure.ch-pie")).toHaveCount(0);

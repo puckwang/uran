@@ -1694,6 +1694,9 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ConfirmationsList(_) => super::confirmations::list(ctx, mask),
         Op::ConfirmationsAct(a) => super::confirmations::act(ctx, mask, actor, a),
         Op::ConfirmationsChange(a) => super::confirmations::change(ctx, mask, actor, a),
+        Op::ReviewsList(_) => super::comment_reviews::list(&store()?, &ctx.cfg.gitlab, mask),
+        Op::ReviewsDecide(a) => super::comment_reviews::decide(ctx, &store()?, mask, actor, a),
+        Op::ReviewsSubmit(a) => super::comment_reviews::submit(ctx, &store()?, actor, a),
         Op::UpstreamsList(_) => super::web_upkeep::upstreams_list(ctx),
         Op::UpstreamsAdd(a) => super::web_upkeep::upstreams_add(ctx, mask, actor, a),
         Op::UpstreamsRemove(a) => super::web_upkeep::upstreams_remove(ctx, actor, a),
@@ -5256,7 +5259,7 @@ mod tests {
         assert_eq!(limits(), (Value::Null, Value::Null));
     }
 
-    /// 待確認、檢討的開關：預設開，省略時保留；兩個方向都不是放寬；布林以外的拒絕且設定不變
+    /// 追認、檢討的開關：預設開，省略時保留；兩個方向都不是放寬；布林以外的拒絕且設定不變
     #[test]
     fn agents_save_sets_confirm_later_and_retro() {
         let (_t, c) = ctx();

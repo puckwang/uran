@@ -864,6 +864,9 @@ pub struct MrConfig {
     pub comment_draft: bool,
     /// `review` 的 `reviewed` 沒有可送的說明時，留下固定的「審查完成」；關閉時只設定 reviewer 狀態
     pub reviewed_note: bool,
+    /// agent 的留言：`ask` 先存在 uran，使用者在 WebUI 審核後才送出 (`docs/web/reviews.md`)；`allow` 依留言的權限
+    /// 直接送出；`deny` 不能留言
+    pub comments: String,
 }
 
 /// MR 的 To-Do 觸發：`reviewer` (指定 bot 為 reviewer)、`mention` (@bot)
@@ -901,6 +904,7 @@ impl Default for MrConfig {
             triggers: strings(&MR_TRIGGERS),
             comment_draft: false,
             reviewed_note: true,
+            comments: "ask".into(),
         }
     }
 }
@@ -931,6 +935,8 @@ pub struct IssueConfig {
     pub trusted_users: Option<Vec<String>>,
     /// 開啟的 To-Do 觸發：[`ISSUE_TRIGGERS`] 的子集合
     pub triggers: Vec<String>,
+    /// 同 [`MrConfig::comments`]
+    pub comments: String,
 }
 
 impl Default for IssueConfig {
@@ -941,6 +947,7 @@ impl Default for IssueConfig {
             trigger_users: None,
             trusted_users: None,
             triggers: strings(&ISSUE_TRIGGERS),
+            comments: "ask".into(),
         }
     }
 }
@@ -1286,6 +1293,15 @@ pub fn valid_trigger_label(l: &str) -> bool {
         && !l.eq_ignore_ascii_case("skip-ai")
 }
 
+/// `deny`、`ask`、`allow`；其他的值為拒絕 (fail closed)
+fn three_way(v: &str) -> Permission {
+    match v {
+        "allow" => Permission::Allow,
+        "ask" => Permission::Ask,
+        _ => Permission::Deny,
+    }
+}
+
 /// 兩個政策值中較嚴格的一個：`order` 由嚴到寬；不在 `order` 內的值視為最嚴格的 (fail closed)
 fn stricter_of(a: &str, b: &str, order: &[&str]) -> String {
     let rank = |v: &str| order.iter().position(|x| *x == v).unwrap_or(0);
@@ -1422,6 +1438,8 @@ impl GitlabConfig {
         g.mr.large_mr = stricter_of(&self.mr.large_mr, &now.mr.large_mr, &["skip", "ask", "review"]);
         g.mr.max_changed_files = self.mr.max_changed_files.min(now.mr.max_changed_files);
         g.mr.comment_draft = self.mr.comment_draft || now.mr.comment_draft;
+        g.mr.comments = stricter_of(&self.mr.comments, &now.mr.comments, &["deny", "ask", "allow"]);
+        g.issue.comments = stricter_of(&self.issue.comments, &now.issue.comments, &["deny", "ask", "allow"]);
         // 不涉及權限：存檔後立即生效
         g.mr.reviewed_note = now.mr.reviewed_note;
         g.repo_claude.keep = both(&self.repo_claude.keep, &now.repo_claude.keep, same);
@@ -1452,6 +1470,20 @@ impl GitlabConfig {
         g.label_any = stricter_of(&self.label_any, &now.label_any, &["deny", "ask", "allow"]);
         g.force_push = stricter_of(&self.force_push, &now.force_push, &["deny", "ask", "allow"]);
         g
+    }
+
+    /// 對這個類型留言的規則 (`gitlab.<類型>.comments`)：不認得的值為拒絕
+    pub fn comments(&self, kind: &str) -> Permission {
+        three_way(if kind == "mr" {
+            &self.mr.comments
+        } else {
+            &self.issue.comments
+        })
+    }
+
+    /// 改 label 的規則 (`gitlab.label_any`)：同上
+    pub fn labels(&self) -> Permission {
+        three_way(&self.label_any)
     }
 
     /// 這個類型 (`mr`、`issue`) 實際使用的觸發者：類型自己的有設定時取代全域的 (空清單為沒有人)。
@@ -1681,6 +1713,11 @@ impl GitlabConfig {
         }
         if !matches!(self.comment_any.as_str(), "deny" | "ask" | "allow") {
             return bad("comment_any must be deny, ask or allow");
+        }
+        for (name, v) in [("mr", &self.mr.comments), ("issue", &self.issue.comments)] {
+            if !valid_policy(v) {
+                return bad(&format!("{name}.comments must be deny, ask or allow"));
+            }
         }
         if !valid_policy(&self.label_any) {
             return bad("label_any must be deny, ask or allow");

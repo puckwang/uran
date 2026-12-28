@@ -316,7 +316,7 @@ export function Jump({ run, from, busy, act }: { run: FlowRunDetail; from: strin
   const open = (id: string) => ["run", "wait", "limit", "failed"].includes(lastStep(run, id)?.state ?? "");
   const to = run.def.nodes.filter((n) => n.id !== from && !open(n.id));
   if (to.length === 0) return null;
-  return <Select label="跳到別的步驟" value="" options={[{ value: "", label: busy ? "處理中" : "跳到…" }, ...to.map((n) => ({ value: n.id, label: clean(n.name) }))]} disabled={busy} onChange={(id) => id !== "" && act({ action: "jump", node: from, to: id })} />;
+  return <Select label="跳到別的步驟" value="" options={[{ value: "", label: busy ? "處理中" : "跳到" }, ...to.map((n) => ({ value: n.id, label: clean(n.name) }))]} disabled={busy} onChange={(id) => id !== "" && act({ action: "jump", node: from, to: id })} />;
 }
 
 /** 步驟的對話；這個畫面看不到那台主機時為 null */

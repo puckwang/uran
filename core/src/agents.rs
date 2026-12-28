@@ -483,7 +483,7 @@ pub struct AgentEntry {
     /// `false` 時不能以 `notify_user` 發瀏覽器通知 (tool 也不列)；省略為可以
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notify: Option<bool>,
-    /// 可以記下待確認 (MCP tool `confirm_later`，`docs/web/confirmations.md`)；`false` 時不列出這個 tool
+    /// 可以記下追認 (MCP tool `confirm_later`，`docs/web/confirmations.md`)；`false` 時不列出這個 tool
     #[serde(skip_serializing_if = "is_true")]
     pub confirm_later: bool,
     /// 回合不順時請它檢討，可以提出 `propose_lesson` (`docs/improve.md`)；`false` 時不列出這個 tool

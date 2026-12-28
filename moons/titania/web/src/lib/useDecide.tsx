@@ -1,4 +1,4 @@
-// 核准、拒絕待核准的共用流程 (核准頁與看板)：送出、成功訊息 (含套用結果)、高風險核准的確認事實
+// 核准、拒絕待核准的共用流程 (待辦頁與看板)：送出、成功訊息 (含套用結果)、高風險核准的確認事實
 
 import { useState } from "react";
 import type { ApprovalView, ApproveResult } from "../api/types";

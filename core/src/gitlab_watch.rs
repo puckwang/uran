@@ -396,7 +396,7 @@ impl Store {
             .collect())
     }
 
-    /// 開 MR 的是 WebUI 對話的回合時記在任務上：merge 前列出那段對話還沒回答的待確認
+    /// 開 MR 的是 WebUI 對話的回合時記在任務上：merge 前列出那段對話還沒回答的追認
     pub fn mr_from_session(&self, task: i64, project: u64, iid: u64, agent: &str, session: &str) -> Result<()> {
         let chat: Option<String> = self
             .conn

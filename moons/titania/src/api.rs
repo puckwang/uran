@@ -1559,6 +1559,17 @@ async fn authed_api(
                 Err(e) => core_error(e),
             }
         }
+        Route::Reviews => list!(uran_web_proto::reviews::ReviewView, Op::ReviewsList(Empty {})),
+        Route::ReviewsDecide => {
+            let op = Op::ReviewsDecide(try_parse!(structure(body)));
+            let r = core.call::<uran_web_proto::reviews::ReviewDecided>(user, op).await;
+            app.invalidate_overview(host);
+            match r {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
+        Route::ReviewsSubmit => write_op!(Op::ReviewsSubmit(try_parse!(structure(body)))),
         Route::Upstreams => list!(UpstreamView, Op::UpstreamsList(Empty {})),
         // 憑證只在這個請求的記憶體中：不記錄、不回傳 (錯誤訊息也不含值)
         Route::UpstreamsAdd => write_op!(Op::UpstreamsAdd(try_parse!(structure(body)))),

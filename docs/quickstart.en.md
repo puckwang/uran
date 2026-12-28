@@ -96,9 +96,9 @@ To try a package, type:
 Install dayjs with npm
 ```
 
-uran blocks the install, and the agent requests the package. A number appears on 「待核准」 (Pending approval) in the top bar. Click it, then approve or deny the request.
+uran blocks the install, and the agent requests the package. The request appears at the end of the chat, and 「待辦」 (Inbox) in the top bar shows a number. Approve or deny it.
 
-![The approvals page with a package request and a push that changes CI](assets/screenshots/approvals.png)
+![The inbox with a package request and a push that changes CI](assets/screenshots/approvals.png)
 
 You can also add entries yourself under 「網路白名單」 (Network allowlist) and 「套件白名單」 (Package allowlist) in Settings. For the rules, see [CLI](cli/policy.md#uran-networkuran-package).
 

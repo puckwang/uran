@@ -1,4 +1,4 @@
-// 待確認 (docs/web/confirmations.md)：側欄的開關、分組、筆數與「改成…」的草稿。
+// 待追認 (docs/web/confirmations.md)：側欄的開關、分組、筆數與「修改」的草稿。
 
 import { createContext, useContext, useMemo, useSyncExternalStore } from "react";
 import type { ApprovalView, ConfirmationView } from "../api/types";
@@ -97,7 +97,7 @@ export function groupConfirmations(list: readonly OnHost<ConfirmationView>[], ta
   return { here, others: all.filter((g) => !isHere(g)) };
 }
 
-/** 還能「改成…」：沒處理的與已同意的；不受信任又不能送回原對話的除外 */
+/** 還能「修改」：沒處理的與已同意的；不受信任又不能送回原對話的除外 */
 export const canChange = (c: Pick<ConfirmationView, "state" | "route">): boolean => (c.state === "open" || c.state === "later" || c.state === "agreed") && c.route !== "none";
 
 export const draftOf = (id: number, host?: HostName): string => `confirm:${hostKey(host, id)}`;
@@ -147,7 +147,7 @@ export function unansweredFor({ list: all, error, host = null, unread }: Pick<Co
 
 const waitingText = (items: readonly ConfirmationView[]): string => `${items.length} 筆還沒回答或修改還沒送到：${items.map((c) => clean(c.question)).join("；")}`;
 
-export const WAITING_UNKNOWN = "還沒讀到待確認，不知道有沒有還沒回答的";
+export const WAITING_UNKNOWN = "還沒讀到待追認，不知道有沒有還沒回答的";
 
 /** 確認對話框的一列；沒有時不列，還沒讀到 (null) 時說明 */
-export const waitingFacts = (items: readonly ConfirmationView[] | null): [string, string][] => (items === null ? [["待確認", WAITING_UNKNOWN]] : items.length > 0 ? [["待確認", waitingText(items)]] : []);
+export const waitingFacts = (items: readonly ConfirmationView[] | null): [string, string][] => (items === null ? [["待追認", WAITING_UNKNOWN]] : items.length > 0 ? [["待追認", waitingText(items)]] : []);

@@ -5,7 +5,7 @@ import { useLayoutEffect, useState, useSyncExternalStore, type RefObject } from 
 import { setRootVar } from "./rootVars";
 
 export const NARROW_PX = 720;
-/** 導覽與待確認的側欄之外，內容不到約 390px 時：待確認改為蓋滿 */
+/** 導覽與追認的側欄之外，內容不到約 390px 時：待追認改為蓋滿 */
 export const COVER_PX = 960;
 
 function media(px: number): MediaQueryList | null {
@@ -31,7 +31,7 @@ export function useNarrow(): boolean {
   return useSyncExternalStore(narrowWidth.subscribe, narrowWidth.matches, () => false);
 }
 
-/** 待確認的側欄放在旁邊會擠到內容 (寬度 ≤ 960px)：蓋滿 */
+/** 追認的側欄放在旁邊會擠到內容 (寬度 ≤ 960px)：蓋滿 */
 export function useCover(): boolean {
   return useSyncExternalStore(coverWidth.subscribe, coverWidth.matches, () => false);
 }

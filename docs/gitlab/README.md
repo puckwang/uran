@@ -111,12 +111,12 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限範圍內
 |---|---|---|
 | 讀 MR、審查 | `review_mr` | 範圍外的 MR 依 `gitlab.read_mr_out_of_scope` |
 | 處理 Issue | `process_issue` | |
-| 留言、要求修改、標為已審查 | `comment` | |
-| 對沒有 claim 的 MR、Issue 留言 | `comment` | 依 `gitlab.comment_any`，預設每則 |
+| 留言、要求修改、標為已審查 | `comment` | 預設[送出前審核](../web/reviews.md) |
+| 對沒有 claim 的 MR、Issue 留言 | `comment` | 預設送出前審核；不審核時依 `gitlab.comment_any` |
 | approve、unapprove MR | `approve` | 每次，`gitlab.approval.approve = auto` 時免 |
-| 改沒有 claim 的 MR、Issue 的 label | `mr_update`、`issue_update` | 依 `gitlab.label_any`，預設每次 |
-| 更新 Issue 的 label、狀態 | `issue_update` | |
-| 設定 MR 的 reviewer | `mr_update` | 每次，`gitlab.approval.mr_update = auto` 時免 |
+| 改沒有 claim 的 MR、Issue 的 label | `mr_update`、`issue_update` | 依 `gitlab.label_any`，預設送出前審核 |
+| 更新 Issue 的 label、狀態 | `issue_update` | label 同上 |
+| 設定 MR 的 reviewer | `mr_update` | 送出前審核，`gitlab.approval.mr_update = auto` 時免 |
 | clone 範圍內的專案 | `clone` | |
 | push 分支 | `push` | 見 [`push`](../mcp-tools.md#repo-與-push) |
 | 開 MR | `create_mr`、`push` | |

@@ -1,5 +1,5 @@
-// 待確認的側欄 (docs/web/confirmations.md)：Agent 先做的決定，逐筆同意、改成別的作法或之後再說。
-// 掛在 Shell，任何頁面都能打開；打到一半的「改成…」存在 lib/chatDrafts，關閉、換頁後還在。
+// 追認的側欄 (docs/web/confirmations.md)：Agent 先做的決定，逐筆同意、改成別的作法或之後再說。
+// 掛在 Shell，任何頁面都能打開；打到一半的「修改」存在 lib/chatDrafts，關閉、換頁後還在。
 
 import { apiOn, hostKey, hostPath, HostTag, useHost, useHref, type OnHost } from "../lib/hosts";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -9,6 +9,7 @@ import { chatDraft, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
 import { canChange, CHANGE_MAX, checkAnswer, WAITING_UNKNOWN, closeConfirmations, countOpen, drafted, draftOf, groupConfirmations, openConfirmations, tabOf, useConfirmations, useConfirmPanel, type ConfirmGroup, type ConfirmTab } from "../lib/confirmations";
 import { errorText } from "../lib/coreText";
 
+import { ADOPTED, KINDS } from "../lib/inbox";
 import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
 import { nfc } from "../lib/validate";
@@ -45,7 +46,7 @@ function Card({ c, busy, focused, onAct, onDraft }: { c: OnHost<ConfirmationView
       </h4>
       <dl>
         <div>
-          <dt>先採用</dt>
+          <dt>{ADOPTED}</dt>
           <dd>
             <Txt value={c.chose} />
           </dd>
@@ -92,7 +93,7 @@ function Card({ c, busy, focused, onAct, onDraft }: { c: OnHost<ConfirmationView
           <Btn
             className={open ? "sm on" : "sm"}
             aria-expanded={open}
-            aria-label={`改成…：${name}`}
+            aria-label={`修改：${name}`}
             onClick={() => {
               if (open && text === "") return setEditing(false);
               // 沒送出去的留著上次寫的
@@ -104,7 +105,7 @@ function Card({ c, busy, focused, onAct, onDraft }: { c: OnHost<ConfirmationView
               requestAnimationFrame(() => input.current?.focus());
             }}
           >
-            改成…
+            修改
           </Btn>
         )}
         {c.state === "open" && (
@@ -297,7 +298,7 @@ export function ConfirmPanel({ current, cover }: { current: string | null; cover
     <aside
       id="cf-panel"
       className={cover ? "cf cover" : "cf"}
-      aria-label="待確認"
+      aria-label="待追認"
       onKeyDown={(e) => {
         // 打字中 (含注音組字) 的 Esc 不關閉
         if (e.key !== "Escape" || e.defaultPrevented || e.nativeEvent.isComposing || e.target instanceof HTMLTextAreaElement || document.querySelector("dialog[open]")) return;
@@ -308,14 +309,14 @@ export function ConfirmPanel({ current, cover }: { current: string | null; cover
     >
       <div className="cf-h">
         <h2 ref={title} tabIndex={-1}>
-          待確認 {open > 0 && <span className="num">{open}</span>}
+          {KINDS.confirm.name} {open > 0 && <span className="num">{open}</span>}
         </h2>
-        <button type="button" className="icon-btn" aria-label="關閉待確認" title="關閉" onClick={closeConfirmations}>
+        <button type="button" className="icon-btn" aria-label="關閉待追認" title="關閉" onClick={closeConfirmations}>
           <Icon name="x" />
         </button>
       </div>
       <TabList
-        label="待確認的分類"
+        label="待追認的分類"
         items={[
           { key: "open" as const, label: `未回答${open > 0 ? ` ${open}` : ""}` },
           { key: "later" as const, label: `之後再說${later > 0 ? ` ${later}` : ""}` },
@@ -332,7 +333,7 @@ export function ConfirmPanel({ current, cover }: { current: string | null; cover
         {list === null && (error !== null ? <LoadFailed error={error} onRetry={reload} /> : <span className="skel skel-line" aria-hidden="true" />)}
         {list !== null && <InlineError error={error} onRetry={reload} />}
         {list !== null && here.length + others.length === 0 && (
-          <div className="empty">{tab === "open" ? "沒有待確認的事" : tab === "later" ? "沒有留到之後的" : "還沒有處理過的"}</div>
+          <div className="empty">{tab === "open" ? "沒有待追認的事" : tab === "later" ? "沒有留到之後的" : "還沒有處理過的"}</div>
         )}
         {here.length > 0 && (
           <>
@@ -370,25 +371,25 @@ export function ConfirmPanel({ current, cover }: { current: string | null; cover
 /** 提醒最多列幾筆 */
 const REMIND = 5;
 
-/** 核准 push、開 MR 與 merge 前：還沒回答的待確認 (只提醒，不擋) */
+/** 核准 push、開 MR 與 merge 前：還沒回答的待追認 (只提醒，不擋) */
 export function ConfirmReminder({ items }: { items: readonly OnHost<ConfirmationView>[] | null }) {
   const host = useHost();
   if (items === null) return <p className="dim">{WAITING_UNKNOWN}</p>;
   if (items.length === 0) return null;
   return (
     <div className="cf-remind" role="note">
-      <strong>還有 {items.length} 筆待確認</strong>
+      <strong>還有 {items.length} 筆待追認</strong>
       <ul>
         {items.slice(0, REMIND).map((c) => (
           <li key={c.id}>
-            <Txt value={c.question} /> <span className="dim">先採用</span> <Txt value={c.chose} />
+            <Txt value={c.question} /> <span className="dim">{ADOPTED}</span> <Txt value={c.chose} />
             {c.state === "sending" && <span className="c-warn">，你要改成別的作法，還沒送到</span>}
           </li>
         ))}
         {items.length > REMIND && <li className="dim">另外 {items.length - REMIND} 筆</li>}
       </ul>
       <Btn className="sm" onClick={() => openConfirmations(items[0]!.id, items[0]!.host ?? host)}>
-        先看待確認
+        先看追認
       </Btn>
     </div>
   );

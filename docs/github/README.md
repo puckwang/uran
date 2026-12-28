@@ -19,7 +19,7 @@ uran start
     - 移除存著的 PAT：`uran secret unset github`，並到 GitHub 撤銷
 - **範圍**：要同時符合 App 安裝到的 repo 與 `github.owners`、`github.repos`，再扣掉 `github.exclude`
 - **公開的 repo**：push 與開 PR 每次都要你核准，因為送出後所有人都看得到
-    - 核准頁標為高風險。主對話不能代核准
+    - 核准時標為高風險。主對話不能代核准
     - `github.public_repos = "allow"` 關閉這項核准，改照私有 repo 的規則
     - 每次寫入前重查 repo 是否公開；查不到時視為公開
 - **套用**：改 `github.*` 或私鑰後執行 `uran start`；只有 `github.enabled`、`github.app_id` 與私鑰會重啟 core daemon

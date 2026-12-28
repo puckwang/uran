@@ -1,4 +1,4 @@
-// 核准頁的「通知」：關閉的記在這個瀏覽器 (core 照樣保留最近的，稽核也查得到)。
+// 待辦頁的「通知」：關閉的記在這個瀏覽器 (core 照樣保留最近的，稽核也查得到)。
 
 import { hostKey, type OnHost } from "./hostScope";
 import { useSyncExternalStore } from "react";
@@ -8,7 +8,7 @@ import { prefStore } from "./prefs";
 /** 關閉的通知 (JSON 陣列)；編號與時間一起記：資料庫由備份還原後編號會重複 */
 export const closedNotices = prefStore<string>("uran.notices.closed", (raw) => raw ?? "[]");
 
-/** 在核准頁顯示過的 (同上)：收合後仍算看過 */
+/** 在待辦頁顯示過的 (同上)：收合後仍算看過 */
 export const seenNotices = prefStore<string>("uran.notices.seen", (raw) => raw ?? "[]", true);
 
 const onVisibility = (l: () => void) => {

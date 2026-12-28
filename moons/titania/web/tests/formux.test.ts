@@ -3,7 +3,6 @@
 
 import { describe, expect, it } from "vitest";
 import type { ApprovalView, TaskView } from "../src/api/types";
-import { liveCounts } from "../src/components/Shell";
 import { href, parseRoute, taskQuery, TASK_QUERY } from "../src/lib/router";
 import { sortRows } from "../src/lib/sort";
 import { stampOf } from "../src/lib/stamp";
@@ -153,12 +152,6 @@ describe("網路白名單的萬用字元", () => {
 });
 
 describe("無障礙", () => {
-  it("頁首的 live region：待核准與權限詢問", () => {
-    expect(liveCounts(0, 0)).toBe("");
-    expect(liveCounts(3, 0)).toBe("3 筆待核准");
-    expect(liveCounts(0, 1)).toBe("1 個權限詢問等待回答");
-    expect(liveCounts(2, 5)).toBe("2 筆待核准，5 個權限詢問等待回答");
-  });
 
   it("圖表的文字替代", () => {
     const trend = [

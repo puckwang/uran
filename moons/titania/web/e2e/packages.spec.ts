@@ -54,7 +54,7 @@ test("審查時看得到套件檢查的結果與套件資料", async ({ page }) 
   await page.request.get("/__e2e/approvals?packages=1");
   await login(page);
   await page.goto("/#/approvals");
-  const push = page.locator("article.ap-card").filter({ hasText: "推送到 group/app" });
+  const push = page.locator("article.ap-card").filter({ hasText: "Push 到 group/app" });
   await expect(push.getByText("有已知的惡意套件")).toBeVisible();
   await expect(push.getByText(/npm axios@1\.14\.1：惡意套件 MAL-2026-1/)).toBeVisible();
   const card = page.locator("article.ap-card").filter({ hasText: "left-pad" });

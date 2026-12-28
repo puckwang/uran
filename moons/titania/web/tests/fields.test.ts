@@ -235,7 +235,7 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     expect(mcpLoosening(base, { ...base, mcp: "notion" })).toEqual([]);
     expect(mcpLoosening(base, moved)).toEqual(["notion", "sentry"]);
   });
-  it("記下待確認：舊版 core 沒有回傳時視為開；改過才送", () => {
+  it("記下待追認：舊版 core 沒有回傳時視為開；改過才送", () => {
     const off = { ...detail, confirm_later: false };
     expect([agentForm(detail).confirm_later, agentForm(off).confirm_later]).toEqual([true, false]);
     expect(agentBody(detail, { ...agentForm(detail), confirm_later: false })).toMatchObject({ confirm_later: false });

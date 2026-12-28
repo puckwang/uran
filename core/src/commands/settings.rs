@@ -263,6 +263,7 @@ const KEYS: &[&str] = &[
     "gitlab.mr.max_related",
     "gitlab.mr.comment_draft",
     "gitlab.mr.reviewed_note",
+    "gitlab.mr.comments",
     "gitlab.mr.trigger_users",
     "gitlab.mr.trusted_users",
     "gitlab.issue.label",
@@ -270,6 +271,7 @@ const KEYS: &[&str] = &[
     "gitlab.issue.allow_untrusted_creators",
     "gitlab.issue.trigger_users",
     "gitlab.issue.trusted_users",
+    "gitlab.issue.comments",
     "gitlab.approval.push_ci",
     "gitlab.approval.approve",
     "gitlab.approval.clone",
@@ -424,6 +426,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.mr.max_related", Level::Direct),
     ("gitlab.mr.comment_draft", Level::Direct),
     ("gitlab.mr.reviewed_note", Level::Direct),
+    ("gitlab.mr.comments", Level::Direct),
     ("gitlab.mr.trigger_users", Level::Direct),
     ("gitlab.mr.trusted_users", Level::Direct),
     ("gitlab.issue.label", Level::Direct),
@@ -431,6 +434,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.issue.allow_untrusted_creators", Level::Direct),
     ("gitlab.issue.trigger_users", Level::Direct),
     ("gitlab.issue.trusted_users", Level::Direct),
+    ("gitlab.issue.comments", Level::Direct),
     ("gitlab.approval.push_ci", Level::Direct),
     ("gitlab.approval.approve", Level::Direct),
     ("gitlab.approval.clone", Level::Direct),
@@ -731,6 +735,9 @@ fn gitlab_widened(o: &crate::config::GitlabConfig, n: &crate::config::GitlabConf
         || n.mr.max_related > o.mr.max_related
         // MR 的留言從 draft (使用者送出) 改為直接發出
         || (o.mr.comment_draft && !n.mr.comment_draft)
+        // 留言：deny → ask (先審核)、ask → allow (直接送出)
+        || policy_rank(&n.mr.comments) > policy_rank(&o.mr.comments)
+        || policy_rank(&n.issue.comments) > policy_rank(&o.issue.comments)
         // 保留更多 repo 的 Claude 設定 (agent 會讀到 repo 作者寫的設定)
         || n.repo_claude.keep.iter().any(|l| !o.repo_claude.keep.contains(l))
         // 排除清單少了項目 (範圍變大)

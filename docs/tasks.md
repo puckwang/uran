@@ -52,7 +52,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
 - `flows`、`flow_runs`、`flow_chats`
     - 內容：[流程](web/flows.md)：存起來的流程與舊的版本；每次執行的流程副本、每一步的狀態、對話與結果
 - `confirmations`
-    - 內容：[待確認](web/confirmations.md)：問題、先採用的作法、怎麼改回來、狀態、你要改成的內容、對話、次數
+    - 內容：[追認](web/confirmations.md)：問題、已先採用的作法、怎麼改回來、狀態、你要改成的內容、對話、次數
     - 規則：未回答與之後再說的，對話刪除後仍保留；已處理的 90 天後刪除
 - `incidents`、`lessons`
     - 內容：[自我改善](improve.md)：發生的狀況 (代號、Agent、時間)、你核准的檢討
@@ -113,7 +113,8 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - 這類關卡是改 CI 的 push 與 approve
 - **GitLab tools**：只能用在自己 claim 中的 GitLab 任務
     - 例外：`read_mr`、`read_issue`、`search_code` 與清單 (`gitlab_list`) 讀範圍內的內容不需要任務
-    - 例外：`comment_on` 對範圍內任一 MR、Issue 留言，依 `gitlab.comment_any`，預設每則核准；`label_on` 改它們的 label，依 `gitlab.label_any`，預設每次核准
+    - 例外：`comment_on` 對範圍內任一 MR、Issue 留言，依 `gitlab.comment_any`；`label_on` 改它們的 label，依 `gitlab.label_any`
+    - 留言、label 與 reviewer 的變更預設先存下給你[審核](web/reviews.md)，採用後才送出
     - 每個呼叫的結果寫一筆主機稽核 `gitlab`，見[欄位](configuration.md#稽核)
     - 留言、MR 描述先比對已知秘密與 key 形狀 (與 push 同一份)，命中就拒絕；`gitlab.push_key_shapes = notify` 不影響留言
         - 你在 WebUI 寫的文字含 key 形狀時改為[確認後可送](web/gitlab.md#內容像金鑰)；已知秘密照樣拒絕
@@ -221,7 +222,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
 
 | 警告 | 條件 | 顏色 | 位置 |
 |---|---|---|---|
-| A | OAuth，2 人以上 | 紅，不可略過 | WebUI 鈴鐺、設定的觸發者 (含 MR、Issue) 下方、GitLab 頁；CLI `uran start`、`status` |
+| A | OAuth，2 人以上 | 紅，不可略過 | WebUI 待辦、設定的觸發者 (含 MR、Issue) 下方、GitLab 頁；CLI `uran start`、`status` |
 | B | 變更後會成為 A (加人、移除 API key、MR 或 Issue 名單換人或清空) | 黃，只警告 | WebUI 儲存前的確認；`uran config set\|unset`、`uran secret unset anthropic-api-key` |
 | C | OAuth，1 人 | 灰，說明 | 設定的觸發者下方 |
 | D | API key，2 人以上，執行中的容器沒有 key | 紅，不可略過 | 同 A |
