@@ -582,6 +582,8 @@ fn upstream_with(ctx: &mut Context, cmd: UpstreamCmd, read: impl FnOnce(&str) ->
     }
     // 先檢查並讀入憑證再取鎖：等使用者輸入時不擋住其他變更；取得鎖後以當時的設定再檢查一次
     let mut new = None;
+    // 以 IP 位址表示的 npm registry ([`registry::hosts`] 不含)
+    let mut by_ip = None;
     if let UpstreamCmd::Add {
         ecosystem,
         name,
@@ -598,6 +600,9 @@ fn upstream_with(ctx: &mut Context, cmd: UpstreamCmd, read: impl FnOnce(&str) ->
             return Err(Error::new(format!(
                 "invalid upstream name {name:?} (lowercase letters, digits and -; `public` is reserved)"
             )));
+        }
+        if *ecosystem == Ecosystem::Npm {
+            by_ip = registry::ip_host(&url).map(str::to_string);
         }
         let up = registry::Upstream {
             name: name.clone(),
@@ -706,7 +711,29 @@ fn upstream_with(ctx: &mut Context, cmd: UpstreamCmd, read: impl FnOnce(&str) ->
     if let Some((secret, _)) = added_secret {
         audit(ctx, json!({"key": "secret", "op": "set", "name": secret}));
     }
+    if let Some(host) = &by_ip {
+        println!(
+            "note: a project whose .npmrc or lockfile names {host} cannot install through portia, because uran redirects registries by host name; use the registry's host name in the project and here"
+        );
+    }
+    let hosts = registry::host_names(&ctx.cfg.package.upstreams);
+    let moved = hosts != registry::host_names(&cfg.package.upstreams);
     let applied = save_and_apply(ctx, cfg, Service::Portia, event);
+    if moved && applied.is_ok() {
+        let fresh = &crate::config::Config::load_readonly(&ctx.home)?;
+        let all = registry::host_names(&fresh.package.upstreams);
+        for env in crate::agents::environment_names(&fresh.environments) {
+            let through = assets::portia_hosts(fresh, &env);
+            for h in all.iter().filter(|h| !through.contains(h)) {
+                println!(
+                    "{h} is in the network allowlist of environment {env}: npm connects to it directly there, not through portia, when a project's .npmrc names it"
+                );
+            }
+        }
+        println!(
+            "agent containers pick up the npm registry addresses when they are recreated: run `uran start` once no session is open"
+        );
+    }
     // 設定已存檔、不再引用：刪除憑證。在稽核與套用之後，刪除失敗時不會漏掉它們
     if let Some(secret) = drop_secret {
         crate::secrets::unset(&ctx.home, &secret)?;

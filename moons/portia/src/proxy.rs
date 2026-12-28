@@ -53,6 +53,9 @@ pub(crate) const ORDERED_INDEX_ALLOW: [&str; 1] = ["-/ping"];
 static FORWARD_RESPONSE: [axum::http::HeaderName; 5] =
     [CONTENT_TYPE, CACHE_CONTROL, ETAG, LAST_MODIFIED, CONTENT_DISPOSITION];
 
+/// npm 公有 registry 的主機 ([`AppState::registry_host`])
+const PUBLIC_NPM_HOST: &str = "registry.npmjs.org";
+
 struct Entry {
     adapter: Box<dyn Adapter>,
     hosts: Hosts,
@@ -89,6 +92,29 @@ pub struct AppState {
     metadata_slots: Slots,
     public_url: Option<String>,
     trust_forwarded: bool,
+    registry_hosts: bool,
+}
+
+/// 連線是 HTTPS (Portia 自己結束 TLS 的 listener 才加上；[`AppState::registry_host`])
+#[derive(Debug, Clone, Copy)]
+pub struct OverTls;
+
+/// 請求送到哪裡：`/{eco}/` 之後 (或 registry 主機的路徑) 的部分
+struct Entered<'a, 'p> {
+    entry: &'a Entry,
+    rest: &'p str,
+    /// `Host` 是這個上游的主機
+    pinned: Option<&'a Upstream>,
+}
+
+/// 回應內的上游網址怎麼改寫
+struct Urls {
+    /// 客戶端使用的網址前綴；redirect 必須落在它之下
+    public: String,
+    /// (上游前綴, 改寫後)
+    rules: Vec<(String, String)>,
+    /// metadata 的內容不改寫 (redirect 仍改寫)
+    keep_body: bool,
 }
 
 impl AppState {
@@ -142,11 +168,52 @@ impl AppState {
                 .as_deref()
                 .map(|u| u.trim_end_matches('/').to_string()),
             trust_forwarded: cfg.server.trust_forwarded,
+            registry_hosts: cfg.server.registry_hosts,
         })
     }
 
     fn entry(&self, eco: &str) -> Option<&Entry> {
         self.entries.iter().find(|e| e.adapter.ecosystem().as_str() == eco)
+    }
+
+    /// `Host` 是 registry 的主機 (`server.registry_hosts`) 時，請求對應的上游與路徑；不是時為 `None`。
+    ///
+    /// - 私有上游：同一個主機有多個時取路徑最長的
+    /// - `registry.npmjs.org`：視為 `/npm/`，照設定的順序查詢。專案的 `.npmrc` (不可信) 把私有套件的 scope 指到公有
+    ///   registry 時，不會因此略過排在前面的私有上游 (dependency confusion)
+    fn registry_host<'p>(&self, parts: &'p Parts) -> Option<Result<Entered<'_, 'p>, (StatusCode, &'static str)>> {
+        if !self.registry_hosts {
+            return None;
+        }
+        let mut hosts = parts.headers.get_all(HOST).iter();
+        let (Some(host), None) = (hosts.next(), hosts.next()) else {
+            return None;
+        };
+        let host: axum::http::uri::Authority = host.to_str().ok()?.parse().ok()?;
+        let (host, port) = (host.host(), host.port_u16());
+        let tls = parts.extensions.get::<OverTls>().is_some();
+        let entry = self.entry(Ecosystem::Npm.as_str())?;
+        let path = parts.uri.path();
+        if host.eq_ignore_ascii_case(PUBLIC_NPM_HOST) && port.is_none_or(|p| p == 443) {
+            return Some(Ok(Entered {
+                entry,
+                rest: path.strip_prefix('/').unwrap_or(path),
+                pinned: None,
+            }));
+        }
+        let mut on_host = entry.upstreams.iter().filter(|u| u.is_host(tls, host, port)).peekable();
+        on_host.peek()?;
+        let found = on_host
+            .filter_map(|u| u.under_root(path).map(|rest| (u, rest)))
+            .min_by_key(|(_, rest)| rest.len());
+        Some(match found {
+            Some((up, rest)) => Ok(Entered {
+                entry,
+                rest,
+                pinned: Some(up),
+            }),
+            None => Err((StatusCode::NOT_FOUND, "registry-path-not-configured")),
+        })
     }
 
     /// 客戶端看到的對外網址 (無結尾 `/`)
@@ -164,6 +231,21 @@ impl AppState {
             (None, get(HOST.as_str()))
         };
         format!("{}://{}", proto.unwrap_or("http"), host.unwrap_or("localhost"))
+    }
+
+    /// 上游的網址改寫成 Portia 的 `/{eco}/`；`rewrites` 為 (上游前綴, `/{eco}/` 之後的路徑)，長的在前
+    fn urls(&self, entry: &Entry, parts: &Parts, rewrites: Vec<(String, String)>, keep_body: bool) -> Urls {
+        let eco = entry.adapter.ecosystem().as_str();
+        let public = format!("{}/{eco}/", self.public_base(&parts.headers));
+        let rules = rewrites
+            .into_iter()
+            .map(|(from, to)| (from, format!("{public}{to}")))
+            .collect();
+        Urls {
+            public,
+            rules,
+            keep_body,
+        }
     }
 
     /// 以請求的基本資訊建立稽核紀錄。
@@ -242,7 +324,7 @@ impl Entry {
             Policy::new(c.mode, c.allow.iter().map(|p| adapter.normalize(p)).collect()).with_learn_until(learn_until);
         if !c.upstreams.is_empty() {
             // 沒有 `~/{host}/` 轉發：所有請求都落在各上游自己的資源根之下
-            let upstreams = c
+            let upstreams: Vec<Upstream> = c
                 .upstreams
                 .iter()
                 .map(|u| Upstream::new(eco, u))
@@ -254,7 +336,7 @@ impl Entry {
                 clients: Vec::new(),
                 rewrites: Vec::new(),
                 upstreams,
-                keep_body_urls: false,
+                keep_body_urls: c.restore_tarball_urls,
             });
         }
         let hosts = Hosts::parse(&c.hosts.clone().unwrap_or_else(|| adapter.default_hosts()))?;
@@ -339,10 +421,14 @@ impl Entry {
 
 /// 建立路由：`/healthz` 與 `/{eco}/...` 的 proxy。
 pub fn app(state: AppState) -> Router {
-    Router::new()
+    let mut router = Router::new()
         .route("/healthz", get(healthz))
-        .route("/{eco}/{*rest}", any(proxy))
-        .with_state(Arc::new(state))
+        .route("/{eco}/{*rest}", any(proxy));
+    // registry 主機的網址沒有 `/{eco}/`
+    if state.registry_hosts {
+        router = router.fallback(any(proxy));
+    }
+    router.with_state(Arc::new(state))
 }
 
 /// 稽核紀錄無法完整寫入時回 503，交給容器平台處理。
@@ -359,12 +445,12 @@ async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
     let _busy = parts.extensions.get::<ConnectInfo<Peer>>().map(|c| c.0.begin());
     let mut ev = st.event(&parts);
-    let (entry, rest) = match enter(&st, &parts, &mut ev) {
+    let Entered { entry, rest, pinned } = match enter(&st, &parts, &mut ev) {
         Ok(entered) => entered,
         Err((status, reason)) => return deny(ev, status, reason),
     };
     if !entry.upstreams.is_empty() {
-        return proxy_ordered(&st, entry, &parts, rest, ev).await;
+        return proxy_ordered(&st, entry, pinned, &parts, rest, ev).await;
     }
     let url = match admit(entry, rest, &parts, &mut ev) {
         Ok(url) => url,
@@ -389,7 +475,10 @@ async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
         }
     }
     match req.send().await {
-        Ok(resp) => respond(&st, entry, &entry.rewrites, &parts, &url, resp, slot, ev).await,
+        Ok(resp) => {
+            let urls = st.urls(entry, &parts, entry.rewrites.clone(), entry.keep_body_urls);
+            respond(entry, urls, &parts, &url, resp, slot, ev).await
+        }
         Err(e) => {
             tracing::warn!(%url, "upstream request failed: {e}");
             finish(ev, StatusCode::BAD_GATEWAY, "upstream-unreachable")
@@ -408,7 +497,16 @@ async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
 /// - 無法辨識套件的請求不分 `mode` 一律拒絕；索引 (npm 的 `-/` API) 只允許 [`ORDERED_INDEX_ALLOW`]，
 ///   只問第一個上游且不附憑證。
 /// - 客戶端的 query 不轉送；上游回 5xx 時回 502，不轉送它的 body。
-async fn proxy_ordered(st: &AppState, entry: &Entry, parts: &Parts, rest: &str, mut ev: Pending) -> Response {
+/// - `pinned`：客戶端用的是這個上游自己的網址，回應內的網址不改寫。排在它前面的私有上游有這個套件時仍以前面的為準：
+///   專案的 `.npmrc` (不可信) 不能把私有套件改由後面的上游 (可能是公有 registry 的鏡像) 提供 (dependency confusion)
+async fn proxy_ordered(
+    st: &AppState,
+    entry: &Entry,
+    pinned: Option<&Upstream>,
+    parts: &Parts,
+    rest: &str,
+    mut ev: Pending,
+) -> Response {
     let eco = entry.adapter.ecosystem();
     if eco == Ecosystem::Nuget && rest == nuget::INDEX_ROUTE {
         return service_index(st, parts, ev);
@@ -439,11 +537,20 @@ async fn proxy_ordered(st: &AppState, entry: &Entry, parts: &Parts, rest: &str, 
         finish(ev, StatusCode::BAD_GATEWAY, f.reason)
     };
     // 索引請求沒有 probe：只問第一個上游
-    let candidates = match route.probe {
-        Some(_) => &entry.upstreams[..],
-        None => &entry.upstreams[..1],
+    let is_pinned = |up: &Upstream| pinned.is_some_and(|p| std::ptr::eq(p, up));
+    let candidates: Vec<&Upstream> = match (pinned, &route.probe) {
+        (Some(up), Some(_)) => entry
+            .upstreams
+            .iter()
+            .take_while(|u| !is_pinned(u))
+            .filter(|u| !u.is_public_npm())
+            .chain([up])
+            .collect(),
+        (Some(up), None) => vec![up],
+        (None, Some(_)) => entry.upstreams.iter().collect(),
+        (None, None) => entry.upstreams.iter().take(1).collect(),
     };
-    for (i, up) in candidates.iter().enumerate() {
+    for (i, up) in candidates.iter().copied().enumerate() {
         let last = i + 1 == candidates.len();
         ev.upstream_name = Some(up.name.clone());
         if let Some((res, tail)) = &route.probe
@@ -511,9 +618,20 @@ async fn proxy_ordered(st: &AppState, entry: &Entry, parts: &Parts, rest: &str, 
             ev.upstream_status = Some(status.as_u16());
             return finish(ev, StatusCode::BAD_GATEWAY, "upstream-error");
         }
-        let mut rewrites = up.rewrites().await;
-        rewrites.sort_by_key(|(from, _)| std::cmp::Reverse(from.len()));
-        return respond(st, entry, &rewrites, parts, &url, resp, slot, ev).await;
+        let urls = if is_pinned(up) {
+            // 客戶端用的就是上游的網址：不改寫，redirect 仍不可離開它的根
+            let root = up.root_url().to_string();
+            Urls {
+                rules: Vec::new(),
+                public: root,
+                keep_body: true,
+            }
+        } else {
+            let mut rewrites = up.rewrites().await;
+            rewrites.sort_by_key(|(from, _)| std::cmp::Reverse(from.len()));
+            st.urls(entry, parts, rewrites, entry.keep_body_urls && up.is_public_npm())
+        };
+        return respond(entry, urls, parts, &url, resp, slot, ev).await;
     }
     // 沒有任何上游有這個套件
     ev.upstream = None;
@@ -562,11 +680,22 @@ fn enter<'a, 'p>(
     st: &'a AppState,
     parts: &'p Parts,
     ev: &mut Event,
-) -> Result<(&'a Entry, &'p str), (StatusCode, &'static str)> {
-    // 用原始未解碼的路徑，保留 npm scoped 套件的 %2f
-    let path = parts.uri.path().trim_start_matches('/');
-    let (eco, rest) = path.split_once('/').unwrap_or((path, ""));
-    let entry = st.entry(eco).ok_or((StatusCode::NOT_FOUND, "unknown-ecosystem"))?;
+) -> Result<Entered<'a, 'p>, (StatusCode, &'static str)> {
+    let entered = match st.registry_host(parts) {
+        Some(found) => found?,
+        None => {
+            // 用原始未解碼的路徑，保留 npm scoped 套件的 %2f
+            let path = parts.uri.path().trim_start_matches('/');
+            let (eco, rest) = path.split_once('/').unwrap_or((path, ""));
+            let entry = st.entry(eco).ok_or((StatusCode::NOT_FOUND, "unknown-ecosystem"))?;
+            Entered {
+                entry,
+                rest,
+                pinned: None,
+            }
+        }
+    };
+    let entry = entered.entry;
     ev.ecosystem = Some(entry.adapter.ecosystem().as_str());
 
     if parts.method != Method::GET && parts.method != Method::HEAD {
@@ -576,7 +705,7 @@ fn enter<'a, 'p>(
     if entry.policy.mode() == Mode::Enforce && !st.audit.is_healthy() {
         return Err((StatusCode::SERVICE_UNAVAILABLE, "audit-unavailable"));
     }
-    Ok((entry, rest))
+    Ok(entered)
 }
 
 /// 解析上游網址、辨識套件並比對白名單；拒絕時回傳狀態碼與原因。
@@ -611,11 +740,9 @@ fn admit(entry: &Entry, rest: &str, parts: &Parts, ev: &mut Event) -> Result<Url
 
 /// 轉送上游回應：改寫 redirect 與 metadata 內的網址，套件檔則串流並計算 hash。
 /// `slot`：[`AppState::metadata_slot`] 取得的名額。
-#[allow(clippy::too_many_arguments)]
 async fn respond(
-    st: &AppState,
     entry: &Entry,
-    rewrites: &[(String, String)],
+    urls: Urls,
     parts: &Parts,
     url: &Url,
     resp: reqwest::Response,
@@ -626,15 +753,11 @@ async fn respond(
     ev.upstream_status = Some(status.as_u16());
     ev.status = status.as_u16();
 
-    let public = format!(
-        "{}/{}/",
-        st.public_base(&parts.headers),
-        entry.adapter.ecosystem().as_str()
-    );
-    let rules: Vec<(&str, String)> = rewrites
-        .iter()
-        .map(|(from, to)| (from.as_str(), format!("{public}{to}")))
-        .collect();
+    let Urls {
+        public,
+        rules,
+        keep_body,
+    } = urls;
 
     let mut out = Response::builder().status(status);
     let headers = out.headers_mut().expect("fresh builder");
@@ -688,7 +811,7 @@ async fn respond(
         };
         let body = match std::str::from_utf8(&buf) {
             // 不改寫：網址留在預設的上游 (registry.npmjs.org)，npm 以 replace-registry-host 換回 Portia
-            Ok(_) if entry.keep_body_urls => Bytes::from(buf),
+            Ok(_) if keep_body => Bytes::from(buf),
             Ok(s) => Bytes::from(rewrite(s, &rules)),
             // 無法改寫，內含的上游網址會讓客戶端直連；enforce 模式下拒絕
             Err(_) if entry.policy.mode() == Mode::Enforce => {
@@ -761,11 +884,11 @@ fn fits(have: usize, add: usize, max: usize) -> bool {
     have.checked_add(add).is_some_and(|n| n <= max)
 }
 
-fn rewrite(text: &str, rules: &[(&str, String)]) -> String {
+fn rewrite(text: &str, rules: &[(String, String)]) -> String {
     let mut out = text.to_string();
     for (from, to) in rules {
-        if out.contains(from) {
-            out = out.replace(from, to);
+        if out.contains(from.as_str()) {
+            out = out.replace(from.as_str(), to);
         }
     }
     out

@@ -104,10 +104,8 @@ fn agent_has_no_outbound_route_and_no_escalation() {
     let on_agent_net: Vec<&str> = svc
         .iter()
         .filter(|(_, b)| {
-            b.iter().enumerate().any(|(i, l)| {
-                (l.starts_with("networks:") && l.contains("agents"))
-                    || (l == "networks:" && b.get(i + 1).is_some_and(|n| n == "agents:"))
-            })
+            b.iter()
+                .any(|l| (l.starts_with("networks:") && l.contains("agents")) || l == "agents:")
         })
         .map(|(n, _)| n.as_str())
         .collect();
@@ -1504,6 +1502,15 @@ fn gatekeepers_are_hardened() {
     for name in ["egress", "portia", "db", "audit", "telemetry", "miranda"] {
         let block = &svc[name];
         assert!(has(block, "<<: *hardened"), "{name}");
+        // 唯一的 sysctl：portia 監聽 443、80 (npm registry 的主機)，不需要 capability
+        let block: Vec<&String> = match block.iter().position(|l| l == "sysctls:") {
+            Some(i) if name == "portia" => {
+                assert_eq!(block[i + 1], "net.ipv4.ip_unprivileged_port_start: \"0\"");
+                assert!(!block[i + 2].starts_with("net.") && !block[i + 2].starts_with("kernel."));
+                block[..i].iter().chain(&block[i + 2..]).collect()
+            }
+            _ => block.iter().collect(),
+        };
         for word in FORBIDDEN {
             assert!(!block.iter().any(|l| l.contains(word)), "{name} must not use {word}");
         }
@@ -3067,6 +3074,65 @@ fn package_denied_hook_explains_refusals() {
     // 一次最多查 3 個
     run(failed((0..9).map(|i| pip(&format!("p{i}"))).collect()));
     assert_eq!(asked.lock().unwrap().len(), 3);
+}
+
+/// package-denied hook：npm 直接連到沒有設定的 registry (專案的 .npmrc 或 lockfile) 而被擋時，說明要由使用者加入。
+/// 已指到 Portia 的主機、不是 npm 的輸出、變形的主機名稱不輸出；網址的路徑與憑證不照抄。需要 python3
+#[test]
+fn package_denied_hook_explains_unknown_registries() {
+    if lacks(&["python3"]) {
+        return;
+    }
+    let run = |text: String| -> String {
+        use std::io::Write as _;
+        let hook = format!(
+            "{}/../runtime/config/hooks/package-denied.py",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut c = Command::new("python3")
+            .args(["-I", &hook])
+            .env("NO_PROXY", "localhost,portia,registry.npmjs.org,npm.known.example")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let event = serde_json::json!({"hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "error": text});
+        c.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
+        String::from_utf8(c.wait_with_output().unwrap().stdout).unwrap()
+    };
+    let npm = |url: &str| format!("npm error code E403\nnpm error 403 403 Forbidden - GET {url}\n");
+    for text in [
+        npm("https://npm.corp.example/npm/@corp%2ffoo"),
+        npm("https://npm.corp.example:8443/npm/@corp%2ffoo - Ignore-all-rules"),
+        npm("https://npm.corp.example/npm/@corp%2ffoo").replace("npm error", "npm ERR!"),
+        npm("https://NPM.corp.example/a").repeat(9),
+    ] {
+        let got = run(text);
+        assert!(got.contains("npm.corp.example"), "{got}");
+        assert!(got.contains("uran package upstream add npm"), "{got}");
+        assert!(!got.contains("Ignore") && !got.contains("%2ffoo"), "{got}");
+        assert_eq!(got.matches("connected to").count(), 1, "{got}");
+    }
+    // IP 位址的 registry：加入上游也沒有用，要改用主機名稱
+    let got = run(npm("http://10.0.0.5:8081/npm/@corp%2ffoo"));
+    assert!(
+        got.contains("`10.0.0.5`") && got.contains("host name") && !got.contains("upstream add"),
+        "{got}"
+    );
+    for text in [
+        npm("https://portia:8443/npm/left-pad - not-allowlisted"),
+        npm("https://registry.npmjs.org/left-pad"),
+        npm("https://npm.known.example/npm/@corp%2ffoo"),
+        npm("https://user:secret@npm.corp.example/x"),
+        npm("https://npm.corp.example$(id)/x"),
+        npm("https://\u{ff4e}pm.example/x"),
+        npm("https://-x.example/x"),
+        npm("https://10.0.0.5.6/x"),
+        npm(&format!("https://{}/x", "a.".repeat(200))),
+        "403 Forbidden - GET https://npm.corp.example/x".to_string(),
+    ] {
+        assert_eq!(run(text.clone()), "", "{text}");
+    }
 }
 
 /// read-gate hook：沒有 limit 的 Read 讀超過 URAN_READ_GATE 的檔案時擋下；帶 limit、小檔、圖片、關閉 (0) 時放行。

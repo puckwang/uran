@@ -393,6 +393,21 @@ pub fn environment_domains(cfg: &Config, env: &crate::agents::EnvironmentConfig)
     env.effective_domains(&active_allowlist(cfg))
 }
 
+/// 這個 Environment 的容器內指到 Portia 的 npm registry 主機。網域白名單 (含 MCP Server) 放行的主機照舊直接連線：
+/// 同一個主機可能另有 git 或 API，指到 Portia 就連不到了
+pub fn portia_hosts(cfg: &Config, name: &str) -> Vec<String> {
+    let allowed = match crate::agents::environment(&cfg.environments, name) {
+        Some(env) => environment_domains(cfg, env),
+        None => active_allowlist(cfg),
+    };
+    let mut hosts = registry::host_names(&cfg.package.upstreams);
+    hosts.retain(|h| {
+        let allows = |d: &String| crate::agents::covers(uran_web_proto::split_port(d).0, h);
+        !allowed.iter().any(allows)
+    });
+    hosts
+}
+
 /// Environment 實際的套件白名單
 pub fn environment_packages(
     cfg: &Config,
@@ -482,8 +497,12 @@ pub fn browsers_path(slot: u32) -> String {
     format!("/opt/env/e/{slot}/browsers")
 }
 
-/// Environment 的 agent 容器 (`default` 以外)：`compose.environments.yml`，每個 Environment 一個以 `extends` 沿用
-/// `agent` 的服務，換掉容器名稱、固定 IP 與 Environment 的 CLAUDE.md。一律寫出 (沒有其他 Environment 時沒有服務)
+/// agent 容器不經 egress 的主機 (與 `compose.yml` 一致)；`compose.environments.yml` 另加上指到 Portia 的 registry 主機
+const NO_PROXY: &str = "localhost,127.0.0.1,::1,db,portia,telemetry,miranda";
+
+/// 所有 Environment 的 agent 容器 (`default` 為 `compose.yml` 的 `agent`，這裡只補上 registry 的主機)：
+/// `compose.environments.yml`，`default` 以外每個 Environment 一個以 `extends` 沿用
+/// `agent` 的服務，換掉容器名稱、固定 IP 與 Environment 的 CLAUDE.md。一律寫出
 pub const COMPOSE_ENVIRONMENTS: &str = "compose.environments.yml";
 /// Podman 的覆寫 (keep-id，與 `compose.podman.yml` 的 agent 相同)：偵測到 podman 時再疊加
 pub const COMPOSE_ENVIRONMENTS_PODMAN: &str = "compose.environments.podman.yml";
@@ -521,6 +540,19 @@ pub fn render_compose_environments_with(
         }
     } else {
         for name in &names {
+            let hosts = portia_hosts(cfg, name);
+            let no_proxy = std::iter::once(NO_PROXY)
+                .chain(hosts.iter().map(String::as_str))
+                .collect::<Vec<_>>()
+                .join(",");
+            let extra_hosts: String = hosts
+                .iter()
+                .enumerate()
+                .map(|(i, h)| {
+                    let key = if i == 0 { "    extra_hosts:\n" } else { "" };
+                    format!("{key}      - \"{h}:{}\"\n", crate::agents::PORTIA_IP)
+                })
+                .collect();
             let edit = editing.contains(name);
             let default = name == crate::agents::DEFAULT_ENV;
             // 編輯期間只換掉 ~/.claude 的掛載
@@ -547,6 +579,15 @@ pub fn render_compose_environments_with(
                     mcp = environment_mcp(name),
                 ));
             }
+            let mut extra = format!("    environment:\n      NO_PROXY: {no_proxy}\n      no_proxy: {no_proxy}\n");
+            if !default {
+                extra.push_str(&format!(
+                    "      PATH: {}\n      PLAYWRIGHT_BROWSERS_PATH: {}\n",
+                    agent_path(crate::agents::environment(&cfg.environments, name).map_or(0, |e| e.slot)),
+                    browsers_path(crate::agents::environment(&cfg.environments, name).map_or(0, |e| e.slot)),
+                ));
+            }
+            extra.push_str(&extra_hosts);
             let mut depends = String::new();
             if crate::ssh::enabled(cfg, name) {
                 let (svc, dir, config) = (
@@ -566,19 +607,17 @@ pub fn render_compose_environments_with(
                 signer_volumes.push_str(&format!("  {svc}: {{}}\n"));
             }
             if default {
+                any = true;
+                out.push_str(&format!("  agent:\n{extra}{depends}"));
                 if !volumes.is_empty() {
-                    any = true;
-                    out.push_str(&format!("  agent:\n{depends}    volumes:\n{volumes}"));
+                    out.push_str(&format!("    volumes:\n{volumes}"));
                 }
                 continue;
             }
             any = true;
             out.push_str(&format!(
                 "  {svc}:\n    extends: {{ file: compose.yml, service: agent }}\n    container_name: {container}\n    \
-                 networks:\n      agents:\n        ipv4_address: {ip}\n    environment:\n      PATH: {path}\n      PLAYWRIGHT_BROWSERS_PATH: {browsers}\n{depends}    \
-                 volumes:\n{volumes}",
-                path = agent_path(crate::agents::environment(&cfg.environments, name).map_or(0, |e| e.slot)),
-                browsers = browsers_path(crate::agents::environment(&cfg.environments, name).map_or(0, |e| e.slot)),
+                 networks:\n      agents:\n        ipv4_address: {ip}\n{extra}{depends}    volumes:\n{volumes}",
                 svc = crate::agents::service(name),
                 container = crate::agents::container(name),
                 ip = crate::agents::ip_of(&cfg.environments, name).unwrap_or_default(),
@@ -720,11 +759,21 @@ pub fn render_portia(cfg: &Config, learn_until: Option<u64>) -> Result<String> {
             toml::Value::Array(list.iter().cloned().map(toml::Value::String).collect()),
         );
     }
+    // npm registry 的主機指到 Portia：另外監聽它們的 port
+    if let Some(server) = table.get_mut("server").and_then(toml::Value::as_table_mut) {
+        let hosts = registry::hosts(&cfg.package.upstreams);
+        for (key, tls) in [("registry_tls_ports", true), ("registry_http_ports", false)] {
+            let mut ports: Vec<u16> = hosts.iter().filter(|h| h.tls == tls).map(|h| h.port).collect();
+            ports.sort_unstable();
+            ports.dedup();
+            ports.retain(|p| *p != registry::PORTIA_PORT);
+            let ports = ports.into_iter().map(|p| toml::Value::Integer(p.into())).collect();
+            server.insert(key.into(), toml::Value::Array(ports));
+        }
+    }
     // npm 的 lock 檔：resolved 保留 registry.npmjs.org (容器的 npm 以 replace-registry-host = npmjs 仍向 Portia 下載)。
-    // 有私有上游時不用 (replace-registry-host 只換 registry.npmjs.org，私有 registry 的網址會讓 npm 直連)
-    if cfg.package.upstreams.list(Ecosystem::Npm)?.is_empty()
-        && let Some(npm) = table.get_mut("npm").and_then(toml::Value::as_table_mut)
-    {
+    // 私有上游的網址仍由 Portia 改寫
+    if let Some(npm) = table.get_mut("npm").and_then(toml::Value::as_table_mut) {
         npm.insert("restore_tarball_urls".into(), toml::Value::Boolean(true));
     }
     // 各 Environment 的套件白名單 (portia 依來源 IP 對應；其他位址用上面的全域白名單)
@@ -1437,7 +1486,7 @@ mod tests {
         assert!(y.contains("ipv4_address: 10.231.0.12\n"), "{y}");
         assert!(!y.contains("agent-env-default"), "{y}");
         assert_eq!(
-            render_compose_environments(&Config::default(), false).lines().last(),
+            render_compose_environments(&Config::default(), true).lines().last(),
             Some("services: {}")
         );
         let p = render_compose_environments(&cfg, true);
@@ -1445,6 +1494,71 @@ mod tests {
             p.contains("  agent-env-api:\n    userns_mode: \"keep-id:uid=1000,gid=1000\"\n"),
             "{p}"
         );
+    }
+
+    /// 每個 Environment (含 `default`) 都把 npm registry 的主機指到 Portia，並略過 egress；其他主機不受影響
+    #[test]
+    fn registry_hosts_point_to_portia_in_every_environment() {
+        let compose = include_str!("../../runtime/compose.yml");
+        for key in ["NO_PROXY", "no_proxy"] {
+            assert!(compose.contains(&format!("      {key}: {NO_PROXY}\n")), "{key}");
+        }
+        let mut cfg = with_envs();
+        let up = |name: &str, url: &str| crate::registry::Upstream {
+            name: name.into(),
+            url: Some(url.into()),
+            allow_http: true,
+            ..crate::registry::Upstream::public()
+        };
+        cfg.package.upstreams.npm = vec![
+            up("corp", "https://npm.corp.example/npm/"),
+            up("nexus", "http://nexus:8081/npm/"),
+            up("ip", "https://10.0.0.5/npm/"),
+            crate::registry::Upstream::public(),
+        ];
+        let y = render_compose_environments(&cfg, false);
+        let want = "    extra_hosts:\n      - \"nexus:10.231.0.9\"\n      - \"npm.corp.example:10.231.0.9\"\n      - \"registry.npmjs.org:10.231.0.9\"\n";
+        assert_eq!(y.matches(want).count(), 3, "{y}");
+        assert_eq!(y.matches("extra_hosts").count(), 3, "{y}");
+        let no_proxy = format!("NO_PROXY: {NO_PROXY},nexus,npm.corp.example,registry.npmjs.org\n");
+        assert_eq!(y.matches(&no_proxy).count(), 3, "{y}");
+        assert!(!y.contains("10.0.0.5"), "{y}");
+        assert!(y.contains("  agent:\n    environment:\n"), "{y}");
+        // 網域白名單放行的主機 (含子網域的項目、指定 port 的、MCP Server 的) 照舊直接連線，只影響那個 Environment
+        let base = cfg.clone();
+        for domain in ["npm.corp.example", ".corp.example", "npm.corp.example:8443"] {
+            let mut cfg = base.clone();
+            cfg.environments.get_mut("web").unwrap().domains = vec![domain.into()];
+            cfg.environments.get_mut("web").unwrap().domains_mode = crate::agents::Inherit::Append;
+            assert_eq!(portia_hosts(&cfg, "web"), ["nexus", "registry.npmjs.org"], "{domain}");
+            assert_eq!(portia_hosts(&cfg, "default").len(), 3, "{domain}");
+            let y = render_compose_environments(&cfg, false);
+            assert_eq!(y.matches("npm.corp.example:10.231.0.9").count(), 2, "{y}");
+        }
+        for domain in ["corp.example", "x.npm.corp.example", "evil-npm.corp.example"] {
+            let mut cfg = base.clone();
+            cfg.network = Some(vec![domain.into()]);
+            assert_eq!(portia_hosts(&cfg, "default").len(), 3, "{domain}");
+        }
+        let mut all = base.clone();
+        all.package.upstreams.npm.clear();
+        all.network = Some(vec!["registry.npmjs.org".into()]);
+        assert!(portia_hosts(&all, "default").is_empty());
+        let y = render_compose_environments(&all, false);
+        let agent = y
+            .split_once("  agent:\n")
+            .unwrap()
+            .1
+            .split("\n  agent-")
+            .next()
+            .unwrap();
+        assert!(
+            !agent.contains("extra_hosts") && agent.contains(&format!("NO_PROXY: {NO_PROXY}\n")),
+            "{y}"
+        );
+        let t: toml::Table = render_portia(&cfg, None).unwrap().parse().unwrap();
+        assert_eq!(t["server"]["registry_tls_ports"].as_array().unwrap(), &[443.into()]);
+        assert_eq!(t["server"]["registry_http_ports"].as_array().unwrap(), &[8081.into()]);
     }
 
     fn with_mcp() -> Config {
@@ -1684,10 +1798,10 @@ mod tests {
         // default：覆寫 agent 服務
         cfg.ssh.get_mut("prod").unwrap().environment = "default".into();
         let y = render_compose_environments(&cfg, false);
+        let agent = y.split_once("  agent:\n").unwrap().1;
+        let agent = agent.split("\n  a").next().unwrap();
         assert!(
-            y.contains(
-                "  agent:\n    security_opt: [\"label=level:s0:c0,c1023\"]\n    depends_on:\n      ssh-default:\n"
-            ),
+            agent.contains("    security_opt: [\"label=level:s0:c0,c1023\"]\n    depends_on:\n      ssh-default:\n"),
             "{y}"
         );
     }
@@ -1699,13 +1813,11 @@ mod tests {
         let cfg = with_envs();
         let y = render_compose_environments(&cfg, false);
         assert!(y.contains("      - ${URAN_ENVIRONMENTS_DIR:-/nonexistent}/web/CLAUDE.md:/home/agent/.claude/CLAUDE.md:ro\n      - ./claude/web/settings.json:/home/agent/.claude/settings.json:ro\n"), "{y}");
-        assert!(!y.contains("  agent:\n"), "{y}");
+        assert!(!y.contains("/default/"), "{y}");
         let editing: std::collections::BTreeSet<String> = ["web".to_string(), "default".to_string()].into();
         let y = render_compose_environments_with(&cfg, false, &editing);
         assert!(
-            y.contains(
-                "  agent:\n    volumes:\n      - ./claude/default/edit/CLAUDE.md:/home/agent/.claude/CLAUDE.md\n"
-            ),
+            y.contains("    volumes:\n      - ./claude/default/edit/CLAUDE.md:/home/agent/.claude/CLAUDE.md\n"),
             "{y}"
         );
         assert!(y.contains("      - ./claude/web/edit/settings.json:/home/agent/.claude/settings.json\n      - ./config/managed-settings.claude-edit.json:/etc/claude-code/managed-settings.json:ro\n"), "{y}");
@@ -1843,8 +1955,10 @@ mod tests {
         let t: toml::Table = text.parse().unwrap();
         let npm = t["npm"]["upstreams"].as_array().unwrap();
         assert_eq!(npm.len(), 2);
-        // 私有上游：網址照常改寫成 Portia (replace-registry-host 只換 registry.npmjs.org)
-        assert!(t["npm"].get("restore_tarball_urls").is_none());
+        // 公有套件的 lock 檔保留 registry.npmjs.org；私有上游的網址照常由 Portia 改寫
+        assert_eq!(t["npm"]["restore_tarball_urls"].as_bool(), Some(true));
+        assert_eq!(t["server"]["registry_tls_ports"].as_array().unwrap(), &[443.into()]);
+        assert!(t["server"]["registry_http_ports"].as_array().unwrap().is_empty());
         let want: toml::Table = "name = \"nexus\"\nurl = \"https://nexus.corp/repository/npm/\"\nauth = \"bearer\"\n\
              credential_file = \"/etc/portia/registry/nexus\"\nca_file = \"/etc/portia/registry/nexus.ca.pem\"\n\
              public_redirect = \"next\""

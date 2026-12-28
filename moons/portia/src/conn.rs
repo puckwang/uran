@@ -128,6 +128,15 @@ impl Listener {
         }
     }
 
+    /// 另一個 port，與這個 listener 共用連線數的上限
+    pub fn also(&self, tcp: TcpListener) -> Self {
+        Self {
+            tcp,
+            limits: self.limits,
+            counts: self.counts.clone(),
+        }
+    }
+
     pub async fn accept_conn(&self) -> (Conn, Peer) {
         loop {
             let (tcp, addr) = match self.tcp.accept().await {

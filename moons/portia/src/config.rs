@@ -57,6 +57,12 @@ pub struct ServerConfig {
     /// HTTPS：憑證鏈與私鑰的 PEM 檔 (兩者都設定才啟用；只設一個時拒絕啟動)
     pub tls_cert: Option<std::path::PathBuf>,
     pub tls_key: Option<std::path::PathBuf>,
+    /// 請求的 `Host` 是某個 `npm.upstreams` 的主機時，路徑視為那個 registry 自己的網址，由它提供 (排在前面的私有上游
+    /// 有同一個套件時以前面的為準)；`registry.npmjs.org` 視為 `/npm/`。用於專案的 `.npmrc` 為 scope 指定 registry、名稱已指到 Portia 的客戶端
+    pub registry_hosts: bool,
+    /// `registry_hosts` 另外監聽的 port (IP 同 `listen`)：HTTPS (用同一張憑證) 與 HTTP
+    pub registry_tls_ports: Vec<u16>,
+    pub registry_http_ports: Vec<u16>,
 }
 
 impl Default for ServerConfig {
@@ -67,6 +73,27 @@ impl Default for ServerConfig {
             trust_forwarded: false,
             tls_cert: None,
             tls_key: None,
+            registry_hosts: false,
+            registry_tls_ports: Vec::new(),
+            registry_http_ports: Vec::new(),
+        }
+    }
+}
+
+impl ServerConfig {
+    fn check(&self) -> Result<(), String> {
+        let (tls, http) = (&self.registry_tls_ports, &self.registry_http_ports);
+        if !self.registry_hosts && !(tls.is_empty() && http.is_empty()) {
+            return Err("server.registry_tls_ports and registry_http_ports need registry_hosts = true".into());
+        }
+        if !tls.is_empty() && self.tls_cert.is_none() {
+            return Err("server.registry_tls_ports needs tls_cert and tls_key".into());
+        }
+        let listen = self.listen.rsplit_once(':').and_then(|(_, p)| p.parse().ok());
+        let mut seen: std::collections::HashSet<u16> = listen.into_iter().collect();
+        match tls.iter().chain(http).find(|p| **p == 0 || !seen.insert(**p)) {
+            Some(p) => Err(format!("server: registry port {p} is 0 or used twice")),
+            None => Ok(()),
         }
     }
 }
@@ -118,7 +145,7 @@ pub struct EcoConfig {
     pub upstreams: Vec<UpstreamConfig>,
     /// npm 限定：metadata 內的網址不改寫成 Portia (lock 檔的 `resolved` 保留 `registry.npmjs.org`)。
     /// 客戶端靠 npm 的 `replace-registry-host` (預設 `npmjs`，只換 `registry.npmjs.org`) 仍向 Portia 下載；
-    /// 只限單一上游 (不可與 `hosts`、`upstreams` 併用)
+    /// 有 `upstreams` 時只有公有 registry 的內容不改寫；不可與 `hosts` 併用
     pub restore_tarball_urls: bool,
 }
 
@@ -221,10 +248,8 @@ impl EcoConfig {
         {
             return Err(format!("{eco}.upstream must not contain credentials"));
         }
-        if self.restore_tarball_urls && (eco != "npm" || self.hosts.is_some() || !self.upstreams.is_empty()) {
-            return Err(format!(
-                "{eco}.restore_tarball_urls is only for npm with a single upstream"
-            ));
+        if self.restore_tarball_urls && (eco != "npm" || self.hosts.is_some()) {
+            return Err(format!("{eco}.restore_tarball_urls is only for npm without hosts"));
         }
         if self.upstreams.is_empty() {
             return Ok(());
@@ -268,6 +293,7 @@ impl Config {
         if c.server.tls_cert.is_some() != c.server.tls_key.is_some() {
             return Err("invalid config: server.tls_cert and server.tls_key must be set together".into());
         }
+        c.server.check().map_err(|why| format!("invalid config: {why}"))?;
         for (eco, e) in [("npm", &c.npm), ("nuget", &c.nuget), ("pypi", &c.pypi)] {
             e.check(eco).map_err(|why| format!("invalid config: {why}"))?;
         }
@@ -341,14 +367,13 @@ mod tests {
     }
 
     #[test]
-    fn restore_tarball_urls_is_npm_with_one_upstream_only() {
+    fn restore_tarball_urls_is_npm_without_hosts_only() {
         assert!(Config::parse("[npm]\nrestore_tarball_urls = true\n").is_ok());
         assert!(Config::parse("[npm]\nupstream = \"https://r.corp/\"\nrestore_tarball_urls = true\n").is_ok());
         for bad in [
             "[pypi]\nrestore_tarball_urls = true\n",
             "[nuget]\nrestore_tarball_urls = true\n",
             "[npm]\nhosts = [\"cdn.corp\"]\nrestore_tarball_urls = true\n",
-            "[npm]\nrestore_tarball_urls = true\n[[npm.upstreams]]\nname = \"a\"\nurl = \"https://r.corp/\"\n",
         ] {
             assert!(Config::parse(bad).is_err(), "{bad}");
         }

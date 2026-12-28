@@ -1401,9 +1401,11 @@ fn env_hash(ctx: &Context, env: &str, image: &str) -> Result<String> {
     } else {
         ""
     };
+    // 指到 Portia 的 npm registry 主機 (extra_hosts、NO_PROXY)
+    let registries = assets::portia_hosts(&ctx.cfg, env).join(",");
     let hash = agent_hash(ctx)?;
     Ok(assets::sha256_hex(
-        format!("{hash}\0{env}\0{editing}{ssh}\0{image}").as_bytes(),
+        format!("{hash}\0{env}\0{editing}{ssh}\0{image}\0{registries}").as_bytes(),
     ))
 }
 
@@ -2235,10 +2237,36 @@ impl EgressReload for Engine<'_> {
     }
 }
 
+/// Portia 啟動時讀取的憑證：HTTPS 的名稱跟著上游，私有 registry 的憑證寫到 build 目錄。
+/// 缺少 registry 的憑證時照樣重建：Portia 拒絕啟動 (fail closed)，不沿用舊的白名單
+fn prepare_portia(ctx: &Context) -> Result<()> {
+    crate::tls::ensure(&ctx.home, &crate::registry::host_names(&ctx.cfg.package.upstreams))?;
+    assets::write_registry_credentials(&ctx.home, &ctx.cfg).map(|_| ())
+}
+
+/// 更新 uran 之後、還沒 `uran start` 時不重建 Portia：舊的 image 不一定認得新的設定，會起不來而讓所有安裝失敗
+fn portia_matches_release(ctx: &Context) -> Result<()> {
+    let old = read_stamp(ctx, SERVICES_STAMP);
+    let want = services_hash(ctx)?;
+    let release = |s: &str| s.lines().find(|l| l.starts_with(RELEASE_LINE)).map(str::to_string);
+    if release(&old).is_some_and(|r| Some(r) != release(&want))
+        && running_services(ctx)?.iter().any(|s| s == Service::Portia.name())
+    {
+        return Err(Error::new(
+            "uran was updated since its services started, so the package proxy still uses the previous settings; run `uran start` to apply this change",
+        ));
+    }
+    Ok(())
+}
+
 /// 白名單改變後套用到執行中的服務；未執行時不動作，回傳是否已套用。
 /// egress：熱載 (Squid 重新讀取白名單，既有連線不中斷)，失敗時重建；portia：自己的設定檔改變時才重建
 /// (Portia 只在啟動時讀設定；重建會中斷所有 Environment 的下載)
 pub fn apply(ctx: &Context, service: Service) -> Result<bool> {
+    if service == Service::Portia {
+        portia_matches_release(ctx)?;
+        prepare_portia(ctx)?;
+    }
     if service != Service::Egress && !stamped(ctx, service)? {
         return recreate(ctx, service);
     }
@@ -2266,6 +2294,9 @@ pub fn apply(ctx: &Context, service: Service) -> Result<bool> {
 
 /// 重建 egress 或 portia (設定檔改變後)；未執行時不動作，回傳是否已重建。
 pub fn recreate(ctx: &Context, service: Service) -> Result<bool> {
+    if service == Service::Portia {
+        portia_matches_release(ctx)?;
+    }
     // 重建中斷時服務可能已用新設定，引擎沒有回應時容器之後自行重啟也會讀到：先讓紀錄失效 (寫不進去時不重建)，
     // 之後改回原設定 (收回白名單) 也會再重建
     stamp_service(ctx, service, "pending")?;
@@ -3633,6 +3664,7 @@ mod tests {
         let cfg = Config::default();
         assets::write_build_dir(&home.build_dir(), &cfg, None).unwrap();
         let ctx = Context::for_test(home, cfg);
+        prepare_portia(&ctx).unwrap();
         let engine = Engine::new(Kind::Docker, &ctx.home.build_dir());
         let _ = ctx
             .engine
@@ -3640,7 +3672,8 @@ mod tests {
         (t, ctx)
     }
 
-    /// 只重建 portia 時，其他服務還沒套用的變更 (白名單、oberon 的白名單、compose) 仍由下次 `uran start` 套用
+    /// 只重建 portia 時，其他服務還沒套用的變更 (白名單、oberon 的白名單) 仍由下次 `uran start` 套用
+    /// (compose 只隨 uran 的版本改變，見 `portia_is_not_recreated_from_an_older_image`)
     #[test]
     fn applying_one_service_keeps_the_pending_changes_of_the_others() {
         let (_t, ctx) = fake_docker("echo portia", "true");
@@ -3658,12 +3691,7 @@ mod tests {
         assert!(recreate(&ctx, Service::Portia).unwrap());
         assert!(current());
         // 繞過：先改白名單 (套用失敗或還沒套用)，再改套件：移除的網域不能因此留到之後
-        for rel in [
-            assets::ALLOWLIST,
-            assets::EGRESS_ACCESS,
-            assets::ALLOWLIST_OBERON,
-            "compose.yml",
-        ] {
+        for rel in [assets::ALLOWLIST, assets::EGRESS_ACCESS, assets::ALLOWLIST_OBERON] {
             append(rel);
             append(assets::PORTIA);
             assert!(recreate(&ctx, Service::Portia).unwrap());
@@ -3894,6 +3922,46 @@ mod tests {
             assert_eq!(hash("sha256:aa"), hash("sha256:aa"));
             assert_ne!(hash("sha256:aa"), hash("sha256:bb"), "{env}");
         }
+    }
+
+    /// 更新 uran 之後、`uran start` 之前：不以舊的 image 重建 portia，也不換 agent 信任的 CA，並說明要做什麼
+    #[test]
+    fn portia_is_not_recreated_from_an_older_image() {
+        let (t, mut ctx) = fake_docker("echo portia", "echo \"$*\" >> $DIR/log");
+        let hash = services_hash(&ctx).unwrap();
+        let old = hash.replacen("release ", "release 0", 1);
+        write_stamp(&ctx, SERVICES_STAMP, &old).unwrap();
+        ctx.cfg.package.upstreams.npm = vec![crate::registry::Upstream {
+            name: "corp".into(),
+            url: Some("https://npm.corp.example/".into()),
+            ..crate::registry::Upstream::public()
+        }];
+        let before = service_hash(&ctx, Service::Portia).unwrap();
+        for run in [apply, recreate] {
+            let e = run(&ctx, Service::Portia).unwrap_err().0;
+            assert!(e.contains("uran start"), "{e}");
+        }
+        assert_eq!(service_hash(&ctx, Service::Portia).unwrap(), before);
+        assert_eq!(read_stamp(&ctx, SERVICES_STAMP), old);
+        assert!(
+            !std::fs::read_to_string(t.path().join("log"))
+                .unwrap_or_default()
+                .contains(" up ")
+        );
+    }
+
+    /// 缺少 registry 的憑證時仍套用：Portia 起不來，不留下還在用舊白名單的
+    #[test]
+    fn a_missing_registry_credential_does_not_keep_the_old_portia() {
+        let (t, mut ctx) = fake_docker("echo portia", "echo \"$*\" >> $DIR/log");
+        ctx.cfg.package.upstreams.npm = vec![crate::registry::Upstream {
+            name: "corp".into(),
+            url: Some("https://npm.corp.example/".into()),
+            auth: crate::registry::Auth::Bearer,
+            ..crate::registry::Upstream::public()
+        }];
+        assert!(apply(&ctx, Service::Portia).unwrap());
+        assert!(std::fs::read_to_string(t.path().join("log")).unwrap().contains(" up "));
     }
 
     /// 只改網域、閒置時間等時不重建 portia (會中斷所有 Environment 的下載)；套件改變、沒有紀錄時照樣重建

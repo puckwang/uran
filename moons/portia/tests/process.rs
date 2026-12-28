@@ -10,6 +10,8 @@ struct Running {
     child: Child,
     dir: PathBuf,
     port: u16,
+    /// `registry_http_ports`
+    registry: u16,
 }
 
 impl Drop for Running {
@@ -41,11 +43,13 @@ fn start(name: &str, audit: &str, upstream: &str) -> Running {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let registry = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let config = dir.join("portia.toml");
     std::fs::write(
         &config,
         format!(
             "[server]\nlisten = \"0.0.0.0:{port}\"\npublic_url = \"http://127.0.0.1:{port}\"\n\
+             registry_hosts = true\nregistry_http_ports = [{registry}]\n\
              [audit]\nstdout = false\ndir = \"{}\"\n\
              [npm]\nmode = \"enforce\"\nallow = [\"left-pad\"]\nupstream = \"{upstream}\"\n",
             dir.join(audit).display()
@@ -53,7 +57,12 @@ fn start(name: &str, audit: &str, upstream: &str) -> Running {
     )
     .unwrap();
     let child = portia(&config).stderr(Stdio::null()).spawn().unwrap();
-    let r = Running { child, dir, port };
+    let r = Running {
+        child,
+        dir,
+        port,
+        registry,
+    };
     let started = Instant::now();
     while !health(&r) {
         assert!(started.elapsed() < Duration::from_secs(20), "did not start");
@@ -167,4 +176,17 @@ fn health_and_enforcement_follow_the_audit_file() {
             "not-allowlisted"
         ]
     );
+}
+
+/// 每個 registry port 都有同一個 proxy (白名單相同)，停止時一起結束
+#[test]
+fn registry_ports_serve_the_same_proxy() {
+    let mut r = start("ports", "audit", "http://127.0.0.1:9/");
+    for port in [r.port, r.registry] {
+        let mut out = String::new();
+        get(port, "/npm/evil").read_to_string(&mut out).unwrap();
+        assert!(out.starts_with("HTTP/1.1 403"), "{out}");
+    }
+    let killed = Command::new("kill").arg(r.child.id().to_string()).status().unwrap();
+    assert!(killed.success() && r.child.wait().unwrap().success());
 }

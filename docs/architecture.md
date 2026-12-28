@@ -291,7 +291,8 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
 - **Claude Code 對外流量**：使用統計、錯誤回報、自動更新預設關閉
     - `agent.telemetry` 只開啟使用統計，egress 白名單不變，見 [configuration.md](configuration.md#agent-容器)
 - **套件 proxy 的 HTTPS**：agent 經 `https://portia:8443` 安裝套件，因為 NuGet 要求 HTTPS
-    - 憑證由 uran 產生，CA 有名稱限制，只能簽 `portia`
+    - 憑證由 uran 產生，CA 有名稱限制，只能簽 `portia`、`registry.npmjs.org` 與設定的 npm registry 的主機
+        - 這些主機改變時換新的 CA 與憑證
     - CA 私鑰只在 `~/.uran/tls`
     - Portia 只拿到自己的憑證與私鑰
     - agent 只拿到 CA 的公開憑證 `/etc/uran/ca`
@@ -472,7 +473,13 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
         - `default` 是 `10.231.0.10`
         - 編輯容器、egress、portia、telemetry、miranda
         - db，啟用時才有
+        - portia 固定為 `10.231.0.9`
         - 固定 IP 以外從 `10.231.0.128/25` 動態分配
+    - npm registry 的主機：agent 容器把 `registry.npmjs.org` 與每個 npm 上游的主機指到 portia (`extra_hosts` 與 `NO_PROXY`)
+        - 專案的 `.npmrc` 為 scope 指定 registry、lock 檔記著私有 registry 的網址時，npm 仍經 portia 安裝
+        - 網域白名單已放行的主機除外：照舊直接經 egress 連線
+        - portia 依 `Host` 找出上游，另外監聽這些 registry 的 port ([moons/portia](../moons/portia/docs/configuration.md#server))
+        - 主機改變時，沒有開著的 session 才重建 agent 容器
     - 對外：無，internal
 - `outbound`
     - 成員：egress、portia、egress-oberon、egress-github、egress-github-fetch、egress-cressida、egress-components

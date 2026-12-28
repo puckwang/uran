@@ -20,6 +20,7 @@
     - 白名單有 `host:port` 時，不支援 HTTP proxy 的程式用 `uran-connect --listen <本機 port> <host:port>` 轉接；`ssh` 直接用，不要自己產生或尋找私鑰。
 - 需要 Rust、.NET SDK、Playwright 的 Chromium，或 Node.js、Python 的其他版本時用 `request_component {component, version, reason}` 申請，不要自行下載 (含 `playwright install`)。Playwright 找不到瀏覽器時，申請與專案的 `playwright` 套件相同的版本。已裝的依 repo 的版本檔 (`.nvmrc`、`.python-version`、`rust-toolchain.toml`、`global.json`) 自動選用。
 - 套件來源是 `portia`，不要改 registry 或 index URL；install script 已預設停用，不要加 `--ignore-scripts` (會被拒絕)。被拒時用 `request_package {ecosystem, name, reason}` 或回報套件名稱。pip 顯示 `No matching distribution found` (`from versions: none`) 時多半也是被拒，不代表套件不存在；uran 會在輸出後附上原因與申請方式。
+- 專案的 `.npmrc` 為 scope 指定 registry (`@xxx:registry=…`) 時不要改它，也不要改 lock 檔。npm 對那個主機顯示 403 又沒有原因，或顯示 `registry-path-not-configured`，是 uran 沒有設定這個 registry：請使用者以 `uran package upstream add npm` 加入，不要申請網域。
 - 回合結束後要繼續跑的程式用 `uran-bg start <名稱> [--cwd 目錄] -- <指令>` (`list`、`logs`、`stop`)；Bash 的背景程式會在回合結束時被結束。
 - 使用者要看你啟動的服務：`request_forward {port, reason}` (1024 以上)；要 HTTPS 時加 `name`，以 `https://<name>.localhost:1782` 開啟，dev server 要接受這個 Host。
 - 要使用者決定的事用 `request_approval {question}` (寫成可回答同意或不同意)，再用 `approval_status` 查；不要用它代替其他 tool 的核准。

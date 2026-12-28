@@ -106,7 +106,14 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
     - 外側：agent
     - 隔開的方式：agent 只能經 Portia 取得白名單內的套件，只限 GET、HEAD
         - 白名單依來源 IP 對應 Environment 的 `[[clients]]`，`X-Forwarded-For` 不影響
-        - agent 拿不到憑證，也不能指定上游或目的地
+        - agent 拿不到憑證，也不能指定設定以外的上游或目的地
+        - agent 容器內的 npm registry 主機都指到 Portia；Portia 依 `Host` 只從設定的 npm 上游中選，白名單相同
+            - `registry.npmjs.org` 依設定的順序查詢，其他主機先查排在它前面的私有 registry：專案的 `.npmrc` 不能把私有套件名稱導向公有 registry 或它的鏡像
+            - 以 HTTPS 連線的不會對應到 `http` 的上游
+            - 主機在網域白名單內時不指到 Portia，npm 直接連線，不受套件白名單限制 (白名單放行的主機本來就是如此)
+            - 這些主機 (與其子網域) 在 `NO_PROXY` 內，不經 egress；`agents` 是 internal network，指到 Portia 以外就連不出去
+        - CA 只能簽 `portia` 與這些主機 (名稱限制含其子網域)，私鑰只在主機；只有 agent 容器信任它
+        - Portia 監聽 443、80 靠 `net.ipv4.ip_unprivileged_port_start=0`，只影響它自己的 network namespace，仍為非 root、沒有 capability
         - 私有 registry 只有 portia 連得到，不經 egress，白名單不變
         - Portia 被攻破時可用憑證讀取那些 registry
 - **cressida**
@@ -529,7 +536,8 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 去處仍由 egress 白名單限制；要事前擋下，在「設定 → 內建規則」把「上傳」改成詢問或拒絕
 - **由 stdin 執行的內容看不到**：`python3 -`、`node -` 預設執行並通知，`sh`、`bash -s` 預設詢問；從檔案或 pipe 讀入的內容不受 Bash 規則檢查 (heredoc 的 shell 內容會拆開比對)
     - 同樣的程式寫成檔案再執行本來就不受這些規則限制，實際的界線是容器、egress 與唯讀掛載
-- **pip 裝不到套件的說明**：managed 的 PostToolUse、PostToolUseFailure hook (`hooks/package-denied.py`) 從 Bash 的輸出取出 pip 找不到的套件名稱，向 Portia 查 pip 剛問過的同一個索引，把拒絕的原因與 `request_package` 的用法附給 agent
+- **pip、npm 裝不到套件的說明**：managed 的 PostToolUse、PostToolUseFailure hook (`hooks/package-denied.py`) 從 Bash 的輸出取出 pip 找不到的套件名稱，向 Portia 查 pip 剛問過的同一個索引，把拒絕的原因與 `request_package` 的用法附給 agent
+    - npm 沒有經過 Portia 就被拒絕 (專案的 `.npmrc` 或 lock 檔指到沒有設定的 registry) 時，說明要由你以 `uran package upstream add` 加入；只附上主機名稱
     - 不改變指令與白名單。名稱要符合固定格式才查，Portia 的原因也只接受固定格式的代碼；不經 proxy、不跟隨 redirect，一次最多 3 個
 - **tool 結果中的 secret**：[給 agent 的 secret](#憑證) 與容器內的登入 token 換成 `[secret:<名稱>]`，再交給模型。比對的寫法見[秘密的比對](#秘密的比對)，擋不住的情況見「給 agent 的 secret 可能外流」
     - **Bash 的輸出**：Claude Code 以 `hooks/mask-shell` 執行指令 (managed-settings 的 `CLAUDE_CODE_SHELL_PREFIX`)，輸出先換掉才交給 Claude Code。失敗與留在背景的指令也一樣，結束碼、stdout 與 stderr 的順序不變

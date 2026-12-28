@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""uran：pip 裝不到套件時說明原因 (PostToolUse、PostToolUseFailure，matcher Bash；以 `python3 -I` 執行)。
+"""uran：pip、npm 裝不到套件時說明原因 (PostToolUse、PostToolUseFailure，matcher Bash；以 `python3 -I` 執行)。
 
 套件被 Portia 拒絕 (403) 或 Portia 暫時失敗時，pip 只顯示 `No matching distribution found`，看起來像套件不存在。
 這裡從 Bash 的輸出取出套件名稱，向 Portia 查同一個索引，把拒絕的原因與申請方式附給 agent (additionalContext)。
+
+專案的 .npmrc 或 lockfile 指到沒有設定的 registry 時，npm 直接連線而被網路規則擋下 (403)：說明要由使用者加入。
+設定過的主機在 NO_PROXY (`core/src/assets.rs`，都指到 Portia)，拒絕的原因已在 npm 的輸出中。
 
 只讀 Portia 的索引 (pip 剛問過的同一個網址)，不改變、不重試指令。輸出由套件或網頁控制，所以名稱要完全符合 PEP 508
 的格式才查，原因也只接受固定格式的代碼。任何錯誤都不輸出 (不影響指令的結果)。
 """
 
 import json
+import os
 import re
 import signal
 import ssl
@@ -23,6 +27,9 @@ MAX_NAMES = 3
 BUDGET = 4
 FOUND = re.compile(r"No matching distribution found for ([A-Za-z0-9._-]+)(?![A-Za-z0-9._/%:@\\-])")
 NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,98}[a-z0-9])?")
+DIRECT = re.compile(r"npm (?:error|ERR!) 403 403 Forbidden - GET https?://([A-Za-z0-9.-]{1,253})(?::[0-9]{1,5})?/")
+HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
+IPV4 = re.compile(r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}")
 REASON = re.compile(r"[a-z][a-z-]{0,63}")
 
 
@@ -52,6 +59,34 @@ def names(event):
             if NAME.fullmatch(name) and name not in out:
                 out.append(name)
     return out[:MAX_NAMES]
+
+
+def registries(event):
+    """npm 沒有經過 Portia 就被拒絕的主機"""
+    known = os.environ.get("NO_PROXY", "").lower().split(",")
+    out = []
+    for text in texts([event.get("tool_response"), event.get("error")]):
+        for raw in DIRECT.findall(text):
+            host = raw.lower()
+            if (HOST.fullmatch(host) or IPV4.fullmatch(host)) and host not in known and host not in out:
+                out.append(host)
+    return out[:MAX_NAMES]
+
+
+def explain_registry(host):
+    if IPV4.fullmatch(host):
+        return (
+            f"uran: npm connected to `{host}` directly, not through the package proxy (Portia), and got 403. The project's "
+            f".npmrc or package-lock.json points there. uran cannot route a registry given as an IP address: tell the user "
+            f"that the project needs the registry's host name instead. Do not request network access to `{host}`."
+        )
+    return (
+        f"uran: npm connected to `{host}` directly, not through the package proxy (Portia), and got 403. The project's "
+        f".npmrc or package-lock.json points there. If it is the project's private registry, ask the user to add it on the "
+        f"host with `uran package upstream add npm <name> <registry URL from .npmrc>` (or on the WebUI settings page) and "
+        f"then restart this agent's container with `uran start`. Do not edit .npmrc or the lockfile, and do not request "
+        f"network access to `{host}`."
+    )
 
 
 def refused(name):
@@ -96,6 +131,7 @@ def main():
         event = json.loads(sys.stdin.read(MAX_INPUT))
         if event.get("tool_name") != "Bash":
             return
+        lines.extend(explain_registry(host) for host in registries(event))
         for name in names(event):
             why = refused(name)
             if why:

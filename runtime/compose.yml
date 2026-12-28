@@ -95,7 +95,14 @@ services:
       dockerfile: Containerfile
       labels: { io.uran.image: "uran" }   # 重建後舊版 (沒有 tag) 由 uran 依此清除
     image: localhost/uran-portia:latest
-    networks: [outbound, agents]
+    # 固定 IP：agent 容器把 npm registry 的主機指到這裡 (compose.environments.yml 的 extra_hosts，由 uran 產生)
+    networks:
+      outbound: {}
+      agents:
+        ipv4_address: 10.231.0.9
+    # registry 主機用的 port (443、80 等)；非 root 且沒有 capability，只影響這個容器自己的 network namespace
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: "0"
     read_only: true
     mem_limit: 4g                    # metadata 需整份讀入 (最多 48 份)；正常用量遠低於此
     # 連線上限 (conn.rs) 的兩倍以上，每條連線另有一條上游連線：引擎預設可能只有 1024，會先用完
@@ -548,14 +555,15 @@ services:
       # 改為個別關閉使用統計與錯誤回報 (feature flag 走 api.anthropic.com)
       DISABLE_TELEMETRY: "1"
       DISABLE_ERROR_REPORTING: "1"
-      # 套件一律經 Portia；registry 本身不在 egress 白名單，直連會被擋
+      # 套件一律經 Portia；registry 本身不在 egress 白名單，直連會被擋。專案的 .npmrc 為 scope 指定的 registry
+      # 由 compose.environments.yml 指到 Portia (extra_hosts 與 NO_PROXY)
       NPM_CONFIG_REGISTRY: https://portia:8443/npm/
       NPM_CONFIG_UPDATE_NOTIFIER: "false"   # 不查 npm 新版 (會在 Portia 稽核留下雜訊)
       # lock 的 resolved 保留 registry.npmjs.org (Portia 不改寫)；下載時把這個 host 換成上面的 registry
       NPM_CONFIG_REPLACE_REGISTRY_HOST: npmjs
       PIP_INDEX_URL: https://portia:8443/pypi/simple/
       UV_INDEX_URL: https://portia:8443/pypi/simple/
-      # Portia 的 CA (名稱限制只能簽 portia)：唯讀掛在 /etc/uran/ca。OpenSSL 系 (.NET、git、curl、Python ssl)
+      # Portia 的 CA (名稱限制只能簽 portia 與 npm registry 的主機)：唯讀掛在 /etc/uran/ca。OpenSSL 系 (.NET、git、curl、Python ssl)
       # 經 SSL_CERT_DIR 另外查這個目錄；node (npm) 附加；pip、uv 只連 Portia
       SSL_CERT_DIR: /etc/ssl/certs:/etc/uran/ca
       NODE_EXTRA_CA_CERTS: /etc/uran/ca/portia-ca.crt

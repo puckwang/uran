@@ -164,6 +164,7 @@
 - **上限**：每個生態系 8 個上游
 - **套用**：清單、憑證或 CA 改變時重建 portia
 - **連線**：只有 portia 連到私有 registry，不經 egress，agent 的白名單不變
+    - agent 容器內，`registry.npmjs.org` 與每個 npm 上游的主機都指到 portia，見 [architecture.md](architecture.md#網路)
 
 ## sca
 
@@ -447,6 +448,7 @@ flowchart LR
 
 - **實際的網域**：依 `domains_mode` 合併後一律加上 `api.anthropic.com`、`platform.claude.com`，與 `mcp` 的網址的主機
 - **網路**：agent 容器的固定 IP 為 `10.231.0.(10 + slot)`
+    - portia 固定為 `10.231.0.9`
     - 其他服務與編輯容器從 `10.231.0.128/25` 動態分配
 - **白名單**：egress、portia 依來源 IP 套用該 Environment 的白名單
     - 動態位址與不符的來源用全域白名單
