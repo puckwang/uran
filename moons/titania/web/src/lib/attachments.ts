@@ -1,4 +1,4 @@
-// 對話輸入框附加的檔案 (docs/web/chats.md「附加檔案」)：選好時留在瀏覽器，按下送出才分段上傳，拿到 id 後附在訊息。
+// 對話輸入框附加的檔案 (docs/web/chats.md「附加檔案」)：加入時就讀進瀏覽器的記憶體 (之後檔案被修改、搬走也能送)，按下送出才分段上傳，拿到 id 後附在訊息。
 // 依對話 id 留在記憶體 (同 chatDrafts)：換頁再回來還在，登出時清除，重新載入後不在。
 
 import { hostPath, type HostName } from "./hostScope";
@@ -19,6 +19,8 @@ const IMAGES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 export interface Attachment {
   key: number;
   file: File;
+  /** 讀進來的內容；讀不到時 reject (FileReadError)，並從清單移除 */
+  data: Promise<Blob>;
   name: string;
   /** 圖片的預覽 (data: 網址；CSP 只允許 data: 的圖片) */
   preview: string | null;
@@ -88,8 +90,28 @@ export function fileName(raw: string): string {
   return stem.join("").trimEnd() + ext;
 }
 
-/** 加入檔案；不收的說明原因 (其他的照常加入) */
-export function addAttachments(chat: string, files: readonly File[]): string | null {
+/** 瀏覽器讀不到檔案，請求沒有送出；`message` 可以直接顯示 */
+export class FileReadError extends Error {
+  constructor(name: string, cause: unknown) {
+    const kind = cause instanceof Error ? cause.name : "";
+    const why = kind === "NotFoundError" ? "檔案已搬走、刪除，或是資料夾" : `檔案剛被修改、是資料夾，或瀏覽器沒有權限${kind === "" ? "" : ` (${kind})`}`;
+    super(`讀不到 ${name}：${why}`);
+    this.name = "FileReadError";
+  }
+}
+
+async function read(file: File, name: string): Promise<Blob> {
+  try {
+    return new Blob([await file.arrayBuffer()], { type: file.type });
+  } catch (e) {
+    throw new FileReadError(name, e);
+  }
+}
+
+const refused = (why: readonly string[]): string => `${why.join("；")}，沒有加入`;
+
+/** 加入檔案；不收的說明原因 (其他的照常加入)。之後才發現讀不到的移除，以 `onUnread` 說明全部的原因 */
+export function addAttachments(chat: string, files: readonly File[], onUnread: (why: string) => void = () => {}): string | null {
   const have = attachments(chat);
   const added: Attachment[] = [];
   const why: string[] = [];
@@ -102,21 +124,40 @@ export function addAttachments(chat: string, files: readonly File[]): string | n
     if (file.size > MAX_FILE_BYTES) why.push(`${name} 超過 20 MB`);
     // 拖進來的資料夾也是 0
     else if (file.size === 0) why.push(`${name} 是空的檔案或資料夾`);
-    else added.push({ key: nextKey++, file, name, preview: null, sent: null, progress: null });
+    else added.push({ key: nextKey++, file, data: read(file, name), name, preview: null, sent: null, progress: null });
   }
   if (added.length > 0) set(chat, [...have, ...added]);
-  for (const a of added.filter((x) => IMAGES.has(x.file.type))) void readPreview(chat, a);
-  return why.length > 0 ? `${why.join("；")}，沒有加入` : null;
+  void settle(chat, added).then((unread) => unread.length > 0 && onUnread(refused([...why, ...unread])));
+  return why.length > 0 ? refused(why) : null;
 }
 
-async function readPreview(chat: string, a: Attachment): Promise<void> {
+/** 等全部讀完：讀到的圖片做預覽，讀不到的移除並回傳原因 (使用者已移除的不說) */
+async function settle(chat: string, added: readonly Attachment[]): Promise<string[]> {
+  const unread: string[] = [];
+  await Promise.all(
+    added.map(async (a) => {
+      try {
+        const data = await a.data;
+        if (IMAGES.has(a.file.type)) void readPreview(chat, a.key, data);
+      } catch (e) {
+        const left = attachments(chat).filter((x) => x.key !== a.key);
+        if (left.length === attachments(chat).length) return;
+        set(chat, left);
+        unread.push(e instanceof Error ? e.message : `讀不到 ${a.name}`);
+      }
+    }),
+  );
+  return unread;
+}
+
+async function readPreview(chat: string, key: number, data: Blob): Promise<void> {
   const preview = await new Promise<string | null>((done) => {
     const r = new FileReader();
     r.onload = () => done(typeof r.result === "string" ? r.result : null);
     r.onerror = () => done(null);
-    r.readAsDataURL(a.file);
+    r.readAsDataURL(data);
   });
-  patch(chat, a.key, { preview });
+  patch(chat, key, { preview });
 }
 
 /** 上傳還沒傳的，回傳全部的 id (依顯示的順序)；失敗時丟出，已傳完的下次不重傳 */
@@ -142,13 +183,14 @@ export async function uploadAll(chat: string, agent: string, signal: AbortSignal
 }
 
 async function upload(a: Attachment, agent: string, host: HostName, signal: AbortSignal, onProgress: (p: number) => void): Promise<string> {
+  const file = await a.data;
   let id: string | null = null;
-  for (let offset = 0; offset < a.file.size; offset += PART) {
-    const data = base64(new Uint8Array(await a.file.slice(offset, offset + PART).arrayBuffer()));
-    const body = id === null ? { agent, name: a.name, bytes: a.file.size, offset, data } : { id, offset, data };
+  for (let offset = 0; offset < file.size; offset += PART) {
+    const data = base64(new Uint8Array(await file.slice(offset, offset + PART).arrayBuffer()));
+    const body = id === null ? { agent, name: a.name, bytes: file.size, offset, data } : { id, offset, data };
     const r: ChatUploaded = await api<ChatUploaded>(hostPath(host, "/api/chats/upload"), { method: "POST", body, signal });
     id = r.id;
-    onProgress(Math.min(1, (offset + PART) / a.file.size));
+    onProgress(Math.min(1, (offset + PART) / file.size));
   }
   return id!;
 }

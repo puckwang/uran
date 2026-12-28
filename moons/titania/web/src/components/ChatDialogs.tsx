@@ -5,6 +5,7 @@
 import { useHostApi, useHref } from "../lib/hosts";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { ApiError } from "../api/client";
+import { FileReadError } from "../lib/attachments";
 import type { AgentView, ChatList, ChatStarted, TaskDetail, TaskView } from "../api/types";
 import { announce } from "../lib/announce";
 import { resumable } from "../lib/chat";
@@ -69,7 +70,12 @@ function UntrustedCheck({ task, checked, onChange }: { task: TaskView; checked: 
   );
 }
 
-export const errText = (e: unknown) => (e instanceof ApiError ? (errorText(e.message) ?? e.message) : "請求失敗");
+/** 不是 ApiError 的在瀏覽器就失敗 (請求沒送出，network 看不到)：附上原因 */
+export const errText = (e: unknown): string => {
+  if (e instanceof ApiError) return errorText(e.message) ?? e.message;
+  if (e instanceof FileReadError) return e.message;
+  return e instanceof Error && e.message !== "" ? `請求失敗：${e.message}` : "請求失敗";
+};
 
 /** 元件是否還在畫面上 (請求完成時判斷使用者是否已離開) */
 export function useMounted(): () => boolean {
