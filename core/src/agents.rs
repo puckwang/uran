@@ -978,6 +978,9 @@ pub const AGENT_SUBNET: &str = "10.231.0.0/24";
 /// 動態分配的範圍 (squid、portia 的 ACL：編輯容器等用全域白名單)
 pub const AGENT_DYNAMIC: &str = "10.231.0.128/25";
 
+/// Portia 的固定 IP：agent 容器的 `extra_hosts` 把 registry 的主機指到這裡 ([`crate::registry::hosts`])
+pub const PORTIA_IP: &str = "10.231.0.9";
+
 pub fn env_ip(slot: u32) -> String {
     format!("10.231.0.{}", 10 + slot)
 }
@@ -1496,6 +1499,8 @@ mod tests {
             "- subnet: {AGENT_SUBNET}\n          ip_range: {AGENT_DYNAMIC}\n"
         )));
         assert!(compose.contains(&format!("ipv4_address: {}\n", env_ip(0))));
+        assert!(compose.contains(&format!("ipv4_address: {PORTIA_IP}\n")));
+        assert!((0..=MAX_ENVIRONMENTS as u32).all(|s| env_ip(s) != PORTIA_IP));
     }
 
     #[test]

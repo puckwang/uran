@@ -457,8 +457,6 @@ pub fn prepare(ctx: &Context) -> Result<PathBuf> {
     for env in crate::agents::environment_names(&ctx.cfg.environments) {
         crate::claude::ensure_environment_memory(&ctx.home, &env)?;
     }
-    // Portia 的 HTTPS 憑證：缺少或快到期時產生 (變更由 services.stamp 偵測，重建 portia)
-    crate::tls::ensure(&ctx.home)?;
     // 私有套件 registry 的憑證：缺少時 Portia 會拒絕啟動，先在這裡說明原因
     let missing = crate::assets::write_registry_credentials(&ctx.home, &ctx.cfg)?;
     if !missing.is_empty() {
@@ -467,6 +465,9 @@ pub fn prepare(ctx: &Context) -> Result<PathBuf> {
             missing.join("`, `uran secret set ")
         )));
     }
+    // Portia 的 HTTPS 憑證：缺少或快到期時產生 (變更由 services.stamp 偵測，重建 portia)。
+    // 在檢查憑證之後：重建不了 portia 時不先換掉 agent 信任的 CA
+    crate::tls::ensure(&ctx.home, &crate::registry::host_names(&ctx.cfg.package.upstreams))?;
     Ok(workspace)
 }
 

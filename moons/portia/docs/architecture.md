@@ -95,7 +95,7 @@ Portia 代理 npm、NuGet、PyPI 的唯讀請求，以白名單過濾，每個�
 | `upstreams`：npm 上游的 `url` | `{public}/npm/` |
 | `upstreams`：NuGet 上游的 `PackageBaseAddress`、`RegistrationsBaseUrl` | `{public}/nuget/v3/flat/`、`{public}/nuget/v3/registration/` |
 
-`upstreams` 的回應只改寫回應它的那個上游的資源根。
+`upstreams` 的回應只改寫回應它的那個上游的資源根。以 registry 自己的主機名稱連到 Portia 的請求 ([`registry_hosts`](configuration.md#server)) 不改寫。
 
 ## 安全設計
 
@@ -115,6 +115,8 @@ Portia 代理 npm、NuGet、PyPI 的唯讀請求，以白名單過濾，每個�
 | | 全部被剔除時連線失敗；每次連線時檢查 (DNS 之後改變也擋)；網址是 IP 字面時由 uran 寫出設定時檢查 |
 | 名稱混淆 | 依各生態系規則正規化，見[白名單](configuration.md#白名單) |
 | 偽造 Host header | `enforce` 模式要設定 `public_url` |
+| | `registry_hosts` 只用 `Host` 從設定的 npm 上游中選一個，不能指定其他目的地，白名單照舊 |
+| 把私有套件名稱導向公有 registry | `Host` 為 `registry.npmjs.org` 時仍依設定的上游順序查詢 |
 | 偽造稽核 IP | 要開啟 `trust_forwarded`，且只取 `X-Forwarded-For` 最後一個值 |
 | 資源耗盡 | metadata 上限 64 MB |
 | | 同時最多 48 份 metadata，由送出上游請求到送完給客戶端；每個來源 IP 32 份、每個上游 40 份、同一來源對同一上游 24 份，等不到 (300 秒) 時回 503 |

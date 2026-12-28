@@ -136,6 +136,17 @@ uran secret set registry-nexus             # 更換憑證
     - IPv4 只接受點分十進位，數字、十六進位、八進位等其他寫法拒絕
 - **套用**：立即重建執行中的 portia
     - agent 的 egress 白名單不變
+    - npm registry 的主機改變時，agent 容器在重建後才指到 Portia：沒有開著的 session 時執行 `uran start`
+- **專案的 `.npmrc` 為 scope 指定 registry** (`@corp:registry=https://npm.corp.example/npm/`)：以同一個網址 `add` 之後照常 `npm install`，不必改 `.npmrc` 或 lock 檔
+    - 套件仍要在白名單內，如 `uran package allow npm '@corp/*' --yes`
+    - 以 `add` 設定的憑證為準，`.npmrc` 裡的 token 不會送到 registry
+    - `.npmrc` 的網址要在設定的網址之下，否則 npm 顯示 `registry-path-not-configured`
+    - `.npmrc` 指定的 registry 排在另一個私有 registry 之後，而前面的也有這個套件時，以前面的為準
+    - registry 的主機也在網域白名單 (含 MCP Server) 時，那個 Environment 照舊直接連線，不經 Portia，讓同一主機上的 git、API 繼續可用。要經 Portia 就把它移出白名單
+    - `http` 或非標準 port 也可以：`uran package upstream add npm nexus http://nexus.corp.example:8081/npm/ --allow-http --yes`，`.npmrc` 寫同一個網址
+    - 不支援以 IP 位址表示的 registry (`http://10.0.0.5:8081/`)：uran 依主機名稱把連線指到 Portia。專案與這裡都改用主機名稱
+    - 其他不支援的：`http` 用 8443；同一個 port 有的 registry 用 `http`、有的用 `https` (先設定的有效)；套件檔的網址不在設定的網址之下的 registry
+    - 子網域也不經 egress：registry 是 `corp.example` 時，agent 連不到白名單內的 `api.corp.example`
 - **redirect 到公有 registry**：預設只有上游回 404 才查下一個，redirect 到其他主機時安裝失敗 (502)
     - GitLab 的 npm registry 開著 package forwarding 時，找不到的套件會 redirect 到 npmjs。建議在 GitLab 關閉 (群組或管理員設定)
     - 關不掉時把那個 registry 設為 `public-redirect next`：轉向公有 registry 的同一個套件視為沒有，改查下一個上游；其他 redirect 仍拒絕，白名單照舊，Portia 不跟隨 redirect

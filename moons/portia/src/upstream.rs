@@ -216,6 +216,28 @@ impl Upstream {
         })
     }
 
+    /// 公有的 npm registry
+    pub fn is_public_npm(&self) -> bool {
+        self.root.as_str() == crate::adapters::npm::DEFAULT_UPSTREAM
+    }
+
+    /// 客戶端連的是不是這個 npm 上游的主機：`Host` 的 port 省略時為該 scheme 的預設；以 HTTPS 連線的 (`tls`)
+    /// 不會對應到 http 的上游，不把它降成明文
+    pub fn is_host(&self, tls: bool, host: &str, port: Option<u16>) -> bool {
+        (self.root.scheme() == "https") == tls
+            && self.root.host_str().is_some_and(|h| h.eq_ignore_ascii_case(host))
+            && port.or(Some(if tls { 443 } else { 80 })) == self.root.port_or_known_default()
+    }
+
+    /// npm：這個 registry 的網址，以及原始路徑在它之下的部分 (逐字元比對，編碼變形不算)
+    pub fn root_url(&self) -> &str {
+        self.root.as_str()
+    }
+
+    pub fn under_root<'a>(&self, path: &'a str) -> Option<&'a str> {
+        path.strip_prefix(self.root.path())
+    }
+
     /// 資源根 + `tail`；結果必須仍在資源根之下。
     pub async fn url(&self, res: Res, tail: &str) -> Result<Url, Fail> {
         let base = match res {
@@ -483,6 +505,24 @@ mod tests {
         assert_eq!(nuget("https://api.nuget.org/v3/index.json"), "https://api.nuget.org/");
         assert!(Upstream::new(Ecosystem::Nuget, &cfg("https://nexus.corp/repository/nuget/")).is_err());
         assert!(Upstream::new(Ecosystem::Pypi, &cfg("https://nexus.corp/simple/")).is_err());
+    }
+
+    /// 繞過：以 HTTPS 連線的不對應到 http 的上游 (反之亦然)；`Host` 省略 port 時依連線的 scheme，相似的主機、其他 port 都不是
+    #[test]
+    fn registry_hosts_match_the_connection() {
+        let up = |url: &str| {
+            let mut c = cfg(url);
+            c.allow_http = true;
+            Upstream::new(Ecosystem::Npm, &c).unwrap()
+        };
+        let (http, https) = (up("http://nexus.corp/npm/"), up("https://nexus.corp/npm/"));
+        for port in [None, Some(80), Some(443)] {
+            assert!(!http.is_host(true, "nexus.corp", port), "{port:?}");
+            assert!(!https.is_host(false, "nexus.corp", port), "{port:?}");
+        }
+        assert!(http.is_host(false, "nexus.corp", None) && http.is_host(false, "nexus.corp", Some(80)));
+        assert!(https.is_host(true, "Nexus.corp", None) && https.is_host(true, "nexus.corp", Some(443)));
+        assert!(!https.is_host(true, "nexus.corp", Some(8443)) && !https.is_host(true, "x.nexus.corp", None));
     }
 
     /// 繞過：憑證不會附加到範圍外的網址 (其他 host、相似 host、其他 port、其他 scheme、上層路徑、userinfo)。

@@ -20,6 +20,24 @@
     - 來源 IP 取 `X-Forwarded-For` 最後一個值
 - `tls_cert`、`tls_key` (預設 未設定)：PEM 格式的 HTTPS 憑證鏈與私鑰
     - 見下方
+- `registry_hosts` (預設 `false`)：客戶端把 npm registry 的主機名稱指到 Portia 時，依 `Host` 找出上游
+    - 見下方
+- `registry_tls_ports`、`registry_http_ports` (預設 `[]`)：`registry_hosts` 另外監聽的 port，IP 同 `listen`
+    - HTTPS 的用同一張憑證，要先設定 `tls_cert`、`tls_key`
+    - 不可為 0、重複或與 `listen` 相同
+
+`registry_hosts = true`：
+
+- **用途**：專案的 `.npmrc` 為 scope 指定 registry (`@corp:registry=https://npm.corp.example/npm/`) 時，npm 不用預設的 registry，lock 檔也記著那個網址。把該主機指到 Portia，不必改專案
+- **`Host` 是某個 `npm.upstreams` 的主機與 port**：路徑視為那個 registry 自己的網址
+    - 先查排在它前面的私有上游，有這個套件時以前面的為準；都沒有才由它回應，不查後面的上游
+    - 連線的 scheme 也要相同：以 HTTPS 連線的不會對應到 `http` 的上游。HTTPS 只算 Portia 自己的 `tls_cert`，不看 `X-Forwarded-Proto`
+    - 同一主機有多個上游時，用路徑前綴最長的
+    - 不在任何上游路徑之下時回 404 `registry-path-not-configured`
+    - 它回應的網址不改寫，lock 檔不變
+- **`Host` 是 `registry.npmjs.org`**：視為 `/npm/`，依設定的順序查詢，私有套件名稱不會因此改向公有 registry 查詢
+- **其他 `Host`**：不變
+- 白名單、稽核、`[[clients]]` 相同；客戶端的 `Authorization` 不轉送
 
 HTTPS：
 
@@ -72,8 +90,8 @@ HTTPS：
 - `allow` (預設 `[]`)：白名單
     - 支援 `*`，版本全放行
 - `restore_tarball_urls` (預設 `false`)：metadata 內的網址不改寫成 Portia
-    - 只限 npm、單一上游
-    - 不可與 `hosts`、`upstreams` 併用
+    - 只限 npm，不可與 `hosts` 併用
+    - 有 `upstreams` 時只有公有 registry 的不改寫
     - 見下方
 
 | 生態系 | `upstream` 預設 | `hosts` 預設 |

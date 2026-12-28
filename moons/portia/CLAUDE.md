@@ -24,7 +24,7 @@
     - `audit.rs`：稽核紀錄寫入 stdout 與每日檔案
     - `adapters/`：`Adapter` trait、`Hosts`，以及 npm、NuGet、PyPI 的協定細節
     - `upstream.rs`：多個上游 (`upstreams`)：範圍、憑證、CA、NuGet service index 的資源
-- `tests/`：整合測試 (wiremock 模擬上游；`upstreams.rs` 為多個上游，`common/` 為共用的 proxy 啟動)
+- `tests/`：整合測試 (wiremock 模擬上游；`upstreams.rs` 為多個上游，`registry_hosts.rs` 為依 `Host` 找上游，`common/` 為共用的 proxy 啟動)
 - `config/`：設定檔範例 (`portia.example.toml`) 與開發用設定 (`portia.dev.toml`)
 - `docs/`：文件資料夾
 - `Containerfile`、`compose.yml`：image 建置與容器化開發環境

@@ -12,4 +12,4 @@ pub mod slots;
 pub mod tls;
 pub mod upstream;
 
-pub use proxy::{AppState, app};
+pub use proxy::{AppState, OverTls, app};

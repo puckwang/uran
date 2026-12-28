@@ -7,6 +7,10 @@ listen = "0.0.0.0:8080"
 # public_url = "https://portia.example.internal"
 # 前面有 reverse proxy 時才開：信任 X-Forwarded-For / -Proto / -Host
 trust_forwarded = false
+# 客戶端把 npm registry 的主機名稱指到這裡時，依 Host 找出上游；另外監聽的 port (HTTPS 用 tls_cert)
+# registry_hosts = true
+# registry_tls_ports = [443]
+# registry_http_ports = []
 
 [audit]
 # 稽核紀錄輸出到 stdout，格式為 JSON Lines；程式 log 走 stderr

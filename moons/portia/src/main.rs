@@ -93,39 +93,66 @@ async fn serve(
     state: AppState,
     stopping: tokio::sync::oneshot::Sender<()>,
 ) -> Result<(), Box<dyn Error>> {
-    let shutdown = async move {
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
         shutdown().await;
         let _ = stopping.send(());
-    };
+        let _ = stop.send(true);
+    });
     let listener = Listener::new(
         tokio::net::TcpListener::bind(&cfg.server.listen).await?,
         Limits::default(),
     );
-    match (&cfg.server.tls_cert, &cfg.server.tls_key) {
-        (Some(cert), Some(key)) => {
-            let tls = portia::tls::server_config(cert, key)?;
-            tracing::info!(
-                "portia {} listening on https://{}",
-                env!("CARGO_PKG_VERSION"),
-                cfg.server.listen
-            );
-            axum::serve(
-                portia::tls::TlsListener::new(listener, tls)?,
-                app(state).into_make_service_with_connect_info::<Peer>(),
-            )
-            .with_graceful_shutdown(shutdown)
-            .await?;
+    let tls = match (&cfg.server.tls_cert, &cfg.server.tls_key) {
+        (Some(cert), Some(key)) => Some(portia::tls::server_config(cert, key)?),
+        _ => None,
+    };
+    let ip = listener.local_addr()?.ip();
+    let mut listeners = Vec::new();
+    // registry 主機的 port：設定檢查過，有 TLS 的 port 時一定有憑證
+    for (ports, tls) in [
+        (&cfg.server.registry_tls_ports, tls.clone()),
+        (&cfg.server.registry_http_ports, None),
+    ] {
+        for port in ports {
+            let tcp = tokio::net::TcpListener::bind((ip, *port))
+                .await
+                .map_err(|e| format!("registry port {port}: {e}"))?;
+            listeners.push((listener.also(tcp), tls.clone()));
         }
-        _ => {
-            tracing::info!(
-                "portia {} listening on {}",
-                env!("CARGO_PKG_VERSION"),
-                cfg.server.listen
-            );
-            axum::serve(listener, app(state).into_make_service_with_connect_info::<Peer>())
-                .with_graceful_shutdown(shutdown)
-                .await?;
+    }
+    listeners.insert(0, (listener, tls));
+
+    let app = app(state);
+    let mut serving = tokio::task::JoinSet::new();
+    for (listener, tls) in listeners {
+        let scheme = if tls.is_some() { "https" } else { "http" };
+        tracing::info!(
+            "portia {} listening on {scheme}://{}",
+            env!("CARGO_PKG_VERSION"),
+            listener.local_addr()?
+        );
+        let app = match &tls {
+            Some(_) => app.clone().layer(axum::Extension(portia::OverTls)),
+            None => app.clone(),
+        };
+        let make = app.into_make_service_with_connect_info::<Peer>();
+        let mut stopped = stopped.clone();
+        let stop = async move {
+            let _ = stopped.wait_for(|s| *s).await;
+        };
+        match tls {
+            Some(tls) => {
+                let listener = portia::tls::TlsListener::new(listener, tls)?;
+                serving.spawn(async move { axum::serve(listener, make).with_graceful_shutdown(stop).await });
+            }
+            None => {
+                serving.spawn(async move { axum::serve(listener, make).with_graceful_shutdown(stop).await });
+            }
         }
+    }
+    while let Some(done) = serving.join_next().await {
+        done??;
     }
     Ok(())
 }

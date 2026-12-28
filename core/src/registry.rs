@@ -431,6 +431,72 @@ pub fn check_ca(pem: &str) -> Result<()> {
     }
 }
 
+/// agent 容器內指到 Portia 的 registry 主機 ([`hosts`])。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistryHost {
+    pub host: String,
+    pub port: u16,
+    pub tls: bool,
+}
+
+/// 專案的 `.npmrc` 可為 scope 指定 registry (`@corp:registry=…`)，優先於 uran 給的 registry，lock 檔也記著它的網址。
+/// agent 容器把這些主機指到 Portia (`extra_hosts`)，Portia 依 `Host` 找出對應的上游：公有的 npm registry 與設定的 npm 上游。
+///
+/// 不含 IP 位址 (不經名稱解析，憑證也簽不了)，以及與 Portia 或前面的上游用同一個 port 但一個 http、一個 https 的。
+pub fn hosts(ups: &Upstreams) -> Vec<RegistryHost> {
+    let mut out = vec![RegistryHost {
+        host: "registry.npmjs.org".into(),
+        port: 443,
+        tls: true,
+    }];
+    for url in ups.npm.iter().filter_map(|u| u.url.as_deref()) {
+        // 網址已由 [`check_url`] 正規化
+        let Some((scheme, rest)) = url.split_once("://") else {
+            continue;
+        };
+        let tls = scheme == "https";
+        let authority = rest.split('/').next().unwrap_or_default();
+        let (host, port) = match authority.split_once(':') {
+            Some((h, p)) => (h, p.parse().ok()),
+            None => (authority, Some(if tls { 443 } else { 80 })),
+        };
+        let Some(port) = port else { continue };
+        if ipv4_host(host) != Ok(None)
+            || out.iter().any(|h| h.port == port && h.tls != tls)
+            || port == PORTIA_PORT && !tls
+        {
+            continue;
+        }
+        let new = RegistryHost {
+            host: host.into(),
+            port,
+            tls,
+        };
+        if !out.contains(&new) {
+            out.push(new);
+        }
+    }
+    out
+}
+
+/// 網址的主機是 IPv4 位址時，那個位址
+pub fn ip_host(url: &str) -> Option<&str> {
+    let authority = url.split_once("://")?.1.split('/').next()?;
+    let host = authority.split(':').next()?;
+    (ipv4_host(host) != Ok(None)).then_some(host)
+}
+
+/// Portia 自己的 port (HTTPS；與 `runtime/config/portia.toml` 一致)
+pub const PORTIA_PORT: u16 = 8443;
+
+/// [`hosts`] 的主機名稱 (不重複)
+pub fn host_names(ups: &Upstreams) -> Vec<String> {
+    let mut out: Vec<String> = hosts(ups).into_iter().map(|h| h.host).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// 只剩公有 registry 時等同預設：清空。
 fn normalize(list: &mut Vec<Upstream>) {
     if list.iter().all(Upstream::is_public) {
@@ -698,6 +764,54 @@ mod tests {
         ] {
             assert!(check_url(Ecosystem::Npm, ok, false).is_ok(), "{ok}");
         }
+    }
+
+    /// 指到 Portia 的主機：公有與每個 npm 上游；IP 位址、NuGet、port 衝突的不含
+    #[test]
+    fn registry_hosts_follow_the_npm_upstreams() {
+        let list = |urls: &[&str]| Upstreams {
+            npm: urls
+                .iter()
+                .enumerate()
+                .map(|(i, u)| Upstream {
+                    url: Some(check_url(Ecosystem::Npm, u, true).unwrap()),
+                    ..private(&format!("n{i}"))
+                })
+                .chain([Upstream::public()])
+                .collect(),
+            nuget: vec![private("nuget")],
+        };
+        let of = |urls: &[&str]| -> Vec<String> {
+            let found = hosts(&list(urls)).into_iter().skip(1);
+            found.map(|h| format!("{}:{}:{}", h.host, h.port, h.tls)).collect()
+        };
+        let public = RegistryHost {
+            host: "registry.npmjs.org".into(),
+            port: 443,
+            tls: true,
+        };
+        assert_eq!(hosts(&Upstreams::default()), [public]);
+        assert_eq!(
+            of(&[
+                "https://npm.corp/a/",
+                "https://npm.corp/b/",
+                "http://nexus:8081/npm/",
+                "https://npm.corp:8443/"
+            ]),
+            ["npm.corp:443:true", "nexus:8081:false", "npm.corp:8443:true"]
+        );
+        assert!(of(&["https://10.0.0.5/npm/", "http://192.168.1.2:8081/"]).is_empty());
+        assert_eq!(ip_host("http://192.168.1.2:8081/npm/"), Some("192.168.1.2"));
+        assert_eq!(ip_host("http://nexus:8081/npm/"), None);
+        assert!(of(&["http://npm.corp:443/", "http://npm.corp:8443/"]).is_empty());
+        assert_eq!(
+            of(&["http://a.corp:8081/", "https://b.corp:8081/"]),
+            ["a.corp:8081:false"]
+        );
+        assert_eq!(
+            host_names(&list(&["https://npm.corp/a/", "https://npm.corp:8443/"])),
+            ["npm.corp", "registry.npmjs.org"]
+        );
     }
 
     #[test]

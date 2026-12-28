@@ -314,7 +314,10 @@ check "curl (OpenSSL, SSL_CERT_DIR) trusts Portia" test "$(portia_status)" = 403
 check "node (NODE_EXTRA_CA_CERTS) trusts Portia" in_agent node -e "fetch('https://portia:8443/npm/uran-e2e-not-allowed').then(r=>process.exit(r.status===403?0:1),()=>process.exit(1))"
 refuse "plain http to Portia" in_agent curl -sS -m 5 http://portia:8443/npm/uran-e2e-not-allowed
 refuse "the old http port is closed" in_agent curl -sS -m 5 http://portia:8080/npm/uran-e2e-not-allowed
-# CA 只能簽 portia：agent 拿不到 Portia 的私鑰與 CA 私鑰
+# 專案的 .npmrc 為 scope 指定 registry：npm registry 的主機指到 Portia (同樣套用白名單)，不必經 egress
+registry_reason() { in_agent curl -sS https://registry.npmjs.org/uran-e2e-not-allowed; }
+check "registry.npmjs.org is served by Portia" sh -c "printf %s '$(registry_reason)' | grep -q not-allowlisted"
+# CA 只能簽 portia 與 npm registry 的主機：agent 拿不到 Portia 的私鑰與 CA 私鑰
 refuse "agent cannot read Portia's private key" in_agent cat /etc/portia/tls.key
 check "agent sees only the public CA" sh -c "[ \"\$(\"$ENGINE\" exec uran-agent ls /etc/uran/ca | wc -l)\" -eq 2 ]"
 
