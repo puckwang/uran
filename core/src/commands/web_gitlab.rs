@@ -310,7 +310,8 @@ pub(super) fn item(ctx: &Context, link: &Oberon, store: &Store, mask: &Masker, a
         }
         let tasks = store.item_tasks(&it).map_err(internal)?;
         let ids: Vec<i64> = tasks.iter().map(|t| t.id).collect();
-        let approvals = store.pending_approvals_of(&ids).map_err(internal)?;
+        let mut approvals = store.pending_approvals_of(&ids).map_err(internal)?;
+        approvals.retain(|a| !super::with_parent::holds_approval(a.id));
         let chats = if it.kind == "mr" {
             store.mr_chats(&it, &ids).map_err(internal)?
         } else {

@@ -8217,6 +8217,16 @@ a.mode-chip:hover {
   border-radius: var(--radius);
   background: var(--warn-bg);
 }
+.ch-appr.held {
+  border-color: var(--line);
+  background: transparent;
+}
+.ch-appr.held .ch-appr-head {
+  color: var(--dim);
+}
+.ch-appr.held .ch-appr-sum {
+  flex: 1;
+}
 .ch-appr-head {
   display: flex;
   align-items: center;

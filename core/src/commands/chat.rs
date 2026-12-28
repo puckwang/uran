@@ -20,7 +20,7 @@ use uran_web_proto::chats::{ChatEvent, ChatView, PermitView};
 
 use super::interject::Offer;
 use super::web::Masker;
-use super::{Context, agent, chat_images, improve};
+use super::{Context, agent, chat_images, improve, with_parent};
 
 use crate::config::Config;
 use crate::error::{Error, Result};
@@ -2638,12 +2638,12 @@ fn answer(
     Ok(done)
 }
 
-/// 等待中的權限詢問 (WebUI 的待處理數)
+/// 等你回答的權限詢問 (WebUI 的待處理數)；主對話正在決定的不算
 pub fn pending_permits() -> usize {
     rt().live
         .iter()
         .flat_map(|l| &l.asks_open)
-        .filter(|a| a.waiting())
+        .filter(|a| a.waiting() && !with_parent::holds_prompt(&a.request_id))
         .count()
 }
 
@@ -2668,9 +2668,24 @@ fn permit_views(asks: &[Ask]) -> Vec<PermitView> {
             expires_ms: a.expires_ms,
             grantable: a.grantable.clone(),
             queued: a.queued,
+            with_parent: with_parent::holds_prompt(&a.request_id),
         });
     }
     out
+}
+
+/// 給使用者看的狀態：等待中的詢問都由主對話決定中時為執行中 (不是在等你)
+pub fn shown_state(c: &Chat) -> &'static str {
+    let with_parent = |l: &Live| {
+        let mut asks = l.asks_open.iter().filter(|a| a.waiting()).peekable();
+        asks.peek().is_some() && asks.all(|a| with_parent::holds_prompt(&a.request_id))
+    };
+    let held = c.state == chats::State::Waiting
+        && rt()
+            .live
+            .iter()
+            .any(|l| l.chat == c.id && l.stop.is_none() && with_parent(l));
+    if held { chats::State::Running } else { c.state }.as_str()
 }
 
 // ---------------------------------------------------------------- 顯示
@@ -2688,7 +2703,7 @@ pub fn view(c: &Chat) -> ChatView {
         agent: c.agent.clone(),
         environment: c.environment.clone(),
         origin: c.origin.clone(),
-        state: c.state.as_str().into(),
+        state: shown_state(c).into(),
         task_id: c.task_id.map(|t| t.max(0) as u64),
         title: mask().field(&c.title),
         turn: c.turn.max(0) as u64,
@@ -5928,6 +5943,8 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         let main = f.cfg.agents.get_mut("main").unwrap();
         main.modes = vec!["coordinate".into()];
         main.coordinates = vec!["dev".into()];
+        // 等待期間的檢查與取消；預設 (立即生效) 另有測試
+        main.conduct.approve_delay = 30;
         f.cfg.agents.insert("dev".into(), Default::default());
         f.cfg.agents.insert("other".into(), Default::default());
         f
@@ -8296,14 +8313,231 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         assert_eq!(status(a), "pending");
         threads::approve_due(&s, &f.ctx.home, &f.cfg, t0 + 301_000);
         assert_eq!(status(a), "approved");
-        // 0 秒：立即生效，通知不顯示取消
+        // 0 秒：立即生效，不能取消，也不通知
         let b = ask("b");
         assert_eq!(yes(&f, b).unwrap()["runs_in_seconds"], 0);
-        assert_eq!(s.notices(1).unwrap()[0].approval_id, None);
         threads::approve_due(&s, &f.ctx.home, &f.cfg, time::now_ms());
         assert_eq!(status(b), "approved");
+        let about_b = format!("approval {b} ");
+        assert!(s.notices(50).unwrap().iter().all(|n| !n.text.contains(&about_b)));
         assert!(yes(&f, ask("c")).unwrap_err().0.contains("at most 2"));
         end_all(&f, &[&tid, &main.id]);
+    }
+
+    /// 請主對話決定的請求：處理中不列給使用者 (不計數、狀態不是等你)，使用者仍可回答。下列情形列出，而且不再收回：
+    /// 到期、主對話想核准而不行、看過沒有決定、不能喚醒、模型不符、有等待時間的倒數。不在範圍的一開始就列出
+    #[test]
+    fn requests_with_the_coordinator_do_not_interrupt_the_user() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f = coordinator_fake();
+        approves(&mut f, "main", &["comment", "bash"]);
+        conduct(&mut f, "main", |c| (c.approve_delay, c.approve_per_turn) = (0, 50));
+        let s = Store::open(&f.ctx.home).unwrap();
+        f.cfg.save(&f.ctx.home).unwrap();
+        let main = new_chat(&f);
+        turn(&f, &main, "go").unwrap();
+        let ms = session_of(&main.id);
+        set_turn_model_for_test(&ms, "claude-opus-5-5");
+        let (tid, ts) = thread_turn(&f, &s, "main", &ms, "dev");
+        let ask = |action: &str, h: &str| {
+            let ap = s.request_approval(0, "dev", action, h, h, "").unwrap();
+            s.approval_set_session(ap, "dev", &ts).unwrap();
+            threads::on_approval(&s, &f.cfg, "dev", &ts, ap);
+            ap
+        };
+        let held = with_parent::holds_approval;
+        let yes = |key: &str, v: Value| {
+            let args = json!({key: v, "approve": true});
+            tool_as(&f, &s, "main", &ms, "approve_request", args)
+        };
+        let state = || view(&s.chat(&tid).unwrap().unwrap());
+        let agent_state = || {
+            let mask = Masker::new(&[]);
+            let list = crate::commands::web_agents::agents_list(&f.ctx, &s, &mask).unwrap();
+            let dev = list.as_array().unwrap().iter().find(|a| a["name"] == "dev").unwrap();
+            dev["state"].as_str().unwrap().to_string()
+        };
+        // 不在範圍 (套件)：一開始就列出
+        let package = ask("package", "p");
+        assert!(!held(package));
+        assert_eq!(agent_state(), "waiting");
+        s.decide(package, false).unwrap();
+        // 核准：立即生效，不通知
+        let a = ask("gitlab comment", "a");
+        assert!(held(a));
+        assert_ne!(agent_state(), "waiting");
+        yes("approval_id", json!(a)).unwrap();
+        with_parent::review(&s, &f.cfg, time::now_ms());
+        assert!(held(a), "about to take effect");
+        threads::approve_due(&s, &f.ctx.home, &f.cfg, time::now_ms());
+        assert_eq!(
+            s.approval(a).unwrap().unwrap().decided_by.as_deref(),
+            Some("agent:main")
+        );
+        with_parent::review(&s, &f.cfg, time::now_ms());
+        assert!(!held(a));
+        assert!(s.notices(50).unwrap().iter().all(|n| n.kind != "parent"));
+        // 權限詢問：主對話決定中時不算等你；另一個不在範圍的一起等時算
+        let rid = prompt(&f, "dev", &ts, "Bash", json!({"command": "make"}));
+        let v = state();
+        assert_eq!(
+            (v.state.as_str(), v.permits[0].with_parent, pending_permits()),
+            ("running", true, 0)
+        );
+        assert_eq!(s.chat(&tid).unwrap().unwrap().state, State::Waiting);
+        let other = prompt(
+            &f,
+            "dev",
+            &ts,
+            "Edit",
+            json!({"file_path": "/workspace/dev/a", "old_string": "a", "new_string": "b"}),
+        );
+        assert_eq!((state().state.as_str(), pending_permits()), ("waiting", 1));
+        permit_answer(&f.ctx.home, &tid, &other, false).unwrap();
+        assert_eq!((state().state.as_str(), pending_permits()), ("running", 0));
+        // 使用者先回答：主對話的核准不再有對象
+        permit_answer(&f.ctx.home, &tid, &rid, true).unwrap();
+        assert!(yes("request_id", json!(rid)).is_err());
+        // 到期後列出，不再收回
+        let late = ask("gitlab comment", "late");
+        with_parent::review(&s, &f.cfg, time::now_ms() + with_parent::HOLD_MS - 1000);
+        assert!(held(late));
+        with_parent::review(&s, &f.cfg, time::now_ms() + with_parent::HOLD_MS);
+        assert!(!held(late));
+        threads::on_approval(&s, &f.cfg, "dev", &ts, late);
+        with_parent::review(&s, &f.cfg, time::now_ms());
+        assert!(!held(late), "once listed it stays listed");
+        // 想核准而被拒絕 (模型)：馬上列出
+        let refused = ask("gitlab comment", "refused");
+        assert!(held(refused));
+        set_turn_model_for_test(&ms, "claude-sonnet-5-5");
+        assert!(yes("approval_id", json!(refused)).is_err());
+        assert!(!held(refused));
+        set_turn_model_for_test(&ms, "claude-opus-5-5");
+        // 設了等待：倒數時要看得到才能取消
+        let slow = ask("gitlab comment", "slow");
+        let mut waits = f.cfg.clone();
+        waits.agents.get_mut("main").unwrap().conduct.approve_delay = 30;
+        let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
+        let from = threads::Origin {
+            agent: "main",
+            session: &ms,
+            source: Some(&ip),
+            host: None,
+        };
+        threads::approve(
+            &s,
+            &f.ctx.home,
+            &waits,
+            &from,
+            json!({"approval_id": slow, "approve": true}),
+        )
+        .unwrap();
+        with_parent::review(&s, &waits, time::now_ms());
+        assert!(!held(slow));
+        // 主對話的回合結束：還沒送達的留著等喚醒；附在別的工作中送達的先再問一次，仍沒決定就列出
+        let undecided = ask("gitlab comment", "undecided");
+        let deliver = || {
+            let (ids, ..) = threads::pending(&s, &main.id, threads::MAX_PROMPT);
+            threads::attached(&s, &main.id, &ids);
+        };
+        deliver();
+        let unread = ask("gitlab comment", "unread");
+        stop(&main.id, Some("timed out"));
+        settle(&f, &main.id);
+        let tick = |cfg: &Config| {
+            threads::ask_again(&s, cfg);
+            with_parent::review(&s, cfg, time::now_ms());
+        };
+        tick(&f.cfg);
+        assert!(held(undecided) && held(unread));
+        // 喚醒的次數用完：等不到主對話
+        let exhausted = ask("gitlab comment", "exhausted");
+        assert!(held(exhausted));
+        deliver();
+        tick(&f.cfg);
+        assert!(!held(undecided), "asked twice");
+        end_all(&f, &[&tid]);
+    }
+
+    /// 喚醒的次數用完、主對話的模型不能核准、封存或沒有代核准的權限時，不等主對話；使用者停止主對話時也列出
+    #[test]
+    fn requests_the_coordinator_cannot_decide_are_listed_at_once() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f = coordinator_fake();
+        approves(&mut f, "main", &["comment"]);
+        conduct(&mut f, "main", |c| c.approve_delay = 0);
+        let s = Store::open(&f.ctx.home).unwrap();
+        let main = new_chat(&f);
+        turn(&f, &main, "go").unwrap();
+        let ms = session_of(&main.id);
+        let (tid, ts) = thread_turn(&f, &s, "main", &ms, "dev");
+        let ask = |cfg: &Config, h: &str| {
+            let ap = s.request_approval(0, "dev", "gitlab comment", h, h, "").unwrap();
+            s.approval_set_session(ap, "dev", &ts).unwrap();
+            threads::on_approval(&s, cfg, "dev", &ts, ap);
+            ap
+        };
+        let held = with_parent::holds_approval;
+        let review = |cfg: &Config| with_parent::review(&s, cfg, time::now_ms());
+        // 處理中拿掉代核准的範圍以外的條件：不再指揮
+        let a = ask(&f.cfg, "a");
+        review(&f.cfg);
+        assert!(held(a));
+        let mut off = f.cfg.clone();
+        off.agents.get_mut("main").unwrap().modes.clear();
+        review(&off);
+        assert!(!held(a));
+        // 處理中從 `approves` 拿掉這一類：主對話還在回合中也列出
+        let kind = ask(&f.cfg, "kind");
+        assert!(held(kind));
+        let mut fewer = f.cfg.clone();
+        fewer.agents.get_mut("main").unwrap().approves = Some(vec!["push".into()]);
+        review(&fewer);
+        assert!(!held(kind));
+        // 上一個回合的模型不能核准
+        s.chat_set_model(&main.id, "claude-sonnet-5-5", None).unwrap();
+        assert!(!held(ask(&f.cfg, "model")));
+        s.chat_set_model(&main.id, "claude-opus-5-5", None).unwrap();
+        // 你停止了主對話：送達過的不再問，直接列出
+        let stopped = ask(&f.cfg, "stopped");
+        assert!(held(stopped));
+        let (ids, ..) = threads::pending(&s, &main.id, threads::MAX_PROMPT);
+        threads::attached(&s, &main.id, &ids);
+        stop(&main.id, None);
+        settle(&f, &main.id);
+        threads::ask_again(&s, &f.cfg);
+        review(&f.cfg);
+        assert!(!held(stopped));
+        // 沒有回合、這個小時的喚醒用完：還沒送達的也列出
+        let waiting = ask(&f.cfg, "waiting");
+        assert!(held(waiting));
+        let mut none = f.cfg.clone();
+        none.agents.get_mut("main").unwrap().conduct.wakes_per_hour = 0;
+        assert!(!held(ask(&none, "none")));
+        review(&none);
+        assert!(!held(waiting));
+        // 別的 session 先提出、已列給使用者的，Thread 再提出時不收回；提出時就交給主對話的不受影響
+        turn(&f, &main, "again").unwrap();
+        let resubmit = |h: &str, session: Option<&str>| {
+            let ap = s.request_approval(0, "dev", "gitlab comment", h, h, "").unwrap();
+            if let Some(x) = session {
+                s.approval_set_session(ap, "dev", x).unwrap();
+            }
+            crate::commands::daemon::asked_approval(&s, &f.cfg, "dev", &ts, ap);
+            ap
+        };
+        assert!(!held(resubmit("seen", Some("other-session"))));
+        assert!(held(resubmit("new", None)));
+        // Thread 的回合被停止：主對話不能再決定它請求的
+        let gone = ask(&f.cfg, "gone");
+        review(&f.cfg);
+        assert!(held(gone));
+        stop(&tid, Some("timed out"));
+        settle(&f, &tid);
+        review(&f.cfg);
+        assert!(!held(gone));
+        end_all(&f, &[&tid]);
     }
 
     /// 代核准的通知：內容接近上限、行數很多時，結尾仍是正確的生效時間，欄位記下同一個時刻；調長後的通知也一樣

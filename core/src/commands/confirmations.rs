@@ -630,7 +630,7 @@ fn view(mask: &Masker, o: Confirmation, at: &Place, how: Route, from: Vec<String
         created_ms: o.created_ms,
         updated_ms: o.updated_ms,
         title: mask.field(c.map_or(&o.title, |c| &c.title)),
-        chat_state: c.map(|c| c.state.as_str().to_string()),
+        chat_state: c.map(|c| super::chat::shown_state(c).to_string()),
         path,
         from,
         tasks,

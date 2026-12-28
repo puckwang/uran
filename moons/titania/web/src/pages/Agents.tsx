@@ -475,7 +475,7 @@ function GroupCheck({ label, on, of, disabled, onChange }: { label: string; on: 
 }
 
 const APPROVES_HELP = "勾選的請求由主對話代你決定，沒勾的由你決定。\n一個 push 有好幾個原因時，每個都要勾。內容不完整，或 Thread 處理過不受信任的任務時，一律由你決定。\n權限詢問每次只允許那一次；勾 Bash 也能改到 Claude 設定。\nThread 常停下來問時，把「每小時喚醒」調高。";
-const CONDITION_HELP = "生效前，你可以在核准頁取消；0 秒為立即生效，不能取消。\nThread 也能代核准：Thread 可以決定它自己開的 Thread，範圍與條件取每一層最嚴的。\n以最上層主對話的 Agent 的設定為準。";
+const CONDITION_HELP = "0 秒為立即生效，不能取消；其他在生效前可以到核准頁取消。\n主對話決定中的請求先不列給你，2 分鐘內沒有決定才列出。\nThread 也能代核准：Thread 可以決定它自己開的 Thread，範圍與條件取每一層最嚴的。\n以最上層主對話的 Agent 的設定為準。";
 const LIMITS_HELP = "整棵樹：主對話之下所有層合計。其他三項每段對話各自計算。\n調低只擋新的 Thread，不影響進行中的。以最上層主對話的 Agent 的設定為準。";
 const HANDOFF_HELP = "這個 Agent 可以把自己資料夾的檔案複製給勾選的 Agent，不再問你。對方只能讀，7 天後刪除。\n檔案可能夾帶誘導 Agent 的文字，只勾需要的對象。\n含秘密或 Claude 設定的檔案不能交接；處理過不受信任任務的對話也不能。下一個 session 生效。";
 const MCP_HELP = "勾選的 Agent 才能用這個 Server 的 tool，下一個回合生效。詢問與否依 Permission mode。\n勾選不是隔離：沒勾的 Agent 仍連得到它的網域。";

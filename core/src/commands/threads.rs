@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use uran_web_proto::chats::{ChatEvent, ChatId, ChatText};
 
 use super::chat::{self, Spec};
-use super::{Context, agent, hold};
+use super::{Context, agent, hold, with_parent};
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::features::Feature;
@@ -1361,6 +1361,15 @@ enum What {
     },
 }
 
+impl What {
+    fn asked(&self) -> Asked {
+        match self {
+            What::Approval(id) => Asked::Approval(*id),
+            What::Prompt { request_id, .. } => Asked::Prompt(request_id.clone()),
+        }
+    }
+}
+
 /// 排定的代核准 (daemon 的記憶體：重啟後留給你決定)
 #[derive(Clone)]
 struct Scheduled {
@@ -1387,6 +1396,7 @@ pub(super) fn forget_approvals() {
     PER_TURN.lock().unwrap_or_else(|e| e.into_inner()).clear();
     again().clear();
     asked_live().clear();
+    with_parent::forget();
 }
 
 /// 有排定、還沒生效的代核准 (只在記憶體，重啟就消失)
@@ -1496,8 +1506,22 @@ pub fn on_approval(store: &Store, cfg: &Config, agent: &str, session: &str, ap: 
     }
     note_asked(store, ap, session);
     if let Some(n) = approval_note(store, cfg, agent, session, ap) {
-        ask_parent(store, &n);
+        ask_first(store, cfg, &n, Asked::Approval(ap));
     }
+}
+
+/// 第一次請上一層決定：它處理中先不列給你 ([`with_parent`])
+fn ask_first(store: &Store, cfg: &Config, n: &AskNote, asked: Asked) {
+    if ask_parent(store, n)
+        && let Ok(Some(p)) = store.chat(&n.parent)
+    {
+        with_parent::hold(store, cfg, &p, asked, time::now_ms());
+    }
+}
+
+/// `c` 現在有權代核准，而且上一個回合的模型可以 (還不知道模型時當作可以：決定時再檢查實際的)
+pub(super) fn may_decide_now(store: &Store, cfg: &Config, c: &Chat) -> bool {
+    authority(store, cfg, c).is_some_and(|a| c.model.as_deref().is_none_or(|m| a.model_ok(m)))
 }
 
 /// 請上一層決定的通知
@@ -1508,10 +1532,13 @@ struct AskNote {
     shown: String,
 }
 
-fn ask_parent(store: &Store, n: &AskNote) {
-    if let Err(e) = store.wake_add_shown(&n.parent, &n.text, Some(&n.shown)) {
+/// 寫不進去時為 `false`
+fn ask_parent(store: &Store, n: &AskNote) -> bool {
+    let done = store.wake_add_shown(&n.parent, &n.text, Some(&n.shown));
+    if let Err(e) = &done {
         dlog!("chat {}: {}", n.parent, crate::sanitize::terminal_safe(&e.0));
     }
+    done.is_ok()
 }
 
 fn approval_note(store: &Store, cfg: &Config, agent: &str, session: &str, ap: i64) -> Option<AskNote> {
@@ -1578,7 +1605,7 @@ fn prompt_note(store: &Store, cfg: &Config, c: &Chat, rid: &str) -> Option<AskNo
 /// Thread 遇到權限詢問：上一層可以代答時附上 `request_id` 與完整輸入，否則只通知它在等你
 pub fn on_waiting(store: &Store, cfg: &Config, c: &Chat, tool: &str, rid: &str) {
     match prompt_note(store, cfg, c, rid) {
-        Some(n) => ask_parent(store, &n),
+        Some(n) => ask_first(store, cfg, &n, Asked::Prompt(rid.to_string())),
         // 平行的詢問只通知一次
         None if chat::tell_parent(&c.id) => on_state(store, c, Some(tool)),
         None => {}
@@ -1665,11 +1692,7 @@ pub(super) fn ask_again(store: &Store, cfg: &Config) {
     };
     for (chat, asked) in due {
         // Thread 的回合正在收尾：之後再問
-        let settling = |id: i64| -> Option<bool> {
-            let (a, by) = (store.approval(id).ok()??, store.approval_session(id).ok()??);
-            Some(matches!(asking(store, &a.agent, &by, id), Asking::Settling))
-        };
-        if matches!(asked, Asked::Approval(id) if settling(id) == Some(true)) {
+        if settling(store, &asked) {
             continue;
         }
         let resting = store.chat(&chat).ok().flatten().is_some_and(|c| c.state.resting());
@@ -1680,23 +1703,44 @@ pub(super) fn ask_again(store: &Store, cfg: &Config) {
         let stopped = store.chat_last_session(&chat).is_ok_and(|s| s.is_none());
         let note = match &asked {
             _ if stopped => None,
-            Asked::Approval(id) => store.approval(*id).ok().flatten().and_then(|a| {
-                let by = store.approval_session(*id).ok().flatten()?;
-                approval_note(store, cfg, &a.agent, &by, *id)
-            }),
-            Asked::Prompt(id) => chat::waiting_prompt(&|_, r| r == id)
-                .and_then(|p| store.chat(&p.chat).ok().flatten())
-                .and_then(|c| prompt_note(store, cfg, &c, id)),
             // 那台主機送來的那一則再送一次：已經決定的，那台會回答不在等待中
             Asked::There(_) => sent_note(store, &chat, &asked),
+            _ => note_of(store, cfg, &asked),
         };
         if let Some(x) = again().iter_mut().find(|x| x.asked == asked) {
             x.done = true;
         }
         if let Some(n) = note {
-            ask_parent(store, &n);
+            let _ = ask_parent(store, &n);
         }
     }
+}
+
+/// 這台的請求 `a` 請上一層決定的通知；上一層現在不能決定它時為 None
+fn note_of(store: &Store, cfg: &Config, a: &Asked) -> Option<AskNote> {
+    match a {
+        Asked::Approval(id) => {
+            let (ap, by) = (store.approval(*id).ok()??, store.approval_session(*id).ok()??);
+            approval_note(store, cfg, &ap.agent, &by, *id)
+        }
+        Asked::Prompt(id) => {
+            let p = chat::waiting_prompt(&|_, r| r == id)?;
+            prompt_note(store, cfg, &store.chat(&p.chat).ok()??, id)
+        }
+        Asked::There(_) => None,
+    }
+}
+
+/// 請求 `a` 的 Thread 回合正在收尾 ([`Asking::Settling`])
+fn settling(store: &Store, a: &Asked) -> bool {
+    let Asked::Approval(id) = a else { return false };
+    matches!((store.approval(*id), store.approval_session(*id)), (Ok(Some(ap)), Ok(Some(by)))
+        if matches!(asking(store, &ap.agent, &by, *id), Asking::Settling))
+}
+
+/// 上一層還可以決定 `a`：請求它的回合沒有被停止、種類仍在範圍內等
+pub(super) fn decidable(store: &Store, cfg: &Config, a: &Asked) -> bool {
+    settling(store, a) || note_of(store, cfg, a).is_some()
 }
 
 /// 送達過的、請主對話決定 `a` 的通知
@@ -1753,11 +1797,32 @@ pub(super) fn release_approval(session: &str) {
 
 /// 已排定代核准，還沒生效
 fn is_scheduled(a: &Asked) -> bool {
-    scheduled().iter().any(|x| match (&x.what, a) {
-        (What::Approval(x), Asked::Approval(id)) => x == id,
-        (What::Prompt { request_id, .. }, Asked::Prompt(id)) => request_id == id,
-        _ => false,
-    })
+    scheduled_delay(a).is_some()
+}
+
+/// 已排定、還沒生效的代核准等多久 (ms)；沒有排定為 `None`
+pub(super) fn scheduled_delay(a: &Asked) -> Option<i64> {
+    scheduled().iter().find(|x| x.what.asked() == *a).map(|x| x.delay_ms)
+}
+
+/// 還沒有人決定
+pub(super) fn still_waiting(store: &Store, a: &Asked) -> bool {
+    match a {
+        Asked::There(_) => false,
+        Asked::Prompt(id) => chat::waiting_prompt(&|_, r| r == id).is_some(),
+        // 讀不到：當作還在等
+        Asked::Approval(id) => store
+            .approval(*id)
+            .map_or(true, |a| a.is_some_and(|a| a.status == "pending")),
+    }
+}
+
+/// 請 `chat` 決定 `a` 的通知還沒送達，或回合結束後會再問一次 ([`ask_again`])
+pub(super) fn to_be_asked(store: &Store, chat: &str, a: &Asked) -> bool {
+    again().iter().any(|x| x.asked == *a && !x.done)
+        || store
+            .wakes_pending_shown(chat)
+            .is_ok_and(|l| l.iter().any(|n| asked(n).as_ref() == Some(a)))
 }
 
 #[derive(Deserialize)]
@@ -1881,7 +1946,7 @@ fn decide(store: &Store, home: &Home, what: &What, approve: bool, by: &str) -> R
 }
 
 /// `approve_request`：主對話代你決定它直接開的 Thread 的核准或權限詢問。拒絕立即生效；核准要在 [`Authority`] 的
-/// 範圍、模型與筆數內，等 `approve_delay` 後才生效 (期間通知你，可取消)。中間層的 Thread 要 `approve_nested`
+/// 範圍、模型與筆數內，`approve_delay` 後生效 (預設立即；有等待時通知你，可取消)。中間層的 Thread 要 `approve_nested`
 pub fn approve(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: Value) -> Result<Value> {
     let c = caller(store, cfg, from)?;
     coordinator(store, cfg, &c)?;
@@ -1901,12 +1966,10 @@ pub fn approve(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: Value
         );
     };
     let r = request(store, &c, from.session, &auth, &a).inspect_err(|e| audit_refused(&e.0))?;
-    let key = match &r.what {
-        What::Approval(id) => Asked::Approval(*id),
-        What::Prompt { request_id, .. } => Asked::Prompt(request_id.clone()),
-    };
+    let key = r.what.asked();
     let refused = |why: &str| {
         audit_refused(why);
+        with_parent::list(&key);
         // 下一個回合也不能核准：不再問。你看得到原因；Agent 重試同一個請求時不重複通知
         let told = {
             let mut list = again();
@@ -1942,10 +2005,6 @@ pub fn approve(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: Value
     if !a.approve {
         audit("denied")?;
         decide(store, home, &r.what, false, &c.agent)?;
-        // 已經拒絕了：通知寫不進去不當成失敗
-        if let Err(e) = store.notice_add(&r.by.0, "parent", &format!("{} denied {}", c.agent, r.label), id) {
-            dlog!("chat {}: {}", c.chat.id, crate::sanitize::terminal_safe(&e.0));
-        }
         return Ok(done("denied"));
     }
     // 同一個核准由 Thread 的下一個回合再提出：先前排定的綁定舊的回合，不會生效，換成新的
@@ -2009,20 +2068,22 @@ pub fn approve(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: Value
         if n[slot].2 >= auth.per_turn {
             return Err(full());
         }
-        // 通知寫不進去：你看不到也無法取消，不排程 (fail closed)。持有佇列的鎖：到期的處理看不到還沒通知的排程
+        // 可以取消時才通知；寫不進去時你看不到也無法取消，不排程 (fail closed)。持有佇列的鎖：到期的處理看不到還沒
+        // 通知的排程。立即生效的不通知：紀錄在稽核 (上面已寫)、核准頁的「已處理」與 Thread 的對話
         let secs = auth.delay_ms / 1000;
-        let when = match (secs, id) {
-            (0, _) => "takes effect now".to_string(),
-            (_, Some(_)) => format!("runs in {secs} s unless you cancel"),
-            (_, None) => format!("runs in {secs} s unless you deny it in that thread"),
-        };
-        store.notice_add_due(
-            &r.by.0,
-            "parent",
-            &approved_notice(&c.agent, &r.label, &r.summary, &when),
-            id.filter(|_| secs > 0),
-            Some(now + auth.delay_ms),
-        )?;
+        if secs > 0 {
+            let when = match id {
+                Some(_) => format!("runs in {secs} s unless you cancel"),
+                None => format!("runs in {secs} s unless you deny it in that thread"),
+            };
+            store.notice_add_due(
+                &r.by.0,
+                "parent",
+                &approved_notice(&c.agent, &r.label, &r.summary, &when),
+                id,
+                Some(now + auth.delay_ms),
+            )?;
+        }
         n[slot].2 += 1;
         q.retain(|x| x.what != r.what);
         q.push(Scheduled {
@@ -2132,6 +2193,7 @@ pub fn approve_due(store: &Store, home: &Home, cfg: &Config, now: i64) {
         if still && decide(store, home, &x.what, true, &x.agent).is_ok() {
             continue;
         }
+        with_parent::list(&x.what.asked());
         // 不帶核准 id：WebUI 不在這則顯示「取消」
         let _ = store.notice_add(
             &agent,
@@ -2787,6 +2849,7 @@ fn due_environments(ctx: &Context) -> BTreeSet<String> {
     };
     approve_due(&store, &ctx.home, &cfg, time::now_ms());
     ask_again(&store, &cfg);
+    with_parent::review(&store, &cfg, time::now_ms());
     queue_peer_turns(&store, &cfg, time::now_ms());
     // daemon 封存的 Thread (Agent 被刪除或改名、太久沒有活動) 也結束它們的任務
     if let Err(e) = store.thread_tasks_end() {

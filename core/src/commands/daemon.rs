@@ -6613,6 +6613,21 @@ pub(crate) fn ci_push_summary(
     out
 }
 
+/// `session` 請求了核准 `ap`：記下它，第一次時請主對話決定
+pub(super) fn asked_approval(store: &Store, cfg: &crate::config::Config, agent: &str, session: &str, ap: i64) {
+    // 沿用等待中的核准時不重複通知主對話 (同一個 session 只在第一次)
+    let earlier = store.approval_session(ap).ok().flatten();
+    let _ = store.approval_set_session(ap, agent, session);
+    if earlier.as_deref() == Some(session) {
+        return;
+    }
+    // 別的 session 已提出過、已列給使用者的 (或 daemon 重啟過)：不再收回
+    if earlier.is_some() {
+        super::with_parent::keep_listed(super::threads::Asked::Approval(ap));
+    }
+    super::threads::on_approval(store, cfg, agent, session, ap);
+}
+
 /// 一行請求 → 一行回覆。無法對應到請求 id (非 UTF-8、不是 JSON、沒有數字 id) 時不回覆 (miranda 會逾時)。
 pub fn handle_line(store: &Store, env: &Env, line: &[u8]) -> Option<String> {
     let value: Value = serde_json::from_slice(line).ok()?;
@@ -6637,12 +6652,7 @@ pub fn handle_line(store: &Store, env: &Env, line: &[u8]) -> Option<String> {
                 && let Some(ap) = v.get("pending_approval").and_then(Value::as_i64)
             {
                 if !session.is_empty() {
-                    // 沿用等待中的核准時不重複通知主對話 (同一個 session 只在第一次)
-                    let known = store.approval_session(ap).ok().flatten().as_deref() == Some(session.as_str());
-                    let _ = store.approval_set_session(ap, &agent, &session);
-                    if !known {
-                        super::threads::on_approval(store, &env.config(), &agent, &session, ap);
-                    }
+                    asked_approval(store, &env.config(), &agent, &session, ap);
                 }
                 if let Some(o) = sent.as_object_mut() {
                     o.remove("approval_id");

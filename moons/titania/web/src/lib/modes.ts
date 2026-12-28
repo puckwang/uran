@@ -87,7 +87,7 @@ export const CONDUCT_RANGE = {
   approve_delay: [0, 300],
   approve_per_turn: [1, 50],
 } as const;
-export const DEFAULT_CONDUCT: Conduct = { max_threads: 20, max_active: 4, max_tree: 8, wakes_per_hour: 12, approve_model: "opus", approve_delay: 30, approve_per_turn: 5, approve_nested: false, peers: false };
+export const DEFAULT_CONDUCT: Conduct = { max_threads: 20, max_active: 4, max_tree: 8, wakes_per_hour: 12, approve_model: "opus", approve_delay: 0, approve_per_turn: 5, approve_nested: false, peers: false };
 /** 整棵樹超過這個數量時提醒記憶體 */
 export const TREE_MEMORY_HINT = 8;
 export const APPROVE_MODEL_LABEL: Record<string, string> = { opus: "Opus 與 Fable", any: "任何模型" };
@@ -217,7 +217,7 @@ export const approveLabel = (v: string) => APPROVABLE.find((a) => a.value === v)
 /** 放寬時確認對話框列出的後果 */
 export const LOOSEN_FACTS = [
   ["指揮", "主對話可以開與結束 Thread，Thread 用自己 Agent 的權限"],
-  ["代你核准", "主對話可以代你核准 Thread 的請求；沒設定過時，含 Bash、Edit 等權限詢問"],
+  ["代你核准", "主對話可以代你核准 Thread 的請求，預設立即生效；沒設定過時，含 Bash、Edit 等權限詢問"],
   ["任務佇列", "GitLab 上 @bot、加 label 或指定 reviewer 時自動建立任務"],
   ["用量", "Thread 與任務回合都耗用訂閱用量"],
 ] as const;

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { actionHint, actionLabel, approvalRisk, approvalTask, noticeCancelable, noticeStale } from "../src/lib/approvals";
+import type { ApprovalView } from "../src/api/types";
+import { actionHint, actionLabel, approvalRisk, approvalTask, chatApprovals, listedApprovals, noticeCancelable, noticeStale, withParent, yours } from "../src/lib/approvals";
 
 describe("核准的動作名稱", () => {
   it("core 的固定名稱 → 中文", () => {
@@ -80,5 +81,20 @@ describe("主對話代核准的通知", () => {
   it("已決定的、沒有核准的、其他類別兩者都不顯示", () => {
     const { approval_id: _, ...none } = n;
     for (const x of [{ ...n, approval_status: "approved" }, none, { ...n, kind: "grant" }]) for (const s of [5, 90]) expect(both(x, s)).toEqual([false, false]);
+  });
+});
+
+describe("主對話決定中的核准", () => {
+  const a = (id: number, chat: string, with_parent?: boolean, status = "pending"): ApprovalView => ({ id, action: "gitlab comment", agent: "dev", task_id: 0, summary: "x", status, created: "", expires: "", chat, with_parent });
+  const list = [a(1, "t1", true), a(2, "t1"), a(12, "t2", true), a(4, "t1", true, "approved")];
+  const ids = (l: readonly ApprovalView[]) => l.map((x) => x.id);
+  it("不算你的；核准頁只有指名編號時列出 (部分相符的不算)；只在請求它的對話說明", () => {
+    expect(ids(yours(list))).toEqual([2]);
+    expect(ids(chatApprovals(list, "dev"))).toEqual([2]);
+    expect(ids(listedApprovals(list, ""))).toEqual([2]);
+    expect(ids(listedApprovals(list, "#1"))).toEqual([1, 2]);
+    expect(ids(listedApprovals(list, "dev"))).toEqual([2]);
+    expect(ids(withParent(list, "t1"))).toEqual([1]);
+    expect(ids(withParent(null, "t1"))).toEqual([]);
   });
 });

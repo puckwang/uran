@@ -267,3 +267,40 @@ test("審查回覆改過內容：按上一頁先確認，留下時內容還在",
   await expect(page).toHaveURL(/#\/approvals/);
   await expect(dlg.getByRole("textbox", { name: "回覆內容" })).toHaveValue("改過的回覆");
 });
+
+test("主對話決定中的核准與權限詢問：不計數、不列在核准頁與總覽、清單不標「等你」；Thread 說明在等什麼，仍可自己決定；主對話不決定後照常列出", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const done = await guard(page);
+  await page.request.get("/__e2e/coordinator?held=1");
+  await login(page);
+  const thread = "00000000-0000-4000-8000-000000000002";
+  await page.goto(`/#/chats/${thread}`);
+  const held = page.getByRole("group", { name: "主對話決定中的核准" });
+  await expect(held).toContainText("主對話決定中，你也可以先決定");
+  const permits = page.getByRole("group", { name: "主對話決定中的權限詢問" });
+  await expect(permits.getByRole("button", { name: "允許", exact: true })).toBeEnabled();
+  await expect(page.getByText("筆等你核准")).toHaveCount(0);
+  await expect(page.locator(".navc-wait")).toHaveCount(0);
+  await expect(page).not.toHaveTitle(/^\(/);
+  // 核准頁不列；由 Thread 開啟的那一筆可以決定
+  await page.goto("/#/approvals");
+  await expect(page.locator(".empty")).toHaveText("沒有資料");
+  await expect(page.locator(".ap-card")).toHaveCount(0);
+  await page.goto("/#/overview");
+  await expect(page.locator(".ov-sum").getByText("待核准")).toHaveText("待核准 0");
+  await page.goto(`/#/chats/${thread}`);
+  await held.getByRole("link", { name: "自己決定" }).click();
+  await expect(page.locator(".ap-card")).toHaveCount(1);
+  await expect(page.locator(".ap-card")).toContainText("主對話決定中，你也可以先決定");
+  await page.locator(".ap-card").getByRole("button", { name: "看全文後核准" }).click();
+  await page.getByRole("dialog", { name: "看全文後核准" }).getByRole("button", { name: "核准", exact: true }).click();
+  await expect(page.locator(".ap-card")).toHaveCount(0);
+  // 主對話沒有決定：照常列出
+  await page.request.get("/__e2e/coordinator?held=0");
+  await page.goto(`/#/chats/${thread}`);
+  await expect(page.getByText("1 筆等你核准")).toBeVisible();
+  await expect(page.getByRole("group", { name: "等你回答的權限詢問" })).toBeVisible();
+  await expect(held).toHaveCount(0);
+  await expect(page.locator(".navc-wait").first()).toBeVisible();
+  await done();
+});

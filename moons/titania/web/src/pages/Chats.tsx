@@ -98,7 +98,7 @@ import { Markdown } from "../lib/markdown";
 import { mentionsOf, NO_MENTIONS, type Mentions } from "../lib/mentions";
 import { APPROVAL_QUERY, chatRoute, href as localLink, parseRoute, SIDE_APPROVALS, sideAt } from "../lib/router";
 import { Approvals } from "./Approvals";
-import { actionIcon, actionLabel, chatApprovals, paneApprovals } from "../lib/approvals";
+import { actionIcon, actionLabel, chatApprovals, paneApprovals, WITH_PARENT, withParent } from "../lib/approvals";
 import { usePageDetail } from "../lib/pageTitle";
 import { clean } from "../lib/text";
 import { nfc } from "../lib/validate";
@@ -1136,29 +1136,59 @@ function ChatApprovalBar({ chat, side, beside }: { chat: ChatView; side: boolean
   const narrow = useContext(NoSplit);
   const { data } = useApi<ApprovalView[]>("/api/approvals?status=pending", { ...POLL, keep: true });
   const list = paneApprovals(chatApprovals(data, chat.agent), chat.agent, side, beside ?? null, chat.task_id);
-  if (list.length === 0) return null;
+  const held = withParent(data, chat.id);
+  const waiting = held.length > 0 && <HeldApprovals list={held} />;
+  if (list.length === 0) return waiting;
   // 右分割的 Thread：核准取代右分割，左側的主對話不變
   const to = approvalLink(chat, side ? beside : undefined, narrow, href);
   return (
-    <div className="ch-appr" role="status">
+    <>
+      {waiting}
+      <div className="ch-appr" role="status">
+        <div className="ch-appr-head">
+          <Icon name="shield" size={16} />
+          <strong>{list.length} 筆等你核准</strong>
+          <a className="btn sm pri" href={to}>
+            檢視並核准
+          </a>
+        </div>
+        <ul className="ch-appr-list">
+          {list.slice(0, MAX_CHAT_APPROVALS).map((a) => (
+            <li key={a.id}>
+              <Icon name={actionIcon(a.action, a.summary)} size={14} />
+              <span className="ch-appr-act">{clean(actionLabel(a.action))}</span>
+              <span className="ch-appr-sum" title={clean(a.summary)}>
+                <ApprovalLine a={a} />
+              </span>
+            </li>
+          ))}
+          {list.length > MAX_CHAT_APPROVALS && <li className="ch-appr-more">還有 {list.length - MAX_CHAT_APPROVALS} 筆</li>}
+        </ul>
+      </div>
+    </>
+  );
+}
+
+/** 主對話正在決定的核准：不提醒，只說明 Thread 在等什麼，也可以自己決定 */
+function HeldApprovals({ list }: { list: readonly ApprovalView[] }) {
+  const href = useHref();
+  return (
+    <div className="ch-appr held" role="group" aria-label="主對話決定中的核准">
       <div className="ch-appr-head">
-        <Icon name="shield" size={16} />
-        <strong>{list.length} 筆等你核准</strong>
-        <a className="btn sm pri" href={to}>
-          檢視並核准
-        </a>
+        <Icon name="clock" size={16} />
+        <span>{WITH_PARENT}</span>
       </div>
       <ul className="ch-appr-list">
-        {list.slice(0, MAX_CHAT_APPROVALS).map((a) => (
+        {list.map((a) => (
           <li key={a.id}>
             <Icon name={actionIcon(a.action, a.summary)} size={14} />
             <span className="ch-appr-act">{clean(actionLabel(a.action))}</span>
             <span className="ch-appr-sum" title={clean(a.summary)}>
               <ApprovalLine a={a} />
             </span>
+            <a href={href({ page: "approvals", filter: { ...APPROVAL_QUERY, q: `#${a.id}` } })}>自己決定</a>
           </li>
         ))}
-        {list.length > MAX_CHAT_APPROVALS && <li className="ch-appr-more">還有 {list.length - MAX_CHAT_APPROVALS} 筆</li>}
       </ul>
     </div>
   );
@@ -1375,6 +1405,8 @@ export const Conversation = memo(function Conversation({ ev, sent, agent, busy, 
   // 開過 Thread 的對話：Thread 操作的 tool 折疊，留下 Thread 的通知與回覆
   const coordinator = (ev.chat?.threads ?? 0) > 0;
   const ask = permits.map((p) => p.request_id).join();
+  // 主對話正在決定的不提醒
+  const asks = permits.some((p) => p.with_parent !== true);
   const box = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   // 跟著最新內容捲動；離開底部時 away 記下當時的項目數 (顯示「回到最新」，之後多的為新內容)
@@ -1565,7 +1597,7 @@ export const Conversation = memo(function Conversation({ ev, sent, agent, busy, 
       {away !== null && (
         <div className="ch-latest">
           <Btn
-            className={permits.length > 0 || items.length > away.count ? "sm new" : "sm"}
+            className={asks || items.length > away.count ? "sm new" : "sm"}
             onClick={() => {
               toLatest();
               // 按鈕隨即消失：焦點留在對話區
@@ -1573,7 +1605,7 @@ export const Conversation = memo(function Conversation({ ev, sent, agent, busy, 
             }}
           >
             <Icon name="down" size={14} />
-            {permits.length > 0 ? "等你回答" : items.length > away.count ? "有新內容" : "回到最新"}
+            {asks ? "等你回答" : items.length > away.count ? "有新內容" : "回到最新"}
           </Btn>
         </div>
       )}
@@ -1805,8 +1837,10 @@ export function PermitGroup({ permits, busy: acting, onPermit, onPermitAll }: { 
   const ids = allowable(permits).map((p) => p.request_id);
   const early = permits.filter((p) => p.queued).length;
   const cut = permits.length - ids.length;
+  // 等待中的都由主對話決定中
+  const held = permits.filter((p) => !p.queued).every((p) => p.with_parent === true) && permits.some((p) => p.with_parent);
   return (
-    <div className="ch-permits" role="group" aria-label="等你回答的權限詢問">
+    <div className="ch-permits" role="group" aria-label={held ? "主對話決定中的權限詢問" : "等你回答的權限詢問"}>
       {permits.map((p) => (
         <PermitCard
           key={p.request_id}
@@ -1822,7 +1856,7 @@ export function PermitGroup({ permits, busy: acting, onPermit, onPermitAll }: { 
       {permits.length > 1 && (
         <div className="ch-permits-a">
           <span>
-            <strong>{permits.length} 個等你回答</strong>
+            <strong>{held ? `${permits.length} 個等主對話決定` : `${permits.length} 個等你回答`}</strong>
             <span className="dim">
               {early > 0 && ` · ${early} 個還沒輪到，可以先允許`}
               {cut > 0 && ` · ${cut} 個內容太長沒有完整顯示，要個別回答`}
@@ -1879,7 +1913,7 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
   // Write、Edit、Bash：檔案內容與指令以原本的換行顯示 (截斷的 JSON 解析不了，照原樣)
   const sections = truncated ? null : permitSections(tool, permit ? permit.input : it.input);
   return (
-    <section ref={card} tabIndex={-1} className={st === "ask" ? "ch-permit ask" : "ch-permit"} aria-label={st === "ask" ? "權限詢問" : `權限詢問：${PERMIT_TEXT[st].text}`}>
+    <section ref={card} tabIndex={-1} className={st === "ask" && !permit?.with_parent ? "ch-permit ask" : "ch-permit"} aria-label={st === "ask" ? "權限詢問" : `權限詢問：${PERMIT_TEXT[st].text}`}>
       <div className="ch-permit-h">
         {it.auto === undefined ? (
           <span>
@@ -1891,6 +1925,7 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
           </span>
         )}
         <span className="sp" />
+        {st === "ask" && permit?.with_parent && <span className="dim">{WITH_PARENT}</span>}
         {st === "ask" && permit && !permit.queued && (
           <span className="ch-left num" title={formatMs(permit.expires_ms)}>
             剩 {countdown(permit.expires_ms, now)}

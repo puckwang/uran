@@ -150,12 +150,13 @@ describe("core 的代碼與訊息 → 中文", () => {
   it("通知：主對話的核准、批次分派暫停與放棄；字串與 core 相同，不認得的照原文", () => {
     // Rust 的 `\\` 換行接續不影響：比對各段固定文字
     const flat = (s: string) => s.replace(/\\\n\s+/g, "");
-    for (const s of ['"{who} approved {label}: "', '" — {when}"', '"runs in {secs} s unless you cancel"', '"runs in {secs} s unless you deny it in that thread"', '"takes effect now"', '"approval {id} ({})"', '"the permission prompt for {} of thread \\"{}\\""', '"{} denied {}"', '"{} could not approve {}: {why}"', '"only a chat running on Opus or Fable may approve (conduct.approve_model)"', '"it expires before the approval would take effect"', '"{who} stopped thread \\"{title}\\""', '"{label} was not approved automatically and waits for your decision"', '"the permission prompt for {}"']) expect(threadsRs, s).toContain(s);
+    for (const s of ['"{who} approved {label}: "', '" — {when}"', '"runs in {secs} s unless you cancel"', '"runs in {secs} s unless you deny it in that thread"', '"approval {id} ({})"', '"the permission prompt for {} of thread \\"{}\\""', '"{} could not approve {}: {why}"', '"only a chat running on Opus or Fable may approve (conduct.approve_model)"', '"it expires before the approval would take effect"', '"{who} stopped thread \\"{title}\\""', '"{label} was not approved automatically and waits for your decision"', '"the permission prompt for {}"']) expect(threadsRs, s).toContain(s);
     expect(noticeText("lead approved approval 5 (package): npm x 1.0.0\nnew — runs in 30 s unless you cancel")).toBe("主對話 lead 核准 #5 (套件申請)：npm x 1.0.0\nnew");
     expect(noticeText('lead stopped thread "Fix "x""', "parent")).toBe('主對話 lead 停止了 Thread「Fix "x"」');
     expect(noticeText("the Claude settings of environment web are ready for review", "claude_review")).toBe("環境 web 的 Claude 設定改好了，等你檢視");
     expect(noticeText('dev changed its own model: null → "opus"', "tuned")).toBe("Agent dev 改了自己的模型：預設 → opus");
     expect(noticeText("dev changed its own parallel: 1 → 3", "tuned")).toBe("Agent dev 改了自己的並行數：1 → 3");
+    // 立即生效與拒絕不再通知：升級前留下的通知仍要看得懂
     expect(noticeText("lead approved approval 5 (package): npm x — takes effect now")).toBe("主對話 lead 核准 #5 (套件申請)：npm x");
     expect(noticeText('lead approved the permission prompt for Bash of thread "Fix": {"command": "ls"} — runs in 45 s unless you deny it in that thread')).toBe('主對話 lead 允許 Thread「Fix」執行 Bash：{"command": "ls"} (45 秒後生效，可在 Thread 拒絕)');
     // 太長而切掉結尾的 (舊資料)

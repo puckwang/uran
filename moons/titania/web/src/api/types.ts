@@ -78,6 +78,8 @@ export interface ApprovalView {
   partial?: boolean;
   /** 請求它的 WebUI 對話；`uran agent` 的 session 沒有 */
   chat?: string | null;
+  /** 主對話正在決定：只在請求它的對話顯示 (你仍可決定) */
+  with_parent?: boolean;
 }
 
 /** 核准的完整摘要，與核准後要送出的全文 (留言、MR 描述；其他為 null) */
@@ -1454,6 +1456,8 @@ export interface PermitView {
   grantable?: string;
   /** 同一批之後的呼叫，Agent 還沒問到，可以先允許；還沒開始計時 */
   queued?: boolean;
+  /** 主對話正在決定 (你仍可回答) */
+  with_parent?: boolean;
 }
 
 /** 允許並延長：1 小時、這段對話、永久 (改為通知) */
