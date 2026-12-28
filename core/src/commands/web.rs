@@ -895,7 +895,9 @@ impl OpClass {
         match op {
             Op::LoginFailed(_) => OpClass::Login,
             Op::CspReport(_) => OpClass::Report,
-            Op::SecretsSet(_) | Op::UpstreamsAdd(_) | Op::EnvSecretsSet(_) => OpClass::Secret,
+            Op::SecretsSet(_) | Op::UpstreamsAdd(_) | Op::EnvSecretsSet(_) | Op::EnvSecretFilesSet(_) => {
+                OpClass::Secret
+            }
             Op::SshEdit(a) if matches!(a.new_key, Some(uran_web_proto::ssh::SshNewKey::Paste(_))) => OpClass::Secret,
             Op::SshScan(_) => OpClass::Scan,
             Op::ChatsUpload(_) => OpClass::Upload,
@@ -1609,6 +1611,9 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::SshRemove(a) => super::web_ssh::remove(ctx, actor, a),
         Op::EnvSecretsSet(a) => super::env_secrets::set(ctx, mask, actor, a),
         Op::EnvSecretsUnset(a) => super::env_secrets::unset(ctx, actor, a),
+        Op::EnvSecretFilesSet(a) => super::env_secret_files::set(ctx, mask, actor, a),
+        Op::EnvSecretFilesUnset(a) => super::env_secret_files::unset(ctx, actor, a),
+        Op::EnvSecretFilesInspect(a) => super::env_secret_files::inspect(ctx, mask, a),
         Op::McpAdd(a) => super::env_mcp::add(ctx, actor, a),
         Op::McpRemove(a) => super::env_mcp::remove(ctx, actor, a),
         Op::EnvClaudeSet(a) => super::web_agents::env_claude_set(ctx, mask, actor, a),

@@ -565,7 +565,7 @@ export interface FollowView {
   /** 還沒做完的 (原因) */
   waiting?: string[];
   /** 那一台還沒有值的 Secret 與金鑰 */
-  missing?: { kind: "env_secret" | "registry" | "ssh"; environment?: string; name: string }[];
+  missing?: { kind: "env_secret" | "env_secret_file" | "registry" | "ssh"; environment?: string; name: string }[];
   /** 那一台另外允許的 */
   extras?: FollowExtra[];
   /** 只在那一台的 Agent、Environment */
@@ -770,6 +770,8 @@ export interface EnvironmentView {
   ssh: SshKeyView[];
   /** 給 Agent 的 secret，不含值 (以 /api/environments/secrets/set、unset 變更) */
   secrets: EnvSecretView[];
+  /** 給 Agent 的機密檔案，不含內容 (以 /api/environments/secret-files/set、unset 變更) */
+  secret_files: SecretFileView[];
   /** MCP Server (以 /api/environments/mcp/add、remove 變更) */
   mcp: McpServerView[];
   /** Environment 層的 settings.json (與全域合併後成為容器內的 ~/.claude/settings.json) */
@@ -812,6 +814,38 @@ export interface EnvSecretView {
   name: string;
   about: string;
   /** 值讀得到；false 時這個環境的回合不會開始 */
+  ready: boolean;
+}
+
+/** 機密檔案裡的一個 key；不含值 */
+export interface FileKey {
+  key: string;
+  /** 沒有另外選擇時遮不遮蔽 */
+  default: boolean;
+  /** 現在遮不遮蔽 */
+  masked: boolean;
+  /** 看起來是秘密，但太短而不能遮蔽 */
+  short: boolean;
+}
+
+/** POST /api/environments/secret-files/inspect：`name` 為既有的檔案，`data` 為 null 時看它目前的內容 */
+export interface FileKeys {
+  keys: FileKey[];
+  /** 一定遮蔽的：私鑰的每一行、沒有 key 的 token */
+  always: number;
+  /** 不是文字：只在 push 與交接時比對 */
+  binary: boolean;
+  ssh_key: boolean;
+  /** 有 GitLab、GitHub 的 token */
+  connector: boolean;
+}
+
+export interface SecretFileView {
+  /** Agent 在 /secrets/<name> 讀 */
+  name: string;
+  about: string;
+  bytes: number;
+  /** 讀得到；false 時這個環境的回合不會開始 */
   ready: boolean;
 }
 
@@ -879,7 +913,7 @@ export interface ClaudeProposal {
 }
 
 /** POST /api/environments/save (不含永久轉送：由轉送的 API 變更) */
-export type EnvironmentSave = Omit<EnvironmentView, "components" | "components_job" | "crates_io" | "effective_domains" | "effective_packages" | "agents" | "container" | "forwards" | "ssh" | "secrets" | "mcp" | "settings" | "claude_edit">;
+export type EnvironmentSave = Omit<EnvironmentView, "components" | "components_job" | "crates_io" | "effective_domains" | "effective_packages" | "agents" | "container" | "forwards" | "ssh" | "secrets" | "secret_files" | "mcp" | "settings" | "claude_edit">;
 
 export interface AutoRunView {
   run_id: number;

@@ -4,8 +4,8 @@ import { domainCovered, moveWidens, unaffectedEnvs, wideAdditions, type EnvLists
 import { allowFor } from "../src/pages/Audit";
 import { removedText } from "../src/pages/Settings";
 
-type Lists = EnvLists & Pick<EnvironmentView, "name" | "ssh" | "secrets" | "mcp">;
-const lists = (over: Partial<Lists> = {}): Lists => ({ name: "a", ssh: [], secrets: [], mcp: [], domains_mode: "inherit", domains: [], packages_mode: "inherit", npm: [], nuget: [], pypi: [], ...over });
+type Lists = EnvLists & Pick<EnvironmentView, "name" | "ssh" | "secrets" | "secret_files" | "mcp">;
+const lists = (over: Partial<Lists> = {}): Lists => ({ name: "a", ssh: [], secrets: [], secret_files: [], mcp: [], domains_mode: "inherit", domains: [], packages_mode: "inherit", npm: [], nuget: [], pypi: [], ...over });
 const env = (name: string, over: Partial<EnvLists> = {}) => ({ ...lists(over), name }) as EnvironmentView;
 const net = (domain: string, paused = false) => ({ domain, include_subdomains: domain.startsWith("."), paused });
 

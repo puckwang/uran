@@ -623,6 +623,7 @@ pub(super) fn environments_list(ctx: &Context, mask: &Masker) -> OpResult {
             forwards: e.plain_forwards().collect(),
             ssh: crate::ssh::views(&cfg, &ctx.home, &name),
             secrets: super::env_secrets::views(&ctx.home, &name, &e, mask),
+            secret_files: super::env_secret_files::views(&ctx.home, &e, mask),
             mcp: super::env_mcp::views(&cfg, &name, &e, mask),
             settings: mask.editable(&crate::env_claude::read_settings(&ctx.home, &name).unwrap_or_default()),
             claude_edit: claude_edit_view(ctx, mask, &name),
@@ -1036,13 +1037,15 @@ pub(super) fn environment_save(ctx: &Context, mask: &Masker, actor: &Username, a
         forwards: Vec::new(),
         components: Vec::new(),
         secrets: Default::default(),
+        secret_files: Default::default(),
         mcp: Default::default(),
     };
     let mut new = new;
-    // 永久轉送、環境元件、secret 與 MCP Server 不在這個表單 (各有自己的操作)：沿用
+    // 永久轉送、環境元件、secret、機密檔案與 MCP Server 不在這個表單 (各有自己的操作)：沿用
     new.forwards = old.as_ref().map(|o| o.forwards.clone()).unwrap_or_default();
     new.components = old.as_ref().map(|o| o.components.clone()).unwrap_or_default();
     new.secrets = old.as_ref().map(|o| o.secrets.clone()).unwrap_or_default();
+    new.secret_files = old.as_ref().map(|o| o.secret_files.clone()).unwrap_or_default();
     new.mcp = old.as_ref().map(|o| o.mcp.clone()).unwrap_or_default();
     if name != agents::DEFAULT_ENV {
         new.slot = match &old {
@@ -1056,6 +1059,7 @@ pub(super) fn environment_save(ctx: &Context, mask: &Masker, actor: &Username, a
     new.check(&name).map_err(safe)?;
     if old.is_none() {
         super::uploads::clear(&ctx.home, new.slot).map_err(safe)?;
+        super::env_secret_files::clear(&ctx.home, new.slot).map_err(safe)?;
     }
     let loosening = old.as_ref().is_none_or(|o| envs::loosened(&cfg, o, &new));
     audit_first(

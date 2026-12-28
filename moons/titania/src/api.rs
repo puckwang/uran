@@ -21,6 +21,7 @@ use uran_web_proto::admin::{
     WebSuppressed, WebView,
 };
 use uran_web_proto::dashboard::{DashboardView, QuotaView};
+use uran_web_proto::env_secret_files::{self, FileKeys, SecretFileSet};
 use uran_web_proto::env_secrets::{EnvSecretSet, check_name};
 use uran_web_proto::lobby;
 use uran_web_proto::mcp_servers::{self, McpAdd};
@@ -1173,6 +1174,11 @@ async fn authed_api(
         // 值只在這個請求的記憶體中：不記錄、不回傳
         Route::EnvSecretsSet => write_op!(Op::EnvSecretsSet(try_parse!(env_secret_set(body)))),
         Route::EnvSecretsUnset => write_op!(Op::EnvSecretsUnset(try_parse!(structure(body)))),
+        Route::EnvSecretFileSet => write_op!(Op::EnvSecretFilesSet(try_parse!(env_secret_file_set(body)))),
+        Route::EnvSecretFileUnset => write_op!(Op::EnvSecretFilesUnset(try_parse!(structure(body)))),
+        Route::EnvSecretFileInspect => {
+            view!(FileKeys, Op::EnvSecretFilesInspect(try_parse!(structure(body))))
+        }
         Route::McpAdd => write_op!(Op::McpAdd(try_parse!(mcp_add(body)))),
         Route::McpRemove => write_op!(Op::McpRemove(try_parse!(structure(body)))),
         Route::EnvClaudeSave => {
@@ -1871,13 +1877,25 @@ struct RawChange {
 
 /// 格式不符時另外檢查名稱，說明系統保留的名稱；接受與否仍以嚴格解析為準。錯誤不含輸入的內容
 fn env_secret_set(body: &[u8]) -> Result<EnvSecretSet, Invalid> {
+    named(body, check_name)
+}
+
+/// 同 [`env_secret_set`]
+fn env_secret_file_set(body: &[u8]) -> Result<SecretFileSet, Invalid> {
+    named(body, env_secret_files::check_name)
+}
+
+fn named<T: serde::de::DeserializeOwned>(
+    body: &[u8],
+    check: fn(&str) -> Result<(), &'static str>,
+) -> Result<T, Invalid> {
     #[derive(Deserialize)]
     struct Named {
         name: String,
     }
     structure(body).map_err(|e| {
         let name = structure::<Named>(body).ok();
-        match name.map(|n| check_name(&n.name)) {
+        match name.map(|n| check(&n.name)) {
             Some(Err(reason)) => Invalid { field: "name", reason },
             _ => e,
         }

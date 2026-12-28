@@ -1109,10 +1109,17 @@ pub fn leaks_secret(body: &str, secrets: &[String]) -> bool {
 /// 含已知秘密 (原文、base64、hex，忽略空白；像亂數的 token 含連續 [`mask::BLOCKED`] 個字元)：不管誰送出都擋，不能以確認略過
 pub fn has_secret(body: &str, secrets: &[String]) -> bool {
     // 與 sanitize_comment 相同會被刪掉的字元 (零寬等) 也先去掉，避免以它們切開秘密而繞過
-    let compact: String = body.chars().filter(|&c| !c.is_whitespace() && !is_unsafe(c)).collect();
+    let squeeze = |s: &str| -> String { s.chars().filter(|&c| !c.is_whitespace() && !is_unsafe(c)).collect() };
+    let compact = squeeze(body);
+    // 秘密本身含空白或這些字元時，兩邊都去掉才比得到
+    let spaced = |s: &String| {
+        let c = squeeze(s);
+        c.len() != s.len() && c.len() >= crate::secrets::MIN_SECRET_LEN && compact.contains(&c)
+    };
     // hex 大小寫混用也算
     let lower = compact.to_ascii_lowercase();
     !Finder::new(secrets, mask::BLOCKED).spans(&compact).is_empty()
+        || secrets.iter().any(spaced)
         || secrets
             .iter()
             .any(|s| s.len() >= crate::secrets::MIN_SECRET_LEN && lower.contains(&mask::hex(s)))

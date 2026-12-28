@@ -232,6 +232,7 @@ fn learn_env_secrets(home: &Home, env: &Env, mask: &Masker, learned: &mut Option
         super::chat::add_secret(s);
     }
     env.learn(&found, None);
+    env.forget_files(&found, &super::env_secret_files::unreadable(home, &cfg));
     *learned = Some(now);
 }
 
@@ -415,6 +416,32 @@ mod tests {
         // 之後收緊仍立即生效
         Config::default().save(&ctx.home).unwrap();
         assert_eq!(env.gitlab().comment_visibility, "internal");
+    }
+
+    /// 換掉的機密檔案照樣比對，太多時由最舊的開始不比對；目前的與讀不到的一定留著，編號不變
+    #[test]
+    fn replaced_secret_files_do_not_pile_up() {
+        let (_t, _ctx, env) = daemon_with(Config::default());
+        let before = env.secrets().unwrap().len();
+        let batch = |n: usize, file: &str| -> Vec<(String, String)> {
+            (0..200)
+                .map(|i| (format!("web/{file} KEY_{i}"), format!("value-{n}-{i:04}")))
+                .collect()
+        };
+        let lost = batch(9, "lost.env");
+        env.learn(&lost, None);
+        for n in 0..5 {
+            let found = batch(n, "app.env");
+            env.learn(&found, None);
+            env.forget_files(&found, &["web/lost.env".into()]);
+            let known = env.secrets().unwrap();
+            assert_eq!(known.len(), before + 200 * (n + 2), "indexes do not move");
+            assert!(found.iter().chain(&lost).all(|(_, v)| known.contains(v)), "{n}");
+            let live = known.iter().skip(before).filter(|v| !v.is_empty()).count();
+            assert_eq!(live, 800.min(200 * (n + 2)));
+        }
+        let known = env.secrets().unwrap();
+        assert!(known.contains(&"value-2-0000".into()) && !known.contains(&"value-1-0199".into()));
     }
 
     /// 終端機加入給 agent 的 secret：daemon 不必套用就遮蔽與比對，換掉、移除的舊值也是；讀不到的要修好後套用

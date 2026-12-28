@@ -8329,7 +8329,40 @@ a.mode-chip:hover {
   min-width: 0;
 }
 
+/* 機密檔案：選檔的按鈕與檔名；要遮蔽的 key，太多時捲動 */
+.sf-pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sf-keys {
+  min-width: 0;
+  margin: 0 0 16px;
+  padding: 0;
+  border: 0;
+}
+
+.sf-keys legend {
+  padding: 0;
+}
+
+.sf-list {
+  display: grid;
+  gap: 4px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.sf-list .check {
+  overflow-wrap: anywhere;
+}
+
 /* 長名稱換行時，方框不跟著變寬 */
+.sf-list .check input,
 .ag-checks .check input {
   flex: none;
   width: auto;

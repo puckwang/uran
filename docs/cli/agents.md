@@ -303,6 +303,35 @@ uran env secret unset frontend SENTRY_TOKEN
 - **Agent 讀得到值**，處理不受信任的 MR、Issue 時也一樣。uran 會換掉 tool 結果中的值並掃描 push 與留言，但擋不住刻意外流，見[已知風險](../security.md#已知風險)
 - 稽核 `settings_changed` 記名稱，不記值
 
+### `uran env secret-file`
+
+整份檔案給 Agent 的程式讀，例如 `.env`、憑證、私鑰。Agent 在唯讀的 `/secrets/<檔名>` 讀，立即生效，不重啟。
+
+```
+$ uran env secret-file set frontend app.env ~/work/api/.env --about "後端的設定，放在 api/.env"
+masked: DB_PASSWORD, API_TOKEN
+not masked: NODE_ENV, DB_HOST
+saved; agents in frontend can read /secrets/app.env now
+
+$ uran env secret-file set frontend app.env --mask DB_HOST   # 只改遮蔽的選擇
+$ uran env secret-file list frontend
+$ uran env secret-file unset frontend app.env
+```
+
+- `set`：複製來源檔。新增與只改說明、遮蔽時，稽核記 `loosening`；省略 `--about` 時說明不變
+    - 檔名：英數字開頭，只能用英數字、`.`、`_`、`-`，最多 64 個字元，不分大小寫不可重複。`.env` 請改用 `app.env` 這類名稱
+    - 每個檔案最大 64 KiB，每個 Environment 最多 16 個
+    - 說明最多 200 個字元，Agent 以 `uran_info` 看得到
+    - `--mask`、`--plain`：把那個 key 的值改成遮蔽、不遮蔽，可重複。預設遮蔽哪些見[秘密的比對](../security.md#秘密的比對)
+    - 一般的值不要遮蔽：遮蔽 `production` 後，其他地方的同一個字也會換掉，含有它的 push 也會擋下
+    - SSH 私鑰會提醒改用 [`uran ssh`](ssh.md)；GitLab、GitHub 的 token 會警告，同 `uran env secret`
+- `list`：檔名、大小與說明；不顯示內容
+- `unset`：移除；已讀過的程式仍保有內容，要完全停用就到發行的網站撤銷
+- 程式只讀固定路徑 (例如 repo 裡的 `.env`) 時，由 Agent 放一個指向 `/secrets/<檔名>` 的連結，不進 commit
+- 檔案讀不到時，這個 Environment 的 session 與回合不會開始，錯誤指出是哪一個
+- **Agent 讀得到整份內容**，處理不受信任的 MR、Issue 時也一樣。擋不住的情況見[已知風險](../security.md#已知風險)
+- 稽核 `settings_changed` 記檔名與大小，不記內容
+
 ### `uran env mcp`
 
 Agent 可以接的 MCP Server，每個 Environment 各自設定。用途、登入與限制見 [mcp-servers.md](../mcp-servers.md)。

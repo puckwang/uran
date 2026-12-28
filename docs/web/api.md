@@ -49,6 +49,11 @@
 | `POST /api/environments/secrets/set` | 給 agent 的 secret：`{environment, name, about, value, create}`，新增時為放寬 |
 | | `value` 為 `null` 時只改說明；`create: true` 時同名的已存在就拒絕，`false` 時不存在就拒絕 |
 | `POST /api/environments/secrets/unset` | 移除：`{environment, name}` |
+| `POST /api/environments/secret-files/set` | 給 agent 的機密檔案：`{environment, name, about, data, mask, plain, create}`，新增或改遮蔽的選擇時為放寬 |
+| | `data` 為 base64，`null` 時內容不變；`create` 同上 |
+| `POST /api/environments/secret-files/unset` | 移除：`{environment, name}` |
+| `POST /api/environments/secret-files/inspect` | 看檔案有哪些 key、會遮蔽哪些：`{environment, name, data}`；不儲存，不回值 |
+| | `name` 為既有的檔案 (依存著的選擇判斷)，`null` 為新增；`data` 為 `null` 時看既有檔案目前的內容 |
 | `POST /api/environments/mcp/add` | 新增 [MCP Server](../mcp-servers.md)：`{environment, name, url, secret}`，放寬；同名的已存在就拒絕 |
 | `POST /api/environments/mcp/remove` | 移除，並取消所有 Agent 的勾選：`{environment, name}` |
 | `POST /api/environments/ssh/scan` | 抓取 SSH 主機的指紋：`{host}`，回 `{host_key, fingerprint, gitlab}`；`gitlab` 為設定的 GitLab 主機 |
@@ -245,6 +250,7 @@
 - **設定遷移：`migrations.apply`**：只套用名稱相符、等待確認的遷移，內容由 core 產生
 - **轉送：`forward.*`**：daemon 在 `127.0.0.1:<port>` 監聽
 - **給 agent 的 secret：`env_secrets.*`**：規則同 [`uran env secret`](../cli/agents.md#uran-env-secret)；任何回覆、錯誤與稽核都不含值
+- **機密檔案：`env_secret_files.*`**：規則同 [`uran env secret-file`](../cli/agents.md#uran-env-secret-file)；任何回覆、錯誤與稽核都不含內容，只有 key 的名稱
 - **MCP Server：`mcp.*`**：規則同 [`uran env mcp`](../cli/agents.md#uran-env-mcp)；OAuth 登入只能在終端機
 - **SSH 登入：`ssh.*`**：規則同 [`uran ssh`](../cli/ssh.md)
     - `ssh.scan`：主機以 `ssh-keyscan` 連線，每次最多 15 秒；名稱只解析一次，解析到的位址有一個是 loopback、metadata 或 uran 網段就不連線
@@ -278,7 +284,7 @@
 | 啟動容器或讀 GitLab 的讀取：`audit.summary`、`audit.records`、`learn.review`、`claude.market_browse`、`tasks.drafts`、`chats.diff` | 30 | |
 | 寫入 | 60 | |
 | 抓取 SSH 主機的指紋：`ssh.scan` | 10 | |
-| Secret 寫入，含私有 registry 的新增、`env_secrets.set` 與貼上 SSH 私鑰 | 5 | |
+| Secret 寫入，含私有 registry 的新增、`env_secrets.set`、`env_secret_files.set` 與貼上 SSH 私鑰 | 5 | |
 | 開始對話、送出下一句、立即送出 | 20 | |
 | 附加檔案 (`chats.upload`，每段一次) | 900 | |
 | GitLab 頁的讀取：`gitlab.list`、`gitlab.item`、`gitlab.milestones`、`gitlab.mine`、`gitlab.watch_list` | 120 | |

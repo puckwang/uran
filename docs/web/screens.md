@@ -20,7 +20,7 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
 | GitLab | `#/gitlab[?kind=&state=&project=&q=&item=]` | 讀寫 MR、Issue 與留言，指派給 Agent，見 [GitLab 頁](gitlab.md) |
 | 核准 | `#/approvals[?status=&kind=&agent=&q=]` | 處理 agent 的核准請求 |
 | 環境 | `#/environments` | 環境清單、listen 的 port、轉送 (設定 → 管理環境) |
-| 環境頁 | `#/environments/<名稱>` | 一個環境的網域、套件、容器、Agent 的 Secret、MCP Server、SSH 登入、環境元件、Claude 設定 |
+| 環境頁 | `#/environments/<名稱>` | 一個環境的網域、套件、容器、Agent 的 Secret 與機密檔案、MCP Server、SSH 登入、環境元件、Claude 設定 |
 | | `#/environments/_new` | 新增環境 |
 | 稽核紀錄 | `#/audit/<分頁>[?q=<關鍵字>]` | 主機稽核、Prospero 紀錄、log |
 | 設定 | `#/settings/<分頁>` | 設定鍵、權限、白名單、Secret、Claude 設定、維護 |
@@ -337,9 +337,13 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 新增含子網域或 `*` 的項目，或由「只用自己的」改成也用全域白名單時，儲存前先確認。
 - 繼承全域時清單停用，不檢查，不合格的清單不送出。生命週期為「一直執行」時閒置分鐘數停用、不檢查。
 - 改名：規則同 [`uran env rename`](../cli/agents.md#uran-env)。`default` 不能改名，暫時轉送與對話跟著改名。
-- 刪除：輸入 Environment 名稱確認，永久與暫時轉送、`~/.uran/environments/<名稱>/` 與 Agent 的 Secret 一併移除。規則同 [`uran env remove`](../cli/agents.md#uran-env)：`default`、有 Agent 使用、被誘餌鎖住的不能刪除。
+- 刪除：輸入 Environment 名稱確認，永久與暫時轉送、`~/.uran/environments/<名稱>/` 、Agent 的 Secret 與機密檔案一併移除。規則同 [`uran env remove`](../cli/agents.md#uran-env)：`default`、有 Agent 使用、被誘餌鎖住的不能刪除。
 - Agent 的 Secret：建立後才有，修改立即儲存，下一個 session 或回合生效。表格列出名稱、說明，可修改、移除；值存入後不顯示。
   - 新增與修改的對話框直接寫出 Agent 讀得到值。修改時值留空表示不換；名稱不能改。
+- 機密檔案：在同一個區塊，修改立即生效。表格列出路徑、大小、說明，可修改、移除；內容存入後不顯示。
+  - 選了檔案後列出其中的 key，勾選的會遮蔽；太短的不能勾。`.env` 的檔名自動改成 `app.env`。
+  - 修改時不選檔案表示不換；換檔案後，同名的 key 沿用原本的勾選。
+  - 設定跟著別台時，只能放內容。
   - 名稱或值看起來是 GitLab、GitHub 的 token 時，提醒 Agent 可以不經過 uran 直接呼叫 API。
   - 主機上讀不到值時標示，這個環境的回合不會開始，直到重新輸入或移除。
 - [MCP Server](../mcp-servers.md)：建立後才有，新增與移除立即儲存。表格列出名稱、網址、登入方式與可用的 Agent (連到 Agent 頁的 Tool)。

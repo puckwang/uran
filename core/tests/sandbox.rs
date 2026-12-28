@@ -1230,6 +1230,8 @@ fn check_mount_policy(mounts: &[&str], rw_allowed: &[String]) {
             "audit-claude",
             "secrets",
         ] {
+            // 給 agent 的機密檔案掛在 /secrets，不是 uran 的秘密目錄
+            let m = m.replace("SECRET_FILES:-/nonexistent}/0:/secrets:ro", "");
             assert!(!m.starts_with(bad) && !m.contains(bad), "forbidden mount: {m}");
         }
     }
@@ -1330,7 +1332,18 @@ fn agent_mounts_are_read_only_except_workspace_and_home() {
             assert!(!block.iter().any(|l| l.contains("URAN_UPLOADS")), "{name}");
         }
     }
-    // workspace 禁讀的憑證檔在 /handoff、/uploads 一樣禁讀
+    // 給 agent 的機密檔案：同樣的規則
+    let files: Vec<&&str> = mounts
+        .iter()
+        .filter(|m| m.contains("ecret") || m.contains("SECRET"))
+        .collect();
+    assert_eq!(files, [&"${URAN_SECRET_FILES:-/nonexistent}/0:/secrets:ro"]);
+    for (name, block) in &svc {
+        if name != "agent" {
+            assert!(!block.iter().any(|l| l.contains("URAN_SECRET_FILES")), "{name}");
+        }
+    }
+    // workspace 禁讀的憑證檔在 /handoff、/uploads、/secrets 一樣禁讀
     let settings: serde_json::Value = serde_json::from_str(&read("config/managed-settings.json")).unwrap();
     let deny: Vec<&str> = settings["permissions"]["deny"]
         .as_array()
@@ -1341,11 +1354,12 @@ fn agent_mounts_are_read_only_except_workspace_and_home() {
     let under: Vec<&&str> = deny.iter().filter(|r| r.starts_with("Read(//workspace/")).collect();
     assert!(!under.is_empty());
     for r in under {
-        for area in ["//handoff/", "//uploads/"] {
+        for area in ["//handoff/", "//uploads/", "//secrets/"] {
             let twin = r.replace("//workspace/", area);
             assert!(deny.contains(&twin.as_str()), "{twin}");
         }
     }
+    assert!(deny.contains(&"Read(//secrets/.mask.json)"));
 }
 
 /// 編輯容器 (`uran agent --edit-claude`)：與 agent 相同的隔離；可寫的只有 staging 複本、空的 workspace、
@@ -1483,7 +1497,8 @@ fn package_proxy_is_https_only() {
         }
     }
     assert!(!portia.iter().any(|l| l.to_ascii_lowercase().contains("registry_")));
-    assert!(!compose.contains("/secrets"));
+    let files = "${URAN_SECRET_FILES:-/nonexistent}/0:/secrets:ro";
+    assert!(!compose.replace(files, "").contains("/secrets"));
     assert!(!compose.contains("ca.key"));
     assert!(!compose.contains("${URAN_HOME:") && !compose.contains("${URAN_HOME}"));
     let toml = read("config/portia.toml");
@@ -2546,7 +2561,7 @@ fn managed_status_line_and_hooks_are_fixed_scripts() {
                 "sh /opt/uran/hooks/report",
                 "sh /opt/uran/hooks/inbox",
                 "python3 -I /opt/uran/hooks/package-denied.py",
-                "[ -z \"$URAN_SECRETS$ANTHROPIC_API_KEY$CLAUDE_CODE_OAUTH_TOKEN$GITHUB_TOKEN\" ] || /usr/bin/python3 -I /opt/uran/hooks/mask-secrets.py"
+                "[ -z \"$URAN_SECRETS$ANTHROPIC_API_KEY$CLAUDE_CODE_OAUTH_TOKEN$GITHUB_TOKEN\" ] && [ ! -s /secrets/.mask.json ] || /usr/bin/python3 -I /opt/uran/hooks/mask-secrets.py"
             ]
         );
         assert_eq!(v["hooks"][event][1]["matcher"], "Bash");
@@ -2667,6 +2682,88 @@ fn lessons_hook_prints_only_the_agents_own_file() {
         assert_eq!(run(Some(bad)), "", "{bad:?}");
     }
     assert_eq!(run(None), "");
+}
+
+/// 機密檔案的值由 `/secrets/.mask.json` 讀：hook 與 mask-shell 都換掉；檔案壞掉時指令照常執行。需要 python3
+#[test]
+fn values_in_secret_files_are_masked() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    if linux_only("values_in_secret_files_are_masked") {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let index = tmp.path().join(".mask.json");
+    for f in ["mask-secrets.py", "mask-shell"] {
+        let text = read(&format!("config/hooks/{f}"));
+        assert!(text.contains("/secrets/.mask.json"), "{f}");
+        let p = tmp.path().join(f);
+        std::fs::write(&p, text.replace("/secrets/.mask.json", index.to_str().unwrap())).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let command = |program: &str| {
+        let mut c = Command::new(program);
+        for n in [
+            "URAN_SECRETS",
+            "ANTHROPIC_API_KEY",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "GITHUB_TOKEN",
+            "CLAUDE_PROJECT_DIR",
+        ] {
+            c.env_remove(n);
+        }
+        c
+    };
+    let shell = |script: &str| {
+        let out = command("sh")
+            .arg(tmp.path().join("mask-shell"))
+            .arg(script)
+            .output()
+            .unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap())
+    };
+    let print = "printf 'pw=%s\\n' 'hunter2 \"horse\"'; exit 3";
+    let plain = (Some(3), "pw=hunter2 \"horse\"\n".to_string());
+    assert_eq!(shell(print), plain, "no files");
+    for bad in ["{", "[]", "{\"values\": [1]}", "{\"values\": 3}"] {
+        std::fs::write(&index, bad).unwrap();
+        assert_eq!(shell(print), plain, "{bad}");
+    }
+    std::fs::write(
+        &index,
+        r#"{"values": [["app.env:DB_PASSWORD", "hunter2 \"horse\""], ["a:B", "short"], ["a:C", "密碼1234"]]}"#,
+    )
+    .unwrap();
+    assert_eq!(shell(print), (Some(3), "pw=[secret:app.env:DB_PASSWORD]\n".to_string()));
+    assert_eq!(shell("echo short").1, "short\n");
+    // 長度以 byte 計，與 core 相同
+    assert_eq!(shell("echo 密碼1234").1, "[secret:a:C]\n");
+    // 直接印出這份清單也遮得到 (JSON 的跳脫)
+    let list = shell(&format!("cat {}", index.display())).1;
+    assert!(!list.contains("hunter2"), "{list}");
+
+    let mut c = command("python3")
+        .arg("-I")
+        .arg(tmp.path().join("mask-secrets.py"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let event = serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "Read",
+        "tool_response": {"content": "DB_PASSWORD=hunter2 \"horse\""}});
+    c.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
+    let out: serde_json::Value = serde_json::from_slice(&c.wait_with_output().unwrap().stdout).unwrap();
+    let out = &out["hookSpecificOutput"];
+    assert_eq!(
+        out["updatedToolOutput"]["content"],
+        "DB_PASSWORD=[secret:app.env:DB_PASSWORD]"
+    );
+    assert!(
+        out["additionalContext"]
+            .as_str()
+            .unwrap()
+            .contains("/secrets/app.env:DB_PASSWORD")
+    );
 }
 
 /// mask-secrets hook：tool 結果中的 secret 換成名稱，形狀與其他內容不變。變形 (base64 的各種位置與折行、hex、URL、JSON 跳脫、

@@ -483,6 +483,9 @@ pub enum Op {
     SshRemove(crate::ssh::SshRemove),
     EnvSecretsSet(crate::env_secrets::EnvSecretSet),
     EnvSecretsUnset(crate::env_secrets::EnvSecretUnset),
+    EnvSecretFilesSet(crate::env_secret_files::SecretFileSet),
+    EnvSecretFilesUnset(crate::env_secret_files::SecretFileUnset),
+    EnvSecretFilesInspect(crate::env_secret_files::SecretFileInspect),
     McpAdd(crate::mcp_servers::McpAdd),
     McpRemove(crate::mcp_servers::McpRemove),
     EnvClaudeSet(EnvClaudeSet),
@@ -705,6 +708,9 @@ impl Op {
             Op::SshRemove(_) => "ssh.remove",
             Op::EnvSecretsSet(_) => "env_secrets.set",
             Op::EnvSecretsUnset(_) => "env_secrets.unset",
+            Op::EnvSecretFilesSet(_) => "env_secret_files.set",
+            Op::EnvSecretFilesUnset(_) => "env_secret_files.unset",
+            Op::EnvSecretFilesInspect(_) => "env_secret_files.inspect",
             Op::McpAdd(_) => "mcp.add",
             Op::McpRemove(_) => "mcp.remove",
             Op::EnvClaudeSet(_) => "environments.claude_set",
@@ -829,9 +835,10 @@ impl Op {
             | Op::SystemApply(_)
             | Op::SystemRestart(_)
             | Op::SystemUpdateClaude(_) => false,
-            Op::UpstreamsAdd(_) | Op::EnvSecretsUnset(_) => true,
+            Op::UpstreamsAdd(_) | Op::EnvSecretsUnset(_) | Op::EnvSecretFilesUnset(_) => true,
             // 已列出的可以換值；新的名稱是設定
             Op::EnvSecretsSet(s) => s.create,
+            Op::EnvSecretFilesSet(s) => s.create || s.data.is_none(),
             Op::ForwardStart(f) => f.permanent,
             // 沒有 Environment 的是資料庫：`db.forward` 是各台自己的
             Op::ForwardDb(_) => false,
@@ -959,6 +966,9 @@ impl Op {
             | Op::LobbyAct(_) => FromHost::Allowed,
             Op::EnvSecretsSet(_)
             | Op::EnvSecretsUnset(_)
+            | Op::EnvSecretFilesSet(_)
+            | Op::EnvSecretFilesUnset(_)
+            | Op::EnvSecretFilesInspect(_)
             | Op::SecretsSet(_)
             | Op::SshAdd(_)
             | Op::SshEdit(_)
@@ -1120,6 +1130,8 @@ impl Op {
                 | Op::SshRemove(_)
                 | Op::EnvSecretsSet(_)
                 | Op::EnvSecretsUnset(_)
+                | Op::EnvSecretFilesSet(_)
+                | Op::EnvSecretFilesUnset(_)
                 | Op::McpAdd(_)
                 | Op::McpRemove(_)
                 | Op::ConfirmationsAct(_)
@@ -1243,6 +1255,9 @@ impl Op {
             Op::SshRemove(a) => serde_json::to_value(a),
             Op::EnvSecretsSet(a) => serde_json::to_value(a),
             Op::EnvSecretsUnset(a) => serde_json::to_value(a),
+            Op::EnvSecretFilesSet(a) => serde_json::to_value(a),
+            Op::EnvSecretFilesUnset(a) => serde_json::to_value(a),
+            Op::EnvSecretFilesInspect(a) => serde_json::to_value(a),
             Op::McpAdd(a) => serde_json::to_value(a),
             Op::McpRemove(a) => serde_json::to_value(a),
             Op::EnvClaudeSet(a) => serde_json::to_value(a),
@@ -1477,6 +1492,9 @@ impl Request {
             "ssh.remove" => Op::SshRemove(args(raw.args).map_err(|e| (Some(id), e))?),
             "env_secrets.set" => Op::EnvSecretsSet(args(raw.args).map_err(|e| (Some(id), e))?),
             "env_secrets.unset" => Op::EnvSecretsUnset(args(raw.args).map_err(|e| (Some(id), e))?),
+            "env_secret_files.set" => Op::EnvSecretFilesSet(args(raw.args).map_err(|e| (Some(id), e))?),
+            "env_secret_files.unset" => Op::EnvSecretFilesUnset(args(raw.args).map_err(|e| (Some(id), e))?),
+            "env_secret_files.inspect" => Op::EnvSecretFilesInspect(args(raw.args).map_err(|e| (Some(id), e))?),
             "mcp.add" => Op::McpAdd(args(raw.args).map_err(|e| (Some(id), e))?),
             "mcp.remove" => Op::McpRemove(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.claude_set" => Op::EnvClaudeSet(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1752,6 +1770,7 @@ pub struct FollowMissing {
 #[serde(rename_all = "snake_case")]
 pub enum MissingKind {
     EnvSecret,
+    EnvSecretFile,
     Registry,
     Ssh,
 }
@@ -2564,6 +2583,11 @@ mod tests {
         let secret = |create: bool| {
             format!(r#"{{"environment":"dev","name":"TOKEN","about":"x","value":"v-1234567","create":{create}}}"#)
         };
+        let file = |data: &str, create: bool| {
+            format!(
+                r#"{{"environment":"dev","name":"app.env","about":"","data":{data},"mask":[],"plain":[],"create":{create}}}"#
+            )
+        };
         for (op, args) in [
             (
                 "network.allow",
@@ -2581,6 +2605,9 @@ mod tests {
             ("forward.stop", r#"{"environment":"dev","port":3000,"permanent":true}"#),
             ("env_secrets.unset", r#"{"environment":"dev","name":"TOKEN"}"#),
             ("env_secrets.set", &secret(true)),
+            ("env_secret_files.unset", r#"{"environment":"dev","name":"app.env"}"#),
+            ("env_secret_files.set", &file("\"QQ==\"", true)),
+            ("env_secret_files.set", &file("null", false)),
         ] {
             assert!(of(op, args), "{op}");
         }
@@ -2594,6 +2621,11 @@ mod tests {
             ("forward.db", r#"{"port":15432,"minutes":1,"permanent":true}"#),
             ("forward.stop", r#"{"port":15432,"permanent":true}"#),
             ("env_secrets.set", &secret(false)),
+            ("env_secret_files.set", &file("\"QQ==\"", false)),
+            (
+                "env_secret_files.inspect",
+                r#"{"environment":"dev","name":null,"data":"QQ=="}"#,
+            ),
             ("ssh.remove", r#"{"name":"dev"}"#),
             ("system.apply", "{}"),
             ("follow.drop", r#"{"kind":"domain","value":"example.com"}"#),

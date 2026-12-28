@@ -32,6 +32,7 @@ pub mod registry;
 pub mod repo_state;
 pub mod sanitize;
 pub mod sca;
+mod secret_files;
 pub mod secrets;
 pub mod skill;
 pub mod ssh;

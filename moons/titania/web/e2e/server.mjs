@@ -111,6 +111,7 @@ function initialEnvironments() {
     crates_io: false,
     ssh: [],
     secrets: [],
+    secret_files: [],
     mcp: [],
     container: "running",
     forwards: [],
@@ -488,6 +489,9 @@ const state = {
     ...Array.from({ length: 8 }, (_, i) => ({ ecosystem: "pypi", name: `pylib${i + 1}` })),
     ...Array.from({ length: 6 }, (_, i) => ({ ecosystem: "nuget", name: `Contoso.Lib${i + 1}` })),
   ],
+  /** 機密檔案的內容 (`<環境>/<檔名>` → base64) */
+  fileData: new Map(),
+  fileChoices: new Map(),
   secrets: [
     { name: "anthropic-api-key", set: false, updated: null },
     { name: "claude-oauth-token", set: true, updated: iso(-60 * 24 * 3) },
@@ -1839,7 +1843,7 @@ async function handleApi(req, res, url) {
     if (b.create && prev) return send(res, 409, { error: "name: already exists" });
     const memory = b.memory ?? prev?.memory ?? "";
     if ("forwards" in b) return send(res, 400, { error: "unknown field forwards" });
-    const next = { name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, settings: prev?.settings ?? "{}\n", claude_edit: prev?.claude_edit ?? null, container: prev?.container ?? "stopped", forwards: prev?.forwards ?? [], components: prev?.components ?? [], components_job: prev?.components_job ?? null, crates_io: prev?.crates_io ?? false, ssh: prev?.ssh ?? [], secrets: prev?.secrets ?? [], mcp: prev?.mcp ?? [] };
+    const next = { name, domains_mode, domains, packages_mode, npm, nuget, pypi, package_requests, lifecycle, idle_minutes, memory, settings: prev?.settings ?? "{}\n", claude_edit: prev?.claude_edit ?? null, container: prev?.container ?? "stopped", forwards: prev?.forwards ?? [], components: prev?.components ?? [], components_job: prev?.components_job ?? null, crates_io: prev?.crates_io ?? false, ssh: prev?.ssh ?? [], secrets: prev?.secrets ?? [], secret_files: prev?.secret_files ?? [], mcp: prev?.mcp ?? [] };
     if (prev) Object.assign(prev, next);
     else state.environments.push(next);
     return send(res, 200, {});
@@ -1964,6 +1968,42 @@ async function handleApi(req, res, url) {
     const e = state.environments.find((x) => x.name === b.environment);
     if (!e.secrets.some((s) => s.name === b.name)) return send(res, 409, { error: `no secret ${b.name} in ${e.name}` });
     e.secrets = e.secrets.filter((s) => s.name !== b.name);
+    return send(res, 200, {});
+  }
+  // 規則由 core 判斷：這裡只認 `KEY=value`，key 有 PASSWORD、TOKEN、KEY 的預設遮蔽
+  const fileKeys = (data, mask = [], plain = []) => {
+    const text = Buffer.from(data, "base64").toString();
+    const keys = [...text.matchAll(/^(\w+)=(.*)$/gm)].map(([, key, value]) => {
+      const secret = /PASSWORD|TOKEN|KEY/.test(key);
+      const short = secret && value.length < 8;
+      return { key, default: secret && !short, masked: !short && (mask.includes(key) || (secret && !plain.includes(key))), short };
+    });
+    return { keys, always: /PRIVATE KEY/.test(text) ? 1 : 0, binary: text.includes("\0"), ssh_key: /OPENSSH PRIVATE KEY/.test(text), connector: /glpat-/.test(text) };
+  };
+  if (path === "/api/environments/secret-files/inspect" && method === "POST") {
+    const b = await readBody(req);
+    if (Object.keys(b).sort().join() !== "data,environment,name") return send(res, 400, { error: "unknown field" });
+    const at = `${b.environment}/${b.name}`;
+    const chosen = state.fileChoices.get(at);
+    return send(res, 200, fileKeys(b.data ?? state.fileData.get(at), chosen?.mask, chosen?.plain));
+  }
+  if (path === "/api/environments/secret-files/set" && method === "POST") {
+    const b = await readBody(req);
+    if (Object.keys(b).sort().join() !== "about,create,data,environment,mask,name,plain") return send(res, 400, { error: "unknown field" });
+    const e = state.environments.find((x) => x.name === b.environment);
+    const old = e.secret_files.find((f) => f.name === b.name);
+    if (b.create ? old : !old) return send(res, 409, { error: b.create ? `${b.name} already exists in ${e.name}; replace it instead` : `no secret file ${b.name} in ${e.name}` });
+    const data = b.data ?? state.fileData.get(`${e.name}/${b.name}`);
+    state.fileData.set(`${e.name}/${b.name}`, data);
+    state.fileChoices.set(`${e.name}/${b.name}`, { mask: b.mask, plain: b.plain });
+    e.secret_files = [...e.secret_files.filter((f) => f !== old), { name: b.name, about: b.about, bytes: Buffer.from(data, "base64").length, ready: true }].sort((x, y) => (x.name < y.name ? -1 : 1));
+    return send(res, 200, {});
+  }
+  if (path === "/api/environments/secret-files/unset" && method === "POST") {
+    const b = await readBody(req);
+    const e = state.environments.find((x) => x.name === b.environment);
+    if (!e.secret_files.some((f) => f.name === b.name)) return send(res, 409, { error: `no secret file ${b.name} in ${e.name}` });
+    e.secret_files = e.secret_files.filter((f) => f.name !== b.name);
     return send(res, 200, {});
   }
   if (path === "/api/environments/mcp/add" && method === "POST") {

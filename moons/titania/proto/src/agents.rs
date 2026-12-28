@@ -1732,6 +1732,8 @@ pub struct EnvironmentView {
     pub ssh: Vec<crate::ssh::SshKeyView>,
     /// 給 agent 的 secret，不含值 (以 `env_secrets.set`、`env_secrets.unset` 或 `uran env secret` 變更)
     pub secrets: Vec<crate::env_secrets::EnvSecretView>,
+    /// 給 agent 的機密檔案，不含內容 (以 `env_secret_files.*` 或 `uran env secret-file` 變更)
+    pub secret_files: Vec<crate::env_secret_files::SecretFileView>,
     /// 可接的 MCP Server (以 `mcp.add`、`mcp.remove` 或 `uran env mcp` 變更)
     pub mcp: Vec<crate::mcp_servers::McpServerView>,
     /// Environment 的 settings.json (與全域合併後成為容器內的 `~/.claude/settings.json`)

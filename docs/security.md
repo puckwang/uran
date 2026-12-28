@@ -76,7 +76,7 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
     - 隔開的方式：秘密、設定、狀態不掛給 agent
         - 可寫掛給 agent 的只有 `agent/home`、`agent/claude`
         - 「讓 Agent 修改」生效中另加 `build/claude/<Environment>/edit/` 的複本
-        - 唯讀掛給 agent 的只有 `claude/`、`agents/`、`environments/<自己的 Environment>/CLAUDE.md`、`mirrors/`、`mirrors-github/`、`handoff/`、`uploads/<自己的 Environment>/`
+        - 唯讀掛給 agent 的只有 `claude/`、`agents/`、`environments/<自己的 Environment>/CLAUDE.md`、`mirrors/`、`mirrors-github/`、`handoff/`、`uploads/<自己的 Environment>/`、`secret-files/<自己的 Environment>/`
         - 以及 `build/` 內 uran 產生的設定
         - `agents/` 含所有 Agent 的 Tool 權限
         - 建立後以 mountinfo 驗證，見[掛載](configuration.md#掛載)
@@ -253,6 +253,13 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
     - WebUI 只能寫入，沒有讀出值的 op
     - 納入 uran 的秘密比對：對話、log 與 tool 紀錄存檔前遮蔽，push、留言依 [`gitlab.push_secrets`](gitlab/configuration.md) 等規則擋下或等你核准
     - tool 結果與 Bash 輸出中的值在交給模型前換成 `[secret:<名稱>]`，見[秘密的比對](#秘密的比對)與[已知風險](#已知風險)的「給 agent 的 secret 可能外流」
+- **給 agent 的機密檔案**：`uran env secret-file` 加入的檔案唯讀掛進那個 Environment 的 agent 容器，agent 讀得到整份內容，私鑰也一樣
+    - 存在 `~/.uran/secret-files/<Environment 的編號>/`，權限 0600；其他 Environment 與其他容器沒有這個掛載
+    - 不受信任的任務也讀得到
+    - 檔名只收英數字、`.`、`_`、`-`，不以 `.` 開頭；讀寫都不跟隨 symlink，不在設定裡的檔案會刪除
+    - WebUI 只能寫入，只看得到 key 的名稱與大小
+    - 檔案中的值與上面的 secret 一樣遮蔽、比對，哪些值見[秘密的比對](#秘密的比對)
+    - 憑證類的檔名與 `/uploads` 相同，不能以 Read 開啟；程式仍讀得到
 - **私有套件 registry**：憑證 `registry-<名稱>` 只交給 portia
     - core 寫到 `build/config/registry/`，唯讀掛進 portia 容器
     - 不在環境變數、`portia.toml`、image、稽核、log
@@ -279,6 +286,12 @@ uran 在三個地方找已設定的秘密。都只防不小心印出或貼出，
     - `xxd`、`od`、`hexdump` 的版面，base32，兩層 base64
     - token 的大小寫轉換、反轉與 ROT13
 - 少於 8 個字元的秘密不比對
+- **機密檔案**：以檔案中的值比對，每個 Environment 最多 200 個、合計 16 KiB，所有 Environment 合計最多 800 個
+    - 換掉與移除的值照樣比對，合計超過 800 個時由最舊的開始不比對 (tool 結果只比對目前的檔案)
+    - `.env`、INI、YAML 逐行讀 `key = value`、`key: value`，JSON 逐項讀；註解掉的也算
+    - 預設比對名稱含 password、secret、token、key 等字的、像亂數的，以及含密碼的網址與連線字串 (密碼本身另外比對一次)。可以逐個 key 改
+    - 私鑰的每一行、沒有 key 的 token 一定比對；公開的憑證不比對
+    - 不是文字的檔案不遮蔽，只在 push、留言與交接時比對其中最長的一行。整份內容幾乎沒有可見字元時不比對
 
 ## 已知風險
 
@@ -330,6 +343,11 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 同一個 Environment 的 agent 都能使用；移除後，已啟動的程式仍保有值
     - 用權限最小、可以撤銷的 token，懷疑外流時到發行的網站撤銷
     - 給 GitLab、GitHub 的 token 時，agent 可以直接呼叫 API，不經 uran 的核准與秘密掃描；`uran env secret set` 與 WebUI 會警告
+- **機密檔案可能外流**：與「給 agent 的 secret 可能外流」相同，另外有：
+    - YAML 的多行值、XML 等看不出 key 的格式只認得像 token 的值；其他的不遮蔽
+    - 程式把值拆開、改寫或轉檔後就比對不到
+    - 不勾選遮蔽的值不遮蔽，也不擋 push
+    - 程式只讀固定路徑時，agent 在 repo 放指向 `/secrets/<檔名>` 的連結。連結若被 commit，只含路徑，不含內容
 - **外部的 MCP Server**：勾選後，agent 把工作內容送到 Server，Server 回傳的內容可能誘導 agent
     - tool 的呼叫不經過 uran 的核准，由 permission mode 與 Tool 權限決定；讀寫的範圍由 token 或 OAuth 授權決定，用權限最小的
     - 勾選不是安全邊界：Server 的網域對整個 Environment 開放
@@ -547,10 +565,10 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **pip、npm 裝不到套件的說明**：managed 的 PostToolUse、PostToolUseFailure hook (`hooks/package-denied.py`) 從 Bash 的輸出取出 pip 找不到的套件名稱，向 Portia 查 pip 剛問過的同一個索引，把拒絕的原因與 `request_package` 的用法附給 agent
     - npm 沒有經過 Portia 就被拒絕 (專案的 `.npmrc` 或 lock 檔指到沒有設定的 registry) 時，說明要由你以 `uran package upstream add` 加入；只附上主機名稱
     - 不改變指令與白名單。名稱要符合固定格式才查，Portia 的原因也只接受固定格式的代碼；不經 proxy、不跟隨 redirect，一次最多 3 個
-- **tool 結果中的 secret**：[給 agent 的 secret](#憑證) 與容器內的登入 token 換成 `[secret:<名稱>]`，再交給模型。比對的寫法見[秘密的比對](#秘密的比對)，擋不住的情況見「給 agent 的 secret 可能外流」
+- **tool 結果中的 secret**：[給 agent 的 secret、機密檔案](#憑證)中的值與容器內的登入 token 換成 `[secret:<名稱>]` (機密檔案為 `[secret:<檔名>:<key>]`)，再交給模型。比對的寫法見[秘密的比對](#秘密的比對)，擋不住的情況見「給 agent 的 secret 可能外流」
     - **Bash 的輸出**：Claude Code 以 `hooks/mask-shell` 執行指令 (managed-settings 的 `CLAUDE_CODE_SHELL_PREFIX`)，輸出先換掉才交給 Claude Code。失敗與留在背景的指令也一樣，結束碼、stdout 與 stderr 的順序不變
     - **其他 tool**：managed 的 PostToolUse hook (`hooks/mask-secrets.py`)，含 MCP 與太長而存成檔案的結果
-    - 沒有 secret 也沒有登入 token 時不經過這兩層
+    - 沒有 secret、機密檔案與登入 token 時不經過這兩層
 - **Bash 規則的指令解析**：Claude Code 以字串比對 `Bash(...)` 規則，managed 的 PreToolUse hook (`hooks/bash-rules.py`) 另把指令拆開再比對同一份 deny、ask 規則
     - 依 bash 的語法拆開 `;`、`&&`、`|`、換行、`$(...)`、反引號、`<(...)`，去掉引號、路徑與包裝指令 (`sh -c`、`env`、`timeout`、`xargs`、`eval`、`script`、`taskset`、`uran-bg start`、`find` 的每個 `-exec` 等)；子指令前的全域選項 (`git -C`、`npm --silent`、`cargo +stable` 等) 去掉後再比對一次；`git push`、`reset`、`clean` 的選項換成固定寫法 (合併的短選項、縮寫、順序) 再比對一次；npm 子指令的縮寫與別名 (`publis`、`add-user`、`set`) 還原後再比對一次
     - `curl -sd`、`--upload-f`、`pip install -iURL` 等合併、縮寫的選項，與 `git remote -v add`、`npm config -g set` 等第二層子指令前的選項也換成規則的寫法；`git -c` 改變 push 的目標或內容 (`remote.*.push`、`mirror`、`pushurl`、`url.*.insteadOf` 等) 時換成 `git push` 參數的寫法 (`insteadOf` 後的 `submodule foreach` 內完整看得懂、只有 `git fetch` 這類不會 push 的指令時不算；看不懂、內外層有會執行其他程式的選項，或指令中另有 `PATH=` 等變數設定、`export`、`sudo` 時拒絕)；`python -m pip`、`python -m twine`、`uv run`、`uvx`、`corepack`、`yarn npm` 視為它們執行的指令

@@ -447,6 +447,8 @@ pub fn prepare(ctx: &Context) -> Result<PathBuf> {
     home::ensure_private_dir(&super::handoff::dir(&ctx.home))?;
     // 使用者上傳的檔案 (agent 唯讀掛載)
     super::uploads::ensure_dirs(&ctx.home, &ctx.cfg)?;
+    // 給 agent 的機密檔案 (同上)
+    super::env_secret_files::ensure_dirs(&ctx.home, &ctx.cfg)?;
     // 使用者層級的 Claude 設定 (唯讀掛載的來源)：第一次建立預設值；格式錯誤時拒絕啟動
     crate::claude::ensure(&ctx.home)?;
     // Agent 的 Tool 權限與 Environment 的 CLAUDE.md (唯讀掛載的來源)：不存在時建立預設值

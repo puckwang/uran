@@ -533,6 +533,14 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^(\S+) already exists in (\S+); replace its value instead$/, (m) => `已有 ${m[1]}：請改用「修改」`],
   [/^no secret (\S+) in (\S+)$/, (m) => `${m[1]} 已經移除`],
   [/^at most ([0-9]+) secrets$/, (m) => `每個環境最多 ${m[1]} 個 Secret`],
+  // 給 Agent 的機密檔案 (env_secret_files.rs)
+  [/^(\S+) already exists in (\S+); replace it instead$/, (m) => `已有 ${m[1]}：請改用「修改」`],
+  [/^no secret file (\S+) in (\S+)$/, (m) => `${m[1]} 已經移除`],
+  [/^the file must have 1 byte to 64 KiB$/, () => "檔案不能是空的，最大 64 KiB"],
+  [/^the secret files of (\S+) have too many values to mask \(at most ([0-9]+), 16 KiB together\)/, (m) => `${m[1]} 的檔案要遮蔽的值太多 (最多 ${m[2]} 個，合計 16 KiB)：少勾幾個，或換小一點的檔案`],
+  [/^the secret files of all environments have too many values to compare in pushes \(at most ([0-9]+)\)/, (m) => `所有環境的檔案要遮蔽的值合計太多 (最多 ${m[1]} 個)：少勾幾個，或換小一點的檔案`],
+  [/another file differs only in case/, () => "已有只差大小寫的檔名"],
+  [/at most ([0-9]+) secret files$/, (m) => `每個環境最多 ${m[1]} 個檔案`],
   [/^the dependency check is off \(sca\.enabled\)$/, () => "設定關閉了套件檢查"],
   [/^the dependency check service \(cressida\) is not running or timed out$/, () => "套件檢查的服務沒有執行，或查太久"],
   // MCP Server (env_mcp.rs)

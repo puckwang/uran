@@ -421,6 +421,7 @@ stateDiagram-v2
 | 移除 Agent 的檢討 | `agents.lesson_remove` |
 | 新增、修改、改名、刪除 Environment | `environments.save`、`environments.rename`、`environments.delete` |
 | 新增、換值、改說明、移除給 agent 的 secret | `env_secrets.set`、`env_secrets.unset` |
+| 新增、更換、改說明與遮蔽、移除給 agent 的機密檔案 | `env_secret_files.set`、`env_secret_files.unset` |
 | 新增、移除 MCP Server | `mcp.add`、`mcp.remove` |
 | 抓取 SSH 主機的指紋；加入、修改、移除 SSH 登入 | `ssh.scan`；`ssh.add`、`ssh.edit`、`ssh.remove` |
 | 寫入使用者層級的 `CLAUDE.md`、`settings.json` | `claude.set` |

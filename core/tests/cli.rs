@@ -718,6 +718,71 @@ fn env_secrets_are_set_from_stdin_and_never_shown() {
     );
 }
 
+/// `uran env secret-file`：內容不出現在輸出、設定與稽核；不能用的名稱、來源與 key 都不留下檔案
+#[test]
+fn env_secret_files_are_copied_and_never_shown() {
+    let e = env();
+    let source = e.home.join("source.env");
+    std::fs::write(
+        &source,
+        "DB_PASSWORD=hunter2-0123456789\nMODE=production\nPIN_KEY=1234\n",
+    )
+    .unwrap();
+    let source = source.to_str().unwrap().to_string();
+    let file = |args: &[&str]| {
+        let args: Vec<&str> = ["env", "secret-file"].iter().chain(args).copied().collect();
+        let out = run(&e, &e.home, &args, None);
+        assert!(!format!("{}{}", stdout(&out), stderr(&out)).contains("0123456789"));
+        out
+    };
+    let out = file(&["set", "default", "app.env", &source, "--about", "for the API"]);
+    assert_eq!(
+        stdout(&out),
+        "masked: DB_PASSWORD\nnot masked: MODE\ntoo short to mask: PIN_KEY\nsaved; agents in default can read /secrets/app.env now\n",
+        "{}",
+        stderr(&out)
+    );
+    let saved = e.uran.join("secret-files/0/app.env");
+    assert!(std::fs::read_to_string(&saved).unwrap().contains("hunter2-0123456789"));
+    // 省略來源檔時只改遮蔽的選擇，說明不變
+    let out = file(&["set", "default", "app.env", "--mask", "MODE", "--plain", "DB_PASSWORD"]);
+    assert!(
+        stdout(&out).starts_with("masked: MODE\nnot masked: DB_PASSWORD\n"),
+        "{}",
+        stderr(&out)
+    );
+    let list = stdout(&file(&["list", "default"]));
+    assert!(list.contains("app.env") && list.contains("for the API"), "{list}");
+    let big = e.home.join("big");
+    std::fs::write(&big, "x".repeat(65 * 1024)).unwrap();
+    let big = big.to_str().unwrap().to_string();
+    for args in [
+        &["set", "default", "../../secrets/github", &source][..],
+        &["set", "default", ".mask.json", &source],
+        &["set", "default", "App.env", &source],
+        &["set", "missing", "a.env", &source],
+        &["set", "../x", "a.env", &source],
+        &["set", "default", "a.env", &big],
+        &["set", "default", "a.env", "/missing"],
+        &["set", "default", "a.env"],
+        &["set", "default", "app.env", "--mask", "NOT_THERE"],
+        &["unset", "default", "missing"],
+    ] {
+        assert_eq!(file(args).status.code(), Some(2), "{args:?}");
+    }
+    assert!(!e.uran.join("secrets/github").exists());
+    assert!(file(&["unset", "default", "app.env"]).status.success());
+    assert!(!saved.exists());
+    assert_eq!(std::fs::read_dir(e.uran.join("secret-files/0")).unwrap().count(), 0);
+    let toml = std::fs::read_to_string(e.uran.join("settings.toml")).unwrap();
+    let log = audit_text(&e);
+    assert!(!toml.contains("0123456789") && !toml.contains("app.env"), "{toml}");
+    assert!(
+        !log.contains("0123456789") && log.contains("environments.default.secret_files"),
+        "{log}"
+    );
+}
+
 /// `uran claude add`、`remove`：與 WebUI 相同的稽核 (含本機路徑的來源)；別的程序持有全域鎖時等它放開才寫入
 #[test]
 fn claude_changes_are_audited_and_wait_for_the_lock() {

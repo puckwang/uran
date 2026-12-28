@@ -968,6 +968,7 @@ fn apply(ctx: &Context, key: &str, hash: &str) -> Applying {
             if !cfg.environments.contains_key(n) && n != agents::DEFAULT_ENV {
                 envs::check_no_stale_lock(home, n).map_err(safe)?;
                 super::uploads::clear(home, e.slot).map_err(safe)?;
+                super::env_secret_files::clear(home, e.slot).map_err(safe)?;
             }
         }
         // 憑證只給它原本的網址：移除、換網址或換信任的 CA 的都刪掉，之後同名的也拿不到
@@ -994,6 +995,7 @@ fn apply(ctx: &Context, key: &str, hash: &str) -> Applying {
                 }
             }
         }
+        super::env_secret_files::sync(home, &cfg).map_err(web::internal)?;
     }
 
     // 送來過、現在沒有的：刪掉；還在用的下次再試
@@ -1268,6 +1270,15 @@ fn missing(home: &Home, cfg: &Config, m: &Manifest) -> Vec<FollowMissing> {
             });
         }
     }
+    for (env, e) in &cfg.environments {
+        for name in super::env_secret_files::missing(home, e) {
+            out.push(FollowMissing {
+                kind: MissingKind::EnvSecretFile,
+                environment: Some(env.clone()),
+                name,
+            });
+        }
+    }
     let item = |kind, name: String| FollowMissing {
         kind,
         environment: None,
@@ -1397,7 +1408,7 @@ pub fn guard(home: &Home, op: &Op) -> std::result::Result<(), String> {
 pub fn guard_cli(ctx: &Context, cmd: &crate::cli::Command) -> Result<()> {
     use crate::cli::{
         ClaudeCmd, Command, ConfigCmd, DbCmd, EnvClaudeCmd, EnvCmd, EnvComponentsCmd, EnvMcpCmd, EnvSecretCmd,
-        NetworkCmd, PackageCmd, PermissionCmd, UpstreamCmd,
+        EnvSecretFileCmd, NetworkCmd, PackageCmd, PermissionCmd, UpstreamCmd,
     };
     let Some(why) = refusal(&ctx.cfg) else { return Ok(()) };
     let extra = |kind: ExtraKind, v: &str| {
@@ -1444,10 +1455,27 @@ pub fn guard_cli(ctx: &Context, cmd: &crate::cli::Command) -> Result<()> {
         Command::Env {
             cmd: EnvCmd::Secret(EnvSecretCmd::Set { env, name, .. }),
         } => !agents::environment(&ctx.cfg.environments, env).is_some_and(|e| e.secrets.contains_key(name)),
+        Command::Env {
+            cmd:
+                EnvCmd::SecretFile(EnvSecretFileCmd::Set {
+                    env,
+                    name,
+                    about,
+                    mask,
+                    plain,
+                    ..
+                }),
+        } => {
+            about.is_some()
+                || !mask.is_empty()
+                || !plain.is_empty()
+                || !agents::environment(&ctx.cfg.environments, env).is_some_and(|e| e.secret_files.contains_key(name))
+        }
         Command::Env { cmd } => !matches!(
             cmd,
             EnvCmd::List
                 | EnvCmd::Secret(EnvSecretCmd::List { .. })
+                | EnvCmd::SecretFile(EnvSecretFileCmd::List { .. })
                 | EnvCmd::Mcp(EnvMcpCmd::List { .. })
                 | EnvCmd::Components {
                     cmd: EnvComponentsCmd::List { .. } | EnvComponentsCmd::Update { .. },

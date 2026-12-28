@@ -1916,6 +1916,16 @@ mod tests {
             leaks(&hunk("+DSN=svc:Pa55word!x@db"), &digests),
             "secret with separators"
         );
+        // 不是文字的檔案：不合法的 byte 換成 U+FFFD 再比對 (core 的 secret_files 以同樣的寫法算指紋)
+        let mut raw = hunk("+").into_bytes();
+        raw.truncate(raw.len() - 1);
+        raw.extend_from_slice(b"\x00\xff\xfekey \x01material 0x\xe9 end\n");
+        let sample = d("\0\u{FFFD}\u{FFFD}key \u{1}material 0x\u{FFFD} end");
+        assert!(git::Scan::found(&{
+            let mut s = LeakScanner::new(vec![sample], false);
+            s.feed(&raw);
+            s
+        }));
         // 內容以 `++` 開頭的新增行 (diff 中為 `+++…`) 仍要檢查
         assert!(leaks(&hunk(&format!("+++ {secret}")), &digests));
         assert!(leaks(&hunk(&format!("+++glpat-{}", "a".repeat(20))), &[]));

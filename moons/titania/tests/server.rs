@@ -1385,8 +1385,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 172 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 172, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 175 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 175, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -2170,6 +2170,7 @@ fn admin_answer() -> Answer {
                 "lifecycle": "idle", "idle_minutes": 30, "memory": "", "effective_domains": 2, "effective_packages": 0,
                 "agents": ["reviewer"], "forwards": [5173], "ssh": [{"name": "prod", "destinations": ["deploy@prod.example.com:22"],
                 "fingerprint": null, "authorized_key": null, "host_fingerprints": []}], "secrets": [{"name": "SENTRY_TOKEN", "about": "", "ready": true}],
+                "secret_files": [{"name": "app.env", "about": "", "bytes": 12, "ready": true}],
                 "mcp": [{"name": "sentry", "url": "https://mcp.example.com/mcp", "secret": "SENTRY_TOKEN", "agents": ["dev"]}],
                 "settings": "{}", "claude_edit": {"phase": "review",
                 "minutes": 30, "until_ms": null, "proposal": {"settings": "{}", "memory": "", "lost": [], "risky": []}},
@@ -5143,6 +5144,110 @@ async fn env_secrets_are_strict_and_never_echoed() {
     );
     let r = send(h.addr, "GET", "/api/environments", &l.get(), "").await;
     assert_eq!((r.status, r.body.contains(VALUE)), (502, false), "{}", r.body);
+}
+
+/// 給 agent 的機密檔案：繞過案例不到 core，錯誤不含內容；沒有登入、沒有 CSRF 時拒絕；core 多給內容時 502
+#[tokio::test]
+async fn env_secret_files_are_strict_and_never_echoed() {
+    const DATA: &str = "c2VjcmV0LTAxMjM0NTY3ODk=";
+    let h = start_with(Arc::new(|req: &Value| match req["op"].as_str()? {
+        "env_secret_files.set" | "env_secret_files.unset" => reply_ok(req, json!({})),
+        "env_secret_files.inspect" => {
+            let mut keys = json!({"keys": [{"key": "A", "default": true, "masked": true, "short": false}],
+                "always": 0, "binary": false, "ssh_key": false, "connector": false});
+            if req["args"]["data"] == "AAAA" {
+                keys["keys"][0]["value"] = json!(DATA);
+            }
+            reply_ok(req, keys)
+        }
+        _ => default_answer()(req),
+    }))
+    .await;
+    let l = login(h.addr).await;
+    let at = |what: &str| format!("/api/environments/secret-files/{what}");
+    let (set, unset, inspect) = (at("set"), at("unset"), at("inspect"));
+    let with = |k: &str, v: Value| {
+        let mut a = json!({"environment": "default", "name": "app.env", "about": "for the API", "data": DATA,
+            "mask": [], "plain": [], "create": true});
+        a[k] = v;
+        a.to_string()
+    };
+    let look = |name: Value, data: Value| json!({"environment": "default", "name": name, "data": data}).to_string();
+    let n = h.core.ops().len();
+    for body in [
+        look(json!("../github"), Value::Null),
+        look(json!(".mask.json"), Value::Null),
+        json!({"data": DATA}).to_string(),
+        json!({"environment": "../default", "name": null, "data": DATA}).to_string(),
+        json!({"environment": "default", "data": DATA}).to_string(),
+    ] {
+        let r = send(h.addr, "POST", &inspect, &l.post(), &body).await;
+        assert_eq!(
+            (r.status, r.body.contains("c2Vjcm")),
+            (400, false),
+            "{body}: {}",
+            r.body
+        );
+    }
+    for body in [
+        with("name", json!("../app.env")),
+        with("name", json!(".mask.json")),
+        with("name", json!("%2e%2e%2fapp.env")),
+        with("name", json!("a\\b")),
+        with("name", json!("ａpp.env")),
+        with("environment", json!("../default")),
+        with("data", json!("secret-0123456789")),
+        with("data", json!([DATA])),
+        with("data", json!("A".repeat(87_388))),
+        with("mask", json!(["a\u{202e}b"])),
+        with("mask", json!("A")),
+        with("about", json!("a\nb")),
+        with("path", json!("/etc/passwd")),
+        format!(
+            r#"{{"environment":"default","name":"a","name":"../b","about":"","data":"{DATA}","mask":[],"plain":[],"create":true}}"#
+        ),
+    ] {
+        let r = send(h.addr, "POST", &set, &l.post(), &body).await;
+        assert_eq!(r.status, 400, "{}", r.body);
+        assert!(
+            !r.body.contains("c2Vjcm") && !r.body.contains("0123456789"),
+            "{}",
+            r.body
+        );
+    }
+    let r = send(h.addr, "POST", &set, &l.post(), &with("name", json!(".env"))).await;
+    assert!(r.body.contains(r#""field":"name""#), "{}", r.body);
+    let gone = r#"{"environment":"default","name":"../github"}"#;
+    assert_eq!(send(h.addr, "POST", &unset, &l.post(), gone).await.status, 400);
+    for (path, body) in [
+        (&set, with("create", json!(true))),
+        (&inspect, look(Value::Null, json!(DATA))),
+    ] {
+        assert_eq!(
+            send(h.addr, "POST", path, &l.get(), &body).await.status,
+            403,
+            "no CSRF token"
+        );
+    }
+    assert_eq!(h.core.ops().len(), n, "nothing reaches the core");
+
+    // 最大的檔案放得下
+    let big = with("data", json!("A".repeat(87_380)));
+    assert_eq!(send(h.addr, "POST", &set, &l.post(), &big).await.status, 200);
+    let gone = r#"{"environment":"default","name":"app.env"}"#;
+    assert_eq!(send(h.addr, "POST", &unset, &l.post(), gone).await.status, 200);
+    assert_eq!(h.core.last()["op"], "env_secret_files.unset");
+    let r = send(
+        h.addr,
+        "POST",
+        &inspect,
+        &l.post(),
+        &look(json!("app.env"), json!(DATA)),
+    )
+    .await;
+    assert_eq!((r.status, r.body.contains(r#""key":"A""#)), (200, true), "{}", r.body);
+    let r = send(h.addr, "POST", &inspect, &l.post(), &look(Value::Null, json!("AAAA"))).await;
+    assert_eq!((r.status, r.body.contains(DATA)), (502, false), "{}", r.body);
 }
 
 /// 私有 registry、repo 登記的刪除、設定遷移：body 的繞過案例 (大小寫、路徑穿越、未知欄位、重複的 key、型別混淆、

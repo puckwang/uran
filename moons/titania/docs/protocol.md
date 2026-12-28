@@ -77,6 +77,9 @@
     - `needs_confirm` 列出這些欄位
 - `POST /api/environments/secrets/set` `{environment, name, about, value, create}`：`{}`；body 上限 12 KiB (`EnvSecretSet`)。名稱不合規時 400 的 `field` 為 `name`；錯誤不含輸入的內容
 - `POST /api/environments/secrets/unset` `{environment, name}`：`{}` (`EnvSecretUnset`)
+- `POST /api/environments/secret-files/set` `{environment, name, about, data, mask, plain, create}`：`{}`；body 上限 192 KiB (`SecretFileSet`)。名稱不合規時 400 的 `field` 為 `name`；錯誤不含輸入的內容
+- `POST /api/environments/secret-files/unset` `{environment, name}`：`{}` (`SecretFileUnset`)
+- `POST /api/environments/secret-files/inspect` `{environment, name, data}` (`name` 為 `null` 表示新增；`data` 為 `null` 時看既有檔案目前的內容)：`{keys: [{key, default, masked, short}], always, binary, ssh_key, connector}` (`FileKeys`)；body 上限同 `set`
 - `POST /api/environments/mcp/add` `{environment, name, url, secret}`：`{}` (`McpAdd`)。名稱或網址不合規時 400 的 `field` 為 `name` 或 `url`
 - `POST /api/environments/mcp/remove` `{environment, name}`：`{}` (`McpRemove`)
 - `POST /api/environments/ssh/scan` `{host}`：`{host_key, fingerprint, gitlab}`；`host` 為小寫的 `host:port` (`SshScan`)
