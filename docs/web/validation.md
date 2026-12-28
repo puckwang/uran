@@ -79,6 +79,11 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
     - 名稱：`[A-Z][A-Z0-9_]{0,63}`，不可為系統、uran 或容器引擎使用的名稱，見 [`uran env secret`](../cli/agents.md#uran-env-secret)
     - 值：8 到 4095 個可見的 ASCII 字元，一行，不含空白；或 `null`
     - 說明：0 到 200 個字元，一行，頭尾沒有空白，無看不見的字元
+- **機密檔案**
+    - 檔名：`[A-Za-z0-9][A-Za-z0-9._-]{0,63}`
+    - 內容：標準的 base64，解碼後 1 byte 到 64 KiB；或 `null`
+    - `mask`、`plain`：各最多 200 個 key，每個 1 到 128 個字元，無看不見的字元；同一個 key 不可兩邊都有
+    - 說明：同上
 - **MCP Server**
     - 名稱：同 Environment 的名稱規則，不可為 `uran`、`workspace`、`computer-use`、`ide`，不以 `uran-`、`claude-` 開頭
     - 網址：`https://` 開頭，最多 1024 個可見的 ASCII 字元，不含 `$`、`#`、`\`、引號、`{}` 等；主機為小寫的公開網域，不可帶帳號，不可為 IP 位址或內網名稱，可帶 port

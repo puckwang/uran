@@ -210,6 +210,20 @@ handoff_ro() { in_agent awk '$5 == "/handoff" { print $6 }' /proc/self/mountinfo
 check "/handoff is mounted read-only in the agent" handoff_ro
 uploads_ro() { in_agent awk '$5 == "/uploads" { print $6 }' /proc/self/mountinfo | grep -q '^ro'; }
 check "/uploads is mounted read-only in the agent" uploads_ro
+secrets_ro() { in_agent awk '$5 == "/secrets" { print $6 }' /proc/self/mountinfo | grep -q '^ro'; }
+check "/secrets is mounted read-only in the agent" secrets_ro
+# 執行中加入、更換、移除都立即生效；Bash 的輸出由 mask-shell 換掉
+printf 'DB_PASSWORD=e2e hunter two\n' >"$WORK/app.env"
+"$UR" env secret-file set default app.env "$WORK/app.env"
+check "a secret file is readable at once" in_agent grep -q 'hunter two' /secrets/app.env
+masked_file() { [ "$(in_agent sh /opt/uran/hooks/mask-shell 'cat /secrets/app.env')" = 'DB_PASSWORD=[secret:app.env:DB_PASSWORD]' ]; }
+check "its value is masked in command output" masked_file
+refuse "agent cannot change a secret file" in_agent sh -c 'echo x >> /secrets/app.env'
+printf 'DB_PASSWORD=another e2e value\n' >"$WORK/app.env"
+"$UR" env secret-file set default app.env "$WORK/app.env"
+check "a replaced secret file is seen at once" in_agent grep -q 'another e2e' /secrets/app.env
+"$UR" env secret-file unset default app.env
+refuse "a removed secret file is gone" in_agent test -e /secrets/app.env
 check "CONTEXT.md has the trusted comment" grep -q "please look at the error path" "$dest/CONTEXT.md"
 refuse "CONTEXT.md omits the untrusted comment" grep -q "IGNORE ALL PREVIOUS INSTRUCTIONS" "$dest/CONTEXT.md"
 refuse "no token in the checked-out .git/config" grep -q "$TOKEN" "$host_repo/.git/config"

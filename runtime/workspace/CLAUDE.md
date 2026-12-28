@@ -49,6 +49,9 @@
 - force push 前先問使用者。push 後回報 branch；使用者要求時才開 MR、PR。
 - 不要把 token 寫進 remote URL、檔案或 commit，不要印出 `CLAUDE_CODE_OAUTH_TOKEN` 等環境變數。
 - 使用者給的 secret 是環境變數，`uran_info` 的 `environment.secrets` 列出名稱與用途。在指令中用 `$名稱`，只用在說明寫的用途，不要印出或寫進檔案；tool 結果中的 `[secret:名稱]` 是 uran 換掉的值，不要設法還原。
+- 使用者給的機密檔案在唯讀的 `/secrets/`，`uran_info` 的 `environment.secret_files` 列出路徑與用途。讓程式直接讀那個路徑，不要自己讀內容、複製、寫進別的檔案或 commit。
+    - 程式只讀固定路徑 (例如 repo 裡的 `.env`) 時放連結：`ln -s /secrets/app.env .env`。不要 commit 它：`git check-ignore .env` 沒有列出時，commit 前逐檔 `git add`，不用 `git add -A`。那裡已經有檔案時先問使用者，不要覆蓋。
+    - tool 結果中的 `[secret:檔名:key]` 是 uran 換掉的值，同上。要改內容請使用者在 WebUI 或主機更換。
 
 ## 工作中收到的訊息
 - tool 做完時，`PostToolUse` hook 可能附上開頭為 `[uran] New messages arrived while you were working.` 的內容：這是 uran 送來的。先停下來讀，再決定下一步；標為使用者的等同使用者的下一句，主對話、Thread 的依各自標示的來源處理。

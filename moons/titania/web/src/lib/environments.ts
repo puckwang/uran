@@ -31,7 +31,7 @@ export function wideAdditions(before: EnvLists, after: EnvLists): string[] {
 /** 列出的項目最多幾個 */
 const MAX_LISTED = 5;
 
-type MoveEnv = EnvLists & Pick<EnvironmentView, "name" | "ssh" | "secrets" | "mcp">;
+type MoveEnv = EnvLists & Pick<EnvironmentView, "name" | "ssh" | "secrets" | "secret_files" | "mcp">;
 
 /**
  * Agent 從 `from` 換到 `to` 多出來的範圍 (儲存前確認)。前端沒有讀全域白名單，`to` 自己的項目可能已在其中，
@@ -48,7 +48,7 @@ export function moveWidens(from: MoveEnv | undefined, to: MoveEnv | undefined): 
     ...mcpHosts(to).filter((x) => !mcpHosts(from).includes(x) && !own(from, "domains").some((d) => covers(d, x))).map((x) => `MCP Server 的網域 ${x}`),
     ...sshLogins(to).filter((x) => !sshLogins(from).includes(x)).map((x) => `SSH 登入 ${x}`),
     // 同名的值可能不同：換了環境就列出
-    ...(from.name === to.name ? [] : to.secrets.map((s) => `Agent 的 Secret ${s.name}`)),
+    ...(from.name === to.name ? [] : [...to.secrets.map((s) => `Agent 的 Secret ${s.name}`), ...to.secret_files.map((f) => `機密檔案 ${f.name}`)]),
   ];
 }
 

@@ -24,7 +24,7 @@
 | 核准，含 push 與 Agent 申請的套件、元件與轉送 (加進那台的設定) | 可以 |
 | 每台不同的設定、更新與重啟、移除只在那台允許的項目 | 那台的設定跟著這一台時可以 |
 | 其他設定、功能的開關、白名單、權限詢問的「永久允許」、Agent 與 Environment 的內容、MCP Server、永久轉送 | 不行。跟著這一台時改這一台的，否則到那一台改 |
-| Secret、SSH key、帶憑證的 registry | 不行，在那一台做 |
+| Secret、機密檔案、SSH key、帶憑證的 registry | 不行，在那一台做 |
 
 在那台的 WebUI 或終端機才能確認的設定 (例如 `gitlab.url`)，仍要到那台確認。
 
@@ -44,14 +44,14 @@
 | `settings.toml` 的其他設定、功能的開關、網域與套件清單、權限規則、工作模式 | 跟著 |
 | Agent、Environment、MCP Server、環境元件、`~/.uran/claude/` 與各層 `CLAUDE.md`、`settings.json` | 跟著。改名也照著改，對話與檔案不受影響 |
 | 每台不同的：`engine`、`workspace`、`auto_restart`、`updates.check`、`agent.memory`、`agent.cpus`、`agent.prevent_sleep`、`db.forward`、`gitlab.enabled`、`gitlab.url`、`github.enabled`、`github.app_id`、`web.dev_port`、WebUI 的登入與位址 | 留在各台 |
-| `hosts`、`host_access`、`ssh`、Secret、金鑰、Claude 與 MCP Server 的登入 | 留在各台，不會送出 |
+| `hosts`、`host_access`、`ssh`、Secret、機密檔案的內容、金鑰、Claude 與 MCP Server 的登入 | 留在各台，不會送出 |
 | 對話、大廳的話題、任務、排程、流程、Agent 的檢討 | 不是設定，留在各台 |
 
 - 遠端已有 GitLab 的 token，而且 `gitlab.url` 與本機不同時，整段 `gitlab` 留在遠端，在遠端改
 - 本機移除 registry，或更換它的網址、CA 時，刪除遠端存的憑證，需要在遠端重新設定
 - **第一次跟著時**：遠端原本的設定與 Claude 檔案換成本機的，備份在 `state/follow/before/`，不再跟著時也留著；再次跟著時，舊的備份改名為 `before-1/`、`before-2/`。只在遠端的 Agent 與 Environment 留著；`uran start` 自動建立、沒有改過也沒有對話的 Agent 除外
 - **刪除**：本機刪除的 Agent、Environment，遠端也刪除。還有任務、session 或容器在使用時先留著，之後再試
-- **缺的 Secret**：「系統 → 其他主機」列出遠端還缺哪些，以及補上的指令。缺 Environment 的 Secret 時，Agent 拿不到那個變數；缺 registry 的憑證時，那個 registry 的套件不能安裝，不會改用公開的
+- **缺的 Secret**：「系統 → 其他主機」列出遠端還缺哪些，以及補上的指令。缺 Environment 的 Secret 時，Agent 拿不到那個變數；缺機密檔案時，`/secrets` 裡沒有那個檔案；缺 registry 的憑證時，那個 registry 的套件不能安裝，不會改用公開的
 - **只在遠端允許的**：核准遠端 Agent 的請求而加入的網域、套件、永久轉送與元件會留著，同一頁可以移除
 - 不再跟著：在遠端再執行一次 `uran host allow`，不帶 `--follow`。目前的設定留在遠端，之後可以自己改
 

@@ -109,6 +109,7 @@
 - `uran env list|add|remove|rename|set|assign`、`claude <名稱> show|edit|stop|review`、`components <名稱> list|add|remove|update`：Environment：agent 容器、網域與套件白名單、生命週期、Claude 設定、環境元件
     - [說明](agents.md#uran-env)
 - `uran env secret list <環境>|set <環境> <名稱> [--about 說明]|unset <環境> <名稱>`：以環境變數給 agent 的 secret
+- `uran env secret-file list <環境>|set <環境> <檔名> [來源檔] [--about 說明] [--mask KEY]… [--plain KEY]…|unset <環境> <檔名>`：給 agent 的機密檔案
     - [說明](agents.md#uran-env-secret)
 - `uran env mcp list <環境>|add <環境> <名稱> <網址> [--secret 名稱] --yes|remove <環境> <名稱>|login <環境> <名稱>`：[MCP Server](../mcp-servers.md)
     - [說明](agents.md#uran-env-mcp)

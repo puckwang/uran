@@ -780,6 +780,27 @@ impl Env {
         *self.replaced.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(new));
     }
 
+    /// 換掉或移除的機密檔案，原本的值照樣比對；一個檔案可以有 200 個值，合計超過 `MAX_ALL_VALUES` 時由最舊的開始不比對，
+    /// 否則會超過 push 的 [`MAX_DIGESTS`]。清空而不刪除，回報命中時的編號才不會變；`unreadable` 的檔案保留
+    pub(super) fn forget_files(&self, found: &[(String, String)], unreadable: &[String]) {
+        let mut new = (*self.applied()).clone();
+        let values = new.secret_names.iter().zip(&mut new.secrets);
+        let values: Vec<_> = values.filter(|(n, s)| is_file_value(n) && !s.is_empty()).collect();
+        let over = values
+            .len()
+            .saturating_sub(uran_web_proto::env_secret_files::MAX_ALL_VALUES);
+        let of = |name: &str, file: &String| {
+            name.strip_prefix(file.as_str())
+                .is_some_and(|r| r.is_empty() || r.starts_with(' '))
+        };
+        values
+            .into_iter()
+            .filter(|(n, s)| !found.iter().any(|(_, v)| v == *s) && !unreadable.iter().any(|f| of(n, f)))
+            .take(over)
+            .for_each(|(_, s)| s.clear());
+        *self.replaced.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(new));
+    }
+
     /// 換上新的設定與秘密，之後的請求 (含執行中的回合) 都用它；原本的秘密仍列在比對清單的後面
     pub(super) fn replace(&self, mut new: Replaced) {
         let old = self.applied();
@@ -7649,11 +7670,13 @@ fn env_secret_files(cfg: &crate::config::Config) -> impl Iterator<Item = String>
         .flat_map(|(env, e)| e.secrets.keys().map(move |n| secrets::env_file(env, n)))
 }
 
-/// 給 agent 的 secret 與連到遠端 uran 的私鑰的 (名稱, 值)：執行中加入遮蔽與比對用 ([`super::reload::serve`])；讀不到的略過 (用到它的回合不會開始)
+/// 給 agent 的 secret、機密檔案中的值與連到遠端 uran 的私鑰的 (名稱, 值)：執行中加入遮蔽與比對用
+/// ([`super::reload::serve`])；讀不到的略過 (用到它的回合不會開始)
 pub(super) fn env_secret_values(home: &crate::home::Home, cfg: &crate::config::Config) -> Vec<(String, String)> {
     env_secret_files(cfg)
         .chain(host_secret_files(cfg))
         .filter_map(|n| secrets::get(home, &n).ok().flatten().map(|v| (n, v)))
+        .chain(super::env_secret_files::known(home, cfg).0)
         .collect()
 }
 
@@ -7694,7 +7717,15 @@ fn named_secrets(home: &crate::home::Home, cfg: &crate::config::Config) -> Named
             Err(e) => unreadable.push((name, e)),
         }
     }
+    let (values, files) = super::env_secret_files::known(home, cfg);
+    found.extend(values);
+    unreadable.extend(files);
     (found, unreadable)
+}
+
+/// [`super::env_secret_files::known`] 的名稱 (`<Environment>/<檔名>…`)，不是秘密的檔名
+fn is_file_value(name: &str) -> bool {
+    name.contains('/')
 }
 
 /// daemon 的秘密清單：讀不到的秘密 (含路徑的細節) 寫進 daemon.log，給 agent 的只有 [`SECRETS_UNREADABLE`]。
@@ -7709,6 +7740,8 @@ pub(super) fn daemon_secrets(
             "uran web passwd".to_string()
         } else if let Some((env, n)) = secrets::env_secret(name) {
             format!("uran env secret set {env} {n}")
+        } else if let Some((env, n)) = name.split_once('/') {
+            format!("uran env secret-file set {env} {n} <file>")
         } else {
             format!("uran secret set {name}")
         };
@@ -8496,8 +8529,8 @@ pub fn cold_stamp_of(home: &crate::home::Home, cfg: &crate::config::Config) -> R
 pub fn config_stamp_of(home: &crate::home::Home, cfg: &crate::config::Config) -> Result<String> {
     let mut buf = stamped_settings(cfg)?;
     let (found, unreadable) = named_secrets(home, cfg);
-    // 給 agent 的 secret 與連到遠端 uran 的私鑰不必套用：用到時才讀，由 daemon 自己加入比對清單
-    let live = |n: &str| secrets::env_secret(n).is_some() || secrets::host_key(n).is_some();
+    // 給 agent 的 secret、機密檔案與連到遠端 uran 的私鑰不必套用：用到時才讀，由 daemon 自己加入比對清單
+    let live = |n: &str| secrets::env_secret(n).is_some() || secrets::host_key(n).is_some() || is_file_value(n);
     for (_, s) in found.iter().filter(|(n, _)| !live(n)) {
         buf.push(0);
         buf.extend_from_slice(crate::assets::sha256_hex(s.as_bytes()).as_bytes());

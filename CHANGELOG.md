@@ -11,6 +11,9 @@
 - **放寬**：主對話代你核准的請求改為立即生效，不再等 30 秒，也不能取消；自動套用，設成 30 秒的也改為 0，其他秒數不變。要保留反悔的時間，在 Agent 頁的「代你核准」把等待時間調回來
 
 ### Added
+- 把機密檔案 (`.env`、憑證、私鑰等) 給 Agent：在環境頁的「機密檔案」或以 [`uran env secret-file`](docs/cli/agents.md#uran-env-secret-file) 加入，Agent 在唯讀的 `/secrets/<檔名>` 讀，立即生效
+    - 檔案中的密碼與 token 在 Agent 看到的結果中換成名稱，也比對 push、留言與交接的檔案；可以逐個 key 選擇
+    - **放寬**：同一個環境的 Agent 讀得到整份內容，處理不受信任的任務時也一樣，見[已知風險](docs/security.md#已知風險)
 - 修改已加入的 SSH 登入：主機、port、帳號、名稱都能改，也能換 key，不必移除後重新加入。在 WebUI 的環境頁按「修改」，或用 [`uran ssh set`](docs/cli/ssh.md)
     - 只換 IP 時 key 不變。主機指紋和原本的相同就直接儲存，不同時才要核對
     - 換 key 時由 uran 產生，或貼上自己的私鑰。貼上的私鑰會經過瀏覽器與 WebUI，存入後不能讀出

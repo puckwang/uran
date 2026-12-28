@@ -53,7 +53,7 @@ describe("環境的 MCP Server", () => {
   });
 
   it("換到有 MCP Server 的環境：多了網域要確認", () => {
-    const env = (name: string, mcp = have, domains: string[] = []) => ({ name, mcp, secrets: [], ssh: [], domains_mode: "append", domains, packages_mode: "inherit", npm: [], nuget: [], pypi: [] });
+    const env = (name: string, mcp = have, domains: string[] = []) => ({ name, mcp, secrets: [], secret_files: [], ssh: [], domains_mode: "append", domains, packages_mode: "inherit", npm: [], nuget: [], pypi: [] });
     expect(moveWidens(env("a", []), env("b"))).toEqual(["MCP Server 的網域 mcp.example.com"]);
     expect(moveWidens(env("a"), env("b"))).toEqual([]);
     expect(moveWidens(env("a", [], [".example.com"]), env("b"))).toEqual([]);

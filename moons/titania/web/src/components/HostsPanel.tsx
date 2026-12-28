@@ -30,6 +30,8 @@ function fillWith(m: NonNullable<FollowView["missing"]>[number]): { what: string
   switch (m.kind) {
     case "env_secret":
       return { what: `${m.environment} 的 Secret ${m.name}`, how: `uran env secret set ${m.environment} ${m.name}` };
+    case "env_secret_file":
+      return { what: `${m.environment} 的檔案 ${m.name}`, how: `uran env secret-file set ${m.environment} ${m.name} <來源檔>` };
     case "registry":
       return { what: `registry 的憑證 ${m.name}`, how: `uran secret set ${m.name}` };
     case "ssh":

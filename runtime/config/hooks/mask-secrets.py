@@ -4,7 +4,8 @@
 - 沒有參數：PostToolUse 的 hook。指令失敗 (PostToolUseFailure) 時 Claude Code 不接受替換，只能提醒 agent 不要引用
 - 有參數 (指令、原本的 LC_CTYPE)：由 `mask-shell` 呼叫，執行這串 shell 指令，輸出換掉後才交給 Claude Code，失敗的指令也遮得到
 
-比對這個 Environment 給 agent 的 secret (`URAN_SECRETS` 列出環境變數的名稱) 與容器內的登入 token：
+比對這個 Environment 給 agent 的 secret (`URAN_SECRETS` 列出環境變數的名稱)、機密檔案中的值 (`/secrets/.mask.json`，由 core 寫入)
+與容器內的登入 token：
 
 - 整串的值：每個符號可以是 URL、JSON、HTML、shell 的寫法
 - 編碼：hex、base64、base32、碼位清單等，忽略中間的空白、換行與標點
@@ -27,6 +28,8 @@ import sys
 import time
 
 TOKENS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "GITHUB_TOKEN")
+# 機密檔案中的值：{"values": [["<檔名>:<key>", "<值>"], …]}
+FILES = "/secrets/.mask.json"
 # 同 core 的 MIN_SECRET_LEN：更短的會誤中一般文字
 MIN_LEN = 8
 # 片段的長度，也是查表的長度
@@ -212,6 +215,13 @@ def secrets():
         value = os.environ.get(name, "")
         if len(value) >= MIN_LEN:
             yield name, value
+    try:
+        with open(FILES, encoding="utf-8") as f:
+            values = [(str(name), str(value)) for name, value in json.load(f)["values"]]
+    # 沒有機密檔案，或內容不對：只遮其他的
+    except (OSError, ValueError, KeyError, TypeError):
+        values = []
+    yield from ((name, value) for name, value in values if len(value.encode()) >= MIN_LEN)
 
 
 def masked(value, finder, names):
@@ -233,18 +243,19 @@ def hook():
     result = masked(event.get("error" if failed else "tool_response"), Finder(secrets()), found)
     if not found:
         return
-    names = ", ".join(f"${n}" for n in found)
+    # 機密檔案的名稱是 `<檔名>:<key>`
+    names = ", ".join(f"/secrets/{n}" if ":" in n else f"${n}" for n in found)
     out = {"hookEventName": event["hook_event_name"]}
     if failed:
         out["additionalContext"] = (
             f"uran: the output above contains the value of {names}. Do not repeat it in replies, files, commits or "
-            f"comments; refer to the variable instead."
+            f"comments; refer to the variable or the file instead."
         )
     else:
         out["updatedToolOutput"] = result
         out["additionalContext"] = (
             f"uran: this result contained the value of {names}; it was replaced with [secret:<name>]. Use the variable "
-            f"in commands. Do not write the [secret:<name>] marks back into files."
+            f"or the file in commands. Do not write the [secret:<name>] marks back into files."
         )
     print(json.dumps({"hookSpecificOutput": out}))
 

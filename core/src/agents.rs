@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use uran_web_proto::env_secret_files::{self, SecretFile};
 use uran_web_proto::mcp_servers::{self, MAX_MCP_SERVERS, McpServer};
 
 use crate::error::{Error, Result};
@@ -206,6 +207,9 @@ pub struct EnvironmentConfig {
     /// 給 agent 的 secret：環境變數的名稱 → 說明。值不在這裡 (`uran env secret`、WebUI)
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub secrets: std::collections::BTreeMap<String, String>,
+    /// 給 agent 的機密檔案：檔名 → 說明與遮蔽的選擇。內容不在這裡 (`uran env secret-file`、WebUI)
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub secret_files: std::collections::BTreeMap<String, SecretFile>,
     /// agent 可接的 MCP Server：名稱 → 網址與登入用的 secret (`uran env mcp`、WebUI)。網址的主機一併開放
     /// ([`EnvironmentConfig::effective_domains`])；各 Agent 能不能用由 `agents.<名稱>.mcp` 決定
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -232,6 +236,7 @@ impl Default for EnvironmentConfig {
             forwards: Vec::new(),
             components: Vec::new(),
             secrets: Default::default(),
+            secret_files: Default::default(),
             mcp: Default::default(),
         }
     }
@@ -284,6 +289,19 @@ impl EnvironmentConfig {
         for (secret, about) in &self.secrets {
             if let Err(why) = check_name(secret).and_then(|()| check_about(about)) {
                 return bad(format!("secrets.{secret:?}: {why}"));
+            }
+        }
+        if self.secret_files.len() > env_secret_files::MAX_FILES {
+            return bad(format!("at most {} secret files", env_secret_files::MAX_FILES));
+        }
+        let mut names = std::collections::HashSet::new();
+        for (file, f) in &self.secret_files {
+            if let Err(why) = env_secret_files::check_name(file).and_then(|()| f.check()) {
+                return bad(format!("secret_files.{file:?}: {why}"));
+            }
+            // macOS 的檔案系統不分大小寫
+            if !names.insert(file.to_ascii_lowercase()) {
+                return bad(format!("secret_files.{file:?}: another file differs only in case"));
             }
         }
         if self.mcp.len() > MAX_MCP_SERVERS {

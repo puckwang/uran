@@ -89,6 +89,9 @@ pub enum Route {
     SshRemove,
     EnvSecretsSet,
     EnvSecretsUnset,
+    EnvSecretFileSet,
+    EnvSecretFileUnset,
+    EnvSecretFileInspect,
     McpAdd,
     McpRemove,
     EnvClaudeSave,
@@ -222,6 +225,8 @@ pub const CSP_BODY: usize = 8 * 1024;
 pub const SECRET_BODY: usize = 8 * 1024;
 /// 給 agent 的 secret：值與說明
 pub const ENV_SECRET_BODY: usize = 12 * 1024;
+/// 給 agent 的機密檔案：64 KiB (base64 約 86 KiB) 與最多 400 個 key
+pub const ENV_SECRET_FILE_BODY: usize = 192 * 1024;
 /// 儲存設定：最多 64 個鍵，清單最多 100 項
 pub const CONFIG_BODY: usize = 64 * 1024;
 /// 學習模式的勾選：最多 500 個套件 (名稱最長 254 bytes)
@@ -259,9 +264,11 @@ impl Route {
             | PermissionsSet | ReposRemove | MirrorsDelete | MigrationsApply | GitLabWatch | GitLabUpdate
             | GitLabSeen | SchedulesSave | SchedulesAct | SshScan | FlowsSave | FlowsRemove | FlowsRestore
             | FlowsStart | FlowsAct | LobbySend | LobbyAct | SshAdd | SshEdit | SshRemove | EnvSecretsSet
-            | EnvSecretsUnset | McpAdd | McpRemove | SystemRestart | EnvComponentsSave | EnvComponentVersions
-            | PackagesInfo | EnvComponentsCheck | ConfirmationsAct | ConfirmationsChange | ChatsResumeNow
-            | ChatsResumeCancel | SystemUpdateClaude => Method::POST,
+            | EnvSecretsUnset | EnvSecretFileSet | EnvSecretFileUnset | EnvSecretFileInspect | McpAdd | McpRemove
+            | SystemRestart | EnvComponentsSave | EnvComponentVersions | PackagesInfo | EnvComponentsCheck
+            | ConfirmationsAct | ConfirmationsChange | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude => {
+                Method::POST
+            }
             _ => Method::GET,
         }
     }
@@ -279,6 +286,7 @@ impl Route {
             Route::SecretsSet => SECRET_BODY,
             // 值 4095 bytes 與說明 200 字元 (跳脫後)
             Route::EnvSecretsSet => ENV_SECRET_BODY,
+            Route::EnvSecretFileSet | Route::EnvSecretFileInspect => ENV_SECRET_FILE_BODY,
             // 貼上的私鑰 5 KiB (換行跳脫後)
             Route::SshEdit => SECRET_BODY,
             Route::ConfigSave | Route::ConfigCheck => CONFIG_BODY,
@@ -336,6 +344,7 @@ impl Route {
                     | EnvComponentVersions
                     | PackagesInfo
                     | EnvComponentsCheck
+                    | EnvSecretFileInspect
                     | ConfigCheck
             )
     }
@@ -464,7 +473,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 155] = [
+pub const FIXED: [(&str, Route); 158] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -509,6 +518,9 @@ pub const FIXED: [(&str, Route); 155] = [
     ("/api/environments/ssh/remove", Route::SshRemove),
     ("/api/environments/secrets/set", Route::EnvSecretsSet),
     ("/api/environments/secrets/unset", Route::EnvSecretsUnset),
+    ("/api/environments/secret-files/set", Route::EnvSecretFileSet),
+    ("/api/environments/secret-files/unset", Route::EnvSecretFileUnset),
+    ("/api/environments/secret-files/inspect", Route::EnvSecretFileInspect),
     ("/api/environments/mcp/add", Route::McpAdd),
     ("/api/environments/mcp/remove", Route::McpRemove),
     ("/api/agents/rename", Route::AgentRename),
@@ -928,6 +940,7 @@ mod tests {
             Route::EnvComponentVersions,
             Route::PackagesInfo,
             Route::EnvComponentsCheck,
+            Route::EnvSecretFileInspect,
             Route::Agents,
             Route::Claude,
         ] {

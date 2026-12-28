@@ -23,6 +23,9 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
     if let EnvCmd::Secret(cmd) = cmd {
         return super::env_secrets::cli(ctx, cmd);
     }
+    if let EnvCmd::SecretFile(cmd) = cmd {
+        return super::env_secret_files::cli(ctx, cmd);
+    }
     // 登入要啟動容器並等使用者：各自取得鎖
     if let EnvCmd::Mcp(cmd) = cmd {
         return super::env_mcp::cli(ctx, cmd);
@@ -50,6 +53,7 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
             check_no_stale_lock(&ctx.home, &name)?;
             let slot = agents::next_slot(&cfg.environments)?;
             super::uploads::clear(&ctx.home, slot)?;
+            super::env_secret_files::clear(&ctx.home, slot)?;
             cfg.environments.insert(
                 name.clone(),
                 EnvironmentConfig {
@@ -118,7 +122,7 @@ pub fn run(ctx: &mut Context, cmd: EnvCmd) -> Result<()> {
             Ok(())
         }
         // 在上面處理 (不持有全域鎖)
-        EnvCmd::Components { .. } | EnvCmd::Secret(_) | EnvCmd::Mcp(_) => Ok(()),
+        EnvCmd::Components { .. } | EnvCmd::Secret(_) | EnvCmd::SecretFile(_) | EnvCmd::Mcp(_) => Ok(()),
         EnvCmd::Claude { name, cmd } => claude_cmd(ctx, &name, cmd),
         EnvCmd::Assign { agent, env, yes } => {
             let agent = super::agent::parse_name(&agent)?.to_string();
@@ -398,7 +402,9 @@ pub fn finish_removal(home: &crate::home::Home, env: &str) {
         }
     } else {
         super::env_secrets::remove_files(home, env);
-        remove_path(&aside)
+        Config::load_readonly(home)
+            .and_then(|cfg| super::env_secret_files::sync(home, &cfg))
+            .and(remove_path(&aside))
     };
     if let Err(e) = done {
         eprintln!("[uran] warning: {}", terminal_safe(&e.0));
@@ -783,7 +789,7 @@ fn joined(errors: Vec<String>) -> Result<()> {
     }
 }
 
-/// Agent 從 `from` 移到 `to`：`to` 的網域、套件或 SSH 目的地比 `from` 多，或有給 agent 的 secret (放寬；
+/// Agent 從 `from` 移到 `to`：`to` 的網域、套件或 SSH 目的地比 `from` 多，或有給 agent 的 secret、機密檔案 (放寬；
 /// 同名的 secret 值可能不同)
 pub fn moving_loosens(cfg: &Config, from: &str, to: &str) -> bool {
     match (
@@ -794,7 +800,7 @@ pub fn moving_loosens(cfg: &Config, from: &str, to: &str) -> bool {
             let have = crate::ssh::logins(cfg, from);
             loosened(cfg, a, b)
                 || crate::ssh::logins(cfg, to).iter().any(|d| !have.contains(d))
-                || (from != to && !b.secrets.is_empty())
+                || (from != to && !(b.secrets.is_empty() && b.secret_files.is_empty()))
         }
         _ => true,
     }

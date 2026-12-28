@@ -498,6 +498,9 @@ pub enum EnvCmd {
     /// 給 agent 的 secret：指令以環境變數使用，下一個回合或 session 生效
     #[command(subcommand)]
     Secret(EnvSecretCmd),
+    /// 給 agent 的機密檔案 (.env、憑證、私鑰等)：agent 在唯讀的 /secrets/<檔名> 讀，立即生效
+    #[command(subcommand)]
+    SecretFile(EnvSecretFileCmd),
     /// agent 可接的 MCP Server (只收 https)，下一個回合或 session 生效；各 Agent 以 `uran agent <名稱> --mcp` 開放
     #[command(subcommand)]
     Mcp(EnvMcpCmd),
@@ -562,6 +565,31 @@ pub enum EnvSecretCmd {
         about: Option<String>,
     },
     /// 移除 (已啟動的程式仍保有值)
+    Unset { env: String, name: String },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum EnvSecretFileCmd {
+    /// 列出檔名、大小與說明 (不顯示內容)
+    List { env: String },
+    /// 新增或更換；省略來源檔時只改說明與遮蔽的選擇
+    Set {
+        env: String,
+        /// 容器內的檔名，例如 app.env
+        name: String,
+        /// 主機上的來源檔，最大 64 KiB
+        file: Option<std::path::PathBuf>,
+        /// 給 agent 看的說明 (用途、要放到哪裡)；省略時不變
+        #[arg(long)]
+        about: Option<String>,
+        /// 另外要遮蔽的 key，可重複
+        #[arg(long, value_name = "KEY")]
+        mask: Vec<String>,
+        /// 不要遮蔽的 key，可重複
+        #[arg(long, value_name = "KEY")]
+        plain: Vec<String>,
+    },
+    /// 移除 (已讀進記憶體的程式仍保有內容)
     Unset { env: String, name: String },
 }
 

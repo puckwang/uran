@@ -498,7 +498,10 @@ mod tests {
 
     /// 服務：收完一段就照樣送回，直到對方關閉
     fn echo() -> u16 {
-        let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        echo_on(TcpListener::bind(("127.0.0.1", 0)).unwrap())
+    }
+
+    fn echo_on(l: TcpListener) -> u16 {
         let port = l.local_addr().unwrap().port();
         std::thread::spawn(move || {
             for s in l.incoming().flatten() {
@@ -638,7 +641,9 @@ mod tests {
     /// 停止轉送：不再接受連線，port 還回去
     #[test]
     fn stopping_closes_the_port() {
-        let port = echo();
+        // 不用系統配發的 port：放開後可能馬上配給同時執行的其他測試
+        let mut free = (21000..31000).filter_map(|p| TcpListener::bind(("127.0.0.1", p)).ok());
+        let port = echo_on(free.next().unwrap());
         let p = pair(vec![port]);
         let local = p.open(port);
         p.ports.sync(&[], &BTreeMap::new(), &[]);

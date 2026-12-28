@@ -6,6 +6,7 @@ case ${CLAUDE_PROJECT_DIR:+hook}$1 in
 hook*eval*) ;;
 hook*) exec /bin/bash -c "$1" ;;
 esac
-[ -n "$URAN_SECRETS$ANTHROPIC_API_KEY$CLAUDE_CODE_OAUTH_TOKEN$GITHUB_TOKEN" ] || exec /bin/bash -c "$1"
+[ -n "$URAN_SECRETS$ANTHROPIC_API_KEY$CLAUDE_CODE_OAUTH_TOKEN$GITHUB_TOKEN" ] || [ -s /secrets/.mask.json ] ||
+    exec /bin/bash -c "$1"
 # 第 2 個參數：LC_CTYPE 原本的值 (python 啟動時可能會設定它)
 exec /usr/bin/python3 -I "${0%/*}/mask-secrets.py" "$1" "$LC_CTYPE"

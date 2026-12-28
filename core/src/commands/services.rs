@@ -826,6 +826,8 @@ const MIRRORS_GITHUB: &str = "/mirrors-github";
 const HANDOFF: &str = super::handoff::MOUNT;
 /// 使用者上傳的檔案 (`~/.uran/uploads/<slot>`)：同上
 const UPLOADS: &str = super::uploads::MOUNT;
+/// 給 agent 的機密檔案 (`~/.uran/secret-files/<slot>`)：同上
+const SECRET_FILES: &str = super::env_secret_files::MOUNT;
 const ENV_COMPONENTS: &str = "/opt/env";
 
 /// 預期的掛載點與讀寫方式 (`runtime/compose.yml` 的 agent、agent-edit)。
@@ -861,6 +863,7 @@ fn expected_mounts(layout: Layout) -> Vec<(String, Want)> {
         out.push((MIRRORS_GITHUB.to_string(), Want::Ro));
         out.push((HANDOFF.to_string(), Want::Ro));
         out.push((UPLOADS.to_string(), Want::Ro));
+        out.push((SECRET_FILES.to_string(), Want::Ro));
         // 環境元件：只有 env-store 寫入
         out.push((ENV_COMPONENTS.to_string(), Want::Ro));
         // Agent 的 Tool 權限、全域的 CLAUDE.md：主機管理、唯讀
@@ -876,7 +879,7 @@ fn expected_mounts(layout: Layout) -> Vec<(String, Want)> {
 
 /// mountinfo (`ID 上層 主:次 root 掛載點 選項 …`) 是否符合預期的掛載配置：
 /// - 每個預期的掛載點恰好一筆、讀寫方式正確，來源檔案沒有被刪除 (`//deleted`)
-/// - `~/.claude` 底下、`/etc/claude-code`、`/mirrors`、`/mirrors-github`、`/handoff`、`/uploads` 與 `/opt/env` (含本身) 沒有其他掛載點 (編輯容器沒有後五個)
+/// - `~/.claude` 底下、`/etc/claude-code`、`/mirrors`、`/mirrors-github`、`/handoff`、`/uploads`、`/secrets` 與 `/opt/env` (含本身) 沒有其他掛載點 (編輯容器沒有後六個)
 /// - 預期掛載點的上層 (`/`、預期的掛載點本身以外) 不是掛載點
 ///
 /// 主機上的掛載點被換成 symlink 時，掛載會落在 symlink 指向的位置 (例如蓋住 managed-settings)：
@@ -926,6 +929,7 @@ pub fn check_mounts(mountinfo: &str, layout: Layout) -> std::result::Result<(), 
             MIRRORS_GITHUB,
             HANDOFF,
             UPLOADS,
+            SECRET_FILES,
             ENV_COMPONENTS,
         ]
         .iter()
@@ -3551,7 +3555,7 @@ pub(super) mod tests {
         let agent = mountinfo(Layout::Agent);
         let edit = mountinfo(Layout::Edit);
         // 交接的檔案、上傳的檔案：同樣的規則
-        for h in ["/handoff", "/uploads"] {
+        for h in ["/handoff", "/uploads", "/secrets"] {
             assert!(!ok(&without(&agent, h), Layout::Agent), "{h} missing");
             let rw = format!("99 1 0:9 /x {h} rw,relatime - virtiofs a rw");
             assert!(!ok(&with(&without(&agent, h), &rw), Layout::Agent), "{h} writable");
@@ -3563,6 +3567,9 @@ pub(super) mod tests {
             "/uploads rw",
             "/uploads/x rw",
             "/uploads/x ro",
+            "/secrets rw",
+            "/secrets/app.env rw",
+            "/secrets/app.env ro",
         ] {
             let line = format!("99 1 0:9 /x {extra} - virtiofs a rw");
             assert!(!ok(&with(&agent, &line), Layout::Agent), "{extra}");

@@ -21,6 +21,7 @@ use crate::secrets;
 
 /// Environment 的 agent 啟動時要帶入的 (名稱, 值)。有一個讀不到就是錯誤：不在少了 token 的情況下開始
 pub fn values(home: &Home, cfg: &Config, env: &str) -> Result<Vec<(String, String)>> {
+    super::env_secret_files::check_ready(home, cfg, env)?;
     let Some(e) = agents::environment(&cfg.environments, env) else {
         return Ok(Vec::new());
     };

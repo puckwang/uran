@@ -29,6 +29,7 @@ pub mod daemon;
 pub(crate) mod decoy;
 pub mod env_components;
 pub mod env_mcp;
+pub mod env_secret_files;
 pub mod env_secrets;
 pub mod envs;
 mod flow_cli;
@@ -337,6 +338,7 @@ pub fn compose_env(home: &Home, cfg: &Config) -> Result<Vec<(String, String)>> {
         ),
         ("URAN_HANDOFF", handoff::dir(home).display().to_string()),
         ("URAN_UPLOADS", uploads::dir(home).display().to_string()),
+        ("URAN_SECRET_FILES", env_secret_files::dir(home).display().to_string()),
         (
             "URAN_AGENT_CLAUDE",
             agent::agent_claude_path(home).display().to_string(),

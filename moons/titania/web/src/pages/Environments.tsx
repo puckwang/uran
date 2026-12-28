@@ -28,6 +28,7 @@ import { discardUnsaved } from "../lib/unsaved";
 import { useAction, useApi, type ApiState } from "../lib/useApi";
 import { EnvClaude } from "./EnvClaude";
 import { EnvMcp } from "./EnvMcp";
+import { EnvSecretFiles } from "./EnvSecretFiles";
 import { EnvSecrets } from "./EnvSecrets";
 import { EnvSsh } from "./EnvSsh";
 import { EnvComponents, componentsSummary } from "./EnvComponents";
@@ -132,7 +133,7 @@ export function buildEnvironment(d: EnvDraft): { env: EnvironmentSave } | { erro
 
 /** 環境改名的說明 */
 const ENV_RENAME_FACTS = [
-  ["跟著改", "使用它的 Agent、轉送、Agent 的 Secret、CLAUDE.md 與 settings.json"],
+  ["跟著改", "使用它的 Agent、轉送、Agent 的 Secret 與檔案、CLAUDE.md 與 settings.json"],
   ["容器", "停止的容器會移除，下次使用時重新建立；/tmp 與背景程序不保留"],
   ["無法改名", "容器在執行、讓 Agent 修改 Claude 設定中，或有待核准的套件請求時"],
 ] as const;
@@ -504,6 +505,7 @@ export function EnvironmentPage({ name, section = "domains" }: { name: string | 
             <div hidden={section !== "secrets"}>
               <KeysScope>
                 <EnvSecrets env={current} onReload={list.reload} />
+                <EnvSecretFiles env={current} onReload={list.reload} />
               </KeysScope>
             </div>
             <div hidden={section !== "mcp"}>
@@ -772,7 +774,7 @@ function EnvironmentForm({ initial, at, isNew, section = "domains", names = [], 
         message={asking ? `刪除環境 ${d.name}？` : null}
         facts={[
           ["移除", "容器與它的設定"],
-          ["永久轉送、Agent 的 Secret", "一併移除"],
+          ["永久轉送、Agent 的 Secret 與檔案", "一併移除"],
         ]}
         title="刪除環境"
         confirmLabel="刪除"

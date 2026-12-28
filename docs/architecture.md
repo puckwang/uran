@@ -101,7 +101,7 @@ flowchart LR
 
 ### 資料
 
-主機上的資料只以掛載交給容器。agent 只能寫 workspace 與自己的 home，設定唯讀，秘密不掛給它。
+主機上的資料只以掛載交給容器。agent 只能寫 workspace 與自己的 home，設定唯讀。uran 的秘密不掛給它，只掛你給那個 Environment 的機密檔案。
 
 ```mermaid
 flowchart LR
@@ -112,6 +112,7 @@ flowchart LR
     MRG[("~/.uran/mirrors-github<br/>GitHub 的 bare mirror")]
     HO[("~/.uran/handoff<br/>Agent 之間交接的檔案")]
     UP[("~/.uran/uploads<br/>使用者附加的檔案")]
+    SF[("~/.uran/secret-files<br/>給 agent 的機密檔案")]
   end
   AG["agent 容器"]
   OB["oberon"]
@@ -127,6 +128,7 @@ flowchart LR
   MRG -. "/mirrors-github 唯讀" .-> AG
   HO -. "/handoff 唯讀" .-> AG
   UP -. "/uploads 唯讀" .-> AG
+  SF -. "/secrets 唯讀" .-> AG
   OB -. "寫入 repo" .-> WS
   OB -. "fetch" .-> MRR
   OBG -. "寫入 repo" .-> WS

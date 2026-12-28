@@ -595,10 +595,11 @@ pub fn render_compose_environments_with(
             } else {
                 String::new()
             };
-            // 一律寫出自己的：少了它，`extends` 會沿用 `default` 的上傳檔案與 MCP Server
+            // 一律寫出自己的：少了它，`extends` 會沿用 `default` 的上傳檔案、機密檔案與 MCP Server
             if !default {
                 volumes.push_str(&format!(
                     "      - ${{URAN_UPLOADS:-/nonexistent}}/{slot}:/uploads:ro\n      \
+                     - ${{URAN_SECRET_FILES:-/nonexistent}}/{slot}:/secrets:ro\n      \
                      - ./{mcp}:/etc/claude-code/managed-mcp.json:ro\n",
                     slot = crate::agents::environment(&cfg.environments, name).map_or(0, |e| e.slot),
                     mcp = environment_mcp(name),
@@ -1732,10 +1733,10 @@ mod tests {
         }
     }
 
-    /// 上傳的檔案：每個 Environment 只看得到自己的目錄 (依編號)，唯讀。「讓 Agent 修改 Claude 設定」期間也要有：
+    /// 上傳的檔案與機密檔案：每個 Environment 只看得到自己的目錄 (依編號)，唯讀。「讓 Agent 修改 Claude 設定」期間也要有：
     /// 少了這個掛載，`extends` 會沿用 `default` 的
     #[test]
-    fn each_environment_mounts_only_its_own_uploads() {
+    fn each_environment_mounts_only_its_own_files() {
         let cfg = with_envs();
         let all = ["default", "web", "api"];
         for bits in 0..1 << all.len() {
@@ -1757,15 +1758,19 @@ mod tests {
                     .lines()
                     .take_while(|l| l.starts_with("    "))
                     .map(str::trim)
-                    .filter(|l| l.contains("/uploads"))
+                    .filter(|l| l.contains("/uploads") || l.contains("secret"))
                     .collect();
                 assert_eq!(
                     body,
-                    [format!("- ${{URAN_UPLOADS:-/nonexistent}}/{slot}:/uploads:ro")],
+                    [
+                        format!("- ${{URAN_UPLOADS:-/nonexistent}}/{slot}:/uploads:ro"),
+                        format!("- ${{URAN_SECRET_FILES:-/nonexistent}}/{slot}:/secrets:ro"),
+                    ],
                     "{name} {editing:?}\n{y}"
                 );
             }
             assert_eq!(y.matches(":/uploads").count(), 2, "{editing:?}\n{y}");
+            assert_eq!(y.matches(":/secrets").count(), 2, "{editing:?}\n{y}");
         }
     }
 
