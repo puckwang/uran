@@ -773,10 +773,12 @@ function useCommands(agent: string, text: string): SlashCommand[] {
 /** 輸入框附加的檔案。`key`：對話 id (新對話為 NEW)；`message`：上傳後回傳要送出的內容，移除上傳中的檔案時中止 (AbortError) */
 function useComposerFiles(key: string, onError: (e: string | null) => void) {
   const host = useHost();
+  const mounted = useMounted();
   const list = useAttachments(key);
   const files: ComposerFiles = {
     list,
-    onAdd: (f) => onError(addAttachments(key, f)),
+    // 讀得慢 (例如網路磁碟) 而已離開這段對話時，仍要說明檔案為什麼不見
+    onAdd: (f) => onError(addAttachments(key, f, (why) => (mounted() ? onError(why) : announce({ error: why })))),
     onRemove: (a) => removeAttachment(key, a.key),
   };
   return {

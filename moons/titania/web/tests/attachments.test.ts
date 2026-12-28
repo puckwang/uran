@@ -41,6 +41,36 @@ it("加入：空的、太大、超過 10 個的不收並說明，其他照常加
   expect(attachments("other")).toEqual([]);
 });
 
+it("讀檔：加入時就讀，之後檔案讀不到也能送；讀不到的移除並說明，已移除的不說", async () => {
+  const gone = (name: string, error: string) => {
+    const f = file(name, 1);
+    f.arrayBuffer = () => Promise.reject(new DOMException("", error));
+    return f;
+  };
+  const live = file("a", 3);
+  const told: string[] = [];
+  const add = (chat: string, files: File[]) => addAttachments(chat, files, (why) => told.push(why));
+  expect(add("c", [live, gone("b", "NotFoundError"), gone("d", "NotReadableError"), file("空", 0)])).toBe("空 是空的檔案或資料夾，沒有加入");
+  // 加入後才被修改、搬走
+  live.arrayBuffer = live.slice = () => {
+    throw new DOMException("", "NotReadableError");
+  };
+  await vi.waitFor(() => expect(told).toHaveLength(1));
+  expect(told[0]).toBe("空 是空的檔案或資料夾；讀不到 b：檔案已搬走、刪除，或是資料夾；讀不到 d：檔案剛被修改、是資料夾，或瀏覽器沒有權限 (NotReadableError)，沒有加入");
+  expect(attachments("c").map((a) => a.name)).toEqual(["a"]);
+  expect(await uploadAll("c", "main", new AbortController().signal)).toEqual(["id-1"]);
+  expect(calls[0]).toMatchObject({ bytes: 3, data: base64(new Uint8Array([0, 1, 2])) });
+
+  // 還沒讀完就送出：不送，也說得出原因
+  add("e", [gone("b", "NotFoundError")]);
+  await expect(uploadAll("e", "main", new AbortController().signal)).rejects.toThrow("讀不到 b：");
+  expect(calls).toHaveLength(1);
+  add("f", [gone("b", "NotFoundError")]);
+  removeAttachment("f", attachments("f")[0]!.key);
+  await new Promise((r) => setTimeout(r));
+  expect(told).toHaveLength(2);
+});
+
 it("上傳：每段 512 KiB，合起來等於原檔；傳過的不重傳，換 Agent 時重傳", async () => {
   const f = file("a.bin", PART * 2 + 5);
   addAttachments("c", [f]);

@@ -1,6 +1,10 @@
 // 對話輸入框 (docs/web/chats.md)：立即送出、附加檔案、`/` 選單
 
 import { expect, test, type Page } from "@playwright/test";
+// @ts-expect-error 沒有 @types/node
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+// @ts-expect-error 沒有 @types/node
+import { tmpdir } from "node:os";
 import { track } from "./settle";
 
 // 沒有 @types/node
@@ -96,6 +100,36 @@ test("附加檔案：選擇、貼上、拖放、移除；送出後看得到，�
   await page.reload();
   await sent.getByRole("button", { name: "顯示畫面.png" }).click();
   await expect(sent.locator("img")).toBeVisible();
+});
+
+test("加入後檔案被修改、刪除仍能送出；拖進來的資料夾說明原因", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/chats/new");
+  const input = page.locator("form.cmp input[type=file]");
+  const list = page.getByRole("list", { name: "要附加的檔案" }).getByRole("listitem");
+  // 不用 outputPath：含測試名稱的中文，沒設 locale 的 Chromium 開不了
+  const tmp: string = mkdtempSync(`${tmpdir()}/uran-e2e-`);
+  const path = `${tmp}/shot.png`;
+  writeFileSync(path, "before");
+  await input.setInputFiles(path);
+  // 有預覽就是讀完了
+  await expect(list.locator("img")).toHaveCount(1);
+  writeFileSync(path, "changed later");
+  rmSync(path);
+
+  const dir = `${tmp}/folder`;
+  mkdirSync(dir);
+  const box = (await page.locator("form.cmp").boundingBox())!;
+  const cdp = await page.context().newCDPSession(page);
+  for (const type of ["dragEnter", "dragOver", "drop"] as const) await cdp.send("Input.dispatchDragEvent", { type, x: box.x + 40, y: box.y + 15, data: { items: [], files: [dir], dragOperationsMask: 1 } });
+  await expect(page.getByRole("alert")).toContainText("讀不到 folder");
+  await expect(list).toHaveCount(1);
+
+  const sent = page.waitForRequest((r) => r.url().endsWith("/api/chats/upload"));
+  await page.getByRole("button", { name: "送出" }).click();
+  expect((await sent).postDataJSON()).toMatchObject({ bytes: 6, data: "YmVmb3Jl" });
+  await expect(page.locator(".ch-bubble").first()).toContainText("shot.png");
+  rmSync(tmp, { recursive: true });
 });
 
 test("不收的檔案說明原因，訊息與檔案留著", async ({ page }) => {
