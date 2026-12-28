@@ -27,7 +27,7 @@ import { FORWARD_MAX, forwardable, forwardPeriod, stopBody } from "../lib/forwar
 import { matchText, useFilteredPage } from "../lib/paging";
 import { type SettingsSection } from "../lib/router";
 import { GITHUB_APP_URL, GITLAB_FINE_GRAINED, gitlabTokenUrl } from "../lib/tokens";
-import { buildChanges, secretValue, changedRows, checkSecret, configClash, draftOf, draftText, FORMS, HELP, MAX_TEXT, pendingTip, PERM_OPTIONS, riskOf, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
+import { buildChanges, secretValue, changedRows, checkSecret, configClash, draftOf, draftText, FORMS, HELP, MAX_TEXT, pendingTip, permOptions, riskOf, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
 import { rebase, type ServerDraft } from "../lib/serverDraft";
 import { useTick } from "../lib/stamp";
 import { useTight } from "../lib/viewport";
@@ -533,8 +533,7 @@ function Control({ row, entry, value, onChange }: { row: Row; entry: ConfigEntry
   const labelId = rowId(row.key);
   const k = row.kind;
   if (k.t === "perm") {
-    const opts = k.allow === null ? PERM_OPTIONS.filter((o) => o.value !== "deny") : PERM_OPTIONS;
-    return <Select label={row.label} value={String(value)} options={opts} disabled={disabled} onChange={onChange} />;
+    return <Select label={row.label} value={String(value)} options={permOptions(k)} disabled={disabled} onChange={onChange} />;
   }
   if (k.t === "bool") return <Switch label={row.label} checked={value === true} disabled={disabled} onChange={onChange} />;
   if (k.t === "choice") {

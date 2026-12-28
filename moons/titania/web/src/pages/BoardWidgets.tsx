@@ -237,7 +237,7 @@ const QUEUE_ROWS = 2;
 function TicketCard({ t, act, now, known, onAgent }: { t: OnHost<Ticket>; act: TicketActions; now: number; known: ReadonlySet<string>; onAgent: (name: string, from?: EventTarget | null) => void }) {
   const href = useHref();
   const cls = t.stuck || (t.active?.state === "failed" && t.approvals.length === 0) ? "bd-tk bad" : t.approvals.length > 0 || t.active?.state === "waiting" ? "bd-tk wait" : t.wait ? "bd-tk queued" : "bd-tk";
-  // 一張卡片只處理最先到期的一筆待核准，其他的到核准頁 (卡片不因多筆而變高)
+  // 一張卡片只處理最先到期的一筆待核准，其他的到待辦頁 (卡片不因多筆而變高)
   const a = earliest(t.approvals);
   const more = t.approvals.length - 1;
   const name = t.agent === null ? "未分派" : workerName(t.agent, t.slot);
@@ -305,7 +305,7 @@ function ApprovalFooter({ a, more, showSummary, act, now }: { a: OnHost<Approval
   return (
     <footer>
       <div className="bd-tk-ap">
-        <a className="bd-tk-n" href="#/approvals" title="到核准頁看完整內容">
+        <a className="bd-tk-n" href="#/approvals" title="到待辦頁看完整內容">
           <Icon name={actionIcon(a.action, a.summary)} size={14} />
           {clean(actionLabel(a.action))}
         </a>

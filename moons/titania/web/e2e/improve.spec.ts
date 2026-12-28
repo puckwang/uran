@@ -71,8 +71,7 @@ test("對話：檢討以核准卡片提出，看得到全文與原因，核准�
   await open(page, `#/chats/${chat}`);
   const bar = page.locator(".ch-appr");
   await expect(bar).toContainText("自我檢討");
-  await bar.getByRole("link", { name: "檢視並核准" }).click();
-  const card = page.locator("#ch-side article, #ch-side .ap-card, #ch-side .ap").filter({ hasText: "以後都照這條檢討做" }).last();
+  const card = bar.getByRole("article").filter({ hasText: "以後都照這條檢討做" }).last();
   await expect(card).toContainText("修改前先重讀檔案，一次改完同一個檔案");
   await expect(card).toContainText("同一個檔案改了 4 次都失敗");
   await expect(card).toContainText("增加到 4321 個字");

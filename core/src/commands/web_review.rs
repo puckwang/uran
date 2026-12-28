@@ -47,7 +47,7 @@ fn args(ext: &External, draft_id: Option<u64>) -> Value {
 
 /// `tasks.drafts`：bot 在這個 MR 上的 draft note (遮蔽秘密；前端以純文字顯示)。
 /// 每則標上建立它的任務與那個任務是否已結束 (前端的「全部送出」預設不送別的或已結束的任務的 draft)；
-/// GitLab 上的清單完整時，追蹤中、這個 MR 上已不存在的 draft 記為 `draft gone` (鈴鐺不再提醒)；
+/// GitLab 上的清單完整時，追蹤中、這個 MR 上已不存在的 draft 記為 `draft gone` (待辦不再提醒)；
 /// 只看向 oberon 取清單前已記錄的 draft (取清單期間新建的不在清單裡，不是不存在)
 pub(super) fn drafts(store: &Store, link: &Oberon, mask: &Masker, id: Id) -> OpResult {
     let ext = mr_of(store, id)?;
@@ -76,7 +76,7 @@ fn list_synced(store: &Store, link: &Oberon, ext: &External) -> Result<DraftList
     Ok(list)
 }
 
-/// 追蹤中的 draft 與 GitLab 對齊 (daemon 定期呼叫)：直接在 GitLab 送出或刪除的，不必打開任務面板，鈴鐺也不再提醒。
+/// 追蹤中的 draft 與 GitLab 對齊 (daemon 定期呼叫)：直接在 GitLab 送出或刪除的，不必打開任務面板，待辦也不再提醒。
 /// 每個有追蹤中 draft 的 MR 查一次；讀不到的 MR 維持原樣 (不當作已不存在)，其他 MR 照常，回傳各個錯誤
 pub(super) fn sync_drafts(store: &Store, cfg: &GitlabConfig, link: &Oberon) -> crate::error::Result<Vec<String>> {
     if !cfg.enabled {
@@ -548,7 +548,7 @@ mod tests {
     }
 
     /// 每則 draft 標上建立它的任務與那個任務是否已結束 (取消、被取代)；不知道來源的不標。
-    /// 清單完整時，追蹤中但這個 MR 上已不存在的 draft 不再追蹤 (鈴鐺消失)；別的 MR 的不受影響
+    /// 清單完整時，追蹤中但這個 MR 上已不存在的 draft 不再追蹤 (待辦消失)；別的 MR 的不受影響
     #[test]
     fn drafts_are_marked_with_their_task() {
         let (_t, c) = ctx();

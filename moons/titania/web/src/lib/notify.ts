@@ -131,10 +131,10 @@ const noticeKey = (n: OnHost<Pick<NoticeView, "id" | "created">>) => `${hostKey(
 /** Agent 改完設定的通知 (「讓 Agent 修改」等你檢視、`tune_self`)：uran 寫的文字，跟著「核准通知」的開關 */
 const SETTINGS_KINDS: ReadonlySet<string> = new Set(["claude_review", "tuned"]);
 
-/** 這則通知由哪個開關決定要不要發；其他種類不發 (只列在鈴鐺與核准頁) */
+/** 這則通知由哪個開關決定要不要發；其他種類不發 (只列在待辦) */
 export const noticeSwitch = (kind: string): NotifyKind | null => (kind === "agent" ? "agent" : SETTINGS_KINDS.has(kind) ? "approvals" : null);
 
-/** `known` 之後新的、會發的通知，舊的在前；`known` 為 null (第一次讀到) 時沒有新的：舊的只列在鈴鐺，不補發 */
+/** `known` 之後新的、會發的通知，舊的在前；`known` 為 null (第一次讀到) 時沒有新的：舊的只列在待辦，不補發 */
 export function freshNotices<T extends AgentNotice>(known: ReadonlySet<string> | null, list: readonly T[]): T[] {
   return known === null ? [] : list.filter((n) => noticeSwitch(n.kind) !== null && !known.has(noticeKey(n))).reverse();
 }
@@ -149,20 +149,20 @@ export function agentNotifyText(n: OnHost<AgentNotice>, showText: boolean): { ti
   return { title: n.chat_title ? `${agent} · ${clean(n.chat_title)}` : agent, body: clean(n.text) };
 }
 
-/** 改完設定的通知的內容。`tuned` 不寫值：模型名稱只限字元與長度，Agent 可以拿來寫字；前後值在核准頁看 */
+/** 改完設定的通知的內容。`tuned` 不寫值：模型名稱只限字元與長度，Agent 可以拿來寫字；前後值在待辦頁看 */
 export const settingsNotifyText = (n: OnHost<Pick<NoticeView, "kind" | "agent" | "text">>): string => (n.host ? `${n.host}：` : "") + clean(n.kind === "tuned" ? `Agent ${n.agent} 改了自己的${tunedSetting(n.text)}` : noticeText(n.text, n.kind));
 
 /** 等你檢視的 Environment (`claude_review` 的通知)；其他為 null */
 const reviewEnv = (n: Pick<NoticeView, "kind" | "text">): string | null => (n.kind === "claude_review" ? (/^the Claude settings of environment ([a-z0-9][a-z0-9-]*) are/.exec(n.text)?.[1] ?? null) : null);
 
-/** 點了開啟的頁面：那段對話、大廳、要檢視的 Environment 或改了設定的 Agent；其他 (終端機的 session) 到核准頁的通知 */
+/** 點了開啟的頁面：那段對話、大廳、要檢視的 Environment 或改了設定的 Agent；其他 (終端機的 session) 到待辦頁的通知 */
 export function noticeTo(n: OnHost<Pick<NoticeView, "kind" | "text" | "agent" | "chat">>, href: (route: Route) => string = localLink): string {
   const env = reviewEnv(n);
   const host = n.host;
   if (env !== null) return href({ page: "environment", name: env, section: "claude", host });
   if (n.kind === "lobby") return href({ page: "lobby", host });
   if (n.kind === "tuned") return href({ page: "agent", name: n.agent, host });
-  return n.chat ? href({ page: "chats", id: n.chat, host }) : "#/approvals";
+  return n.chat ? href({ page: "chats", id: n.chat, host }) : "#/approvals?show=notice";
 }
 
 /** 正在看這則通知的頁面：不必再跳出 */

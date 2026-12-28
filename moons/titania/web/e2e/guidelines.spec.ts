@@ -18,23 +18,6 @@ test.beforeEach(async ({ request }) => {
 
 const background = (l: Locator) => l.evaluate((e) => getComputedStyle(e).backgroundColor);
 
-test("鈴鐺的面板在手機寬度不超出畫面，在頂列下方", async ({ page }) => {
-  await login(page);
-  for (const width of [340, 360, 390, 430, 600, 720, 721, 1280]) {
-    await page.setViewportSize({ width, height: 800 });
-    await page.getByRole("banner").getByRole("button", { name: /^待處理/ }).click();
-    const panel = page.getByRole("region", { name: "待處理" });
-    const box = (await panel.boundingBox())!;
-    expect(box.x, `${width}px 的左邊`).toBeGreaterThanOrEqual(8);
-    expect(box.x + box.width, `${width}px 的右邊`).toBeLessThanOrEqual(width - 8);
-    const bar = (await page.getByRole("banner").boundingBox())!;
-    // 寬螢幕的按鈕比頂列矮，面板貼著按鈕
-    expect(box.y).toBeGreaterThanOrEqual(bar.y + bar.height - 4);
-    await page.keyboard.press("Escape");
-    await expect(panel).toHaveCount(0);
-  }
-});
-
 test("會降低防護的設定：選了才顯示後果，改回來就消失", async ({ page }) => {
   await login(page);
   await page.goto("/#/settings/permissions");

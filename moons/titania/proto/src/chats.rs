@@ -665,6 +665,9 @@ pub struct ChatView {
     /// 這段對話指定的 effort (同上)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// 有還沒回答的選擇題
+    #[serde(default)]
+    pub asked: bool,
     /// 等配額重置後續跑 (`docs/tasks.md`「配額用完後續跑」)；沒有等待時為 None
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_wait: Option<QuotaWaitView>,

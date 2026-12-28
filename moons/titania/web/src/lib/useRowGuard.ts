@@ -1,4 +1,4 @@
-// 就地處理的清單 (核准頁、總覽的核准)：一筆處理完就從清單消失。
+// 就地處理的清單 (待辦頁、總覽的核准)：一筆處理完就從清單消失。
 // 下一筆補到同一個位置時，按鈕暫停一下 (連按兩下不會處理還沒看過的那一筆)；焦點所在的項目消失時移到下一筆，不掉回頁首。
 
 import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent } from "react";

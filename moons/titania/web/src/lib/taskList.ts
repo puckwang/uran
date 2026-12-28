@@ -222,6 +222,15 @@ const EVENT_TEXT: readonly (readonly [string, string])[] = [
   ["notified", "已更新 GitLab 狀態"],
   ["notify failed", "更新 GitLab 狀態失敗"],
   ["notify gave up", "放棄更新 GitLab 狀態"],
+  ["comment saved for review", "留言等你審核"],
+  ["request_changes saved for review", "要求修改等你審核"],
+  ["reviewed saved for review", "審查的總結等你審核"],
+  ["labels saved for review", "Label 等你審核"],
+  ["reviewers saved for review", "Reviewer 等你審核"],
+  ["review sends", "你採用"],
+  ["review drops", "你略過"],
+  ["review sent", "已送到 GitLab"],
+  ["review failed", "沒有送到 GitLab"],
   ["review", "Review"],
   ["auto-approved review", "自動核准 Review"],
   ["auto-approved push ci", "自動核准改 CI 的 push"],
@@ -247,6 +256,9 @@ const EVENT_TEXT: readonly (readonly [string, string])[] = [
   ["fetch_discussion", "讀取討論"],
 ];
 
+/** 長的先比對：`comment saved for review` 不當成 `comment` */
+const EVENT_BY_LENGTH = [...EVENT_TEXT].sort((a, b) => b[0].length - a[0].length);
+
 /** 固定的狀態、動作名稱 (上面這些事件的對象) → 中文 */
 const EVENT_ARG: Record<string, Record<string, string>> = {
   state: { queued: "佇列中", working: "處理中", reviewing: "審查中", "awaiting-approval": "等待核准", "needs-human": "需要人處理", done: "完成", failed: "失敗", cancelled: "已取消", declined: "已拒絕", expired: "核准逾期" },
@@ -259,7 +271,7 @@ export const isInternalEvent = (event: string): boolean => event.startsWith("bra
 
 /** 事件的文字：動作換成中文，對象照原文；不認得的整句照原文 */
 export function eventText(event: string): string {
-  for (const [key, text] of EVENT_TEXT) {
+  for (const [key, text] of EVENT_BY_LENGTH) {
     if (!event.startsWith(key)) continue;
     const rest = event.slice(key.length);
     const args = Object.hasOwn(ARG_OF, key) ? EVENT_ARG[ARG_OF[key]!]! : null;

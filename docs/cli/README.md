@@ -153,7 +153,7 @@
     - [說明](policy.md#私有套件-registry)
 - `uran schedule list|add <agent> <名稱> <cron> <內容>|pause|resume|run|remove <id>`：[定期排程](../web/schedules.md)
 - `uran flow list|show <流程>|run <流程> <任務>|stop <執行的 id>`：[流程](tasks.md#流程)
-- `uran confirmations list|agree <id>…|change <id> <內容>|later <id>…`：Agent 先做、等你追認的[待確認](../web/confirmations.md)
+- `uran confirmations list|agree <id>…|change <id> <內容>|later <id>…`：Agent 先做、等你追認的[追認](../web/confirmations.md)
     - [說明](tasks.md#uran-confirmations)
 - `uran improve list [--days <天>]|export [--days <天>] [--lesson <編號>]`：[自我改善](../improve.md)的狀況、檢討與匯出
     - [說明](tasks.md#uran-improve)
@@ -206,7 +206,7 @@
     - 之後因設定改變而重建 image 時沿用這個版本，直到 `uran start --rebuild` 或 `agent.npm_min_age_days` 改變
 - **可用的版本**：npm 的 `latest`；發佈未滿 [`agent.npm_min_age_days`](../configuration.md#agent-容器) 天時，是夠久的最新一版
 - **每日檢查**：core daemon 執行時每 24 小時查一次，失敗後 6 小時再試，可用 [`updates.check`](../configuration.md#updates) 關閉
-    - 有新版時 `uran start`、`uran agent` 在 stderr 提醒，WebUI 列在鈴鐺與版本頁
+    - 有新版時 `uran start`、`uran agent` 在 stderr 提醒，WebUI 列在待辦與版本頁
     - 只通知，不自動更新
 - **uran 的新版**：以 Homebrew 安裝時，第一次查到後 24 小時才通知，因為 formula 比 Release 晚更新
 

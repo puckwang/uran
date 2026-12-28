@@ -23,6 +23,7 @@ mod claude_edit;
 mod claude_market;
 mod claude_url;
 mod clock;
+mod comment_reviews;
 mod confirm;
 mod confirmations;
 pub mod daemon;

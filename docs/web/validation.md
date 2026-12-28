@@ -60,7 +60,8 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
     - 讓 Agent 修改：1 到 480
 - **流程**：步驟、連線與結果的數量、長度與連法，見[流程的內容](flows.md#流程的內容)與[限制](flows.md#限制)
 - **排程**：名稱同任務標題；內容 1 到 8 KiB；cron 為 5 欄，見[排程](schedules.md#時間)
-- **待確認**：見[待確認的 API](confirmations.md#前端-api)；送出的文字 1 到 2000 bytes，id 不重複
+- **追認**：見[追認的 API](confirmations.md#前端-api)；送出的文字 1 到 2000 bytes，id 不重複
+- **送出前的審核**：見[審核的 API](reviews.md#前端-api)；留下的項目以順序指定，遞增、不重複
 - **移除檢討**：Agent 名稱與正整數的 id
 - **對話附加的檔案**：
     - 檔名：1 到 200 bytes，NFC，無 `/`、`\` 與看不見的字元，前後無空白，不是 `.`、`..`

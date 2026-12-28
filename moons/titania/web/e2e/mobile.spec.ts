@@ -186,12 +186,12 @@ test("手機：全部對話與單一對話分開；對話在導覽的抽屜；�
   expect(allow.height).toBeGreaterThanOrEqual(44);
   expect(Math.abs(allow.width - deny.width)).toBeLessThanOrEqual(2);
   await noHScroll(page, "chat");
-  // 鈴鐺：權限詢問不能略過
-  await page.locator("button.bell").click();
-  const bell = page.locator("#bell-panel");
-  await expect(bell).toContainText("權限詢問");
-  await expect(bell.getByRole("button", { name: /^略過：.*權限詢問/ })).toHaveCount(0);
-  await page.keyboard.press("Escape");
+  // 待辦：權限詢問不能略過
+  await page.getByRole("banner").getByRole("link", { name: /^待辦/ }).click();
+  const list = page.getByRole("region", { name: "審核", exact: true });
+  await expect(list).toContainText("權限詢問");
+  await noHScroll(page, "inbox");
+  await expect(list.getByRole("button", { name: /^略過：.*權限詢問/ })).toHaveCount(0);
   // 導覽的抽屜：對話清單，點了關閉抽屜
   await page.getByRole("button", { name: "開啟導覽" }).click();
   const nav = page.getByRole("navigation", { name: "主要" });

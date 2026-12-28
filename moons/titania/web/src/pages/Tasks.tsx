@@ -337,7 +337,7 @@ function TransferBox({ task, agents, onDone }: { task: TaskView; agents: string[
   if (others.length === 0) return null;
   return (
     <div className="tk-actions tk-transfer">
-      <span>轉移給…</span>
+      <span>轉移給</span>
       <Select name="transfer" label="轉移給" value={target} options={others.map((a) => ({ value: a, label: a }))} onChange={setTo} />
       <Btn busy={act.busy} onClick={() => void act.run(() => api("/api/tasks/transfer", { method: "POST", body: { id: task.id, to: target } })).then((ok) => ok && onDone(`已把任務 ${task.id} 轉給 ${target}`))}>
         轉移

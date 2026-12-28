@@ -776,7 +776,7 @@ test("GitLab 還在檢查能不能 merge：自動重讀，結果出來後可以 
   await expect(merge).toBeEnabled({ timeout: 9000 });
 });
 
-test("Merge 前列出開這個 MR 的對話還沒回答的待確認，仍可 Merge", async ({ page, request }) => {
+test("Merge 前列出開這個 MR 的對話還沒回答的待追認，仍可 Merge", async ({ page, request }) => {
   const { main } = (await (await request.get("/__e2e/confirmations")).json()) as { main: string };
   await login(page);
   const s = await item(page);
@@ -784,13 +784,13 @@ test("Merge 前列出開這個 MR 的對話還沒回答的待確認，仍可 Mer
   // 讀不到時說明，不當成沒有
   s.sections.uran = () => undefined;
   let d = await open(page);
-  await expect(d.locator(".gl-merge").getByText("還沒讀到待確認")).toBeVisible();
+  await expect(d.locator(".gl-merge").getByText("還沒讀到待追認")).toBeVisible();
   s.sections.uran = () => ({ tasks: [], approvals: [], chats: [main] });
   await page.reload();
   d = await open(page);
-  await expect(d.locator(".gl-merge").getByText("還有 4 筆待確認")).toBeVisible();
-  // Esc 只關閉待確認，旁邊的 MR 留著
-  await d.getByRole("button", { name: "先看待確認" }).click();
+  await expect(d.locator(".gl-merge").getByText("還有 4 筆待追認")).toBeVisible();
+  // Esc 只關閉待追認，旁邊的 MR 留著
+  await d.getByRole("button", { name: "先看追認" }).click();
   await expect(page.locator("#cf-31")).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(page.locator("#cf-panel")).toHaveCount(0);

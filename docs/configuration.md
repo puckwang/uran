@@ -74,7 +74,7 @@
 
 ## 功能
 
-基本功能 (對話、任務、核准、待確認、用量、稽核) 一律可用。其他功能預設關閉，在 WebUI「設定 → 功能」或以 `uran config set` 開啟：
+基本功能 (對話、任務、待辦、用量、稽核) 一律可用。其他功能預設關閉，在 WebUI「設定 → 功能」或以 `uran config set` 開啟：
 
 | 功能 | 鍵 | 生效 | 關閉時 |
 |---|---|---|---|
@@ -366,7 +366,7 @@ flowchart LR
     | `approve_nested` | 布林 | `false` | Thread 也能代核准它開的 Thread |
     | `peers` | 布林 | `false` | 同一棵樹的 Thread 可以[互傳訊息](web/threads.md#互傳訊息) |
 
-- `confirm_later` (省略為 `true`)：可以把先做的決定記成[待確認](web/confirmations.md)；`false` 時 tool 不列出，已記下的仍可處理。在 WebUI 的 Agent 頁改，下一個回合生效，兩個方向都不算放寬
+- `confirm_later` (省略為 `true`)：可以把先做的決定記成[追認](web/confirmations.md)；`false` 時 tool 不列出，已記下的仍可處理。在 WebUI 的 Agent 頁改，下一個回合生效，兩個方向都不算放寬
 - `retro` (省略為 `true`)：不順的回合後請 Agent 提出[檢討](improve.md#檢討)；`false` 時不請、tool 不列出，已核准的仍會載入。在 WebUI 的 Agent 頁改，下一個回合生效，兩個方向都不算放寬
 - `icon` (預設 無)：WebUI 頭像的圖示，`bot`、`term`、`branch`、`shield`、`doc`、`globe`、`wand`、`chart`、`server`、`key`、`star`、`bolt`、`bug`、`rocket`、`book`、`eye`、`chat`、`home`、`box`、`sun`、`moon`、`tool`、`flow`、`diamond`、`heart`、`flame`、`leaf`、`tree`、`mountain`、`cloud`、`umbrella`、`planet`、`cat`、`paw`、`fish`、`feather`、`ghost`、`smile`、`crown`、`gift`、`cup`、`music`、`headphones`、`gamepad`、`puzzle`、`palette`、`camera`、`bulb`、`flask`、`target`、`compass`、`map`、`anchor`、`flag`、`mail`、`plane` 之一，或 64 個表情符號之一 (清單見 WebUI 的 Agent 頁)；無為名稱的第一個字
 - `color` (預設 無)：WebUI 頭像的顏色，`blue`、`violet`、`fuchsia`、`rose`、`orange`、`amber`、`green`、`teal`、`indigo`、`sky`、`cyan`、`lime`、`pink`、`red`、`brown`、`gray` 之一；無為由名稱決定
@@ -500,11 +500,11 @@ flowchart LR
 |---|---|
 | `deny` | 拒絕 (只用於規則) |
 | `ask` | 詢問：核准，或 WebUI 對話的權限詢問 |
-| `notify` | 直接執行，WebUI 核准頁顯示通知 |
+| `notify` | 直接執行，WebUI 的待辦顯示通知 |
 | `silent` | 直接執行，只留稽核 |
 
 - `permissions.<動作>` (預設 `ask`)：`package`、`component`、`forward`、`transfer`、`schedule`
-    - `schedule`：Agent 建立[定期排程](web/schedules.md#狀態)與[盯 MR](web/schedules.md#盯-mr)。`ask` 時等你啟用，`notify`、`silent` 時立即生效；不經核准頁
+    - `schedule`：Agent 建立[定期排程](web/schedules.md#狀態)與[盯 MR](web/schedules.md#盯-mr)。`ask` 時等你啟用，`notify`、`silent` 時立即生效；不經核准
     - 其他的 `notify`、`silent`：請求立即核准 (核准者 `auto`) 並套用，失敗時每 30 秒重試
 - `permissions.redefine` (預設 `notify`)、`permissions.package_source` (預設 `ask`)：一次設定下表同一分類的所有 `Bash(...)` 規則，以 `uran config set` 或 WebUI 的「設定 → 權限」修改
     - 不另外存，等於逐條設定 `permissions.rules`；各條模式不同時顯示 `mixed`

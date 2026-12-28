@@ -51,10 +51,11 @@ test.use({ viewport: { width: 1440, height: 900 } });
 test("系統：待重建的 Environment (有 session 的等結束)、套用 (結果的訊息)；CPU、RAM 數值緊接長條；Port 只寫第一個", async ({ page }) => {
   const done = await guard(page);
   await login(page);
-  // 鈴鐺的待處理也提示，「套用」到系統頁；系統 widget 的 Environment 列以 ! 標示
-  await page.getByRole("banner").getByRole("button", { name: /^待處理/ }).click();
-  const alert = page.getByRole("region", { name: "待處理" }).locator("li", { hasText: "2 個環境容器的設定已變更" });
+  // 待辦也提示，「套用」到系統頁；系統 widget 的 Environment 列以 ! 標示
+  await page.goto("/#/approvals?show=notice");
+  const alert = page.getByRole("region", { name: "通知", exact: true }).locator("li", { hasText: "2 個環境容器的設定已變更" });
   await expect(alert.getByRole("link", { name: "套用" })).toHaveAttribute("href", "#/system");
+  await page.goto("/#/");
   await expect(page.getByRole("region", { name: "系統" }).getByRole("img", { name: /容器待重建/ }).first()).toBeVisible();
   await page.goto("/#/system");
   const banner = page.getByRole("region", { name: "待重建的環境" });
@@ -100,34 +101,34 @@ test("核准：core 的動作名稱以中文顯示 (卡片、類型篩選、已�
   await login(page);
   await page.goto("/#/approvals");
   const cards = page.locator("article.ap-card");
-  await expect(cards.locator("h2")).toHaveText(["推送", "接手任務", "開 MR", "改 CI 的 push"]);
-  const push = page.getByRole("article", { name: "推送" });
+  await expect(cards.locator("h2")).toHaveText(["Push", "接手任務", "開 MR", "改 CI 的 push"]);
+  const push = page.getByRole("article", { name: "Push", exact: true });
   await expect(push.locator(".ap-meta")).toHaveText("main");
   await expect(push.locator(".ap-meta")).not.toContainText("任務 #");
   await expect(push.getByRole("button", { name: "說明" })).toHaveAttribute("data-tip", /推送後可能會跑 CI/);
   await expect(page.getByRole("article", { name: "接手任務" }).locator(".ap-meta").getByRole("link", { name: "任務 #18" })).toHaveAttribute("href", "#/tasks?id=18");
-  // 類型篩選：中文名稱
+  // 類型篩選：中文名稱 (筆數少時不顯示，從篩過的連結開)
+  await page.goto("/#/approvals?kind=push%20ci");
   await page.getByRole("combobox", { name: "類型" }).click();
-  await expect(page.getByRole("listbox").getByRole("option")).toHaveText(["全部", "接手任務", "開 MR", "推送", "改 CI 的 push"]);
-  await page.getByRole("option", { name: "推送" }).click();
-  await expect(cards.locator("h2")).toHaveText(["推送"]);
+  await expect(page.getByRole("listbox").getByRole("option")).toHaveText(["全部", "接手任務", "開 MR", "Push", "改 CI 的 push"]);
+  await page.getByRole("option", { name: "Push", exact: true }).click();
+  await expect(cards.locator("h2")).toHaveText(["Push"]);
   // 關鍵字也比對中文名稱
+  await page.getByRole("searchbox", { name: "關鍵字" }).fill("接手");
   await page.getByRole("combobox", { name: "類型" }).click();
   await page.getByRole("option", { name: "全部" }).click();
-  await page.getByRole("searchbox", { name: "關鍵字" }).fill("接手");
   await expect(cards.locator("h2")).toHaveText(["接手任務"]);
   await page.getByRole("searchbox", { name: "關鍵字" }).fill("");
   // 核准：綠色，緊接在拒絕右邊
   await push.getByRole("button", { name: "核准" }).click();
   await page.getByRole("dialog", { name: "看全文後核准" }).getByRole("button", { name: "核准", exact: true }).click();
-  await expect(page.getByRole("status").locator(".toast-t")).toHaveText(/^已核准 #\d+ 推送 \(main\)$/);
+  await expect(page.getByRole("status").locator(".toast-t")).toHaveText(/^已核准 #\d+ Push \(main\)$/);
   // 已處理：一行，沒有任務 #0
-  await page.getByRole("combobox", { name: "狀態" }).click();
-  await page.getByRole("option", { name: "已處理" }).click();
+  await page.getByRole("button", { name: "已處理" }).click();
   const lines = page.locator("article.ap-line");
   await expect(lines.filter({ hasText: "相關 MR" })).toContainText("已拒絕");
   await expect(lines.filter({ hasText: "相關 MR" })).not.toContainText("任務 #");
-  await expect(lines.filter({ hasText: "推送" })).toContainText("已核准");
+  await expect(lines.filter({ hasText: "Push" })).toContainText("已核准");
   await expect(lines.filter({ hasText: "approve MR" })).toContainText("任務 #15");
   await done();
 });

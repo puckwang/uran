@@ -122,7 +122,7 @@ test("對話：右分割開關時焦點跟著移動；選單開的對話框關�
   await expect(page.locator(`.co-board a.co-card[href="${to}"]`)).toBeFocused();
 
   const more = page.getByRole("button", { name: "對話操作", exact: true });
-  for (const name of ["改名…", "封存…"]) {
+  for (const name of ["改名", "封存"]) {
     await more.focus();
     await page.keyboard.press("Enter");
     await page.getByRole("menuitem", { name }).focus();
@@ -134,7 +134,7 @@ test("對話：右分割開關時焦點跟著移動；選單開的對話框關�
   }
   // 封存後在輸入框的位置取消封存，焦點移到輸入框
   await more.click();
-  await page.getByRole("menuitem", { name: "封存…" }).click();
+  await page.getByRole("menuitem", { name: "封存" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "封存", exact: true }).click();
   await page.getByRole("button", { name: "取消封存" }).click();
   await expect(page.getByRole("textbox", { name: "下一句" })).toBeFocused();

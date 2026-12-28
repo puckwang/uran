@@ -16,7 +16,7 @@ export type Kind = { t: "bool" } | { t: "int" } | { t: "text"; mono?: boolean; c
    * 三態權限 (允許、詢問、拒絕)：由兩個鍵組成，列的 key 只是名稱 (`gitlab.perm.<操作>`)。
    * 拒絕 = `allow` 關閉；詢問 = 開啟且 `approval` 為 ask；允許 = 開啟且 `approval` 為 auto。沒有 `allow` 時只有允許與詢問
    */
-  | { t: "perm"; allow: string | null; approval: string };
+  | { t: "perm"; allow: string | null; approval: string; ask?: string };
 
 export interface Row {
   key: string;
@@ -60,17 +60,22 @@ const LICENSE = choice(["warn", "提醒"], ["ask", "要核准才能 push"], ["of
 const POLICY = choice(["deny", "禁止"], ["ask", "詢問"], ["allow", "允許"]);
 /** 權限頁的三態 (值同 POLICY，順序與文字同權限的其他列) */
 const PERM3 = choice(["allow", "允許"], ["ask", "詢問"], ["deny", "拒絕"]);
+/** 送出前先給你審核的 (docs/web/reviews.md) */
+const REVIEW3 = choice(["allow", "允許"], ["ask", "審核"], ["deny", "拒絕"]);
 /** 一組 Bash 規則的模式 (同 `uran permission`)；mixed 是各條規則以 CLI 設成不同的模式，只顯示 */
 const RULE_MODE = choice(["silent", "執行，不通知"], ["notify", "執行並通知"], ["ask", "詢問"], ["deny", "拒絕"]);
 /** 規則各自不同時的顯示 (伺服器的 `mixed`) */
 export const MIXED_LABEL = "各規則不同";
-const perm = (op: string, withSwitch = true, forge = "gitlab"): Kind => ({ t: "perm", allow: withSwitch ? `${forge}.allow.${op}` : null, approval: `${forge}.approval.${op}` });
+const perm = (op: string, withSwitch = true, forge = "gitlab"): Extract<Kind, { t: "perm" }> => ({ t: "perm", allow: withSwitch ? `${forge}.allow.${op}` : null, approval: `${forge}.approval.${op}` });
 /** 三態權限的選項 */
 export const PERM_OPTIONS = [
   { value: "allow", label: "允許" },
   { value: "ask", label: "詢問" },
   { value: "deny", label: "拒絕" },
 ] as const;
+/** 這一列的選項：`ask` 換成自己的名稱，沒有開關的不能選拒絕 */
+export const permOptions = (k: Extract<Kind, { t: "perm" }>): { value: string; label: string }[] =>
+  PERM_OPTIONS.filter((o) => k.allow !== null || o.value !== "deny").map((o) => (o.value === "ask" && k.ask !== undefined ? { ...o, label: k.ask } : o));
 const AUDIT_SOURCE = choice(["otel", "OpenTelemetry"], ["hook", "Hook"]);
 const LSP: Kind = {
   t: "subset",
@@ -230,6 +235,15 @@ export const FORMS: Record<FormSection, Group[]> = {
   ],
   "gitlab-mr": [
     {
+      title: "留言與變更",
+      rows: [
+        { key: "gitlab.mr.comments", label: "MR 留言", kind: REVIEW3 },
+        { key: "gitlab.issue.comments", label: "Issue 留言", kind: REVIEW3 },
+        { key: "gitlab.label_any", label: "改 label", kind: REVIEW3 },
+        { key: "gitlab.perm.mr_update", label: "改 reviewer", kind: { ...perm("mr_update"), ask: "審核" } },
+      ],
+    },
+    {
       title: "MR",
       rows: [
         { key: "gitlab.mr.max_changed_files", label: "變更檔案上限", kind: INT },
@@ -242,7 +256,9 @@ export const FORMS: Record<FormSection, Group[]> = {
     },
     {
       title: "Issue",
-      rows: [{ key: "gitlab.issue.trusted_users", label: "信任的使用者", kind: INHERIT_LIST }],
+      rows: [
+        { key: "gitlab.issue.trusted_users", label: "信任的使用者", kind: INHERIT_LIST },
+      ],
     },
   ],
   "gitlab-push": [
@@ -311,7 +327,6 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "gitlab.perm.create_mr", label: "建立 MR", kind: perm("create_mr") },
         { key: "gitlab.perm.comment", label: "留言 (含 inline、回覆、resolve)", kind: perm("comment") },
         { key: "gitlab.perm.issue_update", label: "更新 Issue", kind: perm("issue_update") },
-        { key: "gitlab.perm.mr_update", label: "更新 MR", kind: perm("mr_update") },
         { key: "gitlab.perm.approve", label: "Approve MR", kind: perm("approve") },
       ],
     },
@@ -341,7 +356,6 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "gitlab.static_scan", label: "自動掃描程式碼", kind: BOOL },
         { key: "gitlab.force_push", label: "Force push", kind: PERM3 },
         { key: "gitlab.comment_any", label: "對沒接手的 MR、Issue 留言", kind: PERM3 },
-        { key: "gitlab.label_any", label: "改 MR、Issue 的 label", kind: PERM3 },
         { key: "gitlab.read_mr_out_of_scope", label: "讀取範圍外的 MR", kind: choice(["ask", "詢問"], ["deny", "拒絕"]) },
       ],
     },
@@ -432,7 +446,7 @@ export const HELP: Record<string, string> = {
   "gitlab.exclude.projects": "在上面的群組內也不處理的專案，填路徑或 id，最多 100 個。",
   "gitlab.exclude.groups": "在範圍內也不處理的群組，含子群組，最多 100 個。",
   "gitlab.comment_any": "Agent 沒接手任務，也能對範圍內的 MR、Issue 留言。預設詢問。\n「留言」為拒絕時不能用。留言照常檢查秘密。",
-  "gitlab.label_any": "Agent 沒接手任務，也能加或移除範圍內 MR、Issue 的 label。預設詢問。\n只能加專案已有的 label。「更新 MR」「更新 Issue」為拒絕時，那一類不能改。",
+  "gitlab.label_any": "加或移除範圍內 MR、Issue 的 label，沒接手的也能改。預設審核：由你逐項採用，Agent 不會停下來等。\n只能加專案已有的 label。「改 reviewer」「更新 Issue」為拒絕時，那一類的 label 也不能改。",
   "gitlab.read_mr_out_of_scope": "Agent 要讀範圍外的 MR 時，每次詢問你，或一律拒絕。",
   "gitlab.trigger_users": "這些人 @bot、加觸發 label、指定 reviewer 或指派時會建立任務，最多 100 人。\nAgent 會照他們 @bot 的留言做事，也信任他們寫的內容。預設空白，沒有人能觸發。",
   "gitlab.trusted_users": "他們寫的 MR、Issue 與留言，Agent 當作可信的參考資料，最多 100 人。\nAgent 不會照著做，他們也不能觸發任務。",
@@ -444,8 +458,8 @@ export const HELP: Record<string, string> = {
   "gitlab.perm.push_ci": "push 改到 CI 設定檔 (例如 .gitlab-ci.yml) 時怎麼辦。預設詢問。\n「Push」為拒絕時不能用。",
   "gitlab.perm.create_mr": "預設允許。「Push」為拒絕時不能用。",
   "gitlab.perm.comment": "在接手的 MR、Issue 留言、回覆、resolve 討論串與送出審查。預設允許。\n發出前會檢查秘密、清掉不安全的語法。",
-  "gitlab.perm.issue_update": "改接手的 Issue 的 label 與狀態。預設允許。",
-  "gitlab.perm.mr_update": "改接手的 MR，例如 reviewer。預設詢問。",
+  "gitlab.perm.issue_update": "關閉或重新開啟接手的 Issue。預設允許。\n改 label 看「改 label」；這裡為拒絕時也不能改 Issue 的 label。",
+  "gitlab.perm.mr_update": "改接手的 MR 與 Agent 自己開的 MR 的 reviewer。預設審核：由你逐項採用，Agent 不會停下來等。\n只能加信任的使用者與 bot。拒絕時也不能改 MR 的 label。",
   "gitlab.perm.approve": "approve 或取消 approve 接手的 MR。預設詢問。",
   "gitlab.comment_filters.mentions": "留言可以 @ 誰，含你從 uran 發的。\n只有信任名單 (預設)：觸發者與信任的使用者，最多 3 個。\n任何使用者：最多 3 個，@all、@here 與子群組仍會擋。\n不限：@all 也可以。",
   "gitlab.comment_filters.refs": "proj#1、group/proj!2 不變成連結，避免在其他專案留下紀錄。",
@@ -466,7 +480,9 @@ export const HELP: Record<string, string> = {
   "gitlab.mr.max_changed_files": "MR 變更的檔案數，1 到 1000。預設 200。",
   "gitlab.mr.large_mr": "變更的檔案超過上限時怎麼辦。預設詢問。",
   "gitlab.mr.max_related": "Agent 一次最多請求一併處理幾個其他 MR，1 到 20；每次都要你核准。預設 5。",
-  "gitlab.mr.comment_draft": "Agent 在 MR 的留言先存成 bot 的 draft note，由你在任務面板送出或刪除。Issue 不受影響。預設關閉，直接送出。",
+  "gitlab.mr.comments": "Agent 在 MR 留言時怎麼辦。預設審核：先存下，由你逐則採用、略過或編輯，Agent 不會停下來等。\n允許時照「留言」的權限直接送出，或存成 draft；拒絕時不能在 MR 留言。",
+  "gitlab.issue.comments": "Agent 在 Issue 留言時怎麼辦。預設審核：先存下，由你逐則採用、略過或編輯，Agent 不會停下來等。\n允許時照「留言」的權限直接送出；拒絕時不能在 Issue 留言。",
+  "gitlab.mr.comment_draft": "Agent 在 MR 的留言先存成 bot 的 draft note，由你在任務面板送出或刪除。「MR 留言」為審核時不適用，Issue 不受影響。預設關閉，直接送出。",
   "gitlab.mr.reviewed_note": "Agent 審查完但沒有總結時，留言「審查完成，詳見其他留言」。預設開啟。\n關閉時只設定 reviewer 狀態。",
   "gitlab.mr.trigger_users": "只用在 MR，取代上面的觸發者。空白為沿用；要設成沒有人，在終端機設為空字串。",
   "gitlab.mr.trusted_users": "只用在 MR，取代 GitLab 頁的「信任的使用者」。空白為沿用。",
@@ -542,13 +558,15 @@ const RISKS: Record<string, readonly Risk[]> = {
   "agent.decoy_locations": [[(v) => DECOY_LOCATIONS.t === "subset" && splitList(String(v)).length < DECOY_LOCATIONS.options.length, "沒選的位置被讀取時不會發現"]],
   "gitlab.mr.allow_untrusted_creators": [[is(true), "任何人寫的 MR 都會交給 Agent 處理，可能夾帶要它做壞事的指示"]],
   "gitlab.issue.allow_untrusted_creators": [[is(true), "任何人寫的 Issue 都會交給 Agent 處理，可能夾帶要它做壞事的指示"]],
+  "gitlab.mr.comments": [[is("allow"), "Agent 的留言會直接出現在 MR，不先給你看"]],
+  "gitlab.issue.comments": [[is("allow"), "Agent 的留言會直接出現在 Issue，不先給你看"]],
   "gitlab.perm.push_ci": [[is("allow"), "Agent 改的 CI 設定會直接在 GitLab 執行"]],
   "gitlab.perm.mr_update": [[is("allow"), "Agent 會直接改 MR 的 reviewer，不再問你"]],
   "gitlab.perm.approve": [[is("allow"), "Agent 的 approve 會算進合併的條件，不再問你"]],
   "gitlab.push_foreign": [[is("allow"), "Agent 會直接推到別人的分支，不再問你"]],
   "gitlab.push_key_shapes": [[is("notify"), "如果是真的金鑰，會留在 GitLab 上"]],
   "gitlab.push_secrets": [[is("notify"), "秘密會留在 GitLab 上"]],
-  "gitlab.static_scan": [[is(false), "核准頁不再顯示掃描結果，要靠 Agent 自己檢查"]],
+  "gitlab.static_scan": [[is(false), "待辦頁不再顯示掃描結果，要靠 Agent 自己檢查"]],
   "sca.enabled": [[is(false), "有漏洞、惡意或 AGPL 的套件不會提醒你"]],
   "sca.license_agpl": [[is("off"), "用到 AGPL 套件時不會提醒你"]],
   "sca.license_gpl": [[is("off"), "用到 GPL 套件時不會提醒你"]],
@@ -579,7 +597,7 @@ const RISKS: Record<string, readonly Risk[]> = {
   "github.force_push": [[is("allow"), "遠端的 commit 可能遺失"]],
   "github.push_key_shapes": [[is("notify"), "如果是真的金鑰，會留在 GitHub 上"]],
   "github.push_secrets": [[is("notify"), "秘密會留在 GitHub 上"]],
-  "github.static_scan": [[is(false), "核准頁不再顯示掃描結果，要靠 Agent 自己檢查"]],
+  "github.static_scan": [[is(false), "待辦頁不再顯示掃描結果，要靠 Agent 自己檢查"]],
   "gitlab.repo_claude.keep": [[has("claude_dir", "mcp"), "repo 可以改變 Agent 的行為"]],
 };
 
@@ -739,7 +757,7 @@ export function changedRows(groups: Group[], writable: (key: string) => boolean,
 export function draftText(kind: Kind, v: string | boolean): string {
   if (kind.t === "bool") return v === true ? "開啟" : "關閉";
   const s = String(v);
-  const options: readonly { value: string; label: string }[] = kind.t === "perm" ? PERM_OPTIONS : kind.t === "choice" || kind.t === "subset" ? kind.options : [];
+  const options: readonly { value: string; label: string }[] = kind.t === "perm" ? permOptions({ ...kind, allow: "" }) : kind.t === "choice" || kind.t === "subset" ? kind.options : [];
   const name = (x: string) => options.find((o) => o.value === x)?.label ?? (x === "mixed" ? MIXED_LABEL : x);
   return kind.t === "list" || kind.t === "subset" ? splitList(s).map(name).join("、") : name(s);
 }

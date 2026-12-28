@@ -1,4 +1,4 @@
-//! WebUI 的稽核頁 (主機稽核篩選、Prospero 逐筆與摘要)、總覽的待處理、任務詳情、auto、套件學習模式、
+//! WebUI 的稽核頁 (主機稽核篩選、Prospero 逐筆與摘要)、待辦的提醒、任務詳情、auto、套件學習模式、
 //! WebUI 自身的稽核事件 (docs/web/README.md)。op 已由 `uran-web-proto` 驗證過型別；這裡再套用 core 的規則，
 //! 寫入類一律先寫主機稽核 (寫不進去就拒絕)；回給 titania 的文字一律經 [`Masker`]。
 
@@ -252,7 +252,7 @@ pub(super) fn pending(ctx: &Context) -> OpResult {
     };
     let now = time::now_ms();
     let mut out = Vec::new();
-    // `at`：發生的時間 (有的才給；總覽的待處理顯示)
+    // `at`：發生的時間 (有的才給；待辦顯示)
     let mut push = |kind: &str, count: u64, at: Option<i64>| {
         if count > 0 {
             out.push(PendingItem {
@@ -338,7 +338,7 @@ pub(super) fn pending(ctx: &Context) -> OpResult {
             .ok()
             .and_then(|l| l.values().filter_map(|x| time::parse_rfc3339(&x.at)).max()),
     );
-    // 要管理者注意的通知 (秘密已推送、批次分派暫停等)：最近 24 小時內的 (同鈴鐺略過的期間)
+    // 要管理者注意的通知 (秘密已推送、批次分派暫停等)：最近 24 小時內的 (同待辦略過的期間)
     let notices = Store::open(&ctx.home)
         .and_then(|s| s.notices_alert(now - NOTICE_ALERT_MS))
         .map_err(internal)?;

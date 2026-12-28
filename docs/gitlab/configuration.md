@@ -98,13 +98,18 @@
 | `comment` | 任務內的留言 (含行內、回覆、`review` 的要求修改與 Reviewed、解決 thread) | 允許 |
 | `issue_update` | Issue 的 label、關閉與重新開啟 | 允許 |
 | `claim` | 接手不是指定給自己的任務 (`claim_task`、`request_related_mrs`) | 允許 |
-| `mr_update` | 設定 MR 的 reviewer (只限觸發者、信任的使用者與 bot) | 詢問 |
+| `mr_update` | 設定 MR 的 reviewer (只限觸發者、信任的使用者與 bot)；詢問時改為[送出前審核](../web/reviews.md) | 詢問 |
 | `approve` | approve、unapprove MR | 詢問 |
 | `push_ci` | push 改到 CI 設定 (開關跟著 `push`) | 詢問 |
 
 - 推到專案的預設分支一律拒絕，不受權限影響
 - 放寬 (拒絕 → 詢問 → 允許) 需 `--yes`；WebUI 直接改，稽核記 `loosening: true`
 - 從舊版升級時，舊值比新預設嚴的保留 (例如原本 `allow.approve = false` 仍為拒絕)
+- `gitlab.mr.comments`、`gitlab.issue.comments` (預設 `ask`)：Agent 在 MR、Issue 的留言，含任務內與任務外的
+    - `ask`：先存下，你在 WebUI [審核](../web/reviews.md)後才送出，不再另外核准；WebUI 沒有啟用又不在對話中時同 `allow`
+    - `allow`：不審核，依 `comment` 的權限與 `gitlab.comment_any` 處理
+    - `deny`：不能留言
+    - 放寬需 `--yes`：`deny` → `ask` → `allow`；收緊立即生效
 - `gitlab.comment_any` (預設 `ask`)：`comment_on`：對範圍內任一 MR、Issue 留言，不需 claim
     - `deny` 拒絕，`allow` 直接發出
     - `ask`：每則都要 `uran approval approve`
@@ -114,7 +119,8 @@
     - 放寬需 `--yes`：`deny` → `ask` → `allow`
 - `gitlab.label_any` (預設 `ask`)：`label_on`：加或移除範圍內任一 MR、Issue 的 label，不需 claim
     - `deny` 拒絕，`allow` 直接送出
-    - `ask`：每次都要 `uran approval approve`
+    - `ask`：先存下，你在 WebUI [審核](../web/reviews.md)後才送出；沒有地方可以審核時 `label_on` 每次都要 `uran approval approve`
+    - 也用於 `issue_update` 改 label；沒有地方可以審核時依 `issue_update` 的權限
     - `mr_update` (MR)、`issue_update` (Issue) 為拒絕時，那一類一律不能改
 - `gitlab.mr.triggers` (預設 `reviewer mention`)：MR 的 To-Do 觸發，各自開關：`reviewer` 指定 bot 為 reviewer，`mention` 在 MR 或留言 @bot
 - `gitlab.issue.triggers` (預設 `assignee mention`)：Issue 的 To-Do 觸發：`assignee` 指派給 bot，`mention` @bot
@@ -141,13 +147,13 @@
     - 只設定狀態後讀回確認；bot 不是 reviewer 或 GitLab 不支援時，結果附警告
     - `comment_draft` 也開啟時，`reviewed` 什麼都不做，結果附說明
     - 存檔後立即生效，不需 `--yes`
-- `gitlab.mr.comment_draft` (預設 `false`)：agent 在 MR 上的 `comment`、`comment_on`、`review` 的 `request_changes` 存成 bot 的 draft note，不直接發出
+- `gitlab.mr.comment_draft` (預設 `false`)：agent 在 MR 上的 `comment`、`comment_on`、`review` 的 `request_changes` 存成 bot 的 draft note，不直接發出；`gitlab.mr.comments` 為審核時不適用
     - 前後綴與清洗照常；Issue 不受影響
     - 你在 WebUI 的任務面板檢視 (純文字)、全部送出或逐則刪除，都先確認、寫主機稽核
     - 全部送出只送清單上看過的 (最多 20 則)，檢視後才新增的不送
     - 任務取消、失敗或被新的 commit 取代時 draft 保留，不自動刪除
     - 清單標示不是本任務建立的 draft (別的任務、已結束、來源不明)，可以只送出本任務的；全部送出前列出這些 draft
-    - 還沒送出的 draft 列在 WebUI 的待處理 (鈴鐺)，連到最早那則所屬的任務
+    - 還沒送出的 draft 列在 WebUI 待辦的通知，連到最早那則所屬的任務
     - 直接在 GitLab 上送出或刪除的，daemon 每 2 分鐘對齊一次後不再列出；讀不到那個 MR 時 (例如已移出範圍) 維持原樣
     - 來源依任務事件 `comment (draft N)`、`review request_changes (draft N)` 判斷；`comment_on` 建立的與這個版本之前的為來源不明
     - draft note 沒有 internal：送出後是一般留言，看得到 MR 的人都看得到
@@ -186,14 +192,14 @@
     - 不受這些設定影響：行首的 quick action (`/merge` 等) 與內容開頭的 front matter 分隔線 (`---`、`+++`、`;;;`) 一律跳脫、含秘密的拒絕、看不見的字元移除
 - `gitlab.push_key_shapes` (預設 `block`)：push 的內容有 key 形狀 (`glpat-`、`PRIVATE KEY` 等) 時
     - `block`：擋下，錯誤列出位置
-    - `notify`：照常推送；WebUI 核准頁的通知、稽核 (`push_key_shape`) 與總覽的安全事件列出位置，agent 的結果也列出
+    - `notify`：照常推送；WebUI 待辦的通知、稽核 (`push_key_shape`) 與總覽的安全事件列出位置，agent 的結果也列出
     - 已設定的秘密 (`uran secret`) 依 `gitlab.push_secrets`，不受這個設定影響
     - 只管 push：agent 的留言、MR 的標題與描述有 key 形狀時一律拒絕；你在 WebUI 寫的[確認後可送](../web/gitlab.md#內容像金鑰)
     - 改為 `notify` 是放寬，需 `--yes`
 - `gitlab.push_secrets` (預設 `ask`)：push 的內容和已設定的秘密相同，或含像亂數的 token 連續 20 個字元以上時。短的或常見的秘密可能誤判
-    - `ask`：先不推，核准頁列出檔案與行號；核准後只放行這次列出的位置，內容再變就重新核准。`gitlab.approval.push = "auto"` 也要，主對話不能代核准
+    - `ask`：先不推，核准的內容列出檔案與行號；核准後只放行這次列出的位置，內容再變就重新核准。`gitlab.approval.push = "auto"` 也要，主對話不能代核准
     - `block`：擋下，錯誤列出位置
-    - `notify`：照常推送；WebUI 核准頁的通知、稽核 (`push_secret_allowed`) 列出位置，agent 的結果也列出
+    - `notify`：照常推送；WebUI 待辦的通知、稽核 (`push_secret_allowed`) 列出位置，agent 的結果也列出
     - 一律擋下：分支名稱含秘密、內容掃描不完整、命中 10,000 處以上，以及 `push_key_shapes = "block"` 時另有 key 形狀
     - 只管 push：留言、MR 的標題與描述含已設定的秘密時一律拒絕
     - 往 `notify` 改是放寬，需 `--yes`

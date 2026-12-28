@@ -123,7 +123,7 @@ function ThreadCard({ c, on, now, main, busy = false, onArchive }: { c: OnHost<C
                 }}
               >
                 <Icon name="box" />
-                封存…
+                封存
               </button>
             )}
           </>

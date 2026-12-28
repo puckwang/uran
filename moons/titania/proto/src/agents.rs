@@ -987,7 +987,7 @@ pub struct AgentSave {
     /// `false` 不能發瀏覽器通知 (`notify_user`)；省略為保留原值，`null` 為可以
     #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
     pub notify: Option<Option<bool>>,
-    /// 可以記下待確認 (`docs/web/confirmations.md`)；省略為保留原值 (新建時為開)
+    /// 可以記下追認 (`docs/web/confirmations.md`)；省略為保留原值 (新建時為開)
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub confirm_later: Option<bool>,
     /// 回合不順時請它檢討 (`docs/improve.md`)；省略為保留原值 (新建時為開)
@@ -1617,7 +1617,7 @@ pub struct AgentDetail {
     /// `Some(false)` 不能發瀏覽器通知；`None` 為可以
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify: Option<bool>,
-    /// 可以記下待確認
+    /// 可以記下追認
     #[serde(default = "yes")]
     pub confirm_later: bool,
     /// 回合不順時請它檢討

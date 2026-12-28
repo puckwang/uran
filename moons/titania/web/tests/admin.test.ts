@@ -77,12 +77,12 @@ describe("輸入檢查", () => {
     expect(originLinks(null)).toEqual([]);
   });
 
-  it("待處理項目", () => {
+  it("待辦項目", () => {
     expect(pendingText({ kind: "proposals", count: 2 })).toEqual({ text: "2 個設定變更要在終端機確認", to: "#/settings/general" });
     expect(pendingText({ kind: "network_disallowed", count: 1 }).to).toBe("#/settings/network");
   });
 
-  it("待處理項目：未知種類以清洗後的原文顯示", () => {
+  it("待辦項目：未知種類以清洗後的原文顯示", () => {
     expect(pendingText({ kind: "x\u202ey", count: 1 }).text).toBe("x�y");
   });
 });

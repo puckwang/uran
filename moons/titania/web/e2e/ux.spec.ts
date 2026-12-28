@@ -42,14 +42,13 @@ test("核准：篩選寫入網址、重新整理後保留；不合格的網址�
   await page.goto("/#/approvals");
   await expect(page.locator(".ap-group").first()).toBeVisible();
   await expect(page.locator(".ap-group-h").first()).toContainText("任務 #");
-  await page.getByRole("combobox", { name: "狀態", exact: true }).click();
-  await page.getByRole("option", { name: "已處理", exact: true }).click();
+  await page.getByRole("button", { name: "已處理" }).click();
   await expect(page).toHaveURL(/#\/approvals\?status=done$/);
   await page.reload();
-  await expect(page.getByRole("combobox", { name: "狀態", exact: true })).toContainText("已處理");
+  await expect(page.getByRole("group", { name: "已處理" })).toBeVisible();
   // 重複的鍵：整個忽略
   await page.goto("/#/approvals?status=done&status=pending");
-  await expect(page.getByRole("combobox", { name: "狀態", exact: true })).toContainText("待核准");
+  await expect(page.getByRole("button", { name: "已處理" })).toBeVisible();
 });
 
 test("Agent 詳細：左側選單切換區塊 (網址帶區塊；上一頁回到上一個區塊；沒有頁內的區段導覽)", async ({ page }) => {

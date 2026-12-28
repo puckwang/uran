@@ -700,7 +700,7 @@ export interface AgentDetail {
   pending_per_action?: number | null;
   /** false 不能發瀏覽器通知 (`notify_user`) */
   notify?: boolean | null;
-  /** 可以記下待確認；舊版 core 沒有這個欄位 (視為開) */
+  /** 可以記下追認；舊版 core 沒有這個欄位 (視為開) */
   confirm_later?: boolean;
   /** 不順的回合後提出檢討；舊版 core 沒有這個欄位 (視為開) */
   retro?: boolean;
@@ -1537,6 +1537,8 @@ export interface ChatView {
   turn_model?: string | null;
   /** 這段對話指定的 effort (同上) */
   effort?: string | null;
+  /** 有還沒回答的選擇題 (舊版 core 沒有這個欄位) */
+  asked?: boolean;
   /** 等配額重置後續跑；沒有等待時省略 */
   quota_wait?: QuotaWaitView | null;
 }
@@ -1949,6 +1951,49 @@ export interface PermissionView {
   default: PermissionMode;
 }
 
+/** GET /api/reviews：等你審查的一則留言，與最近處理完的 (docs/web/reviews.md) */
+export interface CommentReviewView {
+  id: number;
+  agent: string;
+  /** 寫這則留言的對話 */
+  chat: string | null;
+  kind: GitLabKind;
+  project_id: number;
+  path: string;
+  iid: number;
+  /** `comment`、`request_changes`、`reviewed` (審查的總結)、`labels`、`reviewers` */
+  source: string;
+  file: string | null;
+  line: number | null;
+  /** 行號是修改前的 */
+  old_side: boolean;
+  discussion: string | null;
+  reply_to: number | null;
+  /** label、reviewer 的變更；留言為 null */
+  change: ReviewChange | null;
+  /** markdown；改過時為改過的 */
+  body: string;
+  edited: boolean;
+  choice: "send" | "drop" | null;
+  /** `open`、`sending`、`sent`、`dropped` */
+  state: string;
+  /** 沒送出的原因 */
+  note: string | null;
+  created_ms: number;
+  updated_ms: number;
+}
+
+/** label 或 reviewer 的變更；`keep`：你留下的，`starts`：加上後 bot 會開始工作 */
+export interface ReviewItem {
+  name: string;
+  keep: boolean;
+  starts: boolean;
+}
+export interface ReviewChange {
+  add: ReviewItem[];
+  remove: ReviewItem[];
+}
+
 /** GET /api/confirmations：Agent 先做的一個決定 (docs/web/confirmations.md) */
 export interface ConfirmationView {
   id: number;
@@ -1958,7 +2003,7 @@ export interface ConfirmationView {
   question: string;
   chose: string;
   undo: string;
-  /** 你寫的「改成…」 */
+  /** 你寫的「修改」 */
   answer: string | null;
   /** 撤回的原因，或沒有送出的原因 */
   note: string | null;
@@ -1977,7 +2022,7 @@ export interface ConfirmationView {
   from: string[];
   /** `path` 上各對話目前的任務，加上記下時的任務 */
   tasks: number[];
-  /** 「改成…」怎麼送：`send`、`reopen` (先取消封存)、`new` (只能帶進新對話)、`none` (不能送) */
+  /** 「修改」怎麼送：`send`、`reopen` (先取消封存)、`new` (只能帶進新對話)、`none` (不能送) */
   route: string;
   /** 取消封存時一併重新開啟的任務 */
   reopens_task: number | null;

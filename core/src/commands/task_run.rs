@@ -535,6 +535,7 @@ mod tests {
             plan: None,
             model: None,
             turn_model: None,
+            asked: false,
             turn_effort: None,
             passed_model: None,
             depth: 0,
@@ -588,7 +589,7 @@ mod tests {
         let i = m.iter().position(|a| a == "--model").unwrap();
         assert_eq!(m[i + 1], "opus");
         assert!(i < m.iter().position(|a| a == "-p").unwrap());
-        // 關閉待確認、檢討：不列出它們的 tool
+        // 關閉追認、檢討：不列出它們的 tool
         let off = |confirm: bool, retro: bool| {
             let id = "0123456789abcdef";
             let a =

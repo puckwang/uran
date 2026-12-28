@@ -927,7 +927,7 @@ export function GitLabDetail({ r, tab, onTab, onChanged, onGone }: { r: ItemRef;
     return ok;
   };
 
-  // merge 前的提醒：開這個 MR 或接手它任務的對話、這個 MR 的任務與待核准所屬對話還沒回答的待確認 (都沒有待確認時不讀)
+  // merge 前的提醒：開這個 MR 或接手它任務的對話、這個 MR 的任務與待核准所屬對話還沒回答的待追認 (都沒有待追認時不讀)
   const confirms = onHost(useConfirmations().list, useHost());
   const uran = useApi<GitLabUranView>(r.kind === "mr" && o?.state === "opened" && unansweredCount(confirms) > 0 ? itemPath(r, "uran") : null);
   useReloadOn(rev, uran.reload);
@@ -1042,7 +1042,7 @@ export function GitLabDetail({ r, tab, onTab, onChanged, onGone }: { r: ItemRef;
                           })
                         }
                       >
-                        Merge…
+                        Merge
                       </Btn>
                       <label className="check">
                         <input type="checkbox" checked={squash} onChange={(e) => setSquash(e.target.checked)} />

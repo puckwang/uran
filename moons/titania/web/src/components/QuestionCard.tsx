@@ -1,7 +1,8 @@
 // Agent 的選擇題 (AskUserQuestion)：一次一題，選項有代號與說明；答完後收合 (docs/web/chats.md)。
 
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { answerText, MAX_OTHER_CHARS, nextOpen, SKIPPED, withOther, type Question } from "../lib/chat";
+import { WAITS, WORKING } from "../lib/inbox";
 import { useVolatile } from "../lib/unsaved";
 import { useRowGuard } from "../lib/useRowGuard";
 import { sendsOnEnter } from "./Composer";
@@ -65,16 +66,21 @@ function Answered({ questions }: { questions: Question[] }) {
   );
 }
 
+/** 選到一半的回答 (以題目區分)：Agent 又問了別的題時卡片會重新建立，已選的還在 */
+export type KeptAnswers = Map<string, { pick: string[]; other: string | null; skip: boolean }>;
+
 /**
- * `open`：還沒有下一句；`active`：回合已結束，可以回答。
+ * `open`：還沒有下一句；`active`：可以回答；`waits`：Agent 停下來等 (還在做時也可以先回答)。
  * 只有一題單選時點了就送出；其他的逐題選，單選點了到下一題，都選好後按「送出回答」。每題可選「其他」自行輸入，或略過
  */
-export function QuestionCard({ questions, open, active, busy, onAnswer }: { questions: Question[]; open: boolean; active: boolean; busy: boolean; onAnswer: (text: string) => void }) {
-  const [picks, setPicks] = useState<string[][]>(() => questions.map(() => []));
+export function QuestionCard({ questions, open, active, waits, busy, kept, onAnswer }: { questions: Question[]; open: boolean; active: boolean; waits: boolean; busy: boolean; kept: KeptAnswers; onAnswer: (text: string) => void }) {
+  const before = (q: Question) => (open ? kept.get(q.question) : undefined);
+  const [picks, setPicks] = useState<string[][]>(() => questions.map((q) => before(q)?.pick.filter((p) => q.options.some((o) => o.label === p)) ?? []));
   // 每題「其他」的輸入；null 表示沒選「其他」
-  const [others, setOthers] = useState<(string | null)[]>(() => questions.map(() => null));
-  const [skips, setSkips] = useState<boolean[]>(() => questions.map(() => false));
-  const [at, setAt] = useState(0);
+  const [others, setOthers] = useState<(string | null)[]>(() => questions.map((q) => before(q)?.other ?? null));
+  const [skips, setSkips] = useState<boolean[]>(() => questions.map((q) => before(q)?.skip ?? false));
+  // 停在還沒答完的那一題
+  const [at, setAt] = useState(() => Math.max(0, questions.findIndex((q) => !before(q)?.skip && ((before(q)?.other ?? null) !== null || !before(q)?.pick.length))));
   const title = useId();
   const box = useRef<HTMLDivElement>(null);
   // 換題後按鈕暫停一下：連按兩下不會答到下一題
@@ -84,6 +90,9 @@ export function QuestionCard({ questions, open, active, busy, onAnswer }: { ques
     if (moved.current) focusIn(box.current);
     moved.current = false;
   }, [at]);
+  useEffect(() => {
+    if (open) questions.forEach((q, i) => kept.set(q.question, { pick: picks[i]!, other: others[i]!, skip: skips[i]! }));
+  }, [picks, others, skips]);
   // 選到一半的回答不留草稿：重新載入前先問
   useVolatile(active && !busy && (picks.some((p) => p.length > 0) || skips.includes(true) || others.some((o) => o !== null && o !== "")));
   if (!open) return <Answered questions={questions} />;
@@ -130,6 +139,7 @@ export function QuestionCard({ questions, open, active, busy, onAnswer }: { ques
       <div className={["ch-q-card", many ? "stack" : "", questions.length > 2 ? "more" : ""].filter(Boolean).join(" ")}>
         <div ref={box} className="ch-q" role="group" aria-labelledby={title} tabIndex={-1}>
           <Title q={q} id={title} />
+          {active && (waits ? <span className="tag warn ch-q-w">{WAITS}</span> : <span className="dim ch-q-w">{WORKING}</span>)}
           <div className="ch-opts">
             {q.options.map((o, i) => {
               const on = picks[at]!.includes(o.label);
@@ -148,7 +158,7 @@ export function QuestionCard({ questions, open, active, busy, onAnswer }: { ques
                 <Icon name={other !== null ? "check" : "edit"} size={14} />
               </span>
               <span className="ch-opt-b">
-                <span className="ch-opt-l">其他…</span>
+                <span className="ch-opt-l">其他</span>
               </span>
             </PlainBtn>
           </div>

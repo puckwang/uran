@@ -166,16 +166,16 @@ test("移除仍被萬用項目允許的網域：訊息說明仍被哪一筆允�
   await expect(page.getByText("已移除 1 個網域；api.wide.example 仍被 .wide.example 允許")).toBeVisible();
 });
 
-test("右分割的 Thread：檢視並核准時左側的主對話不變；全部對話把等你回答的排在最前", async ({ page, request }) => {
+test("右分割的 Thread：看其餘的核准時左側的主對話不變；全部對話把等你回答的排在最前", async ({ page, request }) => {
   await page.setViewportSize({ width: 1400, height: 900 });
   const { main } = (await (await request.get("/__e2e/coordinator")).json()) as { main: string };
   await login(page);
   // 不用串流的快照，改讀下面的回應
   await page.route("**/api/stream**", (r) => r.abort());
-  await page.route(/\/api\/approvals\?status=pending/, (r) => r.fulfill({ json: [{ id: 90, action: "package", agent: "reviewer", task_id: 0, summary: "npm x 1.0.0", status: "pending", created: new Date().toISOString(), expires: new Date(Date.now() + 600_000).toISOString() }] }));
+  await page.route(/\/api\/approvals\?status=pending/, (r) => r.fulfill({ json: [90, 91, 92, 93].map((id) => ({ id, action: "package", agent: "reviewer", task_id: 0, summary: "npm x 1.0.0", status: "pending", created: new Date().toISOString(), expires: new Date(Date.now() + 600_000).toISOString() })) }));
   await page.goto(`/#/chats/${main}?side=00000000-0000-4000-8000-000000000004`);
   await page.reload();
-  await page.getByRole("region", { name: "Thread" }).getByRole("link", { name: "檢視並核准" }).click();
+  await page.getByRole("region", { name: "Thread" }).getByRole("link", { name: "還有 1 筆" }).click();
   await expect(page).toHaveURL(new RegExp(`#/chats/${main}\\?side=approvals$`));
   await page.goto("/#/chats");
   await expect(page.locator(".ch-all-rows > li").first().locator(".ch-row")).toHaveAttribute("href", `#/chats/${main}`);

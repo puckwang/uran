@@ -195,14 +195,14 @@ function PortsTable({ env, ports, reading, forwards, running, onAsk }: { env: st
                             onAsk({ kind: "temporary", port: p });
                           }}
                         >
-                          暫時轉送…
+                          暫時轉送
                         </button>
                         <button type="button" role="menuitem" className="menu-item" aria-label={`永久轉送 ${p.environment} 的 ${p.port}`} disabled={permanentNo !== undefined} title={permanentNo} onClick={() => {
                             close();
                             onAsk({ kind: "permanent", port: p });
                           }}
                         >
-                          永久轉送…
+                          永久轉送
                         </button>
                       </>
                     )}

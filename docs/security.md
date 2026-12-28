@@ -397,7 +397,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 畫面開頭會說明更早的內容已刪除；tool 呼叫另記在稽核 (保存 90 天)，但它也有總量上限，同樣可能被大量事件擠掉 (見 [prospero 的限制](../moons/prospero/docs/architecture.md))
 - **Agent 發的通知是它寫的文字**：`notify_user` 的內容會出現在瀏覽器通知，可能經過鎖定畫面或分享的螢幕
     - 已登記的秘密會遮蔽，沒登記的不會；「設定 → 一般」可關閉「通知顯示內容」
-    - 標題一律由 Agent 名稱開頭，點了只開啟 uran 的頁面，Agent 不能指定網址；內容仍可能騙你操作，核准以核准頁的內容為準
+    - 標題一律由 Agent 名稱開頭，點了只開啟 uran 的頁面，Agent 不能指定網址；內容仍可能騙你操作，核准以待辦中的內容為準
     - 處理過不受信任任務的對話不顯示內容；讀過惡意網頁等不在此限 (見下方「「不受信任」只看任務」)
     - 終端機的 session 由 agent 自己帶名稱：同一個 Agent 手上有或 24 小時內做過不受信任的任務，或有還沒封存的不受信任對話時，一律視為不受信任
     - 名稱沒有認證：同一個容器內的程序可以冒用別的 Agent 或進行中的對話發通知，因此也能躲過「不顯示內容」；合計上限 (每小時 30 則) 也會被它用完
@@ -415,7 +415,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 內容被截斷、遮蔽或含隱藏字元的請求、看不懂的 push 原因、處理過不受信任任務的 Thread 一律留給你
     - 通知附上整則請求，每一行標 `> `，內容不能假裝成另一則通知
     - 摘要放不下的長留言、MR 描述，以及含掃不到秘密的 commit 的 push，不交給主對話
-    - 預設只限 Opus 與 Fable、每回合 5 筆。**核准後立即生效，不通知也不能取消** (例如留言對 GitLab 上的人可見)，事後在核准頁的「已處理」、Thread 的紀錄與稽核查看。要有反悔的時間，把 `approve_delay` 設為 1 到 300 秒；設了之後沒看到通知，時間到仍會執行
+    - 預設只限 Opus 與 Fable、每回合 5 筆。**核准後立即生效，不通知也不能取消** (例如留言對 GitLab 上的人可見)，事後在待辦的「已處理」、Thread 的紀錄與稽核查看。要有反悔的時間，把 `approve_delay` 設為 1 到 300 秒；設了之後沒看到通知，時間到仍會執行
     - 交給主對話決定的請求最多 2 分鐘[不列給你](web/threads.md#先不打斷你)，只影響 WebUI 顯示什麼：請求照樣等待，不會因此放行；Thread 頁與 `uran approval list` 看得到。記錄不到或 daemon 重啟後一律列給你
     - 預設只有最上層的主對話能代核准；`approve_nested` 開啟時中間層的範圍取整條上層的交集、條件取最嚴的，不會比上層大
     - 模型以 claude 的 init 回報判斷；同一個容器內的程式無法改 core 讀到的 init，但能偽造 hook
@@ -542,10 +542,14 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 被 prompt injection 時可能沿著任務鏈傳下去
     - 鏈超過 3 層需核准
     - GitLab 不會為自己的動作建立 To-Do：bot 帳號與使用者同一個時，只有 label 觸發有效
-- **GitLab 操作預設允許**：`clone`、`push`、`create_mr`、`comment`、`issue_update`、`claim` 預設允許，agent 不經人確認就 clone、推新分支、開 MR、在任務內留言
+- **GitLab 操作預設允許**：`clone`、`push`、`create_mr`、`comment`、`issue_update`、`claim` 預設允許，agent 不經人確認就 clone、推新分支、開 MR
     - 被 prompt injection 時沒有人即時發現；可在「設定 → 權限」改成詢問或拒絕
     - 預設分支一律拒絕，別人的既有分支預設詢問 (`gitlab.push_foreign`)，force push 依 `gitlab.force_push`
-    - 留言照常清洗；不受信任的任務接手前一律核准
+    - 留言、label 與 reviewer 的變更預設先給你[審核](web/reviews.md)；WebUI 沒有啟用又不在對話中時，任務內的留言與 label 直接送出
+        - 送出時以當時的設定重新檢查範圍、開關與信任名單，內容照常清洗；你修改的文字含秘密或 key 形狀時拒絕
+        - 只能從 Agent 提出的 label、reviewer 中挑，不能加新的；看過之後又改過的不送
+        - 設為 `allow` 時，被 prompt injection 的 agent 能直接以 bot 留言；改成 `allow` 屬於放寬
+    - 不受信任的任務接手前一律核准
 - **容器內的 `git push`**：`git-remote-uran` 把 push 轉成 MCP 的 `push`，agent 不持有 token
     - 規則與 `push` 相同 (分支、秘密、CI、大小)，只接受登記的 repo 與 `uran://` 的 remote
     - remote helper 由 agent 容器執行，可被 agent 改寫或繞過；檢查都在 core 與 oberon，繞過只會失去 push 的能力
@@ -617,7 +621,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 大的 push 核准後一次最多可推 5000 個 commit，影響變大
 - **留言清洗可放寬** (`gitlab.comment_filters`)：關閉 `embeds` 後被注入的 agent 可用外部圖片網址夾帶資料，`mentions = any` 可 `@all`；quick action 與秘密比對不能關
     - `gitlab.push_key_shapes = notify` 時 key 形狀只通知 (照常推送，通知與稽核)：推上去的若是真的憑證 (uran 沒有設定的)，已到 GitLab，要撤銷
-    - 已設定的秘密預設要你核准才推 (`gitlab.push_secrets = ask`)，只放行核准頁列出的位置：核准錯了，真的秘密就在 GitLab 上，要更換
+    - 已設定的秘密預設要你核准才推 (`gitlab.push_secrets = ask`)，只放行核准時列出的位置：核准錯了，真的秘密就在 GitLab 上，要更換
         - agent 不能自己放行，主對話也不能代核准；`notify` 時不再詢問，事後才在通知與稽核看到
         - 分支名稱含秘密、掃描不完整、命中太多處時不能核准，一律擋下
 - **掃不到的 commit 核准後可推**：宣告 UTF-8 以外的 `encoding` 或 header 讀不懂的 commit 不能確定掃得完整，每次都由使用者核准 (`auto` 與主對話都不能代替)
@@ -630,7 +634,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 掃描時不執行 git：檔案可以湊成一個 bare repo，它的 config 能指定要執行的程式
     - 結果只有類別、檔名與行號，core 重新驗證；格式不對時當成沒有掃描
     - `gitlab.static_scan`、`github.static_scan` 可關閉
-- **自動靜態掃描的結果只是線索**：沒列出不代表安全。掃描失敗或逾時時照常 checkout 與 push，核准頁寫明沒有掃描
+- **自動靜態掃描的結果只是線索**：沒列出不代表安全。掃描失敗或逾時時照常 checkout 與 push，核准的內容寫明沒有掃描
 - **[套件檢查](packages.md)只是線索，預設不擋下**：沒有公告的惡意套件查不出來，下載數與 star 可以造假
     - 檢查失敗時照常 push 並寫明；授權設成 `ask` 時改為要核准
     - OSV-Scanner 或 lockfile 的 parser 有漏洞時，repo 的作者可能在 cressida 的容器內執行程式：能改漏洞資料與之後的檢查結果，拿不到 token 與 workspace
@@ -718,10 +722,10 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 結果送回開始的對話時同樣標為資料；處理過不受信任任務的對話不能提出
     - 同上，同一個容器內的程序可冒用進行中的對話回合呼叫 `flow_result`、`edit_flow`
     - 每一步 (最多 10 次) 與一次執行 (最多 50 個步驟) 都有上限；配額照樣耗用
-- **待確認由 Agent 自己判斷**：[待確認](web/confirmations.md)不擋任何事，Agent 可能把該先問你、改不回來的事記成待確認
+- **追認由 Agent 自己判斷**：[追認](web/confirmations.md)不擋任何事，Agent 可能把該先問你、改不回來的事記成追認
     - 「同意」不是核准：core 的核准與權限判斷不讀這份清單
     - 文字由 Agent 寫，以純文字顯示、遮蔽已登記的秘密；內容可能與實際做的不同，push 與 MR 仍以 diff 為準
-    - 「改成…」開的回合用 Agent 的 Tool 權限，與你送出下一句相同；不受信任的只送回原對話，不能帶進新對話
+    - 「修改」開的回合用 Agent 的 Tool 權限，與你送出下一句相同；不受信任的只送回原對話，不能帶進新對話
     - 同上，同一個容器內的程序可冒用進行中的對話回合呼叫 `confirm_later`
 - **核准的檢討會影響之後的每個 session**：[檢討](improve.md#檢討)由 Agent 寫，你核准後載入它之後的 session
     - Agent 讀過的網頁、repo 內容可能帶提示注入，讓它提出有害的作法；核准前看內容。處理過不受信任任務的對話不能提出

@@ -1,18 +1,18 @@
 // 頂列 (固定深色) + 可收合的左側導覽 + 主內容。
 // 左側導覽：上面為總覽、全部對話、任務、GitLab，下面為無限捲動的對話清單 (NavChats)。
-// 頂列右側：狀態 (等待中、處理中、待核准、今天完成、今天失敗；窄螢幕併成一顆)、配額 (兩個圓餅圖)、通知、主題、使用者選單 (設定、系統、稽核紀錄)；下緣為請求進度條。
+// 頂列右側：任務的狀態 (等待中、處理中、今天完成、今天失敗；窄螢幕併成一顆)、待辦、配額 (兩個圓餅圖)、主題、使用者選單 (設定、系統、稽核紀錄)；下緣為請求進度條。
 // 窄螢幕 (≤ 720px)：導覽預設隱藏，☰ 開成蓋在內容上的抽屜，點連結、背景或 Esc 關閉。
 
-import { useHref, hostKey, HostScope, ONLY_HERE, useMerged, usePick, useRemotes, useHost, type HostName } from "../lib/hosts";
+import { useHref, hostKey, HostScope, ONLY_HERE, useMerged, usePick, useRemotes, useJoined, joinChats, useHost, type HostName } from "../lib/hosts";
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { activeRequests, subscribeActivity } from "../api/client";
-import type { AgentView, AutoStatusView, Overview, PendingItem, QuotaView, ConfirmationView } from "../api/types";
+import type { AgentView, AutoStatusView, ChatList, Overview, PendingItem, QuotaView, ConfirmationView, CommentReviewView } from "../api/types";
 import { autoCounts, sumCounts, type Counts } from "../lib/board";
 import { DEFAULT_OPTIONS, liveQuota, loadLayout, quotaLabel, toneAt, type Options } from "../lib/dashboard";
 import { shortTime } from "../lib/format";
 import { GITLAB_QUERY } from "../lib/gitlab";
 import { navPage, type Page, type Route } from "../lib/router";
-import { compactLabel, sideApprovalsOpen, stateLabel, stateLink, TOP_STATES, type TopState } from "../lib/topbar";
+import { compactLabel, inboxLink, sideApprovalsOpen, stateLabel, stateLink, TOP_STATES, type TopState } from "../lib/topbar";
 import { useAgentNotices, usePendingAlerts } from "../lib/notify";
 import { pageTitle, useDetail } from "../lib/pageTitle";
 import { confirmWidth, loadNavCollapsed, navWidth, saveNavCollapsed } from "../lib/prefs";
@@ -27,9 +27,12 @@ import { AgentLooks } from "./AgentAvatar";
 import { agentLook, type AgentLook } from "../lib/agentColor";
 import { HostBar, HostsDown } from "./HostBar";
 import { useFarFeature } from "./FeatureGate";
-import { Bell } from "./Bell";
+import { useAlerts } from "./Alerts";
 import { ConfirmPanel } from "./ConfirmPanel";
-import { closeConfirmations, Confirmations, countOpen, openConfirmations, useConfirmPanel } from "../lib/confirmations";
+import { ReviewModal } from "./ReviewModal";
+import { openGroups, Reviews } from "../lib/reviews";
+import { askingChats, inboxCounts, inboxLabel, todo, type KindCounts } from "../lib/inbox";
+import { closeConfirmations, Confirmations, countOpen, useConfirmPanel } from "../lib/confirmations";
 import { Icon, type IconName } from "./Icon";
 import { Menu } from "./Menu";
 import { NavChats } from "./NavChats";
@@ -38,10 +41,10 @@ import { Splitter } from "./Splitter";
 import { StaleBar } from "./StaleBar";
 import { Confirm, Spinner } from "./ui";
 
-/** 導覽與待確認最多多寬 (同 CSS 的 --nav-now、--cf-now) */
+/** 導覽與待追認最多多寬 (同 CSS 的 --nav-now、--cf-now) */
 const navRoom = (wrap: HTMLElement) => {
   const confirm = wrap.classList.contains("cf-on") ? wrap.querySelector(".cf") : null;
-  // 內容留 640px (對話才放得下右分割)；待確認開著時留 400px
+  // 內容留 640px (對話才放得下右分割)；待追認開著時留 400px
   const rest = confirm ? confirm.clientWidth + 1 + 400 : 640;
   return Math.min(navWidth.range.max, Math.max(navWidth.range.min, wrap.clientWidth - rest));
 };
@@ -78,7 +81,7 @@ export const PAGE_NAMES: Partial<Record<Page, string>> = {
   flows: "流程",
   schedules: "排程",
   gitlab: "GitLab",
-  approvals: "核准",
+  approvals: "待辦",
   settings: "設定",
   claudeFile: "設定",
   agents: "管理 Agent",
@@ -157,54 +160,44 @@ function Quota() {
 /** 一個狀態的數字 (超過 99 寫 99+) */
 const num = (n: number) => (n > 99 ? "99+" : String(n));
 
-/** 一個狀態的按鈕：圓點、名稱、數字；待核准數大於 0 時醒目 (`hot`) */
-function StateLink({ s, n, link, on }: { s: TopState; n: number; link: string; on: boolean }) {
-  const hot = s.key === "approvals" && n > 0;
+/** 一個狀態的按鈕：圓點、名稱、數字 */
+function StateLink({ s, n }: { s: TopState; n: number }) {
   return (
     <a
-      className={["hdr-st", hot ? "hot" : "", n === 0 ? "zero" : "", on ? "on" : ""].filter(Boolean).join(" ")}
-      href={link}
-      aria-current={on ? "page" : undefined}
+      className={n === 0 ? "hdr-st zero" : "hdr-st"}
+      href={stateLink(s.key)}
       aria-label={stateLabel(s, n)}
       title={s.label}
     >
-      {hot ? <Icon name="shield" size={14} /> : <i className={`bd-dot ${s.tone}`} aria-hidden="true" />}
+      <i className={`bd-dot ${s.tone}`} aria-hidden="true" />
       <span className="hdr-st-l">{s.short}</span>
       <span className="num">{num(n)}</span>
     </a>
   );
 }
 
-/**
- * 頂列右側的狀態：寬螢幕五個按鈕，窄螢幕併成一顆 (處理中與待核准數，點了展開選單)。
- * counts 為 null (Auto 狀態還沒到) 時只顯示待核准
- */
-function States({ counts, pending, route, narrow, approvalsOn }: { counts: Counts | null; pending: number; route: Route; narrow: boolean; approvalsOn: boolean }) {
-  const shown = TOP_STATES.filter((s) => counts !== null || s.key === "approvals");
-  const n = (s: TopState) => (counts === null ? pending : counts[s.key]);
+/** 頂列右側的狀態：寬螢幕四個按鈕，窄螢幕併成一顆 (處理中的數量，點了展開選單) */
+function States({ counts, narrow }: { counts: Counts; narrow: boolean }) {
   if (narrow) {
-    const c: Counts = counts ?? { waiting: 0, running: 0, approvals: pending, done: 0, failed: 0 };
     return (
       <Menu
-        label={compactLabel(c)}
+        label={compactLabel(counts)}
         title="狀態"
-        buttonClass={c.approvals > 0 ? "hdr-st hdr-st-all hot" : "hdr-st hdr-st-all"}
+        buttonClass="hdr-st hdr-st-all"
         button={
           <>
             <i className="bd-dot run" aria-hidden="true" />
-            <span className="num">{num(c.running)}</span>
-            {c.approvals > 0 ? <Icon name="shield" size={14} /> : <i className="bd-dot ask" aria-hidden="true" />}
-            <span className="num">{num(c.approvals)}</span>
+            <span className="num">{num(counts.running)}</span>
           </>
         }
       >
         {({ close }) =>
-          shown.map((s) => (
-            <a key={s.key} role="menuitem" className="menu-item" href={stateLink(s.key, route, narrow)} onClick={() => close(false)}>
+          TOP_STATES.map((s) => (
+            <a key={s.key} role="menuitem" className="menu-item" href={stateLink(s.key)} onClick={() => close(false)}>
               <i className={`bd-dot ${s.tone}`} aria-hidden="true" />
               {s.label}
               <span className="sp" />
-              <b className="num">{n(s)}</b>
+              <b className="num">{counts[s.key]}</b>
             </a>
           ))
         }
@@ -213,12 +206,32 @@ function States({ counts, pending, route, narrow, approvalsOn }: { counts: Count
   }
   return (
     <ul className="hdr-sts" aria-label="狀態">
-      {shown.map((s) => (
+      {TOP_STATES.map((s) => (
         <li key={s.key}>
-          <StateLink s={s} n={n(s)} link={stateLink(s.key, route, narrow)} on={s.key === "approvals" && approvalsOn} />
+          <StateLink s={s} n={counts[s.key]} />
         </li>
       ))}
     </ul>
+  );
+}
+
+/** 待辦：有要審核的時醒目；只有提問或通知時不寫數字，以圓點表示 */
+function InboxLink({ counts, link, on }: { counts: KindCounts; link: string; on: boolean }) {
+  const n = todo(counts);
+  const rest = counts.ask + counts.notice;
+  const label = inboxLabel(counts);
+  return (
+    <>
+      <a className={["hdr-st hdr-inbox", counts.review > 0 ? "hot" : "", n + rest === 0 ? "zero" : "", on ? "on" : ""].filter(Boolean).join(" ")} href={link} aria-current={on ? "page" : undefined} aria-label={label} title={label}>
+        <Icon name="bell" size={16} />
+        <span className="hdr-st-l">待辦</span>
+        {n > 0 ? <span className="num">{num(n)}</span> : rest > 0 && <i className="hdr-new" aria-hidden="true" />}
+      </a>
+      {/* 數量改變時讀出 (連結的名稱改變不會被讀出) */}
+      <span className="sr-only" aria-live="polite">
+        {n + rest > 0 ? label : ""}
+      </span>
+    </>
   );
 }
 
@@ -351,11 +364,6 @@ function Offline() {
   );
 }
 
-/** 頁首的 live region：待核准數與等待回答的權限詢問數 (改變時由螢幕閱讀器讀出)；都沒有時為空 */
-export function liveCounts(pending: number, waiting: number): string {
-  return [pending > 0 ? `${pending} 筆待核准` : "", waiting > 0 ? `${waiting} 個權限詢問等待回答` : ""].filter(Boolean).join("，");
-}
-
 export function Shell({ route, user, onLogout, children }: { route: Route; user: string; onLogout: () => Promise<void>; children: ReactNode }) {
   const href = useHref();
   const [collapsed, setCollapsed] = useState(loadNavCollapsed);
@@ -367,7 +375,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
   const others = useRemotes<Overview>("/api/overview");
   const pendingBy = new Map<string, number | null>([["", data?.status.approvals_pending ?? null], ...others.map((r) => [r.host ?? "", r.data?.status.approvals_pending ?? null] as const)]);
   const pending = [...pendingBy.values()].reduce<number>((a, n) => a + (n ?? 0), 0);
-  // 等待回答的權限詢問 (與鈴鐺同一個即時更新的 topic)
+  // 等待回答的權限詢問 (與待辦同一個即時更新的 topic)
   const waiting = (useMerged<PendingItem>("/api/pending", POLL).data ?? []).reduce((n, p) => n + (p.kind === "chat_permit" ? p.count : 0), 0);
   // 頂列的狀態：等待中、處理中、今天完成與失敗由 Auto 狀態 (與總覽同一個即時更新的 topic)
   const auto = useApi<AutoStatusView>("/api/auto", POLL).data;
@@ -376,7 +384,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
   const page = navPage(route);
   // 「全部對話」只在清單頁亮起 (單一對話由下方的對話清單標出)
   const current = route.page === "chats" && route.id !== null ? null : page;
-  // 在單一對話中 (寬螢幕) 核准開在右分割，不離開對話；再按一次關閉
+  // 在單一對話中 (寬螢幕) 待辦開在右分割，不離開對話；再按一次關閉
   const sideApprovals = sideApprovalsOpen(route, narrow);
   const features = useFeatures();
   const looks = useAgentLooks();
@@ -426,11 +434,18 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
     </a>
   );
   const chatId = route.page === "chats" ? route.id : null;
-  // 待確認的側欄：各處 (對話清單、對話、核准) 共用這一份資料
+  // 追認的側欄：各處 (對話清單、對話、核准) 共用這一份資料
   const cf = useMerged<ConfirmationView>("/api/confirmations", { ...POLL, keep: true });
   const confirms = useMemo(() => ({ list: cf.data, error: cf.error, reload: cf.reload, unread: cf.unread }), [cf.data, cf.error, cf.reload, cf.unread]);
   const cfOpen = useConfirmPanel().open;
-  const cfCount = countOpen(cf.data);
+  const rv = useMerged<CommentReviewView>("/api/reviews", { ...POLL, keep: true });
+  const reviews = useMemo(() => ({ list: rv.data, reload: rv.reload }), [rv.data, rv.reload]);
+  const alerts = useAlerts(false);
+  const chats = useJoined<ChatList>("/api/chats?status=all", joinChats, { ...POLL, keep: true }).data;
+  const inbox = useMemo(
+    () => inboxCounts({ approvals: pending, reviews: openGroups(rv.data).length, confirms: countOpen(cf.data), asking: askingChats(chats?.chats ?? []).length }, alerts.items),
+    [pending, alerts.items, rv.data, cf.data, chats],
+  );
   // 蓋滿畫面時：換頁就關閉 (同一段對話只收起右分割的不算：打開側欄時會收起它)
   const at = chatId === null ? href(route) : chatId;
   useEffect(() => {
@@ -440,6 +455,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
   return (
     <AgentLooks.Provider value={looks}>
     <Confirmations.Provider value={confirms}>
+    <Reviews.Provider value={reviews}>
     <div className="app">
       <a
         className="skip"
@@ -474,35 +490,15 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
           </span>
         )}
         <span className="hdr-sp" />
-        <States counts={counts} pending={pending} route={route} narrow={narrow} approvalsOn={current === "approvals" || sideApprovals} />
-        <button
-          type="button"
-          className={["hdr-st hdr-cf", cfCount === 0 ? "zero" : "", cfOpen ? "on" : ""].filter(Boolean).join(" ")}
-          aria-expanded={cfOpen}
-          aria-controls={cfOpen ? "cf-panel" : undefined}
-          aria-label={`待確認 ${cfCount} 筆`}
-          title="待確認"
-          onClick={() => {
-            setDrawer(false);
-            if (cfOpen) closeConfirmations();
-            else openConfirmations();
-          }}
-        >
-          <Icon name="diamond" size={14} />
-          <span className="hdr-st-l">待確認</span>
-          <span className="num">{num(cfCount)}</span>
-        </button>
+        {counts && <States counts={counts} narrow={narrow} />}
+        <InboxLink counts={inbox} link={inboxLink(route, narrow)} on={current === "approvals" || sideApprovals} />
         <span className="hdr-vsep" aria-hidden="true" />
         <HostScope host={pickHost}>
           <Quota />
         </HostScope>
-        <Bell />
         <ThemeMenu />
         <UserMenu name={name} host={pickHost} onLogout={onLogout} />
         <TopProgress />
-        <span className="sr-only" aria-live="polite">
-          {liveCounts(pending, waiting)}
-        </span>
       </header>
       <Offline />
       <StaleBar />
@@ -518,10 +514,12 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
           <HostBar route={route} />
           {children}
         </main>
-        {cfOpen && !cover && <Splitter store={confirmWidth} name="--cf-w" grow={-1} room={confirmRoom} label="待確認的寬度" className="cf-sep" />}
+        {cfOpen && !cover && <Splitter store={confirmWidth} name="--cf-w" grow={-1} room={confirmRoom} label="追認的寬度" className="cf-sep" />}
         {cfOpen && <ConfirmPanel current={chatId} cover={cover} />}
       </div>
+      <ReviewModal />
     </div>
+    </Reviews.Provider>
     </Confirmations.Provider>
     </AgentLooks.Provider>
   );

@@ -1,5 +1,5 @@
 // Thread 與核准：第 2 層 Thread 的面板與通知、左側清單標出 Thread 在等你、並排時各顯示各的待核准、
-// 停止與封存前列出後果、主對話代核准的倒數、要注意的通知列入鈴鐺、審查回覆的草稿換頁前先確認
+// 停止與封存前列出後果、主對話代核准的倒數、要注意的通知列入待辦、審查回覆的草稿換頁前先確認
 
 import { expect, test, type Page } from "@playwright/test";
 
@@ -209,7 +209,7 @@ test("停止回合：有排入的訊息時先列出會清除幾則，停止後�
   // 封存待審查的 Thread：任務一併結束
   await page.goto("/#/chats/00000000-0000-4000-8000-000000000004");
   await page.getByRole("button", { name: "對話操作" }).click();
-  await page.getByRole("menuitem", { name: "封存…" }).click();
+  await page.getByRole("menuitem", { name: "封存" }).click();
   await expect(page.getByRole("dialog", { name: "封存對話" }).locator(".risk-facts")).toContainText("#41 還沒結束時一併標為完成");
   await done();
 });
@@ -219,7 +219,7 @@ test("主對話代核准：通知與卡片倒數、可取消；已處理的寫�
   await nested(page);
   await page.request.get("/__e2e/notices?parent=51");
   await login(page);
-  await page.goto("/#/approvals");
+  await page.goto("/#/approvals?show=all");
   const card = page.locator('.ap-card[data-row="51"]');
   await expect(card.locator(".ap-sched")).toContainText(/主對話已核准，\d+ 秒後生效/);
   await expect(page.locator('.ap-card[data-row="50"] .ap-sched')).toHaveCount(0);
@@ -237,18 +237,18 @@ test("主對話代核准：通知與卡片倒數、可取消；已處理的寫�
   await done();
 });
 
-test("要注意的通知列在鈴鐺並連到核准頁，看過後不再列", async ({ page }) => {
+test("要注意的通知列在待辦的通知，看過後頂列不再計入", async ({ page }) => {
   await login(page);
   await page.request.get(`/__e2e/notices?kind=secret_pushed&text=${encodeURIComponent("dev push x to group/app pushed, 1 place(s): .env:1: secret db")}`);
   await page.reload();
-  const bell = page.getByRole("button", { name: /待處理/ });
-  await bell.click();
-  const row = page.locator("li").filter({ hasText: "1 則通知要注意" }).first();
-  await expect(row).toBeVisible();
-  await row.getByRole("link", { name: "查看" }).click();
-  await expect(page.getByRole("region", { name: "通知" })).toContainText("秘密已推送 (要換掉)");
-  await bell.click();
-  await expect(page.locator("li").filter({ hasText: "1 則通知要注意" }).getByRole("link", { name: "查看" })).toHaveCount(0);
+  const inbox = page.getByRole("banner").getByRole("link", { name: /^待辦/ });
+  const notices = async () => Number(/通知 (\d+)/.exec((await inbox.getAttribute("aria-label")) ?? "")?.[1] ?? 0);
+  await expect.poll(notices).toBeGreaterThan(0);
+  const before = await notices();
+  await inbox.click();
+  await page.getByRole("button", { name: /^通知/ }).click();
+  await expect(page.getByRole("region", { name: "最近的通知" })).toContainText("秘密已推送 (要換掉)");
+  await expect.poll(notices).toBe(before - 1);
 });
 
 test("審查回覆改過內容：按上一頁先確認，留下時內容還在", async ({ page }) => {
@@ -268,7 +268,7 @@ test("審查回覆改過內容：按上一頁先確認，留下時內容還在",
   await expect(dlg.getByRole("textbox", { name: "回覆內容" })).toHaveValue("改過的回覆");
 });
 
-test("主對話決定中的核准與權限詢問：不計數、不列在核准頁與總覽、清單不標「等你」；Thread 說明在等什麼，仍可自己決定；主對話不決定後照常列出", async ({ page }) => {
+test("主對話決定中的核准與權限詢問：不計數、不列在待辦與總覽、清單不標「等你」；Thread 說明在等什麼，仍可自己決定；主對話不決定後照常列出", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const done = await guard(page);
   await page.request.get("/__e2e/coordinator?held=1");
@@ -282,9 +282,9 @@ test("主對話決定中的核准與權限詢問：不計數、不列在核准�
   await expect(page.getByText("筆等你核准")).toHaveCount(0);
   await expect(page.locator(".navc-wait")).toHaveCount(0);
   await expect(page).not.toHaveTitle(/^\(/);
-  // 核准頁不列；由 Thread 開啟的那一筆可以決定
+  // 待辦頁不列；由 Thread 開啟的那一筆可以決定
   await page.goto("/#/approvals");
-  await expect(page.locator(".empty")).toHaveText("沒有資料");
+  await expect(page.getByRole("region", { name: "審核", exact: true })).toBeVisible();
   await expect(page.locator(".ap-card")).toHaveCount(0);
   await page.goto("/#/overview");
   await expect(page.locator(".ov-sum").getByText("待核准")).toHaveText("待核准 0");

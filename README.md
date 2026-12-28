@@ -26,7 +26,7 @@ Run Claude Code in a sandbox on your Mac. You give instructions and follow progr
 - **Coordinator**: One chat hands work to several agents at the same time, with one thread per job. When a thread finishes or gets stuck, the chat checks the result and reports to you.
 
 <p>
-  <img src="docs/assets/screenshots/approvals.png" width="49%" alt="The approvals page with a package request and a push that changes CI">
+  <img src="docs/assets/screenshots/approvals.png" width="49%" alt="The inbox with a package request and a push that changes CI">
   <img src="docs/assets/screenshots/audit.png" width="49%" alt="The audit log, where a blocked site can be allowed">
 </p>
 
@@ -66,6 +66,7 @@ Except for the Quick start, the documents below are in Traditional Chinese.
 | Designing multi-agent flows | [Flows](docs/web/flows.md) |
 | Directing every agent from one page with @mentions | [Lobby](docs/web/lobby.md) |
 | Running work on a schedule | [Schedules](docs/web/schedules.md) |
+| Reviewing the agent's GitLab comments and labels before they are sent | [Reviews](docs/web/reviews.md) |
 | Reviewing decisions the agent made on its own | [Confirmations](docs/web/confirmations.md) |
 | What agents learned from rough turns, and repeated problems | [Self-improvement](docs/improve.md) |
 | Letting agents clone, push and open PRs on GitHub without a token | [GitHub](docs/github/README.md), [Create the GitHub App](docs/github/README.md#建立-github-app) |

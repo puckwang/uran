@@ -1,4 +1,4 @@
-//! 待確認的資料 (`docs/web/confirmations.md`)：`confirmations` 表，是 [`Store`] 的子模組。
+//! 追認的資料 (`docs/web/confirmations.md`)：`confirmations` 表，是 [`Store`] 的子模組。
 //!
 //! 核准與權限的判斷不可讀這張表：「同意」只接受作法，不是授權。
 
@@ -419,8 +419,9 @@ impl Store {
         )
     }
 
-    /// 回合沒有正常結束，agent 可能沒做：它帶的修改回到未回答，同意的下次再告訴它
+    /// 回合沒有正常結束，agent 可能沒做：它帶的修改回到未回答，同意的與審核後不送的下次再告訴它
     fn confirm_give_back(&self, chat: &str, turn: i64, why: &str) -> Result<()> {
+        self.review_give_back(chat, turn)?;
         self.confirm_exec(
             "UPDATE confirmations SET state = 'open', note = ?3, updated_ms = ?4
              WHERE chat = ?1 AND turn = ?2 AND state = 'changed'",

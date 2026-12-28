@@ -2,7 +2,7 @@
 
 uran 在 checkout MR 與 push 時檢查改到的 lockfile：有沒有漏洞或惡意套件、授權能不能用、版本是不是剛發佈、下載來源對不對。預設只提醒，不擋下。
 
-例：push 升級了 `axios`，核准頁或通知會寫
+例：push 升級了 `axios`，核准的內容或通知會寫
 
 ```
 "npm axios@1.14.1 from 1.13.0" (malware MAL-2026-1, needed by app)
@@ -13,7 +13,7 @@ uran 在 checkout MR 與 push 時檢查改到的 lockfile：有沒有漏洞或�
 | 時機 | 檢查的套件 | 結果 |
 |---|---|---|
 | checkout GitLab 的 MR | 與目標分支的 merge base 相比，新增或換版本的 | agent 收到的 `packages` |
-| push | 同[自動掃描的基準](code-analysis.md#自動掃描) | 需要核准時在核准頁，否則記在任務，要注意的另外通知你；agent 也收到 |
+| push | 同[自動掃描的基準](code-analysis.md#自動掃描) | 需要核准時寫在核准的內容，否則記在任務，要注意的另外通知你；agent 也收到 |
 | agent 呼叫 [`scan_packages`](mcp-tools.md#套件檢查) | 資料夾內全部的套件 | agent |
 | 你審查套件：核准 `request_package`、勾選學到的套件 | 那個套件的最新版本 | 授權、下載數、star、原始碼、第一次發佈、漏洞 |
 
@@ -36,7 +36,7 @@ uran 在 checkout MR 與 push 時檢查改到的 lockfile：有沒有漏洞或�
 
 - **授權**：`OR` 取最寬的，`AND` 取最嚴的。registry 與 deps.dev 不同時用較嚴的。LGPL、MPL 不提醒
 - **沒有檢查到**：查詢失敗、讀不懂或換成 symlink 的檔案、漏洞資料超過 3 天沒更新都會寫出來，不當成沒有問題
-- **全部的授權**：每種授權各有幾個套件，列在核准頁與給 agent 的結果
+- **全部的授權**：每種授權各有幾個套件，列在核准的內容與給 agent 的結果
 
 ### 認得的檔案
 

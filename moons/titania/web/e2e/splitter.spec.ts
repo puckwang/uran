@@ -34,7 +34,7 @@ async function drag(page: Page, name: string, sel: string, dx: number, dy = 0) {
   return [before, (await box(page, sel))[side]] as const;
 }
 
-test("導覽、待確認、流程面板可以調整寬度", async ({ page }) => {
+test("導覽、待追認、流程面板可以調整寬度", async ({ page, request }) => {
   await login(page);
   const nav = page.getByRole("separator", { name: "導覽的寬度" });
   expect(await drag(page, "導覽的寬度", "#nav", 60)).toEqual([248, 308]);
@@ -48,8 +48,10 @@ test("導覽、待確認、流程面板可以調整寬度", async ({ page }) => 
   await nav.dblclick();
   expect((await box(page, "#nav")).width).toBe(248);
 
-  await page.getByRole("button", { name: /^待確認/ }).first().click();
-  const [w, wider] = await drag(page, "待確認的寬度", ".cf", -30);
+  await request.get("/__e2e/confirmations");
+  await page.goto("/#/approvals");
+  await page.getByRole("button", { name: "其他追認" }).click();
+  const [w, wider] = await drag(page, "追認的寬度", ".cf", -30);
   expect(wider - w).toBe(30);
   // 導覽拉到最寬，內容仍放得下
   await nav.press("End");
@@ -59,7 +61,7 @@ test("導覽、待確認、流程面板可以調整寬度", async ({ page }) => 
   await page.getByRole("button", { name: "收合導覽" }).click();
   await expect(nav).toHaveCount(0);
 
-  await page.getByRole("button", { name: /^待確認/ }).first().click();
+  await page.getByRole("button", { name: "關閉待追認" }).click();
   await page.goto("/#/flows/1");
   const [p, wide] = await drag(page, "面板的寬度", ".fl-panel", -50);
   expect([p, wide]).toEqual([300, 350]);

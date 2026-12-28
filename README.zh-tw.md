@@ -26,7 +26,7 @@
 - **指揮**：一段對話把工作分給多個 Agent 同時進行，每件工作是一段 Thread。做完或卡住時，它看過結果再回報給你。
 
 <p>
-  <img src="docs/assets/screenshots/approvals.png" width="49%" alt="核准頁：一張套件申請與一張改到 CI 的推送">
+  <img src="docs/assets/screenshots/approvals.png" width="49%" alt="待辦頁：一張套件申請與一張改到 CI 的推送">
   <img src="docs/assets/screenshots/audit.png" width="49%" alt="稽核紀錄：被封鎖的網站可以直接允許">
 </p>
 
@@ -64,7 +64,8 @@ uran web open                            # https://uran.localhost:1781
 | 自訂多個 agent 的工作流程 | [流程](docs/web/flows.md) |
 | 在一個頁面用 `@` 指揮所有 agent | [對話大廳](docs/web/lobby.md) |
 | 讓 agent 定期或稍後工作 | [排程](docs/web/schedules.md) |
-| 追認 agent 先做的決定 | [待確認](docs/web/confirmations.md) |
+| 審核 agent 送到 GitLab 的留言與 label | [送出前的審核](docs/web/reviews.md) |
+| 追認 agent 先做的決定 | [追認](docs/web/confirmations.md) |
 | Agent 從不順的回合學到的作法、重複發生的狀況 | [自我改善](docs/improve.md) |
 | 讓 agent 在 GitHub clone、push、開 PR，不給 token | [GitHub](docs/github/README.md)、[建立 GitHub App](docs/github/README.md#建立-github-app) |
 | 讓 agent 處理 GitLab 的 MR 與 Issue | [GitLab](docs/gitlab/README.md)、[建立 bot token](docs/gitlab/README.md#建立-bot-token) |

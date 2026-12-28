@@ -56,7 +56,7 @@ export function Lobby({ closed, side }: { closed: boolean; side: string | null }
   const tight = useTight(wrap, SPLIT_MIN);
   const narrow = useNarrow() || tight;
   const seat = side === null ? null : (all.flatMap((t) => t.seats).find((s) => s.chat === side) ?? null);
-  // 待確認的側欄與右分割一次只開一個：後開的為準 (同對話頁)
+  // 待追認的側欄與右分割一次只開一個：後開的為準 (同對話頁)
   const confirming = useConfirmPanel().open;
   const shown = useRef({ side: null as string | null, confirming: false });
   useEffect(() => {

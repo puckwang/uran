@@ -1,4 +1,4 @@
-//! 待確認 (`docs/web/confirmations.md`)：`confirmations.*` 的參數與結果。
+//! 追認 (`docs/web/confirmations.md`)：`confirmations.*` 的參數與結果。
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -103,7 +103,7 @@ pub struct ConfirmChanged {
     pub chat: String,
 }
 
-/// 一筆待確認
+/// 一筆追認
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ConfirmationView {

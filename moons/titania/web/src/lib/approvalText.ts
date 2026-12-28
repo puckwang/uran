@@ -435,7 +435,7 @@ function packageParts(m: RegExpExecArray): { warnings: string[]; fields: Approva
 function push(summary: string): ApprovalText | null {
   const warnings: string[] = [];
   let rest = summary;
-  let verb = "推送";
+  let verb = "Push ";
   for (const [re, make] of PUSH_NOTES) {
     const m = re.exec(rest);
     if (!m) continue;

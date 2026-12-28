@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 use super::oberon::{self, Oberon};
-use super::{Context, agent};
+use super::{Context, agent, comment_reviews};
 use crate::approval_text::{self, PushNote, item_ref, one_line};
 use crate::config::{GitlabConfig, Permission};
 use crate::error::{Error, Result};
@@ -645,7 +645,7 @@ impl Env {
     }
 
     /// 目前的設定；檔案讀不到時為錯誤 (`refused`：因此不能做的事)，用在預設值比使用者的設定寬的地方
-    fn config_or(&self, refused: &str) -> Result<crate::config::Config> {
+    pub(super) fn config_or(&self, refused: &str) -> Result<crate::config::Config> {
         match (&self.cfg_override, &self.home) {
             (None, Some(h)) => crate::config::Config::load_readonly(h).map_err(|_| {
                 Error::new(format!(
@@ -1002,7 +1002,7 @@ impl Env {
     }
 
     /// 給 agent (經 miranda) 的錯誤訊息：含主機路徑時只回通用訊息，完整內容寫進 daemon.log。
-    fn agent_error(&self, e: Error) -> String {
+    pub(super) fn agent_error(&self, e: Error) -> String {
         if self
             .host_paths
             .iter()
@@ -1557,6 +1557,15 @@ fn require_scope(g: &GitlabConfig, project_id: u64, path: &str) -> Result<()> {
         "{name} is no longer in the {} scope (or is excluded)",
         g.section()
     )))
+}
+
+/// 沒有任務的留言 (`comment_on`)：仍處理這個類型、專案仍在範圍內
+pub(super) fn check_kind_scope(g: &GitlabConfig, kind: &str, project_id: u64, path: &str) -> Result<()> {
+    if !g.enabled {
+        return Err(not_enabled(g));
+    }
+    g.require(g.handles(kind), kind_switch(kind))?;
+    require_scope(g, project_id, path)
 }
 
 fn not_enabled(g: &GitlabConfig) -> Error {
@@ -2462,8 +2471,20 @@ fn with_task(mut out: Value, task: i64) -> Value {
     out
 }
 
+/// 這個類型可以留言 (`gitlab.<類型>.comments`)
+fn comments_on(g: &GitlabConfig, kind: &str) -> Result<()> {
+    if g.comments(kind) == Permission::Deny {
+        let what = if kind == "mr" { "merge requests" } else { "issues" };
+        return Err(Error::new(format!(
+            "commenting on {what} is off (gitlab.{kind}.comments is deny)"
+        )));
+    }
+    Ok(())
+}
+
 /// 留言前的檢查與清洗 (秘密整則拒絕；之後清洗並確認長度)。
-fn clean_comment(env: &Env, kind: &str, text: &str) -> Result<String> {
+pub(super) fn clean_comment(env: &Env, kind: &str, text: &str) -> Result<String> {
+    comments_on(&env.gitlab(), kind)?;
     clean_with(env, &agent_policy(env, kind), text)
 }
 
@@ -2478,6 +2499,7 @@ fn clean_with(env: &Env, policy: &Policy, text: &str) -> Result<String> {
 
 /// 同 [`clean_comment`]，但不擋 key 形狀：只用在使用者編輯過並確認的回覆
 fn clean_confirmed(env: &Env, kind: &str, text: &str) -> Result<String> {
+    comments_on(&env.gitlab(), kind)?;
     clean_known(env, &agent_policy(env, kind), text)
 }
 
@@ -2508,7 +2530,7 @@ fn agent_policy(env: &Env, kind: &str) -> Policy {
 /// agent 寫的留言、回覆、審查總結與 MR 描述：清洗後加上使用者設定的前綴與後綴 (`gitlab.comment_prefix`、
 /// `comment_suffix`；在清洗之後加，不改寫，所以送出前再以 [`crate::config::valid_comment_affix`] 確認，不合時拒絕)，
 /// 再確認長度。`fallback` 是沒有設定後綴時的結尾
-fn decorated(env: &Env, agent: &str, body: &str, fallback: &str) -> Result<String> {
+pub(super) fn decorated(env: &Env, agent: &str, body: &str, fallback: &str) -> Result<String> {
     if ![&env.gitlab().comment_prefix, &env.gitlab().comment_suffix]
         .iter()
         .all(|a| crate::config::valid_comment_affix(a))
@@ -2620,7 +2642,7 @@ fn secret_digests(secrets: &[String]) -> Vec<Value> {
 /// Thread 的任務 (`source = thread`) 只有那段 Thread 的回合能用：同一個 Agent 的其他 session (主對話、別的 Thread、
 /// 任務回合) 帶它的 `id` 一律拒絕，避免 Thread 讀進的 MR、Issue 內容與權限跨到別的對話 (`docs/security.md`)。
 fn session_gate(store: &Store, env: &Env, req: &Request, agent: &str) -> Result<()> {
-    // confirm_later 的 id 是待確認的編號，不是任務
+    // confirm_later 的 id 是追認的編號，不是任務
     if matches!(req.op.as_str(), "hook_event" | "list_tasks" | "confirm_later") {
         return Ok(());
     }
@@ -3049,8 +3071,18 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 // 預設回在觸發的 thread (對話)
                 call["reply_to"] = json!(n);
             }
-            if thread.is_some() && a.approval_id.is_none() && env.gitlab().permission("comment") == Permission::Ask {
+            if thread.is_some()
+                && a.approval_id.is_none()
+                && !comment_reviews::wanted(env, agent, &req.session, a.approval_id, &ext.kind)?
+                && env.gitlab().permission("comment") == Permission::Ask
+            {
                 check_reply(env, &ext.kind, &call)?;
+            }
+            if comment_reviews::wanted(env, agent, &req.session, a.approval_id, &ext.kind)? {
+                if thread.is_some() {
+                    check_reply(env, &ext.kind, &call)?;
+                }
+                return save_review(store, agent, &req.session, a.id, &ext, "comment", call, &a.body, "");
             }
             let summary = approval_text::comment(agent, &item_ref(&ext), &at, &body);
             let spent = match ask_gate(
@@ -3096,8 +3128,29 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 "request_changes" => {
                     env.gitlab().require(env.gitlab().allow.comment, "comment")?;
                     let text = a.body.unwrap_or_else(|| "需要修改，詳見其他留言。".into());
-                    let body = clean_comment(env, "mr", &format!("**要求修改**\n\n{text}"))?;
+                    let text = format!("**要求修改**\n\n{text}");
+                    let body = clean_comment(env, "mr", &text)?;
                     let body = decorated(env, agent, &body, "")?;
+                    if comment_reviews::wanted(env, agent, &req.session, a.approval_id, "mr")? {
+                        // 先前的 approve 不等使用者送出這則留言，現在就撤回
+                        let why = withdraw_approval(store, env, link, a.id, &ext)?;
+                        let round = mr_head(link, &ext).unwrap_or_default();
+                        let mut out = save_review(
+                            store,
+                            agent,
+                            &req.session,
+                            a.id,
+                            &ext,
+                            "request_changes",
+                            json!({}),
+                            &text,
+                            &round,
+                        )?;
+                        if let Some(why) = why {
+                            out["warning"] = json!(not_withdrawn("the comment was saved", &why));
+                        }
+                        return Ok(out);
+                    }
                     // 留言的權限為詢問時同 comment：核准綁定 agent、任務與參數
                     raw["sent"] = json!(body);
                     let summary = approval_text::request_changes(agent, &item_ref(&ext), &body);
@@ -3131,46 +3184,49 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                     let out = send_spent_round(store, env, spent, "comment", call, oberon::COMMENT_TIMEOUT, &head)?;
                     let event = (!replayed(&out)).then(|| draft_event("review request_changes", &out, draft));
                     let mut out = draft_note(out, draft);
-                    // 撤回 bot 先前的 approve (減少核准是安全的方向，不需核准)
-                    let undone = if env.gitlab().allow.approve {
-                        link.call(
-                            "review",
-                            json!({"project_id": ext.project_id, "iid": ext.iid, "action": "unapprove"}),
-                            oberon::COMMENT_TIMEOUT,
-                        )
-                        .map(drop)
-                    } else {
-                        Ok(())
-                    };
+                    let why = withdraw_approval(store, env, link, a.id, &ext)?;
                     if let Some(event) = event {
                         store.event(a.id, agent, &event)?;
                     }
-                    // 沒有 approve 可以撤回時 GitLab 回 404；其他的失敗：先前的 approve 可能還在
-                    if let Err(e) = undone.or_else(|e| {
-                        if e.0.contains("/unapprove: HTTP 404") {
-                            Ok(())
-                        } else {
-                            Err(e)
-                        }
-                    }) {
-                        let why = one_line(&env.agent_error(e), 300);
-                        store.event(a.id, "uran", &format!("unapprove failed: {why}"))?;
-                        if let Some(o) = out.as_object_mut() {
-                            o.insert(
-                                "warning".into(),
-                                json!(format!(
-                                    "the comment was sent, but an earlier approval by the bot could not be withdrawn and may still be there ({why}); tell the user, or call review with action unapprove"
-                                )),
-                            );
-                        }
+                    if let (Some(why), Some(o)) = (why, out.as_object_mut()) {
+                        o.insert("warning".into(), json!(not_withdrawn("the comment was sent", &why)));
                     }
                     Ok(out)
                 }
                 "reviewed" => {
                     env.gitlab().require(env.gitlab().allow.comment, "comment")?;
+                    // 不能留言時連固定的文字也不送，不另外只設定狀態
+                    comments_on(&env.gitlab(), "mr")?;
                     // 送出審查的 draft note 不能是 internal：internal 設定時只送固定文字 (agent 的內容不送)。
                     // gitlab.mr.comment_draft：agent 的內容也不送 (留言要經使用者送出)，等待中的 draft 不刪除
                     let public = env.gitlab().comment_visibility == "public";
+                    // 先給使用者審查：總結排在還沒送出的留言之後。沒有要留言時只設定狀態，照舊
+                    let review = comment_reviews::wanted(env, agent, &req.session, a.approval_id, "mr")?;
+                    let text = match a.body.as_deref() {
+                        Some(b) if public => Some(b),
+                        _ if env.gitlab().mr.reviewed_note => Some(crate::notices::REVIEW_DONE),
+                        _ => None,
+                    };
+                    if let Some(text) = text.filter(|_| review) {
+                        decorated(env, agent, &clean_comment(env, "mr", text)?, "")?;
+                        let round = mr_head(link, &ext).unwrap_or_default();
+                        let mut out = save_review(
+                            store,
+                            agent,
+                            &req.session,
+                            a.id,
+                            &ext,
+                            "reviewed",
+                            json!({}),
+                            text,
+                            &round,
+                        )?;
+                        if !public && a.body.is_some() {
+                            out["warning"] =
+                                json!("your body was left out (comments are internal): post details with comment");
+                        }
+                        return Ok(out);
+                    }
                     let drafts = env.gitlab().mr.comment_draft;
                     let mut spent = Spent::None;
                     let body = match a.body.as_deref() {
@@ -3314,6 +3370,37 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             }
             let mut call = json!({"project_id": ext.project_id, "iid": ext.iid,
                 "add_labels": a.add_labels, "remove_labels": a.remove_labels});
+            // label 依 `gitlab.label_any`：先審核時存下來，這裡只剩開關 Issue
+            let mut saved = None;
+            if !(a.add_labels.is_empty() && a.remove_labels.is_empty()) {
+                let policy = env.gitlab().labels();
+                if policy == Permission::Deny {
+                    return Err(labels_off());
+                }
+                if policy == Permission::Ask && comment_reviews::reviewable(env, agent, &req.session)? {
+                    // 帶核准重送的是開關 Issue：label 第一次呼叫時已存下
+                    if a.approval_id.is_none() {
+                        let at = (ext.kind.as_str(), ext.project_id, ext.path.as_str(), ext.iid);
+                        saved = Some(save_labels(
+                            store,
+                            env,
+                            agent,
+                            &req.session,
+                            a.id,
+                            at,
+                            &a.add_labels,
+                            &a.remove_labels,
+                        )?);
+                    }
+                    call["add_labels"] = json!([]);
+                    call["remove_labels"] = json!([]);
+                    if a.state.is_none() {
+                        return saved.ok_or_else(|| {
+                            Error::new("the labels already wait for the user's review; call without approval_id")
+                        });
+                    }
+                }
+            }
             if let Some(st) = &a.state {
                 call["state"] = json!(st);
             }
@@ -3330,12 +3417,12 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 "",
                 "",
             )? {
-                Gate::Wait(p) => return Ok(p),
+                Gate::Wait(p) => return Ok(with_labels(p, saved)),
                 Gate::Go(s) => s,
             };
             let out = send_spent(store, env, spent, "issue_update", call, oberon::COMMENT_TIMEOUT)?;
             store.event(a.id, agent, "issue_update")?;
-            Ok(out)
+            Ok(with_labels(out, saved))
         }
         "link_repo" => {
             let a: LinkRepoArgs = args(req.args)?;
@@ -3392,17 +3479,29 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             {
                 return Err(Error::new("invalid reviewer name"));
             }
-            for u in &a.add_reviewers {
-                if !crate::config::valid_gitlab_username(u)
-                    || !(env.gitlab().trusted_for("mr", u) || u.eq_ignore_ascii_case(&env.gitlab().bot_username))
-                {
-                    return Err(Error::new(format!(
-                        "{} is not a trusted user or the bot",
-                        sanitize::terminal_safe(&u.chars().take(64).collect::<String>())
-                    )));
-                }
-            }
+            check_reviewers(&env.gitlab(), &a.add_reviewers)?;
             let path = scoped_path(store, env, agent, &ext, project_id)?;
+            if a.approval_id.is_none()
+                && env.gitlab().permission("mr_update") == Permission::Ask
+                && comment_reviews::reviewable(env, agent, &req.session)?
+            {
+                return comment_reviews::save(
+                    store,
+                    agent,
+                    &req.session,
+                    &comment_reviews::Draft {
+                        task_id: a.id,
+                        kind: "mr",
+                        project_id,
+                        path: &path,
+                        iid,
+                        source: "reviewers",
+                        call: json!({}),
+                        round: "",
+                        body: &comment_reviews::change_body(&a.add_reviewers, &a.remove_reviewers)?,
+                    },
+                );
+            }
             let summary = approval_text::reviewers(agent, &path, iid, &a.add_reviewers, &a.remove_reviewers);
             let spent = match ask_gate(
                 store,
@@ -4222,7 +4321,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             let environment = env.request_environment(&cfg, agent, req.source.as_deref());
             super::notify::notify_user(store, home, &cfg, &from, environment, req.args)
         }
-        // 待確認 (docs/web/confirmations.md)：只有 WebUI 對話的回合可以用
+        // 追認 (docs/web/confirmations.md)：只有 WebUI 對話的回合可以用
         "confirm_later" => {
             let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
             let from = super::threads::Origin {
@@ -4604,8 +4703,8 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             }
             Ok(untrusted("list", out))
         }
-        "comment_on" => comment_on(store, env, agent, args(req.args)?),
-        "label_on" => label_on(store, env, agent, args(req.args)?),
+        "comment_on" => comment_on(store, env, agent, &req.session, args(req.args)?),
+        "label_on" => label_on(store, env, agent, &req.session, args(req.args)?),
         "ask_human" => {
             let a: AskHumanArgs = args(req.args)?;
             let id = positive(a.id)?;
@@ -5407,9 +5506,133 @@ fn scoped_item(env: &Env, kind: &str, project: &str, iid: u64) -> Result<(Value,
     Ok((info, project_id, item))
 }
 
+/// 要求修改時撤回 bot 先前的 approve (減少核准是安全的方向，不需核准)；回傳沒撤回的原因。
+/// 沒有 approve 可以撤回時 GitLab 回 404；其他的失敗：先前的 approve 可能還在
+fn withdraw_approval(
+    store: &Store,
+    env: &Env,
+    link: &Oberon,
+    task_id: i64,
+    ext: &crate::tasks::External,
+) -> Result<Option<String>> {
+    if !env.gitlab().allow.approve {
+        return Ok(None);
+    }
+    let call = json!({"project_id": ext.project_id, "iid": ext.iid, "action": "unapprove"});
+    match link.call("review", call, oberon::COMMENT_TIMEOUT) {
+        Err(e) if !e.0.contains("/unapprove: HTTP 404") => {
+            let why = one_line(&env.agent_error(e), 300);
+            store.event(task_id, "uran", &format!("unapprove failed: {why}"))?;
+            Ok(Some(why))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn not_withdrawn(done: &str, why: &str) -> String {
+    format!(
+        "{done}, but an earlier approval by the bot could not be withdrawn and may still be there ({why}); tell the user, or call review with action unapprove"
+    )
+}
+
+/// 留言先存下給使用者審查 ([`comment_reviews`])；`call` 是要送給 oberon 的參數，內文以 agent 的原文另存。
+/// `round`：MR 的 HEAD，有新的 commit 後同樣的文字是新的一輪；一般留言為空
+#[allow(clippy::too_many_arguments)]
+fn save_review(
+    store: &Store,
+    agent: &str,
+    session: &str,
+    task_id: i64,
+    ext: &crate::tasks::External,
+    source: &str,
+    mut call: Value,
+    body: &str,
+    round: &str,
+) -> Result<Value> {
+    if let Some(o) = call.as_object_mut() {
+        for k in ["kind", "project_id", "iid", "body"] {
+            o.remove(k);
+        }
+    }
+    comment_reviews::save(
+        store,
+        agent,
+        session,
+        &comment_reviews::Draft {
+            task_id,
+            kind: &ext.kind,
+            project_id: ext.project_id,
+            path: &ext.path,
+            iid: ext.iid,
+            source,
+            call,
+            body,
+            round,
+        },
+    )
+}
+
+fn labels_off() -> Error {
+    Error::new("changing labels is off (gitlab.label_any is deny)")
+}
+
+/// 能加為 reviewer 的：這類的信任名單內的人或 bot 自己
+pub(super) fn check_reviewers(g: &GitlabConfig, add: &[String]) -> Result<()> {
+    match add.iter().find(|u| {
+        !crate::config::valid_gitlab_username(u) || !(g.trusted_for("mr", u) || u.eq_ignore_ascii_case(&g.bot_username))
+    }) {
+        None => Ok(()),
+        Some(u) => Err(Error::new(format!(
+            "{} is not a trusted user or the bot",
+            sanitize::terminal_safe(&u.chars().take(64).collect::<String>())
+        ))),
+    }
+}
+
+/// label 的變更先存下給使用者審核；`at`：類型、專案 id 與路徑、iid。不存在的 label 送不出去，先查
+#[allow(clippy::too_many_arguments)]
+fn save_labels(
+    store: &Store,
+    env: &Env,
+    agent: &str,
+    session: &str,
+    task_id: i64,
+    (kind, project_id, path, iid): (&str, u64, &str, u64),
+    add: &[String],
+    remove: &[String],
+) -> Result<Value> {
+    let check = json!({"kind": kind, "project_id": project_id, "iid": iid, "add_labels": add, "remove_labels": remove});
+    oberon_link(env)?.call("set_labels_check", check, oberon::COMMENT_TIMEOUT)?;
+    comment_reviews::save(
+        store,
+        agent,
+        session,
+        &comment_reviews::Draft {
+            task_id,
+            kind,
+            project_id,
+            path,
+            iid,
+            source: "labels",
+            call: json!({}),
+            round: "",
+            body: &comment_reviews::change_body(add, remove)?,
+        },
+    )
+}
+
+/// `issue_update` 的結果附上存下的 label 變更
+fn with_labels(mut out: Value, saved: Option<Value>) -> Value {
+    if let (Some(o), Some(s)) = (out.as_object_mut(), saved) {
+        o.insert("review".into(), s["review"].clone());
+        o.insert("labels".into(), s["note"].clone());
+    }
+    out
+}
+
 /// `label_on`：加或移除範圍內任一 MR、Issue 的 label (不需要 claim 任務)。依 `gitlab.label_any`：`deny` 拒絕、`ask` 每次經
 /// 核准 (綁定 agent、專案 id、類型、iid 與 label)、`allow` 直接送出。`mr_update`、`issue_update` 為拒絕時照樣不能改
-fn label_on(store: &Store, env: &Env, agent: &str, a: LabelOnArgs) -> Result<Value> {
+fn label_on(store: &Store, env: &Env, agent: &str, session: &str, a: LabelOnArgs) -> Result<Value> {
     check_item(&a.kind, &a.project, a.iid)?;
     check_labels(&a.add_labels, &a.remove_labels)?;
     if a.add_labels.is_empty() && a.remove_labels.is_empty() {
@@ -5418,7 +5641,7 @@ fn label_on(store: &Store, env: &Env, agent: &str, a: LabelOnArgs) -> Result<Val
     let g = env.gitlab();
     let policy = g.label_any.as_str();
     if policy != "ask" && policy != "allow" {
-        return Err(Error::new("changing labels is off (gitlab.label_any is deny)"));
+        return Err(labels_off());
     }
     if a.kind == "mr" {
         g.require(g.allow.mr_update, "mr_update")?;
@@ -5426,7 +5649,12 @@ fn label_on(store: &Store, env: &Env, agent: &str, a: LabelOnArgs) -> Result<Val
         g.require(g.allow.issue_update, "issue_update")?;
     }
     g.require(g.handles(&a.kind), kind_switch(&a.kind))?;
-    let (_, project_id, item) = scoped_item(env, &a.kind, &a.project, a.iid)?;
+    let (info, project_id, item) = scoped_item(env, &a.kind, &a.project, a.iid)?;
+    if policy == "ask" && a.approval_id.is_none() && comment_reviews::reviewable(env, agent, session)? {
+        let path = info.get("path").and_then(Value::as_str).unwrap_or_default();
+        let at = (a.kind.as_str(), project_id, path, a.iid);
+        return save_labels(store, env, agent, session, 0, at, &a.add_labels, &a.remove_labels);
+    }
     let change = json!({"add_labels": a.add_labels, "remove_labels": a.remove_labels});
     let mut call = change.clone();
     call["kind"] = json!(a.kind);
@@ -5463,7 +5691,7 @@ fn label_on(store: &Store, env: &Env, agent: &str, a: LabelOnArgs) -> Result<Val
 
 /// `comment_on`：對範圍內任一 MR、Issue 留言 (不需要 claim 任務)。依 `gitlab.comment_any`：`deny` 拒絕、`ask` 每則經
 /// 核准 (綁定 agent、專案 id、類型、iid 與清洗後的內容)、`allow` 直接送出。清洗、秘密比對與 `allow.comment` 照常
-fn comment_on(store: &Store, env: &Env, agent: &str, a: CommentOnArgs) -> Result<Value> {
+fn comment_on(store: &Store, env: &Env, agent: &str, session: &str, a: CommentOnArgs) -> Result<Value> {
     check_item(&a.kind, &a.project, a.iid)?;
     // 程式碼行 (MR)：核准綁定行的位置
     let position = line_position(&a.kind, a.file, a.line, a.side, a.sha)?;
@@ -5501,6 +5729,23 @@ fn comment_on(store: &Store, env: &Env, agent: &str, a: CommentOnArgs) -> Result
         call["discussion"] = json!(d);
     } else if !position.is_null() {
         call["position"] = position;
+    }
+    // 核准只在這則會問使用者時才算：不問時帶著的 `approval_id` 沒有人看過
+    if (a.approval_id.is_none() || policy != "ask") && comment_reviews::wanted(env, agent, session, None, &a.kind)? {
+        if thread.is_some() {
+            check_reply(env, &a.kind, &call)?;
+        }
+        let ext = crate::tasks::External {
+            kind: a.kind,
+            project_id,
+            iid: a.iid,
+            note_id: None,
+            author: String::new(),
+            web_url: String::new(),
+            path: info.get("path").and_then(Value::as_str).unwrap_or_default().into(),
+            creator: String::new(),
+        };
+        return save_review(store, agent, session, 0, &ext, "comment", call, &a.body, "");
     }
     let mut spent = Spent::None;
     if policy == "ask" {
@@ -5548,13 +5793,13 @@ fn as_draft(env: &Env, kind: &str, call: &mut Value) -> bool {
 
 /// oberon 以連線時的 `comment_visibility` 決定留言的可見度：之後存檔改回 `internal` 時，每則留言帶 `internal`
 /// (收緊立即生效)
-fn force_internal(env: &Env, call: &mut Value) {
+pub(super) fn force_internal(env: &Env, call: &mut Value) {
     if env.applied().gitlab.comment_visibility == "public" && env.gitlab().comment_visibility != "public" {
         call["internal"] = json!(true);
     }
 }
 
-/// 任務事件：draft 時記下 draft note 的 id (鈴鐺與「全部送出」依此知道 draft 屬於哪個任務；見 `tasks::open_drafts`)
+/// 任務事件：draft 時記下 draft note 的 id (待辦與「全部送出」依此知道 draft 屬於哪個任務；見 `tasks::open_drafts`)
 fn draft_event(source: &str, out: &Value, draft: bool) -> String {
     match out.get("draft_id").and_then(Value::as_u64).filter(|_| draft) {
         Some(id) if id > 0 => crate::tasks::draft_created(source, id),
@@ -7780,6 +8025,7 @@ pub fn run(ctx: &Context) -> Result<()> {
     let token = gitlab_token(ctx)?;
     // 上一次 daemon 發送途中結束的回覆 (取 pid 鎖之後：同時只有這個 daemon 在發送)
     recover_replies(&store);
+    super::comment_reviews::recover(&store);
     crate::home::write_atomic(&ctx.path(STAMP_FILE), Stamp::current(ctx)?.render().as_bytes())?;
     let link = token.as_ref().map(|_| {
         let link = Arc::new(Oberon::default());
@@ -7941,6 +8187,7 @@ pub fn run(ctx: &Context) -> Result<()> {
                     }
                     if let Ok(s) = Store::open(&ctx.home) {
                         send_replies(&s, env_ref, link);
+                        super::comment_reviews::send_queued(&s, env_ref, link);
                     }
                 }
             });
@@ -12810,6 +13057,582 @@ mod tests {
         assert!(r["result"]["pending_approval"].is_i64(), "{r}");
     }
 
+    /// 留言先給使用者審查 (`gitlab.<類型>.comments`)：agent 的留言不送到 GitLab，使用者決定後才由 daemon 送出，
+    /// 內容照 agent 的規則清洗；不送的告訴 agent
+    #[test]
+    fn comments_wait_for_the_users_review() {
+        let (_t, s) = store();
+        let mr = mr_task(&s);
+        let calls = Arc::new(Mutex::new(vec![]));
+        let c2 = calls.clone();
+        let mut env = gitlab_env(Oberon::fake(move |op, args| {
+            c2.lock().unwrap().push((op.to_string(), args.clone()));
+            Ok(match op {
+                "mr_info" | "issue_info" => json!({"project_id": 7, "path": "g/p"}),
+                _ => json!({"note_id": 1}),
+            })
+        }));
+        let mut cfg = crate::config::Config::default();
+        cfg.web.enabled = true;
+        env.cfg_override = Some(Arc::new(cfg));
+        env.gitlab.comment_visibility = "public".into();
+        let posted = || {
+            let c = calls.lock().unwrap();
+            c.iter()
+                .filter(|(o, _)| o == "comment" || o == "review")
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let sha = "a".repeat(40);
+        let line = json!({"id": mr, "body": "fix\n/approve @all", "file": "a.rs", "line": 3, "sha": sha});
+        let one = call_op(&s, &env, "comment", line.clone())["result"]["review"]
+            .as_i64()
+            .unwrap();
+        // 重送的不再存一次
+        assert_eq!(call_op(&s, &env, "comment", line.clone())["result"]["review"], one);
+        call_op(&s, &env, "comment", json!({"id": mr, "body": "typo"}));
+        let on = json!({"project": "g/p", "kind": "issue", "iid": 4, "body": "reply"});
+        call_op(&s, &env, "comment_on", on);
+        call_op(
+            &s,
+            &env,
+            "review",
+            json!({"id": mr, "action": "request_changes", "body": "no"}),
+        );
+        call_op(
+            &s,
+            &env,
+            "review",
+            json!({"id": mr, "action": "reviewed", "body": "done"}),
+        );
+        // 不能送出的一開始就拒絕，不讓使用者白審
+        let bad = call_op(
+            &s,
+            &env,
+            "comment",
+            json!({"id": mr, "body": "glpat-abcdefghij0123456789"}),
+        );
+        assert!(bad["error"].is_string(), "{bad}");
+        let all = s.reviews_open().unwrap();
+        let sources: Vec<_> = all.iter().map(|c| c.source.as_str()).collect();
+        assert_eq!(
+            sources,
+            ["comment", "comment", "comment", "request_changes", "reviewed"]
+        );
+        // 要求修改：先前的 approve 馬上撤回，留言等使用者
+        let actions = || posted().iter().map(|(_, a)| a["action"].clone()).collect::<Vec<_>>();
+        assert_eq!(actions(), ["unapprove"]);
+        assert!(s.approvals(true).unwrap().is_empty());
+        let link = env.oberon.clone().unwrap();
+        comment_reviews::send_queued(&s, &env, &link);
+        assert_eq!(posted().len(), 1, "nothing is posted before the user decides");
+
+        let decide = |id: i64, choice: &str, text: Option<&str>| {
+            assert!(s.review_decide(id, Some(choice), text).unwrap().is_some());
+            (id, s.review(id).unwrap().unwrap().updated_ms)
+        };
+        // 還沒決定的、看過之後改過的：整批不送
+        assert!(s.review_submit(&[(one, all[0].updated_ms)]).is_err());
+        let seen = decide(one, "send", None);
+        assert!(s.review_submit(&[(seen.0, seen.1 - 1)]).is_err());
+        let mut list = vec![seen, decide(all[1].id, "drop", None)];
+        list.extend(all[2..].iter().map(|c| decide(c.id, "send", None)));
+        list[2] = decide(all[2].id, "send", Some("edited @all"));
+        s.review_submit(&list).unwrap();
+        assert!(s.review_submit(&list).is_err(), "submitted once");
+        comment_reviews::send_queued(&s, &env, &link);
+        comment_reviews::send_queued(&s, &env, &link);
+        let p = posted();
+        let ops: Vec<_> = p
+            .iter()
+            .map(|(o, a)| (o.as_str(), a["action"].as_str().unwrap_or("")))
+            .collect();
+        assert_eq!(
+            ops,
+            [
+                ("review", "unapprove"),
+                ("comment", ""),
+                ("comment", ""),
+                ("comment", ""),
+                ("review", "reviewed")
+            ]
+        );
+        let body = p[1].1["body"].as_str().unwrap();
+        assert!(body.contains("\\/approve") && !body.contains("@all"), "{body}");
+        assert_eq!(
+            p[1].1["position"],
+            json!({"path": "a.rs", "line": 3, "side": "new", "sha": sha})
+        );
+        let edited = p[2].1["body"].as_str().unwrap();
+        assert!(edited.contains("edited") && !edited.contains("@all"), "{edited}");
+        assert_eq!((&p[2].1["kind"], &p[2].1["iid"]), (&json!("issue"), &json!(4)));
+        assert!(p[3].1["body"].as_str().unwrap().contains("要求修改"));
+        assert!(p[4].1["body"].as_str().unwrap().contains("done"));
+        assert!(p[4].1.get("keep_drafts").is_none(), "sets the reviewer state");
+        assert!(s.reviews_open().unwrap().is_empty());
+        let done = s.reviews_done().unwrap();
+        assert_eq!(done.iter().filter(|c| c.state == "sent").count(), 4);
+        assert_eq!(done.iter().filter(|c| c.state == "dropped").count(), 1);
+        // 不送的，agent 再提一次也不存
+        let again = call_op(&s, &env, "comment", json!({"id": mr, "body": "typo"}));
+        assert!(
+            again["result"]["note"]
+                .as_str()
+                .unwrap()
+                .contains("already chose not to send")
+        );
+        assert!(s.reviews_open().unwrap().is_empty());
+        // 關閉後直接送出；沒有 WebUI 也沒有對話時沒有地方審查，照舊
+        env.gitlab.issue.comments = "allow".into();
+        env.gitlab.comment_any = "allow".into();
+        call_op(
+            &s,
+            &env,
+            "comment_on",
+            json!({"project": "g/p", "kind": "issue", "iid": 4, "body": "now"}),
+        );
+        env.cfg_override = Some(Arc::new(crate::config::Config::default()));
+        call_op(&s, &env, "comment", json!({"id": mr, "body": "no web"}));
+        assert_eq!(posted().len(), 7);
+    }
+
+    /// 自己編的 `approval_id` 不能略過審查：留言的權限不詢問時照樣存下，詢問時一定要真的核准過
+    #[test]
+    fn a_made_up_approval_does_not_skip_the_review() {
+        let (_t, s) = store();
+        let mr = mr_task(&s);
+        let calls = Arc::new(Mutex::new(vec![]));
+        let mut env = gitlab_env(Oberon::fake({
+            let calls = calls.clone();
+            move |op, args| {
+                calls.lock().unwrap().push((op.to_string(), args.clone()));
+                Ok(match op {
+                    "mr_info" => json!({"project_id": 7, "path": "g/p"}),
+                    "mr_head" => json!({"sha": "a".repeat(40)}),
+                    _ => json!({"note_id": 1}),
+                })
+            }
+        }));
+        let mut cfg = crate::config::Config::default();
+        cfg.web.enabled = true;
+        env.cfg_override = Some(Arc::new(cfg));
+        env.gitlab.comment_visibility = "public".into();
+        let tries = |tag: &str, ap: i64| {
+            [
+                (
+                    "comment",
+                    json!({"id": mr, "body": format!("{tag} a"), "approval_id": ap}),
+                ),
+                (
+                    "comment_on",
+                    json!({"project": "g/p", "kind": "mr", "iid": 3, "body": format!("{tag} b"), "approval_id": ap}),
+                ),
+                (
+                    "review",
+                    json!({"id": mr, "action": "request_changes", "body": format!("{tag} c"), "approval_id": ap}),
+                ),
+                (
+                    "review",
+                    json!({"id": mr, "action": "reviewed", "body": format!("{tag} d"), "approval_id": ap}),
+                ),
+                (
+                    "label_on",
+                    json!({"project": "g/p", "kind": "mr", "iid": 3, "add_labels": [tag], "approval_id": ap}),
+                ),
+                (
+                    "mr_update",
+                    json!({"id": mr, "add_reviewers": ["uran-bot"], "approval_id": ap}),
+                ),
+            ]
+        };
+        let sent = || {
+            let c = calls.lock().unwrap();
+            c.iter()
+                .filter(|(o, a)| {
+                    matches!(o.as_str(), "comment" | "set_labels" | "mr_update" | "issue_update")
+                        || (o == "review" && a["action"] != "unapprove")
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        for (auto, any) in [("auto", "allow"), ("ask", "ask")] {
+            env.gitlab.approval.comment = auto.into();
+            env.gitlab.comment_any = any.into();
+            for ap in [1, 999] {
+                for (op, args) in tries(&format!("{auto}{ap}"), ap) {
+                    let r = call_op(&s, &env, op, args);
+                    let saved = r["result"]["review"].is_i64();
+                    let comment = matches!(op, "comment" | "comment_on" | "review");
+                    assert!(
+                        if auto == "auto" && comment {
+                            saved
+                        } else {
+                            r["error"].is_string()
+                        },
+                        "{op} {r}"
+                    );
+                }
+            }
+        }
+        assert_eq!(sent(), vec![], "nothing reaches GitLab");
+        assert_eq!(s.reviews_open().unwrap().len(), 8);
+    }
+
+    /// 有留言沒送成時，總結不單獨送出
+    #[test]
+    fn a_review_is_not_sent_without_its_comments() {
+        let (_t, s) = store();
+        let mr = mr_task(&s);
+        let calls = Arc::new(Mutex::new(vec![]));
+        let head = Arc::new(Mutex::new("a".repeat(40)));
+        let fail = Arc::new(Mutex::new(None::<&str>));
+        let (c2, h2, f2) = (calls.clone(), head.clone(), fail.clone());
+        let mut env = gitlab_env(Oberon::fake(move |op, args| {
+            c2.lock().unwrap().push((op.to_string(), args.clone()));
+            match (op, *f2.lock().unwrap()) {
+                ("mr_head", _) => Ok(json!({"sha": *h2.lock().unwrap()})),
+                ("comment", Some(e)) => Err(e.into()),
+                _ => Ok(json!({"note_id": 1})),
+            }
+        }));
+        let mut cfg = crate::config::Config::default();
+        cfg.web.enabled = true;
+        env.cfg_override = Some(Arc::new(cfg));
+        env.gitlab.comment_visibility = "public".into();
+        let link = env.oberon.clone().unwrap();
+        let sent = |op: &str| calls.lock().unwrap().iter().filter(|c| c.0 == op).count();
+        let save = |op: &str, args: Value| {
+            let r = call_op(&s, &env, op, args);
+            r["result"]["review"].as_i64().unwrap_or_else(|| panic!("{r}"))
+        };
+        let submit = |ids: &[i64], choice: &str| {
+            let seen: Vec<_> = ids
+                .iter()
+                .map(|id| (*id, s.review_decide(*id, Some(choice), None).unwrap().unwrap()))
+                .collect();
+            s.review_submit(&seen).unwrap();
+            comment_reviews::send_queued(&s, &env, &link);
+            ids.iter()
+                .map(|id| s.review(*id).unwrap().unwrap())
+                .map(|c| (c.state, c.note.unwrap_or_default()))
+                .collect::<Vec<_>>()
+        };
+        let summary = json!({"id": mr, "action": "reviewed", "body": "see the comments"});
+        let note = save("comment", json!({"id": mr, "body": "here"}));
+        let done = save("review", summary.clone());
+        *fail.lock().unwrap() = Some("POST /x: HTTP 400");
+        let r = submit(&[note, done], "send");
+        assert!(r.iter().all(|(state, _)| state == "open"), "{r:?}");
+        assert!(r[1].1.contains("an earlier comment"), "{r:?}");
+        assert_eq!(sent("review"), 0);
+        // 結果不明的退回後，使用者確認過就能原樣再送
+        *fail.lock().unwrap() = Some("POST /x: timed out; it may have been applied: check before retrying");
+        assert_eq!(submit(&[note], "send")[0].0, "open");
+        *fail.lock().unwrap() = None;
+        let r = submit(&[note, done], "send");
+        assert!(r.iter().all(|(state, _)| state == "sent"), "{r:?}");
+        // 略過的總結：同一個 commit 不再存，有新的 commit 後是新的一輪
+        let again = json!({"id": mr, "action": "reviewed", "body": "looks good"});
+        let skipped = save("review", again.clone());
+        assert_eq!(submit(&[skipped], "drop")[0].0, "dropped");
+        assert_eq!(save("review", again.clone()), skipped);
+        assert!(s.reviews_open().unwrap().is_empty());
+        *head.lock().unwrap() = "b".repeat(40);
+        assert_ne!(save("review", again), skipped);
+    }
+
+    /// label、reviewer 的變更同留言先審核：只送使用者留下的項目，被拿掉的告訴 agent；送出時依目前的設定再檢查
+    #[test]
+    fn label_and_reviewer_changes_wait_for_the_users_review() {
+        let (_t, s) = store();
+        let mr = mr_task(&s);
+        let calls = Arc::new(Mutex::new(vec![]));
+        let c2 = calls.clone();
+        let mut env = gitlab_env(Oberon::fake(move |op, args| {
+            c2.lock().unwrap().push((op.to_string(), args.clone()));
+            Ok(match op {
+                "mr_info" | "issue_info" => json!({"project_id": 7, "path": "g/p"}),
+                _ => json!({}),
+            })
+        }));
+        let mut cfg = crate::config::Config::default();
+        cfg.web.enabled = true;
+        env.cfg_override = Some(Arc::new(cfg));
+        env.gitlab.trusted_users = vec!["bob".into()];
+        let sent = || {
+            let c = calls.lock().unwrap();
+            c.iter()
+                .filter(|(o, _)| ["set_labels", "mr_update", "issue_update"].contains(&o.as_str()))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let review = |env: &Env, op: &str, args: Value| {
+            let r = call_op(&s, env, op, args);
+            r["result"]["review"].as_i64().unwrap_or_else(|| panic!("{r}"))
+        };
+        let on = json!({"project": "g/p", "kind": "issue", "iid": 4,
+            "add_labels": ["bug", "ai-task", "bug"], "remove_labels": ["old"]});
+        let labels = review(&env, "label_on", on.clone());
+        assert_eq!(review(&env, "label_on", on.clone()), labels, "saved once");
+        let who = json!({"id": mr, "add_reviewers": ["bob", "uran-bot"]});
+        let reviewers = review(&env, "mr_update", who.clone());
+        // 不在信任名單的一開始就拒絕
+        let bad = call_op(&s, &env, "mr_update", json!({"id": mr, "add_reviewers": ["mallory"]}));
+        assert!(bad["error"].as_str().unwrap().contains("trusted"), "{bad}");
+        assert!(sent().is_empty() && s.approvals(true).unwrap().is_empty());
+        let saved = |id: i64| s.review(id).unwrap().unwrap();
+        assert_eq!(saved(labels).body, r#"{"add":["bug","ai-task"],"remove":["old"]}"#);
+
+        let link = env.oberon.clone().unwrap();
+        let send = |env: &Env, id: i64, kept: Option<&str>| {
+            assert!(s.review_decide(id, Some("send"), kept).unwrap().is_some());
+            s.review_submit(&[(id, saved(id).updated_ms)]).unwrap();
+            comment_reviews::send_queued(&s, env, &link);
+            saved(id)
+        };
+        // 審核期間收緊：移出信任名單、改 label 為拒絕、關閉 mr_update、排除專案
+        for (id, tighten) in [
+            (reviewers, (|g| g.trusted_users.clear()) as fn(&mut GitlabConfig)),
+            (reviewers, |g| g.allow.mr_update = false),
+            (labels, |g| g.label_any = "deny".into()),
+            (labels, |g| g.allow.issue_update = false),
+            (labels, |g| g.exclude.projects = vec![crate::config::ProjectRef::Id(7)]),
+        ] {
+            let old = env.gitlab.clone();
+            tighten(&mut env.gitlab);
+            let c = send(&env, id, None);
+            env.gitlab = old;
+            assert!(c.state == "open" && sent().is_empty(), "{c:?}");
+        }
+        let c = send(&env, labels, Some(r#"{"add":["bug"],"remove":["old"]}"#));
+        assert_eq!(c.state, "sent", "{c:?}");
+        assert_eq!(send(&env, reviewers, None).state, "sent");
+        assert_eq!(
+            sent(),
+            [
+                (
+                    "set_labels".to_string(),
+                    json!({"kind": "issue", "project_id": 7, "iid": 4, "add_labels": ["bug"], "remove_labels": ["old"]})
+                ),
+                (
+                    "mr_update".to_string(),
+                    json!({"project_id": 7, "iid": 3, "add_reviewers": ["bob", "uran-bot"], "remove_reviewers": []})
+                )
+            ]
+        );
+        // 允許：直接送出；拒絕：不存也不送
+        env.gitlab.label_any = "allow".into();
+        call_op(&s, &env, "label_on", on.clone());
+        assert_eq!(sent().len(), 3);
+        env.gitlab.label_any = "deny".into();
+        assert!(call_op(&s, &env, "label_on", on)["error"].is_string());
+        assert!(s.reviews_open().unwrap().is_empty());
+    }
+
+    /// 接手 Issue 的 label 依 `gitlab.label_any`：先審核時只存 label，同一次的開關 Issue 照自己的規則；拒絕時整個不做
+    #[test]
+    fn labels_of_claimed_issues_follow_the_label_rule() {
+        let (_t, s) = store();
+        let ext = crate::tasks::External {
+            kind: "issue".into(),
+            project_id: 7,
+            iid: 4,
+            note_id: None,
+            author: "alice".into(),
+            web_url: String::new(),
+            path: "g/p".into(),
+            creator: "alice".into(),
+        };
+        let (issue, _) = s.add_external("Issue", "", "gitlab", "k2", &ext, false).unwrap();
+        s.claim(issue, "main").unwrap();
+        let calls = Arc::new(Mutex::new(vec![]));
+        let c2 = calls.clone();
+        let mut env = gitlab_env(Oberon::fake(move |op, args| {
+            c2.lock().unwrap().push((op.to_string(), args.clone()));
+            Ok(json!({}))
+        }));
+        let mut cfg = crate::config::Config::default();
+        cfg.web.enabled = true;
+        env.cfg_override = Some(Arc::new(cfg));
+        env.gitlab.approval.issue_update = "auto".into();
+        let updates = || {
+            let c = calls.lock().unwrap();
+            c.iter()
+                .filter(|(o, _)| o == "issue_update")
+                .map(|(_, a)| a.clone())
+                .collect::<Vec<_>>()
+        };
+        let r = call_op(&s, &env, "issue_update", json!({"id": issue, "add_labels": ["bug"]}));
+        assert!(r["result"]["review"].is_i64() && updates().is_empty(), "{r}");
+        let both = json!({"id": issue, "add_labels": ["done"], "state": "close"});
+        let r = call_op(&s, &env, "issue_update", both.clone());
+        assert!(
+            r["result"]["review"].is_i64() && r["result"]["labels"].is_string(),
+            "{r}"
+        );
+        assert_eq!(updates().len(), 1);
+        assert_eq!(
+            (&updates()[0]["add_labels"], &updates()[0]["state"]),
+            (&json!([]), &json!("close"))
+        );
+        assert_eq!(s.reviews_open().unwrap().len(), 2);
+        env.gitlab.label_any = "deny".into();
+        assert!(call_op(&s, &env, "issue_update", both)["error"].is_string());
+        assert_eq!(updates().len(), 1);
+    }
+
+    /// `gitlab.<類型>.comments` 為拒絕時，每個會留言的 tool 都不能送出，也不存下
+    #[test]
+    fn comments_can_be_turned_off_per_kind() {
+        let (_t, s) = store();
+        let mr = mr_task(&s);
+        let calls = Arc::new(Mutex::new(vec![]));
+        let c2 = calls.clone();
+        let mut env = gitlab_env(Oberon::fake(move |op, _| {
+            c2.lock().unwrap().push(op.to_string());
+            Ok(json!({"project_id": 7, "path": "g/p", "note_id": 1}))
+        }));
+        env.gitlab.comment_any = "allow".into();
+        env.gitlab.issue.comments = "allow".into();
+        for v in ["deny", "Allow", "", "yes"] {
+            env.gitlab.mr.comments = v.into();
+            for (op, args) in [
+                ("comment", json!({"id": mr, "body": "a"})),
+                (
+                    "comment_on",
+                    json!({"project": "g/p", "kind": "mr", "iid": 3, "body": "a"}),
+                ),
+                ("review", json!({"id": mr, "action": "request_changes", "body": "a"})),
+                ("review", json!({"id": mr, "action": "reviewed", "body": "a"})),
+                ("review", json!({"id": mr, "action": "reviewed"})),
+            ] {
+                let r = call_op(&s, &env, op, args);
+                assert!(
+                    r["error"].as_str().is_some_and(|e| e.contains("gitlab.mr.comments")),
+                    "{v:?} {op}: {r}"
+                );
+            }
+        }
+        assert!(!calls.lock().unwrap().iter().any(|o| o == "comment" || o == "review"));
+        call_op(
+            &s,
+            &env,
+            "comment_on",
+            json!({"project": "g/p", "kind": "issue", "iid": 4, "body": "a"}),
+        );
+        assert!(calls.lock().unwrap().iter().any(|o| o == "comment"));
+    }
+
+    /// 一開始就寫不出去：確定沒送到
+    struct Broken;
+    impl std::io::Write for Broken {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("broken pipe"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// 內容寫得進去、換行失敗：oberon 是否收到不明
+    struct NoNewline;
+    impl std::io::Write for NoNewline {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            if b == b"\n" {
+                Err(std::io::Error::other("broken pipe"))
+            } else {
+                Ok(b.len())
+            }
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// 送出時依目前的設定再檢查；確定沒送到的留著再試 (後面的也等)，結果不明的交還使用者，不重複貼出
+    #[test]
+    fn reviewed_comments_are_checked_again_when_sent() {
+        let (_t, s) = store();
+        let mr = mr_task(&s);
+        let mode = Arc::new(Mutex::new("retry"));
+        let (m2, tries) = (mode.clone(), Arc::new(Mutex::new(0)));
+        let t2 = tries.clone();
+        let mut env = gitlab_env(Oberon::fake(move |op, _| {
+            if op == "comment" {
+                *t2.lock().unwrap() += 1;
+            }
+            match (*m2.lock().unwrap(), op) {
+                ("fail", "comment") => Err("GitLab returned HTTP 500".into()),
+                _ => Ok(json!({"note_id": 1})),
+            }
+        }));
+        let mut cfg = crate::config::Config::default();
+        cfg.web.enabled = true;
+        env.cfg_override = Some(Arc::new(cfg));
+        let link = env.oberon.clone().unwrap();
+        let add = |env: &Env, body: &str| {
+            let id = call_op(&s, env, "comment", json!({"id": mr, "body": body}))["result"]["review"]
+                .as_i64()
+                .unwrap();
+            assert!(s.review_decide(id, Some("send"), None).unwrap().is_some());
+            s.review_submit(&[(id, s.review(id).unwrap().unwrap().updated_ms)])
+                .unwrap();
+            id
+        };
+        let state = |id: i64| {
+            let c = s.review(id).unwrap().unwrap();
+            (c.state, c.note.unwrap_or_default())
+        };
+        let unsure = add(&env, "unsure");
+        comment_reviews::send_queued(&s, &env, &Oberon::with_writer(Box::new(NoNewline)));
+        assert_eq!(state(unsure).0, "open");
+        assert!(state(unsure).1.contains("may already be on GitLab"));
+        let (a, b) = (add(&env, "a"), add(&env, "b"));
+        comment_reviews::send_queued(&s, &env, &Oberon::with_writer(Box::new(Broken)));
+        assert_eq!((state(a).0.as_str(), state(b).0.as_str()), ("queued", "queued"));
+        comment_reviews::send_queued(&s, &env, &link);
+        assert_eq!(
+            (state(a).0.as_str(), state(b).0.as_str(), *tries.lock().unwrap()),
+            ("sent", "sent", 2)
+        );
+
+        *mode.lock().unwrap() = "fail";
+        let c = add(&env, "c");
+        comment_reviews::send_queued(&s, &env, &link);
+        comment_reviews::send_queued(&s, &env, &link);
+        assert_eq!((state(c).0.as_str(), *tries.lock().unwrap()), ("open", 3));
+        assert!(state(c).1.contains("500"), "{:?}", state(c));
+        *mode.lock().unwrap() = "ok";
+
+        // 審查期間收緊：關閉留言、排除專案、移除觸發者
+        for (i, tighten) in [
+            (|g: &mut GitlabConfig| g.allow.comment = false) as fn(&mut GitlabConfig),
+            |g| g.exclude.projects = vec![crate::config::ProjectRef::Id(7)],
+            |g| g.trigger_users.clear(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = add(&env, &format!("tighten {i}"));
+            let old = env.gitlab.clone();
+            tighten(&mut env.gitlab);
+            comment_reviews::send_queued(&s, &env, &link);
+            env.gitlab = old;
+            assert_eq!(
+                (state(id).0.as_str(), *tries.lock().unwrap()),
+                ("open", 3),
+                "{i}: {:?}",
+                state(id)
+            );
+        }
+        // 送到一半 daemon 停止：可能已貼出，交還使用者
+        let d = add(&env, "d");
+        assert!(s.review_take(d).unwrap() && !s.review_take(d).unwrap());
+        comment_reviews::recover(&s);
+        comment_reviews::send_queued(&s, &env, &link);
+        assert_eq!((state(d).0.as_str(), *tries.lock().unwrap()), ("open", 3));
+    }
+
     /// gitlab.mr.comment_draft：MR 的 comment、request_changes、comment_on 帶 `draft` (清洗與前後綴照舊)，Issue 不帶；
     /// reviewed 不送 agent 的內容、帶 keep_drafts；關閉時都不帶
     #[test]
@@ -13570,19 +14393,6 @@ mod tests {
         // oberon 收到請求但沒有回覆 (換行後連線中斷)：結果不明
         let ap = propose(&env, "unknown");
         s.decide(ap, true).unwrap();
-        struct NoNewline;
-        impl std::io::Write for NoNewline {
-            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-                if b == b"\n" {
-                    Err(std::io::Error::other("broken pipe"))
-                } else {
-                    Ok(b.len())
-                }
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
         send_replies(&s, &env, &Oberon::with_writer(Box::new(NoNewline)));
         assert_eq!(s.approval(ap).unwrap().unwrap().status, "denied");
         assert!(events(mr).contains(&format!("reply_failed {ap}:")), "{}", events(mr));
@@ -15686,7 +16496,7 @@ mod tests {
             (Status::Claimed, Some("a"), false)
         );
         assert!(s.approvals(true).unwrap().is_empty(), "no approval was created");
-        // 同一個 Agent 的其他 session：任務的 id 拒絕；待確認的 id 是另一種編號，剛好相同也不當成任務
+        // 同一個 Agent 的其他 session：任務的 id 拒絕；追認的 id 是另一種編號，剛好相同也不當成任務
         for (op, args, gated) in [
             ("complete_task", json!({"id": t, "status": "done", "result": "x"}), true),
             (
@@ -15824,6 +16634,7 @@ mod tests {
         let (_t, s) = store();
         let mut env = gitlab_env(Oberon::fake(|_, _| Ok(json!({}))));
         env.gitlab.approval.comment = "ask".into();
+        env.gitlab.mr.comments = "allow".into();
         let path = format!("g/{}", "p".repeat(200));
         let mut cfg = crate::config::Config::default();
         cfg.agents.insert("main".into(), agent_cfg());

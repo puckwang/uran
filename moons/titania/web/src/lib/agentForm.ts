@@ -32,7 +32,7 @@ export interface AgentForm extends Conduct {
   pending_per_action: string;
   /** "false" 不能發瀏覽器通知 */
   notify: string;
-  /** 可以記下待確認 */
+  /** 可以記下待追認 */
   confirm_later: boolean;
   /** 不順的回合後提出檢討 */
   retro: boolean;
@@ -188,7 +188,7 @@ const FIELD_LABEL: Record<keyof AgentForm, string> = {
   pending_approvals: "等待核准上限",
   pending_per_action: "同一種操作上限",
   notify: "瀏覽器通知",
-  confirm_later: "記下待確認",
+  confirm_later: "記下待追認",
   retro: "自我檢討",
   quota_resume: "配額用完後",
   remote: "遠端控制",

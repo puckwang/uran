@@ -106,18 +106,19 @@ test("失敗任務：依原因的下一步；交給其他 Agent 先重新排入�
 test("核准：排序下拉；核准後的訊息連到稽核", async ({ page }) => {
   await page.request.get("/__e2e/approvals?reset=1&add=1");
   await login(page);
-  await page.goto("/#/approvals");
+  await page.goto("/#/approvals?q=s");
   await expect(page.getByRole("combobox", { name: "排序", exact: true })).toContainText("先到期");
   await choose(page, "排序", "Agent");
   const agents = await page.locator(".ap-card .ap-meta").allTextContents();
   // 依 Agent 排序 (同一任務的核准仍分在一組，所以只看第一張)
   const names = agents.map((t) => t.split(" ")[0]!);
   expect(names[0]).toBe([...names].sort()[0]);
-  // 已處理可依狀態；回到待核准時沒有「狀態」排序，回到預設 (先到期)
-  await choose(page, "狀態", "已處理");
+  // 已處理可依狀態；回到待辦時沒有「狀態」排序，回到預設 (先到期)
+  await page.getByRole("button", { name: "已處理" }).click();
   await expect(page.getByRole("combobox", { name: "排序", exact: true })).toContainText("Agent");
   await choose(page, "排序", "狀態");
-  await choose(page, "狀態", "待核准");
+  await page.getByRole("button", { name: "回到待辦" }).click();
+  await page.goto("/#/approvals?q=s");
   await expect(page.getByRole("combobox", { name: "排序", exact: true })).toContainText("先到期");
   // 核准低風險的一張：訊息含編號與稽核連結
   const card = page.locator(".ap-card.ap-low").first();

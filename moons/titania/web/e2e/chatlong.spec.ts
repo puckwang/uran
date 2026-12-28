@@ -124,7 +124,7 @@ test("往前讀到一半換到別的對話：新的對話照樣能往前讀", as
   let held = 0;
   await page.route(/\/api\/chats\/events\?.*before=151$/, () => void held++);
   await more.click();
-  await expect(page.getByRole("button", { name: "讀取中…" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "讀取中" })).toBeVisible();
   await page.goto(`/#/chats/${id}`);
   await expect(page.getByText("第 2160 則")).toBeVisible();
   await all();
@@ -198,7 +198,7 @@ test("往前讀時清單剛好換掉：讀到的不接在新的前面", async ({
     await r.continue();
   });
   await page.getByRole("button", { name: "讀取更早的內容" }).click();
-  await expect(page.getByRole("button", { name: "讀取中…" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "讀取中" })).toBeVisible();
   // 落後太多：從最新的重讀
   await page.request.get("/__e2e/long?push=5000");
   await expect(page.getByText("第 151 則：")).toHaveCount(0, { timeout: 15_000 });
@@ -208,7 +208,7 @@ test("往前讀時清單剛好換掉：讀到的不接在新的前面", async ({
   const done = page.waitForResponse(/before=151$/);
   go();
   expect((await done).status()).toBe(200);
-  await expect(page.getByRole("button", { name: "讀取中…" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "讀取中" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^顯示較早的/ })).toContainText("還有 1700 項以上");
 });
 

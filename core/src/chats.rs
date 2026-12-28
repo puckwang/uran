@@ -157,6 +157,8 @@ pub struct Chat {
     pub passed_model: Option<String>,
     /// Thread 的層數：主對話與一般對話為 0，主對話開的 Thread 為 1 (`docs/web/threads.md`「層數」)
     pub depth: i64,
+    /// 有還沒回答的選擇題 (`AskUserQuestion`)：之後沒有使用者訊息，也沒有排入的
+    pub asked: bool,
 }
 
 /// Thread 以 `report` 回報的內容
@@ -261,7 +263,8 @@ use crate::agents::Conduct;
 
 const COLS: &str = "id, agent, environment, origin, state, task_id, title, turn, seq, bytes, created_ms, updated_ms, \
                     session_started, untrusted, parent, report_status, report_summary, report_ms, review_pending, plan, model, \
-                    turn_model, turn_effort, depth, passed_model";
+                    turn_model, turn_effort, depth, passed_model, \
+                    asked AND NOT EXISTS (SELECT 1 FROM chat_inbox i WHERE i.chat = chats.id AND i.sender IS NULL)";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Chat> {
     let state: String = r.get(4)?;
@@ -297,6 +300,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Chat> {
         turn_effort: r.get(22)?,
         passed_model: r.get(24)?,
         depth: r.get(23)?,
+        asked: r.get::<_, i64>(25)? != 0,
     })
 }
 
@@ -633,6 +637,17 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
+    /// 對話紀錄多了選擇題 (`true`) 或下一句 (`false`)
+    pub fn chat_asked(&self, id: &str, asked: bool) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE chats SET asked = ?2 WHERE id = ?1 AND asked != ?2",
+                params![id, asked],
+            )
+            .map(drop)
+            .map_err(|e| self.db(e))
+    }
+
     /// 把 `updated_ms` 改回 `ms` (之後沒有別的更新時)：配額續跑放棄或取消的通知不算對話的活動，
     /// 核准的接續仍以回合結束的時間判斷 (`web_chats::continue_after_approvals`)
     pub fn chat_restore_updated(&self, id: &str, ms: i64, after: i64) -> Result<()> {
@@ -808,6 +823,7 @@ impl Store {
                     .map_err(|e| self.db(e))?;
             }
             self.confirm_prune(now_ms)?;
+            self.review_prune(now_ms)?;
             // 送達過的通知只用來算每小時的喚醒數：保留一天
             self.conn
                 .execute(

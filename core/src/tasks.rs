@@ -42,6 +42,8 @@ use crate::time;
 pub mod chats;
 #[path = "checklists.rs"]
 pub mod checklists;
+#[path = "comment_reviews.rs"]
+pub mod comment_reviews;
 #[path = "confirmations.rs"]
 pub mod confirmations;
 #[path = "dashboard.rs"]
@@ -284,7 +286,7 @@ pub struct Notice {
 /// Agent 以 `notify_user` 發的通知 (`notices.kind`)
 pub const AGENT_NOTICE: &str = "agent";
 
-/// 「讓 Agent 修改」結束、等你檢視 (`notices.kind`)。鈴鐺由階段列出 (檢視前一直在)，不在 [`ALERT_NOTICES`]
+/// 「讓 Agent 修改」結束、等你檢視 (`notices.kind`)。待辦由階段列出 (檢視前一直在)，不在 [`ALERT_NOTICES`]
 pub const REVIEW_NOTICE: &str = "claude_review";
 /// Agent 以 `tune_self` 改了自己的設定 (`notices.kind`)
 pub const TUNED_NOTICE: &str = "tuned";
@@ -292,7 +294,7 @@ pub const TUNED_NOTICE: &str = "tuned";
 /// Agent 以 `edit_flow` 改了流程 (`notices.kind`)
 pub const FLOW_EDIT_NOTICE: &str = "flow_edit";
 
-/// 要管理者注意、列入待處理 (鈴鐺) 的通知：push 的秘密與 key 形狀、批次分派暫停與放棄、
+/// 要管理者注意、列入待辦的通知：push 的秘密與 key 形狀、批次分派暫停與放棄、
 /// 排程等你啟用與被暫停、流程等你或停下來、開始不了的喚醒、Agent 改了自己的設定或流程、等容器的回合、清理的背景工作
 pub const ALERT_NOTICES: [&str; 13] = [
     "secret",
@@ -1623,6 +1625,7 @@ impl Store {
             exec("UPDATE handoffs SET from_agent = ?2 WHERE from_agent = ?1")?;
             exec("UPDATE handoffs SET to_agent = ?2 WHERE to_agent = ?1")?;
             exec("UPDATE confirmations SET agent = ?2 WHERE agent = ?1")?;
+            exec("UPDATE comment_reviews SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE confirmations SET origin = ?2 WHERE origin = ?1")?;
             exec("UPDATE incidents SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE lessons SET agent = ?2 WHERE agent = ?1")?;
@@ -2481,7 +2484,7 @@ impl Store {
     }
 
     /// 記下請求這個核准的 session (miranda 的 `X-Uran-Session`)：記最後一次提出的 (相同請求沿用同一個核准)，只限同一個 agent。
-    /// 終端機再次提出時保留原本的對話：核准卡仍列出它的待確認
+    /// 終端機再次提出時保留原本的對話：核准卡仍列出它的追認
     pub fn approval_set_session(&self, id: i64, agent: &str, session: &str) -> Result<()> {
         self.conn
             .execute(

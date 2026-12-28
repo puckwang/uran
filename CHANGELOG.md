@@ -9,8 +9,14 @@
 
 ### 升級注意
 - **放寬**：主對話代你核准的請求改為立即生效，不再等 30 秒，也不能取消；自動套用，設成 30 秒的也改為 0，其他秒數不變。要保留反悔的時間，在 Agent 頁的「代你核准」把等待時間調回來
+- `tasks.db` 有遷移，自動套用
+- Agent 在 GitLab 的留言與 label 變更預設先給你審核，不再直接送出。要照舊時，把「設定 → 權限」的 `gitlab.mr.comments`、`gitlab.issue.comments` 與 `gitlab.label_any` 改成「允許」
 
 ### Added
+- 送出前的審核：Agent 對 MR、Issue 的留言 (含程式碼行)、label 與 reviewer 的變更先存在 uran，你在審核視窗一則一則採用、修改或略過，最後一次送出；Agent 不停下來等。見 [docs/web/reviews.md](docs/web/reviews.md)
+    - 新設定 `gitlab.mr.comments`、`gitlab.issue.comments` (預設 `ask`)，可分別改成允許或拒絕
+    - 略過的會告訴 Agent，7 天內同樣的內容不再提出
+- 「待辦」：核准、待確認與鈴鐺合成頂列的一個入口，分成提問、通知、審核、追認，預設顯示審核與追認；Agent 停下來等的排在前面。見 [docs/web/inbox.md](docs/web/inbox.md)
 - 把機密檔案 (`.env`、憑證、私鑰等) 給 Agent：在環境頁的「機密檔案」或以 [`uran env secret-file`](docs/cli/agents.md#uran-env-secret-file) 加入，Agent 在唯讀的 `/secrets/<檔名>` 讀，立即生效
     - 檔案中的密碼與 token 在 Agent 看到的結果中換成名稱，也比對 push、留言與交接的檔案；可以逐個 key 選擇
     - **放寬**：同一個環境的 Agent 讀得到整份內容，處理不受信任的任務時也一樣，見[已知風險](docs/security.md#已知風險)
@@ -19,10 +25,15 @@
     - 換 key 時由 uran 產生，或貼上自己的私鑰。貼上的私鑰會經過瀏覽器與 WebUI，存入後不能讀出
 
 ### Changed
+- Agent 問了選擇題後不停下來，先做不受答案影響的部分；你隨時可以回答
+- 「待確認」改名「追認」：在對話中直接按「修改」或「同意」
+- 對話中要核准的直接在對話最下方核准或拒絕，不必另開頁面
+- 按鈕文字不再以「…」結尾
+- Agent 在處理的 Issue 上改 label 也依 `gitlab.label_any`
 - WebUI：點建議的回答直接送出，不再只填入輸入框
 - Agent 在 GitLab 的留言、回覆、審查總結與 MR 描述，開頭不再固定加上「agent 回覆：」。想保留時設定 [`gitlab.comment_prefix`](docs/gitlab/configuration.md) (WebUI「設定 → GitLab → 留言前綴」)
-- 主對話能代你核准的請求不再打斷你：主對話決定時，核准頁、總覽、鈴鐺與「等你」都不列，也不發通知。主對話不能決定、看過沒有決定，或 2 分鐘內沒有決定才列出；想先決定時在 Thread 頁處理，見 [docs/web/threads.md](docs/web/threads.md#先不打斷你)
-- 主對話核准或拒絕後不再另發通知，在核准頁的「已處理」查看 (設了等待時間的照常通知)
+- 主對話能代你核准的請求不再打斷你：主對話決定時，待辦、總覽與「等你」都不列，也不發通知。主對話不能決定、看過沒有決定，或 2 分鐘內沒有決定才列出；想先決定時在 Thread 頁處理，見 [docs/web/threads.md](docs/web/threads.md#先不打斷你)
+- 主對話核准或拒絕後不再另發通知，在待辦的「已處理」查看 (設了等待時間的照常通知)
 - 白名單的 `host:port` 也收一般 HTTP 請求：容器內的服務可直接連 `http://192.168.1.10:8080`，不用 `uran-connect` 轉接。只由 SSH 金鑰放行的目的地仍只收 CONNECT
 - 白名單可以只寫 IPv4 (`uran network allow 192.168.1.10 --yes`)，放行那台的 80、443
 - WebUI「稽核 → 網站」：其他 port 的一般 HTTP 請求與 IP 被封鎖時，也可以一鍵允許

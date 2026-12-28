@@ -771,7 +771,7 @@ pub fn claude_edit_tick(ctx: &Context) -> Result<()> {
     joined(errors)
 }
 
-/// Agent 改完了、等使用者檢視：記一則通知 (寫不進去不影響收回；鈴鐺另由階段列出)
+/// Agent 改完了、等使用者檢視：記一則通知 (寫不進去不影響收回；待辦另由階段列出)
 fn notice_review(ctx: &Context, env: &str) {
     let text = format!("the Claude settings of environment {env} are ready for review");
     let noted = crate::tasks::Store::open(&ctx.home)

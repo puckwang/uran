@@ -42,7 +42,7 @@ test("核准：分頁列跟在卡片後面；只有一頁時不顯示", async ({
   await expect(page.locator(".foot")).toHaveCount(0);
   await page.request.get("/__e2e/approvals?many=60");
   await page.getByRole("button", { name: "重新整理" }).click();
-  const foot = page.locator(".page-body > .foot");
+  const foot = page.locator(".page-body .foot");
   await expect(foot).toBeVisible();
   await page.getByRole("button", { name: "第 2 頁" }).click();
   // 第 2 頁只有幾張卡片：分頁列緊接在最後一張下面，不貼在視窗底部
@@ -56,12 +56,13 @@ test("核准：類型以中文名稱顯示，篩選器同步", async ({ page }) 
   await page.request.get("/__e2e/approvals?more=1");
   await login(page);
   await page.goto("/#/approvals");
-  const card = page.getByRole("article", { name: "推送" });
+  const card = page.getByRole("article", { name: "Push", exact: true });
   await expect(card).toBeVisible();
   await expect(card.locator(".ap-risk")).toHaveText("高風險");
   await expect(page.getByRole("article", { name: "接手任務" })).toBeVisible();
+  await page.goto("/#/approvals?kind=push%20ci");
   await page.getByRole("combobox", { name: "類型", exact: true }).click();
-  await expect(page.getByRole("option", { name: "推送", exact: true })).toBeVisible();
+  await expect(page.getByRole("option", { name: "Push", exact: true })).toBeVisible();
   await expect(page.getByRole("option", { name: "push ci", exact: true })).toHaveCount(0);
 });
 

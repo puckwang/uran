@@ -1,4 +1,4 @@
-//! 待確認 (`docs/web/confirmations.md`)：MCP tool `confirm_later`、WebUI 的 op、`uran confirmations`，
+//! 待追認 (`docs/web/confirmations.md`)：MCP tool `confirm_later`、WebUI 的 op、`uran confirmations`，
 //! 與把「改成…」送進對話的下一個回合。
 
 use std::collections::HashMap;
@@ -221,7 +221,7 @@ pub(super) fn agreed(store: &Store, chat: &str) -> (Vec<i64>, String) {
         })
         .collect();
     let text = format!(
-        "\n\n[uran] 使用者同意了這些待確認的作法：{}。這只接受作法，不是核准。",
+        "\n\n[uran] 使用者同意了這些待追認的作法：{}。這只接受作法，不是核准。",
         names.join("、")
     );
     (list.iter().map(|c| c.id).collect(), text)
@@ -234,7 +234,7 @@ fn change_text(c: &Confirmation) -> String {
     if let Some(origin) = &c.origin {
         let task = c.task.map(|t| format!("、任務 #{t}")).unwrap_or_default();
         return format!(
-            "[uran] 待確認 #{}「{}」來自別段對話「{}」(Agent {origin}{task})，那裡先採用「{}」{when}。使用者改成：{}\n\
+            "[uran] 待追認 #{}「{}」來自別段對話「{}」(Agent {origin}{task})，那裡先採用「{}」{when}。使用者改成：{}\n\
              改回來的方式 (當時寫的)：{}\n你沒有那段對話的內容：不確定是哪個 repo、分支或 MR 時，先問使用者。",
             c.id,
             c.question,
@@ -245,7 +245,7 @@ fn change_text(c: &Confirmation) -> String {
         );
     }
     format!(
-        "[uran] 待確認 #{}「{}」你先採用「{}」{when}。使用者改成：{}\n改回來的方式 (你當時寫的)：{}",
+        "[uran] 待追認 #{}「{}」你先採用「{}」{when}。使用者改成：{}\n改回來的方式 (你當時寫的)：{}",
         c.id,
         c.question,
         c.chose,
@@ -1017,13 +1017,13 @@ mod tests {
         settle(&f, &c.id);
         let args = sent(&f);
         assert!(
-            args.contains(&format!("待確認 #{b}「乙」你先採用「30 分鐘」")),
+            args.contains(&format!("待追認 #{b}「乙」你先採用「30 分鐘」")),
             "{args}"
         );
         assert!(args.contains("使用者改成：60 分鐘\n改回來的方式 (你當時寫的)：改 auth/session.ts"));
         assert!(args.contains("使用者改成：不要") && args.contains(CHANGE_RULE));
         assert!(
-            args.contains(&format!("同意了這些待確認的作法：#{a}「甲」採用「30 分鐘」")) && args.contains("不是核准")
+            args.contains(&format!("同意了這些待追認的作法：#{a}「甲」採用「30 分鐘」")) && args.contains("不是核准")
         );
         assert_eq!((state(&f, b), state(&f, d)), ("changed".into(), "changed".into()));
         threads::tick(&f.ctx);
@@ -1031,7 +1031,7 @@ mod tests {
         // 說過的不再說
         turn(&f, &c, "next").unwrap();
         settle(&f, &c.id);
-        assert_eq!(sent(&f).matches("同意了這些待確認").count(), 1);
+        assert_eq!(sent(&f).matches("同意了這些待追認").count(), 1);
         assert!(change_to(&f, &[(b, "x")], false, None).unwrap_err().contains("changed"));
         // 送出前取消
         let e = note(&f, &c, "丁");
@@ -1245,9 +1245,21 @@ mod tests {
         let (a, b) = (note(&f, &c, "甲"), note(&f, &c, "乙"));
         act_on(&f, &[b], "agree").unwrap();
         change_to(&f, &[(a, "用 sekrit-value-123")], false, None).unwrap();
+        let st = open(&f);
+        // 審核後不送的留言，這個回合告訴 agent
+        st.conn_for_tests()
+            .execute(
+                "INSERT INTO comment_reviews (agent, chat, task_id, kind, project_id, path, iid, source, call, body, hash, state, created_ms, updated_ms)
+                 VALUES ('main', ?1, 0, 'mr', 7, 'g/p', 3, 'comment', '{}', 'x', 'h', 'dropped', 1, 1)",
+                [&c.id],
+            )
+            .unwrap();
         threads::tick(&f.ctx);
         assert_eq!(settle(&f, &c.id).state, State::Failed);
-        let st = open(&f);
+        assert_eq!(st.reviews_untold(&c.id).unwrap().len(), 1, "told again next turn");
+        let told = "SELECT turn FROM comment_reviews";
+        let turn: Option<i64> = st.conn_for_tests().query_row(told, [], |r| r.get(0)).unwrap();
+        assert_eq!(turn, Some(st.chat(&c.id).unwrap().unwrap().turn));
         let o = st.confirmation(a).unwrap().unwrap();
         assert_eq!(
             (o.state.as_str(), o.answer.as_deref()),
@@ -1563,7 +1575,7 @@ mod tests {
         settle(&f, &c.id);
         assert!(ids.iter().all(|i| state(&f, *i) == "changed"));
         let args = sent(&f);
-        assert!(ids.iter().all(|i| args.matches(&format!("待確認 #{i}「")).count() == 1));
+        assert!(ids.iter().all(|i| args.matches(&format!("待追認 #{i}「")).count() == 1));
     }
 
     /// 稽核寫不進去就不執行
