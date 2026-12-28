@@ -34,7 +34,7 @@ test.afterAll(async ({ request }) => {
   await request.get("/__e2e/reset");
 });
 
-test("建議回答：點了只填入輸入框，打字後收起；複製在訊息下方，tool 顯示時間", async ({ page, request }) => {
+test("建議回答：點了直接送出一次，失敗可再點，打字後收起；複製在訊息下方，tool 顯示時間", async ({ page, request }) => {
   const done = await guard(page);
   await request.get("/__e2e/replies");
   await login(page, `#/chats/${CHAT}`);
@@ -43,22 +43,39 @@ test("建議回答：點了只填入輸入框，打字後收起；複製在訊�
   // 對齊輸入框
   const left = async (sel: string) => (await page.locator(sel).first().boundingBox())!.x;
   expect(Math.abs((await left(".ch-replies")) - (await left("[data-composer]:has(textarea) .ch-replies ~ *:has(textarea)")))).toBeLessThan(2);
-  let sent = 0;
-  page.on("request", (r) => {
-    if (r.url().endsWith("/api/chats/send")) sent++;
-  });
-  await replies.getByRole("button", { name: "先給我看 diff" }).click();
   const box = page.getByRole("textbox", { name: "下一句" });
-  await expect(box).toHaveValue("先給我看 diff");
-  await expect(box).toBeFocused();
+  await box.fill("寫到一半");
   await expect(replies).toHaveCount(0);
   await box.fill("");
   await expect(replies).toBeVisible();
-  expect(sent).toBe(0);
   await expect(page.getByText("1 分 5 秒").first()).toBeVisible();
   const text = (await page.getByText("改好了，測試也過了").boundingBox())!;
   const copy = (await page.locator(".ch-copy").last().boundingBox())!;
   expect(copy.y).toBeGreaterThanOrEqual(text.y + text.height);
+  // 送出失敗：建議還在，輸入框不變
+  const sent: unknown[] = [];
+  let fail = true;
+  await page.route("**/api/chats/send", async (route) => {
+    sent.push(route.request().postDataJSON());
+    if (fail) return route.fulfill({ status: 409, json: { error: "the chat has a running turn; stop it first" } });
+    // 對話的新內容還沒讀到：建議也要先收起，不能再點一次
+    return route.fulfill({ json: {} });
+  });
+  const diff = replies.getByRole("button", { name: "先給我看 diff" });
+  await diff.click();
+  await expect.poll(() => sent.length).toBe(1);
+  await expect(diff).toBeEnabled();
+  await expect(box).toHaveValue("");
+  // 連點只送一次
+  fail = false;
+  await diff.evaluate((b: HTMLElement) => (b.click(), b.click()));
+  await expect.poll(() => sent.length).toBe(2);
+  await expect(replies).toHaveCount(0);
+  await page.waitForTimeout(500);
+  await expect(replies).toHaveCount(0);
+  await expect(box).toHaveValue("");
+  await expect(box).toBeFocused();
+  expect(sent).toEqual([CHAT, CHAT].map((id) => ({ id, text: "先給我看 diff" })));
   await done();
 });
 

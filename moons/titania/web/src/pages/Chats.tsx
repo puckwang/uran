@@ -1196,6 +1196,8 @@ function SendBox({ chat, replies, side, beside, busy: acting, turning, reopening
   const [err, setErr] = useState<string | null>(null);
   const [failed, setFailed] = useState(0);
   const suggested = useRef<HTMLDivElement>(null);
+  // 已在哪個回合之後送出下一句：新的回合出現前收起建議的回答，不會連點送出兩句
+  const [sentAfter, setSentAfter] = useState<number | null>(null);
   const busy = useSending(chat.id);
   const ok = canType(chat.state);
   const queued = chat.queued ?? [];
@@ -1206,9 +1208,10 @@ function SendBox({ chat, replies, side, beside, busy: acting, turning, reopening
   const attach = useComposerFiles(chat.id, setErr);
   const commands = useCommands(chat.agent, text);
   const menu = useSlashMenu(text.trimStart(), typing ? (flows.data?.flows ?? NO_FLOWS) : NO_FLOWS, commands, setText);
-  const submit = async (now = false) => {
+  /** `reply`：點了建議的回答，直接送出它；輸入框的草稿不動 */
+  const submit = async (now = false, reply?: string) => {
     if (!ok || busy) return;
-    const say = nfc(text);
+    const say = nfc(reply ?? text);
     const cmd = canFlow ? flowCommand(say, flows.data?.flows ?? []) : null;
     const local = cmd === null ? checkMessage(say, attach.files.list.length) : attach.files.list.length > 0 ? "流程不能附檔案，請先移除" : flows.data === null ? (flows.error ?? "還在讀取流程，請再送一次") : "error" in cmd ? cmd.error : null;
     setErr(local);
@@ -1222,9 +1225,11 @@ function SendBox({ chat, replies, side, beside, busy: acting, turning, reopening
       return run.end();
     }
     // 先清空，等待期間可以接著打下一句；失敗時還原 (換到別的對話後才失敗也還原)
-    const restore = takeChatDraft(chat.id);
+    const restore = reply === undefined ? takeChatDraft(chat.id) : null;
+    setSentAfter(canSend(chat.state) ? chat.turn : null);
     if (!(await (cmd !== null && "flow" in cmd ? onFlow(cmd.flow.id, cmd.text) : onSend(message, now && canStop(chat.state))))) {
-      restore();
+      restore?.();
+      setSentAfter(null);
       setFailed((n) => n + 1);
     } else {
       attach.done();
@@ -1291,18 +1296,20 @@ function SendBox({ chat, replies, side, beside, busy: acting, turning, reopening
           })}
         </ul>
       )}
-      {/* 打了字就收起來：點了不會蓋掉正在寫的 */}
-      {replies.length > 0 && canSend(chat.state) && text === "" && (
+      {/* 打了字就收起來：正在寫別的，不要誤點送出 */}
+      {replies.length > 0 && canSend(chat.state) && text === "" && sentAfter !== chat.turn && (
         <div ref={suggested} className="ch-replies" role="group" aria-label="建議的回答">
           {replies.map((r) => (
             <button
               key={r}
               type="button"
               className="ch-reply"
-              title="填入輸入框"
+              title="直接送出"
+              disabled={busy || acting}
               onClick={() => {
-                suggested.current?.closest("[data-composer]")?.querySelector("textarea")?.focus();
-                setText(r);
+                // 按鈕送出後消失，焦點移到輸入框 (觸控不移，免得跳出鍵盤)
+                if (!isTouch()) suggested.current?.closest("[data-composer]")?.querySelector("textarea")?.focus();
+                void submit(false, r);
               }}
             >
               {r}

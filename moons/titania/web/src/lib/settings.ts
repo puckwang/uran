@@ -524,7 +524,7 @@ export const HELP: Record<string, string> = {
   "web.chat_minutes": "一個回合最多跑多久，1 到 1440 分鐘。預設 300。\n時間到就停止，你送下一句會接著做。等你回答的時間不算，最多扣同樣的長度；逾時沒回答的照算。下一個回合生效。",
   "web.background_minutes": "回合已回答完，但背景指令還沒結束時，再等多久就停止並通知，0 到 1440 分鐘。預設 10；0 為不停止。\n以 uran-bg 啟動的程式不受影響。下一個回合生效。",
   "web.chat_images": "保存 Agent 讀到的圖片 (例如截圖)，在對話中顯示。預設開啟。\n圖片裡的秘密不會遮蔽。圖片存在 ~/.uran/state/chats，對話刪除時一併刪除。下一個回合生效。",
-  "web.suggest_replies": "Agent 在回覆後附上最多三個你可能的回答，點了會填進輸入框。預設開啟。\n每次回覆會多用一點 token。Thread、流程與任務的對話沒有。下一個回合生效。",
+  "web.suggest_replies": "Agent 在回覆後附上最多三個你可能的回答，點了直接送出。預設開啟。\n每次回覆會多用一點 token。Thread、流程與任務的對話沒有。下一個回合生效。",
 };
 
 type Risk = readonly [when: (v: string | boolean) => boolean, text: string];
