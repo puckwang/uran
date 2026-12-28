@@ -1385,8 +1385,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 171 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 171, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 172 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 172, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -2169,7 +2169,7 @@ fn admin_answer() -> Answer {
                 "packages_mode": "inherit", "npm": [], "nuget": [], "pypi": [], "package_requests": "approve",
                 "lifecycle": "idle", "idle_minutes": 30, "memory": "", "effective_domains": 2, "effective_packages": 0,
                 "agents": ["reviewer"], "forwards": [5173], "ssh": [{"name": "prod", "destinations": ["deploy@prod.example.com:22"],
-                "fingerprint": null, "authorized_key": null}], "secrets": [{"name": "SENTRY_TOKEN", "about": "", "ready": true}],
+                "fingerprint": null, "authorized_key": null, "host_fingerprints": []}], "secrets": [{"name": "SENTRY_TOKEN", "about": "", "ready": true}],
                 "mcp": [{"name": "sentry", "url": "https://mcp.example.com/mcp", "secret": "SENTRY_TOKEN", "agents": ["dev"]}],
                 "settings": "{}", "claude_edit": {"phase": "review",
                 "minutes": 30, "until_ms": null, "proposal": {"settings": "{}", "memory": "", "lost": [], "risky": []}},
@@ -4920,13 +4920,15 @@ async fn ssh_logins_are_strict() {
     let e = extra.clone();
     let h = start_with(Arc::new(move |req: &Value| {
         let mut key = json!({"name": "prod", "destinations": ["deploy@prod.example.com:22"],
-            "fingerprint": "SHA256:x", "authorized_key": "restrict,pty ssh-ed25519 AAAA uran-prod"});
+            "fingerprint": "SHA256:x", "authorized_key": "restrict,pty ssh-ed25519 AAAA uran-prod",
+            "host_fingerprints": ["SHA256:x"]});
         if e.load(std::sync::atomic::Ordering::SeqCst) {
             key["private_key"] = json!("private-key-material");
         }
         let r = match req["op"].as_str()? {
             "ssh.scan" => json!({"host_key": KEY, "fingerprint": "SHA256:x", "gitlab": false}),
             "ssh.add" => json!({"key": key, "start": true}),
+            "ssh.edit" => json!({"key": key, "start": true, "problems": ["load"]}),
             "ssh.remove" => json!({}),
             _ => return default_answer()(req),
         };
@@ -4941,6 +4943,12 @@ async fn ssh_logins_are_strict() {
         a.to_string()
     };
     let n = h.core.ops().len();
+    let edit = "/api/environments/ssh/edit";
+    let edited = |k: &str, v: Value| {
+        let mut a = json!({"name": "prod", "new_name": "web", "login": null, "new_key": {"paste": "pasted-material"}});
+        a[k] = v;
+        a.to_string()
+    };
     let (scan, added, remove) = (
         "/api/environments/ssh/scan",
         "/api/environments/ssh/add",
@@ -4964,14 +4972,36 @@ async fn ssh_logins_are_strict() {
         (added, add("host_key", json!(format!("{KEY}\n* {KEY}")))),
         (added, add("host_key", json!(format!("@cert-authority {KEY}")))),
         (added, add("private_key", json!("x"))),
+        (edit, edited("new_name", json!("../github"))),
+        (edit, edited("environment", json!("other"))),
+        (edit, edited("login", json!({"user": "root", "host": "a.example:22"}))),
+        (
+            edit,
+            edited(
+                "login",
+                json!({"user": "root", "host": "localhost:22", "host_key": KEY}),
+            ),
+        ),
+        (edit, edited("new_key", json!({"paste": "pasted-material\u{0}"}))),
+        (edit, edited("new_key", json!({"paste": 12345678}))),
+        (edit, edited("private_key", json!("x"))),
         (remove, r#"{"name":"../github"}"#.into()),
         (remove, r#"{"name":"prod","force":true}"#.into()),
         (remove, "{}".into()),
     ] {
         let r = send(h.addr, "POST", path, &l.post(), &body).await;
         assert_eq!(r.status, 400, "{path} {body}: {}", r.body);
+        assert!(
+            !r.body.contains("pasted-material") && !r.body.contains("12345678"),
+            "{}",
+            r.body
+        );
     }
     assert_eq!(h.core.ops().len(), n, "nothing reaches the core");
+    let r = send(h.addr, "POST", edit, &l.post(), &edited("name", json!("prod"))).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(!r.body.contains("pasted-material"));
+    assert_eq!(h.core.last()["op"], "ssh.edit");
     let r = send(h.addr, "POST", scan, &l.post(), r#"{"host":"prod.example.com:22"}"#).await;
     assert_eq!(
         (r.status, r.json()["host_key"].as_str()),

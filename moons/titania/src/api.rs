@@ -1161,6 +1161,14 @@ async fn authed_api(
                 Err(e) => core_error(e),
             }
         }
+        // 貼上的私鑰只在這個請求的記憶體中：不記錄、不回傳
+        Route::SshEdit => {
+            let args: ssh::SshEdit = try_parse!(structure(body));
+            match core.call::<ssh::SshEdited>(user, Op::SshEdit(args)).await {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
         Route::SshRemove => write_op!(Op::SshRemove(try_parse!(structure(body)))),
         // 值只在這個請求的記憶體中：不記錄、不回傳
         Route::EnvSecretsSet => write_op!(Op::EnvSecretsSet(try_parse!(env_secret_set(body)))),

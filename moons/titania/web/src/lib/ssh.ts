@@ -1,4 +1,4 @@
-// 「加入 SSH 主機」的表單檢查 (同 proto 的 ssh.rs；最後由 core 決定)
+// 加入與修改 SSH 主機的表單檢查 (同 proto 的 ssh.rs；最後由 core 決定)
 
 import type { SshKeyView } from "../api/types";
 import { checkName } from "./fields";
@@ -22,6 +22,21 @@ export function checkSshUser(s: string): Check {
 export function splitSshHost(f: SshForm): SshForm {
   const m = /^([^:]+):([0-9]{1,5})$/.exec(f.host.trim());
   return m ? { ...f, host: m[1] ?? "", port: m[2] ?? "" } : { ...f, host: f.host.trim() };
+}
+
+/** 已加入的 key 的登入對象 → 表單；有多個目的地時為 null (只能在終端機改) */
+export function sshFormOf(k: SshKeyView): SshForm | null {
+  const m = k.destinations.length === 1 ? /^([^@]+)@([^:]+):([0-9]+)$/.exec(k.destinations[0] ?? "") : null;
+  return m ? { user: m[1] ?? "", host: m[2] ?? "", port: m[3] ?? "", name: k.name } : null;
+}
+
+/** 貼上的私鑰：只先擋下明顯不是的，內容由 core 檢查 */
+export function checkPrivateKey(s: string): Check {
+  const t = s.trim();
+  if (t === "") return "請貼上私鑰";
+  if (/^-----BEGIN (RSA |EC |DSA |ENCRYPTED )?PRIVATE KEY-----/.test(t)) return "這是舊格式：複製一份後執行 ssh-keygen -p -f <檔案> 轉成 OpenSSH 格式";
+  if (!/^-----BEGIN OPENSSH PRIVATE KEY-----[A-Za-z0-9+/=\s]+-----END OPENSSH PRIVATE KEY-----$/.test(t)) return "要貼上整個檔案，包含 BEGIN 與 END 兩行";
+  return t.length > 5 * 1024 ? "不可超過 5 KiB" : null;
 }
 
 /** 有問題的欄位；全部正確時為空物件 */

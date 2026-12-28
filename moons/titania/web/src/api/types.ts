@@ -764,7 +764,7 @@ export interface EnvironmentView {
   container: string;
   /** 永久轉送的 port (寫在設定；以 /api/forwards/start、stop 變更) */
   forwards: number[];
-  /** SSH 登入的 key (以 /api/environments/ssh/add、remove 變更) */
+  /** SSH 登入的 key (以 /api/environments/ssh/add、edit、remove 變更) */
   ssh: SshKeyView[];
   /** 給 Agent 的 secret，不含值 (以 /api/environments/secrets/set、unset 變更) */
   secrets: EnvSecretView[];
@@ -830,6 +830,8 @@ export interface SshKeyView {
   fingerprint: string | null;
   /** 要加進主機 authorized_keys 的一行；私鑰讀不到時為 null */
   authorized_key: string | null;
+  /** 固定的主機指紋 */
+  host_fingerprints: string[];
 }
 
 /** POST /api/environments/ssh/scan */
@@ -845,6 +847,14 @@ export interface SshAdded {
   key: SshKeyView;
   /** 簽章容器沒有在執行 (例如環境的第一把 key)：要執行 `uran start` 才能使用 */
   start: boolean;
+}
+
+/** 已存檔但沒有完全套用的部分 */
+export type SshProblem = "egress" | "load" | "old_file";
+
+/** POST /api/environments/ssh/edit */
+export interface SshEdited extends SshAdded {
+  problems: SshProblem[];
 }
 
 /** `pending_on` (等 session 結束後開始)、`on` (修改中)、`pending_off` (等 session 結束後收回)、`review` (待檢視) */

@@ -85,6 +85,7 @@ pub enum Route {
     /// SSH 登入：抓取 host key、產生並加入 key、移除
     SshScan,
     SshAdd,
+    SshEdit,
     SshRemove,
     EnvSecretsSet,
     EnvSecretsUnset,
@@ -257,10 +258,10 @@ impl Route {
             | ChatsUpload | ChatsPermit | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect
             | PermissionsSet | ReposRemove | MirrorsDelete | MigrationsApply | GitLabWatch | GitLabUpdate
             | GitLabSeen | SchedulesSave | SchedulesAct | SshScan | FlowsSave | FlowsRemove | FlowsRestore
-            | FlowsStart | FlowsAct | LobbySend | LobbyAct | SshAdd | SshRemove | EnvSecretsSet | EnvSecretsUnset
-            | McpAdd | McpRemove | SystemRestart | EnvComponentsSave | EnvComponentVersions | PackagesInfo
-            | EnvComponentsCheck | ConfirmationsAct | ConfirmationsChange | ChatsResumeNow | ChatsResumeCancel
-            | SystemUpdateClaude => Method::POST,
+            | FlowsStart | FlowsAct | LobbySend | LobbyAct | SshAdd | SshEdit | SshRemove | EnvSecretsSet
+            | EnvSecretsUnset | McpAdd | McpRemove | SystemRestart | EnvComponentsSave | EnvComponentVersions
+            | PackagesInfo | EnvComponentsCheck | ConfirmationsAct | ConfirmationsChange | ChatsResumeNow
+            | ChatsResumeCancel | SystemUpdateClaude => Method::POST,
             _ => Method::GET,
         }
     }
@@ -278,6 +279,8 @@ impl Route {
             Route::SecretsSet => SECRET_BODY,
             // 值 4095 bytes 與說明 200 字元 (跳脫後)
             Route::EnvSecretsSet => ENV_SECRET_BODY,
+            // 貼上的私鑰 5 KiB (換行跳脫後)
+            Route::SshEdit => SECRET_BODY,
             Route::ConfigSave | Route::ConfigCheck => CONFIG_BODY,
             // 批次移除套件：同學習模式的勾選，最多 500 筆
             Route::LearnApply | Route::PackagesRemove | Route::PermissionsSet => LEARN_BODY,
@@ -461,7 +464,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 154] = [
+pub const FIXED: [(&str, Route); 155] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -502,6 +505,7 @@ pub const FIXED: [(&str, Route); 154] = [
     ("/api/environments/rename", Route::EnvironmentRename),
     ("/api/environments/ssh/scan", Route::SshScan),
     ("/api/environments/ssh/add", Route::SshAdd),
+    ("/api/environments/ssh/edit", Route::SshEdit),
     ("/api/environments/ssh/remove", Route::SshRemove),
     ("/api/environments/secrets/set", Route::EnvSecretsSet),
     ("/api/environments/secrets/unset", Route::EnvSecretsUnset),

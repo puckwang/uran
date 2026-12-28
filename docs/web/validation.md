@@ -88,6 +88,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
     - 帳號：1 到 32 個字元，`A-Z`、`a-z`、`0-9`、`.`、`_`、`-`，不以 `-` 開頭
     - 主機：小寫的 `host:port`，規則同網域的 `host:port`，port 必填
     - host key：`<類型> <base64>`，類型為 `ssh-ed25519`、`ecdsa-sha2-nistp256`、`-nistp384`、`-nistp521`、`ssh-rsa`；core 再檢查內容與類型相符
+    - 貼上的私鑰：1 到 5120 個 ASCII 字元 (含換行)；core 再檢查是完整、沒有密語的 OpenSSH 私鑰，而且同一個 Environment 沒有別的項目使用它
     - `domains`：0 到 500 項，每項 ≤ 254 bytes，網域規則同上
     - `npm`、`nuget`、`pypi`：各 0 到 500 項，每項 ≤ 214 bytes，套件規則同上
     - `package_requests`：`approve`、`deny`

@@ -161,6 +161,8 @@ ssh_key_listed() {
         grep -qF "$(ssh-keygen -lf "$WORK/ssh-key.pub" | cut -d' ' -f2)"
 }
 check "the agent reaches the signing container's key" ssh_key_listed
+"$UR" ssh set e2e --name e2e2 --to root@ssh.test --yes
+check "an edited login is loaded without uran start" ssh_key_listed
 # 有 SSH key 時 compose 覆寫檔另加 security_opt：是附加，不是取代
 check "the agent keeps no-new-privileges" in_agent grep -qE '^NoNewPrivs:[[:space:]]+1$' /proc/self/status
 

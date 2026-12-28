@@ -858,6 +858,25 @@ pub enum SshCmd {
         #[arg(long)]
         yes: bool,
     },
+    /// 修改名稱、目的地或換 key，沒寫的不變
+    Set {
+        name: String,
+        /// 新的名稱
+        #[arg(long = "name", value_name = "NEW_NAME")]
+        rename: Option<String>,
+        /// 可登入的 user@host[:port] (可重複)，取代原本全部的
+        #[arg(long)]
+        to: Vec<String>,
+        /// 換成這把沒有密語的 OpenSSH 私鑰 (複製到 ~/.uran/secrets，不改動原檔)
+        #[arg(long)]
+        key: Option<std::path::PathBuf>,
+        /// 含目的地 host key 的 known_hosts 檔；有新的 host:port 時必填
+        #[arg(long)]
+        known_hosts: Option<std::path::PathBuf>,
+        /// 確認放寬 (改名稱以外的修改)
+        #[arg(long)]
+        yes: bool,
+    },
     /// 移除 key、收回放行並切斷既有連線
     Remove { name: String },
 }

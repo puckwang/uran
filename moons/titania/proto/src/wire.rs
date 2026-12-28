@@ -479,6 +479,7 @@ pub enum Op {
     /// SSH 登入 (`docs/cli/ssh.md`)：由主機抓取 host key (要連到使用者填的主機)、產生並加入一把 key (放寬)、移除
     SshScan(crate::ssh::SshScan),
     SshAdd(crate::ssh::SshAdd),
+    SshEdit(crate::ssh::SshEdit),
     SshRemove(crate::ssh::SshRemove),
     EnvSecretsSet(crate::env_secrets::EnvSecretSet),
     EnvSecretsUnset(crate::env_secrets::EnvSecretUnset),
@@ -700,6 +701,7 @@ impl Op {
             Op::MarketBrowse(_) => "claude.market_browse",
             Op::SshScan(_) => "ssh.scan",
             Op::SshAdd(_) => "ssh.add",
+            Op::SshEdit(_) => "ssh.edit",
             Op::SshRemove(_) => "ssh.remove",
             Op::EnvSecretsSet(_) => "env_secrets.set",
             Op::EnvSecretsUnset(_) => "env_secrets.unset",
@@ -959,6 +961,7 @@ impl Op {
             | Op::EnvSecretsUnset(_)
             | Op::SecretsSet(_)
             | Op::SshAdd(_)
+            | Op::SshEdit(_)
             | Op::SshRemove(_)
             | Op::SshScan(_) => FromHost::Keys,
             Op::UpstreamsAdd(u) if u.credential.is_some() => FromHost::Keys,
@@ -1113,6 +1116,7 @@ impl Op {
                 | Op::LobbySend(_)
                 | Op::LobbyAct(_)
                 | Op::SshAdd(_)
+                | Op::SshEdit(_)
                 | Op::SshRemove(_)
                 | Op::EnvSecretsSet(_)
                 | Op::EnvSecretsUnset(_)
@@ -1235,6 +1239,7 @@ impl Op {
             Op::MarketRemove(a) | Op::MarketBrowse(a) => serde_json::to_value(a),
             Op::SshScan(a) => serde_json::to_value(a),
             Op::SshAdd(a) => serde_json::to_value(a),
+            Op::SshEdit(a) => serde_json::to_value(a),
             Op::SshRemove(a) => serde_json::to_value(a),
             Op::EnvSecretsSet(a) => serde_json::to_value(a),
             Op::EnvSecretsUnset(a) => serde_json::to_value(a),
@@ -1468,6 +1473,7 @@ impl Request {
             "claude.market_browse" => Op::MarketBrowse(args(raw.args).map_err(|e| (Some(id), e))?),
             "ssh.scan" => Op::SshScan(args(raw.args).map_err(|e| (Some(id), e))?),
             "ssh.add" => Op::SshAdd(args(raw.args).map_err(|e| (Some(id), e))?),
+            "ssh.edit" => Op::SshEdit(args(raw.args).map_err(|e| (Some(id), e))?),
             "ssh.remove" => Op::SshRemove(args(raw.args).map_err(|e| (Some(id), e))?),
             "env_secrets.set" => Op::EnvSecretsSet(args(raw.args).map_err(|e| (Some(id), e))?),
             "env_secrets.unset" => Op::EnvSecretsUnset(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -2530,6 +2536,10 @@ mod tests {
         }
         for (op, args) in [
             ("ssh.remove", r#"{"name":"dev"}"#),
+            (
+                "ssh.edit",
+                r#"{"name":"dev","new_name":"x","login":null,"new_key":null}"#,
+            ),
             (
                 "upstreams.add",
                 r#"{"ecosystem":"npm","name":"corp","url":"https://npm.example.com/","auth":"bearer","credential":"x"}"#,

@@ -6049,6 +6049,11 @@ button.ch-opt:disabled {
   padding: 0;
   border: 0;
 }
+/* 窄螢幕的輸入框佔滿寬度，圓鈕不跟著 */
+.radios label > input {
+  flex: none;
+  width: auto;
+}
 .radios label {
   display: flex;
   align-items: center;

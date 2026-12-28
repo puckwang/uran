@@ -1,5 +1,5 @@
-//! WebUI 的 SSH 登入 (`ssh.*`)：抓取主機的 host key、產生並加入 key、移除。規則同 `uran ssh` (`docs/cli/ssh.md`)。
-//! 私鑰由 core 產生，不經過 titania，也沒有讀出它的 op。
+//! WebUI 的 SSH 登入 (`ssh.*`)：抓取主機的 host key、產生並加入 key、修改、移除。規則同 `uran ssh` (`docs/cli/ssh.md`)。
+//! 私鑰由 core 產生；修改時也可以由使用者貼上 (經過 titania)。沒有讀出私鑰的 op。
 
 use std::net::{IpAddr, ToSocketAddrs};
 use std::process::Command;
@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde_json::json;
 use uran_web_proto::Username;
-use uran_web_proto::ssh::{SshAdd, SshAdded, SshRemove, SshScan, SshScanned};
+use uran_web_proto::ssh::{SshAdd, SshAdded, SshEdit, SshEdited, SshNewKey, SshRemove, SshScan, SshScanned};
 
 use super::Context;
 use super::ssh as cli;
@@ -130,6 +130,61 @@ pub(super) fn add(ctx: &Context, mask: &Masker, actor: &Username, a: &SshAdd) ->
     to_value(SshAdded {
         key: ssh::view(&ctx.home, name, &key),
         start: !running,
+    })
+}
+
+/// `ssh.edit`：改名、改登入對象、換 key (同 `uran ssh set`)。改登入對象與換 key 是放寬
+pub(super) fn edit(ctx: &Context, mask: &Masker, actor: &Username, a: &SshEdit) -> OpResult {
+    let name = a.name.as_str();
+    // 先遮蔽再處理：之後的錯誤與紀錄都不會帶出貼上的值
+    let line = match &a.new_key {
+        None => None,
+        Some(SshNewKey::Generate) => Some(ssh::generate(a.new_name.as_str()).map_err(internal)?),
+        Some(SshNewKey::Paste(key)) => Some(ssh::parse_private_key(key.expose()).map_err(safe)?),
+    };
+    if let Some(line) = &line {
+        mask.add(line);
+        super::chat::add_secret(line);
+    }
+    let (_g, _lock, cfg) = write_lock(ctx)?;
+    let Some(old) = cfg.ssh.get(name).cloned() else {
+        return Err(format!("no SSH key {name}"));
+    };
+    let mut key = old.clone();
+    if let Some(login) = &a.login {
+        if old.destinations.len() != 1 {
+            return Err(format!("{name} has several destinations; use `uran ssh set`"));
+        }
+        let dest = ssh::Destination::parse(&format!("{}@{}", login.user, login.host.as_str())).map_err(safe)?;
+        key.host_keys = match &login.host_key {
+            Some(k) => vec![format!("{} {k}", dest.host)],
+            None => cli::kept_host_keys(&old, std::slice::from_ref(&dest))
+                .map_err(|_| "the host changed; check its fingerprint first".to_string())?,
+        };
+        key.destinations = vec![dest.to_string()];
+    }
+    let env = old.environment.clone();
+    let change = cli::Change {
+        name: name.into(),
+        new_name: a.new_name.as_str().into(),
+        key,
+        line,
+    };
+    let mut now = fresh(ctx, cfg);
+    let engine = now.engine.get().is_some();
+    let problems = change
+        .apply(&mut now, engine, |ctx, event| {
+            audit_first(ctx, "settings_changed", Some(actor), event).map_err(crate::error::Error::new)
+        })
+        .map_err(safe)?;
+    for (what, e) in &problems {
+        dlog!("ssh {env} {what:?}: {}", crate::sanitize::terminal_safe(&e.0));
+    }
+    let running = engine && cli::running(&now, &env).unwrap_or(false);
+    to_value(SshEdited {
+        key: ssh::view(&ctx.home, &change.new_name, &change.key),
+        start: !running,
+        problems: problems.into_iter().map(|(what, _)| what).collect(),
     })
 }
 
@@ -309,6 +364,145 @@ mod tests {
         assert!(secrets::is_set(&c.home, "claude-oauth-token").unwrap());
     }
 
+    fn edited(name: &str, new_name: &str, login: Value, new_key: Value) -> Value {
+        json!({"name": name, "new_name": new_name, "login": login, "new_key": new_key})
+    }
+
+    #[test]
+    fn edits_change_only_what_was_asked() {
+        let (_t, c) = ctx();
+        let added = call(&c, "ssh.add", args("prod"));
+        let line = |n: &str| secrets::get(&c.home, &format!("ssh-{n}")).unwrap();
+        let first = line("prod").unwrap();
+        let cfg = || Config::load(&c.home).unwrap();
+
+        // 只改名：key、登入對象不變，不是放寬
+        let r = call(&c, "ssh.edit", edited("prod", "web", json!(null), json!(null)));
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["result"]["key"]["fingerprint"], added["result"]["key"]["fingerprint"]);
+        assert!(line("prod").is_none() && line("web").unwrap() == first);
+        assert_eq!(cfg().ssh.keys().collect::<Vec<_>>(), ["web"]);
+        assert!(audits(&c).contains(r#""loosening":false"#));
+
+        // 換主機：key 不變
+        let login = json!({"user": "root", "host": "new.example.com:2222", "host_key": HOST});
+        let r = call(&c, "ssh.edit", edited("web", "web", login, json!(null)));
+        assert_eq!(
+            r["result"]["key"]["destinations"],
+            json!(["root@new.example.com:2222"]),
+            "{r}"
+        );
+        assert_eq!(cfg().ssh["web"].host_keys, [format!("new.example.com {HOST}")]);
+        assert_eq!(
+            r["result"]["key"]["host_fingerprints"],
+            json!([ssh::host_key_fingerprint(HOST).unwrap()])
+        );
+        assert_eq!(line("web").unwrap(), first);
+
+        // 產生與貼上
+        let r = call(&c, "ssh.edit", edited("web", "web", json!(null), json!("generate")));
+        let second = line("web").unwrap();
+        assert!(r["ok"] == true && second != first);
+        let pasted = ssh::generate("mine").unwrap();
+        let file = ssh::private_key_file(&pasted).replace('\n', "\r\n");
+        let r2 = call(
+            &c,
+            "ssh.edit",
+            edited("web", "web", json!(null), json!({"paste": file})),
+        );
+        assert_eq!(line("web").unwrap(), pasted, "{r2}");
+        assert_eq!(r2["result"]["key"]["fingerprint"], ssh::fingerprint(&pasted).unwrap());
+
+        let seen = format!("{r}{r2}{}", audits(&c));
+        for l in [&first, &second, &pasted] {
+            assert!(!seen.contains(&l[l.len() - 60..]));
+        }
+    }
+
+    /// 繞過：不能藉修改略過指紋、碰到別的秘密、覆寫別的 key。被拒絕時都不變，錯誤不含貼上的值
+    #[test]
+    fn refused_edits_change_nothing() {
+        let (_t, c) = ctx();
+        call(&c, "ssh.add", args("prod"));
+        call(&c, "ssh.add", args("other"));
+        secrets::set(&c.home, "claude-oauth-token", "sk-xxxxxxxxxxxx").unwrap();
+        let state = || {
+            let get = |n: &str| secrets::get(&c.home, n).unwrap();
+            let settings = std::fs::read_to_string(c.home.path(crate::home::SETTINGS)).unwrap();
+            (settings, get("ssh-prod"), get("ssh-other"), get("claude-oauth-token"))
+        };
+        let before = state();
+        let blob = HOST.split(' ').nth(1).unwrap();
+        let login = |user: &str, host: &str, key: Value| json!({"user": user, "host": host, "host_key": key});
+        let other = ssh::private_key_file(before.2.as_ref().unwrap());
+        let damaged = other.replacen(&other[200..230], "", 1);
+        for (name, to, l, k) in [
+            ("missing", "x", json!(null), json!(null)),
+            ("claude-oauth-token", "x", json!(null), json!(null)),
+            ("prod", "other", json!(null), json!(null)),
+            ("prod", "../github", json!(null), json!(null)),
+            // 換了主機或 port，沒有附核對過的 host key
+            (
+                "prod",
+                "prod",
+                login("deploy", "new.example.com:22", json!(null)),
+                json!(null),
+            ),
+            (
+                "prod",
+                "prod",
+                login("deploy", "prod.example.com:2222", json!(null)),
+                json!(null),
+            ),
+            (
+                "prod",
+                "prod",
+                login("*", "prod.example.com:22", json!(null)),
+                json!(null),
+            ),
+            (
+                "prod",
+                "prod",
+                login("deploy", "127.0.0.1:22", json!(HOST)),
+                json!(null),
+            ),
+            (
+                "prod",
+                "prod",
+                login("deploy", "a.example:22", json!(format!("ssh-rsa {blob}"))),
+                json!(null),
+            ),
+            (
+                "prod",
+                "prod",
+                login("deploy", "a.example:22", json!(format!("{HOST}\n* {HOST}"))),
+                json!(null),
+            ),
+            // 同一個 Environment 已在用的 key、壞掉的 key、不是 key
+            ("prod", "prod", json!(null), json!({"paste": other})),
+            ("prod", "prod", json!(null), json!({"paste": damaged})),
+            ("prod", "prod", json!(null), json!({"paste": "sk-xxxxxxxxxxxx"})),
+        ] {
+            let e = err(&call(&c, "ssh.edit", edited(name, to, l, k)));
+            assert!(!e.contains("sk-xxxx") && !e.contains(&other[80..120]), "{e}");
+            assert_eq!(state(), before, "{name} {to}: {e}");
+        }
+        // 有多個目的地的不能從網頁改登入對象，其他可以
+        let mut cfg = Config::load(&c.home).unwrap();
+        cfg.ssh
+            .get_mut("prod")
+            .unwrap()
+            .destinations
+            .push("root@prod.example.com:22".into());
+        cfg.save(&c.home).unwrap();
+        let to = login("a", "prod.example.com:22", json!(null));
+        assert!(err(&call(&c, "ssh.edit", edited("prod", "prod", to, json!(null)))).contains("several"));
+        assert_eq!(
+            call(&c, "ssh.edit", edited("prod", "web", json!(null), json!(null)))["ok"],
+            true
+        );
+    }
+
     /// 稽核寫不進去：不加入、不移除、不連線
     #[test]
     fn nothing_changes_without_the_audit_log() {
@@ -320,6 +514,15 @@ mod tests {
         assert!(err(&call(&c, "ssh.add", args("second"))).contains("audit"));
         assert!(!secrets::is_set(&c.home, "ssh-second").unwrap());
         assert!(err(&call(&c, "ssh.remove", json!({"name": "prod"}))).contains("audit"));
+        assert!(
+            err(&call(
+                &c,
+                "ssh.edit",
+                edited("prod", "web", json!(null), json!("generate"))
+            ))
+            .contains("audit")
+        );
+        assert!(!secrets::is_set(&c.home, "ssh-web").unwrap());
         assert!(secrets::is_set(&c.home, "ssh-prod").unwrap());
         assert!(Config::load(&c.home).unwrap().ssh.contains_key("prod"));
         assert!(err(&call(&c, "ssh.scan", json!({"host": "prod.example.com:22"}))).contains("audit"));
