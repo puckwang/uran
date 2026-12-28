@@ -66,7 +66,26 @@ pub fn split_port(entry: &str) -> (&str, Option<u16>) {
     }
 }
 
-/// 一個主機的一個 TCP port (`host:port`，經 CONNECT)：主機可以是 IPv4 或內網名稱，不含子網域。`host` 已是小寫
+/// 只放行單一主機的項目拆成 (主機, port)：`host:port`，或只寫 IPv4 (80 與 443)。網域為 `None`
+pub fn exact_host(entry: &str) -> Option<(&str, Vec<u16>)> {
+    match split_port(entry) {
+        (host, Some(port)) => Some((host, vec![port])),
+        (host, None) => host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok()
+            .then(|| (host, vec![80, 443])),
+    }
+}
+
+/// 可以放行的 IPv4 (egress 對解析結果另有同樣的檢查)
+fn check_ip(ip: std::net::Ipv4Addr) -> Result<(), &'static str> {
+    if forbidden_ip(ip) {
+        return Err("loopback, link-local (cloud metadata), multicast and uran's own addresses are not allowed");
+    }
+    Ok(())
+}
+
+/// 一個主機的一個 TCP port (`host:port`，經 CONNECT 或一般 HTTP 請求)：主機可以是 IPv4 或內網名稱，不含子網域。`host` 已是小寫
 fn parse_host_port(host: &str, port: &str) -> Result<String, &'static str> {
     // 只收十進位、沒有前導 0：與 egress 收到的寫法一致
     if port.is_empty() || port.starts_with('0') || !port.bytes().all(|b| b.is_ascii_digit()) {
@@ -82,9 +101,7 @@ fn parse_host_port(host: &str, port: &str) -> Result<String, &'static str> {
         return Err("an entry with a port is one host; subdomains are not allowed");
     }
     if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
-        if forbidden_ip(ip) {
-            return Err("loopback, link-local (cloud metadata), multicast and uran's own addresses are not allowed");
-        }
+        check_ip(ip)?;
         return Ok(format!("{ip}:{port}"));
     }
     if host.contains(':') || host.starts_with('[') {
@@ -112,7 +129,7 @@ fn parse_host_port(host: &str, port: &str) -> Result<String, &'static str> {
     Ok(entry)
 }
 
-/// 寫明 port 也不允許的 IPv4：本機、link-local (含雲端 metadata)、multicast 以上、uran 的 agents 網段。
+/// 不允許的 IPv4：本機、link-local (含雲端 metadata)、multicast 以上、uran 的 agents 網段。
 /// egress 對解析結果另有同樣的檢查 (`core/src/assets.rs` 的 `BLOCKED_DESTINATIONS`)
 pub fn forbidden_ip(ip: std::net::Ipv4Addr) -> bool {
     let o = ip.octets();
@@ -161,11 +178,14 @@ fn check_public(body: &str, labels: &[&str]) -> Result<(), &'static str> {
 }
 
 /// 白名單項目的正規化與驗證 (CLI 的輸入可帶空白與大寫)；回傳 (項目, 是否含所有子網域)。錯誤為原因。
-/// 沒寫 port 的是網域 (80、443)；`host:port` 是單一主機的一個 TCP port ([`parse_host_port`])
+/// 沒寫 port 的是網域或 IPv4 (80、443)；`host:port` 是單一主機的一個 TCP port ([`parse_host_port`])
 pub fn parse_domain(input: &str) -> Result<(String, bool), &'static str> {
     let d = input.trim().to_ascii_lowercase();
     if let Some((host, port)) = d.rsplit_once(':') {
         return parse_host_port(host, port).map(|e| (e, false));
+    }
+    if let Ok(ip) = d.parse::<std::net::Ipv4Addr>() {
+        return check_ip(ip).map(|()| (d, false));
     }
     let (wide, body) = match d.strip_prefix('.') {
         Some(rest) => (true, rest),
@@ -174,7 +194,7 @@ pub fn parse_domain(input: &str) -> Result<(String, bool), &'static str> {
     let labels = check_labels(body)?;
     let tld = labels[labels.len() - 1];
     if !tld.bytes().any(|b| b.is_ascii_lowercase()) {
-        return Err("IP addresses are not allowed");
+        return Err("invalid IP address");
     }
     if PRIVATE_TLDS.contains(&tld) {
         return Err("local and private names are not allowed (they can point to the host or the LAN)");
@@ -261,8 +281,6 @@ mod tests {
             ".com",
             "localhost",
             "example.com.",
-            "1.2.3.4",
-            "10.0.0.1",
             "[::1]",
             "co.uk",
             ".com.tw",
@@ -301,6 +319,48 @@ mod tests {
             "host.docker.ınternal",
         ] {
             assert!(parse_domain(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    /// 只寫 IPv4：那台的 80、443。變形寫法、網段與不允許的位址都拒絕
+    #[test]
+    fn bare_ips_are_one_host() {
+        for (input, want) in [("192.168.1.10", "192.168.1.10"), (" 10.0.0.5 ", "10.0.0.5")] {
+            assert_eq!(parse_domain(input), Ok((want.to_string(), false)), "{input}");
+        }
+        for bad in [
+            "127.0.0.1",
+            "127.9.9.9",
+            "0.0.0.0",
+            "169.254.169.254",
+            "100.100.100.200",
+            "224.0.0.1",
+            "255.255.255.255",
+            "10.231.0.5",
+            ".192.168.1.10",
+            "192.168.1.10.",
+            "192.168.1.010",
+            "192.168.1.300",
+            "192.168.1",
+            "127.1",
+            "0x7f.0.0.1",
+            "2130706433",
+            "192.168.1.0/24",
+            "192.168.1.*",
+            "::1",
+            "::ffff:127.0.0.1",
+            "[::ffff:127.0.0.1]",
+            "１９２.168.1.10",
+            "192.168.1.10\nexample.com",
+        ] {
+            assert!(parse_domain(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(parse_web_domain("192.168.1.10", false), Ok("192.168.1.10".into()));
+        assert!(parse_web_domain("192.168.1.10", true).is_err());
+        assert_eq!(exact_host("192.168.1.10"), Some(("192.168.1.10", vec![80, 443])));
+        assert_eq!(exact_host("a.example:22"), Some(("a.example", vec![22])));
+        for domain in ["a.example", ".a.example", "192.168.1.010"] {
+            assert_eq!(exact_host(domain), None, "{domain}");
         }
     }
 

@@ -264,9 +264,9 @@ pub fn render_allowlist(cfg: &Config) -> String {
     out
 }
 
-/// 白名單中沒寫 port 的網域 (80、443)；`host:port` 在 [`EGRESS_PORTS`]
+/// 白名單中的網域 (80、443)；`host:port` 與 IP 在 [`EGRESS_PORTS`]
 fn push_domains(out: &mut String, list: Vec<String>) {
-    for d in list.iter().filter(|d| uran_web_proto::split_port(d).1.is_none()) {
+    for d in list.iter().filter(|d| uran_web_proto::exact_host(d).is_none()) {
         out.push_str(d);
         out.push('\n');
     }
@@ -288,24 +288,38 @@ pub fn render_allowlist_oberon(cfg: &Config) -> String {
 /// (`config/egress/_global.txt`)。白名單只在 `config/egress/` (目錄掛載)：網域改變時 egress 熱載即可
 pub const EGRESS_ACCESS: &str = "config/access.conf";
 pub const EGRESS_ENV_DIR: &str = "config/egress";
-/// `host:port` 的放行規則 (掛到 `/etc/squid/env/ports.conf`，`squid.conf` 在 80、443 的限制之前引入)
+/// `host:port` 與 IP 的放行規則 (掛到 `/etc/squid/env/ports.conf`，`squid.conf` 在 80、443 的限制之前引入)
 pub const EGRESS_PORTS: &str = "config/egress/ports.conf";
-/// 目的地解析到這些位址時拒絕 (只用於 `host:port`)：本機、link-local 與雲端 metadata、multicast 以上、agents 網段
+/// 目的地解析到這些位址時拒絕 (只用於 `host:port` 與 IP)：本機、link-local 與雲端 metadata、multicast 以上、agents 網段
 const BLOCKED_DESTINATIONS: &str = "0.0.0.0/8 127.0.0.0/8 169.254.0.0/16 100.100.100.200/32 224.0.0.0/3 10.231.0.0/24 \
      ::/127 fe80::/10 ff00::/8 fd00:ec2::254/128";
 /// `access.conf` 中撤銷 `host:port` 的次數：改變時 egress 重建，切斷既有的連線 (熱載不會切斷)
 const REVISION: &str = "# ports-revision ";
 
-/// (來源, 項目)：每個 Environment 的固定 IP 與動態位址可連的 `host:port`
-fn port_grants(cfg: &Config) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let mut add = |src: &str, list: Vec<String>| {
+/// `ports.conf` 的一筆放行
+#[derive(Debug, PartialEq)]
+struct PortGrant {
+    src: String,
+    /// `host:port`，或只寫 IPv4 (80、443)
+    entry: String,
+    /// 也收一般 HTTP 請求；只由 SSH 金鑰放行的只收 CONNECT
+    http: bool,
+}
+
+/// 每個 Environment 的固定 IP 與動態位址可連的 `host:port` 與 IP
+fn port_grants(cfg: &Config) -> Vec<PortGrant> {
+    let mut out: Vec<PortGrant> = Vec::new();
+    let mut add = |src: &str, list: Vec<String>, http: bool| {
         for d in list {
             // 只放行現在的規則允許的寫法 (手動改出的項目不會變成 Squid 的設定)
-            let ok = uran_web_proto::split_port(&d).1.is_some()
+            let ok = uran_web_proto::exact_host(&d).is_some()
                 && uran_web_proto::parse_domain(&d).is_ok_and(|(canon, _)| canon == d);
-            if ok && !out.iter().any(|(s, x)| s == src && *x == d) {
-                out.push((src.to_string(), d));
+            if ok && !out.iter().any(|g| g.src == src && g.entry == d) {
+                out.push(PortGrant {
+                    src: src.to_string(),
+                    entry: d,
+                    http,
+                });
             }
         }
     };
@@ -315,33 +329,44 @@ fn port_grants(cfg: &Config) -> Vec<(String, String)> {
             .unwrap_or_default();
         let ip = crate::agents::ip_of(&cfg.environments, &name).unwrap_or_default();
         let src = format!("{ip}/32");
-        add(&src, environment_domains(cfg, &env));
-        // SSH 金鑰的目的地一併放行
-        add(&src, crate::ssh::grants(cfg, &name));
+        add(&src, environment_domains(cfg, &env), true);
+        // SSH 金鑰的目的地一併放行 (在白名單之後：已由白名單放行的照白名單)
+        add(&src, crate::ssh::grants(cfg, &name), false);
     }
-    add(crate::agents::AGENT_DYNAMIC, active_allowlist(cfg));
+    add(crate::agents::AGENT_DYNAMIC, active_allowlist(cfg), true);
     out
 }
 
-/// `host:port` 的放行規則：來源、port、主機都符合才放行，只限 CONNECT。三者都符合後才查目的地的位址 (`dst` 會觸發 DNS：
-/// 放在前面的話，任意名稱都能經 DNS 帶出資料)
+/// `host:port` 與 IP 的放行規則：來源、port、主機都符合才放行，只限 CONNECT 與 `http://` (Squid 不代為連 `ftp://`、
+/// `https://`)。三者都符合後才查目的地的位址 (`dst` 會觸發 DNS：放在前面的話，任意名稱都能經 DNS 帶出資料)
 pub fn render_egress_ports(cfg: &Config) -> String {
     let grants = port_grants(cfg);
-    let mut out = String::from("# 由 uran 依 settings.toml 的白名單產生 (host:port)；請勿手動修改\n");
+    let mut out = String::from("# 由 uran 依 settings.toml 的白名單產生 (host:port 與 IP)；請勿手動修改\n");
     if grants.is_empty() {
         return out;
     }
-    out.push_str(&format!("acl uran_blocked_dst dst {BLOCKED_DESTINATIONS}\n"));
-    for (i, (src, entry)) in grants.iter().enumerate() {
-        let (host, Some(port)) = uran_web_proto::split_port(entry) else {
+    out.push_str(&format!(
+        "acl uran_blocked_dst dst {BLOCKED_DESTINATIONS}\nacl uran_http proto HTTP\n"
+    ));
+    for (i, PortGrant { src, entry, http }) in grants.iter().enumerate() {
+        let Some((host, ports)) = uran_web_proto::exact_host(entry) else {
             continue;
         };
+        let ports = ports.iter().map(u16::to_string).collect::<Vec<_>>().join(" ");
         out.push_str(&format!(
-            "# grant {src} {entry}\nacl uran_port_{i}_src src {src}\nacl uran_port_{i}_port port {port}\n\
-             acl uran_port_{i}_host dstdomain -n {host}\n\
-             http_access deny CONNECT uran_port_{i}_src uran_port_{i}_port uran_port_{i}_host uran_blocked_dst\n\
-             http_access allow CONNECT uran_port_{i}_src uran_port_{i}_port uran_port_{i}_host\n"
+            "# grant {src} {entry}\nacl uran_port_{i}_src src {src}\nacl uran_port_{i}_port port {ports}\n\
+             acl uran_port_{i}_host dstdomain -n {host}\n"
         ));
+        // 另記一行：之後只剩 CONNECT (SSH 金鑰) 時也算撤銷，切斷進行中的 HTTP
+        if *http {
+            out.push_str(&format!("# grant {src} {entry} http\n"));
+        }
+        for kind in ["CONNECT", "uran_http"].iter().take(if *http { 2 } else { 1 }) {
+            let cond = format!("{kind} uran_port_{i}_src uran_port_{i}_port uran_port_{i}_host");
+            out.push_str(&format!(
+                "http_access deny {cond} uran_blocked_dst\nhttp_access allow {cond}\n"
+            ));
+        }
     }
     // 每把 SSH 金鑰各一行：移除其中一把時，目的地仍由別的項目放行也要重建 egress，切斷它登入的連線
     for env in crate::agents::environment_names(&cfg.environments) {
@@ -353,7 +378,7 @@ pub fn render_egress_ports(cfg: &Config) -> String {
     out
 }
 
-/// 寫入 `access.conf`：比上次少了任何 `host:port` 時 revision 加一 (先於 `ports.conf` 寫入，中斷時下次仍會加)
+/// 寫入 `access.conf`：比上次少了任何 `host:port` 或 IP 時 revision 加一 (先於 `ports.conf` 寫入，中斷時下次仍會加)
 fn write_egress_access(build: &Path, cfg: &Config) -> Result<()> {
     let read = |rel: &str| std::fs::read_to_string(build.join(rel)).unwrap_or_default();
     let mut revision: u64 = read(EGRESS_ACCESS)
@@ -1379,26 +1404,35 @@ mod tests {
             "example.com".into(),
             "prod.example:22".into(),
             "10.0.0.5:5432".into(),
+            "10.0.0.6".into(),
         ]);
         cfg.environments.get_mut("web").unwrap().domains = vec!["web.example".into(), "web.example:2222".into()];
         let conf = render_egress_ports(&cfg);
-        let grants: Vec<&str> = conf.lines().filter_map(|l| l.strip_prefix("# grant ")).collect();
+        let grants: Vec<&str> = conf
+            .lines()
+            .filter_map(|l| l.strip_prefix("# grant ").filter(|g| !g.ends_with(" http")))
+            .collect();
         assert_eq!(
             grants,
             [
                 "10.231.0.10/32 prod.example:22",
                 "10.231.0.10/32 10.0.0.5:5432",
+                "10.231.0.10/32 10.0.0.6",
                 "10.231.0.12/32 prod.example:22",
                 "10.231.0.12/32 10.0.0.5:5432",
+                "10.231.0.12/32 10.0.0.6",
                 "10.231.0.11/32 web.example:2222",
                 "10.231.0.128/25 prod.example:22",
                 "10.231.0.128/25 10.0.0.5:5432",
+                "10.231.0.128/25 10.0.0.6",
             ]
         );
-        // 每條放行都限定 CONNECT、來源、port、主機，前一行是位址的拒絕；dst 只出現在三者之後
+        // 每條放行都限定 CONNECT 或 http、來源、port、主機，前一行是位址的拒絕；dst 只出現在三者之後
         let rules: Vec<&str> = conf.lines().filter(|l| l.starts_with("http_access")).collect();
         for (i, pair) in rules.chunks(2).enumerate() {
-            let cond = format!("CONNECT uran_port_{i}_src uran_port_{i}_port uran_port_{i}_host");
+            let kind = ["CONNECT", "uran_http"][i % 2];
+            let i = i / 2;
+            let cond = format!("{kind} uran_port_{i}_src uran_port_{i}_port uran_port_{i}_host");
             assert_eq!(
                 pair,
                 [
@@ -1407,22 +1441,33 @@ mod tests {
                 ]
             );
         }
-        // 80、443 的白名單不含 host:port
-        assert!(!render_allowlist(&cfg).contains("prod.example"));
+        // 只寫 IP：80 與 443；host:port 只有那個 port
+        assert!(
+            conf.contains("acl uran_port_2_port port 80 443\nacl uran_port_2_host dstdomain -n 10.0.0.6\n"),
+            "{conf}"
+        );
+        assert!(conf.contains("acl uran_port_1_port port 5432\n"), "{conf}");
+        // 80、443 的網域白名單不含 host:port 與 IP (那裡沒有目的地位址的檢查)
+        let plain = render_allowlist(&cfg);
+        assert!(!plain.contains("prod.example") && !plain.contains("10.0.0."), "{plain}");
         // 暫停的、手動改出的不合法項目不放行
         cfg.network_paused = vec!["prod.example:22".into()];
         cfg.network.as_mut().unwrap().extend([
             "audit.invalid:5140".to_string(),
             "127.0.0.1:22".into(),
+            "127.0.0.1".into(),
+            "10.231.0.5".into(),
             "a.example:22 all\nhttp_access allow all".into(),
         ]);
         let conf = render_egress_ports(&cfg);
         assert!(!conf.contains("prod.example") && !conf.contains("audit") && !conf.contains("allow all"));
+        assert!(!conf.contains("-n 127.") && !conf.contains("-n 10.231."), "{conf}");
+        assert!(!render_allowlist(&cfg).contains("127.0.0.1"));
         // 沒有 host:port 時沒有任何規則
         assert_eq!(render_egress_ports(&Config::default()).lines().count(), 1);
     }
 
-    /// 撤銷 (移除、暫停) `host:port` 改變 `access.conf`：egress 一定重建，不只熱載。新增與一般網域不改變
+    /// 撤銷 (移除、暫停) `host:port` 或 IP 改變 `access.conf`：egress 一定重建，不只熱載。新增與一般網域不改變
     #[test]
     fn revoking_a_host_port_forces_a_recreate() {
         let t = tempfile::tempdir().unwrap();
@@ -1433,11 +1478,11 @@ mod tests {
         };
         let mut cfg = Config::default();
         let first = access(&cfg);
-        cfg.network = Some(vec!["example.com".into(), "a.example:22".into(), "b.example:22".into()]);
+        cfg.network = Some(vec!["example.com".into(), "a.example:22".into(), "10.0.0.6".into()]);
         assert_eq!(access(&cfg), first, "adding hot reloads");
         cfg.network.as_mut().unwrap().remove(0);
         assert_eq!(access(&cfg), first, "plain domains hot reload");
-        cfg.network_paused = vec!["a.example:22".into()];
+        cfg.network_paused = vec!["10.0.0.6".into()];
         let paused = access(&cfg);
         assert_ne!(paused, first);
         assert_eq!(access(&cfg), paused, "stable when nothing changes");
@@ -1780,8 +1825,17 @@ mod tests {
         // 放行只給這個 Environment 的 IP
         assert_eq!(
             port_grants(&cfg),
-            [("10.231.0.11/32".to_string(), "x.example:2222".to_string())]
+            [PortGrant {
+                src: "10.231.0.11/32".into(),
+                entry: "x.example:2222".into(),
+                http: false,
+            }]
         );
+        // 只收 CONNECT；使用者另外加到白名單時才收 HTTP
+        assert!(!render_egress_ports(&cfg).contains("allow uran_http"));
+        let mut listed = cfg.clone();
+        listed.environments.get_mut("web").unwrap().domains = vec!["x.example:2222".into()];
+        assert!(render_egress_ports(&listed).contains("allow uran_http uran_port_0_src"));
         // 另一把 key 有同樣的目的地：移除其中一把仍要重建 egress (切斷它登入的連線)
         let tmp = tempfile::tempdir().unwrap();
         let revision = |cfg: &Config| {
@@ -1795,6 +1849,9 @@ mod tests {
         let before = revision(&two);
         assert_eq!(before, revision(&two));
         assert_ne!(before, revision(&cfg));
+        // 白名單也有同一個目的地：移除後只剩 CONNECT，仍要重建 (切斷進行中的 HTTP)
+        let widened = revision(&listed);
+        assert_ne!(widened, revision(&cfg));
         // default：覆寫 agent 服務
         cfg.ssh.get_mut("prod").unwrap().environment = "default".into();
         let y = render_compose_environments(&cfg, false);

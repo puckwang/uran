@@ -10,6 +10,7 @@ import {
   checkGitlabTitle,
   checkTaskTitle,
   checkUsername,
+  exactPorts,
   nfc,
 } from "../src/lib/validate";
 
@@ -101,8 +102,6 @@ describe("網域 (parse_web_domain)", () => {
       "com",
       "localhost",
       "example.com.",
-      "1.2.3.4",
-      "10.0.0.1",
       "[::1]",
       "co.uk",
       "com.tw",
@@ -126,6 +125,19 @@ describe("網域 (parse_web_domain)", () => {
     ]) {
       bad(checkDomain(d));
     }
+  });
+
+  it("只寫 IP：那台的 80、443 (與 domain.rs 的測試相同)", () => {
+    for (const d of ["192.168.1.10", "10.0.0.5"]) ok(checkDomain(d));
+    for (const d of [
+      ...["127.0.0.1", "127.9.9.9", "0.0.0.0", "169.254.169.254", "100.100.100.200", "224.0.0.1", "255.255.255.255", "10.231.0.5"],
+      ...[".192.168.1.10", "192.168.1.10.", "192.168.1.010", "192.168.1.300", "192.168.1", "127.1", "0x7f.0.0.1", "2130706433", "192.168.1.0/24", "192.168.1.*", "::1", "１９２.168.1.10", "192.168.1.10\nexample.com"],
+    ]) {
+      bad(checkDomain(d));
+    }
+    expect(exactPorts("192.168.1.10")).toEqual([80, 443]);
+    expect(exactPorts("a.example:22")).toEqual([22]);
+    expect(exactPorts("a.example")).toBeNull();
   });
 
   it("host:port：單一主機的一個 TCP port，可用 IP 與內網名稱 (與 domain.rs 的測試相同)", () => {

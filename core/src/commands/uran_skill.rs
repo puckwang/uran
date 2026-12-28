@@ -274,9 +274,9 @@ fn domain(cfg: &Config, env: &str, value: &Value) -> Result<std::result::Result<
             "ask for one domain at a time, without its subdomains; only the user can allow every subdomain",
         ));
     }
-    if uran_web_proto::split_port(&domain).1.is_some() {
+    if uran_web_proto::exact_host(&domain).is_some() {
         return Err(Error::new(format!(
-            "agents cannot propose host:port (uran cannot see what is sent there); give the user `uran network allow {domain}`"
+            "agents cannot propose host:port or an IP address (uran cannot see what is sent there); give the user `uran network allow {domain} --yes`"
         )));
     }
     let e = crate::agents::environment(&cfg.environments, env)
@@ -411,7 +411,7 @@ pub fn apply(ctx: &Context, store: &Store, ap: &Approval) -> Result<Option<Strin
             }
             let mut next = cfg.clone();
             let checked = match super::policy::parse_domain(domain) {
-                Ok((d, false)) if d == *domain && uran_web_proto::split_port(&d).1.is_none() => {
+                Ok((d, false)) if d == *domain && uran_web_proto::exact_host(&d).is_none() => {
                     add_domain(&mut next, env, domain)
                 }
                 _ => Err(Error::new("invalid domain")),
@@ -801,6 +801,7 @@ mod tests {
             json!({"kind": "setting", "key": "gitlab.mr.max_changed_files"}),
             json!({"kind": "domain", "env": "default", "domain": ".example.com", "list": "global"}),
             json!({"kind": "domain", "env": "default", "domain": "example.com:22", "list": "global"}),
+            json!({"kind": "domain", "env": "default", "domain": "10.0.0.5", "list": "global"}),
             json!({"kind": "domain", "env": "default", "domain": "EXAMPLE.com", "list": "global"}),
             json!({"kind": "domain", "env": "gone", "domain": "example.com", "list": "global"}),
             json!("x"),
@@ -991,6 +992,8 @@ mod tests {
             json!(".example.com"),
             json!("*.example.com"),
             json!("example.com:22"),
+            json!("10.0.0.5"),
+            json!("10.0.0.5:8080"),
             json!("example.com:443"),
             json!("1.2.3.4"),
             json!("host.docker.internal"),

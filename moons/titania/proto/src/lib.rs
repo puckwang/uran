@@ -28,5 +28,5 @@ pub mod usage;
 pub mod wire;
 
 pub use components::{Component, ComponentKind, MAX_COMPONENTS, parse_components, valid_component_version};
-pub use domain::{Ecosystem, parse_domain, parse_package, split_port};
+pub use domain::{Ecosystem, exact_host, parse_domain, parse_package, split_port};
 pub use text::{GitLabTitle, Invalid, Password, TaskBody, TaskTitle, Username, WebHost};

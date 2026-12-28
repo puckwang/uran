@@ -101,17 +101,27 @@ export function splitPort(entry: string): { host: string; port: number | null } 
   return m ? { host: m[1] ?? "", port: Number(m[2]) } : { host: entry, port: null };
 }
 
+const isIp = (host: string) => /^[0-9]{1,3}(\.[0-9]{1,3}){3}$/.test(host);
+
+/** 只放行單一主機的項目能連的 port：`host:port`，或只寫 IP (80 與 443)；網域為 null (domain.rs 的 exact_host) */
+export function exactPorts(entry: string): number[] | null {
+  const { host, port } = splitPort(entry);
+  return port !== null ? [port] : isIp(host) ? [80, 443] : null;
+}
+
+function checkIp(host: string): Check {
+  const parts = host.split(".");
+  if (parts.some((x) => String(Number(x)) !== x || Number(x) > 255)) return "IP 位址不正確";
+  const [a = 0, b = 0, c = 0] = parts.map(Number);
+  if (a === 0 || a === 127 || a >= 224 || (a === 169 && b === 254) || (a === 10 && b === 231 && c === 0) || host === "100.100.100.200") return "不可使用本機、雲端 metadata 或 uran 內部的位址";
+  return null;
+}
+
 /** 一個主機的一個 TCP port (domain.rs 的 parse_host_port) */
 function checkAllowPort(host: string, port: string): Check {
   if (!/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535) return "port 要是 1 到 65535";
   if (INTERNAL_PORTS.includes(Number(port))) return "3128 與 5140 是 uran 內部服務的 port";
-  if (/^[0-9]{1,3}(\.[0-9]{1,3}){3}$/.test(host)) {
-    const o = host.split(".").map(Number);
-    if (host.split(".").some((x) => String(Number(x)) !== x || Number(x) > 255)) return "IP 位址不正確";
-    const [a = 0, b = 0, c = 0] = o;
-    if (a === 0 || a === 127 || a >= 224 || (a === 169 && b === 254) || (a === 10 && b === 231 && c === 0) || host === "100.100.100.200") return "不可使用本機、雲端 metadata 或 uran 內部的位址";
-    return null;
-  }
+  if (isIp(host)) return checkIp(host);
   if (host.includes(":") || host.startsWith("[")) return "不支援 IPv6 位址，請用名稱";
   const labels = host.split(".");
   const bad = checkLabels(host, labels);
@@ -135,18 +145,19 @@ function checkPublic(body: string, labels: string[]): Check {
   return null;
 }
 
-/** 網域 (80、443)，或 `host:port` (單一主機的一個 TCP port，可用 IP 與內網名稱) */
+/** 網域或 IP (80、443)，或 `host:port` (單一主機的一個 TCP port，可用 IP 與內網名稱) */
 export function checkDomain(input: string): Check {
   if (input === "" || input.startsWith(".") || input !== input.trim() || input !== input.toLowerCase()) {
     return "輸入小寫網域，不含空白、不以 . 開頭";
   }
   const colon = input.lastIndexOf(":");
   if (colon >= 0) return checkAllowPort(input.slice(0, colon), input.slice(colon + 1));
+  if (isIp(input)) return checkIp(input);
   const labels = input.split(".");
   const bad = checkLabels(input, labels);
   if (bad) return bad;
   const tld = labels[labels.length - 1] ?? "";
-  if (!/[a-z]/.test(tld)) return "要用 IP 位址時請寫明 port，例如 192.168.1.10:22";
+  if (!/[a-z]/.test(tld)) return "IP 位址不正確";
   if (LOCAL_SUFFIXES.some((x) => input === x || input.endsWith(`.${x}`))) return "不可使用本機或私有網域";
   if (PRIVATE_TLDS.includes(tld)) return "要用內網名稱時請寫明 port，例如 nas.lan:22";
   return checkPublic(input, labels);

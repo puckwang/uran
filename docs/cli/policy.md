@@ -20,7 +20,7 @@ uran package allow npm JSONStream          # npm 名稱區分大小寫
     - 其他網域都要自行加入，含 GitHub
     - 執行過 `allow` 或 `remove` 後，之後新增的預設網域不自動加入
     - Environment 的 agent 容器另外一律允許上面兩個網域
-- **拒絕的網域**：IP (有 port 時可以)、頂級網域
+- **拒絕的網域**：頂級網域
     - 公共後綴，例如 `com.tw`
     - 萬用 DNS，例如 `nip.io`
     - 指向主機或區域網路的名稱，例如 `host.docker.internal`
@@ -33,10 +33,10 @@ uran package allow npm JSONStream          # npm 名稱區分大小寫
     - 只影響全域白名單：Environment 自己的 `domains` (`append`、`ignore`) 有同一個網域時仍允許
     - `api.anthropic.com`、`platform.claude.com` 不能暫停，也不能 `remove`
     - 不在清單上、已是那個狀態的拒絕；`remove` 時暫停狀態一併清除
-    - 仍被生效中的萬用項目涵蓋時拒絕 (例：有 `.github.com` 時暫停 `github.com`)，要先暫停涵蓋的那筆
+    - 仍被生效中的其他項目涵蓋時拒絕 (例：有 `.github.com` 時暫停 `github.com`，有 `10.0.0.5` 時暫停 `10.0.0.5:80`)，要先暫停涵蓋的那筆
     - 暫停中的網域 `allow` 時拒絕，用 `resume` 恢復
     - 稽核 `settings_changed` 的 `op` 為 `pause`、`resume`；`resume` 記 `loosening`
-- **移除**：仍被生效中的萬用項目涵蓋時照樣移除，並列出是哪一筆仍允許它
+- **移除**：仍被生效中的其他項目放行 (含只有一部分 port) 時照樣移除，並列出是哪一筆仍允許它
 - **舊項目**：白名單有現在的規則不允許的項目時，`uran start` 逐項警告並提示 `uran network remove <網域>`
     - 移除前仍然生效
 
@@ -46,22 +46,24 @@ uran package allow npm JSONStream          # npm 名稱區分大小寫
 
 ### `host:port`
 
-放行一台主機的一個 TCP port，例如資料庫、SSH、內部服務。只有網域的項目只放行 80、443。
+放行一台主機的一個 TCP port，例如資料庫、SSH、內部服務。沒寫 port 的項目只放行 80、443。
 
 - **寫法**：`<主機>:<port>`，一律要 `--yes`；`uran env` 的 `domains` 也可以
     - 主機：網域，或 IPv4 (可在區域網路)；可用 `.internal`、`.lan` 等內部名稱
+    - 只寫 IPv4 (`192.168.1.10`) 時放行那台的 80、443，同樣要 `--yes`，以下的規則也適用
     - 一筆只有一台主機：不接受子網域、CIDR、port 範圍、IPv6
 - **拒絕**：loopback、link-local (含雲端 metadata)、multicast、uran 自己的網段與名稱，port 3128、5140
     - 名稱解析到這些位址時，egress 在連線時拒絕
     - 主機自己的區域網路 IP 分辨不出來，加入前確認
 - **移除、暫停**：重建 egress，切斷既有的連線；其他 agent 的連線也會中斷一次
     - 仍由 [`uran ssh`](ssh.md) 的金鑰放行時會提示是哪一把
-- **agent 端**：沒有直接對外的網路，連線要經 egress 的 CONNECT
-    - 支援 HTTP proxy 的程式照常使用
+- **agent 端**：沒有直接對外的網路，連線要經 egress
+    - 使用 `HTTP_PROXY` 的程式照常使用：`http://192.168.1.10:8080` 可直接連，不用改網址
     - 其他程式：`uran-connect --listen 5432 db.example.com:5432`，再連 `127.0.0.1:5432`
     - `uran-connect` 的規則預設 `notify`
-- **稽核**：只有目的地、時間與位元組數，連線結束時才寫入；看不到內容
-- SSH 用 [`uran ssh`](ssh.md)：會一併放行，agent 讀不到私鑰
+- **稽核**：只有 method、目的地、時間與位元組數，看不到內容；CONNECT 在連線結束時才寫入
+    - `http://` 的原始紀錄另有網址的路徑，不含 query 與帳密；報表與 WebUI 的稽核頁只顯示主機
+- SSH 用 [`uran ssh`](ssh.md)：會一併放行 (只收 CONNECT)，agent 讀不到私鑰
 
 ### 學習模式
 

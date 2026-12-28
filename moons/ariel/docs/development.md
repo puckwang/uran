@@ -38,12 +38,14 @@
 | 名稱變形 | 大小寫、子網域、前綴與後綴、結尾 `.`、百分比編碼、userinfo、IP |
 | header 混淆 | Host header 偽造為白名單網域 |
 | port | CONNECT 非 443、GET 非 80／443 |
-| `host:port` | 只有列出的來源、主機、port 的 CONNECT 放行；GET、其他 port、解析到 loopback、沒有 `ports.conf` 時拒絕 |
+| `host:port` | 只有列出的來源、主機、port 放行；只收 CONNECT 的項目不收 GET；其他 port、解析到 loopback、沒有 `ports.conf` 時拒絕 |
+| 一般 HTTP | 列出的 `host:port` 與 IP 可用 `http://`；其他 port、主機的別名、loopback 的變形寫法、偽造 Host、`ftp://`、`https://` 拒絕 |
 | 隔離 | internal network 沒有 default route |
 | fail closed | 未掛載 allowlist 時全部拒絕 |
 | | 沒有稽核端時 egress 不啟動 |
 | 稽核 | 網域、IP、port 的放行與拒絕都即時出現在稽核端 |
 | | 含本次標記的最後一筆也即時出現 |
+| | 不含 query 與帳密 |
 | | client 連不到稽核端 |
 
 新增案例：

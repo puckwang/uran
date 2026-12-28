@@ -15,34 +15,43 @@ pub fn parse_domain(input: &str) -> Result<(String, bool)> {
     uran_web_proto::parse_domain(input).map_err(|why| Error::new(format!("invalid domain {input:?}: {why}")))
 }
 
-/// 要 `--yes` 的項目：所有子網域，或 `host:port` (非 HTTP 的內容看不到)
+/// 要 `--yes` 的項目：所有子網域，或 `host:port` 與 IP (非 HTTP 的內容看不到)
 fn confirm_wide(entry: &str) -> Result<()> {
     if entry.starts_with('.') {
         return Err(Error::new(format!(
             "{entry} allows every subdomain; add --yes to confirm"
         )));
     }
-    if uran_web_proto::split_port(entry).1.is_some() {
+    if let Some((_, ports)) = uran_web_proto::exact_host(entry) {
+        let on = if ports.len() > 1 { " on ports 80 and 443" } else { "" };
         return Err(Error::new(format!(
-            "{entry} lets agents open any TCP connection to it; uran logs the destination, time and bytes but not the \
+            "{entry} lets agents open any TCP connection to it{on}; uran logs the destination, time and bytes but not the \
              content; add --yes to confirm"
         )));
     }
     Ok(())
 }
 
-/// 套用前的提醒：撤銷 `host:port` 會重建 egress
+/// 套用前的提醒：撤銷 `host:port` 與 IP 會重建 egress
 fn warn_revoke(entry: &str) {
-    if uran_web_proto::split_port(entry).1.is_some() {
+    if uran_web_proto::exact_host(entry).is_some() {
         println!("egress restarts to cut open connections to {entry}; other agents' connections drop once");
     }
 }
 
-/// 仍放行這個 `host:port` 的 SSH 金鑰 (`uran ssh`，不受白名單的移除與暫停影響)
+/// 兩個項目是同一台主機，而且有共同的 port (`10.0.0.5` 與 `10.0.0.5:80`)
+fn overlaps(a: &str, b: &str) -> bool {
+    match (uran_web_proto::exact_host(a), uran_web_proto::exact_host(b)) {
+        (Some((ha, pa)), Some((hb, pb))) => ha == hb && pa.iter().any(|p| pb.contains(p)),
+        _ => false,
+    }
+}
+
+/// 仍放行這個 `host:port` 或 IP (的任一個 port) 的 SSH 金鑰 (`uran ssh`，不受白名單的移除與暫停影響)
 pub fn ssh_grants(cfg: &crate::config::Config, entry: &str) -> Vec<String> {
     cfg.ssh
         .iter()
-        .filter(|(_, k)| k.parsed().is_ok_and(|l| l.iter().any(|d| d.entry() == entry)))
+        .filter(|(_, k)| k.parsed().is_ok_and(|l| l.iter().any(|d| overlaps(&d.entry(), entry))))
         .map(|(name, _)| name.clone())
         .collect()
 }
@@ -58,11 +67,25 @@ pub fn mcp_grants(cfg: &crate::config::Config, entry: &str) -> Vec<(String, Stri
         .collect()
 }
 
-/// 從全域白名單移除或暫停 `entry` 後，仍放行它的：萬用項目、SSH 金鑰 (`ssh.<名稱>`)、MCP Server (`mcp.<Environment>.<名稱>`)
+/// 從全域白名單移除或暫停 `entry` 後，仍放行它的：萬用項目、同一台主機的其他項目 (只有一部分 port 也算)、SSH 金鑰 (`ssh.<名稱>`)、MCP Server (`mcp.<Environment>.<名稱>`)
 pub fn still_allowed_by(cfg: &crate::config::Config, entry: &str) -> Option<String> {
     covered_by(cfg, entry)
+        .or_else(|| {
+            assets::active_allowlist(cfg)
+                .into_iter()
+                .find(|e| e != entry && overlaps(e, entry))
+        })
         .or_else(|| ssh_grants(cfg, entry).first().map(|n| format!("ssh.{n}")))
         .or_else(|| mcp_grants(cfg, entry).first().map(|(env, n)| format!("mcp.{env}.{n}")))
+}
+
+/// 移除或暫停後，白名單仍有放行它 (或它一部分 port) 的項目
+fn note_overlap(cfg: &crate::config::Config, entry: &str, verb: &str) {
+    for e in assets::active_allowlist(cfg) {
+        if e != entry && (covers_entry(&e, entry) || overlaps(&e, entry)) {
+            println!("note: {entry} is still allowed by {e}; {verb} {e} too to block it");
+        }
+    }
 }
 
 fn note_grants(cfg: &crate::config::Config, entry: &str) {
@@ -146,6 +169,7 @@ pub fn network(ctx: &mut Context, cmd: NetworkCmd) -> Result<()> {
                 confirm_wide(&domain)?;
             }
             if !resume {
+                note_overlap(&cfg, &domain, "pause");
                 warn_revoke(&domain);
                 note_grants(&cfg, &domain);
             }
@@ -166,9 +190,7 @@ pub fn network(ctx: &mut Context, cmd: NetworkCmd) -> Result<()> {
         NetworkCmd::Remove { domain } => {
             let domain = domain.trim().to_ascii_lowercase();
             remove_domain(&mut cfg, &domain).map_err(Error::new)?;
-            if let Some(wide) = covered_by(&cfg, &domain) {
-                println!("note: {domain} is still allowed by {wide}; remove {wide} too to block it");
-            }
+            note_overlap(&cfg, &domain, "remove");
             warn_revoke(&domain);
             note_grants(&cfg, &domain);
             json!({"key": "network", "op": "remove", "value": domain})
@@ -211,11 +233,22 @@ pub fn remove_domain(cfg: &mut crate::config::Config, domain: &str) -> std::resu
     Ok(())
 }
 
-/// 生效中、涵蓋 `domain` 的另一個萬用項目 (`.example.com` 也放行 `example.com`)
+/// 生效中、涵蓋 `domain` 的另一個項目：萬用 (`.example.com` 也放行 `example.com`)，或只寫 IP 的 (`10.0.0.5` 也放行 `10.0.0.5:80`)
 pub fn covered_by(cfg: &crate::config::Config, domain: &str) -> Option<String> {
     assets::active_allowlist(cfg)
         .into_iter()
-        .find(|e| e != domain && e.starts_with('.') && (domain == &e[1..] || domain.ends_with(e.as_str())))
+        .find(|e| e != domain && covers_entry(e, domain))
+}
+
+/// `wide` 放行 `entry` 的全部
+fn covers_entry(wide: &str, entry: &str) -> bool {
+    if wide.starts_with('.') {
+        return entry == &wide[1..] || entry.ends_with(wide);
+    }
+    match (uran_web_proto::exact_host(wide), uran_web_proto::exact_host(entry)) {
+        (Some((hw, pw)), Some((he, pe))) => hw == he && pe.iter().all(|p| pw.contains(p)),
+        _ => false,
+    }
 }
 
 /// 暫停或恢復白名單上的網域 (CLI 與 WebUI 共用)。`domain` 要是清單上的原樣 (小寫，含子網域時以 `.` 開頭)；
@@ -794,6 +827,35 @@ mod tests {
         );
     }
 
+    /// 只寫 IP 的項目涵蓋它的 80、443：暫停 `host:80` 沒有效果時說明，其他 port 與反方向不算；兩者都要 `--yes`
+    #[test]
+    fn a_bare_ip_covers_its_web_ports() {
+        let mut cfg = crate::config::Config {
+            network: Some(["10.0.0.5", "10.0.0.5:80", "10.0.0.5:8080"].map(String::from).to_vec()),
+            ..Default::default()
+        };
+        assert_eq!(covered_by(&cfg, "10.0.0.5:80").as_deref(), Some("10.0.0.5"));
+        for other in ["10.0.0.5", "10.0.0.5:8080", "10.0.0.50:80", "x.example:80"] {
+            assert_eq!(covered_by(&cfg, other), None, "{other}");
+        }
+        // 移除、暫停只寫 IP 的項目後，仍有一部分 port 放行：要說明 (不擋)
+        assert_eq!(still_allowed_by(&cfg, "10.0.0.5").as_deref(), Some("10.0.0.5:80"));
+        for other in ["10.0.0.5:8080", "10.0.0.50"] {
+            assert_eq!(still_allowed_by(&cfg, other), None, "{other}");
+        }
+        let mut ssh = crate::config::Config::default();
+        ssh.ssh
+            .insert("nas".into(), crate::ssh::tests::key("default", "me@10.0.0.6:443"));
+        assert_eq!(still_allowed_by(&ssh, "10.0.0.6").as_deref(), Some("ssh.nas"));
+        assert!(set_paused(&mut cfg, "10.0.0.5:80", true).is_err());
+        set_paused(&mut cfg, "10.0.0.5", true).unwrap();
+        set_paused(&mut cfg, "10.0.0.5:80", true).unwrap();
+        for entry in ["10.0.0.5", "10.0.0.5:8080", ".example.com"] {
+            assert!(confirm_wide(entry).is_err(), "{entry}");
+        }
+        assert!(confirm_wide("example.com").is_ok());
+    }
+
     #[test]
     fn domains_are_normalized() {
         assert_eq!(parse_domain("Example.COM").unwrap(), ("example.com".into(), false));
@@ -815,8 +877,8 @@ mod tests {
             ".com",
             "localhost",
             "example.com.",
-            "1.2.3.4",
-            "10.0.0.1",
+            "127.0.0.1",
+            "169.254.169.254",
             "[::1]",
             "co.uk",
             ".com.tw",

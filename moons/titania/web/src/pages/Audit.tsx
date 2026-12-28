@@ -14,7 +14,7 @@ import { eventText } from "../lib/taskList";
 import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
 import { PackageName } from "../components/PackageName";
-import { checkAuditQuery, checkDomain, checkPackage, isEcosystem, splitPort } from "../lib/validate";
+import { checkAuditQuery, checkDomain, checkPackage, exactPorts, isEcosystem } from "../lib/validate";
 
 const TAB_LABEL: Record<AuditTab, string> = {
   summary: "摘要",
@@ -74,22 +74,18 @@ export function domainOfHost(host: string): string {
 }
 
 /**
- * 被封鎖的連線可以加入白名單的項目。egress 只放行網域的 80 (GET 等)、443，其他 port 與 CONNECT 80 要逐一列 `host:port`。
- * 非 CONNECT 的其他 port、IP 的 80、443 (GET) 不能允許。回傳項目，或不能允許的原因。
+ * 被封鎖的連線可以加入白名單的項目。egress 只放行網域的 80 (GET 等)、443；其他 port、CONNECT 80、IP 與內網名稱加 `host:port`
+ * (IP 只加用到的 port)。回傳項目，或不能允許的原因。
  */
 export function blockedByAllowlist(host: string, method: string): { domain: string } | { why: string } {
   const m = /:([0-9]{1,5})$/.exec(host);
   const port = m ? Number(m[1]) : method === "CONNECT" ? null : 80;
   if (port === null) return { why: "沒有 port，無法判斷" };
   const plain = domainOfHost(host);
-  if (method === "CONNECT") {
-    const entry = port === 443 && checkDomain(plain) === null ? plain : `${plain}:${port}`;
-    const err = checkDomain(entry);
-    return err ? { why: err } : { domain: entry };
-  }
-  if (port !== 80 && port !== 443) return { why: "這個 port 只允許以 CONNECT 連線" };
-  const err = checkDomain(plain);
-  return err ? { why: err } : { domain: plain };
+  const web = port === 443 || (port === 80 && method !== "CONNECT");
+  const entry = web && exactPorts(plain) === null && checkDomain(plain) === null ? plain : `${plain}:${port}`;
+  const err = checkDomain(entry);
+  return err ? { why: err } : { domain: entry };
 }
 
 /** 套件紀錄的 detail (`<動作> <版本>`) → 版本；沒有版本 (`-`) 時為 — */
@@ -487,7 +483,7 @@ export function allowFor(kind: RecordKind, r: AuditRecord, lists: { network: Net
     if (covered === "paused") return { label: "已暫停", href: href({ page: "settings", section: "network" }), why: "白名單上有這個網域，但暫停中：到設定恢復" };
     if (covered) return "done";
     const warn = lookalikeDomain(domain) ? IDN_WARNING : "";
-    const tcp = splitPort(domain).port === null ? "" : "這會允許任何 TCP 連線，稽核看不到內容。";
+    const tcp = exactPorts(domain) === null ? "" : "這會允許任何 TCP 連線，稽核看不到內容。";
     return { what: `允許 agent 連線到 ${domain}？${tcp}${FROM_AGENT}${warn}`, warn: warn !== "" || tcp !== "", send: () => api("/api/settings/network", { method: "POST", body: { domain, include_subdomains: false } }) };
   }
   if (kind === "packages" && r.outcome === "deny:not-allowlisted") {

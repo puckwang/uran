@@ -14,6 +14,7 @@ describe("儲存環境前的放寬", () => {
     const before = lists({ domains_mode: "append", domains: [".old.com"], packages_mode: "ignore", npm: ["react"] });
     expect(wideAdditions(before, { ...before, domains: [".old.com", "a.com"], npm: ["react", "vite"] })).toEqual([]);
     expect(wideAdditions(before, { ...before, domains: [".old.com", ".github.com"], npm: ["@scope/*"] })).toEqual([".github.com (含子網域)", "npm @scope/*"]);
+    expect(wideAdditions(before, { ...before, domains: ["10.0.0.5"], npm: [] })).toEqual(["10.0.0.5 (任何 TCP 連線)"]);
     expect(wideAdditions(before, { ...before, packages_mode: "append" })).toEqual(["全域的套件白名單"]);
   });
   it("繼承全域時自己的清單沒有作用：改成附加才算新增", () => {

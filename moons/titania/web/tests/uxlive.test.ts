@@ -51,6 +51,7 @@ describe("輸入中的檢查", () => {
   it("網域的符合範例", () => {
     expect(domainMatchText("example.com", true)).toBe("符合 example.com 本身與所有子網域 (例如 api.example.com、a.b.example.com)");
     expect(domainMatchText(" gitlab.local ", false)).toBe("只符合 gitlab.local，不含子網域 (api.gitlab.local 不符合)");
+    expect(domainMatchText("192.168.1.10", false)).toBe("只符合 192.168.1.10 的 80、443，其他 port 請寫 192.168.1.10:8080");
     expect(domainMatchText("", false)).toBe("只符合 example.com，不含子網域 (api.example.com 不符合)");
   });
 });

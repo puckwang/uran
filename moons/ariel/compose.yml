@@ -90,12 +90,22 @@ services:
     command: ["sh", "-c", "for p in 22 80 2222 8080; do httpd -p $$p -h /tmp; done; exec httpd -f -p 443 -h /tmp"]
     networks:
       internal:
-        aliases: [allowed.test, sub.allowed.test, xallowed.test, wild.test, x.wild.test, denied.test, ssh.test, sub.ssh.test]
+        aliases: [allowed.test, sub.allowed.test, xallowed.test, wild.test, x.wild.test, denied.test, ssh.test, sub.ssh.test, web.test, sub.web.test]
+
+  # 以 IP 放行的目標：固定 IP (tests/ports.conf)；名稱 byname.test 不在任何規則
+  target-ip:
+    profiles: [smoke]
+    image: docker.io/library/busybox:1.36
+    command: ["sh", "-c", "for p in 80 2222 8080; do httpd -p $$p -h /tmp; done; exec httpd -f -p 443 -h /tmp"]
+    networks:
+      internal:
+        ipv4_address: 10.231.250.80
+        aliases: [byname.test]
 
   smoke:
     profiles: [smoke]
     image: docker.io/library/busybox:1.36
-    depends_on: [egress-test, egress-noports, egress-empty, egress-noaudit, target]
+    depends_on: [egress-test, egress-noports, egress-empty, egress-noaudit, target, target-ip]
     environment:
       PROXY_HOST: egress-test
       NOPORTS_PROXY_HOST: egress-noports
@@ -111,6 +121,9 @@ services:
 networks:
   internal:
     internal: true
+    ipam:
+      config:
+        - subnet: 10.231.250.0/24
   internal-empty:
     internal: true
   noaudit:

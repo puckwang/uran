@@ -25,6 +25,6 @@
 
 - 監督 Agent 的設定、權限 (`uran permission`)、秘密、`workspace`、`gitlab.url`、WebUI 的登入與位址、`agent.apt_packages`、SSH 金鑰。
 - 其他 Agent 與其他 Environment 的設定。
-- 含 port 的網域 `<主機>:<port>`：`uran network allow <主機>:<port> --yes`。
+- 含 port 的 `<主機>:<port>` 與 IP (只寫 IP 為 80、443)：`uran network allow <主機>:<port> --yes`。
 
 指令在 `docs/cli/`：網路與套件看 `policy.md`，Agent 與 Environment 看 `agents.md`，其他看 `README.md`。
