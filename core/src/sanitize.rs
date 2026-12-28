@@ -18,7 +18,6 @@ use crate::mask::{self, Finder};
 
 pub const MAX_BYTES: usize = 64 * 1024;
 pub const MAX_MENTIONS: usize = 3;
-pub const AGENT_PREFIX: &str = "agent 回覆：";
 
 /// 清洗規則的設定：允許的 mention、GitLab host 與可關閉的規則。
 #[derive(Debug, Clone, Default)]
@@ -987,17 +986,33 @@ fn may_be_quick_action(line: &str) -> bool {
         .is_some_and(|c| c == '_' || c.is_ascii_alphanumeric() || !c.is_ascii())
 }
 
-/// 清洗 agent 的留言，回傳加上前綴的安全內容。
+/// 開頭的 front matter 分隔線 (`---`、`+++`、`;;;`) 前加 `\`：GitLab 把 front matter 整段換成程式碼區塊，
+/// 其中的圍欄不算開啟，之後的行就不在這裡以為的程式碼區塊內 (可夾帶 mention)。分隔線前可有空行與一行編碼宣告 (`coding:`)
+fn escape_front_matter(out: &mut String) {
+    let mut at = Vec::new();
+    let mut start = 0;
+    // 有內容的前兩行：第二行只在第一行是編碼宣告時才算 (編碼宣告本身也可以是分隔線開頭)
+    let mut encoding = false;
+    for line in out.split_inclusive('\n') {
+        let text = line.trim_start();
+        if ["---", "+++", ";;;"].iter().any(|d| text.starts_with(d)) {
+            at.push(start + line.len() - text.len());
+        }
+        if !text.is_empty() {
+            if encoding || !text.to_ascii_lowercase().contains("coding:") {
+                break;
+            }
+            encoding = true;
+        }
+        start += line.len();
+    }
+    for i in at.into_iter().rev() {
+        out.insert(i, '\\');
+    }
+}
+
+/// 清洗 agent 的留言，與使用者在 WebUI 寫的留言與描述。
 pub fn sanitize_comment(input: &str, policy: &Policy) -> String {
-    sanitize_body(input, policy, Some(AGENT_PREFIX))
-}
-
-/// 清洗使用者在 WebUI 寫的留言與描述 (規則同 [`sanitize_comment`]，不加 agent 的前綴)。
-pub fn sanitize_user(input: &str, policy: &Policy) -> String {
-    sanitize_body(input, policy, None)
-}
-
-fn sanitize_body(input: &str, policy: &Policy, prefix: Option<&str>) -> String {
     // variation selector (U+FE00–FE0F) 只保留連續的第一個：emoji 只需要一個，多個可夾帶看不見的文字
     let mut prev_vs = false;
     let cleaned: String = input
@@ -1012,10 +1027,6 @@ fn sanitize_body(input: &str, policy: &Policy, prefix: Option<&str>) -> String {
         .collect();
     let cleaned = truncate(&cleaned, MAX_BYTES);
     let mut out = String::with_capacity(cleaned.len() + 64);
-    if let Some(p) = prefix {
-        out.push_str(p);
-        out.push_str("\n\n");
-    }
     let lines: Vec<&str> = cleaned.lines().collect();
     let spans = paragraph_spans(&lines);
     let mut mentions = 0;
@@ -1073,6 +1084,7 @@ fn sanitize_body(input: &str, policy: &Policy, prefix: Option<&str>) -> String {
         out.push_str(&c.to_string().repeat(n));
         out.push('\n');
     }
+    escape_front_matter(&mut out);
     out
 }
 
@@ -1260,15 +1272,37 @@ mod tests {
 
     fn body(input: &str) -> String {
         sanitize_comment(input, &policy())
-            .strip_prefix(&format!("{AGENT_PREFIX}\n\n"))
-            .unwrap()
-            .to_string()
     }
 
     #[test]
-    fn prefix_and_plain_text() {
-        assert_eq!(sanitize_comment("LGTM", &policy()), format!("{AGENT_PREFIX}\n\nLGTM\n"));
+    fn plain_text_is_kept_without_a_prefix() {
+        assert_eq!(body("LGTM"), "LGTM\n");
         assert_eq!(body("中文 ok\n- 清單\n| a | b |"), "中文 ok\n- 清單\n| a | b |\n");
+    }
+
+    /// 開頭的 front matter 會讓 GitLab 的區塊切分與這裡不同 (繞過)：分隔線跳脫後就不是 front matter
+    #[test]
+    fn leading_front_matter_cannot_shift_the_blocks() {
+        for d in ["---", "+++", ";;;", "---yaml", "--- yaml"] {
+            for before in ["", "\n \n", "# coding: utf-8\n", "x CODING: y\n\n", "\u{200B}", "\r\n"] {
+                let input = format!("{before}{d}\n```\n{d}\n@all\n```");
+                let out = body(&input);
+                let line = out.lines().find(|l| l.contains(d)).unwrap();
+                assert_eq!(line, format!("\\{d}"), "{input:?}");
+            }
+        }
+        // 圍欄的 info string 保留時也能當編碼宣告
+        let mut p = policy();
+        p.off.embeds = true;
+        let out = sanitize_comment("```coding:\n---\n```\n---\n@all", &p);
+        assert!(out.starts_with("```coding:\n\\---\n"), "{out}");
+        // 編碼宣告那一行自己以分隔線開頭
+        let out = body("--- coding: x\n---\n```\n---\n@all\n```");
+        assert!(out.starts_with("\\--- coding: x\n\\---\n```\n"), "{out}");
+        // 不在開頭的分隔線、清單與一般文字不變
+        for ok in ["a\n\n---\nb\n", "- a\n- b\n", "-- x\n", "coding: a\nb\n---\n"] {
+            assert_eq!(body(ok), ok);
+        }
     }
 
     #[test]
@@ -1315,7 +1349,7 @@ mod tests {
     #[test]
     fn github_references_use_fullwidth_symbols() {
         let p = Policy::for_github();
-        let md = |s: &str| sanitize_user(s, &p).trim_end().to_string();
+        let md = |s: &str| sanitize_comment(s, &p).trim_end().to_string();
         let sha = "0123456789abcdef0123456789abcdef01234567";
         for (input, want) in [
             ("Fixes #12", "Fixes #12".to_string()),
@@ -1738,10 +1772,10 @@ mod tests {
         // mention 任何人都可以時仍檢查引用；兩者都關閉時不檢查
         let mut p = policy();
         p.off.mention_any = true;
-        assert!(sanitize_user("[x](%40all)", &p).contains("](%40all)"));
-        assert!(!sanitize_user("[x](g/p%231)", &p).contains("]("));
+        assert!(sanitize_comment("[x](%40all)", &p).contains("](%40all)"));
+        assert!(!sanitize_comment("[x](g/p%231)", &p).contains("]("));
         p.off.refs = true;
-        assert!(sanitize_user("[x](g/p%231)", &p).contains("]("));
+        assert!(sanitize_comment("[x](g/p%231)", &p).contains("]("));
     }
 
     /// 一般連結不變 (只有既有規則插入的 `\`，顯示時還原)
@@ -1802,7 +1836,7 @@ mod tests {
                 format!("https://{host}/g/p/-/blob/main/a"),
             ] {
                 for p in [policy(), blobs.clone()] {
-                    let out = sanitize_user(&input, &p);
+                    let out = sanitize_comment(&input, &p);
                     assert!(out.contains("gitlab[.]example[.]com/g/p/"), "{input:?} -> {out:?}");
                 }
             }
@@ -1833,7 +1867,7 @@ mod tests {
         }
         let mut p = policy();
         p.off.refs = true;
-        assert_eq!(sanitize_user("[issue:o/p/3]", &p), "[issue:o/p/3]\n");
+        assert_eq!(sanitize_comment("[issue:o/p/3]", &p), "[issue:o/p/3]\n");
     }
 
     /// 大量的連結開頭：每個的判斷有上限，不會卡住 daemon
@@ -2114,7 +2148,7 @@ mod tests {
     fn length_is_capped_on_char_boundary() {
         let long = "中".repeat(MAX_BYTES);
         let out = sanitize_comment(&long, &policy());
-        assert!(out.len() <= MAX_BYTES + AGENT_PREFIX.len() + 4);
+        assert!(out.len() <= MAX_BYTES + 1);
         assert!(out.is_char_boundary(out.len()));
     }
 
@@ -2391,9 +2425,6 @@ mod tests {
         let run = |off: Relaxed, input: &str| {
             let p = Policy { off, ..policy() };
             sanitize_comment(input, &p)
-                .strip_prefix(&format!("{AGENT_PREFIX}\n\n"))
-                .unwrap()
-                .to_string()
         };
         let text = "see https://gitlab.example.com/g/p/-/issues/1 and g/p#2 cc @zed\n![x](https://evil.example/a.png) <b>hi</b>\n/merge";
         // 預設：都處理
