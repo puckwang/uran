@@ -1270,7 +1270,8 @@ function chatNow(c, text) {
 async function chatsApi(path, method, url, req, res) {
   if (path === "/api/chats" && method === "GET") {
     const all = url.searchParams.get("status") === "all";
-    const list = state.chats.map((c) => c.view).filter((v) => all || v.state !== "closed").sort((a, b) => b.updated_ms - a.updated_ms);
+    const own = (id) => (res.uranHost && state.farOwn && id ? `ffffffff${id.slice(8)}` : id);
+    const list = state.chats.map((c) => ({ ...c.view, id: own(c.view.id), parent: own(c.view.parent) })).concat(!res.uranHost && state.farOwn && state.hosts.length > 0 && state.chats.length > 0 ? [{ ...state.chats[0].view, id: "eeeeeeee-0000-4000-8000-000000000001", title: "這台電腦上的 Thread", parent: `ffffffff${state.chats[0].view.id.slice(8)}` }] : []).filter((v) => all || v.state !== "closed").sort((a, b) => b.updated_ms - a.updated_ms);
     return send(res, 200, { chats: list.slice(0, 200), truncated: list.length > 200, runs: state.flowRuns.map((r) => r.run).filter((r) => !["done", "stopped"].includes(r.status)) });
   }
   // 主對話在其他主機的 Thread：每台主機上有一段，掛在開了 6 段 Thread 的主對話下
@@ -2913,6 +2914,8 @@ const server = createServer(async (req, res) => {
       const follow = JSON.parse(url.searchParams.get("follow") ?? "null");
       // &far=1：主對話在各台主機各有一段 Thread
       state.farThread = url.searchParams.has("far");
+      // &own=1：它們的對話有自己的 id (平常與這台電腦的相同)，第一段另在這台電腦有一段 Thread
+      state.farOwn = url.searchParams.has("own");
       // &on=lobby.enabled：只在它們開著的功能
       state.hostOn = (url.searchParams.get("on") ?? "").split(",").filter(Boolean);
       state.hosts = (url.searchParams.get("set") ?? "").split(",").filter(Boolean).map((x) => {
@@ -3134,7 +3137,7 @@ const server = createServer(async (req, res) => {
     // 一段閒置的對話與 n 段已封存的
     if (url.pathname === "/__e2e/archived") {
       const view = (i, st) => ({ id: `10000000-0000-4000-8000-${String(i).padStart(12, "0")}`, agent: "main", environment: "default", origin: "web", state: st, task_id: null, title: `${st === "closed" ? "舊對話" : "對話"} ${i}`, turn: 1, created_ms: Date.now(), updated_ms: Date.now() - i * 1000, permits: [], parent: null, threads: 0 });
-      state.chats = Array.from({ length: Number(url.searchParams.get("n")) + 1 }, (_, i) => ({ view: view(i, i === 0 ? "idle" : "closed"), events: [] }));
+      state.chats = Array.from({ length: Number(url.searchParams.get("n")) + 1 }, (_, i) => ({ view: view(i, i === 0 || url.searchParams.has("open") ? "idle" : "closed"), events: [] }));
       return send(res, 200, {});
     }
     // 一段 n 筆事件的長對話 (?n=)；?push= 再加幾則回覆
