@@ -562,6 +562,9 @@ flowchart LR
 - `web.watch_wakes_per_day` (預設 `40`)：[盯的 MR](web/schedules.md#盯-mr) 有變動時，每段對話 24 小時內最多喚醒幾次：1..=1000，提高要 `--yes`
 - `web.chat_images` (預設 `true`)：保存 Agent 讀到的圖片，在[對話](web/chats.md#圖片)中顯示；圖片不能遮蔽秘密，不想存在主機時關閉。已保存的留到對話刪除
 - `web.suggest_replies` (預設 `true`)：請 Agent 在回覆最後附上[建議的回答](web/chats.md#建議的回答)，每個回合多用一點 token
+- `web.new_chat_agent` (預設空字串)：WebUI 新增對話時 Agent 選單先選哪個。空字串為清單的第一個，其他主機的寫成 `<主機>/<agent>`，例如 `vm/main`
+    - Agent 不存在或那台連不上時，選這台的第一個。從某個 Agent 新增時仍用那個 Agent
+    - 只影響這台的 WebUI，儲存後立即生效
 
 <!-- -->
 

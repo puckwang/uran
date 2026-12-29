@@ -180,6 +180,8 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
         - 秘密經 stdin 交給無網路的一次性報表容器
         - session cookie 不分 port，會被送給同一個名稱的其他伺服器
         - 預設的 `uran.localhost` 與 `localhost`、`127.0.0.1` 不同 site，`uran forward` 印出的 `127.0.0.1` 頁面收不到
+        - http 轉送只接受 `127.0.0.1`、`localhost`、`[::1]` 的 Host，`web.hostname` 是 `localhost` 時不接受 `localhost`：頁面自己轉到 WebUI 的名稱時由主機回 403，帶 cookie 的請求不會進容器
+        - 例外：這台的 `web.hostname` 是 `localhost`，而轉送的是其他主機的 port。檢查在那一台做，它不知道這台的名稱，所以那台的頁面收得到 cookie
         - cookie 單獨外洩無法使用
         - 每個 API 都要另帶只存在 WebUI origin 的 CSRF token，見 [WebUI](web/README.md#請求檢查)
 - **核准**
@@ -212,6 +214,7 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
     - 內側：Environment 容器內的服務
     - 外側：主機瀏覽器
     - 隔開的方式：只綁 `127.0.0.1`
+        - HTTP 請求的 Host 只接受 `127.0.0.1`、`localhost`、`[::1]`，擋下 DNS rebinding；不是 HTTP 的連線照樣轉送
         - 主機 port 同容器 port，限 1024 以上
         - 不可是 WebUI 的 port `web.port`
         - 有 HTTPS 名稱時改用 `web.dev_port`，見上面的 umbriel
@@ -364,7 +367,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **開放 crates.io 時不經 Portia**：沒有套件名稱白名單，`build.rs` 會在 agent 容器內執行；`static.crates.io` 也可用來帶出少量資料 (請求的路徑)
 - **Homebrew 安裝只比對 SHA-256**：能寫入 `puckwang/homebrew-tap` 的人就能換掉 brew 安裝的 binary
     - release workflow 以只能寫這個 repo 的 deploy key 更新 formula；私鑰在 `homebrew` environment，只有 `master` 上的 workflow 拿得到
-    - 要確認 provenance 時，對 Release 的 tarball 執行 `gh attestation verify`，見 [installation.md](installation.md#手動下載)
+    - 要確認 provenance 時，對 Release 的 tarball 執行 `gh attestation verify`，見 [installation.md](installation.md#選用確認來源)
 - **GitHub App 的 JWT 不限 repo**：GitHub 的 JWT 能替 App 安裝到的任何 repo 換 token，uran 的範圍檢查擋不住已被攻破的 oberon-github
     - 把 App 只安裝到需要的 repo，不要選 All repositories
 - **公開 repo 的核准之後就是公開的**：push 後即使刪除分支，GitHub 上仍可能以 commit SHA 取得內容

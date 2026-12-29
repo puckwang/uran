@@ -52,7 +52,7 @@ test("建議回答：點了直接送出一次，失敗可再點，打字後收�
   const text = (await page.getByText("改好了，測試也過了").boundingBox())!;
   const copy = (await page.locator(".ch-copy").last().boundingBox())!;
   expect(copy.y).toBeGreaterThanOrEqual(text.y + text.height);
-  // 送出失敗：建議還在，輸入框不變
+  // 送出失敗：留在對話裡，建議收起；取回後建議回來
   const sent: unknown[] = [];
   let fail = true;
   await page.route("**/api/chats/send", async (route) => {
@@ -64,8 +64,12 @@ test("建議回答：點了直接送出一次，失敗可再點，打字後收�
   const diff = replies.getByRole("button", { name: "先給我看 diff" });
   await diff.click();
   await expect.poll(() => sent.length).toBe(1);
-  await expect(diff).toBeEnabled();
+  await expect(page.locator(".ch-out")).toContainText("沒有送出");
+  await expect(replies).toHaveCount(0);
   await expect(box).toHaveValue("");
+  await page.locator(".ch-out").getByRole("button", { name: "取回" }).click();
+  await expect(box).toHaveValue("先給我看 diff");
+  await box.fill("");
   // 連點只送一次
   fail = false;
   await diff.evaluate((b: HTMLElement) => (b.click(), b.click()));
@@ -75,7 +79,7 @@ test("建議回答：點了直接送出一次，失敗可再點，打字後收�
   await expect(replies).toHaveCount(0);
   await expect(box).toHaveValue("");
   await expect(box).toBeFocused();
-  expect(sent).toEqual([CHAT, CHAT].map((id) => ({ id, text: "先給我看 diff" })));
+  expect(sent).toMatchObject([CHAT, CHAT].map((id) => ({ id, text: "先給我看 diff" })));
   await done();
 });
 

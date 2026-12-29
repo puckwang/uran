@@ -352,6 +352,9 @@ pub struct WebConfig {
     pub chat_images: bool,
     /// 請 Agent 在回覆最後附上幾個建議的回答
     pub suggest_replies: bool,
+    /// WebUI 新增對話時先選的 Agent：`<agent>`，其他主機的為 `<主機>/<agent>`；空字串為清單的第一個。
+    /// 只影響畫面，不檢查是否存在 (Agent 刪除、主機移除後回到第一個)
+    pub new_chat_agent: String,
 }
 
 /// `web.chat_minutes` 的預設與範圍 (分鐘)
@@ -386,6 +389,7 @@ impl Default for WebConfig {
             watch_wakes_per_day: DEFAULT_WATCH_WAKES,
             chat_images: true,
             suggest_replies: true,
+            new_chat_agent: String::new(),
         }
     }
 }
@@ -452,6 +456,12 @@ impl WebConfig {
         uran_web_proto::WebHost::parse(&self.hostname)
             .map_err(|e| Error::new(format!("web.hostname: {}", e.reason)))?;
         uran_web_proto::Username::parse(&self.user).map_err(|e| Error::new(format!("web.user: {}", e.reason)))?;
+        let agent = self.new_chat_agent.as_str();
+        if !agent.is_empty() && !agent.splitn(2, '/').all(crate::agents::valid_name) {
+            return Err(Error::new(format!(
+                "web.new_chat_agent: expected an agent name, or <host>/<agent> for an agent of another host: {agent:?}"
+            )));
+        }
         for (key, v, range) in [
             ("idle_minutes", self.idle_minutes, WEB_IDLE_MINUTES),
             ("max_hours", self.max_hours, WEB_MAX_HOURS),

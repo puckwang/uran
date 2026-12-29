@@ -318,3 +318,46 @@ test("大廳各台分開：這台沒開啟、那一台開著時，選單連到�
   await expect.poll(calls).toEqual(["build-box /api/lobby/send"]);
   expect(await (await request.get("/__e2e/lobby?calls=1")).json()).toEqual([]);
 });
+
+test("新增對話先選設定的 Agent，也可以是其他主機的；連不上時選這台的第一個", async ({ page, request }) => {
+  await request.get("/__e2e/hosts?set=build-box");
+  await login(page);
+  const set = async (label: string) => {
+    await page.goto("/#/settings/webui");
+    const pick = page.getByRole("combobox", { name: "新增對話先選的 Agent" });
+    await pick.click();
+    await page.getByRole("option", { name: label, exact: true }).click();
+    await page.getByRole("button", { name: "儲存", exact: true }).click();
+    await expect(page.getByText("已儲存")).toBeVisible();
+  };
+  const agent = page.locator(".ch-hello");
+  await page.goto("/#/chats/new");
+  await expect(agent).toContainText("main");
+
+  await set("reviewer");
+  await page.goto("/#/chats/new");
+  await expect(agent).toContainText("要 reviewer 做什麼");
+  // 指定的 Agent 優先
+  await page.goto("/#/chats/new?agent=main");
+  await expect(agent).toContainText("要 main 做什麼");
+
+  await set("build-box/reviewer");
+  await page.goto("/#/chats/new");
+  await expect(page).toHaveURL(/#\/h\/build-box\/chats\/new$/);
+  await expect(agent).toContainText("要 reviewer 做什麼");
+  // 改選這台電腦：不再換過去；寫到一半的留在這裡
+  await seg(page).getByRole("button", { name: "這台電腦" }).click();
+  await expect(page).toHaveURL(/#\/chats\/new$/);
+  await expect(agent).toContainText("要 main 做什麼");
+  await page.getByRole("textbox", { name: "第一句" }).fill("寫到一半");
+  await page.goto("/#/tasks");
+  await page.goto("/#/chats/new");
+  await expect(page.getByRole("textbox", { name: "第一句" })).toHaveValue("寫到一半");
+  await page.getByRole("textbox", { name: "第一句" }).fill("");
+
+  await page.goto("/#/tasks");
+  await request.get("/__e2e/hosts?set=build-box:failed");
+  await page.goto("/#/chats/new");
+  await expect(agent).toContainText("要 main 做什麼");
+  await expect(page).toHaveURL(/#\/chats\/new$/);
+});

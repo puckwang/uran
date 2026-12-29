@@ -149,9 +149,10 @@ uran forward 5173 --https app      # https://app.localhost:1782 → 容器內的
     - 1024 以上
 - **開關**：只在使用者於主機執行時轉送，Ctrl-C 關閉
     - agent 無法自己開啟
-- **開啟方式**：用印出的 `http://127.0.0.1:<port>`，不要改成 `localhost`
-    - 以 `web.hostname` 的名稱開啟的頁面會收到 WebUI 的 session cookie，例如 `uran.localhost:<port>`
-    - cookie 單獨無法使用
+- **開啟方式**：用印出的 `http://127.0.0.1:<port>`；`localhost` 與 `[::1]` 也可以 (`web.hostname` 是 `localhost` 時，`localhost` 不行)，其他名稱 (例如 `tenant.localhost`) 回 403
+    - 這樣頁面收不到 WebUI 的 session cookie，其他網站也不能以 DNS rebinding 連進來
+    - dev server 要用名稱區分時，用 `--https <名稱>`
+    - 資料庫等不是 HTTP 的連線不受影響
 - **上限**：同時 64 個連線
 - **`--https <名稱>`**：以 `https://<名稱>.localhost:<web.dev_port>` 開啟，用於 secure cookie、OAuth callback，或多個服務都用同一個 port
     - 經 core daemon 與 [umbriel](../architecture.md#https-轉送)，要先 `uran start`

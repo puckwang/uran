@@ -207,10 +207,14 @@ test("對話：送出 (按鈕或 Enter) 後離開輸入框，不跳通知", asyn
   await expect(area).not.toBeFocused();
   await expect(page.locator("#toasts").getByRole("status")).toHaveCount(0);
   await expect(area).toHaveAttribute("placeholder", /^回覆 /);
-  // 送出失敗：還原文字並回到輸入框
+  // 送出失敗：留在對話裡 (上一個回合還沒結束時在輸入框上方)，取回後放回輸入框
   await page.route("**/api/chats/send", (r) => r.fulfill({ status: 503, contentType: "application/json", body: '{"error":"x"}' }));
   await area.fill("沒送到");
   await area.press("Enter");
+  await expect(area).toHaveValue("");
+  const back = page.getByRole("button", { name: "取回" });
+  await back.click();
+  await expect(back).toHaveCount(0);
   await expect(area).toHaveValue("沒送到");
   await expect(area).toBeFocused();
 });

@@ -2306,6 +2306,7 @@ fn spawn_forward(
             return Err(format!("port {port} is already forwarded"));
         }
     }
+    let hosts = super::host_gate::Hosts::of(&cfg);
     let engine = ctx.engine().map_err(internal)?.clone();
     let listener = bind_forward(port).map_err(|e| format!("127.0.0.1:{port}: {e}"))?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
@@ -2357,7 +2358,11 @@ fn spawn_forward(
                         cmd.args(&args);
                         // 停止或到期時已建立的連線也一併關閉
                         let closed = || stop.load(Ordering::SeqCst) || time::now_ms() >= until_ms;
-                        let _ = super::forward::relay_stream(stream, cmd, closed);
+                        let _ = if db {
+                            super::forward::relay_stream(stream, cmd, closed)
+                        } else {
+                            super::forward::relay_local(stream, cmd, hosts, closed)
+                        };
                         active.fetch_sub(1, Ordering::SeqCst);
                     });
                 }

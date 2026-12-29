@@ -1,8 +1,8 @@
-import { KeysScope, KeysThere, OwnScope, ReadOnlyScope, useWhere, useCanConfigure, useHost, useReadOnly, useHostApi, useHref } from "../lib/hosts";
+import { KeysScope, KeysThere, OwnScope, ReadOnlyScope, useWhere, useCanConfigure, useHost, useReadOnly, useHostApi, useHref, useMerged, hostKey, hostOf } from "../lib/hosts";
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError } from "../api/client";
 import { AddDialog, type Errors } from "../components/AddDialog";
-import { ECOSYSTEMS, type AuditPage, type ForwardView, type LearnView, type SessionItem, type ConfigChange, type ConfigEntry, type ConfigCheck, type ConfigSaved, type TermsView, type ConfigView, type Ecosystem, type EnvironmentView, type LearnReviewView, type NetworkEntry, type NetworkRemoved, type PackageEntry, type SecretView, type VersionView } from "../api/types";
+import { type AgentView, ECOSYSTEMS, type AuditPage, type ForwardView, type LearnView, type SessionItem, type ConfigChange, type ConfigEntry, type ConfigCheck, type ConfigSaved, type TermsView, type ConfigView, type Ecosystem, type EnvironmentView, type LearnReviewView, type NetworkEntry, type NetworkRemoved, type PackageEntry, type SecretView, type VersionView } from "../api/types";
 import { ForwardAt } from "../components/ForwardAt";
 import { Icon } from "../components/Icon";
 import { Callout } from "../components/Callout";
@@ -27,7 +27,7 @@ import { FORWARD_MAX, forwardable, forwardPeriod, stopBody } from "../lib/forwar
 import { matchText, useFilteredPage } from "../lib/paging";
 import { type SettingsSection } from "../lib/router";
 import { GITHUB_APP_URL, GITLAB_FINE_GRAINED, gitlabTokenUrl } from "../lib/tokens";
-import { buildChanges, secretValue, changedRows, checkSecret, configClash, draftOf, draftText, FORMS, HELP, MAX_TEXT, pendingTip, permOptions, riskOf, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
+import { buildChanges, secretValue, changedRows, checkSecret, configClash, draftOf, draftText, FIRST_AGENT, FORMS, HELP, MAX_TEXT, pendingTip, permOptions, riskOf, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
 import { rebase, type ServerDraft } from "../lib/serverDraft";
 import { useTick } from "../lib/stamp";
 import { useTight } from "../lib/viewport";
@@ -528,6 +528,17 @@ const rowId = (key: string) => `set-${key.replace(/[^a-z0-9]/g, "-")}`;
 /** 區段的 id：以順序編號 (同一分頁可能有同名的群組) */
 const groupId = (section: string, i: number) => `set-g-${section}-${i}`;
 
+/** 各台設定好的 Agent；目前的值不在其中時 (Agent 刪除、主機連不上) 照樣列出 */
+function AgentControl({ label, value, disabled, onChange }: { label: string; value: string; disabled: boolean; onChange: (v: string) => void }) {
+  const host = useHost();
+  const agents = useMerged<AgentView>("/api/agents", POLL).data ?? [];
+  // 以設定所屬的那台來看：它自己的 Agent 前面不加主機
+  const ref = (a: { host?: string; name: string }) => (hostOf(host, a) === host ? a.name : hostKey(hostOf(host, a), a.name));
+  const refs = agents.filter((a) => a.configured).map(ref);
+  const options = ["", ...refs, ...(value === "" || refs.includes(value) ? [] : [value])].map((v) => ({ value: v, label: v === "" ? FIRST_AGENT : v }));
+  return <Select label={label} value={value} options={options} disabled={disabled} onChange={onChange} />;
+}
+
 function Control({ row, entry, value, onChange }: { row: Row; entry: ConfigEntry | undefined; value: string | boolean; onChange: (v: string | boolean) => void }) {
   const disabled = entry?.writable !== true;
   const labelId = rowId(row.key);
@@ -536,6 +547,7 @@ function Control({ row, entry, value, onChange }: { row: Row; entry: ConfigEntry
     return <Select label={row.label} value={String(value)} options={permOptions(k)} disabled={disabled} onChange={onChange} />;
   }
   if (k.t === "bool") return <Switch label={row.label} checked={value === true} disabled={disabled} onChange={onChange} />;
+  if (k.t === "agent") return <AgentControl label={row.label} value={String(value)} disabled={disabled} onChange={onChange} />;
   if (k.t === "choice") {
     // 伺服器的值不在選項中時照原樣顯示 (停用)
     const opts = k.options.some((o) => o.value === value) ? k.options : [...k.options, { value: String(value), label: draftText(k, value) }];
@@ -1118,7 +1130,7 @@ function ConfigForm({ section, head, onSaved }: { section: FormSection; head?: R
       />
       <div className="form" aria-busy={loading && !data ? true : undefined}>
         {head}
-        {features.ready && off !== undefined && !features.on(off) && <FeatureOff setup={SETUP[off] !== undefined} />}
+        {features.ready && off !== undefined && !features.on(off) && !groups.some((g) => g.rows.some((r) => r.key === FEATURE_KEYS[off])) && <FeatureOff setup={SETUP[off] !== undefined} />}
         {failed !== null && <FormFailed error={failed} onRetry={reload} />}
         {failed === null && groups.map((g, i) => (
           <section key={i} id={groupId(section, i)} tabIndex={-1} className="fcard" aria-label={g.title}>

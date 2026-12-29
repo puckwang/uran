@@ -1663,8 +1663,12 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ChatsBrowserHold(a) => super::browser_view::hold(ctx, actor, a),
         Op::ChatsBrowserInput(a) => super::browser_view::input(a),
         Op::ChatsThreads(a) => super::web_chats::threads(ctx, a),
-        Op::ChatsStart(a) => super::web_chats::start(ctx, mask, actor, a),
-        Op::ChatsSend(a) => super::web_chats::send(ctx, mask, actor, a),
+        Op::ChatsStart(a) => super::once::by_user(ctx, a.request.as_ref(), "chats.start", a, || {
+            super::web_chats::start(ctx, mask, actor, a)
+        }),
+        Op::ChatsSend(a) => super::once::by_user(ctx, a.request.as_ref(), "chats.send", a, || {
+            super::web_chats::send(ctx, mask, actor, a)
+        }),
         Op::ChatsStop(a) => super::web_chats::stop(ctx, actor, a),
         Op::ChatsResumeNow(a) => super::web_chats::resume_now(ctx, actor, a),
         Op::ChatsResumeCancel(a) => super::web_chats::resume_cancel(ctx, actor, a),
@@ -1680,7 +1684,9 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::SchedulesSave(a) => super::schedules::save(ctx, mask, actor, a),
         Op::SchedulesAct(a) => super::schedules::act(ctx, mask, actor, a),
         Op::LobbyList(a) => super::lobby::list(ctx, mask, a),
-        Op::LobbySend(a) => super::lobby::send(ctx, mask, actor, a),
+        Op::LobbySend(a) => super::once::by_user(ctx, a.request.as_ref(), "lobby.send", a, || {
+            super::lobby::send(ctx, mask, actor, a)
+        }),
         Op::LobbyAct(a) => super::lobby::act(ctx, mask, actor, a),
         Op::FlowsList(_) => super::flows::list(ctx, mask),
         Op::FlowsGet(a) => super::flows::get(ctx, mask, a),

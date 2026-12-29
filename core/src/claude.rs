@@ -109,6 +109,14 @@ pub fn fingerprint(dir: &Path) -> Result<String> {
 /// 檔案不超過上限且編碼符合 ([`check_content`])；`settings.json` 必須是 JSON object。回傳 (相對路徑, 內容)，依路徑排序。
 /// 任何一項不符合就拒絕 (fail closed)，不改用預設值。
 pub fn check(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
+    // 舊版在 umask 002 的電腦上建立的資料夾都是這樣：一次修好，不必一個一個改
+    check_all(dir).map_err(|e| match e.0.split_once(WRITABLE) {
+        Some((at, _)) => Error::new(format!("{at}{WRITABLE}; run: chmod -R go-w '{}'", dir.display())),
+        None => e,
+    })
+}
+
+fn check_all(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
     check_owned(dir, true)?;
     let mut files = Vec::new();
     for name in [SETTINGS, MEMORY] {
@@ -304,6 +312,8 @@ fn read_file(path: &Path) -> Result<Vec<u8>> {
     Ok(data)
 }
 
+const WRITABLE: &str = "writable by group or others";
+
 /// 型別正確、非 symlink、擁有者為目前使用者、group/other 不可寫。內容不是秘密，所以可讀權限不限制。
 /// 回傳大小。
 fn check_owned(path: &Path, is_dir: bool) -> Result<u64> {
@@ -328,7 +338,7 @@ fn check_owned(path: &Path, is_dir: bool) -> Result<u64> {
         }
         if meta.permissions().mode() & 0o022 != 0 {
             return Err(Error::new(format!(
-                "{}: writable by group or others; run `chmod go-w` on it",
+                "{}: {WRITABLE}; run `chmod go-w` on it",
                 path.display()
             )));
         }

@@ -1702,7 +1702,7 @@ pub struct TaskCounts {
 }
 
 /// 各台自己的設定，不跟著別台：依機器而定的，與連到外部服務的身分
-pub const OWN_KEYS: [&str; 19] = [
+pub const OWN_KEYS: [&str; 20] = [
     "engine",
     "auto_restart",
     "workspace",
@@ -1720,6 +1720,7 @@ pub const OWN_KEYS: [&str; 19] = [
     "web.hostname",
     "web.dev_port",
     "web.user",
+    "web.new_chat_agent",
     "web.idle_minutes",
     "web.max_hours",
 ];
@@ -2240,7 +2241,7 @@ mod tests {
             r#"{"id":285,"op":"chats.upload","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","offset":3,"data":"QUJD"}}"#,
             r#"{"id":286,"op":"chats.upload_read","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","part":0}}"#,
             r#"{"id":287,"op":"chats.send","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","files":["01234567-89ab-cdef-0123-456789abcdef"]}}"#,
-            r#"{"id":283,"op":"chats.send","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","text":"hi","now":true}}"#,
+            r#"{"id":283,"op":"chats.send","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","text":"hi","now":true,"request":"11234567-89ab-cdef-0123-456789abcdef"}}"#,
             r#"{"id":20,"op":"audit.summary","actor":"uran","args":{"days":7}}"#,
             r#"{"id":21,"op":"audit.records","actor":"uran","args":{"kind":"hosts","days":7,"q":"","agent":"","page":1,"size":20}}"#,
             r#"{"id":22,"op":"audit.host","actor":"uran","args":{"days":7,"q":"","category":"main","origin":"all","event":"","page":1,"size":20}}"#,
@@ -2363,6 +2364,9 @@ mod tests {
             r#"{"id":1,"op":"chats.unqueue","actor":"uran","args":{"id":"../x","queue_id":1}}"#,
             r#"{"id":1,"op":"chats.send_now","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","queue_id":"1"}}"#,
             r#"{"id":1,"op":"chats.send","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","text":"hi","now":"true"}}"#,
+            r#"{"id":1,"op":"chats.send","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","text":"hi","request":"x"}}"#,
+            r#"{"id":1,"op":"chats.start","actor":"uran","args":{"agent":"main","text":"hi","request":""}}"#,
+            r#"{"id":1,"op":"lobby.send","actor":"uran","args":{"agents":["main"],"text":"hi","request":1}}"#,
             r#"{"id":1,"op":"chats.job_log","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","name":"../web","lines":10}}"#,
             r#"{"id":1,"op":"chats.job_log","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","name":"-n","lines":10}}"#,
             r#"{"id":1,"op":"chats.job_log","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","name":"web","lines":501}}"#,

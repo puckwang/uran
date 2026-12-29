@@ -3,6 +3,7 @@
 
 import { useSyncExternalStore } from "react";
 import { clearAttachments, hasAttachments } from "./attachments";
+import { clearOutgoing, outgoingBoxes, outgoingOnLeave, unsentText } from "./outbox";
 
 /** 新對話的第一句 */
 export const NEW = "new";
@@ -56,7 +57,13 @@ export const STASH_KEY = "uran.drafts";
 function keptDrafts(): [string, string][] {
   const kept = (k: string): string => (sending.has(k) ? "" : (aborted.get(k) ?? chatDraft(k)));
   const out: [string, string][] = [];
-  for (const [k, text] of drafts) {
+  // 沒送出的訊息放回草稿 (在新打的前面)
+  for (const [k, text] of new Map([...outgoingBoxes().map((b) => [b, ""] as const), ...drafts])) {
+    const unsent = unsentText(k);
+    if (unsent !== "") {
+      out.push([k, [unsent, kept(k)].filter((t) => t !== "").join("\n")]);
+      continue;
+    }
     const v = kept(k) || (k.endsWith(INTERNAL) && kept(k.slice(0, -INTERNAL.length)) !== "" ? text : "");
     if (v !== "") out.push([k, v]);
   }
@@ -83,6 +90,7 @@ const stashOnLeave = () => void stashDrafts();
 /** 即將重新載入：離開頁面的當下才暫存，等待期間打的字也留著 */
 export function stashOnReload(): void {
   leaving = true;
+  outgoingOnLeave();
   aborted.clear();
   // 同一個函式只會登記一次：上一次的重新載入被取消時不會重複
   window.addEventListener("pagehide", stashOnLeave, { once: true });
@@ -146,6 +154,7 @@ export function takeChatDraft(key: string): () => void {
 export function clearChatDrafts(): void {
   drafts.clear();
   aborted.clear();
+  clearOutgoing();
   clearAttachments();
   cleared += 1;
   notify();

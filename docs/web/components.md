@@ -90,6 +90,9 @@
     - 待檢視時並排前後差異，另外標示高風險欄位
     - 可捨棄或套用，有高風險欄位時先確認
     - 階段見 [configuration.md](../claude-settings.md#讓-agent-修改-environment-的-claude-設定)
+- **送出中的訊息** (`components/Outgoing.tsx`、`lib/outbox.ts`)：先顯示再送的地方共用，行為見[送出](chats.md#送出)
+    - `SendMark` 放在訊息旁：`sending` 送出中、`held` 對方暫時收不到 (連上後自動送)、`failed` 沒送出；`why` 為原因
+    - `OutgoingBubble` 為對話裡的一則，`OutgoingActions` 為「重試」「取回」
 
 ## 顯示與操作
 

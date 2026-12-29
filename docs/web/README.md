@@ -203,9 +203,9 @@ uran start
 
 cookie 不分 port，會送給同一個名稱的其他伺服器：
 
-- `web.hostname = localhost` 時，`uran forward` 的 agent 頁面也收得到。
+- `web.hostname = localhost` 時，`localhost:<其他 port>` 的頁面收得到；`uran forward` 與這台的轉送因此不接受 `localhost`，其他主機的轉送仍收得到。
 - 預設的 `uran.localhost` 與 `localhost`、`127.0.0.1` 是不同 site，收不到 session cookie，也寫不進同名的 `__Host-` cookie。
-- `uran.localhost:<其他 port>` 的頁面收得到也寫得進。
+- `uran.localhost:<其他 port>` 的頁面收得到也寫得進。`uran forward` 與 WebUI 的 http 轉送不接受這個名稱，見 [`uran forward`](../cli/agents.md#uran-forward)。
 - 只有 cookie 沒有 token 一律拒絕。
 
 ### 安全 header
@@ -243,7 +243,7 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 |---|---|---|
 | 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.audit_source`、`agent.git_discard`、`agent.lsp`、`agent.decoys`、`agent.decoy_locations`、`agent.prevent_sleep`、`agent.remote_control`、`flows.enabled`、`schedules.enabled`、`updates.check` | 直接寫入，放寬的也不另外確認 |
 | | `gitlab.*`，`gitlab.url` 除外 | |
-| | `db.enabled`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.suggest_replies`、`web.self_wakes`、`web.watch_wakes_per_day`、`permissions.redefine`、`permissions.package_source`、`auto_restart` | |
+| | `db.enabled`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.suggest_replies`、`web.new_chat_agent`、`web.self_wakes`、`web.watch_wakes_per_day`、`permissions.redefine`、`permissions.package_source`、`auto_restart` | |
 | 要在終端機確認 | `workspace`、`gitlab.url` | 存成提案，在終端機執行 [`uran confirm`](../cli/README.md#uran-confirm) 才套用；`config.get` 回傳提議的值 (遮蔽秘密) |
 | | | 與目前值相同時不建提案，包括未設定時恢復預設 |
 | 唯讀 | `web.enabled`、`web.port`、`web.dev_port`、`web.hostname`、`web.user`、`agent.apt_packages` | 只顯示目前值 |

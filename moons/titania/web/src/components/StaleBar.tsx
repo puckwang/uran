@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { activeWrites, canStream, reachable } from "../api/client";
 import { checkDue, useStale } from "../lib/build";
 import { dropStash, stashDrafts, stashOnReload } from "../lib/chatDrafts";
+import { hasOutgoing } from "../lib/outbox";
 import { allowReload, unsavedCount, volatileCount } from "../lib/unsaved";
 import { Icon } from "./Icon";
 import { Btn, Confirm } from "./ui";
@@ -24,7 +25,7 @@ function atRisk(): number {
 function reload(): void {
   stashOnReload();
   // 沒有未儲存的修改時沒有 beforeunload 的詢問，不留下標記
-  if (unsavedCount() > 0) allowReload();
+  if (unsavedCount() > 0 || hasOutgoing()) allowReload();
   window.location.reload();
 }
 

@@ -220,6 +220,7 @@ const CONFIG_DEFAULTS = {
   "web.chat_minutes": 300,
   "web.chat_images": true,
   "web.suggest_replies": true,
+  "web.new_chat_agent": "",
   "web.max_hours": 12,
 };
 const AGENT_COLORS = ["blue", "violet", "fuchsia", "rose", "orange", "amber", "green", "teal", "indigo", "sky", "cyan", "lime", "pink", "red", "brown", "gray"];

@@ -16,6 +16,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use super::host_gate::{Gate, Hosts};
 use super::{Context, agent};
 use crate::error::{Error, Result};
 use crate::{home, process};
@@ -184,6 +185,7 @@ pub fn run(ctx: &Context, env: &str, container_port: u16, host_port: Option<u16>
         &Arc::new(AtomicUsize::new(0)),
         &make,
         Some(&refused),
+        Some(Hosts::of(&ctx.cfg)),
     );
     Ok(ExitCode::SUCCESS)
 }
@@ -231,7 +233,7 @@ pub fn serve_counted(
     active: &Arc<AtomicUsize>,
     make: &(dyn Fn() -> Command + Sync),
 ) {
-    serve_noting(listener, max, active, make, None);
+    serve_noting(listener, max, active, make, None, None);
 }
 
 /// 容器內的 port 沒有服務時呼叫 (每個連線一次)
@@ -243,6 +245,7 @@ fn serve_noting(
     active: &Arc<AtomicUsize>,
     make: &(dyn Fn() -> Command + Sync),
     refused: Refused,
+    hosts: Option<Hosts>,
 ) {
     std::thread::scope(|scope| {
         for stream in listener.incoming() {
@@ -258,7 +261,7 @@ fn serve_noting(
             }
             let active = active.clone();
             scope.spawn(move || {
-                let _ = relay_until(stream, make(), || false, refused);
+                let _ = relay_until(stream, make(), || false, refused, hosts);
                 active.fetch_sub(1, Ordering::SeqCst);
             });
         }
@@ -267,7 +270,17 @@ fn serve_noting(
 
 /// 一個連線 (daemon 的 WebUI 轉送)：同 [`relay_until`]
 pub fn relay_stream(stream: TcpStream, cmd: Command, closed: impl Fn() -> bool + Sync) -> std::io::Result<()> {
-    relay_until(stream, cmd, closed, None)
+    relay_until(stream, cmd, closed, None, None)
+}
+
+/// 同 [`relay_stream`]，但 HTTP 的 Host 必須是這台電腦的位址 ([`super::host_gate`])：Environment 的一般轉送
+pub(super) fn relay_local(
+    stream: TcpStream,
+    cmd: Command,
+    hosts: Hosts,
+    closed: impl Fn() -> bool + Sync,
+) -> std::io::Result<()> {
+    relay_until(stream, cmd, closed, None, Some(hosts))
 }
 
 /// 檢查 `closed` 的間隔
@@ -275,12 +288,13 @@ const CLOSE_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// 一個連線：socket → 子程序 stdin、子程序 stdout → socket；任一端結束就關閉另一端。
 /// `closed()` 成立 (轉送停止或到期) 時關閉 socket 並結束子程序：長連線 (WebSocket、HMR、long-poll) 也一併中斷
-/// 有 `refused` 時讀 stderr：[`PIPE`] 連不上時印出的錯誤代碼
+/// 有 `refused` 時讀 stderr：[`PIPE`] 連不上時印出的錯誤代碼。`hosts`：見 [`super::host_gate`]
 fn relay_until(
     stream: TcpStream,
     mut cmd: Command,
     closed: impl Fn() -> bool + Sync,
     refused: Refused,
+    hosts: Option<Hosts>,
 ) -> std::io::Result<()> {
     // 回應的 header 與內容常分兩次寫出：不等上一段的確認 (否則每個請求可能多約 40 ms)
     let _ = stream.set_nodelay(true);
@@ -310,8 +324,20 @@ fn relay_until(
     let watch = stream.try_clone()?;
     let mut to = stream;
     let done = std::sync::atomic::AtomicBool::new(false);
+    let gate = hosts.map(Gate::new);
+    let gate = gate.as_ref();
     std::thread::scope(|s| {
+        let lock = &lock;
         s.spawn(move || {
+            if let Some(g) = gate {
+                match g.admit(&mut from) {
+                    Ok(Some(head)) if stdin.write_all(&head).and_then(|()| stdin.flush()).is_ok() => {}
+                    _ => {
+                        let _ = lock().kill();
+                        return;
+                    }
+                }
+            }
             let _ = copy(&mut from, &mut stdin);
             // 關閉子程序的 stdin：容器內的連線收到 EOF
         });
@@ -334,7 +360,8 @@ fn relay_until(
                 })
             });
         }
-        let _ = copy(&mut stdout, &mut to);
+        let mut out = Answer { gate, to: &mut to };
+        let _ = copy(&mut stdout, &mut out);
         let _ = to.shutdown(Shutdown::Both);
         done.store(true, Ordering::SeqCst);
     });
@@ -342,6 +369,24 @@ fn relay_until(
     let _ = c.kill();
     let _ = c.wait();
     Ok(())
+}
+
+/// 送回 client 的一端：檢查完 Host 之前先等 ([`Gate::may_answer`])
+struct Answer<'a> {
+    gate: Option<&'a Gate>,
+    to: &'a mut TcpStream,
+}
+
+impl Write for Answer<'_> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        if self.gate.is_some_and(|g| !g.may_answer()) {
+            return Err(std::io::ErrorKind::ConnectionAborted.into());
+        }
+        self.to.write(b)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.to.flush()
+    }
 }
 
 /// [`PIPE`] 連不上容器內的 port 時印的一行
@@ -634,7 +679,14 @@ mod tests {
                 let refused = || {
                     n.fetch_add(1, Ordering::SeqCst);
                 };
-                relay_until(stream, cmd, || false, Some(&refused)).unwrap();
+                relay_until(
+                    stream,
+                    cmd,
+                    || false,
+                    Some(&refused),
+                    Some(Hosts::of(&Default::default())),
+                )
+                .unwrap();
                 client.join().unwrap()
             });
             (n.into_inner(), out)
@@ -642,6 +694,67 @@ mod tests {
         assert_eq!(count("echo ECONNREFUSED >&2; exit 1"), (1, vec![]));
         assert_eq!(count("echo 'warning: ECONNREFUSED' >&2; cat"), (0, b"x".to_vec()));
         assert_eq!(count("head -c 300000 /dev/zero >&2; cat"), (0, b"x".to_vec()));
+    }
+
+    /// Environment 的轉送檢查 Host：其他名稱的請求到不了容器內，也收不到容器內搶先送的回應；其他協定照常
+    #[test]
+    fn requests_for_other_hosts_never_reach_the_container() {
+        let tmp = tempfile::tempdir().unwrap();
+        let seen = tmp.path().join("seen");
+        // `script` 的 stdin 是容器內收到的內容；`parts` 逐段送出
+        let run = |script: &str, parts: &[&[u8]]| {
+            let _ = std::fs::remove_file(&seen);
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (stream, _) = listener.accept().unwrap();
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script, "sh"]).arg(&seen);
+            let relayed =
+                std::thread::spawn(move || relay_local(stream, cmd, Hosts::of(&Default::default()), || false).unwrap());
+            client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            for p in parts {
+                std::thread::sleep(Duration::from_millis(60));
+                let _ = client.write_all(p);
+            }
+            let _ = client.shutdown(Shutdown::Write);
+            let mut out = Vec::new();
+            let _ = client.read_to_end(&mut out);
+            relayed.join().unwrap();
+            let got = std::fs::read(&seen).unwrap_or_default();
+            (got, String::from_utf8_lossy(&out).into_owned())
+        };
+        let echo = "tee \"$1\"";
+        // 惡意的服務：一連上就回應，帶 cookie
+        let eager = "printf 'HTTP/1.1 200 OK\\r\\nSet-Cookie: a=b\\r\\n\\r\\nevil'; cat > \"$1\"";
+        let good = b"GET / HTTP/1.1\r\nHost: localhost:3000\r\nCookie: s=1\r\n\r\nbody".as_slice();
+        assert_eq!(
+            run(echo, &[good]),
+            (good.to_vec(), String::from_utf8_lossy(good).into_owned())
+        );
+        assert_eq!(run(echo, &[&good[..2], &good[2..30], &good[30..]]).0, good);
+        assert_eq!(run(eager, &[good]).0, good);
+        let bad = b"GET / HTTP/1.1\r\nCookie: s=1\r\nHost: uran.localhost:3000\r\n\r\n".as_slice();
+        for script in [echo, eager] {
+            for parts in [vec![bad], vec![&bad[..1], &bad[1..20], &bad[20..]], vec![bad, good]] {
+                let (got, out) = run(script, &parts);
+                assert!(got.is_empty(), "{script}: {got:?}");
+                assert!(out.starts_with("HTTP/1.1 403 "), "{script}: {out}");
+                assert!(!out.contains("evil") && !out.contains("uran.localhost"), "{out}");
+            }
+        }
+        // 沒送完的 header 不送進去
+        assert!(run(echo, &[&bad[..20]]).0.is_empty());
+        // 其他協定，以及由伺服器先說話的協定
+        assert_eq!(run(echo, &[b"PING\r\n"]), (b"PING\r\n".to_vec(), "PING\r\n".into()));
+        assert_eq!(run(echo, &[b"hello"]).1, "hello");
+        assert_eq!(
+            run(
+                "echo hi; read -r l; echo \"got $l\"",
+                &[b"", b"", b"", b"", b"", b"", b"", b"me\r\n"]
+            )
+            .1,
+            "hi\ngot me\r\n"
+        );
     }
 
     /// 轉送停止 (`closed` 成立) 時已建立的長連線也中斷：用戶端讀到 EOF、子程序結束

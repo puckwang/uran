@@ -74,7 +74,7 @@ test("從 @ 的選單選 Agent 才送得出去；貼上的 @ 不算", async ({ p
   await expect(topic(page, "看 @main 的 log")).toContainText("排隊中");
   await expect(topic(page, "看 @main 的 log").locator(".lb-at")).toHaveText(["@reviewer"]);
   await expect(box).toHaveValue("");
-  expect(await (await request.get("/__e2e/lobby?calls=1")).json()).toEqual([{ agents: ["reviewer"], text: "@reviewer 看 @main 的 log" }]);
+  expect(await (await request.get("/__e2e/lobby?calls=1")).json()).toMatchObject([{ agents: ["reviewer"], text: "@reviewer 看 @main 的 log" }]);
   await done();
 });
 
@@ -140,7 +140,7 @@ test("話題：繼續、再試一次、允許、收合長回覆、只有一個 A
   await infra.getByRole("textbox", { name: "回覆" }).fill("改成 60 天");
   await infra.getByRole("textbox", { name: "回覆" }).press("Enter");
   await expect(infra).toContainText("改成 60 天");
-  expect(((await (await request.get("/__e2e/lobby?calls=1")).json()) as unknown[]).slice(-1)).toEqual([{ topic: 6, agents: ["reviewer"], text: "改成 60 天" }]);
+  expect(((await (await request.get("/__e2e/lobby?calls=1")).json()) as unknown[]).slice(-1)).toMatchObject([{ topic: 6, agents: ["reviewer"], text: "改成 60 天" }]);
   const permit = page.waitForRequest((r) => r.url().endsWith("/api/chats/permit"));
   await infra.getByRole("button", { name: "允許", exact: true }).click();
   expect((await permit).postDataJSON()).toEqual({ id: "50000000-0000-4000-8000-000000000003", request_id: "p-lobby", allow: true });
@@ -164,7 +164,7 @@ test("看過程開在右分割，別的 Agent 說的標明是誰；左側清單�
   await done();
 });
 
-test("送出失敗時文字與選的 Agent 都留著；引用帶到新話題", async ({ page, request }) => {
+test("送出失敗時留在話題裡，取回後文字與選的 Agent 都還在；引用帶到新話題", async ({ page, request }) => {
   await request.get("/__e2e/lobby");
   await login(page, "/#/lobby");
   const box = page.getByRole("textbox", { name: "新話題" });
@@ -176,7 +176,10 @@ test("送出失敗時文字與選的 Agent 都留著；引用帶到新話題", a
   await box.press("Tab");
   await box.pressSequentially("失敗");
   await box.press("Enter");
-  await expect(page.getByText("話題已不存在：重新整理")).toBeVisible();
+  await expect(page.locator(".lb-me [role=alert]")).toContainText("話題已不存在：重新整理");
+  await expect(box).toHaveValue("");
+  await page.getByRole("button", { name: "取回" }).click();
+  await expect(page.locator(".lb-me [role=alert]")).toHaveCount(0);
   await expect(box).toHaveValue(/@main 失敗$/);
   await page.goto("/#/tasks");
   await page.goto("/#/lobby");

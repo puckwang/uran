@@ -8815,6 +8815,8 @@ fn stamped_settings(cfg: &crate::config::Config) -> Result<Vec<u8>> {
         watch_wakes_per_day: crate::config::DEFAULT_WATCH_WAKES,
         chat_images: true,
         suggest_replies: true,
+        // 只有畫面讀取
+        new_chat_agent: String::new(),
         // HTTPS 轉送的 thread 自己重讀
         dev_port: crate::config::DEFAULT_DEV_PORT,
         ..cfg.web.clone()
@@ -20187,6 +20189,7 @@ mod tests {
         chat.web.watch_wakes_per_day = 50;
         chat.web.chat_images = false;
         chat.web.suggest_replies = false;
+        chat.web.new_chat_agent = "nas/main".into();
         assert!(!start_needed(&ctx.home, &chat), "these are read when they are used");
         // agent 容器的 compose 變數 (daemon 的 Auto、WebUI 以啟動時的值重建容器) 與 db 的開關
         for (what, f) in [

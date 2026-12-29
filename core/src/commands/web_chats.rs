@@ -479,8 +479,11 @@ pub(super) fn start(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatStar
                 files.sent();
             }
             forget_unsent(&s, &c, said, begun.as_ref().err().map(|e| e.0.as_str()));
-            begun.map_err(|e| mask.field(&e.0))?;
-            to_value(ChatStarted { id })
+            match begun {
+                // 對話已建立、第一句已在裡面 (回合記為失敗)：開啟它看原因，不是沒送出
+                Err(e) if !(a.request.is_some() && chat::started(&e.0)) => Err(mask.field(&e.0)),
+                _ => to_value(ChatStarted { id }),
+            }
         }
         Some(task_id) => start_task(
             ctx,
@@ -1038,8 +1041,11 @@ pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend)
     if begun.as_ref().map_or_else(|e| chat::started(e), |()| true) {
         files.sent();
     }
-    begun.map_err(|e| mask.field(&e))?;
-    Ok(json!({}))
+    match begun {
+        // 訊息已在對話中 (回合記為失敗，寫明原因)：不是沒送出
+        Err(e) if !(a.request.is_some() && chat::started(&e)) => Err(mask.field(&e)),
+        _ => Ok(json!({})),
+    }
 }
 
 /// 記下使用者剛說的話，主對話之後可以用 `quote` 原文轉給 Thread。只有使用者自己送出的才能經過這裡：
