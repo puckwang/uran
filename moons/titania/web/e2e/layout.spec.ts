@@ -394,17 +394,17 @@ test("下拉與提示不產生卷軸：對話框內開啟下拉、頂端列與 w
   const overflowX = () => page.evaluate(() => [...document.querySelectorAll(".ov-scroll, .page-body")].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.className));
   expect(await overflowX()).toEqual([]);
   // 長條的每格提示 (最右邊的一格)：在視窗內，不撐大 widget
-  const tip = page.locator(".tip-layer");
-  const cell = page.locator(".ov-bartips .tip").last();
-  await cell.scrollIntoViewIfNeeded();
-  await cell.hover();
-  await expect(tip).toHaveText((await cell.getAttribute("data-tip"))!);
+  const tip = page.locator(".ct-tip");
+  const chart = page.getByRole("slider", { name: /^任務趨勢/ });
+  await chart.scrollIntoViewIfNeeded();
+  const c = (await chart.boundingBox())!;
+  await page.mouse.move(c.x + c.width - 2, c.y + c.height / 2);
+  await expect(tip).toContainText("核准請求");
   await expect(tip).toBeVisible();
   const t = (await tip.boundingBox())!;
   const vw = await page.evaluate(() => document.documentElement.clientWidth);
   expect(t.x).toBeGreaterThanOrEqual(8);
   expect(t.x + t.width).toBeLessThanOrEqual(vw - 8 + 0.5);
-  await expect(tip).toHaveText((await cell.getAttribute("data-tip"))!);
   expect(await overflowX()).toEqual([]);
   // 移開收起
   await page.mouse.move(1, 1);

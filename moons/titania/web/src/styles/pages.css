@@ -727,13 +727,6 @@
   fill: var(--ask);
 }
 
-.ov-axis {
-  display: flex;
-  justify-content: space-between;
-  font-size: 11px;
-  margin-top: 2px;
-}
-
 .ov-aplist,
 .ov-list {
   margin: 10px 0 0;
@@ -3306,8 +3299,16 @@ button.bd-tk-a {
   font-size: 12px;
 }
 
+/* 卡片與上方之間的 4px：滑鼠移過去看趨勢時不收起 */
+.hovercard::before {
+  content: "";
+  position: absolute;
+  inset: -5px 0 100%;
+}
+
 .hovercard-host:hover .hovercard,
-.hovercard-host:focus-visible .hovercard {
+.hovercard-host:focus-visible .hovercard,
+.hovercard-host:has(:focus-visible) .hovercard {
   display: flex;
 }
 
@@ -3461,7 +3462,6 @@ button.bd-tk-a {
   display: block;
   width: 100%;
   height: 32px;
-  margin-bottom: 8px;
 }
 
 .ov-wrap {
@@ -3981,14 +3981,7 @@ a.ov-plain:hover {
   text-align: right;
 }
 
-/* Agent 側邊欄：活動條的時間軸、目前的任務 */
-.ov-axis {
-  display: flex;
-  justify-content: space-between;
-  font-size: 11px;
-  margin: 2px 0 10px;
-}
-
+/* Agent 側邊欄：目前的任務 */
 .ov-tasks {
   margin: 0;
   padding: 0;
@@ -4013,27 +4006,6 @@ a.ov-plain:hover {
 .ov-note {
   margin: 4px 0 0;
   font-size: 12px;
-}
-
-/* 長條的 tooltip：疊在長條上的一排等寬格子 */
-.ov-bars {
-  position: relative;
-}
-
-.ov-bartips {
-  position: absolute;
-  inset: 0;
-  display: flex;
-}
-
-.ov-bartips > .tip {
-  flex: 1;
-  min-width: 0;
-}
-
-/* 滑過的格子：外框 (不蓋住長條) */
-.ov-bartips > .tip:hover {
-  box-shadow: inset 0 0 0 1px var(--pri);
 }
 
 .ov-base {
@@ -7807,6 +7779,8 @@ button.co-tc-n:hover {
 .us-seg button[aria-pressed="true"] { background: var(--pri); color: var(--pri-fg); }
 .us-chip { border: 1px solid var(--pri); color: var(--pri); background: none; border-radius: 999px; padding: 0 8px; font: inherit; font-size: 12px; cursor: pointer; }
 .us-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; }
+/* 對話框較窄：六格排成兩列或三列，不留單獨一格 */
+.dialog .us-tiles { grid-template-columns: repeat(auto-fit, minmax(max(130px, 30%), 1fr)); }
 .us-tile { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; }
 .us-v { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .us-l { color: var(--dim); font-size: 12px; }
@@ -7822,6 +7796,20 @@ button.co-tc-n:hover {
 .us-in { background: #8250df; fill: #8250df; }
 .us-legend { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 4px; font-variant-numeric: tabular-nums; }
 .us-dot { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+/* 時間圖表：選取的格子、提示、時間軸 */
+.ct { position: relative; touch-action: pan-y; }
+.ct-at { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.ct-at line { stroke: var(--fg); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.ct-at rect { fill: var(--pri); opacity: 0.3; }
+.ct-axis { display: block; width: 100%; }
+.ct-axis text { fill: var(--dim); font-size: 10px; }
+.ct-axis line, .ct-grid { stroke: var(--line); stroke-width: 1; }
+.ct-tip { position: fixed; inset: auto; top: var(--ct-y, 0); left: var(--ct-x, 0); margin: 0; width: max-content; max-width: min(320px, calc(100vw - 16px)); padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--fg); box-shadow: var(--menu-shadow); font-size: 12px; line-height: 18px; pointer-events: none; }
+.ct-row { display: flex; align-items: center; gap: 6px; }
+.ct-row i { flex: none; width: 10px; height: 3px; border-radius: 1px; }
+.ct-row span { color: var(--dim); white-space: nowrap; }
+.ct-row b { margin-left: auto; padding-left: 12px; overflow-wrap: anywhere; }
+.ov-histo { margin-bottom: 8px; }
 .us-trend { display: block; width: 100%; }
 .us-trend text { fill: var(--dim); font-size: 10px; }
 .us-key { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 6px 0 0; padding: 0; color: var(--dim); font-size: 12px; }

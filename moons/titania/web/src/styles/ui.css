@@ -1887,6 +1887,7 @@ div.empty {
   /* 圖例、長條、狀態圓點：顏色就是內容 */
   .us-dot,
   .us-bar,
+  .ct-row i,
   .st::before {
     forced-color-adjust: none;
   }
