@@ -142,7 +142,8 @@ test("不收的檔案說明原因，訊息與檔案留著", async ({ page }) => 
   await input.setInputFiles([{ name: "id.pem", mimeType: "text/plain", buffer: Buffer.from("x") }]);
   await box.fill("看這個");
   await box.press("Enter");
-  await expect(page.getByRole("alert")).toContainText("不收 id.pem");
+  await expect(page.locator(".ch-out [role=alert]")).toContainText("不收 id.pem");
+  await page.getByRole("button", { name: "取回" }).click();
   await expect(box).toHaveValue("看這個");
   await page.getByRole("button", { name: "移除 id.pem" }).click();
   await expect(page.getByRole("list", { name: "要附加的檔案" })).toHaveCount(0);
@@ -166,4 +167,104 @@ test("/ 選單：列出 Skill，鍵盤選取，打完名稱按 Enter 直接送�
   await expect(menu).toBeVisible();
   await box.press("Enter");
   await expect(page.locator(".ch-bubble").first()).toContainText("/simplify");
+});
+
+/** 擋下送出：`release` 讓它繼續，`fail` 為 true 時回 503 */
+async function hold(page: Page, url: string) {
+  const ids: string[] = [];
+  const h = { ids, fail: false, release: () => {} };
+  await page.route(url, async (r) => {
+    ids.push(r.request().postDataJSON().request);
+    if (h.fail) return r.fulfill({ status: 503, json: { error: "uran core is not connected" } });
+    await new Promise<void>((ok) => (h.release = ok));
+    await r.continue();
+  });
+  return h;
+}
+
+test("送出就顯示在對話裡並標送出中，可以接著送下一則；送到後換成伺服器的內容", async ({ page }) => {
+  await login(page);
+  const start = await hold(page, "**/api/chats/start");
+  await page.goto("/#/chats/new");
+  const first = page.getByRole("textbox", { name: "第一句" });
+  await first.fill("加上匯出");
+  await first.press("Enter");
+  const out = page.locator(".ch-out");
+  await expect(out).toContainText("加上匯出");
+  await expect(out.getByRole("img", { name: "送出中" })).toBeVisible();
+  await expect(first).toHaveValue("");
+  start.release();
+  await page.getByRole("button", { name: "允許", exact: true }).click();
+  await expect(page.getByText("回合結束，等你的下一句")).toBeVisible();
+  await expect(out).toHaveCount(0);
+
+  const send = await hold(page, "**/api/chats/send");
+  const box = page.getByRole("textbox", { name: "下一句" });
+  const bubbles = page.locator(".ch-bubble");
+  const n = await bubbles.count();
+  await box.fill("第二句");
+  await box.press("Enter");
+  await expect(out).toContainText("第二句");
+  await expect(bubbles).toHaveCount(n + 1);
+  await expect(page.getByText("回合結束，等你的下一句")).toHaveCount(0);
+  await box.fill("第三句");
+  await box.press("Enter");
+  await expect(out).toHaveCount(2);
+  expect(send.ids).toHaveLength(1);
+  send.release();
+  await expect.poll(() => send.ids.length).toBe(2);
+  send.release();
+  await expect(out).toHaveCount(0);
+  await expect(page.getByText("第二句", { exact: true })).toHaveCount(1);
+  await expect(page.getByText("第三句", { exact: true })).toHaveCount(1);
+});
+
+test("送出失敗：留在對話裡，重試用同一個編號；換頁回來還在，附加的檔案一起取回", async ({ page }) => {
+  const box = await waiting(page);
+  await page.getByRole("button", { name: "允許", exact: true }).click();
+  await expect(page.getByText("回合結束，等你的下一句")).toBeVisible();
+  const send = await hold(page, "**/api/chats/send");
+  send.fail = true;
+  await page.locator("form.cmp input[type=file]").setInputFiles({ name: "log.txt", mimeType: "text/plain", buffer: Buffer.from("x") });
+  await box.fill("看這個");
+  await box.press("Enter");
+  const out = page.locator(".ch-out");
+  await expect(out.getByRole("alert")).toContainText("沒有送出");
+  await expect(out).toContainText("log.txt");
+  await out.getByRole("button", { name: "重試" }).click();
+  await expect.poll(() => send.ids.length).toBe(2);
+  expect(send.ids[1]).toBe(send.ids[0]);
+  await expect(out.getByRole("alert")).toBeVisible();
+  const chat = page.url();
+  await page.goto("/#/tasks");
+  await expect(page.locator("main h1")).toHaveText("任務");
+  await page.goto(chat);
+  await out.getByRole("button", { name: "取回" }).click();
+  await expect(box).toHaveValue("看這個");
+  await expect(page.getByRole("list", { name: "要附加的檔案" })).toContainText("log.txt");
+  send.fail = false;
+  await box.press("Enter");
+  await expect.poll(() => send.ids.length).toBe(3);
+  expect(send.ids[2]).not.toBe(send.ids[0]);
+  send.release();
+  await expect(out).toHaveCount(0);
+  await expect(page.locator(".ch-bubble").last()).toContainText("看這個");
+});
+
+test("沒送出的訊息：關閉或重新整理前由瀏覽器詢問；換頁不問", async ({ page }) => {
+  const box = await waiting(page);
+  await page.getByRole("button", { name: "允許", exact: true }).click();
+  await expect(page.getByText("回合結束，等你的下一句")).toBeVisible();
+  const send = await hold(page, "**/api/chats/send");
+  send.fail = true;
+  await box.fill("沒送到");
+  await box.press("Enter");
+  await expect(page.locator(".ch-out [role=alert]")).toBeVisible();
+  const asked: string[] = [];
+  page.on("dialog", (d) => (asked.push(d.type()), void d.accept()));
+  await page.goto("/#/tasks");
+  await expect(page.locator("main h1")).toHaveText("任務");
+  expect(asked).toEqual([]);
+  await page.reload();
+  expect(asked).toEqual(["beforeunload"]);
 });

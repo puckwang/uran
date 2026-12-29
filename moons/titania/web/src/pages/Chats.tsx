@@ -1,7 +1,7 @@
 // 對話頁 (#/chats[/<id>|/new]，docs/web/chats.md)：全部對話 (未封存、已封存兩群) 與單一對話：對話 (即時更新、權限詢問、下一句)；
 // 新對話與 Claude 網頁版相同：在右側直接輸入第一句 (選 Agent)，送出後開始。Agent 以頭像的顏色與名稱區分
 
-import { useGo, useHostApi, useHref, type Href, useHost, HostScope, HostTag, ItemScope, joinChats, type OnHost, useJoined, hostKey, hostOf, rehost, useCanConfigure, useHosts, useThreads, useReach } from "../lib/hosts";
+import { useGo, useHostApi, useHref, type Href, useHost, HostScope, HostTag, ItemScope, joinChats, type OnHost, useJoined, hostKey, hostOf, rehost, useCanConfigure, useHosts, useThreads, useReach, type HostName } from "../lib/hosts";
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import type { FlowBrief, FlowList, ApprovalView,
@@ -10,6 +10,8 @@ import { ApprovalLine } from "../components/ApprovalSummary";
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
 import { errText, useAgentList, useMounted, useOpenStarted } from "../components/ChatDialogs";
 import { ChatImages, SentFiles } from "../components/ChatImages";
+import { OutgoingActions, OutgoingBubble, OutgoingFiles, SendMark, whyText, type OutgoingDo } from "../components/Outgoing";
+import { arrived, filesOf, outgoing, retry, send, settle, takeBack, useOutgoing, type Deliver, type Outgoing } from "../lib/outbox";
 import { BrowserPane } from "../components/BrowserPane";
 import { useAnnotate } from "../components/useAnnotate";
 import { RenameChatDialog } from "../components/ChatMenu";
@@ -28,7 +30,7 @@ import { NewWindowItem } from "../components/NewWindowItem";
 import { Menu } from "../components/Menu";
 import { PlanBar } from "../components/PlanBar";
 import { announce } from "../lib/announce";
-import { addAttachments, attachments, beginSend, clearAttachments, removeAttachment, sendFailed, uploadAll, useAttachments, useSending } from "../lib/attachments";
+import { addAttachments, attachments, beginSend, removeAttachment, sendFailed, uploadAll, useAttachments, useSending } from "../lib/attachments";
 import { cacheImage, imageOn, uploadedImage } from "../lib/chatImages";
 import { planFraction, planText } from "../lib/plan";
 import { Splitter } from "../components/Splitter";
@@ -41,6 +43,7 @@ import { BadText, Btn, Confirm, CopyButton, Dot, Dropdown, InfoTip, InlineError,
 import { compactCount } from "../lib/board";
 import { archivedOpen, CHAT_WIDTHS, chatBrowserAt, chatBrowserWidth, chatImagesAuto, chatSideWidth, chatToolsShown, chatWidth, threadBoardShown, type ChatWidth } from "../lib/prefs";
 import {
+  lastSeq,
   noticeLines,
   WAKE_TEXT,
   runningTool,
@@ -97,9 +100,10 @@ import { askedBrowser, takeAsked } from "../lib/browserView";
 import { ReviewCard, ReviewDone } from "../components/ReviewModal";
 import { doneAt, openGroups, useReviews, type Review } from "../lib/reviews";
 import { closeConfirmations, useConfirmPanel } from "../lib/confirmations";
-import { chatDraft, markSending, NEW, NEW_AGENT, setChatDraft, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
+import { chatDraft, NEW, NEW_AGENT, setChatDraft, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
 import { formatMs, query, shortTime } from "../lib/format";
 import { reasonText } from "../lib/coreText";
+import { useStartAgent } from "../lib/startAgent";
 import { chatLabel } from "../lib/labels";
 import { Markdown } from "../lib/markdown";
 import { mentionsOf, NO_MENTIONS, type Mentions } from "../lib/mentions";
@@ -189,10 +193,11 @@ export function Chats({ id, side = null, compose }: { id: string | null; side?: 
 
 /** 新增對話 (#/chats/new)：沒有其他東西，只有第一句 */
 function NewChatPage({ agent }: { agent: string | null }) {
+  const start = useStartAgent(agent);
   return (
     <div className="page ch-page">
       <div className="ch-wrap">
-        <NewChatPane key={`new:${agent ?? ""}`} want={agent} entry="new" />
+        {start !== undefined && <NewChatPane key={`new:${agent ?? ""}`} want={agent} start={start} entry="new" />}
       </div>
     </div>
   );
@@ -305,7 +310,7 @@ const InLobby = createContext(false);
 const CardChat = createContext<string | null>(null);
 
 /** Thread 通知：頭像、Thread 標題與狀態 (點開在右分割)；其他通知照原文 */
-function Notice({ text, sideOf }: { text: string; sideOf?: (thread: string) => string }) {
+function Notice({ text, reaction, sideOf }: { text: string; reaction?: string; sideOf?: (thread: string) => string }) {
   const href = useHref();
   const find = useThreadLink(sideOf);
   const main = useContext(CardChat);
@@ -326,6 +331,7 @@ function Notice({ text, sideOf }: { text: string; sideOf?: (thread: string) => s
   return (
     <div className="ch-notice">
       {lines.map((l, i) => {
+        const mark = reaction !== undefined && i === lines.length - 1 && <Reacted r={reaction} />;
         if (l.kind === "run") {
           return (
             <p key={i} className="ch-timed">
@@ -333,6 +339,7 @@ function Notice({ text, sideOf }: { text: string; sideOf?: (thread: string) => s
               <span>
                 {l.state === "done" ? "流程完成" : l.state === "stopped" ? "流程停止" : "流程開始"}：<Txt value={l.title} />
               </span>
+              {mark}
             </p>
           );
         }
@@ -343,10 +350,11 @@ function Notice({ text, sideOf }: { text: string; sideOf?: (thread: string) => s
               <span>
                 {l.kind === "schedule" ? "排程" : l.kind === "flow" ? "流程的步驟" : l.kind === "watch" ? "盯的 MR 有變動" : "Agent 設定的喚醒"}：<Txt value={l.title} />
               </span>
+              {mark}
             </p>
           );
         }
-        if (l.kind !== "thread" && l.kind !== "peer") return <p key={i}>{l.text}</p>;
+        if (l.kind !== "thread" && l.kind !== "peer") return <p key={i}>{l.text} {mark}</p>;
         const { t, to } = find(l.id, l.kind === "thread" ? l.host : undefined);
         const face = t && (
           <ItemScope of={t}>
@@ -360,6 +368,7 @@ function Notice({ text, sideOf }: { text: string; sideOf?: (thread: string) => s
                 {face}
                 <span className="ch-wake-t">{t ? <Txt value={t.title} /> : "Thread"}</span>
                 <Dot tone="off">傳來訊息</Dot>
+                {mark}
               </a>
               <p className="ch-peer-t">{l.text}</p>
             </div>
@@ -372,6 +381,7 @@ function Notice({ text, sideOf }: { text: string; sideOf?: (thread: string) => s
             <span className="ch-wake-t">{t ? <Txt value={t.title} /> : "Thread"}</span>
             <HostTag host={t ? t.host : l.host} />
             <Dot tone={l.state === "failed" ? "bad" : l.state === "waiting" || l.state === "approval" ? "warn" : l.state === "review" ? "ok" : "off"}>{label}</Dot>
+            {mark}
           </a>
         );
         if (l.text === undefined) return chip;
@@ -644,7 +654,7 @@ function AgentModeMarks({ agent }: { agent: string }) {
 const AGENT_TURN: TurnChoice = { model: null, effort: null };
 
 /** 新對話：選 Agent、輸入第一句，送出後開始並開啟那段對話 */
-function NewChatPane({ want: asked, entry }: { want: string | null; entry: string }) {
+function NewChatPane({ want: asked, start, entry }: { want: string | null; /** 沒有指定時先選的 (不存在時選第一個) */ start: string | null; entry: string }) {
   const openStarted = useOpenStarted();
   // 各台的草稿分開：同名的 Agent 不是同一個
   const host = useHost();
@@ -663,7 +673,7 @@ function NewChatPane({ want: asked, entry }: { want: string | null; entry: strin
   const [kept] = useChatDraft(newAgent);
   const [chosen, setChosen] = useState<string | null>(want ?? (text !== "" && kept !== "" ? kept : null));
   // 指定的 Agent 不存在時不改選別的 (避免把第一句送給另一個 Agent)
-  const agent = chosen !== null ? (names.includes(chosen) ? chosen : "") : (names[0] ?? "");
+  const agent = chosen !== null ? (names.includes(chosen) ? chosen : "") : start !== null && names.includes(start) ? start : (names[0] ?? "");
   const missing = loaded !== null && chosen !== null && !names.includes(chosen);
   // 帶著先前的草稿改由網址指定 Agent：記下來，之後不會回到先前的 Agent
   useEffect(() => {
@@ -684,33 +694,36 @@ function NewChatPane({ want: asked, entry }: { want: string | null; entry: strin
     window.history.replaceState(window.history.state, "", href({ page: "newChat", agent: to }));
   };
   const [err, setErr] = useState<string | null>(null);
-  const busy = useSending(newKey);
   const mounted = useMounted();
   const attach = useComposerFiles(newKey, setErr);
   const commands = useCommands(agent, text);
   const menu = useSlashMenu(text, NO_FLOWS, commands, (t) => write(t));
-  const submit = async () => {
-    const first = nfc(text);
-    const local = agent === "" ? "請選擇 Agent" : checkMessage(first, attach.files.list.length);
+  // 一次開一段：送出中或還沒處理失敗的那則時不能再送
+  const first = useOutgoing(newKey)[0] ?? null;
+  const submit = () => {
+    const say = nfc(text);
+    const local = agent === "" ? "請選擇 Agent" : checkMessage(say, attach.list.length);
     setErr(local);
-    const run = local ? null : beginSend(newKey);
-    if (!run) return;
-    const sent = [markSending(newKey), markSending(newAgent)];
-    try {
-      const r = await api<ChatStarted>("/api/chats/start", { method: "POST", body: { agent, ...(turn.model === null ? {} : { model: turn.model }), ...(turn.effort === null ? {} : { effort: turn.effort }), ...(await attach.message(first, agent, run.signal)) } });
-      write("");
-      setTurn(AGENT_TURN);
-      attach.done();
-      openStarted(r.id, mounted());
-    } catch (x) {
-      if (isAbort(x)) return;
-      sendFailed(newKey, x);
-      if (mounted()) setErr(errText(x));
-      else announce({ error: errText(x) });
-    } finally {
-      for (const done of sent) done();
-      run.end();
-    }
+    if (local !== null || first !== null) return;
+    const model = { ...(turn.model === null ? {} : { model: turn.model }), ...(turn.effort === null ? {} : { effort: turn.effort }) };
+    send(newKey, { text: say, note: agent }, newKey, async (x, tools) => {
+      let id = "";
+      await deliverMessage(x, agent, host, tools, async (m) => {
+        id = (await api<ChatStarted>("/api/chats/start", { method: "POST", body: { agent, ...model, ...m } })).id;
+      }).catch(tellFailed(mounted));
+      if (chatDraft(newKey) === "") setChatDraft(newAgent, "");
+      openStarted(id, mounted());
+    });
+    // Agent 留著：重新整理時第一句放回草稿，仍給同一個 Agent
+    setText("");
+    setChatDraft(newAgent, agent);
+    setTurn(AGENT_TURN);
+  };
+  const take = (id: string) => {
+    const item = takeBack(newKey, id, newKey);
+    if (item === null) return;
+    pick(item.note);
+    write([item.text, text].filter((t) => t !== "").join("\n"), item.note);
   };
   return (
     <section className="ch-main ch-new" aria-label="新對話">
@@ -738,30 +751,34 @@ function NewChatPane({ want: asked, entry }: { want: string | null; entry: strin
             </>
           ) : (
             <>
-              <AgentAvatar name={agent} />
-              <span>要 {clean(agent)} 做什麼？</span>
+              <AgentAvatar name={first?.note ?? agent} />
+              {first === null ? <span>要 {clean(agent)} 做什麼？</span> : <span>{clean(first.note)}</span>}
             </>
           )}
         </div>
+        {first !== null && (
+          <div className="ch-new-out">
+            <OutgoingBubble x={first} onRetry={(id) => retry(newKey, id)} onTake={take} />
+          </div>
+        )}
         <Composer
           value={text}
           onChange={(t) => write(t)}
-          onSubmit={() => void submit()}
+          onSubmit={submit}
           label="第一句"
           placeholder="輸入要做的事"
-          disabled={agent === "" || busy}
-          busy={busy}
+          disabled={agent === "" || first !== null}
           error={err}
           autoFocus={entry}
           menu={menu}
-          files={attach.files}
+          files={attach}
           tools={
             <>
               {names.length > 0 && (
-                <Select name="agent" label="Agent" className="cmp-agent" value={agent} options={[...(agent === "" ? [{ value: "", label: "選擇 Agent" }] : []), ...names.map((n) => ({ value: n, label: n }))]} onChange={(v) => v !== "" && !busy && pick(v)} />
+                <Select name="agent" label="Agent" className="cmp-agent" value={agent} options={[...(agent === "" ? [{ value: "", label: "選擇 Agent" }] : []), ...names.map((n) => ({ value: n, label: n }))]} onChange={(v) => v !== "" && first === null && pick(v)} />
               )}
               <AgentModeMarks agent={agent} />
-              <ModelMenu id="new-model" agent={agent} value={turn} disabled={busy} onPick={(c) => setTurn((t) => ({ ...t, ...c }))} />
+              <ModelMenu id="new-model" agent={agent} value={turn} disabled={first !== null} onPick={(c) => setTurn((t) => ({ ...t, ...c }))} />
             </>
           }
         />
@@ -782,31 +799,42 @@ function useCommands(agent: string, text: string): SlashCommand[] {
   return useApi<SlashCommands>(typing ? `/api/chats/commands${query({ agent })}` : null).data?.commands ?? [];
 }
 
-/** 輸入框附加的檔案。`key`：對話 id (新對話為 NEW)；`message`：上傳後回傳要送出的內容，移除上傳中的檔案時中止 (AbortError) */
-function useComposerFiles(key: string, onError: (e: string | null) => void) {
-  const host = useHost();
+/** 輸入框附加的檔案。`key`：對話 id (新對話為 NEW) */
+function useComposerFiles(key: string, onError: (e: string | null) => void): ComposerFiles {
   const mounted = useMounted();
-  const list = useAttachments(key);
-  const files: ComposerFiles = {
-    list,
+  return {
+    list: useAttachments(key),
     // 讀得慢 (例如網路磁碟) 而已離開這段對話時，仍要說明檔案為什麼不見
     onAdd: (f) => onError(addAttachments(key, f, (why) => (mounted() ? onError(why) : announce({ error: why })))),
     onRemove: (a) => removeAttachment(key, a.key),
   };
-  return {
-    files,
-    message: async (text: string, agent: string, signal: AbortSignal): Promise<{ text?: string; files?: string[] }> => {
-      if (list.length === 0) return { text };
-      const ids = await uploadAll(key, agent, signal, host);
-      return text.trim() === "" ? { files: ids } : { text, files: ids };
-    },
-    /** 送出了：對話中直接顯示，不必再讀回來 */
-    done: () => {
-      for (const a of attachments(key)) if (a.sent && a.preview) cacheImage(imageOn(host, uploadedImage(a.sent.id)), a.preview);
-      clearAttachments(key);
-    },
-  };
 }
+
+/** 上傳這一則的檔案，交給 `post` 送出要的內容 (`request`：重試時相同)；失敗時檔案留著 */
+async function deliverMessage(item: Outgoing, agent: string, host: HostName, { signal, stage }: Parameters<Deliver>[1], post: (message: { text?: string; files?: string[]; request: string }) => Promise<unknown>): Promise<void> {
+  const key = filesOf(item.id);
+  const files = await uploadAll(key, agent, signal, host);
+  signal.throwIfAborted();
+  stage("sending");
+  try {
+    await post({ ...(item.text.trim() === "" ? {} : { text: item.text }), ...(files.length === 0 ? {} : { files }), request: item.id });
+  } catch (x) {
+    sendFailed(key, x);
+    throw x;
+  }
+  // 對話中直接顯示，不必再讀回來
+  for (const a of attachments(key)) if (a.sent && a.preview) cacheImage(imageOn(host, uploadedImage(a.sent.id)), a.preview);
+  stage("sent");
+}
+
+/** 沒送出而人已不在那一頁：說明 */
+const tellFailed = (mounted: () => boolean) => (x: unknown) => {
+  if (!mounted() && !isAbort(x)) announce({ error: `訊息沒有送出：${errText(x)}` });
+  throw x;
+};
+
+/** 讀不到新的事件時多久再讀 */
+const REREAD_MS = 3000;
 
 // ---------------------------------------------------------------- 一段對話
 
@@ -891,11 +919,38 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
       });
   });
   const pendings = useMemo(() => (chat ? <ChatApprovals chat={chat} side={side} beside={beside} /> : null), [chat, side, beside]);
-  const answer = useStable((text: string) => {
+  const at = useHost();
+  // 和草稿、附加的檔案同一個 key：重新整理前沒送出的文字併進草稿
+  const box = id;
+  const mounted = useMounted();
+  const mine = useOutgoing(box);
+  const [sentAfter, setSentAfter] = useState<number | null>(null);
+  // 伺服器的內容裡已經有的不再顯示
+  const got = useMemo(() => arrived(mine, ev.events, chat?.queued ?? []), [mine, ev.events, chat?.queued]);
+  useEffect(() => settle(box, got), [box, got]);
+  const inLine = (x: Outgoing) => x.queue && canType(chat?.state ?? "");
+  const waiting = mine.filter((x) => !got.has(x.id));
+  const out = useMemo(() => waiting.filter((x) => !inLine(x)), [mine, got, chat?.state]);
+  /** 送出一句：先顯示，再交給 core。`files`：輸入框附加的檔案跟著它 */
+  const say = (text: string, now: boolean, files: boolean) => {
+    if (!chat) return;
     setDoing(null);
     setSent((n) => n + 1);
-    void post("/api/chats/send", { id, text: nfc(text) });
-  });
+    setSentAfter(canSend(chat.state) ? chat.turn : null);
+    // 剛選的模型沒存成：不以舊的模型送出；重試時照目前的
+    let model: Promise<boolean> | null = turnAct.busy ? turning.current : null;
+    const item = { text, queue: canStop(chat.state) && !now, after: lastSeq(ev.events), known: (chat.queued ?? []).map((q) => q.id) };
+    send(box, item, files ? id : null, async (x, tools) => {
+      const saved = await model;
+      model = null;
+      if (saved === false) throw new Error("模型沒有換成，再送一次會用原本的模型");
+      await deliverMessage(x, chat.agent, at, tools, (m) => api("/api/chats/send", { method: "POST", body: { id, ...m, ...(now ? { now } : {}) } })).catch(tellFailed(mounted));
+      while (mounted() && !(await ev.refresh())) await new Promise((r) => window.setTimeout(r, REREAD_MS));
+    });
+  };
+  // 連點只送一次
+  const answer = useStable((text: string) => outgoing(box).some((x) => x.state !== "failed" && x.text === nfc(text)) || say(nfc(text), false, false));
+  const outDo = useStableDo(box, id, () => setSentAfter(null));
   // 你要求看畫面時 Agent 呼叫 show_browser：打開一次，關閉後同一次呼叫不再打開
   const asked = askedBrowser(chat?.id === id ? chat : null, ev.events, Date.now());
   useEffect(() => {
@@ -910,7 +965,6 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
   const task = useApi<TaskDetail>(stopping && taskId !== null ? `/api/tasks/${taskId}/events` : null);
   // 右分割的 Thread 自己開過 Thread：通知與連結用它的清單，不是主對話的
   const outer = useContext(ThreadsOf);
-  const at = useHost();
   const own = useThreads(side && hasThreads(chat) ? chat : null);
   const known = own.threads.length > 0 ? own.threads : outer;
   // 清單定期更新：只在標題或 id 變了才重算
@@ -1073,7 +1127,7 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
       <MentionsOf.Provider value={mentions}>
       <InLobby.Provider value={chat?.origin === "lobby"}>
       <CardChat.Provider value={side ? null : id}>
-        <Conversation key={id} ev={ev} sent={sent} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={permit} onPermitAll={permitAll} onAnswer={answer} tail={pendings} />
+        <Conversation key={id} ev={ev} sent={sent} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={permit} onPermitAll={permitAll} onAnswer={answer} tail={pendings} sending={waiting.some((x) => x.state !== "failed")} out={out} outDo={outDo} />
       </CardChat.Provider>
       </InLobby.Provider>
       </MentionsOf.Provider>
@@ -1088,14 +1142,11 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
           turning={turnAct.busy}
           reopening={doing === "reopen"}
           onReopen={reopen}
-          onSend={async (message, now) => {
-            // 剛選的模型沒存成：不以舊的模型送出，文字留在輸入框
-            if (turnAct.busy && !(await turning.current)) return false;
-            setDoing(null);
-            setSent((n) => n + 1);
-            // 送出的 (或排入的) 訊息直接出現在對話裡，不另外跳訊息
-            return post("/api/chats/send", { id, ...message, ...(now ? { now } : {}) });
-          }}
+          sentAfter={sentAfter}
+          setSentAfter={setSentAfter}
+          out={waiting.filter(inLine)}
+          outDo={outDo}
+          onSend={(text, now) => say(text, now, true)}
           onSendNow={(queue_id) => void post("/api/chats/send-now", { id, queue_id })}
           onFlow={(flow, text) => {
             setDoing(null);
@@ -1251,13 +1302,12 @@ function QuotaWaitBar({ wait, busy, onNow, onCancel }: { wait: QuotaWaitView; bu
   );
 }
 
-function SendBox({ chat, replies, busy: acting, turning, reopening, onSend, onSendNow, onFlow, onTurn, onUnqueue, onReopen, onResumeNow, onResumeCancel }: { chat: ChatView; replies: readonly string[]; busy: boolean; turning: boolean; reopening: boolean; onSend: (message: { text?: string; files?: string[] }, now: boolean) => Promise<boolean>; onSendNow: (id: number) => void; onFlow: (flow: number, text: string) => Promise<boolean>; onTurn: (change: Partial<TurnChoice>) => void; onUnqueue: (id: number) => void; onReopen: () => void; onResumeNow: () => void; onResumeCancel: () => void }) {
+function SendBox({ chat, replies, busy: acting, turning, reopening, sentAfter, setSentAfter, out, outDo, onSend, onSendNow, onFlow, onTurn, onUnqueue, onReopen, onResumeNow, onResumeCancel }: { chat: ChatView; /** 上次送出時是第幾回合 (null：還沒送、已取回) */ sentAfter: number | null; setSentAfter: (turn: number | null) => void; /** 送出中、會排入的 */ out: readonly Outgoing[]; outDo: OutgoingDo; replies: readonly string[]; busy: boolean; turning: boolean; reopening: boolean; onSend: (text: string, now: boolean) => void; onSendNow: (id: number) => void; onFlow: (flow: number, text: string) => Promise<boolean>; onTurn: (change: Partial<TurnChoice>) => void; onUnqueue: (id: number) => void; onReopen: () => void; onResumeNow: () => void; onResumeCancel: () => void }) {
   const [text, setText] = useChatDraft(chat.id);
   const [err, setErr] = useState<string | null>(null);
   const [failed, setFailed] = useState(0);
   const suggested = useRef<HTMLDivElement>(null);
   // 已在哪個回合之後送出下一句：新的回合出現前收起建議的回答，不會連點送出兩句
-  const [sentAfter, setSentAfter] = useState<number | null>(null);
   const busy = useSending(chat.id);
   const ok = canType(chat.state);
   const queued = chat.queued ?? [];
@@ -1270,29 +1320,26 @@ function SendBox({ chat, replies, busy: acting, turning, reopening, onSend, onSe
   const menu = useSlashMenu(text.trimStart(), typing ? (flows.data?.flows ?? NO_FLOWS) : NO_FLOWS, commands, setText);
   /** `reply`：點了建議的回答，直接送出它；輸入框的草稿不動 */
   const submit = async (now = false, reply?: string) => {
-    if (!ok || busy) return;
+    if (!ok || busy || (reply !== undefined && outgoing(chat.id).some((x) => x.state !== "failed"))) return;
     const say = nfc(reply ?? text);
     const cmd = canFlow ? flowCommand(say, flows.data?.flows ?? []) : null;
-    const local = cmd === null ? checkMessage(say, attach.files.list.length) : attach.files.list.length > 0 ? "流程不能附檔案，請先移除" : flows.data === null ? (flows.error ?? "還在讀取流程，請再送一次") : "error" in cmd ? cmd.error : null;
+    const local = cmd === null ? checkMessage(say, attach.list.length) : attach.list.length > 0 ? "流程不能附檔案，請先移除" : flows.data === null ? (flows.error ?? "還在讀取流程，請再送一次") : "error" in cmd ? cmd.error : null;
     setErr(local);
-    const run = local ? null : beginSend(chat.id);
-    if (!run) return;
-    let message: { text?: string; files?: string[] };
-    try {
-      message = await attach.message(say, chat.agent, run.signal);
-    } catch (x) {
-      if (!isAbort(x)) setErr(errText(x));
-      return run.end();
+    if (local !== null) return;
+    if (cmd === null || !("flow" in cmd)) {
+      onSend(say, now && canStop(chat.state));
+      if (reply === undefined) setText("");
+      return;
     }
-    // 先清空，等待期間可以接著打下一句；失敗時還原 (換到別的對話後才失敗也還原)
-    const restore = reply === undefined ? takeChatDraft(chat.id) : null;
+    const run = beginSend(chat.id);
+    if (!run) return;
     setSentAfter(canSend(chat.state) ? chat.turn : null);
-    if (!(await (cmd !== null && "flow" in cmd ? onFlow(cmd.flow.id, cmd.text) : onSend(message, now && canStop(chat.state))))) {
-      restore?.();
+    // 先清空，等待期間可以接著打下一句；失敗時還原 (換到別的對話後才失敗也還原)
+    const restore = takeChatDraft(chat.id);
+    if (!(await onFlow(cmd.flow.id, cmd.text))) {
+      restore();
       setSentAfter(null);
       setFailed((n) => n + 1);
-    } else {
-      attach.done();
     }
     run.end();
   };
@@ -1330,7 +1377,7 @@ function SendBox({ chat, replies, busy: acting, turning, reopening, onSend, onSe
   return (
     <div className="ch-send" data-composer={chat.id}>
       {wait && <QuotaWaitBar wait={wait} busy={acting} onNow={onResumeNow} onCancel={onResumeCancel} />}
-      {queued.length > 0 && (
+      {queued.length + out.length > 0 && (
         <ul className="ch-queue" aria-label="排入的訊息">
           {queued.map((q) => {
             const said = q.from ? { text: q.text, files: [] } : splitFiles(q.text);
@@ -1352,6 +1399,16 @@ function SendBox({ chat, replies, busy: acting, turning, reopening, onSend, onSe
               </li>
             );
           })}
+          {out.map((x) => (
+            <li key={x.id} className="ch-queued">
+              <SendMark state={x.state === "failed" ? "failed" : "sending"} why={x.error === null ? undefined : whyText(x.error)} />
+              <span className="ch-queued-text" title={clean(x.text)}>
+                <Txt value={x.text} />
+                <OutgoingFiles id={x.id} />
+              </span>
+              <OutgoingActions x={x} {...outDo} />
+            </li>
+          ))}
         </ul>
       )}
       {/* 打了字就收起來：正在寫別的，不要誤點送出 */}
@@ -1379,7 +1436,7 @@ function SendBox({ chat, replies, busy: acting, turning, reopening, onSend, onSe
         value={text}
         onChange={setText}
         onSubmit={(now) => void submit(now)}
-        files={attach.files}
+        files={attach}
         label="下一句"
         placeholder={placeholder}
         disabled={!ok}
@@ -1410,11 +1467,32 @@ function useStable<A extends unknown[]>(fn: (...a: A) => void): (...a: A) => voi
   return useCallback((...a: A) => latest.current(...a), []);
 }
 
+/** 沒送出的那一則：重試，或取回到輸入框 (`draft`；接在已打的文字前面) */
+function useStableDo(box: string, draft: string, onTaken: () => void): OutgoingDo {
+  const taken = useStable(onTaken);
+  return useMemo(
+    () => ({
+      onRetry: (x) => retry(box, x),
+      onTake: (x) => {
+        const item = takeBack(box, x, draft);
+        if (item === null) return;
+        taken();
+        setChatDraft(draft, [item.text, chatDraft(draft)].filter((t) => t !== "").join("\n"));
+        document.querySelector<HTMLElement>(`[data-composer="${CSS.escape(draft)}"] textarea`)?.focus();
+      },
+    }),
+    [box, draft, taken],
+  );
+}
+
 /** 接近底部時才自動捲到最新 (往上看舊的內容時不打擾) */
 const STICK_PX = 80;
 
+const NO_OUT: readonly Outgoing[] = [];
+const NO_DO: OutgoingDo = { onRetry: () => {}, onTake: () => {} };
+
 /** sent：在這裡送出過幾次 (增加時捲到最新) */
-export const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideTools, sideOf, onPermit, onPermitAll, onAnswer, tail }: { ev: ReturnType<typeof useChatEvents>; tail?: ReactNode; sent: number; agent: string; busy: boolean; hideTools: boolean; sideOf?: (thread: string) => string; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onPermitAll: (requestIds: string[]) => void; onAnswer: (text: string) => void }) {
+export const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideTools, sideOf, onPermit, onPermitAll, onAnswer, tail, sending = false, out = NO_OUT, outDo = NO_DO }: { ev: ReturnType<typeof useChatEvents>; tail?: ReactNode; /** 有你的訊息正在送 (含會排入的)：選擇題算已回答 */ sending?: boolean; /** 送出中與沒送出的，接在最後 */ out?: readonly Outgoing[]; outDo?: OutgoingDo; sent: number; agent: string; busy: boolean; hideTools: boolean; sideOf?: (thread: string) => string; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onPermitAll: (requestIds: string[]) => void; onAnswer: (text: string) => void }) {
   // 完成未讀 (左側清單)：畫面上的對話 (含右分割的 Thread) 記為看過，含之後的更新
   const [, markSeen] = useSeen();
   const seenId = ev.chat?.id;
@@ -1428,7 +1506,7 @@ export const Conversation = memo(function Conversation({ ev, sent, agent, busy, 
   // 等回答的選擇題：Agent 還在做時也可以回答 (排入，Agent 做完目前這一步就收到)。分成好幾次呼叫的合併在最後一張一起回答。
   // 有你排入的訊息時視為已回答
   const asked = useMemo(() => questionCards(grouped), [grouped]);
-  const answered = (ev.chat?.queued ?? []).some((m) => m.from == null);
+  const answered = (ev.chat?.queued ?? []).some((m) => m.from == null) || sending;
   const working = ev.chat?.state === "running";
   const open = answered ? null : asked.open;
   const question = ev.chat && (canSend(ev.chat.state) || working) ? open : null;
@@ -1571,7 +1649,7 @@ export const Conversation = memo(function Conversation({ ev, sent, agent, busy, 
     >
       <div ref={content}>
       {ev.loading && items.length === 0 && <span className="skel skel-line" aria-hidden="true" />}
-      {!ev.loading && items.length === 0 && <div className="empty">沒有內容</div>}
+      {!ev.loading && items.length === 0 && out.length === 0 && <div className="empty">沒有內容</div>}
       {from > 0 && (
         <button
           type="button"
@@ -1630,6 +1708,11 @@ export const Conversation = memo(function Conversation({ ev, sent, agent, busy, 
           </li>
           );
         })}
+        {out.map((x) => (
+          <li key={x.id} className="ch-i ch-i-user">
+            <OutgoingBubble x={x} {...outDo} />
+          </li>
+        ))}
       </ol>
       </div>
       </GitlabUrl.Provider>
@@ -1639,7 +1722,7 @@ export const Conversation = memo(function Conversation({ ev, sent, agent, busy, 
       {tail}
       {permits.length > 0 && <PermitGroup permits={permits} busy={busy} onPermit={onPermit} onPermitAll={onPermitAll} />}
       {ev.chat?.state === "running" && <RunningLine tool={runningTool(items)} />}
-      {ev.chat && (ev.chat.state === "idle" || ev.chat.state === "review") && items.length > 0 && items[items.length - 1]!.kind !== "user" && (
+      {ev.chat && (ev.chat.state === "idle" || ev.chat.state === "review") && out.length === 0 && items.length > 0 && items[items.length - 1]!.kind !== "user" && (
         <p className="ch-run ch-ended" role="status">
           {stoppedItem(items[items.length - 1]) ? "等你的下一句" : <><Icon name="check" size={14} /> 回合結束，等你的下一句</>} · {formatMs(ev.chat.updated_ms)}
         </p>
@@ -1674,7 +1757,7 @@ function RunningLine({ tool }: { tool: { tool: string; startedMs: number } | nul
   }, [tool]);
   return (
     <p className="ch-run dim">
-      <Spinner /> {tool === null ? "執行中" : <>執行 <span className="mono">{tool.tool}</span> · {formatDuration(Math.max(0, (now - tool.startedMs) / 1000))}</>}
+      <span className="ch-orbit" aria-hidden="true" /> {tool === null ? "執行中" : <>執行 <span className="mono">{tool.tool}</span> · {formatDuration(Math.max(0, (now - tool.startedMs) / 1000))}</>}
     </p>
   );
 }
@@ -1773,7 +1856,7 @@ const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = fal
         </>
       );
     case "notice":
-      return <Notice text={it.text} sideOf={sideOf} />;
+      return <Notice text={it.text} reaction={it.reaction} sideOf={sideOf} />;
     case "text":
       return (
         <div className="ch-text">

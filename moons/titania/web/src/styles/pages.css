@@ -4181,6 +4181,22 @@ a.ov-plain:hover {
   overflow-wrap: anywhere;
   line-height: 1.6;
 }
+.md > :last-child {
+  margin-bottom: 0;
+}
+/* 對話本身也是清單：項目符號從第一層算起，不因此變成空心 */
+.md :is(ul, ol) {
+  padding-left: 22px;
+}
+.md ul {
+  list-style-type: disc;
+}
+.md ul ul {
+  list-style-type: circle;
+}
+.md li + li {
+  margin-top: 4px;
+}
 .md .md-task {
   margin: 0 6px 0 0;
   vertical-align: middle;
@@ -4247,7 +4263,7 @@ a.ov-plain:hover {
 /* 欄多時左右捲動，不從字的中間斷開 */
 .md-table {
   max-width: 100%;
-  margin: 8px 0;
+  margin: 12px 0;
   overflow-x: auto;
 }
 .md table {
@@ -4504,14 +4520,14 @@ a.ov-plain:hover {
 .ch-body:focus {
   outline: none;
 }
-/* 離開底部時：右下角的「回到最新」 (不佔高度) */
+/* 離開底部時：內容欄中間、輸入框上方的「回到最新」 (不佔高度) */
 .ch-latest {
   position: sticky;
   bottom: 0;
   z-index: 3;
   height: 0;
   display: flex;
-  justify-content: flex-end;
+  justify-content: center;
   align-items: flex-end;
 }
 .ch-latest .btn {
@@ -4579,6 +4595,70 @@ a.ov-plain:hover {
   .ch-text > .ch-copy {
     margin-left: -15px;
   }
+}
+/* 送出中、沒送出的訊息 (components/Outgoing) */
+.send-mark {
+  flex: none;
+  display: inline-flex;
+  color: var(--dim);
+}
+.send-mark.spin svg {
+  animation: spin 1.2s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .send-mark.spin svg {
+    animation: none;
+  }
+}
+.ch-out {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  width: 100%;
+}
+.ch-out-b {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  width: 100%;
+}
+.ch-out .ch-copy {
+  display: flex;
+  gap: 6px;
+  height: auto;
+  min-height: 24px;
+}
+.ch-out-e {
+  margin: 4px 0;
+  color: var(--bad);
+  font-size: 12px;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.ch-out-files {
+  display: block;
+  color: var(--dim);
+  font-size: 12px;
+}
+.ch-out-files > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ch-out-files img {
+  width: 32px;
+  height: 32px;
+  object-fit: cover;
+  border-radius: 4px;
+}
+.ch-queued .ch-out-files {
+  display: inline;
+}
+.ch-new-out {
+  width: 100%;
+  margin: 0 auto;
+  max-width: 820px;
 }
 /* 建議的回答：輸入框上方，點了填進去 */
 .ch-replies {
@@ -4666,6 +4746,13 @@ a.ov-plain:hover {
   background: var(--surface);
   font-size: 13px;
   line-height: 20px;
+}
+/* 通知上的：接在最後一行，不蓋到文字 */
+.ch-notice .ch-reaction {
+  position: static;
+  padding: 0;
+  border: 0;
+  background: none;
 }
 .ch-bubble.from-main {
   background: var(--surface2);
@@ -5415,6 +5502,30 @@ button.ch-opt:disabled {
   max-width: var(--ch-content-w, 820px);
   margin: 16px auto 0;
   font-size: 13px;
+}
+/* 天王星與繞行的衛星：動畫 WebP (24 格、每格 0.1 秒)，比 CSS 動畫省 CPU；不在畫面內時瀏覽器不播放 */
+.ch-orbit {
+  --orbit: url("../assets/orbit-light.webp");
+  --orbit-still: url("../assets/orbit-light-still.webp");
+  flex: none;
+  width: 20px;
+  height: 20px;
+  background: var(--orbit) center / contain no-repeat;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .ch-orbit {
+    --orbit: url("../assets/orbit-dark.webp");
+    --orbit-still: url("../assets/orbit-dark-still.webp");
+  }
+}
+:root[data-theme="dark"] .ch-orbit {
+  --orbit: url("../assets/orbit-dark.webp");
+  --orbit-still: url("../assets/orbit-dark-still.webp");
+}
+@media (prefers-reduced-motion: reduce) {
+  .ch-orbit {
+    background-image: var(--orbit-still);
+  }
 }
 .ch-ended {
   color: var(--ok);
@@ -6341,6 +6452,19 @@ button.ch-opt:disabled {
 
   .grid.t-cards td.au-act:empty {
     display: none;
+  }
+
+  /* 勾選框與名稱同一行；選取的底色蓋整張卡片 */
+  .grid.t-cards td.cb {
+    width: auto;
+  }
+
+  .t-cards tbody tr.picked {
+    background: var(--sel);
+  }
+
+  .grid.t-cards tr.picked td {
+    background: none;
   }
 
   .t-cards td[data-label]::before {
@@ -7768,6 +7892,15 @@ button.co-tc-n:hover {
 .net-state .btn {
   margin-left: 8px;
 }
+
+/* 一起暫停、恢復的確認：列出全部，太多時捲動 */
+.pause-list {
+  max-height: 200px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
 /* 用量分析 (#/usage) */
 .us-body { display: flex; flex-direction: column; gap: 14px; }
 .us-body > * { flex: none; }
@@ -8286,7 +8419,17 @@ a.mode-chip:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+/* 選了才出現的暫停、恢復在新增的左邊 */
+.env-ssh-b {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 6px;
+  margin-left: auto;
 }
 
 .grid td.ssh-fp {

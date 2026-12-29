@@ -505,6 +505,7 @@ pub fn run(ctx: &mut Context, name: Option<&str>, program: Program, args: &[OsSt
         workspace = prepare(ctx)?;
     }
     let env = environment_of(&ctx.cfg, &name)?;
+    super::env_secret_files::sync_for(&ctx.home, &ctx.cfg, &env)?;
     // agent 可能把自己的資料夾換成 symlink：不跟隨 (fail closed)
     create_dirs_nofollow(&workspace, Path::new(&name))?;
     // --settings 帶入的 Tool 權限與 managed 設定的備援 (shell 也產生：之後的 claude 指令可以用)

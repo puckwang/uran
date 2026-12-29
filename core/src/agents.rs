@@ -207,6 +207,9 @@ pub struct EnvironmentConfig {
     /// 給 agent 的 secret：環境變數的名稱 → 說明。值不在這裡 (`uran env secret`、WebUI)
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub secrets: std::collections::BTreeMap<String, String>,
+    /// 暫停的 secret (`secrets` 中的名稱)：不交給 agent，值留著
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub secrets_paused: std::collections::BTreeSet<String>,
     /// 給 agent 的機密檔案：檔名 → 說明與遮蔽的選擇。內容不在這裡 (`uran env secret-file`、WebUI)
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub secret_files: std::collections::BTreeMap<String, SecretFile>,
@@ -236,6 +239,7 @@ impl Default for EnvironmentConfig {
             forwards: Vec::new(),
             components: Vec::new(),
             secrets: Default::default(),
+            secrets_paused: Default::default(),
             secret_files: Default::default(),
             mcp: Default::default(),
         }
@@ -291,6 +295,10 @@ impl EnvironmentConfig {
                 return bad(format!("secrets.{secret:?}: {why}"));
             }
         }
+        // 打錯字時會以為已經暫停：不接受不在清單上的
+        if let Some(n) = self.secrets_paused.iter().find(|n| !self.secrets.contains_key(*n)) {
+            return bad(format!("secrets_paused: no secret {n:?} in this environment"));
+        }
         if self.secret_files.len() > env_secret_files::MAX_FILES {
             return bad(format!("at most {} secret files", env_secret_files::MAX_FILES));
         }
@@ -313,6 +321,9 @@ impl EnvironmentConfig {
             }
             if let Some(secret) = s.secret.as_ref().filter(|n| !self.secrets.contains_key(*n)) {
                 return bad(format!("mcp.{server:?}: no secret {secret:?} in this environment"));
+            }
+            if let Some(secret) = s.secret.as_ref().filter(|n| self.secrets_paused.contains(*n)) {
+                return bad(format!("mcp.{server:?}: the secret {secret:?} is paused"));
             }
         }
         if !IDLE_MINUTES.contains(&self.idle_minutes) {

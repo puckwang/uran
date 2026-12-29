@@ -55,6 +55,9 @@ pub struct SecretFile {
     /// 預設遮蔽，改為不遮蔽的 key
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub plain: Vec<String>,
+    /// 暫停中：agent 看不到這個檔案
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
 }
 
 impl SecretFile {
@@ -209,6 +212,20 @@ pub struct FileKeys {
     pub connector: bool,
 }
 
+/// `env_secret_files.pause`：暫停或恢復。1..=[`MAX_FILES`] 個、不重複，有一個不能改就整批不改
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretFilesPause {
+    pub environment: Name,
+    #[serde(deserialize_with = "names")]
+    pub names: Vec<String>,
+    pub paused: bool,
+}
+
+fn names<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    crate::wire::batch(Vec::deserialize(d)?, MAX_FILES, |s| check_name(s).is_ok())
+}
+
 /// `environments.list` 中的一個檔案；不含內容
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -216,8 +233,11 @@ pub struct SecretFileView {
     pub name: String,
     pub about: String,
     pub bytes: u32,
-    /// 讀得到；`false` 時這個 Environment 的回合不會開始
+    /// 讀得到；`false` 時這個 Environment 的回合不會開始 (暫停中的不影響)
     pub ready: bool,
+    /// 暫停中：agent 看不到這個檔案
+    #[serde(default)]
+    pub paused: bool,
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@ import { formatHm } from "../lib/format";
 import { HERE, lastSeenAt, ONLY_HERE, useHosts, useLeader, usePick } from "../lib/hosts";
 import { go, mergedPage, type Page, type Route } from "../lib/router";
 import { useTick } from "../lib/stamp";
+import { stayHere } from "../lib/startAgent";
 import { clean } from "../lib/text";
 import { useNarrow } from "../lib/viewport";
 import { Icon } from "./Icon";
@@ -100,7 +101,7 @@ function Leader({ name }: { name: string }) {
   );
 }
 
-const OWN = "可以在這裡改的只有每台不同的：記憶體、CPU、容器引擎、workspace、GitLab 與 GitHub 的連線、WebUI 的登入。";
+const OWN = "可以在這裡改的只有每台不同的：記憶體、CPU、容器引擎、workspace、GitLab 與 GitHub 的連線、WebUI 的登入、新增對話時先選的 Agent。";
 
 export function HostBar({ route }: { route: Route }) {
   const hosts = useHosts();
@@ -123,6 +124,7 @@ export function HostBar({ route }: { route: Route }) {
     }
     // 在各台分開的頁換一台：總覽等合在一起的頁跟著看那一台；回到這台電腦時恢復全部
     setPick(v === ONLY_HERE ? "" : v);
+    if (route.page === "newChat" && v === ONLY_HERE) stayHere();
     go(routeOn(route, v === ONLY_HERE ? null : v));
   };
   const items = [...(merged ? [{ v: "", label: "全部", h: null }] : []), { v: ONLY_HERE, label: HERE, h: null }, ...hosts.map((h) => ({ v: h.name, label: h.name, h }))];

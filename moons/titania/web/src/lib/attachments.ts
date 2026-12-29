@@ -41,7 +41,10 @@ function set(chat: string, list: readonly Attachment[]): void {
   for (const l of listeners) l();
 }
 
-const patch = (chat: string, key: number, change: Partial<Attachment>) => set(chat, attachments(chat).map((a) => (a.key === key ? { ...a, ...change } : a)));
+/** 讀預覽、上傳的期間可能已移到別處 ([`moveAttachments`])：依檔案的 key 找 */
+function patch(key: number, change: Partial<Attachment>): void {
+  for (const [chat, list] of lists) if (list.some((a) => a.key === key)) return set(chat, list.map((a) => (a.key === key ? { ...a, ...change } : a)));
+}
 
 export const attachments = (chat: string): readonly Attachment[] => lists.get(chat) ?? NONE;
 export const hasAttachments = (): boolean => lists.size > 0;
@@ -70,6 +73,14 @@ export function beginSend(chat: string): { signal: AbortSignal; end: () => void 
       for (const l of listeners) l();
     },
   };
+}
+
+/** 按下送出時跟著那則訊息走，取回時回到輸入框 (接在已有的前面) */
+export function moveAttachments(from: string, to: string): void {
+  const moved = attachments(from);
+  if (moved.length === 0) return;
+  set(from, NONE);
+  set(to, [...moved, ...attachments(to)]);
 }
 
 export function removeAttachment(chat: string, key: number): void {
@@ -138,7 +149,7 @@ async function settle(chat: string, added: readonly Attachment[]): Promise<strin
     added.map(async (a) => {
       try {
         const data = await a.data;
-        if (IMAGES.has(a.file.type)) void readPreview(chat, a.key, data);
+        if (IMAGES.has(a.file.type)) void readPreview(a.key, data);
       } catch (e) {
         const left = attachments(chat).filter((x) => x.key !== a.key);
         if (left.length === attachments(chat).length) return;
@@ -150,14 +161,14 @@ async function settle(chat: string, added: readonly Attachment[]): Promise<strin
   return unread;
 }
 
-async function readPreview(chat: string, key: number, data: Blob): Promise<void> {
+async function readPreview(key: number, data: Blob): Promise<void> {
   const preview = await new Promise<string | null>((done) => {
     const r = new FileReader();
     r.onload = () => done(typeof r.result === "string" ? r.result : null);
     r.onerror = () => done(null);
     r.readAsDataURL(data);
   });
-  patch(chat, key, { preview });
+  patch(key, { preview });
 }
 
 /** 上傳還沒傳的，回傳全部的 id (依顯示的順序)；失敗時丟出，已傳完的下次不重傳 */
@@ -170,13 +181,13 @@ export async function uploadAll(chat: string, agent: string, signal: AbortSignal
       ids.push(a.sent.id);
       continue;
     }
-    patch(chat, a.key, { progress: 0 });
+    patch(a.key, { progress: 0 });
     try {
-      const id = await upload(a, agent, host, signal, (progress) => patch(chat, a.key, { progress }));
-      patch(chat, a.key, { sent: { id, agent: to } });
+      const id = await upload(a, agent, host, signal, (progress) => patch(a.key, { progress }));
+      patch(a.key, { sent: { id, agent: to } });
       ids.push(id);
     } finally {
-      patch(chat, a.key, { progress: null });
+      patch(a.key, { progress: null });
     }
   }
   return ids;

@@ -1176,9 +1176,26 @@ pub fn package_list(mode: Inherit) -> &'static str {
     }
 }
 
+/// 使用者暫停的套件 (含暫停的 `*` 涵蓋的)，agent 不能再申請：暫停是使用者的決定
+pub fn not_paused(cfg: &Config, eco: uran_web_proto::Ecosystem, name: &str) -> Result<()> {
+    let e = match eco {
+        uran_web_proto::Ecosystem::Npm => crate::cli::Ecosystem::Npm,
+        uran_web_proto::Ecosystem::Nuget => crate::cli::Ecosystem::Nuget,
+        uran_web_proto::Ecosystem::Pypi => crate::cli::Ecosystem::Pypi,
+    };
+    match policy::package_paused_by(cfg, e, name) {
+        Some(p) => Err(Error::new(format!(
+            "the user paused {0} {p} in the allowlist, so agents cannot request {name}; only the user resumes it (`uran package resume {0} {p}`)",
+            e.name()
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// 套件加入 Environment 的白名單 (繼承全域的 Environment 加到全域清單)
 pub fn add_package(cfg: &mut Config, env: &str, eco: uran_web_proto::Ecosystem, name: &str) -> Result<()> {
     uran_web_proto::parse_package(eco, name).map_err(|why| Error::new(format!("invalid package: {why}")))?;
+    not_paused(cfg, eco, name)?;
     let mode = agents::environment(&cfg.environments, env)
         .ok_or_else(|| Error::new(format!("no environment {env}")))?
         .packages_mode;

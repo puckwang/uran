@@ -107,6 +107,10 @@ describe("其他主機的待辦", () => {
 describe("主機的錯誤", () => {
   it("說明是哪一台；結果不明時不說成失敗", () => {
     expect(errorText("old-mac: cannot connect: Connection refused")).toBe("連不上 old-mac：Connection refused");
+    // 主機列與錯誤訊息都說明怎麼處理 (host_link.rs 的 NOT_LIMITED)
+    const key = "that computer has this key in ~/.ssh/authorized_keys without command=; delete that line there, then run the `uran host allow` command there and the lines it prints";
+    expect(errorText(key)).toContain("再執行 uran host allow");
+    expect(errorText(`old-mac: cannot connect: ${key}`)).toBe(`連不上 old-mac：${errorText(key)}`);
     expect(errorText("this changes the secrets or keys of a; do it on a")).toBe("a 的 Secret 與金鑰只能在那台改");
     expect(errorText("the settings of a cannot be changed from here; if they follow this computer, change them here instead")).toContain("a 的設定不能從這裡改");
     expect(errorText("the settings here follow mac; change them there")).toBe("這台的設定跟著 mac，請到那台改");

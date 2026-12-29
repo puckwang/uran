@@ -40,8 +40,8 @@ export interface ChatEvents {
   loadOlder: (before: () => void) => Promise<boolean>;
   /** 一直開著的對話累積太多時放掉最舊的 (要看時再讀)；只在停在最新的內容時呼叫，不移走正在看的 */
   release: () => void;
-  /** 立即讀取新的事件 (操作之後) */
-  refresh: () => void;
+  /** 立即讀取新的事件 (操作之後)；讀完時回是否成功 (已換到別的對話也算) */
+  refresh: () => Promise<boolean>;
 }
 
 /** 最近開過的對話 (登出時清除：clearChatCache) */
@@ -100,7 +100,7 @@ export function useChatEvents(id: string): ChatEvents {
   const ref = useRef<ChatEvent[]>([]);
   // 這次開啟的讀取狀態：同時只讀一次 (讀取中又被要求時讀完再讀一次)；換對話或卸載後 (live 為 false) 的結果丟掉。
   // paging：往前讀一段中；asked：使用者往前讀了多少 (放掉最舊的時不算在上限內)
-  const run = useRef<{ busy: boolean; again: boolean; paging: boolean; asked: { events: number; chars: number }; live: boolean } | null>(null);
+  const run = useRef<{ busy: boolean; again: boolean; paging: boolean; asked: { events: number; chars: number }; live: boolean; task: Promise<boolean> } | null>(null);
 
   // 目前的對話資訊、前面還有沒有較舊的 (寫入快取用)
   const chatRef = useRef<ChatView | null>(null);
@@ -144,14 +144,8 @@ export function useChatEvents(id: string): ChatEvents {
     [api, id, key, apply, markOlder],
   );
 
-  const fetchNew = useCallback(
-    async (poll: boolean) => {
-      const r = run.current;
-      if (!r) return;
-      if (r.busy) {
-        r.again = true;
-        return;
-      }
+  const fetchOnce = useCallback(
+    async (r: NonNullable<typeof run.current>, poll: boolean): Promise<boolean> => {
       r.busy = true;
       // 讀到但還沒顯示的事件：全部讀完才一次顯示 (邊讀邊顯示的話，畫面會從最舊的一路捲到最新)
       let held: ChatEvent[] = [];
@@ -166,20 +160,20 @@ export function useChatEvents(id: string): ChatEvents {
           r.again = false;
           if (chatRef.current === null) {
             await fetchLatest(r, poll);
-            if (!r.live) return;
+            if (!r.live) return true;
             setError(null);
             continue;
           }
           for (let i = 0; ; i++) {
             const last = Math.max(lastSeq(held), lastSeq(ref.current));
             const page = await api<ChatEventsPage>(path(id, last), { poll });
-            if (!r.live) return;
+            if (!r.live) return true;
             const far = page.more && (i + 1 >= OPEN.pages || held.length + page.events.length >= OPEN.events);
             if (far || missesAfter(page.events, last)) {
               held = [];
               info = null;
               await fetchLatest(r, poll);
-              if (!r.live) return;
+              if (!r.live) return true;
               setError(null);
               break;
             }
@@ -191,17 +185,30 @@ export function useChatEvents(id: string): ChatEvents {
           flush();
         } while (r.again && r.live);
         setRetry(false);
+        return true;
       } catch (e) {
-        if (!r.live) return;
+        if (!r.live) return true;
         flush();
         setError(message(e));
         setRetry(transient(e));
+        return false;
       } finally {
         r.busy = false;
         if (r.live) setLoading(false);
       }
     },
     [api, id, apply, fetchLatest],
+  );
+  // 讀取中又被要求：讀完再讀一次，等的是同一個結果
+  const fetchNew = useCallback(
+    (poll: boolean): Promise<boolean> => {
+      const r = run.current;
+      if (!r) return Promise.resolve(true);
+      if (r.busy) r.again = true;
+      else r.task = fetchOnce(r, poll);
+      return r.task;
+    },
+    [fetchOnce],
   );
 
   const loadOlder = useCallback(
@@ -232,7 +239,7 @@ export function useChatEvents(id: string): ChatEvents {
 
   // 開啟：最近開過的先顯示，讀之後的事件；沒有時從最新的往前讀
   useEffect(() => {
-    const r = { busy: false, again: false, paging: false, asked: { events: 0, chars: 0 }, live: true };
+    const r = { busy: false, again: false, paging: false, asked: { events: 0, chars: 0 }, live: true, task: Promise.resolve(true) };
     run.current = r;
     const kept = cache.get(key);
     ref.current = kept?.events ?? [];
@@ -293,6 +300,6 @@ export function useChatEvents(id: string): ChatEvents {
     markOlder(true);
   }, [markOlder]);
 
-  const refresh = useCallback(() => void fetchNew(false), [fetchNew]);
+  const refresh = useCallback(() => fetchNew(false), [fetchNew]);
   return useMemo(() => ({ chat, events, error, loading, older, replaced, loadOlder, release, refresh }), [chat, events, error, loading, older, replaced, loadOlder, release, refresh]);
 }

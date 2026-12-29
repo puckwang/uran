@@ -526,6 +526,7 @@ fn candidates(
         .map(|(e, name)| PackageEntry {
             ecosystem: policy::proto_ecosystem(e),
             name,
+            paused: false,
         })
         .collect())
 }
@@ -613,10 +614,7 @@ pub(super) fn learn_apply(ctx: &Context, actor: &Username, a: &LearnApply) -> Op
             json!({"key": "package.learn", "op": "review", "added": added, "loosening": !added.is_empty()}),
             |cfg| {
                 for (e, n) in &picked {
-                    let list = policy::allowlist_mut(cfg, *e);
-                    if !list.contains(n) {
-                        list.push(n.clone());
-                    }
+                    policy::allow_package(cfg, *e, n)?;
                 }
                 Ok(())
             },

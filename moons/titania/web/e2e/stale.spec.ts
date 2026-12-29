@@ -261,6 +261,8 @@ test("新對話：改選 Agent 後重新登入，還是改選的 Agent", async (
   await text.press("Enter");
   await expect(page.getByLabel("密碼")).toBeVisible();
   await signIn(page);
+  // 沒送出的留在對話裡，取回後 Agent 還是改選的
+  await page.locator(".ch-out").getByRole("button", { name: "取回" }).click();
   await expect(text).toHaveValue("改選的");
   await expect(agent).toHaveText(picked);
 });

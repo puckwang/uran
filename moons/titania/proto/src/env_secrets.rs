@@ -233,14 +233,31 @@ pub struct EnvSecretUnset {
     pub name: String,
 }
 
+/// `env_secrets.pause`：暫停或恢復。1..=[`MAX_ENV_SECRETS`] 個、不重複，有一個不能改就整批不改
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnvSecretsPause {
+    pub environment: Name,
+    #[serde(deserialize_with = "names")]
+    pub names: Vec<String>,
+    pub paused: bool,
+}
+
+fn names<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    crate::wire::batch(Vec::deserialize(d)?, MAX_ENV_SECRETS, |s| check_name(s).is_ok())
+}
+
 /// `environments.list` 中的一個 secret；不含值
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EnvSecretView {
     pub name: String,
     pub about: String,
-    /// 值讀得到；`false` 時這個 Environment 的回合不會開始
+    /// 值讀得到；`false` 時這個 Environment 的回合不會開始 (暫停中的不影響)
     pub ready: bool,
+    /// 暫停中：不交給 agent
+    #[serde(default)]
+    pub paused: bool,
 }
 
 #[cfg(test)]

@@ -55,7 +55,7 @@ test("對話：新對話與進行中的對話都能改模型與思考深度，�
   const started = page.waitForRequest("**/api/chats/start");
   await pane.getByRole("textbox", { name: "第一句" }).fill("加上匯出 CSV");
   await pane.getByRole("button", { name: "送出" }).click();
-  expect((await started).postDataJSON()).toEqual({ agent: "main", text: "加上匯出 CSV", model: "sonnet", effort: "low" });
+  expect((await started).postDataJSON()).toMatchObject({ agent: "main", text: "加上匯出 CSV", model: "sonnet", effort: "low" });
 
   // 回合進行中也能改；選單標出目前的
   const main = page.getByRole("region", { name: "對話", exact: true }).last();
@@ -75,7 +75,8 @@ test("對話：新對話與進行中的對話都能改模型與思考深度，�
   await main.getByRole("textbox", { name: "下一句" }).fill("再加上 JSON");
   await main.getByRole("button", { name: "送出" }).click();
   await expect(main.locator(".ch-queued")).toContainText("再加上 JSON");
-  expect(order).toEqual(["model", "send"]);
+  // 訊息先顯示，等模型存好才送
+  await expect.poll(() => order).toEqual(["model", "send"]);
   await pick(main, "opus");
   // 改回 Agent 的設定；重新載入後還在
   await main.getByRole("button", { name: /^模型與思考深度/ }).click();

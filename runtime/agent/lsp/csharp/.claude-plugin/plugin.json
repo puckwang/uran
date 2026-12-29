@@ -4,8 +4,8 @@
   "description": "C# LSP (Microsoft roslyn-language-server), installed in the uran agent image; runs MSBuild on the repo",
   "lspServers": {
     "csharp": {
-      "command": "/opt/uran/lsp/csharp/server/roslyn-language-server",
-      "args": ["--stdio", "--autoLoadProjects", "--telemetryLevel", "off"],
+      "command": "/usr/local/bin/node",
+      "args": ["/opt/uran/lsp/csharp/roslyn-lsp.cjs", "--stdio", "--telemetryLevel", "off"],
       "extensionToLanguage": {
         ".cs": "csharp"
       }

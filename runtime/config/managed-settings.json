@@ -382,7 +382,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -z \"$URAN_SECRETS$ANTHROPIC_API_KEY$CLAUDE_CODE_OAUTH_TOKEN$GITHUB_TOKEN\" ] && [ ! -s /secrets/.mask.json ] || /usr/bin/python3 -I /opt/uran/hooks/mask-secrets.py",
+            "command": "[ -z \"$URAN_SECRETS$ANTHROPIC_API_KEY$CLAUDE_CODE_OAUTH_TOKEN$GITHUB_TOKEN\" ] && [ ! -s /secrets/.mask.json ] && [ ! -e /secrets/.paused ] || /usr/bin/python3 -I /opt/uran/hooks/mask-secrets.py",
             "timeout": 5
           }
         ]
@@ -419,7 +419,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -z \"$URAN_SECRETS$ANTHROPIC_API_KEY$CLAUDE_CODE_OAUTH_TOKEN$GITHUB_TOKEN\" ] && [ ! -s /secrets/.mask.json ] || /usr/bin/python3 -I /opt/uran/hooks/mask-secrets.py",
+            "command": "[ -z \"$URAN_SECRETS$ANTHROPIC_API_KEY$CLAUDE_CODE_OAUTH_TOKEN$GITHUB_TOKEN\" ] && [ ! -s /secrets/.mask.json ] && [ ! -e /secrets/.paused ] || /usr/bin/python3 -I /opt/uran/hooks/mask-secrets.py",
             "timeout": 5
           }
         ]

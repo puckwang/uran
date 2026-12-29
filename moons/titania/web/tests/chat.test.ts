@@ -92,7 +92,7 @@ describe("看不見的字元", () => {
   it("通知喚醒的回合只回一個表情時，不標在使用者之前的訊息上", () => {
     const items = groupEvents([ev(1, "user", { text: "修登入" }), ev(2, "notice", { text: "x", turn: 2 }), ev(3, "text", { text: "👍", turn: 2 })]);
     expect(items[0]).not.toHaveProperty("reaction");
-    expect(items[2]).toMatchObject({ kind: "text", text: "👍" });
+    expect(items[1]).toMatchObject({ kind: "notice", reaction: "👍" });
   });
 
   it("回覆以常用的反應表情結尾時：表情標在使用者的訊息上，其餘文字照常顯示", () => {
@@ -108,6 +108,19 @@ describe("看不見的字元", () => {
     const items = groupEvents([ev(1, "user", { text: "x" }), ev(2, "text", { text })]);
     expect(items[0]).not.toHaveProperty("reaction");
     expect(items[1]).toMatchObject({ kind: "text", text });
+  });
+
+  it("通知喚醒的回合：標在那個回合的最後一張通知上，不標到更早的訊息", () => {
+    const at = (seq: number, turn: number, kind: string, text: string) => ({ ...ev(seq, kind, { text }), turn });
+    const id = "11111111-1111-4111-8111-111111111111";
+    const items = groupEvents([at(1, 1, "user", "開工"), at(2, 1, "text", "好"), at(3, 2, "notice", "wake:甲"), at(4, 2, "notice", "wake:乙"), at(5, 2, "text", "👀"), at(6, 3, "notice", `peer:${id}\n> 完成`), at(7, 3, "text", "看過了，沒問題 👍")]);
+    expect(items.map((i) => ("reaction" in i ? i.reaction : null))).toEqual([null, null, null, "👀", "👍", null]);
+    expect(items.at(-1)).toMatchObject({ kind: "text", text: "看過了，沒問題" });
+    // 這個回合沒有通知，或只有流程的進度卡、沒送出的訊息：照常顯示
+    for (const n of ["flowrun:12:start:檢查", "not sent: 你好"]) expect(groupEvents([at(1, 1, "notice", "wake:甲"), at(2, 2, "notice", n), at(3, 2, "text", "👍")]).at(-1), n).toMatchObject({ kind: "text", text: "👍" });
+    expect(groupEvents([at(1, 1, "notice", "wake:甲"), at(2, 2, "text", "👍")])).toMatchObject([{ kind: "notice" }, { kind: "text" }]);
+    // 你在同一回合說了話：標在你的訊息上
+    expect(groupEvents([at(1, 1, "user", "開工"), at(2, 1, "notice", "wake:甲"), at(3, 1, "text", "👍")])[0]).toMatchObject({ kind: "user", reaction: "👍" });
   });
 
   it("截斷的文字不當成反應", () => {

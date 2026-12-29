@@ -420,6 +420,17 @@ fn list(cfg: &Config, env: Option<&str>, kind: ExtraKind) -> Vec<String> {
     }
 }
 
+/// 全域清單中暫停的
+fn paused_list(cfg: &mut Config, kind: ExtraKind) -> Option<&mut Vec<String>> {
+    match kind {
+        ExtraKind::Domain => Some(&mut cfg.network_paused),
+        ExtraKind::Npm => Some(&mut cfg.package.npm_paused),
+        ExtraKind::Nuget => Some(&mut cfg.package.nuget_paused),
+        ExtraKind::Pypi => Some(&mut cfg.package.pypi_paused),
+        ExtraKind::Forward | ExtraKind::Component => None,
+    }
+}
+
 fn set_list(cfg: &mut Config, env: Option<&str>, kind: ExtraKind, v: Vec<String>) {
     let Some(env) = env else {
         match kind {
@@ -566,8 +577,13 @@ fn merge(cur: &Config, m: &Manifest, known: &[Config], name: Option<&str>, token
         if kind == ExtraKind::Component || taken || l.contains(&v) {
             continue;
         }
-        if kind == ExtraKind::Domain && env.is_none() && cur.network_paused.contains(&v) {
-            c.network_paused.push(v.clone());
+        // 這台暫停的保持暫停
+        if env.is_none()
+            && let Some(p) = paused_list(&mut c, kind)
+            && paused_list(&mut cur.clone(), kind).is_some_and(|l| l.contains(&v))
+            && !p.contains(&v)
+        {
+            p.push(v.clone());
         }
         l.push(v);
         set_list(&mut c, env, kind, l);
@@ -960,6 +976,11 @@ fn apply(ctx: &Context, key: &str, hash: &str) -> Applying {
         write_json(home, KNOWN, &known).map_err(web::internal)?;
     }
     if next != cfg || writes {
+        // 先移走要暫停的機密檔案再存：中斷時不會顯示暫停卻還讀得到
+        if let Err(why) = super::env_secret_files::move_paused_out(home, &next) {
+            let _ = super::env_secret_files::sync(home, &cfg);
+            return Err(safe(why));
+        }
         audit(
             "apply",
             json!({"loosening": super::settings::loosening(&cfg, &next), "claude": writes}),
@@ -995,8 +1016,9 @@ fn apply(ctx: &Context, key: &str, hash: &str) -> Applying {
                 }
             }
         }
-        super::env_secret_files::sync(home, &cfg).map_err(web::internal)?;
     }
+    // 每一輪都整理：上次沒做完的補上
+    let files = super::env_secret_files::sync(home, &cfg);
 
     // 送來過、現在沒有的：刪掉；還在用的下次再試
     let mut waiting = Vec::new();
@@ -1071,7 +1093,7 @@ fn apply(ctx: &Context, key: &str, hash: &str) -> Applying {
         missing: missing(home, &cfg, &m),
         extras: listed(extras_of(&cfg, &known)),
         kept: kept(&cfg, &m.config, &known),
-        problem: None,
+        problem: files.err().map(|why| format!("secret files: {}", safe(why))),
     };
     for (env, want) in pending {
         match install(ctx, &env, want) {
@@ -1534,8 +1556,10 @@ pub(super) fn drop_extra(ctx: &Context, actor: &uran_web_proto::Username, a: &Fo
     )?;
     let mut l = list(&cfg, env, a.kind);
     l.retain(|v| *v != a.value);
-    if a.kind == ExtraKind::Domain && env.is_none() {
-        cfg.network_paused.retain(|v| *v != a.value);
+    if env.is_none()
+        && let Some(p) = paused_list(&mut cfg, a.kind)
+    {
+        p.retain(|v| *v != a.value);
     }
     set_list(&mut cfg, env, a.kind, l);
     super::web_agents::save_config(ctx, cfg, a.kind != ExtraKind::Component)?;
@@ -1743,6 +1767,76 @@ mod tests {
         w.here(|c| c.package.npm = vec!["a".into()]);
         w.sync();
         assert_eq!(w.cfg().package.npm, ["a"]);
+    }
+
+    /// 暫停跟著清單：清單暫停的那裡也暫停 (機密檔案一併移走)；只在那裡允許的，暫停狀態留著，移除時清掉
+    #[test]
+    fn pauses_follow_the_list() {
+        let mut w = World::new();
+        w.here(|c| {
+            c.package.npm = vec!["a".into(), "b".into()];
+            let e = c.environments.entry("lab".into()).or_insert_with(|| environment(1));
+            e.secrets.insert("TOKEN".into(), String::new());
+            e.secret_files.insert("app.env".into(), Default::default());
+        });
+        w.sync();
+        let slot = w.cfg().environments["lab"].slot;
+        let at = |w: &World, d: String| w.there.path(crate::home::SECRET_FILES).join(d).join("app.env");
+        let (mounted, aside) = (at(&w, slot.to_string()), at(&w, format!("{slot}.paused")));
+        crate::commands::env_secret_files::ensure_dirs(&w.there, &w.cfg()).unwrap();
+        home::write_atomic(&mounted, b"DB_PASSWORD=hunter2-hunter2\n").unwrap();
+        w.there(|c| {
+            c.package.npm.push("extra".into());
+            c.package.npm_paused = vec!["extra".into()];
+        });
+        w.here(|c| {
+            c.package.npm_paused = vec!["b".into()];
+            let e = c.environments.get_mut("lab").unwrap();
+            e.secrets_paused.insert("TOKEN".into());
+            e.secret_files.get_mut("app.env").unwrap().paused = true;
+        });
+        let v = w.sync();
+        let cfg = w.cfg();
+        assert_eq!(cfg.package.npm, ["a", "b", "extra"]);
+        assert_eq!(cfg.package.npm_paused, ["b", "extra"]);
+        assert!(cfg.environments["lab"].secrets_paused.contains("TOKEN"));
+        assert!(!mounted.exists() && aside.exists());
+        // 上次存了設定、沒搬完：設定沒有再變也補上
+        std::fs::rename(&aside, &mounted).unwrap();
+        assert!(w.sync().problem.is_none());
+        assert!(!mounted.exists() && aside.exists());
+        // 搬不動時不存成暫停：不會顯示暫停卻還讀得到
+        let paused = |w: &World| w.cfg().environments["lab"].secret_files["app.env"].paused;
+        let file = |w: &World, paused: bool| {
+            w.here(|c| {
+                let e = c.environments.get_mut("lab").unwrap();
+                e.secret_files.get_mut("app.env").unwrap().paused = paused;
+            });
+        };
+        file(&w, false);
+        w.sync();
+        assert!(mounted.exists() && !paused(&w));
+        let dir = aside.parent().unwrap();
+        let _ = std::fs::remove_dir(dir);
+        std::os::unix::fs::symlink(w.there.path("."), dir).unwrap();
+        file(&w, true);
+        assert!(w.sync().problem.is_some());
+        assert!(mounted.exists() && !paused(&w));
+        let _ = std::fs::remove_file(dir);
+        w.sync();
+        assert!(!mounted.exists() && aside.exists() && paused(&w));
+        let actor = uran_web_proto::Username::parse("uran").unwrap();
+        drop_extra(&w.ctx(), &actor, &v.extras[0]).unwrap();
+        assert_eq!(w.cfg().package.npm_paused, ["b"]);
+        w.here(|c| {
+            c.package.npm_paused.clear();
+            let e = c.environments.get_mut("lab").unwrap();
+            e.secrets_paused.clear();
+            e.secret_files.get_mut("app.env").unwrap().paused = false;
+        });
+        w.sync();
+        assert!(w.cfg().package.npm_paused.is_empty());
+        assert!(mounted.exists() && !aside.exists());
     }
 
     /// 功能的開關、MCP Server 與永久轉送跟著；HTTPS 轉送的 port 每台自己的

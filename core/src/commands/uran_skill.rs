@@ -315,6 +315,14 @@ fn domain_list(mode: Inherit) -> &'static str {
     }
 }
 
+/// 使用者暫停的 secret 與機密檔案：agent 拿不到，標出來讓它知道原因
+fn paused(yes: bool, mut item: Value) -> Value {
+    if yes {
+        item["paused"] = true.into();
+    }
+    item
+}
+
 /// 使用者暫停的網域 (含暫停的萬用項目涵蓋的) 不論加進哪一份清單都拒絕：暫停是使用者的決定
 fn add_domain(cfg: &mut Config, env: &str, domain: &str) -> Result<()> {
     let covers = |p: &String| {
@@ -503,9 +511,14 @@ pub fn info(store: &Store, env: &Env, agent: &str, session: &str, source: Option
             "package_requests": e.package_requests,
             "packages": packages,
             "forwards": e.forwards,
-            "secrets": e.secrets.iter().map(|(name, about)| json!({"name": name, "about": about})).collect::<Vec<_>>(),
+            "secrets": e.secrets.iter()
+                .map(|(name, about)| paused(e.secrets_paused.contains(name), json!({"name": name, "about": about})))
+                .collect::<Vec<_>>(),
             "secret_files": e.secret_files.iter()
-                .map(|(name, f)| json!({"path": format!("{}/{name}", super::env_secret_files::MOUNT), "about": f.about}))
+                .map(|(name, f)| {
+                    let path = format!("{}/{name}", super::env_secret_files::MOUNT);
+                    paused(f.paused, json!({"path": path, "about": f.about}))
+                })
                 .collect::<Vec<_>>(),
             // 只列這個 Agent 可以用的
             "mcp_servers": entry.mcp,
@@ -1071,6 +1084,11 @@ mod tests {
                 ..Default::default()
             };
             own.secret_files.insert("app.env".into(), file("for the API"));
+            // 暫停的標出來：agent 拿不到時知道原因
+            own.secrets.insert("OLD_TOKEN".into(), String::new());
+            own.secrets_paused.insert("OLD_TOKEN".into());
+            own.secret_files.insert("old.env".into(), file(""));
+            own.secret_files.get_mut("old.env").unwrap().paused = true;
             for name in ["sentry", "hidden-one"] {
                 let server = uran_web_proto::mcp_servers::McpServer {
                     url: "https://mcp.example.com/".into(),
@@ -1098,11 +1116,11 @@ mod tests {
         assert_eq!(i["environment"]["name"], DEFAULT_ENV);
         assert_eq!(
             i["environment"]["secrets"],
-            json!([{"name": "SENTRY_TOKEN", "about": "read-only"}])
+            json!([{"name": "OLD_TOKEN", "about": "", "paused": true}, {"name": "SENTRY_TOKEN", "about": "read-only"}])
         );
         assert_eq!(
             i["environment"]["secret_files"],
-            json!([{"path": "/secrets/app.env", "about": "for the API"}])
+            json!([{"path": "/secrets/app.env", "about": "for the API"}, {"path": "/secrets/old.env", "about": "", "paused": true}])
         );
         assert_eq!(i["environment"]["mcp_servers"], json!(["sentry"]));
         assert_eq!(i["settings"], json!({"agent.memory": "6g"}));

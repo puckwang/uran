@@ -56,6 +56,36 @@ fn uran(args: &[&str]) -> Output {
     run(&e, &e.home.clone(), args, None)
 }
 
+/// umask 002 (Debian 等的預設) 的電腦也能用：資料夾建成 group 不可寫；舊版建的，錯誤裡的指令一次修好
+#[test]
+fn claude_dirs_do_not_depend_on_umask() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    let list = || {
+        let out = Command::new("/bin/sh")
+            .args(["-c", "umask 002; exec \"$0\" claude list", env!("CARGO_BIN_EXE_uran")])
+            .env("HOME", &e.home)
+            .env_remove("URAN_HOME")
+            .output()
+            .unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    assert_eq!(list(), (true, String::new()));
+    let dir = e.uran.join("claude");
+    for sub in ["skills", "rules"] {
+        let sub = dir.join(sub);
+        let mode = std::fs::metadata(&sub).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755);
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o775)).unwrap();
+    }
+    let (ok, err) = list();
+    assert!(!ok);
+    let fix = err.split_once("run: ").unwrap().1.trim();
+    assert_eq!(fix, format!("chmod -R go-w '{}'", dir.display()));
+    assert!(Command::new("/bin/sh").args(["-c", fix]).status().unwrap().success());
+    assert_eq!(list(), (true, String::new()));
+}
+
 /// 以 root 執行測試時 (例如容器內)，agent 會在準備階段拒絕
 fn is_root() -> bool {
     Command::new("id")

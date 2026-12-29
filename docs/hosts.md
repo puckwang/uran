@@ -4,17 +4,26 @@
 
 ## 設定
 
-兩邊都要有 uran，版本相同。那一台要開 SSH，有 Linux 或 macOS 的帳號。以下以名稱 `vm` 為例：
+兩邊都要有 uran，版本相同。**本機**是你平常操作的電腦，**遠端**是要連過去的電腦，要開 SSH，有 Linux 或 macOS 的帳號。以下以名稱 `vm` 為例，`user` 換成遠端的帳號：
 
-1. 本機執行 `uran host add vm puck@192.168.1.20`，印出那一台的 host key 指紋
-2. 在那一台以 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 核對，再加上 `--fingerprint SHA256:…` 執行一次
-3. 本機印出 `uran host allow '…' --follow`，貼到那一台執行。那一台的設定會換成本機的，見[設定跟著](#設定跟著)；要保留它自己的設定時，拿掉 `--follow`
-4. 那一台印出一行指令，執行後會加進 `~/.ssh/authorized_keys`。uran 不會自己改這個檔案
-5. 本機以 `uran host list` 確認已連線
+| 步驟 | 在哪台執行 | 指令 | 結果 |
+|---|---|---|---|
+| 1 | 本機 | `uran host add vm user@192.168.1.20` | 印出遠端 host key 的指紋，以 `not added yet` 結束 |
+| 2 | 遠端 | `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` | 指紋與步驟 1 相同 |
+| 3 | 本機 | 步驟 1 印出的指令，多了 `--fingerprint SHA256:…` | 印出 `uran host allow '…' --follow` |
+| 4 | **遠端** | 步驟 3 印出的 `uran host allow '…' --follow` | 印出 `mkdir … authorized_keys` 一行 |
+| 5 | **遠端** | 步驟 4 印出的整行 | 加進 `~/.ssh/authorized_keys`。uran 不會自己改這個檔案 |
+| 6 | 本機 | `uran host list` | 顯示 `connected` |
 
+- 步驟 4 會把遠端的設定換成本機的，見[設定跟著](#設定跟著)。要保留遠端自己的設定時，拿掉 `--follow`
 - 連線狀態另見「系統 → 其他主機」。加入、移除與下列設定只在終端機做
 - 不讀本機的 `~/.ssh/config`：不能用裡面的別名、`ProxyJump` 與 key
-- 停止使用：本機 `uran host remove vm`；那一台 `uran host allow --stop`，再刪掉 `authorized_keys` 中結尾為 `uran-host` 的行
+- 步驟 4 的 key 是這台自己的時會拒絕，並說明要到哪台執行
+- 停止使用：本機 `uran host remove vm`；遠端 `uran host allow --stop`，再刪掉 `authorized_keys` 中結尾為 `uran-host` 的行
+
+### 連不上時
+
+- **`ops: command not found`**：遠端的 `authorized_keys` 有一行 uran 的 key 沒帶 `command=`。刪掉那行，重做步驟 4、5
 
 ## 能做的事
 
@@ -43,10 +52,11 @@
 |---|---|
 | `settings.toml` 的其他設定、功能的開關、網域與套件清單、權限規則、工作模式 | 跟著 |
 | Agent、Environment、MCP Server、環境元件、`~/.uran/claude/` 與各層 `CLAUDE.md`、`settings.json` | 跟著。改名也照著改，對話與檔案不受影響 |
-| 每台不同的：`engine`、`workspace`、`auto_restart`、`updates.check`、`agent.memory`、`agent.cpus`、`agent.prevent_sleep`、`db.forward`、`gitlab.enabled`、`gitlab.url`、`github.enabled`、`github.app_id`、`web.dev_port`、WebUI 的登入與位址 | 留在各台 |
+| 每台不同的：`engine`、`workspace`、`auto_restart`、`updates.check`、`agent.memory`、`agent.cpus`、`agent.prevent_sleep`、`db.forward`、`gitlab.enabled`、`gitlab.url`、`github.enabled`、`github.app_id`、`web.dev_port`、WebUI 的登入與位址、`web.new_chat_agent` | 留在各台 |
 | `hosts`、`host_access`、`ssh`、Secret、機密檔案的內容、金鑰、Claude 與 MCP Server 的登入 | 留在各台，不會送出 |
 | 對話、大廳的話題、任務、排程、流程、Agent 的檢討 | 不是設定，留在各台 |
 
+- **`settings.json` 的 `env` 原樣送到遠端**，寫在裡面的 token 也會。token 改放 [Secret](cli/agents.md#uran-env-secret)，各台自己設定
 - 遠端已有 GitLab 的 token，而且 `gitlab.url` 與本機不同時，整段 `gitlab` 留在遠端，在遠端改
 - 本機移除 registry，或更換它的網址、CA 時，刪除遠端存的憑證，需要在遠端重新設定
 - **第一次跟著時**：遠端原本的設定與 Claude 檔案換成本機的，備份在 `state/follow/before/`，不再跟著時也留著；再次跟著時，舊的備份改名為 `before-1/`、`before-2/`。只在遠端的 Agent 與 Environment 留著；`uran start` 自動建立、沒有改過也沒有對話的 Agent 除外
@@ -59,7 +69,7 @@
 
 - **合在一起**：總覽、任務、待辦、對話清單。其他主機的項目標上主機名稱，上方可以只看一台 (窄螢幕為下拉)
 - **各台分開**：大廳、Agent、Environment、流程、排程、GitLab、稽核、用量、設定、系統。上方選主機。其他主機的設定頁只能看，[跟著這一台](#設定跟著)的可以改每台不同的設定；Secret 與 SSH 登入一律只能看。這台自己跟著別台時，設定頁也只能看
-- 新增對話、任務時選主機
+- 新增對話、任務時選主機。[`web.new_chat_agent`](configuration.md#web) 設成其他主機的 Agent 時，新增對話直接開在那一台
 - 左側選單列出這台或任一台主機開著的功能，例如只有 `vm` 啟用 GitLab 時，GitLab 連到 `vm` 的
 - 連不上時顯示最後收到的內容，頂端的橫幅寫是哪一台與資料的時間，其他台照常
 

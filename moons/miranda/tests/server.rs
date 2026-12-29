@@ -656,6 +656,43 @@ async fn inbox_requests_carry_the_real_source() {
     assert_eq!(http_to(port, "/hook/inbox", "POST", &id, b"{}").await.0, 503);
 }
 
+/// 比對暫停中的 secret：入口檢查同 /hook，來源取自連線；段數、大小與欄位不對時不送到 core
+#[tokio::test]
+async fn mask_requests_are_strict_and_carry_the_real_source() {
+    let port = start(true).await;
+    let id = [JSON, ("X-Uran-Agent", "masker"), ("X-Uran-Source", "10.231.0.11")];
+    let (status, out) = http_to(port, "/hook/mask", "POST", &id, br#"{"texts":["a b"]}"#).await;
+    assert_eq!(status, 200, "{out}");
+    assert!(serde_json::from_str::<Value>(&out).unwrap().get("spans").is_some());
+    let many = json!({"texts": vec!["x"; 1001]}).to_string();
+    for body in [
+        "",
+        "[]",
+        "{}",
+        r#"{"texts":[]}"#,
+        r#"{"texts":[1]}"#,
+        r#"{"texts":["x"],"environment":"web"}"#,
+        &many,
+    ] {
+        let status = http_to(port, "/hook/mask", "POST", &id, body.as_bytes()).await.0;
+        assert_eq!(status, 400, "{}", &body[..body.len().min(60)]);
+    }
+    let seen = SEEN.lock().unwrap().clone();
+    let mine: Vec<_> = seen.iter().filter(|(a, _, _)| a == "masker").collect();
+    assert_eq!(mine.len(), 1);
+    assert_eq!(
+        (mine[0].1.as_str(), mine[0].2.as_str()),
+        ("mask_paused", Some("127.0.0.1"))
+    );
+    let ok = br#"{"texts":["a"]}"#;
+    assert_eq!(http_to(port, "/hook/mask", "POST", &[JSON], ok).await.0, 400);
+    let origin = [JSON, id[1], ("Origin", "http://x")];
+    assert_eq!(http_to(port, "/hook/mask", "POST", &origin, ok).await.0, 403);
+    assert_eq!(http_to(port, "/hook/mask", "GET", &id, b"").await.0, 405);
+    let port = start(false).await;
+    assert_eq!(http_to(port, "/hook/mask", "POST", &id, ok).await.0, 503);
+}
+
 /// 合併前的名稱 (core 的 op) 不能直接呼叫；合併的 tool 帶 core 的 op 名稱當選擇也不行
 #[tokio::test]
 async fn merged_tool_ops_are_not_callable_by_name() {

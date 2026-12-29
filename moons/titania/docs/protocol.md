@@ -77,6 +77,7 @@
     - `needs_confirm` 列出這些欄位
 - `POST /api/environments/secrets/set` `{environment, name, about, value, create}`：`{}`；body 上限 12 KiB (`EnvSecretSet`)。名稱不合規時 400 的 `field` 為 `name`；錯誤不含輸入的內容
 - `POST /api/environments/secrets/unset` `{environment, name}`：`{}` (`EnvSecretUnset`)
+- `POST /api/environments/secrets/pause`、`/api/environments/secret-files/pause` `{environment, names, paused}`：`{}`；1 到 32 個 (機密檔案 16 個)、不重複，整批改或都不改
 - `POST /api/environments/secret-files/set` `{environment, name, about, data, mask, plain, create}`：`{}`；body 上限 192 KiB (`SecretFileSet`)。名稱不合規時 400 的 `field` 為 `name`；錯誤不含輸入的內容
 - `POST /api/environments/secret-files/unset` `{environment, name}`：`{}` (`SecretFileUnset`)
 - `POST /api/environments/secret-files/inspect` `{environment, name, data}` (`name` 為 `null` 表示新增；`data` 為 `null` 時看既有檔案目前的內容)：`{keys: [{key, default, masked, short}], always, binary, ssh_key, connector}` (`FileKeys`)；body 上限同 `set`
@@ -85,6 +86,7 @@
 - `POST /api/environments/ssh/scan` `{host}`：`{host_key, fingerprint, gitlab}`；`host` 為小寫的 `host:port` (`SshScan`)
 - `POST /api/environments/ssh/add` `{name, environment, user, host, host_key}`：`{key, start}`；`key` 同 `EnvironmentView` 的 `ssh` (`SshAdd`)
 - `POST /api/environments/ssh/remove` `{name}`：`{}` (`SshRemove`)
+- `POST /api/environments/ssh/pause` `{names, paused}`：`{start}`；1 到 32 個、不重複，整批改或都不改
 - `GET /api/forwards`：`[{environment, port, container_port, until_ms, permanent, active, db}]`
     - `port` 為主機 port，`container_port` 為容器內的 port
 - `POST /api/forwards/start` `{environment, port, minutes, permanent, host_port?}`：`{}`；`host_port` 為 1024 到 65535，省略時同 `port` (`ForwardStart`)
@@ -113,7 +115,8 @@
 - `GET /api/audit?source=&days=&q=&page=&size=`：`{entries: AuditEntry[] (最多 size 筆), total}`
 - `GET /api/settings/network`、`/packages`、`/secrets`：`NetworkEntry[]`、`PackageEntry[]`、`SecretView[]`
     - `NetworkEntry`：`{domain, include_subdomains, paused}`
-- `POST /api/settings/network/pause` `{domain, paused}`：`{}`；`paused: false` 為恢復 (放寬)
+- `POST /api/settings/network/pause` `{domains, paused}`：`{still: [{domain, covered_by}]}`；1 到 500 個、不重複，整批改或都不改；`paused: false` 為恢復 (放寬)
+- `POST /api/settings/packages/pause` `{packages: [{ecosystem, name}], paused}`：`{}`；規則同上
 - `GET /api/settings/config`：`{entries: [{key, value, writable, pending, proposed}]}` (`proposed`：提案的原始值，遮蔽秘密；沒有提案或恢復預設時為 `null`)
     - `value` 為 boolean、number、string、string[]，未設定時為 `null`
     - `writable` 為 false 時唯讀
@@ -188,8 +191,8 @@
 - `GET /api/chats/image?id=&seq=&n=&part=`：`{mime, data, parts}`：圖片的一段 (512 KiB，各自以標準 base64 編碼)；`mime` 為 `image/png`、`image/jpeg`、`image/webp`、`image/gif`，已清除時 `parts` 為 0
 - `GET /api/chats/threads?id=`：`{threads: ChatView[], truncated}`：主對話的所有 Thread (含已封存的)，最近有活動的在前
 - `GET /api/chats/diff?id=&repo=：`{repos, diff, truncated, running}`：Agent 登記的 repo、`git diff` (遮蔽秘密，最多 2 MiB；超過時只留前面的完整行，`truncated` 為 `true`)、Environment 的容器是否在執行 (沒在執行時 `diff` 為空字串，不讀取)
-- **`POST /api/chats/start` `{agent, text}` 或 `{agent, task_id, chat_id?}`**：`{id}`
-- `POST /api/chats/send` `{id, text}` (回合進行中或等配額重置時排入，回合結束或續跑時合併送出)、`/resume_now` `{id}` (等配額重置的對話現在續跑)、`/resume_cancel` `{id}` (取消續跑)、`/unqueue` `{id, queue_id}` (取消排入)、`/stop` `{id}`、`/close` `{id}` (封存)、`/reopen` `{id}` (取消封存)、`/permit` `{id, request_id, allow, grant?}` (`grant`：`hour`、`chat`、`always`，只限 `permit.grantable` 有值的詢問)：`{}`
+- **`POST /api/chats/start` `{agent, text, request?}` 或 `{agent, task_id, chat_id?}`**：`{id}`
+- `POST /api/chats/send` `{id, text, request?}` (`request` 為 UUID，同一個只執行一次；回合進行中或等配額重置時排入，回合結束或續跑時合併送出)、`/resume_now` `{id}` (等配額重置的對話現在續跑)、`/resume_cancel` `{id}` (取消續跑)、`/unqueue` `{id, queue_id}` (取消排入)、`/stop` `{id}`、`/close` `{id}` (封存)、`/reopen` `{id}` (取消封存)、`/permit` `{id, request_id, allow, grant?}` (`grant`：`hour`、`chat`、`always`，只限 `permit.grantable` 有值的詢問)：`{}`
 - `GET /api/settings/upstreams`：`UpstreamView[]`：`{ecosystem, position, name, url, auth, secret, credential_set, ca, allow_http, public_redirect, default}`；不含憑證與 CA 的內容
     - 沒有設定時只有 `default: true` 的公有 registry
 - `POST /api/settings/upstreams` `{ecosystem, name, url, auth, credential?, ca?, allow_http?, public_redirect?}`：`{}`，不回傳憑證

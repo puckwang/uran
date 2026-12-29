@@ -1,8 +1,9 @@
 // 環境頁的「機密檔案」：Agent 在唯讀的 /secrets/<檔名> 讀。新增、更換、選擇要遮蔽的值、移除；內容存入後不能讀出。
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ApiError } from "../api/client";
 import type { EnvironmentView, FileKeys, SecretFileView } from "../api/types";
+import { PauseBtn, PauseCmds, PauseState, usePausing, type PauseText } from "../components/Pausing";
 import { Btn, Confirm, Dialog, Field, InfoTip, InlineError, MessageBar, RiskNote, Txt } from "../components/ui";
 import { base64 } from "../lib/base64";
 import { checkFile, choices, isMasked, sizeError, suggestName, type Choice } from "../lib/envSecretFiles";
@@ -10,10 +11,17 @@ import { ABOUT_MAX } from "../lib/envSecrets";
 import { KeysThere, useConfigurable, useHostApi, useReadOnly, useWhere } from "../lib/hosts";
 import { clean } from "../lib/text";
 import { useSecret } from "../lib/unsaved";
+import { useSelection } from "../lib/useSelection";
 import { formatBytes } from "../lib/usage";
 import { useAction, useBusy, useLeft } from "../lib/useApi";
 
 const HELP = "整份檔案給 Agent 的程式讀，例如 .env、憑證、私鑰。Agent 在 /secrets/<檔名> 讀，不能修改。立即生效。\n最大 64 KiB。uran 會把結果中的值換成名稱，但擋不住刻意外流。";
+const item = (f: SecretFileView) => ({ label: `/secrets/${clean(f.name)}`, name: f.name, paused: f.paused === true });
+const PAUSE: PauseText = {
+  unit: "機密檔案",
+  resume: [["之後", "Agent 立即又讀得到"]],
+  pause: () => ({ facts: [["之後", "Agent 立即讀不到，執行中的也一樣"]], notes: ["已讀過它的程式仍保有內容。要完全停用，請到發行的網站撤銷。"] }),
+};
 const MASK_HELP = "勾選的值出現在 Agent 看到的結果時換成名稱，也不能 push 或寫進留言。\n一般的值 (例如 production) 不要勾，否則其他地方的同一個字也會換掉。";
 
 interface Picked {
@@ -199,6 +207,21 @@ export function EnvSecretFiles({ env, onReload }: { env: EnvironmentView; onRelo
   const own = useConfigurable() === "own";
   const where = useWhere();
   const listed = own && !locked ? `有哪些檔案 ${where}` : undefined;
+  const sel = useSelection(useMemo(() => env.secret_files.map((x) => x.name), [env.secret_files]));
+  const picked = env.secret_files.filter((x) => sel.selected.has(x.name));
+  const pausing = usePausing({
+    text: PAUSE,
+    act,
+    disabled: own,
+    send: async (items: readonly ReturnType<typeof item>[], paused) => {
+      await api("/api/environments/secret-files/pause", { method: "POST", body: { environment: env.name, names: items.map((x) => x.name), paused } });
+      return [];
+    },
+    onDone: (ok) => {
+      if (ok) sel.clear();
+      onReload();
+    },
+  });
   const remove = (f: SecretFileView) =>
     void act.run(() => api("/api/environments/secret-files/unset", { method: "POST", body: { environment: env.name, name: f.name } }), `已移除 ${clean(f.name)}`).then(onReload);
   return (
@@ -207,9 +230,12 @@ export function EnvSecretFiles({ env, onReload }: { env: EnvironmentView; onRelo
         <h2 className="ag-h">
           機密檔案 <InfoTip id="env-files-help" text={HELP} label="機密檔案的說明" /> <KeysThere />
         </h2>
-        <Btn onClick={() => setEditing("new")} disabled={act.busy || locked || own} title={listed}>
-          新增檔案
-        </Btn>
+        <div className="env-ssh-b">
+          {picked.length > 0 && <PauseCmds buttons pausing={pausing} picked={picked.map(item)} />}
+          <Btn onClick={() => setEditing("new")} disabled={act.busy || locked || own} title={listed}>
+            新增檔案
+          </Btn>
+        </div>
       </div>
       {env.secret_files.length === 0 ? (
         <p className="env-note">沒有檔案</p>
@@ -218,9 +244,13 @@ export function EnvSecretFiles({ env, onReload }: { env: EnvironmentView; onRelo
           <table className="grid t-cards" aria-label="機密檔案">
             <thead>
               <tr>
+                <th className="cb">
+                  <input type="checkbox" aria-label="全選" checked={sel.all} disabled={act.busy || locked || own} onChange={sel.toggleAll} />
+                </th>
                 <th>路徑</th>
                 <th>大小</th>
                 <th>說明</th>
+                <th>狀態</th>
                 <th>
                   <span className="sr-only">操作</span>
                 </th>
@@ -228,7 +258,10 @@ export function EnvSecretFiles({ env, onReload }: { env: EnvironmentView; onRelo
             </thead>
             <tbody>
               {env.secret_files.map((f) => (
-                <tr key={f.name}>
+                <tr key={f.name} className={sel.selected.has(f.name) ? "picked" : undefined}>
+                  <td className="cb">
+                    <input type="checkbox" aria-label={`選取 ${clean(f.name)}`} disabled={act.busy || locked || own} checked={sel.selected.has(f.name)} onChange={() => sel.toggle(f.name)} />
+                  </td>
                   <td data-label="路徑">
                     <Txt className="mono" value={`/secrets/${f.name}`} />
                   </td>
@@ -236,7 +269,11 @@ export function EnvSecretFiles({ env, onReload }: { env: EnvironmentView; onRelo
                   <td className="ssh-fp t-full" data-label="說明">
                     {f.ready ? <Txt value={f.about} /> : <span className="c-warn">{own ? "還沒有內容，Agent 讀不到" : "讀不到檔案，這個環境的 Agent 無法開始：請重新選擇或移除"}</span>}
                   </td>
+                  <td data-label="狀態">
+                    <PauseState paused={f.paused === true} on="使用中" />
+                  </td>
                   <td className="ssh-act t-full">
+                    <PauseBtn pausing={pausing} item={item(f)} />
                     <Btn className="sm" aria-label={`修改 ${clean(f.name)}`} disabled={act.busy || locked} onClick={() => setEditing(f)}>
                       修改
                     </Btn>
@@ -250,6 +287,7 @@ export function EnvSecretFiles({ env, onReload }: { env: EnvironmentView; onRelo
           </table>
         </div>
       )}
+      {pausing.dialog}
       <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       {editing && (
         <FileDialog

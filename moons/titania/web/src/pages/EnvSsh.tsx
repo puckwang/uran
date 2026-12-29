@@ -2,17 +2,26 @@
 // 私鑰只在修改時由使用者貼上才經過瀏覽器，存入後不能讀出。
 
 import { KeysThere, useReadOnly, useHostApi } from "../lib/hosts";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ApiError } from "../api/client";
 import type { EnvironmentView, SshAdded, SshEdited, SshKeyView, SshProblem, SshScanned } from "../api/types";
+import { PauseBtn, PauseCmds, PauseState, usePausing, type PauseText } from "../components/Pausing";
 import { Btn, Confirm, CopyButton, Dialog, Field, InfoTip, InlineError, MessageBar, RiskNote, Txt } from "../components/ui";
 import { NAME_MAX, NAME_RULE } from "../lib/fields";
 import { checkPrivateKey, checkSshForm, EMPTY_SSH, splitSshHost, sshFormOf, type SshForm } from "../lib/ssh";
 import { clean } from "../lib/text";
 import { useSecret } from "../lib/unsaved";
+import { useSelection } from "../lib/useSelection";
 import { useAction, useBusy, useLeft } from "../lib/useApi";
 
 const HELP = "uran 為每台主機產生一把 key，Agent 用它登入，但讀不到私鑰。\n要用自己的 key，加入後按「修改」貼上。\n讓一把 key 登入多台主機，用終端機的 uran ssh add。";
+const item = (k: SshKeyView) => ({ label: clean(k.name), name: k.name, paused: k.paused === true });
+const CUT: [string, string] = ["連線", "所有 Agent 的網路會中斷幾秒"];
+const PAUSE: PauseText = {
+  unit: "SSH 登入",
+  resume: [["之後", "Agent 可以再用它登入"], CUT],
+  pause: () => ({ facts: [["之後", "Agent 不能再用它登入，已登入的會斷線"], CUT] }),
+};
 
 /** 要加進主機 authorized_keys 的一行 */
 function PublicKey({ line }: { line: string }) {
@@ -462,6 +471,20 @@ export function EnvSsh({ env, firstKey, onReload }: { env: EnvironmentView; firs
   const [showing, setShowing] = useState<SshKeyView | null>(null);
   const act = useAction();
   const locked = useReadOnly();
+  const sel = useSelection(useMemo(() => env.ssh.map((x) => x.name), [env.ssh]));
+  const picked = env.ssh.filter((x) => sel.selected.has(x.name));
+  const pausing = usePausing({
+    text: PAUSE,
+    act,
+    send: async (items: readonly ReturnType<typeof item>[], paused) => {
+      const { start } = await api<{ start: boolean }>("/api/environments/ssh/pause", { method: "POST", body: { names: items.map((x) => x.name), paused } });
+      return start ? ["在終端機執行 uran start 後才能登入"] : [];
+    },
+    onDone: (ok) => {
+      if (ok) sel.clear();
+      onReload();
+    },
+  });
   const remove = (k: SshKeyView) =>
     void act
       .run(() => api("/api/environments/ssh/remove", { method: "POST", body: { name: k.name } }), `已移除 ${clean(k.name)}`)
@@ -472,9 +495,12 @@ export function EnvSsh({ env, firstKey, onReload }: { env: EnvironmentView; firs
         <h2 className="ag-h">
           SSH 登入 <InfoTip id="env-ssh-help" text={HELP} label="SSH 登入的說明" /> <KeysThere />
         </h2>
-        <Btn onClick={() => setAdding(true)} disabled={act.busy || locked}>
-          加入主機
-        </Btn>
+        <div className="env-ssh-b">
+          {picked.length > 0 && <PauseCmds buttons pausing={pausing} picked={picked.map(item)} />}
+          <Btn onClick={() => setAdding(true)} disabled={act.busy || locked}>
+            加入主機
+          </Btn>
+        </div>
       </div>
       {env.ssh.length === 0 ? (
         <p className="env-note">沒有主機</p>
@@ -483,9 +509,13 @@ export function EnvSsh({ env, firstKey, onReload }: { env: EnvironmentView; firs
           <table className="grid t-cards" aria-label="SSH 登入">
             <thead>
               <tr>
+                <th className="cb">
+                  <input type="checkbox" aria-label="全選" checked={sel.all} disabled={act.busy || locked} onChange={sel.toggleAll} />
+                </th>
                 <th>名稱</th>
                 <th>能登入</th>
                 <th>公鑰指紋</th>
+                <th>狀態</th>
                 <th>
                   <span className="sr-only">操作</span>
                 </th>
@@ -493,7 +523,10 @@ export function EnvSsh({ env, firstKey, onReload }: { env: EnvironmentView; firs
             </thead>
             <tbody>
               {env.ssh.map((k) => (
-                <tr key={k.name}>
+                <tr key={k.name} className={sel.selected.has(k.name) ? "picked" : undefined}>
+                  <td className="cb">
+                    <input type="checkbox" aria-label={`選取 ${clean(k.name)}`} disabled={act.busy || locked} checked={sel.selected.has(k.name)} onChange={() => sel.toggle(k.name)} />
+                  </td>
                   <td data-label="名稱">
                     <Txt className="mono" value={k.name} />
                   </td>
@@ -501,7 +534,11 @@ export function EnvSsh({ env, firstKey, onReload }: { env: EnvironmentView; firs
                     <Txt className="mono" value={k.destinations.join("、")} />
                   </td>
                   <td className="ssh-fp t-full" data-label="公鑰指紋">{k.fingerprint ? <Txt className="mono" value={k.fingerprint} /> : <span className="c-warn">私鑰讀不到，請按「修改」換一把 key</span>}</td>
+                  <td data-label="狀態">
+                    <PauseState paused={k.paused === true} on="使用中" />
+                  </td>
                   <td className="ssh-act t-full">
+                    <PauseBtn pausing={pausing} item={item(k)} />
                     {k.authorized_key && (
                       <Btn className="sm" aria-label={`${clean(k.name)} 的公鑰`} onClick={() => setShowing(k)}>
                         公鑰
@@ -520,6 +557,7 @@ export function EnvSsh({ env, firstKey, onReload }: { env: EnvironmentView; firs
           </table>
         </div>
       )}
+      {pausing.dialog}
       <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       {adding && <AddDialog env={env} firstKey={firstKey} onClose={() => setAdding(false)} onAdded={onReload} />}
       {editing && (

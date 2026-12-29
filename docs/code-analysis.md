@@ -27,6 +27,10 @@ agent 容器內有兩種分析工具：LSP 讓 agent 查定義、引用與呼叫
 
 - 每種語言是一個 Claude Code plugin，放在 image 內，由 core 在開 session 時帶入。agent 改不到 plugin，也加不了其他語言。
 - `csharp` 要在 .NET 10 以上執行：Environment 沒有 `dotnet@10.0` 之類的[環境元件](architecture.md#環境元件)時不能用。
+- `csharp` 只載入所查 `.cs` 檔的 solution：從檔案的資料夾往上找到工作目錄，用列出該專案的 `.slnx`、`.sln` 中專案最多的；都沒有時只載入該專案
+    - 查詢等載入完成才回答，最多等 45 秒；之後先以已載入的部分回答，結果可能不完整
+    - 工作目錄有多個 repo 或 solution 時，查到哪個才載入哪個；載入過的留著，切換回去不用再等，但都佔記憶體
+    - solution 改過時，下次查詢再載入一次
 - 設定了語言、image 卻還沒重建時，那個語言的 LSP tool 回報找不到 server，其他功能照常。
 
 ### 安全
@@ -34,6 +38,7 @@ agent 容器內有兩種分析工具：LSP 讓 agent 查定義、引用與呼叫
 - **TypeScript**：不載入 tsconfig 指定的 plugin，不使用 repo 內的 `node_modules/typescript`
 - **Python**：pyright 不執行 repo 內的 Python 直譯器或 venv
 - **C#**：MSBuild 會執行 repo 的 `.csproj`、`Directory.Build.*` 內的 target，等於執行 repo 的程式
+    - 只有查過的 `.cs` 檔所屬的 solution 或專案會執行，工作目錄裡的其他 repo 不會
     - 加入 `csharp` 算放寬，見[已知風險](security.md#已知風險)
     - 關閉遙測，不用跨 session 共用的 daemon 模式，不載入額外的 extension
 - **網路**：language server 在 image 建置時裝好，執行期不下載任何東西

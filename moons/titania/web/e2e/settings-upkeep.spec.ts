@@ -273,19 +273,79 @@ test("網路白名單：暫停留在清單上，恢復前確認；Claude Code �
   await login(page);
   await page.goto("/#/settings/network");
   const row = (d: string) => page.locator("table.grid tbody tr").filter({ hasText: d });
-  await expect(row("api.anthropic.com").getByRole("button", { name: "暫停" })).toHaveCount(0);
+  await expect(row("api.anthropic.com").getByRole("button", { name: /^暫停/ })).toHaveCount(0);
   const crates = row(".static.crates.io");
-  await crates.getByRole("button", { name: "暫停" }).click();
+  await crates.getByRole("button", { name: "暫停 .static.crates.io" }).click();
   await expect(crates).toContainText("已暫停");
-  await crates.getByRole("button", { name: "恢復" }).click();
+  await crates.getByRole("button", { name: "恢復 .static.crates.io" }).click();
   const dialog = page.getByRole("dialog", { name: "恢復網域" });
   await expect(dialog).toContainText("恢復 .static.crates.io？");
   await dialog.getByRole("button", { name: "取消" }).click();
   await expect(crates).toContainText("已暫停");
-  await crates.getByRole("button", { name: "恢復" }).click();
+  await crates.getByRole("button", { name: "恢復 .static.crates.io" }).click();
   await page.getByRole("dialog", { name: "恢復網域" }).getByRole("button", { name: "恢復" }).click();
   await expect(crates).toContainText("允許");
-  await expect(crates.getByRole("button", { name: "暫停" })).toBeVisible();
+  await expect(crates.getByRole("button", { name: "暫停 .static.crates.io" })).toBeVisible();
+  await done();
+});
+
+test("網路與套件白名單：勾選後一起暫停、恢復，一次送出", async ({ page, request }) => {
+  const done = await guard(page);
+  await login(page);
+  const sent = async () => (await (await request.get("/__e2e/pauses")).json()) as unknown[];
+  const post = (path: string, body: unknown) => page.evaluate(([p, b]) => fetch(p as string, { method: "POST", headers: { "Content-Type": "application/json", "X-Uran-CSRF": localStorage.getItem("uran.csrf")! }, body: JSON.stringify(b) }).then((r) => r.status), [path, body] as const);
+  for (const domain of ["a.batch.example", "b.batch.example", "10.9.8.7:5432"]) expect(await post("/api/settings/network", { domain, include_subdomains: false })).toBe(200);
+  for (const name of ["batch-a", "batch-b"]) expect(await post("/api/settings/packages", { ecosystem: "npm", name })).toBe(200);
+
+  await page.goto("/#/settings/network");
+  const bar = page.getByRole("toolbar", { name: "操作" });
+  const [pause, resume] = [bar.getByRole("button", { name: "暫停" }), bar.getByRole("button", { name: "恢復" })];
+  const row = (t: string) => page.locator("table.grid tbody tr").filter({ hasText: t });
+  const pick = (t: string) => page.getByRole("checkbox", { name: `選取 ${t}`, exact: true }).check();
+  await expect(pause).toBeDisabled();
+  let before = (await sent()).length;
+  await pick("a.batch.example");
+  await pick("b.batch.example");
+  await expect(resume).toBeDisabled();
+  await pause.click();
+  await expect(page.locator("#toasts")).toContainText("已暫停 2 個網域");
+  await expect(row("a.batch.example")).toContainText("已暫停");
+  expect((await sent()).slice(before)).toEqual([{ domains: ["a.batch.example", "b.batch.example"], paused: true }]);
+
+  // 混著選：恢復只處理暫停的，先列出來確認；暫停只處理其他的，會切斷連線時先說明
+  await pick("a.batch.example");
+  await pick("b.batch.example");
+  await pick("10.9.8.7:5432");
+  await resume.click();
+  const back = page.getByRole("dialog", { name: "恢復網域" });
+  await expect(back).toContainText("恢復 2 個網域？");
+  await expect(back.getByRole("listitem")).toHaveText(["a.batch.example", "b.batch.example"]);
+  await back.getByRole("button", { name: "取消" }).click();
+  await pause.click();
+  const cut = page.getByRole("dialog", { name: "暫停網域" });
+  await expect(cut).toContainText("暫停 10.9.8.7:5432？");
+  await expect(cut).toContainText("立即切斷既有連線");
+  await cut.getByRole("button", { name: "取消" }).click();
+  await resume.click();
+  await back.getByRole("button", { name: "恢復" }).click();
+  await expect(row("a.batch.example")).toContainText("允許");
+
+  await page.goto("/#/settings/packages");
+  before = (await sent()).length;
+  await page.getByPlaceholder("篩選名稱").fill("batch-");
+  await pick("batch-a");
+  await pick("batch-b");
+  await pause.click();
+  await expect(page.locator("#toasts")).toContainText("已暫停 2 個套件");
+  await expect(row("batch-a")).toContainText("已暫停");
+  // 單筆恢復也要確認
+  await page.getByRole("button", { name: "恢復 npm batch-a" }).click();
+  await page.getByRole("dialog", { name: "恢復套件" }).getByRole("button", { name: "恢復" }).click();
+  await expect(row("batch-a")).toContainText("允許");
+  expect((await sent()).slice(before)).toEqual([
+    { packages: ["batch-a", "batch-b"].map((name) => ({ ecosystem: "npm", name })), paused: true },
+    { packages: [{ ecosystem: "npm", name: "batch-a" }], paused: false },
+  ]);
   await done();
 });
 

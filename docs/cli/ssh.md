@@ -10,6 +10,8 @@ uran start                                                       # 第一把 key
 uran ssh list                                                    # 名稱、Environment、目的地、fingerprint、要加進主機的公鑰
 uran ssh set prod --to deploy@192.168.1.35 --known-hosts ./known --yes   # 換主機，key 不變
 uran ssh set prod --name web                                     # 改名
+uran ssh pause web                                               # 暫停：留著設定與私鑰，但不能登入
+uran ssh resume web --yes
 uran ssh remove web
 ```
 
@@ -40,6 +42,12 @@ restrict,pty ssh-ed25519 AAAA… uran-prod
     - 換 key 後舊的立刻失效，把印出的公鑰加到主機後 agent 才能登入
     - 只改名稱時不中斷連線
     - 所屬的 Environment 不能改：移除後再 `add`
+- `pause`、`resume`：暫停、恢復，一次可以給多個；`resume` 要 `--yes`
+    - 暫停：收回 key，並重建 egress 切斷既有的連線；其他 agent 的連線也會中斷一次。收不回來時不修改
+    - 私鑰、目的地與 host key 都留著，公鑰不變，恢復後不必再改主機
+    - 有一個不行就都不改；只重建 egress 一次
+    - 暫停中仍可 `set`，維持暫停
+    - 其他白名單放行同一個目的地時，連線仍通，但沒有 key 可以登入
 - `remove`：清掉簽章容器記憶體中的 key、刪除秘密，並重建 egress 切斷既有的連線
     - 其他 agent 的連線也會中斷一次
     - `add` 中途被中止而留下的私鑰也以 `remove` 刪除

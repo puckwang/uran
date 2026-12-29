@@ -308,7 +308,10 @@ const HOST_ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^([a-z][a-z0-9-]*): different version: uran (\S+) there, (\S+) here; .*$/, (m) => `${m[1]} 的 uran 是 ${m[2]}，這台是 ${m[3]}：更新到同一版才能連`],
   [/^the connection to ([a-z][a-z0-9-]*) was lost before it answered, so the result is unknown; .*$/, (m) => `${m[1]} 斷線了，操作可能已完成：到那台確認後再試`],
   [/^([a-z][a-z0-9-]*) did not answer in time, so the result is unknown; .*$/, (m) => `${m[1]} 沒有及時回應，操作可能已完成：到那台確認後再試`],
-  [/^([a-z][a-z0-9-]*): cannot connect: (.+)$/s, (m) => `連不上 ${m[1]}：${m[2]}`],
+  [/^uran restarted there during this operation, so its result is unknown; .*$/, () => "uran 剛好重啟，不知道有沒有完成：先確認再試"],
+  [/^this operation is still running there; .*$/, () => "還在處理，請稍後再試"],
+  [/^([a-z][a-z0-9-]*): cannot connect: (.+)$/s, (m) => `連不上 ${m[1]}：${errorText(m[2]!) ?? m[2]}`],
+  [/^that computer has this key in ~\/\.ssh\/authorized_keys without command=; .*$/, () => "那台的 ~/.ssh/authorized_keys 裡，uran 的 key 少了 command=。到那台刪掉那一行，再執行 uran host allow，並照它印出的步驟做"],
   [/^(?!oberon )([a-z][a-z0-9-]*) did not answer in time$/, (m) => `${m[1]} 沒有及時回應，請再試一次`],
   [/^([a-z][a-z0-9-]*) is busy; try again$/, (m) => `${m[1]} 忙碌中，請再試一次`],
   [/^too many requests to ([a-z][a-z0-9-]*); try again in a minute$/, () => "請求太頻繁，請稍後再試"],
@@ -507,13 +510,13 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [new RegExp(`^schedule [0-9]+: agent ${AGENT} does not exist; edit it first$`), (m) => `Agent ${m[1]} 不存在：先修改排程，換一個 Agent`],
   [new RegExp(`^agent ${AGENT} does not exist$`), (m) => `Agent ${m[1]} 不存在`],
   [/^schedule [0-9]+ changed meanwhile; try again$/, () => "排程剛才有變動，請再試一次"],
-  // 網路白名單 (policy.rs)
-  [/^(\S+) is paused; resume it to allow it again \(`uran network resume \S+`\)$/, (m) => `${m[1]} 已暫停：在清單按「恢復」`],
-  [/^(\S+) is still allowed by (\S+); pause \S+ first$/, (m) => `${m[1]} 仍被 ${m[2]} 允許：先暫停 ${m[2]}`],
-  [/^(\S+) is not in the allowlist$/, (m) => `${m[1]} 已不在白名單`],
+  // 網路與套件白名單 (policy.rs)；套件前面有生態系
+  [/^((?:(?:npm|nuget|pypi) )?\S+) is paused; resume it to allow it again \(`uran (?:network|package) resume .+`\)$/, (m) => `${m[1]} 已暫停：在清單按「恢復」`],
+  [/^((?:(?:npm|nuget|pypi) )?\S+) is still allowed by (\S+); pause \S+ first$/, (m) => `${m[1]} 仍被 ${m[2]} 允許：先暫停 ${m[2]}`],
+  [/^((?:(?:npm|nuget|pypi) )?\S+) is not in the allowlist$/, (m) => `${m[1]} 已不在白名單`],
   [/^(\S+) is required by Claude Code and cannot be (removed|paused)$/, (m) => `${m[1]} 是 Claude Code 必要的網域，不能${m[2] === "removed" ? "移除" : "暫停"}`],
-  [/^(\S+) is already paused$/, (m) => `${m[1]} 已經是暫停`],
-  [/^(\S+) is not paused$/, (m) => `${m[1]} 沒有暫停`],
+  [/^((?:(?:npm|nuget|pypi) )?\S+) is already paused$/, (m) => `${m[1]} 已經是暫停`],
+  [/^((?:(?:npm|nuget|pypi) )?\S+) is not paused$/, (m) => `${m[1]} 沒有暫停`],
   // GitHub、GitLab 的設定 (github.rs、config.rs)
   [/^app_id is required when enabled$/, () => "啟用前要先填 App ID"],
   [/^set github\.repos or github\.owners$/, () => "啟用前要先填「Repo」或「擁有者」"],
@@ -539,6 +542,7 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^environment (\S+) is starting; try again$/, (m) => `環境 ${m[1]} 正在啟動，請稍後再試`],
   [/^removed, but the private key file is still there; run `uran ssh remove (\S+)`$/, (m) => `已移除，但私鑰的檔案刪不掉：在終端機執行 uran ssh remove ${m[1]}`],
   [/^removed, but the key may stay usable for up to 30 seconds$/, () => "已移除，但這把 key 最多 30 秒內可能還能使用"],
+  [/^paused, but the key may stay usable for up to 30 seconds$/, () => "已暫停，但這把 key 最多 30 秒內可能還能使用"],
   // 給 Agent 的 secret (env_secrets.rs)
   [/this name is used by the system, uran or the container engine; choose another one/, () => "系統、uran 或容器引擎已使用這個名稱，請換一個"],
   [/^(\S+) already exists in (\S+); replace its value instead$/, (m) => `已有 ${m[1]}：請改用「修改」`],
@@ -557,6 +561,7 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   // MCP Server (env_mcp.rs)
   [/^(\S+) already exists in (\S+); remove it first to change it$/, (m) => `已有 ${m[1]}：要換網址請先移除它`],
   [/^the MCP server (\S+) of (\S+) signs in with (\S+); remove the server first$/, (m) => `MCP Server ${m[1]} 用 ${m[3]} 登入：先移除 ${m[1]}`],
+  [/^the secret (\S+) of (\S+) is paused; resume it first$/, (m) => `${m[1]} 已暫停：先在「Agent 的 Secret」恢復`],
   [/^no MCP server (\S+) in (\S+)$/, (m) => `${m[1]} 已經移除`],
   [/^no secret (\S+) in (\S+); add it first$/, (m) => `${m[2]} 沒有 ${m[1]}：先在「Agent 的 Secret」新增`],
   [/^at most ([0-9]+) MCP servers$/, (m) => `每個環境最多 ${m[1]} 個 MCP Server`],

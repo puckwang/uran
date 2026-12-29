@@ -4,7 +4,7 @@ import { api as localApi } from "../api/client";
 import type { AgentView, AuditPage, AuditRecord, AuditSummary, DashboardView, EnvironmentView, HostCategory, HostOrigin, NetworkEntry, PackageEntry, RecordKind } from "../api/types";
 import { BadText, Btn, Cmd, CmdBar, Confirm, Dot, activeCount, Dropdown, Empty, Filters, LoadBar, MessageBar, PageTitle, Pager, SearchBox, SubNav, Txt } from "../components/ui";
 import { HOST_EVENTS, hostEventLabel, toolLabel } from "../lib/coreText";
-import { domainCovered, envHasDomain, envHasPackage } from "../lib/environments";
+import { domainCovered, envHasDomain, envHasPackage, packageCovered } from "../lib/environments";
 import { formatNumber, formatTime, query, withDays } from "../lib/format";
 import { gitlabEventText, gitlabFields, gitlabResultLabel, isBadOutcome, isBadStatus, isGitlabEvent, hostFields, kvLabel, loginEventText, originText, outcomeText, summaryFields } from "../lib/labels";
 import { clampPage, pageCount, usePageSize } from "../lib/paging";
@@ -493,7 +493,9 @@ export function allowFor(kind: RecordKind, r: AuditRecord, lists: { network: Net
     const ecosystem = r.group;
     if (env && envHasPackage(env, ecosystem, r.name)) return "done";
     if (env?.packages_mode === "ignore") return elsewhere(href, env.name, "套件", "packages");
-    if ((lists.packages ?? []).some((p) => p.ecosystem === ecosystem && p.name === r.name)) return "done";
+    const covered = packageCovered(ecosystem, r.name, lists.packages);
+    if (covered === "paused") return { label: "已暫停", href: href({ page: "settings", section: "packages" }), why: "白名單上有這個套件，但暫停中：到設定恢復" };
+    if (covered) return "done";
     return { what: `允許 ${ecosystem} 套件 ${r.name}？${FROM_AGENT}`, send: () => api("/api/settings/packages", { method: "POST", body: { ecosystem, name: r.name } }) };
   }
   return null;

@@ -202,6 +202,12 @@ struct ChecklistGenArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct MaskPausedArgs {
+    texts: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ChecklistTagArgs {
     checklist_id: i64,
     #[serde(default)]
@@ -4416,6 +4422,12 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
             super::interject::op(store, home, &env.config(), agent, &req.session, req.source.as_deref())
         }
+        // tool 的結果中暫停的 secret (`/opt/uran/hooks/mask-secrets.py`)
+        "mask_paused" => {
+            let a: MaskPausedArgs = args(req.args)?;
+            let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
+            super::env_secret_files::mask_paused(home, &env.config(), req.source.as_deref(), &a.texts)
+        }
         "checklist_tag" => {
             let a: ChecklistTagArgs = args(req.args)?;
             let id = positive(a.checklist_id)?;
@@ -5896,6 +5908,7 @@ fn request_package(
     if allowed.iter().any(|p| crate::agents::glob(p, &a.name)) {
         return Ok(json!({"status": "allowed", "message": "already on the allowlist: install it again"}));
     }
+    super::envs::not_paused(&cfg, eco, &a.name)?;
     let task = session_task(store, agent, session)?.unwrap_or(0);
     // inherit 的 Environment 會加進全域白名單 (所有繼承全域的 Environment 與編輯容器都能安裝)：摘要寫明，
     // 並記在核准上 (等待期間改了 packages_mode 時不套用)
@@ -8815,6 +8828,8 @@ fn stamped_settings(cfg: &crate::config::Config) -> Result<Vec<u8>> {
         watch_wakes_per_day: crate::config::DEFAULT_WATCH_WAKES,
         chat_images: true,
         suggest_replies: true,
+        // 只有畫面讀取
+        new_chat_agent: String::new(),
         // HTTPS 轉送的 thread 自己重讀
         dev_port: crate::config::DEFAULT_DEV_PORT,
         ..cfg.web.clone()
@@ -14711,6 +14726,64 @@ mod tests {
         assert!(crate::quota::load_for(&home, "main").is_none());
     }
 
+    /// 比對暫停中的 secret：依來源判斷 Environment，自稱的 Agent 名稱沒有作用；送來的文字不留在任何檔案
+    #[test]
+    fn paused_values_are_compared_by_source_and_never_stored() {
+        const VALUE: &str = "sntrys-0123456789abcdef";
+        let (t, s) = store();
+        let home = crate::home::Home::open_at(&t.path().join("u")).unwrap();
+        let mut cfg = main_env().config();
+        for (n, slot, secret) in [("web", 1, true), ("other", 2, false)] {
+            let mut e = crate::agents::EnvironmentConfig {
+                slot,
+                ..Default::default()
+            };
+            if secret {
+                e.secrets.insert("SENTRY".into(), String::new());
+                e.secrets_paused.insert("SENTRY".into());
+            }
+            cfg.environments.insert(n.into(), e);
+        }
+        crate::secrets::set(&home, &crate::secrets::env_file("web", "SENTRY"), VALUE).unwrap();
+        let ip = |n: &str| crate::agents::ip_of(&cfg.environments, n).unwrap();
+        let (web, other) = (ip("web"), ip("other"));
+        let env = Env {
+            home: Some(home.clone()),
+            cfg_override: Some(Arc::new(cfg)),
+            ..Default::default()
+        };
+        let call = |agent: &str, source: Value, args: Value| -> Value {
+            let line =
+                json!({"id": 1, "op": "mask_paused", "agent": agent, "source": source, "args": args}).to_string();
+            serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap()
+        };
+        let args = json!({"texts": [format!("a {VALUE} marker-text")]});
+        let hit = json!([[[2, 2 + VALUE.len(), "SENTRY"]]]);
+        assert_eq!(call("ghost", json!(web), args.clone())["result"]["spans"], hit);
+        assert_eq!(call("main", json!(other), args.clone())["result"]["spans"], json!([[]]));
+        for source in [json!(null), json!("127.0.0.1"), json!("web")] {
+            assert!(call("main", source, args.clone())["error"].is_string());
+        }
+        for bad in [
+            json!({}),
+            json!({"texts": []}),
+            json!({"texts": ["x"], "environment": "web"}),
+        ] {
+            assert!(call("main", json!(web), bad)["error"].is_string());
+        }
+        let mut dirs = vec![t.path().to_path_buf()];
+        while let Some(d) = dirs.pop() {
+            for f in std::fs::read_dir(d).unwrap().map(|f| f.unwrap().path()) {
+                if f.is_dir() {
+                    dirs.push(f);
+                } else {
+                    let body = String::from_utf8_lossy(&std::fs::read(&f).unwrap()).into_owned();
+                    assert!(!body.contains("marker-text"), "{}", f.display());
+                }
+            }
+        }
+    }
+
     /// tune_self：只調自己、來自自己的 Environment、低風險欄位與範圍、每 24 小時 10 次；寫進設定、稽核與紀錄。
     /// usage_report 只列自己的 session，指定別人的 session 拒絕；draft_issue 只回預填網址
     #[test]
@@ -20187,6 +20260,7 @@ mod tests {
         chat.web.watch_wakes_per_day = 50;
         chat.web.chat_images = false;
         chat.web.suggest_replies = false;
+        chat.web.new_chat_agent = "nas/main".into();
         assert!(!start_needed(&ctx.home, &chat), "these are read when they are used");
         // agent 容器的 compose 變數 (daemon 的 Auto、WebUI 以啟動時的值重建容器) 與 db 的開關
         for (what, f) in [

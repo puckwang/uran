@@ -645,7 +645,7 @@ fn ignoring(details: &[Candidate], cfg: &crate::config::Config) -> Vec<String> {
 
 /// 與 Portia 相同的正規化：NuGet 小寫；PyPI 依 PEP 503 (小寫，連續的 `-_.` 換成一個 `-`；
 /// 同 Portia，開頭與結尾的分隔字元去掉)。
-fn fold_name(e: Ecosystem, s: &str) -> String {
+pub(super) fn fold_name(e: Ecosystem, s: &str) -> String {
     match e {
         Ecosystem::Npm => s.to_string(),
         Ecosystem::Nuget => s.to_ascii_lowercase(),
@@ -760,7 +760,7 @@ fn review(ctx: &mut Context, yes: bool) -> Result<()> {
         same_window(&ctx.home, &s).map(|()| lock)
     };
     let report = report(ctx, &s)?;
-    let (found, skipped) = learned(&report, &ctx.cfg);
+    let (mut found, skipped) = learned(&report, &ctx.cfg);
     for s in &skipped {
         eprintln!("[uran] skipped (invalid name, add by hand if needed): {s}");
     }
@@ -790,12 +790,13 @@ fn review(ctx: &mut Context, yes: bool) -> Result<()> {
     // 確認期間 WebUI 可能改過 settings.toml：取得鎖後重讀，再加入 (已存在的略過)
     let _lock = finish(ctx)?;
     let mut cfg = ctx.cfg.clone();
-    for (e, n) in &found {
-        let list = policy::allowlist_mut(&mut cfg, *e);
-        if !list.contains(n) {
-            list.push(n.clone());
+    found.retain(|(e, n)| {
+        let added = policy::allow_package(&mut cfg, *e, n);
+        if let Err(why) = &added {
+            println!("skipped: {why}");
         }
-    }
+        added.is_ok()
+    });
     let added: Vec<String> = found.iter().map(|(e, n)| format!("{} {n}", e.name())).collect();
     // 白名單存檔成功後才清除狀態 (失敗時可重新 review)
     policy::save_and_apply(
