@@ -270,3 +270,27 @@ test("多個視窗：在一個視窗看過的對話，另一個視窗也不再�
   await expect(row(page, "整理 API 文件")).not.toHaveClass(/unread/);
   await expect(row(page, "一般對話")).not.toHaveClass(/unread/);
 });
+
+test("捲軸平時淡出：滑鼠移到對話或捲動時才顯示，跟著新內容時不顯示", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/chats/new");
+  await page.getByRole("textbox", { name: "第一句" }).fill("很多內容");
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("第 40 則", { exact: true })).toBeVisible();
+  const body = page.locator(".ch-body");
+  const hidden = /^rgba\(0, 0, 0, 0\) /;
+  // 滑鼠在對話外；剛才自動捲到底不算
+  await page.mouse.move(5, 5);
+  await expect(body).toHaveCSS("scrollbar-color", hidden);
+  await expect(body).not.toHaveAttribute("data-scrolling");
+  await body.hover();
+  await expect(body).not.toHaveCSS("scrollbar-color", hidden);
+  await page.mouse.move(5, 5);
+  await expect(body).toHaveCSS("scrollbar-color", hidden);
+  // 鍵盤捲動
+  await body.focus();
+  await page.keyboard.press("PageUp");
+  await expect(body).toHaveAttribute("data-scrolling");
+  await expect(body).not.toHaveCSS("scrollbar-color", hidden);
+  await expect(body).toHaveCSS("scrollbar-color", hidden);
+});

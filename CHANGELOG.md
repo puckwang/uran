@@ -66,6 +66,7 @@
 - 送出的訊息立刻顯示在對話裡，旁邊標示送出中，可以接著打下一則。沒送出的留在對話裡，可重試或取回，重試不會重複送出。見 [docs/web/chats.md](docs/web/chats.md#送出)
 - 由通知開始的回合，Agent 只回表情時標在通知上，不另外顯示一則回覆
 - 對話頁：「回到最新」移到內容欄中間，調整清單的縮排與間距
+- 對話頁的捲軸平時淡出，捲動或滑鼠移到對話時才顯示
 - 手動安裝只需要 `curl`，不再需要 `gh`。見 [docs/installation.md](docs/installation.md#手動下載)
 - `uran host add` 與 `uran host allow --follow` 提示 `settings.json` 的 `env` 會原樣送到遠端
 - 對話底部「執行中」的轉圈換成天王星與繞行衛星的動畫，減少動態時不動

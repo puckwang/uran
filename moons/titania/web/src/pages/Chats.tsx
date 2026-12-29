@@ -1535,6 +1535,8 @@ function useStableDo(box: string, draft: string, onTaken: () => void): OutgoingD
 
 /** 接近底部時才自動捲到最新 (往上看舊的內容時不打擾) */
 const STICK_PX = 80;
+/** 停止捲動後多久淡出捲軸 */
+const SCROLLBAR_MS = 1000;
 
 const NO_OUT: readonly Outgoing[] = [];
 const NO_DO: OutgoingDo = { onRetry: () => {}, onTake: () => {} };
@@ -1586,6 +1588,14 @@ export const Conversation = memo(function Conversation({ ev, sent, agent, busy, 
     stick.current = on;
     setAway((a) => (on ? null : (a ?? now.current)));
   };
+  // 捲動時顯示捲軸 (樣式見 .ch-body)，停下來後淡出
+  const idle = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const showBar = (el: HTMLElement) => {
+    clearTimeout(idle.current);
+    el.dataset.scrolling = "";
+    idle.current = setTimeout(() => delete el.dataset.scrolling, SCROLLBAR_MS);
+  };
+  useEffect(() => () => clearTimeout(idle.current), []);
   const atBottom = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight < STICK_PX;
   const follow = () => {
     const el = box.current;
@@ -1687,6 +1697,8 @@ export const Conversation = memo(function Conversation({ ev, sent, agent, busy, 
         // 只有往上捲才算離開底部 (內容剛變長時的 scroll 事件不算)
         const up = el.scrollTop < top.current;
         top.current = el.scrollTop;
+        // 在底部跟著新內容時不顯示
+        if (up || !atBottom(el)) showBar(el);
         if (atBottom(el)) setStick(true);
         else if (up) setStick(false);
       }}
