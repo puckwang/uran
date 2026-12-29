@@ -178,7 +178,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
     - 頂列的「待辦」(寬螢幕)：開在右分割 (`?side=approvals`，內容與篩選同待辦頁，篩選不寫進網址)，再按一次關閉；窄螢幕開待辦頁。
     - 等你的事列在對話的最下方：核准、[要審核的留言與變更](reviews.md)、主對話決定中的，直接在那裡處理。
     - 輸入框下方：Agent、模型與思考深度。按下後選這段對話之後的回合要用的：Agent 的設定、固定的選項，與目前指定的 model ID。
-    - 「⋯」：顯示所有 tool 呼叫、內容寬度 (窄、標準、寬、全寬，存在這個瀏覽器)、在新視窗開啟、Agent、Environment、封存 (先確認) 或取消封存。
+    - 「⋯」：顯示所有 tool 呼叫、內容寬度 (窄、標準、寬、全寬，存在這個瀏覽器)、在新視窗開啟、Agent、Environment、[對話用量](chats.md#對話用量)、封存 (先確認) 或取消封存。
     - 在新視窗開啟：安裝成 App 時開成另一個 App 視窗；從系統再次啟動 App 也開新視窗 (manifest 的 `launch_handler` 為 `navigate-new`)。所有視窗共用一條[即時更新](README.md#即時更新)。
     - tool 呼叫預設隱藏，只顯示執行中的一個 (名稱與經過時間，每秒更新)；連續的 tool 呼叫與 Thread 操作折疊成一列，例如「3 個 tool 呼叫」與合計的執行時間，點了展開。正常的回合結束不顯示，失敗的顯示原因。Agent 的文字只有表情，或表情加「收到」這類沒有資訊的短句時不顯示為回覆，改以表情標在使用者 (或主對話) 最後一則訊息的右下角。
     - 標題列下方為[計畫](chats.md#計畫)：完成數、進度條與進行中的項目，點了列出所有項目 (勾選清單)。
@@ -401,7 +401,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 匯出 JSON：目前篩選的資料，只含 metadata；有篩選時不含 tool，只篩選 Agent 時仍含 Skill。
 - Session 詳細 (點 session 標題，捲到頁尾的詳細)：由 transcript 讀出每次 API 呼叫
     - 總覽 (含 subagent 的 token、金額、Cache hit、最大 context、壓縮次數、subagent 數)
-    - 時間軸：context 折線、output 柱，標出壓縮、subagent 啟動、超過 1 萬字元的 tool 結果
+    - 時間軸：context 折線、output 柱 (選一次呼叫看時間、數值、模型與 tool)，標出壓縮、subagent 啟動、超過 1 萬字元的 tool 結果
     - 診斷：context 一步暴增、沒有壓縮、subagent 用 Opus、大的 tool 結果、cache 重寫，各附建議
     - 依 tool 的結果大小、各 subagent 的模型與用量
     - 找不到 transcript (已刪除、舊的紀錄) 時只顯示總計

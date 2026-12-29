@@ -8,6 +8,8 @@
 ## [Unreleased]
 
 ### Added
+- 每段對話看得到自己的用量：「⋯ → 對話用量」顯示 token、金額、時間軸、診斷、依 tool 與 subagent，Thread 與遠端控制的對話也有。見 [docs/web/chats.md](docs/web/chats.md#對話用量)
+- 時間圖表都能看每一格的時間與數值：滑鼠移過、手機點一下或左右滑、鍵盤左右鍵。用量分析、對話用量與總覽的時間軸改標在整點、整日，刻度更多
 - 左側對話清單可以依 Agent 分群：在漏斗選單勾選「依 Agent 分群」。每群可收合，收合時仍標出等你的與執行中的；Thread 留在開它的主對話底下。見 [docs/web/screens.md](docs/web/screens.md#版面)
 
 ## [0.10.0] - 2026-12-29

@@ -40,8 +40,5 @@ describe("浮動卡片與提示的位置 (固定定位，不撐大捲動範圍)"
     expect(placeTip({ left: 0, right: 10, top: 300, bottom: 320 }, tip, view).x).toBe(8);
     // 頂端：放下方 20 + 6 = 26
     expect(placeTip({ left: 100, right: 140, top: 4, bottom: 20 }, tip, view).y).toBe(26);
-    // 長條的左半、右半：對齊左緣、右緣
-    expect(placeTip({ left: 100, right: 110, top: 300, bottom: 320 }, tip, view, "l").x).toBe(100);
-    expect(placeTip({ left: 500, right: 510, top: 300, bottom: 320 }, tip, view, "r").x).toBe(310);
   });
 });

@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { TokenCounts, TraceView, UsageSessionView, UsageStatsView } from "../api/types";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { TokenCounts, UsageStatsView } from "../api/types";
+import { SessionDetail, Tile, usd } from "../components/SessionUsage";
+import { ChartProbe, TickText, useWidth, type ChartTip } from "../components/TimeChart";
 import { activeCount, Btn, Cmd, CmdBar, Dropdown, Filters, InfoTip, InlineError, LoadBar, PageTitle, SearchBox, Spinner, Tip } from "../components/ui";
-import { formatUsd } from "../lib/board";
 import { query, shortTime } from "../lib/format";
 import { clean } from "../lib/text";
-import { addTokens, cacheHit, diagnose, filterSessions, modelTotals, percent, sessionKey, shortTokens, skillTotals, sortSessions, totalTokens, usageTotals, ZERO, type SessionSort } from "../lib/usageStats";
+import { addTokens, cacheHit, filterSessions, modelTotals, percent, sessionKey, shortTokens, skillTotals, sortSessions, totalTokens, usageTotals, ZERO, type SessionSort } from "../lib/usageStats";
+import { spanText, timeTicks } from "../lib/timeAxis";
 import { useApi } from "../lib/useApi";
 
 type Range = "1h" | "5h" | "24h" | "7d" | "30d";
@@ -21,7 +23,6 @@ const PARTS: { key: keyof TokenCounts; label: string; cls: string }[] = [
   { key: "output", label: "output", cls: "us-out" },
   { key: "input", label: "input", cls: "us-in" },
 ];
-const usd = (m: number) => formatUsd(m) ?? "$0";
 
 function Seg<V extends string>({ value, options, onChange, label }: { value: V; options: { value: V; label: string }[]; onChange: (v: V) => void; label: string }) {
   return (
@@ -44,20 +45,6 @@ function StackBar({ t }: { t: TokenCounts }) {
   );
 }
 
-/** 圖的寬度跟著容器 (viewBox 的 1 單位就是 1px)：窄螢幕的文字不會跟著縮小 */
-function useWidth(): [(el: SVGSVGElement | null) => (() => void) | undefined, number] {
-  const [w, setW] = useState(960);
-  const attach = useCallback((el: SVGSVGElement | null) => {
-    if (!el) return;
-    const measure = () => setW(Math.max(240, Math.round(el.getBoundingClientRect().width)));
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-  return [attach, w];
-}
-
 /** 每格的堆疊柱與 Cache hit 折線；period：期間的名稱 */
 function Trend({ view, period }: { view: UsageStatsView; period: string }) {
   const [svg, W] = useWidth();
@@ -68,10 +55,27 @@ function Trend({ view, period }: { view: UsageStatsView; period: string }) {
   const hits = view.trend.map((t, i) => ({ i, h: cacheHit(t) })).filter((x): x is { i: number; h: number } => x.h !== null);
   const y = (v: number) => H - 20 - (v / max) * (H - 30);
   const all = view.trend.reduce(addTokens, ZERO);
-  const ticks = [...new Set([0, Math.floor(n / 2), n - 1])].filter((i) => i >= 0);
+  const end = view.from_ms + n * view.bucket_ms;
+  const x = (ms: number) => 36 + ((ms - view.from_ms) / (end - view.from_ms)) * (W - 40);
+  const summary = `過去 ${period}共 ${shortTokens(totalTokens(all))} token：${PARTS.map((p) => `${p.label} ${shortTokens(all[p.key])}`).join("、")}；Cache hit ${percent(cacheHit(all))}`;
+  const tip = (i: number): ChartTip => {
+    const t = view.trend[i]!;
+    const from = view.from_ms + i * view.bucket_ms;
+    return {
+      title: spanText(from, from + view.bucket_ms),
+      rows: [...PARTS.map((p) => ({ label: p.label, value: shortTokens(t[p.key]), cls: p.cls })), { label: "Cache hit", value: percent(cacheHit(t)) }],
+    };
+  };
   return (
     <>
-    <svg ref={svg} className="us-trend" height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`過去 ${period}共 ${shortTokens(totalTokens(all))} token：${PARTS.map((p) => `${p.label} ${shortTokens(all[p.key])}`).join("、")}；Cache hit ${percent(cacheHit(all))}`}>
+    <ChartProbe label={`趨勢，${summary}`} n={n} at={(i, w) => 36 + ((i + 0.5) * (w - 40)) / n} band={(w) => (w - 40) / n} tip={tip}>
+    <svg ref={svg} className="us-trend" height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={summary}>
+      {timeTicks(view.from_ms, end, W - 40).map((t) => (
+        <g key={t.ms}>
+          <line className="ct-grid" x1={x(t.ms)} x2={x(t.ms)} y1={10} y2={H - 16} />
+          <TickText x={x(t.ms)} y={H - 4} min={36} max={W} label={t.label} />
+        </g>
+      ))}
       {view.trend.map((t, i) => {
         let top = H - 20;
         return PARTS.map((p) => {
@@ -82,14 +86,11 @@ function Trend({ view, period }: { view: UsageStatsView; period: string }) {
       })}
       {hits.length > 1 && <polyline className="us-hitline" points={hits.map(({ i, h }) => `${36 + i * bw + bw / 2},${10 + (1 - h) * (H - 30)}`).join(" ")} />}
       <text x={0} y={12}>{shortTokens(max)}</text>
+      <text x={0} y={y(max / 2) + 4}>{shortTokens(Math.round(max / 2))}</text>
+      <line className="ct-grid" x1={36} x2={W - 4} y1={y(max / 2)} y2={y(max / 2)} />
       <text x={0} y={y(0)}>0</text>
-      {/* 最後一格靠右對齊：往右畫會超出圖 */}
-      {ticks.map((i) => (
-        <text key={i} x={i > 0 && i === n - 1 ? W : 36 + i * bw} y={H - 4} textAnchor={i > 0 && i === n - 1 ? "end" : "start"}>
-          {shortTime(view.from_ms + i * view.bucket_ms)}
-        </text>
-      ))}
     </svg>
+    </ChartProbe>
     <ul className="us-key" aria-hidden="true">
       {PARTS.map((p) => (
         <li key={p.key}>
@@ -103,132 +104,6 @@ function Trend({ view, period }: { view: UsageStatsView; period: string }) {
       </li>
     </ul>
     </>
-  );
-}
-
-/** session 的時間軸：context 折線、output 柱、壓縮點、大的 tool 結果 */
-function Timeline({ trace, subs }: { trace: TraceView; subs: readonly TraceView[] }) {
-  const [svg, W] = useWidth();
-  const H = 200;
-  const calls = trace.calls;
-  const first = calls[0];
-  const last = calls[calls.length - 1];
-  if (!first || !last) return <p className="dim">沒有 API 呼叫</p>;
-  const t0 = first.ts_ms;
-  const t1 = Math.max(last.ts_ms, t0 + 1);
-  const x = (ts: number) => 40 + ((ts - t0) / (t1 - t0)) * (W - 50);
-  const maxCtx = Math.max(1, trace.peak_context);
-  const maxOut = Math.max(1, ...calls.map((c) => c.tokens.output));
-  const y = (v: number) => H - 20 - (v / maxCtx) * (H - 30);
-  const starts = subs.map((s) => s.calls[0]?.ts_ms).filter((v): v is number => typeof v === "number" && v >= t0 && v <= t1);
-  return (
-    <svg ref={svg} className="us-trend" height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="context 的時間軸">
-      {calls.map((c, i) => (
-        <rect key={i} className="us-out" opacity={0.5} x={x(c.ts_ms) - 2} y={H - 20 - (c.tokens.output / maxOut) * 40} width={4} height={(c.tokens.output / maxOut) * 40} />
-      ))}
-      <polyline className="us-ctxline" points={calls.map((c) => `${x(c.ts_ms)},${y(c.context)}`).join(" ")} />
-      {trace.compactions.filter((ts) => ts >= t0 && ts <= t1).map((ts, i) => (
-        <text key={`c${i}`} className="us-mark-c" x={x(ts) - 4} y={14}>◆</text>
-      ))}
-      {starts.map((ts, i) => (
-        <text key={`s${i}`} className="us-mark-s" x={x(ts) - 4} y={28}>▲</text>
-      ))}
-      {trace.large_results.filter((r) => r.ts_ms >= t0 && r.ts_ms <= t1).map((r, i) => (
-        <circle key={`r${i}`} className="us-mark-r" cx={x(r.ts_ms)} cy={H - 12} r={4}>
-          <title>{`${clean(r.tool)} ${shortTokens(r.chars)} 字元`}</title>
-        </circle>
-      ))}
-      <text x={0} y={12}>{shortTokens(maxCtx)}</text>
-      <text x={40} y={H - 2}>{shortTime(t0)}</text>
-      <text x={W} y={H - 2} textAnchor="end">{shortTime(t1)}</text>
-    </svg>
-  );
-}
-
-function SessionDetail({ agent, session }: { agent: string; session: string }) {
-  const { data, loading, error, reload } = useApi<UsageSessionView>(`/api/usage/session${query({ agent, session })}`);
-  if (loading && !data) return <Spinner />;
-  if (error) return <InlineError error={error} onRetry={reload} />;
-  if (!data?.found || !data.main) return <p className="dim">找不到這個 session 的紀錄檔</p>;
-  const main = data.main;
-  const findings = diagnose(main, data.subagents);
-  const all = data.subagents.reduce((t, s) => addTokens(t, s.total), main.total);
-  return (
-    <div className="us-detail">
-      <div className="us-tiles">
-        <Tile label="tokens (含 subagent)" value={shortTokens(totalTokens(all))} />
-        <Tile label="金額 (估)" value={usd(data.subagents.reduce((n, s) => n + s.cost_micro_usd, main.cost_micro_usd))} />
-        <Tile label="Cache hit" value={percent(cacheHit(all))} />
-        <Tile label="最大 context" value={shortTokens(main.peak_context)} />
-        <Tile label="壓縮次數" value={String(main.compactions.length)} />
-        <Tile label="Subagents" value={String(data.subagents.length)} />
-      </div>
-      <Timeline trace={main} subs={data.subagents} />
-      <p className="dim us-legend-line">
-        藍線 context、綠柱 output、◆ 壓縮、▲ subagent 啟動、● tool 結果超過 1 萬字元{main.sampled ? "；呼叫太多，已平均取樣" : ""}
-        {main.truncated ? "；紀錄太大，只讀了前面" : ""}
-      </p>
-      {findings.length > 0 && (
-        <ul className="us-findings">
-          {findings.map((f) => (
-            <li key={f.code}>
-              <b>{f.text}</b> <span className="dim">→ {f.hint}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-      <div className="us-grid2">
-        <table className="us-table">
-          <thead>
-            <tr>
-              <th>tool</th>
-              <th className="num">次數</th>
-              <th className="num">結果字元</th>
-              <th className="num">最大單筆</th>
-            </tr>
-          </thead>
-          <tbody>
-            {main.tools.map((t) => (
-              <tr key={t.tool}>
-                <td className="mono">{clean(t.tool)}</td>
-                <td className="num">{t.count}</td>
-                <td className="num">{shortTokens(t.chars)}</td>
-                <td className={t.max_chars > 10_000 ? "num bad" : "num"}>{shortTokens(t.max_chars)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <table className="us-table">
-          <thead>
-            <tr>
-              <th>subagent</th>
-              <th>model</th>
-              <th className="num">tokens</th>
-              <th className="num">金額</th>
-            </tr>
-          </thead>
-          <tbody>
-            {data.subagents.map((s) => (
-              <tr key={s.id}>
-                <td className="mono">{clean(s.id)}</td>
-                <td className="mono">{clean(s.calls[s.calls.length - 1]?.model ?? "")}</td>
-                <td className="num">{shortTokens(totalTokens(s.total))}</td>
-                <td className="num">{usd(s.cost_micro_usd)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
-}
-
-function Tile({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="us-tile">
-      <div className="us-v">{value}</div>
-      <div className="us-l">{label}</div>
-    </div>
   );
 }
 

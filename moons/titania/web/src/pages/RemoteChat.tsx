@@ -2,10 +2,11 @@
 // 要接著聊在 Claude 開啟：兩邊同時寫同一段對話會互相蓋掉。
 
 import { useHref } from "../lib/hosts";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type { AgentView, RemoteLog } from "../api/types";
 import { Icon } from "../components/Icon";
 import { POLL } from "../components/OverviewContext";
+import { ChatUsageDialog } from "../components/SessionUsage";
 import { Cmd, CmdBar, DetailTitle, InlineError, Txt, When } from "../components/ui";
 import { query } from "../lib/format";
 import { usePageDetail } from "../lib/pageTitle";
@@ -24,6 +25,7 @@ export function RemoteChatPage({ name, id }: { name: string; id: string }) {
   const log = useApi<RemoteLog>(`/api/agents/remote-chat${query({ name, id })}`, { ...POLL, keep: true });
   const remote = useApi<AgentView[]>("/api/agents", POLL).data?.find((a) => a.name === name)?.remote;
   const [tools, setTools] = chatToolsShown.use();
+  const [usage, setUsage] = useState(false);
   const d = log.data;
   const title = d?.title ? clean(d.title) : "遠端對話";
   usePageDetail(title);
@@ -52,8 +54,10 @@ export function RemoteChatPage({ name, id }: { name: string; id: string }) {
           <Icon name="external" />在 Claude 開啟
         </a>
         <Cmd icon="tool" label={tools === "shown" ? "隱藏 tool 呼叫" : "顯示所有 tool 呼叫"} onClick={() => setTools(tools === "shown" ? "hidden" : "shown")} />
+        <Cmd icon="chart" label="對話用量" onClick={() => setUsage(true)} />
         <Cmd icon="refresh" label="重新整理" onClick={log.reload} busy={log.refreshing} />
       </CmdBar>
+      <ChatUsageDialog open={usage} agent={name} id={id} threads={false} onClose={() => setUsage(false)} />
       {d === null && log.error !== null ? (
         <InlineError error={log.error} onRetry={log.reload} />
       ) : (

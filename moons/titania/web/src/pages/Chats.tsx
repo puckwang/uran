@@ -17,6 +17,7 @@ import { ModelMenu } from "../components/ModelMenu";
 import type { TurnChoice } from "../lib/agentModel";
 import { ChatWakes } from "../components/ChatWakes";
 import { JobsMenu } from "../components/JobsMenu";
+import { ChatUsageDialog } from "../components/SessionUsage";
 import { RemoteMenu } from "../components/RemoteMenu";
 import { Composer, isTouch, NOW_KEY, type ComposerFiles } from "../components/Composer";
 import { FlowCard } from "../components/FlowCard";
@@ -834,6 +835,7 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
   const turning = useRef<Promise<boolean>>(Promise.resolve(true));
   const [closing, setClosing] = useState(false);
   const [renaming, setRenaming] = useState(false);
+  const [usage, setUsage] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [ownBrowser, setOwnBrowser] = useState(false);
   const annotate = useAnnotate(id);
@@ -991,6 +993,18 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
                       <Icon name="box" />
                       環境：{clean(chat.environment)}
                     </a>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="menu-item"
+                      onClick={() => {
+                        close();
+                        setUsage(true);
+                      }}
+                    >
+                      <Icon name="chart" />
+                      對話用量
+                    </button>
                   </>
                 )}
                 {chat && (
@@ -1096,6 +1110,7 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
           onResumeCancel={() => void post("/api/chats/resume_cancel", { id }, "已取消續跑")}
         />
       )}
+      <ChatUsageDialog open={usage && chat !== null && chat !== undefined} agent={chat?.agent ?? ""} id={id} threads={hasThreads(chat)} onClose={() => setUsage(false)} />
       <RenameChatDialog chat={renaming && chat ? chat : null} onClose={() => setRenaming(false)} onDone={() => ev.refresh()} />
       <Confirm
         message={closing ? "封存這段對話？" : null}

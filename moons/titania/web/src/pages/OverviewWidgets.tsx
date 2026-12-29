@@ -4,6 +4,8 @@
 import { useGo, useHref, useHostApi } from "../lib/hosts";
 import { ForwardAt } from "../components/ForwardAt";
 import { IntField } from "../components/IntField";
+import { ChartProbe, TimeAxis, type ChartTip } from "../components/TimeChart";
+import { spanText } from "../lib/timeAxis";
 import { useMemo, useState, type ReactNode } from "react";
 import type {
   AgentMeta,
@@ -125,7 +127,7 @@ function Open({ s, to, children }: { s: Shared; to: BladeTarget; children: React
 }
 
 /** 列內的按鈕、連結、輸入 (它們的點擊與 Enter 不開側邊欄) */
-const fromControl = (t: EventTarget, row: EventTarget) => t instanceof Element && t !== row && t.closest("button, a, input, select, textarea, [role=button]") !== null;
+const fromControl = (t: EventTarget, row: EventTarget) => t instanceof Element && t !== row && t.closest("button, a, input, select, textarea, [role=button], [role=slider]") !== null;
 
 /** 可操作的列的說明 (總覽頁放一份隱藏的文字，列以 aria-describedby 指向它：螢幕閱讀器念出可以按 Enter) */
 export const ROW_HINT_ID = "ov-row-hint";
@@ -200,7 +202,8 @@ const uniq = (xs: readonly string[]) => [...new Set(xs.filter((x) => x !== ""))]
 // ---------------------------------------------------------------- 系統
 
 /** 折線 (趨勢)：0–1000 的千分比，沒有取樣的格斷開 */
-function Spark({ values, label, threshold }: { values: readonly (number | null)[]; label: string; threshold?: number }) {
+function Spark({ values, name, threshold, d }: { values: readonly (number | null)[]; name: string; threshold?: number; d: Pick<DashboardView, "from_ms" | "bucket_ms"> }) {
+  const label = `${name} 的趨勢`;
   const n = values.length;
   if (n < 2 || values.every((v) => v === null)) return <span className="dim">還沒有取樣</span>;
   const segs: string[] = [];
@@ -213,17 +216,22 @@ function Spark({ values, label, threshold }: { values: readonly (number | null)[
   });
   if (cur.length > 0) segs.push(cur.join(" "));
   return (
+    <>
+    <ChartProbe label={`${label}，最高 ${Math.max(...values.map((v) => v ?? 0)) / 10}%`} n={n} at={(i, w) => (i / (n - 1)) * w} tip={(i) => ({ title: spanOf(d, i), rows: [{ label: name, value: values[i] == null ? "沒有取樣" : `${values[i]! / 10}%` }] })}>
     <svg className="ov-spark" viewBox="0 0 100 30" preserveAspectRatio="none" role="img" aria-label={threshold === undefined ? label : `${label} (虛線為 ${threshold}%)`}>
       {threshold !== undefined && <line className="ov-thr" x1={0} x2={100} y1={30 - (threshold / 100) * 28 - 1} y2={30 - (threshold / 100) * 28 - 1} />}
       {segs.map((p, i) => (
         <polyline key={i} points={p} />
       ))}
     </svg>
+    </ChartProbe>
+    <TimeAxis from={d.from_ms} to={d.from_ms + (n - 1) * d.bucket_ms} />
+    </>
   );
 }
 
 /** 一條堆疊長條：標題、百分比 (超過門檻時標色並加 !)、右側說明；滑過看趨勢與各段 */
-function MeterRow({ name, percent, note, parts, total, tone, trend, range, threshold }: { name: string; percent: number | null; note: string; parts: readonly Part[]; total: number; tone: Tone; trend: readonly (number | null)[] | null; range: string; threshold?: number }) {
+function MeterRow({ name, percent, note, parts, total, tone, trend, range, threshold, d }: { d: DashboardView | null; name: string; percent: number | null; note: string; parts: readonly Part[]; total: number; tone: Tone; trend: readonly (number | null)[] | null; range: string; threshold?: number }) {
   const segs = stack(parts, total);
   const p = percent === null ? "—" : `${Math.round(percent)}%`;
   return (
@@ -244,7 +252,7 @@ function MeterRow({ name, percent, note, parts, total, tone, trend, range, thres
           {name} · {range}
         </b>
         {/* 沒有取樣的量 (另一個磁碟) 不畫趨勢 */}
-        {trend !== null && <Spark values={trend} label={`${name} 的趨勢`} threshold={threshold} />}
+        {trend !== null && d && <Spark values={trend} name={name} threshold={threshold} d={d} />}
         {segs
           .filter((g) => g.w > 0)
           .map((g, i) => (
@@ -333,9 +341,10 @@ export function SystemBody({ s }: { s: Shared }) {
   const pct = (cpu_x10: number) => (cpus > 0 ? `${Math.round((cpu_x10 / cpuTotal) * 100)}%` : "—");
   return (
     <>
-      <MeterRow name="CPU" percent={cpu} note={cpu !== null ? `${Math.round(cpu)}% / ${cpus} 核` : "—"} parts={cpuParts} total={cpuTotal} tone={toneAt(cpu, o)} trend={trend.map(point("cpu"))} range={range} threshold={o.bad} />
-      <MeterRow name="RAM" percent={ram} note={sys.mem_total ? `${formatBytes(ramUsed)} / ${formatBytes(sys.mem_total)}` : "—"} parts={ramParts} total={sys.mem_total ?? 0} tone={toneAt(ram, o)} trend={trend.map(point("ram"))} range={range} threshold={o.bad} />
+      <MeterRow d={s.dash} name="CPU" percent={cpu} note={cpu !== null ? `${Math.round(cpu)}% / ${cpus} 核` : "—"} parts={cpuParts} total={cpuTotal} tone={toneAt(cpu, o)} trend={trend.map(point("cpu"))} range={range} threshold={o.bad} />
+      <MeterRow d={s.dash} name="RAM" percent={ram} note={sys.mem_total ? `${formatBytes(ramUsed)} / ${formatBytes(sys.mem_total)}` : "—"} parts={ramParts} total={sys.mem_total ?? 0} tone={toneAt(ram, o)} trend={trend.map(point("ram"))} range={range} threshold={o.bad} />
       <MeterRow
+        d={s.dash}
         name="HDD"
         percent={disk}
         note={sys.disk_total ? `${formatBytes(sys.disk_used ?? 0)} / ${split ? "資料目錄" : "主機"} ${formatBytes(sys.disk_total)}` : "—"}
@@ -348,6 +357,7 @@ export function SystemBody({ s }: { s: Shared }) {
       />
       {split && (
         <MeterRow
+        d={s.dash}
           name="HDD"
           percent={wsDisk}
           note={`${formatBytes(sys.ws_disk_used ?? 0)} / workspace ${formatBytes(sys.ws_disk_total ?? 0)}`}
@@ -359,6 +369,7 @@ export function SystemBody({ s }: { s: Shared }) {
         />
       )}
       <MeterRow
+        d={s.dash}
         name="Swap"
         percent={swap}
         note={sys.swap_total ? `${formatBytes(sys.swap_used ?? 0)} / ${formatBytes(sys.swap_total)}` : "—"}
@@ -514,18 +525,6 @@ export function SystemSettings({ s }: { s: Shared }) {
 
 // ---------------------------------------------------------------- 任務
 
-/** 長條上方的一排等寬格子：滑過時顯示該格的 tooltip (SVG 的 rect 不能用 CSS 的 tooltip)；
- *  左半的 tooltip 靠左、右半的靠右 (不超出 widget) */
-function BarTips({ tips }: { tips: readonly string[] }) {
-  return (
-    <div className="ov-bartips">
-      {tips.map((t, i) => (
-        <span key={i} className={i < tips.length / 2 ? "tip l" : "tip r"} data-tip={t} />
-      ))}
-    </div>
-  );
-}
-
 /** 趨勢圖的文字替代：時間範圍內的合計 */
 /** 任務趨勢的文字替代 (圖表的 aria-label)：時間範圍內的合計，例如「過去 24 小時 42 個任務：完成 40、失敗 2、核准請求 3」 */
 export function trendSummary(trend: readonly { done: number; failed: number; approvals: number }[], range?: string): string {
@@ -546,17 +545,29 @@ export function histogramSummary(label: string, all: readonly number[], bad: rea
   return `${label}：共 ${sum(all)} 筆，拒絕 ${sum(bad)} 筆`;
 }
 
+/** 等寬的格子佔滿整張圖 */
+const cells = (n: number) => ({ n, at: (i: number, w: number) => ((i + 0.5) * w) / n, band: (w: number) => w / n });
+const spanOf = (d: Pick<DashboardView, "from_ms" | "bucket_ms">, i: number) => spanText(d.from_ms + i * d.bucket_ms, d.from_ms + (i + 1) * d.bucket_ms);
+
 /** 密集長條：每格由下而上為完成 (淺灰藍)、失敗 (紅)、送出的核准請求 (黃) */
 function TrendBars({ d, range }: { d: DashboardView; range: string }) {
   const n = d.trend.length;
   const max = Math.max(1, ...d.trend.map((b) => b.done + b.failed + b.approvals));
   const w = 100 / Math.max(1, n);
-  const tips = d.trend.map((b, i) => {
-    const parts = [`完成 ${b.done}`, `失敗 ${b.failed}`, ...(b.approvals > 0 ? [`核准請求 ${b.approvals}`] : [])];
-    return `${shortTime(d.from_ms + i * d.bucket_ms)} 起：${parts.join("、")}`;
-  });
+  const tip = (i: number): ChartTip => {
+    const b = d.trend[i]!;
+    return {
+      title: spanOf(d, i),
+      rows: [
+        { label: "完成", value: String(b.done), cls: "c-data-b" },
+        { label: "失敗", value: String(b.failed), cls: "c-bad-b" },
+        { label: "核准請求", value: String(b.approvals), cls: "c-warn-b" },
+      ],
+    };
+  };
   return (
-    <div className="ov-bars">
+    <>
+    <ChartProbe label={`任務趨勢，${trendSummary(d.trend, range)}`} {...cells(n)} tip={tip}>
       <svg className="ov-trend" viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label={trendSummary(d.trend, range)}>
       {d.trend.map((b, i) => {
         if (b.done + b.failed + b.approvals === 0) return null;
@@ -577,8 +588,9 @@ function TrendBars({ d, range }: { d: DashboardView; range: string }) {
       })}
       <line className="ov-base" x1={0} y1={39.8} x2={100} y2={39.8} />
     </svg>
-    <BarTips tips={tips} />
-    </div>
+    </ChartProbe>
+    <TimeAxis from={d.from_ms} to={d.from_ms + n * d.bucket_ms} />
+    </>
   );
 }
 
@@ -687,11 +699,6 @@ export function TrendBody({ s, full }: { s: Shared; full: boolean }) {
         </span>
       </div>
       <TrendBars d={d} range={RANGE_LABEL[s.range]} />
-      <div className="ov-axis dim">
-        <span>{RANGE_LABEL[s.range]}前</span>
-        <span>每格 {formatDuration(d.bucket_ms / 1000)}</span>
-        <span>現在</span>
-      </div>
       {pending.length > 0 && (
         <ApprovalRows
           rows={full ? pending : pending.slice(0, 4)}
@@ -823,16 +830,25 @@ export function SecurityBody({ s, full }: { s: Shared; full: boolean }) {
 /** 整數百分比 (讀不到為 —) */
 const pctInt = (p: number | null) => (p === null ? "—" : `${Math.round(p)}%`);
 
+/** 活動條每種值的文字與圖例顏色 */
+const STRIP = [["沒有活動", ""], ["有活動", "c-data-b"], ["等待核准", "c-warn-b"], ["tool 失敗", "c-bad-b"]] as const;
+
 /** 活動條：每格一個矩形；有活動 (淺灰藍)、等待核准 (黃)、tool 失敗 (紅) */
-function Strip({ a, label }: { a: DashboardAgent; label: string }) {
+function Strip({ a, label, d }: { a: DashboardAgent; label: string; d: DashboardView | null }) {
   const n = a.strip.length || 1;
   const w = 100 / n;
   const CLS = ["", "c-data-f", "c-warn-f", "c-bad-f"] as const;
+  const tip = (i: number): ChartTip => {
+    const [text, cls] = STRIP[a.strip[i] ?? 0] ?? STRIP[0]!;
+    return { title: d ? spanOf(d, i) : "", rows: [{ label: text, value: "", ...(cls === "" ? {} : { cls }) }] };
+  };
   return (
+    <ChartProbe label={stripSummary(label, a.strip)} {...cells(d ? a.strip.length : 0)} tip={tip}>
     <svg className="ov-strip" viewBox="0 0 100 10" preserveAspectRatio="none" role="img" aria-label={stripSummary(label, a.strip)}>
       <rect className="track" x={0} y={0} width={100} height={10} />
       {a.strip.map((v, i) => (v > 0 && v < 4 ? <rect key={i} className={CLS[v]} x={i * w} y={0} width={w} height={10} /> : null))}
     </svg>
+    </ChartProbe>
   );
 }
 
@@ -970,7 +986,7 @@ export function AgentsBody({ s, full }: { s: Shared; full: boolean }) {
                   <td className="ov-n">{use ? `${pctInt(cpuShare(use.cpu_x10, s.sys?.cpus))} · ${formatBytes(use.mem)}` : <span className="dim">—</span>}</td>
                   <td className="num">{m?.repos ?? 0}</td>
                   <td className="ov-col-strip">
-                    <Strip a={act} label={clean(a.name)} />
+                    <Strip a={act} label={clean(a.name)} d={s.dash} />
                   </td>
                 </tr>
               );
@@ -1359,13 +1375,24 @@ export function GitlabBody({ s, full }: { s: Shared; full: boolean }) {
 // ---------------------------------------------------------------- 網路
 
 /** 密集直方圖 (淺灰藍；`bad` 為其中被拒的部分，紅) */
-/** 密集直方圖 (淺灰藍；`bad` 為其中被拒的部分，紅色疊在上面)；`tip(i)` 為每格的 tooltip */
-function Histogram({ all, bad, label, tip }: { all: readonly number[]; bad: readonly number[]; label: string; tip: (i: number) => string }) {
+/** 密集直方圖 (淺灰藍；`bad` 為其中被拒的部分，紅色疊在上面)；`from`、`bucket`：第一格的開始與每格的毫秒 */
+function Histogram({ all, bad, label, from, bucket }: { all: readonly number[]; bad: readonly number[]; label: string; from: number; bucket: number }) {
   const n = all.length;
   const max = Math.max(1, ...all);
   const w = 100 / Math.max(1, n);
   return (
-    <div className="ov-bars">
+    <div className="ov-histo">
+      <ChartProbe
+        label={histogramSummary(label, all, bad)}
+        {...cells(n)}
+        tip={(i) => ({
+          title: spanText(from + i * bucket, from + (i + 1) * bucket),
+          rows: [
+            { label: "允許", value: String((all[i] ?? 0) - (bad[i] ?? 0)), cls: "c-data-b" },
+            { label: "拒絕", value: String(bad[i] ?? 0), cls: "c-bad-b" },
+          ],
+        })}
+      >
       <svg className="ov-hist" viewBox="0 0 100 20" preserveAspectRatio="none" role="img" aria-label={histogramSummary(label, all, bad)}>
         {all.map((v, i) => {
           if (v === 0) return null;
@@ -1380,7 +1407,8 @@ function Histogram({ all, bad, label, tip }: { all: readonly number[]; bad: read
         })}
         <line className="ov-base" x1={0} y1={19.9} x2={100} y2={19.9} />
       </svg>
-      <BarTips tips={all.map((_, i) => tip(i))} />
+      </ChartProbe>
+      <TimeAxis from={from} to={from + n * bucket} />
     </div>
   );
 }
@@ -1459,7 +1487,8 @@ export function NetworkBody({ s, full }: { s: Shared; full: boolean }) {
         all={hist.all}
         bad={hist.bad}
         label="最近 24 小時的連線數 (最新 100 筆)"
-        tip={(i) => `${shortTime(hist.from + i * 1_800_000, hist.now)} 起：允許 ${(hist.all[i] ?? 0) - (hist.bad[i] ?? 0)}、拒絕 ${hist.bad[i] ?? 0}`}
+        from={hist.from}
+        bucket={1_800_000}
       />
       <ListBar q={q} setQ={setQ} label="搜尋網域" count={rows.length} total={all.length}>
         <Dropdown label="環境" value={env} options={options("全部", uniq(all.map((r) => r.environment)))} onChange={setEnv} />
@@ -1909,11 +1938,8 @@ export function AgentBlade({ s, name }: { s: Shared; name: string }) {
             </span>
           </h3>
           {/* 範圍內沒有活動也畫空的活動條 */}
-          <Strip a={act ?? { name, run_ms: 0, done: 0, failed: 0, tools: 0, tool_failures: 0, input_tokens: 0, output_tokens: 0, strip: [] }} label={clean(name)} />
-          <div className="ov-axis dim">
-            <span>{RANGE_LABEL[s.range]}前</span>
-            <span>現在</span>
-          </div>
+          <Strip a={act ?? { name, run_ms: 0, done: 0, failed: 0, tools: 0, tool_failures: 0, input_tokens: 0, output_tokens: 0, strip: [] }} label={clean(name)} d={s.dash} />
+          {s.dash && <TimeAxis from={s.dash.from_ms} to={s.dash.from_ms + s.dash.trend.length * s.dash.bucket_ms} />}
         </section>
       )}
       <dl className="ov-dl">

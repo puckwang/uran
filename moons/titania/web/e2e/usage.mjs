@@ -71,5 +71,7 @@ function trace(id, n, cost_micro_usd) {
 /** 只有 fps 的 session 有紀錄檔 */
 export function usageSession(agent, session) {
   if (agent !== "fps" || session !== SID) return { found: false, main: null, subagents: [] };
-  return { found: true, main: trace(SID, 90, 8_471_200), subagents: [1, 2, 3, 4].map((k) => trace(`agent-a${k}`, 30, 3_315_000)) };
+  return usageRecord(SID);
 }
+
+export const usageRecord = (id) => ({ found: true, main: trace(id, 90, 8_471_200), subagents: [1, 2, 3, 4].map((k) => trace(`agent-a${k}`, 30, 3_315_000)) });

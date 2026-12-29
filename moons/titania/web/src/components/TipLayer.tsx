@@ -9,9 +9,9 @@ import { setRootVar } from "../lib/rootVars";
 const GAP = 6;
 const EDGE = 8;
 
-/** 提示的位置：預設在元素上方置中 (`align` 為 l、r 時對齊左、右緣)；上方放不下時放下方；左右限制在視窗內 */
-export function placeTip(host: { left: number; right: number; top: number; bottom: number }, tip: { w: number; h: number }, view: { w: number; h: number }, align: "c" | "l" | "r" = "c"): { x: number; y: number } {
-  const want = align === "l" ? host.left : align === "r" ? host.right - tip.w : (host.left + host.right) / 2 - tip.w / 2;
+/** 提示的位置：預設在元素上方置中；上方放不下時放下方；左右限制在視窗內 */
+export function placeTip(host: { left: number; right: number; top: number; bottom: number }, tip: { w: number; h: number }, view: { w: number; h: number }): { x: number; y: number } {
+  const want = (host.left + host.right) / 2 - tip.w / 2;
   const x = Math.max(EDGE, Math.min(want, view.w - tip.w - EDGE));
   const above = host.top - GAP - tip.h;
   const y = above >= EDGE ? above : Math.min(host.bottom + GAP, Math.max(EDGE, view.h - tip.h - EDGE));
@@ -43,9 +43,7 @@ export function TipLayer() {
       if (isOpen()) el.hidePopover();
       el.showPopover();
       const r = h.getBoundingClientRect();
-      const inBar = h.parentElement?.classList.contains("ov-bartips") === true;
-      const align = inBar && h.classList.contains("l") ? "l" : inBar && h.classList.contains("r") ? "r" : "c";
-      const p = placeTip(r, { w: el.offsetWidth, h: el.offsetHeight }, { w: document.documentElement.clientWidth, h: document.documentElement.clientHeight }, align);
+      const p = placeTip(r, { w: el.offsetWidth, h: el.offsetHeight }, { w: document.documentElement.clientWidth, h: document.documentElement.clientHeight });
       setRootVar("--tip-x", p.x);
       setRootVar("--tip-y", p.y);
     };
