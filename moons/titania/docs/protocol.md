@@ -77,6 +77,7 @@
     - `needs_confirm` 列出這些欄位
 - `POST /api/environments/secrets/set` `{environment, name, about, value, create}`：`{}`；body 上限 12 KiB (`EnvSecretSet`)。名稱不合規時 400 的 `field` 為 `name`；錯誤不含輸入的內容
 - `POST /api/environments/secrets/unset` `{environment, name}`：`{}` (`EnvSecretUnset`)
+- `POST /api/environments/secrets/pause`、`/api/environments/secret-files/pause` `{environment, names, paused}`：`{}`；1 到 32 個 (機密檔案 16 個)、不重複，整批改或都不改
 - `POST /api/environments/secret-files/set` `{environment, name, about, data, mask, plain, create}`：`{}`；body 上限 192 KiB (`SecretFileSet`)。名稱不合規時 400 的 `field` 為 `name`；錯誤不含輸入的內容
 - `POST /api/environments/secret-files/unset` `{environment, name}`：`{}` (`SecretFileUnset`)
 - `POST /api/environments/secret-files/inspect` `{environment, name, data}` (`name` 為 `null` 表示新增；`data` 為 `null` 時看既有檔案目前的內容)：`{keys: [{key, default, masked, short}], always, binary, ssh_key, connector}` (`FileKeys`)；body 上限同 `set`
@@ -85,6 +86,7 @@
 - `POST /api/environments/ssh/scan` `{host}`：`{host_key, fingerprint, gitlab}`；`host` 為小寫的 `host:port` (`SshScan`)
 - `POST /api/environments/ssh/add` `{name, environment, user, host, host_key}`：`{key, start}`；`key` 同 `EnvironmentView` 的 `ssh` (`SshAdd`)
 - `POST /api/environments/ssh/remove` `{name}`：`{}` (`SshRemove`)
+- `POST /api/environments/ssh/pause` `{names, paused}`：`{start}`；1 到 32 個、不重複，整批改或都不改
 - `GET /api/forwards`：`[{environment, port, container_port, until_ms, permanent, active, db}]`
     - `port` 為主機 port，`container_port` 為容器內的 port
 - `POST /api/forwards/start` `{environment, port, minutes, permanent, host_port?}`：`{}`；`host_port` 為 1024 到 65535，省略時同 `port` (`ForwardStart`)
@@ -113,7 +115,8 @@
 - `GET /api/audit?source=&days=&q=&page=&size=`：`{entries: AuditEntry[] (最多 size 筆), total}`
 - `GET /api/settings/network`、`/packages`、`/secrets`：`NetworkEntry[]`、`PackageEntry[]`、`SecretView[]`
     - `NetworkEntry`：`{domain, include_subdomains, paused}`
-- `POST /api/settings/network/pause` `{domain, paused}`：`{}`；`paused: false` 為恢復 (放寬)
+- `POST /api/settings/network/pause` `{domains, paused}`：`{still: [{domain, covered_by}]}`；1 到 500 個、不重複，整批改或都不改；`paused: false` 為恢復 (放寬)
+- `POST /api/settings/packages/pause` `{packages: [{ecosystem, name}], paused}`：`{}`；規則同上
 - `GET /api/settings/config`：`{entries: [{key, value, writable, pending, proposed}]}` (`proposed`：提案的原始值，遮蔽秘密；沒有提案或恢復預設時為 `null`)
     - `value` 為 boolean、number、string、string[]，未設定時為 `null`
     - `writable` 為 false 時唯讀

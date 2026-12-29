@@ -1012,7 +1012,10 @@ async fn api_results_have_a_fixed_structure() {
     let r = send(h.addr, "GET", "/api/settings/secrets", &l.get(), "").await;
     assert_eq!(r.json(), json!([{"name": "github", "set": true, "updated": null}]));
     let r = send(h.addr, "GET", "/api/settings/packages", &l.get(), "").await;
-    assert_eq!(r.json(), json!([{"ecosystem": "npm", "name": "react"}]));
+    assert_eq!(
+        r.json(),
+        json!([{"ecosystem": "npm", "name": "react", "paused": false}])
+    );
     // core 的 {"applied":bool} 不轉給前端
     let r = send(
         h.addr,
@@ -1385,8 +1388,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 178 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 178, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 182 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 182, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -1757,42 +1760,118 @@ async fn network_remove_reports_what_still_allows_the_domain() {
     }
 }
 
-/// 暫停／恢復白名單上的網域：清單上的原樣直接交給 core；字元集、長度、型別、缺欄位、未知欄位、重複的 key 在 titania 拒絕
+/// 批次暫停與恢復：一個請求一個 op，清單原樣交給 core；舊的單筆格式、空的、重複、超過上限、名稱不合規則、型別混淆、
+/// 缺欄位、未知欄位、重複的 key 都在 titania 拒絕
 #[tokio::test]
-async fn network_pause_is_strict() {
-    let h = start().await;
+async fn pausing_is_one_strict_batch() {
+    let h = start_with(Arc::new(|req: &Value| {
+        let r = match req["op"].as_str()? {
+            "network.pause" => json!({"still": [{"domain": "github.com", "covered_by": "ssh.prod"}]}),
+            "ssh.pause" => json!({"start": false}),
+            _ => return default_answer()(req),
+        };
+        reply_ok(req, r)
+    }))
+    .await;
     let l = login(h.addr).await;
-    for (d, paused) in [("github.com", true), (".github.com", false), ("Example.com", true)] {
-        let body = json!({ "domain": d, "paused": paused }).to_string();
-        let r = send(h.addr, "POST", "/api/settings/network/pause", &l.post(), &body).await;
-        assert_eq!((r.status, r.json()), (200, json!({})), "{d}");
-        let last = h.core.last();
-        assert_eq!(
-            (last["op"].as_str(), &last["args"]),
-            (Some("network.pause"), &json!({ "domain": d, "paused": paused }))
-        );
+    let npm = |n: &str| json!({"ecosystem": "npm", "name": n});
+    let cases = [
+        (
+            "/api/settings/network/pause",
+            "network.pause",
+            "domains",
+            json!(["github.com", ".Example.com", "10.0.0.5:22"]),
+            500,
+        ),
+        (
+            "/api/settings/packages/pause",
+            "packages.pause",
+            "packages",
+            json!([npm("react"), npm("@types/*")]),
+            500,
+        ),
+        (
+            "/api/environments/ssh/pause",
+            "ssh.pause",
+            "names",
+            json!(["prod", "stage"]),
+            32,
+        ),
+        (
+            "/api/environments/secrets/pause",
+            "env_secrets.pause",
+            "names",
+            json!(["SENTRY_TOKEN", "B"]),
+            32,
+        ),
+        (
+            "/api/environments/secret-files/pause",
+            "env_secret_files.pause",
+            "names",
+            json!(["app.env", "a.yml"]),
+            16,
+        ),
+    ];
+    for (path, op, key, good, max) in cases {
+        let with = |list: Value| {
+            let mut a = json!({"paused": true});
+            a[key] = list;
+            if op.starts_with("env_") {
+                a["environment"] = json!("web");
+            }
+            a
+        };
+        for paused in [true, false] {
+            let mut body = with(good.clone());
+            body["paused"] = json!(paused);
+            let n = h.core.ops().len();
+            let r = send(h.addr, "POST", path, &l.post(), &body.to_string()).await;
+            assert_eq!(r.status, 200, "{path}: {}", r.body);
+            assert_eq!(h.core.ops().len(), n + 1, "{path}: one op for the batch");
+            let last = h.core.last();
+            assert_eq!((last["op"].as_str(), &last["args"]), (Some(op), &body));
+        }
+        let n = h.core.ops().len();
+        let one = |s: String| if key == "packages" { npm(&s) } else { json!(s) };
+        let many: Vec<Value> = (0..=max).map(|i| one(format!("p{i}"))).collect();
+        let text = with(good.clone()).to_string();
+        let mut bad = vec![
+            with(json!([])).to_string(),
+            with(json!(many)).to_string(),
+            with(json!([good[0], good[0]])).to_string(),
+            with(good[0].clone()).to_string(),
+            with(json!([good[0], ""])).to_string(),
+            with(json!([one("../../settings.toml\u{0}".into())])).to_string(),
+            with(json!([one("a\u{202e}b".into())])).to_string(),
+            with(json!([one(" a".into())])).to_string(),
+            with(json!([1])).to_string(),
+            with(Value::Null).to_string(),
+            text.replacen("true", "\"true\"", 1),
+            text.replacen("true", "1", 1),
+            text.replacen("\"paused\":true", "\"paused\":true,\"paused\":false", 1),
+            text.replacen("\"paused\":true", "\"paused\":true,\"all\":true", 1),
+            text.replacen(",\"paused\":true", "", 1),
+            // 舊的單筆格式
+            json!({"domain": "github.com", "paused": true}).to_string(),
+        ];
+        if op.starts_with("env_") {
+            for env in [json!("../web"), json!("Web"), Value::Null] {
+                let mut a = with(good.clone());
+                a["environment"] = env;
+                bad.push(a.to_string());
+            }
+        }
+        for body in bad {
+            let r = send(h.addr, "POST", path, &l.post(), &body).await;
+            assert_eq!(r.status, 400, "{path} {body}");
+        }
+        let r = send(h.addr, "GET", path, &l.get(), "").await;
+        assert_eq!(r.status, 405);
+        assert_eq!(h.core.ops().len(), n, "{path}: nothing reaches the core");
     }
-    let n = h.core.ops().len();
-    for body in [
-        json!({"domain": "a.com"}).to_string(),
-        json!({"paused": true}).to_string(),
-        json!({"domain": "", "paused": true}).to_string(),
-        json!({"domain": " a.com", "paused": true}).to_string(),
-        json!({"domain": "a\u{202e}.com", "paused": true}).to_string(),
-        json!({"domain": "a.com", "paused": "true"}).to_string(),
-        json!({"domain": "a.com", "paused": 1}).to_string(),
-        json!({"domain": "a".repeat(255), "paused": true}).to_string(),
-        json!({"domain": "a.com", "paused": true, "x": 1}).to_string(),
-        r#"{"domain":"a.com","domain":"b.com","paused":true}"#.to_string(),
-        r#"{"domain":"a.com","paused":true,"paused":false}"#.to_string(),
-    ] {
-        let r = send(h.addr, "POST", "/api/settings/network/pause", &l.post(), &body).await;
-        assert_eq!(r.status, 400, "{body}");
-    }
-    // GET 不接受
-    let r = send(h.addr, "GET", "/api/settings/network/pause", &l.get(), "").await;
-    assert_eq!(r.status, 405);
-    assert_eq!(h.core.ops().len(), n, "nothing reaches the core");
+    let body = json!({"domains": ["github.com"], "paused": true}).to_string();
+    let r = send(h.addr, "POST", "/api/settings/network/pause", &l.post(), &body).await;
+    assert_eq!(r.json()["still"][0]["covered_by"], "ssh.prod");
 }
 
 /// 套件的批次移除：一個請求一個 op (core 只重建一次 portia)；舊的單筆格式、空的、重複、超過上限、型別混淆、

@@ -112,6 +112,13 @@ pub struct Packages {
     pub nuget: Vec<String>,
     #[serde(default)]
     pub pypi: Vec<String>,
+    /// 暫停的套件：仍在上面的清單上，但不寫進 Portia 的白名單 (`uran package pause`)。只比對清單上的原樣
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub npm_paused: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nuget_paused: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pypi_paused: Vec<String>,
     /// 上游 registry 與順序 (npm、NuGet)；空的時候只用公有 registry
     #[serde(default, skip_serializing_if = "crate::registry::Upstreams::is_empty")]
     pub upstreams: crate::registry::Upstreams,

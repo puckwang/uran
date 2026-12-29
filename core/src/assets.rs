@@ -259,6 +259,18 @@ pub fn active_allowlist(cfg: &Config) -> Vec<String> {
     list
 }
 
+/// 生效中的全域套件白名單：去掉暫停的 (`package.<eco>_paused`，以清單上的原樣比對)
+pub fn active_packages(cfg: &Config, eco: uran_web_proto::Ecosystem) -> Vec<String> {
+    use uran_web_proto::Ecosystem::{Npm, Nuget, Pypi};
+    let p = &cfg.package;
+    let (list, paused) = match eco {
+        Npm => (&p.npm, &p.npm_paused),
+        Nuget => (&p.nuget, &p.nuget_paused),
+        Pypi => (&p.pypi, &p.pypi_paused),
+    };
+    list.iter().filter(|n| !paused.contains(n)).cloned().collect()
+}
+
 pub fn render_allowlist(cfg: &Config) -> String {
     let mut out = String::from("# 由 uran 依 settings.toml 產生 (uran network)；請勿手動修改\n");
     push_domains(&mut out, active_allowlist(cfg));
@@ -440,18 +452,13 @@ pub fn environment_packages(
     env: &crate::agents::EnvironmentConfig,
     eco: uran_web_proto::Ecosystem,
 ) -> Vec<String> {
-    let global = match eco {
-        uran_web_proto::Ecosystem::Npm => &cfg.package.npm,
-        uran_web_proto::Ecosystem::Nuget => &cfg.package.nuget,
-        uran_web_proto::Ecosystem::Pypi => &cfg.package.pypi,
-    };
     let own = env
         .packages()
         .into_iter()
         .find(|(e, _)| *e == eco)
         .map(|(_, l)| l.clone())
         .unwrap_or_default();
-    env.packages_mode.merge(global, &own)
+    env.packages_mode.merge(&active_packages(cfg, eco), &own)
 }
 
 /// 有 SSH 金鑰的 Environment 的 `known_hosts` 與各把 key 的 `key-<名稱>` (`config/ssh/<Environment>/`，目錄掛載到
@@ -771,11 +778,8 @@ pub fn render_portia(cfg: &Config, learn_until: Option<u64>) -> Result<String> {
     let mut table: toml::Table = PORTIA_TEMPLATE
         .parse()
         .map_err(|e| Error::new(format!("embedded portia.toml: {e}")))?;
-    for (eco, list) in [
-        ("npm", &cfg.package.npm),
-        ("nuget", &cfg.package.nuget),
-        ("pypi", &cfg.package.pypi),
-    ] {
+    for eco in uran_web_proto::Ecosystem::ALL {
+        let (eco, list) = (eco.name(), active_packages(cfg, eco));
         let section = table
             .get_mut(eco)
             .and_then(toml::Value::as_table_mut)
@@ -783,7 +787,7 @@ pub fn render_portia(cfg: &Config, learn_until: Option<u64>) -> Result<String> {
         section.insert("mode".into(), toml::Value::String("enforce".into()));
         section.insert(
             "allow".into(),
-            toml::Value::Array(list.iter().cloned().map(toml::Value::String).collect()),
+            toml::Value::Array(list.into_iter().map(toml::Value::String).collect()),
         );
     }
     // npm registry 的主機指到 Portia：另外監聽它們的 port

@@ -2,7 +2,7 @@ import { KeysScope, KeysThere, OwnScope, ReadOnlyScope, useWhere, useCanConfigur
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError } from "../api/client";
 import { AddDialog, type Errors } from "../components/AddDialog";
-import { type AgentView, ECOSYSTEMS, type AuditPage, type ForwardView, type LearnView, type SessionItem, type ConfigChange, type ConfigEntry, type ConfigCheck, type ConfigSaved, type TermsView, type ConfigView, type Ecosystem, type EnvironmentView, type LearnReviewView, type NetworkEntry, type NetworkRemoved, type PackageEntry, type SecretView, type VersionView } from "../api/types";
+import { type AgentView, ECOSYSTEMS, type AuditPage, type ForwardView, type LearnView, type SessionItem, type ConfigChange, type ConfigEntry, type ConfigCheck, type ConfigSaved, type TermsView, type ConfigView, type Ecosystem, type EnvironmentView, type LearnReviewView, type NetworkEntry, type NetworkPaused, type NetworkRemoved, type PackageEntry, type SecretView, type VersionView } from "../api/types";
 import { ForwardAt } from "../components/ForwardAt";
 import { Icon } from "../components/Icon";
 import { Callout } from "../components/Callout";
@@ -37,6 +37,7 @@ import { ClaudeSettings, Mirrors } from "./ClaudeSettings";
 import { QueueAgents, WorkModes } from "./WorkModes";
 import { PermissionRules } from "./SettingsPermissions";
 import { Registries } from "./SettingsUpkeep";
+import { PauseBtn, PauseCmds, PauseState, usePausing, type PauseText } from "../components/Pausing";
 import { useSelection } from "../lib/useSelection";
 import { useSort } from "../lib/sort";
 import { PackageInfo } from "../components/PackageInfo";
@@ -73,10 +74,11 @@ const byDomain = (r: NetworkEntry, f: { q: string }) => matchText(r.domain, f.q)
 const byPackage = (p: PackageEntry, f: { q: string; eco: EcoFilter }) => (f.eco === "all" || p.ecosystem === f.eco) && matchText(p.name, f.q);
 const NAME_FILTER = "篩選名稱";
 
-function ListCommands({ onAdd, onRemove, canRemove, onRefresh, refreshing, extra }: { onAdd: () => void; onRemove: () => void; canRemove: boolean; onRefresh: () => void; refreshing: boolean; extra?: ReactNode }) {
+function ListCommands({ onAdd, onRemove, canRemove, onRefresh, refreshing, pause, extra }: { onAdd: () => void; onRemove: () => void; canRemove: boolean; onRefresh: () => void; refreshing: boolean; pause: ReactNode; extra?: ReactNode }) {
   return (
     <CmdBar>
       <Cmd icon="add" label="新增" onClick={onAdd} />
+      {pause}
       <Cmd icon="x" label="移除" onClick={onRemove} disabled={!canRemove} />
       {extra && (
         <>
@@ -92,8 +94,10 @@ function ListCommands({ onAdd, onRemove, canRemove, onRefresh, refreshing, extra
 
 type NetSort = "domain" | "scope";
 const netValue = (r: NetworkEntry, k: NetSort) => (k === "domain" ? r.domain : r.include_subdomains ? 1 : 0);
+const netPause = (r: NetworkEntry) => ({ label: r.domain, paused: r.paused === true });
 type PkgSort = "eco" | "name" | "scope";
 const pkgValue = (p: PackageEntry, k: PkgSort) => (k === "eco" ? p.ecosystem : k === "name" ? p.name : p.name.includes("*") ? 1 : 0);
+const pkgPause = (p: PackageEntry) => ({ label: `${p.ecosystem} ${p.name}`, paused: p.paused === true, ecosystem: p.ecosystem, name: p.name });
 
 /** 新增網域時的符合範例 (說明 icon)：含子網域時本身與子網域都符合 */
 export function domainMatchText(domain: string, sub: boolean): string {
@@ -139,7 +143,19 @@ export function removedText(list: readonly string[], still: readonly (readonly [
 
 /** Claude Code 必要的網域 (不能暫停、不能移除；同 core 的 REQUIRED_DOMAINS) */
 const REQUIRED_DOMAINS = ["api.anthropic.com", "platform.claude.com"];
+const NET_PAUSE: PauseText = {
+  unit: "網域",
+  resume: [["之後", "Agent 可以再連到"]],
+  // 會切斷連線的才確認
+  pause: (items) => (cutsConnections(items.map((x) => x.label)) ? { facts: [["連線", CUT_TEXT]] } : null),
+};
 const PAUSE_HELP = "暫停的網域留在清單上，但 Agent 不能連線。環境自己的網域不受影響。";
+const PKG_PAUSE: PauseText = {
+  unit: "套件",
+  resume: [["之後", "Agent 可以再下載"]],
+  pause: () => null,
+};
+const PKG_PAUSE_HELP = "暫停的套件留在清單上，但 Agent 不能下載。已經裝好的、環境自己的套件不受影響。";
 
 function Network() {
   const api = useHostApi();
@@ -156,19 +172,20 @@ function Network() {
   useVolatile(domain !== "");
   const [sub, setSub] = useState(false);
   const [errors, setErrors] = useState<Errors>({});
-  /** 確認中的暫停 (只有會切斷連線的) */
-  const [pausing, setPausing] = useState<string | null>(null);
-  // 恢復暫停的網域是放寬：先確認
-  const [resuming, setResuming] = useState<string | null>(null);
   /** 確認中的移除 (按下時的選取) */
   const [removing, setRemoving] = useState<string[] | null>(null);
-  const setPaused = async (d: string, paused: boolean) => {
-    await action.run(async () => {
-      const { covered_by: by } = await api<NetworkRemoved>("/api/settings/network/pause", { method: "POST", body: { domain: d, paused } });
-      action.setNotice([paused ? `已暫停 ${d}` : `已恢復 ${d}`, ...(by ? [stillText(d, by)] : [])].join("；"));
-    });
-    reload();
-  };
+  const pausing = usePausing({
+    text: NET_PAUSE,
+    act: action,
+    send: async (items, paused) => {
+      const { still } = await api<NetworkPaused>("/api/settings/network/pause", { method: "POST", body: { domains: items.map((x) => x.label), paused } });
+      return still.map((x) => stillText(x.domain, x.covered_by));
+    },
+    onDone: (ok) => {
+      if (ok) sel.clear();
+      reload();
+    },
+  });
 
   const close = () => {
     setAdding(false);
@@ -196,7 +213,7 @@ function Network() {
 
   return (
     <>
-      <ListCommands onAdd={() => setAdding(true)} onRemove={() => setRemoving([...sel.selected])} canRemove={sel.selected.size > 0 && !action.busy} onRefresh={reload} refreshing={refreshing} />
+      <ListCommands onAdd={() => setAdding(true)} onRemove={() => setRemoving([...sel.selected])} canRemove={sel.selected.size > 0 && !action.busy} onRefresh={reload} refreshing={refreshing} pause={<PauseCmds pausing={pausing} picked={rows.filter((r) => sel.selected.has(r.domain)).map(netPause)} />} />
       <MessageBar error={action.error ?? error} notice={action.notice} onClose={action.error ? () => action.setError(null) : undefined} />
       <Filters>
         <SearchBox value={q} onChange={setQ} placeholder={NAME_FILTER} />
@@ -224,7 +241,7 @@ function Network() {
               return (
               <tr key={r.domain} className={sel.selected.has(r.domain) ? "picked" : undefined}>
                 <td className="cb">
-                  <input type="checkbox" aria-label={`選取 ${r.domain}`} title={REQUIRED_DOMAINS.includes(r.domain) ? "Claude Code 必要的網域，不能移除" : undefined} disabled={REQUIRED_DOMAINS.includes(r.domain)} checked={sel.selected.has(r.domain)} onChange={() => sel.toggle(r.domain)} />
+                  <input type="checkbox" aria-label={`選取 ${r.domain}`} title={REQUIRED_DOMAINS.includes(r.domain) ? "Claude Code 必要的網域，不能暫停或移除" : undefined} disabled={REQUIRED_DOMAINS.includes(r.domain)} checked={sel.selected.has(r.domain)} onChange={() => sel.toggle(r.domain)} />
                 </td>
                 <td className="mono t-main">
                   <Txt value={r.domain} />
@@ -232,18 +249,8 @@ function Network() {
                 </td>
                 <td className="t-opt-s">{scope}</td>
                 <td className="net-state">
-                  {r.paused ? <span className="c-warn">已暫停</span> : <span className="dim">允許</span>}
-                  {r.paused ? (
-                    <Btn className="sm" disabled={action.busy} onClick={() => setResuming(r.domain)}>
-                      恢復
-                    </Btn>
-                  ) : (
-                    !REQUIRED_DOMAINS.includes(r.domain) && (
-                      <Btn className="sm" disabled={action.busy} onClick={() => (cutsConnections([r.domain]) ? setPausing(r.domain) : void setPaused(r.domain, true))}>
-                        暫停
-                      </Btn>
-                    )
-                  )}
+                  <PauseState paused={r.paused === true} />
+                  {!REQUIRED_DOMAINS.includes(r.domain) && <PauseBtn pausing={pausing} item={netPause(r)} />}
                 </td>
               </tr>
               );
@@ -252,30 +259,7 @@ function Network() {
         </table>
       </div>
       <Pager page={view.page} pages={view.pages} total={view.total} onPage={view.setPage} selected={sel.selected.size} />
-      <Confirm
-        message={pausing === null ? null : `暫停 ${pausing}？`}
-        title="暫停網域"
-        confirmLabel="暫停"
-        facts={[["連線", CUT_TEXT]]}
-        onCancel={() => setPausing(null)}
-        onConfirm={() => {
-          const d = pausing;
-          setPausing(null);
-          if (d !== null) void setPaused(d, true);
-        }}
-      />
-      <Confirm
-        message={resuming === null ? null : `恢復 ${resuming}？`}
-        title="恢復網域"
-        confirmLabel="恢復"
-        facts={[["之後", "agent 可以再連到這個網域"]]}
-        onCancel={() => setResuming(null)}
-        onConfirm={() => {
-          const d = resuming;
-          setResuming(null);
-          if (d !== null) void setPaused(d, false);
-        }}
-      />
+      {pausing.dialog}
       <Confirm
         message={removing === null ? null : `移除 ${removing.length} 個網域？`}
         title="移除網域"
@@ -347,6 +331,18 @@ function Packages() {
     setErrors({});
   };
 
+  const pausing = usePausing({
+    text: PKG_PAUSE,
+    act: action,
+    send: async (items: readonly ReturnType<typeof pkgPause>[], paused) => {
+      await api("/api/settings/packages/pause", { method: "POST", body: { packages: items.map((p) => ({ ecosystem: p.ecosystem, name: p.name })), paused } });
+      return [];
+    },
+    onDone: (ok) => {
+      if (ok) sel.clear();
+      reload();
+    },
+  });
   /** 確認中的移除 (按下時的選取) */
   const [removing, setRemoving] = useState<PackageEntry[] | null>(null);
   const remove = async (picked: PackageEntry[]) => {
@@ -361,7 +357,7 @@ function Packages() {
 
   return (
     <>
-      <ListCommands onAdd={() => setAdding(true)} onRemove={() => setRemoving(rows.filter((p) => sel.selected.has(keyOf(p))))} canRemove={sel.selected.size > 0 && !action.busy} onRefresh={() => (reload(), learn.refresh())} refreshing={refreshing} extra={<LearnCommands learn={learn} />} />
+      <ListCommands onAdd={() => setAdding(true)} onRemove={() => setRemoving(rows.filter((p) => sel.selected.has(keyOf(p))))} canRemove={sel.selected.size > 0 && !action.busy} onRefresh={() => (reload(), learn.refresh())} refreshing={refreshing} pause={<PauseCmds pausing={pausing} picked={rows.filter((p) => sel.selected.has(keyOf(p))).map(pkgPause)} />} extra={<LearnCommands learn={learn} />} />
       <MessageBar error={action.error ?? error} notice={action.notice ?? learn.act.notice} onClose={action.error ? () => action.setError(null) : undefined} />
       <LearnPanel learn={learn} />
       <Filters>
@@ -378,11 +374,14 @@ function Packages() {
               </th>
               <SortTh k="eco" label="生態系" className="col-eco" sort={sort} onSort={onSort} />
               <SortTh k="name" label="名稱" sort={sort} onSort={onSort} />
-              <SortTh k="scope" label="範圍" sort={sort} onSort={onSort} />
+              <SortTh k="scope" label="範圍" className="t-opt-s" sort={sort} onSort={onSort} />
+              <th>
+                狀態 <InfoTip id="pkg-pause-help" text={PKG_PAUSE_HELP} label="暫停的說明" />
+              </th>
             </tr>
           </thead>
           <tbody>
-            {rows.length === 0 && <Empty cols={4} loading={loading} error={data === null ? error : null} onRetry={reload} />}
+            {rows.length === 0 && <Empty cols={5} loading={loading} error={data === null ? error : null} onRetry={reload} />}
             {rows.map((p) => {
               const k = keyOf(p);
               return (
@@ -396,7 +395,11 @@ function Packages() {
                   <td className="mono">
                     <PackageName eco={p.ecosystem} name={p.name} />
                   </td>
-                  <td>{p.name.includes("*") ? <span className="tag warn">萬用字元</span> : "精確"}</td>
+                  <td className="t-opt-s">{p.name.includes("*") ? <span className="tag warn">萬用字元</span> : "精確"}</td>
+                  <td className="net-state">
+                    <PauseState paused={p.paused === true} />
+                    <PauseBtn pausing={pausing} item={pkgPause(p)} />
+                  </td>
                 </tr>
               );
             })}
@@ -404,6 +407,7 @@ function Packages() {
         </table>
       </div>
       <Pager page={view.page} pages={view.pages} total={view.total} onPage={view.setPage} selected={sel.selected.size} />
+      {pausing.dialog}
       <Confirm
         message={removing === null ? null : `移除 ${removing.length} 個套件？`}
         title="移除套件"

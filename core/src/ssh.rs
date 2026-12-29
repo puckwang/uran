@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 
 use crate::config::Config;
 use crate::error::{Error, Result};
-use uran_web_proto::ssh::HOST_KEY_KINDS;
+use uran_web_proto::ssh::{HOST_KEY_KINDS, MAX_KEYS};
 
 /// 秘密的名稱：`ssh-<名稱>`，值是 OpenSSH 私鑰的 base64 內容 (一行)
 pub const SECRET_PREFIX: &str = "ssh-";
@@ -14,7 +14,6 @@ pub const SECRET_PREFIX: &str = "ssh-";
 pub const SOCKET_DIR: &str = "/run/uran-ssh";
 /// 掛進兩邊的 `known_hosts` 的目錄：`<Environment>/known_hosts`，以及限定各把 key 用的 `<Environment>/key-<名稱>`
 pub const CONFIG_DIR: &str = "config/ssh";
-const MAX_KEYS: usize = 32;
 const MAX_LIST: usize = 16;
 const BEGIN: &str = "-----BEGIN OPENSSH PRIVATE KEY-----";
 const END: &str = "-----END OPENSSH PRIVATE KEY-----";
@@ -28,6 +27,9 @@ pub struct Key {
     pub destinations: Vec<String>,
     /// `主機 類型 base64` (主機是 `destinations` 中的，不含 port)
     pub host_keys: Vec<String>,
+    /// 暫停中 (`uran ssh pause`)：不載入簽章容器，目的地也不放行；私鑰留著
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
 }
 
 /// 拆開的目的地
@@ -146,15 +148,21 @@ pub fn check(cfg: &Config) -> Result<()> {
     cfg.ssh.iter().try_for_each(|(name, k)| k.check(name))
 }
 
-/// 這個 Environment 的 key (不合法的不算：不放行、不載入)
-pub fn keys_of<'a>(cfg: &'a Config, env: &'a str) -> impl Iterator<Item = (&'a String, &'a Key)> {
+/// 這個 Environment 的 key，含暫停的 (不合法的不算)
+fn all_of<'a>(cfg: &'a Config, env: &'a str) -> impl Iterator<Item = (&'a String, &'a Key)> {
     cfg.ssh
         .iter()
         .filter(move |(name, k)| k.environment == env && k.check(name).is_ok())
 }
 
+/// 這個 Environment 可以使用的 key (不合法與暫停的不算：不放行、不載入)
+pub fn keys_of<'a>(cfg: &'a Config, env: &'a str) -> impl Iterator<Item = (&'a String, &'a Key)> {
+    all_of(cfg, env).filter(|(_, k)| !k.paused)
+}
+
+/// 要有簽章容器。只剩暫停的 key 時也算：恢復時直接載入，不必 `uran start`
 pub fn enabled(cfg: &Config, env: &str) -> bool {
-    keys_of(cfg, env).next().is_some()
+    all_of(cfg, env).next().is_some()
 }
 
 /// egress 要放行的 `host:port`
@@ -167,7 +175,7 @@ pub fn grants(cfg: &Config, env: &str) -> Vec<String> {
 
 /// 這個 Environment 的 key，給 WebUI (不含私鑰)
 pub fn views(cfg: &Config, home: &crate::home::Home, env: &str) -> Vec<uran_web_proto::ssh::SshKeyView> {
-    keys_of(cfg, env).map(|(name, k)| view(home, name, k)).collect()
+    all_of(cfg, env).map(|(name, k)| view(home, name, k)).collect()
 }
 
 pub fn view(home: &crate::home::Home, name: &str, k: &Key) -> uran_web_proto::ssh::SshKeyView {
@@ -180,6 +188,7 @@ pub fn view(home: &crate::home::Home, name: &str, k: &Key) -> uran_web_proto::ss
         fingerprint: line.as_deref().and_then(|l| fingerprint(l).ok()),
         authorized_key: line.as_deref().and_then(|l| authorized_key(name, l).ok()),
         host_fingerprints: k.host_fingerprints(),
+        paused: k.paused,
     }
 }
 
@@ -528,6 +537,7 @@ pub mod tests {
             environment: env.into(),
             destinations: vec![d.to_string()],
             host_keys: vec![format!("{} {HOST}", d.host)],
+            paused: false,
         }
     }
 

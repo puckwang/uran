@@ -53,6 +53,11 @@ fn insert(cfg: &mut Config, env: &str, name: &str, url: &str, secret: Option<&st
     if let Some(s) = secret.filter(|s| !e.secrets.contains_key(*s)) {
         return Err(Error::new(format!("no secret {s} in {env}; add it first")));
     }
+    if let Some(s) = secret.filter(|s| e.secrets_paused.contains(*s)) {
+        return Err(Error::new(format!(
+            "the secret {s} of {env} is paused; resume it first"
+        )));
+    }
     let server = McpServer {
         url: url.to_string(),
         secret: secret.map(str::to_string),
@@ -496,10 +501,11 @@ mod tests {
             let allow = json!({"domain": domain, "include_subdomains": sub});
             assert_eq!(call(&c, "network.allow", allow)["ok"], true);
             let by = json!({"covered_by": "mcp.web.sentry"});
-            let pause = call(&c, "network.pause", json!({"domain": entry, "paused": true}));
-            assert_eq!(pause["result"], by, "{pause}");
-            let resume = call(&c, "network.pause", json!({"domain": entry, "paused": false}));
-            assert_eq!(resume["result"], json!({}));
+            let pause = call(&c, "network.pause", json!({"domains": [entry], "paused": true}));
+            let still = json!({"still": [{"domain": entry, "covered_by": "mcp.web.sentry"}]});
+            assert_eq!(pause["result"], still, "{pause}");
+            let resume = call(&c, "network.pause", json!({"domains": [entry], "paused": false}));
+            assert_eq!(resume["result"], json!({"still": []}));
             assert_eq!(call(&c, "network.remove", json!({"domain": entry}))["result"], by);
         }
         assert!(policy::mcp_grants(&saved(&c), "example.com").is_empty());

@@ -277,7 +277,7 @@ function EnvCard({ e, ports, portsReading, forwards, forwardsReading, stopping, 
     ["套件", <>{modeText(e.packages_mode)} <span className="dim">· {e.effective_packages} 個</span></>],
     ["環境元件", <Txt value={componentsSummary(e)} />],
     ["套件請求", optionText(REQUESTS, e.package_requests)],
-    ...(e.ssh.length > 0 ? [["SSH 登入", <Txt className="mono" value={sshLogins(e).join("、")} />] as [string, ReactNode]] : []),
+    ...(sshLogins(e).length > 0 ? [["SSH 登入", <Txt className="mono" value={sshLogins(e).join("、")} />] as [string, ReactNode]] : []),
     ["生命週期", e.lifecycle === "idle" ? `閒置 ${e.idle_minutes} 分鐘停止` : optionText(LIFECYCLE, e.lifecycle)],
     [
       "Agent",

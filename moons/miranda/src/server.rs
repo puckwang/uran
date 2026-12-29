@@ -1,4 +1,4 @@
-//! HTTP：`POST /mcp` (agent)、`POST /hook` (Claude Code 的 hook)、`POST /hook/quota` (statusLine)、`POST /hook/inbox` (等著的訊息) 與 `GET /healthz` (compose healthcheck)。
+//! HTTP：`POST /mcp` (agent)、`POST /hook` (Claude Code 的 hook)、`POST /hook/quota` (statusLine)、`POST /hook/inbox` (等著的訊息)、`POST /hook/mask` (比對暫停中的 secret) 與 `GET /healthz` (compose healthcheck)。
 
 use std::sync::Arc;
 
@@ -26,6 +26,7 @@ pub fn router(relay: Arc<Relay>) -> Router {
         .route("/hook", post(hook_post))
         .route("/hook/quota", post(quota_post))
         .route("/hook/inbox", post(inbox_post))
+        .route("/hook/mask", post(mask_post))
         .route("/healthz", get(|| async { "ok" }))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(relay)
@@ -160,6 +161,43 @@ async fn inbox_post(
         Ok(v) => {
             axum::Json(serde_json::json!({"text": v.get("text").and_then(serde_json::Value::as_str)})).into_response()
         }
+        Err(_) => plain(StatusCode::SERVICE_UNAVAILABLE, "uran core is not reachable"),
+    }
+}
+
+/// `/hook/mask` 一次最多幾段文字 (同 mask-secrets.py 的 `TEXTS`)
+const MASK_TEXTS: usize = 1000;
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct MaskRequest {
+    texts: Vec<String>,
+}
+
+/// tool 的結果中暫停的 secret (`/opt/uran/hooks/mask-secrets.py`)：回 `{"spans": [[[頭, 尾, 名稱], …], …]}`，與 `texts` 一一對應。
+/// 帶上來源 IP：core 只比對那個容器所屬 Environment 的。core 斷線或拒絕時 503
+async fn mask_post(
+    State(relay): State<Arc<Relay>>,
+    peer: Option<Extension<ConnectInfo<Peer>>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let _busy = begin(peer.as_ref());
+    let (agent, session) = match identity(&headers) {
+        Ok(id) => id,
+        Err((status, msg)) => return plain(status, msg),
+    };
+    let args = serde_json::from_slice::<MaskRequest>(&body)
+        .ok()
+        .filter(|r| !r.texts.is_empty() && r.texts.len() <= MASK_TEXTS)
+        .and_then(|r| serde_json::to_value(r).ok());
+    let Some(args) = args else {
+        return plain(StatusCode::BAD_REQUEST, "invalid mask request");
+    };
+    let source = peer.map(|Extension(ConnectInfo(p))| p.addr.ip());
+    let wait = std::time::Duration::from_secs(2);
+    match relay.call_from("mask_paused", agent, session, args, wait, source).await {
+        Ok(v) => axum::Json(serde_json::json!({"spans": v.get("spans")})).into_response(),
         Err(_) => plain(StatusCode::SERVICE_UNAVAILABLE, "uran core is not reachable"),
     }
 }

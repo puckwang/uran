@@ -13,6 +13,8 @@ const SEED: usize = 8;
 pub const SHOWN: usize = 8;
 /// 擋下留言與 push：token 連續這麼多個字元才算 (誤判會擋住工作，門檻較高)
 pub const BLOCKED: usize = 20;
+/// 不比對片段，只比對整串：對方能反覆送文字來問時，片段會讓它逐字猜出整個 token
+pub const WHOLE: usize = usize::MAX / 8;
 /// push 的指紋：片段的長度與間隔。任何連續 [`BLOCKED`] 個字元都含有其中一段
 const PRINT: usize = 16;
 const PRINT_STEP: usize = BLOCKED - PRINT + 1;
@@ -128,7 +130,7 @@ struct Form {
     edges: (bool, bool),
 }
 
-/// 找出秘密的位置。`part` 是 token 的片段至少要幾個字元 ([`SHOWN`]、[`BLOCKED`])
+/// 找出秘密的位置。`part` 是 token 的片段至少要幾個字元 ([`SHOWN`]、[`BLOCKED`]、[`WHOLE`])
 pub struct Finder {
     part: usize,
     forms: Vec<Form>,

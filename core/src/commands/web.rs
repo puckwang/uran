@@ -1450,21 +1450,25 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         }
         // 暫停是收緊；恢復是放寬 (WebUI 先確認，稽核記 loosening)
         Op::NetworkPause(a) => {
-            let (domain, paused) = (a.domain.clone(), a.paused);
-            let op = if paused { "pause" } else { "resume" };
-            let mut covered_by = None;
+            let mut still = Vec::new();
             change_settings(
                 ctx,
                 actor,
                 Service::Egress,
-                json!({"key": "network", "op": op, "value": domain, "loosening": !paused}),
+                super::policy::pause_event("network", a.domains.iter().cloned().map(Into::into).collect(), a.paused),
                 |cfg| {
-                    super::policy::set_paused(cfg, &domain, paused)?;
-                    covered_by = paused.then(|| super::policy::still_allowed_by(cfg, &domain)).flatten();
+                    super::policy::set_paused(cfg, &a.domains, a.paused)?;
+                    let by = |d: &String| {
+                        super::policy::still_allowed_by(cfg, d).map(|by| uran_web_proto::wire::StillAllowed {
+                            domain: d.clone(),
+                            covered_by: by,
+                        })
+                    };
+                    still = a.domains.iter().filter(|_| a.paused).filter_map(by).collect();
                     Ok(())
                 },
             )?;
-            to_value(uran_web_proto::wire::NetworkRemoved { covered_by })
+            to_value(uran_web_proto::wire::NetworkPaused { still })
         }
         Op::PackagesList(_) => to_value(package_list(&load_cfg(ctx)?)),
         Op::PackagesAllow(p) => {
@@ -1475,13 +1479,9 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
                 actor,
                 Service::Portia,
                 json!({"key": "package", "op": "allow", "ecosystem": e.name(), "value": name, "loosening": true}),
-                |cfg| {
-                    let list = super::policy::allowlist_mut(cfg, e);
-                    if list.contains(&name) {
-                        return Err(format!("{} {name} is already allowed", e.name()));
-                    }
-                    list.push(name.clone());
-                    Ok(())
+                |cfg| match super::policy::allow_package(cfg, e, &name)? {
+                    true => Ok(()),
+                    false => Err(format!("{} {name} is already allowed", e.name())),
                 },
             )
         }
@@ -1506,16 +1506,23 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             // 批次：全部都在清單上才移除 (有一筆不在就整批拒絕，什麼都不改)；portia 只重建一次
             let items: Vec<(Ecosystem, String)> =
                 p.packages.iter().map(|x| (eco(x.ecosystem), x.name.clone())).collect();
-            let values: Vec<Value> = items
-                .iter()
-                .map(|(e, n)| json!({"ecosystem": e.name(), "value": n}))
-                .collect();
             change_settings(
                 ctx,
                 actor,
                 Service::Portia,
-                json!({"key": "package", "op": "remove", "items": values}),
+                json!({"key": "package", "op": "remove", "items": super::policy::package_items(&items)}),
                 |cfg| remove_packages(cfg, &items),
+            )
+        }
+        Op::PackagesPause(p) => {
+            let items: Vec<(Ecosystem, String)> =
+                p.packages.iter().map(|x| (eco(x.ecosystem), x.name.clone())).collect();
+            change_settings(
+                ctx,
+                actor,
+                Service::Portia,
+                super::policy::pause_event("package", super::policy::package_items(&items), p.paused),
+                |cfg| super::policy::set_packages_paused(cfg, &items, p.paused),
             )
         }
         Op::SecretsStatus(_) => to_value(secret_views(ctx)),
@@ -1609,10 +1616,13 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::SshAdd(a) => super::web_ssh::add(ctx, mask, actor, a),
         Op::SshEdit(a) => super::web_ssh::edit(ctx, mask, actor, a),
         Op::SshRemove(a) => super::web_ssh::remove(ctx, actor, a),
+        Op::SshPause(a) => super::web_ssh::pause(ctx, actor, a),
         Op::EnvSecretsSet(a) => super::env_secrets::set(ctx, mask, actor, a),
         Op::EnvSecretsUnset(a) => super::env_secrets::unset(ctx, actor, a),
+        Op::EnvSecretsPause(a) => super::env_secrets::pause(ctx, actor, a),
         Op::EnvSecretFilesSet(a) => super::env_secret_files::set(ctx, mask, actor, a),
         Op::EnvSecretFilesUnset(a) => super::env_secret_files::unset(ctx, actor, a),
+        Op::EnvSecretFilesPause(a) => super::env_secret_files::pause(ctx, actor, a),
         Op::EnvSecretFilesInspect(a) => super::env_secret_files::inspect(ctx, mask, a),
         Op::McpAdd(a) => super::env_mcp::add(ctx, actor, a),
         Op::McpRemove(a) => super::env_mcp::remove(ctx, actor, a),
@@ -1744,15 +1754,7 @@ pub(super) fn load_cfg(ctx: &Context) -> std::result::Result<Config, String> {
 fn remove_packages(cfg: &mut Config, items: &[(Ecosystem, String)]) -> std::result::Result<(), String> {
     let mut next = cfg.clone();
     for (e, name) in items {
-        let list = super::policy::allowlist_mut(&mut next, *e);
-        let before = list.len();
-        list.retain(|n| n != name);
-        if list.len() == before {
-            return Err(format!(
-                "{} {name} is not in the allowlist (nothing was removed)",
-                e.name()
-            ));
-        }
+        super::policy::remove_package(&mut next, *e, name).map_err(|why| format!("{why} (nothing was removed)"))?;
     }
     *cfg = next;
     Ok(())
@@ -2073,6 +2075,7 @@ fn package_list(cfg: &Config) -> Vec<PackageEntry> {
         .flat_map(|e| {
             super::policy::allowlist(cfg, eco(e)).iter().map(move |n| PackageEntry {
                 ecosystem: e,
+                paused: super::policy::paused_packages(cfg, eco(e)).contains(n),
                 name: n.clone(),
             })
         })
@@ -3574,7 +3577,7 @@ mod tests {
                 .to_string()
         };
         assert_eq!(
-            op(3, "network.pause", json!({"domain": "github.com", "paused": true}))["ok"],
+            op(3, "network.pause", json!({"domains": ["github.com"], "paused": true}))["ok"],
             true
         );
         let line = last_audit();
@@ -3602,15 +3605,15 @@ mod tests {
             ("api.anthropic.com", "required"),
             ("example.com", "not in the list"),
         ] {
-            let r = op(4, "network.pause", json!({"domain": domain, "paused": true}));
+            let r = op(4, "network.pause", json!({"domains": [domain], "paused": true}));
             assert_eq!(r["ok"], false, "{why}: {r}");
         }
         assert_eq!(
-            op(5, "network.pause", json!({"domain": "pypi.org", "paused": false}))["ok"],
+            op(5, "network.pause", json!({"domains": ["pypi.org"], "paused": false}))["ok"],
             false
         );
         assert_eq!(
-            op(6, "network.pause", json!({"domain": "github.com", "paused": false}))["ok"],
+            op(6, "network.pause", json!({"domains": ["github.com"], "paused": false}))["ok"],
             true
         );
         assert!(last_audit().contains(r#""loosening":true"#));
@@ -3618,7 +3621,7 @@ mod tests {
         assert!(assets::render_allowlist(&cfg).lines().any(|l| l == "github.com"));
         // 移除暫停中的網域：暫停狀態一併清掉
         assert_eq!(
-            op(7, "network.pause", json!({"domain": ".pypi.org", "paused": true}))["ok"],
+            op(7, "network.pause", json!({"domains": [".pypi.org"], "paused": true}))["ok"],
             true
         );
         assert_eq!(op(8, "network.remove", json!({"domain": ".pypi.org"}))["ok"], true);
@@ -3679,7 +3682,7 @@ mod tests {
             r["result"]
                 .as_array()
                 .unwrap()
-                .contains(&json!({"ecosystem":"npm","name":"@types/*"}))
+                .contains(&json!({"ecosystem":"npm","name":"@types/*","paused":false}))
         );
         let r = call(
             &c,
@@ -3699,7 +3702,7 @@ mod tests {
             listed(&c)
                 .as_array()
                 .unwrap()
-                .contains(&json!({"ecosystem":"npm","name":"@types/*"}))
+                .contains(&json!({"ecosystem":"npm","name":"@types/*","paused":false}))
         );
         let r = call(
             &c,
@@ -3720,6 +3723,73 @@ mod tests {
             log.contains(r#""items":[{"ecosystem":"npm","value":"@types/*"},{"ecosystem":"pypi","value":"requests"}]"#),
             "{log}"
         );
+    }
+
+    /// 批次暫停套件：一個稽核事件；有一個不能改就都不改，也不留稽核。暫停後 agent 不能申請
+    #[test]
+    fn packages_are_paused_in_one_batch() {
+        let (_t, c) = ctx();
+        let op = |name: &str, args: Value| {
+            call(
+                &c,
+                &json!({"id": 1, "op": name, "actor": "uran", "args": args}).to_string(),
+            )
+        };
+        let npm = |n: &str| json!({"ecosystem": "npm", "name": n});
+        for n in ["react", "vue", "@types/*"] {
+            assert_eq!(op("packages.allow", npm(n))["ok"], true);
+        }
+        let before = audit_lines(&c);
+        for bad in [
+            npm("left-pad"),
+            npm("React"),
+            json!({"ecosystem": "pypi", "name": "react"}),
+        ] {
+            let r = op(
+                "packages.pause",
+                json!({"packages": [npm("react"), bad], "paused": true}),
+            );
+            assert_eq!(r["ok"], false, "{r}");
+        }
+        assert_eq!(audit_lines(&c), before);
+        let both = json!([npm("react"), npm("@types/*")]);
+        let r = op("packages.pause", json!({"packages": both, "paused": true}));
+        assert_eq!(r["ok"], true, "{r}");
+        let line = audit_lines(&c).lines().last().unwrap().to_string();
+        assert!(
+            line.contains(r#""op":"pause""#)
+                && line.contains(r#""loosening":false"#)
+                && line.contains(
+                    r#""items":[{"ecosystem":"npm","value":"react"},{"ecosystem":"npm","value":"@types/*"}]"#
+                ),
+            "{line}"
+        );
+        assert_eq!(
+            op("packages.list", json!({}))["result"],
+            json!([
+                {"ecosystem": "npm", "name": "react", "paused": true},
+                {"ecosystem": "npm", "name": "vue", "paused": false},
+                {"ecosystem": "npm", "name": "@types/*", "paused": true},
+            ])
+        );
+        let mut cfg = Config::load_readonly(&c.home).unwrap();
+        for name in ["react", "@types/node"] {
+            let e = super::super::envs::add_package(&mut cfg, "default", uran_web_proto::Ecosystem::Npm, name);
+            assert!(e.unwrap_err().0.contains("the user paused"), "{name}");
+        }
+        let r = op("packages.pause", json!({"packages": [npm("react")], "paused": false}));
+        assert_eq!(r["ok"], true, "{r}");
+        let line = audit_lines(&c).lines().last().unwrap().to_string();
+        assert!(
+            line.contains(r#""loosening":true"#) && line.contains(r#""value":"react""#),
+            "{line}"
+        );
+        // 移除暫停中的：狀態一併清掉
+        assert_eq!(
+            op("packages.remove", json!({"packages": [npm("@types/*")]}))["ok"],
+            true
+        );
+        assert!(load_cfg(&c).unwrap().package.npm_paused.is_empty());
     }
 
     #[test]
@@ -5639,7 +5709,7 @@ mod tests {
         assert_eq!(allow("github.com", false)["ok"], true);
         let e = allow("github.com", false);
         assert_eq!(e["error"], "github.com is already allowed");
-        op("network.pause", json!({"domain": "github.com", "paused": true}));
+        op("network.pause", json!({"domains": ["github.com"], "paused": true}));
         let e = allow("github.com", false);
         assert!(e["error"].as_str().unwrap().contains("is paused; resume it"), "{e}");
         let remove = |d: &str| op("network.remove", json!({"domain": d}))["result"].clone();

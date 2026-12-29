@@ -35,6 +35,7 @@ pub enum Route {
     Packages,
     PackagesAllow,
     PackagesRemove,
+    PackagesPause,
     PackagesInfo,
     Secrets,
     SecretsSet,
@@ -87,10 +88,13 @@ pub enum Route {
     SshAdd,
     SshEdit,
     SshRemove,
+    SshPause,
     EnvSecretsSet,
     EnvSecretsUnset,
+    EnvSecretsPause,
     EnvSecretFileSet,
     EnvSecretFileUnset,
+    EnvSecretFilesPause,
     EnvSecretFileInspect,
     McpAdd,
     McpRemove,
@@ -255,23 +259,24 @@ impl Route {
         use Route::*;
         match self {
             Login | Logout | AddTask | CancelTask(_) | RequeueTask(_) | ReopenTask(_) | Decide(..) | NetworkAllow
-            | NetworkRemove | NetworkPause | PackagesAllow | PackagesRemove | CspReport | SecretsSet | ConfigSave
-            | ConfigCheck | ConfigCancel | AgentSave | AgentFile | EnvironmentSave | EnvironmentDelete
-            | AgentDelete | AgentLessonRemove | EnvironmentRename | AgentRename | TaskMr | TaskDispatch
-            | TaskTransfer | TaskAnswer | ClaudeSave | ClaudeAdd | ClaudeAddConfirm | ClaudeRemove | ClaudeUpdate
-            | MarketAdd | MarketRemove | MarketBrowse | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop
-            | EnvClaudeReview | SystemApply | ForwardStart | ForwardDb | ForwardStop | HostPort | FollowDrop
-            | LearnStart | LearnStop | LearnApply | DecoyAck | SessionsRevoke | Stream | TaskDraftPublish(_)
-            | TaskDraftDelete(_) | ChatsStart | ChatsSend | ChatsBrowserHold | ChatsBrowserInput | ChatsJobStop
-            | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsModel | ChatsUnqueue | ChatsSendNow
-            | ChatsUpload | ChatsPermit | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect
-            | PermissionsSet | ReposRemove | MirrorsDelete | MigrationsApply | GitLabWatch | GitLabUpdate
-            | GitLabSeen | SchedulesSave | SchedulesAct | SshScan | FlowsSave | FlowsRemove | FlowsRestore
-            | FlowsStart | FlowsAct | LobbySend | LobbyAct | SshAdd | SshEdit | SshRemove | EnvSecretsSet
-            | EnvSecretsUnset | EnvSecretFileSet | EnvSecretFileUnset | EnvSecretFileInspect | McpAdd | McpRemove
-            | SystemRestart | EnvComponentsSave | EnvComponentVersions | PackagesInfo | EnvComponentsCheck
-            | ConfirmationsAct | ConfirmationsChange | ReviewsDecide | ReviewsSubmit | ChatsResumeNow
-            | ChatsResumeCancel | SystemUpdateClaude => Method::POST,
+            | NetworkRemove | NetworkPause | PackagesAllow | PackagesRemove | PackagesPause | CspReport
+            | SecretsSet | ConfigSave | ConfigCheck | ConfigCancel | AgentSave | AgentFile | EnvironmentSave
+            | EnvironmentDelete | AgentDelete | AgentLessonRemove | EnvironmentRename | AgentRename | TaskMr
+            | TaskDispatch | TaskTransfer | TaskAnswer | ClaudeSave | ClaudeAdd | ClaudeAddConfirm | ClaudeRemove
+            | ClaudeUpdate | MarketAdd | MarketRemove | MarketBrowse | EnvClaudeSave | EnvClaudeEdit
+            | EnvClaudeEditStop | EnvClaudeReview | SystemApply | ForwardStart | ForwardDb | ForwardStop | HostPort
+            | FollowDrop | LearnStart | LearnStop | LearnApply | DecoyAck | SessionsRevoke | Stream
+            | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend | ChatsBrowserHold
+            | ChatsBrowserInput | ChatsJobStop | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsModel
+            | ChatsUnqueue | ChatsSendNow | ChatsUpload | ChatsPermit | UpstreamsAdd | UpstreamsRemove
+            | UpstreamsOrder | UpstreamsRedirect | PermissionsSet | ReposRemove | MirrorsDelete | MigrationsApply
+            | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct | SshScan | FlowsSave
+            | FlowsRemove | FlowsRestore | FlowsStart | FlowsAct | LobbySend | LobbyAct | SshAdd | SshEdit
+            | SshRemove | SshPause | EnvSecretsSet | EnvSecretsUnset | EnvSecretFileSet | EnvSecretFileUnset
+            | EnvSecretsPause | EnvSecretFilesPause | EnvSecretFileInspect | McpAdd | McpRemove | SystemRestart
+            | EnvComponentsSave | EnvComponentVersions | PackagesInfo | EnvComponentsCheck | ConfirmationsAct
+            | ConfirmationsChange | ReviewsDecide | ReviewsSubmit | ChatsResumeNow | ChatsResumeCancel
+            | SystemUpdateClaude => Method::POST,
             _ => Method::GET,
         }
     }
@@ -294,7 +299,11 @@ impl Route {
             Route::SshEdit => SECRET_BODY,
             Route::ConfigSave | Route::ConfigCheck => CONFIG_BODY,
             // 批次移除套件：同學習模式的勾選，最多 500 筆
-            Route::LearnApply | Route::PackagesRemove | Route::PermissionsSet => LEARN_BODY,
+            Route::LearnApply
+            | Route::PackagesRemove
+            | Route::PackagesPause
+            | Route::NetworkPause
+            | Route::PermissionsSet => LEARN_BODY,
             Route::AgentFile | Route::TaskMr | Route::TaskAnswer => DOCUMENT_BODY,
             // 批次分派：50 項 (專案最長 255) 與 16 KiB 的內文
             Route::TaskDispatch => DISPATCH_BODY,
@@ -479,7 +488,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 161] = [
+pub const FIXED: [(&str, Route); 165] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -497,6 +506,7 @@ pub const FIXED: [(&str, Route); 161] = [
     ("/api/settings/network/pause", Route::NetworkPause),
     ("/api/settings/packages", Route::Packages),
     ("/api/settings/packages/remove", Route::PackagesRemove),
+    ("/api/settings/packages/pause", Route::PackagesPause),
     ("/api/packages/info", Route::PackagesInfo),
     ("/api/settings/secrets", Route::Secrets),
     ("/api/settings/config", Route::Config),
@@ -522,10 +532,13 @@ pub const FIXED: [(&str, Route); 161] = [
     ("/api/environments/ssh/add", Route::SshAdd),
     ("/api/environments/ssh/edit", Route::SshEdit),
     ("/api/environments/ssh/remove", Route::SshRemove),
+    ("/api/environments/ssh/pause", Route::SshPause),
     ("/api/environments/secrets/set", Route::EnvSecretsSet),
     ("/api/environments/secrets/unset", Route::EnvSecretsUnset),
+    ("/api/environments/secrets/pause", Route::EnvSecretsPause),
     ("/api/environments/secret-files/set", Route::EnvSecretFileSet),
     ("/api/environments/secret-files/unset", Route::EnvSecretFileUnset),
+    ("/api/environments/secret-files/pause", Route::EnvSecretFilesPause),
     ("/api/environments/secret-files/inspect", Route::EnvSecretFileInspect),
     ("/api/environments/mcp/add", Route::McpAdd),
     ("/api/environments/mcp/remove", Route::McpRemove),

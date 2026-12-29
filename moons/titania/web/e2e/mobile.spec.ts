@@ -154,9 +154,9 @@ test("手機：小型按鈕與圖示按鈕至少 44px (總覽卡片的核准與�
   await tall("拒絕");
   await tall("核准");
   await page.goto("/#/settings/network");
-  await tall("暫停");
+  await tall(/^暫停 /);
   // 列高跟著按鈕，相鄰兩列的按鈕不重疊
-  const pause = page.locator("main").getByRole("button", { name: "暫停" });
+  const pause = page.locator("main").getByRole("button", { name: /^暫停 / });
   const [a, b] = [(await pause.nth(0).boundingBox())!, (await pause.nth(1).boundingBox())!];
   expect(b.y).toBeGreaterThanOrEqual(a.y + a.height);
   await page.goto("/#/tasks?id=12");

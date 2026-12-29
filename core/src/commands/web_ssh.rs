@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use serde_json::json;
 use uran_web_proto::Username;
-use uran_web_proto::ssh::{SshAdd, SshAdded, SshEdit, SshEdited, SshNewKey, SshRemove, SshScan, SshScanned};
+use uran_web_proto::ssh::{
+    SshAdd, SshAdded, SshEdit, SshEdited, SshNewKey, SshPause, SshPaused, SshRemove, SshScan, SshScanned,
+};
 
 use super::Context;
 use super::ssh as cli;
@@ -89,6 +91,7 @@ pub(super) fn add(ctx: &Context, mask: &Masker, actor: &Username, a: &SshAdd) ->
         environment: env.into(),
         destinations: vec![dest.to_string()],
         host_keys: vec![format!("{} {}", dest.host, a.host_key)],
+        paused: false,
     };
     // 存檔前的檢查 (上限、host key 的內容) 先做：不通過時不產生私鑰
     let mut check = cfg.clone();
@@ -236,6 +239,36 @@ pub(super) fn remove(ctx: &Context, actor: &Username, a: &SshRemove) -> OpResult
     Ok(json!({}))
 }
 
+/// `ssh.pause`：一次收回 (或載入) 整批的 key，只重建一次 egress；私鑰留著
+pub(super) fn pause(ctx: &Context, actor: &Username, a: &SshPause) -> OpResult {
+    let (_g, _lock, cfg) = write_lock(ctx)?;
+    let envs = cli::set_paused(&mut cfg.clone(), &a.names, a.paused)?;
+    let old = fresh(ctx, cfg.clone());
+    let engine = old.engine.get().is_some();
+    let going = cli::Pausing::begin(&old, envs.clone(), a.paused && engine);
+    let saved = apply_settings(
+        ctx,
+        cfg,
+        actor,
+        Service::Egress,
+        cli::pause_event(&a.names, a.paused),
+        |cfg| cli::set_paused(cfg, &a.names, a.paused).map(|_| ()),
+    );
+    let now = fresh(ctx, load_cfg(ctx)?);
+    let settled = if engine { going.finish(&now) } else { Ok(()) };
+    saved?;
+    if let Err(e) = settled {
+        dlog!("ssh pause: {}", crate::sanitize::terminal_safe(&e.0));
+        if a.paused {
+            return Err("paused, but the key may stay usable for up to 30 seconds".into());
+        }
+    }
+    let running = |env: &String| engine && cli::running(&now, env).unwrap_or(false);
+    to_value(SshPaused {
+        start: !a.paused && !envs.iter().all(running),
+    })
+}
+
 fn safe(e: crate::error::Error) -> String {
     crate::sanitize::terminal_safe(&e.0)
 }
@@ -322,6 +355,49 @@ mod tests {
         assert!(!Config::load(&c.home).unwrap().ssh.contains_key("prod"));
         assert!(secrets::is_set(&c.home, "ssh-second").unwrap());
         assert!(err(&call(&c, "ssh.remove", json!({"name": "prod"}))).contains("no SSH key"));
+    }
+
+    /// 批次暫停：一個稽核事件、一次存檔；有一把不能改就都不改。私鑰與列表都留著，編輯不會恢復
+    #[test]
+    fn keys_are_paused_in_one_batch() {
+        let (_t, c) = ctx();
+        for n in ["prod", "stage"] {
+            assert_eq!(call(&c, "ssh.add", args(n))["ok"], true);
+        }
+        let pause = |names: Value, paused: bool| call(&c, "ssh.pause", json!({"names": names, "paused": paused}));
+        let before = audits(&c);
+        for (names, paused) in [
+            (json!(["prod", "missing"]), true),
+            (json!(["prod", "PROD"]), true),
+            (json!(["prod", "../github"]), true),
+            (json!(["prod", "prod"]), true),
+            (json!([]), true),
+            (json!(["prod"]), false),
+        ] {
+            assert_eq!(pause(names.clone(), paused)["ok"], false, "{names}");
+        }
+        assert_eq!(audits(&c), before);
+        let r = pause(json!(["prod", "stage"]), true);
+        assert_eq!(r["result"], json!({"start": false}), "{r}");
+        let line = audits(&c).lines().last().unwrap().to_string();
+        assert!(
+            line.contains(r#""items":["prod","stage"]"#) && line.contains(r#""loosening":false"#),
+            "{line}"
+        );
+        let cfg = Config::load(&c.home).unwrap();
+        assert!(ssh::grants(&cfg, "default").is_empty() && ssh::enabled(&cfg, "default"));
+        assert!(secrets::is_set(&c.home, "ssh-prod").unwrap());
+        let list = call(&c, "environments.list", json!({}))["result"][0]["ssh"].clone();
+        assert_eq!((&list[0]["paused"], &list[1]["paused"]), (&json!(true), &json!(true)));
+        let edit = json!({"name": "prod", "new_name": "web", "new_key": null,
+            "login": {"user": "root", "host": "prod.example.com:22", "host_key": null}});
+        let r = call(&c, "ssh.edit", edit);
+        assert_eq!(r["result"]["key"]["paused"], true, "{r}");
+        let r = pause(json!(["web"]), false);
+        assert_eq!(r["result"]["start"], true, "no signing container is running: {r}");
+        assert!(audits(&c).lines().last().unwrap().contains(r#""loosening":true"#));
+        let cfg = Config::load(&c.home).unwrap();
+        assert_eq!(ssh::logins(&cfg, "default"), ["root@prod.example.com:22"]);
     }
 
     /// 繞過：titania 被攻破時直接送的參數。都不留下設定與私鑰

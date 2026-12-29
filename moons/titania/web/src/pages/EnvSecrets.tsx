@@ -1,17 +1,25 @@
 // 環境頁的「Agent 的 Secret」：給 Agent 的環境變數。新增、換值、改說明、移除；值存入後不能讀出。
 
 import { KeysThere, useConfigurable, useReadOnly, useHostApi, useWhere } from "../lib/hosts";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { ApiError } from "../api/client";
 import type { EnvironmentView, EnvSecretView } from "../api/types";
+import { PauseBtn, PauseCmds, PauseState, usePausing, type PauseText } from "../components/Pausing";
 import { Btn, Confirm, Dialog, Field, InfoTip, InlineError, MessageBar, RiskNote, Txt } from "../components/ui";
 import { ABOUT_MAX, bypassesConnector, checkSecret, EMPTY_SECRET, type SecretForm } from "../lib/envSecrets";
 import { clean } from "../lib/text";
 import { useSecret } from "../lib/unsaved";
+import { useSelection } from "../lib/useSelection";
 import { useAction, useBusy, useLeft } from "../lib/useApi";
 
 const HELP =
   "Agent 的指令用環境變數讀取，例如 $SENTRY_TOKEN。下一個回合生效。\nuran 會把結果中的值換成名稱，但擋不住刻意外流。";
+const item = (s: EnvSecretView) => ({ label: clean(s.name), name: s.name, paused: s.paused === true });
+const PAUSE: PauseText = {
+  unit: "Secret",
+  resume: [["之後", "下一個回合起，Agent 又拿得到"]],
+  pause: () => ({ facts: [["之後", "下一個回合起，Agent 拿不到"]], notes: ["已啟動的程式仍保有它。要完全停用，請到發行的網站撤銷。"] }),
+};
 
 /** `secret` 為 null：新增 */
 function SecretDialog({ env, secret, onClose, onSaved }: { env: EnvironmentView; secret: EnvSecretView | null; onClose: () => void; onSaved: (name: string) => void }) {
@@ -101,6 +109,21 @@ export function EnvSecrets({ env, onReload }: { env: EnvironmentView; onReload: 
   const own = useConfigurable() === "own";
   const where = useWhere();
   const listed = own && !locked ? `有哪些 Secret ${where}` : undefined;
+  const sel = useSelection(useMemo(() => env.secrets.map((x) => x.name), [env.secrets]));
+  const picked = env.secrets.filter((x) => sel.selected.has(x.name));
+  const pausing = usePausing({
+    text: PAUSE,
+    act,
+    disabled: own,
+    send: async (items: readonly ReturnType<typeof item>[], paused) => {
+      await api("/api/environments/secrets/pause", { method: "POST", body: { environment: env.name, names: items.map((x) => x.name), paused } });
+      return [];
+    },
+    onDone: (ok) => {
+      if (ok) sel.clear();
+      onReload();
+    },
+  });
   const remove = (s: EnvSecretView) =>
     void act
       .run(() => api("/api/environments/secrets/unset", { method: "POST", body: { environment: env.name, name: s.name } }), `已移除 ${clean(s.name)}`)
@@ -111,9 +134,12 @@ export function EnvSecrets({ env, onReload }: { env: EnvironmentView; onReload: 
         <h2 className="ag-h">
           Agent 的 Secret <InfoTip id="env-secrets-help" text={HELP} label="Agent 的 Secret 的說明" /> <KeysThere />
         </h2>
-        <Btn onClick={() => setEditing("new")} disabled={act.busy || locked || own} title={listed}>
-          新增 Secret
-        </Btn>
+        <div className="env-ssh-b">
+          {picked.length > 0 && <PauseCmds buttons pausing={pausing} picked={picked.map(item)} />}
+          <Btn onClick={() => setEditing("new")} disabled={act.busy || locked || own} title={listed}>
+            新增 Secret
+          </Btn>
+        </div>
       </div>
       {env.secrets.length === 0 ? (
         <p className="env-note">沒有 Secret</p>
@@ -122,8 +148,12 @@ export function EnvSecrets({ env, onReload }: { env: EnvironmentView; onReload: 
           <table className="grid t-cards" aria-label="Agent 的 Secret">
             <thead>
               <tr>
+                <th className="cb">
+                  <input type="checkbox" aria-label="全選" checked={sel.all} disabled={act.busy || locked || own} onChange={sel.toggleAll} />
+                </th>
                 <th>名稱</th>
                 <th>說明</th>
+                <th>狀態</th>
                 <th>
                   <span className="sr-only">操作</span>
                 </th>
@@ -131,14 +161,21 @@ export function EnvSecrets({ env, onReload }: { env: EnvironmentView; onReload: 
             </thead>
             <tbody>
               {env.secrets.map((s) => (
-                <tr key={s.name}>
+                <tr key={s.name} className={sel.selected.has(s.name) ? "picked" : undefined}>
+                  <td className="cb">
+                    <input type="checkbox" aria-label={`選取 ${clean(s.name)}`} disabled={act.busy || locked || own} checked={sel.selected.has(s.name)} onChange={() => sel.toggle(s.name)} />
+                  </td>
                   <td data-label="名稱">
                     <Txt className="mono" value={s.name} />
                   </td>
                   <td className="ssh-fp t-full" data-label="說明">
                     {s.ready ? <Txt value={s.about} /> : <span className="c-warn">{own ? "還沒有值，Agent 拿不到" : "讀不到值，這個環境的 Agent 無法開始：請重新輸入或移除"}</span>}
                   </td>
+                  <td data-label="狀態">
+                    <PauseState paused={s.paused === true} on="使用中" />
+                  </td>
                   <td className="ssh-act t-full">
+                    <PauseBtn pausing={pausing} item={item(s)} />
                     <Btn className="sm" aria-label={`修改 ${clean(s.name)}`} disabled={act.busy || locked} onClick={() => setEditing(s)}>
                       修改
                     </Btn>
@@ -152,6 +189,7 @@ export function EnvSecrets({ env, onReload }: { env: EnvironmentView; onReload: 
           </table>
         </div>
       )}
+      {pausing.dialog}
       <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       {editing && (
         <SecretDialog

@@ -6,7 +6,8 @@
 use serde_json::json;
 use uran_web_proto::Username;
 use uran_web_proto::env_secrets::{
-    EnvSecretSet, EnvSecretUnset, EnvSecretView, bypasses_connector, check_about, check_name, check_value,
+    EnvSecretSet, EnvSecretUnset, EnvSecretView, EnvSecretsPause, bypasses_connector, check_about, check_name,
+    check_value,
 };
 
 use super::web::{Masker, OpResult, audit_first, internal, write_lock};
@@ -19,7 +20,7 @@ use crate::home::Home;
 use crate::sanitize::terminal_safe;
 use crate::secrets;
 
-/// Environment 的 agent 啟動時要帶入的 (名稱, 值)。有一個讀不到就是錯誤：不在少了 token 的情況下開始
+/// Environment 的 agent 啟動時要帶入的 (名稱, 值)；暫停的不帶入。有一個讀不到就是錯誤：不在少了 token 的情況下開始
 pub fn values(home: &Home, cfg: &Config, env: &str) -> Result<Vec<(String, String)>> {
     super::env_secret_files::check_ready(home, cfg, env)?;
     let Some(e) = agents::environment(&cfg.environments, env) else {
@@ -29,6 +30,7 @@ pub fn values(home: &Home, cfg: &Config, env: &str) -> Result<Vec<(String, Strin
     let follows = cfg.host_access.follows.is_some();
     e.secrets
         .keys()
+        .filter(|name| !e.secrets_paused.contains(*name))
         .filter(|name| !follows || !matches!(secrets::is_set(home, &secrets::env_file(env, name)), Ok(false)))
         .map(|name| {
             let missing = |why: &str| {
@@ -49,6 +51,21 @@ pub fn values(home: &Home, cfg: &Config, env: &str) -> Result<Vec<(String, Strin
         .collect()
 }
 
+/// 暫停中的 (名稱, 值)：只給 core 比對 tool 的結果。讀不到的略過
+pub(super) fn paused_values(home: &Home, env: &str, e: &EnvironmentConfig) -> Vec<(String, String)> {
+    let value = |name: &String| Some((name.clone(), secrets::get(home, &secrets::env_file(env, name)).ok()??));
+    e.secrets_paused.iter().filter_map(value).collect()
+}
+
+/// 存檔，並讓 hook 知道有沒有暫停中的 (暫停時先標記：不會有一段時間不遮蔽)
+fn save_paused(home: &Home, cfg: &Config, env: &str, paused: bool) -> Result<()> {
+    if paused {
+        super::env_secret_files::mark_env(home, cfg, env)?;
+    }
+    cfg.save(home)?;
+    super::env_secret_files::mark_env(home, cfg, env)
+}
+
 /// `environments.list` 用：不含值
 pub fn views(home: &Home, env: &str, e: &EnvironmentConfig, mask: &Masker) -> Vec<EnvSecretView> {
     e.secrets
@@ -57,6 +74,7 @@ pub fn views(home: &Home, env: &str, e: &EnvironmentConfig, mask: &Masker) -> Ve
             name: name.clone(),
             about: mask.text(about, uran_web_proto::env_secrets::MAX_ABOUT),
             ready: matches!(secrets::get(home, &secrets::env_file(env, name)), Ok(Some(_))),
+            paused: e.secrets_paused.contains(name),
         })
         .collect()
 }
@@ -156,9 +174,8 @@ impl Change<'_> {
     }
 }
 
-/// 從 `cfg` 移除；沒有這一個，或還有 MCP Server 在用時為錯誤
-fn take(cfg: &mut Config, env: &str, name: &str) -> Result<()> {
-    // MCP Server 用它登入：先移除 Server，不留下登入不了的
+/// MCP Server 用它登入時為錯誤：先移除 Server，不留下登入不了的
+fn not_used(cfg: &Config, env: &str, name: &str) -> Result<()> {
     if let Some((server, _)) = cfg
         .environments
         .get(env)
@@ -168,10 +185,67 @@ fn take(cfg: &mut Config, env: &str, name: &str) -> Result<()> {
             "the MCP server {server} of {env} signs in with {name}; remove the server first"
         )));
     }
-    match cfg.environments.get_mut(env).and_then(|e| e.secrets.remove(name)) {
+    Ok(())
+}
+
+/// 從 `cfg` 移除，暫停狀態一併拿掉；沒有這一個，或還有 MCP Server 在用時為錯誤
+fn take(cfg: &mut Config, env: &str, name: &str) -> Result<()> {
+    not_used(cfg, env, name)?;
+    let e = cfg.environments.get_mut(env);
+    match e.and_then(|e| e.secrets.remove(name).map(|_| e.secrets_paused.remove(name))) {
         Some(_) => Ok(()),
         None => Err(Error::new(format!("no secret {name} in {env}"))),
     }
+}
+
+/// 暫停或恢復 (CLI 與 WebUI 共用)。沒有這一個、已是那個狀態、還有 MCP Server 在用的拒絕；有一個被拒絕就整批不改
+fn set_paused(cfg: &mut Config, env: &str, names: &[String], paused: bool) -> Result<()> {
+    let mut next = cfg.clone();
+    for name in names {
+        let e = next.environments.get_mut(env).filter(|e| e.secrets.contains_key(name));
+        let list = &mut e
+            .ok_or_else(|| Error::new(format!("no secret {name} in {env}")))?
+            .secrets_paused;
+        let changed = if paused {
+            list.insert(name.clone())
+        } else {
+            list.remove(name)
+        };
+        if !changed {
+            let is = if paused { "already" } else { "not" };
+            return Err(Error::new(format!("{name} is {is} paused")));
+        }
+        if paused {
+            not_used(cfg, env, name)?;
+        }
+    }
+    next.check()?;
+    *cfg = next;
+    Ok(())
+}
+
+fn pause_event(env: &str, names: &[String], paused: bool) -> serde_json::Value {
+    let items = names.iter().cloned().map(Into::into).collect();
+    policy::pause_event(&format!("environments.{env}.secrets"), items, paused)
+}
+
+/// `uran env secret pause|resume`
+fn pause_cli(ctx: &mut Context, env: &str, names: &[String], paused: bool) -> Result<()> {
+    let _lock = policy::lock_and_reload(ctx)?;
+    let mut cfg = ctx.cfg.clone();
+    set_paused(&mut cfg, env, names, paused)?;
+    save_paused(&ctx.home, &cfg, env, paused)?;
+    ctx.cfg = cfg;
+    policy::audit(ctx, pause_event(env, names, paused));
+    let list = names.join(", ");
+    if paused {
+        println!(
+            "paused {list}: agents in {env} do not get it from their next turn or session; programs that are already running keep it, so revoke it at its provider to stop its use"
+        );
+    } else {
+        println!("resumed {list}: agents in {env} get it from their next turn or session");
+    }
+    Ok(())
 }
 
 fn unset_event(env: &str, name: &str) -> serde_json::Value {
@@ -191,7 +265,12 @@ pub fn cli(ctx: &mut Context, cmd: EnvSecretCmd) -> Result<()> {
                     Ok(Some(_)) => "set",
                     _ => "unreadable",
                 };
-                println!("{name:<24} {state:<10} {}", terminal_safe(about));
+                let paused = if e.secrets_paused.contains(name) {
+                    " (paused)"
+                } else {
+                    ""
+                };
+                println!("{name:<24} {state:<10} {}{paused}", terminal_safe(about));
             }
             Ok(())
         }
@@ -213,7 +292,11 @@ pub fn cli(ctx: &mut Context, cmd: EnvSecretCmd) -> Result<()> {
             change.save(&ctx.home, &cfg, new)?;
             ctx.cfg = cfg;
             policy::audit(ctx, change.event(new));
-            println!("saved; agents in {env} get {name} from their next turn or session");
+            if agents::environment(&ctx.cfg.environments, &env).is_some_and(|e| e.secrets_paused.contains(&name)) {
+                println!("saved; {name} is still paused (uran env secret resume {env} {name})");
+            } else {
+                println!("saved; agents in {env} get {name} from their next turn or session");
+            }
             if bypasses_connector(&name, Some(&value)) {
                 eprintln!(
                     "[uran] warning: with a GitLab or GitHub token, agents can call the API directly, without uran's approvals and secret scan"
@@ -225,7 +308,7 @@ pub fn cli(ctx: &mut Context, cmd: EnvSecretCmd) -> Result<()> {
             let _lock = policy::lock_and_reload(ctx)?;
             let mut cfg = ctx.cfg.clone();
             take(&mut cfg, &env, &name)?;
-            cfg.save(&ctx.home)?;
+            save_paused(&ctx.home, &cfg, &env, false)?;
             ctx.cfg = cfg;
             policy::audit(ctx, unset_event(&env, &name));
             secrets::unset(&ctx.home, &secrets::env_file(&env, &name))?;
@@ -234,6 +317,8 @@ pub fn cli(ctx: &mut Context, cmd: EnvSecretCmd) -> Result<()> {
             );
             Ok(())
         }
+        EnvSecretCmd::Pause { env, names } => pause_cli(ctx, &env, &names, true),
+        EnvSecretCmd::Resume { env, names } => pause_cli(ctx, &env, &names, false),
     }
 }
 
@@ -270,8 +355,23 @@ pub(super) fn unset(ctx: &Context, actor: &Username, a: &EnvSecretUnset) -> OpRe
     let (_g, _lock, mut cfg) = write_lock(ctx)?;
     take(&mut cfg, env, &a.name).map_err(safe)?;
     audit_first(ctx, "settings_changed", Some(actor), unset_event(env, &a.name))?;
-    cfg.save(&ctx.home).map_err(internal)?;
+    save_paused(&ctx.home, &cfg, env, false).map_err(internal)?;
     secrets::unset(&ctx.home, &secrets::env_file(env, &a.name)).map_err(internal)?;
+    Ok(json!({}))
+}
+
+/// `env_secrets.pause`：值留著，遮蔽與 push 的比對不變
+pub(super) fn pause(ctx: &Context, actor: &Username, a: &EnvSecretsPause) -> OpResult {
+    let env = a.environment.as_str();
+    let (_g, _lock, mut cfg) = write_lock(ctx)?;
+    set_paused(&mut cfg, env, &a.names, a.paused).map_err(safe)?;
+    audit_first(
+        ctx,
+        "settings_changed",
+        Some(actor),
+        pause_event(env, &a.names, a.paused),
+    )?;
+    save_paused(&ctx.home, &cfg, env, a.paused).map_err(internal)?;
     Ok(json!({}))
 }
 
@@ -370,7 +470,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             web["secrets"],
-            json!([{"name": "SENTRY_TOKEN", "about": "唯讀", "ready": true}])
+            json!([{"name": "SENTRY_TOKEN", "about": "唯讀", "ready": true, "paused": false}])
         );
         let new = call(
             &c,
@@ -394,6 +494,115 @@ mod tests {
         assert_eq!(call(&c, "env_secrets.unset", gone.clone())["ok"], true);
         assert!(stored(&c, "web").is_empty() && files(&c).is_empty());
         assert_eq!(call(&c, "env_secrets.unset", gone)["ok"], false);
+    }
+
+    /// 暫停：下一個回合起不帶入，值與遮蔽都留著；換值不會恢復，移除後再加入是生效的。有一個不能改就都不改
+    #[test]
+    fn paused_secrets_are_not_given_to_agents() {
+        let (_t, c) = ctx();
+        for n in ["SENTRY_TOKEN", "NPM_READ"] {
+            assert_eq!(call(&c, "env_secrets.set", args(n, json!(VALUE), true))["ok"], true);
+        }
+        let pause = |env: &str, names: Value, paused: bool| {
+            call(
+                &c,
+                "env_secrets.pause",
+                json!({"environment": env, "names": names, "paused": paused}),
+            )
+        };
+        let given = || stored(&c, "web").into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+        let before = audits(&c);
+        for (env, names, paused) in [
+            ("web", json!(["SENTRY_TOKEN", "MISSING"]), true),
+            ("web", json!(["SENTRY_TOKEN", "sentry_token"]), true),
+            ("default", json!(["SENTRY_TOKEN"]), true),
+            ("nope", json!(["SENTRY_TOKEN"]), true),
+            ("web", json!(["SENTRY_TOKEN"]), false),
+            ("web", json!(["SENTRY_TOKEN", "../../github"]), true),
+            ("web", json!([]), true),
+        ] {
+            let r = pause(env, names.clone(), paused);
+            assert_eq!(r["ok"], false, "{env} {names}");
+        }
+        assert_eq!((given().len(), audits(&c)), (2, before));
+
+        assert_eq!(pause("web", json!(["SENTRY_TOKEN"]), true)["ok"], true);
+        assert_eq!(given(), ["NPM_READ"]);
+        assert_eq!(
+            pause("web", json!(["NPM_READ", "SENTRY_TOKEN"]), true)["ok"],
+            false,
+            "one is paused"
+        );
+        assert_eq!(given(), ["NPM_READ"]);
+        assert_eq!(files(&c).len(), 2, "the value stays");
+        let cfg = Config::load_readonly(&c.home).unwrap();
+        let known = crate::commands::daemon::known_secrets(&c.home, &cfg);
+        assert!(known.0.iter().any(|v| v == VALUE), "still masked and compared");
+        assert!(audits(&c).contains(r#""op":"pause""#) && !audits(&c).contains(VALUE));
+        // 換值、改說明不會恢復
+        assert_eq!(
+            call(
+                &c,
+                "env_secrets.set",
+                args("SENTRY_TOKEN", json!("replaced-value"), false)
+            )["ok"],
+            true
+        );
+        assert_eq!(given(), ["NPM_READ"]);
+        // 讀不到暫停的值不影響回合
+        std::fs::remove_file(c.home.path("secrets/env-web.SENTRY_TOKEN")).unwrap();
+        assert_eq!(given(), ["NPM_READ"]);
+        assert_eq!(
+            call(&c, "env_secrets.set", args("SENTRY_TOKEN", json!(VALUE), false))["ok"],
+            true
+        );
+        assert_eq!(pause("web", json!(["SENTRY_TOKEN"]), false)["ok"], true);
+        assert_eq!(given().len(), 2);
+        assert!(audits(&c).contains(r#""op":"resume""#));
+
+        assert_eq!(pause("web", json!(["SENTRY_TOKEN"]), true)["ok"], true);
+        let gone = json!({"environment": "web", "name": "SENTRY_TOKEN"});
+        assert_eq!(call(&c, "env_secrets.unset", gone)["ok"], true);
+        assert_eq!(
+            call(&c, "env_secrets.set", args("SENTRY_TOKEN", json!(VALUE), true))["ok"],
+            true
+        );
+        assert_eq!(given().len(), 2);
+    }
+
+    /// MCP Server 用來登入的不能暫停；暫停中的也不能拿來加 Server
+    #[test]
+    fn a_secret_used_by_an_mcp_server_is_not_paused() {
+        let (_t, c) = ctx();
+        for n in ["A_TOKEN", "B_TOKEN"] {
+            assert_eq!(call(&c, "env_secrets.set", args(n, json!(VALUE), true))["ok"], true);
+        }
+        let add = |name: &str, secret: &str| {
+            let a = json!({"environment": "web", "name": name, "url": "https://mcp.example.com/", "secret": secret});
+            call(&c, "mcp.add", a)
+        };
+        let r = add("a", "A_TOKEN");
+        assert_eq!(r["ok"], true, "{r}");
+        let pause = |n: &[&str]| {
+            call(
+                &c,
+                "env_secrets.pause",
+                json!({"environment": "web", "names": n, "paused": true}),
+            )
+        };
+        let r = pause(&["B_TOKEN", "A_TOKEN"]);
+        assert!(r["error"].as_str().unwrap().contains("MCP server a"), "{r}");
+        assert_eq!(stored(&c, "web").len(), 2);
+        assert_eq!(pause(&["B_TOKEN"])["ok"], true);
+        let r = add("b", "B_TOKEN");
+        assert!(r["error"].as_str().unwrap().contains("is paused"), "{r}");
+        // 手動改設定也不接受
+        let mut cfg = Config::load_readonly(&c.home).unwrap();
+        let e = cfg.environments.get_mut("web").unwrap();
+        e.secrets_paused = ["A_TOKEN".to_string()].into();
+        assert!(cfg.check().is_err());
+        cfg.environments.get_mut("web").unwrap().secrets_paused = ["TYPO".to_string()].into();
+        assert!(cfg.check().is_err());
     }
 
     /// 繞過：titania 被攻破時直接送的參數。都不留下設定與檔案，也不改到別的秘密

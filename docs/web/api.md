@@ -49,6 +49,7 @@
 | `POST /api/environments/secrets/set` | 給 agent 的 secret：`{environment, name, about, value, create}`，新增時為放寬 |
 | | `value` 為 `null` 時只改說明；`create: true` 時同名的已存在就拒絕，`false` 時不存在就拒絕 |
 | `POST /api/environments/secrets/unset` | 移除：`{environment, name}` |
+| `POST /api/environments/secrets/pause`、`…/secret-files/pause` | 一次暫停或恢復：`{environment, names, paused}`，1 到 32 個 (機密檔案 16 個)；有一個不行就都不改，恢復為放寬 |
 | `POST /api/environments/secret-files/set` | 給 agent 的機密檔案：`{environment, name, about, data, mask, plain, create}`，新增或改遮蔽的選擇時為放寬 |
 | | `data` 為 base64，`null` 時內容不變；`create` 同上 |
 | `POST /api/environments/secret-files/unset` | 移除：`{environment, name}` |
@@ -64,6 +65,7 @@
 | | `new_key`：`null` 為不換、`"generate"` 由 core 產生、`{"paste": 私鑰檔的內容}` |
 | | `problems`：已存檔但沒有完全套用的部分。`egress` 沒有重建、`load` 簽章容器還沒載入 key、`old_file` 舊名稱的私鑰檔刪不掉 |
 | `POST /api/environments/ssh/remove` | 移除：`{name}`，先收回 key 再切斷連線 |
+| `POST /api/environments/ssh/pause` | 一次暫停或恢復：`{names, paused}`，1 到 32 個；有一個不行就都不改，恢復為放寬。回 `{start}`，意義同 `add` |
 | `POST /api/system/apply` | 重建設定已變更的 Environment 容器，即 `GET /api/system` 的 `outdated` |
 | | 有 session 的等結束後由 daemon 重建，失敗時每 30 秒重試 |
 | | 回 `{applied, waiting, failed}`；一個重建失敗時繼續其他的，`failed` 為 `{environment, reason}` |
@@ -96,9 +98,11 @@
 | | 不是 MR 任務、draft note 不屬於這個 MR 都回錯誤 |
 | `GET /api/audit?source=&days=&q=&page=&size=` | 稽核 |
 | `GET`、`POST /api/settings/network`、`POST …/network/remove` | 網路白名單；清單每筆 `{domain, include_subdomains, paused}` |
-| | 移除與暫停的回覆帶 `covered_by` (字串，沒有則省略)：仍允許它的萬用項目、SSH 金鑰 (`ssh.<名稱>`) 或 MCP Server (`mcp.<Environment>.<名稱>`)，agent 還連得到；加入暫停中的網域回錯誤，說明要恢復 |
-| `POST /api/settings/network/pause` | 暫停或恢復一筆：`{domain, paused}`，`domain` 為清單上的原樣 (規則同移除) |
-| `GET`、`POST /api/settings/packages`、`POST …/packages/remove` | 套件白名單 |
+| | 移除的回覆帶 `covered_by` (字串，沒有則省略)：仍允許它的萬用項目、SSH 金鑰 (`ssh.<名稱>`) 或 MCP Server (`mcp.<Environment>.<名稱>`)，agent 還連得到；加入暫停中的網域回錯誤，說明要恢復 |
+| `POST /api/settings/network/pause` | 一次暫停或恢復：`{domains, paused}`，1 到 500 個、不重複，為清單上的原樣 (規則同移除)；有一個不行就都不改，只套用一次 |
+| | 回 `{still: [{domain, covered_by}]}`：暫停後仍連得到的，`covered_by` 同上 |
+| `GET`、`POST /api/settings/packages`、`POST …/packages/remove` | 套件白名單；清單每筆 `{ecosystem, name, paused}` |
+| `POST /api/settings/packages/pause` | 一次暫停或恢復：`{packages: [{ecosystem, name}], paused}`，規則同移除 |
 | | 移除一次可多個：`{packages: [{ecosystem, name}]}`，1 到 500 個、不重複；有一個不在白名單就整批不移除，只重建 portia 一次 |
 | `POST /api/packages/info` | 審查套件時的資料：`{ecosystem, name}` → 授權、下載數、star、原始碼、漏洞 ([套件檢查](../packages.md)) |
 | `GET`、`POST /api/settings/config`、`POST …/config/cancel` | 設定：目前值、儲存、取消提案 |

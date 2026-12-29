@@ -1054,7 +1054,7 @@ fn other_command(key: &str) -> Option<&'static str> {
     Some(match key.split('.').next()? {
         "db" => "`uran db enable` or `uran db disable`",
         "network" | "network_paused" => "`uran network allow|remove|pause|resume`",
-        "package" => "`uran package allow|remove` or `uran package upstream`",
+        "package" => "`uran package allow|remove|pause|resume` or `uran package upstream`",
         "permissions" => "`uran permission set|unset`",
         "agents" => "`uran agent <name> --model|--modes|…` or the WebUI",
         "environments" => "`uran env add|set|remove`",

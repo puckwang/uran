@@ -287,6 +287,8 @@ uran env remove frontend
 ```
 uran env secret set frontend SENTRY_TOKEN --about "查 Sentry 的錯誤，唯讀"   # 提示輸入值，或由 stdin
 uran env secret list frontend
+uran env secret pause frontend SENTRY_TOKEN     # 暫停：值留著，但不給 Agent
+uran env secret resume frontend SENTRY_TOKEN
 uran env secret unset frontend SENTRY_TOKEN
 ```
 
@@ -299,6 +301,12 @@ uran env secret unset frontend SENTRY_TOKEN
     - 每個 Environment 最多 32 個
     - 名稱或值看起來是 GitLab、GitHub 的 token 時警告：Agent 可以不經 uran 的核准直接呼叫 API
 - `list`：名稱、說明，與值是否讀得到 (`set`、`unreadable`)；不顯示值
+- `pause`、`resume`：暫停、恢復，一次可以給多個，有一個不行就都不改。`list` 標 `(paused)`
+    - 下一個 session 或回合生效；已啟動的程式仍保有值，要完全停用就到發行的網站撤銷
+    - 暫停中仍遮蔽這個值，也仍比對 push 與留言，見[秘密的比對](../security.md#秘密的比對)
+    - MCP Server 用它登入時不能暫停；暫停中的也不能給新的 MCP Server 用
+    - 暫停中的值讀不到時不影響回合
+    - `resume` 的稽核記 `loosening`
 - `unset`：移除；[MCP Server](#uran-env-mcp) 用它登入時拒絕，先移除那個 Server；已啟動的程式仍保有值，要完全停用就到發行的網站撤銷
 - 值讀不到時，這個 Environment 的 session 與回合不會開始，錯誤指出是哪一個
 - **Agent 讀得到值**，處理不受信任的 MR、Issue 時也一樣。uran 會換掉 tool 結果中的值並掃描 push 與留言，但擋不住刻意外流，見[已知風險](../security.md#已知風險)
@@ -316,6 +324,8 @@ saved; agents in frontend can read /secrets/app.env now
 
 $ uran env secret-file set frontend app.env --mask DB_HOST   # 只改遮蔽的選擇
 $ uran env secret-file list frontend
+$ uran env secret-file pause frontend app.env   # 暫停：內容留著，但 /secrets 裡沒有
+$ uran env secret-file resume frontend app.env
 $ uran env secret-file unset frontend app.env
 ```
 
@@ -327,6 +337,10 @@ $ uran env secret-file unset frontend app.env
     - 一般的值不要遮蔽：遮蔽 `production` 後，其他地方的同一個字也會換掉，含有它的 push 也會擋下
     - SSH 私鑰會提醒改用 [`uran ssh`](ssh.md)；GitLab、GitHub 的 token 會警告，同 `uran env secret`
 - `list`：檔名、大小與說明；不顯示內容
+- `pause`、`resume`：暫停、恢復，一次可以給多個，有一個不行就都不改。`list` 標 `(paused)`
+    - 立即生效，執行中的 session 也一樣；已讀過的程式仍保有內容，要完全停用就到發行的網站撤銷
+    - 暫停中仍遮蔽它的值，也仍比對 push 與留言，見[秘密的比對](../security.md#秘密的比對)
+    - `resume` 的稽核記 `loosening`
 - `unset`：移除；已讀過的程式仍保有內容，要完全停用就到發行的網站撤銷
 - 程式只讀固定路徑 (例如 repo 裡的 `.env`) 時，由 Agent 放一個指向 `/secrets/<檔名>` 的連結，不進 commit
 - 檔案讀不到時，這個 Environment 的 session 與回合不會開始，錯誤指出是哪一個

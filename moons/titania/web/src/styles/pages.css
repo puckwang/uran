@@ -6454,6 +6454,19 @@ button.ch-opt:disabled {
     display: none;
   }
 
+  /* 勾選框與名稱同一行；選取的底色蓋整張卡片 */
+  .grid.t-cards td.cb {
+    width: auto;
+  }
+
+  .t-cards tbody tr.picked {
+    background: var(--sel);
+  }
+
+  .grid.t-cards tr.picked td {
+    background: none;
+  }
+
   .t-cards td[data-label]::before {
     content: attr(data-label);
     margin-right: 8px;
@@ -7879,6 +7892,15 @@ button.co-tc-n:hover {
 .net-state .btn {
   margin-left: 8px;
 }
+
+/* 一起暫停、恢復的確認：列出全部，太多時捲動 */
+.pause-list {
+  max-height: 200px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
 /* 用量分析 (#/usage) */
 .us-body { display: flex; flex-direction: column; gap: 14px; }
 .us-body > * { flex: none; }
@@ -8397,7 +8419,17 @@ a.mode-chip:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+/* 選了才出現的暫停、恢復在新增的左邊 */
+.env-ssh-b {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 6px;
+  margin-left: auto;
 }
 
 .grid td.ssh-fp {

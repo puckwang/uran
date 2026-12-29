@@ -265,6 +265,15 @@ core 回傳 `pending_approval` 時，miranda 先不回給 agent，每秒以 `app
 
 成功 204；core 沒有連線或拒絕 503。
 
+`POST /hook/mask`：`/opt/uran/hooks/mask-secrets.py` 請 core 找出 tool 結果中暫停的 secret ([秘密的比對](../../../docs/security.md#秘密的比對))。入口檢查同 `/mcp`。
+
+| 欄位 | 規則 |
+|---|---|
+| `texts` | 1..=1000 個字串 |
+| 其他欄位、型別不符 | 400 |
+
+成功 200：`{"spans": [[[頭, 尾, 名稱], …], …]}`，與 `texts` 一一對應，位置以 Unicode 字元計。core 沒有連線、拒絕或 2 秒沒有回應 503。
+
 ## 控制通道 (miranda ↔ core)
 
 一行一個 JSON，每行上限 1 MiB。超過、非 UTF-8 或格式錯誤時中斷連線。core 在「等 core」的上限內沒有回覆時，tool 結果為錯誤 `isError: true`，訊息請 agent 以同樣的參數重試 (core 仍會完成請求；留言與開 MR 重試時拿到上次的結果，push 回報已是最新，不會再送一次)。
@@ -279,7 +288,7 @@ core → miranda  {"id":1,"ok":true,"result":{…}}
 
 `permission_prompt` 對 core 是兩個 op：先 `permit_ask` (args 為 tool 的參數)，回 `{"request_id": …}`；之後每秒 `permit_poll` (args 為 `{"request_id": …}`)，回 `{"pending": true}` 或答案。core 只對執行中的 WebUI 對話回合 (`session`)、來自它的 Environment 的 IP (`source`) 建立詢問，一段對話同時最多 16 個；args 的 `tool_use_id` 與輸入和使用者先允許的呼叫相同時，直接允許；10 分鐘沒有回答時答案為 deny。miranda 只轉送 `behavior` 與 `updatedInput` (allow 時必須是 object) 或 `message`。
 
-`session` 是 `X-Uran-Session` 的值。`source` 是 MCP 連線的來源 IP (由連線取得，header 與參數都不能指定)，只有 tool 呼叫帶；core 以它確認 `checklist_gen`、`permit_ask`、`tune_self`、`notify_user` 來自 agent 所屬 Environment 的容器 (固定 IP)，不符或沒有時拒絕。`POST /hook` 以 op `hook_event` 轉送，args 是上表的欄位；`POST /hook/quota` 以 op `quota_report` 轉送，args 是上表的欄位。
+`session` 是 `X-Uran-Session` 的值。`source` 是 MCP 連線的來源 IP (由連線取得，header 與參數都不能指定)，只有 tool 呼叫、`/hook/inbox` 與 `/hook/mask` 帶；core 以它確認 `checklist_gen`、`permit_ask`、`tune_self`、`notify_user` 來自 agent 所屬 Environment 的容器 (固定 IP)，不符或沒有時拒絕。`POST /hook` 以 op `hook_event` 轉送，args 是上表的欄位；`POST /hook/quota` 以 op `quota_report` 轉送，args 是上表的欄位；`POST /hook/mask` 以 op `mask_paused` 轉送，帶 `source`，core 只比對那個 IP 所屬 Environment 的。
 
 ## 結果格式
 

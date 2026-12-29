@@ -1976,7 +1976,7 @@ async function handleApi(req, res, url) {
     const e = state.environments.find((x) => x.name === b.environment);
     const old = e.secrets.find((s) => s.name === b.name);
     if (b.create ? old : !old) return send(res, 409, { error: b.create ? `${b.name} already exists in ${e.name}; replace its value instead` : `no secret ${b.name} in ${e.name}` });
-    e.secrets = [...e.secrets.filter((s) => s !== old), { name: b.name, about: b.about, ready: true }].sort((x, y) => (x.name < y.name ? -1 : 1));
+    e.secrets = [...e.secrets.filter((s) => s !== old), { name: b.name, about: b.about, ready: true, paused: old?.paused ?? false }].sort((x, y) => (x.name < y.name ? -1 : 1));
     return send(res, 200, {});
   }
   if (path === "/api/environments/secrets/unset" && method === "POST") {
@@ -1985,6 +1985,27 @@ async function handleApi(req, res, url) {
     if (!e.secrets.some((s) => s.name === b.name)) return send(res, 409, { error: `no secret ${b.name} in ${e.name}` });
     e.secrets = e.secrets.filter((s) => s.name !== b.name);
     return send(res, 200, {});
+  }
+  // 環境的 Secret、機密檔案、SSH 登入：整批暫停或恢復
+  const pauseIn = (list, b, extra = {}) => {
+    const found = (b.names ?? []).map((n) => list.find((x) => x.name === n));
+    if (found.length === 0) return send(res, 400, { error: "invalid value", field: "names" });
+    const bad = b.names.find((_, i) => !found[i] || !!found[i].paused === b.paused);
+    if (bad !== undefined) return send(res, 409, { error: b.paused ? `${bad} is already paused` : `${bad} is not paused` });
+    for (const x of found) x.paused = b.paused;
+    state.pauses = [...(state.pauses ?? []), b];
+    return send(res, 200, extra);
+  };
+  if ((path === "/api/environments/secrets/pause" || path === "/api/environments/secret-files/pause") && method === "POST") {
+    const b = await readBody(req);
+    if (Object.keys(b).sort().join() !== "environment,names,paused") return send(res, 400, { error: "unknown field" });
+    const e = state.environments.find((x) => x.name === b.environment);
+    return pauseIn(path.includes("files") ? e.secret_files : e.secrets, b);
+  }
+  if (path === "/api/environments/ssh/pause" && method === "POST") {
+    const b = await readBody(req);
+    if (Object.keys(b).sort().join() !== "names,paused") return send(res, 400, { error: "unknown field" });
+    return pauseIn(state.ssh, b, { start: false });
   }
   // 規則由 core 判斷：這裡只認 `KEY=value`，key 有 PASSWORD、TOKEN、KEY 的預設遮蔽
   const fileKeys = (data, mask = [], plain = []) => {
@@ -2012,7 +2033,7 @@ async function handleApi(req, res, url) {
     const data = b.data ?? state.fileData.get(`${e.name}/${b.name}`);
     state.fileData.set(`${e.name}/${b.name}`, data);
     state.fileChoices.set(`${e.name}/${b.name}`, { mask: b.mask, plain: b.plain });
-    e.secret_files = [...e.secret_files.filter((f) => f !== old), { name: b.name, about: b.about, bytes: Buffer.from(data, "base64").length, ready: true }].sort((x, y) => (x.name < y.name ? -1 : 1));
+    e.secret_files = [...e.secret_files.filter((f) => f !== old), { name: b.name, about: b.about, bytes: Buffer.from(data, "base64").length, ready: true, paused: old?.paused ?? false }].sort((x, y) => (x.name < y.name ? -1 : 1));
     return send(res, 200, {});
   }
   if (path === "/api/environments/secret-files/unset" && method === "POST") {
@@ -2798,11 +2819,16 @@ async function handleApi(req, res, url) {
   }
   if (path === "/api/settings/network/pause" && method === "POST") {
     const b = await readBody(req);
-    const n = state.network.find((x) => x.domain === b.domain);
-    if (!n || !!n.paused === b.paused || (b.paused && b.domain === "api.anthropic.com")) return send(res, 409, { error: "cannot change" });
-    n.paused = b.paused;
-    state.pauses = [...(state.pauses ?? []), { domain: b.domain, paused: b.paused }];
-    return send(res, 200, {});
+    // 整批：有一個不行就都不改 (同 core)
+    const list = (b.domains ?? []).map((d) => state.network.find((x) => x.domain === d));
+    if (Object.keys(b).sort().join() !== "domains,paused" || list.length === 0) return send(res, 400, { error: "invalid value", field: "domains" });
+    const bad = b.domains.find((d, i) => !list[i] || !!list[i].paused === b.paused);
+    if (bad !== undefined) return send(res, 409, { error: b.paused ? `${bad} is already paused` : `${bad} is not paused` });
+    if (b.paused && b.domains.includes("api.anthropic.com")) return send(res, 409, { error: "api.anthropic.com is required by Claude Code and cannot be paused" });
+    for (const n of list) n.paused = b.paused;
+    state.pauses = [...(state.pauses ?? []), b];
+    const by = (d) => state.network.find((n) => !n.paused && n.include_subdomains && n.domain !== d && (d === n.domain.slice(1) || d.endsWith(n.domain)));
+    return send(res, 200, { still: b.paused ? b.domains.filter(by).map((d) => ({ domain: d, covered_by: by(d).domain })) : [] });
   }
   if (path === "/api/settings/network/remove" && method === "POST") {
     const b = await readBody(req);
@@ -2814,6 +2840,15 @@ async function handleApi(req, res, url) {
   if (path === "/api/settings/packages" && method === "POST") {
     const b = await readBody(req);
     state.packages.push({ ecosystem: b.ecosystem, name: b.name });
+    return send(res, 200, {});
+  }
+  if (path === "/api/settings/packages/pause" && method === "POST") {
+    const b = await readBody(req);
+    const list = (b.packages ?? []).map((x) => state.packages.find((p) => p.ecosystem === x.ecosystem && p.name === x.name));
+    if (Object.keys(b).sort().join() !== "packages,paused" || list.length === 0) return send(res, 400, { error: "invalid value", field: "packages" });
+    if (list.some((p) => !p || !!p.paused === b.paused)) return send(res, 409, { error: b.paused ? "already paused" : "not paused" });
+    for (const p of list) p.paused = b.paused;
+    state.pauses = [...(state.pauses ?? []), b];
     return send(res, 200, {});
   }
   if (path === "/api/settings/packages/remove" && method === "POST") {
@@ -3257,6 +3292,7 @@ const server = createServer(async (req, res) => {
       if (ms > 0) setTimeout(() => (state.learn = { ...state.learn, state: "review" }), ms);
       return send(res, 200, {});
     }
+    if (url.pathname === "/__e2e/pauses") return send(res, 200, state.pauses ?? []);
     if (url.pathname === "/__e2e/upkeep") return send(res, 200, state.upkeep);
     if (url.pathname === "/__e2e/dispatched") return send(res, 200, state.dispatched);
     // 測試用：Agent 自己改了檔案 (?name=reviewer&file=memory&text=...)

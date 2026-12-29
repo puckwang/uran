@@ -2565,7 +2565,7 @@ fn managed_status_line_and_hooks_are_fixed_scripts() {
                 "sh /opt/uran/hooks/report",
                 "sh /opt/uran/hooks/inbox",
                 "python3 -I /opt/uran/hooks/package-denied.py",
-                "[ -z \"$URAN_SECRETS$ANTHROPIC_API_KEY$CLAUDE_CODE_OAUTH_TOKEN$GITHUB_TOKEN\" ] && [ ! -s /secrets/.mask.json ] || /usr/bin/python3 -I /opt/uran/hooks/mask-secrets.py"
+                "[ -z \"$URAN_SECRETS$ANTHROPIC_API_KEY$CLAUDE_CODE_OAUTH_TOKEN$GITHUB_TOKEN\" ] && [ ! -s /secrets/.mask.json ] && [ ! -e /secrets/.paused ] || /usr/bin/python3 -I /opt/uran/hooks/mask-secrets.py"
             ]
         );
         assert_eq!(v["hooks"][event][1]["matcher"], "Bash");
@@ -2686,6 +2686,159 @@ fn lessons_hook_prints_only_the_agents_own_file() {
         assert_eq!(run(Some(bad)), "", "{bad:?}");
     }
     assert_eq!(run(None), "");
+}
+
+/// 暫停中的值不在容器內：hook 與 mask-shell 把文字交給 miranda，依回來的位置換掉；問不到時照常輸出。沒有標記時不問。
+/// 需要 python3
+#[test]
+fn paused_values_are_masked_by_asking_core() {
+    use std::io::{BufRead, Read, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::{Arc, Mutex};
+    if linux_only("paused_values_are_masked_by_asking_core") {
+        return;
+    }
+    const VALUE: &str = "hunter2-correct-horse";
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = server.local_addr().unwrap().to_string();
+    let asked: Arc<Mutex<Vec<(String, serde_json::Value)>>> = Arc::default();
+    // 空字串：照規則回答；其他：原樣回這個 body
+    let broken = Arc::new(Mutex::new(String::new()));
+    let (log, bad) = (asked.clone(), broken.clone());
+    std::thread::spawn(move || {
+        for s in server.incoming() {
+            let mut s = s.unwrap();
+            let mut r = std::io::BufReader::new(s.try_clone().unwrap());
+            let (mut head, mut length) = (String::new(), 0);
+            loop {
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+                if line.trim().is_empty() {
+                    break;
+                }
+                head += &line;
+            }
+            let mut body = vec![0; length];
+            r.read_exact(&mut body).unwrap();
+            assert!(body.len() <= 256 * 1024, "{}", body.len());
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let spans: Vec<Vec<serde_json::Value>> = body["texts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| {
+                    let t = t.as_str().unwrap();
+                    t.match_indices(VALUE)
+                        .map(|(at, _)| {
+                            let at = t[..at].chars().count();
+                            serde_json::json!([at, at + VALUE.len(), "OLD_TOKEN"])
+                        })
+                        .collect()
+                })
+                .collect();
+            log.lock().unwrap().push((head, body));
+            let mut out = bad.lock().unwrap().clone();
+            if out.is_empty() {
+                out = serde_json::json!({ "spans": spans }).to_string();
+            }
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
+                out.len()
+            );
+        }
+    });
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mark = tmp.path().join(".paused");
+    for f in ["mask-secrets.py", "mask-shell"] {
+        let text = read(&format!("config/hooks/{f}"));
+        assert!(text.contains("/secrets/.paused"), "{f}");
+        let text = text
+            .replace("/secrets/.paused", mark.to_str().unwrap())
+            .replace("miranda:8080", &address);
+        let p = tmp.path().join(f);
+        std::fs::write(&p, text).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let command = |program: &str| {
+        let mut c = Command::new(program);
+        for n in [
+            "URAN_SECRETS",
+            "ANTHROPIC_API_KEY",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "GITHUB_TOKEN",
+            "CLAUDE_PROJECT_DIR",
+        ] {
+            c.env_remove(n);
+        }
+        c.env("URAN_AGENT", "main");
+        c
+    };
+    let shell = |script: &str| {
+        let out = command("sh")
+            .arg(tmp.path().join("mask-shell"))
+            .arg(script)
+            .output()
+            .unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap())
+    };
+    let hook = |response: serde_json::Value| -> Option<serde_json::Value> {
+        let mut c = command("python3")
+            .arg("-I")
+            .arg(tmp.path().join("mask-secrets.py"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let event =
+            serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_response": response});
+        c.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
+        let out = c.wait_with_output().unwrap();
+        assert!(out.status.success());
+        serde_json::from_slice::<serde_json::Value>(&out.stdout)
+            .ok()
+            .map(|v| v["hookSpecificOutput"].clone())
+    };
+    let print = format!("printf '密碼=%s\\n' {VALUE}; exit 3");
+    assert_eq!(shell(&print), (Some(3), format!("密碼={VALUE}\n")));
+    assert!(hook(serde_json::json!({"content": VALUE})).is_none());
+    assert!(asked.lock().unwrap().is_empty(), "nothing is paused, nothing is sent");
+
+    std::fs::write(&mark, "").unwrap();
+    assert_eq!(shell(&print), (Some(3), "密碼=[secret:OLD_TOKEN]\n".to_string()));
+    let (head, _) = asked.lock().unwrap()[0].clone();
+    assert!(head.starts_with("POST /hook/mask HTTP/1.1"), "{head}");
+    assert!(head.contains("X-Uran-Agent: main"), "{head}");
+    // 控制字元與 surrogate 不影響位置；超過一次的字數時分段，跨過分段處的也找得到
+    let long = format!("{}{VALUE}{}", "😀".repeat(48 * 1024 - 8), "x".repeat(60 * 1024));
+    let before = asked.lock().unwrap().len();
+    let out = hook(serde_json::json!({"a": format!("\u{1}\u{1b}[0m{VALUE}!"), "b": [long, 1, null]})).unwrap();
+    let new = &out["updatedToolOutput"];
+    assert_eq!(new["a"], "\u{1}\u{1b}[0m[secret:OLD_TOKEN]!");
+    let b = new["b"][0].as_str().unwrap();
+    assert!(b.contains("😀[secret:OLD_TOKEN]xxx") && !b.contains("horse"));
+    assert!((2..=5).contains(&(asked.lock().unwrap().len() - before)));
+    let note = out["additionalContext"].as_str().unwrap();
+    assert!(
+        note.contains("The user paused OLD_TOKEN") && !note.contains("hunter2"),
+        "{note}"
+    );
+
+    for bad in [
+        "{",
+        "{}",
+        r#"{"spans":[]}"#,
+        r#"{"spans":[[["a",1,"x"]]]}"#,
+        r#"{"spans":3}"#,
+    ] {
+        *broken.lock().unwrap() = bad.into();
+        assert_eq!(shell(&print), (Some(3), format!("密碼={VALUE}\n")), "{bad}");
+        assert!(hook(serde_json::json!({"content": VALUE})).is_none(), "{bad}");
+    }
 }
 
 /// 機密檔案的值由 `/secrets/.mask.json` 讀：hook 與 mask-shell 都換掉；檔案壞掉時指令照常執行。需要 python3

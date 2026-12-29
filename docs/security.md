@@ -260,6 +260,7 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
     - 存在 `~/.uran/secret-files/<Environment 的編號>/`，權限 0600；其他 Environment 與其他容器沒有這個掛載
     - 不受信任的任務也讀得到
     - 檔名只收英數字、`.`、`_`、`-`，不以 `.` 開頭；讀寫都不跟隨 symlink，不在設定裡的檔案會刪除
+    - 暫停的移到 `<編號>.paused/`，沒有容器掛載它；檢查、遮蔽與 push 的比對照常
     - WebUI 只能寫入，只看得到 key 的名稱與大小
     - 檔案中的值與上面的 secret 一樣遮蔽、比對，哪些值見[秘密的比對](#秘密的比對)
     - 憑證類的檔名與 `/uploads` 相同，不能以 Read 開啟；程式仍讀得到
@@ -276,7 +277,7 @@ uran 在三個地方找已設定的秘密。都只防不小心印出或貼出，
 
 | 位置 | 找到時 | token 的片段 |
 |---|---|---|
-| tool 結果、Bash 的輸出 | 換成 `[secret:<名稱>]` | 連續 8 個英數字 |
+| tool 結果、Bash 的輸出 | 換成 `[secret:<名稱>]` | 連續 8 個英數字 (暫停中的不比對) |
 | WebUI、對話與 log 的存檔 | 換成 `[secret]` | 連續 8 個字元 |
 | push、留言、交接的檔案 | 擋下，push 依 `gitlab.push_secrets` | 連續 20 個字元 |
 
@@ -288,6 +289,10 @@ uran 在三個地方找已設定的秘密。都只防不小心印出或貼出，
     - URL、JSON、HTML、shell 的跳脫，`\xNN`、`\uNNNN`、八進位與碼位清單
     - `xxd`、`od`、`hexdump` 的版面，base32，兩層 base64
     - token 的大小寫轉換、反轉與 ROT13
+- **暫停中的 secret 與機密檔案**照樣比對。值不在容器內，所以 tool 結果由 core 比對：
+    - 有暫停中的時，`/secrets/.paused` (空檔案) 讓 hook 把結果經 miranda 的 `/hook/mask` 送到 core，core 只回位置與名稱；沒有時不送
+    - core 只依來源 IP 判斷 Environment，不記錄、不保存送來的內容
+    - 只比對整串的原文、hex 與 base64，不比對片段與上一項的其他寫法：agent 也能直接送文字來問，比對片段會讓它逐字猜出 token
 - 少於 8 個字元的秘密不比對
 - **機密檔案**：以檔案中的值比對，每個 Environment 最多 200 個、合計 16 KiB，所有 Environment 合計最多 800 個
     - 換掉與移除的值照樣比對，合計超過 800 個時由最舊的開始不比對 (tool 結果只比對目前的檔案)
@@ -346,6 +351,10 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 同一個 Environment 的 agent 都能使用；移除後，已啟動的程式仍保有值
     - 用權限最小、可以撤銷的 token，懷疑外流時到發行的網站撤銷
     - 給 GitLab、GitHub 的 token 時，agent 可以直接呼叫 API，不經 uran 的核准與秘密掃描；`uran env secret set` 與 WebUI 會警告
+- **暫停不等於撤銷**：暫停 secret、機密檔案後，已啟動的程式、已讀過的內容與 agent 另存的複本仍在；要完全停用就到發行的網站撤銷
+    - core 沒有執行、沒有回應或 hook 等超過 3 秒時，tool 結果中暫停的值不遮蔽；其他的照常
+    - tool 結果只印出暫停中的 token 的一部分時不遮蔽
+    - agent 可以把猜測的值送去比對，只得知整串對不對；和 push 與留言的比對相同，看不到值
 - **機密檔案可能外流**：與「給 agent 的 secret 可能外流」相同，另外有：
     - YAML 的多行值、XML 等看不出 key 的格式只認得像 token 的值；其他的不遮蔽
     - 程式把值拆開、改寫或轉檔後就比對不到

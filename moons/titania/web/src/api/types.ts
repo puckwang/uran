@@ -182,6 +182,12 @@ export interface NetworkEntry {
   paused?: boolean;
 }
 
+/** POST /api/settings/network/pause：一次暫停或恢復 1 到 500 個 (有一個不行就整批不改) */
+export interface NetworkPaused {
+  /** 暫停後仍被其他項目允許的 */
+  still: { domain: string; covered_by: string }[];
+}
+
 /** POST /api/settings/network/remove */
 export interface NetworkRemoved {
   /** 移除後仍允許這個網域的項目 (`.example.com`)；沒有時省略 */
@@ -194,6 +200,8 @@ export const ECOSYSTEMS: readonly Ecosystem[] = ["npm", "nuget", "pypi"];
 export interface PackageEntry {
   ecosystem: Ecosystem;
   name: string;
+  /** 暫停中 (留在清單上，不能下載) */
+  paused?: boolean;
 }
 
 /** GET /api/settings/version：取不到的為 null */
@@ -815,6 +823,8 @@ export interface EnvSecretView {
   about: string;
   /** 值讀得到；false 時這個環境的回合不會開始 */
   ready: boolean;
+  /** 暫停中：留在清單上，下一個回合起不給 Agent */
+  paused?: boolean;
 }
 
 /** 機密檔案裡的一個 key；不含值 */
@@ -847,6 +857,8 @@ export interface SecretFileView {
   bytes: number;
   /** 讀得到；false 時這個環境的回合不會開始 */
   ready: boolean;
+  /** 暫停中：檔案不在 /secrets */
+  paused?: boolean;
 }
 
 export interface McpServerView {
@@ -862,6 +874,8 @@ export interface SshKeyView {
   name: string;
   /** `帳號@主機:port` */
   destinations: string[];
+  /** 暫停中：key 沒有載入，也不允許連線 */
+  paused?: boolean;
   /** 公鑰的指紋；私鑰讀不到時為 null */
   fingerprint: string | null;
   /** 要加進主機 authorized_keys 的一行；私鑰讀不到時為 null */

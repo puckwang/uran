@@ -1037,6 +1037,7 @@ pub(super) fn environment_save(ctx: &Context, mask: &Masker, actor: &Username, a
         forwards: Vec::new(),
         components: Vec::new(),
         secrets: Default::default(),
+        secrets_paused: Default::default(),
         secret_files: Default::default(),
         mcp: Default::default(),
     };
@@ -1045,6 +1046,7 @@ pub(super) fn environment_save(ctx: &Context, mask: &Masker, actor: &Username, a
     new.forwards = old.as_ref().map(|o| o.forwards.clone()).unwrap_or_default();
     new.components = old.as_ref().map(|o| o.components.clone()).unwrap_or_default();
     new.secrets = old.as_ref().map(|o| o.secrets.clone()).unwrap_or_default();
+    new.secrets_paused = old.as_ref().map(|o| o.secrets_paused.clone()).unwrap_or_default();
     new.secret_files = old.as_ref().map(|o| o.secret_files.clone()).unwrap_or_default();
     new.mcp = old.as_ref().map(|o| o.mcp.clone()).unwrap_or_default();
     if name != agents::DEFAULT_ENV {
