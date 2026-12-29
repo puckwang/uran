@@ -41,7 +41,7 @@ import { POLL } from "../components/OverviewContext";
 import { Select } from "../components/Select";
 import { BadText, Btn, Confirm, CopyButton, Dot, Dropdown, InfoTip, InlineError, MessageBar, SearchBox, Spinner, Tip, Txt, When, type Tone } from "../components/ui";
 import { compactCount } from "../lib/board";
-import { archivedOpen, CHAT_WIDTHS, chatBrowserAt, chatBrowserWidth, chatImagesAuto, chatSideWidth, chatToolsShown, chatWidth, threadBoardShown, type ChatWidth } from "../lib/prefs";
+import { archivedOpen, CHAT_WIDTHS, chatBrowserAt, chatBrowserWidth, chatFileWidth, chatImagesAuto, chatSideWidth, chatToolsShown, chatWidth, threadBoardShown, type ChatWidth } from "../lib/prefs";
 import {
   lastSeq,
   noticeLines,
@@ -105,6 +105,8 @@ import { formatMs, query, shortTime } from "../lib/format";
 import { reasonText } from "../lib/coreText";
 import { useStartAgent } from "../lib/startAgent";
 import { chatLabel } from "../lib/labels";
+import { FilesOf, FileViewer } from "../components/FilePath";
+import { useFilePanel } from "../components/FilePanel";
 import { Markdown } from "../lib/markdown";
 import { mentionsOf, NO_MENTIONS, type Mentions } from "../lib/mentions";
 import { APPROVAL_QUERY, chatRoute, href as localLink, parseRoute, SIDE_APPROVALS, sideAt } from "../lib/router";
@@ -388,7 +390,12 @@ function Notice({ text, reaction, sideOf }: { text: string; reaction?: string; s
         return (
           <div key={i} className="ch-peer ch-replied">
             {chip}
-            <ThreadReply text={l.text} />
+            {/* 相對路徑由那段 Thread 的 Agent 找起，在它的主機上 */}
+            <ItemScope of={t}>
+              <FilesOf.Provider value={t ? t.id : null}>
+                <ThreadReply text={l.text} />
+              </FilesOf.Provider>
+            </ItemScope>
           </div>
         );
       })}
@@ -508,15 +515,27 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
     if (narrow && !isNarrow() && (wrap.current?.clientWidth ?? 0) >= SPLIT_MIN) return;
     if (narrow && !confirming && side !== null) go(side === SIDE_APPROVALS ? { page: "approvals", filter: APPROVAL_QUERY } : chatRoute(sideAt(side)!), true);
   }, [narrow, side, confirming]);
-  // 瀏覽器畫面：預設在右邊。右邊開著 Thread、核准或待追認時移到上方，兩個都看得到；窄螢幕一律在上方
+  // 檢視檔案：在右邊時暫時取代右分割，關閉後回到原本的；開 Thread 或待追認時收起
+  const files = useFilePanel(wrap, narrow);
+  const closeFile = files.close;
+  useEffect(() => closeFile(), [side, closeFile]);
+  useEffect(() => {
+    if (confirming) closeFile();
+  }, [confirming, closeFile]);
+  useEffect(() => {
+    if (files.on) closeConfirmations();
+  }, [files.on]);
+  // 瀏覽器畫面：預設在右邊。右邊開著檔案、Thread、核准或待追認時移到上方，兩個都看得到；窄螢幕一律在上方
   const [browser, setBrowser] = useState(false);
   const [browserAt, setBrowserAt] = chatBrowserAt.use();
-  const browserRight = browser && browserAt === "right" && !narrow && !confirming && side === null;
+  const browserRight = browser && browserAt === "right" && !narrow && !confirming && side === null && !files.beside;
   const boardShown = !narrow && !confirming && boardMain === id && side === null && !browserRight && boardVisible(boardPref, threads);
-  const split = !narrow && (side !== null || boardShown || browserRight);
+  const split = !narrow && (side !== null || boardShown || browserRight || files.beside);
+  const right = split && !files.beside;
   const moveBrowser = () => {
     if (browserRight) return setBrowserAt("top");
     setBrowserAt("right");
+    closeFile();
     if (confirming) closeConfirmations();
     if (side !== null) go({ page: "chats", id });
   };
@@ -557,6 +576,7 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
   return (
     <NoSplit.Provider value={narrow}>
     <ThreadsOf.Provider value={threads}>
+    <FileViewer.Provider value={files.viewer}>
       <div className="page ch-page">
         <div ref={wrap} className={split ? "ch-wrap split" : "ch-wrap"}>
           <ChatPane
@@ -589,10 +609,11 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
             }
             tail={boardMain === id && !boardShown && side === null && !narrow ? <ThreadBoardToggle threads={threads} onShow={() => (closeConfirmations(), browserRight && setBrowserAt("top"), setBoardPref("shown"))} /> : null}
           />
-          {split && <Splitter key={browserRight ? "browser" : "side"} store={browserRight ? chatBrowserWidth : chatSideWidth} name="--ch-side-w" grow={-1} room={chatRoom} label="右分割的寬度" controls="ch-side" />}
-          {browserRight && browserPane}
+          {split && <Splitter key={files.beside ? "file" : browserRight ? "browser" : "side"} store={files.beside ? chatFileWidth : browserRight ? chatBrowserWidth : chatSideWidth} name="--ch-side-w" grow={-1} room={chatRoom} label="右分割的寬度" controls="ch-side" />}
+          {files.panel}
+          {right && browserRight && browserPane}
           {annotate.dialog}
-          {split && side === SIDE_APPROVALS && (
+          {right && side === SIDE_APPROVALS && (
             <section id="ch-side" className="ch-main ch-side" aria-label="待辦">
               <div className="ch-head">
                 <a className="icon-btn" href={href({ page: "chats", id })} aria-label="關閉右分割" title="關閉">
@@ -607,7 +628,7 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
               </HostScope>
             </section>
           )}
-          {split && beside !== null && (
+          {right && beside !== null && (
             <ThreadsOf.Provider value={besideThreads}>
               <ItemScope of={beside}>
                 <ChatPane
@@ -624,9 +645,10 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
               </ItemScope>
             </ThreadsOf.Provider>
           )}
-          {boardShown && <ThreadBoard threads={threads} unread={board.unread} open={null} main={id} onHide={() => setBoardPref("hidden")} onChanged={board.reload} />}
+          {right && boardShown && <ThreadBoard threads={threads} unread={board.unread} open={null} main={id} onHide={() => setBoardPref("hidden")} onChanged={board.reload} />}
         </div>
       </div>
+    </FileViewer.Provider>
     </ThreadsOf.Provider>
     </NoSplit.Provider>
   );
@@ -1675,6 +1697,7 @@ export const Conversation = memo(function Conversation({ ev, sent, agent, busy, 
       {from === 0 && !ev.older && !ev.loading && firstSeq !== undefined && firstSeq > 1 && <p className="ch-earlier dim">更早的內容已刪除 (每段對話保留最近約 256 MiB)</p>}
       <ReviewsDone.Provider value={reviewed}>
       <Decided.Provider value={decided}>
+      <FilesOf.Provider value={ev.chat?.id ?? null}>
       <GitlabUrl.Provider value={typeof gitlabUrl === "string" ? gitlabUrl : null}>
       <div role="log" aria-label="訊息" aria-live={ev.loading || earlier ? "off" : "polite"} aria-relevant="additions">
       <ol className="ch-items">
@@ -1716,6 +1739,7 @@ export const Conversation = memo(function Conversation({ ev, sent, agent, busy, 
       </ol>
       </div>
       </GitlabUrl.Provider>
+      </FilesOf.Provider>
       </Decided.Provider>
       </ReviewsDone.Provider>
       <ChatReviews chat={ev.chat?.id ?? ""} />
@@ -1790,7 +1814,7 @@ function LongPre({ text, className }: { text: string; className?: string }) {
 
 /** Agent 的回覆：https 網址、完整的 GitLab 參照 (`group/project!12`) 與提到的 Thread 成為連結 */
 function ReplyMarkdown({ text }: { text: string }) {
-  return <Markdown source={text} linkify gitlabUrl={useContext(GitlabUrl)} mentions={useContext(MentionsOf)} />;
+  return <Markdown source={text} linkify gitlabUrl={useContext(GitlabUrl)} mentions={useContext(MentionsOf)} paths />;
 }
 
 /** 你或主對話說的：原文，提到的 Thread 成為標籤 */

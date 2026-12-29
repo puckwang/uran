@@ -183,9 +183,13 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("web.chat_images", Kind::Bool),
     ("web.suggest_replies", Kind::Bool),
     ("web.new_chat_agent", Kind::Text),
+    ("web.text_app", Kind::Choice(&TEXT_APPS)),
     ("lobby.enabled", Kind::Bool),
     ("lobby.mentions", Kind::Int),
 ];
+
+/// `web.text_app`：用哪個 App 開文字檔。只能選這幾個：可以填任意的 App 時，選 Terminal 就會執行 Agent 寫的腳本
+pub const TEXT_APPS: [&str; 5] = ["default", "zed", "vscode", "cursor", "sublime"];
 
 fn bad(field: &'static str, reason: &'static str) -> Invalid {
     Invalid { field, reason }

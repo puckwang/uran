@@ -8830,6 +8830,8 @@ fn stamped_settings(cfg: &crate::config::Config) -> Result<Vec<u8>> {
         suggest_replies: true,
         // 只有畫面讀取
         new_chat_agent: String::new(),
+        // 開檔時讀取
+        text_app: "default".into(),
         // HTTPS 轉送的 thread 自己重讀
         dev_port: crate::config::DEFAULT_DEV_PORT,
         ..cfg.web.clone()

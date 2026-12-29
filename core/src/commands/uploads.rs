@@ -36,6 +36,11 @@ pub fn dir(home: &Home) -> PathBuf {
     home.path(home::UPLOADS)
 }
 
+/// agent 不該讀的檔名 (憑證、環境變數、SSH 私鑰)
+pub(super) fn is_private(name: &str) -> bool {
+    handoff::is_credentials(name) || SSH_KEYS.contains(&handoff::fold(name).as_str())
+}
+
 fn slot_dir(home: &Home, slot: u32) -> PathBuf {
     dir(home).join(slot.to_string())
 }
@@ -102,7 +107,7 @@ fn begin(ctx: &Context, s: &Store, agent: &str, name: &str, bytes: u64) -> std::
     if bytes > MAX_UPLOAD {
         return Err(format!("the file is larger than {} MiB", MAX_UPLOAD / (1024 * 1024)));
     }
-    if handoff::is_credentials(name) || SSH_KEYS.contains(&name.to_lowercase().as_str()) {
+    if is_private(name) {
         return Err(format!(
             "{name} is not accepted: agents may not read files with this name (credentials or environment)"
         ));

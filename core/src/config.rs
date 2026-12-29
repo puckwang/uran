@@ -362,6 +362,8 @@ pub struct WebConfig {
     /// WebUI 新增對話時先選的 Agent：`<agent>`，其他主機的為 `<主機>/<agent>`；空字串為清單的第一個。
     /// 只影響畫面，不檢查是否存在 (Agent 刪除、主機移除後回到第一個)
     pub new_chat_agent: String,
+    /// 用哪個 App 開文字檔 ([`uran_web_proto::settings::TEXT_APPS`])
+    pub text_app: String,
 }
 
 /// `web.chat_minutes` 的預設與範圍 (分鐘)
@@ -397,6 +399,7 @@ impl Default for WebConfig {
             chat_images: true,
             suggest_replies: true,
             new_chat_agent: String::new(),
+            text_app: "default".into(),
         }
     }
 }
@@ -467,6 +470,12 @@ impl WebConfig {
         if !agent.is_empty() && !agent.splitn(2, '/').all(crate::agents::valid_name) {
             return Err(Error::new(format!(
                 "web.new_chat_agent: expected an agent name, or <host>/<agent> for an agent of another host: {agent:?}"
+            )));
+        }
+        if !uran_web_proto::settings::TEXT_APPS.contains(&self.text_app.as_str()) {
+            return Err(Error::new(format!(
+                "web.text_app must be one of: {}",
+                uran_web_proto::settings::TEXT_APPS.join(", ")
             )));
         }
         for (key, v, range) in [
@@ -2495,6 +2504,8 @@ mod tests {
             "[web]\nmax_hours = 73",
             "[web]\nmax_hours = -1",
             "[web]\nchat_minutes = 0",
+            "[web]\ntext_app = \"Terminal\"",
+            "[web]\ntext_app = \"\"",
             "[web]\nchat_minutes = 1441",
             "[web]\nchat_minutes = -300",
             "[web]\nchat_minutes = 300.5",

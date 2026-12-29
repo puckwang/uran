@@ -808,7 +808,7 @@ fn detail(s: &str) -> String {
 }
 
 /// 128 bit 亂數。讀不到亂數時不送出 (編號相同會被當成重送)
-fn new_request() -> Result<String> {
+pub(super) fn new_request() -> Result<String> {
     let mut b = [0u8; 16];
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut b))

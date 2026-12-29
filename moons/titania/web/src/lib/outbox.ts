@@ -131,6 +131,36 @@ export function takeBack(box: string, id: string, files: string): Outgoing | nul
 
 const said = (text: string): string => clean(splitFiles(text).text).trim();
 
+/** `file://` 網址換成解碼後的路徑 (同 core 的 chat_files::to_container) */
+const plainPaths = (text: string): string =>
+  text.replace(/file:\/\/(?:localhost)?(\/[^\s"'`<>()、。，；「」]*)/g, (url, path: string) => {
+    try {
+      return decodeURIComponent(path);
+    } catch {
+      return url;
+    }
+  });
+
+/**
+ * 你打的 (`typed`) 是不是伺服器記下的 (`kept`)。core 把主機上 workspace 的路徑換成容器內的 `/workspace`，
+ * 所以那幾處可以是別的路徑，其餘要相同
+ */
+export function sameSaid(typed: string, kept: string): boolean {
+  if (typed === kept) return true;
+  const [first = "", ...rest] = kept.split("/workspace");
+  if (rest.length === 0) return false;
+  const text = plainPaths(typed);
+  if (!text.startsWith(first)) return false;
+  let at = first.length;
+  for (const [i, part] of rest.entries()) {
+    if (!/[/~]/.test(text.charAt(at))) return false;
+    const to = i === rest.length - 1 ? text.length - part.length : text.indexOf(part, at + 1);
+    if (to <= at || !text.startsWith(part, to) || text.slice(at, to).includes("\n")) return false;
+    at = to + part.length;
+  }
+  return true;
+}
+
 /**
  * 哪幾則已經在伺服器的內容裡 (連線中斷而以為失敗的也算)：送出後才出現、文字相同的使用者訊息或排入的訊息，一則對一則。
  * 先對送出中的，再對失敗的
@@ -144,7 +174,7 @@ export function arrived(items: readonly Outgoing[], events: readonly Pick<ChatEv
     ...queued.filter((q) => (q.from ?? null) === null).map((q) => ({ seq: Infinity, queue: q.id as number | null, text: said(q.text) })),
   ];
   for (const x of [...items].sort((a, b) => Number(a.state === "failed") - Number(b.state === "failed"))) {
-    const fits = got.filter((g) => g.text === clean(x.text).trim() && (g.queue === null ? g.seq > x.after : x.after !== Infinity && !x.known.includes(g.queue)));
+    const fits = got.filter((g) => sameSaid(clean(x.text).trim(), g.text) && (g.queue === null ? g.seq > x.after : x.after !== Infinity && !x.known.includes(g.queue)));
     const g = fits[x.skip];
     if (g === undefined) continue;
     got.splice(got.indexOf(g), 1);

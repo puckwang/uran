@@ -338,6 +338,7 @@ const KEYS: &[&str] = &[
     "web.chat_images",
     "web.suggest_replies",
     "web.new_chat_agent",
+    "web.text_app",
     "lobby.enabled",
     "lobby.mentions",
 ];
@@ -509,6 +510,8 @@ const LEVELS: &[(&str, Level)] = &[
     ("web.chat_images", Level::Direct),
     ("web.suggest_replies", Level::Direct),
     ("web.new_chat_agent", Level::Direct),
+    // 固定的清單，都是文字編輯器
+    ("web.text_app", Level::Direct),
     // 啟用與調高次數：Agent 可以互相 @ (放寬，稽核記 loosening)
     ("lobby.enabled", Level::Direct),
     ("lobby.mentions", Level::Direct),
@@ -1283,7 +1286,7 @@ pub(super) fn set_effect(key: &str) -> &'static str {
         "web.chat_minutes" | "web.background_minutes" | "web.chat_images" | "web.suggest_replies" => {
             "saved; applies to the next turn"
         }
-        "lobby.enabled" | "lobby.mentions" | "web.new_chat_agent" => "saved; applies now",
+        "lobby.enabled" | "lobby.mentions" | "web.new_chat_agent" | "web.text_app" => "saved; applies now",
         k if k.starts_with("permissions.") => {
             "saved; applies when the agent container is recreated (the next `uran start` with no session open)"
         }
@@ -2244,6 +2247,21 @@ mod tests {
         }
         let quiet = apply_set(&cfg, "web.suggest_replies", Some("false")).unwrap();
         assert!(!quiet.web.suggest_replies && !loosening(&cfg, &quiet) && !loosening(&quiet, &cfg));
+        assert_eq!(cfg.web.text_app, "default");
+        let zed = apply_set(&cfg, "web.text_app", Some("zed")).unwrap();
+        assert!(zed.web.text_app == "zed" && !loosening(&cfg, &zed));
+        // 能指定任意的 App 時，Terminal 會執行 Agent 寫的腳本
+        for bad in [
+            "Terminal",
+            "terminal",
+            "ZED",
+            "zed ",
+            "/Applications/Utilities/Terminal.app",
+            "../zed",
+            "",
+        ] {
+            assert!(apply_set(&cfg, "web.text_app", Some(bad)).is_err(), "{bad:?}");
+        }
         let no_images = apply_set(&cfg, "web.chat_images", Some("false")).unwrap();
         assert!(!no_images.web.chat_images);
     }

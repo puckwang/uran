@@ -221,6 +221,7 @@ const CONFIG_DEFAULTS = {
   "web.chat_images": true,
   "web.suggest_replies": true,
   "web.new_chat_agent": "",
+  "web.text_app": "zed",
   "web.max_hours": 12,
 };
 const AGENT_COLORS = ["blue", "violet", "fuchsia", "rose", "orange", "amber", "green", "teal", "indigo", "sky", "cyan", "lime", "pink", "red", "brown", "gray"];
@@ -249,6 +250,92 @@ const initialDrafts = () => [
   { id: 101, note: "LGTM <b>x</b>", truncated: false, path: null, line: null, reply: false, task_id: 12, task_ended: false },
   { id: 102, note: "這裡要檢查 null", truncated: false, path: "src/login.ts", line: 42, reply: false, task_id: 9, task_ended: true },
 ];
+
+/** 對話提到的檔案 (`/api/chats/file`) */
+const FILE_TS = `import { randomUUID } from "node:crypto";
+import { findUser, type User } from "../db/users";
+import { redirect, type Request, type Response } from "../http";
+import { createSession, SESSION_COOKIE } from "./session";
+
+const MAX_ATTEMPTS = 5;
+/** 帳號 → 連續失敗的次數 */
+const attempts = new Map<string, number>();
+
+export interface LoginForm {
+  account: string;
+  password: string;
+  remember?: boolean;
+}
+
+function tooMany(account: string): boolean {
+  return (attempts.get(account) ?? 0) >= MAX_ATTEMPTS;
+}
+
+async function verify(form: LoginForm): Promise<User | null> {
+  const user = await findUser(form.account);
+  if (!user || !(await user.matches(form.password))) {
+    attempts.set(form.account, (attempts.get(form.account) ?? 0) + 1);
+    return null;
+  }
+  attempts.delete(form.account);
+  return user;
+}
+
+export async function login(req: Request): Promise<Response> {
+  const form = await req.json<LoginForm>();
+
+  // 失敗太多次就先擋下，不查資料庫
+  if (tooMany(form.account)) {
+    return redirect("/login?error=locked");
+  }
+
+  const user = await verify(form);
+  const session = await createSession({
+    id: randomUUID(),
+    userId: user.id,
+    days: form.remember ? 30 : 1,
+  });
+
+  return redirect("/", {
+    cookies: { [SESSION_COOKIE]: session.id },
+  });
+}
+
+export async function logout(req: Request): Promise<Response> {
+  const id = req.cookies[SESSION_COOKIE];
+  if (id) await endSession(id);
+  return redirect("/login");
+}
+`;
+const FILE_MD = `# 登入流程檢查報告
+
+共檢查 **12** 個檔案，發現 2 個問題，都在 \`src/auth\`。
+
+## 問題
+
+| 位置 | 問題 | 影響 |
+|---|---|---|
+| \`login.ts:39\` | 沒有檢查 \`user\` 是不是 null | 密碼錯誤時伺服器回 500 |
+| \`session.ts:10\` | 逾時沒有登出 | 舊的 cookie 仍可使用 |
+
+## 建議的改法
+
+\`\`\`ts
+const user = await verify(form);
+if (user === null) {
+  return redirect("/login?error=invalid");
+}
+\`\`\`
+
+> 改完後請重跑 \`npm test -- auth\`，目前有 3 項測試沒有涵蓋這個情況。
+
+## 接下來
+
+1. 先修 \`login.ts\`，影響最大
+2. 補上逾時登出的測試
+
+<img src=x onerror=alert(1)>
+`;
 
 /** 私有 registry 的初始值 */
 /** 內建規則的樣本 (分類與預設同 core 的 permits.rs) */
@@ -1310,6 +1397,28 @@ async function chatsApi(path, method, url, req, res) {
     const raw = [SHOT.subarray(0, 100), SHOT.subarray(100)];
     return send(res, 200, { mime: "image/png", data: raw[Number(url.searchParams.get("part"))].toString("base64"), parts: 2 });
   }
+  // 檢視與開啟對話提到的檔案：app 為設定的 App
+  const TWINS = ["/workspace/main/api/README.md", "/workspace/main/web/README.md"];
+  if (path === "/api/chats/file" && method === "GET") {
+    const p = url.searchParams.get("path");
+    const none = { state: "missing", path: "", host_path: null, bytes: 0, text: "", truncated: false, matches: [], app: state.config.get("web.text_app") };
+    if (!chatOf(url.searchParams.get("id"))) return send(res, 409, { error: "no such chat" });
+    if (p === "README.md") return send(res, 200, { ...none, state: "many", matches: TWINS });
+    if (p.endsWith(".conf")) return send(res, 200, { ...none, state: "refused" });
+    if (p.endsWith("stopped.ts")) return send(res, 200, { ...none, state: "stopped" });
+    const at = p.startsWith("/") ? p : `/workspace/main/${p.replace(/^\.\//, "")}`;
+    const text = at.endsWith(".md") ? FILE_MD : at.endsWith(".ts") ? FILE_TS : "";
+    const found = { ...none, path: at, host_path: at.startsWith("/workspace/") ? at.replace("/workspace", "/Users/me/uran-workspace") : null, bytes: text === "" ? 90000 : Buffer.byteLength(text), text };
+    return send(res, 200, { ...found, state: text === "" ? "other" : "text" });
+  }
+  if (path === "/api/chats/file-open" && method === "POST") {
+    const { id, path: p, reveal } = await readBody(req);
+    if (!chatOf(id)) return send(res, 409, { error: "no such chat" });
+    const none = { copy: false, matches: [] };
+    if (p === "README.md") return send(res, 200, { ...none, state: "many", matches: TWINS });
+    if (p.endsWith("gone.pdf")) return send(res, 200, { ...none, state: "missing" });
+    return send(res, 200, { ...none, state: reveal ? "revealed" : "opened", copy: p.startsWith("/tmp/") });
+  }
   if (path === "/api/chats/jobs" && method === "GET") {
     if (state.jobsFail) return send(res, 409, { error: "cannot read the background jobs" });
     return send(res, 200, { jobs: state.jobs });
@@ -1357,7 +1466,7 @@ async function chatsApi(path, method, url, req, res) {
     state.uploads.set(id, u);
     return send(res, 200, { id, done: u.data.length === u.bytes });
   }
-  if (path === "/api/chats/start" || path === "/api/chats/send") b.text = withFiles(b);
+  if (path === "/api/chats/start" || path === "/api/chats/send") b.text = withFiles(b)?.replaceAll("/Users/me/uran-workspace/", "/workspace/");
   if (path === "/api/chats/start") {
     const agent = state.agents[b.agent];
     if (!agent) return send(res, 409, { error: `agent ${b.agent} does not exist` });
@@ -1531,6 +1640,7 @@ async function handleApi(req, res, url) {
     if (h.state !== "connected") return send(res, 502, { error: `${h.name}: ${h.why ?? "connecting"}` });
     if (method === "POST") {
       state.hostCalls.push({ host: h.name, path: `/api/${rest}`, body: await readBody(req) });
+      if (rest === "chats/file-open") return send(res, 200, { state: "opened", copy: true, matches: [] });
       return send(res, 200, { id: 99 });
     }
     res.uranHost = h.name;
@@ -3205,6 +3315,17 @@ const server = createServer(async (req, res) => {
       return send(res, 200, {});
     }
     // 測試用：tool 結果帶圖片 (一張可顯示、一張已清除、一張太大) 的對話
+    if (url.pathname === "/__e2e/files") {
+      const view = { id: "20000000-0000-4000-8000-000000000003", agent: "main", environment: "default", origin: "web", state: "idle", task_id: null, title: "登入流程檢查", turn: 1, created_ms: Date.now(), updated_ms: Date.now(), permits: [], parent: null, threads: 0 };
+      state.chats = [{ view, events: [] }];
+      chatPush(state.chats[0], [
+        { kind: "user", text: "檢查登入流程，寫一份報告。先看 /workspace/main/src/auth/session.ts:10 的逾時" },
+        { kind: "text", text: "報告寫好了：`/workspace/main/reports/login.md`\n\n要先看的地方：\n\n- `src/auth/login.ts:39` 沒有檢查 null\n- [逾時的處理](src/auth/session.ts#L10-L14) 沒有登出\n- 截圖在 /tmp/login.png，原稿是 `docs/spec.pdf`\n- `api/README.md` 與 `web/README.md` 也要更新\n\n設定在 `config/app.conf`，跑 `npm test` 可以重現。" },
+        ...(url.searchParams.get("more") ? [{ kind: "text", text: url.searchParams.get("more") }] : []),
+        { kind: "turn_end", text: "", duration_ms: 1000 },
+      ]);
+      return send(res, 200, { id: view.id });
+    }
     if (url.pathname === "/__e2e/images") {
       const view = { id: "20000000-0000-4000-8000-000000000002", agent: "main", environment: "default", origin: "web", state: "idle", task_id: null, title: "截圖", turn: 1, created_ms: Date.now(), updated_ms: Date.now(), permits: [], parent: null, threads: 0 };
       state.chats = [{ view, events: [] }];

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "vitest";
 import type { ChatEvent } from "../src/api/types";
-import { arrived, clearOutgoing, outgoing, outgoingOnLeave, retry, send, settle, takeBack, unsentText, type Deliver, type Outgoing } from "../src/lib/outbox";
+import { arrived, sameSaid, clearOutgoing, outgoing, outgoingOnLeave, retry, send, settle, takeBack, unsentText, type Deliver, type Outgoing } from "../src/lib/outbox";
 
 const tick = () => new Promise((r) => setTimeout(r));
 afterEach(clearOutgoing);
@@ -117,4 +117,15 @@ test("重新整理中斷的送出：不放回草稿 (可能已送到)，後面�
   await tick();
   expect(outgoing("c").map((x) => x.state)).toEqual(["failed", "failed"]);
   expect(unsentText("c")).toBe("二");
+});
+
+test("core 把主機的 workspace 路徑換成 /workspace：仍認得是同一則", () => {
+  const said = "看 /workspace/main/a.md 與 /workspace/b c.png。謝謝";
+  expect(sameSaid("看 /Users/me/uran-workspace/main/a.md 與 file:///Users/me/uran-workspace/b%20c.png。謝謝", "看 /workspace/main/a.md 與 /workspace/b c.png。謝謝")).toBe(true);
+  expect(sameSaid("看 ~/uran-workspace/main/a.md 與 /workspace/b c.png。謝謝", said)).toBe(true);
+  expect(sameSaid("~/uran-workspace", "/workspace")).toBe(true);
+  for (const other of ["看 ~/uran-workspace/main/b.md 與 /workspace/b c.png。謝謝", "看 main/a.md 與 /workspace/b c.png。謝謝", "看 ~/uran-workspace/main/a.md 與 /workspace/b c.png。", "看 ~/uran-\nworkspace/main/a.md 與 /workspace/b c.png。謝謝", ""]) expect(sameSaid(other, said)).toBe(false);
+  expect(sameSaid("/Users/me/a", "/etc/a")).toBe(false);
+  const x: Outgoing = { id: "a", text: "看 ~/uran-workspace/a.md", state: "sent", error: null, queue: false, after: 3, known: [], skip: 0, note: "" };
+  expect(arrived([x], [{ kind: "user", seq: 4, text: "看 /workspace/a.md" }], [])).toEqual(new Set(["a"]));
 });

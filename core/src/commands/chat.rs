@@ -1711,6 +1711,7 @@ fn prune_handoffs(home: &Home) -> Result<()> {
 }
 
 fn prune_uploads(home: &Home) -> Result<()> {
+    super::chat_files::prune(home, std::time::SystemTime::now());
     super::uploads::prune(home, &Store::open(home)?, time::now_ms())
 }
 
