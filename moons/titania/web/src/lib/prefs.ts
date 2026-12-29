@@ -87,6 +87,14 @@ export const threadBoardShown = prefStore<string>("uran.chats.threads", (raw) =>
 /** 左側導覽的對話清單：只列這個 Agent 的 (空字串為全部) */
 export const navAgentFilter = prefStore<string>("uran.nav.agent", (raw) => (raw && /^[a-z][a-z0-9-]{0,31}$/.test(raw) ? raw : ""));
 
+/** 左側導覽的對話清單依 Agent 分群 (預設不分) */
+export const navGrouped = prefStore<string>("uran.nav.grouped", (raw) => (raw === "on" ? "on" : "off"));
+
+/** 分群時收合的群：`<Agent>` 或 `<主機>/<Agent>`，以逗號分隔 (空字串為都展開) */
+export const parseFolded = (raw: string | null): string =>
+  [...new Set((raw ?? "").split(",").filter((k) => /^([a-z][a-z0-9-]{0,31}\/)?[a-z][a-z0-9-]{0,31}$/.test(k)))].slice(0, 200).join(",");
+export const navFolded = prefStore<string>("uran.nav.folded", parseFolded);
+
 /** 指派 MR、Issue 與批次分派上次選的 Agent (空字串為沒有) */
 export const lastAssigned = prefStore<string>("uran.gitlab.agent", (raw) => (raw && /^[a-z][a-z0-9-]{0,31}$/.test(raw) ? raw : ""));
 
