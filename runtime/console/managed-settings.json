@@ -1,0 +1,43 @@
+{
+  "permissions": {
+    "disableBypassPermissionsMode": "disable",
+    "disableAutoMode": "disable",
+    "allow": [
+      "mcp__uran__overview",
+      "mcp__uran__list_chats",
+      "mcp__uran__read_chat",
+      "mcp__uran__list_pending",
+      "mcp__uran__wait_for_updates",
+      "PushNotification",
+      "ToolSearch"
+    ],
+    "deny": [
+      "Agent",
+      "Bash",
+      "CronCreate",
+      "CronDelete",
+      "CronList",
+      "Edit",
+      "EnterWorktree",
+      "ExitWorktree",
+      "Glob",
+      "Grep",
+      "LSP",
+      "Monitor",
+      "NotebookEdit",
+      "PowerShell",
+      "Read",
+      "RemoteTrigger",
+      "ScheduleWakeup",
+      "SendMessage",
+      "Skill",
+      "Task",
+      "WebFetch",
+      "WebSearch",
+      "Workflow",
+      "Write"
+    ]
+  },
+  "disableAutoMode": "disable",
+  "disableAllHooks": true
+}

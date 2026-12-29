@@ -67,7 +67,7 @@ uran host remove vm --wipe
 ```
 
 1. 停止 `vm` 的 uran 並移除容器
-2. 刪除那台的 Secret、機密檔案、私鑰、解鎖用的金鑰與 Claude 登入，不再接受連線
+2. 刪除那台的 Secret、機密檔案、私鑰、解鎖用的金鑰、Claude 與手機遙控台的登入，不再接受連線
 3. 從這台的清單移除
 4. 列出要到 GitLab、GitHub、Claude 等處停用的 token 與要換掉的密碼：刪除檔案不會讓已經外流的 token 失效
 

@@ -28,6 +28,8 @@ mod clock;
 mod comment_reviews;
 mod confirm;
 mod confirmations;
+pub mod console;
+mod console_tools;
 pub mod daemon;
 pub mod db_choice;
 pub mod db_pair;
@@ -126,6 +128,8 @@ pub const GITHUB_FETCH_PROFILE: &str = "github-fetch";
 pub const COMPONENTS_PROFILE: &str = "components";
 /// 套件檢查 (cressida 與 egress-cressida)：sca.enabled 時
 pub const SCA_PROFILE: &str = "sca";
+/// 手機遙控台 (console 與 egress-console)：console.enabled 時由 core daemon 啟動 ([`console`])
+pub const CONSOLE_PROFILE: &str = "console";
 /// WebUI (titania)：web.enabled 時
 pub const WEB_PROFILE: &str = "web";
 /// HTTPS 轉送的 umbriel：有 HTTPS 轉送時由 core daemon 建置與啟動 ([`https_forward`])
@@ -325,6 +329,8 @@ pub fn compose_all_of(engine: &Engine) -> std::process::Command {
         HTTPS_PROFILE,
         "--profile",
         DB_RELAY_PROFILE,
+        "--profile",
+        CONSOLE_PROFILE,
     ]);
     cmd
 }
@@ -360,6 +366,7 @@ pub fn compose_env(home: &Home, cfg: &Config) -> Result<Vec<(String, String)>> {
             "URAN_AGENT_CLAUDE",
             agent::agent_claude_path(home).display().to_string(),
         ),
+        ("URAN_CONSOLE_HOME", console::home_dir(home).display().to_string()),
         ("URAN_CLAUDE_DIR", crate::claude::dir(home).display().to_string()),
         (
             "URAN_AGENTS_DIR",
@@ -664,6 +671,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
         Command::Network { cmd } => policy::network(&mut ctx, cmd),
         Command::Package { cmd } => policy::package(&mut ctx, cmd),
         Command::Host { cmd } => hosts::run(&mut ctx, cmd),
+        Command::Console { cmd } => console::run(&ctx, cmd),
         Command::Ssh { cmd } => ssh::run(&mut ctx, cmd),
         Command::Permission { cmd } => policy::permission(&mut ctx, cmd),
         Command::Secret { cmd } => settings::secret(&ctx, cmd),

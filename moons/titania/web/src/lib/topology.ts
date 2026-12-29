@@ -52,6 +52,7 @@ const FIXED: Record<string, { kind: "host" | "outside"; title: string; sub: stri
   gitlab: { kind: "outside", title: "GitLab", sub: "你設定的主機", about: "你在設定填的 GitLab" },
   github: { kind: "outside", title: "GitHub", sub: "github.com", about: "GitHub 的 repo 與 API" },
   packages: { kind: "outside", title: "套件資料", sub: "漏洞、授權", about: "OSV 的漏洞資料、npm、PyPI、NuGet 與 deps.dev 的套件資料" },
+  claude: { kind: "outside", title: "Claude", sub: "手機的 Claude app", about: "Anthropic 的伺服器，手機的 Claude app 也連到這裡" },
   official: { kind: "outside", title: "官方來源", sub: "image、Rust", about: "Docker Hub、Microsoft 的 image registry 與 Rust 的下載站" },
 };
 
@@ -63,6 +64,7 @@ const EXITS: Record<string, { to: string; what: string }> = {
   "egress-github": { to: "github", what: "只到 GitHub 與它的 API" },
   "egress-github-fetch": { to: "github", what: "只到 github.com" },
   "egress-cressida": { to: "packages", what: "只到漏洞與套件資料的來源" },
+  "egress-console": { to: "claude", what: "只到 Claude" },
   "egress-components": { to: "official", what: "只到官方的來源" },
 };
 
@@ -80,6 +82,8 @@ const LINKS: readonly TopoEdge[] = [
   { from: "github-fetch", to: "egress-github-fetch", what: "下載" },
   { from: "core", to: "cressida", what: "要檢查的 lockfile 與結果" },
   { from: "cressida", to: "egress-cressida", what: "下載漏洞資料、查詢套件" },
+  { from: "core", to: "console", what: "手機上的操作，由 core 驗證後執行" },
+  { from: "console", to: "egress-console", what: "Remote Control 的連線" },
   { from: "env-tags", to: "egress-components", what: "查詢版本" },
   { from: "env-rust", to: "egress-components", what: "下載 Rust 元件" },
   { from: "agent-edit", to: "egress", what: "網頁與 Claude 的連線" },
@@ -89,9 +93,9 @@ const LINKS: readonly TopoEdge[] = [
 const ORDER: readonly (readonly string[])[] = [
   ["browser", "core"],
   ["titania", "miranda", "umbriel", "db-relay", "env-store", "env-owner", "audit-report"],
-  ["agent-edit", "oberon", "oberon-github", "github-fetch", "cressida", "env-tags", "env-rust"],
-  ["egress", "portia", "db", "egress-oberon", "egress-github", "egress-github-fetch", "egress-cressida", "egress-components", "telemetry", "audit"],
-  ["web", "registry", "gitlab", "github", "packages", "official"],
+  ["agent-edit", "oberon", "oberon-github", "github-fetch", "cressida", "console", "env-tags", "env-rust"],
+  ["egress", "portia", "db", "egress-oberon", "egress-github", "egress-github-fetch", "egress-cressida", "egress-console", "egress-components", "telemetry", "audit"],
+  ["web", "registry", "gitlab", "github", "packages", "claude", "official"],
 ];
 
 /** 由容器清單排出拓樸；不認得的服務放在「服務」欄，沒有連線 */

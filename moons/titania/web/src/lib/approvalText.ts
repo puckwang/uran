@@ -66,6 +66,7 @@ const LOOSENS: Record<string, string> = {
   "widens what the GitHub connector may read or write": "核准後 Agent 在 GitHub 能讀取或寫入的內容會變多",
   "turns on a feature that starts agent turns by itself (flows, schedules or the lobby)": "核准後會開啟流程、排程或大廳，Agent 的回合之後會自己開始",
   "lets the claude.ai account operate the agent from other devices (Remote Control)": "核准後可以用 claude.ai 帳號從其他裝置操作 Agent",
+  "lets the claude.ai account command every agent, and approve what console.approve lists, from a phone": "核准後可以用 claude.ai 帳號從手機指揮所有 Agent，並核准你勾選的項目",
   "reports less about dependencies, or sends more package names to registries and deps.dev": "核准後套件檢查提醒得比較少，或會把更多套件名稱送去查詢",
   "allows agents to do more than before": "核准後 Agent 能做的事會變多",
 };

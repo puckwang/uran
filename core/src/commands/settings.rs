@@ -342,6 +342,8 @@ const KEYS: &[&str] = &[
     "web.text_app",
     "lobby.enabled",
     "lobby.mentions",
+    "console.enabled",
+    "console.approve",
 ];
 
 /// WebUI 能對一個鍵做什麼 (docs/web/README.md「設定」)。表外的鍵一律拒絕 (fail closed)。
@@ -517,6 +519,9 @@ const LEVELS: &[(&str, Level)] = &[
     // 啟用與調高次數：Agent 可以互相 @ (放寬，稽核記 loosening)
     ("lobby.enabled", Level::Direct),
     ("lobby.mentions", Level::Direct),
+    // 啟用與多勾選都是放寬 (--yes，稽核記 loosening)
+    ("console.enabled", Level::Direct),
+    ("console.approve", Level::Direct),
 ];
 
 /// 級別表的所有鍵
@@ -624,7 +629,12 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 | "auto_restart"
         );
     // 同名的欄位：`gitlab.comment_filters.mentions` 是文字，`lobby.mentions` 是數字
-    let field = if key == "lobby.mentions" { key } else { field };
+    // `gitlab.approval.approve` 是文字，`console.approve` 是清單
+    let field = if matches!(key, "lobby.mentions" | "console.approve") {
+        key
+    } else {
+        field
+    };
     Ok(match field {
         _ if boolean => match raw {
             "true" => toml::Value::Boolean(true),
@@ -641,7 +651,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 .collect(),
         ),
         // 以空白或 `,` 分隔；重複的名稱只留第一個 (名稱由 apply_set 的 check_apt_packages、check_lsp 檢查)
-        "apt_packages" | "lsp" | "decoy_locations" | "triggers" => {
+        "apt_packages" | "lsp" | "decoy_locations" | "triggers" | "console.approve" => {
             let mut names: Vec<&str> = Vec::new();
             for n in raw
                 .split(|c: char| c.is_ascii_whitespace() || c == ',')
@@ -893,6 +903,12 @@ fn remote_enabled(old: &Config, new: &Config) -> bool {
             .any(|(name, a)| old.agents.get(name).map_or(a.remote, |o| o.remote_loosens(a)))
 }
 
+/// 手機遙控台啟用，或能在手機核准更多 (關著時改清單不算)
+fn console_loosened(old: &Config, new: &Config) -> bool {
+    new.console.enabled
+        && (!old.console.enabled || new.console.approve.iter().any(|n| !old.console.approve.contains(n)))
+}
+
 /// Claude Code 的使用統計開啟 (使用資料送到 Anthropic)。
 fn telemetry_enabled(old: &Config, new: &Config) -> bool {
     new.agent.telemetry && !old.agent.telemetry
@@ -922,6 +938,7 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
             .any(|(name, a)| old.agents.get(name).is_some_and(|o| o.pending_loosens(a)))
         || quota_resume_loosened(old, new)
         || remote_enabled(old, new)
+        || console_loosened(old, new)
         || crate::features::turned_on(old, new)
         || new.agents.keys().filter(|a| old.agents.contains_key(*a)).any(|a| {
             let before = crate::permits::approves(old, a);
@@ -1015,6 +1032,8 @@ pub(super) fn loosening_what(old: &Config, new: &Config) -> &'static str {
         "lets core start agent turns by itself after a subscription quota resets (quota_resume = auto)"
     } else if remote_enabled(old, new) {
         "lets the claude.ai account operate the agent from other devices (Remote Control)"
+    } else if console_loosened(old, new) {
+        "lets the claude.ai account command every agent, and approve what console.approve lists, from a phone"
     } else if crate::features::turned_on(old, new) {
         "turns on a feature that starts agent turns by itself (flows, schedules or the lobby)"
     } else if git_loosened(old, new) {
@@ -1279,6 +1298,10 @@ pub(super) fn set_effect(key: &str) -> &'static str {
         }
         "agent.prevent_sleep" => "saved; the core daemon applies it within 10 s (macOS only)",
         "agent.remote_control" => "saved; the core daemon applies it within 5 s",
+        "console.enabled" => {
+            "saved; the core daemon applies it within a few seconds. The first time, run `uran console setup` to log in"
+        }
+        "console.approve" => "saved; applies now",
         "flows.enabled" | "schedules.enabled" => "saved; applies now",
         "agent.telemetry" => "saved; applies to the next session",
         "sca.enabled" => "saved; applies on the next `uran start`",
@@ -2311,6 +2334,43 @@ mod tests {
         for bad in ["1", "True", "on", ""] {
             assert!(apply_set(&cfg, "lobby.enabled", Some(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    /// console：預設關閉；開啟與多勾選是放寬，關著時改清單不是；push 等預設不勾；變形的名稱都拒絕
+    #[test]
+    fn the_phone_console_is_off_and_loosens_when_it_can_do_more() {
+        let cfg = Config::default();
+        assert!(!cfg.console.enabled);
+        for off in crate::config::CONSOLE_APPROVE_OFF {
+            assert!(crate::permits::APPROVABLE.contains(&off), "{off}");
+            assert!(!cfg.console.approve.iter().any(|n| n == off), "{off}");
+        }
+        assert_eq!(
+            cfg.console.approve.len() + crate::config::CONSOLE_APPROVE_OFF.len(),
+            crate::permits::APPROVABLE.len()
+        );
+        let set = |c: &Config, key: &str, v: &str| apply_set(c, key, Some(v)).unwrap();
+        assert!(
+            !toml::to_string(&cfg).unwrap().contains("console"),
+            "not written until it is used"
+        );
+        let on = set(&cfg, "console.enabled", "true");
+        assert!(on.console.enabled && loosening(&cfg, &on) && !loosening(&on, &cfg));
+        assert!(loosening_what(&cfg, &on).contains("from a phone"));
+        let few = set(&on, "console.approve", "bash, edit bash");
+        assert_eq!(few.console.approve, ["bash", "edit"]);
+        assert!(!loosening(&on, &few) && loosening(&few, &on));
+        assert!(!loosening(&cfg, &set(&cfg, "console.approve", "push_force")), "off");
+        assert!(loosening(&few, &set(&few, "console.approve", "bash edit push_force")));
+        assert!(set(&on, "console.approve", "").console.approve.is_empty());
+        for bad in ["*", "all", "Bash", "bash+edit", "push_force\u{200b}", "setting"] {
+            assert!(apply_set(&cfg, "console.approve", Some(bad)).is_err(), "{bad:?}");
+        }
+        for bad in ["1", "True", "on", ""] {
+            assert!(apply_set(&cfg, "console.enabled", Some(bad)).is_err(), "{bad:?}");
+        }
+        assert!(Config::parse("[console]\nenabled = true\nport = 1").is_err());
+        assert!(Config::parse("[console]\napprove = [\"bash\", \"bash\"]").is_err());
     }
 
     /// agent.prevent_sleep：預設開啟；開關都不是放寬；只接受 true、false

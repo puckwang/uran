@@ -186,6 +186,8 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("web.text_app", Kind::Choice(&TEXT_APPS)),
     ("lobby.enabled", Kind::Bool),
     ("lobby.mentions", Kind::Int),
+    ("console.enabled", Kind::Bool),
+    ("console.approve", Kind::Subset(&crate::agents::APPROVABLE)),
 ];
 
 /// `web.text_app`：用哪個 App 開文字檔。只能選這幾個：可以填任意的 App 時，選 Terminal 就會執行 Agent 寫的腳本

@@ -61,6 +61,7 @@ Except for the Quick start, the documents below are in Traditional Chinese.
 | The commands | [CLI](docs/cli/README.md): [Agents and Environments](docs/cli/agents.md), [Tasks and approvals](docs/cli/tasks.md), [Network and packages](docs/cli/policy.md), [SSH](docs/cli/ssh.md), [Claude settings](docs/cli/claude.md) |
 | Backups and restoring them | [Backup](docs/backup.md) |
 | Using uran on other computers | [Remote uran](docs/hosts.md) |
+| Directing agents from your phone | [Phone console](docs/console.md) |
 | Encrypting secrets and keys, removing a computer | [Encryption](docs/encryption.md) |
 | Data directory, settings, secrets | [Configuration](docs/configuration.md) |
 | Layers of Claude settings | [Claude settings](docs/claude-settings.md) |

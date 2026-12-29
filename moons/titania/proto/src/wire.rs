@@ -1853,7 +1853,7 @@ pub struct TaskCounts {
 }
 
 /// 各台自己的設定，不跟著別台：依機器而定的，與連到外部服務的身分
-pub const OWN_KEYS: [&str; 21] = [
+pub const OWN_KEYS: [&str; 23] = [
     "engine",
     "auto_restart",
     "workspace",
@@ -1875,6 +1875,8 @@ pub const OWN_KEYS: [&str; 21] = [
     "web.idle_minutes",
     "web.max_hours",
     "web.text_app",
+    "console.enabled",
+    "console.approve",
 ];
 
 pub fn own_key(key: &str) -> bool {

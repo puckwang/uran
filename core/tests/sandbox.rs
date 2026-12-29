@@ -129,7 +129,8 @@ fn agent_has_no_outbound_route_and_no_escalation() {
                     "egress-github",
                     "egress-github-fetch",
                     "egress-components",
-                    "egress-cressida"
+                    "egress-cressida",
+                    "egress-console"
                 ]
                 .contains(&name.as_str()),
                 "{name} has outbound"
@@ -379,6 +380,120 @@ fn on_network(svc: &HashMap<String, Vec<String>>, net: &str) -> Vec<String> {
         .collect();
     on.sort();
     on
+}
+
+/// 手機遙控台：登入 claude.ai、能指揮所有 Agent，所以 agent 連不到它，它也碰不到 agent 的資料；對外只有 Anthropic。
+#[test]
+fn the_phone_console_is_isolated() {
+    let compose = read("compose.yml");
+    let svc = services(&compose);
+    let c = &svc["console"];
+    for want in [
+        "<<: *hardened",
+        "profiles: [console]",
+        "container_name: uran-console",
+        "networks: [console-net]",
+        "read_only: true",
+        "pull_policy: never",
+        "PATH: /usr/local/bin:/usr/bin:/bin",
+        "HTTPS_PROXY: http://egress-console:3128",
+        "https_proxy: http://egress-console:3128",
+        "HTTP_PROXY: http://egress-console:3128",
+        "http_proxy: http://egress-console:3128",
+    ] {
+        assert!(has(c, want), "{want}");
+    }
+    assert_eq!(
+        volumes(c),
+        [
+            "${URAN_CONSOLE_HOME:-/nonexistent}:/home/agent",
+            "./console/bridge.mjs:/opt/uran-console/bridge.mjs:ro",
+            "./console/managed-settings.json:/etc/claude-code/managed-settings.json:ro",
+            "./console/managed-mcp.json:/etc/claude-code/managed-mcp.json:ro",
+            "./console/CLAUDE.md:/etc/claude-code/CLAUDE.md:ro",
+        ]
+    );
+    for word in FORBIDDEN.iter().chain(&[
+        "ports:",
+        "TOKEN:",
+        "secrets:",
+        "agents",
+        "miranda",
+        "outbound",
+        "workspace",
+        "URAN_AGENT",
+        "extra_hosts",
+        "NO_PROXY",
+        "no_proxy",
+        "env_file",
+    ]) {
+        assert!(!c.iter().any(|l| l.contains(word)), "console must not use {word}");
+    }
+    let egress = &svc["egress-console"];
+    assert!(has(egress, "networks: [outbound, audit, console-net]"));
+    assert_eq!(
+        volumes(egress),
+        ["./config/allowlist-console.txt:/etc/squid/allowlist.txt:ro"]
+    );
+    assert!(compose.contains("  console-net:\n    internal: true\n"));
+    assert_eq!(on_network(&svc, "console-net"), ["console", "egress-console"]);
+    for (name, block) in &svc {
+        if name != "console" {
+            assert!(!block.iter().any(|l| l.contains("URAN_CONSOLE_HOME")), "{name}");
+        }
+    }
+    assert_eq!(
+        allowlist("allowlist-console.txt"),
+        ["api.anthropic.com", "platform.claude.com"]
+    );
+}
+
+/// 遙控台的 Claude 沒有檔案、指令與網頁 tool，也不能略過權限；只有一個 MCP server
+#[test]
+fn the_claude_of_the_phone_console_can_only_use_uran() {
+    let s: serde_json::Value = serde_json::from_str(&read("console/managed-settings.json")).unwrap();
+    let list = |k: &str| -> Vec<String> {
+        let l = s["permissions"][k].as_array().unwrap();
+        l.iter().map(|v| v.as_str().unwrap().to_string()).collect()
+    };
+    let (allow, deny) = (list("allow"), list("deny"));
+    for t in [
+        "Bash",
+        "Read",
+        "Edit",
+        "Write",
+        "NotebookEdit",
+        "Glob",
+        "Grep",
+        "WebFetch",
+        "WebSearch",
+        "Task",
+        "Agent",
+        "Skill",
+        "Monitor",
+        "CronCreate",
+    ] {
+        assert!(deny.iter().any(|d| d == t), "{t} is not denied");
+    }
+    assert_eq!(s["permissions"]["disableBypassPermissionsMode"], "disable");
+    assert_eq!(s["permissions"]["disableAutoMode"], "disable");
+    assert_eq!(s["disableAutoMode"], "disable");
+    assert_eq!(s["disableAllHooks"], true);
+    // 改變狀態的 tool 不預先允許；沒有萬用字元
+    for t in &allow {
+        assert!(!t.contains('*') && !deny.contains(t), "{t}");
+        for w in ["decide", "send_message", "stop_chat", "answer_question"] {
+            assert!(!t.ends_with(w), "{t}");
+        }
+    }
+    let m: serde_json::Value = serde_json::from_str(&read("console/managed-mcp.json")).unwrap();
+    let servers = m["mcpServers"].as_object().unwrap();
+    assert_eq!(servers.len(), 1);
+    assert_eq!(servers["uran"]["command"], "/usr/local/bin/node");
+    assert_eq!(
+        servers["uran"]["args"],
+        serde_json::json!(["/opt/uran-console/bridge.mjs", "mcp"])
+    );
 }
 
 /// cressida (套件檢查)：解析不受信任的 lockfile，所以沒有秘密、不掛主機目錄、不在其他服務的網路；
@@ -1870,9 +1985,16 @@ fn podman_override_only_sets_userns() {
             "{name}"
         );
     }
-    // agent、編輯容器、oberon 與 oberon-github (寫入 workspace)、github-fetch (寫入輸出目錄)：容器內 uid 對應主機使用者
-    assert_eq!(svc.len(), 7);
-    for name in ["agent", "agent-edit", "oberon", "oberon-github", "github-fetch"] {
+    // agent、編輯容器、遙控台、oberon 與 oberon-github (寫入 workspace)、github-fetch (寫入輸出目錄)：容器內 uid 對應主機使用者
+    assert_eq!(svc.len(), 8);
+    for name in [
+        "agent",
+        "agent-edit",
+        "console",
+        "oberon",
+        "oberon-github",
+        "github-fetch",
+    ] {
         assert_eq!(
             svc[name],
             ["userns_mode: \"keep-id:uid=1000,gid=1000\"", "user: \"1000:1000\""],

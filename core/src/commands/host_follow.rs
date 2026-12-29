@@ -165,6 +165,8 @@ fn shared(cfg: &Config) -> Config {
     c.auto_restart = own.auto_restart;
     c.workspace = None;
     c.updates = own.updates;
+    // 登入在各台自己的目錄，一台的遙控台就能指揮其他台
+    c.console = own.console;
     c.ssh.clear();
     c.hosts.clear();
     c.host_access = own.host_access;
@@ -502,6 +504,7 @@ fn merge(cur: &Config, m: &Manifest, known: &[Config], name: Option<&str>, token
     c.auto_restart = cur.auto_restart;
     c.workspace = cur.workspace.clone();
     c.updates = cur.updates.clone();
+    c.console = cur.console.clone();
     c.ssh = cur.ssh.clone();
     c.hosts = cur.hosts.clone();
     c.host_access = cur.host_access.clone();

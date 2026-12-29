@@ -5,7 +5,7 @@ import { createContext, useContext } from "react";
 import type { ConfigEntry } from "../api/types";
 import type { Page, SettingsSection } from "./router";
 
-export type Feature = "flows" | "schedules" | "lobby" | "gitlab" | "github" | "db" | "remote";
+export type Feature = "flows" | "schedules" | "lobby" | "gitlab" | "github" | "db" | "remote" | "console";
 
 /** 各功能的開關 (同 core 的設定；順序同「設定 → 功能」) */
 export const FEATURE_KEYS: Readonly<Record<Feature, string>> = {
@@ -16,6 +16,7 @@ export const FEATURE_KEYS: Readonly<Record<Feature, string>> = {
   github: "github.enabled",
   db: "db.enabled",
   remote: "agent.remote_control",
+  console: "console.enabled",
 };
 
 /** 要先填好才能開的功能 (同 core 的檢查)：必填的設定、至少填一個的範圍，與填它們的頁 */

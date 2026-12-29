@@ -61,6 +61,7 @@ pub const ASSETS: &[Asset] = &[
     asset!("config/allowlist-github-fetch.txt"),
     asset!("config/allowlist-components.txt"),
     asset!("config/allowlist-cressida.txt"),
+    asset!("config/allowlist-console.txt"),
     asset!("config/hooks/report"),
     asset!("config/hooks/inbox"),
     asset!("config/hooks/lessons"),
@@ -76,6 +77,10 @@ pub const ASSETS: &[Asset] = &[
     asset!("config/empty/.gitkeep"),
     asset!("config/managed-mcp.json"),
     asset!("config/managed-settings.json"),
+    asset!("console/bridge.mjs"),
+    asset!("console/managed-settings.json"),
+    asset!("console/managed-mcp.json"),
+    asset!("console/CLAUDE.md"),
     asset!("db/init/10-agent.sh", exec),
     asset!("skills/uran/SKILL.md"),
     asset!("skills/uran/references/settings.md"),
@@ -1299,7 +1304,7 @@ mod tests {
                 }
             }
         }
-        for d in ["agent", "config", "db", "skills"] {
+        for d in ["agent", "config", "console", "db", "skills"] {
             walk(root, &root.join(d), &mut want);
         }
         want.retain(|p| p != OLD_ALLOWLIST && p != PORTIA && p != ALLOWLIST_OBERON);

@@ -507,9 +507,11 @@ fn wipe(home: &Home, left: Option<String>) -> Result<Answer> {
     // agent 可寫的目錄：`remove_tree` 不跟隨 symlink，上層由 uran 建立
     let login = super::agent::agent_claude_path(home).join(".credentials.json");
     gone("the Claude login", assets::remove_tree(&login));
+    gone("the login of the phone console", super::console::forget(home));
     let closed = Config::load(home).and_then(|mut cfg| {
         cfg.host_access.enabled = false;
         cfg.host_access.follows = None;
+        cfg.console.enabled = false;
         cfg.save(home)?;
         host_follow::forget(home)?;
         audit(&Context::with(home.clone(), cfg), "wipe", None);
@@ -734,6 +736,7 @@ mod tests {
             "build/config/tls/portia.key",
             "state/hosts/vm-1/key",
             "agent/claude/.credentials.json",
+            "console/home/.claude/.credentials.json",
             "agent/claude/projects/a.jsonl",
             "state/chats/1.jsonl",
         ] {
@@ -757,6 +760,7 @@ mod tests {
             "build/config/tls",
             "state/hosts",
             "agent/claude/.credentials.json",
+            "console",
         ] {
             assert!(!h.path(f).exists(), "{f}");
         }

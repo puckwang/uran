@@ -59,6 +59,7 @@ uran web open                            # https://uran.localhost:1781
 | 有哪些指令 | [CLI](docs/cli/README.md)：[Agent 與 Environment](docs/cli/agents.md)、[任務與核准](docs/cli/tasks.md)、[網路與套件](docs/cli/policy.md)、[SSH](docs/cli/ssh.md)、[Claude 設定](docs/cli/claude.md) |
 | 備份與還原 | [備份與還原](docs/backup.md) |
 | 連到其他電腦上的 uran | [遠端的 uran](docs/hosts.md) |
+| 用手機指揮 agent | [手機遙控台](docs/console.md) |
 | 加密 Secret 與金鑰、撤銷主機 | [加密](docs/encryption.md) |
 | 資料目錄、設定、秘密 | [設定](docs/configuration.md) |
 | Claude 設定的層級 | [Claude 設定](docs/claude-settings.md) |

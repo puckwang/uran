@@ -141,7 +141,11 @@ pub fn watch_loop(ctx: &Context) {
 /// 有 Agent 在工作：回合進行中 (等使用者回答權限詢問時也算，沒有回答時 [`chat::PERMIT_MS`] 後自己繼續)、
 /// 回合的容器正在啟動、遠端控制開著 (休眠後手機連不上)，或 [`any_session_working`]
 fn working(ctx: &Context) -> Result<bool> {
-    Ok(chat::any_running() || services::preparing() || super::remote::any_on() || any_session_working(ctx)?)
+    Ok(chat::any_running()
+        || services::preparing()
+        || super::remote::any_on()
+        || super::console::on()
+        || any_session_working(ctx)?)
 }
 
 /// 有 [`session_working`] 的 session
@@ -249,7 +253,17 @@ mod tests {
     /// 互動 session 的 tool 執行期間沒有動作：窗口要比 agent 容器中最久的 tool 長
     #[test]
     fn the_window_is_longer_than_the_longest_tool() {
-        let ms: i64 = include_str!("../../../runtime/compose.yml")
+        let compose = include_str!("../../../runtime/compose.yml");
+        // 遙控台的 wait_for_updates 等一整天，不是 agent 的
+        let console = compose
+            .split_once("\n  console:\n")
+            .unwrap()
+            .1
+            .split_once("\n  egress-console:\n")
+            .unwrap()
+            .0;
+        let ms: i64 = compose
+            .replace(console, "")
             .lines()
             .find_map(|l| l.trim().strip_prefix("MCP_TOOL_TIMEOUT: \"")?.split('"').next())
             .unwrap()

@@ -85,7 +85,11 @@ pub fn listed_approves(a: &crate::agents::AgentEntry) -> Vec<String> {
 
 /// [`listed_approves`]，加上每一類都已列出的 [`PROMPT_COMBINATIONS`]：判斷 [`prompt_class`] 是否在範圍內時用
 pub fn entry_approves(a: &crate::agents::AgentEntry) -> Vec<String> {
-    let mut out = listed_approves(a);
+    with_combinations(listed_approves(a))
+}
+
+/// 名稱的清單，加上每一類都已列出的 [`PROMPT_COMBINATIONS`]
+pub fn with_combinations(mut out: Vec<String>) -> Vec<String> {
     let all = PROMPT_COMBINATIONS
         .iter()
         .filter(|c| c.split('+').all(|n| out.iter().any(|x| x == n)));

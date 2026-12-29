@@ -8161,6 +8161,8 @@ pub fn run(ctx: &Context) -> Result<()> {
         });
         // 開了遠端控制的 Agent：常駐 Remote Control 的 server
         scope.spawn(move || super::remote::watch_loop(ctx));
+        // 手機遙控台
+        scope.spawn(move || super::console::serve(ctx, mask));
         // Agent 工作時阻止 macOS 閒置休眠
         scope.spawn(move || super::keep_awake::watch_loop(ctx));
         // 閒置的 Environment 容器：每分鐘檢查一次

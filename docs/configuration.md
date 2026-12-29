@@ -87,9 +87,10 @@
 | [GitHub](github/README.md) | `github.enabled` | `uran start` | 不啟動 connector |
 | [資料庫](#db) | `db.enabled` | `uran start` | 移除 db 容器，保留資料 |
 | [遠端控制](cli/agents.md#remote-control) | `agent.remote_control` | 約 5 秒內 | 所有 Agent 都不能用，見[下方](#agent) |
+| [手機遙控台](console.md) | `console.enabled` | 幾秒內 | 移除它的容器，保留登入，見[下方](#console) |
 
 - 關閉的功能在 WebUI 沒有頁面、選單與設定，直接開網址時說明沒有開啟。資料都保留
-- 開啟流程、排程、大廳、遠端控制要 `--yes`：Agent 的回合之後會自己開始，或可從其他裝置操作
+- 開啟流程、排程、大廳、遠端控制、手機遙控台要 `--yes`：Agent 的回合之後會自己開始，或可從其他裝置操作
 - GitLab 要先填網址、Bot 帳號與專案 (或群組)，GitHub 要先填 App ID 與 Repo (或擁有者)，才能開啟
 - 重新開啟排程時，關閉期間錯過的依[錯過](web/schedules.md#錯過)的規則處理；盯的 MR 在關閉期間的變動一起比對
 - **升級**：從沒有這些開關的版本升級時，已有流程或定期排程、盯 MR 的保持開啟，遠端控制也保持開啟 (除非寫過 `agent.remote_control`)
@@ -594,6 +595,20 @@ mentions = 6
 - `lobby.enabled` (預設 `false`)：開啟[對話大廳](web/lobby.md)，開啟要 `--yes`，因為 Agent 可以互相 `@`。關閉時 WebUI 不顯示大廳、Agent 沒有大廳的 tool，話題保留
 - `lobby.mentions` (預設 `6`)：你的每則訊息，Agent 之間最多接力幾次：0..=20，提高要 `--yes`；`0` 為 Agent 不能互相 `@`
 - 不用套用，儲存後立即生效
+
+## console
+
+```toml
+[console]
+enabled = true
+approve = ["ask", "bash", "edit", "mcp"]
+```
+
+- `console.enabled` (預設 `false`)：開啟[手機遙控台](console.md)，開啟要 `--yes`，因為 claude.ai 帳號可以指揮所有 Agent
+- `console.approve`：可以在手機核准的種類，增加要 `--yes`。名稱同 Agent 的 [`approves`](web/modes.md)
+    - 預設不含 `push`、`push_ask`、`push_initial`、`push_large`、`push_foreign`、`push_force`、`label_any`、`package`、`claude_files`
+    - 空的清單為都不能在手機核准；拒絕不受限
+- 不跟著其他主機。儲存後立即生效
 
 ## 設定遷移
 

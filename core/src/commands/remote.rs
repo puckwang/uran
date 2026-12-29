@@ -22,11 +22,11 @@ use crate::tasks::{Store, chats};
 use crate::{home, sanitize, time, transcript};
 
 /// 多久檢查一次
-const TICK: Duration = Duration::from_secs(5);
+pub(super) const TICK: Duration = Duration::from_secs(5);
 /// 啟動後這麼久還在執行才算可以連線 (輸出有網址時立即算)
-const SETTLE: Duration = Duration::from_secs(15);
+pub(super) const SETTLE: Duration = Duration::from_secs(15);
 /// 要使用者先登入或確認時，多久再試一次
-const SETUP_RETRY: Duration = Duration::from_secs(60);
+pub(super) const SETUP_RETRY: Duration = Duration::from_secs(60);
 /// 其他失敗的間隔：從 [`RETRY_MIN`] 起每次加倍，最多 [`RETRY_MAX`]。一直再試：斷網、Mac 休眠後會自己恢復
 const RETRY_MIN: Duration = Duration::from_secs(10);
 const RETRY_MAX: Duration = Duration::from_secs(300);
@@ -268,13 +268,13 @@ impl Slot {
     }
 }
 
-fn backoff(failures: u32) -> Duration {
+pub(super) fn backoff(failures: u32) -> Duration {
     (RETRY_MIN * 2u32.pow(failures.saturating_sub(1).min(10))).min(RETRY_MAX)
 }
 
 /// server 結束的原因
 #[derive(Debug, PartialEq, Eq)]
-enum End {
+pub(super) enum End {
     /// 沒有登入 claude.ai，或登入已過期
     Login,
     /// 資料夾還沒信任，或還沒同意啟用 Remote Control：沒有終端機時 Claude Code 不能問，直接結束
@@ -283,7 +283,7 @@ enum End {
 }
 
 /// 由輸出判斷結束的原因 (Claude Code 2.1.358 的文字)；認不得的附上最後的錯誤
-fn end_of(output: &str) -> End {
+pub(super) fn end_of(output: &str) -> End {
     let lower = output.to_lowercase();
     let has = |list: &[&str]| list.iter().any(|s| lower.contains(s));
     if has(&["workspace not trusted", "answer y once", "enable remote control?"]) {
@@ -327,10 +327,10 @@ fn url_in(output: &str) -> Option<String> {
 
 /// server 的輸出 (stdout、stderr 合在一起)：只留最後 [`OUTPUT`] bytes；網址可能在啟動時只印一次，另外記
 #[derive(Clone, Default)]
-struct Output(Arc<Mutex<(Vec<u8>, Option<String>)>>);
+pub(super) struct Output(Arc<Mutex<(Vec<u8>, Option<String>)>>);
 
 impl Output {
-    fn read(&self, mut from: impl Read + Send + 'static) {
+    pub(super) fn read(&self, mut from: impl Read + Send + 'static) {
         let out = self.clone();
         std::thread::spawn(move || {
             let mut buf = [0u8; 4096];
@@ -351,7 +351,7 @@ impl Output {
     }
 
     /// 最後的輸出；前面截掉過時，第一行不完整 (可能從秘密的中間開始)，不要
-    fn text(&self) -> String {
+    pub(super) fn text(&self) -> String {
         let o = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let from = match o.0.len() < OUTPUT {
             true => 0,
@@ -360,7 +360,7 @@ impl Output {
         plain(&String::from_utf8_lossy(&o.0[from..]))
     }
 
-    fn url(&self) -> Option<String> {
+    pub(super) fn url(&self) -> Option<String> {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).1.clone()
     }
 }

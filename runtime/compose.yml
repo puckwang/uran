@@ -499,6 +499,65 @@ services:
     volumes:
       - ./config/allowlist-components.txt:/etc/squid/allowlist.txt:ro
 
+  # 手機遙控台 (選用，console.enabled 時由 core daemon 啟動)：只執行 `claude remote-control`，沿用 agent 的 image。
+  # 不在 agents network、不掛 workspace 與任何 Agent 的資料：agent 連不到它，它也只能經 core 以 `exec -i` 接上的 MCP 操作 uran。
+  # 登入狀態在自己的目錄 (~/.uran/console)，不與 agent 共用。
+  console:
+    <<: *hardened
+    profiles: [console]
+    image: localhost/uran-agent:latest
+    pull_policy: never
+    container_name: uran-console       # core daemon 以此名稱 exec
+    networks: [console-net]            # internal：只有 egress-console 在上面
+    user: "${URAN_UID:-1000}:${URAN_GID:-1000}"
+    working_dir: /home/agent/console
+    read_only: true
+    tmpfs: ["/tmp:size=256m,mode=1777"]
+    pids_limit: 512
+    mem_limit: 2g
+    depends_on:
+      egress-console:
+        condition: service_started
+    environment:
+      # 不含家目錄 (可寫) 的程式
+      PATH: /usr/local/bin:/usr/bin:/bin
+      HOME: /home/agent
+      HTTPS_PROXY: http://egress-console:3128
+      HTTP_PROXY: http://egress-console:3128
+      https_proxy: http://egress-console:3128
+      http_proxy: http://egress-console:3128
+      DISABLE_AUTOUPDATER: "1"
+      DISABLE_TELEMETRY: "1"
+      DISABLE_ERROR_REPORTING: "1"
+      # wait_for_updates：超過 10 秒轉到背景，不因安靜或太久而結束；有結果時叫醒對話
+      CLAUDE_AUTO_BACKGROUND_TASKS: "1"
+      CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "10000"
+      CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT: "0"
+      MCP_TOOL_TIMEOUT: "86400000"
+      MAX_MCP_OUTPUT_TOKENS: "25000"
+    entrypoint: ["tini", "--"]
+    command: ["sleep", "infinity"]
+    volumes:
+      - ${URAN_CONSOLE_HOME:-/nonexistent}:/home/agent
+      - ./console/bridge.mjs:/opt/uran-console/bridge.mjs:ro
+      - ./console/managed-settings.json:/etc/claude-code/managed-settings.json:ro
+      - ./console/managed-mcp.json:/etc/claude-code/managed-mcp.json:ro
+      - ./console/CLAUDE.md:/etc/claude-code/CLAUDE.md:ro
+
+  # 遙控台專用的 egress (Ariel)：白名單固定 (api.anthropic.com、platform.claude.com)
+  egress-console:
+    <<: *hardened
+    profiles: [console]
+    image: localhost/uran-ariel:latest
+    networks: [outbound, audit, console-net]
+    depends_on:
+      audit:
+        condition: service_healthy
+    read_only: true
+    tmpfs: [/tmp]
+    volumes:
+      - ./config/allowlist-console.txt:/etc/squid/allowlist.txt:ro
+
   # PostgreSQL (選用，uran db enable)：只在 internal network，不 publish；agent 只拿到一般 role
   # agent 不可是 superuser (否則可用 COPY ... PROGRAM 執行指令)；密碼由 uran 自動產生
   db:
@@ -747,6 +806,9 @@ networks:
     internal: true
   # env-tags、env-rust 與它們的 egress；agent 不在此網路
   components-net:
+    internal: true
+  # 手機遙控台與它的 egress；agent 不在此網路
+  console-net:
     internal: true
 
 volumes:

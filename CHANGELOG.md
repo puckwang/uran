@@ -32,6 +32,8 @@
     - 其他主機的檔案可以看，也可以在電腦上開唯讀副本
     - `/secrets`、憑證與 `.env` 等不開，檢視的內容中 uran 保存的秘密換成 `[secret]`
 - 你貼上的 workspace 路徑自動換成 Agent 看得到的；在其他主機的對話貼上 Mac 的路徑時提醒，並可改成附加檔案
+- 手機遙控台：在手機的 Claude app 指揮所有 Agent，看狀態、送訊息、回答與核准，加入的主機也可以，電腦不對外開 port。預設關閉，以 `console.enabled` 與 `uran console setup` 開啟。見 [docs/console.md](docs/console.md)
+    - **放寬** (開啟後)：claude.ai 帳號可以指揮所有 Agent，並核准 `console.approve` 列出的請求。預設不含 push、改 label、套件白名單與 Claude 設定
 - 加入其他主機後，頂列顯示連線狀態：都連上為綠燈，短暫斷線閃黃燈，超過 30 秒亮紅燈並寫出哪一台。點開看延遲、斷線原因、下次重試與資料的時間。見 [docs/hosts.md](docs/hosts.md#連線狀態)
 - 用量、稽核、排程與系統頁可以一次看全部主機，用量另列各台的合計
 - 系統頁的拓樸可以看全部主機：每台一個框與自己的對外出口，標出每個服務的流量，選一個動作看它經過哪裡

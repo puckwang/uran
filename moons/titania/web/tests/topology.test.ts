@@ -20,8 +20,13 @@ describe("系統頁的拓樸", () => {
     expect(has(t, "core", "cressida") && has(t, "cressida", "egress-cressida") && has(t, "egress-cressida", "packages")).toBe(true);
     expect(t.edges.filter((e) => e.from === "cressida")).toHaveLength(1);
   });
+  it("手機遙控台只接 core 與自己的 proxy，Agent 連不到它", () => {
+    const t = topology(rows(...base, "console", "egress-console"));
+    expect(t.edges.filter((e) => [e.from, e.to].includes("console")).map((e) => `${e.from}>${e.to}`)).toEqual(["core>console", "console>egress-console"]);
+    expect(has(t, "egress-console", "claude")).toBe(true);
+  });
   it("每條連線的兩端都在圖上；方塊不重疊、不超出範圍", () => {
-    const t = topology(rows(...base, "agent-env-web", "ssh-web", "ssh-default", "db", "oberon", "egress-oberon", "oberon-github", "egress-github", "github-fetch", "egress-github-fetch", "cressida", "egress-cressida", "env-store", "env-owner", "env-tags", "env-rust", "egress-components", "agent-edit", "audit-report", "mystery"));
+    const t = topology(rows(...base, "agent-env-web", "ssh-web", "ssh-default", "db", "oberon", "egress-oberon", "oberon-github", "egress-github", "github-fetch", "egress-github-fetch", "cressida", "egress-cressida", "console", "egress-console", "env-store", "env-owner", "env-tags", "env-rust", "egress-components", "agent-edit", "audit-report", "mystery"));
     const known = new Set(ids(t));
     for (const e of t.edges) expect(known.has(e.from) && known.has(e.to), `${e.from}>${e.to}`).toBe(true);
     expect(known.size).toBe(t.nodes.length);

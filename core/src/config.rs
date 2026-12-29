@@ -58,6 +58,9 @@ pub struct Config {
     /// 對話大廳 (`docs/web/lobby.md`)
     #[serde(default)]
     pub lobby: LobbyConfig,
+    /// 手機遙控台 (`docs/console.md`)；沒改過時不寫進檔案
+    #[serde(default, skip_serializing_if = "ConsoleConfig::is_default")]
+    pub console: ConsoleConfig,
     /// 新版本的檢查
     #[serde(default)]
     pub updates: UpdatesConfig,
@@ -228,6 +231,62 @@ impl LobbyConfig {
                 "lobby.mentions: expected 0..={MAX_LOBBY_MENTIONS}: {}",
                 self.mentions
             )));
+        }
+        Ok(())
+    }
+}
+
+/// `[console]`：手機遙控台 (`docs/console.md`)
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ConsoleConfig {
+    pub enabled: bool,
+    /// 可以在手機核准的請求 ([`crate::permits::APPROVABLE`] 的子集合)；其他的只能在 WebUI 或 CLI 核准。拒絕不受限
+    pub approve: Vec<String>,
+}
+
+/// `console.approve` 預設不含的：push、放寬套件白名單、改 label、改 Claude Code 的設定
+pub const CONSOLE_APPROVE_OFF: [&str; 9] = [
+    "push",
+    "push_ask",
+    "push_initial",
+    "push_large",
+    "push_foreign",
+    "push_force",
+    "label_any",
+    "package",
+    "claude_files",
+];
+
+impl Default for ConsoleConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            approve: crate::permits::APPROVABLE
+                .iter()
+                .filter(|n| !CONSOLE_APPROVE_OFF.contains(n))
+                .map(|n| n.to_string())
+                .collect(),
+        }
+    }
+}
+
+impl ConsoleConfig {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn check(&self) -> Result<()> {
+        for (i, n) in self.approve.iter().enumerate() {
+            if !crate::permits::APPROVABLE.contains(&n.as_str()) {
+                return Err(Error::new(format!(
+                    "console.approve: unknown name {n:?} (expected {})",
+                    crate::permits::APPROVABLE.join(", ")
+                )));
+            }
+            if self.approve[..i].contains(n) {
+                return Err(Error::new(format!("console.approve: duplicate name {n:?}")));
+            }
         }
         Ok(())
     }
@@ -2062,6 +2121,7 @@ impl Config {
         crate::agents::check(&self.environments, &self.agents)?;
         self.web.check()?;
         self.lobby.check()?;
+        self.console.check()?;
         // WebUI 的 port 不可被轉送佔用 (轉送先綁定時，瀏覽器會連到 agent 容器提供的假登入頁)
         if let Some(env) = self.environments.iter().find(|(_, e)| e.forwards_port(self.web.port)) {
             return Err(Error::new(format!(

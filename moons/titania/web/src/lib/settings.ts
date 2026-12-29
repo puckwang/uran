@@ -4,6 +4,7 @@
 import type { ConfigChange, ConfigEntry, SettingValue } from "../api/types";
 import type { Clash } from "../components/Conflict";
 import type { Feature } from "./features";
+import { APPROVABLE } from "./modes";
 import { conflicts, type ServerDraft } from "./serverDraft";
 import { checkText, type Check } from "./validate";
 
@@ -119,6 +120,11 @@ export const FORMS: Record<FormSection, Group[]> = {
       feature: "lobby",
       rows: [{ key: "lobby.mentions", label: "Agent 互相 @ 的次數", kind: INT }],
     },
+    {
+      title: "手機遙控台",
+      feature: "console",
+      rows: [{ key: "console.approve", label: "可以在手機核准", kind: { t: "subset", options: APPROVABLE } }],
+    },
   ],
   features: [
     {
@@ -131,6 +137,7 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "github.enabled", label: "GitHub", kind: BOOL },
         { key: "db.enabled", label: "資料庫", kind: BOOL },
         { key: "agent.remote_control", label: "遠端控制", kind: BOOL },
+        { key: "console.enabled", label: "手機遙控台", kind: BOOL },
       ],
     },
   ],
@@ -442,6 +449,8 @@ export const HELP: Record<string, string> = {
   "flows.enabled": "把工作分成幾步，交給不同的 Agent 接著做。預設關閉。\n開啟後，Agent 也能提出流程，你核准後才開始。\n關閉後，進行中的執行停在目前的步驟，重新開啟後接著做；存好的流程保留。",
   "schedules.enabled": "定時開始對話，或盯著 MR 等變動。預設關閉。\n關閉後，已建立的排程保留但不執行；Agent 在對話中設的稍後喚醒不受影響。\n重新開啟時，錯過的排程補跑一次。",
   "agent.remote_control": "用手機的 Claude app 或 claude.ai/code 操作 Agent。預設關閉。\n這是總開關；開啟後，各 Agent 再到對話標題列或 Agent 頁自己開。\n關閉後，連著的 (含終端機的 `--remote`) 幾秒內中斷；各 Agent 原本的開關會保留。",
+  "console.enabled": "用手機的 Claude app 指揮所有 Agent：看狀態、送訊息、回答與核准，加入的主機也可以。預設關閉。\n第一次要在終端機執行 `uran console setup` 登入 claude.ai。開啟時 Mac 不會閒置休眠。",
+  "console.approve": "沒勾的只能在這裡或終端機核准，手機上仍可拒絕。內容太長、手機看不完整的一律不能在手機核准。",
   "agent.telemetry": "把 Claude Code 的使用統計傳給 Anthropic。預設關閉。\n關閉時不能用 Anthropic 分批開放的功能 (例如 Advisor)。下一個 session 生效。",
   "gitlab.enabled": "讓 uran 連到 GitLab。預設關閉；還要設定 bot token。",
   "gitlab.url": "格式 https://host[:port]。儲存後要在終端機確認。",
@@ -557,9 +566,14 @@ const is = (...values: (string | boolean)[]) => (v: string | boolean) => values.
 const filled = (v: string | boolean) => splitList(String(v)).length > 0;
 const has = (...items: string[]) => (v: string | boolean) => splitList(String(v)).some((x) => items.includes(x));
 
+/** `console.approve` 預設不勾的 (core 的 `CONSOLE_APPROVE_OFF`) */
+const CONSOLE_OFF = ["push", "push_ask", "push_initial", "push_large", "push_foreign", "push_force", "label_any", "package", "claude_files"];
+
 /** 會降低防護的值 → 選到時顯示在欄位下方的後果 (docs/web/design.md 的 B5)；不在 HELP 重複 */
 const RISKS: Record<string, readonly Risk[]> = {
   "lobby.enabled": [[is(true), "Agent 可以互相 @：被惡意內容誘導的 Agent，可能指使權限較大的 Agent"]],
+  "console.enabled": [[is(true), "拿到你 claude.ai 帳號的人，可以指揮所有 Agent；待辦與你讀的對話會送到 Anthropic"]],
+  "console.approve": [[has(...CONSOLE_OFF), "這些在手機上不容易看清楚後果"]],
   "lobby.mentions": [[(v) => /^[0-9]+$/.test(String(v)) && Number(v) > 6, "次數越多，被誘導的 Agent 能指使別人的機會越多，也更耗用量"]],
   "agent.npm_min_age_days": [[(v) => /^[0-9]+$/.test(String(v)) && Number(v) < 3, "比較可能裝到剛發佈的惡意版本"]],
   "agent.git_discard": [[is("allow"), "沒提交的變更會直接丟掉，救不回來"]],

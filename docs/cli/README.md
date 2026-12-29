@@ -146,6 +146,7 @@
     - `direct <名稱> --agent <Agent>|--all|--stop`：讓那台的主對話與流程使用這台的 Agent，預設不行；`<主機>:<Agent>` 為另一台主機的，由這台轉送
     - `share-server <名稱> --env <Environment>|--stop`：讓那台的 Agent 連這台的 Agent [分享的 server](../hosts.md#連-server)，預設不行；`<主機>:<Environment>` 為另一台主機的
     - `memory [<名稱> [<Agent> [--accept [--theirs <檔案>]…|--refuse] [--yes]]]|memory <名稱> --mode <ask|auto|off>`：那台的 Agent 改過的[記憶](../hosts.md#記憶)，看差異、收下或不收
+- `uran console status|setup|logout`：[手機遙控台](../console.md)能不能連線；第一次登入；登出並刪除紀錄
 - `uran ssh list|add <名稱> --to <帳號@主機[:port]> --key <檔> --known-hosts <檔> [--env 名稱] --yes|set <名稱> [--name 新名稱] [--to …] [--known-hosts <檔>] [--key <檔>] [--yes]|pause <名稱>…|resume <名稱>… --yes|remove <名稱>`：讓 agent 以 SSH 登入指定的主機；`list` 也列出公鑰
     - [說明](ssh.md)
 - `uran package list|allow <npm|nuget|pypi> <名稱>|remove …|pause|resume <npm|nuget|pypi> <名稱>…`：套件白名單

@@ -26,6 +26,7 @@ pub const DOCS: &[(&str, &str)] = docs![
     "cli/ssh.md",
     "cli/tasks.md",
     "configuration.md",
+    "console.md",
     "github/README.md",
     "github/configuration.md",
     "encryption.md",

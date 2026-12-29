@@ -205,6 +205,11 @@ pub enum Command {
         #[command(subcommand)]
         cmd: HostCmd,
     },
+    /// 手機遙控台：以手機的 Claude app 指揮 uran 的 Agent (console.enabled)
+    Console {
+        #[command(subcommand)]
+        cmd: ConsoleCmd,
+    },
     /// SSH 金鑰：agent 能登入指定的帳號@主機，但讀不到私鑰
     Ssh {
         #[command(subcommand)]
@@ -867,6 +872,16 @@ pub enum LearnCmd {
         #[arg(long)]
         yes: bool,
     },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum ConsoleCmd {
+    /// 能不能從手機連線，不能時的原因
+    Status,
+    /// 第一次使用：登入 claude.ai 並同意啟用 Remote Control (換帳號時再執行一次)
+    Setup,
+    /// 登出並刪除遙控台的登入狀態與對話紀錄
+    Logout,
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]

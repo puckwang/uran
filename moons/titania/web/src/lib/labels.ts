@@ -136,6 +136,7 @@ const KV_LABEL: Record<string, string> = {
   scope: "範圍",
   loosening: "放寬",
   note: "備註",
+  via: "經由",
   failures: "失敗次數",
 };
 
@@ -144,10 +145,10 @@ export function kvLabel(key: string): string | null {
   return Object.hasOwn(KV_LABEL, key) ? KV_LABEL[key]! : null;
 }
 
-/** 主機稽核要顯示的欄位：來源 (`via`、`source`) 已在來源欄，不重複；格式不符時 null */
+/** 主機稽核要顯示的欄位：來源 (`via`、`source`) 已在來源欄，不重複，手機遙控台除外 (來源欄是 WebUI)；格式不符時 null */
 export function hostFields(summary: string): [string, string][] | null {
   const pairs = kvPairs(summary);
-  return pairs === null ? null : pairs.filter(([k]) => k !== "via" && k !== "source");
+  return pairs === null ? null : pairs.filter(([k, v]) => !(k === "via" && v !== "console") && k !== "source");
 }
 
 const LOGOUT_REASON: Record<string, string> = { user: "登出", idle: "閒置登出", expired: "到期登出", evicted: "被新的 session 取代", others: "登出其他 session" };

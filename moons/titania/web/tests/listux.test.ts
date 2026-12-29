@@ -97,6 +97,7 @@ describe("主機稽核的欄位", () => {
 
   it("hostFields：去掉來源欄已有的 via、source；格式不符時 null", () => {
     expect(hostFields("actor=uran source=uran via=web")).toEqual([["actor", "uran"]]);
+    expect(hostFields("actor=uran via=console")).toEqual([["actor", "uran"], ["via", "console"]]);
     expect(hostFields("via=cli seq=1")).toEqual([["seq", "1"]]);
     expect(hostFields("via=web")).toEqual([]);
     expect(hostFields("via=web note=a b user=uran")).toEqual([["note", "a b"], ["user", "uran"]]);

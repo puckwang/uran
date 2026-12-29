@@ -493,6 +493,14 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - WebUI 讀遠端對話時只讀這個 Agent 的 server 開的 session，不跟隨 symlink；紀錄在 agent 可寫的 home，內容不可信，顯示前遮蔽秘密與看不見的字元
     - 開啟 Anthropic 的 Trusted Devices 可限制裝置；它需要 `agent.telemetry = true`
     - `--remote` 的 session 依 OAuth 的條款 (多人可觸發時不做 GitLab 任務)，但判斷靠 `X-Uran-Session`：同一個容器的程序可以從別的回合 (`list_agents`、`/proc/<pid>/environ`) 取得同一個 Agent 其他執行中 session 的 id 冒用，在 `--remote` 的期間以訂閱處理多人的 GitLab 任務。同「agent 身分可偽造」，只防誤操作
+- **手機遙控台**：開啟[手機遙控台](console.md)後，claude.ai 帳號可以從手機指揮所有 Agent，含加入的主機
+    - 帳號被盜的人可以對任何 Agent 下指令，並核准 `console.approve` 列出的請求；預設關閉，開啟與增加種類時稽核記 `loosening`
+    - 你讀的對話、待辦的內容與手機上的訊息存在 Anthropic 的伺服器。送出前遮蔽 uran 知道的秘密，其他的不會
+    - 遙控台的 Claude 會讀到 Agent 寫的內容，可能被注入。它能送訊息、停止對話，依你選的權限模式可能不再問你；核准一律要你在手機上確認，內容由 core 逐字比對
+    - 你在手機上按下允許的確認由 Claude Code 執行 (`anthropic/requiresUserInteraction`)，core 看不到。控制了遙控台容器的人可以略過它，能做的仍限於上面的操作
+    - 容器唯讀、沒有 capability，不掛 workspace 與 Agent 的資料，不在 `agents` 網路；對外只到 `api.anthropic.com` 與 `platform.claude.com`
+    - 登入存在 `~/.uran/console/`，沒有加密；`uran console logout` 與清除主機時刪除
+    - 開啟 Anthropic 的 Trusted Devices 可限制裝置；它需要 `agent.telemetry = true`
 - **agent 身分可偽造**：`X-Uran-Agent`、`X-Uran-Session` 沒有認證，v0 沒有 ACL
     - agent 可在 Bash 以其他名稱呼叫 miranda，claim、完成或轉移任務
     - `list_agents` 列出 `uran agent` 與任務回合的 session id，可冒用來回報用量；WebUI 對話的不列，但同一個容器的程序仍可能從別處取得

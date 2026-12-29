@@ -1176,9 +1176,28 @@ pub(super) fn for_host<T>(key: &str, f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// 稽核的 `via`：`web`，或另一台主機送來的 `host`
+thread_local! {
+    /// 這個 thread 正在執行手機遙控台的請求
+    static FROM_CONSOLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 執行手機遙控台的請求：稽核記 `via: console`
+pub(super) fn for_console<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            FROM_CONSOLE.with(|c| c.set(self.0));
+        }
+    }
+    let _reset = Reset(FROM_CONSOLE.with(|c| c.replace(true)));
+    f()
+}
+
+/// 稽核的 `via`：`web`、手機遙控台的 `console`，或另一台主機送來的 `host`
 pub(super) fn via() -> &'static str {
-    if FROM_HOST.with(|h| h.borrow().is_some()) {
+    if FROM_CONSOLE.with(std::cell::Cell::get) {
+        "console"
+    } else if FROM_HOST.with(|h| h.borrow().is_some()) {
         "host"
     } else {
         "web"

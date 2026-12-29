@@ -139,6 +139,8 @@ const CONFIG_DEFAULTS = {
   "agent.git_discard": "ask",
   "agent.prevent_sleep": true,
   "agent.remote_control": true,
+  "console.enabled": false,
+  "console.approve": ["comment", "create_mr", "bash", "edit"],
   "flows.enabled": true,
   "schedules.enabled": true,
   "gitlab.enabled": true,

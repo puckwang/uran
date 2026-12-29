@@ -37,6 +37,7 @@ flowchart LR
     OBG["oberon-github<br/>選用"]
     GF["github-fetch<br/>一次性"]
     CR["cressida<br/>套件檢查"]
+    CO["console<br/>手機遙控台，選用"]
   end
   subgraph GATE["把關"]
     EG["egress<br/>Environment 的網域與 host:port 白名單"]
@@ -45,6 +46,7 @@ flowchart LR
     EGG["egress-github<br/>github.com、api.github.com"]
     EGF["egress-github-fetch<br/>只有 github.com"]
     EGC["egress-cressida<br/>套件 registry、deps.dev、OSV"]
+    EGP["egress-console<br/>只有 Claude"]
   end
   subgraph EXT["外部"]
     WEB["api.anthropic.com<br/>白名單網站"]
@@ -60,6 +62,7 @@ flowchart LR
   OBG --> EGG --> GH
   GF --> EGF --> GH
   CR --> EGC --> REG
+  CO --> EGP --> WEB
   EG -- "access log" --> AUD
   EGO -- "access log" --> AUD
   EGG -- "access log" --> AUD
@@ -166,6 +169,7 @@ flowchart LR
 | env-store、env-owner、env-tags | agent image | 一次性容器：寫入[環境元件](#環境元件)、修正 volume 的擁有者、查詢官方 image 的版本 |
 | portia | [`moons/portia`](../moons/portia) | npm、NuGet、PyPI 套件白名單與稽核 |
 | cressida | [`moons/cressida`](../moons/cressida) | [套件檢查](packages.md)：漏洞、授權、來源；`sca.enabled` 關閉時沒有 |
+| console | agent image 的 `claude remote-control`、[`runtime/console/`](../runtime/console) | [手機遙控台](console.md)：手機的 Claude app 指揮 Agent；`console.enabled` 關閉時沒有 |
 | telemetry、audit、audit-report | [`moons/prospero`](../moons/prospero) | 稽核接收、保存 90 天、報表 |
 
 ## 名詞
@@ -490,11 +494,11 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
         - 主機改變時，沒有開著的 session 才重建 agent 容器
     - 對外：無，internal
 - `outbound`
-    - 成員：egress、portia、egress-oberon、egress-github、egress-github-fetch、egress-cressida、egress-components
+    - 成員：egress、portia、egress-oberon、egress-github、egress-github-fetch、egress-cressida、egress-components、egress-console
     - 對外：有
         - portia 另連到使用者以 `uran package upstream add` 設定的私有 registry，可在區域網路
 - `audit`
-    - 成員：egress、egress-oberon、egress-github、egress-github-fetch、egress-cressida、egress-components、audit
+    - 成員：egress、egress-oberon、egress-github、egress-github-fetch、egress-cressida、egress-components、egress-console、audit
     - 對外：無，internal
 - `oberon-net`
     - 成員：oberon、egress-oberon
@@ -511,6 +515,9 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
 - `components-net`
     - 成員：env-tags (查版本)、env-rust (補裝 Rust 元件)、egress-components，都是一次性的
     - 對外：無，internal；egress-components 的白名單固定為 `registry-1.docker.io`、`auth.docker.io`、`mcr.microsoft.com`、`static.rust-lang.org`
+- `console-net`
+    - 成員：console、egress-console，`console.enabled` 關閉時沒有
+    - 對外：無，internal；egress-console 的白名單固定為 `api.anthropic.com`、`platform.claude.com`
 - **無：`network_mode: none`**
     - 成員：titania、umbriel、`uran-ssh-<Environment>`、env-store、env-owner
     - 對外：無

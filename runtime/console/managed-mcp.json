@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "uran": {
+      "command": "/usr/local/bin/node",
+      "args": ["/opt/uran-console/bridge.mjs", "mcp"]
+    }
+  }
+}

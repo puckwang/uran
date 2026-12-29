@@ -15,10 +15,10 @@ const entries: ConfigEntry[] = [
 const writable = (k: string) => entries.find((e) => e.key === k)?.writable === true;
 
 describe("設定表單", () => {
-  it("每個分頁的鍵不重複，且與 proto 的 139 個鍵相同 (三態權限一列兩個鍵；資料庫的開關在「功能」與「資料庫」都有)", () => {
+  it("每個分頁的鍵不重複，且與 proto 的 141 個鍵相同 (三態權限一列兩個鍵；資料庫的開關在「功能」與「資料庫」都有)", () => {
     const keys = Object.values(FORMS).flatMap((g: Group[]) => rowsOf(g).flatMap(rowKeys));
     expect(keys.filter((k, i) => keys.indexOf(k) !== i)).toEqual(["db.enabled"]);
-    expect(new Set(keys).size).toBe(139);
+    expect(new Set(keys).size).toBe(141);
   });
 
   it("三態權限：兩個鍵 ↔ 允許、詢問、拒絕", () => {
@@ -169,6 +169,12 @@ describe("降低防護的後果", () => {
     expect(riskOf("gitlab.comment_filters.mentions", "trusted")).toBeNull();
     expect(riskOf("gitlab.bot_username", "x")).toBeNull();
   });
+  it("手機遙控台：開啟，或勾了預設不勾的", () => {
+    expect(riskOf("console.enabled", true)).toContain("claude.ai");
+    expect(riskOf("console.enabled", false)).toBeNull();
+    expect(riskOf("console.approve", "bash\nedit")).toBeNull();
+    expect(riskOf("console.approve", "bash\npush_force")).not.toBeNull();
+  });
   it("天數、清單與子集合", () => {
     for (const v of ["0", "1", "2", "01"]) expect(riskOf("agent.npm_min_age_days", v)).not.toBeNull();
     for (const v of ["", "3", "7", "20", "x"]) expect(riskOf("agent.npm_min_age_days", v)).toBeNull();
@@ -188,7 +194,7 @@ describe("降低防護的後果", () => {
       expect(risky.length, key).toBeLessThan(values.length);
       return true;
     });
-    expect(keys).toHaveLength(36);
+    expect(keys).toHaveLength(37);
   });
 });
 
