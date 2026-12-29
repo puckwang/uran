@@ -25,7 +25,8 @@ use crate::agents::{
     TaskTransfer,
 };
 use crate::chats::{
-    BrowserRead, ChatById, ChatDiff, ChatEvents, ChatImageRead, ChatModel, ChatPermit, ChatRename, ChatSend, ChatStart,
+    BrowserRead, ChatById, ChatDiff, ChatEvents, ChatFile, ChatFileOpen, ChatFileRead, ChatImageRead, ChatModel,
+    ChatPermit, ChatRename, ChatSend, ChatStart,
 };
 use crate::domain::Ecosystem;
 use crate::settings::{ConfigCancel, ConfigSet, SecretSet};
@@ -603,6 +604,11 @@ pub enum Op {
     ChatsEvents(ChatEvents),
     ChatsDiff(ChatDiff),
     ChatsImage(ChatImageRead),
+    /// 檢視對話提到的檔案 (遮蔽過的文字)
+    ChatsFile(ChatFile),
+    ChatsFileOpen(ChatFileOpen),
+    /// 給另一台電腦抓副本 (WebUI 沒有這個 API)
+    ChatsFileRead(ChatFileRead),
     /// 背景執行的指令：清單、`uran-bg` 的輸出、停止
     ChatsJobs(ChatById),
     ChatsJobLog(crate::chats::ChatJobRead),
@@ -813,6 +819,9 @@ impl Op {
             Op::ChatsEvents(_) => "chats.events",
             Op::ChatsDiff(_) => "chats.diff",
             Op::ChatsImage(_) => "chats.image",
+            Op::ChatsFile(_) => "chats.file",
+            Op::ChatsFileOpen(_) => "chats.file_open",
+            Op::ChatsFileRead(_) => "chats.file_read",
             Op::ChatsJobs(_) => "chats.jobs",
             Op::ChatsJobLog(_) => "chats.job_log",
             Op::ChatsJobStop(_) => "chats.job_stop",
@@ -974,6 +983,8 @@ impl Op {
             | Op::ChatsEvents(_)
             | Op::ChatsDiff(_)
             | Op::ChatsImage(_)
+            | Op::ChatsFile(_)
+            | Op::ChatsFileRead(_)
             | Op::ChatsBrowser(_)
             | Op::ChatsBrowserHold(_)
             | Op::ChatsBrowserInput(_)
@@ -1098,6 +1109,8 @@ impl Op {
             | Op::SessionLogin(_)
             | Op::SessionLogout(_)
             | Op::WebView(_)
+            // 開的是這台電腦的 App
+            | Op::ChatsFileOpen(_)
             | Op::WebSuppressed(_) => FromHost::WebOnly,
         }
     }
@@ -1177,6 +1190,7 @@ impl Op {
                 | Op::ChatsBrowserHold(_)
                 | Op::ChatsStop(_)
                 | Op::ChatsJobStop(_)
+                | Op::ChatsFileOpen(_)
                 | Op::ChatsResumeNow(_)
                 | Op::ChatsResumeCancel(_)
                 | Op::ChatsClose(_)
@@ -1386,6 +1400,9 @@ impl Op {
             Op::AgentsRemoteChat(a) => serde_json::to_value(a),
             Op::ChatsDiff(a) => serde_json::to_value(a),
             Op::ChatsImage(a) => serde_json::to_value(a),
+            Op::ChatsFile(a) => serde_json::to_value(a),
+            Op::ChatsFileOpen(a) => serde_json::to_value(a),
+            Op::ChatsFileRead(a) => serde_json::to_value(a),
             Op::ChatsJobLog(a) => serde_json::to_value(a),
             Op::ChatsJobStop(a) => serde_json::to_value(a),
             Op::ChatsBrowser(a) => serde_json::to_value(a),
@@ -1628,6 +1645,9 @@ impl Request {
             "chats.events" => Op::ChatsEvents(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.diff" => Op::ChatsDiff(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.image" => Op::ChatsImage(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.file" => Op::ChatsFile(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.file_read" => Op::ChatsFileRead(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.file_open" => Op::ChatsFileOpen(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.jobs" => Op::ChatsJobs(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.job_log" => Op::ChatsJobLog(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.job_stop" => Op::ChatsJobStop(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1738,7 +1758,7 @@ pub enum FromHost {
     Settings,
     /// 秘密與金鑰：只能在那台主機上做
     Keys,
-    /// WebUI 自己的事件 (登入、查看)：每台只記自己的
+    /// WebUI 自己的事件 (登入、查看)：每台只記自己的；在這台電腦開啟檔案
     WebOnly,
 }
 
@@ -1774,7 +1794,7 @@ pub struct TaskCounts {
 }
 
 /// 各台自己的設定，不跟著別台：依機器而定的，與連到外部服務的身分
-pub const OWN_KEYS: [&str; 20] = [
+pub const OWN_KEYS: [&str; 21] = [
     "engine",
     "auto_restart",
     "workspace",
@@ -1795,6 +1815,7 @@ pub const OWN_KEYS: [&str; 20] = [
     "web.new_chat_agent",
     "web.idle_minutes",
     "web.max_hours",
+    "web.text_app",
 ];
 
 pub fn own_key(key: &str) -> bool {
@@ -2676,6 +2697,8 @@ mod tests {
             assert_eq!(of(op, args), FromHost::Keys, "{op}");
         }
         assert_eq!(of("session.login", "{}"), FromHost::WebOnly);
+        let file = r#"{"id":"20000000-0000-4000-8000-000000000003","path":"a.md","reveal":false}"#;
+        assert_eq!(of("chats.file_open", file), FromHost::WebOnly);
     }
 
     /// 跟著別台的設定不能在這裡改；依機器而定的、不算設定的可以

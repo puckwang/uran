@@ -118,3 +118,19 @@ test("重新整理中斷的送出：不放回草稿 (可能已送到)，後面�
   expect(outgoing("c").map((x) => x.state)).toEqual(["failed", "failed"]);
   expect(unsentText("c")).toBe("二");
 });
+
+test("貼上電腦上的路徑：core 換成 /workspace 之後仍認得是同一則", () => {
+  const item = (text: string): Outgoing => ({ id: "x", text, state: "sent", error: null, queue: false, after: 5, known: [], skip: 0, note: "" });
+  const got = (sent: string, stored: string) => arrived([item(sent)], [{ kind: "user", seq: 6, text: stored } as ChatEvent], []).has("x");
+  expect(got("看 /Users/me/uran-workspace/main/a.ts:10 的逾時", "看 /workspace/main/a.ts:10 的逾時")).toBe(true);
+  expect(got("/Users/me/uran-workspace/a.md 與 ~/uran-workspace/b.md", "/workspace/a.md 與 /workspace/b.md")).toBe(true);
+  expect(got("/Users/me/my\\ files/a.md 與 /workspace/b.md", "/workspace/a.md 與 /workspace/b.md")).toBe(true);
+  expect(got("file:///Users/me/uran-workspace/a%20b.md 好嗎", "/workspace/a b.md 好嗎")).toBe(true);
+  expect(got("ls ~/uran-workspace", "ls /workspace")).toBe(true);
+  // 不同的訊息
+  expect(got("看 /Users/me/uran-workspace/main/a.ts", "看 /workspace/main/b.ts")).toBe(false);
+  expect(got("看 /Users/me/uran-workspace/main/a.ts", "讀 /workspace/main/a.ts")).toBe(false);
+  expect(got("看 a.ts", "看 /workspace/main/a.ts")).toBe(false);
+  expect(got("/a\n/workspace/a.ts", "/workspace/a.ts")).toBe(false);
+  expect(got("file:///%E0%A4%A", "/workspace/a.ts")).toBe(false);
+});

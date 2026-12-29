@@ -473,6 +473,51 @@ pub struct ChatImageRead {
     pub part: u64,
 }
 
+/// Agent 提到的檔案路徑：1..=1024 bytes，單行，不含控制、bidi、零寬字元 (能不能開啟由 core 依實際的檔案判斷)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct FilePath(String);
+
+impl FilePath {
+    pub fn parse(s: &str) -> Result<Self, Invalid> {
+        if s.is_empty() || s.len() > MAX_REPO {
+            return Err(Invalid {
+                field: "path",
+                reason: "must be 1 to 1024 bytes",
+            });
+        }
+        check_text("path", s, false)?;
+        Ok(Self(s.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for FilePath {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        FilePath::parse(&String::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
+
+/// `chats.file`：檢視這段對話提到的檔案 (文字)。`path` 為容器內的絕對路徑，或相對於 Agent 的資料夾、repo
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatFile {
+    pub id: ChatId,
+    pub path: FilePath,
+}
+
+/// `chats.file_open`：在主機上以本機的 App 開啟；`reveal` 只標出位置
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatFileOpen {
+    pub id: ChatId,
+    pub path: FilePath,
+    pub reveal: bool,
+}
+
 /// `uran-bg` 的名稱：`[a-z0-9][a-z0-9-]{0,31}` (同 `runtime/agent/uran-bg.sh`)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
@@ -899,6 +944,101 @@ pub struct ImagePart {
     /// 標準 base64 (每段各自編碼)
     pub data: String,
     pub parts: u32,
+}
+
+/// 檔案能不能檢視
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum FileState {
+    Text,
+    /// 不是文字 (圖片、PDF、執行檔等)
+    Other,
+    Folder,
+    /// 相對路徑對到好幾個 ([`FileView::matches`])
+    Many,
+    #[default]
+    Missing,
+    /// 不在可以檢視的位置，或是憑證
+    Refused,
+    /// 容器沒有在執行
+    Stopped,
+}
+
+/// `chats.file` 的結果。`path`、`bytes` 只在找到一個可以檢視的檔案時有值
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FileView {
+    pub state: FileState,
+    /// 容器內實際的路徑
+    pub path: String,
+    /// 在 Agent 那台主機上的路徑 (只有 workspace 的)
+    pub host_path: Option<String>,
+    pub bytes: u64,
+    /// 遮蔽秘密後的內容
+    pub text: String,
+    /// `text` 只有前面一段
+    pub truncated: bool,
+    pub matches: Vec<String>,
+    /// 執行 WebUI 的這台用哪個 App 開文字檔 ([`crate::settings::TEXT_APPS`])；`folder` 為只能打開所在的資料夾
+    pub app: String,
+}
+
+/// `chats.file_read`：檔案的第 `part` 段 (從 0，一段 512 KiB)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatFileRead {
+    pub id: ChatId,
+    pub path: FilePath,
+    #[serde(deserialize_with = "small")]
+    pub part: u64,
+}
+
+/// `chats.file_read` 的結果：`state` 有值時沒有讀 (原因)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FileChunk {
+    pub state: Option<FileOpen>,
+    /// 容器內實際的路徑
+    pub path: String,
+    /// 整個檔案的大小
+    pub bytes: u64,
+    /// 各段相同才是同一份內容
+    pub version: String,
+    /// 標準 base64
+    pub data: String,
+    pub matches: Vec<String>,
+}
+
+/// 開啟檔案的結果
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum FileOpen {
+    /// 以文字編輯器或「預覽程式」開啟
+    Opened,
+    /// 只標出位置 (不能安全開啟的格式、資料夾)
+    Revealed,
+    /// 相對路徑對到好幾個 ([`FileOpened::matches`])
+    Many,
+    Missing,
+    /// 在不能開的位置，或是憑證
+    Refused,
+    /// 要抓副本的：資料夾、超過 20 MiB、容器沒有在執行
+    Folder,
+    Large,
+    Stopped,
+    /// 選的文字編輯器沒有安裝
+    NoApp,
+}
+
+/// `chats.file_open` 的結果
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FileOpened {
+    pub state: FileOpen,
+    /// 開的是唯讀的副本，改了不會寫回去
+    pub copy: bool,
+    /// 容器內的路徑
+    pub matches: Vec<String>,
 }
 
 /// `chats.browser_hold`：接手 (`true`，Agent 的瀏覽器操作停住) 或交還

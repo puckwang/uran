@@ -487,7 +487,7 @@ fn seat(cfg: &Config, store: &Store, mask: &Masker, s: &Seat) -> Result<LobbySea
 
 pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &LobbySend) -> OpResult {
     let cfg = load_cfg(ctx)?;
-    let text = a.text.as_str();
+    let text = &super::chat_files::to_container(&cfg, a.text.as_str());
     let store = Store::open(&ctx.home).map_err(internal)?;
     let post = || -> Result<Posted> {
         require(&cfg)?;

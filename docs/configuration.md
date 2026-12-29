@@ -565,6 +565,7 @@ flowchart LR
 - `web.self_wakes` (預設 `20`)：你沒有回覆的期間，Agent 在一段對話 (含它的 Thread) 最多可以設幾次[稍後喚醒](web/schedules.md#稍後喚醒)：1..=1000，提高要 `--yes`
 - `web.watch_wakes_per_day` (預設 `40`)：[盯的 MR](web/schedules.md#盯-mr) 有變動時，每段對話 24 小時內最多喚醒幾次：1..=1000，提高要 `--yes`
 - `web.chat_images` (預設 `true`)：保存 Agent 讀到的圖片，在[對話](web/chats.md#圖片)中顯示；圖片不能遮蔽秘密，不想存在主機時關閉。已保存的留到對話刪除
+- `web.text_app` (預設 `"default"`)：[文字檔用哪個 App 開](web/chats.md#用電腦上的-app-開啟)，`default` (系統預設的文字編輯器)、`zed`、`vscode`、`cursor`、`sublime`，限 macOS。App 要裝在「應用程式」資料夾
 - `web.suggest_replies` (預設 `true`)：請 Agent 在回覆最後附上[建議的回答](web/chats.md#建議的回答)，每個回合多用一點 token
 - `web.new_chat_agent` (預設空字串)：WebUI 新增對話時 Agent 選單先選哪個。空字串為清單的第一個，其他主機的寫成 `<主機>/<agent>`，例如 `vm/main`
     - Agent 不存在或那台連不上時，選這台的第一個。從某個 Agent 新增時仍用那個 Agent
@@ -573,7 +574,7 @@ flowchart LR
 <!-- -->
 
 - `web.enabled = true` 且已執行 `uran web passwd` 時，`uran start` 啟動 WebUI。
-- 改變後執行 `uran start` 套用，會重啟 core daemon；`web.idle_minutes`、`web.max_hours` 不重啟。`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.suggest_replies`、`web.self_wakes`、`web.watch_wakes_per_day` 不用套用，下一個回合、下一次設定喚醒、下一次檢查時生效。
+- 改變後執行 `uran start` 套用，會重啟 core daemon；`web.idle_minutes`、`web.max_hours` 不重啟。`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.suggest_replies`、`web.text_app`、`web.self_wakes`、`web.watch_wakes_per_day` 不用套用，下一個回合、下一次設定喚醒、下一次檢查、下一次開檔時生效。
 - 手動改出錯誤值時所有 uran 指令都拒絕，`uran config` 也是，要手動修正 `settings.toml`。
 
 WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#設定)。

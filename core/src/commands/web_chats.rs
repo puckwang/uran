@@ -45,11 +45,11 @@ fn sha(text: &str) -> String {
     crate::assets::sha256_hex(text.as_bytes())
 }
 
-fn store(ctx: &Context) -> Result<Store, String> {
+pub(super) fn store(ctx: &Context) -> Result<Store, String> {
     Store::open(&ctx.home).map_err(internal)
 }
 
-fn get(s: &Store, id: &str) -> Result<Chat, String> {
+pub(super) fn get(s: &Store, id: &str) -> Result<Chat, String> {
     s.chat(id)
         .map_err(internal)?
         .filter(|c| c.origin != "host")
@@ -430,7 +430,7 @@ pub(super) fn start(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatStar
             let model = a.model.as_ref().map(|m| m.as_str());
             let effort = a.effort.as_ref().map(|e| e.as_str());
             let id = chat::new_uuid().map_err(internal)?;
-            let typed = a.text.as_ref().map_or("", |t| t.as_str());
+            let typed = &super::chat_files::to_container(&cfg, a.text.as_ref().map_or("", |t| t.as_str()));
             let files = Attached::take(&s, &cfg, name, &id, &a.files)?;
             let text = &files.message(typed);
             audit_first(
@@ -973,7 +973,7 @@ pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatSend)
     let s = store(ctx)?;
     let c = get(&s, a.id.as_str())?;
     super::lobby::require_for(&cfg, &c)?;
-    let typed = a.text.as_ref().map_or("", |t| t.as_str());
+    let typed = &super::chat_files::to_container(&cfg, a.text.as_ref().map_or("", |t| t.as_str()));
     let files = Attached::take(&s, &cfg, &c.agent, &c.id, &a.files)?;
     let text = files.message(typed);
     let text = text.as_str();
@@ -1670,9 +1670,18 @@ pub(super) fn diff(ctx: &Context, mask: &Masker, a: &ChatDiff) -> OpResult {
     })
 }
 
-/// 放得進一行回覆 ([`LIST_BYTES`]) 的前面幾行；第二個值是有沒有截斷
-fn fit_lines(text: &str) -> (String, bool) {
-    let out = fit(text.split_inclusive('\n')).concat();
+/// 放得進一行回覆 ([`LIST_BYTES`]) 的前面幾行；第二個值是有沒有截斷。很長的行 (例如壓縮過的 JSON) 可以只留前段
+pub(super) fn fit_lines(text: &str) -> (String, bool) {
+    const PIECE: usize = 4096;
+    let mut rest = text;
+    let pieces = std::iter::from_fn(|| {
+        let line = rest.find('\n').map_or(rest.len(), |i| i + 1);
+        let end = (0..=line.min(PIECE)).rev().find(|&i| rest.is_char_boundary(i))?;
+        let (piece, after) = rest.split_at(end);
+        rest = after;
+        (end > 0).then_some(piece)
+    });
+    let out = fit(pieces).concat();
     let cut = out.len() < text.len();
     (out, cut)
 }
@@ -2062,6 +2071,17 @@ mod tests {
         // 一行序列化後 2005 bytes (含引號與分隔)：786432 / 2006 = 392
         assert_eq!(out, line.repeat(392));
         assert!(serde_json::to_string(&out).unwrap().len() < uran_web_proto::wire::MAX_LINE);
+        // 短的行之後是很長的一行：給它的前段；切在字元之間，跳脫後變 6 倍的也放得進一行
+        for (c, at_least) in [("a", 700_000), ("字", 700_000), ("\u{1}", 120_000)] {
+            let text = format!("/*! license */\n{}", c.repeat(1_000_000));
+            let (out, cut) = fit_lines(&text);
+            assert!(
+                cut && text.starts_with(&out) && out.len() > at_least,
+                "{c:?} {}",
+                out.len()
+            );
+            assert!(serde_json::to_string(&out).unwrap().len() < uran_web_proto::wire::MAX_LINE);
+        }
     }
 
     /// 內容很多的對話：每一頁的回覆 (含排入的訊息與計畫) 都在一行以內，接著讀能讀到全部的事件

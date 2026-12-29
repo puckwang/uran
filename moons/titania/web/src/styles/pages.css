@@ -4254,6 +4254,349 @@ a.ov-plain:hover {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
 }
+/* 對話中的檔案路徑 (components/FilePath)：檔名的標籤，滑過看完整的路徑 */
+.fp-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 1px 7px 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--pri);
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  vertical-align: -1px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  user-select: text;
+}
+.fp-open svg {
+  flex: none;
+}
+.fp-open:hover,
+.fp-open.on {
+  border-color: var(--pri);
+  background: var(--pri-bg);
+}
+.fp-open[aria-busy="true"] {
+  cursor: progress;
+}
+.fp-tip {
+  position: fixed;
+  inset: auto;
+  max-width: min(720px, calc(100vw - 16px));
+  margin: 0;
+  padding: 4px 4px 4px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--menu-shadow);
+  color: var(--fg);
+}
+.fp-tip:popover-open {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 8px;
+}
+.fp-tip-p {
+  flex: 1;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.fp-tip-s:not(:empty) {
+  flex-basis: 100%;
+  padding: 2px 0 4px;
+  color: var(--dim);
+  font-size: 12.5px;
+}
+.fp-tip-s.bad {
+  color: var(--bad);
+}
+/* 檔案檢視 (components/FilePanel) */
+.ch-wrap {
+  position: relative;
+}
+.fv {
+  --fv-lh: 21px;
+  --fv-hit: #fff8dc;
+  --hl-k: #8250df;
+  --hl-s: #0a6b3d;
+  --hl-c: #6e7781;
+  --hl-n: #0550ae;
+  --hl-t: #953800;
+  --hl-f: #0f5fb8;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+}
+:root[data-theme="dark"] .fv {
+  --fv-hit: #3a3218;
+  --hl-k: #c792ea;
+  --hl-s: #8fd694;
+  --hl-c: #8b97ab;
+  --hl-n: #79c0ff;
+  --hl-t: #ffb074;
+  --hl-f: #7ab8ff;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .fv {
+    --fv-hit: #3a3218;
+    --hl-k: #c792ea;
+    --hl-s: #8fd694;
+    --hl-c: #8b97ab;
+    --hl-n: #79c0ff;
+    --hl-t: #ffb074;
+    --hl-f: #7ab8ff;
+  }
+}
+.ch-wrap > .fv.full {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  border: 0;
+}
+.fv-h,
+.fv-s {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 12px 0 20px;
+  border-bottom: 1px solid var(--line);
+}
+.fv-h {
+  min-height: 53px;
+}
+.fv-s {
+  min-height: 40px;
+  gap: 12px;
+  background: var(--surface2);
+  color: var(--dim);
+  font-size: 12px;
+}
+.fv-s .seg {
+  min-height: 0;
+}
+.fv-s .seg button {
+  min-height: 24px;
+  font-size: 12px;
+}
+.fv-sp {
+  flex: 1;
+}
+/* 放不下時先縮短前面的資料夾，檔名留著 */
+.fv-p {
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  overflow: hidden;
+  color: var(--dim);
+  font-size: 13px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+.fv-p:focus {
+  outline: none;
+}
+.fv-d {
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fv-sep {
+  margin: 0 5px;
+  color: var(--off);
+}
+.fv-p b {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--fg);
+  font-size: 15px;
+  font-weight: 600;
+}
+.fv-open {
+  flex: none;
+  display: flex;
+  margin: 0 4px;
+}
+.fv-open > .btn {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.fv-open > .btn:last-child {
+  border-radius: var(--radius);
+}
+.fv-open .fv-more {
+  margin-left: -1px;
+  padding: 0 6px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.fv-open .menu {
+  min-width: 220px;
+}
+.fv-note:not(:empty) {
+  flex: none;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--line);
+  background: var(--pri-bg);
+  font-size: 12.5px;
+}
+.fv-note.bad {
+  background: var(--bad-bg);
+}
+.fv-b {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.fv-many {
+  display: grid;
+  gap: 12px;
+  padding: 0;
+  list-style: none;
+}
+.fv-code {
+  position: relative;
+  display: flex;
+  width: max-content;
+  min-width: 100%;
+  min-height: 100%;
+  padding: 8px 0;
+}
+.fv-code pre {
+  position: relative;
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: var(--fv-lh);
+  white-space: pre;
+  tab-size: 4;
+}
+.fv-code .fv-n {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  flex: none;
+  min-width: 56px;
+  padding: 0 14px 0 20px;
+  border-right: 1px solid var(--line2);
+  background: var(--surface);
+  color: var(--mute);
+  text-align: right;
+  user-select: none;
+}
+.fv-src {
+  flex: 1 0 auto;
+  padding: 0 16px;
+}
+.fv-mark {
+  position: absolute;
+  inset-inline: 0;
+  top: calc(8px + var(--fv-lh) * var(--from));
+  height: calc(var(--fv-lh) * var(--lines));
+  background: var(--fv-hit);
+}
+/* 行號在標示的上層 (左右捲動時蓋住內容)：自己也畫一次 */
+.fv-code .fv-n.on {
+  background:
+    linear-gradient(var(--warn-dot), var(--warn-dot)) 0 calc(var(--fv-lh) * var(--from)) / 3px calc(var(--fv-lh) * var(--lines)) no-repeat,
+    linear-gradient(var(--fv-hit), var(--fv-hit)) 0 calc(var(--fv-lh) * var(--from)) / 100% calc(var(--fv-lh) * var(--lines)) no-repeat,
+    var(--surface);
+}
+.fv .hl-k { color: var(--hl-k); }
+.fv .hl-s,
+.fv .hl-add { color: var(--hl-s); }
+.fv .hl-c { color: var(--hl-c); }
+.fv .hl-n { color: var(--hl-n); }
+.fv .hl-t { color: var(--hl-t); }
+.fv .hl-f { color: var(--hl-f); }
+.fv .hl-del { color: var(--bad); }
+.fv .hl-b { font-weight: 700; }
+.fv .hl-i { font-style: italic; }
+.fv-md {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 28px 32px 56px;
+  font-size: 15px;
+  line-height: 1.75;
+}
+.fv-md .md-h1 {
+  margin: 0 0 16px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 26px;
+}
+.fv-md .md-h2 {
+  margin: 30px 0 10px;
+  font-size: 19px;
+}
+.fv-md .md-h3 {
+  margin: 24px 0 8px;
+  font-size: 16px;
+}
+.fv-md table {
+  width: 100%;
+  font-size: 14px;
+}
+.fv-md th,
+.fv-md td {
+  padding: 8px 12px;
+}
+.fv-md :not(pre) > code {
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--pill);
+}
+.fv-md pre {
+  padding: 14px 16px;
+  line-height: 1.6;
+}
+/* 其他主機的對話貼了這台 Mac 的路徑 (components/Composer) */
+.cmp-far {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 8px;
+  padding: 7px 8px 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  font-size: 13px;
+}
+.cmp-far .btn {
+  flex: none;
+}
+@media (max-width: 720px) {
+  .fv-h {
+    padding: 0 6px;
+  }
+  .fv-s {
+    padding: 0 8px 0 16px;
+  }
+  .fv-md {
+    padding: 18px 16px 40px;
+  }
+  .fv-code .fv-n {
+    min-width: 40px;
+    padding: 0 10px 0 8px;
+  }
+  .fv-src {
+    padding: 0 10px;
+  }
+}
 .md blockquote {
   margin: 8px 0;
   padding-left: 10px;

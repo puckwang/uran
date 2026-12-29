@@ -131,6 +131,37 @@ export function takeBack(box: string, id: string, files: string): Outgoing | nul
 
 const said = (text: string): string => clean(splitFiles(text).text).trim();
 
+const MOUNT = "/workspace";
+/** `file://` 網址的 `%20` 等，core 換成路徑時會解開 */
+const urls = (text: string): string =>
+  text.replace(/file:\/\/\S+/g, (u) => {
+    try {
+      return decodeURIComponent(u);
+    } catch {
+      return u;
+    }
+  });
+
+/**
+ * 伺服器的內容是不是這一則：core 會把電腦上的 workspace 換成 `/workspace` (docs/web/chats.md「貼上電腦上的路徑」)，
+ * 畫面不知道 workspace 在哪裡，所以伺服器寫 `/workspace` 的地方，送出的可以是別的路徑開頭
+ */
+function same(sent: string, got: string): boolean {
+  if (sent === got) return true;
+  const [head, ...parts] = got.split(MOUNT) as [string, ...string[]];
+  if (parts.length === 0) return false;
+  const text = urls(sent);
+  if (!text.startsWith(head)) return false;
+  let at = head.length;
+  return parts.every((part, i) => {
+    if (!/^(?:\/|~\/|file:\/\/)/.test(text.slice(at, at + 7))) return false;
+    const next = i === parts.length - 1 ? text.length - part.length : text.indexOf(part, at + 1);
+    if (next <= at || !text.startsWith(part, next) || text.slice(at, next).includes("\n")) return false;
+    at = next + part.length;
+    return true;
+  });
+}
+
 /**
  * 哪幾則已經在伺服器的內容裡 (連線中斷而以為失敗的也算)：送出後才出現、文字相同的使用者訊息或排入的訊息，一則對一則。
  * 先對送出中的，再對失敗的
@@ -144,7 +175,7 @@ export function arrived(items: readonly Outgoing[], events: readonly Pick<ChatEv
     ...queued.filter((q) => (q.from ?? null) === null).map((q) => ({ seq: Infinity, queue: q.id as number | null, text: said(q.text) })),
   ];
   for (const x of [...items].sort((a, b) => Number(a.state === "failed") - Number(b.state === "failed"))) {
-    const fits = got.filter((g) => g.text === clean(x.text).trim() && (g.queue === null ? g.seq > x.after : x.after !== Infinity && !x.known.includes(g.queue)));
+    const fits = got.filter((g) => same(clean(x.text).trim(), g.text) && (g.queue === null ? g.seq > x.after : x.after !== Infinity && !x.known.includes(g.queue)));
     const g = fits[x.skip];
     if (g === undefined) continue;
     got.splice(got.indexOf(g), 1);

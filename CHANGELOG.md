@@ -17,6 +17,12 @@
 - 新增對話時先選哪個 Agent 可以設定，也可以選其他主機的：「設定 → WebUI」或 `web.new_chat_agent`
 - 「設定 → 資料庫」也有資料庫的開關，和「功能」的是同一個
 - 套件、SSH 登入、Agent 的 Secret 與機密檔案也可以暫停、恢復，和網路白名單一樣可以勾選後一起處理，只套用一次；恢復前列出全部讓你確認。終端機為各指令的 `pause`、`resume`，見 [docs/cli/policy.md](docs/cli/policy.md)、[docs/cli/ssh.md](docs/cli/ssh.md)、[docs/cli/agents.md](docs/cli/agents.md)
+- 對話中的檔案路徑顯示成標籤，滑過看完整路徑並複製，點了就開。見 [docs/web/chats.md](docs/web/chats.md#檔案)
+    - 文字、程式碼與 Markdown 在對話右側檢視，程式碼上色並標出提到的行；圖片與 PDF 用 Mac 的「預覽程式」開
+    - 文字檔可以用 Zed、VS Code、Cursor 或 Sublime Text 開，在「設定 → WebUI」選
+    - 其他主機的檔案可以看，也可以在電腦上開唯讀副本
+    - `/secrets`、憑證與 `.env` 等不開，檢視的內容中 uran 保存的秘密換成 `[secret]`
+- 你貼上的 workspace 路徑自動換成 Agent 看得到的；在其他主機的對話貼上 Mac 的路徑時提醒，並可改成附加檔案
 
 ### Changed
 - 送出的訊息立刻顯示在對話裡，旁邊標示送出中，可以接著打下一則。沒送出的留在對話裡，可重試或取回，重試不會重複送出。見 [docs/web/chats.md](docs/web/chats.md#送出)
