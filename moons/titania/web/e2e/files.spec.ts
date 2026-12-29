@@ -163,6 +163,15 @@ test("檔案：同一個檔案的另一行；容器停著時開的是原檔；�
   await expect(v.getByRole("status")).toHaveText("已開啟");
 });
 
+test("檔案：送出的 Mac 路徑換成 Agent 看得到的，訊息只有一則", async ({ page }) => {
+  await open(page);
+  const box = page.getByRole("textbox", { name: "下一句" });
+  await box.fill("看一下 /Users/me/uran-workspace/main/src/a.ts:10 的逾時");
+  await box.press("Enter");
+  await expect(chip(page, "/workspace/main/src/a.ts")).toBeVisible();
+  await expect(page.locator(".ch-bubble").filter({ hasText: "看一下" })).toHaveCount(1);
+});
+
 test("檔案：其他主機的開唯讀副本；貼上這台 Mac 的路徑會提醒", async ({ page, request }) => {
   await request.get("/__e2e/hosts?set=vm");
   await open(page, "h/vm/");

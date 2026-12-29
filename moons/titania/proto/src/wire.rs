@@ -280,7 +280,7 @@ pub struct NetworkRemove {
     pub domain: String,
 }
 
-/// `network.remove` 與 `network.pause` 的結果
+/// `network.remove` 的結果
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct NetworkRemoved {
     /// 仍允許這個網域的萬用項目 (例：移除 `api.example.com` 後的 `.example.com`) 、SSH 金鑰 (`ssh.<名稱>`)
@@ -289,14 +289,54 @@ pub struct NetworkRemoved {
     pub covered_by: Option<String>,
 }
 
-/// `network.pause`：暫停 (`paused: true`) 或恢復白名單上的網域
+/// 批次操作的清單：1..=`max` 筆、不重複，每筆都通過 `check`
+pub(crate) fn batch<E: serde::de::Error>(
+    list: Vec<String>,
+    max: usize,
+    check: impl Fn(&str) -> bool,
+) -> Result<Vec<String>, E> {
+    if list.is_empty() || list.len() > max {
+        return Err(E::custom("the list is empty or too long"));
+    }
+    if list.iter().any(|v| !check(v)) {
+        return Err(E::custom("invalid name"));
+    }
+    if list.iter().enumerate().any(|(i, v)| list[..i].contains(v)) {
+        return Err(E::custom("duplicate item"));
+    }
+    Ok(list)
+}
+
+fn domains<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    batch(Vec::deserialize(d)?, BATCH_MAX, |s| {
+        !s.is_empty() && s.len() <= 254 && s.bytes().all(|b| b.is_ascii_graphic())
+    })
+}
+
+/// `network.pause`：暫停 (`paused: true`) 或恢復白名單上的網域。有一個不能改就整批不改
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct NetworkPause {
-    /// 清單上的原樣 (含子網域時以 `.` 開頭)
-    #[serde(deserialize_with = "short_ascii")]
-    pub domain: String,
+    /// 清單上的原樣 (含子網域時以 `.` 開頭)；1..=[`BATCH_MAX`] 筆、不重複
+    #[serde(deserialize_with = "domains")]
+    pub domains: Vec<String>,
     pub paused: bool,
+}
+
+/// `network.pause` 的結果
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct NetworkPaused {
+    /// 暫停後 Agent 仍連得到的
+    pub still: Vec<StillAllowed>,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct StillAllowed {
+    pub domain: String,
+    /// 同 [`NetworkRemoved::covered_by`]
+    pub covered_by: String,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -339,37 +379,41 @@ pub struct PackageInfo {
     pub unchecked: Option<String>,
 }
 
-/// `packages.remove`：一次移除的套件 (WebUI 的批次移除只重建一次 portia)。1..=[`PACKAGES_REMOVE_MAX`] 筆、不重複；
+/// 網域、套件的批次操作一次最多幾筆
+pub const BATCH_MAX: usize = 500;
+
+/// `packages.remove`：一次移除的套件 (WebUI 的批次移除只重建一次 portia)。1..=[`BATCH_MAX`] 筆、不重複；
 /// 名稱照 [`crate::domain::parse_package`] 檢查 (含 `*` 的也能移除)
-#[derive(Debug, Serialize, PartialEq, Eq)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PackagesRemove {
+    #[serde(deserialize_with = "packages")]
     pub packages: Vec<Package>,
 }
 
-pub const PACKAGES_REMOVE_MAX: usize = 500;
+/// `packages.pause`：暫停或恢復白名單上的套件。清單同 [`PackagesRemove`]，有一個不能改就整批不改
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PackagesPause {
+    #[serde(deserialize_with = "packages")]
+    pub packages: Vec<Package>,
+    pub paused: bool,
+}
 
-impl<'de> Deserialize<'de> for PackagesRemove {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Raw {
-            packages: Vec<Package>,
-        }
-        let r = Raw::deserialize(d)?;
-        if r.packages.is_empty() || r.packages.len() > PACKAGES_REMOVE_MAX {
-            return Err(serde::de::Error::custom("packages must have 1 to 500 items"));
-        }
-        for (i, p) in r.packages.iter().enumerate() {
-            if crate::domain::parse_package(p.ecosystem, &p.name).is_err() {
-                return Err(serde::de::Error::custom("invalid package name"));
-            }
-            if r.packages[..i].contains(p) {
-                return Err(serde::de::Error::custom("duplicate package"));
-            }
-        }
-        Ok(Self { packages: r.packages })
+fn packages<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Package>, D::Error> {
+    let list = Vec::<Package>::deserialize(d)?;
+    if list.is_empty() || list.len() > BATCH_MAX {
+        return Err(serde::de::Error::custom("packages must have 1 to 500 items"));
     }
+    for (i, p) in list.iter().enumerate() {
+        if crate::domain::parse_package(p.ecosystem, &p.name).is_err() {
+            return Err(serde::de::Error::custom("invalid package name"));
+        }
+        if list[..i].contains(p) {
+            return Err(serde::de::Error::custom("duplicate package"));
+        }
+    }
+    Ok(list)
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -418,6 +462,7 @@ pub enum Op {
     PackagesAllow(Package),
     /// 一次移除多個 (只重建一次 portia；有一筆不在清單就整批拒絕)
     PackagesRemove(PackagesRemove),
+    PackagesPause(PackagesPause),
     PackagesInfo(Package),
     SecretsStatus(Empty),
     /// 版本：uran 與 agent image 內的 Claude Code，agent image 的建置時間
@@ -482,10 +527,13 @@ pub enum Op {
     SshAdd(crate::ssh::SshAdd),
     SshEdit(crate::ssh::SshEdit),
     SshRemove(crate::ssh::SshRemove),
+    SshPause(crate::ssh::SshPause),
     EnvSecretsSet(crate::env_secrets::EnvSecretSet),
     EnvSecretsUnset(crate::env_secrets::EnvSecretUnset),
+    EnvSecretsPause(crate::env_secrets::EnvSecretsPause),
     EnvSecretFilesSet(crate::env_secret_files::SecretFileSet),
     EnvSecretFilesUnset(crate::env_secret_files::SecretFileUnset),
+    EnvSecretFilesPause(crate::env_secret_files::SecretFilesPause),
     EnvSecretFilesInspect(crate::env_secret_files::SecretFileInspect),
     McpAdd(crate::mcp_servers::McpAdd),
     McpRemove(crate::mcp_servers::McpRemove),
@@ -672,6 +720,7 @@ impl Op {
             Op::PackagesList(_) => "packages.list",
             Op::PackagesAllow(_) => "packages.allow",
             Op::PackagesRemove(_) => "packages.remove",
+            Op::PackagesPause(_) => "packages.pause",
             Op::PackagesInfo(_) => "packages.info",
             Op::SecretsStatus(_) => "secrets.status",
             Op::Version(_) => "version",
@@ -716,10 +765,13 @@ impl Op {
             Op::SshAdd(_) => "ssh.add",
             Op::SshEdit(_) => "ssh.edit",
             Op::SshRemove(_) => "ssh.remove",
+            Op::SshPause(_) => "ssh.pause",
             Op::EnvSecretsSet(_) => "env_secrets.set",
             Op::EnvSecretsUnset(_) => "env_secrets.unset",
+            Op::EnvSecretsPause(_) => "env_secrets.pause",
             Op::EnvSecretFilesSet(_) => "env_secret_files.set",
             Op::EnvSecretFilesUnset(_) => "env_secret_files.unset",
+            Op::EnvSecretFilesPause(_) => "env_secret_files.pause",
             Op::EnvSecretFilesInspect(_) => "env_secret_files.inspect",
             Op::McpAdd(_) => "mcp.add",
             Op::McpRemove(_) => "mcp.remove",
@@ -851,7 +903,11 @@ impl Op {
             | Op::SystemApply(_)
             | Op::SystemRestart(_)
             | Op::SystemUpdateClaude(_) => false,
-            Op::UpstreamsAdd(_) | Op::EnvSecretsUnset(_) | Op::EnvSecretFilesUnset(_) => true,
+            Op::UpstreamsAdd(_)
+            | Op::EnvSecretsUnset(_)
+            | Op::EnvSecretsPause(_)
+            | Op::EnvSecretFilesUnset(_)
+            | Op::EnvSecretFilesPause(_) => true,
             // 已列出的可以換值；新的名稱是設定
             Op::EnvSecretsSet(s) => s.create,
             Op::EnvSecretFilesSet(s) => s.create || s.data.is_none(),
@@ -987,13 +1043,16 @@ impl Op {
             | Op::LobbyAct(_) => FromHost::Allowed,
             Op::EnvSecretsSet(_)
             | Op::EnvSecretsUnset(_)
+            | Op::EnvSecretsPause(_)
             | Op::EnvSecretFilesSet(_)
             | Op::EnvSecretFilesUnset(_)
+            | Op::EnvSecretFilesPause(_)
             | Op::EnvSecretFilesInspect(_)
             | Op::SecretsSet(_)
             | Op::SshAdd(_)
             | Op::SshEdit(_)
             | Op::SshRemove(_)
+            | Op::SshPause(_)
             | Op::SshScan(_) => FromHost::Keys,
             Op::UpstreamsAdd(u) if u.credential.is_some() => FromHost::Keys,
             Op::AgentsDelete(_)
@@ -1031,6 +1090,7 @@ impl Op {
             | Op::NetworkRemove(_)
             | Op::PackagesAllow(_)
             | Op::PackagesRemove(_)
+            | Op::PackagesPause(_)
             | Op::PermissionsSet(_)
             | Op::ReposRemove(_)
             | Op::FollowDrop(_)
@@ -1083,6 +1143,7 @@ impl Op {
                 | Op::NetworkPause(_)
                 | Op::PackagesAllow(_)
                 | Op::PackagesRemove(_)
+                | Op::PackagesPause(_)
                 | Op::ConfigSet(_)
                 | Op::ConfigCancel(_)
                 | Op::SecretsSet(_)
@@ -1152,10 +1213,13 @@ impl Op {
                 | Op::SshAdd(_)
                 | Op::SshEdit(_)
                 | Op::SshRemove(_)
+                | Op::SshPause(_)
                 | Op::EnvSecretsSet(_)
                 | Op::EnvSecretsUnset(_)
+                | Op::EnvSecretsPause(_)
                 | Op::EnvSecretFilesSet(_)
                 | Op::EnvSecretFilesUnset(_)
+                | Op::EnvSecretFilesPause(_)
                 | Op::McpAdd(_)
                 | Op::McpRemove(_)
                 | Op::ConfirmationsAct(_)
@@ -1280,10 +1344,13 @@ impl Op {
             Op::SshAdd(a) => serde_json::to_value(a),
             Op::SshEdit(a) => serde_json::to_value(a),
             Op::SshRemove(a) => serde_json::to_value(a),
+            Op::SshPause(a) => serde_json::to_value(a),
             Op::EnvSecretsSet(a) => serde_json::to_value(a),
             Op::EnvSecretsUnset(a) => serde_json::to_value(a),
+            Op::EnvSecretsPause(a) => serde_json::to_value(a),
             Op::EnvSecretFilesSet(a) => serde_json::to_value(a),
             Op::EnvSecretFilesUnset(a) => serde_json::to_value(a),
+            Op::EnvSecretFilesPause(a) => serde_json::to_value(a),
             Op::EnvSecretFilesInspect(a) => serde_json::to_value(a),
             Op::McpAdd(a) => serde_json::to_value(a),
             Op::McpRemove(a) => serde_json::to_value(a),
@@ -1322,6 +1389,7 @@ impl Op {
             Op::NetworkPause(a) => serde_json::to_value(a),
             Op::PackagesAllow(a) | Op::PackagesInfo(a) => serde_json::to_value(a),
             Op::PackagesRemove(a) => serde_json::to_value(a),
+            Op::PackagesPause(a) => serde_json::to_value(a),
             Op::ConfigSet(a) | Op::ConfigCheck(a) => serde_json::to_value(a),
             Op::ConfigCancel(a) => serde_json::to_value(a),
             Op::SecretsSet(a) => serde_json::to_value(a),
@@ -1479,6 +1547,7 @@ impl Request {
             "packages.allow" => Op::PackagesAllow(args(raw.args).map_err(|e| (Some(id), e))?),
             "packages.info" => Op::PackagesInfo(args(raw.args).map_err(|e| (Some(id), e))?),
             "packages.remove" => Op::PackagesRemove(args(raw.args).map_err(|e| (Some(id), e))?),
+            "packages.pause" => Op::PackagesPause(args(raw.args).map_err(|e| (Some(id), e))?),
             "secrets.status" => Op::SecretsStatus(args(raw.args).map_err(|e| (Some(id), e))?),
             "version" => Op::Version(args(raw.args).map_err(|e| (Some(id), e))?),
             "config.get" => Op::ConfigGet(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1522,10 +1591,13 @@ impl Request {
             "ssh.add" => Op::SshAdd(args(raw.args).map_err(|e| (Some(id), e))?),
             "ssh.edit" => Op::SshEdit(args(raw.args).map_err(|e| (Some(id), e))?),
             "ssh.remove" => Op::SshRemove(args(raw.args).map_err(|e| (Some(id), e))?),
+            "ssh.pause" => Op::SshPause(args(raw.args).map_err(|e| (Some(id), e))?),
             "env_secrets.set" => Op::EnvSecretsSet(args(raw.args).map_err(|e| (Some(id), e))?),
             "env_secrets.unset" => Op::EnvSecretsUnset(args(raw.args).map_err(|e| (Some(id), e))?),
+            "env_secrets.pause" => Op::EnvSecretsPause(args(raw.args).map_err(|e| (Some(id), e))?),
             "env_secret_files.set" => Op::EnvSecretFilesSet(args(raw.args).map_err(|e| (Some(id), e))?),
             "env_secret_files.unset" => Op::EnvSecretFilesUnset(args(raw.args).map_err(|e| (Some(id), e))?),
+            "env_secret_files.pause" => Op::EnvSecretFilesPause(args(raw.args).map_err(|e| (Some(id), e))?),
             "env_secret_files.inspect" => Op::EnvSecretFilesInspect(args(raw.args).map_err(|e| (Some(id), e))?),
             "mcp.add" => Op::McpAdd(args(raw.args).map_err(|e| (Some(id), e))?),
             "mcp.remove" => Op::McpRemove(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1722,7 +1794,7 @@ pub struct TaskCounts {
 }
 
 /// 各台自己的設定，不跟著別台：依機器而定的，與連到外部服務的身分
-pub const OWN_KEYS: [&str; 20] = [
+pub const OWN_KEYS: [&str; 21] = [
     "engine",
     "auto_restart",
     "workspace",
@@ -1740,6 +1812,7 @@ pub const OWN_KEYS: [&str; 20] = [
     "web.hostname",
     "web.dev_port",
     "web.user",
+    "web.new_chat_agent",
     "web.idle_minutes",
     "web.max_hours",
     "web.text_app",
@@ -2022,6 +2095,9 @@ pub struct NetworkEntry {
 pub struct PackageEntry {
     pub ecosystem: Ecosystem,
     pub name: String,
+    /// 暫停中 (留在清單上，Portia 不允許)
+    #[serde(default)]
+    pub paused: bool,
 }
 
 /// 學習模式學到的套件 (`learn.review`)：Portia 稽核的彙整
@@ -2159,9 +2235,9 @@ mod tests {
                 .collect();
             format!(r#"{{"packages":[{}]}}"#, items.join(","))
         };
-        ok(&line(&many(PACKAGES_REMOVE_MAX)));
+        ok(&line(&many(BATCH_MAX)));
         for bad in [
-            many(PACKAGES_REMOVE_MAX + 1),
+            many(BATCH_MAX + 1),
             r#"{"ecosystem":"npm","name":"react"}"#.into(),
             r#"{"packages":[]}"#.into(),
             r#"{"packages":[{"ecosystem":"npm","name":"react"},{"ecosystem":"npm","name":"react"}]}"#.into(),
@@ -2261,7 +2337,7 @@ mod tests {
             r#"{"id":285,"op":"chats.upload","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","offset":3,"data":"QUJD"}}"#,
             r#"{"id":286,"op":"chats.upload_read","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","part":0}}"#,
             r#"{"id":287,"op":"chats.send","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","files":["01234567-89ab-cdef-0123-456789abcdef"]}}"#,
-            r#"{"id":283,"op":"chats.send","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","text":"hi","now":true}}"#,
+            r#"{"id":283,"op":"chats.send","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","text":"hi","now":true,"request":"11234567-89ab-cdef-0123-456789abcdef"}}"#,
             r#"{"id":20,"op":"audit.summary","actor":"uran","args":{"days":7}}"#,
             r#"{"id":21,"op":"audit.records","actor":"uran","args":{"kind":"hosts","days":7,"q":"","agent":"","page":1,"size":20}}"#,
             r#"{"id":22,"op":"audit.host","actor":"uran","args":{"days":7,"q":"","category":"main","origin":"all","event":"","page":1,"size":20}}"#,
@@ -2384,6 +2460,9 @@ mod tests {
             r#"{"id":1,"op":"chats.unqueue","actor":"uran","args":{"id":"../x","queue_id":1}}"#,
             r#"{"id":1,"op":"chats.send_now","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","queue_id":"1"}}"#,
             r#"{"id":1,"op":"chats.send","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","text":"hi","now":"true"}}"#,
+            r#"{"id":1,"op":"chats.send","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","text":"hi","request":"x"}}"#,
+            r#"{"id":1,"op":"chats.start","actor":"uran","args":{"agent":"main","text":"hi","request":""}}"#,
+            r#"{"id":1,"op":"lobby.send","actor":"uran","args":{"agents":["main"],"text":"hi","request":1}}"#,
             r#"{"id":1,"op":"chats.job_log","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","name":"../web","lines":10}}"#,
             r#"{"id":1,"op":"chats.job_log","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","name":"-n","lines":10}}"#,
             r#"{"id":1,"op":"chats.job_log","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","name":"web","lines":501}}"#,
@@ -2597,6 +2676,15 @@ mod tests {
         }
         for (op, args) in [
             ("ssh.remove", r#"{"name":"dev"}"#),
+            ("ssh.pause", r#"{"names":["dev"],"paused":false}"#),
+            (
+                "env_secrets.pause",
+                r#"{"environment":"dev","names":["T"],"paused":false}"#,
+            ),
+            (
+                "env_secret_files.pause",
+                r#"{"environment":"dev","names":["a"],"paused":false}"#,
+            ),
             (
                 "ssh.edit",
                 r#"{"name":"dev","new_name":"x","login":null,"new_key":null}"#,
@@ -2646,6 +2734,19 @@ mod tests {
             ("forward.stop", r#"{"environment":"dev","port":3000,"permanent":true}"#),
             ("env_secrets.unset", r#"{"environment":"dev","name":"TOKEN"}"#),
             ("env_secrets.set", &secret(true)),
+            ("network.pause", r#"{"domains":["a.com"],"paused":true}"#),
+            (
+                "packages.pause",
+                r#"{"packages":[{"ecosystem":"npm","name":"a"}],"paused":false}"#,
+            ),
+            (
+                "env_secrets.pause",
+                r#"{"environment":"dev","names":["TOKEN"],"paused":true}"#,
+            ),
+            (
+                "env_secret_files.pause",
+                r#"{"environment":"dev","names":["app.env"],"paused":true}"#,
+            ),
             ("env_secret_files.unset", r#"{"environment":"dev","name":"app.env"}"#),
             ("env_secret_files.set", &file("\"QQ==\"", true)),
             ("env_secret_files.set", &file("null", false)),

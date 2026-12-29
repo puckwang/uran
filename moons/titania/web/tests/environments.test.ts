@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { AuditRecord, EnvironmentView } from "../src/api/types";
-import { domainCovered, moveWidens, unaffectedEnvs, wideAdditions, type EnvLists } from "../src/lib/environments";
+import type { AuditRecord, Ecosystem, EnvironmentView } from "../src/api/types";
+import { domainCovered, moveWidens, packageCovered, unaffectedEnvs, wideAdditions, type EnvLists } from "../src/lib/environments";
 import { allowFor } from "../src/pages/Audit";
 import { removedText } from "../src/pages/Settings";
 
@@ -32,6 +32,8 @@ describe("換環境多出來的範圍", () => {
     expect(moveWidens(lists(), lists({ domains_mode: "append", domains: ["a.com"], packages_mode: "ignore", npm: ["1", "2", "3", "4", "5", "6"] }))).toEqual(["網域 a.com", "npm 1、2、3、4、5 等 6 個"]);
     const key = (...destinations: string[]) => ({ name: "k", destinations, fingerprint: null, authorized_key: null, host_fingerprints: [] });
     expect(moveWidens(lists({ ssh: [key("a@x.example:22")] }), lists({ ssh: [key("a@x.example:22"), key("a@x.example:22", "root@x.example:22")] }))).toEqual(["SSH 登入 root@x.example:22"]);
+    // 暫停的拿不到，不算多出來的
+    expect(moveWidens(lists(), lists({ name: "b", ssh: [{ ...key("a@x.example:22"), paused: true }], secrets: [{ name: "T", about: "", ready: true, paused: true }], secret_files: [{ name: "f.env", about: "", bytes: 1, ready: true }] }))).toEqual(["機密檔案 f.env"]);
   });
   it("讀不到其中一個時也要確認", () => {
     expect(moveWidens(undefined, lists())).toHaveLength(1);
@@ -49,6 +51,31 @@ describe("一鍵允許", () => {
     expect(allowFor("hosts", blocked, { network: [net(".github.com", true)], packages: null })).toMatchObject({ label: "已暫停", href: "#/settings/network" });
     expect(allowFor("hosts", blocked, { network: [net(".github.com")], packages: null })).toBe("done");
   });
+  it("套件：萬用字元與各 registry 的寫法也算涵蓋；只有暫停中的涵蓋時到設定恢復", () => {
+    const list = (ecosystem: Ecosystem, name: string, paused = false) => [{ ecosystem, name, paused }];
+    for (const [eco, entry, name, covered] of [
+      ["npm", "@types/*", "@types/node", true],
+      ["npm", "*", "left-pad", true],
+      ["npm", "a*b*c", "a1b2c", true],
+      ["npm", "a*b*c", "acb", false],
+      ["npm", "ab*ba", "aba", false],
+      ["npm", "React", "react", false],
+      ["npm", "@types/*", "types/node", false],
+      ["npm", "a.c", "abc", false],
+      ["nuget", "Dapper", "dapper", true],
+      ["nuget", "newtonsoft.*", "Newtonsoft.Json", true],
+      ["pypi", "typing_extensions", "Typing.-Extensions", true],
+      ["pypi", "requests", "requests-toolbelt", false],
+    ] as const) {
+      expect(packageCovered(eco, name, list(eco, entry)), `${entry} ${name}`).toBe(covered);
+      expect(packageCovered(eco, name, list(eco, entry, true)), `${entry} ${name}`).toBe(covered && "paused");
+    }
+    expect(packageCovered("pypi", "dapper", list("nuget", "dapper"))).toBe(false);
+    expect(packageCovered("npm", "a", [...list("npm", "*", true), ...list("npm", "a")])).toBe(true);
+    const types = { ...denied, name: "@types/node" };
+    expect(allowFor("packages", types, { network: null, packages: list("npm", "@types/*", true) })).toMatchObject({ label: "已暫停" });
+    expect(allowFor("packages", types, { network: null, packages: list("npm", "@types/*") })).toBe("done");
+  });
   it("環境只用自己的清單：連到環境，不加全域白名單", () => {
     const own = env("web", { domains_mode: "ignore", packages_mode: "ignore" });
     // 全域已允許也仍被擋
@@ -59,6 +86,7 @@ describe("一鍵允許", () => {
     expect(allowFor("hosts", blocked, { network: [], packages: null, env: env("web", { domains_mode: "ignore", domains: [".github.com"] }) })).toBe("done");
     // 附加全域的照常可以允許
     expect(allowFor("packages", denied, { network: null, packages: [], env: env("web", { packages_mode: "append" }) })).toHaveProperty("send");
+    expect(allowFor("packages", denied, { network: null, packages: [{ ecosystem: "npm", name: "left-pad", paused: true }] })).toMatchObject({ label: "已暫停", href: "#/settings/packages" });
   });
   it("學習模式：加入後仍會擋的環境", () => {
     const envs = [env("default"), env("web", { packages_mode: "ignore" }), env("ci", { packages_mode: "ignore", npm: ["left-pad"] })];

@@ -194,6 +194,22 @@ pub struct SshRemove {
     pub name: Name,
 }
 
+/// 整個 uran 最多幾把 key
+pub const MAX_KEYS: usize = 32;
+
+/// `ssh.pause`：暫停或恢復。1..=[`MAX_KEYS`] 把、不重複，有一把不能改就整批不改
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SshPause {
+    #[serde(deserialize_with = "names")]
+    pub names: Vec<String>,
+    pub paused: bool,
+}
+
+fn names<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    crate::wire::batch(Vec::deserialize(d)?, MAX_KEYS, |s| Name::parse(s).is_ok())
+}
+
 // ---- 結果 ----
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -250,6 +266,17 @@ pub struct SshKeyView {
     pub authorized_key: Option<String>,
     /// 固定的 host key 的指紋
     pub host_fingerprints: Vec<String>,
+    /// 暫停中：不能登入，目的地也不放行
+    #[serde(default)]
+    pub paused: bool,
+}
+
+/// `ssh.pause` 的結果
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SshPaused {
+    /// 恢復了，但簽章容器沒有在執行：要 `uran start` 才能使用
+    pub start: bool,
 }
 
 #[cfg(test)]

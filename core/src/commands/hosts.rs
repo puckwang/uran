@@ -4,7 +4,6 @@
 //! 對方只有 `authorized_keys` 裡的那把 key，能做的事由這裡決定：[`Op::from_host`] 放行的 op、固定的帳號、
 //! 寫入類同一個編號只執行一次。
 
-use std::collections::HashSet;
 use std::io::{BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::ExitCode;
@@ -16,6 +15,7 @@ use serde_json::json;
 use uran_web_proto::chats::PermitGrant;
 use uran_web_proto::wire::{FromHost, Op, Request};
 
+use super::once::Once;
 use super::web::{self, Limiter, Masker, OpResult};
 use super::{Context, daemon, host_agents, host_follow, host_forward, host_link, policy, web_agents};
 use crate::cli::HostCmd;
@@ -23,7 +23,7 @@ use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::home::Home;
 use crate::hosts::{self, Destination, Hello, Host, HostRequest};
-use crate::tasks::{Store, host_requests::Begin};
+use crate::tasks::Store;
 use crate::{process, sanitize, secrets, ssh};
 
 /// daemon 監聽的 socket (`state/` 為 0700)
@@ -34,8 +34,6 @@ const MAX_CONNECTIONS: usize = 32;
 const IDLE: Duration = Duration::from_secs(90);
 /// 重讀設定的間隔 (`uran host allow`、`--stop` 多久生效)
 const RECHECK: Duration = Duration::from_secs(2);
-/// 重送的請求等第一次執行完成的上限
-const WAIT_RUNNING: Duration = Duration::from_secs(75);
 /// ssh 送來的指令：這條連線的用途
 pub const MODE_OPS: &str = "ops";
 /// 交換信箱 ([`super::host_agents`])；不是 WebUI 的 op
@@ -158,7 +156,7 @@ fn add(ctx: &mut Context, name: &str, destination: &str, fingerprint: Option<&st
         ctx,
         json!({"key": format!("hosts.{name}"), "op": "add", "value": dest.to_string(), "host_key": found, "loosening": true}),
     );
-    println!("added {name}; now run this on {name} and follow what it prints:");
+    println!("added {name}; now run this on {name}, not here, and follow what it prints:");
     println!(
         "uran host allow '{} uran-host-{name}' --follow",
         ssh::public_key(&line)?
@@ -166,6 +164,7 @@ fn add(ctx: &mut Context, name: &str, destination: &str, fingerprint: Option<&st
     println!(
         "--follow makes the settings there follow this computer (they replace what is there; secrets and keys are not copied); leave it out to keep them separate"
     );
+    println!("{ENV_IS_SENT}");
     Ok(())
 }
 
@@ -243,9 +242,31 @@ fn direct(ctx: &mut Context, name: &str, agents: Vec<String>) -> Result<()> {
     Ok(())
 }
 
+/// 設定跟著時的提醒：Claude 檔案原樣送出
+const ENV_IS_SENT: &str =
+    "Claude files are sent as they are, including `env` in settings.json: keep tokens in `uran env secret` instead.";
+
+/// 這把公鑰是這台用來連到哪個主機的
+fn own_key(ctx: &Context, key: &str) -> Result<Option<String>> {
+    for name in ctx.cfg.hosts.keys() {
+        if let Some(line) = secrets::get(&ctx.home, &hosts::secret(name))?
+            && ssh::public_key(&line).is_ok_and(|k| k == key)
+        {
+            return Ok(Some(name.clone()));
+        }
+    }
+    Ok(None)
+}
+
 fn allow(ctx: &mut Context, key: &str, name: Option<&str>, follow: bool) -> Result<()> {
     let key = hosts::parse_public_key(key)?;
     let from = ssh::host_key_fingerprint(&key)?;
+    // 在加入那台的電腦上執行了：會變成允許自己，加上 --follow 還會鎖住這台的設定
+    if let Some(name) = own_key(ctx, &key)? {
+        return Err(Error::new(format!(
+            "this key belongs to this computer; run the command on {name}, not here (nothing was changed)"
+        )));
+    }
     let exe = program()?;
     let root = ctx.home.root.to_string_lossy().into_owned();
     let default = crate::home::user_home()
@@ -301,6 +322,7 @@ fn allow(ctx: &mut Context, key: &str, name: Option<&str>, follow: bool) -> Resu
             "they are replaced when it connects and whenever it changes them. what is here now is kept in {root}/state/follow/before."
         );
         println!("secrets, keys and logins are not copied, and it gets no shell.");
+        println!("{ENV_IS_SENT}");
     } else {
         println!("it cannot change anything else in the settings, allowlists or keys, and it gets no shell.");
         println!("to make the settings here follow that computer, run this again with --follow.");
@@ -526,23 +548,10 @@ fn connection(ctx: &Context, mask: &Masker, access: &Access, stream: &UnixStream
 #[derive(Default)]
 pub struct Access {
     limiter: Limiter,
-    running: Mutex<HashSet<String>>,
-}
-
-/// 執行中的寫入；結束 (含 panic) 時移除
-struct Running<'a>(&'a Access, &'a str);
-
-impl Drop for Running<'_> {
-    fn drop(&mut self) {
-        self.0.lock().remove(self.1);
-    }
+    once: Once,
 }
 
 impl Access {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
-        self.running.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     /// 一行請求 → 一行回覆。`key`：對方的 key，記進稽核
     pub fn handle(&self, ctx: &Context, mask: &Masker, key: &str, line: &[u8]) -> String {
         let Ok(raw) = serde_json::from_slice::<HostRequest>(line) else {
@@ -592,61 +601,8 @@ impl Access {
         let Some(request) = raw.request.as_deref().filter(|r| hosts::valid_request(r)) else {
             return Err("request: a write needs a request ID".into());
         };
-        self.once(ctx, request, &line_hash(&req), run)
-    }
-
-    /// 同一個編號只執行一次；重送時回第一次的結果
-    fn once(&self, ctx: &Context, request: &str, hash: &str, run: impl FnOnce() -> OpResult) -> OpResult {
-        let store = Store::open(&ctx.home).map_err(web::internal)?;
-        let begin = {
-            // 登記與加入 running 之間，重送的同一個請求不會看到「沒有在執行」
-            let mut running = self.lock();
-            let b = store.host_request_begin(request, hash).map_err(web::internal)?;
-            if b == Begin::New {
-                running.insert(request.to_string());
-            }
-            b
-        };
-        let done = match begin {
-            Begin::Conflict => return Err("request: this request ID was used for something else".into()),
-            Begin::New => {
-                let _running = Running(self, request);
-                let result = run();
-                let reply = serde_json::to_string(&result).map_err(|e| web::internal(Error::new(e.to_string())))?;
-                if let Err(e) = store.host_request_finish(request, &reply) {
-                    // 已經執行了：照實回覆，只是重送時會說結果不明
-                    let _ = web::internal(e);
-                }
-                return result;
-            }
-            Begin::Seen(done) => done,
-        };
-        let deadline = Instant::now() + WAIT_RUNNING;
-        let mut done = done;
-        loop {
-            if let Some(reply) = done {
-                return serde_json::from_str::<OpResult>(&reply)
-                    .map_err(|e| web::internal(Error::new(e.to_string())))?;
-            }
-            // 先看有沒有在執行再讀結果：執行完先寫結果才移除，不會兩個都沒看到
-            let running = self.lock().contains(request);
-            done = match store.host_request_begin(request, hash).map_err(web::internal)? {
-                Begin::Seen(r) => r,
-                _ => None,
-            };
-            if done.is_none() && !running {
-                return Err(
-                    "uran restarted there during this operation, so its result is unknown; check before trying again"
-                        .into(),
-                );
-            }
-            if done.is_none() {
-                if Instant::now() >= deadline {
-                    return Err("this operation is still running there; check its result before trying again".into());
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-        }
+        // 失敗的也記：重送時要回和第一次相同的結果
+        self.once.run(ctx, request, &line_hash(&req), |_| false, run)
     }
 }
 
@@ -699,6 +655,7 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
+    use crate::tasks::host_requests::Begin;
 
     struct Fixture {
         _tmp: tempfile::TempDir,
@@ -719,6 +676,36 @@ mod tests {
             mask: Masker::new(&[]),
             access: Access::default(),
         }
+    }
+
+    /// 在加入主機的那台自己執行 `uran host allow`：拒絕，什麼都不改 (註解與空白不同也認得)
+    #[test]
+    fn this_computers_own_key_is_refused() {
+        let mut f = fixture();
+        let ctx = &mut f.ctx;
+        let host = Host {
+            destination: "user@10.0.0.2".into(),
+            host_key: String::new(),
+            directs: Vec::new(),
+        };
+        ctx.cfg.hosts.insert("vm".into(), host);
+        let line = ssh::generate("vm").unwrap();
+        secrets::set(&ctx.home, &hosts::secret("vm"), &line).unwrap();
+        let key = ssh::public_key(&line).unwrap();
+        for k in [
+            key.clone(),
+            format!("{key} uran-host-vm"),
+            format!("  {}  other", key.replace(' ', "  ")),
+        ] {
+            for follow in [true, false] {
+                let e = allow(ctx, &k, None, follow).unwrap_err().0;
+                assert!(e.contains("run the command on vm, not here"), "{e}");
+            }
+        }
+        assert!(!ctx.cfg.host_access.enabled && ctx.cfg.host_access.follows.is_none());
+        // 別台的 key 照常
+        let other = ssh::public_key(&ssh::generate("other").unwrap()).unwrap();
+        assert_eq!(own_key(ctx, &other).unwrap(), None);
     }
 
     impl Fixture {

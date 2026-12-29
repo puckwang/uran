@@ -1,6 +1,6 @@
 // 環境的清單 (網域、套件) 與全域白名單的關係：放寬的比較、加入全域白名單對哪些環境沒有作用；純函式 (可單元測試)
 
-import { ECOSYSTEMS, type Ecosystem, type EnvironmentView, type LearnCandidate, type NetworkEntry } from "../api/types";
+import { ECOSYSTEMS, type Ecosystem, type EnvironmentView, type LearnCandidate, type NetworkEntry, type PackageEntry } from "../api/types";
 import { mcpHosts } from "./envMcp";
 import { exactPorts, splitPort } from "./validate";
 
@@ -19,8 +19,8 @@ function addedGlobal(before: EnvLists, after: EnvLists): string[] {
   return [added("domains") ? "全域的網域白名單" : "", added("npm") ? "全域的套件白名單" : ""].filter(Boolean);
 }
 
-/** 能登入的 `帳號@主機:port` (多把 key 可以有同一個目的地) */
-export const sshLogins = (e: Pick<EnvironmentView, "ssh">): string[] => [...new Set(e.ssh.flatMap((k) => k.destinations))];
+/** 能登入的 `帳號@主機:port` (多把 key 可以有同一個目的地；暫停的不算) */
+export const sshLogins = (e: Pick<EnvironmentView, "ssh">): string[] => [...new Set(e.ssh.filter((k) => !k.paused).flatMap((k) => k.destinations))];
 
 /** 儲存環境前要確認的放寬 (同全域白名單與 CLI 的 `--yes`)：改成也用全域白名單、新增含子網域或 `*` 的項目 */
 export function wideAdditions(before: EnvLists, after: EnvLists): string[] {
@@ -48,7 +48,7 @@ export function moveWidens(from: MoveEnv | undefined, to: MoveEnv | undefined): 
     ...mcpHosts(to).filter((x) => !mcpHosts(from).includes(x) && !own(from, "domains").some((d) => covers(d, x))).map((x) => `MCP Server 的網域 ${x}`),
     ...sshLogins(to).filter((x) => !sshLogins(from).includes(x)).map((x) => `SSH 登入 ${x}`),
     // 同名的值可能不同：換了環境就列出
-    ...(from.name === to.name ? [] : [...to.secrets.map((s) => `Agent 的 Secret ${s.name}`), ...to.secret_files.map((f) => `機密檔案 ${f.name}`)]),
+    ...(from.name === to.name ? [] : [...to.secrets.filter((s) => !s.paused).map((s) => `Agent 的 Secret ${s.name}`), ...to.secret_files.filter((f) => !f.paused).map((f) => `機密檔案 ${f.name}`)]),
   ];
 }
 
@@ -65,7 +65,33 @@ export function domainCovered(domain: string, list: readonly NetworkEntry[] | nu
 /** 環境自己的清單已允許這個網域 */
 export const envHasDomain = (e: EnvLists, domain: string): boolean => own(e, "domains").some((x) => covers(x, domain));
 /** 環境自己的清單已允許這個套件 */
-export const envHasPackage = (e: EnvLists, eco: Ecosystem, name: string): boolean => own(e, eco).includes(name);
+export const envHasPackage = (e: EnvLists, eco: Ecosystem, name: string): boolean => own(e, eco).some((x) => coversPackage(eco, x, name));
+
+/** 名稱的寫法照各 registry 的規則 (同 core 的 `fold_name`)：NuGet 不分大小寫；PyPI 另把連續的 `-_.` 當成一個 `-`，去掉頭尾的 */
+const fold = (eco: Ecosystem, s: string) =>
+  eco === "npm" ? s : eco === "nuget" ? s.toLowerCase() : s.toLowerCase().replace(/[-_.]+/g, "-").replace(/^-|-$/g, "");
+
+/** `*` 為任意字元；逐段找，不用 regex (pattern 可以有很多個 `*`) */
+function coversPackage(eco: Ecosystem, pattern: string, name: string): boolean {
+  const [head = "", ...rest] = fold(eco, pattern).split("*");
+  const text = fold(eco, name);
+  if (rest.length === 0) return head === text;
+  const tail = rest.pop() ?? "";
+  if (!text.startsWith(head) || !text.endsWith(tail) || text.length < head.length + tail.length) return false;
+  let at = head.length;
+  for (const part of rest) {
+    const found = text.indexOf(part, at);
+    if (found < 0) return false;
+    at = found + part.length;
+  }
+  return at <= text.length - tail.length;
+}
+
+/** 套件是否已被全域白名單涵蓋；只有暫停中的項目涵蓋時為 `paused` */
+export function packageCovered(eco: Ecosystem, name: string, list: readonly PackageEntry[] | null | undefined): boolean | "paused" {
+  const hit = (list ?? []).filter((p) => p.ecosystem === eco && coversPackage(eco, p.name, name));
+  return hit.some((p) => !p.paused) || (hit.length > 0 && "paused");
+}
 
 /** 加入全域白名單後仍會被擋的環境：下載過這個套件，但只用自己的清單 */
 export function unaffectedEnvs(c: Pick<LearnCandidate, "ecosystem" | "name" | "clients">, envs: readonly EnvironmentView[]): string[] {

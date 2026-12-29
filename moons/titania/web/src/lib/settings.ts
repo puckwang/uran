@@ -9,7 +9,7 @@ import { checkText, type Check } from "./validate";
 
 export type FormSection = "general" | "features" | "agent" | "queue" | "gitlab" | "gitlab-mr" | "gitlab-push" | "github" | "permissions" | "db" | "webui";
 
-export type Kind = { t: "bool" } | { t: "int" } | { t: "text"; mono?: boolean; check?: (s: string) => Check } | { t: "choice"; options: readonly { value: string; label: string }[] } | { t: "list"; inherit?: boolean }
+export type Kind = { t: "bool" } | { t: "agent" } | { t: "int" } | { t: "text"; mono?: boolean; check?: (s: string) => Check } | { t: "choice"; options: readonly { value: string; label: string }[] } | { t: "list"; inherit?: boolean }
   /** 選項的子集合 (勾選框)；warn 的選項勾選時顯示警告 */
   | { t: "subset"; options: readonly { value: string; label: string; warn?: string }[] }
   /**
@@ -390,8 +390,8 @@ export const FORMS: Record<FormSection, Group[]> = {
       ],
     },
   ],
-  // 開關在「功能」；這一頁只有轉送 (DbForward)
-  db: [],
+  // 和「功能」的是同一個開關；開著時下方另有轉送 (DbForward)
+  db: [{ title: "資料庫", rows: [{ key: "db.enabled", label: "啟用", kind: BOOL }] }],
   webui: [
     {
       title: "WebUI",
@@ -409,6 +409,7 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "web.watch_wakes_per_day", label: "MR 變動每日喚醒上限", kind: INT },
         { key: "web.chat_images", label: "保存對話中的圖片", kind: BOOL },
         { key: "web.suggest_replies", label: "建議回答", kind: BOOL },
+        { key: "web.new_chat_agent", label: "新增對話先選的 Agent", kind: { t: "agent" } },
         { key: "web.text_app", label: "文字檔用哪個 App 開", kind: TEXT_APP },
       ],
     },
@@ -538,6 +539,7 @@ export const HELP: Record<string, string> = {
   "web.idle_minutes": "多久沒操作就登出，5 到 480 分鐘。預設 30。",
   "web.max_hours": "登入後最多多久要重新登入，1 到 72 小時。預設 12。",
   "web.watch_wakes_per_day": "盯的 MR 有變動時，每段對話 24 小時內最多喚醒幾次，1 到 1000。預設 40。\n超過的併到下一次；另外也受每小時的喚醒上限限制。",
+  "web.new_chat_agent": "新增對話時 Agent 選單先選哪個，也可以選其他主機的。預設是清單的第一個。\nAgent 不在了或那台連不上時，選這台的第一個。從某個 Agent 新增時仍用那個 Agent。",
   "web.self_wakes": "你沒回覆時，Agent 在一段對話與它的 Thread 最多能排幾次稍後喚醒，1 到 1000。預設 20。\n你送出訊息後重新計算。",
   "web.chat_minutes": "一個回合最多跑多久，1 到 1440 分鐘。預設 300。\n時間到就停止，你送下一句會接著做。等你回答的時間不算，最多扣同樣的長度；逾時沒回答的照算。下一個回合生效。",
   "web.background_minutes": "回合已回答完，但背景指令還沒結束時，再等多久就停止並通知，0 到 1440 分鐘。預設 10；0 為不停止。\n以 uran-bg 啟動的程式不受影響。下一個回合生效。",
@@ -713,6 +715,8 @@ export function toValue(kind: Kind, d: string | boolean): { value: SettingValue 
       if (!/^[0-9]{1,10}$/.test(s) || Number(s) > MAX_INT) return { error: "需為 0 以上的整數" };
       return { value: Number(s) };
     }
+    case "agent":
+      return { value: s === "" ? null : s };
     case "choice":
       return kind.options.some((o) => o.value === s) ? { value: s } : { error: "不在選項中" };
     case "subset": {
@@ -756,11 +760,15 @@ export function changedRows(groups: Group[], writable: (key: string) => boolean,
   return rowsOf(groups).filter((r) => rowKeys(r).every(writable) && r.key in draft && !same(r.kind, base[r.key] ?? "", draft[r.key]!));
 }
 
+/** 沒有設定 `web.new_chat_agent` */
+export const FIRST_AGENT = "清單的第一個";
+
 /** 草稿的值給人看的文字 (選項用名稱、清單以頓號分隔) */
 export function draftText(kind: Kind, v: string | boolean): string {
   if (kind.t === "bool") return v === true ? "開啟" : "關閉";
   const s = String(v);
   const options: readonly { value: string; label: string }[] = kind.t === "perm" ? permOptions({ ...kind, allow: "" }) : kind.t === "choice" || kind.t === "subset" ? kind.options : [];
+  if (kind.t === "agent") return s === "" ? FIRST_AGENT : s;
   const name = (x: string) => options.find((o) => o.value === x)?.label ?? (x === "mixed" ? MIXED_LABEL : x);
   return kind.t === "list" || kind.t === "subset" ? splitList(s).map(name).join("、") : name(s);
 }

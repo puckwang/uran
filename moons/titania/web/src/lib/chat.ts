@@ -198,8 +198,8 @@ export type Item =
   /** from：來自主對話時為主對話的 Agent，使用者輸入時為 null */
   /** reaction：Agent 的回覆只有表情或以反應表情結尾時，標在使用者的訊息上 */
   | { kind: "user"; seq: number; text: string; from: string | null; reaction?: Reaction }
-  /** 系統說明 (例如 Thread 的指示來源) */
-  | { kind: "notice"; seq: number; text: string }
+  /** 系統說明 (例如 Thread 的指示來源)。reaction：通知喚醒的回合，Agent 只回表情或以它結尾 */
+  | { kind: "notice"; seq: number; text: string; reaction?: Reaction }
   | { kind: "text"; seq: number; text: string; truncated: boolean }
   /** startedMs：呼叫的時間 (結果單獨出現時為 null)；endedMs：有結果的時間 */
   | { kind: "tool"; seq: number; tool: string; input: string; inputTruncated: boolean; summary: string; result: ToolResult | null; startedMs: number | null; endedMs?: number }
@@ -307,30 +307,34 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
   const out: Item[] = [];
   const openTools: { turn: number; id: string | undefined; item: Extract<Item, { kind: "tool" }> }[] = [];
   const openAsks: { turn: number; id: string | undefined; item: Extract<Item, { kind: "permit" }> }[] = [];
-  // 你沒說話的回合 (例如 Thread 通知喚醒的)：👍 不是回你之前說的那句
+  // 你沒說話的回合 (例如 Thread 通知喚醒的)：👍 回的是那個回合的通知，不是你之前說的那句
   const said = new Set(events.filter((e) => e.kind === "user").map((e) => e.turn));
+  let woke: { turn: number; item: Extract<Item, { kind: "notice" }> } | null = null;
   for (const e of events) {
     switch (e.kind) {
       case "user":
         out.push({ kind: "user", seq: e.seq, text: shown(e.text, e.truncated === true), from: typeof e.from === "string" && e.from !== "" ? clean(e.from) : null });
         break;
-      case "notice":
-        out.push({ kind: "notice", seq: e.seq, text: shown(e.text, e.truncated === true) });
+      case "notice": {
+        const item = { kind: "notice" as const, seq: e.seq, text: shown(e.text, e.truncated === true) };
+        out.push(item);
+        if (marksReaction(item.text)) woke = { turn: e.turn, item };
         break;
+      }
       case "text": {
         const { text, reaction: r } = cleaned(e);
-        let user: Extract<Item, { kind: "user" }> | undefined;
+        let on: Extract<Item, { kind: "user" | "notice" }> | undefined = r !== null && !said.has(e.turn) && woke?.turn === e.turn ? woke.item : undefined;
         for (let k = out.length - 1; k >= 0 && r !== null && said.has(e.turn); k--) {
           const it = out[k]!;
           if (it.kind === "user") {
-            user = it;
+            on = it;
             break;
           }
         }
         // 只有建議的回答，沒有文字
         if (text === "" && (e.replies?.length ?? 0) > 0) break;
-        if (r !== null && user !== undefined) {
-          user.reaction = r.reaction;
+        if (r !== null && on !== undefined) {
+          on.reaction = r.reaction;
           if (r.rest !== "") out.push({ kind: "text", seq: e.seq, text: r.rest, truncated: false });
         } else out.push({ kind: "text", seq: e.seq, text, truncated: e.truncated === true });
         break;
@@ -895,6 +899,12 @@ const RUN_LINE = /^flowrun:([1-9][0-9]{0,14}):(start|done|stopped):(.+)$/;
 /** core 記下排入的訊息沒送出時的開頭 (`core/src/commands/web_chats.rs` 要一致)：原因、每則原文 */
 const QUEUE_NOT_SENT = "queued messages were not sent: ";
 const NOT_SENT = "not sent: ";
+
+/** 顯示成流程的進度卡、沒送出的訊息：不是喚醒 Agent 的通知，不標表情 */
+function marksReaction(text: string): boolean {
+  const first = noticeLines(text)[0];
+  return first !== undefined && first.kind !== "unsent" && !(first.kind === "run" && first.state === "start");
+}
 
 export function noticeLines(text: string): NoticeLine[] {
   if (text.startsWith(QUEUE_NOT_SENT)) return [{ kind: "text", text: `排入的訊息沒有送出：${text.slice(QUEUE_NOT_SENT.length)}` }];

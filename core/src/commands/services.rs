@@ -92,6 +92,8 @@ fn start_inner(ctx: &mut Context, rebuild: bool) -> Result<()> {
     if ctx.reload()? {
         agent::prepare(ctx)?;
     }
+    // 手動改的設定：暫停的機密檔案移出掛載的目錄
+    super::env_secret_files::sync(&ctx.home, &ctx.cfg)?;
     if rebuild {
         // session 在持有全域鎖時登記：取得鎖後再確認一次
         require_no_sessions(&ctx.path(home::STATE), rebuild_note)?;

@@ -135,6 +135,9 @@ test("草稿：換頁再回來還在；送出期間打的下一句留著，送�
   await box.press("Enter");
   await expect(box).toHaveValue("");
   await box.pressSequentially("下一句");
+  const out = page.locator(".ch-out");
+  await expect(out).toContainText("沒有送出");
+  await out.getByRole("button", { name: "取回" }).click();
   await expect(box).toHaveValue("寫到一半\n下一句");
   ok = true;
   await box.fill("這句");

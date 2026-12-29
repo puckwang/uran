@@ -58,6 +58,9 @@ pub struct LobbySend {
     pub topic: Option<Id>,
     pub agents: Mentions,
     pub text: ChatText,
+    /// 這次送出的編號 (UUID)：重試時相同，core 只送一次
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<ChatId>,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]

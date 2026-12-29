@@ -492,10 +492,7 @@ impl Link {
             self.kill();
             let errors = errors.join().unwrap_or_default();
             // ssh 自己結束時，最後一行是原因 (前面可能有伺服器的公告)
-            result.unwrap_or_else(|| {
-                let why = errors.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("ssh ended");
-                Err(failed(detail(why.trim_start_matches("error: "))))
-            })
+            result.unwrap_or_else(|| Err(failed(ended(&errors))))
         });
         // 先標記斷線，等待中的請求才不會再送到舊的連線
         if result.is_ok() {
@@ -779,6 +776,27 @@ fn asked_ports(home: &Home, host: &str) -> BTreeMap<u16, u16> {
     mine.filter_map(|(p, l)| Some((p.parse().ok()?, *l))).collect()
 }
 
+/// 登入成功，但那台的 `authorized_keys` 沒有 `command=`：shell 把 [`remote::MODE_OPS`] 當成指令
+const NOT_LIMITED: &str = "that computer has this key in ~/.ssh/authorized_keys without command=; delete that line there, then run the `uran host allow` command there and the lines it prints";
+
+/// ssh 自己結束時的原因：最後一行 (前面可能有伺服器的公告)
+fn ended(errors: &str) -> String {
+    let why = errors.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("ssh ended");
+    // bash、dash、zsh、fish 的說法
+    let low = why.to_ascii_lowercase();
+    let ops = remote::MODE_OPS;
+    let missing = [
+        format!("{ops}: command not found"),
+        format!("{ops}: not found"),
+        format!("command not found: {ops}"),
+        format!("unknown command: {ops}"),
+    ];
+    if missing.iter().any(|m| low.trim_end().ends_with(m)) {
+        return NOT_LIMITED.into();
+    }
+    detail(why.trim_start_matches("error: "))
+}
+
 fn detail(s: &str) -> String {
     let line = sanitize::terminal_safe(s);
     line.split_whitespace()
@@ -904,4 +922,31 @@ fn sync(home: &Home, cfg: &Config) -> Vec<Arc<Link>> {
         }
     }
     new
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 沒有 `command=` 的 key：各種 shell 都認得；其他原因照原樣
+    #[test]
+    fn a_key_without_command_is_explained() {
+        for e in [
+            "bash: line 1: ops: command not found",
+            "Welcome\nbash: ops: command not found\n\n",
+            "sh: 1: ops: not found",
+            "zsh:1: command not found: ops",
+            "fish: Unknown command: ops",
+        ] {
+            assert_eq!(ended(e), NOT_LIMITED, "{e}");
+        }
+        for e in [
+            "bash: uran: command not found",
+            "user@vm: Permission denied (publickey).",
+            "",
+        ] {
+            assert_ne!(ended(e), NOT_LIMITED, "{e}");
+        }
+        assert_eq!(detail(NOT_LIMITED), NOT_LIMITED, "not cut");
+    }
 }

@@ -5,7 +5,8 @@
 - 有參數 (指令、原本的 LC_CTYPE)：由 `mask-shell` 呼叫，執行這串 shell 指令，輸出換掉後才交給 Claude Code，失敗的指令也遮得到
 
 比對這個 Environment 給 agent 的 secret (`URAN_SECRETS` 列出環境變數的名稱)、機密檔案中的值 (`/secrets/.mask.json`，由 core 寫入)
-與容器內的登入 token：
+與容器內的登入 token。暫停中的 (`/secrets/.paused` 存在) 值不在容器內：把文字交給 core 比對 (`POST /hook/mask`)，
+只認得原文、hex 與 base64；問不到時照其他的比對。比對的寫法：
 
 - 整串的值：每個符號可以是 URL、JSON、HTML、shell 的寫法
 - 編碼：hex、base64、base32、碼位清單等，忽略中間的空白、換行與標點
@@ -30,6 +31,17 @@ import time
 TOKENS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "GITHUB_TOKEN")
 # 機密檔案中的值：{"values": [["<檔名>:<key>", "<值>"], …]}
 FILES = "/secrets/.mask.json"
+# 有暫停中的 secret 或機密檔案時存在 (由 core 寫入，沒有內容)
+PAUSED = "/secrets/.paused"
+MIRANDA = "miranda:8080"
+# 一次請求的字數 (一字最多 4 bytes，miranda 的 body 上限 256 KiB)、相鄰兩段重疊的字數 (最長的值 4095 字，base64 後 5460) 與一次最多幾段 (同 miranda 的 MASK_TEXTS)
+CHUNK = 48 * 1024
+OVERLAP = 8 * 1024
+TEXTS = 1000
+# 等 core 的秒數：hook 全部加起來、每個請求；問不到後多久再試
+BUDGET = 3.0
+WAIT = 2.0
+RETRY = 10.0
 # 同 core 的 MIN_SECRET_LEN：更短的會誤中一般文字
 MIN_LEN = 8
 # 片段的長度，也是查表的長度
@@ -124,8 +136,69 @@ def whole(value):
     return re.compile("".join(c if c.isalnum() and c.isascii() else symbol(c) for c in value))
 
 
+class Paused:
+    """暫停中的 secret 由 core 比對。任何錯誤都當成沒有命中：不能因此看不到 tool 的結果"""
+
+    def __init__(self, deadline=float("inf")):
+        self.known, self.names, self.deadline, self.retry = {}, set(), deadline, 0.0
+
+    def spans(self, text):
+        if text not in self.known:
+            # 只留 ask 事先問過的：shell 的輸出每段都不同
+            return self.request([text])[0]
+        return self.known[text]
+
+    def ask(self, texts):
+        """一次問很多段，結果留給 spans"""
+        texts = [t for t in dict.fromkeys(texts) if len(t) >= SEED]
+        self.known.update(zip(texts, self.request(texts)))
+
+    def request(self, texts):
+        found = [[] for _ in texts]
+        batch, size = [], 0
+        for i, text in enumerate(texts):
+            # 位置要對得上：JSON 放不下的 surrogate 與控制字元各換成一個字
+            text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]", " ", text)
+            for at in range(0, max(1, len(text) - OVERLAP), CHUNK - OVERLAP):
+                piece = text[at : at + CHUNK]
+                if len(piece) < SEED:
+                    continue
+                if batch and (size + len(piece) > CHUNK or len(batch) >= TEXTS):
+                    self.send(batch, found)
+                    batch, size = [], 0
+                batch.append((i, at, piece))
+                size += len(piece)
+        if batch:
+            self.send(batch, found)
+        return found
+
+    def send(self, batch, found):
+        now = time.monotonic()
+        wait = min(WAIT, self.deadline - now)
+        if now < self.retry or wait <= 0:
+            return
+        try:
+            import http.client
+
+            headers = {"Content-Type": "application/json", "X-Uran-Agent": os.environ.get("URAN_AGENT", "")}
+            body = json.dumps({"texts": [p for _, _, p in batch]}, ensure_ascii=False).encode()
+            conn = http.client.HTTPConnection(MIRANDA, timeout=wait)
+            try:
+                conn.request("POST", "/hook/mask", body, headers)
+                spans = json.loads(conn.getresponse().read())["spans"]
+            finally:
+                conn.close()
+            for (i, at, _), hits in zip(batch, spans, strict=True):
+                for start, end, name in hits:
+                    found[i].append((at + int(start), at + int(end), str(name)))
+                    self.names.add(str(name))
+        except Exception:  # noqa: BLE001
+            self.retry = time.monotonic() + RETRY
+
+
 class Finder:
-    def __init__(self, secrets):
+    def __init__(self, secrets, deadline=float("inf")):
+        self.paused = Paused(deadline) if os.path.exists(PAUSED) else None
         self.whole = []
         self.seeds = {}
         for name, value in secrets:
@@ -152,6 +225,8 @@ class Finder:
         grams = {flat[i : i + SEED] for i in range(len(flat) - SEED + 1)}
         if not self.seeds.keys().isdisjoint(grams):
             found += self.fragments(text, flat)
+        if self.paused and len(text) >= SEED:
+            found += self.paused.spans(text)
         found.sort(key=lambda f: (f[0], -f[1]))
         out = []
         for start, end, name in found:
@@ -224,6 +299,15 @@ def secrets():
     yield from ((name, value) for name, value in values if len(value.encode()) >= MIN_LEN)
 
 
+def strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        yield from (s for pair in value.items() for v in pair for s in strings(v))
+    elif isinstance(value, list):
+        yield from (s for v in value for s in strings(v))
+
+
 def masked(value, finder, names):
     if isinstance(value, str):
         spans = finder.spans(value)
@@ -240,7 +324,11 @@ def hook():
     event = json.load(sys.stdin)
     failed = event["hook_event_name"] == "PostToolUseFailure"
     found = {}
-    result = masked(event.get("error" if failed else "tool_response"), Finder(secrets()), found)
+    response = event.get("error" if failed else "tool_response")
+    finder = Finder(secrets(), time.monotonic() + BUDGET)
+    if finder.paused:
+        finder.paused.ask(strings(response))
+    result = masked(response, finder, found)
     if not found:
         return
     # 機密檔案的名稱是 `<檔名>:<key>`
@@ -257,6 +345,8 @@ def hook():
             f"uran: this result contained the value of {names}; it was replaced with [secret:<name>]. Use the variable "
             f"or the file in commands. Do not write the [secret:<name>] marks back into files."
         )
+    if finder.paused and (off := sorted(finder.paused.names.intersection(found))):
+        out["additionalContext"] += f" The user paused {', '.join(off)}: do not use a copy of it."
     print(json.dumps({"hookSpecificOutput": out}))
 
 

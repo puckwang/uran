@@ -71,43 +71,47 @@ brew install puckwang/tap/uran
 - formula 在 [puckwang/homebrew-tap](https://github.com/puckwang/homebrew-tap) 的 `Formula/uran.rb`，由 release workflow 在每次釋出後更新為該版 `uran-macos-arm64.tar.gz` 的網址與 SHA-256
 - brew 下載後比對 formula 的 SHA-256，不符就不安裝
 - formula 安裝的 binary 不會被加上下載標記，不需要 `xattr`
-- 要確認 provenance 時，到 Release 下載同一個 tarball 執行下方的 `gh attestation verify`
+- 要確認由誰建置時，見[確認來源](#選用確認來源)
 - `THIRD-PARTY-LICENSES` 裝在 `$(brew --prefix)/share/doc/uran/`
 
 ### 手動下載
 
-從 GitHub Release 下載 `uran-macos-arm64.tar.gz` 與 `uran-macos-arm64.tar.gz.sha256`，驗證後安裝：
+下載最新的 Release，比對 SHA-256 後裝到 `~/.local/bin` (要在 `PATH` 中)。
+
+macOS：
 
 ```sh
-gh attestation verify uran-macos-arm64.tar.gz --repo puckwang/uran \
-  && shasum -a 256 -c uran-macos-arm64.tar.gz.sha256 \
-  && tar -xzf uran-macos-arm64.tar.gz \
-  && { xattr -d com.apple.quarantine uran 2>/dev/null; true; } \
+f=uran-macos-arm64.tar.gz
+url=https://github.com/puckwang/uran/releases/latest/download
+curl -fLO "$url/$f" -O "$url/$f.sha256" \
+  && shasum -a 256 -c "$f.sha256" \
+  && tar -xzf "$f" uran \
   && mkdir -p ~/.local/bin && mv uran ~/.local/bin/
 ```
 
-| 步驟 | 作用 |
-|---|---|
-| `gh attestation verify` | 確認由這個 repo 的 release workflow 建置 |
-| `shasum -c` | 確認下載完整 |
-| `xattr -d` | binary 沒有 Apple 簽章，移除下載標記 |
-
-Linux 的檔名是 `uran-linux-x86-64.tar.gz` 或 `uran-linux-arm64.tar.gz`，不需要 `xattr`：
+Linux (x86-64、arm64)：
 
 ```sh
 f="uran-linux-$(uname -m | sed 's/_/-/; s/aarch64/arm64/').tar.gz"
-gh attestation verify "$f" --repo puckwang/uran \
+url=https://github.com/puckwang/uran/releases/latest/download
+curl -fLO "$url/$f" -O "$url/$f.sha256" \
   && sha256sum -c "$f.sha256" \
-  && tar -xzf "$f" \
+  && tar -xzf "$f" uran \
   && mkdir -p ~/.local/bin && mv uran ~/.local/bin/
 ```
 
-任一步失敗就停止，不會安裝未通過驗證的 binary。
+- 任一步失敗就停止，不會安裝
+- 要固定版本時，`latest/download` 換成 `download/v<版本>`
+- macOS 以瀏覽器下載時會加上下載標記，而 binary 沒有 Apple 簽章：安裝後執行 `xattr -d com.apple.quarantine ~/.local/bin/uran`
+- tarball 內另有 `THIRD-PARTY-LICENSES`：binary 使用的第三方套件授權，Release 也單獨附上
 
-`~/.local/bin` 要在 `PATH` 中。
+### 選用：確認來源
 
-- repo 為私有時建置的版本沒有 attestation，只能比對 sha256。
-- tarball 內另有 `THIRD-PARTY-LICENSES`：binary 使用的第三方套件授權，Release 也單獨附上。
+SHA-256 和檔案放在同一個 Release，只能確認下載完整。要確認檔案由這個 repo 的 release workflow 建置，用 [GitHub CLI](https://cli.github.com) (`gh`，要登入) 驗證下載的 tarball：
+
+```sh
+gh attestation verify "$f" --repo puckwang/uran
+```
 
 自行編譯見 [development.md](development.md#release-的-binary)。
 

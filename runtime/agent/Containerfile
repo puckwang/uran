@@ -127,12 +127,12 @@ COPY --chmod=755 env/env-store.sh /opt/uran/env/env-store
 COPY --chmod=755 env/env-tags.sh /opt/uran/env/env-tags
 RUN mkdir -m 755 /opt/env
 COPY --chmod=644 nuget.config /opt/uran/nuget.config
-# LSP plugin 的 manifest (core 以 --plugin-dir 帶入) 與 uran-sinks 的規則：root 擁有、agent 唯讀。
+# LSP plugin 的 manifest (core 以 --plugin-dir 帶入)、C# 的啟動程式與 uran-sinks 的規則：root 擁有、agent 唯讀。
 # 資料夾要可進入，所以不用 COPY --chmod (會套到資料夾)，複製後再設權限
 COPY lsp/ /opt/uran/lsp/
 COPY sinks/ /opt/uran/sinks/
 RUN chmod -R u=rwX,go=rX /opt/uran/lsp/typescript/.claude-plugin /opt/uran/lsp/python/.claude-plugin \
-      /opt/uran/lsp/csharp/.claude-plugin /opt/uran/sinks \
+      /opt/uran/lsp/csharp/.claude-plugin /opt/uran/lsp/csharp/roslyn-lsp.cjs /opt/uran/sinks \
  && mv /opt/uran/sinks/uran-sinks /opt/uran/bin/uran-sinks \
  && chmod 755 /opt/uran/bin/uran-sinks
 

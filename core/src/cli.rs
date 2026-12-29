@@ -566,6 +566,18 @@ pub enum EnvSecretCmd {
     },
     /// 移除 (已啟動的程式仍保有值)
     Unset { env: String, name: String },
+    /// 暫停：下一個回合起不交給 agent，值留著 (已啟動的程式仍保有值)
+    Pause {
+        env: String,
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
+    /// 恢復：下一個回合起再交給 agent
+    Resume {
+        env: String,
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
@@ -591,6 +603,18 @@ pub enum EnvSecretFileCmd {
     },
     /// 移除 (已讀進記憶體的程式仍保有內容)
     Unset { env: String, name: String },
+    /// 暫停：agent 立即讀不到，內容留著 (已讀過的程式仍保有內容)
+    Pause {
+        env: String,
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
+    /// 恢復：agent 立即讀得到
+    Resume {
+        env: String,
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
@@ -654,11 +678,15 @@ pub enum NetworkCmd {
     },
     /// 從白名單移除
     Remove { domain: String },
-    /// 暫停網域 (留在白名單上，但不允許連線)
-    Pause { domain: String },
-    /// 恢復暫停的網域；含所有子網域的需 --yes
+    /// 暫停網域 (留在白名單上，但不允許連線)；有一個不能暫停就都不改
+    Pause {
+        #[arg(required = true)]
+        domains: Vec<String>,
+    },
+    /// 恢復暫停的網域；含所有子網域的、`host:port` 與 IP 需 --yes
     Resume {
-        domain: String,
+        #[arg(required = true)]
+        domains: Vec<String>,
         /// 確認大範圍的放寬
         #[arg(long)]
         yes: bool,
@@ -721,6 +749,22 @@ pub enum PackageCmd {
         #[arg(value_enum)]
         ecosystem: Ecosystem,
         name: String,
+    },
+    /// 暫停套件 (留在白名單上，但不允許安裝)；有一個不能暫停就都不改
+    Pause {
+        #[arg(value_enum)]
+        ecosystem: Ecosystem,
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
+    /// 恢復暫停的套件 (含 `*` 時需 --yes)
+    Resume {
+        #[arg(value_enum)]
+        ecosystem: Ecosystem,
+        #[arg(required = true)]
+        names: Vec<String>,
+        #[arg(long)]
+        yes: bool,
     },
     /// 學習模式：暫時允許所有套件並記錄，結束後確認加入白名單
     Learn {
@@ -907,6 +951,18 @@ pub enum SshCmd {
     },
     /// 移除 key、收回放行並切斷既有連線
     Remove { name: String },
+    /// 暫停 key：不能登入、收回放行並切斷既有連線；私鑰與設定留著
+    Pause {
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
+    /// 恢復暫停的 key (放寬，需 --yes)
+    Resume {
+        #[arg(required = true)]
+        names: Vec<String>,
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]

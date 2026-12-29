@@ -138,6 +138,9 @@ pub struct ChatStart {
     pub model: Option<Model>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
+    /// 這次送出的編號 (UUID)：重試時相同，core 只送一次
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request: Option<ChatId>,
 }
 
 #[derive(Deserialize)]
@@ -158,6 +161,8 @@ struct RawStart {
     model: Option<Model>,
     #[serde(default)]
     effort: Option<Effort>,
+    #[serde(default)]
+    request: Option<ChatId>,
 }
 
 impl<'de> Deserialize<'de> for ChatStart {
@@ -178,6 +183,7 @@ impl<'de> Deserialize<'de> for ChatStart {
                 untrusted_ok: false,
                 model: r.model,
                 effort: r.effort,
+                request: r.request,
             }),
             (false, Some(_), _) => Ok(ChatStart {
                 agent: r.agent,
@@ -188,6 +194,7 @@ impl<'de> Deserialize<'de> for ChatStart {
                 untrusted_ok: r.untrusted_ok,
                 model: None,
                 effort: None,
+                request: r.request,
             }),
             _ => Err(serde::de::Error::custom(
                 "give either text or files, or task_id with an optional chat_id",
@@ -302,6 +309,9 @@ pub struct ChatSend {
     pub files: Files,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub now: bool,
+    /// 這次送出的編號 (UUID)：重試時相同，core 只送一次
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request: Option<ChatId>,
 }
 
 #[derive(Deserialize)]
@@ -314,6 +324,8 @@ struct RawSend {
     files: Files,
     #[serde(default)]
     now: bool,
+    #[serde(default)]
+    request: Option<ChatId>,
 }
 
 impl TryFrom<RawSend> for ChatSend {
@@ -323,8 +335,20 @@ impl TryFrom<RawSend> for ChatSend {
         if r.text.is_none() && r.files.is_empty() {
             return Err("give text, files or both");
         }
-        let RawSend { id, text, files, now } = r;
-        Ok(Self { id, text, files, now })
+        let RawSend {
+            id,
+            text,
+            files,
+            now,
+            request,
+        } = r;
+        Ok(Self {
+            id,
+            text,
+            files,
+            now,
+            request,
+        })
     }
 }
 

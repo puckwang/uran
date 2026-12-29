@@ -51,7 +51,7 @@ fn overlaps(a: &str, b: &str) -> bool {
 pub fn ssh_grants(cfg: &crate::config::Config, entry: &str) -> Vec<String> {
     cfg.ssh
         .iter()
-        .filter(|(_, k)| k.parsed().is_ok_and(|l| l.iter().any(|d| overlaps(&d.entry(), entry))))
+        .filter(|(_, k)| !k.paused && k.parsed().is_ok_and(|l| l.iter().any(|d| overlaps(&d.entry(), entry))))
         .map(|(name, _)| name.clone())
         .collect()
 }
@@ -96,7 +96,7 @@ fn note_grants(cfg: &crate::config::Config, entry: &str) {
     }
     for name in ssh_grants(cfg, entry) {
         let env = &cfg.ssh[&name].environment;
-        println!("note: {entry} is still allowed in {env} by the SSH key {name}; `uran ssh remove {name}` to block it");
+        println!("note: {entry} is still allowed in {env} by the SSH key {name}; `uran ssh pause {name}` to block it");
     }
 }
 
@@ -158,23 +158,22 @@ pub fn network(ctx: &mut Context, cmd: NetworkCmd) -> Result<()> {
             return Ok(());
         }
         NetworkCmd::Pause { .. } | NetworkCmd::Resume { .. } => {
-            let (domain, resume, yes) = match cmd {
-                NetworkCmd::Resume { domain, yes } => (domain, true, yes),
-                NetworkCmd::Pause { domain } => (domain, false, false),
+            let (domains, resume, yes) = match cmd {
+                NetworkCmd::Resume { domains, yes } => (domains, true, yes),
+                NetworkCmd::Pause { domains } => (domains, false, false),
                 _ => unreachable!(),
             };
-            let domain = domain.trim().to_ascii_lowercase();
-            set_paused(&mut cfg, &domain, !resume).map_err(Error::new)?;
+            let domains: Vec<String> = domains.iter().map(|d| d.trim().to_ascii_lowercase()).collect();
+            set_paused(&mut cfg, &domains, !resume).map_err(Error::new)?;
             if resume && !yes {
-                confirm_wide(&domain)?;
+                domains.iter().try_for_each(|d| confirm_wide(d))?;
             }
-            if !resume {
-                note_overlap(&cfg, &domain, "pause");
-                warn_revoke(&domain);
-                note_grants(&cfg, &domain);
+            for domain in domains.iter().filter(|_| !resume) {
+                note_overlap(&cfg, domain, "pause");
+                warn_revoke(domain);
+                note_grants(&cfg, domain);
             }
-            let op = if resume { "resume" } else { "pause" };
-            json!({"key": "network", "op": op, "value": domain, "loosening": resume})
+            pause_event("network", domains.into_iter().map(Into::into).collect(), !resume)
         }
         NetworkCmd::Allow { domain, yes } => {
             let (domain, _) = parse_domain(&domain)?;
@@ -251,32 +250,172 @@ fn covers_entry(wide: &str, entry: &str) -> bool {
     }
 }
 
-/// 暫停或恢復白名單上的網域 (CLI 與 WebUI 共用)。`domain` 要是清單上的原樣 (小寫，含子網域時以 `.` 開頭)；
-/// 不在清單上、已是那個狀態、Claude Code 必要的網域 (暫停會讓登入與編輯容器失效)、仍被生效中的萬用項目涵蓋的都拒絕
-pub fn set_paused(cfg: &mut crate::config::Config, domain: &str, paused: bool) -> std::result::Result<(), String> {
-    if !assets::effective_allowlist(cfg).iter().any(|d| d == domain) {
-        return Err(format!("{domain} is not in the allowlist"));
-    }
-    if paused && crate::agents::REQUIRED_DOMAINS.contains(&domain) {
-        return Err(format!("{domain} is required by Claude Code and cannot be paused"));
+/// 暫停或恢復白名單上的網域 (CLI 與 WebUI 共用)。`domains` 要是清單上的原樣 (小寫，含子網域時以 `.` 開頭)。
+/// 不在清單上、已是那個狀態、Claude Code 必要的網域 (暫停會讓登入與編輯容器失效)、仍被生效中的萬用項目涵蓋的都拒絕；
+/// 有一個被拒絕就整批不改。涵蓋是以整批暫停後的清單判斷：萬用項目與它涵蓋的可以一起暫停
+pub fn set_paused(
+    cfg: &mut crate::config::Config,
+    domains: &[String],
+    paused: bool,
+) -> std::result::Result<(), String> {
+    let list = assets::effective_allowlist(cfg);
+    let mut next = cfg.clone();
+    for domain in domains {
+        if !list.contains(domain) {
+            return Err(format!("{domain} is not in the allowlist"));
+        }
+        if paused && crate::agents::REQUIRED_DOMAINS.contains(&domain.as_str()) {
+            return Err(format!("{domain} is required by Claude Code and cannot be paused"));
+        }
+        flip(&mut next.network_paused, domain, paused).map_err(|why| format!("{domain} {why}"))?;
     }
     // 仍被涵蓋時，暫停沒有效果：先暫停涵蓋的那個
-    if paused && let Some(wide) = covered_by(cfg, domain) {
+    if paused && let Some((domain, wide)) = domains.iter().find_map(|d| Some((d, covered_by(&next, d)?))) {
         return Err(format!("{domain} is still allowed by {wide}; pause {wide} first"));
     }
-    let now = cfg.network_paused.iter().any(|d| d == domain);
-    match (paused, now) {
-        (true, true) => Err(format!("{domain} is already paused")),
-        (false, false) => Err(format!("{domain} is not paused")),
+    *cfg = next;
+    Ok(())
+}
+
+/// 在暫停的清單上加入或移除一項；已是那個狀態時為錯誤
+pub(super) fn flip(list: &mut Vec<String>, item: &str, paused: bool) -> std::result::Result<(), &'static str> {
+    match (paused, list.iter().any(|x| x == item)) {
+        (true, true) => Err("is already paused"),
+        (false, false) => Err("is not paused"),
         (true, false) => {
-            cfg.network_paused.push(domain.to_string());
+            list.push(item.to_string());
             Ok(())
         }
         (false, true) => {
-            cfg.network_paused.retain(|d| d != domain);
+            list.retain(|x| x != item);
             Ok(())
         }
     }
+}
+
+/// 稽核用：一項時是 `value`，多項時是 `items`
+pub(super) fn pause_event(key: &str, items: Vec<serde_json::Value>, paused: bool) -> serde_json::Value {
+    let mut event = json!({"key": key, "op": if paused { "pause" } else { "resume" }, "loosening": !paused});
+    match <[_; 1]>::try_from(items) {
+        Ok([serde_json::Value::Object(one)]) => {
+            for (k, v) in one {
+                event[k] = v;
+            }
+        }
+        Ok([one]) => event["value"] = one,
+        Err(many) => event["items"] = many.into(),
+    }
+    event
+}
+
+/// 暫停的套件 (只比對全域清單上的原樣)
+pub fn paused_packages(cfg: &crate::config::Config, eco: Ecosystem) -> &[String] {
+    match eco {
+        Ecosystem::Npm => &cfg.package.npm_paused,
+        Ecosystem::Nuget => &cfg.package.nuget_paused,
+        Ecosystem::Pypi => &cfg.package.pypi_paused,
+    }
+}
+
+pub fn paused_packages_mut(cfg: &mut crate::config::Config, eco: Ecosystem) -> &mut Vec<String> {
+    match eco {
+        Ecosystem::Npm => &mut cfg.package.npm_paused,
+        Ecosystem::Nuget => &mut cfg.package.nuget_paused,
+        Ecosystem::Pypi => &mut cfg.package.pypi_paused,
+    }
+}
+
+/// `pattern` 允許的包含 `name` (名稱的寫法照各 registry 的規則，同 Portia)
+fn covers_package(eco: Ecosystem, pattern: &str, name: &str) -> bool {
+    let fold = |s: &str| super::learn::fold_name(eco, s);
+    crate::agents::glob(&fold(pattern), &fold(name))
+}
+
+/// 使用者暫停的項目中，涵蓋這個套件的。Agent 申請時用：暫停是使用者的決定，不論加進哪一份清單都拒絕
+pub fn package_paused_by(cfg: &crate::config::Config, eco: Ecosystem, name: &str) -> Option<String> {
+    paused_packages(cfg, eco)
+        .iter()
+        .find(|p| covers_package(eco, p, name))
+        .cloned()
+}
+
+/// 允許 `name` 會讓哪一個暫停的項目失效：寫法不同的同一個套件、範圍涵蓋它，或在它的範圍內
+pub(super) fn undoes_pause(cfg: &crate::config::Config, eco: Ecosystem, name: &str) -> Option<String> {
+    package_paused_by(cfg, eco, name).or_else(|| {
+        let mut paused = paused_packages(cfg, eco).iter();
+        paused.find(|p| covers_package(eco, name, p)).cloned()
+    })
+}
+
+/// 暫停或恢復全域白名單上的套件 (CLI 與 WebUI 共用；規則同 [`set_paused`])：有一個被拒絕就整批不改
+pub fn set_packages_paused(
+    cfg: &mut crate::config::Config,
+    items: &[(Ecosystem, String)],
+    paused: bool,
+) -> std::result::Result<(), String> {
+    let mut next = cfg.clone();
+    for (eco, name) in items {
+        if !allowlist(cfg, *eco).contains(name) {
+            return Err(format!("{} {name} is not in the allowlist", eco.name()));
+        }
+        flip(paused_packages_mut(&mut next, *eco), name, paused)
+            .map_err(|why| format!("{} {name} {why}", eco.name()))?;
+    }
+    for (eco, name) in items.iter().filter(|_| paused) {
+        let active = assets::active_packages(&next, proto_ecosystem(*eco));
+        if let Some(wide) = active.iter().find(|p| covers_package(*eco, p, name)) {
+            return Err(format!(
+                "{} {name} is still allowed by {wide}; pause {wide} first",
+                eco.name()
+            ));
+        }
+    }
+    // 恢復的項目也允許還暫停著的：要一起恢復
+    for (eco, name) in items.iter().filter(|_| !paused) {
+        let mut still = paused_packages(&next, *eco).iter();
+        if let Some(p) = still.find(|p| covers_package(*eco, name, p)) {
+            return Err(format!(
+                "{0} {name} would also allow {p}, which is paused; resume them together",
+                eco.name()
+            ));
+        }
+    }
+    *cfg = next;
+    Ok(())
+}
+
+/// 加入全域的套件白名單 (CLI 與 WebUI 共用；名稱已檢查)。已在清單上時回 `false`；會允許到暫停中的 ([`undoes_pause`]) 時拒絕並說明
+pub fn allow_package(cfg: &mut crate::config::Config, eco: Ecosystem, name: &str) -> std::result::Result<bool, String> {
+    if paused_packages(cfg, eco).iter().any(|n| n == name) {
+        return Err(format!(
+            "{0} {name} is paused; resume it to allow it again (`uran package resume {0} {name}`)",
+            eco.name()
+        ));
+    }
+    if allowlist(cfg, eco).iter().any(|n| n == name) {
+        return Ok(false);
+    }
+    if let Some(p) = undoes_pause(cfg, eco, name) {
+        return Err(format!(
+            "{0} {name} overlaps {p}, which is paused; resume or remove {p} first (`uran package resume {0} {p}`)",
+            eco.name()
+        ));
+    }
+    let list = allowlist_mut(cfg, eco);
+    list.push(name.to_string());
+    Ok(true)
+}
+
+/// 從全域的套件白名單移除 (CLI 與 WebUI 共用)，暫停狀態一併拿掉
+pub fn remove_package(cfg: &mut crate::config::Config, eco: Ecosystem, name: &str) -> std::result::Result<(), String> {
+    let list = allowlist_mut(cfg, eco);
+    let before = list.len();
+    list.retain(|n| n != name);
+    if list.len() == before {
+        return Err(format!("{} {name} is not in the allowlist", eco.name()));
+    }
+    paused_packages_mut(cfg, eco).retain(|n| n != name);
+    Ok(())
 }
 
 pub fn allowlist(cfg: &crate::config::Config, eco: Ecosystem) -> &[String] {
@@ -295,9 +434,19 @@ pub fn allowlist_mut(cfg: &mut crate::config::Config, eco: Ecosystem) -> &mut Ve
     }
 }
 
+/// 稽核用
+pub(super) fn package_items(items: &[(Ecosystem, String)]) -> Vec<serde_json::Value> {
+    items
+        .iter()
+        .map(|(e, n)| json!({"ecosystem": e.name(), "value": n}))
+        .collect()
+}
+
 pub fn package(ctx: &mut Context, cmd: PackageCmd) -> Result<()> {
     let _lock = match cmd {
-        PackageCmd::Allow { .. } | PackageCmd::Remove { .. } => Some(lock_and_reload(ctx)?),
+        PackageCmd::Allow { .. } | PackageCmd::Remove { .. } | PackageCmd::Pause { .. } | PackageCmd::Resume { .. } => {
+            Some(lock_and_reload(ctx)?)
+        }
         PackageCmd::List | PackageCmd::Learn { .. } | PackageCmd::Upstream { .. } => None,
     };
     let mut cfg = ctx.cfg.clone();
@@ -305,7 +454,12 @@ pub fn package(ctx: &mut Context, cmd: PackageCmd) -> Result<()> {
         PackageCmd::List => {
             for eco in [Ecosystem::Npm, Ecosystem::Nuget, Ecosystem::Pypi] {
                 for name in allowlist(&cfg, eco).iter() {
-                    println!("{} {name}", eco.name());
+                    let paused = if paused_packages(&cfg, eco).contains(name) {
+                        " (paused)"
+                    } else {
+                        ""
+                    };
+                    println!("{} {name}{paused}", eco.name());
                 }
             }
             return Ok(());
@@ -316,26 +470,31 @@ pub fn package(ctx: &mut Context, cmd: PackageCmd) -> Result<()> {
                     "{name} matches many packages; add --yes to confirm"
                 )));
             }
-            let list = allowlist_mut(&mut cfg, ecosystem);
-            if list.contains(&name) {
+            if !allow_package(&mut cfg, ecosystem, &name).map_err(Error::new)? {
                 println!("{} {name} is already allowed", ecosystem.name());
                 return Ok(());
             }
-            list.push(name.clone());
             json!({"key": "package", "op": "allow", "ecosystem": ecosystem.name(), "value": name, "loosening": true})
+        }
+        PackageCmd::Pause { .. } | PackageCmd::Resume { .. } => {
+            let (ecosystem, names, resume, yes) = match cmd {
+                PackageCmd::Resume { ecosystem, names, yes } => (ecosystem, names, true, yes),
+                PackageCmd::Pause { ecosystem, names } => (ecosystem, names, false, false),
+                _ => unreachable!(),
+            };
+            let items: Vec<_> = names.into_iter().map(|n| (ecosystem, n)).collect();
+            set_packages_paused(&mut cfg, &items, !resume).map_err(Error::new)?;
+            if let Some((_, name)) = items.iter().find(|(_, n)| resume && !yes && n.contains('*')) {
+                return Err(Error::new(format!(
+                    "{name} matches many packages; add --yes to confirm"
+                )));
+            }
+            pause_event("package", package_items(&items), !resume)
         }
         PackageCmd::Learn { cmd } => return super::learn::run(ctx, cmd),
         PackageCmd::Upstream { cmd } => return upstream(ctx, cmd),
         PackageCmd::Remove { ecosystem, name } => {
-            let list = allowlist_mut(&mut cfg, ecosystem);
-            let before = list.len();
-            list.retain(|n| *n != name);
-            if list.len() == before {
-                return Err(Error::new(format!(
-                    "{} {name} is not in the allowlist",
-                    ecosystem.name()
-                )));
-            }
+            remove_package(&mut cfg, ecosystem, &name).map_err(Error::new)?;
             json!({"key": "package", "op": "remove", "ecosystem": ecosystem.name(), "value": name})
         }
     };
@@ -778,6 +937,10 @@ fn upstream_with(ctx: &mut Context, cmd: UpstreamCmd, read: impl FnOnce(&str) ->
 mod tests {
     use super::*;
 
+    fn pause(cfg: &mut crate::config::Config, domains: &[&str]) -> std::result::Result<(), String> {
+        set_paused(cfg, &domains.iter().map(|d| d.to_string()).collect::<Vec<_>>(), true)
+    }
+
     /// 只提示放行同一台主機、同一個 port 的 SSH 金鑰
     #[test]
     fn ssh_keys_that_still_allow_a_port_are_named() {
@@ -809,22 +972,158 @@ mod tests {
             ..Default::default()
         };
         for d in ["github.com", "api.github.com", ".github.com", "evilgithub.com"] {
-            let err = set_paused(&mut cfg, d, true).unwrap_err();
+            let err = pause(&mut cfg, &[d]).unwrap_err();
             assert!(err.contains("still allowed by"), "{d}: {err}");
         }
-        set_paused(&mut cfg, ".com", true).unwrap();
-        set_paused(&mut cfg, "evilgithub.com", true).unwrap();
+        pause(&mut cfg, &[".com"]).unwrap();
+        pause(&mut cfg, &["evilgithub.com"]).unwrap();
         assert_eq!(
-            set_paused(&mut cfg, "github.com", true).unwrap_err(),
+            pause(&mut cfg, &["github.com"]).unwrap_err(),
             "github.com is still allowed by .github.com; pause .github.com first"
         );
-        set_paused(&mut cfg, ".github.com", true).unwrap();
-        set_paused(&mut cfg, "github.com", true).unwrap();
-        set_paused(&mut cfg, "api.github.com", true).unwrap();
+        pause(&mut cfg, &[".github.com"]).unwrap();
+        pause(&mut cfg, &["github.com"]).unwrap();
+        pause(&mut cfg, &["api.github.com"]).unwrap();
         assert_eq!(
             cfg.network_paused,
             [".com", "evilgithub.com", ".github.com", "github.com", "api.github.com"]
         );
+    }
+
+    /// 批次：以整批暫停後的清單判斷涵蓋；有一個不能改就整批不改
+    #[test]
+    fn pausing_domains_is_all_or_nothing() {
+        let mut cfg = crate::config::Config {
+            network: Some(
+                ["api.anthropic.com", "github.com", ".github.com", "pypi.org"]
+                    .map(String::from)
+                    .to_vec(),
+            ),
+            ..Default::default()
+        };
+        let before = cfg.clone();
+        for bad in [
+            &["pypi.org", "api.anthropic.com"][..],
+            &["pypi.org", "github.com"],
+            &["pypi.org", "nope.example"],
+            &["pypi.org", "PyPI.org"],
+            &["pypi.org", "pypi.org."],
+            &["pypi.org", ".pypi.org"],
+            &["pypi.org", "pypi.org"],
+        ] {
+            assert!(pause(&mut cfg, bad).is_err(), "{bad:?}");
+            assert_eq!(cfg, before, "{bad:?}");
+        }
+        // 萬用項目與它涵蓋的可以一起暫停，順序無關
+        pause(&mut cfg, &["github.com", ".github.com"]).unwrap();
+        assert_eq!(assets::active_allowlist(&cfg), ["api.anthropic.com", "pypi.org"]);
+        let both = [".github.com".to_string(), "pypi.org".to_string()];
+        assert!(set_paused(&mut cfg, &both, false).is_err(), "one is not paused");
+        assert_eq!(cfg.network_paused.len(), 2);
+    }
+
+    /// 套件：暫停的不寫進 Portia、不算在 Environment 的清單；名稱寫法不同的涵蓋 (NuGet 不分大小寫、PyPI 的 `-_.`) 也擋
+    #[test]
+    fn paused_packages_are_not_allowed() {
+        use Ecosystem::{Npm, Nuget, Pypi};
+        let mut cfg = crate::config::Config::default();
+        for (e, l) in [
+            (Npm, &["react", "@types/*", "@types/node", "React"][..]),
+            (Nuget, &["Dapper", "dapper", "Newtonsoft.*", "newtonsoft.json"]),
+            (Pypi, &["typing_extensions", "typing-extensions", "requests"]),
+        ] {
+            *allowlist_mut(&mut cfg, e) = l.iter().map(|s| s.to_string()).collect();
+        }
+        let before = cfg.clone();
+        let mut pause = |l: &[(Ecosystem, &str)], paused: bool| {
+            let l: Vec<_> = l.iter().map(|(e, n)| (*e, n.to_string())).collect();
+            let r = set_packages_paused(&mut cfg, &l, paused);
+            (r, cfg.clone())
+        };
+        for (items, why) in [
+            (&[(Npm, "react"), (Npm, "@types/node")][..], "covered by @types/*"),
+            (&[(Npm, "react"), (Nuget, "Dapper")], "still allowed in another case"),
+            (&[(Npm, "react"), (Nuget, "newtonsoft.json")], "covered in another case"),
+            (&[(Npm, "react"), (Pypi, "typing_extensions")], "the same PyPI name"),
+            (&[(Npm, "react"), (Pypi, "react")], "another registry"),
+            (&[(Npm, "react"), (Npm, "react ")], "not the listed form"),
+            (&[(Npm, "react"), (Npm, "react")], "twice"),
+        ] {
+            let (r, now) = pause(items, true);
+            assert!(r.is_err() && now == before, "{why}: {r:?}");
+        }
+        let all = [
+            (Npm, "react"),
+            (Npm, "@types/node"),
+            (Npm, "@types/*"),
+            (Nuget, "Dapper"),
+            (Nuget, "dapper"),
+            (Pypi, "typing-extensions"),
+            (Pypi, "typing_extensions"),
+        ];
+        let (r, now) = pause(&all, true);
+        r.unwrap();
+        now.check().unwrap();
+        let active = |e| assets::active_packages(&now, e);
+        assert_eq!(active(uran_web_proto::Ecosystem::Npm), ["React"]);
+        assert_eq!(active(uran_web_proto::Ecosystem::Pypi), ["requests"]);
+        let toml: toml::Table = assets::render_portia(&now, None).unwrap().parse().unwrap();
+        assert_eq!(toml["npm"]["allow"].as_array().unwrap().len(), 1);
+        assert_eq!(toml["nuget"]["allow"].as_array().unwrap().len(), 2);
+        assert_eq!(toml["pypi"]["allow"].as_array().unwrap().len(), 1);
+        let env = crate::agents::EnvironmentConfig::default();
+        assert_eq!(
+            assets::environment_packages(&now, &env, uran_web_proto::Ecosystem::Npm),
+            ["React"]
+        );
+        assert_eq!(allowlist(&now, Npm).len(), 4, "still listed");
+        // agent 不能換寫法申請暫停的套件
+        for (e, n) in [(Npm, "@types/react"), (Nuget, "DAPPER"), (Pypi, "Typing.Extensions")] {
+            assert!(package_paused_by(&now, e, n).is_some(), "{n}");
+        }
+        assert_eq!(package_paused_by(&now, Npm, "React"), None);
+        let mut next = now.clone();
+        assert!(
+            allow_package(&mut next, Npm, "react")
+                .unwrap_err()
+                .contains("is paused")
+        );
+        // 換寫法、涵蓋它的範圍、在暫停的範圍內：都會讓暫停失效
+        for (e, n) in [
+            (Nuget, "DAPPER"),
+            (Nuget, "dap*"),
+            (Pypi, "Typing.Extensions"),
+            (Pypi, "typing-*"),
+            (Npm, "@types/react"),
+            (Npm, "@types/n*"),
+            (Npm, "@*"),
+            (Npm, "*"),
+        ] {
+            let r = allow_package(&mut next, e, n);
+            assert!(r.as_ref().is_err_and(|why| why.contains("paused")), "{n}: {r:?}");
+        }
+        assert_eq!(next, now);
+        for (e, n) in [(Npm, "react-dom"), (Npm, "types"), (Pypi, "dapper")] {
+            assert_eq!(allow_package(&mut now.clone(), e, n), Ok(true), "{n}");
+        }
+        // 只恢復範圍或其中一種寫法時，還暫停著的也會跟著允許
+        for (items, ok) in [
+            (&[(Npm, "@types/*")][..], false),
+            (&[(Nuget, "Dapper")], false),
+            (&[(Npm, "@types/*"), (Npm, "@types/node")], true),
+            (&[(Npm, "@types/node")], true),
+        ] {
+            let items: Vec<_> = items.iter().map(|(e, n)| (*e, n.to_string())).collect();
+            let r = set_packages_paused(&mut now.clone(), &items, false);
+            assert_eq!(r.is_ok(), ok, "{items:?}: {r:?}");
+        }
+        // 移除時暫停狀態一併拿掉，之後再加入是生效的
+        remove_package(&mut next, Npm, "react").unwrap();
+        assert_eq!(allow_package(&mut next, Npm, "react"), Ok(true));
+        assert!(assets::active_packages(&next, uran_web_proto::Ecosystem::Npm).contains(&"react".to_string()));
+        let (r, now) = pause(&all, false);
+        r.unwrap();
+        assert_eq!(now, before);
     }
 
     /// 只寫 IP 的項目涵蓋它的 80、443：暫停 `host:80` 沒有效果時說明，其他 port 與反方向不算；兩者都要 `--yes`
@@ -847,9 +1146,9 @@ mod tests {
         ssh.ssh
             .insert("nas".into(), crate::ssh::tests::key("default", "me@10.0.0.6:443"));
         assert_eq!(still_allowed_by(&ssh, "10.0.0.6").as_deref(), Some("ssh.nas"));
-        assert!(set_paused(&mut cfg, "10.0.0.5:80", true).is_err());
-        set_paused(&mut cfg, "10.0.0.5", true).unwrap();
-        set_paused(&mut cfg, "10.0.0.5:80", true).unwrap();
+        assert!(pause(&mut cfg, &["10.0.0.5:80"]).is_err());
+        pause(&mut cfg, &["10.0.0.5"]).unwrap();
+        pause(&mut cfg, &["10.0.0.5:80"]).unwrap();
         for entry in ["10.0.0.5", "10.0.0.5:8080", ".example.com"] {
             assert!(confirm_wide(entry).is_err(), "{entry}");
         }
@@ -1058,7 +1357,7 @@ mod tests {
         remove_domain(&mut cfg, "api.github.com").unwrap();
         assert_eq!(covered_by(&cfg, "api.github.com").as_deref(), Some(".github.com"));
         assert_eq!(covered_by(&cfg, "evilgithub.com"), None);
-        set_paused(&mut cfg, ".github.com", true).unwrap();
+        pause(&mut cfg, &[".github.com"]).unwrap();
         assert_eq!(covered_by(&cfg, "api.github.com"), None);
     }
 

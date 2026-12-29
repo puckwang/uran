@@ -1037,6 +1037,7 @@ pub(super) fn environment_save(ctx: &Context, mask: &Masker, actor: &Username, a
         forwards: Vec::new(),
         components: Vec::new(),
         secrets: Default::default(),
+        secrets_paused: Default::default(),
         secret_files: Default::default(),
         mcp: Default::default(),
     };
@@ -1045,6 +1046,7 @@ pub(super) fn environment_save(ctx: &Context, mask: &Masker, actor: &Username, a
     new.forwards = old.as_ref().map(|o| o.forwards.clone()).unwrap_or_default();
     new.components = old.as_ref().map(|o| o.components.clone()).unwrap_or_default();
     new.secrets = old.as_ref().map(|o| o.secrets.clone()).unwrap_or_default();
+    new.secrets_paused = old.as_ref().map(|o| o.secrets_paused.clone()).unwrap_or_default();
     new.secret_files = old.as_ref().map(|o| o.secret_files.clone()).unwrap_or_default();
     new.mcp = old.as_ref().map(|o| o.mcp.clone()).unwrap_or_default();
     if name != agents::DEFAULT_ENV {
@@ -2306,6 +2308,7 @@ fn spawn_forward(
             return Err(format!("port {port} is already forwarded"));
         }
     }
+    let hosts = super::host_gate::Hosts::of(&cfg);
     let engine = ctx.engine().map_err(internal)?.clone();
     let listener = bind_forward(port).map_err(|e| format!("127.0.0.1:{port}: {e}"))?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
@@ -2357,7 +2360,11 @@ fn spawn_forward(
                         cmd.args(&args);
                         // 停止或到期時已建立的連線也一併關閉
                         let closed = || stop.load(Ordering::SeqCst) || time::now_ms() >= until_ms;
-                        let _ = super::forward::relay_stream(stream, cmd, closed);
+                        let _ = if db {
+                            super::forward::relay_stream(stream, cmd, closed)
+                        } else {
+                            super::forward::relay_local(stream, cmd, hosts, closed)
+                        };
                         active.fetch_sub(1, Ordering::SeqCst);
                     });
                 }

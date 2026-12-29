@@ -79,7 +79,7 @@ sequenceDiagram
 | API | 內容 |
 |---|---|
 | `GET /api/lobby?status=open\|closed` | 話題：最近有動靜的 50 個，還有更舊的時 `truncated`。每個話題帶訊息、每個 Agent 的狀態與還沒回答的權限詢問，訊息最多 100 則、96 KiB，其餘的數量在 `skipped` |
-| `POST /api/lobby/send` | `{topic?, agents, text}`：省略 `topic` 時開新話題；`agents` 為 1–50 個不重複的 Agent，`text` 同對話 (≤ 64 KiB)。回 `{topic}`。全部送出或全部不送 |
+| `POST /api/lobby/send` | `{topic?, agents, text, request?}`：省略 `topic` 時開新話題；`agents` 為 1–50 個不重複的 Agent，`text` 同對話 (≤ 64 KiB)。回 `{topic}`。全部送出或全部不送。`request` 同[對話](chats.md#送出) |
 | `POST /api/lobby/act` | `{topic, do}`：`{action: "retry", chat}` 再試一次，`{action: "continue", message}` 再給一份接力次數 |
 
 - 收件人只看 `agents`，不解析 `text`

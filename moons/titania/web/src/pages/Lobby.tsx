@@ -2,7 +2,7 @@
 // 只顯示結論、進度與要你回答的事，完整的過程在右分割打開。
 
 import { hostKey, useHost, useHostApi, useHref, useGo, type HostName } from "../lib/hosts";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentView, LobbyMessage, LobbySeat, LobbyTopic, LobbyTopics, PermitGrant } from "../api/types";
 import { AgentAvatar } from "../components/AgentAvatar";
 import { errText, useMounted } from "../components/ChatDialogs";
@@ -15,8 +15,10 @@ import { Splitter } from "../components/Splitter";
 import { Btn, Confirm, CopyButton, Dot, InlineError, MessageBar, SearchBox, Txt, When } from "../components/ui";
 import { announce } from "../lib/announce";
 import { APPROVAL_QUERY } from "../lib/router";
-import { chatDraft, markSending, setChatDraft, useChatDraft } from "../lib/chatDrafts";
+import { chatDraft, setChatDraft, useChatDraft } from "../lib/chatDrafts";
+import { OutgoingActions, SendMark, whyText } from "../components/Outgoing";
 import { checkChatText } from "../lib/chat";
+import { arrived, retry, send, settle, takeBack, useOutgoing, type Outgoing } from "../lib/outbox";
 import { closeConfirmations, useConfirmPanel } from "../lib/confirmations";
 import { reasonText } from "../lib/coreText";
 import { formatMs } from "../lib/format";
@@ -30,7 +32,7 @@ import { NO_MENTIONS } from "../lib/mentions";
 import { chatFileWidth, chatSideWidth } from "../lib/prefs";
 import { TICK_MS, useTick } from "../lib/stamp";
 import { clean } from "../lib/text";
-import { useAction, useApi, useBusy } from "../lib/useApi";
+import { useAction, useApi } from "../lib/useApi";
 import { nfc } from "../lib/validate";
 import { useNarrow, useTight } from "../lib/viewport";
 import { ChatPane, chatRoom, GRANT_DONE, PermitGroup, SPLIT_MIN } from "./Chats";
@@ -38,6 +40,13 @@ import { ChatPane, chatRoom, GRANT_DONE, PermitGroup, SPLIT_MIN } from "./Chats"
 /** 新話題的草稿；回覆為 `lobby <話題 id>`，其他主機的前面加上主機。選過的 Agent 記在同名加 ` to` */
 const NEW_TOPIC = "lobby";
 const draftKey = (host: HostName, topic: number | null): string => hostKey(host, topic === null ? NEW_TOPIC : `${NEW_TOPIC} ${topic}`);
+/** 你的訊息裡最新的編號 */
+const newest = (topics: readonly LobbyTopic[]): number => Math.max(0, ...topics.flatMap((t) => t.messages.map((m) => m.id)));
+/** 清單裡已經有這一則 (送出後才出現、文字相同) */
+const landed = (items: readonly Outgoing[], topics: readonly LobbyTopic[]): Set<string> =>
+  arrived(items, topics.flatMap((t) => t.messages.filter((m) => (m.agent ?? null) === null).map((m) => ({ kind: "user" as const, seq: m.id, text: m.text }))).sort((a, b) => a.seq - b.seq), []);
+/** 送到後最多等清單多久 (文字被遮蔽時對不上) */
+const SHOW_MS = 5000;
 const picksOf = (raw: string): string[] => (raw === "" ? [] : raw.split("\n"));
 
 export function Lobby({ closed, side }: { closed: boolean; side: string | null }) {
@@ -48,6 +57,8 @@ export function Lobby({ closed, side }: { closed: boolean; side: string | null }
   const agents = useApi<AgentView[]>("/api/agents", POLL).data;
   const act = useAction();
   const newKey = draftKey(useHost(), null);
+  const latest = useRef<readonly LobbyTopic[]>([]);
+  latest.current = list.data?.topics ?? [];
   const [q, setQ] = useState("");
   useTick(TICK_MS);
   const now = Date.now();
@@ -159,6 +170,7 @@ export function Lobby({ closed, side }: { closed: boolean; side: string | null }
                   relay={list.data?.mentions ?? 0}
                   openSide={openSide}
                   post={post}
+                  latest={latest}
                   onSent={list.reload}
                   onQuote={(m) => {
                     setChatDraft(newKey, quote(m, chatDraft(newKey)));
@@ -167,12 +179,13 @@ export function Lobby({ closed, side }: { closed: boolean; side: string | null }
                   }}
                 />
               ))}
+              {!closed && <Leaving topic={null} topics={list.data?.topics ?? []} />}
             </div>
           </div>
           {!closed && (
             <div className="lb-s">
               <div className="lb-c">
-                <Say topic={null} fallback={null} agents={names} label="新話題" placeholder="開始新話題，輸入 @ 指定 Agent" onSent={() => (list.reload(), setToEnd((n) => n + 1))} />
+                <Say topic={null} fallback={null} agents={names} label="新話題" placeholder="開始新話題，輸入 @ 指定 Agent" latest={latest} onSend={() => setToEnd((n) => n + 1)} onSent={() => (list.reload(), setToEnd((n) => n + 1))} />
               </div>
             </div>
           )}
@@ -202,7 +215,7 @@ export function Lobby({ closed, side }: { closed: boolean; side: string | null }
 
 const At = ({ name }: { name: string }) => <span className="lb-at">@{clean(name)}</span>;
 
-function Topic({ t, open, onFold, now, agents, side, busy, relay, openSide, post, onSent, onQuote }: { t: LobbyTopic; open: boolean; onFold: (open: boolean) => void; now: number; agents: AgentView[] | null; side: string | null; busy: boolean; relay: number; openSide: (chat: string) => string; post: (path: string, body: unknown, done?: string) => Promise<boolean>; onSent: () => void; onQuote: (m: LobbyMessage) => void }) {
+function Topic({ t, open, onFold, now, agents, side, busy, relay, openSide, post, latest, onSent, onQuote }: { latest: Latest; t: LobbyTopic; open: boolean; onFold: (open: boolean) => void; now: number; agents: AgentView[] | null; side: string | null; busy: boolean; relay: number; openSide: (chat: string) => string; post: (path: string, body: unknown, done?: string) => Promise<boolean>; onSent: () => void; onQuote: (m: LobbyMessage) => void }) {
   const title = topicTitle(t);
   const n = replies(t);
   if (!open)
@@ -247,9 +260,45 @@ function Topic({ t, open, onFold, now, agents, side, busy, relay, openSide, post
           </Btn>
         </div>
       ))}
-      <ReplyBox t={t} agents={agents} onSent={onSent} />
+      <Leaving topic={t.id} topics={[t]} />
+      <ReplyBox t={t} agents={agents} latest={latest} onSent={onSent} />
     </article>
   );
+}
+
+/** 目前的話題 (送出後等它出現時用最新的) */
+type Latest = { readonly current: readonly LobbyTopic[] };
+
+/** 送出中與沒送出的 (lib/outbox)；清單裡有了就不再顯示 */
+function Leaving({ topic, topics }: { topic: number | null; topics: readonly LobbyTopic[] }) {
+  const key = draftKey(useHost(), topic);
+  const mine = useOutgoing(key);
+  const got = useMemo(() => landed(mine, topics), [mine, topics]);
+  useEffect(() => settle(key, got), [key, got]);
+  const shown = mine.filter((x) => !got.has(x.id));
+  const take = (id: string) => {
+    const x = takeBack(key, id, key);
+    if (x === null) return;
+    setChatDraft(key, [x.text, chatDraft(key)].filter((t) => t !== "").join("\n"));
+    setChatDraft(`${key} to`, [...new Set([...picksOf(x.note), ...picksOf(chatDraft(`${key} to`))])].join("\n"));
+  };
+  if (shown.length === 0) return null;
+  const list = shown.map((x) => (
+    <div key={x.id} className={topic === null ? "lb-me" : "lb-me next"}>
+      <span className="lb-me-x">
+        <Txt value={x.text} />
+        {x.state === "failed" && (
+          <span className="lb-err" role="alert">
+            沒有送出：
+            <Txt value={whyText(x.error ?? "")} />
+          </span>
+        )}
+      </span>
+      <SendMark state={x.state === "failed" ? "failed" : "sending"} />
+      <OutgoingActions x={x} onRetry={(id) => retry(key, id)} onTake={take} />
+    </div>
+  ));
+  return topic === null ? <article className="lbtp">{list}</article> : <>{list}</>;
 }
 
 /** 你說的 */
@@ -381,7 +430,7 @@ function Seat({ s, busy, process, post, onRetry }: { s: LobbySeat; busy: boolean
 }
 
 /** 話題下的回覆：平時只是一行，點了才打開輸入框 */
-function ReplyBox({ t, agents, onSent }: { t: LobbyTopic; agents: AgentView[] | null; onSent: () => void }) {
+function ReplyBox({ t, agents, latest, onSent }: { latest: Latest; t: LobbyTopic; agents: AgentView[] | null; onSent: () => void }) {
   const [text] = useChatDraft(draftKey(useHost(), t.id));
   const [open, setOpen] = useState(false);
   const only = onlyAgent(t);
@@ -393,7 +442,7 @@ function ReplyBox({ t, agents, onSent }: { t: LobbyTopic; agents: AgentView[] | 
     );
   return (
     <div className="lb-reply">
-      <Say topic={t.id} fallback={only} agents={agents} label="回覆" placeholder={only !== null ? `回覆 ${clean(only)}，或輸入 @ 指定別的 Agent` : "輸入 @ 指定 Agent"} autoFocus={open} onSent={() => (setOpen(false), onSent())} />
+      <Say topic={t.id} fallback={only} agents={agents} label="回覆" placeholder={only !== null ? `回覆 ${clean(only)}，或輸入 @ 指定別的 Agent` : "輸入 @ 指定 Agent"} autoFocus={open} latest={latest} onSend={() => setOpen(false)} onSent={onSent} />
     </div>
   );
 }
@@ -402,7 +451,7 @@ function ReplyBox({ t, agents, onSent }: { t: LobbyTopic; agents: AgentView[] | 
 
 type Target = { key: string; agent: AgentView | null };
 
-function Say({ topic, fallback, agents, label, placeholder, autoFocus = false, onSent }: { topic: number | null; fallback: string | null; agents: AgentView[] | null; label: string; placeholder: string; autoFocus?: boolean; onSent: () => void }) {
+function Say({ topic, fallback, agents, label, placeholder, autoFocus = false, latest, onSend, onSent }: { latest: Latest; /** 按下送出 */ onSend: () => void; topic: number | null; fallback: string | null; agents: AgentView[] | null; label: string; placeholder: string; autoFocus?: boolean; onSent: () => void }) {
   const api = useHostApi();
   const key = draftKey(useHost(), topic);
   const [text, setText] = useChatDraft(key);
@@ -411,7 +460,6 @@ function Say({ topic, fallback, agents, label, placeholder, autoFocus = false, o
   const [want, setWant] = useState<{ at: number } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
-  const { busy, run } = useBusy();
   const mounted = useMounted();
   const names = (agents ?? []).map((a) => a.name);
   const picks = picksOf(raw);
@@ -445,27 +493,30 @@ function Say({ topic, fallback, agents, label, placeholder, autoFocus = false, o
       ),
   });
 
-  const post = () =>
-    run(async () => {
-      const done = [markSending(key), markSending(`${key} to`)];
+  const post = () => {
+    const say = nfc(text);
+    send(key, { text: say, after: newest(latest.current), note: raw }, null, async (x, { stage }) => {
+      stage("sending");
       try {
-        await api("/api/lobby/send", { method: "POST", body: { ...(topic === null ? {} : { topic }), agents: to, text: nfc(text) } });
-        setText("");
-        setRaw("");
-        onSent();
-      } catch (x) {
-        if (mounted()) setErr(errText(x));
-        else announce({ error: errText(x) });
-      } finally {
-        for (const f of done) f();
+        await api("/api/lobby/send", { method: "POST", body: { ...(topic === null ? {} : { topic }), agents: to, text: x.text, request: x.id } });
+      } catch (e) {
+        if (!mounted()) announce({ error: `訊息沒有送出：${errText(e)}` });
+        throw e;
       }
+      stage("sent");
+      onSent();
+      for (const until = Date.now() + SHOW_MS; Date.now() < until && !landed([x], latest.current).has(x.id); ) await new Promise((r) => window.setTimeout(r, 100));
     });
+    setText("");
+    setRaw("");
+    onSend();
+  };
   const submit = () => {
     const local = to.length === 0 ? (names.some((n) => mentions(text, n)) ? "從 @ 的選單選 Agent，自己打的不算" : "輸入 @，選一個 Agent") : checkChatText(nfc(text));
     setErr(local);
     if (local !== null) return;
     if (picks.includes(ALL) && mentions(text, ALL)) setConfirming(true);
-    else void post();
+    else post();
   };
   return (
     <>
@@ -479,8 +530,7 @@ function Say({ topic, fallback, agents, label, placeholder, autoFocus = false, o
         onSubmit={submit}
         label={label}
         placeholder={placeholder}
-        disabled={agents === null || names.length === 0 || busy}
-        busy={busy}
+        disabled={agents === null || names.length === 0}
         error={err}
         autoFocus={autoFocus}
         menu={menu}
@@ -504,7 +554,7 @@ function Say({ topic, fallback, agents, label, placeholder, autoFocus = false, o
         onCancel={() => setConfirming(false)}
         onConfirm={() => {
           setConfirming(false);
-          void post();
+          post();
         }}
       />
     </>

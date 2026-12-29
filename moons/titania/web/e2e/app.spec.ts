@@ -1730,25 +1730,25 @@ test("設定：GitLab 的相關 MR 上限 (說明、伺服器拒絕範圍外的�
   await expectClean(page, w);
 });
 
-test("設定 → 資料庫：轉送到主機 (預設關閉；db 關著時不顯示；暫時、永久要確認；停用 db 一併移除)", async ({ page }) => {
+test("設定 → 資料庫：轉送到主機 (預設關閉；開關在這頁最上面，與「功能」的相同；db 關著時沒有轉送；暫時、永久要確認；停用 db 一併移除)", async ({ page }) => {
   const w = await watch(page);
   await login(page);
   await page.goto("/#/settings/db");
   const card = page.getByRole("region", { name: "轉送到主機" });
-  // 預設關閉：沒有轉送的設定，連到「功能」開啟
+  const nav = page.getByRole("navigation", { name: "設定" }).getByRole("link", { name: "資料庫" });
+  // 預設關閉：只有開關，沒有轉送的設定
   await expect(card).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "狀態" })).toHaveCount(0);
   const save = page.locator(".savebar").getByRole("button", { name: "儲存" });
-  const toggle = async () => {
-    await page.goto("/#/settings/features");
-    await page.getByRole("switch", { name: "資料庫" }).click();
+  const toggle = async (section: "features" | "db") => {
+    await page.goto(`/#/settings/${section}`);
+    await page.getByRole("switch", { name: section === "db" ? "啟用" : "資料庫" }).click();
     await save.click();
     await expect(save).toBeDisabled();
     // 儲存中按鈕也停用：等存好 (沒有未儲存的變更) 才換頁
     await expect(page.locator(".savebar-n")).toHaveText("");
   };
-  await page.getByRole("region", { name: "狀態" }).getByRole("link", { name: "設定 → 功能" }).click();
-  await toggle();
-  await page.getByRole("navigation", { name: "設定" }).getByRole("link", { name: "資料庫" }).click();
+  await toggle("db");
   await expect(card.getByLabel("主機 port")).toHaveValue("15432");
   await expect(card).not.toContainText("轉送中");
   // 說明在 ⓘ，不顯示密碼
@@ -1782,9 +1782,15 @@ test("設定 → 資料庫：轉送到主機 (預設關閉；db 關著時不顯�
   await page.goto("/#/environments");
   await expect(page.locator("main")).not.toContainText("127.0.0.1:15432");
   // 停用 db：永久轉送一併移除
-  await toggle();
-  await toggle();
-  await page.goto("/#/settings/db");
+  await toggle("db");
+  // 關掉後留在這頁，可以再打開；離開後左側不列出，在「功能」打開
+  await expect(card).toHaveCount(0);
+  await expect(page.getByRole("switch", { name: "啟用" })).not.toBeChecked();
+  await expect(nav).toBeVisible();
+  await page.goto("/#/settings/features");
+  await expect(nav).toHaveCount(0);
+  await toggle("features");
+  await nav.click();
   await expect(card.getByLabel("主機 port")).toBeVisible();
   await expect(card.locator(".env-period")).toHaveCount(0);
   await expectClean(page, w);

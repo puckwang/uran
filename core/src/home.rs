@@ -113,6 +113,18 @@ fn create_dir_private(dir: &Path) -> Result<()> {
     }
 }
 
+/// group、other 不可寫，不受 umask (例如 Debian 預設的 002) 影響：`~/.uran/claude` 等會檢查這個權限
+#[cfg(unix)]
+fn create_dir_unshared(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().mode(0o755).create(dir)
+}
+
+#[cfg(not(unix))]
+fn create_dir_unshared(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir(dir)
+}
+
 #[cfg(not(unix))]
 fn create_dir_private(dir: &Path) -> Result<()> {
     std::fs::create_dir(dir).map_err(|e| Error::io(dir.display(), e))
@@ -393,7 +405,7 @@ fn create_dirs_nofollow_with(base: &Path, rel: &Path, before_create: &mut dyn Fn
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     before_create(&cur);
-                    match std::fs::create_dir(&cur) {
+                    match create_dir_unshared(&cur) {
                         Ok(()) => {
                             if let Some(id) = dir_id(&cur) {
                                 created.push((cur.clone(), id));

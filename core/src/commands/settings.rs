@@ -337,6 +337,7 @@ const KEYS: &[&str] = &[
     "web.watch_wakes_per_day",
     "web.chat_images",
     "web.suggest_replies",
+    "web.new_chat_agent",
     "web.text_app",
     "lobby.enabled",
     "lobby.mentions",
@@ -508,6 +509,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("web.watch_wakes_per_day", Level::Direct),
     ("web.chat_images", Level::Direct),
     ("web.suggest_replies", Level::Direct),
+    ("web.new_chat_agent", Level::Direct),
     // 固定的清單，都是文字編輯器
     ("web.text_app", Level::Direct),
     // 啟用與調高次數：Agent 可以互相 @ (放寬，稽核記 loosening)
@@ -1055,7 +1057,7 @@ fn other_command(key: &str) -> Option<&'static str> {
     Some(match key.split('.').next()? {
         "db" => "`uran db enable` or `uran db disable`",
         "network" | "network_paused" => "`uran network allow|remove|pause|resume`",
-        "package" => "`uran package allow|remove` or `uran package upstream`",
+        "package" => "`uran package allow|remove|pause|resume` or `uran package upstream`",
         "permissions" => "`uran permission set|unset`",
         "agents" => "`uran agent <name> --model|--modes|…` or the WebUI",
         "environments" => "`uran env add|set|remove`",
@@ -1284,7 +1286,7 @@ pub(super) fn set_effect(key: &str) -> &'static str {
         "web.chat_minutes" | "web.background_minutes" | "web.chat_images" | "web.suggest_replies" => {
             "saved; applies to the next turn"
         }
-        "lobby.enabled" | "lobby.mentions" | "web.text_app" => "saved; applies now",
+        "lobby.enabled" | "lobby.mentions" | "web.new_chat_agent" | "web.text_app" => "saved; applies now",
         k if k.starts_with("permissions.") => {
             "saved; applies when the agent container is recreated (the next `uran start` with no session open)"
         }
@@ -1698,6 +1700,21 @@ mod tests {
                 .idle_minutes,
             45
         );
+    }
+
+    /// 只影響畫面：不算放寬；不是名稱的拒絕
+    #[test]
+    fn the_agent_of_a_new_chat_is_a_name() {
+        let cfg = Config::default();
+        for ok in ["main", "nas/main"] {
+            let n = apply_web(&cfg, "web.new_chat_agent", Some(ok)).unwrap();
+            assert_eq!(n.web.new_chat_agent, ok);
+            assert!(!loosening(&cfg, &n) && !loosening(&n, &cfg));
+            assert_eq!(apply_web(&n, "web.new_chat_agent", None).unwrap(), cfg);
+        }
+        for bad in ["/", "/main", "nas/", "a/b/c", "../x", "Main", "a b", "nas:main"] {
+            assert!(apply_set(&cfg, "web.new_chat_agent", Some(bad)).is_err(), "{bad:?}");
+        }
     }
 
     /// web.hostname：改網域 (WebUI 啟用時) 需要 --yes；IP、大寫、尾點、埠號、萬用字元拒絕

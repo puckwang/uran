@@ -42,9 +42,10 @@ pub fn run(ctx: &mut Context, cmd: SshCmd) -> Result<()> {
                     None => ("no key".into(), String::new()),
                 };
                 println!(
-                    "{name}\t{}\t{}\t{state}\t{public}",
+                    "{name}\t{}\t{}\t{state}\t{public}{}",
                     k.environment,
-                    k.destinations.join(" ")
+                    k.destinations.join(" "),
+                    if k.paused { "\t(paused)" } else { "" }
                 );
             }
             Ok(())
@@ -103,6 +104,7 @@ pub fn run(ctx: &mut Context, cmd: SshCmd) -> Result<()> {
                     environment: env.clone(),
                     destinations: list.clone(),
                     host_keys,
+                    paused: false,
                 },
             );
             cfg.check_saving()?;
@@ -157,6 +159,7 @@ pub fn run(ctx: &mut Context, cmd: SshCmd) -> Result<()> {
                     environment: old.environment.clone(),
                     destinations,
                     host_keys,
+                    paused: old.paused,
                 },
                 line: key.map(|file| ssh::parse_private_key(&read_file(&file)?)).transpose()?,
                 name,
@@ -242,7 +245,108 @@ pub fn run(ctx: &mut Context, cmd: SshCmd) -> Result<()> {
             }
             Ok(())
         }
+        SshCmd::Pause { names } => pause(ctx, &names, true, true),
+        SshCmd::Resume { names, yes } => pause(ctx, &names, false, yes),
     }
+}
+
+/// 暫停或恢復 (CLI 與 WebUI 共用)；回傳受影響的 Environment。沒有這把 key、已是那個狀態的拒絕，有一把被拒絕就整批不改
+pub fn set_paused(
+    cfg: &mut crate::config::Config,
+    names: &[String],
+    paused: bool,
+) -> std::result::Result<Vec<String>, String> {
+    let mut next = cfg.clone();
+    let mut envs = std::collections::BTreeSet::new();
+    for name in names {
+        let k = next.ssh.get_mut(name).ok_or_else(|| format!("no SSH key {name}"))?;
+        if k.paused == paused {
+            return Err(format!("{name} is {} paused", if paused { "already" } else { "not" }));
+        }
+        k.paused = paused;
+        envs.insert(k.environment.clone());
+    }
+    *cfg = next;
+    Ok(envs.into_iter().collect())
+}
+
+pub fn pause_event(names: &[String], paused: bool) -> serde_json::Value {
+    policy::pause_event("ssh", names.iter().cloned().map(Into::into).collect(), paused)
+}
+
+/// 存檔前，每個受影響的 Environment 的 [`stamp`] 與收回 key 的結果
+pub struct Pausing {
+    envs: Vec<(String, String, Result<()>)>,
+    paused: bool,
+}
+
+impl Pausing {
+    /// 暫停時先收回 key，再存檔、切斷連線：反過來的話切斷後還能重新登入 (同移除)
+    pub fn begin(ctx: &Context, envs: Vec<String>, paused: bool) -> Self {
+        let one = |env: String| {
+            let before = stamp(ctx, &env);
+            let revoked = if paused { revoke(ctx, &env) } else { Ok(()) };
+            (env, before, revoked)
+        };
+        Pausing {
+            envs: envs.into_iter().map(one).collect(),
+            paused,
+        }
+    }
+
+    /// 存檔並重建 egress 之後：載入應有的 key。每個 Environment 都做完才回報錯誤；`ctx` 為新的設定
+    pub fn finish(self, ctx: &Context) -> Result<()> {
+        let mut out = Ok(());
+        for (env, before, revoked) in self.envs {
+            let done = if self.paused {
+                removed(ctx, &env, &before, revoked)
+            } else {
+                added(ctx, &env, &before)
+            };
+            out = out.and(done.map_err(|e| Error::new(format!("{env}: {}", e.0))));
+        }
+        out
+    }
+}
+
+/// `uran ssh pause|resume`
+fn pause(ctx: &mut Context, names: &[String], paused: bool, yes: bool) -> Result<()> {
+    let mut cfg = ctx.cfg.clone();
+    let envs = set_paused(&mut cfg, names, paused).map_err(Error::new)?;
+    cfg.check_saving()?;
+    if paused {
+        println!("egress restarts to cut open connections; other agents' connections drop once");
+    } else {
+        for name in names {
+            let k = &cfg.ssh[name];
+            println!(
+                "agents in {} can log in with {name} to: {}",
+                k.environment,
+                k.destinations.join(", ")
+            );
+        }
+        if !yes {
+            return Err(Error::new("add --yes to confirm"));
+        }
+    }
+    let going = Pausing::begin(ctx, envs, paused);
+    let saved = policy::save_and_apply(ctx, cfg, Service::Egress, pause_event(names, paused));
+    // 沒存成時 `ctx.cfg` 不變：載回原本的 key
+    let settled = if ctx.engine().is_ok() {
+        going.finish(ctx)
+    } else {
+        Ok(())
+    };
+    saved?;
+    if let Err(e) = settled {
+        let what = if paused {
+            "the key may stay usable until the core daemon removes it (within 30 s, while uran runs)"
+        } else {
+            "the core daemon tries again within 30 s"
+        };
+        eprintln!("[uran] {}; {what}", e.0);
+    }
+    Ok(())
 }
 
 fn warn_gitlab(cfg: &crate::config::Config, dests: &[ssh::Destination]) {
@@ -811,6 +915,98 @@ mod tests {
             ssh::tests::private_key(2)
         );
         assert!(!secrets::is_set(&ctx.home, "ssh-next").unwrap());
+    }
+
+    /// 暫停：先收回 key 再切斷連線，其他的 key 載回去，簽章容器留著；恢復時直接載入。私鑰與設定都留著
+    #[test]
+    fn paused_keys_are_unloaded_and_not_allowed() {
+        // macOS 沒有 sha256sum
+        let script = "echo \"$*\" >> $DIR/log\nsum=sha256sum; command -v $sum > /dev/null || sum='shasum -a 256'\ncase \"$*\" in\n\
+            ps*) echo uran-ssh-default ;;\n\
+            *sha256sum*) shift 3; for p; do h=$(echo $p | sed 's#/etc/squid/env/#egress/#;s#/etc/squid/##'); \
+              echo \"$($sum < $DIR/u/build/config/$h | cut -d' ' -f1)  $p\"; done ;;\n\
+            restart*) : > $DIR/loaded ;;\n\
+            *'ssh-add -l') cat $DIR/loaded ;;\n\
+            *'ssh-add -q'*) cat > /dev/null; echo \"256 $(cat $DIR/next) x (ED25519)\" >> $DIR/loaded ;;\nesac";
+        let (t, mut ctx) = super::super::services::tests::fake_docker("echo egress", script);
+        let fp = |seed: u8| ssh::fingerprint(&ssh::tests::private_key(seed)).unwrap();
+        let file = |n: &str| t.path().join(n);
+        for (name, to, seed) in [("prod", "deploy@x.example", 1), ("stage", "deploy@y.example", 2)] {
+            ctx.cfg.ssh.insert(name.into(), ssh::tests::key("default", to));
+            secrets::set(&ctx.home, &secret(name), &ssh::tests::private_key(seed)).unwrap();
+        }
+        ctx.cfg.save(&ctx.home).unwrap();
+        let text = |a: u8, b: u8| format!("256 {} x (ED25519)\n256 {} x (ED25519)\n", fp(a), fp(b));
+        std::fs::write(file("loaded"), text(1, 2)).unwrap();
+        std::fs::write(file("next"), fp(2)).unwrap();
+        let before = ctx.cfg.clone();
+        let run_cmd = |ctx: &mut Context, names: &[&str], pause: bool, yes: bool| {
+            let names = names.iter().map(|n| n.to_string()).collect();
+            run(
+                ctx,
+                if pause {
+                    SshCmd::Pause { names }
+                } else {
+                    SshCmd::Resume { names, yes }
+                },
+            )
+        };
+        for bad in [
+            &["prod", "nope"][..],
+            &["prod", "Prod"],
+            &["prod", "prod"],
+            &["prod", "../github"],
+        ] {
+            assert!(run_cmd(&mut ctx, bad, true, true).is_err(), "{bad:?}");
+        }
+        assert!(run_cmd(&mut ctx, &["prod"], false, true).is_err(), "not paused");
+        assert_eq!(crate::config::Config::load(&ctx.home).unwrap(), before);
+
+        std::fs::write(file("log"), "").unwrap();
+        run_cmd(&mut ctx, &["prod"], true, true).unwrap();
+        let l = std::fs::read_to_string(file("log")).unwrap();
+        let at = |s: &str| l.find(s).unwrap_or_else(|| panic!("{s}: {l}"));
+        assert!(
+            at("restart -t 1 uran-ssh-default") < at("--force-recreate egress"),
+            "{l}"
+        );
+        assert!(at("--force-recreate egress") < at("-h deploy@y.example"), "{l}");
+        assert!(!l.contains("-h deploy@x.example"), "{l}");
+        assert_eq!(loaded(&ctx, "default"), [fp(2)]);
+        let saved = crate::config::Config::load(&ctx.home).unwrap();
+        assert!(saved.ssh["prod"].paused && !saved.ssh["stage"].paused);
+        assert_eq!(ssh::grants(&saved, "default"), ["y.example:22"]);
+        assert!(!ssh::render_known_hosts(&saved, "default").contains("x.example"));
+        assert!(!crate::assets::render_egress_ports(&saved).contains("x.example"));
+        assert!(policy::ssh_grants(&saved, "x.example:22").is_empty());
+        assert!(secrets::is_set(&ctx.home, "ssh-prod").unwrap());
+        // 核對時不載回來
+        reconcile(&ctx, &mut Reconciled::default());
+        assert_eq!(loaded(&ctx, "default"), [fp(2)]);
+        // 改名、改登入對象不會恢復
+        let mut moved = saved.ssh["prod"].clone();
+        moved.destinations = vec!["root@x.example:22".into()];
+        change("prod", "web", &moved, None)
+            .apply(&mut ctx, true, quiet)
+            .unwrap();
+        assert!(ctx.cfg.ssh["web"].paused);
+        assert_eq!(loaded(&ctx, "default"), [fp(2)]);
+
+        // 全部暫停：簽章容器留著，恢復時不必 `uran start`
+        run_cmd(&mut ctx, &["stage"], true, true).unwrap();
+        assert!(ssh::enabled(&ctx.cfg, "default") && loaded(&ctx, "default").is_empty());
+        assert!(
+            !std::fs::read_to_string(file("log"))
+                .unwrap()
+                .contains("rm -f uran-ssh-default")
+        );
+        let e = run_cmd(&mut ctx, &["web"], false, false).unwrap_err();
+        assert!(e.0.contains("--yes"), "{}", e.0);
+        assert!(ctx.cfg.ssh["web"].paused);
+        std::fs::write(file("next"), fp(1)).unwrap();
+        run_cmd(&mut ctx, &["web"], false, true).unwrap();
+        assert_eq!(loaded(&ctx, "default"), [fp(1)]);
+        assert_eq!(ssh::grants(&ctx.cfg, "default"), ["x.example:22"]);
     }
 
     /// 存不了時私鑰換回原本的，不留下新名稱的

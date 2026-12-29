@@ -1,4 +1,4 @@
-//! 另一台主機的 uran 送來的寫入 (`docs/hosts.md`「斷線」)：同一個編號只執行一次。`host_requests` 表，是 [`Store`] 的子模組。
+//! 另一台主機的 uran 送來的寫入 (`docs/hosts.md`「斷線」) 與 WebUI 送出的訊息：同一個編號只執行一次。`host_requests` 表，是 [`Store`] 的子模組。
 
 use rusqlite::{OptionalExtension, params};
 
@@ -49,6 +49,23 @@ impl Store {
     pub fn host_request_finish(&self, id: &str, reply: &str) -> Result<()> {
         self.conn
             .execute("UPDATE host_requests SET reply = ?2 WHERE id = ?1", params![id, reply])
+            .map(|_| ())
+            .map_err(|e| self.db(e))
+    }
+
+    /// 執行完的結果；還沒有時為 `None`
+    pub fn host_request_reply(&self, id: &str) -> Result<Option<String>> {
+        self.conn
+            .query_row("SELECT reply FROM host_requests WHERE id = ?1", [id], |r| r.get(0))
+            .optional()
+            .map(Option::flatten)
+            .map_err(|e| self.db(e))
+    }
+
+    /// 什麼都沒做的請求：之後可以用同一個編號再執行
+    pub fn host_request_forget(&self, id: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM host_requests WHERE id = ?1", [id])
             .map(|_| ())
             .map_err(|e| self.db(e))
     }

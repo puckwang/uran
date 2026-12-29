@@ -12,6 +12,8 @@ uran network allow db.example.com:5432 --yes   # 指定 port 的 TCP 連線
 uran network pause github.com              # 暫停：留在清單上，但不允許連線
 uran network resume github.com             # 恢復 (含子網域的需 --yes)
 uran package allow npm @types/* --yes      # 含 * 需 --yes
+uran package pause npm react vue           # 一次多個，全部成功才存檔
+uran package resume npm react vue          # 含 * 的需 --yes
 uran package allow npm JSONStream          # npm 名稱區分大小寫
 ```
 
@@ -28,13 +30,16 @@ uran package allow npm JSONStream          # npm 名稱區分大小寫
     - WebUI 用同一套規則
 - **套用**：網域：執行中的 egress 重新載入，不中斷其他連線 (移除、暫停 `host:port` 時[例外](#hostport))；套件：重建執行中的 portia
     - 確認不到新白名單生效就改為重建 egress，重建也失敗時回報錯誤 (白名單已存檔)，見 [architecture.md](../architecture.md#白名單的套用)
-- **暫停**：`pause` 的網域留在 `uran network list` (標 `(paused)`)，但不寫進 egress 的白名單，套用方式同 `allow`
+- **暫停**：`pause` 的網域與套件留在清單 (`list` 標 `(paused)`)，但不寫進 egress、portia 的白名單，套用方式同 `allow`
+    - 一次可以給多個：先逐一檢查，有一個不行就都不改；只套用一次，稽核也只寫一筆，多個時以 `items` 列出
     - 只比對清單上的原樣 (小寫、含子網域時以 `.` 開頭)：`github.com` 與 `.github.com` 是不同的兩筆
-    - 只影響全域白名單：Environment 自己的 `domains` (`append`、`ignore`) 有同一個網域時仍允許
+    - 只影響全域白名單：Environment 自己的清單 (`append`、`ignore`) 有同一項時仍允許
+    - 套件只擋下載，已經裝好的不受影響；名稱的比對同下方的「套件名稱」
     - `api.anthropic.com`、`platform.claude.com` 不能暫停，也不能 `remove`
     - 不在清單上、已是那個狀態的拒絕；`remove` 時暫停狀態一併清除
-    - 仍被生效中的其他項目涵蓋時拒絕 (例：有 `.github.com` 時暫停 `github.com`，有 `10.0.0.5` 時暫停 `10.0.0.5:80`)，要先暫停涵蓋的那筆
-    - 暫停中的網域 `allow` 時拒絕，用 `resume` 恢復
+    - 仍被生效中的其他項目涵蓋時拒絕 (例：有 `.github.com` 時暫停 `github.com`，有 `10.0.0.5` 時暫停 `10.0.0.5:80`；有 `@types/*` 時暫停 `@types/node`)，要先暫停涵蓋的那筆，或一起暫停
+    - 套件：`allow`、`resume` 會連帶允許暫停中的項目時拒絕 (例：暫停 `Dapper` 後允許 `dapper`，暫停 `@types/node` 後允許 `@types/*`)，暫停的範圍內也不能另外允許一個；先恢復或移除那筆
+    - 暫停中的 `allow` 時拒絕，用 `resume` 恢復；Agent 也不能以 `request_package`、`add_package` 要求它
     - 稽核 `settings_changed` 的 `op` 為 `pause`、`resume`；`resume` 記 `loosening`
 - **移除**：仍被生效中的其他項目放行 (含只有一部分 port) 時照樣移除，並列出是哪一筆仍允許它
 - **舊項目**：白名單有現在的規則不允許的項目時，`uran start` 逐項警告並提示 `uran network remove <網域>`

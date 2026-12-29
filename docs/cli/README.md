@@ -108,8 +108,8 @@
     - [說明](agents.md#uran-forward)
 - `uran env list|add|remove|rename|set|assign`、`claude <名稱> show|edit|stop|review`、`components <名稱> list|add|remove|update`：Environment：agent 容器、網域與套件白名單、生命週期、Claude 設定、環境元件
     - [說明](agents.md#uran-env)
-- `uran env secret list <環境>|set <環境> <名稱> [--about 說明]|unset <環境> <名稱>`：以環境變數給 agent 的 secret
-- `uran env secret-file list <環境>|set <環境> <檔名> [來源檔] [--about 說明] [--mask KEY]… [--plain KEY]…|unset <環境> <檔名>`：給 agent 的機密檔案
+- `uran env secret list <環境>|set <環境> <名稱> [--about 說明]|pause|resume <環境> <名稱>…|unset <環境> <名稱>`：以環境變數給 agent 的 secret
+- `uran env secret-file list <環境>|set <環境> <檔名> [來源檔] [--about 說明] [--mask KEY]… [--plain KEY]…|pause|resume <環境> <檔名>…|unset <環境> <檔名>`：給 agent 的機密檔案
     - [說明](agents.md#uran-env-secret)
 - `uran env mcp list <環境>|add <環境> <名稱> <網址> [--secret 名稱] --yes|remove <環境> <名稱>|login <環境> <名稱>`：[MCP Server](../mcp-servers.md)
     - [說明](agents.md#uran-env-mcp)
@@ -138,15 +138,15 @@
     - `--section requests --json`：每次 API 請求的金額與 4 種 token (原始值，供分析)
 - `uran logs [-f] [服務]`：服務 log
     - [說明](#uran-logs)
-- `uran network list|allow <網域>|remove <網域>|pause <網域>|resume <網域>`：網站白名單
+- `uran network list|allow <網域>|remove <網域>|pause|resume <網域>…`：網站白名單
     - [說明](policy.md#uran-networkuran-package)
     - `<網域>` 可為 `<主機>:<port>`：[說明](policy.md#hostport)
 - `uran host list|add <名稱> <帳號@主機[:port]> [--fingerprint <指紋>]|remove <名稱>`：加入[遠端的 uran](../hosts.md)
     - `allow <公鑰> [--name <名稱>] [--follow]|allow --stop`：在遠端執行，讓其他電腦的 uran 連到這台；`--follow` 讓這台的設定[跟著](../hosts.md#設定跟著)那台，不帶時停止跟著
     - `direct <名稱> --agent <Agent>|--all|--stop`：讓那台的主對話與流程使用這台的 Agent，預設不行
-- `uran ssh list|add <名稱> --to <帳號@主機[:port]> --key <檔> --known-hosts <檔> [--env 名稱] --yes|set <名稱> [--name 新名稱] [--to …] [--known-hosts <檔>] [--key <檔>] [--yes]|remove <名稱>`：讓 agent 以 SSH 登入指定的主機；`list` 也列出公鑰
+- `uran ssh list|add <名稱> --to <帳號@主機[:port]> --key <檔> --known-hosts <檔> [--env 名稱] --yes|set <名稱> [--name 新名稱] [--to …] [--known-hosts <檔>] [--key <檔>] [--yes]|pause <名稱>…|resume <名稱>… --yes|remove <名稱>`：讓 agent 以 SSH 登入指定的主機；`list` 也列出公鑰
     - [說明](ssh.md)
-- `uran package list|allow <npm|nuget|pypi> <名稱>|remove …`：套件白名單
+- `uran package list|allow <npm|nuget|pypi> <名稱>|remove …|pause|resume <npm|nuget|pypi> <名稱>…`：套件白名單
 - `uran package learn start|stop|review`：學習模式：暫時允許所有套件，結束後確認加入白名單
     - [說明](policy.md#學習模式)
 - `uran package upstream list|add <npm|nuget> <名稱> <網址> …|remove <npm|nuget> <名稱>|public-redirect <npm|nuget> <名稱> <deny|next>|order <npm|nuget> <名稱>…`：私有套件 registry 與查詢順序

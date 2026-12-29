@@ -37,8 +37,8 @@ use uran_web_proto::usage::{UsageArgs, UsageSessionArgs, UsageSessionView, Usage
 use uran_web_proto::wire::{
     AUDIT_PAGE_SIZES, AddTask, AgentView, ApprovalView, AuditEntry, AuditPage, AuditQuery, AuditSource, ById, Created,
     Decide, Empty, HostView, Id, LearnReview, ListArgs, MAX_HOSTS, NetworkAllow, NetworkEntry, NetworkPause,
-    NetworkRemove, NetworkRemoved, Op, Package, PackageEntry, PackageInfo, PackagesRemove, Query, SecretView,
-    StatusView, TaskListArgs, TaskView, VersionView,
+    NetworkPaused, NetworkRemove, NetworkRemoved, Op, Package, PackageEntry, PackageInfo, PackagesPause,
+    PackagesRemove, Query, SecretView, StatusView, TaskListArgs, TaskView, VersionView,
 };
 use uran_web_proto::{Ecosystem, Invalid, Password, TaskBody, TaskTitle, Username, domain, json as pjson, text};
 
@@ -944,10 +944,9 @@ async fn authed_api(
             }
         }
         Route::NetworkPause => {
-            let raw: RawNetworkPause = try_parse!(structure(body));
-            // 清單上的原樣 (同移除)；是否在清單上由 core 確認
-            let args: NetworkPause = try_parse!(typed(json!({"domain": raw.domain, "paused": raw.paused}), "domain"));
-            let r = core.call::<NetworkRemoved>(user, Op::NetworkPause(args)).await;
+            // 批次：清單上的原樣 (同移除)，數量與重複由 proto 檢查；是否在清單上由 core 確認
+            let args: NetworkPause = try_parse!(structure(body));
+            let r = core.call::<NetworkPaused>(user, Op::NetworkPause(args)).await;
             app.invalidate_overview(host);
             match r {
                 Ok(v) => json_response(StatusCode::OK, &v),
@@ -972,6 +971,10 @@ async fn authed_api(
             let _: RawPackages = try_parse!(structure(body));
             let args: PackagesRemove = try_parse!(structure(body));
             write_op!(Op::PackagesRemove(args))
+        }
+        Route::PackagesPause => {
+            let args: PackagesPause = try_parse!(structure(body));
+            write_op!(Op::PackagesPause(args))
         }
         Route::Secrets => list!(SecretView, Op::SecretsStatus(Empty {})),
         Route::SecretsSet => {
@@ -1171,11 +1174,20 @@ async fn authed_api(
             }
         }
         Route::SshRemove => write_op!(Op::SshRemove(try_parse!(structure(body)))),
+        Route::SshPause => {
+            let args: ssh::SshPause = try_parse!(structure(body));
+            match core.call::<ssh::SshPaused>(user, Op::SshPause(args)).await {
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
         // 值只在這個請求的記憶體中：不記錄、不回傳
         Route::EnvSecretsSet => write_op!(Op::EnvSecretsSet(try_parse!(env_secret_set(body)))),
         Route::EnvSecretsUnset => write_op!(Op::EnvSecretsUnset(try_parse!(structure(body)))),
+        Route::EnvSecretsPause => write_op!(Op::EnvSecretsPause(try_parse!(structure(body)))),
         Route::EnvSecretFileSet => write_op!(Op::EnvSecretFilesSet(try_parse!(env_secret_file_set(body)))),
         Route::EnvSecretFileUnset => write_op!(Op::EnvSecretFilesUnset(try_parse!(structure(body)))),
+        Route::EnvSecretFilesPause => write_op!(Op::EnvSecretFilesPause(try_parse!(structure(body)))),
         Route::EnvSecretFileInspect => {
             view!(FileKeys, Op::EnvSecretFilesInspect(try_parse!(structure(body))))
         }
@@ -1830,13 +1842,6 @@ struct RawNetworkAllow {
 #[serde(deny_unknown_fields)]
 struct RawNetworkRemove {
     domain: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawNetworkPause {
-    domain: String,
-    paused: bool,
 }
 
 #[derive(Deserialize)]

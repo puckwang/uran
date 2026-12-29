@@ -81,6 +81,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
     - 名稱：`[A-Z][A-Z0-9_]{0,63}`，不可為系統、uran 或容器引擎使用的名稱，見 [`uran env secret`](../cli/agents.md#uran-env-secret)
     - 值：8 到 4095 個可見的 ASCII 字元，一行，不含空白；或 `null`
     - 說明：0 到 200 個字元，一行，頭尾沒有空白，無看不見的字元
+- **暫停、恢復**：`paused` 必填；名稱依各自的規則，不重複，1 個到清單的上限 (網域、套件 500，secret、SSH 登入 32，機密檔案 16)
 - **機密檔案**
     - 檔名：`[A-Za-z0-9][A-Za-z0-9._-]{0,63}`
     - 內容：標準的 base64，解碼後 1 byte 到 64 KiB；或 `null`

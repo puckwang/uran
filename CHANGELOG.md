@@ -7,16 +7,39 @@
 
 ## [Unreleased]
 
+### 升級注意
+- `uran forward` 與 WebUI 的 http 轉送只接受 `127.0.0.1`、`localhost`、`[::1]`，以其他名稱 (例如 `tenant.localhost`) 開啟會回 403。dev server 要用名稱區分時，改用 `--https <名稱>`
+
 ### Added
 - 每段對話看得到自己的用量：「⋯ → 對話用量」顯示 token、金額、時間軸、診斷、依 tool 與 subagent，Thread 與遠端控制的對話也有。見 [docs/web/chats.md](docs/web/chats.md#對話用量)
 - 時間圖表都能看每一格的時間與數值：滑鼠移過、手機點一下或左右滑、鍵盤左右鍵。用量分析、對話用量與總覽的時間軸改標在整點、整日，刻度更多
 - 左側對話清單可以依 Agent 分群：在漏斗選單勾選「依 Agent 分群」。每群可收合，收合時仍標出等你的與執行中的；Thread 留在開它的主對話底下。見 [docs/web/screens.md](docs/web/screens.md#版面)
+- 新增對話時先選哪個 Agent 可以設定，也可以選其他主機的：「設定 → WebUI」或 `web.new_chat_agent`
+- 「設定 → 資料庫」也有資料庫的開關，和「功能」的是同一個
+- 套件、SSH 登入、Agent 的 Secret 與機密檔案也可以暫停、恢復，和網路白名單一樣可以勾選後一起處理，只套用一次；恢復前列出全部讓你確認。終端機為各指令的 `pause`、`resume`，見 [docs/cli/policy.md](docs/cli/policy.md)、[docs/cli/ssh.md](docs/cli/ssh.md)、[docs/cli/agents.md](docs/cli/agents.md)
 - 對話中的檔案路徑顯示成標籤，滑過看完整路徑並複製，點了就開。見 [docs/web/chats.md](docs/web/chats.md#檔案)
     - 文字、程式碼與 Markdown 在對話右側檢視，程式碼上色並標出提到的行；圖片與 PDF 用 Mac 的「預覽程式」開
     - 文字檔可以用 Zed、VS Code、Cursor 或 Sublime Text 開，在「設定 → WebUI」選
     - 其他主機的檔案可以看，也可以在電腦上開唯讀副本
     - `/secrets`、憑證與 `.env` 等不開，檢視的內容中 uran 保存的秘密換成 `[secret]`
 - 你貼上的 workspace 路徑自動換成 Agent 看得到的；在其他主機的對話貼上 Mac 的路徑時提醒，並可改成附加檔案
+
+### Changed
+- 送出的訊息立刻顯示在對話裡，旁邊標示送出中，可以接著打下一則。沒送出的留在對話裡，可重試或取回，重試不會重複送出。見 [docs/web/chats.md](docs/web/chats.md#送出)
+- 由通知開始的回合，Agent 只回表情時標在通知上，不另外顯示一則回覆
+- 對話頁：「回到最新」移到內容欄中間，調整清單的縮排與間距
+- 手動安裝只需要 `curl`，不再需要 `gh`。見 [docs/installation.md](docs/installation.md#手動下載)
+- `uran host add` 與 `uran host allow --follow` 提示 `settings.json` 的 `env` 會原樣送到遠端
+- 對話底部「執行中」的轉圈換成天王星與繞行衛星的動畫，減少動態時不動
+
+### Fixed
+- C# LSP 不再每次查詢都逾時：只載入所開檔案的 solution，不再掃描整個工作目錄；一個 Agent 有多個 repo 時開到哪個載入哪個。載入完成才回答，不會漏掉其他專案的引用。見 [docs/code-analysis.md](docs/code-analysis.md#哪些-session-有-lsp)
+- umask 為 `002` 時 (例如 Debian 的一般帳號)，uran 建立的資料夾權限太寬，之後的指令拒絕執行
+- 連遠端的 uran 顯示 `ops: command not found` 時，說明原因與處理方式
+- 在本機誤執行 `uran host allow <自己的 key>` 會讓本機設定不能修改：現在會拒絕，並說明到哪台執行
+
+### Security
+- 轉送的頁面自己轉到 `uran.localhost` 時會收到 WebUI 的 session cookie (單獨無法使用)，其他網站也能以 DNS rebinding 連到 dev server：現在由主機擋下
 
 ## [0.10.0] - 2026-12-29
 

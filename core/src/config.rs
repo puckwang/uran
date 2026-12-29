@@ -112,6 +112,13 @@ pub struct Packages {
     pub nuget: Vec<String>,
     #[serde(default)]
     pub pypi: Vec<String>,
+    /// 暫停的套件：仍在上面的清單上，但不寫進 Portia 的白名單 (`uran package pause`)。只比對清單上的原樣
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub npm_paused: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nuget_paused: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pypi_paused: Vec<String>,
     /// 上游 registry 與順序 (npm、NuGet)；空的時候只用公有 registry
     #[serde(default, skip_serializing_if = "crate::registry::Upstreams::is_empty")]
     pub upstreams: crate::registry::Upstreams,
@@ -352,6 +359,9 @@ pub struct WebConfig {
     pub chat_images: bool,
     /// 請 Agent 在回覆最後附上幾個建議的回答
     pub suggest_replies: bool,
+    /// WebUI 新增對話時先選的 Agent：`<agent>`，其他主機的為 `<主機>/<agent>`；空字串為清單的第一個。
+    /// 只影響畫面，不檢查是否存在 (Agent 刪除、主機移除後回到第一個)
+    pub new_chat_agent: String,
     /// 用哪個 App 開文字檔 ([`uran_web_proto::settings::TEXT_APPS`])
     pub text_app: String,
 }
@@ -388,6 +398,7 @@ impl Default for WebConfig {
             watch_wakes_per_day: DEFAULT_WATCH_WAKES,
             chat_images: true,
             suggest_replies: true,
+            new_chat_agent: String::new(),
             text_app: "default".into(),
         }
     }
@@ -455,6 +466,12 @@ impl WebConfig {
         uran_web_proto::WebHost::parse(&self.hostname)
             .map_err(|e| Error::new(format!("web.hostname: {}", e.reason)))?;
         uran_web_proto::Username::parse(&self.user).map_err(|e| Error::new(format!("web.user: {}", e.reason)))?;
+        let agent = self.new_chat_agent.as_str();
+        if !agent.is_empty() && !agent.splitn(2, '/').all(crate::agents::valid_name) {
+            return Err(Error::new(format!(
+                "web.new_chat_agent: expected an agent name, or <host>/<agent> for an agent of another host: {agent:?}"
+            )));
+        }
         if !uran_web_proto::settings::TEXT_APPS.contains(&self.text_app.as_str()) {
             return Err(Error::new(format!(
                 "web.text_app must be one of: {}",

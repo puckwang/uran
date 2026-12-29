@@ -17,7 +17,7 @@
 ├── claude/                  全域的 Claude 設定 (agent 唯讀)
 ├── handoff/                 Agent 之間交接的檔案 (`<id>/`，只有 core 寫入，agent 唯讀，7 天後刪除)
 ├── uploads/                 使用者在對話附加的檔案 (`<Environment 的編號>/<id>/`，只有 core 寫入，那個 Environment 的 agent 唯讀)
-├── secret-files/            給 agent 的機密檔案 (`<Environment 的編號>/<檔名>`，0600，那個 Environment 的 agent 唯讀)
+├── secret-files/            給 agent 的機密檔案 (`<Environment 的編號>/<檔名>`，0600，那個 Environment 的 agent 唯讀)；暫停的在 `<編號>.paused/`，不掛載
 ├── mirrors/                 GitLab 專案的 bare mirror (oberon 可寫、agent 唯讀)
 ├── mirrors-github/          GitHub repo 的 bare mirror (oberon-github 可寫、agent 唯讀)
 └── build/                   由 binary 寫出的 compose、設定與衛星原始碼
@@ -71,6 +71,7 @@
 - `network` (預設 內建清單)：egress 允許的網域，以 [`uran network`](cli/policy.md) 修改
 - `network_paused` (預設 空)：`network` 中暫停的項目 (原樣比對)，以 `uran network pause|resume` 修改；不寫進 egress 的白名單
 - `package.npm`、`package.nuget`、`package.pypi`：套件白名單，以 [`uran package`](cli/policy.md) 修改
+- `package.npm_paused`、`package.nuget_paused`、`package.pypi_paused` (預設 空)：上面三項中暫停的項目 (原樣比對)，以 `uran package pause|resume` 修改；不寫進 portia 的白名單
 
 ## 功能
 
@@ -412,7 +413,7 @@ flowchart LR
 以 `uran env` 或 WebUI 的 Environment 設定修改 ([CLI](cli/agents.md#uran-env))。`default` 沒有設定時用預設值。最多 32 個。
 
 - `domains_mode` (預設 `inherit`)：網域白名單
-    - `inherit`：用全域的 `uran network` (暫停的網域除外)
+    - `inherit`：用全域的 `uran network` (暫停的除外)
     - `append`：全域加上 `domains`
     - `ignore`：只用 `domains`
 - `domains` (預設 空)：規則同 `uran network allow` (含 `host:port` 與 IP)，最多 500
@@ -439,7 +440,9 @@ flowchart LR
     - agent 以 `request_forward` 經核准加入
 - `secrets` (預設 空)：給 agent 的 secret，`<環境變數名稱> = "<說明>"`，最多 32 個
     - 以 [`uran env secret`](cli/agents.md#uran-env-secret) 或 WebUI 的環境頁修改；值不在 `settings.toml`，存在 `~/.uran/secrets/env-<Environment>.<名稱>`
+- `secrets_paused` (預設 空)：`secrets` 中暫停的名稱，以 `uran env secret pause|resume` 修改。不在 `secrets`、或有 `mcp` 用它登入的拒絕
 - `secret_files` (預設 空)：給 agent 的機密檔案，`<檔名> = { about = "<說明>", mask = ["<key>"], plain = ["<key>"] }`，最多 16 個
+    - `paused = true`：暫停，以 `uran env secret-file pause|resume` 修改；檔案移到沒有掛載的 `secret-files/<編號>.paused/`。直接改這個檔案時，`uran start` 後才移走，在那之前不開始回合
     - `mask`：另外要遮蔽的 key；`plain`：不要遮蔽的 key。沒列的依[預設](security.md#秘密的比對)
     - 以 [`uran env secret-file`](cli/agents.md#uran-env-secret-file) 或 WebUI 的環境頁修改；內容不在 `settings.toml`
 - `mcp` (預設 空)：agent 可接的 [MCP Server](mcp-servers.md)，`<名稱> = { url = "https://…", secret = "<secret 的名稱>" }`，最多 16 個
@@ -490,6 +493,7 @@ flowchart LR
 - `environment`：可使用的 Environment
 - `destinations`：`帳號@主機:port`，1 到 16 個
 - `host_keys`：`主機 類型 base64`，每台主機至少一個
+- `paused` (預設 `false`)：暫停，以 `uran ssh pause|resume` 修改；不放行目的地，也不載入 key
 - 不合格的項目在存檔時拒絕；手動改出的不放行、不載入
 
 ## 權限模式
@@ -563,6 +567,9 @@ flowchart LR
 - `web.chat_images` (預設 `true`)：保存 Agent 讀到的圖片，在[對話](web/chats.md#圖片)中顯示；圖片不能遮蔽秘密，不想存在主機時關閉。已保存的留到對話刪除
 - `web.text_app` (預設 `"default"`)：[文字檔用哪個 App 開](web/chats.md#用電腦上的-app-開啟)，`default` (系統預設的文字編輯器)、`zed`、`vscode`、`cursor`、`sublime`，限 macOS。App 要裝在「應用程式」資料夾
 - `web.suggest_replies` (預設 `true`)：請 Agent 在回覆最後附上[建議的回答](web/chats.md#建議的回答)，每個回合多用一點 token
+- `web.new_chat_agent` (預設空字串)：WebUI 新增對話時 Agent 選單先選哪個。空字串為清單的第一個，其他主機的寫成 `<主機>/<agent>`，例如 `vm/main`
+    - Agent 不存在或那台連不上時，選這台的第一個。從某個 Agent 新增時仍用那個 Agent
+    - 只影響這台的 WebUI，儲存後立即生效
 
 <!-- -->
 

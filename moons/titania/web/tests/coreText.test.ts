@@ -9,6 +9,8 @@ import daemonRs from "../../../../core/src/commands/daemon.rs?raw";
 import chatsRs from "../../../../core/src/chats.rs?raw";
 import githubRs from "../../../../core/src/github.rs?raw";
 import configRs from "../../../../core/src/config.rs?raw";
+import envMcpRs from "../../../../core/src/commands/env_mcp.rs?raw";
+import webSshRs from "../../../../core/src/commands/web_ssh.rs?raw";
 import policyRs from "../../../../core/src/commands/policy.rs?raw";
 import oberonRs from "../../../../core/src/commands/oberon.rs?raw";
 import webRs from "../../../../core/src/commands/web.rs?raw";
@@ -223,8 +225,13 @@ describe("core 的代碼與訊息 → 中文", () => {
       [policyRs, '"{domain} is required by Claude Code and cannot be removed"', "api.anthropic.com is required by Claude Code and cannot be removed", "api.anthropic.com 是 Claude Code 必要的網域，不能移除"],
       [policyRs, '"{domain} is required by Claude Code and cannot be paused"', "api.anthropic.com is required by Claude Code and cannot be paused", "api.anthropic.com 是 Claude Code 必要的網域，不能暫停"],
       [policyRs, '"{domain} is still allowed by {wide}; pause {wide} first"', "a.x.com is still allowed by .x.com; pause .x.com first", "a.x.com 仍被 .x.com 允許：先暫停 .x.com"],
-      [policyRs, '"{domain} is already paused"', "x.com is already paused", "x.com 已經是暫停"],
-      [policyRs, '"{domain} is not paused"', "x.com is not paused", "x.com 沒有暫停"],
+      [policyRs, 'Err("is already paused")', "x.com is already paused", "x.com 已經是暫停"],
+      [policyRs, 'Err("is not paused")', "npm @types/node is not paused", "npm @types/node 沒有暫停"],
+      [policyRs, '"{0} {name} is paused; resume it to allow it again (`uran package resume {0} {name}`)"', "npm vue is paused; resume it to allow it again (`uran package resume npm vue`)", "npm vue 已暫停：在清單按「恢復」"],
+      [policyRs, '"{} {name} is still allowed by {wide}; pause {wide} first"', "npm @types/node is still allowed by @types/*; pause @types/* first", "npm @types/node 仍被 @types/* 允許：先暫停 @types/*"],
+      [policyRs, '"{} {name} is not in the allowlist"', "npm vue is not in the allowlist", "npm vue 已不在白名單"],
+      [envMcpRs, '"the secret {s} of {env} is paused; resume it first"', "the secret A_TOKEN of web is paused; resume it first", "A_TOKEN 已暫停：先在「Agent 的 Secret」恢復"],
+      [webSshRs, '"paused, but the key may stay usable for up to 30 seconds"', "paused, but the key may stay usable for up to 30 seconds", "已暫停，但這把 key 最多 30 秒內可能還能使用"],
       [webChatsRs, '"task {} is not waiting in the queue"', "task 5 is not waiting in the queue", "任務 #5 已不在佇列 (可能已由 Agent 接手、完成或取消)"],
       [webChatsRs, '"task {} is assigned to {other}"', "task 5 is assigned to dev", "任務 #5 已指派給 dev"],
       [webChatsRs, '"task {} cannot be started from the WebUI"', "task 5 cannot be started from the WebUI", "任務 #5 不能在 WebUI 開始"],
