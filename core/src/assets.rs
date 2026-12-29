@@ -46,6 +46,7 @@ pub const ASSETS: &[Asset] = &[
     asset!("agent/lsp/typescript/.claude-plugin/plugin.json"),
     asset!("agent/lsp/python/.claude-plugin/plugin.json"),
     asset!("agent/lsp/csharp/.claude-plugin/plugin.json"),
+    asset!("agent/lsp/csharp/roslyn-lsp.cjs"),
     asset!("agent/sinks/sgconfig.yml"),
     asset!("agent/sinks/rules/tsx.yml"),
     asset!("agent/sinks/rules/python.yml"),

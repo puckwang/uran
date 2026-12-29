@@ -2481,6 +2481,10 @@ fn code_tools_step_is_pinned() {
         assert!(!read(&format!("agent/lsp/{lang}/.claude-plugin/plugin.json")).contains("/workspace"));
     }
     let cs = read("agent/lsp/csharp/.claude-plugin/plugin.json");
+    // server 自己找專案會掃描整個工作目錄，掃完前不回應 (每次查詢都逾時)
+    assert!(!cs.contains("--autoLoadProjects"));
+    assert!(cs.contains(r#"["/opt/uran/lsp/csharp/roslyn-lsp.cjs", "--stdio""#));
+    assert!(containerfile.contains(" /opt/uran/lsp/csharp/roslyn-lsp.cjs "));
     assert!(cs.contains(r#""--telemetryLevel", "off""#));
     let script = read("agent/install-code-tools.sh");
     assert!(script.contains("curl -fsSL --proto '=https'"));
@@ -4625,4 +4629,279 @@ fn oberon_image_pins_the_scanner() {
     for bad in ["--no-check-certificate", "http://", "--allow-untrusted"] {
         assert!(!cf.contains(bad), "{bad}");
     }
+}
+
+/// 以 node 執行一段程式：`lsp` 是 C# LSP 的啟動程式，`args` 為 argv
+fn roslyn_lsp(dir: &Path, script: &str, args: &[&str]) -> String {
+    let lsp = format!(
+        "{}/../runtime/agent/lsp/csharp/roslyn-lsp.cjs",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let out = Command::new("node")
+        .args(["-e", &format!("const lsp = require({lsp:?});\n{script}")])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+/// C# LSP 只往上層找開啟的檔案屬於哪個 solution：不往下掃描、不超出工作目錄
+#[test]
+fn csharp_lsp_loads_only_the_solution_of_the_file() {
+    if lacks(&["node", "mkfifo"]) {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path().canonicalize().unwrap();
+    let put = |p: &str, text: &str| {
+        let f = d.join(p);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, text).unwrap();
+    };
+    // 工作目錄之外的不能載入
+    put("Out.slnx", r#"<Project Path="work/lone/src/Lone.csproj" />"#);
+    put("Out.csproj", "");
+    put("work/r1/src/App/App.csproj", "");
+    put("work/r1/src/App/Deep/A.cs", "");
+    put(
+        "work/r1/All.sln",
+        r#"Project("{X}") = "App", "SRC\App\App.csproj", "{Y}""#,
+    );
+    // 較近但沒有列出這個專案的 (名稱只是結尾相同) 不用
+    put("work/r1/src/Other.slnx", r#"<Project Path="My/App/App.csproj" />"#);
+    // 兩個 solution：列出專案的那個
+    put("work/r2/A.slnx", r#"<Project Path="Lib/Other.csproj" />"#);
+    put("work/r2/B.slnx", r#"<Project Path="Lib/Lib.csproj" />"#);
+    put("work/r2/Lib/Lib.csproj", "");
+    // 同一個 repo 有多個 solution：互不相干的各用各的；都列出專案時用專案最多的，一樣多時用近的
+    put("work/r3/x/Lib/Lib.slnx", r#"<Project Path="Lib.csproj" />"#);
+    put(
+        "work/r3/x/X.slnx",
+        r#"<Project Path="Lib/Lib.csproj" /><Project Path="App/App.csproj" />"#,
+    );
+    put("work/r3/x/Lib/Lib.csproj", "");
+    put("work/r3/y/Y.slnx", r#"<Project Path="Lib/Lib.csproj" />"#);
+    put("work/r3/Y.slnx", r#"<Project Path="y/Lib/Lib.csproj" />"#);
+    put("work/r3/y/Lib/Lib.csproj", "");
+    // 同一個資料夾有兩個專案，solution 只列出其中一個；路徑含 XML 要跳脫的字元
+    put("work/r4/A&B/Legacy.csproj", "");
+    put("work/r4/A&B/New.csproj", "");
+    put("work/r4/S.slnx", r#"<Project Path="A&amp;B/New.csproj" />"#);
+    // 多個專案共用的原始碼，上層沒有專案
+    put("work/r4/Shared/x.cs", "");
+    // 沒有 solution 列出：只載入專案
+    put("work/lone/src/Lone.csproj", "");
+    put("work/none/x.cs", "");
+    // repo 可以放 FIFO 或 symlink 冒充 solution：不開啟
+    let fifo = d.join("work/r2/0.slnx");
+    assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    std::os::unix::fs::symlink(d.join("Out.slnx"), d.join("work/lone/Link.slnx")).unwrap();
+    let script = r#"const [root, ...files] = process.argv.slice(1);
+for (const f of files) console.log(JSON.stringify(lsp.target(root, f)));"#;
+    let work = d.join("work").display().to_string();
+    let file = |p: &str| format!("{work}/{p}");
+    let files = [
+        file("r1/src/App/Deep/A.cs"),
+        file("r2/Lib/L.cs"),
+        file("r3/x/Lib/L.cs"),
+        file("r3/y/Lib/L.cs"),
+        file("r4/A&B/x.cs"),
+        file("r4/Shared/x.cs"),
+        file("lone/src/L.cs"),
+        file("none/x.cs"),
+        d.join("x.cs").display().to_string(),
+        file("../x.cs"),
+        format!("{work}2/x.cs"),
+    ];
+    let mut args = vec![work.as_str()];
+    args.extend(files.iter().map(String::as_str));
+    let want = [
+        format!(r#"{{"solution":"{work}/r1/All.sln"}}"#),
+        format!(r#"{{"solution":"{work}/r2/B.slnx"}}"#),
+        format!(r#"{{"solution":"{work}/r3/x/X.slnx"}}"#),
+        format!(r#"{{"solution":"{work}/r3/y/Y.slnx"}}"#),
+        format!(r#"{{"solution":"{work}/r4/S.slnx"}}"#),
+        format!(r#"{{"solution":"{work}/r4/S.slnx"}}"#),
+        format!(r#"{{"project":"{work}/lone/src/Lone.csproj"}}"#),
+        "null".into(),
+        "null".into(),
+        "null".into(),
+        "null".into(),
+    ];
+    assert_eq!(roslyn_lsp(&d, script, &args).lines().collect::<Vec<_>>(), want);
+}
+
+/// 執行 C# LSP 的啟動程式：server 換成假的 (`server` 是它收到訊息 `m` 時執行的程式)，等待載入的上限為 `hold` 毫秒；
+/// `client` 是 client 端的程式。工作目錄有 r1、r2、r3 三個 repo，各有自己的 solution
+fn relay(server: &str, hold: u32, client: &str) -> String {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path().canonicalize().unwrap();
+    for repo in ["r1", "r2", "r3"] {
+        std::fs::create_dir_all(d.join(repo)).unwrap();
+        std::fs::write(d.join(repo).join("A.csproj"), "").unwrap();
+        std::fs::write(d.join(repo).join("S.slnx"), r#"<Project Path="A.csproj" />"#).unwrap();
+    }
+    let program = d.join("server.cjs");
+    let lsp = d.join("lsp.cjs");
+    let mut source = std::fs::read_to_string(format!(
+        "{}/../runtime/agent/lsp/csharp/roslyn-lsp.cjs",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    for (from, to) in [
+        (
+            r#"const SERVER = "/opt/uran/lsp/csharp/server/roslyn-language-server";"#,
+            format!("const SERVER = {program:?};"),
+        ),
+        ("const HOLD_MS = 45_000;", format!("const HOLD_MS = {hold};")),
+    ] {
+        assert!(source.contains(from), "{from}");
+        source = source.replace(from, &to);
+    }
+    std::fs::write(&lsp, source).unwrap();
+    std::fs::write(
+        &program,
+        format!(
+            r##"#!/usr/bin/env node
+const lsp = require({lsp:?});
+const send = (m) => process.stdout.write(lsp.frame({{ jsonrpc: "2.0", ...m }}));
+const seen = [];
+const loaded = (repo) => {{ seen.push("loaded " + repo); send({{ method: "workspace/projectInitializationComplete" }}); }};
+process.stdin.on("data", lsp.reader((m) => {{
+  const repo = /\/(r\d)\//.exec(m.params?.solution ?? m.params?.textDocument?.uri ?? "")?.[1];
+  seen.push((m.method ?? "reply") + (repo ? " " + repo : ""));
+  if (m.method === "exit") process.exit(0);
+  {server}
+}}));
+"##
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let script = format!(
+        r#"const fs = require("node:fs");
+const {{ spawn }} = require("node:child_process");
+const [dir, program] = process.argv.slice(1);
+const p = spawn(process.execPath, [program], {{ stdio: ["pipe", "pipe", "inherit"] }});
+const all = (...list) => Buffer.concat(list.map((m) => lsp.frame({{ jsonrpc: "2.0", ...m }})));
+const send = (...list) => p.stdin.write(all(...list));
+const at = (repo) => ({{ textDocument: {{ uri: "file://" + dir + "/" + repo + "/A.cs" }} }});
+const open = (repo) => ({{ method: "textDocument/didOpen", params: at(repo) }});
+const refs = (id, repo) => ({{ id, method: "textDocument/references", params: at(repo) }});
+const start = {{ id: 0, method: "initialize", params: {{ workspaceFolders: [{{ uri: "file://" + dir }}] }} }};
+const on = (handle) => p.stdout.on("data", lsp.reader(handle));
+p.on("exit", (code) => console.log("exit " + code));
+{client}"#
+    );
+    roslyn_lsp(&d, &script, &[d.to_str().unwrap(), lsp.to_str().unwrap()])
+}
+
+/// 同一段對話在多個 repo 之間切換：查到哪個才載入哪個，接連查兩個時同時載入；回到載入過的不重複載入，
+/// solution 改過才再載入。載入時收到的訊息依序留到載入完成；訊息被切成任意片段、含多位元組字元時仍原樣轉送
+#[test]
+fn csharp_lsp_switches_between_repos_and_waits_for_loading() {
+    if lacks(&["node"]) {
+        return;
+    }
+    // server 開啟 solution 後先問 client 一個問題，收到回覆才完成載入
+    let out = relay(
+        r#"globalThis.queue ??= [];
+  if (m.method === "solution/open") { queue.push(repo); send({ id: 90, method: "workspace/configuration" }); }
+  else if (!m.method) setTimeout(() => loaded(queue.shift()), 200);
+  else if (m.id !== undefined) send({ id: m.id, result: { seen: seen.splice(0), echo: m.params?.echo } });"#,
+        30_000,
+        r#"const bytes = all(
+  start,
+  { method: "textDocument/didOpen", params: { textDocument: { uri: "file:///%2F" } } },
+  open("r1"),
+  { id: 1, method: "textDocument/hover", params: { ...at("r1"), echo: "中文🙂" } },
+  open("r2"),
+  refs(2, "r2"),
+);
+// 每次 7 bytes：header 與多位元組字元都會被切開
+for (let i = 0; i < bytes.length; i += 7) p.stdin.write(bytes.subarray(i, i + 7));
+on((m) => {
+  if (m.method === "workspace/configuration") send({ id: m.id, result: [] });
+  if (m.result?.echo) console.log(m.result.echo);
+  if (m.id > 0 && m.result) console.log(m.id + ": " + m.result.seen.join(", "));
+  if (m.id === 2) send(refs(3, "r1"));
+  if (m.id === 3) {
+    fs.writeFileSync(dir + "/r1/S.slnx", '<Project Path="A.csproj" /><Project Path="B.csproj" />');
+    fs.utimesSync(dir + "/r1/S.slnx", 1, 1);
+    send(refs(4, "r1"));
+  }
+  if (m.id === 4) send({ method: "exit" });
+});"#,
+    );
+    assert_eq!(
+        out,
+        "中文🙂\n\
+         1: textDocument/didOpen, solution/open r1, solution/open r2, reply, reply, loaded r1, loaded r2, \
+         textDocument/didOpen r1, textDocument/hover r1\n\
+         2: textDocument/didOpen r2, textDocument/references r2\n\
+         3: textDocument/references r1\n\
+         4: solution/open r1, reply, loaded r1, textDocument/references r1\n\
+         exit 0"
+    );
+}
+
+/// 載入超過上限時不再等，先以已載入的部分回答；晚到的完成通知不算成下一個 repo 的。關閉時不等載入
+#[test]
+fn csharp_lsp_stops_waiting_at_the_limit() {
+    if lacks(&["node"]) {
+        return;
+    }
+    let out = relay(
+        r#"const ms = { r1: 1500, r2: 1000 }[repo];
+  if (m.method === "solution/open") { if (ms) setTimeout(() => loaded(repo), ms); }
+  else if (m.id) send({ id: m.id, result: seen.splice(0) });"#,
+        700,
+        r#"send(start, refs(1, "r1"));
+on((m) => {
+  if (m.result) console.log(m.id + ": " + m.result.join(", "));
+  if (m.id === 1) setTimeout(() => send(refs(2, "r2")), 500);
+  if (m.id === 2) send(refs(3, "r3"), { method: "exit" });
+  if (m.id === 3) console.log("answered");
+});"#,
+    );
+    // r1 在 700 ms 時不再等；r2 在 1200 ms 開始載入，r1 在 1500 ms 完成時還不能放行，1900 ms 才放行
+    assert_eq!(
+        out,
+        "1: initialize, solution/open r1, textDocument/references r1\n\
+         2: solution/open r2, loaded r1, textDocument/references r2\n\
+         3: solution/open r3, textDocument/references r3\n\
+         answered\n\
+         exit 0"
+    );
+}
+
+/// 讀不了的 solution 沒有完成通知：不等到上限，也不影響之後的載入；個別專案的錯誤不算結束
+#[test]
+fn csharp_lsp_does_not_wait_for_a_broken_solution() {
+    if lacks(&["node"]) {
+        return;
+    }
+    let out = relay(
+        r#"const error = (message) => send({ method: "window/logMessage", params: { type: 1, message } });
+  if (m.method === "solution/open" && repo === "r1") error("[solution/open]  System.Xml.XmlException: x");
+  else if (m.method === "solution/open") {
+    error("[solution/open] [LanguageServerProjectSystem] Error while loading A.csproj");
+    setTimeout(() => loaded(repo), 200);
+  } else if (m.id) send({ id: m.id, result: seen.splice(0) });"#,
+        30_000,
+        r#"send(start, refs(1, "r1"));
+on((m) => {
+  if (m.result) console.log(m.id + ": " + m.result.join(", "));
+  if (m.id === 1) send(refs(2, "r2"));
+  if (m.id === 2) send({ method: "exit" });
+});"#,
+    );
+    assert_eq!(
+        out,
+        "1: initialize, solution/open r1, textDocument/references r1\n\
+         2: solution/open r2, loaded r2, textDocument/references r2\n\
+         exit 0"
+    );
 }
