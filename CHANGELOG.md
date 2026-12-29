@@ -11,6 +11,12 @@
 - 每段對話看得到自己的用量：「⋯ → 對話用量」顯示 token、金額、時間軸、診斷、依 tool 與 subagent，Thread 與遠端控制的對話也有。見 [docs/web/chats.md](docs/web/chats.md#對話用量)
 - 時間圖表都能看每一格的時間與數值：滑鼠移過、手機點一下或左右滑、鍵盤左右鍵。用量分析、對話用量與總覽的時間軸改標在整點、整日，刻度更多
 - 左側對話清單可以依 Agent 分群：在漏斗選單勾選「依 Agent 分群」。每群可收合，收合時仍標出等你的與執行中的；Thread 留在開它的主對話底下。見 [docs/web/screens.md](docs/web/screens.md#版面)
+- 對話中的檔案路徑顯示成標籤，滑過看完整路徑並複製，點了就開。見 [docs/web/chats.md](docs/web/chats.md#檔案)
+    - 文字、程式碼與 Markdown 在對話右側檢視，程式碼上色並標出提到的行；圖片與 PDF 用 Mac 的「預覽程式」開
+    - 文字檔可以用 Zed、VS Code、Cursor 或 Sublime Text 開，在「設定 → WebUI」選
+    - 其他主機的檔案可以看，也可以在電腦上開唯讀副本
+    - `/secrets`、憑證與 `.env` 等不開，檢視的內容中 uran 保存的秘密換成 `[secret]`
+- 你貼上的 workspace 路徑自動換成 Agent 看得到的；在其他主機的對話貼上 Mac 的路徑時提醒，並可改成附加檔案
 
 ## [0.10.0] - 2026-12-29
 

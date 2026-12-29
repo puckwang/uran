@@ -1385,8 +1385,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 178 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 178, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 180 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 180, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -4322,6 +4322,11 @@ async fn chats_are_strict() {
             "chats.diff" => json!({"repos": ["work/app"], "diff": "a\n", "truncated": true, "running": true}),
             "chats.image" if req["args"]["n"] == 1 => json!({"mime": "", "data": "", "parts": 0, "x": 1}),
             "chats.image" => json!({"mime": "image/png", "data": "QQ==", "parts": 1}),
+            "chats.file" if req["args"]["path"] == "odd.md" => json!({"state": "text", "x": 1}),
+            "chats.file" => json!({"state": "text", "path": "/workspace/main/a.md", "host_path": null, "bytes": 2, "text": "a\n",
+                "truncated": false, "matches": [], "app": "zed"}),
+            "chats.file_open" if req["args"]["path"] == "odd.md" => json!({"state": "opened", "copy": false, "matches": [], "text": "x"}),
+            "chats.file_open" => json!({"state": "opened", "copy": false, "matches": []}),
             "chats.jobs" => json!({"jobs": [{"pid": 7, "start": 9, "command": "npm test", "seconds": 3},
                 {"name": "web", "pid": 8, "start": 9, "command": "npm run dev", "seconds": 4}]}),
             "chats.job_log" if req["args"]["lines"] == 9 => json!({"text": "", "more": false, "path": "/x"}),
@@ -4453,6 +4458,77 @@ async fn chats_are_strict() {
         let r = send(h.addr, "GET", &log(bad), &l.get(), "").await;
         assert_eq!(r.status, 400, "{bad}: {}", r.body);
     }
+    let view = |q: &str| format!("/api/chats/file?id={ID}&{q}");
+    let r = send(h.addr, "GET", &view("path=docs%2Fa.md"), &l.get(), "").await;
+    assert_eq!((r.status, r.json()["text"].clone()), (200, json!("a\n")), "{}", r.body);
+    assert_eq!(h.core.last()["args"], json!({"id": ID, "path": "docs/a.md"}));
+    let r = send(h.addr, "GET", &view("path=odd.md"), &l.get(), "").await;
+    assert_eq!(r.status, 502, "extra field from core: {}", r.body);
+    let n = h.core.ops().len();
+    for bad in [
+        "path=",
+        "path=a.md&path=b.md",
+        "path=a%0Ab",
+        "path=a%00",
+        "path=a%E2%80%AEdm",
+        "path=a.md&host=x",
+        "path=a.md&part=0",
+    ] {
+        let r = send(h.addr, "GET", &view(bad), &l.get(), "").await;
+        assert_eq!(r.status, 400, "{bad}: {}", r.body);
+    }
+    assert_eq!(h.core.ops().len(), n);
+    let file = |rest: &str| format!(r#"{{"id":"{ID}",{rest}}}"#);
+    let open = "/api/chats/file-open";
+    let r = send(
+        h.addr,
+        "POST",
+        open,
+        &l.post(),
+        &file(r#""path":"docs/a.md","reveal":false"#),
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.json()["state"].clone()),
+        (200, json!("opened")),
+        "{}",
+        r.body
+    );
+    assert_eq!(
+        h.core.last()["args"],
+        json!({"id": ID, "path": "docs/a.md", "reveal": false})
+    );
+    let r = send(
+        h.addr,
+        "POST",
+        open,
+        &l.post(),
+        &file(r#""path":"odd.md","reveal":false"#),
+    )
+    .await;
+    assert_eq!(r.status, 502, "extra field from core: {}", r.body);
+    let n = h.core.ops().len();
+    for bad in [
+        r#""path":"a.md""#.to_string(),
+        r#""path":"a.md","reveal":1"#.into(),
+        r#""path":"","reveal":false"#.to_string(),
+        r#""path":null,"reveal":false"#.into(),
+        r#""path":["a.md"],"reveal":false"#.into(),
+        r#""path":"a.md","path":"b.md","reveal":false"#.into(),
+        r#""path":"a\nb","reveal":false"#.into(),
+        r#""path":"a\u0000","reveal":false"#.into(),
+        r#""path":"a\u202edm","reveal":false"#.into(),
+        r#""path":"a.md","app":"Terminal","reveal":false"#.into(),
+        r#""path":"a.md","host":"x","reveal":false"#.into(),
+        format!(r#""path":"{}","reveal":false"#, "a".repeat(1025)),
+    ] {
+        let r = send(h.addr, "POST", open, &l.post(), &file(&bad)).await;
+        assert_eq!(r.status, 400, "{bad}: {}", r.body);
+    }
+    // 不能用連結觸發
+    let r = send(h.addr, "GET", &format!("{open}?id={ID}&path=a.md"), &l.get(), "").await;
+    assert!(r.status >= 400, "{}", r.body);
+    assert_eq!(h.core.ops().len(), n);
     let browser = |q: &str| format!("/api/chats/browser?id={ID}&{q}");
     let r = send(h.addr, "GET", &browser("after=1&tab="), &l.get(), "").await;
     assert_eq!((r.status, r.json()["data"].clone()), (200, json!("/9j/")), "{}", r.body);

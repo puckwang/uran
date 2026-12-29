@@ -7,9 +7,12 @@
 
 import MarkdownIt, { type Token } from "markdown-it";
 import { createElement, Fragment, memo, type ReactNode } from "react";
+import { FilePath } from "../components/FilePath";
 import { ThreadMention } from "../components/ThreadMention";
 import { CopyButton } from "../components/ui";
+import { linkedPath, splitPaths, wholePath, type FileRef } from "./filePath";
 import { gitlabHref, isUpload, linkRefs } from "./gitlab";
+import { highlight, languageOf } from "./highlight";
 import { splitMentions, type Mentions } from "./mentions";
 
 const md = new MarkdownIt({ html: false, linkify: false, typographer: false, breaks: false });
@@ -81,7 +84,7 @@ export interface GitLabContext {
 
 const link = (key: number, href: string, children: ReactNode[]) => createElement("a", { key, href, rel: "noopener noreferrer", target: "_blank" }, ...children);
 
-function element(f: Frame, key: number, gl: GitLabContext | null): ReactNode {
+function element(f: Frame, key: number, gl: GitLabContext | null, paths: FileRef[] | null): ReactNode {
   const t = f.token;
   const tag = t.tag;
   // tight list 的段落 (hidden) 與不認得的標籤：只保留內容
@@ -90,7 +93,10 @@ function element(f: Frame, key: number, gl: GitLabContext | null): ReactNode {
     const raw = attr(t, "href");
     const gitlab = gl !== null && gl.chat !== true;
     const href = gitlab ? gitlabHref(raw, gl.base, gl.path) : safeHref(raw);
-    if (href === null) return createElement(Fragment, { key }, ...f.children);
+    if (href === null) {
+      const file = paths === null ? null : linkedPath(raw);
+      return file === null || paths === null ? createElement(Fragment, { key }, ...f.children) : createElement(FilePath, { key, file, all: also(paths, file) }, ...f.children);
+    }
     // 圖片、影片、附件：不在 uran 載入
     if (gitlab && raw !== null && isUpload(raw)) return link(key, href, ["在 GitLab 看 ↗"]);
     return link(key, href, f.children);
@@ -116,7 +122,14 @@ const TASK_RE = /^\[([ xX])\] /;
 /** 目前在清單項目的段落中 (li > p) */
 const inListItem = (stack: Frame[]) => stack.length >= 2 && stack[stack.length - 1]!.token.tag === "p" && stack[stack.length - 2]!.token.tag === "li";
 
-function build(tokens: Token[], gl: GitLabContext | null = null, mentions: Mentions | null = null): ReactNode[] {
+/** 上色的程式碼 */
+export const colored = (text: string, language: string | null): ReactNode[] => highlight(text, language).map((t, i) => (t.cls === "" ? t.text : createElement("span", { key: i, className: `hl-${t.cls}` }, t.text)));
+
+/** 記下這則訊息的路徑：畫出來時已經收齊，同名的檔案才分得出來 */
+const also = (all: FileRef[], file: FileRef): FileRef[] => (all.push(file), all);
+
+/** `paths`：路徑成為可以開的縮寫，並收集在這裡；`colors`：程式碼區塊依標示的語言上色 */
+function build(tokens: Token[], gl: GitLabContext | null = null, mentions: Mentions | null = null, paths: FileRef[] | null = null, colors = false): ReactNode[] {
   const root: ReactNode[] = [];
   const stack: Frame[] = [];
   let key = 0;
@@ -124,6 +137,15 @@ function build(tokens: Token[], gl: GitLabContext | null = null, mentions: Menti
   const refs = (text: string) => {
     if (gl === null) out().push(text);
     else for (const seg of linkRefs(text, gl.base, gl.path, gl.chat !== true)) out().push(typeof seg === "string" ? seg : link(key++, seg.href, [seg.text]));
+  };
+  const files = (text: string) => {
+    if (paths === null) refs(text);
+    else for (const p of splitPaths(text)) typeof p === "string" ? refs(p) : out().push(createElement(FilePath, { key: key++, file: p.ref, all: also(paths, p.ref) }));
+  };
+  const said = (text: string) => {
+    // Thread 先換：標題裡可以有 GitLab 參照與檔案路徑
+    if (mentions === null) files(text);
+    else for (const p of splitMentions(text, mentions)) typeof p === "string" ? files(p) : out().push(createElement(ThreadMention, { key: key++, ...p }));
   };
   for (const t of tokens) {
     switch (t.type) {
@@ -136,15 +158,13 @@ function build(tokens: Token[], gl: GitLabContext | null = null, mentions: Menti
           children = [first, ...children.slice(1)];
           out().push(createElement("input", { key: key++, type: "checkbox", disabled: true, readOnly: true, checked: task[1] !== " ", className: "md-task" }));
         }
-        out().push(createElement(Fragment, { key: key++ }, ...build(children, gl, mentions)));
+        out().push(createElement(Fragment, { key: key++ }, ...build(children, gl, mentions, paths, colors)));
         break;
       }
       case "text":
-        // 連結內不再換參照與 Thread (不產生巢狀的連結)
+        // 連結內不再換參照、Thread 與檔案 (不產生巢狀的連結)
         if (stack.some((f) => f.token.tag === "a")) out().push(t.content);
-        // Thread 先換：標題裡可以有 GitLab 參照
-        else if (mentions === null) refs(t.content);
-        else for (const p of splitMentions(t.content, mentions)) typeof p === "string" ? refs(p) : out().push(createElement(ThreadMention, { key: key++, ...p }));
+        else said(t.content);
         break;
       case "softbreak":
         out().push("\n");
@@ -154,8 +174,12 @@ function build(tokens: Token[], gl: GitLabContext | null = null, mentions: Menti
         break;
       case "code_inline": {
         // 整段就是一個 Thread 的標題或 id 時才換；指令的一部分照原文
-        const p = mentions === null || stack.some((f) => f.token.tag === "a") ? [] : splitMentions(t.content, mentions);
-        out().push(p.length === 1 && typeof p[0] === "object" ? createElement(ThreadMention, { key: key++, ...p[0] }) : createElement("code", { key: key++ }, t.content));
+        const linked = stack.some((f) => f.token.tag === "a");
+        const p = mentions === null || linked ? [] : splitMentions(t.content, mentions);
+        const mention = p.length === 1 && typeof p[0] === "object" ? p[0] : null;
+        const file = paths !== null && !linked && mention === null ? wholePath(t.content) : null;
+        if (file !== null) out().push(createElement(FilePath, { key: key++, file, all: also(paths!, file) }));
+        else out().push(mention !== null ? createElement(ThreadMention, { key: key++, ...mention }) : createElement("code", { key: key++ }, t.content));
         break;
       }
       case "code_block":
@@ -164,7 +188,7 @@ function build(tokens: Token[], gl: GitLabContext | null = null, mentions: Menti
           createElement(
             "div",
             { key: key++, className: "md-pre" },
-            createElement("pre", null, createElement("code", null, t.content)),
+            createElement("pre", null, createElement("code", null, ...(colors ? colored(t.content, languageOf(t.info.trim().split(/\s/)[0] ?? "")) : [t.content]))),
             createElement("span", { className: "md-copy" }, createElement(CopyButton, { text: t.content.replace(/\n$/, ""), label: "程式碼" })),
           ),
         );
@@ -177,7 +201,7 @@ function build(tokens: Token[], gl: GitLabContext | null = null, mentions: Menti
           stack.push({ token: t, children: [] });
         } else if (t.nesting === -1) {
           const f = stack.pop();
-          if (f) out().push(element(f, key++, gl));
+          if (f) out().push(element(f, key++, gl, paths));
         } else {
           // 不認得的 (例如規則關閉後仍出現的 html、image)：原文當純文字
           out().push(t.content);
@@ -192,9 +216,9 @@ function build(tokens: Token[], gl: GitLabContext | null = null, mentions: Menti
   return root;
 }
 
-/** markdown 原文 → React 元素 (`gl`：GitLab 的內容；`mentions`：提到時標示的 Thread) */
-export function renderMarkdown(source: string, gl: GitLabContext | null = null, linkify = false, mentions: Mentions | null = null): ReactNode {
-  return createElement(Fragment, null, ...build((linkify ? chatMd : md).parse(source, {}), gl, mentions));
+/** markdown 原文 → React 元素 (`gl`：GitLab 的內容；`mentions`：提到時標示的 Thread；`paths`：檔案路徑可以打開；`colors`：程式碼上色) */
+export function renderMarkdown(source: string, gl: GitLabContext | null = null, linkify = false, mentions: Mentions | null = null, paths = false, colors = false): ReactNode {
+  return createElement(Fragment, null, ...build((linkify ? chatMd : md).parse(source, {}), gl, mentions, paths ? [] : null, colors));
 }
 
 /** GitLab 的描述與留言 */
@@ -206,11 +230,13 @@ export function GitLabMarkdown({ source, gl }: { source: string; gl: GitLabConte
  * linkify：自動連結文字中的 https 網址 (對話的回覆，例如 GitLab 的 MR 網址)；
  * gitlabUrl：另把 `group/project!12`、`group/project#3` 換成 gitlab.url 之下的連結 (只有 `!12`、`#3` 時不換：看不出是哪個專案)。
  * mentions：把提到的 Thread 換成標籤 (同一組 Thread 要傳同一個物件)。
+ * paths：檔案路徑可以打開與複製 (外層要有 FilesOf)。
+ * colors：程式碼區塊上色 (檔案檢視)。
  * 內容沒變時不重新解析 (長對話每次更新都會重畫)
  */
-export const Markdown = memo(function Markdown({ source, className, linkify = false, gitlabUrl = null, mentions = null }: { source: string; className?: string; linkify?: boolean; gitlabUrl?: string | null; mentions?: Mentions | null }) {
+export const Markdown = memo(function Markdown({ source, className, linkify = false, gitlabUrl = null, mentions = null, paths = false, colors = false }: { source: string; className?: string; linkify?: boolean; gitlabUrl?: string | null; mentions?: Mentions | null; paths?: boolean; colors?: boolean }) {
   const base = chatGitlabBase(gitlabUrl);
-  return <div className={className ? `md ${className}` : "md"}>{renderMarkdown(source, base === null ? null : { base, path: null, chat: true }, linkify, mentions)}</div>;
+  return <div className={className ? `md ${className}` : "md"}>{renderMarkdown(source, base === null ? null : { base, path: null, chat: true }, linkify, mentions, paths, colors)}</div>;
 });
 
 /** 設定的 gitlab.url → 參照連結的開頭 (去掉結尾的 `/`)；不是 http(s)、帶帳密、query 或 fragment 時為 null */

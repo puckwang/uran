@@ -518,6 +518,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **主機端執行**：agent 可改 workspace 內的 `.git/config`，例如 `core.fsmonitor`
     - 也可改 hooks、`Makefile`、scripts
     - 在主機對其中的 repo 執行 `git` 或 IDE，就可能執行 agent 寫入的指令，只在容器內操作
+    - 在 WebUI [用 Zed、VS Code 等開啟檔案](web/chats.md#用電腦上的-app-開啟)時只交給它一個檔案，不是資料夾；但編輯器可能自己對檔案所在的 repo 執行 `git`；檔案也可能剛好在檢查之後被 Agent 換成資料夾，編輯器會當成專案開啟。uran 擋不了這兩種，編輯器問要不要信任時請拒絕。macOS 內建的「文字編輯」與「預覽程式」不會；系統預設的文字編輯器換成別的時也一樣要注意
 - **外部內容進入有權限的 agent**：`CONTEXT.md` 只放觸發者與信任的使用者寫的文字，對話只有觸發者 @bot 的留言
     - 信任的使用者寫的內容 (含 @bot 的留言) 只標為參考，仍會被 agent 讀到並可能影響判斷：「只是參考」靠提示詞標示，不是程式擋住
     - 但 repo 的程式碼、保留的 `CLAUDE.md` 與 `.claude/rules/`、`CONTEXT-untrusted.md`、`allow_untrusted_creators` 的任務都可能含 prompt injection
@@ -742,6 +743,8 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 可開始[對話](web/chats.md)、在 Tool 權限內指揮 Agent、替你回答權限詢問
     - 可以 bot 身分讀寫範圍內的 GitLab MR、Issue 與留言，含 approve、merge、關閉 (留言仍經清洗與秘密比對)
     - 可讀取所有對話的內容，含 Agent 讀到的程式碼與 GitLab 內容
+    - 可直接讀取 workspace、`/handoff`、`/uploads` 與容器 `/tmp` 內的[檔案](web/chats.md#檔案)，不必經過 Agent。憑證的檔名與 `/secrets` 除外，文字遮蔽 uran 保存的秘密
+    - 可在主機上[開啟檔案](web/chats.md#用電腦上的-app-開啟)：只限 workspace 內的檔案與唯讀副本，只用固定的幾個 App，路徑不經 shell。每次先寫稽核
     - 可新增私有套件 registry、套用放寬的設定遷移
     - 可[套用設定](web/README.md#套用設定)，讓存檔的放寬設定立即生效，執行中的回合也適用，不必等使用者在終端機執行 `uran start`；也可反覆重啟來中斷回合。固定執行 `uran start`，不接受參數。開啟 `auto_restart` 後，之後的放寬不必有人按就生效，也不等回合結束
     - 可[更新 Claude Code](web/README.md#更新-claude-code)：重建 agent image 用掉 CPU 與磁碟，沒有 session 的容器之後換新而停止 `uran-bg` 的程式。固定執行 `uran update claude`，不接受參數，版本受 `agent.npm_min_age_days` 限制，只換 image，不套用等著的設定

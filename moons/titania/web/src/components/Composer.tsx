@@ -5,6 +5,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import type { Attachment } from "../lib/attachments";
 import { imageSize } from "../lib/chatImages";
+import { macPath } from "../lib/filePath";
+import { useHost } from "../lib/hosts";
 import { clean } from "../lib/text";
 import { Icon } from "./Icon";
 import { Spinner, Txt } from "./ui";
@@ -108,6 +110,11 @@ export function Composer({
     area.current?.setSelectionRange(want.at, want.at);
   }, [want]);
   const picker = useRef<HTMLInputElement>(null);
+  // 其他主機的對話：Mac 上的路徑那台讀不到
+  const host = useHost();
+  const far = host === null ? null : macPath(value);
+  /** 選了檔案後要換成檔名的路徑 */
+  const swap = useRef<{ text: string; name: string } | null>(null);
   const [over, setOver] = useState(false);
   const locked = disabled || busy;
   const add = (list: FileList | null | undefined) => {
@@ -124,6 +131,27 @@ export function Composer({
     },
   };
   return (
+    <>
+    {far !== null && (
+      <div className="cmp-far" role="status">
+        <span>
+          {clean(far.name)} 在這台 Mac，主機 {host} 的 Agent 讀不到
+        </span>
+        {files && (
+          <button
+            type="button"
+            className="btn sm"
+            disabled={locked}
+            onClick={() => {
+              swap.current = far;
+              picker.current?.click();
+            }}
+          >
+            改成附加檔案
+          </button>
+        )}
+      </div>
+    )}
     <form {...drop} className={`cmp${disabled ? " off" : ""}${over ? " over" : ""}`} onSubmit={(e: FormEvent) => (e.preventDefault(), submit())} noValidate onClick={(e) => e.target === e.currentTarget && area.current?.focus()}>
       {menu?.list}
       {files && files.list.length > 0 && (
@@ -182,12 +210,15 @@ export function Composer({
               multiple
               hidden
               onChange={(e) => {
+                const was = swap.current;
+                swap.current = null;
+                if (was !== null && e.target.files?.length) onChange(value.replace(was.text, () => was.name));
                 add(e.target.files);
                 // 移除後可以再選同一個檔案
                 e.target.value = "";
               }}
             />
-            <button type="button" className="icon-btn cmp-add" aria-label="加入檔案" title="加入檔案 (也可以貼上或拖進來)" disabled={locked} onClick={() => picker.current?.click()}>
+            <button type="button" className="icon-btn cmp-add" aria-label="加入檔案" title="加入檔案 (也可以貼上或拖進來)" disabled={locked} onClick={() => ((swap.current = null), picker.current?.click())}>
               <Icon name="add" size={16} />
             </button>
           </>
@@ -203,5 +234,6 @@ export function Composer({
         </span>
       )}
     </form>
+    </>
   );
 }

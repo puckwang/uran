@@ -225,10 +225,10 @@ Agent 可以在一則訊息裡呼叫好幾個 tool。Claude Code 依 tool 決定
 
 | 事件 | 顯示 |
 |---|---|
-| 你的文字 | 原文；[提到的 Thread](threads.md#對話頁) 顯示為標籤；訊息下方有複製鈕 |
+| 你的文字 | 原文；[提到的 Thread](threads.md#對話頁)與[檔案路徑](#檔案)顯示為標籤；訊息下方有複製鈕 |
 | 主對話給 Thread 的一句 | 原文，標出主對話的 Agent |
 | 系統通知 (喚醒回合的 Thread 狀態) | 置中：每段 Thread 一列頭像、標題與狀態 (等你回答、請求核准、待審查、回合結束、失敗)，點了在右分割開啟；不顯示 Thread 的 id 與給 Agent 的原文 |
-| Agent 的文字 | 既有的 markdown 規則，見[資料驗證](validation.md)；另自動連結有 scheme 的 https 網址 (例如 GitLab 的 MR)；設定了 `gitlab.url` 時，完整的 GitLab 參照 `group/project!12`、`group/project#3` 連到 `gitlab.url` 之下的 MR、Issue (只在畫面上，不改原文)；只有 `!12`、`#3` 時看不出是哪個專案，不換；`@user` 不換；[提到的 Thread](threads.md#對話頁) 顯示為標籤；訊息下方有複製鈕 (複製原文) |
+| Agent 的文字 | 既有的 markdown 規則，見[資料驗證](validation.md)；另自動連結有 scheme 的 https 網址 (例如 GitLab 的 MR)；設定了 `gitlab.url` 時，完整的 GitLab 參照 `group/project!12`、`group/project#3` 連到 `gitlab.url` 之下的 MR、Issue (只在畫面上，不改原文)；只有 `!12`、`#3` 時看不出是哪個專案，不換；`@user` 不換；[提到的 Thread](threads.md#對話頁) 顯示為標籤；[檔案路徑](#檔案)顯示為標籤，可以打開與複製；訊息下方有複製鈕 (複製原文) |
 | Agent 只回一個表情，或 80 字以內的單行回覆以常用的反應表情結尾 (前面空一格，例如 `已改好 👍`；清單項目與表格列除外) | 表情標在你最後一則訊息上 (像按讚)，其餘文字照常顯示 |
 | 80 字以內，去掉表情後只剩「收到」「好的」「了解」「已完成」這類沒有資訊的短句 (可多行，表情在哪裡都算；❌、⚠️ 等除外) | 只標表情，不另外顯示一則 |
 | tool 呼叫 | 預設隱藏，只顯示執行中的一個；「⋯ → 顯示所有 tool 呼叫」或展開折疊列時顯示名稱、執行時間與輸入 (收合)；折疊列顯示合計，同時執行的不重複算。時間從呼叫到有結果，含等你允許 |
@@ -291,7 +291,7 @@ Agent 可以在一則訊息裡呼叫好幾個 tool。Claude Code 依 tool 決定
 
 ### 圖片
 
-Agent 以 Read 或 MCP tool 讀到的圖片 (例如 Playwright 的截圖) 隨 tool 結果存在主機，在對話中顯示。uran 不依 Agent 給的路徑另外讀檔，Agent 回覆中的 markdown 圖片仍不顯示。
+Agent 以 Read 或 MCP tool 讀到的圖片 (例如 Playwright 的截圖) 隨 tool 結果存在主機，在對話中顯示。uran 不會自動依 Agent 給的路徑讀檔，你點[路徑](#檔案)時才讀。Agent 回覆中的 markdown 圖片仍不顯示。
 
 - 預設只顯示寬高與大小，按「顯示圖片」才讀取；「⋯ → 自動顯示圖片」改為捲到時就顯示 (存在這個瀏覽器)。點圖片放大。
 - [`web.chat_images`](../configuration.md#web) 關閉時新的圖片不保存，對話中也不列出。
@@ -304,6 +304,58 @@ Agent 以 Read 或 MCP tool 讀到的圖片 (例如 Playwright 的截圖) 隨 to
 | 每個 tool 結果的輸出合計 8 MiB (base64 編碼後) | 整個結果不記錄，圖片與原因都不顯示 |
 | 每段對話約 64 MiB | 圖片檔滿 32 MiB 時換新的，只留上一個；更早的圖片顯示「圖片已清除」，文字保留 |
 | 合計 1 GiB | 每小時檢查，由最久沒有新圖片的對話開始清除，顯示「圖片已清除」；文字保留 |
+
+### 檔案
+
+對話中的檔案路徑顯示成標籤，只寫檔名與行號，例如 `login.ts:39`；同一則訊息有同名的檔案時加上一層資料夾。滑過看完整路徑，並可複製。Agent 的回覆、你的訊息、主對話裡 Thread 的回覆與[對話大廳](lobby.md)都一樣。
+
+| 寫法 | 認得的 |
+|---|---|
+| 行內程式碼、markdown 連結 | 絕對路徑，以及副檔名常見的相對路徑，例如 `src/a.ts:12`、`README.md`。`console.log`、`Node.js` 這類不算 |
+| 一般文字 | 只有絕對路徑 |
+
+- 絕對路徑只認 `/workspace`、`/handoff`、`/uploads`、`/tmp` 之下的。路徑含空白、在程式碼區塊或指令裡時照原文。
+- 相對路徑依序在 Agent 的資料夾與它登記的 repo 找，都沒有時再找資料夾下一層的專案。找到好幾個時由你選。
+
+#### 檢視
+
+點路徑時，文字、程式碼與 Markdown 在對話右側並排顯示，寬度可拖曳，也可以放大到整個視窗。窄螢幕蓋滿對話。
+
+- 程式碼依語言上色；路徑帶行號 (`:12`、`:12-20`、`#L12-L20`) 時標示並捲到那幾行。
+- Markdown 預設顯示預覽，可以切換原始碼。
+- 只能看，要修改時按「用 … 開啟」。內容超過約 768 KiB 時只顯示前面一段。
+- 文字中 uran 保存的秘密換成 `[secret]`。
+
+core 在 Agent 的容器內以 agent 的身分讀檔，先確認實際的位置才開檔，再依開著的檔案的路徑判斷能不能讀，換成 symlink 也繞不過。檢視不寫稽核，內容也不存進對話。
+
+#### 用電腦上的 App 開啟
+
+圖片、PDF 等不是文字的檔案，點了直接在執行 WebUI 的電腦上開。文字檔在檢視的右上角按「用 … 開啟」，下拉選單可以改在 Finder 顯示位置。手機只能檢視與複製。
+
+| 檔案 | macOS 開啟的方式 |
+|---|---|
+| 文字 | 設定的 [`web.text_app`](../configuration.md#web)，例如 Zed；沒有設定時用系統預設的文字編輯器 |
+| PNG、JPEG、WebP、GIF、PDF | 「預覽程式」 |
+| 其他，含編輯器的專案檔 (例如 `.code-workspace`) | 只在 Finder 標出位置。沒有設定 `web.text_app` 時，HTML 與 RTF 也是 |
+
+- App 固定是這幾個，不由系統依檔案類型選，因為檔案是 Agent 寫的，交給系統可能會執行內容。
+- Linux 只打開檔案所在的資料夾。
+- [其他主機](../hosts.md)的檔案，與 `/tmp`、`/handoff`、`/uploads` 的檔案，先抓一份唯讀副本再開，改了不會寫回去。副本存在 `~/.uran/state/opened/`，每份最多 20 MiB，留 24 小時、最多 50 份。副本的內容不遮蔽。
+
+#### 不能開的
+
+檢視與開啟都套用：
+
+| 情形 | 結果 |
+|---|---|
+| 實際位置在上面四個目錄以外，例如 `/secrets`、agent home | 不開 |
+| 路徑中有憑證、環境變數、私鑰的檔名 (同[附加檔案](#附加檔案)) 或 `.git` | 不開 |
+| 要在容器內讀，而 Environment 的容器沒有在執行 | 說明原因，不會啟動它 |
+
+#### 貼上電腦上的路徑
+
+- 你的訊息中，這台 workspace 內的路徑在送出時換成 Agent 看得到的，例如 `/Users/me/uran-workspace/main/a.ts` 換成 `/workspace/main/a.ts`。也認得 `~/` 與 `file://` 開頭的。其他路徑照原文。
+- 在其他主機的對話貼上 Mac 的路徑時，輸入框上方提醒那台讀不到，並可「改成附加檔案」。
 
 ### 瀏覽器畫面
 
@@ -400,6 +452,8 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 | `POST /api/chats/permit` | 回答權限詢問：`{id, request_id, allow, grant?}`；`grant` 為 `hour` (1 小時)、`chat` (這段對話)、`always` (改為通知，放寬)，只限可以暫時或永久允許的詢問 |
 | `GET /api/chats/diff?id=&repo=` | Agent 登記的 repo 相對 `HEAD` 的 diff (core 在容器內以 agent 身分執行 `git diff`，關閉 fsmonitor、hooks、external diff、textconv，不讀全域的 gitattributes；輸出 2 MiB、15 秒；遮蔽秘密)；回覆只放得下約 768 KiB，超過時留下前面完整的行並標 `truncated`。對話頁目前不顯示 |
 | `GET /api/chats/image?id=&seq=&n=&part=` | 事件 `seq` 的第 `n` 張圖片的第 `part` 段 (都從 0；一段 512 KiB)：`{mime, data, parts}`；已清除時 `parts` 為 0 |
+| `GET /api/chats/file?id=&path=` | 檢視[檔案](#檢視)：`{state, path, host_path, bytes, text, truncated, matches, app}`；`state` 為 `text`、`other` (不是文字)、`folder`、`many`、`missing`、`refused`、`stopped`。`matches` 為同名的檔案，最多 20 個；`app` 為這台用哪個 App 開文字檔 |
+| `POST /api/chats/file-open` | [用電腦上的 App 開啟](#用電腦上的-app-開啟) `{id, path, reveal}`，`reveal` 只標出位置；回 `{state, copy, matches}`，`state` 為 `opened`、`revealed`、`missing`、`refused`、`folder`、`many`、`large`、`stopped`、`noapp` (設定的 App 沒有安裝) |
 | `GET /api/chats/jobs?id=` | [背景工作](#背景工作)：`{jobs: [{name?, pid, start, command, seconds}]}`，先開始的在前，最多 30 個；有 `name` 的是 `uran-bg`。`start` 是程序的開始時間 (clock tick) |
 | `GET /api/chats/job-log?id=&name=&lines=` | `uran-bg` 的最後 `lines` 行 (1–500)：`{text, more}`；不在這段對話的清單上時 409 |
 | `POST /api/chats/job-stop` | 停止：`{id, name?, pid, start}`，與現在的清單完全相同才停，否則 409 |
@@ -427,7 +481,7 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 
 ### op
 
-`chats.list`、`chats.events`、`chats.start`、`chats.send`、`chats.stop`、`chats.unqueue`、`chats.send_now`、`chats.commands`、`chats.upload`、`chats.upload_read`、`chats.close`、`chats.reopen`、`chats.rename`、`chats.model`、`chats.permit`、`chats.diff`、`chats.image`、`chats.jobs`、`chats.job_log`、`chats.job_stop`、`chats.browser`、`chats.browser_hold`、`chats.browser_input`、`chats.threads`。`chats.start`、`chats.send` 與接手 (`chats.browser_hold`) 屬於放寬的操作。
+`chats.list`、`chats.events`、`chats.start`、`chats.send`、`chats.stop`、`chats.unqueue`、`chats.send_now`、`chats.commands`、`chats.upload`、`chats.upload_read`、`chats.close`、`chats.reopen`、`chats.rename`、`chats.model`、`chats.permit`、`chats.diff`、`chats.image`、`chats.file`、`chats.file_open`、`chats.jobs`、`chats.job_log`、`chats.job_stop`、`chats.browser`、`chats.browser_hold`、`chats.browser_input`、`chats.threads`。`chats.start`、`chats.send` 與接手 (`chats.browser_hold`) 屬於放寬的操作。
 
 ### CLI
 
@@ -443,6 +497,7 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 | `chat`，`action: model` | 對話 id、改成的模型、effort (`null` 為 Agent 的設定) |
 | `chat`，`action: stop`、`close`、`reopen` | 對話 id |
 | `chat`，`action: job_stop` | 停止背景工作：對話 id、`uran-bg` 的名稱、遮蔽後的指令 |
+| `chat`，`action: file_open` | 在電腦上開檔：對話 id、路徑、主機、是不是副本，寫不進去就不開 |
 | `chat`，`action: rename` | 對話 id、標題的 SHA-256 |
 | `chat`，`action: title`，`via: agent` | Agent 以 `set_title` 命名：對話 id、標題的 SHA-256 |
 | `chat`，`action: browser`，`via: agent` | Agent 以 `show_browser` 打開瀏覽器畫面：對話 id |

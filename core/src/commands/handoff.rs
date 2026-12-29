@@ -123,7 +123,7 @@ fn trusted(store: &Store, agent: &str, session: &str) -> Result<()> {
 }
 
 /// 不分大小寫的比對用：先轉大寫再轉小寫，`ſ`、`K` (Kelvin) 等在 macOS 的檔案系統等於 ASCII 字母的也算
-fn fold(s: &str) -> String {
+pub(super) fn fold(s: &str) -> String {
     s.to_uppercase().to_lowercase()
 }
 

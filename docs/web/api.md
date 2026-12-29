@@ -235,6 +235,8 @@
     - 文字只作為 claude 的一個參數，不經 shell
     - 事件存檔前遮蔽秘密、清除控制字元、截斷
     - `chats.diff` 的 repo 要在這個 Agent 登記的清單內，位元組完全相等
+    - `chats.file` 在容器內以 agent 的身分讀檔，路徑只作為參數、不經 shell 解讀，能不能顯示依[實際的位置](chats.md#檔案)判斷
+    - `chats.file_open` 只執行[固定的幾個 App](chats.md#用電腦上的-app-開啟)，先寫稽核；`chats.file_read` 只接受[另一台 uran](../hosts.md) 送來的
     - `chats.threads` 只回這段對話的 Thread
 - **權限詢問：`chats.permit`**：`request_id` 要是這段對話還沒回答的詢問 (含先列出的)，輸入的 SHA-256 相符
     - 詢問只接受來自對話所屬 Environment 固定 IP、session id 是主機紀錄中執行中的回合

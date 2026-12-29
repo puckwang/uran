@@ -473,6 +473,8 @@ export interface Responses {
   "GET /api/chats/events": ChatEventsPage;
   "GET /api/chats/diff": DiffView;
   "GET /api/chats/image": ImagePart;
+  "GET /api/chats/file": FileView;
+  "POST /api/chats/file-open": FileOpened;
   "GET /api/chats/upload-part": ImagePart;
   "POST /api/chats/upload": ChatUploaded;
   "GET /api/chats/commands": SlashCommands;
@@ -1727,6 +1729,30 @@ export interface ImagePart {
   mime: string;
   data: string;
   parts: number;
+}
+
+/** `GET /api/chats/file`：檢視對話提到的檔案；`path`、`bytes` 只在找到一個可以檢視的檔案時有值 */
+export interface FileView {
+  state: "text" | "other" | "folder" | "many" | "missing" | "refused" | "stopped";
+  path: string;
+  /** 在 Agent 那台主機上的路徑 (只有 workspace 的) */
+  host_path: string | null;
+  bytes: number;
+  text: string;
+  truncated: boolean;
+  /** 同名的檔案 */
+  matches: string[];
+  /** 執行 WebUI 的這台用哪個 App 開文字檔；`folder` 為只能打開所在的資料夾 */
+  app: string;
+}
+
+/** `POST /api/chats/file-open`：在電腦上開啟對話提到的檔案 */
+export interface FileOpened {
+  state: "opened" | "revealed" | "many" | "missing" | "refused" | "folder" | "large" | "stopped" | "noapp";
+  /** 開的是唯讀的副本 */
+  copy: boolean;
+  /** 同名的檔案 */
+  matches: string[];
 }
 
 export interface BrowserTab {

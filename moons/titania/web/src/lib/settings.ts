@@ -56,6 +56,7 @@ export function checkCpus(s: string): Check {
 /** 未設定時沿用全域 (`gitlab.trigger_users`、`gitlab.trusted_users`) 的清單：清空 = 恢復未設定 (送 null) */
 const INHERIT_LIST: Kind = { t: "list", inherit: true };
 const choice = (...o: [string, string][]): Kind => ({ t: "choice", options: o.map(([value, label]) => ({ value, label })) });
+const TEXT_APP = choice(["default", "系統預設的文字編輯器"], ["zed", "Zed"], ["vscode", "Visual Studio Code"], ["cursor", "Cursor"], ["sublime", "Sublime Text"]);
 const LICENSE = choice(["warn", "提醒"], ["ask", "要核准才能 push"], ["off", "不提醒"]);
 const POLICY = choice(["deny", "禁止"], ["ask", "詢問"], ["allow", "允許"]);
 /** 權限頁的三態 (值同 POLICY，順序與文字同權限的其他列) */
@@ -408,6 +409,7 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "web.watch_wakes_per_day", label: "MR 變動每日喚醒上限", kind: INT },
         { key: "web.chat_images", label: "保存對話中的圖片", kind: BOOL },
         { key: "web.suggest_replies", label: "建議回答", kind: BOOL },
+        { key: "web.text_app", label: "文字檔用哪個 App 開", kind: TEXT_APP },
       ],
     },
   ],
@@ -541,6 +543,7 @@ export const HELP: Record<string, string> = {
   "web.background_minutes": "回合已回答完，但背景指令還沒結束時，再等多久就停止並通知，0 到 1440 分鐘。預設 10；0 為不停止。\n以 uran-bg 啟動的程式不受影響。下一個回合生效。",
   "web.chat_images": "保存 Agent 讀到的圖片 (例如截圖)，在對話中顯示。預設開啟。\n圖片裡的秘密不會遮蔽。圖片存在 ~/.uran/state/chats，對話刪除時一併刪除。下一個回合生效。",
   "web.suggest_replies": "Agent 在回覆後附上最多三個你可能的回答，點了直接送出。預設開啟。\n每次回覆會多用一點 token。Thread、流程與任務的對話沒有。下一個回合生效。",
+  "web.text_app": "在對話中檢視檔案時，用這台 Mac 的哪個 App 開。預設是系統的文字編輯器。\n圖片與 PDF 一律用「預覽程式」。App 要裝在「應用程式」資料夾。在 Linux 只打開檔案所在的資料夾。",
 };
 
 type Risk = readonly [when: (v: string | boolean) => boolean, text: string];

@@ -1,6 +1,8 @@
 // 對話文字中提到的 Thread：圖示加標題的標籤，點了開啟該 Thread (規則見 lib/mentions.ts)
 
-import { splitMentions, type Mentions, type MentionTarget } from "../lib/mentions";
+import { splitPaths, type FileRef, type PathPart } from "../lib/filePath";
+import { splitMentions, type MentionPart, type Mentions, type MentionTarget } from "../lib/mentions";
+import { FilePath } from "./FilePath";
 import { Icon } from "./Icon";
 
 /** 寫的是 id 時顯示標題 (沒有標題時照原文) */
@@ -13,7 +15,9 @@ export function ThreadMention({ text, target }: { text: string; target: MentionT
   );
 }
 
-/** 純文字 (使用者的訊息) */
+/** 純文字 (使用者的訊息)：提到的 Thread 與容器內的檔案路徑成為標籤 */
 export function MentionText({ text, mentions }: { text: string; mentions: Mentions }) {
-  return <>{splitMentions(text, mentions).map((p, i) => (typeof p === "string" ? p : <ThreadMention key={i} text={p.text} target={p.target} />))}</>;
+  const parts = splitMentions(text, mentions).flatMap((p): (MentionPart | PathPart)[] => (typeof p === "string" ? splitPaths(p) : [p]));
+  const files: FileRef[] = parts.flatMap((p) => (typeof p === "object" && "ref" in p ? [p.ref] : []));
+  return <>{parts.map((p, i) => (typeof p === "string" ? p : "ref" in p ? <FilePath key={i} file={p.ref} all={files} /> : <ThreadMention key={i} text={p.text} target={p.target} />))}</>;
 }

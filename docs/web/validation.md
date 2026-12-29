@@ -67,6 +67,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
     - 檔名：1 到 200 bytes，NFC，無 `/`、`\` 與看不見的字元，前後無空白，不是 `.`、`..`
     - 大小：1 bytes 到 20 MiB；每段解碼後最多 512 KiB，合計要等於宣告的大小
     - `files`：0 到 10 個不重複的 id；core 再檢查已上傳完、屬於同一個 Environment、沒有用過
+- **對話中的檔案路徑**：1 到 1024 bytes、單行、無看不見的字元；能不能開由 core 依[實際的位置](chats.md#檔案)判斷
 - **Agent、Environment 名稱**：`[a-z][a-z0-9-]{0,31}`
     - Environment 不可為 `edit`
 - **改名**：`{name, to}`，兩者都是上面的名稱規則

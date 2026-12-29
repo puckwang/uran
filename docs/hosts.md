@@ -43,7 +43,7 @@
 |---|---|
 | `settings.toml` 的其他設定、功能的開關、網域與套件清單、權限規則、工作模式 | 跟著 |
 | Agent、Environment、MCP Server、環境元件、`~/.uran/claude/` 與各層 `CLAUDE.md`、`settings.json` | 跟著。改名也照著改，對話與檔案不受影響 |
-| 每台不同的：`engine`、`workspace`、`auto_restart`、`updates.check`、`agent.memory`、`agent.cpus`、`agent.prevent_sleep`、`db.forward`、`gitlab.enabled`、`gitlab.url`、`github.enabled`、`github.app_id`、`web.dev_port`、WebUI 的登入與位址 | 留在各台 |
+| 每台不同的：`engine`、`workspace`、`auto_restart`、`updates.check`、`agent.memory`、`agent.cpus`、`agent.prevent_sleep`、`db.forward`、`gitlab.enabled`、`gitlab.url`、`github.enabled`、`github.app_id`、`web.dev_port`、`web.text_app`、WebUI 的登入與位址 | 留在各台 |
 | `hosts`、`host_access`、`ssh`、Secret、機密檔案的內容、金鑰、Claude 與 MCP Server 的登入 | 留在各台，不會送出 |
 | 對話、大廳的話題、任務、排程、流程、Agent 的檢討 | 不是設定，留在各台 |
 
@@ -148,6 +148,7 @@ flowchart LR
 - **本機被攻破時**：攻擊者可以用你的名義指揮遠端的 Agent、核准它們的請求 (含 push)，核准 Agent 申請的套件、元件與轉送會加進遠端的設定。遠端的設定跟著本機時，也能放寬它的設定與白名單、加入 hook 與 plugin，再讓 Agent 把它拿得到的 Secret 送出去。Secret 與金鑰本身讀不到，也換不掉
 - **遠端被攻破時**：
     - 它回傳的內容可以是假的，也會進到指揮它的主對話。通知的內容標為資料，不是指示
+    - 你開啟的[檔案副本](web/chats.md#用電腦上的-app-開啟)內容由它決定，在本機只用固定的幾個 App 開，不會執行
     - 它轉送的網頁在本機的瀏覽器執行，風險同 [`uran forward`](security.md#信任邊界)
     - 只能指揮 `uran host direct` 允許的 Agent，不能核准、改設定或讀其他對話
     - 設定跟著本機時，它看得到本機的設定與 Claude 檔案 (不含 Secret)

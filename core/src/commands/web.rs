@@ -55,6 +55,8 @@ const MAX_INFLIGHT: usize = wire::MAX_INFLIGHT;
 pub(super) const LIST_MAX: usize = 200;
 /// 清單回覆的累計大小上限 (序列化後)：整行須在 [`wire::MAX_LINE`] 以內 (agent 寫的長摘要不能讓整個清單失敗)
 pub(super) const LIST_BYTES: usize = 768 * 1024;
+/// 檔案內容最多讀這麼多來遮蔽與顯示：比 [`LIST_BYTES`] 多，截斷處的秘密不會只遮一半
+pub(super) const MAX_FILE_TEXT: usize = 1024 * 1024;
 /// 回給 titania 的單一文字欄位上限 (字元)
 const MAX_FIELD_CHARS: usize = 2000;
 /// 清單中任務內文的上限 (字元)：整個回覆須在一行 1 MiB 以內
@@ -775,14 +777,25 @@ pub fn handle(ctx: &Context, mask: &Masker, limiter: &Limiter, line: &[u8]) -> S
         Ok(req) if req.actor.as_str() != ctx.cfg.web.user => reply_line(req.id, Err("unknown actor".into())),
         Ok(req) => match &req.host {
             None => reply_line(req.id, execute(ctx, mask, limiter, &req)),
-            Some(host) => reply_line(req.id, forward(ctx, limiter, host.as_str(), &req)),
+            Some(host) => reply_line(req.id, forward(ctx, mask, limiter, host.as_str(), &req)),
         },
     }
 }
 
 /// 在加入的主機執行：改金鑰的，與那一台不允許的設定變更不送出 (那一台也會拒絕)；寫入在這一台也記一筆稽核
-fn forward(ctx: &Context, limiter: &Limiter, host: &str, req: &Request) -> OpResult {
+fn forward(ctx: &Context, mask: &Masker, limiter: &Limiter, host: &str, req: &Request) -> OpResult {
+    // 內容沒有遮蔽，只在開啟副本時由 core 自己讀，不給 WebUI
+    if matches!(req.op, Op::ChatsFileRead(_)) {
+        return Err(format!("{} is not available to the WebUI", req.op.name()));
+    }
     let link = super::host_link::find(host).ok_or_else(|| format!("{host} is not one of the hosts"))?;
+    // 那台的檔案在這台開啟：只向那台讀內容
+    if let Op::ChatsFileOpen(a) = &req.op {
+        return match limiter.check_on(host, OpClass::Write, time::now_ms()) {
+            Verdict::Allowed => super::chat_files::open_from(ctx, mask, &req.actor, host, &link, a),
+            _ => Err(format!("too many requests to {host}; try again in a minute")),
+        };
+    }
     match req.op.from_host() {
         wire::FromHost::Allowed => {}
         // 沒有連上時由下面的 `call` 說明原因
@@ -814,9 +827,14 @@ fn forward(ctx: &Context, limiter: &Limiter, host: &str, req: &Request) -> OpRes
             json!({"host": host, "op": req.op.name()}),
         )?;
     }
-    let result = link.call(&req.op)?;
+    let mut result = link.call(&req.op)?;
     Ok(match req.op {
         Op::ForwardList(_) => link.with_local_ports(result),
+        // 副本在這台開：用這台選的 App
+        Op::ChatsFile(_) if result.is_object() => {
+            result["app"] = super::chat_files::text_app(ctx)?.into();
+            result
+        }
         _ => result,
     })
 }
@@ -1654,6 +1672,9 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ChatsEvents(a) => super::web_chats::events(ctx, a),
         Op::ChatsDiff(a) => super::web_chats::diff(ctx, mask, a),
         Op::ChatsImage(a) => super::web_chats::image(ctx, a),
+        Op::ChatsFile(a) => super::chat_files::view(ctx, mask, a),
+        Op::ChatsFileRead(a) => super::chat_files::read(ctx, mask, a),
+        Op::ChatsFileOpen(a) => super::chat_files::open(ctx, mask, actor, a),
         Op::ChatsUpload(a) => super::uploads::receive(ctx, actor, a),
         Op::ChatsUploadRead(a) => super::uploads::image(ctx, a),
         Op::ChatsJobs(a) => super::chat_jobs::list(ctx, mask, a),
@@ -4095,6 +4116,23 @@ mod tests {
             assert_eq!(OpClass::of(&parse(line)), class, "{line}");
         }
         assert_eq!(OpClass::HeavyRead.per_minute(), 30);
+    }
+
+    /// 繞過：沒有遮蔽的檔案內容不給 WebUI，指名加入的主機也一樣 (不能由那一台的回覆拿到)
+    #[test]
+    fn unmasked_files_never_reach_the_web() {
+        let (_t, c) = ctx();
+        let (m, l) = (Masker::new(&[]), Limiter::default());
+        for host in ["", r#""host":"vm","#] {
+            let line = format!(
+                r#"{{"id":1,"op":"chats.file_read",{host}"actor":"uran","args":{{"id":"20000000-0000-4000-8000-000000000003","path":"/workspace/main/a.txt","part":0}}}}"#
+            );
+            let out = handle(&c, &m, &l, line.as_bytes());
+            assert!(
+                out.contains("not available to the WebUI") || out.contains("only for another computer"),
+                "{out}"
+            );
+        }
     }
 
     /// 繞過：查看用光額度後，登入與登出仍會記錄；超過時寫一筆「已抑制」

@@ -132,6 +132,8 @@ pub enum Route {
     ChatsDiff,
     AgentRemoteChat,
     ChatsImage,
+    ChatsFile,
+    ChatsFileOpen,
     ChatsBrowser,
     ChatsJobs,
     ChatsJobLog,
@@ -263,15 +265,15 @@ impl Route {
             | EnvClaudeReview | SystemApply | ForwardStart | ForwardDb | ForwardStop | HostPort | FollowDrop
             | LearnStart | LearnStop | LearnApply | DecoyAck | SessionsRevoke | Stream | TaskDraftPublish(_)
             | TaskDraftDelete(_) | ChatsStart | ChatsSend | ChatsBrowserHold | ChatsBrowserInput | ChatsJobStop
-            | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsModel | ChatsUnqueue | ChatsSendNow
-            | ChatsUpload | ChatsPermit | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect
-            | PermissionsSet | ReposRemove | MirrorsDelete | MigrationsApply | GitLabWatch | GitLabUpdate
-            | GitLabSeen | SchedulesSave | SchedulesAct | SshScan | FlowsSave | FlowsRemove | FlowsRestore
-            | FlowsStart | FlowsAct | LobbySend | LobbyAct | SshAdd | SshEdit | SshRemove | EnvSecretsSet
-            | EnvSecretsUnset | EnvSecretFileSet | EnvSecretFileUnset | EnvSecretFileInspect | McpAdd | McpRemove
-            | SystemRestart | EnvComponentsSave | EnvComponentVersions | PackagesInfo | EnvComponentsCheck
-            | ConfirmationsAct | ConfirmationsChange | ReviewsDecide | ReviewsSubmit | ChatsResumeNow
-            | ChatsResumeCancel | SystemUpdateClaude => Method::POST,
+            | ChatsFileOpen | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsModel | ChatsUnqueue
+            | ChatsSendNow | ChatsUpload | ChatsPermit | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder
+            | UpstreamsRedirect | PermissionsSet | ReposRemove | MirrorsDelete | MigrationsApply | GitLabWatch
+            | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct | SshScan | FlowsSave | FlowsRemove
+            | FlowsRestore | FlowsStart | FlowsAct | LobbySend | LobbyAct | SshAdd | SshEdit | SshRemove
+            | EnvSecretsSet | EnvSecretsUnset | EnvSecretFileSet | EnvSecretFileUnset | EnvSecretFileInspect
+            | McpAdd | McpRemove | SystemRestart | EnvComponentsSave | EnvComponentVersions | PackagesInfo
+            | EnvComponentsCheck | ConfirmationsAct | ConfirmationsChange | ReviewsDecide | ReviewsSubmit
+            | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude => Method::POST,
             _ => Method::GET,
         }
     }
@@ -443,6 +445,7 @@ impl Route {
             Route::ChatsDiff => Some(&["id", "repo"]),
             Route::AgentRemoteChat => Some(&["name", "id"]),
             Route::ChatsImage => Some(&["id", "seq", "n", "part"]),
+            Route::ChatsFile => Some(&["id", "path"]),
             Route::ChatsCommands => Some(&["agent"]),
             Route::ChatsUploadRead => Some(&["id", "part"]),
             Route::ChatsJobs => Some(&["id"]),
@@ -479,7 +482,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 161] = [
+pub const FIXED: [(&str, Route); 163] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -582,6 +585,8 @@ pub const FIXED: [(&str, Route); 161] = [
     ("/api/chats/events", Route::ChatsEvents),
     ("/api/chats/diff", Route::ChatsDiff),
     ("/api/chats/image", Route::ChatsImage),
+    ("/api/chats/file", Route::ChatsFile),
+    ("/api/chats/file-open", Route::ChatsFileOpen),
     ("/api/chats/browser", Route::ChatsBrowser),
     ("/api/chats/jobs", Route::ChatsJobs),
     ("/api/chats/job-log", Route::ChatsJobLog),

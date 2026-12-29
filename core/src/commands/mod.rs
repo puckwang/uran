@@ -16,6 +16,7 @@ mod audit;
 mod browser_view;
 mod build;
 mod chat;
+mod chat_files;
 mod chat_images;
 mod chat_jobs;
 pub(crate) mod claude_cmd;

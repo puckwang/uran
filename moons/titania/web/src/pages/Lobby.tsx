@@ -22,8 +22,12 @@ import { reasonText } from "../lib/coreText";
 import { formatMs } from "../lib/format";
 import { agentLabel } from "../lib/labels";
 import { ALL, insertMention, isLong, mentions, onlyAgent, quote, recipients, RECENT, replies, saidParts, seatLabel, seatPlan, seatShown, topicBusy, topicOrder, topicTitle, topicWaits, typingMention } from "../lib/lobby";
+import { FilesOf, FileViewer } from "../components/FilePath";
+import { useFilePanel } from "../components/FilePanel";
+import { MentionText } from "../components/ThreadMention";
 import { Markdown } from "../lib/markdown";
-import { chatSideWidth } from "../lib/prefs";
+import { NO_MENTIONS } from "../lib/mentions";
+import { chatFileWidth, chatSideWidth } from "../lib/prefs";
 import { TICK_MS, useTick } from "../lib/stamp";
 import { clean } from "../lib/text";
 import { useAction, useApi, useBusy } from "../lib/useApi";
@@ -66,7 +70,16 @@ export function Lobby({ closed, side }: { closed: boolean; side: string | null }
     if (was.side !== side) closeConfirmations();
     else go({ page: "lobby", closed }, true);
   }, [side, confirming, closed]);
-  const split = !narrow && side !== null;
+  const files = useFilePanel(wrap, narrow);
+  const closeFile = files.close;
+  useEffect(() => closeFile(), [side, closeFile]);
+  useEffect(() => {
+    if (confirming) closeFile();
+  }, [confirming, closeFile]);
+  useEffect(() => {
+    if (files.on) closeConfirmations();
+  }, [files.on]);
+  const split = !narrow && (side !== null || files.beside);
   const openSide = (chat: string): string => (narrow ? href({ page: "chats", id: chat }) : href({ page: "lobby", closed, side: chat }));
   // 焦點：開啟時移到右分割的標題，關閉時回到原本的「看過程」
   const last = useRef(side);
@@ -100,6 +113,7 @@ export function Lobby({ closed, side }: { closed: boolean; side: string | null }
     el?.focus({ preventScroll: true });
   };
   return (
+    <FileViewer.Provider value={files.viewer}>
     <div className="page ch-page">
       <div ref={wrap} className={split ? "ch-wrap split" : "ch-wrap"}>
         <section className="ch-main lb" aria-label="大廳">
@@ -163,8 +177,9 @@ export function Lobby({ closed, side }: { closed: boolean; side: string | null }
             </div>
           )}
         </section>
-        {split && <Splitter store={chatSideWidth} name="--ch-side-w" grow={-1} room={chatRoom} label="右分割的寬度" controls="ch-side" />}
-        {split && (
+        {split && <Splitter key={files.beside ? "file" : "side"} store={files.beside ? chatFileWidth : chatSideWidth} name="--ch-side-w" grow={-1} room={chatRoom} label="右分割的寬度" controls="ch-side" />}
+        {files.panel}
+        {split && !files.beside && side !== null && (
           <ChatPane
             key={side}
             id={side}
@@ -179,6 +194,7 @@ export function Lobby({ closed, side }: { closed: boolean; side: string | null }
         )}
       </div>
     </div>
+    </FileViewer.Provider>
   );
 }
 
@@ -211,7 +227,7 @@ function Topic({ t, open, onFold, now, agents, side, busy, relay, openSide, post
       {t.messages.map((m, i) => (
         <div key={m.id} className="lb-m">
           {(m.agent ?? null) === null ? (
-            <Said m={m} now={now} first={i === 0} onFold={i === 0 && !topicBusy(t) ? () => onFold(false) : undefined} />
+            <Said m={m} chat={t.seats[0]?.chat ?? null} now={now} first={i === 0} onFold={i === 0 && !topicBusy(t) ? () => onFold(false) : undefined} />
           ) : (
             <Reply m={m} now={now} process={m.chat !== undefined && t.seats.some((s) => s.chat === m.chat) ? openSide(m.chat) : null} onQuote={() => onQuote(m)} />
           )}
@@ -237,10 +253,13 @@ function Topic({ t, open, onFold, now, agents, side, busy, relay, openSide, post
 }
 
 /** 你說的 */
-function Said({ m, now, first, onFold }: { m: LobbyMessage; now: number; first: boolean; onFold?: () => void }) {
+/** chat：這個話題的一段對話 (檔案由它的 Agent 讀；所有 Agent 共用 workspace) */
+function Said({ m, chat, now, first, onFold }: { m: LobbyMessage; chat: string | null; now: number; first: boolean; onFold?: () => void }) {
   return (
     <div className={first ? "lb-me" : "lb-me next"}>
-      <span className="lb-me-x">{saidParts(clean(m.text), m.to).map((p, i) => (typeof p === "string" ? p : <At key={i} name={p.agent} />))}</span>
+      <FilesOf.Provider value={chat}>
+        <span className="lb-me-x">{saidParts(clean(m.text), m.to).map((p, i) => (typeof p === "string" ? <MentionText key={i} text={p} mentions={NO_MENTIONS} /> : <At key={i} name={p.agent} />))}</span>
+      </FilesOf.Provider>
       <When ts={m.created_ms} now={now} className="lb-t" />
       {onFold && (
         <button type="button" className="icon-btn sm" aria-label="收合話題" title="收合" aria-expanded onClick={onFold}>
@@ -296,7 +315,9 @@ function Reply({ m, now, process, onQuote }: { m: LobbyMessage; now: number; pro
       }
     >
       <div className={`${handed ? "lb-via" : "ch-text"}${long && !all ? " lb-cut" : ""}`}>
-        <Markdown source={m.text} linkify />
+        <FilesOf.Provider value={m.chat ?? null}>
+          <Markdown source={m.text} linkify paths={m.chat !== undefined} />
+        </FilesOf.Provider>
       </div>
       <div className="lb-go">
         {long && (

@@ -186,6 +186,8 @@
     - `kind`：`user`、`notice`、`text`、`tool_use`、`tool_result`、`permit`、`turn_end`；`user` 的 `from` 為主對話的 Agent (主對話給 Thread 的一句)；`permit` 的 `allow` 為 `null` (詢問中)、`true`、`false`
     - `images` 只在 `tool_result`：`[{mime, width, height, bytes, offset, sha256, skipped?}]`；`skipped` 為沒有保存的原因 (`off`、`type`、`size`、`pixels`、`count`、`full`、`error`)
 - `GET /api/chats/image?id=&seq=&n=&part=`：`{mime, data, parts}`：圖片的一段 (512 KiB，各自以標準 base64 編碼)；`mime` 為 `image/png`、`image/jpeg`、`image/webp`、`image/gif`，已清除時 `parts` 為 0
+- `GET /api/chats/file?id=&path=`：`{state, path, host_path, bytes, text, truncated, matches, app}`：檢視 Agent 提到的檔案；`path` 1–1024 bytes、單行、沒有看不見的字元，能不能讀由 core 判斷
+- `POST /api/chats/file-open` `{id, path, reveal}`：`{state, copy, matches}`：在主機上以固定的 App 開啟；`path` 同上
 - `GET /api/chats/threads?id=`：`{threads: ChatView[], truncated}`：主對話的所有 Thread (含已封存的)，最近有活動的在前
 - `GET /api/chats/diff?id=&repo=：`{repos, diff, truncated, running}`：Agent 登記的 repo、`git diff` (遮蔽秘密，最多 2 MiB；超過時只留前面的完整行，`truncated` 為 `true`)、Environment 的容器是否在執行 (沒在執行時 `diff` 為空字串，不讀取)
 - **`POST /api/chats/start` `{agent, text}` 或 `{agent, task_id, chat_id?}`**：`{id}`

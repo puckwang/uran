@@ -352,6 +352,8 @@ pub struct WebConfig {
     pub chat_images: bool,
     /// 請 Agent 在回覆最後附上幾個建議的回答
     pub suggest_replies: bool,
+    /// 用哪個 App 開文字檔 ([`uran_web_proto::settings::TEXT_APPS`])
+    pub text_app: String,
 }
 
 /// `web.chat_minutes` 的預設與範圍 (分鐘)
@@ -386,6 +388,7 @@ impl Default for WebConfig {
             watch_wakes_per_day: DEFAULT_WATCH_WAKES,
             chat_images: true,
             suggest_replies: true,
+            text_app: "default".into(),
         }
     }
 }
@@ -452,6 +455,12 @@ impl WebConfig {
         uran_web_proto::WebHost::parse(&self.hostname)
             .map_err(|e| Error::new(format!("web.hostname: {}", e.reason)))?;
         uran_web_proto::Username::parse(&self.user).map_err(|e| Error::new(format!("web.user: {}", e.reason)))?;
+        if !uran_web_proto::settings::TEXT_APPS.contains(&self.text_app.as_str()) {
+            return Err(Error::new(format!(
+                "web.text_app must be one of: {}",
+                uran_web_proto::settings::TEXT_APPS.join(", ")
+            )));
+        }
         for (key, v, range) in [
             ("idle_minutes", self.idle_minutes, WEB_IDLE_MINUTES),
             ("max_hours", self.max_hours, WEB_MAX_HOURS),
@@ -2478,6 +2487,8 @@ mod tests {
             "[web]\nmax_hours = 73",
             "[web]\nmax_hours = -1",
             "[web]\nchat_minutes = 0",
+            "[web]\ntext_app = \"Terminal\"",
+            "[web]\ntext_app = \"\"",
             "[web]\nchat_minutes = 1441",
             "[web]\nchat_minutes = -300",
             "[web]\nchat_minutes = 300.5",
