@@ -131,35 +131,34 @@ export function takeBack(box: string, id: string, files: string): Outgoing | nul
 
 const said = (text: string): string => clean(splitFiles(text).text).trim();
 
-const MOUNT = "/workspace";
-/** `file://` 網址的 `%20` 等，core 換成路徑時會解開 */
-const urls = (text: string): string =>
-  text.replace(/file:\/\/\S+/g, (u) => {
+/** `file://` 網址換成解碼後的路徑 (同 core 的 chat_files::to_container) */
+const plainPaths = (text: string): string =>
+  text.replace(/file:\/\/(?:localhost)?(\/[^\s"'`<>()、。，；「」]*)/g, (url, path: string) => {
     try {
-      return decodeURIComponent(u);
+      return decodeURIComponent(path);
     } catch {
-      return u;
+      return url;
     }
   });
 
 /**
- * 伺服器的內容是不是這一則：core 會把電腦上的 workspace 換成 `/workspace` (docs/web/chats.md「貼上電腦上的路徑」)，
- * 畫面不知道 workspace 在哪裡，所以伺服器寫 `/workspace` 的地方，送出的可以是別的路徑開頭
+ * 你打的 (`typed`) 是不是伺服器記下的 (`kept`)。core 把主機上 workspace 的路徑換成容器內的 `/workspace`，
+ * 所以那幾處可以是別的路徑，其餘要相同
  */
-function same(sent: string, got: string): boolean {
-  if (sent === got) return true;
-  const [head, ...parts] = got.split(MOUNT) as [string, ...string[]];
-  if (parts.length === 0) return false;
-  const text = urls(sent);
-  if (!text.startsWith(head)) return false;
-  let at = head.length;
-  return parts.every((part, i) => {
-    if (!/^(?:\/|~\/|file:\/\/)/.test(text.slice(at, at + 7))) return false;
-    const next = i === parts.length - 1 ? text.length - part.length : text.indexOf(part, at + 1);
-    if (next <= at || !text.startsWith(part, next) || text.slice(at, next).includes("\n")) return false;
-    at = next + part.length;
-    return true;
-  });
+export function sameSaid(typed: string, kept: string): boolean {
+  if (typed === kept) return true;
+  const [first = "", ...rest] = kept.split("/workspace");
+  if (rest.length === 0) return false;
+  const text = plainPaths(typed);
+  if (!text.startsWith(first)) return false;
+  let at = first.length;
+  for (const [i, part] of rest.entries()) {
+    if (!/[/~]/.test(text.charAt(at))) return false;
+    const to = i === rest.length - 1 ? text.length - part.length : text.indexOf(part, at + 1);
+    if (to <= at || !text.startsWith(part, to) || text.slice(at, to).includes("\n")) return false;
+    at = to + part.length;
+  }
+  return true;
 }
 
 /**
@@ -175,7 +174,7 @@ export function arrived(items: readonly Outgoing[], events: readonly Pick<ChatEv
     ...queued.filter((q) => (q.from ?? null) === null).map((q) => ({ seq: Infinity, queue: q.id as number | null, text: said(q.text) })),
   ];
   for (const x of [...items].sort((a, b) => Number(a.state === "failed") - Number(b.state === "failed"))) {
-    const fits = got.filter((g) => same(clean(x.text).trim(), g.text) && (g.queue === null ? g.seq > x.after : x.after !== Infinity && !x.known.includes(g.queue)));
+    const fits = got.filter((g) => sameSaid(clean(x.text).trim(), g.text) && (g.queue === null ? g.seq > x.after : x.after !== Infinity && !x.known.includes(g.queue)));
     const g = fits[x.skip];
     if (g === undefined) continue;
     got.splice(got.indexOf(g), 1);

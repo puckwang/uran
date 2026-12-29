@@ -10,13 +10,14 @@
 //! 送出去或帶進來)，也可對主機上其他 localhost 服務發請求。獨立的瀏覽器 profile 只隔離 cookie 與儲存。
 
 use std::io::{BufRead, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener};
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use super::host_gate::{Gate, Hosts};
+use super::sock::Sock;
 use super::{Context, agent};
 use crate::error::{Error, Result};
 use crate::{home, process};
@@ -38,9 +39,29 @@ process.stdout.on('error',()=>process.exit(0));";
 /// db 容器內的管道：bash 的 `/dev/tcp` 接到 127.0.0.1:5432 (postgres image 沒有 node、nc；固定的指令)
 const DB_PIPE: &str = "exec 3<>/dev/tcp/127.0.0.1/5432 || exit 1; /bin/cat <&3 & /bin/cat >&3; wait";
 
+/// 接給另一台 ([`super::db_pair`])：連 db 在內部網路的位址，不是 127.0.0.1。
+/// 官方 image 預設讓 127.0.0.1 免密碼，連到這裡一律要密碼。
+/// 任一端結束就關掉：斷線後 PostgreSQL 還以為備庫連著時，停止前會等它 60 秒。
+/// 最後的 `wait` 不可省：容器的 PID 1 是 PostgreSQL，沒收掉的 `cat` 會變成它的子程序，
+/// 被 signal 結束時 PostgreSQL 當成自己的程序當掉，中斷所有連線並重新啟動
+const DB_PEER_PIPE: &str = "exec 3<>/dev/tcp/db/5432 4<&0 || exit 1; /bin/cat <&3 & a=$!; /bin/cat <&4 >&3 & b=$!; wait -n; kill $a $b 2>/dev/null; wait; exit 0";
+
+/// 另一台的一條連線執行的 compose 參數 (固定的程式)
+pub fn db_peer_args() -> [&'static str; 6] {
+    ["exec", "-T", "db", "/bin/bash", "-c", DB_PEER_PIPE]
+}
+
 /// `uran db forward` 每個連線執行的 compose 參數 (服務名稱之後只有固定的程式)。
 pub fn db_exec_args() -> [&'static str; 6] {
     ["exec", "-T", "db", "/bin/bash", "-c", DB_PIPE]
+}
+
+/// 這台目前的資料庫：當備庫時走轉接容器 (連著時接到主庫)，否則直接連
+pub fn db_args(home: &crate::home::Home) -> [&'static str; 6] {
+    match crate::db_pair::load(home) {
+        Some(p) if p.role == crate::db_pair::Role::Standby => db_peer_args(),
+        _ => db_exec_args(),
+    }
 }
 
 /// 每個連線在 Environment 的容器內執行的指令 (容器名稱之後只有固定的程式與 port 數字)
@@ -215,7 +236,7 @@ pub fn run_db(ctx: &Context, host_port: u16) -> Result<()> {
     );
     serve(listener, MAX_CONNECTIONS, &|| {
         let mut cmd = ctx.compose_all().unwrap_or_else(|_| Command::new("false"));
-        cmd.args(db_exec_args());
+        cmd.args(db_args(&ctx.home));
         cmd
     });
     Ok(())
@@ -261,26 +282,30 @@ fn serve_noting(
             }
             let active = active.clone();
             scope.spawn(move || {
-                let _ = relay_until(stream, make(), || false, refused, hosts);
+                let _ = relay_until(stream.into(), make(), || false, refused, hosts);
                 active.fetch_sub(1, Ordering::SeqCst);
             });
         }
     });
 }
 
-/// 一個連線 (daemon 的 WebUI 轉送)：同 [`relay_until`]
-pub fn relay_stream(stream: TcpStream, cmd: Command, closed: impl Fn() -> bool + Sync) -> std::io::Result<()> {
-    relay_until(stream, cmd, closed, None, None)
+/// 一個連線 (daemon 的 WebUI 轉送)：同 [`relay_until`]。回傳送往容器與送回的位元組數
+pub fn relay_stream(
+    stream: impl Into<Sock>,
+    cmd: Command,
+    closed: impl Fn() -> bool + Sync,
+) -> std::io::Result<(u64, u64)> {
+    relay_until(stream.into(), cmd, closed, None, None)
 }
 
 /// 同 [`relay_stream`]，但 HTTP 的 Host 必須是這台電腦的位址 ([`super::host_gate`])：Environment 的一般轉送
 pub(super) fn relay_local(
-    stream: TcpStream,
+    stream: std::net::TcpStream,
     cmd: Command,
     hosts: Hosts,
     closed: impl Fn() -> bool + Sync,
-) -> std::io::Result<()> {
-    relay_until(stream, cmd, closed, None, Some(hosts))
+) -> std::io::Result<(u64, u64)> {
+    relay_until(stream.into(), cmd, closed, None, Some(hosts))
 }
 
 /// 檢查 `closed` 的間隔
@@ -290,14 +315,14 @@ const CLOSE_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 /// `closed()` 成立 (轉送停止或到期) 時關閉 socket 並結束子程序：長連線 (WebSocket、HMR、long-poll) 也一併中斷
 /// 有 `refused` 時讀 stderr：[`PIPE`] 連不上時印出的錯誤代碼。`hosts`：見 [`super::host_gate`]
 fn relay_until(
-    stream: TcpStream,
+    stream: Sock,
     mut cmd: Command,
     closed: impl Fn() -> bool + Sync,
     refused: Refused,
     hosts: Option<Hosts>,
-) -> std::io::Result<()> {
-    // 回應的 header 與內容常分兩次寫出：不等上一段的確認 (否則每個請求可能多約 40 ms)
-    let _ = stream.set_nodelay(true);
+) -> std::io::Result<(u64, u64)> {
+    // 回應的 header 與內容常分兩次寫出
+    stream.send_at_once();
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -318,19 +343,21 @@ fn relay_until(
         let mut c = lock();
         let _ = c.kill();
         let _ = c.wait();
-        return Ok(());
+        return Ok((0, 0));
     };
-    let mut from = stream.try_clone()?;
+    let from = stream.try_clone()?;
     let watch = stream.try_clone()?;
-    let mut to = stream;
+    let to = stream;
     let done = std::sync::atomic::AtomicBool::new(false);
     let gate = hosts.map(Gate::new);
     let gate = gate.as_ref();
+    let (up, down) = (AtomicU64::new(0), AtomicU64::new(0));
     std::thread::scope(|s| {
+        let up = &up;
         let lock = &lock;
         s.spawn(move || {
             if let Some(g) = gate {
-                match g.admit(&mut from) {
+                match g.admit(&from) {
                     Ok(Some(head)) if stdin.write_all(&head).and_then(|()| stdin.flush()).is_ok() => {}
                     _ => {
                         let _ = lock().kill();
@@ -338,7 +365,7 @@ fn relay_until(
                     }
                 }
             }
-            let _ = copy(&mut from, &mut stdin);
+            let _ = copy(&mut &from, &mut stdin, up);
             // 關閉子程序的 stdin：容器內的連線收到 EOF
         });
         s.spawn(|| {
@@ -360,21 +387,21 @@ fn relay_until(
                 })
             });
         }
-        let mut out = Answer { gate, to: &mut to };
-        let _ = copy(&mut stdout, &mut out);
+        let mut out = Answer { gate, to: &to };
+        let _ = copy(&mut stdout, &mut out, &down);
         let _ = to.shutdown(Shutdown::Both);
         done.store(true, Ordering::SeqCst);
     });
     let mut c = lock();
     let _ = c.kill();
     let _ = c.wait();
-    Ok(())
+    Ok((up.into_inner(), down.into_inner()))
 }
 
 /// 送回 client 的一端：檢查完 Host 之前先等 ([`Gate::may_answer`])
 struct Answer<'a> {
     gate: Option<&'a Gate>,
-    to: &'a mut TcpStream,
+    to: &'a Sock,
 }
 
 impl Write for Answer<'_> {
@@ -406,7 +433,7 @@ pub(super) fn for_lines(r: impl Read, mut f: impl FnMut(&[u8])) {
     }
 }
 
-fn copy(r: &mut dyn Read, w: &mut dyn Write) -> std::io::Result<()> {
+fn copy(r: &mut dyn Read, w: &mut dyn Write, count: &AtomicU64) -> std::io::Result<()> {
     let mut buf = [0u8; 16 * 1024];
     loop {
         let n = r.read(&mut buf)?;
@@ -415,12 +442,14 @@ fn copy(r: &mut dyn Read, w: &mut dyn Write) -> std::io::Result<()> {
         }
         w.write_all(&buf[..n])?;
         w.flush()?;
+        count.fetch_add(n as u64, Ordering::Relaxed);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpStream;
     use std::time::Duration;
 
     /// 容器名稱之後是固定的程式 (絕對路徑) 與數字，不經 shell、不帶 -t
@@ -460,6 +489,24 @@ mod tests {
     }
 
     /// db 的管道：compose exec 不配置 tty、服務名稱之後是固定的 bash 指令，只連容器內的 127.0.0.1:5432
+    /// 備庫的這台：`127.0.0.1` 是唯讀的那份，要走轉接容器
+    #[test]
+    fn a_standby_is_reached_through_the_relay() {
+        use crate::db_pair::{Pair, Role, update};
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("h")).unwrap();
+        std::fs::create_dir_all(home.path("state")).unwrap();
+        assert_eq!(db_args(&home), db_exec_args());
+        for (role, args) in [(Role::Primary, db_exec_args()), (Role::Standby, db_peer_args())] {
+            update(&home, |x| {
+                *x = Some(Pair::new("key:k", role));
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(db_args(&home), args);
+        }
+    }
+
     #[test]
     fn db_exec_runs_a_fixed_program() {
         let a = db_exec_args();
@@ -469,6 +516,44 @@ mod tests {
             !a.iter()
                 .any(|x| *x == "-t" || *x == "--privileged" || *x == "-u" || *x == "--user")
         );
+    }
+
+    /// 任一端結束，另一端立刻知道
+    #[test]
+    fn the_pipe_to_the_other_computer_ends_with_either_side() {
+        use std::time::Duration;
+        // 沒收掉的 cat 會讓容器的 PostgreSQL 重新啟動；這裡看不出來 (要 PostgreSQL 是 PID 1)
+        assert!(DB_PEER_PIPE.contains("kill $a $b 2>/dev/null; wait;"));
+        let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let to = format!("/dev/tcp/127.0.0.1/{}", l.local_addr().unwrap().port());
+        let script = DB_PEER_PIPE.replace("/dev/tcp/db/5432", &to);
+        for server_first in [true, false] {
+            let mut child = Command::new("/bin/bash")
+                .args(["-c", &script])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let (mut db, _) = l.accept().unwrap();
+            db.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let (mut stdin, mut stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+            stdin.write_all(b"hi").unwrap();
+            let mut two = [0u8; 2];
+            db.read_exact(&mut two).unwrap();
+            db.write_all(b"last").unwrap();
+            let mut four = [0u8; 4];
+            stdout.read_exact(&mut four).unwrap();
+            assert_eq!((&two, &four), (b"hi", b"last"));
+            if server_first {
+                drop(db);
+                let mut rest = Vec::new();
+                stdout.read_to_end(&mut rest).unwrap();
+            } else {
+                drop(stdin);
+                assert_eq!(db.read(&mut two).unwrap(), 0);
+            }
+            child.wait().unwrap();
+        }
     }
 
     /// bash 的管道實際可用：連到本機的服務、資料往返，連不上時結束
@@ -680,7 +765,7 @@ mod tests {
                     n.fetch_add(1, Ordering::SeqCst);
                 };
                 relay_until(
-                    stream,
+                    stream.into(),
                     cmd,
                     || false,
                     Some(&refused),

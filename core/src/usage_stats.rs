@@ -186,6 +186,20 @@ impl Store {
         Ok(())
     }
 
+    /// `[from, from + span)` 內有用量的 Agent
+    pub fn usage_agents(&self, from: i64, span: i64) -> Result<Vec<String>> {
+        let mut q = self
+            .conn
+            .prepare(
+                "SELECT DISTINCT agent FROM usage WHERE ts_ms >= ?1 AND ts_ms < ?2 AND kind != 'cost' ORDER BY agent",
+            )
+            .map_err(|e| self.db(e))?;
+        q.query_map(params![from, from + span], |r| r.get(0))
+            .map_err(|e| self.db(e))?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(|e| self.db(e))
+    }
+
     /// `[from, from + span)` 的用量，每 `bucket` 毫秒一格。session 以 Claude Code 的 session id 合併
     /// (沒有時為 uran 的 session)；標題為同 id 的對話 (WebUI 對話的 id 即 Claude 的 session id)
     /// `agent` 指定時只算這個 Agent (在取前 [`MAX_SESSIONS`] 個之前篩選)。
@@ -381,6 +395,9 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(s.usage_stats(1_000_000, 600_000, 300_000, Some("dev")).unwrap(), st);
+        // 下拉選單的 Agent：不受篩選影響，範圍外的不列
+        assert_eq!(s.usage_agents(1_000_000, 600_000).unwrap(), ["dev"]);
+        assert!(s.usage_agents(0, 10).unwrap().is_empty());
         assert_eq!(st.trend.len(), 2);
         assert_eq!(st.trend[0].output, 1_000_000);
         assert_eq!((st.trend[1].cache_read, st.trend[1].input), (1_000_000, 5));

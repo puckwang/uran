@@ -1,9 +1,10 @@
-// 新增對話時先選的 Agent (`web.new_chat_agent`；docs/configuration.md)：`<agent>`，其他主機的為 `<主機>/<agent>`
+// 新增對話時先選的 Agent (`web.new_chat_agent`；docs/configuration.md)：`<agent>`，其他主機的為 `<主機>:<agent>`
 
 import { useEffect, useState } from "react";
 import type { AgentView, ConfigView } from "../api/types";
 import { apiOn, hostKey, useHost, type HostName } from "./hosts";
 import { chatDraft, NEW } from "./chatDrafts";
+import { splitFar } from "./hostScope";
 import { outgoing } from "./outbox";
 import { go } from "./router";
 
@@ -12,8 +13,8 @@ export const START_AGENT = "web.new_chat_agent";
 /** 設定的值 → 哪一台的哪個 Agent；沒有設定為 null */
 export function parseStart(v: unknown): { host: HostName; agent: string } | null {
   if (typeof v !== "string" || v === "") return null;
-  const at = v.indexOf("/");
-  return at < 0 ? { host: null, agent: v } : { host: v.slice(0, at), agent: v.slice(at + 1) };
+  const [host, agent] = splitFar(v);
+  return { host, agent };
 }
 
 let here = false;

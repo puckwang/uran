@@ -6,7 +6,7 @@
 
 同源、JSON。回應的結構見 [titania 協定](../../moons/titania/docs/protocol.md#前端-api-的回應)。
 
-加入的[主機](../hosts.md)：`GET /api/hosts` 列出，其他 API 改用 `/api/h/<主機>/…` 就在那台執行。登入、session、即時更新與主機清單除外；檢查 (session、CSRF、大小) 與本機相同。
+加入的[主機](../hosts.md)：`GET /api/hosts` 列出 (狀態、連上或斷線的時間 `since_ms`、下次重試 `retry_ms`、延遲 `latency_ms`、設定最近一次確認跟上 `synced_ms`、等它連上才送的 Agent 訊息數 `unsent`)，`GET /api/hosts/servers` 列出分享中的 server，`POST /api/hosts/servers/stop` (`{id}`) 停止；其他 API 改用 `/api/h/<主機>/…` 就在那台執行。登入、session、即時更新與主機清單除外；檢查 (session、CSRF、大小) 與本機相同。
 
 | Method 與路徑 | 用途 |
 |---|---|
@@ -17,7 +17,7 @@
 | `GET /api/dashboard?range=` | 總覽的 widget 資料，`range` 只接受 `1h`、`24h`、`7d`，位元組完全相等 |
 | | 主機稽核讀不到時 `audit_error` 為 true，`security`、`gitlab` 為空 |
 | `GET /api/quota` | 訂閱配額：5 小時、每週的已用百分比與重置時間，百分比為 0–100 的整數 |
-| `GET /api/usage?range=` | [用量分析](screens.md#用量分析)：`range` 只接受 `1h`、`5h`、`24h`、`7d`、`30d`；趨勢、session (最多 200，`session_count` 為全部的數量)、模型、tool (最多 50)、各 Agent 的 skill (最多 200)；趨勢、模型、tool 與 skill 含沒列出的 session |
+| `GET /api/usage?range=&agent=` | [用量分析](screens.md#用量分析)：`range` 只接受 `1h`、`5h`、`24h`、`7d`、`30d`；`agent` 必填，空字串為全部，有值時全部數字只算它 (`agents` 仍列出期間內有用量的)；趨勢、session (最多 200，`session_count` 為全部的數量)、模型、tool (最多 50)、各 Agent 的 skill (最多 200)；趨勢、模型、tool 與 skill 含沒列出的 session |
 | `GET /api/usage/session?agent=&session=` | 一個 session 的每次 API 呼叫 (最多 5000 點，超過時取樣)、大的 tool 結果、壓縮與 subagent；`session` 為小寫 hex 與 `-` (8..=64)；只讀這個 Agent 有用量紀錄的 session，其他回 `found: false` |
 | `POST /api/decoy/ack` | 解除 Environment 誘餌檔的鎖：`{name}`，放寬 |
 | | 沒有鎖時拒絕 |
@@ -73,7 +73,7 @@
 | | `needed` 為有設定或新版還沒套用；`updated` 為 uran 已換成新版，執行中的還是舊版；`restart` 為要重啟 daemon 才能套用；`phase` 為 `idle`、`waiting`、`running`；`turns` 為執行中的回合數；`services` 為會重建共用的服務 (對外連線中斷)；`web` 為 WebUI 的開關、網址、帳號或密碼有變更，要重新登入；`last` 為 `{at_ms, auto, error}` 或 `null` |
 | `POST /api/system/restart` | 套用設定：`{action}`，`wait` (等回合結束)、`now` (立即)、`cancel` (取消等待)；不必重啟的，`wait` 也立即開始 |
 | `POST /api/system/update-claude` | [更新 Claude Code](README.md#更新-claude-code)：`{}`，開始後就回應，進度見 `GET /api/settings/version` |
-| `GET /api/tasks?status=open\|all&q=` | 任務：最新的 200 筆，新的在前；`q` 篩選標題 (必填，可為空) |
+| `GET /api/tasks?status=open\|all&q=&agent=` | 任務：符合的最新 200 筆，新的在前；`q` 篩選標題，`agent` 只列它處理的與指派給它的 (都必填，可為空) |
 | | [Thread 的任務](threads.md#任務) 另帶 `chat_id` (執行的 Thread)、`chat_title` (開它的對話的標題，已遮蔽)、`parent` (父任務)；`source` 為 `thread` (自訂) 或 `mr`、`issue` |
 | | `queued` 的任務另帶 `assignee` (指定的 Agent，只有它能開始)；保留中的帶 `waiting`：`checking` (向 GitLab 確認項目)、`answer` (等你回答)、`approval` (等核准) |
 | `POST /api/tasks` | 新增 |
@@ -112,6 +112,7 @@
 | | Agent 發的 (`kind` 為 `agent`) 帶 `chat`、`chat_title` (終端機的 session 沒有) 與 `untrusted` (處理過不受信任的內容) |
 | `GET /api/terms` | 條款風險：驗證方式、可觸發的人數與名單、警告 |
 | `GET`、`POST /api/settings/secrets` | Secret：是否已設定與更新時間、寫入 |
+| `GET /api/settings/access` | 主機連線、自備憑證的到期日、資料目錄，供畫面組出[終端機的指令](components.md#顯示與操作)；不含私鑰與密碼 |
 | `GET /api/settings/version` | 版本，以及 Claude Code 是否正在更新、上次更新失敗的原因 |
 | `POST /api/csp-report` | CSP 違規寫進 `daemon.log` 與主機稽核 |
 | | titania 每分鐘最多轉給 core 10 筆，超過回 429 |
@@ -123,6 +124,9 @@
 | `/api/lobby…` | 大廳，見[大廳的 API](lobby.md#前端-api) |
 | `/api/schedules…` | 排程，見[排程的 API](schedules.md#前端-api) |
 | `/api/confirmations…` | 追認，見[追認的 API](confirmations.md#前端-api) |
+| `GET /api/restored`、`POST /api/restored/decide` | [還原後暫停的事](../backup.md#還原之後)；決定為 `{id, resume}` |
+| `GET /api/memories`、`POST /api/memories/decide` | [其他主機改過的記憶](../hosts.md#記憶)；決定為 `{from, agent, digest, accept, theirs?}`，`digest` 和現在的不同時拒絕。加入的主機不能用 |
+| `GET /api/db/pair`、`POST /api/db/pair/act` | [資料庫的一主一備](../hosts.md#資料庫)；操作為 `{action, host}`，`action` 為 `standby`、`stop`、`promote`、`keep_here`、`keep_there`、`switch_here`、`switch_there`。`host` 是畫面上的另一台，和現在的不同時拒絕。加入的主機不能用 |
 | `/api/reviews…` | 送出前的審核，見[審核的 API](reviews.md#前端-api) |
 | `/api/gitlab/…` | GitLab 頁與總覽的 GitLab widget，見 [GitLab 頁的 API](gitlab.md#前端-api) |
 | `GET`、`POST /api/settings/upstreams` | 私有 registry：清單、新增 `{ecosystem, name, url, auth, credential?, ca?, allow_http?, public_redirect?}` |
@@ -160,7 +164,7 @@
 | `POST /api/forwards/stop` | 停止：`{port, environment?, https?, permanent?}`，`port` 為主機 port；HTTPS 轉送以 `https` 的名稱辨識；Environment 的轉送要帶 `environment`，省略時是 db 的；`permanent: true` 從設定移除永久轉送，省略時只停止暫時轉送 |
 | | 不屬於該 Environment 的轉送回錯誤；永久轉送一併從設定移除 (Environment 的 `forwards` 或 `db.forward`) |
 | `GET /api/audit/summary?days=` | Prospero 報表的摘要 |
-| `GET /api/audit/records?kind=&days=&q=&agent=&page=&size=` | Prospero 的逐筆紀錄 |
+| `GET /api/audit/records?kind=&days=&q=&agent=&outcome=&page=&size=` | Prospero 的逐筆紀錄；`outcome` 為 `all`，或 `failed` (Tool、套件)、`blocked` (網站)、`denied` (套件)，其他組合拒絕 |
 | `GET /api/audit/host?days=&q=&category=&origin=&event=&page=&size=` | 主機稽核，可篩選 |
 | `GET /api/pending` | 待辦的提醒 |
 | `GET /api/logs?service=&lines=` | log |

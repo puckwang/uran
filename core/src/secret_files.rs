@@ -12,6 +12,9 @@ use uran_web_proto::env_secrets::bypasses_connector;
 use crate::mask::is_token;
 use crate::secrets::MIN_SECRET_LEN;
 
+/// 給 agent 的目錄中，列出要遮蔽的值的檔案。`.` 開頭，不會與使用者的檔名相同
+pub const MASK: &str = ".mask.json";
+
 /// key 的名稱 (最後一段) 含這些字時預設遮蔽
 const SECRET_WORDS: &[&str] = &[
     "password",

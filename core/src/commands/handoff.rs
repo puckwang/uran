@@ -25,7 +25,7 @@ pub const MOUNT: &str = "/handoff";
 /// 一次最多幾個檔案
 const MAX_FILES: usize = 20;
 /// 一次的檔案合計 (bytes)
-const MAX_BYTES: usize = 20 * 1024 * 1024;
+pub(super) const MAX_BYTES: usize = 20 * 1024 * 1024;
 /// 路徑、檔名的長度 (bytes)
 const MAX_PATH: usize = 1024;
 const MAX_NAME: usize = 200;
@@ -66,6 +66,25 @@ const READ: &str = r#"p="/workspace/$1/$2"
 [ -f "$p" ] && [ ! -L "$p" ] && [ "$(realpath -e -- "$p")" = "$p" ] || exit 1
 exec head -c "$3" -- "$p""#;
 
+/// 資料夾的內容：一個項目是種類 (`d` 為資料夾)、大小與名稱。路徑上沒有 symlink
+const LIST: &str = r#"p="/workspace/$1/$2"; p=${p%/.}
+[ -d "$p" ] && [ ! -L "$p" ] && [ "$(realpath -e -- "$p")" = "$p" ] || { echo no; exit 0; }
+echo yes
+find "$p" -mindepth 1 -maxdepth 1 \( -type f -o -type d \) -printf '%y %s %f\0' | sort -z -k3 | head -z -n "$3""#;
+/// 一個資料夾最多列幾個
+pub(super) const MAX_ENTRIES: usize = 200;
+
+/// 資料夾內的一個項目
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Entry {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub folder: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+}
+
 pub fn dir(home: &Home) -> PathBuf {
     home.path(home::HANDOFF)
 }
@@ -95,13 +114,13 @@ pub fn available(cfg: &Config, agent: &str) -> bool {
         || (cfg.host_access.enabled && host_agents::may_hand(cfg, host_agents::UNNAMED, agent))
 }
 
-/// 兩邊其中一個可以在其他主機 (`<主機>/<Agent>`)：交出的在那台檢查，收的這台依 [`host_agents::may_hand`]
+/// 兩邊其中一個可以在其他主機 (`<主機>:<Agent>`)：交出的在那台檢查，收的這台依 [`host_agents::may_hand`]
 fn permitted(cfg: &Config, from: &str, to: &str) -> bool {
     if let Some((host, _)) = host_agent(from) {
         return host_agents::may_hand(cfg, host, to);
     }
     let exists = match host_agent(to) {
-        Some((host, _)) => hosts::peer_of(cfg, host).is_some(),
+        Some((host, _)) => hosts::route(cfg, host).is_some(),
         None => cfg.agents.contains_key(to),
     };
     exists && cfg.agents.get(from).is_some_and(|a| a.may_hand_to(from, to))
@@ -109,7 +128,7 @@ fn permitted(cfg: &Config, from: &str, to: &str) -> bool {
 
 /// 處理過不受信任任務的對話不能交接。session 不是執行中的 WebUI 回合時 (終端機、沒帶或亂填的 header)，
 /// 不知道是誰送的：這個 Agent 有正在處理的不受信任任務，或有處理過、還沒封存的對話，就拒絕
-fn trusted(store: &Store, agent: &str, session: &str) -> Result<()> {
+pub(super) fn trusted(store: &Store, agent: &str, session: &str) -> Result<()> {
     let untrusted = match super::chat::live_turn(agent, session) {
         Some((id, _)) => store.chat_tainted(&id)? || store.took_untrusted(session, Some(&id))?,
         None => store.agent_touched_untrusted(agent)?,
@@ -148,7 +167,7 @@ pub(super) fn is_credentials(name: &str) -> bool {
 }
 
 /// 檢查來源路徑 (相對於 Agent 自己的資料夾)，回傳檔名
-fn check_path(path: &str) -> Result<&str> {
+pub(super) fn check_path(path: &str) -> Result<&str> {
     let bad = |why: &str| Error::new(format!("{path:?} was not shared: {why}"));
     if path.is_empty() || path.len() > MAX_PATH {
         return Err(bad("the path must be 1 to 1024 bytes"));
@@ -209,20 +228,8 @@ fn secret_spots(body: &[u8], secrets: &[String]) -> Vec<String> {
 }
 
 fn read(exec: &ContainerExec, from: &From, path: &str, room: usize) -> Result<Vec<u8>> {
-    let argv = [
-        "/usr/bin/env",
-        "-i",
-        "PATH=/usr/bin:/bin",
-        "/bin/sh",
-        "-c",
-        READ,
-        "sh",
-        from.agent,
-        path,
-        // 多讀一個 byte：分得出剛好到上限與超過
-        &(room + 1).to_string(),
-    ]
-    .map(String::from);
+    // 多讀一個 byte：分得出剛好到上限與超過
+    let argv = in_shell(READ, &[from.agent, path, &(room + 1).to_string()]);
     let body = exec(from.container, &argv).ok_or_else(|| {
         Error::new(format!(
             "{path:?} was not shared: it must be a readable regular file in your own folder, with no symlink in its path"
@@ -267,48 +274,17 @@ pub fn share(
     if let Some((host, _)) = there {
         host_agents::reachable(home, &config(), host)?;
     }
-    if a.files.is_empty() || a.files.len() > MAX_FILES {
-        return Err(Error::new(format!("files must list 1 to {MAX_FILES} paths")));
-    }
     let note = clean_note(&a.note)?;
     if sanitize::leaks_secret(&note, secrets) {
         return Err(Error::new("note contains a secret; nothing was shared"));
     }
-    let mut names: Vec<String> = Vec::new();
-    for f in &a.files {
-        let name = check_path(f)?;
-        if sanitize::leaks_secret(f, secrets) {
-            return Err(Error::new("a file path contains a secret; nothing was shared"));
-        }
-        add_name(&mut names, name)?;
-    }
-    let (mut bodies, mut room, mut found) = (Vec::new(), MAX_BYTES, Vec::new());
     let started = Instant::now();
-    for f in &a.files {
-        if started.elapsed() > READ_WITHIN {
-            return Err(Error::new("reading the files took too long; nothing was shared"));
-        }
-        let body = read(exec, from, f, room)?;
-        room -= body.len();
-        found.extend(secret_spots(&body, secrets).into_iter().map(|s| format!("{f:?} {s}")));
-        bodies.push(body);
-    }
-    if !found.is_empty() {
-        return Err(Error::new(format!(
-            "nothing was shared: the files contain secrets: {}",
-            found.join("; ")
-        )));
-    }
+    let (names, bodies) = gather(exec, from, &a.files, secrets)?;
     let mut out = match there {
         Some((host, agent)) => {
             allowed()?;
             audit(home, me, to, None, &names, &bodies)?;
-            let sent = Sent {
-                id: super::chat::new_uuid()?,
-                to: agent.into(),
-                note,
-                files: names.iter().zip(&bodies).map(|(n, b)| SentFile::of(n, b)).collect(),
-            };
+            let sent = Sent::new(super::chat::new_uuid()?, agent.into(), note, &names, &bodies);
             host_agents::hand_over(
                 home,
                 &config(),
@@ -326,6 +302,102 @@ pub fn share(
         "{to} is not notified: give it this path, or it can call list_handoffs. This is a copy; later changes to your files are not shared."
     ));
     Ok(out)
+}
+
+/// 讀 `files` (相對於 Agent 的資料夾)：檔名、大小與內容都檢查過，有一個不行就整批拒絕
+pub(super) fn gather(
+    exec: &ContainerExec,
+    from: &From,
+    files: &[String],
+    secrets: &[String],
+) -> Result<(Vec<String>, Vec<Vec<u8>>)> {
+    if files.is_empty() || files.len() > MAX_FILES {
+        return Err(Error::new(format!("files must list 1 to {MAX_FILES} paths")));
+    }
+    let mut names: Vec<String> = Vec::new();
+    for f in files {
+        let name = check_path(f)?;
+        if sanitize::leaks_secret(f, secrets) {
+            return Err(Error::new("a file path contains a secret; nothing was shared"));
+        }
+        add_name(&mut names, name)?;
+    }
+    let (mut bodies, mut room, mut found) = (Vec::new(), MAX_BYTES, Vec::new());
+    let started = Instant::now();
+    for f in files {
+        if started.elapsed() > READ_WITHIN {
+            return Err(Error::new("reading the files took too long; nothing was shared"));
+        }
+        let body = read(exec, from, f, room)?;
+        room -= body.len();
+        found.extend(secret_spots(&body, secrets).into_iter().map(|s| format!("{f:?} {s}")));
+        bodies.push(body);
+    }
+    if !found.is_empty() {
+        return Err(Error::new(format!(
+            "nothing was shared: the files contain secrets: {}",
+            found.join("; ")
+        )));
+    }
+    Ok((names, bodies))
+}
+
+/// 資料夾的內容與還有沒有更多；不是資料夾時為 `None`。`.` 為 Agent 的資料夾
+pub(super) fn entries(
+    exec: &ContainerExec,
+    from: &From,
+    path: &str,
+    secrets: &[String],
+) -> Result<Option<(Vec<Entry>, bool)>> {
+    let path = match path.trim_end_matches('/') {
+        "" | "." => ".",
+        p => {
+            check_path(p)?;
+            p
+        }
+    };
+    let argv = in_shell(LIST, &[from.agent, path, &(MAX_ENTRIES + 1).to_string()]);
+    let out = exec(from.container, &argv).ok_or_else(|| Error::new("that folder cannot be read"))?;
+    let Some(rest) = out.strip_prefix(b"yes\n") else {
+        return Ok(None);
+    };
+    let mut all: Vec<Option<Entry>> = rest
+        .split(|b| *b == 0)
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            // 不是文字、含控制字元或秘密的名稱：反正不能交接
+            let mut part = std::str::from_utf8(l).ok()?.splitn(3, ' ');
+            let (kind, bytes, name) = (part.next()?, part.next()?.parse().ok()?, part.next()?);
+            let ok = !name.chars().any(|c| c.is_control() || sanitize::is_unsafe(c))
+                && !sanitize::leaks_secret(name, secrets);
+            let folder = kind == "d";
+            ok.then(|| Entry {
+                name: name.into(),
+                folder,
+                bytes: (!folder).then_some(bytes),
+            })
+        })
+        .collect();
+    let more = all.len() > MAX_ENTRIES;
+    all.truncate(MAX_ENTRIES);
+    Ok(Some((all.into_iter().flatten().collect(), more)))
+}
+
+/// 在容器內以乾淨的環境變數執行固定的 script
+fn in_shell(script: &str, args: &[&str]) -> Vec<String> {
+    [
+        "/usr/bin/env",
+        "-i",
+        "PATH=/usr/bin:/bin",
+        "/bin/sh",
+        "-c",
+        script,
+        "sh",
+    ]
+    .iter()
+    .chain(args)
+    .map(|s| s.to_string())
+    .collect()
 }
 
 fn clean_note(note: &str) -> Result<String> {
@@ -398,6 +470,22 @@ pub struct Sent {
     pub to: String,
     pub note: String,
     files: Vec<SentFile>,
+}
+
+impl Sent {
+    pub(super) fn new(id: String, to: String, note: String, names: &[String], bodies: &[Vec<u8>]) -> Self {
+        Self {
+            id,
+            to,
+            note,
+            files: names.iter().zip(bodies).map(|(n, b)| SentFile::of(n, b)).collect(),
+        }
+    }
+
+    /// 全部的大小；太大時為 `None`
+    pub(super) fn bytes(&self) -> Option<u64> {
+        self.files.iter().try_fold(0u64, |n, f| n.checked_add(f.bytes))
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -572,7 +660,9 @@ fn write(dest: &Path, names: &[String], bodies: &[Vec<u8>]) -> Result<()> {
 pub fn list(store: &Store, cfg: &Config, agent: &str, session: &str) -> Result<Value> {
     trusted(store, agent, session)?;
     let list: Vec<Value> = store
-        .handoffs_for(agent, &|from| permitted(cfg, from, agent))?
+        .handoffs_for(agent, &|from| {
+            permitted(cfg, from, agent) || host_agents::fetch::directs(cfg, agent, from)
+        })?
         .into_iter()
         .map(|h| {
             json!({"id": h.id, "from": h.from, "note": h.note, "path": format!("{MOUNT}/{}/", h.id), "files": h.files,
@@ -597,7 +687,7 @@ pub fn prune(home: &Home, store: &Store, cfg: &Config, now: i64) -> Result<()> {
     let keep: Vec<String> = store
         .handoffs_prune(now, |from, to| {
             let known = |n: &str| host_agent(n).is_some() || cfg.agents.contains_key(n);
-            known(from) && known(to) && !permitted(cfg, from, to)
+            known(from) && known(to) && !permitted(cfg, from, to) && !host_agents::fetch::directs(cfg, to, from)
         })?
         .iter()
         .map(i64::to_string)

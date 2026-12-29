@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { TraceView, UsageSession } from "../src/api/types";
-import { addTokens, cacheHit, diagnose, filterSessions, modelTotals, sessionKey, shortTokens, skillTotals, sortSessions, totalTokens, usageTotals, ZERO } from "../src/lib/usageStats";
+import type { TraceView, UsageSession, UsageStatsView } from "../src/api/types";
+import { addTokens, cacheHit, diagnose, filterSessions, joinUsage, modelTotals, sessionKey, shortTokens, skillTotals, sortSessions, totalTokens, usageTotals, ZERO } from "../src/lib/usageStats";
 
 const tok = (input: number, output: number, cache_read: number, cache_creation: number, cache_creation_1h = 0) => ({ input, output, cache_read, cache_creation, cache_creation_1h });
 
@@ -21,8 +21,8 @@ describe("用量分析的計算", () => {
   });
   const list = [s("aaaa1111", "fps", "claude-opus-5-5", tok(0, 10, 100, 0), 5, "分析 repo"), s("bbbb2222", "dev", "claude-sonnet-5-5", tok(0, 1, 10, 90), 9)];
   it("篩選與排序", () => {
-    const all = { agent: "", model: "", q: "", selected: new Set<string>() };
-    expect(filterSessions(list, { ...all, agent: "dev" }).map((x) => x.session)).toEqual(["bbbb2222"]);
+    const all = { model: "", q: "", selected: new Set<string>() };
+    expect(filterSessions(list, { ...all, model: "claude-sonnet-5-5" }).map((x) => x.session)).toEqual(["bbbb2222"]);
     expect(filterSessions(list, { ...all, q: "repo" }).map((x) => x.session)).toEqual(["aaaa1111"]);
     expect(filterSessions(list, { ...all, q: "BBBB" }).map((x) => x.session)).toEqual(["bbbb2222"]);
     expect(filterSessions(list, { ...all, selected: new Set([sessionKey(list[0]!)]) }).length).toBe(1);
@@ -54,13 +54,12 @@ describe("用量分析的計算", () => {
   it("依 skill 合計各 Agent：次數多的在前，同次數時最近用的在前；指定 Agent 時只算它的", () => {
     const k = (agent: string, skill: string, count: number, typed: number, failures: number, last_ms: number) => ({ agent, skill, count, typed, failures, last_ms });
     const rows = [k("ops", "pdf", 3, 1, 0, 50), k("dev", "pdf", 2, 0, 1, 90), k("dev", "a", 2, 2, 0, 10), k("ops", "b", 2, 0, 0, 20)];
-    expect(skillTotals(rows, "")).toEqual([
+    expect(skillTotals(rows)).toEqual([
       { skill: "pdf", count: 5, typed: 1, failures: 1, last_ms: 90, agents: ["dev", "ops"] },
       { skill: "b", count: 2, typed: 0, failures: 0, last_ms: 20, agents: ["ops"] },
       { skill: "a", count: 2, typed: 2, failures: 0, last_ms: 10, agents: ["dev"] },
     ]);
-    expect(skillTotals(rows, "dev").map((x) => [x.skill, x.count])).toEqual([["pdf", 2], ["a", 2]]);
-    expect(skillTotals([], "")).toEqual([]);
+    expect(skillTotals([])).toEqual([]);
   });
   it("診斷", () => {
     const call = (ts: number, context: number, cw = 0, model = "claude-opus-5-5") => ({ ts_ms: ts, model, tokens: tok(0, 1, context - cw, cw), context, tools: [] });
@@ -73,5 +72,54 @@ describe("用量分析的計算", () => {
     expect(diagnose(main, subs).map((f) => f.code)).toEqual(["context_jump", "no_compact", "subagent_opus", "large_result", "cache_rewrite"]);
     expect(diagnose(trace([call(1, 1000), call(2, 2000)]), [])).toEqual([]);
     expect(diagnose(null, [])).toEqual([]);
+  });
+});
+
+describe("看全部主機的合計", () => {
+  const t = (input: number, output = 0, cache_read = 0) => ({ input, output, cache_read, cache_creation: 0, cache_creation_1h: 0 });
+  const session = (agent: string, tokens: number) => ({ agent, session: "s1", title: null, model: "opus", first_ms: 0, last_ms: 0, turns: 1, tools: 0, tool_failures: 0, tokens: t(tokens), cost_micro_usd: 1 }) as unknown as UsageSession;
+  const view = (from_ms: number, trend: number[], x: Partial<UsageStatsView>): UsageStatsView => ({ from_ms, bucket_ms: 100, trend: trend.map((n) => t(n)), sessions: [], session_count: 0, models: [], tools: [], skills: [], agents: [], ...x });
+  const here = view(1_000, [1, 2, 3], {
+    sessions: [session("main", 5)],
+    session_count: 3,
+    models: [{ model: "opus", tokens: t(4, 2, 6), cost_micro_usd: 700 }],
+    tools: [{ tool: "Bash", count: 4, failures: 1 }, { tool: "Read", count: 5, failures: 0 }],
+    skills: [{ agent: "main", skill: "x", count: 2, typed: 1, failures: 0, last_ms: 5 }],
+    agents: ["main", "web"],
+  });
+  // 這一台早一格收到 (連不上之前的)：對齊時間後相加，不是照位置
+  const vm = view(900, [10, 20, 30], {
+    sessions: [session("main", 7)],
+    session_count: 2,
+    models: [{ model: "sonnet", tokens: t(1), cost_micro_usd: 900 }, { model: "opus", tokens: t(1, 1, 1), cost_micro_usd: 300 }],
+    tools: [{ tool: "Bash", count: 6, failures: 2 }],
+    skills: [{ agent: "main", skill: "x", count: 3, typed: 0, failures: 1, last_ms: 9 }],
+    agents: ["dev", "main"],
+  });
+  const all = joinUsage([{ host: null, data: here }, { host: "vm", data: vm }]);
+
+  it("逐格、逐模型、逐 tool 相加，並列出各台的", () => {
+    expect(all.from_ms).toBe(1_000);
+    expect(all.trend.map((x) => x.input)).toEqual([21, 32, 3]);
+    expect(all.session_count).toBe(5);
+    expect(all.models).toEqual([
+      { model: "opus", tokens: t(5, 3, 7), cost_micro_usd: 1_000 },
+      { model: "sonnet", tokens: t(1), cost_micro_usd: 900 },
+    ]);
+    expect(all.tools).toEqual([{ tool: "Bash", count: 10, failures: 3 }, { tool: "Read", count: 5, failures: 0 }]);
+    expect(all.agents).toEqual(["dev", "main", "web"]);
+    expect(all.by_host).toEqual([
+      { host: null, count: 3, tokens: t(4, 2, 6), cost: 700 },
+      { host: "vm", count: 2, tokens: t(2, 1, 1), cost: 1_200 },
+    ]);
+    // 合計與各台的相加相同
+    expect(usageTotals(all, [], false)).toEqual({ count: 5, tokens: t(6, 3, 7), cost: 1_900 });
+    expect(skillTotals(all.skills)).toEqual([{ skill: "x", count: 5, typed: 1, failures: 1, last_ms: 9, agents: ["main"] }]);
+  });
+
+  it("兩台同名 Agent 的同一個 session id 是兩列；只有一台時原樣", () => {
+    expect(all.sessions.map(sessionKey)).toEqual(["/main/s1", "vm/main/s1"]);
+    expect(filterSessions(all.sessions, { model: "", q: "", selected: new Set(["vm/main/s1"]) })).toHaveLength(1);
+    expect(joinUsage([{ host: null, data: here }])).toBe(here);
   });
 });

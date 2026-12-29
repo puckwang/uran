@@ -1997,10 +1997,18 @@ fn titania_control_channel_end_to_end() {
         assert_eq!(code, 200, "{v}");
         assert_eq!(v, json!({"id": 1}));
         // cookie 單獨外洩無法使用：沒有 token 的 GET 也被拒
-        let (code, v) = curl(ca, &jar, port, "GET", "/api/tasks?status=open&q=", None, None);
+        let (code, v) = curl(ca, &jar, port, "GET", "/api/tasks?status=open&q=&agent=", None, None);
         assert_eq!(code, 403, "{v}");
         assert!(!v.to_string().contains(&csrf));
-        let (code, v) = curl(ca, &jar, port, "GET", "/api/tasks?status=open&q=", Some(&csrf), None);
+        let (code, v) = curl(
+            ca,
+            &jar,
+            port,
+            "GET",
+            "/api/tasks?status=open&q=&agent=",
+            Some(&csrf),
+            None,
+        );
         assert_eq!(code, 200, "{v}");
         assert_eq!(v[0]["title"], "修正登入");
         assert_eq!(v[0]["source"], "user");

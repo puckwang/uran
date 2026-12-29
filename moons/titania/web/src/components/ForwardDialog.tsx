@@ -6,7 +6,7 @@ import type { ConfigView, ForwardStart, ListeningPort } from "../api/types";
 import { errorText, isHostPortError, isHttpsNameError } from "../lib/coreText";
 import { endAt } from "../lib/format";
 import { FORWARD_MAX, forwardUrl, httpsUrl } from "../lib/forwards";
-import { useHost } from "../lib/hosts";
+import { HERE, useHost } from "../lib/hosts";
 import { useTick } from "../lib/stamp";
 import { clean } from "../lib/text";
 import { useApi } from "../lib/useApi";
@@ -48,7 +48,7 @@ export function ForwardDialog({
   /** 確認後開啟的網址；欄位還不合格時為 null */
   const url = https ? (checkHttpsName(name) ? null : httpsUrl(name, typeof devPort === "number" ? devPort : null)) : checkHostPort(host) ? null : forwardUrl(Number(host));
   // 其他主機的 http 轉送：這台電腦另開的 port 可能不同，開始後才知道
-  const there = where !== null && !https ? `${where} 與這台電腦的 127.0.0.1` : null;
+  const there = where !== null && !https ? `${where} 與 ${HERE} 的 127.0.0.1` : null;
   const facts: Fact[] = [
     ["轉送", `${clean(port.environment)} 的 port ${port.port} → ${there ?? url ?? "主機"}`],
     ["網頁可以", "連到任何網站、讀取本機 localhost 的其他服務"],

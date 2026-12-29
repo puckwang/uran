@@ -445,8 +445,8 @@ mod tests {
             keys(&["/api/audit/host?days=1&q=a b&category=main&origin=all&event=&page=1&size=50"]).unwrap(),
             ["/api/audit/host?days=1&q=a%20b&category=main&origin=all&event=&page=1&size=50"]
         );
-        let t = parse(&body(&["/api/tasks?status=all&q="])).unwrap();
-        assert_eq!(t[0].raw, "/api/tasks?status=all&q=");
+        let t = parse(&body(&["/api/tasks?status=all&q=&agent="])).unwrap();
+        assert_eq!(t[0].raw, "/api/tasks?status=all&q=&agent=");
         assert_eq!(t[0].route, Route::Tasks);
     }
 
@@ -476,7 +476,9 @@ mod tests {
         }
         // 上限以每台計算
         let many = |host: &str, n: usize| -> Vec<String> {
-            (0..n).map(|i| format!("{host}/tasks?status=all&q={i}")).collect()
+            (0..n)
+                .map(|i| format!("{host}/tasks?status=all&q={i}&agent="))
+                .collect()
         };
         let mut t = many("/api", MAX_TOPICS);
         t.extend(many("/api/h/gpu", MAX_TOPICS));
@@ -490,7 +492,9 @@ mod tests {
     #[test]
     fn each_host_has_its_own_topic_limit() {
         let topics = |host: &str, n: usize| -> Vec<Topic> {
-            let t: Vec<String> = (0..n).map(|i| format!("{host}/tasks?status=all&q={i}")).collect();
+            let t: Vec<String> = (0..n)
+                .map(|i| format!("{host}/tasks?status=all&q={i}&agent="))
+                .collect();
             t.chunks(MAX_TOPICS)
                 .flat_map(|c| parse(&body(&c.iter().map(String::as_str).collect::<Vec<_>>())).unwrap())
                 .collect()
@@ -545,8 +549,9 @@ mod tests {
             "/api/agents?x=1",                      // 未知參數
             "/api/tasks",                           // 缺參數
             "/api/tasks?status=open&status=all&q=", // 重複參數
-            "/api/tasks?status=open",               // 缺關鍵字
-            "/api/tasks?status=%zz&q=",             // 編碼錯誤
+            "/api/tasks?status=open&agent=",        // 缺關鍵字
+            "/api/tasks?status=open&q=",            // 缺 Agent
+            "/api/tasks?status=%zz&q=&agent=",      // 編碼錯誤
             "/api/logs?service=egress",
         ] {
             let e = parse(&body(&[bad])).expect_err(bad);

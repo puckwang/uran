@@ -47,7 +47,7 @@ const LARGE_RESULTS: u64 = 3;
 // ---------------------------------------------------------------- 歸類
 
 /// uran 給 agent 的 tool (同 `moons/miranda/src/mcp.rs`，測試比對)：agent 編出來的名稱不留
-const URAN_TOOLS: [&str; 68] = [
+const URAN_TOOLS: [&str; 70] = [
     "approval_status",
     "approve_request",
     "ask_human",
@@ -64,6 +64,7 @@ const URAN_TOOLS: [&str; 68] = [
     "draft_issue",
     "edit_flow",
     "fetch_discussion",
+    "fetch_files",
     "fetch_repo",
     "flow_result",
     "gitlab_list",
@@ -107,6 +108,7 @@ const URAN_TOOLS: [&str; 68] = [
     "send_peer",
     "set_title",
     "share_files",
+    "share_server",
     "show_browser",
     "spawn_thread",
     "start_flow",
@@ -459,6 +461,36 @@ fn write_lessons(store: &Store, home: &Home, agent: &str) -> Result<()> {
         };
     }
     home::write_atomic(&path, lessons_text(agent, &list)?.as_bytes())
+}
+
+/// 同步來的檢討 (使用者在 `from` 或這台核准過)：改成剛好這幾則。放不下時不改
+pub(super) fn sync_lessons(store: &Store, home: &Home, agent: &str, want: &[String], from: &str) -> Result<()> {
+    if want
+        .iter()
+        .any(|l| clean_line(l, MAX_TEXT, "lesson").ok().as_ref() != Some(l))
+    {
+        return Err(Error::new("a lesson is not one plain line"));
+    }
+    let list: Vec<Lesson> = want
+        .iter()
+        .map(|l| Lesson {
+            id: 0,
+            agent: agent.into(),
+            lesson: l.clone(),
+            reason: String::new(),
+        })
+        .collect();
+    lessons_text(agent, &list)?;
+    store.immediate(|| {
+        let now = store.lessons(Some(agent))?;
+        for l in now.iter().filter(|l| !want.contains(&l.lesson)) {
+            store.lesson_remove(agent, l.id)?;
+        }
+        for l in want.iter().filter(|w| !now.iter().any(|l| l.lesson == **w)) {
+            store.lesson_add(agent, l, &format!("synced from {from}"))?;
+        }
+        write_lessons(store, home, agent)
+    })
 }
 
 /// 套用使用者核准的檢討 (由 [`super::envs::after_approval`] 呼叫；失敗的處理同該處的表)

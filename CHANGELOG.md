@@ -9,34 +9,75 @@
 
 ### 升級注意
 - `uran forward` 與 WebUI 的 http 轉送只接受 `127.0.0.1`、`localhost`、`[::1]`，以其他名稱 (例如 `tenant.localhost`) 開啟會回 403。dev server 要用名稱區分時，改用 `--https <名稱>`
+- **放寬**：設定跟著的 manager 可以加密、清除這台的 Secret、機密檔案與金鑰 (讀不到內容)
 
 ### Added
+- 加密存在硬碟的 Secret、機密檔案與私鑰：`uran encrypt on`，金鑰在 macOS 鑰匙圈，Linux 只在記憶體，另有復原碼。遠端的 Linux 主機由這台電腦解鎖 (`--host`)。交給容器的內容與對話不加密。見 [docs/encryption.md](docs/encryption.md)
+- 撤銷主機：`uran host remove <名稱> --wipe` 清除那台的 Secret、金鑰與登入，並列出要到哪裡停用 token
+- 自動備份：對話、任務、記憶與設定每 15 分鐘一份，PostgreSQL 每天一份，以 `uran backup restore`、`uran db restore` 還原。還原後沒做完的事先暫停，在待辦選要不要繼續。見 [docs/backup.md](docs/backup.md)
+    - 設定跟著這台的主機，備份另存一份在這台，那台重灌後可以還原回去
+    - 那台連不上時，可以從備份看它的對話
+    - 備份沒有加密，也不會送到其他地方
+- 設定跟著這台的主機會同步 Agent 的記憶與核准過的檢討。其他主機改的先列在待辦，你看過差異再決定要不要收下；每台可以改成直接收下或不同步。見 [docs/hosts.md](docs/hosts.md#記憶)
+- 兩台主機可以共用內建的 PostgreSQL：一台主庫，一台即時複製的備庫，兩台的 Agent 看到同一份資料。以 `uran db standby` 或「設定 → 資料庫」設定。見 [docs/hosts.md](docs/hosts.md#資料庫)
+    - 連不上主庫時備庫只能讀，可以用 `uran db promote` 升為主庫。兩台都寫過時，在待辦選一台的資料留下
+    - 設為備庫會換掉那台原有的資料，換掉前先備份
+    - **放寬**：資料庫的密碼會送到備庫那台
 - 每段對話看得到自己的用量：「⋯ → 對話用量」顯示 token、金額、時間軸、診斷、依 tool 與 subagent，Thread 與遠端控制的對話也有。見 [docs/web/chats.md](docs/web/chats.md#對話用量)
 - 時間圖表都能看每一格的時間與數值：滑鼠移過、手機點一下或左右滑、鍵盤左右鍵。用量分析、對話用量與總覽的時間軸改標在整點、整日，刻度更多
 - 左側對話清單可以依 Agent 分群：在漏斗選單勾選「依 Agent 分群」。每群可收合，收合時仍標出等你的與執行中的；Thread 留在開它的主對話底下。見 [docs/web/screens.md](docs/web/screens.md#版面)
-- 新增對話時先選哪個 Agent 可以設定，也可以選其他主機的：「設定 → WebUI」或 `web.new_chat_agent`
-- 「設定 → 資料庫」也有資料庫的開關，和「功能」的是同一個
-- 套件、SSH 登入、Agent 的 Secret 與機密檔案也可以暫停、恢復，和網路白名單一樣可以勾選後一起處理，只套用一次；恢復前列出全部讓你確認。終端機為各指令的 `pause`、`resume`，見 [docs/cli/policy.md](docs/cli/policy.md)、[docs/cli/ssh.md](docs/cli/ssh.md)、[docs/cli/agents.md](docs/cli/agents.md)
 - 對話中的檔案路徑顯示成標籤，滑過看完整路徑並複製，點了就開。見 [docs/web/chats.md](docs/web/chats.md#檔案)
     - 文字、程式碼與 Markdown 在對話右側檢視，程式碼上色並標出提到的行；圖片與 PDF 用 Mac 的「預覽程式」開
     - 文字檔可以用 Zed、VS Code、Cursor 或 Sublime Text 開，在「設定 → WebUI」選
     - 其他主機的檔案可以看，也可以在電腦上開唯讀副本
     - `/secrets`、憑證與 `.env` 等不開，檢視的內容中 uran 保存的秘密換成 `[secret]`
 - 你貼上的 workspace 路徑自動換成 Agent 看得到的；在其他主機的對話貼上 Mac 的路徑時提醒，並可改成附加檔案
+- 加入其他主機後，頂列顯示連線狀態：都連上為綠燈，短暫斷線閃黃燈，超過 30 秒亮紅燈並寫出哪一台。點開看延遲、斷線原因、下次重試與資料的時間。見 [docs/hosts.md](docs/hosts.md#連線狀態)
+- 用量、稽核、排程與系統頁可以一次看全部主機，用量另列各台的合計
+- 系統頁的拓樸可以看全部主機：每台一個框與自己的對外出口，標出每個服務的流量，選一個動作看它經過哪裡
+- 新增對話時先選哪個 Agent 可以設定，也可以選其他主機的：「設定 → WebUI」或 `web.new_chat_agent`
+- 「設定 → 資料庫」也有資料庫的開關，和「功能」的是同一個
+- 只能在終端機改的設定，WebUI 也顯示怎麼改：在哪台執行、可複製的指令、改了會怎樣。見 [docs/web/components.md](docs/web/components.md#顯示與操作)
+- 「設定 → 主機連線」：看得到每台主機的位址、指紋、可以指揮這台的 Agent、連進來的電腦與設定跟著哪一台
+- 只用在 MR 或 Issue 的觸發者、信任的使用者，在 WebUI 可以設成「沒有人」
+- 套件、SSH 登入、Agent 的 Secret 與機密檔案也可以暫停、恢復，和網路白名單一樣可以勾選後一起處理，只套用一次；恢復前列出全部讓你確認。終端機為各指令的 `pause`、`resume`，見 [docs/cli/policy.md](docs/cli/policy.md)、[docs/cli/ssh.md](docs/cli/ssh.md)、[docs/cli/agents.md](docs/cli/agents.md)
+- 主機之間的 Agent 可以做更多事，見 [docs/hosts.md](docs/hosts.md#指揮)
+    - 斷線時交代的工作先留著，連上後自動送出，在對話中看得到也能取消
+    - 主對話以 `fetch_files` 直接取它在其他主機開的 Thread 的檔案
+    - 同一個主對話在不同主機的 Thread 可以互傳訊息；連續 20 則時通知你一次
+    - **放寬**：`uran host direct vm1 --agent vm2:main` 讓兩台主機的 Agent 經這台互相指揮與交接檔案，預設不行
+    - **放寬**：`uran host share-server vm --env default` 讓 `vm` 的 Agent 連這台的 Agent 分享的 server，預設不行。允許後，Agent 每次分享只通知你
+- 大廳可以 `@` 其他主機的 Agent，例如 `@vm:dev`。見 [docs/web/lobby.md](docs/web/lobby.md#其他主機的-agent)
+- 更多篩選，篩選也寫進網址，重新整理或分享連結後還在 (用量、稽核、全部對話、流程)：
+    - 稽核的 Tool、網站、套件可依結果篩選；摘要的失敗、封鎖、拒絕數字直接連到那些紀錄
+    - log 可依關鍵字與等級篩選，只找已載入的行
+    - 任務可依 Agent 篩選，包含指派給它的
+    - 待辦的「已處理」可依決定者篩選：你、權限模式、主對話
+    - 流程的執行超過 5 筆時可依狀態篩選
 
 ### Changed
+- 主控的主機在畫面上叫 `manager`，和加入的主機以圖示區分。`uran host allow` 沒有帶 `--name` 時，替連進來的電腦取名 `manager`；設定跟著的電腦還沒有名稱時自動補上，已經取過的不變
+- 選主機移到篩選列或標題旁，新增對話時在輸入框；只加入一台時展開成按鈕
+- 拿掉「連不上 vm，資料停在…」的橫幅，改看頂列的燈號
+- Thread 與主對話在不同主機時，對話清單標出 Thread 在哪一台
+- 用量分析選了 Agent 後，趨勢、依 tool 與合計也只算它的；Agent 頁的「用量」連到它的用量分析
+- 稽核的「主機」分頁改名「管理操作」
+- 其他主機的 Agent 改寫成 `<主機>:<Agent>`，例如 `vm:dev`。設定、流程與對話中的舊寫法 `vm/dev` 自動換成新的，指令與 tool 不再接受舊寫法。等你核准的流程修改若用到舊寫法，要請 Agent 重新提出
 - 送出的訊息立刻顯示在對話裡，旁邊標示送出中，可以接著打下一則。沒送出的留在對話裡，可重試或取回，重試不會重複送出。見 [docs/web/chats.md](docs/web/chats.md#送出)
 - 由通知開始的回合，Agent 只回表情時標在通知上，不另外顯示一則回覆
 - 對話頁：「回到最新」移到內容欄中間，調整清單的縮排與間距
 - 手動安裝只需要 `curl`，不再需要 `gh`。見 [docs/installation.md](docs/installation.md#手動下載)
 - `uran host add` 與 `uran host allow --follow` 提示 `settings.json` 的 `env` 會原樣送到遠端
 - 對話底部「執行中」的轉圈換成天王星與繞行衛星的動畫，減少動態時不動
+- **放寬**：HTTPS 轉送的 port (`web.dev_port`) 可以在 WebUI 改
+- 其他主機的 HTTPS 轉送改用這台電腦的 CA 簽發，不必再信任每一台的 CA；以前信任過的可以從鑰匙圈刪掉。見 [docs/hosts.md](docs/hosts.md#轉送)
 
 ### Fixed
 - C# LSP 不再每次查詢都逾時：只載入所開檔案的 solution，不再掃描整個工作目錄；一個 Agent 有多個 repo 時開到哪個載入哪個。載入完成才回答，不會漏掉其他專案的引用。見 [docs/code-analysis.md](docs/code-analysis.md#哪些-session-有-lsp)
 - umask 為 `002` 時 (例如 Debian 的一般帳號)，uran 建立的資料夾權限太寬，之後的指令拒絕執行
 - 連遠端的 uran 顯示 `ops: command not found` 時，說明原因與處理方式
 - 在本機誤執行 `uran host allow <自己的 key>` 會讓本機設定不能修改：現在會拒絕，並說明到哪台執行
+- `uran config set web.dev_port` 一律失敗
 
 ### Security
 - 轉送的頁面自己轉到 `uran.localhost` 時會收到 WebUI 的 session cookie (單獨無法使用)，其他網站也能以 DNS rebinding 連到 dev server：現在由主機擋下

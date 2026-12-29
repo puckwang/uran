@@ -27,10 +27,10 @@ test("稽核：分頁在上方、摘要的數字可點到對應分頁", async ({
   const tabs = page.locator(".side-tabs nav.subtabs");
   await expect(tabs).toBeVisible();
   await page.getByRole("region", { name: "對外連線" }).getByRole("link", { name: "對外連線" }).click();
-  await expect(page).toHaveURL(/#\/audit\/hosts$/);
+  await expect(page).toHaveURL(/#\/audit\/hosts\?days=1$/);
   await page.goto("/#/audit");
-  await page.getByRole("region", { name: "套件請求" }).getByRole("link").click();
-  await expect(page).toHaveURL(/#\/audit\/packages$/);
+  await page.getByRole("region", { name: "套件請求" }).getByRole("link", { name: "套件請求" }).click();
+  await expect(page).toHaveURL(/#\/audit\/packages\?days=1$/);
   // 無法解析沒有對應分頁：不是連結
   await page.goto("/#/audit");
   await expect(page.getByRole("region", { name: "無法解析" }).getByRole("link")).toHaveCount(0);

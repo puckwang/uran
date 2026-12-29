@@ -48,6 +48,7 @@ import {
   hostRows,
   liveQuota,
   quotaLabel,
+  LOG_LEVELS,
   logLevel,
   mergeLogs,
   repoState,
@@ -1417,7 +1418,7 @@ export function NetworkBody({ s, full }: { s: Shared; full: boolean }) {
   const api = useHostApi();
   const href = useHref();
   // 網站紀錄與摘要要啟動報表容器：只在開啟時讀一次，按重新讀取再讀
-  const records = useApi<RecordPage>("/api/audit/records?kind=hosts&days=1&q=&agent=&page=1&size=100", HEAVY);
+  const records = useApi<RecordPage>("/api/audit/records?kind=hosts&days=1&q=&agent=&outcome=all&page=1&size=100", HEAVY);
   const summary = useApi<AuditSummary>("/api/audit/summary?days=1", HEAVY);
   const network = useApi<NetworkEntry[]>("/api/settings/network", HEAVY);
   const envs = useApi<EnvironmentView[]>("/api/environments", HEAVY);
@@ -1619,17 +1620,7 @@ export function LogsBody({ s, full }: { s: Shared; full: boolean }) {
     <>
       <ListBar q={q} setQ={setQ} label="搜尋 log" count={rows.length} total={entries.length} error={failed.length > 0 ? `讀不到 log：${failed.join("、")}` : null}>
         <Dropdown label="服務" value={source} options={options("全部", [...LOG_SOURCES])} onChange={setSource} />
-        <Dropdown
-          label="等級"
-          value={level}
-          options={[
-            { value: "", label: "全部" },
-            { value: "error", label: "error" },
-            { value: "warn", label: "warn" },
-            { value: "info", label: "info" },
-          ]}
-          onChange={setLevel}
-        />
+        <Dropdown label="等級" value={level} options={LOG_LEVELS} onChange={setLevel} />
       </ListBar>
       <div className={full ? "ov-scroll full" : "ov-scroll"}>
         <table className="mini mono ov-fit">

@@ -6,8 +6,8 @@ use serde_json::json;
 use uran_web_proto::Username;
 use uran_web_proto::chats::{
     ChatById, ChatCommands, ChatDiff, ChatEvents, ChatEventsPage, ChatImageRead, ChatList, ChatMain, ChatModel,
-    ChatPermit, ChatRename, ChatSend, ChatStart, ChatStarted, ChatUnqueue, ChatView, DiffView, ImagePart, QueuedView,
-    SlashCommands, ThreadList,
+    ChatPermit, ChatRename, ChatSend, ChatStart, ChatStarted, ChatUnqueue, ChatUnsend, ChatView, DiffView, ImagePart,
+    QueuedView, SlashCommands, ThreadList,
 };
 
 use super::chat::{self, Spec};
@@ -120,16 +120,30 @@ pub(super) fn events(ctx: &Context, a: &ChatEvents) -> OpResult {
         .host_directs(&c.id)
         .map_err(internal)?
         .iter()
-        .map(|p| joined(p).unwrap_or_else(|| ".".into()))
+        // 經連進來的電腦轉送的：那台電腦對它的稱呼
+        .map(|r| {
+            Some(r.via.clone())
+                .filter(|v| !v.is_empty())
+                .or_else(|| joined(&r.peer))
+        })
+        .map(|h| h.unwrap_or_else(|| ".".into()))
         .collect();
     view.thread_hosts.dedup();
     view.main = match &c.parent {
         Some(p) => s.host_chat(p).map_err(internal)?.map(|h| ChatMain {
-            host: joined(&h.peer),
+            host: Some(h.via.clone())
+                .filter(|v| !v.is_empty())
+                .or_else(|| joined(&h.peer)),
             agent: h.agent,
         }),
         None => None,
     };
+    let cfg = Config::load_readonly(&ctx.home).map_err(internal)?;
+    view.unsent = super::host_agents::unsent(&s, &ctx.home, &cfg, &c.id).map_err(internal)?;
+    for w in &mut view.unsent {
+        w.text = chat::mask().field(&w.text);
+    }
+    view.lobby_host = super::lobby::far::host_of(&s, &cfg, &c.id);
     view.queued = s
         .inbox(&c.id)
         .map_err(internal)?
@@ -1421,6 +1435,24 @@ pub(super) fn resume_cancel(ctx: &Context, actor: &Username, a: &ChatById) -> Op
         quota_resume::end(&s, &w, "the user cancelled the resume after the quota reset");
     }
     quota_resume::notice_quiet(ctx, &s, &c.id, c.turn, "[uran] 已取消配額重置後的續跑");
+    Ok(json!({}))
+}
+
+/// `chats.unsend`：等其他主機連上才送的工作不送了
+pub(super) fn unsend(ctx: &Context, actor: &Username, a: &ChatUnsend) -> OpResult {
+    let s = store(ctx)?;
+    let c = get(&s, a.id.as_str())?;
+    let work = a.work.get();
+    audit_first(
+        ctx,
+        "chat",
+        Some(actor),
+        json!({"action": "unsend", "chat": c.id, "work": work}),
+    )?;
+    let cfg = Config::load_readonly(&ctx.home).map_err(internal)?;
+    if !super::host_agents::unsend(&s, &cfg, &c.id, work as i64).map_err(internal)? {
+        return Err("it was already sent".into());
+    }
     Ok(json!({}))
 }
 
@@ -3451,7 +3483,11 @@ mod tests {
         let view = |id: &str| call(&c, "chats.events", json!({"id": id, "after": 0}))["result"]["chat"].clone();
         assert!(view(&lead).get("thread_hosts").is_none());
         for peer in ["host:vm", "host:build", "key:SHA256:a", "key:SHA256:b"] {
-            s.host_direct_add(&lead, peer).unwrap();
+            let at = crate::tasks::host_mail::Route {
+                peer: peer.into(),
+                via: String::new(),
+            };
+            s.host_direct_add(&lead, &at).unwrap();
         }
         assert_eq!(view(&lead)["thread_hosts"], json!(["build", "vm", "."]));
         assert!(view(&lead).get("main").is_none());
@@ -3459,12 +3495,13 @@ mod tests {
             let far = crate::tasks::host_mail::HostChat {
                 chat: format!("0f8fad5b-d9cb-469f-a165-70867728950{n}"),
                 peer: peer.into(),
-                agent: "vm/main".into(),
+                via: String::new(),
+                agent: "vm:main".into(),
                 directs: "{}".into(),
             };
             s.host_chat_set(&far, "far").unwrap();
             let (id, _) = thread_in(&s, &far.chat, false);
-            assert_eq!(view(&id)["main"]["agent"], "vm/main");
+            assert_eq!(view(&id)["main"]["agent"], "vm:main");
             assert_eq!(view(&id)["main"]["host"], host);
             // 其他主機的主對話不是這台的對話
             assert!(err(&call(&c, "chats.events", json!({"id": far.chat, "after": 0}))).contains("does not exist"));

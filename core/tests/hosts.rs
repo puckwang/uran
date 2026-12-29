@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use uran::commands::Context;
+use uran::commands::encrypt::Ask;
+use uran::commands::host_forward::{self, Dest, Target};
 use uran::commands::host_link::{Link, Status};
 use uran::commands::hosts as access;
 use uran::commands::web::Masker;
@@ -20,6 +22,7 @@ use uran::config::Config;
 use uran::home::Home;
 use uran::hosts::{Host, authorized_line};
 use uran::tasks::Store;
+use uran::{secrets, vault};
 use uran_web_proto::wire::{Op, Request};
 
 fn sshd() -> Option<PathBuf> {
@@ -216,7 +219,9 @@ impl World {
 
     fn link_with(&self, host_key: &str) -> Arc<Link> {
         let host = Host {
+            memory: Default::default(),
             directs: Vec::new(),
+            servers: Vec::new(),
             destination: format!("{}@127.0.0.1:{}", self.user, self.proxy.port),
             host_key: host_key.into(),
         };
@@ -248,7 +253,7 @@ impl World {
 
     fn titles(&self) -> Vec<String> {
         let s = Store::open(&self.remote).unwrap();
-        s.recent(true, 100, None)
+        s.recent(true, 100, None, None)
             .unwrap()
             .into_iter()
             .map(|t| t.title)
@@ -263,7 +268,9 @@ fn a_remote_uran_is_used_over_ssh() {
     link.call(&add("remote task")).unwrap();
     assert_eq!(w.titles(), ["remote task"]);
     assert!(!w.local.path("state/tasks.db").exists(), "nothing is written here");
-    let list = link.call(&op("tasks.list", json!({"all": true, "q": ""}))).unwrap();
+    let list = link
+        .call(&op("tasks.list", json!({"all": true, "q": "", "agent": ""})))
+        .unwrap();
     assert!(list.to_string().contains("remote task"), "{list}");
     let allow = op(
         "network.allow",
@@ -393,11 +400,19 @@ fn the_host_key_is_pinned_and_access_can_be_turned_off() {
     wrong.stop();
 
     let link = w.connected();
+    // 連上後馬上量延遲；斷線時換成斷線與下次重試的時間
+    wait_for("the latency", || link.view(0).latency_ms.is_some());
+    let on = link.view(2);
+    assert_eq!((on.state.as_str(), on.retry_ms, on.unsent), ("connected", None, 2));
     Config::default().save(&w.remote).unwrap();
     wait_for(
         "the disconnection",
         || matches!(link.status(), Status::Failed { why } if why.contains("does not accept connections")),
     );
+    wait_for("the next try", || {
+        let off = link.view(0);
+        off.latency_ms.is_none() && off.since_ms >= on.since_ms && off.retry_ms.is_some_and(|t| t >= off.since_ms)
+    });
     assert!(!w.remote.path("state/host.sock").exists());
     link.stop();
     // 停止後不留下私鑰檔
@@ -418,7 +433,9 @@ fn settings_follow_only_while_allowed() {
     };
     let link = w.connected();
     let host = Host {
+        memory: Default::default(),
         directs: Vec::new(),
+        servers: Vec::new(),
         destination: format!("{}@127.0.0.1:{}", w.user, w.proxy.port),
         host_key: w.sshd.host_key.clone(),
     };
@@ -478,7 +495,8 @@ fn forwards_there_are_reachable_here() {
     let bin = tempfile::tempdir().unwrap();
     let docker = bin.path().join("docker");
     let script = "#!/bin/sh\ncase \"$1 $2\" in\n\"compose version\") echo 'Docker Compose version v2.30.0' ;;\n\
-                  exec*) exec cat ;;\nesac\n";
+                  exec*) exec cat ;;\n\
+                  compose*) case \" $* \" in *\" exec -T db /bin/bash -c \"*) exec cat ;; esac ;;\nesac\n";
     std::fs::write(&docker, script).unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -505,7 +523,7 @@ fn forwards_with_a_fake_engine() {
     let w = World::new().unwrap();
     let link = w.connected();
     let (l, home) = (link.clone(), w.local.clone());
-    std::thread::spawn(move || l.run_ports(&home));
+    std::thread::spawn(move || l.run_ports(&home, &|_, _| None));
 
     let mut cfg = Config::load(&w.remote).unwrap();
     cfg.engine = uran::config::EnginePref::Docker;
@@ -579,6 +597,42 @@ fn forwards_with_a_fake_engine() {
         echo(mine, b"again").is_ok_and(|b| b == b"again")
     });
 
+    // 資料庫：那一台是主庫、備庫是這台時才接，不必有轉送
+    let pair = |peer: &str, role: &str| {
+        uran::home::write_atomic(
+            &w.remote.path("state/db-pair.toml"),
+            format!("peer = {peer:?}\nrole = {role:?}\n").as_bytes(),
+        )
+        .unwrap();
+    };
+    let me = format!(
+        "key:{}",
+        uran::ssh::host_key_fingerprint(&uran::ssh::public_key(&w.key).unwrap()).unwrap()
+    );
+    let db = || {
+        let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        ours.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mux = host_forward::mux("host:vm").unwrap();
+        std::thread::spawn(move || mux.open(theirs, Target::Dest(Dest::Db), None));
+        let _ = ours
+            .write_all(b"select 1")
+            .and_then(|()| ours.shutdown(Shutdown::Write));
+        let mut back = Vec::new();
+        let _ = ours.read_to_end(&mut back);
+        back
+    };
+    assert!(db().is_empty(), "no pair");
+    for (peer, role) in [
+        ("host:vm", "primary"),
+        ("key:SHA256:other", "primary"),
+        (&me, "standby"),
+    ] {
+        pair(peer, role);
+        assert!(db().is_empty(), "{peer} {role}");
+    }
+    pair(&me, "primary");
+    assert_eq!(db(), b"select 1");
+
     // 在那一台停止後，這裡的也關閉
     cfg.environments.get_mut("web").unwrap().forwards.clear();
     cfg.save(&w.remote).unwrap();
@@ -589,6 +643,46 @@ fn forwards_with_a_fake_engine() {
     link.stop();
 }
 
+/// 設定跟著這台的主機：備份經 ssh 存到這台；收回後不再給
+#[test]
+fn the_backup_of_a_following_host_is_kept_here() {
+    use uran::backup::{Backups, Cache};
+    let Some(w) = World::new() else { return };
+    let id = Store::open(&w.remote)
+        .unwrap()
+        .notice_add("uran", "k", "remote text", None)
+        .unwrap();
+    assert!(id > 0);
+    let snapshot = || {
+        let b = Backups::local(&w.remote);
+        let _lock = b.lock().unwrap();
+        b.create(&w.remote, None, &mut Cache::default(), true).unwrap().unwrap()
+    };
+    let made = snapshot();
+    let kept = Backups::host(&w.local, "vm");
+    let from = uran::ssh::host_key_fingerprint(&uran::ssh::public_key(&w.key).unwrap()).unwrap();
+    let follow = |on: bool| {
+        let mut cfg = Config::load(&w.remote).unwrap();
+        cfg.host_access.follows = on.then(|| from.clone());
+        cfg.save(&w.remote).unwrap();
+    };
+    let link = w.connected();
+    let (l, home) = (link.clone(), w.local.clone());
+    let runs = std::thread::spawn(move || l.run_backup(&home));
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(kept.list().is_empty(), "it does not follow this computer");
+    follow(true);
+    wait_for("the backup", || kept.list() == [made.created_ms]);
+    assert_eq!(kept.load(made.created_ms).unwrap(), made);
+    follow(false);
+    let e = link
+        .side(&w.local, "backup", |p| uran::commands::backup::pull(p, &kept))
+        .unwrap_err();
+    assert!(e.0.contains("do not follow"), "{}", e.0);
+    link.stop();
+    runs.join().unwrap();
+}
+
 /// Thread 的通知經過真的連線：回條遺失、重連後重送，主對話只收到一次
 #[test]
 fn a_note_from_a_remote_thread_arrives_once() {
@@ -597,7 +691,9 @@ fn a_note_from_a_remote_thread_arrives_once() {
     let link = w.connected();
     let mut cfg = Config::default();
     let host = Host {
+        memory: Default::default(),
         directs: Vec::new(),
+        servers: Vec::new(),
         destination: format!("{}@127.0.0.1:{}", w.user, w.proxy.port),
         host_key: w.sshd.host_key.clone(),
     };
@@ -605,7 +701,11 @@ fn a_note_from_a_remote_thread_arrives_once() {
     cfg.save(&w.local).unwrap();
     let here = Store::open(&w.local).unwrap();
     here.chat_create(CHAT, "main", "default", "web", None, "main").unwrap();
-    here.host_direct_add(CHAT, "host:vm").unwrap();
+    let route = uran::tasks::host_mail::Route {
+        peer: "host:vm".into(),
+        via: String::new(),
+    };
+    here.host_direct_add(CHAT, &route).unwrap();
 
     let public = uran::ssh::public_key(&w.key).unwrap();
     let peer = format!("key:{}", uran::ssh::host_key_fingerprint(&public).unwrap());
@@ -637,8 +737,65 @@ fn a_note_from_a_remote_thread_arrives_once() {
     // 再等幾次交換：不會重複，兩邊的信箱都清空
     wait_for("the receipts", || there.mail_bag(&peer).unwrap().items.is_empty());
     std::thread::sleep(Duration::from_millis(1500));
-    let expected = [1, 2, 3].map(|n| format!("thread:vm/7c9e6679-7425-40de-944b-e07fc1f90a{n:02}:idle"));
+    let expected = [1, 2, 3].map(|n| format!("thread:vm:7c9e6679-7425-40de-944b-e07fc1f90a{n:02}:idle"));
     assert_eq!(notes(), expected);
     link.stop();
     mail.join().unwrap();
+}
+
+/// 遠端加密後重開機：manager 連上時自動解鎖；撤銷後秘密都清掉，也連不上
+#[test]
+fn a_restarted_remote_is_unlocked_and_can_be_wiped() {
+    // macOS 的金鑰在鑰匙圈，不能經 SSH 開啟
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let Some(w) = World::new() else { return };
+    secrets::set(&w.remote, "gitlab-bot-token", "glpat-abcdefgh").unwrap();
+    let host = Host {
+        directs: Vec::new(),
+        servers: Vec::new(),
+        destination: format!("{}@127.0.0.1:{}", w.user, w.proxy.port),
+        host_key: w.sshd.host_key.clone(),
+        memory: Default::default(),
+    };
+    let link = Link::new("vm", host, w.key.clone());
+    let code = vault::Code::generate().unwrap().show();
+    let enable = Ask::Enable { code: code.clone() };
+    // 還沒跟著這台：不能加密
+    let why = link.vault(&w.local, &enable).unwrap_err().0;
+    assert!(why.contains("do not follow"), "{why}");
+    let public = uran::ssh::public_key(&w.key).unwrap();
+    let mut cfg = Config::load(&w.remote).unwrap();
+    cfg.host_access.follows = Some(uran::ssh::host_key_fingerprint(&public).unwrap());
+    cfg.save(&w.remote).unwrap();
+    link.vault(&w.local, &enable).unwrap();
+    let file = w.remote.path("secrets/gitlab-bot-token");
+    assert!(vault::is_sealed(&std::fs::read(&file).unwrap()));
+    assert!(!vault::locked(&w.remote));
+
+    // 重開機：記憶體清空、daemon 還沒啟動
+    vault::forget_until_unlocked(&w.remote);
+    std::fs::remove_file(w.remote.path("state/host.sock")).unwrap();
+    assert!(vault::locked(&w.remote));
+    let link = w.link_with(&w.sshd.host_key);
+    wait_for(
+        "the reason",
+        || matches!(link.status(), Status::Failed { why } if why.contains(vault::LOCKED)),
+    );
+    assert!(vault::locked(&w.remote), "nothing to unlock it with");
+    // 連線由 daemon 持有，存進去之後下一次重連就解鎖
+    secrets::set(&w.local, "vault-vm", &code).unwrap();
+    wait_for("the unlock", || !vault::locked(&w.remote));
+    assert_eq!(
+        secrets::get(&w.remote, "gitlab-bot-token").unwrap().unwrap(),
+        "glpat-abcdefgh"
+    );
+
+    // 沒有容器引擎時容器移除不了：照實列出，其餘仍清掉
+    let a = link.vault(&w.local, &Ask::Wipe {}).unwrap();
+    assert_eq!(a.wiped, ["gitlab-bot-token"]);
+    assert!(!file.exists() && !vault::on(&w.remote));
+    assert!(link.vault(&w.local, &Ask::Wipe {}).is_err());
+    link.stop();
 }

@@ -670,6 +670,7 @@ mod tests {
         for name in [
             "db-password",
             "db-agent-password",
+            "db-replica-password",
             "web-password",
             "github",
             "GitLab-Bot-Token",

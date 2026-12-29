@@ -149,11 +149,11 @@ describe("設定表單", () => {
 });
 
 describe("要在終端機確認的提案", () => {
-  it("ⓘ 列出提議的值 (恢復預設時寫恢復預設) 與 uran confirm", () => {
-    expect(pendingTip("/Volumes/Work")).toBe("提議的值：/Volumes/Work。在終端機執行 uran confirm 才套用 (輸入框是目前的值)");
-    expect(pendingTip(null)).toBe("提議的值：恢復預設。在終端機執行 uran confirm 才套用 (輸入框是目前的值)");
+  it("ⓘ 列出提議的值 (恢復預設時寫恢復預設)", () => {
+    expect(pendingTip("/Volumes/Work")).toBe("提議的值：/Volumes/Work。確認後才套用 (輸入框是目前的值)");
+    expect(pendingTip(null)).toBe("提議的值：恢復預設。確認後才套用 (輸入框是目前的值)");
     expect(pendingTip(undefined)).toBe(pendingTip(null));
-    expect(pendingTip("")).toBe("提議的值：(空白)。在終端機執行 uran confirm 才套用 (輸入框是目前的值)");
+    expect(pendingTip("")).toBe("提議的值：(空白)。確認後才套用 (輸入框是目前的值)");
   });
 });
 

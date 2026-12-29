@@ -50,10 +50,10 @@ export function inboxLabel(c: KindCounts): string {
   return parts.length > 0 ? `待辦：${parts.join("，")}` : "待辦";
 }
 
-/** 各類的筆數：核准一筆算一筆，留言與變更同一個 MR、Issue 算一筆，提問一段對話算一筆 */
-export function inboxCounts(n: { approvals: number; reviews: number; confirms: number; asking: number }, alerts: readonly Alert[]): KindCounts {
+/** 各類的筆數：核准一筆算一筆，留言與變更同一個 MR、Issue 算一筆，還原後暫停的一台算一筆，記憶一台的一個 Agent 算一筆，提問一段對話算一筆 */
+export function inboxCounts(n: { approvals: number; reviews: number; restored: number; memories: number; databases: number; confirms: number; asking: number }, alerts: readonly Alert[]): KindCounts {
   const of = (k: Kind) => alerts.filter((a) => kindOf(a) === k).length;
-  return { ask: n.asking + of("ask"), notice: of("notice"), review: n.approvals + n.reviews + of("review"), confirm: n.confirms };
+  return { ask: n.asking + of("ask"), notice: of("notice"), review: n.approvals + n.reviews + n.restored + n.memories + n.databases + of("review"), confirm: n.confirms };
 }
 
 /** 有提問沒回答的對話：停下來等的在前，其他新的在前 */

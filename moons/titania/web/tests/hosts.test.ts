@@ -5,7 +5,8 @@ import { onHostAlerts, type Alert } from "../src/lib/alerts";
 import { errorText, maybeApplied } from "../src/lib/coreText";
 import { hostKey, hostOf, hostPath, rehost } from "../src/lib/hostScope";
 import { joinByTime, joinChats, pageScope, tagged } from "../src/lib/hosts";
-import { hashOn, href, parseRoute, sideAt } from "../src/lib/router";
+import { spreadHosts } from "../src/components/HostBar";
+import { hashOn, href, mergedPage, parseRoute, sideAt } from "../src/lib/router";
 import { groupByTask } from "../src/lib/approvals";
 import type { ChatView } from "../src/api/types";
 
@@ -119,5 +120,28 @@ describe("主機的錯誤", () => {
     expect(maybeApplied(unknown)).toBe(true);
     expect(errorText(unknown)).toContain("可能已");
     expect(maybeApplied("a: the connection was lost; try again")).toBe(false);
+  });
+});
+
+describe("看全部或看一台", () => {
+  it("合在一起的頁不帶主機；log 與由項目連到的稽核只看那一台", () => {
+    for (const h of ["#/", "#/tasks", "#/approvals", "#/system", "#/system?view=map", "#/usage", "#/schedules", "#/audit", "#/audit/tools", "#/usage?agent=dev", "#/chats?q=x", "#/audit/hosts?outcome=blocked", "#/audit/tools?q=x&all=1"]) {
+      expect(mergedPage(parseRoute(h)), h).toBe(true);
+      expect(hashOn("vm", h), h).toBe(href(parseRoute(h)));
+    }
+    for (const h of ["#/audit/daemon", "#/audit/runs", "#/audit/tasks?q=task%3D5", "#/settings/network", "#/agents"]) {
+      expect(mergedPage(parseRoute(h)), h).toBe(false);
+      expect(hashOn("vm", h), h).toBe(h.replace("#/", "#/h/vm/"));
+    }
+    expect(pageScope(parseRoute("#/audit/tasks?q=task%3D5"), "vm")).toEqual({ host: null, solo: true });
+  });
+
+  it("只加入一台、名稱 16 字以內、視窗夠寬才展開；輸入框一律下拉", () => {
+    expect(spreadHosts(["puck-debian"], true, "filter")).toBe(true);
+    expect(spreadHosts(["a".repeat(16)], true, "title")).toBe(true);
+    expect(spreadHosts(["a".repeat(17)], true, "title")).toBe(false);
+    expect(spreadHosts(["vm"], false, "title")).toBe(false);
+    expect(spreadHosts(["vm", "nas"], true, "title")).toBe(false);
+    expect(spreadHosts(["vm"], true, "composer")).toBe(false);
   });
 });

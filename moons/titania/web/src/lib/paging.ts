@@ -8,6 +8,8 @@ import { checkAuditQuery } from "./validate";
 export const PAGE_SIZES = [20, 50, 100] as const;
 export type PageSize = (typeof PAGE_SIZES)[number];
 export const DEFAULT_PAGE_SIZE: PageSize = 50;
+/** 伺服器分頁最多翻到第幾頁 */
+export const MAX_PAGE = 1000;
 /** 最多顯示的頁碼按鈕 (含 … 的位置) */
 export const MAX_PAGE_ITEMS = 7;
 

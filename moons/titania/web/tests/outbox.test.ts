@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "vitest";
 import type { ChatEvent } from "../src/api/types";
-import { arrived, clearOutgoing, outgoing, outgoingOnLeave, retry, send, settle, takeBack, unsentText, type Deliver, type Outgoing } from "../src/lib/outbox";
+import { arrived, sameSaid, clearOutgoing, outgoing, outgoingOnLeave, retry, send, settle, takeBack, unsentText, type Deliver, type Outgoing } from "../src/lib/outbox";
 
 const tick = () => new Promise((r) => setTimeout(r));
 afterEach(clearOutgoing);
@@ -119,18 +119,13 @@ test("重新整理中斷的送出：不放回草稿 (可能已送到)，後面�
   expect(unsentText("c")).toBe("二");
 });
 
-test("貼上電腦上的路徑：core 換成 /workspace 之後仍認得是同一則", () => {
-  const item = (text: string): Outgoing => ({ id: "x", text, state: "sent", error: null, queue: false, after: 5, known: [], skip: 0, note: "" });
-  const got = (sent: string, stored: string) => arrived([item(sent)], [{ kind: "user", seq: 6, text: stored } as ChatEvent], []).has("x");
-  expect(got("看 /Users/me/uran-workspace/main/a.ts:10 的逾時", "看 /workspace/main/a.ts:10 的逾時")).toBe(true);
-  expect(got("/Users/me/uran-workspace/a.md 與 ~/uran-workspace/b.md", "/workspace/a.md 與 /workspace/b.md")).toBe(true);
-  expect(got("/Users/me/my\\ files/a.md 與 /workspace/b.md", "/workspace/a.md 與 /workspace/b.md")).toBe(true);
-  expect(got("file:///Users/me/uran-workspace/a%20b.md 好嗎", "/workspace/a b.md 好嗎")).toBe(true);
-  expect(got("ls ~/uran-workspace", "ls /workspace")).toBe(true);
-  // 不同的訊息
-  expect(got("看 /Users/me/uran-workspace/main/a.ts", "看 /workspace/main/b.ts")).toBe(false);
-  expect(got("看 /Users/me/uran-workspace/main/a.ts", "讀 /workspace/main/a.ts")).toBe(false);
-  expect(got("看 a.ts", "看 /workspace/main/a.ts")).toBe(false);
-  expect(got("/a\n/workspace/a.ts", "/workspace/a.ts")).toBe(false);
-  expect(got("file:///%E0%A4%A", "/workspace/a.ts")).toBe(false);
+test("core 把主機的 workspace 路徑換成 /workspace：仍認得是同一則", () => {
+  const said = "看 /workspace/main/a.md 與 /workspace/b c.png。謝謝";
+  expect(sameSaid("看 /Users/me/uran-workspace/main/a.md 與 file:///Users/me/uran-workspace/b%20c.png。謝謝", "看 /workspace/main/a.md 與 /workspace/b c.png。謝謝")).toBe(true);
+  expect(sameSaid("看 ~/uran-workspace/main/a.md 與 /workspace/b c.png。謝謝", said)).toBe(true);
+  expect(sameSaid("~/uran-workspace", "/workspace")).toBe(true);
+  for (const other of ["看 ~/uran-workspace/main/b.md 與 /workspace/b c.png。謝謝", "看 main/a.md 與 /workspace/b c.png。謝謝", "看 ~/uran-workspace/main/a.md 與 /workspace/b c.png。", "看 ~/uran-\nworkspace/main/a.md 與 /workspace/b c.png。謝謝", ""]) expect(sameSaid(other, said)).toBe(false);
+  expect(sameSaid("/Users/me/a", "/etc/a")).toBe(false);
+  const x: Outgoing = { id: "a", text: "看 ~/uran-workspace/a.md", state: "sent", error: null, queue: false, after: 3, known: [], skip: 0, note: "" };
+  expect(arrived([x], [{ kind: "user", seq: 4, text: "看 /workspace/a.md" }], [])).toEqual(new Set(["a"]));
 });

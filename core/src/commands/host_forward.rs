@@ -2,21 +2,23 @@
 //!
 //! 另開一條 `ssh` (`uran host serve` 的 [`super::hosts::MODE_FORWARD`])，所有連線在裡面分流：一個 frame 是種類、
 //! 連線編號、長度與內容。每條連線各自有流量控制 ([`WINDOW`])，一條卡住不影響其他的。
+//! 其他的目的地 ([`Dest`]，例如資料庫) 兩邊都可以開：只說要哪一種，接到哪個容器與 port 由被要求的一方決定。
 //! 不用 `ssh -L`：那要讓 key 能連那台主機的 port。這裡只接到 uran 正在轉送的 port，由那一台判斷。
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use super::host_gate::{Gate, Hosts};
+use super::sock::Sock;
 use crate::config::Config;
 
-/// 每台同時的連線數；超過時排隊
+/// 每台同時的連線數；超過時排隊。被要求的一方收兩倍：剛關閉的還沒清掉時，新的已經送來
 const MAX_STREAMS: usize = 64;
-/// 被連的一方多留一些：剛關閉的還沒清掉時，新的已經送來
-const MAX_ACCEPTED: usize = MAX_STREAMS * 2;
 /// 每條連線送出後對方還沒處理的上限 (位元組)
 const WINDOW: usize = 1 << 20;
 const CHUNK: usize = 16 * 1024;
@@ -41,6 +43,78 @@ const RESET: u8 = 4;
 const CREDIT: u8 = 5;
 /// 沒有資料時也送，另一方才分得出斷線
 const PING: u8 = 6;
+/// 新的連線：內容是 [`Dest`]
+const OPEN_DEST: u8 = 7;
+const MAX_DEST: usize = 64;
+/// [`Dest::Server`] 的開頭，後面是 32 個十六進位數字
+const SERVER: &str = "server:";
+
+/// 不是轉送的目的地。對方只送種類，不送 port
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dest {
+    /// 另一台的 PostgreSQL (`docs/hosts.md`「資料庫」)
+    Db,
+    /// Agent 分享的一個 server (`share_server`)，以編號指定
+    Server(u128),
+}
+
+impl Dest {
+    fn encode(self) -> String {
+        match self {
+            Dest::Db => "db".into(),
+            Dest::Server(id) => format!("{SERVER}{id:032x}"),
+        }
+    }
+
+    /// 只收 [`Self::encode`] 寫得出來的
+    fn parse(b: &[u8]) -> Option<Self> {
+        if b == b"db" {
+            return Some(Dest::Db);
+        }
+        let id = std::str::from_utf8(b).ok()?.strip_prefix(SERVER)?;
+        let d = Dest::Server(u128::from_str_radix(id, 16).ok()?);
+        (d.encode().as_bytes() == b).then_some(d)
+    }
+
+    /// 名額一起算的：分享的 server 不論幾個
+    fn kind(self) -> std::mem::Discriminant<Self> {
+        std::mem::discriminant(&self)
+    }
+
+    /// 同時的連線數，和轉送分開算：網頁開很多連線時不影響資料庫
+    const fn max(self) -> usize {
+        match self {
+            // PostgreSQL 預設最多 100 條，另留複製用的
+            Dest::Db => 110,
+            Dest::Server(_) => MAX_STREAMS,
+        }
+    }
+}
+
+/// 對方要的目的地
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Port(u16),
+    Dest(Dest),
+}
+
+impl Target {
+    fn dest(self) -> Option<Dest> {
+        match self {
+            Target::Port(_) => None,
+            Target::Dest(d) => Some(d),
+        }
+    }
+}
+
+/// 答應對方之後怎麼接：這台電腦的 port，或交給 `Run` (在自己的 thread，結束就關掉)
+pub enum Reach {
+    Port(u16),
+    Run(Box<dyn FnOnce(Sock) + Send>),
+}
+
+/// 被要求的一方判斷；`None` 為不接
+pub type Accept<'a> = &'a dyn Fn(Target) -> Option<Reach>;
 
 #[derive(Default)]
 struct Flow {
@@ -48,12 +122,16 @@ struct Flow {
     credit: usize,
     queue: VecDeque<Vec<u8>>,
     queued: usize,
+    /// 送出、收到並交出去的位元組數
+    sent: u64,
+    got: u64,
     fin: bool,
     dead: bool,
-    sock: Option<TcpStream>,
+    sock: Option<Sock>,
 }
 
 struct Stream {
+    dest: Option<Dest>,
     flow: Mutex<Flow>,
     changed: Condvar,
 }
@@ -92,13 +170,14 @@ pub struct Mux {
 }
 
 impl Mux {
-    pub fn new(out: Out) -> Arc<Self> {
+    /// `first`：連過去的一方。兩邊都會開連線，編號一邊單數、一邊雙數才不相撞
+    pub fn new(out: Out, first: bool) -> Arc<Self> {
         Arc::new(Self {
             out: Mutex::new(out),
             streams: Mutex::new(HashMap::new()),
             freed: Condvar::new(),
             closed: AtomicBool::new(false),
-            next: AtomicU32::new(1),
+            next: AtomicU32::new(if first { 1 } else { 2 }),
         })
     }
 
@@ -138,12 +217,13 @@ impl Mux {
     }
 
     /// 登記一條連線；`None` 為名額滿了、編號重複，或已斷線
-    fn add(&self, id: u32, sock: Option<TcpStream>, max: usize) -> Option<Arc<Stream>> {
+    fn add(&self, id: u32, dest: Option<Dest>, sock: Option<Sock>, max: usize) -> Option<Arc<Stream>> {
         let mut l = self.streams();
-        if l.len() >= max || l.contains_key(&id) || self.closed.load(Ordering::SeqCst) {
+        if count(&l, dest) >= max || l.contains_key(&id) || self.closed.load(Ordering::SeqCst) {
             return None;
         }
         let s = Arc::new(Stream {
+            dest,
             flow: Mutex::new(Flow {
                 credit: WINDOW,
                 sock,
@@ -155,39 +235,58 @@ impl Mux {
         Some(s)
     }
 
-    /// 這台電腦收到的一條連線，接到那一台的 `port`；名額滿時排隊。連線結束才返回
-    fn open(self: &Arc<Self>, sock: TcpStream, port: u16) {
+    /// 這台電腦的一條連線，接到那一台的 `to`；名額滿時排隊。連線結束才返回，回傳送出與收到的位元組數。
+    /// `hosts`：檢查 HTTP 請求的 Host ([`Gate`])
+    pub fn open(&self, sock: impl Into<Sock>, to: Target, hosts: Option<Hosts>) -> (u64, u64) {
+        let (sock, dest) = (sock.into(), to.dest());
+        let max = max(dest);
         let until = Instant::now() + OPEN_WAIT;
         let mut l = self.streams();
-        while l.len() >= MAX_STREAMS && !self.closed.load(Ordering::SeqCst) {
+        while count(&l, dest) >= max && !self.closed.load(Ordering::SeqCst) {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return;
+                return (0, 0);
             }
             l = self.freed.wait_timeout(l, left).unwrap_or_else(|e| e.into_inner()).0;
         }
         drop(l);
-        let id = self.next.fetch_add(1, Ordering::SeqCst);
-        let Ok(copy) = sock.try_clone() else { return };
+        let id = self.next.fetch_add(2, Ordering::SeqCst);
+        let Ok(copy) = sock.try_clone() else { return (0, 0) };
         // 同時排到的可能多出幾條：對方的上限是兩倍
-        let Some(s) = self.add(id, Some(copy), MAX_ACCEPTED) else {
-            return;
+        let Some(s) = self.add(id, dest, Some(copy), max * 2) else {
+            return (0, 0);
         };
-        self.send(OPEN, id, &port.to_be_bytes());
-        self.pump(id, &s, sock);
+        match to {
+            Target::Port(p) => self.send(OPEN, id, &p.to_be_bytes()),
+            Target::Dest(d) => self.send(OPEN_DEST, id, d.encode().as_bytes()),
+        };
+        self.pump(id, &s, sock, hosts);
+        let f = s.lock();
+        (f.sent, f.got)
     }
 
-    /// 兩個方向各自搬到結束
-    fn pump(&self, id: u32, s: &Stream, sock: TcpStream) {
-        let _ = sock.set_nodelay(true);
+    /// 兩個方向各自搬到結束。`hosts`：見 [`Mux::open`]
+    fn pump(&self, id: u32, s: &Stream, sock: Sock, hosts: Option<Hosts>) {
+        sock.send_at_once();
+        let gate = hosts.map(Gate::new);
+        let gate = gate.as_ref();
         std::thread::scope(|scope| {
-            scope.spawn(|| self.upload(id, s, &sock));
-            self.download(id, s, &sock);
+            scope.spawn(|| {
+                let head = match gate {
+                    Some(g) => g.admit(&sock).ok().flatten(),
+                    None => Some(Vec::new()),
+                };
+                match head {
+                    Some(head) => self.upload(id, s, &mut head.as_slice().chain(&sock)),
+                    None => self.reset(id),
+                }
+            });
+            self.download(id, s, &sock, gate);
         });
         self.remove(id);
     }
 
-    fn upload(&self, id: u32, s: &Stream, mut sock: &TcpStream) {
+    fn upload(&self, id: u32, s: &Stream, from: &mut dyn Read) {
         let mut buf = [0u8; CHUNK];
         loop {
             let max = {
@@ -200,13 +299,16 @@ impl Mux {
                 }
                 f.credit.min(CHUNK)
             };
-            match sock.read(&mut buf[..max]) {
+            match from.read(&mut buf[..max]) {
                 Ok(0) => {
                     self.send(FIN, id, &[]);
                     return;
                 }
                 Ok(n) => {
-                    s.lock().credit -= n;
+                    let mut f = s.lock();
+                    f.credit -= n;
+                    f.sent += n as u64;
+                    drop(f);
                     if !self.send(DATA, id, &buf[..n]) {
                         return;
                     }
@@ -217,7 +319,7 @@ impl Mux {
         }
     }
 
-    fn download(&self, id: u32, s: &Stream, mut sock: &TcpStream) {
+    fn download(&self, id: u32, s: &Stream, mut sock: &Sock, gate: Option<&Gate>) {
         loop {
             let chunk = {
                 let mut f = s.lock();
@@ -239,15 +341,16 @@ impl Mux {
                 let _ = sock.shutdown(Shutdown::Write);
                 return;
             };
-            if sock.write_all(&chunk).is_err() {
+            if gate.is_some_and(|g| !g.may_answer()) || sock.write_all(&chunk).is_err() {
                 return self.reset(id);
             }
+            s.lock().got += chunk.len() as u64;
             self.send(CREDIT, id, &(chunk.len() as u32).to_be_bytes());
         }
     }
 
-    /// 讀到斷線或不合格的 frame 為止；`open` 處理對方要開的連線 (`None`：對方不能開)
-    pub fn read(self: &Arc<Self>, mut from: impl Read, open: Option<&dyn Fn(u16) -> bool>) {
+    /// 讀到斷線或不合格的 frame 為止；`open` 決定對方要開的連線
+    pub fn read(self: &Arc<Self>, mut from: impl Read, open: Accept) {
         while self.frame(&mut from, open).is_some() {}
         self.closed.store(true, Ordering::SeqCst);
         let all: Vec<_> = self.streams().drain().map(|(_, s)| s).collect();
@@ -257,7 +360,7 @@ impl Mux {
         self.freed.notify_all();
     }
 
-    fn frame(self: &Arc<Self>, from: &mut impl Read, open: Option<&dyn Fn(u16) -> bool>) -> Option<()> {
+    fn frame(self: &Arc<Self>, from: &mut impl Read, open: Accept) -> Option<()> {
         let mut h = [0u8; HEADER];
         from.read_exact(&mut h).ok()?;
         let id = u32::from_be_bytes(h[1..5].try_into().ok()?);
@@ -271,7 +374,15 @@ impl Mux {
             PING => return (len == 0).then_some(()),
             OPEN => {
                 let port = u16::from_be_bytes(body.try_into().ok()?);
-                return self.accept(id, port, open?);
+                return self.accept(id, Target::Port(port), open);
+            }
+            // 不認得的種類 (較新的版本)：只拒絕這一條
+            OPEN_DEST if len <= MAX_DEST => {
+                let Some(d) = Dest::parse(&body) else {
+                    self.send(RESET, id, &[]);
+                    return Some(());
+                };
+                return self.accept(id, Target::Dest(d), open);
             }
             _ => {}
         }
@@ -304,24 +415,33 @@ impl Mux {
         Some(())
     }
 
-    /// 被連的一方：只接到 uran 正在轉送的 port。在另一個 thread 連，不擋住其他連線
-    fn accept(self: &Arc<Self>, id: u32, port: u16, allowed: &dyn Fn(u16) -> bool) -> Option<()> {
-        if self.streams().contains_key(&id) {
+    /// 被要求的一方：接到哪裡由 `open` 決定。在另一個 thread 接，不擋住其他連線
+    fn accept(self: &Arc<Self>, id: u32, to: Target, open: Accept) -> Option<()> {
+        // 單雙數與這一方相同的編號，對方不會用
+        if id % 2 == self.next.load(Ordering::SeqCst) % 2 || self.streams().contains_key(&id) {
             return None;
         }
-        let stream = if allowed(port) {
-            self.add(id, None, MAX_ACCEPTED)
-        } else {
-            None
-        };
-        let Some(s) = stream else {
-            self.send(RESET, id, &[]);
+        let dest = to.dest();
+        // 名額在前：滿了時不必準備怎麼接
+        let stream = self
+            .add(id, dest, None, max(dest) * 2)
+            .and_then(|s| open(to).map(|r| (s, r)));
+        let Some((s, reach)) = stream else {
+            self.reset(id);
             return Some(());
         };
         let mux = self.clone();
         std::thread::spawn(move || {
-            let to = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-            let sock = TcpStream::connect_timeout(&to, CONNECT_TIMEOUT);
+            let sock = match reach {
+                Reach::Port(p) => {
+                    let to = std::net::SocketAddr::from(([127, 0, 0, 1], p));
+                    TcpStream::connect_timeout(&to, CONNECT_TIMEOUT).map(Sock::from)
+                }
+                Reach::Run(f) => UnixStream::pair().map(|(ours, theirs)| {
+                    std::thread::spawn(move || f(theirs.into()));
+                    ours.into()
+                }),
+            };
             let Some((sock, copy)) = sock.ok().and_then(|x| x.try_clone().ok().map(|y| (x, y))) else {
                 return mux.reset(id);
             };
@@ -331,9 +451,81 @@ impl Mux {
             }
             f.sock = Some(copy);
             drop(f);
-            mux.pump(id, &s, sock);
+            mux.pump(id, &s, sock, None);
         });
         Some(())
+    }
+
+    /// 切斷某一種的全部連線 (例如資料庫換了主庫)
+    pub fn cut(&self, dest: Dest) {
+        let ids: Vec<u32> = self
+            .streams()
+            .iter()
+            .filter(|(_, s)| s.dest == Some(dest))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            self.reset(id);
+        }
+    }
+}
+
+fn max(dest: Option<Dest>) -> usize {
+    dest.map_or(MAX_STREAMS, Dest::max)
+}
+
+fn count(l: &HashMap<u32, Arc<Stream>>, dest: Option<Dest>) -> usize {
+    let kind = |d: Option<Dest>| d.map(Dest::kind);
+    l.values().filter(|s| kind(s.dest) == kind(dest)).count()
+}
+
+// ---------------------------------------------------------------- 連著的主機
+
+/// 兩邊都登記：代號 ([`crate::hosts::peer_of`]) → 目前的連線
+static LINKED: Mutex<BTreeMap<String, Arc<Mux>>> = Mutex::new(BTreeMap::new());
+
+fn linked() -> MutexGuard<'static, BTreeMap<String, Arc<Mux>>> {
+    LINKED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 登記到 `mux` 結束；同一台重連時，舊的結束不會移除新的
+pub fn during<T>(peer: &str, mux: &Arc<Mux>, f: impl FnOnce() -> T) -> T {
+    linked().insert(peer.into(), mux.clone());
+    let out = f();
+    let mut l = linked();
+    if l.get(peer).is_some_and(|m| Arc::ptr_eq(m, mux)) {
+        l.remove(peer);
+    }
+    out
+}
+
+/// 那一台目前的連線；沒有連上為 `None`
+pub fn mux(peer: &str) -> Option<Arc<Mux>> {
+    linked().get(peer).cloned()
+}
+
+/// 切斷每一台到這個目的地的連線
+pub fn cut(dest: Dest) {
+    let all: Vec<_> = linked().values().cloned().collect();
+    for m in all {
+        m.cut(dest);
+    }
+}
+
+/// 答應對方開的連線。資料庫：這台是主庫，而且對方是設定的備庫；分享的 server 見 [`super::host_agents::servers`]
+pub fn accept_dest(ctx: &super::Context, peer: &str, d: Dest) -> Option<Reach> {
+    match d {
+        Dest::Server(id) => super::host_agents::servers::reach(ctx, peer, id),
+        Dest::Db => {
+            if !crate::db_pair::serves(&ctx.home, peer) {
+                return None;
+            }
+            let mut cmd = ctx.compose_all().ok()?;
+            cmd.args(super::forward::db_peer_args());
+            Some(Reach::Run(Box::new(move |sock| {
+                let _ = super::forward::relay_stream(sock, cmd, || false);
+            })))
+        }
     }
 }
 
@@ -393,8 +585,13 @@ impl Ports {
         self.open().get(&port).map(|l| l.port.clone())
     }
 
-    /// 對齊那一台正在轉送的 `want`。`asked`：使用者指定的；`reserved`：這台電腦的 uran 自己要用的
-    pub fn sync(self: &Arc<Self>, want: &[u16], asked: &BTreeMap<u16, u16>, reserved: &[u16]) {
+    /// 全部停止
+    pub fn close(&self) {
+        self.open().clear();
+    }
+
+    /// 對齊那一台正在轉送的 `want`。`asked`：使用者指定的；`reserved`：這台電腦的 uran 自己要用的；`hosts`：這台電腦收哪些 Host
+    pub fn sync(self: &Arc<Self>, want: &[u16], asked: &BTreeMap<u16, u16>, reserved: &[u16], hosts: Hosts) {
         let mut open = self.open();
         // 開不了的 (被占用) 每次重試
         open.retain(|p, l| want.contains(p) && l.asked == asked.get(p).copied() && l.port.is_ok());
@@ -408,7 +605,7 @@ impl Ports {
             let local = bind(*port, choice, last, reserved).map(|(listener, local)| {
                 self.last.lock().unwrap_or_else(|e| e.into_inner()).insert(*port, local);
                 let (ports, port, stop) = (self.clone(), *port, stop.clone());
-                std::thread::spawn(move || ports.listen(&listener, port, &stop));
+                std::thread::spawn(move || ports.listen(&listener, port, &stop, hosts));
                 local
             });
             open.insert(
@@ -422,7 +619,7 @@ impl Ports {
         }
     }
 
-    fn listen(self: &Arc<Self>, listener: &TcpListener, port: u16, stop: &AtomicBool) {
+    fn listen(self: &Arc<Self>, listener: &TcpListener, port: u16, stop: &AtomicBool, hosts: Hosts) {
         while !stop.load(Ordering::SeqCst) {
             let Ok((sock, _)) = listener.accept() else {
                 std::thread::sleep(ACCEPT_POLL);
@@ -432,7 +629,7 @@ impl Ports {
             let ports = self.clone();
             std::thread::spawn(move || {
                 if let Some(m) = ports.mux() {
-                    m.open(sock, port);
+                    m.open(sock, Target::Port(port), Some(hosts));
                 }
             });
         }
@@ -494,7 +691,10 @@ pub fn check(port: u16, reserved: &[u16]) -> std::result::Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::net::UnixStream;
+
+    fn here() -> Hosts {
+        Hosts::of(&Config::default())
+    }
 
     /// 服務：收完一段就照樣送回，直到對方關閉
     fn echo() -> u16 {
@@ -513,6 +713,14 @@ mod tests {
         port
     }
 
+    /// 只有這些 port 可以連
+    fn only(ports: &[u16]) -> impl Fn(Target) -> Option<Reach> + '_ {
+        |t| match t {
+            Target::Port(p) if ports.contains(&p) => Some(Reach::Port(p)),
+            _ => None,
+        }
+    }
+
     struct Pair {
         ports: Arc<Ports>,
         link: UnixStream,
@@ -521,17 +729,17 @@ mod tests {
     /// 兩端以 socket 相接 (實際為 ssh)；`allowed`：那一台正在轉送的
     fn pair(allowed: Vec<u16>) -> Pair {
         let (a, b) = UnixStream::pair().unwrap();
-        let remote = Mux::new(Box::new(b.try_clone().unwrap()));
+        let remote = Mux::new(Box::new(b.try_clone().unwrap()), false);
         std::thread::spawn(move || {
-            remote.read(&b, Some(&|p| allowed.contains(&p)));
+            remote.read(&b, &only(&allowed));
             let _ = b.shutdown(Shutdown::Both);
         });
-        let local = Mux::new(Box::new(a.try_clone().unwrap()));
+        let local = Mux::new(Box::new(a.try_clone().unwrap()), true);
         let ports = Arc::new(Ports::default());
         ports.attach(Some(local.clone()));
         let from = a.try_clone().unwrap();
         std::thread::spawn(move || {
-            local.read(&from, None);
+            local.read(&from, &|_| None);
             let _ = from.shutdown(Shutdown::Both);
         });
         Pair { ports, link: a }
@@ -540,7 +748,7 @@ mod tests {
     impl Pair {
         fn open(&self, port: u16) -> u16 {
             // 服務在同一台：同號的 port 一定被占用，會用下一個
-            self.ports.sync(&[port], &BTreeMap::new(), &[]);
+            self.ports.sync(&[port], &BTreeMap::new(), &[], here());
             self.ports.local(port).unwrap().unwrap()
         }
     }
@@ -624,6 +832,30 @@ mod tests {
         assert_eq!(round(local, b"x"), b"x");
     }
 
+    /// 外部網域與 WebUI 的名稱不送到那一台；本機的名稱照常
+    #[test]
+    fn requests_for_other_hosts_are_refused() {
+        let port = echo();
+        let p = pair(vec![port]);
+        let local = p.open(port);
+        let get = |host: &str| format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n").into_bytes();
+        for bad in ["evil.example", "uran.localhost"] {
+            let out = String::from_utf8(round(local, &get(bad))).unwrap();
+            assert!(out.starts_with("HTTP/1.1 403 "), "{bad}: {out}");
+        }
+        let ok = get(&format!("127.0.0.1:{local}"));
+        assert_eq!(round(local, &ok), ok);
+        assert_eq!(round(local, &get("localhost")), get("localhost"));
+        // 這台的 WebUI 用 `localhost`：遠端的頁面不能收到它的 cookie
+        let mut cfg = Config::default();
+        cfg.web.hostname = "localhost".into();
+        p.ports.close();
+        p.ports.sync(&[port], &BTreeMap::new(), &[], Hosts::of(&cfg));
+        let local = p.ports.local(port).unwrap().unwrap();
+        assert!(round(local, &get("localhost")).starts_with(b"HTTP/1.1 403 "));
+        assert_eq!(round(local, &ok), ok);
+    }
+
     #[test]
     fn a_lost_link_ends_every_connection() {
         let port = echo();
@@ -646,7 +878,7 @@ mod tests {
         let port = echo_on(free.next().unwrap());
         let p = pair(vec![port]);
         let local = p.open(port);
-        p.ports.sync(&[], &BTreeMap::new(), &[]);
+        p.ports.close();
         assert!(p.ports.local(port).is_none());
         let until = Instant::now() + Duration::from_secs(5);
         while TcpListener::bind(("127.0.0.1", local)).is_err() {
@@ -688,9 +920,9 @@ mod tests {
         ] {
             let (a, b) = UnixStream::pair().unwrap();
             // 對方不讀：回送的額度也卡住
-            let m = Mux::new(Box::new(std::io::sink()));
+            let m = Mux::new(Box::new(std::io::sink()), false);
             let done = std::thread::spawn(move || {
-                m.read(&b, Some(&|p| p == port));
+                m.read(&b, &only(&[port]));
                 assert!(m.streams().is_empty());
             });
             let mut w = a.try_clone().unwrap();
@@ -709,15 +941,170 @@ mod tests {
         }
     }
 
-    /// 連到的一方不能反過來要這台電腦開連線
-    #[test]
-    fn the_remote_cannot_open_connections_here() {
-        let port = echo();
+    /// 兩端互相開資料庫的連線；回傳 (連過去的一方, 被連的一方)
+    fn both(accept: fn(Target) -> Option<Reach>) -> (Arc<Mux>, Arc<Mux>) {
         let (a, b) = UnixStream::pair().unwrap();
-        let m = Mux::new(Box::new(std::io::sink()));
-        let done = std::thread::spawn(move || m.read(&b, None));
-        (&a).write_all(&frame(OPEN, 1, 2, &port.to_be_bytes())).unwrap();
-        done.join().unwrap();
+        let side = |s: UnixStream, first| {
+            let m = Mux::new(Box::new(s.try_clone().unwrap()), first);
+            let r = m.clone();
+            std::thread::spawn(move || r.read(&s, &accept));
+            m
+        };
+        (side(a, true), side(b, false))
+    }
+
+    /// 經 `m` 開一條到 `to` 的連線，送出 `data` 後收完
+    fn through(m: &Arc<Mux>, to: Target, data: &[u8]) -> Vec<u8> {
+        let (mut ours, theirs) = UnixStream::pair().unwrap();
+        let m = m.clone();
+        std::thread::spawn(move || m.open(theirs, to, None));
+        let mut w = ours.try_clone().unwrap();
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                let _ = w.write_all(data);
+                let _ = w.shutdown(Shutdown::Write);
+            });
+            let mut out = Vec::new();
+            let _ = ours.read_to_end(&mut out);
+            out
+        })
+    }
+
+    fn echo_db(t: Target) -> Option<Reach> {
+        (t == Target::Dest(Dest::Db)).then(|| {
+            Reach::Run(Box::new(|s| {
+                let _ = std::io::copy(&mut &s, &mut &s);
+                let _ = s.shutdown(Shutdown::Write);
+            }))
+        })
+    }
+
+    /// 資料庫的連線兩個方向都能開，同時進行也不混淆；要別的 port 仍然不行
+    #[test]
+    fn both_sides_reach_the_database() {
+        let (a, b) = both(echo_db);
+        let port = echo();
+        std::thread::scope(|s| {
+            for i in 0..60u8 {
+                for m in [&a, &b] {
+                    s.spawn(move || {
+                        let data = vec![i; 200_000];
+                        assert!(through(m, Target::Dest(Dest::Db), &data) == data, "{i}");
+                    });
+                }
+            }
+        });
+        for m in [&a, &b] {
+            assert!(through(m, Target::Port(port), b"x").is_empty());
+        }
+    }
+
+    /// 網頁的連線用完名額時，資料庫照常；切斷資料庫的不影響網頁的
+    #[test]
+    fn the_database_has_its_own_limit() {
+        fn hold(_: Target) -> Option<Reach> {
+            Some(Reach::Run(Box::new(|s| {
+                let _ = std::io::copy(&mut &s, &mut &s);
+            })))
+        }
+        let (a, _b) = both(hold);
+        let mut open = Vec::new();
+        for t in std::iter::repeat_n(Target::Port(1), MAX_STREAMS).chain([Target::Dest(Dest::Db)]) {
+            let (mut ours, theirs) = UnixStream::pair().unwrap();
+            let m = a.clone();
+            std::thread::spawn(move || m.open(theirs, t, None));
+            ours.write_all(b"x").unwrap();
+            ours.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            ours.read_exact(&mut [0]).unwrap();
+            open.push(ours);
+        }
+        a.cut(Dest::Db);
+        let mut db = open.pop().unwrap();
+        assert_eq!(db.read(&mut [0]).unwrap(), 0, "cut");
+        open[0].write_all(b"y").unwrap();
+        open[0].read_exact(&mut [0]).unwrap();
+    }
+
+    /// 分享的 server 共用一份名額，和資料庫分開；編號原樣送到，切斷一個不影響其他的
+    #[test]
+    fn shared_servers_share_one_limit() {
+        for id in [0, 1, 0xab, u128::MAX] {
+            assert_eq!(
+                Dest::parse(Dest::Server(id).encode().as_bytes()),
+                Some(Dest::Server(id))
+            );
+        }
+        let ids: Vec<Option<Dest>> = (0..3).map(|i| Some(Dest::Server(i))).collect();
+        let m = Mux::new(Box::new(std::io::sink()), true);
+        for (i, d) in ids.iter().chain([&Some(Dest::Db)]).enumerate() {
+            m.add(i as u32 * 2 + 1, *d, None, 9).unwrap();
+        }
+        assert_eq!(count(&m.streams(), Some(Dest::Server(9))), 3);
+        assert!(m.add(9, Some(Dest::Server(9)), None, 3).is_none());
+        m.cut(Dest::Server(1));
+        assert_eq!(count(&m.streams(), Some(Dest::Server(1))), 2);
+        assert_eq!(count(&m.streams(), Some(Dest::Db)), 1);
+    }
+
+    /// 不答應的一方：連不到，也不會中斷其他連線；不認得的種類、與自己相同單雙數的編號
+    #[test]
+    fn a_refused_destination_reaches_nothing() {
+        let (a, b) = both(|_| None);
+        for m in [&a, &b] {
+            assert!(through(m, Target::Dest(Dest::Db), b"x").is_empty());
+            assert!(!m.closed.load(Ordering::SeqCst));
+        }
+        for (what, bytes, ends) in [
+            ("unknown", frame(OPEN_DEST, 1, 5, b"other"), false),
+            ("a port in disguise", frame(OPEN_DEST, 1, 7, b"db:5432"), false),
+            ("other case", frame(OPEN_DEST, 1, 2, b"DB"), false),
+            ("a server without a number", frame(OPEN_DEST, 1, 7, b"server:"), false),
+            ("a short number", frame(OPEN_DEST, 1, 8, b"server:1"), false),
+            (
+                "a signed number",
+                frame(OPEN_DEST, 1, 39, format!("server:+{:031x}", 1).as_bytes()),
+                false,
+            ),
+            (
+                "an upper case number",
+                frame(OPEN_DEST, 1, 39, format!("server:{:032X}", 0xab).as_bytes()),
+                false,
+            ),
+            (
+                "a number and a port",
+                frame(OPEN_DEST, 1, 44, format!("server:{:032x}:5432", 1).as_bytes()),
+                false,
+            ),
+            ("our own number", frame(OPEN_DEST, 2, 2, b"db"), true),
+            ("too long", frame(OPEN_DEST, 1, 65, &[b'd'; 65]), true),
+        ] {
+            let (x, y) = UnixStream::pair().unwrap();
+            let m = Mux::new(Box::new(y.try_clone().unwrap()), false);
+            let done = std::thread::spawn(move || {
+                m.read(&y, &|_| panic!("asked"));
+                let _ = y.shutdown(Shutdown::Both);
+            });
+            (&x).write_all(&bytes).unwrap();
+            x.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut head = [0u8; HEADER];
+            let answered = (&x).read_exact(&mut head).is_ok();
+            assert_eq!(answered, !ends, "{what}");
+            assert!(ends || head[0] == RESET, "{what}");
+            drop(x);
+            done.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_reconnected_host_keeps_its_new_link() {
+        let new = || Mux::new(Box::new(std::io::sink()), true);
+        let (old, now) = (new(), new());
+        during("host:t1", &old, || {
+            during("host:t1", &now, || {
+                assert!(Arc::ptr_eq(&mux("host:t1").unwrap(), &now));
+            });
+            assert!(mux("host:t1").is_none());
+        });
     }
 
     #[test]

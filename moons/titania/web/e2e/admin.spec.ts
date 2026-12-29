@@ -704,7 +704,7 @@ test("Agent：刪除 (確認說明保留 workspace；有 session、被指定任�
   const mr = page.getByRole("dialog", { name: "由 MR 或 Issue 建立任務" });
   await mr.getByLabel("專案").fill("group/app");
   await mr.getByLabel("MR (iid)").fill("5");
-  await page.getByRole("combobox", { name: "Agent", exact: true }).click();
+  await mr.getByRole("combobox", { name: "Agent", exact: true }).click();
   await page.getByRole("option", { name: "reviewer", exact: true }).click();
   await mr.getByRole("button", { name: "建立任務" }).click();
   await expect(mr).toBeHidden();
@@ -808,11 +808,11 @@ test("稽核：內層選單、摘要、主機的篩選、Tool 的 agent 篩選�
   await page.goto("/#/audit");
   const sub = page.getByRole("navigation", { name: "稽核" });
   await expect(page.locator("main h1")).toHaveText("稽核紀錄");
-  await expect(sub.getByRole("link")).toHaveText(["摘要", "主機", "任務事件", "Tool", "拒絕的操作", "網站", "套件", "任務執行 log", "Daemon log"]);
+  await expect(sub.getByRole("link")).toHaveText(["摘要", "管理操作", "任務事件", "Tool", "拒絕的操作", "網站", "套件", "任務執行 log", "Daemon log"]);
   await expect(page.locator(".au-card").first()).toContainText("412");
   await expect(page.locator("main")).not.toContainText("Prompt");
 
-  await sub.getByRole("link", { name: "主機" }).click();
+  await sub.getByRole("link", { name: "管理操作" }).click();
   const range = page.locator(".foot-range");
   await expect(range).toHaveText("1 - 50 / 250");
   const req = page.waitForRequest((r) => /\/api\/audit\/host\?days=7&q=&category=logins&origin=all&event=&page=1&size=50$/.test(r.url()));

@@ -344,7 +344,7 @@ impl Drop for Waiting<'_> {
 }
 
 /// 讀一行 (不含換行)；EOF 為 `None`；超過 [`MAX_LINE`]、沒有換行就結束或非 UTF-8 為錯誤
-async fn read_line<R: AsyncBufRead + Unpin>(reader: &mut R) -> std::io::Result<Option<String>> {
+pub(crate) async fn read_line<R: AsyncBufRead + Unpin>(reader: &mut R) -> std::io::Result<Option<String>> {
     let mut buf = Vec::new();
     let n = (&mut *reader)
         .take(MAX_LINE as u64 + 1)

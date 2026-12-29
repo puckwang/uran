@@ -1,4 +1,5 @@
-import { HostTag, useGo, useHostApi, useHref, type Href, useReadOnly, useRemotes } from "../lib/hosts";
+import { splitFar } from "../lib/hostScope";
+import { HostTag, useGo, useHostApi, ONLY_HERE, useHost, useHref, type Href, usePick, useReadOnly, useRemotes } from "../lib/hosts";
 import { BUILTIN_TOOLS, TOOLS_HELP } from "../lib/builtinTools";
 import { editorKind, FileEditor } from "../components/FileEditor";
 import { AgentRepos } from "./AgentRepos";
@@ -21,7 +22,7 @@ import { Select } from "../components/Select";
 import { errorText } from "../lib/coreText";
 import { setFlash, useFlash } from "../lib/flash";
 import { useFeatures } from "../lib/features";
-import { AGENT_SECTIONS, href as localLink, type AgentSection } from "../lib/router";
+import { AGENT_SECTIONS, href as localLink, type AgentSection, USAGE_QUERY } from "../lib/router";
 import { checkName, checkSettingsJson, liveName, NAME_MAX, NAME_RULE, runSeconds } from "../lib/fields";
 import { formatMs, formatNumber, query } from "../lib/format";
 import { agentLabel, chatLabel } from "../lib/labels";
@@ -97,12 +98,12 @@ function useFarAgents(picked: readonly string[]): string[] {
 
 /** 指揮、交接檔案的對象；其他主機的標出主機 */
 function TargetName({ name }: { name: string }) {
-  const i = name.indexOf("/");
-  if (i < 0) return <Txt value={name} />;
+  const [host, own] = splitFar(name);
+  if (host === null) return <Txt value={name} />;
   return (
     <>
-      <Txt value={name.slice(i + 1)} />
-      <HostTag host={name.slice(0, i)} />
+      <Txt value={own} />
+      <HostTag host={host} />
     </>
   );
 }
@@ -941,13 +942,20 @@ function AgentFile({ name, file, text, base, loaded, loadedAt, onSaved }: { name
 const n = formatNumber;
 
 /** 近 7 天的用量：tool (含失敗)、skill、各 model 的 token；hook 沒有回報時警示 */
-function HookUsageSection({ usage }: { usage: HookUsage }) {
+function HookUsageSection({ agent, usage }: { agent: string; usage: HookUsage }) {
+  const host = useHost();
+  const href = useHref();
+  const [, setPick] = usePick();
   const empty = usage.tools.length === 0 && usage.skills.length === 0 && usage.tokens.length === 0;
   return (
     <section id="ag-sec-usage" tabIndex={-1} className="dsec" aria-label="用量">
       <h2 className="ag-h">
         用量 <span className="ag-h-n">近 7 天{usage.last_ms !== null && ` · 最後回報 ${formatMs(usage.last_ms)}`}</span>
       </h2>
+      {/* 用量分析看的是選的主機：換成這個 Agent 的那一台 */}
+      <a className="ag-more" href={href({ page: "usage", filter: { ...USAGE_QUERY, range: "7d", agent } })} onClick={() => setPick(host ?? ONLY_HERE)}>
+        看用量分析
+      </a>
       {usage.hook_warning && (
         <p className="ag-warn" role="alert">
           近 24 小時的任務沒有回報用量：hook 可能被公司的設定停用。
@@ -1130,7 +1138,7 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
                 <AgentLessons name={name} lessons={d.lessons ?? []} onRemoved={detail.reload} />
               </div>
             )}
-            {d && section === "usage" && <HookUsageSection usage={d.usage} />}
+            {d && section === "usage" && <HookUsageSection agent={name} usage={d.usage} />}
             {section === "chats" && (
               <section id="ag-sec-chats" tabIndex={-1} className="dsec" aria-label="對話">
                 <h2 className="ag-h">

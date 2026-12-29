@@ -7,7 +7,8 @@
 ```
 ~/.uran/                     0700 (URAN_HOME 可改)
 ├── settings.toml            設定
-├── secrets/                 秘密 (0600)
+├── secrets/                 秘密 (0600；`uran encrypt on` 後為加密的內容)
+├── vault/                   開啟加密時才有：`key.json` (包住的金鑰) 與加密的機密檔案
 ├── tls/                     Portia 與 WebUI 的憑證
 ├── state/                   Task List tasks.db (0600)、session、daemon 的 log、主機稽核 audit/ 等狀態
 ├── agent/home/              agent 的 home (agent 可寫)
@@ -16,7 +17,7 @@
 ├── environments/<名稱>/     Environment 的 CLAUDE.md 與 settings.json
 ├── claude/                  全域的 Claude 設定 (agent 唯讀)
 ├── handoff/                 Agent 之間交接的檔案 (`<id>/`，只有 core 寫入，agent 唯讀，7 天後刪除)
-├── uploads/                 使用者在對話附加的檔案 (`<Environment 的編號>/<id>/`，只有 core 寫入，那個 Environment 的 agent 唯讀)
+├── uploads/                 使用者在對話附加的檔案 (`<Environment 的編號>/<id>/`，只有 core 寫入，那個 Environment 的 agent 唯讀；開啟加密時，只在執行中有)
 ├── secret-files/            給 agent 的機密檔案 (`<Environment 的編號>/<檔名>`，0600，那個 Environment 的 agent 唯讀)；暫停的在 `<編號>.paused/`，不掛載
 ├── mirrors/                 GitLab 專案的 bare mirror (oberon 可寫、agent 唯讀)
 ├── mirrors-github/          GitHub repo 的 bare mirror (oberon-github 可寫、agent 唯讀)
@@ -99,6 +100,7 @@
     - 啟用後下次 `uran start` 啟動
     - 停用時移除 db 容器，保留 volume `uran_db-data`
     - agent 的帳號是一般 role，只能連自己的 DB (不含 `postgres`、`template1`)。初始化只在 volume 建立時執行，較早建立的 volume 可能仍可連 `template1`
+- 和另一台主機[一主一備](hosts.md#資料庫)：不在 `settings.toml`，以 `uran db standby` 或 WebUI 設定；有備庫時不能停用資料庫
 - `db.forward` (預設 未設定)：永久把 db 轉送到主機 `127.0.0.1:<port>`，只能由 WebUI「設定 → 資料庫」設定與停止 (`uran config` 不可改)
     - 1024 以上，不可等於 `web.port` 或 Environment 的 `forwards`；停用 db 時移除
 
@@ -334,7 +336,7 @@ flowchart LR
     - 開 `coordinate`、`tasks` 屬於放寬
 - `coordinates` (預設 空)：開了 `coordinate` 時它的 WebUI 對話可以指揮 (開 [Thread](web/threads.md)) 的其他 Agent
     - 空為只有自己；`["*"]` 為這台的全部 Agent；自己一律可以，不列
-    - 其他主機的 Agent 寫成 `<主機>/<Agent>` 或 `<主機>/*`，見[遠端的 uran](hosts.md#指揮)
+    - 其他主機的 Agent 寫成 `<主機>:<Agent>`，逐個列出，見[遠端的 uran](hosts.md#指揮)
     - 最多 16 個，要已存在，不能是自己或重複；`*` 只能單獨一項
     - 沒開 `coordinate` 時沒有作用
     - 新增或改成 `*` 屬於放寬；Agent 刪除時自動移除，改名時跟著改
@@ -474,17 +476,19 @@ flowchart LR
 
 ## `[hosts.<名稱>]`
 
-加入的[遠端 uran](hosts.md)，以 `uran host add`、`remove` 修改，2 秒內生效，不必 `uran start`。最多 16 台。私鑰在 `secrets/host-<名稱>`。
+加入的[遠端 uran](hosts.md)，以 `uran host add`、`remove` 修改，2 秒內生效，不必 `uran start`。最多 16 台。私鑰在 `secrets/host-<名稱>`，由這台[解鎖](encryption.md#遠端的-uran)時金鑰在 `secrets/vault-<名稱>`。
 
 - `destination`：`帳號@主機:port`，主機可以是區域網路或本機的位址，IPv6 寫成 `[::1]`
 - `host_key`：`類型 base64`，不同時不連線
-- `directs` (預設 空)：那台可以[指揮](hosts.md#指揮)、交接檔案與用在流程的本機 Agent，`["*"]` 為全部；以 `uran host direct` 修改，新增屬於放寬
+- `directs` (預設 空)：那台可以[指揮](hosts.md#指揮)、交接檔案與用在流程的本機 Agent，`["*"]` 為全部；以 `uran host direct` 修改，新增屬於放寬。`<主機>:<Agent>` 為另一台主機的，由這台[轉送](hosts.md#兩台-worker-之間)，不含在 `*` 內
+- `servers` (預設 空)：那台可以連哪些 Environment [分享的 server](hosts.md#連-server)；另一台主機的寫成 `<主機>:<Environment>`。以 `uran host share-server` 修改，新增屬於放寬
+- `memory` (預設 `ask`)：那台的 Agent 改的[記憶](hosts.md#記憶)怎麼進這台。`ask` 等你決定，`auto` 直接收下 (放寬)，`off` 不同步；以 `uran host memory <名稱> --mode` 修改
 
 ## `[host_access]`
 
 - `enabled`：讓其他電腦的 uran 連到這台，預設 `false`；`uran host allow` 開啟 (放寬)，`uran host allow --stop` 關閉並切斷現有的連線
 - `follows`：這台的設定[跟著](hosts.md#設定跟著)哪一台電腦 (key 的指紋)，預設沒有；`uran host allow --follow` 設定 (放寬)，不帶時停止
-- `names`：連進來的電腦 (key 的指紋) 在這台的名稱，以 `uran host allow --name` 設定；這台的 Agent 以 `<名稱>/<Agent>` 指揮它的 Agent
+- `names`：連進來的電腦 (key 的指紋) 在這台的名稱，以 `uran host allow --name` 設定，沒有指定時為 `manager` (已有別台用這個名稱時沒有)；這台的 Agent 以 `<名稱>:<Agent>` 指揮它的 Agent
 
 ## `[ssh.<名稱>]`
 
@@ -548,7 +552,7 @@ flowchart LR
 - `web.port` (預設 `1781`)：1024..65535，WebUI 啟用時改變要 `--yes`
 - `web.dev_port` (預設 `1782`)：1024..65535，[HTTPS 轉送](architecture.md#https-轉送)的 port；WebUI 沒啟用也能用
     - 有 HTTPS 轉送時，不可是 `web.port`、`db.forward` 或其他轉送的 port
-    - 改變後幾秒內換 port；WebUI 上唯讀
+    - 改變後幾秒內換 port
 - `web.hostname` (預設 `uran.localhost`)：瀏覽器網址的網域，Host 與 Origin 以 `<web.hostname>:<web.port>` 比對
     - 小寫的 DNS 名稱：`localhost` 或含 `.` 的名稱，IDN 用 punycode
     - 不接受 IP、尾點、萬用字元、埠號
@@ -567,7 +571,7 @@ flowchart LR
 - `web.chat_images` (預設 `true`)：保存 Agent 讀到的圖片，在[對話](web/chats.md#圖片)中顯示；圖片不能遮蔽秘密，不想存在主機時關閉。已保存的留到對話刪除
 - `web.text_app` (預設 `"default"`)：[文字檔用哪個 App 開](web/chats.md#用電腦上的-app-開啟)，`default` (系統預設的文字編輯器)、`zed`、`vscode`、`cursor`、`sublime`，限 macOS。App 要裝在「應用程式」資料夾
 - `web.suggest_replies` (預設 `true`)：請 Agent 在回覆最後附上[建議的回答](web/chats.md#建議的回答)，每個回合多用一點 token
-- `web.new_chat_agent` (預設空字串)：WebUI 新增對話時 Agent 選單先選哪個。空字串為清單的第一個，其他主機的寫成 `<主機>/<agent>`，例如 `vm/main`
+- `web.new_chat_agent` (預設空字串)：WebUI 新增對話時 Agent 選單先選哪個。空字串為清單的第一個，其他主機的寫成 `<主機>:<agent>`，例如 `vm:main`
     - Agent 不存在或那台連不上時，選這台的第一個。從某個 Agent 新增時仍用那個 Agent
     - 只影響這台的 WebUI，儲存後立即生效
 

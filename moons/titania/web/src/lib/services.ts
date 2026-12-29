@@ -1,6 +1,8 @@
 // 系統頁的服務 (容器)：短用途、做什麼、為什麼要有、網路。不認得的服務沒有說明。
 // 內容要與 docs/architecture.md 的「元件」「網路」一致。
 
+import type { LogSource } from "../api/types";
+
 export interface Service {
   /** 短用途 (內部代號看不出用途) */
   role: string;
@@ -34,6 +36,7 @@ const SERVICES: Record<string, Service> = {
   titania: { role: "WebUI", about: "WebUI 的伺服器，就是你現在看的畫面", why: "處理瀏覽器請求的程式與主機分開，資料與操作都要經過 core", net: `${NONE}，瀏覽器的連線由 core 轉送` },
   umbriel: { role: "HTTPS 轉送", about: "處理 https://<名稱>.localhost 的連線，轉到 Agent 容器的 port；有 HTTPS 轉送時才執行", why: "Agent 網頁的流量不可信，和主機、WebUI 分開處理", net: `${NONE}，瀏覽器的連線由 core 轉送` },
   db: { role: "資料庫", about: "開發用的 PostgreSQL (選用)", why: "讓 Agent 開發與測試時有資料庫可用，不必連到你的資料庫", net: INTERNAL },
+  "db-relay": { role: "資料庫轉接", about: "這台是備庫時，把 Agent 的資料庫連線接到主庫；連不上時改接這台的備庫", why: "Agent 照舊連 db，不必知道主庫在哪一台", net: INTERNAL },
   "agent-edit": { role: "編輯 Claude 設定", about: "編輯 Claude 設定的暫時容器 (uran agent --edit-claude)", why: "平常 Agent 只能讀 Claude 設定，只有這裡可以改", net: INTERNAL },
   "env-store": { role: "寫入環境元件", about: "把你選的 Node.js、Python 等版本存成環境元件，做完就移除", why: "元件給 Agent 時是唯讀的，寫入要另外的容器", net: NONE },
   "env-owner": { role: "修正元件的擁有者", about: "環境元件的存放處擁有者不對時改回來，做完就移除", why: "修改擁有者要多一項權限，只給這個容器", net: NONE },
@@ -59,3 +62,7 @@ export function serviceInfo(name: string): Service | null {
   const env = serviceEnv(name);
   return env ? (env.kind === "ssh" ? SSH : AGENT) : null;
 }
+
+/** 看得到 log 的服務 */
+const LOG_SOURCES: readonly LogSource[] = ["egress", "portia", "db", "audit", "telemetry", "miranda", "oberon", "egress-oberon", "agent", "titania", "tasks", "daemon"];
+export const isLogSource = (s: string): s is LogSource => (LOG_SOURCES as readonly string[]).includes(s);

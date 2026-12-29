@@ -2,7 +2,7 @@
 // 待辦在寬螢幕的對話頁開在右分割；狀態到任務頁的篩選 (任務頁只有未結束與全部：等待、處理中為未結束，完成、失敗為全部)
 
 import type { Counts } from "./board";
-import { href, SIDE_APPROVALS, type Route } from "./router";
+import { href, SIDE_APPROVALS, TASK_QUERY, type Route } from "./router";
 
 export type StateKey = Exclude<keyof Counts, "approvals">;
 
@@ -42,7 +42,7 @@ export function inboxLink(route: Route, narrow: boolean): string {
 
 /** 一個狀態的目的地：任務頁的篩選 */
 export function stateLink(key: StateKey): string {
-  return href({ page: "tasks", id: null, filter: { status: key === "waiting" || key === "running" ? "open" : "all", q: "" } });
+  return href({ page: "tasks", id: null, filter: { ...TASK_QUERY, status: key === "waiting" || key === "running" ? "open" : "all" } });
 }
 
 /** 一個狀態的 aria-label：`處理中 2`；完成、失敗為今天的 */

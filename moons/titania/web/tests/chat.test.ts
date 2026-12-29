@@ -483,7 +483,8 @@ describe("noticeLines", () => {
       { kind: "thread", id, state: "idle" },
     ]);
     expect(noticeLines(`thread:${id}:approval`)).toEqual([{ kind: "thread", id, state: "approval" }]);
-    expect(noticeLines(`thread:vm/${id}:approval`)).toEqual([{ kind: "thread", id, host: "vm", state: "approval" }]);
+    // 以前的對話以 `/` 隔開
+    for (const sep of [":", "/"]) expect(noticeLines(`thread:vm${sep}${id}:approval`)).toEqual([{ kind: "thread", id, host: "vm", state: "approval" }]);
     expect(WAKE_TEXT.approval).toBe("請求核准");
     // core 送出的每種狀態都認得
     const states = [...withoutTests(threadsRs).matchAll(/shown\(&[a-z]\.id, "([a-z]+)"\)/g)].map((m) => m[1]!);

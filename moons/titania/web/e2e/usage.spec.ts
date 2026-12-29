@@ -41,10 +41,15 @@ test("用量分析：篩選後依模型一起變，不能篩選的區塊標示�
   const models = page.locator(".us-card").filter({ has: page.getByRole("heading", { name: /^依模型/ }) }).locator("tbody tr");
   await expect(models).toHaveCount(2);
   await expect(page.locator(".us-all")).toHaveCount(0);
+  // Agent 由伺服器篩選：趨勢、tool、Skill 跟著變；模型不影響它們
   await choose(page, "Agent", "dev");
   await expect(models).toHaveCount(1);
   await expect(models).toContainText("claude-sonnet-5-5");
-  await expect(page.locator(".us-all")).toHaveCount(2);
+  await expect(page.locator(".us-all")).toHaveCount(0);
+  const tools = page.locator(".us-card").filter({ has: page.getByRole("heading", { name: /^依 tool/ }) }).locator("tbody tr");
+  await expect(tools).toHaveText(["Bash220"]);
+  await choose(page, "模型", "claude-sonnet-5-5");
+  await expect(page.locator(".us-all")).toHaveCount(3);
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "匯出 JSON" }).click();
   const file = await download;
@@ -70,7 +75,7 @@ test("用量分析：依 Skill 合計各 Agent，篩選 Agent 時只算它的", 
   await expect(rows.first().locator("td")).toHaveText(["code-review", "3", "3", "0", /.+/, "dev"]);
   await expect(card.locator(".us-all")).toHaveCount(0);
   await choose(page, "模型", "claude-sonnet-5-5");
-  await expect(card.locator(".us-all")).toHaveText("只受 Agent 篩選影響");
+  await expect(card.locator(".us-all")).toHaveText("只受期間與 Agent 篩選影響");
 });
 
 for (const [w, h] of [[1440, 900], [820, 1000], [390, 844]] as const) {
@@ -99,7 +104,7 @@ for (const [w, h] of [[1440, 900], [820, 1000], [390, 844]] as const) {
   });
 }
 
-test("用量分析：換期間後選的 Agent 不在資料中，當成全部；換回來時還在", async ({ page }) => {
+test("用量分析：換期間後選的 Agent 沒有用量時照樣篩選，不顯示別人的", async ({ page }) => {
   await login(page);
   await page.goto("/#/usage");
   const count = page.locator(".us-tile").filter({ hasText: "Sessions" });
@@ -107,8 +112,10 @@ test("用量分析：換期間後選的 Agent 不在資料中，當成全部；�
   await choose(page, "Agent", "fps");
   await expect(count).toContainText("1");
   await page.getByRole("button", { name: "1 小時", exact: true }).click();
-  await expect(page.locator(".us-table").getByText("修 CI 失敗")).toBeVisible();
-  await expect(agent).toContainText("全部");
+  await expect(count.locator(".us-v")).toHaveText("0");
+  await expect(page.getByText("沒有符合的 session").first()).toBeVisible();
+  await expect(page.locator(".us-table").getByText("修 CI 失敗")).toHaveCount(0);
+  await expect(agent).toContainText("fps");
   await page.getByRole("button", { name: "5 小時", exact: true }).click();
   await expect(agent).toContainText("fps");
   await expect(page.locator(".us-table").getByText("分析 repo")).toBeVisible();
@@ -140,7 +147,7 @@ test("用量分析：session 超過列出的上限時，合計與依模型一致
   await expect(tile("金額")).toHaveText("$42.44");
   await expect(page.getByText("前 2 個，共 203 個")).toBeVisible();
   await expect(page.getByText(/篩選只含/)).toHaveCount(0);
-  await choose(page, "Agent", "dev");
+  await choose(page, "模型", "claude-sonnet-5-5");
   await expect(tile("Sessions")).toHaveText("1");
   await expect(page.getByText("篩選只含 token 最多的 2 個 session (共 203 個)")).toBeVisible();
 });

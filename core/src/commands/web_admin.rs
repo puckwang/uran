@@ -120,6 +120,9 @@ pub fn record_args(q: &RecordQuery) -> std::result::Result<Vec<String>, String> 
     if !q.agent.as_str().is_empty() && !q.kind.has_agent() {
         return Err("hosts and packages cannot be filtered by agent".into());
     }
+    if !q.outcome.of(q.kind) {
+        return Err("these records do not have this outcome".into());
+    }
     let mut a: Vec<String> = [
         "--kind",
         q.kind.name(),
@@ -136,6 +139,9 @@ pub fn record_args(q: &RecordQuery) -> std::result::Result<Vec<String>, String> 
     .to_vec();
     if !q.agent.as_str().is_empty() {
         a.extend(["--agent".to_string(), q.agent.as_str().to_string()]);
+    }
+    if let Some(o) = q.outcome.flag() {
+        a.extend(["--outcome".to_string(), o.to_string()]);
     }
     Ok(a)
 }
@@ -303,6 +309,8 @@ pub(super) fn pending(ctx: &Context) -> OpResult {
             push("web_cert_expiring", ((left + DAY_MS - 1) / DAY_MS) as u64, None);
         }
     }
+    // 有 token 或私鑰，還沒開啟加密 (uran encrypt on)
+    push("not_encrypted", u64::from(crate::vault::advised(&ctx.home)), None);
     let token = secrets::is_set(&ctx.home, "gitlab-bot-token").map_err(internal)?;
     let github = cfg.github.enabled && !crate::github::ready(&ctx.home, &cfg);
     push(
@@ -878,6 +886,21 @@ mod tests {
         assert_eq!(cert_kinds(&ctx), [("web_cert_expired".to_string(), json!(1))]);
     }
 
+    /// 有 token 才提醒加密；開啟後消失
+    #[test]
+    fn pending_suggests_encryption_once_there_are_tokens() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("uran")).unwrap();
+        let ctx = Context::for_test(home, crate::config::Config::default());
+        let suggested = || pending(&ctx).unwrap().to_string().contains("not_encrypted");
+        crate::secrets::set(&ctx.home, "db-password", "generated-value").unwrap();
+        assert!(!suggested());
+        crate::secrets::set(&ctx.home, "claude-oauth-token", "sk-ant-oat-1").unwrap();
+        assert!(suggested());
+        crate::vault::enable(&ctx.home, &crate::vault::Code::generate().unwrap(), None).unwrap();
+        assert!(!suggested());
+    }
+
     #[test]
     fn view_queries_are_decoded_before_masking() {
         assert_eq!(percent_decode("q=a%2Bb%2Fc%3D&days=1"), "q=a+b/c=&days=1");
@@ -942,7 +965,7 @@ mod tests {
     #[test]
     fn record_arguments_are_fixed_flags_with_validated_values() {
         let q: RecordQuery = serde_json::from_str(
-            r#"{"kind":"tools","days":7,"q":"--json --section prompts","agent":"main","page":2,"size":20}"#,
+            r#"{"kind":"tools","days":7,"q":"--json --section prompts","agent":"main","outcome":"failed","page":2,"size":20}"#,
         )
         .unwrap();
         assert_eq!(
@@ -959,12 +982,31 @@ mod tests {
                 "--q",
                 "--json --section prompts",
                 "--agent",
-                "main"
+                "main",
+                "--outcome",
+                "failed"
             ]
         );
-        let q: RecordQuery =
-            serde_json::from_str(r#"{"kind":"hosts","days":7,"q":"","agent":"main","page":1,"size":20}"#).unwrap();
+        let q: RecordQuery = serde_json::from_str(
+            r#"{"kind":"hosts","days":7,"q":"","agent":"main","outcome":"all","page":1,"size":20}"#,
+        )
+        .unwrap();
         assert!(record_args(&q).is_err(), "hosts have only source IPs");
+        // 每種紀錄只收它有的結果
+        for (kind, good) in [
+            ("tools", &["failed"][..]),
+            ("rejected", &[]),
+            ("hosts", &["blocked"]),
+            ("packages", &["failed", "denied"]),
+        ] {
+            for o in ["failed", "blocked", "denied"] {
+                let q: RecordQuery = serde_json::from_value(
+                    json!({"kind": kind, "days": 7, "q": "", "agent": "", "outcome": o, "page": 1, "size": 20}),
+                )
+                .unwrap();
+                assert_eq!(record_args(&q).is_ok(), good.contains(&o), "{kind} {o}");
+            }
+        }
         assert_eq!(RecordKind::ALL.len(), 4);
     }
 

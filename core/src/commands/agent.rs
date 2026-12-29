@@ -1941,6 +1941,8 @@ mod tests {
                 destination: "me@vm.local:22".into(),
                 host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl".into(),
                 directs: vec!["x".into()],
+                servers: Vec::new(),
+                memory: Default::default(),
             },
         );
         let store = crate::tasks::Store::open(&home).unwrap();

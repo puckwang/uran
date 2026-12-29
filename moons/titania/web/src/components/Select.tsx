@@ -7,7 +7,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { setRootVar } from "../lib/rootVars";
 import { selectKey } from "../lib/select";
-import { Icon } from "./Icon";
+import { Icon, type IconName } from "./Icon";
 
 /** 選項高 32px、卡片上下 padding 與邊框 10px、與按鈕的距離 4px、與視窗邊緣 8px */
 const ROW = 32;
@@ -40,6 +40,9 @@ export function popPlace(
 export interface SelectOption<V> {
   value: V;
   label: string;
+  /** 文字前的圖示與它的說明 */
+  icon?: IconName;
+  note?: string;
 }
 
 export function Select<V extends string | number>({
@@ -177,6 +180,7 @@ export function Select<V extends string | number>({
         }}
       >
         {prefix && <span className="sel-pre">{prefix}</span>}
+        {current?.icon && <span className="sel-ic" title={current.note}><Icon name={current.icon} size={14} /></span>}
         <span className="sel-v">{current?.label ?? ""}</span>
         <Icon name="down" />
       </button>
@@ -197,7 +201,11 @@ export function Select<V extends string | number>({
               button.current?.focus();
             }}
           >
-            <span>{o.label}</span>
+            <span className="sel-o" title={o.note}>
+              {o.icon && <Icon name={o.icon} size={14} />}
+              {o.label}
+              {o.note && <span className="sr-only">，{o.note}</span>}
+            </span>
             {i === selected && <Icon name="check" />}
           </li>
         ))}

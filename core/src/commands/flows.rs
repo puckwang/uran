@@ -1273,6 +1273,17 @@ pub(super) fn act(ctx: &Context, mask: &Masker, actor: &Username, a: &FlowAct) -
     Ok(json!({}))
 }
 
+/// 還原後暫停的流程：使用者選擇不做
+pub(super) fn stop_restored(st: &Store, id: i64) -> Result<()> {
+    let (row, _) = find_run(st, id).map_err(Error::new)?;
+    let halt = st.immediate(|| {
+        let halt = update(st, id, |r| apply(r, &row.name, &FlowDo::Stop {}))?;
+        halt.far.iter().try_for_each(|f| flow_far::send_stop(st, f))?;
+        Ok(halt)
+    })?;
+    halt_chats(st, &halt.chats)
+}
+
 /// 停止步驟的對話
 pub(super) fn halt_chats(st: &Store, chats: &[String]) -> Result<()> {
     for c in chats {
@@ -2176,7 +2187,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
     /// dev (vm) → review (vm，退回 dev) → 結束
     fn far_flow() -> Value {
         json!({"start": "dev", "max_runs": 3,
-            "nodes": [node("dev", &["vm/main"], &[]), node("review", &["vm/main"], &["ok", "back"])],
+            "nodes": [node("dev", &["vm:main"], &[]), node("review", &["vm:main"], &["ok", "back"])],
             "edges": [{"from": "dev", "to": "review", "when": null}, {"from": "review", "to": "dev", "when": "back"},
                       {"from": "review", "to": "end", "when": "ok"}]})
     }
@@ -2198,7 +2209,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         let seat = detail(id)["steps"][0]["seats"][0].clone();
         assert_eq!(
             (&seat["agent"], &seat["chat"], &seat["chat_state"]),
-            (&json!("vm/main"), &json!(dev), &json!("running"))
+            (&json!("vm:main"), &json!(dev), &json!("running"))
         );
         assert!(seat.get("off").is_none());
         // 交出的結果回合結束後才算
@@ -2234,7 +2245,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         for want in [
             "written by the user of mac",
             "runs on another computer, mac",
-            "vm/main:\n> the fix\n> # Task",
+            "vm:main:\n> the fix\n> # Task",
             "> no tests",
         ] {
             assert!(said.contains(want), "{want}");
@@ -2309,7 +2320,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let t = two();
         let mut ghost = far_flow();
-        ghost["nodes"][0]["agents"] = json!(["vm/ghost"]);
+        ghost["nodes"][0]["agents"] = json!(["vm:ghost"]);
         let id = t.begin(ghost);
         t.tick();
         assert!(t.error(id).contains("no agent ghost"), "{}", t.error(id));

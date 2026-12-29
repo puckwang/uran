@@ -11,6 +11,7 @@
 | 允許一個網域 | `propose_setting {key: "network", value: "<網域>", reason}` |
 | 其他 `uran config` 的設定 | `propose_setting {key, value, reason}` |
 | 把容器的服務開給使用者看 | `request_forward {port, name?, reason}`；有 `name` 時以 `https://<name>.localhost` 開啟 |
+| 讓其他主機的 Agent 連自己容器的 server | `share_server {port, to, minutes?}`；使用者要先執行一次 `uran host share-server` |
 | `propose_setting` 拒絕的 | 給使用者指令，或 WebUI 的位置 |
 
 ## `propose_setting`

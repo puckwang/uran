@@ -97,7 +97,9 @@ flowchart LR
   CORE -- "compose run" --> GF
 ```
 
-其他電腦上的 uran 由 core daemon 以主機的 `ssh` 連線，見[遠端的 uran](hosts.md#運作)。
+對話、任務、記憶與設定每 15 分鐘備份一次，見[備份與還原](backup.md)。
+
+其他電腦上的 uran 由 core daemon 以主機的 `ssh` 連線，見[遠端的 uran](hosts.md#運作)。存在硬碟的 Secret 與私鑰可以[加密](encryption.md)。
 
 ### 資料
 
@@ -113,6 +115,7 @@ flowchart LR
     HO[("~/.uran/handoff<br/>Agent 之間交接的檔案")]
     UP[("~/.uran/uploads<br/>使用者附加的檔案")]
     SF[("~/.uran/secret-files<br/>給 agent 的機密檔案")]
+    BK[("~/.uran/backups<br/>備份，不掛給任何容器")]
   end
   AG["agent 容器"]
   OB["oberon"]
@@ -477,7 +480,7 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
     - 成員：agent 容器：每個 Environment 一個，固定 IP `10.231.0.(10 + slot)`
         - `default` 是 `10.231.0.10`
         - 編輯容器、egress、portia、telemetry、miranda
-        - db，啟用時才有
+        - db，啟用時才有；db-relay 共用它的 network namespace
         - portia 固定為 `10.231.0.9`
         - 固定 IP 以外從 `10.231.0.128/25` 動態分配
     - npm registry 的主機：agent 容器把 `registry.npmjs.org` 與每個 npm 上游的主機指到 portia (`extra_hosts` 與 `NO_PROXY`)
@@ -530,10 +533,39 @@ flowchart LR
 ```
 
 - **所有名稱共用一個主機 port**：umbriel 依 Host 決定名稱，再請 core 接到 dev server；core 只依自己的清單決定目的地，不採用 umbriel 給的位址
-- **憑證**：WebUI 的[本機 CA](web/README.md#設定與資料) 簽發，只涵蓋目前的名稱；私鑰每次重新產生，只在 core 與 umbriel 的記憶體
+- **憑證**：WebUI 的[本機 CA](web/README.md#設定與資料) 簽發 (其他電腦連上時由[它的 CA](hosts.md#轉送) 簽發)，只涵蓋目前的名稱；私鑰每次重新產生，只在 core 與 umbriel 的記憶體
 - **連不到時**：umbriel 回應說明的頁面，例如「容器的 port 5173 沒有程式在聽」
 - **WebSocket** (HMR) 可用；只有 HTTP/1.1
 - **上限**：100 個名稱，同時 96 條連線
+
+### 資料庫的一主一備
+
+兩台主機的 PostgreSQL [一主一備](hosts.md#資料庫)時，Agent 照舊連 `db:5432`。備庫那台由轉接容器 `db-relay` 決定接到哪裡。
+
+```mermaid
+flowchart LR
+  subgraph S["備庫那台"]
+    AG["agent 容器"]
+    RE["db-relay<br/>db:5432"]
+    SB["PostgreSQL<br/>只聽 127.0.0.1"]
+    C1["core daemon"]
+  end
+  subgraph P["主庫那台"]
+    C2["core daemon"]
+    PR["PostgreSQL"]
+  end
+  AG --> RE
+  SB -- "複製" --> RE
+  RE -- "exec" --> C1
+  C1 -- "SSH" --> C2
+  C2 -- "exec" --> PR
+  RE -. "斷線時，唯讀" .-> SB
+```
+
+- `db-relay` 與 umbriel 同一個 image，和 db 共用 network namespace，只在這台是備庫時執行。它沒有自己的網路，不讀內容，也不知道密碼
+- 複製到一半時，它不接受 Agent 的連線
+- 兩台各自在 `state/db-pair.toml` 記下自己的角色。加入主機的那台決定何時複製、交換，另一台只做它要求的事
+- 換成另一台的內容時，在同一個 volume 以 `pg_basebackup` 複製完整份，再換過去。中途失敗時原本的資料還在
 
 ### 白名單的套用
 

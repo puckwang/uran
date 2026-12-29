@@ -4,7 +4,7 @@
 //! prospero report [--since today|week|all|YYYY-MM-DD] [--until YYYY-MM-DD] [--tz +HHMM]
 //!                 [--section summary,tools,bash,rejected,prompts,hosts,denied,packages,worker,requests] [--limit N] [--json]
 //!                 [--worker-stdin] [--worker-unreadable]
-//! prospero records --kind summary|tools|rejected|hosts|packages --days N [--q TEXT] [--agent NAME] [--page N] [--size N] --secrets-stdin
+//! prospero records --kind summary|tools|rejected|hosts|packages --days N [--q TEXT] [--agent NAME] [--outcome failed|blocked|denied] [--page N] [--size N] --secrets-stdin
 //! prospero health [HOST:PORT]
 //! ```
 
@@ -18,7 +18,7 @@ use prospero::report::{Dirs, Report, Section};
 use prospero::time;
 
 const USAGE: &str = "usage: prospero report [--since today|week|all|YYYY-MM-DD] [--until YYYY-MM-DD] [--tz +HHMM] \
-[--section LIST] [--limit N] [--json] [--worker-stdin] [--worker-unreadable]\n       prospero records --kind KIND --days N [--q TEXT] [--agent NAME] [--page N] [--size 20|50|100] --secrets-stdin\n       prospero health [HOST:PORT]";
+[--section LIST] [--limit N] [--json] [--worker-stdin] [--worker-unreadable]\n       prospero records --kind KIND --days N [--q TEXT] [--agent NAME] [--outcome failed|blocked|denied] [--page N] [--size 20|50|100] --secrets-stdin\n       prospero health [HOST:PORT]";
 
 #[derive(Debug, PartialEq)]
 struct ReportArgs {

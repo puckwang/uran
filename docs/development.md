@@ -87,6 +87,13 @@ cd core && URAN_REQUIRE_PROTOCOL_TESTS=1 \
   cargo test --locked --test protocol
 ```
 
+資料庫的一主一備 (`core/tests/db_pair.rs`) 以兩個真的 PostgreSQL、兩個 network namespace 與真的 umbriel 走完複製、斷線、升級、切換與選一台，並確認錯誤的登入都被拒絕。需要 root、`ip` 與 `/usr/lib/postgresql`，缺少時略過；CI 設定 `URAN_REQUIRE_PG_TESTS=1`。
+
+```sh
+(cd moons/umbriel && cargo build --locked)
+cd core && URAN_REQUIRE_PG_TESTS=1 URAN_TEST_UMBRIEL_BIN=$PWD/../moons/umbriel/target/debug/umbriel cargo test --locked --test db_pair
+```
+
 本機執行 B 層會以暫存的 `HOME` 重建並取代這台機器上 uran 的 image 與容器。先以 `uran down` 停止自己的 uran，並設定 `URAN_E2E_LOCAL=1`，沒有設定時 exit 2。CI 不需要設定。
 
 ```sh

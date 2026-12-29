@@ -397,6 +397,11 @@
   width: 320px;
 }
 
+/* Secret：同一列還有設定日期、建立 token 與怎麼刪除 */
+.frow-c:has(> .sec-at) .inp {
+  width: 220px;
+}
+
 /* 清單的多行輸入框：這一列靠上對齊，標籤對齊第一行 */
 .frow:has(> .frow-c > .area) {
   align-items: start;
@@ -939,8 +944,17 @@
 .sys-logbar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 12px;
+}
+
+/* 窄螢幕：關鍵字自己一列 */
+@media (max-width: 640px) {
+  .sys-logbar .fsearch {
+    flex: 1 0 100%;
+    max-width: none;
+  }
 }
 
 /* log 面板開啟時隱藏次要欄位，表格不被截斷 */
@@ -7115,6 +7129,28 @@ button.ch-opt:disabled {
   inset: 0;
 }
 
+/* Agent 頁的用量連到用量分析 */
+.ag-more {
+  display: inline-block;
+  margin-bottom: 8px;
+}
+
+/* 失敗、封鎖、拒絕的數字：在整張卡片的連結之上，到篩選好的清單 */
+.au-card-link .cap a.au-bad {
+  position: relative;
+  z-index: 1;
+}
+
+/* BadText 為 inline-flex：底線要標在它自己 */
+.au-card-link .cap a.au-bad > * {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.au-card-link .cap a.au-bad::after {
+  content: none;
+}
+
 /* 主機稽核的內容：key=value 拆成欄位 */
 .au-kv {
   word-spacing: 8px;
@@ -9240,6 +9276,10 @@ a.mode-chip:hover {
 .fl-list > p {
   padding: 0 8px;
 }
+.fl-list > .drop {
+  flex: none;
+  margin: 0 8px 4px;
+}
 .fl-sub {
   display: flex;
   flex: 1 0 100%;
@@ -10315,6 +10355,79 @@ a.fc-s:hover {
 .rv-card li .c-bad {
   display: block;
 }
+.mm-card .sp,
+.rs-card .sp {
+  flex: 1;
+}
+.rs-card li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+}
+.rs-card li + li {
+  border-top: 1px solid var(--line);
+}
+.db-pair ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.db-pair li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 10px 16px;
+}
+.db-pair li + li {
+  border-top: 1px solid var(--line);
+}
+.db-pair .sp {
+  flex: 1;
+}
+.db-host {
+  min-width: 96px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.db-pair .db-problem {
+  padding: 0 16px;
+}
+.db-problem {
+  margin: 8px 0;
+}
+.mm-card li + li {
+  margin-top: 10px;
+}
+.mm-file,
+.mm-pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.mm-pick label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.mm-diff {
+  max-height: 320px;
+  margin: 6px 0 0;
+}
+.rs-what {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+.rs-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
 .rv-line {
   display: flex;
   align-items: center;
@@ -10462,4 +10575,269 @@ a.fc-s:hover {
 .in-sec .ap-notices {
   display: grid;
   gap: 12px;
+}
+
+/* 窄螢幕的大廳：主機留在標題旁，搜尋換到下一列 */
+@media (max-width: 720px) {
+  .lb > .ch-head {
+    flex-wrap: wrap;
+  }
+  .lb > .ch-head > .ch-tools {
+    flex: 1 0 100%;
+    margin-left: 0;
+  }
+  .lb-q {
+    flex: 1;
+  }
+}
+
+/* 系統頁：全部主機 (TopologyAll、清單的分組) */
+.sys-group th {
+  padding: 8px 12px;
+  background: var(--surface2);
+  text-align: left;
+  font-weight: 600;
+}
+.sys-group .icon {
+  vertical-align: -2px;
+  margin-right: 6px;
+}
+.ta {
+  max-width: 1240px;
+}
+.ta-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 18px;
+  padding: 10px 20px 0;
+  font-size: 12px;
+  color: var(--dim);
+}
+.ta-bar .drop {
+  width: auto;
+  min-width: 200px;
+}
+.ta-leg {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ta-leg i {
+  width: 26px;
+  border-top: 1.5px solid var(--dim);
+}
+.ta-leg i.ssh {
+  height: 3px;
+  border-bottom: 1.5px solid var(--dim);
+}
+.ta-leg i.out {
+  border-top: 2px dashed var(--dim);
+}
+.ta-band {
+  fill: none;
+  stroke: var(--input-line);
+}
+.ta-off {
+  opacity: 0.6;
+}
+.ta-off .ta-band {
+  stroke-dasharray: 3 4;
+}
+.ta-head {
+  cursor: pointer;
+  outline: none;
+}
+.ta-hit {
+  fill: transparent;
+}
+.ta-head:focus-visible .ta-hit {
+  stroke: var(--pri);
+  stroke-width: 2;
+}
+.ta-ch {
+  fill: none;
+  stroke: var(--dim);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+.ta-ic {
+  color: var(--fg);
+}
+.ta-st {
+  font-weight: 400;
+}
+.ta-out {
+  stroke-width: 1.75;
+  stroke-dasharray: 6 4;
+}
+/* 主機之間：雙線，與主機內、對外分開 */
+.tp-line.ta-ssh {
+  stroke-width: 5;
+}
+.tp-line.ta-ssh.on {
+  stroke-width: 6;
+}
+.tp-line.ta-ssh.bad {
+  stroke: var(--bad);
+  stroke-width: 2.5;
+  stroke-dasharray: 4 6;
+}
+.ta-core {
+  fill: none;
+  stroke: var(--bg);
+  stroke-width: 2;
+}
+.ta-pill rect {
+  fill: var(--surface2);
+  stroke: var(--input-line);
+}
+.ta-pill text {
+  fill: var(--fg);
+  font-size: 11px;
+}
+.ta-pill.bad rect {
+  stroke: var(--bad);
+}
+.ta-pill.bad text {
+  fill: var(--bad);
+}
+.ta-rate {
+  fill: var(--fg);
+}
+.ta-dim {
+  opacity: 0.35;
+}
+.ta-about {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 0 0 6px;
+}
+.ta-strip {
+  padding: 8px 20px 0;
+  font-size: 13px;
+}
+.ta-strip > p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 0 0 6px;
+}
+.ta-strip b {
+  font-weight: 500;
+}
+.ta-strip-l {
+  min-width: 130px;
+}
+.ta-hop {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.ta-way ol {
+  margin: 0 0 18px;
+  padding: 0;
+  list-style: none;
+}
+.ta-way-h {
+  margin: 0 0 6px;
+  color: var(--dim);
+}
+.ta-via {
+  display: block;
+  margin: 4px 0 4px 6px;
+  font-size: 12px;
+  color: var(--dim);
+}
+.ta-cards {
+  margin: 0;
+  padding: 12px 16px;
+  list-style: none;
+}
+.ta-card {
+  padding: 10px 12px;
+  border: 1px solid var(--input-line);
+  border-radius: 8px;
+}
+.ta-card.off {
+  border-style: dashed;
+  color: var(--dim);
+}
+.ta-card-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 4px;
+}
+.ta-card-h .dim {
+  margin-left: auto;
+  font-size: 12px;
+}
+.ta-card-o {
+  margin: 0;
+  font-size: 12px;
+}
+.ta-link {
+  margin-left: 18px;
+  padding: 8px 12px;
+  border-left: 4px double var(--dim);
+  font-size: 12px;
+}
+.ta-link.bad {
+  border-left: 2px dashed var(--bad);
+  color: var(--bad);
+}
+
+/* 只能在終端機改的設定 (TerminalOnly)：在哪台執行、指令、改了會怎樣 */
+.term {
+  flex-basis: 100%;
+  min-width: 0;
+  max-width: 640px;
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-left: 2px solid var(--line);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+/* 展開後這一列變高：名稱留在第一行 */
+.frow:has(> .frow-c > .term) {
+  align-items: start;
+}
+
+.frow:has(> .frow-c > .term) > .frow-k {
+  min-height: 32px;
+}
+
+.term p,
+.term ul {
+  margin: 0;
+}
+
+.term ul {
+  padding-left: 18px;
+}
+
+.term .dim {
+  font-size: 12px;
+}
+
+.term-step {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.term-list {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* 指紋、位址：窄螢幕可以斷行 */
+.term-v {
+  overflow-wrap: anywhere;
 }

@@ -1,6 +1,7 @@
 //! 用量分析頁 (`usage.get`、`usage.session`)：token、金額 (core 依單價計算)、session 的時間軸。
 //! 資料來自 hook 與 agent 的 session 紀錄，agent 可以偽造，只供分析；不含 prompt、tool 參數與結果的內容。
 
+use crate::admin::AgentFilter;
 use crate::agents::Name;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -39,6 +40,8 @@ impl UsageRange {
 #[serde(deny_unknown_fields)]
 pub struct UsageArgs {
     pub range: UsageRange,
+    /// 只算這個 Agent；空字串為全部
+    pub agent: AgentFilter,
 }
 
 /// session id：小寫十六進位與 `-`，8 到 64 字元 (Claude Code 的 UUID)
@@ -151,6 +154,8 @@ pub struct UsageView {
     pub trend: Vec<TokenCounts>,
     /// token 多的在前，最多 200 個
     pub sessions: Vec<UsageSession>,
+    /// 期間內有用量的 Agent (不受 Agent 篩選影響，給下拉選單)
+    pub agents: Vec<String>,
     /// 期間內所有 session 的數量 (`trend`、`models`、`tools` 含沒有列在 `sessions` 的)
     pub session_count: u32,
     pub models: Vec<UsageModel>,
@@ -247,10 +252,15 @@ mod tests {
         }
         let range = |s: &str| serde_json::from_str::<UsageArgs>(s).is_ok();
         for good in ["1h", "5h", "24h", "7d", "30d"] {
-            assert!(range(&format!(r#"{{"range":"{good}"}}"#)), "{good}");
+            assert!(range(&format!(r#"{{"range":"{good}","agent":""}}"#)), "{good}");
         }
         for bad in ["1H", "90d", "", "5h ", "1h\\u0000"] {
-            assert!(!range(&format!(r#"{{"range":"{bad}"}}"#)), "{bad}");
+            assert!(!range(&format!(r#"{{"range":"{bad}","agent":""}}"#)), "{bad}");
+        }
+        assert!(range(r#"{"range":"5h","agent":"dev"}"#));
+        assert!(!range(r#"{"range":"5h"}"#));
+        for bad in ["Dev", "../x", "dev ", "' OR 1=1", "dev\\u0000"] {
+            assert!(!range(&format!(r#"{{"range":"5h","agent":"{bad}"}}"#)), "{bad}");
         }
     }
 

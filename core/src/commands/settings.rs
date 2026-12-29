@@ -149,6 +149,7 @@ fn unset_notice(name: &str, had: bool) -> String {
 fn db_notice(name: &str) -> Option<String> {
     let role = match name {
         "db-agent-password" => "agent_db_user",
+        "db-replica-password" => "uran_replica",
         "db-password" => "postgres",
         _ => return None,
     };
@@ -492,7 +493,8 @@ const LEVELS: &[(&str, Level)] = &[
     // WebUI 不能改自己的存取設定
     ("web.enabled", Level::ReadOnly),
     ("web.port", Level::ReadOnly),
-    ("web.dev_port", Level::ReadOnly),
+    // HTTPS 轉送的 port：不影響能不能連到 WebUI
+    ("web.dev_port", Level::Direct),
     ("web.hostname", Level::ReadOnly),
     ("web.user", Level::ReadOnly),
     // 登入的有效時間 (延長是放寬，稽核記 loosening)
@@ -667,7 +669,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 .and_then(|r| r.parse::<i64>().ok())
                 .ok_or_else(|| Error::new(format!("{key} must be the numeric App ID of your GitHub App")))?,
         ),
-        "port" => toml::Value::Integer(
+        "port" | "dev_port" => toml::Value::Integer(
             Some(raw)
                 .filter(|r| !r.is_empty() && r.len() <= 5 && r.bytes().all(|b| b.is_ascii_digit()))
                 .and_then(|r| r.parse::<u16>().ok())
@@ -1366,13 +1368,22 @@ pub(super) fn save(ctx: &mut Context, key: &str, new: Config, yes: bool, mut fie
 }
 
 pub fn db(ctx: &mut Context, cmd: DbCmd) -> Result<()> {
+    use super::db_choice;
     match cmd {
         DbCmd::Url { host_port } => {
             println!("{}", db_url(ctx, host_port)?);
             return Ok(());
         }
         DbCmd::Forward { host_port } => return super::forward::run_db(ctx, host_port),
-        DbCmd::Enable | DbCmd::Disable => {}
+        DbCmd::Restore { time } => return super::backup::restore_db(ctx, &time),
+        DbCmd::Standby { stop: true, yes, .. } => return db_choice::run(ctx, db_choice::Cli::Stop, yes),
+        DbCmd::Standby { host: Some(h), yes, .. } => return db_choice::run(ctx, db_choice::Cli::Standby(h), yes),
+        DbCmd::Standby { .. } => return db_choice::run(ctx, db_choice::Cli::Show, true),
+        DbCmd::Promote { yes } => return db_choice::run(ctx, db_choice::Cli::Promote, yes),
+        DbCmd::Keep { host, yes } => return db_choice::run(ctx, db_choice::Cli::Keep(host), yes),
+        DbCmd::Switch { host, yes } => return db_choice::run(ctx, db_choice::Cli::Switch(host), yes),
+        DbCmd::Enable => {}
+        DbCmd::Disable => db_choice::may_disable(&ctx.home)?,
     }
     let enable = cmd == DbCmd::Enable;
     let _lock = super::policy::lock_and_reload(ctx)?;
@@ -1706,13 +1717,23 @@ mod tests {
     #[test]
     fn the_agent_of_a_new_chat_is_a_name() {
         let cfg = Config::default();
-        for ok in ["main", "nas/main"] {
+        for ok in ["main", "nas:main"] {
             let n = apply_web(&cfg, "web.new_chat_agent", Some(ok)).unwrap();
             assert_eq!(n.web.new_chat_agent, ok);
             assert!(!loosening(&cfg, &n) && !loosening(&n, &cfg));
             assert_eq!(apply_web(&n, "web.new_chat_agent", None).unwrap(), cfg);
         }
-        for bad in ["/", "/main", "nas/", "a/b/c", "../x", "Main", "a b", "nas:main"] {
+        for bad in [
+            ":",
+            ":main",
+            "nas:",
+            "a:b:c",
+            "../x",
+            "Main",
+            "a b",
+            "nas/main",
+            "nas：main",
+        ] {
             assert!(apply_set(&cfg, "web.new_chat_agent", Some(bad)).is_err(), "{bad:?}");
         }
     }
@@ -2696,7 +2717,6 @@ mod tests {
                 "agent.apt_packages",
                 "web.enabled",
                 "web.port",
-                "web.dev_port",
                 "web.hostname",
                 "web.user"
             ]
@@ -2748,6 +2768,23 @@ mod tests {
         assert_eq!(current_value(&one, key).unwrap().as_str(), Some("mixed"));
     }
 
+    /// `uran config set` 收到的都是文字：每個數字設定都要轉成數字才寫得進去
+    #[test]
+    fn every_number_can_be_set_from_text() {
+        let cfg = Config::default();
+        let numbers: Vec<_> = uran_web_proto::settings::SETTINGS
+            .iter()
+            .filter(|(_, k)| matches!(k, uran_web_proto::settings::Kind::Int))
+            .map(|(k, _)| *k)
+            .collect();
+        assert!(numbers.contains(&"web.dev_port"));
+        for key in numbers {
+            let Some(now) = current_value(&cfg, key) else { continue };
+            let new = apply_set(&cfg, key, Some(&now.to_string())).unwrap_or_else(|e| panic!("{key}: {e}"));
+            assert_eq!(current_value(&new, key), Some(now), "{key}");
+        }
+    }
+
     #[test]
     fn web_writes_refuse_read_only_and_unknown_keys() {
         let cfg = Config::default();
@@ -2766,6 +2803,50 @@ mod tests {
         ] {
             assert!(apply_web(&cfg, k, v).is_err(), "{k}={v:?}");
         }
+        // 只開放 HTTPS 轉送的 port：變形的鍵名改不到其他 port，範圍外與不是數字的值拒絕
+        assert_eq!(
+            apply_web(&cfg, "web.dev_port", Some("1790")).unwrap().web.dev_port,
+            1790
+        );
+        assert_eq!(
+            apply_web(&cfg, "web.dev_port", Some("1790")).unwrap().web.port,
+            cfg.web.port
+        );
+        for v in [
+            "0",
+            "80",
+            "1023",
+            "65536",
+            "-1",
+            "1782.0",
+            "0x700",
+            " 1782",
+            "1782,1783",
+            "１７８２",
+            "",
+        ] {
+            assert!(apply_web(&cfg, "web.dev_port", Some(v)).is_err(), "{v:?}");
+        }
+        for k in [
+            "web.Dev_port",
+            "web.dev_port ",
+            "web..dev_port",
+            "web.dev_port.web.port",
+            "web",
+        ] {
+            assert!(apply_web(&cfg, k, Some("1790")).is_err(), "{k:?}");
+        }
+        // 有 HTTPS 轉送時不能與 WebUI 或其他轉送的 port 相同
+        let mut https = cfg.clone();
+        https.environments.insert(
+            "dev".into(),
+            toml::from_str("slot = 1\nforwards = [3000, { port = 5173, host = \"app\" }]").unwrap(),
+        );
+        for v in [cfg.web.port.to_string().as_str(), "3000"] {
+            let e = apply_web(&https, "web.dev_port", Some(v)).unwrap_err().0;
+            assert!(e.contains("change web.dev_port"), "{v}: {e}");
+        }
+        apply_web(&https, "web.dev_port", Some("1790")).unwrap();
         assert!(apply_web(&cfg, "db.enabled", Some("true")).unwrap().db.enabled);
         assert!(!apply_web(&cfg, "db.enabled", None).unwrap().db.enabled);
         assert!(apply_web(&cfg, "db.enabled", Some("yes")).is_err());

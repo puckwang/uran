@@ -82,7 +82,7 @@ describe("核准的篩選寫進網址", () => {
   it("來回一致：只寫與預設不同的鍵", () => {
     expect(href({ page: "approvals" })).toBe("#/approvals");
     expect(href({ page: "approvals", filter: APPROVAL_QUERY })).toBe("#/approvals");
-    const f = { status: "done" as const, show: "ask,review", kind: "push ci", agent: "main", q: "修正 & 測試" };
+    const f = { status: "done" as const, show: "ask,review", kind: "push ci", agent: "main", by: "" as const, q: "修正 & 測試" };
     const h = href({ page: "approvals", filter: f });
     expect(h).toBe("#/approvals?status=done&show=ask%2Creview&kind=push%20ci&agent=main&q=%E4%BF%AE%E6%AD%A3%20%26%20%E6%B8%AC%E8%A9%A6");
     expect(parseRoute(h)).toEqual({ page: "approvals", filter: f });

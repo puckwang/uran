@@ -44,6 +44,10 @@ mod m2026122601;
 mod m2026122650;
 #[path = "2026122801_approve_at_once.rs"]
 mod m2026122801;
+#[path = "2026122901_far_names.rs"]
+mod m2026122901;
+#[path = "2026122902_manager.rs"]
+mod m2026122902;
 
 /// `settings.toml` 記錄版本的欄位
 pub const VERSION_KEY: &str = "config_version";
@@ -125,6 +129,8 @@ pub const SETTINGS: &[Migration] = &[
     m2026122601::MIGRATION,
     m2026122650::MIGRATION,
     m2026122801::MIGRATION,
+    m2026122901::MIGRATION,
+    m2026122902::MIGRATION,
 ];
 
 /// 目前的設定版本 (新的 `settings.toml` 直接寫這個值)

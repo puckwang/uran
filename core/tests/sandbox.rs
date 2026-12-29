@@ -1623,7 +1623,7 @@ fn titania_has_no_network_mounts_or_secrets() {
     }
     // 其他服務不可加入 titania 的 namespace 或掛載它的 /tmp (控制 socket)
     for (name, block) in &svc {
-        if name != "titania" {
+        if name != "titania" && name != "db-relay" {
             for l in block {
                 // 只能完全斷網 (例如 audit-report)；不可共用其他容器的 network namespace
                 assert!(
@@ -1684,7 +1684,8 @@ fn umbriel_has_no_network_mounts_or_secrets() {
     }
     // 其他服務不可加入 umbriel 的 namespace 或掛載它的 /tmp (控制 socket)
     for (name, block) in &svc {
-        if name != "umbriel" {
+        // 例外只有 db-relay (`the_database_relay_only_joins_the_database`)
+        if name != "umbriel" && name != "db-relay" {
             for l in block {
                 // 只能完全斷網 (例如 audit-report)；不可共用其他容器的 network namespace
                 assert!(
@@ -1707,6 +1708,59 @@ fn umbriel_has_no_network_mounts_or_secrets() {
     {
         assert!(line.contains("@sha256:") || line.trim() == "FROM scratch", "{line}");
     }
+}
+
+/// 資料庫的轉接：只共用 db 的 network namespace，沒有自己的網路、port、掛載與秘密
+#[test]
+fn the_database_relay_only_joins_the_database() {
+    let compose = read("compose.yml");
+    let svc = services(&compose);
+    let t = &svc["db-relay"];
+    let names: Vec<&str> = t
+        .iter()
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, _)| k.trim_start_matches("- "))
+        .collect();
+    // 只能有這些欄位：新增的要先想過 (capability、user、volumes、ports、networks、environment…)
+    for k in &names {
+        assert!(
+            [
+                "<<",
+                "profiles",
+                "build",
+                "context",
+                "dockerfile",
+                "labels",
+                "image",
+                "container_name",
+                "command",
+                "network_mode",
+                "read_only",
+                "tmpfs",
+                "pids_limit",
+                "mem_limit",
+                "healthcheck",
+                "test",
+                "interval",
+                "timeout",
+                "retries",
+            ]
+            .contains(k),
+            "{k}"
+        );
+    }
+    assert!(has(t, "<<: *hardened"));
+    assert!(has(t, "profiles: [db-relay]"));
+    assert!(has(t, "container_name: uran-db-relay"));
+    assert!(has(t, "command: [\"relay\"]"));
+    assert!(has(t, "network_mode: \"service:db\""));
+    assert!(has(t, "read_only: true"));
+    assert!(has(t, "image: localhost/uran-umbriel:latest"));
+    // 加入的 db 只在 internal 的 agents，沒有 port
+    let db = &svc["db"];
+    assert!(has(db, "networks: [agents]"));
+    assert!(!db.iter().any(|l| l.contains("ports:") || l.contains("network_mode")));
+    assert!(!read("compose.podman.yml").contains("db-relay"));
 }
 
 #[test]

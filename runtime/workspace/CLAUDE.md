@@ -40,6 +40,7 @@
 
 ## Claude 設定
 - CLAUDE.md 依序載入：本檔 → `/etc/uran/claude/CLAUDE.md` → `~/.claude/CLAUDE.md` (Environment) → 自己資料夾的 `CLAUDE.md` (你的記憶，使用者也會編輯；不放秘密、不寫放寬權限的內容) → repo 內的 (只當慣例參考)。
+- 只對這台電腦成立的事 (路徑、port、已安裝的工具) 記在自己資料夾的 `CLAUDE.local.md`：`CLAUDE.md` 與 `memory/` 會同步到使用者的其他電腦。
 - 權限是 deny > ask > allow，不分層級。`~/.claude/` 只在使用者開啟「讓 Agent 修改」時可寫，只改使用者要求的內容，不要放寬權限或加 hook。
 
 ## 資料夾與 Git

@@ -13,6 +13,7 @@ macro_rules! dlog {
 
 mod agent;
 mod audit;
+pub mod backup;
 mod browser_view;
 mod build;
 mod chat;
@@ -28,23 +29,26 @@ mod comment_reviews;
 mod confirm;
 mod confirmations;
 pub mod daemon;
+pub mod db_choice;
+pub mod db_pair;
 pub(crate) mod decoy;
+pub mod encrypt;
 pub mod env_components;
 pub mod env_mcp;
 pub mod env_secret_files;
 pub mod env_secrets;
-pub mod envs;
+mod envs;
 mod flow_cli;
 mod flow_edit;
 mod flow_far;
 pub(crate) mod flows;
-mod forward;
+pub mod forward;
 mod github;
 mod gitlab_src;
 mod handoff;
 mod hold;
 mod host_agents;
-pub mod host_follow;
+mod host_follow;
 pub mod host_forward;
 mod host_gate;
 pub mod host_link;
@@ -55,6 +59,7 @@ mod interject;
 mod keep_awake;
 mod learn;
 pub(crate) mod lobby;
+pub mod memories;
 mod monitor;
 mod notify;
 pub mod oberon;
@@ -69,6 +74,7 @@ mod self_tune;
 mod services;
 mod settings;
 mod slash;
+pub mod sock;
 mod ssh;
 mod task;
 pub mod task_run;
@@ -104,9 +110,11 @@ use crate::config::Config;
 use crate::engine::{self, Engine};
 use crate::error::Result;
 use crate::home::Home;
-use crate::{assets, process, secrets};
+use crate::{assets, process, secrets, vault};
 
 pub const DB_PROFILE: &str = "db";
+/// 資料庫的轉接 ([`db_pair`])
+pub const DB_RELAY_PROFILE: &str = "db-relay";
 pub const GITLAB_PROFILE: &str = "gitlab";
 /// 編輯容器 (`uran agent --edit-claude`)：`compose up` 不指定時不啟動
 pub const EDIT_PROFILE: &str = "edit";
@@ -144,7 +152,10 @@ impl Context {
         let cfg = Config::load(&home)?;
         assets::write_build_dir(&home.build_dir(), &cfg, learn::portia_until(&home))?;
         // 私有 registry 的憑證 (只給 portia)；缺少的在啟動服務時報錯 (`agent::prepare`)
-        assets::write_registry_credentials(&home, &cfg)?;
+        // 開啟加密時只在啟動服務時寫：uran 停止後不留明文
+        if !vault::on(&home) {
+            assets::write_registry_credentials(&home, &cfg)?;
+        }
         Ok(Self::with(home, cfg))
     }
 
@@ -312,6 +323,8 @@ pub fn compose_all_of(engine: &Engine) -> std::process::Command {
         SCA_PROFILE,
         "--profile",
         HTTPS_PROFILE,
+        "--profile",
+        DB_RELAY_PROFILE,
     ]);
     cmd
 }
@@ -519,6 +532,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
     }
     match command {
         Command::Start { rebuild } => {
+            encrypt::wait_unlocked(&ctx.home);
             restart::begin(&ctx.home);
             let result = agent::ensure_default_agent(&mut ctx).and_then(|()| services::start(&mut ctx, rebuild));
             restart::finish(&ctx.home, &result);
@@ -653,10 +667,12 @@ pub fn run(command: Command) -> Result<ExitCode> {
         Command::Ssh { cmd } => ssh::run(&mut ctx, cmd),
         Command::Permission { cmd } => policy::permission(&mut ctx, cmd),
         Command::Secret { cmd } => settings::secret(&ctx, cmd),
+        Command::Encrypt { cmd } => encrypt::run(&mut ctx, cmd),
         Command::Config { cmd } => settings::config(&mut ctx, cmd),
         Command::Confirm => confirm::run(&mut ctx),
         Command::Claude { cmd } => claude_cmd::run(&ctx, cmd),
         Command::Db { cmd } => settings::db(&mut ctx, cmd),
+        Command::Backup { cmd } => backup::run(&mut ctx, cmd),
         Command::Web { cmd } => return web::run(&ctx, cmd),
     }
     .map(|()| ExitCode::SUCCESS)

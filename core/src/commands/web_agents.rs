@@ -2313,15 +2313,11 @@ fn spawn_forward(
     let listener = bind_forward(port).map_err(|e| format!("127.0.0.1:{port}: {e}"))?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let stop = Arc::new(AtomicBool::new(false));
-    let (environment, args, db, container_port) = match target {
-        Target::Env(env, inside) => (env.to_string(), Vec::new(), false, inside),
-        Target::Db => (
-            String::new(),
-            super::forward::db_exec_args().iter().map(|s| s.to_string()).collect(),
-            true,
-            DB_PORT,
-        ),
+    let (environment, db, container_port) = match target {
+        Target::Env(env, inside) => (env.to_string(), false, inside),
+        Target::Db => (String::new(), true, DB_PORT),
     };
+    let home = ctx.home.clone();
     forwards().push(Forward {
         environment,
         db,
@@ -2344,7 +2340,11 @@ fn spawn_forward(
                         continue;
                     }
                     // Environment 可能已改名 ([`environment_rename`])：每條連線依目前的名稱
-                    let args = if db { Some(args.clone()) } else { env_exec_args(&stop) };
+                    let args = if db {
+                        Some(super::forward::db_args(&home).map(str::to_string).to_vec())
+                    } else {
+                        env_exec_args(&stop)
+                    };
                     let Some(args) = args else {
                         active.fetch_sub(1, Ordering::SeqCst);
                         continue;

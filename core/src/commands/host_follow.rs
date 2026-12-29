@@ -95,7 +95,7 @@ pub struct Manifest {
     /// SSH 金鑰的名稱 (只用來列出那一台缺少的)
     ssh: Vec<String>,
     renames: Vec<Rename>,
-    /// 那一台的主對話可以指揮的這台的 Agent (`uran host direct`)
+    /// 那一台的主對話可以指揮的這台的 Agent，與這台轉送的其他主機的 (`uran host direct`)
     directs: Vec<String>,
 }
 
@@ -333,7 +333,10 @@ impl Progress {
         let Some(h) = cfg.hosts.get(host) else { return Ok(None) };
         let mut m = (*current(home, &cfg).map_err(|e| e.0)?).clone();
         m.directs = match h.directs.iter().any(|d| d == COORDINATE_ALL) {
-            true => cfg.agents.keys().cloned().collect(),
+            true => {
+                let far = h.directs.iter().filter(|d| agents::host_agent(d).is_some());
+                cfg.agents.keys().chain(far).cloned().collect()
+            }
             false => h.directs.clone(),
         };
         let body = serde_json::to_vec(&m).map_err(|e| e.to_string())?;
@@ -549,13 +552,17 @@ fn merge(cur: &Config, m: &Manifest, known: &[Config], name: Option<&str>, token
         c.environments.get_mut(&n).expect("listed above").slot = slot;
     }
     for (agent, a) in &mut c.agents {
-        if let Some(name) = name {
+        {
             let all = |l: &[String], x: &String| l.iter().any(|n| n == COORDINATE_ALL || n == x);
             let far = |on: bool, l: &[String]| -> Vec<String> {
                 m.directs
                     .iter()
                     .filter(|x| on && (all(l, x) || *x == agent))
-                    .map(|x| format!("{name}/{x}"))
+                    .filter_map(|x| match agents::host_agent(x) {
+                        Some(_) => Some(x.clone()),
+                        // 沒有為那一台取名時指不到它的 Agent
+                        None => name.map(|n| agents::far_name(n, x)),
+                    })
                     .collect()
             };
             let coordinates = far(a.has_mode(agents::MODE_COORDINATE), &a.coordinates);
@@ -1608,6 +1615,8 @@ mod tests {
             let mut c = Config::default();
             let host = Host {
                 directs: Vec::new(),
+                servers: Vec::new(),
+                memory: Default::default(),
                 destination: "me@vm:22".into(),
                 host_key: crate::ssh::public_key(&crate::ssh::generate("vm").unwrap()).unwrap(),
             };
@@ -2181,7 +2190,7 @@ mod tests {
         assert_eq!(w.cfg().agents["web"].coordinates, ["ops"]);
         w.here(|c| c.hosts.get_mut("vm").unwrap().directs = vec!["ops".into()]);
         w.sync();
-        assert_eq!(w.cfg().agents["web"].coordinates, ["ops", "mac/ops"]);
+        assert_eq!(w.cfg().agents["web"].coordinates, ["ops", "mac:ops"]);
         w.here(|c| c.hosts.get_mut("vm").unwrap().directs.clear());
         w.sync();
         assert_eq!(w.cfg().agents["web"].coordinates, ["ops"]);

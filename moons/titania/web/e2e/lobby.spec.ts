@@ -197,3 +197,34 @@ test("手機：不左右捲動，看過程開成整頁", async ({ page, request 
   await expect(page).toHaveURL(/#\/chats\/50000000-/);
   await expect(page.getByRole("link", { name: "大廳" }).first()).toBeVisible();
 });
+
+test("其他主機的 Agent：選單依主機分組，全形冒號也能選；在那台回答詢問、看過程", async ({ page, request }) => {
+  await request.get("/__e2e/hosts?set=vm");
+  await request.get("/__e2e/lobby?far=1");
+  const done = await guard(page);
+  await login(page, "/#/lobby");
+  const far = topic(page, "看磁碟");
+  await expect(far.locator(".lb-r .host-tag-n")).toHaveText("vm");
+  await far.getByRole("button", { name: "允許", exact: true }).click();
+  await expect.poll(async () => (await (await request.get("/__e2e/host-calls")).json()) as unknown[]).toMatchObject([{ host: "vm", path: "/api/chats/permit", body: { request_id: "p-lobby", allow: true } }]);
+  await far.getByRole("link", { name: "看過程" }).click();
+  await expect(page).toHaveURL(/side=vm\/50000000-/);
+  await expect(page.locator("#ch-side h2")).toContainText("的過程");
+  await page.getByRole("link", { name: "關閉右分割" }).click();
+
+  const box = page.getByRole("textbox", { name: "新話題" });
+  await expect(box).toBeEnabled();
+  await box.pressSequentially("@");
+  await expect(page.getByRole("option", { name: /所有 Agent/ })).toHaveCount(2);
+  await box.pressSequentially("vm：rev");
+  await expect(page.getByRole("option")).toHaveCount(1);
+  await box.press("Enter");
+  await expect(box).toHaveValue("@vm:reviewer ");
+  await box.pressSequentially("看 log");
+  await expect(page.locator(".lb-to")).toHaveText("給 vm:reviewer");
+  await box.press("Enter");
+  await expect(box).toHaveValue("");
+  expect(await (await request.get("/__e2e/lobby?calls=1")).json()).toMatchObject([{ agents: ["vm:reviewer"], text: "@vm:reviewer 看 log" }]);
+  await expect(topic(page, "看 log").locator(".lb-at").first()).toHaveText("@vm:reviewer");
+  await done();
+});

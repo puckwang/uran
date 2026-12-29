@@ -4,7 +4,7 @@
 import { HostTag } from "../lib/hosts";
 import { createContext, useContext } from "react";
 import { AGENT_EMOJI, AGENT_ICONS, type AgentIconName, agentInitial, type AgentLook, lookTone } from "../lib/agentColor";
-import { hostKey, useHost } from "../lib/hostScope";
+import { hostKey, splitFar, useHost } from "../lib/hostScope";
 import { clean } from "../lib/text";
 import { Icon } from "./Icon";
 
@@ -24,9 +24,10 @@ export type AvatarRing = "done" | "run" | "live" | "wait" | "idle" | "off" | "ba
  * look：還沒存的設定 (預覽)；省略時用存好的
  */
 export function AgentAvatar({ name, size = "md", look, ring, progress = null }: { name: string; size?: "sm" | "md" | "lg"; look?: AgentLook; ring?: AvatarRing; progress?: number | null }) {
-  const saved = useContext(AgentLooks).get(hostKey(useHost(), name));
-  // 其他主機的 Agent 寫成 `<主機>/<名稱>`：圖案依 Agent 的名稱
-  const own = name.slice(name.lastIndexOf("/") + 1);
+  // 其他主機的 Agent 寫成 `<主機>:<名稱>`：圖案依 Agent 的名稱
+  const [far, own] = splitFar(name);
+  const scope = useHost();
+  const saved = useContext(AgentLooks).get(hostKey(far ?? scope, own));
   const { icon: pick = null, color = null, plain = false } = look ?? saved ?? {};
   const shown = pick && (AGENT_ICONS as readonly string[]).includes(pick) ? (pick as AgentIconName) : null;
   const emoji = pick && AGENT_EMOJI.includes(pick) ? pick : null;
@@ -51,11 +52,12 @@ export function AgentAvatar({ name, size = "md", look, ring, progress = null }: 
 
 /** 頭像 + 名稱 */
 export function AgentName({ name }: { name: string }) {
+  const [far, own] = splitFar(name);
   return (
     <span className="av-name">
       <AgentAvatar name={name} size="sm" />
-      <span>{clean(name.slice(name.lastIndexOf("/") + 1))}</span>
-      {name.includes("/") && <HostTag host={name.slice(0, name.lastIndexOf("/"))} always />}
+      <span>{clean(own)}</span>
+      {far !== null && <HostTag host={far} always />}
     </span>
   );
 }
