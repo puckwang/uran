@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { QuotaView } from "../src/api/types";
 import { approvalLink } from "../src/pages/Chats";
-import { chatRing, hiddenConfirms, navAgent, navChats, threadsWaiting } from "../src/components/NavChats";
+import { agentSections, chatRing, hiddenConfirms, navAgent, navChats, SECTION, sectionShown, sectionWaits, threadsWaiting } from "../src/components/NavChats";
 import type { ChatGroup } from "../src/lib/chat";
 import { quotaText } from "../src/components/Shell";
+import { parseFolded } from "../src/lib/prefs";
 
 describe("左側導覽的對話清單", () => {
   const rows = [
@@ -52,6 +53,40 @@ describe("左側導覽的對話清單", () => {
   });
   it("頭像外框：完成綠、執行中藍 (轉圈)、等你琥珀、閒置黑、封存灰、失敗紅；未知狀態當閒置", () => {
     expect(["review", "running", "waiting", "idle", "closed", "failed", "x"].map(chatRing)).toEqual(["done", "live", "wait", "idle", "off", "bad", "idle"]);
+  });
+});
+
+describe("左側導覽依 Agent 分群", () => {
+  const chat = (id: string, agent: string, state = "idle", host?: string) => ({ id, agent, state, ...(host ? { host } : {}) });
+  const group = (c: ReturnType<typeof chat>, ...threads: ReturnType<typeof chat>[]) => ({ chat: c, threads: threads.map((t) => ({ chat: t, level: 1 })) });
+  it("Thread 跟著主對話；這台電腦的在前，再依主機與名稱，不隨活動跳動；同名的 Agent 依主機分開", () => {
+    const groups = [group(chat("r", "reviewer", "idle", "vm")), group(chat("m1", "main"), chat("t", "auto-1")), group(chat("x", "main", "idle", "build-box")), group(chat("a", "auto-1")), group(chat("m2", "main"))];
+    const got = agentSections(groups);
+    expect(got.map((s) => [s.key, s.groups.map((g) => g.chat.id)])).toEqual([["auto-1", ["a"]], ["main", ["m1", "m2"]], ["build-box/main", ["x"]], ["vm/reviewer", ["r"]]]);
+    expect(got[1]!.groups[0]!.threads.map((t) => t.chat.id)).toEqual(["t"]);
+    expect(agentSections([...groups].reverse()).map((s) => s.key)).toEqual(got.map((s) => s.key));
+    expect(agentSections([])).toEqual([]);
+  });
+  it("先列 5 段；後面等你的、流程等你的與開著的 (含它的 Thread) 也列出", () => {
+    const groups = Array.from({ length: 10 }, (_, i) => group(chat(`c${i}`, "main", i === 6 ? "waiting" : "idle"), ...(i === 8 ? [chat("t8", "dev")] : [])));
+    const ids = (current: string | null, waiting: string[] = []) => sectionShown(groups, current, new Set(waiting)).map((g) => g.chat.id);
+    const first = ["c0", "c1", "c2", "c3", "c4"];
+    expect(first).toHaveLength(SECTION);
+    expect(ids(null)).toEqual([...first, "c6"]);
+    expect(ids("t8", ["c7"])).toEqual([...first, "c6", "c7", "c8"]);
+    expect(ids("c9")).toEqual([...first, "c6", "c9"]);
+    // 收合時標題標出的 (未讀、待追認) 展開後也列出，含 Thread 的
+    expect(sectionShown(groups, null, new Set(), (c) => c.id === "t8" || c.id === "c5").map((g) => g.chat.id)).toEqual([...first, "c5", "c6", "c8"]);
+  });
+  it("等你的段數：對話與 Thread 各算一段；主對話因流程或沒列出的 Thread 在等時算一段，不重複算", () => {
+    const groups = [group(chat("a", "main", "waiting"), chat("a1", "dev", "waiting"), chat("a2", "dev")), group(chat("b", "main")), group(chat("c", "main"))];
+    expect(sectionWaits(groups, new Set())).toBe(2);
+    expect(sectionWaits(groups, new Set(["a", "b"]))).toBe(3);
+  });
+  it("收合的群：只認 Agent 與 主機/Agent，去掉重複與不合格的", () => {
+    expect(parseFolded("main,vm/main,main,,../x,<b>,a/b/c,Main")).toBe("main,vm/main");
+    expect(parseFolded(null)).toBe("");
+    expect(parseFolded(Array.from({ length: 300 }, (_, i) => `a${i}`).join(",")).split(",")).toHaveLength(200);
   });
 });
 

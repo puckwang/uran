@@ -447,6 +447,147 @@ a.menu-item {
     display: none;
   }
 }
+/* 依 Agent 分群：標題 (收合、新增對話)，底下的對話縮排一點 */
+.navc-sec {
+  margin-bottom: 4px;
+}
+.navc-sec > .navc-rows {
+  padding: 0;
+}
+.navc-sh {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.navc-sb {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 34px 0 10px;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.navc-sb:hover,
+.navc-sb.on {
+  background: var(--nav-on);
+}
+.navc-sb > svg {
+  flex: none;
+  color: var(--dim);
+}
+/* 負邊距：抵掉空白多出的一個間距 */
+.navc-sb > .sp {
+  flex: 1;
+  margin-left: -6px;
+}
+/* 很窄時主機先縮，名稱至少看得到開頭 */
+.navc-sb > .host-tag {
+  flex: 0 100 auto;
+  min-width: 20px;
+}
+.navc-sn {
+  min-width: 36px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nav a.navc-new {
+  position: absolute;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: var(--radius);
+  color: var(--dim);
+}
+.navc-sm {
+  height: 28px;
+  padding: 0 16px 0 52px;
+  border: 0;
+  background: none;
+  color: var(--dim);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.navc-sm:hover {
+  color: var(--fg);
+}
+.nav .navc-sec a.navc-row {
+  padding-left: 22px;
+}
+.nav .navc-sec .navc-nested > a.navc-row {
+  padding-left: calc(22px + var(--in));
+}
+.navc-sec .navc-nested::before {
+  left: 33px;
+}
+.navc-sec .navc-fold {
+  left: 6px;
+}
+/* 抽屜 (手指點)：列高同其他連結 */
+.wrap.drawer .navc-sb {
+  height: 44px;
+  padding-right: 50px;
+}
+.wrap.drawer .nav a.navc-new {
+  right: 0;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+}
+.wrap.drawer .navc-sm {
+  height: 44px;
+}
+/* 群裡同一個 Agent 的對話：狀態符號代替頭像 (寬度同頭像，標題才對齊) */
+.navc-st {
+  flex: none;
+  box-sizing: border-box;
+  width: 10px;
+  height: 10px;
+  margin: 0 6px;
+  border: 2px solid var(--dim);
+  border-radius: 50%;
+}
+.navc-st-done {
+  border-color: var(--st-done);
+  background: var(--st-done);
+}
+.navc-st-wait {
+  border: 0;
+  border-radius: 0;
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+  background: var(--st-wait);
+}
+.navc-st-bad {
+  border: 0;
+  border-radius: 1px;
+  background: var(--st-bad);
+}
+.navc-st-off {
+  opacity: 0.6;
+}
+.navc-st-live {
+  border-color: color-mix(in srgb, var(--st-run) 35%, transparent);
+  border-top-color: var(--st-run);
+  border-right-color: var(--st-run);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .navc-st-live {
+    animation: av-spin 0.9s linear infinite;
+  }
+}
 .navc-row-t {
   flex: 1;
   min-width: 0;
@@ -1188,7 +1329,8 @@ body:has(.app-held) #toasts {
   color: var(--mute);
 }
 /* 對話清單很窄：先讓標題 */
-.navc-row .host-tag {
+.navc-row .host-tag,
+.navc-sb .host-tag {
   max-width: 72px;
 }
 /* 系統頁的「其他主機」 (HostsPanel) */

@@ -7,6 +7,9 @@
 
 ## [Unreleased]
 
+### Added
+- 左側對話清單可以依 Agent 分群：在漏斗選單勾選「依 Agent 分群」。每群可收合，收合時仍標出等你的與執行中的；Thread 留在開它的主對話底下。見 [docs/web/screens.md](docs/web/screens.md#版面)
+
 ## [0.10.0] - 2026-12-29
 
 ### 升級注意
