@@ -1509,7 +1509,7 @@ async function chatsApi(path, method, url, req, res) {
     state.uploads.set(id, u);
     return send(res, 200, { id, done: u.data.length === u.bytes });
   }
-  if (path === "/api/chats/start" || path === "/api/chats/send") b.text = withFiles(b);
+  if (path === "/api/chats/start" || path === "/api/chats/send") b.text = withFiles(b)?.replaceAll("/Users/me/uran-workspace/", "/workspace/");
   if (path === "/api/chats/start") {
     const agent = state.agents[b.agent];
     if (!agent) return send(res, 409, { error: `agent ${b.agent} does not exist` });
