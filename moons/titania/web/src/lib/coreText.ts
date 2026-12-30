@@ -303,8 +303,11 @@ const CONFIRM_STATE: Record<string, string> = { open: "未回答", sending: "送
 
 /** 加入的主機的錯誤 (host_link.rs、titania 的 control.rs)：開頭是主機名稱，以整句比對 */
 const HOST_ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
-  [/^this changes the secrets or keys of (\S+); do it on \1$/, (m) => `${m[1]} 的 Secret 與金鑰只能在那台改`],
-  [/^\S+ changes the secrets or keys of (\S+); do it there \(its own WebUI, or uran in its terminal\)$/, (m) => `${m[1]} 的 Secret 與金鑰只能在那台改`],
+  [/^the secrets and keys of ([a-z][a-z0-9-]*) cannot be changed from here unless .*$/, (m) => `${m[1]} 的 Secret 與金鑰不能從這裡改。它的設定跟著 ${HERE} 時才可以換值；新增與移除改 ${HERE} 的`],
+  [/^\S+ changes the secrets or keys of this computer; do it there \(its own WebUI, or uran in its terminal\)$/, () => "這台的 Secret 與金鑰只能在那台改"],
+  [/^(\S+) has another address on this computer; its settings are not up to date yet$/, (m) => `${m[1]} 在那台的網址不同，設定還沒跟上，沒有寫入憑證`],
+  [/^the secrets of this uran are locked: the login keychain .*$/, () => "這台的 Secret 鎖著，沒有寫入。解開登入鑰匙圈，或在終端機執行 uran encrypt unlock"],
+  [/^the secrets of this uran are locked.*$/, () => "這台的 Secret 鎖著，沒有寫入。manager 連上後會自動解鎖；沒有解開時，在那台執行 uran encrypt unlock 並輸入復原碼"],
   [/^the settings of ([a-z][a-z0-9-]*) cannot be changed from here; .*$/, (m) => `${m[1]} 的設定不能從這裡改。跟著 ${HERE} 的，改 ${HERE} 的就會跟著改`],
   [/^the settings here follow another computer; change them there$/, () => "這台的設定跟著另一台電腦，請到那台改"],
   [/^the settings here follow ([a-z][a-z0-9-]*); change them there$/, (m) => `這台的設定跟著 ${m[1]}，請到那台改`],

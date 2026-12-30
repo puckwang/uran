@@ -608,6 +608,8 @@ export interface FollowView {
   restart: boolean;
   /** 還沒做完的 (原因) */
   waiting?: string[];
+  /** 那一台以加密存放 Secret 與金鑰；還不知道時沒有 */
+  encrypted?: boolean;
   /** 那一台還沒有值的 Secret 與金鑰 */
   missing?: { kind: "env_secret" | "env_secret_file" | "registry" | "ssh"; environment?: string; name: string }[];
   /** 那一台另外允許的 */

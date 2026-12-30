@@ -1683,6 +1683,7 @@ async function handleApi(req, res, url) {
     if (h.state !== "connected") return send(res, 502, { error: `${h.name}: ${h.why ?? "connecting"}` });
     if (method === "POST") {
       state.hostCalls.push({ host: h.name, path: `/api/${rest}`, body: await readBody(req) });
+      if (h.fail) return send(res, 409, { error: h.fail });
       if (rest === "chats/file-open") return send(res, 200, { state: "opened", copy: true, matches: [] });
       return send(res, 200, { id: 99 });
     }
@@ -2959,6 +2960,14 @@ async function handleApi(req, res, url) {
   }
   if (path === "/api/settings/upstreams" && method === "GET")
     return send(res, 200, ["npm", "nuget"].flatMap((eco) => state.upstreams[eco].map((u, i) => ({ ...u, position: i + 1 }))));
+  if (path === "/api/settings/upstreams/credential" && method === "POST") {
+    const b = await readBody(req);
+    const u = ["npm", "nuget"].flatMap((eco) => state.upstreams[eco]).find((x) => x.name === b.name && x.auth !== "none");
+    if (Object.keys(b).sort().join() !== "credential,name,url" || !u || u.url !== b.url) return send(res, 409, { error: `no upstream named ${b.name} needs a credential` });
+    u.credential_set = true;
+    state.secretWrites.push(`registry-${b.name}`);
+    return send(res, 200, {});
+  }
   if (path.startsWith("/api/settings/upstreams") && method === "POST") {
     const b = await readBody(req);
     const list = state.upstreams[b.ecosystem];

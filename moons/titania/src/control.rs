@@ -294,20 +294,9 @@ impl Core {
     }
 
     async fn call_on(&self, host: Option<&Name>, actor: &Username, op: Op) -> Result<serde_json::Value, CallError> {
-        // 金鑰與 WebUI 自己的事件不送往別台：core 與那一台也各自拒絕。改設定的由那一台決定
-        if let Some(h) = host {
-            match op.from_host() {
-                FromHost::Allowed | FromHost::Settings => {}
-                FromHost::Keys => {
-                    return Err(CallError::Rejected(format!(
-                        "this changes the secrets or keys of {0}; do it on {0}",
-                        h.as_str()
-                    )));
-                }
-                FromHost::WebOnly => {
-                    return Err(CallError::Rejected("not available for another host".into()));
-                }
-            }
+        // WebUI 自己的事件不送往別台：core 與那一台也各自拒絕。改設定、秘密與金鑰的由那一台決定
+        if host.is_some() && op.from_host() == FromHost::WebOnly {
+            return Err(CallError::Rejected("not available for another host".into()));
         }
         let slots = self.slots(host)?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);

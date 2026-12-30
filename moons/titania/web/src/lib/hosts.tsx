@@ -348,13 +348,13 @@ export function useWhere(): string {
 /** 依機器而定的設定：設定跟著別台時仍可以改 */
 export const OwnScope = ({ children }: { children: ReactNode }) => <ReadOnlyScope on={useConfigurable() === "none"}>{children}</ReadOnlyScope>;
 
-/** Secret 與金鑰：其他主機的一律只能看 */
-export const KeysScope = ({ children }: { children: ReactNode }) => <ReadOnlyScope on={useHost() !== null}>{children}</ReadOnlyScope>;
+/** Secret 與金鑰：設定跟著這台的主機可以寫入 (讀不回來)，其他主機的只能看 */
+export const KeysScope = OwnScope;
 
 /** 標題旁的說明：這些只能在那一台改 */
 export function KeysThere() {
-  const host = useHost();
-  return host === null ? null : <span className="tag">只能在 {host} 改</span>;
+  const [host, can] = [useHost(), useConfigurable()];
+  return host === null || can !== "none" ? null : <span className="tag">只能在 {host} 改</span>;
 }
 
 /** 只能看：儲存、新增、開關停用 */

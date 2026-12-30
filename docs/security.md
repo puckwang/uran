@@ -329,7 +329,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 對話、`tasks.db`、稽核、workspace、PostgreSQL 與備份不加密，要靠 FileVault 或 LUKS
     - 由 manager 解鎖的遠端主機：整台被拿走時，在 manager 移除它之前仍會自動解鎖
 - **放寬：遠端的 uran**：能操作本機 WebUI 的人，也能操作加入的每一台，含核准它們的 push；見[遠端的 uran](hosts.md#安全)
-    - 遠端以 `uran host allow --follow` 允許時，它的設定與白名單跟著本機，本機放寬時一起放寬，也自動重啟套用。Secret 與金鑰不送出
+    - 遠端以 `uran host allow --follow` 允許時，它的設定與白名單跟著本機，本機放寬時一起放寬，也自動重啟套用。Secret 與金鑰不會自動送出，但能操作本機 WebUI 的人可以[換掉它的](hosts.md#secret-與金鑰)，讀不回來
     - 遠端轉送的網頁在本機的瀏覽器執行，可以對本機的 localhost 服務發請求
     - `uran host direct` 允許的 Agent，會收到那台主對話與流程寫的指示；核准與權限詢問仍等你決定
     - `uran host direct vm1 --agent vm2:main` 讓兩台 worker 經本機互相指揮與交接檔案：`vm1` 被攻破時，可以指使 `vm2` 的 `main`

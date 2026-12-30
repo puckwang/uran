@@ -782,7 +782,7 @@ pub fn handle(ctx: &Context, mask: &Masker, limiter: &Limiter, line: &[u8]) -> S
     }
 }
 
-/// 在加入的主機執行：改金鑰的，與那一台不允許的設定變更不送出 (那一台也會拒絕)；寫入在這一台也記一筆稽核
+/// 在加入的主機執行：那一台不允許的設定、秘密與金鑰的變更不送出 (那一台也會拒絕)；寫入在這一台也記一筆稽核
 fn forward(ctx: &Context, mask: &Masker, limiter: &Limiter, host: &str, req: &Request) -> OpResult {
     // 內容沒有遮蔽，只在開啟副本時由 core 自己讀，不給 WebUI
     if matches!(req.op, Op::ChatsFileRead(_)) {
@@ -804,13 +804,12 @@ fn forward(ctx: &Context, mask: &Masker, limiter: &Limiter, host: &str, req: &Re
                 "the settings of {host} cannot be changed from here; if they follow this computer, change them here instead",
             ));
         }
-        wire::FromHost::Settings => {}
-        wire::FromHost::Keys => {
+        wire::FromHost::Keys if req.op.followed() || link.follows() == Some(false) => {
             return Err(format!(
-                "{} changes the secrets or keys of {host}; do it there (its own WebUI, or uran in its terminal)",
-                req.op.name()
+                "the secrets and keys of {host} cannot be changed from here unless its settings follow this computer; which ones exist is changed here",
             ));
         }
+        wire::FromHost::Settings | wire::FromHost::Keys => {}
         wire::FromHost::WebOnly => return Err(format!("{} is not available for another host", req.op.name())),
     }
     let class = OpClass::of(&req.op);
@@ -918,9 +917,11 @@ impl OpClass {
         match op {
             Op::LoginFailed(_) => OpClass::Login,
             Op::CspReport(_) => OpClass::Report,
-            Op::SecretsSet(_) | Op::UpstreamsAdd(_) | Op::EnvSecretsSet(_) | Op::EnvSecretFilesSet(_) => {
-                OpClass::Secret
-            }
+            Op::SecretsSet(_)
+            | Op::UpstreamsAdd(_)
+            | Op::UpstreamsCredential(_)
+            | Op::EnvSecretsSet(_)
+            | Op::EnvSecretFilesSet(_) => OpClass::Secret,
             Op::SshEdit(a) if matches!(a.new_key, Some(uran_web_proto::ssh::SshNewKey::Paste(_))) => OpClass::Secret,
             Op::SshScan(_) => OpClass::Scan,
             Op::ChatsUpload(_) => OpClass::Upload,
@@ -1141,6 +1142,10 @@ pub(super) fn to_value<T: Serialize>(v: T) -> OpResult {
 
 /// 細節寫 daemon.log，回給 titania 的只有固定訊息 (不洩漏主機路徑)。
 pub(super) fn internal(e: Error) -> String {
+    // 使用者要解鎖才能繼續 (內容是固定的說明)
+    if e.0.starts_with(crate::vault::LOCKED) {
+        return e.0;
+    }
     dlog!("titania op failed: {}", crate::sanitize::terminal_safe(&e.0));
     INTERNAL.to_string()
 }
@@ -1772,6 +1777,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::UpstreamsRemove(a) => super::web_upkeep::upstreams_remove(ctx, actor, a),
         Op::UpstreamsOrder(a) => super::web_upkeep::upstreams_order(ctx, actor, a),
         Op::UpstreamsRedirect(a) => super::web_upkeep::upstreams_redirect(ctx, actor, a),
+        Op::UpstreamsCredential(a) => super::web_upkeep::upstreams_credential(ctx, mask, actor, a),
         Op::PermissionsList(_) => super::web_upkeep::permissions_list(ctx),
         Op::PermissionsSet(a) => super::web_upkeep::permissions_set(ctx, actor, a),
         Op::ReposRemove(a) => super::web_upkeep::repos_remove(ctx, actor, a),
@@ -1875,6 +1881,11 @@ pub(super) fn apply_settings(
     cfg.check().map_err(|e| crate::sanitize::terminal_safe(&e.0))?;
     audit_first(ctx, "settings_changed", Some(actor), event)?;
     cfg.save(&ctx.home).map_err(internal)?;
+    apply_saved(ctx, cfg, service)
+}
+
+/// 已存檔的設定或秘密套用到服務
+pub(super) fn apply_saved(ctx: &Context, cfg: Config, service: Service) -> OpResult {
     assets::write_build_dir(&ctx.home.build_dir(), &cfg, super::learn::portia_until(&ctx.home)).map_err(internal)?;
     let fresh = fresh(ctx, cfg);
     let applied = match fresh.engine.get() {

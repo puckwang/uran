@@ -632,7 +632,7 @@ fn apply(ctx: &Context, service: Service) -> Result<()> {
 }
 
 /// 設定中需要憑證的私有 registry。
-fn upstream_with_auth<'a>(cfg: &'a crate::config::Config, name: &str) -> Option<&'a registry::Upstream> {
+pub(super) fn upstream_with_auth<'a>(cfg: &'a crate::config::Config, name: &str) -> Option<&'a registry::Upstream> {
     cfg.package
         .upstreams
         .private()

@@ -115,8 +115,8 @@ struct Change<'a> {
     name: &'a str,
     about: Option<&'a str>,
     value: Option<&'a str>,
-    /// 已有同名的就拒絕
-    create: bool,
+    /// `Some(true)`：已有同名的就拒絕；`Some(false)`：沒有的就拒絕；`None`：新增或換值
+    create: Option<bool>,
 }
 
 impl Change<'_> {
@@ -134,13 +134,13 @@ impl Change<'_> {
         }
         let list = &mut cfg.environments.entry(self.env.to_string()).or_default().secrets;
         let new = !list.contains_key(self.name);
-        if !new && self.create {
+        if !new && self.create == Some(true) {
             return Err(Error::new(format!(
                 "{} already exists in {}; replace its value instead",
                 self.name, self.env
             )));
         }
-        if new && self.value.is_none() {
+        if new && (self.value.is_none() || self.create == Some(false)) {
             return Err(Error::new(format!("no secret {} in {}", self.name, self.env)));
         }
         let about = list.entry(self.name.to_string()).or_default();
@@ -281,7 +281,7 @@ pub fn cli(ctx: &mut Context, cmd: EnvSecretCmd) -> Result<()> {
                 name: &name,
                 about: about.as_deref(),
                 value: Some(value),
-                create: false,
+                create: None,
             };
             change("placeholder").edit(&mut ctx.cfg.clone())?;
             let value = super::settings::read_value(&name)?;
@@ -335,7 +335,7 @@ pub(super) fn set(ctx: &Context, mask: &Masker, actor: &Username, a: &EnvSecretS
         name: &a.name,
         about: Some(&a.about),
         value: a.value.as_ref().map(|v| v.expose()),
-        create: a.create,
+        create: Some(a.create),
     };
     let (_g, _lock, mut cfg) = write_lock(ctx)?;
     let new = change.edit(&mut cfg).map_err(safe)?;
@@ -655,7 +655,7 @@ mod tests {
                 name,
                 about: None,
                 value: Some(VALUE),
-                create: true,
+                create: Some(true),
             }
             .edit(cfg)
         };

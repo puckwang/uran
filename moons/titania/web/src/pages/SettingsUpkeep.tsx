@@ -1,22 +1,24 @@
 // 設定的維護類分頁：私有 registry (docs/web/screens.md「設定」) 與 Agent 頁的負責的 Repository。
 
-import { useHost, useHostApi } from "../lib/hosts";
+import { KeysScope, useConfigurable, useHostApi } from "../lib/hosts";
 import { Fragment, useState } from "react";
 
 import { UPSTREAM_ECOSYSTEMS, type UpstreamAuth, type UpstreamEcosystem, type UpstreamView } from "../api/types";
 import { AddDialog, type AddAsk, type Errors } from "../components/AddDialog";
+import { ApplyTo, LackedBy } from "../components/ApplyTo";
 import { Icon } from "../components/Icon";
 import { Select } from "../components/Select";
 import { Btn, Cmd, CmdBar, CmdSep, Confirm, Dot, Empty, Field, GridCount, InfoTip, LoadBar, MessageBar, Txt, type Fact } from "../components/ui";
+import { sendTo, sentText, usePicked, useTargets, type Sent } from "../lib/applyTo";
 import { clean } from "../lib/text";
-import { AUTH_LABEL, authOptions, checkUpstreamForm, credentialHint, EMPTY_UPSTREAM, isPlainHttp, moveName, PUBLIC, publicShadowsPrivate, removeWidens, upstreamBody, upstreamsOf, type UpstreamForm } from "../lib/upkeep";
+import { AUTH_LABEL, authOptions, checkCredential, checkUpstreamForm, credentialHint, EMPTY_UPSTREAM, isPlainHttp, moveName, PUBLIC, publicShadowsPrivate, removeWidens, upstreamBody, upstreamsOf, type UpstreamForm } from "../lib/upkeep";
 import { useAction, useApi } from "../lib/useApi";
 import { useSecret } from "../lib/unsaved";
 
 // ---- 私有 registry ----
 
 const REGISTRY_HELP = "安裝套件時依序查詢，以第一個有該套件的為準。public 是公有 registry。\n新增的排在最前面，每分鐘最多 5 次。";
-const AUTH_HELP = "憑證儲存後不會顯示。要更換時，移除這個 registry 再重新新增。";
+const AUTH_HELP = "憑證儲存後不會顯示。";
 
 const HELP = {
   ecosystem: "只支援 npm 與 NuGet。",
@@ -71,15 +73,63 @@ function Credential({ u }: { u: UpstreamView }) {
   );
 }
 
+/** 把憑證寫進選的主機；剛新增的要等設定跟過去 */
+const sendCredential = (hosts: readonly string[], { name, url, auth, ecosystem }: UpstreamView, credential: string) =>
+  sendTo(
+    hosts,
+    (there) => there("/api/settings/upstreams/credential", { method: "POST", body: { name, url, credential } }),
+    async (there) => (await there<UpstreamView[]>("/api/settings/upstreams")).some((u) => u.name === name && u.url === url && u.auth === auth && u.ecosystem === ecosystem),
+  );
+
+/** 換一個 registry 的憑證 */
+function CredentialDialog({ u, onClose, onSaved }: { u: UpstreamView; onClose: () => void; onSaved: (sent: Sent) => void }) {
+  const api = useHostApi();
+  const [value, setValue] = useState("");
+  const [errors, setErrors] = useState<Errors>({});
+  const targets = useTargets({ kind: "registry", name: `registry-${u.name}` });
+  const to = usePicked(targets);
+  const hint = credentialHint(u.ecosystem, u.auth);
+  useSecret(value === "" ? 0 : 1, () => setValue(""), false);
+  return (
+    <AddDialog
+      open
+      title={`${clean(u.name)} 的憑證`}
+      submitLabel="儲存"
+      onClose={onClose}
+      errors={errors}
+      setErrors={setErrors}
+      validate={() => ({ credential: checkCredential(u.auth, value) })}
+      send={async () => {
+        await api("/api/settings/upstreams/credential", { method: "POST", body: { name: u.name, url: u.url, credential: value } });
+        onSaved(await sendCredential(to.hosts, u, value));
+      }}
+    >
+      <Field label="新的憑證" error={errors.credential} help={`${hint.help}\n${AUTH_HELP}`} htmlFor="up-new-credential">
+        <input id="up-new-credential" name="credential" type="password" className="mono" value={value} placeholder={hint.placeholder} onChange={(e) => setValue(e.target.value)} autoComplete="new-password" spellCheck={false} autoCapitalize="none" />
+      </Field>
+      <ApplyTo targets={targets} picked={to.hosts} toggle={to.toggle} />
+    </AddDialog>
+  );
+}
+
 export function Registries() {
   const api = useHostApi();
   const { data, error, initial, refreshing, reload } = useApi<UpstreamView[]>("/api/settings/upstreams");
   const act = useAction();
-  // 憑證是 Secret：其他主機的只能在那台填
-  const keysHere = useHost() === null;
+  /** 正在換憑證的 */
+  const [keying, setKeying] = useState<UpstreamView | null>(null);
+  const noKeys = useConfigurable() === "none";
   const [adding, setAdding] = useState(false);
   const [form, setForm] = useState<UpstreamForm>(EMPTY_UPSTREAM);
   const hint = credentialHint(form.ecosystem, form.auth);
+  const targets = useTargets({ kind: "registry", name: `registry-${form.name}` });
+  const to = usePicked(targets);
+  const saved = (text: string, sent: Sent) => {
+    const { notice, error } = sentText(text, sent);
+    act.setNotice(notice);
+    act.setError(error);
+    reload();
+  };
   const [errors, setErrors] = useState<Errors>({});
   const [ask, setAsk] = useState<Ask | null>(null);
   // session 到期時立即清掉憑證 (不留在隱藏的頁面)
@@ -91,6 +141,7 @@ export function Registries() {
     setAdding(false);
     // 憑證不留在記憶體
     setForm(EMPTY_UPSTREAM);
+    to.clear();
     setErrors({});
   };
 
@@ -231,6 +282,7 @@ export function Registries() {
                         </td>
                         <td className="up-cred">
                           <Credential u={u} />
+                          {u.secret && <LackedBy item={{ kind: "registry", name: u.secret }} to="#/settings/registries" />}
                         </td>
                         <td className="up-opts">
                           {u.ca && <span className="tag up-tag">私有 CA</span>}
@@ -246,6 +298,11 @@ export function Registries() {
                           <span className="up-acts">
                             {btn(`上移 ${name}`, "up", u.default || i === 0, () => move(eco, i, -1))}
                             {btn(`下移 ${name}`, "down", u.default || i === rows.length - 1, () => move(eco, i, 1))}
+                            {u.auth !== "none" && (
+                              <button type="button" className="btn sm" aria-label={`更換 ${name} 的憑證`} disabled={noKeys || act.busy} onClick={() => setKeying(u)}>
+                                換憑證
+                              </button>
+                            )}
                             <button type="button" className="btn sm" aria-label={`移除 ${name}`} disabled={u.default || act.busy} onClick={() => remove(u)}>
                               移除
                             </button>
@@ -262,6 +319,11 @@ export function Registries() {
       </div>
       <GridCount n={list.length} />
       <AskDialog ask={ask} onClose={() => setAsk(null)} />
+      {keying && (
+        <KeysScope>
+          <CredentialDialog u={keying} onClose={() => setKeying(null)} onSaved={(sent) => saved(`已更換 ${clean(keying.name)} 的憑證`, sent)} />
+        </KeysScope>
+      )}
       <AddDialog
         open={adding}
         title="新增私有 registry"
@@ -274,8 +336,9 @@ export function Registries() {
         confirmTitle="確認新增 registry"
         send={async () => {
           await api("/api/settings/upstreams", { method: "POST", body: upstreamBody(form) });
-          act.setNotice(`已新增 ${form.name}`);
-          reload();
+          // 網址以存好的為準 (core 會補上結尾的 /)
+          const added = to.hosts.length === 0 || form.auth === "none" ? undefined : (await api<UpstreamView[]>("/api/settings/upstreams")).find((u) => u.name === form.name);
+          saved(`已新增 ${form.name}`, added ? await sendCredential(to.hosts, added, form.credential) : { ok: [], failed: [] });
         }}
       >
         <Field label="生態系" error={errors.ecosystem} help={HELP.ecosystem}>
@@ -303,14 +366,15 @@ export function Registries() {
             autoComplete="off"
           />
         </Field>
-        <Field label="認證" error={errors.auth} help={keysHere ? HELP.auth : `${HELP.auth}\n要帶憑證的 registry，請到那台主機新增。`}>
-          <Select<UpstreamAuth> name="auth" label="認證" value={form.auth} options={(keysHere ? authOptions(form.ecosystem) : (["none"] as const)).map((a) => ({ value: a, label: AUTH_LABEL[a] }))} onChange={(a) => setForm((f) => ({ ...f, auth: a, credential: "" }))} />
+        <Field label="認證" error={errors.auth} help={HELP.auth}>
+          <Select<UpstreamAuth> name="auth" label="認證" value={form.auth} options={authOptions(form.ecosystem).map((a) => ({ value: a, label: AUTH_LABEL[a] }))} onChange={(a) => setForm((f) => ({ ...f, auth: a, credential: "" }))} />
         </Field>
         {form.auth !== "none" && (
           <Field label="憑證" error={errors.credential} help={`${hint.help}\n${AUTH_HELP}`} htmlFor="up-credential">
             <input id="up-credential" name="credential" type="password" className="mono" value={form.credential} placeholder={hint.placeholder} onChange={(e) => set("credential", e.target.value)} autoComplete="new-password" spellCheck={false} autoCapitalize="none" />
           </Field>
         )}
+        {form.auth !== "none" && <ApplyTo targets={targets} picked={to.hosts} toggle={to.toggle} />}
         <Field label="CA" error={errors.ca} help={HELP.ca} htmlFor="up-ca">
           <textarea id="up-ca" name="ca" className="mono" rows={4} value={form.ca} onChange={(e) => set("ca", e.target.value)} placeholder="-----BEGIN CERTIFICATE-----" spellCheck={false} autoCapitalize="none" autoComplete="off" />
         </Field>

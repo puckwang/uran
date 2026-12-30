@@ -53,7 +53,7 @@ function Leader({ name }: { name: string }) {
   );
 }
 
-const OWN = "可以在這裡改的只有每台不同的：記憶體、CPU、容器引擎、workspace、GitLab 與 GitHub 的連線、WebUI 的登入、新增對話時先選的 Agent。";
+const OWN = "可以在這裡改的只有每台不同的：記憶體、CPU、容器引擎、workspace、GitLab 與 GitHub 的連線、WebUI 的登入、新增對話時先選的 Agent，以及 Secret 與金鑰的值。";
 
 /** 展開成並排按鈕時，名稱最長的字數 */
 const NAME_MAX = 16;

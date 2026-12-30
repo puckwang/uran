@@ -1614,6 +1614,7 @@ async fn authed_api(
         Route::UpstreamsRemove => write_op!(Op::UpstreamsRemove(try_parse!(structure(body)))),
         Route::UpstreamsOrder => write_op!(Op::UpstreamsOrder(try_parse!(structure(body)))),
         Route::UpstreamsRedirect => write_op!(Op::UpstreamsRedirect(try_parse!(structure(body)))),
+        Route::UpstreamsCredential => write_op!(Op::UpstreamsCredential(try_parse!(structure(body)))),
         Route::Permissions => list!(
             uran_web_proto::permissions::PermissionView,
             Op::PermissionsList(Empty {})

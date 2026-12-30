@@ -1,5 +1,7 @@
 import { DbPairCard } from "../components/DbPair";
-import { KeysScope, KeysThere, OwnScope, ReadOnlyScope, useWhere, useCanConfigure, useHost, useReadOnly, useHostApi, useHref, useMerged, hostOf } from "../lib/hosts";
+import { ApplyTo } from "../components/ApplyTo";
+import { sendTo, sentText, usePicked, useTargets, type Sent } from "../lib/applyTo";
+import { apiOn, KeysScope, KeysThere, OwnScope, ReadOnlyScope, useWhere, useCanConfigure, useHost, useReadOnly, useHostApi, useHref, useMerged, hostOf } from "../lib/hosts";
 import { farName } from "../lib/hostScope";
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError } from "../api/client";
@@ -27,7 +29,7 @@ import { disableNotify, enableNotify, useNotifyPref, useNotifyText, type NotifyK
 import { formatDuration, secondsLeft } from "../lib/usage";
 import { FORWARD_MAX, forwardable, forwardPeriod, stopBody } from "../lib/forwards";
 import { matchText, useFilteredPage } from "../lib/paging";
-import { type SettingsSection } from "../lib/router";
+import { hashOn, type SettingsSection } from "../lib/router";
 import { GITHUB_APP_URL, GITLAB_FINE_GRAINED, gitlabTokenUrl } from "../lib/tokens";
 import { buildChanges, secretValue, changedRows, checkSecret, configClash, draftOf, draftText, FIRST_AGENT, FORMS, HELP, MAX_TEXT, NOBODY, pendingTip, permOptions, riskOf, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
 import { rebase, type ServerDraft } from "../lib/serverDraft";
@@ -1440,6 +1442,22 @@ function GitLabTokenLink({ base }: { base: string | null }) {
 /** 日期 (`YYYY-MM-DD`) */
 const dateOf = (s: string | null) => formatTime(s, false).slice(0, 10);
 
+/** 還沒設定這個 Secret 的主機，連到那台填 */
+function NotSet({ hosts }: { hosts: readonly string[] }) {
+  if (hosts.length === 0) return null;
+  return (
+    <span className="ap-unset">
+      {hosts.map((h, i) => (
+        <span key={h}>
+          {i > 0 && "、"}
+          <a href={hashOn(h, "#/settings/secrets")}>{h}</a>
+        </span>
+      ))}{" "}
+      未設定
+    </span>
+  );
+}
+
 /** Secret：只寫；已設定的顯示設定日期，不回填、不顯示輸入的值 */
 function Secrets({ onSaved }: { onSaved: () => void }) {
   const api = useHostApi();
@@ -1452,6 +1470,22 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
   const [draft, setDraft] = useState<Record<string, string>>(empty);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const save = useAction();
+  const targets = useTargets({ name: "" });
+  const to = usePicked(targets);
+  // 其他主機有沒有設定 (不一定需要，只列出)
+  const [there, setThere] = useState<Record<string, SecretView[]>>({});
+  const up = targets.filter((t) => !t.down).map((t) => t.host);
+  useEffect(() => {
+    let gone = false;
+    for (const h of up)
+      apiOn(h)<SecretView[]>("/api/settings/secrets").then(
+        (list) => !gone && setThere((s) => ({ ...s, [h]: list })),
+        () => {},
+      );
+    return () => {
+      gone = true;
+    };
+  }, [up.join(), data]);
   // 沒開的功能專用的不列；已設定的照列，才能更換
   const names = SECRET_NAMES.filter((n) => SECRET_FEATURE[n] === undefined || features.setUp(SECRET_FEATURE[n]) || data?.some((s) => s.name === n && s.set));
   const count = SECRET_NAMES.filter((n) => draft[n] !== "").length;
@@ -1469,19 +1503,34 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
     setErrors(local);
     if (Object.keys(local).length > 0) return;
     await save.run(async () => {
+      const sent: Sent = { ok: [], failed: [] };
       try {
         for (const n of SECRET_NAMES) {
           const value = secretValue(n, draft[n]!);
           if (value === "") continue;
-          await api("/api/settings/secrets", { method: "POST", body: { name: n, value } });
+          const body = { name: n, value };
+          await api("/api/settings/secrets", { method: "POST", body });
+          const s = await sendTo(to.hosts, (at) => at("/api/settings/secrets", { method: "POST", body }));
+          sent.failed.push(...s.failed.map((f) => ({ host: `${f.host} 的 ${n}`, why: f.why })));
+          sent.ok = [...new Set([...sent.ok, ...s.ok])];
           // 寫入成功的立即清掉 (記憶體中也不留)
           setDraft((d) => ({ ...d, [n]: "" }));
         }
+      } catch (e) {
+        // 前面的已經存好，沒寫進的主機也要說
+        if (sent.failed.length === 0) throw e;
+        const why = e instanceof ApiError ? e.message : "請求失敗";
+        save.setError(`${errorText(why) ?? why}。${sentText("前面的已儲存", sent).error}`);
+        return;
       } finally {
         reload();
         onSaved();
       }
-    }, "已儲存；套用後才會生效");
+      to.clear();
+      const { notice, error } = sentText("已儲存；套用後才會生效", sent);
+      save.setNotice(notice);
+      save.setError(error);
+    });
   };
 
   return (
@@ -1514,6 +1563,7 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
                 />
                 <span className="frow-t dim sec-at">
                   {st?.set ? `設定於 ${dateOf(st.updated)}` : "未設定"}
+                  <NotSet hosts={up.filter((h) => there[h]?.some((s) => s.name === n && !s.set))} />
                   {n === "gitlab-bot-token" && config.data && <GitLabTokenLink base={typeof gitlabUrl === "string" ? gitlabUrl : null} />}
                 </span>
                 {st?.set && <TerminalOnly label="怎麼刪除" guide={secretUnset(n)} />}
@@ -1527,6 +1577,11 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
               </span>
               <TerminalOnly label="怎麼刪除" guide={secretUnset("github")} />
             </FormRow>
+          )}
+          {data && targets.length > 0 && (
+            <div className="ap-form">
+              <ApplyTo targets={targets} picked={to.hosts} toggle={to.toggle} disabled={save.busy} />
+            </div>
           )}
         </section>
       </div>

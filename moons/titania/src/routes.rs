@@ -203,6 +203,7 @@ pub enum Route {
     UpstreamsOrder,
     /// redirect 到公有 registry 時的處理
     UpstreamsRedirect,
+    UpstreamsCredential,
     Permissions,
     PermissionsSet,
     /// 刪除 Agent 登記的 repo
@@ -282,15 +283,15 @@ impl Route {
             | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend | ChatsBrowserHold
             | ChatsBrowserInput | ChatsJobStop | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsModel
             | ChatsUnqueue | ChatsSendNow | ChatsUpload | ChatsPermit | UpstreamsAdd | UpstreamsRemove
-            | UpstreamsOrder | UpstreamsRedirect | PermissionsSet | ReposRemove | MirrorsDelete | MigrationsApply
-            | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct | SshScan | FlowsSave
-            | FlowsRemove | FlowsRestore | FlowsStart | FlowsAct | LobbySend | LobbyAct | SshAdd | SshEdit
-            | SshRemove | SshPause | EnvSecretsSet | EnvSecretsUnset | EnvSecretFileSet | EnvSecretFileUnset
-            | EnvSecretsPause | EnvSecretFilesPause | EnvSecretFileInspect | McpAdd | McpRemove | SystemRestart
-            | EnvComponentsSave | EnvComponentVersions | PackagesInfo | EnvComponentsCheck | RestoredDecide
-            | ConfirmationsAct | ConfirmationsChange | ReviewsDecide | ReviewsSubmit | ChatsResumeNow
-            | ChatsResumeCancel | SystemUpdateClaude | HostServerStop | ChatsFileOpen | ChatsUnsend
-            | MemoriesDecide | DbPairAct => Method::POST,
+            | UpstreamsOrder | UpstreamsRedirect | UpstreamsCredential | PermissionsSet | ReposRemove
+            | MirrorsDelete | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave
+            | SchedulesAct | SshScan | FlowsSave | FlowsRemove | FlowsRestore | FlowsStart | FlowsAct | LobbySend
+            | LobbyAct | SshAdd | SshEdit | SshRemove | SshPause | EnvSecretsSet | EnvSecretsUnset
+            | EnvSecretFileSet | EnvSecretFileUnset | EnvSecretsPause | EnvSecretFilesPause | EnvSecretFileInspect
+            | McpAdd | McpRemove | SystemRestart | EnvComponentsSave | EnvComponentVersions | PackagesInfo
+            | EnvComponentsCheck | RestoredDecide | ConfirmationsAct | ConfirmationsChange | ReviewsDecide
+            | ReviewsSubmit | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude | HostServerStop
+            | ChatsFileOpen | ChatsUnsend | MemoriesDecide | DbPairAct => Method::POST,
             _ => Method::GET,
         }
     }
@@ -335,6 +336,7 @@ impl Route {
             Route::ReviewsDecide | Route::ReviewsSubmit => DOCUMENT_BODY,
             // 私有 registry：CA 64 KiB (換行跳脫後最多約兩倍) 與憑證
             Route::UpstreamsAdd => DOCUMENT_BODY,
+            Route::UpstreamsCredential => SECRET_BODY,
             // 回覆的核准：使用者編輯後的內容 (64 KiB，跳脫後最多約兩倍)；拒絕不帶 body
             Route::Decide(_, true) => DOCUMENT_BODY,
             // GitLab 的留言與描述 64 KiB (跳脫後最多約兩倍)
@@ -508,7 +510,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 177] = [
+pub const FIXED: [(&str, Route); 178] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -674,6 +676,7 @@ pub const FIXED: [(&str, Route); 177] = [
     ("/api/settings/upstreams/remove", Route::UpstreamsRemove),
     ("/api/settings/upstreams/order", Route::UpstreamsOrder),
     ("/api/settings/upstreams/redirect", Route::UpstreamsRedirect),
+    ("/api/settings/upstreams/credential", Route::UpstreamsCredential),
     ("/api/settings/permissions", Route::Permissions),
     ("/api/repos/remove", Route::ReposRemove),
     ("/api/mirrors/delete", Route::MirrorsDelete),

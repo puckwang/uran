@@ -795,7 +795,8 @@ impl Access {
         match req.op.from_host() {
             FromHost::Allowed => refused(ctx, key, &req.op)?,
             // 跟著的設定由 [`web::execute`] 擋下；其他的 (重啟、清除 mirror 等) 可以
-            FromHost::Settings if follows(ctx, key) => {}
+            // 秘密與金鑰只能寫入：沒有讀出值的 op
+            FromHost::Settings | FromHost::Keys if follows(ctx, key) => {}
             FromHost::Settings => {
                 return Err(format!(
                     "{} changes the settings of this computer; {THERE}",
@@ -822,8 +823,12 @@ impl Access {
     }
 }
 
-/// op 與參數的 SHA-256 (解析後的，與欄位順序、空白無關)
+/// op 與參數的 SHA-256 (解析後的，與欄位順序、空白無關)。會存進 `tasks.db` (不加密，也會備份到另一台)：
+/// 秘密與金鑰的只算 op，否則短的值可以由雜湊猜出來
 fn line_hash(req: &Request) -> String {
+    if req.op.from_host() == FromHost::Keys {
+        return crate::assets::sha256_hex(req.op.name().as_bytes());
+    }
     crate::assets::sha256_hex(format!("{}\0{}", req.op.name(), req.op.args_json()).as_bytes())
 }
 
@@ -1069,7 +1074,7 @@ mod tests {
 
     /// 設定跟著這把 key 時，它可以改依機器而定的設定；秘密與金鑰、WebUI 自己的事件不行，別把 key 也不行。收回後立刻失效
     #[test]
-    fn the_followed_computer_changes_machine_settings_but_not_keys() {
+    fn the_followed_computer_changes_machine_settings() {
         let mut f = fixture();
         let allow_domain = |d: &str| json!({"domain": d, "include_subdomains": false});
         let set = |f: &mut Fixture, enabled: bool, keys: &[&str]| {
@@ -1094,14 +1099,6 @@ mod tests {
         f.call("config.set", one("agent.prevent_sleep", json!(false)), Some(&rid(2)))
             .unwrap();
         assert!(!Config::load(&f.ctx.home).unwrap().agent.prevent_sleep);
-        for (op, args) in [
-            ("secrets.set", json!({"name": "gitlab-bot-token", "value": "x"})),
-            ("ssh.remove", json!({"name": "x"})),
-            ("env_secrets.unset", json!({"environment": "default", "name": "X"})),
-        ] {
-            let e = f.call(op, args, Some(&rid(3))).unwrap_err();
-            assert!(e.contains("secrets or keys"), "{op}: {e}");
-        }
         assert!(
             f.call("session.login", json!({}), Some(&rid(4)))
                 .unwrap_err()
@@ -1122,6 +1119,153 @@ mod tests {
         // 不跟著的 key 不能送設定
         let e = f.raw(&json!({"id": 1, "op": "follow", "args": {"hash": "x"}}).to_string());
         assert!(e.unwrap_err().contains("do not follow"));
+    }
+
+    /// 秘密與金鑰：只有這台跟著的電腦能寫入，而且只能換值；讀不回來，也不留在請求的紀錄與稽核
+    #[test]
+    fn only_the_followed_computer_writes_secrets_and_never_reads_them() {
+        const VALUE: &str = "glpat-3kQ9xV7mT2wR5nB8";
+        let f = fixture();
+        let set = |enabled: bool, follows: Option<&str>, home: &Home| {
+            let mut c = Config::load(home).unwrap();
+            c.host_access.enabled = enabled;
+            c.host_access.follows = follows.map(String::from);
+            let mut env = crate::agents::EnvironmentConfig {
+                slot: 1,
+                ..Default::default()
+            };
+            env.secrets.insert("API_TOKEN".into(), Default::default());
+            c.environments.insert("web".into(), env);
+            c.save(home).unwrap();
+        };
+        let secret = |v: &str| json!({"name": "gitlab-bot-token", "value": v});
+        let env = |name: &str, create: bool| json!({"environment": "web", "name": name, "about": "", "value": VALUE, "create": create});
+        let writes = [
+            ("secrets.set", secret(VALUE)),
+            ("env_secrets.set", env("API_TOKEN", false)),
+            (
+                "env_secret_files.set",
+                json!({"environment": "web", "name": "a", "about": "", "data": "eA==", "mask": [], "plain": [], "create": false}),
+            ),
+            ("ssh.remove", json!({"name": "x"})),
+            (
+                "upstreams.credential",
+                json!({"name": "corp", "url": "https://npm.example.com/", "credential": VALUE}),
+            ),
+        ];
+        // 沒跟著誰、跟著別把 key (worker 對 manager 也是這樣)、允許連線已關閉
+        let other = KEY.replace("AAA", "BBB");
+        for (enabled, follows) in [(true, None), (true, Some(other.as_str())), (false, Some(KEY))] {
+            set(enabled, follows, &f.ctx.home);
+            for (i, (op, args)) in writes.iter().enumerate() {
+                let e = f.call(op, args.clone(), Some(&rid(20 + i as u8))).unwrap_err();
+                assert!(e.contains("secrets or keys"), "{op}: {e}");
+            }
+            let e = f.call(
+                "env_secret_files.inspect",
+                json!({"environment": "web", "name": "a", "data": null}),
+                None,
+            );
+            assert!(e.unwrap_err().contains("secrets or keys"));
+        }
+        assert!(!crate::secrets::is_set(&f.ctx.home, "gitlab-bot-token").unwrap());
+
+        set(true, Some(KEY), &f.ctx.home);
+        let mut replies = vec![
+            f.call("secrets.set", secret(VALUE), Some(&rid(1))).unwrap(),
+            f.call("env_secrets.set", env("API_TOKEN", false), Some(&rid(2)))
+                .unwrap(),
+        ];
+        let get = |f: &Fixture, n: &str| crate::secrets::get(&f.ctx.home, n).unwrap();
+        assert_eq!(get(&f, "gitlab-bot-token").as_deref(), Some(VALUE));
+        assert_eq!(
+            get(&f, &crate::secrets::env_file("web", "API_TOKEN")).as_deref(),
+            Some(VALUE)
+        );
+        // 有哪些名稱是設定：在被跟著的電腦改，這裡不收
+        for (i, (op, args)) in [
+            ("env_secrets.set", env("OTHER", true)),
+            // 不說是新增也一樣
+            ("env_secrets.set", env("OTHER", false)),
+            ("env_secrets.unset", json!({"environment": "web", "name": "API_TOKEN"})),
+            (
+                "env_secrets.pause",
+                json!({"environment": "web", "names": ["API_TOKEN"], "paused": true}),
+            ),
+            (
+                "upstreams.add",
+                json!({"ecosystem": "npm", "name": "corp", "url": "https://npm.example.com/", "auth": "bearer", "credential": VALUE}),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let e = f.call(op, args, Some(&rid(30 + i as u8))).unwrap_err();
+            assert!(e.contains("follow") || e.contains("no secret OTHER"), "{op}: {e}");
+        }
+        // 讀得到有沒有設定，讀不到值
+        for (op, args) in [
+            ("secrets.status", json!({})),
+            ("environments.list", json!({})),
+            ("config.get", json!({})),
+        ] {
+            replies.push(f.call(op, args, None).unwrap());
+        }
+        assert!(replies.iter().all(|r| !r.to_string().contains(VALUE)), "{replies:?}");
+        // 同一個請求只做一次；雜湊與值無關 (短的值可以由雜湊猜出來)，稽核也沒有值
+        let parse = |v: &str| {
+            let line =
+                json!({"id": 1, "op": "secrets.set", "actor": f.ctx.cfg.web.user, "args": secret(v)}).to_string();
+            line_hash(&Request::parse(line.as_bytes()).unwrap())
+        };
+        assert_eq!(parse("1234"), parse("5678"));
+        fn collect(dir: &std::path::Path, out: &mut Vec<u8>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                if e.path().is_dir() {
+                    collect(&e.path(), out);
+                } else {
+                    out.extend(std::fs::read(e.path()).unwrap_or_default());
+                }
+            }
+        }
+        let mut kept = Vec::new();
+        collect(&f.ctx.home.path("state"), &mut kept);
+        let kept = String::from_utf8_lossy(&kept);
+        assert!(
+            kept.contains("secrets.set") || kept.contains("gitlab-bot-token"),
+            "nothing was recorded"
+        );
+        assert!(!kept.contains(VALUE));
+    }
+
+    /// 開啟加密時，別台寫入的也加密存放；鎖定時說明要解鎖，不以明文寫入
+    #[test]
+    fn secrets_written_by_the_followed_computer_are_sealed_or_refused() {
+        const VALUE: &str = "glpat-3kQ9xV7mT2wR5nB8";
+        let f = fixture();
+        let mut c = Config::load(&f.ctx.home).unwrap();
+        c.host_access.enabled = true;
+        c.host_access.follows = Some(KEY.into());
+        c.save(&f.ctx.home).unwrap();
+        assert!(!vault::encrypting(&f.ctx.home));
+        vault::enable(&f.ctx.home, &vault::Code::generate().unwrap(), None).unwrap();
+        assert!(vault::encrypting(&f.ctx.home));
+        let secret = |v: &str| json!({"name": "gitlab-bot-token", "value": v});
+        f.call("secrets.set", secret(VALUE), Some(&rid(1))).unwrap();
+        let file = f.ctx.home.path(crate::home::SECRETS).join("gitlab-bot-token");
+        let sealed = std::fs::read(&file).unwrap();
+        assert!(!sealed.windows(VALUE.len()).any(|w| w == VALUE.as_bytes()));
+        assert_eq!(
+            crate::secrets::get(&f.ctx.home, "gitlab-bot-token").unwrap().as_deref(),
+            Some(VALUE)
+        );
+
+        vault::forget_until_unlocked(&f.ctx.home);
+        let e = f
+            .call("secrets.set", secret("glpat-other-value-0000"), Some(&rid(2)))
+            .unwrap_err();
+        assert!(e.contains(vault::LOCKED) && !e.contains("glpat"), "{e}");
+        assert_eq!(std::fs::read(&file).unwrap(), sealed);
     }
 
     /// `--follow` 只給那把 key；不帶時收回 (只改名稱時除外)，換 key 後舊的也不留

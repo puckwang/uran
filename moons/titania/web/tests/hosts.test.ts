@@ -112,7 +112,8 @@ describe("主機的錯誤", () => {
     const key = "that computer has this key in ~/.ssh/authorized_keys without command=; delete that line there, then run the `uran host allow` command there and the lines it prints";
     expect(errorText(key)).toContain("再執行 uran host allow");
     expect(errorText(`old-mac: cannot connect: ${key}`)).toBe(`連不上 old-mac：${errorText(key)}`);
-    expect(errorText("this changes the secrets or keys of a; do it on a")).toBe("a 的 Secret 與金鑰只能在那台改");
+    expect(errorText("the secrets and keys of a cannot be changed from here unless its settings follow this computer; which ones exist is changed here")).toContain("a 的 Secret 與金鑰不能從這裡改");
+    expect(errorText("the secrets of this uran are locked after a restart: enter the recovery code (uran encrypt unlock)")).toContain("鎖著，沒有寫入");
     expect(errorText("the settings of a cannot be changed from here; if they follow this computer, change them here instead")).toContain("a 的設定不能從這裡改");
     expect(errorText("the settings here follow mac; change them there")).toBe("這台的設定跟著 mac，請到那台改");
     expect(errorText("the settings here follow another computer; change them there")).toBe("這台的設定跟著另一台電腦，請到那台改");

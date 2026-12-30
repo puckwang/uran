@@ -688,6 +688,7 @@ pub enum Op {
     UpstreamsRemove(crate::registry::UpstreamRemove),
     UpstreamsOrder(crate::registry::UpstreamOrder),
     UpstreamsRedirect(crate::registry::UpstreamRedirect),
+    UpstreamsCredential(crate::registry::UpstreamCredential),
     PermissionsList(Empty),
     PermissionsSet(crate::permissions::PermissionsSet),
     /// 刪除 Agent 登記的 repo (不刪檔案)
@@ -894,6 +895,7 @@ impl Op {
             Op::UpstreamsRemove(_) => "upstreams.remove",
             Op::UpstreamsOrder(_) => "upstreams.order",
             Op::UpstreamsRedirect(_) => "upstreams.redirect",
+            Op::UpstreamsCredential(_) => "upstreams.credential",
             Op::PermissionsList(_) => "permissions.list",
             Op::PermissionsSet(_) => "permissions.set",
             Op::ReposRemove(_) => "repos.remove",
@@ -1081,7 +1083,8 @@ impl Op {
             | Op::SshEdit(_)
             | Op::SshRemove(_)
             | Op::SshPause(_)
-            | Op::SshScan(_) => FromHost::Keys,
+            | Op::SshScan(_)
+            | Op::UpstreamsCredential(_) => FromHost::Keys,
             Op::UpstreamsAdd(u) if u.credential.is_some() => FromHost::Keys,
             Op::AgentsDelete(_)
             | Op::AgentsFile(_)
@@ -1269,6 +1272,7 @@ impl Op {
                 | Op::UpstreamsRemove(_)
                 | Op::UpstreamsOrder(_)
                 | Op::UpstreamsRedirect(_)
+                | Op::UpstreamsCredential(_)
                 | Op::PermissionsSet(_)
                 | Op::ReposRemove(_)
                 | Op::MirrorsDelete(_)
@@ -1494,6 +1498,7 @@ impl Op {
             Op::UpstreamsRemove(a) => serde_json::to_value(a),
             Op::UpstreamsOrder(a) => serde_json::to_value(a),
             Op::UpstreamsRedirect(a) => serde_json::to_value(a),
+            Op::UpstreamsCredential(a) => serde_json::to_value(a),
             Op::PermissionsSet(a) => serde_json::to_value(a),
             Op::ReposRemove(a) => serde_json::to_value(a),
             Op::MirrorsDelete(a) => serde_json::to_value(a),
@@ -1755,6 +1760,7 @@ impl Request {
             "upstreams.remove" => Op::UpstreamsRemove(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.order" => Op::UpstreamsOrder(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.redirect" => Op::UpstreamsRedirect(args(raw.args).map_err(|e| (Some(id), e))?),
+            "upstreams.credential" => Op::UpstreamsCredential(args(raw.args).map_err(|e| (Some(id), e))?),
             "permissions.list" => Op::PermissionsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "permissions.set" => Op::PermissionsSet(args(raw.args).map_err(|e| (Some(id), e))?),
             "repos.remove" => Op::ReposRemove(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1815,7 +1821,7 @@ pub enum FromHost {
     Allowed,
     /// 改設定、白名單、Agent 或 Environment 的內容：那台的設定跟著這一台時才行，而且只有各台自己的 ([`Op::followed`])
     Settings,
-    /// 秘密與金鑰：只能在那台主機上做
+    /// 秘密與金鑰：那台的設定跟著這一台時才行；只能寫入，沒有讀出值的 op
     Keys,
     /// WebUI 自己的事件 (登入、查看)：每台只記自己的；在這台電腦開啟檔案
     WebOnly,
@@ -1952,6 +1958,9 @@ pub struct FollowView {
     /// 這裡已刪除，但那一台還不能刪的 (原因)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting: Vec<String>,
+    /// 那一台以加密存放 Secret 與金鑰 (`uran encrypt on`)；還不知道時沒有
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encrypted: Option<bool>,
     /// 設定用到、但那一台還沒有值的 Secret 與金鑰
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing: Vec<FollowMissing>,
@@ -1967,7 +1976,7 @@ pub struct FollowView {
 #[serde(deny_unknown_fields)]
 pub struct FollowMissing {
     pub kind: MissingKind,
-    /// Environment 的 Secret 所屬的
+    /// Environment 的 Secret、檔案與 SSH key 所屬的
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<String>,
     pub name: String,
@@ -2828,6 +2837,10 @@ mod tests {
         for (op, args) in [
             ("ssh.remove", r#"{"name":"dev"}"#),
             ("ssh.pause", r#"{"names":["dev"],"paused":false}"#),
+            (
+                "upstreams.credential",
+                r#"{"name":"corp","url":"https://npm.example.com/","credential":"x"}"#,
+            ),
             (
                 "env_secrets.pause",
                 r#"{"environment":"dev","names":["T"],"paused":false}"#,

@@ -343,10 +343,80 @@ test("設定跟著這台電腦的主機：只能改每台不同的", async ({ pa
   await page.getByRole("button", { name: /^儲存/ }).click();
   await expect.poll(async () => ((await (await request.get("/__e2e/host-calls")).json()) as { path: string }[]).map((c) => c.path)).toEqual(["/api/settings/config"]);
   await page.goto("/#/h/build-box/settings/secrets");
+  await expect(page.getByText("只能在 build-box 改")).toHaveCount(0);
+  await expect(page.locator("input[type=password]").first()).toBeEnabled();
+  await page.goto("/#/h/build-box/environments/default?section=ssh");
+  await expect(page.getByRole("button", { name: "加入主機" })).toBeEnabled();
+  // 有哪些 Secret 由 manager 決定
+  await page.goto("/#/h/build-box/environments/default?section=secrets");
+  await expect(page.getByRole("button", { name: "新增 Secret" })).toBeDisabled();
+});
+
+test("沒有跟著的主機：Secret 與金鑰只能看，manager 也不列出它", async ({ page, request }) => {
+  await request.get("/__e2e/hosts?set=build-box");
+  await login(page);
+  await page.goto("/#/h/build-box/settings/secrets");
   await expect(page.getByText("只能在 build-box 改")).toBeVisible();
   await expect(page.locator("input[type=password]").first()).toBeDisabled();
   await page.goto("/#/h/build-box/environments/default?section=ssh");
   await expect(page.getByRole("button", { name: "加入主機" })).toBeDisabled();
+  await page.goto("/#/environments/default?section=secrets");
+  await page.getByRole("button", { name: "新增 Secret" }).click();
+  await expect(page.getByRole("dialog").getByRole("group", { name: "也寫進" })).toHaveCount(0);
+});
+
+type Call = { host: string; path: string; body: Record<string, unknown> };
+
+test("在 manager 填一次，寫進選的主機；沒選的不送，失敗的說明是哪一台", async ({ page, request }) => {
+  const locked = "the secrets of this uran are locked after a restart: enter the recovery code (uran encrypt unlock)";
+  await request.get(`/__e2e/hosts?set=build-box,nas,vm,old-mac:failed&follow=${encodeURIComponent(JSON.stringify({ done: true, restart: false, encrypted: true }))}&link=${encodeURIComponent(JSON.stringify({ nas: { fail: locked } }))}`);
+  await login(page);
+  await page.goto("/#/environments/default?section=secrets");
+  await page.getByRole("button", { name: "新增 Secret" }).click();
+  const dialog = page.getByRole("dialog");
+  const to = dialog.getByRole("group", { name: "也寫進" });
+  await expect(to.getByRole("checkbox", { checked: true })).toHaveCount(0);
+  await expect(to.getByRole("checkbox", { name: "old-mac" })).toBeDisabled();
+  await dialog.locator("[name=secret_name]").fill("SENTRY_TOKEN");
+  await dialog.locator("[name=secret_value]").fill("sntrys-7Kq2mX9vB4tR8nW3");
+  await to.getByRole("checkbox", { name: "build-box" }).check();
+  await to.getByRole("checkbox", { name: "nas" }).check();
+  await dialog.locator("button[type=submit]").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("alert")).toContainText("也寫進 build-box。沒有寫進 nas：這台的 Secret 鎖著");
+  await expect(page.locator("body")).not.toContainText("sntrys-7Kq2mX9vB4tR8nW3");
+  const calls = ((await (await request.get("/__e2e/host-calls")).json()) as Call[]).sort((a, b) => (a.host < b.host ? -1 : 1));
+  expect(calls.map((c) => c.host)).toEqual(["build-box", "nas"]);
+  expect(calls[0]!.body).toMatchObject({ name: "SENTRY_TOKEN", value: "sntrys-7Kq2mX9vB4tR8nW3", create: false });
+  // 選了主機卻沒填值：不送
+  await page.getByRole("button", { name: "修改 SENTRY_TOKEN" }).click();
+  await to.getByRole("checkbox", { name: "vm" }).check();
+  await dialog.locator("button[type=submit]").click();
+  await expect(dialog).toContainText("要寫進其他主機，請填入值");
+});
+
+test("registry 的憑證可以更換，並寫進選的主機", async ({ page, request }) => {
+  await request.get(following({ missing: [{ kind: "registry", name: "registry-corp" }], encrypted: false }));
+  await login(page);
+  await page.goto("/#/settings/registries");
+  await page.getByRole("button", { name: "新增", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.locator("[name=name]").fill("corp");
+  await dialog.locator("[name=url]").fill("https://npm.corp.example/");
+  await dialog.getByRole("combobox", { name: "認證" }).click();
+  await page.getByRole("option", { name: "Bearer" }).click();
+  await dialog.locator("[name=credential]").fill("npm_3kQ9xV7mT2wR5nB8");
+  await dialog.locator("button[type=submit]").click();
+  await page.getByRole("button", { name: "確認新增" }).click();
+  await expect(page.locator(".ap-lack")).toContainText("還沒有值：build-box");
+  await page.getByRole("button", { name: "更換 npm 的 corp 的憑證" }).click();
+  await expect(dialog).toContainText("還沒有值");
+  await expect(dialog).toContainText("沒有加密存放");
+  await dialog.locator("[name=credential]").fill("npm_9sT4kW7bQ2xM6vR1");
+  await dialog.getByRole("checkbox", { name: "build-box" }).check();
+  await dialog.locator("button[type=submit]").click();
+  await expect(page.getByText("已更換 corp 的憑證，也寫進 build-box")).toBeVisible();
+  expect(await (await request.get("/__e2e/host-calls")).json()).toEqual([{ host: "build-box", path: "/api/settings/upstreams/credential", body: { name: "corp", url: "https://npm.corp.example/", credential: "npm_9sT4kW7bQ2xM6vR1" } }]);
 });
 
 test("系統頁列出跟著的進度、還缺的 Secret 與另外允許的", async ({ page, request }) => {
@@ -355,6 +425,7 @@ test("系統頁列出跟著的進度、還缺的 Secret 與另外允許的", asy
       missing: [{ kind: "env_secret", environment: "web", name: "API_TOKEN" }],
       extras: [{ kind: "domain", value: "example.org" }],
       kept: ["old-agent"],
+      encrypted: false,
     }),
   );
   await login(page);
@@ -363,7 +434,8 @@ test("系統頁列出跟著的進度、還缺的 Secret 與另外允許的", asy
   const panel = page.locator(".blade");
   await expect(panel).toContainText("設定跟著 manager");
   await expect(panel).toContainText("還缺 1 個 Secret 或金鑰");
-  await expect(panel).toContainText("uran env secret set web API_TOKEN");
+  await expect(panel.getByRole("link", { name: "填入 build-box 的 API_TOKEN" })).toHaveAttribute("href", "#/h/build-box/environments/web?section=secrets");
+  await expect(panel).toContainText("Secret 沒有加密存放");
   await expect(panel).toContainText("只在 build-box：old-agent");
   await panel.getByRole("button", { name: "移除 example.org" }).click();
   await expect.poll(async () => (await (await request.get("/__e2e/host-calls")).json()) as unknown[]).toEqual([{ host: "build-box", path: "/api/follow/drop", body: { kind: "domain", value: "example.org" } }]);

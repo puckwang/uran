@@ -461,8 +461,16 @@ fn settings_follow_only_while_allowed() {
         json!({"changes": [{"key": "agent.image_max_age_days", "value": 9}]}),
     );
     assert!(link.call(&direct).unwrap_err().contains("follow"));
-    let key = op("secrets.set", json!({"name": "gitlab-bot-token", "value": "x"}));
-    assert!(link.call(&key).unwrap_err().contains("secrets or keys"));
+    // 秘密寫進那一台；這一台不留
+    let token = "glpat-3kQ9xV7mT2wR5nB8";
+    let key = op("secrets.set", json!({"name": "gitlab-bot-token", "value": token}));
+    let reply = link.call(&key).unwrap();
+    assert!(!reply.to_string().contains(token));
+    assert_eq!(
+        uran::secrets::get(&w.remote, "gitlab-bot-token").unwrap().as_deref(),
+        Some(token)
+    );
+    assert!(!uran::secrets::is_set(&w.local, "gitlab-bot-token").unwrap());
 
     w.proxy.refuse.store(true, Ordering::SeqCst);
     w.proxy.cut();
@@ -476,6 +484,8 @@ fn settings_follow_only_while_allowed() {
     cfg.host_access.follows = None;
     cfg.save(&w.remote).unwrap();
     wait_for("the withdrawal", || link.follows() == Some(false));
+    let key = op("secrets.set", json!({"name": "gitlab-bot-token", "value": "other"}));
+    assert!(link.call(&key).unwrap_err().contains("secrets or keys"));
     set_here(43);
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(days(), 42);

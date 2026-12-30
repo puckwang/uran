@@ -128,6 +128,17 @@ pub struct UpstreamRedirect {
     pub public_redirect: PublicRedirect,
 }
 
+/// `upstreams.credential`：換一個私有上游的憑證 (名稱在各生態系間不重複)；不回傳
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpstreamCredential {
+    pub name: UpstreamName,
+    /// 填憑證時看到的網址：與那一台目前的不同時拒絕，不把憑證交給另一個網址
+    #[serde(deserialize_with = "url")]
+    pub url: String,
+    pub credential: SecretValue,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpstreamRemove {

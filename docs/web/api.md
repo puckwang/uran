@@ -133,6 +133,7 @@
 | `POST /api/settings/upstreams/remove`、`…/order` | 移除 `{ecosystem, name}`、順序 `{ecosystem, names}` |
 | `GET`、`POST /api/settings/permissions` | 內建規則與要核准的動作：清單為 `{name, kind, mode, default}`；修改為 `{names, mode}`，`mode` 為 `deny`、`ask`、`notify`、`silent` 或 `null` (恢復預設)。放寬時稽核記 `loosening` |
 | `POST /api/settings/upstreams/redirect` | redirect 到公有 registry 時的處理：`{ecosystem, name, public_redirect: deny\|next}`，改成 `next` 為放寬 (稽核記 `loosening`) |
+| `POST /api/settings/upstreams/credential` | 換一個私有 registry 的憑證：`{name, url, credential}`，`url` 與目前設定的不同時拒絕，不回傳值 |
 | `POST /api/repos/remove` | 刪除登記：`{agent, path}` |
 | `GET /api/settings/migrations`、`POST …/migrations/apply` | 等待確認的設定遷移、套用 `{name}` |
 | `GET /api/auto` | 總覽的看板：執行中的任務回合、其他處理中的任務 (`active`：Thread 的任務、在對話或 session 中接手的)、等待中、執行紀錄、完成序列 |

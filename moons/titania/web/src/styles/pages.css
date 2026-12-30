@@ -8871,6 +8871,28 @@ a.mode-chip:hover {
   overflow-y: auto;
 }
 
+/* 「也寫進」的一台：名稱、還沒有值、沒有加密 */
+.ap-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 12px;
+}
+
+.ap-form {
+  padding: 12px 16px 0;
+}
+
+.ap-unset {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.ap-lack {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
 .sf-list .check {
   overflow-wrap: anywhere;
 }

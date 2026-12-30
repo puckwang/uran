@@ -8,10 +8,12 @@
 ## [Unreleased]
 
 ### 升級注意
-- **放寬**：設定跟著的 manager 可以加密、清除這台的 Secret、機密檔案與金鑰 (讀不到內容)
+- **放寬**：設定跟著的 manager 可以寫入、加密、清除這台的 Secret、機密檔案與金鑰 (讀不到內容)
 
 ### Added
 - 加密存在硬碟的 Secret、機密檔案與私鑰：`uran encrypt on`，金鑰在 macOS 鑰匙圈，Linux 只在記憶體，另有復原碼。遠端的 Linux 主機由這台電腦解鎖 (`--host`)。交給容器的內容與對話不加密。見 [docs/encryption.md](docs/encryption.md)
+- 在 manager 填一次 Secret、機密檔案或 registry 憑證，就能寫進選的主機；也可以到那台的頁面加入 SSH key。值只能寫入，存在各台。見 [docs/hosts.md](docs/hosts.md#secret-與金鑰)
+- 私有 registry 可以直接換憑證，不用移除再新增
 - 撤銷主機：`uran host remove <名稱> --wipe` 清除那台的 Secret、金鑰與登入，並列出要到哪裡停用 token
 - 自動備份：對話、任務、記憶與設定每 15 分鐘一份，PostgreSQL 每天一份，以 `uran backup restore`、`uran db restore` 還原。還原後沒做完的事先暫停，在待辦選要不要繼續。見 [docs/backup.md](docs/backup.md)
     - 設定跟著這台的主機，備份另存一份在這台，那台重灌後可以還原回去

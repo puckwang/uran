@@ -1407,7 +1407,7 @@ async fn cookie_alone_is_useless_on_every_api() {
         }
     }
     // 例外只有 login 與 csp-report：其他 194 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 194, "{tested:?}");
+    assert_eq!(tested.len(), 195, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -5544,7 +5544,12 @@ async fn settings_upkeep_is_strict() {
         let r = match req["op"].as_str()? {
             "upstreams.list" => json!([row]),
             "migrations.list" => json!([{"id": 2026120101, "name": "gitlab_single_scope", "reason": "r"}]),
-            "upstreams.add" | "upstreams.remove" | "upstreams.order" | "upstreams.redirect" | "repos.remove"
+            "upstreams.add"
+            | "upstreams.remove"
+            | "upstreams.order"
+            | "upstreams.redirect"
+            | "upstreams.credential"
+            | "repos.remove"
             | "mirrors.delete" => json!({}),
             "migrations.apply" => json!({"restart": true}),
             _ => return default_answer()(req),
@@ -5661,6 +5666,19 @@ async fn settings_upkeep_is_strict() {
             "/api/settings/upstreams/redirect",
             r#"{"ecosystem":"npm","name":"corp","public_redirect":"next","loosening":false}"#.into(),
         ),
+        ("/api/settings/upstreams/credential", r#"{"name":"corp"}"#.into()),
+        (
+            "/api/settings/upstreams/credential",
+            format!(r#"{{"name":"../corp","url":"https://x/","credential":"{CRED}"}}"#),
+        ),
+        (
+            "/api/settings/upstreams/credential",
+            format!(r#"{{"name":"corp","url":"https://x/","credential":"{CRED}\nx"}}"#),
+        ),
+        (
+            "/api/settings/upstreams/credential",
+            format!(r#"{{"name":"corp","url":"https://x/","credential":"{CRED}","secret":"gitlab-bot-token"}}"#),
+        ),
         ("/api/mirrors/delete", r#"{"project_id":0}"#.into()),
         ("/api/mirrors/delete", r#"{"project_id":"7"}"#.into()),
         ("/api/mirrors/delete", r#"{"project_id":-7}"#.into()),
@@ -5721,6 +5739,15 @@ async fn settings_upkeep_is_strict() {
             "/api/settings/upstreams/redirect",
             r#"{"ecosystem":"npm","name":"corp","public_redirect":"next"}"#.into(),
             "upstreams.redirect",
+        ),
+        (
+            "/api/settings/upstreams/credential",
+            // 最長的憑證也放得下
+            format!(
+                r#"{{"name":"corp","url":"https://x/","credential":"{CRED}{}"}}"#,
+                "a".repeat(4095 - CRED.len())
+            ),
+            "upstreams.credential",
         ),
         (
             "/api/repos/remove",
@@ -6254,7 +6281,7 @@ async fn host_requests_name_the_host_and_nothing_else_reaches_it() {
     )
     .await;
     assert_eq!(r.status, 400);
-    // 改金鑰：不送到 core；改設定的由那一台決定
+    // 改設定、秘密與金鑰：由 core 與那一台決定；值不出現在回覆
     for (path, body) in [
         (
             "/api/h/gpu/settings/secrets",
@@ -6267,10 +6294,11 @@ async fn host_requests_name_the_host_and_nothing_else_reaches_it() {
         ),
     ] {
         let r = send(h.addr, "POST", path, &l.post(), body).await;
-        assert_eq!(r.status, 409, "{path}: {}", r.body);
-        assert!(r.body.contains("do it on gpu"), "{}", r.body);
+        assert_eq!(r.status, 200, "{path}: {}", r.body);
+        assert!(!r.body.contains("xxxxxxxx"), "{}", r.body);
+        assert_eq!(h.core.last()["host"], "gpu");
     }
-    assert_eq!(h.core.ops().len(), n, "{:?}", h.core.ops());
+    assert_eq!(h.core.ops().len(), n + 3, "{:?}", h.core.ops());
     let body = r#"{"domain":"example.com","include_subdomains":false}"#;
     let r = send(h.addr, "POST", "/api/h/gpu/settings/network", &l.post(), body).await;
     assert_eq!(r.status, 200, "{}", r.body);

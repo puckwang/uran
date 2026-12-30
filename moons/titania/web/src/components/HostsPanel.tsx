@@ -3,11 +3,11 @@
 import type { FollowExtra, FollowView, HostView, ServerView } from "../api/types";
 import { errorText } from "../lib/coreText";
 import { apiOn, useHosts } from "../lib/hosts";
-import { href } from "../lib/router";
+import { hashOn, href } from "../lib/router";
 import { clean } from "../lib/text";
 import { formatMs } from "../lib/format";
 import { useAction, useApi } from "../lib/useApi";
-import { Blade, Btn, CopyButton, Dot, InfoTip, MessageBar, Txt, When, type Tone } from "./ui";
+import { Blade, Btn, Dot, InfoTip, MessageBar, Txt, When, type Tone } from "./ui";
 
 const STATE: Record<HostView["state"], { tone: Tone; text: string }> = {
   connected: { tone: "ok", text: "已連線" },
@@ -16,28 +16,19 @@ const STATE: Record<HostView["state"], { tone: Tone; text: string }> = {
   failed: { tone: "bad", text: "連不上" },
 };
 
-function Line({ text, label }: { text: string; label: string }) {
-  return (
-    <div className="hosts-cmd">
-      <code>{text}</code>
-      <CopyButton text={text} label={label} />
-    </div>
-  );
-}
-
 const KIND: Record<FollowExtra["kind"], string> = { domain: "網域", npm: "npm", nuget: "NuGet", pypi: "PyPI", forward: "永久轉送", component: "環境元件" };
 
-/** 缺的 Secret 在那一台填的方法 */
-function fillWith(m: NonNullable<FollowView["missing"]>[number]): { what: string; how: string } {
+/** 缺的 Secret 與金鑰，與那一台填它的頁面 */
+function fillWith(m: NonNullable<FollowView["missing"]>[number]): { what: string; to: string } {
   switch (m.kind) {
     case "env_secret":
-      return { what: `${m.environment} 的 Secret ${m.name}`, how: `uran env secret set ${m.environment} ${m.name}` };
+      return { what: `${m.environment} 的 Secret ${m.name}`, to: `#/environments/${m.environment}?section=secrets` };
     case "env_secret_file":
-      return { what: `${m.environment} 的檔案 ${m.name}`, how: `uran env secret-file set ${m.environment} ${m.name} <來源檔>` };
+      return { what: `${m.environment} 的檔案 ${m.name}`, to: `#/environments/${m.environment}?section=secrets` };
     case "registry":
-      return { what: `registry 的憑證 ${m.name}`, how: `uran secret set ${m.name}` };
+      return { what: `registry 的憑證 ${m.name}`, to: "#/settings/registries" };
     case "ssh":
-      return { what: `SSH key ${m.name}`, how: `uran ssh add ${m.name} --to <帳號@主機> --key <私鑰檔> --known-hosts <known_hosts 檔>` };
+      return { what: `SSH key ${m.name}`, to: `#/environments/${m.environment ?? "default"}?section=ssh` };
   }
 }
 
@@ -58,20 +49,28 @@ function Following({ host, f }: { host: string; f: FollowView }) {
         <>
           <span className="c-warn">
             還缺 {f.missing!.length} 個 Secret 或金鑰
-            <InfoTip id={`missing-${host}`} text={`Secret 與金鑰不會跟著複製。在 ${host} 的終端機執行下面的指令。`} label="補上的方法" />
+            <InfoTip id={`missing-${host}`} text="Secret 與金鑰不會跟著複製。填過的值讀不回來，要再填一次。" label="缺少的說明" />
           </span>
           <ul>
             {f.missing!.map((m) => {
-              const { what, how } = fillWith(m);
+              const { what, to } = fillWith(m);
               return (
-                <li key={what}>
-                  {clean(what)}
-                  <Line text={clean(how)} label={`補上 ${clean(m.name)} 的指令`} />
+                <li key={what} className="hosts-extra">
+                  <span>{clean(what)}</span>
+                  <a href={hashOn(host, to)} aria-label={`填入 ${host} 的 ${clean(m.name)}`}>
+                    填入
+                  </a>
                 </li>
               );
             })}
           </ul>
         </>
+      )}
+      {f.encrypted === false && (
+        <span className="dim">
+          Secret 沒有加密存放
+          <InfoTip id={`plain-${host}`} text={`${host} 的 Secret 以明文存在硬碟。要加密，在 manager 的終端機執行：\nuran encrypt on --host ${host}`} label="加密的方法" />
+        </span>
       )}
       {(f.extras ?? []).length > 0 && (
         <>

@@ -235,6 +235,11 @@ pub fn on(home: &Home) -> bool {
     !matches!(std::fs::symlink_metadata(home.path(KEY_FILE)), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
 }
 
+/// 新存的秘密會加密 (關閉加密的途中、讀不到金鑰檔時不算)
+pub fn encrypting(home: &Home) -> bool {
+    load(home).is_ok_and(|f| f.is_some_and(|f| f.active.is_some()))
+}
+
 fn load(home: &Home) -> Result<Option<KeyFile>> {
     if !on(home) {
         return Ok(None);

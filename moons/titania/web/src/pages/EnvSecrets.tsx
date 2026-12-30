@@ -4,8 +4,10 @@ import { KeysThere, useConfigurable, useReadOnly, useHostApi, useWhere } from ".
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { ApiError } from "../api/client";
 import type { EnvironmentView, EnvSecretView } from "../api/types";
+import { ApplyTo, LackedBy } from "../components/ApplyTo";
 import { PauseBtn, PauseCmds, PauseState, usePausing, type PauseText } from "../components/Pausing";
 import { Btn, Confirm, Dialog, Field, InfoTip, InlineError, MessageBar, RiskNote, Txt } from "../components/ui";
+import { sendTo, sentText, usePicked, useTargets, type Sent } from "../lib/applyTo";
 import { ABOUT_MAX, bypassesConnector, checkSecret, EMPTY_SECRET, type SecretForm } from "../lib/envSecrets";
 import { clean } from "../lib/text";
 import { useSecret } from "../lib/unsaved";
@@ -21,12 +23,14 @@ const PAUSE: PauseText = {
   pause: () => ({ facts: [["之後", "下一個回合起，Agent 拿不到"]], notes: ["已啟動的程式仍保有它。要完全停用，請到發行的網站撤銷。"] }),
 };
 
-/** `secret` 為 null：新增 */
-function SecretDialog({ env, secret, onClose, onSaved }: { env: EnvironmentView; secret: EnvSecretView | null; onClose: () => void; onSaved: (name: string) => void }) {
+/** `secret` 為 null：新增。`valueOnly`：設定跟著別台，這裡只能填值 */
+function SecretDialog({ env, secret, valueOnly, onClose, onSaved }: { env: EnvironmentView; secret: EnvSecretView | null; valueOnly: boolean; onClose: () => void; onSaved: (name: string, sent: Sent, gone: boolean) => void }) {
   const api = useHostApi();
   const [form, setForm] = useState<SecretForm>(secret ? { name: secret.name, value: "", about: secret.about } : EMPTY_SECRET);
   const [errors, setErrors] = useState<Partial<Record<keyof SecretForm, string>>>({});
   const [error, setError] = useState<string | null>(null);
+  const targets = useTargets({ kind: "env_secret", environment: env.name, name: secret?.name ?? "" });
+  const to = usePicked(targets);
   const { busy, run } = useBusy();
   const left = useLeft();
   useEffect(() => left.leave, []);
@@ -40,6 +44,7 @@ function SecretDialog({ env, secret, onClose, onSaved }: { env: EnvironmentView;
     // 貼上時常帶到頭尾的空白與換行
     const f = { ...form, value: form.value.trim(), about: form.about.trim() };
     const bad = checkSecret(f, env.secrets, secret !== null);
+    if (secret && f.value === "" && (valueOnly || to.hosts.length > 0)) bad.value = valueOnly ? "填入值" : "要寫進其他主機，請填入值";
     setErrors(bad);
     const first = (["name", "value", "about"] as const).find((k) => bad[k]);
     if (first) {
@@ -50,8 +55,14 @@ function SecretDialog({ env, secret, onClose, onSaved }: { env: EnvironmentView;
       const gone = left.mark();
       setError(null);
       try {
-        await api("/api/environments/secrets/set", { method: "POST", body: { environment: env.name, name: f.name, about: f.about, value: f.value === "" ? null : f.value, create: secret === null } });
-        onSaved(f.name);
+        const body = { environment: env.name, name: f.name, about: f.about, value: f.value === "" ? null : f.value, create: secret === null };
+        await api("/api/environments/secrets/set", { method: "POST", body });
+        const sent = await sendTo(
+          to.hosts,
+          (there) => there("/api/environments/secrets/set", { method: "POST", body: { ...body, create: false } }),
+          async (there) => (await there<EnvironmentView[]>("/api/environments")).some((e) => e.name === env.name && e.secrets.some((s) => s.name === f.name)),
+        );
+        onSaved(f.name, sent, gone());
       } catch (e) {
         if (!gone()) setError(e instanceof ApiError ? e.message : "請求失敗");
       }
@@ -72,7 +83,7 @@ function SecretDialog({ env, secret, onClose, onSaved }: { env: EnvironmentView;
               type="password"
               className="mono"
               value={form.value}
-              placeholder={secret ? "留空表示不換" : undefined}
+              placeholder={secret && !valueOnly ? "留空表示不換" : undefined}
               aria-invalid={errors.value ? true : undefined}
               onChange={(e) => set("value")(e.target.value)}
               spellCheck={false}
@@ -80,9 +91,12 @@ function SecretDialog({ env, secret, onClose, onSaved }: { env: EnvironmentView;
               autoComplete="new-password"
             />
           </Field>
-          <Field label="說明" error={errors.about} help="Agent 看得到，讓它知道用在哪裡、能做什麼。" htmlFor="secret-about">
-            <input id="secret-about" name="secret_about" value={form.about} maxLength={ABOUT_MAX * 2} placeholder="查 Sentry 的錯誤，唯讀" aria-invalid={errors.about ? true : undefined} onChange={(e) => set("about")(e.target.value)} autoComplete="off" />
-          </Field>
+          {!valueOnly && (
+            <Field label="說明" error={errors.about} help="Agent 看得到，讓它知道用在哪裡、能做什麼。" htmlFor="secret-about">
+              <input id="secret-about" name="secret_about" value={form.about} maxLength={ABOUT_MAX * 2} placeholder="查 Sentry 的錯誤，唯讀" aria-invalid={errors.about ? true : undefined} onChange={(e) => set("about")(e.target.value)} autoComplete="off" />
+            </Field>
+          )}
+          <ApplyTo targets={targets} picked={to.hosts} toggle={to.toggle} disabled={busy} />
           {bypassesConnector(form) && <RiskNote headline="有 GitLab 或 GitHub 的 token 時，Agent 可以直接呼叫 API，不經過 uran 的核准與秘密掃描。" />}
           <RiskNote tone="plain" headline="Agent 讀得到值，處理不受信任的 MR、Issue 時也一樣。請用權限最小、可以撤銷的 token。" />
           <InlineError error={error} />
@@ -173,6 +187,7 @@ export function EnvSecrets({ env, onReload }: { env: EnvironmentView; onReload: 
                   </td>
                   <td data-label="狀態">
                     <PauseState paused={s.paused === true} on="使用中" />
+                    <LackedBy item={{ kind: "env_secret", environment: env.name, name: s.name }} to={`#/environments/${env.name}?section=secrets`} />
                   </td>
                   <td className="ssh-act t-full">
                     <PauseBtn pausing={pausing} item={item(s)} />
@@ -195,10 +210,14 @@ export function EnvSecrets({ env, onReload }: { env: EnvironmentView; onReload: 
         <SecretDialog
           env={env}
           secret={editing === "new" ? null : editing}
+          valueOnly={own}
           onClose={() => setEditing(null)}
-          onSaved={(name) => {
-            setEditing(null);
-            act.setNotice(`已儲存 ${clean(name)}，下一個回合生效`);
+          onSaved={(name, sent, gone) => {
+            // 等其他主機時已關掉：現在開著的是另一個
+            if (!gone) setEditing(null);
+            const { notice, error } = sentText(`已儲存 ${clean(name)}，下一個回合生效`, sent);
+            act.setNotice(notice);
+            act.setError(error);
             onReload();
           }}
         />
