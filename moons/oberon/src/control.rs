@@ -112,6 +112,17 @@ pub(crate) struct CloneArgs {
     repo: String,
 }
 
+/// `merge`：`sha`、`target_branch`、`squash` 為使用者核准 (或 core 剛查到) 的值
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MergeArgs {
+    project_id: u64,
+    iid: u64,
+    sha: String,
+    target_branch: String,
+    squash: bool,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MrInfoArgs {
@@ -1097,7 +1108,7 @@ const MAX_DRAFT_TEXT: usize = 10_000;
 pub(crate) const NOT_INITIALIZED: &str = "not initialized";
 
 /// 寫入 GitLab 的 op：其中所有 API 呼叫共用一個總期限 [`crate::gitlab::SEND_BUDGET`] (core 以 `COMMENT_TIMEOUT` 等待，較長)
-const SHARED_DEADLINE_OPS: [&str; 15] = [
+const SHARED_DEADLINE_OPS: [&str; 17] = [
     "web_update",
     "comment",
     "comment_check",
@@ -1113,6 +1124,8 @@ const SHARED_DEADLINE_OPS: [&str; 15] = [
     "create_mr",
     "pipeline_check",
     "run_pipeline",
+    "merge_check",
+    "merge",
 ];
 
 /// 只換狀態 label 的 `set_state` (沒有通知) 的總期限：core 只等 30 秒
@@ -1132,14 +1145,14 @@ fn budget(op: &str, args: &Value) -> Option<Duration> {
 }
 
 /// 回覆的一行。`retry: true`：確定沒有改動 GitLab，core 可以重試 (只用於只有一次寫入、寫入在最後的 `comment`、`set_labels`、
-/// `run_pipeline`：
+/// `run_pipeline`、`merge`：
 /// 未初始化，或 GitLab 的錯誤以 [`crate::gitlab::NOT_SENT`] 開頭)。
 /// 結果超過一行的上限時改回錯誤：core 讀到太長的行會中斷整條連線，其他等待中的請求也一起失敗
 fn reply_line(id: u64, op: &str, reply: Result<Value, String>) -> String {
     let line = match reply {
         Ok(result) => json!({"id": id, "ok": true, "result": result}),
         Err(e) => {
-            let retry = matches!(op, "comment" | "set_labels" | "run_pipeline")
+            let retry = matches!(op, "comment" | "set_labels" | "run_pipeline" | "merge")
                 && (e == NOT_INITIALIZED || e.starts_with(crate::gitlab::NOT_SENT));
             let mut line = json!({"id": id, "ok": false, "error": e});
             if retry {
@@ -2806,6 +2819,33 @@ impl Link {
                         .filter(|s| git::valid_sha(s))
                         .ok_or("merge request has no valid sha")?;
                 Ok(json!({"sha": sha}))
+            }
+            // agent 的合併：core 先以 `merge_check` 取得現況 (給使用者看並綁定)，核准或允許後才送 `merge`
+            "merge_check" => {
+                let a: MrInfoArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
+                r.cfg.require(r.cfg.allow.review_mr, "review_mr")?;
+                r.cfg.require(r.cfg.allow.merge, "merge")?;
+                if a.iid == 0 {
+                    return Err("invalid iid".into());
+                }
+                let p = checkout::resolve_project(&r.gl, &r.cfg, &a.project).await?;
+                let mut out = crate::web::merge_facts(&r.gl, p.id, a.iid).await?;
+                out["project_id"] = json!(p.id);
+                out["path"] = json!(clean(&p.path_with_namespace, 255, true));
+                Ok(out)
+            }
+            "merge" => {
+                let a: MergeArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
+                r.cfg.require(r.cfg.allow.review_mr, "review_mr")?;
+                r.cfg.require(r.cfg.allow.merge, "merge")?;
+                if a.iid == 0 {
+                    return Err("invalid iid".into());
+                }
+                checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
+                crate::web::merge_for_agent(&r.gl, a.project_id, a.iid, &a.sha, &a.target_branch, a.squash).await?;
+                Ok(json!({"merged": true, "sha": a.sha, "target_branch": a.target_branch}))
             }
             "set_state" => {
                 let a: StateArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;

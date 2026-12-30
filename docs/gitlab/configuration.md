@@ -100,6 +100,7 @@
 | `claim` | 接手不是指定給自己的任務 (`claim_task`、`request_related_mrs`) | 允許 |
 | `mr_update` | 設定 MR 的 reviewer (只限觸發者、信任的使用者與 bot)；詢問時改為[送出前審核](../web/reviews.md) | 詢問 |
 | `approve` | approve、unapprove MR | 詢問 |
+| `merge` | 合併範圍內的 MR (不需 claim；GitLab 認定可以合併時才會合併)。合併後收不回 | 詢問 |
 | `push_ci` | push 改到 CI 設定 (開關跟著 `push`) | 詢問 |
 | `pipeline` | 重跑 MR 的 pipeline 或觸發新的 ([`run_pipeline`](../mcp-tools.md#gitlab)) | 詢問 |
 

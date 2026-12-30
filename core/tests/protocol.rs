@@ -1842,6 +1842,26 @@ fn gitlab_tasks_flow_from_oberon_through_core_and_miranda() {
     assert_eq!(done["status"], "pending", "{done}");
     assert_eq!(posts(), ["/api/v4/projects/7/pipelines/50/retry"]);
 
+    // merge_mr (gitlab.approval.merge 預設 ask)：帶 read_mr 給的 HEAD；核准後才合併，不能換 squash 沿用
+    let sha = mcp.tool("main", "read_mr", json!({"project": "7", "iid": 3})).unwrap()["merge_request"]["sha"].clone();
+    let merge = json!({"project": "7", "iid": 3, "sha": sha});
+    let ap = mcp.tool("main", "merge_mr", merge.clone()).unwrap()["pending_approval"]
+        .as_i64()
+        .expect("merging needs approval");
+    let with = |squash: bool| {
+        let mut a = merge.clone();
+        a["squash"] = json!(squash);
+        a["approval_id"] = json!(ap);
+        a
+    };
+    assert!(mcp.tool("main", "merge_mr", with(false)).is_err(), "not approved yet");
+    assert!(cli(&["approval", "approve", &ap.to_string()]).status.success());
+    assert!(mcp.tool("main", "merge_mr", with(true)).is_err());
+    let before = puts();
+    assert_eq!(mcp.tool("main", "merge_mr", with(false)).unwrap()["merged"], true);
+    assert_eq!(puts(), before + 1);
+    assert!(mcp.tool("main", "merge_mr", with(false)).is_err(), "used once");
+
     // token 不出現在主機稽核
     assert!(!audit_text(&home).contains(TOKEN));
 }

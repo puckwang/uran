@@ -135,7 +135,7 @@ sequenceDiagram
 
 ### Merge
 
-只有你在 WebUI 能 merge，agent 仍然不能。
+你在 WebUI 按 Merge 時如下，不受 `gitlab.allow.merge` 限制。Agent 以 [`merge_mr`](../mcp-tools.md#留言與審查) 合併，預設每次經你核准，檢查相同。
 
 | 情況 | 結果 |
 |---|---|

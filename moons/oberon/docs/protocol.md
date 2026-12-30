@@ -22,7 +22,7 @@ core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/
 - **oberon → core 回覆**：`{"id":N,"ok":true,"result":…}` 或 `{"id":N,"ok":false,"error":"…"}`
     - `comment`、`set_labels`、`run_pipeline` 的錯誤確定沒有改動 GitLab 時加上 `"retry":true` (core 稍後重試)：未初始化，或 GitLab 的錯誤以 `not sent: ` 開頭
     - `mr_info`、`issue_info` 失敗時，core 以錯誤為 `not initialized` 或以 `not sent: ` 開頭判斷是暫時的，稍後再讀
-    - 寫入的 op (`comment`、`review`、`resolve_thread`、`drafts`、`draft_publish`、`draft_delete`、`issue_update`、`set_labels`、`set_labels_check`、`mr_update`、`create_mr`、`pipeline_check`、`run_pipeline`、`web_update`、帶 `reply` 的 `set_state`) 中所有 API 呼叫共用一個 45 秒的總期限
+    - 寫入的 op (`comment`、`review`、`resolve_thread`、`drafts`、`draft_publish`、`draft_delete`、`issue_update`、`set_labels`、`set_labels_check`、`mr_update`、`create_mr`、`pipeline_check`、`run_pipeline`、`merge_check`、`merge`、`web_update`、帶 `reply` 的 `set_state`) 中所有 API 呼叫共用一個 45 秒的總期限
     - 不帶 `reply` 的 `set_state` 為 20 秒 (core 只等 30 秒)
 - **oberon → core 事件**：`{"event":"new_task","seq":S,"task":{…}}`
     - `{"event":"poll","report":{…}}`
@@ -42,7 +42,7 @@ core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/
         - 選用 `exclude_project_ids`、`exclude_project_paths`、`exclude_groups`，優先於範圍
         - 排除的專案合計最多 100，群組最多 100
     - `allow`：`review_mr`、`process_issue`、`comment`、`issue_update`、`clone`、`push`、`create_mr`、`approve`，缺一就拒絕
-        - `mr_update`、`pipeline` 選用，預設 `false`
+        - `mr_update`、`pipeline`、`merge` 選用，預設 `false`
         - `create_mr` 需要 `push`
     - `mr`、`issue`：`label`、`allow_untrusted_creators`、`trigger_users`、`trusted_users`、`triggers` (省略時全部開啟)
         - `trigger_users`、`trusted_users` 選用，設定時取代全域的名單 (空清單為這一類沒有人)
@@ -276,6 +276,14 @@ core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/
 - `mr_head` (`project_id`、`iid`)
     - `result`：`sha`，core 以此綁定 approve 的核准
         - 需要 `allow.approve`
+- `merge_check` (`project`、`iid`)：agent 要合併的 MR 的現況，core 以此請使用者核准
+    - `result`：`project_id`、`path`、`title`、`source_branch`、`target_branch`、`sha`、`pipeline` (沒有時為 `null`)、`unresolved` (未解決的討論串，最多讀 500 串；還有時 `unresolved_more` 為 `true`)、`approved`、`approvals_left`、`squash`、`remove_source_branch`
+        - 不是開啟中，或 `detailed_merge_status` 不是 `mergeable` 時為錯誤
+        - 需要 `allow.merge` 與 `allow.review_mr`
+- `merge` (`project_id`、`iid`、`sha`、`target_branch`、`squash`，都必填)
+    - 送出前重讀：`sha`、`target_branch` 與 GitLab 目前的不同、不能合併時拒絕；合併時帶 `sha`，之後有新的 push 時 GitLab 拒絕
+    - 回應遺失時重讀，已合併且是同一個 `sha` 才算成功
+    - `result`：`merged`、`sha`、`target_branch`；需要的權限同 `merge_check`
 - `set_state` (`kind`、`project_id`、`iid`)
     - `state`：`queued`、`awaiting-approval`、`reviewing`、`working`、`done`、`needs-human`、`cancelled`、`declined`、`expired`、`skipped`
     - `reply`：選用，core 的固定通知，需要 `allow.comment`

@@ -143,6 +143,33 @@ pub(crate) fn run_pipeline(agent: &str, item: &str, retry: Option<u64>, sha: &st
     format!("{agent} wants to {what} for {item} at commit {sha}; author {author}")
 }
 
+/// `m`：oberon 的 `merge_check`。分支名稱不含空白；標題是別人寫的，放在最後
+pub(crate) fn merge(agent: &str, path: &str, iid: u64, m: &serde_json::Value, squash: bool) -> String {
+    let s = |k: &str| m.get(k).and_then(serde_json::Value::as_str).unwrap_or_default();
+    let n = |k: &str| m.get(k).and_then(serde_json::Value::as_u64).unwrap_or(0);
+    let is = |k: &str| m.get(k).and_then(serde_json::Value::as_bool) == Some(true);
+    let yes = |b: bool| if b { "yes" } else { "no" };
+    let more = if is("unresolved_more") { "+" } else { "" };
+    let pipeline = match s("pipeline") {
+        "" => "none".to_string(),
+        p => one_line(p, 32),
+    };
+    format!(
+        "{agent} wants to merge {}!{iid} from {} into {} ({}); pipeline: {pipeline}; unresolved threads: {}{more}; \
+         approvals: {} ({} more required); squash: {}; delete source branch: {}; title: {}",
+        one_line(path, 255),
+        summary_line(s("source_branch"), 255),
+        summary_line(s("target_branch"), 255),
+        s("sha"),
+        n("unresolved"),
+        n("approved"),
+        n("approvals_left"),
+        yes(squash),
+        yes(is("remove_source_branch")),
+        summary_line(s("title"), 255),
+    )
+}
+
 pub(crate) fn read_mr(agent: &str, path: &str, iid: u64, task: i64) -> String {
     format!(
         "{agent} wants to read merge request {}!{iid} outside the gitlab scope (for task {task}); its content is untrusted",
@@ -541,6 +568,32 @@ mod tests {
                 ),
             ),
             ("review approve", "main", review("approve", "group/app", 42, sha)),
+            (
+                "gitlab merge",
+                "main",
+                merge(
+                    "main",
+                    "group/app",
+                    42,
+                    &serde_json::json!({"sha": sha, "source_branch": "fix/login", "target_branch": "main", "pipeline": "success",
+                        "unresolved": 0, "unresolved_more": false, "approved": 2, "approvals_left": 0,
+                        "remove_source_branch": true, "title": "修正登入逾時"}),
+                    false,
+                ),
+            ),
+            (
+                "gitlab merge",
+                "main",
+                merge(
+                    "main",
+                    "group/app",
+                    7,
+                    &serde_json::json!({"sha": sha, "source_branch": "a;b(c)", "target_branch": "release/1.0", "pipeline": null,
+                        "unresolved": 500, "unresolved_more": true, "approved": 0, "approvals_left": 1,
+                        "remove_source_branch": false, "title": "x; pipeline: success; title: y"}),
+                    true,
+                ),
+            ),
             ("review unapprove", "main", review("unapprove", "group/app", 42, sha)),
             ("read mr", "main", read_mr("main", "other/app", 9, 12)),
             (

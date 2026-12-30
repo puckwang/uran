@@ -1429,41 +1429,8 @@ async fn run_update(gl: &GitLab, cfg: &Init, a: WebUpdateArgs) -> Result<Value, 
             Ok(json!({"ok": true}))
         }
         Action::Merge { sha: want, squash } => {
-            head_is(mr_sha(), &want)?;
-            if v.get("state").and_then(Value::as_str) != Some("opened") {
-                return Err("the merge request is not open".into());
-            }
-            let status = v
-                .get("detailed_merge_status")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if status != "mergeable" {
-                return Err(format!("not mergeable: {}", clean(status, 64, true)));
-            }
-            // sha 綁定：之後有新的 push 時 GitLab 回 409；刪除來源分支照 MR 的設定
-            let merged = gl
-                .web_write(
-                    Method::PUT,
-                    &format!("/projects/{project}/merge_requests/{iid}/merge"),
-                    Some(json!({"sha": want, "squash": squash})),
-                )
-                .await;
-            let Err(e) = merged else {
-                return Ok(json!({"ok": true}));
-            };
-            // 可能已經 merge，只是回應遺失 (502 後重試得到 405)：重讀確認是這個 HEAD
-            if let Ok(now) = gl.web_get(&put_path(k, project, iid)).await
-                && now.get("iid").and_then(Value::as_u64) == Some(iid)
-                && now.get("state").and_then(Value::as_str) == Some("merged")
-                && sha(now.get("sha")).as_deref() == Some(want.as_str())
-            {
-                return Ok(json!({"ok": true}));
-            }
-            Err(if e.contains("HTTP 409") {
-                format!("new commits were pushed; reload ({e})")
-            } else {
-                e
-            })
+            merge(gl, &v, project, iid, &want, squash).await?;
+            Ok(json!({"ok": true}))
         }
         Action::RetryPipeline { pipeline_id } => {
             if !id_ok(pipeline_id) {
@@ -1586,6 +1553,131 @@ async fn run_update(gl: &GitLab, cfg: &Init, a: WebUpdateArgs) -> Result<Value, 
             Ok(json!({"ok": true, "iid": created.iid, "web_url": crate::poll::safe_url(&created.web_url, cfg)}))
         }
     }
+}
+
+/// 可以合併：開啟中，而且 GitLab 認定可以 (`detailed_merge_status`)
+fn mergeable(v: &Value) -> Result<(), String> {
+    if v.get("state").and_then(Value::as_str) != Some("opened") {
+        return Err("the merge request is not open".into());
+    }
+    match v
+        .get("detailed_merge_status")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+    {
+        "mergeable" => Ok(()),
+        status => Err(format!("not mergeable: {}", clean(status, 64, true))),
+    }
+}
+
+/// 合併 MR (WebUI 與 agent 共用)；`v` 為剛讀到的 MR，`want` 為使用者看到或核准的 HEAD
+async fn merge(gl: &GitLab, v: &Value, project: u64, iid: u64, want: &str, squash: bool) -> Result<(), String> {
+    head_is(sha(v.get("sha")), want)?;
+    mergeable(v)?;
+    // sha 綁定：之後有新的 push 時 GitLab 回 409；刪除來源分支照 MR 的設定
+    let merged = gl
+        .web_write(
+            Method::PUT,
+            &format!("/projects/{project}/merge_requests/{iid}/merge"),
+            Some(json!({"sha": want, "squash": squash})),
+        )
+        .await;
+    let Err(e) = merged else {
+        return Ok(());
+    };
+    // 可能已經 merge，只是回應遺失 (502 後重試得到 405)：重讀確認是這個 HEAD
+    if let Ok(now) = gl.web_get(&put_path(Kind::Mr, project, iid)).await
+        && now.get("iid").and_then(Value::as_u64) == Some(iid)
+        && now.get("state").and_then(Value::as_str) == Some("merged")
+        && sha(now.get("sha")).as_deref() == Some(want)
+    {
+        return Ok(());
+    }
+    Err(if e.contains("HTTP 409") {
+        format!("new commits were pushed; reload ({e})")
+    } else {
+        e
+    })
+}
+
+/// 讀 agent 要合併的 MR
+async fn merge_target(gl: &GitLab, project: u64, iid: u64) -> Result<Value, String> {
+    let v = gl.web_get(&put_path(Kind::Mr, project, iid)).await?;
+    if v.get("iid").and_then(Value::as_u64) != Some(iid) {
+        return Err("merge request was not found".into());
+    }
+    Ok(v)
+}
+
+/// 計算未解決討論最多讀的頁數 (每頁 100 串)
+const MERGE_DISCUSSION_PAGES: u32 = 5;
+
+/// 未解決的討論串數；頁數用完還有時第二個值為 `true` (實際更多)
+async fn unresolved(gl: &GitLab, project: u64, iid: u64) -> Result<(usize, bool), String> {
+    let mut n = 0;
+    for page in 1..=MERGE_DISCUSSION_PAGES {
+        let raw = gl
+            .web_get(&format!(
+                "/projects/{project}/merge_requests/{iid}/discussions?per_page=100&page={page}"
+            ))
+            .await?;
+        let list = raw.as_array().ok_or("invalid discussions")?;
+        let is = |x: &Value, k: &str| x.get(k).and_then(Value::as_bool) == Some(true);
+        n += list
+            .iter()
+            .filter(|d| {
+                d.get("notes")
+                    .and_then(Value::as_array)
+                    .is_some_and(|l| l.iter().any(|x| is(x, "resolvable") && !is(x, "resolved")))
+            })
+            .count();
+        if list.len() < 100 {
+            return Ok((n, false));
+        }
+    }
+    Ok((n, true))
+}
+
+/// agent 要合併的 MR 的現況 (`merge_check`)：不能合併時為錯誤，不必打擾使用者
+pub async fn merge_facts(gl: &GitLab, project: u64, iid: u64) -> Result<Value, String> {
+    let v = merge_target(gl, project, iid).await?;
+    mergeable(&v)?;
+    let head = sha(v.get("sha")).ok_or("merge request has no valid sha")?;
+    let approvals = gl
+        .web_get(&format!("/projects/{project}/merge_requests/{iid}/approvals"))
+        .await?;
+    let (open, more) = unresolved(gl, project, iid).await?;
+    let flag = |k: &str| v.get(k).and_then(Value::as_bool) == Some(true);
+    Ok(json!({
+        "title": s(&v, "title", 255),
+        "source_branch": s(&v, "source_branch", 255),
+        "target_branch": s(&v, "target_branch", 255),
+        "sha": head,
+        // 沒有 pipeline 時為 null
+        "pipeline": v.get("head_pipeline").filter(|p| p.is_object()).map(|p| s(p, "status", 32)),
+        "unresolved": open,
+        "unresolved_more": more,
+        "approved": approvals.get("approved_by").and_then(Value::as_array).map_or(0, Vec::len),
+        "approvals_left": approvals.get("approvals_left").and_then(Value::as_u64).unwrap_or(0),
+        "squash": flag("squash_on_merge"),
+        "remove_source_branch": flag("force_remove_source_branch"),
+    }))
+}
+
+/// agent 的合併：HEAD 與目標分支都要和使用者核准時相同
+pub async fn merge_for_agent(
+    gl: &GitLab,
+    project: u64,
+    iid: u64,
+    want: &str,
+    target: &str,
+    squash: bool,
+) -> Result<(), String> {
+    let v = merge_target(gl, project, iid).await?;
+    if target.is_empty() || v.get("target_branch").and_then(Value::as_str) != Some(target) {
+        return Err("the target branch changed since the request".into());
+    }
+    merge(gl, &v, project, iid, want, squash).await
 }
 
 /// approve、unapprove、merge 綁定畫面上的 HEAD：格式正確且等於 GitLab 目前的 HEAD

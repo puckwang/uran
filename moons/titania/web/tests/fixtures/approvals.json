@@ -125,6 +125,16 @@
     "summary": "approve MR group/app!42 (0123456789abcdef0123456789abcdef01234567)"
   },
   {
+    "action": "gitlab merge",
+    "agent": "main",
+    "summary": "main wants to merge group/app!42 from fix/login into main (0123456789abcdef0123456789abcdef01234567); pipeline: success; unresolved threads: 0; approvals: 2 (0 more required); squash: no; delete source branch: yes; title: 修正登入逾時"
+  },
+  {
+    "action": "gitlab merge",
+    "agent": "main",
+    "summary": "main wants to merge group/app!7 from a;b(c) into release/1.0 (0123456789abcdef0123456789abcdef01234567); pipeline: none; unresolved threads: 500+; approvals: 0 (1 more required); squash: yes; delete source branch: no; title: x; pipeline: success; title: y"
+  },
+  {
     "action": "review unapprove",
     "agent": "main",
     "summary": "unapprove MR group/app!42 (0123456789abcdef0123456789abcdef01234567)"

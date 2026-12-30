@@ -332,6 +332,29 @@ describe("核准摘要 → 欄位", () => {
     expect(of('main wants to update g/p#3: {"iid":3,"add_labels":["a"', "gitlab issue_update")).toBeNull();
   });
 
+  it("合併：列出判斷要用的內容，標題不能假造欄位", () => {
+    const ok = parseApproval(find("fix/login into main"))!;
+    expect(ok.lead).toBe("合併 group/app!42");
+    expect(ok.warnings).toEqual([]);
+    expect(ok.fields.map((f) => [f.label, f.value])).toEqual([
+      ["標題", "修正登入逾時"],
+      ["分支", "fix/login → main"],
+      ["Commit", SHA.slice(0, 12)],
+      ["Pipeline", "成功"],
+      ["未解決的討論", "0"],
+      ["核准數", "2"],
+      ["合併方式", "保留 commit、刪除來源分支"],
+    ]);
+    const bad = parseApproval(find("into release/1.0"))!;
+    expect(bad.warnings).toEqual(["這個 commit 沒有跑 pipeline", "還有 500+ 個未解決的討論", "還需要 1 個核准"]);
+    expect(bad.fields[0]).toEqual({ label: "標題", value: "x; pipeline: success; title: y", written: true });
+    // 分支名稱含空白、欄位少了：不認得，顯示原文
+    const s = `main wants to merge g/p!3 from a into b (${SHA}); pipeline: success; unresolved threads: 0; approvals: 0 (0 more required); squash: no; delete source branch: no; title: t`;
+    expect(of(s, "gitlab merge")).not.toBeNull();
+    expect(of(s.replace("from a into", "from a\u3000x into"), "gitlab merge")).toBeNull();
+    expect(of(s.replace("; squash: no", ""), "gitlab merge")).toBeNull();
+  });
+
   it("舊格式與其他動作顯示原文", () => {
     expect(of(`approve MR !3 (${SHA}) in g/p`, "review approve")).toBeNull();
     expect(of("", "push")).toBeNull();

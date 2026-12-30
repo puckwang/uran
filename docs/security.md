@@ -427,7 +427,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 終端機的 session 由 agent 自己帶名稱：同一個 Agent 手上有或 24 小時內做過不受信任的任務，或有還沒封存的不受信任對話時，一律視為不受信任
     - 名稱沒有認證：同一個容器內的程序可以冒用別的 Agent 或進行中的對話發通知，因此也能躲過「不顯示內容」；合計上限 (每小時 30 則) 也會被它用完
 - **主對話代核准**：主對話是 LLM，Thread 寫的請求內容 (例如留言) 可能帶提示注入，騙它核准
-    - 可以代核准的種類由 `approves` 決定，預設除了 force push、套件、改 Claude 設定以外都開，含 Bash、Edit 等權限詢問，以及推別人的分支、任意留言、以 bot 回覆、MR 的 approve。要逐筆自己看的項目，在 Agent 頁取消勾選
+    - 可以代核准的種類由 `approves` 決定，預設除了 force push、套件、改 Claude 設定、改 label、合併 MR 以外都開，含 Bash、Edit 等權限詢問，以及推別人的分支、任意留言、以 bot 回覆、MR 的 approve。要逐筆自己看的項目，在 Agent 頁取消勾選
     - `push` 核准後 CI 在 GitLab runner 執行 (可用 CI 變數)，不想交給主對話就從 `approves` 移除 `push`
     - 開放 `bash` (預設) 約等於同一個 Environment 的 Thread 可以自己允許自己 (見下方「主對話可被冒用」)
     - `claude_files`：檔案類的 tool 看路徑，其他 tool (含 Bash) 比對輸入中的名稱；Bash 可以拼出路徑而躲過，只取消 `claude_files` 而留著 `bash` 不能保證擋住
@@ -631,6 +631,11 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **核准關卡**：`push_ci` 為允許時，agent 改 CI 設定不經人確認就推送並觸發 CI
     - `approve = auto` 時，bot 的 approve 直接計入合併規則
     - 預設為詢問 (`gitlab.allow.approve = true`、`gitlab.approval.approve = ask`)：每次都要使用者核准，核准後 bot 的 approve 計入合併規則
+- **Agent 合併 MR**：合併後收不回，只能另外 revert；合併到預設分支可能觸發部署
+    - 預設每次都要使用者核准，主對話不能代核准；核准綁定 commit、目標分支與 squash，oberon 送出前再比對一次，之後有新的 push 時 GitLab 也會拒絕
+    - 送出前的比對與合併之間換掉目標分支擋不住：GitLab 的 API 只能綁定 commit
+    - `merge = auto` 時，被提示注入的 Agent 可以合併範圍內任何 GitLab 認定可以合併的 MR。專案沒有要求 pipeline、核准或解決討論時，GitLab 會認定可以合併；`approve` 也是 `auto` 時，bot 可以自己 approve 再合併
+    - bot 在受保護的目標分支沒有合併權限時，GitLab 會拒絕
 - **push 觸發 CI**：agent push 的程式會在 GitLab CI 執行
     - 改 CI 設定需要核准，但測試或 build script 本身也會執行
     - `gitlab.push_ci_merge_base` 的專案只看 agent 自己的修改：從舊 commit 開的分支不經核准就以當時的舊 CI 設定執行，之後在預設分支加上的限制不適用

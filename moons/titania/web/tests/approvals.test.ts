@@ -34,6 +34,7 @@ describe("核准的動作名稱", () => {
       ["comment", "GitLab 留言", "medium"],
       ["gitlab clone", "Clone 專案", "low"],
       ["review approve", "核准 MR", "high"],
+      ["gitlab merge", "合併 MR", "high"],
       ["review unapprove", "撤回核准 MR", "high"],
     ];
     for (const [a, l, r] of cases) {

@@ -259,6 +259,7 @@ const KEYS: &[&str] = &[
     "gitlab.allow.pipeline",
     "gitlab.read.job_logs",
     "gitlab.read.exclude_jobs",
+    "gitlab.allow.merge",
     "gitlab.mr.label",
     "gitlab.mr.triggers",
     "gitlab.mr.allow_untrusted_creators",
@@ -286,6 +287,7 @@ const KEYS: &[&str] = &[
     "gitlab.approval.mr_update",
     "gitlab.approval.claim",
     "gitlab.approval.pipeline",
+    "gitlab.approval.merge",
     "gitlab.push_foreign",
     "gitlab.push_key_shapes",
     "gitlab.push_secrets",
@@ -429,6 +431,7 @@ const LEVELS: &[(&str, Level)] = &[
     // 多給讀一種 job log、少一項排除是放寬 (--yes，WebUI 稽核記 loosening)
     ("gitlab.read.job_logs", Level::Direct),
     ("gitlab.read.exclude_jobs", Level::Direct),
+    ("gitlab.allow.merge", Level::Direct),
     ("gitlab.mr.label", Level::Direct),
     ("gitlab.mr.triggers", Level::Direct),
     ("gitlab.mr.allow_untrusted_creators", Level::Direct),
@@ -456,6 +459,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.approval.mr_update", Level::Direct),
     ("gitlab.approval.claim", Level::Direct),
     ("gitlab.approval.pipeline", Level::Direct),
+    ("gitlab.approval.merge", Level::Direct),
     ("gitlab.push_foreign", Level::Direct),
     ("gitlab.push_key_shapes", Level::Direct),
     ("gitlab.push_secrets", Level::Direct),
@@ -1613,6 +1617,11 @@ mod tests {
         }
         let auto = apply_set(&cfg, "gitlab.approval.mr_update", Some("auto")).unwrap();
         assert!(loosening(&cfg, &auto), "mr_update defaults to ask");
+        // 合併收不回：預設詢問，改成不用問是放寬，關掉不是
+        let auto = apply_set(&cfg, "gitlab.approval.merge", Some("auto")).unwrap();
+        assert!(loosening(&cfg, &auto) && !loosening(&auto, &cfg));
+        let off = apply_set(&cfg, "gitlab.allow.merge", Some("false")).unwrap();
+        assert!(!loosening(&cfg, &off) && loosening(&off, &cfg));
         let deny = apply_set(&cfg, "gitlab.push_foreign", Some("deny")).unwrap();
         assert!(!loosening(&cfg, &deny) && loosening(&deny, &cfg));
         let allow = apply_set(&cfg, "gitlab.push_foreign", Some("allow")).unwrap();

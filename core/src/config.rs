@@ -763,6 +763,8 @@ pub struct AllowConfig {
     pub claim: bool,
     /// 重跑 MR 的 pipeline、為 MR 觸發新的 pipeline (`run_pipeline`)
     pub pipeline: bool,
+    /// 合併範圍內的 MR (`merge_mr`)
+    pub merge: bool,
 }
 
 impl Default for AllowConfig {
@@ -779,13 +781,14 @@ impl Default for AllowConfig {
             mr_update: true,
             claim: true,
             pipeline: true,
+            merge: true,
         }
     }
 }
 
 impl AllowConfig {
     /// (名稱, 值)：設定鍵 `gitlab.allow.<名稱>`
-    pub fn entries(&self) -> [(&'static str, bool); 11] {
+    pub fn entries(&self) -> [(&'static str, bool); 12] {
         [
             ("review_mr", self.review_mr),
             ("process_issue", self.process_issue),
@@ -798,6 +801,7 @@ impl AllowConfig {
             ("mr_update", self.mr_update),
             ("claim", self.claim),
             ("pipeline", self.pipeline),
+            ("merge", self.merge),
         ]
     }
 }
@@ -1054,6 +1058,8 @@ pub struct ApprovalConfig {
     pub claim: String,
     /// 重跑或觸發 MR 的 pipeline
     pub pipeline: String,
+    /// 合併 MR
+    pub merge: String,
 }
 
 impl Default for ApprovalConfig {
@@ -1069,13 +1075,14 @@ impl Default for ApprovalConfig {
             mr_update: "ask".into(),
             claim: "auto".into(),
             pipeline: "ask".into(),
+            merge: "ask".into(),
         }
     }
 }
 
 impl ApprovalConfig {
     /// (名稱, 值)：設定鍵 `gitlab.approval.<名稱>`
-    pub fn entries(&self) -> [(&'static str, &str); 10] {
+    pub fn entries(&self) -> [(&'static str, &str); 11] {
         [
             ("push_ci", &self.push_ci),
             ("approve", &self.approve),
@@ -1087,10 +1094,11 @@ impl ApprovalConfig {
             ("mr_update", &self.mr_update),
             ("claim", &self.claim),
             ("pipeline", &self.pipeline),
+            ("merge", &self.merge),
         ]
     }
 
-    fn entries_mut(&mut self) -> [&mut String; 10] {
+    fn entries_mut(&mut self) -> [&mut String; 11] {
         [
             &mut self.push_ci,
             &mut self.approve,
@@ -1102,6 +1110,7 @@ impl ApprovalConfig {
             &mut self.mr_update,
             &mut self.claim,
             &mut self.pipeline,
+            &mut self.merge,
         ]
     }
 }
@@ -1515,6 +1524,7 @@ impl GitlabConfig {
             mr_update: a.mr_update && b.mr_update,
             claim: a.claim && b.claim,
             pipeline: a.pipeline && b.pipeline,
+            merge: a.merge && b.merge,
         };
         g.mr.allow_untrusted_creators = self.mr.allow_untrusted_creators && now.mr.allow_untrusted_creators;
         g.issue.allow_untrusted_creators = self.issue.allow_untrusted_creators && now.issue.allow_untrusted_creators;
@@ -2440,6 +2450,7 @@ mod tests {
                 "comment",
                 "create_mr",
                 "issue_update",
+                "merge",
                 "mr_update",
                 "pipeline",
                 "process_issue",

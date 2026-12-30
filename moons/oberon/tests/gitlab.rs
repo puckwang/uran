@@ -794,6 +794,13 @@ async fn disabled_switches_are_refused_by_oberon() {
         ),
         (9, "mr_head", json!({"project_id": 7, "iid": 3}), "approve"),
         (90, "mr_info", json!({"project": "g/p", "iid": 3}), "review_mr"),
+        (92, "merge_check", json!({"project": "g/p", "iid": 3}), "review_mr"),
+        (
+            93,
+            "merge",
+            json!({"project_id": 7, "iid": 3, "sha": "a".repeat(40), "target_branch": "main", "squash": false}),
+            "review_mr",
+        ),
         (
             91,
             "review",
@@ -1178,7 +1185,8 @@ impl TokenJson for Init {
                       "groups": self.scope.groups},
             "allow": {"review_mr": a.review_mr, "process_issue": a.process_issue, "comment": a.comment,
                       "issue_update": a.issue_update, "clone": a.clone, "push": a.push,
-                      "create_mr": a.create_mr, "approve": a.approve, "mr_update": a.mr_update, "pipeline": a.pipeline},
+                      "create_mr": a.create_mr, "approve": a.approve, "mr_update": a.mr_update, "pipeline": a.pipeline,
+                      "merge": a.merge},
             "mr": kind(&self.mr), "issue": kind(&self.issue), "keep_repo_claude": self.keep_repo_claude,
             "poll_secs": self.poll_secs,
             "since": self.since, "internal_notes": self.internal_notes
@@ -1703,6 +1711,151 @@ async fn mr_reviewers_are_limited_to_trusted_users_and_the_bot() {
     )
     .await;
     assert!(v["error"].as_str().unwrap().contains("mr_update is off"), "{v}");
+}
+
+/// merge_check、merge (agent 的合併)：查到的現況完整；開關關閉、範圍外、HEAD 或目標分支不同、sha 變形、多出的欄位、
+/// GitLab 不能合併時都不送出
+#[tokio::test]
+async fn agent_merges_are_bound_to_the_head_and_target() {
+    let s = MockServer::start().await;
+    let head = "a".repeat(40);
+    let get = |p: &str, body: Value| {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v4{p}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+    };
+    get("/user", json!({"id": 1, "username": "uran-bot"})).mount(&s).await;
+    for (id, p) in [(7, "g/p"), (8, "other/x")] {
+        for key in [id.to_string(), p.replace('/', "%2F")] {
+            get(
+                &format!("/projects/{key}"),
+                json!({"id": id, "path_with_namespace": p, "http_url_to_repo": format!("{}/{p}.git", s.uri())}),
+            )
+            .mount(&s)
+            .await;
+        }
+    }
+    for (iid, state, status) in [
+        (3, "opened", "mergeable"),
+        (4, "opened", "discussions_not_resolved"),
+        (5, "merged", "not_open"),
+    ] {
+        get(
+            &format!("/projects/7/merge_requests/{iid}"),
+            json!({"iid": iid, "state": state, "sha": head, "detailed_merge_status": status, "title": "Fix",
+                "source_branch": "feat", "target_branch": "main", "squash_on_merge": true,
+                "force_remove_source_branch": true, "head_pipeline": {"id": 9, "status": "success"}}),
+        )
+        .mount(&s)
+        .await;
+    }
+    get(
+        "/projects/7/merge_requests/3/approvals",
+        json!({"approved_by": [{"user": {"username": "alice"}}], "approvals_left": 1}),
+    )
+    .mount(&s)
+    .await;
+    let thread =
+        |resolvable: bool, resolved: bool| json!({"notes": [{"resolvable": resolvable, "resolved": resolved}]});
+    // 第一頁滿 100 串 (其中 1 串未解決)，第二頁再 1 串
+    let mut first = vec![thread(true, true); 98];
+    first.extend([thread(true, false), thread(false, false)]);
+    for (page, list) in [("1", first), ("2", vec![thread(true, false)])] {
+        Mock::given(method("GET"))
+            .and(path("/api/v4/projects/7/merge_requests/3/discussions"))
+            .and(wiremock::matchers::query_param("page", page))
+            .respond_with(ResponseTemplate::new(200).set_body_json(list))
+            .mount(&s)
+            .await;
+    }
+    Mock::given(method("PUT"))
+        .and(path("/api/v4/projects/7/merge_requests/3/merge"))
+        .and(body_json(json!({"sha": head, "squash": false})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"iid": 3, "state": "merged"})))
+        .expect(1)
+        .mount(&s)
+        .await;
+    let mut c = cfg(&s.uri());
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
+    let (r, w) = tokio::io::split(theirs);
+    let l2 = link.clone();
+    tokio::spawn(async move { l2.attach(r, w).await });
+    let (cr, mut cw) = tokio::io::split(ours);
+    let mut cr = BufReader::new(cr);
+    let good = json!({"project_id": 7, "iid": 3, "sha": head, "target_branch": "main", "squash": false});
+    // 舊版 core 沒有這個欄位：關閉
+    assert!(!c.allow.merge);
+    let init = json!({"id": 1, "op": "init", "args": c.token_json()});
+    assert_eq!(call(&mut cw, &mut cr, &init.to_string()).await["ok"], true);
+    for (op, args) in [
+        ("merge_check", json!({"project": "g/p", "iid": 3})),
+        ("merge", good.clone()),
+    ] {
+        let v = call(&mut cw, &mut cr, &json!({"id": 2, "op": op, "args": args}).to_string()).await;
+        assert!(
+            v["error"].as_str().unwrap().contains("gitlab.allow.merge is off"),
+            "{v}"
+        );
+    }
+    c.allow.merge = true;
+    let init = json!({"id": 3, "op": "init", "args": c.token_json()});
+    assert_eq!(call(&mut cw, &mut cr, &init.to_string()).await["ok"], true);
+    let check = |project: &str, iid: u64| {
+        json!({"id": 4, "op": "merge_check", "args": {"project": project, "iid": iid}}).to_string()
+    };
+    let v = call(&mut cw, &mut cr, &check("g/p", 3)).await;
+    assert_eq!(
+        v["result"],
+        json!({"project_id": 7, "path": "g/p", "title": "Fix", "source_branch": "feat", "target_branch": "main",
+            "sha": head, "pipeline": "success", "unresolved": 2, "unresolved_more": false, "approved": 1,
+            "approvals_left": 1, "squash": true, "remove_source_branch": true}),
+        "{v}"
+    );
+    for (project, iid, why) in [
+        ("g/p", 4, "not mergeable: discussions_not_resolved"),
+        ("g/p", 5, "not open"),
+        ("g/p", 0, "invalid iid"),
+        ("other/x", 3, "scope"),
+    ] {
+        let v = call(&mut cw, &mut cr, &check(project, iid)).await;
+        assert!(v["error"].as_str().unwrap().contains(why), "{project} {iid}: {v}");
+    }
+    for (change, why) in [
+        (json!({"sha": "b".repeat(40)}), "new commits"),
+        (json!({"sha": "A".repeat(40)}), "40 lowercase"),
+        (json!({"sha": ""}), "40 lowercase"),
+        (json!({"target_branch": "release"}), "target branch changed"),
+        (json!({"target_branch": ""}), "target branch changed"),
+        (json!({"iid": 4}), "not mergeable"),
+        (json!({"iid": 5}), "not open"),
+        (json!({"iid": 0}), "invalid iid"),
+        (json!({"project_id": 8}), "scope"),
+        (json!({"skip": true}), "invalid arguments"),
+        (json!({"sha": null}), "invalid arguments"),
+    ] {
+        let mut a = good.clone();
+        a.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        let v = call(
+            &mut cw,
+            &mut cr,
+            &json!({"id": 5, "op": "merge", "args": a}).to_string(),
+        )
+        .await;
+        assert!(v["error"].as_str().unwrap().contains(why), "{change}: {v}");
+    }
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &json!({"id": 6, "op": "merge", "args": good}).to_string(),
+    )
+    .await;
+    assert_eq!(
+        v["result"],
+        json!({"merged": true, "sha": head, "target_branch": "main"}),
+        "{v}"
+    );
 }
 
 /// set_labels：MR 與 Issue 各送到自己的路徑；GitLab 沒有照做時回錯誤；不存在的 label、開關關閉、範圍外、參數不合時不送出

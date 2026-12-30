@@ -122,7 +122,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限範圍內
 | clone 範圍內的專案 | `clone` | |
 | push 分支 | `push` | 見 [`push`](../mcp-tools.md#repo-與-push) |
 | 開 MR | `create_mr`、`push` | |
-| merge | 不能 | |
+| 合併 MR | `merge`、`review_mr` | 每次，`gitlab.approval.merge = auto` 時免；主對話預設不能代核准 |
 | 一併處理其他 MR | `review_mr` | 有 MR 不能直接接手時 |
 
 權限 (允許、詢問、拒絕) 與預設值見 [GitLab 設定](configuration.md)。

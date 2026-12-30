@@ -1251,6 +1251,7 @@ export const GITLAB_OP: Record<string, string> = {
   search_code: "搜尋程式碼",
   comment_on: "留言",
   label_on: "改 label",
+  merge_mr: "合併 MR",
   propose_reply: "提出回覆",
   list_mrs: "MR 清單",
   list_issues: "Issue 清單",

@@ -8,7 +8,7 @@ Streamable HTTP 的 JSON 回應模式：`POST /mcp`，單一 JSON-RPC 2.0 物件
 |---|---|
 | `initialize` | protocol 版本 `2025-06-18`、`2025-03-26`、`2024-11-05` |
 | `ping` | — |
-| `tools/list` | 下表的 66 個 tool 與 `permission_prompt`；指揮用的 7 個 (`spawn_thread`、`message_thread`、`stop_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只在 core 的 `agent_modes` 回報 Agent 開了 `coordinate` 時列出，Thread 互傳訊息的 3 個 (`list_peers`、`send_peer`、`read_peers`) 只在它回報 `peers` 為 `true` 時列出，交接檔案的 2 個 (`share_files`、`list_handoffs`) 只在它回報 `handoff` 為 `true` 時列出，`notify_user` 只在它回報 `notify` 為 `true` 時列出；core 拒絕或格式不對時不列；core 沒連線 (先等最多 15 秒) 或 5 秒內沒回覆時，沿用這個 session 上次的清單，沒有時全部列出 (能不能用由 core 在每次呼叫時檢查) |
+| `tools/list` | 下表的 68 個 tool 與 `permission_prompt`；指揮用的 7 個 (`spawn_thread`、`message_thread`、`stop_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只在 core 的 `agent_modes` 回報 Agent 開了 `coordinate` 時列出，Thread 互傳訊息的 3 個 (`list_peers`、`send_peer`、`read_peers`) 只在它回報 `peers` 為 `true` 時列出，交接檔案的 2 個 (`share_files`、`list_handoffs`) 只在它回報 `handoff` 為 `true` 時列出，`notify_user` 只在它回報 `notify` 為 `true` 時列出；core 拒絕或格式不對時不列；core 沒連線 (先等最多 15 秒) 或 5 秒內沒回覆時，沿用這個 session 上次的清單，沒有時全部列出 (能不能用由 core 在每次呼叫時檢查) |
 | `tools/call` | 見下表 |
 | 沒有 `id` 的 notification | 回 202，不處理 |
 
@@ -166,6 +166,10 @@ core 沒連線 (daemon 重啟、更新) 時，`tools/call` 先等它重新連上
 | `label_on` | `project`、`kind`、`iid`：同 `comment_on` | 加或移除範圍內任一 MR、Issue 的 label (不需 claim) | 130 秒 |
 | | `add_labels`、`remove_labels`：合計 1..=20 | `gitlab.label_any`：`deny` 時為錯誤、`ask` 時回傳 `pending_approval`、`allow` 直接送出 | |
 | | `approval_id`：選用 | 核准綁定 agent、專案、類型、iid 與 label | |
+| `merge_mr` | `project`：id 或 `group/project`；`iid` | 合併範圍內的 MR (不需 claim)：`{merged, sha, target_branch}`；GitLab 不能合併時為錯誤 | 130 秒 |
+| | `sha`：agent 看過的 HEAD，40 字元小寫 hex | 與 MR 目前的不同時為錯誤 | |
+| | `squash`：選用，省略時照 MR 的設定 | `gitlab.approval.merge`：`ask` 時回傳 `pending_approval`、`auto` 直接合併；`gitlab.allow.merge` 關閉時為錯誤 | |
+| | `approval_id`：選用 | 核准綁定 agent、專案、iid、HEAD、目標分支與 squash | |
 | `ask_human` | `id`：自己 claim 中的任務 | `{question_id, task, status: waiting_for_answer}`：任務回到佇列並暫停 | |
 | | `question`：1..=4000 字元 | 使用者回答後重新排隊給同一個 agent，`claim_task` 的 `questions` 帶回答 | |
 | `request_human_takeover` | `id`：自己 claim 中的任務 | 任務標為 `failed`，結果為 `needs a human: <reason>`| |
@@ -218,7 +222,7 @@ core 回傳 `pending_approval` 時，miranda 先不回給 agent，每秒以 `app
 
 | 結果 | 回給 agent |
 |---|---|
-| `approved`，tool 有 `approval_id` 參數 (`claim_task`、`review`、`push`、`read_mr`、`comment_on`、`label_on`、`run_pipeline`、`request_related_mrs`、`clone`、`comment`、`issue_update`、`mr_update`、`create_mr`、`resolve_thread`)，且該 tool 的上限放得進剩下的時間 | 帶 `approval_id` 以同樣的參數再呼叫一次 core，回傳那次的結果；再得到 `pending_approval` 時不再等，直接回傳 |
+| `approved`，tool 有 `approval_id` 參數 (`claim_task`、`review`、`push`、`read_mr`、`comment_on`、`label_on`、`run_pipeline`、`request_related_mrs`、`clone`、`comment`、`issue_update`、`mr_update`、`create_mr`、`merge_mr`、`resolve_thread`)，且該 tool 的上限放得進剩下的時間 | 帶 `approval_id` 以同樣的參數再呼叫一次 core，回傳那次的結果；再得到 `pending_approval` 時不再等，直接回傳 |
 | `approved`，上限放不進剩下的時間 (`push`、`clone`、`request_related_mrs` 一律如此) | `{"approval_id", "approval_status": "approved", "note"}`：提示只帶 `approval_id` 再呼叫一次 |
 | `approved`、`used`，其他 tool | `{"approval_id", "approval_status"}` |
 | `denied`、`expired` | `isError: true`，訊息含核准編號與狀態 |

@@ -20,7 +20,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - [權限模式](configuration.md#權限模式) 為 `notify`、`silent` 的動作 (`package`、`component`、`forward`、`transfer`) 立即核准並套用 (`component` 在背景安裝，要幾分鐘)
     - 等待的細節見 [miranda 協定](../moons/miranda/docs/protocol.md#等核准)
     - 綁定請求內容，見[核准](cli/tasks.md#核准)
-    - 權限為「詢問」的 GitLab 操作 ([三態權限](gitlab/configuration.md)) 也一樣：`clone`、`comment`、`create_mr`、`issue_update`、`mr_update`、`resolve_thread`、`review`、`run_pipeline` 可帶 `approval_id`
+    - 權限為「詢問」的 GitLab 操作 ([三態權限](gitlab/configuration.md)) 也一樣：`clone`、`comment`、`create_mr`、`issue_update`、`merge_mr`、`mr_update`、`resolve_thread`、`review`、`run_pipeline` 可帶 `approval_id`
 - **身分**：agent 名稱沒有認證，只防誤操作，見[已知風險](security.md#已知風險)
 - **不可信**：讀 GitLab 的結果都標示為不可信
 - **遮蔽憑證**：`read_mr`、`mr_versions` 的 diff、`search_code`、`read_reports` 中的憑證換成 `[redacted: 類別]`
@@ -353,7 +353,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
     - 省略 `description` 時由 core 以分支的 commit 組成：只有一個 commit 時為它的內文 (去掉最後的 trailer)，多個時列出標題 (最多 50 個)。清洗與核准同自己寫的；核准後又 push 了新的 commit 使描述改變時，要重新核准
     - 標題最多 255 個字元 (GitLab 的上限)，清洗後超過時拒絕
     - 標題中不允許的 mention、跨專案引用的符號與開頭的 `/指令` 換成全形，見 [`gitlab.comment_filters`](gitlab/configuration.md)
-    - agent 不能 merge
+    - 合併用 [`merge_mr`](#留言與審查)
     - push 的專案要仍在範圍內 (`push`、`mr_update` 也是)，不只任務的專案
     - 核准的摘要列出專案、來源與目標分支、標題、描述；描述放不下時寫明只顯示多少，核准前可看全文
     - 核准綁定專案：核准後把同名的分支推到別的專案時要重新核准
@@ -427,6 +427,16 @@ GitLab 的 CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml
     - 核准：`pipeline` 為詢問時每次，預設詢問；MR 作者不是觸發者、信任的使用者或 bot 時，設為允許也要核准
         - 核准綁定 MR、動作、commit 與最新的 pipeline；之後有新的 commit 或 pipeline 就要重新申請
     - 立即回傳 pipeline 的 id 與狀態，不等結果
+- `merge_mr`：`{project, iid, sha, squash}` 合併範圍內的 MR，不需 claim
+    - `sha`：Agent 看過的 commit (`read_mr` 給的)；MR 目前的 commit 不同時拒絕，並回報目前的是哪一個
+    - GitLab 的 `detailed_merge_status` 不是 `mergeable` 時拒絕並說明原因 (pipeline 失敗、有未解決的討論、需要核准等)，不請求核准
+    - `squash` 省略時照 MR 的設定；是否刪除來源分支一律照 MR 的設定
+    - 開關：`merge` 與 `review_mr`
+    - 核准：每次，`gitlab.approval.merge = auto` 時免
+        - 核准綁定 commit、目標分支與 squash，其中一項變了就要重新核准
+        - 摘要列出分支、commit、pipeline 結果、未解決的討論數、核准數與標題；放不下時拒絕，請你自己合併
+        - 主對話預設不能代核准 ([`approves`](configuration.md#agents名稱) 的 `mr_merge`)
+    - 不能用於 GitHub 的 PR
 - `mr_update`：設定 MR 的 reviewer，一次合計 ≤ 10
     - `mr`：這個任務開的 MR 的編號，省略時為 MR 任務本身；任務在不同專案開了相同編號的 MR 時要加 `project` (id 或路徑)
     - 只能指定 MR 的觸發者、信任的使用者與 bot

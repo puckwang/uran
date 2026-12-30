@@ -367,6 +367,11 @@ async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
             r#"{"project":"g/q","kind":"mr","iid":4,"add_labels":["bug"]}"#,
             json!({"project": "g/q", "kind": "mr", "iid": 4, "add_labels": ["bug"], "remove_labels": []}),
         ),
+        (
+            "merge_mr",
+            r#"{"project":"g/q","iid":4,"sha":"0123456789abcdef0123456789abcdef01234567"}"#,
+            json!({"project": "g/q", "iid": 4, "sha": "0123456789abcdef0123456789abcdef01234567"}),
+        ),
         ("list_labels", r#"{"project":"7"}"#, json!({"project": "7"})),
         (
             "ask_human",

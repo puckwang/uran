@@ -583,6 +583,18 @@ struct LabelOnArgs {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct MergeMrArgs {
+    project: String,
+    iid: u64,
+    sha: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    squash: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approval_id: Option<u64>,
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum ItemKind {
     Mr,
@@ -2087,6 +2099,22 @@ pub fn tools() -> Value {
             }
         },
         {
+            "name": "merge_mr",
+            "description": "Merge an open merge request in the bot's scope, without claiming a task. Only when the user or your task asked for the merge: it cannot be undone. GitLab must report it as mergeable (pipeline, approvals, threads, conflicts), otherwise the reason is returned: do not work around it. sha is the head commit you reviewed (read_mr gives it); if new commits were pushed the call is refused, so review them first. Depending on the user's setting it needs the user's approval (the default; the call waits up to 10 minutes and then merges; if nobody decides in time it returns pending_approval: call wait_approval, then again with only approval_id), merges directly, or is refused. An approval covers only that commit, target branch and squash choice. Whether the source branch is deleted follows the merge request's own setting.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": {"type": "string", "minLength": 1, "maxLength": 255},
+                    "iid": {"type": "integer", "minimum": 1},
+                    "sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+                    "squash": {"type": "boolean", "description": "Default: the merge request's own setting"},
+                    "approval_id": {"type": "integer", "minimum": 1}
+                },
+                "required": ["project", "iid", "sha"],
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "ask_human",
             "description": "Ask the user a question you need answered to continue your claimed task (free text, unlike request_approval). Put every question you have into this one call, numbered: the task goes back to the queue, held for you, and waits for the answer; end your session after asking. Once answered it is queued for you again and claim_task returns the question and answer in `questions`. When no one is watching (a task run) use this instead of guessing. Not for a thread's own task: report blocked to the coordinator chat instead.",
             "inputSchema": {
@@ -3458,6 +3486,22 @@ fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<D
             rules(name, &label_rules(&a.add_labels, &a.remove_labels))?;
             Ok(("label_on", json!(a), Some(COMMENT_TIMEOUT)))
         }
+        "merge_mr" => {
+            let a: MergeMrArgs = serde_json::from_value(args).map_err(bad)?;
+            rules(
+                name,
+                &[
+                    len_rule("project", a.project.as_str(), 255),
+                    id_rule("iid", a.iid),
+                    id_rule("approval_id", a.approval_id),
+                    (
+                        a.sha.len() == 40 && a.sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                        "sha must be 40 lowercase hex characters".into(),
+                    ),
+                ],
+            )?;
+            Ok(("merge_mr", json!(a), Some(COMMENT_TIMEOUT)))
+        }
         "ask_human" => {
             let a: AskHumanArgs = serde_json::from_value(args).map_err(bad)?;
             rules(
@@ -3737,7 +3781,7 @@ async fn recall(
 }
 
 /// 核准後帶 `approval_id` 以同樣的參數重試的 tool (op)；其他的只回傳核准的結果
-const RETRY_OPS: [&str; 14] = [
+const RETRY_OPS: [&str; 15] = [
     "claim_task",
     "review",
     "push",
@@ -3752,6 +3796,7 @@ const RETRY_OPS: [&str; 14] = [
     "mr_update",
     "create_mr",
     "resolve_thread",
+    "merge_mr",
 ];
 /// 只查詢、不改變狀態的 op：處理中斷線時可以再送一次 (`read_peers` 會標成已讀、`read_mr` 可能建立核准，不在內)
 const READ_OPS: [&str; 19] = [
@@ -4373,6 +4418,7 @@ mod tests {
                 "propose_reply",
                 "comment_on",
                 "label_on",
+                "merge_mr",
                 "ask_human",
                 "request_human_takeover",
                 "request_package",
@@ -5674,6 +5720,33 @@ mod tests {
         ] {
             assert!(v("comment_on", bad.clone()).is_err(), "{bad}");
         }
+        // merge_mr：一定要帶看過的 HEAD (40 字元小寫 hex)；未知欄位拒絕
+        let merge = |more: Value| {
+            let mut a = json!({"project": "g/p", "iid": 3, "sha": "a".repeat(40)});
+            a.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            v("merge_mr", a)
+        };
+        for good in [json!({}), json!({"squash": false}), json!({"approval_id": 1})] {
+            assert!(merge(good.clone()).is_ok(), "{good}");
+        }
+        for bad in [
+            json!({"sha": null}),
+            json!({"sha": "A".repeat(40)}),
+            json!({"sha": "a".repeat(39)}),
+            json!({"sha": format!("{}\n", "a".repeat(40))}),
+            json!({"iid": 0}),
+            json!({"project": ""}),
+            json!({"squash": "yes"}),
+            json!({"approval_id": 0}),
+            json!({"target_branch": "main"}),
+            json!({"force": true}),
+        ] {
+            assert!(merge(bad.clone()).is_err(), "{bad}");
+        }
+        assert!(
+            v("merge_mr", json!({"project": "g/p", "iid": 3})).is_err(),
+            "sha is required"
+        );
         // label_on：至少一個 label，合計 ≤ 20；類型只接受 mr、issue；未知欄位拒絕
         let on = |more: Value| {
             let mut a = json!({"project": "g/p", "kind": "mr", "iid": 3});
@@ -6547,6 +6620,7 @@ mod tests {
                 json!({"project": "g/p", "kind": "mr", "iid": 1, "add_labels": ["x"]}),
             ),
             ("run_pipeline", json!({"project": "g/p", "iid": 1, "action": "retry"})),
+            ("merge_mr", json!({"project": "g/p", "iid": 1, "sha": "a".repeat(40)})),
         ] {
             let (tool, args) = public(name, args);
             let t = validate_call(Some(json!({"name": tool, "arguments": args}))).unwrap().2;

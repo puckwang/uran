@@ -104,6 +104,7 @@ impl State {
             "diff_refs": {"base_sha": base, "head_sha": head, "start_sha": base},
             // scenario 的 MR 可指定 `changes_count` (字串，例如 "1000+")；沒有時為 null (GitLab 尚未計算)
             "changes_count": m["changes_count"],
+            "detailed_merge_status": "mergeable",
         }))
     }
 
@@ -416,6 +417,21 @@ fn api(st: &mut State, req: &Req) -> Resp {
                 status: 204,
                 headers: vec![],
                 body: Vec::new(),
+            }
+        }
+        ("GET", ["projects", _, "merge_requests", _, "diffs"]) => json_resp(200, json!([])),
+        ("GET", ["projects", _, "merge_requests", _, "approvals"]) => {
+            json_resp(200, json!({"approved_by": [], "approvals_left": 0}))
+        }
+        // 同 GitLab：`sha` 不是目前的 HEAD 時回 409
+        ("PUT", ["projects", pid, "merge_requests", iid, "merge"]) => {
+            let mr = st.mr(num(pid).unwrap_or(0), num(iid).unwrap_or(0));
+            let same = mr.is_some_and(|m| m["sha"].is_string() && m["sha"] == req.json()["sha"]);
+            st.record(req, json!({}));
+            if same {
+                json_resp(200, json!({"state": "merged"}))
+            } else {
+                json_resp(409, json!({"message": "SHA does not match HEAD of source branch"}))
             }
         }
         ("POST", ["projects", _, "merge_requests", _, "approve" | "unapprove"]) => {

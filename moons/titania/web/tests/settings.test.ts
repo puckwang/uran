@@ -15,10 +15,10 @@ const entries: ConfigEntry[] = [
 const writable = (k: string) => entries.find((e) => e.key === k)?.writable === true;
 
 describe("設定表單", () => {
-  it("每個分頁的鍵不重複，且與 proto 的 143 個鍵相同 (三態權限一列兩個鍵；資料庫的開關在「功能」與「資料庫」都有)", () => {
+  it("每個分頁的鍵不重複，且與 proto 的 145 個鍵相同 (三態權限一列兩個鍵；資料庫的開關在「功能」與「資料庫」都有)", () => {
     const keys = Object.values(FORMS).flatMap((g: Group[]) => rowsOf(g).flatMap(rowKeys));
     expect(keys.filter((k, i) => keys.indexOf(k) !== i)).toEqual(["db.enabled"]);
-    expect(new Set(keys).size).toBe(143);
+    expect(new Set(keys).size).toBe(145);
   });
 
   it("三態權限：兩個鍵 ↔ 允許、詢問、拒絕", () => {
@@ -188,7 +188,7 @@ describe("降低防護的後果", () => {
       expect(risky.length, key).toBeLessThan(values.length);
       return true;
     });
-    expect(keys).toHaveLength(37);
+    expect(keys).toHaveLength(38);
   });
 });
 

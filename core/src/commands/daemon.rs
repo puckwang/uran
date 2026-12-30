@@ -535,6 +535,20 @@ struct LabelOnArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct MergeMrArgs {
+    project: String,
+    iid: u64,
+    /// agent 看過的 HEAD：和 MR 目前的不同時拒絕
+    sha: String,
+    /// 省略時依 MR 與專案的設定
+    #[serde(default)]
+    squash: Option<bool>,
+    #[serde(default)]
+    approval_id: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AskHumanArgs {
     id: i64,
     question: String,
@@ -4767,6 +4781,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
         }
         "comment_on" => comment_on(store, env, agent, &req.session, args(req.args)?),
         "label_on" => label_on(store, env, agent, &req.session, args(req.args)?),
+        "merge_mr" => merge_mr(store, env, agent, args(req.args)?),
         "ask_human" => {
             let a: AskHumanArgs = args(req.args)?;
             let id = positive(a.id)?;
@@ -4871,6 +4886,8 @@ pub const HUMAN_TAKEOVER: &str = "needs a human: ";
 pub const COMMENT_ACTION: &str = "comment";
 /// `label_on` 的核准動作 (`gitlab.label_any = ask`)
 pub const LABEL_ACTION: &str = "label";
+/// `merge_mr` 的核准動作 (`gitlab.approval.merge = "ask"`)
+pub const MERGE_ACTION: &str = "gitlab merge";
 /// `request_related_mrs` 的核准動作
 pub const RELATED_ACTION: &str = "related mrs";
 /// 接手不是指定給自己的任務 (claim 權限為詢問或不受信任)、轉給沒有 session 且不能直接接手的 agent、讀範圍外的 MR、請求套件的核准動作
@@ -5853,6 +5870,54 @@ fn run_pipeline(store: &Store, env: &Env, agent: &str, a: RunPipelineArgs) -> Re
         Gate::Wait(v) => Ok(v),
         Gate::Go(spent) => send_spent(store, env, spent, "run_pipeline", call, oberon::COMMENT_TIMEOUT),
     }
+}
+
+/// `merge_mr`：合併範圍內的 MR (不需要 claim 任務)。權限依 `gitlab.allow.merge`、`gitlab.approval.merge`；詢問時核准綁定
+/// agent、專案 id、iid、HEAD、目標分支與 squash。不論哪一種都要 GitLab 認定可以合併，且 HEAD 是 agent 看過的那一個
+fn merge_mr(store: &Store, env: &Env, agent: &str, a: MergeMrArgs) -> Result<Value> {
+    check_item("mr", &a.project, a.iid)?;
+    if !valid_sha(&a.sha) {
+        return Err(Error::new("sha must be 40 lowercase hex characters"));
+    }
+    let g = env.gitlab();
+    g.require(g.allow.merge, "merge")?;
+    g.require(g.handles("mr"), kind_switch("mr"))?;
+    // 每次都重新查 (核准後重送也是)：HEAD、目標分支或 squash 變了就和核准的不符
+    let m = oberon_link(env)?.call(
+        "merge_check",
+        json!({"project": a.project, "iid": a.iid}),
+        oberon::COMMENT_TIMEOUT,
+    )?;
+    in_scope(env, &m)?;
+    let text = |k: &str| m.get(k).and_then(Value::as_str).unwrap_or_default();
+    let invalid = || Error::new("oberon: invalid merge_check result");
+    let project_id = m.get("project_id").and_then(Value::as_u64).ok_or_else(invalid)?;
+    let (head, target) = (text("sha"), text("target_branch"));
+    if !valid_sha(head) || target.is_empty() {
+        return Err(invalid());
+    }
+    if head != a.sha {
+        return Err(Error::new(format!(
+            "the merge request is now at {head}, not {}: review the new commits, then call merge_mr with the new sha (a new approval is needed)",
+            a.sha
+        )));
+    }
+    let squash = a
+        .squash
+        .unwrap_or_else(|| m.get("squash").and_then(Value::as_bool) == Some(true));
+    let call = json!({"project_id": project_id, "iid": a.iid, "sha": head, "target_branch": target, "squash": squash});
+    let summary = approval_text::merge(agent, text("path"), a.iid, &m, squash);
+    // 使用者核准前要看得到完整的分支與標題
+    if summary.contains(crate::permits::CUT) {
+        return Err(Error::new(
+            "the branch names or the title are too long to show in one approval; ask the user to merge it",
+        ));
+    }
+    let spent = match ask_gate(store, env, "merge", 0, agent, a.approval_id, &call, &summary, "", "")? {
+        Gate::Go(s) => s,
+        Gate::Wait(v) => return Ok(v),
+    };
+    send_spent(store, env, spent, "merge", call, oberon::COMMENT_TIMEOUT)
 }
 
 /// `comment_on`：對範圍內任一 MR、Issue 留言 (不需要 claim 任務)。依 `gitlab.comment_any`：`deny` 拒絕、`ask` 每則經
@@ -7488,6 +7553,7 @@ const GITLAB_OPS: &[&str] = &[
     "list_labels",
     "comment_on",
     "label_on",
+    "merge_mr",
     "propose_reply",
 ];
 
@@ -7719,6 +7785,7 @@ fn slow_request(line: &[u8]) -> Option<(bool, String)> {
             | "list_labels"
             | "comment_on"
             | "label_on"
+            | "merge_mr"
             // 在 agent 容器內執行 git diff (最多 CHECKLIST_TIMEOUT)
             | "checklist_gen"
             // 在 agent 容器內讀 lockfile，再等 cressida
@@ -14237,6 +14304,140 @@ mod tests {
         );
     }
 
+    /// merge_mr：預設每次核准，綁定 HEAD、目標分支與 squash；之後有新的 push 或換了目標分支要重新核准，用過的不能再用；
+    /// 允許時直接合併，但仍要求 agent 看過的 HEAD；拒絕、範圍外、GitLab 不能合併時不送出，也不請求核准
+    #[test]
+    fn merge_mr_follows_the_policy_and_binds_the_approval() {
+        let (_t, s) = store();
+        let calls = Arc::new(Mutex::new(vec![]));
+        let (one, two) = ("a".repeat(40), "b".repeat(40));
+        let now = Arc::new(Mutex::new(
+            json!({"project_id": 7, "path": "g/p", "sha": one, "source_branch": "feat", "target_branch": "main",
+            "pipeline": "success", "unresolved": 0, "unresolved_more": false, "approved": 1, "approvals_left": 0,
+            "squash": true, "remove_source_branch": false, "title": "Fix login"}),
+        ));
+        let fail = Arc::new(Mutex::new(None::<String>));
+        let (c2, n2, f2) = (calls.clone(), now.clone(), fail.clone());
+        let mut env = gitlab_env(Oberon::fake(move |op, args| {
+            c2.lock().unwrap().push((op.to_string(), args.clone()));
+            match op {
+                "merge_check" => match f2.lock().unwrap().clone() {
+                    Some(e) => Err(e),
+                    None => Ok(n2.lock().unwrap().clone()),
+                },
+                _ => Ok(json!({"merged": true})),
+            }
+        }));
+        let sent = || sent_ops(&calls, "merge");
+        let base = json!({"project": "g/p", "iid": 3, "sha": one});
+        let with = |more: Value| {
+            let mut a = base.clone();
+            a.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            a
+        };
+        let merge = |env: &Env, a: Value| call_op(&s, env, "merge_mr", a);
+        let refused = |env: &Env, a: Value, why: &str| {
+            let r = merge(env, a);
+            assert!(r["error"].as_str().is_some_and(|e| e.contains(why)), "{why}: {r}");
+        };
+        assert_eq!(env.gitlab.permission("merge"), Permission::Ask, "asks by default");
+
+        // 不請求核准就拒絕：sha 變形、舊的 HEAD、GitLab 不能合併、範圍外、看不到全部
+        for sha in ["", "HEAD", &"a".repeat(39), &"A".repeat(40), &format!("{one}\n")] {
+            refused(&env, with(json!({"sha": sha})), "40 lowercase hex");
+        }
+        for bad in [json!({"iid": 0}), json!({"project": "g/../p"})] {
+            refused(&env, with(bad), "give a project");
+        }
+        refused(&env, with(json!({"project": "github:o/r"})), "does not support GitHub");
+        assert!(calls.lock().unwrap().is_empty(), "rejected before calling oberon");
+        assert_eq!(
+            merge(&env, with(json!({"target_branch": "main"})))["ok"],
+            false,
+            "unknown field"
+        );
+        refused(&env, with(json!({"sha": two})), "is now at");
+        *fail.lock().unwrap() = Some("not mergeable: ci_must_pass".into());
+        refused(&env, base.clone(), "ci_must_pass");
+        *fail.lock().unwrap() = None;
+        let set = |k: &str, v: Value| now.lock().unwrap()[k] = v;
+        set("title", json!("x".repeat(256)));
+        refused(&env, base.clone(), "too long");
+        set("title", json!("a\u{202e}b"));
+        refused(&env, base.clone(), "too long");
+        set("title", json!("Fix login"));
+        set("project_id", json!(99));
+        set("path", json!("out/side"));
+        refused(&env, base.clone(), "not in the gitlab scope");
+        set("project_id", json!(7));
+        set("path", json!("g/p"));
+        assert_eq!((s.pending_total("main").unwrap(), sent().len()), (0, 0));
+
+        // 詢問：卡片列出判斷要用的內容；主對話預設不能代核准，勾選後才可以
+        let ask = || {
+            merge(&env, base.clone())["result"]["pending_approval"]
+                .as_i64()
+                .expect("needs approval")
+        };
+        let ap = ask();
+        assert_eq!(ask(), ap, "the same request reuses the approval");
+        let a = s.approval(ap).unwrap().unwrap();
+        assert_eq!(
+            a.summary,
+            format!(
+                "main wants to merge g/p!3 from feat into main ({one}); pipeline: success; unresolved threads: 0; \
+                 approvals: 1 (0 more required); squash: yes; delete source branch: no; title: Fix login"
+            )
+        );
+        let default = crate::permits::default_approves();
+        assert!(!default.iter().any(|n| n == "mr_merge") && default.iter().any(|n| n == "mr_approve"));
+        assert!(!crate::permits::parent_may_approve(&default, &a));
+        assert!(crate::permits::parent_may_approve(&["mr_merge".into()], &a));
+        // 還沒核准、別的 agent、別的核准動作都不能用
+        let id = json!({"approval_id": ap});
+        assert_eq!(merge(&env, with(id.clone()))["ok"], false, "not approved yet");
+        s.decide(ap, true).unwrap();
+        for other in [
+            json!({"iid": 4, "approval_id": ap}),
+            json!({"squash": false, "approval_id": ap}),
+        ] {
+            assert_eq!(merge(&env, with(other.clone()))["ok"], false, "{other}");
+        }
+        let line = json!({"id": 1, "op": "merge_mr", "agent": "other", "args": with(id.clone())}).to_string();
+        let r: Value = serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap();
+        assert_eq!(r["ok"], false, "{r}");
+        // 核准後有新的 push：舊的 sha 不行，新的 sha 也不能沿用；換了目標分支也不行
+        set("sha", json!(two));
+        refused(&env, with(id.clone()), "is now at");
+        assert_eq!(merge(&env, with(json!({"sha": two, "approval_id": ap})))["ok"], false);
+        set("sha", json!(one));
+        set("target_branch", json!("production"));
+        assert_eq!(merge(&env, with(id.clone()))["ok"], false, "retargeted");
+        set("target_branch", json!("main"));
+        assert!(sent().is_empty());
+        let r = merge(&env, with(id.clone()));
+        assert_eq!(r["result"]["merged"], true, "{r}");
+        assert_eq!(
+            sent(),
+            [json!({"project_id": 7, "iid": 3, "sha": one, "target_branch": "main", "squash": true})]
+        );
+        assert_eq!(merge(&env, with(id.clone()))["ok"], false, "used once");
+        assert_eq!(sent().len(), 1);
+
+        // 允許：直接合併，HEAD 與範圍照樣檢查
+        env.gitlab.approval.merge = "auto".into();
+        refused(&env, with(json!({"sha": two})), "is now at");
+        assert_eq!(merge(&env, with(json!({"squash": false})))["ok"], true);
+        assert_eq!(sent()[1]["squash"], false);
+        // 拒絕 (不因 approval.merge 為 auto 而能用)、不處理 MR
+        env.gitlab.allow.merge = false;
+        refused(&env, base.clone(), "gitlab.allow.merge");
+        env.gitlab.allow.merge = true;
+        env.gitlab.allow.review_mr = false;
+        refused(&env, base.clone(), "gitlab.allow.review_mr");
+        assert_eq!(sent().len(), 2);
+    }
+
     /// label_on：依類型送 MR 或 Issue；參數不合、設定為拒絕、類型的更新或處理關閉、專案不在範圍內時都不送出；
     /// 詢問時核准綁定 agent、對象與 label，用過的不能再用
     #[test]
@@ -17490,6 +17691,7 @@ mod tests {
             mr_update: false,
             claim: false,
             pipeline: false,
+            merge: false,
         };
         // 類型開關 (review_mr、process_issue) 開著時，其他開關各自擋下 (類型開關關閉時任務綁定的 op 一律先被它擋下)
         let mut kinds_on = gitlab_env(fake_oberon(Arc::new(Mutex::new("a".repeat(40))), calls.clone()));

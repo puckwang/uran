@@ -40,6 +40,7 @@ fn gitlab_kind(op: &str, kind: &str) -> &'static str {
         | "read_threads"
         | "resolve_thread"
         | "mr_versions"
+        | "merge_mr"
         | "read_reports"
         | "run_pipeline"
         | "request_related_mrs" => "mr",
