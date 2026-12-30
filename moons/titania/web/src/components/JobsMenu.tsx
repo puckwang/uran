@@ -10,6 +10,7 @@ import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
 import { Icon } from "./Icon";
 import { Menu } from "./Menu";
+import { Waiting } from "./Orbit";
 import { POLL } from "./OverviewContext";
 import { Btn, InlineError, MessageBar, Txt } from "./ui";
 
@@ -116,7 +117,7 @@ function Output({ chat, name }: { chat: string; name: string }) {
   useLayoutEffect(() => {
     if (end.current && box.current) box.current.scrollTop = box.current.scrollHeight;
   }, [data?.text]);
-  if (!data) return error !== null ? <InlineError error={error} onRetry={reload} /> : <p className="ch-job-c">讀取中…</p>;
+  if (!data) return error !== null ? <InlineError error={error} onRetry={reload} /> : <Waiting text="讀取輸出中" small />;
   if (data.text === "") return <p className="ch-job-c">還沒有輸出</p>;
   return (
     <>

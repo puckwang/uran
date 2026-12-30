@@ -12,6 +12,7 @@ import { BarCell, UsagePie } from "../components/Charts";
 import { ClaudeLayers } from "../components/ClaudeLayers";
 import { Icon } from "../components/Icon";
 import { ClashConfirm, StaleNote, type Clash } from "../components/Conflict";
+import { Waiting } from "../components/Orbit";
 import { RenameDialog } from "../components/RenameDialog";
 import { POLL, useOverview } from "../components/OverviewContext";
 import { SettingsSide } from "./Settings";
@@ -1101,7 +1102,7 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
                 </span>
               </p>
             )}
-            {detail.initial && <span className="skel skel-line" aria-hidden="true" />}
+            {detail.initial && <Waiting text="讀取 Agent 中" />}
             {d && (
               <AgentSettings
                 detail={d}
@@ -1137,7 +1138,7 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
                   對話 <span className="ag-h-n">{chats.data ? myChats.length : "—"}</span>
                 </h2>
                 {chats.data && myChats.length === 0 && <div className="empty ag-sec-empty">沒有未結束的對話</div>}
-                {!chats.data && chats.loading && <span className="skel skel-line" aria-hidden="true" />}
+                {!chats.data && chats.loading && <Waiting text="讀取對話中" small />}
                 {chats.error && <InlineError error={chats.error} />}
                 {myChats.length > 0 && (
                   <ul className="ag-chats">

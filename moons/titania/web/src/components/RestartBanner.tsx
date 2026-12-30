@@ -7,8 +7,9 @@ import { asksFirst, restartBar, restarted, restartEffects } from "../lib/restart
 import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
 import { Icon } from "./Icon";
+import { Orbit } from "./Orbit";
 import { POLL } from "./OverviewContext";
-import { Btn, Dialog, MessageBar, Spinner } from "./ui";
+import { Btn, Dialog, MessageBar } from "./ui";
 
 /** 有設定還沒套用時的橫幅：套用 (要重啟時先確認)、等待中的取消、進行中與失敗的原因 (系統頁、設定頁)；`saves` 改變時立即重讀 (儲存了設定) */
 export function RestartBanner({ saves = 0 }: { saves?: number }) {
@@ -43,7 +44,7 @@ export function RestartBanner({ saves = 0 }: { saves?: number }) {
       <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       {bar && (
         <div className="sys-outdated" role="region" aria-label={title}>
-          {bar.kind === "running" ? <Spinner /> : <Icon name="alert" />}
+          {bar.kind === "running" ? <Orbit /> : <Icon name="alert" />}
           <div className="sys-outdated-b">
             <p className="sys-outdated-h">{bar.kind === "failed" ? "上次套用沒有完成" : bar.text}</p>
             {(bar.kind === "needed" || bar.kind === "failed") && bar.error !== null && (

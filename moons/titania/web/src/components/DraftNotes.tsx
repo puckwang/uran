@@ -7,6 +7,7 @@ import type { DraftList, DraftView, Published } from "../api/types";
 import { currentIds, MAX_DRAFTS_SHOWN, originLabel, publishMessage, publishableIds, staleDraft, staleFactLabel } from "../lib/drafts";
 import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
+import { Waiting } from "./Orbit";
 import { Btn, Confirm, InfoTip, InlineError, MessageBar, Tip, Txt } from "./ui";
 
 const HELP =
@@ -59,7 +60,7 @@ export function DraftNotes({ taskId }: { taskId: number }) {
         <>
           <MessageBar error={action.error} notice={action.notice} onClose={action.error ? () => action.setError(null) : undefined} />
           <InlineError error={error} onRetry={reload} />
-          {initial && <span className="skel skel-line" aria-hidden="true" />}
+          {initial && <Waiting text="讀取 draft note 中" small />}
           {data && data.drafts.length === 0 && <div className="empty">沒有 draft note</div>}
           {data && data.drafts.length > 0 && (
             <>

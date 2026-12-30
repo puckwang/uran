@@ -8,7 +8,8 @@ import { replyDraft } from "../lib/reply";
 import { useApi } from "../lib/useApi";
 import { useDirtyClose } from "./DirtyClose";
 import { DecideButtons } from "./DecideButtons";
-import { Dialog, FormSkeleton, InfoTip, InlineError, Txt } from "./ui";
+import { Waiting } from "./Orbit";
+import { Dialog, InfoTip, InlineError, Txt } from "./ui";
 
 const HELP =
   "核准後，bot 會把內容回在原本的討論串。\n發出前會檢查秘密、清掉不安全的語法，再加上你設定的前後綴。\n直接發出，不會存成 draft。預覽不顯示圖片與 HTML。";
@@ -46,10 +47,7 @@ export function ReplyReview({
       <div className="dialog-b reply-b">
         <InlineError error={error} onRetry={reload} />
         {initial && (
-          <div aria-busy="true">
-            <span className="sr-only">載入中</span>
-            <FormSkeleton rows={3} />
-          </div>
+          <Waiting text="讀取回覆中" />
         )}
         {data && (
           <>
