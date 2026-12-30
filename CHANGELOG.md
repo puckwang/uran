@@ -7,8 +7,11 @@
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-30
+
 ### 升級注意
-- `uran forward` 與 WebUI 的 http 轉送只接受 `127.0.0.1`、`localhost`、`[::1]`，以其他名稱 (例如 `tenant.localhost`) 開啟會回 403。dev server 要用名稱區分時，改用 `--https <名稱>`
+- `uran forward` 與 WebUI 的 http 轉送只能用 `127.0.0.1`、`localhost` 或 `[::1]` 開，其他名稱 (例如 `tenant.localhost`) 會回 403。要用其他名稱時，改用 `--https <名稱>`
+    - `web.hostname` 設成 `localhost` 時，轉送也不能用 `localhost` 開
 
 ### Added
 - 每段對話看得到自己的用量：「⋯ → 對話用量」顯示 token、金額、時間軸、診斷、依 tool 與 subagent，Thread 與遠端控制的對話也有。見 [docs/web/chats.md](docs/web/chats.md#對話用量)
