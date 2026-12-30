@@ -559,6 +559,7 @@ mod tests {
                 true,
                 true,
                 true,
+                true,
                 false,
             )
             .iter()
@@ -592,8 +593,20 @@ mod tests {
         // 關閉追認、檢討：不列出它們的 tool
         let off = |confirm: bool, retro: bool| {
             let id = "0123456789abcdef";
-            let a =
-                super::super::chat::turn_args(&chat_for(1), id, 1, true, &[], &[], None, confirm, true, retro, false);
+            let a = super::super::chat::turn_args(
+                &chat_for(1),
+                id,
+                1,
+                true,
+                &[],
+                &[],
+                None,
+                confirm,
+                true,
+                true,
+                retro,
+                false,
+            );
             let i = a.iter().position(|a| a == "--disallowedTools").unwrap();
             let list = a[i + 1].to_str().unwrap().to_string();
             ["mcp__uran__confirm_later", "mcp__uran__propose_lesson"].map(|t| list.split(',').any(|x| x == t))

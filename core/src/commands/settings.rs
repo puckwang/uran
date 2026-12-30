@@ -338,6 +338,7 @@ const KEYS: &[&str] = &[
     "web.watch_wakes_per_day",
     "web.chat_images",
     "web.suggest_replies",
+    "web.relay_words",
     "web.new_chat_agent",
     "web.text_app",
     "lobby.enabled",
@@ -511,6 +512,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("web.watch_wakes_per_day", Level::Direct),
     ("web.chat_images", Level::Direct),
     ("web.suggest_replies", Level::Direct),
+    ("web.relay_words", Level::Direct),
     ("web.new_chat_agent", Level::Direct),
     // 固定的清單，都是文字編輯器
     ("web.text_app", Level::Direct),
@@ -621,6 +623,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 | "remote_control"
                 | "chat_images"
                 | "suggest_replies"
+                | "relay_words"
                 | "auto_restart"
         );
     // 同名的欄位：`gitlab.comment_filters.mentions` 是文字，`lobby.mentions` 是數字
@@ -1285,9 +1288,11 @@ pub(super) fn set_effect(key: &str) -> &'static str {
         k if k.starts_with("sca.") => "saved; applies to the next check",
         "auto_restart" => "saved; the core daemon checks it every 10 s",
         "agent.image_max_age_days" | "updates.check" => "saved; applies to the next check",
-        "web.chat_minutes" | "web.background_minutes" | "web.chat_images" | "web.suggest_replies" => {
-            "saved; applies to the next turn"
-        }
+        "web.chat_minutes"
+        | "web.background_minutes"
+        | "web.chat_images"
+        | "web.suggest_replies"
+        | "web.relay_words" => "saved; applies to the next turn",
         "lobby.enabled" | "lobby.mentions" | "web.new_chat_agent" | "web.text_app" => "saved; applies now",
         k if k.starts_with("permissions.") => {
             "saved; applies when the agent container is recreated (the next `uran start` with no session open)"
@@ -2268,6 +2273,8 @@ mod tests {
         }
         let quiet = apply_set(&cfg, "web.suggest_replies", Some("false")).unwrap();
         assert!(!quiet.web.suggest_replies && !loosening(&cfg, &quiet) && !loosening(&quiet, &cfg));
+        let own = apply_set(&cfg, "web.relay_words", Some("false")).unwrap();
+        assert!(cfg.web.relay_words && !own.web.relay_words && !loosening(&cfg, &own) && !loosening(&own, &cfg));
         assert_eq!(cfg.web.text_app, "default");
         let zed = apply_set(&cfg, "web.text_app", Some("zed")).unwrap();
         assert!(zed.web.text_app == "zed" && !loosening(&cfg, &zed));

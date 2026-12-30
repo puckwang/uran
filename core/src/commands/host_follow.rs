@@ -199,6 +199,7 @@ fn web_shared(own: &WebConfig, from: &WebConfig) -> WebConfig {
         watch_wakes_per_day: from.watch_wakes_per_day,
         chat_images: from.chat_images,
         suggest_replies: from.suggest_replies,
+        relay_words: from.relay_words,
         ..own.clone()
     }
 }

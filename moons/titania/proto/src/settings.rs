@@ -182,6 +182,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("web.watch_wakes_per_day", Kind::Int),
     ("web.chat_images", Kind::Bool),
     ("web.suggest_replies", Kind::Bool),
+    ("web.relay_words", Kind::Bool),
     ("web.new_chat_agent", Kind::Text),
     ("web.text_app", Kind::Choice(&TEXT_APPS)),
     ("lobby.enabled", Kind::Bool),

@@ -972,6 +972,13 @@ message with up to 3 short replies the user might send next, one per line, in th
 Write each one in the user's language, as the user would say it, in at most 80 characters. The chat shows them as \
 buttons, not as text, so do not mention them. Leave the block out when no reply is worth suggesting.";
 
+/// 請主對話盡量轉傳原文 (`web.relay_words`)：只是偏好，不限制它自己寫；`quote` 的寫法在 tool 的說明
+const RELAY_PROMPT: &str = "Prefer passing words on to rewriting them. When a thread needs what the user said and their \
+own words are clear enough, forward the message with quote and use text for what you add, such as context, limits or \
+which part is the thread's job. The user can read each thread's last reply in this chat, so there is no need to retell \
+it when you have nothing to add. This is a preference, not a limit: write in your own words whenever that helps, for \
+example to split up or clarify a request, combine several results or say what the user must decide.";
+
 /// `claude` 的參數 (`timeout` 包住；第一回合 `--session-id`，之後 `--resume`)。`moved` 見 [`crate::claude::session_settings_name`]
 #[allow(clippy::too_many_arguments)]
 pub fn turn_args(
@@ -984,6 +991,7 @@ pub fn turn_args(
     model: Option<&str>,
     confirm_later: bool,
     replies: bool,
+    relay: bool,
     retro: bool,
     moved: bool,
 ) -> Vec<OsString> {
@@ -1033,8 +1041,13 @@ pub fn turn_args(
     args.extend(["--disallowedTools".into(), off.join(",")]);
     // 每個回合的 system prompt 都要相同 (否則 prompt cache 失效)：只看對話本身，不看這個回合。
     // Thread、流程的步驟與任務的回覆是給 Agent 或 core 讀的，不附
-    if replies && chat.parent.is_none() && chat.task_id.is_none() && chat.origin == "web" {
-        args.extend(["--append-system-prompt".into(), REPLIES_PROMPT.into()]);
+    // 合成一個 --append-system-prompt，不重複給同一個參數
+    if chat.parent.is_none() && chat.task_id.is_none() && chat.origin == "web" {
+        let on = [(replies, REPLIES_PROMPT), (relay, RELAY_PROMPT)];
+        let extra: Vec<&str> = on.iter().filter(|(on, _)| *on).map(|(_, p)| *p).collect();
+        if !extra.is_empty() {
+            args.extend(["--append-system-prompt".into(), extra.join("\n\n")]);
+        }
     }
     // claude 的 session 還沒建立 (之前的回合在 claude 輸出前就失敗) 時建立，之後接續
     let flag = if chat.session_started {
@@ -1198,6 +1211,7 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>, tail: &str) 
         model.as_deref(),
         a.confirm_later,
         cfg.web.suggest_replies,
+        cfg.web.relay_words && a.coordinates_on(),
         a.retro,
         moved,
     );
@@ -2978,6 +2992,7 @@ pub(in crate::commands) mod tests {
                 None,
                 true,
                 on,
+                false,
                 true,
                 false,
             ));
@@ -3002,6 +3017,44 @@ pub(in crate::commands) mod tests {
         }
     }
 
+    /// 轉傳原文：只附在你直接開的對話；與建議的回答合成同一個參數
+    #[test]
+    fn coordinators_are_asked_to_relay_words() {
+        let prompts = |c: &Chat, replies: bool, relay: bool| -> Vec<String> {
+            let id = "0123456789abcdef";
+            let a = strs(&turn_args(
+                c,
+                id,
+                15,
+                true,
+                &[],
+                &[],
+                None,
+                true,
+                replies,
+                relay,
+                true,
+                false,
+            ));
+            a.windows(2)
+                .filter(|w| w[0] == "--append-system-prompt")
+                .map(|w| w[1].clone())
+                .collect()
+        };
+        let main = chat(1, None);
+        assert_eq!(prompts(&main, false, true), [RELAY_PROMPT]);
+        assert_eq!(
+            prompts(&main, true, true),
+            [format!("{REPLIES_PROMPT}\n\n{RELAY_PROMPT}")]
+        );
+        assert!(prompts(&main, false, false).is_empty());
+        let thread = Chat {
+            parent: Some("11111111-2222-4333-8444-555555555555".into()),
+            ..chat(1, None)
+        };
+        assert!(prompts(&thread, true, true).is_empty() && prompts(&chat(1, Some(7)), true, true).is_empty());
+    }
+
     #[test]
     fn first_turn_creates_the_session_and_later_turns_resume() {
         let first = strs(&turn_args(
@@ -3013,6 +3066,7 @@ pub(in crate::commands) mod tests {
             &[],
             None,
             true,
+            false,
             false,
             true,
             false,
@@ -3055,6 +3109,7 @@ pub(in crate::commands) mod tests {
             Some("opus"),
             true,
             false,
+            false,
             true,
             false,
         ));
@@ -3088,6 +3143,7 @@ pub(in crate::commands) mod tests {
             None,
             true,
             false,
+            false,
             true,
             false,
         ));
@@ -3105,6 +3161,7 @@ pub(in crate::commands) mod tests {
             &[],
             None,
             true,
+            false,
             false,
             true,
             false,
@@ -5075,6 +5132,7 @@ exit 1"#,
             &[],
             None,
             true,
+            false,
             false,
             true,
             false,

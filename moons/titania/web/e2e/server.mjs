@@ -220,6 +220,7 @@ const CONFIG_DEFAULTS = {
   "web.chat_minutes": 300,
   "web.chat_images": true,
   "web.suggest_replies": true,
+  "web.relay_words": true,
   "web.new_chat_agent": "",
   "web.text_app": "zed",
   "web.max_hours": 12,

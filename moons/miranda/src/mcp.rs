@@ -677,8 +677,10 @@ const MAX_QUOTES: usize = 8;
 const MAX_QUOTE_HEAD: usize = 200;
 const QUOTE_RULE: &str = "Pass on the user's own words without retyping them: for each user message in this chat to \
     forward, its opening words, copied exactly (enough to tell it apart; the newest match is used). uran copies the \
-    whole message and the thread treats it as the user's instructions. Attached files are not forwarded. With quote, \
-    put only what you add in text, or omit text.";
+    whole message and the thread treats it as the user's instructions. If only part of a message is for this thread, \
+    quote it all the same and name that part in text. Attached files are not forwarded: a thread in your environment can \
+    read their /uploads paths, so list those in text; use share_files for others. With quote, put only what you add in \
+    text, or omit text.";
 /// spawn_thread 的 `title` 上限 (字元，同 core)
 const MAX_THREAD_TITLE: usize = 60;
 /// `schedule` 的文字上限 (bytes)、cron 的上限與稍後喚醒最久的分鐘數 (core 的 `schedules` 相同)
@@ -1440,7 +1442,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "spawn_thread",
-            "description": "For a coordinator chat (coordinate mode): hand work to yourself or another agent you may direct (agents.<you>.coordinates) as a thread, with your text (marked as from you), the user's own messages (quote) and a short title. Every thread gets one task, claimed by the thread: target group/project!12 (merge request) or group/project#3 (issue) makes it a GitLab task under the same rules as creating a task from an MR or issue (scope, exclusions, creator trust), so the thread can review and comment on it; without target it is a custom task. The task ends when you close the thread. model and effort apply to every turn of the thread (default: the thread agent's settings). It runs with its own permissions; uran wakes you when its turn ends or it waits for permission. Prefer parallel threads for independent work, each with a clear goal, scope and definition of done. The user sets how many threads may be open and running per chat and in the whole tree (default 20, 4 and 8); a thread opens threads only within agents.<top coordinator>.thread_depth levels. An agent on another computer is <host>:<agent> (list_agents shows the ones you may direct): it works on its own copy of the files there, and its ids are <host>:<id>; use them as they are. Returns thread_id and task_id.",
+            "description": "For a coordinator chat (coordinate mode): hand work to yourself or another agent you may direct (agents.<you>.coordinates) as a thread, with the user's own messages (quote), your text (marked as from you) and a short title. Every thread gets one task, claimed by the thread: target group/project!12 (merge request) or group/project#3 (issue) makes it a GitLab task under the same rules as creating a task from an MR or issue (scope, exclusions, creator trust), so the thread can review and comment on it; without target it is a custom task. The task ends when you close the thread. model and effort apply to every turn of the thread (default: the thread agent's settings). It runs with its own permissions; uran wakes you when its turn ends or it waits for permission. Prefer parallel threads for independent work, each with a clear goal, scope and definition of done. The user sets how many threads may be open and running per chat and in the whole tree (default 20, 4 and 8); a thread opens threads only within agents.<top coordinator>.thread_depth levels. An agent on another computer is <host>:<agent> (list_agents shows the ones you may direct): it works on its own copy of the files there, and its ids are <host>:<id>; use them as they are. Returns thread_id and task_id.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
