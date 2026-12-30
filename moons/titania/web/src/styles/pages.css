@@ -4873,6 +4873,24 @@ a.ov-plain:hover {
   overflow: auto;
   padding: 16px 20px;
   background: var(--surface2);
+  /* 捲軸平時淡出，仍可拖曳；兩側留一樣寬，內容才和輸入框對齊 */
+  scrollbar-gutter: stable both-edges;
+  scrollbar-color: transparent transparent;
+  transition: scrollbar-color 0.3s;
+}
+.ch-body:hover,
+.ch-body[data-scrolling] {
+  scrollbar-color: var(--mute) transparent;
+}
+@media (forced-colors: active) {
+  .ch-body {
+    scrollbar-color: auto;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ch-body {
+    transition: none;
+  }
 }
 .ch-body:focus {
   outline: none;
