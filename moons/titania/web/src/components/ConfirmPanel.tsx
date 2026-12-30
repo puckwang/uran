@@ -1,11 +1,11 @@
 // 追認的側欄 (docs/web/confirmations.md)：Agent 先做的決定，逐筆同意、改成別的作法或之後再說。
 // 掛在 Shell，任何頁面都能打開；打到一半的「修改」存在 lib/chatDrafts，關閉、換頁後還在。
 
-import { apiOn, hostKey, hostPath, HostTag, useHost, useHref, type OnHost } from "../lib/hosts";
+import { apiOn, hostKey, hostPath, HostTag, ItemScope, useHost, useHref, type OnHost } from "../lib/hosts";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { AgentView, ConfirmationView } from "../api/types";
-import { chatDraft, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
+import { chatDraft, setChatDraft, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
 import { canChange, CHANGE_MAX, checkAnswer, WAITING_UNKNOWN, closeConfirmations, countOpen, drafted, draftOf, groupConfirmations, openConfirmations, tabOf, useConfirmations, useConfirmPanel, type ConfirmGroup, type ConfirmTab } from "../lib/confirmations";
 import { errorText } from "../lib/coreText";
 
@@ -14,6 +14,7 @@ import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
 import { nfc } from "../lib/validate";
 import { AgentAvatar } from "./AgentAvatar";
+import { Context, Facts, pickText } from "./Decision";
 import { Icon } from "./Icon";
 import { Btn, Dialog, Dot, InlineError, LoadFailed, MessageBar, RiskNote, SelectField, TabList, tabId, Txt, When, type ToastLink } from "./ui";
 
@@ -29,7 +30,7 @@ const DONE: Record<string, { text: string; tone: "ok" | "run" | "off" }> = {
 const cardId = (c: OnHost<ConfirmationView>) => `cf-${hostKey(c.host, c.id).replace("/", "-")}`;
 const isFocus = (c: OnHost<ConfirmationView>, f: { id: number; host: string | null }) => c.id === f.id && (c.host ?? null) === f.host;
 
-function Card({ c, busy, focused, onAct, onDraft }: { c: OnHost<ConfirmationView>; busy: boolean; focused: boolean; onAct: (c: readonly OnHost<ConfirmationView>[], a: Act) => void; onDraft: () => void }) {
+function Card({ c, busy, focused, onAct, onDraft, onPick }: { c: OnHost<ConfirmationView>; busy: boolean; focused: boolean; onPick: (c: OnHost<ConfirmationView>, other: string) => void; onAct: (c: readonly OnHost<ConfirmationView>[], a: Act) => void; onDraft: () => void }) {
   const [text, setText] = useChatDraft(draftOf(c.id, c.host));
   const [editing, setEditing] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -44,19 +45,8 @@ function Card({ c, busy, focused, onAct, onDraft }: { c: OnHost<ConfirmationView
       <h4>
         <Txt value={c.question} />
       </h4>
-      <dl>
-        <div>
-          <dt>{ADOPTED}</dt>
-          <dd>
-            <Txt value={c.chose} />
-          </dd>
-        </div>
-        <div>
-          <dt>改回來</dt>
-          <dd>
-            <Txt value={c.undo} />
-          </dd>
-        </div>
+      <ItemScope of={c}>
+      <Facts c={c} busy={busy} onPick={canChange(c) && !open ? (o) => onPick(c, o) : undefined}>
         {c.answer !== null && !open && (
           <div>
             <dt>改成</dt>
@@ -71,7 +61,9 @@ function Card({ c, busy, focused, onAct, onDraft }: { c: OnHost<ConfirmationView
             </dd>
           </div>
         )}
-      </dl>
+      </Facts>
+      <Context c={c} />
+      </ItemScope>
       <p className="cf-meta">
         #{c.id} · <When ts={c.created_ms} />
         {c.times > 1 && <> · 問過 {c.times} 次</>}
@@ -249,6 +241,13 @@ export function ConfirmPanel({ current, cover }: { current: string | null; cover
     if (items[0]!.route === "send") void change(items, null);
     else setAsking(items);
   };
+  /** 改用其他作法：寫成修改後送出 (取消時留在輸入框) */
+  const pick = (c: OnHost<ConfirmationView>, other: string) => {
+    if (act.busy) return;
+    setChatDraft(draftOf(c.id, c.host), pickText(other));
+    redraw((n) => n + 1);
+    ask([c]);
+  };
 
   const group = (g: ConfirmGroup, head: boolean) => {
     const all = drafted(g.items);
@@ -276,7 +275,7 @@ export function ConfirmPanel({ current, cover }: { current: string | null; cover
         )}
         <ul className="cf-list">
           {g.items.map((x) => (
-            <Card key={hostKey(x.host, x.id)} c={x} busy={act.busy} focused={focus !== null && isFocus(x, focus)} onAct={send} onDraft={() => redraw((n) => n + 1)} />
+            <Card key={hostKey(x.host, x.id)} c={x} busy={act.busy} focused={focus !== null && isFocus(x, focus)} onAct={send} onDraft={() => redraw((n) => n + 1)} onPick={pick} />
           ))}
         </ul>
         {ready.length > 0 && (

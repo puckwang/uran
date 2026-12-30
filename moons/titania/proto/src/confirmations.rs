@@ -103,6 +103,64 @@ pub struct ConfirmChanged {
     pub chat: String,
 }
 
+/// `confirmations.context`
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmById {
+    pub id: Id,
+}
+
+/// `confirmations.context` 的結果；對話已刪除、找不到那一刻時沒有 `moment`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MomentView {
+    pub moment: Option<Moment>,
+}
+
+/// Agent 做決定的那一刻
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Moment {
+    /// 記下它的對話與事件的序號
+    pub chat: String,
+    pub seq: u64,
+    /// 那個回合中，決定之前說的 (由舊到新)
+    pub said: Vec<SaidView>,
+    /// 同一個回合以 `Edit`、`Write` 改的檔案；用指令改的不在內
+    pub edits: Vec<EditView>,
+    /// `edits` 只有與相關檔案相符的；否則是整個回合的
+    pub related: bool,
+    /// 還有太多或太長、沒列出的修改
+    pub more: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SaidView {
+    /// 使用者說的；否則是 Agent (Thread 收到的主對話訊息也算)
+    pub user: bool,
+    pub text: String,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EditView {
+    pub path: String,
+    /// 原本的內容；整個檔案寫入時沒有
+    pub old: Option<String>,
+    pub new: String,
+    pub truncated: bool,
+}
+
+/// 沒有採用的作法
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct OtherView {
+    pub name: String,
+    pub note: String,
+}
+
 /// 一筆追認
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -114,6 +172,15 @@ pub struct ConfirmationView {
     pub question: String,
     pub chose: String,
     pub undo: String,
+    /// 為什麼這樣決定；之前記下的沒有
+    pub why: Option<String>,
+    pub others: Vec<OtherView>,
+    /// 相關的檔案、commit、MR、Issue (Agent 寫的，前端只依格式做成連結)
+    pub refs: Vec<String>,
+    /// 由哪段對話讀相關的檔案：記下它的那段，已刪除時為答案送回的；都刪除時沒有
+    pub files: Option<String>,
+    /// 這段對話是 Thread 時：最上層主對話的標題
+    pub lead: Option<String>,
     /// 你要改成的內容 (送出中、已改，或送不出去時保留的)
     pub answer: Option<String>,
     /// 撤回或送不出去的原因

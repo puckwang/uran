@@ -28,6 +28,7 @@ mod comment_reviews;
 mod confirm;
 mod confirmations;
 pub mod daemon;
+mod decided;
 pub(crate) mod decoy;
 pub mod env_components;
 pub mod env_mcp;

@@ -2527,8 +2527,11 @@ async function handleApi(req, res, url) {
       return send(res, 200, { items: [{ old_path: "src/auth/session.py", new_path: "src/auth/session.py", diff }], next_page: null });
     }
     const issue = url.searchParams.get("kind") === "issue";
+    const second = { note_id: 6, author: "bob", untrusted: false, body: issue ? "我這邊 Excel 2021 也會，Numbers 正常。" : "release 也有用到 `load()`，要確認一下。", created_at: iso(-50) };
+    const moved = { note_id: 7, author: "alice", untrusted: false, system: true, body: "changed the description", created_at: iso(-45) };
+    const about = issue ? { state: "opened", description: "匯出後用 Excel 開啟，**中文**變成亂碼。" } : { state: "opened", description: "登入逾時後畫面沒有反應，改成回到登入頁。 <img src=x>", source_branch: "fix/session", target_branch: "main" };
     const note = { note_id: 5, author: "alice", untrusted: false, body: issue ? "用 Excel 開啟匯出的 CSV，中文都是亂碼。用文字編輯器看是正常的。" : "這會不會影響 release 分支？", created_at: iso(-60) };
-    return send(res, 200, { title: issue ? "匯出 CSV 時中文變成亂碼" : "修正登入逾時", labels: ["needs-review", "bug"], reviewers: ["bob"], discussions: [{ discussion_id: "a".repeat(40), notes: [note] }] });
+    return send(res, 200, { ...about, author: "alice", web_url: `https://gitlab.example.com/group/app/-/${issue ? "issues/57" : "merge_requests/128"}`, title: issue ? "匯出 CSV 時中文變成亂碼" : "修正登入逾時", labels: ["needs-review", "bug"], reviewers: ["bob"], discussions: [{ discussion_id: "a".repeat(40), notes: [note, second, moved] }] });
   }
   if (path === "/api/gitlab/milestones" && method === "GET") {
     const project = Number(url.searchParams.get("project"));
@@ -2679,6 +2682,18 @@ async function handleApi(req, res, url) {
   }
   // 送出前的審核 (docs/web/reviews.md)：送出後馬上變成已送出
   if (path === "/api/reviews" && method === "GET") return send(res, 200, state.reviews);
+  if (path === "/api/reviews/context" && method === "GET") {
+    const c = state.reviews.find((x) => x.id === Number(url.searchParams.get("id")));
+    if (!c) return send(res, 409, { error: "review 0 does not exist" });
+    const events = chatOf(c.chat)?.events ?? [];
+    const got = events.find((e) => e.kind === "tool_result" && e.text?.startsWith(`review: ${c.id}\n`));
+    if (!got) return send(res, 200, { moment: null });
+    const said = [
+      { user: true, text: "審這個 MR，重點看逾時 <img src=x>", truncated: false },
+      { user: false, text: "`load()` 過期時回傳 **None**，呼叫端分不出來。", truncated: false },
+    ];
+    return send(res, 200, { moment: { chat: c.chat, seq: got.seq - 1, said, edits: [], related: false, more: false } });
+  }
   if (path === "/api/reviews/decide" && method === "POST") {
     const b = await readBody(req);
     state.reviewCalls.push(b);
@@ -2710,6 +2725,30 @@ async function handleApi(req, res, url) {
       return { ...rest, chat_state: gone ? null : (chat?.view.state ?? null), route, reopens_task: route === "reopen" ? (c.tasks[0] ?? null) : null };
     };
     return send(res, 200, state.confirmations.map(view));
+  }
+  if (path === "/api/confirmations/context" && method === "GET") {
+    const c = state.confirmations.find((x) => x.id === Number(url.searchParams.get("id")));
+    if (!c) return send(res, 409, { error: "confirmation 0 does not exist" });
+    const events = chatOf(c.chat)?.events ?? [];
+    const at = events.findLast((e) => e.tool === "mcp__uran__confirm_later" && e.input?.includes(JSON.stringify(c.question)));
+    if (!at) return send(res, 200, { moment: null });
+    const old = "export const session = {\n  idle: 15 * MINUTE,\n  renew: true,\n};\n";
+    return send(res, 200, {
+      moment: {
+        chat: c.chat,
+        seq: at.seq,
+        said: [
+          { user: true, text: "登入閒置太久要自動登出 <img src=x>", truncated: false },
+          { user: false, text: "規格沒寫多久。舊系統是 **30 分鐘**，先照舊的做。", truncated: false },
+        ],
+        edits: [
+          { path: "/workspace/main/app/auth/session.ts", old, new: old.replace("15", "30"), truncated: false },
+          { path: "/workspace/main/app/auth/session.test.ts", old: null, new: "test(\"idle\", () => {});\n", truncated: false },
+        ],
+        related: false,
+        more: false,
+      },
+    });
   }
   if (path === "/api/confirmations/act" && method === "POST") {
     const b = await readBody(req);
@@ -3099,19 +3138,19 @@ const server = createServer(async (req, res) => {
       state.chats = seedCoordinator();
       const main = state.chats.find((c) => c.view.threads > 0 && !c.view.parent);
       const now = Date.now();
-      const base = { agent: main.view.agent, chat: main.view.id, kind: "mr", project_id: 7, path: "group/app", iid: 128, source: "comment", file: null, line: null, old_side: false, discussion: null, reply_to: null, change: null, edited: false, choice: null, state: "open", note: null, created_ms: now - 60_000, updated_ms: now - 60_000 };
+      const base = { agent: main.view.agent, chat: main.view.id, title: main.view.title, why: null, refs: [], kind: "mr", project_id: 7, path: "group/app", iid: 128, source: "comment", file: null, line: null, old_side: false, discussion: null, reply_to: null, change: null, edited: false, choice: null, state: "open", note: null, created_ms: now - 60_000, updated_ms: now - 60_000 };
       state.reviews = [
-        { ...base, id: 41, file: "src/auth/session.py", line: 42, body: "**`token` 過期時不應該回傳 `None`**\n\n呼叫端會當成「沒有登入」，使用者不知道要重新登入。\n\n```suggestion\n        raise TokenExpired(user.id)\n```" },
+        { ...base, id: 41, file: "src/auth/session.py", line: 42, why: "api.py:88 拿到 None 就當成沒有登入，畫面不會說是過期", refs: ["src/api.py:88", "group/app!120", "javascript:alert(1)"], body: "**`token` 過期時不應該回傳 `None`**\n\n呼叫端會當成「沒有登入」，使用者不知道要重新登入。\n\n```suggestion\n        raise TokenExpired(user.id)\n```" },
         { ...base, id: 42, file: "src/client/retry.py", line: 18, body: "重試沒有上限，GitLab 停機時會一直送出請求。" + (url.searchParams.has("clean") ? "" : " <img src=x>") },
-        { ...base, id: 43, discussion: "a".repeat(40), body: "已確認，這個分支不受影響。" },
+        { ...base, id: 43, discussion: "a".repeat(40), why: "查過 release/2.4 沒有這個函式，不會受影響 <img src=x>", body: "已確認，這個分支不受影響。" },
         { ...base, id: 44, source: "reviewed", body: "整體沒問題，有兩處要先修正。" },
-        { ...base, id: 45, kind: "issue", iid: 57, discussion: "a".repeat(40), body: "原因是匯出的檔案沒有 BOM，Excel 會用系統預設的編碼開啟。\n\n修正方式：\n\n- 匯出時在開頭加上 UTF-8 BOM\n- 補一個含中文的測試\n\n用其他程式讀取的不受影響。", note: url.searchParams.has("clean") ? null : "GitLab returned HTTP 500" },
+        { ...base, id: 45, kind: "issue", iid: 57, discussion: "a".repeat(40), why: "檔案是 UTF-8 但沒有 BOM，Excel 會當成 Big5 讀；加上 BOM 後開啟正常", refs: ["src/export.py:31"], body: "原因是匯出的檔案沒有 BOM，Excel 會用系統預設的編碼開啟。\n\n修正方式：\n\n- 匯出時在開頭加上 UTF-8 BOM\n- 補一個含中文的測試\n\n用其他程式讀取的不受影響。", note: url.searchParams.has("clean") ? null : "GitLab returned HTTP 500" },
       ];
       const item = (name, starts = false) => ({ name, keep: true, starts });
       if (url.searchParams.has("changes")) {
         state.reviews.splice(1, 3);
         state.reviews.push(
-          { ...base, id: 46, source: "labels", body: "", change: { add: [item("security"), item("uran", true)], remove: [item("needs-review")] } },
+          { ...base, id: 46, source: "labels", why: "改到登入，要資安組看過", body: "", change: { add: [item("security"), item("uran", true)], remove: [item("needs-review")] } },
           { ...base, id: 47, source: "reviewers", body: "", change: { add: [item("alice")], remove: [] } },
         );
       }
@@ -3128,11 +3167,11 @@ const server = createServer(async (req, res) => {
       const main = state.chats.find((c) => c.view.threads > 0 && !c.view.parent);
       const thread = state.chats.find((c) => c.view.parent === main.view.id);
       const now = Date.now();
-      const base = { state: "open", agent: main.view.agent, answer: null, note: null, untrusted: false, times: 1, created_ms: now - 600_000, updated_ms: now, chat: main.view.id, title: main.view.title, path: [main.view.id], from: [], tasks: [] };
-      const sub = { ...base, agent: thread.view.agent, chat: thread.view.id, title: thread.view.title, path: [thread.view.id, main.view.id], tasks: thread.view.task_id === null ? [] : [thread.view.task_id] };
+      const base = { state: "open", agent: main.view.agent, why: null, others: [], refs: [], files: main.view.id, lead: null, answer: null, note: null, untrusted: false, times: 1, created_ms: now - 600_000, updated_ms: now, chat: main.view.id, title: main.view.title, path: [main.view.id], from: [], tasks: [] };
+      const sub = { ...base, lead: main.view.title, agent: thread.view.agent, chat: thread.view.id, title: thread.view.title, path: [thread.view.id, main.view.id], tasks: thread.view.task_id === null ? [] : [thread.view.task_id] };
       const gone = { ...base, gone: true, chat: "30000000-0000-4000-8000-000000000001", title: "晨間 MR 檢查", path: ["30000000-0000-4000-8000-000000000001"] };
       state.confirmations = [
-        { ...base, id: 31, question: "閒置多久要重新登入？", chose: "30 分鐘，和舊系統相同", undo: "改 auth/session.ts 與 2 個測試", times: 2 },
+        { ...base, id: 31, question: "閒置多久要重新登入？", chose: "30 分鐘，和舊系統相同", undo: "改 auth/session.ts 與 2 個測試", times: 2, why: "規格沒寫；舊系統用 30 分鐘，使用者已習慣", others: [{ name: "15 分鐘", note: "較安全，但填長表單時會被登出" }, { name: "不逾時", note: "共用電腦有風險 <img src=x>" }], refs: ["auth/session.ts:42", "group/app!128", "4f1c2ab", "javascript:alert(1)"] },
         { ...base, id: 32, question: "舊 API 的錯誤格式要不要保留？ <img src=x>", chose: "保留，新舊兩種都回", undo: "刪除 legacy_error()，呼叫端一起改" },
         { ...sub, id: 33, question: "測試資料放哪裡？", chose: "tests/fixtures", undo: "搬檔案並改 3 個 import" },
         { ...gone, id: 34, question: "Draft 的 MR 要不要審？", chose: "略過，只列在摘要", undo: "下次執行時一起審" },

@@ -1,14 +1,14 @@
 // 對話中的待追認 (docs/web/confirmations.md)：Agent 記下的地方直接同意或改；處理完收成一行。其他操作在側欄。
 
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, useState } from "react";
 import type { ConfirmationView } from "../api/types";
 import { chatDraft, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
 import { canChange, checkAnswer, draftOf, openConfirmations, useConfirmations } from "../lib/confirmations";
-import { apiOn, hostKey, useHost } from "../lib/hosts";
-import { ADOPTED } from "../lib/inbox";
+import { apiOn, hostKey, HostTag, useHost, type OnHost } from "../lib/hosts";
 import { clean } from "../lib/text";
 import { useAction } from "../lib/useApi";
 import { nfc } from "../lib/validate";
+import { Context, Facts, pickText, Where } from "./Decision";
 import { Icon } from "./Icon";
 import { Btn, InlineError, Txt } from "./ui";
 
@@ -29,8 +29,8 @@ export function NotedConfirmation({ id, question, answered }: { id: number; ques
   );
 }
 
-/** 一筆還沒回答的 (對話與待辦頁)；`paused`：剛補到這個位置，按鈕先停用 */
-export function ConfirmCard({ c, reload, paused = false, from }: { c: ConfirmationView; reload: () => void; paused?: boolean; from?: ReactNode }) {
+/** 一筆還沒回答的 (對話與待辦頁)；`paused`：剛補到這個位置，按鈕先停用；`listed`：在待辦頁，列出來自哪段對話 */
+export function ConfirmCard({ c, reload, paused = false, listed = false }: { c: OnHost<ConfirmationView>; reload: () => void; paused?: boolean; listed?: boolean }) {
   const host = useHost();
   const act = useAction();
   const key = draftOf(c.id, host);
@@ -41,29 +41,39 @@ export function ConfirmCard({ c, reload, paused = false, from }: { c: Confirmati
   const err = text === "" ? null : checkAnswer(text);
   const name = clean(c.question);
   const post = (path: string, body: unknown) => act.run(() => apiOn(host)(path, { method: "POST", body })).finally(reload);
+  const change = (answer: string) => post("/api/confirmations/change", { items: [{ id: c.id, text: answer }], reopen: false });
   const send = async () => {
     const answer = nfc(chatDraft(key));
     const restore = takeChatDraft(key);
-    if (!(await post("/api/confirmations/change", { items: [{ id: c.id, text: answer }], reopen: false }))) restore();
+    if (!(await change(answer))) restore();
   };
+  const pick = (other: string) => {
+    if (c.route === "send") return void change(nfc(pickText(other)));
+    // 要先取消封存或帶進新對話的：在側欄說明後送出
+    setText(pickText(other));
+    openConfirmations(c.id, host);
+  };
+  const untrusted = c.untrusted && (
+    <span className="tag warn" title="這段對話處理過不受信任的內容，文字可能受它影響">
+      ⚠ 不受信任
+    </span>
+  );
   return (
     <section className="cf-inline" aria-label={name} data-row={hostKey(host ?? undefined, c.id)}>
       <h4 tabIndex={-1} data-row-focus="">
         <Icon name="diamond" size={14} />
         <Txt value={c.question} />
       </h4>
-      <p>
-        {ADOPTED} <Txt value={c.chose} />
-        {c.untrusted && (
-          <span className="tag warn" title="這段對話處理過不受信任的內容，文字可能受它影響">
-            ⚠ 不受信任
-          </span>
-        )}
-      </p>
-      <p className="dim">
-        改回來：
-        <Txt value={c.undo} />
-      </p>
+      {listed ? (
+        <Where c={c}>
+          <HostTag host={c.host} />
+          {untrusted}
+        </Where>
+      ) : (
+        untrusted && <p>{untrusted}</p>
+      )}
+      <Facts c={c} busy={act.busy || paused} onPick={canChange(c) && !open ? pick : undefined} />
+      <Context c={c} here={!listed} />
       <InlineError error={act.error} />
       {open && (
         <textarea ref={input} className="cf-input" rows={2} value={text} aria-label={`修改：${name}`} aria-invalid={err !== null || undefined} placeholder="改成什麼" onChange={(e) => setText(e.target.value)} />
@@ -74,7 +84,6 @@ export function ConfirmCard({ c, reload, paused = false, from }: { c: Confirmati
         </span>
       )}
       <div className="cf-inline-f">
-        {from}
         {open ? (
           <>
             <Btn

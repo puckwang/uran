@@ -7,7 +7,7 @@ import { foldRows, savedReview, type Item } from "../src/lib/chat";
 import { errorText } from "../src/lib/coreText";
 import { amount, brief, changeRows, codeAround, discussionOf, doneAt, doneText, line, openGroups, place, rowKey, type Review } from "../src/lib/reviews";
 
-const view = (x: Partial<Review>): Review => ({ id: 1, agent: "main", chat: "a", kind: "mr", project_id: 7, path: "g/app", iid: 1, source: "comment", file: null, line: null, old_side: false, discussion: null, reply_to: null, change: null, body: "b", edited: false, choice: null, state: "open", note: null, created_ms: 1, updated_ms: 1, ...x });
+const view = (x: Partial<Review>): Review => ({ id: 1, agent: "main", chat: "a", title: "t", kind: "mr", project_id: 7, path: "g/app", iid: 1, source: "comment", file: null, line: null, old_side: false, discussion: null, reply_to: null, change: null, body: "b", edited: false, choice: null, state: "open", note: null, why: null, refs: [], created_ms: 1, updated_ms: 1, ...x });
 
 const item = (name: string, keep = true) => ({ name, keep, starts: false });
 const labels = (x: Partial<Review>) => view({ source: "labels", body: "", change: { add: [item("security"), item("uran", false)], remove: [item("old")] }, ...x });

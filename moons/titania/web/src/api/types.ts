@@ -480,6 +480,8 @@ export interface Responses {
   "POST /api/tasks/dispatch": Dispatched;
   "GET /api/chats/events": ChatEventsPage;
   "GET /api/chats/diff": DiffView;
+  "GET /api/confirmations/context": MomentView;
+  "GET /api/reviews/context": MomentView;
   "GET /api/chats/image": ImagePart;
   "GET /api/chats/file": FileView;
   "POST /api/chats/file-open": FileOpened;
@@ -1997,6 +1999,8 @@ export interface CommentReviewView {
   agent: string;
   /** 寫這則留言的對話 */
   chat: string | null;
+  /** 那段對話的標題；已刪除時為 null */
+  title: string | null;
   kind: GitLabKind;
   project_id: number;
   path: string;
@@ -2019,6 +2023,10 @@ export interface CommentReviewView {
   state: string;
   /** 沒送出的原因 */
   note: string | null;
+  /** 為什麼提出；Agent 沒寫時為 null */
+  why: string | null;
+  /** 相關的檔案、commit、MR、Issue */
+  refs: string[];
   created_ms: number;
   updated_ms: number;
 }
@@ -2034,6 +2042,26 @@ export interface ReviewChange {
   remove: ReviewItem[];
 }
 
+/** GET /api/confirmations/context、GET /api/reviews/context：那個回合說的話與改的檔案；找不到時 moment 為 null */
+export interface MomentView {
+  moment: Moment | null;
+}
+export interface Moment {
+  chat: string;
+  seq: number;
+  said: { user: boolean; text: string; truncated: boolean }[];
+  edits: EditView[];
+  related: boolean;
+  more: boolean;
+}
+/** 一處修改；整個檔案寫入時 `old` 為 null */
+export interface EditView {
+  path: string;
+  old: string | null;
+  new: string;
+  truncated: boolean;
+}
+
 /** GET /api/confirmations：Agent 先做的一個決定 (docs/web/confirmations.md) */
 export interface ConfirmationView {
   id: number;
@@ -2043,6 +2071,15 @@ export interface ConfirmationView {
   question: string;
   chose: string;
   undo: string;
+  /** 為什麼這樣決定；之前記下的為 null */
+  why: string | null;
+  others: { name: string; note: string }[];
+  /** 相關的檔案、commit、MR、Issue、網址 */
+  refs: string[];
+  /** 由哪段對話讀相關的檔案；都刪除時沒有 */
+  files: string | null;
+  /** 對話是 Thread 時，最上層主對話的標題 */
+  lead: string | null;
   /** 你寫的「修改」 */
   answer: string | null;
   /** 撤回的原因，或沒有送出的原因 */

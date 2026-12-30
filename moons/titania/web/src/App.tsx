@@ -92,7 +92,7 @@ function PageIn({ route }: { route: Route }) {
     case "remoteChat":
       return <RemoteChatPage key={route.id} name={route.name} id={route.id} />;
     case "chats":
-      return <Chats id={route.id} side={route.side ?? null} />;
+      return <Chats id={route.id} side={route.side ?? null} at={route.at ?? null} />;
     case "newChat":
       return <Chats id={null} compose={{ agent: route.agent }} />;
     case "environments":

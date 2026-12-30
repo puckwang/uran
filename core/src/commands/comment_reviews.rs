@@ -1,22 +1,27 @@
 //! 送出前的審核 (`docs/web/reviews.md`)：agent 的留言、label 與 reviewer 的變更先存下、WebUI 的 `reviews.*`、由 daemon 送出。
 //! 只有使用者按過送出的內容會到 GitLab；送出時依目前的設定再檢查一次。
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uran_web_proto::Username;
+use uran_web_proto::confirmations::{ConfirmById, MomentView};
 use uran_web_proto::reviews::{
     ChangeItem, Choice, Keep, ReviewChange, ReviewDecide, ReviewDecided, ReviewSubmit, ReviewView,
 };
 
-use super::Context;
 use super::daemon::{self, Env};
 use super::oberon::{self, CallError, Oberon};
 use super::web::{Masker, OpResult, audit_first, fit, id_i64, internal, to_value};
+use super::{Context, confirmations, decided};
 use crate::approval_text::one_line;
 use crate::config::{GitlabConfig, Permission};
 use crate::error::{Error, Result};
+use crate::home::Home;
 use crate::tasks::Store;
-use crate::tasks::comment_reviews::{CommentReview, NewReview, Saved};
+use crate::tasks::comment_reviews::{CommentReview, NewReview, Reason, Saved};
 
 /// 附給 agent 的清單：最多幾則、每則幾個字元
 const TOLD_LISTED: usize = 20;
@@ -36,6 +41,32 @@ pub(super) struct Draft<'a> {
     pub body: &'a str,
     /// 不同時同樣的內容另存一則 (MR 有新的 commit)
     pub round: &'a str,
+    pub reason: &'a Reason,
+}
+
+/// 會存下來審核的 tool
+const TOOLS: [&str; 6] = [
+    "mcp__uran__comment",
+    "mcp__uran__comment_on",
+    "mcp__uran__review",
+    "mcp__uran__issue_update",
+    "mcp__uran__mr_update",
+    "mcp__uran__label_on",
+];
+
+/// 由參數取出 `why`、`refs`：只給使用者看，之後的檢查、核准的比對與送出的內容都沒有它們
+pub(super) fn take_reason(op: &str, args: &mut Value) -> Result<Reason> {
+    let known = TOOLS.iter().any(|t| t.strip_prefix("mcp__uran__") == Some(op));
+    let Some(o) = args.as_object_mut().filter(|_| known) else {
+        return Ok(Reason::default());
+    };
+    let bad = |e: serde_json::Error| Error::new(format!("invalid arguments: {e}"));
+    let why: Option<String> = o.remove("why").map(serde_json::from_value).transpose().map_err(bad)?;
+    let refs: Option<Vec<String>> = o.remove("refs").map(serde_json::from_value).transpose().map_err(bad)?;
+    Ok(Reason {
+        why: why.map(|w| confirmations::line("why", &w)).transpose()?,
+        refs: confirmations::related(&refs.unwrap_or_default())?,
+    })
 }
 
 /// 這則留言要不要先給使用者審查：設定開啟，而且使用者有地方看 (WebUI 啟用，或在對話中)。
@@ -193,6 +224,7 @@ pub(super) fn save(store: &Store, agent: &str, session: &str, d: &Draft<'_>) -> 
         call: &call,
         body: d.body,
         hash: &hash,
+        reason: d.reason,
     })?;
     Ok(match saved {
         Saved::New(id) => {
@@ -231,13 +263,14 @@ pub(super) fn dropped(store: &Store, chat: &str) -> (Vec<i64>, String) {
 
 // ---------------------------------------------------------------- WebUI
 
-fn view(g: &GitlabConfig, c: &CommentReview, mask: &Masker) -> ReviewView {
+fn view(g: &GitlabConfig, c: &CommentReview, title: Option<&str>, mask: &Masker) -> ReviewView {
     let call: Value = serde_json::from_str(&c.call).unwrap_or_default();
     let at = &call["position"];
     ReviewView {
         id: c.id as u64,
         agent: mask.field(&c.agent),
         chat: c.chat.clone(),
+        title: title.map(|t| mask.field(t)),
         kind: c.kind.clone(),
         project_id: c.project_id,
         path: mask.field(&c.path),
@@ -262,6 +295,8 @@ fn view(g: &GitlabConfig, c: &CommentReview, mask: &Masker) -> ReviewView {
         },
         state: if c.state == "queued" { "sending" } else { &c.state }.to_string(),
         note: c.note.as_deref().map(|n| mask.field(n)),
+        why: c.reason.why.as_deref().map(|t| mask.editable(t)),
+        refs: c.reason.refs.iter().map(|t| mask.editable(t)).collect(),
         created_ms: c.created_ms,
         updated_ms: c.updated_ms,
     }
@@ -271,7 +306,51 @@ fn view(g: &GitlabConfig, c: &CommentReview, mask: &Masker) -> ReviewView {
 pub(super) fn list(store: &Store, g: &GitlabConfig, mask: &Masker) -> OpResult {
     let mut all = store.reviews_open().map_err(internal)?;
     all.extend(store.reviews_done().map_err(internal)?);
-    to_value(fit(all.iter().map(|c| view(g, c, mask))))
+    // 每 3 秒讀一次：同一段對話只查一次
+    let mut titles: HashMap<&str, Option<String>> = HashMap::new();
+    for id in all.iter().filter_map(|c| c.chat.as_deref()) {
+        if let Entry::Vacant(e) = titles.entry(id) {
+            e.insert(store.chat(id).map_err(internal)?.map(|c| c.title));
+        }
+    }
+    let title = |c: &CommentReview| c.chat.as_deref().and_then(|id| titles.get(id)?.as_deref());
+    to_value(fit(all.iter().map(|c| view(g, c, title(c), mask))))
+}
+
+/// `reviews.context`：寫這一則時的對話 (展開時才讀)
+pub(super) fn context(ctx: &Context, store: &Store, mask: &Masker, a: &ConfirmById) -> OpResult {
+    moment(&ctx.home, store, mask, id_i64(a.id))
+}
+
+/// 存下時給 agent 的編號：對話中的結果是 miranda 的精簡格式 (`review: 12` 自成一行)，或 JSON
+fn saved_id(result: &str) -> Option<i64> {
+    match serde_json::from_str::<Value>(result) {
+        Ok(v) => v["review"].as_i64(),
+        Err(_) => result.lines().find_map(|l| l.strip_prefix("review: ")?.parse().ok()),
+    }
+}
+
+fn moment(home: &Home, store: &Store, mask: &Masker, id: i64) -> OpResult {
+    let c = store
+        .review(id)
+        .map_err(internal)?
+        .ok_or_else(|| format!("review {id} does not exist"))?;
+    let is = |_: Option<&Value>, result: Option<&str>| result.and_then(saved_id) == Some(id);
+    let call = decided::Call {
+        tools: &TOOLS,
+        is: &is,
+        from_ms: c.created_ms,
+        // 之後重送同樣的內容得到同一個編號
+        until_ms: c.created_ms,
+        refs: &c.reason.refs,
+    };
+    let moment = match &c.chat {
+        Some(chat) if store.chat(chat).map_err(internal)?.is_some() => {
+            decided::moment(home, mask, chat, &call).map_err(internal)?
+        }
+        _ => None,
+    };
+    to_value(MomentView { moment })
 }
 
 fn open(store: &Store, id: i64) -> std::result::Result<CommentReview, String> {
@@ -561,7 +640,11 @@ fn send(store: &Store, env: &Env, link: &Oberon, c: &CommentReview) -> std::resu
 
 #[cfg(test)]
 mod tests {
+    use uran_web_proto::chats::ChatEvent;
+
     use super::*;
+    use crate::tasks::chats;
+    use crate::time;
 
     /// 以順序留下項目：不在變更裡的、全部拿掉的都拒絕；全部留下不算改過
     #[test]
@@ -591,5 +674,136 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// `why`、`refs` 只從會審核的 tool 取出，格式不對時拒絕；取出後參數與沒帶時相同 (核准的比對不受影響)
+    #[test]
+    fn the_reason_is_taken_out_of_the_arguments() {
+        let bare = json!({"id": 1, "body": "b"});
+        let mut a = bare.clone();
+        a["why"] = json!("查過\nrelease/2.4");
+        a["refs"] = json!(["a.rs:1", "g/p!2", "a.rs:1"]);
+        let r = take_reason("comment", &mut a).unwrap();
+        assert_eq!(a, bare);
+        assert_eq!(r.why.as_deref(), Some("查過 release/2.4"));
+        assert_eq!(r.refs, ["a.rs:1", "g/p!2"]);
+        assert_eq!(take_reason("comment", &mut a).unwrap(), Reason::default());
+        // 其他 tool 的照舊由它們自己的參數檢查拒絕
+        let mut other = json!({"why": "x"});
+        assert_eq!(take_reason("push", &mut other).unwrap(), Reason::default());
+        assert_eq!(other, json!({"why": "x"}));
+        for bad in [
+            json!({"why": " "}),
+            json!({"why": 1}),
+            json!({"why": "x".repeat(501)}),
+            json!({"refs": "a"}),
+            json!({"refs": [""]}),
+            json!({"refs": ["x".repeat(201)]}),
+            json!({"refs": vec!["a"; 9]}),
+        ] {
+            assert!(take_reason("label_on", &mut bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_saved_id_is_read_from_both_formats() {
+        assert_eq!(saved_id(r#"{"review":12,"note":"saved"}"#), Some(12));
+        assert_eq!(saved_id("note: saved\nreview: 12"), Some(12));
+        for bad in [
+            "",
+            "review: x",
+            "note: a\n  review: 12",
+            "the review: 12",
+            r#"{"review":"12"}"#,
+            "12",
+        ] {
+            assert_eq!(saved_id(bad), None, "{bad}");
+        }
+    }
+
+    /// 找到存下它的那一次；之後重送得到同一個編號的、別的編號的都不是
+    #[test]
+    fn the_chat_that_wrote_it_is_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&tmp.path().join("u")).unwrap();
+        let store = Store::open(&home).unwrap();
+        let chat = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        store
+            .chat_create(chat, "main", "default", "web", None, "審 <b> sekrit-value-123")
+            .unwrap();
+        let reason = Reason {
+            why: Some("sekrit-value-123".into()),
+            refs: vec!["a.rs:1".into()],
+        };
+        let new = |chat, hash| NewReview {
+            agent: "main",
+            chat,
+            task_id: 0,
+            kind: "mr",
+            project_id: 7,
+            path: "g/p",
+            iid: 1,
+            source: "comment",
+            call: "{}",
+            body: "b",
+            hash,
+            reason: &reason,
+        };
+        let add = |chat, hash| match store.review_add(&new(chat, hash)).unwrap() {
+            Saved::New(id) => id,
+            other => panic!("{other:?}"),
+        };
+        let (id, lone) = (add(Some(chat), "1"), add(None, "2"));
+        let now = time::now_ms();
+        let mut events = vec![ChatEvent {
+            seq: 1,
+            ts_ms: now,
+            turn: 1,
+            ..chats::event("user", Some("審 MR".into()))
+        }];
+        for (n, (tool, text, late)) in [
+            ("mcp__uran__comment_on", format!("review: {}", id + 100), 0),
+            ("mcp__uran__comment_on", format!("review: {id}\nnote: saved"), 0),
+            ("mcp__uran__read_mr", format!("review: {id}"), 0),
+            (
+                "mcp__uran__comment_on",
+                format!("review: {id}\nnote: already waits"),
+                10 * 60_000,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let use_id = Some(format!("t{n}"));
+            for e in [
+                ChatEvent {
+                    tool: Some(tool.into()),
+                    ..chats::event("tool_use", None)
+                },
+                chats::event("tool_result", Some(text)),
+            ] {
+                events.push(ChatEvent {
+                    seq: events.len() as u64 + 1,
+                    ts_ms: now + late,
+                    turn: 1,
+                    tool_use_id: use_id.clone(),
+                    ..e
+                });
+            }
+        }
+        chats::append(&chats::event_path(&home, chat).unwrap(), &events, |_| Ok(())).unwrap();
+        let mask = Masker::new(&["sekrit-value-123".into()]);
+        let m = moment(&home, &store, &mask, id).unwrap();
+        assert_eq!(m["moment"]["seq"], 4, "{m}");
+        assert_eq!(m["moment"]["said"][0]["text"], "審 MR");
+        assert_eq!(moment(&home, &store, &mask, lone).unwrap(), json!({"moment": null}));
+        assert!(moment(&home, &store, &mask, lone + 1).is_err());
+
+        let v = list(&store, &GitlabConfig::default(), &mask).unwrap();
+        assert_eq!(
+            (&v[0]["title"], &v[0]["why"], &v[0]["refs"]),
+            (&json!("審 <b> [secret]"), &json!("[secret]"), &json!(["a.rs:1"]))
+        );
+        assert_eq!(v[1]["title"], Value::Null);
     }
 }

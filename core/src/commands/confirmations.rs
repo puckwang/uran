@@ -7,8 +7,11 @@ use std::collections::hash_map::Entry;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uran_web_proto::Username;
-use uran_web_proto::confirmations::{ConfirmAct, ConfirmChange, ConfirmDo, ConfirmationView};
+use uran_web_proto::confirmations::{
+    ConfirmAct, ConfirmById, ConfirmChange, ConfirmDo, ConfirmationView, MomentView, OtherView,
+};
 
+use super::decided;
 use super::threads::{self, Origin};
 use super::web::{Masker, OpResult, audit_first, fit, id_i64, internal, load_cfg, to_value};
 use super::{Context, chat, web_chats};
@@ -19,7 +22,10 @@ use crate::error::{Error, Result};
 use crate::home::Home;
 use crate::tasks::Store;
 use crate::tasks::chats::{self, Chat, State, Transition};
-use crate::tasks::confirmations::{Added, Confirmation, MAX_TEXT, NewConfirmation};
+use crate::tasks::confirmations::{
+    Added, Confirmation, MAX_OTHER_NAME, MAX_OTHER_NOTE, MAX_OTHERS, MAX_REF, MAX_REFS, MAX_TEXT, NewConfirmation,
+    Other,
+};
 use crate::time;
 
 /// Claude Code 看到的 tool 名稱
@@ -51,6 +57,11 @@ enum ToolArgs {
         question: String,
         chose: String,
         undo: String,
+        why: String,
+        #[serde(default)]
+        others: Vec<OtherArg>,
+        #[serde(default)]
+        refs: Vec<String>,
     },
     List {},
     Withdraw {
@@ -59,16 +70,59 @@ enum ToolArgs {
     },
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OtherArg {
+    name: String,
+    note: String,
+}
+
+pub(super) fn line(field: &str, s: &str) -> Result<String> {
+    line_in(field, s, MAX_TEXT)
+}
+
 /// 單行純文字：移除看不見的字元、遮蔽已登記的秘密
-fn line(field: &str, s: &str) -> Result<String> {
-    if s.chars().count() > MAX_TEXT {
-        return Err(Error::new(format!("{field} must be at most {MAX_TEXT} characters")));
+fn line_in(field: &str, s: &str, max: usize) -> Result<String> {
+    if s.chars().count() > max {
+        return Err(Error::new(format!("{field} must be at most {max} characters")));
     }
-    let s = one_line(s, MAX_TEXT);
+    let s = one_line(s, max);
     if s.is_empty() {
         return Err(Error::new(format!("{field} must not be blank")));
     }
     Ok(chat::mask().stored(&s))
+}
+
+/// 其他作法與相關：筆數與每一項的上限
+fn extras(others: &[OtherArg], refs: &[String]) -> Result<(Vec<Other>, Vec<String>)> {
+    if others.len() > MAX_OTHERS {
+        return Err(Error::new(format!("at most {MAX_OTHERS} others")));
+    }
+    let others = others
+        .iter()
+        .map(|o| {
+            Ok(Other {
+                name: line_in("others.name", &o.name, MAX_OTHER_NAME)?,
+                note: line_in("others.note", &o.note, MAX_OTHER_NOTE)?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok((others, related(refs)?))
+}
+
+/// 相關的檔案、commit、MR、Issue：重複的只留一個
+pub(super) fn related(refs: &[String]) -> Result<Vec<String>> {
+    if refs.len() > MAX_REFS {
+        return Err(Error::new(format!("at most {MAX_REFS} refs")));
+    }
+    let mut out: Vec<String> = Vec::new();
+    for r in refs {
+        let r = line_in("refs", r, MAX_REF)?;
+        if !out.contains(&r) {
+            out.push(r);
+        }
+    }
+    Ok(out)
 }
 
 /// `confirm_later`：記下、列出、撤回。只給 WebUI 對話的回合
@@ -88,15 +142,24 @@ pub(super) fn tool(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: V
         record(home, v)
     };
     match a {
-        ToolArgs::Add { question, chose, undo } => {
-            let (question, chose, undo) = (
+        ToolArgs::Add {
+            question,
+            chose,
+            undo,
+            why,
+            others,
+            refs,
+        } => {
+            let (question, chose, undo, why) = (
                 line("question", &question)?,
                 line("chose", &chose)?,
                 line("undo", &undo)?,
+                line("why", &why)?,
             );
+            let (others, refs) = extras(&others, &refs)?;
             // 主對話已刪除的 Thread：以自己為準
             let root = store.chat_root(&c.id).map_or_else(|_| c.id.clone(), |r| r.id);
-            let all = format!("{question}\n{chose}\n{undo}");
+            let all = json!([question, chose, undo, why, others, refs]).to_string();
             audit(json!({"action": "add", "sha256": sha(&all), "bytes": all.len()}))?;
             let added = store.confirm_add(&NewConfirmation {
                 chat: &c.id,
@@ -108,6 +171,9 @@ pub(super) fn tool(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: V
                 question: &question,
                 chose: &chose,
                 undo: &undo,
+                why: &why,
+                others: &others,
+                refs: &refs,
                 untrusted: store.chat_tainted(&c.id)?,
             })?;
             let (id, merged) = match added {
@@ -132,6 +198,9 @@ pub(super) fn tool(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: V
             let mut push = |o: &Confirmation, thread: Option<&str>| {
                 let mut v =
                     json!({"id": o.id, "state": o.state, "question": o.question, "chose": o.chose, "undo": o.undo});
+                if let Some(w) = &o.why {
+                    v["why"] = json!(w);
+                }
                 if let Some(t) = thread {
                     v["thread_id"] = json!(t);
                 }
@@ -233,9 +302,14 @@ fn change_text(c: &Confirmation) -> String {
     // 帶進新對話的：不是這個 agent 做的決定，它也沒有原對話的內容
     if let Some(origin) = &c.origin {
         let task = c.task.map(|t| format!("、任務 #{t}")).unwrap_or_default();
+        let refs = if c.refs.is_empty() {
+            String::new()
+        } else {
+            format!("\n相關 (當時寫的)：{}", c.refs.join("、"))
+        };
         return format!(
             "[uran] 待追認 #{}「{}」來自別段對話「{}」(Agent {origin}{task})，那裡先採用「{}」{when}。使用者改成：{}\n\
-             改回來的方式 (當時寫的)：{}\n你沒有那段對話的內容：不確定是哪個 repo、分支或 MR 時，先問使用者。",
+             改回來的方式 (當時寫的)：{}{refs}\n你沒有那段對話的內容：不確定是哪個 repo、分支或 MR 時，先問使用者。",
             c.id,
             c.question,
             c.title,
@@ -558,10 +632,52 @@ pub(super) fn list(ctx: &Context, mask: &Masker) -> OpResult {
             Entry::Occupied(e) => *e.get(),
             Entry::Vacant(e) => *e.insert(route(&st, &cfg, &o, place.chat.as_ref()).map_err(internal)?),
         };
-        let from = came_from(&st, &o).map_err(internal)?;
-        out.push(view(mask, o, place, how, from));
+        let (from, there) = came_from(&st, &o).map_err(internal)?;
+        out.push(view(mask, o, place, how, from, there));
     }
     to_value(fit(out.into_iter()))
+}
+
+/// [`answered`] 的結果：對話中是 miranda 的精簡格式 (一行一欄)，或 JSON
+fn told(result: &str) -> bool {
+    match serde_json::from_str::<Value>(result) {
+        Ok(v) => v.get("answer").or(v.get("agreed")).is_some(),
+        Err(_) => result
+            .lines()
+            .any(|l| l.starts_with("answer:") || l.starts_with("agreed:")),
+    }
+}
+
+/// 記下時的對話與改了什麼 (展開時才讀)
+pub(super) fn context(ctx: &Context, mask: &Masker, a: &ConfirmById) -> OpResult {
+    let st = Store::open(&ctx.home).map_err(internal)?;
+    let o = find(&st, id_i64(a.id)).map_err(|e| e.0)?;
+    let is = |v: Option<&Value>, result: Option<&str>| {
+        // 已回答過、只拿到答案的不是記下它的那一次
+        let Some(v) = v.filter(|_| !result.is_some_and(told)) else {
+            return false;
+        };
+        let same = |k: &str, want: &str| v[k].as_str().is_some_and(|t| decided::same_text(t, want));
+        v["action"] == "add" && same("question", &o.question) && same("chose", &o.chose)
+    };
+    let call = decided::Call {
+        tools: &[TOOL],
+        is: &is,
+        from_ms: o.created_ms,
+        until_ms: o.updated_ms,
+        refs: &o.refs,
+    };
+    let mut moment = None;
+    // 帶進新對話的：記下它的是原本那段
+    for id in [Some(&o.chat), o.from_chat.as_ref()].into_iter().flatten() {
+        if st.chat(id).map_err(internal)?.is_some() {
+            moment = decided::moment(&ctx.home, mask, id, &call).map_err(internal)?;
+        }
+        if moment.is_some() {
+            break;
+        }
+    }
+    to_value(MomentView { moment })
 }
 
 /// 答案送回的對話、它上面的主對話與各自目前的任務
@@ -569,39 +685,48 @@ struct Place {
     chat: Option<Chat>,
     path: Vec<String>,
     tasks: Vec<u64>,
+    /// 最上層主對話的標題 (這段是 Thread 時)
+    lead: Option<String>,
 }
 
 fn place(st: &Store, id: &str) -> Result<Place> {
     let chat = st.chat(id)?;
     let (mut path, mut tasks) = (vec![id.to_string()], Vec::new());
-    let mut at = chat.clone();
+    let (mut at, mut lead) = (chat.clone(), None);
     while let Some(x) = at {
         tasks.extend(x.task_id.and_then(|t| u64::try_from(t).ok()));
         // 層數最多 3：更長是資料損壞
         at = match x.parent.filter(|_| path.len() < 8) {
             Some(p) => {
                 path.push(p.clone());
-                st.chat(&p)?
+                let up = st.chat(&p)?;
+                lead = up.as_ref().map(|c| c.title.clone()).or(lead);
+                up
             }
             None => None,
         };
     }
-    Ok(Place { chat, path, tasks })
+    Ok(Place {
+        chat,
+        path,
+        tasks,
+        lead,
+    })
 }
 
 /// 帶進新對話的：原本的對話與它上面的主對話 (原本的對話已刪除時只剩它自己與最上層)
-fn came_from(st: &Store, o: &Confirmation) -> Result<Vec<String>> {
+fn came_from(st: &Store, o: &Confirmation) -> Result<(Vec<String>, bool)> {
     let Some(id) = &o.from_chat else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     };
-    let mut path = place(st, id)?.path;
+    let Place { mut path, chat, .. } = place(st, id)?;
     if !path.contains(&o.root) {
         path.push(o.root.clone());
     }
-    Ok(path)
+    Ok((path, chat.is_some()))
 }
 
-fn view(mask: &Masker, o: Confirmation, at: &Place, how: Route, from: Vec<String>) -> ConfirmationView {
+fn view(mask: &Masker, o: Confirmation, at: &Place, how: Route, from: Vec<String>, there: bool) -> ConfirmationView {
     let c = at.chat.as_ref();
     // 對話之後換了任務時，記下時的那個也算
     let mut tasks = at.tasks.clone();
@@ -623,6 +748,21 @@ fn view(mask: &Masker, o: Confirmation, at: &Place, how: Route, from: Vec<String
         question: mask.editable(&o.question),
         chose: mask.editable(&o.chose),
         undo: mask.editable(&o.undo),
+        why: o.why.as_deref().map(|t| mask.editable(t)),
+        others: o
+            .others
+            .iter()
+            .map(|x| OtherView {
+                name: mask.editable(&x.name),
+                note: mask.editable(&x.note),
+            })
+            .collect(),
+        refs: o.refs.iter().map(|t| mask.editable(t)).collect(),
+        files: match &o.from_chat {
+            Some(id) if there => Some(id.clone()),
+            _ => c.map(|c| c.id.clone()),
+        },
+        lead: at.lead.as_deref().map(|t| mask.field(t)),
         answer: o.answer.as_deref().map(|t| mask.editable(t)),
         note: o.note.as_deref().map(|t| mask.editable(t)),
         untrusted: o.untrusted,
@@ -695,6 +835,15 @@ pub fn cli(ctx: &Context, cmd: ConfirmCmd) -> Result<()> {
                 );
                 println!("    chose:  {}", safe(&o.chose));
                 println!("    undo:   {}", safe(&o.undo));
+                if let Some(w) = &o.why {
+                    println!("    why:    {}", safe(w));
+                }
+                for x in &o.others {
+                    println!("    other:  {} ({})", safe(&x.name), safe(&x.note));
+                }
+                if !o.refs.is_empty() {
+                    println!("    refs:   {}", safe(&o.refs.join(", ")));
+                }
                 if let Some(a) = &o.answer {
                     println!("    change: {}", safe(a));
                 }
@@ -783,6 +932,9 @@ mod tests {
                 question,
                 chose: "30 分鐘",
                 undo: "改 auth/session.ts",
+                why: "w",
+                others: &[],
+                refs: &[],
                 untrusted: c.untrusted,
             })
             .unwrap();
@@ -862,7 +1014,14 @@ mod tests {
     }
 
     fn add(question: &str, chose: &str) -> Value {
-        json!({"action": "add", "question": question, "chose": chose, "undo": "revert"})
+        json!({"action": "add", "question": question, "chose": chose, "undo": "revert", "why": "safer"})
+    }
+
+    /// 記下 q、c，換掉一個欄位
+    fn with(field: &str, v: Value) -> Value {
+        let mut a = add("q", "c");
+        a[field] = v;
+        a
     }
 
     /// 記下、列出其他未回答的、撤回；秘密遮蔽、看不見的字元移除、稽核只有雜湊；回答過的直接給答案
@@ -927,7 +1086,17 @@ mod tests {
             add(&"問".repeat(501), "c"),
             add(" \u{200b}", "c"),
             json!({"action": "add", "question": "q", "chose": "c"}),
-            json!({"action": "add", "question": "q", "chose": "c", "undo": "u", "chat": "x"}),
+            json!({"action": "add", "question": "q", "chose": "c", "undo": "u"}),
+            json!({"action": "add", "question": "q", "chose": "c", "undo": "u", "why": "w", "chat": "x"}),
+            with("why", json!(" ")),
+            with("why", json!("w".repeat(501))),
+            with("refs", json!(vec!["r"; 9])),
+            with("refs", json!(["\u{200b}"])),
+            with("refs", json!(["r".repeat(201)])),
+            with("others", json!(vec![json!({"name": "n", "note": "n"}); 5])),
+            with("others", json!([{"name": "n".repeat(81), "note": "n"}])),
+            with("others", json!([{"name": "n"}])),
+            with("others", json!([{"name": "n", "note": "n", "pick": true}])),
             json!({"action": "agree", "ids": [id]}),
             json!({"action": "change", "id": id, "text": "x"}),
             json!({"action": "Withdraw", "id": id, "reason": "x"}),
@@ -945,6 +1114,83 @@ mod tests {
         t.f.cfg.agents.get_mut("main").unwrap().confirm_later = true;
         t.end();
         assert!(t.call(add("q3", "c")).is_err(), "the turn ended");
+    }
+
+    /// 理由、其他作法、相關：遮蔽、單行、去掉重複；再次記下時換成新的。那一刻由對話的事件找到
+    #[test]
+    fn reasons_are_stored_and_the_moment_is_found() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        chat::add_secret("sekrit-value-123");
+        let t = Turn::new();
+        let mut a = with("why", json!("較安全\nsekrit-value-123"));
+        a["others"] = json!([{"name": "Redis", "note": "多一個\nsekrit-value-123"}]);
+        a["refs"] = json!(["src/a.rs:1", "group/app!3", "src/a.rs:1", "sekrit-value-123"]);
+        let id = t.call(a.clone()).unwrap()["id"].as_i64().unwrap();
+        let v = row(&t.f, id);
+        assert_eq!(v["why"], "較安全 [secret]");
+        assert_eq!(v["others"], json!([{"name": "Redis", "note": "多一個 [secret]"}]));
+        assert_eq!(v["refs"], json!(["src/a.rs:1", "group/app!3", "[secret]"]));
+        assert!(!audit_log(&t.f).contains("較安全"));
+        let ask = |id: i64| {
+            let a = serde_json::from_value(json!({"id": id})).unwrap();
+            context(&t.f.ctx, &Masker::new(&[]), &a)
+        };
+        assert_eq!(ask(id).unwrap(), json!({"moment": null}), "not in the events");
+        assert!(ask(id + 1).is_err());
+        // 事件由回合的串流寫入
+        let path = chats::event_path(&t.f.ctx.home, &t.chat.id).unwrap();
+        let last = events(&t.f, &t.chat.id).pop().unwrap();
+        let used = uran_web_proto::chats::ChatEvent {
+            seq: last.seq + 1,
+            ts_ms: time::now_ms(),
+            turn: last.turn,
+            tool: Some(TOOL.into()),
+            input: Some(a.to_string().replace("sekrit-value-123", "[secret]")),
+            tool_use_id: Some("t".into()),
+            ..chats::event("tool_use", None)
+        };
+        chats::append(&path, &[used], |_| Ok(())).unwrap();
+        let m = ask(id).unwrap();
+        assert_eq!(m["moment"]["seq"], last.seq + 1);
+        assert_eq!(
+            m["moment"]["said"][0],
+            json!({"user": true, "text": "go", "truncated": false})
+        );
+
+        // 回答後再問到同一題、只拿到答案的那一次不是記下它的
+        let again = |seq, e| uran_web_proto::chats::ChatEvent {
+            seq,
+            ts_ms: time::now_ms(),
+            turn: last.turn,
+            tool_use_id: Some("t2".into()),
+            ..e
+        };
+        let (mut call, result) = (
+            chats::event("tool_use", None),
+            chats::event("tool_result", Some("id: 1\nanswer: 改".into())),
+        );
+        (call.tool, call.input) = (Some(TOOL.into()), Some(add("q", "c").to_string()));
+        chats::append(&path, &[again(last.seq + 2, call), again(last.seq + 3, result)], |_| {
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(ask(id).unwrap()["moment"]["seq"], last.seq + 1);
+        for (text, is) in [
+            (r#"{"id":1,"agreed":"c"}"#, true),
+            ("agreed: c\nid: 1", true),
+            (r#"{"id":1,"open":[]}"#, false),
+            ("id: 1\nopen:\n  question: answer: x", false),
+        ] {
+            assert_eq!(told(text), is, "{text}");
+        }
+
+        t.call(with("why", json!("換了理由"))).unwrap();
+        let v = row(&t.f, id);
+        assert_eq!(
+            (&v["why"], &v["others"], &v["refs"]),
+            (&json!("換了理由"), &json!([]), &json!([]))
+        );
+        t.end();
     }
 
     /// 主對話看得到、可以撤回自己 Thread 的；不受信任的只看得到筆數
@@ -1133,6 +1379,7 @@ mod tests {
         assert_ne!(to["chat"], json!(id));
         // 還沒送到前，原本那段對話 (與它的主對話) 開的 MR 仍要提醒
         assert_eq!(row(&f, q)["from"], json!([id, lead.id]));
+        assert_eq!(row(&f, q)["files"], json!(id));
         assert_eq!(row(&f, q)["path"], json!([to["chat"]]));
         // 原本那棵樹與帶進去的新對話再問同一題：都找得到答案；在新對話問到時就算送達，不再另送一次
         let again = |chat: &str| {
@@ -1146,6 +1393,9 @@ mod tests {
                 question: "甲",
                 chose: "30 分鐘",
                 undo: "u",
+                why: "w",
+                others: &[],
+                refs: &[],
                 untrusted: false,
             })
             .unwrap()
@@ -1342,6 +1592,9 @@ mod tests {
             question: "甲",
             chose: "45 分鐘",
             undo: "u",
+            why: "w",
+            others: &[],
+            refs: &[],
             untrusted: false,
         };
         let Added::New(n) = st.confirm_add(&other).unwrap() else {
@@ -1425,6 +1678,7 @@ mod tests {
             .execute("DELETE FROM chats WHERE id = ?1", [&c.id])
             .unwrap();
         let moved = |v: Value| v["chat"].as_str().unwrap().to_string();
+        assert_eq!(row(&f, id)["files"], Value::Null);
         // 還沒開始就取消：回到原本的對話，空的那段封存
         let zero = moved(change_to(&f, &[(id, "x")], false, Some("main")).unwrap());
         act_on(&f, &[id], "reopen").unwrap();
@@ -1435,6 +1689,8 @@ mod tests {
         );
         assert_eq!(st.chat(&zero).unwrap().unwrap().state, State::Closed);
         let one = moved(change_to(&f, &[(id, "x")], false, Some("main")).unwrap());
+        // 原本的對話已刪除：由新的讀相關的檔案
+        assert_eq!(row(&f, id)["files"], json!(one));
         st.confirm_failed(&[id], "the container did not start").unwrap();
         assert_eq!(row(&f, id)["route"], "new");
         let two = moved(change_to(&f, &[(id, "x")], false, Some("main")).unwrap());
@@ -1498,6 +1754,9 @@ mod tests {
                 question: "外部",
                 chose: "c",
                 undo: "u",
+                why: "w",
+                others: &[],
+                refs: &[],
                 untrusted: true,
             })
             .unwrap();
@@ -1556,6 +1815,9 @@ mod tests {
                     question: &q,
                     chose: &long,
                     undo: &long,
+                    why: &long,
+                    others: &[],
+                    refs: &[],
                     untrusted: false,
                 };
                 match st.confirm_add(&new).unwrap() {

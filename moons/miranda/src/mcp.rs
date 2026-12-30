@@ -693,6 +693,19 @@ struct ScheduleArgs {
 }
 /// `confirm_later` 每欄的字元上限 (core 的 `confirmations` 相同)
 const MAX_CONFIRM_TEXT: usize = 500;
+/// `confirm_later` 的其他作法與相關 (同 core)
+const MAX_CONFIRM_OTHERS: usize = 4;
+const MAX_CONFIRM_REFS: usize = 8;
+const MAX_OTHER_NAME: usize = 80;
+/// 其他作法的說明、每個相關
+const MAX_OTHER_NOTE: usize = 200;
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct OtherArg {
+    name: String,
+    note: String,
+}
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -704,6 +717,12 @@ struct ConfirmArgs {
     chose: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     undo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    others: Option<Vec<OtherArg>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refs: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1210,9 +1229,11 @@ pub fn tools() -> Value {
                     "side": {"type": "string", "enum": ["new", "old"]},
                     "sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
                     "discussion_id": {"type": "string", "pattern": "^[0-9a-fA-F]{1,64}$"},
-                    "new_thread": {"type": "boolean"}
+                    "new_thread": {"type": "boolean"},
+                    "why": why_schema(),
+                    "refs": refs_schema()
                 },
-                "required": ["id", "body"],
+                "required": ["id", "body", "why"],
                 "additionalProperties": false
             }
         },
@@ -1225,7 +1246,9 @@ pub fn tools() -> Value {
                     "id": {"type": "integer", "minimum": 1},
                     "action": {"type": "string", "enum": ["approve", "unapprove", "request_changes", "reviewed"]},
                     "body": {"type": "string", "minLength": 1, "maxLength": MAX_COMMENT / 4},
-                    "approval_id": {"type": "integer", "minimum": 1}
+                    "approval_id": {"type": "integer", "minimum": 1},
+                    "why": why_schema(),
+                    "refs": refs_schema()
                 },
                 "required": ["id", "action"],
                 "additionalProperties": false
@@ -1241,7 +1264,9 @@ pub fn tools() -> Value {
                     "id": {"type": "integer", "minimum": 1},
                     "add_labels": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": MAX_LABEL_CHARS}, "maxItems": MAX_LABELS},
                     "remove_labels": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": MAX_LABEL_CHARS}, "maxItems": MAX_LABELS},
-                    "state": {"type": "string", "enum": ["close", "reopen"]}
+                    "state": {"type": "string", "enum": ["close", "reopen"]},
+                    "why": why_schema(),
+                    "refs": refs_schema()
                 },
                 "required": ["id"],
                 "additionalProperties": false
@@ -1271,7 +1296,9 @@ pub fn tools() -> Value {
                     "mr": {"type": "integer", "minimum": 1},
                     "project": {"type": "string", "minLength": 1, "maxLength": 255, "description": "id or path of mr's project; only needed when this task created MRs with the same iid in several projects"},
                     "add_reviewers": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 255}, "maxItems": MAX_REVIEWERS},
-                    "remove_reviewers": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 255}, "maxItems": MAX_REVIEWERS}
+                    "remove_reviewers": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 255}, "maxItems": MAX_REVIEWERS},
+                    "why": why_schema(),
+                    "refs": refs_schema()
                 },
                 "required": ["id"],
                 "additionalProperties": false
@@ -1720,7 +1747,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "confirm_later",
-            "description": "In a uran WebUI chat: note a decision you made yourself so the user can review it later, then keep working. Use it when the user might disagree and changing it later has a cost, but it can be changed. If you cannot go on without an answer, ask instead; if it cannot be undone or affects others, use an approval. Do not note trivia or what conventions already settle. add (question, chose: what you went with, undo: how to change it back): returns id and this chat's other open questions; if the user already answered it, returns the answer to follow. list: this chat's open items, and your Threads' (thread_id). withdraw (id, reason): one that no longer applies. The user's agreement accepts the approach; it is not an approval.",
+            "description": "In a uran WebUI chat: note a decision you made yourself so the user can review it later, then keep working. Use it when the user might disagree and changing it later has a cost, but it can be changed. If you cannot go on without an answer, ask instead; if it cannot be undone or affects others, use an approval. Do not note trivia or what conventions already settle. add (question, chose: what you went with, undo: how to change it back, why: the reason, and when you have them others and refs, so the user can judge it without reading the chat): returns id and this chat's other open questions; if the user already answered it, returns the answer to follow. list: this chat's open items, and your Threads' (thread_id). withdraw (id, reason): one that no longer applies. The user's agreement accepts the approach; it is not an approval.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1728,6 +1755,17 @@ pub fn tools() -> Value {
                     "question": {"type": "string", "minLength": 1, "maxLength": MAX_CONFIRM_TEXT, "description": "add only: one line, stands on its own"},
                     "chose": {"type": "string", "minLength": 1, "maxLength": MAX_CONFIRM_TEXT, "description": "add only"},
                     "undo": {"type": "string", "minLength": 1, "maxLength": MAX_CONFIRM_TEXT, "description": "add only: files and steps"},
+                    "why": {"type": "string", "minLength": 1, "maxLength": MAX_CONFIRM_TEXT, "description": "add only: one line"},
+                    "others": {"type": "array", "maxItems": MAX_CONFIRM_OTHERS, "description": "add only: approaches you did not take", "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string", "minLength": 1, "maxLength": MAX_OTHER_NAME},
+                            "note": {"type": "string", "minLength": 1, "maxLength": MAX_OTHER_NOTE, "description": "why not"}
+                        },
+                        "required": ["name", "note"],
+                        "additionalProperties": false
+                    }},
+                    "refs": {"type": "array", "maxItems": MAX_CONFIRM_REFS, "items": {"type": "string", "minLength": 1, "maxLength": MAX_OTHER_NOTE}, "description": "add only: what it affects: path:line, commit, group/project!iid or #iid"},
                     "id": {"type": "integer", "minimum": 1, "description": "withdraw only"},
                     "reason": {"type": "string", "minLength": 1, "maxLength": MAX_CONFIRM_TEXT, "description": "withdraw only"}
                 },
@@ -1949,9 +1987,11 @@ pub fn tools() -> Value {
                     "side": {"type": "string", "enum": ["new", "old"]},
                     "sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
                     "discussion_id": {"type": "string", "pattern": "^[0-9a-fA-F]{1,64}$"},
-                    "approval_id": {"type": "integer", "minimum": 1}
+                    "approval_id": {"type": "integer", "minimum": 1},
+                    "why": why_schema(),
+                    "refs": refs_schema()
                 },
-                "required": ["project", "kind", "iid", "body"],
+                "required": ["project", "kind", "iid", "body", "why"],
                 "additionalProperties": false
             }
         },
@@ -1966,9 +2006,11 @@ pub fn tools() -> Value {
                     "iid": {"type": "integer", "minimum": 1},
                     "add_labels": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": MAX_LABEL_CHARS}, "maxItems": MAX_LABELS},
                     "remove_labels": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": MAX_LABEL_CHARS}, "maxItems": MAX_LABELS},
-                    "approval_id": {"type": "integer", "minimum": 1}
+                    "approval_id": {"type": "integer", "minimum": 1},
+                    "why": why_schema(),
+                    "refs": refs_schema()
                 },
-                "required": ["project", "kind", "iid"],
+                "required": ["project", "kind", "iid", "why"],
                 "additionalProperties": false
             }
         },
@@ -2375,17 +2417,38 @@ fn confirm_ok(a: &ConfirmArgs) -> Result<(), String> {
         ("question", &a.question),
         ("chose", &a.chose),
         ("undo", &a.undo),
+        ("why", &a.why),
         ("reason", &a.reason),
     ];
     let mut given: Vec<(&str, bool)> = texts.iter().map(|(f, t)| (*f, t.is_some())).collect();
     given.push(("id", a.id.is_some()));
+    given.push(("others", a.others.is_some()));
+    given.push(("refs", a.refs.is_some()));
     let need: &[&str] = match a.action.as_str() {
-        "add" => &["question", "chose", "undo"],
+        "add" => &["question", "chose", "undo", "why"],
         "list" => &[],
         "withdraw" => &["id", "reason"],
         _ => return rules(name, &[(false, "action must be one of add, list, withdraw")]),
     };
-    fields_ok(name, &a.action, &given, need, &[])?;
+    let may: &[&str] = if a.action == "add" { &["others", "refs"] } else { &[] };
+    fields_ok(name, &a.action, &given, need, may)?;
+    let others = a.others.as_deref().unwrap_or_default();
+    let refs = a.refs.as_deref().unwrap_or_default();
+    rules(
+        name,
+        &[
+            (
+                others.len() <= MAX_CONFIRM_OTHERS
+                    && others
+                        .iter()
+                        .all(|o| fits(&o.name, MAX_OTHER_NAME) && fits(&o.note, MAX_OTHER_NOTE)),
+                format!(
+                    "others must be at most {MAX_CONFIRM_OTHERS} items, each with a name (1 to {MAX_OTHER_NAME} characters) and a note (1 to {MAX_OTHER_NOTE})"
+                ),
+            ),
+            refs_rule(refs),
+        ],
+    )?;
     for (field, t) in texts {
         let ok = t
             .as_ref()
@@ -2503,8 +2566,73 @@ fn thread_text_ok(name: &str, text: Option<&str>, quote: Option<&[String]>) -> R
     rules(name, &[(!t.trim().is_empty(), "text must not be blank")])
 }
 
+/// 使用者可能先審核的 op：可帶 `why`、`refs`，只給使用者看
+const REVIEWED_OPS: [&str; 6] = [
+    "comment",
+    "comment_on",
+    "review",
+    "issue_update",
+    "mr_update",
+    "label_on",
+];
+
+fn why_schema() -> Value {
+    json!({"type": "string", "minLength": 1, "maxLength": MAX_CONFIRM_TEXT, "description": "why, one line, in the user's language: only the user sees it when reviewing, it is never posted. Say what you checked"})
+}
+
+fn refs_schema() -> Value {
+    json!({"type": "array", "maxItems": MAX_CONFIRM_REFS, "items": {"type": "string", "minLength": 1, "maxLength": MAX_OTHER_NOTE}, "description": "only for the user, like why: what it is based on, as path:line, commit, group/project!iid or #iid"})
+}
+
+/// `why`、`refs`
+#[derive(Deserialize, Serialize)]
+struct Reason {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refs: Option<Vec<String>>,
+}
+
+fn refs_rule(refs: &[String]) -> (bool, String) {
+    (
+        refs.len() <= MAX_CONFIRM_REFS && refs.iter().all(|r| fits(r, MAX_OTHER_NOTE)),
+        format!("refs must be at most {MAX_CONFIRM_REFS} items of 1 to {MAX_OTHER_NOTE} characters"),
+    )
+}
+
+/// 不是空白、最多 `max` 個字元
+fn fits(t: &str, max: usize) -> bool {
+    !t.trim().is_empty() && t.chars().count() <= max
+}
+
 /// 一個 op 的參數檢查 (合併的 tool 已換成 op)
-fn validate_op(name: &str, args: Value) -> Result<(&'static str, Value, Option<Duration>), String> {
+fn validate_op(name: &str, mut args: Value) -> Result<(&'static str, Value, Option<Duration>), String> {
+    let mut reason = serde_json::Map::new();
+    if let Some(o) = args.as_object_mut().filter(|_| REVIEWED_OPS.contains(&name)) {
+        for k in ["why", "refs"] {
+            reason.extend(o.remove(k).map(|v| (k.to_string(), v)));
+        }
+    }
+    let r: Reason =
+        serde_json::from_value(Value::Object(reason)).map_err(|e| format!("invalid arguments for {name}: {e}"))?;
+    rules(
+        name,
+        &[
+            (
+                r.why.as_deref().is_none_or(|w| fits(w, MAX_CONFIRM_TEXT)),
+                format!("why must be 1 to {MAX_CONFIRM_TEXT} characters and not blank"),
+            ),
+            refs_rule(r.refs.as_deref().unwrap_or_default()),
+        ],
+    )?;
+    let (op, mut args, timeout) = validate_args(name, args)?;
+    if let (Some(o), Value::Object(r)) = (args.as_object_mut(), json!(r)) {
+        o.extend(r);
+    }
+    Ok((op, args, timeout))
+}
+
+fn validate_args(name: &str, args: Value) -> Result<(&'static str, Value, Option<Duration>), String> {
     let bad = |e: serde_json::Error| format!("invalid arguments for {name}: {e}");
     match name {
         "list_tasks" => {
@@ -4737,7 +4865,9 @@ mod tests {
         );
         let long = "問".repeat(500);
         for a in [
-            json!({"action": "add", "question": long, "chose": long, "undo": long}),
+            json!({"action": "add", "question": long, "chose": long, "undo": long, "why": long}),
+            json!({"action": "add", "question": "x", "chose": "x", "undo": "x", "why": "x",
+                   "others": vec![json!({"name": "名".repeat(80), "note": "因".repeat(200)}); 4], "refs": vec!["r".repeat(200); 8]}),
             json!({"action": "list"}),
             json!({"action": "withdraw", "id": 3, "reason": long}),
         ] {
@@ -4745,7 +4875,14 @@ mod tests {
         }
         let over = "問".repeat(501);
         for a in [
-            json!({"action": "add", "question": over, "chose": "x", "undo": "x"}),
+            json!({"action": "add", "question": over, "chose": "x", "undo": "x", "why": "x"}),
+            json!({"action": "add", "question": "x", "chose": "x", "undo": "x", "why": over}),
+            json!({"action": "add", "question": "x", "chose": "x", "undo": "x", "why": "x", "refs": vec!["r"; 9]}),
+            json!({"action": "add", "question": "x", "chose": "x", "undo": "x", "why": "x", "refs": [" "]}),
+            json!({"action": "add", "question": "x", "chose": "x", "undo": "x", "why": "x", "refs": ["r".repeat(201)]}),
+            json!({"action": "add", "question": "x", "chose": "x", "undo": "x", "why": "x", "others": vec![json!({"name": "n", "note": "n"}); 5]}),
+            json!({"action": "add", "question": "x", "chose": "x", "undo": "x", "why": "x", "others": [{"name": "n".repeat(81), "note": "n"}]}),
+            json!({"action": "withdraw", "id": 3, "reason": "x", "refs": ["r"]}),
             json!({"action": "withdraw", "id": 3, "reason": over}),
         ] {
             assert!(v("confirm_later", a).is_err());
@@ -5019,6 +5156,44 @@ mod tests {
         assert!(v("push", json!({"id": 0, "repo": "r", "branch": "b"})).is_err());
         assert!(v("push", json!({"id": "1", "repo": "r", "branch": "b"})).is_err());
         assert!(v("push", json!({"repo": "r", "branch": "b", "approval_id": 0})).is_err());
+        // 會先審核的 tool：可帶理由與相關，照樣交給 core；其他 tool 不接受
+        for (op, args) in [
+            ("comment", json!({"id": 1, "body": "b"})),
+            (
+                "comment_on",
+                json!({"project": "g/p", "kind": "mr", "iid": 1, "body": "b"}),
+            ),
+            ("review", json!({"id": 1, "action": "reviewed", "body": "b"})),
+            ("issue_update", json!({"id": 1, "add_labels": ["x"]})),
+            ("mr_update", json!({"id": 1, "add_reviewers": ["alice"]})),
+            (
+                "label_on",
+                json!({"project": "g/p", "kind": "mr", "iid": 1, "add_labels": ["x"]}),
+            ),
+        ] {
+            let with = |why: Value, refs: Value| {
+                let mut a = args.clone();
+                a["why"] = why;
+                a["refs"] = refs;
+                v(op, a)
+            };
+            let (_, sent, _) = with(json!("界".repeat(MAX_CONFIRM_TEXT)), json!(["a.rs:1"])).unwrap();
+            assert_eq!(sent["refs"], json!(["a.rs:1"]), "{op}");
+            assert!(sent["why"].is_string() && REVIEWED_OPS.contains(&op), "{op}");
+            assert!(v(op, args.clone()).unwrap().1.get("why").is_none(), "{op}");
+            for (why, refs) in [
+                (json!(" "), json!([])),
+                (json!(1), json!([])),
+                (json!(s(MAX_CONFIRM_TEXT + 1)), json!([])),
+                (json!("w"), json!("a.rs")),
+                (json!("w"), json!([" "])),
+                (json!("w"), json!([s(MAX_OTHER_NOTE + 1)])),
+                (json!("w"), json!(vec!["a"; MAX_CONFIRM_REFS + 1])),
+            ] {
+                assert!(with(why, refs).is_err(), "{op}");
+            }
+        }
+        assert!(v("push", json!({"repo": "r", "branch": "b", "why": "w"})).is_err());
         // 權限為詢問的 tool：核准後帶 approval_id (0、字串拒絕)
         for (op, args) in [
             ("clone", json!({"project": "g/p"})),
@@ -5652,11 +5827,12 @@ mod tests {
             r#"{"name":"start_flow","arguments":{"action":"start","flow":1,"text":"x","reason":"y","approval_id":1}}"#,
             r#"{"name":"confirm_later","arguments":{}}"#,
             r#"{"name":"confirm_later","arguments":{"action":"agree","id":1}}"#,
-            r#"{"name":"confirm_later","arguments":{"action":"Add","question":"x","chose":"x","undo":"x"}}"#,
-            r#"{"name":"confirm_later","arguments":{"action":"add","question":"x","chose":"x"}}"#,
-            r#"{"name":"confirm_later","arguments":{"action":"add","question":"x","chose":" ","undo":"x"}}"#,
-            r#"{"name":"confirm_later","arguments":{"action":"add","question":"x","chose":"x","undo":"x","id":1}}"#,
-            r#"{"name":"confirm_later","arguments":{"action":"add","question":"x","chose":"x","undo":"x","agent":"dev"}}"#,
+            r#"{"name":"confirm_later","arguments":{"action":"Add","question":"x","chose":"x","undo":"x","why":"x"}}"#,
+            r#"{"name":"confirm_later","arguments":{"action":"add","question":"x","chose":"x","undo":"x"}}"#,
+            r#"{"name":"confirm_later","arguments":{"action":"add","question":"x","chose":" ","undo":"x","why":"x"}}"#,
+            r#"{"name":"confirm_later","arguments":{"action":"add","question":"x","chose":"x","undo":"x","why":"x","id":1}}"#,
+            r#"{"name":"confirm_later","arguments":{"action":"add","question":"x","chose":"x","undo":"x","why":"x","agent":"dev"}}"#,
+            r#"{"name":"confirm_later","arguments":{"action":"add","question":"x","chose":"x","undo":"x","why":"x","others":[{"name":"x","note":"x","pick":true}]}}"#,
             r#"{"name":"confirm_later","arguments":{"action":"list","id":1}}"#,
             r#"{"name":"confirm_later","arguments":{"action":"withdraw","id":1}}"#,
             r#"{"name":"confirm_later","arguments":{"action":"withdraw","id":0,"reason":"x"}}"#,

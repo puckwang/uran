@@ -1388,8 +1388,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 184 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 184, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 186 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 186, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -3810,16 +3810,20 @@ async fn slow_ops_never_take_every_slot() {
     }
 }
 
-/// 核准頁一次查很多套件的資料時，核准不必排隊等它們
+/// 待辦頁一次查很多套件的資料、MR 的標題時，核准不必排隊等它們
 #[tokio::test]
-async fn package_info_does_not_hold_back_approvals() {
+async fn card_details_do_not_hold_back_approvals() {
     let (addr, mut core, _dir) = start_manual().await;
     let l = login(addr).await;
-    for i in 0..12 {
-        let h = l.post();
+    for i in 1..=12 {
+        let (h, g) = (l.post(), l.get());
         tokio::spawn(async move {
             let body = format!(r#"{{"ecosystem":"npm","name":"p{i}"}}"#);
             send(addr, "POST", "/api/packages/info", &h, &body).await
+        });
+        tokio::spawn(async move {
+            let path = format!("/api/gitlab/item?project=7&kind=mr&iid={i}&section=overview&page=1");
+            send(addr, "GET", &path, &g, "").await
         });
     }
     let mut got = Vec::new();
@@ -3827,7 +3831,8 @@ async fn package_info_does_not_hold_back_approvals() {
         got.push(r);
     }
     assert_eq!(got.len(), 2, "{got:?}");
-    assert!(got.iter().all(|r| r["op"] == "packages.info"), "{got:?}");
+    let details = |r: &serde_json::Value| r["op"] == "packages.info" || r["op"] == "gitlab.item";
+    assert!(got.iter().all(details), "{got:?}");
     let h = l.post();
     let write = tokio::spawn(async move { send(addr, "POST", "/api/tasks/7/cancel", &h, "").await });
     let req = core.next(Duration::from_secs(2)).await.expect("the write is sent");
@@ -4424,6 +4429,10 @@ async fn chats_are_strict() {
             "chats.threads" => json!({"threads": [], "truncated": false, "x": 1}),
             "chats.start" => json!({"id": ID}),
             "confirmations.change" => json!({"chat": ID}),
+            "confirmations.context" if req["args"]["id"] == 8 => json!({"moment": null, "path": "/x"}),
+            "confirmations.context" => json!({"moment": {"chat": ID, "seq": 3, "said": [], "edits": [], "related": false, "more": false}}),
+            "reviews.context" if req["args"]["id"] == 8 => json!({"moment": null, "path": "/x"}),
+            "reviews.context" => json!({"moment": null}),
             "reviews.decide" => json!({"updated_ms": 9}),
             "chats.browser_hold" | "chats.browser_input" | "chats.send" | "chats.stop" | "chats.job_stop" | "chats.close" | "chats.reopen" | "chats.rename" | "chats.model"
             | "chats.permit" | "reviews.submit" => json!({}),
@@ -4510,6 +4519,26 @@ async fn chats_are_strict() {
     assert_eq!((r.status, r.json()["data"].clone()), (200, json!("QQ==")), "{}", r.body);
     assert_eq!(h.core.last()["args"], json!({"id": ID, "seq": 3, "n": 0, "part": 0}));
     let r = send(h.addr, "GET", &image("seq=3&n=1&part=0"), &l.get(), "").await;
+    assert_eq!(r.status, 502, "extra field from core: {}", r.body);
+    // 追認當時的對話
+    let r = send(h.addr, "GET", "/api/confirmations/context?id=7", &l.get(), "").await;
+    assert_eq!(
+        (r.status, r.json()["moment"]["seq"].clone()),
+        (200, json!(3)),
+        "{}",
+        r.body
+    );
+    assert_eq!(h.core.last()["args"], json!({"id": 7}));
+    let r = send(h.addr, "GET", "/api/confirmations/context?id=8", &l.get(), "").await;
+    assert_eq!(r.status, 502, "extra field from core: {}", r.body);
+    // 寫留言時的對話
+    let r = send(h.addr, "GET", "/api/reviews/context?id=7", &l.get(), "").await;
+    assert_eq!((r.status, r.json()), (200, json!({"moment": null})), "{}", r.body);
+    assert_eq!(
+        (h.core.last()["op"].clone(), h.core.last()["args"].clone()),
+        (json!("reviews.context"), json!({"id": 7}))
+    );
+    let r = send(h.addr, "GET", "/api/reviews/context?id=8", &l.get(), "").await;
     assert_eq!(r.status, 502, "extra field from core: {}", r.body);
     // 背景工作：清單、輸出
     let r = send(h.addr, "GET", &format!("/api/chats/jobs?id={ID}"), &l.get(), "").await;
@@ -4664,6 +4693,22 @@ async fn chats_are_strict() {
         image("seq=3&n=0"),
         image("seq=3&n=0&part=0&path=%2Fetc%2Fpasswd"),
         image("seq=3&n=0&n=1&part=0"),
+        "/api/confirmations/context".into(),
+        "/api/confirmations/context?id=".into(),
+        "/api/confirmations/context?id=0".into(),
+        "/api/confirmations/context?id=-1".into(),
+        "/api/confirmations/context?id=07".into(),
+        "/api/confirmations/context?id=7&id=8".into(),
+        format!("/api/confirmations/context?id=7&chat={ID}"),
+        "/api/confirmations/context?id=..%2F7".into(),
+        "/api/reviews/context".into(),
+        "/api/reviews/context?id=".into(),
+        "/api/reviews/context?id=0".into(),
+        "/api/reviews/context?id=-1".into(),
+        "/api/reviews/context?id=07".into(),
+        "/api/reviews/context?id=7&id=8".into(),
+        format!("/api/reviews/context?id=7&chat={ID}"),
+        "/api/reviews/context?id=..%2F7".into(),
         format!("/api/chats/image?id={upper}&seq=3&n=0&part=0"),
         remote(&format!("id={ID}")),
         remote("name=main"),
