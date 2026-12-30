@@ -9,6 +9,7 @@ import { discardUnsaved, dropSecrets, unsavedCount } from "./lib/unsaved";
 import { clearChatCache } from "./lib/useChat";
 import { Announcer } from "./components/Announcer";
 import { KeyWarningDialog } from "./components/KeyWarningDialog";
+import { Waiting } from "./components/Orbit";
 import { OverviewProvider } from "./components/OverviewContext";
 import { FeatureGate, FeaturesProvider } from "./components/FeatureGate";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -226,7 +227,11 @@ export function App() {
 
   switch (auth.state) {
     case "loading":
-      return <div className="boot" aria-busy="true" />;
+      return (
+        <div className="boot" aria-busy="true">
+          <Waiting text="載入中" />
+        </div>
+      );
     case "error":
       return (
         <div className="boot">

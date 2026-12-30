@@ -95,7 +95,7 @@ test("平板與筆電寬度：設定、私有 registry 與系統的內容不超�
     for (const h of ["#/settings/webui", "#/settings/claude", "#/settings/modes", "#/settings/registries", "#/system"]) {
       await page.goto(`/${h}`);
       await expect(page.locator("#main :is(table, .cl-items)").first()).toBeVisible();
-      await expect(page.locator("#main .skel")).toHaveCount(0);
+      await expect(page.locator("#main :is(.skel, .waiting)")).toHaveCount(0);
       expect(await over(), `${h} ${width}`).toEqual([]);
     }
     await page.goto("/#/settings/registries");

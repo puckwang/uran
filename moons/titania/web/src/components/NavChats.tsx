@@ -396,6 +396,11 @@ export function NavChats({ current, onPick }: { current: string | null; onPick: 
         <Filters agents={agents} agent={agent} />
       </div>
       <ul className="navc-rows">
+        {list.initial && (
+          <li className="navc-empty">
+            <span className="skel skel-line" aria-hidden="true" />
+          </li>
+        )}
         {list.data && open.length === 0 && <li className="navc-empty">{agent ? "沒有符合的對話" : "沒有對話"}</li>}
         {sections ? (
           <>

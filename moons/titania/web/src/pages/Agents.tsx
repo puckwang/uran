@@ -15,6 +15,7 @@ import { BarCell, UsagePie } from "../components/Charts";
 import { ClaudeLayers } from "../components/ClaudeLayers";
 import { Icon } from "../components/Icon";
 import { ClashConfirm, StaleNote, type Clash } from "../components/Conflict";
+import { Waiting } from "../components/Orbit";
 import { RenameDialog } from "../components/RenameDialog";
 import { POLL, useOverview } from "../components/OverviewContext";
 import { SettingsSide } from "./Settings";
@@ -1035,7 +1036,7 @@ export function AgentPage({ name, section: asked, usage: usageInit, q = "", from
                 </span>
               </p>
             )}
-            {detail.initial && <span className="skel skel-line" aria-hidden="true" />}
+            {detail.initial && <Waiting text="讀取 Agent 中" />}
             {!d && !detail.initial && detail.error !== null && <LoadFailed error={detail.error} onRetry={detail.reload} />}
             {d && (
               <AgentSettings

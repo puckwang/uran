@@ -17,6 +17,7 @@ import { useAction, useApi, type ApiState } from "../lib/useApi";
 import { Fold, Refs, Talk } from "./Decision";
 import { useDirtyClose } from "./DirtyClose";
 import { Icon } from "./Icon";
+import { Waiting } from "./Orbit";
 import { Btn, Dialog, Dot, InlineError, Txt, When } from "./ui";
 
 /** 留言的那幾行程式碼 */
@@ -40,6 +41,7 @@ function Code({ c }: { c: Review }) {
           ))}
         </pre>
       )}
+      {v.initial && <Waiting text="讀取程式碼中" small />}
       {lines === null && !v.initial && <p className="dim">{v.error ? "讀不到程式碼" : "這一行不在變更的前幾個檔案裡"}</p>}
     </figure>
   );
@@ -55,7 +57,7 @@ const External = ({ href, children }: { href: string; children: ReactNode }) => 
 function Replied({ c, v }: { c: Review; v: ApiState<GitLabOverview> }) {
   const notes = ((v.data && discussionOf(v.data.discussions, c)?.notes) || []).filter((n) => !n.system);
   const url = safeHref(v.data?.web_url ?? "");
-  if (notes.length === 0) return v.initial ? null : <p className="dim">{v.error ? "讀不到原本的留言" : "原本的留言不在最近的討論裡"}</p>;
+  if (notes.length === 0) return v.initial ? <Waiting text="讀取留言中" small /> : <p className="dim">{v.error ? "讀不到原本的留言" : "原本的留言不在最近的討論裡"}</p>;
   return (
     <section className="rv-thread" aria-label="討論串">
       <h3>

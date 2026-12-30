@@ -65,6 +65,7 @@
 - 主對話與其他 Thread 傳來的訊息以 Markdown 顯示，轉述你的話列為「引用你說的話」
 - **放寬**：HTTPS 轉送的 port (`web.dev_port`) 可以在 WebUI 改
 - 其他主機的 HTTPS 轉送改用這台電腦的 CA 簽發，不必再信任每一台的 CA；以前信任過的可以從鑰匙圈刪掉。見 [docs/hosts.md](docs/hosts.md#轉送)
+- 處理中的天王星動畫更清晰、更流暢，圖示也放大；開啟 uran 與各頁讀取資料時也改用它，並寫出在等什麼
 
 ### Fixed
 - `uran config set web.dev_port` 一律失敗
@@ -74,6 +75,7 @@
 - 讀不到設定、Agent 或 Environment 時，頁面空白或「讀取失敗」蓋到下方的卡片；現在都置中並可重試
 - 新增任務與排程時選得到連不上的主機
 - 有計畫進度的對話，頭像的圖示放大到超出圓框
+- 流程清單、「設定 → Claude」、GitLab 的 label 與 milestone 選單等處讀取時是空白，看不出還在讀取
 
 ## [0.11.0] - 2026-12-30
 

@@ -5894,28 +5894,196 @@ button.ch-opt:disabled {
   margin: 16px auto 0;
   font-size: 13px;
 }
-/* 天王星與繞行的衛星：動畫 WebP (24 格、每格 0.1 秒)，比 CSS 動畫省 CPU；不在畫面內時瀏覽器不播放 */
-.ch-orbit {
-  --orbit: url("../assets/orbit-light.webp");
-  --orbit-still: url("../assets/orbit-light-still.webp");
+/* 天王星與繞行的衛星 (components/Orbit.tsx)：28px，不撐高這一列。行星兩側各有 8px 留給衛星，右邊收回 6px，文字才不會離太遠 */
+.orbit {
+  --orbit-ball: #35a9ba;
+  --orbit-hi: #8fdbe4;
+  --orbit-lo: #23879a;
+  --orbit-ring: #d9668c;
+  --orbit-moon: #6b7689;
+  position: relative;
   flex: none;
-  width: 20px;
-  height: 20px;
-  background: var(--orbit) center / contain no-repeat;
+  width: 28px;
+  height: 28px;
+  margin: -4px -6px -4px 0;
+  forced-color-adjust: none;
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .ch-orbit {
-    --orbit: url("../assets/orbit-dark.webp");
-    --orbit-still: url("../assets/orbit-dark-still.webp");
+  :root:not([data-theme="light"]) .orbit {
+    --orbit-ball: #7fd6e0;
+    --orbit-hi: #b9eef2;
+    --orbit-lo: #57b7c6;
+    --orbit-ring: #f6a6c1;
+    --orbit-moon: #f1e3c8;
   }
 }
-:root[data-theme="dark"] .ch-orbit {
-  --orbit: url("../assets/orbit-dark.webp");
-  --orbit-still: url("../assets/orbit-dark-still.webp");
+:root[data-theme="dark"] .orbit {
+  --orbit-ball: #7fd6e0;
+  --orbit-hi: #b9eef2;
+  --orbit-lo: #57b7c6;
+  --orbit-ring: #f6a6c1;
+  --orbit-moon: #f1e3c8;
 }
-@media (prefers-reduced-motion: reduce) {
-  .ch-orbit {
-    background-image: var(--orbit-still);
+.orbit svg {
+  position: absolute;
+  inset: 0;
+}
+.orbit-ball {
+  fill: var(--orbit-ball);
+}
+.orbit-hi {
+  fill: var(--orbit-hi);
+}
+.orbit-lo {
+  fill: var(--orbit-lo);
+}
+.orbit-ring {
+  fill: none;
+  stroke: var(--orbit-ring);
+  stroke-width: 1.1;
+}
+.orbit-moon {
+  position: absolute;
+  top: 11.6px;
+  left: 11.6px;
+  width: 4.8px;
+  height: 4.8px;
+  border-radius: 50%;
+  background: var(--orbit-moon);
+  transform: translate(10.26px, -0.39px);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .orbit-moon {
+    animation: orbit 2.4s linear infinite;
+    will-change: transform;
+  }
+  .orbit-front {
+    animation:
+      orbit 2.4s linear infinite,
+      orbit-front 2.4s step-end infinite;
+  }
+}
+.waiting {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 40px 0;
+  color: var(--dim);
+  font-size: 13px;
+  animation: fade-in 0.2s ease 0.3s backwards;
+}
+.waiting-orbit {
+  width: 56px;
+  height: 56px;
+}
+.waiting-orbit > .orbit {
+  display: block;
+  margin: 0;
+  transform: scale(2);
+  transform-origin: 0 0;
+}
+.waiting.sm {
+  flex-direction: row;
+  gap: 2px;
+  padding: 8px 0;
+}
+.waiting.sm > .waiting-orbit {
+  width: 28px;
+  height: 28px;
+}
+.waiting.sm > .waiting-orbit > .orbit {
+  transform: none;
+}
+.ver-updating {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+@keyframes orbit-front {
+  0% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0;
+  }
+}
+/* 橢圓軌道：8.6 x 3.6 (viewBox 單位)，傾斜 -12 度，分成 24 段 */
+@keyframes orbit {
+  0% {
+    transform: translate(10.71px, -2.28px);
+  }
+  4.17% {
+    transform: translate(10.59px, -1.04px);
+  }
+  8.33% {
+    transform: translate(9.75px, 0.27px);
+  }
+  12.5% {
+    transform: translate(8.24px, 1.56px);
+  }
+  16.67% {
+    transform: translate(6.18px, 2.74px);
+  }
+  20.83% {
+    transform: translate(3.69px, 3.74px);
+  }
+  25% {
+    transform: translate(0.95px, 4.48px);
+  }
+  29.17% {
+    transform: translate(-1.85px, 4.92px);
+  }
+  33.33% {
+    transform: translate(-4.53px, 5.02px);
+  }
+  37.5% {
+    transform: translate(-6.9px, 4.78px);
+  }
+  41.67% {
+    transform: translate(-8.8px, 4.21px);
+  }
+  45.83% {
+    transform: translate(-10.09px, 3.36px);
+  }
+  50% {
+    transform: translate(-10.71px, 2.28px);
+  }
+  54.17% {
+    transform: translate(-10.59px, 1.04px);
+  }
+  58.33% {
+    transform: translate(-9.75px, -0.27px);
+  }
+  62.5% {
+    transform: translate(-8.24px, -1.56px);
+  }
+  66.67% {
+    transform: translate(-6.18px, -2.74px);
+  }
+  70.83% {
+    transform: translate(-3.69px, -3.74px);
+  }
+  75% {
+    transform: translate(-0.95px, -4.48px);
+  }
+  79.17% {
+    transform: translate(1.85px, -4.92px);
+  }
+  83.33% {
+    transform: translate(4.53px, -5.02px);
+  }
+  87.5% {
+    transform: translate(6.9px, -4.78px);
+  }
+  91.67% {
+    transform: translate(8.8px, -4.21px);
+  }
+  95.83% {
+    transform: translate(10.09px, -3.36px);
+  }
+  100% {
+    transform: translate(10.71px, -2.28px);
   }
 }
 .ch-ended {

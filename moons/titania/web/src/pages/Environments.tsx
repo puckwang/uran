@@ -8,6 +8,7 @@ import type { EnvironmentSave, EnvironmentView, ForwardStart, ForwardView, Liste
 import { ForwardAt } from "../components/ForwardAt";
 import { Icon } from "../components/Icon";
 import { Menu } from "../components/Menu";
+import { Waiting } from "../components/Orbit";
 import { POLL } from "../components/OverviewContext";
 import { SettingsSide } from "./Settings";
 import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dot, Empty, Field, InfoTip, LoadBar, LoadFailed, MessageBar, SelectField, SubNav, Tip, Txt } from "../components/ui";
@@ -378,7 +379,7 @@ export function Environments() {
       <MessageBar error={act.error ?? (envs.data && (envs.error ?? ports.error ?? fwd.error))} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       <LoadBar on={refreshing && !envs.initial} />
       <div className="page-body">
-        {envs.initial && <span className="skel skel-line" aria-hidden="true" />}
+        {envs.initial && <Waiting text="讀取環境中" />}
         {!envs.data && envs.error !== null && <LoadFailed error={envs.error} onRetry={refresh} />}
         {rows.map((e) => (
           <EnvCard
@@ -487,7 +488,7 @@ export function EnvironmentPage({ name, section = "domains" }: { name: string | 
       <DetailTitle parent="設定" parentHref={href({ page: "settings", section: "general" })} more={[{ label: "管理環境", href: href(LIST) }]} title={title} />
       {name !== null && list.initial && (
         <div className="detail">
-          <span className="skel skel-line" aria-hidden="true" />
+          <Waiting text="讀取環境中" />
         </div>
       )}
       {missing && (

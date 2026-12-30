@@ -723,7 +723,7 @@ test("窄螢幕 (< 900px)：篩選列收合、展開後換行，整頁不水平�
   await expectClean(page, w);
 });
 
-test("圓角：所有可見元件都不是膠囊形或圓形 (狀態圓點、Agent 的頭像與 ! / i 圖示除外)", async ({ page }) => {
+test("圓角：所有可見元件都不是膠囊形或圓形 (狀態圓點、Agent 的頭像、處理中動畫的衛星與 ! / i 圖示除外)", async ({ page }) => {
   const w = await watch(page);
   // 其他測試可能已處理掉待核准：總覽固定回 3 筆待核准，讓導覽的未讀數一定出現
   await page.route("**/api/overview", async (route) => {
@@ -754,8 +754,8 @@ test("圓角：所有可見元件都不是膠囊形或圓形 (狀態圓點、Age
       for (const el of document.querySelectorAll("body *")) {
         const r = el.getBoundingClientRect();
         // 狀態圓點 (處理序列的狀態列與卡片)、總覽的 ! / i 圖示 (定案的 demo) 維持正圓
-        // Agent 的頭像 (.av) 是圓形
-        if ((el.classList.contains("bd-dot") || el.classList.contains("tipb") || el.classList.contains("sev") || el.classList.contains("av")) && !includeDots) continue;
+        // Agent 的頭像 (.av) 與天王星旁的衛星 (.orbit-moon) 是圓形
+        if ((el.classList.contains("bd-dot") || el.classList.contains("tipb") || el.classList.contains("sev") || el.classList.contains("av") || el.classList.contains("orbit-moon")) && !includeDots) continue;
         check(el, getComputedStyle(el), r.width, r.height, "");
         // 狀態圓點 (.st 的 ::before) 維持正圓
         if (el.classList.contains("st") && !includeDots) continue;

@@ -611,9 +611,9 @@ test("再開最近開過的對話：先顯示記住的內容，只讀之後的�
   await expect(page.locator("main h1")).toHaveText("第二段");
   reads.length = 0;
   await page.goto(`/#/chats/${ids[0]}`);
-  // 標題與內容立即出現 (沒有載入中的骨架)
+  // 標題與內容立即出現 (沒有讀取中的提示)
   await expect(page.locator("main h1")).toHaveText("第一段");
-  await expect(page.locator(".ch-body .skel")).toHaveCount(0);
+  await expect(page.locator(".ch-body :is(.skel, .waiting)")).toHaveCount(0);
   await expect(page.locator(".ch-body")).not.toHaveAttribute("aria-busy", "true");
   await expect.poll(() => reads.length).toBeGreaterThan(0);
   expect(reads.every((a) => Number(a) > 0)).toBe(true);

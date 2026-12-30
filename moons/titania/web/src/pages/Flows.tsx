@@ -9,9 +9,10 @@ import { AddDialog, type Errors } from "../components/AddDialog";
 import { FlowCanvas, FlowThumb, type Picked } from "../components/FlowCanvas";
 import { EdgeEditor, FlowSettings, Jump, NodeEditor, StepHistory, Versions, type RunAct } from "../components/FlowPanel";
 import { Icon } from "../components/Icon";
+import { Waiting } from "../components/Orbit";
 import { POLL } from "../components/OverviewContext";
 import { Splitter } from "../components/Splitter";
-import { Btn, Cmd, CmdBar, Confirm, Dot, Dropdown, Field, FormSkeleton, LoadFailed, MessageBar, Txt } from "../components/ui";
+import { Btn, Cmd, CmdBar, Confirm, Dot, Dropdown, Field, LoadFailed, MessageBar, Txt } from "../components/ui";
 import { addNode, checkBody, checkFlow, checkLabel, connect, defBody, lastStep, MAX_NODES, MAX_TEXT, needsYou, runState, template, TEMPLATES, waiting, type Template } from "../lib/flows";
 import { shortTime } from "../lib/format";
 import { flowPanelWidth } from "../lib/prefs";
@@ -68,7 +69,7 @@ export function Flows({ open, status: urlStatus, from }: { open: FlowOpen | null
       <div className="fl-cols">
         {!(narrow && open !== null) && (
           <nav className="fl-list" aria-label="流程與執行">
-            {list.data === null && list.error !== null && <LoadFailed error={list.error} onRetry={list.reload} />}
+            {list.data === null && (list.error !== null ? <LoadFailed error={list.error} onRetry={list.reload} /> : <Waiting text="讀取流程中" small />)}
             {flows.map((f) => (
               <a key={f.id} href={href({ page: "flows", open: { kind: "flow", id: f.id }, status })} aria-current={same({ kind: "flow", id: f.id }) ? "page" : undefined}>
                 <Txt value={f.name} />
@@ -114,7 +115,7 @@ function NewFlow({ agents, far, onSaved }: { /** null：還沒讀到；範本只
           <h2>選一個範本</h2>
         </div>
         {agents === null ? (
-          <FormSkeleton rows={4} />
+          <Waiting text="讀取範本中" />
         ) : agents.length === 0 ? (
           <div className="empty">
             沒有設定好的 Agent
@@ -145,7 +146,7 @@ function NewFlow({ agents, far, onSaved }: { /** null：還沒讀到；範本只
 
 function Saved({ id, agents, onChanged }: { id: number; agents: string[]; onChanged: () => void }) {
   const { data, error, reload } = useApi<FlowView>(`/api/flows/flow?id=${id}`);
-  if (data === null) return <div className="fl-main">{error === null ? <FormSkeleton rows={4} /> : <LoadFailed error={error} onRetry={reload} />}</div>;
+  if (data === null) return <div className="fl-main">{error === null ? <Waiting text="讀取流程中" /> : <LoadFailed error={error} onRetry={reload} />}</div>;
   return <Editor from={data} agents={agents} onSaved={onChanged} />;
 }
 
@@ -354,7 +355,7 @@ function Run({ id, agents }: { id: number; agents: string[] }) {
   useEffect(() => {
     if (you) setPicked((p) => (p !== null && "node" in p && all.split(" ").includes(p.node) ? p : { node: you }));
   }, [you, all]);
-  if (data === null) return <div className="fl-main">{error === null ? <FormSkeleton rows={4} /> : <LoadFailed error={error} onRetry={reload} />}</div>;
+  if (data === null) return <div className="fl-main">{error === null ? <Waiting text="讀取執行紀錄中" /> : <LoadFailed error={error} onRetry={reload} />}</div>;
   const send = (a: RunAct, done?: string) =>
     act.run(() => api("/api/flows/act", { method: "POST", body: { id, do: a } }), done).then((ok) => {
       reload();

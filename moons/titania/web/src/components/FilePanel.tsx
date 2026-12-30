@@ -16,7 +16,8 @@ import { isTouch } from "./Composer";
 import { FileViewer, type FileTarget } from "./FilePath";
 import { Icon } from "./Icon";
 import { Menu } from "./Menu";
-import { CopyButton, Dialog, FormSkeleton, InlineError, LoadFailed } from "./ui";
+import { Waiting } from "./Orbit";
+import { CopyButton, Dialog, LoadFailed } from "./ui";
 
 /** 頁面的檢視面板：`panel` 放在 `wrap` (`.ch-wrap`) 裡；`beside` 為放在右邊，否則蓋滿 */
 export function useFilePanel(wrap: RefObject<HTMLElement | null>, narrow: boolean) {
@@ -242,9 +243,7 @@ function FilePanel({ target, cover, dialog = false, onFull, onClose }: { target:
         {error !== null ? (
           <LoadFailed error={error} onRetry={() => setTries((n) => n + 1)} />
         ) : view === null ? (
-          <div className="fv-md">
-            <FormSkeleton rows={6} />
-          </div>
+          <Waiting text="讀取檔案中" />
         ) : view.state === "many" ? (
           <div className="fv-md">
             <p>有 {view.matches.length} 個同名的檔案，要看哪一個？</p>

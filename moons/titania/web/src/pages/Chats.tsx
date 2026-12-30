@@ -29,6 +29,7 @@ import { chatRing, threadsWaiting, waitingFirst } from "../components/NavChats";
 import { Icon, type IconName } from "../components/Icon";
 import { NewWindowItem } from "../components/NewWindowItem";
 import { Menu } from "../components/Menu";
+import { Orbit, Waiting } from "../components/Orbit";
 import { PlanBar } from "../components/PlanBar";
 import { announce } from "../lib/announce";
 import { addAttachments, attachments, beginSend, removeAttachment, sendFailed, uploadAll, useAttachments, useSending } from "../lib/attachments";
@@ -233,7 +234,7 @@ function ChatGroups({ list, all, agent, q }: { list: Pick<ApiState<ChatList>, "d
           </BadText>
         </p>
       )}
-      {list.initial && <span className="skel skel-line" aria-hidden="true" />}
+      {list.initial && <Waiting text="讀取對話中" />}
       {list.data && open.length === 0 && <div className="empty">{all.length === 0 ? "沒有對話" : rows.length === 0 ? "沒有符合的對話" : "沒有未封存的對話"}</div>}
       <div className="ch-all-b">
       <ul className="ch-rows ch-all-rows" aria-label="對話">
@@ -812,7 +813,7 @@ function NewChatPane({ want: asked, start, entry }: { want: string | null; /** �
           {loaded === null && list.error ? (
             <InlineError error={list.error} onRetry={list.reload} />
           ) : loaded === null ? (
-            <span className="skel skel-line" aria-hidden="true" />
+            <Waiting text="讀取 Agent 中" />
           ) : missing ? (
             <BadText>
               <Txt value={`找不到 Agent ${chosen}`} />
@@ -1803,7 +1804,7 @@ export const Conversation = memo(function Conversation({ ev, at = null, onAt, se
       }}
     >
       <div ref={content}>
-      {ev.loading && items.length === 0 && <span className="skel skel-line" aria-hidden="true" />}
+      {ev.loading && items.length === 0 && <Waiting text="讀取對話中" />}
       {!ev.loading && items.length === 0 && out.length === 0 && <div className="empty">沒有內容</div>}
       {from > 0 && (
         <button
@@ -1915,7 +1916,7 @@ function RunningLine({ tool }: { tool: { tool: string; startedMs: number } | nul
   }, [tool]);
   return (
     <p className="ch-run dim">
-      <span className="ch-orbit" aria-hidden="true" /> {tool === null ? "執行中" : <>執行 <span className="mono">{tool.tool}</span> · {formatDuration(Math.max(0, (now - tool.startedMs) / 1000))}</>}
+      <Orbit /> {tool === null ? "執行中" : <>執行 <span className="mono">{tool.tool}</span> · {formatDuration(Math.max(0, (now - tool.startedMs) / 1000))}</>}
     </p>
   );
 }

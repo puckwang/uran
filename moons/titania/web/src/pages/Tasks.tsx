@@ -12,6 +12,7 @@ import { canReopen, chatOfTask } from "../lib/chat";
 import { markSending, useChatDraft } from "../lib/chatDrafts";
 import { useDirtyClose } from "../components/DirtyClose";
 import { DraftNotes } from "../components/DraftNotes";
+import { Waiting } from "../components/Orbit";
 import { Select } from "../components/Select";
 import { gitlabRef, isMrTask, looksLikeUrl, mrRef } from "../lib/fields";
 import { Icon } from "../components/Icon";
@@ -424,7 +425,7 @@ function TaskTimeline({ id, detail }: { id: number; detail: { data: TaskDetail |
       </div>
       <h3 className="tk-h">事件</h3>
       <MessageBar error={error} />
-      {initial && <span className="skel skel-line" aria-hidden="true" />}
+      {initial && <Waiting text="讀取事件中" small />}
       <ol className="tk-tl">
         {data?.events.filter((e) => !isInternalEvent(e.event)).map((e, i) => (
           <li key={i}>
@@ -638,7 +639,7 @@ export function TaskPanel({ id, tasks, onClose, onChanged }: { id: number; tasks
         <TaskBlade key={shown.id} task={shown} agents={agents} queueAgents={queueAgents} chat={chatOfTask(chats.data?.chats ?? [], shown.id)} origin={taskChat(shown, chats.data?.chats ?? [])} onStart={() => setStartingTask(shown)} busy={action.busy} doing={doing?.id === shown.id ? doing.what : null} error={error} onClearError={() => setError(null)} onClose={onClose} onRequeue={() => void requeue(shown)} onReopen={() => void reopen(shown)} onCancel={() => setCancelling(shown)} onAmend={setMr} onTransferred={changed} onHandoff={() => setHandoff(shown)} />
       ) : (
         <Blade title={`任務 ${id}`} onClose={onClose}>
-          {loading ? <p className="dim">讀取中…</p> : <InlineError error={all.error ?? (detail.error && !/ does not exist$/.test(detail.error) ? detail.error : `找不到任務 #${id}`)} />}
+          {loading ? <Waiting text="讀取任務中" /> : <InlineError error={all.error ?? (detail.error && !/ does not exist$/.test(detail.error) ? detail.error : `找不到任務 #${id}`)} />}
         </Blade>
       )}
       {mr && <MrDialog initial={mr} agents={agentList.data ? queueAgents : null} agentsError={agentList.error} onAgentsRetry={agentList.reload} onClose={() => setMr(null)} onCreated={(nid) => changed(createdText(nid))} onLate={(msg) => (setDoing(null), setError(msg))} />}

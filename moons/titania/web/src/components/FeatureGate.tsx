@@ -7,6 +7,7 @@ import { Features, featureState, PAGE_FEATURE, useFeatures, type Feature, type F
 import { type Page } from "../lib/router";
 import { clean } from "../lib/text";
 import { useAction, useApi, useReloadOn } from "../lib/useApi";
+import { Waiting } from "./Orbit";
 import { POLL } from "./OverviewContext";
 import { Btn, MessageBar, PageTitle, Txt } from "./ui";
 
@@ -60,7 +61,12 @@ export function FeatureGate({ page, title, children }: { page: Page; title: stri
   const features = useFeatures();
   const f = PAGE_FEATURE[page];
   if (f === undefined || features.on(f)) return children;
-  if (!features.ready) return <div className="page" aria-busy="true" />;
+  if (!features.ready)
+    return (
+      <div className="page" aria-busy="true">
+        <Waiting text="載入中" />
+      </div>
+    );
   return (
     <div className="page">
       <PageTitle title={title} />

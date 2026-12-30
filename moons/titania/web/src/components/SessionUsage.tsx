@@ -8,8 +8,9 @@ import { clean } from "../lib/text";
 import { momentText, nearest, timeTicks } from "../lib/timeAxis";
 import { addTokens, cacheHit, diagnose, percent, shortTokens, totalTokens } from "../lib/usageStats";
 import { useApi } from "../lib/useApi";
+import { Waiting } from "./Orbit";
 import { ChartProbe, TickText, useWidth, type ChartTip } from "./TimeChart";
-import { Dialog, InfoTip, InlineError, Spinner } from "./ui";
+import { Dialog, InfoTip, InlineError } from "./ui";
 
 export const usd = (m: number) => formatUsd(m) ?? "$0";
 
@@ -101,7 +102,7 @@ function Timeline({ trace, subs }: { trace: TraceView; subs: readonly TraceView[
 /** 一個 session 的用量，由紀錄檔讀出 (含 subagent)。none：沒有紀錄時的說明 */
 export function SessionDetail({ agent, session, none = "找不到這個 session 的紀錄檔" }: { agent: string; session: string; none?: string }) {
   const { data, loading, error, reload } = useApi<UsageSessionView>(`/api/usage/session${query({ agent, session })}`);
-  if (loading && !data) return <Spinner />;
+  if (loading && !data) return <Waiting text="讀取用量中" />;
   if (error) return <InlineError error={error} onRetry={reload} />;
   if (!data?.found || !data.main) return <p className="dim">{none}</p>;
   const main = data.main;

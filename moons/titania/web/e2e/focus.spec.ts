@@ -152,7 +152,7 @@ test("審查回覆：改過的內容關閉前先問；讀取中與讀取失敗",
   await page.goto("/#/approvals?kind=reply");
   await page.getByRole("button", { name: "審查並核准" }).click();
   const dlg = page.getByRole("dialog", { name: "審查回覆" });
-  await expect(dlg.getByText("載入中")).toBeAttached();
+  await expect(dlg.getByText("讀取回覆中")).toBeAttached();
   await expect(dlg.getByRole("button", { name: "重試" })).toBeVisible();
   fail = false;
   await dlg.getByRole("button", { name: "重試" }).click();

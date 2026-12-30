@@ -2,9 +2,10 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { TokenCounts, UsageStatsView } from "../api/types";
 import { HostLate } from "../components/HostLate";
 import { TalkCard } from "../components/TalkMap";
+import { Waiting } from "../components/Orbit";
 import { SessionDetail, Tile, usd } from "../components/SessionUsage";
 import { ChartProbe, TickText, useWidth, type ChartTip } from "../components/TimeChart";
-import { activeCount, Btn, Cmd, CmdBar, Dropdown, Filters, InfoTip, InlineError, LoadBar, PageTitle, SearchBox, Spinner, Tip } from "../components/ui";
+import { activeCount, Btn, Cmd, CmdBar, Dropdown, Filters, InfoTip, InlineError, LoadBar, PageTitle, SearchBox, Tip } from "../components/ui";
 import { query, shortTime } from "../lib/format";
 import { AGENT_USAGE_QUERY, USAGE_QUERY, type UsageQuery, type UsageRange } from "../lib/router";
 import { useUrlFilter } from "../lib/urlFilter";
@@ -249,7 +250,7 @@ export function UsageView({ f, set, only }: { f: UsageQuery; set: (patch: Partia
       )}
       <InlineError error={error} onRetry={reload} />
       {loading && !data ? (
-        <Spinner />
+        <Waiting text="統計用量中" />
       ) : data ? (
         <>
           {filtered && listedMax !== null && <p className="dim us-legend-line">篩選只含 token 最多的 {listedMax} 個 session (共 {data.session_count} 個)</p>}
