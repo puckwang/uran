@@ -86,10 +86,10 @@ uran start
     | 類型 | 權限 |
     |---|---|
     | Legacy token | `api` scope，含 git over HTTPS 的 clone 與 push |
-    | Fine-grained token | To-Do 讀寫、Code、Merge Request、Work Item、Pipeline 讀與更新、Job 讀、Project 讀、Repository 讀、Branch 讀與建立、Commit 讀、Label 讀、Global Search、Member 讀、User 讀 |
+    | Fine-grained token | To-Do 讀寫、Code、Merge Request、Work Item、Pipeline 讀、建立與更新、Job 讀、Project 讀、Repository 讀、Branch 讀與建立、Commit 讀、Label 讀、Global Search、Member 讀、User 讀 |
 
     - Fine-grained token 在 GitLab 19.2 正式提供，之前的版本是 beta；權限名稱依版本可能不同，以 [GitLab 的權限表](https://docs.gitlab.com/auth/tokens/fine_grained_access_tokens_rest/)為準。
-    - 少了 Pipeline 讀：看不到 job 與測試報告。少了 Pipeline 更新：不能重新執行 pipeline。少了 Job 讀：Agent 看不到 job 的 log。
+    - 少了 Pipeline 讀：看不到 job 與測試報告。少了 Pipeline 更新：不能重新執行 pipeline。少了 Pipeline 建立：Agent 不能觸發新的 pipeline。少了 Job 讀：Agent 看不到 job 的 log。
 4. 設定到期日：預設與上限都是 365 天，管理員可調整。到期前重建 token，再做第 5 步。
 5. token 只顯示一次。複製後在主機執行，依提示貼上 (值不接受放在參數)：
 
@@ -110,6 +110,8 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限範圍內
 | agent 能做的事 | 開關 `gitlab.allow.*` | 核准 |
 |---|---|---|
 | 讀 MR、審查 | `review_mr` | 範圍外的 MR 依 `gitlab.read_mr_out_of_scope` |
+| 讀 MR 的 pipeline 與 job log | `review_mr` | 哪些 log 可以讀依 `gitlab.read.job_logs`、`exclude_jobs` |
+| 重跑 MR 的 pipeline 或觸發新的 | `pipeline`、`review_mr` | 每次，`gitlab.approval.pipeline = auto` 時免 (不信任的人開的 MR 仍要) |
 | 處理 Issue | `process_issue` | |
 | 留言、要求修改、標為已審查 | `comment` | 預設[送出前審核](../web/reviews.md) |
 | 對沒有 claim 的 MR、Issue 留言 | `comment` | 預設送出前審核；不審核時依 `gitlab.comment_any` |

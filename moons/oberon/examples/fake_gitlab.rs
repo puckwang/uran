@@ -99,6 +99,7 @@ impl State {
             "iid": iid, "title": m["title"], "description": m["description"], "state": "opened",
             "author": self.user(m["author"].as_str().unwrap_or("")),
             "sha": head, "source_branch": m["source_branch"], "target_branch": m["target_branch"],
+            "source_project_id": project,
             "web_url": format!("{}/{}/-/merge_requests/{iid}", self.base, self.project(project)?["path"].as_str()?),
             "diff_refs": {"base_sha": base, "head_sha": head, "start_sha": base},
             // scenario 的 MR 可指定 `changes_count` (字串，例如 "1000+")；沒有時為 null (GitLab 尚未計算)
@@ -243,6 +244,45 @@ fn api(st: &mut State, req: &Req) -> Resp {
             (Some(p), Some(i)) => st.mr(p, i).map(|v| json_resp(200, v)).unwrap_or_else(not_found),
             _ => not_found(),
         },
+        // scenario 的 `pipelines`：`{project, mr, id, status, sha}`；`jobs`：`{pipeline, id, name, stage, status, log}`
+        ("GET", ["projects", pid, "merge_requests", iid, "pipelines"]) => {
+            let items = st
+                .list("pipelines")
+                .into_iter()
+                .filter(|p| p["project"].as_u64() == num(pid) && p["mr"].as_u64() == num(iid))
+                .map(|p| json!({"id": p["id"], "project_id": p["project"], "status": p["status"], "sha": p["sha"]}))
+                .collect();
+            page(req, items)
+        }
+        ("POST", ["projects", pid, "merge_requests", _, "pipelines"])
+        | ("POST", ["projects", pid, "pipelines", _, "retry"]) => {
+            st.record(req, json!({}));
+            json_resp(
+                201,
+                json!({"id": 900, "project_id": num(pid), "status": "pending", "sha": ""}),
+            )
+        }
+        ("GET", ["projects", pid, "jobs", id]) => st
+            .list("jobs")
+            .into_iter()
+            .find(|j| j["id"].as_u64() == num(id))
+            .and_then(|j| {
+                let p = st.list("pipelines").into_iter().find(|p| p["id"] == j["pipeline"])?;
+                (p["project"].as_u64() == num(pid)).then(|| {
+                    json_resp(
+                        200,
+                        json!({"id": j["id"], "name": j["name"], "stage": j["stage"], "status": j["status"],
+                               "pipeline": {"id": p["id"], "project_id": p["project"], "sha": p["sha"]}}),
+                    )
+                })
+            })
+            .unwrap_or_else(not_found),
+        ("GET", ["projects", _, "jobs", id, "trace"]) => st
+            .list("jobs")
+            .into_iter()
+            .find(|j| j["id"].as_u64() == num(id))
+            .map(|j| json_resp(200, j["log"].clone()))
+            .unwrap_or_else(not_found),
         ("GET", ["projects", pid, "merge_requests", iid, "commits"]) => {
             let (Some(p), Some(i)) = (num(pid), num(iid)) else {
                 return not_found();

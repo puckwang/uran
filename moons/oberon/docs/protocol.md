@@ -20,9 +20,9 @@ core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/
 
 - **core → oberon 請求**：`{"id":N,"op":"…","args":{…}}`
 - **oberon → core 回覆**：`{"id":N,"ok":true,"result":…}` 或 `{"id":N,"ok":false,"error":"…"}`
-    - `comment`、`set_labels` 的錯誤確定沒有改動 GitLab 時加上 `"retry":true` (core 稍後重試)：未初始化，或 GitLab 的錯誤以 `not sent: ` 開頭
+    - `comment`、`set_labels`、`run_pipeline` 的錯誤確定沒有改動 GitLab 時加上 `"retry":true` (core 稍後重試)：未初始化，或 GitLab 的錯誤以 `not sent: ` 開頭
     - `mr_info`、`issue_info` 失敗時，core 以錯誤為 `not initialized` 或以 `not sent: ` 開頭判斷是暫時的，稍後再讀
-    - 寫入的 op (`comment`、`review`、`resolve_thread`、`drafts`、`draft_publish`、`draft_delete`、`issue_update`、`set_labels`、`set_labels_check`、`mr_update`、`create_mr`、`web_update`、帶 `reply` 的 `set_state`) 中所有 API 呼叫共用一個 45 秒的總期限
+    - 寫入的 op (`comment`、`review`、`resolve_thread`、`drafts`、`draft_publish`、`draft_delete`、`issue_update`、`set_labels`、`set_labels_check`、`mr_update`、`create_mr`、`pipeline_check`、`run_pipeline`、`web_update`、帶 `reply` 的 `set_state`) 中所有 API 呼叫共用一個 45 秒的總期限
     - 不帶 `reply` 的 `set_state` 為 20 秒 (core 只等 30 秒)
 - **oberon → core 事件**：`{"event":"new_task","seq":S,"task":{…}}`
     - `{"event":"poll","report":{…}}`
@@ -42,7 +42,7 @@ core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/
         - 選用 `exclude_project_ids`、`exclude_project_paths`、`exclude_groups`，優先於範圍
         - 排除的專案合計最多 100，群組最多 100
     - `allow`：`review_mr`、`process_issue`、`comment`、`issue_update`、`clone`、`push`、`create_mr`、`approve`，缺一就拒絕
-        - `mr_update` 選用，預設 `false`
+        - `mr_update`、`pipeline` 選用，預設 `false`
         - `create_mr` 需要 `push`
     - `mr`、`issue`：`label`、`allow_untrusted_creators`、`trigger_users`、`trusted_users`、`triggers` (省略時全部開啟)
         - `trigger_users`、`trusted_users` 選用，設定時取代全域的名單 (空清單為這一類沒有人)
@@ -182,10 +182,16 @@ core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/
         - 機密 Issue (或沒有 `confidential` 欄位) 拒絕
         - `notes` 不含系統留言與 internal note；`description` ≤ 12 KiB，每則留言 ≤ 8 KiB
         - 需要 `allow.review_mr` 或 `allow.process_issue`
-- `read_reports` (`kind`：`mr`、`project_id`、`iid`)
-    - `offset`：選用，失敗測試的起點
-    - `job`：選用，不與 `offset` 併用；必須是最新 pipeline 中失敗的 job
-        - `result`：`job` (同 `failed_jobs` 的一筆)、`log` (最後 300 行、約 20 KiB、每行 ≤ 2 KiB)、`truncated`
+- `read_reports` (`kind`：`mr`、`iid`、`logs`，`project_id` 與 `project` (id 或路徑) 剛好一個)
+    - `logs`：`mode` (`all`、`failed`，其他為不給讀)、`exclude` (名稱或 stage，`*` 萬用字元)：哪些 job 的 log 可以讀
+    - `offset`：選用，失敗測試 (或 `jobs` 的 job) 的起點
+    - `pipeline`：選用，這個 MR 的 pipeline 或它同專案、同 commit 的 child pipeline；省略為最新的
+    - `jobs`：選用，`true` 時改列 job，不讀報告
+        - `result`：`pipeline` (`id`、`status`)、`job_count`、`jobs` (同 `failed_jobs` 的一筆，另有 `status`、`pipeline`、`log`：可不可以讀)、`next_offset`、`truncated`、`jobs_note`；`pipeline_count`、`pipelines` (最近 20 個) 只在 `offset` 為 0 時
+    - `job`：選用，不與 `offset` 併用；這個 MR 任一 pipeline 的 job，任何狀態
+        - `line`：選用，從第幾行起；省略為最後一段
+        - `result`：`job` (同 `failed_jobs` 的一筆)、`log` (300 行、約 20 KiB、每行 ≤ 2 KiB)、`from_line`、`truncated`，帶 `line` 時另有 `next_line`
+    - 每種 `result` 都有 `project_id`、`path`
     - `result`：MR 沒有 `head_pipeline` 時 `pipeline: null`
         - `pipeline`：`id`、`status`、`sha`、`coverage`、`yaml_errors` (≤ 2 KiB)
         - `failed_job_count`、`failed_jobs` (`id`、`name`、`stage`、`reason`、`allow_failure`，最多 20 個)、`job_logs` (以 job id 為鍵；前 3 個不允許失敗的，最後 40 行、約 4 KiB、每行 ≤ 512 位元組)、`jobs_note` (讀不到的原因) 只在 `offset` 為 0 時
@@ -289,6 +295,12 @@ core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/
         - 需要 `allow.mr_update` (MR) 或 `allow.issue_update` (Issue)
     - `result`：`updated`；GitLab 回應的 label 與要求的不同時為錯誤
 - `set_labels_check`：參數與檢查同 `set_labels`，不寫入；`result` 為 `checked: true` (core 請求核准之前)
+- `pipeline_check` (`project` (id 或路徑)、`iid`、`action`)：`action` 為 `retry` (重跑最新 pipeline 失敗的 job)、`new`；只檢查，不寫入 (core 請求核准之前)
+    - 拒絕：MR 不是開啟中、來自 fork、來源分支不存在或受保護、最新的 pipeline 還沒結束或在 fork 執行、`retry` 而最新的不是 `failed`、`canceled`
+    - `result`：`project_id`、`path`、`iid`、`author`、`sha`、`pipeline`、`pipeline_sha` (最新的，沒有時為 `null`)
+    - 需要 `allow.pipeline`
+- `run_pipeline` (`project_id`、`iid`、`action`、`sha`、`pipeline`)：檢查同上；`sha`、`pipeline` 和現在的不同時拒絕
+    - `result`：`pipeline`、`status`
 - `mr_update` (`project_id`、`iid`)
     - `add_reviewers`、`remove_reviewers`：合計 1..=10
         - 加入的只能是 MR 的觸發者、信任的使用者或 bot，oberon 再檢查一次

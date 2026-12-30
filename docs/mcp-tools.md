@@ -20,7 +20,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - [權限模式](configuration.md#權限模式) 為 `notify`、`silent` 的動作 (`package`、`component`、`forward`、`transfer`) 立即核准並套用 (`component` 在背景安裝，要幾分鐘)
     - 等待的細節見 [miranda 協定](../moons/miranda/docs/protocol.md#等核准)
     - 綁定請求內容，見[核准](cli/tasks.md#核准)
-    - 權限為「詢問」的 GitLab 操作 ([三態權限](gitlab/configuration.md)) 也一樣：`clone`、`comment`、`create_mr`、`issue_update`、`mr_update`、`resolve_thread`、`review` 可帶 `approval_id`
+    - 權限為「詢問」的 GitLab 操作 ([三態權限](gitlab/configuration.md)) 也一樣：`clone`、`comment`、`create_mr`、`issue_update`、`mr_update`、`resolve_thread`、`review`、`run_pipeline` 可帶 `approval_id`
 - **身分**：agent 名稱沒有認證，只防誤操作，見[已知風險](security.md#已知風險)
 - **不可信**：讀 GitLab 的結果都標示為不可信
 - **遮蔽憑證**：`read_mr`、`mr_versions` 的 diff、`search_code`、`read_reports` 中的憑證換成 `[redacted: 類別]`
@@ -271,11 +271,16 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
     - 開關：同上
 - `mr_versions`：MR 的版本、兩次 push 之間的差異；GitLab 比對逾時時 `truncated` 為 `true` 並附 `note`
     - 開關：`review_mr`
-- `read_reports`：MR 最新 pipeline 的狀態、coverage、CI 設定錯誤 (`yaml_errors`)、失敗的 job、失敗的測試
+- `read_reports`：MR 的 pipeline：狀態、coverage、CI 設定錯誤 (`yaml_errors`)、失敗的 job、失敗的測試，與 job 的 log
+    - 指定 MR：`id` (claim 的任務)，或 `project` 與 `iid` (範圍內任一 MR，不需 claim)
+    - `pipeline`：選用，這個 MR 較舊的或 child pipeline；省略為最新的
     - `failed_jobs`：id、名稱、stage、原因，最多 20 個；前 3 個 (不含允許失敗的) 附最後 40 行 log
-    - `job`：選用，只讀這個失敗的 job 最後 300 行 log (約 20 KiB)
+    - `jobs: true`：改列所有 job 與狀態 (含同一個 commit 的 child pipeline，最多 10 個)，與這個 MR 最近 20 個 pipeline
+    - `job`：選用，只讀這個 job 最後 300 行 log (約 20 KiB)，執行中的也可以
+        - `line`：選用，改從這一行往後讀；以 `next_line` 續讀到 `null`，就是整份 log
+    - 哪些 job 的 log 可以讀依 [`gitlab.read`](gitlab/configuration.md)；不能讀的在清單標 `log: false`，讀取時說明是哪個設定
     - log 去掉終端機控制碼與 Runner 的時間戳記；bot 讀不到 job 或 log 時寫在 `jobs_note`，讀不到測試報告時寫在 `tests_note`，其他照常回傳
-    - 不含 child pipeline 的 job；pipeline 在 fork 執行時只有狀態、coverage 與 `yaml_errors`
+    - `failed_jobs` 不含 child pipeline 的 job；pipeline 在 fork 執行時只有狀態、coverage 與 `yaml_errors`
     - 開關：`review_mr`
 - `read_mr`：任一 MR 的描述、檔案清單、討論 (每則留言附 `discussion_id`)、diff
     - 開關：`review_mr`
@@ -414,6 +419,14 @@ GitLab 的 CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml
     - 開關：MR 為 `mr_update` 與 `review_mr`，Issue 為 `issue_update` 與 `process_issue`；為拒絕時不能改
     - 依 `gitlab.label_any`，預設[先審核](web/reviews.md)；沒有地方可以審核時每次核准，核准綁定 MR 或 Issue 與 label
         - 請求核准之前先查 label 是否存在；名稱太長、摘要列不完時拒絕，請分次改
+- `run_pipeline`：重跑範圍內任一 MR 的 pipeline，或觸發新的，不需 claim
+    - `action`：`retry` 重跑最新 pipeline 中失敗與取消的 job，`new` 觸發新的 pipeline
+    - 不執行手動 job，也不能只選一個 job：GitLab 重跑單一 job 時，會執行失敗過的手動 job
+    - 拒絕並說明原因：MR 不是開啟中、來自 fork、來源分支受保護 (job 拿得到 protected variables)、最新的 pipeline 還沒結束
+    - 開關：`pipeline` 與 `review_mr`
+    - 核准：`pipeline` 為詢問時每次，預設詢問；MR 作者不是觸發者、信任的使用者或 bot 時，設為允許也要核准
+        - 核准綁定 MR、動作、commit 與最新的 pipeline；之後有新的 commit 或 pipeline 就要重新申請
+    - 立即回傳 pipeline 的 id 與狀態，不等結果
 - `mr_update`：設定 MR 的 reviewer，一次合計 ≤ 10
     - `mr`：這個任務開的 MR 的編號，省略時為 MR 任務本身；任務在不同專案開了相同編號的 MR 時要加 `project` (id 或路徑)
     - 只能指定 MR 的觸發者、信任的使用者與 bot

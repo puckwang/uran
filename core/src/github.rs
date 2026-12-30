@@ -199,6 +199,7 @@ impl GithubConfig {
                 approve: false,
                 mr_update: false,
                 claim: false,
+                pipeline: false,
             },
             approval: ApprovalConfig {
                 clone: self.approval.clone.clone(),

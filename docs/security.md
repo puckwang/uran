@@ -576,6 +576,13 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
         - 只能從 Agent 提出的 label、reviewer 中挑，不能加新的；看過之後又改過的不送
         - 設為 `allow` 時，被 prompt injection 的 agent 能直接以 bot 留言；改成 `allow` 屬於放寬
     - 不受信任的任務接手前一律核准
+- **Agent 讀得到 job log**：`gitlab.read.job_logs` 預設 `all`，範圍內任一 MR 的 job log 都讀得到，不需 claim
+    - log 可能含部署位址、內部路徑等資訊；GitLab 遮蔽 masked variables，uran 另遮蔽像憑證的內容，但認不出的仍會看到
+    - 不想給的以 `gitlab.read.exclude_jobs` 排除，或改成 `failed`、`off`
+- **Agent 可以重跑或觸發 pipeline**：預設每次詢問，改成允許屬於放寬
+    - 以 bot 的權限執行 MR 來源分支的 CI，會用掉 CI 額度；CI 有自動部署的 job 時也會執行
+    - 手動 job、fork 與受保護分支的 MR 一律不行；不信任的人開的 MR 一律詢問
+    - 一律由你決定，主對話不能代 Thread 核准
 - **容器內的 `git push`**：`git-remote-uran` 把 push 轉成 MCP 的 `push`，agent 不持有 token
     - 規則與 `push` 相同 (分支、秘密、CI、大小)，只接受登記的 repo 與 `uran://` 的 remote
     - remote helper 由 agent 容器執行，可被 agent 改寫或繞過；檢查都在 core 與 oberon，繞過只會失去 push 的能力

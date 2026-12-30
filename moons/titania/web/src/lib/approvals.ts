@@ -42,6 +42,7 @@ export function approvalRisk(action: string, summary = ""): RiskInfo {
   if (a === "reply" || a === "comment" || a === "gitlab comment") return info("medium", "會以 bot 的身分發到 GitLab，誰看得到依你的留言設定。");
   if (a === "github create_mr") return summary.includes(" wants to open a PUBLIC ") ? info("high", "這個 repo 是公開的，PR 的標題與描述所有人都看得到。") : info("medium", "會以你的 GitHub App 身分開 PR，看得到這個 repo 的人都看得到。");
   if (a === "gitlab create_mr" || a === "gitlab mr_update" || a === "gitlab issue_update" || a === "label") return info("medium", "Bot 會修改 GitLab，看得到這個專案的人都看得到。");
+  if (a === "gitlab pipeline") return info("medium", "會以 bot 的身分執行這個 MR 的 CI，用掉 CI 額度；CI 有自動部署時也會跟著執行。手動 job 不會執行。");
   if (a === "ask") return info("low", "只是問你的意見，不會執行任何操作。");
   return info("low", "uran 沒有把這個操作列為中、高風險。");
 }
@@ -56,6 +57,7 @@ const ACTIONS: Record<string, { label: string; icon: IconName; hint?: string }> 
   "gitlab create_mr": { label: "開 MR", icon: "mr" },
   "github clone": { label: "Clone 專案", icon: "branch", hint: "Agent 會把這個專案抓進工作目錄。" },
   "github create_mr": { label: "開 PR", icon: "mr" },
+  "gitlab pipeline": { label: "執行 pipeline", icon: "play" },
   "gitlab mr_update": { label: "修改 MR", icon: "mr" },
   "gitlab issue_update": { label: "修改 Issue", icon: "edit" },
   label: { label: "改 label", icon: "edit" },

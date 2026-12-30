@@ -129,6 +129,14 @@ const BY_AGENT: readonly Rule[] = [
     const fields = changeFields(json!);
     return fields && text(`修改 ${ref}`, { fields });
   }),
+  rule(`wants to (?:rerun the failed jobs of pipeline ([0-9]+)|start a new pipeline) for ${REF} at commit ([0-9a-f]{12}); author ([A-Za-z0-9_.-]+)`, (id, ref, sha, author) =>
+    text(id === undefined ? `為 ${ref} 觸發新的 pipeline` : `重跑 ${ref} 失敗的 job`, {
+      fields: [
+        ...(id === undefined ? [] : [{ label: "Pipeline", value: `#${id}`, code: true }]),
+        { label: "Commit", value: sha!, code: true },
+        { label: "MR 作者", value: author === "unknown" ? "不明" : author! },
+      ],
+    })),
   rule(`wants to change the reviewers of ${REF}: add ([A-Za-z0-9_., -]*); remove ([A-Za-z0-9_., -]*)`, (ref, add, remove) =>
     text(`修改 ${ref} 的 reviewer`, {
       fields: [

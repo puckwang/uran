@@ -146,8 +146,9 @@ core 沒連線 (daemon 重啟、更新) 時，`tools/call` 先等它重新連上
 | | `offset`：選用，差異的檔案起點 | | |
 | `read_issue` | `project`：id 或 `group/project`，1..=255 | `{untrusted: true, note, issue}`：標題、label、描述 (只在第一頁)、公開留言、`note_count`、`next_offset` | 670 秒 |
 | | `iid`；`offset`：選用，留言起點 | 只限範圍內；機密 Issue 拒絕，internal note 不回傳 | |
-| `read_reports` | `id`：MR 任務；`offset`：選用，失敗測試的起點；`job`：選用，>= 1，不與 `offset` 併用 | `{untrusted: true, note, reports}`：最新 pipeline 的狀態、coverage、失敗的 job 與 log、各 suite 的數字 (只在第一頁)、`failure_count`、失敗的測試、`next_offset` | 670 秒 |
-| | | 沒有 pipeline 時 `pipeline: null`；帶 `job` 時只有 `job`、`log`、`truncated` | |
+| `read_reports` | `id`：MR 任務，或 `project` 與 `iid`：範圍內任一 MR；`offset`：選用；`pipeline`、`job`、`line`：選用，>= 1；`jobs`：選用，布林 | `{untrusted: true, note, reports}`：pipeline 的狀態、coverage、失敗的 job 與 log、各 suite 的數字 (只在第一頁)、`failure_count`、失敗的測試、`next_offset` | 670 秒 |
+| | `job` 不與 `offset`、`jobs`、`pipeline` 併用；`line` 要有 `job` | 沒有 pipeline 時 `pipeline: null`；`jobs` 時為 job 清單；帶 `job` 時只有 `job`、`log`、`from_line`、`next_line`、`truncated` | |
+| `run_pipeline` | `project`、`iid`；`action`：`retry`、`new` | 重跑最新 pipeline 失敗的 job，或觸發新的：`{pipeline, status}`；權限為詢問時回傳 `pending_approval` | 130 秒 |
 | `search_code` | `project`：id 或 `group/project`，1..=255 | `{untrusted: true, note, search}`：最多 50 筆 `path`、`line`、`data`，分頁 (`next_offset`) | 670 秒 |
 | | `query`：2..=200 字元，不可有控制字元；`offset`：選用 | 只限範圍內，搜尋預設分支 | |
 | `list_projects` | `search`：選用，1..=100 字元，不可有控制字元；`page`：選用，1..=50 | `{untrusted: true, note, list}`：`items`、`page`、`next_page`；只有範圍內的專案 | 670 秒 |
@@ -217,7 +218,7 @@ core 回傳 `pending_approval` 時，miranda 先不回給 agent，每秒以 `app
 
 | 結果 | 回給 agent |
 |---|---|
-| `approved`，tool 有 `approval_id` 參數 (`claim_task`、`review`、`push`、`read_mr`、`comment_on`、`label_on`、`request_related_mrs`、`clone`、`comment`、`issue_update`、`mr_update`、`create_mr`、`resolve_thread`)，且該 tool 的上限放得進剩下的時間 | 帶 `approval_id` 以同樣的參數再呼叫一次 core，回傳那次的結果；再得到 `pending_approval` 時不再等，直接回傳 |
+| `approved`，tool 有 `approval_id` 參數 (`claim_task`、`review`、`push`、`read_mr`、`comment_on`、`label_on`、`run_pipeline`、`request_related_mrs`、`clone`、`comment`、`issue_update`、`mr_update`、`create_mr`、`resolve_thread`)，且該 tool 的上限放得進剩下的時間 | 帶 `approval_id` 以同樣的參數再呼叫一次 core，回傳那次的結果；再得到 `pending_approval` 時不再等，直接回傳 |
 | `approved`，上限放不進剩下的時間 (`push`、`clone`、`request_related_mrs` 一律如此) | `{"approval_id", "approval_status": "approved", "note"}`：提示只帶 `approval_id` 再呼叫一次 |
 | `approved`、`used`，其他 tool | `{"approval_id", "approval_status"}` |
 | `denied`、`expired` | `isError: true`，訊息含核准編號與狀態 |

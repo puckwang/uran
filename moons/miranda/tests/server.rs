@@ -285,6 +285,16 @@ async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
         ("read_reports", r#"{"id":3}"#, json!({"id": 3})),
         ("read_reports", r#"{"id":3,"job":61}"#, json!({"id": 3, "job": 61})),
         (
+            "read_reports",
+            r#"{"project":"g/p","iid":3,"job":61,"line":1}"#,
+            json!({"project": "g/p", "iid": 3, "job": 61, "line": 1}),
+        ),
+        (
+            "run_pipeline",
+            r#"{"project":"g/p","iid":3,"action":"retry"}"#,
+            json!({"project": "g/p", "iid": 3, "action": "retry"}),
+        ),
+        (
             "search_code",
             r#"{"project":"7","query":"fn main"}"#,
             json!({"project": "7", "query": "fn main"}),

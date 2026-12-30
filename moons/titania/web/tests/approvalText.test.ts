@@ -107,6 +107,18 @@ describe("核准摘要 → 欄位", () => {
     expect(of(`main wants to comment on g/p!3: x${part}: abcde`)).toMatchObject({ warnings: [], body: { text: `x${part}: abcde` } });
   });
 
+  it("執行 pipeline：重跑寫出是哪一個，兩種都列出 commit 與 MR 作者", () => {
+    const of2 = (part: string) => parseApproval(find(part));
+    expect(of2("rerun the failed jobs")).toEqual({
+      lead: "重跑 group/app!42 失敗的 job",
+      warnings: [],
+      fields: [{ label: "Pipeline", value: "#50", code: true }, { label: "Commit", value: "0123456789ab", code: true }, { label: "MR 作者", value: "alice" }],
+      body: null,
+    });
+    expect(of2("start a new pipeline")).toMatchObject({ lead: "為 group/app!42 觸發新的 pipeline", fields: [{ label: "Commit" }, { value: "不明" }] });
+    expect(parseApproval({ action: "gitlab pipeline", agent: "main", summary: "main wants to start a new pipeline for g/p!3 at commit 0123456789ab; author a; author b" })).toBeNull();
+  });
+
   it("檔名裡假的位置：加引號，不影響行號與留言", () => {
     const p = parseApproval(find('"src/a.rs:1: ok"'))!;
     expect(p.fields).toEqual([{ label: "程式碼行", value: "src/a.rs:1: ok:12", code: true, bare: true }]);

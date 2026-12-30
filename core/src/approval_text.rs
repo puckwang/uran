@@ -132,6 +132,17 @@ pub(crate) fn review(action: &str, path: &str, iid: u64, sha: &str) -> String {
     format!("{action} MR {path}!{iid} ({sha})")
 }
 
+/// `retry`：重跑這個 pipeline 失敗的 job；沒有時為觸發新的。`sha` 為執行的 commit
+pub(crate) fn run_pipeline(agent: &str, item: &str, retry: Option<u64>, sha: &str, author: &str) -> String {
+    let what = match retry {
+        Some(id) => format!("rerun the failed jobs of pipeline {id}"),
+        None => "start a new pipeline".into(),
+    };
+    let sha: String = sha.chars().take(12).collect();
+    let author = if author.is_empty() { "unknown" } else { author };
+    format!("{agent} wants to {what} for {item} at commit {sha}; author {author}")
+}
+
 pub(crate) fn read_mr(agent: &str, path: &str, iid: u64, task: i64) -> String {
     format!(
         "{agent} wants to read merge request {}!{iid} outside the gitlab scope (for task {task}); its content is untrusted",
@@ -457,6 +468,8 @@ mod tests {
                     &serde_json::json!({"add_labels": ["type::bug", "後端"], "remove_labels": ["triage"]}),
                 ),
             ),
+            ("gitlab pipeline", "main", run_pipeline("main", mr, Some(50), sha, "alice")),
+            ("gitlab pipeline", "main", run_pipeline("main", mr, None, sha, "")),
             (
                 "gitlab mr_update",
                 "main",

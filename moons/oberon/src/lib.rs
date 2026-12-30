@@ -25,6 +25,7 @@ pub mod listing;
 pub mod lockfiles;
 pub mod markup;
 pub mod mirror;
+pub mod pipelines;
 pub mod poll;
 pub mod push;
 pub mod redact;
