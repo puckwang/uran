@@ -1,5 +1,6 @@
 // 流程頁 (#/flows，docs/web/flows.md)：左側是流程與最近的執行，右側是畫布 (修改流程，或看一次執行)。
 
+import { HostPick } from "../components/HostBar";
 import { farOptions } from "../lib/coordinate";
 import { useGo, useHostApi, useHref, useRemotes } from "../lib/hosts";
 import { useEffect, useRef, useState } from "react";
@@ -10,11 +11,12 @@ import { EdgeEditor, FlowSettings, Jump, NodeEditor, StepHistory, Versions, type
 import { Icon } from "../components/Icon";
 import { POLL } from "../components/OverviewContext";
 import { Splitter } from "../components/Splitter";
-import { Btn, Cmd, CmdBar, Confirm, Dot, Field, FormSkeleton, LoadFailed, MessageBar, Txt } from "../components/ui";
+import { Btn, Cmd, CmdBar, Confirm, Dot, Dropdown, Field, FormSkeleton, LoadFailed, MessageBar, Txt } from "../components/ui";
 import { addNode, checkBody, checkFlow, checkLabel, connect, defBody, lastStep, MAX_NODES, MAX_TEXT, needsYou, runState, template, TEMPLATES, waiting, type Template } from "../lib/flows";
 import { shortTime } from "../lib/format";
 import { flowPanelWidth } from "../lib/prefs";
-import { type FlowOpen } from "../lib/router";
+import { useUrlFilter } from "../lib/urlFilter";
+import { FLOW_STATUSES, type FlowOpen, type FlowStatus } from "../lib/router";
 import { clean } from "../lib/text";
 import { discardUnsaved, useUnsaved } from "../lib/unsaved";
 import { useAction, useApi } from "../lib/useApi";
@@ -25,7 +27,11 @@ const panelRoom = (work: HTMLElement) => Math.floor(work.clientWidth / 2);
 /** 流程圖與右側面板之間 (窄時上下排列，不顯示) */
 const PanelSplitter = () => <Splitter store={flowPanelWidth} name="--fl-panel-w" grow={-1} room={panelRoom} label="面板的寬度" />;
 
-export function Flows({ open }: { open: FlowOpen | null }) {
+/** 執行超過這麼多筆才顯示狀態的篩選 */
+const RUN_FILTER_FROM = 5;
+
+/** `from`：這次的網址 (lib/urlFilter) */
+export function Flows({ open, status: urlStatus, from }: { open: FlowOpen | null; status?: FlowStatus; from?: object }) {
   const href = useHref();
   const go = useGo();
   const list = useApi<FlowList>("/api/flows", { ...POLL, keep: true });
@@ -37,16 +43,20 @@ export function Flows({ open }: { open: FlowOpen | null }) {
   const same = (o: FlowOpen) => open !== null && open.kind === o.kind && ("id" in open ? open.id : 0) === ("id" in o ? o.id : 0);
   const now = Date.now();
   const flows = list.data?.flows ?? [];
-  const runs = list.data?.runs ?? [];
+  const every = list.data?.runs ?? [];
+  const [{ status }, set] = useUrlFilter<{ status?: FlowStatus }>(from, { status: urlStatus }, (f) => href({ page: "flows", open, status: f.status }));
+  const runs = status === undefined ? every : every.filter((r) => r.status === status);
+  const states = FLOW_STATUSES.filter((x) => x === status || every.some((r) => r.status === x));
   return (
     <div className="page fl-page">
       <div className="title">
         {narrow && open !== null && (
-          <a className="btn sm" href={href({ page: "flows", open: null })} aria-label="回到清單">
+          <a className="btn sm" href={href({ page: "flows", open: null, status })} aria-label="回到清單">
             <Icon name="left" />
           </a>
         )}
         <h1>流程</h1>
+        <HostPick at="title" />
         <span className="sp" />
         {!(narrow && open !== null) && (
           <Btn primary onClick={() => go({ page: "flows", open: { kind: "new" } })}>
@@ -60,15 +70,19 @@ export function Flows({ open }: { open: FlowOpen | null }) {
           <nav className="fl-list" aria-label="流程與執行">
             {list.data === null && list.error !== null && <LoadFailed error={list.error} onRetry={list.reload} />}
             {flows.map((f) => (
-              <a key={f.id} href={href({ page: "flows", open: { kind: "flow", id: f.id } })} aria-current={same({ kind: "flow", id: f.id }) ? "page" : undefined}>
+              <a key={f.id} href={href({ page: "flows", open: { kind: "flow", id: f.id }, status })} aria-current={same({ kind: "flow", id: f.id }) ? "page" : undefined}>
                 <Txt value={f.name} />
                 <span className="dim">{f.steps} 步</span>
               </a>
             ))}
             {list.data !== null && flows.length === 0 && <p className="dim">還沒有流程</p>}
-            {runs.length > 0 && <h2>執行</h2>}
+            {every.length > 0 && <h2>執行</h2>}
+            {(every.length > RUN_FILTER_FROM || status !== undefined) && (
+              <Dropdown label="狀態" value={status ?? ""} options={[{ value: "" as const, label: "全部" }, ...states.map((x) => ({ value: x, label: runState(x).label }))]} onChange={(v) => set({ status: v === "" ? undefined : v })} />
+            )}
+            {every.length > 0 && runs.length === 0 && <p className="dim">沒有符合的執行</p>}
             {runs.map((r) => (
-              <a key={`run-${r.id}`} href={href({ page: "flows", open: { kind: "run", id: r.id } })} aria-current={same({ kind: "run", id: r.id }) ? "page" : undefined}>
+              <a key={`run-${r.id}`} href={href({ page: "flows", open: { kind: "run", id: r.id }, status })} aria-current={same({ kind: "run", id: r.id }) ? "page" : undefined}>
                 <Txt value={r.text} />
                 <span className="fl-sub">
                   <Dot tone={runState(r.status).tone}>{runState(r.status).label}</Dot>

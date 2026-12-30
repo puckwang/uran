@@ -2,6 +2,7 @@
 
 import { isFar } from "../lib/coordinate";
 import { useHostApi, useHref, HostTag } from "../lib/hosts";
+import { splitFar } from "../lib/hostScope";
 import { useEffect, useState } from "react";
 
 import type { FlowNode, FlowRunDetail, FlowStep } from "../api/types";
@@ -137,7 +138,7 @@ function Row({ node, step, open }: { node: FlowNode; step: FlowStep | undefined;
       </span>
       {seats.length === 1 && <AgentAvatar name={seats[0]!.agent} size="sm" />}
       <strong className={step ? undefined : "dim"}>{clean(step?.name ?? node.name)}</strong>
-      {seats.length === 1 && isFar(seats[0]!.agent) && <HostTag host={seats[0]!.agent.split("/", 1)[0]} always />}
+      {seats.length === 1 && isFar(seats[0]!.agent) && <HostTag host={splitFar(seats[0]!.agent)[0]} always />}
       <span className="fc-sum">
         {text !== "" && <span>{clean(text)}</span>}
         {about !== "" && <Txt value={about} />}

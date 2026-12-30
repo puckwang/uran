@@ -3,6 +3,7 @@
 
 use super::Context;
 use crate::assets::{self, SATELLITES};
+use crate::engine::Engine;
 use crate::error::{Error, Result};
 use crate::process;
 
@@ -160,12 +161,19 @@ pub fn run(ctx: &Context, claude_code: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// 驗證 Containerfile 後只建置一個選用的衛星 (`profile` 的 `service`；用到時才建置)
-pub fn run_satellite(ctx: &Context, profile: &str, service: &str) -> Result<()> {
+/// 驗證 Containerfile 後只建置一個選用的衛星 (用到時才建置)
+pub fn run_satellite(ctx: &Context, service: &str) -> Result<()> {
     check_containerfiles(ctx)?;
-    process::run(ctx.engine()?.compose().args(["--profile", profile, "build", service]))?;
+    process::run(&mut satellite_build(ctx.engine()?, service))?;
     prune_old_images(ctx);
     Ok(())
+}
+
+/// 帶全部的 profile：服務引用 (`network_mode`、`depends_on`) 的服務不在啟用的 profile 時，compose 拒絕整份設定
+fn satellite_build(engine: &Engine, service: &str) -> std::process::Command {
+    let mut c = super::compose_all_of(engine);
+    c.args(["build", service]);
+    c
 }
 
 /// uran 建置的 image 的標籤 (`runtime/compose.yml` 的 `build.labels`)
@@ -212,6 +220,18 @@ pub fn update_claude(ctx: &Context, version: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// db-relay 借用 `db` 的 network：只帶它自己的 profile 時，compose 回報 `depends on undefined service "db"`
+    #[test]
+    fn a_satellite_is_built_with_the_services_it_refers_to() {
+        let engine = Engine::new(crate::engine::Kind::Docker, std::path::Path::new("/nonexistent"));
+        let c = satellite_build(&engine, "db-relay");
+        let args: Vec<_> = c.get_args().map(|a| a.to_str().unwrap()).collect();
+        for profile in [super::super::DB_PROFILE, super::super::DB_RELAY_PROFILE] {
+            assert!(args.windows(2).any(|w| w == ["--profile", profile]), "{args:?}");
+        }
+        assert!(args.ends_with(&["build", "db-relay"]), "{args:?}");
+    }
 
     /// 只接受 x.y.z：選項、其他套件、tag 都不會進到 build arg
     #[test]

@@ -145,7 +145,7 @@ export function lastOf(s: ScheduleView): { tone: Tone; label: string } | null {
 export const lastChat = (s: ScheduleView): string | null => (s.last_result === "missed" || s.last_result === "skipped" ? null : s.last_chat);
 
 /** 等你啟用的在前，其他依下一次的時間 (沒有的在後) */
-export function sortSchedules(list: readonly ScheduleView[]): ScheduleView[] {
+export function sortSchedules<T extends ScheduleView>(list: readonly T[]): T[] {
   const rank = (s: ScheduleView) => (s.state === "proposed" ? -1 : (s.next_ms ?? Number.MAX_SAFE_INTEGER));
   return list.filter((s) => s.kind !== "wake").sort((a, b) => rank(a) - rank(b) || a.id - b.id);
 }

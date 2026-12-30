@@ -14,6 +14,16 @@
 
 通道斷掉時保留設定，但開不了新的連線，直到 core 重新接上。
 
+## 資料庫轉接的控制通道 (core ⇄ umbriel relay)
+
+同樣一行一個 JSON，不認得的欄位或格式錯誤時中斷。
+
+| 方向 | 內容 | 說明 |
+|---|---|---|
+| core → umbriel | `{"mode": "off"}` | agent 的連線接到哪裡：`off`、`upstream`、`local` |
+| umbriel → core | `{"open": {id}}` | 要一條到主庫的連線；core 以 `umbriel attach <id>` 接進來 |
+| core → umbriel | `{"failed": id}` | 接不上 |
+
 ## 請求
 
 | 條件 | 不符時 |

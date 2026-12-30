@@ -432,6 +432,13 @@ export function compact(n: number): string {
 // ---------------------------------------------------------------- Logs
 
 export type LogLevel = "error" | "warn" | "info";
+/** 等級的篩選 */
+export const LOG_LEVELS: readonly { value: LogLevel | ""; label: string }[] = [
+  { value: "", label: "全部" },
+  { value: "error", label: "error" },
+  { value: "warn", label: "warn" },
+  { value: "info", label: "info" },
+];
 
 /** 字樣前後不是英數 (底線、空白、符號都算分隔；`/` 開頭的路徑段不算) */
 const word = (w: string) => new RegExp(`(?<![A-Za-z0-9/])(?:${w})(?![A-Za-z0-9])`, "i");

@@ -2,9 +2,12 @@
 //!
 //! 說明與遮蔽的選擇在 `environments.<名稱>.secret_files`，內容在 `~/.uran/secret-files/<Environment 的 slot>/<檔名>`，
 //! 只有那個 Environment 的 agent 容器掛載那個目錄：改了立即生效，不必重建容器。同一個目錄的 [`MASK`] 列出要遮蔽的值，
-//! 給容器內的 `mask-secrets.py` (agent 本來就讀得到這些檔案)。
+//! 給容器內的 `mask-secrets.py` (agent 本來就讀得到這些檔案)：`{"values": [["<檔名>:<key>", "<值>"], …]}`。
 //! 暫停的檔案移到 `~/.uran/secret-files/<slot>.paused/`：沒有容器掛載它，agent 立即讀不到；[`MASK`] 也不列它的值。
 //! 暫停中的值 (含 secret) 不進容器：[`PAUSED`] 告訴 hook 把 tool 的結果交給 core 比對 ([`mask_paused`])。
+//!
+//! 開啟加密時 ([`vault`])，正本都在 [`vault::FILES`] (暫停的也是，不搬動)，掛給 agent 的目錄只在 uran 執行時有明文
+//! ([`ensure_dirs`]、[`remove_plain`])，不含暫停的。
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -25,12 +28,11 @@ use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::home::{self, Home};
 use crate::sanitize::terminal_safe;
-use crate::secret_files::Content;
+use crate::secret_files::{Content, MASK};
+use crate::vault;
 
 /// 容器內的掛載點
 pub const MOUNT: &str = "/secrets";
-/// 要遮蔽的值：`{"values": [["<檔名>:<key>", "<值>"], …]}`。`.` 開頭，不會與使用者的檔名相同
-const MASK: &str = ".mask.json";
 /// 這個 Environment 有暫停中的 secret 或機密檔案時存在，沒有內容
 const PAUSED: &str = ".paused";
 
@@ -61,23 +63,39 @@ fn dir_of(home: &Home, slot: u32, paused: bool) -> PathBuf {
     }
 }
 
-/// 名稱在用到路徑之前再檢查一次 (`settings.toml` 可以手動修改)
-fn path(home: &Home, e: &EnvironmentConfig, name: &str) -> Result<PathBuf> {
+/// 正本的位置 (資料目錄下的相對路徑)。名稱在用到路徑之前再檢查一次 (`settings.toml` 可以手動修改)
+fn path(home: &Home, e: &EnvironmentConfig, name: &str) -> Result<String> {
     check_name(name).map_err(|why| Error::new(format!("{name:?}: {why}")))?;
-    let paused = e.secret_files.get(name).is_some_and(|f| f.paused);
-    Ok(dir_of(home, e.slot, paused).join(name))
+    let (dir, slot) = (home::SECRET_FILES, e.slot);
+    Ok(if vault::on(home) {
+        format!("{}/{slot}/{name}", vault::FILES)
+    } else if e.secret_files.get(name).is_some_and(|f| f.paused) {
+        format!("{dir}/{slot}.paused/{name}")
+    } else {
+        format!("{dir}/{slot}/{name}")
+    })
 }
 
 /// 檔案的內容；不存在時為 `None`。symlink、權限被放寬、太大時為錯誤
 fn read(home: &Home, e: &EnvironmentConfig, name: &str) -> Result<Option<Vec<u8>>> {
-    let p = path(home, e, name)?;
+    let rel = path(home, e, name)?;
+    let p = home.path(&rel);
     match std::fs::symlink_metadata(&p) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(Error::io(p.display(), e)),
-        Ok(_) => read_private(&p).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Error::io(p.display(), e)),
+        Ok(_) => home::check_private(&p, false)?,
     }
+    let mut body = Vec::new();
+    home::open_nofollow(&p)?
+        .take((MAX_BYTES + vault::OVERHEAD) as u64 + 1)
+        .read_to_end(&mut body)
+        .map_err(|e| Error::io(p.display(), e))?;
+    let body = vault::open(home, &rel, body)?;
+    check_size(&body)?;
+    Ok(Some(body))
 }
 
+/// 沒有加密的檔案
 fn read_private(p: &Path) -> Result<Vec<u8>> {
     home::check_private(p, false)?;
     read_limited(home::open_nofollow(p)?, p)
@@ -99,15 +117,56 @@ fn check_size(body: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// 每個 Environment 的目錄 (掛載的來源)：0700、非 symlink
+/// 每個 Environment 的目錄 (掛載的來源)：0700、非 symlink。開啟加密時寫入明文
 pub fn ensure_dirs(home: &Home, cfg: &Config) -> Result<()> {
     let _g = lock();
+    write_plain(home, cfg)
+}
+
+fn write_plain(home: &Home, cfg: &Config) -> Result<()> {
     home::ensure_private_dir(&dir(home))?;
     for env in agents::environment_names(&cfg.environments) {
         let slot = agents::environment(&cfg.environments, &env).map_or(0, |e| e.slot);
         home::ensure_private_dir(&slot_dir(home, slot))?;
         if let Some(e) = agents::environment(&cfg.environments, &env) {
             mark(home, e)?;
+        }
+    }
+    if !vault::on(home) {
+        return Ok(());
+    }
+    cfg.environments.values().try_for_each(|e| expose(home, e))
+}
+
+fn write_changed(p: &Path, body: &[u8]) -> Result<()> {
+    if std::fs::read(p).is_ok_and(|old| old == body) {
+        return Ok(());
+    }
+    home::write_atomic(p, body)
+}
+
+/// 開啟加密時，uran 停止後刪掉給 agent 的明文
+pub fn remove_plain(home: &Home) -> Result<()> {
+    let _g = lock();
+    if !vault::on(home) {
+        return Ok(());
+    }
+    crate::assets::remove_tree(&dir(home))
+}
+
+/// 關閉加密前：明文改回正本
+pub fn restore_plain(home: &Home, cfg: &Config) -> Result<()> {
+    let _g = lock();
+    write_plain(home, cfg)?;
+    // 讀不到的不能當作沒有：加密的正本接著會刪除
+    for (env, e) in &cfg.environments {
+        for (name, f) in &e.secret_files {
+            let body = read(home, e, name).map_err(|e| Error::new(format!("the secret file {name} of {env}: {e}")))?;
+            // 暫停的不放進掛載的目錄
+            if let Some(body) = body.filter(|_| f.paused) {
+                home::ensure_private_dir(&paused_dir(home, e.slot))?;
+                write_changed(&paused_dir(home, e.slot).join(name), &body)?;
+            }
         }
     }
     Ok(())
@@ -118,6 +177,10 @@ fn mark(home: &Home, e: &EnvironmentConfig) -> Result<()> {
     let p = slot_dir(home, e.slot).join(PAUSED);
     if e.secrets_paused.is_empty() && !e.secret_files.values().any(|f| f.paused) {
         return crate::assets::remove_tree(&p);
+    }
+    // 開啟加密時，目錄只在 uran 執行時存在 (由 ensure_dirs 建立)：先建立的話，停著時也會寫入明文
+    if vault::on(home) && std::fs::symlink_metadata(slot_dir(home, e.slot)).is_err() {
+        return Ok(());
     }
     home::ensure_private_dir(&dir(home))?;
     home::ensure_private_dir(&slot_dir(home, e.slot))?;
@@ -134,7 +197,8 @@ pub(super) fn mark_env(home: &Home, cfg: &Config, env: &str) -> Result<()> {
 pub fn clear(home: &Home, slot: u32) -> Result<()> {
     let _g = lock();
     crate::assets::remove_tree(&slot_dir(home, slot))?;
-    crate::assets::remove_tree(&paused_dir(home, slot))
+    crate::assets::remove_tree(&paused_dir(home, slot))?;
+    crate::assets::remove_tree(&home.path(vault::FILES).join(slot.to_string()))
 }
 
 /// 檔案放到該在的目錄：暫停的移出掛載的目錄，恢復的移回去。目的地已有時以它為準，另一份由 [`sync`] 刪掉。
@@ -157,9 +221,12 @@ fn arrange(home: &Home, e: &EnvironmentConfig, pick: impl Fn(&SecretFile) -> boo
     picked.filter_map(|(name, f)| one(name, f).err()).collect()
 }
 
-/// 不在該在的目錄的檔案：(現在的位置, 該在的位置)
+/// 不在該在的目錄的檔案：(現在的位置, 該在的位置)。加密的正本不搬動，掛載的目錄裡的只是副本
 fn misplaced(home: &Home, e: &EnvironmentConfig, name: &str, f: &SecretFile) -> Result<Option<(PathBuf, PathBuf)>> {
-    let to = path(home, e, name)?;
+    let to = home.path(&path(home, e, name)?);
+    if vault::on(home) {
+        return Ok(None);
+    }
     let from = dir_of(home, e.slot, !f.paused).join(name);
     let there = |p: &Path| std::fs::symlink_metadata(p).is_ok();
     Ok((there(&from) && !there(&to)).then_some((from, to)))
@@ -168,6 +235,16 @@ fn misplaced(home: &Home, e: &EnvironmentConfig, name: &str, f: &SecretFile) -> 
 /// 存設定之前，先把要暫停的移出掛載的目錄：存好後不會顯示暫停卻還讀得到
 fn move_out(home: &Home, e: &EnvironmentConfig) -> Result<()> {
     mark(home, e)?;
+    if vault::on(home) {
+        let paused = e.secret_files.iter().filter(|(_, f)| f.paused);
+        return paused
+            .map(|(name, _)| {
+                check_name(name)
+                    .map(|()| name)
+                    .map_err(|why| Error::new(format!("{name:?}: {why}")))
+            })
+            .try_for_each(|name| crate::assets::remove_tree(&slot_dir(home, e.slot).join(name?)));
+    }
     arrange(home, e, |f| f.paused).into_iter().next().map_or(Ok(()), Err)
 }
 
@@ -208,6 +285,11 @@ fn settle(home: &Home, cfg: &Config) -> Vec<(Option<u32>, Error)> {
     for e in &envs {
         failed.extend(mark(home, e).err().map(|why| (Some(e.slot), why)));
     }
+    // 加密的正本不分暫停；掛載的目錄旁也不該有暫停的明文
+    let sealed = vault::on(home);
+    if sealed {
+        failed.extend(prune_sealed(home, &envs));
+    }
     if std::fs::symlink_metadata(&root).is_err() {
         return failed;
     }
@@ -223,14 +305,68 @@ fn settle(home: &Home, cfg: &Config) -> Vec<(Option<u32>, Error)> {
             let mut all = envs.iter();
             all.find(|e| p == dir_of(home, e.slot, paused)).map(|e| (*e, paused))
         };
-        let kept = of(false).or_else(|| of(true));
+        let kept = of(false).or_else(|| of(true).filter(|_| !sealed));
         let Some((e, paused)) = kept.filter(|_| std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir())) else {
             failed.extend(crate::assets::remove_tree(&p).err().map(|why| (None, why)));
             continue;
         };
         failed.extend(tidy(home, e, &p, paused).into_iter().map(|why| (Some(e.slot), why)));
     }
+    if sealed {
+        // 恢復的立即給執行中的 agent
+        failed.extend(
+            envs.iter()
+                .filter_map(|e| expose(home, e).err().map(|why| (Some(e.slot), why))),
+        );
+    }
     failed
+}
+
+/// 刪掉設定沒有列出的加密的正本
+fn prune_sealed(home: &Home, envs: &[&EnvironmentConfig]) -> Vec<(Option<u32>, Error)> {
+    let root = home.path(vault::FILES);
+    if std::fs::symlink_metadata(&root).is_err() {
+        return Vec::new();
+    }
+    let mut failed = Vec::new();
+    for d in list(&root).unwrap_or_else(|why| {
+        failed.push((None, why));
+        Vec::new()
+    }) {
+        let own = envs.iter().find(|e| d == root.join(e.slot.to_string()));
+        let Some(e) = own.filter(|_| std::fs::symlink_metadata(&d).is_ok_and(|m| m.is_dir())) else {
+            failed.extend(crate::assets::remove_tree(&d).err().map(|why| (None, why)));
+            continue;
+        };
+        let gone = |f: &PathBuf| {
+            !f.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| e.secret_files.contains_key(n))
+        };
+        let removed = list(&d).and_then(|l| {
+            l.iter()
+                .filter(|f| gone(f))
+                .try_for_each(|f| crate::assets::remove_tree(f))
+        });
+        failed.extend(removed.err().map(|why| (Some(e.slot), why)));
+    }
+    failed
+}
+
+/// 開啟加密時，把沒有暫停的明文放進掛載的目錄。目錄不在 (uran 停著) 時不寫；讀不到的由 [`check_ready`] 說明
+fn expose(home: &Home, e: &EnvironmentConfig) -> Result<()> {
+    let to = slot_dir(home, e.slot);
+    if std::fs::symlink_metadata(&to).is_err() {
+        return Ok(());
+    }
+    // 先寫遮蔽的清單，agent 才看得到檔案
+    write_mask(home, e, &[])?;
+    for (name, _) in e.secret_files.iter().filter(|(_, f)| !f.paused) {
+        if let Ok(Some(body)) = read(home, e, name) {
+            write_changed(&to.join(name), &body)?;
+        }
+    }
+    Ok(())
 }
 
 /// 一個目錄：刪掉不該在這裡的檔案，重寫 [`MASK`]。移不過去的留著 (唯一的一份)，由 [`arrange`] 回報
@@ -334,6 +470,9 @@ pub(super) fn mask_paused(
 /// 重寫 [`MASK`]；`more`：還沒寫進設定的值。沒有值時刪掉它，hook 就不必執行。
 /// agent 讀得到它，所以不含暫停的檔案的值
 fn write_mask(home: &Home, e: &EnvironmentConfig, more: &[(String, String)]) -> Result<()> {
+    if std::fs::symlink_metadata(slot_dir(home, e.slot)).is_err() {
+        return Ok(());
+    }
     let p = slot_dir(home, e.slot).join(MASK);
     let mut values = values_where(home, e, |f| !f.paused);
     values.extend_from_slice(more);
@@ -533,15 +672,22 @@ impl Change<'_> {
 
     /// 先把新的值加進遮蔽的清單，再寫檔案，最後存設定。設定沒存成時，新的檔案不留下
     fn save(&self, home: &Home, cfg: &Config, ready: &Ready) -> Result<()> {
-        ensure_dirs(home, cfg)?;
+        if !vault::on(home) {
+            ensure_dirs(home, cfg)?;
+        }
         let e = agents::environment(&cfg.environments, self.env).expect("checked by edit");
         {
             let _g = lock();
             let paused = e.secret_files.get(self.name).is_some_and(|f| f.paused);
             write_mask(home, e, if paused { &[] } else { &ready.values })?;
             if let Some(d) = &self.data {
-                home::ensure_private_dir(&dir_of(home, e.slot, paused))?;
-                home::write_atomic(&path(home, e, self.name)?, d)?;
+                let rel = path(home, e, self.name)?;
+                vault::write_file(home, &rel, &vault::seal(home, &rel, d)?)?;
+                // 執行中 (目錄還在)：立即給 agent
+                let plain = slot_dir(home, e.slot);
+                if vault::on(home) && !paused && std::fs::symlink_metadata(&plain).is_ok() {
+                    write_changed(&plain.join(self.name), d)?;
+                }
             }
         }
         let saved = cfg.save(home);
@@ -585,10 +731,15 @@ fn save_paused(home: &Home, cfg: &Config, env: &str, paused: bool) -> Result<()>
         if paused {
             return move_out(home, e);
         }
+        let old = Config::load_readonly(home)?;
+        let was = agents::environment(&old.environments, env).map_or_else(Default::default, |e| e.secret_files.clone());
         e.secret_files
             .iter()
             .filter(|(_, f)| !f.paused)
             .try_for_each(|(name, f)| {
+                if vault::on(home) && was.get(name).is_some_and(|f| f.paused) {
+                    return read(home, e, name).map(|_| ());
+                }
                 let from = misplaced(home, e, name, f)?;
                 from.map_or(Ok(()), |(from, _)| read_private(&from).map(|_| ()))
             })
@@ -984,6 +1135,141 @@ mod tests {
         let r = call(&c, "env_secret_files.set", args("app.env", b64(ENV_FILE), false));
         assert!(r["error"].as_str().unwrap().contains("no secret file"), "{r}");
         assert!(cfg(&c).environments["web"].secret_files.is_empty());
+    }
+
+    /// 開啟加密：正本加密，明文只在執行中的目錄；停止後刪除，鎖住時回合不能開始
+    #[test]
+    fn encrypted_files_are_only_plain_while_uran_runs() {
+        let (_t, c) = ctx();
+        let set = |name: &str, text: &str, create| {
+            let r = call(&c, "env_secret_files.set", args(name, b64(text), create));
+            assert_eq!(r["ok"], true, "{r}");
+        };
+        let plain = slot_dir(&c.home, 1);
+        let sealed = c.home.path(vault::FILES).join("1");
+        let has = |d: &Path, what: &str| {
+            names(d)
+                .iter()
+                .any(|f| String::from_utf8_lossy(&std::fs::read(d.join(f)).unwrap()).contains(what))
+        };
+        set("app.env", ENV_FILE, true);
+        let code = vault::Code::generate().unwrap();
+        vault::enable(&c.home, &code, None).unwrap();
+        assert_eq!(names(&sealed), ["app.env"]);
+        // 執行中：換掉的立即給 agent
+        set("app.env", "API_KEY=replaced-value", false);
+        assert!(has(&plain, "replaced-value") && !has(&sealed, "replaced-value"));
+        remove_plain(&c.home).unwrap();
+        assert!(!dir(&c.home).exists());
+        // 停著的時候加入：不留明文
+        set("b.env", "API_KEY=second-value", true);
+        assert!(!dir(&c.home).exists() && !has(&sealed, "second-value"));
+        assert!(check_ready(&c.home, &cfg(&c), "web").is_ok());
+        ensure_dirs(&c.home, &cfg(&c)).unwrap();
+        assert_eq!(names(&plain), [MASK, "app.env", "b.env"]);
+        assert_eq!(masked(&c).as_array().unwrap().len(), 2);
+
+        let gone = json!({"environment": "web", "name": "b.env"});
+        assert_eq!(call(&c, "env_secret_files.unset", gone)["ok"], true);
+        assert_eq!(names(&plain), [MASK, "app.env"]);
+        assert_eq!(names(&sealed), ["app.env"]);
+
+        remove_plain(&c.home).unwrap();
+        vault::forget_until_unlocked(&c.home);
+        assert!(check_ready(&c.home, &cfg(&c), "web").is_err());
+        assert!(restore_plain(&c.home, &cfg(&c)).is_err());
+        ensure_dirs(&c.home, &cfg(&c)).unwrap();
+        assert!(names(&plain).is_empty(), "no ciphertext for the agent");
+        vault::unlock(&c.home, &code).unwrap();
+        vault::disable(&c.home, || restore_plain(&c.home, &cfg(&c))).unwrap();
+        assert!(has(&plain, "replaced-value") && !sealed.exists());
+        assert!(check_ready(&c.home, &cfg(&c), "web").is_ok());
+        // 換了 slot 的內容也一併清掉
+        vault::enable(&c.home, &code, None).unwrap();
+        clear(&c.home, 1).unwrap();
+        assert!(!plain.exists() && !sealed.exists());
+    }
+
+    /// 暫停與加密一起用：開啟、停止、啟動、恢復、關閉都不遺失，暫停中找不到明文
+    #[test]
+    fn paused_files_stay_encrypted_and_survive() {
+        let (_t, c) = ctx();
+        for (name, text) in [("app.env", "API_KEY=paused-value"), ("b.env", "API_KEY=other-value")] {
+            assert_eq!(
+                call(&c, "env_secret_files.set", args(name, b64(text), true))["ok"],
+                true
+            );
+        }
+        let pause = |paused: bool| {
+            let a = json!({"environment": "web", "names": ["app.env"], "paused": paused});
+            let r = call(&c, "env_secret_files.pause", a);
+            assert_eq!(r["ok"], true, "{r}");
+        };
+        let (plain, aside) = (slot_dir(&c.home, 1), paused_dir(&c.home, 1));
+        let sealed = c.home.path(vault::FILES).join("1");
+        let body = || read(&c.home, &cfg(&c).environments["web"], "app.env").unwrap().unwrap();
+        let hidden = || {
+            assert!(!aside.exists());
+            for f in names(&plain) {
+                let text = std::fs::read(plain.join(&f)).unwrap();
+                assert!(!String::from_utf8_lossy(&text).contains("paused-value"), "{f}");
+            }
+        };
+        let code = vault::Code::generate().unwrap();
+        let on = || {
+            sync(&c.home, &cfg(&c)).unwrap();
+            vault::enable(&c.home, &code, None).unwrap();
+            sync(&c.home, &cfg(&c)).unwrap();
+        };
+        pause(true);
+        assert_eq!(names(&aside), ["app.env"]);
+        on();
+        assert_eq!(names(&sealed), ["app.env", "b.env"]);
+        hidden();
+        assert!(names(&plain).contains(&"b.env".into()));
+        assert_eq!(body(), b"API_KEY=paused-value");
+        // 停止、啟動、換內容都不會讓 agent 看到
+        remove_plain(&c.home).unwrap();
+        ensure_dirs(&c.home, &cfg(&c)).unwrap();
+        hidden();
+        assert!(names(&plain).contains(&PAUSED.into()));
+        assert_eq!(
+            call(
+                &c,
+                "env_secret_files.set",
+                args("app.env", b64("API_KEY=paused-value-2"), false)
+            )["ok"],
+            true
+        );
+        hidden();
+        // 執行中恢復：立即給 agent；再暫停就拿走
+        pause(false);
+        assert_eq!(std::fs::read(plain.join("app.env")).unwrap(), b"API_KEY=paused-value-2");
+        assert_eq!(masked(&c).as_array().unwrap().len(), 2);
+        // 存設定之前就先拿走
+        let mut next = cfg(&c);
+        set_paused(&mut next, "web", &["app.env".into()], true).unwrap();
+        move_out(&c.home, &next.environments["web"]).unwrap();
+        assert!(!plain.join("app.env").exists() && plain.join("b.env").exists());
+        pause(true);
+        hidden();
+        // 停著時恢復：不留明文，啟動後才有
+        remove_plain(&c.home).unwrap();
+        pause(false);
+        assert!(!dir(&c.home).exists());
+        pause(true);
+        assert!(!dir(&c.home).exists());
+        // 關閉後暫停的不在掛載的目錄
+        vault::disable(&c.home, || restore_plain(&c.home, &cfg(&c))).unwrap();
+        assert!(!sealed.exists() && !names(&plain).contains(&"app.env".into()));
+        assert_eq!(std::fs::read(aside.join("app.env")).unwrap(), b"API_KEY=paused-value-2");
+        pause(false);
+        assert_eq!(body(), b"API_KEY=paused-value-2");
+        // 編號分給別的 Environment 之前，兩處都清掉
+        pause(true);
+        on();
+        clear(&c.home, 1).unwrap();
+        assert!(!plain.exists() && !aside.exists() && !sealed.exists());
     }
 
     /// 繞過：titania 被攻破時直接送的參數。都不留下設定與檔案，也不寫到別的地方

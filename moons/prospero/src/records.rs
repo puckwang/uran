@@ -2,13 +2,14 @@
 //!
 //! ```text
 //! prospero records --kind summary|tools|rejected|hosts|packages --days N
-//!                  [--q TEXT] [--agent NAME] [--page N] [--size 20|50|100] --secrets-stdin
+//!                  [--q TEXT] [--agent NAME] [--outcome failed|blocked|denied] [--page N] [--size 20|50|100] --secrets-stdin
 //! ```
 //!
 //! - 不提供 prompt (只有 `uran audit --section prompts` 看得到)
 //! - 參數嚴格：每個最多一次、數字只接受十進位 (不接受 `+`、前導 0、空白)、範圍外一律拒絕
 //! - `--q`：最多 100 個字元，含控制、bidi、零寬等字元時拒絕；不分大小寫比對所有欄位
 //! - `--agent`：agent 名稱規則 (`[a-z][a-z0-9-]{0,31}`)；網站 (只有來源 IP) 與套件沒有 agent，指定時拒絕
+//! - `--outcome`：只要失敗 (tools、packages)、封鎖 (hosts) 或拒絕 (packages) 的；其他組合拒絕
 //! - `--secrets-stdin` (必要)：stdin 一行 `{"secrets":[…]}` (uran 的 Masker 遮蔽的值)。每個欄位先把秘密換成
 //!   `[secret]` 再比對 `--q`、`--agent` 與計算 `total`：不能以關鍵字逐字探測秘密 (讀不到或格式不符時拒絕)
 //! - 輸出 JSON：`{"total":N,"entries":[…]}` (新到舊)，每個欄位清除危險字元並截斷
@@ -45,12 +46,50 @@ impl Kind {
     }
 }
 
+/// 只要這種結果的
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Failed,
+    Blocked,
+    Denied,
+}
+
+impl Outcome {
+    fn parse(s: &str) -> Option<Outcome> {
+        Some(match s {
+            "failed" => Outcome::Failed,
+            "blocked" => Outcome::Blocked,
+            "denied" => Outcome::Denied,
+            _ => return None,
+        })
+    }
+
+    fn of(self, kind: Kind) -> bool {
+        matches!(
+            (kind, self),
+            (Kind::Tools | Kind::Packages, Outcome::Failed)
+                | (Kind::Hosts, Outcome::Blocked)
+                | (Kind::Packages, Outcome::Denied)
+        )
+    }
+
+    /// `outcome` 欄：`failed`、`failed:<原因>`、`blocked`、`deny:<原因>`
+    fn matches(self, outcome: &str) -> bool {
+        match self {
+            Outcome::Failed => outcome == "failed" || outcome.starts_with("failed:"),
+            Outcome::Blocked => outcome == "blocked",
+            Outcome::Denied => outcome.starts_with("deny:"),
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Args {
     pub kind: Kind,
     pub days: u32,
     pub q: String,
     pub agent: String,
+    pub outcome: Option<Outcome>,
     pub page: u32,
     pub size: u32,
     /// 秘密由 stdin 傳入 (必要；沒有時拒絕，不在未遮蔽的資料上比對)
@@ -135,6 +174,7 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
         days: 1,
         q: String::new(),
         agent: String::new(),
+        outcome: None,
         page: 1,
         size: 50,
         secrets_stdin: false,
@@ -144,7 +184,7 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
         let flag = a.as_str();
         if !matches!(
             flag,
-            "--kind" | "--days" | "--q" | "--agent" | "--page" | "--size" | "--secrets-stdin"
+            "--kind" | "--days" | "--q" | "--agent" | "--outcome" | "--page" | "--size" | "--secrets-stdin"
         ) {
             return Err(format!("unknown argument {:?}", sanitize(flag, 40)));
         }
@@ -173,6 +213,7 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
                 }
                 r.agent = v.clone();
             }
+            "--outcome" => r.outcome = Some(Outcome::parse(v).ok_or_else(bad)?),
             "--page" => r.page = number(v, 1, 1000).ok_or_else(bad)?,
             _ => r.size = number(v, 20, 100).filter(|n| SIZES.contains(n)).ok_or_else(bad)?,
         }
@@ -184,6 +225,9 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
     }
     if !r.agent.is_empty() && !r.kind.has_agent() {
         return Err("--agent is only for tools and rejected (hosts have only the source IP)".into());
+    }
+    if r.outcome.is_some_and(|o| !o.of(r.kind)) {
+        return Err("--outcome does not apply to this --kind".into());
     }
     Ok(r)
 }
@@ -294,6 +338,9 @@ fn masked(r: Row, s: &Secrets) -> Row {
 
 fn matches(r: &Row, a: &Args) -> bool {
     if a.kind.has_agent() && !a.agent.is_empty() && r.agent != a.agent {
+        return false;
+    }
+    if a.outcome.is_some_and(|o| !o.matches(&r.outcome)) {
         return false;
     }
     if a.q.is_empty() {
@@ -450,6 +497,7 @@ mod tests {
                 days: 7,
                 q: "git".into(),
                 agent: "main".into(),
+                outcome: None,
                 page: 2,
                 size: 20,
                 secrets_stdin: true
@@ -491,6 +539,24 @@ mod tests {
             // 網站只有來源 IP、套件沒有來源：不能依 agent 篩選
             &["--kind", "hosts", "--days", "7", "--agent", "main"],
             &["--kind", "packages", "--days", "7", "--agent", "main"],
+            // 結果：只收這種紀錄有的，完全相等
+            &["--kind", "tools", "--days", "7", "--outcome", "blocked"],
+            &["--kind", "hosts", "--days", "7", "--outcome", "failed"],
+            &["--kind", "packages", "--days", "7", "--outcome", "blocked"],
+            &["--kind", "rejected", "--days", "7", "--outcome", "failed"],
+            &["--kind", "summary", "--days", "7", "--outcome", "failed"],
+            &["--kind", "tools", "--days", "7", "--outcome", "Failed"],
+            &["--kind", "tools", "--days", "7", "--outcome", ""],
+            &[
+                "--kind",
+                "tools",
+                "--days",
+                "7",
+                "--outcome",
+                "failed",
+                "--outcome",
+                "failed",
+            ],
             &["--kind", "tools", "--days", "7", "--limit", "10"],
             &["--kind", "tools", "--days", "7", "--json"],
             &["--kind", "tools", "--days"],
@@ -550,6 +616,40 @@ mod tests {
         start_ms: i64::MIN,
         end_ms: i64::MAX,
     };
+
+    /// 結果與其他條件一起篩選；數字與 `summary` 相同
+    #[test]
+    fn outcomes_are_exact() {
+        let mut d = data();
+        // 放行但上游失敗的，與名稱裡有 failed 的 (不能只比對文字)
+        for (name, allowed, failed) in [("a", true, true), ("failed", true, false)] {
+            d.packages.push(Package {
+                ms: 3001,
+                ecosystem: "npm".into(),
+                package: name.into(),
+                version: None,
+                kind: "download".into(),
+                allowed,
+                failed,
+                reason: "allowlisted".into(),
+                client: None,
+            });
+        }
+        let total = |v: &[&str]| {
+            let a: Vec<&str> = [&["--days", "1", "--kind"], v].concat();
+            page(&d, &args(&a).unwrap(), &NONE, ALL)["total"].as_u64().unwrap()
+        };
+        assert_eq!(total(&["tools", "--outcome", "failed"]), 1);
+        assert_eq!(total(&["tools", "--outcome", "failed", "--agent", "main"]), 0);
+        assert_eq!(total(&["hosts", "--outcome", "blocked"]), 15);
+        assert_eq!(total(&["hosts", "--outcome", "blocked", "--q", "h3."]), 1);
+        assert_eq!(total(&["packages", "--outcome", "denied"]), 1);
+        assert_eq!(total(&["packages", "--outcome", "failed"]), 1);
+        let s = page(&d, &args(&["--kind", "summary", "--days", "1"]).unwrap(), &NONE, ALL);
+        assert_eq!(s["summary"]["egress_blocked"], 15);
+        assert_eq!(s["summary"]["tool_failures"], 1);
+        assert_eq!(s["summary"]["package_denied"], 1);
+    }
 
     #[test]
     fn pages_filters_and_order_are_exact() {

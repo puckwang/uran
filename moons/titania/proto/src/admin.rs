@@ -182,6 +182,39 @@ impl<'de> Deserialize<'de> for AgentFilter {
     }
 }
 
+/// 結果篩選：失敗 (Tool、套件)、封鎖 (網站)、拒絕 (套件)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OutcomeFilter {
+    All,
+    Failed,
+    Blocked,
+    Denied,
+}
+
+impl OutcomeFilter {
+    /// `prospero records --outcome` 的值；全部時不帶
+    pub fn flag(self) -> Option<&'static str> {
+        match self {
+            OutcomeFilter::All => None,
+            OutcomeFilter::Failed => Some("failed"),
+            OutcomeFilter::Blocked => Some("blocked"),
+            OutcomeFilter::Denied => Some("denied"),
+        }
+    }
+
+    /// 這種紀錄有沒有這種結果
+    pub fn of(self, kind: RecordKind) -> bool {
+        matches!(
+            (kind, self),
+            (_, OutcomeFilter::All)
+                | (RecordKind::Tools | RecordKind::Packages, OutcomeFilter::Failed)
+                | (RecordKind::Hosts, OutcomeFilter::Blocked)
+                | (RecordKind::Packages, OutcomeFilter::Denied)
+        )
+    }
+}
+
 /// `audit.records`
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -192,6 +225,8 @@ pub struct RecordQuery {
     pub q: Query,
     /// 網站與套件沒有 agent：只能是空字串 (core 再檢查一次)
     pub agent: AgentFilter,
+    /// 只能是這種紀錄有的結果 (core 再檢查一次)
+    pub outcome: OutcomeFilter,
     #[serde(deserialize_with = "bounded::<_, 1, 1000>")]
     pub page: u16,
     #[serde(deserialize_with = "page_size")]
@@ -683,7 +718,7 @@ pub struct TermsView {
     pub message: Option<String>,
 }
 
-/// 待辦的提醒 (`pending.list`；`kind`：`image_stale`、`claude_code_update`、`uran_update` (有新版)、`uran_restart` (已換成新版，還沒重啟)、`network_disallowed`、`migration`、`secret_missing`、`proposals`、`learn_review`、`start_needed`、`web_cert_expiring` (自備憑證剩下的天數)、`web_cert_expired`、`decoy` (鎖住的 Environment 數)、`questions` (agent 等待回答的提問數)、`drafts` (MR 上等待送出的 bot draft note 數))
+/// 待辦的提醒 (`pending.list`；`kind`：`image_stale`、`claude_code_update`、`uran_update` (有新版)、`uran_restart` (已換成新版，還沒重啟)、`network_disallowed`、`migration`、`secret_missing`、`proposals`、`learn_review`、`start_needed`、`web_cert_expiring` (自備憑證剩下的天數)、`web_cert_expired`、`not_encrypted` (有 token，還沒開啟加密)、`decoy` (鎖住的 Environment 數)、`questions` (agent 等待回答的提問數)、`drafts` (MR 上等待送出的 bot draft note 數))
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PendingItem {
@@ -804,30 +839,33 @@ mod tests {
 
     #[test]
     fn record_queries_are_strict() {
-        let ok = r#"{"kind":"tools","days":7,"q":"git","agent":"main","page":1,"size":50}"#;
+        let ok = r#"{"kind":"tools","days":7,"q":"git","agent":"main","outcome":"all","page":1,"size":50}"#;
         let q = de::<RecordQuery>(ok).unwrap();
         assert_eq!((q.kind, q.agent.as_str()), (RecordKind::Tools, "main"));
-        assert!(de::<RecordQuery>(r#"{"kind":"hosts","days":1,"q":"","agent":"","page":1000,"size":20}"#).is_ok());
+        assert!(
+            de::<RecordQuery>(r#"{"kind":"hosts","days":1,"q":"","agent":"","outcome":"all","page":1000,"size":20}"#)
+                .is_ok()
+        );
         for bad in [
             // prompt 不在白名單
-            r#"{"kind":"prompts","days":7,"q":"","agent":"","page":1,"size":50}"#,
-            r#"{"kind":"Tools","days":7,"q":"","agent":"","page":1,"size":50}"#,
-            r#"{"kind":"tools","days":0,"q":"","agent":"","page":1,"size":50}"#,
-            r#"{"kind":"tools","days":91,"q":"","agent":"","page":1,"size":50}"#,
-            r#"{"kind":"tools","days":7,"q":"a\u202eb","agent":"","page":1,"size":50}"#,
-            r#"{"kind":"tools","days":7,"q":"a\nb","agent":"","page":1,"size":50}"#,
-            r#"{"kind":"tools","days":7,"q":"","agent":"Main","page":1,"size":50}"#,
-            r#"{"kind":"tools","days":7,"q":"","agent":"../x","page":1,"size":50}"#,
-            r#"{"kind":"tools","days":7,"q":"","agent":"main ","page":1,"size":50}"#,
-            r#"{"kind":"tools","days":7,"q":"","agent":"1main","page":1,"size":50}"#,
-            r#"{"kind":"tools","days":7,"q":"","agent":"--json","page":1,"size":50}"#,
-            r#"{"kind":"tools","days":7,"q":"","agent":"","page":0,"size":50}"#,
-            r#"{"kind":"tools","days":7,"q":"","agent":"","page":1001,"size":50}"#,
-            r#"{"kind":"tools","days":7,"q":"","agent":"","page":1,"size":51}"#,
-            r#"{"kind":"tools","days":7,"q":"","agent":"","page":1,"size":"50"}"#,
-            r#"{"kind":"tools","days":7,"q":"","agent":"","page":1}"#,
-            r#"{"kind":"tools","kind":"hosts","days":7,"q":"","agent":"","page":1,"size":50}"#,
-            r#"{"kind":"tools","days":7,"q":"","agent":"","page":1,"size":50,"limit":10000}"#,
+            r#"{"kind":"prompts","days":7,"q":"","agent":"","outcome":"all","page":1,"size":50}"#,
+            r#"{"kind":"Tools","days":7,"q":"","agent":"","outcome":"all","page":1,"size":50}"#,
+            r#"{"kind":"tools","days":0,"q":"","agent":"","outcome":"all","page":1,"size":50}"#,
+            r#"{"kind":"tools","days":91,"q":"","agent":"","outcome":"all","page":1,"size":50}"#,
+            r#"{"kind":"tools","days":7,"q":"a\u202eb","agent":"","outcome":"all","page":1,"size":50}"#,
+            r#"{"kind":"tools","days":7,"q":"a\nb","agent":"","outcome":"all","page":1,"size":50}"#,
+            r#"{"kind":"tools","days":7,"q":"","agent":"Main","outcome":"all","page":1,"size":50}"#,
+            r#"{"kind":"tools","days":7,"q":"","agent":"../x","outcome":"all","page":1,"size":50}"#,
+            r#"{"kind":"tools","days":7,"q":"","agent":"main ","outcome":"all","page":1,"size":50}"#,
+            r#"{"kind":"tools","days":7,"q":"","agent":"1main","outcome":"all","page":1,"size":50}"#,
+            r#"{"kind":"tools","days":7,"q":"","agent":"--json","outcome":"all","page":1,"size":50}"#,
+            r#"{"kind":"tools","days":7,"q":"","agent":"","outcome":"all","page":0,"size":50}"#,
+            r#"{"kind":"tools","days":7,"q":"","agent":"","outcome":"all","page":1001,"size":50}"#,
+            r#"{"kind":"tools","days":7,"q":"","agent":"","outcome":"all","page":1,"size":51}"#,
+            r#"{"kind":"tools","days":7,"q":"","agent":"","outcome":"all","page":1,"size":"50"}"#,
+            r#"{"kind":"tools","days":7,"q":"","agent":"","outcome":"all","page":1}"#,
+            r#"{"kind":"tools","kind":"hosts","days":7,"q":"","agent":"","outcome":"all","page":1,"size":50}"#,
+            r#"{"kind":"tools","days":7,"q":"","agent":"","outcome":"all","page":1,"size":50,"limit":10000}"#,
         ] {
             assert!(de::<RecordQuery>(bad).is_err(), "{bad}");
         }

@@ -18,6 +18,8 @@ pub enum Route {
     /// 加入的主機與連線狀態 (`docs/hosts.md`)
     Hosts,
     HostPort,
+    HostServers,
+    HostServerStop,
     FollowDrop,
     Tasks,
     AddTask,
@@ -38,6 +40,7 @@ pub enum Route {
     PackagesPause,
     PackagesInfo,
     Secrets,
+    Access,
     SecretsSet,
     Config,
     ConfigSave,
@@ -150,6 +153,7 @@ pub enum Route {
     ChatsStop,
     ChatsResumeNow,
     ChatsResumeCancel,
+    ChatsUnsend,
     ChatsClose,
     ChatsReopen,
     ChatsRename,
@@ -179,6 +183,13 @@ pub enum Route {
     SchedulesAct,
     /// 追認 (`docs/web/confirmations.md`)：清單、同意等動作、修改
     Confirmations,
+    RestoredDecide,
+    Restored,
+    Memories,
+    MemoriesDecide,
+    /// PostgreSQL 的一主一備 (`docs/hosts.md`「資料庫」)
+    DbPair,
+    DbPairAct,
     ConfirmationsAct,
     ConfirmationsChange,
     /// 送出前的審核 (`docs/web/reviews.md`)：清單、決定、送出
@@ -269,16 +280,17 @@ impl Route {
             | EnvClaudeEditStop | EnvClaudeReview | SystemApply | ForwardStart | ForwardDb | ForwardStop | HostPort
             | FollowDrop | LearnStart | LearnStop | LearnApply | DecoyAck | SessionsRevoke | Stream
             | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend | ChatsBrowserHold
-            | ChatsBrowserInput | ChatsJobStop | ChatsFileOpen | ChatsStop | ChatsClose | ChatsReopen | ChatsRename
-            | ChatsModel | ChatsUnqueue | ChatsSendNow | ChatsUpload | ChatsPermit | UpstreamsAdd | UpstreamsRemove
+            | ChatsBrowserInput | ChatsJobStop | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsModel
+            | ChatsUnqueue | ChatsSendNow | ChatsUpload | ChatsPermit | UpstreamsAdd | UpstreamsRemove
             | UpstreamsOrder | UpstreamsRedirect | PermissionsSet | ReposRemove | MirrorsDelete | MigrationsApply
             | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct | SshScan | FlowsSave
             | FlowsRemove | FlowsRestore | FlowsStart | FlowsAct | LobbySend | LobbyAct | SshAdd | SshEdit
             | SshRemove | SshPause | EnvSecretsSet | EnvSecretsUnset | EnvSecretFileSet | EnvSecretFileUnset
             | EnvSecretsPause | EnvSecretFilesPause | EnvSecretFileInspect | McpAdd | McpRemove | SystemRestart
-            | EnvComponentsSave | EnvComponentVersions | PackagesInfo | EnvComponentsCheck | ConfirmationsAct
-            | ConfirmationsChange | ReviewsDecide | ReviewsSubmit | ChatsResumeNow | ChatsResumeCancel
-            | SystemUpdateClaude => Method::POST,
+            | EnvComponentsSave | EnvComponentVersions | PackagesInfo | EnvComponentsCheck | RestoredDecide
+            | ConfirmationsAct | ConfirmationsChange | ReviewsDecide | ReviewsSubmit | ChatsResumeNow
+            | ChatsResumeCancel | SystemUpdateClaude | HostServerStop | ChatsFileOpen | ChatsUnsend
+            | MemoriesDecide | DbPairAct => Method::POST,
             _ => Method::GET,
         }
     }
@@ -382,6 +394,8 @@ impl Route {
                 | CspReport
                 | Hosts
                 | HostPort
+                | HostServers
+                | HostServerStop
                 | Asset
                 | Index
         )
@@ -397,6 +411,7 @@ impl Route {
                 | Agents
                 | Hosts
                 | HostPort
+                | HostServers
                 | AgentsUsage
                 | System
                 | SystemRestartStatus
@@ -429,6 +444,8 @@ impl Route {
                 | Flows
                 | FlowsRun
                 | Lobby
+                | Memories
+                | Restored
                 | Confirmations
                 | Reviews
         )
@@ -437,17 +454,17 @@ impl Route {
     /// GET API 允許的查詢參數 (全部必填)；`None` 表示不檢查 (頁面與靜態檔)
     pub fn query_keys(self) -> Option<&'static [&'static str]> {
         match self {
-            Route::Tasks => Some(&["status", "q"]),
+            Route::Tasks => Some(&["status", "q", "agent"]),
             Route::Approvals => Some(&["status"]),
             Route::Audit => Some(&["source", "days", "q", "page", "size"]),
             Route::AuditSummary => Some(&["days"]),
-            Route::AuditRecords => Some(&["kind", "days", "q", "agent", "page", "size"]),
+            Route::AuditRecords => Some(&["kind", "days", "q", "agent", "outcome", "page", "size"]),
             Route::AuditHost => Some(&["days", "q", "category", "origin", "event", "page", "size"]),
             Route::Logs => Some(&["service", "lines"]),
             Route::FlowsGet | Route::FlowsRun | Route::FlowsVersions => Some(&["id"]),
             Route::AgentDetail => Some(&["name"]),
             Route::Dashboard => Some(&["range"]),
-            Route::Usage => Some(&["range"]),
+            Route::Usage => Some(&["range", "agent"]),
             Route::UsageSession => Some(&["agent", "session"]),
             Route::Chats | Route::Lobby => Some(&["status"]),
             Route::ChatsEvents => Some(&["id", "after", "before"]),
@@ -491,7 +508,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 167] = [
+pub const FIXED: [(&str, Route); 177] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -499,6 +516,8 @@ pub const FIXED: [(&str, Route); 167] = [
     ("/api/agents", Route::Agents),
     ("/api/hosts", Route::Hosts),
     ("/api/hosts/port", Route::HostPort),
+    ("/api/hosts/servers", Route::HostServers),
+    ("/api/hosts/servers/stop", Route::HostServerStop),
     ("/api/follow/drop", Route::FollowDrop),
     ("/api/tasks", Route::Tasks),
     ("/api/approvals", Route::Approvals),
@@ -512,6 +531,7 @@ pub const FIXED: [(&str, Route); 167] = [
     ("/api/settings/packages/pause", Route::PackagesPause),
     ("/api/packages/info", Route::PackagesInfo),
     ("/api/settings/secrets", Route::Secrets),
+    ("/api/settings/access", Route::Access),
     ("/api/settings/config", Route::Config),
     ("/api/settings/config/cancel", Route::ConfigCancel),
     ("/api/settings/config/check", Route::ConfigCheck),
@@ -612,6 +632,7 @@ pub const FIXED: [(&str, Route); 167] = [
     ("/api/chats/stop", Route::ChatsStop),
     ("/api/chats/resume_now", Route::ChatsResumeNow),
     ("/api/chats/resume_cancel", Route::ChatsResumeCancel),
+    ("/api/chats/unsend", Route::ChatsUnsend),
     ("/api/chats/close", Route::ChatsClose),
     ("/api/chats/reopen", Route::ChatsReopen),
     ("/api/chats/rename", Route::ChatsRename),
@@ -638,6 +659,12 @@ pub const FIXED: [(&str, Route); 167] = [
     ("/api/schedules/save", Route::SchedulesSave),
     ("/api/schedules/act", Route::SchedulesAct),
     ("/api/confirmations", Route::Confirmations),
+    ("/api/restored/decide", Route::RestoredDecide),
+    ("/api/restored", Route::Restored),
+    ("/api/memories", Route::Memories),
+    ("/api/memories/decide", Route::MemoriesDecide),
+    ("/api/db/pair", Route::DbPair),
+    ("/api/db/pair/act", Route::DbPairAct),
     ("/api/confirmations/act", Route::ConfirmationsAct),
     ("/api/confirmations/change", Route::ConfirmationsChange),
     ("/api/reviews", Route::Reviews),

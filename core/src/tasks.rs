@@ -64,8 +64,12 @@ pub mod improve;
 pub mod lobby;
 #[path = "quota_waits.rs"]
 pub mod quota_waits;
+#[path = "restored.rs"]
+pub mod restored;
 #[path = "schedules.rs"]
 pub mod schedules;
+#[path = "server_shares.rs"]
+pub mod server_shares;
 #[path = "uploads.rs"]
 pub mod uploads;
 #[path = "usage_stats.rs"]
@@ -296,7 +300,7 @@ pub const FLOW_EDIT_NOTICE: &str = "flow_edit";
 
 /// 要管理者注意、列入待辦的通知：push 的秘密與 key 形狀、批次分派暫停與放棄、
 /// 排程等你啟用與被暫停、流程等你或停下來、開始不了的喚醒、Agent 改了自己的設定或流程、等容器的回合、清理的背景工作
-pub const ALERT_NOTICES: [&str; 13] = [
+pub const ALERT_NOTICES: [&str; 15] = [
     "secret",
     "secret_pushed",
     "secret_allowed",
@@ -310,6 +314,9 @@ pub const ALERT_NOTICES: [&str; 13] = [
     FLOW_EDIT_NOTICE,
     "held",
     "background",
+    // 跨主機的 Thread 連續互傳、Agent 分享 server 給其他主機
+    "peers",
+    "server",
 ];
 
 /// 保留的通知數
@@ -871,18 +878,21 @@ impl Store {
     }
 
     /// WebUI 的清單：最新的 `limit` 筆 (新的在前)，`all` 為 false 時只有未結束的。
-    /// `title` 篩選標題時先只讀 id 與標題，再讀選中的整筆 (不讀全部任務的內文)
-    pub fn recent(&self, all: bool, limit: usize, title: Option<&dyn Fn(&str) -> bool>) -> Result<Vec<Task>> {
-        let filter = if all {
-            ""
-        } else {
-            "WHERE status IN ('queued','claimed')"
-        };
+    /// `agent` 只列它處理的，與指派給它、還沒有人處理的 (清單的 Agent 欄)。`title` 篩選標題時先只讀 id 與標題，再讀選中的整筆 (不讀全部任務的內文)
+    pub fn recent(
+        &self,
+        all: bool,
+        limit: usize,
+        title: Option<&dyn Fn(&str) -> bool>,
+        agent: Option<&str>,
+    ) -> Result<Vec<Task>> {
+        let open = if all { "" } else { "AND status IN ('queued','claimed')" };
+        let filter = format!("WHERE (?1 IS NULL OR COALESCE(claimed_by, assignee) = ?1) {open}");
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let Some(keep) = title else {
             return self.query(
-                &format!("SELECT {} FROM tasks {filter} ORDER BY id DESC LIMIT ?1", Self::COLUMNS),
-                &[&limit],
+                &format!("SELECT {} FROM tasks {filter} ORDER BY id DESC LIMIT ?2", Self::COLUMNS),
+                &[&agent, &limit],
             );
         };
         let mut ids = Vec::new();
@@ -891,7 +901,7 @@ impl Store {
                 .conn
                 .prepare(&format!("SELECT id, title FROM tasks {filter} ORDER BY id DESC"))
                 .map_err(|e| self.db(e))?;
-            let mut rows = st.query([]).map_err(|e| self.db(e))?;
+            let mut rows = st.query([agent]).map_err(|e| self.db(e))?;
             while let Some(r) = rows.next().map_err(|e| self.db(e))? {
                 let title: String = r.get(1).map_err(|e| self.db(e))?;
                 if keep(&title) {
@@ -3795,20 +3805,30 @@ mod tests {
         }
         s.cancel(9).unwrap();
         let ids = |v: Vec<Task>| v.into_iter().map(|t| t.id).collect::<Vec<_>>();
-        assert_eq!(ids(s.recent(true, 3, None).unwrap()), [10, 9, 8]);
-        assert_eq!(ids(s.recent(false, 3, None).unwrap()), [10, 8, 7]);
-        assert_eq!(ids(s.recent(true, 100, None).unwrap()).len(), 10);
+        assert_eq!(ids(s.recent(true, 3, None, None).unwrap()), [10, 9, 8]);
+        assert_eq!(ids(s.recent(false, 3, None, None).unwrap()), [10, 8, 7]);
+        assert_eq!(ids(s.recent(true, 100, None, None).unwrap()).len(), 10);
         let mr = |t: &str| t.starts_with("MR");
-        assert_eq!(ids(s.recent(true, 2, Some(&mr)).unwrap()), [10, 8]);
-        assert_eq!(ids(s.recent(true, 100, Some(&mr)).unwrap()), [10, 8, 6, 4, 2]);
+        assert_eq!(ids(s.recent(true, 2, Some(&mr), None).unwrap()), [10, 8]);
+        assert_eq!(ids(s.recent(true, 100, Some(&mr), None).unwrap()), [10, 8, 6, 4, 2]);
         let old = |t: &str| t == "整理 1";
-        assert_eq!(ids(s.recent(true, 1, Some(&old)).unwrap()), [1]);
+        assert_eq!(ids(s.recent(true, 1, Some(&old), None).unwrap()), [1]);
         let odd = |t: &str| t.starts_with("整理");
-        assert_eq!(ids(s.recent(false, 100, Some(&odd)).unwrap()), [7, 5, 3, 1]);
-        assert!(s.recent(true, 5, Some(&|_: &str| false)).unwrap().is_empty());
+        assert_eq!(ids(s.recent(false, 100, Some(&odd), None).unwrap()), [7, 5, 3, 1]);
+        assert!(s.recent(true, 5, Some(&|_: &str| false), None).unwrap().is_empty());
         // 內容完整 (與 get 相同)
-        let got = s.recent(true, 1, Some(&old)).unwrap().remove(0);
+        let got = s.recent(true, 1, Some(&old), None).unwrap().remove(0);
         assert_eq!(Some(got), s.get(1).unwrap());
+
+        // Agent：處理它的，或還沒有人處理、指派給它的；與標題、狀態一起篩選，舊的也找得到
+        let a = s.add_for("MR a", "", "user", Some("dev")).unwrap();
+        s.add_for("整理 b", "", "user", Some("other")).unwrap();
+        s.claim(1, "dev").unwrap();
+        assert_eq!(ids(s.recent(true, 5, None, Some("dev")).unwrap()), [a, 1]);
+        assert_eq!(ids(s.recent(true, 1, Some(&odd), Some("dev")).unwrap()), [1]);
+        s.cancel(a).unwrap();
+        assert_eq!(ids(s.recent(false, 5, None, Some("dev")).unwrap()), [1]);
+        assert!(s.recent(true, 5, None, Some("de")).unwrap().is_empty());
     }
 
     /// 平行數的名額：還在執行的任務回合都算 (使用者開始的也算)；結束的與其他 Agent 的不算

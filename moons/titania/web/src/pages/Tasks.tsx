@@ -1,3 +1,4 @@
+import { HostPick } from "../components/HostBar";
 import { useGo, useHostApi, useHref, type Href, apiOn, type HostName, type OnHost, HostChoice, HostField, hostKey, HostScope, HostTag, ItemScope, joinByTime, joinChats, tagged, useHost, useJoined, useMerged, useRemotes } from "../lib/hosts";
 import { useEffect, useId, useMemo, useState, type FormEvent } from "react";
 import { ApiError } from "../api/client";
@@ -15,6 +16,7 @@ import { Select } from "../components/Select";
 import { gitlabRef, isMrTask, looksLikeUrl, mrRef } from "../lib/fields";
 import { Icon } from "../components/Icon";
 import { useFeatures } from "../lib/features";
+import { useUrlFilter } from "../lib/urlFilter";
 import { href as localLink, TASK_QUERY, type TaskQuery, type TaskScope } from "../lib/router";
 import { POLL, useOverview } from "../components/OverviewContext";
 import { activeCount, Blade, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, InfoTip, LoadBar, InlineError, MessageBar, PageTitle, Pager, SearchBox, SelectField, SortTh, Tip, Txt, When, type ToastLink } from "../components/ui";
@@ -56,9 +58,10 @@ export function inScope(t: Pick<TaskView, "status" | "result" | "question">, sco
 }
 /** core 只分未結束與全部，其他在前端篩選 (最新 200 筆內) */
 const apiStatus = (s: TaskScope) => (s === "open" || s === "running" ? "open" : "all");
-const byTitle = (t: TaskView, f: { q: string; scope: TaskScope }) => matchText(t.title, f.q) && inScope(t, f.scope);
+/** 換篩選時先由已讀到的篩選，不必等伺服器 */
+const matches = (t: TaskView, f: { q: string; scope: TaskScope; agent: string }) => matchText(t.title, f.q) && inScope(t, f.scope) && (f.agent === "" || (t.agent ?? t.assignee) === f.agent);
 /** 流程列的連結：只看這個狀態 */
-const scopeHref = (status: TaskScope) => localLink({ page: "tasks", id: null, filter: { status, q: "" } });
+const scopeHref = (status: TaskScope) => localLink({ page: "tasks", id: null, filter: { ...TASK_QUERY, status } });
 /** 失敗或取消的任務可以送回佇列 */
 export const canRequeue = (status: string) => status === "failed" || status === "cancelled";
 
@@ -590,7 +593,7 @@ export function TaskPanel({ id, tasks, onClose, onChanged }: { id: number; tasks
   const api = useHostApi();
   const inList = (tasks ?? []).some((t) => t.id === id);
   // 沒有頁面的清單 (看板) 時跟著輪詢，狀態才會跟看板一起更新
-  const all = useApi<TaskView[]>(tasks === null || inList ? null : `/api/tasks${query({ status: "all", q: "" })}`, POLL);
+  const all = useApi<TaskView[]>(tasks === null || inList ? null : `/api/tasks${query({ status: "all", q: "", agent: "" })}`, POLL);
   // 不在清單 (最新 200 筆) 內的舊任務：由詳情讀出任務本身
   const old = !inList && tasks !== null && all.data !== null && !all.data.some((t) => t.id === id);
   const detail = useApi<TaskDetail>(old ? `/api/tasks/${id}/events` : null);
@@ -663,7 +666,7 @@ function TaskOverview({ chats }: { chats: readonly OnHost<ChatView>[] }) {
   const href = useHref();
   const auto = useApi<AutoStatusView>("/api/auto", POLL);
   const autos = useRemotes<AutoStatusView>("/api/auto");
-  const all = useMerged<TaskView>(`/api/tasks${query({ status: "all", q: "" })}`, POLL);
+  const all = useMerged<TaskView>(`/api/tasks${query({ status: "all", q: "", agent: "" })}`, POLL);
   const modes = useAgentModes("auto");
   const counts = auto.data ? sumCounts([auto.data, ...autos.flatMap((r) => r.data ?? [])].map((a) => autoCounts(a, 0)), 0) : null;
   const src = all.data ? sourceCounts(all.data, chats, Date.now()) : null;
@@ -769,30 +772,16 @@ export function Tasks({ id = null, taskHost = null, filter: urlFilter = TASK_QUE
   const hostOf = (t: { host?: string }): HostName => t.host ?? pageHost;
   const href = useHref();
   const go = useGo();
-  const [scope, setScope] = useState<TaskScope>(urlFilter.status);
-  const [filter, setFilter] = useState(urlFilter.q);
-  // 網址換了 (導覽、上一頁：每次 hashchange 都是新的 filter 物件) 時以網址的篩選為準
-  const [lastFilter, setLastFilter] = useState(urlFilter);
-  if (urlFilter !== lastFilter) {
-    setLastFilter(urlFilter);
-    setScope(urlFilter.status);
-    setFilter(urlFilter.q);
-  }
-  /** 目前的篩選 (寫進網址與列的連結：開任務面板後篩選還在) */
-  const current: TaskQuery = { status: scope, q: filter };
-  // 篩選寫進網址 (不加入上一頁的紀錄、不觸發換頁)：重新整理或分享連結後還在
-  const set = (patch: Partial<TaskQuery>) => {
-    const f = { ...current, ...patch };
-    if (patch.status !== undefined) setScope(patch.status);
-    if (patch.q !== undefined) setFilter(patch.q);
-    const h = href({ page: "tasks", id, filter: f, host: taskHost });
-    if (window.location.hash !== h) window.history.replaceState(window.history.state, "", h);
-  };
+  // 目前的篩選也寫進列的連結：開任務面板後篩選還在
+  const [current, set] = useUrlFilter<TaskQuery>(urlFilter, urlFilter, (f) => href({ page: "tasks", id, filter: f, host: taskHost }));
+  const { status: scope, agent, q: filter } = current;
   const [adding, setAdding] = useState(false);
   // 即時更新：Agent、CLI 或其他分頁改變的狀態 (含提問) 自動反映
   // 關鍵字在伺服器篩選 (最新 200 筆以外的也找得到)；打字停下 300 ms 後才換查詢，畫面上另外即時篩選
   const keyword = useDebounced(serverKeyword(filter), 300);
-  const { data, error, initial, refreshing, reload } = useMerged<TaskView>(`/api/tasks${query({ status: apiStatus(scope), q: keyword })}`, { ...POLL, keep: true }, joinByTime((t) => Date.parse(t.created)));
+  const { data, error, initial, refreshing, reload } = useMerged<TaskView>(`/api/tasks${query({ status: apiStatus(scope), q: keyword, agent })}`, { ...POLL, keep: true }, joinByTime((t) => Date.parse(t.created)));
+  const agentList = useMerged<AgentView>("/api/agents", { ...POLL, keep: true }).data;
+  const agents = [...new Set([...(agentList ?? []).map((a) => a.name), ...(agent === "" ? [] : [agent])])].sort();
   const overview = useOverview();
   const action = useAction();
   const gitlab = useFeatures().on("gitlab");
@@ -807,7 +796,7 @@ export function Tasks({ id = null, taskHost = null, filter: urlFilter = TASK_QUE
   const chats = chatList.data?.chats ?? [];
   // 欄位排序 (前端，最新 200 筆內)；預設照伺服器的順序 (新的在前)，Thread 的任務接在父任務下方
   const { sort, sorted, onSort } = useSort<OnHost<TaskView>, TaskSort>(listed, null, taskValue);
-  const view = useFilteredPage(sorted, { q: filter, scope }, byTitle);
+  const view = useFilteredPage(sorted, { q: filter, scope, agent }, matches);
   const rows = view.rows;
   const ordered = useMemo(() => (sort === null ? threadOrder(rows) : rows.map((task) => ({ task, depth: 0 }))), [rows, sort]);
   const ids = useMemo(() => rows.map((t) => hostKey(t.host, t.id)), [rows]);
@@ -859,9 +848,10 @@ export function Tasks({ id = null, taskHost = null, filter: urlFilter = TASK_QUE
           <Cmd icon="refresh" label="重新整理" onClick={refresh} busy={refreshing} />
         </CmdBar>
         <MessageBar error={action.error ?? error} notice={action.notice} link={createdLink(action.notice, (r) => href({ ...r, host: madeOn }))} onClose={action.error ? () => action.setError(null) : undefined} />
-        <Filters active={activeCount([[filter, ""], [scope, SCOPES[0]!.value]])}>
+        <Filters active={activeCount([[filter, ""], [scope, SCOPES[0]!.value], [agent, ""]])} pinned={<HostPick at="filter" />}>
           <SearchBox value={filter} onChange={(v) => set({ q: v })} placeholder="依標題篩選" />
           <Dropdown label="狀態" value={scope} options={SCOPES} onChange={(v) => set({ status: v })} />
+          <Dropdown label="Agent" value={agent} options={[{ value: "", label: "全部" }, ...agents.map((a) => ({ value: a, label: clean(a) }))]} onChange={(v) => set({ agent: v })} />
         </Filters>
         <LoadBar on={refreshing && !initial} />
         <div className="tablewrap">

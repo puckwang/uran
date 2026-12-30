@@ -525,6 +525,23 @@ fn args(roots: &[&str], own: &str, repos: &[String], path: &str, from: u64, max:
     .collect()
 }
 
+/// 檔案實際的路徑，找法同檢視；只在 Agent 的資料夾 `own` 之下找。找不到、有好幾個、不是檔案時為 `None`
+pub(super) fn locate(
+    exec: &super::daemon::ContainerExec,
+    container: &str,
+    own: &str,
+    repos: &[String],
+    path: &str,
+) -> Option<String> {
+    let mut argv: Vec<String> = ["/usr/bin/env", "-i", "PATH=/usr/bin:/bin"].map(String::from).into();
+    argv.extend(args(&[own], own, repos, path, 0, 0));
+    let out = exec(container, &argv)?;
+    let rest = out.strip_prefix(b"file\n")?;
+    let end = rest.iter().position(|b| *b == 0)?;
+    let at = std::str::from_utf8(&rest[..end]).ok()?;
+    readable(at, &[own]).then(|| at.to_string())
+}
+
 /// [`READ`] 的結果
 enum Read<'a> {
     /// 沒有讀 (`Many` 時另有同名的檔案)

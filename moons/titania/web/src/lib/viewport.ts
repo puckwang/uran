@@ -21,8 +21,11 @@ const watch = (px: number) => ({
   },
   matches: () => media(px)?.matches ?? false,
 });
+/** 主機選單在標題旁展開成並排按鈕，仍放得下一列的寬度 */
+export const WIDE_PX = 1100;
 const narrowWidth = watch(NARROW_PX);
 const coverWidth = watch(COVER_PX);
+const belowWide = watch(WIDE_PX - 1);
 
 export const isNarrow = narrowWidth.matches;
 
@@ -34,6 +37,11 @@ export function useNarrow(): boolean {
 /** 追認的側欄放在旁邊會擠到內容 (寬度 ≤ 960px)：蓋滿 */
 export function useCover(): boolean {
   return useSyncExternalStore(coverWidth.subscribe, coverWidth.matches, () => false);
+}
+
+/** 寬螢幕 (寬度 ≥ 1100px) */
+export function useWide(): boolean {
+  return !useSyncExternalStore(belowWide.subscribe, belowWide.matches, () => false);
 }
 
 /** 元素的寬度小於 `min` (側欄佔去寬度時比視窗窄很多)；第一次畫面就是量過的 */

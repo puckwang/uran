@@ -1,11 +1,13 @@
-// 系統頁的「其他主機」：加入的主機與連線狀態、加入的指令 (docs/hosts.md)。加入與移除只在主機的終端機做
+// 系統頁的「其他主機」：加入的主機與連線狀態 (docs/hosts.md)。加入、移除與連線的設定在「設定 → 主機連線」
 
-import type { FollowExtra, FollowView, HostView } from "../api/types";
+import type { FollowExtra, FollowView, HostView, ServerView } from "../api/types";
 import { errorText } from "../lib/coreText";
 import { apiOn, useHosts } from "../lib/hosts";
+import { href } from "../lib/router";
 import { clean } from "../lib/text";
-import { useAction } from "../lib/useApi";
-import { Blade, Btn, CopyButton, Dot, InfoTip, MessageBar, Txt, type Tone } from "./ui";
+import { formatMs } from "../lib/format";
+import { useAction, useApi } from "../lib/useApi";
+import { Blade, Btn, CopyButton, Dot, InfoTip, MessageBar, Txt, When, type Tone } from "./ui";
 
 const STATE: Record<HostView["state"], { tone: Tone; text: string }> = {
   connected: { tone: "ok", text: "已連線" },
@@ -43,7 +45,7 @@ function fillWith(m: NonNullable<FollowView["missing"]>[number]): { what: string
 function Following({ host, f }: { host: string; f: FollowView }) {
   const act = useAction();
   const text = (s: string) => clean(errorText(s) ?? s);
-  const now = f.problem ? { tone: "bad" as const, text: "設定沒有套用" } : !f.done ? { tone: "run" as const, text: "正在套用設定" } : f.restart ? { tone: "run" as const, text: "設定等重啟後生效" } : { tone: "ok" as const, text: "設定跟著這台電腦" };
+  const now = f.problem ? { tone: "bad" as const, text: "設定沒有套用" } : !f.done ? { tone: "run" as const, text: "正在套用設定" } : f.restart ? { tone: "run" as const, text: "設定等重啟後生效" } : { tone: "ok" as const, text: "設定跟著 manager" };
   const drop = (x: FollowExtra) => void act.run(() => apiOn(host)("/api/follow/drop", { method: "POST", body: { ...x } }), `已移除 ${clean(x.value)}`);
   return (
     <div className="hosts-follow">
@@ -75,7 +77,7 @@ function Following({ host, f }: { host: string; f: FollowView }) {
         <>
           <span>
             只在 {host} 允許的
-            <InfoTip id={`extras-${host}`} text="核准它的 Agent 時加入的。要每台都有，請加到這台電腦的設定。" label="另外允許的說明" />
+            <InfoTip id={`extras-${host}`} text="核准它的 Agent 時加入的。要每台都有，請加到 manager 的設定。" label="另外允許的說明" />
           </span>
           <ul>
             {f.extras!.map((x) => (
@@ -102,6 +104,58 @@ function Following({ host, f }: { host: string; f: FollowView }) {
   );
 }
 
+/** Agent 分享給其他主機連的 server */
+function Servers() {
+  const { data, reload } = useApi<ServerView[]>("/api/hosts/servers", { poll: true, keep: true });
+  const act = useAction();
+  if (!data || (data.length === 0 && !act.error && !act.notice)) return null;
+  const stop = (s: ServerView) => void act.run(() => apiOn(null)("/api/hosts/servers/stop", { method: "POST", body: { id: s.id } }), "已停止分享").then(reload);
+  return (
+    <>
+      <h3 className="hosts-h">
+        分享中的 server
+        <InfoTip id="hosts-servers" text="Agent 讓另一台主機的 Agent 連到它容器內的 server。時間到會自動停止。" label="分享中的 server 的說明" />
+      </h3>
+      <ul className="hosts-list hosts-servers">
+        {data.map((s) => (
+          <li key={s.id} className="hosts-extra">
+            <span>
+              {clean(s.from)} 的 port {s.port} 給 {clean(s.to)}
+              <span className="dim"> · 到 {formatMs(s.expires_ms)}</span>
+            </span>
+            <Btn className="sm" busy={act.busy} aria-label={`停止分享 ${clean(s.from)} 的 port ${s.port}`} onClick={() => stop(s)}>
+              停止
+            </Btn>
+          </li>
+        ))}
+      </ul>
+      <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
+    </>
+  );
+}
+
+const MODE = { ask: "收進這台前先問你", auto: "直接收進這台", off: "不同步" };
+
+/** 記憶同步：它的 Agent 改的怎麼進這台 */
+function Memory({ h, m }: { h: HostView; m: NonNullable<HostView["memory"]> }) {
+  const held = m.held ?? [];
+  return (
+    <>
+      <span className="dim">
+        Agent 的記憶：{MODE[m.mode] ?? clean(m.mode)}
+        <InfoTip id={`memory-mode-${h.name}`} text={`這台改的會自動送到 ${h.name}。\n更改：uran host memory ${h.name} --mode ask、auto 或 off\nauto 時，檢討與兩台都改過的仍會問你。`} label="記憶同步的說明" />
+      </span>
+      {m.problem && <Dot tone="warn">記憶沒有同步：{clean(errorText(m.problem) ?? m.problem)}</Dot>}
+      {held.length > 0 && (
+        <span className="c-warn">
+          {held.length} 個記憶檔沒有同步
+          <InfoTip id={`memory-held-${h.name}`} text={`含有已登記的 Secret，或讀不到：\n${held.map(clean).join("\n")}`} label="沒有同步的檔案" />
+        </span>
+      )}
+    </>
+  );
+}
+
 export function HostsPanel({ onClose }: { onClose: () => void }) {
   const hosts = useHosts();
   return (
@@ -120,23 +174,23 @@ export function HostsPanel({ onClose }: { onClose: () => void }) {
               </span>
               {h.state === "version" && <span>在兩台各執行 uran update，版本相同後會自動連上</span>}
               {h.why && <Txt value={errorText(h.why) ?? h.why} />}
+              {h.backup && (h.backup.problem ? <Dot tone="warn">拿不到新的備份：{clean(errorText(h.backup.problem) ?? h.backup.problem)}</Dot> : null)}
+              {h.backup?.at !== undefined && (
+                <span className="dim">
+                  備份在這台電腦：<When ts={new Date(h.backup.at).toISOString()} />
+                  <InfoTip id={`backup-${h.name}`} text={`那台有變更時，約每 15 分鐘存一份過來。\n還原：uran backup list 找到時間，再執行 uran backup restore <時間> --host ${h.name}`} label="備份的說明" />
+                </span>
+              )}
+              {h.memory && <Memory h={h} m={h.memory} />}
               {h.follow && <Following host={h.name} f={h.follow} />}
             </li>
           ))}
         </ul>
       )}
-      <h3 className="hosts-h">
-        加入主機
-        <InfoTip id="hosts-add" text={"那台要裝相同版本的 uran，並開啟 SSH。\n檔案、容器與 Secret 都留在那台。\n它的設定會跟著這台電腦，原本的會被換掉；Secret、SSH key 與登入要在那台自己設。\n不想跟著時，拿掉指令中的 --follow。"} label="加入主機的說明" />
-      </h3>
-      <p>在這台電腦的終端機執行，再照印出的步驟做：</p>
-      <Line text="uran host add vm 帳號@主機" label="加入的指令" />
-      {hosts.length > 0 && (
-        <>
-          <h3 className="hosts-h">移除主機</h3>
-          <Line text={`uran host remove ${hosts.length === 1 ? hosts[0]!.name : "<名稱>"}`} label="移除的指令" />
-        </>
-      )}
+      <Servers />
+      <p>
+        {hosts.length === 0 && "還沒有加入主機。"}加入、移除與連線的設定在 <a href={href({ page: "settings", section: "hosts" })}>設定 → 主機連線</a>
+      </p>
     </Blade>
   );
 }

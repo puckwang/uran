@@ -98,6 +98,16 @@ pub fn output_timeout(cmd: &mut Command, timeout: Duration) -> Result<String> {
     String::from_utf8(out).map_err(|_| Error::new(format!("{}: non UTF-8 output", describe(cmd))))
 }
 
+/// 有時間上限的執行，stdin、stdout 接到指定的檔案 (stderr 照常輸出)；逾時即終止並回報錯誤
+pub fn run_files(cmd: &mut Command, stdin: Stdio, stdout: Stdio, timeout: Duration) -> Result<()> {
+    let mut child = cmd
+        .stdin(stdin)
+        .stdout(stdout)
+        .spawn()
+        .map_err(|e| Error::io(format!("failed to run {}", describe(cmd)), e))?;
+    wait_timeout(&mut child, cmd, Instant::now(), timeout)
+}
+
 /// 等子程序結束 (從 `start` 起算)；非 0 結束即為錯誤，逾時即終止並回報錯誤。
 fn wait_timeout(child: &mut std::process::Child, cmd: &Command, start: Instant, timeout: Duration) -> Result<()> {
     loop {
@@ -160,6 +170,17 @@ pub fn capture_stderr(cmd: &mut Command, timeout: Duration, max: usize) -> Optio
 /// 同 [`output_bytes_within`]，失敗時說明原因：指令的 stderr (最多 [`MAX_REASON`] 字元，一行)、結束碼或逾時
 pub fn output_bytes_or_reason(cmd: &mut Command, timeout: Duration) -> std::result::Result<Vec<u8>, String> {
     capture_inner(cmd, None, timeout, MAX_OUTPUT, false, Stream::StdoutOrReason).map(|(out, _)| out)
+}
+
+/// 同 [`output_bytes_or_reason`]，`input` 寫入 stdin 後關閉，最多讀 `max` 位元組
+pub fn ask(cmd: &mut Command, input: &[u8], timeout: Duration, max: usize) -> std::result::Result<Vec<u8>, String> {
+    capture_inner(cmd, Some(input), timeout, max, false, Stream::StdoutOrReason).map(|(out, _)| out)
+}
+
+/// 同 [`output_bytes_or_reason`]，`input` 寫進 stdin (不出現在命令列與 `ps`)；輸出為 UTF-8 文字
+pub fn feed(cmd: &mut Command, input: &str, timeout: Duration) -> std::result::Result<String, String> {
+    let out = ask(cmd, input.as_bytes(), timeout, MAX_OUTPUT)?;
+    String::from_utf8(out).map_err(|_| "non UTF-8 output".to_string())
 }
 
 /// [`output_bytes_or_reason`] 的原因的長度上限 (字元)

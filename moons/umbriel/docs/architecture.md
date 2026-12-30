@@ -29,6 +29,19 @@ sequenceDiagram
 
 到 dev server 的連線會重複使用：閒置 4 秒內再用，每個名稱最多留 6 條。開一條新的要兩次 `exec`，約 0.1 秒。
 
+## 資料庫的轉接
+
+`umbriel relay` 是另一個容器 `db-relay`，只在這台的 PostgreSQL 是[備庫](../../../docs/hosts.md#資料庫)時執行。它和 db 共用 network namespace，不處理 TLS 與 HTTP。
+
+| 監聽 | 誰連 | 接到 |
+|---|---|---|
+| 容器在 `agents` 的位址，port 5432 | agent | `off`：關閉<br>`upstream`：主庫<br>`local`：這台的備庫 |
+| `127.0.0.1:5434` | 這台的 PostgreSQL，用來複製 | 主庫 |
+
+- 到主庫的連線由 core 以 `umbriel attach <id>` 接進來
+- 剛啟動或控制通道中斷時為 `off`
+- 改變模式時切斷 agent 既有的連線：備庫的連線不會在接上主庫後留著
+
 ## 信任邊界
 
 - **umbriel 被攻破**：可以讀取、竄改經過的流量，連到清單上的 dev server，並冒充目前的名稱

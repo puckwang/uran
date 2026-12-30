@@ -31,7 +31,7 @@
     - `proposal` 只在 `review` 時為 `{settings, memory, lost, risky}`
 - `GET /api/quota`：`QuotaView`：`{agent, updated, five_hour, seven_day}`，沒有回報時全部為 `null`
     - `five_hour`、`seven_day` 為 `{used, resets_at}` 或 `null`：`used` 為 0..=100 的整數，`resets_at` 為 epoch 秒
-- `GET /api/usage?range=`：`UsageView`：`{from_ms, bucket_ms, trend, sessions, session_count, models, tools, skills}`；`range` 為 `1h`、`5h`、`24h`、`7d`、`30d` (60、60、24、28、30 格)
+- `GET /api/usage?range=&agent=`：`UsageView`：`{from_ms, bucket_ms, trend, sessions, agents, session_count, models, tools, skills}`；`range` 為 `1h`、`5h`、`24h`、`7d`、`30d` (60、60、24、28、30 格)；`agent` 為空字串 (全部) 或 Agent 名稱
     - token 為 `{input, output, cache_read, cache_creation, cache_creation_1h}`；金額為 `cost_micro_usd` (整數)
     - `sessions` 每筆 `{agent, session, title, model, first_ms, last_ms, tokens, cost_micro_usd, turns, tools, tool_failures}`，最多 200 筆
     - `models` 每筆 `{model, tokens, cost_micro_usd}`；`tools` 每筆 `{tool, count, failures}`，最多 50 筆
@@ -97,7 +97,7 @@
     - `process` 為空字串
 - `POST /api/tasks/mr`：`{id}`
 - `POST /api/tasks/dispatch`：`{results: [{kind, project, iid, task_id, state, note}]}`；`state` 為 `queued` (排入分派佇列)、`assigned` (只建立並指定；排入失敗時 `note` 為原因)、`failed` (`note` 為原因，`task_id` 為 `null`)；WebUI 以專案 id 送出，已有進行中任務的項目為 `failed` (op `tasks.dispatch`)
-- `GET /api/tasks?status=open|all&q=`：`TaskView[]`，含 `result`；最新的 200 筆，新的在前 (op `tasks.list`，args `{all, q}`：`q` 規則同稽核的關鍵字，core 去掉前後空白後以不分大小寫比對遮蔽後的標題，空字串不篩選)
+- `GET /api/tasks?status=open|all&q=&agent=`：`TaskView[]`，含 `result`；最新的 200 筆，新的在前 (op `tasks.list`，args `{all, q, agent}`：`q` 規則同稽核的關鍵字，core 去掉前後空白後以不分大小寫比對遮蔽後的標題，空字串不篩選；`agent` 比對處理它的，沒有人處理時比對指派的)
 - `POST /api/tasks` `{title, body}`：`{id}`
 - `GET /api/approvals?status=pending|all`：`ApprovalView[]`
 - `POST /api/approvals/{id}/approve|deny`：`{applied}`
@@ -115,6 +115,7 @@
 - `GET /api/audit?source=&days=&q=&page=&size=`：`{entries: AuditEntry[] (最多 size 筆), total}`
 - `GET /api/settings/network`、`/packages`、`/secrets`：`NetworkEntry[]`、`PackageEntry[]`、`SecretView[]`
     - `NetworkEntry`：`{domain, include_subdomains, paused}`
+- `GET /api/settings/access`：`AccessView`：`{home, web_cert_custom, web_cert_until_ms, hosts: [{name, destination, fingerprint, public_key, directs}], incoming, computers: [{name, fingerprint}], follows}`，不含私鑰與密碼
 - `POST /api/settings/network/pause` `{domains, paused}`：`{still: [{domain, covered_by}]}`；1 到 500 個、不重複，整批改或都不改；`paused: false` 為恢復 (放寬)
 - `POST /api/settings/packages/pause` `{packages: [{ecosystem, name}], paused}`：`{}`；規則同上
 - `GET /api/settings/config`：`{entries: [{key, value, writable, pending, proposed}]}` (`proposed`：提案的原始值，遮蔽秘密；沒有提案或恢復預設時為 `null`)
@@ -153,7 +154,7 @@
 - `GET /api/audit/records?…`：`{entries: [{ts, agent, name, group, detail, outcome}], total}`，見下表
 - `GET /api/audit/host?…`：同 `GET /api/audit`
 - `GET /api/pending`：`[{kind, count, at_ms, task_id?}]`
-    - `kind` 為 `image_stale`、`claude_code_update`、`uran_update`、`network_disallowed`、`migration`、`secret_missing`、`proposals`、`learn_review`、`start_needed`、`web_cert_expiring`、`web_cert_expired`、`decoy`、`questions`、`drafts`、`chat_permit`
+    - `kind` 為 `image_stale`、`claude_code_update`、`uran_update`、`network_disallowed`、`migration`、`secret_missing`、`proposals`、`learn_review`、`start_needed`、`web_cert_expiring`、`web_cert_expired`、`not_encrypted`、`decoy`、`questions`、`drafts`、`chat_permit`
     - `questions`：agent 等待回答的提問數；`task_id` 為最早的提問所屬的任務
     - `drafts`：bot 建立、還沒送出或刪除的 draft note 數 (依任務事件)；`task_id` 為最早那則所屬的任務
     - `chat_permit`：對話中等待回答的權限詢問數
@@ -208,7 +209,7 @@
     - 回應為 core 的結果 (已遮蔽秘密、標示不可信)，以 `proto` 的 `gitlab_view` 嚴格解析後再序列化 (多的欄位、型別不符為 502)
     - `POST /api/gitlab/update`：core 的結果 (`confirm` 選用，`comment`、`edit`、`create_mr` 用)；`POST /api/gitlab/watch`、`/seen`：`{}`
     - 可訂閱的 `/api/gitlab/mine`、`/api/gitlab/watch` 每 60 秒抓取一次
-- `GET /api/hosts`：`HostView[]`：`{name, destination, state, uran?, why?, follow?}`；`follow` 為它的設定跟著這台時的狀況 `{done, problem?, restart, waiting, missing, extras, kept}`；`state` 為 `connecting`、`connected`、`failed` (`why` 為原因)、`version` (兩邊的協定不同)
+- `GET /api/hosts`：`HostView[]`：`{name, destination, state, uran?, why?, follow?, since_ms, retry_ms?, latency_ms?, synced_ms?, unsent}`；`since_ms` 為連上或斷線的時間，`unsent` 為等它連上才送的 Agent 訊息數；`follow` 為它的設定跟著這台時的狀況 `{done, problem?, restart, waiting, missing, extras, kept}`；`state` 為 `connecting`、`connected`、`failed` (`why` 為原因)、`version` (兩邊的協定不同)
 - `POST /api/follow/drop` `{environment?, kind, value}`：`{}`；設定跟著別台時，移除只在這台允許的一項。`kind` 為 `domain`、`npm`、`nuget`、`pypi`、`forward`、`component` (op `follow.drop`)
 - `POST /api/hosts/port` `{host, port, local_port?}`：`{}`；其他主機的轉送 `port` 在這台電腦用哪個 port，省略 `local_port` 時自動選
 - `/api/h/<主機>/…`：在加入的主機執行，回應相同
@@ -217,14 +218,14 @@
 
 其他 POST 是：取消、送回佇列、轉移、解除誘餌檔的鎖 (`{name}`)、白名單的加入與移除、Agent 與 Environment 的儲存、改名 (`{name, to}`) 與刪除、讓 Agent 修改的開始、結束與檢視、轉送、學習模式的停止、CSP 報告。
 
-`audit.records` 的欄位：
+`audit.records` 的欄位 (args 的 `outcome` 為 `all`、`failed`、`blocked`、`denied`，只收這種紀錄有的)：
 
 | kind | agent | name | group | detail | outcome |
 |---|---|---|---|---|---|
 | `tools` | agent | tool | — | 參數摘要 | `ok`、`failed`、空白 |
 | `rejected` | agent | tool | — | 參數摘要 | 拒絕的來源 |
 | `hosts` | 來源 IP | host[:port] | method | bytes | `allowed`、`blocked` |
-| `packages` | — | 套件 | 生態系 | `<kind> <版本>` | `allow`、`deny:<原因>` |
+| `packages` | — | 套件 | 生態系 | `<kind> <版本>` | `allow`、`failed:<原因>`、`deny:<原因>` |
 
 沒有參數的 POST 送 `{}`，空 body 也接受。
 

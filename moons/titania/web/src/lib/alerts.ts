@@ -70,6 +70,7 @@ const PENDING: Record<string, (n: number, task: number | null) => { text: string
   // 自備憑證只能在終端機以 uran web cert 更換
   web_cert_expiring: (n) => ({ text: `WebUI 的自備憑證 ${n} 天內到期：在終端機以 uran web cert 更換`, label: null, to: "#/settings/general" }),
   web_cert_expired: () => ({ text: "WebUI 的自備憑證已過期：在終端機以 uran web cert 更換", label: null, to: "#/settings/general" }),
+  not_encrypted: () => ({ text: "Secret 還沒加密：在終端機執行 uran encrypt on", label: null, to: "#/settings/secrets" }),
   proposals: (n) => ({ text: `${n} 個設定變更要在終端機確認`, label: "查看", to: "#/settings/general" }),
   // core 只回報數量，不知道是哪一個 Environment：清單上會標出來
   claude_review: (n) => ({ text: `${n} 個環境的 Claude 設定改好了，等你檢視`, label: "檢視", to: "#/environments" }),
@@ -239,7 +240,7 @@ export function setDismissed(d: Dismissed, key: string, at: number | null): Dism
 }
 
 /** 列入「要注意的通知」的種類 (與 core 的 `ALERT_NOTICES` 相同) */
-const ALERT_KINDS: ReadonlySet<string> = new Set(["secret", "secret_pushed", "key_shape", "dispatch", "dispatch_dropped", "schedule", "flow", "wake", "tuned", "flow_edit"]);
+const ALERT_KINDS: ReadonlySet<string> = new Set(["secret", "secret_pushed", "key_shape", "dispatch", "dispatch_dropped", "schedule", "flow", "wake", "tuned", "flow_edit", "peers", "server"]);
 
 /**
  * 這一種還沒讀的通知 (最近的 `count` 則) 都看過了：待辦的項目不再列。`notices` 新的在前；

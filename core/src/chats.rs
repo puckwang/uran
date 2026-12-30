@@ -11,6 +11,7 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 use uran_web_proto::chats::ChatEvent;
 
+use super::host_mail::FarPeer;
 use super::{Status, Store};
 use crate::error::{Error, Result};
 use crate::home::{self, Home};
@@ -254,6 +255,8 @@ pub struct Peer {
     pub id: i64,
     pub from: String,
     pub text: String,
+    /// 其他主機的 Thread 寫的
+    pub far: Option<FarPeer>,
 }
 
 /// 每段主對話累積的通知
@@ -679,6 +682,17 @@ impl Store {
         Ok((list.into_iter().map(|c| c.id).collect(), bytes))
     }
 
+    /// 這個 Agent 有回合在執行
+    pub fn agent_running(&self, agent: &str) -> Result<bool> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM chats WHERE agent = ?1 AND state IN ('running', 'waiting'))",
+                [agent],
+                |r| r.get(0),
+            )
+            .map_err(|e| self.db(e))
+    }
+
     /// daemon 重啟：上一個 daemon 留下的回合 (`running`、`waiting`) 改為 `failed`，回傳這些對話
     pub fn chats_interrupted(&self) -> Result<Vec<Chat>> {
         let list: Vec<Chat> = self.chats_where("state IN ('running', 'waiting')")?;
@@ -815,6 +829,7 @@ impl Store {
                 self.conn
                     .execute("DELETE FROM chat_inbox WHERE chat = ?1", [id])
                     .map_err(|e| self.db(e))?;
+                self.talk_reset(id)?;
                 self.conn
                     .execute("DELETE FROM host_chats WHERE chat = ?1", [id])
                     .map_err(|e| self.db(e))?;
@@ -1828,6 +1843,47 @@ pub fn make_room(path: &Path, seq: u64, max_file: u64, max_chat: u64) -> Result<
     Ok(old)
 }
 
+/// 只留下序號到 `seq` 的事件。換下來的檔案裡有超過的，截斷後改回目前的檔案 (它的名稱是最後一個序號)
+pub fn trim(path: &Path, seq: u64) -> Result<()> {
+    let io = |e| Error::io(path.display(), e);
+    for (last, p) in rotated(path)? {
+        if last <= seq {
+            continue;
+        }
+        // 後面的都比這個新：這個成為目前的檔案，其他的刪除
+        if std::fs::symlink_metadata(path).is_ok() {
+            std::fs::remove_file(path).map_err(io)?;
+        }
+        for (_, newer) in rotated(path)?.into_iter().filter(|(l, _)| *l > last) {
+            std::fs::remove_file(&newer).map_err(io)?;
+        }
+        std::fs::rename(&p, path).map_err(io)?;
+        break;
+    }
+    let Some(f) = open_existing(path)? else {
+        return Ok(());
+    };
+    let mut r = std::io::BufReader::new(f);
+    let mut line = Vec::new();
+    let mut keep = 0u64;
+    loop {
+        line.clear();
+        let n = r.read_until(b'\n', &mut line).map_err(io)?;
+        let head = line.split(|b| *b == b',').next().unwrap_or_default();
+        let ok = std::str::from_utf8(head)
+            .ok()
+            .and_then(|h| line_seq(&format!("{h},")))
+            .is_some_and(|s| s <= seq);
+        // 沒有換行結尾的是寫到一半的
+        if n == 0 || !ok || line.last() != Some(&b'\n') {
+            break;
+        }
+        keep += n as u64;
+    }
+    let f = home::open_append_nofollow(path)?;
+    f.set_len(keep).and_then(|()| f.sync_all()).map_err(io)
+}
+
 /// 開啟事件檔；不存在 (還沒有事件、剛換下來或剛刪除) 時為 `None`
 fn open_existing(path: &Path) -> Result<Option<std::fs::File>> {
     let mut tries = 0;
@@ -2492,6 +2548,16 @@ impl Store {
 
     /// 排入一則訊息：送出的 Thread 這個小時未達 [`MAX_PEER_PER_HOUR`]、對方累積未達 [`MAX_PENDING_PEERS`]
     pub fn peer_add(&self, from: &str, to: &str, text: &str) -> Result<()> {
+        self.peer_put(from, None, to, text)
+    }
+
+    /// 同 [`Self::peer_add`]，由其他主機的 Thread 寫的
+    pub fn peer_add_far(&self, from: &FarPeer, to: &str, text: &str) -> Result<()> {
+        let far = serde_json::to_string(from).map_err(|e| Error::new(e.to_string()))?;
+        self.peer_put(&from.id, Some(&far), to, text)
+    }
+
+    fn peer_put(&self, from: &str, far: Option<&str>, to: &str, text: &str) -> Result<()> {
         self.immediate(|| {
             let now = time::now_ms();
             let count = |sql: &str, id: &str, since: i64| -> Result<usize> {
@@ -2522,8 +2588,8 @@ impl Store {
             }
             self.conn
                 .execute(
-                    "INSERT INTO chat_peers (chat, from_chat, text, created_ms) VALUES (?1, ?2, ?3, ?4)",
-                    params![to, from, text, now],
+                    "INSERT INTO chat_peers (chat, from_chat, text, created_ms, far) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![to, from, text, now, far],
                 )
                 .map(drop)
                 .map_err(|e| self.db(e))
@@ -2534,7 +2600,9 @@ impl Store {
     pub fn peers_pending(&self, chat: &str) -> Result<Vec<Peer>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, from_chat, text FROM chat_peers WHERE chat = ?1 AND delivered_ms IS NULL ORDER BY id")
+            .prepare(
+                "SELECT id, from_chat, text, far FROM chat_peers WHERE chat = ?1 AND delivered_ms IS NULL ORDER BY id",
+            )
             .map_err(|e| self.db(e))?;
         let rows = stmt
             .query_map([chat], |r| {
@@ -2542,6 +2610,9 @@ impl Store {
                     id: r.get(0)?,
                     from: r.get(1)?,
                     text: r.get(2)?,
+                    far: r
+                        .get::<_, Option<String>>(3)?
+                        .and_then(|f| serde_json::from_str(&f).ok()),
                 })
             })
             .map_err(|e| self.db(e))?;
@@ -2678,6 +2749,7 @@ impl Store {
     /// 記下使用者在這段對話說的話 (`text` 已清理)；`inbox`：排入時的 id
     pub fn said_add(&self, chat: &str, text: &str, inbox: Option<i64>) -> Result<i64> {
         self.immediate(|| {
+            self.talk_reset(chat)?;
             self.conn
                 .execute(
                     "INSERT INTO chat_said (chat, text, inbox) VALUES (?1, ?2, ?3)",

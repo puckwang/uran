@@ -332,6 +332,24 @@ export interface PackagesRemoveRequest {
   packages: PackageRequest[];
 }
 
+/** GET /api/settings/access：只能在終端機改、又不在 config 的設定。不含私鑰與密碼 */
+export interface AccessView {
+  /** 資料目錄；預設的 `~/.uran` 為 null */
+  home: string | null;
+  /** WebUI 使用自備的憑證 */
+  web_cert_custom: boolean;
+  /** 自備憑證的到期時間 */
+  web_cert_until_ms: number | null;
+  /** 這台連到的主機；`public_key` 為這台連過去用的公鑰，`directs` 為那台可以指揮的這台的 Agent (`*` 為全部) */
+  hosts: { name: string; destination: string; fingerprint: string | null; public_key: string | null; directs: string[] }[];
+  /** 其他電腦可以連進來 */
+  incoming: boolean;
+  /** 連進來而且取了名稱的電腦 */
+  computers: { name: string; fingerprint: string }[];
+  /** 這台的設定跟著哪一把 key (fingerprint) */
+  follows: string | null;
+}
+
 /** POST /api/settings/config 的一筆變更；value 為 null 時恢復預設值 */
 export interface ConfigChange {
   key: string;
@@ -404,6 +422,7 @@ export interface Responses {
   "POST /api/settings/packages/remove": Record<string, never>;
   "POST /api/packages/info": PackageInfo;
   "GET /api/settings/secrets": SecretView[];
+  "GET /api/settings/access": AccessView;
   "GET /api/settings/version": VersionView;
   "POST /api/settings/secrets": Record<string, never>;
   "GET /api/lobby": LobbyTopics;
@@ -461,6 +480,7 @@ export interface Responses {
   "POST /api/forwards/db": Record<string, never>;
   "POST /api/forwards/stop": Record<string, never>;
   "POST /api/hosts/port": null;
+  "POST /api/hosts/servers/stop": Record<string, never>;
   "GET /api/audit/summary": AuditSummary;
   "GET /api/audit/records": RecordPage;
   "GET /api/audit/host": AuditPage;
@@ -562,6 +582,20 @@ export interface HostView {
   why?: string;
   /** 它的設定跟著這台電腦 (那一台以 `uran host allow --follow` 允許) */
   follow?: FollowView;
+  /** 它的備份存一份到這台電腦的情況：最新一份的時間 (epoch ms)、拿不到新的一份的原因；`shown`：連不上已久，對話由備份讀出 */
+  backup?: { at?: number; problem?: string; shown: boolean };
+  /** 已連上：連上的時間；其他：斷線的時間 */
+  since_ms: number;
+  /** 下次重試的時間；正在連線或已連上時沒有 */
+  retry_ms?: number;
+  /** 最近一次來回的時間 */
+  latency_ms?: number;
+  /** 最近確認設定已跟上的時間 */
+  synced_ms?: number;
+  /** 等它連上才送出的訊息 (Agent 之間的通知與交接) */
+  unsent: number;
+  /** 和這台電腦同步 Agent 的記憶：怎麼收、上次成功的時間 (epoch ms)、原因、沒有同步的檔案 */
+  memory?: { mode: "ask" | "auto" | "off"; at?: number; problem?: string; held?: string[] };
 }
 
 /** 設定跟著這台電腦的主機目前的狀況 */
@@ -1242,6 +1276,8 @@ export interface AuditSummary {
   missing: string[];
 }
 
+/** 稽核紀錄可以篩選的結果 (與伺服器的 OutcomeFilter 相同；全部為 `all`) */
+export type RecordOutcome = "failed" | "blocked" | "denied";
 export type RecordKind = "tools" | "rejected" | "hosts" | "packages";
 
 /** Prospero 的一筆紀錄 (欄位意義依 kind，見 docs/protocol.md) */
@@ -1541,7 +1577,7 @@ export interface ChatView {
   flow?: { run: number; chat?: string | null; host?: string } | null;
   /** 這段主對話在哪些主機開過 Thread：加入的主機的名稱，`.` 為連進來的電腦 (只有事件頁帶上) */
   thread_hosts?: string[];
-  /** 主對話在另一台主機的 Thread：主對話的 Agent (`<主機>/<Agent>`) 與加入的主機的名稱 (連進來的電腦為 null)；只有事件頁帶上 */
+  /** 主對話在另一台主機的 Thread：主對話的 Agent (`<主機>:<Agent>`) 與加入的主機的名稱 (連進來的電腦為 null)；只有事件頁帶上 */
   main?: { agent: string; host?: string | null } | null;
   /** 回合進行中排入的訊息 (Agent 做完目前這一步就收到，來不及的成為下一個回合；只有事件頁帶上) */
   queued?: QueuedView[];
@@ -1557,6 +1593,31 @@ export interface ChatView {
   asked?: boolean;
   /** 等配額重置後續跑；沒有等待時省略 */
   quota_wait?: QuotaWaitView | null;
+  /** 等其他主機連上才送的工作 (只有事件頁帶上，以下同) */
+  unsent?: FarWork[];
+  /** 替哪一台主機的大廳開的 */
+  lobby_host?: string;
+}
+
+/** 還沒送出的一件；`agent`：要開的 Thread 的 Agent，傳給已有的 Thread 時省略 */
+export interface FarWork {
+  id: number;
+  host: string;
+  agent?: string;
+  text: string;
+}
+
+/** Agent 分享給其他主機的 server (`/api/hosts/servers`)；其他主機的 Agent 為 `<主機>:<Agent>` */
+export interface ServerView {
+  id: string;
+  from: string;
+  to: string;
+  environment: string;
+  /** 在它的容器內的 port */
+  port: number;
+  /** 對方的容器內以 localhost 的這個 port 連 */
+  local: number;
+  expires_ms: number;
 }
 
 /** 對話大廳 (`/api/lobby`，docs/web/lobby.md) */
@@ -1608,6 +1669,8 @@ export interface LobbySeat {
   approval?: boolean;
   error?: string;
   resume_ms?: number;
+  /** 在其他主機，而那台現在沒連上 */
+  offline?: boolean;
 }
 
 /** 對話在等配額重置 (`docs/tasks.md`「配額用完後續跑」) */
@@ -1835,7 +1898,7 @@ export type PublicRedirect = "deny" | "next";
 export interface FlowNode {
   id: string;
   name: string;
-  /** 這台的 `<Agent>`，或其他主機的 `<主機>/<Agent>` */
+  /** 這台的 `<Agent>`，或其他主機的 `<主機>:<Agent>` */
   agents: string[];
   text: string;
   outcomes: string[];
@@ -2033,6 +2096,69 @@ export interface ReviewChange {
   add: ReviewItem[];
   remove: ReviewItem[];
 }
+
+/** GET /api/restored：從備份還原後先暫停的一件事 (docs/backup.md) */
+export interface RestoredView {
+  id: number;
+  /** `message`、`thread`、`notice`、`agent`、`quota`、`schedule`、`wake`、`watch`、`flow`、`task` */
+  kind: string;
+  agent: string | null;
+  chat: string | null;
+  /** 對話的標題 */
+  title: string | null;
+  text: string;
+}
+
+/** GET /api/memories：另一台的 Agent 改了記憶，等你決定 (docs/hosts.md「記憶」) */
+export interface MemoryView {
+  from: string;
+  agent: string;
+  /** 看到的內容：之後又改過時要重看 */
+  digest: string;
+  files: MemoryFile[];
+  /** 已收下，等這台的 Agent 做完回合 */
+  waiting: boolean;
+  /** 太長，沒有全部列出 */
+  cut: boolean;
+}
+
+export interface MemoryFile {
+  /** `memory/<檔名>.md`、`CLAUDE.md`、`lessons` */
+  name: string;
+  kind: "add" | "edit" | "delete";
+  hunks: { line: number; old: string[]; new: string[]; clash: boolean }[];
+  /** 看不見的字元有幾個 */
+  hidden: number;
+  /** 記憶索引超過會載入的長度 */
+  long: boolean;
+}
+
+/** GET /api/db/pair：PostgreSQL 的一主一備 (docs/hosts.md「資料庫」) */
+export interface DbPairView {
+  enabled: boolean;
+  state: "single" | "ok" | "offline" | "copying" | "working" | "choose";
+  /** 另一台；沒有取名時為空字串，沒有備庫時為 null */
+  peer: string | null;
+  /** 由這台決定 (加入主機的那台) */
+  decides: boolean;
+  here: DbNodeView;
+  there: DbNodeView | null;
+  /** 備庫落後的位元組數；沒有接上時為 null */
+  lag: number | null;
+  problem: string | null;
+  /** 可以當備庫的主機 */
+  hosts: { name: string; size: number | null; problem: string | null }[];
+}
+
+export interface DbNodeView {
+  primary: boolean;
+  copying: boolean;
+  /** 沒有在執行時為 null */
+  size: number | null;
+  last_write: number | null;
+}
+
+export type DbAction = "standby" | "stop" | "promote" | "keep_here" | "keep_there" | "switch_here" | "switch_there";
 
 /** GET /api/confirmations：Agent 先做的一個決定 (docs/web/confirmations.md) */
 export interface ConfirmationView {
@@ -2347,6 +2473,8 @@ export interface UsageStatsView {
   tools: { tool: string; count: number; failures: number }[];
   /** 每個 Agent 的每個 skill 一筆 (最多 200)；count 含 typed (使用者輸入 /名稱) 與 failures */
   skills: { agent: string; skill: string; count: number; typed: number; failures: number; last_ms: number }[];
+  /** 期間內有用量的 Agent (不受 Agent 篩選影響，給下拉選) */
+  agents: string[];
 }
 
 export interface TraceView {

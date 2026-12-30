@@ -87,10 +87,10 @@ test("其他主機的 Agent 自成一群，排在後面並標主機，「+」在
   await toggle(page);
   await expect(group.locator(".navc-sn")).toHaveText(["main", "reviewer", "main", "reviewer"]);
   await expect(group.nth(0).locator(".host-tag")).toHaveCount(0);
-  await expect(group.nth(2).locator(".host-tag")).toHaveText(["build-box"]);
+  await expect(group.nth(2).locator(".host-tag-n")).toHaveText(["build-box", "manager"]);
   await expect(group.nth(2).locator(".navc-row").first()).toHaveAttribute("href", /#\/h\/build-box\/chats\/ffffffff-/);
-  // 遠端主對話在這台電腦的 Thread：連到這台電腦
-  await expect(group.nth(2).locator(".navc-row", { hasText: "這台電腦上的 Thread" })).toHaveAttribute("href", "#/chats/eeeeeeee-0000-4000-8000-000000000001");
+  // 遠端主對話在這台電腦的 Thread：標出主機，連到這台電腦
+  await expect(group.nth(2).locator(".navc-row", { hasText: "檢查 CI 設定" })).toHaveAttribute("href", "#/chats/eeeeeeee-0000-4000-8000-000000000001");
   // 只收合那一台的
   await group.nth(2).locator(".navc-sb").click();
   // 名稱仍看得到，標示不壓到「+」

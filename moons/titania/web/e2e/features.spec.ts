@@ -668,7 +668,7 @@ test("任務：指定 MR 給 Agent (檢查、伺服器錯誤、建立)、claim �
   await dlg.getByRole("button", { name: "建立任務" }).click();
   await expect(dlg.getByRole("alert")).toContainText("not found in missing/project");
   await dlg.getByLabel("專案").fill("group/app");
-  await page.getByRole("combobox", { name: "Agent", exact: true }).click();
+  await dlg.getByRole("combobox", { name: "Agent", exact: true }).click();
   await page.getByRole("option", { name: "reviewer", exact: true }).click();
   await dlg.getByLabel(/^內容/).fill("請修正 lint");
   const mr = page.waitForRequest((r) => r.url().endsWith("/api/tasks/mr"));

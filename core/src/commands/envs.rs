@@ -368,6 +368,10 @@ pub fn remove_environment(ctx: &Context, cfg: &mut Config, name: &str) -> Result
     services::remove_environment_container(ctx, name)?;
     set_aside(&ctx.home, name)?;
     cfg.environments.remove(name);
+    // 之後建立的同名 Environment 要重新允許其他主機連它的 server
+    for h in cfg.hosts.values_mut() {
+        h.servers.retain(|e| e != name);
+    }
     Ok(())
 }
 
@@ -468,6 +472,14 @@ fn rename_checked(ctx: &Context, cfg: &mut Config, store: &Store, old: &str, new
     }
     for k in cfg.ssh.values_mut().filter(|k| k.environment == old) {
         k.environment = new.to_string();
+    }
+    for e in cfg
+        .hosts
+        .values_mut()
+        .flat_map(|h| &mut h.servers)
+        .filter(|e| *e == old)
+    {
+        *e = new.to_string();
     }
     Ok(())
 }

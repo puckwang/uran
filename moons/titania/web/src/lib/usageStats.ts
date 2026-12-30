@@ -1,6 +1,7 @@
 // 用量分析頁的計算 (純函式，方便測試)
 
 import type { TokenCounts, TraceView, UsageSession, UsageStatsView } from "../api/types";
+import type { HostName, OnHost } from "./hostScope";
 
 export const ZERO: TokenCounts = { input: 0, output: 0, cache_read: 0, cache_creation: 0, cache_creation_1h: 0 };
 
@@ -39,20 +40,19 @@ export function percent(r: number | null): string {
 /** Session 表的排序 */
 export type SessionSort = "tokens" | "cost" | "hit";
 
-export function sortSessions(list: readonly UsageSession[], by: SessionSort): UsageSession[] {
+export function sortSessions<S extends UsageSession>(list: readonly S[], by: SessionSort): S[] {
   const key = (s: UsageSession) => (by === "cost" ? s.cost_micro_usd : by === "hit" ? -(cacheHit(s.tokens) ?? 1) : totalTokens(s.tokens));
   return [...list].sort((a, b) => key(b) - key(a));
 }
 
-/** 一列 session 的鍵 (不同 Agent 可以回報同一個 session id) */
-export const sessionKey = (s: Pick<UsageSession, "agent" | "session">): string => `${s.agent}/${s.session}`;
+/** 一列 session 的鍵 (不同主機、不同 Agent 可以回報同一個 session id) */
+export const sessionKey = (s: OnHost<Pick<UsageSession, "agent" | "session">>): string => `${s.host ?? ""}/${s.agent}/${s.session}`;
 
-/** 篩選：Agent、model、關鍵字 (session id 或標題)；selected (sessionKey) 不為空時只留選取的 */
-export function filterSessions(list: readonly UsageSession[], f: { agent: string; model: string; q: string; selected: ReadonlySet<string> }): UsageSession[] {
+/** 篩選 (Agent 由伺服器篩選)：model、關鍵字 (session id 或標題)；selected (sessionKey) 不為空時只留選取的 */
+export function filterSessions<S extends UsageSession>(list: readonly S[], f: { model: string; q: string; selected: ReadonlySet<string> }): S[] {
   const q = f.q.trim().toLowerCase();
   return list.filter(
     (s) =>
-      (f.agent === "" || s.agent === f.agent) &&
       (f.model === "" || s.model === f.model) &&
       (q === "" || s.session.includes(q) || (s.title ?? "").toLowerCase().includes(q)) &&
       (f.selected.size === 0 || f.selected.has(sessionKey(s))),
@@ -80,11 +80,10 @@ export interface SkillTotal {
   agents: string[];
 }
 
-/** 依 skill 彙總 (次數多的在前，同次數時最近用的在前)；agent 不為空時只算它的 */
-export function skillTotals(list: UsageStatsView["skills"], agent: string): SkillTotal[] {
+/** 依 skill 彙總 (次數多的在前，同次數時最近用的在前)；Agent 由伺服器篩選 */
+export function skillTotals(list: UsageStatsView["skills"]): SkillTotal[] {
   const by = new Map<string, SkillTotal>();
   for (const s of list) {
-    if (agent !== "" && s.agent !== agent) continue;
     const t = by.get(s.skill) ?? { skill: s.skill, count: 0, typed: 0, failures: 0, last_ms: 0, agents: [] };
     by.set(s.skill, {
       skill: s.skill,
@@ -92,19 +91,67 @@ export function skillTotals(list: UsageStatsView["skills"], agent: string): Skil
       typed: t.typed + s.typed,
       failures: t.failures + s.failures,
       last_ms: Math.max(t.last_ms, s.last_ms),
-      agents: [...t.agents, s.agent].sort(),
+      agents: [...new Set([...t.agents, s.agent])].sort(),
     });
   }
   return [...by.values()].sort((a, b) => b.count - a.count || b.last_ms - a.last_ms);
 }
 
 /** 合計：沒有篩選時由各模型加總 (含超過列出上限的 session，與趨勢一致)，篩選後由列出的 session 加總 */
-export function usageTotals(view: UsageStatsView, sessions: readonly UsageSession[], filtered: boolean): { count: number; tokens: TokenCounts; cost: number } {
+export function usageTotals(view: Pick<UsageStatsView, "models" | "session_count">, sessions: readonly UsageSession[], filtered: boolean): { count: number; tokens: TokenCounts; cost: number } {
   const from: readonly { tokens: TokenCounts; cost_micro_usd: number }[] = filtered ? sessions : view.models;
   return {
     count: filtered ? sessions.length : view.session_count,
     tokens: from.reduce((t, x) => addTokens(t, x.tokens), ZERO),
     cost: from.reduce((n, x) => n + x.cost_micro_usd, 0),
+  };
+}
+
+/** 一台的合計 */
+export interface HostUsage {
+  host: HostName;
+  count: number;
+  tokens: TokenCounts;
+  cost: number;
+}
+
+/** 看全部主機時另有各台的合計 */
+export type JoinedUsage = Omit<UsageStatsView, "sessions"> & { sessions: OnHost<UsageSession>[]; by_host?: HostUsage[] };
+
+function sumBy<T>(rows: readonly T[], key: (x: T) => string, add: (a: T, b: T) => T): T[] {
+  const by = new Map<string, T>();
+  for (const r of rows) {
+    const old = by.get(key(r));
+    by.set(key(r), old === undefined ? r : add(old, r));
+  }
+  return [...by.values()];
+}
+
+/** 各台的用量加總。core 的每一格都從 `bucket_ms` 的整數倍開始，對齊後逐格相加；連不上的那台只有較早的格子 */
+export function joinUsage(parts: readonly { host: HostName; data: JoinedUsage }[]): JoinedUsage {
+  const first = parts[0]!.data;
+  if (parts.length === 1) return first;
+  const { bucket_ms } = first;
+  const from_ms = Math.max(...parts.map((p) => p.data.from_ms));
+  return {
+    from_ms,
+    bucket_ms,
+    trend: first.trend.map((_, i) => parts.reduce((t, { data }) => addTokens(t, data.trend[i + Math.round((from_ms - data.from_ms) / bucket_ms)] ?? ZERO), ZERO)),
+    sessions: parts.flatMap((p) => (p.host === null ? p.data.sessions : p.data.sessions.map((s) => ({ ...s, host: p.host! })))),
+    session_count: parts.reduce((n, p) => n + p.data.session_count, 0),
+    models: sumBy(
+      parts.flatMap((p) => p.data.models),
+      (m) => m.model,
+      (a, b) => ({ ...a, tokens: addTokens(a.tokens, b.tokens), cost_micro_usd: a.cost_micro_usd + b.cost_micro_usd }),
+    ).sort((a, b) => b.cost_micro_usd - a.cost_micro_usd || totalTokens(b.tokens) - totalTokens(a.tokens)),
+    tools: sumBy(
+      parts.flatMap((p) => p.data.tools),
+      (t) => t.tool,
+      (a, b) => ({ ...a, count: a.count + b.count, failures: a.failures + b.failures }),
+    ).sort((a, b) => b.count - a.count),
+    skills: parts.flatMap((p) => p.data.skills),
+    agents: [...new Set(parts.flatMap((p) => p.data.agents))].sort(),
+    by_host: parts.map((p) => ({ host: p.host, ...usageTotals(p.data, [], false) })),
   };
 }
 

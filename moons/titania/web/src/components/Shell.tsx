@@ -25,12 +25,16 @@ import { PAGE_FEATURE, useFeatures } from "../lib/features";
 import { trackVisualViewport, useCover, useNarrow } from "../lib/viewport";
 import { AgentLooks } from "./AgentAvatar";
 import { agentLook, type AgentLook } from "../lib/agentColor";
-import { HostBar, HostsDown } from "./HostBar";
+import { HostStatus } from "./HostStatus";
+import { PickRouteProvider } from "./HostBar";
 import { useFarFeature } from "./FeatureGate";
 import { useAlerts } from "./Alerts";
 import { ConfirmPanel } from "./ConfirmPanel";
 import { ReviewModal } from "./ReviewModal";
 import { openGroups, Reviews } from "../lib/reviews";
+import { mustChoose, useDbPair } from "../lib/dbPair";
+import { openMemories, useMemories } from "../lib/memories";
+import { byHost, useRestored } from "../lib/restored";
 import { askingChats, inboxCounts, inboxLabel, todo, type KindCounts } from "../lib/inbox";
 import { closeConfirmations, Confirmations, countOpen, useConfirmPanel } from "../lib/confirmations";
 import { Icon, type IconName } from "./Icon";
@@ -440,11 +444,14 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
   const cfOpen = useConfirmPanel().open;
   const rv = useMerged<CommentReviewView>("/api/reviews", { ...POLL, keep: true });
   const reviews = useMemo(() => ({ list: rv.data, reload: rv.reload }), [rv.data, rv.reload]);
+  const restored = useRestored().data;
+  const memories = useMemories().data;
+  const chooseDb = mustChoose(useDbPair().data);
   const alerts = useAlerts(false);
   const chats = useJoined<ChatList>("/api/chats?status=all", joinChats, { ...POLL, keep: true }).data;
   const inbox = useMemo(
-    () => inboxCounts({ approvals: pending, reviews: openGroups(rv.data).length, confirms: countOpen(cf.data), asking: askingChats(chats?.chats ?? []).length }, alerts.items),
-    [pending, alerts.items, rv.data, cf.data, chats],
+    () => inboxCounts({ approvals: pending, reviews: openGroups(rv.data).length, restored: byHost(restored).length, memories: openMemories(memories), databases: chooseDb ? 1 : 0, confirms: countOpen(cf.data), asking: askingChats(chats?.chats ?? []).length }, alerts.items),
+    [pending, alerts.items, rv.data, restored, memories, chooseDb, cf.data, chats],
   );
   // 蓋滿畫面時：換頁就關閉 (同一段對話只收起右分割的不算：打開側欄時會收起它)
   const at = chatId === null ? href(route) : chatId;
@@ -490,6 +497,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
           </span>
         )}
         <span className="hdr-sp" />
+        <HostStatus narrow={narrow} />
         {counts && <States counts={counts} narrow={narrow} />}
         <InboxLink counts={inbox} link={inboxLink(route, narrow)} on={current === "approvals" || sideApprovals} />
         <span className="hdr-vsep" aria-hidden="true" />
@@ -502,7 +510,6 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
       </header>
       <Offline />
       <StaleBar />
-      <HostsDown route={route} />
       <div className={["wrap", folded ? "col" : "", narrow ? "drawer" : "", drawer ? "open" : "", cfOpen ? (cover ? "cf-over" : "cf-on") : ""].filter(Boolean).join(" ")}>
         <nav id="nav" className="nav" aria-label="主要" hidden={narrow && !drawer} inert={cover && !narrow && cfOpen}>
           {NAV.filter(({ page: p }) => shownOn(p) !== undefined).map(link)}
@@ -511,8 +518,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
         {!narrow && !folded && <Splitter store={navWidth} name="--nav-w" grow={1} room={navRoom} label="導覽的寬度" controls="nav" className="nav-sep" />}
         {narrow && drawer && <button type="button" className="nav-back" aria-label="關閉導覽" tabIndex={-1} onClick={() => setDrawer(false)} />}
         <main id="main" className="main" tabIndex={-1} inert={cover && cfOpen} aria-label={pageName || "主要內容"}>
-          <HostBar route={route} />
-          {children}
+          <PickRouteProvider value={route}>{children}</PickRouteProvider>
         </main>
         {cfOpen && !cover && <Splitter store={confirmWidth} name="--cf-w" grow={-1} room={confirmRoom} label="追認的寬度" className="cf-sep" />}
         {cfOpen && <ConfirmPanel current={chatId} cover={cover} />}

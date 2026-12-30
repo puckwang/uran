@@ -26,11 +26,11 @@ describe("對話中提到的 Thread", () => {
     expect(splitMentions(text, m).map((p) => (typeof p === "string" ? p : p.text)).join("")).toBe(text);
   });
 
-  it("其他主機的 Thread：開在那一台，只有 id 前面的主機相符才算", () => {
+  it("其他主機的 Thread：開在那一台，id 前面可以寫主機", () => {
     const far = [{ id: CSV, title: "在報表頁加上匯出 CSV", host: "vm" }];
     const at = `#/chats/${MAIN}?side=vm/${CSV}`;
     const x = mentionsOf(far, MAIN, MAIN);
-    expect(hits(`看 vm/${CSV} 與 ${CSV}，不是 lab/${CSV}、a/vm/${CSV}`, x)).toEqual([[`vm/${CSV}`, at], [CSV, at]]);
+    expect(hits(`看 vm:${CSV}、vm/${CSV} 與 id:${CSV}，不是 lab/${CSV}、a/vm/${CSV}`, x)).toEqual([[`vm:${CSV}`, at], [`vm/${CSV}`, at], [CSV, at]]);
     expect(hits(CSV, mentionsOf(far, null, MAIN))).toEqual([[CSV, `#/h/vm/chats/${CSV}`]]);
   });
 

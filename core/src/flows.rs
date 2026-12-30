@@ -949,7 +949,10 @@ impl Store {
     pub fn flow_runs_going(&self) -> Result<Vec<i64>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id FROM flow_runs WHERE status IN ('running', 'waiting') ORDER BY id")
+            .prepare(
+                "SELECT id FROM flow_runs WHERE status IN ('running', 'waiting')
+                   AND id NOT IN (SELECT ref FROM restored WHERE kind = 'flow') ORDER BY id",
+            )
             .map_err(|e| self.db(e))?;
         let rows = stmt.query_map([], |r| r.get(0)).map_err(|e| self.db(e))?;
         rows.collect::<rusqlite::Result<_>>().map_err(|e| self.db(e))
@@ -1332,7 +1335,7 @@ pub mod tests {
         assert_eq!(r.status(), Status::Failed);
 
         // 還沒送出的其他主機步驟：那台回報的編號不會停到這台的對話
-        let d = def(1, vec![node("a", &["vm/x"], &[], None, false)], &[("a", "end", None)]);
+        let d = def(1, vec![node("a", &["vm:x"], &[], None, false)], &[("a", "end", None)]);
         let mut r = Run::new(d, 0);
         begin(&mut r, (0, 0), "local-chat");
         let halt = r.stop().unwrap();

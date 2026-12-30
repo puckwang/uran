@@ -1,17 +1,18 @@
-// hash 路由：#/lobby[/archived][?side=<對話 id> (右分割的過程)]、#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system[?view=map]、#/usage、#/flows[/<id>|/new|/run-<id>]、#/agents[/<名稱>[?section=<區塊>|/remote/<遠端對話 id>]]、#/chats (全部對話)[/<對話 id>[?side=<Thread id>|approvals (右分割)]|/new[?agent=<名稱>]]、#/tasks[?id=<id> (右側面板)&status=&q=]、#/schedules、#/approvals、#/environments[/<名稱>[?section=<區塊>]|/_new]、
-// #/approvals[?status=&kind=&agent=&q=]、#/gitlab[?kind=&state=&project=&q=&item=&tab=]、#/audit/<分頁>[?q=關鍵字]、#/settings/<分頁> (預設 general)、#/settings/claude/<memory|settings|statusline> (整頁編輯)
+// hash 路由：#/lobby[/archived][?side=<對話 id> (右分割的過程)]、#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system[?view=map]、#/usage[?range=&agent=&model=&q=]、#/flows[/<id>|/new|/run-<id>][?status=]、#/agents[/<名稱>[?section=<區塊>|/remote/<遠端對話 id>]]、#/chats (全部對話)[?agent=&q=][/<對話 id>[?side=<Thread id>|approvals (右分割)]|/new[?agent=<名稱>]]、#/tasks[?id=<id> (右側面板)&status=&agent=&q=]、#/schedules、#/approvals、#/environments[/<名稱>[?section=<區塊>]|/_new]、
+// #/approvals[?status=&show=&kind=&agent=&by=&q=]、#/gitlab[?kind=&state=&project=&q=&item=&tab=]、#/audit/<分頁>[?q=關鍵字&all=1&<這個分頁的篩選>]、#/settings/<分頁> (預設 general)、#/settings/claude/<memory|settings|statusline> (整頁編輯)
 //
 // 加入的主機 (docs/hosts.md)：#/h/<主機>/<上面的路徑>。合在一起顯示的清單 (總覽、全部對話、任務、核准) 沒有主機
 
 import { useEffect, useState } from "react";
-import type { ClaudeUserFile } from "../api/types";
+import type { ClaudeUserFile, HostCategory, HostOrigin, RecordOutcome } from "../api/types";
 import { CHAT_ID_RE } from "./chat";
 import { HERE_REF, HOST_RE } from "./hostScope";
+import type { LogLevel } from "./dashboard";
 import { DEFAULT_SHOW, parseShow } from "./inbox";
 import { holdLeave, takeDiscarded } from "./unsaved";
 import { gitlabQuery, gitlabSearch, type GitLabQuery } from "./gitlab";
 
-export type SettingsSection = "general" | "features" | "modes" | "queue" | "agent" | "gitlab" | "gitlab-mr" | "gitlab-push" | "github" | "permissions" | "rules" | "db" | "webui" | "network" | "packages" | "registries" | "secrets" | "claude" | "mirror" | "version";
+export type SettingsSection = "general" | "features" | "modes" | "queue" | "agent" | "gitlab" | "gitlab-mr" | "gitlab-push" | "github" | "permissions" | "rules" | "db" | "webui" | "hosts" | "network" | "packages" | "registries" | "secrets" | "claude" | "mirror" | "version";
 
 export type AuditTab = "summary" | "host" | "tasks" | "tools" | "rejected" | "hosts" | "packages" | "runs" | "daemon";
 
@@ -37,10 +38,10 @@ type RouteBase =
   | { page: "overview"; task?: number | null }
   /** map：以拓樸圖顯示 (`?view=map`) */
   | { page: "system"; map?: boolean }
-  /** 用量分析 (#/usage) */
-  | { page: "usage" }
-  /** 流程 (#/flows[/<id>|/new|/run-<執行 id>])：open 為 null 時只有清單 */
-  | { page: "flows"; open: FlowOpen | null }
+  /** 用量分析 (#/usage)；filter：篩選 (`?range=&agent=&model=&q=`，省略為預設) */
+  | { page: "usage"; filter?: UsageQuery }
+  /** 流程 (#/flows[/<id>|/new|/run-<執行 id>])：open 為 null 時只有清單；status：只列這個狀態的執行 */
+  | { page: "flows"; open: FlowOpen | null; status?: FlowStatus }
   /** 對話大廳 (#/lobby[/archived])；side：右分割看哪段對話的過程 */
   | { page: "lobby"; closed?: boolean; side?: string | null }
   /** 排程 (#/schedules) */
@@ -50,19 +51,20 @@ type RouteBase =
   | { page: "agent"; name: string; section?: AgentSection }
   /** 一段遠端控制的對話，唯讀 (#/agents/<名稱>/remote/<對話 id>) */
   | { page: "remoteChat"; name: string; id: string }
-  /** id：開啟的對話 (小寫的 UUID)；null：全部對話；side：右分割開啟的 Thread (`?side=<id>`) 或核准 ([`SIDE_APPROVALS`]) */
-  | { page: "chats"; id: string | null; side?: string | null }
+  /** id：開啟的對話 (小寫的 UUID)；null：全部對話；side：右分割開啟的 Thread (`?side=<id>`) 或核准 ([`SIDE_APPROVALS`])；filter：全部對話的篩選 (`?agent=&q=`) */
+  | { page: "chats"; id: string | null; side?: string | null; filter?: ChatsQuery }
   /** 新對話的畫面 (輸入第一句)；agent：預先選的 Agent */
   | { page: "newChat"; agent: string | null }
-  /** id：右側面板顯示的任務；filter：篩選 (`?status=&q=`，省略為預設) */
+  /** id：右側面板顯示的任務；filter：篩選 (`?status=&agent=&q=`，省略為預設) */
   | { page: "tasks"; id: number | null; filter?: TaskQuery }
-  /** filter：篩選 (`?status=&kind=&agent=&q=`，省略的為預設) */
+  /** filter：篩選 (`?status=&kind=&agent=&by=&q=`，省略的為預設) */
   | { page: "approvals"; filter?: ApprovalQuery }
   | { page: "environments" }
   /** name 為 null：新增 */
   /** section：左側選單的區塊 (省略為網域) */
   | { page: "environment"; name: string | null; section?: EnvSection }
-  | { page: "audit"; tab: AuditTab; q: string }
+  /** q：關鍵字；all：帶著關鍵字也看全部主機 (在頁面上輸入的)，沒有時只看連過來的那一台；filter：其他篩選 (省略的為預設) */
+  | { page: "audit"; tab: AuditTab; q: string; all?: true; filter?: AuditFilter }
   | { page: "settings"; section: SettingsSection }
   /** 設定 → Claude 的 CLAUDE.md 或 settings.json (整頁編輯) */
   | { page: "claudeFile"; file: ClaudeFile }
@@ -91,45 +93,64 @@ export interface ApprovalQuery {
   kind: string;
   /** Agent (空字串為全部) */
   agent: string;
+  /** 由誰決定的 (空字串為全部)：你、權限模式、主對話；只用在已處理 */
+  by: "" | Decider;
   q: string;
 }
-export const APPROVAL_QUERY: ApprovalQuery = { status: "pending", show: DEFAULT_SHOW, kind: "", agent: "", q: "" };
+export const DECIDERS = ["user", "auto", "agent"] as const;
+export type Decider = (typeof DECIDERS)[number];
+export const APPROVAL_QUERY: ApprovalQuery = { status: "pending", show: DEFAULT_SHOW, kind: "", agent: "", by: "", q: "" };
 /** 動作名稱：可見的 ASCII 與空白 (core 的固定名稱，例如 `push ci`) */
 const KIND_RE = /^[\x20-\x7e]{1,64}$/;
 
-/** `?status=&show=&kind=&agent=&q=`：只認這五個鍵、各一次；任何一個不合格就整個忽略 (用預設值) */
-export function approvalQuery(search: string): ApprovalQuery {
-  const out = { ...APPROVAL_QUERY };
+/** 網址的 `?a=&b=`：只認 `checks` 列的鍵、各一次、不收空值；任何一個不合格就整個忽略 (null) */
+function strictQuery(search: string, checks: Readonly<Record<string, (v: string, raw: string) => boolean>>): Map<string, string> | null {
+  const out = new Map<string, string>();
   if (search === "") return out;
-  const seen = new Set<string>();
   for (const part of search.split("&")) {
-    const m = /^(status|show|kind|agent|q)=([^&=]*)$/.exec(part);
-    if (!m || seen.has(m[1]!)) return { ...APPROVAL_QUERY };
-    seen.add(m[1]!);
-    let v: string;
+    const m = /^([a-z]+)=([^&=]+)$/.exec(part);
+    if (!m || out.has(m[1]!) || !Object.hasOwn(checks, m[1]!)) return null;
     try {
-      v = decodeURIComponent(m[2]!);
+      const v = decodeURIComponent(m[2]!);
+      if (!checks[m[1]!]!(v, m[2]!)) return null;
+      out.set(m[1]!, v);
     } catch {
-      return { ...APPROVAL_QUERY };
+      return null;
     }
-    const ok =
-      m[1] === "status" ? v === "pending" || v === "done" : m[1] === "show" ? v === "all" || (v !== "" && parseShow(v) === v) : m[1] === "kind" ? KIND_RE.test(v) : m[1] === "agent" ? NAME_RE.test(v) : v !== "" && Array.from(v).length <= MAX_Q;
-    if (!ok) return { ...APPROVAL_QUERY };
-    (out as Record<string, string>)[m[1]!] = m[1] === "show" && v === "all" ? "" : v;
   }
   return out;
 }
 
-function approvalSearch(f: ApprovalQuery | undefined): string {
-  if (!f) return "";
-  const parts: string[] = [];
-  if (f.status !== "pending") parts.push(`status=${f.status}`);
-  if (f.show !== DEFAULT_SHOW) parts.push(`show=${f.show === "" ? "all" : encodeURIComponent(f.show)}`);
-  if (f.kind !== "") parts.push(`kind=${encodeURIComponent(f.kind)}`);
-  if (f.agent !== "") parts.push(`agent=${encodeURIComponent(f.agent)}`);
-  if (f.q !== "") parts.push(`q=${encodeURIComponent(f.q)}`);
+/** 與預設不同的篩選 → `?a=&b=` */
+function toSearch(pairs: readonly (readonly [string, string | number | undefined, (string | number)?])[]): string {
+  const parts = pairs.flatMap(([k, v, none = ""]) => (v === undefined || v === none ? [] : [`${k}=${encodeURIComponent(v)}`]));
   return parts.length === 0 ? "" : `?${parts.join("&")}`;
 }
+
+const oneOf =
+  (list: readonly string[]) =>
+  (v: string): boolean =>
+    list.includes(v);
+const isText = (v: string): boolean => Array.from(v).length <= MAX_Q;
+const isName = (v: string): boolean => NAME_RE.test(v);
+
+/** `?status=&show=&kind=&agent=&by=&q=`；任何一個不合格就整個忽略 (用預設值) */
+export function approvalQuery(search: string): ApprovalQuery {
+  const got = strictQuery(search, {
+    status: oneOf(["pending", "done"]),
+    show: (v) => v === "all" || parseShow(v) === v,
+    kind: (v) => KIND_RE.test(v),
+    agent: isName,
+    by: oneOf(DECIDERS),
+    q: isText,
+  });
+  if (got === null || (got.has("by") && got.get("status") !== "done")) return { ...APPROVAL_QUERY };
+  if (got.get("show") === "all") got.set("show", "");
+  return { ...APPROVAL_QUERY, ...Object.fromEntries(got) };
+}
+
+const approvalSearch = (f: ApprovalQuery = APPROVAL_QUERY): string =>
+  toSearch([["status", f.status, "pending"], ["show", f.show === "" ? "all" : f.show, DEFAULT_SHOW], ["kind", f.kind], ["agent", f.agent], ["by", f.by], ["q", f.q]]);
 
 /** 任務頁的篩選 (寫進網址，重新整理或分享連結後還在) */
 export const TASK_SCOPES = ["open", "human", "running", "failed", "all"] as const;
@@ -138,46 +159,98 @@ export type TaskScope = (typeof TASK_SCOPES)[number];
 export interface TaskQuery {
   /** open：未結束；human：要你處理 (提問、需要人接手)；running：處理中；failed：失敗 */
   status: TaskScope;
+  /** 執行它的 Agent，或排隊中指定給它的 (空字串為全部) */
+  agent: string;
   q: string;
 }
-export const TASK_QUERY: TaskQuery = { status: "open", q: "" };
+export const TASK_QUERY: TaskQuery = { status: "open", agent: "", q: "" };
 
 /**
- * 任務頁的 `?id=&status=&q=`：只認這三個鍵、各一次；任何一個不合格就整個忽略 (清單、預設的篩選)。
+ * 任務頁的 `?id=&status=&agent=&q=`；任何一個不合格就整個忽略 (清單、預設的篩選)。
  * filter 每次都是新的物件 (沒有 status、q 時也是：預設的篩選)：頁面以物件是否換了判斷網址是否換了
  */
 export function taskQuery(search: string): { id: number | null; filter: TaskQuery } {
-  const none = () => ({ id: null, filter: { ...TASK_QUERY } });
-  if (search === "") return none();
-  const seen = new Map<string, string>();
-  for (const part of search.split("&")) {
-    const m = /^(id|status|q)=([^&=]*)$/.exec(part);
-    if (!m || seen.has(m[1]!)) return none();
-    let v: string;
-    try {
-      v = decodeURIComponent(m[2]!);
-    } catch {
-      return none();
-    }
-    const ok = m[1] === "id" ? ID_RE.test(m[2]!) : m[1] === "status" ? TASK_SCOPES.some((s) => s === v) : v !== "" && Array.from(v).length <= MAX_Q;
-    if (!ok) return none();
-    seen.set(m[1]!, v);
-  }
-  const id = seen.has("id") ? Number(seen.get("id")) : null;
-  return { id, filter: { status: TASK_SCOPES.find((s) => s === seen.get("status")) ?? "open", q: seen.get("q") ?? "" } };
+  const got = strictQuery(search, { id: (_, raw) => ID_RE.test(raw), status: oneOf(TASK_SCOPES), agent: isName, q: isText });
+  if (got === null) return { id: null, filter: { ...TASK_QUERY } };
+  const id = got.has("id") ? Number(got.get("id")) : null;
+  got.delete("id");
+  return { id, filter: { ...TASK_QUERY, ...Object.fromEntries(got) } };
 }
 
-function taskSearch(id: number | null, f: TaskQuery | undefined): string {
-  const parts: string[] = [];
-  if (id !== null) parts.push(`id=${id}`);
-  if (f && f.status !== "open") parts.push(`status=${f.status}`);
-  if (f && f.q.trim() !== "") parts.push(`q=${encodeURIComponent(f.q)}`);
-  return parts.length === 0 ? "" : `?${parts.join("&")}`;
+const taskSearch = (id: number | null, f: TaskQuery = TASK_QUERY): string => toSearch([["id", id ?? ""], ["status", f.status, "open"], ["agent", f.agent], ["q", f.q.trim() === "" ? "" : f.q]]);
+
+/** 用量分析的篩選 */
+export const USAGE_RANGES = ["1h", "5h", "24h", "7d", "30d"] as const;
+export type UsageRange = (typeof USAGE_RANGES)[number];
+export interface UsageQuery {
+  range: UsageRange;
+  agent: string;
+  model: string;
+  q: string;
+}
+export const USAGE_QUERY: UsageQuery = { range: "5h", agent: "", model: "", q: "" };
+
+/** 全部對話的篩選 */
+export interface ChatsQuery {
+  agent: string;
+  q: string;
+}
+export const CHATS_QUERY: ChatsQuery = { agent: "", q: "" };
+
+/** 流程執行的狀態 (core 的代碼；文字見 lib/flows 的 runState) */
+export const FLOW_STATUSES = ["running", "waiting", "limit", "failed", "stuck", "done", "stopped"] as const;
+export type FlowStatus = (typeof FLOW_STATUSES)[number];
+
+/** 稽核各分頁的篩選；省略的為那個分頁的預設 */
+export interface AuditFilter {
+  days?: number;
+  agent?: string;
+  outcome?: RecordOutcome;
+  category?: HostCategory;
+  origin?: HostOrigin;
+  event?: string;
+  level?: LogLevel;
+}
+export const AUDIT_DAYS = [1, 7, 30, 90] as const;
+/** 有失敗、封鎖或拒絕的紀錄 (與伺服器相同；其他種類不能用) */
+export const RECORD_OUTCOMES: Readonly<Partial<Record<AuditTab, readonly RecordOutcome[]>>> = { tools: ["failed"], hosts: ["blocked"], packages: ["denied", "failed"] };
+const AUDIT_KEYS: Readonly<Record<AuditTab, readonly (keyof AuditFilter | "q")[]>> = {
+  summary: ["days"],
+  host: ["q", "days", "category", "origin", "event"],
+  tasks: ["q", "days"],
+  tools: ["q", "days", "agent", "outcome"],
+  rejected: ["q", "days", "agent"],
+  hosts: ["q", "days", "outcome"],
+  packages: ["q", "days", "outcome"],
+  runs: ["q", "level"],
+  daemon: ["q", "level"],
+};
+
+/** 稽核的 `?q=&all=1&…`：只認這個分頁有的篩選；任何一個不合格就整個忽略 */
+function auditQuery(tab: AuditTab, search: string): Pick<Extract<Route, { page: "audit" }>, "q" | "all" | "filter"> {
+  const checks: Record<keyof AuditFilter | "q", (v: string) => boolean> = {
+    q: isText,
+    days: oneOf(AUDIT_DAYS.map(String)),
+    agent: isName,
+    outcome: oneOf(RECORD_OUTCOMES[tab] ?? []),
+    category: oneOf(["changes", "logins", "views", "gitlab", "all"] satisfies HostCategory[]),
+    origin: oneOf(["cli", "web", "daemon"] satisfies HostOrigin[]),
+    event: (v) => /^[a-z_]{1,64}$/.test(v),
+    level: oneOf(["error", "warn", "info"] satisfies LogLevel[]),
+  };
+  const got = strictQuery(search, { ...Object.fromEntries(AUDIT_KEYS[tab].map((k) => [k, checks[k]])), ...(mergedAudit(tab) ? { all: (v: string) => v === "1" } : {}) });
+  if (got === null || (got.has("all") && !got.has("q"))) return { q: "" };
+  const q = got.get("q") ?? "";
+  const all = got.delete("all");
+  const days = got.get("days");
+  got.delete("q");
+  const filter = { ...Object.fromEntries(got), ...(days === undefined ? {} : { days: Number(days) }) } as AuditFilter;
+  return { q, ...(all ? { all: true as const } : {}), ...(Object.keys(filter).length > 0 ? { filter } : {}) };
 }
 
 export type Page = Route["page"];
 
-export const SECTIONS: readonly SettingsSection[] = ["general", "features", "modes", "queue", "agent", "gitlab", "gitlab-mr", "gitlab-push", "github", "permissions", "rules", "db", "webui", "network", "packages", "registries", "secrets", "claude", "mirror", "version"];
+export const SECTIONS: readonly SettingsSection[] = ["general", "features", "modes", "queue", "agent", "gitlab", "gitlab-mr", "gitlab-push", "github", "permissions", "rules", "db", "webui", "hosts", "network", "packages", "registries", "secrets", "claude", "mirror", "version"];
 export const AUDIT_TABS: readonly AuditTab[] = ["summary", "host", "tasks", "tools", "rejected", "hosts", "packages", "runs", "daemon"];
 /** 帶入的關鍵字上限 (與稽核查詢相同) */
 const MAX_Q = 100;
@@ -189,24 +262,13 @@ const NEW_CHAT = "new";
 /** 任務 id：正整數 (不收前導 0) */
 const ID_RE = /^[1-9][0-9]{0,9}$/;
 
-/** `?q=` 的值：只認 `q` 一個參數；解碼失敗、過長時忽略 */
-function auditQuery(search: string): string {
-  if (search === "") return "";
-  const m = /^q=([^&=]*)$/.exec(search);
-  if (!m) return "";
-  try {
-    const q = decodeURIComponent(m[1]!);
-    return Array.from(q).length <= MAX_Q ? q : "";
-  } catch {
-    return "";
-  }
-}
-
 /** 各台合在一起的頁；開著的任務可以在任何一台 */
 export const mergedPage = (r: Route): boolean => r.page === "overview" || r.page === "tasks" || isMerged(r);
-/** 各台合在一起的清單：網址不屬於哪一台 */
+/** 稽核可以看全部主機的分頁：log 一次看一台 */
+export const mergedAudit = (tab: AuditTab): boolean => tab !== "runs" && tab !== "daemon";
+/** 各台合在一起的清單：網址不屬於哪一台。稽核帶著關鍵字而沒有 `all` 時是由某一台的項目連過來的，只看那一台 */
 const isMerged = (r: Route): boolean =>
-  r.page === "approvals" || (r.page === "overview" && (r.task ?? null) === null) || ((r.page === "chats" || r.page === "tasks") && r.id === null);
+  r.page === "approvals" || r.page === "system" || r.page === "usage" || r.page === "schedules" || (r.page === "audit" && mergedAudit(r.tab) && (r.q === "" || r.all === true)) || (r.page === "overview" && (r.task ?? null) === null) || ((r.page === "chats" || r.page === "tasks") && r.id === null);
 
 /** 不認得的路徑一律回到總覽 */
 export function parseRoute(hash: string): Route {
@@ -237,7 +299,7 @@ function parseLocal(hash: string): RouteBase {
     const agent = /^agent=([^&=]*)$/.exec(search)?.[1] ?? "";
     return NAME_RE.test(agent) ? { page: "newChat", agent } : { page: "overview" };
   }
-  if (search !== "" && page !== "audit" && page !== "tasks" && page !== "approvals" && page !== "board" && page !== "gitlab" && page !== "chats" && page !== "agents" && page !== "environments" && page !== "system" && page !== "lobby" && page !== "") return { page: "overview" };
+  if (search !== "" && page !== "audit" && page !== "tasks" && page !== "approvals" && page !== "board" && page !== "gitlab" && page !== "chats" && page !== "agents" && page !== "environments" && page !== "system" && page !== "usage" && page !== "flows" && page !== "lobby" && page !== "") return { page: "overview" };
   switch (page) {
     // 總覽 (看板已併入；舊的 #/board 也接受)：格式不對時只開總覽
     case "":
@@ -249,21 +311,27 @@ function parseLocal(hash: string): RouteBase {
     case "system":
       if (sub !== "") return { page: "overview" };
       return search === "view=map" ? { page, map: true } : { page };
-    case "usage":
+    case "usage": {
+      if (sub !== "") return { page: "overview" };
+      const got = strictQuery(search, { range: oneOf(USAGE_RANGES), agent: isName, model: isText, q: isText });
+      return got === null || got.size === 0 ? { page } : { page, filter: { ...USAGE_QUERY, ...Object.fromEntries(got) } };
+    }
     case "schedules":
       return sub === "" ? { page } : { page: "overview" };
     case "lobby": {
       if (sub !== "" && sub !== "archived") return { page: "overview" };
       const route: Route = sub === "" ? { page } : { page, closed: true };
       const side = /^side=([^&=]*)$/.exec(search)?.[1] ?? "";
-      return CHAT_ID_RE.test(side) ? { ...route, side } : route;
+      return sideAt(side) === null ? route : { ...route, side };
     }
     case "flows": {
-      if (sub === "") return { page, open: null };
-      if (sub === "new") return { page, open: { kind: "new" } };
+      const status = strictQuery(search, { status: oneOf(FLOW_STATUSES) })?.get("status") as FlowStatus | undefined;
+      const only = status === undefined ? {} : { status };
+      if (sub === "") return { page, open: null, ...only };
+      if (sub === "new") return { page, open: { kind: "new" }, ...only };
       const m = /^(run-)?(.+)$/.exec(sub);
       if (!m || !ID_RE.test(m[2]!)) return { page: "overview" };
-      return { page, open: { kind: m[1] ? "run" : "flow", id: Number(m[2]) } };
+      return { page, open: { kind: m[1] ? "run" : "flow", id: Number(m[2]) }, ...only };
     }
     // 舊的 Auto 頁 (已移除)：任務頁
     case "auto":
@@ -284,7 +352,10 @@ function parseLocal(hash: string): RouteBase {
       return section ? { page: "agent", name: sub, section } : { page: "overview" };
     }
     case "chats": {
-      if (sub === "") return search === "" ? { page, id: null } : { page: "overview" };
+      if (sub === "") {
+        const got = strictQuery(search, { agent: isName, q: isText });
+        return got === null || got.size === 0 ? { page, id: null } : { page, id: null, filter: { ...CHATS_QUERY, ...Object.fromEntries(got) } };
+      }
       if (!CHAT_ID_RE.test(sub)) return { page: "overview" };
       if (search === "") return { page, id: sub };
       // 右分割的 Thread：只認 [`sideAt`] 的格式，與開啟的對話相同時不開；`side=approvals` 為核准
@@ -311,7 +382,7 @@ function parseLocal(hash: string): RouteBase {
     case "audit": {
       // 舊的 Auto log 分頁：任務執行
       const tab = sub === "" ? "summary" : sub === "auto" ? "runs" : AUDIT_TABS.find((t) => t === sub);
-      return tab ? { page: "audit", tab, q: auditQuery(search) } : { page: "overview" };
+      return tab ? { page: "audit", tab, ...auditQuery(tab, search) } : { page: "overview" };
     }
     case "settings": {
       if (sub === "") return { page: "settings", section: "general" };
@@ -343,7 +414,7 @@ function localHref(route: Route): string {
     case "system":
       return route.map ? "#/system?view=map" : "#/system";
     case "audit":
-      return `#/audit/${route.tab}${route.q === "" ? "" : `?q=${encodeURIComponent(route.q)}`}`;
+      return `#/audit/${route.tab}${toSearch([["q", route.q], ["all", route.all && route.q !== "" ? 1 : ""], ...AUDIT_KEYS[route.tab].filter((k) => k !== "q").map((k) => [k, route.filter?.[k]] as const)])}`;
     case "agent":
       return `#/agents/${encodeURIComponent(route.name)}${route.section ? `?section=${route.section}` : ""}`;
     case "remoteChat":
@@ -355,9 +426,13 @@ function localHref(route: Route): string {
     case "lobby":
       return `#/lobby${route.closed ? "/archived" : ""}${route.side ? `?side=${route.side}` : ""}`;
     case "flows":
-      return route.open === null ? "#/flows" : `#/flows/${route.open.kind === "new" ? "new" : route.open.kind === "run" ? `run-${route.open.id}` : route.open.id}`;
+      return `#/flows${route.open === null ? "" : `/${route.open.kind === "new" ? "new" : route.open.kind === "run" ? `run-${route.open.id}` : route.open.id}`}${toSearch([["status", route.status]])}`;
+    case "usage": {
+      const f = route.filter ?? USAGE_QUERY;
+      return `#/usage${toSearch([["range", f.range, USAGE_QUERY.range], ["agent", f.agent], ["model", f.model], ["q", f.q.trim() === "" ? "" : f.q]])}`;
+    }
     case "chats":
-      return route.id === null ? "#/chats" : `#/chats/${route.id}${route.side ? `?side=${route.side}` : ""}`;
+      return route.id === null ? `#/chats${toSearch([["agent", route.filter?.agent], ["q", route.filter?.q.trim() === "" ? "" : route.filter?.q]])}` : `#/chats/${route.id}${route.side ? `?side=${route.side}` : ""}`;
     case "newChat":
       return route.agent === null ? `#/chats/${NEW_CHAT}` : `#/chats/${NEW_CHAT}?agent=${encodeURIComponent(route.agent)}`;
     case "environment":

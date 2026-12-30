@@ -353,6 +353,11 @@ jobs:
           URAN_TEST_CRESSIDA_BIN: ${{ github.workspace }}/moons/cressida/target/debug/cressida
           URAN_TEST_TITANIA_BIN: ${{ github.workspace }}/moons/titania/target/debug/titania
           URAN_TEST_UMBRIEL_BIN: ${{ github.workspace }}/moons/umbriel/target/debug/umbriel
+      # 資料庫的一主一備 (core/tests/db_pair.rs)：runner 內建的 PostgreSQL 與兩個 network namespace，需要 root
+      - run: cargo test --locked --test db_pair
+        working-directory: core
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo env URAN_REQUIRE_PG_TESTS=1 URAN_TEST_UMBRIEL_BIN=${{ github.workspace }}/moons/umbriel/target/debug/umbriel
 
   # core 在 macOS arm64 (與 release.yml 的 build 相同的 runner) 的測試：檔案系統、BSD 工具等 macOS 專有的問題在合併前發現。
   # --no-fail-fast：一次列出所有失敗。macOS runner 常排很久，只在手動勾選 full 或 PR 有 ci:full label 時跑

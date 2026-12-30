@@ -1,7 +1,7 @@
 //! 用量分析頁的 op：`usage.get` (hook 的用量彙總)、`usage.session` (agent 的 session 紀錄，只取 metadata)。
 
 use uran_web_proto::usage::{
-    TokenCounts, TraceCall, TraceResult, TraceTool, TraceView, UsageModel, UsageRange, UsageSession, UsageSessionArgs,
+    TokenCounts, TraceCall, TraceResult, TraceTool, TraceView, UsageArgs, UsageModel, UsageSession, UsageSessionArgs,
     UsageSessionView, UsageSkill, UsageTool, UsageView,
 };
 
@@ -32,13 +32,15 @@ fn counts(t: &Tokens) -> TokenCounts {
     }
 }
 
-pub(super) fn usage_get(store: &Store, mask: &Masker, range: UsageRange) -> OpResult {
-    let (span, bucket) = range.span_ms();
+pub(super) fn usage_get(store: &Store, mask: &Masker, a: &UsageArgs) -> OpResult {
+    let (span, bucket) = a.range.span_ms();
     let now = time::now_ms();
     // 範圍的結尾對齊到下一格，最後一格包含現在
     let end = (now / bucket + 1) * bucket;
     let from = end - span;
-    let st = store.usage_stats(from, span, bucket, None).map_err(internal)?;
+    let agent = Some(a.agent.as_str()).filter(|a| !a.is_empty());
+    let st = store.usage_stats(from, span, bucket, agent).map_err(internal)?;
+    let agents = store.usage_agents(from, span).map_err(internal)?;
     let name = |s: &str| mask.text(s, NAME_CHARS);
     to_value(UsageView {
         from_ms: from.max(0) as u64,
@@ -61,6 +63,7 @@ pub(super) fn usage_get(store: &Store, mask: &Masker, range: UsageRange) -> OpRe
                 tool_failures: s.tool_failures.min(u32::MAX as u64) as u32,
             })
             .collect(),
+        agents: agents.iter().map(|a| name(a)).collect(),
         session_count: st.session_count.min(u32::MAX as usize) as u32,
         models: st
             .models

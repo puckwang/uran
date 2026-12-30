@@ -1,9 +1,9 @@
 // Agent 的指揮 (coordinates，docs/web/threads.md)：選項與確認；core 存檔時再檢查一次
 import type { AgentView } from "../api/types";
-import { hostKey } from "./hostScope";
+import { farName, splitFar } from "./hostScope";
 
-/** 其他主機的 Agent 寫成 `<主機>/<Agent>`；「全部」只包含這台的 */
-export const isFar = (name: string): boolean => name.includes("/");
+/** 其他主機的 Agent 寫成 `<主機>:<Agent>`；「全部」只包含這台的 */
+export const isFar = (name: string): boolean => splitFar(name)[0] !== null;
 
 /** 一個 Agent 最多能指揮幾個 Agent (core 的 `MAX_COORDINATES`) */
 export const MAX_COORDINATES = 16;
@@ -20,7 +20,7 @@ export function coordinateOptions(agents: readonly AgentView[], self: string): s
 
 /** 加入的主機的 Agent (依主機、名稱排序) */
 export function farOptions(hosts: readonly { host: string | null; data: readonly AgentView[] | null }[]): string[] {
-  return hosts.flatMap((h) => (h.host === null ? [] : coordinateOptions(h.data ?? [], "").map((n) => hostKey(h.host, n)))).sort();
+  return hosts.flatMap((h) => (h.host === null ? [] : coordinateOptions(h.data ?? [], "").map((n) => farName(h.host!, n)))).sort();
 }
 
 /** 對象清單 (`coordinates`、`handoff_to`)：這台的全部、勾選的、不行；其他主機的一律逐一勾選 */

@@ -115,8 +115,9 @@ test("待辦的提醒：分到審核、通知；嚴重度、時間與動作，�
   await expect(main.getByRole("region", { name: "通知", exact: true }).locator(".al-list .al-t")).toHaveText([/^2 個環境容器的設定已變更/, /^訂閱配額每週已用 87%/, /^系統套件或 Chromium 已安裝 9 天/]);
   // 嚴重度用 ! 圖示 (紅為嚴重、黃為注意)，有時間的顯示時間
   await expect(main.locator(".sev.bad")).toHaveCount(1);
+  // 假資料是 25 分鐘前：剛過午夜時會多顯示日期
   const first = review.locator(".al-list li").first();
-  await expect(first.locator(".al-time")).toHaveText(/^\d{2}:\d{2}$/);
+  await expect(first.locator(".al-time")).toHaveText(/^(\d{2}\/\d{2} )?\d{2}:\d{2}$/);
   await expect(first.getByRole("button", { name: /^略過/ })).toHaveCount(0);
 });
 
@@ -704,7 +705,7 @@ test("Agent：刪除 (確認說明保留 workspace；有 session、被指定任�
   const mr = page.getByRole("dialog", { name: "由 MR 或 Issue 建立任務" });
   await mr.getByLabel("專案").fill("group/app");
   await mr.getByLabel("MR (iid)").fill("5");
-  await page.getByRole("combobox", { name: "Agent", exact: true }).click();
+  await mr.getByRole("combobox", { name: "Agent", exact: true }).click();
   await page.getByRole("option", { name: "reviewer", exact: true }).click();
   await mr.getByRole("button", { name: "建立任務" }).click();
   await expect(mr).toBeHidden();
@@ -808,11 +809,11 @@ test("稽核：內層選單、摘要、主機的篩選、Tool 的 agent 篩選�
   await page.goto("/#/audit");
   const sub = page.getByRole("navigation", { name: "稽核" });
   await expect(page.locator("main h1")).toHaveText("稽核紀錄");
-  await expect(sub.getByRole("link")).toHaveText(["摘要", "主機", "任務事件", "Tool", "拒絕的操作", "網站", "套件", "任務執行 log", "Daemon log"]);
+  await expect(sub.getByRole("link")).toHaveText(["摘要", "管理操作", "任務事件", "Tool", "拒絕的操作", "網站", "套件", "任務執行 log", "Daemon log"]);
   await expect(page.locator(".au-card").first()).toContainText("412");
   await expect(page.locator("main")).not.toContainText("Prompt");
 
-  await sub.getByRole("link", { name: "主機" }).click();
+  await sub.getByRole("link", { name: "管理操作" }).click();
   const range = page.locator(".foot-range");
   await expect(range).toHaveText("1 - 50 / 250");
   const req = page.waitForRequest((r) => /\/api\/audit\/host\?days=7&q=&category=logins&origin=all&event=&page=1&size=50$/.test(r.url()));

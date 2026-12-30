@@ -21,12 +21,12 @@ use crate::admin::{
 use crate::agents::{
     AgentFile, AgentSave, ByName, ClaudeAdd, ClaudeAddConfirm, ClaudeRemove, ClaudeSet, ComponentVersions,
     DbForwardStart, EnvClaudeEdit, EnvClaudeReview, EnvClaudeSet, EnvComponentsSet, EnvironmentSave, ForwardStart,
-    ForwardStop, HostPort, MarketAdd, MarketName, Name, RemoteChatRead, Rename, TaskAnswer, TaskDispatch, TaskMr,
-    TaskTransfer,
+    ForwardStop, HostPort, MarketAdd, MarketName, Name, RemoteChatRead, Rename, ServerStop, TaskAnswer, TaskDispatch,
+    TaskMr, TaskTransfer,
 };
 use crate::chats::{
     BrowserRead, ChatById, ChatDiff, ChatEvents, ChatFile, ChatFileOpen, ChatFileRead, ChatImageRead, ChatModel,
-    ChatPermit, ChatRename, ChatSend, ChatStart,
+    ChatPermit, ChatRename, ChatSend, ChatStart, ChatUnsend,
 };
 use crate::domain::Ecosystem;
 use crate::settings::{ConfigCancel, ConfigSet, SecretSet};
@@ -219,6 +219,8 @@ pub struct TaskListArgs {
     pub all: bool,
     /// 標題含有的文字：core 去掉前後空白後，不分大小寫比對遮蔽後的標題；空字串為不篩選
     pub q: Query,
+    /// 處理它或指派給它的 Agent；空字串為不篩選
+    pub agent: crate::admin::AgentFilter,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -441,6 +443,9 @@ pub enum Op {
     /// 加入的主機與連線狀態 (`docs/hosts.md`)
     HostsList(Empty),
     HostsPort(HostPort),
+    /// Agent 分享給其他主機的 server (`docs/hosts.md`「連 server」)
+    HostsServers(Empty),
+    HostsServerStop(ServerStop),
     /// 移除這台在跟著的設定之外另外允許的一項 (`docs/hosts.md`「設定跟著」)
     FollowDrop(FollowExtra),
     TasksList(TaskListArgs),
@@ -465,6 +470,8 @@ pub enum Op {
     PackagesPause(PackagesPause),
     PackagesInfo(Package),
     SecretsStatus(Empty),
+    /// 只能在終端機改的設定要顯示的值：主機連線、WebUI 的憑證、資料目錄 ([`AccessView`])
+    AccessGet(Empty),
     /// 版本：uran 與 agent image 內的 Claude Code，agent image 的建置時間
     Version(Empty),
     /// 設定頁：所有鍵的目前值、是否可改、是否有提案 (不含 Secret)
@@ -628,6 +635,7 @@ pub enum Op {
     /// 等配額重置的對話：現在續跑、取消續跑 (`docs/tasks.md`「配額用完後續跑」)
     ChatsResumeNow(ChatById),
     ChatsResumeCancel(ChatById),
+    ChatsUnsend(ChatUnsend),
     ChatsClose(ChatById),
     /// 取消封存
     ChatsReopen(ChatById),
@@ -661,6 +669,12 @@ pub enum Op {
     LobbySend(crate::lobby::LobbySend),
     LobbyAct(crate::lobby::LobbyAct),
     /// 追認 (`docs/web/confirmations.md`)
+    RestoredDecide(crate::backup::RestoredDecide),
+    RestoredList(Empty),
+    MemoriesList(Empty),
+    MemoriesDecide(crate::backup::MemoryDecide),
+    DbPair(Empty),
+    DbPairAct(crate::db::DbAct),
     ConfirmationsList(Empty),
     ConfirmationsAct(crate::confirmations::ConfirmAct),
     ConfirmationsChange(crate::confirmations::ConfirmChange),
@@ -703,6 +717,8 @@ impl Op {
             Op::AgentsList(_) => "agents.list",
             Op::HostsList(_) => "hosts.list",
             Op::HostsPort(_) => "hosts.port",
+            Op::HostsServers(_) => "hosts.servers",
+            Op::HostsServerStop(_) => "hosts.server_stop",
             Op::FollowDrop(_) => "follow.drop",
             Op::TasksList(_) => "tasks.list",
             Op::TasksAdd(_) => "tasks.add",
@@ -723,6 +739,7 @@ impl Op {
             Op::PackagesPause(_) => "packages.pause",
             Op::PackagesInfo(_) => "packages.info",
             Op::SecretsStatus(_) => "secrets.status",
+            Op::AccessGet(_) => "access.get",
             Op::Version(_) => "version",
             Op::ConfigGet(_) => "config.get",
             Op::ConfigSet(_) => "config.set",
@@ -834,6 +851,7 @@ impl Op {
             Op::ChatsStop(_) => "chats.stop",
             Op::ChatsResumeNow(_) => "chats.resume_now",
             Op::ChatsResumeCancel(_) => "chats.resume_cancel",
+            Op::ChatsUnsend(_) => "chats.unsend",
             Op::ChatsClose(_) => "chats.close",
             Op::ChatsReopen(_) => "chats.reopen",
             Op::ChatsRename(_) => "chats.rename",
@@ -859,6 +877,12 @@ impl Op {
             Op::LobbyList(_) => "lobby.list",
             Op::LobbySend(_) => "lobby.send",
             Op::LobbyAct(_) => "lobby.act",
+            Op::RestoredDecide(_) => "restored.decide",
+            Op::RestoredList(_) => "restored.list",
+            Op::MemoriesList(_) => "memories.list",
+            Op::MemoriesDecide(_) => "memories.decide",
+            Op::DbPair(_) => "db.pair",
+            Op::DbPairAct(_) => "db.pair_act",
             Op::ConfirmationsList(_) => "confirmations.list",
             Op::ConfirmationsAct(_) => "confirmations.act",
             Op::ConfirmationsChange(_) => "confirmations.change",
@@ -938,6 +962,7 @@ impl Op {
             | Op::NetworkList(_)
             | Op::PackagesList(_)
             | Op::SecretsStatus(_)
+            | Op::AccessGet(_)
             | Op::Version(_)
             | Op::ConfigGet(_)
             | Op::ConfigCheck(_)
@@ -994,6 +1019,7 @@ impl Op {
             | Op::ChatsStop(_)
             | Op::ChatsResumeNow(_)
             | Op::ChatsResumeCancel(_)
+            | Op::ChatsUnsend(_)
             | Op::ChatsClose(_)
             | Op::ChatsReopen(_)
             | Op::ChatsRename(_)
@@ -1014,7 +1040,9 @@ impl Op {
             | Op::FlowsRemove(_)
             | Op::FlowsStart(_)
             | Op::FlowsAct(_)
+            | Op::RestoredList(_)
             | Op::ConfirmationsList(_)
+            | Op::RestoredDecide(_)
             | Op::ConfirmationsAct(_)
             | Op::ConfirmationsChange(_)
             | Op::ReviewsList(_)
@@ -1103,7 +1131,13 @@ impl Op {
             | Op::UpstreamsRemove(_) => FromHost::Settings,
             // 只列直接加入的，不經過另一台再連到第三台
             Op::HostsList(_)
+            | Op::DbPair(_)
+            | Op::DbPairAct(_)
+            | Op::MemoriesList(_)
+            | Op::MemoriesDecide(_)
             | Op::HostsPort(_)
+            | Op::HostsServers(_)
+            | Op::HostsServerStop(_)
             | Op::LoginFailed(_)
             | Op::CspReport(_)
             | Op::SessionLogin(_)
@@ -1178,6 +1212,7 @@ impl Op {
                 | Op::ForwardDb(_)
                 | Op::ForwardStop(_)
                 | Op::HostsPort(_)
+                | Op::HostsServerStop(_)
                 | Op::FollowDrop(_)
                 | Op::LearnStart(_)
                 | Op::LearnStop(_)
@@ -1193,6 +1228,7 @@ impl Op {
                 | Op::ChatsFileOpen(_)
                 | Op::ChatsResumeNow(_)
                 | Op::ChatsResumeCancel(_)
+                | Op::ChatsUnsend(_)
                 | Op::ChatsClose(_)
                 | Op::ChatsReopen(_)
                 | Op::ChatsRename(_)
@@ -1222,6 +1258,9 @@ impl Op {
                 | Op::EnvSecretFilesPause(_)
                 | Op::McpAdd(_)
                 | Op::McpRemove(_)
+                | Op::RestoredDecide(_)
+                | Op::MemoriesDecide(_)
+                | Op::DbPairAct(_)
                 | Op::ConfirmationsAct(_)
                 | Op::ConfirmationsChange(_)
                 | Op::ReviewsDecide(_)
@@ -1289,8 +1328,10 @@ impl Op {
             | Op::NetworkList(a)
             | Op::PackagesList(a)
             | Op::SecretsStatus(a)
+            | Op::AccessGet(a)
             | Op::Version(a)
             | Op::HostsList(a)
+            | Op::HostsServers(a)
             | Op::ConfigGet(a)
             | Op::SystemStats(a)
             | Op::SystemRestartStatus(a)
@@ -1312,6 +1353,9 @@ impl Op {
             | Op::PermissionsList(a)
             | Op::SchedulesList(a)
             | Op::FlowsList(a)
+            | Op::RestoredList(a)
+            | Op::MemoriesList(a)
+            | Op::DbPair(a)
             | Op::ConfirmationsList(a)
             | Op::ReviewsList(a)
             | Op::MigrationsList(a) => serde_json::to_value(a),
@@ -1368,6 +1412,8 @@ impl Op {
             Op::ForwardDb(a) => serde_json::to_value(a),
             Op::ForwardStop(a) => serde_json::to_value(a),
             Op::HostsPort(a) => serde_json::to_value(a),
+            Op::HostsServerStop(a) => serde_json::to_value(a),
+            Op::ChatsUnsend(a) => serde_json::to_value(a),
             Op::FollowDrop(a) => serde_json::to_value(a),
             Op::AuditSummary(a) => serde_json::to_value(a),
             Op::AuditRecords(a) => serde_json::to_value(a),
@@ -1437,6 +1483,9 @@ impl Op {
             Op::LobbyList(a) => serde_json::to_value(a),
             Op::LobbySend(a) => serde_json::to_value(a),
             Op::LobbyAct(a) => serde_json::to_value(a),
+            Op::RestoredDecide(a) => serde_json::to_value(a),
+            Op::MemoriesDecide(a) => serde_json::to_value(a),
+            Op::DbPairAct(a) => serde_json::to_value(a),
             Op::ConfirmationsAct(a) => serde_json::to_value(a),
             Op::ConfirmationsChange(a) => serde_json::to_value(a),
             Op::ReviewsDecide(a) => serde_json::to_value(a),
@@ -1527,6 +1576,8 @@ impl Request {
         let op = match raw.op {
             "status" => Op::Status(args(raw.args).map_err(|e| (Some(id), e))?),
             "hosts.port" => Op::HostsPort(args(raw.args).map_err(|e| (Some(id), e))?),
+            "hosts.servers" => Op::HostsServers(args(raw.args).map_err(|e| (Some(id), e))?),
+            "hosts.server_stop" => Op::HostsServerStop(args(raw.args).map_err(|e| (Some(id), e))?),
             "follow.drop" => Op::FollowDrop(args(raw.args).map_err(|e| (Some(id), e))?),
             "hosts.list" => Op::HostsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.list" => Op::AgentsList(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1549,6 +1600,7 @@ impl Request {
             "packages.remove" => Op::PackagesRemove(args(raw.args).map_err(|e| (Some(id), e))?),
             "packages.pause" => Op::PackagesPause(args(raw.args).map_err(|e| (Some(id), e))?),
             "secrets.status" => Op::SecretsStatus(args(raw.args).map_err(|e| (Some(id), e))?),
+            "access.get" => Op::AccessGet(args(raw.args).map_err(|e| (Some(id), e))?),
             "version" => Op::Version(args(raw.args).map_err(|e| (Some(id), e))?),
             "config.get" => Op::ConfigGet(args(raw.args).map_err(|e| (Some(id), e))?),
             "config.set" => Op::ConfigSet(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1660,6 +1712,7 @@ impl Request {
             "chats.stop" => Op::ChatsStop(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.resume_now" => Op::ChatsResumeNow(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.resume_cancel" => Op::ChatsResumeCancel(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.unsend" => Op::ChatsUnsend(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.close" => Op::ChatsClose(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.reopen" => Op::ChatsReopen(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.rename" => Op::ChatsRename(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1685,6 +1738,12 @@ impl Request {
             "lobby.list" => Op::LobbyList(args(raw.args).map_err(|e| (Some(id), e))?),
             "lobby.send" => Op::LobbySend(args(raw.args).map_err(|e| (Some(id), e))?),
             "lobby.act" => Op::LobbyAct(args(raw.args).map_err(|e| (Some(id), e))?),
+            "restored.decide" => Op::RestoredDecide(args(raw.args).map_err(|e| (Some(id), e))?),
+            "restored.list" => Op::RestoredList(args(raw.args).map_err(|e| (Some(id), e))?),
+            "memories.list" => Op::MemoriesList(args(raw.args).map_err(|e| (Some(id), e))?),
+            "memories.decide" => Op::MemoriesDecide(args(raw.args).map_err(|e| (Some(id), e))?),
+            "db.pair" => Op::DbPair(args(raw.args).map_err(|e| (Some(id), e))?),
+            "db.pair_act" => Op::DbPairAct(args(raw.args).map_err(|e| (Some(id), e))?),
             "confirmations.list" => Op::ConfirmationsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "confirmations.act" => Op::ConfirmationsAct(args(raw.args).map_err(|e| (Some(id), e))?),
             "confirmations.change" => Op::ConfirmationsChange(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1840,6 +1899,42 @@ pub struct HostView {
     /// 它的設定跟著這一台 (那一台以 `uran host allow --follow` 允許；`connected`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow: Option<FollowView>,
+    /// 它的備份存一份到這一台的情況
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<crate::backup::BackupView>,
+    /// `connected`：連上的時間；其他：斷線的時間 (沒有連上過時為開始連線的時間)
+    #[serde(default)]
+    pub since_ms: i64,
+    /// 下次重試的時間；正在連線或已連上時沒有
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_ms: Option<i64>,
+    /// 最近一次來回的時間 (`connected`；每 20 秒量一次)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<u32>,
+    /// 最近確認設定已跟上的時間 (`follow`)，每分鐘最多更新一次
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synced_ms: Option<i64>,
+    /// 等它連上才送出的訊息：Agent 之間的通知與交接
+    #[serde(default)]
+    pub unsent: u32,
+    /// 和這一台同步記憶的情況 (設定跟著這一台的)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<crate::backup::MemorySync>,
+}
+
+/// `hosts.servers`：Agent 分享給其他主機的一個 server
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ServerView {
+    pub id: String,
+    /// 其他主機的為 `<主機>:<Agent>`
+    pub from: String,
+    pub to: String,
+    pub environment: String,
+    pub port: u16,
+    /// 對方的容器內以 `localhost` 的這個 port 連
+    pub local: u16,
+    pub expires_ms: i64,
 }
 
 /// 設定跟著這一台的主機目前的狀況
@@ -2163,6 +2258,46 @@ pub struct SecretView {
     pub updated: Option<String>,
 }
 
+/// 只能在終端機改、又不在 `config.get` 的設定 (`access.get`)：畫面用來顯示值與組出指令。不含私鑰與密碼
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AccessView {
+    /// 資料目錄；預設的 `~/.uran` 為 `None`
+    pub home: Option<String>,
+    /// WebUI 使用自備的憑證 (`uran web cert`)
+    pub web_cert_custom: bool,
+    /// 自備憑證的到期時間；讀不出來時為 `None`
+    pub web_cert_until_ms: Option<i64>,
+    /// 這台連到的主機 (`uran host add`)
+    pub hosts: Vec<AccessHost>,
+    /// 其他電腦可以連進來 (`uran host allow`)
+    pub incoming: bool,
+    /// 連進來而且取了名稱的電腦
+    pub computers: Vec<AccessComputer>,
+    /// 這台的設定跟著哪一把 key (fingerprint)
+    pub follows: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AccessHost {
+    pub name: String,
+    pub destination: String,
+    /// 那台的 host key；讀不出來時為 `None`
+    pub fingerprint: Option<String>,
+    /// 這台連過去用的公鑰，含註解；沒有 key 時為 `None`
+    pub public_key: Option<String>,
+    /// 那台的主對話可以指揮的這台的 Agent；`*` 為全部
+    pub directs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AccessComputer {
+    pub name: String,
+    pub fingerprint: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Created {
@@ -2175,7 +2310,7 @@ mod tests {
 
     #[test]
     fn a_request_can_name_a_host() {
-        let line = r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"q":""},"host":"gpu-1"}"#;
+        let line = r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"q":"","agent":""},"host":"gpu-1"}"#;
         let r = ok(line);
         assert_eq!(r.host.as_ref().map(Name::as_str), Some("gpu-1"));
         assert_eq!(Request::parse(r.to_line().as_bytes()).unwrap(), r);
@@ -2201,6 +2336,9 @@ mod tests {
         let inner = r#"{"id":1,"op":"status","actor":"uran","args":{"host":"gpu"}}"#;
         assert!(Request::parse(inner.as_bytes()).is_err());
         assert_eq!(Op::HostsList(Empty {}).from_host(), FromHost::WebOnly);
+        assert_eq!(Op::HostsServers(Empty {}).from_host(), FromHost::WebOnly);
+        let stop = ServerStop { id: "0".repeat(32) };
+        assert_eq!(Op::HostsServerStop(stop).from_host(), FromHost::WebOnly);
         let port = HostPort {
             host: Name::parse("a").unwrap(),
             port: 3000,
@@ -2256,7 +2394,9 @@ mod tests {
 
     #[test]
     fn task_list_query_is_at_most_100_characters() {
-        let line = |q: &str| format!(r#"{{"id":1,"op":"tasks.list","actor":"uran","args":{{"all":true,"q":"{q}"}}}}"#);
+        let line = |q: &str| {
+            format!(r#"{{"id":1,"op":"tasks.list","actor":"uran","args":{{"all":true,"q":"{q}","agent":""}}}}"#)
+        };
         match Request::parse(line(&"字".repeat(100)).as_bytes()).unwrap().op {
             Op::TasksList(a) => assert_eq!(a.q.as_str().chars().count(), 100),
             other => panic!("{other:?}"),
@@ -2268,8 +2408,8 @@ mod tests {
     fn requests_round_trip() {
         let lines = [
             r#"{"id":1,"op":"status","actor":"uran","args":{}}"#,
-            r#"{"id":2,"op":"tasks.list","actor":"uran","args":{"all":true,"q":""}}"#,
-            r#"{"id":2,"op":"tasks.list","actor":"uran","args":{"all":false,"q":"MR !34"}}"#,
+            r#"{"id":2,"op":"tasks.list","actor":"uran","args":{"all":true,"q":"","agent":""}}"#,
+            r#"{"id":2,"op":"tasks.list","actor":"uran","args":{"all":false,"q":"MR !34","agent":""}}"#,
             r#"{"id":3,"op":"tasks.add","actor":"uran","args":{"title":"修 bug","body":"a\nb"}}"#,
             r#"{"id":4,"op":"tasks.cancel","actor":"uran","args":{"id":12}}"#,
             r#"{"id":4,"op":"tasks.requeue","actor":"uran","args":{"id":12}}"#,
@@ -2320,6 +2460,9 @@ mod tests {
             r#"{"id":31,"op":"flows.act","actor":"uran","args":{"id":1,"do":{"action":"edit","def":{"start":"a","max_runs":3,"nodes":[{"id":"a","name":"x","agents":[],"text":"","outcomes":[],"need":null,"all":false,"fresh":false,"x":0,"y":0}],"edges":[{"from":"a","to":"end","when":"yes"}]},"rev":"0123456789abcdef"}}}"#,
             r#"{"id":29,"op":"chats.resume_now","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef"}}"#,
             r#"{"id":30,"op":"chats.resume_cancel","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef"}}"#,
+            r#"{"id":30,"op":"chats.unsend","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","work":7}}"#,
+            r#"{"id":30,"op":"hosts.servers","actor":"uran","args":{}}"#,
+            r#"{"id":30,"op":"hosts.server_stop","actor":"uran","args":{"id":"0123456789abcdef0123456789abcdef"}}"#,
             r#"{"id":24,"op":"tasks.transfer","actor":"uran","args":{"id":3,"to":"main"}}"#,
             r#"{"id":24,"op":"tasks.answer","actor":"uran","args":{"question_id":3,"text":"use postgres"}}"#,
             r#"{"id":25,"op":"mirrors.list","actor":"uran","args":{}}"#,
@@ -2339,7 +2482,7 @@ mod tests {
             r#"{"id":287,"op":"chats.send","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","files":["01234567-89ab-cdef-0123-456789abcdef"]}}"#,
             r#"{"id":283,"op":"chats.send","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","text":"hi","now":true,"request":"11234567-89ab-cdef-0123-456789abcdef"}}"#,
             r#"{"id":20,"op":"audit.summary","actor":"uran","args":{"days":7}}"#,
-            r#"{"id":21,"op":"audit.records","actor":"uran","args":{"kind":"hosts","days":7,"q":"","agent":"","page":1,"size":20}}"#,
+            r#"{"id":21,"op":"audit.records","actor":"uran","args":{"kind":"hosts","days":7,"q":"","agent":"","outcome":"all","page":1,"size":20}}"#,
             r#"{"id":22,"op":"audit.host","actor":"uran","args":{"days":7,"q":"","category":"main","origin":"all","event":"","page":1,"size":20}}"#,
             r#"{"id":23,"op":"pending.list","actor":"uran","args":{}}"#,
             r#"{"id":24,"op":"logs.get","actor":"uran","args":{"service":"tasks","lines":100}}"#,
@@ -2354,7 +2497,7 @@ mod tests {
             r#"{"id":34,"op":"quota.get","actor":"uran","args":{}}"#,
             r#"{"id":35,"op":"dashboard.get","actor":"uran","args":{"range":"1h"}}"#,
             r#"{"id":36,"op":"dashboard.get","actor":"uran","args":{"range":"7d"}}"#,
-            r#"{"id":36,"op":"usage.get","actor":"uran","args":{"range":"5h"}}"#,
+            r#"{"id":36,"op":"usage.get","actor":"uran","args":{"range":"5h","agent":""}}"#,
             r#"{"id":36,"op":"usage.session","actor":"uran","args":{"agent":"dev","session":"2926dd8c-1234"}}"#,
             r#"{"id":37,"op":"decoy.ack","actor":"uran","args":{"name":"default"}}"#,
             r#"{"id":38,"op":"tasks.drafts","actor":"uran","args":{"id":3}}"#,
@@ -2388,7 +2531,7 @@ mod tests {
             r#"{"id":1,"op":"config.cancel","actor":"uran","args":{"key":"workspace","id":"x"}}"#,
             // 總覽與誘餌檔：範圍只有三種 (大小寫、空白、數字都不收)，名稱照 Agent / Environment 的規則
             r#"{"id":1,"op":"dashboard.get","actor":"uran","args":{"range":"1H"}}"#,
-            r#"{"id":1,"op":"usage.get","actor":"uran","args":{"range":"90d"}}"#,
+            r#"{"id":1,"op":"usage.get","actor":"uran","args":{"range":"90d","agent":""}}"#,
             r#"{"id":1,"op":"usage.get","actor":"uran","args":{}}"#,
             r#"{"id":1,"op":"usage.session","actor":"uran","args":{"agent":"dev","session":"../x"}}"#,
             r#"{"id":1,"op":"usage.session","actor":"uran","args":{"agent":"dev","session":"2926dd8c-1234","path":"/etc"}}"#,
@@ -2448,6 +2591,13 @@ mod tests {
             r#"{"id":1,"op":"chats.resume_now","actor":"uran","args":{"id":"../x"}}"#,
             r#"{"id":1,"op":"chats.resume_now","actor":"uran","args":{"id":"01234567-89AB-cdef-0123-456789abcdef"}}"#,
             r#"{"id":1,"op":"chats.resume_cancel","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","when":0}}"#,
+            r#"{"id":1,"op":"chats.unsend","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef"}}"#,
+            r#"{"id":1,"op":"chats.unsend","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","work":-1}}"#,
+            r#"{"id":1,"op":"chats.unsend","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","work":"7 or 1=1"}}"#,
+            r#"{"id":1,"op":"hosts.servers","actor":"uran","args":{"host":"vm"}}"#,
+            r#"{"id":1,"op":"hosts.server_stop","actor":"uran","args":{"id":"0123456789ABCDEF0123456789abcdef"}}"#,
+            r#"{"id":1,"op":"hosts.server_stop","actor":"uran","args":{"id":"0123456789abcdef0123456789abcde%"}}"#,
+            r#"{"id":1,"op":"hosts.server_stop","actor":"uran","args":{"id":""}}"#,
             r#"{"id":1,"op":"tasks.transfer","actor":"uran","args":{"id":0,"to":"main"}}"#,
             r#"{"id":1,"op":"tasks.answer","actor":"uran","args":{"question_id":0,"text":"x"}}"#,
             r#"{"id":1,"op":"tasks.answer","actor":"uran","args":{"question_id":3,"text":""}}"#,
@@ -2482,7 +2632,7 @@ mod tests {
             r#"{"id":1,"op":"mirrors.delete","actor":"uran","args":{"project_id":7.5}}"#,
             r#"{"id":1,"op":"mirrors.delete","actor":"uran","args":{"project_id":7,"force":true}}"#,
             r#"{"id":1,"op":"learn.start","actor":"uran","args":{"minutes":61}}"#,
-            r#"{"id":1,"op":"audit.records","actor":"uran","args":{"kind":"prompts","days":7,"q":"","agent":"","page":1,"size":20}}"#,
+            r#"{"id":1,"op":"audit.records","actor":"uran","args":{"kind":"prompts","days":7,"q":"","agent":"","outcome":"all","page":1,"size":20}}"#,
             r#"{"id":1,"op":"logs.get","actor":"uran","args":{"service":"agent-edit","lines":100}}"#,
             r#"{"id":1,"op":"logs.exec","actor":"uran","args":{}}"#,
             r#"{"id":1,"op":"auto.apply","actor":"uran","args":{}}"#,
@@ -2499,15 +2649,15 @@ mod tests {
             r#"{"id":1,"op":"status","actor":"uran","args":{"x":1}}"#,
             r#"{"id":1,"op":"status","actor":"uran"}"#,
             r#"{"id":1,"op":"status","op":"status","actor":"uran","args":{}}"#,
-            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"all":false,"q":""}}"#,
-            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"q":"","q":"a"}}"#,
+            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"all":false,"q":"","agent":""}}"#,
+            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"q":"","q":"a","agent":""}}"#,
             // tasks.list 的 q 必填、規則同稽核的關鍵字 (長度、看不見的字元、換行)
             r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true}}"#,
-            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"q":null}}"#,
-            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"q":1}}"#,
-            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"q":"a\u202eb"}}"#,
-            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"q":"a\nb"}}"#,
-            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"q":"","x":1}}"#,
+            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"q":null,"agent":""}}"#,
+            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"q":1,"agent":""}}"#,
+            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"q":"a\u202eb","agent":""}}"#,
+            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"q":"a\nb","agent":""}}"#,
+            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"q":"","agent":"","x":1}}"#,
             // 型別
             r#"{"id":"1","op":"status","actor":"uran","args":{}}"#,
             r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":"true"}}"#,
@@ -2655,6 +2805,7 @@ mod tests {
             ("approvals.decide", r#"{"id":3,"approve":true}"#),
             ("network.list", "{}"),
             ("secrets.status", "{}"),
+            ("access.get", "{}"),
         ] {
             assert_eq!(of(op, args), FromHost::Allowed, "{op}");
         }

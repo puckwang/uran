@@ -827,6 +827,11 @@ fn forward(ctx: &Context, mask: &Masker, limiter: &Limiter, host: &str, req: &Re
             json!({"host": host, "op": req.op.name()}),
         )?;
     }
+    if link.lost()
+        && let Some(old) = super::backup::offline(ctx, host, &req.op)
+    {
+        return old;
+    }
     let mut result = link.call(&req.op)?;
     Ok(match req.op {
         Op::ForwardList(_) => link.with_local_ports(result),
@@ -1216,7 +1221,14 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             let q = a.q.as_str().trim().to_lowercase();
             let keep = |title: &str| mask.field(title).to_lowercase().contains(&q);
             let filter: Option<&dyn Fn(&str) -> bool> = if q.is_empty() { None } else { Some(&keep) };
-            let tasks = s.recent(a.all, LIST_MAX, filter).map_err(internal)?;
+            let tasks = s
+                .recent(
+                    a.all,
+                    LIST_MAX,
+                    filter,
+                    Some(a.agent.as_str()).filter(|a| !a.is_empty()),
+                )
+                .map_err(internal)?;
             let open = s.open_questions().map_err(internal)?;
             to_value(fit(tasks.iter().map(|t| {
                 let q = open.iter().rev().find(|q| q.task_id == t.id);
@@ -1544,6 +1556,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             )
         }
         Op::SecretsStatus(_) => to_value(secret_views(ctx)),
+        Op::AccessGet(_) => to_value(super::hosts::access(ctx, mask).map_err(internal)?),
         Op::Version(_) => version(ctx, mask),
         Op::FollowDrop(a) => super::host_follow::drop_extra(ctx, actor, a),
         Op::HostsPort(a) => {
@@ -1557,7 +1570,20 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             )?;
             link.choose_port(&ctx.home, a.port, a.local_port)
         }
-        Op::HostsList(_) => to_value(super::host_link::views()),
+        Op::HostsList(_) => to_value(super::host_link::views(&store()?).map_err(internal)?),
+        Op::HostsServers(_) => to_value(super::host_agents::servers::list(&ctx.home).map_err(internal)?),
+        Op::HostsServerStop(a) => {
+            audit_first(
+                ctx,
+                "host_forward",
+                Some(actor),
+                json!({"op": "hosts.server_stop", "id": a.id}),
+            )?;
+            match super::host_agents::servers::stop(&ctx.home, &a.id).map_err(internal)? {
+                true => Ok(json!({})),
+                false => Err("no such shared server".into()),
+            }
+        }
         Op::ConfigGet(_) => config_get(ctx, mask),
         Op::ConfigSet(a) => config_set(ctx, actor, a),
         Op::ConfigCheck(a) => config_check(ctx, a),
@@ -1675,7 +1701,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::WebSuppressed(s) => super::web_admin::web_suppressed(ctx, actor, s),
         Op::QuotaGet(_) => super::web_dashboard::quota_get(ctx, mask),
         Op::DashboardGet(a) => super::web_dashboard::dashboard_get(ctx, &store()?, mask, a.range),
-        Op::UsageGet(a) => super::web_usage::usage_get(&store()?, mask, a.range),
+        Op::UsageGet(a) => super::web_usage::usage_get(&store()?, mask, a),
         Op::UsageSession(a) => super::web_usage::usage_session(ctx, &store()?, mask, a),
         Op::DecoyAck(a) => super::web_dashboard::decoy_ack(ctx, actor, a),
         Op::ChatsList(a) => super::web_chats::list(ctx, a.all),
@@ -1703,6 +1729,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ChatsStop(a) => super::web_chats::stop(ctx, actor, a),
         Op::ChatsResumeNow(a) => super::web_chats::resume_now(ctx, actor, a),
         Op::ChatsResumeCancel(a) => super::web_chats::resume_cancel(ctx, actor, a),
+        Op::ChatsUnsend(a) => super::web_chats::unsend(ctx, actor, a),
         Op::ChatsClose(a) => super::web_chats::close(ctx, actor, a),
         Op::ChatsReopen(a) => super::web_chats::reopen(ctx, actor, a),
         Op::ChatsRename(a) => super::web_chats::rename(ctx, actor, a),
@@ -1728,6 +1755,12 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::FlowsRestore(a) => super::flows::restore(ctx, actor, a),
         Op::FlowsStart(a) => super::flows::begin(ctx, actor, a),
         Op::FlowsAct(a) => super::flows::act(ctx, mask, actor, a),
+        Op::MemoriesList(_) => super::memories::views(ctx, mask),
+        Op::MemoriesDecide(a) => super::memories::decide(ctx, actor, a),
+        Op::DbPair(_) => super::db_choice::pair_view(ctx),
+        Op::DbPairAct(a) => super::db_choice::pair_act(ctx, actor, a),
+        Op::RestoredList(_) => super::backup::restored_views(ctx, mask),
+        Op::RestoredDecide(a) => super::backup::restored_decide(ctx, actor, a),
         Op::ConfirmationsList(_) => super::confirmations::list(ctx, mask),
         Op::ConfirmationsAct(a) => super::confirmations::act(ctx, mask, actor, a),
         Op::ConfirmationsChange(a) => super::confirmations::change(ctx, mask, actor, a),
@@ -1955,6 +1988,9 @@ fn config_set(ctx: &Context, actor: &Username, set: &ConfigSet) -> OpResult {
             changes.push(json!({"key": key, "old": toml_json(old_v), "new": toml_json(new_v), "loosening": l}));
         }
         new = next;
+    }
+    if cfg.db.enabled && !new.db.enabled {
+        super::db_choice::may_disable(&ctx.home).map_err(safe)?;
     }
     let now = time::now_ms();
     if !propose.is_empty() {
@@ -2955,7 +2991,7 @@ mod tests {
             .unwrap()
             .add("see xnewly-set-valuex", "", "user")
             .unwrap();
-        let r = connect(r#"{"id":2,"op":"tasks.list","actor":"uran","args":{"all":true,"q":""}}"#);
+        let r = connect(r#"{"id":2,"op":"tasks.list","actor":"uran","args":{"all":true,"q":"","agent":""}}"#);
         assert!(r.contains("x[secret]x") && !r.contains("newly-set-value"), "{r}");
     }
 
@@ -3194,7 +3230,7 @@ mod tests {
         s.claim(taken, "b").unwrap();
         let r = call(
             &c,
-            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"q":""}}"#,
+            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"q":"","agent":""}}"#,
         );
         assert_eq!(r["ok"], true, "{r}");
         for (id, assignee, waiting) in [
@@ -3222,7 +3258,9 @@ mod tests {
             s.add(&format!("task {i}"), "", "user").unwrap();
         }
         let list = |q: &str| {
-            let line = json!({"id": 1, "op": "tasks.list", "actor": "uran", "args": {"all": true, "q": q}}).to_string();
+            let line =
+                json!({"id": 1, "op": "tasks.list", "actor": "uran", "args": {"all": true, "q": q, "agent": ""}})
+                    .to_string();
             let r = call(&c, &line);
             assert_eq!(r["ok"], true, "{r}");
             r["result"]
@@ -3262,7 +3300,7 @@ mod tests {
         assert_eq!(r, json!({"id":5,"ok":true,"result":{"id":1}}));
         let r = call(
             &c,
-            r#"{"id":6,"op":"tasks.list","actor":"uran","args":{"all":false,"q":""}}"#,
+            r#"{"id":6,"op":"tasks.list","actor":"uran","args":{"all":false,"q":"","agent":""}}"#,
         );
         assert_eq!(r["result"][0]["title"], "修正登入");
         assert_eq!(r["result"][0]["source"], "user");
@@ -3830,6 +3868,64 @@ mod tests {
         assert!(status["updated"].as_str().unwrap().ends_with('Z'));
     }
 
+    /// 主機連線與憑證：看得到公鑰與指紋，私鑰不在結果中
+    #[test]
+    fn access_shows_connections_without_private_keys() {
+        const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f";
+        let (_t, c) = ctx();
+        let get = || {
+            let r = call(&c, r#"{"id":1,"op":"access.get","actor":"uran","args":{}}"#);
+            assert_eq!(r["ok"], true, "{r}");
+            r["result"].clone()
+        };
+        let v = get();
+        assert_eq!(
+            v["home"],
+            json!(c.home.root.to_string_lossy()),
+            "not the default directory"
+        );
+        assert_eq!((&v["incoming"], &v["hosts"]), (&json!(false), &json!([])));
+        assert_eq!((&v["web_cert_custom"], &v["follows"]), (&json!(false), &Value::Null));
+
+        let from = crate::ssh::host_key_fingerprint(KEY).unwrap();
+        let mut cfg = Config::load(&c.home).unwrap();
+        for name in ["vm", "gpu"] {
+            cfg.hosts.insert(
+                name.into(),
+                crate::hosts::Host {
+                    destination: format!("me@{name}.lan:22"),
+                    host_key: KEY.into(),
+                    directs: vec!["main".into()],
+                    servers: Vec::new(),
+                    memory: Default::default(),
+                },
+            );
+        }
+        cfg.host_access.enabled = true;
+        cfg.host_access.names.insert(from.clone(), "laptop".into());
+        cfg.host_access.follows = Some(from.clone());
+        cfg.save(&c.home).unwrap();
+        let line = crate::ssh::generate("vm").unwrap();
+        secrets::set(&c.home, "host-vm", &line).unwrap();
+
+        let v = get();
+        let public = format!("{} uran-host-vm", crate::ssh::public_key(&line).unwrap());
+        assert_eq!(
+            v["hosts"][1],
+            json!({"name": "vm", "destination": "me@vm.lan:22", "fingerprint": from, "public_key": public, "directs": ["main"]})
+        );
+        assert_eq!(v["hosts"][0]["public_key"], Value::Null, "no key for gpu");
+        assert_eq!(v["computers"], json!([{"name": "laptop", "fingerprint": from}]));
+        assert_eq!((&v["incoming"], &v["follows"]), (&json!(true), &json!(from)));
+        assert!(!v.to_string().contains(&line));
+        // 任何參數都拒絕
+        let r = call(
+            &c,
+            r#"{"id":2,"op":"access.get","actor":"uran","args":{"private":true}}"#,
+        );
+        assert_ne!(r["ok"], true, "{r}");
+    }
+
     #[test]
     fn audit_query_masks_secrets_and_pages() {
         let (_t, c) = ctx();
@@ -4165,7 +4261,7 @@ mod tests {
                 OpClass::HeavyRead,
             ),
             (
-                r#"{"id":1,"op":"audit.records","actor":"uran","args":{"kind":"tools","days":1,"q":"","agent":"","page":1,"size":20}}"#,
+                r#"{"id":1,"op":"audit.records","actor":"uran","args":{"kind":"tools","days":1,"q":"","agent":"","outcome":"all","page":1,"size":20}}"#,
                 OpClass::HeavyRead,
             ),
             (
@@ -6512,7 +6608,10 @@ mod tests {
             ..Default::default()
         };
         store.usage_add("main", id, &turn).unwrap();
-        let r = call(&c, r#"{"id":1,"op":"usage.get","actor":"uran","args":{"range":"5h"}}"#);
+        let r = call(
+            &c,
+            r#"{"id":1,"op":"usage.get","actor":"uran","args":{"range":"5h","agent":""}}"#,
+        );
         assert_eq!(r["result"]["sessions"][0]["session"], id, "{r}");
         assert_eq!(r["result"]["sessions"][0]["cost_micro_usd"], 20_000_000, "{r}");
         assert_eq!(r["result"]["trend"].as_array().unwrap().len(), 60);
@@ -6796,13 +6895,13 @@ mod tests {
         // 報表需要容器引擎：拒絕 (不重新偵測)
         let r = call(
             &c,
-            r#"{"id":3,"op":"audit.records","actor":"uran","args":{"kind":"tools","days":1,"q":"","agent":"","page":1,"size":20}}"#,
+            r#"{"id":3,"op":"audit.records","actor":"uran","args":{"kind":"tools","days":1,"q":"","agent":"","outcome":"all","page":1,"size":20}}"#,
         );
         assert_eq!(r["ok"], false, "{r}");
         // 網站不能依 agent 篩選
         let r = call(
             &c,
-            r#"{"id":4,"op":"audit.records","actor":"uran","args":{"kind":"hosts","days":1,"q":"","agent":"main","page":1,"size":20}}"#,
+            r#"{"id":4,"op":"audit.records","actor":"uran","args":{"kind":"hosts","days":1,"q":"","agent":"main","outcome":"all","page":1,"size":20}}"#,
         );
         assert_eq!(r["ok"], false, "{r}");
     }

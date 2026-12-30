@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use crate::error::{Error, Result};
 use crate::home::{self, Home};
+use crate::vault;
 
 /// 名稱與說明。
 pub struct Spec {
@@ -62,6 +63,10 @@ pub const SPECS: &[Spec] = &[
         about: "PostgreSQL agent password (generated)",
     },
     Spec {
+        name: "db-replica-password",
+        about: "PostgreSQL replication password (generated); shared with the computer that keeps the copy (uran db standby)",
+    },
+    Spec {
         name: "web-password",
         about: "WebUI login password hash (argon2id); set with `uran web passwd`",
     },
@@ -93,6 +98,12 @@ pub fn host_key(name: &str) -> Option<&str> {
         .filter(|n| crate::ssh::valid_name(n))
 }
 
+/// `vault-<名稱>`：遠端 uran 的解鎖碼 (`uran encrypt on --host` 存入)；回傳主機的名稱
+pub fn host_vault(name: &str) -> Option<&str> {
+    name.strip_prefix(crate::hosts::VAULT_PREFIX)
+        .filter(|n| crate::ssh::valid_name(n))
+}
+
 /// 給 agent 的 secret ([`crate::commands::env_secrets`]) 的檔名：`env-<Environment>.<環境變數>`。
 /// Environment 的名稱不含 `.`，不同的 Environment 與名稱不會是同一個檔
 pub fn env_file(env: &str, name: &str) -> String {
@@ -106,12 +117,13 @@ pub fn env_secret(file: &str) -> Option<(&str, &str)> {
         .filter(|(env, name)| crate::agents::valid_name(env) && uran_web_proto::env_secrets::check_name(name).is_ok())
 }
 
-/// 秘密檔的路徑 (名稱必須是 [`SPECS`] 之一，或 `registry-<上游名稱>`、`ssh-<名稱>`、`host-<名稱>`、`env-<Environment>.<環境變數>`)。
+/// 秘密檔的路徑 (名稱必須是 [`SPECS`] 之一，或 `registry-<上游名稱>`、`ssh-<名稱>`、`host-<名稱>`、`vault-<名稱>`、`env-<Environment>.<環境變數>`)。
 /// 舊版的 `github` 是每專案一個檔的目錄 (`secrets/github/<id>`)：不再使用，`unset` 時一併移除。
 pub fn path(home: &Home, name: &str) -> Result<PathBuf> {
     let file = if registry_upstream(name).is_some()
         || ssh_key(name).is_some()
         || host_key(name).is_some()
+        || host_vault(name).is_some()
         || env_secret(name).is_some()
     {
         name
@@ -182,7 +194,10 @@ pub fn set(home: &Home, name: &str, value: &str) -> Result<()> {
     };
     refuse_old(name)?;
     let p = path(home, name)?;
-    home::write_atomic(&p, format!("{value}\n").as_bytes())?;
+    home::write_atomic(
+        &p,
+        &vault::seal(home, &sealed_name(&p), format!("{value}\n").as_bytes())?,
+    )?;
     if let Some(w) = short_warning(name, &value) {
         eprintln!("[uran] warning: {w}");
     }
@@ -213,17 +228,25 @@ pub fn get(home: &Home, name: &str) -> Result<Option<String>> {
             );
             Ok(None)
         }
-        Ok(_) => read_secret(&p).map(Some),
+        Ok(_) => read_secret(home, &p).map(Some),
     }
 }
 
+/// 加密時綁定的名稱 ([`vault`])
+fn sealed_name(p: &std::path::Path) -> String {
+    let file = p.file_name().unwrap_or_default().to_string_lossy();
+    format!("{}/{file}", home::SECRETS)
+}
+
 /// 秘密檔：一般檔案 (非 symlink)、擁有者為目前使用者、0600、4 KB 以內、單行可見 ASCII。
-fn read_secret(p: &std::path::Path) -> Result<String> {
+fn read_secret(home: &Home, p: &std::path::Path) -> Result<String> {
     home::check_private(p, false)?;
-    let mut text = String::new();
+    let mut data = Vec::new();
     std::fs::File::open(p)
-        .and_then(|f| f.take(4097).read_to_string(&mut text))
+        .and_then(|f| f.take(4097 + vault::OVERHEAD as u64).read_to_end(&mut data))
         .map_err(|e| Error::io(p.display(), e))?;
+    let text = String::from_utf8(vault::open(home, &sealed_name(p), data)?)
+        .map_err(|_| Error::new(format!("{}: not text", p.display())))?;
     if text.len() > 4096 {
         return Err(Error::new(format!("{}: too large for a secret", p.display())));
     }

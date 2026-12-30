@@ -71,6 +71,23 @@ impl<'de> Deserialize<'de> for HttpsName {
     }
 }
 
+/// `hosts.server_stop`
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ServerStop {
+    /// 32 個小寫 hex
+    #[serde(deserialize_with = "share_id")]
+    pub id: String,
+}
+
+fn share_id<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let s = String::deserialize(d)?;
+    match s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        true => Ok(s),
+        false => Err(serde::de::Error::custom("not a shared server")),
+    }
+}
+
 /// 有給就要是名稱 (`null` 不等於省略：拒絕)
 fn some_https<'de, D: Deserializer<'de>>(d: D) -> Result<Option<HttpsName>, D::Error> {
     HttpsName::deserialize(d).map(Some)
@@ -356,7 +373,7 @@ pub fn effort_ok(s: &str) -> bool {
 }
 
 /// 可指揮的 Agent：最多 [`MAX_COORDINATES`] 個，不重複。這台電腦的列名稱，或以 `*` 代表全部 (不可與名稱混用)；
-/// 其他主機的一律逐個列 `<主機>/<Agent>` ([`host_agent`])，`*` 不含它們
+/// 其他主機的一律逐個列 `<主機>:<Agent>` ([`host_agent`])，`*` 不含它們
 pub fn coordinates_ok(v: &[String]) -> bool {
     let here = v.iter().filter(|n| host_agent(n).is_none());
     let all = v.iter().any(|n| n == COORDINATE_ALL);
@@ -366,10 +383,19 @@ pub fn coordinates_ok(v: &[String]) -> bool {
         && (!all || here.count() == 1)
 }
 
-/// `<主機>/<Agent>`：其他主機的 Agent
+/// 其他主機的 Agent、Thread、請求與任務：`<主機>:<名稱或編號>`。兩邊的名稱都不含 `:`
+pub fn far_name(host: &str, name: &str) -> String {
+    format!("{host}:{name}")
+}
+
+/// [`far_name`] 的主機與其餘 (不檢查其餘的格式)
+pub fn split_far(s: &str) -> Option<(&str, &str)> {
+    s.split_once(':').filter(|(host, _)| agent_name_ok(host))
+}
+
+/// `<主機>:<Agent>`：其他主機的 Agent
 pub fn host_agent(s: &str) -> Option<(&str, &str)> {
-    s.split_once('/')
-        .filter(|(host, agent)| agent_name_ok(host) && agent_name_ok(agent))
+    split_far(s).filter(|(_, agent)| agent_name_ok(agent))
 }
 
 /// 工作模式 ([`modes_ok`])

@@ -3,6 +3,7 @@
 // 細節在右側的側邊欄 (widget 標題、Agent、環境、任務)，要更詳細再開到該頁；側邊欄可放大到視窗的 50%。
 // 隱藏的 widget 不讀取資料；畫面只用 SVG 屬性與 class (CSP 不允許 style 屬性)。
 
+import { HostPick } from "../components/HostBar";
 import { useGo, useHref, HostScope, HostTag, useHash, useMerging } from "../lib/hosts";
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import type { DashboardView, QuotaView, SystemView, UsageView } from "../api/types";
@@ -482,6 +483,7 @@ export function Overview({ task = null, taskHost = null }: { task?: number | nul
           按 Enter 在側邊欄看詳細
         </span>
         <div className="ovtop">
+          <HostPick at="filter" />
           <span className="sp" />
           <button
             type="button"

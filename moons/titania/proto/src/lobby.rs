@@ -2,7 +2,8 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::agents::Name;
+use crate::admin::agent_name_ok;
+use crate::agents::host_agent;
 use crate::chats::{ChatId, ChatText, PermitView};
 use crate::text::Invalid;
 use crate::wire::Id;
@@ -10,13 +11,13 @@ use crate::wire::Id;
 /// 一則訊息最多 @ 幾個 Agent
 pub const MAX_AGENTS: usize = 50;
 
-/// 被 @ 的 Agent：1 到 [`MAX_AGENTS`] 個，不重複
+/// 被 @ 的 Agent：1 到 [`MAX_AGENTS`] 個，不重複。其他主機的為 `<主機>:<Agent>`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
-pub struct Mentions(Vec<Name>);
+pub struct Mentions(Vec<String>);
 
 impl Mentions {
-    pub fn new(list: Vec<Name>) -> Result<Self, Invalid> {
+    pub fn new(list: Vec<String>) -> Result<Self, Invalid> {
         let bad = |reason| {
             Err(Invalid {
                 field: "agents",
@@ -26,6 +27,9 @@ impl Mentions {
         if !(1..=MAX_AGENTS).contains(&list.len()) {
             return bad("must be 1 to 50 agents");
         }
+        if !list.iter().all(|n| agent_name_ok(n) || host_agent(n).is_some()) {
+            return bad("must be agent names");
+        }
         if (1..list.len()).any(|i| list[..i].contains(&list[i])) {
             return bad("must not repeat an agent");
         }
@@ -33,7 +37,7 @@ impl Mentions {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &str> {
-        self.0.iter().map(Name::as_str)
+        self.0.iter().map(String::as_str)
     }
 }
 
@@ -134,6 +138,9 @@ pub struct LobbySeat {
     /// 等配額重置，自動續跑的時間
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_ms: Option<i64>,
+    /// 在其他主機，而那台現在沒連上
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub offline: bool,
 }
 
 /// 接力次數用完、等你按「繼續」
@@ -180,6 +187,7 @@ mod tests {
         let send = |v: serde_json::Value| serde_json::from_value::<LobbySend>(v).is_ok();
         assert!(send(json!({"agents": ["dev", "reviewer"], "text": "hi"})));
         assert!(send(json!({"topic": 1, "agents": ["dev"], "text": "@other hi"})));
+        assert!(send(json!({"agents": ["dev", "vm:dev"], "text": "hi"})));
         let many: Vec<String> = (0..51).map(|i| format!("a{i}")).collect();
         for agents in [
             json!([]),
@@ -188,6 +196,12 @@ mod tests {
             json!(["../dev"]),
             json!(["dev\n"]),
             json!(["ｄev"]),
+            json!(["vm:"]),
+            json!(["/dev"]),
+            json!(["vm:dev/x"]),
+            json!(["VM:dev"]),
+            json!(["vm:*"]),
+            json!(["vm:dev", "vm:dev"]),
             json!([""]),
             json!(many),
             json!("dev"),

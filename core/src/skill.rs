@@ -17,6 +17,7 @@ macro_rules! docs {
 /// 附給 agent 的文件 (相對於 `docs/`)：只有使用者的操作與設定。安全設計、架構、開發、roadmap 不附；
 /// 新增文件不會自動附上
 pub const DOCS: &[(&str, &str)] = docs![
+    "backup.md",
     "claude-settings.md",
     "cli/README.md",
     "cli/agents.md",
@@ -27,6 +28,7 @@ pub const DOCS: &[(&str, &str)] = docs![
     "configuration.md",
     "github/README.md",
     "github/configuration.md",
+    "encryption.md",
     "hosts.md",
     "gitlab/README.md",
     "gitlab/configuration.md",

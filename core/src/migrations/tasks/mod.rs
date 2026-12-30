@@ -142,6 +142,16 @@ mod m2026122711;
 mod m2026122712;
 #[path = "2026122810_comment_reviews.rs"]
 mod m2026122810;
+#[path = "2026122901_far_names.rs"]
+mod m2026122901;
+#[path = "2026122910_restored.rs"]
+mod m2026122910;
+#[path = "2026123010_host_relay.rs"]
+mod m2026123010;
+#[path = "2026123011_host_lobby.rs"]
+mod m2026123011;
+#[path = "2026123012_server_shares.rs"]
+mod m2026123012;
 
 pub struct Migration {
     pub id: i64,
@@ -215,6 +225,11 @@ pub const ALL: &[Migration] = &[
     m2026122711::MIGRATION,
     m2026122712::MIGRATION,
     m2026122810::MIGRATION,
+    m2026122901::MIGRATION,
+    m2026122910::MIGRATION,
+    m2026123010::MIGRATION,
+    m2026123011::MIGRATION,
+    m2026123012::MIGRATION,
 ];
 
 /// 舊版以序號 (1..) 記錄版本：換成對應遷移的 id。
@@ -229,6 +244,11 @@ fn normalize(v: i64) -> Option<i64> {
 
 fn version(conn: &Connection) -> rusqlite::Result<i64> {
     conn.pragma_query_value(None, "user_version", |r| r.get(0))
+}
+
+/// 這個 binary 認得的最新版本
+pub fn latest() -> i64 {
+    ALL.last().map_or(0, |m| m.id)
 }
 
 /// 執行尚未套用的遷移。
@@ -768,6 +788,60 @@ mod tests {
         add("watch", "'{}'").unwrap();
         assert_eq!(c.last_insert_rowid(), 4);
         assert!(add("watch", "NULL").is_err() && add("other", "'{}'").is_err());
+    }
+
+    #[test]
+    fn agents_on_other_hosts_are_written_with_a_colon() {
+        let c = Connection::open_in_memory().unwrap();
+        let before = ALL.iter().position(|m| m.id == 2026122901).unwrap();
+        run_list(&c, &ALL[..before]).unwrap();
+        let node = |id: &str, agents: &str| {
+            format!(r#"{{"id":"{id}","name":"a/b","agents":{agents},"text":"ask vm/dev \\u00e9","x":1}}"#)
+        };
+        let def = |a: &str, b: &str| format!(r#"{{"start":"n1","nodes":[{},{}]}}"#, node("n1", a), node("n2", b));
+        let (old, new) = (
+            def(r#"["vm/dev","main","lab/x-1"]"#, r#"["vm/dev"]"#),
+            def(r#"["vm:dev","main","lab:x-1"]"#, r#"["vm:dev"]"#),
+        );
+        let state = |d: &str, far: &str| {
+            format!(
+                r#"{{"def":{d},"steps":[{{"node":"n1","seats":[{{"agent":"{far}","text":"see a/b"}},{{"agent":"main","text":"vm/dev"}}]}}],"arrived":{{"a/b":{{}}}}}}"#
+            )
+        };
+        let local = def(r#"["main"]"#, "[]");
+        c.execute(
+            "INSERT INTO flows (name, def, updated_ms) VALUES ('f', ?1, 1), ('local', ?2, 1), ('broken', 'vm/dev', 1)",
+            [&old, &local],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO flow_versions (flow, rev, name, def, updated_ms) VALUES (1, 1, 'f', ?1, 1)",
+            [&old],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO flow_runs (flow, name, text, status, state, created_ms, updated_ms) VALUES (1, 'f', '', 'run', ?1, 1, 1)",
+            [state(&old, "vm/dev")],
+        )
+        .unwrap();
+        c.execute_batch(
+            "INSERT INTO handoffs (from_agent, to_agent, note, files, bytes, created_ms) VALUES ('mac/main', 'dev', 'a/b', '[]', 1, 1);
+             INSERT INTO chats (id, agent, environment, origin, state, title, created_ms, updated_ms)
+               VALUES ('c1', 'mac/main', '', 'host', 'idle', 'a/b', 1, 1);",
+        )
+        .unwrap();
+        run_list(&c, ALL).unwrap();
+        let get = |sql: &str| c.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap();
+        assert_eq!(get("SELECT def FROM flows WHERE name = 'f'"), new);
+        assert_eq!(get("SELECT def FROM flows WHERE name = 'local'"), local);
+        assert_eq!(get("SELECT def FROM flows WHERE name = 'broken'"), "vm/dev");
+        assert_eq!(get("SELECT def FROM flow_versions"), new);
+        assert_eq!(get("SELECT state FROM flow_runs"), state(&new, "vm:dev"));
+        assert_eq!(
+            get("SELECT from_agent || ' ' || to_agent || ' ' || note FROM handoffs"),
+            "mac:main dev a/b"
+        );
+        assert_eq!(get("SELECT agent || ' ' || title FROM chats"), "mac:main a/b");
     }
 
     #[test]

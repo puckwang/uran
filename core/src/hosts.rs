@@ -9,11 +9,14 @@ use uran_web_proto::wire;
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::ssh;
+use crate::tasks::host_mail::Route;
 
 /// 秘密的名稱：`host-<名稱>`，值同 [`ssh::SECRET_PREFIX`] 的
 pub const SECRET_PREFIX: &str = "host-";
+/// 那一台的解鎖碼 ([`crate::vault`])：`vault-<名稱>`
+pub const VAULT_PREFIX: &str = "vault-";
 /// 兩邊在 op 協定之外的部分 (握手、請求的外層) 改變時加一
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 
 /// `[hosts.<名稱>]`
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -26,6 +29,39 @@ pub struct Host {
     /// 那台主機的主對話可以指揮的這台電腦的 Agent (`uran host direct`)；`*` 為全部，預設都不行
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub directs: Vec<String>,
+    /// 那台主機可以連哪些 Environment 的 Agent 分享的 server (`uran host share-server`)；`<主機>:<Environment>` 為另一台的
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<String>,
+    /// 和那一台同步 Agent 的記憶 (`uran host memory --mode`，`docs/hosts.md`「記憶」)
+    #[serde(default, skip_serializing_if = "MemoryMode::is_default")]
+    pub memory: MemoryMode,
+}
+
+/// 那一台的記憶怎麼進這台。這台的一律自動送過去
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum MemoryMode {
+    /// 等你核准
+    #[default]
+    Ask,
+    /// 直接收下 (兩台改了同一段的、檢討仍等你)
+    Auto,
+    /// 不同步
+    Off,
+}
+
+impl MemoryMode {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Auto => "auto",
+            Self::Off => "off",
+        }
+    }
 }
 
 /// `[host_access]`
@@ -33,7 +69,7 @@ pub struct Host {
 #[serde(deny_unknown_fields, default)]
 pub struct HostAccess {
     pub enabled: bool,
-    /// 連進來的電腦 (key 的 fingerprint) 在這裡的名稱：這裡的 Agent 以 `<名稱>/<Agent>` 指揮它的
+    /// 連進來的電腦 (key 的 fingerprint) 在這裡的名稱：這裡的 Agent 以 `<名稱>:<Agent>` 指揮它的
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub names: BTreeMap<String, String>,
     /// 這台的設定跟著哪一台電腦 (key 的 fingerprint，`uran host allow --follow`)；秘密與金鑰不跟著
@@ -46,6 +82,9 @@ impl HostAccess {
         *self == Self::default()
     }
 }
+
+/// 加入其他主機的那台，在被加入的主機上的名稱 (`uran host allow` 沒有指定時)，也是它在 WebUI 的名稱
+pub const MANAGER: &str = "manager";
 
 /// 另一台主機在信箱與紀錄中的代號：連過去的為 `host:<名稱>`，連進來的為 `key:<fingerprint>`
 pub fn peer_of(cfg: &Config, name: &str) -> Option<String> {
@@ -65,6 +104,27 @@ pub fn name_of<'a>(cfg: &'a Config, peer: &'a str) -> Option<&'a str> {
     }
 }
 
+/// 到 `name` 的路：直接相連的，或請連進來的電腦 (manager) 轉送。那一台有沒有連著 `name`、允不允許，由它檢查。
+/// 設定跟著某一台時由它轉送，否則只有一台連進來時才分得出來
+pub fn route(cfg: &Config, name: &str) -> Option<Route> {
+    if let Some(peer) = peer_of(cfg, name) {
+        return Some(Route {
+            peer,
+            via: String::new(),
+        });
+    }
+    let access = &cfg.host_access;
+    let mut names = access.names.keys();
+    let key = access
+        .follows
+        .as_ref()
+        .or_else(|| names.next().filter(|_| names.next().is_none()))?;
+    (access.enabled && ssh::valid_name(name)).then(|| Route {
+        peer: format!("key:{key}"),
+        via: name.into(),
+    })
+}
+
 /// 這台電腦的 Agent 可以指揮的其他主機 (每台可以有一個名稱)
 pub fn names(cfg: &Config) -> impl Iterator<Item = &String> {
     cfg.hosts.keys().chain(cfg.host_access.names.values())
@@ -72,6 +132,10 @@ pub fn names(cfg: &Config) -> impl Iterator<Item = &String> {
 
 pub fn secret(name: &str) -> String {
     format!("{SECRET_PREFIX}{name}")
+}
+
+pub fn vault_secret(name: &str) -> String {
+    format!("{VAULT_PREFIX}{name}")
 }
 
 /// 拆開的位址。由使用者自己加入，所以區域網路與本機 (VM) 的位址都可以，不套用白名單網域的規則
@@ -161,12 +225,25 @@ impl Host {
             return bad("the address must be user@host:port in lowercase");
         }
         if !crate::agents::directs_ok(&self.directs) {
-            return bad("directs must be [\"*\"] or agent names, each once");
+            return bad(
+                "directs must be [\"*\"] or agent names, each once, and <host>:<agent> for agents on other hosts",
+            );
+        }
+        if !servers_ok(&self.servers) {
+            return bad("servers must be environment names, each once, and <host>:<environment> for other hosts");
         }
         ssh::host_key_fingerprint(&self.host_key)
             .map(|_| ())
             .or_else(|_| bad("invalid host key"))
     }
+}
+
+fn servers_ok(v: &[String]) -> bool {
+    let name = |s: &str| uran_web_proto::admin::agent_name_ok(s);
+    v.len() <= 64
+        && v.iter()
+            .enumerate()
+            .all(|(i, e)| !v[..i].contains(e) && (name(e) || crate::agents::host_agent(e).is_some()))
 }
 
 /// 設定的檢查 ([`Config::check_savable`])
@@ -175,6 +252,18 @@ pub fn check(cfg: &Config) -> Result<()> {
         return Err(Error::new(format!("at most {} hosts", wire::MAX_HOSTS)));
     }
     cfg.hosts.iter().try_for_each(|(name, h)| h.check(name))?;
+    for (name, h) in &cfg.hosts {
+        for (to, _) in h.directs.iter().filter_map(|d| crate::agents::host_agent(d)) {
+            if to == name || !cfg.hosts.contains_key(to) {
+                return Err(Error::new(format!("hosts.{name}.directs: no other host {to}")));
+            }
+        }
+        for (from, _) in h.servers.iter().filter_map(|d| crate::agents::host_agent(d)) {
+            if from == name || !cfg.hosts.contains_key(from) {
+                return Err(Error::new(format!("hosts.{name}.servers: no other host {from}")));
+            }
+        }
+    }
     let access = &cfg.host_access.names;
     if access.len() > wire::MAX_HOSTS {
         return Err(Error::new(format!("host_access: at most {} names", wire::MAX_HOSTS)));
@@ -193,8 +282,11 @@ pub fn check(cfg: &Config) -> Result<()> {
     check_agents(cfg)
 }
 
-/// Agent 的 `coordinates`、`handoff_to` 列出的主機都在設定內
+/// Agent 的 `coordinates`、`handoff_to` 列出的主機都在設定內。有電腦連進來時，不認得的由它轉送 ([`route`])
 fn check_agents(cfg: &Config) -> Result<()> {
+    if !cfg.host_access.is_off() {
+        return Ok(());
+    }
     for (agent, a) in &cfg.agents {
         for n in a.coordinates.iter().chain(&a.handoff_to) {
             if let Some((host, _)) = crate::agents::host_agent(n)
@@ -207,12 +299,62 @@ fn check_agents(cfg: &Config) -> Result<()> {
     Ok(())
 }
 
-/// 移除主機後，Agent 的 `coordinates`、`handoff_to` 不再列它的 Agent
-pub fn forget(cfg: &mut Config, name: &str) {
-    for a in cfg.agents.values_mut() {
-        for list in [&mut a.coordinates, &mut a.handoff_to] {
-            list.retain(|n| crate::agents::host_agent(n).is_none_or(|(h, _)| h != name));
+/// 為連進來的電腦 (`key`) 取名：沒有指定時沿用原本的，再來是 [`MANAGER`]。
+/// 名稱已給另一把 key 時：指定了名稱，或設定要跟著它 (`follow`)，就改給這一把；否則不取名。
+/// 回傳它現在的名稱，以及原本用這個名稱、設定跟著的那台是不是由它取代 (換了 key 後重新加入)
+pub fn name_key(cfg: &mut Config, key: &str, name: Option<&str>, follow: bool) -> (Option<String>, bool) {
+    let access = &cfg.host_access;
+    let name = match name {
+        Some(n) => n.to_string(),
+        None => {
+            if let Some(n) = access.names.get(key) {
+                return (Some(n.clone()), false);
+            }
+            let taken = access.names.values().any(|n| n == MANAGER);
+            if cfg.hosts.contains_key(MANAGER) || (taken && !follow) {
+                return (None, false);
+            }
+            MANAGER.to_string()
         }
+    };
+    let mut replaces = false;
+    let access = &mut cfg.host_access;
+    access.names.retain(|k, old| {
+        let keep = *old != name || k == key;
+        if !keep && access.follows.as_ref() == Some(k) {
+            access.follows = None;
+            replaces = true;
+        }
+        keep
+    });
+    if let Some(old) = access.names.insert(key.into(), name.clone())
+        && old != name
+    {
+        forget(cfg, &old);
+    }
+    (Some(name), replaces)
+}
+
+/// 移除主機後，Agent 的 `coordinates`、`handoff_to` 與其他主機的 `directs`、`servers` 不再列它的
+pub fn forget(cfg: &mut Config, name: &str) {
+    forget_where(cfg, |h| h == name);
+}
+
+/// 不再有電腦能連進來轉送：不認得的主機都拿掉
+pub fn forget_unknown(cfg: &mut Config) {
+    if cfg.host_access.is_off() {
+        let known: Vec<String> = names(cfg).cloned().collect();
+        forget_where(cfg, |h| !known.iter().any(|k| k == h));
+    }
+}
+
+fn forget_where(cfg: &mut Config, gone: impl Fn(&str) -> bool) {
+    let agents = cfg
+        .agents
+        .values_mut()
+        .flat_map(|a| [&mut a.coordinates, &mut a.handoff_to]);
+    for list in agents.chain(cfg.hosts.values_mut().flat_map(|h| [&mut h.directs, &mut h.servers])) {
+        list.retain(|n| crate::agents::host_agent(n).is_none_or(|(h, _)| !gone(h)));
     }
 }
 
@@ -354,6 +496,8 @@ mod tests {
             destination: "puck@vm:22".into(),
             host_key: KEY.into(),
             directs: vec![],
+            servers: Vec::new(),
+            memory: Default::default(),
         };
         assert!(ok.check("vm").is_ok());
         assert!(ok.check("../vm").is_err());
@@ -366,9 +510,50 @@ mod tests {
                 destination: d.into(),
                 host_key: k.into(),
                 directs: vec![],
+                servers: Vec::new(),
+                memory: Default::default(),
             };
             assert!(h.check("vm").is_err(), "{d} {k}");
         }
+    }
+
+    #[test]
+    fn the_computer_that_connects_is_called_manager() {
+        let (a, b) = (
+            format!("SHA256:{}", "a".repeat(43)),
+            format!("SHA256:{}", "b".repeat(43)),
+        );
+        let named = |cfg: &Config, k: &str| cfg.host_access.names.get(k).cloned();
+        let some = |n: &str| Some(n.to_string());
+        let mut cfg = Config::default();
+        assert_eq!(name_key(&mut cfg, &a, None, false), (some(MANAGER), false));
+        // 沿用：重新執行不改名，指定的名稱也留著
+        assert_eq!(name_key(&mut cfg, &a, Some("laptop"), false), (some("laptop"), false));
+        assert_eq!(name_key(&mut cfg, &a, None, true), (some("laptop"), false));
+        // 第二台：名稱還空著就給它；已有人用時不搶
+        assert_eq!(name_key(&mut cfg, &b, None, false), (some(MANAGER), false));
+        cfg.host_access.names.remove(&a);
+        assert_eq!(name_key(&mut cfg, &a, None, false), (None, false));
+        assert_eq!((named(&cfg, &a), named(&cfg, &b)), (None, some(MANAGER)));
+        // 換了 key 後重新加入：設定跟著它的，名稱也改給它
+        cfg.host_access.follows = Some(b.clone());
+        assert_eq!(name_key(&mut cfg, &a, None, true), (some(MANAGER), true));
+        assert_eq!((named(&cfg, &a), named(&cfg, &b)), (some(MANAGER), None));
+        assert_eq!(cfg.host_access.follows, None);
+        // 這台加入的主機已用這個名稱
+        let mut cfg = Config::default();
+        cfg.hosts.insert(
+            MANAGER.into(),
+            Host {
+                destination: "a@b:22".into(),
+                host_key: String::new(),
+                directs: vec![],
+                servers: vec![],
+                memory: Default::default(),
+            },
+        );
+        assert_eq!(name_key(&mut cfg, &a, None, true), (None, false));
+        assert!(cfg.host_access.names.is_empty());
     }
 
     #[test]
@@ -377,6 +562,8 @@ mod tests {
             destination: "puck@vm:22".into(),
             host_key: KEY.into(),
             directs: directs.iter().map(|s| s.to_string()).collect(),
+            servers: Vec::new(),
+            memory: Default::default(),
         };
         let from = ssh::host_key_fingerprint(KEY).unwrap();
         let mut cfg = Config::default();
@@ -393,20 +580,59 @@ mod tests {
         assert_eq!((name_of(&cfg, "host:mac"), name_of(&cfg, "key:x")), (None, None));
         // Agent 只能列設定內的主機；移除主機時一併拿掉
         let main = cfg.agents.entry("main".into()).or_default();
-        main.coordinates = vec!["vm/dev".into(), "mac/dev".into()];
+        main.coordinates = vec!["vm:dev".into(), "mac:dev".into()];
         check(&cfg).unwrap();
         let mut gone = cfg.clone();
         gone.hosts.remove("vm");
+        // 有電腦連進來：可能由它轉送
+        check(&gone).unwrap();
+        let via = |v: &str| Route {
+            peer: key.clone(),
+            via: v.into(),
+        };
+        assert_eq!(route(&gone, "mac"), Some(via("")));
+        assert_eq!(route(&gone, "vm"), None, "nobody may connect");
+        gone.host_access.enabled = true;
+        assert_eq!(route(&gone, "vm"), Some(via("vm")));
+        assert_eq!(route(&gone, "../vm"), None);
+        let second = format!("SHA256:{}", "A".repeat(43));
+        gone.host_access.names.insert(second.clone(), "pc".into());
+        assert_eq!(route(&gone, "vm"), None, "two computers connect");
+        gone.host_access.follows = Some(from.clone());
+        assert_eq!(route(&gone, "vm"), Some(via("vm")));
+        gone.host_access = HostAccess::default();
+        gone.agents.get_mut("main").unwrap().coordinates.pop();
         assert!(check(&gone).unwrap_err().0.contains("no host vm"));
+        gone.agents.get_mut("main").unwrap().coordinates.push("dev".into());
+        forget_unknown(&mut gone);
+        check(&gone).unwrap();
+        assert_eq!(gone.agents["main"].coordinates, ["dev"]);
+        let mut gone = cfg.clone();
+        gone.hosts.insert("nas".into(), host(&["*", "vm:dev"]));
+        check(&gone).unwrap();
+        for bad in ["nas:dev", "lab:dev", "mac:dev"] {
+            gone.hosts.get_mut("nas").unwrap().directs = vec![bad.into()];
+            assert!(check(&gone).is_err(), "{bad}");
+        }
+        gone.hosts.insert("nas".into(), host(&["*", "vm:dev"]));
+        gone.hosts.remove("vm");
         forget(&mut gone, "vm");
         check(&gone).unwrap();
-        assert_eq!(gone.agents.values().next().unwrap().coordinates, ["mac/dev"]);
+        assert_eq!(gone.agents["main"].coordinates, ["mac:dev"]);
+        assert_eq!(gone.hosts["nas"].directs, ["*"]);
         // 同名、變形的名稱、directs
         cfg.host_access.names.insert(from.clone(), "vm".into());
         assert!(check(&cfg).is_err());
         cfg.host_access.names.insert(from, "Mac".into());
         assert!(check(&cfg).is_err());
-        for bad in [&["*", "dev"][..], &["dev", "dev"], &["../dev"], &["vm/dev"], &[""]] {
+        for bad in [
+            &["*", "dev"][..],
+            &["dev", "dev"],
+            &["../dev"],
+            &["vm:*"],
+            &["a/vm:dev"],
+            &[""],
+        ] {
             assert!(host(bad).check("vm").is_err(), "{bad:?}");
         }
     }

@@ -235,7 +235,7 @@ fn start(ctx: &Context, cli: &Cli) -> Result<()> {
         note("building the HTTPS proxy (first use or after an update; this can take a few minutes)");
         cli.report();
         let _ = std::fs::remove_file(&stamp);
-        clock::checked(ctx, || build::run_satellite(ctx, HTTPS_PROFILE, "umbriel"))?;
+        clock::checked(ctx, || build::run_satellite(ctx, "umbriel"))?;
         note("starting the HTTPS proxy");
     }
     let mut up = engine.compose();
@@ -260,6 +260,73 @@ fn session(ctx: &Context, cli: &Cli) -> Result<()> {
         port: AtomicU16::new(Config::load_readonly(&ctx.home)?.web.dev_port),
     };
     channel(child, &real)
+}
+
+// ---------------------------------------------------------------- 連到這台的電腦簽的憑證
+
+/// 沒有再收到多久後，改回這台自己的 CA
+const LENT_FOR: Duration = Duration::from_secs(5 * 60);
+/// 連到這台的電腦多久送一次
+pub const LEND_EVERY: Duration = Duration::from_secs(60);
+
+/// 連到這台的電腦以它自己的 CA 簽的憑證 (`docs/hosts.md`)：它的瀏覽器只要信任它自己的 CA。只在記憶體
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lent {
+    pub names: Vec<String>,
+    pub cert_pem: String,
+    pub key_pem: String,
+}
+
+struct Kept {
+    from: String,
+    lent: Lent,
+    until: Instant,
+}
+
+/// 目前收到的；過期的不算
+#[derive(Default)]
+struct Loan(Option<Kept>);
+
+impl Loan {
+    /// 同時只用一台的：先來的優先，直到它斷線
+    fn take(&mut self, from: &str, lent: Lent, now: Instant) -> std::result::Result<(), String> {
+        for n in &lent.names {
+            uran_web_proto::agents::HttpsName::parse(n).map_err(|e| e.to_string())?;
+        }
+        tls::check_custom_pem(lent.cert_pem.as_bytes(), lent.key_pem.as_bytes()).map_err(|e| e.0)?;
+        if self.0.as_ref().is_some_and(|k| k.from != from && k.until > now) {
+            return Err("another computer already signs the certificate here".into());
+        }
+        self.0 = Some(Kept {
+            from: from.into(),
+            lent,
+            until: now + LENT_FOR,
+        });
+        Ok(())
+    }
+
+    /// 涵蓋這些名稱的 (憑證, 私鑰)
+    fn covering(&self, names: &[String], now: Instant) -> Option<(String, String)> {
+        let k = self.0.as_ref().filter(|k| k.until > now)?;
+        names
+            .iter()
+            .all(|n| k.lent.names.contains(n))
+            .then(|| (k.lent.cert_pem.clone(), k.lent.key_pem.clone()))
+    }
+}
+
+static LOAN: Mutex<Loan> = Mutex::new(Loan(None));
+
+fn loan() -> MutexGuard<'static, Loan> {
+    LOAN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 收下連到這台的電腦簽的憑證。`from`：它的 key
+pub fn borrow(from: &str, lent: Lent) -> std::result::Result<(), String> {
+    loan().take(from, lent, Instant::now())?;
+    wake();
+    Ok(())
 }
 
 /// 一條控制通道需要的外部動作 (測試以本機程序代替容器)
@@ -314,11 +381,18 @@ impl Host for Real<'_> {
     }
 
     fn certificate(&self, names: &[String]) -> Result<(String, String)> {
-        tls::issue_dev(&self.ctx.home, names)
+        let lent = loan().covering(names, Instant::now());
+        lent.map_or_else(|| tls::issue_dev(&self.ctx.home, names), Ok)
     }
 
     fn ca(&self) -> Vec<u8> {
-        std::fs::read(self.ctx.path("tls/web-ca.crt")).unwrap_or_default()
+        let names: Vec<String> = self.routes().keys().cloned().collect();
+        let lent = loan().covering(&names, Instant::now());
+        // 借來的以憑證本身辨認：換了、過期時都會重新送給 umbriel
+        lent.map_or_else(
+            || std::fs::read(self.ctx.path("tls/web-ca.crt")).unwrap_or_default(),
+            |(cert, _)| cert.into_bytes(),
+        )
     }
 
     fn ready(&self, port: u16, names: Vec<String>) {
@@ -937,6 +1011,38 @@ mod tests {
     }
 
     /// 兩個程序直接相接；接不上時分辨沒有程式在聽、容器沒在執行與其他原因，每種只回報一次
+    /// 借來的憑證：同時只用一台的，涵蓋全部名稱才用，過期就不用；不成對的不收
+    #[test]
+    fn a_borrowed_certificate_covers_every_name_until_it_expires() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let names = |l: &[&str]| l.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let lend = |l: &[&str]| {
+            let (cert_pem, key_pem) = tls::issue_for_host(&h, &names(l), "uran.localhost").unwrap();
+            Lent {
+                names: names(l),
+                cert_pem,
+                key_pem,
+            }
+        };
+        assert!(tls::issue_for_host(&h, &names(&["app", "uran"]), "uran.localhost").is_err());
+        assert!(tls::issue_for_host(&h, &names(&["app.evil"]), "uran.localhost").is_err());
+        let (now, mut l) = (Instant::now(), Loan::default());
+        let a = lend(&["app", "api"]);
+        l.take("mac", a.clone(), now).unwrap();
+        assert_eq!(l.covering(&names(&["api"]), now).unwrap().0, a.cert_pem);
+        assert!(l.covering(&names(&["api", "new"]), now).is_none());
+        assert!(l.take("other", lend(&["api"]), now).is_err());
+        assert!(l.covering(&names(&["api"]), now + LENT_FOR).is_none());
+        l.take("other", lend(&["api"]), now + LENT_FOR).unwrap();
+        let mut bad = lend(&["api"]);
+        bad.names = names(&["../x"]);
+        assert!(l.take("other", bad.clone(), now).is_err());
+        bad.names = names(&["api"]);
+        bad.key_pem = "x".into();
+        assert!(l.take("other", bad, now).is_err());
+    }
+
     #[test]
     fn both_ends_are_joined_and_failures_are_told_apart() {
         let tmp = tempfile::tempdir().unwrap();

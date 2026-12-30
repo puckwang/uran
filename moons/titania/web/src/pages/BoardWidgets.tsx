@@ -4,6 +4,7 @@
 // 點任務在總覽右側開任務面板 (#/?task=<id>)；點 Agent 名稱在側邊欄看 Agent。
 // 狀態 (等待中、處理中、待核准、今天完成、今天失敗) 在頂列 (components/Shell)
 
+import { TASK_QUERY } from "../lib/router";
 import { useHref, apiOn, type HostName, type OnHost, hostKey, HostTag, ItemScope, tagged, useGo, useHost, useRemotes } from "../lib/hosts";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { setRootVar } from "../lib/rootVars";
@@ -567,7 +568,7 @@ export function useBoard(on: boolean = true, openAgent: (name: string, from?: Ev
         </div>
         {pick === "" && board.activeMore > 0 && (
           <p className="bd-empty">
-            <a href={href({ page: "tasks", id: null, filter: { status: "running", q: "" } })}>另有 {board.activeMore} 筆處理中</a>
+            <a href={href({ page: "tasks", id: null, filter: { ...TASK_QUERY, status: "running" } })}>另有 {board.activeMore} 筆處理中</a>
           </p>
         )}
         {waiting.length > 0 && (

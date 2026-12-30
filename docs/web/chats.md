@@ -453,6 +453,7 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 | `POST /api/chats/resume_now` | 等配額重置的對話立即續跑：`{id}` (見[配額用完後續跑](../tasks.md#配額用完後續跑)) |
 | `POST /api/chats/resume_cancel` | 取消配額重置後的續跑：`{id}` |
 | `POST /api/chats/unqueue` | 取消排入：`{id, queue_id}` |
+| `POST /api/chats/unsend` | 取消[等其他主機連上](../hosts.md#指揮)才送的工作：`{id, work}`，已送出時回 409 |
 | `POST /api/chats/send-now` | 立即送出排入的一則：`{id, queue_id}`；沒有進行中的回合、訊息已送出或不是你的時 409 |
 | `GET /api/chats/commands?agent=` | 可用的 [`/名稱`](#-指令)：`{commands: [{name, description?, hint?}]}` |
 | `POST /api/chats/upload` | 附加檔案，一段最多 512 KiB (base64)：第一段 `{agent, name, bytes, offset: 0, data}`，之後 `{id, offset, data}`，`offset` 要等於已收到的長度；回 `{id, …}` |

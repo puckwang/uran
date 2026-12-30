@@ -8,7 +8,18 @@ const RANGES = { "1h": [60, MIN], "5h": [60, 5 * MIN], "24h": [96, 15 * MIN], "7
 const tok = (input, output, cache_read, cache_creation, cache_creation_1h = 0) => ({ input, output, cache_read, cache_creation, cache_creation_1h });
 
 /** null：不認得的期間 (400)。fps 的 session 在 1 小時前結束，1h 只有 dev 的 */
-export function usageView(range) {
+export function usageView(range, agent) {
+  if (agent === null) return null;
+  const v = allUsage(range);
+  if (v === null) return null;
+  const agents = [...new Set(v.sessions.map((s) => s.agent))].sort();
+  if (agent === "") return { ...v, agents };
+  const sessions = v.sessions.filter((s) => s.agent === agent);
+  const models = v.models.filter((m) => sessions.some((s) => s.model === m.model));
+  return { ...v, agents, sessions, models, session_count: sessions.length, trend: sessions.length === 0 ? v.trend.map(() => tok(0, 0, 0, 0)) : v.trend, tools: agent === "dev" ? [{ tool: "Bash", count: 22, failures: 0 }] : v.tools.slice(0, 2), skills: v.skills.filter((s) => s.agent === agent) };
+}
+
+function allUsage(range) {
   if (!Object.hasOwn(RANGES, range ?? "")) return null;
   const [n, bucket_ms] = RANGES[range];
   const now = Date.now();

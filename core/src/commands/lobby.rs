@@ -1,6 +1,8 @@
 //! 對話大廳 (`docs/web/lobby.md`)：agent 的 tool `read_topic`、`mention_agent`，與 WebUI 的 `lobby.*`。
 //! 話題與接力次數的規則在 [`crate::tasks::lobby`]；送達沿用對話排入的訊息 ([`super::web_chats::send_queued`]、[`super::interject`])。
 
+pub(super) mod far;
+
 use std::sync::Mutex;
 
 use serde::Deserialize;
@@ -22,7 +24,7 @@ use crate::features::Feature;
 use crate::home::Home;
 use crate::tasks::Store;
 use crate::tasks::chats::{Chat, State};
-use crate::tasks::lobby::{LIMIT, Mention, ORIGIN, Plan, Posted, Seat, Target, Topic};
+use crate::tasks::lobby::{FarSeat, LIMIT, Mention, Message, ORIGIN, Plan, Posted, Seat, Speaker, Target, Topic};
 
 /// 稽核事件與 WebUI 通知的種類
 const EVENT: &str = "lobby";
@@ -95,12 +97,22 @@ fn target(name: &str, a: &AgentEntry) -> Target {
     }
 }
 
+/// 這台的 Agent，或加入的主機的 `<主機>:<Agent>`
+fn target_of(cfg: &Config, name: &str) -> Option<Target> {
+    if far::known(cfg, name) {
+        return Some(Target {
+            agent: name.into(),
+            environment: String::new(),
+        });
+    }
+    cfg.agents.get(name).map(|a| target(name, a))
+}
+
 /// @ 的 Agent 都存在
 fn targets<'a>(cfg: &Config, names: impl Iterator<Item = &'a str>) -> Result<Vec<Target>> {
     names
         .map(|n| {
-            let a = cfg.agents.get(n);
-            a.map(|a| target(n, a))
+            target_of(cfg, n)
                 .ok_or_else(|| Error::new(format!("agent {} does not exist", crate::sanitize::terminal_safe(n))))
         })
         .collect()
@@ -123,23 +135,26 @@ fn merged(mut a: Value, b: Value) -> Value {
 
 /// 大廳的對話收到一則訊息時的提示。`from`：@ 它的 Agent，使用者的為 `None`
 pub(super) fn prompt(cfg: &Config, store: &Store, c: &Chat, text: &str, from: Option<&str>) -> String {
-    let earlier = store
-        .lobby_of_chat(&c.id)
-        .and_then(|t| {
-            let (Some(t), Some(m)) = (t, store.lobby_asked(&c.id)?) else {
-                return Ok(0);
-            };
-            Ok(store.lobby_messages(t, m.id, MAX_SHOWN)?.len())
-        })
-        .unwrap_or(0);
-    let earlier = match earlier {
+    let asked = far::asked(store, &c.id);
+    let here = || {
+        store
+            .lobby_of_chat(&c.id)
+            .and_then(|t| {
+                let (Some(t), Some(m)) = (t, store.lobby_asked(&c.id)?) else {
+                    return Ok(0);
+                };
+                Ok(store.lobby_messages(t, m.id, MAX_SHOWN)?.len())
+            })
+            .unwrap_or(0)
+    };
+    let earlier = match asked.map_or_else(here, |a| a.0) {
         0 => String::new(),
         n => format!(
             " This topic has {n} earlier message{}, by the user or by other agents: call read_topic when you need them.",
             if n == 1 { "" } else { "s" }
         ),
     };
-    let relay = if cfg.lobby.relay() > 0 {
+    let relay = if asked.map_or(cfg.lobby.relay() > 0, |a| a.1) {
         " To hand something to another agent, call mention_agent; writing @name in your reply reaches nobody."
     } else {
         ""
@@ -169,11 +184,11 @@ pub(super) fn mentioned(from: &str, text: &str) -> String {
 
 /// 這個 session 是大廳的對話 (miranda 依它列 tool)：(可以讀話題, 可以 @)
 pub(super) fn available(store: &Store, cfg: &Config, agent: &str, session: &str) -> (bool, bool) {
-    let in_lobby = enabled(cfg)
-        && chat::live_turn(agent, session)
-            .and_then(|(id, _)| store.chat(&id).ok().flatten())
-            .is_some_and(|c| is_lobby(&c) && !tainted(store, &c));
-    (in_lobby, in_lobby && cfg.lobby.relay() > 0)
+    let c = chat::live_turn(agent, session)
+        .and_then(|(id, _)| store.chat(&id).ok().flatten())
+        .filter(|c| enabled(cfg) && is_lobby(c) && !tainted(store, c));
+    let relay = |c: &Chat| far::asked(store, &c.id).map_or(cfg.lobby.relay() > 0, |a| a.1);
+    (c.is_some(), c.is_some_and(|c| relay(&c)))
 }
 
 /// 呼叫 tool 的大廳對話；處理過不受信任任務的拒絕
@@ -199,28 +214,41 @@ struct ReadArgs {
     before: Option<u64>,
 }
 
-/// `read_topic`：同一個話題中，最近一則 @ 它的訊息之前的，由新到舊
-fn read(store: &Store, c: &Chat, a: ReadArgs) -> Result<Value> {
-    let (Some(topic), Some(asked)) = (store.lobby_of_chat(&c.id)?, store.lobby_asked(&c.id)?) else {
-        return Err(Error::new("read_topic works only in a lobby chat"));
+/// 寫的當下，或之後處理過不受信任的任務：不提供內容
+fn withheld(store: &Store, m: &Message) -> Result<bool> {
+    let Some(id) = m.chat.as_ref().filter(|_| !m.untrusted) else {
+        return Ok(m.untrusted);
     };
+    let far = store.lobby_far(id)?.is_some_and(|f| f.untrusted);
+    Ok(far || store.chat(id)?.is_some_and(|w| tainted(store, &w)))
+}
+
+/// `read_topic`：同一個話題中，最近一則 @ 它的訊息之前的，由新到舊
+fn read(store: &Store, cfg: &Config, c: &Chat, a: ReadArgs) -> Result<Value> {
     let before = a.before.map_or(i64::MAX, |b| i64::try_from(b).unwrap_or(i64::MAX));
-    let list = store.lobby_messages(topic, before.min(asked.id), READ_MAX + 1)?;
+    let list: Vec<(i64, String, Option<String>)> = if let Some(there) = store.lobby_ask(&c.id)? {
+        far::read(cfg, &there, before)
+    } else {
+        let (Some(topic), Some(asked)) = (store.lobby_of_chat(&c.id)?, store.lobby_asked(&c.id)?) else {
+            return Err(Error::new("read_topic works only in a lobby chat"));
+        };
+        let list = store
+            .lobby_messages(topic, before.min(asked.id), READ_MAX + 1)?
+            .into_iter();
+        list.map(|m| {
+            let hide = withheld(store, &m)?;
+            Ok((m.id, m.agent, (!hide).then_some(m.text)))
+        })
+        .collect::<Result<_>>()?
+    };
     let mut out = Vec::new();
     let mut used = 0;
     let mask = chat::mask();
-    for m in &list {
-        // 寫的當下，或之後處理過不受信任的任務：不提供內容
-        let withheld = m.untrusted
-            || match &m.chat {
-                Some(id) => store.chat(id)?.is_some_and(|w| tainted(store, &w)),
-                None => false,
-            };
-        let from = if m.agent.is_empty() { "user" } else { &m.agent };
-        let item = if withheld {
-            json!({"id": m.id, "from": from, "withheld": "it handled an untrusted task"})
-        } else {
-            json!({"id": m.id, "from": from, "text": mask.text(&m.text, usize::MAX)})
+    for (id, agent, text) in &list {
+        let from = if agent.is_empty() { "user" } else { agent };
+        let item = match text {
+            None => json!({"id": id, "from": from, "withheld": "it handled an untrusted task"}),
+            Some(t) => json!({"id": id, "from": from, "text": mask.text(t, usize::MAX)}),
         };
         used += item.to_string().len();
         if out.len() == READ_MAX || (used > READ_BYTES && !out.is_empty()) {
@@ -243,9 +271,13 @@ struct MentionArgs {
     text: String,
 }
 
-fn mention(store: &Store, home: &Home, cfg: &Config, c: &Chat, a: MentionArgs) -> Result<Value> {
+fn no_relay() -> Error {
+    Error::new("agents may not mention each other (lobby.mentions is 0)")
+}
+
+fn mention(store: &Store, home: &Home, cfg: &Config, c: &Speaker, a: MentionArgs) -> Result<Value> {
     if cfg.lobby.relay() == 0 {
-        return Err(Error::new("agents may not mention each other (lobby.mentions is 0)"));
+        return Err(no_relay());
     }
     if !(1..=MAX_TARGETS).contains(&a.agents.len()) {
         return Err(Error::new(format!("agents must list 1 to {MAX_TARGETS} agents")));
@@ -260,9 +292,10 @@ fn mention(store: &Store, home: &Home, cfg: &Config, c: &Chat, a: MentionArgs) -
         .map(|s| chat::mask().stored(&s))
         .ok_or_else(|| Error::new(format!("text must be 1 to {MAX_MENTION} characters")))?;
     let to = targets(cfg, a.agents.iter().map(String::as_str))?;
+    far::may_all(cfg, &c.agent, &to)?;
     // 先寫稽核：寫不進去就不送
     let check = |p: &Plan| {
-        let fields = json!({"action": "mention", "via": "agent", "agent": c.agent, "chat": c.id,
+        let fields = json!({"action": "mention", "via": "agent", "agent": c.agent, "chat": c.chat,
                             "sha256": sha(&text), "bytes": text.len()});
         record(home, merged(fields, planned(p)))
     };
@@ -285,6 +318,7 @@ fn mention(store: &Store, home: &Home, cfg: &Config, c: &Chat, a: MentionArgs) -
         topic,
         ..
     } = posted.map_err(|e| if e.0 == LIMIT { Error::new(limit()) } else { e })?;
+    post_far(store, cfg);
     if first_held
         && let Err(e) = store.notice_add(
             &c.agent,
@@ -303,6 +337,11 @@ fn mention(store: &Store, home: &Home, cfg: &Config, c: &Chat, a: MentionArgs) -
     Ok(json!({"delivered": delivered, "held": held, "remaining": remaining, "note": note}))
 }
 
+/// @ 了其他主機的 Agent：立刻放進信箱。放不下時由 daemon 之後再試
+fn post_far(store: &Store, cfg: &Config) {
+    far::post_due(store, cfg).unwrap_or_else(|e| log(&e));
+}
+
 fn record(home: &Home, fields: Value) -> Result<()> {
     crate::audit::Audit::open_host(&home.root)
         .and_then(|a| a.try_record(EVENT, fields))
@@ -313,8 +352,14 @@ pub(super) fn tool(store: &Store, home: &Home, cfg: &Config, from: &Origin, op: 
     let c = caller(store, cfg, from, op)?;
     let bad = |e: serde_json::Error| Error::new(format!("invalid arguments: {e}"));
     match op {
-        "read_topic" => read(store, &c, serde_json::from_value(a).map_err(bad)?),
-        "mention_agent" => mention(store, home, cfg, &c, serde_json::from_value(a).map_err(bad)?),
+        "read_topic" => read(store, cfg, &c, serde_json::from_value(a).map_err(bad)?),
+        "mention_agent" => {
+            let a = serde_json::from_value(a).map_err(bad)?;
+            match store.lobby_ask(&c.id)? {
+                Some(there) => far::mention_there(store, home, cfg, &c, &there, a),
+                None => mention(store, home, cfg, &Speaker::from(&c), a),
+            }
+        }
         _ => Err(Error::new("unknown lobby tool")),
     }
 }
@@ -330,6 +375,11 @@ pub(super) fn ended(store: &Store, c: &Chat, reply: &str, error: Option<&str>, s
     let error = error.map(|e| mask.text(e, 500));
     let error = if stopped { Some(STOPPED.to_string()) } else { error };
     let reply = (error.is_none()).then(|| cut(&mask.text(reply, usize::MAX)));
+    match far::ended(store, c, reply.as_deref(), error.as_deref()) {
+        Ok(false) => {}
+        Ok(true) => return,
+        Err(e) => return log(&e),
+    }
     if let Err(e) = store.lobby_ended(c, reply.as_deref(), error.as_deref(), tainted(store, c)) {
         log(&e);
     }
@@ -374,7 +424,7 @@ pub(super) fn list(ctx: &Context, mask: &Masker, a: &LobbyList) -> OpResult {
     let views: Vec<LobbyTopic> = list
         .iter()
         .take(MAX_TOPICS)
-        .map(|t| view(&cfg, &store, mask, t))
+        .map(|t| view(&ctx.home, &cfg, &store, mask, t))
         .collect::<Result<_>>()
         .map_err(internal)?;
     let topics = fit(views.into_iter());
@@ -385,7 +435,7 @@ pub(super) fn list(ctx: &Context, mask: &Masker, a: &LobbyList) -> OpResult {
     })
 }
 
-fn view(cfg: &Config, store: &Store, mask: &Masker, t: &Topic) -> Result<LobbyTopic> {
+fn view(home: &Home, cfg: &Config, store: &Store, mask: &Masker, t: &Topic) -> Result<LobbyTopic> {
     let all = store.lobby_messages(t.id, i64::MAX, usize::MAX >> 1)?;
     let mentions = store.lobby_mentions(t.id)?;
     let of = |m: i64, f: &dyn Fn(&Mention) -> bool| -> Vec<String> {
@@ -444,13 +494,16 @@ fn view(cfg: &Config, store: &Store, mask: &Masker, t: &Topic) -> Result<LobbyTo
         seats: seats
             .iter()
             .filter(newest)
-            .map(|s| seat(cfg, store, mask, s))
+            .map(|s| seat(home, cfg, store, mask, s))
             .collect::<Result<_>>()?,
         held,
     })
 }
 
-fn seat(cfg: &Config, store: &Store, mask: &Masker, s: &Seat) -> Result<LobbySeat> {
+fn seat(home: &Home, cfg: &Config, store: &Store, mask: &Masker, s: &Seat) -> Result<LobbySeat> {
+    if let Some(f) = store.lobby_far(&s.chat)? {
+        return Ok(far::seat(home, cfg, mask, s, &f));
+    }
     let mut out = LobbySeat {
         agent: s.agent.clone(),
         chat: s.chat.clone(),
@@ -462,6 +515,7 @@ fn seat(cfg: &Config, store: &Store, mask: &Masker, s: &Seat) -> Result<LobbySea
         approval: false,
         error: s.error.as_deref().map(|e| mask.field(e)),
         resume_ms: None,
+        offline: false,
     };
     let Some(c) = store.chat(&s.chat)? else {
         return Ok(out);
@@ -499,6 +553,7 @@ pub(super) fn send(ctx: &Context, mask: &Masker, actor: &Username, a: &LobbySend
         store.lobby_say(&cfg.agents, a.topic.map(id_i64), text, &to, &chat::new_uuid, &check)
     };
     let posted = post().map_err(|e| mask.field(&e.0))?;
+    post_far(&store, &cfg);
     to_value(LobbySent {
         topic: posted.topic.max(0) as u64,
     })
@@ -528,7 +583,7 @@ pub(super) fn act(ctx: &Context, mask: &Masker, actor: &Username, a: &LobbyAct) 
                         &cfg.agents,
                         root,
                         cfg.lobby.relay(),
-                        &|n| cfg.agents.get(n).map(|a| target(n, a)),
+                        &|n| target_of(&cfg, n),
                         &chat::new_uuid,
                         &|c| Ok(tainted(&store, c)),
                         &check("continue"),
@@ -538,6 +593,7 @@ pub(super) fn act(ctx: &Context, mask: &Masker, actor: &Username, a: &LobbyAct) 
         }
     };
     run().map_err(|e| mask.field(&e.0))?;
+    post_far(&store, &cfg);
     Ok(json!({}))
 }
 
@@ -546,7 +602,7 @@ mod tests {
     use super::super::chat::tests::{Fake, OK, SERIAL, events, fake, session_of, settle as finish, turn};
     use super::super::services::TEST_READY;
     use super::*;
-    use crate::tasks::lobby::{MAX_HELD, Message, QUIET_DAYS};
+    use crate::tasks::lobby::{MAX_HELD, QUIET_DAYS};
     use crate::time::{self, DAY_MS};
 
     /// 依收到的提示回覆：等 `$ARGS.go` 才結束
