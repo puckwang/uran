@@ -182,6 +182,14 @@ core 以 `exec -i uran-oberon /oberon control` 連到容器內的 unix socket `/
         - 機密 Issue (或沒有 `confidential` 欄位) 拒絕
         - `notes` 不含系統留言與 internal note；`description` ≤ 12 KiB，每則留言 ≤ 8 KiB
         - 需要 `allow.review_mr` 或 `allow.process_issue`
+- `read_images` (`kind`：`mr`、`issue`、`project`、`iid`、`images`、`mode`)：描述與公開留言中的圖片
+    - `images`：1 到 10 個編號 (標記 `[image <編號>: 檔名]` 的 12 個 hex 字元)；重複的只讀一次
+    - `mode`：`trusted` (信任的使用者貼的)、`all`；`off` 時拒絕，沒帶或其他值也拒絕
+    - `result`：`project_id`、`path`、`id`、`images`：每張為 `image`、`name`、`author`、`size`，或 `image`、`error`
+        - 一張 ≤ 10 MiB，合計 ≤ 20 MiB
+        - 機密 Issue 拒絕；internal note、系統留言、code block 內的不算
+        - 需要 `allow.review_mr`；`issue` 為 `allow.review_mr` 或 `allow.process_issue`
+- `image_data` (`id`、`offset`)：分段讀 `read_images` 取得的圖片，依 `images` 的順序接在一起；格式同 `repo_data`，最多保留 8 次的結果
 - `read_reports` (`kind`：`mr`、`iid`、`logs`，`project_id` 與 `project` (id 或路徑) 剛好一個)
     - `logs`：`mode` (`all`、`failed`，其他為不給讀)、`exclude` (名稱或 stage，`*` 萬用字元)：哪些 job 的 log 可以讀
     - `offset`：選用，失敗測試 (或 `jobs` 的 job) 的起點

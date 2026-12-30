@@ -253,6 +253,7 @@ export const FORMS: Record<FormSection, Group[]> = {
       rows: [
         { key: "gitlab.read.job_logs", label: "MR 的 job log", kind: choice(["all", "全部"], ["failed", "只有失敗的"], ["off", "不給讀"]) },
         { key: "gitlab.read.exclude_jobs", label: "不給讀的 job", kind: LIST },
+        { key: "gitlab.read.images", label: "MR、Issue 的圖片", kind: choice(["all", "所有人貼的"], ["trusted", "信任的人貼的"], ["off", "不給讀"]) },
       ],
     },
     {
@@ -480,6 +481,7 @@ export const HELP: Record<string, string> = {
   "gitlab.perm.pipeline": "重跑範圍內 MR 最新 pipeline 失敗的 job，或觸發新的。預設詢問。\n手動 job、fork 與受保護分支的 MR 一律不行。設為允許時，不信任的人開的 MR 仍會問你。",
   "gitlab.read.job_logs": "Agent 能讀範圍內 MR 哪些 job 的 log。預設全部；像密碼、金鑰的內容會遮住。",
   "gitlab.read.exclude_jobs": "這些 job 的 log 不給 Agent 讀，填 job 名稱或 stage，* 為萬用字元，最多 100 個。例：deploy*\nAgent 仍看得到 job 的名稱與狀態。",
+  "gitlab.read.images": "Agent 能看描述與留言裡誰貼的圖片。預設信任的人：觸發者與信任的使用者。\nAgent 需要時才讀，一張約 2,700 token。圖片裡的秘密不會遮住。需要 GitLab 17.4 以上。",
   "gitlab.perm.merge": "合併範圍內的 MR，沒接手的也能合併。預設詢問，核准只對當時的 commit 有效。\nGitLab 認定可以合併時才會合併。你在 GitLab 頁按 Merge 不受影響。",
   "gitlab.comment_filters.mentions": "留言可以 @ 誰，含你從 uran 發的。\n只有信任名單 (預設)：觸發者與信任的使用者，最多 3 個。\n任何使用者：最多 3 個，@all、@here 與子群組仍會擋。\n不限：@all 也可以。",
   "gitlab.comment_filters.refs": "proj#1、group/proj!2 不變成連結，避免在其他專案留下紀錄。",
@@ -587,6 +589,7 @@ const RISKS: Record<string, readonly Risk[]> = {
   "gitlab.perm.approve": [[is("allow"), "Agent 的 approve 會算進合併的條件，不再問你"]],
   "gitlab.perm.pipeline": [[is("allow"), "Agent 會直接執行 CI，用掉額度；CI 有自動部署時也會跟著執行"]],
   "gitlab.perm.merge": [[is("allow"), "Agent 會直接合併 MR，不再問你。合併後收不回，只能另外 revert"]],
+  "gitlab.read.images": [[is("all"), "圖片可能藏有要 Agent 做壞事的指示，你不一定看得出來"]],
   "gitlab.push_foreign": [[is("allow"), "Agent 會直接推到別人的分支，不再問你"]],
   "gitlab.push_key_shapes": [[is("notify"), "如果是真的金鑰，會留在 GitLab 上"]],
   "gitlab.push_secrets": [[is("notify"), "秘密會留在 GitLab 上"]],

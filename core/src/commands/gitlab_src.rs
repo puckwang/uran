@@ -256,20 +256,12 @@ pub fn fetch_into(gitlab: &GitlabConfig, link: &Oberon, spec: &str, dir: &Path) 
     Ok((s.name, out_file, path.to_string(), pinned))
 }
 
-/// 分段讀完 oberon 取得的內容 (所有檔案依清單的順序接在一起)，再寫出每個 (目的地, 大小)。
-/// 總大小超過上限、沒有進展或比清單多時拒絕，什麼都不寫
-fn fetch_files(link: &Oberon, id: &str, wanted: &[(PathBuf, usize)]) -> Result<()> {
-    let total: usize = wanted.iter().map(|(_, n)| n).sum();
-    if total as u64 > crate::claude::MAX_TOTAL_BYTES {
-        return Err(Error::new(format!(
-            "larger than {} MiB in total",
-            crate::claude::MAX_TOTAL_BYTES / 1024 / 1024
-        )));
-    }
+/// 分段讀完 oberon 以 `id` 保留的 `total` bytes (`op`：`repo_data`、`image_data`)；沒有進展或比 `total` 多時錯誤
+pub(super) fn read_parts(link: &Oberon, op: &str, id: &str, total: usize) -> Result<Vec<u8>> {
     let mut data = Vec::with_capacity(total);
     while data.len() < total {
         let args = json!({"id": id, "offset": data.len()});
-        let got = link.call("repo_data", args, oberon::CHECKOUT_TIMEOUT)?;
+        let got = link.call(op, args, oberon::CHECKOUT_TIMEOUT)?;
         let part = got
             .get("hex")
             .and_then(Value::as_str)
@@ -278,6 +270,20 @@ fn fetch_files(link: &Oberon, id: &str, wanted: &[(PathBuf, usize)]) -> Result<(
             .ok_or_else(|| Error::new("unexpected file content from oberon"))?;
         data.extend_from_slice(&part);
     }
+    Ok(data)
+}
+
+/// 分段讀完 oberon 取得的內容 (所有檔案依清單的順序接在一起)，再寫出每個 (目的地, 大小)。
+/// 總大小超過上限、沒有進展或比清單多時拒絕，什麼都不寫
+fn fetch_files(link: &Oberon, id: &str, wanted: &[(PathBuf, usize)]) -> Result<()> {
+    let total: usize = wanted.iter().map(|(_, n)| n).fold(0, |a, n| a.saturating_add(*n));
+    if total as u64 > crate::claude::MAX_TOTAL_BYTES {
+        return Err(Error::new(format!(
+            "larger than {} MiB in total",
+            crate::claude::MAX_TOTAL_BYTES / 1024 / 1024
+        )));
+    }
+    let data = read_parts(link, "repo_data", id, total)?;
     let mut rest = data.as_slice();
     for (target, size) in wanted {
         let (one, after) = rest.split_at(*size);

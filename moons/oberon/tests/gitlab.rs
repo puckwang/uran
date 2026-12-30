@@ -7726,3 +7726,217 @@ async fn pipelines_run_only_as_checked() {
         assert!(v["error"].as_str().unwrap().contains("pipeline is off"), "{v}");
     }
 }
+
+/// read_images：只給貼在這個 MR、Issue 的公開內容、上傳到這個專案、作者符合設定的圖片
+#[tokio::test]
+async fn images_are_read_only_from_what_the_agent_can_see() {
+    const OLD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let sec = |c: char| c.to_string().repeat(32);
+    let img = |c: char| format!("![x](/uploads/{}/{c}.png)", sec(c));
+    let s = server().await;
+    let get = |p: String, body: Value| {
+        Mock::given(method("GET"))
+            .and(path(p))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+    };
+    for (id, p) in [(7, "g/p"), (8, "g/other")] {
+        get(
+            format!("/api/v4/projects/{id}"),
+            json!({"id": id, "path_with_namespace": p, "default_branch": "main",
+                   "http_url_to_repo": format!("{}/{p}.git", s.uri())}),
+        )
+        .mount(&s)
+        .await;
+    }
+    let issue = |iid: u64, confidential: bool| {
+        json!({"iid": iid, "title": "t", "state": "opened", "author": {"id": 1, "username": "alice"},
+               "confidential": confidential,
+               "description": format!("{} ![o]({}/-/project/7/uploads/{}/o.png)", img('a'), s.uri(), sec('0'))})
+    };
+    let note = |who: &str, body: String, internal: bool| {
+        json!({"id": 1, "body": body, "author": {"id": 5, "username": who}, "created_at": "2026-11-02T00:00:00Z",
+               "internal": internal})
+    };
+    get("/api/v4/projects/7/issues/5".into(), issue(5, false))
+        .mount(&s)
+        .await;
+    get("/api/v4/projects/7/issues/6".into(), issue(6, true))
+        .mount(&s)
+        .await;
+    get(
+        "/api/v4/projects/7/issues/5/notes".into(),
+        json!([
+            note("mallory", format!("{} {}", img('b'), img('e')), false),
+            note("bob", img('e'), false),
+            note("alice", img('c'), true),
+            note("alice", format!("`{}` {}", img('d'), img('f')), false),
+            note(
+                "alice",
+                format!("![x](/-/project/8/uploads/{}/1.png) {}", sec('1'), img('2')),
+                false
+            ),
+            note("alice", format!("{} {} {}", img('3'), img('4'), img('5')), false),
+        ]),
+    )
+    .mount(&s)
+    .await;
+    get(
+        "/api/v4/projects/7/merge_requests/77".into(),
+        json!({"iid": 77, "title": "t", "state": "opened", "author": {"id": 9, "username": "mallory"},
+               "description": img('b'), "sha": null, "source_branch": "a", "target_branch": "main"}),
+    )
+    .mount(&s)
+    .await;
+    get("/api/v4/projects/7/merge_requests/77/notes".into(), json!([]))
+        .mount(&s)
+        .await;
+    let big: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+    let file = |c: char| Mock::given(method("GET")).and(path(format!("/api/v4/projects/7/uploads/{}/{c}.png", sec(c))));
+    let ok = |b: Vec<u8>| ResponseTemplate::new(200).set_body_bytes(b);
+    file('a').respond_with(ok(big.clone())).mount(&s).await;
+    for c in ['0', 'b', 'c', 'd', 'e'] {
+        file(c).respond_with(ok(vec![c as u8])).mount(&s).await;
+    }
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v4/projects/7/uploads/{}/o.png", sec('0'))))
+        .respond_with(ok(b"zero".to_vec()))
+        .mount(&s)
+        .await;
+    file('2')
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "https://bucket.example/x?sig=1"))
+        .mount(&s)
+        .await;
+    for (c, n) in [('3', 10), ('4', 10), ('5', 11)] {
+        file(c).respond_with(ok(vec![0; n * 1024 * 1024])).mount(&s).await;
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
+    let (r, w) = tokio::io::split(theirs);
+    let l2 = link.clone();
+    tokio::spawn(async move { l2.attach(r, w).await });
+    let (cr, mut cw) = tokio::io::split(ours);
+    let mut cr = BufReader::new(cr);
+    let init = json!({"id": 1, "op": "init", "args": cfg(&s.uri()).token_json()});
+    assert_eq!(call(&mut cw, &mut cr, &init.to_string()).await["ok"], true);
+    let req = |op: &str, args: Value| json!({"id": 2, "op": op, "args": args}).to_string();
+    let read = |kind: &str, iid: u64, mode: &str, ids: &[&str]| {
+        req(
+            "read_images",
+            json!({"kind": kind, "project": "7", "iid": iid, "mode": mode, "images": ids}),
+        )
+    };
+    let id = |c: char| c.to_string().repeat(12);
+
+    // 內容分段交給 core，順序同清單
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &read("issue", 5, "trusted", &[&OLD[..12], &id('0'), &OLD[..12]]),
+    )
+    .await;
+    let list = v["result"]["images"].as_array().unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(list.len(), 2, "a repeated id is read once: {v}");
+    assert_eq!(
+        list[0],
+        json!({"image": id('a'), "name": "a.png", "author": "alice", "size": big.len()})
+    );
+    let mut hex = String::new();
+    while hex.len() / 2 < big.len() + 4 {
+        let a = json!({"id": v["result"]["id"], "offset": hex.len() / 2});
+        hex += call(&mut cw, &mut cr, &req("image_data", a)).await["result"]["hex"]
+            .as_str()
+            .unwrap();
+    }
+    let want: String = big.iter().chain(b"zero").map(|b| format!("{b:02x}")).collect();
+    assert!(hex == want);
+    let again = json!({"id": v["result"]["id"], "offset": 0});
+    let gone = call(&mut cw, &mut cr, &req("image_data", again)).await;
+    assert!(gone["error"].as_str().unwrap().contains("gone"), "{gone}");
+
+    // 不給讀的：每張附原因，也不向 GitLab 下載
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &read(
+            "issue",
+            5,
+            "trusted",
+            &[&id('b'), &id('e'), &id('c'), &id('d'), &id('1'), &id('f'), &id('2')],
+        ),
+    )
+    .await;
+    let list = v["result"]["images"].as_array().unwrap();
+    for (i, why) in [
+        (0, "posted by mallory, who is not a trusted user"),
+        (2, "no such image"),
+        (3, "no such image"),
+        (4, "uploaded to another project"),
+        (5, "it was deleted"),
+        (6, "object storage"),
+    ] {
+        assert!(list[i]["error"].as_str().unwrap_or_default().contains(why), "{i}: {v}");
+    }
+    assert_eq!(list[1]["author"], "bob", "a trusted user posted the same image: {v}");
+    assert!(
+        !v.to_string().contains(&sec('2')) && !v.to_string().contains("bucket.example"),
+        "{v}"
+    );
+    let asked: Vec<String> = s
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.url.path().to_string())
+        .collect();
+    for c in ['b', 'c', 'd', '1'] {
+        assert!(
+            !asked.iter().any(|p| p.contains(&sec(c))),
+            "{c} was downloaded: {asked:?}"
+        );
+    }
+
+    // 上限：一張 10 MiB、一次合計 20 MiB
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &read("issue", 5, "all", &[&id('5'), &id('3'), &id('4'), &id('b')]),
+    )
+    .await;
+    let list = v["result"]["images"].as_array().unwrap();
+    assert!(list[0]["error"].as_str().unwrap().contains("larger than 10 MiB"), "{v}");
+    assert_eq!(list[2]["size"], 10 * 1024 * 1024, "{v}");
+    assert!(list[3]["error"].as_str().unwrap().contains("another call"), "{v}");
+    let v = call(&mut cw, &mut cr, &read("mr", 77, "all", &[&id('b')])).await;
+    assert_eq!(v["result"]["images"][0]["author"], "mallory", "{v}");
+
+    for (line, why) in [
+        (read("mr", 77, "off", &[&id('b')]), "turned off"),
+        (read("issue", 6, "all", &[&id('a')]), "confidential"),
+        (read("issue", 5, "All", &[&id('a')]), "invalid arguments"),
+        (read("issue", 5, "all", &[]), "1 to 10"),
+        (read("issue", 5, "all", &["a"; 11]), "1 to 10"),
+        (read("issue", 5, "all", &[OLD]), "12 hex digits"),
+        (read("issue", 5, "all", &["../../../use"]), "12 hex digits"),
+        (read("wiki", 5, "all", &[&id('a')]), "invalid kind"),
+        (read("issue", 0, "all", &[&id('a')]), "invalid iid"),
+        (
+            req(
+                "read_images",
+                json!({"kind": "issue", "project": "7", "iid": 5, "images": [id('a')]}),
+            ),
+            "missing field",
+        ),
+        (
+            req(
+                "read_images",
+                json!({"kind": "issue", "project": "8", "iid": 5, "mode": "all", "images": [id('a')]}),
+            ),
+            "not in the gitlab scope",
+        ),
+    ] {
+        let v = call(&mut cw, &mut cr, &line).await;
+        assert!(v["error"].as_str().unwrap_or_default().contains(why), "{line}: {v}");
+    }
+}

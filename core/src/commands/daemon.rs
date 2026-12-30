@@ -281,6 +281,17 @@ struct ReportsArgs {
     line: Option<u64>,
 }
 
+/// `read_images`：範圍內任一 MR、Issue 描述與公開留言中的圖片
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadImagesArgs {
+    kind: String,
+    project: String,
+    iid: u64,
+    /// 文字中 `[image <編號>: 檔名]` 的編號
+    images: Vec<String>,
+}
+
 /// `run_pipeline`：`action` 為 `retry` (重跑最新 pipeline 失敗的 job) 或 `new`
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -4718,6 +4729,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             Ok(untrusted("versions", out))
         }
         "read_reports" => read_reports(store, env, agent, args(req.args)?),
+        "read_images" => read_images(env, agent, args(req.args)?),
         "run_pipeline" => run_pipeline(store, env, agent, args(req.args)?),
         "read_issue" => {
             let a: ReadIssueArgs = args(req.args)?;
@@ -5812,6 +5824,82 @@ fn read_reports(store: &Store, env: &Env, agent: &str, a: ReportsArgs) -> Result
         in_scope(env, &out)?;
     }
     Ok(untrusted("reports", out))
+}
+
+/// `read_images` 一次的張數與合計大小 (oberon 也限制)
+const MAX_IMAGES: usize = 10;
+const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+
+/// `read_images`：oberon 找出並下載圖片 (誰貼的可以讀由 `gitlab.read.images` 決定，每次呼叫時帶給 oberon)，
+/// core 確認真的是圖片後存到 agent 唯讀的 `/uploads`，agent 用 Read 開。一張不能讀時只有那張附原因
+fn read_images(env: &Env, agent: &str, a: ReadImagesArgs) -> Result<Value> {
+    check_item(&a.kind, &a.project, a.iid)?;
+    let id_ok = |i: &String| i.len() == 12 && i.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    if !(1..=MAX_IMAGES).contains(&a.images.len()) || !a.images.iter().all(id_ok) {
+        return Err(Error::new(
+            "images must be 1 to 10 ids: the 12 hex digits in [image <id>: name]",
+        ));
+    }
+    let g = env.gitlab();
+    if a.kind == "mr" {
+        g.require(g.allow.review_mr, "review_mr")?;
+    } else {
+        require_read(env)?;
+    }
+    let off = || {
+        Error::new(
+            "reading images is turned off (gitlab.read.images = off); if you need them, ask the user to change it in Settings",
+        )
+    };
+    if g.read.images == "off" {
+        return Err(off());
+    }
+    let link = oberon_link(env)?;
+    let call = json!({"kind": a.kind, "project": a.project, "iid": a.iid, "images": a.images, "mode": g.read.images});
+    let out = link.call("read_images", call, oberon::CHECKOUT_TIMEOUT)?;
+    in_scope(env, &out)?;
+    let invalid = || Error::new("oberon: invalid image result");
+    let list = out.get("images").and_then(Value::as_array).ok_or_else(invalid)?;
+    let size = |i: &Value| i.get("size").and_then(Value::as_u64).unwrap_or(0);
+    let total = list.iter().fold(0u64, |n, i| n.saturating_add(size(i)));
+    if list.len() > MAX_IMAGES || total > MAX_IMAGE_BYTES {
+        return Err(invalid());
+    }
+    let id = out.get("id").and_then(Value::as_str).unwrap_or_default();
+    let data = super::gitlab_src::read_parts(link, "image_data", id, total as usize)?;
+    // 下載期間使用者可能收緊設定
+    if env.gitlab().read.images != g.read.images {
+        return Err(Error::new(
+            "gitlab.read.images changed while the images were read; try again",
+        ));
+    }
+    let home = env
+        .home
+        .as_ref()
+        .ok_or_else(|| Error::new("the images cannot be saved"))?;
+    let cfg = env.config_or("the images cannot be saved")?;
+    let mut rest = data.as_slice();
+    let mut images = Vec::new();
+    for i in list {
+        let mut i = i.clone();
+        let (one, after) = rest.split_at(size(&i) as usize);
+        rest = after;
+        let o = i.as_object_mut().ok_or_else(invalid)?;
+        if !o.contains_key("error") {
+            match super::uploads::save_gitlab_image(home, &cfg, agent, one) {
+                Ok(saved) => o.insert("file".into(), json!(saved)),
+                Err(e) => {
+                    o.remove("size");
+                    o.insert("error".into(), json!(e.0))
+                }
+            };
+        }
+        images.push(i);
+    }
+    Ok(untrusted(
+        "images",
+        json!({"project_id": out["project_id"], "path": out["path"], "images": images}),
+    ))
 }
 
 /// `run_pipeline`：重跑範圍內任一 MR 最新 pipeline 失敗的 job，或觸發新的 pipeline (不需要 claim 任務)。
@@ -7543,6 +7631,7 @@ const GITLAB_OPS: &[&str] = &[
     "mr_versions",
     "read_issue",
     "read_reports",
+    "read_images",
     "run_pipeline",
     "search_code",
     "list_projects",
@@ -7775,6 +7864,7 @@ fn slow_request(line: &[u8]) -> Option<(bool, String)> {
             | "mr_versions"
             | "read_issue"
             | "read_reports"
+            | "read_images"
             | "run_pipeline"
             | "search_code"
             | "list_projects"
@@ -17740,6 +17830,11 @@ mod tests {
             ("read_reports", json!({"id": mr}), "review_mr"),
             ("read_reports", json!({"project": "g/p", "iid": 5}), "review_mr"),
             (
+                "read_images",
+                json!({"kind": "mr", "project": "g/p", "iid": 5, "images": ["0123456789ab"]}),
+                "review_mr",
+            ),
+            (
                 "run_pipeline",
                 json!({"project": "g/p", "iid": 5, "action": "new"}),
                 "review_mr",
@@ -17770,6 +17865,113 @@ mod tests {
             assert!(err.contains(&want), "{op}: {r}");
         }
         assert!(calls.lock().unwrap().is_empty(), "{:?}", calls.lock().unwrap());
+    }
+
+    /// read_images：設定由 core 帶給 oberon、範圍再查一次、存成 agent 讀得到的檔案；不是圖片的不存
+    #[test]
+    fn read_images_saves_only_real_images_in_scope() {
+        const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x03rest";
+        let (tmp, s) = store();
+        let calls = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+        let c2 = calls.clone();
+        let html = b"<script>";
+        let hex: String = PNG.iter().chain(html).map(|b| format!("{b:02x}")).collect();
+        let mut env = gitlab_env(Oberon::fake(move |op, args| {
+            c2.lock().unwrap().push((op.to_string(), args.clone()));
+            if op == "image_data" {
+                let at = args["offset"].as_u64().unwrap() as usize * 2;
+                // 一次一小段；`more` 給的比清單多
+                let end = if args["id"] == "more" {
+                    hex.len()
+                } else {
+                    hex.len().min(at + 20)
+                };
+                return Ok(json!({"hex": hex[at..end]}));
+            }
+            let mut out = json!({"project_id": 7, "path": "g/p", "id": "k", "images": [
+                {"image": "a".repeat(12), "name": "../x.png", "author": "alice", "size": PNG.len()},
+                {"image": "b".repeat(12), "error": "posted by mallory"},
+                {"image": "c".repeat(12), "name": "c.png", "author": "alice", "size": html.len()}]});
+            match args["iid"].as_u64() {
+                Some(90) => out["path"] = json!("other/x"),
+                Some(91) => (out["id"], out["images"][0]["size"]) = (json!("more"), json!(3)),
+                Some(92) => out["images"][0]["size"] = json!(21 * 1024 * 1024),
+                Some(93) => out["images"][0]["size"] = json!(u64::MAX),
+                _ => {}
+            }
+            if out["path"] == "other/x" {
+                out["project_id"] = json!(99);
+            }
+            Ok(out)
+        }));
+        let home = crate::home::Home::open_at(&tmp.path().join("uran")).unwrap();
+        let mut cfg = crate::config::Config {
+            gitlab: env.gitlab.clone(),
+            ..Default::default()
+        };
+        cfg.agents.insert("main".into(), Default::default());
+        cfg.save(&home).unwrap();
+        env.cfg_override = Some(Arc::new(cfg));
+        env.home = Some(home.clone());
+        let ask = |env: &Env, kind: &str, iid: u64, images: Value| -> Value {
+            let args = json!({"kind": kind, "project": "g/p", "iid": iid, "images": images});
+            let line = json!({"id": 1, "op": "read_images", "agent": "main", "args": args}).to_string();
+            serde_json::from_str(&handle_line(&s, env, line.as_bytes()).unwrap()).unwrap()
+        };
+        let one = json!(["a".repeat(12)]);
+        let r = ask(&env, "issue", 5, one.clone());
+        assert_eq!(r["result"]["untrusted"], true, "{r}");
+        let list = r["result"]["images"]["images"].as_array().unwrap();
+        let file = list[0]["file"].as_str().unwrap();
+        assert!(file.starts_with("/uploads/") && file.ends_with("/image.png"), "{r}");
+        let real = home
+            .path(crate::home::UPLOADS)
+            .join("0")
+            .join(&file["/uploads/".len()..]);
+        assert!(std::fs::read(real).unwrap() == PNG);
+        assert_eq!(list[1]["error"], "posted by mallory");
+        assert!(list[2]["error"].as_str().unwrap().contains("not an image") && list[2]["file"].is_null());
+        assert_eq!(
+            sent_ops(&calls, "read_images"),
+            [json!({"kind": "issue", "project": "g/p", "iid": 5, "images": one, "mode": "trusted"})]
+        );
+        let saved = || {
+            std::fs::read_dir(home.path(crate::home::UPLOADS).join("0"))
+                .unwrap()
+                .count()
+        };
+        assert_eq!(saved(), 1);
+        // oberon 的結果不對：不存
+        for (iid, why) in [
+            (90, "not in the gitlab scope"),
+            (91, "unexpected file content"),
+            (92, "invalid image result"),
+            (93, "invalid image result"),
+        ] {
+            let r = ask(&env, "mr", iid, one.clone());
+            assert!(r["error"].as_str().unwrap_or_default().contains(why), "{iid}: {r}");
+        }
+        assert_eq!(saved(), 1);
+        // 參數不對、關閉時不問 oberon
+        calls.lock().unwrap().clear();
+        for bad in [
+            json!([]),
+            json!(vec!["a".repeat(12); 11]),
+            json!(["A".repeat(12)]),
+            json!(["a".repeat(32)]),
+            json!(["../../../use"]),
+            json!("a"),
+        ] {
+            assert_eq!(ask(&env, "mr", 5, bad.clone())["ok"], false, "{bad}");
+        }
+        assert_eq!(ask(&env, "repo", 5, one.clone())["ok"], false);
+        env.gitlab.read.images = "off".into();
+        let r = ask(&env, "mr", 5, one.clone());
+        assert!(r["error"].as_str().unwrap().contains("gitlab.read.images = off"), "{r}");
+        env.gitlab.read.images = "all".into();
+        env.gitlab.allow.review_mr = false;
+        assert!(ask(&env, "mr", 5, one)["error"].as_str().unwrap().contains("review_mr"));
+        assert!(calls.lock().unwrap().is_empty());
     }
 
     /// review 用的 tool：任務綁定 (別人的、Issue 任務用 MR 的 tool、clone 任務)、參數 (discussion id 的穿越與編碼、

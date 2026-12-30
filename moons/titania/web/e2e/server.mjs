@@ -167,6 +167,7 @@ const CONFIG_DEFAULTS = {
   "gitlab.allow.pipeline": true,
   "gitlab.read.job_logs": "all",
   "gitlab.read.exclude_jobs": [],
+  "gitlab.read.images": "trusted",
   "gitlab.allow.approve": false,
   "gitlab.allow.mr_update": false,
   "gitlab.allow.merge": true,

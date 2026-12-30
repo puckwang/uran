@@ -1245,6 +1245,7 @@ export const GITLAB_OP: Record<string, string> = {
   resolve_thread: "解決討論",
   mr_versions: "讀取 MR 版本",
   read_reports: "讀取 pipeline",
+  read_images: "讀取圖片",
   run_pipeline: "執行 pipeline",
   request_related_mrs: "相關 MR",
   link_repo: "連結 repo",

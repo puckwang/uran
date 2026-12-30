@@ -579,6 +579,11 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **Agent 讀得到 job log**：`gitlab.read.job_logs` 預設 `all`，範圍內任一 MR 的 job log 都讀得到，不需 claim
     - log 可能含部署位址、內部路徑等資訊；GitLab 遮蔽 masked variables，uran 另遮蔽像憑證的內容，但認不出的仍會看到
     - 不想給的以 `gitlab.read.exclude_jobs` 排除，或改成 `failed`、`off`
+- **Agent 看得到 MR、Issue 的圖片**：`gitlab.read.images` 預設 `trusted`，只有觸發者與信任的使用者貼的
+    - 圖片裡的秘密無法遮蔽，會送給模型；不想給的改成 `off`
+    - 圖片可能帶提示注入，人不一定看得出來 (例如很淡的字)；改成 `all` 屬於放寬
+    - 描述以建立者為準：有權限的人改過信任的人的描述時，貼進去的圖片也算信任的
+    - 存在 `/uploads`，同一個 Environment 的 Agent 一天內都讀得到
 - **Agent 可以重跑或觸發 pipeline**：預設每次詢問，改成允許屬於放寬
     - 以 bot 的權限執行 MR 來源分支的 CI，會用掉 CI 額度；CI 有自動部署的 job 時也會執行
     - 手動 job、fork 與受保護分支的 MR 一律不行；不信任的人開的 MR 一律詢問

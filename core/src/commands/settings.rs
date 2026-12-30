@@ -259,6 +259,7 @@ const KEYS: &[&str] = &[
     "gitlab.allow.pipeline",
     "gitlab.read.job_logs",
     "gitlab.read.exclude_jobs",
+    "gitlab.read.images",
     "gitlab.allow.merge",
     "gitlab.mr.label",
     "gitlab.mr.triggers",
@@ -431,6 +432,7 @@ const LEVELS: &[(&str, Level)] = &[
     // 多給讀一種 job log、少一項排除是放寬 (--yes，WebUI 稽核記 loosening)
     ("gitlab.read.job_logs", Level::Direct),
     ("gitlab.read.exclude_jobs", Level::Direct),
+    ("gitlab.read.images", Level::Direct),
     ("gitlab.allow.merge", Level::Direct),
     ("gitlab.mr.label", Level::Direct),
     ("gitlab.mr.triggers", Level::Direct),
@@ -764,6 +766,8 @@ fn gitlab_widened(o: &crate::config::GitlabConfig, n: &crate::config::GitlabConf
         // Agent 讀得到更多 job 的 log
         || log_rank(&n.read.job_logs) > log_rank(&o.read.job_logs)
         || o.read.exclude_jobs.iter().any(|p| !n.read.exclude_jobs.contains(p))
+        // Agent 看得到更多人貼的圖片
+        || image_rank(&n.read.images) > image_rank(&o.read.images)
         // 排除清單少了項目 (範圍變大)
         || o.exclude.projects.iter().any(|p| !n.exclude.projects.contains(p))
         || o.exclude
@@ -805,6 +809,14 @@ fn mention_rank(v: &str) -> usize {
 /// `gitlab.read.job_logs` 的寬鬆程度 (不認得的當最寬，fail closed)
 fn log_rank(v: &str) -> usize {
     crate::config::JOB_LOG_MODES
+        .iter()
+        .position(|x| *x == v)
+        .unwrap_or(usize::MAX)
+}
+
+/// `gitlab.read.images` 的寬鬆程度 (不認得的當最寬，fail closed)
+fn image_rank(v: &str) -> usize {
+    crate::config::IMAGE_MODES
         .iter()
         .position(|x| *x == v)
         .unwrap_or(usize::MAX)
@@ -1948,6 +1960,14 @@ mod tests {
         for bad in ["All", "", "none", "true"] {
             assert!(apply_set(&cfg, logs, Some(bad)).is_err(), "{bad:?}");
         }
+        let images = "gitlab.read.images";
+        let steps = ["off", "trusted", "all"].map(|v| set(&cfg, images, v));
+        for (a, old) in steps.iter().enumerate() {
+            for (b, new) in steps.iter().enumerate() {
+                assert_eq!(loosening(old, new), b > a, "{a} -> {b}");
+            }
+        }
+        assert!(apply_set(&cfg, images, Some("All")).is_err());
         let two = set(&cfg, jobs, "deploy*, release");
         assert_eq!(two.gitlab.read.exclude_jobs, ["deploy*", "release"]);
         assert!(!loosening(&cfg, &two));

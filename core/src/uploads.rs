@@ -10,6 +10,8 @@ use crate::time;
 pub const KEEP_MS: i64 = time::DAY_MS;
 /// 滿了時，多久沒送出的可以先刪 (還在上傳或正要送出的不刪)
 const UNSENT_MS: i64 = 10 * 60 * 1000;
+/// `chat` 欄位：從 GitLab 讀來給 Agent 的圖片，不屬於任何對話 (對話的 id 是 UUID)，不能附在訊息，一天後刪除
+const GITLAB: &str = "gitlab";
 /// 全部的上限 (bytes、個數)：滿了先刪已封存對話的，由舊到新
 pub const MAX_TOTAL: u64 = 1024 * 1024 * 1024;
 pub const MAX_COUNT: i64 = 5000;
@@ -41,49 +43,71 @@ fn row(r: &Row) -> rusqlite::Result<Upload> {
 }
 
 impl Store {
-    /// 登記一個還沒收完的檔案。放不下時先刪已封存對話的 (由舊到新)，回傳刪除的 (呼叫端刪檔)；仍放不下時拒絕
+    /// 登記一個還沒收完的檔案。放不下時先刪從 GitLab 讀來的圖片，再刪已封存對話的 (各由舊到新)，回傳刪除的
+    /// (呼叫端刪檔)；仍放不下時拒絕
     pub fn upload_begin(&self, u: &Upload, max_total: u64) -> Result<Vec<Upload>> {
         self.immediate(|| {
-            let (count, used): (i64, i64) = self
-                .conn
-                .query_row("SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM uploads", [], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })
-                .map_err(|e| self.db(e))?;
-            let (mut count, mut used) = (count, used.max(0) as u64);
+            let old = self.uploads_where(
+                "chat = ?2 OR (chat IS NULL AND created_ms < ?1) OR chat IN (SELECT id FROM chats WHERE state = 'closed')
+                 ORDER BY chat IS NOT ?2, chat IS NOT NULL, created_ms, id",
+                params![time::now_ms() - UNSENT_MS, GITLAB],
+            )?;
+            self.begin(u, None, old, max_total)
+        })
+    }
+
+    /// 登記一張從 GitLab 讀來的圖片。這類圖片合計最多 `max_images`，放不下時只刪同類的 (由舊到新)，
+    /// 不動使用者附加的檔案
+    pub fn upload_begin_gitlab(&self, u: &Upload, max_images: u64, max_total: u64) -> Result<Vec<Upload>> {
+        self.immediate(|| {
+            let mut old = self.uploads_where("chat = ?1 ORDER BY created_ms, id", [GITLAB])?;
+            let mut used: u64 = old.iter().map(|o| o.bytes).sum();
             let mut gone = Vec::new();
-            let full = |count: i64, used: u64| count >= MAX_COUNT || used + u.bytes > max_total;
-            if full(count, used) {
-                for old in self.uploads_where(
-                    "(chat IS NULL AND created_ms < ?1) OR chat IN (SELECT id FROM chats WHERE state = 'closed')
-                     ORDER BY chat IS NOT NULL, created_ms, id",
-                    [time::now_ms() - UNSENT_MS],
-                )? {
-                    if !full(count, used) {
-                        break;
-                    }
-                    (count, used) = (count - 1, used.saturating_sub(old.bytes));
-                    gone.push(old);
-                }
+            while used + u.bytes > max_images && !old.is_empty() {
+                let o = old.remove(0);
+                self.upload_drop(&o.id)?;
+                used -= o.bytes;
+                gone.push(o);
             }
-            if full(count, used) {
-                return Err(Error::new(format!(
-                    "the upload area is full ({} of {} MiB, {count} files); files are deleted with their chat, so archive chats you no longer need",
-                    used / (1024 * 1024),
-                    max_total / (1024 * 1024)
-                )));
-            }
-            for old in &gone {
-                self.upload_drop(&old.id)?;
-            }
-            self.conn
-                .execute(
-                    "INSERT INTO uploads (id, agent, slot, name, bytes, created_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![u.id, u.agent, u.slot, u.name, u.bytes as i64, time::now_ms()],
-                )
-                .map_err(|e| self.db(e))?;
+            gone.extend(self.begin(u, Some(GITLAB), old, max_total)?);
             Ok(gone)
         })
+    }
+
+    /// 放不下時依序刪 `old`；在交易中呼叫
+    fn begin(&self, u: &Upload, chat: Option<&str>, old: Vec<Upload>, max_total: u64) -> Result<Vec<Upload>> {
+        let (mut count, mut used): (i64, u64) = self
+            .conn
+            .query_row("SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM uploads", [], |r| {
+                Ok((r.get(0)?, r.get::<_, i64>(1)?.max(0) as u64))
+            })
+            .map_err(|e| self.db(e))?;
+        let full = |count: i64, used: u64| count >= MAX_COUNT || used + u.bytes > max_total;
+        let mut gone = Vec::new();
+        for o in old {
+            if !full(count, used) {
+                break;
+            }
+            (count, used) = (count - 1, used.saturating_sub(o.bytes));
+            gone.push(o);
+        }
+        if full(count, used) {
+            return Err(Error::new(format!(
+                "the upload area is full ({} of {} MiB, {count} files); files are deleted with their chat, so archive chats you no longer need",
+                used / (1024 * 1024),
+                max_total / (1024 * 1024)
+            )));
+        }
+        for o in &gone {
+            self.upload_drop(&o.id)?;
+        }
+        self.conn
+            .execute(
+                "INSERT INTO uploads (id, agent, slot, name, bytes, created_ms, chat) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![u.id, u.agent, u.slot, u.name, u.bytes as i64, time::now_ms(), chat],
+            )
+            .map_err(|e| self.db(e))?;
+        Ok(gone)
     }
 
     pub fn upload(&self, id: &str) -> Result<Option<Upload>> {

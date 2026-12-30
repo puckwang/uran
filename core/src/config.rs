@@ -876,6 +876,9 @@ impl RepoClaudeConfig {
 /// `read.job_logs` 由嚴到寬
 pub const JOB_LOG_MODES: [&str; 3] = ["off", "failed", "all"];
 
+/// `read.images` 由嚴到寬
+pub const IMAGE_MODES: [&str; 3] = ["off", "trusted", "all"];
+
 /// `read.exclude_jobs` 每一項的上限 (字元；GitLab 的 job 名稱最多 255)
 const MAX_JOB_PATTERN: usize = 255;
 
@@ -887,6 +890,8 @@ pub struct ReadConfig {
     pub job_logs: String,
     /// 不給讀 log 的 job 名稱或 stage (`*` 是任意字元，不分大小寫)
     pub exclude_jobs: Vec<String>,
+    /// MR、Issue 描述與留言中的圖片：`off` (不給讀)、`trusted` (信任的使用者貼的)、`all`
+    pub images: String,
 }
 
 impl Default for ReadConfig {
@@ -894,6 +899,7 @@ impl Default for ReadConfig {
         Self {
             job_logs: "all".into(),
             exclude_jobs: Vec::new(),
+            images: "trusted".into(),
         }
     }
 }
@@ -902,6 +908,9 @@ impl ReadConfig {
     pub fn check(&self) -> Result<()> {
         if !JOB_LOG_MODES.contains(&self.job_logs.as_str()) {
             return Err(Error::new("read.job_logs must be off, failed or all"));
+        }
+        if !IMAGE_MODES.contains(&self.images.as_str()) {
+            return Err(Error::new("read.images must be off, trusted or all"));
         }
         let ok = |p: &String| {
             (1..=MAX_JOB_PATTERN).contains(&p.chars().count())
@@ -1552,6 +1561,7 @@ impl GitlabConfig {
         g.read = ReadConfig {
             job_logs: stricter_of(&self.read.job_logs, &now.read.job_logs, &JOB_LOG_MODES),
             exclude_jobs: either(&self.read.exclude_jobs, &now.read.exclude_jobs, same),
+            images: stricter_of(&self.read.images, &now.read.images, &IMAGE_MODES),
         };
         g.push_ci_merge_base = both_lists(&self.push_ci_merge_base, &now.push_ci_merge_base);
         g.push_merge_own_only = both_lists(&self.push_merge_own_only, &now.push_merge_own_only);
@@ -2467,6 +2477,7 @@ mod tests {
             read: ReadConfig {
                 job_logs: mode.into(),
                 exclude_jobs: exclude.iter().map(|s| s.to_string()).collect(),
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -2498,6 +2509,30 @@ mod tests {
         }
         assert!(g("failed", &["部署 正式*", "deploy: [prod]"]).check().is_ok());
         assert!(Config::parse("[gitlab.read]\njobs = 1\n").is_err());
+    }
+
+    /// gitlab.read.images：預設只有信任的人貼的；執行中只取較嚴格的一方
+    #[test]
+    fn images_setting() {
+        let g = |mode: &str| GitlabConfig {
+            read: ReadConfig {
+                images: mode.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(GitlabConfig::default().read, g("trusted").read);
+        for (i, a) in IMAGE_MODES.iter().enumerate() {
+            assert!(g(a).check().is_ok());
+            for (j, b) in IMAGE_MODES.iter().enumerate() {
+                assert_eq!(g(a).stricter(&g(b)).read.images, IMAGE_MODES[i.min(j)]);
+            }
+        }
+        for bad in ["", "All", "true", "everyone"] {
+            assert!(g(bad).check().is_err(), "{bad:?}");
+            // 檔案被改成不認得的值：不會變成放行
+            assert_eq!(g("all").stricter(&g(bad)).read.images, bad);
+        }
     }
 
     #[test]

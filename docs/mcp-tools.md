@@ -28,7 +28,8 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - 同一份位置寫入[主機稽核](configuration.md#稽核)
     - 涵蓋的種類與限制見[已知風險](security.md#已知風險)
 - **結果格式**：給 Claude Code 的結果是精簡文字，不是 JSON：去掉空值 (沒有 pipeline、清單沒有項目時為 `none`)，物件一行一個 `key: value` (依 key 排序，巢狀為 `a.b`)，同樣欄位的清單為表頭一行 (`id|status|…`) 加一筆一行 (`|`、`\` 跳脫)；remote helper 與測試以 header `X-Uran-Format: json` 取得 JSON。permission prompt 一律是 JSON
-- **精簡**：留言與描述去掉 HTML 標籤、HTML 註解、Markdown 圖片與多餘空行 (code block 內不動)，再計入大小；`CONTEXT.md`、`DISCUSSION.md` 的留言也一樣
+- **精簡**：留言與描述去掉 HTML 標籤、HTML 註解與多餘空行 (code block 內不動)，再計入大小；`CONTEXT.md`、`DISCUSSION.md` 也一樣
+    - 圖片換成 `[image <編號>: 檔名]`，以 `read_images` 讀取；不在 GitLab 上的圖片是 `[external image]`，讀不到
 - **分頁**：大的結果一頁約 24 KiB
     - `read_threads`、`mr_versions` 的差異、`read_issue`、`read_reports`、`search_code`、`checklist` 的 `list`：有 `next_offset` 時以 `offset` 讀下一頁
     - `read_mr`：以結果的 `next` (下一頁的參數) 讀下一頁
@@ -282,6 +283,14 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
     - log 去掉終端機控制碼與 Runner 的時間戳記；bot 讀不到 job 或 log 時寫在 `jobs_note`，讀不到測試報告時寫在 `tests_note`，其他照常回傳
     - `failed_jobs` 不含 child pipeline 的 job；pipeline 在 fork 執行時只有狀態、coverage 與 `yaml_errors`
     - 開關：`review_mr`
+- `read_images`：範圍內任一 MR、Issue 描述與公開留言中的圖片，不需 claim
+    - `kind` (`mr`、`issue`)、`project`、`iid`，與 `images`：文字標記中的編號，一次 1 到 10 個
+    - 每張回傳 `file`：唯讀的 `/uploads/…`，以 Read 開啟；不能讀的回傳 `error` 說明原因，其他張照常
+    - 誰貼的可以讀依 [`gitlab.read.images`](gitlab/configuration.md)，預設信任的人。同一張圖有信任的人也貼過就可以讀
+    - 只讀上傳到這個專案的 PNG、JPEG、WebP、GIF；一張最大 10 MiB，一次合計 20 MiB。外部網址不下載
+    - 檔案一天後刪除，合計最多 200 MiB，滿了先刪最舊的
+    - 需要 GitLab 17.4 以上，bot 要是專案成員 (Guest 以上)。上傳檔案存在物件儲存時，要由 GitLab 代為下載 (`proxy_download`)
+    - 開關：`kind` 為 `mr` 時 `review_mr`；為 `issue` 時 `review_mr` 或 `process_issue`
 - `read_mr`：任一 MR 的描述、檔案清單、討論 (每則留言附 `discussion_id`)、diff
     - 開關：`review_mr`
     - 核准：範圍外的 MR 依 `gitlab.read_mr_out_of_scope`

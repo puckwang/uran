@@ -111,6 +111,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限範圍內
 |---|---|---|
 | 讀 MR、審查 | `review_mr` | 範圍外的 MR 依 `gitlab.read_mr_out_of_scope` |
 | 讀 MR 的 pipeline 與 job log | `review_mr` | 哪些 log 可以讀依 `gitlab.read.job_logs`、`exclude_jobs` |
+| 看 MR、Issue 裡的圖片 | `review_mr`、`process_issue` | 誰貼的可以讀依 `gitlab.read.images`，預設信任的人 |
 | 重跑 MR 的 pipeline 或觸發新的 | `pipeline`、`review_mr` | 每次，`gitlab.approval.pipeline = auto` 時免 (不信任的人開的 MR 仍要) |
 | 處理 Issue | `process_issue` | |
 | 留言、要求修改、標為已審查 | `comment` | 預設[送出前審核](../web/reviews.md) |

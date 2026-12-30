@@ -8,6 +8,7 @@ use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::images::UploadError;
 use crate::rest::{Auth, BodyError, MAX_JSON_BYTES, MAX_PAGES, PER_PAGE, Rest, Retry, more_pages, read_body};
 pub use crate::rest::{
     MAX_ITEMS, MAY_HAVE, NOT_SENT, SEND_BUDGET, listing_complete, maybe_applied, restore_calls, take_calls,
@@ -1578,6 +1579,26 @@ impl GitLab {
             }
         }
         log.finish()
+    }
+
+    /// 描述、留言中上傳的檔案，最多 `max` bytes (GitLab 17.4 起)。錯誤不含網址 (其中有上傳的 secret)
+    pub async fn upload(&self, project: u64, secret: &str, name: &str, max: usize) -> Result<Vec<u8>, UploadError> {
+        let path = format!("/projects/{project}/uploads/{secret}/{}", encode(name));
+        let other = |e: &str| UploadError::Other(format!("GitLab did not return the image: {e}"));
+        let resp = self
+            .request(&Method::GET, &path, None, Retry::Idempotent)
+            .await
+            .map_err(|e| match e.rsplit_once(&path).map_or("no answer", |(_, why)| why.trim_start_matches(": ")) {
+                "HTTP 404" => other("it was deleted, the bot cannot see it, or GitLab is older than 17.4"),
+                why if why.starts_with("HTTP 3") => {
+                    other("it redirects to object storage; the GitLab administrator can turn on proxy_download for uploads")
+                }
+                why => other(why),
+            })?;
+        read_body(resp, max).await.map_err(|e| match e {
+            BodyError::TooLarge(_) => UploadError::TooLarge,
+            BodyError::Read(e) => other(&e.to_string()),
+        })
     }
 
     /// 專案內搜尋程式碼 (預設分支)，只取第一頁 [`SEARCH_RESULTS`] 筆

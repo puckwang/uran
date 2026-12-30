@@ -99,6 +99,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("gitlab.allow.pipeline", Kind::Bool),
     ("gitlab.read.job_logs", Kind::Choice(&["off", "failed", "all"])),
     ("gitlab.read.exclude_jobs", Kind::List),
+    ("gitlab.read.images", Kind::Choice(&["off", "trusted", "all"])),
     ("gitlab.allow.merge", Kind::Bool),
     ("gitlab.mr.label", Kind::Text),
     ("gitlab.mr.triggers", Kind::Subset(&["reviewer", "mention"])),

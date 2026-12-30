@@ -20,6 +20,7 @@ pub mod github_ci;
 pub mod github_control;
 pub mod gitlab;
 pub mod host;
+pub mod images;
 pub mod joblog;
 pub mod listing;
 pub mod lockfiles;

@@ -112,7 +112,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - `gitlab.approval` 設為 `auto` 的關卡不建立核准，直接執行並寫進 events
     - 這類關卡是改 CI 的 push 與 approve
 - **GitLab tools**：只能用在自己 claim 中的 GitLab 任務
-    - 例外：`read_mr`、`read_issue`、`search_code` 與清單 (`gitlab_list`) 讀範圍內的內容不需要任務
+    - 例外：`read_mr`、`read_issue`、`read_images`、`search_code` 與清單 (`gitlab_list`) 讀範圍內的內容不需要任務
     - 例外：`comment_on` 對範圍內任一 MR、Issue 留言，依 `gitlab.comment_any`；`label_on` 改它們的 label，依 `gitlab.label_any`
     - 留言、label 與 reviewer 的變更預設先存下給你[審核](web/reviews.md)，採用後才送出
     - 每個呼叫的結果寫一筆主機稽核 `gitlab`，見[欄位](configuration.md#稽核)

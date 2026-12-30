@@ -51,6 +51,7 @@ const TOOL: Record<string, string> = {
   read_threads: "討論串",
   mr_versions: "MR 版本",
   read_reports: "Pipeline 報告與 log",
+  read_images: "讀取圖片",
   run_pipeline: "執行 pipeline",
   read_mr: "讀取 MR",
   read_issue: "讀取 Issue",

@@ -282,6 +282,11 @@ async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
             r#"{"project":"g/q","iid":4}"#,
             json!({"project": "g/q", "iid": 4}),
         ),
+        (
+            "read_images",
+            r#"{"kind":"issue","project":"g/q","iid":4,"images":["0123456789ab"]}"#,
+            json!({"kind": "issue", "project": "g/q", "iid": 4, "images": ["0123456789ab"]}),
+        ),
         ("read_reports", r#"{"id":3}"#, json!({"id": 3})),
         ("read_reports", r#"{"id":3,"job":61}"#, json!({"id": 3, "job": 61})),
         (

@@ -25,6 +25,7 @@ use crate::config::Init;
 use crate::git::{self, Git};
 use crate::gitlab::{DiffRefs, DraftAt, DraftGone, GitLab, Kind, LineRef, listing_complete};
 use crate::host::RepoHost;
+use crate::images;
 use crate::mirror::Mirrors;
 use crate::pipelines::{self, LogRules, RunAction};
 use crate::poll::NewTask;
@@ -747,7 +748,7 @@ struct RepoFilesArgs {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RepoDataArgs {
-    /// `repo_files` 的結果中的 id
+    /// `repo_files` (`read_images`) 的結果中的 id
     id: String,
     /// 從第幾個 byte 開始 (一次最多 [`REPO_PART`])
     offset: usize,
@@ -757,13 +758,46 @@ struct RepoDataArgs {
 const REPO_PART: usize = 256 * 1024;
 /// 同時保留幾個取得的結果 (WebUI 與 CLI 可能同時加入)；超過時丟掉最舊的
 const MAX_FETCHED: usize = 3;
+/// 同時保留幾次 `read_images` 的圖片 (每次最多 [`images::MAX_CALL`])：不少於 core 同時處理的讀取
+const MAX_PICTURES: usize = 8;
 
-/// `repo_files` 取得、等 core 以 `repo_data` 分段讀完的內容 (所有檔案依清單的順序接在一起)
+/// `repo_files`、`read_images` 取得、等 core 以 `repo_data`、`image_data` 分段讀完的內容 (依清單的順序接在一起)
 struct FetchedFiles {
     id: String,
     project_id: u64,
     path: String,
     data: Arc<Vec<u8>>,
+}
+
+type Kept = std::collections::VecDeque<FetchedFiles>;
+
+fn keep(kept: &mut Kept, max: usize, f: FetchedFiles) {
+    while kept.len() >= max {
+        kept.pop_front();
+    }
+    kept.push_back(f);
+}
+
+/// 從 `offset` 起的一段；讀完就清除
+fn next_part(kept: &mut Kept, scope: &crate::config::Scope, a: &RepoDataArgs) -> Result<Value, String> {
+    let i = kept
+        .iter()
+        .position(|f| f.id == a.id)
+        .ok_or("the fetched files are gone (another request replaced them); try again")?;
+    // 取得之後範圍可能收緊
+    if !scope.contains(kept[i].project_id, &kept[i].path) {
+        kept.remove(i);
+        return Err("the project is not in the gitlab scope".into());
+    }
+    let data = kept[i].data.clone();
+    if a.offset >= data.len() {
+        return Err("the offset is past the end of the files".into());
+    }
+    let end = data.len().min(a.offset + REPO_PART);
+    if end == data.len() {
+        kept.remove(i);
+    }
+    Ok(json!({"hex": hex(&data[a.offset..end])}))
 }
 
 /// repo 內的路徑：`valid_file_path` 且沒有 `.` 段
@@ -1472,7 +1506,9 @@ pub struct Link {
     /// 進行中的 checkout、clone、push (同一目的地同時只有一個)
     inflight: Mutex<std::collections::HashSet<String>>,
     /// 等 core 讀完的檔案內容 (最多 [`MAX_FETCHED`] 份)；讀完或斷線即清除
-    fetched: Mutex<std::collections::VecDeque<FetchedFiles>>,
+    fetched: Mutex<Kept>,
+    /// 同上，`read_images` 的圖片 (最多 [`MAX_PICTURES`] 份)
+    pictures: Mutex<Kept>,
     /// 測試以 http 的假 GitLab 執行
     pub insecure_for_tests: bool,
     /// 輪詢 To-Do 與觸發 label (`init` 的 `poll`、`set_poll`)；預設與連線中斷時為否
@@ -1542,6 +1578,7 @@ impl Link {
             git,
             inflight: Mutex::new(Default::default()),
             fetched: Mutex::new(Default::default()),
+            pictures: Mutex::new(Default::default()),
             insecure_for_tests,
             polling: std::sync::atomic::AtomicBool::new(false),
         }
@@ -2205,6 +2242,48 @@ impl Link {
                     "truncated": truncated,
                 }))
             }
+            "read_images" => {
+                let a: images::Args =
+                    serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
+                let kind = Kind::parse(&a.kind).ok_or("invalid kind")?;
+                match kind {
+                    Kind::Mr => r.cfg.require(r.cfg.allow.review_mr, "review_mr")?,
+                    Kind::Issue => r.cfg.require(
+                        r.cfg.allow.review_mr || r.cfg.allow.process_issue,
+                        "review_mr or process_issue",
+                    )?,
+                }
+                if a.iid == 0 {
+                    return Err("invalid iid".into());
+                }
+                let p = checkout::resolve_project(&r.gl, &r.cfg, &a.project).await?;
+                let found = images::read(&r.gl, &r.cfg, kind, (p.id, &p.path_with_namespace), &a).await?;
+                let id = checkout::nonce();
+                let mut data = Vec::new();
+                let list: Vec<Value> = found
+                    .into_iter()
+                    .map(|f| match f.got {
+                        Ok(i) => {
+                            data.extend_from_slice(&i.data);
+                            json!({"image": f.id, "name": i.name, "author": i.author, "size": i.data.len()})
+                        }
+                        Err(e) => json!({"image": f.id, "error": e}),
+                    })
+                    .collect();
+                let out = json!({"project_id": p.id, "path": clean(&p.path_with_namespace, 255, true),
+                                 "id": id, "images": list});
+                if !data.is_empty() {
+                    let f = FetchedFiles {
+                        id,
+                        project_id: p.id,
+                        path: p.path_with_namespace,
+                        data: Arc::new(data),
+                    };
+                    keep(&mut *self.pictures.lock().await, MAX_PICTURES, f);
+                }
+                Ok(out)
+            }
             "read_reports" => {
                 let a: ReportsArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
                 if a.job.is_some() && (a.offset != 0 || a.pipeline.is_some() || a.jobs) {
@@ -2452,16 +2531,13 @@ impl Link {
                     data.extend_from_slice(&d);
                 }
                 if !data.is_empty() {
-                    let mut kept = self.fetched.lock().await;
-                    while kept.len() >= MAX_FETCHED {
-                        kept.pop_front();
-                    }
-                    kept.push_back(FetchedFiles {
+                    let f = FetchedFiles {
                         id,
                         project_id: p.id,
                         path: p.path_with_namespace,
                         data: Arc::new(data),
-                    });
+                    };
+                    keep(&mut *self.fetched.lock().await, MAX_FETCHED, f);
                 }
                 Ok(out)
             }
@@ -2470,26 +2546,13 @@ impl Link {
                     serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
                 let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 r.cfg.require(r.cfg.allow.clone, "clone")?;
-                let mut kept = self.fetched.lock().await;
-                let i = kept
-                    .iter()
-                    .position(|f| f.id == a.id)
-                    .ok_or("the fetched files are gone (another add replaced them); try again")?;
-                // 取得之後範圍可能收緊
-                if !r.cfg.scope.contains(kept[i].project_id, &kept[i].path) {
-                    kept.remove(i);
-                    return Err("the project is not in the gitlab scope".into());
-                }
-                let data = kept[i].data.clone();
-                if a.offset >= data.len() {
-                    return Err("the offset is past the end of the files".into());
-                }
-                let end = data.len().min(a.offset + REPO_PART);
-                if end == data.len() {
-                    kept.remove(i);
-                }
-                drop(kept);
-                Ok(json!({"hex": hex(&data[a.offset..end])}))
+                next_part(&mut *self.fetched.lock().await, &r.cfg.scope, &a)
+            }
+            "image_data" => {
+                let a: RepoDataArgs =
+                    serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
+                next_part(&mut *self.pictures.lock().await, &r.cfg.scope, &a)
             }
             "issue_info" => {
                 let a: MrInfoArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
@@ -3164,6 +3227,7 @@ impl Link {
             *self.ready.write().await = None;
             *self.github_ready.write().await = None;
             self.fetched.lock().await.clear();
+            self.pictures.lock().await.clear();
         }
         true
     }

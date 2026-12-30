@@ -284,6 +284,21 @@ fn api(st: &mut State, req: &Req) -> Resp {
             .find(|j| j["id"].as_u64() == num(id))
             .map(|j| json_resp(200, j["log"].clone()))
             .unwrap_or_else(not_found),
+        ("GET", ["projects", pid, "uploads", secret, name]) => st
+            .list("uploads")
+            .into_iter()
+            .find(|u| u["project"].as_u64() == num(pid) && u["secret"] == *secret && u["name"] == *name)
+            .map(|u| Resp {
+                status: 200,
+                headers: vec![("Content-Type".into(), "application/octet-stream".into())],
+                body: u["bytes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|b| b.as_u64().map(|b| b as u8))
+                    .collect(),
+            })
+            .unwrap_or_else(not_found),
         ("GET", ["projects", pid, "merge_requests", iid, "commits"]) => {
             let (Some(p), Some(i)) = (num(pid), num(iid)) else {
                 return not_found();

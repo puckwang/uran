@@ -530,7 +530,7 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 | | | 存入前遮蔽秘密 |
 | 圖片 | `~/.uran/state/chats/` | 目前的 `<id>.images`，與換下來的 `<id>.old.images`，權限 0600；隨對話刪除 |
 | | | 不能遮蔽秘密 |
-| 附加的檔案 | `~/.uran/uploads/<Environment 的編號>/<id>/` | 權限 0700、0600；隨對話刪除；合計 1 GiB，滿了先刪 10 分鐘以上沒送出的與已封存對話的，再滿就拒絕上傳 |
+| 附加的檔案 | `~/.uran/uploads/<Environment 的編號>/<id>/` | 權限 0700、0600；隨對話刪除；合計 1 GiB，滿了先刪 Agent 從 GitLab 讀來的圖片，再刪 10 分鐘以上沒送出的與已封存對話的，再滿就拒絕上傳 |
 | | | 不能遮蔽秘密 |
 | claude 的對話歷史 | agent home | agent 可寫，接續時由 claude 讀取 |
 | 計畫 | `state/tasks.db` 的 `chats.plan` | JSON，最多 50 項 |

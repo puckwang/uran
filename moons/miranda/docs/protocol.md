@@ -146,6 +146,7 @@ core 沒連線 (daemon 重啟、更新) 時，`tools/call` 先等它重新連上
 | | `offset`：選用，差異的檔案起點 | | |
 | `read_issue` | `project`：id 或 `group/project`，1..=255 | `{untrusted: true, note, issue}`：標題、label、描述 (只在第一頁)、公開留言、`note_count`、`next_offset` | 670 秒 |
 | | `iid`；`offset`：選用，留言起點 | 只限範圍內；機密 Issue 拒絕，internal note 不回傳 | |
+| `read_images` | `kind`：`mr`、`issue`；`project`、`iid`；`images`：1 到 10 個 12 位 hex 編號 | `{untrusted: true, note, images}`：`project_id`、`path` 與每張的 `file` (容器內路徑) 或 `error` | 670 秒 |
 | `read_reports` | `id`：MR 任務，或 `project` 與 `iid`：範圍內任一 MR；`offset`：選用；`pipeline`、`job`、`line`：選用，>= 1；`jobs`：選用，布林 | `{untrusted: true, note, reports}`：pipeline 的狀態、coverage、失敗的 job 與 log、各 suite 的數字 (只在第一頁)、`failure_count`、失敗的測試、`next_offset` | 670 秒 |
 | | `job` 不與 `offset`、`jobs`、`pipeline` 併用；`line` 要有 `job` | 沒有 pipeline 時 `pipeline: null`；`jobs` 時為 job 清單；帶 `job` 時只有 `job`、`log`、`from_line`、`next_line`、`truncated` | |
 | `run_pipeline` | `project`、`iid`；`action`：`retry`、`new` | 重跑最新 pipeline 失敗的 job，或觸發新的：`{pipeline, status}`；權限為詢問時回傳 `pending_approval` | 130 秒 |
