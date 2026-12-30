@@ -1,11 +1,13 @@
 import { splitFar } from "../lib/hostScope";
-import { HostTag, useGo, useHostApi, ONLY_HERE, useHost, useHref, type Href, usePick, useReadOnly, useRemotes } from "../lib/hosts";
+import { HostTag, useGo, useHostApi, HostScope, useHost, useHref, type Href, useReadOnly, useRemotes } from "../lib/hosts";
 import { BUILTIN_TOOLS, TOOLS_HELP } from "../lib/builtinTools";
 import { editorKind, FileEditor } from "../components/FileEditor";
 import { AgentRepos } from "./AgentRepos";
+import { AgentChats } from "./Chats";
+import { UsageView as UsageStats } from "./Usage";
+import { useUrlFilter } from "../lib/urlFilter";
 import { AgentAvatar } from "../components/AgentAvatar";
 import { AGENT_COLOR_LABEL, AGENT_COLORS, AGENT_EMOJI, AGENT_EMOJI_LABEL, AGENT_ICON_LABEL, AGENT_ICONS, type AgentIconName, type AgentLook } from "../lib/agentColor";
-import { formatUsd } from "../lib/board";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ApiError } from "../api/client";
 import { type AgentDetail, type Conduct, type AgentFileSaved, type ChatList, type AgentFileKind, type AgentUsage, type AgentView, type LessonView, type AutoStatusView, type HookUsage, type EnvironmentView, type RemoteView, type SystemView, type UsageView } from "../api/types";
@@ -16,16 +18,16 @@ import { ClashConfirm, StaleNote, type Clash } from "../components/Conflict";
 import { RenameDialog } from "../components/RenameDialog";
 import { POLL, useOverview } from "../components/OverviewContext";
 import { SettingsSide } from "./Settings";
-import { Btn, Cmd, CmdBar, CmdSep, Confirm, CopyButton, DetailTitle, Dialog, Dot, Field, InfoTip, InlineError, MessageBar, SelectField, SubNav, Switch, Tip, Txt, When } from "../components/ui";
+import { Btn, Cmd, CmdBar, CmdSep, Confirm, CopyButton, DetailTitle, Dialog, Dot, Field, InfoTip, InlineError, LoadFailed, MessageBar, SelectField, SubNav, Switch, Tip, Txt, When } from "../components/ui";
 import { IntField } from "../components/IntField";
 import { Select } from "../components/Select";
 import { errorText } from "../lib/coreText";
 import { setFlash, useFlash } from "../lib/flash";
 import { useFeatures } from "../lib/features";
-import { AGENT_SECTIONS, href as localLink, type AgentSection, USAGE_QUERY } from "../lib/router";
+import { AGENT_SECTIONS, href as localLink, type AgentSection, AGENT_USAGE_QUERY, type UsageQuery } from "../lib/router";
 import { checkName, checkSettingsJson, liveName, NAME_MAX, NAME_RULE, runSeconds } from "../lib/fields";
-import { formatMs, formatNumber, query } from "../lib/format";
-import { agentLabel, chatLabel } from "../lib/labels";
+import { formatMs, query } from "../lib/format";
+import { agentLabel } from "../lib/labels";
 import { agentMemLimit, cpuShare, formatBytes, formatCpu, formatDuration, percentOf } from "../lib/usage";
 import { agentBody, agentFieldLabel, agentFieldText, agentForm, AUTO_COLOR_LABEL, disabledFrom, formModes, handoffLoosening, mcpLoosening, INITIAL_LABEL, joinList, mergeAgent, modesForm, PENDING_DEFAULTS, pendingLoosening, QUOTA_RESUME_LABEL, quotaResumeLoosens, splitNames, usable, type AgentForm } from "../lib/agentForm";
 import { REMOTE_HELP, REMOTE_RISK, remoteHref, remoteStep } from "../lib/remote";
@@ -326,9 +328,9 @@ function ModeCards({ name, modes, onChange, agents, chats, errors, children }: {
   const href = useHref();
   const set = (patch: Partial<ModeState>) => onChange({ ...modes, ...patch });
   const conduct = (patch: Partial<Conduct>) => set({ conduct: { ...modes.conduct, ...patch } });
-  const int = (k: keyof typeof CONDUCT_RANGE, label: string) => (
+  const int = (k: keyof typeof CONDUCT_RANGE, label: string, unit: string) => (
     <span className="mode-int" data-field={k}>
-      <IntField label={label} value={modes.conduct[k]} min={CONDUCT_RANGE[k][0]} max={CONDUCT_RANGE[k][1]} onChange={(v) => conduct({ [k]: v })} disabled={!modes.coordinate} live />
+      <IntField label={label} unit={unit} value={modes.conduct[k]} min={CONDUCT_RANGE[k][0]} max={CONDUCT_RANGE[k][1]} onChange={(v) => conduct({ [k]: v })} disabled={!modes.coordinate} live />
     </span>
   );
   const features = useFeatures();
@@ -403,8 +405,8 @@ function ModeCards({ name, modes, onChange, agents, chats, errors, children }: {
           }
         >
           <Select name="approve_model" label="可代核准的模型" value={modes.conduct.approve_model} options={Object.entries(APPROVE_MODEL_LABEL).map(([value, label]) => ({ value, label }))} onChange={(v) => conduct({ approve_model: v })} disabled={!modes.coordinate} />
-          {int("approve_delay", "等幾秒生效")}
-          {int("approve_per_turn", "每回合幾筆")}
+          {int("approve_delay", "代核准後等", "秒才生效")}
+          {int("approve_per_turn", "主對話每回合最多代核准", "筆")}
           <label className={modes.conduct.approve_nested ? "mode-chip on" : "mode-chip"}>
             <input type="checkbox" checked={modes.conduct.approve_nested} disabled={!modes.coordinate} onChange={(e) => conduct({ approve_nested: e.target.checked })} />
             Thread 也能代核准
@@ -417,10 +419,10 @@ function ModeCards({ name, modes, onChange, agents, chats, errors, children }: {
             </>
           }
         >
-          {int("max_threads", "未封存")}
-          {int("max_active", "同時進行")}
-          {int("max_tree", "整棵樹同時進行")}
-          {int("wakes_per_hour", "每小時喚醒")}
+          {int("max_threads", "每段對話最多", "段未封存")}
+          {int("max_active", "每段對話同時進行最多", "段")}
+          {int("max_tree", "所有層合計同時進行最多", "段")}
+          {int("wakes_per_hour", "每小時最多喚醒主對話", "次")}
           {modes.conduct.max_tree > TREE_MEMORY_HINT && <span className="c-warn">同時進行的越多越吃記憶體，先確認環境的 RAM 上限</span>}
           {errors.conduct && (
             <span className="field-e" role="alert">
@@ -475,10 +477,10 @@ function GroupCheck({ label, on, of, disabled, onChange }: { label: string; on: 
   );
 }
 
-const APPROVES_HELP = "勾選的請求由主對話代你決定，沒勾的由你決定。\n一個 push 有好幾個原因時，每個都要勾。內容不完整，或 Thread 處理過不受信任的任務時，一律由你決定。\n權限詢問每次只允許那一次；勾 Bash 也能改到 Claude 設定。\nThread 常停下來問時，把「每小時喚醒」調高。";
-const CONDITION_HELP = "0 秒為立即生效，不能取消；其他在生效前可以到待辦頁取消。\n主對話決定中的請求先不列給你，2 分鐘內沒有決定才列出。\nThread 也能代核准：Thread 可以決定它自己開的 Thread，範圍與條件取每一層最嚴的。\n以最上層主對話的 Agent 的設定為準。";
-const LIMITS_HELP = "整棵樹：主對話之下所有層合計。其他三項每段對話各自計算。\n調低只擋新的 Thread，不影響進行中的。以最上層主對話的 Agent 的設定為準。";
-const HANDOFF_HELP = "這個 Agent 可以把自己資料夾的檔案複製給勾選的 Agent，不再問你。對方只能讀，7 天後刪除。\n檔案可能夾帶誘導 Agent 的文字，只勾需要的對象。\n含秘密或 Claude 設定的檔案不能交接；處理過不受信任任務的對話也不能。下一個 session 生效。";
+const APPROVES_HELP = "勾選的請求由主對話代你決定，沒勾的由你決定。\n一個 push 有好幾個原因時，每個都要勾。內容不完整，或 Thread 處理過不受信任的任務時，一律由你決定。\n權限詢問每次只允許那一次；勾 Bash 也能改到 Claude 設定。\nThread 常停下來問時，把「每小時最多喚醒主對話」調高。";
+const CONDITION_HELP = "一個回合：從你送出訊息 (或 Thread 有通知) 到主對話回覆完。代核准的筆數用完後，其他的由你決定。\n0 秒為立即生效，不能取消；其他在生效前可以到待辦頁取消。\n主對話決定中的請求先不列給你，2 分鐘內沒有決定才列出。\nThread 也能代核准：Thread 可以決定它自己開的 Thread，範圍與條件取每一層最嚴的。\n以最上層主對話的 Agent 的設定為準。";
+const LIMITS_HELP = "所有層合計：主對話開的 Thread，加上 Thread 再開的。\n喚醒：Thread 做完或停下來問時，叫主對話接著處理。每段對話各自計算。\n調低只擋新的 Thread，不影響進行中的。以最上層主對話的 Agent 的設定為準。";
+const HANDOFF_HELP = "能指揮的 Agent 一定可以交，這裡只加不能指揮的。這個 Agent 會把自己資料夾的檔案複製給對方，不再問你；對方只能讀，7 天後刪除。\n檔案可能夾帶誘導 Agent 的文字，只勾需要的對象。\n含秘密或 Claude 設定的檔案不能交接；處理過不受信任任務的對話也不能。下一個 session 生效。";
 const MCP_HELP = "勾選的 Agent 才能用這個 Server 的 tool，下一個回合生效。詢問與否依 Permission mode。\n勾選不是隔離：沒勾的 Agent 仍連得到它的網域。";
 const PEERS_HELP = "同一段主對話下的 Thread 可以直接傳訊息，閒置的會被叫醒。\n處理過不受信任任務的 Thread 不能傳也不能收。";
 
@@ -553,7 +555,7 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved, onRe
     // 數字超出範圍而還原了：先讓使用者看到，不默默存成原本的值
     const reverted = form.current?.querySelector<HTMLInputElement>(".mode-int [aria-invalid=true]:not(:disabled)");
     if (reverted) {
-      act.setError(`沒有儲存：「${reverted.getAttribute("aria-label")}」要 ${reverted.min}–${reverted.max} 的整數，已還原為 ${reverted.value}`);
+      act.setError(`沒有儲存：「${(reverted.getAttribute("aria-label") ?? "").replace(/ \(.*\)$/, "")}」要 ${reverted.min}–${reverted.max} 的整數，已還原為 ${reverted.value}`);
       return jump("modes", `[data-field=${reverted.closest<HTMLElement>("[data-field]")?.dataset.field}] input`);
     }
     act.setError(null);
@@ -684,10 +686,10 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved, onRe
         <h2 className="ag-h">
           交接檔案 <InfoTip id="ag-handoff-help" text={HANDOFF_HELP} label="交接檔案的說明" />
         </h2>
-        <Seg label="可以交接檔案給" value={handoffScope} options={SCOPE_OPTIONS} onChange={setHandoffScope} />
+        <Seg label="另外可以交接檔案給" value={handoffScope} options={SCOPE_OPTIONS} onChange={setHandoffScope} />
         {(handoffScope === "picked" || (handoffScope === "all" && handoffFar.length > 0)) && (
           <div data-field="handoff_to">
-            <AgentChecks label={handoffScope === "all" ? "可以交接檔案給的其他主機的 Agent" : "可以交接檔案給的 Agent"} options={[...(handoffScope === "all" ? [] : coordinateOptions(agents, detail.name)), ...handoffFar]} picked={handoffPicked} onChange={(v) => (setHandoffOpen(handoffScope === "picked"), set("handoff_to")(joinList(writeTargets(handoffScope, v))))} empty="沒有其他 Agent" />
+            <AgentChecks label={handoffScope === "all" ? "另外可以交接檔案給的其他主機的 Agent" : "另外可以交接檔案給的 Agent"} options={[...(handoffScope === "all" ? [] : coordinateOptions(agents, detail.name)), ...handoffFar]} picked={handoffPicked} onChange={(v) => (setHandoffOpen(handoffScope === "picked"), set("handoff_to")(joinList(writeTargets(handoffScope, v))))} empty="沒有其他 Agent" />
           </div>
         )}
         {errors.handoff && (
@@ -938,106 +940,28 @@ function AgentFile({ name, file, text, base, loaded, loadedAt, onSaved }: { name
   );
 }
 
-/** 數字加上千分位 */
-const n = formatNumber;
-
-/** 近 7 天的用量：tool (含失敗)、skill、各 model 的 token；hook 沒有回報時警示 */
-function HookUsageSection({ agent, usage }: { agent: string; usage: HookUsage }) {
+/** 用量：與用量分析頁相同的畫面，只看這個 Agent；hook 沒有回報時警示 */
+function AgentUsageSection({ agent, usage, init = AGENT_USAGE_QUERY, from, refresh }: { agent: string; usage: HookUsage; init?: UsageQuery; from?: object; refresh: number }) {
   const host = useHost();
   const href = useHref();
-  const [, setPick] = usePick();
-  const empty = usage.tools.length === 0 && usage.skills.length === 0 && usage.tokens.length === 0;
+  const [f, set] = useUrlFilter(from, init, (f) => href({ page: "agent", name: agent, section: "usage", usage: f }));
   return (
-    <section id="ag-sec-usage" tabIndex={-1} className="dsec" aria-label="用量">
-      <h2 className="ag-h">
-        用量 <span className="ag-h-n">近 7 天{usage.last_ms !== null && ` · 最後回報 ${formatMs(usage.last_ms)}`}</span>
-      </h2>
-      {/* 用量分析看的是選的主機：換成這個 Agent 的那一台 */}
-      <a className="ag-more" href={href({ page: "usage", filter: { ...USAGE_QUERY, range: "7d", agent } })} onClick={() => setPick(host ?? ONLY_HERE)}>
-        看用量分析
-      </a>
+    <section id="ag-sec-usage" tabIndex={-1} className="ag-use" aria-label="用量">
       {usage.hook_warning && (
         <p className="ag-warn" role="alert">
           近 24 小時的任務沒有回報用量：hook 可能被公司的設定停用。
         </p>
       )}
-      {empty && !usage.hook_warning && <div className="empty">沒有回報</div>}
-      {usage.tokens.length > 0 && (
-        <table className="grid ag-utab" aria-label="Token">
-          <thead>
-            <tr>
-              <th>Model</th>
-              <th className="num">輸入</th>
-              <th className="num">輸出</th>
-              <th className="num">快取讀取</th>
-              <th className="num">快取寫入</th>
-              <th className="num">回合</th>
-              <th className="num">金額</th>
-            </tr>
-          </thead>
-          <tbody>
-            {usage.tokens.map((t) => (
-              <tr key={t.model}>
-                <td className="mono">{t.model ? <Txt value={t.model} /> : "—"}</td>
-                <td className="num">{n(t.input)}</td>
-                <td className="num">{n(t.output)}</td>
-                <td className="num">{n(t.cache_read)}</td>
-                <td className="num">{n(t.cache_creation)}</td>
-                <td className="num">{n(t.turns)}</td>
-                <td className="num">{formatUsd(t.cost_micro_usd) ?? "—"}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      {usage.tools.length > 0 && (
-        <table className="grid ag-utab" aria-label="Tool">
-          <thead>
-            <tr>
-              <th>Tool</th>
-              <th className="num">次數</th>
-              <th className="num">失敗</th>
-            </tr>
-          </thead>
-          <tbody>
-            {usage.tools.map((t) => (
-              <tr key={t.name}>
-                <td className="mono">
-                  <Txt value={t.name} />
-                </td>
-                <td className="num">{n(t.count)}</td>
-                <td className={t.failures > 0 ? "num ag-fail" : "num"}>{n(t.failures)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      {usage.skills.length > 0 && (
-        <table className="grid ag-utab" aria-label="Skill">
-          <thead>
-            <tr>
-              <th>Skill</th>
-              <th className="num">次數</th>
-            </tr>
-          </thead>
-          <tbody>
-            {usage.skills.map((t) => (
-              <tr key={t.name}>
-                <td className="mono">
-                  <Txt value={t.name} />
-                </td>
-                <td className="num">{n(t.count)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+      {/* 只看這一台的：同名的 Agent 在其他主機是另一個 */}
+      <HostScope host={host} solo>
+        <UsageStats f={f} set={set} only={{ agent, refresh, note: usage.last_ms !== null && <span className="ag-h-n">最後回報 {formatMs(usage.last_ms)}</span> }} />
+      </HostScope>
     </section>
   );
 }
 
-/** Agent 的詳細頁 (#/agents/<名稱>[?section=<區塊>])：左側選單切換區塊 (模式、執行、Context、Tool、Tool 權限、CLAUDE.md、用量、對話、Repository、程序) */
-export function AgentPage({ name, section: asked }: { name: string; section?: AgentSection }) {
+/** Agent 的詳細頁 (#/agents/<名稱>[?section=<區塊>[&<篩選>]])：左側選單切換區塊 (模式、執行、Context、Tool、Tool 權限、CLAUDE.md、用量、對話、Repository、程序) */
+export function AgentPage({ name, section: asked, usage: usageInit, q = "", from }: { name: string; section?: AgentSection; usage?: UsageQuery; q?: string; from?: object }) {
   const api = useHostApi();
   const href = useHref();
   const go = useGo();
@@ -1061,7 +985,9 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
   // 程序：有資料時才出現在選單；沒有時回到基本資料
   const items = agentMenu(name, agentUsage !== undefined, href);
   const section: AgentSection = items.some((i) => i.key === asked) ? asked! : "basic";
+  const [refreshed, setRefreshed] = useState(0);
   const refresh = () => {
+    setRefreshed((n) => n + 1);
     detail.reload();
     list.reload();
     usage.reload();
@@ -1087,7 +1013,7 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
         <CmdSep />
         <Cmd icon="refresh" label="重新整理" onClick={refresh} busy={refreshing} />
       </CmdBar>
-      <MessageBar error={act.error ?? detail.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
+      <MessageBar error={act.error ?? (d && detail.error)} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       <div className="side">
         <SubNav label="Agent 的區塊" current={section} items={items} />
         <div className="side-main">
@@ -1110,6 +1036,7 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
               </p>
             )}
             {detail.initial && <span className="skel skel-line" aria-hidden="true" />}
+            {!d && !detail.initial && detail.error !== null && <LoadFailed error={detail.error} onRetry={detail.reload} />}
             {d && (
               <AgentSettings
                 detail={d}
@@ -1138,30 +1065,8 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
                 <AgentLessons name={name} lessons={d.lessons ?? []} onRemoved={detail.reload} />
               </div>
             )}
-            {d && section === "usage" && <HookUsageSection agent={name} usage={d.usage} />}
-            {section === "chats" && (
-              <section id="ag-sec-chats" tabIndex={-1} className="dsec" aria-label="對話">
-                <h2 className="ag-h">
-                  對話 <span className="ag-h-n">{chats.data ? myChats.length : "—"}</span>
-                </h2>
-                {chats.data && myChats.length === 0 && <div className="empty ag-sec-empty">沒有未結束的對話</div>}
-                {!chats.data && chats.loading && <span className="skel skel-line" aria-hidden="true" />}
-                {chats.error && <InlineError error={chats.error} />}
-                {myChats.length > 0 && (
-                  <ul className="ag-chats">
-                    {myChats.map((c) => (
-                      <li key={c.id}>
-                        <a href={href({ page: "chats", id: c.id })}>
-                          <Txt value={c.title} />
-                        </a>
-                        <Dot tone={chatLabel(c.state).tone}>{chatLabel(c.state).text}</Dot>
-                        <When className="dim" ts={c.updated_ms} />
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
-            )}
+            {d && section === "usage" && <AgentUsageSection agent={name} usage={d.usage} init={usageInit} from={from} refresh={refreshed} />}
+            {section === "chats" && <AgentChats agent={name} init={q} from={from} count={<span className="ag-h-n">{chats.data ? myChats.length : "—"}</span>} />}
             {section === "repos" && <AgentRepos agent={name} />}
             {section === "procs" && agentUsage && <ProcSection agent={agentUsage} environment={d?.environment ?? view?.environment ?? "default"} sys={sys.data} />}
           </div>
@@ -1394,8 +1299,9 @@ export function Agents() {
           <CmdSep />
           <Cmd icon="refresh" label="重新整理" onClick={refresh} busy={refreshing} />
         </CmdBar>
-        <MessageBar error={action.error ?? error ?? auto.error} notice={action.notice} onClose={action.error ? () => action.setError(null) : undefined} />
+        <MessageBar error={action.error ?? (data && (error ?? auto.error))} notice={action.notice} onClose={action.error ? () => action.setError(null) : undefined} />
         <div className="page-body">
+            {!data && error !== null && <LoadFailed error={error} onRetry={refresh} />}
             {data && data.length === 0 && !loading && <div className="empty">沒有資料</div>}
             <div className="cards" aria-busy={initial || undefined}>
               {initial &&

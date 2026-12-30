@@ -3,6 +3,7 @@ import { withoutTests } from "./rust";
 import { describe, expect, it } from "vitest";
 import type { ChatEvent, ChatView } from "../src/api/types";
 import {
+  splitQuote,
   noticeLines,
   WAKE_TEXT,
   archiveTaskFacts,
@@ -663,4 +664,12 @@ it("rowKeys：往前併進折疊列、往後加長時 key 不變；分開或重�
   const c = rowKeys([one(3), one(4), one(5), one(6)], b.known).keys;
   expect(new Set(c).size).toBe(4);
   expect(c[0]).toBe("5");
+});
+
+it("主對話的訊息：拆出 uran 複製的使用者原文 (開頭與 core 相同)", () => {
+  expect(withoutTests(threadsRs)).toContain('format!("The user said (copied by uran):\\n{said}")');
+  const head = "The user said (copied by uran):\n";
+  expect(splitQuote(`${head}> 一\n>\n> > 二\n\n**做**這個\n> 自己的引用`)).toEqual({ quote: "一\n\n> 二", text: "**做**這個\n> 自己的引用" });
+  expect(splitQuote(`${head}> 一`)).toEqual({ quote: "一", text: "" });
+  for (const t of ["一般", `${head}沒有引用`, ` ${head}> 一`, `先說\n${head}> 一`]) expect(splitQuote(t)).toEqual({ quote: null, text: t });
 });

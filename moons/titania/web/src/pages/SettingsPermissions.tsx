@@ -77,7 +77,7 @@ export function PermissionRules() {
           </>
         )}
       </CmdBar>
-      <MessageBar error={act.error ?? error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
+      <MessageBar error={act.error ?? (data && error)} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       <Filters
         active={activeCount([
           [kind, "all"],

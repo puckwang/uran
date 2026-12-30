@@ -36,9 +36,9 @@ test("設為備庫：先寫出會換掉什麼；不能當的說明原因", async
   await expect(card.getByLabel(/CPU 架構不同，不能複製/)).toBeVisible();
   await card.getByRole("button", { name: "把 vm 設為備庫" }).click();
   const ask = page.getByRole("dialog", { name: "把 vm 設為備庫" });
-  await expect(ask).toContainText("vm 現在的資料會換成這台的");
+  await expect(ask).toContainText("vm 現在的資料會換成 manager 的");
   await expect(ask).toContainText("8.0 MiB");
-  await expect(ask).toContainText("這台的資料庫密碼會送到 vm");
+  await expect(ask).toContainText("manager 的資料庫密碼會送到 vm");
   await ask.getByRole("button", { name: "取消" }).click();
   expect(await calls(request)).toEqual([]);
   await card.getByRole("button", { name: "把 vm 設為備庫" }).click();
@@ -71,10 +71,10 @@ test("連不上時：主庫那台只說明，備庫那台可以升為主庫", as
   await expect(card.getByRole("button", { name: "升為主庫" })).toHaveCount(0);
   await request.get("/__e2e/db?state=standby");
   await page.reload();
-  await expect(card).toContainText("連不上 mac，這台的 Agent 只能讀");
+  await expect(card).toContainText("連不上 mac，manager 的 Agent 只能讀");
   await card.getByRole("button", { name: "升為主庫" }).click();
   const ask = page.getByRole("dialog", { name: "升為主庫" });
-  await expect(ask).toContainText("mac 還沒送過來的不在這裡");
+  await expect(ask).toContainText("mac 還沒送過來的不在裡面");
   await ask.getByRole("button", { name: "升為主庫" }).click();
   await expect(card).toContainText("切換中");
   expect(await calls(request)).toEqual([{ action: "promote", host: "mac" }]);

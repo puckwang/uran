@@ -281,6 +281,28 @@ fn fits(hosts: &HashMap<Option<Name>, HostFeeds>, topics: &[Topic]) -> bool {
             .all(|(h, keys)| hosts.get(*h).map_or(0, |f| f.feeds.len()) + keys.len() <= MAX_HUB_TOPICS)
 }
 
+/// 主機清單 (`GET /api/hosts`) 的兩份結果之間，由沒有連上變成連上的
+fn reconnected(old: &Snapshot, new: &Snapshot) -> Vec<Name> {
+    #[derive(Deserialize)]
+    struct Row {
+        name: Name,
+        state: String,
+    }
+    let on = |s: &Snapshot| -> Option<HashSet<String>> {
+        let rows: Vec<Row> = serde_json::from_slice(&s.body).ok()?;
+        Some(
+            rows.into_iter()
+                .filter(|r| r.state == "connected")
+                .map(|r| r.name.as_str().to_string())
+                .collect(),
+        )
+    };
+    let (Some(old), Some(new)) = (on(old), on(new)) else {
+        return Vec::new();
+    };
+    new.difference(&old).filter_map(|n| Name::parse(n).ok()).collect()
+}
+
 /// 一個 topic 的抓取：取完等 [`interval`] (或寫入後立即)；等待結束時沒有訂閱者就停止
 async fn feed(app: Arc<App>, topic: Topic, slot: Arc<Slot>, fetches: Arc<Semaphore>) {
     let mut poke = app.hub.poke.subscribe();
@@ -293,15 +315,26 @@ async fn feed(app: Arc<App>, topic: Topic, slot: Arc<Slot>, fetches: Arc<Semapho
             let snap = api::topic_snapshot(&app, topic.host.as_ref(), topic.route, &topic.query).await;
             Fetched { snap, at }
         };
+        let mut back = Vec::new();
         let changed = slot.send_if_modified(|cur| {
             if cur.as_ref().is_some_and(|c| c.snap == fetched.snap) {
                 return false;
+            }
+            if topic.route == Route::Hosts
+                && topic.host.is_none()
+                && let Some(old) = cur
+            {
+                back = reconnected(&old.snap, &fetched.snap);
             }
             *cur = Some(Arc::new(fetched));
             true
         });
         if changed {
             app.hub.updated.send_modify(|n| *n = n.wrapping_add(1));
+        }
+        // 重新連上的主機：它的 topic 立即重取，不等各自的間隔
+        for host in &back {
+            app.hub.poke(Some(host));
         }
         tokio::select! {
             _ = tokio::time::sleep(interval(topic.route)) => {}
@@ -420,6 +453,30 @@ pub fn open(
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_hosts_that_came_back_are_fetched_again() {
+        let snap = |status: u16, body: &'static str| Snapshot {
+            status,
+            body: Bytes::from_static(body.as_bytes()),
+        };
+        let names = |a: &Snapshot, b: &Snapshot| -> Vec<String> {
+            reconnected(a, b).iter().map(|n| n.as_str().to_string()).collect()
+        };
+        let down = snap(
+            200,
+            r#"[{"name":"vm","state":"failed","why":"x"},{"name":"nas","state":"connected"}]"#,
+        );
+        let up = snap(
+            200,
+            r#"[{"name":"vm","state":"connected"},{"name":"nas","state":"connected"}]"#,
+        );
+        assert_eq!(names(&down, &up), ["vm"]);
+        assert!(names(&up, &down).is_empty());
+        assert!(names(&up, &up).is_empty());
+        // 讀取失敗的結果看不出狀態：不重取
+        assert!(names(&snap(504, r#"{"error":"x"}"#), &up).is_empty());
+    }
+
     fn body(topics: &[&str]) -> Vec<u8> {
         serde_json::to_vec(&serde_json::json!({ "topics": topics })).unwrap()
     }
@@ -525,6 +582,8 @@ mod tests {
             "/api/agents/detail?name=main", // 不是會自動更新的資料
             "/api/settings/secrets",
             "/api/settings/config",
+            "/api/settings/migrations/apply", // POST
+            "/api/db/pair/act",
             "/api/audit/records?kind=hosts&days=1&q=&agent=&page=1&size=100",
             "/api/audit/summary?days=1",
             "/api/learn/review",
@@ -648,6 +707,9 @@ mod tests {
             Route::Terms,
             Route::Usage,
             Route::UsageSession,
+            Route::DbPair,
+            Route::Migrations,
+            Route::AgentRemoteChat,
         ] {
             assert!(r.streamable());
             assert_eq!(interval(r), Duration::from_secs(10), "{r:?}");

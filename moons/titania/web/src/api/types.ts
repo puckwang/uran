@@ -425,6 +425,8 @@ export interface Responses {
   "GET /api/settings/access": AccessView;
   "GET /api/settings/version": VersionView;
   "POST /api/settings/secrets": Record<string, never>;
+  /** 把這台已存的值送到設定跟著這台的主機；值不經過網頁 */
+  "POST /api/settings/secrets/copy": Record<string, never>;
   "GET /api/lobby": LobbyTopics;
   "POST /api/lobby/send": { topic: number };
   "POST /api/lobby/act": Record<string, never>;
@@ -2499,6 +2501,8 @@ export interface UsageStatsView {
   trend: TokenCounts[];
   /** token 多的在前，最多 200 個 */
   sessions: UsageSession[];
+  /** 期間內用過的 tool (受 Agent 篩選、不受 tool 篩選影響，給下拉選) */
+  tool_names: string[];
   /** 期間內所有 session 的數量；trend、models、tools 含沒有列在 sessions 的 */
   session_count: number;
   models: { model: string; tokens: TokenCounts; cost_micro_usd: number }[];

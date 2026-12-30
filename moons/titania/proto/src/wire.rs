@@ -485,6 +485,8 @@ pub enum Op {
     ConfigCancel(ConfigCancel),
     /// 寫入 4 個 Secret 之一 (不能讀出、不能刪除)
     SecretsSet(SecretSet),
+    /// 把這台已存的值送到加入的主機；值不經過 WebUI
+    SecretsCopy(crate::settings::SecretCopy),
     CspReport(CspReport),
     LoginFailed(LoginFailed),
     /// 系統頁：每個 uran 容器的資源用量
@@ -748,6 +750,7 @@ impl Op {
             Op::TermsGet(_) => "terms.get",
             Op::ConfigCancel(_) => "config.cancel",
             Op::SecretsSet(_) => "secrets.set",
+            Op::SecretsCopy(_) => "secrets.copy",
             Op::CspReport(_) => "csp.report",
             Op::LoginFailed(_) => "login.failed",
             Op::SystemStats(_) => "system.stats",
@@ -1141,6 +1144,8 @@ impl Op {
             | Op::HostsPort(_)
             | Op::HostsServers(_)
             | Op::HostsServerStop(_)
+            // 只由使用者在這台決定送出，別台不能要
+            | Op::SecretsCopy(_)
             | Op::LoginFailed(_)
             | Op::CspReport(_)
             | Op::SessionLogin(_)
@@ -1184,6 +1189,7 @@ impl Op {
                 | Op::ConfigSet(_)
                 | Op::ConfigCancel(_)
                 | Op::SecretsSet(_)
+                | Op::SecretsCopy(_)
                 | Op::AgentsSave(_)
                 | Op::AgentsFile(_)
                 | Op::EnvironmentsSave(_)
@@ -1443,6 +1449,7 @@ impl Op {
             Op::ConfigSet(a) | Op::ConfigCheck(a) => serde_json::to_value(a),
             Op::ConfigCancel(a) => serde_json::to_value(a),
             Op::SecretsSet(a) => serde_json::to_value(a),
+            Op::SecretsCopy(a) => serde_json::to_value(a),
             Op::CspReport(a) => serde_json::to_value(a),
             Op::LoginFailed(a) => serde_json::to_value(a),
             Op::ChatsList(a) => serde_json::to_value(a),
@@ -1613,6 +1620,7 @@ impl Request {
             "terms.get" => Op::TermsGet(args(raw.args).map_err(|e| (Some(id), e))?),
             "config.cancel" => Op::ConfigCancel(args(raw.args).map_err(|e| (Some(id), e))?),
             "secrets.set" => Op::SecretsSet(args(raw.args).map_err(|e| (Some(id), e))?),
+            "secrets.copy" => Op::SecretsCopy(args(raw.args).map_err(|e| (Some(id), e))?),
             "csp.report" => Op::CspReport(args(raw.args).map_err(|e| (Some(id), e))?),
             "login.failed" => Op::LoginFailed(args(raw.args).map_err(|e| (Some(id), e))?),
             "system.stats" => Op::SystemStats(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -2348,6 +2356,29 @@ mod tests {
         assert_eq!(Op::HostsServers(Empty {}).from_host(), FromHost::WebOnly);
         let stop = ServerStop { id: "0".repeat(32) };
         assert_eq!(Op::HostsServerStop(stop).from_host(), FromHost::WebOnly);
+        // 已存的 Secret：只有這台的 WebUI 能送出，名稱與主機照各自的規則
+        let copy = |args: &str| {
+            let line = format!(r#"{{"id":1,"op":"secrets.copy","actor":"uran","args":{args}}}"#);
+            Request::parse(line.as_bytes())
+        };
+        let r = copy(r#"{"name":"github-app-key","host":"vm"}"#).unwrap();
+        assert!(r.op.writes());
+        assert_eq!(r.op.from_host(), FromHost::WebOnly);
+        assert_eq!(Request::parse(r.to_line().as_bytes()).unwrap(), r);
+        for bad in [
+            r#"{"name":"db-password","host":"vm"}"#,
+            r#"{"name":"web-password","host":"vm"}"#,
+            r#"{"name":"host-vm","host":"vm"}"#,
+            r#"{"name":"GitHub-App-Key","host":"vm"}"#,
+            r#"{"name":"../github-app-key","host":"vm"}"#,
+            r#"{"name":"github-app-key","host":"../vm"}"#,
+            r#"{"name":"github-app-key","host":"VM"}"#,
+            r#"{"name":"github-app-key","host":""}"#,
+            r#"{"name":"github-app-key"}"#,
+            r#"{"name":"github-app-key","host":"vm","value":"x"}"#,
+        ] {
+            assert!(copy(bad).is_err(), "{bad}");
+        }
         let port = HostPort {
             host: Name::parse("a").unwrap(),
             port: 3000,
@@ -2506,7 +2537,7 @@ mod tests {
             r#"{"id":34,"op":"quota.get","actor":"uran","args":{}}"#,
             r#"{"id":35,"op":"dashboard.get","actor":"uran","args":{"range":"1h"}}"#,
             r#"{"id":36,"op":"dashboard.get","actor":"uran","args":{"range":"7d"}}"#,
-            r#"{"id":36,"op":"usage.get","actor":"uran","args":{"range":"5h","agent":""}}"#,
+            r#"{"id":36,"op":"usage.get","actor":"uran","args":{"range":"5h","agent":"","tool":""}}"#,
             r#"{"id":36,"op":"usage.session","actor":"uran","args":{"agent":"dev","session":"2926dd8c-1234"}}"#,
             r#"{"id":37,"op":"decoy.ack","actor":"uran","args":{"name":"default"}}"#,
             r#"{"id":38,"op":"tasks.drafts","actor":"uran","args":{"id":3}}"#,
@@ -2540,7 +2571,7 @@ mod tests {
             r#"{"id":1,"op":"config.cancel","actor":"uran","args":{"key":"workspace","id":"x"}}"#,
             // 總覽與誘餌檔：範圍只有三種 (大小寫、空白、數字都不收)，名稱照 Agent / Environment 的規則
             r#"{"id":1,"op":"dashboard.get","actor":"uran","args":{"range":"1H"}}"#,
-            r#"{"id":1,"op":"usage.get","actor":"uran","args":{"range":"90d","agent":""}}"#,
+            r#"{"id":1,"op":"usage.get","actor":"uran","args":{"range":"90d","agent":"","tool":""}}"#,
             r#"{"id":1,"op":"usage.get","actor":"uran","args":{}}"#,
             r#"{"id":1,"op":"usage.session","actor":"uran","args":{"agent":"dev","session":"../x"}}"#,
             r#"{"id":1,"op":"usage.session","actor":"uran","args":{"agent":"dev","session":"2926dd8c-1234","path":"/etc"}}"#,

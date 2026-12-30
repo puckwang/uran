@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Tip } from "./ui";
 
 /** 整數設定：輸入中保留文字，離開或 Enter 時才檢查；不合格時還原並以 ! 說明範圍 */
-export function IntField({ label, value, min, max, onChange, hint, disabled, live }: { label: string; value: number; min: number; max: number; onChange: (v: number) => void; hint?: string; disabled?: boolean; /** 輸入中合格就套用 (在表單內：儲存鈕立即反映) */ live?: boolean }) {
+export function IntField({ label, value, min, max, onChange, hint, disabled, live, unit }: { label: string; value: number; min: number; max: number; onChange: (v: number) => void; hint?: string; /** 數字後面的單位 */ unit?: string; disabled?: boolean; /** 輸入中合格就套用 (在表單內：儲存鈕立即反映) */ live?: boolean }) {
   const [text, setText] = useState<string | null>(null);
   const [bad, setBad] = useState(false);
   const valid = (s: string) => s.trim() !== "" && Number.isInteger(Number(s)) && Number(s) >= min && Number(s) <= max;
@@ -24,13 +24,14 @@ export function IntField({ label, value, min, max, onChange, hint, disabled, liv
     <label className="ov-opt">
       <span>{label}</span>
       <input
+        className="inp"
         type="number"
         min={min}
         max={max}
         step={1}
         value={text ?? String(value)}
         disabled={disabled}
-        aria-label={label}
+        aria-label={unit ? `${label} (${unit})` : label}
         aria-invalid={bad || undefined}
         onChange={(e) => {
           setBad(false);
@@ -46,6 +47,7 @@ export function IntField({ label, value, min, max, onChange, hint, disabled, liv
           commit();
         }}
       />
+      {unit && <span>{unit}</span>}
       {bad && <Tip text={`請輸入 ${min}–${max} 的整數`} />}
       {hint && <span className="dim ov-hint">{hint}</span>}
     </label>

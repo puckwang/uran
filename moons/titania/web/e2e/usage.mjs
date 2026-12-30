@@ -8,8 +8,20 @@ const RANGES = { "1h": [60, MIN], "5h": [60, 5 * MIN], "24h": [96, 15 * MIN], "7
 const tok = (input, output, cache_read, cache_creation, cache_creation_1h = 0) => ({ input, output, cache_read, cache_creation, cache_creation_1h });
 
 /** null：不認得的期間 (400)。fps 的 session 在 1 小時前結束，1h 只有 dev 的 */
-export function usageView(range, agent) {
-  if (agent === null) return null;
+/** tool：只留用過它的 session。fps 用過 Read、Bash、Agent，dev 只用過 Bash */
+export function usageView(range, agent, tool) {
+  if (agent === null || tool === null) return null;
+  const v = ofAgent(range, agent);
+  if (v === null) return null;
+  const used = (s) => (s.agent === "dev" ? ["Bash"] : ["Read", "Bash", "Agent"]);
+  const tool_names = [...new Set(v.sessions.flatMap(used))].sort();
+  if (tool === "") return { ...v, tool_names };
+  const sessions = v.sessions.filter((s) => used(s).includes(tool));
+  const only = (list, by) => list.filter((x) => sessions.some((s) => by(s, x)));
+  return { ...v, tool_names, sessions, session_count: sessions.length, models: only(v.models, (s, m) => s.model === m.model), skills: only(v.skills, (s, k) => s.agent === k.agent), tools: v.tools.filter((t) => sessions.some((s) => used(s).includes(t.tool))), trend: sessions.length === 0 ? v.trend.map(() => tok(0, 0, 0, 0)) : v.trend };
+}
+
+function ofAgent(range, agent) {
   const v = allUsage(range);
   if (v === null) return null;
   const agents = [...new Set(v.sessions.map((s) => s.agent))].sort();

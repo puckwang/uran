@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { APPROVAL_QUERY, href, navPage, parseRoute, TASK_QUERY, USAGE_QUERY, type Route } from "../src/lib/router";
+import { APPROVAL_QUERY, href, navPage, parseRoute, TASK_QUERY, AGENT_USAGE_QUERY, USAGE_QUERY, type Route } from "../src/lib/router";
 
 describe("parseRoute", () => {
   it("各頁", () => {
@@ -45,11 +45,17 @@ describe("parseRoute", () => {
     expect(parseRoute("#/settings/repos")).toEqual({ page: "overview" });
   });
 
-  it("Agent 頁的區塊 (?section=)：只認一個 section 參數與已知的區塊", () => {
+  it("Agent 頁的區塊 (?section=)：只認已知的區塊，篩選只有「用量」與「對話」有", () => {
     expect(parseRoute("#/agents/main")).toEqual({ page: "agent", name: "main" });
     expect(parseRoute("#/agents/main?section=modes")).toEqual({ page: "agent", name: "main", section: "modes" });
     expect(parseRoute("#/agents/main?section=procs")).toEqual({ page: "agent", name: "main", section: "procs" });
     for (const q of ["section=Modes", "section=modes&section=run", "section=modes&x=1", "section=%6Dodes", "section=", "view=modes", "section=__proto__"]) expect(parseRoute(`#/agents/main?${q}`), q).toEqual({ page: "overview" });
+    // 篩選接在區塊後面；Agent 由路徑決定，不能另外指定
+    for (const q of ["section=usage&", "section=usage&agent=dev", "section=usage&range=2h", "section=usage&range=7d&range=1h", "range=1h&section=usage", "section=chats&range=1h", "section=chats&q=", "section=run&q=x", "section=usage&section=run", "section=usage&__proto__=1"]) expect(parseRoute(`#/agents/main?${q}`), q).toEqual({ page: "overview" });
+    // 預設 (7 天) 與空白的關鍵字不寫；其他區塊不帶
+    expect(href({ page: "agent", name: "main", section: "usage", usage: { ...AGENT_USAGE_QUERY, agent: "dev", q: " " } })).toBe("#/agents/main?section=usage");
+    expect(href({ page: "agent", name: "main", section: "chats", q: " " })).toBe("#/agents/main?section=chats");
+    expect(href({ page: "agent", name: "main", section: "run", usage: { ...AGENT_USAGE_QUERY, range: "1h" }, q: "x" })).toBe("#/agents/main?section=run");
     expect(parseRoute("#/agents?section=modes")).toEqual({ page: "overview" });
     expect(href({ page: "agent", name: "main", section: "context" })).toBe("#/agents/main?section=context");
     expect(href({ page: "agent", name: "main" })).toBe("#/agents/main");
@@ -132,7 +138,9 @@ describe("parseRoute", () => {
 
   it("用量、全部對話、流程、稽核的篩選寫進網址，來回一致", () => {
     const cases: [Route, string][] = [
-      [{ page: "usage", filter: { range: "7d", agent: "dev", model: "claude-opus[1m]", q: "a&b" } }, "#/usage?range=7d&agent=dev&model=claude-opus%5B1m%5D&q=a%26b"],
+      [{ page: "usage", filter: { range: "7d", agent: "dev", model: "claude-opus[1m]", tool: "mcp__uran__push", q: "a&b" } }, "#/usage?range=7d&agent=dev&model=claude-opus%5B1m%5D&tool=mcp__uran__push&q=a%26b"],
+      [{ page: "agent", name: "dev", section: "usage", usage: { ...AGENT_USAGE_QUERY, range: "1h", tool: "Bash" } }, "#/agents/dev?section=usage&range=1h&tool=Bash"],
+      [{ page: "agent", name: "dev", section: "chats", q: "修 & 正" }, "#/agents/dev?section=chats&q=%E4%BF%AE%20%26%20%E6%AD%A3"],
       [{ page: "chats", id: null, filter: { agent: "dev", q: "修正" } }, "#/chats?agent=dev&q=%E4%BF%AE%E6%AD%A3"],
       [{ page: "flows", open: null, status: "failed" }, "#/flows?status=failed"],
       [{ page: "flows", open: { kind: "run", id: 3 }, status: "done" }, "#/flows/run-3?status=done"],

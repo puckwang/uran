@@ -13,6 +13,10 @@ const crowd = (n: number): TalkView =>
   );
 
 describe("關係圖的節點與線", () => {
+  it("沒有對話過時沒有節點，不出錯", () => {
+    for (const only of [null, "main"]) expect(talkLayout(talkGraph(view([], []), only, 24), 1040, false).at.size).toBe(0);
+  });
+
   it("兩個方向合成一條線，各自的次數留著", () => {
     const g = talkGraph(view([thread("a")], [talk("agent:main", "thread:a", 3, 5), talk("thread:a", "agent:main", 2, 9)]), null, 10);
     expect(g.nodes.map((n) => [n.key, n.kind, n.name])).toEqual([["agent:main", "agent", "main"], ["thread:a", "thread", "標題 a"]]);

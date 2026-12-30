@@ -1456,7 +1456,7 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   await expect(dev).toHaveValue("1790");
   // 其他的寫出指令與後果
   const user = page.locator(".frow", { has: page.getByText("帳號", { exact: true }) }).first();
-  await user.getByRole("button", { name: "怎麼改" }).click();
+  await user.getByRole("button", { name: "編輯指引" }).click();
   await expect(user.locator("code")).toHaveText(["uran config set web.user uran", "uran start"]);
   await expect(page.locator(".frow", { has: page.getByText("憑證", { exact: true }) })).toContainText("自備，2027-06-01 到期");
   const idle = page.getByLabel("閒置登出 (分鐘)");
@@ -1659,7 +1659,7 @@ test("Secret：只寫、不回填、不顯示輸入的值；只有 4 個名稱 (
   await expectClean(page, w);
 });
 
-test("Agent：面板的用量 (token、tool 與失敗、skill)；沒有回報的 Auto 執行顯示 hook 警示", async ({ page }) => {
+test("Agent：面板的用量與用量分析同一個畫面；沒有回報的 Auto 執行顯示 hook 警示", async ({ page }) => {
   const w = await watch(page);
   await login(page);
   await page.goto("/#/agents");
@@ -1667,13 +1667,11 @@ test("Agent：面板的用量 (token、tool 與失敗、skill)；沒有回報的
   await card("reviewer").getByRole("link", { name: "reviewer 的詳細" }).click();
   const blade = page.locator("main");
   await page.getByRole("navigation", { name: "Agent 的區塊" }).getByRole("link", { name: "用量" }).click();
+  // 與用量分析同一個畫面，只看這個 Agent
   const usage = blade.getByRole("region", { name: "用量" });
-  await expect(usage.getByRole("heading")).toContainText("近 7 天");
-  await expect(usage.getByRole("table", { name: "Token" }).locator("tbody td")).toHaveText(["claude-x", "12,000", "3,400", "50,000", "800", "9", "—"]);
-  const tools = usage.getByRole("table", { name: "Tool" });
-  await expect(tools.locator("tbody tr").first().locator("td")).toHaveText(["Bash", "12", "2"]);
-  await expect(tools.locator("tbody tr").first().locator("td").nth(2)).toHaveClass(/ag-fail/);
-  await expect(usage.getByRole("table", { name: "Skill" }).locator("tbody td")).toHaveText(["pdf", "1"]);
+  await expect(usage.getByRole("heading", { name: /^用量/ })).toContainText("最後回報");
+  await expect(usage.getByRole("button", { name: "7 天", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(usage.getByRole("combobox", { name: "Agent" })).toHaveCount(0);
   await expect(usage.getByRole("alert")).toHaveCount(0);
   await page.getByRole("navigation", { name: "位置" }).getByRole("link", { name: "Agent" }).click();
   await card("main").getByRole("link", { name: "main 的詳細" }).click();

@@ -39,7 +39,9 @@ pub(super) fn usage_get(ctx: &Context, store: &Store, mask: &Masker, a: &UsageAr
     let end = (now / bucket + 1) * bucket;
     let from = end - span;
     let agent = Some(a.agent.as_str()).filter(|a| !a.is_empty());
-    let st = store.usage_stats(from, span, bucket, agent).map_err(internal)?;
+    let tool = Some(a.tool.as_str()).filter(|t| !t.is_empty());
+    let st = store.usage_stats(from, span, bucket, agent, tool).map_err(internal)?;
+    let tool_names = store.usage_tools(from, span, agent).map_err(internal)?;
     let agents = store.usage_agents(from, span).map_err(internal)?;
     let name = |s: &str| mask.text(s, NAME_CHARS);
     // 讀不到稽核時其他用量照樣顯示
@@ -81,6 +83,7 @@ pub(super) fn usage_get(ctx: &Context, store: &Store, mask: &Masker, a: &UsageAr
             })
             .collect(),
         agents: agents.iter().map(|a| name(a)).collect(),
+        tool_names: tool_names.iter().map(|t| name(t)).collect(),
         session_count: st.session_count.min(u32::MAX as usize) as u32,
         models: st
             .models

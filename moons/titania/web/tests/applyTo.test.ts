@@ -38,7 +38,10 @@ describe("寫進幾台", () => {
     expect(s.ok).toEqual(["good"]);
     const t = sentText("已儲存", s);
     expect(t.notice).toBeNull();
-    expect(t.error).toContain("已儲存，也寫進 good。沒有寫進 bad：這台的 Secret 鎖著，沒有寫入");
+    expect(t.error).toContain("已儲存，並同步至 good。沒有同步至 bad：Secret 鎖著，沒有寫入");
+    // 只同步現有的值
+    expect(sentText(null, { ok: ["vm"], failed: [] })).toEqual({ notice: "已同步至 vm；在那台套用後才會生效", error: null });
+    expect(sentText(null, { ok: [], failed: [{ host: "vm", why: "連不上" }] })).toEqual({ notice: null, error: "沒有同步至 vm：連不上" });
     expect(sentText("已儲存", { ok: [], failed: [] })).toEqual({ notice: "已儲存", error: null });
   });
   it("新的名稱等那台的設定跟上才寫；等不到時仍送一次", async () => {

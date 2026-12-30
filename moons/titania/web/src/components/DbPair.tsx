@@ -6,13 +6,13 @@ import { api } from "../api/client";
 import { errorText } from "../lib/coreText";
 import { dbFacts, useDbPair } from "../lib/dbPair";
 import { formatMs } from "../lib/format";
-import { HERE, useCanConfigure } from "../lib/hosts";
+import { useHereName, useCanConfigure } from "../lib/hosts";
 import { clean } from "../lib/text";
 import { formatBytes } from "../lib/usage";
 import { useAction } from "../lib/useApi";
 import { Btn, Confirm, Dot, InfoTip, MessageBar, Tip, type Fact } from "./ui";
 
-const HELP = "備庫即時複製主庫，兩台的 Agent 用同一份資料。\n連不上主庫時，備庫的那台只能讀；要寫就先把備庫升為主庫。\n設為備庫會換掉那台現在的資料，換掉前先備份。";
+const HELP = "備庫即時複製主庫，兩台的 Agent 用同一份資料。\n連不上主庫時，備庫的主機只能讀；要寫就先把備庫升為主庫。\n設為備庫會換掉它現在的資料，換掉前先備份。";
 const CHOOSE_HELP = "斷線時兩台都寫過，無法自動合併。\n沒留下的那份會先備份，再換成留下的。";
 
 interface Ask {
@@ -28,8 +28,8 @@ interface Ask {
 const nameOf = (v: DbPairView): string => clean(v.peer ?? "") || "另一台";
 
 /** 換掉資料的確認：寫出會不見的是哪一份 */
-function keepAsk(v: DbPairView, here: boolean): Ask {
-  const [kept, gone, lost] = here ? [HERE, nameOf(v), v.there] : [nameOf(v), HERE, v.here];
+function keepAsk(v: DbPairView, here: boolean, me: string): Ask {
+  const [kept, gone, lost] = here ? [me, nameOf(v), v.there] : [nameOf(v), me, v.here];
   return {
     action: here ? "keep_here" : "keep_there",
     host: v.peer || null,
@@ -71,18 +71,18 @@ function useDo(reload: () => void) {
 
 const Written = ({ n }: { n: DbNodeView }) => <span title={n.last_write === null ? undefined : formatMs(n.last_write)}>{dbFacts(n)}</span>;
 
-function State({ v }: { v: DbPairView }) {
+function State({ v, me }: { v: DbPairView; me: string }) {
   switch (v.state) {
     case "ok":
       return v.problem ? null : v.lag === null ? <Dot tone="run">等備庫接上</Dot> : v.lag < 1024 * 1024 ? <Dot tone="ok">備庫是最新的</Dot> : <Dot tone="run">備庫還差 {formatBytes(v.lag)}</Dot>;
     case "copying":
-      return <Dot tone="run">正在複製整份，完成前備庫的那台沒有資料庫可用</Dot>;
+      return <Dot tone="run">正在複製整份，完成前備庫的主機沒有資料庫可用</Dot>;
     case "working":
       return <Dot tone="run">切換中</Dot>;
     case "choose":
       return <Dot tone="warn">斷線時兩台都寫過，選一台的資料留下</Dot>;
     case "offline":
-      return <Dot tone="warn">{v.here.primary ? `${nameOf(v)} 沒有連上，連上後自動補齊` : `連不上 ${nameOf(v)}，這台的 Agent 只能讀`}</Dot>;
+      return <Dot tone="warn">{v.here.primary ? `${nameOf(v)} 沒有連上，連上後自動補齊` : `連不上 ${nameOf(v)}，${me} 的 Agent 只能讀`}</Dot>;
     default:
       return null;
   }
@@ -94,6 +94,7 @@ const Problem = ({ text }: { text: string }) => <p className="c-bad db-problem">
 export function DbPairCard() {
   const pair = useDbPair();
   const can = useCanConfigure();
+  const me = useHereName();
   const { act, setAsk, dialog } = useDo(pair.reload);
   const v = pair.data;
   if (!v || (v.state === "single" && v.hosts.length === 0)) return null;
@@ -106,7 +107,7 @@ export function DbPairCard() {
       {!n.copying && <Written n={n} />}
       <span className="sp" />
       {v.state === "choose" && v.decides && (
-        <Btn className="sm" disabled={act.busy} onClick={() => setAsk(keepAsk(v, here))}>
+        <Btn className="sm" disabled={act.busy} onClick={() => setAsk(keepAsk(v, here, me))}>
           留下{pad(name)}的
         </Btn>
       )}
@@ -136,7 +137,7 @@ export function DbPairCard() {
               action: "promote",
               host,
               title: "升為主庫",
-              message: `這台會開始寫自己的資料。${peer} 還沒送過來的不在這裡；如果兩台都寫了，連上後要選一台的留下。`,
+              message: `${me} 會開始寫自己的資料。${peer} 還沒送過來的不在裡面；如果兩台都寫了，連上後要選一台的留下。`,
               confirm: "升為主庫",
               danger: true,
             })
@@ -159,7 +160,7 @@ export function DbPairCard() {
         {v.state !== "single" && (
           <>
             <li>
-              <State v={v} />
+              <State v={v} me={me} />
               <span className="sp" />
               {(v.decides || v.state === "offline") && (
                 <Btn
@@ -180,7 +181,7 @@ export function DbPairCard() {
                 </Btn>
               )}
             </li>
-            {row(HERE, v.here, true)}
+            {row(me, v.here, true)}
             {v.there && row(peer, v.there, false)}
           </>
         )}
@@ -201,12 +202,12 @@ export function DbPairCard() {
                     action: "standby",
                     host: h.name,
                     title: `把 ${h.name} 設為備庫`,
-                    message: `${h.name} 現在的資料會換成這台的。複製完成前，那台沒有資料庫可用。`,
+                    message: `${h.name} 現在的資料會換成 ${me} 的。複製完成前，${h.name} 沒有資料庫可用。`,
                     confirm: "設為備庫",
                     facts: [
                       ["換掉的", h.size === null ? "—" : formatBytes(h.size)],
                       ["備份", "換掉前先存一份，兩台都有"],
-                      ["密碼", `這台的資料庫密碼會送到 ${h.name}`],
+                      ["密碼", `${me} 的資料庫密碼會送到 ${h.name}`],
                     ],
                     danger: true,
                   })
@@ -225,9 +226,10 @@ export function DbPairCard() {
 
 /** 待辦：斷線時兩台都寫過 */
 export function DbChooseCard({ v, reload }: { v: DbPairView; reload: () => void }) {
+  const me = useHereName();
   const { act, setAsk, dialog } = useDo(reload);
   const sides: [string, DbNodeView | null, boolean][] = [
-    [HERE, v.here, true],
+    [me, v.here, true],
     [nameOf(v), v.there, false],
   ];
   return (
@@ -243,7 +245,7 @@ export function DbChooseCard({ v, reload }: { v: DbPairView; reload: () => void 
               <strong>{name}</strong>
               {n && <Written n={n} />}
             </span>
-            <Btn className="sm" disabled={act.busy} onClick={() => setAsk(keepAsk(v, here))}>
+            <Btn className="sm" disabled={act.busy} onClick={() => setAsk(keepAsk(v, here, me))}>
               留下{pad(name)}的
             </Btn>
           </li>

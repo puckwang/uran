@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 use uran_web_proto::settings::{
-    ConfigCancel, ConfigCheck, ConfigEntry, ConfigSaved, ConfigSet, ConfigView, SETTINGS as WEB_SETTINGS, SecretSet,
-    SettingValue,
+    ConfigCancel, ConfigCheck, ConfigEntry, ConfigSaved, ConfigSet, ConfigView, SETTINGS as WEB_SETTINGS, SecretCopy,
+    SecretSet, SettingValue,
 };
 use uran_web_proto::text::visible;
 
@@ -1605,6 +1605,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::TermsGet(_) => terms_get(ctx),
         Op::ConfigCancel(a) => config_cancel(ctx, actor, a),
         Op::SecretsSet(a) => secret_set(ctx, mask, actor, a),
+        Op::SecretsCopy(a) => secret_copy(ctx, actor, a),
         Op::LoginFailed(f) => {
             // 輸入的帳號另記為 user；不記 actor (還沒有登入的人)
             audit_first(
@@ -1624,7 +1625,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             audit_first(ctx, "web_csp_violation", None, json!({"directive": r.directive}))?;
             Ok(json!({}))
         }
-        Op::SystemStats(_) => to_value(super::monitor::system(ctx, mask)),
+        Op::SystemStats(_) => to_value(super::monitor::system(ctx, mask)?),
         Op::AgentsUsage(_) => to_value(super::monitor::agents_usage(ctx, mask)),
         Op::LogsGet(q) => to_value(super::monitor::logs(ctx, mask, q.service, q.lines)?),
         Op::TasksDetail(a) => super::web_admin::task_detail(ctx, &store()?, mask, a.id),
@@ -2134,6 +2135,19 @@ fn secret_set(ctx: &Context, mask: &Masker, actor: &Username, a: &SecretSet) -> 
     super::chat::add_secret(&value);
     secrets::set(&ctx.home, name, &value).map_err(internal)?;
     Ok(json!({}))
+}
+
+/// 把這台已存的 Secret 送到加入的主機 ([`super::host_link::Link::copy_secret`])；值不出現在錯誤、稽核與回覆中
+fn secret_copy(ctx: &Context, actor: &Username, a: &SecretCopy) -> OpResult {
+    let host = a.host.as_str();
+    let link = super::host_link::find(host).ok_or_else(|| format!("{host} is not one of the hosts"))?;
+    audit_first(
+        ctx,
+        "host_forward",
+        Some(actor),
+        json!({"host": host, "op": "secrets.copy", "name": a.name.as_str()}),
+    )?;
+    link.copy_secret(&ctx.home, a.name).map(|()| json!({}))
 }
 
 fn network_list(cfg: &Config) -> Vec<NetworkEntry> {
@@ -6631,7 +6645,7 @@ mod tests {
         store.usage_add("main", id, &turn).unwrap();
         let r = call(
             &c,
-            r#"{"id":1,"op":"usage.get","actor":"uran","args":{"range":"5h","agent":""}}"#,
+            r#"{"id":1,"op":"usage.get","actor":"uran","args":{"range":"5h","agent":"","tool":""}}"#,
         );
         assert_eq!(r["result"]["sessions"][0]["session"], id, "{r}");
         assert_eq!(r["result"]["sessions"][0]["cost_micro_usd"], 20_000_000, "{r}");
@@ -6642,7 +6656,9 @@ mod tests {
         for (agent, n) in [("", 1), ("main", 1), ("dev", 0)] {
             let r = call(
                 &c,
-                &format!(r#"{{"id":1,"op":"usage.get","actor":"uran","args":{{"range":"1h","agent":"{agent}"}}}}"#),
+                &format!(
+                    r#"{{"id":1,"op":"usage.get","actor":"uran","args":{{"range":"1h","agent":"{agent}","tool":""}}}}"#
+                ),
             );
             let list = r["result"]["talks"]["list"].as_array().unwrap();
             assert_eq!(list.len(), n, "{agent}: {r}");
@@ -6657,7 +6673,7 @@ mod tests {
         let mut cfg = Config::load(&c.home).unwrap();
         cfg.host_access.names.insert(key.clone(), "mac".into());
         cfg.save(&c.home).unwrap();
-        let ask = r#"{"id":1,"op":"usage.get","actor":"uran","args":{"range":"1h","agent":""}}"#;
+        let ask = r#"{"id":1,"op":"usage.get","actor":"uran","args":{"range":"1h","agent":"","tool":""}}"#;
         assert_eq!(for_host(&key, || call(&c, ask))["result"]["talks"]["asker"], "mac");
         assert_eq!(call(&c, ask)["result"]["talks"].get("asker"), None);
         let dir = super::super::agent::agent_claude_path(&c.home).join("projects/p");

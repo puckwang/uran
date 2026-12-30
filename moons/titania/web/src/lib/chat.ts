@@ -838,15 +838,15 @@ export interface ChatGroup<T> {
 
 /**
  * 把 Thread 收到開它的對話底下：上一層在清單上時移到它底下，下層的再往下一層；
- * 上一層不在清單上 (已封存、被篩掉) 的 Thread 留在原位
+ * 上一層不在清單上 (被篩掉) 的 Thread 留在原位。`parentOf`：改收到別段底下 (上一層沒有列出時)
  */
-export function nestThreads<T extends { id: string; parent?: string | null }>(rows: T[]): ChatGroup<T>[] {
+export function nestThreads<T extends { id: string; parent?: string | null }>(rows: T[], parentOf: (r: T) => string | null | undefined = (r) => r.parent): ChatGroup<T>[] {
   const by = new Map(rows.map((r) => [r.id, r]));
   const topOf = (r: T): T => {
     let top = r;
     // 層數最多 3，另防資料互相指向
     for (let i = 0; i < 8; i++) {
-      const p = by.get(top.parent ?? "");
+      const p = by.get(parentOf(top) ?? "");
       if (!p || p === top) return top;
       top = p;
     }
@@ -856,7 +856,7 @@ export function nestThreads<T extends { id: string; parent?: string | null }>(ro
   const under = new Map<string, T[]>();
   for (const r of rows) {
     if (topOf(r) === r) tops.push(r);
-    else under.set(r.parent!, [...(under.get(r.parent!) ?? []), r]);
+    else under.set(parentOf(r)!, [...(under.get(parentOf(r)!) ?? []), r]);
   }
   const below = (id: string, level: number): ChatGroup<T>["threads"] => (under.get(id) ?? []).flatMap((chat) => [{ chat, level }, ...below(chat.id, level + 1)]);
   return tops.map((chat) => ({ chat, threads: below(chat.id, 1) }));
@@ -980,4 +980,17 @@ export function permitSections(tool: string, input: string): { label: string; te
     out.push({ label: clean(k), text: cleanBlock(JSON.stringify(val)), code: true });
   }
   return out.length > 0 ? out : null;
+}
+
+/** 主對話傳給其他主機的 Thread 時，uran 複製的使用者原文 (同 core `threads::quote_far`)：給 Agent 看的，畫面上改成引用 */
+const QUOTED = "The user said (copied by uran):\n";
+
+/** 主對話的訊息拆成引用的使用者原文與它自己寫的；沒有引用時 `quote` 為 null */
+export function splitQuote(text: string): { quote: string | null; text: string } {
+  if (!text.startsWith(QUOTED)) return { quote: null, text };
+  const lines = text.slice(QUOTED.length).split("\n");
+  const own = lines.findIndex((l) => !l.startsWith(">"));
+  const said = own < 0 ? lines : lines.slice(0, own);
+  if (said.length === 0) return { quote: null, text };
+  return { quote: said.map((l) => l.replace(/^> ?/, "")).join("\n"), text: own < 0 ? "" : lines.slice(own).join("\n").trimStart() };
 }

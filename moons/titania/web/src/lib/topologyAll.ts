@@ -48,8 +48,8 @@ const BETWEEN = 26;
 /** 看全部時把「網際網路」分成三種出口 */
 const WEB: readonly Pick<TopoNode, "id" | "title" | "sub" | "about">[] = [
   { id: "claude", title: "Claude", sub: "模型與登入", about: "模型的 API 與 claude.ai 的登入" },
-  { id: "sites", title: "白名單網站", sub: "你放行的網域", about: "你在這台放行的網域" },
-  { id: "sshto", title: "SSH、IP", sub: "你加入的目的地", about: "你在這台加入的 SSH 主機與 host:port" },
+  { id: "sites", title: "白名單網站", sub: "你放行的網域", about: "你放行的網域" },
+  { id: "sshto", title: "SSH、IP", sub: "你加入的目的地", about: "你加入的 SSH 主機與 host:port" },
 ];
 
 export const nodeKey = (host: HostName, id: string): string => `${host ?? ""}/${id}`;
@@ -132,7 +132,7 @@ export function waysOf(bands: readonly Band[]): Way[] {
     git("github", "egress-github", "github", "Agent 用 GitHub", "短期 token");
   }
   add("fwd", "開轉送的 port", [...open, at(me, "agent", "由 core 接到容器")]);
-  for (const b of far) add("fwd", "開轉送的 port", [...open, at(b, "core", "另一條 SSH"), at(b, "agent", "由那台的 core 接到容器")]);
+  for (const b of far) add("fwd", "開轉送的 port", [...open, at(b, "core", "另一條 SSH"), at(b, "agent", `由 ${b.host} 的 core 接到容器`)]);
   for (const b of far) add("direct", "指揮其他主機的 Agent", [at(me, "agent"), at(me, "miranda", "MCP"), at(me, "core", "由 core 驗證"), at(b, "core", "SSH"), at(b, "agent", "開始 Thread")]);
   return out;
 }

@@ -261,7 +261,7 @@ pub fn usage_report(
         return Ok(json!({"quota": quota}));
     }
     let span = range_ms(a.range.as_deref())?;
-    let stats = store.usage_stats(now - span, span, span, Some(agent))?;
+    let stats = store.usage_stats(now - span, span, span, Some(agent), None)?;
     let own: Vec<&crate::tasks::usage_stats::SessionStat> =
         stats.sessions.iter().filter(|s| s.agent == agent).collect();
     let total_cost: f64 = own.iter().map(|s| s.cost_usd).sum();

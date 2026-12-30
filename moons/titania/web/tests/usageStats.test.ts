@@ -78,7 +78,7 @@ describe("用量分析的計算", () => {
 describe("看全部主機的合計", () => {
   const t = (input: number, output = 0, cache_read = 0) => ({ input, output, cache_read, cache_creation: 0, cache_creation_1h: 0 });
   const session = (agent: string, tokens: number) => ({ agent, session: "s1", title: null, model: "opus", first_ms: 0, last_ms: 0, turns: 1, tools: 0, tool_failures: 0, tokens: t(tokens), cost_micro_usd: 1 }) as unknown as UsageSession;
-  const view = (from_ms: number, trend: number[], x: Partial<UsageStatsView>): UsageStatsView => ({ from_ms, bucket_ms: 100, trend: trend.map((n) => t(n)), sessions: [], session_count: 0, models: [], tools: [], skills: [], talks: { threads: [], list: [] }, agents: [], ...x });
+  const view = (from_ms: number, trend: number[], x: Partial<UsageStatsView>): UsageStatsView => ({ from_ms, bucket_ms: 100, trend: trend.map((n) => t(n)), sessions: [], session_count: 0, models: [], tools: [], skills: [], talks: { threads: [], list: [] }, agents: [], tool_names: [], ...x });
   const here = view(1_000, [1, 2, 3], {
     sessions: [session("main", 5)],
     session_count: 3,
@@ -86,6 +86,7 @@ describe("看全部主機的合計", () => {
     tools: [{ tool: "Bash", count: 4, failures: 1 }, { tool: "Read", count: 5, failures: 0 }],
     skills: [{ agent: "main", skill: "x", count: 2, typed: 1, failures: 0, last_ms: 5 }],
     agents: ["main", "web"],
+    tool_names: ["Bash", "Read"],
   });
   // 這一台早一格收到 (連不上之前的)：對齊時間後相加，不是照位置
   const vm = view(900, [10, 20, 30], {
@@ -108,6 +109,7 @@ describe("看全部主機的合計", () => {
     ]);
     expect(all.tools).toEqual([{ tool: "Bash", count: 10, failures: 3 }, { tool: "Read", count: 5, failures: 0 }]);
     expect(all.agents).toEqual(["dev", "main", "web"]);
+    expect(all.tool_names).toEqual(["Bash", "Read"]);
     expect(all.by_host).toEqual([
       { host: null, count: 3, tokens: t(4, 2, 6), cost: 700 },
       { host: "vm", count: 2, tokens: t(2, 1, 1), cost: 1_200 },

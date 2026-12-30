@@ -10,7 +10,7 @@ import { ApiError } from "../api/client";
 import type { ChatEvent, ChatEventsPage, ChatView } from "../api/types";
 import { keepNewest, LIVE_CHARS, LIVE_EVENTS, CACHED_CHARS, CACHED_CHATS, CACHED_EVENTS, ChatCache, lastSeq, missesAfter, mergeEvents, prependEvents, streamBase, textLength } from "./chat";
 import { query } from "./format";
-import { subscribe } from "./stream";
+import { onResume, subscribe } from "./stream";
 
 /** 往前讀到幾筆，最多幾頁 (tool 輸出多時一頁約 768 KiB 就滿，只有幾筆) */
 interface Amount {
@@ -57,6 +57,9 @@ const path = (id: string, after: number) => `/api/chats/events${query({ id, afte
 const pathBefore = (id: string, before: number) => `/api/chats/events${query({ id, after: 0, before })}`;
 
 /** 稍後再讀可能就好的失敗：連不上、5xx、daemon 忙碌；其他 4xx (登出、對話已刪除) 不再試 */
+/** 等一頁的上限：連線停住時放棄再讀，不會一直卡在這次讀取 */
+const READ_MS = 60_000;
+
 const transient = (e: unknown): boolean => !(e instanceof ApiError) || e.status === 0 || e.status >= 500 || e.message === "the core daemon is busy; try again";
 
 const message = (e: unknown): string => (e instanceof ApiError ? e.message : "請求失敗");
@@ -68,7 +71,7 @@ async function readBack(api: HostApi, id: string, before: number, want: Amount, 
   let more = false;
   try {
     for (let i = 0; i < want.pages && events.length < want.events; i++) {
-      const page = await api<ChatEventsPage>(pathBefore(id, events[0]?.seq ?? before), { poll });
+      const page = await api<ChatEventsPage>(pathBefore(id, events[0]?.seq ?? before), { poll, signal: AbortSignal.timeout(READ_MS) });
       if (!r.live) break;
       events = prependEvents(events, page.events);
       chat ??= page.chat;
@@ -166,7 +169,7 @@ export function useChatEvents(id: string): ChatEvents {
           }
           for (let i = 0; ; i++) {
             const last = Math.max(lastSeq(held), lastSeq(ref.current));
-            const page = await api<ChatEventsPage>(path(id, last), { poll });
+            const page = await api<ChatEventsPage>(path(id, last), { poll, signal: AbortSignal.timeout(READ_MS) });
             if (!r.live) return true;
             const far = page.more && (i + 1 >= OPEN.pages || held.length + page.events.length >= OPEN.events);
             if (far || missesAfter(page.events, last)) {
@@ -287,6 +290,9 @@ export function useChatEvents(id: string): ChatEvents {
       setError(msg);
     });
   }, [id, host, base, loading, apply, fetchNew]);
+
+  // 回到分頁、網路恢復、電腦喚醒：不等即時更新，從最後一筆之後補抓
+  useEffect(() => onResume(() => void fetchNew(true)), [fetchNew]);
 
   const release = useCallback(() => {
     const r = run.current;

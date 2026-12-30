@@ -637,28 +637,6 @@ a.menu-item {
 .navc-more {
   height: 1px;
 }
-.navc-arch {
-  border-top: 1px solid var(--line);
-  padding-top: 4px;
-}
-.navc-ah {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  padding: 6px 16px;
-  border: 0;
-  background: none;
-  color: var(--dim);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  text-align: left;
-}
-.navc-ah:hover {
-  color: var(--fg);
-}
 .nav .navc-row .navc-row-t {
   display: inline-flex;
   align-items: center;
@@ -1273,6 +1251,8 @@ body:has(.app-held) #toasts {
 /* 加入的主機：選看哪一台 (HostPick) 與清單中的主機名稱 (HostTag) */
 .host-pick {
   display: inline-flex;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
   font-size: 13px;
 }
@@ -1293,6 +1273,11 @@ body:has(.app-held) #toasts {
   justify-content: center;
   gap: 6px;
   max-width: 240px;
+}
+.host-h {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 .host-note {
   display: inline-flex;
@@ -1323,6 +1308,10 @@ body:has(.app-held) #toasts {
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+.host-down .tipb {
+  flex: none;
+  cursor: inherit;
 }
 .sel-pop li .icon {
   flex: none;

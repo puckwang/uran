@@ -2,7 +2,7 @@
 // 只分處理中與已封存 (收合)，細部狀態以頭像外框顏色表示；卡片顯示計畫的完成數與進行中的那一項 (可展開全部)。預設收起，有 Thread 等你處理時自動展開；
 // 你打開或收起後依你的選擇。收起時由標題列的按鈕打開
 
-import { apiOn, hostKey, hostOf, HostTag, ItemScope, useHost, useHref, type OnHost } from "../lib/hosts";
+import { apiOn, hostKey, hostOf, HostTag, ItemScope, useHost, useHref, type OnHost, type Unread } from "../lib/hosts";
 import { chatRoute } from "../lib/router";
 import { useState } from "react";
 import type { ChatView } from "../api/types";
@@ -14,7 +14,7 @@ import { chatRing } from "./NavChats";
 import { archiveTaskFacts, canClose } from "../lib/chat";
 import { useAction } from "../lib/useApi";
 import { Menu } from "./Menu";
-import { Confirm, Dot, MessageBar, Txt, When, type Tone } from "./ui";
+import { Confirm, Dot, MessageBar, PanelNote, Txt, When, type Tone } from "./ui";
 import { chatLabel } from "../lib/labels";
 import { cardOpen, moreText, panelStep, planFraction, planProgress, planText } from "../lib/plan";
 import { PlanSteps } from "./PlanBar";
@@ -134,7 +134,7 @@ function ThreadCard({ c, on, now, main, busy = false, onArchive }: { c: OnHost<C
 }
 
 /** main：主對話的 id (卡片在主對話的右分割開啟 Thread)；null 時開成整頁 */
-export function ThreadBoard({ threads, unread = [], open, main = null, onHide, onChanged }: { threads: readonly OnHost<ChatView>[]; unread?: readonly string[]; open: string | null; main?: string | null; onHide: () => void; onChanged?: () => void }) {
+export function ThreadBoard({ threads, unread = [], open, main = null, onHide, onChanged }: { threads: readonly OnHost<ChatView>[]; unread?: readonly Unread[]; open: string | null; main?: string | null; onHide: () => void; onChanged?: () => void }) {
   const scope = useHost();
   // 資料沒有變化時相對時間也要前進
   useTick(TICK_MS);
@@ -154,8 +154,10 @@ export function ThreadBoard({ threads, unread = [], open, main = null, onHide, o
         </button>
       </div>
       <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
-      {unread.map((h) => (
-        <p key={h} className="co-unread">連不上 {h}，它的 Thread 可能不是最新的</p>
+      {unread.map((u) => (
+        <PanelNote key={u.host} busy={u.why === "loading"} tip={u.tip}>
+          {u.why === "loading" ? `正在讀取 ${u.host} 的 Thread` : `${u.why === "down" ? "連不上" : "讀不到"} ${u.host}，${u.stale ? "它的 Thread 可能不是最新的" : "看不到它的 Thread"}`}
+        </PanelNote>
       ))}
       {threads.length === 0 && unread.length === 0 && <div className="empty">主對話還沒有開 Thread</div>}
       {THREAD_GROUPS.map((g) => {

@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uran_web_proto::backup::{BackupView, MemorySync};
+use uran_web_proto::settings::{SecretName, SecretSet, SecretValue};
 use uran_web_proto::wire::{Empty, FollowView, HostView, MAX_LINE, Op, Reply};
 
 use super::host_forward::{self, Dest, Mux, Ports, Reach, Target};
@@ -333,6 +334,25 @@ impl Link {
     /// 在那台主機執行 `op`。沒有連上時立刻回錯誤；寫入等結果時斷線則等重連，讀取直接失敗
     pub fn call(&self, op: &Op) -> OpResult {
         self.call_within(op, if op.fetches() { FETCH_TIMEOUT } else { CALL_TIMEOUT })
+    }
+
+    /// 把這台已存的 Secret 存進那一台：設定跟著這台的才送，那一台也會再檢查。值只經過 SSH，不回傳
+    pub fn copy_secret(&self, home: &Home, name: SecretName) -> std::result::Result<(), String> {
+        match self.follows() {
+            Some(true) => {}
+            Some(false) => {
+                return Err(format!(
+                    "the secrets and keys of {} cannot be changed from here unless its settings follow this computer; which ones exist is changed here",
+                    self.name
+                ));
+            }
+            None => return Err(format!("{}: {}", self.name, self.status())),
+        }
+        let value = secrets::get(home, name.as_str())
+            .map_err(super::web::internal)?
+            .ok_or_else(|| format!("{} is not set on this computer", name.as_str()))?;
+        let value = SecretValue::parse(&value).map_err(|_| "invalid secret value".to_string())?;
+        self.call(&Op::SecretsSet(SecretSet { name, value })).map(|_| ())
     }
 
     fn call_within(&self, op: &Op, timeout: Duration) -> OpResult {
@@ -694,6 +714,10 @@ impl Link {
 
     /// 一次交換。回傳還有沒有 (兩邊任一邊有放不下的，或要送回條)；沒有連上時不做
     fn swap(&self, home: &Home, peer: &str) -> std::result::Result<bool, String> {
+        // 取信會記下送出過：斷線時不取，才列得出「等那台連上」、取消得掉
+        if !matches!(self.status(), Status::Connected { .. }) {
+            return Ok(false);
+        }
         let bag = host_agents::outgoing(home, peer).map_err(|e| e.0)?;
         let more = bag.more;
         let args = serde_json::to_value(bag).map_err(|e| e.to_string())?;
@@ -1272,5 +1296,29 @@ mod tests {
             assert_ne!(ended(e), NOT_LIMITED, "{e}");
         }
         assert_eq!(detail(NOT_LIMITED), NOT_LIMITED, "not cut");
+    }
+
+    /// 斷線時不取信：還沒送出的仍列得出來、取消得掉
+    #[test]
+    fn mail_is_not_marked_as_sent_while_disconnected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home {
+            root: tmp.path().into(),
+        };
+        let store = crate::tasks::Store::open(&home).unwrap();
+        store.mail_put("host:vm", "work", "{}").unwrap();
+        let host = Host {
+            destination: "me@vm:22".into(),
+            host_key: String::new(),
+            directs: Vec::new(),
+            servers: Vec::new(),
+            memory: Default::default(),
+        };
+        let link = Link::new("vm", host, String::new());
+        for status in [Status::Connecting, Status::Failed { why: "refused".into() }] {
+            link.set(status);
+            assert_eq!(link.swap(&home, "host:vm"), Ok(false));
+            assert_eq!(store.mail_unsent("work").unwrap().len(), 1);
+        }
     }
 }

@@ -22,7 +22,7 @@ describe("一主一備", () => {
   });
 
   it("core 的訊息都有中文", () => {
-    expect(errorText("this computer is aarch64 and vm is x86_64; both computers need the same CPU architecture")).toBe("CPU 架構不同，不能複製：這台是 aarch64，vm 是 x86_64");
+    expect(errorText("this computer is aarch64 and vm is x86_64; both computers need the same CPU architecture")).toBe("CPU 架構不同，不能複製：manager 是 aarch64，vm 是 x86_64");
     expect(errorText("this computer has PostgreSQL 16 and vm has 17; update uran on both first")).toContain("vm 是 17");
     expect(errorText("the database of vm is not running: the database is disabled (uran db enable)")).toContain("vm 的資料庫沒有在執行：");
     expect(errorText("that database is already the primary")).toBe("已經是主庫了");

@@ -129,6 +129,7 @@
 - `GET /api/terms`：`{auth: "api_key"|"oauth", level, people, environments, message}`
     - `level`：`none`、`single` (訂閱且一人)、`blocked` (訂閱且多人)、`key_missing` (API key 但 `environments` 的容器沒有 key)
 - `POST /api/settings/secrets` `{name, value}`：`{}`，不回傳值
+- `POST /api/settings/secrets/copy` `{name, host}`：`{}`；core 把已存的值送到設定跟著這台的主機，不回傳值。不能以 `/api/h/…` 呼叫
 - `GET /api/settings/version`：`{uran, claude_code, agent_image_built_ms, agent_image_stale_days, claude_code_update, claude_code_pending, uran_update, uran_homebrew, updates_checked_ms, claude_code_updating, claude_code_update_error}`
     - 取不到的為 `null`
     - `agent_image_stale_days` 為系統套件或 Playwright 元件 (較早的) 已安裝的天數，只在超過 `agent.image_max_age_days` 時有值

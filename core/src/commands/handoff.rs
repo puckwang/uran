@@ -107,7 +107,7 @@ pub struct From<'a> {
 
 /// 這個 Agent 可以交接 (可以交給別人，或有人可以交給它)：miranda 才列這兩個 tool
 pub fn available(cfg: &Config, agent: &str) -> bool {
-    cfg.agents.get(agent).is_some_and(|a| !a.handoff_to.is_empty())
+    cfg.agents.get(agent).is_some_and(|a| a.hands_files())
         || cfg.agents.keys().any(|n| permitted(cfg, n, agent))
         || hosts::names(cfg).any(|h| host_agents::may_hand(cfg, h, agent))
         // 沒有取名的電腦
@@ -265,7 +265,7 @@ pub fn share(
     let allowed = || {
         if !permitted(&config(), me, to) {
             return Err(Error::new(format!(
-                "{me} may not hand files to {to} (agents.{me}.handoff_to); the user can allow it on the agent page of the WebUI"
+                "{me} may not hand files to {to} (it is in neither agents.{me}.coordinates nor agents.{me}.handoff_to); the user can allow it on the agent page of the WebUI"
             )));
         }
         trusted(store, me, from.session)
@@ -859,6 +859,37 @@ mod tests {
         f.cfg.agents.get_mut("c").unwrap().handoff_to.clear();
         assert!(available(&f.cfg, "a") && available(&f.cfg, "b") && !available(&f.cfg, "c"));
         assert!(!available(&f.cfg, "ghost"));
+    }
+
+    /// 能指揮的不必另外勾選；沒開指揮、反過來、或收回指揮後就不行，交出的檔案一併刪除
+    #[test]
+    fn coordinated_agents_may_receive_files() {
+        let mut f = fix();
+        for n in ["a", "b", "c"] {
+            f.put(&format!("{n}/x"), b"x");
+        }
+        let go = |f: &Fix, from: &str, to: &str| f.share(from, json!({"to": to, "files": ["x"]}));
+        let c = f.cfg.agents.get_mut("c").unwrap();
+        c.coordinates = vec!["a".into(), "vm:dev".into()];
+        assert!(go(&f, "c", "a").is_err() && !available(&f.cfg, "c"), "not coordinating");
+        f.cfg.agents.get_mut("c").unwrap().modes = vec![crate::agents::MODE_COORDINATE.into()];
+        assert!(available(&f.cfg, "c"));
+        go(&f, "c", "a").unwrap();
+        for (from, to) in [
+            ("c", "b"),
+            ("c", "c"),
+            ("a", "c"),
+            ("c", "vm:dev"),
+            ("c", "A"),
+            ("c", "vm:a"),
+        ] {
+            assert!(go(&f, from, to).is_err(), "{from} -> {to}");
+        }
+        assert_eq!(f.listed("a").len(), 1);
+        f.cfg.agents.get_mut("c").unwrap().coordinates.clear();
+        assert!(f.listed("a").is_empty() && go(&f, "c", "a").is_err());
+        prune(&f.home, &f.store, &f.cfg, time::now_ms()).unwrap();
+        assert!(f.dirs().is_empty());
     }
 
     /// 路徑穿越、設定與憑證檔 (大小寫、Unicode 變形)、控制與看不見的字元：在讀取之前拒絕

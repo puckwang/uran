@@ -66,15 +66,18 @@ export interface Sent {
   failed: { host: string; why: string }[];
 }
 
+/** 只送現有的值時，由 manager 的 core 送出 (網頁讀不到值) */
+export const copySecret = (api: HostApi, name: string, host: string) => api("/api/settings/secrets/copy", { method: "POST", body: { name, host } });
+
 /** 同時寫進幾台，一台失敗不影響其他台 */
-export async function sendTo(hosts: readonly string[], send: (api: HostApi) => Promise<unknown>, listed?: (api: HostApi) => Promise<boolean>, waitMs = WAIT_MS, stepMs = STEP_MS): Promise<Sent> {
+export async function sendTo(hosts: readonly string[], send: (api: HostApi, host: string) => Promise<unknown>, listed?: (api: HostApi) => Promise<boolean>, waitMs = WAIT_MS, stepMs = STEP_MS): Promise<Sent> {
   const out: Sent = { ok: [], failed: [] };
   await Promise.all(
     hosts.map(async (host) => {
       const api = apiOn(host);
       try {
         if (listed) await arrive(api, listed, waitMs, stepMs);
-        await send(api);
+        await send(api, host);
         out.ok.push(host);
       } catch (e) {
         const why = e instanceof ApiError ? e.message : "請求失敗";
@@ -85,9 +88,10 @@ export async function sendTo(hosts: readonly string[], send: (api: HostApi) => P
   return out;
 }
 
-/** 存好後的訊息；有失敗的主機時是錯誤 (manager 自己的已經存好) */
-export function sentText(saved: string, s: Sent): { notice: string | null; error: string | null } {
-  const ok = s.ok.length > 0 ? `${saved}，也寫進 ${s.ok.join("、")}` : saved;
+/** 存好後的訊息 (`saved` 為 null：只同步，manager 沒有改)；有失敗的主機時是錯誤 (manager 自己的已經存好) */
+export function sentText(saved: string | null, s: Sent): { notice: string | null; error: string | null } {
+  const synced = s.ok.length > 0 ? `同步至 ${s.ok.join("、")}` : "";
+  const ok = saved === null ? synced && `已${synced}；在那台套用後才會生效` : synced ? `${saved}，並${synced}` : saved;
   if (s.failed.length === 0) return { notice: ok, error: null };
-  return { notice: null, error: `${ok}。沒有寫進 ${s.failed.map((f) => `${f.host}：${f.why}`).join("；")}` };
+  return { notice: null, error: `${ok && `${ok}。`}沒有同步至 ${s.failed.map((f) => `${f.host}：${f.why}`).join("；")}` };
 }

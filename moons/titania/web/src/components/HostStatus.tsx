@@ -2,8 +2,8 @@
 
 import type { HostView } from "../api/types";
 import { lastSeenAt, useHosts } from "../lib/hosts";
-import { hostRows, lampOf, lampText, setHostsPanel, summarize, type Lamp } from "../lib/hostStatus";
-import { TICK_MS, useTick } from "../lib/stamp";
+import { hostRows, lampOf, lampText, setHostsPanel, summarize, useHostTick, type Lamp } from "../lib/hostStatus";
+import { useTick } from "../lib/stamp";
 import { Icon } from "./Icon";
 import { Menu } from "./Menu";
 
@@ -46,7 +46,7 @@ function Panel({ hosts, onManage }: { hosts: readonly HostView[]; onManage: () =
 export function HostStatus({ narrow }: { narrow: boolean }) {
   const hosts = useHosts();
   // 斷線一段時間後由黃燈變紅燈
-  const now = useTick(hosts.some((h) => h.state !== "connected") ? 1000 : TICK_MS);
+  const now = useHostTick(hosts);
   if (hosts.length === 0) return null;
   const { lamp, text, label } = summarize(hosts, now, narrow);
   return (

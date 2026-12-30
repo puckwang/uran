@@ -53,8 +53,8 @@ describe("只能在終端機改的設定", () => {
     expect(run(["a", "b"])).toEqual(["uran host direct vm --agent a --agent b", "uran host direct vm --stop"]);
     expect(run(["*"])[0]).toBe("uran host direct vm --all");
     expect(hostRemove(host([])).steps[0]!.run).toBe("uran host remove vm");
-    expect(hostFollow("ssh-ed25519 AAAA uran-host-vm", "vm", false).steps[0]!.run).toBe("uran host allow 'ssh-ed25519 AAAA uran-host-vm'");
-    expect(hostFollow("ssh-ed25519 AAAA uran-host-vm", "vm", true).steps[0]!.run).toBe("uran host allow 'ssh-ed25519 AAAA uran-host-vm' --follow");
+    expect(hostFollow("ssh-ed25519 AAAA uran-host-vm", "vm", false, "manager").steps[0]!.run).toBe("uran host allow 'ssh-ed25519 AAAA uran-host-vm'");
+    expect(hostFollow("ssh-ed25519 AAAA uran-host-vm", "vm", true, "manager").steps[0]!.run).toBe("uran host allow 'ssh-ed25519 AAAA uran-host-vm' --follow");
   });
 });
 

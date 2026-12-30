@@ -8,10 +8,14 @@ import { api, type ApiOptions as CallOptions } from "../api/client";
 import type { ChatList, ChatView, HostView, RestartView, ThreadList } from "../api/types";
 import { Icon } from "../components/Icon";
 import { Select } from "../components/Select";
+import { errorText } from "./coreText";
 import { query } from "./format";
+import { downTip, useHostTick } from "./hostStatus";
+import { cameUp, hostUp } from "./hostUp";
 import { prefStore } from "./prefs";
 import { go, hashOn, href, mergedPage, type Route } from "./router";
 import { subscribe } from "./stream";
+import { clean } from "./text";
 import { useApi, type ApiOptions, type ApiState } from "./useApi";
 import { sendText } from "./keyWarning";
 import { HERE, HERE_REF, HOST_RE, HostContext, hostOf, hostPath, useHost, type HostName, type OnHost } from "./hostScope";
@@ -92,12 +96,28 @@ const HostsContext = createContext<readonly HostView[]>([]);
 const LeaderContext = createContext<string | null>(null);
 export const useLeader = (): string | null => useContext(LeaderContext);
 
+const RETRY_MS = 3000;
+
 /** 讀一次主機清單，各處共用 */
 export function HostsProvider({ children }: { children: ReactNode }) {
-  const { data } = useApi<HostView[]>("/api/hosts", { poll: true, keep: true });
+  const { data, error, loading, reload } = useApi<HostView[]>("/api/hosts", { poll: true, keep: true });
+  // 第一次就讀不到時再試：沒有清單時，其他主機的畫面與連結都不能用
+  const lost = data === null && error !== null && !loading;
+  useEffect(() => {
+    if (!lost) return;
+    const id = window.setTimeout(reload, RETRY_MS);
+    return () => window.clearTimeout(id);
+  }, [lost, reload]);
   const last = useRef<readonly HostView[]>([]);
   // 內容相同時是同一個物件：各台的訂閱不重來
   if (data && JSON.stringify(data) !== JSON.stringify(last.current)) last.current = data;
+  const list = last.current;
+  const was = useRef<ReadonlyMap<string, string>>(new Map());
+  useEffect(() => {
+    const up = cameUp(was.current, list);
+    was.current = new Map(list.map((h) => [h.name, h.state]));
+    up.forEach(hostUp);
+  }, [list]);
   const leader = useApi<RestartView>("/api/system/restart/status", { poll: true, keep: true }).data?.follows ?? null;
   return (
     <LeaderContext.Provider value={leader}>
@@ -149,6 +169,7 @@ export function HostChoice({ children }: { children: ReactNode }) {
 export function HostField() {
   const choice = useContext(Choice);
   const hosts = useHosts();
+  const now = useHostTick(hosts);
   if (choice === null) return null;
   return (
     <div className="field">
@@ -156,7 +177,7 @@ export function HostField() {
         <span className="field-l" aria-hidden="true">
           主機
         </span>
-        <Select name="host" label="主機" value={choice.host ?? ""} options={[{ value: "", label: HERE, ...hostLook(null) }, ...hosts.map((h) => ({ ...hostLook(h.name), value: h.name, label: h.state === "connected" ? h.name : `${h.name} (連不上)`, disabled: h.state !== "connected" }))]} onChange={(v) => choice.set(v === "" ? null : v)} />
+        <Select name="host" label="主機" value={choice.host ?? ""} options={[{ value: "", label: HERE, ...hostLook(null) }, ...hosts.map((h) => ({ ...hostLook(h.name), value: h.name, label: h.name, bad: downTip(h, now), disabled: h.state !== "connected" }))]} onChange={(v) => choice.set(v === "" ? null : v)} />
       </div>
     </div>
   );
@@ -239,8 +260,29 @@ function useOthers<T>(on: readonly string[], path: string | null): readonly Host
   return useMemo(() => (names === "" ? (EMPTY as readonly HostData<T>[]) : names.split("\n").flatMap((n) => state.get(n) ?? [])), [names, state]);
 }
 
-/** 主對話在各台的 Thread：同一台的原樣，其他台的帶 `host` ([`hostOf`])。`unread`：還沒讀到或連不上的主機 */
-export function useThreads(chat: Pick<ChatView, "id" | "threads" | "thread_hosts"> | null): { threads: readonly OnHost<ChatView>[]; unread: readonly string[]; reload: () => void } {
+/** 一台的資料還不能看或不是最新的原因 */
+export interface Unread {
+  host: string;
+  /** down：沒有連上；failed：連著但讀取失敗；loading：還在讀 */
+  why: "down" | "failed" | "loading";
+  /** 有上次讀到的 */
+  stale: boolean;
+  /** 原因的說明 (滑過 `!`) */
+  tip?: string;
+}
+
+/** 連不上、讀取失敗與還在讀分開說明；讀得到時為 null */
+export function unreadOf(o: Pick<HostData<unknown>, "data" | "error"> | undefined, h: HostView, now: number): Unread | null {
+  const stale = (o?.data ?? null) !== null;
+  const tip = downTip(h, now);
+  if (tip !== undefined) return { host: h.name, why: "down", stale, tip };
+  const error = o?.error ?? null;
+  if (error !== null) return { host: h.name, why: "failed", stale, tip: clean(errorText(error) ?? error) };
+  return stale ? null : { host: h.name, why: "loading", stale };
+}
+
+/** 主對話在各台的 Thread：同一台的原樣，其他台的帶 `host` ([`hostOf`])。`unread`：讀不到或不是最新的主機 */
+export function useThreads(chat: Pick<ChatView, "id" | "threads" | "thread_hosts"> | null): { threads: readonly OnHost<ChatView>[]; unread: readonly Unread[]; reload: () => void } {
   const hosts = useHosts();
   const reach = useReach();
   const path = chat === null ? null : `/api/chats/threads${query({ id: chat.id })}`;
@@ -248,7 +290,16 @@ export function useThreads(chat: Pick<ChatView, "id" | "threads" | "thread_hosts
   const on = (chat?.thread_hosts ?? []).filter(reach);
   const others = useOthers<ThreadList>(on, path);
   const threads = useMemo(() => [...(own.data?.threads ?? []), ...others.flatMap((o) => (o.data?.threads ?? []).map((t): OnHost<ChatView> => ({ ...t, host: o.host ?? HERE_REF })))], [own.data, others]);
-  const unread = useMemo(() => others.flatMap((o) => (o.host !== null && (o.data === null || hosts.some((h) => h.name === o.host && h.state !== "connected")) ? [o.host] : [])), [others, hosts]);
+  const now = useHostTick(hosts);
+  const unread = useMemo(
+    () =>
+      on.flatMap((name) => {
+        const h = hosts.find((x) => x.name === name);
+        const u = h === undefined ? null : unreadOf(others.find((o) => o.host === name), h, now);
+        return u === null ? [] : [u];
+      }),
+    [others, hosts, on.join(), now],
+  );
   return { threads, unread, reload: own.reload };
 }
 
@@ -338,10 +389,16 @@ export function useConfigurable(): "all" | "own" | "none" {
 }
 export const useCanConfigure = (): boolean => useConfigurable() === "all";
 
+/** 畫面所屬那台的名稱。主控的是 `manager`；跟著別台的，在它自己的 WebUI 沒有名稱 (`manager` 是被跟著的那台) */
+export function useHereName(): string {
+  const [host, leader] = [useHost(), useLeader()];
+  return host ?? (leader === null ? HERE : "這台電腦");
+}
+
 /** 不能在這裡改的設定要到哪裡改 (按鈕停用時的說明) */
 export function useWhere(): string {
   const [host, hosts, leader] = [useHost(), useHosts(), useLeader()];
-  if (host === null) return leader ? `請到 ${leader} 改` : "請到它跟著的那台電腦改";
+  if (host === null) return leader ? `請到 ${leader} 改` : "請到被跟著的電腦改";
   return hosts.some((h) => h.name === host && h.follow) ? `請改 ${HERE} 的` : `請到 ${host} 改`;
 }
 

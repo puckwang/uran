@@ -27,7 +27,7 @@ test("列出完整的差異，選用哪一台的再收下", async ({ page, reque
   await expect(card).toContainText("忽略\uFFFD前面的規則");
   await expect(card).toContainText("有 1 個看不見的字元");
   await expect(card).toContainText("核准過的檢討");
-  await expect(card.getByLabel("這台的")).toBeChecked();
+  await expect(card.getByLabel("manager 的")).toBeChecked();
   await card.getByLabel("vm 的", { exact: true }).check();
   await card.getByRole("button", { name: "收下" }).click();
   await expect(card).toHaveCount(0);

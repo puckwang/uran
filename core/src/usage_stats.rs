@@ -57,6 +57,7 @@ pub struct UsageStats {
 pub const MAX_SESSIONS: usize = 200;
 pub const MAX_TOOLS: usize = 50;
 pub const MAX_SKILLS: usize = 200;
+pub const MAX_TOOL_NAMES: usize = 200;
 
 fn add(t: &mut Tokens, x: &Tokens) {
     t.input += x.input;
@@ -200,10 +201,33 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
+    /// `[from, from + span)` 內用過的 tool，依名稱，最多 [`MAX_TOOL_NAMES`] 個；`agent` 指定時只列它用過的
+    pub fn usage_tools(&self, from: i64, span: i64, agent: Option<&str>) -> Result<Vec<String>> {
+        let mut q = self
+            .conn
+            .prepare(
+                "SELECT DISTINCT tool FROM usage WHERE ts_ms >= ?1 AND ts_ms < ?2 AND kind IN ('tool', 'tool_failure')
+                   AND tool IS NOT NULL AND (?3 IS NULL OR agent = ?3)
+                 ORDER BY tool LIMIT ?4",
+            )
+            .map_err(|e| self.db(e))?;
+        q.query_map(params![from, from + span, agent, MAX_TOOL_NAMES as i64], |r| r.get(0))
+            .map_err(|e| self.db(e))?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(|e| self.db(e))
+    }
+
     /// `[from, from + span)` 的用量，每 `bucket` 毫秒一格。session 以 Claude Code 的 session id 合併
     /// (沒有時為 uran 的 session)；標題為同 id 的對話 (WebUI 對話的 id 即 Claude 的 session id)
-    /// `agent` 指定時只算這個 Agent (在取前 [`MAX_SESSIONS`] 個之前篩選)。
-    pub fn usage_stats(&self, from: i64, span: i64, bucket: i64, agent: Option<&str>) -> Result<UsageStats> {
+    /// `agent` 指定時只算這個 Agent (在取前 [`MAX_SESSIONS`] 個之前篩選)；`tool` 指定時只算這段期間用過它的 session (整段的用量)。
+    pub fn usage_stats(
+        &self,
+        from: i64,
+        span: i64,
+        bucket: i64,
+        agent: Option<&str>,
+        tool: Option<&str>,
+    ) -> Result<UsageStats> {
         let n = (span / bucket.max(1)).max(1) as usize;
         let mut out = UsageStats {
             trend: vec![Tokens::default(); n],
@@ -232,11 +256,14 @@ impl Store {
                 "SELECT ts_ms, agent, COALESCE(claude_session, session), kind, tool, model, input_tokens, output_tokens, cache_read_tokens,
                         cache_creation_tokens, cache_creation_1h_tokens, skill
                  FROM usage WHERE ts_ms >= ?1 AND ts_ms < ?2 AND kind != 'cost' AND (?3 IS NULL OR agent = ?3)
+                   AND (?4 IS NULL OR (agent, COALESCE(claude_session, session)) IN (
+                        SELECT agent, COALESCE(claude_session, session) FROM usage
+                        WHERE ts_ms >= ?1 AND ts_ms < ?2 AND kind IN ('tool', 'tool_failure') AND tool = ?4))
                  ORDER BY ts_ms",
             )
             .map_err(|e| self.db(e))?;
         let rows = q
-            .query_map(params![from, from + span, agent], |r| {
+            .query_map(params![from, from + span, agent, tool], |r| {
                 let n = |i: usize| r.get::<_, i64>(i).map(|v| v.max(0) as u64);
                 Ok((
                     r.get::<_, i64>(0)?,
@@ -387,14 +414,17 @@ mod tests {
         row(1_500_000, "a", "cost", None, opus, [0; 5]); // result 的累計值不算
         row(999_999, "a", "turn", None, opus, [9; 5]); // 範圍外
         row(1_600_000, "a", "turn", None, opus, [9; 5]); // 範圍外 (結尾不含)
-        let st = s.usage_stats(1_000_000, 600_000, 300_000, None).unwrap();
+        let st = s.usage_stats(1_000_000, 600_000, 300_000, None, None).unwrap();
         assert!(
-            s.usage_stats(1_000_000, 600_000, 300_000, Some("other"))
+            s.usage_stats(1_000_000, 600_000, 300_000, Some("other"), None)
                 .unwrap()
                 .sessions
                 .is_empty()
         );
-        assert_eq!(s.usage_stats(1_000_000, 600_000, 300_000, Some("dev")).unwrap(), st);
+        assert_eq!(
+            s.usage_stats(1_000_000, 600_000, 300_000, Some("dev"), None).unwrap(),
+            st
+        );
         // 下拉選單的 Agent：不受篩選影響，範圍外的不列
         assert_eq!(s.usage_agents(1_000_000, 600_000).unwrap(), ["dev"]);
         assert!(s.usage_agents(0, 10).unwrap().is_empty());
@@ -442,7 +472,7 @@ mod tests {
                 .unwrap();
         }
         let got = |agent| -> Vec<(String, String, u64, u64, u64, i64)> {
-            s.usage_stats(100, 100, 100, agent)
+            s.usage_stats(100, 100, 100, agent, None)
                 .unwrap()
                 .skills
                 .into_iter()
@@ -460,9 +490,59 @@ mod tests {
         );
         assert_eq!(got(Some("dev")), [row("dev", "pdf", 3, 1, 1, 120)]);
         // 使用者輸入的不是 tool 呼叫
-        let st = s.usage_stats(100, 100, 100, None).unwrap();
+        let st = s.usage_stats(100, 100, 100, None, None).unwrap();
         assert_eq!(st.tools, [("Skill".to_string(), 3, 1)]);
         assert_eq!(st.sessions.iter().map(|x| x.tools).sum::<u64>(), 3);
+    }
+
+    /// tool：只算用過它的 session，整段的 token 都算；同 id 的其他 Agent、範圍外用過的不算
+    #[test]
+    fn a_tool_picks_the_sessions_that_used_it() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open_at(&d.path().join("t.db"), None).unwrap();
+        for (ts, agent, session, kind, tool, output) in [
+            (99, "dev", "b", "tool", Some("Read"), 0), // 範圍外
+            (100, "dev", "a", "turn", None, 1),
+            (110, "dev", "a", "tool", Some("Read"), 0),
+            (120, "dev", "a", "tool", Some("Bash"), 0),
+            (130, "dev", "a", "turn", None, 2),
+            (140, "dev", "b", "turn", None, 4),
+            (150, "dev", "b", "tool_failure", Some("Bash"), 0),
+            (160, "ops", "a", "turn", None, 8),
+            (170, "ops", "a", "tool", Some("Grep"), 0),
+            (200, "ops", "a", "tool", Some("Read"), 0), // 範圍外 (結尾不含)
+        ] {
+            s.conn
+                .execute(
+                    "INSERT INTO usage (ts_ms, agent, session, kind, tool, model, output_tokens) VALUES (?1, ?2, ?3, ?4, ?5, 'm', ?6)",
+                    params![ts, agent, session, kind, tool, output],
+                )
+                .unwrap();
+        }
+        let got = |agent, tool| {
+            let u = s.usage_stats(100, 100, 50, agent, tool).unwrap();
+            let tools: Vec<_> = u.tools.iter().map(|(t, c, f)| format!("{t} {c} {f}")).collect();
+            let model = u.models.first().map_or(0, |m| m.1.output);
+            (
+                u.session_count,
+                model,
+                u.trend.iter().map(|t| t.output).collect::<Vec<_>>(),
+                tools.join(", "),
+            )
+        };
+        assert_eq!(
+            got(None, None),
+            (3, 15, vec![7, 8], "Bash 2 1, Grep 1 0, Read 1 0".into())
+        );
+        assert_eq!(got(None, Some("Read")), (1, 3, vec![3, 0], "Bash 1 0, Read 1 0".into()));
+        assert_eq!(got(None, Some("Bash")), (2, 7, vec![7, 0], "Bash 2 1, Read 1 0".into()));
+        assert_eq!(got(Some("ops"), Some("Grep")), (1, 8, vec![0, 8], "Grep 1 0".into()));
+        for none in ["read", "Rea", "%", "' OR 1=1 --"] {
+            assert_eq!(got(None, Some(none)), (0, 0, vec![0, 0], String::new()), "{none}");
+        }
+        assert_eq!(s.usage_tools(100, 100, None).unwrap(), ["Bash", "Grep", "Read"]);
+        assert_eq!(s.usage_tools(100, 100, Some("ops")).unwrap(), ["Grep"]);
+        assert!(s.usage_tools(0, 10, None).unwrap().is_empty());
     }
 
     /// 超過上限時只列 token 最多的，總數與各 model 的合計仍含全部
@@ -479,7 +559,7 @@ mod tests {
                 )
                 .unwrap();
         }
-        let st = s.usage_stats(0, 10, 10, None).unwrap();
+        let st = s.usage_stats(0, 10, 10, None, None).unwrap();
         assert_eq!((st.sessions.len(), st.session_count), (200, 203));
         // 1 + 2 + … + 203
         assert_eq!(st.models[0].1.output, 20_706);
@@ -524,7 +604,7 @@ mod tests {
                 .execute("UPDATE usage SET ts_ms = ?1 WHERE session = ?2", params![ts, uran])
                 .unwrap();
         }
-        let st = s.usage_stats(0, 10_000, 10_000, None).unwrap();
+        let st = s.usage_stats(0, 10_000, 10_000, None, None).unwrap();
         let got: Vec<_> = st
             .sessions
             .iter()

@@ -471,12 +471,26 @@ fn settings_follow_only_while_allowed() {
         Some(token)
     );
     assert!(!uran::secrets::is_set(&w.local, "gitlab-bot-token").unwrap());
+    // 這台已存的值：不用重填就能送過去；沒有設定的說明原因
+    let app = uran_web_proto::settings::SecretName::AnthropicApiKey;
+    let why = link.copy_secret(&w.local, app).unwrap_err();
+    assert!(why.contains("anthropic-api-key is not set on this computer"), "{why}");
+    let kept = "sk-ant-api03-7Hq2Zk9Lw4Xc8Vb1";
+    uran::secrets::set(&w.local, app.as_str(), kept).unwrap();
+    link.copy_secret(&w.local, app).unwrap();
+    assert_eq!(
+        uran::secrets::get(&w.remote, app.as_str()).unwrap().as_deref(),
+        Some(kept)
+    );
 
     w.proxy.refuse.store(true, Ordering::SeqCst);
     w.proxy.cut();
     set_here(42);
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(days(), 41);
+    // 斷線時不送，也不留到連上後才送
+    uran::secrets::set(&w.local, app.as_str(), "sk-ant-api03-later").unwrap();
+    assert!(link.copy_secret(&w.local, app).is_err());
     w.proxy.refuse.store(false, Ordering::SeqCst);
     wait_for("the settings after reconnecting", || days() == 42);
 
@@ -486,6 +500,13 @@ fn settings_follow_only_while_allowed() {
     wait_for("the withdrawal", || link.follows() == Some(false));
     let key = op("secrets.set", json!({"name": "gitlab-bot-token", "value": "other"}));
     assert!(link.call(&key).unwrap_err().contains("secrets or keys"));
+    // 不再跟著的主機：這台就不送出
+    let why = link.copy_secret(&w.local, app).unwrap_err();
+    assert!(why.contains("follow this computer"), "{why}");
+    assert_eq!(
+        uran::secrets::get(&w.remote, app.as_str()).unwrap().as_deref(),
+        Some(kept)
+    );
     set_here(43);
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(days(), 42);

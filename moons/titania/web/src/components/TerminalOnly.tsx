@@ -1,22 +1,22 @@
-// 只能在終端機改的設定：值旁邊的「怎麼改」，展開後依序是在哪台執行、指令、改了會怎樣。範本在 lib/terminal
+// 只能在終端機改的設定：值旁邊的「編輯指引」，展開後依序是在哪台執行、指令、改了會怎樣。範本在 lib/terminal
 
 import { useState } from "react";
 import type { AccessView } from "../api/types";
-import { HERE, HostScope, useHost, useHosts, useLeader, type HostName } from "../lib/hosts";
+import { HERE, HostScope, useHereName, useHost, useHosts, useLeader, type HostName } from "../lib/hosts";
 import { withHome, type Guide } from "../lib/terminal";
 import { clean } from "../lib/text";
 import { useApi } from "../lib/useApi";
 import { CopyButton, PlainBtn, Spinner } from "./ui";
 
 /** 要執行的那台的指令；讀到它的資料目錄才顯示，免得指令改到另一份設定 */
-function Steps({ steps }: { steps: Guide["steps"] }) {
+function Steps({ steps, name }: { steps: Guide["steps"]; name: string }) {
   const { data, error } = useApi<AccessView>("/api/settings/access");
   if (data === null && error === null) return <Spinner />;
-  return <StepList steps={steps} home={data === null ? undefined : data.home} />;
+  return <StepList steps={steps} name={name} home={data === null ? undefined : data.home} />;
 }
 
 /** `home` 不知道時為 undefined */
-function StepList({ steps, home }: { steps: Guide["steps"]; home: string | null | undefined }) {
+function StepList({ steps, home, name }: { steps: Guide["steps"]; name: string; home: string | null | undefined }) {
   return (
     <>
       {steps.map((s) => {
@@ -31,7 +31,7 @@ function StepList({ steps, home }: { steps: Guide["steps"]; home: string | null 
           </div>
         );
       })}
-      {home === undefined && <span className="dim">那台的資料目錄不是 ~/.uran 時，指令前面要加上 URAN_HOME=</span>}
+      {home === undefined && <span className="dim">{name} 的資料目錄不是 ~/.uran 時，指令前面要加上 URAN_HOME=</span>}
     </>
   );
 }
@@ -45,13 +45,16 @@ interface Props {
   label?: string;
 }
 
-export function TerminalOnly({ guide, own = true, on, label = "怎麼改" }: Props) {
+export function TerminalOnly({ guide, own = true, on, label = "編輯指引" }: Props) {
   const [open, setOpen] = useState(false);
   const [scope, hosts, leader] = [useHost(), useHosts(), useLeader()];
   const follows = !own && (scope === null ? leader !== null : hosts.some((h) => h.name === scope && h.follow));
   // 這台跟著別台：那台不在這裡的主機清單
-  const target = on !== undefined ? on : !follows ? scope : scope === null ? { named: leader || "它跟著的那台電腦" } : null;
+  const target = on !== undefined ? on : !follows ? scope : scope === null ? { named: leader || "被跟著的電腦" } : null;
+  const here = useHereName();
   const far = target !== null && typeof target === "object";
+  // null 為這台電腦：在其他主機的畫面指回來時是 manager
+  const name = clean(far ? target.named : (target ?? (scope === null ? here : HERE)));
   return (
     <>
       <PlainBtn className="linkbtn" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -60,13 +63,13 @@ export function TerminalOnly({ guide, own = true, on, label = "怎麼改" }: Pro
       {open && (
         <div className="term">
           <p>
-            在 <strong>{clean(far ? target.named : (target ?? HERE))}</strong> 的終端機執行{follows && `，${scope ?? "這台"} 會跟著改`}：
+            在 <strong>{name}</strong> 的終端機執行{follows && `，${here} 會跟著改`}：
           </p>
           {far ? (
-            <StepList steps={guide.steps} home={undefined} />
+            <StepList steps={guide.steps} name={name} home={undefined} />
           ) : (
             <HostScope host={target}>
-              <Steps steps={guide.steps} />
+              <Steps steps={guide.steps} name={name} />
             </HostScope>
           )}
           <ul>

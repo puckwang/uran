@@ -3,7 +3,7 @@
 import { useId, useState } from "react";
 import type { MemoryFile, MemoryView } from "../api/types";
 import { api } from "../api/client";
-import { HostTag } from "../lib/hosts";
+import { HERE, HostTag } from "../lib/hosts";
 import { clashes, memoryKind, memoryName } from "../lib/memories";
 import { clean } from "../lib/text";
 import { useAction } from "../lib/useApi";
@@ -17,7 +17,7 @@ function Pick({ name, host, theirs, onPick }: { name: string; host: string; thei
       <span className="c-warn">兩台改了同一段，用</span>
       <label>
         <input type="radio" name={group} checked={!theirs} onChange={() => onPick(false)} />
-        這台的
+        {HERE} 的
       </label>
       <label>
         <input type="radio" name={group} checked={theirs} onChange={() => onPick(true)} />
@@ -71,7 +71,7 @@ export function MemoryCard({ m, reload }: { m: MemoryView; reload: () => void })
   const agent = clean(m.agent);
   const decide = (accept: boolean) =>
     void act
-      .run(() => api("/api/memories/decide", { method: "POST", body: { from: m.from, agent: m.agent, digest: m.digest, accept, ...(accept && theirs.length > 0 ? { theirs } : {}) } }), accept ? `已收進這台的 ${agent}` : "沒有收下")
+      .run(() => api("/api/memories/decide", { method: "POST", body: { from: m.from, agent: m.agent, digest: m.digest, accept, ...(accept && theirs.length > 0 ? { theirs } : {}) } }), accept ? `已收進 ${HERE} 的 ${agent}` : "沒有收下")
       .then(reload);
   const label = `${m.from} 的 ${agent} 改了記憶`;
   return (
@@ -79,7 +79,7 @@ export function MemoryCard({ m, reload }: { m: MemoryView; reload: () => void })
       <div className="rv-card-h">
         <strong>{agent} 改了記憶</strong>
         <HostTag host={m.from} always />
-        <InfoTip id={`memory-${m.from}-${m.agent}`} text={`收下：寫進這台的 ${agent}，再送到其他主機。\n不收：${m.from} 留著自己的，再改過才會再問。`} />
+        <InfoTip id={`memory-${m.from}-${m.agent}`} text={`收下：寫進 ${HERE} 的 ${agent}，再送到其他主機。\n不收：${m.from} 留著自己的，再改過才會再問。`} />
         <span className="sp" />
         {m.waiting ? (
           <Dot tone="run">等 {agent} 做完這個回合再寫入</Dot>

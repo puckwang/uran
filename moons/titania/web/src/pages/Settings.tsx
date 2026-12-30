@@ -1,7 +1,7 @@
 import { DbPairCard } from "../components/DbPair";
-import { ApplyTo } from "../components/ApplyTo";
-import { sendTo, sentText, usePicked, useTargets, type Sent } from "../lib/applyTo";
-import { apiOn, KeysScope, KeysThere, OwnScope, ReadOnlyScope, useWhere, useCanConfigure, useHost, useReadOnly, useHostApi, useHref, useMerged, hostOf } from "../lib/hosts";
+import { PlainNote, useDownTip } from "../components/ApplyTo";
+import { copySecret, sendTo, sentText, useTargets, type Sent, type Target } from "../lib/applyTo";
+import { apiOn, KeysScope, KeysThere, OwnScope, ReadOnlyScope, useWhere, useCanConfigure, useHost, useReadOnly, useHostApi, useHref, useMerged, hostOf, HostTag } from "../lib/hosts";
 import { farName } from "../lib/hostScope";
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError } from "../api/client";
@@ -29,7 +29,7 @@ import { disableNotify, enableNotify, useNotifyPref, useNotifyText, type NotifyK
 import { formatDuration, secondsLeft } from "../lib/usage";
 import { FORWARD_MAX, forwardable, forwardPeriod, stopBody } from "../lib/forwards";
 import { matchText, useFilteredPage } from "../lib/paging";
-import { hashOn, type SettingsSection } from "../lib/router";
+import { type SettingsSection } from "../lib/router";
 import { GITHUB_APP_URL, GITLAB_FINE_GRAINED, gitlabTokenUrl } from "../lib/tokens";
 import { buildChanges, secretValue, changedRows, checkSecret, configClash, draftOf, draftText, FIRST_AGENT, FORMS, HELP, MAX_TEXT, NOBODY, pendingTip, permOptions, riskOf, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
 import { rebase, type ServerDraft } from "../lib/serverDraft";
@@ -222,7 +222,7 @@ function Network() {
   return (
     <>
       <ListCommands onAdd={() => setAdding(true)} onRemove={() => setRemoving([...sel.selected])} canRemove={sel.selected.size > 0 && !action.busy} onRefresh={reload} refreshing={refreshing} pause={<PauseCmds pausing={pausing} picked={rows.filter((r) => sel.selected.has(r.domain)).map(netPause)} />} />
-      <MessageBar error={action.error ?? error} notice={action.notice} onClose={action.error ? () => action.setError(null) : undefined} />
+      <MessageBar error={action.error ?? (data && error)} notice={action.notice} onClose={action.error ? () => action.setError(null) : undefined} />
       <Filters>
         <SearchBox value={q} onChange={setQ} placeholder={NAME_FILTER} />
       </Filters>
@@ -366,7 +366,7 @@ function Packages() {
   return (
     <>
       <ListCommands onAdd={() => setAdding(true)} onRemove={() => setRemoving(rows.filter((p) => sel.selected.has(keyOf(p))))} canRemove={sel.selected.size > 0 && !action.busy} onRefresh={() => (reload(), learn.refresh())} refreshing={refreshing} pause={<PauseCmds pausing={pausing} picked={rows.filter((p) => sel.selected.has(keyOf(p))).map(pkgPause)} />} extra={<LearnCommands learn={learn} />} />
-      <MessageBar error={action.error ?? error} notice={action.notice ?? learn.act.notice} onClose={action.error ? () => action.setError(null) : undefined} />
+      <MessageBar error={action.error ?? (data && error)} notice={action.notice ?? learn.act.notice} onClose={action.error ? () => action.setError(null) : undefined} />
       <LearnPanel learn={learn} />
       <Filters>
         <SearchBox value={q} onChange={setQ} placeholder={NAME_FILTER} />
@@ -1028,15 +1028,6 @@ const GITLAB_FORMS: readonly FormSection[] = ["gitlab", "gitlab-mr", "gitlab-pus
 /** GitLab、GitHub 的列名 (startNeeded 加的前綴)：收緊由執行中的 daemon 立即採用，其他在 uran start 後生效 */
 const gitlabKey = (item: string) => item.startsWith("GitLab ") || item.startsWith("GitHub ");
 
-/** 設定讀取失敗：原因與重試，取代整個表單 */
-function FormFailed({ error, onRetry }: { error: string; onRetry: () => void }) {
-  return (
-    <div className="empty">
-      <LoadFailed error={error} onRetry={onRetry} />
-    </div>
-  );
-}
-
 /** 功能關著時，它的設定頁頂部：到哪裡開啟 */
 function FeatureOff({ setup }: { setup: boolean }) {
   const href = useHref();
@@ -1168,7 +1159,7 @@ function ConfigForm({ section, head, onSaved }: { section: FormSection; head?: R
       <div className="form" aria-busy={loading && !data ? true : undefined}>
         {head}
         {features.ready && off !== undefined && !features.on(off) && !groups.some((g) => g.rows.some((r) => r.key === FEATURE_KEYS[off])) && <FeatureOff setup={SETUP[off] !== undefined} />}
-        {failed !== null && <FormFailed error={failed} onRetry={reload} />}
+        {failed !== null && <LoadFailed error={failed} onRetry={reload} />}
         {failed === null && groups.map((g, i) => (
           <section key={i} id={groupId(section, i)} tabIndex={-1} className="fcard" aria-label={g.title}>
             <h3>{g.title}</h3>
@@ -1442,19 +1433,35 @@ function GitLabTokenLink({ base }: { base: string | null }) {
 /** 日期 (`YYYY-MM-DD`) */
 const dateOf = (s: string | null) => formatTime(s, false).slice(0, 10);
 
-/** 還沒設定這個 Secret 的主機，連到那台填 */
-function NotSet({ hosts }: { hosts: readonly string[] }) {
-  if (hosts.length === 0) return null;
+const SYNC_HELP = "勾選主機再儲存，就把值送過去：填了新值送新值，沒填送 manager 現有的值。\n只送這一次，之後改值要再勾選。\n值以 SSH 送到那台，存在它的硬碟，這裡讀不回來。manager 連不上時，那台照樣能用。";
+
+/** 一個 Secret 在各台的狀態：manager 一行，其他主機各一行並可勾選同步 */
+function SecretHosts({ name, own, there, targets, picked, can, busy, onToggle, remove }: { name: string; own: SecretView | undefined; there: Readonly<Record<string, SecretView[]>>; targets: readonly Target[]; picked: readonly string[]; /** manager 有值，或填了新值 */ can: boolean; busy: boolean; onToggle: (host: string) => void; remove: ReactNode }) {
+  const why = useDownTip();
+  const state = (s: SecretView | undefined) => (s?.set ? `設定於 ${dateOf(s.updated)}` : "未設定");
   return (
-    <span className="ap-unset">
-      {hosts.map((h, i) => (
-        <span key={h}>
-          {i > 0 && "、"}
-          <a href={hashOn(h, "#/settings/secrets")}>{h}</a>
-        </span>
-      ))}{" "}
-      未設定
-    </span>
+    <div className="sec-hosts" role="group" aria-label={`${name} 在各台主機`}>
+      <div>
+        <HostTag host={null} here />
+        <span>{state(own)}</span>
+        <span className="sec-more">{remove}</span>
+      </div>
+      {targets.map((t) => {
+        const s = there[t.host]?.find((x) => x.name === name);
+        return (
+          <div key={t.host}>
+            <label className="check">
+              <input type="checkbox" aria-label={`${name} 同步至 ${t.host}`} checked={picked.includes(t.host)} disabled={busy || t.down || !can} onChange={() => onToggle(t.host)} />
+              同步至 {t.host}
+            </label>
+            <span>{t.down ? "—" : there[t.host] === undefined ? "" : state(s)}</span>
+            <span className="sec-more">
+              {t.down ? <Tip tone="bad" text={why(t.host)} /> : !can ? "manager 還沒有值，先填入新值才能同步" : t.plain && picked.includes(t.host) ? <PlainNote host={t.host} id={`${name}-${t.host}`} /> : null}
+            </span>
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
@@ -1471,7 +1478,8 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const save = useAction();
   const targets = useTargets({ name: "" });
-  const to = usePicked(targets);
+  // 每個 Secret 各自勾選要同步的主機；預設不勾
+  const [picks, setPicks] = useState<Record<string, readonly string[]>>({});
   // 其他主機有沒有設定 (不一定需要，只列出)
   const [there, setThere] = useState<Record<string, SecretView[]>>({});
   const up = targets.filter((t) => !t.down).map((t) => t.host);
@@ -1488,10 +1496,14 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
   }, [up.join(), data]);
   // 沒開的功能專用的不列；已設定的照列，才能更換
   const names = SECRET_NAMES.filter((n) => SECRET_FEATURE[n] === undefined || features.setUp(SECRET_FEATURE[n]) || data?.some((s) => s.name === n && s.set));
-  const count = SECRET_NAMES.filter((n) => draft[n] !== "").length;
+  const has = (n: string) => data?.some((s) => s.name === n && s.set) ?? false;
+  // 之後連不上、或沒有值可送的不算
+  const toOf = (n: string) => (draft[n] !== "" || has(n) ? targets.filter((t) => !t.down && picks[n]?.includes(t.host)).map((t) => t.host) : []);
+  const typed = SECRET_NAMES.filter((n) => draft[n] !== "").length;
+  const count = SECRET_NAMES.filter((n) => draft[n] !== "" || toOf(n).length > 0).length;
   const dirty = count > 0;
   // session 到期時立即清掉輸入的值 (不留在隱藏的頁面)
-  useSecret(count, () => setDraft(empty));
+  useSecret(typed, () => setDraft(empty));
 
   const onSave = async () => {
     const local: Record<string, string> = {};
@@ -1504,17 +1516,24 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
     if (Object.keys(local).length > 0) return;
     await save.run(async () => {
       const sent: Sent = { ok: [], failed: [] };
+      let saved = false;
       try {
         for (const n of SECRET_NAMES) {
           const value = secretValue(n, draft[n]!);
-          if (value === "") continue;
+          const hosts = toOf(n);
+          if (value === "" && hosts.length === 0) continue;
           const body = { name: n, value };
-          await api("/api/settings/secrets", { method: "POST", body });
-          const s = await sendTo(to.hosts, (at) => at("/api/settings/secrets", { method: "POST", body }));
+          if (value !== "") {
+            await api("/api/settings/secrets", { method: "POST", body });
+            saved = true;
+          }
+          const s = await sendTo(hosts, (at, host) => (value === "" ? copySecret(api, n, host) : at("/api/settings/secrets", { method: "POST", body })));
           sent.failed.push(...s.failed.map((f) => ({ host: `${f.host} 的 ${n}`, why: f.why })));
           sent.ok = [...new Set([...sent.ok, ...s.ok])];
           // 寫入成功的立即清掉 (記憶體中也不留)
           setDraft((d) => ({ ...d, [n]: "" }));
+          // 沒送到的留著勾選，再儲存就再送一次
+          setPicks((p) => ({ ...p, [n]: (p[n] ?? []).filter((h) => !s.ok.includes(h)) }));
         }
       } catch (e) {
         // 前面的已經存好，沒寫進的主機也要說
@@ -1526,8 +1545,7 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
         reload();
         onSaved();
       }
-      to.clear();
-      const { notice, error } = sentText("已儲存；套用後才會生效", sent);
+      const { notice, error } = sentText(saved ? "已儲存；套用後才會生效" : null, sent);
       save.setNotice(notice);
       save.setError(error);
     });
@@ -1537,14 +1555,15 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
     <>
       <MessageBar error={save.error ?? (data && error)} notice={save.notice} onClose={save.error ? () => save.setError(null) : undefined} />
       <div className="form">
-        {!data && error !== null && <FormFailed error={error} onRetry={reload} />}
+        {!data && error !== null && <LoadFailed error={error} onRetry={reload} />}
         <section className="fcard" aria-label="Secret" hidden={!data && error !== null}>
           <h3>
-            Secret <KeysThere />
+            Secret {targets.length > 0 && <InfoTip id="secret-sync" text={SYNC_HELP} label="同步至其他主機的說明" />} <KeysThere />
           </h3>
           {!data && !error && <FormSkeleton rows={names.length} />}
           {data && names.map((n) => {
             const st = data.find((s) => s.name === n);
+            const remove = st?.set ? <TerminalOnly label="怎麼刪除" guide={secretUnset(n)} /> : null;
             return (
               <FormRow key={n} label={n} labelId={rowId(n)} error={errors[n]} help={SECRET_HELP[n]}>
                 <input
@@ -1562,11 +1581,14 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
                   onChange={(e) => setDraft((d) => ({ ...d, [n]: e.target.value }))}
                 />
                 <span className="frow-t dim sec-at">
-                  {st?.set ? `設定於 ${dateOf(st.updated)}` : "未設定"}
-                  <NotSet hosts={up.filter((h) => there[h]?.some((s) => s.name === n && !s.set))} />
+                  {targets.length === 0 && (st?.set ? `設定於 ${dateOf(st.updated)}` : "未設定")}
                   {n === "gitlab-bot-token" && config.data && <GitLabTokenLink base={typeof gitlabUrl === "string" ? gitlabUrl : null} />}
                 </span>
-                {st?.set && <TerminalOnly label="怎麼刪除" guide={secretUnset(n)} />}
+                {targets.length === 0 ? (
+                  remove
+                ) : (
+                  <SecretHosts name={n} own={st} there={there} targets={targets} picked={toOf(n)} can={st?.set === true || draft[n] !== ""} busy={save.busy} onToggle={(h) => setPicks((p) => ({ ...p, [n]: p[n]?.includes(h) ? p[n].filter((x) => x !== h) : [...(p[n] ?? []), h] }))} remove={remove} />
+                )}
               </FormRow>
             );
           })}
@@ -1578,11 +1600,6 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
               <TerminalOnly label="怎麼刪除" guide={secretUnset("github")} />
             </FormRow>
           )}
-          {data && targets.length > 0 && (
-            <div className="ap-form">
-              <ApplyTo targets={targets} picked={to.hosts} toggle={to.toggle} disabled={save.busy} />
-            </div>
-          )}
         </section>
       </div>
       <SaveBar
@@ -1592,6 +1609,7 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
         onSave={() => void onSave()}
         onReset={() => {
           setDraft(empty);
+          setPicks({});
           setErrors({});
         }}
       />
@@ -1626,7 +1644,7 @@ function Version() {
     <>
       <MessageBar error={act.error ?? (data && error)} onClose={act.error ? () => act.setError(null) : undefined} />
       <div className="form" aria-busy={loading && !data ? true : undefined}>
-        {!data && error !== null && <FormFailed error={error} onRetry={reload} />}
+        {!data && error !== null && <LoadFailed error={error} onRetry={reload} />}
         <section className="fcard" aria-label="版本" hidden={!data && error !== null}>
           <h3>版本</h3>
           {loading && !data && <FormSkeleton rows={4} />}

@@ -46,6 +46,7 @@ import { archivedOpen, CHAT_WIDTHS, chatBrowserAt, chatBrowserWidth, chatFileWid
 import {
   lastSeq,
   noticeLines,
+  splitQuote,
   WAKE_TEXT,
   runningTool,
   sameItem,
@@ -127,7 +128,7 @@ import { useRowGuard } from "../lib/useRowGuard";
 import { useSeen } from "../lib/unread";
 import { modeTags } from "../lib/modes";
 import { useAgentModes } from "../lib/useAgentModes";
-import { useAction, useApi } from "../lib/useApi";
+import { useAction, useApi, type ApiState } from "../lib/useApi";
 import { useChatEvents } from "../lib/useChat";
 import { formatDuration, formatTook } from "../lib/usage";
 import { isNarrow, useNarrow, useTight } from "../lib/viewport";
@@ -208,19 +209,14 @@ function NewChatPage({ agent }: { agent: string | null }) {
   );
 }
 
-/** 全部對話 (#/chats)：放大顯示的對話清單。未封存與已封存 (預設收合) 兩群；依 Agent 篩選、搜尋標題；Thread 依層級縮排在開它的對話底下 */
-function AllChats({ filter = CHATS_QUERY, from }: { filter?: ChatsQuery; from?: object }) {
-  const go = useGo();
-  const href = useHref();
-  const list = useJoined<ChatList>("/api/chats?status=all", joinChats, { ...POLL, keep: true });
-  const [{ agent, q }, set] = useUrlFilter(from, filter, (f) => href({ page: "chats", id: null, filter: f }));
+/** 流程的步驟從進度卡或流程頁開啟；等你回答的照樣列出 (待辦的「回答」連到這裡) */
+const listedChats = (list: ChatList | null): OnHost<ChatView>[] => (list?.chats ?? []).filter((c) => c.origin !== "flow" || c.state === "waiting");
+
+/** 符合的對話：未封存與已封存 (預設收合) 兩群，Thread 依層級縮排在開它的對話底下。`agent` 為空字串時是全部的 */
+function ChatGroups({ list, all, agent, q }: { list: Pick<ApiState<ChatList>, "data" | "error" | "initial">; all: readonly OnHost<ChatView>[]; agent: string; q: string }) {
   const [arch, setArch] = archivedOpen.use();
-  // 流程的步驟從進度卡或流程頁開啟；等你回答的照樣列出 (待辦的「回答」連到這裡)
-  const all = (list.data?.chats ?? []).filter((c) => c.origin !== "flow" || c.state === "waiting");
-  const agents = [...new Set(all.map((c) => c.agent))].sort();
-  const pick = agents.includes(agent) ? agent : "";
   const needle = q.trim().toLowerCase();
-  const rows = all.filter((c) => (pick === "" || c.agent === pick) && (needle === "" || clean(c.title).toLowerCase().includes(needle)));
+  const rows = all.filter((c) => (agent === "" || c.agent === agent) && (needle === "" || clean(c.title).toLowerCase().includes(needle)));
   // 等你回答的 (含 Thread 在等的主對話) 排在最前：待辦的「回答」連到這裡
   const waits = threadsWaiting(rows);
   const groups = waitingFirst(nestThreads(rows), (g) => g.chat.state === "waiting" || waits.has(g.chat.id));
@@ -230,23 +226,7 @@ function AllChats({ filter = CHATS_QUERY, from }: { filter?: ChatsQuery; from?: 
   useTick(TICK_MS);
   const now = Date.now();
   return (
-    <div className="page ch-all">
-      <div className="title">
-        <h1>全部對話</h1>
-        <span className="sp" />
-        <Btn primary onClick={() => go({ page: "newChat", agent: null })}>
-          <Icon name="add" />
-          新增對話
-        </Btn>
-      </div>
-      <div className="ch-all-f">
-        <SearchBox className="ch-all-q" value={q} onChange={(v) => set({ q: v })} placeholder="搜尋標題" />
-        {(agents.length > 1 || pick !== "") && (
-          <Dropdown label="Agent" value={pick} options={[{ value: "", label: "全部" }, ...agents.map((a) => ({ value: a, label: clean(a) }))]} onChange={(v) => set({ agent: v })} />
-        )}
-        <HostPick at="filter" />
-        {list.data?.truncated && <Tip text={`只列出最近有活動的 ${all.length} 段，較舊的對話以網址開啟`} />}
-      </div>
+    <>
       {list.error && (
         <p>
           <BadText>
@@ -282,6 +262,56 @@ function AllChats({ filter = CHATS_QUERY, from }: { filter?: ChatsQuery; from?: 
         </section>
       )}
       </div>
+    </>
+  );
+}
+
+/** Agent 頁的「對話」：這個 Agent 的，篩選寫進網址 */
+export function AgentChats({ agent, init, from, count }: { agent: string; init: string; from?: object; count: ReactNode }) {
+  const href = useHref();
+  const list = useApi<ChatList>("/api/chats?status=all", { ...POLL, keep: true });
+  const [{ q }, set] = useUrlFilter(from, { q: init }, (f) => href({ page: "agent", name: agent, section: "chats", q: f.q }));
+  const all = listedChats(list.data).filter((c) => c.agent === agent);
+  return (
+    <section id="ag-sec-chats" tabIndex={-1} className="dsec ag-chats" aria-label="對話">
+      <h2 className="ag-h">
+        對話 {count}
+      </h2>
+      <SearchBox className="ch-all-q" value={q} onChange={(v) => set({ q: v })} placeholder="搜尋標題" />
+      {list.data?.truncated && <Tip text="只列出最近有活動的對話，較舊的以網址開啟" />}
+      <ChatGroups list={list} all={all} agent="" q={q} />
+    </section>
+  );
+}
+
+/** 全部對話 (#/chats)：放大顯示的對話清單。未封存與已封存 (預設收合) 兩群；依 Agent 篩選、搜尋標題；Thread 依層級縮排在開它的對話底下 */
+function AllChats({ filter = CHATS_QUERY, from }: { filter?: ChatsQuery; from?: object }) {
+  const go = useGo();
+  const href = useHref();
+  const list = useJoined<ChatList>("/api/chats?status=all", joinChats, { ...POLL, keep: true });
+  const [{ agent, q }, set] = useUrlFilter(from, filter, (f) => href({ page: "chats", id: null, filter: f }));
+  const all = listedChats(list.data);
+  const agents = [...new Set(all.map((c) => c.agent))].sort();
+  const pick = agents.includes(agent) ? agent : "";
+  return (
+    <div className="page ch-all">
+      <div className="title">
+        <h1>全部對話</h1>
+        <span className="sp" />
+        <Btn primary onClick={() => go({ page: "newChat", agent: null })}>
+          <Icon name="add" />
+          新增對話
+        </Btn>
+      </div>
+      <div className="ch-all-f">
+        <SearchBox className="ch-all-q" value={q} onChange={(v) => set({ q: v })} placeholder="搜尋標題" />
+        {(agents.length > 1 || pick !== "") && (
+          <Dropdown label="Agent" value={pick} options={[{ value: "", label: "全部" }, ...agents.map((a) => ({ value: a, label: clean(a) }))]} onChange={(v) => set({ agent: v })} />
+        )}
+        <HostPick at="filter" />
+        {list.data?.truncated && <Tip text={`只列出最近有活動的 ${all.length} 段，較舊的對話以網址開啟`} />}
+      </div>
+      <ChatGroups list={list} all={all} agent={pick} q={q} />
     </div>
   );
 }
@@ -295,12 +325,11 @@ const ThreadsOf = createContext<readonly OnHost<ChatView>[]>([]);
 function useThreadLink(sideOf?: (thread: string) => string): (id: string, host?: string) => { t: OnHost<ChatView> | undefined; to: string | null } {
   const href = useHref();
   const scope = useHost();
-  const hosts = useHosts();
   const threads = useContext(ThreadsOf);
   return (id, host) => {
     const t = threads.find((c) => c.id === id);
-    // 主機的名稱是主對話那一台取的：清單沒有這段時，只有這台電腦的畫面認得
-    const known = host === undefined || (scope === null && hosts.some((h) => h.name === host));
+    // 主機的名稱是主對話那一台取的：清單沒有這段時，只有這台電腦的畫面認得。那台連不上或已移除時照樣能點，由打開的對話說明原因
+    const known = host === undefined || scope === null;
     const at = t ?? (known ? { id, ...(host === undefined ? {} : { host }) } : null);
     return { t, to: at === null ? null : sideOf ? sideOf(hostKey(at.host, at.id)) : href(chatRoute(at)) };
   };
@@ -377,7 +406,12 @@ function Notice({ text, reaction, sideOf }: { text: string; reaction?: string; s
                 <Dot tone="off">傳來訊息</Dot>
                 {mark}
               </a>
-              <p className="ch-peer-t">{l.text}</p>
+              {/* 相對路徑由那段 Thread 的 Agent 找起，在它的主機上 */}
+              <ItemScope of={t}>
+                <FilesOf.Provider value={t ? t.id : null}>
+                  <ReplyMarkdown text={l.text} />
+                </FilesOf.Provider>
+              </ItemScope>
             </div>
           );
         }
@@ -429,10 +463,21 @@ function ThreadReply({ text }: { text: string }) {
 function SpawnedThread({ id, host, agent, sideOf }: { id: string; host?: string; agent: string; sideOf?: (thread: string) => string }) {
   const { t, to } = useThreadLink(sideOf)(id, host);
   if (t && to !== null) return <ThreadPlanCard c={t} link={to} />;
-  return (
-    <a className="co-chip" href={to ?? undefined}>
+  const what = (
+    <>
       <Icon name="org" size={14} />
       開了 Thread{agent !== "" && <> · <AgentName name={agent} /></>}
+    </>
+  );
+  if (to === null)
+    return (
+      <span className="co-chip off" title={`在 ${host} 上，從這裡打不開`}>
+        {what}
+      </span>
+    );
+  return (
+    <a className="co-chip" href={to}>
+      {what}
       <Icon name="next" size={12} />
     </a>
   );
@@ -1855,7 +1900,25 @@ function ReplyMarkdown({ text }: { text: string }) {
   return <Markdown source={text} linkify gitlabUrl={useContext(GitlabUrl)} mentions={useContext(MentionsOf)} paths />;
 }
 
-/** 你或主對話說的：原文，提到的 Thread 成為標籤 */
+/** 主對話 (或大廳的 Agent) 傳來的：同 Agent 的回覆；其中引用你的話維持原文 */
+function MainText({ text }: { text: string }) {
+  const said = useMemo(() => splitQuote(text), [text]);
+  return (
+    <>
+      {said.quote !== null && (
+        <figure className="ch-quote">
+          <figcaption>引用你說的話</figcaption>
+          <blockquote>
+            <SaidText text={said.quote} />
+          </blockquote>
+        </figure>
+      )}
+      {said.text !== "" && <ReplyMarkdown text={said.text} />}
+    </>
+  );
+}
+
+/** 你說的：原文，提到的 Thread 成為標籤 */
 function SaidText({ text }: { text: string }) {
   return <MentionText text={text} mentions={useContext(MentionsOf)} />;
 }
@@ -1911,7 +1974,7 @@ const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = fal
               <Txt value={it.from} />
               {inLobby && " 在大廳 @ 它"}
             </span>
-            <SaidText text={it.text} />
+            <MainText text={it.text} />
             {it.reaction !== undefined && <Reacted r={it.reaction} />}
           </div>
           <MsgCopy text={it.text} />
@@ -2013,7 +2076,7 @@ export const permitHelp = (grantable: boolean, queued = false, far = false) =>
   queued
     ? "Agent 還在做前一個。先允許後，輪到時內容完全相同才套用，不同就重新問你。\n要拒絕時，等輪到再回答，或停止回合。"
     : grantable
-    ? `允許、拒絕：只有這一次。\n允許 1 小時：這個 Agent 的所有對話。\n這段對話都允許：最多 24 小時。\n${far ? "要永久允許時，到那台主機改規則。" : "永久允許：所有 Agent，之後改為通知。"}\n10 分鐘沒有回答視為拒絕。`
+    ? `允許、拒絕：只有這一次。\n允許 1 小時：這個 Agent 的所有對話。\n這段對話都允許：最多 24 小時。\n${far ? "要永久允許時，到對話所在的主機改規則。" : "永久允許：所有 Agent，之後改為通知。"}\n10 分鐘沒有回答視為拒絕。`
     : "只有這一次。要一律允許時，改 Agent 的「Tool 權限」。\n10 分鐘沒有回答視為拒絕。";
 export const GRANT_DONE: Record<PermitGrant, string> = { hour: "已允許 1 小時", chat: "這段對話都允許", always: "已永久允許，之後改為通知" };
 

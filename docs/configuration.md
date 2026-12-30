@@ -339,12 +339,13 @@ flowchart LR
     - 其他主機的 Agent 寫成 `<主機>:<Agent>`，逐個列出，見[遠端的 uran](hosts.md#指揮)
     - 最多 16 個，要已存在，不能是自己或重複；`*` 只能單獨一項
     - 沒開 `coordinate` 時沒有作用
+    - 也可以用 [`share_files`](mcp-tools.md#交接檔案) 把檔案交給它們
     - 新增或改成 `*` 屬於放寬；Agent 刪除時自動移除，改名時跟著改
 - `mcp` (預設 空)：可以使用的 [MCP Server](mcp-servers.md)，為所在 Environment 的 `mcp` 的名稱
     - 換到另一個 Environment 時清空；Server 移除時一併移除
     - 增加是放寬，下一個回合或 session 生效
-- `handoff_to` (預設 空)：可以用 [`share_files`](mcp-tools.md#交接檔案) 把檔案交給哪些 Agent
-    - 空為不能交接；`["*"]` 為全部；名稱的規則同 `coordinates`
+- `handoff_to` (預設 空)：可以用 [`share_files`](mcp-tools.md#交接檔案) 把檔案交給哪些 Agent，加在能指揮的之外：開了 `coordinate` 時，`coordinates` 的對象不必再列
+    - 空為只能交給能指揮的；`["*"]` 為全部；名稱的規則同 `coordinates`
     - 只限這個方向，對方要交回來時另外設定
     - 新增或改成 `*` 屬於放寬；在 WebUI 的 Agent 頁改，Agent 不能自己改。tool 清單下一個 session 生效
 - `thread_depth` (預設 `1`)：Thread 最多幾層，1..=3；`1` 為 Thread 不再開 Thread。以整棵樹最上層主對話的 Agent 為準 (見 [Thread 的層數](web/threads.md#層數))。變大屬於放寬
