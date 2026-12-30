@@ -9,6 +9,7 @@ import { errText, useMounted } from "../components/ChatDialogs";
 import { Composer } from "../components/Composer";
 import { Icon } from "../components/Icon";
 import { chatRing } from "../components/NavChats";
+import { Waiting } from "../components/Orbit";
 import { POLL } from "../components/OverviewContext";
 import { useTextMenu } from "../components/SlashMenu";
 import { Splitter } from "../components/Splitter";
@@ -154,7 +155,7 @@ export function Lobby({ closed, side }: { closed: boolean; side: string | null }
           <div ref={body} className="lb-b" tabIndex={-1}>
             <div className="lb-c">
               {list.error !== null && <InlineError error={list.error} onRetry={list.reload} />}
-              {list.initial && <span className="skel skel-line" aria-hidden="true" />}
+              {list.initial && <Waiting text="讀取話題中" />}
               {list.data?.truncated && <p className="dim lb-more">只列出最近的 {list.data.topics.length} 個話題</p>}
               {list.data && topics.length === 0 && <div className="empty">{needle !== "" ? "沒有符合的話題" : closed ? "沒有已封存的話題" : "還沒有話題"}</div>}
               {topics.map((t) => (

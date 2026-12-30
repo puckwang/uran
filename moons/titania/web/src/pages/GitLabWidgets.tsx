@@ -35,6 +35,7 @@ export function GitLabMineBody({ s, full }: { s: Shared; full: boolean }) {
       <TabList label="我的 GitLab" items={TABS} current={tab} onPick={setTab} panel={panel} className="gl-widget-tabs" tabClass={(on) => (on ? "btn sm pri" : "btn sm")} />
       <div role="tabpanel" id={panel} aria-labelledby={tabId(panel, tab)}>
       <InlineError error={err ?? v.error} />
+      {v.initial && <span className="skel skel-line" aria-hidden="true" />}
       {rows.length === 0 && !v.initial && !v.error && <p className="mute">沒有項目</p>}
       {rows.map((r) => (
         <div key={`${r.kind}${r.project_id}-${r.iid}`} className="gl-wrow">
@@ -85,6 +86,7 @@ export function GitLabWatchBody({ s, full }: { s: Shared; full: boolean }) {
   return (
     <>
       <InlineError error={err ?? v.error} />
+      {v.initial && <span className="skel skel-line" aria-hidden="true" />}
       {all.length === 0 && !v.initial && !v.error && (
         <p className="mute">
           沒有追蹤的項目：在 <a href={href({ page: "gitlab", query: GITLAB_QUERY })}>GitLab</a> 按 ☆ 加入

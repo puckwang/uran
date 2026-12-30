@@ -15,6 +15,7 @@ import { useAction, useApi } from "../lib/useApi";
 import { nfc } from "../lib/validate";
 import { AgentAvatar } from "./AgentAvatar";
 import { Icon } from "./Icon";
+import { Waiting } from "./Orbit";
 import { Btn, Dialog, Dot, InlineError, LoadFailed, MessageBar, RiskNote, SelectField, TabList, tabId, Txt, When, type ToastLink } from "./ui";
 
 const PANEL = "cf-body";
@@ -330,7 +331,7 @@ export function ConfirmPanel({ current, cover }: { current: string | null; cover
       />
       <MessageBar error={act.error} notice={act.notice} link={made} onClose={act.error ? () => act.setError(null) : undefined} />
       <div id={PANEL} className="cf-b" role="tabpanel" aria-labelledby={tabId(PANEL, tab)}>
-        {list === null && (error !== null ? <LoadFailed error={error} onRetry={reload} /> : <span className="skel skel-line" aria-hidden="true" />)}
+        {list === null && (error !== null ? <LoadFailed error={error} onRetry={reload} /> : <Waiting text="讀取追認中" />)}
         {list !== null && <InlineError error={error} onRetry={reload} />}
         {list !== null && here.length + others.length === 0 && (
           <div className="empty">{tab === "open" ? "沒有待追認的事" : tab === "later" ? "沒有留到之後的" : "還沒有處理過的"}</div>

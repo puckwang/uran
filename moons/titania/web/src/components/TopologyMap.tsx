@@ -9,7 +9,8 @@ import { clean } from "../lib/text";
 import { BOX_H, BOX_W, COLUMNS, HEAD, edgePath, topology, type TopoEdge, type TopoNode } from "../lib/topology";
 import { formatBytes } from "../lib/usage";
 import { cut } from "../lib/flows";
-import { Blade, Btn, Dot, LoadFailed, Spinner } from "./ui";
+import { Waiting } from "./Orbit";
+import { Blade, Btn, Dot, LoadFailed } from "./ui";
 
 export function TopologyMap({ rows, loading, error, onRetry, picked, onPick }: { rows: readonly ContainerStat[]; loading: boolean; error: string | null; onRetry: () => void; picked: string | null; onPick: (id: string) => void }) {
   const arrow = useId();
@@ -18,7 +19,7 @@ export function TopologyMap({ rows, loading, error, onRetry, picked, onPick }: {
   useEffect(() => {
     if (picked !== null) box.current?.querySelector(".tp-node.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [picked]);
-  if (rows.length === 0) return <div className="tp-none dim">{loading ? <Spinner /> : error !== null ? <LoadFailed error={error} onRetry={onRetry} /> : "沒有資料"}</div>;
+  if (rows.length === 0) return <div className="tp-none dim">{loading ? <Waiting text="讀取容器中" /> : error !== null ? <LoadFailed error={error} onRetry={onRetry} /> : "沒有資料"}</div>;
   const map = topology(rows);
   const at = new Map(map.nodes.map((n) => [n.id, n]));
   const state = new Map(rows.map((c) => [c.name, containerLabel(c.state)]));

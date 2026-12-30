@@ -29,6 +29,7 @@ import type {
 import { ClashConfirm, StaleNote, type Clash } from "../components/Conflict";
 import { useDirtyClose } from "../components/DirtyClose";
 import { Icon } from "../components/Icon";
+import { Waiting } from "../components/Orbit";
 import { POLL } from "../components/OverviewContext";
 import { TermsCallout } from "../components/Terms";
 import { BadText, Blade, Btn, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, InlineError, LoadBar, LoadFailed, MessageBar, InfoTip, PageTitle, PlainBtn, SearchBox, SelectField, Spinner, TabList, tabId, Tip, Txt, When, type Fact, type ToastLink } from "../components/ui";
@@ -667,7 +668,7 @@ function AuthorBtn({ r, onPick }: { r: GitLabRow; onPick: (name: string) => void
 /** 卡片檢視 (同總覽的處理序列)：專案與編號、狀態、標題、作者與 label、uran 任務、留言數與更新時間 */
 function GitLabCards({ rows, loading, error, onRetry, current, picked, full, onPick, onWatched, onProject, onLabel, onAuthor, none, hrefOf }: { rows: GitLabRow[]; loading: boolean; error: string | null; onRetry: () => void; current: ItemRef | null; picked: ReadonlyMap<string, GitLabRow>; full: boolean; onWatched: (r: GitLabRow, msg: string | null, err?: string) => void; onPick: (r: GitLabRow, on: boolean) => void; onProject: (id: number) => void; onLabel: (name: string) => void; onAuthor: (name: string) => void; none: string | null; hrefOf: (r: GitLabRow) => string }) {
   if (rows.length === 0) {
-    if (loading) return <span className="skel skel-line" aria-hidden="true" />;
+    if (loading) return <Waiting text="讀取 GitLab 中" />;
     return <div className="empty">{error !== null ? <LoadFailed error={error} onRetry={onRetry} /> : (none ?? "沒有符合的項目")}</div>;
   }
   return (
@@ -935,7 +936,7 @@ export function GitLabDetail({ r, tab, onTab, onChanged, onGone }: { r: ItemRef;
   const waiting = confirms !== null && unansweredCount(confirms) === 0 ? [] : confirms === null || uran.data === null ? null : unansweredOf(confirms, uran.data.tasks.map((t) => t.id), [...uran.data.chats, ...uran.data.approvals.flatMap((a) => (a.chat ? [a.chat] : []))]);
 
   if (o === null) {
-    return ov.error ? <InlineError error={ov.error} onRetry={ov.reload} /> : <p className="dim">讀取中…</p>;
+    return ov.error ? <InlineError error={ov.error} onRetry={ov.reload} /> : <Waiting text="讀取 GitLab 中" />;
   }
   const isMr = r.kind === "mr";
   const head = o.sha ?? null;
@@ -1361,13 +1362,7 @@ function Composer({ draft: item, onSend, busy, locked, reply = false }: { draft:
 /** 分頁內容的讀取失敗 (可重試)、載入中與沒有資料；有資料時為 null */
 function SectionState({ v, n, none }: { v: ApiState<unknown>; n: number; none: string }) {
   if (v.error) return <InlineError error={v.error} onRetry={v.reload} />;
-  if (v.data === null)
-    return (
-      <p>
-        <span className="sr-only">載入中</span>
-        <span className="skel skel-line" aria-hidden="true" />
-      </p>
-    );
+  if (v.data === null) return <Waiting text="讀取中" small />;
   return n === 0 ? <p className="mute">{none}</p> : null;
 }
 
@@ -1526,7 +1521,7 @@ function UranSection({ r, rev }: { r: ItemRef; rev: number }) {
   useReloadOn(rev, v.reload);
   if (v.error) return <InlineError error={v.error} onRetry={v.reload} />;
   const d = v.data;
-  if (d === null) return <p className="dim">讀取中…</p>;
+  if (d === null) return <Waiting text="讀取中" small />;
   return (
     <>
       <h4 className="tk-h">任務</h4>
@@ -1583,6 +1578,7 @@ function LabelsDialog({ busy, r, current, onClose, onSave }: { r: ItemRef; curre
       <div className="dialog-b">
         <SearchBox value={q} onChange={setQ} placeholder="搜尋 label" />
         <InlineError error={v.error} onRetry={v.reload} />
+        {v.initial && <Waiting text="讀取 label 中" small />}
         <ul className="gl-pick">
           {current
             .filter((l) => !shown.some((x) => x.name === l))
@@ -1736,6 +1732,7 @@ function MilestoneDialog({ busy, project, current: now, onClose, onSave }: { bus
       <div className="dialog-b">
         <SearchBox value={q} onChange={setQ} placeholder="搜尋 milestone" />
         <InlineError error={v.error} onRetry={v.reload} />
+        {v.initial && <Waiting text="讀取 milestone 中" small />}
         <ul className="gl-pick">
           {rows.map((m) => (
             <li key={m.id ?? "none"}>

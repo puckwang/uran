@@ -10,6 +10,7 @@ import { FILE_TITLE, RiskyConfirm, useClaudeFile } from "../components/ClaudeFil
 import { StaleNote } from "../components/Conflict";
 import { ClaudeLayers } from "../components/ClaudeLayers";
 import { Icon } from "../components/Icon";
+import { Waiting } from "../components/Orbit";
 import { Btn, Cmd, Confirm, Field, InfoTip, LIVE_HELP, CmdBar, DetailTitle, Empty, GridCount, LoadBar, MessageBar, SortTh, Txt, When } from "../components/ui";
 import { useSort } from "../lib/sort";
 import { firstLines } from "../lib/approvals";
@@ -380,6 +381,7 @@ export function ClaudeSettings() {
     <>
       <MessageBar error={error} />
       <div className="form" aria-busy={!data || undefined}>
+        {!data && !error && <Waiting text="讀取 Claude 設定中" />}
         {data && (
           <>
             <ClaudeCard file="memory" text={data.memory} />
@@ -405,7 +407,7 @@ export function ClaudeFilePage({ file }: { file: ClaudeUserFile }) {
       <MessageBar error={error} />
       {!data && !error && (
         <div className="detail">
-          <span className="skel skel-line" aria-hidden="true" />
+          <Waiting text="讀取檔案中" />
         </div>
       )}
       {data && <ClaudeFileEditor file={file} text={data[file] ?? ""} at={at} onSaved={reload} />}

@@ -10,6 +10,7 @@ import { openConfirmations, unansweredFor, useConfirmations } from "../lib/confi
 import { AlertList, useAlerts } from "../components/Alerts";
 import { askingChats, inboxCounts, kindOf, KINDS, picks, toggleShow, WAITS, WORKING, workOf, type Kind } from "../lib/inbox";
 import { ConfirmCard } from "../components/NotedConfirmation";
+import { Waiting } from "../components/Orbit";
 import { ReviewCard } from "../components/ReviewModal";
 import { openGroups, useReviews } from "../lib/reviews";
 import { DecideButtons } from "../components/DecideButtons";
@@ -557,7 +558,7 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
   const approvals = (
     <>
       <div className="ap-list" aria-busy={initial || undefined} aria-label={scope === "pending" ? "待核准" : "已處理"} role="group" tabIndex={-1} {...box}>
-        {initial && <span className="skel skel-line" aria-hidden="true" />}
+        {initial && <Waiting text="讀取核准中" />}
         {!initial && view.rows.length === 0 && (
           <div className="empty">
             {data === null && error !== null ? (
@@ -661,7 +662,7 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
       <div className="page-body" id={PANEL}>
         {scope === "pending" && alerts.errors.length > 0 && <p className="c-bad">讀不到：{alerts.errors.join("、")}</p>}
         {scope === "done" && approvals}
-        {empty && (loading ? <span className="skel skel-line" aria-hidden="true" /> : unread ? <LoadFailed error={error} onRetry={reload} /> : <div className="empty">沒有待辦的事</div>)}
+        {empty && (loading ? <Waiting text="讀取待辦中" /> : unread ? <LoadFailed error={error} onRetry={reload} /> : <div className="empty">沒有待辦的事</div>)}
         {shows("ask") && (
           <Section kind="ask" count={counts.ask}>
             {asking.map((c) => (

@@ -7,11 +7,12 @@ import { ForwardAt } from "../components/ForwardAt";
 import { Icon } from "../components/Icon";
 import { Callout } from "../components/Callout";
 import { ClashConfirm, type Clash } from "../components/Conflict";
+import { Orbit, Waiting } from "../components/Orbit";
 import { LegalLink, TermsCallout } from "../components/Terms";
 import { Select } from "../components/Select";
 import { POLL, useOverview } from "../components/OverviewContext";
 import { RestartBanner } from "../components/RestartBanner";
-import { BadText, InfoTip, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, FormSkeleton, InlineError, LoadBar, LoadFailed, MessageBar, MinutesDialog, PageTitle, Pager, PlainBtn, SearchBox, SelectField, SortTh, Spinner, StatusBar, SubNav, Switch, Tip, Txt } from "../components/ui";
+import { BadText, InfoTip, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dialog, Dot, Dropdown, Empty, Field, Filters, FormSkeleton, InlineError, LoadBar, LoadFailed, MessageBar, MinutesDialog, PageTitle, Pager, PlainBtn, SearchBox, SelectField, SortTh, StatusBar, SubNav, Switch, Tip, Txt } from "../components/ui";
 import { errorText } from "../lib/coreText";
 import { eachInOrder, partialError } from "../lib/batch";
 import { unaffectedEnvs } from "../lib/environments";
@@ -897,7 +898,7 @@ function SessionCards() {
       <MessageBar error={null} notice={act.notice} />
       <section className="fcard" aria-label="Session">
         <h3>Session</h3>
-        {data === null && <InlineError error={error} onRetry={reload} />}
+        {data === null && (error !== null ? <InlineError error={error} onRetry={reload} /> : <Waiting text="讀取 session 中" small />)}
         {(data ?? []).map((s, i) => (
           <div key={i} className="frow">
             <span className="frow-k">{s.current ? "這個瀏覽器" : "其他"}</span>
@@ -1557,8 +1558,8 @@ function Version() {
               {text(data?.claude_code)}
               {data?.claude_code_pending && <span className="dim">{data.claude_code_pending} 已裝好，session 結束後換上</span>}
               {updating ? (
-                <span className="dim" role="status">
-                  <Spinner /> 更新中
+                <span className="ver-updating dim" role="status">
+                  <Orbit /> 更新中
                 </span>
               ) : (
                 data?.claude_code_update && (

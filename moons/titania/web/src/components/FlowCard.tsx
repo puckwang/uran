@@ -45,6 +45,7 @@ export function FlowCard({ id, name, open }: { id: number; name: string; open: (
             </span>
           )}
         </div>
+        {error === null && <span className="skel skel-line" aria-hidden="true" />}
       </section>
     );
   }

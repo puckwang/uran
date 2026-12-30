@@ -10,7 +10,8 @@ import { clean } from "../lib/text";
 import { useApi } from "../lib/useApi";
 import { ApprovalSummary, approvalFacts } from "./ApprovalSummary";
 import { DecideButtons } from "./DecideButtons";
-import { Dialog, FormSkeleton, InlineError, RiskNote, Txt } from "./ui";
+import { Waiting } from "./Orbit";
+import { Dialog, InlineError, RiskNote, Txt } from "./ui";
 
 /** 要送出的全文 (純文字，不渲染 markdown)；沒有另外的全文，或拆不出欄位 (上方沒有列出) 時為完整的摘要 */
 function FullText({ a, full }: { a: ApprovalView; full: ApprovalFull }) {
@@ -33,7 +34,7 @@ export function FullTextView({ a }: { a: ApprovalView }) {
   return (
     <>
       <InlineError error={error} onRetry={reload} />
-      {initial && <FormSkeleton rows={2} />}
+      {initial && <Waiting text="讀取全文中" small />}
       {data && <FullText a={a} full={data} />}
     </>
   );
@@ -68,10 +69,7 @@ export function FullReview({ a, busy, onClose, onDecide }: { a: ApprovalView | n
         )}
         <InlineError error={error} onRetry={reload} />
         {initial && (
-          <div aria-busy="true">
-            <span className="sr-only">載入中</span>
-            <FormSkeleton rows={3} />
-          </div>
+          <Waiting text="讀取全文中" />
         )}
         {a && full && <FullText a={a} full={full} />}
       </div>
