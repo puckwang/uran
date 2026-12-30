@@ -56,10 +56,18 @@
     - core 先請 oberon 把專案 (id 或路徑) 解析成正規的 id，核准綁定 id：同一個專案的不同寫法共用核准，路徑別名繞不過排除
     - 上限：描述 12 KiB、每則留言 8 KiB、每行 2 KiB
     - 清除控制字元，core 標示為不可信
-- **review 用的讀取**：`read_threads`、`mr_versions`、`read_reports` 綁定自己 claim 中的任務
-    - `read_issue`、`search_code` 只限範圍內
+- **review 用的讀取**：`read_threads`、`mr_versions` 綁定自己 claim 中的任務
+    - `read_reports`、`read_issue`、`search_code` 只限範圍內
     - 上限：每則 8 KiB、每個檔案 32 KiB、合計約 512 KiB
-    - `read_reports` 的 `job` 只接受這個 MR 最新 pipeline 中失敗的 job；log 邊讀邊丟，只處理最後 256 KiB，超過 128 MiB 拒絕
+    - `read_reports` 的 `job`、`pipeline` 只接受這個 MR 的 pipeline，與它在同一個專案、同一個 commit 的 child pipeline；其他編號一律回「不存在」
+    - log 邊讀邊丟，一次只處理 256 KiB，超過 128 MiB 拒絕；哪些 job 可以讀由 core 每次呼叫時帶來，沒帶就拒絕
+- **圖片** (`moons/oberon/src/images.rs`)：agent 只拿得到編號 (上傳檔案的 secret 前 12 碼)，不接受網址
+    - 每次重新讀描述與公開留言，編號要出現在裡面才下載；機密 Issue 拒絕，internal note 不算
+    - 只以 API 下載上傳到這個專案的檔案，網址指向其他主機或專案時拒絕；不跟隨 redirect
+    - 誰貼的可以讀由 core 每次呼叫時帶來，沒帶就拒絕
+    - core 只收檔頭是 PNG、JPEG、WebP、GIF 且尺寸在上限內的，檔名由 core 取，存到 agent 唯讀的 `/uploads`
+- **重跑與觸發 pipeline** (`moons/oberon/src/pipelines.rs`)：pipeline 以 bot 的權限執行來源分支的 CI，所以只限 bot 能 push 的那種分支：在這個專案、沒有受保護
+    - core 先請 oberon 檢查並取得 commit 與最新的 pipeline，核准綁定它們；執行前 oberon 再檢查一次，不同就不執行
     - core 再檢查範圍與排除，標示為不可信
 - **憑證遮蔽** (`moons/oberon/src/redact.rs`)：diff、程式碼、測試輸出、job log 共用
     - 先清除控制字元再遮蔽，最後才截斷與分頁：憑證不會被切開而漏掉

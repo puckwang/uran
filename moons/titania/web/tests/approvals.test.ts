@@ -27,12 +27,14 @@ describe("核准的動作名稱", () => {
       ["github create_mr", "開 PR", "medium"],
       ["github clone", "Clone 專案", "low"],
       ["gitlab mr_update", "修改 MR", "medium"],
+      ["gitlab pipeline", "執行 pipeline", "medium"],
       ["gitlab issue_update", "修改 Issue", "medium"],
       ["label", "改 label", "medium"],
       ["gitlab comment", "GitLab 留言", "medium"],
       ["comment", "GitLab 留言", "medium"],
       ["gitlab clone", "Clone 專案", "low"],
       ["review approve", "核准 MR", "high"],
+      ["gitlab merge", "合併 MR", "high"],
       ["review unapprove", "撤回核准 MR", "high"],
     ];
     for (const [a, l, r] of cases) {

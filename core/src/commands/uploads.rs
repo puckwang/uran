@@ -1,6 +1,8 @@
 //! 使用者在對話中附加的檔案 (`docs/web/chats.md`「附加檔案」)：瀏覽器分段上傳，寫到
 //! `~/.uran/uploads/<Environment 的 slot>/<id>/<檔名>`，只有那個 Environment 的 agent 容器唯讀掛在 `/uploads`。
 //!
+//! 從 GitLab 讀來的圖片 ([`save_gitlab_image`]) 也放在這裡。
+//!
 //! 送出訊息時只附上路徑，Agent 用 Read 開；uran 不解讀內容，也不掃描秘密 (使用者自己選的檔案)。
 
 use std::io::Write;
@@ -21,6 +23,8 @@ use crate::tasks::uploads::{MAX_TOTAL, Upload};
 
 /// 容器內的掛載點
 pub const MOUNT: &str = "/uploads";
+/// 從 GitLab 讀來的圖片合計的上限
+const MAX_GITLAB_IMAGES: u64 = 200 * 1024 * 1024;
 /// 沒有副檔名的 SSH 私鑰
 const SSH_KEYS: [&str; 4] = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
 /// 訊息後面附上的清單的開頭 (WebUI 依此顯示檔案，`lib/chat.ts` 要一致)
@@ -164,13 +168,53 @@ fn append(
         json!({"action": "upload", "upload": u.id, "agent": u.agent, "name": u.name, "bytes": u.bytes,
                "sha256": crate::assets::sha256_hex(&body)}),
     )?;
-    let mime = chat_images::sniff(&body)
+    let mime = image_type(&body).unwrap_or_default();
+    s.upload_done(&u.id, mime).map_err(internal)?;
+    Ok(true)
+}
+
+/// 看檔頭是不是可以顯示的圖片 (PNG、JPEG、WebP、GIF，尺寸在上限內)
+fn image_type(body: &[u8]) -> Option<&'static str> {
+    chat_images::sniff(body)
         .filter(|(_, w, h)| {
             (*w).max(*h) <= chat_images::MAX_SIDE && u64::from(*w) * u64::from(*h) <= chat_images::MAX_PIXELS
         })
-        .map_or("", |(m, _, _)| m);
-    s.upload_done(&u.id, mime).map_err(internal)?;
-    Ok(true)
+        .map(|(m, _, _)| m)
+}
+
+/// 存下從 GitLab 讀來的圖片，回傳 agent 容器內的路徑。檔名由 uran 取 (不用貼圖的人取的)
+pub(super) fn save_gitlab_image(home: &Home, cfg: &Config, agent: &str, body: &[u8]) -> Result<String> {
+    let mime = image_type(body)
+        .ok_or_else(|| Error::new("not an image that can be shown (PNG, JPEG, WebP or GIF, up to 40 megapixels)"))?;
+    let entry = cfg
+        .agents
+        .get(agent)
+        .ok_or_else(|| Error::new(format!("agent {agent} does not exist")))?;
+    let u = Upload {
+        id: chat::new_uuid()?,
+        agent: agent.into(),
+        slot: slot(cfg, &entry.environment),
+        name: format!("image.{}", mime.trim_start_matches("image/")),
+        bytes: body.len() as u64,
+        mime: mime.into(),
+        done: false,
+    };
+    let _g = lock();
+    let s = Store::open(home)?;
+    ensure_dirs(home, cfg)?;
+    for old in s.upload_begin_gitlab(&u, MAX_GITLAB_IMAGES, MAX_TOTAL)? {
+        crate::assets::remove_tree(&folder(home, &old))?;
+    }
+    let save = || -> Result<()> {
+        home::ensure_private_dir(&folder(home, &u))?;
+        home::write_new_private(&folder(home, &u).join(&u.name), body)?;
+        s.upload_done(&u.id, mime)
+    };
+    save().inspect_err(|_| {
+        let _ = s.upload_drop(&u.id);
+        let _ = crate::assets::remove_tree(&folder(home, &u));
+    })?;
+    Ok(format!("{MOUNT}/{}/{}", u.id, u.name))
 }
 
 fn read(path: &Path) -> Result<Vec<u8>> {
@@ -306,6 +350,7 @@ mod tests {
     use super::*;
     use crate::agents::{AgentEntry, EnvironmentConfig};
     use crate::tasks::chats::Transition;
+    use crate::time;
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x03rest";
 
@@ -375,6 +420,66 @@ mod tests {
             out.extend(std::fs::read_dir(slot.path()).unwrap().map(|e| e.unwrap().path()));
         }
         out
+    }
+
+    /// 從 GitLab 讀來的圖片：只在 agent 所在的 Environment、不能附到訊息、一天後刪除，放不下時只擠掉同類的
+    #[test]
+    fn gitlab_images_are_kept_apart_from_what_the_user_attached() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_t, c) = ctx();
+        let s = Store::open(&c.home).unwrap();
+        let save = |agent: &str, body: &[u8]| save_gitlab_image(&c.home, &c.cfg, agent, body);
+        let id = |p: &str| p.split('/').nth(2).unwrap().to_string();
+        let path = save("web", PNG).unwrap();
+        assert_eq!(path, format!("/uploads/{}/image.png", id(&path)));
+        let real = dir(&c.home).join("1").join(id(&path)).join("image.png");
+        assert!(read(&real).unwrap() == PNG);
+        assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
+        // 不是圖片、尺寸太大、不存在的 Agent：什麼都不留
+        let huge = [&PNG[..16], &[0, 0, 0xff, 0xff, 0, 0, 0xff, 0xff], b"rest"].concat();
+        for body in [b"<svg onload=x>".as_slice(), b"", b"%PDF-1.7", &huge] {
+            assert!(save("web", body).unwrap_err().0.contains("not an image"));
+        }
+        assert!(save("nobody", PNG).is_err());
+        assert_eq!(stored(&c).len(), 1);
+        // 不能附到訊息
+        let chat = running(&c, "web", "web");
+        let v = call(&c, "chats.send", json!({"id": chat, "text": "x", "files": [id(&path)]}));
+        assert!(err(&v).contains("attach it again"), "{v}");
+
+        // 滿了：使用者的檔案先擠掉圖片；圖片不會擠掉使用者的
+        let mine = put(&c, "main", "a.txt", b"hello");
+        s.uploads_age(&mine, 1);
+        let n = PNG.len() as u64;
+        let new = |bytes: u64| Upload {
+            id: chat::new_uuid().unwrap(),
+            agent: "main".into(),
+            slot: 0,
+            name: "x".into(),
+            bytes,
+            mime: String::new(),
+            done: false,
+        };
+        assert!(s.upload_begin_gitlab(&new(n + 1), 1000, n + 5).is_err());
+        assert!(s.upload(&mine).unwrap().is_some() && s.upload(&id(&path)).unwrap().is_some());
+        let second = id(&save("web", PNG).unwrap());
+        s.uploads_age(&id(&path), 5);
+        // 圖片自己的上限：刪最舊的一張
+        let gone = s.upload_begin_gitlab(&new(1), 2 * n, 1000).unwrap();
+        assert_eq!(gone.iter().map(|u| u.id.clone()).collect::<Vec<_>>(), [id(&path)]);
+        let gone = s.upload_begin(&new(1), n + 6).unwrap();
+        assert_eq!(gone.len(), 1);
+        assert_eq!(
+            (gone[0].id.clone(), s.upload(&mine).unwrap().is_some()),
+            (second.clone(), true)
+        );
+
+        let last = save("web", PNG).unwrap();
+        prune(&c.home, &s, time::now_ms()).unwrap();
+        assert!(s.upload(&id(&last)).unwrap().is_some());
+        prune(&c.home, &s, time::now_ms() + time::DAY_MS + 1000).unwrap();
+        assert!(s.upload(&id(&last)).unwrap().is_none());
+        assert!(!dir(&c.home).join("1").join(id(&last)).exists());
     }
 
     #[test]

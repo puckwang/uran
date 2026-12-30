@@ -256,6 +256,11 @@ const KEYS: &[&str] = &[
     "gitlab.allow.approve",
     "gitlab.allow.mr_update",
     "gitlab.allow.claim",
+    "gitlab.allow.pipeline",
+    "gitlab.read.job_logs",
+    "gitlab.read.exclude_jobs",
+    "gitlab.read.images",
+    "gitlab.allow.merge",
     "gitlab.mr.label",
     "gitlab.mr.triggers",
     "gitlab.mr.allow_untrusted_creators",
@@ -282,6 +287,8 @@ const KEYS: &[&str] = &[
     "gitlab.approval.issue_update",
     "gitlab.approval.mr_update",
     "gitlab.approval.claim",
+    "gitlab.approval.pipeline",
+    "gitlab.approval.merge",
     "gitlab.push_foreign",
     "gitlab.push_key_shapes",
     "gitlab.push_secrets",
@@ -421,6 +428,12 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.allow.approve", Level::Direct),
     ("gitlab.allow.mr_update", Level::Direct),
     ("gitlab.allow.claim", Level::Direct),
+    ("gitlab.allow.pipeline", Level::Direct),
+    // 多給讀一種 job log、少一項排除是放寬 (--yes，WebUI 稽核記 loosening)
+    ("gitlab.read.job_logs", Level::Direct),
+    ("gitlab.read.exclude_jobs", Level::Direct),
+    ("gitlab.read.images", Level::Direct),
+    ("gitlab.allow.merge", Level::Direct),
     ("gitlab.mr.label", Level::Direct),
     ("gitlab.mr.triggers", Level::Direct),
     ("gitlab.mr.allow_untrusted_creators", Level::Direct),
@@ -447,6 +460,8 @@ const LEVELS: &[(&str, Level)] = &[
     ("gitlab.approval.issue_update", Level::Direct),
     ("gitlab.approval.mr_update", Level::Direct),
     ("gitlab.approval.claim", Level::Direct),
+    ("gitlab.approval.pipeline", Level::Direct),
+    ("gitlab.approval.merge", Level::Direct),
     ("gitlab.push_foreign", Level::Direct),
     ("gitlab.push_key_shapes", Level::Direct),
     ("gitlab.push_secrets", Level::Direct),
@@ -658,6 +673,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
         | "groups"
         | "keep"
         | "force_push_branches"
+        | "exclude_jobs"
         | "extra_branch_prefixes"
         | "repos"
         | "owners"
@@ -747,6 +763,11 @@ fn gitlab_widened(o: &crate::config::GitlabConfig, n: &crate::config::GitlabConf
         || policy_rank(&n.issue.comments) > policy_rank(&o.issue.comments)
         // 保留更多 repo 的 Claude 設定 (agent 會讀到 repo 作者寫的設定)
         || n.repo_claude.keep.iter().any(|l| !o.repo_claude.keep.contains(l))
+        // Agent 讀得到更多 job 的 log
+        || log_rank(&n.read.job_logs) > log_rank(&o.read.job_logs)
+        || o.read.exclude_jobs.iter().any(|p| !n.read.exclude_jobs.contains(p))
+        // Agent 看得到更多人貼的圖片
+        || image_rank(&n.read.images) > image_rank(&o.read.images)
         // 排除清單少了項目 (範圍變大)
         || o.exclude.projects.iter().any(|p| !n.exclude.projects.contains(p))
         || o.exclude
@@ -780,6 +801,22 @@ fn gitlab_widened(o: &crate::config::GitlabConfig, n: &crate::config::GitlabConf
 /// `gitlab.comment_filters.mentions` 的寬鬆程度 (不認得的當最寬，fail closed)
 fn mention_rank(v: &str) -> usize {
     crate::config::MENTION_MODES
+        .iter()
+        .position(|x| *x == v)
+        .unwrap_or(usize::MAX)
+}
+
+/// `gitlab.read.job_logs` 的寬鬆程度 (不認得的當最寬，fail closed)
+fn log_rank(v: &str) -> usize {
+    crate::config::JOB_LOG_MODES
+        .iter()
+        .position(|x| *x == v)
+        .unwrap_or(usize::MAX)
+}
+
+/// `gitlab.read.images` 的寬鬆程度 (不認得的當最寬，fail closed)
+fn image_rank(v: &str) -> usize {
+    crate::config::IMAGE_MODES
         .iter()
         .position(|x| *x == v)
         .unwrap_or(usize::MAX)
@@ -1592,6 +1629,11 @@ mod tests {
         }
         let auto = apply_set(&cfg, "gitlab.approval.mr_update", Some("auto")).unwrap();
         assert!(loosening(&cfg, &auto), "mr_update defaults to ask");
+        // 合併收不回：預設詢問，改成不用問是放寬，關掉不是
+        let auto = apply_set(&cfg, "gitlab.approval.merge", Some("auto")).unwrap();
+        assert!(loosening(&cfg, &auto) && !loosening(&auto, &cfg));
+        let off = apply_set(&cfg, "gitlab.allow.merge", Some("false")).unwrap();
+        assert!(!loosening(&cfg, &off) && loosening(&off, &cfg));
         let deny = apply_set(&cfg, "gitlab.push_foreign", Some("deny")).unwrap();
         assert!(!loosening(&cfg, &deny) && loosening(&deny, &cfg));
         let allow = apply_set(&cfg, "gitlab.push_foreign", Some("allow")).unwrap();
@@ -1899,6 +1941,42 @@ mod tests {
     }
 
     /// GitLab 觸發 label：設定或換成新的 label 需 --yes (範圍內帶這個 label 的都會成為任務)；清除不需；
+    /// gitlab.read：多給讀、少排除一項要 --yes，收緊不用；清單以 `,` 分隔
+    #[test]
+    fn job_log_keys_need_yes_only_when_widened() {
+        let cfg = Config::default();
+        let set = |c: &Config, k: &str, v: &str| apply_set(c, k, Some(v)).unwrap();
+        let (logs, jobs) = ("gitlab.read.job_logs", "gitlab.read.exclude_jobs");
+        let steps = [
+            set(&cfg, logs, "off"),
+            set(&cfg, logs, "failed"),
+            set(&cfg, logs, "all"),
+        ];
+        for (a, old) in steps.iter().enumerate() {
+            for (b, new) in steps.iter().enumerate() {
+                assert_eq!(loosening(old, new), b > a, "{a} -> {b}");
+            }
+        }
+        for bad in ["All", "", "none", "true"] {
+            assert!(apply_set(&cfg, logs, Some(bad)).is_err(), "{bad:?}");
+        }
+        let images = "gitlab.read.images";
+        let steps = ["off", "trusted", "all"].map(|v| set(&cfg, images, v));
+        for (a, old) in steps.iter().enumerate() {
+            for (b, new) in steps.iter().enumerate() {
+                assert_eq!(loosening(old, new), b > a, "{a} -> {b}");
+            }
+        }
+        assert!(apply_set(&cfg, images, Some("All")).is_err());
+        let two = set(&cfg, jobs, "deploy*, release");
+        assert_eq!(two.gitlab.read.exclude_jobs, ["deploy*", "release"]);
+        assert!(!loosening(&cfg, &two));
+        assert!(loosening(&two, &set(&cfg, jobs, "deploy*")));
+        // 觸發 pipeline：詢問 → 允許要確認
+        assert!(loosening(&cfg, &set(&cfg, "gitlab.approval.pipeline", "auto")));
+        assert!(!loosening(&cfg, &set(&cfg, "gitlab.allow.pipeline", "false")));
+    }
+
     /// gitlab.comment_any、label_any：預設 ask；往 allow 放寬需 --yes，往 deny 不需；其他值拒絕
     #[test]
     fn comment_and_label_any_keys() {

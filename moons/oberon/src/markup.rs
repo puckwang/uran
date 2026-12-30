@@ -99,9 +99,20 @@ impl Fence {
     }
 }
 
-/// 去掉 HTML 註解、已知的 HTML 標籤與 Markdown 圖片，解開常見的 entity，合併多餘的空行與行尾空白。
+/// 去掉 HTML 註解與已知的 HTML 標籤，圖片換成標記 ([`crate::images::marker`])，解開常見的 entity，合併多餘的空行與行尾空白。
 /// fenced code block 與 inline code (`` `…` ``) 內不動；註解在解開 entity 之前拿掉 (`&lt;!--` 不會變成註解)
 pub fn compact(s: &str) -> String {
+    walk(s, &mut |_| ())
+}
+
+/// [`compact`] 換成標記的每張圖片的網址，依出現的順序 (code block、註解內的不算)
+pub fn images(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    walk(s, &mut |url| out.push(url.to_string()));
+    out
+}
+
+fn walk(s: &str, image: &mut dyn FnMut(&str)) -> String {
     let s = strip_comments(s);
     let mut out = String::with_capacity(s.len());
     let mut fence = Fence::default();
@@ -109,7 +120,7 @@ pub fn compact(s: &str) -> String {
         if fence.feed(line) {
             out.push_str(line);
         } else {
-            out.push_str(&compact_line(line));
+            out.push_str(&compact_line(line, image));
         }
     }
     tidy(&out)
@@ -199,7 +210,22 @@ fn strip_comments(s: &str) -> String {
     out
 }
 
-fn compact_line(line: &str) -> String {
+/// 圖片的標記。連續的外部圖片 (review bot 的 badge) 只留一個
+fn put_image(out: &mut String, url: &str, image: &mut dyn FnMut(&str)) {
+    image(url);
+    let mark = crate::images::marker(url);
+    if mark == crate::images::EXTERNAL {
+        let end = out.trim_end().len();
+        if out[..end].ends_with(&mark) {
+            // 一併去掉中間的空白：留著的話，每張都要重看一次
+            out.truncate(end);
+            return;
+        }
+    }
+    out.push_str(&mark);
+}
+
+fn compact_line(line: &str, image: &mut dyn FnMut(&str)) -> String {
     let mut out = String::with_capacity(line.len());
     let mut rest = line;
     while let Some(i) = rest.find(['<', '!', '&', '`']) {
@@ -222,9 +248,16 @@ fn compact_line(line: &str) -> String {
             } else if BLOCK.contains(&tag.as_str()) && !out.ends_with('\n') && !out.is_empty() {
                 out.push('\n');
             }
+            if tag == "img"
+                && let Some(url) = src(&rest[..n])
+            {
+                put_image(&mut out, url, image);
+            }
             rest = &rest[n..];
-        } else if let Some(n) = md_image(rest) {
+        } else if let Some((n, url)) = md_image(rest) {
+            put_image(&mut out, url, image);
             rest = &rest[n..];
+            rest = &rest[image_size(rest)..];
         } else if let Some((n, c)) = entity(rest) {
             out.push_str(c);
             rest = &rest[n..];
@@ -265,8 +298,26 @@ fn html_tag(s: &str) -> Option<(usize, String)> {
     None
 }
 
-/// Markdown 圖片 `![alt](url)`：回傳長度 (badge、截圖對 agent 沒有內容)
-fn md_image(s: &str) -> Option<usize> {
+/// `<img …>` 的 `src`
+fn src(tag: &str) -> Option<&str> {
+    let mut rest = tag.get(4..)?;
+    while let Some(eq) = rest.find('=') {
+        let name = rest[..eq].trim_end().rsplit([' ', '\t', '/']).next()?;
+        let value = rest[eq + 1..].trim_start();
+        let (v, after) = match value.chars().next()? {
+            q @ ('"' | '\'') => value[1..].split_once(q)?,
+            _ => value.split_at(value.find([' ', '\t', '>']).unwrap_or(value.len())),
+        };
+        if name.eq_ignore_ascii_case("src") {
+            return Some(v.trim());
+        }
+        rest = after;
+    }
+    None
+}
+
+/// Markdown 圖片 `![alt](url)`：回傳長度與網址
+fn md_image(s: &str) -> Option<(usize, &str)> {
     let b = s.strip_prefix("![")?;
     // alt 內不可有這些字元：遇到第一個就停，不掃到行尾
     let close = b.find(['\n', '[', ']'])?;
@@ -274,10 +325,31 @@ fn md_image(s: &str) -> Option<usize> {
     // 網址只看到下一個 `![` 為止：大量重複的開頭不會每個都掃到行尾
     let url = &url[..url.find("![").unwrap_or(url.len())];
     let end = url.find(')')?;
-    if url[..end].contains(['\n', ' ']) && !url[..end].contains('"') {
+    let url = &url[..end];
+    if url.contains(['\n', ' ']) && !url.contains('"') {
         return None;
     }
-    Some(2 + close + 2 + end + 1)
+    // `![a](<url> "title")`
+    let link = url.trim_start().split([' ', '\t']).next().unwrap_or_default();
+    let link = link.trim_start_matches('<').trim_end_matches('>');
+    Some((2 + close + 2 + end + 1, link))
+}
+
+/// GitLab 接在圖片後的大小 `{width=600 height=400}` 的長度；沒有時為 0
+fn image_size(s: &str) -> usize {
+    let Some(b) = s.strip_prefix("{width=").or_else(|| s.strip_prefix("{height=")) else {
+        return 0;
+    };
+    let len = b
+        .bytes()
+        .take(64)
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b' ' | b'=' | b'"' | b'%' | b'.'))
+        .count();
+    if b[len..].starts_with('}') {
+        s.len() - b.len() + len + 1
+    } else {
+        0
+    }
 }
 
 fn entity(s: &str) -> Option<(usize, &'static str)> {
@@ -321,15 +393,41 @@ fn tidy(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::compact;
+    use super::{compact, images};
 
     #[test]
     fn review_bot_markup_is_reduced_to_text() {
         let s = "## PR Reviewer Guide 🔍\n\n<!-- bot:meta {\"x\":1} -->\n<table><tr><td>\n\n**⏱️ Effort**: 3</td></tr>\n<tr><td><details><summary><strong>Possible bug</strong></summary>\n\nNull &amp; empty <code>id</code> are not handled.\n</details></td></tr></table>\n\n![badge](https://img.example/x.svg)\n<img src=\"https://img.example/y.png\" alt=\"a > b\" width=\"20\">\n\n\n\nSee <a href=\"https://example.test/doc\">the doc</a>.";
         assert_eq!(
             compact(s),
-            "## PR Reviewer Guide 🔍\n\n**⏱️ Effort**: 3\n\nPossible bug\n\nNull & empty id are not handled.\n\nSee the doc."
+            "## PR Reviewer Guide 🔍\n\n**⏱️ Effort**: 3\n\nPossible bug\n\nNull & empty id are not handled.\n\n[external image]\n[external image]\n\nSee the doc."
         );
+    }
+
+    #[test]
+    fn uploaded_images_become_markers() {
+        let a = "0123456789abcdef0123456789abcdef";
+        let b = "fedcba9876543210fedcba9876543210";
+        let s = format!(
+            "Before ![x](/uploads/{a}/login.png){{width=600 height=400}} after\n<img alt=\"src=/no\" SRC='/uploads/{b}/new%20page.png' width=\"3\">\n[![ci](https://ci.example/a.svg) ![cov](https://ci.example/b.svg)](https://ci.example)\n`![x](/uploads/{a}/code.png)`\n```\n![x](/uploads/{a}/block.png)\n```\n<!-- ![x](/uploads/{a}/hidden.png) -->\n![t](</uploads/{a}/t.png> \"title\"){{.cls}}"
+        );
+        assert_eq!(
+            compact(&s),
+            format!(
+                "Before [image 0123456789ab: login.png] after\n[image fedcba987654: new page.png]\n[[external image]](https://ci.example)\n`![x](/uploads/{a}/code.png)`\n```\n![x](/uploads/{a}/block.png)\n```\n\n[image 0123456789ab: t.png]{{.cls}}"
+            )
+        );
+        assert_eq!(
+            images(&s),
+            [
+                format!("/uploads/{a}/login.png"),
+                format!("/uploads/{b}/new%20page.png"),
+                "https://ci.example/a.svg".into(),
+                "https://ci.example/b.svg".into(),
+                format!("/uploads/{a}/t.png"),
+            ]
+        );
+        assert_eq!(compact("<img alt=x>a"), "a");
     }
 
     #[test]
@@ -419,6 +517,11 @@ mod tests {
             ("long tag names", fill(&format!("<{}", "a".repeat(1000)))),
             ("fence lines", fill("~~\n")),
             ("entities", fill("&&amp;")),
+            ("external images", fill("![](x)")),
+            ("external images and spaces", fill("![](x)   ")),
+            ("img attributes", format!("<img {}>", fill("a= "))),
+            ("img tags", fill("<img src=x>")),
+            ("image sizes", fill("![](x){width=")),
             // 每一段 backtick 都看完 MAX_SPAN 才知道沒有結尾 (每個 byte 固定倍數，取四分之一長)
             (
                 "unclosed code runs",
@@ -430,8 +533,8 @@ mod tests {
             assert!(t.elapsed().as_secs() < 5, "{name}: {:?}", t.elapsed());
         }
         // 圖片與 inline code 照常處理；相鄰的 `![` 不影響後面的圖片
-        assert_eq!(compact("![ ![a](b)c"), "![ c");
-        assert_eq!(compact("![a](b \"t\") ![a](b c)"), " ![a](b c)");
+        assert_eq!(compact("![ ![a](b)c"), "![ [external image]c");
+        assert_eq!(compact("![a](b \"t\") ![a](b c)"), "[external image] ![a](b c)");
         assert_eq!(compact("`` ` <b> `` <b>x</b> `<i>`"), "`` ` <b> `` x `<i>`");
         assert_eq!(compact("a <!-- 1 --> b <!-- 2\n3 --> c <!-- 4 --> d"), "a  b  c  d");
     }

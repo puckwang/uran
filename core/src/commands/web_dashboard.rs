@@ -40,9 +40,11 @@ fn gitlab_kind(op: &str, kind: &str) -> &'static str {
         | "read_threads"
         | "resolve_thread"
         | "mr_versions"
+        | "merge_mr"
         | "read_reports"
+        | "run_pipeline"
         | "request_related_mrs" => "mr",
-        "comment" | "comment_on" | "label_on" | "propose_reply" | "link_repo" => match kind {
+        "comment" | "comment_on" | "read_images" | "label_on" | "propose_reply" | "link_repo" => match kind {
             "mr" => "mr",
             "issue" => "issue",
             _ => "other",

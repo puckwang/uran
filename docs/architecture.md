@@ -113,7 +113,7 @@ flowchart LR
     MRR[("~/.uran/mirrors<br/>GitLab 的 bare mirror")]
     MRG[("~/.uran/mirrors-github<br/>GitHub 的 bare mirror")]
     HO[("~/.uran/handoff<br/>Agent 之間交接的檔案")]
-    UP[("~/.uran/uploads<br/>使用者附加的檔案")]
+    UP[("~/.uran/uploads<br/>使用者附加的檔案、GitLab 的圖片")]
     SF[("~/.uran/secret-files<br/>給 agent 的機密檔案")]
     BK[("~/.uran/backups<br/>備份，不掛給任何容器")]
   end

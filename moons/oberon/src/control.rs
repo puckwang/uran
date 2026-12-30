@@ -25,7 +25,9 @@ use crate::config::Init;
 use crate::git::{self, Git};
 use crate::gitlab::{DiffRefs, DraftAt, DraftGone, GitLab, Kind, LineRef, listing_complete};
 use crate::host::RepoHost;
+use crate::images;
 use crate::mirror::Mirrors;
+use crate::pipelines::{self, LogRules, RunAction};
 use crate::poll::NewTask;
 use crate::push::{self, SecretDigest};
 use crate::redact;
@@ -111,12 +113,45 @@ pub(crate) struct CloneArgs {
     repo: String,
 }
 
+/// `merge`：`sha`、`target_branch`、`squash` 為使用者核准 (或 core 剛查到) 的值
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MergeArgs {
+    project_id: u64,
+    iid: u64,
+    sha: String,
+    target_branch: String,
+    squash: bool,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MrInfoArgs {
     /// 數字 id 或 `group/project`
     project: String,
     iid: u64,
+}
+
+/// `pipeline_check`
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PipelineCheckArgs {
+    /// 數字 id 或 `group/project`
+    project: String,
+    iid: u64,
+    action: RunAction,
+}
+
+/// `run_pipeline`：`sha`、`pipeline` 為 `pipeline_check` 回報 (使用者看過) 的值，不同時不執行
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RunPipelineArgs {
+    project_id: u64,
+    iid: u64,
+    action: RunAction,
+    sha: String,
+    #[serde(default)]
+    pipeline: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -246,14 +281,29 @@ struct VersionsArgs {
 #[serde(deny_unknown_fields)]
 struct ReportsArgs {
     kind: String,
-    project_id: u64,
+    /// `project_id` 與 `project` (數字 id 或 `group/project`) 剛好一個
+    #[serde(default)]
+    project_id: Option<u64>,
+    #[serde(default)]
+    project: Option<String>,
     iid: u64,
-    /// 失敗測試的分頁起點 (從 0 起算)
+    /// 失敗測試 (或 `jobs` 的 job) 的分頁起點 (從 0 起算)
     #[serde(default)]
     offset: usize,
-    /// 只讀這個失敗的 job 較長的 log (id 來自第一頁的 `failed_jobs`)
+    /// 這個 MR 的哪個 pipeline；省略時為最新的
+    #[serde(default)]
+    pipeline: Option<u64>,
+    /// 列出所有 job (含 child pipeline) 與 MR 的 pipeline，不讀報告
+    #[serde(default)]
+    jobs: bool,
+    /// 只讀這個 job 的 log
     #[serde(default)]
     job: Option<u64>,
+    /// `job` 的 log 從第幾行起；省略時為最後一段
+    #[serde(default)]
+    line: Option<u64>,
+    /// 哪些 job 的 log 可以讀 (使用者的設定)
+    logs: LogRules,
 }
 
 /// `read_issue`：留言分頁
@@ -538,26 +588,101 @@ fn job_json(j: &crate::gitlab::Job, found: &mut redact::Report) -> Value {
         "reason": clean(&j.failure_reason, 64, true), "allow_failure": j.allow_failure})
 }
 
-/// 一個 job 的 log 最後一段：(文字, 是否還有沒顯示的)；遮蔽的位置為 `job <名稱> log:<行>`
+/// `read_reports` 的 `jobs`：一個 pipeline 與它的 child pipeline 的所有 job；第一頁另有這個 MR 最近的 pipeline
+async fn job_list(
+    gl: &GitLab,
+    project: u64,
+    iid: u64,
+    p: &crate::gitlab::PipelineRef,
+    offset: usize,
+    rules: &LogRules,
+) -> Result<Value, String> {
+    let mut notes = Vec::new();
+    let kids = pipelines::children(gl, project, p.id, &p.sha)
+        .await
+        .unwrap_or_else(|e| {
+            notes.push(format!("could not list the child pipelines: {e}"));
+            Default::default()
+        });
+    let mut all = Vec::new();
+    let mut truncated = kids.more;
+    for id in std::iter::once(p.id).chain(kids.ids) {
+        let jobs = gl.jobs(project, id).await?;
+        truncated |= !listing_complete(jobs.len());
+        all.extend(jobs.into_iter().map(|j| (id, j)));
+    }
+    if kids.others > 0 {
+        notes.push(format!(
+            "{} pipelines triggered in another project or commit are not listed",
+            kids.others
+        ));
+    }
+    let mut found = redact::Report::default();
+    let mut out = json!({"pipeline": {"id": p.id, "status": clean(&p.status, 32, true)}, "job_count": all.len()});
+    let mut budget = READ_MR_PAGE;
+    if offset == 0 {
+        let list = gl.mr_pipelines(project, iid).await?;
+        out["pipeline_count"] = json!(list.len());
+        out["pipelines"] = list
+            .iter()
+            .take(REPORT_PIPELINES)
+            .map(|p| {
+                json!({"id": p.id, "status": clean(&p.status, 32, true),
+                    "sha": Some(&p.sha).filter(|s| git::valid_sha(s)),
+                    "created_at": clean(&p.created_at, 40, true), "in_fork": p.elsewhere(project)})
+            })
+            .collect();
+        budget = budget.saturating_sub(out.to_string().len());
+    }
+    let (rows, _, next) = page_of(&all, offset, budget, |_, (id, j)| {
+        let mut v = job_json(j, &mut found);
+        v["status"] = json!(clean(&j.status, 32, true));
+        v["pipeline"] = json!(id);
+        v["log"] = json!(rules.refuse(j).is_none());
+        (v, false)
+    });
+    found.put(&mut out);
+    out["jobs"] = json!(rows);
+    out["next_offset"] = json!(next);
+    out["truncated"] = json!(truncated);
+    if !notes.is_empty() {
+        out["jobs_note"] = json!(notes.join("; "));
+    }
+    Ok(out)
+}
+
+/// 一個 job 的 log 最後一段，或從第 `from` 行起的一段；遮蔽的位置為 `job <名稱> log:<行>`
 async fn shown_log(
     gl: &GitLab,
     project: u64,
     j: &crate::gitlab::Job,
+    from: Option<u64>,
     (lines, bytes, line): (usize, usize, usize),
     found: &mut redact::Report,
-) -> Result<(String, bool), String> {
-    let s = gl.job_log(project, j.id).await?.last(lines, bytes, line);
+) -> Result<crate::joblog::Shown, String> {
+    let log = gl.job_log(project, j.id, from).await?;
+    let s = match from {
+        Some(_) => log.first(lines, bytes, line),
+        None => log.last(lines, bytes, line),
+    };
     let name = label(&j.name, 255, "", &mut Default::default());
-    for (n, kind) in s.marks {
+    for (n, kind) in &s.marks {
         found.add(format!("job {name} log:{n}"), kind);
     }
-    Ok((s.text, s.truncated))
+    Ok(s)
 }
 
 /// `read_reports` 第一頁：`failed_jobs` 與前 [`REPORT_LOGS`] 個 (不含允許失敗的) 的 `job_logs` (以 id 為鍵)。
 /// bot 讀不到 job 或 log (權限、已刪除) 時寫在 `jobs_note`，其他報告照常回傳
-async fn failed_jobs(gl: &GitLab, project: u64, pipeline: u64, out: &mut Value, found: &mut redact::Report) {
-    let jobs = match gl.failed_jobs(project, pipeline).await {
+async fn failed_jobs(
+    gl: &GitLab,
+    project: u64,
+    pipeline: &crate::gitlab::PipelineRef,
+    rules: &LogRules,
+    out: &mut Value,
+    found: &mut redact::Report,
+) {
+    let jobs = match gl.failed_jobs(project, pipeline.id).await {
         Ok(j) => j,
         Err(e) => {
             out["jobs_note"] = json!(format!("could not list the failed jobs: {e}"));
@@ -565,16 +690,30 @@ async fn failed_jobs(gl: &GitLab, project: u64, pipeline: u64, out: &mut Value, 
         }
     };
     if jobs.is_empty() {
+        if pipeline.status == "failed" {
+            out["jobs_note"] = json!(
+                "no job of this pipeline itself failed; a child pipeline may have: list all jobs with jobs = true"
+            );
+        }
         return;
     }
     out["failed_job_count"] = json!(jobs.len());
     out["failed_jobs"] = jobs.iter().take(REPORT_JOBS).map(|j| job_json(j, found)).collect();
     let mut logs = serde_json::Map::new();
     let mut notes = Vec::new();
-    for j in jobs.iter().filter(|j| !j.allow_failure).take(REPORT_LOGS) {
-        match shown_log(gl, project, j, LOG_BRIEF, found).await {
-            Ok((log, _)) => {
-                logs.insert(j.id.to_string(), json!(log));
+    let mut readable = Vec::new();
+    for j in jobs.iter().filter(|j| !j.allow_failure) {
+        match rules.refuse(j) {
+            None => readable.push(j),
+            Some(why) => notes.push(format!("the log of job {} is not shown: {why}", j.id)),
+        }
+    }
+    // 原因相同的很多時只列前幾個
+    notes.truncate(REPORT_LOGS);
+    for j in readable.into_iter().take(REPORT_LOGS) {
+        match shown_log(gl, project, j, None, LOG_BRIEF, found).await {
+            Ok(log) => {
+                logs.insert(j.id.to_string(), json!(log.text));
             }
             Err(e) => notes.push(format!("could not read the log of job {}: {e}", j.id)),
         }
@@ -609,7 +748,7 @@ struct RepoFilesArgs {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RepoDataArgs {
-    /// `repo_files` 的結果中的 id
+    /// `repo_files` (`read_images`) 的結果中的 id
     id: String,
     /// 從第幾個 byte 開始 (一次最多 [`REPO_PART`])
     offset: usize,
@@ -619,13 +758,46 @@ struct RepoDataArgs {
 const REPO_PART: usize = 256 * 1024;
 /// 同時保留幾個取得的結果 (WebUI 與 CLI 可能同時加入)；超過時丟掉最舊的
 const MAX_FETCHED: usize = 3;
+/// 同時保留幾次 `read_images` 的圖片 (每次最多 [`images::MAX_CALL`])：不少於 core 同時處理的讀取
+const MAX_PICTURES: usize = 8;
 
-/// `repo_files` 取得、等 core 以 `repo_data` 分段讀完的內容 (所有檔案依清單的順序接在一起)
+/// `repo_files`、`read_images` 取得、等 core 以 `repo_data`、`image_data` 分段讀完的內容 (依清單的順序接在一起)
 struct FetchedFiles {
     id: String,
     project_id: u64,
     path: String,
     data: Arc<Vec<u8>>,
+}
+
+type Kept = std::collections::VecDeque<FetchedFiles>;
+
+fn keep(kept: &mut Kept, max: usize, f: FetchedFiles) {
+    while kept.len() >= max {
+        kept.pop_front();
+    }
+    kept.push_back(f);
+}
+
+/// 從 `offset` 起的一段；讀完就清除
+fn next_part(kept: &mut Kept, scope: &crate::config::Scope, a: &RepoDataArgs) -> Result<Value, String> {
+    let i = kept
+        .iter()
+        .position(|f| f.id == a.id)
+        .ok_or("the fetched files are gone (another request replaced them); try again")?;
+    // 取得之後範圍可能收緊
+    if !scope.contains(kept[i].project_id, &kept[i].path) {
+        kept.remove(i);
+        return Err("the project is not in the gitlab scope".into());
+    }
+    let data = kept[i].data.clone();
+    if a.offset >= data.len() {
+        return Err("the offset is past the end of the files".into());
+    }
+    let end = data.len().min(a.offset + REPO_PART);
+    if end == data.len() {
+        kept.remove(i);
+    }
+    Ok(json!({"hex": hex(&data[a.offset..end])}))
 }
 
 /// repo 內的路徑：`valid_file_path` 且沒有 `.` 段
@@ -653,6 +825,8 @@ const REPORT_SUITES: usize = 8 * 1024;
 /// `read_reports` 第一頁：失敗的 job 列出幾個、前幾個附 log
 const REPORT_JOBS: usize = 20;
 const REPORT_LOGS: usize = 3;
+/// `read_reports` 的 `jobs`：列出這個 MR 最近幾個 pipeline
+const REPORT_PIPELINES: usize = 20;
 /// log 的 (行數, 合計位元組, 每行位元組)：第一頁每個 job 與指定 `job` 時
 const LOG_BRIEF: (usize, usize, usize) = (40, 4 * 1024, 512);
 const LOG_FULL: (usize, usize, usize) = (300, 20 * 1024, READ_MR_LINE);
@@ -937,6 +1111,18 @@ pub fn check_labels(add: &[String], remove: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// 專案的這個 MR (回應的編號不同時視為不存在)
+async fn mr_of(gl: &GitLab, project: u64, iid: u64) -> Result<crate::gitlab::MergeRequest, String> {
+    if iid == 0 {
+        return Err("invalid iid".into());
+    }
+    let mr = gl.merge_request(project, iid).await?;
+    if mr.iid != iid {
+        return Err("merge request was not found".into());
+    }
+    Ok(mr)
+}
+
 /// 要加的 label 都已在專案 (含上層群組)：GitLab 遇到不存在的會自動建立，所以先查
 async fn require_labels(gl: &GitLab, project: u64, add: &[String]) -> Result<(), String> {
     for l in add {
@@ -956,7 +1142,7 @@ const MAX_DRAFT_TEXT: usize = 10_000;
 pub(crate) const NOT_INITIALIZED: &str = "not initialized";
 
 /// 寫入 GitLab 的 op：其中所有 API 呼叫共用一個總期限 [`crate::gitlab::SEND_BUDGET`] (core 以 `COMMENT_TIMEOUT` 等待，較長)
-const SHARED_DEADLINE_OPS: [&str; 13] = [
+const SHARED_DEADLINE_OPS: [&str; 17] = [
     "web_update",
     "comment",
     "comment_check",
@@ -970,6 +1156,10 @@ const SHARED_DEADLINE_OPS: [&str; 13] = [
     "set_labels_check",
     "mr_update",
     "create_mr",
+    "pipeline_check",
+    "run_pipeline",
+    "merge_check",
+    "merge",
 ];
 
 /// 只換狀態 label 的 `set_state` (沒有通知) 的總期限：core 只等 30 秒
@@ -988,14 +1178,15 @@ fn budget(op: &str, args: &Value) -> Option<Duration> {
     SHARED_DEADLINE_OPS.contains(&op).then_some(crate::gitlab::SEND_BUDGET)
 }
 
-/// 回覆的一行。`retry: true`：確定沒有改動 GitLab，core 可以重試 (只用於只有一次寫入、寫入在最後的 `comment`、`set_labels`：
+/// 回覆的一行。`retry: true`：確定沒有改動 GitLab，core 可以重試 (只用於只有一次寫入、寫入在最後的 `comment`、`set_labels`、
+/// `run_pipeline`、`merge`：
 /// 未初始化，或 GitLab 的錯誤以 [`crate::gitlab::NOT_SENT`] 開頭)。
 /// 結果超過一行的上限時改回錯誤：core 讀到太長的行會中斷整條連線，其他等待中的請求也一起失敗
 fn reply_line(id: u64, op: &str, reply: Result<Value, String>) -> String {
     let line = match reply {
         Ok(result) => json!({"id": id, "ok": true, "result": result}),
         Err(e) => {
-            let retry = matches!(op, "comment" | "set_labels")
+            let retry = matches!(op, "comment" | "set_labels" | "run_pipeline" | "merge")
                 && (e == NOT_INITIALIZED || e.starts_with(crate::gitlab::NOT_SENT));
             let mut line = json!({"id": id, "ok": false, "error": e});
             if retry {
@@ -1315,7 +1506,9 @@ pub struct Link {
     /// 進行中的 checkout、clone、push (同一目的地同時只有一個)
     inflight: Mutex<std::collections::HashSet<String>>,
     /// 等 core 讀完的檔案內容 (最多 [`MAX_FETCHED`] 份)；讀完或斷線即清除
-    fetched: Mutex<std::collections::VecDeque<FetchedFiles>>,
+    fetched: Mutex<Kept>,
+    /// 同上，`read_images` 的圖片 (最多 [`MAX_PICTURES`] 份)
+    pictures: Mutex<Kept>,
     /// 測試以 http 的假 GitLab 執行
     pub insecure_for_tests: bool,
     /// 輪詢 To-Do 與觸發 label (`init` 的 `poll`、`set_poll`)；預設與連線中斷時為否
@@ -1385,6 +1578,7 @@ impl Link {
             git,
             inflight: Mutex::new(Default::default()),
             fetched: Mutex::new(Default::default()),
+            pictures: Mutex::new(Default::default()),
             insecure_for_tests,
             polling: std::sync::atomic::AtomicBool::new(false),
         }
@@ -2048,10 +2242,55 @@ impl Link {
                     "truncated": truncated,
                 }))
             }
+            "read_images" => {
+                let a: images::Args =
+                    serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
+                let kind = Kind::parse(&a.kind).ok_or("invalid kind")?;
+                match kind {
+                    Kind::Mr => r.cfg.require(r.cfg.allow.review_mr, "review_mr")?,
+                    Kind::Issue => r.cfg.require(
+                        r.cfg.allow.review_mr || r.cfg.allow.process_issue,
+                        "review_mr or process_issue",
+                    )?,
+                }
+                if a.iid == 0 {
+                    return Err("invalid iid".into());
+                }
+                let p = checkout::resolve_project(&r.gl, &r.cfg, &a.project).await?;
+                let found = images::read(&r.gl, &r.cfg, kind, (p.id, &p.path_with_namespace), &a).await?;
+                let id = checkout::nonce();
+                let mut data = Vec::new();
+                let list: Vec<Value> = found
+                    .into_iter()
+                    .map(|f| match f.got {
+                        Ok(i) => {
+                            data.extend_from_slice(&i.data);
+                            json!({"image": f.id, "name": i.name, "author": i.author, "size": i.data.len()})
+                        }
+                        Err(e) => json!({"image": f.id, "error": e}),
+                    })
+                    .collect();
+                let out = json!({"project_id": p.id, "path": clean(&p.path_with_namespace, 255, true),
+                                 "id": id, "images": list});
+                if !data.is_empty() {
+                    let f = FetchedFiles {
+                        id,
+                        project_id: p.id,
+                        path: p.path_with_namespace,
+                        data: Arc::new(data),
+                    };
+                    keep(&mut *self.pictures.lock().await, MAX_PICTURES, f);
+                }
+                Ok(out)
+            }
             "read_reports" => {
                 let a: ReportsArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
-                if a.job.is_some() && a.offset != 0 {
-                    return Err("offset pages the failed tests: do not give it with job".into());
+                if a.job.is_some() && (a.offset != 0 || a.pipeline.is_some() || a.jobs) {
+                    return Err("do not give offset, pipeline or jobs with job (page its log with line)".into());
+                }
+                if a.line.is_some() && a.job.is_none() {
+                    return Err("line is only used with job".into());
                 }
                 if a.kind != "mr" {
                     return Err("reports are only for merge requests".into());
@@ -2061,15 +2300,59 @@ impl Link {
                 if a.iid == 0 {
                     return Err("invalid iid".into());
                 }
-                checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
-                let mr = r.gl.merge_request(a.project_id, a.iid).await?;
-                let Some(p) = mr.head_pipeline.filter(|p| p.id > 0) else {
-                    return match a.job {
-                        Some(_) => Err("this merge request has no pipeline".into()),
-                        None => Ok(json!({"pipeline": null})),
-                    };
+                let project = match (a.project_id, &a.project) {
+                    (Some(id), None) => checkout::scoped_project(&r.gl, &r.cfg, id).await?,
+                    (None, Some(p)) => checkout::resolve_project(&r.gl, &r.cfg, p).await?,
+                    _ => return Err("give either project_id or project".into()),
+                };
+                let mr = r.gl.merge_request(project.id, a.iid).await?;
+                if mr.iid != a.iid {
+                    return Err("merge request was not found".into());
+                }
+                // core 以 `project_id`、`path` 再確認一次範圍
+                let with_project = |mut out: Value| {
+                    out["project_id"] = json!(project.id);
+                    out["path"] = json!(clean(&project.path_with_namespace, 255, true));
+                    out
                 };
                 let mut found = redact::Report::default();
+                if let Some(id) = a.job {
+                    let j = pipelines::job(&r.gl, project.id, &mr, id).await?;
+                    if let Some(why) = a.logs.refuse(&j) {
+                        return Err(format!("the log of job {id} is not readable: {why}"));
+                    }
+                    let shown = shown_log(&r.gl, project.id, &j, a.line, LOG_FULL, &mut found).await?;
+                    let mut job = job_json(&j, &mut found);
+                    job["status"] = json!(clean(&j.status, 32, true));
+                    let mut out =
+                        json!({"job": job, "log": shown.text, "from_line": shown.from, "truncated": shown.truncated});
+                    if a.line.is_some() {
+                        out["next_line"] = json!(shown.next);
+                    }
+                    found.put(&mut out);
+                    return Ok(with_project(out));
+                }
+                let chosen = match a.pipeline {
+                    None => mr.head_pipeline.clone().filter(|p| p.id > 0),
+                    Some(id) => {
+                        let p = r.gl.pipeline(project.id, id).await;
+                        // 在 fork 執行的在這個專案查不到：由 MR 的清單說明原因
+                        let sha = p.as_ref().map_or("", |p| p.sha.as_str());
+                        pipelines::belongs(&r.gl, project.id, &mr, id, sha).await?;
+                        Some(p.map_err(pipelines::not_found)?)
+                    }
+                };
+                let Some(p) = chosen else {
+                    return Ok(with_project(json!({"pipeline": null})));
+                };
+                if a.jobs {
+                    if p.elsewhere(project.id) {
+                        return Err(pipelines::IN_FORK.into());
+                    }
+                    return job_list(&r.gl, project.id, a.iid, &p, a.offset, &a.logs)
+                        .await
+                        .map(with_project);
+                }
                 let (yaml_errors, marks, yaml_cut) =
                     redacted_bytes(p.yaml_errors.as_deref().unwrap_or_default(), YAML_ERRORS);
                 let pipeline = json!({
@@ -2080,35 +2363,16 @@ impl Link {
                     "yaml_errors": (!yaml_errors.is_empty()).then_some(yaml_errors),
                 });
                 // 在 fork 執行的：test report 屬於來源專案 (不在範圍內)，不讀
-                if p.elsewhere(a.project_id) {
-                    if a.job.is_some() {
-                        return Err(
-                            "the pipeline ran in the fork the merge request comes from; its job logs are not available"
-                                .into(),
-                        );
-                    }
-                    let mut out = json!({"pipeline": pipeline,
-                        "note": "the pipeline ran in the fork the merge request comes from; its test report and job logs are not available"});
+                if p.elsewhere(project.id) {
+                    let mut out = json!({"pipeline": pipeline, "note": pipelines::IN_FORK});
                     for m in marks {
                         found.add(format!("yaml_errors:{}", m.row + 1), m.kind);
                     }
                     found.put(&mut out);
-                    return Ok(out);
-                }
-                if let Some(id) = a.job {
-                    // 只讀這個 pipeline 的失敗 job：編號不能用來讀同專案的其他 job
-                    let jobs = r.gl.failed_jobs(a.project_id, p.id).await?;
-                    let j = jobs
-                        .iter()
-                        .find(|j| j.id == id && id > 0)
-                        .ok_or("no such failed job in the latest pipeline (see failed_jobs)")?;
-                    let shown = shown_log(&r.gl, a.project_id, j, LOG_FULL, &mut found).await?;
-                    let mut out = json!({"job": job_json(j, &mut found), "log": shown.0, "truncated": shown.1});
-                    found.put(&mut out);
-                    return Ok(out);
+                    return Ok(with_project(out));
                 }
                 // 讀不到 test report (GitLab 另需 Pipeline 權限)：第一頁照樣回傳 pipeline 與 job，不寫成 0 個失敗
-                let report = match r.gl.test_report(a.project_id, p.id).await {
+                let report = match r.gl.test_report(project.id, p.id).await {
                     Ok(t) => t,
                     Err(e) if a.offset == 0 => {
                         let mut out = json!({"pipeline": pipeline,
@@ -2116,9 +2380,9 @@ impl Link {
                         for m in marks {
                             found.add(format!("yaml_errors:{}", m.row + 1), m.kind);
                         }
-                        failed_jobs(&r.gl, a.project_id, p.id, &mut out, &mut found).await;
+                        failed_jobs(&r.gl, project.id, &p, &a.logs, &mut out, &mut found).await;
                         found.put(&mut out);
-                        return Ok(out);
+                        return Ok(with_project(out));
                     }
                     Err(e) => return Err(e),
                 };
@@ -2137,7 +2401,7 @@ impl Link {
                     for m in marks {
                         found.add(format!("yaml_errors:{}", m.row + 1), m.kind);
                     }
-                    failed_jobs(&r.gl, a.project_id, p.id, &mut out, &mut found).await;
+                    failed_jobs(&r.gl, project.id, &p, &a.logs, &mut out, &mut found).await;
                     // suite 最多 100 個、合計約 [`REPORT_SUITES`] 位元組，其餘空間給失敗的測試
                     let first = &report.test_suites[..report.test_suites.len().min(100)];
                     let (suites, cut, more) = page_of(first, 0, REPORT_SUITES, |_, s| {
@@ -2181,7 +2445,7 @@ impl Link {
                 out["failures"] = json!(failures);
                 out["next_offset"] = json!(next);
                 out["truncated"] = json!(truncated || cut);
-                Ok(out)
+                Ok(with_project(out))
             }
             "resolve_ref" => {
                 let a: ResolveRefArgs =
@@ -2267,16 +2531,13 @@ impl Link {
                     data.extend_from_slice(&d);
                 }
                 if !data.is_empty() {
-                    let mut kept = self.fetched.lock().await;
-                    while kept.len() >= MAX_FETCHED {
-                        kept.pop_front();
-                    }
-                    kept.push_back(FetchedFiles {
+                    let f = FetchedFiles {
                         id,
                         project_id: p.id,
                         path: p.path_with_namespace,
                         data: Arc::new(data),
-                    });
+                    };
+                    keep(&mut *self.fetched.lock().await, MAX_FETCHED, f);
                 }
                 Ok(out)
             }
@@ -2285,26 +2546,13 @@ impl Link {
                     serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
                 let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
                 r.cfg.require(r.cfg.allow.clone, "clone")?;
-                let mut kept = self.fetched.lock().await;
-                let i = kept
-                    .iter()
-                    .position(|f| f.id == a.id)
-                    .ok_or("the fetched files are gone (another add replaced them); try again")?;
-                // 取得之後範圍可能收緊
-                if !r.cfg.scope.contains(kept[i].project_id, &kept[i].path) {
-                    kept.remove(i);
-                    return Err("the project is not in the gitlab scope".into());
-                }
-                let data = kept[i].data.clone();
-                if a.offset >= data.len() {
-                    return Err("the offset is past the end of the files".into());
-                }
-                let end = data.len().min(a.offset + REPO_PART);
-                if end == data.len() {
-                    kept.remove(i);
-                }
-                drop(kept);
-                Ok(json!({"hex": hex(&data[a.offset..end])}))
+                next_part(&mut *self.fetched.lock().await, &r.cfg.scope, &a)
+            }
+            "image_data" => {
+                let a: RepoDataArgs =
+                    serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
+                next_part(&mut *self.pictures.lock().await, &r.cfg.scope, &a)
             }
             "issue_info" => {
                 let a: MrInfoArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
@@ -2635,6 +2883,33 @@ impl Link {
                         .ok_or("merge request has no valid sha")?;
                 Ok(json!({"sha": sha}))
             }
+            // agent 的合併：core 先以 `merge_check` 取得現況 (給使用者看並綁定)，核准或允許後才送 `merge`
+            "merge_check" => {
+                let a: MrInfoArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
+                r.cfg.require(r.cfg.allow.review_mr, "review_mr")?;
+                r.cfg.require(r.cfg.allow.merge, "merge")?;
+                if a.iid == 0 {
+                    return Err("invalid iid".into());
+                }
+                let p = checkout::resolve_project(&r.gl, &r.cfg, &a.project).await?;
+                let mut out = crate::web::merge_facts(&r.gl, p.id, a.iid).await?;
+                out["project_id"] = json!(p.id);
+                out["path"] = json!(clean(&p.path_with_namespace, 255, true));
+                Ok(out)
+            }
+            "merge" => {
+                let a: MergeArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
+                r.cfg.require(r.cfg.allow.review_mr, "review_mr")?;
+                r.cfg.require(r.cfg.allow.merge, "merge")?;
+                if a.iid == 0 {
+                    return Err("invalid iid".into());
+                }
+                checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
+                crate::web::merge_for_agent(&r.gl, a.project_id, a.iid, &a.sha, &a.target_branch, a.squash).await?;
+                Ok(json!({"merged": true, "sha": a.sha, "target_branch": a.target_branch}))
+            }
             "set_state" => {
                 let a: StateArgs = serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
                 let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
@@ -2698,6 +2973,45 @@ impl Link {
                 r.gl.change_labels(kind, a.project_id, a.iid, &a.add_labels, &a.remove_labels)
                     .await?;
                 Ok(json!({"updated": true}))
+            }
+            // `run_pipeline` 之前的檢查，不寫入 (core 請求核准之前)
+            "pipeline_check" => {
+                let a: PipelineCheckArgs =
+                    serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
+                r.cfg.require(r.cfg.allow.pipeline, "pipeline")?;
+                let p = checkout::resolve_project(&r.gl, &r.cfg, &a.project).await?;
+                let mr = mr_of(&r.gl, p.id, a.iid).await?;
+                let run = pipelines::plan(&r.gl, p.id, &mr, a.action).await?;
+                let author = Some(mr.author.username.as_str()).filter(|u| crate::config::valid_username(u));
+                Ok(json!({
+                    "project_id": p.id,
+                    "path": clean(&p.path_with_namespace, 255, true),
+                    "iid": mr.iid,
+                    "author": author.unwrap_or_default(),
+                    "sha": run.sha,
+                    "pipeline": run.latest.as_ref().map(|l| l.id),
+                    "pipeline_sha": run.latest.as_ref().map(|l| l.sha.as_str()).filter(|s| git::valid_sha(s)),
+                }))
+            }
+            "run_pipeline" => {
+                let a: RunPipelineArgs =
+                    serde_json::from_value(req.args).map_err(|e| format!("invalid arguments: {e}"))?;
+                let r = self.ready().await.ok_or(NOT_INITIALIZED)?;
+                r.cfg.require(r.cfg.allow.pipeline, "pipeline")?;
+                checkout::scoped_project(&r.gl, &r.cfg, a.project_id).await?;
+                let mr = mr_of(&r.gl, a.project_id, a.iid).await?;
+                let run = pipelines::plan(&r.gl, a.project_id, &mr, a.action).await?;
+                let latest = run.latest.map(|l| l.id);
+                if run.sha != a.sha || latest != a.pipeline {
+                    return Err("the merge request has new commits or a new pipeline; check it and ask again".into());
+                }
+                let done = match (a.action, latest) {
+                    (RunAction::Retry, Some(id)) => r.gl.retry_pipeline(a.project_id, id).await?,
+                    (RunAction::Retry, None) => return Err("the merge request has no pipeline yet".into()),
+                    (RunAction::New, _) => r.gl.new_mr_pipeline(a.project_id, a.iid).await?,
+                };
+                Ok(json!({"pipeline": done.id, "status": clean(&done.status, 32, true)}))
             }
             "mr_update" => {
                 let a: MrUpdateArgs =
@@ -2913,6 +3227,7 @@ impl Link {
             *self.ready.write().await = None;
             *self.github_ready.write().await = None;
             self.fetched.lock().await.clear();
+            self.pictures.lock().await.clear();
         }
         true
     }

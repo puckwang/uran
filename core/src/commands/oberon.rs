@@ -39,8 +39,8 @@ pub fn op_limit(op: &str) -> Duration {
     match op {
         "push" | "clone" | "fetch_repo" | "request_related_mrs" => PUSH_TIMEOUT,
         "checkout" | "scan_packages" | "fetch_discussion" | "read_mr" | "read_issue" | "read_threads"
-        | "read_reports" | "mr_versions" | "search_code" | "list_projects" | "list_mrs" | "list_issues"
-        | "list_branches" | "list_pipelines" | "list_labels" => COMMENT_TIMEOUT + CHECKOUT_TIMEOUT,
+        | "read_reports" | "read_images" | "mr_versions" | "search_code" | "list_projects" | "list_mrs"
+        | "list_issues" | "list_branches" | "list_pipelines" | "list_labels" => COMMENT_TIMEOUT + CHECKOUT_TIMEOUT,
         _ => COMMENT_TIMEOUT * 2,
     }
 }

@@ -112,7 +112,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - `gitlab.approval` 設為 `auto` 的關卡不建立核准，直接執行並寫進 events
     - 這類關卡是改 CI 的 push 與 approve
 - **GitLab tools**：只能用在自己 claim 中的 GitLab 任務
-    - 例外：`read_mr`、`read_issue`、`search_code` 與清單 (`gitlab_list`) 讀範圍內的內容不需要任務
+    - 例外：`read_mr`、`read_issue`、`read_images`、`search_code` 與清單 (`gitlab_list`) 讀範圍內的內容不需要任務
     - 例外：`comment_on` 對範圍內任一 MR、Issue 留言，依 `gitlab.comment_any`；`label_on` 改它們的 label，依 `gitlab.label_any`
     - 留言、label 與 reviewer 的變更預設先存下給你[審核](web/reviews.md)，採用後才送出
     - 每個呼叫的結果寫一筆主機稽核 `gitlab`，見[欄位](configuration.md#稽核)
@@ -139,7 +139,7 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
     - 已貼出但 `reply_sent` 事件寫不進資料庫時，每 30 秒補寫事件，不重複貼出
     - 不能發出、被拒絕或結果不明 (逾時、GitLab 可能已套用) 的改為 `denied`，事件記原因，不重複貼出
 - **核准**：使用者以 `uran approval approve` 核准，動作一覽見 [cli/tasks.md](cli/tasks.md#核准)
-    - 權限為「詢問」的 GitLab 操作：`gitlab <操作>`，預設為 `mr_update`、`approve`、`push_ci` ([GitLab 設定](gitlab/configuration.md))
+    - 權限為「詢問」的 GitLab 操作：`gitlab <操作>`，預設為 `mr_update`、`approve`、`merge`、`push_ci` ([GitLab 設定](gitlab/configuration.md))
     - 需要核准的 push：force push、別人的既有分支 (`gitlab.push_foreign = ask`)、有掃不到秘密的 commit (每次)
     - 空專案的第一次 push、超過 50 個 commit 或 50 MB 的 push 也要核准
     - 需要核准的 MR 動作：相關 MR

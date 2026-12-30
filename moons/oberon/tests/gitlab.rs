@@ -794,6 +794,13 @@ async fn disabled_switches_are_refused_by_oberon() {
         ),
         (9, "mr_head", json!({"project_id": 7, "iid": 3}), "approve"),
         (90, "mr_info", json!({"project": "g/p", "iid": 3}), "review_mr"),
+        (92, "merge_check", json!({"project": "g/p", "iid": 3}), "review_mr"),
+        (
+            93,
+            "merge",
+            json!({"project_id": 7, "iid": 3, "sha": "a".repeat(40), "target_branch": "main", "squash": false}),
+            "review_mr",
+        ),
         (
             91,
             "review",
@@ -1178,7 +1185,8 @@ impl TokenJson for Init {
                       "groups": self.scope.groups},
             "allow": {"review_mr": a.review_mr, "process_issue": a.process_issue, "comment": a.comment,
                       "issue_update": a.issue_update, "clone": a.clone, "push": a.push,
-                      "create_mr": a.create_mr, "approve": a.approve, "mr_update": a.mr_update},
+                      "create_mr": a.create_mr, "approve": a.approve, "mr_update": a.mr_update, "pipeline": a.pipeline,
+                      "merge": a.merge},
             "mr": kind(&self.mr), "issue": kind(&self.issue), "keep_repo_claude": self.keep_repo_claude,
             "poll_secs": self.poll_secs,
             "since": self.since, "internal_notes": self.internal_notes
@@ -1703,6 +1711,151 @@ async fn mr_reviewers_are_limited_to_trusted_users_and_the_bot() {
     )
     .await;
     assert!(v["error"].as_str().unwrap().contains("mr_update is off"), "{v}");
+}
+
+/// merge_check、merge (agent 的合併)：查到的現況完整；開關關閉、範圍外、HEAD 或目標分支不同、sha 變形、多出的欄位、
+/// GitLab 不能合併時都不送出
+#[tokio::test]
+async fn agent_merges_are_bound_to_the_head_and_target() {
+    let s = MockServer::start().await;
+    let head = "a".repeat(40);
+    let get = |p: &str, body: Value| {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v4{p}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+    };
+    get("/user", json!({"id": 1, "username": "uran-bot"})).mount(&s).await;
+    for (id, p) in [(7, "g/p"), (8, "other/x")] {
+        for key in [id.to_string(), p.replace('/', "%2F")] {
+            get(
+                &format!("/projects/{key}"),
+                json!({"id": id, "path_with_namespace": p, "http_url_to_repo": format!("{}/{p}.git", s.uri())}),
+            )
+            .mount(&s)
+            .await;
+        }
+    }
+    for (iid, state, status) in [
+        (3, "opened", "mergeable"),
+        (4, "opened", "discussions_not_resolved"),
+        (5, "merged", "not_open"),
+    ] {
+        get(
+            &format!("/projects/7/merge_requests/{iid}"),
+            json!({"iid": iid, "state": state, "sha": head, "detailed_merge_status": status, "title": "Fix",
+                "source_branch": "feat", "target_branch": "main", "squash_on_merge": true,
+                "force_remove_source_branch": true, "head_pipeline": {"id": 9, "status": "success"}}),
+        )
+        .mount(&s)
+        .await;
+    }
+    get(
+        "/projects/7/merge_requests/3/approvals",
+        json!({"approved_by": [{"user": {"username": "alice"}}], "approvals_left": 1}),
+    )
+    .mount(&s)
+    .await;
+    let thread =
+        |resolvable: bool, resolved: bool| json!({"notes": [{"resolvable": resolvable, "resolved": resolved}]});
+    // 第一頁滿 100 串 (其中 1 串未解決)，第二頁再 1 串
+    let mut first = vec![thread(true, true); 98];
+    first.extend([thread(true, false), thread(false, false)]);
+    for (page, list) in [("1", first), ("2", vec![thread(true, false)])] {
+        Mock::given(method("GET"))
+            .and(path("/api/v4/projects/7/merge_requests/3/discussions"))
+            .and(wiremock::matchers::query_param("page", page))
+            .respond_with(ResponseTemplate::new(200).set_body_json(list))
+            .mount(&s)
+            .await;
+    }
+    Mock::given(method("PUT"))
+        .and(path("/api/v4/projects/7/merge_requests/3/merge"))
+        .and(body_json(json!({"sha": head, "squash": false})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"iid": 3, "state": "merged"})))
+        .expect(1)
+        .mount(&s)
+        .await;
+    let mut c = cfg(&s.uri());
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
+    let (r, w) = tokio::io::split(theirs);
+    let l2 = link.clone();
+    tokio::spawn(async move { l2.attach(r, w).await });
+    let (cr, mut cw) = tokio::io::split(ours);
+    let mut cr = BufReader::new(cr);
+    let good = json!({"project_id": 7, "iid": 3, "sha": head, "target_branch": "main", "squash": false});
+    // 舊版 core 沒有這個欄位：關閉
+    assert!(!c.allow.merge);
+    let init = json!({"id": 1, "op": "init", "args": c.token_json()});
+    assert_eq!(call(&mut cw, &mut cr, &init.to_string()).await["ok"], true);
+    for (op, args) in [
+        ("merge_check", json!({"project": "g/p", "iid": 3})),
+        ("merge", good.clone()),
+    ] {
+        let v = call(&mut cw, &mut cr, &json!({"id": 2, "op": op, "args": args}).to_string()).await;
+        assert!(
+            v["error"].as_str().unwrap().contains("gitlab.allow.merge is off"),
+            "{v}"
+        );
+    }
+    c.allow.merge = true;
+    let init = json!({"id": 3, "op": "init", "args": c.token_json()});
+    assert_eq!(call(&mut cw, &mut cr, &init.to_string()).await["ok"], true);
+    let check = |project: &str, iid: u64| {
+        json!({"id": 4, "op": "merge_check", "args": {"project": project, "iid": iid}}).to_string()
+    };
+    let v = call(&mut cw, &mut cr, &check("g/p", 3)).await;
+    assert_eq!(
+        v["result"],
+        json!({"project_id": 7, "path": "g/p", "title": "Fix", "source_branch": "feat", "target_branch": "main",
+            "sha": head, "pipeline": "success", "unresolved": 2, "unresolved_more": false, "approved": 1,
+            "approvals_left": 1, "squash": true, "remove_source_branch": true}),
+        "{v}"
+    );
+    for (project, iid, why) in [
+        ("g/p", 4, "not mergeable: discussions_not_resolved"),
+        ("g/p", 5, "not open"),
+        ("g/p", 0, "invalid iid"),
+        ("other/x", 3, "scope"),
+    ] {
+        let v = call(&mut cw, &mut cr, &check(project, iid)).await;
+        assert!(v["error"].as_str().unwrap().contains(why), "{project} {iid}: {v}");
+    }
+    for (change, why) in [
+        (json!({"sha": "b".repeat(40)}), "new commits"),
+        (json!({"sha": "A".repeat(40)}), "40 lowercase"),
+        (json!({"sha": ""}), "40 lowercase"),
+        (json!({"target_branch": "release"}), "target branch changed"),
+        (json!({"target_branch": ""}), "target branch changed"),
+        (json!({"iid": 4}), "not mergeable"),
+        (json!({"iid": 5}), "not open"),
+        (json!({"iid": 0}), "invalid iid"),
+        (json!({"project_id": 8}), "scope"),
+        (json!({"skip": true}), "invalid arguments"),
+        (json!({"sha": null}), "invalid arguments"),
+    ] {
+        let mut a = good.clone();
+        a.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        let v = call(
+            &mut cw,
+            &mut cr,
+            &json!({"id": 5, "op": "merge", "args": a}).to_string(),
+        )
+        .await;
+        assert!(v["error"].as_str().unwrap().contains(why), "{change}: {v}");
+    }
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &json!({"id": 6, "op": "merge", "args": good}).to_string(),
+    )
+    .await;
+    assert_eq!(
+        v["result"],
+        json!({"merged": true, "sha": head, "target_branch": "main"}),
+        "{v}"
+    );
 }
 
 /// set_labels：MR 與 Issue 各送到自己的路徑；GitLab 沒有照做時回錯誤；不存在的 label、開關關閉、範圍外、參數不合時不送出
@@ -2379,6 +2532,21 @@ async fn review_tools_are_scoped_and_only_resolve_bot_threads() {
         )))
         .mount(&s)
         .await;
+    // 65 屬於 main 的 pipeline 90，不是這個 MR 的；64 不存在
+    for (id, pipeline) in [(61, 50), (65, 90)] {
+        get(
+            format!("/api/v4/projects/7/jobs/{id}"),
+            json!({"id": id, "name": "build", "stage": "test", "status": "failed",
+                "pipeline": {"id": pipeline, "project_id": 7, "sha": "f".repeat(40)}}),
+        )
+        .mount(&s)
+        .await;
+    }
+    for iid in [3, 4, 8] {
+        get(format!("/api/v4/projects/7/merge_requests/{iid}/pipelines"), json!([]))
+            .mount(&s)
+            .await;
+    }
     // redirect 不跟隨：log 被導到別的主機時不讀
     Mock::given(method("GET"))
         .and(path("/api/v4/projects/7/jobs/63/trace"))
@@ -2535,7 +2703,10 @@ async fn review_tools_are_scoped_and_only_resolve_bot_threads() {
     let v = call(
         &mut cw,
         &mut cr,
-        &req("read_reports", json!({"kind": "mr", "project_id": 7, "iid": 4})),
+        &req(
+            "read_reports",
+            json!({"kind": "mr", "project_id": 7, "iid": 4, "logs": all_logs()}),
+        ),
     )
     .await;
     let r = &v["result"];
@@ -2573,7 +2744,7 @@ async fn review_tools_are_scoped_and_only_resolve_bot_threads() {
     );
     assert!(!v.to_string().contains("abcdefghij"), "{v}");
     let reports = |iid: u64, extra: Value| {
-        let mut a = json!({"kind": "mr", "project_id": 7, "iid": iid});
+        let mut a = json!({"kind": "mr", "project_id": 7, "iid": iid, "logs": all_logs()});
         a.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         req("read_reports", a)
     };
@@ -2591,11 +2762,17 @@ async fn review_tools_are_scoped_and_only_resolve_bot_threads() {
     );
     // 繞過：其他 pipeline 的 job、沒有 pipeline、在 fork 執行、與 offset 混用、型別混淆
     for (iid, extra, why) in [
-        (4, json!({"job": 64}), "no such failed job"),
-        (4, json!({"job": 0}), "no such failed job"),
-        (4, json!({"job": 61, "offset": 1}), "do not give it with job"),
+        (4, json!({"job": 64}), "no such job or pipeline"),
+        (4, json!({"job": 65}), "no such job or pipeline"),
+        (4, json!({"job": 0}), "no such job or pipeline"),
+        (4, json!({"job": 61, "offset": 1}), "do not give offset"),
+        (4, json!({"job": 61, "jobs": true}), "do not give offset"),
+        (4, json!({"job": 61, "pipeline": 50}), "do not give offset"),
+        (4, json!({"line": 1}), "line is only used with job"),
+        (4, json!({"job": 61, "project": "g/p"}), "give either"),
+        (4, json!({"job": 61, "logs": null}), "invalid arguments"),
         (4, json!({"job": "61/../64"}), "invalid arguments"),
-        (3, json!({"job": 61}), "no pipeline"),
+        (3, json!({"job": 61}), "no such job or pipeline"),
         (8, json!({"job": 61}), "ran in the fork"),
     ] {
         let v = call(&mut cw, &mut cr, &reports(iid, extra.clone())).await;
@@ -2645,14 +2822,20 @@ async fn review_tools_are_scoped_and_only_resolve_bot_threads() {
     let v = call(
         &mut cw,
         &mut cr,
-        &req("read_reports", json!({"kind": "mr", "project_id": 7, "iid": 3})),
+        &req(
+            "read_reports",
+            json!({"kind": "mr", "project_id": 7, "iid": 3, "logs": all_logs()}),
+        ),
     )
     .await;
     assert_eq!(v["result"]["pipeline"], Value::Null, "no pipeline: {v}");
     let v = call(
         &mut cw,
         &mut cr,
-        &req("read_reports", json!({"kind": "issue", "project_id": 7, "iid": 3})),
+        &req(
+            "read_reports",
+            json!({"kind": "issue", "project_id": 7, "iid": 3, "logs": all_logs()}),
+        ),
     )
     .await;
     assert!(v["error"].as_str().unwrap().contains("only for merge requests"));
@@ -2717,7 +2900,7 @@ async fn review_tools_are_scoped_and_only_resolve_bot_threads() {
         &mut cr,
         &req(
             "read_reports",
-            json!({"kind": "mr", "project_id": 7, "iid": 4, "offset": 1}),
+            json!({"kind": "mr", "project_id": 7, "iid": 4, "offset": 1, "logs": all_logs()}),
         ),
     )
     .await;
@@ -2827,7 +3010,10 @@ async fn review_tools_are_scoped_and_only_resolve_bot_threads() {
         ("read_threads", json!({"kind": "mr", "project_id": 7, "iid": 3})),
         ("mr_versions", json!({"project_id": 7, "iid": 3})),
         ("read_issue", json!({"project": "7", "iid": 5})),
-        ("read_reports", json!({"kind": "mr", "project_id": 7, "iid": 4})),
+        (
+            "read_reports",
+            json!({"kind": "mr", "project_id": 7, "iid": 4, "logs": all_logs()}),
+        ),
         ("search_code", json!({"project": "7", "query": "fn main"})),
         ("issue_info", json!({"project": "7", "iid": 5})),
         ("list_projects", json!({})),
@@ -6240,7 +6426,7 @@ async fn reports_without_the_test_report_keep_the_pipeline() {
         let (mut w, mut r) = connect(&link, &s, cfg(&s.uri())).await;
         let req = |offset: u64| {
             json!({"id": 2, "op": "read_reports",
-                "args": {"kind": "mr", "project_id": 7, "iid": 3, "offset": offset}})
+                "args": {"kind": "mr", "project_id": 7, "iid": 3, "offset": offset, "logs": all_logs()}})
             .to_string()
         };
         let v = call(&mut w, &mut r, &req(0)).await;
@@ -6271,6 +6457,228 @@ async fn reports_without_the_test_report_keep_the_pipeline() {
     }
 }
 
+/// `read_reports` 的 `logs`：使用者的設定不限制時
+fn all_logs() -> Value {
+    json!({"mode": "all", "exclude": []})
+}
+
+/// 任何狀態的 job、較舊的與 child pipeline 都讀得到並可往前翻頁；設定不給讀的說明原因；
+/// 繞過：其他 MR、其他專案或其他 commit 的下游 pipeline、在 fork 執行的都讀不到，也不會送出讀 log 的請求
+#[tokio::test]
+async fn any_job_of_the_merge_request_is_readable() {
+    let s = MockServer::start().await;
+    project7(&s).await;
+    let (sha, old) = ("e".repeat(40), "d".repeat(40));
+    let api = |p: &str| format!("/api/v4/projects/7/{p}");
+    mount(
+        &s,
+        "GET",
+        &api("merge_requests/3"),
+        ok(json!({"iid": 3, "title": "t", "state": "opened",
+            "author": {"id": 1, "username": "alice"}, "sha": null, "source_branch": "f", "target_branch": "main",
+            "head_pipeline": {"id": 50, "project_id": 7, "status": "failed", "sha": sha}})),
+    )
+    .await;
+    mount(
+        &s,
+        "GET",
+        &api("merge_requests/3/pipelines"),
+        ok(
+            json!([{"id": 50, "project_id": 7, "status": "failed", "sha": sha, "created_at": "2026-12-30T00:00:00Z"},
+            {"id": 40, "project_id": 7, "status": "success", "sha": old},
+            {"id": 45, "project_id": 9, "status": "success", "sha": old}]),
+        ),
+    )
+    .await;
+    let down = |id: u64, project: u64, sha: &str| json!({"downstream_pipeline": {"id": id, "project_id": project, "sha": sha}});
+    // 50 → child 51 → 52；53 在別的專案，54 是同專案的其他 commit (例如觸發 main)
+    for (id, list) in [
+        (
+            50,
+            json!([down(51, 7, &sha), down(53, 9, &sha), down(54, 7, &old), {"downstream_pipeline": null}]),
+        ),
+        (51, json!([down(52, 7, &sha), down(50, 7, &sha)])),
+        (52, json!([])),
+        (40, json!([])),
+    ] {
+        mount(&s, "GET", &api(&format!("pipelines/{id}/bridges")), ok(list)).await;
+    }
+    let job = |id: u64, name: &str, status: &str, p: u64, sha: &str| {
+        json!({"id": id, "name": name, "stage": "test", "status": status,
+            "pipeline": {"id": p, "project_id": 7, "sha": sha}})
+    };
+    let jobs = [
+        job(61, "build", "success", 50, &sha),
+        job(62, "unit", "running", 51, &sha),
+        job(63, "Deploy prod", "manual", 52, &sha),
+        job(64, "build", "success", 40, &old),
+        job(65, "secret", "success", 54, &old),
+        job(66, "main", "success", 90, &sha),
+    ];
+    for j in &jobs {
+        mount(&s, "GET", &api(&format!("jobs/{}", j["id"])), ok(j.clone())).await;
+        let log: String = (1..=700).map(|i| format!("step {i}\n")).collect();
+        mount(
+            &s,
+            "GET",
+            &api(&format!("jobs/{}/trace", j["id"])),
+            ResponseTemplate::new(200).set_body_string(log + "token glpat-abcdefghijklmnopqrst\n"),
+        )
+        .await;
+    }
+    for id in [50, 51, 52, 40] {
+        let list: Vec<&Value> = jobs.iter().filter(|j| j["pipeline"]["id"] == id).collect();
+        mount(&s, "GET", &api(&format!("pipelines/{id}/jobs")), ok(json!(list))).await;
+        mount(
+            &s,
+            "GET",
+            &api(&format!("pipelines/{id}/test_report")),
+            ok(json!({"total_count": id})),
+        )
+        .await;
+    }
+    mount(
+        &s,
+        "GET",
+        &api("pipelines/40"),
+        ok(json!({"id": 40, "project_id": 7, "status": "success", "sha": old, "coverage": "12.5"})),
+    )
+    .await;
+    mount(
+        &s,
+        "GET",
+        &api("pipelines/54"),
+        ok(json!({"id": 54, "project_id": 7, "status": "success", "sha": old})),
+    )
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (mut w, mut r) = connect(&link, &s, cfg(&s.uri())).await;
+    let req = |extra: Value| {
+        let mut a = json!({"kind": "mr", "project_id": 7, "iid": 3, "logs": all_logs()});
+        a.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        json!({"id": 2, "op": "read_reports", "args": a}).to_string()
+    };
+
+    // 清單：含 child 與 child 的 child；設定不給讀的標出
+    let only_failed = json!({"mode": "all", "exclude": ["deploy*"]});
+    let v = call(&mut w, &mut r, &req(json!({"jobs": true, "logs": only_failed}))).await;
+    let out = &v["result"];
+    let rows: Vec<_> = out["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|j| {
+            (
+                j["id"].as_u64(),
+                j["pipeline"].as_u64(),
+                j["status"].as_str(),
+                j["log"].as_bool(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (Some(61), Some(50), Some("success"), Some(true)),
+            (Some(62), Some(51), Some("running"), Some(true)),
+            (Some(63), Some(52), Some("manual"), Some(false)),
+        ],
+        "{v}"
+    );
+    assert!(out["jobs_note"].as_str().unwrap().starts_with("2 pipelines"), "{v}");
+    assert_eq!(
+        (out["pipeline_count"].clone(), out["pipelines"][2]["in_fork"].clone()),
+        (json!(3), json!(true))
+    );
+    assert_eq!(
+        (out["job_count"].clone(), out["next_offset"].clone()),
+        (json!(3), Value::Null)
+    );
+    let v = call(&mut w, &mut r, &req(json!({"jobs": true, "pipeline": 40}))).await;
+    assert_eq!(v["result"]["jobs"][0]["id"], 64, "{v}");
+    // 較舊的 pipeline 的報告
+    let v = call(&mut w, &mut r, &req(json!({"pipeline": 40}))).await;
+    assert_eq!(
+        (
+            v["result"]["pipeline"]["coverage"].clone(),
+            v["result"]["tests"]["total"].clone()
+        ),
+        (json!("12.5"), json!(40)),
+        "{v}"
+    );
+
+    // log：最後一段，再從指定的行往前或接著讀
+    for id in [61, 62, 63, 64] {
+        let v = call(&mut w, &mut r, &req(json!({"job": id}))).await;
+        let out = &v["result"];
+        assert_eq!(
+            (out["from_line"].clone(), out["truncated"].clone()),
+            (json!(402), json!(true)),
+            "{id}: {v}"
+        );
+        assert!(
+            out["log"]
+                .as_str()
+                .unwrap()
+                .ends_with("step 700\ntoken [redacted: glpat-]"),
+            "{v}"
+        );
+        assert!(out.get("next_line").is_none());
+    }
+    let v = call(&mut w, &mut r, &req(json!({"job": 62, "line": 102}))).await;
+    let out = &v["result"];
+    assert_eq!(
+        (out["from_line"].clone(), out["next_line"].clone()),
+        (json!(102), json!(402)),
+        "{v}"
+    );
+    assert_eq!(out["job"]["status"], "running");
+    let v = call(&mut w, &mut r, &req(json!({"job": 62, "line": 701}))).await;
+    assert_eq!(
+        (v["result"]["log"].clone(), v["result"]["next_line"].clone()),
+        (json!("token [redacted: glpat-]"), Value::Null)
+    );
+    assert_eq!(
+        v["result"]["redacted"],
+        json!([{"at": "job unit log:701", "kind": "glpat-"}])
+    );
+    let v = call(&mut w, &mut r, &req(json!({"job": 62, "line": 9000}))).await;
+    assert!(v["error"].as_str().unwrap().contains("only 701 lines"), "{v}");
+
+    let before = s.received_requests().await.unwrap().len();
+    for (extra, why) in [
+        (json!({"job": 65}), "no such job"),
+        (json!({"job": 66}), "no such job"),
+        (json!({"pipeline": 54}), "no such job or pipeline"),
+        (json!({"pipeline": 90}), "no such job or pipeline"),
+        (json!({"pipeline": 45}), "ran in the fork"),
+        (json!({"pipeline": 45, "jobs": true}), "ran in the fork"),
+        (
+            json!({"job": 61, "logs": {"mode": "failed", "exclude": []}}),
+            "gitlab.read.job_logs = failed",
+        ),
+        (
+            json!({"job": 61, "logs": {"mode": "off", "exclude": []}}),
+            "gitlab.read.job_logs = off",
+        ),
+        (json!({"job": 61, "logs": {"mode": "x", "exclude": []}}), "turned off"),
+        (
+            json!({"job": 63, "logs": {"mode": "all", "exclude": ["DEPLOY*"]}}),
+            "gitlab.read.exclude_jobs",
+        ),
+    ] {
+        let v = call(&mut w, &mut r, &req(extra.clone())).await;
+        assert!(v["error"].as_str().unwrap_or_default().contains(why), "{extra}: {v}");
+    }
+    let all = s.received_requests().await.unwrap();
+    assert!(all[before..].iter().all(|r| !r.url.path().ends_with("/trace")));
+    assert!(
+        all.iter()
+            .all(|r| r.url.path().starts_with("/api/v4/projects/7") || !r.url.path().contains("projects"))
+    );
+}
+
 /// 在 fork 執行的 pipeline：回報狀態並說明，不讀 test report (不以目標專案查，也不查來源專案)
 #[tokio::test]
 async fn reports_of_fork_pipelines_are_not_read() {
@@ -6288,7 +6696,8 @@ async fn reports_of_fork_pipelines_are_not_read() {
     let tmp = tempfile::tempdir().unwrap();
     let link = link(tmp.path());
     let (mut w, mut r) = connect(&link, &s, cfg(&s.uri())).await;
-    let req = json!({"id": 2, "op": "read_reports", "args": {"kind": "mr", "project_id": 7, "iid": 3}});
+    let req =
+        json!({"id": 2, "op": "read_reports", "args": {"kind": "mr", "project_id": 7, "iid": 3, "logs": all_logs()}});
     let v = call(&mut w, &mut r, &req.to_string()).await;
     assert_eq!(v["result"]["pipeline"]["status"], "failed", "{v}");
     assert!(v["result"]["note"].as_str().unwrap().contains("fork"), "{v}");
@@ -7129,4 +7538,405 @@ async fn branch_commits_are_listed_oldest_first() {
     )
     .await;
     assert!(v["error"].as_str().unwrap().contains("create_mr is off"), "{v}");
+}
+
+/// 重跑與觸發 pipeline：先檢查再執行，只送出那一個請求；
+/// 繞過：fork、受保護或不存在的來源分支、關閉的 MR、其他專案的 pipeline、還在跑的、使用者看過之後有新 commit 或新 pipeline、
+/// 範圍外與開關關閉都不送出；參數不能指定 job 或別的 pipeline
+#[tokio::test]
+async fn pipelines_run_only_as_checked() {
+    let (sha, new) = ("e".repeat(40), "f".repeat(40));
+    let mr = |change: Value| {
+        let mut m = json!({"iid": 3, "title": "t", "state": "opened", "author": {"id": 1, "username": "alice"},
+            "sha": sha, "source_branch": "feature/x", "target_branch": "main", "source_project_id": 7});
+        m.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        m
+    };
+    let line =
+        |id: u64, project: u64, status: &str| json!({"id": id, "project_id": project, "status": status, "sha": sha});
+    let failed = json!([line(50, 7, "failed"), line(40, 7, "running")]);
+    let free = json!({"commit": {"id": sha}, "protected": false});
+    // (MR, 分支, pipeline 清單, retry 的錯誤, new 的錯誤)；空字串為可以執行
+    let cases = [
+        (mr(json!({})), Some(free.clone()), failed.clone(), "", ""),
+        (
+            mr(json!({})),
+            Some(free.clone()),
+            json!([line(50, 7, "canceled")]),
+            "",
+            "",
+        ),
+        (
+            mr(json!({})),
+            Some(free.clone()),
+            json!([line(50, 7, "success")]),
+            "no failed jobs",
+            "",
+        ),
+        (mr(json!({})), Some(free.clone()), json!([]), "no pipeline yet", ""),
+        (
+            mr(json!({})),
+            Some(free.clone()),
+            json!([line(40, 7, "failed"), line(50, 7, "running")]),
+            "not finished",
+            "not finished",
+        ),
+        (
+            mr(json!({})),
+            Some(free.clone()),
+            json!([line(50, 9, "failed")]),
+            "fork",
+            "fork",
+        ),
+        (
+            mr(json!({"source_project_id": 9})),
+            Some(free.clone()),
+            failed.clone(),
+            "fork",
+            "fork",
+        ),
+        (
+            mr(json!({"source_project_id": null})),
+            Some(free.clone()),
+            failed.clone(),
+            "fork",
+            "fork",
+        ),
+        (
+            mr(json!({"state": "merged"})),
+            Some(free.clone()),
+            failed.clone(),
+            "not open",
+            "not open",
+        ),
+        (
+            mr(json!({"sha": null})),
+            Some(free.clone()),
+            failed.clone(),
+            "no commit",
+            "no commit",
+        ),
+        (
+            mr(json!({})),
+            Some(json!({"commit": {"id": sha}, "protected": true})),
+            failed.clone(),
+            "protected",
+            "protected",
+        ),
+        // 沒有 protected 欄位：視為受保護
+        (
+            mr(json!({})),
+            Some(json!({"commit": {"id": sha}})),
+            failed.clone(),
+            "protected",
+            "protected",
+        ),
+        (
+            mr(json!({})),
+            None,
+            failed.clone(),
+            "no longer exists",
+            "no longer exists",
+        ),
+    ];
+    for (mr, branch, list, retry, fresh) in cases {
+        let s = MockServer::start().await;
+        project7(&s).await;
+        let api = |p: &str| format!("/api/v4/projects/7/{p}");
+        mount(&s, "GET", &api("merge_requests/3"), ok(mr.clone())).await;
+        mount(&s, "GET", &api("merge_requests/3/pipelines"), ok(list.clone())).await;
+        if let Some(b) = &branch {
+            mount(&s, "GET", &api("repository/branches/feature%2Fx"), ok(b.clone())).await;
+        }
+        let made = |id: u64| ResponseTemplate::new(201).set_body_json(line(id, 7, "pending"));
+        mount(&s, "POST", &api("pipelines/50/retry"), made(50)).await;
+        mount(&s, "POST", &api("merge_requests/3/pipelines"), made(51)).await;
+        let posts = || async {
+            let sent = s.received_requests().await.unwrap();
+            sent.iter()
+                .filter(|r| r.method.as_str() != "GET")
+                .map(|r| r.url.path().to_string())
+                .collect::<Vec<_>>()
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let link = link(tmp.path());
+        let mut c = cfg(&s.uri());
+        c.allow.pipeline = true;
+        let (mut w, mut r) = connect(&link, &s, c).await;
+        let ctx = format!("{mr} {branch:?} {list}");
+        for (action, why, path, id) in [
+            ("retry", retry, "pipelines/50/retry", 50),
+            ("new", fresh, "merge_requests/3/pipelines", 51),
+        ] {
+            let check = json!({"id": 2, "op": "pipeline_check", "args": {"project": "7", "iid": 3, "action": action}});
+            let v = call(&mut w, &mut r, &check.to_string()).await;
+            let latest = if list == json!([]) { Value::Null } else { json!(50) };
+            let run = |sha: &str, pipeline: &Value| {
+                json!({"id": 3, "op": "run_pipeline", "args": {"project_id": 7, "iid": 3, "action": action,
+                    "sha": sha, "pipeline": pipeline}})
+                .to_string()
+            };
+            let before = posts().await;
+            if !why.is_empty() {
+                assert!(v["error"].as_str().unwrap().contains(why), "{action} {ctx}: {v}");
+                let v = call(&mut w, &mut r, &run(&sha, &latest)).await;
+                assert!(v["error"].as_str().unwrap().contains(why), "{action} {ctx}: {v}");
+                assert_eq!(posts().await, before, "{action} {ctx}");
+                continue;
+            }
+            assert_eq!(
+                (&v["result"]["pipeline"], &v["result"]["sha"], &v["result"]["author"]),
+                (&latest, &json!(sha), &json!("alice")),
+                "{ctx}: {v}"
+            );
+            // 使用者看過的 commit 或 pipeline 不同了
+            for bad in [run(&new, &latest), run(&sha, &json!(49)), run("", &latest)] {
+                let v = call(&mut w, &mut r, &bad).await;
+                assert!(v["error"].as_str().unwrap().contains("ask again"), "{bad}: {v}");
+            }
+            // 不能指定 job，也沒有其他動作
+            for bad in [
+                run(&sha, &latest).replace("\"iid\":3", "\"iid\":3,\"job\":61"),
+                run(&sha, &latest).replace(&format!("\"{action}\""), "\"play\""),
+                run(&sha, &latest).replace("\"iid\":3", "\"iid\":0"),
+                run(&sha, &latest).replace("\"project_id\":7", "\"project_id\":8"),
+            ] {
+                assert_eq!(call(&mut w, &mut r, &bad).await["ok"], false, "{bad}");
+            }
+            assert_eq!(posts().await, before, "{action} {ctx}");
+            let v = call(&mut w, &mut r, &run(&sha, &latest)).await;
+            assert_eq!(v["result"], json!({"pipeline": id, "status": "pending"}), "{ctx}: {v}");
+            assert_eq!(posts().await.last(), Some(&api(path)), "{ctx}");
+        }
+    }
+    // 開關關閉
+    let s = MockServer::start().await;
+    project7(&s).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (mut w, mut r) = connect(&link, &s, cfg(&s.uri())).await;
+    for (op, args) in [
+        ("pipeline_check", json!({"project": "7", "iid": 3, "action": "new"})),
+        (
+            "run_pipeline",
+            json!({"project_id": 7, "iid": 3, "action": "new", "sha": sha}),
+        ),
+    ] {
+        let v = call(&mut w, &mut r, &json!({"id": 2, "op": op, "args": args}).to_string()).await;
+        assert!(v["error"].as_str().unwrap().contains("pipeline is off"), "{v}");
+    }
+}
+
+/// read_images：只給貼在這個 MR、Issue 的公開內容、上傳到這個專案、作者符合設定的圖片
+#[tokio::test]
+async fn images_are_read_only_from_what_the_agent_can_see() {
+    const OLD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let sec = |c: char| c.to_string().repeat(32);
+    let img = |c: char| format!("![x](/uploads/{}/{c}.png)", sec(c));
+    let s = server().await;
+    let get = |p: String, body: Value| {
+        Mock::given(method("GET"))
+            .and(path(p))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+    };
+    for (id, p) in [(7, "g/p"), (8, "g/other")] {
+        get(
+            format!("/api/v4/projects/{id}"),
+            json!({"id": id, "path_with_namespace": p, "default_branch": "main",
+                   "http_url_to_repo": format!("{}/{p}.git", s.uri())}),
+        )
+        .mount(&s)
+        .await;
+    }
+    let issue = |iid: u64, confidential: bool| {
+        json!({"iid": iid, "title": "t", "state": "opened", "author": {"id": 1, "username": "alice"},
+               "confidential": confidential,
+               "description": format!("{} ![o]({}/-/project/7/uploads/{}/o.png)", img('a'), s.uri(), sec('0'))})
+    };
+    let note = |who: &str, body: String, internal: bool| {
+        json!({"id": 1, "body": body, "author": {"id": 5, "username": who}, "created_at": "2026-11-02T00:00:00Z",
+               "internal": internal})
+    };
+    get("/api/v4/projects/7/issues/5".into(), issue(5, false))
+        .mount(&s)
+        .await;
+    get("/api/v4/projects/7/issues/6".into(), issue(6, true))
+        .mount(&s)
+        .await;
+    get(
+        "/api/v4/projects/7/issues/5/notes".into(),
+        json!([
+            note("mallory", format!("{} {}", img('b'), img('e')), false),
+            note("bob", img('e'), false),
+            note("alice", img('c'), true),
+            note("alice", format!("`{}` {}", img('d'), img('f')), false),
+            note(
+                "alice",
+                format!("![x](/-/project/8/uploads/{}/1.png) {}", sec('1'), img('2')),
+                false
+            ),
+            note("alice", format!("{} {} {}", img('3'), img('4'), img('5')), false),
+        ]),
+    )
+    .mount(&s)
+    .await;
+    get(
+        "/api/v4/projects/7/merge_requests/77".into(),
+        json!({"iid": 77, "title": "t", "state": "opened", "author": {"id": 9, "username": "mallory"},
+               "description": img('b'), "sha": null, "source_branch": "a", "target_branch": "main"}),
+    )
+    .mount(&s)
+    .await;
+    get("/api/v4/projects/7/merge_requests/77/notes".into(), json!([]))
+        .mount(&s)
+        .await;
+    let big: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+    let file = |c: char| Mock::given(method("GET")).and(path(format!("/api/v4/projects/7/uploads/{}/{c}.png", sec(c))));
+    let ok = |b: Vec<u8>| ResponseTemplate::new(200).set_body_bytes(b);
+    file('a').respond_with(ok(big.clone())).mount(&s).await;
+    for c in ['0', 'b', 'c', 'd', 'e'] {
+        file(c).respond_with(ok(vec![c as u8])).mount(&s).await;
+    }
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v4/projects/7/uploads/{}/o.png", sec('0'))))
+        .respond_with(ok(b"zero".to_vec()))
+        .mount(&s)
+        .await;
+    file('2')
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "https://bucket.example/x?sig=1"))
+        .mount(&s)
+        .await;
+    for (c, n) in [('3', 10), ('4', 10), ('5', 11)] {
+        file(c).respond_with(ok(vec![0; n * 1024 * 1024])).mount(&s).await;
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let link = link(tmp.path());
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
+    let (r, w) = tokio::io::split(theirs);
+    let l2 = link.clone();
+    tokio::spawn(async move { l2.attach(r, w).await });
+    let (cr, mut cw) = tokio::io::split(ours);
+    let mut cr = BufReader::new(cr);
+    let init = json!({"id": 1, "op": "init", "args": cfg(&s.uri()).token_json()});
+    assert_eq!(call(&mut cw, &mut cr, &init.to_string()).await["ok"], true);
+    let req = |op: &str, args: Value| json!({"id": 2, "op": op, "args": args}).to_string();
+    let read = |kind: &str, iid: u64, mode: &str, ids: &[&str]| {
+        req(
+            "read_images",
+            json!({"kind": kind, "project": "7", "iid": iid, "mode": mode, "images": ids}),
+        )
+    };
+    let id = |c: char| c.to_string().repeat(12);
+
+    // 內容分段交給 core，順序同清單
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &read("issue", 5, "trusted", &[&OLD[..12], &id('0'), &OLD[..12]]),
+    )
+    .await;
+    let list = v["result"]["images"].as_array().unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(list.len(), 2, "a repeated id is read once: {v}");
+    assert_eq!(
+        list[0],
+        json!({"image": id('a'), "name": "a.png", "author": "alice", "size": big.len()})
+    );
+    let mut hex = String::new();
+    while hex.len() / 2 < big.len() + 4 {
+        let a = json!({"id": v["result"]["id"], "offset": hex.len() / 2});
+        hex += call(&mut cw, &mut cr, &req("image_data", a)).await["result"]["hex"]
+            .as_str()
+            .unwrap();
+    }
+    let want: String = big.iter().chain(b"zero").map(|b| format!("{b:02x}")).collect();
+    assert!(hex == want);
+    let again = json!({"id": v["result"]["id"], "offset": 0});
+    let gone = call(&mut cw, &mut cr, &req("image_data", again)).await;
+    assert!(gone["error"].as_str().unwrap().contains("gone"), "{gone}");
+
+    // 不給讀的：每張附原因，也不向 GitLab 下載
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &read(
+            "issue",
+            5,
+            "trusted",
+            &[&id('b'), &id('e'), &id('c'), &id('d'), &id('1'), &id('f'), &id('2')],
+        ),
+    )
+    .await;
+    let list = v["result"]["images"].as_array().unwrap();
+    for (i, why) in [
+        (0, "posted by mallory, who is not a trusted user"),
+        (2, "no such image"),
+        (3, "no such image"),
+        (4, "uploaded to another project"),
+        (5, "it was deleted"),
+        (6, "object storage"),
+    ] {
+        assert!(list[i]["error"].as_str().unwrap_or_default().contains(why), "{i}: {v}");
+    }
+    assert_eq!(list[1]["author"], "bob", "a trusted user posted the same image: {v}");
+    assert!(
+        !v.to_string().contains(&sec('2')) && !v.to_string().contains("bucket.example"),
+        "{v}"
+    );
+    let asked: Vec<String> = s
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.url.path().to_string())
+        .collect();
+    for c in ['b', 'c', 'd', '1'] {
+        assert!(
+            !asked.iter().any(|p| p.contains(&sec(c))),
+            "{c} was downloaded: {asked:?}"
+        );
+    }
+
+    // 上限：一張 10 MiB、一次合計 20 MiB
+    let v = call(
+        &mut cw,
+        &mut cr,
+        &read("issue", 5, "all", &[&id('5'), &id('3'), &id('4'), &id('b')]),
+    )
+    .await;
+    let list = v["result"]["images"].as_array().unwrap();
+    assert!(list[0]["error"].as_str().unwrap().contains("larger than 10 MiB"), "{v}");
+    assert_eq!(list[2]["size"], 10 * 1024 * 1024, "{v}");
+    assert!(list[3]["error"].as_str().unwrap().contains("another call"), "{v}");
+    let v = call(&mut cw, &mut cr, &read("mr", 77, "all", &[&id('b')])).await;
+    assert_eq!(v["result"]["images"][0]["author"], "mallory", "{v}");
+
+    for (line, why) in [
+        (read("mr", 77, "off", &[&id('b')]), "turned off"),
+        (read("issue", 6, "all", &[&id('a')]), "confidential"),
+        (read("issue", 5, "All", &[&id('a')]), "invalid arguments"),
+        (read("issue", 5, "all", &[]), "1 to 10"),
+        (read("issue", 5, "all", &["a"; 11]), "1 to 10"),
+        (read("issue", 5, "all", &[OLD]), "12 hex digits"),
+        (read("issue", 5, "all", &["../../../use"]), "12 hex digits"),
+        (read("wiki", 5, "all", &[&id('a')]), "invalid kind"),
+        (read("issue", 0, "all", &[&id('a')]), "invalid iid"),
+        (
+            req(
+                "read_images",
+                json!({"kind": "issue", "project": "7", "iid": 5, "images": [id('a')]}),
+            ),
+            "missing field",
+        ),
+        (
+            req(
+                "read_images",
+                json!({"kind": "issue", "project": "8", "iid": 5, "mode": "all", "images": [id('a')]}),
+            ),
+            "not in the gitlab scope",
+        ),
+    ] {
+        let v = call(&mut cw, &mut cr, &line).await;
+        assert!(v["error"].as_str().unwrap_or_default().contains(why), "{line}: {v}");
+    }
 }

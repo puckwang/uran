@@ -59,7 +59,7 @@ pub const ACTIONS: [&str; 5] = [
 
 /// 主對話可代核准的請求 (`agents.<名稱>.approves`)。全部可以由你勾選開放；沒列的動作、看不懂的 push 原因、
 /// 摘要不完整的請求固定留給你
-pub const APPROVABLE: [&str; 28] = uran_web_proto::agents::APPROVABLE;
+pub const APPROVABLE: [&str; 29] = uran_web_proto::agents::APPROVABLE;
 
 /// `approves` 省略時的預設：[`APPROVABLE`] 扣掉高風險的 (`APPROVES_OFF`)
 pub fn default_approves() -> Vec<String> {
@@ -137,8 +137,8 @@ const MAX_REPLY_SHOWN: usize = 16 * 1024;
 /// 沒有原因 (舊紀錄) 或不認得的原因不在範圍內
 pub fn parent_may_approve(names: &[String], a: &crate::tasks::Approval) -> bool {
     use crate::commands::daemon::{
-        ASK_ACTION, CLAIM_ACTION, COMMENT_ACTION, FORWARD_ACTION, LABEL_ACTION, PACKAGE_ACTION, READ_MR_ACTION,
-        RELATED_ACTION, REPLY_ACTION, TRANSFER_ACTION,
+        ASK_ACTION, CLAIM_ACTION, COMMENT_ACTION, FORWARD_ACTION, LABEL_ACTION, MERGE_ACTION, PACKAGE_ACTION,
+        READ_MR_ACTION, RELATED_ACTION, REPLY_ACTION, TRANSFER_ACTION,
     };
     let has = |n: &str| names.iter().any(|x| x == n);
     let listed = match a.action.as_str() {
@@ -151,6 +151,7 @@ pub fn parent_may_approve(names: &[String], a: &crate::tasks::Approval) -> bool 
         // 公開的 repo 送出後所有人都看得到：留給你
         "github create_mr" => a.detail != crate::commands::daemon::PUBLIC_DETAIL && has("create_mr"),
         "review approve" | "review unapprove" => has("mr_approve"),
+        MERGE_ACTION => has("mr_merge"),
         CLAIM_ACTION => has("claim"),
         TRANSFER_ACTION => has("transfer"),
         FORWARD_ACTION => has("forward"),
@@ -1254,9 +1255,9 @@ mod tests {
     fn default_approves_leave_out_the_risky_ones() {
         let mut a = crate::agents::AgentEntry::default();
         let d = listed_approves(&a);
-        assert_eq!(d.len(), APPROVABLE.len() - 4);
+        assert_eq!(d.len(), APPROVABLE.len() - 5);
         assert!(d.iter().any(|n| n == "bash") && d.iter().any(|n| n == "edit"));
-        for off in ["push_force", "label_any", "package", "claude_files"] {
+        for off in ["push_force", "mr_merge", "label_any", "package", "claude_files"] {
             assert!(!d.iter().any(|n| n == off), "{off}");
         }
         for own in [vec![], vec!["comment".to_string()]] {

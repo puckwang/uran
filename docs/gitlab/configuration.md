@@ -6,7 +6,7 @@
 
 | 變更 | 生效 |
 |---|---|
-| 收緊：關閉 `enabled`、`allow.*`、`allow_untrusted_creators`；移除觸發者、信任的使用者、範圍；加入排除；`approval.*` 改回 `ask`；`force_push`、`comment_any`、`label_any`、`read_mr_out_of_scope`、`large_mr`、`push_foreign`、`push_key_shapes`、`push_secrets`、`comment_filters` 變嚴；移除 `push_ci_merge_base`、`push_merge_own_only` 的專案；`max_changed_files` 變小；開啟 `mr.comment_draft`；`comment_visibility` 改回 `internal` | 存檔後立即生效：新任務、已排入與進行中的任務 (claim、checkout、留言、push) 都依新的設定檢查，不再符合的任務留在佇列 |
+| 收緊：關閉 `enabled`、`allow.*`、`allow_untrusted_creators`；移除觸發者、信任的使用者、範圍；加入排除；`approval.*` 改回 `ask`；`force_push`、`comment_any`、`label_any`、`read_mr_out_of_scope`、`large_mr`、`push_foreign`、`push_key_shapes`、`push_secrets`、`comment_filters`、`read.job_logs`、`read.images` 變嚴；`read.exclude_jobs` 增加；移除 `push_ci_merge_base`、`push_merge_own_only` 的專案；`max_changed_files` 變小；開啟 `mr.comment_draft`；`comment_visibility` 改回 `internal` | 存檔後立即生效：新任務、已排入與進行中的任務 (claim、checkout、留言、push) 都依新的設定檢查，不再符合的任務留在佇列 |
 | 改變 `url` | 立即停止處理 GitLab，下次 `uran start` 重啟 core daemon 並以新的值啟動 |
 | 放寬與其他欄位 (含 `repo_claude.keep` 移除項目) | 下次 `uran start` 生效，不重啟 core daemon；執行中的回合之後的操作也依新的設定 |
 | 設定讀不到 | 停止處理 GitLab |
@@ -100,7 +100,9 @@
 | `claim` | 接手不是指定給自己的任務 (`claim_task`、`request_related_mrs`) | 允許 |
 | `mr_update` | 設定 MR 的 reviewer (只限觸發者、信任的使用者與 bot)；詢問時改為[送出前審核](../web/reviews.md) | 詢問 |
 | `approve` | approve、unapprove MR | 詢問 |
+| `merge` | 合併範圍內的 MR (不需 claim；GitLab 認定可以合併時才會合併)。合併後收不回 | 詢問 |
 | `push_ci` | push 改到 CI 設定 (開關跟著 `push`) | 詢問 |
+| `pipeline` | 重跑 MR 的 pipeline 或觸發新的 ([`run_pipeline`](../mcp-tools.md#gitlab)) | 詢問 |
 
 - 推到專案的預設分支一律拒絕，不受權限影響
 - 放寬 (拒絕 → 詢問 → 允許) 需 `--yes`；WebUI 直接改，稽核記 `loosening: true`
@@ -122,6 +124,17 @@
     - `ask`：先存下，你在 WebUI [審核](../web/reviews.md)後才送出；沒有地方可以審核時 `label_on` 每次都要 `uran approval approve`
     - 也用於 `issue_update` 改 label；沒有地方可以審核時依 `issue_update` 的權限
     - `mr_update` (MR)、`issue_update` (Issue) 為拒絕時，那一類一律不能改
+- `gitlab.read.job_logs` (預設 `all`)：Agent 讀得到範圍內 MR 哪些 job 的 log
+    - `all` 全部，`failed` 只有失敗的，`off` 不給讀
+- `gitlab.read.exclude_jobs` (預設空白)：不給讀 log 的 job，填名稱或 stage，`*` 為萬用字元，不分大小寫，以 `,` 分隔，最多 100 個
+    - 例：`deploy*,release`
+    - 兩項只管 log：job 的名稱、狀態與測試報告照樣看得到
+    - 放寬 (`off` → `failed` → `all`、移除一項排除) 需 `--yes`；收緊立即生效
+- `gitlab.read.images` (預設 `trusted`)：Agent 看得到 MR、Issue 描述與留言中誰貼的圖片
+    - `all` 所有人，`trusted` 觸發者與信任的使用者，`off` 不給讀
+    - 不給讀的，文字中仍有標記，Agent 讀取時得到原因；要讓 Agent 看同事貼的圖，把同事加入 `gitlab.trusted_users`
+    - 描述以建立者為準：GitLab 不提供是誰後來改的
+    - 放寬 (`off` → `trusted` → `all`) 需 `--yes`；收緊立即生效
 - `gitlab.mr.triggers` (預設 `reviewer mention`)：MR 的 To-Do 觸發，各自開關：`reviewer` 指定 bot 為 reviewer，`mention` 在 MR 或留言 @bot
 - `gitlab.issue.triggers` (預設 `assignee mention`)：Issue 的 To-Do 觸發：`assignee` 指派給 bot，`mention` @bot
     - 以空白或 `,` 分隔，空字串為全部關閉：只剩觸發 label、`uran task add --mr`、`--issue` 與 WebUI 建立的任務

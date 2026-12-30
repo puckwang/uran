@@ -256,15 +256,52 @@ struct NoArgs {}
 /// 讀取類 tool 的分頁起點 (上一頁的 `next_offset`) 上限
 const MAX_OFFSET: u32 = 1_000_000;
 
-/// `read_reports`：`job` 只讀這個失敗的 job 較長的 log
+/// `read_reports`：自己 claim 的 MR 任務 (`id`)，或範圍內任一 MR (`project` 與 `iid`)
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReportsArgs {
-    id: i64,
+    #[serde(default)]
+    id: Option<i64>,
+    #[serde(default)]
+    project: Option<String>,
+    #[serde(default)]
+    iid: Option<u64>,
     #[serde(default)]
     offset: u32,
+    /// 這個 MR 的哪個 pipeline；省略時為最新的
+    #[serde(default)]
+    pipeline: Option<u64>,
+    /// 列出所有 job，不讀報告
+    #[serde(default)]
+    jobs: bool,
+    /// 只讀這個 job 的 log
     #[serde(default)]
     job: Option<u64>,
+    /// `job` 的 log 從第幾行起
+    #[serde(default)]
+    line: Option<u64>,
+}
+
+/// `read_images`：範圍內任一 MR、Issue 描述與公開留言中的圖片
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadImagesArgs {
+    kind: String,
+    project: String,
+    iid: u64,
+    /// 文字中 `[image <編號>: 檔名]` 的編號
+    images: Vec<String>,
+}
+
+/// `run_pipeline`：`action` 為 `retry` (重跑最新 pipeline 失敗的 job) 或 `new`
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RunPipelineArgs {
+    project: String,
+    iid: u64,
+    action: String,
+    #[serde(default)]
+    approval_id: Option<i64>,
 }
 
 /// `read_threads`：`note_offset` 只讀第 `offset` 個 thread、從這則留言起
@@ -504,6 +541,20 @@ struct LabelOnArgs {
     add_labels: Vec<String>,
     #[serde(default)]
     remove_labels: Vec<String>,
+    #[serde(default)]
+    approval_id: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MergeMrArgs {
+    project: String,
+    iid: u64,
+    /// agent 看過的 HEAD：和 MR 目前的不同時拒絕
+    sha: String,
+    /// 省略時依 MR 與專案的設定
+    #[serde(default)]
+    squash: Option<bool>,
     #[serde(default)]
     approval_id: Option<i64>,
 }
@@ -4693,22 +4744,9 @@ fn dispatch(store: &Store, env: &Env, mut req: Request) -> Result<Value> {
             let out = oberon_link(env)?.call("mr_versions", call, oberon::CHECKOUT_TIMEOUT)?;
             Ok(untrusted("versions", out))
         }
-        "read_reports" => {
-            let a: ReportsArgs = args(req.args)?;
-            let off = offset(a.offset)?;
-            if a.job == Some(0) || a.job.is_some() && off > 0 {
-                return Err(Error::new(
-                    "job must be an id from failed_jobs, and is not used with offset",
-                ));
-            }
-            let ext = own_mr(store, env, positive(a.id)?, agent)?;
-            let mut call = json!({"kind": "mr", "project_id": ext.project_id, "iid": ext.iid, "offset": off});
-            if let Some(j) = a.job {
-                call["job"] = json!(j);
-            }
-            let out = oberon_link(env)?.call("read_reports", call, oberon::CHECKOUT_TIMEOUT)?;
-            Ok(untrusted("reports", out))
-        }
+        "read_reports" => read_reports(store, env, agent, args(req.args)?),
+        "read_images" => read_images(env, agent, args(req.args)?),
+        "run_pipeline" => run_pipeline(store, env, agent, args(req.args)?),
         "read_issue" => {
             let a: ReadIssueArgs = args(req.args)?;
             if !valid_project_ref(&a.project) || a.iid == 0 || a.iid > i64::MAX as u64 {
@@ -4771,6 +4809,7 @@ fn dispatch(store: &Store, env: &Env, mut req: Request) -> Result<Value> {
         }
         "comment_on" => comment_on(store, env, agent, &req.session, &reason, args(req.args)?),
         "label_on" => label_on(store, env, agent, &req.session, &reason, args(req.args)?),
+        "merge_mr" => merge_mr(store, env, agent, args(req.args)?),
         "ask_human" => {
             let a: AskHumanArgs = args(req.args)?;
             let id = positive(a.id)?;
@@ -4875,6 +4914,8 @@ pub const HUMAN_TAKEOVER: &str = "needs a human: ";
 pub const COMMENT_ACTION: &str = "comment";
 /// `label_on` 的核准動作 (`gitlab.label_any = ask`)
 pub const LABEL_ACTION: &str = "label";
+/// `merge_mr` 的核准動作 (`gitlab.approval.merge = "ask"`)
+pub const MERGE_ACTION: &str = "gitlab merge";
 /// `request_related_mrs` 的核准動作
 pub const RELATED_ACTION: &str = "related mrs";
 /// 接手不是指定給自己的任務 (claim 權限為詢問或不受信任)、轉給沒有 session 且不能直接接手的 agent、讀範圍外的 MR、請求套件的核准動作
@@ -5765,6 +5806,234 @@ fn label_on(store: &Store, env: &Env, agent: &str, session: &str, reason: &Reaso
         return Err(already_used(id));
     }
     send_spent(store, env, spent, "set_labels", call, oberon::COMMENT_TIMEOUT)
+}
+
+/// `read_reports`：pipeline 的報告、job 清單與 log。哪些 log 可以讀由 `gitlab.read` 決定，每次呼叫時帶給 oberon
+fn read_reports(store: &Store, env: &Env, agent: &str, a: ReportsArgs) -> Result<Value> {
+    let off = offset(a.offset)?;
+    if [a.pipeline, a.job, a.line].contains(&Some(0)) {
+        return Err(Error::new("pipeline, job and line must be 1 or more"));
+    }
+    if a.job.is_some() && (off > 0 || a.jobs || a.pipeline.is_some()) {
+        return Err(Error::new("job is not used with offset, jobs or pipeline"));
+    }
+    if a.line.is_some() && a.job.is_none() {
+        return Err(Error::new("line needs job"));
+    }
+    let read = env.gitlab().read.clone();
+    let mut call = json!({"kind": "mr", "offset": off, "jobs": a.jobs,
+        "logs": {"mode": read.job_logs, "exclude": read.exclude_jobs}});
+    let claimed = a.id.is_some();
+    match (a.id, a.project, a.iid) {
+        (Some(id), None, None) => {
+            let ext = own_mr(store, env, positive(id)?, agent)?;
+            call["project_id"] = json!(ext.project_id);
+            call["iid"] = json!(ext.iid);
+        }
+        (None, Some(project), Some(iid)) => {
+            check_item("mr", &project, iid)?;
+            env.gitlab().require(env.gitlab().allow.review_mr, "review_mr")?;
+            call["project"] = json!(project);
+            call["iid"] = json!(iid);
+        }
+        _ => {
+            return Err(Error::new(
+                "give either id (an MR task you claimed) or project and iid (any merge request in scope)",
+            ));
+        }
+    }
+    for (k, v) in [("pipeline", a.pipeline), ("job", a.job), ("line", a.line)] {
+        if let Some(v) = v {
+            call[k] = json!(v);
+        }
+    }
+    let out = oberon_link(env)?.call("read_reports", call, oberon::CHECKOUT_TIMEOUT)?;
+    if !claimed {
+        in_scope(env, &out)?;
+    }
+    Ok(untrusted("reports", out))
+}
+
+/// `read_images` 一次的張數與合計大小 (oberon 也限制)
+const MAX_IMAGES: usize = 10;
+const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+
+/// `read_images`：oberon 找出並下載圖片 (誰貼的可以讀由 `gitlab.read.images` 決定，每次呼叫時帶給 oberon)，
+/// core 確認真的是圖片後存到 agent 唯讀的 `/uploads`，agent 用 Read 開。一張不能讀時只有那張附原因
+fn read_images(env: &Env, agent: &str, a: ReadImagesArgs) -> Result<Value> {
+    check_item(&a.kind, &a.project, a.iid)?;
+    let id_ok = |i: &String| i.len() == 12 && i.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    if !(1..=MAX_IMAGES).contains(&a.images.len()) || !a.images.iter().all(id_ok) {
+        return Err(Error::new(
+            "images must be 1 to 10 ids: the 12 hex digits in [image <id>: name]",
+        ));
+    }
+    let g = env.gitlab();
+    if a.kind == "mr" {
+        g.require(g.allow.review_mr, "review_mr")?;
+    } else {
+        require_read(env)?;
+    }
+    let off = || {
+        Error::new(
+            "reading images is turned off (gitlab.read.images = off); if you need them, ask the user to change it in Settings",
+        )
+    };
+    if g.read.images == "off" {
+        return Err(off());
+    }
+    let link = oberon_link(env)?;
+    let call = json!({"kind": a.kind, "project": a.project, "iid": a.iid, "images": a.images, "mode": g.read.images});
+    let out = link.call("read_images", call, oberon::CHECKOUT_TIMEOUT)?;
+    in_scope(env, &out)?;
+    let invalid = || Error::new("oberon: invalid image result");
+    let list = out.get("images").and_then(Value::as_array).ok_or_else(invalid)?;
+    let size = |i: &Value| i.get("size").and_then(Value::as_u64).unwrap_or(0);
+    let total = list.iter().fold(0u64, |n, i| n.saturating_add(size(i)));
+    if list.len() > MAX_IMAGES || total > MAX_IMAGE_BYTES {
+        return Err(invalid());
+    }
+    let id = out.get("id").and_then(Value::as_str).unwrap_or_default();
+    let data = super::gitlab_src::read_parts(link, "image_data", id, total as usize)?;
+    // 下載期間使用者可能收緊設定
+    if env.gitlab().read.images != g.read.images {
+        return Err(Error::new(
+            "gitlab.read.images changed while the images were read; try again",
+        ));
+    }
+    let home = env
+        .home
+        .as_ref()
+        .ok_or_else(|| Error::new("the images cannot be saved"))?;
+    let cfg = env.config_or("the images cannot be saved")?;
+    let mut rest = data.as_slice();
+    let mut images = Vec::new();
+    for i in list {
+        let mut i = i.clone();
+        let (one, after) = rest.split_at(size(&i) as usize);
+        rest = after;
+        let o = i.as_object_mut().ok_or_else(invalid)?;
+        if !o.contains_key("error") {
+            match super::uploads::save_gitlab_image(home, &cfg, agent, one) {
+                Ok(saved) => o.insert("file".into(), json!(saved)),
+                Err(e) => {
+                    o.remove("size");
+                    o.insert("error".into(), json!(e.0))
+                }
+            };
+        }
+        images.push(i);
+    }
+    Ok(untrusted(
+        "images",
+        json!({"project_id": out["project_id"], "path": out["path"], "images": images}),
+    ))
+}
+
+/// `run_pipeline`：重跑範圍內任一 MR 最新 pipeline 失敗的 job，或觸發新的 pipeline (不需要 claim 任務)。
+/// 依權限 `pipeline` 的三態，核准綁定專案 id、iid、動作、MR 的 commit 與最新的 pipeline。pipeline 以 bot 的權限執行
+/// MR 作者的 CI，所以作者不受信任時一律先問。能不能執行 (fork、受保護的分支等) 由 oberon 檢查
+fn run_pipeline(store: &Store, env: &Env, agent: &str, a: RunPipelineArgs) -> Result<Value> {
+    check_item("mr", &a.project, a.iid)?;
+    if !matches!(a.action.as_str(), "retry" | "new") {
+        return Err(Error::new("action must be retry or new"));
+    }
+    let mut g = (*env.gitlab()).clone();
+    g.require(g.allow.review_mr, "review_mr")?;
+    g.require(g.allow.pipeline, "pipeline")?;
+    let link = oberon_link(env)?;
+    let info = link.call(
+        "pipeline_check",
+        json!({"project": a.project, "iid": a.iid, "action": a.action}),
+        oberon::COMMENT_TIMEOUT,
+    )?;
+    in_scope(env, &info)?;
+    let text = |k: &str| info.get(k).and_then(Value::as_str).unwrap_or_default();
+    let (project_id, sha, author) = (info["project_id"].as_u64().unwrap_or(0), text("sha"), text("author"));
+    let pipeline = info.get("pipeline").and_then(Value::as_u64);
+    if project_id == 0 || sha.is_empty() || a.action == "retry" && pipeline.is_none() {
+        return Err(Error::new("oberon: invalid pipeline_check result"));
+    }
+    if !g.trusted_for("mr", author) && !g.bot_username.eq_ignore_ascii_case(author) {
+        g.approval.pipeline = "ask".into();
+    }
+    let call = json!({"project_id": project_id, "iid": a.iid, "action": a.action, "sha": sha, "pipeline": pipeline});
+    let item = format!("{}!{}", one_line(text("path"), 255), a.iid);
+    let summary = approval_text::run_pipeline(
+        agent,
+        &item,
+        pipeline.filter(|_| a.action == "retry"),
+        // 重跑的是那個 pipeline 的 commit，不一定是 MR 最新的
+        Some(text("pipeline_sha"))
+            .filter(|s| a.action == "retry" && !s.is_empty())
+            .unwrap_or(sha),
+        author,
+    );
+    // 不綁任務 (task 0)：同樣的請求重送時沿用同一個核准
+    match ask_gate_as(
+        store,
+        env,
+        &g,
+        "pipeline",
+        0,
+        agent,
+        a.approval_id,
+        &call,
+        &summary,
+        "",
+        "",
+    )? {
+        Gate::Wait(v) => Ok(v),
+        Gate::Go(spent) => send_spent(store, env, spent, "run_pipeline", call, oberon::COMMENT_TIMEOUT),
+    }
+}
+
+/// `merge_mr`：合併範圍內的 MR (不需要 claim 任務)。權限依 `gitlab.allow.merge`、`gitlab.approval.merge`；詢問時核准綁定
+/// agent、專案 id、iid、HEAD、目標分支與 squash。不論哪一種都要 GitLab 認定可以合併，且 HEAD 是 agent 看過的那一個
+fn merge_mr(store: &Store, env: &Env, agent: &str, a: MergeMrArgs) -> Result<Value> {
+    check_item("mr", &a.project, a.iid)?;
+    if !valid_sha(&a.sha) {
+        return Err(Error::new("sha must be 40 lowercase hex characters"));
+    }
+    let g = env.gitlab();
+    g.require(g.allow.merge, "merge")?;
+    g.require(g.handles("mr"), kind_switch("mr"))?;
+    // 每次都重新查 (核准後重送也是)：HEAD、目標分支或 squash 變了就和核准的不符
+    let m = oberon_link(env)?.call(
+        "merge_check",
+        json!({"project": a.project, "iid": a.iid}),
+        oberon::COMMENT_TIMEOUT,
+    )?;
+    in_scope(env, &m)?;
+    let text = |k: &str| m.get(k).and_then(Value::as_str).unwrap_or_default();
+    let invalid = || Error::new("oberon: invalid merge_check result");
+    let project_id = m.get("project_id").and_then(Value::as_u64).ok_or_else(invalid)?;
+    let (head, target) = (text("sha"), text("target_branch"));
+    if !valid_sha(head) || target.is_empty() {
+        return Err(invalid());
+    }
+    if head != a.sha {
+        return Err(Error::new(format!(
+            "the merge request is now at {head}, not {}: review the new commits, then call merge_mr with the new sha (a new approval is needed)",
+            a.sha
+        )));
+    }
+    let squash = a
+        .squash
+        .unwrap_or_else(|| m.get("squash").and_then(Value::as_bool) == Some(true));
+    let call = json!({"project_id": project_id, "iid": a.iid, "sha": head, "target_branch": target, "squash": squash});
+    let summary = approval_text::merge(agent, text("path"), a.iid, &m, squash);
+    // 使用者核准前要看得到完整的分支與標題
+    if summary.contains(crate::permits::CUT) {
+        return Err(Error::new(
+            "the branch names or the title are too long to show in one approval; ask the user to merge it",
+        ));
+    }
+    let spent = match ask_gate(store, env, "merge", 0, agent, a.approval_id, &call, &summary, "", "")? {
+        Gate::Go(s) => s,
+        Gate::Wait(v) => return Ok(v),
+    };
+    send_spent(store, env, spent, "merge", call, oberon::COMMENT_TIMEOUT)
 }
 
 /// `comment_on`：對範圍內任一 MR、Issue 留言 (不需要 claim 任務)。依 `gitlab.comment_any`：`deny` 拒絕、`ask` 每則經
@@ -7397,6 +7666,8 @@ const GITLAB_OPS: &[&str] = &[
     "mr_versions",
     "read_issue",
     "read_reports",
+    "read_images",
+    "run_pipeline",
     "search_code",
     "list_projects",
     "list_mrs",
@@ -7406,6 +7677,7 @@ const GITLAB_OPS: &[&str] = &[
     "list_labels",
     "comment_on",
     "label_on",
+    "merge_mr",
     "propose_reply",
 ];
 
@@ -7627,6 +7899,8 @@ fn slow_request(line: &[u8]) -> Option<(bool, String)> {
             | "mr_versions"
             | "read_issue"
             | "read_reports"
+            | "read_images"
+            | "run_pipeline"
             | "search_code"
             | "list_projects"
             | "list_mrs"
@@ -7636,6 +7910,7 @@ fn slow_request(line: &[u8]) -> Option<(bool, String)> {
             | "list_labels"
             | "comment_on"
             | "label_on"
+            | "merge_mr"
             // 在 agent 容器內執行 git diff (最多 CHECKLIST_TIMEOUT)
             | "checklist_gen"
             // 在 agent 容器內讀 lockfile，再等 cressida
@@ -14164,6 +14439,140 @@ mod tests {
         );
     }
 
+    /// merge_mr：預設每次核准，綁定 HEAD、目標分支與 squash；之後有新的 push 或換了目標分支要重新核准，用過的不能再用；
+    /// 允許時直接合併，但仍要求 agent 看過的 HEAD；拒絕、範圍外、GitLab 不能合併時不送出，也不請求核准
+    #[test]
+    fn merge_mr_follows_the_policy_and_binds_the_approval() {
+        let (_t, s) = store();
+        let calls = Arc::new(Mutex::new(vec![]));
+        let (one, two) = ("a".repeat(40), "b".repeat(40));
+        let now = Arc::new(Mutex::new(
+            json!({"project_id": 7, "path": "g/p", "sha": one, "source_branch": "feat", "target_branch": "main",
+            "pipeline": "success", "unresolved": 0, "unresolved_more": false, "approved": 1, "approvals_left": 0,
+            "squash": true, "remove_source_branch": false, "title": "Fix login"}),
+        ));
+        let fail = Arc::new(Mutex::new(None::<String>));
+        let (c2, n2, f2) = (calls.clone(), now.clone(), fail.clone());
+        let mut env = gitlab_env(Oberon::fake(move |op, args| {
+            c2.lock().unwrap().push((op.to_string(), args.clone()));
+            match op {
+                "merge_check" => match f2.lock().unwrap().clone() {
+                    Some(e) => Err(e),
+                    None => Ok(n2.lock().unwrap().clone()),
+                },
+                _ => Ok(json!({"merged": true})),
+            }
+        }));
+        let sent = || sent_ops(&calls, "merge");
+        let base = json!({"project": "g/p", "iid": 3, "sha": one});
+        let with = |more: Value| {
+            let mut a = base.clone();
+            a.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            a
+        };
+        let merge = |env: &Env, a: Value| call_op(&s, env, "merge_mr", a);
+        let refused = |env: &Env, a: Value, why: &str| {
+            let r = merge(env, a);
+            assert!(r["error"].as_str().is_some_and(|e| e.contains(why)), "{why}: {r}");
+        };
+        assert_eq!(env.gitlab.permission("merge"), Permission::Ask, "asks by default");
+
+        // 不請求核准就拒絕：sha 變形、舊的 HEAD、GitLab 不能合併、範圍外、看不到全部
+        for sha in ["", "HEAD", &"a".repeat(39), &"A".repeat(40), &format!("{one}\n")] {
+            refused(&env, with(json!({"sha": sha})), "40 lowercase hex");
+        }
+        for bad in [json!({"iid": 0}), json!({"project": "g/../p"})] {
+            refused(&env, with(bad), "give a project");
+        }
+        refused(&env, with(json!({"project": "github:o/r"})), "does not support GitHub");
+        assert!(calls.lock().unwrap().is_empty(), "rejected before calling oberon");
+        assert_eq!(
+            merge(&env, with(json!({"target_branch": "main"})))["ok"],
+            false,
+            "unknown field"
+        );
+        refused(&env, with(json!({"sha": two})), "is now at");
+        *fail.lock().unwrap() = Some("not mergeable: ci_must_pass".into());
+        refused(&env, base.clone(), "ci_must_pass");
+        *fail.lock().unwrap() = None;
+        let set = |k: &str, v: Value| now.lock().unwrap()[k] = v;
+        set("title", json!("x".repeat(256)));
+        refused(&env, base.clone(), "too long");
+        set("title", json!("a\u{202e}b"));
+        refused(&env, base.clone(), "too long");
+        set("title", json!("Fix login"));
+        set("project_id", json!(99));
+        set("path", json!("out/side"));
+        refused(&env, base.clone(), "not in the gitlab scope");
+        set("project_id", json!(7));
+        set("path", json!("g/p"));
+        assert_eq!((s.pending_total("main").unwrap(), sent().len()), (0, 0));
+
+        // 詢問：卡片列出判斷要用的內容；主對話預設不能代核准，勾選後才可以
+        let ask = || {
+            merge(&env, base.clone())["result"]["pending_approval"]
+                .as_i64()
+                .expect("needs approval")
+        };
+        let ap = ask();
+        assert_eq!(ask(), ap, "the same request reuses the approval");
+        let a = s.approval(ap).unwrap().unwrap();
+        assert_eq!(
+            a.summary,
+            format!(
+                "main wants to merge g/p!3 from feat into main ({one}); pipeline: success; unresolved threads: 0; \
+                 approvals: 1 (0 more required); squash: yes; delete source branch: no; title: Fix login"
+            )
+        );
+        let default = crate::permits::default_approves();
+        assert!(!default.iter().any(|n| n == "mr_merge") && default.iter().any(|n| n == "mr_approve"));
+        assert!(!crate::permits::parent_may_approve(&default, &a));
+        assert!(crate::permits::parent_may_approve(&["mr_merge".into()], &a));
+        // 還沒核准、別的 agent、別的核准動作都不能用
+        let id = json!({"approval_id": ap});
+        assert_eq!(merge(&env, with(id.clone()))["ok"], false, "not approved yet");
+        s.decide(ap, true).unwrap();
+        for other in [
+            json!({"iid": 4, "approval_id": ap}),
+            json!({"squash": false, "approval_id": ap}),
+        ] {
+            assert_eq!(merge(&env, with(other.clone()))["ok"], false, "{other}");
+        }
+        let line = json!({"id": 1, "op": "merge_mr", "agent": "other", "args": with(id.clone())}).to_string();
+        let r: Value = serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap();
+        assert_eq!(r["ok"], false, "{r}");
+        // 核准後有新的 push：舊的 sha 不行，新的 sha 也不能沿用；換了目標分支也不行
+        set("sha", json!(two));
+        refused(&env, with(id.clone()), "is now at");
+        assert_eq!(merge(&env, with(json!({"sha": two, "approval_id": ap})))["ok"], false);
+        set("sha", json!(one));
+        set("target_branch", json!("production"));
+        assert_eq!(merge(&env, with(id.clone()))["ok"], false, "retargeted");
+        set("target_branch", json!("main"));
+        assert!(sent().is_empty());
+        let r = merge(&env, with(id.clone()));
+        assert_eq!(r["result"]["merged"], true, "{r}");
+        assert_eq!(
+            sent(),
+            [json!({"project_id": 7, "iid": 3, "sha": one, "target_branch": "main", "squash": true})]
+        );
+        assert_eq!(merge(&env, with(id.clone()))["ok"], false, "used once");
+        assert_eq!(sent().len(), 1);
+
+        // 允許：直接合併，HEAD 與範圍照樣檢查
+        env.gitlab.approval.merge = "auto".into();
+        refused(&env, with(json!({"sha": two})), "is now at");
+        assert_eq!(merge(&env, with(json!({"squash": false})))["ok"], true);
+        assert_eq!(sent()[1]["squash"], false);
+        // 拒絕 (不因 approval.merge 為 auto 而能用)、不處理 MR
+        env.gitlab.allow.merge = false;
+        refused(&env, base.clone(), "gitlab.allow.merge");
+        env.gitlab.allow.merge = true;
+        env.gitlab.allow.review_mr = false;
+        refused(&env, base.clone(), "gitlab.allow.review_mr");
+        assert_eq!(sent().len(), 2);
+    }
+
     /// label_on：依類型送 MR 或 Issue；參數不合、設定為拒絕、類型的更新或處理關閉、專案不在範圍內時都不送出；
     /// 詢問時核准綁定 agent、對象與 label，用過的不能再用
     #[test]
@@ -14301,6 +14710,112 @@ mod tests {
         assert_eq!(call_op(&s, &env, "label_on", again.clone())["ok"], true);
         assert_eq!(call_op(&s, &env, "label_on", again)["ok"], false, "used once");
         assert_eq!(sent().len(), 3);
+    }
+
+    /// run_pipeline：預設先問；核准綁定 commit、pipeline 與動作；設為允許時，作者不受信任的 MR 仍先問；拒絕時不查 GitLab
+    #[test]
+    fn run_pipeline_asks_and_binds_what_was_approved() {
+        let (_t, s) = store();
+        let calls = Arc::new(Mutex::new(vec![]));
+        let c2 = calls.clone();
+        let state = Arc::new(Mutex::new(("a".repeat(40), 50u64, "alice")));
+        let now = state.clone();
+        let mut env = gitlab_env(Oberon::fake(move |op, args| {
+            c2.lock().unwrap().push((op.to_string(), args.clone()));
+            let (sha, pipeline, author) = now.lock().unwrap().clone();
+            Ok(match op {
+                "pipeline_check" => {
+                    let (id, path) = if args["project"] == "out/side" {
+                        (99, "out/side")
+                    } else {
+                        (7, "g/p")
+                    };
+                    json!({"project_id": id, "path": path, "iid": args["iid"], "author": author, "sha": sha,
+                        "pipeline": pipeline, "pipeline_sha": "b".repeat(40)})
+                }
+                _ => json!({"pipeline": 51, "status": "pending"}),
+            })
+        }));
+        let sent = || sent_ops(&calls, "run_pipeline");
+        let on = |more: Value| {
+            let mut a = json!({"project": "g/p", "iid": 3, "action": "retry"});
+            a.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            a
+        };
+        let run = |env: &Env, more: Value| call_op(&s, env, "run_pipeline", on(more));
+        assert_eq!(env.gitlab.permission("pipeline"), Permission::Ask, "asks by default");
+
+        let r = run(&env, json!({}));
+        let ap = r["result"]["pending_approval"].as_i64().expect("needs approval");
+        let a = s.approval(ap).unwrap().unwrap();
+        assert_eq!(
+            (a.action.as_str(), a.summary.as_str()),
+            (
+                "gitlab pipeline",
+                "main wants to rerun the failed jobs of pipeline 50 for g/p!3 at commit bbbbbbbbbbbb; author alice"
+            )
+        );
+        // 主對話不能代核准
+        let all: Vec<String> = ["mr_update", "create_mr", "push", "comment"].map(String::from).to_vec();
+        assert!(!crate::permits::parent_may_approve(&all, &a));
+        assert_eq!(run(&env, json!({"approval_id": ap}))["ok"], false, "not approved yet");
+        s.decide(ap, true).unwrap();
+        // 換成別的動作、MR；之後有新 commit、新 pipeline：核准不能用
+        for other in [json!({"action": "new"}), json!({"iid": 4})] {
+            let mut m = other.clone();
+            m["approval_id"] = json!(ap);
+            assert_eq!(run(&env, m)["ok"], false, "{other}");
+        }
+        let was = state.lock().unwrap().clone();
+        for changed in [("c".repeat(40), 50, "alice"), ("a".repeat(40), 52, "alice")] {
+            *state.lock().unwrap() = changed;
+            assert_eq!(run(&env, json!({"approval_id": ap}))["ok"], false);
+        }
+        *state.lock().unwrap() = was;
+        assert!(sent().is_empty());
+        let r = run(&env, json!({"approval_id": ap}));
+        assert_eq!(r["result"], json!({"pipeline": 51, "status": "pending"}), "{r}");
+        assert_eq!(
+            sent(),
+            [json!({"project_id": 7, "iid": 3, "action": "retry", "sha": "a".repeat(40), "pipeline": 50})]
+        );
+        assert_eq!(run(&env, json!({"approval_id": ap}))["ok"], false, "used once");
+
+        // 參數變形、範圍外、指定 job 都不送出
+        for bad in [
+            json!({"action": "Retry"}),
+            json!({"action": "play"}),
+            json!({"iid": 0}),
+            json!({"project": "../p"}),
+            json!({"project": "out/side"}),
+            json!({"job": 61}),
+            json!({"pipeline": 50}),
+        ] {
+            let r = run(&env, bad.clone());
+            assert_eq!(r["ok"], false, "{bad}: {r}");
+        }
+        assert_eq!((sent().len(), s.pending_total("main").unwrap()), (1, 0));
+
+        // 允許：信任的作者與 bot 自己的 MR 直接執行，其他人的仍先問
+        env.gitlab.approval.pipeline = "auto".into();
+        for (n, (author, direct)) in [("Alice", true), ("uran-bot", true), ("mallory", false), ("", false)]
+            .into_iter()
+            .enumerate()
+        {
+            state.lock().unwrap().2 = author;
+            let r = run(&env, json!({"action": "new", "iid": 10 + n}));
+            assert_eq!(r["result"]["pending_approval"].is_null(), direct, "{author}: {r}");
+        }
+        assert_eq!(sent().len(), 3);
+        // 拒絕：連檢查都不送
+        env.gitlab.allow.pipeline = false;
+        let before = calls.lock().unwrap().len();
+        let r = run(&env, json!({}));
+        assert!(
+            r["error"].as_str().unwrap().contains("gitlab.allow.pipeline is off"),
+            "{r}"
+        );
+        assert_eq!(calls.lock().unwrap().len(), before);
     }
 
     /// propose_reply：建立核准 (內容與 SHA-256 存在核准)，不呼叫 oberon；核准後 daemon 以核准的內容發出 (經清洗與前綴，
@@ -17310,6 +17825,8 @@ mod tests {
             approve: false,
             mr_update: false,
             claim: false,
+            pipeline: false,
+            merge: false,
         };
         // 類型開關 (review_mr、process_issue) 開著時，其他開關各自擋下 (類型開關關閉時任務綁定的 op 一律先被它擋下)
         let mut kinds_on = gitlab_env(fake_oberon(Arc::new(Mutex::new("a".repeat(40))), calls.clone()));
@@ -17356,6 +17873,22 @@ mod tests {
             ("resolve_thread", json!({"id": mr, "discussion_id": "ab"}), "review_mr"),
             ("mr_versions", json!({"id": mr}), "review_mr"),
             ("read_reports", json!({"id": mr}), "review_mr"),
+            ("read_reports", json!({"project": "g/p", "iid": 5}), "review_mr"),
+            (
+                "read_images",
+                json!({"kind": "mr", "project": "g/p", "iid": 5, "images": ["0123456789ab"]}),
+                "review_mr",
+            ),
+            (
+                "run_pipeline",
+                json!({"project": "g/p", "iid": 5, "action": "new"}),
+                "review_mr",
+            ),
+            (
+                "run_pipeline",
+                json!({"project": "g/p", "iid": 5, "action": "new"}),
+                "pipeline",
+            ),
             (
                 "read_issue",
                 json!({"project": "g/p", "iid": 4}),
@@ -17377,6 +17910,113 @@ mod tests {
             assert!(err.contains(&want), "{op}: {r}");
         }
         assert!(calls.lock().unwrap().is_empty(), "{:?}", calls.lock().unwrap());
+    }
+
+    /// read_images：設定由 core 帶給 oberon、範圍再查一次、存成 agent 讀得到的檔案；不是圖片的不存
+    #[test]
+    fn read_images_saves_only_real_images_in_scope() {
+        const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x03rest";
+        let (tmp, s) = store();
+        let calls = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+        let c2 = calls.clone();
+        let html = b"<script>";
+        let hex: String = PNG.iter().chain(html).map(|b| format!("{b:02x}")).collect();
+        let mut env = gitlab_env(Oberon::fake(move |op, args| {
+            c2.lock().unwrap().push((op.to_string(), args.clone()));
+            if op == "image_data" {
+                let at = args["offset"].as_u64().unwrap() as usize * 2;
+                // 一次一小段；`more` 給的比清單多
+                let end = if args["id"] == "more" {
+                    hex.len()
+                } else {
+                    hex.len().min(at + 20)
+                };
+                return Ok(json!({"hex": hex[at..end]}));
+            }
+            let mut out = json!({"project_id": 7, "path": "g/p", "id": "k", "images": [
+                {"image": "a".repeat(12), "name": "../x.png", "author": "alice", "size": PNG.len()},
+                {"image": "b".repeat(12), "error": "posted by mallory"},
+                {"image": "c".repeat(12), "name": "c.png", "author": "alice", "size": html.len()}]});
+            match args["iid"].as_u64() {
+                Some(90) => out["path"] = json!("other/x"),
+                Some(91) => (out["id"], out["images"][0]["size"]) = (json!("more"), json!(3)),
+                Some(92) => out["images"][0]["size"] = json!(21 * 1024 * 1024),
+                Some(93) => out["images"][0]["size"] = json!(u64::MAX),
+                _ => {}
+            }
+            if out["path"] == "other/x" {
+                out["project_id"] = json!(99);
+            }
+            Ok(out)
+        }));
+        let home = crate::home::Home::open_at(&tmp.path().join("uran")).unwrap();
+        let mut cfg = crate::config::Config {
+            gitlab: env.gitlab.clone(),
+            ..Default::default()
+        };
+        cfg.agents.insert("main".into(), Default::default());
+        cfg.save(&home).unwrap();
+        env.cfg_override = Some(Arc::new(cfg));
+        env.home = Some(home.clone());
+        let ask = |env: &Env, kind: &str, iid: u64, images: Value| -> Value {
+            let args = json!({"kind": kind, "project": "g/p", "iid": iid, "images": images});
+            let line = json!({"id": 1, "op": "read_images", "agent": "main", "args": args}).to_string();
+            serde_json::from_str(&handle_line(&s, env, line.as_bytes()).unwrap()).unwrap()
+        };
+        let one = json!(["a".repeat(12)]);
+        let r = ask(&env, "issue", 5, one.clone());
+        assert_eq!(r["result"]["untrusted"], true, "{r}");
+        let list = r["result"]["images"]["images"].as_array().unwrap();
+        let file = list[0]["file"].as_str().unwrap();
+        assert!(file.starts_with("/uploads/") && file.ends_with("/image.png"), "{r}");
+        let real = home
+            .path(crate::home::UPLOADS)
+            .join("0")
+            .join(&file["/uploads/".len()..]);
+        assert!(std::fs::read(real).unwrap() == PNG);
+        assert_eq!(list[1]["error"], "posted by mallory");
+        assert!(list[2]["error"].as_str().unwrap().contains("not an image") && list[2]["file"].is_null());
+        assert_eq!(
+            sent_ops(&calls, "read_images"),
+            [json!({"kind": "issue", "project": "g/p", "iid": 5, "images": one, "mode": "trusted"})]
+        );
+        let saved = || {
+            std::fs::read_dir(home.path(crate::home::UPLOADS).join("0"))
+                .unwrap()
+                .count()
+        };
+        assert_eq!(saved(), 1);
+        // oberon 的結果不對：不存
+        for (iid, why) in [
+            (90, "not in the gitlab scope"),
+            (91, "unexpected file content"),
+            (92, "invalid image result"),
+            (93, "invalid image result"),
+        ] {
+            let r = ask(&env, "mr", iid, one.clone());
+            assert!(r["error"].as_str().unwrap_or_default().contains(why), "{iid}: {r}");
+        }
+        assert_eq!(saved(), 1);
+        // 參數不對、關閉時不問 oberon
+        calls.lock().unwrap().clear();
+        for bad in [
+            json!([]),
+            json!(vec!["a".repeat(12); 11]),
+            json!(["A".repeat(12)]),
+            json!(["a".repeat(32)]),
+            json!(["../../../use"]),
+            json!("a"),
+        ] {
+            assert_eq!(ask(&env, "mr", 5, bad.clone())["ok"], false, "{bad}");
+        }
+        assert_eq!(ask(&env, "repo", 5, one.clone())["ok"], false);
+        env.gitlab.read.images = "off".into();
+        let r = ask(&env, "mr", 5, one.clone());
+        assert!(r["error"].as_str().unwrap().contains("gitlab.read.images = off"), "{r}");
+        env.gitlab.read.images = "all".into();
+        env.gitlab.allow.review_mr = false;
+        assert!(ask(&env, "mr", 5, one)["error"].as_str().unwrap().contains("review_mr"));
+        assert!(calls.lock().unwrap().is_empty());
     }
 
     /// review 用的 tool：任務綁定 (別人的、Issue 任務用 MR 的 tool、clone 任務)、參數 (discussion id 的穿越與編碼、
@@ -17540,8 +18180,36 @@ mod tests {
         call("read_reports", json!({"id": mr, "job": 61}));
         assert_eq!(
             calls.lock().unwrap()[0].1,
-            json!({"kind": "mr", "project_id": 7, "iid": 3, "offset": 0, "job": 61})
+            json!({"kind": "mr", "project_id": 7, "iid": 3, "offset": 0, "jobs": false, "job": 61,
+                "logs": {"mode": "all", "exclude": []}})
         );
+        // 不必 claim：以專案與編號讀範圍內的 MR，其他參數原樣交給 oberon
+        calls.lock().unwrap().clear();
+        let by = |more: Value| {
+            let mut a = json!({"project": "g/p", "iid": 5});
+            a.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            a
+        };
+        for more in [
+            json!({"pipeline": 40, "jobs": true, "offset": 100}),
+            json!({"job": 61, "line": 301}),
+        ] {
+            assert_eq!(call("read_reports", by(more))["result"]["untrusted"], true);
+        }
+        let logs = json!({"mode": "all", "exclude": []});
+        assert_eq!(
+            sent_ops(&calls, "read_reports"),
+            [
+                json!({"kind": "mr", "project": "g/p", "iid": 5, "offset": 100, "jobs": true, "pipeline": 40, "logs": logs}),
+                json!({"kind": "mr", "project": "g/p", "iid": 5, "offset": 0, "jobs": false, "job": 61, "line": 301,
+                    "logs": logs}),
+            ]
+        );
+        // oberon 回報範圍外或排除的專案：core 再拒絕
+        for (project, why) in [("other/x", "not in the gitlab scope"), ("g/ex", "excluded")] {
+            let e = err(call("read_reports", json!({"project": project, "iid": 1})));
+            assert!(e.contains(why), "{project}: {e}");
+        }
         // 一個 thread 的其餘留言：note_offset 原樣交給 oberon
         calls.lock().unwrap().clear();
         call("read_threads", json!({"id": issue, "offset": 1, "note_offset": 3}));
@@ -17557,6 +18225,21 @@ mod tests {
             ("read_threads", json!({"id": issue, "note_offset": "3"})),
             ("read_reports", json!({"id": mr, "note_offset": 3})),
             ("read_reports", json!({"id": mr, "job": 0})),
+            ("read_reports", json!({})),
+            ("read_reports", json!({"project": "g/p"})),
+            ("read_reports", json!({"id": mr, "project": "g/p", "iid": 5})),
+            ("read_reports", json!({"project": "../p", "iid": 5})),
+            ("read_reports", json!({"project": "g/p", "iid": 0})),
+            ("read_reports", json!({"id": mr, "line": 1})),
+            ("read_reports", json!({"id": mr, "job": 61, "line": 0})),
+            ("read_reports", json!({"id": mr, "pipeline": 0})),
+            ("read_reports", json!({"id": mr, "job": 61, "jobs": true})),
+            ("read_reports", json!({"id": mr, "job": 61, "pipeline": 40})),
+            // 設定不能由 agent 帶
+            (
+                "read_reports",
+                json!({"id": mr, "job": 61, "logs": {"mode": "all", "exclude": []}}),
+            ),
             ("read_reports", json!({"id": mr, "job": -1})),
             ("read_reports", json!({"id": mr, "job": "61/../62"})),
             ("read_reports", json!({"id": mr, "job": 61, "offset": 1})),

@@ -282,8 +282,23 @@ async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
             r#"{"project":"g/q","iid":4}"#,
             json!({"project": "g/q", "iid": 4}),
         ),
+        (
+            "read_images",
+            r#"{"kind":"issue","project":"g/q","iid":4,"images":["0123456789ab"]}"#,
+            json!({"kind": "issue", "project": "g/q", "iid": 4, "images": ["0123456789ab"]}),
+        ),
         ("read_reports", r#"{"id":3}"#, json!({"id": 3})),
         ("read_reports", r#"{"id":3,"job":61}"#, json!({"id": 3, "job": 61})),
+        (
+            "read_reports",
+            r#"{"project":"g/p","iid":3,"job":61,"line":1}"#,
+            json!({"project": "g/p", "iid": 3, "job": 61, "line": 1}),
+        ),
+        (
+            "run_pipeline",
+            r#"{"project":"g/p","iid":3,"action":"retry"}"#,
+            json!({"project": "g/p", "iid": 3, "action": "retry"}),
+        ),
         (
             "search_code",
             r#"{"project":"7","query":"fn main"}"#,
@@ -356,6 +371,11 @@ async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
             "label_on",
             r#"{"project":"g/q","kind":"mr","iid":4,"add_labels":["bug"]}"#,
             json!({"project": "g/q", "kind": "mr", "iid": 4, "add_labels": ["bug"], "remove_labels": []}),
+        ),
+        (
+            "merge_mr",
+            r#"{"project":"g/q","iid":4,"sha":"0123456789abcdef0123456789abcdef01234567"}"#,
+            json!({"project": "g/q", "iid": 4, "sha": "0123456789abcdef0123456789abcdef01234567"}),
         ),
         ("list_labels", r#"{"project":"7"}"#, json!({"project": "7"})),
         (

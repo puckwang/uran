@@ -45,6 +45,12 @@ pub struct Allow {
     /// 設定或移除 MR 的 reviewer (只限信任名單內的人與 bot 自己)
     #[serde(default)]
     pub mr_update: bool,
+    /// 重跑或觸發 MR 的 pipeline
+    #[serde(default)]
+    pub pipeline: bool,
+    /// 合併 MR (core 依 `gitlab.approval.merge` 決定要不要使用者核准)
+    #[serde(default)]
+    pub merge: bool,
 }
 
 /// `[gitlab.mr]`、`[gitlab.issue]`：類型自己的設定。
@@ -512,6 +518,8 @@ pub(crate) mod tests {
                 create_mr: true,
                 approve: false,
                 mr_update: false,
+                pipeline: false,
+                merge: false,
             },
             mr: KindConfig::default(),
             issue: KindConfig::default(),

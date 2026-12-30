@@ -167,7 +167,7 @@ agent 以 MCP 協調，沒有對應的 CLI，見 [MCP tool](../mcp-tools.md#協�
 | `label` | `label_on`，`gitlab.label_any = ask` 時 |
 | | 綁定 agent、專案、iid 與清洗後的內容 |
 | | 摘要是整則留言 (保留換行，`uran approval list` 仍是一筆一行)；放不下時寫明只顯示多少，全文用 `uran approval show <id>` |
-| `gitlab <操作>` | 權限為「詢問」的 GitLab 操作 (`push`、`comment`、`create_mr`、`issue_update`、`mr_update` 等)，綁定 agent、任務與參數；agent 帶 `approval_id` 重試 |
+| `gitlab <操作>` | 權限為「詢問」的 GitLab 操作 (`push`、`comment`、`create_mr`、`issue_update`、`mr_update`、`pipeline`、`merge` 等)，綁定 agent、任務與參數；agent 帶 `approval_id` 重試 |
 | `auto untrusted` | 舊版 Auto 留下的不受信任任務核准 (已核准的仍可用來開始) |
 | `reply` | `propose_reply`：核准後 daemon 以 bot 身分發出，agent 不重試 |
 | | CLI 核准發出原文；要先預覽、編輯請用 WebUI 的待辦 |

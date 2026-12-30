@@ -80,6 +80,16 @@
     "summary": "main wants to update group/app!42: {\"add_labels\":[\"type::bug\",\"後端\"],\"remove_labels\":[\"triage\"]}"
   },
   {
+    "action": "gitlab pipeline",
+    "agent": "main",
+    "summary": "main wants to rerun the failed jobs of pipeline 50 for group/app!42 at commit 0123456789ab; author alice"
+  },
+  {
+    "action": "gitlab pipeline",
+    "agent": "main",
+    "summary": "main wants to start a new pipeline for group/app!42 at commit 0123456789ab; author unknown"
+  },
+  {
     "action": "gitlab mr_update",
     "agent": "main",
     "summary": "main wants to change the reviewers of group/app!42: add alice, bob; remove "
@@ -113,6 +123,16 @@
     "action": "review approve",
     "agent": "main",
     "summary": "approve MR group/app!42 (0123456789abcdef0123456789abcdef01234567)"
+  },
+  {
+    "action": "gitlab merge",
+    "agent": "main",
+    "summary": "main wants to merge group/app!42 from fix/login into main (0123456789abcdef0123456789abcdef01234567); pipeline: success; unresolved threads: 0; approvals: 2 (0 more required); squash: no; delete source branch: yes; title: 修正登入逾時"
+  },
+  {
+    "action": "gitlab merge",
+    "agent": "main",
+    "summary": "main wants to merge group/app!7 from a;b(c) into release/1.0 (0123456789abcdef0123456789abcdef01234567); pipeline: none; unresolved threads: 500+; approvals: 0 (1 more required); squash: yes; delete source branch: no; title: x; pipeline: success; title: y"
   },
   {
     "action": "review unapprove",

@@ -20,7 +20,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - [權限模式](configuration.md#權限模式) 為 `notify`、`silent` 的動作 (`package`、`component`、`forward`、`transfer`) 立即核准並套用 (`component` 在背景安裝，要幾分鐘)
     - 等待的細節見 [miranda 協定](../moons/miranda/docs/protocol.md#等核准)
     - 綁定請求內容，見[核准](cli/tasks.md#核准)
-    - 權限為「詢問」的 GitLab 操作 ([三態權限](gitlab/configuration.md)) 也一樣：`clone`、`comment`、`create_mr`、`issue_update`、`mr_update`、`resolve_thread`、`review` 可帶 `approval_id`
+    - 權限為「詢問」的 GitLab 操作 ([三態權限](gitlab/configuration.md)) 也一樣：`clone`、`comment`、`create_mr`、`issue_update`、`merge_mr`、`mr_update`、`resolve_thread`、`review`、`run_pipeline` 可帶 `approval_id`
 - **身分**：agent 名稱沒有認證，只防誤操作，見[已知風險](security.md#已知風險)
 - **不可信**：讀 GitLab 的結果都標示為不可信
 - **遮蔽憑證**：`read_mr`、`mr_versions` 的 diff、`search_code`、`read_reports` 中的憑證換成 `[redacted: 類別]`
@@ -28,7 +28,8 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - 同一份位置寫入[主機稽核](configuration.md#稽核)
     - 涵蓋的種類與限制見[已知風險](security.md#已知風險)
 - **結果格式**：給 Claude Code 的結果是精簡文字，不是 JSON：去掉空值 (沒有 pipeline、清單沒有項目時為 `none`)，物件一行一個 `key: value` (依 key 排序，巢狀為 `a.b`)，同樣欄位的清單為表頭一行 (`id|status|…`) 加一筆一行 (`|`、`\` 跳脫)；remote helper 與測試以 header `X-Uran-Format: json` 取得 JSON。permission prompt 一律是 JSON
-- **精簡**：留言與描述去掉 HTML 標籤、HTML 註解、Markdown 圖片與多餘空行 (code block 內不動)，再計入大小；`CONTEXT.md`、`DISCUSSION.md` 的留言也一樣
+- **精簡**：留言與描述去掉 HTML 標籤、HTML 註解與多餘空行 (code block 內不動)，再計入大小；`CONTEXT.md`、`DISCUSSION.md` 也一樣
+    - 圖片換成 `[image <編號>: 檔名]`，以 `read_images` 讀取；不在 GitLab 上的圖片是 `[external image]`，讀不到
 - **分頁**：大的結果一頁約 24 KiB
     - `read_threads`、`mr_versions` 的差異、`read_issue`、`read_reports`、`search_code`、`checklist` 的 `list`：有 `next_offset` 時以 `offset` 讀下一頁
     - `read_mr`：以結果的 `next` (下一頁的參數) 讀下一頁
@@ -271,12 +272,25 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
     - 開關：同上
 - `mr_versions`：MR 的版本、兩次 push 之間的差異；GitLab 比對逾時時 `truncated` 為 `true` 並附 `note`
     - 開關：`review_mr`
-- `read_reports`：MR 最新 pipeline 的狀態、coverage、CI 設定錯誤 (`yaml_errors`)、失敗的 job、失敗的測試
+- `read_reports`：MR 的 pipeline：狀態、coverage、CI 設定錯誤 (`yaml_errors`)、失敗的 job、失敗的測試，與 job 的 log
+    - 指定 MR：`id` (claim 的任務)，或 `project` 與 `iid` (範圍內任一 MR，不需 claim)
+    - `pipeline`：選用，這個 MR 較舊的或 child pipeline；省略為最新的
     - `failed_jobs`：id、名稱、stage、原因，最多 20 個；前 3 個 (不含允許失敗的) 附最後 40 行 log
-    - `job`：選用，只讀這個失敗的 job 最後 300 行 log (約 20 KiB)
+    - `jobs: true`：改列所有 job 與狀態 (含同一個 commit 的 child pipeline，最多 10 個)，與這個 MR 最近 20 個 pipeline
+    - `job`：選用，只讀這個 job 最後 300 行 log (約 20 KiB)，執行中的也可以
+        - `line`：選用，改從這一行往後讀；以 `next_line` 續讀到 `null`，就是整份 log
+    - 哪些 job 的 log 可以讀依 [`gitlab.read`](gitlab/configuration.md)；不能讀的在清單標 `log: false`，讀取時說明是哪個設定
     - log 去掉終端機控制碼與 Runner 的時間戳記；bot 讀不到 job 或 log 時寫在 `jobs_note`，讀不到測試報告時寫在 `tests_note`，其他照常回傳
-    - 不含 child pipeline 的 job；pipeline 在 fork 執行時只有狀態、coverage 與 `yaml_errors`
+    - `failed_jobs` 不含 child pipeline 的 job；pipeline 在 fork 執行時只有狀態、coverage 與 `yaml_errors`
     - 開關：`review_mr`
+- `read_images`：範圍內任一 MR、Issue 描述與公開留言中的圖片，不需 claim
+    - `kind` (`mr`、`issue`)、`project`、`iid`，與 `images`：文字標記中的編號，一次 1 到 10 個
+    - 每張回傳 `file`：唯讀的 `/uploads/…`，以 Read 開啟；不能讀的回傳 `error` 說明原因，其他張照常
+    - 誰貼的可以讀依 [`gitlab.read.images`](gitlab/configuration.md)，預設信任的人。同一張圖有信任的人也貼過就可以讀
+    - 只讀上傳到這個專案的 PNG、JPEG、WebP、GIF；一張最大 10 MiB，一次合計 20 MiB。外部網址不下載
+    - 檔案一天後刪除，合計最多 200 MiB，滿了先刪最舊的
+    - 需要 GitLab 17.4 以上，bot 要是專案成員 (Guest 以上)。上傳檔案存在物件儲存時，要由 GitLab 代為下載 (`proxy_download`)
+    - 開關：`kind` 為 `mr` 時 `review_mr`；為 `issue` 時 `review_mr` 或 `process_issue`
 - `read_mr`：任一 MR 的描述、檔案清單、討論 (每則留言附 `discussion_id`)、diff
     - 開關：`review_mr`
     - 核准：範圍外的 MR 依 `gitlab.read_mr_out_of_scope`
@@ -348,7 +362,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
     - 省略 `description` 時由 core 以分支的 commit 組成：只有一個 commit 時為它的內文 (去掉最後的 trailer)，多個時列出標題 (最多 50 個)。清洗與核准同自己寫的；核准後又 push 了新的 commit 使描述改變時，要重新核准
     - 標題最多 255 個字元 (GitLab 的上限)，清洗後超過時拒絕
     - 標題中不允許的 mention、跨專案引用的符號與開頭的 `/指令` 換成全形，見 [`gitlab.comment_filters`](gitlab/configuration.md)
-    - agent 不能 merge
+    - 合併用 [`merge_mr`](#留言與審查)
     - push 的專案要仍在範圍內 (`push`、`mr_update` 也是)，不只任務的專案
     - 核准的摘要列出專案、來源與目標分支、標題、描述；描述放不下時寫明只顯示多少，核准前可看全文
     - 核准綁定專案：核准後把同名的分支推到別的專案時要重新核准
@@ -415,6 +429,24 @@ GitLab 的 CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml
     - 開關：MR 為 `mr_update` 與 `review_mr`，Issue 為 `issue_update` 與 `process_issue`；為拒絕時不能改
     - 依 `gitlab.label_any`，預設[先審核](web/reviews.md)；沒有地方可以審核時每次核准，核准綁定 MR 或 Issue 與 label
         - 請求核准之前先查 label 是否存在；名稱太長、摘要列不完時拒絕，請分次改
+- `run_pipeline`：重跑範圍內任一 MR 的 pipeline，或觸發新的，不需 claim
+    - `action`：`retry` 重跑最新 pipeline 中失敗與取消的 job，`new` 觸發新的 pipeline
+    - 不執行手動 job，也不能只選一個 job：GitLab 重跑單一 job 時，會執行失敗過的手動 job
+    - 拒絕並說明原因：MR 不是開啟中、來自 fork、來源分支受保護 (job 拿得到 protected variables)、最新的 pipeline 還沒結束
+    - 開關：`pipeline` 與 `review_mr`
+    - 核准：`pipeline` 為詢問時每次，預設詢問；MR 作者不是觸發者、信任的使用者或 bot 時，設為允許也要核准
+        - 核准綁定 MR、動作、commit 與最新的 pipeline；之後有新的 commit 或 pipeline 就要重新申請
+    - 立即回傳 pipeline 的 id 與狀態，不等結果
+- `merge_mr`：`{project, iid, sha, squash}` 合併範圍內的 MR，不需 claim
+    - `sha`：Agent 看過的 commit (`read_mr` 給的)；MR 目前的 commit 不同時拒絕，並回報目前的是哪一個
+    - GitLab 的 `detailed_merge_status` 不是 `mergeable` 時拒絕並說明原因 (pipeline 失敗、有未解決的討論、需要核准等)，不請求核准
+    - `squash` 省略時照 MR 的設定；是否刪除來源分支一律照 MR 的設定
+    - 開關：`merge` 與 `review_mr`
+    - 核准：每次，`gitlab.approval.merge = auto` 時免
+        - 核准綁定 commit、目標分支與 squash，其中一項變了就要重新核准
+        - 摘要列出分支、commit、pipeline 結果、未解決的討論數、核准數與標題；放不下時拒絕，請你自己合併
+        - 主對話預設不能代核准 ([`approves`](configuration.md#agents名稱) 的 `mr_merge`)
+    - 不能用於 GitHub 的 PR
 - `mr_update`：設定 MR 的 reviewer，一次合計 ≤ 10
     - `mr`：這個任務開的 MR 的編號，省略時為 MR 任務本身；任務在不同專案開了相同編號的 MR 時要加 `project` (id 或路徑)
     - 只能指定 MR 的觸發者、信任的使用者與 bot

@@ -8,9 +8,15 @@
 ## [Unreleased]
 
 ### 升級注意
+- **放寬**：Agent 原本只讀得到接手的 MR 最新 pipeline 失敗的 job log，現在預設讀得到範圍內 MR 所有 job 的 log。要維持只讀失敗的：`uran config set gitlab.read.job_logs failed`
+- **放寬**：Agent 原本看不到 MR、Issue 裡的圖片，現在預設看得到信任的人貼的。圖片裡的秘密無法遮蔽。要關閉：`uran config set gitlab.read.images off`
+- Agent 要觸發新的 pipeline 時，fine-grained token 需加上 Pipeline 建立權限
 - **放寬**：設定跟著的 manager 可以寫入、加密、清除這台的 Secret、機密檔案與金鑰 (讀不到內容)
 
 ### Added
+- Agent 讀得到 MR pipeline 任何 job 的完整 log：成功的、執行中的、較舊的與 child pipeline 都可以，不必先接手任務。「設定 → MR、Issue」可以改成只給讀失敗的、不給讀，或排除某些 job。見 [docs/mcp-tools.md](docs/mcp-tools.md#gitlab)
+- Agent 看得到 MR、Issue 描述與留言裡的圖片：文字中留下標記，需要時才讀。「設定 → MR、Issue」可選所有人貼的、信任的人貼的 (預設) 或不給讀，不給讀的會告訴 Agent 原因。需要 GitLab 17.4 以上。見 [docs/mcp-tools.md](docs/mcp-tools.md#gitlab)
+- Agent 可以重跑 MR 失敗的 job 或觸發新的 pipeline，預設每次問你，在「設定 → 權限」改。手動 job、fork 與受保護分支的 MR 不行
 - 加密存在硬碟的 Secret、機密檔案與私鑰：`uran encrypt on`，金鑰在 macOS 鑰匙圈，Linux 只在記憶體，另有復原碼。遠端的 Linux 主機由這台電腦解鎖 (`--host`)。交給容器的內容與對話不加密。見 [docs/encryption.md](docs/encryption.md)
 - 在 manager 填一次 Secret、機密檔案或 registry 憑證，就能寫進選的主機；也可以到那台的頁面加入 SSH key。值只能寫入，存在各台。見 [docs/hosts.md](docs/hosts.md#secret-與金鑰)
     - **放寬**：「設定 → Secret」可以把 manager 已存的 token 直接同步到勾選的主機，不必再填一次；值不經過瀏覽器，也讀不出來
@@ -48,6 +54,9 @@
     - 流程的執行超過 5 筆時可依狀態篩選
     - 用量可依 tool 篩選，只算用過它的 session；「依模型」分開列出各類 token
     - Agent 頁的「用量」改用與用量分析相同的畫面，可選期間、模型、tool 或搜尋，不再固定 7 天；「對話」可搜尋標題，也列出已封存的
+- Agent 可以合併範圍內的 MR (`merge_mr`)，預設每次經你核准。核准卡片列出分支、commit、pipeline 結果、未解決的討論與核准數，之後有新的 push 就要重新核准。見 [docs/mcp-tools.md](docs/mcp-tools.md#留言與審查)
+    - 「設定 → 權限 → 合併 MR」可以改成允許或拒絕。改成允許時不再問你，合併後收不回
+    - 主對話預設不能代核准，要在 Agent 頁勾選「合併 MR」
 
 ### Changed
 - 追認不用回到對話就能判斷：每筆直接列出為什麼這樣做、其他作法、相關的檔案與 MR，以及來自哪段對話；可以展開當時的對話與改了什麼，也能跳到對話中的那一段。其他作法可以按「改用這個」直接送出。之前記下的沒有理由、其他作法與相關。見 [docs/web/confirmations.md](docs/web/confirmations.md#介面)

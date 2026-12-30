@@ -8,6 +8,7 @@ use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::images::UploadError;
 use crate::rest::{Auth, BodyError, MAX_JSON_BYTES, MAX_PAGES, PER_PAGE, Rest, Retry, more_pages, read_body};
 pub use crate::rest::{
     MAX_ITEMS, MAY_HAVE, NOT_SENT, SEND_BUDGET, listing_complete, maybe_applied, restore_calls, take_calls,
@@ -160,6 +161,9 @@ pub struct MergeRequest {
     pub sha: Option<String>,
     pub source_branch: String,
     pub target_branch: String,
+    /// 來源分支所在的專案；fork 已刪除時為 `None`
+    #[serde(default)]
+    pub source_project_id: Option<u64>,
     #[serde(default)]
     pub web_url: String,
     #[serde(default)]
@@ -181,6 +185,8 @@ pub struct PipelineRef {
     pub status: String,
     #[serde(default)]
     pub sha: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub created_at: String,
     /// 覆蓋率 (字串，例如 `"87.5"`)
     #[serde(default)]
     pub coverage: Option<String>,
@@ -248,6 +254,16 @@ pub struct Job {
     pub failure_reason: String,
     #[serde(default, deserialize_with = "nullable")]
     pub allow_failure: bool,
+    /// 所屬的 pipeline
+    #[serde(default)]
+    pub pipeline: Option<PipelineRef>,
+}
+
+/// 觸發其他 pipeline 的 job
+#[derive(Debug, Clone, Deserialize)]
+pub struct Bridge {
+    #[serde(default)]
+    pub downstream_pipeline: Option<PipelineRef>,
 }
 
 /// pipeline 的 test report
@@ -1491,11 +1507,63 @@ impl GitLab {
         .await
     }
 
-    /// job 的 log：邊讀邊丟，只留最後一段；超過 [`MAX_LOG_BYTES`] 時錯誤
-    pub async fn job_log(&self, project: u64, job: u64) -> Result<crate::joblog::Log, String> {
+    /// pipeline 的所有 job (重跑過的只有最新一次)，最多 [`MAX_PAGES`] 頁
+    pub async fn jobs(&self, project: u64, pipeline: u64) -> Result<Vec<Job>, String> {
+        self.get_pages(&format!("/projects/{project}/pipelines/{pipeline}/jobs"))
+            .await
+    }
+
+    /// 一個 job (含所屬的 pipeline)
+    pub async fn job(&self, project: u64, job: u64) -> Result<Job, String> {
+        self.get(&format!("/projects/{project}/jobs/{job}")).await
+    }
+
+    /// 一個 pipeline (含 coverage 與 CI 設定錯誤)
+    pub async fn pipeline(&self, project: u64, pipeline: u64) -> Result<PipelineRef, String> {
+        self.get(&format!("/projects/{project}/pipelines/{pipeline}")).await
+    }
+
+    /// MR 的 pipeline (新到舊)，最多 [`MAX_PAGES`] 頁
+    pub async fn mr_pipelines(&self, project: u64, iid: u64) -> Result<Vec<PipelineRef>, String> {
+        self.get_pages(&format!("/projects/{project}/merge_requests/{iid}/pipelines"))
+            .await
+    }
+
+    /// 重跑 pipeline 中失敗與取消的 job (手動 job 回到等待，不會執行)
+    pub async fn retry_pipeline(&self, project: u64, pipeline: u64) -> Result<PipelineRef, String> {
+        let v = self
+            .send(
+                Method::POST,
+                &format!("/projects/{project}/pipelines/{pipeline}/retry"),
+                None,
+            )
+            .await?;
+        serde_json::from_value(v).map_err(|e| format!("POST pipelines retry: {e} ({MAY_HAVE})"))
+    }
+
+    /// 為 MR 建立新的 pipeline
+    pub async fn new_mr_pipeline(&self, project: u64, iid: u64) -> Result<PipelineRef, String> {
+        let v = self
+            .send(
+                Method::POST,
+                &format!("/projects/{project}/merge_requests/{iid}/pipelines"),
+                None,
+            )
+            .await?;
+        serde_json::from_value(v).map_err(|e| format!("POST MR pipelines: {e} ({MAY_HAVE})"))
+    }
+
+    /// pipeline 中觸發其他 pipeline 的 job
+    pub async fn bridges(&self, project: u64, pipeline: u64) -> Result<Vec<Bridge>, String> {
+        self.get_pages(&format!("/projects/{project}/pipelines/{pipeline}/bridges"))
+            .await
+    }
+
+    /// job 的 log：邊讀邊丟，只留最後一段，或從第 `from` 行起的一段 (讀夠就停)；超過 [`MAX_LOG_BYTES`] 時錯誤
+    pub async fn job_log(&self, project: u64, job: u64, from: Option<u64>) -> Result<crate::joblog::Log, String> {
         let path = format!("/projects/{project}/jobs/{job}/trace");
         let mut resp = self.request(&Method::GET, &path, None, Retry::Idempotent).await?;
-        let mut tail = crate::joblog::Tail::default();
+        let mut log = crate::joblog::Reader::new(from);
         let mut total = 0usize;
         while let Some(chunk) = resp
             .chunk()
@@ -1506,9 +1574,31 @@ impl GitLab {
             if total > MAX_LOG_BYTES {
                 return Err(format!("GET {path}: {}", BodyError::TooLarge(MAX_LOG_BYTES)));
             }
-            tail.push(&chunk);
+            if !log.push(&chunk) {
+                break;
+            }
         }
-        Ok(tail.finish())
+        log.finish()
+    }
+
+    /// 描述、留言中上傳的檔案，最多 `max` bytes (GitLab 17.4 起)。錯誤不含網址 (其中有上傳的 secret)
+    pub async fn upload(&self, project: u64, secret: &str, name: &str, max: usize) -> Result<Vec<u8>, UploadError> {
+        let path = format!("/projects/{project}/uploads/{secret}/{}", encode(name));
+        let other = |e: &str| UploadError::Other(format!("GitLab did not return the image: {e}"));
+        let resp = self
+            .request(&Method::GET, &path, None, Retry::Idempotent)
+            .await
+            .map_err(|e| match e.rsplit_once(&path).map_or("no answer", |(_, why)| why.trim_start_matches(": ")) {
+                "HTTP 404" => other("it was deleted, the bot cannot see it, or GitLab is older than 17.4"),
+                why if why.starts_with("HTTP 3") => {
+                    other("it redirects to object storage; the GitLab administrator can turn on proxy_download for uploads")
+                }
+                why => other(why),
+            })?;
+        read_body(resp, max).await.map_err(|e| match e {
+            BodyError::TooLarge(_) => UploadError::TooLarge,
+            BodyError::Read(e) => other(&e.to_string()),
+        })
     }
 
     /// 專案內搜尋程式碼 (預設分支)，只取第一頁 [`SEARCH_RESULTS`] 筆

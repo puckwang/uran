@@ -4,6 +4,7 @@
 
 import { approvalRisk, firstLines } from "./approvals";
 import { kindLabel } from "./envComponents";
+import { pipelineText } from "./gitlab";
 import { changeLines, items, loosenText } from "./flowChange";
 
 export interface ApprovalField {
@@ -129,6 +130,14 @@ const BY_AGENT: readonly Rule[] = [
     const fields = changeFields(json!);
     return fields && text(`修改 ${ref}`, { fields });
   }),
+  rule(`wants to (?:rerun the failed jobs of pipeline ([0-9]+)|start a new pipeline) for ${REF} at commit ([0-9a-f]{12}); author ([A-Za-z0-9_.-]+)`, (id, ref, sha, author) =>
+    text(id === undefined ? `為 ${ref} 觸發新的 pipeline` : `重跑 ${ref} 失敗的 job`, {
+      fields: [
+        ...(id === undefined ? [] : [{ label: "Pipeline", value: `#${id}`, code: true }]),
+        { label: "Commit", value: sha!, code: true },
+        { label: "MR 作者", value: author === "unknown" ? "不明" : author! },
+      ],
+    })),
   rule(`wants to change the reviewers of ${REF}: add ([A-Za-z0-9_., -]*); remove ([A-Za-z0-9_., -]*)`, (ref, add, remove) =>
     text(`修改 ${ref} 的 reviewer`, {
       fields: [
@@ -213,6 +222,23 @@ const BY_AGENT: readonly Rule[] = [
       body: body("改了什麼", changeLines(changes!)),
     });
   }),
+  rule(`wants to merge ${REF} from (\\S+) into (\\S+) \\(${SHA}\\); pipeline: ([a-z_]+); unresolved threads: ([0-9]+\\+?); approvals: ([0-9]+) \\(([0-9]+) more required\\); squash: (yes|no); delete source branch: (yes|no); title: (.*)`, (ref, from, into, sha, pipeline, open, approved, left, squash, remove, title) =>
+    text(`合併 ${ref}`, {
+      warnings: [
+        ...(pipeline === "success" ? [] : [pipeline === "none" ? "這個 commit 沒有跑 pipeline" : `Pipeline：${pipelineText(pipeline!)}`]),
+        ...(open === "0" ? [] : [`還有 ${open} 個未解決的討論`]),
+        ...(left === "0" ? [] : [`還需要 ${left} 個核准`]),
+      ],
+      fields: [
+        { label: "標題", value: title!, written: true },
+        { label: "分支", value: `${from} → ${into}`, code: true },
+        { label: "Commit", value: short(sha!), code: true },
+        { label: "Pipeline", value: pipeline === "none" ? "沒有" : pipelineText(pipeline!) },
+        { label: "未解決的討論", value: open! },
+        { label: "核准數", value: left === "0" ? approved! : `${approved} (還需要 ${left})` },
+        { label: "合併方式", value: [squash === "yes" ? "Squash" : "保留 commit", remove === "yes" ? "刪除來源分支" : "保留來源分支"].join("、") },
+      ],
+    })),
   rule("asks: (.*)", (q) => text("想確認一件事", { body: body("提問", q!) })),
   rule(`proposes a reply on ${REF} \\(([0-9]+) bytes; review and edit it in the WebUI\\): ([^\\n]*)`, (ref, bytes, first) =>
     text(`回覆 ${ref}`, { help: `回覆全文共 ${bytes} bytes。`, body: body("第一行", first!) })),

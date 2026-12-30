@@ -716,7 +716,11 @@ pub fn context(m: &Material, cfg: &Init, head: &str, diff_stat: &str, doc: Doc<'
             out.push_str(&format!("## 標題{}\n\n", tag(creator_trusted, full)));
             fence(&mut out, nonce, &bounded(&m.title, 1024));
             out.push_str(&format!("## 描述{}\n\n", tag(creator_trusted, full)));
-            fence(&mut out, nonce, &bounded(&m.description, MAX_TEXT_BYTES));
+            fence(
+                &mut out,
+                nonce,
+                &bounded(&crate::markup::compact(&m.description), MAX_TEXT_BYTES),
+            );
         } else if !full {
             omitted += 2;
         }

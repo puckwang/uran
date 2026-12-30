@@ -682,6 +682,8 @@ pub struct GitlabConfig {
     pub issue: IssueConfig,
     /// repo 內的 Claude 設定：保留哪些層 (其餘以 sparse-checkout 排除)
     pub repo_claude: RepoClaudeConfig,
+    /// Agent 讀得到的內容 (job log)
+    pub read: ReadConfig,
     /// 以 `agent::*` label 在 GitLab 上顯示處理狀態
     pub state_labels: bool,
     /// 需要使用者核准的操作 (`ask` 或 `auto`)
@@ -759,6 +761,10 @@ pub struct AllowConfig {
     pub mr_update: bool,
     /// 接手不是指定給自己的任務 (`claim_task`)
     pub claim: bool,
+    /// 重跑 MR 的 pipeline、為 MR 觸發新的 pipeline (`run_pipeline`)
+    pub pipeline: bool,
+    /// 合併範圍內的 MR (`merge_mr`)
+    pub merge: bool,
 }
 
 impl Default for AllowConfig {
@@ -774,13 +780,15 @@ impl Default for AllowConfig {
             approve: true,
             mr_update: true,
             claim: true,
+            pipeline: true,
+            merge: true,
         }
     }
 }
 
 impl AllowConfig {
     /// (名稱, 值)：設定鍵 `gitlab.allow.<名稱>`
-    pub fn entries(&self) -> [(&'static str, bool); 10] {
+    pub fn entries(&self) -> [(&'static str, bool); 12] {
         [
             ("review_mr", self.review_mr),
             ("process_issue", self.process_issue),
@@ -792,6 +800,8 @@ impl AllowConfig {
             ("approve", self.approve),
             ("mr_update", self.mr_update),
             ("claim", self.claim),
+            ("pipeline", self.pipeline),
+            ("merge", self.merge),
         ]
     }
 }
@@ -857,6 +867,59 @@ impl RepoClaudeConfig {
         {
             return Err(Error::new(
                 "repo_claude.keep must list claude_md, claude_rules, claude_dir or mcp (each once)",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// `read.job_logs` 由嚴到寬
+pub const JOB_LOG_MODES: [&str; 3] = ["off", "failed", "all"];
+
+/// `read.images` 由嚴到寬
+pub const IMAGE_MODES: [&str; 3] = ["off", "trusted", "all"];
+
+/// `read.exclude_jobs` 每一項的上限 (字元；GitLab 的 job 名稱最多 255)
+const MAX_JOB_PATTERN: usize = 255;
+
+/// `[gitlab.read]`：Agent 讀得到的內容。core 每次呼叫時帶給 oberon，存檔後立即生效。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ReadConfig {
+    /// MR pipeline 的 job log：`off` (不給讀)、`failed` (只有失敗的 job)、`all`
+    pub job_logs: String,
+    /// 不給讀 log 的 job 名稱或 stage (`*` 是任意字元，不分大小寫)
+    pub exclude_jobs: Vec<String>,
+    /// MR、Issue 描述與留言中的圖片：`off` (不給讀)、`trusted` (信任的使用者貼的)、`all`
+    pub images: String,
+}
+
+impl Default for ReadConfig {
+    fn default() -> Self {
+        Self {
+            job_logs: "all".into(),
+            exclude_jobs: Vec::new(),
+            images: "trusted".into(),
+        }
+    }
+}
+
+impl ReadConfig {
+    pub fn check(&self) -> Result<()> {
+        if !JOB_LOG_MODES.contains(&self.job_logs.as_str()) {
+            return Err(Error::new("read.job_logs must be off, failed or all"));
+        }
+        if !IMAGE_MODES.contains(&self.images.as_str()) {
+            return Err(Error::new("read.images must be off, trusted or all"));
+        }
+        let ok = |p: &String| {
+            (1..=MAX_JOB_PATTERN).contains(&p.chars().count())
+                && p.trim() == p
+                && !p.chars().any(|c| c.is_control() || crate::sanitize::is_unsafe(c))
+        };
+        if self.exclude_jobs.len() > MAX_GITLAB_LIST || !self.exclude_jobs.iter().all(ok) {
+            return Err(Error::new(
+                "read.exclude_jobs must be at most 100 job or stage names (1..=255 characters, * is a wildcard)",
             ));
         }
         Ok(())
@@ -1002,6 +1065,10 @@ pub struct ApprovalConfig {
     pub mr_update: String,
     /// 接手不是指定給自己的任務
     pub claim: String,
+    /// 重跑或觸發 MR 的 pipeline
+    pub pipeline: String,
+    /// 合併 MR
+    pub merge: String,
 }
 
 impl Default for ApprovalConfig {
@@ -1016,13 +1083,15 @@ impl Default for ApprovalConfig {
             issue_update: "auto".into(),
             mr_update: "ask".into(),
             claim: "auto".into(),
+            pipeline: "ask".into(),
+            merge: "ask".into(),
         }
     }
 }
 
 impl ApprovalConfig {
     /// (名稱, 值)：設定鍵 `gitlab.approval.<名稱>`
-    pub fn entries(&self) -> [(&'static str, &str); 9] {
+    pub fn entries(&self) -> [(&'static str, &str); 11] {
         [
             ("push_ci", &self.push_ci),
             ("approve", &self.approve),
@@ -1033,10 +1102,12 @@ impl ApprovalConfig {
             ("issue_update", &self.issue_update),
             ("mr_update", &self.mr_update),
             ("claim", &self.claim),
+            ("pipeline", &self.pipeline),
+            ("merge", &self.merge),
         ]
     }
 
-    fn entries_mut(&mut self) -> [&mut String; 9] {
+    fn entries_mut(&mut self) -> [&mut String; 11] {
         [
             &mut self.push_ci,
             &mut self.approve,
@@ -1047,6 +1118,8 @@ impl ApprovalConfig {
             &mut self.issue_update,
             &mut self.mr_update,
             &mut self.claim,
+            &mut self.pipeline,
+            &mut self.merge,
         ]
     }
 }
@@ -1093,6 +1166,7 @@ impl Default for GitlabConfig {
             mr: MrConfig::default(),
             issue: IssueConfig::default(),
             repo_claude: RepoClaudeConfig::default(),
+            read: ReadConfig::default(),
             state_labels: true,
             approval: ApprovalConfig::default(),
             force_push: "ask".into(),
@@ -1458,6 +1532,8 @@ impl GitlabConfig {
             approve: a.approve && b.approve,
             mr_update: a.mr_update && b.mr_update,
             claim: a.claim && b.claim,
+            pipeline: a.pipeline && b.pipeline,
+            merge: a.merge && b.merge,
         };
         g.mr.allow_untrusted_creators = self.mr.allow_untrusted_creators && now.mr.allow_untrusted_creators;
         g.issue.allow_untrusted_creators = self.issue.allow_untrusted_creators && now.issue.allow_untrusted_creators;
@@ -1482,6 +1558,11 @@ impl GitlabConfig {
         g.push_key_shapes = stricter_of(&self.push_key_shapes, &now.push_key_shapes, &["block", "notify"]);
         g.push_secrets = stricter_of(&self.push_secrets, &now.push_secrets, &["block", "ask", "notify"]);
         g.static_scan = self.static_scan || now.static_scan;
+        g.read = ReadConfig {
+            job_logs: stricter_of(&self.read.job_logs, &now.read.job_logs, &JOB_LOG_MODES),
+            exclude_jobs: either(&self.read.exclude_jobs, &now.read.exclude_jobs, same),
+            images: stricter_of(&self.read.images, &now.read.images, &IMAGE_MODES),
+        };
         g.push_ci_merge_base = both_lists(&self.push_ci_merge_base, &now.push_ci_merge_base);
         g.push_merge_own_only = both_lists(&self.push_merge_own_only, &now.push_merge_own_only);
         let (a, b) = (&self.comment_filters, &now.comment_filters);
@@ -1868,6 +1949,9 @@ impl GitlabConfig {
         }
         if !(1..=20).contains(&self.mr.max_related) {
             return bad("mr.max_related must be 1..=20");
+        }
+        if let Err(e) = self.read.check() {
+            return bad(&e.0);
         }
         if let Err(e) = self.repo_claude.check() {
             return bad(&e.0);
@@ -2376,12 +2460,79 @@ mod tests {
                 "comment",
                 "create_mr",
                 "issue_update",
+                "merge",
                 "mr_update",
+                "pipeline",
                 "process_issue",
                 "push",
                 "review_mr"
             ]
         );
+    }
+
+    /// gitlab.read：預設全部可讀；執行中只取較嚴格的一方；不認得的值、空白或看不見的字元拒絕
+    #[test]
+    fn job_logs_setting() {
+        let g = |mode: &str, exclude: &[&str]| GitlabConfig {
+            read: ReadConfig {
+                job_logs: mode.into(),
+                exclude_jobs: exclude.iter().map(|s| s.to_string()).collect(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(GitlabConfig::default().read, g("all", &[]).read);
+        for (a, b, want) in [
+            (
+                g("all", &["x"]),
+                g("failed", &["deploy*"]),
+                g("failed", &["x", "deploy*"]),
+            ),
+            (g("off", &[]), g("all", &[]), g("off", &[])),
+            // 檔案被改成不認得的值：當成關閉
+            (g("all", &[]), g("ALL", &[]), g("ALL", &[])),
+        ] {
+            assert_eq!(a.stricter(&b).read, want.read);
+        }
+        let long = "長".repeat(256);
+        for bad in [
+            g("", &[]),
+            g("All", &[]),
+            g("all", &[""]),
+            g("all", &[" a"]),
+            g("all", &["a\nb"]),
+            g("all", &["a\u{202e}b"]),
+            g("all", &[&long]),
+            g("all", &["x"; 101]),
+        ] {
+            assert!(bad.check().is_err(), "{:?}", bad.read);
+        }
+        assert!(g("failed", &["部署 正式*", "deploy: [prod]"]).check().is_ok());
+        assert!(Config::parse("[gitlab.read]\njobs = 1\n").is_err());
+    }
+
+    /// gitlab.read.images：預設只有信任的人貼的；執行中只取較嚴格的一方
+    #[test]
+    fn images_setting() {
+        let g = |mode: &str| GitlabConfig {
+            read: ReadConfig {
+                images: mode.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(GitlabConfig::default().read, g("trusted").read);
+        for (i, a) in IMAGE_MODES.iter().enumerate() {
+            assert!(g(a).check().is_ok());
+            for (j, b) in IMAGE_MODES.iter().enumerate() {
+                assert_eq!(g(a).stricter(&g(b)).read.images, IMAGE_MODES[i.min(j)]);
+            }
+        }
+        for bad in ["", "All", "true", "everyone"] {
+            assert!(g(bad).check().is_err(), "{bad:?}");
+            // 檔案被改成不認得的值：不會變成放行
+            assert_eq!(g("all").stricter(&g(bad)).read.images, bad);
+        }
     }
 
     #[test]
@@ -2788,7 +2939,7 @@ mod tests {
         for (id, path) in [(1, "grpx/p"), (1, "grp"), (1, "team/app/x"), (7, "bad")] {
             assert!(!g.contains(id, path), "{id} {path}");
         }
-        // 新設定的預設：label 開啟、能力都開；三態為 clone 等允許，approve、mr_update、push_ci 詢問
+        // 新設定的預設：label 開啟、能力都開；三態為 clone 等允許，approve、mr_update、push_ci、pipeline 詢問
         let d = GitlabConfig::default();
         assert_eq!((d.mr.label.as_str(), d.issue.label.as_str()), ("ai-review", "ai-task"));
         assert!(d.allow.entries().iter().all(|(_, on)| *on));
@@ -2796,7 +2947,7 @@ mod tests {
         for allow in ["clone", "push", "create_mr", "comment", "issue_update", "claim"] {
             assert_eq!(perm(allow), Permission::Allow, "{allow}");
         }
-        for ask in ["approve", "mr_update", "push_ci"] {
+        for ask in ["approve", "mr_update", "push_ci", "pipeline"] {
             assert_eq!(perm(ask), Permission::Ask, "{ask}");
         }
         for deny in ["", "Clone", "push ", "unknown"] {

@@ -107,6 +107,18 @@ describe("核准摘要 → 欄位", () => {
     expect(of(`main wants to comment on g/p!3: x${part}: abcde`)).toMatchObject({ warnings: [], body: { text: `x${part}: abcde` } });
   });
 
+  it("執行 pipeline：重跑寫出是哪一個，兩種都列出 commit 與 MR 作者", () => {
+    const of2 = (part: string) => parseApproval(find(part));
+    expect(of2("rerun the failed jobs")).toEqual({
+      lead: "重跑 group/app!42 失敗的 job",
+      warnings: [],
+      fields: [{ label: "Pipeline", value: "#50", code: true }, { label: "Commit", value: "0123456789ab", code: true }, { label: "MR 作者", value: "alice" }],
+      body: null,
+    });
+    expect(of2("start a new pipeline")).toMatchObject({ lead: "為 group/app!42 觸發新的 pipeline", fields: [{ label: "Commit" }, { value: "不明" }] });
+    expect(parseApproval({ action: "gitlab pipeline", agent: "main", summary: "main wants to start a new pipeline for g/p!3 at commit 0123456789ab; author a; author b" })).toBeNull();
+  });
+
   it("檔名裡假的位置：加引號，不影響行號與留言", () => {
     const p = parseApproval(find('"src/a.rs:1: ok"'))!;
     expect(p.fields).toEqual([{ label: "程式碼行", value: "src/a.rs:1: ok:12", code: true, bare: true }]);
@@ -318,6 +330,29 @@ describe("核准摘要 → 欄位", () => {
     // 修改 Issue：不認得的欄位、JSON 被截斷
     expect(of('main wants to update g/p#3: {"iid":3,"confidential":false}', "gitlab issue_update")).toBeNull();
     expect(of('main wants to update g/p#3: {"iid":3,"add_labels":["a"', "gitlab issue_update")).toBeNull();
+  });
+
+  it("合併：列出判斷要用的內容，標題不能假造欄位", () => {
+    const ok = parseApproval(find("fix/login into main"))!;
+    expect(ok.lead).toBe("合併 group/app!42");
+    expect(ok.warnings).toEqual([]);
+    expect(ok.fields.map((f) => [f.label, f.value])).toEqual([
+      ["標題", "修正登入逾時"],
+      ["分支", "fix/login → main"],
+      ["Commit", SHA.slice(0, 12)],
+      ["Pipeline", "成功"],
+      ["未解決的討論", "0"],
+      ["核准數", "2"],
+      ["合併方式", "保留 commit、刪除來源分支"],
+    ]);
+    const bad = parseApproval(find("into release/1.0"))!;
+    expect(bad.warnings).toEqual(["這個 commit 沒有跑 pipeline", "還有 500+ 個未解決的討論", "還需要 1 個核准"]);
+    expect(bad.fields[0]).toEqual({ label: "標題", value: "x; pipeline: success; title: y", written: true });
+    // 分支名稱含空白、欄位少了：不認得，顯示原文
+    const s = `main wants to merge g/p!3 from a into b (${SHA}); pipeline: success; unresolved threads: 0; approvals: 0 (0 more required); squash: no; delete source branch: no; title: t`;
+    expect(of(s, "gitlab merge")).not.toBeNull();
+    expect(of(s.replace("from a into", "from a\u3000x into"), "gitlab merge")).toBeNull();
+    expect(of(s.replace("; squash: no", ""), "gitlab merge")).toBeNull();
   });
 
   it("舊格式與其他動作顯示原文", () => {
