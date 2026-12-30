@@ -78,7 +78,7 @@ describe("用量分析的計算", () => {
 describe("看全部主機的合計", () => {
   const t = (input: number, output = 0, cache_read = 0) => ({ input, output, cache_read, cache_creation: 0, cache_creation_1h: 0 });
   const session = (agent: string, tokens: number) => ({ agent, session: "s1", title: null, model: "opus", first_ms: 0, last_ms: 0, turns: 1, tools: 0, tool_failures: 0, tokens: t(tokens), cost_micro_usd: 1 }) as unknown as UsageSession;
-  const view = (from_ms: number, trend: number[], x: Partial<UsageStatsView>): UsageStatsView => ({ from_ms, bucket_ms: 100, trend: trend.map((n) => t(n)), sessions: [], session_count: 0, models: [], tools: [], skills: [], agents: [], ...x });
+  const view = (from_ms: number, trend: number[], x: Partial<UsageStatsView>): UsageStatsView => ({ from_ms, bucket_ms: 100, trend: trend.map((n) => t(n)), sessions: [], session_count: 0, models: [], tools: [], skills: [], talks: { threads: [], list: [] }, agents: [], ...x });
   const here = view(1_000, [1, 2, 3], {
     sessions: [session("main", 5)],
     session_count: 3,

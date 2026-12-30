@@ -280,10 +280,12 @@ pub fn share(
     }
     let started = Instant::now();
     let (names, bodies) = gather(exec, from, &a.files, secrets)?;
+    let turn = super::chat::live_turn(me, from.session);
+    let chat = turn.as_ref().map(|(id, _)| id.as_str());
     let mut out = match there {
         Some((host, agent)) => {
             allowed()?;
-            audit(home, me, to, None, &names, &bodies)?;
+            audit(home, (me, chat), to, None, &names, &bodies)?;
             let sent = Sent::new(super::chat::new_uuid()?, agent.into(), note, &names, &bodies);
             host_agents::hand_over(
                 home,
@@ -295,7 +297,7 @@ pub fn share(
                 started + SEND_WITHIN,
             )?
         }
-        None => place(store, home, me, to, &note, &names, &bodies, &allowed)?,
+        None => place(store, home, (me, chat), to, &note, &names, &bodies, &allowed)?,
     };
     out["to"] = json!(to);
     out["note"] = json!(format!(
@@ -418,12 +420,12 @@ fn add_name(names: &mut Vec<String>, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// 把檔案放到這台電腦的 `/handoff`，讓 `to` 看得到
+/// 把檔案放到這台電腦的 `/handoff`，讓 `to` 看得到。`from`：交出的 Agent 與它的對話
 #[allow(clippy::too_many_arguments)]
 fn place(
     store: &Store,
     home: &Home,
-    from: &str,
+    from: (&str, Option<&str>),
     to: &str,
     note: &str,
     names: &[String],
@@ -431,7 +433,7 @@ fn place(
     allowed: &dyn Fn() -> Result<()>,
 ) -> Result<Value> {
     let bytes = bodies.iter().map(Vec::len).sum::<usize>() as u64;
-    let id = store.handoff_begin(from, to, note, names, bytes)?;
+    let id = store.handoff_begin(from.0, to, note, names, bytes)?;
     let dest = dir(home).join(id.to_string());
     // 讀檔可能要兩分鐘：登記之後再確認一次。刪除 Agent 是先存設定再刪登記，所以之後才刪的由 handoff_ready 發現
     let done = allowed()
@@ -605,7 +607,7 @@ pub fn take(
             found.join("; ")
         )));
     }
-    place(store, home, from, &s.to, &note, &names, &bodies, allowed)
+    place(store, home, (from, None), &s.to, &note, &names, &bodies, allowed)
 }
 
 /// 沒有收完就中斷的
@@ -623,7 +625,15 @@ fn prune_incoming(home: &Home) -> Result<()> {
 }
 
 /// 先寫稽核，寫不進去就不交接；只記檔名、大小與雜湊，不記內容
-fn audit(home: &Home, from: &str, to: &str, id: Option<i64>, names: &[String], bodies: &[Vec<u8>]) -> Result<()> {
+/// `from`：交出的 Agent 與它的對話
+fn audit(
+    home: &Home,
+    from: (&str, Option<&str>),
+    to: &str,
+    id: Option<i64>,
+    names: &[String],
+    bodies: &[Vec<u8>],
+) -> Result<()> {
     let files: Vec<Value> = names
         .iter()
         .zip(bodies)
@@ -633,7 +643,7 @@ fn audit(home: &Home, from: &str, to: &str, id: Option<i64>, names: &[String], b
         .and_then(|a| {
             a.try_record(
                 "handoff",
-                json!({"via": "agent", "agent": from, "to": to, "id": id, "files": files}),
+                json!({"via": "agent", "agent": from.0, "chat": from.1, "to": to, "id": id, "files": files}),
             )
         })
         .map_err(|_| Error::new("the audit log cannot be written, so nothing was shared"))
@@ -779,6 +789,9 @@ mod tests {
     fn a_copy_is_handed_to_the_named_agent_only() {
         let mut f = fix();
         f.put("a/out/report.md", b"v1\n");
+        // 在對話的回合中交出：稽核記是哪段對話 (關係圖由它分出 Thread)
+        f.store.chat_create("c1", "a", "default", "web", None, "x").unwrap();
+        super::super::chat::fake_turn_for_test("a", "", "c1", "default");
         f.put("a/data.bin", &[0, 159, 146, 150]);
         let r = f
             .share(
@@ -815,6 +828,7 @@ mod tests {
             line.contains(&crate::assets::sha256_hex(b"v1\n")) && !line.contains("v1"),
             "{line}"
         );
+        assert!(line.contains(r#""chat":"c1""#), "{line}");
     }
 
     #[test]

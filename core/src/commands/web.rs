@@ -1181,6 +1181,16 @@ pub(super) fn for_host<T>(key: &str, f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// 正在執行的請求由哪一台送來：它在這裡的名稱
+pub(super) fn asker(ctx: &Context) -> Option<String> {
+    let key = FROM_HOST.with(|h| h.borrow().clone())?;
+    // 名稱在連線後才存進設定：讀現在的
+    let cfg = &crate::config::Config::load_readonly(&ctx.home).ok()?;
+    let peer = format!("key:{key}");
+    let name = crate::hosts::name_of(cfg, &peer).unwrap_or(super::host_agents::UNNAMED);
+    Some(name.to_string())
+}
+
 /// 稽核的 `via`：`web`，或另一台主機送來的 `host`
 pub(super) fn via() -> &'static str {
     if FROM_HOST.with(|h| h.borrow().is_some()) {
@@ -1706,7 +1716,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::WebSuppressed(s) => super::web_admin::web_suppressed(ctx, actor, s),
         Op::QuotaGet(_) => super::web_dashboard::quota_get(ctx, mask),
         Op::DashboardGet(a) => super::web_dashboard::dashboard_get(ctx, &store()?, mask, a.range),
-        Op::UsageGet(a) => super::web_usage::usage_get(&store()?, mask, a),
+        Op::UsageGet(a) => super::web_usage::usage_get(ctx, &store()?, mask, a),
         Op::UsageSession(a) => super::web_usage::usage_session(ctx, &store()?, mask, a),
         Op::DecoyAck(a) => super::web_dashboard::decoy_ack(ctx, actor, a),
         Op::ChatsList(a) => super::web_chats::list(ctx, a.all),
@@ -6626,6 +6636,30 @@ mod tests {
         assert_eq!(r["result"]["sessions"][0]["session"], id, "{r}");
         assert_eq!(r["result"]["sessions"][0]["cost_micro_usd"], 20_000_000, "{r}");
         assert_eq!(r["result"]["trend"].as_array().unwrap().len(), 60);
+        // 關係圖由主機的稽核讀出；只含選的 Agent
+        assert_eq!(r["result"]["talks"], json!({"threads": [], "list": []}));
+        audit_first(&c, "chat", None, json!({"action": "send", "chat": id, "agent": "main"})).unwrap();
+        for (agent, n) in [("", 1), ("main", 1), ("dev", 0)] {
+            let r = call(
+                &c,
+                &format!(r#"{{"id":1,"op":"usage.get","actor":"uran","args":{{"range":"1h","agent":"{agent}"}}}}"#),
+            );
+            let list = r["result"]["talks"]["list"].as_array().unwrap();
+            assert_eq!(list.len(), n, "{agent}: {r}");
+            if n == 1 {
+                assert_eq!(list[0]["from"], "you");
+                assert_eq!(list[0]["to"], "agent:main");
+                assert_eq!(list[0]["kinds"], json!({"say": 1}));
+            }
+        }
+        // 由另一台來看時，附上那一台在這裡的名稱
+        let key = format!("SHA256:{}", "A".repeat(43));
+        let mut cfg = Config::load(&c.home).unwrap();
+        cfg.host_access.names.insert(key.clone(), "mac".into());
+        cfg.save(&c.home).unwrap();
+        let ask = r#"{"id":1,"op":"usage.get","actor":"uran","args":{"range":"1h","agent":""}}"#;
+        assert_eq!(for_host(&key, || call(&c, ask))["result"]["talks"]["asker"], "mac");
+        assert_eq!(call(&c, ask)["result"]["talks"].get("asker"), None);
         let dir = super::super::agent::agent_claude_path(&c.home).join("projects/p");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(

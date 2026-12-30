@@ -473,16 +473,16 @@ fn direct(
         }
         _ => None,
     };
+    let thread = (op == "spawn_thread").then(chat::new_uuid).transpose()?;
     threads::audit_first(
         home,
         &c.agent,
-        json!({"action": "host_direct", "chat": c.chat.id, "host": host, "tool": op, "to": id,
+        json!({"action": "host_direct", "chat": c.chat.id, "host": host, "tool": op, "to": id, "thread": thread,
                "sha256": threads::sha(&args.to_string()), "loosening": op != "read_thread"}),
     )?;
     if op == "spawn_thread" {
         store.host_direct_add(&c.chat.id, &route)?;
     }
-    let thread = (op == "spawn_thread").then(chat::new_uuid).transpose()?;
     let call = Call {
         n: chat::new_uuid()?,
         tool: op.into(),

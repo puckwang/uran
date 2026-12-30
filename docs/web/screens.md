@@ -400,10 +400,19 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 總覽：Sessions、Total tokens、Cache hit (cache read ÷ (input + cache read + cache write))、金額、output。
 - 依主機：看[全部主機](../hosts.md#在-webui)時列出各台的 session 數、token、Cache hit、金額。只受期間與 Agent 篩選影響，有其他篩選時標示。
 - 趨勢：每格的 cache read、cache write、output、input 堆疊，加上 Cache hit 折線。
+- 關係圖：你、主 Agent、Thread 各是一個節點 (同一個主 Agent 的多段對話合成一個)，對話過就有一條線，越粗次數越多 (1、10、50 次起)。只畫這段期間有對話的
+    - 你是中間的黑色圓形，主 Agent 是圓形，Thread 是較小的方形 (顏色與字為它的 Agent，下方寫標題與 Agent)；有其他主機時另寫主機
+    - 點節點或線會標出對象與次數，Thread 可以開啟對話。點主 Agent 後可以只看它的 Thread
+    - 最多畫最近的 24 個 Thread (手機寬度 10 個)，較早的依主 Agent 收成「+N」，點了只看那個 Agent 的
+    - 位置由資料決定，不隨機；定期更新時從原本的位置接著排
+    - 「用表格看」列出全部：誰、找誰、次數、方式 (對話、開 Thread、傳訊息、大廳 @、交檔案、流程)、最後一次
+    - 只算主動找對方：回覆與 Thread 的回報不算；流程的步驟算開始流程的人或 Agent 找它。終端機的 `uran agent` 與遠端控制的對話沒有記錄
+    - 資料由主機的稽核讀出 (先寫稽核才送出，少數沒送成的也算)，只存誰、對話 id、時間與方式，保留 30 天。最多 500 筆 (最近的)
+    - 看全部主機時合成一張，跨主機的對話只算送出的那一台；worker 對 manager 的稱呼換成 manager 自己的 Agent
 - Breakdown：四種 token 的比例；cache write 另分 1 小時與 5 分鐘 TTL。
 - 依 Skill：次數 (Agent 自己用的，加上你在對話或 `uran agent` 的終端機輸入 `/名稱` 用的)、你輸入的、失敗、最後使用、用過的 Agent。
 - 依模型、依 tool (次數、失敗)、Sessions (勾選、依 token、金額或 Cache hit 排序；Cache hit < 90% 標紅)。
-- 篩選 Agent 時全部跟著變。篩選模型、關鍵字或勾選 session 時：依模型改由篩選後的 session 彙總 (用過多個模型的 session 整段算在最後用的模型)；趨勢、依主機、依 tool 與依 Skill 無法依 session 分，標示「只受期間與 Agent 篩選影響」。
+- 篩選 Agent 時全部跟著變。篩選模型、關鍵字或勾選 session 時：依模型改由篩選後的 session 彙總 (用過多個模型的 session 整段算在最後用的模型)；趨勢、依主機、關係圖、依 tool 與依 Skill 無法依 session 分，標示「只受期間與 Agent 篩選影響」。
 - Session 超過 200 個時只列 token 最多的 200 個，標示「前 200 個，共 N 個」：合計含全部 (同趨勢與依模型)，篩選模型、關鍵字或勾選後只算列出的並註明。不同 Agent 的同一個 session id 分開列、分開勾選。
 - 匯出 JSON：目前篩選的資料，只含 metadata；篩選模型、關鍵字或勾選 session 時不含 tool 與 Skill。
 - Session 詳細 (點 session 標題，捲到頁尾的詳細)：由 transcript 讀出每次 API 呼叫

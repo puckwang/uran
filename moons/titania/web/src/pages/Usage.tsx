@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { TokenCounts, UsageStatsView } from "../api/types";
 import { HostLate } from "../components/HostLate";
+import { TalkCard } from "../components/TalkMap";
 import { SessionDetail, Tile, usd } from "../components/SessionUsage";
 import { ChartProbe, TickText, useWidth, type ChartTip } from "../components/TimeChart";
 import { activeCount, Btn, Cmd, CmdBar, Dropdown, Filters, InfoTip, InlineError, LoadBar, PageTitle, SearchBox, Spinner, Tip } from "../components/ui";
@@ -264,6 +265,7 @@ export function Usage({ filter = USAGE_QUERY, from }: { filter?: UsageQuery; fro
             <h2>趨勢 {wide}</h2>
             <Trend view={data} period={RANGES.find((r) => r.value === range)!.label} />
           </section>
+          <TalkCard view={data.talks} note={wide} />
           <div className="us-grid2">
             <section className="us-card">
               <h2>Breakdown</h2>

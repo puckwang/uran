@@ -2463,7 +2463,37 @@ export interface UsageSession {
   tool_failures: number;
 }
 
+/** 怎麼找對方：對話、開 Thread、傳訊息、大廳 @、交檔案、流程 */
+export type TalkKind = "say" | "spawn" | "message" | "lobby" | "handoff" | "flow";
+
+/** 一方主動找另一方的次數。節點為 `you`、`agent:<名稱>`、`thread:<對話 id>` */
+export interface Talk {
+  from: string;
+  to: string;
+  count: number;
+  last_ms: number;
+  kinds: Partial<Record<TalkKind, number>>;
+}
+
+export interface TalkThread {
+  id: string;
+  agent: string;
+  /** null：已刪除 */
+  title: string | null;
+  /** 最上層的主 Agent */
+  root: string;
+  host?: string;
+}
+
+export interface TalkView {
+  /** 由這台看其他主機時，這台在那裡的名稱 */
+  asker?: string;
+  threads: TalkThread[];
+  list: Talk[];
+}
+
 export interface UsageStatsView {
+  talks: TalkView;
   from_ms: number;
   bucket_ms: number;
   trend: TokenCounts[];

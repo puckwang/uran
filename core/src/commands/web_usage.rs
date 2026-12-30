@@ -1,8 +1,8 @@
 //! 用量分析頁的 op：`usage.get` (hook 的用量彙總)、`usage.session` (agent 的 session 紀錄，只取 metadata)。
 
 use uran_web_proto::usage::{
-    TokenCounts, TraceCall, TraceResult, TraceTool, TraceView, UsageArgs, UsageModel, UsageSession, UsageSessionArgs,
-    UsageSessionView, UsageSkill, UsageTool, UsageView,
+    TalkThread, TalkView, TokenCounts, TraceCall, TraceResult, TraceTool, TraceView, UsageArgs, UsageModel,
+    UsageSession, UsageSessionArgs, UsageSessionView, UsageSkill, UsageTool, UsageView,
 };
 
 use super::Context;
@@ -32,7 +32,7 @@ fn counts(t: &Tokens) -> TokenCounts {
     }
 }
 
-pub(super) fn usage_get(store: &Store, mask: &Masker, a: &UsageArgs) -> OpResult {
+pub(super) fn usage_get(ctx: &Context, store: &Store, mask: &Masker, a: &UsageArgs) -> OpResult {
     let (span, bucket) = a.range.span_ms();
     let now = time::now_ms();
     // 範圍的結尾對齊到下一格，最後一格包含現在
@@ -42,7 +42,24 @@ pub(super) fn usage_get(store: &Store, mask: &Masker, a: &UsageArgs) -> OpResult
     let st = store.usage_stats(from, span, bucket, agent).map_err(internal)?;
     let agents = store.usage_agents(from, span).map_err(internal)?;
     let name = |s: &str| mask.text(s, NAME_CHARS);
+    // 讀不到稽核時其他用量照樣顯示
+    if let Err(e) = store.talks_read(&ctx.home.root.join(crate::audit::HOST_DIR)) {
+        dlog!("relationship map: {}", crate::sanitize::terminal_safe(&e.0));
+    }
+    let talks = store.talks(from, from + span, agent).map_err(internal)?;
     to_value(UsageView {
+        talks: TalkView {
+            asker: super::web::asker(ctx),
+            threads: talks
+                .threads
+                .into_iter()
+                .map(|t| TalkThread {
+                    title: t.title.as_deref().map(name),
+                    ..t
+                })
+                .collect(),
+            list: talks.list,
+        },
         from_ms: from.max(0) as u64,
         bucket_ms: bucket as u64,
         trend: st.trend.iter().map(counts).collect(),

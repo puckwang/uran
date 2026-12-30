@@ -16,7 +16,9 @@ export function usageView(range, agent) {
   if (agent === "") return { ...v, agents };
   const sessions = v.sessions.filter((s) => s.agent === agent);
   const models = v.models.filter((m) => sessions.some((s) => s.model === m.model));
-  return { ...v, agents, sessions, models, session_count: sessions.length, trend: sessions.length === 0 ? v.trend.map(() => tok(0, 0, 0, 0)) : v.trend, tools: agent === "dev" ? [{ tool: "Bash", count: 22, failures: 0 }] : v.tools.slice(0, 2), skills: v.skills.filter((s) => s.agent === agent) };
+  const mine = new Set([`agent:${agent}`, ...v.talks.threads.filter((t) => t.agent === agent || t.root === agent).map((t) => `thread:${t.id}`)]);
+  const talks = { ...v.talks, list: v.talks.list.filter((t) => mine.has(t.from) || mine.has(t.to)) };
+  return { ...v, talks, agents, sessions, models, session_count: sessions.length, trend: sessions.length === 0 ? v.trend.map(() => tok(0, 0, 0, 0)) : v.trend, tools: agent === "dev" ? [{ tool: "Bash", count: 22, failures: 0 }] : v.tools.slice(0, 2), skills: v.skills.filter((s) => s.agent === agent) };
 }
 
 function allUsage(range) {
@@ -29,6 +31,7 @@ function allUsage(range) {
   // 30d 有沒列出的 session (超過上限)：只算在總數、模型與趨勢
   const rest = range === "30d" ? { count: 201, output: 1_000_000, cost: 20_000_000 } : { count: 0, output: 0, cost: 0 };
   return {
+    talks: talkView(process.env.TALKS ?? "few", now),
     session_count: (old ? 1 : 2) + rest.count,
     from_ms: now - n * bucket_ms,
     bucket_ms,
@@ -86,3 +89,60 @@ export function usageSession(agent, session) {
 }
 
 export const usageRecord = (id) => ({ found: true, main: trace(id, 90, 8_471_200), subagents: [1, 2, 3, 4].map((k) => trace(`agent-a${k}`, 30, 3_315_000)) });
+
+// 關係圖。每行「誰>誰 次數 [種類]」；Thread 寫成 名稱/標題，第一次出現時的上層為它的主 Agent
+const FEW = `you>dev 34
+you>fps 12
+dev>fps 3 lobby
+dev>dev/補上重試的測試 6 spawn
+dev>fps/找出逾時原因 11 spawn
+dev>reviewer/審 MR !42 14 spawn
+fps/找出逾時原因>reviewer/審 MR !42 5
+you>reviewer/審 MR !42 2`;
+const JOBS = { dev: "補上重試的測試 找出逾時原因 改寫匯出格式 清理過期分支 整理錯誤訊息".split(" "), web: "修手機版選單 升級 Vite 調整表格寬度 補鍵盤操作".split(" "), reviewer: "審!42 審!51 審!63 看權限的修改 複查登入流程".split(" "), tester: "補端到端測試 查偶發失敗 測匯入大檔".split(" "), docs: "改寫安裝說明 更新設定表 補範例".split(" ") };
+
+function many() {
+  const out = ["you>main 96", "you>lead 58", "you>fps 41", "you>ops 9", "you>docs 4", "main>lead 12 lobby", "lead>ops 3 handoff", "main>fps 2 lobby"];
+  const kinds = Object.keys(JOBS);
+  let n = 0;
+  for (const [root, count] of [["main", 14], ["lead", 11], ["fps", 6], ["ops", 3]]) {
+    const own = [];
+    for (let i = 0; i < count; i++, n++) {
+      const a = kinds[(n * 2 + i) % kinds.length];
+      const t = `${a}/${JOBS[a][(n + i) % JOBS[a].length]}${"#".repeat(Math.floor(n / 9))}`;
+      if (own.includes(t)) continue;
+      own.push(t);
+      out.push(`${i % 6 === 5 ? own[i - 3] ?? root : root}>${t} ${1 + ((n * 7) % 23)} spawn`);
+      if (i % 4 === 3) out.push(`${own[own.length - 3]}>${t} ${2 + (n % 5)}`);
+      if (i % 5 === 2) out.push(`you>${t} ${1 + (n % 4)}`);
+    }
+  }
+  return out.join("\n");
+}
+const HOSTS = `${FEW}
+dev>vm1:main 8
+you>vm1:main 5
+vm1:main>vm1:tester/跑整合測試 9 spawn
+dev>vm1:dev/在 Linux 重現 4 spawn`;
+
+function talkView(kind, now) {
+  const threads = new Map();
+  const key = (s, root) => {
+    if (s === "you") return s;
+    const i = s.indexOf("/");
+    if (i < 0) return `agent:${s}`;
+    if (!threads.has(s)) threads.set(s, { id: `th-${threads.size + 1}`, agent: s.slice(0, i), title: s.slice(i + 1).replace(/#+$/, ""), root });
+    return `thread:${threads.get(s).id}`;
+  };
+  const text = { none: "", one: "you>main 6", few: FEW, many: many(), hosts: HOSTS }[kind];
+  const list = text.split("\n").filter(Boolean).map((line, i) => {
+    const [, a, b, n, k] = /^(.+?)>(.+?) (\d+)(?: (\w+))?$/.exec(line);
+    const from = key(a, a);
+    const root = threads.get(a)?.root ?? a;
+    const to = key(b, root);
+    const count = Number(n);
+    const kinds = a === "you" ? { say: count } : k === "spawn" ? { spawn: 1, ...(count > 1 ? { message: count - 1 } : {}) } : { [k ?? "message"]: count };
+    return { from, to, count, last_ms: now - (i + 1) * 7 * MIN, kinds };
+  });
+  return { threads: [...threads.values()], list };
+}

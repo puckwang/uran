@@ -70,6 +70,8 @@ pub mod restored;
 pub mod schedules;
 #[path = "server_shares.rs"]
 pub mod server_shares;
+#[path = "talks.rs"]
+pub mod talks;
 #[path = "uploads.rs"]
 pub mod uploads;
 #[path = "usage_stats.rs"]
@@ -1639,6 +1641,8 @@ impl Store {
             exec("UPDATE confirmations SET origin = ?2 WHERE origin = ?1")?;
             exec("UPDATE incidents SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE lessons SET agent = ?2 WHERE agent = ?1")?;
+            exec("UPDATE talks SET from_agent = ?2 WHERE from_agent = ?1")?;
+            exec("UPDATE talks SET to_agent = ?2 WHERE to_agent = ?1")?;
             let ids: Vec<i64> = {
                 let mut q = self
                     .conn

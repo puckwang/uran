@@ -10881,3 +10881,38 @@ a.fc-s:hover {
 .term-v {
   overflow-wrap: anywhere;
 }
+
+/* 用量分析：關係圖 (tk-) */
+.tk-bar { display: flex; justify-content: space-between; align-items: center; gap: 4px 12px; min-height: 34px; font-size: 13px; }
+.tk-bar > span { min-width: 0; overflow-wrap: anywhere; }
+.tk-key { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; padding: 0; list-style: none; color: var(--dim); font-size: 12px; }
+.tk-key li { display: flex; gap: 6px; align-items: center; }
+.tk-shape { fill: var(--off); }
+.tk-map { display: block; width: 100%; }
+.tk-edge { cursor: pointer; }
+.tk-hit { stroke: transparent; stroke-width: 16; }
+.tk-line { stroke: var(--off); }
+.tk-edge:hover .tk-line { stroke: var(--dim); }
+.tk-edge.on .tk-line { stroke: var(--pri); }
+.picking .tk-edge:not(.on) { opacity: 0.2; }
+.picking .tk-node:not(.near) { opacity: 0.3; }
+.tk-node { cursor: pointer; outline: none; }
+.tk-ring { fill: var(--surface); }
+.tk-node:hover .tk-ring { stroke: var(--dim); }
+.tk-node.on .tk-ring, .tk-node:focus-visible .tk-ring { stroke: var(--pri); stroke-width: 2.5; }
+.tk-av { fill: var(--av); }
+.tk-you { fill: var(--fg); }
+.tk-fold { fill: var(--surface); stroke: var(--dim); stroke-dasharray: 3 2; }
+.tk-ini { fill: #fff; font-size: 15px; font-weight: 600; }
+.tk-node.thread .tk-ini { font-size: 12px; }
+.tk-node.you .tk-ini { fill: var(--surface); }
+.tk-node.more .tk-ini { fill: var(--fg); font-size: 11px; }
+.tk-ic { color: #fff; }
+.tk-name, .tk-sub, .tk-num { paint-order: stroke; stroke: var(--surface); stroke-width: 4; stroke-linejoin: round; }
+.tk-name { fill: var(--fg); font-size: 12px; }
+.tk-node.agent .tk-name { font-weight: 700; font-size: 13px; }
+.tk-sub { fill: var(--dim); font-size: 11px; }
+.tk-num { pointer-events: none; fill: var(--fg); font-size: 12px; font-weight: 600; }
+.tk-list { margin-top: 8px; }
+.tk-list summary { cursor: pointer; width: fit-content; font-size: 13px; }
+.tk-list .us-scroll { max-height: 420px; margin-top: 6px; }

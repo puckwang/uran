@@ -522,7 +522,7 @@ pub(super) fn mention_there(
     let agents: Vec<String> = args.agents.iter().map(|n| there(n, &k.you, me)).collect();
     record(
         home,
-        json!({"action": "mention", "via": "agent", "agent": c.agent, "chat": c.id, "host": me, "to": agents,
+        json!({"action": "mention", "via": "agent", "agent": c.agent, "chat": c.id, "host": me, "you": k.you, "to": agents,
                "sha256": sha(&args.text), "bytes": args.text.len()}),
     )?;
     let mut out = host_agents::lobby_call(

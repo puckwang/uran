@@ -1,5 +1,6 @@
 // 用量分析頁的計算 (純函式，方便測試)
 
+import { joinTalks } from "./talks";
 import type { TokenCounts, TraceView, UsageSession, UsageStatsView } from "../api/types";
 import type { HostName, OnHost } from "./hostScope";
 
@@ -150,6 +151,7 @@ export function joinUsage(parts: readonly { host: HostName; data: JoinedUsage }[
       (a, b) => ({ ...a, count: a.count + b.count, failures: a.failures + b.failures }),
     ).sort((a, b) => b.count - a.count),
     skills: parts.flatMap((p) => p.data.skills),
+    talks: joinTalks(parts.map((p) => ({ host: p.host, view: p.data.talks }))),
     agents: [...new Set(parts.flatMap((p) => p.data.agents))].sort(),
     by_host: parts.map((p) => ({ host: p.host, ...usageTotals(p.data, [], false) })),
   };
