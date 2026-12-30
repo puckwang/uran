@@ -180,6 +180,10 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("permissions.package_source", Kind::Choice(RULE_MODES)),
     ("web.self_wakes", Kind::Int),
     ("web.watch_wakes_per_day", Kind::Int),
+    (
+        "web.watch_pipelines",
+        Kind::Choice(&["off", "failed", "success", "all"]),
+    ),
     ("web.chat_images", Kind::Bool),
     ("web.suggest_replies", Kind::Bool),
     ("web.new_chat_agent", Kind::Text),

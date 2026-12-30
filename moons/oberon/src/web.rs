@@ -956,6 +956,14 @@ fn forbidden(e: &str) -> bool {
     e.contains("HTTP 403")
 }
 
+/// 目前 HEAD 的 pipeline。剛 push 而新的還沒建立時，GitLab 仍給舊 commit 的：不算。
+/// merged results pipeline 跑的是合併後的 commit，本來就與 HEAD 不同
+fn head_run(mr: &Value, iid: u64) -> Option<&Value> {
+    let p = mr.get("head_pipeline").filter(|p| p.is_object())?;
+    let merged = p.get("ref").and_then(Value::as_str) == Some(&format!("refs/merge-requests/{iid}/merge"));
+    (merged || (p.get("sha").is_some() && p.get("sha") == mr.get("sha"))).then_some(p)
+}
+
 /// 追蹤的項目目前的狀態：每個 (專案, 類型) 以清單 (`iids[]`) 一次查最多 100 項，開啟中的 MR 另查 pipeline。
 /// 不存在、移出範圍或變成機密的標 `gone`。讀清單或項目回 403、清單回 404 (功能關閉、權限收回) 時不回傳那個專案的
 /// 這一類項目，其他專案照常；GitLab 的其他錯誤整個失敗 (都不誤標 gone)
@@ -1043,6 +1051,8 @@ pub async fn watch(gl: &GitLab, cfg: &Init, a: WebWatchArgs) -> Result<Value, St
             if k == Kind::Mr {
                 r["sha"] = json!(sha(v.get("sha")));
                 r["pipeline"] = Value::Null;
+                r["pipeline_id"] = Value::Null;
+                r["pipeline_finished_at"] = Value::Null;
                 if state == "opened" {
                     match gl.web_get(&format!("/projects/{pid}/merge_requests/{iid}")).await {
                         Ok(mr) => {
@@ -1052,6 +1062,10 @@ pub async fn watch(gl: &GitLab, cfg: &Init, a: WebWatchArgs) -> Result<Value, St
                                     .filter(|p| p.is_object())
                                     .map(|p| s(p, "status", 32))
                             );
+                            if let Some(p) = head_run(&mr, iid) {
+                                r["pipeline_id"] = json!(p.get("id").and_then(Value::as_u64));
+                                r["pipeline_finished_at"] = json!(s(p, "finished_at", 40));
+                            }
                         }
                         Err(e) if not_found(&e) => r = gone,
                         Err(e) if forbidden(&e) => {

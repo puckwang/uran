@@ -64,6 +64,65 @@ pub enum WatchOn {
     Mrs(Vec<MrRef>),
 }
 
+/// pipeline 結束時要不要喚醒：盯 MR 時選的，與使用者允許的 (`web.watch_pipelines`)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Pipelines {
+    #[default]
+    Off,
+    Failed,
+    Success,
+    All,
+}
+
+impl Pipelines {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Pipelines::Off => "off",
+            Pipelines::Failed => "failed",
+            Pipelines::Success => "success",
+            Pipelines::All => "all",
+        }
+    }
+
+    /// 結果為成功 (`ok`) 或失敗時要喚醒
+    pub fn wants(self, ok: bool) -> bool {
+        self == Pipelines::All || self == if ok { Pipelines::Success } else { Pipelines::Failed }
+    }
+
+    /// 兩邊都要的
+    pub fn and(self, other: Pipelines) -> Pipelines {
+        match [false, true].map(|ok| self.wants(ok) && other.wants(ok)) {
+            [true, true] => Pipelines::All,
+            [true, false] => Pipelines::Failed,
+            [false, true] => Pipelines::Success,
+            [false, false] => Pipelines::Off,
+        }
+    }
+}
+
+/// `schedules.watch` 的內容
+#[derive(Serialize, Deserialize)]
+struct Watched {
+    #[serde(flatten)]
+    on: WatchOn,
+    #[serde(default, skip_serializing_if = "is_off")]
+    pipelines: Pipelines,
+}
+
+fn is_off(p: &Pipelines) -> bool {
+    *p == Pipelines::Off
+}
+
+/// 結束的 pipeline。重跑後 `id` 相同、`at` 不同
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Run {
+    pub id: u64,
+    pub ok: bool,
+    /// 結束的時間 (GitLab 的時鐘；讀不到時為 0)
+    pub at: i64,
+}
+
 /// 上次查到的一個 MR
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MrSeen {
@@ -75,6 +134,19 @@ pub struct MrSeen {
     /// 記下時清單超過讀取上限 (只有最新的)：之後從末端遞補進來的不是新的指派
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut: bool,
+    /// 目前 HEAD 的 pipeline 的結果；還在跑、不需要喚醒的為 `None`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<Run>,
+    /// 最後一個處理過的結果：同一個不重複喚醒
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told: Option<Run>,
+    /// 連續失敗幾次；成功、別人推了新的 commit 或使用者說話後歸零
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub fails: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// `專案 id:iid` → 狀態
@@ -90,6 +162,15 @@ pub struct MrNews {
     pub sha: Option<String>,
     /// 別人的新留言數
     pub notes: u64,
+    /// pipeline 結束了，與這是連續第幾次失敗 (成功為 0)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline: Option<(Run, u32)>,
+}
+
+impl MrNews {
+    pub fn is_empty(&self) -> bool {
+        !self.assigned && self.sha.is_none() && self.notes == 0 && self.pipeline.is_none()
+    }
 }
 
 pub type News = BTreeMap<String, MrNews>;
@@ -102,6 +183,7 @@ fn merge(old: &mut News, new: &News) {
         o.assigned |= n.assigned;
         o.sha = n.sha.clone().or(o.sha.take());
         o.notes += n.notes;
+        o.pipeline = n.pipeline.or(o.pipeline);
     }
 }
 
@@ -151,6 +233,7 @@ pub struct Schedule {
     pub note: Option<String>,
     /// 盯 MR 的對象、上次查到的狀態、還沒送達的變動
     pub watch: Option<WatchOn>,
+    pub pipelines: Pipelines,
     pub seen: Option<Seen>,
     pub news: News,
 }
@@ -197,6 +280,7 @@ fn text<T: Serialize>(v: &T) -> Result<String> {
 }
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Schedule> {
+    let (watch, pipelines) = parse::<Watched>(r.get(20)?).map(|w| (w.on, w.pipelines)).unzip();
     Ok(Schedule {
         id: r.get(0)?,
         kind: match r.get::<_, String>(1)?.as_str() {
@@ -223,7 +307,8 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Schedule> {
         last_chat: r.get(17)?,
         fails: r.get(18)?,
         note: r.get(19)?,
-        watch: parse(r.get(20)?),
+        watch,
+        pipelines: pipelines.unwrap_or_default(),
         seen: parse(r.get(21)?),
         news: parse(r.get(22)?).unwrap_or_default(),
     })
@@ -614,9 +699,21 @@ impl Store {
 
     // ------------------------------------------------------------ 盯 MR
 
-    /// 盯 MR：每段對話最多 [`MAX_WATCHES`] 個，全部最多 [`MAX_ALL_WATCHES`] 個
-    pub fn watch_new(&self, chat: &str, agent: &str, on: &WatchOn, note: &str, state: &str) -> Result<i64> {
-        let on = text(on)?;
+    /// 盯 MR：每段對話最多 [`MAX_WATCHES`] 個，全部最多 [`MAX_ALL_WATCHES`] 個。
+    /// `due_ms` 記從何時起結束的 pipeline 要喚醒：等使用者啟用期間結束的不會漏掉
+    pub fn watch_new(
+        &self,
+        chat: &str,
+        agent: &str,
+        on: &WatchOn,
+        pipelines: Pipelines,
+        note: &str,
+        state: &str,
+    ) -> Result<i64> {
+        let on = text(&Watched {
+            on: on.clone(),
+            pipelines,
+        })?;
         self.immediate(|| {
             let all = self.schedules_where("kind = 'watch'", &[])?;
             if all.iter().filter(|s| s.chat.as_deref() == Some(chat)).count() >= MAX_WATCHES {
@@ -630,8 +727,8 @@ impl Store {
                 )));
             }
             self.schedules_exec(
-                "INSERT INTO schedules (kind, agent, chat, title, text, watch, state, by_agent, created_ms)
-                 VALUES ('watch', ?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)",
+                "INSERT INTO schedules (kind, agent, chat, title, text, watch, state, by_agent, created_ms, due_ms)
+                 VALUES ('watch', ?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?7)",
                 params![
                     agent,
                     chat,
@@ -646,12 +743,13 @@ impl Store {
         })
     }
 
-    /// 啟用盯 MR：從現在的狀態重新算起 (暫停期間的變動不喚醒)
+    /// 啟用盯 MR：從現在的狀態重新算起 (暫停期間的變動不喚醒；第一次啟用時，等待期間結束的 pipeline 除外)
     pub fn watch_resume(&self, id: i64) -> Result<bool> {
         Ok(self.schedules_exec(
-            "UPDATE schedules SET state = 'active', seen = NULL, news = NULL, note = NULL
+            "UPDATE schedules SET due_ms = CASE WHEN state = 'proposed' THEN due_ms ELSE ?2 END,
+                 state = 'active', seen = NULL, news = NULL, note = NULL
              WHERE id = ?1 AND kind = 'watch' AND state != 'active'",
-            &[&id],
+            params![id, time::now_ms()],
         )? > 0)
     }
 
@@ -674,20 +772,25 @@ impl Store {
         Ok(list.into_iter().filter_map(|s| s.chat).collect())
     }
 
-    /// 查詢的結果：`seen` 換成新的狀態，`news` 併進還沒送達的。查詢期間暫停、刪除或重新啟用的不改
-    pub fn watch_polled(&self, s: &Schedule, seen: &Seen, news: &News) -> Result<()> {
+    /// 查詢的結果：`seen` 換成新的狀態，`news` 併進還沒送達的。查詢期間暫停、刪除或重新啟用的不改 (回傳 `false`)
+    pub fn watch_polled(&self, s: &Schedule, seen: &Seen, news: &News) -> Result<bool> {
         self.immediate(|| {
             let Some(now) = self.schedule(s.id)?.filter(|n| n.active() && n.seen == s.seen) else {
-                return Ok(());
+                return Ok(false);
             };
             let mut all = now.news;
             merge(&mut all, news);
+            // 還沒送達的 pipeline 結果：重跑或有新的 pipeline 後已經過時
+            for (k, n) in &mut all {
+                n.pipeline = n.pipeline.filter(|(r, _)| seen.get(k).and_then(|s| s.run) == Some(*r));
+            }
+            all.retain(|_, n| !n.is_empty());
             let all = if all.is_empty() { None } else { Some(text(&all)?) };
             self.schedules_exec(
                 "UPDATE schedules SET seen = ?2, news = ?3 WHERE id = ?1",
                 params![s.id, text(seen)?, all],
             )
-            .map(drop)
+            .map(|n| n > 0)
         })
     }
 
@@ -749,7 +852,7 @@ impl Store {
                         n.sha = None;
                     }
                 }
-                news.retain(|_, n| n.assigned || n.sha.is_some() || n.notes > 0);
+                news.retain(|_, n| !n.is_empty());
                 if news != s.news {
                     let left = if news.is_empty() { None } else { Some(text(&news)?) };
                     self.schedules_exec("UPDATE schedules SET news = ?2 WHERE id = ?1", params![s.id, left])?;
@@ -769,14 +872,25 @@ impl Store {
             .map_err(|e| self.db(e))
     }
 
-    /// 使用者在這棵 Thread 樹說話了：連續自己喚醒的次數歸零，排程開的對話之後不自動封存
+    /// 使用者在這棵 Thread 樹說話了：連續自己喚醒的次數與盯的 pipeline 連續失敗的次數歸零，排程開的對話之後不自動封存
     pub fn user_spoke(&self, chat: &str) -> Result<()> {
         let root = self.chat_root(chat)?;
         self.schedules_exec(
             "UPDATE chats SET self_wakes = 0, user_spoke = 1 WHERE id = ?1",
             &[&root.id],
-        )
-        .map(drop)
+        )?;
+        for s in self.schedules_where("kind = 'watch' AND seen IS NOT NULL AND chat = ?1", &[&root.id])? {
+            let mut seen = s.seen.unwrap_or_default();
+            if seen.values().all(|m| m.fails == 0) {
+                continue;
+            }
+            seen.values_mut().for_each(|m| m.fails = 0);
+            self.schedules_exec(
+                "UPDATE schedules SET seen = ?2 WHERE id = ?1",
+                params![s.id, text(&seen)?],
+            )?;
+        }
+        Ok(())
     }
 }
 

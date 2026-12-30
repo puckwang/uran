@@ -11,6 +11,7 @@
 - **放寬**：設定跟著的 manager 可以寫入、加密、清除這台的 Secret、機密檔案與金鑰 (讀不到內容)
 
 ### Added
+- 盯 MR 可以在 pipeline 結束時喚醒主對話：`schedule` 的 `watch` 加上 `pipelines`，選失敗、成功或兩者。等待時不用 token；同一個 MR 連續失敗 3 次後停下來找你。允許的範圍在 `web.watch_pipelines` (預設 `all`)。見 [docs/web/schedules.md](docs/web/schedules.md#pipeline-結束)
 - 加密存在硬碟的 Secret、機密檔案與私鑰：`uran encrypt on`，金鑰在 macOS 鑰匙圈，Linux 只在記憶體，另有復原碼。遠端的 Linux 主機由這台電腦解鎖 (`--host`)。交給容器的內容與對話不加密。見 [docs/encryption.md](docs/encryption.md)
 - 在 manager 填一次 Secret、機密檔案或 registry 憑證，就能寫進選的主機；也可以到那台的頁面加入 SSH key。值只能寫入，存在各台。見 [docs/hosts.md](docs/hosts.md#secret-與金鑰)
 - 私有 registry 可以直接換憑證，不用移除再新增

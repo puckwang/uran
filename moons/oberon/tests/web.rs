@@ -911,6 +911,50 @@ async fn watch_marks_gone_items() {
     );
 }
 
+/// pipeline 的 id 與結束時間只給目前 HEAD 的：剛 push 時 GitLab 仍回舊 commit 的 pipeline
+#[tokio::test]
+async fn watch_reports_the_pipeline_of_the_head_only() {
+    let (s, gl, c) = server().await;
+    let (new, old) = ("a".repeat(40), "b".repeat(40));
+    let pipe = |sha: &str, r: &str| json!({"id": 10, "status": "failed", "sha": sha, "ref": r, "finished_at": "2026-12-30T00:00:00.000Z"});
+    let cases = [
+        (11, pipe(&new, "f"), true),
+        (12, pipe(&old, "f"), false),
+        (13, pipe(&old, "refs/merge-requests/13/merge"), true),
+        (14, pipe(&old, "refs/merge-requests/13/merge"), false),
+        (15, Value::Null, false),
+    ];
+    let list: Vec<Value> = cases
+        .iter()
+        .map(|(i, _, _)| json!({"iid": i, "state": "opened"}))
+        .collect();
+    get(&s, "/projects/7/merge_requests", json!(list)).await;
+    for (i, p, _) in &cases {
+        let mr = json!({"iid": i, "sha": new, "head_pipeline": p});
+        get(&s, &format!("/projects/7/merge_requests/{i}"), mr).await;
+    }
+    let items: Vec<Value> = cases
+        .iter()
+        .map(|(i, _, _)| json!({"kind": "mr", "project_id": 7, "iid": i}))
+        .collect();
+    let v = web::dispatch(&gl, &c, "web_watch", json!({"items": items}))
+        .await
+        .unwrap();
+    for (got, (i, p, head)) in v["items"].as_array().unwrap().iter().zip(&cases) {
+        assert_eq!(got["pipeline"], p["status"], "{i}");
+        let want = if *head {
+            (json!(10), p["finished_at"].clone())
+        } else {
+            (Value::Null, Value::Null)
+        };
+        assert_eq!(
+            (got["pipeline_id"].clone(), got["pipeline_finished_at"].clone()),
+            want,
+            "{i}"
+        );
+    }
+}
+
 async fn item(gl: &GitLab, c: &Init, section: &str, page: u32) -> Value {
     let args = json!({"kind": "mr", "project_id": 7, "iid": 3, "section": section, "page": page});
     web::dispatch(gl, c, "web_item", args).await.unwrap()

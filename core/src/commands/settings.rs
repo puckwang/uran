@@ -336,6 +336,7 @@ const KEYS: &[&str] = &[
     "permissions.package_source",
     "web.self_wakes",
     "web.watch_wakes_per_day",
+    "web.watch_pipelines",
     "web.chat_images",
     "web.suggest_replies",
     "web.new_chat_agent",
@@ -509,6 +510,7 @@ const LEVELS: &[(&str, Level)] = &[
     // Agent 連續自己喚醒的次數 (提高是放寬，稽核記 loosening)
     ("web.self_wakes", Level::Direct),
     ("web.watch_wakes_per_day", Level::Direct),
+    ("web.watch_pipelines", Level::Direct),
     ("web.chat_images", Level::Direct),
     ("web.suggest_replies", Level::Direct),
     ("web.new_chat_agent", Level::Direct),
@@ -865,6 +867,7 @@ fn web_session_longer(old: &Config, new: &Config) -> bool {
         || new.web.chat_minutes > old.web.chat_minutes
         || new.web.self_wakes > old.web.self_wakes
         || new.web.watch_wakes_per_day > old.web.watch_wakes_per_day
+        || new.web.watch_pipelines.and(old.web.watch_pipelines) != new.web.watch_pipelines
 }
 
 /// 大廳的 Agent 可以互相 @ 更多次 (含啟用大廳)
@@ -1294,6 +1297,7 @@ pub(super) fn set_effect(key: &str) -> &'static str {
         }
         "web.dev_port" => "saved; the core daemon moves the HTTPS forwards within a few seconds",
         "web.self_wakes" => "saved; applies the next time an agent sets a wake",
+        "web.watch_pipelines" => "saved; applies to the next check of the watched merge requests",
         "web.watch_wakes_per_day" => "saved; applies to the next change of a watched merge request",
         k if k.starts_with("gitlab.") || k.starts_with("github.") => {
             "saved; a stricter value applies now, any other change on the next `uran start`"
@@ -1711,6 +1715,29 @@ mod tests {
                 .idle_minutes,
             45
         );
+    }
+
+    /// 多一種會喚醒的結果是放寬；變形的值拒絕
+    #[test]
+    fn waking_for_more_pipelines_is_a_loosening() {
+        let all = Config::default();
+        let set = |cfg: &Config, v: &str| apply_web(cfg, "web.watch_pipelines", Some(v));
+        let [off, failed, success] = ["off", "failed", "success"].map(|v| set(&all, v).unwrap());
+        for (old, new, want) in [
+            (&all, &off, false),
+            (&all, &failed, false),
+            (&failed, &off, false),
+            (&off, &failed, true),
+            (&failed, &success, true),
+            (&success, &all, true),
+            (&all, &all, false),
+        ] {
+            assert_eq!(loosening(old, new), want);
+        }
+        for bad in ["", "ALL", "all ", "true", "failed,success"] {
+            assert!(set(&all, bad).is_err(), "{bad:?}");
+            assert!(apply_set(&all, "web.watch_pipelines", Some(bad)).is_err(), "{bad:?}");
+        }
     }
 
     /// 只影響畫面：不算放寬；不是名稱的拒絕

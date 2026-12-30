@@ -75,6 +75,9 @@ describe("排程的清單", () => {
     expect(wakesOf([watch], "a")).toEqual([]);
     expect(watchText(watch)).toBe("等 alice 審查的 MR 有變動時");
     expect(watchText({ ...watch, on: "g/p!1, g/p!2" })).toBe("g/p!1, g/p!2 有變動時");
+    expect(watchText({ ...watch, on: "g/p!1", pipelines: "failed" })).toBe("g/p!1 有變動或 pipeline 失敗時");
+    expect(watchText({ ...watch, on: "g/p!1", pipelines: "all" })).toBe("g/p!1 有變動或 pipeline 結束時");
+    expect(watchText({ ...watch, on: "g/p!1", pipelines: "constructor" })).toBe("g/p!1 有變動時");
     expect(watchText({ ...watch, on: "g/p\u202e!1" })).not.toContain("\u202e");
     expect(watchText(view())).toBeNull();
   });

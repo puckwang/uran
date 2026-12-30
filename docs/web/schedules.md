@@ -6,7 +6,7 @@
 |---|---|---|---|
 | 用途 | 每天、每週要做的事 | 對話或 Thread 等 pipeline、部署、回覆 | 主對話等 MR 有變動 |
 | 誰建立 | 你 (WebUI、CLI)，或 Agent 提出、你啟用 | Agent 在回合中以 MCP tool 設定 | 主對話提出、你啟用 |
-| 何時開始 | cron 的時間 | 幾分鐘後 | 指派審查、新的 commit、新的留言 |
+| 何時開始 | cron 的時間 | 幾分鐘後 | 指派審查、新的 commit、新的留言、pipeline 結束 |
 | 在哪裡 | 開一段新對話 (可改為接續上一段) | 在原本的對話開一個喚醒回合 | 同左 |
 | 次數 | 依 cron 重複 | 一次 | 每次有變動，直到取消 |
 
@@ -100,9 +100,10 @@ daemon 看到時已晚了超過 10 分鐘 (主機睡眠、daemon 沒有執行) �
 | 新指派給那個人審查 (只限以人為對象) | 啟用當下已經指派的 |
 | HEAD 換成新的 commit | uran 經 `push` 推的 |
 | 新的留言，任何人都算 | bot 帳號寫的、系統留言 |
+| [pipeline 結束](#pipeline-結束) (只限指定的 MR，要另外選) | 執行中、取消、略過、等手動 job |
 
 - **第一次**：啟用後先記下現況，之後才比較；暫停期間的變動不補
-- **喚醒**：在這段對話開一個回合，附上 Agent 設定時寫的內容，以及變動的 MR 編號、種類與 commit。沒有標題與留言的內容，由 Agent 自己讀
+- **喚醒**：在這段對話開一個回合，附上 Agent 設定時寫的內容，以及變動的 MR 編號、種類與 commit。pipeline 附編號與結果。沒有標題、留言與 log 的內容，由 Agent 自己讀
     - 與稍後喚醒、Thread 的通知合併成一個回合；還沒送達的變動合併，不會漏
     - 回合進行中、還有核准等你決定時先等著
 - **次數**：每段對話 24 小時內最多 [`web.watch_wakes_per_day`](../configuration.md#web) 次 (預設 40)，另計入每小時 12 個喚醒回合的上限。到達時變動留著，有空位時一起送，排程頁顯示原因
@@ -111,6 +112,19 @@ daemon 看到時已晚了超過 10 分鐘 (主機睡眠、daemon 沒有執行) �
     - 自動暫停並通知你：指定的 MR 全部合併或關閉、對話已達 64 MiB、Agent 被刪除
     - 封存或刪除對話時一併刪除；啟用中時，對話不因 30 天沒有活動而自動封存
 - 查詢失敗時跳過這一次，下次再比；離開清單又回來的，連續兩次沒出現才算重新指派
+
+### pipeline 結束
+
+範例：主對話推了修正，設定 `schedule(watch, mrs: ["team/app!42"], pipelines: "failed", 「讀失敗的 log 並修正」)`，回合就結束。pipeline 失敗時這段對話自動開始。
+
+- **選哪些結果**：`failed`、`success` 或 `all`，每個盯 MR 各自選，不選時不喚醒
+    - [`web.watch_pipelines`](../configuration.md#web) 是你允許的範圍，超出時拒絕設定；之後縮小，下一次查詢就照新的
+- **看哪一個**：MR 目前 HEAD 的 pipeline，uran 推的 commit 也算。允許失敗的 job 失敗時，依 GitLab 算成功
+- **不重複**：同一個結果只喚醒一次；重跑後再結束算新的結果
+    - 還沒送達前重跑、或有新的 commit，舊的結果不再送
+- **等你啟用的期間**：Agent 設定之後才結束的，啟用後會喚醒；設定前已經結束的、暫停期間結束的不會
+- **連續失敗**：同一個 MR 連續失敗 3 次後不再因失敗喚醒。第 3 次的提示要 Agent 停手，向你說明；第 4 次失敗時另外通知你
+    - 成功、別人推了新的 commit，或你在這段對話 (含它的 Thread) 送出訊息後重新計算
 
 ## 介面
 
@@ -133,7 +147,7 @@ daemon 看到時已晚了超過 10 分鐘 (主機睡眠、daemon 沒有執行) �
 
 | Method 與路徑 | 用途 |
 |---|---|
-| `GET /api/schedules` | 所有定期排程、等待中的喚醒與盯 MR (`on` 為對象，例：`reviewer alice`，其他種類為 `null`)；可以訂閱 |
+| `GET /api/schedules` | 所有定期排程、等待中的喚醒與盯 MR (`on` 為對象，例：`reviewer alice`，其他種類為 `null`；`pipelines` 為實際會喚醒的 pipeline 結果，不喚醒時沒有)；可以訂閱 |
 | `POST /api/schedules/save` | 新增或修改 (帶 `id`)：`{id?, agent, title, text, cron, same_chat, catch_up}` |
 | `POST /api/schedules/act` | `{id, action}`；`action` 為 `pause`、`resume`、`run`、`remove`；喚醒只能 `run`、`remove`；盯 MR 不能 `run` |
 
@@ -162,7 +176,7 @@ op：`schedules.list`、`schedules.save`、`schedules.act`。
 | `add`、`edit` | Agent、cron、內容的 SHA-256 與 bytes，不記內容；`loosening: true` |
 | `pause`、`resume`、`run`、`remove` | 排程的 id、Agent、對話；`resume`、`run` 記 `loosening: true` |
 | `wake` | Agent 設定喚醒：對話、分鐘數、內容的 SHA-256 |
-| `watch` | Agent 設定盯 MR：對象、狀態、內容的 SHA-256 與 bytes |
+| `watch` | Agent 設定盯 MR：對象、選的 pipeline 結果、狀態、內容的 SHA-256 與 bytes |
 | `run`，`via: daemon` | 到時間開始的回合：排程、Agent、對話、是否 Agent 寫的；`loosening: true` |
 | `archive`，`via: daemon` | 自動封存較舊的對話 |
 
@@ -186,6 +200,8 @@ op：`schedules.list`、`schedules.save`、`schedules.act`。
 - 配額用滿時，那一次會失敗；不會在重置後補跑
 - 盯 MR 只比較留言的總數：兩次查詢之間有人刪除留言、又有人新增時，可能少算或漏掉
 - 盯 MR 在別人剛推或剛留言後最多約 2 分鐘才發現；一次增加超過 100 則留言時只計最新的 100 則
+- 等某個人審查的 MR 不能盯 pipeline：清單沒有 pipeline 的狀態，逐一查會讓請求變多
+- merged results pipeline 在別人剛推的幾分鐘內，GitLab 可能仍給前一個 commit 的結果
 - bot 使用你自己的 GitLab 帳號時，你的留言也視為 bot 寫的，不會喚醒
 - 不受信任的對話不能設定喚醒或排程；`uran agent` 的 session 與任務回合也不能使用 `schedule`
 - 其他見[已知風險](../security.md#已知風險)

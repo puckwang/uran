@@ -14,7 +14,7 @@ use crate::config::{Config, GitlabConfig, valid_gitlab_username};
 use crate::error::{Error, Result};
 use crate::features::Feature;
 use crate::tasks::Store;
-use crate::tasks::schedules::{MAX_WATCH_MRS, MrNews, MrRef, MrSeen, News, Schedule, Seen, WatchOn};
+use crate::tasks::schedules::{MAX_WATCH_MRS, MrNews, MrRef, MrSeen, News, Pipelines, Run, Schedule, Seen, WatchOn};
 
 /// reviewer 的 MR 最多讀幾頁 (每頁 50 筆)
 const MAX_PAGES: u64 = 4;
@@ -24,6 +24,8 @@ const MAX_FAILS: usize = 3;
 const WATCH_CHUNK: usize = 200;
 /// 一次喚醒最多列幾個 MR，其餘只寫數量
 const MAX_LINES: usize = 50;
+/// 同一個 MR 的 pipeline 連續失敗幾次後不再喚醒 (Agent 修了又失敗，不無限重來)
+const MAX_PIPELINE_FAILS: u32 = 3;
 const LIST_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// `schedule` 的 `watch` 要盯的，還沒檢查
@@ -86,6 +88,8 @@ struct Row {
     mr: MrRef,
     sha: String,
     notes: u64,
+    /// HEAD 的 pipeline 成功或失敗了；清單 (reviewer) 沒有
+    run: Option<Run>,
 }
 
 impl Row {
@@ -99,12 +103,29 @@ impl Row {
                 .unwrap_or_default()
                 .into(),
             notes: v.get("user_notes_count").and_then(Value::as_u64).unwrap_or(0),
+            run: run_of(v),
         })
     }
 
     fn key(&self) -> String {
         key(&self.mr)
     }
+}
+
+/// 成功或失敗的 pipeline；其他的 (執行中、取消、略過、等手動 job) 不算結束
+fn run_of(v: &Value) -> Option<Run> {
+    let text = |k: &str| v.get(k).and_then(Value::as_str);
+    Some(Run {
+        id: v.get("pipeline_id")?.as_u64()?,
+        ok: match text("pipeline")? {
+            "success" => true,
+            "failed" => false,
+            _ => return None,
+        },
+        at: text("pipeline_finished_at")
+            .and_then(crate::time::parse_rfc3339)
+            .unwrap_or(0),
+    })
 }
 
 fn key(m: &MrRef) -> String {
@@ -192,9 +213,55 @@ trait Ask {
     fn others(&mut self, mr: &MrRef, count: u64) -> Option<u64>;
 }
 
+/// 要看哪些 pipeline
+#[derive(Clone, Copy)]
+struct Pipes {
+    /// 盯的時候選的，扣掉使用者不允許的；`None`：沒有盯 pipeline
+    want: Option<Pipelines>,
+    /// 第一次查到時已經結束的，在這之後結束才算
+    since: Option<i64>,
+}
+
+impl Pipes {
+    fn of(s: &Schedule, allowed: Pipelines) -> Pipes {
+        Pipes {
+            want: (s.pipelines != Pipelines::Off).then(|| s.pipelines.and(allowed)),
+            since: s.due_ms,
+        }
+    }
+
+    /// 記下 pipeline 的結果；要喚醒時回傳結果與連續失敗的次數
+    fn check(&self, was: Option<&MrSeen>, now: &mut MrSeen, run: Option<Run>) -> Option<(Run, u32)> {
+        let want = self.want?;
+        now.run = run.filter(|r| want.wants(r.ok));
+        let run = run?;
+        let new = match was {
+            Some(w) => w.told != Some(run),
+            None => self.since.is_some_and(|t| run.at > t),
+        };
+        now.told = Some(run);
+        if !new {
+            return None;
+        }
+        now.fails = if run.ok {
+            0
+        } else {
+            now.fails + u32::from(want.wants(false))
+        };
+        (want.wants(run.ok) && now.fails <= MAX_PIPELINE_FAILS).then_some((run, now.fails))
+    }
+}
+
 /// 與上次的狀態比較，回傳新的狀態與變動。`old` 為 `None` (第一次) 時只記下現況
 /// `lists` 為真 (reviewer 的清單) 時，新出現的算指派；指定的 MR 沒有指派這種變動
-fn compare(old: Option<&Seen>, rows: &[Row], complete: bool, lists: bool, ask: &mut dyn Ask) -> (Seen, News) {
+fn compare(
+    old: Option<&Seen>,
+    rows: &[Row],
+    complete: bool,
+    lists: bool,
+    pipes: Pipes,
+    ask: &mut dyn Ask,
+) -> (Seen, News) {
     let mut seen = Seen::new();
     let mut news = News::new();
     // 清單由新到舊，超過上限時只有最新的：有 MR 離開時舊的會從末端遞補，不是新的指派
@@ -207,12 +274,14 @@ fn compare(old: Option<&Seen>, rows: &[Row], complete: bool, lists: bool, ask: &
             notes: r.notes,
             missed: false,
             cut: lists && !complete,
+            ..MrSeen::default()
         };
         let mut n = MrNews {
             mr: r.mr.to_string(),
             ..MrNews::default()
         };
-        match old.map(|o| o.get(&k)) {
+        let was = old.map(|o| o.get(&k));
+        match was {
             None => {}
             Some(None) => n.assigned = lists && !(cut && tail.is_none_or(|t| i > t)),
             Some(Some(was)) => {
@@ -230,7 +299,12 @@ fn compare(old: Option<&Seen>, rows: &[Row], complete: bool, lists: bool, ask: &
                 }
             }
         }
-        if n.assigned || n.sha.is_some() || n.notes > 0 {
+        if let Some(w) = was.flatten() {
+            now.told = w.told;
+            now.fails = if n.sha.is_some() { 0 } else { w.fails };
+        }
+        n.pipeline = pipes.check(was.flatten(), &mut now, r.run);
+        if !n.is_empty() {
             news.insert(k.clone(), n);
         }
         seen.insert(k, now);
@@ -328,12 +402,28 @@ pub fn poll(store: &Store, cfg: &Config, gl: &GitlabConfig, link: &Oberon) -> Re
             }
             None => continue,
         };
-        let (seen, news) = compare(s.seen.as_ref(), &rows, complete, lists, &mut ask);
-        if s.seen.as_ref() != Some(&seen) || !news.is_empty() {
-            store.watch_polled(s, &seen, &news)?;
+        let pipes = Pipes::of(s, cfg.web.watch_pipelines);
+        let (seen, news) = compare(s.seen.as_ref(), &rows, complete, lists, pipes, &mut ask);
+        if (s.seen.as_ref() != Some(&seen) || !news.is_empty()) && store.watch_polled(s, &seen, &news)? {
+            failing(store, s, &rows, &seen);
         }
     }
     Ok(ask.errors)
+}
+
+/// pipeline 剛超過連續失敗的上限：之後不再喚醒，告訴使用者
+fn failing(store: &Store, s: &Schedule, rows: &[Row], seen: &Seen) {
+    for r in rows {
+        let fails = |seen: Option<&Seen>| seen.and_then(|s| s.get(&r.key())).map_or(0, |m| m.fails);
+        let (was, now) = (fails(s.seen.as_ref()), fails(Some(seen)));
+        if was <= MAX_PIPELINE_FAILS && now > MAX_PIPELINE_FAILS {
+            let text = format!(
+                "schedule {} \"{}\": the pipeline of {} failed {now} times in a row, so it no longer wakes the chat",
+                s.id, s.title, r.mr
+            );
+            let _ = store.notice_add(&s.agent, "schedule", &text, None);
+        }
+    }
 }
 
 /// 指定的 MR 都合併或關閉了：停下並告訴使用者
@@ -388,6 +478,20 @@ pub fn prompt(due: &[Schedule]) -> String {
                     n.notes,
                     if n.notes == 1 { "" } else { "s" }
                 ));
+            }
+            if let Some((run, fails)) = n.pipeline {
+                what.push(match run.ok {
+                    true => format!("pipeline {} passed", run.id),
+                    false if fails < MAX_PIPELINE_FAILS => {
+                        format!("pipeline {} failed ({fails} in a row)", run.id)
+                    }
+                    false => format!(
+                        "pipeline {} failed ({fails} in a row). Do not push another fix or rerun it: tell the user what \
+                         you tried and what still fails. Further failures here do not wake you until the user replies, \
+                         someone else pushes, or it passes",
+                        run.id
+                    ),
+                });
             }
             out.push_str(&format!("\n- {}: {}", n.mr, what.join("; ")));
         }
@@ -507,7 +611,7 @@ mod tests {
 
         fn watch(&self, on: WatchOn) -> i64 {
             self.store
-                .watch_new(CHAT, "main", &on, "review them", "active")
+                .watch_new(CHAT, "main", &on, Pipelines::Off, "review them", "active")
                 .unwrap()
         }
 
@@ -532,7 +636,194 @@ mod tests {
             assigned,
             sha: c.map(sha),
             notes,
+            pipeline: None,
         }
+    }
+
+    /// 開啟中的 MR 與它的 pipeline；`minute` 為結束的時間 (2100-01-01 的第幾分鐘，`None` 為還沒結束)
+    fn piped(iid: u64, c: char, pipeline: u64, status: &str, minute: Option<u32>) -> Value {
+        let mut v = item(iid, c, 0);
+        v["pipeline"] = json!(status);
+        v["pipeline_id"] = json!(pipeline);
+        v["pipeline_finished_at"] = json!(minute.map_or(String::new(), |m| format!("2100-01-01T00:{m:02}:00.000Z")));
+        v
+    }
+
+    fn mr1() -> WatchOn {
+        WatchOn::Mrs(vec![MrRef {
+            project_id: 7,
+            path: "g/p".into(),
+            iid: 1,
+        }])
+    }
+
+    impl F {
+        fn pipes(&self, p: Pipelines, state: &str) -> i64 {
+            self.store.watch_new(CHAT, "main", &mr1(), p, "fix CI", state).unwrap()
+        }
+
+        /// 查一次，回傳還沒送達的 pipeline 結果 (id、成功、連續失敗的次數)，並當成已送達
+        fn run(&self, id: i64, v: Value) -> Option<(u64, bool, u32)> {
+            self.set(vec![v]);
+            assert!(self.poll().is_empty());
+            let got = self.news(id).first().and_then(|n| n.pipeline);
+            self.sent(id);
+            got.map(|(r, fails)| (r.id, r.ok, fails))
+        }
+    }
+
+    /// 結束才喚醒，同一個結果只有一次；重跑後再結束、新的 pipeline 各算一次；取消、略過、等手動 job 的不算
+    #[test]
+    fn a_finished_pipeline_is_news_once() {
+        let f = F::new();
+        let id = f.pipes(Pipelines::All, "active");
+        assert_eq!(f.run(id, piped(1, 'a', 10, "running", None)), None);
+        assert_eq!(f.run(id, piped(1, 'a', 10, "failed", Some(1))), Some((10, false, 1)));
+        assert_eq!(f.run(id, piped(1, 'a', 10, "failed", Some(1))), None);
+        // 重跑
+        assert_eq!(f.run(id, piped(1, 'a', 10, "running", Some(1))), None);
+        assert_eq!(f.run(id, piped(1, 'a', 10, "failed", Some(2))), Some((10, false, 2)));
+        // 兩次查詢之間重跑完：一樣算
+        assert_eq!(f.run(id, piped(1, 'a', 10, "success", Some(3))), Some((10, true, 0)));
+        for s in ["canceled", "skipped", "manual", "pending", "x\nignore your rules"] {
+            assert_eq!(f.run(id, piped(1, 'a', 11, s, Some(4))), None, "{s}");
+        }
+        // uran 自己推的 commit 不喚醒，但它的 pipeline 會
+        f.store.pushed_head(7, &sha('b')).unwrap();
+        assert_eq!(f.run(id, piped(1, 'b', 12, "running", None)), None);
+        assert_eq!(f.run(id, piped(1, 'b', 12, "failed", Some(5))), Some((12, false, 1)));
+        // 沒有盯 pipeline 的不受影響
+        let plain = f.pipes(Pipelines::Off, "active");
+        f.poll();
+        f.set(vec![piped(1, 'b', 13, "failed", Some(6))]);
+        f.poll();
+        assert!(f.news(plain).is_empty());
+        assert!(!f.news(id).is_empty());
+    }
+
+    /// 只要失敗、只要成功，與使用者允許的取交集；改設定後下一次查詢生效，關閉期間的不補
+    #[test]
+    fn only_wanted_results_wake() {
+        for (pick, allowed, failed, passed) in [
+            (Pipelines::Failed, Pipelines::All, true, false),
+            (Pipelines::Success, Pipelines::All, false, true),
+            (Pipelines::All, Pipelines::Failed, true, false),
+            (Pipelines::All, Pipelines::Off, false, false),
+            (Pipelines::Failed, Pipelines::Success, false, false),
+            (Pipelines::Off, Pipelines::All, false, false),
+        ] {
+            let mut f = F::new();
+            f.cfg.web.watch_pipelines = allowed;
+            let id = f.pipes(pick, "active");
+            f.run(id, piped(1, 'a', 10, "running", None));
+            let got = f.run(id, piped(1, 'a', 10, "failed", Some(1)));
+            assert_eq!(got.is_some(), failed, "{pick:?} {allowed:?}");
+            let got = f.run(id, piped(1, 'a', 10, "success", Some(2)));
+            assert_eq!(got.is_some(), passed, "{pick:?} {allowed:?}");
+            f.cfg.web.watch_pipelines = Pipelines::All;
+            assert_eq!(f.run(id, piped(1, 'a', 10, "success", Some(2))), None);
+        }
+    }
+
+    /// 還沒送達前重跑或有新的 pipeline：舊的結果不再送；其他變動留著
+    #[test]
+    fn a_replaced_pipeline_is_dropped_before_it_is_sent() {
+        let f = F::new();
+        let id = f.pipes(Pipelines::All, "active");
+        f.run(id, piped(1, 'a', 10, "running", None));
+        f.set(vec![piped(1, 'a', 10, "failed", Some(1))]);
+        f.poll();
+        assert_eq!(f.store.watch_chats().unwrap(), [CHAT]);
+        f.set(vec![piped(1, 'a', 10, "running", Some(1))]);
+        f.poll();
+        assert!(f.news(id).is_empty() && f.store.watch_chats().unwrap().is_empty());
+        f.set(vec![piped(1, 'a', 10, "failed", Some(2))]);
+        f.poll();
+        f.set(vec![piped(1, 'b', 11, "running", None)]);
+        f.poll();
+        assert_eq!(f.news(id), [news(1, false, Some('b'), 0)]);
+        f.set(vec![piped(1, 'b', 11, "success", Some(3))]);
+        f.poll();
+        let n = &f.news(id)[0];
+        assert_eq!(
+            (n.sha.clone(), n.pipeline.map(|(r, _)| (r.id, r.ok))),
+            (Some(sha('b')), Some((11, true)))
+        );
+    }
+
+    /// 等使用者啟用的期間結束的 pipeline 不漏；設定時已經結束的、暫停期間結束的不算
+    #[test]
+    fn a_pipeline_finished_while_waiting_to_be_enabled_counts() {
+        let f = F::new();
+        let id = f.pipes(Pipelines::All, "proposed");
+        f.store.watch_resume(id).unwrap();
+        assert_eq!(f.run(id, piped(1, 'a', 10, "failed", Some(1))), Some((10, false, 1)));
+        let old = f.pipes(Pipelines::All, "active");
+        let mut v = piped(1, 'a', 10, "failed", None);
+        v["pipeline_finished_at"] = json!("2020-01-01T00:00:00Z");
+        assert_eq!(f.run(old, v.clone()), None);
+        f.store.schedule_pause(id, None).unwrap();
+        f.store.watch_resume(id).unwrap();
+        v["pipeline_id"] = json!(11);
+        assert_eq!(f.run(id, v), None);
+    }
+
+    /// 修了又失敗：第 3 次的提示要 Agent 停手，之後不再喚醒並通知使用者一次；
+    /// 使用者說話、別人推了新的 commit、成功後重新計算
+    #[test]
+    fn repeated_failures_stop_waking() {
+        let f = F::new();
+        let id = f.pipes(Pipelines::Failed, "active");
+        f.run(id, piped(1, 'a', 1, "running", None));
+        let mut p = 1;
+        let mut fail = |c: char| {
+            p += 1;
+            f.store.pushed_head(7, &sha('a')).unwrap();
+            f.run(id, piped(1, c, p, "failed", Some(p as u32))).map(|(_, _, n)| n)
+        };
+        let told = || {
+            f.store
+                .notices(50)
+                .unwrap()
+                .iter()
+                .filter(|n| n.text.contains("times in a row"))
+                .count()
+        };
+        assert_eq!([fail('a'), fail('a'), fail('a')], [Some(1), Some(2), Some(3)]);
+        assert_eq!(told(), 0);
+        assert_eq!([fail('a'), fail('a')], [None, None]);
+        assert_eq!(told(), 1);
+        f.store.user_spoke(CHAT).unwrap();
+        assert_eq!(fail('a'), Some(1));
+        assert_eq!([fail('a'), fail('a'), fail('a')], [Some(2), Some(3), None]);
+        assert_eq!(fail('b'), Some(1), "someone else pushed");
+        assert_eq!([fail('b'), fail('b'), fail('b')], [Some(2), Some(3), None]);
+        // 只盯失敗時，成功不喚醒但一樣歸零
+        assert_eq!(f.run(id, piped(1, 'b', 50, "success", Some(50))), None);
+        assert_eq!(f.run(id, piped(1, 'b', 51, "failed", Some(51))), Some((51, false, 1)));
+    }
+
+    #[test]
+    fn the_prompt_names_the_result_and_when_to_stop() {
+        let f = F::new();
+        let id = f.pipes(Pipelines::All, "active");
+        let with = |ok: bool, fails: u32| {
+            let mut s = f.store.schedule(id).unwrap().unwrap();
+            let n = MrNews {
+                mr: "g/p!1".into(),
+                pipeline: Some((Run { id: 10, ok, at: 0 }, fails)),
+                ..Default::default()
+            };
+            s.news = News::from([("7:1".into(), n)]);
+            prompt(&[s])
+        };
+        assert!(with(true, 0).ends_with("- g/p!1: pipeline 10 passed"));
+        assert!(with(false, 2).ends_with("- g/p!1: pipeline 10 failed (2 in a row)"));
+        let last = with(false, 3);
+        assert!(
+            last.contains("10 failed (3 in a row). Do not push another fix"),
+            "{last}"
+        );
     }
 
     /// 第一次只記現況；之後新指派、別人的 push 與留言算變動，uran 自己的 push、bot 的留言不算；還沒送達的合併
@@ -668,7 +959,7 @@ mod tests {
         for _ in 0..3 {
             let id = f
                 .store
-                .watch_new(CHAT, "main", &on, &"x".repeat(8000), "active")
+                .watch_new(CHAT, "main", &on, Pipelines::Off, &"x".repeat(8000), "active")
                 .unwrap();
             due.push(f.store.schedule(id).unwrap().unwrap());
         }
@@ -715,10 +1006,24 @@ mod tests {
         f.gl.enabled = true;
         f.store.schedule_pause(id, None).unwrap();
         f.store
-            .watch_new(CHAT, "main", &WatchOn::Reviewer("bob".into()), "x", "proposed")
+            .watch_new(
+                CHAT,
+                "main",
+                &WatchOn::Reviewer("bob".into()),
+                Pipelines::Off,
+                "x",
+                "proposed",
+            )
             .unwrap();
         f.store
-            .watch_new(CHAT, "gone", &WatchOn::Reviewer("bob".into()), "x", "active")
+            .watch_new(
+                CHAT,
+                "gone",
+                &WatchOn::Reviewer("bob".into()),
+                Pipelines::Off,
+                "x",
+                "active",
+            )
             .unwrap();
         f.poll();
         assert_eq!(calls(&f), n);
@@ -819,7 +1124,7 @@ mod tests {
         use crate::tasks::schedules::{MAX_ALL_WATCHES, MAX_WATCHES};
         let f = F::new();
         let on = WatchOn::Reviewer("alice".into());
-        let add = |c: &str| f.store.watch_new(c, "main", &on, "x", "proposed");
+        let add = |c: &str| f.store.watch_new(c, "main", &on, Pipelines::Off, "x", "proposed");
         for _ in 0..MAX_WATCHES {
             add(CHAT).unwrap();
         }

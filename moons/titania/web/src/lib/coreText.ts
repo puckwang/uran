@@ -163,6 +163,7 @@ export function resultText(result: string): string {
 // ---------------------------------------------------------------- 通知 (待辦頁)
 
 const SCHEDULE_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
+  [/^schedule [0-9]+ "(.*)": the pipeline of (\S+) failed ([0-9]+) times in a row, so it no longer wakes the chat$/s, (m) => `「${m[1]}」：${m[2]} 的 pipeline 連續失敗 ${m[3]} 次，先不再喚醒。到對話回覆後重新計算`],
   [/^schedule [0-9]+ "(.*)" was paused: (.+)$/s, (m) => `排程「${m[1]}」已暫停：${scheduleNote(m[2]!)}`],
   [/^schedule [0-9]+ "(.*)" was paused after ([0-9]+) failures in a row: (.+)$/s, (m) => `排程「${m[1]}」連續失敗 ${m[2]} 次，已暫停：${scheduleNote(m[3]!)}`],
   [new RegExp(`^${AGENT} (proposed|added) watch [0-9]+: (.+)$`, "s"), (m) => `${m[1]} ${m[2] === "added" ? "開始盯 MR" : "想盯 MR"} (${m[3]})${m[2] === "added" ? "" : "：到「排程」頁啟用"}`],
