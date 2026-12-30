@@ -14,10 +14,25 @@ pub const MAX_PER_CHAT: usize = 20;
 pub const MAX_OPEN: usize = 200;
 /// 問題、先採用、改回來、撤回原因的上限 (字元)
 pub const MAX_TEXT: usize = 500;
+/// 其他作法、相關的上限 (筆數)
+pub const MAX_OTHERS: usize = 4;
+pub const MAX_REFS: usize = 8;
+/// 其他作法的名稱與說明、每個相關的上限 (字元)
+pub const MAX_OTHER_NAME: usize = 80;
+pub const MAX_OTHER_NOTE: usize = 200;
+pub const MAX_REF: usize = 200;
 /// 已處理的保留幾天
 const KEEP_DAYS: i64 = 90;
 /// 清單中已處理的筆數
 const DONE_LISTED: usize = 100;
+
+/// 沒有採用的作法
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Other {
+    pub name: String,
+    /// 為什麼沒採用
+    pub note: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Confirmation {
@@ -31,6 +46,11 @@ pub struct Confirmation {
     pub question: String,
     pub chose: String,
     pub undo: String,
+    /// 為什麼這樣決定 (0.12 之前記下的沒有)
+    pub why: Option<String>,
+    pub others: Vec<Other>,
+    /// 相關的檔案、commit、MR、Issue
+    pub refs: Vec<String>,
     pub answer: Option<String>,
     pub note: Option<String>,
     pub untrusted: bool,
@@ -68,6 +88,9 @@ pub struct NewConfirmation<'a> {
     pub question: &'a str,
     pub chose: &'a str,
     pub undo: &'a str,
+    pub why: &'a str,
+    pub others: &'a [Other],
+    pub refs: &'a [String],
     pub untrusted: bool,
 }
 
@@ -81,7 +104,22 @@ pub enum Added {
     Answered(Box<Confirmation>),
 }
 
-const COLS: &str = "id, state, chat, agent, title, question, chose, undo, answer, note, untrusted, times, created_ms, updated_ms, task, origin, from_chat, root";
+const COLS: &str = "id, state, chat, agent, title, question, chose, undo, answer, note, untrusted, times, created_ms, updated_ms, task, origin, from_chat, root, why, others, refs";
+
+/// 存成 JSON 的清單；沒有或格式不符時為空 (只有 core 寫入，不應發生)
+pub(super) fn list<T: serde::de::DeserializeOwned>(s: Option<String>) -> Vec<T> {
+    s.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+/// 空的存成 NULL
+pub(super) fn stored<T: serde::Serialize>(l: &[T]) -> Result<Option<String>> {
+    if l.is_empty() {
+        return Ok(None);
+    }
+    serde_json::to_string(l)
+        .map(Some)
+        .map_err(|e| Error::new(e.to_string()))
+}
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Confirmation> {
     Ok(Confirmation {
@@ -103,6 +141,9 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Confirmation> {
         origin: r.get(15)?,
         from_chat: r.get(16)?,
         root: r.get(17)?,
+        why: r.get(18)?,
+        others: list(r.get(19)?),
+        refs: list(r.get(20)?),
     })
 }
 
@@ -163,6 +204,7 @@ impl Store {
         // 不受信任的只和自己的比對；受信任的不和不受信任的合併。`chat` 另外比對：帶進新對話的保留原本的 `root`
         const SAME: &str = "CASE WHEN ?1 THEN chat = ?2 ELSE NOT untrusted AND (chat = ?2 OR root = ?3 OR schedule = ?4) END AND question = ?5";
         const SWITCHED: &str = "the approach changed; see the other item for this question";
+        let (others, refs) = (stored(n.others)?, stored(n.refs)?);
         self.immediate(|| {
             let now = time::now_ms();
             let find = |cond: &str| {
@@ -179,8 +221,11 @@ impl Store {
                          schedule = CASE WHEN chat = ?2 THEN COALESCE(schedule, ?4) ELSE ?4 END, agent = ?5,
                          title = ?6, undo = ?7, updated_ms = ?8, untrusted = (untrusted OR ?9),
                          task = CASE WHEN chat = ?2 THEN COALESCE(task, ?10) ELSE ?10 END, origin = NULL,
-                         from_chat = CASE WHEN chat = ?2 THEN from_chat END WHERE id = ?1",
-                    params![c.id, n.chat, n.root, n.schedule, n.agent, n.title, n.undo, now, n.untrusted, n.task],
+                         from_chat = CASE WHEN chat = ?2 THEN from_chat END,
+                         why = ?11, others = ?12, refs = ?13 WHERE id = ?1",
+                    params![
+                        c.id, n.chat, n.root, n.schedule, n.agent, n.title, n.undo, now, n.untrusted, n.task, n.why, others, refs
+                    ],
                 )?;
                 Ok(Added::Merged(c.id))
             };
@@ -240,9 +285,11 @@ impl Store {
                 )));
             }
             self.confirm_exec(
-                "INSERT INTO confirmations (chat, root, schedule, agent, title, question, chose, undo, untrusted, created_ms, updated_ms, task)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11)",
-                params![n.chat, n.root, n.schedule, n.agent, n.title, n.question, n.chose, n.undo, n.untrusted, now, n.task],
+                "INSERT INTO confirmations (chat, root, schedule, agent, title, question, chose, undo, untrusted, created_ms, updated_ms, task, why, others, refs)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13, ?14)",
+                params![
+                    n.chat, n.root, n.schedule, n.agent, n.title, n.question, n.chose, n.undo, n.untrusted, now, n.task, n.why, others, refs
+                ],
             )?;
             Ok(Added::New(self.conn.last_insert_rowid()))
         })
@@ -514,6 +561,9 @@ mod tests {
             question,
             chose,
             undo: "u",
+            why: "w",
+            others: &[],
+            refs: &[],
             untrusted: false,
         }
     }

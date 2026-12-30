@@ -41,7 +41,7 @@ test("一次看一則：採用、略過、編輯，最後一次送出；處理�
   expect(await m.locator("img").count()).toBe(0);
   await m.getByRole("button", { name: "略過" }).click();
   // 回覆：看得到原本的留言
-  await expect(m.locator(".rv-replied")).toContainText("這會不會影響 release 分支？");
+  await expect(m.getByRole("region", { name: "討論串" })).toContainText("這會不會影響 release 分支？");
   await m.getByRole("button", { name: "編輯" }).click();
   const box = m.getByRole("textbox", { name: "留言內容" });
   await box.fill("glpat-abc");
@@ -119,4 +119,54 @@ test("label 與 reviewer 的變更：在留言之後一起看，只採用勾選�
     [46, "send", { add: [0], remove: [0] }],
     [47, "send", { add: [0], remove: [] }],
   ]);
+});
+
+test("看得到為什麼：標題連結、說明、整串討論、理由、相關與當時的對話", async ({ page, request }) => {
+  await open(page, request);
+  await card(page).getByRole("button", { name: "審核", exact: true }).click();
+  const m = modal(page);
+  const title = m.getByRole("link", { name: "group/app!128 修正登入逾時" });
+  await expect(title).toHaveAttribute("href", "https://gitlab.example.com/group/app/-/merge_requests/128");
+  await expect(title).toHaveAttribute("rel", "noopener noreferrer");
+  await expect(m.locator(".rv-head")).toContainText("alice 開的 · Open · fix/session → main");
+  await expect(m.locator(".dc-facts")).toContainText("api.py:88 拿到 None");
+  // 相關：檔案與 MR 是連結，其他協定只是文字
+  await expect(m.getByRole("link", { name: "group/app!120" })).toHaveCount(1);
+  await expect(m.locator(".dc-refs")).toContainText("javascript:alert(1)");
+  expect(await m.locator('a[href^="javascript"]').count()).toBe(0);
+  await m.getByRole("button", { name: "MR 的說明" }).click();
+  await expect(m.getByRole("group", { name: "說明的內容" })).toContainText("登入逾時後畫面沒有反應");
+  await m.getByRole("button", { name: "略過" }).click();
+  // 換一則時收起來；沒寫理由的不顯示空的欄位
+  await expect(m).toContainText("第 2 項，共 4 項");
+  await expect(m.getByRole("button", { name: "MR 的說明" })).toHaveAttribute("aria-expanded", "false");
+  await expect(m.locator(".dc-facts")).toHaveCount(0);
+  await m.getByRole("button", { name: "略過" }).click();
+  // 整串，不含系統的
+  const thread = m.getByRole("region", { name: "討論串" });
+  await expect(thread.getByRole("heading")).toContainText("2 則");
+  await expect(thread).toContainText("release 也有用到 load()");
+  await expect(thread).not.toContainText("changed the description");
+  await expect(thread.getByRole("link", { name: "在 GitLab 開啟" })).toHaveAttribute("href", /merge_requests\/128#note_5$/);
+  await m.getByRole("button", { name: "當時的對話" }).click();
+  await expect(m.locator(".dc-talk")).toContainText("重點看逾時 <img src=x>");
+  expect(await m.locator("img").count()).toBe(0);
+  await m.getByRole("link", { name: "到對話中的這一段" }).click();
+  await expect(m).toHaveCount(0);
+  await expect(page.locator(".ch-spot")).toBeVisible();
+});
+
+test("待辦的卡片：標題、寫它的對話與每則的第一句；讀不到 GitLab 時照樣能審核", async ({ page, request }) => {
+  await open(page, request);
+  await page.goto("/#/approvals");
+  await expect(card(page).getByRole("link", { name: "修正登入逾時" })).toHaveAttribute("href", /merge_requests\/128$/);
+  await expect(card(page).locator(".dc-where a")).toHaveAttribute("href", /#\/chats\//);
+  await expect(card(page).locator("li")).toHaveText([/過期時不應該回傳.*session\.py:42/, /重試沒有上限.*retry\.py:18/, /已確認.*回覆/, /整體沒問題.*審查的總結/]);
+  await page.route("**/api/gitlab/item?*", (r) => r.fulfill({ status: 502, contentType: "application/json", body: '{"error":"GitLab returned HTTP 500"}' }));
+  await page.reload();
+  await card(page).getByRole("button", { name: "審核", exact: true }).click();
+  const m = modal(page);
+  await expect(m.locator(".rv-head h3")).toHaveText("group/app!128");
+  await expect(m.locator(".dc-facts")).toContainText("api.py:88 拿到 None");
+  await expect(m.getByRole("button", { name: "採用" })).toBeEnabled();
 });

@@ -25,6 +25,7 @@ use crate::error::{Error, Result};
 use crate::lock::{self, Lock};
 use crate::sanitize::{self, Policy};
 use crate::secrets;
+use crate::tasks::comment_reviews::Reason;
 use crate::tasks::{MAX_RESULT, Status, Store, Task};
 
 /// daemon 的 pid 鎖
@@ -2683,10 +2684,11 @@ fn own_thread_only(store: &Store, t: &Task, agent: &str, session: &str) -> Resul
     Ok(())
 }
 
-fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
+fn dispatch(store: &Store, env: &Env, mut req: Request) -> Result<Value> {
     let agent = agent::parse_name(&req.agent)?;
     session_gate(store, env, &req, agent)?;
     github_supported(&req.op, &req.args)?;
+    let reason = comment_reviews::take_reason(&req.op, &mut req.args)?;
     match req.op.as_str() {
         // hook 回報的用量 (miranda 的 POST /hook)：用於統計與工作中不休眠的判斷，不作為權限或安全決定的依據；每分鐘的上限內記錄
         "hook_event" => {
@@ -3088,7 +3090,18 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 if thread.is_some() {
                     check_reply(env, &ext.kind, &call)?;
                 }
-                return save_review(store, agent, &req.session, a.id, &ext, "comment", call, &a.body, "");
+                return save_review(
+                    store,
+                    agent,
+                    &req.session,
+                    a.id,
+                    &ext,
+                    "comment",
+                    call,
+                    &a.body,
+                    "",
+                    &reason,
+                );
             }
             let summary = approval_text::comment(agent, &item_ref(&ext), &at, &body);
             let spent = match ask_gate(
@@ -3151,6 +3164,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                             json!({}),
                             &text,
                             &round,
+                            &reason,
                         )?;
                         if let Some(why) = why {
                             out["warning"] = json!(not_withdrawn("the comment was saved", &why));
@@ -3226,6 +3240,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                             json!({}),
                             text,
                             &round,
+                            &reason,
                         )?;
                         if !public && a.body.is_some() {
                             out["warning"] =
@@ -3394,8 +3409,8 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                             &req.session,
                             a.id,
                             at,
-                            &a.add_labels,
-                            &a.remove_labels,
+                            (&a.add_labels, &a.remove_labels),
+                            &reason,
                         )?);
                     }
                     call["add_labels"] = json!([]);
@@ -3505,6 +3520,7 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                         call: json!({}),
                         round: "",
                         body: &comment_reviews::change_body(&a.add_reviewers, &a.remove_reviewers)?,
+                        reason: &reason,
                     },
                 );
             }
@@ -4753,8 +4769,8 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             }
             Ok(untrusted("list", out))
         }
-        "comment_on" => comment_on(store, env, agent, &req.session, args(req.args)?),
-        "label_on" => label_on(store, env, agent, &req.session, args(req.args)?),
+        "comment_on" => comment_on(store, env, agent, &req.session, &reason, args(req.args)?),
+        "label_on" => label_on(store, env, agent, &req.session, &reason, args(req.args)?),
         "ask_human" => {
             let a: AskHumanArgs = args(req.args)?;
             let id = positive(a.id)?;
@@ -5598,6 +5614,7 @@ fn save_review(
     mut call: Value,
     body: &str,
     round: &str,
+    reason: &Reason,
 ) -> Result<Value> {
     if let Some(o) = call.as_object_mut() {
         for k in ["kind", "project_id", "iid", "body"] {
@@ -5618,6 +5635,7 @@ fn save_review(
             call,
             body,
             round,
+            reason,
         },
     )
 }
@@ -5648,8 +5666,8 @@ fn save_labels(
     session: &str,
     task_id: i64,
     (kind, project_id, path, iid): (&str, u64, &str, u64),
-    add: &[String],
-    remove: &[String],
+    (add, remove): (&[String], &[String]),
+    reason: &Reason,
 ) -> Result<Value> {
     let check = json!({"kind": kind, "project_id": project_id, "iid": iid, "add_labels": add, "remove_labels": remove});
     oberon_link(env)?.call("set_labels_check", check, oberon::COMMENT_TIMEOUT)?;
@@ -5667,6 +5685,7 @@ fn save_labels(
             call: json!({}),
             round: "",
             body: &comment_reviews::change_body(add, remove)?,
+            reason,
         },
     )
 }
@@ -5682,7 +5701,7 @@ fn with_labels(mut out: Value, saved: Option<Value>) -> Value {
 
 /// `label_on`：加或移除範圍內任一 MR、Issue 的 label (不需要 claim 任務)。依 `gitlab.label_any`：`deny` 拒絕、`ask` 每次經
 /// 核准 (綁定 agent、專案 id、類型、iid 與 label)、`allow` 直接送出。`mr_update`、`issue_update` 為拒絕時照樣不能改
-fn label_on(store: &Store, env: &Env, agent: &str, session: &str, a: LabelOnArgs) -> Result<Value> {
+fn label_on(store: &Store, env: &Env, agent: &str, session: &str, reason: &Reason, a: LabelOnArgs) -> Result<Value> {
     check_item(&a.kind, &a.project, a.iid)?;
     check_labels(&a.add_labels, &a.remove_labels)?;
     if a.add_labels.is_empty() && a.remove_labels.is_empty() {
@@ -5703,7 +5722,16 @@ fn label_on(store: &Store, env: &Env, agent: &str, session: &str, a: LabelOnArgs
     if policy == "ask" && a.approval_id.is_none() && comment_reviews::reviewable(env, agent, session)? {
         let path = info.get("path").and_then(Value::as_str).unwrap_or_default();
         let at = (a.kind.as_str(), project_id, path, a.iid);
-        return save_labels(store, env, agent, session, 0, at, &a.add_labels, &a.remove_labels);
+        return save_labels(
+            store,
+            env,
+            agent,
+            session,
+            0,
+            at,
+            (&a.add_labels, &a.remove_labels),
+            reason,
+        );
     }
     let change = json!({"add_labels": a.add_labels, "remove_labels": a.remove_labels});
     let mut call = change.clone();
@@ -5741,7 +5769,14 @@ fn label_on(store: &Store, env: &Env, agent: &str, session: &str, a: LabelOnArgs
 
 /// `comment_on`：對範圍內任一 MR、Issue 留言 (不需要 claim 任務)。依 `gitlab.comment_any`：`deny` 拒絕、`ask` 每則經
 /// 核准 (綁定 agent、專案 id、類型、iid 與清洗後的內容)、`allow` 直接送出。清洗、秘密比對與 `allow.comment` 照常
-fn comment_on(store: &Store, env: &Env, agent: &str, session: &str, a: CommentOnArgs) -> Result<Value> {
+fn comment_on(
+    store: &Store,
+    env: &Env,
+    agent: &str,
+    session: &str,
+    reason: &Reason,
+    a: CommentOnArgs,
+) -> Result<Value> {
     check_item(&a.kind, &a.project, a.iid)?;
     // 程式碼行 (MR)：核准綁定行的位置
     let position = line_position(&a.kind, a.file, a.line, a.side, a.sha)?;
@@ -5795,7 +5830,7 @@ fn comment_on(store: &Store, env: &Env, agent: &str, session: &str, a: CommentOn
             path: info.get("path").and_then(Value::as_str).unwrap_or_default().into(),
             creator: String::new(),
         };
-        return save_review(store, agent, session, 0, &ext, "comment", call, &a.body, "");
+        return save_review(store, agent, session, 0, &ext, "comment", call, &a.body, "", reason);
     }
     let mut spent = Spent::None;
     if policy == "ask" {
@@ -13155,12 +13190,19 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let sha = "a".repeat(40);
-        let line = json!({"id": mr, "body": "fix\n/approve @all", "file": "a.rs", "line": 3, "sha": sha});
+        let mut line = json!({"id": mr, "body": "fix\n/approve @all", "file": "a.rs", "line": 3, "sha": sha,
+            "why": "PRIVATE reason", "refs": ["private/notes.rs:1"]});
         let one = call_op(&s, &env, "comment", line.clone())["result"]["review"]
             .as_i64()
             .unwrap();
-        // 重送的不再存一次
+        // 重送的不再存一次 (理由不同也是同一則)
+        line["why"] = json!("PRIVATE again");
         assert_eq!(call_op(&s, &env, "comment", line.clone())["result"]["review"], one);
+        let saved = s.review(one).unwrap().unwrap().reason;
+        assert_eq!(
+            (saved.why.as_deref(), saved.refs),
+            (Some("PRIVATE reason"), vec!["private/notes.rs:1".to_string()])
+        );
         call_op(&s, &env, "comment", json!({"id": mr, "body": "typo"}));
         let on = json!({"project": "g/p", "kind": "issue", "iid": 4, "body": "reply"});
         call_op(&s, &env, "comment_on", on);
@@ -13213,6 +13255,9 @@ mod tests {
         assert!(s.review_submit(&list).is_err(), "submitted once");
         comment_reviews::send_queued(&s, &env, &link);
         comment_reviews::send_queued(&s, &env, &link);
+        // 理由與相關只給使用者看：任何送往 GitLab 的都沒有
+        let all_calls = format!("{:?}", calls.lock().unwrap());
+        assert!(!all_calls.to_lowercase().contains("private"), "{all_calls}");
         let p = posted();
         let ops: Vec<_> = p
             .iter()

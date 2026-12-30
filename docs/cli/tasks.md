@@ -95,6 +95,9 @@ $ uran confirmations list
 #31 [open] 閒置多久要重新登入？ (main, 12-22 19:40)
     chose:  30 分鐘，和舊系統相同
     undo:   改 auth/session.ts 與 2 個測試
+    why:    需求沒寫，舊系統是 30 分鐘
+    other:  15 分鐘 (填長表單時容易被登出)
+    refs:   auth/session.ts:12
     chat:   0f8fad5b-d9cb-469f-a165-70867728950e 修登入逾時
 ```
 

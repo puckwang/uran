@@ -61,7 +61,7 @@ test("從待辦頁打開；分組、同意、之後再說、移回與找回", as
   await expect(p.getByRole("heading", { level: 2 })).toBeFocused();
   await expect(p.locator(".cf-group")).toHaveCount(3);
   await expect(p.getByText("其他對話")).toHaveCount(0);
-  await expect(p.getByText("<img src=x>")).toBeVisible();
+  await expect(p.locator("#cf-32").getByText("<img src=x>")).toBeVisible();
   await p.getByRole("button", { name: "同意：閒置多久要重新登入？" }).click();
   await expect(p.locator("#cf-31")).toHaveCount(0);
   await count(page, 4);
@@ -148,6 +148,67 @@ test("對話中的卡片與待辦頁：直接同意或修改", async ({ page, re
     { ids: [32], action: "agree" },
     { items: [{ id: 31, text: "60 分鐘" }], reopen: false },
   ]);
+});
+
+test("待辦頁直接看得到理由、其他作法與連結；展開當時的對話、改了什麼，可以跳到那一段", async ({ page, request }) => {
+  const { main } = await seed(request);
+  await login(page);
+  await page.goto("/#/approvals");
+  const one = page.locator("#main").getByRole("region", { name: "閒置多久要重新登入？" });
+  await expect(one).toContainText("規格沒寫；舊系統用 30 分鐘");
+  await expect(one).toContainText("較安全，但填長表單時會被登出");
+  await expect(one).toContainText("<img src=x>");
+  // 只有看得懂的做成連結
+  await expect(one.getByRole("button", { name: "開啟 auth/session.ts" })).toBeVisible();
+  await expect(one.getByText("javascript:alert(1)")).toBeVisible();
+  await expect(one.locator('a[href^="javascript:"], img')).toHaveCount(0);
+  // Thread 的列出主對話
+  await expect(page.getByRole("region", { name: "測試資料放哪裡？" }).locator(".dc-where a")).toHaveCount(2);
+
+  await one.getByRole("button", { name: "改了什麼" }).click();
+  await expect(one.locator(".dc-edit")).toHaveCount(2);
+  await expect(one.locator(".dc-edit").first()).toContainText("+1 −1");
+  await expect(one.locator(".d-add").first()).toContainText("idle: 30 * MINUTE,");
+  await one.getByRole("button", { name: "當時的對話" }).click();
+  await expect(one.locator(".dc-talk strong")).toHaveText("30 分鐘");
+  await expect(one.locator("img")).toHaveCount(0);
+  await one.getByRole("link", { name: "到對話中的這一段" }).click();
+  await expect(page.locator(".ch-spot")).toContainText("閒置多久要重新登入？");
+  // 晚一點才讀到的核准卡片不會把它推走
+  await expect(page.locator("#main").getByText("open merge request")).toBeVisible();
+  await expect(page.locator(".ch-spot")).toBeInViewport({ ratio: 0.9 });
+  await expect(page).toHaveURL(new RegExp(`#/chats/${main}$`));
+
+  // 對話已刪除的沒有可以展開的
+  await page.goto("/#/approvals");
+  await expect(page.getByRole("region", { name: "Draft 的 MR 要不要審？" }).getByRole("button", { name: "當時的對話" })).toHaveCount(0);
+});
+
+test("改用其他作法直接送出；要先取消封存的在側欄說明", async ({ page, request }) => {
+  await seed(request);
+  await login(page);
+  await page.goto("/#/approvals");
+  const one = page.locator("#main").getByRole("region", { name: "閒置多久要重新登入？" });
+  await one.getByRole("button", { name: "改用這個：15 分鐘" }).click();
+  await expect(one).toHaveCount(0);
+  expect(await calls(request)).toEqual([{ items: [{ id: 31, text: "改用「15 分鐘」" }], reopen: false }]);
+  await request.get("/__e2e/confirmations?closed=1");
+  await page.reload();
+  await one.getByRole("button", { name: "改用這個：15 分鐘" }).click();
+  await expect(panel(page).getByRole("textbox")).toHaveValue("改用「15 分鐘」");
+  await panel(page).getByRole("button", { name: "送出 1 筆修改" }).click();
+  await expect(page.getByRole("dialog")).toContainText("會先取消封存");
+});
+
+test("相關的檔案以對話框檢視", async ({ page, request }) => {
+  await seed(request);
+  await login(page);
+  await page.goto("/#/approvals");
+  await page.getByRole("button", { name: "開啟 auth/session.ts" }).click();
+  const d = page.getByRole("dialog", { name: "檔案" });
+  await expect(d.locator(".fv-p")).toContainText("session.ts");
+  await page.keyboard.press("Escape");
+  await expect(d).toHaveCount(0);
 });
 
 test("側欄沒關過就送出再取消：看得到寫過的內容，不是空的輸入框", async ({ page, request }) => {
@@ -263,8 +324,25 @@ test("封存的先說明再送；刪除的選 Agent 開新對話；不受信任�
   ]);
 });
 
+test("最近開過的對話：要找的那一段比記住的新，等讀到後才捲過去", async ({ page, request }) => {
+  const { main } = await seed(request);
+  await login(page);
+  const first = page.waitForResponse((r) => r.url().includes(`/api/chats/events?id=${main}`));
+  await page.goto(`/#/chats/${main}`);
+  const latest = await (await first).json();
+  const last = latest.events[latest.events.length - 1];
+  await expect(page.locator(".ch-i").first()).toBeVisible();
+  await page.goto("/#/tasks");
+  await page.route(/\/api\/chats\/events\?.*after=[1-9]/, async (r) => {
+    await new Promise((ok) => setTimeout(ok, 500));
+    await r.fulfill({ json: { chat: latest.chat, events: [{ ...last, seq: last.seq + 1, turn: last.turn + 1, kind: "text", text: "新的一段" }], more: false } });
+  });
+  await page.goto(`/#/chats/${main}?at=${last.seq + 1}`);
+  await expect(page.locator(".ch-spot")).toContainText("新的一段");
+});
+
 test("窄螢幕蓋滿畫面，關閉後回到原本的頁面；按鈕夠大、沒有左右捲動", async ({ page, request }) => {
-  await seed(request);
+  const { main } = await seed(request);
   await page.setViewportSize({ width: 375, height: 700 });
   await login(page);
   await openPanel(page);
@@ -280,5 +358,13 @@ test("窄螢幕蓋滿畫面，關閉後回到原本的頁面；按鈕夠大、�
   await openPanel(page);
   await p.getByRole("link", { name: /匯出 CSV$/ }).first().click();
   await expect(p).toHaveCount(0);
+  // 已經在那段對話時，跳到其中一段也關閉
+  await page.goto(`/#/chats/${main}`);
+  await page.locator(".ch-i-done, .ch-note, .ch-i").first().waitFor();
+  await openPanel(page);
+  await p.getByRole("button", { name: "當時的對話" }).first().click();
+  await p.getByRole("link", { name: "到對話中的這一段" }).click();
+  await expect(p).toHaveCount(0);
+  await expect(page.locator(".ch-spot")).toBeInViewport();
   await settle(page);
 });

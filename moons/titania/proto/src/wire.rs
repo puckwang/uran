@@ -678,10 +678,14 @@ pub enum Op {
     DbPair(Empty),
     DbPairAct(crate::db::DbAct),
     ConfirmationsList(Empty),
+    /// 記下時的對話與改了什麼
+    ConfirmationsContext(crate::confirmations::ConfirmById),
     ConfirmationsAct(crate::confirmations::ConfirmAct),
     ConfirmationsChange(crate::confirmations::ConfirmChange),
     /// 留言送出前的審查 (`docs/web/reviews.md`)
     ReviewsList(Empty),
+    /// 寫這一則時的對話
+    ReviewsContext(crate::confirmations::ConfirmById),
     ReviewsDecide(crate::reviews::ReviewDecide),
     ReviewsSubmit(crate::reviews::ReviewSubmit),
     /// 私有套件 registry：清單、新增 (放寬；憑證存成秘密)、移除、順序 (`public` 排到私有之前是放寬)
@@ -888,9 +892,11 @@ impl Op {
             Op::DbPair(_) => "db.pair",
             Op::DbPairAct(_) => "db.pair_act",
             Op::ConfirmationsList(_) => "confirmations.list",
+            Op::ConfirmationsContext(_) => "confirmations.context",
             Op::ConfirmationsAct(_) => "confirmations.act",
             Op::ConfirmationsChange(_) => "confirmations.change",
             Op::ReviewsList(_) => "reviews.list",
+            Op::ReviewsContext(_) => "reviews.context",
             Op::ReviewsDecide(_) => "reviews.decide",
             Op::ReviewsSubmit(_) => "reviews.submit",
             Op::UpstreamsList(_) => "upstreams.list",
@@ -1048,9 +1054,11 @@ impl Op {
             | Op::RestoredList(_)
             | Op::ConfirmationsList(_)
             | Op::RestoredDecide(_)
+            | Op::ConfirmationsContext(_)
             | Op::ConfirmationsAct(_)
             | Op::ConfirmationsChange(_)
             | Op::ReviewsList(_)
+            | Op::ReviewsContext(_)
             | Op::ReviewsDecide(_)
             | Op::ReviewsSubmit(_)
             | Op::UpstreamsList(_)
@@ -1497,6 +1505,7 @@ impl Op {
             Op::RestoredDecide(a) => serde_json::to_value(a),
             Op::MemoriesDecide(a) => serde_json::to_value(a),
             Op::DbPairAct(a) => serde_json::to_value(a),
+            Op::ConfirmationsContext(a) | Op::ReviewsContext(a) => serde_json::to_value(a),
             Op::ConfirmationsAct(a) => serde_json::to_value(a),
             Op::ConfirmationsChange(a) => serde_json::to_value(a),
             Op::ReviewsDecide(a) => serde_json::to_value(a),
@@ -1758,9 +1767,11 @@ impl Request {
             "db.pair" => Op::DbPair(args(raw.args).map_err(|e| (Some(id), e))?),
             "db.pair_act" => Op::DbPairAct(args(raw.args).map_err(|e| (Some(id), e))?),
             "confirmations.list" => Op::ConfirmationsList(args(raw.args).map_err(|e| (Some(id), e))?),
+            "confirmations.context" => Op::ConfirmationsContext(args(raw.args).map_err(|e| (Some(id), e))?),
             "confirmations.act" => Op::ConfirmationsAct(args(raw.args).map_err(|e| (Some(id), e))?),
             "confirmations.change" => Op::ConfirmationsChange(args(raw.args).map_err(|e| (Some(id), e))?),
             "reviews.list" => Op::ReviewsList(args(raw.args).map_err(|e| (Some(id), e))?),
+            "reviews.context" => Op::ReviewsContext(args(raw.args).map_err(|e| (Some(id), e))?),
             "reviews.decide" => Op::ReviewsDecide(args(raw.args).map_err(|e| (Some(id), e))?),
             "reviews.submit" => Op::ReviewsSubmit(args(raw.args).map_err(|e| (Some(id), e))?),
             "upstreams.list" => Op::UpstreamsList(args(raw.args).map_err(|e| (Some(id), e))?),

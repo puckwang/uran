@@ -35,7 +35,7 @@ export function RemoteChatPage({ name, id }: { name: string; id: string }) {
   const end = events?.at(-1);
   const last = `${events?.length ?? 0}:${events?.[0]?.ts_ms}:${end?.ts_ms}:${end?.text?.length}`;
   const ev = useMemo<ChatEvents>(
-    () => ({ chat: null, events: events ?? [], error: null, loading: events === undefined, older: false, replaced: 0, loadOlder: async () => false, release: nothing, refresh: async () => true }),
+    () => ({ chat: null, events: events ?? [], error: null, loading: events === undefined, synced: events !== undefined, older: false, replaced: 0, loadOlder: async () => false, release: nothing, refresh: async () => true }),
     [last, events === undefined],
   );
   return (

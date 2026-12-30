@@ -420,6 +420,8 @@ stateDiagram-v2
 | 其他主機改過的記憶：查看、收下或不收 | `memories.list`、`memories.decide` |
 | 資料庫的一主一備：查看；設備庫、升級、換主庫、選一台留下、停止 | `db.pair`、`db.pair_act` |
 | 查看追認；同意、之後再說、移回；修改 | `confirmations.list`、`confirmations.act`、`confirmations.change` |
+| 查看 Agent 等你審核的留言與變更；採用、修改、略過；送出 | `reviews.list`、`reviews.context`、`reviews.decide`、`reviews.submit` |
+| 查看追認；同意、之後再說、移回；修改 | `confirmations.list`、`confirmations.context`、`confirmations.act`、`confirmations.change` |
 | 回答 Agent 的權限詢問 | `chats.permit` |
 | 查看範圍內的 MR、Issue、我的 GitLab、追蹤 | `gitlab.list`、`gitlab.item`、`gitlab.milestones`、`gitlab.mine`、`gitlab.watch_list` |
 | 以 bot 身分更新 MR、Issue 與留言，含 approve 與 merge | `gitlab.update` |

@@ -48,3 +48,30 @@ export function lineDiff(before: string, after: string): { before: DiffLine[]; a
 export function mentionsField(line: string, fields: readonly string[]): boolean {
   return fields.some((f) => f !== "" && line.includes(`"${f}"`));
 }
+
+export interface HunkLine {
+  sign: "+" | "-" | " ";
+  text: string;
+}
+
+/** 一處修改：刪除與新增的行依序排在一起；`before` 為 null 時整段都是新增 */
+export function unified(before: string | null, after: string): HunkLine[] {
+  if (before === null) return lines(after).map((text) => ({ sign: "+", text }));
+  const d = lineDiff(before, after);
+  const out: HunkLine[] = [];
+  let j = 0;
+  const added = () => {
+    while (j < d.after.length && d.after[j]!.changed) out.push({ sign: "+", text: d.after[j++]!.text });
+  };
+  for (const l of d.before) {
+    if (l.changed) {
+      out.push({ sign: "-", text: l.text });
+      continue;
+    }
+    added();
+    out.push({ sign: " ", text: l.text });
+    j++;
+  }
+  added();
+  return out;
+}

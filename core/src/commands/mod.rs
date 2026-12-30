@@ -31,6 +31,7 @@ mod confirmations;
 pub mod daemon;
 pub mod db_choice;
 pub mod db_pair;
+mod decided;
 pub(crate) mod decoy;
 pub mod encrypt;
 pub mod env_components;

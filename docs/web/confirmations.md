@@ -27,7 +27,7 @@ sequenceDiagram
   actor U as 你
   participant A as Agent (對話或 Thread)
   participant D as core daemon
-  A->>D: confirm_later add (問題、已先採用、改回來)
+  A->>D: confirm_later add (問題、已先採用、為什麼、其他作法、改回來、相關)
   D-->>A: 已記下 #31，附這段對話其他未回答的
   Note over A: 繼續工作
   alt 同意
@@ -91,10 +91,16 @@ sequenceDiagram
 
 ## 介面
 
+- **每一筆**：對話中、待辦與側欄的內容相同
+    - 問題、已先採用、為什麼、改回來
+    - **其他作法**：Agent 沒採用的與原因。「改用這個」直接送出修改；要先取消封存或開新對話時，在側欄說明後才送
+    - **相關**：檔案點了直接看 (對話頁在右側，其他頁在對話框)，完整的 `group/project!12`、`#3` 與 `https` 網址連過去；看不出是什麼的 (例如 commit) 照原文
+    - **當時的對話**：展開才讀取。那個回合你說的話、決定之前 Agent 說的最後 3 段，與「到對話中的這一段」；對話中的卡片不列
+    - **改了什麼**：展開才讀取。那個回合以 `Edit`、`Write` 改的檔案；有列「相關」的檔案時只列它們，否則是整個回合的，可能包含其他事
 - **對話中**：每筆一張卡片，直接按「修改」或「同意」；處理完收成一行，點了在側欄開啟那一筆
-- **待辦**：[待辦](inbox.md)的「追認」列出全部還沒回答的，按鈕相同。左側對話清單標出每段對話 (含隱藏的 Thread) 的筆數。不跳通知
+- **待辦**：[待辦](inbox.md)的「追認」列出全部還沒回答的，另列出對話 (Thread 前面加上主對話)、Agent 與時間，按鈕相同。左側對話清單標出每段對話 (含隱藏的 Thread) 的筆數。不跳通知
 - **側欄**：由待辦的「其他追認」、對話中處理完的一行與核准卡的「先看追認」開啟。分「未回答」「之後再說」「已處理」。在對話頁時，這段對話 (含它的 Thread) 的在最上面，其他對話的在下面；其他頁依對話分組
-    - 每筆：問題、已先採用、改回來、對話與時間；Thread、次數、不受信任另外標示
+    - 每筆另列編號與時間；Thread、次數、不受信任另外標示
     - 「全部同意」同意這段對話目前列出的；「修改」打完後按「送出 N 筆修改」，同一段對話的一次送出
 - **和右側其他面板**：與 Thread 面板、核准的右分割一次只顯示一個；切換、關閉後打到一半的內容還在
 - **窄螢幕與平板** (寬度 960px 以下)：側欄蓋滿畫面，關閉後回到原本的頁面
@@ -105,6 +111,7 @@ sequenceDiagram
 | Method 與路徑 | 用途 |
 |---|---|
 | `GET /api/confirmations` | 清單：沒處理的全部，已處理的最近 100 筆；可以訂閱 |
+| `GET /api/confirmations/context?id=<編號>` | 當時的對話與改了什麼：`{moment}`；對話已刪除或找不到時為 `null`。不能訂閱 |
 | `POST /api/confirmations/act` | `{ids, action}`；`action` 為 `agree`、`later`、`reopen` (移回未回答、取消送出、找回) |
 | `POST /api/confirmations/change` | `{items: [{id, text}], reopen, agent?}`，回 `{chat}`；每筆要屬於同一段對話 |
 
@@ -116,7 +123,7 @@ sequenceDiagram
 | `reopen` | 布林，必填；對話已封存或任務已取消時要為 `true`，否則拒絕 |
 | `agent` | 帶進新對話的 Agent；只在不能送回原對話時可用 |
 
-op：`confirmations.list`、`confirmations.act`、`confirmations.change`。
+op：`confirmations.list`、`confirmations.context`、`confirmations.act`、`confirmations.change`。
 
 CLI：[`uran confirmations`](../cli/tasks.md#uran-confirmations)。
 
@@ -138,13 +145,19 @@ CLI：[`uran confirmations`](../cli/tasks.md#uran-confirmations)。
 | 未回答 | 每段對話 20 筆，全部 200 筆 | 拒絕新增，請 Agent 撤回過時的，或寫在回覆 |
 | 已撤回 | 每段對話留最近 20 筆 | 新增時刪除較舊的 |
 | 一次送出的修改 | 20 筆 | 先送前 20 筆，其餘保留草稿 |
-| 問題、作法、改回來、撤回的原因 | 各 500 字元，單行純文字；遮蔽已登記的秘密、移除看不見的字元 | 拒絕 |
+| 問題、作法、為什麼、改回來、撤回的原因 | 各 500 字元，單行純文字；遮蔽已登記的秘密、移除看不見的字元 | 拒絕 |
+| 其他作法 | 4 個，名稱 80 字元、原因 200 字元，規則同上 | 拒絕 |
+| 相關 | 8 個，各 200 字元，規則同上 | 拒絕 |
+| 當時的對話、改了什麼 | 每段話 4000 字元；40 處修改、每處前後各 8000 字元、合計 256 KiB | 截斷並註明 |
 
 ## 限制
 
 - 能不能改回來由 Agent 判斷，它可能把該先問你的事記成追認
-- 清單最多 768 KiB：每筆都寫滿時約 160 筆，其餘的處理掉前面的之後才看得到，核准與 merge 的提醒也不含它們
+- 清單最多 768 KiB：每筆都寫滿時約 50 筆，其餘的處理掉前面的之後才看得到，核准與 merge 的提醒也不含它們
 - 同一個排程再次執行並併成一筆後，只連到最後一次執行：先前那次的核准與 MR 不再列出它，側欄仍看得到
+- 「改了什麼」只看得到 `Edit`、`Write`：用指令改的不列出，只在那個回合改的才算
+- 當時的對話以問題與作法的文字找，不另外存：對話刪除、那一段超過保留的大小後就找不到
+- 0.11.0 以前記下的沒有為什麼、其他作法與相關
 - 文字不同但意思相同的問題不會合併，只靠 Agent 看到未回答的清單後避開
 - 不受信任看的是對話接過的任務：同一個 Agent 的另一段對話讀了不受信任任務的內容但沒有接下它時，之後記下的不標示
 - push 設為不必核准時沒有核准卡，也就沒有那次提醒
@@ -152,6 +165,6 @@ CLI：[`uran confirmations`](../cli/tasks.md#uran-confirmations)。
 
 ## 實作位置
 
-- `core/src/confirmations.rs` (資料與規則)、`core/src/commands/confirmations.rs` (tool、WebUI、CLI、送出)
+- `core/src/confirmations.rs` (資料與規則)、`core/src/commands/confirmations.rs` (tool、WebUI、CLI、送出)、`core/src/commands/decided.rs` (由對話的事件找出當時的對話與修改)
 - `moons/titania/proto/src/confirmations.rs`：欄位的規則，core 與 titania 共用
-- `moons/titania/web/src/components/ConfirmPanel.tsx` (側欄、核准與 merge 的提醒)、`NotedConfirmation.tsx` (對話與待辦的卡片)、`web/src/lib/confirmations.ts`
+- `moons/titania/web/src/components/ConfirmPanel.tsx` (側欄、核准與 merge 的提醒)、`NotedConfirmation.tsx` (對話與待辦的卡片)、`Decision.tsx` (一筆的內容)、`web/src/lib/confirmations.ts`

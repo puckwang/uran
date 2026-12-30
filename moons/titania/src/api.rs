@@ -1586,6 +1586,14 @@ async fn authed_api(
         Route::RestoredDecide => write_op!(Op::RestoredDecide(try_parse!(structure(body)))),
         Route::DbPair => view!(uran_web_proto::db::DbPairView, Op::DbPair(Empty {})),
         Route::DbPairAct => write_op!(Op::DbPairAct(try_parse!(structure(body)))),
+        Route::ConfirmationsContext | Route::ReviewsContext => {
+            let args = try_parse!(query_args(json!({"id": 1}), &[("id", num(q, "id"))]));
+            let op = match route {
+                Route::ReviewsContext => Op::ReviewsContext(args),
+                _ => Op::ConfirmationsContext(args),
+            };
+            view!(uran_web_proto::confirmations::MomentView, op)
+        }
         Route::ConfirmationsAct => write_op!(Op::ConfirmationsAct(try_parse!(structure(body)))),
         Route::ConfirmationsChange => {
             let op = Op::ConfirmationsChange(try_parse!(structure(body)));

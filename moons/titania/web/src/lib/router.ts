@@ -1,4 +1,4 @@
-// hash 路由：#/lobby[/archived][?side=<對話 id> (右分割的過程)]、#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system[?view=map]、#/usage[?range=&agent=&model=&tool=&q=]、#/flows[/<id>|/new|/run-<id>][?status=]、#/agents[/<名稱>[?section=<區塊>[&<用量、對話的篩選>]|/remote/<遠端對話 id>]]、#/chats (全部對話)[?agent=&q=][/<對話 id>[?side=<Thread id>|approvals (右分割)]|/new[?agent=<名稱>]]、#/tasks[?id=<id> (右側面板)&status=&agent=&q=]、#/schedules、#/approvals、#/environments[/<名稱>[?section=<區塊>]|/_new]、
+// hash 路由：#/lobby[/archived][?side=<對話 id> (右分割的過程)]、#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system[?view=map]、#/usage[?range=&agent=&model=&tool=&q=]、#/flows[/<id>|/new|/run-<id>][?status=]、#/agents[/<名稱>[?section=<區塊>[&<用量、對話的篩選>]|/remote/<遠端對話 id>]]、#/chats (全部對話)[?agent=&q=][/<對話 id>[?side=<Thread id>|approvals (右分割)|?at=<事件的序號>]|/new[?agent=<名稱>]]、#/tasks[?id=<id> (右側面板)&status=&agent=&q=]、#/schedules、#/approvals、#/environments[/<名稱>[?section=<區塊>]|/_new]、
 // #/approvals[?status=&show=&kind=&agent=&by=&q=]、#/gitlab[?kind=&state=&project=&q=&item=&tab=]、#/audit/<分頁>[?q=關鍵字&all=1&<這個分頁的篩選>]、#/settings/<分頁> (預設 general)、#/settings/claude/<memory|settings|statusline> (整頁編輯)
 //
 // 加入的主機 (docs/hosts.md)：#/h/<主機>/<上面的路徑>。合在一起顯示的清單 (總覽、全部對話、任務、核准) 沒有主機
@@ -51,8 +51,8 @@ type RouteBase =
   | { page: "agent"; name: string; section?: AgentSection; usage?: UsageQuery; q?: string }
   /** 一段遠端控制的對話，唯讀 (#/agents/<名稱>/remote/<對話 id>) */
   | { page: "remoteChat"; name: string; id: string }
-  /** id：開啟的對話 (小寫的 UUID)；null：全部對話；side：右分割開啟的 Thread (`?side=<id>`) 或核准 ([`SIDE_APPROVALS`])；filter：全部對話的篩選 (`?agent=&q=`) */
-  | { page: "chats"; id: string | null; side?: string | null; filter?: ChatsQuery }
+  /** id：開啟的對話 (小寫的 UUID)；null：全部對話；side：右分割開啟的 Thread (`?side=<id>`) 或核准 ([`SIDE_APPROVALS`])；at：捲到這個序號的事件；filter：全部對話的篩選 (`?agent=&q=`) */
+  | { page: "chats"; id: string | null; side?: string | null; at?: number | null; filter?: ChatsQuery }
   /** 新對話的畫面 (輸入第一句)；agent：預先選的 Agent */
   | { page: "newChat"; agent: string | null }
   /** id：右側面板顯示的任務；filter：篩選 (`?status=&agent=&q=`，省略為預設) */
@@ -370,6 +370,8 @@ function parseLocal(hash: string): RouteBase {
       }
       if (!CHAT_ID_RE.test(sub)) return { page: "overview" };
       if (search === "") return { page, id: sub };
+      const at = /^at=([1-9][0-9]{0,14})$/.exec(search)?.[1];
+      if (at !== undefined) return { page, id: sub, at: Number(at) };
       // 右分割的 Thread：只認 [`sideAt`] 的格式，與開啟的對話相同時不開；`side=approvals` 為核准
       const side = /^side=([^&=]*)$/.exec(search)?.[1] ?? "";
       if (side === SIDE_APPROVALS) return { page, id: sub, side };
@@ -444,7 +446,7 @@ function localHref(route: Route): string {
       return `#/usage${toSearch(usagePairs(f, USAGE_QUERY))}`;
     }
     case "chats":
-      return route.id === null ? `#/chats${toSearch([["agent", route.filter?.agent], ["q", route.filter?.q.trim() === "" ? "" : route.filter?.q]])}` : `#/chats/${route.id}${route.side ? `?side=${route.side}` : ""}`;
+      return route.id === null ? `#/chats${toSearch([["agent", route.filter?.agent], ["q", route.filter?.q.trim() === "" ? "" : route.filter?.q]])}` : `#/chats/${route.id}${route.side ? `?side=${route.side}` : route.at ? `?at=${route.at}` : ""}`;
     case "newChat":
       return route.agent === null ? `#/chats/${NEW_CHAT}` : `#/chats/${NEW_CHAT}?agent=${encodeURIComponent(route.agent)}`;
     case "environment":

@@ -685,7 +685,11 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
             {!filtered &&
               reviewing.map((g) => {
                 const c = g.items[0]!;
-                return <ReviewCard key={g.key} group={g} from={<From agent={c.agent} chat={c.chat} host={c.host} work={work(c.host, c.chat)} />} />;
+                return (
+                  <ItemScope key={g.key} of={c}>
+                    <ReviewCard group={g} listed work={work(c.host, c.chat)} />
+                  </ItemScope>
+                );
               })}
           </Section>
         )}
@@ -694,7 +698,7 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
             <div className="in-list" aria-label={KINDS.confirm.name} role="group" tabIndex={-1} {...notedGuard.box}>
               {noted.map((c) => (
                 <ItemScope key={hostKey(c.host, c.id)} of={c}>
-                  <ConfirmCard c={c} reload={confirms.reload} paused={notedGuard.paused} from={<From agent={c.agent} chat={c.chat_state === null ? null : c.chat} host={c.host} />} />
+                  <ConfirmCard c={c} reload={confirms.reload} paused={notedGuard.paused} listed />
                 </ItemScope>
               ))}
             </div>

@@ -13,7 +13,7 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
 | 流程 | `#/flows`、`#/flows/new`、`#/flows/<id>`、`#/flows/run-<id>` | [自訂流程與執行](flows.md#畫布) |
 | 排程 | `#/schedules` | [定期排程](schedules.md#排程頁) |
 | 全部對話 | `#/chats` | 所有對話的清單 (搜尋、篩選) |
-| 對話 | `#/chats/<id>[?side=<Thread id>]` | 與 Agent 對話、回答權限詢問；`side` 為右分割的 Thread |
+| 對話 | `#/chats/<id>[?side=<Thread id>\|?at=<事件的序號>]` | 與 Agent 對話、回答權限詢問；`side` 為右分割的 Thread，`at` 為打開後捲到的那一段 |
 | Agent | `#/agents` | Agent 清單 (設定 → 管理 Agent) |
 | Agent 頁 | `#/agents/<名稱>[?section=<區塊>]` | 一個 Agent 的模式、設定、用量 |
 | 任務 | `#/tasks[?id=<id>&status=&q=]` | 任務清單與詳情 |

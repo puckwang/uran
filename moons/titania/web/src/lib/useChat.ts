@@ -32,6 +32,8 @@ export interface ChatEvents {
   error: string | null;
   /** 第一次讀取中 */
   loading: boolean;
+  /** 開啟後讀到最新的了 (最近開過的先顯示記住的，之後的還沒讀) */
+  synced: boolean;
   /** 前面還有沒讀的較舊事件 */
   older: boolean;
   /** 手上的換成另一段時增加 (從最新的重讀、放掉最舊的)：以位置記的捲動狀態不再有效 */
@@ -93,6 +95,7 @@ export function useChatEvents(id: string): ChatEvents {
   const [events, setEvents] = useState<ChatEvent[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [synced, setSynced] = useState(false);
   const [older, setOlder] = useState(false);
   const [replaced, setReplaced] = useState(0);
   // 讀取失敗，稍後再讀
@@ -188,6 +191,7 @@ export function useChatEvents(id: string): ChatEvents {
           flush();
         } while (r.again && r.live);
         setRetry(false);
+        setSynced(true);
         return true;
       } catch (e) {
         if (!r.live) return true;
@@ -252,6 +256,7 @@ export function useChatEvents(id: string): ChatEvents {
     markOlder(kept?.older ?? false);
     setError(null);
     setRetry(false);
+    setSynced(false);
     setLoading(kept === undefined);
     setBase(null);
     void fetchNew(false);
@@ -307,5 +312,5 @@ export function useChatEvents(id: string): ChatEvents {
   }, [markOlder]);
 
   const refresh = useCallback(() => fetchNew(false), [fetchNew]);
-  return useMemo(() => ({ chat, events, error, loading, older, replaced, loadOlder, release, refresh }), [chat, events, error, loading, older, replaced, loadOlder, release, refresh]);
+  return useMemo(() => ({ chat, events, error, loading, synced, older, replaced, loadOlder, release, refresh }), [chat, events, error, loading, synced, older, replaced, loadOlder, release, refresh]);
 }
