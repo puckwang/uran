@@ -375,7 +375,7 @@ export function GitLab({ query }: { query: GitLabQuery }) {
             </>
           )}
         </CmdBar>
-        <MessageBar error={action.error ?? list.error} notice={action.notice} onClose={action.error ? () => action.setError(null) : undefined} />
+        <MessageBar error={action.error ?? (list.data && list.error)} notice={action.notice} onClose={action.error ? () => action.setError(null) : undefined} />
         <Filters active={(query.state !== "opened" ? 1 : 0) + (query.project !== null ? 1 : 0) + (query.q !== "" ? 1 : 0) + chips.length + (filters.updated !== "" ? 1 : 0) + (filters.sort !== LIST_FILTERS.sort ? 1 : 0)}>
           <Dropdown
             label="類型"

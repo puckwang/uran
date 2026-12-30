@@ -632,6 +632,8 @@ const state = {
   pending: initialPending(),
   /** 收到的 Secret 寫入 (只記名稱) */
   secretWrites: [],
+  /** 送到其他主機的 (secrets.copy) */
+  secretCopies: [],
   nextTask: 100,
   // 測試用：API 的回應延遲 ("METHOD path" -> ms)，確認載入中與送出中的畫面
   delays: new Map(),
@@ -1070,6 +1072,15 @@ async function serveStatic(res, path) {
   }
 }
 
+/** 可即時更新的 API：直接由 titania 的路由讀出，測試因此會發現畫面訂閱了 titania 不收的 API (一個不收，整條連線都被拒絕) */
+const ROUTES_RS = await readFile(new URL("../../src/routes.rs", import.meta.url), "utf8");
+const STREAMABLE = (() => {
+  const body = /fn streamable\(self\)[\s\S]*?matches!\(([\s\S]*?)\n        \)/.exec(ROUTES_RS)[1];
+  const names = new Set(body.match(/[A-Z]\w+/g));
+  return new Set([...ROUTES_RS.matchAll(/\("(\/api\/[^"]+)", Route::(\w+)\)/g)].filter((m) => names.has(m[2])).map((m) => m[1]));
+})();
+const streamable = (topic) => STREAMABLE.has(topic.split("?")[0].replace(/^\/api\/h\/[^/]+\//, "/api/"));
+
 /** 一個 topic 的資料：以同一個 session 對自己送 GET (不記進 requests) */
 async function snapshot(topic, req, session) {
   const r = await fetch(`http://127.0.0.1:${PORT}${topic}`, {
@@ -1085,7 +1096,13 @@ async function stream(req, res, sid, session) {
   if (!topics || topics.length === 0 || topics.length > 32 || !topics.every((t) => typeof t === "string" && t.startsWith("/api/"))) {
     return send(res, 400, { error: "invalid topics", field: "topics" });
   }
+  const refused = topics.filter((t) => !streamable(t));
+  if (refused.length > 0) {
+    console.error(`not a streamable API: ${refused.join(" ")}`);
+    return send(res, 400, { error: "not a streamable API", field: "topics" });
+  }
   state.streams.push(topics);
+  const nth = state.streams.length;
   state.openStreams += 1;
   res.writeHead(200, { ...securityHeaders(randomBytes(16).toString("base64")), "Content-Type": "text/event-stream" });
   const last = new Map();
@@ -1098,6 +1115,11 @@ async function stream(req, res, sid, session) {
     if (!state.sessions.has(sid) || clock() - session.last >= IDLE_MS) {
       state.sessions.delete(sid);
       break;
+    }
+    // `/__e2e/stream-stall`：連線還在，但不再送任何資料 (含 ping)
+    if (state.streamStall === "all" || (state.streamStall ?? 0) >= nth) {
+      await sleep(200);
+      continue;
     }
     for (const t of topics) {
       const at = Date.now();
@@ -1340,7 +1362,7 @@ function seedCoordinator() {
   const p = main.view.id;
   const t1 = chat("main", "在報表頁加上匯出 CSV", "waiting", 2, { parent: p, turn: 1, permits: [{ request_id: randomUUID(), tool: "Bash", input: JSON.stringify({ command: "npm test -- csv" }, null, 2), truncated: false, sha256: "a".repeat(64), expires_ms: now + 8 * min }] });
   ev(t1, [
-    { kind: "user", from: "main", text: "在報表頁加上匯出 CSV，檔名含日期，補測試" },
+    { kind: "user", from: "main", text: "The user said (copied by uran):\n> 是同一台嗎？\n>\n> 用 **A** 查\n\n在報表頁加上匯出 CSV，**檔名含日期**，補測試，跑 `npm test`" },
     { kind: "text", text: "先看報表頁的結構，再加上**匯出**。" },
     { kind: "tool_use", tool: "Edit", input: JSON.stringify({ file_path: "src/pages/Report.tsx" }, null, 2) },
     { kind: "tool_result", text: "ok" },
@@ -1422,6 +1444,11 @@ async function chatsApi(path, method, url, req, res) {
     const after = Number(url.searchParams.get("after"));
     const before = url.searchParams.get("before");
     const chat = !res.uranHost && c.view.id === lead && state.hosts.length > 0 ? { ...c.view, thread_hosts: state.hosts.map((h) => h.name) } : c.view;
+    // 開出那段 Thread 的呼叫 (同 core：編號與 Agent 標上主機)
+    if (chat !== c.view && !c.events.some((e) => e.text?.includes(FAR_THREAD))) {
+      const [h, last] = [state.hosts[0].name, c.events.at(-1)];
+      c.events.push({ ...last, seq: last.seq + 1, kind: "tool_use", tool: "mcp__uran__spawn_thread", text: undefined, input: JSON.stringify({ agent: `${h}:reviewer`, text: "跑整合測試" }) }, { ...last, seq: last.seq + 2, kind: "tool_result", text: JSON.stringify({ thread_id: `${h}:${FAR_THREAD}`, agent: `${h}:reviewer`, state: "running" }) }, { ...last, seq: last.seq + 3, kind: "turn_end", text: "已開 Thread" });
+    }
     if (before === null) return send(res, 400, { error: "missing parameter", field: "query" });
     if (before !== "") {
       const older = c.events.filter((e) => e.seq > after && e.seq < Number(before));
@@ -1689,6 +1716,7 @@ async function handleApi(req, res, url) {
     }
     res.uranHost = h.name;
     path = `/api/${rest}`;
+    if (state.hostBroken?.includes(path)) return send(res, 409, { error: "the container engine did not list the containers in time" });
   }
 
   if (path === "/api/session" && method === "GET") return send(res, 200, { user: USER });
@@ -3108,6 +3136,14 @@ async function handleApi(req, res, url) {
     state.startNeeded = true;
     return send(res, 200, {});
   }
+  // 把這台已存的值送到另一台 (core 送，網頁讀不到)
+  if (path === "/api/settings/secrets/copy" && method === "POST") {
+    const b = await readBody(req);
+    if (!WEB_SECRETS.includes(b.name) || Object.keys(b).sort().join() !== "host,name") return send(res, 400, { error: "invalid value", field: "name" });
+    if (!state.secrets.find((x) => x.name === b.name).set) return send(res, 409, { error: `${b.name} is not set on this computer` });
+    state.secretCopies.push(b);
+    return send(res, 200, {});
+  }
   if (path === "/api/settings/config" && method === "GET") {
     const entries = [...state.config].map(([key, value]) => ({ key, value: (res.uranHost && state.hostOn.includes(key)) || value, writable: !READ_ONLY.has(key), pending: state.pending.has(key), proposed: state.pending.get(key) ?? null }));
     return send(res, 200, { entries });
@@ -3166,11 +3202,18 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/__e2e/csp-reports") return send(res, 200, state.cspReports);
     // 測試用：重啟的狀態 (JSON 併入，needed 為有設定待套用)；回傳收到的動作
     // 加入主機：?set=build-box,old-mac:failed (名稱[:狀態])
+    // 停住目前的連線；`all=1` 連新的也停住，`off=1` 恢復
+    if (url.pathname === "/__e2e/stream-stall") {
+      state.streamStall = url.searchParams.get("off") ? 0 : url.searchParams.get("all") ? "all" : state.streams.length;
+      return send(res, 200, {});
+    }
     if (url.pathname === "/__e2e/hosts") {
       // &follow=<JSON>：它們的設定跟著這台電腦 (目前的狀況)
       const follow = JSON.parse(url.searchParams.get("follow") ?? "null");
       // &far=1：主對話在各台主機各有一段 Thread
       state.farThread = url.searchParams.has("far");
+      // &broken=/api/system,/api/chats/threads：連著的主機的這些讀取失敗
+      state.hostBroken = (url.searchParams.get("broken") ?? "").split(",").filter(Boolean);
       // &own=1：它們的對話有自己的 id (平常與這台電腦的相同)，第一段另在這台電腦有一段 Thread
       state.farOwn = url.searchParams.has("own");
       // &on=lobby.enabled：只在它們開著的功能
@@ -3181,7 +3224,7 @@ const server = createServer(async (req, res) => {
       state.netFrom = url.searchParams.has("net") ? Date.now() : null;
       state.hosts = (url.searchParams.get("set") ?? "").split(",").filter(Boolean).map((x) => {
         const [name, st = "connected"] = x.split(":");
-        return { name, destination: `puck@${name}.local`, state: st, ...(follow && st === "connected" ? { follow } : {}), ...(st === "version" ? { uran: "0.8.0" } : {}), ...(st === "failed" ? { why: "cannot connect: Connection refused" } : {}), ...(st === "connected" ? { since_ms: Date.now() - 3 * 3600_000, latency_ms: 18 } : { since_ms: Date.now() - 120_000, retry_ms: Date.now() + 20_000 }), unsent: 0, ...(link[name] ?? {}) };
+        return { name, destination: `puck@${name}.local`, state: st, ...(follow && st === "connected" ? { follow } : {}), ...(st === "version" ? { uran: "0.8.0" } : {}), ...(st === "failed" ? { why: "Connection refused" } : {}), ...(st === "connected" ? { since_ms: Date.now() - 3 * 3600_000, latency_ms: 18 } : { since_ms: Date.now() - 120_000, retry_ms: Date.now() + 20_000 }), unsent: 0, ...(link[name] ?? {}) };
       });
       return send(res, 200, state.hosts);
     }
@@ -3209,6 +3252,7 @@ const server = createServer(async (req, res) => {
     }
     // 測試用：收到的 Secret 寫入 (只有名稱)
     if (url.pathname === "/__e2e/ssh-edits") return send(res, 200, state.sshEdits);
+    if (url.pathname === "/__e2e/secret-copies") return send(res, 200, state.secretCopies);
     if (url.pathname === "/__e2e/secret-writes") return send(res, 200, state.secretWrites);
     if (url.pathname === "/__e2e/confirm-calls") return send(res, 200, state.confirmCalls);
     // 測試用：指揮的假對話，加上它與 Thread、已刪除對話的待追認
@@ -3348,6 +3392,11 @@ const server = createServer(async (req, res) => {
       state.build = url.searchParams.get("id") ?? "0123456789abcdef";
       return send(res, 200, {});
     }
+    // 第一段對話多一則 Agent 的回覆 (使用者沒有動作)
+    if (url.pathname === "/__e2e/say") {
+      chatPush(state.chats[0], [{ kind: "text", text: url.searchParams.get("text") }]);
+      return send(res, 200, {});
+    }
     if (url.pathname === "/__e2e/replies") {
       const view = { id: "20000000-0000-4000-8000-000000000003", agent: "main", environment: "default", origin: "web", state: "idle", task_id: null, title: "修正登入頁", turn: 1, created_ms: Date.now(), updated_ms: Date.now(), permits: [], parent: null, threads: 0 };
       state.chats = [{ view, events: [] }];
@@ -3379,6 +3428,7 @@ const server = createServer(async (req, res) => {
       return send(res, 200, {});
     }
     if (url.pathname === "/__e2e/reset") {
+      state.streamStall = 0;
       state.hosts = [];
       state.servers = [];
       state.hostCalls = [];
@@ -3400,6 +3450,7 @@ const server = createServer(async (req, res) => {
       state.scheduleCalls = [];
       state.lobby = [];
       state.lobbyCalls = [];
+      state.secretCopies = [];
       state.chats = state.chats.filter((c) => c.view.origin !== "lobby");
       state.confirmations = [];
       state.reviews = [];

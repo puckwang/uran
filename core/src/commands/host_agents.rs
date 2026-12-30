@@ -2175,12 +2175,26 @@ mod tests {
         let t = Two::new();
         let x = [("x", b"x".to_vec())];
         let err = |r: Result<Value>| r.unwrap_err().0;
+        set(&t.mac, |c| c.agents.get_mut("main").unwrap().coordinates.clear());
         for to in ["vm:dev", "vm:ghost", "lab:dev", "vm:../dev", "vm:*", "a/vm:dev"] {
             assert!(t.share(&t.mac, "main", to, &x).is_err(), "{to}");
         }
         // 「全部」只包含這台的
         hand_to(&t.mac, "main", "*");
         assert!(err(t.share(&t.mac, "main", "vm:dev", &x)).contains("may not hand files to vm:dev"));
+        // 指揮「全部」也只有這台的；逐一勾選可以指揮的就能交
+        let coordinate = |to: &str| {
+            set(&t.mac, |c| {
+                let a = c.agents.get_mut("main").unwrap();
+                (a.modes, a.coordinates) = (vec![crate::agents::MODE_COORDINATE.into()], vec![to.into()]);
+            })
+        };
+        coordinate("*");
+        assert!(err(t.share(&t.mac, "main", "vm:dev", &x)).contains("may not hand files to vm:dev"));
+        coordinate("vm:dev");
+        t.share(&t.mac, "main", "vm:dev", &x).unwrap();
+        std::fs::remove_dir_all(handoff::dir(&t.vm).join("1")).unwrap();
+        coordinate("*");
         hand_to(&t.mac, "main", "vm:ghost");
         assert!(err(t.share(&t.mac, "main", "vm:ghost", &x)).contains("has no agent ghost"));
         assert!(!handoff::dir(&t.vm).join("1").exists());

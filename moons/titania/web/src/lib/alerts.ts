@@ -57,6 +57,8 @@ const MAX_DISMISSED = 100;
 /** 任務的 id：正整數才連到任務面板 */
 const taskId = (v: unknown): number | null => (typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : null);
 
+const ENCRYPT_HERE = "在終端機執行 uran encrypt on";
+
 const PENDING: Record<string, (n: number, task: number | null) => { text: string; label: string | null; to: string }> = {
   // WebUI 沒有重建 image 的操作：到版本頁看建議與指令
   image_stale: (n) => ({ text: `系統套件或 Chromium 已安裝 ${n} 天`, label: "查看", to: "#/settings/version" }),
@@ -70,7 +72,7 @@ const PENDING: Record<string, (n: number, task: number | null) => { text: string
   // 自備憑證只能在終端機以 uran web cert 更換
   web_cert_expiring: (n) => ({ text: `WebUI 的自備憑證 ${n} 天內到期：在終端機以 uran web cert 更換`, label: null, to: "#/settings/general" }),
   web_cert_expired: () => ({ text: "WebUI 的自備憑證已過期：在終端機以 uran web cert 更換", label: null, to: "#/settings/general" }),
-  not_encrypted: () => ({ text: "Secret 還沒加密：在終端機執行 uran encrypt on", label: null, to: "#/settings/secrets" }),
+  not_encrypted: () => ({ text: `Secret 還沒加密：${ENCRYPT_HERE}`, label: null, to: "#/settings/secrets" }),
   proposals: (n) => ({ text: `${n} 個設定變更要在終端機確認`, label: "查看", to: "#/settings/general" }),
   // core 只回報數量，不知道是哪一個 Environment：清單上會標出來
   claude_review: (n) => ({ text: `${n} 個環境的 Claude 設定改好了，等你檢視`, label: "檢視", to: "#/environments" }),
@@ -171,6 +173,8 @@ export const onHostAlerts = (host: string, list: readonly Alert[]): Alert[] =>
     ...a,
     host,
     key: hostKey(host, a.key),
+    // 遠端的主機由 manager 加密，以後才能自動解鎖
+    text: a.text.replace(ENCRYPT_HERE, `在 manager 的終端機執行 uran encrypt on --host ${host}`),
     go: migrate ? { label: "查看", to: hashOn(host, "#/settings/general") } : a.go && { label: IN_SETTINGS.test(a.go.to) ? "查看" : a.go.label, to: hashOn(host, a.go.to) },
     // 設定遷移在這裡不能套用：可以略過
     ...(sticky && !migrate ? { sticky } : {}),

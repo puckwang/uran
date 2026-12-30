@@ -1559,7 +1559,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "share_files",
-            "description": "Hand copies of files in your own folder to another agent the user allowed (agents.<you>.handoff_to). It can read them at the returned path under /handoff for 7 days and cannot change them. It is not notified: tell it the path, or it calls list_handoffs. Refused as a whole when a file contains a secret, or is a Claude setting, CLAUDE.md or credentials file; the error names the file and line.",
+            "description": "Hand copies of files in your own folder to another agent the user allowed: the ones you may coordinate, and agents.<you>.handoff_to. It can read them at the returned path under /handoff for 7 days and cannot change them. It is not notified: tell it the path, or it calls list_handoffs. Refused as a whole when a file contains a secret, or is a Claude setting, CLAUDE.md or credentials file; the error names the file and line.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -1,6 +1,6 @@
-import { apiOn, HERE, hostLook, HostScope, HostTag, tagged, useHost, useHref, useMerging, useRemotes, type HostName, type OnHost } from "../lib/hosts";
+import { apiOn, HERE, hostLook, HostScope, HostTag, tagged, useHost, useHref, useHosts, useMerging, useRemotes, unreadOf, type HostName, type OnHost, type Unread } from "../lib/hosts";
 import { Fragment, useEffect, useState } from "react";
-import { setHostsPanel, useHostsPanel } from "../lib/hostStatus";
+import { setHostsPanel, useHostsPanel, useHostTick } from "../lib/hostStatus";
 import { useTopologyAll } from "../components/TopologyAll";
 
 import type { ContainerStat, LogEntry, LogSource, LogView, OutdatedEnv, SystemApplied, SystemView } from "../api/types";
@@ -10,7 +10,7 @@ import { Icon } from "../components/Icon";
 import { POLL } from "../components/OverviewContext";
 import { RestartBanner } from "../components/RestartBanner";
 import { TopologyMap, TopologyPanel } from "../components/TopologyMap";
-import { Blade, Btn, Cmd, CmdBar, Dot, InfoTip, Dropdown, Empty, GridCount, LoadBar, MessageBar, PageTitle, SearchBox, Spinner, Txt } from "../components/ui";
+import { Blade, Btn, Cmd, CmdBar, Dot, InfoTip, Dropdown, Empty, GridCount, LoadBar, LoadFailed, MessageBar, PageTitle, SearchBox, Spinner, Tip, Txt } from "../components/ui";
 import { LOG_LEVELS, logLevel, type LogLevel } from "../lib/dashboard";
 import { matchText } from "../lib/paging";
 import { formatMs, query } from "../lib/format";
@@ -175,6 +175,18 @@ function Ports({ list }: { list: readonly string[] }) {
   );
 }
 
+/** 一台沒有容器可列時的原因；讀取失敗的會自動再讀 */
+function NoSystem({ u }: { u: Unread | null }) {
+  if (u === null) return <>沒有容器</>;
+  if (u.why === "loading") return <Spinner />;
+  return (
+    <span className="loadf-t">
+      {u.why === "down" ? "連不上" : "讀取失敗，會自動再試"}
+      {u.tip !== undefined && <Tip tone="bad" text={u.tip} />}
+    </span>
+  );
+}
+
 export function System({ map = false }: { map?: boolean }) {
   const href = useHref();
   const { data, error, initial, refreshing, reload } = useApi<SystemView>("/api/system", POLL);
@@ -191,6 +203,12 @@ export function System({ map = false }: { map?: boolean }) {
   const hosts = hostsOpen && local;
   const act = useAction();
   const systems = [{ host: scope, data }, ...remotes].flatMap((r) => (r.data === null ? [] : [{ host: r.host, data: r.data }]));
+  const joined = useHosts();
+  const now = useHostTick(joined);
+  // 每台一組：讀不到的也列出來並說明，不會以為只有一台
+  const groups = merging
+    ? [{ host: null as HostName, note: null as Unread | null }, ...joined.map((h) => ({ host: h.name as HostName, note: unreadOf(remotes.find((r) => r.host === h.name), h, now) }))]
+    : [{ host: scope, note: null }];
   const rows = systems.flatMap((s) => tagged(s.host, s.data.containers));
   const cpus = new Map(systems.map((s) => [s.host, s.data.cpus]));
   const apply = async (host: HostName) => {
@@ -278,8 +296,28 @@ export function System({ map = false }: { map?: boolean }) {
               </tr>
             </thead>
             <tbody>
-              {rows.length === 0 && <Empty cols={8} loading={initial} error={data === null ? error : null} onRetry={reload} />}
-              {rows.map((c, i) => {
+              {!merging && rows.length === 0 && <Empty cols={8} loading={initial} error={data === null ? error : null} onRetry={reload} />}
+              {groups.map((g) => {
+                const own = rows.filter((c) => (c.host ?? scope) === g.host);
+                return (
+                <Fragment key={g.host ?? ""}>
+                  {merging && (
+                    <tr className="sys-group">
+                      <th colSpan={8} scope="colgroup">
+                        <Icon name={hostLook(g.host).icon} size={14} />
+                        {g.host ?? HERE}
+                        {g.note?.stale && <Tip tone="bad" text={`${g.note.tip}\n下面是最後收到的`} />}
+                      </th>
+                    </tr>
+                  )}
+                  {merging && own.length === 0 && (
+                    <tr>
+                      <td colSpan={8} className="empty">
+                        {g.host === null ? (data !== null ? "沒有容器" : error !== null ? <LoadFailed error={error} onRetry={reload} /> : <Spinner />) : <NoSystem u={g.note} />}
+                      </td>
+                    </tr>
+                  )}
+              {own.map((c, i) => {
                 const host = c.host ?? scope;
                 const st = containerLabel(c.state);
                 const info = serviceInfo(c.name);
@@ -288,23 +326,14 @@ export function System({ map = false }: { map?: boolean }) {
                 const ram = c.mem_used === null ? "—" : `${formatBytes(c.mem_used)} / ${formatBytes(c.mem_limit)}`;
                 const net = c.net_rx === null ? "—" : `${formatBytes(c.net_rx)} / ${formatBytes(c.net_tx)}`;
                 return (
-                  <Fragment key={`${host ?? ""}/${c.name}`}>
-                    {merging && (i === 0 || rows[i - 1]!.host !== c.host) && (
-                      <tr className="sys-group">
-                        <th colSpan={8} scope="colgroup">
-                          <Icon name={hostLook(host).icon} size={14} />
-                          {host ?? HERE}
-                        </th>
-                      </tr>
-                    )}
-                  <tr className={log?.host === host && log.source === c.name ? "picked" : undefined}>
+                  <tr key={c.name} className={log?.host === host && log.source === c.name ? "picked" : undefined}>
                     <td>
                       <span className="sys-name">
                         <button type="button" className="lnk" onClick={() => open(c)} disabled={!isLogSource(c.name)}>
                           {c.name}
                         </button>
                         {info && <span className="dim sys-role">{info.role}</span>}
-                        {info && <InfoTip id={`sys-about-${i}`} text={`${info.about}\n${info.why}\n${info.net}`} label={`${clean(c.name)} 的說明`} />}
+                        {info && <InfoTip id={`sys-about-${g.host ?? ""}-${i}`} text={`${info.about}\n${info.why}\n${info.net}`} label={`${clean(c.name)} 的說明`} />}
                       </span>
                       {/* 放不下右側的次要欄位時 (CSS 依寬度切換) */}
                       <span className="sys-more dim">
@@ -334,7 +363,9 @@ export function System({ map = false }: { map?: boolean }) {
                     <td className="num sys-opt">{c.pids ?? "—"}</td>
                     <td className="mono dim sys-opt sys-ports" title={ports.join(", ") || undefined}>{ports.length > 0 ? <Ports list={ports} /> : "—"}</td>
                   </tr>
-                  </Fragment>
+                );
+              })}
+                </Fragment>
                 );
               })}
             </tbody>

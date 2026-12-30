@@ -10,7 +10,7 @@ import { Icon } from "../components/Icon";
 import { Menu } from "../components/Menu";
 import { POLL } from "../components/OverviewContext";
 import { SettingsSide } from "./Settings";
-import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dot, Empty, Field, InfoTip, LoadBar, MessageBar, SelectField, SubNav, Tip, Txt } from "../components/ui";
+import { Btn, Cmd, CmdBar, CmdSep, Confirm, DetailTitle, Dot, Empty, Field, InfoTip, LoadBar, LoadFailed, MessageBar, SelectField, SubNav, Tip, Txt } from "../components/ui";
 import { checkName, checkRange, LIST_MODES, liveName, modeText, NAME_MAX, NAME_RULE } from "../lib/fields";
 import { ClashConfirm, StaleNote } from "../components/Conflict";
 import { ForwardDialog } from "../components/ForwardDialog";
@@ -375,10 +375,11 @@ export function Environments() {
         <CmdSep />
         <Cmd icon="refresh" label="重新整理" onClick={refresh} busy={refreshing} />
       </CmdBar>
-      <MessageBar error={act.error ?? envs.error ?? ports.error ?? fwd.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
+      <MessageBar error={act.error ?? (envs.data && (envs.error ?? ports.error ?? fwd.error))} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       <LoadBar on={refreshing && !envs.initial} />
       <div className="page-body">
         {envs.initial && <span className="skel skel-line" aria-hidden="true" />}
+        {!envs.data && envs.error !== null && <LoadFailed error={envs.error} onRetry={refresh} />}
         {rows.map((e) => (
           <EnvCard
             key={e.name}
@@ -525,7 +526,7 @@ export function EnvironmentPage({ name, section = "domains" }: { name: string | 
           </EnvironmentForm>
         </>
       )}
-      {name !== null && list.error && !list.data && <MessageBar error={list.error} />}
+      {name !== null && list.error && !list.data && <LoadFailed error={list.error} onRetry={list.reload} />}
     </div>
   );
 }

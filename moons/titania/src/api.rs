@@ -986,6 +986,7 @@ async fn authed_api(
             let value = try_parse!(SecretValue::parse(&raw.value));
             write_op!(Op::SecretsSet(SecretSet { name, value }))
         }
+        Route::SecretsCopy => write_op!(Op::SecretsCopy(try_parse!(structure(body)))),
         Route::Access => match core.call::<AccessView>(user, Op::AccessGet(Empty {})).await {
             Ok(v) => json_response(StatusCode::OK, &v),
             Err(e) => core_error(e),

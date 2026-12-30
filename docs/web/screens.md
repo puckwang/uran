@@ -40,9 +40,9 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
     - 使用者選單：稽核紀錄、用量分析、系統、設定 | 登出；瀏覽器通知 (待核准、Agent 發的) 在「設定 → 一般」的「這個瀏覽器」
     - 窄螢幕：不顯示 uran 標誌，改顯示目前的頁名；圓餅圖縮小。400 px 以下不顯示頁名
 - **左側導覽**：上方為總覽、新增對話、全部對話、任務 (一律顯示)，以及[開啟](../configuration.md#功能)的大廳、流程、排程、GitLab
-    - 下方為對話清單 (最近有活動的在前，捲到底再載入 40 段)，分未封存與已封存兩群；已封存預設收起 (與全部對話頁共用開合，存在這個瀏覽器)
+    - 下方為對話清單 (最近有活動的在前，捲到底再載入 40 段)。已封存的對話與 Thread 不列，在全部對話頁看；開著的那段例外。已封存的對話底下還有未封存的 Thread 時，Thread 自成一列
     - 篩選收在標題列的漏斗按鈕，點了以選單選 Agent (所有或一個)；套用中按鈕標示 (存在這個瀏覽器)
-    - 漏斗選單的「依 Agent 分群」(預設關閉，存在這個瀏覽器)：依主對話的 Agent 分群，Thread 跟著主對話。已封存的不分群
+    - 漏斗選單的「依 Agent 分群」(預設關閉，存在這個瀏覽器)：依主對話的 Agent 分群，Thread 跟著主對話
         - 群的順序固定，不隨活動改變：這台電腦的在前，再依主機與 Agent 的名稱；其他主機的 Agent 自成一群並標主機。群內的順序同不分群時
         - 點標題收合或展開 (存在這個瀏覽器)。收合時標題標出「n 段等你」與待追認的筆數，沒有等你的時標執行中與未讀 (全部都在 title 與螢幕閱讀器)；開著的對話在裡面時標題加底色
         - 標題右側的「+」開那個 Agent 的新對話
@@ -137,7 +137,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
     - 頭像：樣式 (圓框、只有圖示)、顏色 (自動依名稱，或 16 色之一)、圖示 (名稱的第一個字，或 56 個之一)、表情符號 (64 個之一，與圖示擇一)，見 [`icon`、`color`、`icon_only`](../configuration.md#agents名稱)。選了立即預覽，儲存後各頁的頭像都跟著換
 - 模式：四張卡片 (垂直排列)，各有開關，說明在標題旁的 ⓘ。
     - 對話：固定開，不能關；未封存的對話數。
-    - 指揮：Thread 的 Agent 為自己 (一律可以) 與其他 Agent (不行、勾選的、全部，勾選的以 chip 勾選；不能勾自己)；最多幾層 (1、2、3)；代你核准 ([`approves`](../configuration.md#agents名稱)，以 chip 分組逐項勾選，每組可全選；顯示 core 回傳的實際清單)；代核准的條件、Thread 數量、Thread 互傳訊息 ([`conduct`](../configuration.md#agents名稱))。數字超出範圍時還原並說明，按儲存時不送出並移到那個欄位；「同時進行」超過「整棵樹」時不能儲存；整棵樹超過 8 時提醒記憶體。見 [Thread](threads.md#誰能指揮)。
+    - 指揮：Thread 的 Agent 為自己 (一律可以) 與其他 Agent (不行、勾選的、全部，勾選的以 chip 勾選；不能勾自己)；最多幾層 (1、2、3)；代你核准 ([`approves`](../configuration.md#agents名稱)，以 chip 分組逐項勾選，每組可全選；顯示 core 回傳的實際清單)；代核准的條件、Thread 數量、Thread 互傳訊息 ([`conduct`](../configuration.md#agents名稱))。數字超出範圍時還原並說明，按儲存時不送出並移到那個欄位；「每段對話同時進行最多」超過「所有層合計同時進行最多」時不能儲存；合計超過 8 時提醒記憶體。見 [Thread](threads.md#誰能指揮)。
     - 任務佇列：同時執行的任務 (1–8，見 [`parallel`](../configuration.md#agents名稱))；接未指派的任務依「設定 → 任務佇列」的接手權限。開著才輪詢 GitLab To-Do，自動建立任務，等你開始或由 Agent 接手。
     - 遠端控制：用 Claude app 或 claude.ai/code 對這個 Agent 開對話 ([`remote`](../configuration.md#agents名稱))。打開時直接顯示「對話與 tool 結果會存到 Anthropic 的伺服器」，不另外確認。儲存後顯示狀態與最近 10 段遠端對話，點標題看[內容](chats.md#遠端控制的對話) (唯讀)；可以連線時有「在 Claude 開啟」。
 
@@ -156,7 +156,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
   - Permission mode：沿用 settings.json、`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`，見 [`permission_mode`](../configuration.md#agents名稱)。改成較寬鬆的 mode 時稽核記 `loosening`。選 `plan` 時以 `!` 提示任務做不完 (只能提出計畫)。
 - Context：自動壓縮 (開啟、關閉，見 `compact`)、壓縮的 context 容量 (預設 400k、100k–500k、1M)、1M context、大檔分段讀 (預設、關閉、10k–100k bytes)，見 [`agents.<名稱>`](../configuration.md#agents名稱)。
 - Tool：勾選這個 Agent 可用的 Claude Code 內建 tool，預設全部可用。取消勾選的存進 [`disabled_tools`](../configuration.md#agents名稱)，Claude Code 之後新增的 tool 因此預設可用。重新打開時稽核記 `loosening`。
-    - 交接檔案：可以把檔案交給誰 (不行、勾選的、全部，最多 16 個)，見 [`handoff_to`](../configuration.md#agents名稱)。多了對象時先確認，稽核記 `loosening`；只在改過時送出
+    - 交接檔案：除了能指揮的，另外可以把檔案交給誰 (不行、勾選的、全部，最多 16 個)，見 [`handoff_to`](../configuration.md#agents名稱)。多了對象時先確認，稽核記 `loosening`；只在改過時送出
     - 可用的 MCP Server：勾選所在環境的 [MCP Server](../mcp-servers.md)，預設都沒勾；改選環境時清空。多勾時先確認，稽核記 `loosening`；只在改過時送出
 - 基本資料、模式、執行、Context、Tool 共用一個「儲存 Agent 設定」。
 - 編輯 `/workspace/<agent>/CLAUDE.md` 與 Tool 權限 `settings.json`。儲存時帶開頁時內容的 SHA-256；之後檔案被改過 (例如 Agent 自己修改) 就拒絕，不蓋掉別人的修改。
@@ -436,7 +436,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 
 - 每個設定鍵旁的 ⓘ：第一行寫做什麼與預設，之後才是例外與副作用。「要套用」由橫幅說明。
 - 選到會降低防護的值時，欄位下方顯示一行後果，改回來就消失 (例如 Force push 選「允許」：「遠端的 commit 可能遺失」)。存檔時不另外確認。
-- 唯讀的鍵以純文字顯示，旁邊的「怎麼改」展開指令，見[只能在終端機改的設定](components.md#顯示與操作)。有[待確認的提案](README.md#設定)的鍵旁顯示「要確認」、ⓘ (提議的值，恢復預設時為「恢復預設」)、「取消」與「怎麼確認」(`uran confirm`)；輸入框仍是目前的值，見[設定](README.md#設定)。取消只重讀設定，其他未儲存的修改留著。
+- 唯讀的鍵以純文字顯示，旁邊的「編輯指引」展開指令，見[只能在終端機改的設定](components.md#顯示與操作)。有[待確認的提案](README.md#設定)的鍵旁顯示「要確認」、ⓘ (提議的值，恢復預設時為「恢復預設」)、「取消」與「怎麼確認」(`uran confirm`)；輸入框仍是目前的值，見[設定](README.md#設定)。取消只重讀設定，其他未儲存的修改留著。
 - 要套用才生效的鍵 (包括所有 `gitlab.*`、`github.*` 與 Secret)，儲存後的通知說明，並立即顯示下述的橫幅；`gitlab.*` 的通知另寫明[收緊的立即生效](../gitlab/configuration.md)。
 - 一次儲存的變更整批檢查，與欄位的順序無關；有一項不合格就全部不寫入。
 - 儲存前先重讀設定：同一個設定在編輯期間已在別處 (CLI、其他分頁) 改成其他值時，列出兩邊的值再確認。
@@ -460,8 +460,8 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 有設定還沒套用時，設定頁與系統頁上方顯示橫幅：不必重啟的按「套用」就開始，會登出或中斷連線時才先確認；要重啟的按「套用並重啟」，先開確認對話框，列出執行中的回合數與會中斷什麼；等待中可「立即重啟」或「取消重啟」；失敗時顯示原因。規則見[套用設定](README.md#套用設定)。
 - 等待確認的設定遷移在待辦套用。確認對話框列出放寬的項目。
 - 觸發者、信任的使用者中只用在 MR 或 Issue 的清單：空白為沿用全域的，勾選「沒有人」為空的清單。
-- 主機連線 (`#/settings/hosts`)：只能看，每一列的「怎麼改」展開指令。
-    - 這台連到的每台[主機](../hosts.md)：位址、主機指紋、它的設定跟不跟著這台電腦、可以指揮這台的 Agent、怎麼移除；最後一張是怎麼加入
+- 主機連線 (`#/settings/hosts`)：只能看，每一列的「編輯指引」展開指令。
+    - 這台連到的每台[主機](../hosts.md)：位址、主機指紋、它的設定跟不跟著這台電腦、可以指揮哪些 Agent、怎麼移除；最後一張是怎麼加入
     - 連進來的電腦：是否允許、取了名稱的電腦與指紋、設定跟著哪一台
     - 不再跟著別台要用對方的公鑰：在被跟著的電腦上看時直接帶入，在那台自己的 WebUI 則寫先到對方執行 `uran host list`
 - WebUI：登出其他 session (完成後顯示登出幾個)，看最近 30 天的最新 20 筆登入紀錄。除了 `web.dev_port`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.suggest_replies`、`web.new_chat_agent`、`web.self_wakes`、`web.watch_wakes_per_day` 都唯讀；密碼只顯示最後變更時間，憑證顯示由 uran 簽發或自備與到期日。
@@ -515,7 +515,7 @@ Claude 分頁：使用者層級 `CLAUDE.md`、`settings.json`、status line 腳�
     - 點容器看用途、原因、網路、連到哪裡、誰會連來、狀態與 RAM，可以沿著連線往下點，有 log 的可以直接看
     - 稽核、開始對話、載入私鑰的連線，選了才畫
     - 圖比畫面寬時在圖內捲動
-- 看[全部主機](../hosts.md#在-webui)時：清單依主機分組，拓樸為每台一個框
+- 看[全部主機](../hosts.md#在-webui)時：清單依主機分組，沒有資料的主機寫出原因，拓樸為每台一個框
     - 框的右邊是那一台自己的對外出口；主機之間只有 manager 的 core 以 SSH 連到其他台，寫出有沒有連上
     - 「路徑」標出一個動作經過的服務，例如開轉送的 port、Agent 裝套件；點一個服務則標出經過它的所有路徑，並列出用途、流量與 log
     - 服務旁的流量為每秒收或送的較大值，由累計的網路用量前後相減，約 5 秒更新；未滿 1 KiB/s、重啟後第一次與斷線的不顯示

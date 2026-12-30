@@ -1308,6 +1308,13 @@ pub fn upkeep(p: &dyn Place, over: &AtomicBool) {
                     if x.copying.is_some() && idle(&copying) && Instant::now() >= retry && p.mux(&x.peer).is_some() {
                         retry = Instant::now() + Duration::from_secs(30);
                         copying = Some(s.spawn(|| {
+                            // 第一次要先建置轉接容器，幾分鐘。還沒好之前一定連不上主庫：不停掉這台的資料庫，也不算出錯
+                            while !p.relay_built() {
+                                if over.load(Ordering::SeqCst) || !copying_now(p) {
+                                    return;
+                                }
+                                std::thread::sleep(Duration::from_secs(1));
+                            }
                             let why = copy(p).err().map(|e| sanitize::terminal_safe(&e.0));
                             if let Some(why) = &why {
                                 dlog!("database: {why}");
@@ -1380,9 +1387,23 @@ pub fn upkeep(p: &dyn Place, over: &AtomicBool) {
 
 fn relay_loop(p: &dyn Place, over: &AtomicBool) {
     if let Err(e) = session(p, over) {
-        dlog!("database: {}", sanitize::terminal_safe(&e.0));
+        let why = sanitize::terminal_safe(&e.0);
+        dlog!("database: {why}");
+        // 轉接容器起不來就複製不了
+        if copying_now(p) && !p.relay_built() {
+            let _ = db_pair::update(p.home(), |x| {
+                if let Some(x) = x {
+                    x.problem = Some(why);
+                }
+                Ok(())
+            });
+        }
         std::thread::sleep(Duration::from_secs(1));
     }
+}
+
+fn copying_now(p: &dyn Place) -> bool {
+    db_pair::load(p.home()).is_some_and(|x| x.copying.is_some())
 }
 
 pub(super) fn serve(ctx: &Context) {

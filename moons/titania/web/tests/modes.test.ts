@@ -126,9 +126,9 @@ describe("指揮的細項 (conduct)", () => {
     for (const [k, v] of Object.entries(DEFAULT_CONDUCT)) expect(defaults, k).toContain(`${k}: ${typeof v === "string" ? `"${v}".into()` : v},`);
   });
   it("放寬逐項列出；收窄不算；立即生效要另外確認", () => {
-    expect(loosening(base, c({ max_threads: 30, max_active: 6, max_tree: 12, wakes_per_hour: 20 }))).toEqual(["一段對話最多 30 個 Thread", "同時進行 6 個", "整棵樹同時進行 12 個", "每小時喚醒 20 次"]);
+    expect(loosening(base, c({ max_threads: 30, max_active: 6, max_tree: 12, wakes_per_hour: 20 }))).toEqual(["一段對話最多 30 個 Thread", "同時進行 6 個", "所有層合計同時進行 12 個", "每小時喚醒主對話 20 次"]);
     const slow = c({ approve_delay: 30 });
-    expect(loosening(slow, c({ approve_model: "any", approve_delay: 10, approve_per_turn: 9, approve_nested: true, peers: true }))).toEqual(["任何模型都能代核准", "代核准 10 秒後生效", "每回合代核准 9 筆", "Thread 也能代核准", "Thread 互傳訊息"]);
+    expect(loosening(slow, c({ approve_model: "any", approve_delay: 10, approve_per_turn: 9, approve_nested: true, peers: true }))).toEqual(["任何模型都能代核准", "代核准 10 秒後生效", "主對話每回合代核准 9 筆", "Thread 也能代核准", "Thread 互傳訊息"]);
     expect(loosening(base, c({ max_threads: 1, max_active: 1, max_tree: 1, wakes_per_hour: 1, approve_delay: 300, approve_per_turn: 1 }))).toEqual([]);
     expect(loosening(slow, base)).toEqual(["代核准立即生效"]);
     expect([instantApproval(slow, base), instantApproval(base, base), instantApproval(slow, c({ approve_delay: 1 }))]).toEqual([true, false, false]);

@@ -2,7 +2,7 @@
 
 import type { FollowExtra, FollowView, HostView, ServerView } from "../api/types";
 import { errorText } from "../lib/coreText";
-import { apiOn, useHosts } from "../lib/hosts";
+import { HERE, apiOn, useHosts } from "../lib/hosts";
 import { hashOn, href } from "../lib/router";
 import { clean } from "../lib/text";
 import { formatMs } from "../lib/format";
@@ -133,7 +133,7 @@ function Servers() {
   );
 }
 
-const MODE = { ask: "收進這台前先問你", auto: "直接收進這台", off: "不同步" };
+const MODE = { ask: `收進 ${HERE} 前先問你`, auto: `直接收進 ${HERE}`, off: "不同步" };
 
 /** 記憶同步：它的 Agent 改的怎麼進這台 */
 function Memory({ h, m }: { h: HostView; m: NonNullable<HostView["memory"]> }) {
@@ -142,7 +142,7 @@ function Memory({ h, m }: { h: HostView; m: NonNullable<HostView["memory"]> }) {
     <>
       <span className="dim">
         Agent 的記憶：{MODE[m.mode] ?? clean(m.mode)}
-        <InfoTip id={`memory-mode-${h.name}`} text={`這台改的會自動送到 ${h.name}。\n更改：uran host memory ${h.name} --mode ask、auto 或 off\nauto 時，檢討與兩台都改過的仍會問你。`} label="記憶同步的說明" />
+        <InfoTip id={`memory-mode-${h.name}`} text={`${HERE} 改的會自動送到 ${h.name}。\n更改：uran host memory ${h.name} --mode ask、auto 或 off\nauto 時，檢討與兩台都改過的仍會問你。`} label="記憶同步的說明" />
       </span>
       {m.problem && <Dot tone="warn">記憶沒有同步：{clean(errorText(m.problem) ?? m.problem)}</Dot>}
       {held.length > 0 && (
@@ -176,8 +176,8 @@ export function HostsPanel({ onClose }: { onClose: () => void }) {
               {h.backup && (h.backup.problem ? <Dot tone="warn">拿不到新的備份：{clean(errorText(h.backup.problem) ?? h.backup.problem)}</Dot> : null)}
               {h.backup?.at !== undefined && (
                 <span className="dim">
-                  備份在這台電腦：<When ts={new Date(h.backup.at).toISOString()} />
-                  <InfoTip id={`backup-${h.name}`} text={`那台有變更時，約每 15 分鐘存一份過來。\n還原：uran backup list 找到時間，再執行 uran backup restore <時間> --host ${h.name}`} label="備份的說明" />
+                  備份在 {HERE}：<When ts={new Date(h.backup.at).toISOString()} />
+                  <InfoTip id={`backup-${h.name}`} text={`${h.name} 有變更時，約每 15 分鐘存一份過來。\n還原：uran backup list 找到時間，再執行 uran backup restore <時間> --host ${h.name}`} label="備份的說明" />
                 </span>
               )}
               {h.memory && <Memory h={h} m={h.memory} />}

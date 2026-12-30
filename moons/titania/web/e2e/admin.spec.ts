@@ -603,19 +603,19 @@ test("Agent：指揮的細項 (數量的範圍與互相限制、互傳訊息、�
   await login(page);
   await page.goto("/#/agents/main?section=modes");
   const co = page.getByRole("region", { name: "模式" }).getByRole("region", { name: "指揮" });
-  const active = co.getByLabel("同時進行", { exact: true });
+  const active = co.getByLabel("每段對話同時進行最多");
   // 超出範圍：離開欄位時還原並說明
   await active.fill("99");
   await active.press("Tab");
   await expect(active).toHaveValue("4");
   await expect(active).toHaveAttribute("aria-invalid", "true");
   // 別的欄位改了、這一欄打錯就按儲存：不送出，焦點回到還原的欄位
-  await co.getByLabel("每小時喚醒").fill("13");
+  await co.getByLabel("每小時最多喚醒主對話").fill("13");
   await active.fill("99");
   await page.getByRole("button", { name: "儲存 Agent 設定" }).click();
   await expect(active).toBeFocused();
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  await expect(page.getByText("沒有儲存：「同時進行」要 1–16 的整數，已還原為 4")).toBeVisible();
+  await expect(page.getByText("沒有儲存：「每段對話同時進行最多」要 1–16 的整數，已還原為 4")).toBeVisible();
   // 換到別的區塊才儲存：切回模式、移到那個欄位並說明
   await active.fill("99");
   await page.locator('a[href="#/agents/main?section=run"]').click();
@@ -623,9 +623,9 @@ test("Agent：指揮的細項 (數量的範圍與互相限制、互傳訊息、�
   await expect(active).toBeHidden();
   await page.getByRole("button", { name: "儲存 Agent 設定" }).click();
   await expect(active).toBeFocused();
-  await expect(page.getByText("沒有儲存：「同時進行」要 1–16 的整數，已還原為 4")).toBeVisible();
+  await expect(page.getByText("沒有儲存：「每段對話同時進行最多」要 1–16 的整數，已還原為 4")).toBeVisible();
   // 關掉指揮後欄位停用：不再擋住儲存
-  await co.getByLabel("每小時喚醒").fill("12");
+  await co.getByLabel("每小時最多喚醒主對話").fill("12");
   await active.fill("99");
   await active.press("Tab");
   await co.getByRole("switch", { name: "指揮", exact: true }).click();
@@ -633,15 +633,15 @@ test("Agent：指揮的細項 (數量的範圍與互相限制、互傳訊息、�
   await expect(page.getByText("已儲存 Agent 設定")).toBeVisible();
   await page.request.get("/__e2e/reset");
   await page.reload();
-  await co.getByLabel("每小時喚醒").fill("12");
+  await co.getByLabel("每小時最多喚醒主對話").fill("12");
   // 超過整棵樹：不送出
   await active.fill("12");
   await active.press("Enter");
   await page.getByRole("button", { name: "儲存 Agent 設定" }).click();
-  await expect(co.getByRole("alert")).toContainText("不能超過「整棵樹」(8)");
+  await expect(co.getByRole("alert")).toContainText("不能超過「所有層合計」(8)");
   await expect(active).toBeFocused();
-  await co.getByLabel("整棵樹同時進行").fill("12");
-  await co.getByLabel("等幾秒生效").fill("0");
+  await co.getByLabel("所有層合計同時進行最多").fill("12");
+  await co.getByLabel("代核准後等").fill("0");
   // 逐項勾選，也能整組全選、清除
   const all = co.getByLabel("權限詢問：全選");
   await all.click();
@@ -656,7 +656,7 @@ test("Agent：指揮的細項 (數量的範圍與互相限制、互傳訊息、�
   await co.getByRole("switch", { name: "Thread 互傳訊息" }).click();
   await page.getByRole("button", { name: "儲存 Agent 設定" }).click();
   const loosen = page.getByRole("dialog", { name: "放寬工作模式" });
-  await expect(loosen).toContainText("代你核准 Bash、同時進行 12 個、整棵樹同時進行 12 個、代核准立即生效、Thread 互傳訊息");
+  await expect(loosen).toContainText("代你核准 Bash、同時進行 12 個、所有層合計同時進行 12 個、代核准立即生效、Thread 互傳訊息");
   await expect(loosen).toContainText("Thread 的指令不再等你看過");
   await loosen.getByRole("button", { name: "儲存" }).click();
   const instant = page.getByRole("dialog", { name: "代核准立即生效" });

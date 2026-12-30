@@ -746,17 +746,28 @@ export function FormSkeleton({ rows }: { rows: number }) {
   );
 }
 
+/** 面板或清單中的一行提示：有一部分讀不到、不是最新或還在讀，其他照常顯示。整塊沒有內容時用 `.empty` 或 [`LoadFailed`] */
+export function PanelNote({ busy = false, tip, children }: { busy?: boolean; /** 原因 */ tip?: string; children: ReactNode }) {
+  return (
+    <p className="pnote" role="status">
+      {busy && <Spinner />}
+      <span>{children}</span>
+      {tip !== undefined && <Tip tone="bad" text={tip} />}
+    </p>
+  );
+}
+
 /** 清單讀不到 (還沒有資料)：與「沒有資料」分得出來；原因在 `!` (頁面的錯誤訊息關掉後仍看得到) */
 export function LoadFailed({ error, onRetry }: { error: string; onRetry: () => void }) {
   return (
-    <>
-      <BadText>讀取失敗</BadText> <Tip tone="bad" text={errorText(error) ?? error} />
-      <span className="empty-act">
-        <Btn className="sm" onClick={onRetry}>
-          重試
-        </Btn>
+    <div className="loadf">
+      <span className="loadf-t">
+        讀取失敗 <Tip tone="bad" text={errorText(error) ?? error} />
       </span>
-    </>
+      <Btn className="sm" onClick={onRetry}>
+        重試
+      </Btn>
+    </div>
   );
 }
 

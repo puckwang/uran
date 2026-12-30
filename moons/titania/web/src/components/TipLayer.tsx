@@ -38,7 +38,7 @@ export function TipLayer() {
       if (text === "") return hide();
       host = h;
       el.textContent = text;
-      el.className = h.matches(".tipb, .set-info-btn") ? "tip-layer wide" : h.classList.contains("tipl") ? "tip-layer lines" : "tip-layer";
+      el.className = h.matches(".tipb, .set-info-btn, .host-down") ? "tip-layer wide" : h.classList.contains("tipl") ? "tip-layer lines" : "tip-layer";
       // 已開啟時重新開啟：移到 top layer 最上層 (開啟的對話框之上)
       if (isOpen()) el.hidePopover();
       el.showPopover();
@@ -74,10 +74,10 @@ export function TipLayer() {
       // 只有鍵盤 focus 顯示 (同 :focus-visible)；ⓘ 只有說明一個用途，focus 就顯示
       if (h && e.target instanceof Element && e.target.matches(":focus-visible, .set-info-btn")) show(h);
     };
-    // ⓘ 按一下也顯示：觸控時焦點離開原本的欄位 (focusout) 會把剛顯示的收起
+    // ⓘ 與 ! 按一下也顯示：觸控時焦點離開原本的欄位 (focusout) 會把剛顯示的收起
     const click = (e: Event) => {
       const h = hostOf(e.target);
-      if (h?.matches(".set-info-btn")) show(h);
+      if (h?.matches(".tipb, .set-info-btn, .host-down")) show(h);
     };
     // 捲動後位置已不對：焦點或滑鼠還在上面的跟著移動 (移到焦點時瀏覽器會先捲動)，其他與捲出視窗的收起
     const moved = () => {

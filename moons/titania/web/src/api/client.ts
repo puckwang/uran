@@ -279,9 +279,10 @@ export function parseStreamBlock(block: string): StreamEvent | null {
 /**
  * 開啟即時更新的串流 (`POST /api/stream`)，每個事件呼叫 `onEvent`，串流結束時 resolve。
  * 檢查與一般 API 相同 (cookie、token、Origin、JSON)；帶 `X-Uran-Poll: 1` (不算使用者操作)。
+ * 收到任何資料 (含每秒的 `: ping`) 時呼叫 `onAlive`。
  * 401、403 同一般 API：token 已不能用時回登入頁。其他錯誤以 ApiError 丟出；`signal` 中止時丟 AbortError。
  */
-export async function openStream(topics: string[], onEvent: (e: StreamEvent) => void, signal: AbortSignal): Promise<void> {
+export async function openStream(topics: string[], onEvent: (e: StreamEvent) => void, signal: AbortSignal, onAlive: () => void = () => {}): Promise<void> {
   if (topics.length === 0 || !topics.every(isApiPath)) throw new ApiError(0, "invalid API path");
   const token = currentCsrf();
   const headers: Record<string, string> = { Accept: "text/event-stream", "Content-Type": "application/json", "X-Uran-Poll": "1" };
@@ -319,6 +320,7 @@ export async function openStream(topics: string[], onEvent: (e: StreamEvent) => 
   for (;;) {
     const { done, value } = await reader.read();
     if (done) return;
+    onAlive();
     buf += decoder.decode(value, { stream: true });
     let i: number;
     while ((i = buf.indexOf("\n\n")) >= 0) {

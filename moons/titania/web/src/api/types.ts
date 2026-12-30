@@ -425,6 +425,8 @@ export interface Responses {
   "GET /api/settings/access": AccessView;
   "GET /api/settings/version": VersionView;
   "POST /api/settings/secrets": Record<string, never>;
+  /** 把這台已存的值送到設定跟著這台的主機；值不經過網頁 */
+  "POST /api/settings/secrets/copy": Record<string, never>;
   "GET /api/lobby": LobbyTopics;
   "POST /api/lobby/send": { topic: number };
   "POST /api/lobby/act": Record<string, never>;

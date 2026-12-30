@@ -402,12 +402,12 @@
   width: 220px;
 }
 
-/* 清單的多行輸入框：這一列靠上對齊，標籤對齊第一行 */
-.frow:has(> .frow-c > .area) {
+/* 清單的多行輸入框、各台的狀態：這一列靠上對齊，標籤對齊第一行 */
+.frow:has(> .frow-c > :is(.area, .sec-hosts)) {
   align-items: start;
 }
 
-.frow:has(> .frow-c > .area) > .frow-k {
+.frow:has(> .frow-c > :is(.area, .sec-hosts)) > .frow-k {
   margin-top: 6px;
 }
 
@@ -907,6 +907,14 @@
   flex: none;
   margin-top: 2px;
   color: var(--warn);
+}
+
+/* 只有一行字時和按鈕對齊 */
+.sys-outdated:has(.sys-outdated-h:only-child) {
+  align-items: center;
+}
+.sys-outdated:has(.sys-outdated-h:only-child) > .icon {
+  margin-top: 0;
 }
 
 .sys-outdated-b {
@@ -2726,6 +2734,9 @@
   padding: 6px 10px;
   background: var(--surface2);
   font-size: 13px;
+}
+.bd-tk header > .host-tag {
+  margin-right: auto;
 }
 
 .bd-tk-a {
@@ -5129,6 +5140,23 @@ a.ov-plain:hover {
   border: 0;
   background: none;
 }
+/* 主對話傳來的引用了你的話 */
+.ch-quote {
+  margin: 4px 0 8px;
+  padding-left: 10px;
+  border-left: 3px solid var(--line);
+}
+.ch-quote > figcaption {
+  font-size: 12px;
+  color: var(--dim);
+}
+.ch-quote > blockquote {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.ch-bubble > .md {
+  white-space: normal;
+}
 .ch-bubble.from-main {
   background: var(--surface2);
   border: 1px solid var(--line);
@@ -5216,11 +5244,6 @@ a.ov-plain:hover {
   display: grid;
   justify-items: start;
   gap: 4px;
-}
-.ch-peer-t {
-  margin: 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 /* Thread 的回覆：和 Agent 說的一樣大 */
 .ch-replied {
@@ -5452,7 +5475,8 @@ button.ch-opt:disabled {
   color: var(--dim);
   font-size: 13px;
 }
-.ch-asked > summary {
+.ch-asked > summary,
+.ch-quiet > summary {
   max-width: 100%;
 }
 .ch-asked-t {
@@ -6222,13 +6246,14 @@ button.ch-opt:disabled {
   width: 34px;
   height: 34px;
 }
-.av-prog svg {
+/* 只選外框自己的 SVG：頭像的圖示也是 SVG */
+.av-prog > svg {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
 }
-.av-prog circle {
+.av-prog > svg > circle {
   fill: none;
   stroke-width: 3;
 }
@@ -7200,6 +7225,31 @@ button.ch-opt:disabled {
   font-size: 13px;
 }
 
+/* 一個 Secret 在各台的狀態：主機、狀態、動作各對齊成一欄 */
+.sec-hosts {
+  flex-basis: 100%;
+  display: grid;
+  grid-template-columns: max-content max-content minmax(0, 1fr);
+  gap: 0 16px;
+  align-items: center;
+  font-size: 12px;
+  line-height: 28px;
+  color: var(--dim);
+}
+.sec-hosts > div {
+  display: contents;
+}
+.sec-hosts .check {
+  color: var(--fg);
+}
+.sec-more {
+  min-width: 0;
+  line-height: 1.5;
+}
+/* 展開的指引占滿整行 */
+.sec-more:has(> .term) {
+  grid-column: 1 / -1;
+}
 .sec-at {
   font-size: 12px;
 }
@@ -7770,6 +7820,9 @@ button.ch-opt:disabled {
   align-items: baseline;
   font-weight: 600;
 }
+.co-card-t > .host-tag {
+  align-self: center;
+}
 /* 卡片右上的「⋯」 */
 .co-li {
   position: relative;
@@ -7804,11 +7857,6 @@ button.ch-opt:disabled {
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: anywhere;
-}
-.co-unread {
-  margin: 0;
-  font-size: 12px;
-  color: var(--dim);
 }
 .co-card-w {
   flex: none;
@@ -7854,7 +7902,10 @@ button.ch-opt:disabled {
   font-size: 13px;
   text-decoration: none;
 }
-.co-chip:hover {
+.co-chip.off {
+  color: var(--dim);
+}
+.co-chip:not(.off):hover {
   background: var(--row-hover);
   text-decoration: none;
 }
@@ -8861,6 +8912,9 @@ a.mode-chip:hover {
 }
 
 .sf-keys legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
   padding: 0;
 }
 
@@ -8871,21 +8925,12 @@ a.mode-chip:hover {
   overflow-y: auto;
 }
 
-/* 「也寫進」的一台：名稱、還沒有值、沒有加密 */
+/* 「同步至」的一台：名稱、還沒有值、沒有加密 */
 .ap-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0 12px;
-}
-
-.ap-form {
-  padding: 12px 16px 0;
-}
-
-.ap-unset {
-  display: block;
-  overflow-wrap: anywhere;
 }
 
 .ap-lack {
@@ -10831,10 +10876,10 @@ a.fc-s:hover {
 }
 
 /* 只能在終端機改的設定 (TerminalOnly)：在哪台執行、指令、改了會怎樣 */
+/* 自己一行 (設 max-width 時會算成那個寬度，擠到值的右邊) */
 .term {
   flex-basis: 100%;
   min-width: 0;
-  max-width: 640px;
   display: grid;
   gap: 8px;
   padding: 10px 12px;
@@ -10849,7 +10894,12 @@ a.fc-s:hover {
 }
 
 .frow:has(> .frow-c > .term) > .frow-k {
-  min-height: 32px;
+  padding-top: 6px;
+}
+
+/* 文字和其他列的值對齊 (按鈕換行時也是) */
+.frow-c > .linkbtn {
+  margin-left: -4px;
 }
 
 .term p,
@@ -10873,7 +10923,7 @@ a.fc-s:hover {
 
 .term-list {
   display: grid;
-  gap: 4px;
+  line-height: 32px;
   min-width: 0;
 }
 

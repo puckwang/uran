@@ -42,6 +42,8 @@ pub enum Route {
     Secrets,
     Access,
     SecretsSet,
+    /// 把這台已存的 Secret 送到加入的主機
+    SecretsCopy,
     Config,
     ConfigSave,
     ConfigCheck,
@@ -274,24 +276,24 @@ impl Route {
         match self {
             Login | Logout | AddTask | CancelTask(_) | RequeueTask(_) | ReopenTask(_) | Decide(..) | NetworkAllow
             | NetworkRemove | NetworkPause | PackagesAllow | PackagesRemove | PackagesPause | CspReport
-            | SecretsSet | ConfigSave | ConfigCheck | ConfigCancel | AgentSave | AgentFile | EnvironmentSave
-            | EnvironmentDelete | AgentDelete | AgentLessonRemove | EnvironmentRename | AgentRename | TaskMr
-            | TaskDispatch | TaskTransfer | TaskAnswer | ClaudeSave | ClaudeAdd | ClaudeAddConfirm | ClaudeRemove
-            | ClaudeUpdate | MarketAdd | MarketRemove | MarketBrowse | EnvClaudeSave | EnvClaudeEdit
-            | EnvClaudeEditStop | EnvClaudeReview | SystemApply | ForwardStart | ForwardDb | ForwardStop | HostPort
-            | FollowDrop | LearnStart | LearnStop | LearnApply | DecoyAck | SessionsRevoke | Stream
-            | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend | ChatsBrowserHold
-            | ChatsBrowserInput | ChatsJobStop | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsModel
-            | ChatsUnqueue | ChatsSendNow | ChatsUpload | ChatsPermit | UpstreamsAdd | UpstreamsRemove
-            | UpstreamsOrder | UpstreamsRedirect | UpstreamsCredential | PermissionsSet | ReposRemove
-            | MirrorsDelete | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave
-            | SchedulesAct | SshScan | FlowsSave | FlowsRemove | FlowsRestore | FlowsStart | FlowsAct | LobbySend
-            | LobbyAct | SshAdd | SshEdit | SshRemove | SshPause | EnvSecretsSet | EnvSecretsUnset
-            | EnvSecretFileSet | EnvSecretFileUnset | EnvSecretsPause | EnvSecretFilesPause | EnvSecretFileInspect
-            | McpAdd | McpRemove | SystemRestart | EnvComponentsSave | EnvComponentVersions | PackagesInfo
-            | EnvComponentsCheck | RestoredDecide | ConfirmationsAct | ConfirmationsChange | ReviewsDecide
-            | ReviewsSubmit | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude | HostServerStop
-            | ChatsFileOpen | ChatsUnsend | MemoriesDecide | DbPairAct => Method::POST,
+            | SecretsSet | SecretsCopy | ConfigSave | ConfigCheck | ConfigCancel | AgentSave | AgentFile
+            | EnvironmentSave | EnvironmentDelete | AgentDelete | AgentLessonRemove | EnvironmentRename
+            | AgentRename | TaskMr | TaskDispatch | TaskTransfer | TaskAnswer | ClaudeSave | ClaudeAdd
+            | ClaudeAddConfirm | ClaudeRemove | ClaudeUpdate | MarketAdd | MarketRemove | MarketBrowse
+            | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview | SystemApply | ForwardStart
+            | ForwardDb | ForwardStop | HostPort | FollowDrop | LearnStart | LearnStop | LearnApply | DecoyAck
+            | SessionsRevoke | Stream | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend
+            | ChatsBrowserHold | ChatsBrowserInput | ChatsJobStop | ChatsStop | ChatsClose | ChatsReopen
+            | ChatsRename | ChatsModel | ChatsUnqueue | ChatsSendNow | ChatsUpload | ChatsPermit | UpstreamsAdd
+            | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | UpstreamsCredential | PermissionsSet
+            | ReposRemove | MirrorsDelete | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen
+            | SchedulesSave | SchedulesAct | SshScan | FlowsSave | FlowsRemove | FlowsRestore | FlowsStart
+            | FlowsAct | LobbySend | LobbyAct | SshAdd | SshEdit | SshRemove | SshPause | EnvSecretsSet
+            | EnvSecretsUnset | EnvSecretFileSet | EnvSecretFileUnset | EnvSecretsPause | EnvSecretFilesPause
+            | EnvSecretFileInspect | McpAdd | McpRemove | SystemRestart | EnvComponentsSave | EnvComponentVersions
+            | PackagesInfo | EnvComponentsCheck | RestoredDecide | ConfirmationsAct | ConfirmationsChange
+            | ReviewsDecide | ReviewsSubmit | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude
+            | HostServerStop | ChatsFileOpen | ChatsUnsend | MemoriesDecide | DbPairAct => Method::POST,
             _ => Method::GET,
         }
     }
@@ -450,6 +452,9 @@ impl Route {
                 | Restored
                 | Confirmations
                 | Reviews
+                | DbPair
+                | Migrations
+                | AgentRemoteChat
         )
     }
 
@@ -510,7 +515,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 178] = [
+pub const FIXED: [(&str, Route); 179] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -533,6 +538,7 @@ pub const FIXED: [(&str, Route); 178] = [
     ("/api/settings/packages/pause", Route::PackagesPause),
     ("/api/packages/info", Route::PackagesInfo),
     ("/api/settings/secrets", Route::Secrets),
+    ("/api/settings/secrets/copy", Route::SecretsCopy),
     ("/api/settings/access", Route::Access),
     ("/api/settings/config", Route::Config),
     ("/api/settings/config/cancel", Route::ConfigCancel),

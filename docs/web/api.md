@@ -112,6 +112,7 @@
 | | Agent 發的 (`kind` 為 `agent`) 帶 `chat`、`chat_title` (終端機的 session 沒有) 與 `untrusted` (處理過不受信任的內容) |
 | `GET /api/terms` | 條款風險：驗證方式、可觸發的人數與名單、警告 |
 | `GET`、`POST /api/settings/secrets` | Secret：是否已設定與更新時間、寫入 |
+| `POST /api/settings/secrets/copy` | 把這台已存的 Secret 送到跟著這台設定的主機：`{name, host}`，不收也不回傳值 |
 | `GET /api/settings/access` | 主機連線、自備憑證的到期日、資料目錄，供畫面組出[終端機的指令](components.md#顯示與操作)；不含私鑰與密碼 |
 | `GET /api/settings/version` | 版本，以及 Claude Code 是否正在更新、上次更新失敗的原因 |
 | `POST /api/csp-report` | CSP 違規寫進 `daemon.log` 與主機稽核 |

@@ -1456,7 +1456,7 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   await expect(dev).toHaveValue("1790");
   // 其他的寫出指令與後果
   const user = page.locator(".frow", { has: page.getByText("帳號", { exact: true }) }).first();
-  await user.getByRole("button", { name: "怎麼改" }).click();
+  await user.getByRole("button", { name: "編輯指引" }).click();
   await expect(user.locator("code")).toHaveText(["uran config set web.user uran", "uran start"]);
   await expect(page.locator(".frow", { has: page.getByText("憑證", { exact: true }) })).toContainText("自備，2027-06-01 到期");
   const idle = page.getByLabel("閒置登出 (分鐘)");

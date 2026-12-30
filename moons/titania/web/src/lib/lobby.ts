@@ -112,9 +112,10 @@ export function seatLabel(s: LobbySeat): { text: string; tone: Tone } {
 export const seatPlan = (s: LobbySeat): string => (s.total === 0 ? "" : [`${s.done}/${s.total}`, clean(s.current ?? "")].filter(Boolean).join(" "));
 
 /** 依你最後一次說話排，新的在下面：Agent 回覆時話題不換位置，正要按的按鈕不會移開 */
-export function topicOrder(topics: readonly LobbyTopic[]): LobbyTopic[] {
-  const said = (t: LobbyTopic) => t.messages.reduce((n, m) => ((m.agent ?? null) === null ? Math.max(n, m.id) : n), 0);
-  return [...topics].sort((a, b) => said(a) - said(b) || a.id - b.id);
+export function topicOrder<T extends LobbyTopic>(topics: readonly T[]): T[] {
+  // 各台的編號互不相關：先比時間
+  const said = (t: LobbyTopic) => t.messages.reduce((n, m) => ((m.agent ?? null) === null && m.id > n.id ? m : n), { id: 0, created_ms: 0 });
+  return [...topics].sort((a, b) => said(a).created_ms - said(b).created_ms || said(a).id - said(b).id || a.id - b.id);
 }
 
 /** 話題的第一句 (收合時顯示) */

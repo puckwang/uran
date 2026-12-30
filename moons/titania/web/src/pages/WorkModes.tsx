@@ -69,7 +69,7 @@ export function WorkModes() {
   };
   return (
     <div className="form wm">
-      <MessageBar error={act.error ?? error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
+      <MessageBar error={act.error ?? (agents && error)} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       <section className="fcard" aria-label="Agent 的工作模式">
         <h3>
           Agent 的工作模式 <InfoTip id="wm-help" text={MODES_HELP} label="工作模式的說明" />

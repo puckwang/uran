@@ -32,7 +32,7 @@ const CONFIG: Record<string, { own: boolean; guide: (v: string) => Guide }> = {
     guide: (v) =>
       v === "true"
         ? { steps: [{ run: "uran config set web.enabled false" }, START], effect: ["這個網頁會關掉，只能在終端機再打開"] }
-        : { steps: [{ run: "uran web passwd" }, { run: "uran config set web.enabled true --yes" }, START], effect: ["這台會開放網頁，只監聽本機"] },
+        : { steps: [{ run: "uran web passwd" }, { run: "uran config set web.enabled true --yes" }, START], effect: ["會開放網頁，只有同一台電腦打得開"] },
   },
   "web.port": {
     own: true,
@@ -79,10 +79,10 @@ export const secretUnset = (name: string): Guide => ({ steps: [{ run: `uran secr
 
 type Host = AccessView["hosts"][number];
 
-export const hostAdd: Guide = {
-  steps: [{ run: "uran host add vm me@192.168.1.20", note: "換成那台的名稱、帳號與位址，再照印出的步驟做" }],
-  effect: ["那台要裝相同版本的 uran，並開啟 SSH", "檔案、容器與 Secret 都留在那台", "那台的設定預設會換成這台的；印出的指令拿掉 --follow 就不會換"],
-};
+export const hostAdd = (me: string): Guide => ({
+  steps: [{ run: "uran host add vm me@192.168.1.20", note: "換成要加入的電腦的名稱、帳號與位址，再照印出的步驟做" }],
+  effect: ["要加入的電腦要裝相同版本的 uran，並開啟 SSH", "它的檔案、容器與 Secret 都留在原處", `它的設定預設會換成 ${me} 的；印出的指令拿掉 --follow 就不會換`],
+});
 
 export const hostRemove = (h: Host): Guide => ({
   steps: [{ run: `uran host remove ${arg(h.name)}` }],
@@ -98,23 +98,23 @@ export function hostDirect(h: Host): Guide {
 }
 
 /** 在 `there` 執行：它的設定跟不跟著這台 (`key` 為這台連過去用的公鑰) */
-export const hostFollow = (key: string, there: string, on: boolean): Guide => ({
+export const hostFollow = (key: string, there: string, on: boolean, me: string): Guide => ({
   steps: [{ run: `uran host allow ${lit(key)}${on ? " --follow" : ""}` }],
-  effect: on ? [`${there} 的設定會換成被跟著的那台的，之後在那台改`, "Secret 與 SSH key 不會複製"] : [`${there} 目前的設定留著，之後在 ${there} 改`],
+  effect: on ? [`${there} 的設定會換成 ${me} 的，之後在 ${me} 改`, "Secret 與 SSH key 不會複製"] : [`${there} 目前的設定留著，之後在 ${there} 改`],
 });
 
 /** 不知道公鑰時：先到被跟著的那台取得 */
-export const FOLLOW_KEY: Guide = { steps: [{ run: "uran host list" }], effect: ["把印出的 uran host allow 那一行，拿到這台執行", "這台目前的設定留著，之後在這台改"] };
+export const followKey = (me: string): Guide => ({ steps: [{ run: "uran host list" }], effect: [`把印出的 uran host allow 那一行，拿到 ${me} 執行`, `${me} 目前的設定留著，之後在 ${me} 改`] });
 
-export const ALLOW_STOP: Guide = {
+export const allowStop = (me: string): Guide => ({
   steps: [{ run: "uran host allow --stop" }],
-  effect: ["所有連進來的電腦都會斷線，也不再跟著別台的設定", "要再到這台的終端機才能重新允許"],
-};
-export const ALLOW: Guide = {
-  steps: [{ run: "uran host allow 'ssh-ed25519 AAAA uran-host-vm'", note: "換成另一台執行 uran host add 後印出的整行指令" }],
-  effect: ["那台能用這台的 Agent，也能代你核准，包括 push", "指令有 --follow 時，這台的設定會換成那台的"],
-};
-export const HOST_NAME = (key: string | null): Guide => ({
-  steps: [{ run: `uran host allow ${lit(key ?? "ssh-ed25519 AAAA uran-host-vm")} --name laptop`, note: key === null ? "引號內換成那台的公鑰 (在那台執行 uran host list)，laptop 換成名稱" : "把 laptop 換成名稱" }],
-  effect: ["這裡的 Agent 能以「名稱/Agent」指揮那台開放的 Agent"],
+  effect: ["所有連進來的電腦都會斷線，也不再跟著別台的設定", `要再到 ${me} 的終端機才能重新允許`],
+});
+export const allow = (me: string): Guide => ({
+  steps: [{ run: "uran host allow 'ssh-ed25519 AAAA uran-host-vm'", note: "換成另一台電腦執行 uran host add 後印出的整行指令" }],
+  effect: [`連進來的電腦能用 ${me} 的 Agent，也能代你核准，包括 push`, `指令有 --follow 時，${me} 的設定會換成那台電腦的`],
+});
+export const hostName = (key: string | null, me: string): Guide => ({
+  steps: [{ run: `uran host allow ${lit(key ?? "ssh-ed25519 AAAA uran-host-vm")} --name laptop`, note: key === null ? "引號內換成要取名的電腦的公鑰 (在它的終端機執行 uran host list)，laptop 換成名稱" : "把 laptop 換成名稱" }],
+  effect: [`${me} 的 Agent 能以「名稱:Agent」指揮它開放的 Agent`],
 });

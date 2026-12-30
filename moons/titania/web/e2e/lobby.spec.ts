@@ -204,7 +204,7 @@ test("其他主機的 Agent：選單依主機分組，全形冒號也能選；�
   const done = await guard(page);
   await login(page, "/#/lobby");
   const far = topic(page, "看磁碟");
-  await expect(far.locator(".lb-r .host-tag-n")).toHaveText("vm");
+  await expect(far.locator(".lb-r .host-tag-n").last()).toHaveText("vm");
   await far.getByRole("button", { name: "允許", exact: true }).click();
   await expect.poll(async () => (await (await request.get("/__e2e/host-calls")).json()) as unknown[]).toMatchObject([{ host: "vm", path: "/api/chats/permit", body: { request_id: "p-lobby", allow: true } }]);
   await far.getByRole("link", { name: "看過程" }).click();

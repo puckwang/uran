@@ -638,10 +638,17 @@ impl AgentEntry {
                 || (names_all(&self.coordinates) && host_agent(to).is_none()))
     }
 
-    /// 名為 `me` 的這個 Agent 可以把檔案交給 `to` (`to` 是否存在由呼叫端確認)
+    /// 名為 `me` 的這個 Agent 可以把檔案交給 `to`：可以指揮的，或在 `handoff_to` 內 (`to` 是否存在由呼叫端確認)
     pub fn may_hand_to(&self, me: &str, to: &str) -> bool {
         to != me
-            && (self.handoff_to.iter().any(|n| n == to) || (names_all(&self.handoff_to) && host_agent(to).is_none()))
+            && (self.may_coordinate(me, to)
+                || self.handoff_to.iter().any(|n| n == to)
+                || (names_all(&self.handoff_to) && host_agent(to).is_none()))
+    }
+
+    /// 有可以交接檔案的對象
+    pub fn hands_files(&self) -> bool {
+        !self.handoff_to.is_empty() || (self.coordinates_on() && !self.coordinates.is_empty())
     }
 
     /// 改成 `next` 是否多了可以交接的對象 (放寬)

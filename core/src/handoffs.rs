@@ -51,7 +51,7 @@ impl Store {
                     .map_err(|e| self.db(e))?;
                 if n >= count || used.max(0) as u64 + bytes > total {
                     return Err(Error::new(format!(
-                        "{area} is full ({n} of {count} handoffs, {} of {} MiB); they are deleted 7 days after they were shared, or within an hour after the user removes the receiver from handoff_to",
+                        "{area} is full ({n} of {count} handoffs, {} of {} MiB); they are deleted 7 days after they were shared, or within an hour after the user no longer allows the receiver",
                         used / (1024 * 1024),
                         total / (1024 * 1024)
                     )));

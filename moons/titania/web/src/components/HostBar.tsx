@@ -2,13 +2,14 @@
 
 import { createContext, useContext } from "react";
 import { HERE, hostLook, ONLY_HERE, useHosts, useLeader, usePick } from "../lib/hosts";
+import { downTip, lampOf, useHostTick } from "../lib/hostStatus";
 import { go, mergedAudit, mergedPage, type Page, type Route } from "../lib/router";
 import { stayHere } from "../lib/startAgent";
 import { clean } from "../lib/text";
 import { useWide } from "../lib/viewport";
 import { Icon } from "./Icon";
-import type { SelectOption } from "./Select";
-import { Dropdown, InfoTip } from "./ui";
+import { BadMark, type SelectOption } from "./Select";
+import { Dropdown, InfoTip, Tip } from "./ui";
 
 /** 內容是設定的頁：其他主機的只能看 */
 export const VIEW_ONLY: ReadonlySet<Page> = new Set(["agents", "agent", "environments", "environment", "settings", "claudeFile"]);
@@ -23,8 +24,6 @@ export function routeOn(route: Route, host: string | null): Route {
       return { page: "environments", host };
     case "claudeFile":
       return { page: "settings", section: "claude", host };
-    case "lobby":
-      return { page: "lobby", closed: route.closed, host };
     case "flows":
       return { page: "flows", open: null, host };
     case "newChat":
@@ -47,8 +46,8 @@ function Leader({ name }: { name: string }) {
   return (
     <span className="host-note">
       <Icon name="eye" size={14} />
-      這台的設定跟著 {name === "" ? "另一台電腦" : clean(name)}
-      <InfoTip id="host-leader" text={`請到那台改，這台會跟著改。\n${OWN}\n不想再跟著時，在這台執行加入時的 uran host allow，不加 --follow。`} label="設定跟著另一台的說明" />
+      設定跟著 {name === "" ? "另一台電腦" : clean(name)}
+      <InfoTip id="host-leader" text={`請到 ${name === "" ? "被跟著的電腦" : clean(name)} 改，這裡會跟著改。\n${OWN}\n不想再跟著時，在這台電腦執行加入時的 uran host allow，不加 --follow。`} label="設定跟著另一台的說明" />
     </span>
   );
 }
@@ -75,6 +74,7 @@ export function HostPick({ at }: { at: "filter" | "title" | "composer" }) {
   const { merged, fixed, now, setPick } = useShownHost(route);
   const leader = useLeader();
   const wide = useWide();
+  const time = useHostTick(hosts);
   const inTitle = !merged || TITLE_PAGES.has(route.page);
   if (inTitle !== (at !== "filter")) return null;
   const settings = !merged && VIEW_ONLY.has(route.page);
@@ -100,21 +100,26 @@ export function HostPick({ at }: { at: "filter" | "title" | "composer" }) {
     if (route.page === "newChat" && v === ONLY_HERE) stayHere();
     go(routeOn(route, v === ONLY_HERE ? null : v));
   };
-  const items: SelectOption<string>[] = [...(merged || linked ? [{ value: "", label: "全部" }] : []), { value: ONLY_HERE, label: HERE, ...hostLook(null) }, ...hosts.map((h) => ({ ...hostLook(h.name), value: h.name, label: h.state === "connected" ? h.name : `${h.name} (連不上)` }))];
+  const items: SelectOption<string>[] = [...(merged || linked ? [{ value: "", label: "全部" }] : []), { value: ONLY_HERE, label: HERE, ...hostLook(null) }, ...hosts.map((h) => ({ ...hostLook(h.name), value: h.name, label: h.name, bad: lampOf(h, time) === "off" ? downTip(h, time) : undefined }))];
+  const bad = items.find((o) => o.value === now)?.bad;
   return (
     <>
       <span className={`host-pick host-pick-${at}`}>
         {spreadHosts(hosts.map((h) => h.name), wide, at) ? (
           <span className="seg host-seg" role="group" aria-label="主機">
             {items.map((o) => (
-              <button key={o.value} type="button" className={o.value === now ? "on" : undefined} aria-pressed={o.value === now} title={o.note} onClick={() => choose(o.value)}>
+              <button key={o.value} type="button" className={[o.value === now ? "on" : "", o.bad ? "host-down" : ""].filter(Boolean).join(" ") || undefined} aria-pressed={o.value === now} title={o.bad ? undefined : o.note} data-tip={o.bad} onClick={() => choose(o.value)}>
                 {o.icon && <Icon name={o.icon} size={14} />}
                 {o.label}
+                {o.bad && <BadMark text={o.bad} />}
               </button>
             ))}
           </span>
         ) : (
-          <Dropdown label="主機" value={now} options={items} onChange={choose} />
+          <>
+            <Dropdown label="主機" value={now} options={items} onChange={choose} />
+            {bad && <Tip tone="bad" text={bad} />}
+          </>
         )}
       </span>
       {led}

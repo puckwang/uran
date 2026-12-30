@@ -180,9 +180,7 @@ function EmptyRow({ cols, total, none }: { cols: number; total: number; none: st
 /** widget 自己讀的資料還沒讀到：骨架，或「讀取失敗」與重試 */
 function Unread({ api }: { api: Pick<ApiState<unknown>, "error" | "reload"> }) {
   return api.error !== null ? (
-    <p className="dim">
-      <LoadFailed error={api.error} onRetry={api.reload} />
-    </p>
+    <LoadFailed error={api.error} onRetry={api.reload} />
   ) : (
     <span className="skel skel-line" aria-hidden="true" />
   );

@@ -407,7 +407,8 @@ pub(super) fn threads(ctx: &Context, a: &ChatById) -> OpResult {
     let s = store(ctx)?;
     // 其他主機的主對話也可以：它在這台的 Thread
     let id = a.id.as_str();
-    if s.host_chat(id).map_err(internal)?.is_none() {
+    // 它在這台的 Thread 都清掉後就不認得了：別台來問時是沒有，不是錯誤
+    if super::web::via() != "host" && s.host_chat(id).map_err(internal)?.is_none() {
         get(&s, id)?;
     }
     let list = s.threads(id).map_err(internal)?;
@@ -3506,6 +3507,11 @@ mod tests {
             // 其他主機的主對話不是這台的對話
             assert!(err(&call(&c, "chats.events", json!({"id": far.chat, "after": 0}))).contains("does not exist"));
         }
+        // 在這台已沒有 Thread 的主對話：那一台來問時是空的；在這台問仍是錯誤
+        let gone = json!({"id": "0f8fad5b-d9cb-469f-a165-708677289509"});
+        assert!(err(&call(&c, "chats.threads", gone.clone())).contains("does not exist"));
+        let asked = super::super::web::for_host("AAA", || call(&c, "chats.threads", gone));
+        assert_eq!(asked["result"]["threads"], json!([]), "{asked}");
     }
 
     /// 任務已取消的 Thread：送訊息拒絕並說明要先重新開啟任務；重新開啟後不再因此拒絕。沒有任務的 Thread、一般對話不受影響

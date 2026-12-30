@@ -4,6 +4,7 @@ import { useSyncExternalStore } from "react";
 import type { HostView } from "../api/types";
 import { errorText } from "./coreText";
 import { formatHm, formatMs } from "./format";
+import { TICK_MS, useTick } from "./stamp";
 import { clean } from "./text";
 
 /** `on` 已連上、`try` 重新連線中、`off` 連不上 */
@@ -20,6 +21,16 @@ export function lampOf(h: HostView, now: number): Lamp {
 
 const WORD: Record<Lamp, string> = { on: "已連上", try: "重新連線中", off: "連不上" };
 export const lampText = (h: HostView, now: number): string => (h.state === "version" ? "版本不同" : WORD[lampOf(h, now)]);
+
+/** `!` 的原因：連不上或版本不同；連上時沒有 */
+export function downTip(h: HostView, now: number): string | undefined {
+  if (h.state === "connected") return undefined;
+  const why = h.why ? `：${clean(errorText(h.why) ?? h.why)}` : "";
+  return `${lampText(h, now)}${why}${h.state === "version" ? "\n兩台要裝相同的版本" : ""}`;
+}
+
+/** 有主機斷線時每秒更新 (一段時間後才算連不上) */
+export const useHostTick = (hosts: readonly HostView[]): number => useTick(hosts.some((h) => h.state !== "connected") ? 1000 : TICK_MS);
 
 export interface HostSummary {
   lamp: Lamp;
@@ -59,7 +70,7 @@ export function hostRows(h: HostView, now: number, seen: number | null): readonl
     if (f?.missing?.length) rows.push(["還缺", `${f.missing.length} 個 Secret 或金鑰`]);
   } else {
     if (h.why) rows.push(["原因", clean(errorText(h.why) ?? h.why)]);
-    if (h.state === "version") rows.push(["做法", `在兩台各執行 uran update${h.uran ? `，那台是 ${clean(h.uran)}` : ""}`]);
+    if (h.state === "version") rows.push(["做法", `在兩台各執行 uran update${h.uran ? `，${h.name} 是 ${clean(h.uran)}` : ""}`]);
     rows.push(["已斷線", lasted(now - h.since_ms)]);
     const left = Math.ceil(((h.retry_ms ?? 0) - now) / 1000);
     rows.push(["下次重試", left > 0 ? `${left} 秒後` : "正在重試"]);

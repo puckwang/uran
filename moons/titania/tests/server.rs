@@ -1406,8 +1406,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 194 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 195, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 196 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 196, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",

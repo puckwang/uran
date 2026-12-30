@@ -334,6 +334,9 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - `uran host direct` 允許的 Agent，會收到那台主對話與流程寫的指示；核准與權限詢問仍等你決定
     - `uran host direct vm1 --agent vm2:main` 讓兩台 worker 經本機互相指揮與交接檔案：`vm1` 被攻破時，可以指使 `vm2` 的 `main`
     - 主對話可以取它在其他主機開的 Thread 的檔案，不另外問你。那台登記過的秘密與 key 形狀會擋下，其他機密內容擋不住
+- **放寬：同步已存的 Secret**：在 WebUI 按一次，manager 就把已存的 token (GitLab、Claude 等) 送到你勾選的主機
+    - 只送到設定跟著 manager 的主機，值不經過瀏覽器，也讀不出來；稽核記名稱與主機
+    - 登入 WebUI 的人不必知道值，就能讓那台也有這個 token。只有加入主機的一方能送，worker 不能要求 manager 送
 - **放寬：連其他主機的 server**：[`uran host share-server`](hosts.md#連-server) 允許後，Agent 分享 port 只通知你，不逐次核准
     - 通道是內容不受檢查的 TCP。對方的 Agent 可以經這台的 server 連到自己白名單以外的地方，例如 Agent 自己開的 proxy
     - 被攻破的那台可以攻擊分享給它的 server；多數 dev server 沒有登入
@@ -464,8 +467,8 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **附加的檔案** (`/uploads`)：使用者自己選的檔案，內容不掃描秘密，也可能帶提示注入
     - 同一個 Environment 的 Agent 都讀得到，與是否為同一段對話無關
     - 檔名是憑證檔時拒絕，類型只看檔頭，uran 不解析內容；WebUI 只預覽圖片，不能下載其他檔案
-- **交接檔案** (`handoff_to`，預設關)：檔案是另一個 Agent 寫的，可能帶提示注入
-    - 權限較小的 Agent 可以用檔案內容說服權限較大的 Agent 代做；只能交給你指定的對象
+- **交接檔案** (能指揮的 Agent 一定可以，另外以 `handoff_to` 加入其他的)：檔案是另一個 Agent 寫的，可能帶提示注入
+    - 權限較小的 Agent 可以用檔案內容說服權限較大的 Agent 代做；只能交給你允許指揮或另外指定的對象
     - 指定的對象只限制 tool 與清單：`/handoff` 整個唯讀掛給所有 agent 容器，其他 Agent 刻意去讀仍讀得到 (原檔在 workspace，本來就讀得到)
     - 來源名稱可以由同一個 Environment 的程序偽造 (agent 名稱沒有認證，同下)
     - 對方的 Environment 白名單較寬時，資料可以從那邊送出

@@ -46,7 +46,7 @@ test("系統頁看其他主機的狀態，加入與移除連到設定；其他�
   await expect(panel).toHaveCount(0);
 });
 
-const HOW = { name: "怎麼改", exact: true };
+const HOW = { name: "編輯指引", exact: true };
 const how = (page: Page, label: string) => page.locator(".frow").filter({ has: page.getByText(label, { exact: true }) });
 
 test("主機連線：看得到連線與指紋，指令寫明在哪台執行並帶目前的值", async ({ page, request }) => {
@@ -56,7 +56,7 @@ test("主機連線：看得到連線與指紋，指令寫明在哪台執行並�
   const card = page.getByRole("region", { name: "build-box" });
   await expect(card).toContainText("puck@build-box.local");
   await expect(card).toContainText("SHA256:build-box");
-  const direct = how(page, "可以指揮這台的 Agent");
+  const direct = how(page, "可以指揮 manager 的 Agent");
   await direct.getByRole("button", HOW).click();
   await expect(direct.locator(".term")).toContainText("在 manager 的終端機執行");
   await expect(direct.locator("code")).toHaveText(["uran host direct build-box --agent main", "uran host direct build-box --stop"]);
@@ -146,6 +146,40 @@ test("一台連不上：頂列亮紅燈並寫名稱，點開看原因；頁面�
   await request.get("/__e2e/hosts?set=build-box,old-mac:failed,lab:version");
   await page.reload();
   await expect(lamp(page)).toHaveText("2 台");
+});
+
+test("選主機：連不上的加驚嘆號，移上去才看到原因；窄螢幕點一下看", async ({ page, request }) => {
+  await request.get("/__e2e/hosts?set=vm:failed");
+  await login(page);
+  await page.goto("/#/h/vm/settings");
+  const vm = seg(page).getByRole("button", { name: /^vm/ });
+  await expect(vm).toHaveAccessibleName(/連不上：/);
+  await expect(vm.locator(".tipb")).toHaveText("!");
+  const tip = page.locator(".tip-layer");
+  await expect(tip).toBeHidden();
+  await vm.hover();
+  await expect(tip).toBeVisible();
+  await expect(tip).toContainText("連不上：");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("img", { name: /^連不上：/ }).click();
+  await expect(tip).toContainText("連不上：");
+});
+
+test("設定讀不到：每一頁的讀取失敗都置中、有重試，不蓋到下方的卡片", async ({ page, request }) => {
+  await request.get("/__e2e/hosts?set=vm:failed");
+  await login(page);
+  for (const at of ["settings/general", "settings/hosts", "settings/secrets", "settings/modes", "settings/version", "settings/claude", "agents", "agents/main", "environments", "environments/default", "flows"]) {
+    await page.goto(`/#/h/vm/${at}`);
+    const failed = page.locator(".loadf").first();
+    await expect(failed, at).toBeVisible();
+    await expect(failed.getByRole("button", { name: "重試" })).toBeVisible();
+    const [box, text, mark] = await Promise.all([failed.boundingBox(), failed.locator(".loadf-t").boundingBox(), failed.locator(".tipb").boundingBox()]);
+    // 驚嘆號與文字同一行、置中
+    expect(Math.abs(mark!.y + mark!.height / 2 - (text!.y + text!.height / 2)), at).toBeLessThan(2);
+    expect(Math.abs(text!.x + text!.width / 2 - (box!.x + box!.width / 2)), at).toBeLessThan(2);
+    const card = page.locator(".loadf ~ .fcard:visible, .empty:has(.loadf) ~ .fcard:visible").first();
+    if ((await card.count()) > 0) expect((await card.boundingBox())!.y, at).toBeGreaterThanOrEqual(box!.y + box!.height);
+  }
 });
 
 test("短暫斷線只閃黃燈，滿 30 秒才寫出是哪一台", async ({ page, request }) => {
@@ -318,6 +352,51 @@ test("系統頁的清單看全部：套用送到那一台", async ({ page, reque
   await expect.poll(async () => (await calls(request)).map((c) => `${c.host} ${c.path}`)).toEqual(["build-box /api/system/apply"]);
 });
 
+test("系統頁看全部：連不上、讀不到的主機照樣列出並說明；連上後自動更新", async ({ page, request }) => {
+  await request.get("/__e2e/hosts?set=build-box,old-mac:failed&broken=/api/system");
+  await login(page);
+  await page.goto("/#/system");
+  await expect(page.locator(".sys-group")).toHaveText(["manager", "build-box", "old-mac"]);
+  const why = page.locator(".sys-grid td.empty");
+  await expect(why).toHaveText([/讀取失敗，會自動再試/, /連不上/]);
+  await expect(why.nth(0).locator("[data-tip]")).toHaveAttribute("data-tip", "容器引擎沒有及時回應");
+  await expect(why.nth(1).locator("[data-tip]")).toHaveAttribute("data-tip", /Connection refused/);
+  await request.get("/__e2e/hosts?set=build-box,old-mac");
+  await expect(why).toHaveCount(0, { timeout: 15_000 });
+});
+
+test("主機重新連上後，停在讀取失敗的頁面自動重讀", async ({ page, request }) => {
+  await request.get("/__e2e/hosts?set=build-box:failed");
+  await login(page);
+  await page.goto("/#/h/build-box/settings/secrets");
+  await expect(page.getByText("讀取失敗")).toBeVisible();
+  await request.get("/__e2e/hosts?set=build-box");
+  await expect(page.getByLabel("github", { exact: false }).or(page.locator("input[type=password]")).first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText("讀取失敗")).toHaveCount(0);
+});
+
+test("Secret：逐台列出狀態；沒填新值時送 manager 現有的，值不經過網頁", async ({ page, request }) => {
+  await request.get(`/__e2e/hosts?set=build-box,old-mac:failed&follow=${encodeURIComponent(JSON.stringify({ done: true, restart: false, encrypted: false }))}`);
+  await login(page);
+  await page.goto("/#/settings/secrets");
+  const row = page.getByRole("group", { name: "gitlab-bot-token 在各台主機" });
+  await expect(row.locator(":scope > div")).toHaveCount(3);
+  await expect(row.locator(":scope > div").first()).toContainText(/manager.*設定於/);
+  await expect(row.getByRole("checkbox", { name: "gitlab-bot-token 同步至 old-mac" })).toBeDisabled();
+  // manager 沒有值時不能勾，並說明原因
+  const none = page.locator(".sec-hosts").filter({ hasText: "manager 還沒有值，先填入新值才能同步" }).first();
+  await expect(none.getByRole("checkbox").first()).toBeDisabled();
+  const save = page.getByRole("button", { name: /^儲存/ });
+  await row.getByRole("checkbox", { name: "gitlab-bot-token 同步至 build-box" }).check();
+  await expect(row).toContainText("沒有加密存放");
+  await save.click();
+  await expect(page.getByText("已同步至 build-box")).toBeVisible();
+  expect(await (await request.get("/__e2e/secret-copies")).json()).toEqual([{ name: "gitlab-bot-token", host: "build-box" }]);
+  expect(await (await request.get("/__e2e/secret-writes")).json()).toEqual([]);
+  expect(await calls(request)).toEqual([]);
+  await expect(row.getByRole("checkbox", { checked: true })).toHaveCount(0);
+});
+
 test("那一台沒有允許時，它的設定只能看", async ({ page, request }) => {
   await request.get("/__e2e/hosts?set=build-box");
   await login(page);
@@ -362,7 +441,7 @@ test("沒有跟著的主機：Secret 與金鑰只能看，manager 也不列出�
   await expect(page.getByRole("button", { name: "加入主機" })).toBeDisabled();
   await page.goto("/#/environments/default?section=secrets");
   await page.getByRole("button", { name: "新增 Secret" }).click();
-  await expect(page.getByRole("dialog").getByRole("group", { name: "也寫進" })).toHaveCount(0);
+  await expect(page.getByRole("dialog").getByRole("group", { name: "同步至" })).toHaveCount(0);
 });
 
 type Call = { host: string; path: string; body: Record<string, unknown> };
@@ -374,7 +453,7 @@ test("在 manager 填一次，寫進選的主機；沒選的不送，失敗的�
   await page.goto("/#/environments/default?section=secrets");
   await page.getByRole("button", { name: "新增 Secret" }).click();
   const dialog = page.getByRole("dialog");
-  const to = dialog.getByRole("group", { name: "也寫進" });
+  const to = dialog.getByRole("group", { name: "同步至" });
   await expect(to.getByRole("checkbox", { checked: true })).toHaveCount(0);
   await expect(to.getByRole("checkbox", { name: "old-mac" })).toBeDisabled();
   await dialog.locator("[name=secret_name]").fill("SENTRY_TOKEN");
@@ -383,7 +462,7 @@ test("在 manager 填一次，寫進選的主機；沒選的不送，失敗的�
   await to.getByRole("checkbox", { name: "nas" }).check();
   await dialog.locator("button[type=submit]").click();
   await expect(dialog).toHaveCount(0);
-  await expect(page.getByRole("alert")).toContainText("也寫進 build-box。沒有寫進 nas：這台的 Secret 鎖著");
+  await expect(page.getByRole("alert")).toContainText("並同步至 build-box。沒有同步至 nas：Secret 鎖著");
   await expect(page.locator("body")).not.toContainText("sntrys-7Kq2mX9vB4tR8nW3");
   const calls = ((await (await request.get("/__e2e/host-calls")).json()) as Call[]).sort((a, b) => (a.host < b.host ? -1 : 1));
   expect(calls.map((c) => c.host)).toEqual(["build-box", "nas"]);
@@ -415,7 +494,7 @@ test("registry 的憑證可以更換，並寫進選的主機", async ({ page, re
   await dialog.locator("[name=credential]").fill("npm_9sT4kW7bQ2xM6vR1");
   await dialog.getByRole("checkbox", { name: "build-box" }).check();
   await dialog.locator("button[type=submit]").click();
-  await expect(page.getByText("已更換 corp 的憑證，也寫進 build-box")).toBeVisible();
+  await expect(page.getByText("已更換 corp 的憑證，並同步至 build-box")).toBeVisible();
   expect(await (await request.get("/__e2e/host-calls")).json()).toEqual([{ host: "build-box", path: "/api/settings/upstreams/credential", body: { name: "corp", url: "https://npm.corp.example/", credential: "npm_9sT4kW7bQ2xM6vR1" } }]);
 });
 
@@ -445,7 +524,7 @@ test("這台的設定跟著別台：設定頁只能看", async ({ page, request 
   await request.get(`/__e2e/restart?set=${encodeURIComponent(JSON.stringify({ follows: "mac" }))}`);
   await login(page);
   await page.goto("/#/agents");
-  await expect(page.locator(".host-note")).toContainText("這台的設定跟著 mac");
+  await expect(page.locator(".host-note")).toContainText("設定跟著 mac");
   await expect(page.getByRole("button", { name: "新增 Agent" })).toBeDisabled();
   await page.goto("/#/environments/default?section=secrets");
   await expect(page.getByRole("button", { name: "新增 Secret" })).toBeDisabled();
@@ -542,6 +621,27 @@ test("主對話在其他主機開的 Thread：列在面板，右分割與封存�
   await expect(page).toHaveURL(/#\/chats\/[0-9a-f-]{36}$/);
 });
 
+test("對話中的「開了 Thread」點得開其他主機的那一段；清單讀不到時也可以", async ({ page, request }) => {
+  const { main } = (await (await request.get("/__e2e/coordinator")).json()) as { main: string };
+  for (const broken of ["", "&broken=/api/chats/threads"]) {
+    await request.get(`/__e2e/hosts?set=build-box&far=1${broken}`);
+    if (broken === "") await login(page);
+    await page.goto(`/#/chats/${main}`);
+    await page.reload();
+    const link = page.locator(".ch-body").getByRole("link", { name: broken === "" ? "在 build-box 跑整合測試" : /開了 Thread.*build-box|加入的主機/ });
+    await link.click();
+    await expect(page).toHaveURL(/\?side=build-box\/30000000-0000-4000-8000-000000000001$/);
+    await expect(page.locator("#ch-side").getByRole("heading", { name: "在 build-box 跑整合測試" })).toBeVisible();
+    await page.getByRole("link", { name: "關閉右分割" }).click();
+    if (broken !== "") await expect(page.locator(".co-board .pnote")).toContainText("讀不到 build-box，看不到它的 Thread");
+  }
+  // 那台已經不在清單：照樣點得開，並說明原因
+  await request.get("/__e2e/hosts?set=&far=1");
+  await page.reload();
+  await page.locator(".ch-body").locator('a[href*="30000000-0000-4000-8000-000000000001"]').click();
+  await expect(page.locator("#ch-side")).toBeVisible();
+});
+
 test("可指揮的 Agent 可以選其他主機的；「全部」不包含它們", async ({ page, request }) => {
   await request.get("/__e2e/hosts?set=build-box");
   await login(page);
@@ -584,7 +684,43 @@ test("流程的步驟可以選其他主機的 Agent，對話在那一台開啟",
   await request.get("/__e2e/flow-gone");
 });
 
-test("大廳各台分開：這台沒開啟、那一台開著時，選單連到那一台，說的話送到那一台", async ({ page, request }) => {
+test("大廳不分主機：各台的話題在同一個清單並標出主機，回覆與允許送到那一台", async ({ page, request }) => {
+  await request.get("/__e2e/lobby");
+  await request.get("/__e2e/hosts?set=build-box&on=lobby.enabled");
+  await login(page);
+  await page.goto("/#/lobby");
+  const topics = page.locator(".lbtp").filter({ hasText: "清掉 30 天前" });
+  await expect(topics).toHaveCount(2);
+  await expect(page.locator(".host-pick")).toHaveCount(0);
+  const there = topics.filter({ has: page.locator(".lb-me .host-tag") });
+  await expect(there).toHaveCount(1);
+  await expect(there.locator(".lb-me .host-tag-n")).toHaveText("build-box");
+  await there.getByRole("button", { name: "允許", exact: true }).click();
+  await expect.poll(async () => (await calls(request)).map((c) => `${c.host} ${c.path}`)).toEqual(["build-box /api/chats/permit"]);
+  await there.getByRole("button", { name: "回覆 reviewer" }).click();
+  const reply = there.getByRole("textbox", { name: "回覆" });
+  // 選單只有那台自己的 Agent
+  await reply.pressSequentially("@rev");
+  await expect(page.getByRole("option")).toHaveCount(1);
+  await reply.press("Escape");
+  await reply.fill("改成 60 天");
+  await reply.press("Enter");
+  await expect.poll(async () => (await calls(request)).map((c) => [c.host, c.path, c.body.topic, c.body.agents])).toContainEqual(["build-box", "/api/lobby/send", 6, ["reviewer"]]);
+  expect(await (await request.get("/__e2e/lobby?calls=1")).json()).toEqual([]);
+  await there.getByRole("link", { name: "看過程" }).click();
+  await expect(page).toHaveURL(/#\/lobby\?side=build-box\/50000000-/);
+  await expect(page.locator("#ch-side .host-tag-n").first()).toHaveText("build-box");
+  // 新話題一律在這台
+  const box = page.getByRole("textbox", { name: "新話題" });
+  await box.pressSequentially("@main");
+  await expect(page.getByRole("option").first()).toContainText("main");
+  await box.press("Enter");
+  await box.pressSequentially("看一下");
+  await box.press("Enter");
+  await expect.poll(async () => ((await (await request.get("/__e2e/lobby?calls=1")).json()) as unknown[]).length).toBe(1);
+});
+
+test("大廳：這台沒開啟、那一台開著時，選單連到那一台，說的話送到那一台", async ({ page, request }) => {
   await request.get("/__e2e/hosts?set=build-box&on=lobby.enabled");
   await login(page);
   await page.goto("/#/lobby");

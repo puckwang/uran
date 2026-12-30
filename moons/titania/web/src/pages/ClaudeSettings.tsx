@@ -10,7 +10,7 @@ import { FILE_TITLE, RiskyConfirm, useClaudeFile } from "../components/ClaudeFil
 import { StaleNote } from "../components/Conflict";
 import { ClaudeLayers } from "../components/ClaudeLayers";
 import { Icon } from "../components/Icon";
-import { Btn, Cmd, Confirm, Field, InfoTip, LIVE_HELP, CmdBar, DetailTitle, Empty, GridCount, LoadBar, MessageBar, SortTh, Txt, When } from "../components/ui";
+import { Btn, Cmd, Confirm, Field, InfoTip, LIVE_HELP, CmdBar, DetailTitle, Empty, GridCount, LoadBar, LoadFailed, MessageBar, SortTh, Txt, When } from "../components/ui";
 import { useSort } from "../lib/sort";
 import { firstLines } from "../lib/approvals";
 import { MARKET_STATUS, marketSourceError, nameError, shortSource, updateDraft, type UpdateDraft } from "../lib/claudeAdd";
@@ -376,6 +376,7 @@ function Marketplaces({ markets, items, onRequest, onChanged }: { markets: Marke
 export function ClaudeSettings() {
   const { data, error, reload } = useApi<ClaudeView>("/api/settings/claude");
   const [request, setRequest] = useState<Request | null>(null);
+  if (!data && error !== null) return <LoadFailed error={error} onRetry={reload} />;
   return (
     <>
       <MessageBar error={error} />
@@ -402,7 +403,8 @@ export function ClaudeFilePage({ file }: { file: ClaudeUserFile }) {
   return (
     <div className="page">
       <DetailTitle parent="設定" parentHref={href({ page: "settings", section: "general" })} more={[{ label: "Claude", href: href(BACK) }]} title={FILE_TITLE[file]} />
-      <MessageBar error={error} />
+      <MessageBar error={data && error} />
+      {!data && error !== null && <LoadFailed error={error} onRetry={reload} />}
       {!data && !error && (
         <div className="detail">
           <span className="skel skel-line" aria-hidden="true" />
@@ -464,7 +466,7 @@ export function Mirrors() {
         <Cmd icon="refresh" label="重新整理" onClick={reload} busy={refreshing} />
         <InfoTip id="mirror-help" text={MIRROR_HELP} label="Mirror 的說明" />
       </CmdBar>
-      <MessageBar error={error ?? act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
+      <MessageBar error={(data && error) ?? act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       <LoadBar on={refreshing && !initial} />
       <div className="tablewrap">
         <table className="grid">

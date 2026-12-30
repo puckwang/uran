@@ -13,6 +13,7 @@
 ### Added
 - 加密存在硬碟的 Secret、機密檔案與私鑰：`uran encrypt on`，金鑰在 macOS 鑰匙圈，Linux 只在記憶體，另有復原碼。遠端的 Linux 主機由這台電腦解鎖 (`--host`)。交給容器的內容與對話不加密。見 [docs/encryption.md](docs/encryption.md)
 - 在 manager 填一次 Secret、機密檔案或 registry 憑證，就能寫進選的主機；也可以到那台的頁面加入 SSH key。值只能寫入，存在各台。見 [docs/hosts.md](docs/hosts.md#secret-與金鑰)
+    - **放寬**：「設定 → Secret」可以把 manager 已存的 token 直接同步到勾選的主機，不必再填一次；值不經過瀏覽器，也讀不出來
 - 私有 registry 可以直接換憑證，不用移除再新增
 - 撤銷主機：`uran host remove <名稱> --wipe` 清除那台的 Secret、金鑰與登入，並列出要到哪裡停用 token
 - 自動備份：對話、任務、記憶與設定每 15 分鐘一份，PostgreSQL 每天一份，以 `uran backup restore`、`uran db restore` 還原。還原後沒做完的事先暫停，在待辦選要不要繼續。見 [docs/backup.md](docs/backup.md)
@@ -38,6 +39,7 @@
     - **放寬**：`uran host direct vm1 --agent vm2:main` 讓兩台主機的 Agent 經這台互相指揮與交接檔案，預設不行
     - **放寬**：`uran host share-server vm --env default` 讓 `vm` 的 Agent 連這台的 Agent 分享的 server，預設不行。允許後，Agent 每次分享只通知你
 - 大廳可以 `@` 其他主機的 Agent，例如 `@vm:dev`。見 [docs/web/lobby.md](docs/web/lobby.md#其他主機的-agent)
+    - 大廳合成一份：每台的話題排在一起並標出主機
 - 更多篩選，篩選也寫進網址，重新整理或分享連結後還在 (用量、稽核、全部對話、流程)：
     - 稽核的 Tool、網站、套件可依結果篩選；摘要的失敗、封鎖、拒絕數字直接連到那些紀錄
     - log 可依關鍵字與等級篩選，只找已載入的行
@@ -54,11 +56,20 @@
 - 稽核的「主機」分頁改名「管理操作」
 - 其他主機的 Agent 改寫成 `<主機>:<Agent>`，例如 `vm:dev`。設定、流程與對話中的舊寫法 `vm/dev` 自動換成新的，指令與 tool 不再接受舊寫法。等你核准的流程修改若用到舊寫法，要請 Agent 重新提出
 - 對話頁的捲軸平時淡出，捲動或滑鼠移到對話時才顯示
+- **放寬**：能指揮的 Agent 不必再勾選就能收檔案，包含其他主機上的；`handoff_to` 只用來加上不能指揮的。數量、大小與 Secret 的檢查不變
+- 左側的對話清單不再列出已封存的對話與 Thread，在「全部對話」看；開著的那段例外
+- 主對話與其他 Thread 傳來的訊息以 Markdown 顯示，轉述你的話列為「引用你說的話」
 - **放寬**：HTTPS 轉送的 port (`web.dev_port`) 可以在 WebUI 改
 - 其他主機的 HTTPS 轉送改用這台電腦的 CA 簽發，不必再信任每一台的 CA；以前信任過的可以從鑰匙圈刪掉。見 [docs/hosts.md](docs/hosts.md#轉送)
 
 ### Fixed
 - `uran config set web.dev_port` 一律失敗
+- 畫面不會自動更新，要重新整理才看到新內容：開著「有要處理的設定遷移」的系統狀況或遠端對話頁時，titania 不收那一頁的更新項目，連帶拒絕所有分頁的即時更新
+- 對話停在舊的內容，重新整理才出現後來的訊息：連線停住但沒有中斷 (例如電腦休眠過)，或負責連線的背景分頁被瀏覽器凍結時，不會重連也不會提示。現在 10 秒沒收到資料就顯示斷線並重連，補上漏掉的；回到分頁、電腦喚醒與網路恢復時立即補讀
+- 加入的主機連著，重新開啟對話後卻顯示連不上，也看不到它的 Thread：原因同上，負責連線的背景分頁停住時其他分頁收不到
+- 讀不到設定、Agent 或 Environment 時，頁面空白或「讀取失敗」蓋到下方的卡片；現在都置中並可重試
+- 新增任務與排程時選得到連不上的主機
+- 有計畫進度的對話，頭像的圖示放大到超出圓框
 
 ## [0.11.0] - 2026-12-30
 
