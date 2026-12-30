@@ -726,7 +726,9 @@ mod tests {
         let s = || state("2.1.353", next);
         let a = available(s(), &cfg, Some("2.1.352"), false, 1_000);
         assert_eq!(a.claude_code, Some(("2.1.353".into(), 1_000)));
-        assert_eq!(a.uran, Some((next.into(), 1_000)));
+        // 測試版 (x.y.z-beta.N) 不和正式版比較，一律不提醒
+        let stable = parse(env!("CARGO_PKG_VERSION")).is_some();
+        assert_eq!(a.uran, stable.then(|| (next.into(), 1_000)));
         for image in [Some("2.1.353"), Some("2.1.400"), None] {
             assert_eq!(available(s(), &cfg, image, false, 1_000).claude_code, None, "{image:?}");
         }
@@ -736,7 +738,7 @@ mod tests {
         );
         // Homebrew：formula 比較晚更新，24 小時後才通知
         assert_eq!(available(s(), &cfg, None, true, 1_000 + DAY - 1).uran, None);
-        assert!(available(s(), &cfg, None, true, 1_000 + DAY).uran.is_some());
+        assert_eq!(available(s(), &cfg, None, true, 1_000 + DAY).uran.is_some(), stable);
         cfg.agent.npm_min_age_days = 7;
         assert_eq!(available(s(), &cfg, Some("2.1.352"), false, 1_000).claude_code, None);
         cfg.updates.check = false;

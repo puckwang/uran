@@ -1,12 +1,13 @@
 name: Release
 
 # 手動執行 (Actions 頁面的 Run workflow，選 master 並輸入版本)：在 macOS (Apple Silicon) 與 Linux (x86-64、arm64) 原生建置 uran，
-# 在這次執行的 commit 上建立 tag vx.y.z 與 GitHub Release，附 SHA-256 與 build provenance，再更新 tap repo 的 Homebrew formula
+# 在這次執行的 commit 上建立 tag vx.y.z 與 GitHub Release，附 SHA-256 與 build provenance，再更新 tap repo 的 Homebrew formula。
+# 測試版 x.y.z-beta.N 從 feature/* 分支執行：建立 prerelease，不會成為 latest，也不更新 formula
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "要釋出的版本 x.y.z (需與 core/Cargo.toml 相同)"
+        description: "要釋出的版本 x.y.z，測試版 x.y.z-beta.N (需與 core/Cargo.toml 相同)"
         type: string
         required: true
 
@@ -46,16 +47,23 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           set -eu
-          test "$REF" = refs/heads/master || { echo "release only from master (got $REF)" >&2; exit 1; }
-          printf '%s\n' "$VERSION" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || { echo "version must be x.y.z" >&2; exit 1; }
-          cargo="$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' core/Cargo.toml | head -n1)"
+          printf '%s\n' "$VERSION" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?' || { echo "version must be x.y.z or x.y.z-beta.N" >&2; exit 1; }
+          # 正式版只從 master，測試版只從 feature/*
+          case "$VERSION $REF" in
+            *-beta.*" refs/heads/feature/"*) section='## [Unreleased]' ;;
+            *-beta.*) echo "beta only from feature/* (got $REF)" >&2; exit 1 ;;
+            *" refs/heads/master") section="## [$VERSION] - " ;;
+            *) echo "release only from master (got $REF)" >&2; exit 1 ;;
+          esac
+          export section
+          cargo="$(sed -n 's/^version = "\([0-9][0-9a-z.-]*\)"$/\1/p' core/Cargo.toml | head -n1)"
           test "$VERSION" = "$cargo" || { echo "version $VERSION does not match core/Cargo.toml $cargo" >&2; exit 1; }
           if tagged="$(gh api "repos/$GH_REPO/git/ref/tags/v$VERSION" --jq .object.sha 2>/dev/null)"; then
             test "$tagged" = "$SHA" || { echo "tag v$VERSION already exists at $tagged" >&2; exit 1; }
           fi
-          # CHANGELOG.md 要有這個版本的段落；沒有或是空的就不發佈
+          # CHANGELOG.md 要有這個版本的段落 (測試版用 [Unreleased])；沒有或是空的就不發佈
           mkdir -p notes
-          awk -v h="## [$VERSION] - " 'index($0, h) == 1 { on = 1; next } on && /^## \[/ { exit } on' CHANGELOG.md > notes/section.md
+          awk -v h="$section" 'index($0, h) == 1 { on = 1; next } on && /^## \[/ { exit } on' CHANGELOG.md > notes/section.md
           grep -q '^- ' notes/section.md || { echo "CHANGELOG.md has no entries for $VERSION" >&2; exit 1; }
           # release notes 不列功能：只放這個版本的「升級注意」(沒有就省略) 與指向該 tag 的 CHANGELOG 段落
           # 到下一個 ### 標題為止；程式碼區塊內的 # 不算標題。標題寫法不同而抽不到時失敗
@@ -63,13 +71,18 @@ jobs:
           if grep -Eq '^#+ *升級注意' notes/section.md && ! grep -q '^- ' notes/notes.md; then
             echo "CHANGELOG.md: the heading must be exactly '### 升級注意' and have entries" >&2; exit 1
           fi
-          date="$(awk -v h="## [$VERSION] - " 'index($0, h) == 1 { print substr($0, length(h) + 1); exit }' CHANGELOG.md)"
-          printf '%s\n' "$date" | grep -Eqx '[0-9]{4}-[0-9]{2}-[0-9]{2}' || { echo "CHANGELOG.md heading for $VERSION needs a date (got '$date')" >&2; exit 1; }
-          anchor="$(printf '%s' "$VERSION" | tr -d .)---$date"
+          if [ "$section" = '## [Unreleased]' ]; then
+            anchor=unreleased
+            printf '\n測試版：先備份 `~/.uran` 再安裝，正式版打不開這一版寫過的資料。\n' >> notes/notes.md
+          else
+            date="$(awk -v h="## [$VERSION] - " 'index($0, h) == 1 { print substr($0, length(h) + 1); exit }' CHANGELOG.md)"
+            printf '%s\n' "$date" | grep -Eqx '[0-9]{4}-[0-9]{2}-[0-9]{2}' || { echo "CHANGELOG.md heading for $VERSION needs a date (got '$date')" >&2; exit 1; }
+            anchor="$(printf '%s' "$VERSION" | tr -d .)---$date"
+          fi
           printf '\n這一版的完整變更見 [CHANGELOG](https://github.com/%s/blob/v%s/CHANGELOG.md#%s)。\n' "$GH_REPO" "$VERSION" "$anchor" >> notes/notes.md
           rm notes/section.md
           # 裸的 @名稱 會 mention 該帳號並列進 Release 的 Contributors：必須放在反引號 (行內程式碼或程式碼區塊) 內
-          perl -ne 'BEGIN { $h = "## [$ENV{VERSION}] - " }
+          perl -ne 'BEGIN { $h = $ENV{section} }
             if (index($_, $h) == 0) { $on = 1; next }
             last if $on && /^## \[/;
             next unless $on;
@@ -236,6 +249,8 @@ jobs:
         run: |
           set -eu
           tag="v$VERSION"
+          # prerelease 不會成為 latest：`uran update` 的新版提醒與 latest/download 拿不到測試版
+          case "$VERSION" in *-beta.*) pre=true ;; *) pre=false ;; esac
           files="dist/THIRD-PARTY-LICENSES"
           for t in uran-macos-arm64 uran-linux-x86-64 uran-linux-arm64; do
             files="$files dist/$t.tar.gz dist/$t.tar.gz.sha256"
@@ -247,9 +262,9 @@ jobs:
           fi
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" $files --clobber
-            gh release edit "$tag" --title "$tag" --notes-file notes/notes.md --draft=false
+            gh release edit "$tag" --title "$tag" --notes-file notes/notes.md --draft=false --prerelease=$pre
           else
-            gh release create "$tag" --verify-tag --title "$tag" --notes-file notes/notes.md $files
+            gh release create "$tag" --verify-tag --title "$tag" --notes-file notes/notes.md --prerelease=$pre $files
           fi
 
   # Homebrew：把 tap repo (HOMEBREW_TAP) 的 Formula/uran.rb 的 url、version、sha256 改成這次的 Release，commit 後推送。
@@ -258,7 +273,7 @@ jobs:
   # 私有 repo 的 Release 資產 brew 下載不到，私有時略過。失敗時 Release 已完成，可按 Re-run failed jobs
   homebrew:
     needs: release
-    if: ${{ !github.event.repository.private }}
+    if: ${{ !github.event.repository.private && !contains(inputs.version, '-') }}  # 測試版不更新正式版的 formula
     runs-on: ubuntu-latest
     environment: homebrew  # 只有這個 environment 拿得到 deploy key，且限定 master 使用
     permissions: {}  # 不需要 GITHUB_TOKEN：以只能寫 tap repo 的 deploy key 推送

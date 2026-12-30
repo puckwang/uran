@@ -182,8 +182,8 @@ release notes 不列功能 (太長)：只放該版本段落中的「升級注意
 
 | 情況 | 結果 |
 |---|---|
-| 不是從 `master` 執行 | Release 失敗 |
-| 輸入的版本不是 `x.y.z`，或與 `core/Cargo.toml` 不同 | Release 失敗 |
+| 正式版不是從 `master` 執行，或測試版不是從 `feature/*` 執行 | Release 失敗 |
+| 輸入的版本不是 `x.y.z` 或 `x.y.z-beta.N`，或與 `core/Cargo.toml` 不同 | Release 失敗 |
 | tag `vx.y.z` 已存在且指向別的 commit | Release 失敗 |
 | `CHANGELOG.md` 沒有這個版本的條目 | Release 失敗 |
 | 這個版本的標題沒有日期 (`## [x.y.z] - yyyy-mm-dd`) | Release 失敗；連結的錨點要用日期 |
@@ -196,6 +196,16 @@ release notes 不列功能 (太長)：只放該版本段落中的「升級注意
 | 更新 Homebrew formula 失敗 | Release 已完成；修好後在該次執行按 Re-run failed jobs |
 | formula 已是同版或更新的版本 (例如重跑舊版本的釋出) | 不改 formula，避免 brew 降版 |
 | repo 為私有 | 不更新 formula (brew 下載不到私有 Release 的檔案) |
+
+### 測試版
+
+合併前要給人試用時，從功能分支釋出 `x.y.z-beta.N`，`x.y.z` 是下一個正式版。
+
+- **1. 準備**：從要試的分支另開 `feature/<名稱>`，`core/Cargo.toml` 的 `version` 改成 `x.y.z-beta.N`。版本號不合併進 `master`，`CHANGELOG.md` 留在 `[Unreleased]`
+- **2. 釋出**：Actions 的 Release 選那個分支，輸入 `x.y.z-beta.N`。結果是 GitHub 的 prerelease，不會成為 latest，正式版的新版提醒與 `brew upgrade uran` 都拿不到
+- **3. Homebrew**：workflow 不更新 formula，要自己改 tap repo 的 `Formula/uran-beta.rb` 的 `version` 與 `sha256`
+- 測試版發出後，已在其中的遷移不再修改，只能新增，否則試用的資料升不上正式版
+- 測試版不提醒新版：`-beta.N` 不當成可比較的版本
 
 ### Homebrew formula
 
