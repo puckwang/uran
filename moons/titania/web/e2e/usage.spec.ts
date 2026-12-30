@@ -75,7 +75,7 @@ test("用量分析：依 Skill 合計各 Agent，篩選 Agent 時只算它的", 
   await expect(rows.first().locator("td")).toHaveText(["code-review", "3", "3", "0", /.+/, "dev"]);
   await expect(card.locator(".us-all")).toHaveCount(0);
   await choose(page, "模型", "claude-sonnet-5-5");
-  await expect(card.locator(".us-all")).toHaveText("只受期間與 Agent 篩選影響");
+  await expect(card.locator(".us-all")).toHaveText("只受期間、Agent 與 tool 篩選影響");
 });
 
 for (const [w, h] of [[1440, 900], [820, 1000], [390, 844]] as const) {

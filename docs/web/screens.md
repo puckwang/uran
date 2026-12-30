@@ -131,7 +131,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 
 ### Agent 頁
 
-- 左側選單切換區塊 (網址帶 `?section=`，只認一個參數與下列的區塊，其他回到總覽；沒帶時為基本資料)：基本資料 (`basic`)、模式 (`modes`)、執行 (`run`)、Context (`context`)、Tool (`tools`)、Tool 權限 (`permissions`)、CLAUDE.md (`claude`)、用量 (`usage`)、對話 (`chats`)、Repository (`repos`)、程序 (`procs`，有用量資料時才出現；沒有時回到基本資料)。窄螢幕為頂部的下拉。
+- 左側選單切換區塊 (網址帶 `?section=`，只認下列的區塊，「用量」與「對話」之後可以接篩選，其他回到總覽；沒帶時為基本資料)：基本資料 (`basic`)、模式 (`modes`)、執行 (`run`)、Context (`context`)、Tool (`tools`)、Tool 權限 (`permissions`)、CLAUDE.md (`claude`)、用量 (`usage`)、對話 (`chats`)、Repository (`repos`)、程序 (`procs`，有用量資料時才出現；沒有時回到基本資料)。窄螢幕為頂部的下拉。
 - 基本資料：
     - 名稱：「改名」規則同 [`uran agent --rename`](../cli/agents.md#uran-agent)，哪些跟著改、什麼時候不能改在「新名稱」的 ⓘ。有未儲存的修改時，對話框說明改名會捨棄它們 (環境相同)
     - 頭像：樣式 (圓框、只有圖示)、顏色 (自動依名稱，或 16 色之一)、圖示 (名稱的第一個字，或 56 個之一)、表情符號 (64 個之一，與圖示擇一)，見 [`icon`、`color`、`icon_only`](../configuration.md#agents名稱)。選了立即預覽，儲存後各頁的頭像都跟著換
@@ -162,9 +162,9 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 編輯 `/workspace/<agent>/CLAUDE.md` 與 Tool 權限 `settings.json`。儲存時帶開頁時內容的 SHA-256；之後檔案被改過 (例如 Agent 自己修改) 就拒絕，不蓋掉別人的修改。
 - 自我檢討：在 CLAUDE.md 區塊下方列出你核准過的[檢討](../improve.md#檢討)與原因，可以移除 (先確認)；一則都沒有時不顯示。超過 4,000 字時提醒整理。
 - 打開頁面不啟動 Environment 的容器：容器沒在執行或被誘餌鎖住時，`CLAUDE.md` 顯示原因並停用編輯，開始 session 後重新整理才看得到內容；編輯到一半時停止的，草稿留著，照常可以儲存；其他設定照常顯示。
-- 用量：近 7 天各 model 的 token、各 tool 與 skill 的次數。近 24 小時有超過 2 分鐘的任務回合卻沒有回報時，警示 hook 可能無效。
+- 用量：與[用量分析](#用量分析)同一個畫面與篩選，只看這台主機的這個 Agent，預設 7 天；關係圖在最後。篩選寫在網址 (`&range=&model=&tool=&q=`)。近 24 小時有超過 2 分鐘的任務回合卻沒有回報時，警示 hook 可能無效。
 - 新對話：開一段[對話](#對話)。
-- 這個 Agent 未封存的對話。
+- 對話：這個 Agent 的對話，排列同[全部對話](chats.md)，已封存的收在下面；可搜尋標題 (寫在網址 `&q=`)。
 - 負責的 Repository：它以 `checkout`、`clone`、`link_repo` 登記的 repo (push 只能推這些)。刪除登記先確認，不刪檔案。
 - 刪除：輸入 Agent 名稱確認後，刪除設定與 Tool 權限，保留 workspace 與其中的 `CLAUDE.md`。
 
@@ -396,7 +396,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 ### 用量分析
 
 - 從使用者選單進入。資料來自 hook 回報的用量 (金額依[單價](../tasks.md#用量回報-hook)估算)；session 以 Claude Code 的 session id 合併 (WebUI 對話的多個回合算一個)。
-- 篩選：期間 (1、5、24 小時，7、30 天；每格 1 分鐘到 1 天)、Agent (由 core 篩選，下拉列出這段期間有用量的)、模型 (換期間後不在資料中時當成全部，勾選的 session 相同)、搜尋 session 或標題；勾選 session 後合計、依模型與 Breakdown 只算勾選的 (可多選，上方列出，可逐一取消)，Sessions 仍列出全部；沒有符合時可「清除篩選」。除了勾選，篩選寫在網址 (`?range=&agent=&model=&q=`，預設值不寫)；Agent 頁的「用量」連到它的 7 天用量。
+- 篩選：期間 (1、5、24 小時，7、30 天；每格 1 分鐘到 1 天)、Agent (由 core 篩選，下拉列出這段期間有用量的)、模型 (換期間後不在資料中時當成全部，勾選的 session 相同)、tool (由 core 篩選：只算這段期間用過它的 session，也可以點「依 tool」的名稱；關係圖不受影響)、搜尋 session 或標題；勾選 session 後合計、依模型與 Breakdown 只算勾選的 (可多選，上方列出，可逐一取消)，Sessions 仍列出全部；沒有符合時可「清除篩選」。除了勾選，篩選寫在網址 (`?range=&agent=&model=&tool=&q=`，預設值不寫)。
 - 總覽：Sessions、Total tokens、Cache hit (cache read ÷ (input + cache read + cache write))、金額、output。
 - 依主機：看[全部主機](../hosts.md#在-webui)時列出各台的 session 數、token、Cache hit、金額。只受期間與 Agent 篩選影響，有其他篩選時標示。
 - 趨勢：每格的 cache read、cache write、output、input 堆疊，加上 Cache hit 折線。

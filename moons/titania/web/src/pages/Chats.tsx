@@ -128,7 +128,7 @@ import { useRowGuard } from "../lib/useRowGuard";
 import { useSeen } from "../lib/unread";
 import { modeTags } from "../lib/modes";
 import { useAgentModes } from "../lib/useAgentModes";
-import { useAction, useApi } from "../lib/useApi";
+import { useAction, useApi, type ApiState } from "../lib/useApi";
 import { useChatEvents } from "../lib/useChat";
 import { formatDuration, formatTook } from "../lib/usage";
 import { isNarrow, useNarrow, useTight } from "../lib/viewport";
@@ -209,19 +209,14 @@ function NewChatPage({ agent }: { agent: string | null }) {
   );
 }
 
-/** 全部對話 (#/chats)：放大顯示的對話清單。未封存與已封存 (預設收合) 兩群；依 Agent 篩選、搜尋標題；Thread 依層級縮排在開它的對話底下 */
-function AllChats({ filter = CHATS_QUERY, from }: { filter?: ChatsQuery; from?: object }) {
-  const go = useGo();
-  const href = useHref();
-  const list = useJoined<ChatList>("/api/chats?status=all", joinChats, { ...POLL, keep: true });
-  const [{ agent, q }, set] = useUrlFilter(from, filter, (f) => href({ page: "chats", id: null, filter: f }));
+/** 流程的步驟從進度卡或流程頁開啟；等你回答的照樣列出 (待辦的「回答」連到這裡) */
+const listedChats = (list: ChatList | null): OnHost<ChatView>[] => (list?.chats ?? []).filter((c) => c.origin !== "flow" || c.state === "waiting");
+
+/** 符合的對話：未封存與已封存 (預設收合) 兩群，Thread 依層級縮排在開它的對話底下。`agent` 為空字串時是全部的 */
+function ChatGroups({ list, all, agent, q }: { list: Pick<ApiState<ChatList>, "data" | "error" | "initial">; all: readonly OnHost<ChatView>[]; agent: string; q: string }) {
   const [arch, setArch] = archivedOpen.use();
-  // 流程的步驟從進度卡或流程頁開啟；等你回答的照樣列出 (待辦的「回答」連到這裡)
-  const all = (list.data?.chats ?? []).filter((c) => c.origin !== "flow" || c.state === "waiting");
-  const agents = [...new Set(all.map((c) => c.agent))].sort();
-  const pick = agents.includes(agent) ? agent : "";
   const needle = q.trim().toLowerCase();
-  const rows = all.filter((c) => (pick === "" || c.agent === pick) && (needle === "" || clean(c.title).toLowerCase().includes(needle)));
+  const rows = all.filter((c) => (agent === "" || c.agent === agent) && (needle === "" || clean(c.title).toLowerCase().includes(needle)));
   // 等你回答的 (含 Thread 在等的主對話) 排在最前：待辦的「回答」連到這裡
   const waits = threadsWaiting(rows);
   const groups = waitingFirst(nestThreads(rows), (g) => g.chat.state === "waiting" || waits.has(g.chat.id));
@@ -231,23 +226,7 @@ function AllChats({ filter = CHATS_QUERY, from }: { filter?: ChatsQuery; from?: 
   useTick(TICK_MS);
   const now = Date.now();
   return (
-    <div className="page ch-all">
-      <div className="title">
-        <h1>全部對話</h1>
-        <span className="sp" />
-        <Btn primary onClick={() => go({ page: "newChat", agent: null })}>
-          <Icon name="add" />
-          新增對話
-        </Btn>
-      </div>
-      <div className="ch-all-f">
-        <SearchBox className="ch-all-q" value={q} onChange={(v) => set({ q: v })} placeholder="搜尋標題" />
-        {(agents.length > 1 || pick !== "") && (
-          <Dropdown label="Agent" value={pick} options={[{ value: "", label: "全部" }, ...agents.map((a) => ({ value: a, label: clean(a) }))]} onChange={(v) => set({ agent: v })} />
-        )}
-        <HostPick at="filter" />
-        {list.data?.truncated && <Tip text={`只列出最近有活動的 ${all.length} 段，較舊的對話以網址開啟`} />}
-      </div>
+    <>
       {list.error && (
         <p>
           <BadText>
@@ -283,6 +262,56 @@ function AllChats({ filter = CHATS_QUERY, from }: { filter?: ChatsQuery; from?: 
         </section>
       )}
       </div>
+    </>
+  );
+}
+
+/** Agent 頁的「對話」：這個 Agent 的，篩選寫進網址 */
+export function AgentChats({ agent, init, from, count }: { agent: string; init: string; from?: object; count: ReactNode }) {
+  const href = useHref();
+  const list = useApi<ChatList>("/api/chats?status=all", { ...POLL, keep: true });
+  const [{ q }, set] = useUrlFilter(from, { q: init }, (f) => href({ page: "agent", name: agent, section: "chats", q: f.q }));
+  const all = listedChats(list.data).filter((c) => c.agent === agent);
+  return (
+    <section id="ag-sec-chats" tabIndex={-1} className="dsec ag-chats" aria-label="對話">
+      <h2 className="ag-h">
+        對話 {count}
+      </h2>
+      <SearchBox className="ch-all-q" value={q} onChange={(v) => set({ q: v })} placeholder="搜尋標題" />
+      {list.data?.truncated && <Tip text="只列出最近有活動的對話，較舊的以網址開啟" />}
+      <ChatGroups list={list} all={all} agent="" q={q} />
+    </section>
+  );
+}
+
+/** 全部對話 (#/chats)：放大顯示的對話清單。未封存與已封存 (預設收合) 兩群；依 Agent 篩選、搜尋標題；Thread 依層級縮排在開它的對話底下 */
+function AllChats({ filter = CHATS_QUERY, from }: { filter?: ChatsQuery; from?: object }) {
+  const go = useGo();
+  const href = useHref();
+  const list = useJoined<ChatList>("/api/chats?status=all", joinChats, { ...POLL, keep: true });
+  const [{ agent, q }, set] = useUrlFilter(from, filter, (f) => href({ page: "chats", id: null, filter: f }));
+  const all = listedChats(list.data);
+  const agents = [...new Set(all.map((c) => c.agent))].sort();
+  const pick = agents.includes(agent) ? agent : "";
+  return (
+    <div className="page ch-all">
+      <div className="title">
+        <h1>全部對話</h1>
+        <span className="sp" />
+        <Btn primary onClick={() => go({ page: "newChat", agent: null })}>
+          <Icon name="add" />
+          新增對話
+        </Btn>
+      </div>
+      <div className="ch-all-f">
+        <SearchBox className="ch-all-q" value={q} onChange={(v) => set({ q: v })} placeholder="搜尋標題" />
+        {(agents.length > 1 || pick !== "") && (
+          <Dropdown label="Agent" value={pick} options={[{ value: "", label: "全部" }, ...agents.map((a) => ({ value: a, label: clean(a) }))]} onChange={(v) => set({ agent: v })} />
+        )}
+        <HostPick at="filter" />
+        {list.data?.truncated && <Tip text={`只列出最近有活動的 ${all.length} 段，較舊的對話以網址開啟`} />}
+      </div>
+      <ChatGroups list={list} all={all} agent={pick} q={q} />
     </div>
   );
 }

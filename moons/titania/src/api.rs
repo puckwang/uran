@@ -1632,8 +1632,12 @@ async fn authed_api(
         }
         Route::Usage => {
             let args: UsageArgs = try_parse!(query_args(
-                json!({"range": "5h", "agent": ""}),
-                &[("range", json!(param(q, "range"))), ("agent", json!(param(q, "agent")))]
+                json!({"range": "5h", "agent": "", "tool": ""}),
+                &[
+                    ("range", json!(param(q, "range"))),
+                    ("agent", json!(param(q, "agent"))),
+                    ("tool", json!(param(q, "tool")))
+                ]
             ));
             view!(UsageStatsView, Op::UsageGet(args))
         }

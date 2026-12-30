@@ -471,7 +471,7 @@ impl Route {
             Route::FlowsGet | Route::FlowsRun | Route::FlowsVersions => Some(&["id"]),
             Route::AgentDetail => Some(&["name"]),
             Route::Dashboard => Some(&["range"]),
-            Route::Usage => Some(&["range", "agent"]),
+            Route::Usage => Some(&["range", "agent", "tool"]),
             Route::UsageSession => Some(&["agent", "session"]),
             Route::Chats | Route::Lobby => Some(&["status"]),
             Route::ChatsEvents => Some(&["id", "after", "before"]),

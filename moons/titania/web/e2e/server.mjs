@@ -2659,7 +2659,7 @@ async function handleApi(req, res, url) {
     return send(res, 200, { agent: "main", updated: t, five_hour: { used: 42, resets_at: t + 3600 }, seven_day: { used: 87, resets_at: t + 3 * 86400 } });
   }
   if (path === "/api/usage" && method === "GET") {
-    const v = usageView(url.searchParams.get("range"), url.searchParams.get("agent"));
+    const v = usageView(url.searchParams.get("range"), url.searchParams.get("agent"), url.searchParams.get("tool"));
     return v ? send(res, 200, v) : send(res, 400, { error: "invalid query", field: "range or agent" });
   }
   if (path === "/api/usage/session" && method === "GET") {

@@ -1,4 +1,4 @@
-// hash 路由：#/lobby[/archived][?side=<對話 id> (右分割的過程)]、#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system[?view=map]、#/usage[?range=&agent=&model=&q=]、#/flows[/<id>|/new|/run-<id>][?status=]、#/agents[/<名稱>[?section=<區塊>|/remote/<遠端對話 id>]]、#/chats (全部對話)[?agent=&q=][/<對話 id>[?side=<Thread id>|approvals (右分割)]|/new[?agent=<名稱>]]、#/tasks[?id=<id> (右側面板)&status=&agent=&q=]、#/schedules、#/approvals、#/environments[/<名稱>[?section=<區塊>]|/_new]、
+// hash 路由：#/lobby[/archived][?side=<對話 id> (右分割的過程)]、#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system[?view=map]、#/usage[?range=&agent=&model=&tool=&q=]、#/flows[/<id>|/new|/run-<id>][?status=]、#/agents[/<名稱>[?section=<區塊>[&<用量、對話的篩選>]|/remote/<遠端對話 id>]]、#/chats (全部對話)[?agent=&q=][/<對話 id>[?side=<Thread id>|approvals (右分割)]|/new[?agent=<名稱>]]、#/tasks[?id=<id> (右側面板)&status=&agent=&q=]、#/schedules、#/approvals、#/environments[/<名稱>[?section=<區塊>]|/_new]、
 // #/approvals[?status=&show=&kind=&agent=&by=&q=]、#/gitlab[?kind=&state=&project=&q=&item=&tab=]、#/audit/<分頁>[?q=關鍵字&all=1&<這個分頁的篩選>]、#/settings/<分頁> (預設 general)、#/settings/claude/<memory|settings|statusline> (整頁編輯)
 //
 // 加入的主機 (docs/hosts.md)：#/h/<主機>/<上面的路徑>。合在一起顯示的清單 (總覽、全部對話、任務、核准) 沒有主機
@@ -38,7 +38,7 @@ type RouteBase =
   | { page: "overview"; task?: number | null }
   /** map：以拓樸圖顯示 (`?view=map`) */
   | { page: "system"; map?: boolean }
-  /** 用量分析 (#/usage)；filter：篩選 (`?range=&agent=&model=&q=`，省略為預設) */
+  /** 用量分析 (#/usage)；filter：篩選 (`?range=&agent=&model=&tool=&q=`，省略為預設) */
   | { page: "usage"; filter?: UsageQuery }
   /** 流程 (#/flows[/<id>|/new|/run-<執行 id>])：open 為 null 時只有清單；status：只列這個狀態的執行 */
   | { page: "flows"; open: FlowOpen | null; status?: FlowStatus }
@@ -47,8 +47,8 @@ type RouteBase =
   /** 排程 (#/schedules) */
   | { page: "schedules" }
   | { page: "agents" }
-  /** section：左側選單的區塊 (省略為模式) */
-  | { page: "agent"; name: string; section?: AgentSection }
+  /** section：左側選單的區塊 (省略為基本資料)；usage、q：「用量」與「對話」的篩選 (省略為預設) */
+  | { page: "agent"; name: string; section?: AgentSection; usage?: UsageQuery; q?: string }
   /** 一段遠端控制的對話，唯讀 (#/agents/<名稱>/remote/<對話 id>) */
   | { page: "remoteChat"; name: string; id: string }
   /** id：開啟的對話 (小寫的 UUID)；null：全部對話；side：右分割開啟的 Thread (`?side=<id>`) 或核准 ([`SIDE_APPROVALS`])；filter：全部對話的篩選 (`?agent=&q=`) */
@@ -186,9 +186,15 @@ export interface UsageQuery {
   range: UsageRange;
   agent: string;
   model: string;
+  /** 只算用過它的 session (空字串為全部) */
+  tool: string;
   q: string;
 }
-export const USAGE_QUERY: UsageQuery = { range: "5h", agent: "", model: "", q: "" };
+export const USAGE_QUERY: UsageQuery = { range: "5h", agent: "", model: "", tool: "", q: "" };
+/** Agent 頁「用量」的預設：一個 Agent 的量少，看 7 天 */
+export const AGENT_USAGE_QUERY: UsageQuery = { ...USAGE_QUERY, range: "7d" };
+const USAGE_CHECKS = { range: oneOf(USAGE_RANGES), model: isText, tool: isText, q: isText };
+const usagePairs = (f: UsageQuery, none: UsageQuery) => [["range", f.range, none.range], ["agent", f.agent], ["model", f.model], ["tool", f.tool], ["q", f.q.trim() === "" ? "" : f.q]] as const;
 
 /** 全部對話的篩選 */
 export interface ChatsQuery {
@@ -313,7 +319,7 @@ function parseLocal(hash: string): RouteBase {
       return search === "view=map" ? { page, map: true } : { page };
     case "usage": {
       if (sub !== "") return { page: "overview" };
-      const got = strictQuery(search, { range: oneOf(USAGE_RANGES), agent: isName, model: isText, q: isText });
+      const got = strictQuery(search, { ...USAGE_CHECKS, agent: isName });
       return got === null || got.size === 0 ? { page } : { page, filter: { ...USAGE_QUERY, ...Object.fromEntries(got) } };
     }
     case "schedules":
@@ -347,9 +353,15 @@ function parseLocal(hash: string): RouteBase {
       if (sub === "") return search === "" ? { page } : { page: "overview" };
       if (!NAME_RE.test(sub)) return { page: "overview" };
       if (search === "") return { page: "agent", name: sub };
-      // 區塊：只認 `section=<區塊>` 一個參數；其他一律回到總覽
-      const section = AGENT_SECTIONS.find((x) => search === `section=${x}`);
-      return section ? { page: "agent", name: sub, section } : { page: "overview" };
+      // 區塊：`section=<區塊>`，「用量」與「對話」之後可以接篩選；其他一律回到總覽
+      const [first, more] = [search.split("&", 1)[0]!, search.slice(search.indexOf("&") + 1)];
+      const section = AGENT_SECTIONS.find((x) => first === `section=${x}`);
+      if (!section) return { page: "overview" };
+      const route: RouteBase = { page: "agent", name: sub, section };
+      if (first === search) return route;
+      const got = section === "usage" ? strictQuery(more, USAGE_CHECKS) : section === "chats" ? strictQuery(more, { q: isText }) : null;
+      if (got === null || got.size === 0) return { page: "overview" };
+      return section === "usage" ? { ...route, usage: { ...AGENT_USAGE_QUERY, ...Object.fromEntries(got) } } : { ...route, q: got.get("q")! };
     }
     case "chats": {
       if (sub === "") {
@@ -416,7 +428,7 @@ function localHref(route: Route): string {
     case "audit":
       return `#/audit/${route.tab}${toSearch([["q", route.q], ["all", route.all && route.q !== "" ? 1 : ""], ...AUDIT_KEYS[route.tab].filter((k) => k !== "q").map((k) => [k, route.filter?.[k]] as const)])}`;
     case "agent":
-      return `#/agents/${encodeURIComponent(route.name)}${route.section ? `?section=${route.section}` : ""}`;
+      return `#/agents/${encodeURIComponent(route.name)}${toSearch([["section", route.section], ...(route.section === "usage" && route.usage ? usagePairs({ ...route.usage, agent: "" }, AGENT_USAGE_QUERY) : []), ...(route.section === "chats" ? [["q", route.q?.trim() ? route.q : ""] as const] : [])])}`;
     case "remoteChat":
       return `#/agents/${encodeURIComponent(route.name)}/remote/${route.id}`;
     case "approvals":
@@ -429,7 +441,7 @@ function localHref(route: Route): string {
       return `#/flows${route.open === null ? "" : `/${route.open.kind === "new" ? "new" : route.open.kind === "run" ? `run-${route.open.id}` : route.open.id}`}${toSearch([["status", route.status]])}`;
     case "usage": {
       const f = route.filter ?? USAGE_QUERY;
-      return `#/usage${toSearch([["range", f.range, USAGE_QUERY.range], ["agent", f.agent], ["model", f.model], ["q", f.q.trim() === "" ? "" : f.q]])}`;
+      return `#/usage${toSearch(usagePairs(f, USAGE_QUERY))}`;
     }
     case "chats":
       return route.id === null ? `#/chats${toSearch([["agent", route.filter?.agent], ["q", route.filter?.q.trim() === "" ? "" : route.filter?.q]])}` : `#/chats/${route.id}${route.side ? `?side=${route.side}` : ""}`;

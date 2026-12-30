@@ -6645,7 +6645,7 @@ mod tests {
         store.usage_add("main", id, &turn).unwrap();
         let r = call(
             &c,
-            r#"{"id":1,"op":"usage.get","actor":"uran","args":{"range":"5h","agent":""}}"#,
+            r#"{"id":1,"op":"usage.get","actor":"uran","args":{"range":"5h","agent":"","tool":""}}"#,
         );
         assert_eq!(r["result"]["sessions"][0]["session"], id, "{r}");
         assert_eq!(r["result"]["sessions"][0]["cost_micro_usd"], 20_000_000, "{r}");
@@ -6656,7 +6656,9 @@ mod tests {
         for (agent, n) in [("", 1), ("main", 1), ("dev", 0)] {
             let r = call(
                 &c,
-                &format!(r#"{{"id":1,"op":"usage.get","actor":"uran","args":{{"range":"1h","agent":"{agent}"}}}}"#),
+                &format!(
+                    r#"{{"id":1,"op":"usage.get","actor":"uran","args":{{"range":"1h","agent":"{agent}","tool":""}}}}"#
+                ),
             );
             let list = r["result"]["talks"]["list"].as_array().unwrap();
             assert_eq!(list.len(), n, "{agent}: {r}");
@@ -6671,7 +6673,7 @@ mod tests {
         let mut cfg = Config::load(&c.home).unwrap();
         cfg.host_access.names.insert(key.clone(), "mac".into());
         cfg.save(&c.home).unwrap();
-        let ask = r#"{"id":1,"op":"usage.get","actor":"uran","args":{"range":"1h","agent":""}}"#;
+        let ask = r#"{"id":1,"op":"usage.get","actor":"uran","args":{"range":"1h","agent":"","tool":""}}"#;
         assert_eq!(for_host(&key, || call(&c, ask))["result"]["talks"]["asker"], "mac");
         assert_eq!(call(&c, ask)["result"]["talks"].get("asker"), None);
         let dir = super::super::agent::agent_claude_path(&c.home).join("projects/p");

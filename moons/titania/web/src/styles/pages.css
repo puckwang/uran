@@ -1504,14 +1504,6 @@
   line-height: 18px;
 }
 
-.ag-utab {
-  margin-bottom: 10px;
-}
-
-.ag-fail {
-  color: var(--bad);
-}
-
 .ag-checks {
   display: flex;
   flex-wrap: wrap;
@@ -6547,19 +6539,24 @@ button.ch-opt:disabled {
   align-items: center;
   gap: 8px;
 }
-.ag-chats {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.ag-chats li {
-  display: flex;
+/* Agent 頁的用量：與用量分析相同的卡片，外面不再加框 */
+.ag-use > .ag-h {
   flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
+  margin-top: 4px;
+}
+.ag-use > .ag-h .sp {
+  flex: 1;
+}
+.ag-use > .filters {
+  padding: 0 0 12px;
+}
+.ag-use > .us-body {
+  padding: 0;
+  overflow: visible;
+}
+/* Agent 頁的對話：清單到框的兩側 */
+.ag-chats > .ch-all-b {
+  margin: 12px -16px 0;
 }
 
 .ag-lessons {
@@ -7170,12 +7167,6 @@ button.ch-opt:disabled {
   content: "";
   position: absolute;
   inset: 0;
-}
-
-/* Agent 頁的用量連到用量分析 */
-.ag-more {
-  display: inline-block;
-  margin-bottom: 8px;
 }
 
 /* 失敗、封鎖、拒絕的數字：在整張卡片的連結之上，到篩選好的清單 */

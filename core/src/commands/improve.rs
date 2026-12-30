@@ -657,7 +657,7 @@ fn export(
         lessons.push(v);
     }
     let span = days * time::DAY_MS;
-    let u = st.usage_stats(time::now_ms() - span, span, span, None)?;
+    let u = st.usage_stats(time::now_ms() - span, span, span, None, None)?;
     let mut tools: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
     for (t, n, failed) in &u.tools {
         let e = tools.entry(tool_name(t)).or_default();

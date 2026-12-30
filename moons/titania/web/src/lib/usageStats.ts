@@ -153,6 +153,7 @@ export function joinUsage(parts: readonly { host: HostName; data: JoinedUsage }[
     skills: parts.flatMap((p) => p.data.skills),
     talks: joinTalks(parts.map((p) => ({ host: p.host, view: p.data.talks }))),
     agents: [...new Set(parts.flatMap((p) => p.data.agents))].sort(),
+    tool_names: [...new Set(parts.flatMap((p) => p.data.tool_names))].sort(),
     by_host: parts.map((p) => ({ host: p.host, ...usageTotals(p.data, [], false) })),
   };
 }

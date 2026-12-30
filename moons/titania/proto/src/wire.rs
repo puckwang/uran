@@ -2537,7 +2537,7 @@ mod tests {
             r#"{"id":34,"op":"quota.get","actor":"uran","args":{}}"#,
             r#"{"id":35,"op":"dashboard.get","actor":"uran","args":{"range":"1h"}}"#,
             r#"{"id":36,"op":"dashboard.get","actor":"uran","args":{"range":"7d"}}"#,
-            r#"{"id":36,"op":"usage.get","actor":"uran","args":{"range":"5h","agent":""}}"#,
+            r#"{"id":36,"op":"usage.get","actor":"uran","args":{"range":"5h","agent":"","tool":""}}"#,
             r#"{"id":36,"op":"usage.session","actor":"uran","args":{"agent":"dev","session":"2926dd8c-1234"}}"#,
             r#"{"id":37,"op":"decoy.ack","actor":"uran","args":{"name":"default"}}"#,
             r#"{"id":38,"op":"tasks.drafts","actor":"uran","args":{"id":3}}"#,
@@ -2571,7 +2571,7 @@ mod tests {
             r#"{"id":1,"op":"config.cancel","actor":"uran","args":{"key":"workspace","id":"x"}}"#,
             // 總覽與誘餌檔：範圍只有三種 (大小寫、空白、數字都不收)，名稱照 Agent / Environment 的規則
             r#"{"id":1,"op":"dashboard.get","actor":"uran","args":{"range":"1H"}}"#,
-            r#"{"id":1,"op":"usage.get","actor":"uran","args":{"range":"90d","agent":""}}"#,
+            r#"{"id":1,"op":"usage.get","actor":"uran","args":{"range":"90d","agent":"","tool":""}}"#,
             r#"{"id":1,"op":"usage.get","actor":"uran","args":{}}"#,
             r#"{"id":1,"op":"usage.session","actor":"uran","args":{"agent":"dev","session":"../x"}}"#,
             r#"{"id":1,"op":"usage.session","actor":"uran","args":{"agent":"dev","session":"2926dd8c-1234","path":"/etc"}}"#,

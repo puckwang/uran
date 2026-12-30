@@ -158,7 +158,7 @@ test("流程：超過 5 筆執行才有狀態的篩選，開執行後還在", as
   await expect(nav.getByRole("link")).toHaveCount(2);
 });
 
-test("全部對話、用量：篩選寫進網址，點導覽回到預設；Agent 頁連到它的用量", async ({ page }) => {
+test("全部對話、用量：篩選寫進網址，點導覽回到預設", async ({ page }) => {
   await login(page);
   await page.goto("/#/chats");
   await page.getByPlaceholder("搜尋標題").fill("修");
@@ -171,10 +171,84 @@ test("全部對話、用量：篩選寫進網址，點導覽回到預設；Agent
   await expect(page.locator(".us-tile").filter({ hasText: "Sessions" }).locator(".us-v")).toHaveText("1");
   await page.goto("/#/usage");
   await expect(page.locator(".us-tile").filter({ hasText: "Sessions" }).locator(".us-v")).toHaveText("2");
+});
 
-  await page.goto("/#/agents/main?section=usage");
-  await page.getByRole("link", { name: "看用量分析" }).click();
-  await expect(page).toHaveURL(/#\/usage\?range=7d&agent=main$/);
+const tile = (page: Page) => page.locator(".us-tile").filter({ hasText: "Sessions" }).locator(".us-v");
+
+test("用量依 tool 篩選：只算用過它的 session，也可以點表格選；其他 tool 還選得到", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/usage");
+  await expect(tile(page)).toHaveText("2");
+  await choose(page, "tool", "Read");
+  await expect(page).toHaveURL(/#\/usage\?tool=Read$/);
+  await expect(tile(page)).toHaveText("1");
+  await page.getByRole("combobox", { name: "tool" }).click();
+  await expect(page.getByRole("listbox").getByRole("option")).toHaveText(["全部", "Agent", "Bash", "Read"]);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Bash", exact: true }).click();
+  await expect(page).toHaveURL(/#\/usage\?tool=Bash$/);
+  await expect(tile(page)).toHaveText("2");
+  await page.getByRole("button", { name: "Bash", exact: true }).click();
+  await expect(page).toHaveURL(/#\/usage$/);
+});
+
+test("Agent 頁的用量：與用量分析相同的篩選，只讀這個 Agent 的；寫進網址，換區塊再回來是預設", async ({ page, request }) => {
+  // 加入主機後也只看這一台的
+  await request.get("/__e2e/hosts?set=build-box");
+  await login(page);
+  const reads: string[] = [];
+  page.on("request", (r) => {
+    const u = new URL(r.url());
+    if (u.pathname.endsWith("/usage") && u.searchParams.has("range")) reads.push(u.pathname + u.search);
+  });
+  await page.route("**/api/stream*", (r) => r.abort());
+  // 假資料的 reviewer 沒有用量：給它 dev 的
+  await page.route(/\/api\/usage\?.*agent=reviewer/, async (r) => r.fulfill({ response: await r.fetch({ url: r.request().url().replace("agent=reviewer", "agent=dev"), headers: { ...r.request().headers(), "sec-fetch-site": "same-origin" } }) }));
+  await page.goto("/#/agents/reviewer?section=usage");
+  const usage = page.getByRole("region", { name: "用量" });
+  await expect(tile(page)).toHaveText("1");
+  expect([...new Set(reads)]).toEqual(["/api/usage?range=7d&agent=reviewer&tool="]);
+  await expect(usage.getByRole("heading", { name: "依主機" })).toHaveCount(0);
+  await usage.getByRole("button", { name: "24 小時" }).click();
+  await choose(page, "tool", "Bash");
+  await choose(page, "模型", "claude-sonnet-5-5");
+  await expect(page).toHaveURL(/#\/agents\/reviewer\?section=usage&range=24h&model=claude-sonnet-5-5&tool=Bash$/);
+  await page.reload();
+  await expect(usage.getByRole("button", { name: "24 小時" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("combobox", { name: "tool" })).toContainText("Bash");
+  await usage.getByLabel("搜尋 session 或標題").fill("zzzz");
+  await usage.getByRole("button", { name: "清除篩選" }).last().click();
+  await expect(page).toHaveURL(/#\/agents\/reviewer\?section=usage&range=24h$/);
+  // 標題列的「重新整理」也重讀用量
+  reads.length = 0;
+  await page.getByRole("button", { name: "重新整理" }).click();
+  await expect.poll(() => reads.length).toBeGreaterThan(0);
+  const menu = page.getByRole("navigation", { name: "Agent 的區塊" });
+  await menu.getByRole("link", { name: "對話" }).click();
+  await menu.getByRole("link", { name: "用量" }).click();
+  await expect(usage.getByRole("button", { name: "7 天", exact: true })).toHaveAttribute("aria-pressed", "true");
+});
+
+test("Agent 頁的對話：只列這個 Agent 的，可以搜尋標題、看已封存", async ({ page, request }) => {
+  await request.get("/__e2e/confirmations");
+  await login(page);
+  await page.goto("/#/agents/main?section=chats");
+  const box = page.getByRole("region", { name: "對話", exact: true });
+  const chat = (title: string) => box.getByRole("link").filter({ hasText: title });
+  await expect(chat("v0.3 衝刺")).toBeVisible();
+  await expect(chat("補 API 文件的範例")).toBeVisible();
+  // reviewer 的不列
+  await expect(chat("盤點過期的 feature flag")).toHaveCount(0);
+  await box.getByPlaceholder("搜尋標題").fill("CI 變慢");
+  await expect(chat("v0.3 衝刺")).toHaveCount(0);
+  await expect(page).toHaveURL(/#\/agents\/main\?section=chats&q=CI%20%E8%AE%8A%E6%85%A2$/);
+  // 只剩已封存的：收在「已封存」
+  await box.getByRole("button", { name: /^已封存/ }).click();
+  await expect(chat("調查 CI 變慢的原因")).toBeVisible();
+  await page.reload();
+  await expect(box.getByPlaceholder("搜尋標題")).toHaveValue("CI 變慢");
+  await box.getByPlaceholder("搜尋標題").fill("沒有這個標題");
+  await expect(box).toContainText("沒有符合的對話");
 });
 
 test("手機寬度：稽核的結果留在外面，其他收進篩選；log 不水平捲動", async ({ page }) => {
@@ -189,3 +263,19 @@ test("手機寬度：稽核的結果留在外面，其他收進篩選；log 不�
   await expect(page.getByRole("combobox", { name: "等級" })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
 });
+
+for (const w of [1280, 820, 390])
+  test(`Agent 頁的用量與對話不超出畫面 (寬 ${w})`, async ({ page, request }) => {
+    await page.setViewportSize({ width: w, height: 900 });
+    await request.get("/__e2e/confirmations");
+    await login(page);
+    for (const [section, name] of [["usage", "用量"], ["chats", "對話"]] as const) {
+      await page.goto(`/#/agents/main?section=${section}`);
+      const box = page.getByRole("region", { name, exact: true });
+      await expect(section === "usage" ? box.locator(".us-tiles") : box.getByRole("link").first()).toBeVisible();
+      const over = await box.evaluate((e) => Math.max(...[...e.querySelectorAll(":scope > *")].map((x) => x.getBoundingClientRect().right)) - document.documentElement.clientWidth);
+      expect(over).toBeLessThanOrEqual(0);
+      // 篩選在內容的上面，不是旁邊
+      if (section === "usage") expect(await box.evaluate((e) => e.querySelector(".filters")!.getBoundingClientRect().bottom <= e.querySelector(".us-body")!.getBoundingClientRect().top)).toBe(true);
+    }
+  });

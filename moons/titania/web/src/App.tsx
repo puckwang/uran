@@ -88,7 +88,7 @@ function PageIn({ route }: { route: Route }) {
     case "agents":
       return <Agents />;
     case "agent":
-      return <AgentPage key={route.name} name={route.name} section={route.section} />;
+      return <AgentPage key={route.name} name={route.name} section={route.section} usage={route.usage} q={route.q} from={route} />;
     case "remoteChat":
       return <RemoteChatPage key={route.id} name={route.name} id={route.id} />;
     case "chats":

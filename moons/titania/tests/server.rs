@@ -1380,7 +1380,7 @@ async fn cookie_alone_is_useless_on_every_api() {
                 }
                 "/api/logs" => "/api/logs?service=tasks&lines=100".to_string(),
                 "/api/dashboard" => "/api/dashboard?range=1h".to_string(),
-                "/api/usage" => "/api/usage?range=5h&agent=".to_string(),
+                "/api/usage" => "/api/usage?range=5h&agent=&tool=".to_string(),
                 "/api/usage/session" => "/api/usage/session?agent=main&session=2926dd8c-1234".to_string(),
                 "/api/gitlab/list" => "/api/gitlab/list?kind=mr&state=&project=&q=&labels=&author=&assignee=&reviewer=&milestone=&draft=&target=&updated=&sort=&page=".to_string(),
                 "/api/gitlab/item" => "/api/gitlab/item?kind=mr&project=1&iid=2&section=overview&page=&q=".to_string(),
@@ -2297,7 +2297,7 @@ fn admin_answer() -> Answer {
             "quota.get" => json!({"agent": "main", "updated": 1, "five_hour": {"used": 42, "resets_at": 2},
                 "seven_day": null}),
             "usage.get" => json!({"from_ms": 1, "bucket_ms": 60000, "trend": [{"input": 1, "output": 2,
-                "cache_read": 3, "cache_creation": 4, "cache_creation_1h": 1}], "sessions": [], "agents": ["main"], "session_count": 0, "models": [], "tools": [], "skills": [],
+                "cache_read": 3, "cache_creation": 4, "cache_creation_1h": 1}], "sessions": [], "agents": ["main"], "tool_names": ["Bash"], "session_count": 0, "models": [], "tools": [], "skills": [],
                 "talks": {"threads": [{"id": "t1", "agent": "dev", "title": null, "root": "main"}],
                           "list": [{"from": "agent:main", "to": "thread:t1", "count": 2, "last_ms": 1, "kinds": {"spawn": 1, "message": 1}}]}}),
             "usage.session" => json!({"found": false, "main": null, "subagents": []}),
@@ -2610,14 +2610,17 @@ async fn usage_is_strict() {
         let r = send(
             h.addr,
             "GET",
-            &format!("/api/usage?range={range}&agent=main"),
+            &format!("/api/usage?range={range}&agent=main&tool=Bash"),
             &l.get(),
             "",
         )
         .await;
         assert_eq!(r.status, 200, "{range}: {}", r.body);
         assert_eq!(h.core.last()["op"], "usage.get");
-        assert_eq!(h.core.last()["args"], json!({"range": range, "agent": "main"}));
+        assert_eq!(
+            h.core.last()["args"],
+            json!({"range": range, "agent": "main", "tool": "Bash"})
+        );
     }
     let r = send(
         h.addr,
@@ -2635,13 +2638,20 @@ async fn usage_is_strict() {
     let n = h.core.ops().len();
     for path in [
         "/api/usage",
-        "/api/usage?range=1H&agent=",
-        "/api/usage?range=90d&agent=",
+        "/api/usage?range=1H&agent=&tool=",
+        "/api/usage?range=90d&agent=&tool=",
         "/api/usage?range=1h",
-        "/api/usage?range=1h&agent=Main",
-        "/api/usage?range=1h&agent=..%2Fx",
-        "/api/usage?range=1h&agent=&range=7d",
-        "/api/usage?range=1h&agent=&agent=main",
+        "/api/usage?range=1h&agent=Main&tool=",
+        "/api/usage?range=1h&agent=..%2Fx&tool=",
+        "/api/usage?range=1h&agent=&range=7d&tool=",
+        "/api/usage?range=1h&agent=&agent=main&tool=",
+        // 每個參數必填、各一次
+        "/api/usage?range=1h&agent=",
+        "/api/usage?range=1h&agent=&tool=Bash&tool=Read",
+        "/api/usage?range=1h&agent=&tool=a%00",
+        "/api/usage?range=1h&agent=&tool=a%0Ab",
+        "/api/usage?range=1h&agent=&tool=%E2%80%AE",
+        "/api/usage?range=1h&agent=&tool=%FF",
         "/api/usage/session?agent=main",
         "/api/usage/session?agent=main&session=..%2F..%2Fetc%2Fpasswd",
         "/api/usage/session?agent=main&session=../x",

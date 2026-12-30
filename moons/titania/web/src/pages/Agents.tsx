@@ -1,11 +1,13 @@
 import { splitFar } from "../lib/hostScope";
-import { HostTag, useGo, useHostApi, ONLY_HERE, useHost, useHref, type Href, usePick, useReadOnly, useRemotes } from "../lib/hosts";
+import { HostTag, useGo, useHostApi, HostScope, useHost, useHref, type Href, useReadOnly, useRemotes } from "../lib/hosts";
 import { BUILTIN_TOOLS, TOOLS_HELP } from "../lib/builtinTools";
 import { editorKind, FileEditor } from "../components/FileEditor";
 import { AgentRepos } from "./AgentRepos";
+import { AgentChats } from "./Chats";
+import { UsageView as UsageStats } from "./Usage";
+import { useUrlFilter } from "../lib/urlFilter";
 import { AgentAvatar } from "../components/AgentAvatar";
 import { AGENT_COLOR_LABEL, AGENT_COLORS, AGENT_EMOJI, AGENT_EMOJI_LABEL, AGENT_ICON_LABEL, AGENT_ICONS, type AgentIconName, type AgentLook } from "../lib/agentColor";
-import { formatUsd } from "../lib/board";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ApiError } from "../api/client";
 import { type AgentDetail, type Conduct, type AgentFileSaved, type ChatList, type AgentFileKind, type AgentUsage, type AgentView, type LessonView, type AutoStatusView, type HookUsage, type EnvironmentView, type RemoteView, type SystemView, type UsageView } from "../api/types";
@@ -22,10 +24,10 @@ import { Select } from "../components/Select";
 import { errorText } from "../lib/coreText";
 import { setFlash, useFlash } from "../lib/flash";
 import { useFeatures } from "../lib/features";
-import { AGENT_SECTIONS, href as localLink, type AgentSection, USAGE_QUERY } from "../lib/router";
+import { AGENT_SECTIONS, href as localLink, type AgentSection, AGENT_USAGE_QUERY, type UsageQuery } from "../lib/router";
 import { checkName, checkSettingsJson, liveName, NAME_MAX, NAME_RULE, runSeconds } from "../lib/fields";
-import { formatMs, formatNumber, query } from "../lib/format";
-import { agentLabel, chatLabel } from "../lib/labels";
+import { formatMs, query } from "../lib/format";
+import { agentLabel } from "../lib/labels";
 import { agentMemLimit, cpuShare, formatBytes, formatCpu, formatDuration, percentOf } from "../lib/usage";
 import { agentBody, agentFieldLabel, agentFieldText, agentForm, AUTO_COLOR_LABEL, disabledFrom, formModes, handoffLoosening, mcpLoosening, INITIAL_LABEL, joinList, mergeAgent, modesForm, PENDING_DEFAULTS, pendingLoosening, QUOTA_RESUME_LABEL, quotaResumeLoosens, splitNames, usable, type AgentForm } from "../lib/agentForm";
 import { REMOTE_HELP, REMOTE_RISK, remoteHref, remoteStep } from "../lib/remote";
@@ -938,106 +940,28 @@ function AgentFile({ name, file, text, base, loaded, loadedAt, onSaved }: { name
   );
 }
 
-/** 數字加上千分位 */
-const n = formatNumber;
-
-/** 近 7 天的用量：tool (含失敗)、skill、各 model 的 token；hook 沒有回報時警示 */
-function HookUsageSection({ agent, usage }: { agent: string; usage: HookUsage }) {
+/** 用量：與用量分析頁相同的畫面，只看這個 Agent；hook 沒有回報時警示 */
+function AgentUsageSection({ agent, usage, init = AGENT_USAGE_QUERY, from, refresh }: { agent: string; usage: HookUsage; init?: UsageQuery; from?: object; refresh: number }) {
   const host = useHost();
   const href = useHref();
-  const [, setPick] = usePick();
-  const empty = usage.tools.length === 0 && usage.skills.length === 0 && usage.tokens.length === 0;
+  const [f, set] = useUrlFilter(from, init, (f) => href({ page: "agent", name: agent, section: "usage", usage: f }));
   return (
-    <section id="ag-sec-usage" tabIndex={-1} className="dsec" aria-label="用量">
-      <h2 className="ag-h">
-        用量 <span className="ag-h-n">近 7 天{usage.last_ms !== null && ` · 最後回報 ${formatMs(usage.last_ms)}`}</span>
-      </h2>
-      {/* 用量分析看的是選的主機：換成這個 Agent 的那一台 */}
-      <a className="ag-more" href={href({ page: "usage", filter: { ...USAGE_QUERY, range: "7d", agent } })} onClick={() => setPick(host ?? ONLY_HERE)}>
-        看用量分析
-      </a>
+    <section id="ag-sec-usage" tabIndex={-1} className="ag-use" aria-label="用量">
       {usage.hook_warning && (
         <p className="ag-warn" role="alert">
           近 24 小時的任務沒有回報用量：hook 可能被公司的設定停用。
         </p>
       )}
-      {empty && !usage.hook_warning && <div className="empty">沒有回報</div>}
-      {usage.tokens.length > 0 && (
-        <table className="grid ag-utab" aria-label="Token">
-          <thead>
-            <tr>
-              <th>Model</th>
-              <th className="num">輸入</th>
-              <th className="num">輸出</th>
-              <th className="num">快取讀取</th>
-              <th className="num">快取寫入</th>
-              <th className="num">回合</th>
-              <th className="num">金額</th>
-            </tr>
-          </thead>
-          <tbody>
-            {usage.tokens.map((t) => (
-              <tr key={t.model}>
-                <td className="mono">{t.model ? <Txt value={t.model} /> : "—"}</td>
-                <td className="num">{n(t.input)}</td>
-                <td className="num">{n(t.output)}</td>
-                <td className="num">{n(t.cache_read)}</td>
-                <td className="num">{n(t.cache_creation)}</td>
-                <td className="num">{n(t.turns)}</td>
-                <td className="num">{formatUsd(t.cost_micro_usd) ?? "—"}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      {usage.tools.length > 0 && (
-        <table className="grid ag-utab" aria-label="Tool">
-          <thead>
-            <tr>
-              <th>Tool</th>
-              <th className="num">次數</th>
-              <th className="num">失敗</th>
-            </tr>
-          </thead>
-          <tbody>
-            {usage.tools.map((t) => (
-              <tr key={t.name}>
-                <td className="mono">
-                  <Txt value={t.name} />
-                </td>
-                <td className="num">{n(t.count)}</td>
-                <td className={t.failures > 0 ? "num ag-fail" : "num"}>{n(t.failures)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      {usage.skills.length > 0 && (
-        <table className="grid ag-utab" aria-label="Skill">
-          <thead>
-            <tr>
-              <th>Skill</th>
-              <th className="num">次數</th>
-            </tr>
-          </thead>
-          <tbody>
-            {usage.skills.map((t) => (
-              <tr key={t.name}>
-                <td className="mono">
-                  <Txt value={t.name} />
-                </td>
-                <td className="num">{n(t.count)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+      {/* 只看這一台的：同名的 Agent 在其他主機是另一個 */}
+      <HostScope host={host} solo>
+        <UsageStats f={f} set={set} only={{ agent, refresh, note: usage.last_ms !== null && <span className="ag-h-n">最後回報 {formatMs(usage.last_ms)}</span> }} />
+      </HostScope>
     </section>
   );
 }
 
-/** Agent 的詳細頁 (#/agents/<名稱>[?section=<區塊>])：左側選單切換區塊 (模式、執行、Context、Tool、Tool 權限、CLAUDE.md、用量、對話、Repository、程序) */
-export function AgentPage({ name, section: asked }: { name: string; section?: AgentSection }) {
+/** Agent 的詳細頁 (#/agents/<名稱>[?section=<區塊>[&<篩選>]])：左側選單切換區塊 (模式、執行、Context、Tool、Tool 權限、CLAUDE.md、用量、對話、Repository、程序) */
+export function AgentPage({ name, section: asked, usage: usageInit, q = "", from }: { name: string; section?: AgentSection; usage?: UsageQuery; q?: string; from?: object }) {
   const api = useHostApi();
   const href = useHref();
   const go = useGo();
@@ -1061,7 +985,9 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
   // 程序：有資料時才出現在選單；沒有時回到基本資料
   const items = agentMenu(name, agentUsage !== undefined, href);
   const section: AgentSection = items.some((i) => i.key === asked) ? asked! : "basic";
+  const [refreshed, setRefreshed] = useState(0);
   const refresh = () => {
+    setRefreshed((n) => n + 1);
     detail.reload();
     list.reload();
     usage.reload();
@@ -1139,30 +1065,8 @@ export function AgentPage({ name, section: asked }: { name: string; section?: Ag
                 <AgentLessons name={name} lessons={d.lessons ?? []} onRemoved={detail.reload} />
               </div>
             )}
-            {d && section === "usage" && <HookUsageSection agent={name} usage={d.usage} />}
-            {section === "chats" && (
-              <section id="ag-sec-chats" tabIndex={-1} className="dsec" aria-label="對話">
-                <h2 className="ag-h">
-                  對話 <span className="ag-h-n">{chats.data ? myChats.length : "—"}</span>
-                </h2>
-                {chats.data && myChats.length === 0 && <div className="empty ag-sec-empty">沒有未結束的對話</div>}
-                {!chats.data && chats.loading && <span className="skel skel-line" aria-hidden="true" />}
-                {chats.error && <InlineError error={chats.error} />}
-                {myChats.length > 0 && (
-                  <ul className="ag-chats">
-                    {myChats.map((c) => (
-                      <li key={c.id}>
-                        <a href={href({ page: "chats", id: c.id })}>
-                          <Txt value={c.title} />
-                        </a>
-                        <Dot tone={chatLabel(c.state).tone}>{chatLabel(c.state).text}</Dot>
-                        <When className="dim" ts={c.updated_ms} />
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
-            )}
+            {d && section === "usage" && <AgentUsageSection agent={name} usage={d.usage} init={usageInit} from={from} refresh={refreshed} />}
+            {section === "chats" && <AgentChats agent={name} init={q} from={from} count={<span className="ag-h-n">{chats.data ? myChats.length : "—"}</span>} />}
             {section === "repos" && <AgentRepos agent={name} />}
             {section === "procs" && agentUsage && <ProcSection agent={agentUsage} environment={d?.environment ?? view?.environment ?? "default"} sys={sys.data} />}
           </div>

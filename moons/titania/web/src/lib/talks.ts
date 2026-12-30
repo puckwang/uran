@@ -126,6 +126,7 @@ export function talkLayout({ nodes, edges }: TalkGraph, w: number, hosts: boolea
   const box = nodes.map((n) => boxOf(n, slim, hosts));
   const area = box.reduce((s, b) => s + b.x * 2 * (b.top + b.bottom), 0);
   const h = Math.round(Math.min(Math.max((area * (slim ? 2.6 : 3.9)) / w, nodes.length <= 3 ? 170 : slim ? 300 : 320), slim ? 860 : 760));
+  if (nodes.length === 0) return { h, at: new Map() };
   const mid = { x: w / 2, y: h / 2 };
   const index = new Map(nodes.map((n, i) => [n.key, i]));
   const root = (n: TalkNode) => index.get(agentKey(n.thread?.root ?? n.agent));

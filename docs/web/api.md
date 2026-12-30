@@ -17,7 +17,7 @@
 | `GET /api/dashboard?range=` | 總覽的 widget 資料，`range` 只接受 `1h`、`24h`、`7d`，位元組完全相等 |
 | | 主機稽核讀不到時 `audit_error` 為 true，`security`、`gitlab` 為空 |
 | `GET /api/quota` | 訂閱配額：5 小時、每週的已用百分比與重置時間，百分比為 0–100 的整數 |
-| `GET /api/usage?range=&agent=` | [用量分析](screens.md#用量分析)：`range` 只接受 `1h`、`5h`、`24h`、`7d`、`30d`；`agent` 必填，空字串為全部，有值時全部數字只算它 (`agents` 仍列出期間內有用量的)；趨勢、session (最多 200，`session_count` 為全部的數量)、模型、tool (最多 50)、各 Agent 的 skill (最多 200)、關係圖 (`talks`：誰找誰，最多 500 筆，節點為 `you`、`agent:<名稱>`、`thread:<id>`)；趨勢、模型、tool 與 skill 含沒列出的 session |
+| `GET /api/usage?range=&agent=&tool=` | [用量分析](screens.md#用量分析)：`range` 只接受 `1h`、`5h`、`24h`、`7d`、`30d`；`agent` 必填，空字串為全部，有值時全部數字只算它 (`agents` 仍列出期間內有用量的)；`tool` 必填，空字串為全部，有值時只算期間內用過它的 session (關係圖除外；`tool_names` 仍列出期間內用過的，最多 200)；趨勢、session (最多 200，`session_count` 為全部的數量)、模型、tool (最多 50)、各 Agent 的 skill (最多 200)、關係圖 (`talks`：誰找誰，最多 500 筆，節點為 `you`、`agent:<名稱>`、`thread:<id>`)；趨勢、模型、tool 與 skill 含沒列出的 session |
 | `GET /api/usage/session?agent=&session=` | 一個 session 的每次 API 呼叫 (最多 5000 點，超過時取樣)、大的 tool 結果、壓縮與 subagent；`session` 為小寫 hex 與 `-` (8..=64)；只讀這個 Agent 有用量紀錄的 session，其他回 `found: false` |
 | `POST /api/decoy/ack` | 解除 Environment 誘餌檔的鎖：`{name}`，放寬 |
 | | 沒有鎖時拒絕 |
