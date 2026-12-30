@@ -61,6 +61,7 @@ export const NOBODY = "\u0000";
 const INHERIT_LIST: Kind = { t: "list", inherit: true };
 const choice = (...o: [string, string][]): Kind => ({ t: "choice", options: o.map(([value, label]) => ({ value, label })) });
 const TEXT_APP = choice(["default", "系統預設的文字編輯器"], ["zed", "Zed"], ["vscode", "Visual Studio Code"], ["cursor", "Cursor"], ["sublime", "Sublime Text"]);
+const PIPELINES = choice(["off", "關閉"], ["failed", "失敗時"], ["success", "成功時"], ["all", "失敗或成功"]);
 const LICENSE = choice(["warn", "提醒"], ["ask", "要核准才能 push"], ["off", "不提醒"]);
 const POLICY = choice(["deny", "禁止"], ["ask", "詢問"], ["allow", "允許"]);
 /** 權限頁的三態 (值同 POLICY，順序與文字同權限的其他列) */
@@ -432,6 +433,7 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "web.background_minutes", label: "背景工作閒置時限 (分鐘)", kind: INT },
         { key: "web.self_wakes", label: "Agent 連續自己喚醒的次數", kind: INT },
         { key: "web.watch_wakes_per_day", label: "MR 變動每日喚醒上限", kind: INT },
+        { key: "web.watch_pipelines", label: "pipeline 結束時喚醒", kind: PIPELINES },
         { key: "web.chat_images", label: "保存對話中的圖片", kind: BOOL },
         { key: "web.suggest_replies", label: "建議回答", kind: BOOL },
         { key: "web.new_chat_agent", label: "新增對話先選的 Agent", kind: { t: "agent" } },
@@ -572,6 +574,7 @@ export const HELP: Record<string, string> = {
   "web.idle_minutes": "多久沒操作就登出，5 到 480 分鐘。預設 30。",
   "web.max_hours": "登入後最多多久要重新登入，1 到 72 小時。預設 12。",
   "web.watch_wakes_per_day": "盯的 MR 有變動時，每段對話 24 小時內最多喚醒幾次，1 到 1000。預設 40。\n超過的併到下一次；另外也受每小時的喚醒上限限制。",
+  "web.watch_pipelines": "Agent 盯 MR 時，可以選 pipeline 失敗、成功或兩者都叫醒它，這裡決定最多到哪裡。預設都可以。\n等待時不用 token。同一個 MR 連續失敗 3 次後不再叫醒，你回覆後重新計算。",
   "web.new_chat_agent": "新增對話時 Agent 選單先選哪個，也可以選其他主機的。預設是清單的第一個。\nAgent 不在了或它的主機連不上時，也選第一個。從某個 Agent 新增時仍用那個 Agent。",
   "web.self_wakes": "你沒回覆時，Agent 在一段對話與它的 Thread 最多能排幾次稍後喚醒，0 到 1000。預設 20。\n你送出訊息後重新計算。\n0：不能排；已經排好的照常喚醒。",
   "web.chat_minutes": "一個回合最多跑多久，1 到 1440 分鐘。預設 300。\n時間到就停止，你送下一句會接著做。等你回答的時間不算，最多扣同樣的長度；逾時沒回答的照算。下一個回合生效。",

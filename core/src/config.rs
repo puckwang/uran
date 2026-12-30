@@ -378,6 +378,8 @@ pub struct WebConfig {
     pub self_wakes: u32,
     /// 每段對話 24 小時內最多因為盯的 MR 有變動而喚醒幾次
     pub watch_wakes_per_day: u32,
+    /// 盯的 MR 的 pipeline 結束時，可以因為哪些結果喚醒 (Agent 盯的時候在這個範圍內選)
+    pub watch_pipelines: crate::tasks::schedules::Pipelines,
     /// 保存 agent 讀到的圖片 (截圖)，在 WebUI 對話中顯示
     pub chat_images: bool,
     /// 請 Agent 在回覆最後附上幾個建議的回答
@@ -419,6 +421,7 @@ impl Default for WebConfig {
             background_minutes: DEFAULT_BACKGROUND_MINUTES,
             self_wakes: DEFAULT_SELF_WAKES,
             watch_wakes_per_day: DEFAULT_WATCH_WAKES,
+            watch_pipelines: crate::tasks::schedules::Pipelines::All,
             chat_images: true,
             suggest_replies: true,
             new_chat_agent: String::new(),

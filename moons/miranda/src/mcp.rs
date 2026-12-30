@@ -758,6 +758,8 @@ struct ScheduleArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mrs: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pipelines: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     id: Option<i64>,
 }
 /// `confirm_later` 每欄的字元上限 (core 的 `confirmations` 相同)
@@ -1840,7 +1842,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "schedule",
-            "description": "In a uran WebUI chat: run work later. wake (minutes, text): uran starts a new turn in this chat after that many minutes (1 to 10080) with your text; use it instead of sleeping or polling when you wait for something (CI, a deploy, a reply), then end your turn. recurring (title, text, cron, optional same_chat): a schedule that opens a new chat each time (same_chat: continues the last one); cron has 5 numeric fields in the user's local time, at least 15 minutes apart, and by default it waits until the user enables it. watch (text, and reviewer or mrs): in a coordinator chat, uran checks GitLab every 2 minutes and starts a turn here only when a merge request changed (newly assigned to that reviewer, new commits not pushed by uran, new comments by others); use it instead of polling merge requests; by default the user enables it first. list: this chat's wakes and watches, and your schedules. cancel (id): one you created. The text must stand on its own: say what to check and what to do next.",
+            "description": "In a uran WebUI chat: run work later. wake (minutes, text): uran starts a new turn in this chat after that many minutes (1 to 10080) with your text; use it instead of sleeping or polling when you wait for something (CI, a deploy, a reply), then end your turn. recurring (title, text, cron, optional same_chat): a schedule that opens a new chat each time (same_chat: continues the last one); cron has 5 numeric fields in the user's local time, at least 15 minutes apart, and by default it waits until the user enables it. watch (text, and reviewer or mrs): in a coordinator chat, uran checks GitLab every 2 minutes and starts a turn here only when a merge request changed (newly assigned to that reviewer, new commits not pushed by uran, new comments by others, and with pipelines a finished pipeline of the mrs); use it instead of polling merge requests; by default the user enables it first. list: this chat's wakes and watches, and your schedules. cancel (id): one you created. The text must stand on its own: say what to check and what to do next.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1852,6 +1854,7 @@ pub fn tools() -> Value {
                     "same_chat": {"type": "boolean", "description": "recurring only"},
                     "reviewer": {"type": "string", "minLength": 1, "maxLength": 255, "description": "watch only: a GitLab username; every open merge request in scope waiting for their review"},
                     "mrs": {"type": "array", "minItems": 1, "maxItems": MAX_WATCH_MRS, "items": {"type": "string", "minLength": 3, "maxLength": MAX_THREAD_TARGET}, "description": "watch only: group/project!iid"},
+                    "pipelines": {"type": "string", "enum": ["failed", "success", "all"], "description": "watch with mrs only: also wake when the head pipeline finishes this way (default: never)"},
                     "id": {"type": "integer", "minimum": 1, "description": "cancel only"}
                 },
                 "required": ["action"],
@@ -2653,12 +2656,13 @@ fn schedule_ok(a: &ScheduleArgs) -> Result<(), String> {
         ("same_chat", a.same_chat.is_some()),
         ("reviewer", a.reviewer.is_some()),
         ("mrs", a.mrs.is_some()),
+        ("pipelines", a.pipelines.is_some()),
         ("id", a.id.is_some()),
     ];
     let (need, may): (&[&str], &[&str]) = match a.action.as_str() {
         "wake" => (&["minutes", "text"], &[]),
         "recurring" => (&["title", "text", "cron"], &["same_chat"]),
-        "watch" => (&["text"], &["reviewer", "mrs"]),
+        "watch" => (&["text"], &["reviewer", "mrs", "pipelines"]),
         "list" => (&[], &[]),
         "cancel" => (&["id"], &[]),
         _ => {
@@ -2694,6 +2698,12 @@ fn schedule_ok(a: &ScheduleArgs) -> Result<(), String> {
             (
                 a.action != "watch" || a.reviewer.is_some() != a.mrs.is_some(),
                 "watch needs reviewer or mrs, not both".to_string(),
+            ),
+            (
+                a.pipelines
+                    .as_deref()
+                    .is_none_or(|p| a.mrs.is_some() && matches!(p, "failed" | "success" | "all")),
+                "pipelines must be failed, success or all, and needs mrs".to_string(),
             ),
             (
                 a.reviewer.as_deref().is_none_or(|r| {
@@ -5092,6 +5102,7 @@ mod tests {
             json!({"action": "recurring", "title": "t", "text": "x", "cron": "0 9 * * 1-5", "same_chat": true}),
             json!({"action": "watch", "reviewer": "alice", "text": "x"}),
             json!({"action": "watch", "mrs": ["g/p!1", "7!2"], "text": "x"}),
+            json!({"action": "watch", "mrs": ["g/p!1"], "pipelines": "failed", "text": "x"}),
             json!({"action": "list"}),
             json!({"action": "cancel", "id": 3}),
         ] {
@@ -6193,6 +6204,9 @@ mod tests {
             r#"{"name":"schedule","arguments":{"action":"watch","text":"x","reviewer":"a&scope=all"}}"#,
             r#"{"name":"schedule","arguments":{"action":"watch","text":"x","reviewer":"alice","minutes":5}}"#,
             r#"{"name":"schedule","arguments":{"action":"watch","text":"x","mrs":[]}}"#,
+            r#"{"name":"schedule","arguments":{"action":"watch","text":"x","reviewer":"alice","pipelines":"all"}}"#,
+            r#"{"name":"schedule","arguments":{"action":"watch","text":"x","mrs":["g/p!1"],"pipelines":"FAILED"}}"#,
+            r#"{"name":"schedule","arguments":{"action":"wake","minutes":5,"text":"x","pipelines":"all"}}"#,
             r#"{"name":"schedule","arguments":{"action":"watch","text":"x","mrs":["g/p#1"]}}"#,
             r#"{"name":"schedule","arguments":{"action":"watch","text":"x","mrs":["g/p%2f..!1"]}}"#,
             r#"{"name":"schedule","arguments":{"action":"wake","minutes":5,"text":"x","reviewer":"alice"}}"#,

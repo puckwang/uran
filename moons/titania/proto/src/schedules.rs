@@ -236,6 +236,9 @@ pub struct ScheduleView {
     pub kind: String,
     /// 盯 MR 的對象：`reviewer <名稱>`，或以逗號分隔的 `group/project!iid`
     pub on: Option<String>,
+    /// 盯的 MR 的 pipeline 結束時也喚醒：`failed`、`success`、`all`；不喚醒時沒有
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipelines: Option<String>,
     pub agent: String,
     /// 稍後喚醒、盯 MR 的對話
     pub chat: Option<String>,

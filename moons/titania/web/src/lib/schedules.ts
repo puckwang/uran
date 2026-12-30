@@ -150,11 +150,14 @@ export function sortSchedules<T extends ScheduleView>(list: readonly T[]): T[] {
   return list.filter((s) => s.kind !== "wake").sort((a, b) => rank(a) - rank(b) || a.id - b.id);
 }
 
+const PIPELINES: Record<string, string> = { failed: "或 pipeline 失敗", success: "或 pipeline 成功", all: "或 pipeline 結束" };
+
 /** 盯 MR 的對象；其他種類為 null */
 export function watchText(s: ScheduleView): string | null {
   if (s.kind !== "watch") return null;
   const on = clean(s.on ?? "");
-  return on.startsWith("reviewer ") ? `等 ${on.slice(9)} 審查的 MR 有變動時` : `${on} 有變動時`;
+  const ended = Object.hasOwn(PIPELINES, s.pipelines ?? "") ? PIPELINES[s.pipelines!] : "";
+  return on.startsWith("reviewer ") ? `等 ${on.slice(9)} 審查的 MR 有變動時` : `${on} 有變動${ended}時`;
 }
 
 /** 對話等待中的稍後喚醒 (先到期的在前) */

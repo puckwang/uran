@@ -749,7 +749,8 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - Agent 建立的定期排程預設要你啟用；`permissions.schedule` 改為 `notify`、`silent` 後立即生效。間隔、數量、給誰 (只能自己) 與喚醒次數有上限
     - 同上，同一個容器內的程序可冒用進行中的對話回合呼叫 `schedule`
     - **[盯 MR](web/schedules.md#盯-mr) 讓別人的動作開始回合**：能在範圍內的 MR 指派審查、push 或留言的人，都能喚醒這段對話，耗用配額到每日上限 (`web.watch_wakes_per_day`)
-        - 喚醒的內容只有 MR 編號、種類、數量與 commit，沒有標題與留言；但 Agent 接著會去讀 MR，內容可能帶有 prompt injection
+        - 盯 pipeline 時，能讓 pipeline 重跑的人也能；同一個 MR 連續失敗 3 次後不再喚醒。以 `web.watch_pipelines` 關閉
+        - 喚醒的內容只有 MR 編號、種類、數量、commit 與 pipeline 的編號，沒有標題、留言與 log；但 Agent 接著會去讀 MR，內容可能帶有 prompt injection
         - 主對話不因此標為不受信任，與你要它讀 MR 時相同；審查交給 Thread 可減少影響
     - 你不在時照樣耗用配額；沒有人回答的權限詢問 10 分鐘後拒絕
 - **大廳的 Agent 可以互相 `@`**：開啟[大廳](web/lobby.md) (預設關閉) 後，被注入的 Agent 可以指使權限較大的 Agent。例如 `dev` 讀了惡意網頁，再 `@` 能 push 的 `infra`；`infra` 已允許的動作不會再問你

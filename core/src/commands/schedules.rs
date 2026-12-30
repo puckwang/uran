@@ -23,7 +23,9 @@ use crate::home::Home;
 use crate::permits::{self, Mode};
 use crate::tasks::Store;
 use crate::tasks::chats::{self, Chat, Transition};
-use crate::tasks::schedules::{self as store_schedules, Kind, MAX_WAKE_MINUTES, MIN_AGENT_GAP, Recurring, Schedule};
+use crate::tasks::schedules::{
+    self as store_schedules, Kind, MAX_WAKE_MINUTES, MIN_AGENT_GAP, Pipelines, Recurring, Schedule,
+};
 use crate::time;
 
 /// Agent 建立定期排程的權限模式 (`permissions.schedule`)：`ask` 時等你啟用
@@ -452,12 +454,14 @@ enum ToolArgs {
         #[serde(default)]
         same_chat: bool,
     },
-    /// `reviewer`、`mrs` 恰好一個
+    /// `reviewer`、`mrs` 恰好一個；`pipelines` 只用於 `mrs`
     Watch {
         #[serde(default)]
         reviewer: Option<String>,
         #[serde(default)]
         mrs: Option<Vec<String>>,
+        #[serde(default)]
+        pipelines: Pipelines,
         text: ScheduleText,
     },
     List {},
@@ -564,12 +568,31 @@ pub(super) fn tool(
                 json!({"id": id, "state": state, "next": local(wall_ms(next))})
             })
         }
-        ToolArgs::Watch { reviewer, mrs, text } => {
+        ToolArgs::Watch {
+            reviewer,
+            mrs,
+            pipelines,
+            text,
+        } => {
             // Thread 等變動時不算做完，會卡住主對話的收尾
             if c.parent.is_some() {
                 return Err(Error::new(
                     "watch only works in the coordinator chat, not in a thread; report what to watch instead",
                 ));
+            }
+            if pipelines != Pipelines::Off {
+                // 等人審查的清單沒有 pipeline，要逐一查
+                if mrs.is_none() {
+                    return Err(Error::new("pipelines works with mrs only: name the merge requests"));
+                }
+                let allowed = cfg.web.watch_pipelines;
+                if pipelines.and(allowed) != pipelines {
+                    return Err(Error::new(format!(
+                        "the user allows wakes for pipelines: {} (web.watch_pipelines); leave pipelines out or stay \
+                         within that",
+                        allowed.as_str()
+                    )));
+                }
             }
             let on = match (reviewer, mrs) {
                 (Some(r), None) => watches::On::Reviewer(r),
@@ -589,10 +612,10 @@ pub(super) fn tool(
             let text = chat::mask().stored(text.as_str());
             let what = watches::describe(&on);
             audit(
-                json!({"action": "watch", "on": what, "state": state, "sha256": sha(&text), "bytes": text.len(),
+                json!({"action": "watch", "on": what, "pipelines": pipelines.as_str(), "state": state, "sha256": sha(&text), "bytes": text.len(),
                          "loosening": true}),
             )?;
-            let id = store.watch_new(&c.id, agent, &on, &text, state)?;
+            let id = store.watch_new(&c.id, agent, &on, pipelines, &text, state)?;
             if state == "proposed" || mode == Mode::Notify {
                 let verb = if state == "proposed" { "proposed" } else { "added" };
                 let title: String = what.chars().take(120).collect();
@@ -605,7 +628,7 @@ pub(super) fn tool(
                 "uran checks every 2 minutes and starts a turn in this chat only when something changed. What is open \
                  now is the baseline: handle it yourself in this turn if needed. Do not poll or set wakes for it."
             };
-            Ok(json!({"id": id, "state": state, "on": what, "note": note}))
+            Ok(json!({"id": id, "state": state, "on": what, "pipelines": pipelines.as_str(), "note": note}))
         }
         ToolArgs::List {} => {
             let list: Vec<Value> = store
@@ -613,7 +636,8 @@ pub(super) fn tool(
                 .iter()
                 .filter(|s| visible(s, agent, &c.id))
                 .map(|s| {
-                    json!({"id": s.id, "kind": s.kind.as_str(), "on": s.watch.as_ref().map(watches::describe), "title": s.title, "text": chat::mask().editable(&s.text),
+                    json!({"id": s.id, "kind": s.kind.as_str(), "on": s.watch.as_ref().map(watches::describe),
+                        "pipelines": s.watch.as_ref().map(|_| s.pipelines.and(cfg.web.watch_pipelines).as_str()), "title": s.title, "text": chat::mask().editable(&s.text),
                         "cron": s.cron, "state": s.state, "next": local(next_ms(s)), "last_result": s.last_shown().0,
                         "note": s.note, "can_cancel": s.by_agent})
                 })
@@ -667,6 +691,7 @@ fn store(ctx: &Context) -> std::result::Result<Store, String> {
 
 pub(super) fn list(ctx: &Context, mask: &Masker) -> OpResult {
     let st = store(ctx)?;
+    let allowed = load_cfg(ctx)?.web.watch_pipelines;
     let mut out = Vec::new();
     for s in st.schedules().map_err(internal)? {
         let (result, chat) = s.last_shown();
@@ -679,6 +704,9 @@ pub(super) fn list(ctx: &Context, mask: &Masker) -> OpResult {
             id: s.id.max(0) as u64,
             kind: s.kind.as_str().into(),
             on: s.watch.as_ref().map(|w| mask.field(&watches::describe(w))),
+            pipelines: Some(s.pipelines.and(allowed))
+                .filter(|p| *p != Pipelines::Off)
+                .map(|p| p.as_str().into()),
             next_ms: next_ms(&s),
             title: mask.field(&s.title),
             text: mask.editable(&s.text),
@@ -863,7 +891,11 @@ pub fn cli(ctx: &Context, cmd: ScheduleCmd) -> Result<()> {
                     safe(&s.title)
                 );
                 if let Some(w) = &s.watch {
-                    println!("       watches {}", safe(&watches::describe(w)));
+                    let p = match s.pipelines.and(ctx.cfg.web.watch_pipelines) {
+                        Pipelines::Off => String::new(),
+                        p => format!(" (finished pipelines: {})", p.as_str()),
+                    };
+                    println!("       watches {}{p}", safe(&watches::describe(w)));
                 }
                 if let Some(n) = &s.note {
                     println!("       {}", safe(n));
@@ -1543,6 +1575,8 @@ mod tests {
             json!({"action": "watch", "reviewer": "alice", "text": " "}),
             json!({"action": "watch", "reviewer": "alice", "text": "x", "state": "active"}),
             json!({"action": "watch", "reviewer": "alice", "text": "x", "chat": "other"}),
+            json!({"action": "watch", "reviewer": "alice", "text": "x", "pipelines": "all"}),
+            json!({"action": "watch", "mrs": ["g/p!1"], "text": "x", "pipelines": "ALL"}),
         ] {
             assert!(t.call(bad.clone()).is_err(), "{bad}");
         }
@@ -1561,6 +1595,32 @@ mod tests {
             (&list["schedules"][0]["kind"], &list["schedules"][0]["on"]),
             (&json!("watch"), &json!("reviewer alice"))
         );
+        // pipeline：不能超過使用者允許的
+        t.gitlab.projects = vec![crate::config::ProjectRef::Path("g/p".into())];
+        t.link = Some(super::super::oberon::Oberon::fake(|_, _| {
+            Ok(json!({"project_id": 7, "path": "g/p", "iid": 1, "state": "opened"}))
+        }));
+        let piped = |p: &str| json!({"action": "watch", "mrs": ["g/p!1"], "text": "fix", "pipelines": p});
+        t.f.cfg.web.watch_pipelines = Pipelines::Failed;
+        for p in ["success", "all"] {
+            assert!(t.call(piped(p)).unwrap_err().0.contains("web.watch_pipelines"), "{p}");
+        }
+        let v = t.call(piped("failed")).unwrap();
+        assert_eq!((&v["pipelines"], &v["on"]), (&json!("failed"), &json!("g/p!1")));
+        let s = st.schedule(v["id"].as_i64().unwrap()).unwrap().unwrap();
+        assert_eq!(s.pipelines, Pipelines::Failed);
+        assert_eq!(watches::describe(s.watch.as_ref().unwrap()), "g/p!1");
+        t.f.cfg.web.watch_pipelines = Pipelines::Off;
+        assert!(t.call(piped("failed")).is_err());
+        let list = t.call(json!({"action": "list"})).unwrap();
+        let shown = list["schedules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"] == v["id"])
+            .unwrap();
+        assert_eq!(shown["pipelines"], "off", "what is in effect");
+        t.call(json!({"action": "cancel", "id": v["id"]})).unwrap();
         // 直接啟用的模式；排程開的對話仍要等
         t.f.cfg.permissions.actions.insert(ACTION.into(), "silent".into());
         assert_eq!(t.call(watch.clone()).unwrap()["state"], "active");
@@ -1598,7 +1658,9 @@ mod tests {
         let c = new_chat(&f);
         let st = open(&f);
         let on = WatchOn::Reviewer("alice".into());
-        let id = st.watch_new(&c.id, "main", &on, "review them", "active").unwrap();
+        let id = st
+            .watch_new(&c.id, "main", &on, Pipelines::Off, "review them", "active")
+            .unwrap();
         let change = |iid: u64| {
             let s = st.schedule(id).unwrap().unwrap();
             let n = MrNews {

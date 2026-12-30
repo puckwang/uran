@@ -267,6 +267,8 @@ describe("core 的代碼與訊息 → 中文", () => {
     expect(noticeText("main proposed watch 3: reviewer alice", "schedule")).toBe("main 想盯 MR (reviewer alice)：到「排程」頁啟用");
     expect(noticeText("main added watch 3: g/p!1", "schedule")).toBe("main 開始盯 MR (g/p!1)");
     expect(withoutTests(watchesRs)).toContain("all its merge requests are merged or closed");
+    expect(withoutTests(watchesRs)).toContain('the pipeline of {} failed {now} times in a row, so it no longer wakes the chat');
+    expect(noticeText('schedule 3 "修 CI": the pipeline of g/p!1 failed 4 times in a row, so it no longer wakes the chat', "schedule")).toBe("「修 CI」：g/p!1 的 pipeline 連續失敗 4 次，先不再喚醒。到對話回覆後重新計算");
     expect(withoutTests(schedulesCmdRs)).toContain("a watch only starts when a merge request changes");
     for (const s of ["reached web.watch_wakes_per_day; the changes are sent when the limit allows"]) expect(withoutTests(threadsRs), s).toContain(s);
     expect(scheduleNote("75 minutes late")).toBe("晚了 75 分鐘");

@@ -17,6 +17,7 @@
 - Agent 讀得到 MR pipeline 任何 job 的完整 log：成功的、執行中的、較舊的與 child pipeline 都可以，不必先接手任務。「設定 → MR、Issue」可以改成只給讀失敗的、不給讀，或排除某些 job。見 [docs/mcp-tools.md](docs/mcp-tools.md#gitlab)
 - Agent 看得到 MR、Issue 描述與留言裡的圖片：文字中留下標記，需要時才讀。「設定 → MR、Issue」可選所有人貼的、信任的人貼的 (預設) 或不給讀，不給讀的會告訴 Agent 原因。需要 GitLab 17.4 以上。見 [docs/mcp-tools.md](docs/mcp-tools.md#gitlab)
 - Agent 可以重跑 MR 失敗的 job 或觸發新的 pipeline，預設每次問你，在「設定 → 權限」改。手動 job、fork 與受保護分支的 MR 不行
+- 盯 MR 可以在 pipeline 結束時喚醒主對話：`schedule` 的 `watch` 加上 `pipelines`，選失敗、成功或兩者。等待時不用 token；同一個 MR 連續失敗 3 次後停下來找你。允許的範圍在 `web.watch_pipelines` (預設 `all`)。見 [docs/web/schedules.md](docs/web/schedules.md#pipeline-結束)
 - 加密存在硬碟的 Secret、機密檔案與私鑰：`uran encrypt on`，金鑰在 macOS 鑰匙圈，Linux 只在記憶體，另有復原碼。遠端的 Linux 主機由這台電腦解鎖 (`--host`)。交給容器的內容與對話不加密。見 [docs/encryption.md](docs/encryption.md)
 - 在 manager 填一次 Secret、機密檔案或 registry 憑證，就能寫進選的主機；也可以到那台的頁面加入 SSH key。值只能寫入，存在各台。見 [docs/hosts.md](docs/hosts.md#secret-與金鑰)
     - **放寬**：「設定 → Secret」可以把 manager 已存的 token 直接同步到勾選的主機，不必再填一次；值不經過瀏覽器，也讀不出來

@@ -2029,6 +2029,8 @@ export interface ScheduleView {
   kind: string;
   /** 盯 MR 的對象：`reviewer <名稱>` 或以逗號分隔的 `group/project!iid` */
   on: string | null;
+  /** 盯的 MR 的 pipeline 結束時也喚醒：`failed`、`success`、`all`；不喚醒時沒有 */
+  pipelines?: string;
   agent: string;
   /** 稍後喚醒、盯 MR 的對話 */
   chat: string | null;
