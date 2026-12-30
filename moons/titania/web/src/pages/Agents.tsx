@@ -483,6 +483,13 @@ const MCP_HELP = "勾選的 Agent 才能用這個 Server 的 tool，下一個回
 const PEERS_HELP = "同一段主對話下的 Thread 可以直接傳訊息，閒置的會被叫醒。\n處理過不受信任任務的 Thread 不能傳也不能收。";
 
 const RETRO_HELP = "回合中失敗多次、被拒絕或用了很多 token 時，請 Agent 寫下之後怎麼避免，在對話中請你核准。預設開啟。\n每回合最多問一次，會多用一點 token。關閉後，已核准的仍會讀到。";
+/** 預設開啟的 tool 與 Skill：關閉後 Agent 看不到，從下一個 session 開始 */
+const SWITCHES = [
+  ["tune_self", "Agent 看過自己的用量後，可以改自己的模型、思考深度與壓縮，改了會通知你。預設開啟。\n關閉後仍看得到用量，只是不能改。下一個回合生效。"],
+  ["propose_setting", "Agent 做事缺權限時，可以提議改設定，你核准才會改。預設開啟。\n關閉後，它只能在回覆中告訴你。下一個回合生效。"],
+  ["draft_issue", "發現 uran 的問題時，Agent 可以寫好 Issue 的草稿，由你送出。預設開啟。下一個回合生效。"],
+  ["uran_skill", "內建的 uran Skill：你問 uran 怎麼用或怎麼設定時，Agent 照這個版本的文件回答。預設開啟。\n關閉後不佔 context，/uran 也不能用。下一個回合生效。"],
+] as const;
 const CONFIRM_LATER_HELP = "Agent 遇到之後改得回來的決定，先做並記一筆，你再到頂列的「待追認」回答。";
 
 /** Agent 的設定：基本資料、模式、執行、Context、Tool 五個區塊共用一張表單，由底部的「儲存 Agent 設定」送出 (換區塊不會丟掉修改)。
@@ -652,6 +659,11 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved, onRe
           <Field label={agentFieldLabel("retro")} help={RETRO_HELP} htmlFor="ag-retro">
             <Switch label={agentFieldLabel("retro")} checked={f.retro} onChange={set("retro")} />
           </Field>
+          {SWITCHES.map(([k, help]) => (
+            <Field key={k} label={agentFieldLabel(k)} help={help} htmlFor={`ag-${k}`}>
+              <Switch label={agentFieldLabel(k)} checked={f[k]} onChange={set(k)} />
+            </Field>
+          ))}
           <SelectField name="quota_resume" label={agentFieldLabel("quota_resume")} value={f.quota_resume} options={withCurrent(Object.entries(QUOTA_RESUME_LABEL).map(([value, label]) => ({ value, label })), f.quota_resume)} onChange={set("quota_resume")} help={"訂閱配額用完而中斷時，在重置後 1 分鐘接著做，同一段對話最多 3 次；或只在對話中通知。\nAgent 也可以在快用完時自己預約。在終端機開的 session 不受影響。"} />
         </div>
       </section>

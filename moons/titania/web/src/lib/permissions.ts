@@ -57,8 +57,11 @@ export function kindOptions(list: readonly PermissionView[]): { value: string; l
   return [{ value: "all", label: "全部" }, ...seen.map((k) => ({ value: k, label: kindLabel(k) }))];
 }
 
-/** 動作沒有「拒絕」(core 只接受 ask、notify、silent) */
-export const modesFor = (list: readonly PermissionView[]): readonly PermissionMode[] => (list.some((p) => p.kind === "action") ? PERMISSION_MODES.filter((m) => m !== "deny") : PERMISSION_MODES);
+/** 可以「拒絕」的動作 (同 core 的 `DENIABLE`) */
+const DENIABLE: readonly string[] = ["forward"];
+
+/** 其他動作沒有「拒絕」(core 只接受 ask、notify、silent) */
+export const modesFor = (list: readonly PermissionView[]): readonly PermissionMode[] => (list.some((p) => p.kind === "action" && !DENIABLE.includes(p.name)) ? PERMISSION_MODES.filter((m) => m !== "deny") : PERMISSION_MODES);
 
 const rank = (m: PermissionMode) => PERMISSION_MODES.indexOf(m);
 

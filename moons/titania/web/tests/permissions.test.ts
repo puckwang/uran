@@ -26,9 +26,14 @@ describe("內建規則", () => {
     expect(String(loosenFacts(many, "silent")![0]![1])).toMatch(/還有 3 項$/);
   });
 
-  it("動作沒有拒絕；選取含動作時整批都沒有", () => {
+  it("轉送以外的動作沒有拒絕；選取含它們時整批都沒有", () => {
     expect(modesFor([git])).toEqual(["deny", "ask", "notify", "silent"]);
     expect(modesFor([git, pkg])).toEqual(["ask", "notify", "silent"]);
+    // 申請轉送可以拒絕
+    const fwd = p("forward", "action", "ask");
+    expect(modesFor([fwd])).toEqual(["deny", "ask", "notify", "silent"]);
+    expect(modesFor([fwd, pkg])).toEqual(["ask", "notify", "silent"]);
+    expect(loosenFacts([p("forward", "action", "deny")], "ask")).not.toBeNull();
   });
 
   it("篩選：名稱、說明、分類、改過的；規則取名同動作時不當成動作", () => {

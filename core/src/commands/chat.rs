@@ -6537,6 +6537,14 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             op("main", &session, Some(&ip), json!({})).unwrap(),
             json!({"shown": true})
         );
+        // 使用者關掉瀏覽器畫面
+        let on = Config::load(&f.ctx.home).unwrap();
+        let mut off = on.clone();
+        off.agent.browser_view = false;
+        off.save(&f.ctx.home).unwrap();
+        let e = op("main", &session, Some(&ip), json!({})).unwrap_err();
+        assert!(e.0.contains("agent.browser_view"), "{}", e.0);
+        on.save(&f.ctx.home).unwrap();
         for (agent, sess, src, args) in [
             ("main", "ffffffffffffffff", Some(ip.as_str()), json!({})),
             ("main", session.as_str(), Some("10.231.0.99"), json!({})),

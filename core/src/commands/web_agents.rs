@@ -207,6 +207,10 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         notify: a.notify,
         confirm_later: a.confirm_later,
         retro: a.retro,
+        tune_self: a.tune_self,
+        propose_setting: a.propose_setting,
+        draft_issue: a.draft_issue,
+        uran_skill: a.uran_skill,
         lessons: super::improve::views(ctx, mask, name).map_err(internal)?,
         quota_resume: a.quota_resume.clone(),
         remote: a.remote,
@@ -340,8 +344,14 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         if let Some(on) = a.confirm_later {
             entry.confirm_later = on;
         }
-        if let Some(on) = a.retro {
-            entry.retro = on;
+        for (new, to) in [
+            (a.retro, &mut entry.retro),
+            (a.tune_self, &mut entry.tune_self),
+            (a.propose_setting, &mut entry.propose_setting),
+            (a.draft_issue, &mut entry.draft_issue),
+            (a.uran_skill, &mut entry.uran_skill),
+        ] {
+            *to = new.unwrap_or(*to);
         }
         if let Some(q) = a.quota_resume {
             entry.quota_resume = q.map(|q| q.as_str().to_string());

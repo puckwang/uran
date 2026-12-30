@@ -1969,6 +1969,7 @@ pub fn session_settings(
     mode: Option<&str>,
     entry: Option<&crate::agents::AgentEntry>,
     denied_mcp: &[&str],
+    browser_view: bool,
 ) -> Result<String> {
     let bad = |what: &str| Error::new(format!("session settings: unexpected {what}"));
     check_agent_settings(agent)?;
@@ -1991,16 +1992,26 @@ pub fn session_settings(
     };
     // Agent 關掉的內建 tool (`agents.<名稱>.disabled_tools`)：只寫名稱的 deny，tool 從 context 拿掉
     let mut deny = union("deny");
-    for t in entry.map(|e| e.disabled_tools.as_slice()).unwrap_or_default() {
-        if !uran_web_proto::agents::BUILTIN_TOOLS.contains(&t.as_str()) {
-            return Err(bad("disabled tool"));
-        }
-        let rule = serde_json::Value::from(t.as_str());
+    let mut off = |t: String| {
+        let rule = serde_json::Value::from(t);
         if let Some(d) = deny.as_array_mut()
             && !d.contains(&rule)
         {
             d.push(rule);
         }
+    };
+    for t in entry.map(|e| e.disabled_tools.as_slice()).unwrap_or_default() {
+        if !uran_web_proto::agents::BUILTIN_TOOLS.contains(&t.as_str()) {
+            return Err(bad("disabled tool"));
+        }
+        off(t.clone());
+    }
+    // 關掉的 uran tool：不列出，不佔 context (core 也拒絕)
+    for t in entry.into_iter().flat_map(|e| e.tools_off()) {
+        off(format!("mcp__uran__{t}"));
+    }
+    if !browser_view {
+        off("mcp__uran__show_browser".into());
     }
     let mut permissions = serde_json::json!({
         "allow": list(&agent, "allow"),
@@ -2042,7 +2053,15 @@ pub fn session_settings(
     if e.compact.is_some_and(|c| c != 0) {
         return Err(bad("compact"));
     }
-    let env = e.session_env();
+    // managed Skill 不能以 deny 拿掉 (`Skill(uran)` 只擋執行，仍列在 context)
+    if !e.uran_skill {
+        v["skillOverrides"] = serde_json::json!({"uran": "off"});
+    }
+    let mut env = e.session_env();
+    // `chromium-view.sh` 不另開 DevTools 連線
+    if !browser_view {
+        env.insert("URAN_BROWSER_VIEW".into(), "0".into());
+    }
     if !env.is_empty() {
         v["env"] = serde_json::Value::Object(env);
     }
@@ -2142,6 +2161,7 @@ pub fn session_settings_text(
         cfg.agents.get(agent).and_then(|a| a.permission_mode.as_deref()),
         entry.as_ref(),
         &denied,
+        cfg.agent.browser_view,
     )
 }
 
@@ -2221,7 +2241,7 @@ mod agent_files {
             let managed: serde_json::Value = serde_json::from_str(&managed_text).unwrap();
             let agent = r#"{"permissions": {"allow": ["Bash", "Read"], "ask": ["WebFetch"], "deny": ["Bash(env)", "Bash(curl *)"]}}"#;
             let out: serde_json::Value =
-                serde_json::from_str(&session_settings(agent, &managed_text, None, None, &[]).unwrap()).unwrap();
+                serde_json::from_str(&session_settings(agent, &managed_text, None, None, &[], true).unwrap()).unwrap();
             let keys: Vec<&str> = out.as_object().unwrap().keys().map(String::as_str).collect();
             assert_eq!(keys, ["disableAllHooks", "env", "hooks", "permissions", "statusLine"]);
             assert_eq!(
@@ -2262,19 +2282,20 @@ mod agent_files {
             r#"{"permissions": {"defaultMode": "bypassPermissions"}}"#,
             "not json",
         ] {
-            assert!(session_settings(bad, &managed, None, None, &[]).is_err(), "{bad}");
+            assert!(session_settings(bad, &managed, None, None, &[], true).is_err(), "{bad}");
         }
         // managed 沒有 hooks 或 statusLine (格式不符)：拒絕 (fail closed)
-        assert!(session_settings("{}", r#"{"permissions": {}}"#, None, None, &[]).is_err());
-        assert!(session_settings("{}", "[]", None, None, &[]).is_err());
+        assert!(session_settings("{}", r#"{"permissions": {}}"#, None, None, &[], true).is_err());
+        assert!(session_settings("{}", "[]", None, None, &[], true).is_err());
         // Agent 的 permission mode：寫成 defaultMode，bypass 仍被 managed 禁用；bypass 與變形拒絕
         let v: serde_json::Value =
-            serde_json::from_str(&session_settings("{}", &managed, Some("acceptEdits"), None, &[]).unwrap()).unwrap();
+            serde_json::from_str(&session_settings("{}", &managed, Some("acceptEdits"), None, &[], true).unwrap())
+                .unwrap();
         assert_eq!(v["permissions"]["defaultMode"], "acceptEdits");
         assert_eq!(v["permissions"]["disableBypassPermissionsMode"], "disable");
         // 沒有 Agent 設定時也明確帶預設的壓縮容量
         let none: serde_json::Value =
-            serde_json::from_str(&session_settings("{}", &managed, None, None, &[]).unwrap()).unwrap();
+            serde_json::from_str(&session_settings("{}", &managed, None, None, &[], true).unwrap()).unwrap();
         assert_eq!(
             none["env"],
             serde_json::json!({"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "400000"})
@@ -2286,7 +2307,7 @@ mod agent_files {
         };
         let env = |e: &crate::agents::AgentEntry| -> serde_json::Value {
             let v: serde_json::Value =
-                serde_json::from_str(&session_settings("{}", &managed, None, Some(e), &[]).unwrap()).unwrap();
+                serde_json::from_str(&session_settings("{}", &managed, None, Some(e), &[], true).unwrap()).unwrap();
             v["env"].clone()
         };
         assert_eq!(
@@ -2332,14 +2353,22 @@ mod agent_files {
         // 百分比已移除：0 以外的 compact 拒絕 (不會變成 CLAUDE_AUTOCOMPACT_PCT_OVERRIDE)
         for c in [1, 70, 100, 101] {
             assert!(
-                session_settings("{}", &managed, None, Some(&entry(&|e| e.compact = Some(c))), &[]).is_err(),
+                session_settings("{}", &managed, None, Some(&entry(&|e| e.compact = Some(c))), &[], true).is_err(),
                 "{c}"
             );
         }
         // 關掉的內建 tool：加在 deny (managed 的 deny 仍在、不重複)；不認得的名稱拒絕
         let tools = |list: &[&str]| entry(&|e| e.disabled_tools = list.iter().map(|t| t.to_string()).collect());
         let off_tools: serde_json::Value = serde_json::from_str(
-            &session_settings("{}", &managed, None, Some(&tools(&["WebFetch", "WebSearch"])), &[]).unwrap(),
+            &session_settings(
+                "{}",
+                &managed,
+                None,
+                Some(&tools(&["WebFetch", "WebSearch"])),
+                &[],
+                true,
+            )
+            .unwrap(),
         )
         .unwrap();
         let deny = off_tools["permissions"]["deny"].as_array().unwrap();
@@ -2348,13 +2377,49 @@ mod agent_files {
         assert!(deny.len() > 2, "managed deny rules are kept");
         for bad in ["Bash(rm *)", "*", "webfetch", "mcp__uran__push"] {
             assert!(
-                session_settings("{}", &managed, None, Some(&tools(&[bad])), &[]).is_err(),
+                session_settings("{}", &managed, None, Some(&tools(&[bad])), &[], true).is_err(),
                 "{bad}"
             );
         }
+        // 關掉的 uran tool 與 Skill、瀏覽器畫面：各自只多出自己的那一項；預設什麼都不加
+        let v = |e: &crate::agents::AgentEntry, view: bool| -> serde_json::Value {
+            serde_json::from_str(&session_settings("{}", &managed, None, Some(e), &[], view).unwrap()).unwrap()
+        };
+        let base = v(&entry(&|_| {}), true);
+        let added = |v: &serde_json::Value| -> Vec<String> {
+            let old = base["permissions"]["deny"].as_array().unwrap();
+            let new = v["permissions"]["deny"].as_array().unwrap();
+            assert!(old.iter().all(|r| new.contains(r)), "managed deny rules are kept");
+            new.iter()
+                .filter(|r| !old.contains(r))
+                .map(|r| r.as_str().unwrap().to_string())
+                .collect()
+        };
+        assert!(base.get("skillOverrides").is_none() && base["env"].get("URAN_BROWSER_VIEW").is_none());
+        assert_eq!(
+            added(&v(&entry(&|e| e.tune_self = false), true)),
+            ["mcp__uran__tune_self"]
+        );
+        assert_eq!(
+            added(&v(&entry(&|e| e.propose_setting = false), true)),
+            ["mcp__uran__propose_setting"]
+        );
+        assert_eq!(
+            added(&v(&entry(&|e| e.draft_issue = false), true)),
+            ["mcp__uran__draft_issue"]
+        );
+        let blind = v(&entry(&|_| {}), false);
+        assert_eq!(added(&blind), ["mcp__uran__show_browser"]);
+        assert_eq!(blind["env"]["URAN_BROWSER_VIEW"], "0");
+        let skill = v(&entry(&|e| e.uran_skill = false), true);
+        assert_eq!(skill["skillOverrides"], serde_json::json!({"uran": "off"}));
+        assert!(added(&skill).is_empty());
         assert!(none["permissions"].get("defaultMode").is_none());
         for bad in ["bypassPermissions", "BypassPermissions", "acceptedits", ""] {
-            assert!(session_settings("{}", &managed, Some(bad), None, &[]).is_err(), "{bad}");
+            assert!(
+                session_settings("{}", &managed, Some(bad), None, &[], true).is_err(),
+                "{bad}"
+            );
         }
     }
 

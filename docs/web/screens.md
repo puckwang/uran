@@ -150,7 +150,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
         | 連不上，稍後自動重試 | 附原因 |
     - 放寬 (開指揮、開任務佇列、多了可指揮的 Agent 或改成全部、加深層數、多了代你核准的請求、`conduct` 放寬；層數與範圍只在指揮開著時算) 儲存前先確認「放寬工作模式」，列出每一項與高風險的後果；代核准改成立即生效時再確認一次。稽核記 `loosening`；收窄不必確認。
     - `modes`、`thread_depth`、`approves`、`conduct`、`effort`、`pending_approvals`、`pending_per_action`、`notify`、`quota_resume`、`color`、`icon_only`、`remote` 只在改過時送出，省略時 core 保留原值 (其他欄位每次都送)。core 沒有回傳 `modes` 時，`coordinates` 有值視為開著指揮、任務佇列關著。
-- 執行：Environment、模型、permission mode、思考深度 (預設與 `low`、`medium`、`high`、`xhigh`、`max`，見 `effort`)、Subagent 模型、等待核准上限與同一種操作上限 (見 [`pending_approvals`](../configuration.md#agents名稱)；調高先確認)、瀏覽器通知 (見 [`notify`](../configuration.md#agents名稱))、配額用完後 (見 [`quota_resume`](../configuration.md#agents名稱)；改成自動續跑先確認)。
+- 執行：Environment、模型、permission mode、思考深度 (預設與 `low`、`medium`、`high`、`xhigh`、`max`，見 `effort`)、Subagent 模型、等待核准上限與同一種操作上限 (見 [`pending_approvals`](../configuration.md#agents名稱)；調高先確認)、瀏覽器通知 (見 [`notify`](../configuration.md#agents名稱))、配額用完後 (見 [`quota_resume`](../configuration.md#agents名稱)；改成自動續跑先確認)，與預設開啟的開關：記下待追認、自我檢討、自己調設定、提議改設定、起草 uran 的 Issue、uran 使用說明。
   - 換到網域或套件較多的 Environment 時先確認，並列出多了什麼。前端不讀全域白名單，新 Environment 自己的項目已在全域時也會問。
   - 模型：選單為預設、`opus`、`sonnet`、`haiku`、`fable`、其他 (另一欄輸入 model ID)，格式見 [`model`](../configuration.md#agents名稱)。
   - Permission mode：沿用 settings.json、`default`、`acceptEdits`、`plan`、`auto`、`dontAsk`，見 [`permission_mode`](../configuration.md#agents名稱)。改成較寬鬆的 mode 時稽核記 `loosening`。選 `plan` 時以 `!` 提示任務做不完 (只能提出計畫)。

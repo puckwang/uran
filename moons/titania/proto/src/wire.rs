@@ -1859,11 +1859,12 @@ pub struct TaskCounts {
 }
 
 /// 各台自己的設定，不跟著別台：依機器而定的，與連到外部服務的身分
-pub const OWN_KEYS: [&str; 21] = [
+pub const OWN_KEYS: [&str; 22] = [
     "engine",
     "auto_restart",
     "workspace",
     "updates.check",
+    "backup.enabled",
     "agent.memory",
     "agent.cpus",
     "agent.prevent_sleep",

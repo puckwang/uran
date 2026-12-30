@@ -111,6 +111,10 @@ export const FORMS: Record<FormSection, Group[]> = {
       ],
     },
     {
+      title: "備份",
+      rows: [{ key: "backup.enabled", label: "自動備份", kind: BOOL }],
+    },
+    {
       title: "套用設定",
       rows: [{ key: "auto_restart", label: "改設定後自動套用", kind: BOOL }],
     },
@@ -179,6 +183,13 @@ export const FORMS: Record<FormSection, Group[]> = {
     {
       title: "電源",
       rows: [{ key: "agent.prevent_sleep", label: "工作中不休眠 (macOS)", kind: BOOL }],
+    },
+    {
+      title: "工作方式",
+      rows: [
+        { key: "agent.browser_view", label: "瀏覽器畫面", kind: BOOL },
+        { key: "agent.project_maps", label: "專案地圖", kind: BOOL },
+      ],
     },
   ],
   // 任務佇列：從 GitLab 建任務 (觸發、觸發者、不受信任的建立者、輪詢) 與誰能接任務；鍵名同 gitlab.*
@@ -442,6 +453,9 @@ export const HELP: Record<string, string> = {
   "agent.git_user_email": "Agent commit 的作者 email。預設 claude-agent@localhost。",
   "agent.image_max_age_days": "Agent 的系統套件或 Chromium 安裝超過這麼多天時，提醒你重建 image。預設 7；0 為不提醒。",
   "updates.check": "每天查一次 Claude Code 與 uran 有沒有新版，只通知，不自動更新。\nClaude Code 經 Portia 查 npm registry；uran 由主機連 github.com 查。",
+  "backup.enabled": "每 15 分鐘備份對話、任務、記憶與設定，資料庫每天一次。預設開啟。\n關閉後不再產生新的，舊的留著，仍可還原。還原前自動存的那一份照做。",
+  "agent.browser_view": "在對話中看、標註與接手 Agent 的瀏覽器。預設開啟。\n關閉後 Agent 照常用瀏覽器，只是你看不到，也不能接手。已經開著的瀏覽器要重開才會關掉連線。",
+  "agent.project_maps": "請 Agent 為每個 repo 寫一份專案地圖，之後先讀它再找檔案。預設開啟。\n關閉後不寫也不讀，寫過的留著。下一個 session 生效。",
   "agent.npm_min_age_days": "建置 image 時，Claude Code 與相依套件只用發佈超過這麼多天的版本。預設 3。\n0 為不等。",
   "agent.apt_packages": "image 額外安裝的 Ubuntu 套件，安裝時以 root 執行套件的腳本。",
   "agent.lsp": "讓 Agent 查定義、引用與型別。預設不載入。\nC# 會執行 repo 的程式。",
@@ -557,7 +571,7 @@ export const HELP: Record<string, string> = {
   "web.max_hours": "登入後最多多久要重新登入，1 到 72 小時。預設 12。",
   "web.watch_wakes_per_day": "盯的 MR 有變動時，每段對話 24 小時內最多喚醒幾次，1 到 1000。預設 40。\n超過的併到下一次；另外也受每小時的喚醒上限限制。",
   "web.new_chat_agent": "新增對話時 Agent 選單先選哪個，也可以選其他主機的。預設是清單的第一個。\nAgent 不在了或那台連不上時，選這台的第一個。從某個 Agent 新增時仍用那個 Agent。",
-  "web.self_wakes": "你沒回覆時，Agent 在一段對話與它的 Thread 最多能排幾次稍後喚醒，1 到 1000。預設 20。\n你送出訊息後重新計算。",
+  "web.self_wakes": "你沒回覆時，Agent 在一段對話與它的 Thread 最多能排幾次稍後喚醒，0 到 1000。預設 20。\n你送出訊息後重新計算。\n0：不能排；已經排好的照常喚醒。",
   "web.chat_minutes": "一個回合最多跑多久，1 到 1440 分鐘。預設 300。\n時間到就停止，你送下一句會接著做。等你回答的時間不算，最多扣同樣的長度；逾時沒回答的照算。下一個回合生效。",
   "web.background_minutes": "回合已回答完，但背景指令還沒結束時，再等多久就停止並通知，0 到 1440 分鐘。預設 10；0 為不停止。\n以 uran-bg 啟動的程式不受影響。下一個回合生效。",
   "web.chat_images": "保存 Agent 讀到的圖片 (例如截圖)，在對話中顯示。預設開啟。\n圖片裡的秘密不會遮蔽。圖片存在 ~/.uran/state/chats，對話刪除時一併刪除。下一個回合生效。",

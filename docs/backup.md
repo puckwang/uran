@@ -26,6 +26,7 @@ next: uran start
 - 沒有改變的內容各份共用，多一份只多出改變的部分
 - PostgreSQL 超過 2 GiB 時不備份，並發通知
 - 一小時都沒有備份成功時，在[待辦](web/inbox.md)發通知；原因也列在 `uran backup list`
+- 不需要時以 [`backup.enabled`](configuration.md#backup) 關閉：不再產生新的，舊的留著，還原前另存的那一份照做
 - 一份最多 8 GiB。太大或讀不到的檔案略過，`uran backup list` 寫出幾個
 
 ## 還原

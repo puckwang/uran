@@ -36,6 +36,11 @@ export interface AgentForm extends Conduct {
   confirm_later: boolean;
   /** 不順的回合後提出檢討 */
   retro: boolean;
+  /** 自己調設定、提議改設定、起草 uran 的 Issue、內建的 uran Skill */
+  tune_self: boolean;
+  propose_setting: boolean;
+  draft_issue: boolean;
+  uran_skill: boolean;
   /** 配額用完後：空字串為預設 (auto) */
   quota_resume: string;
   /** 遠端控制 */
@@ -88,6 +93,10 @@ export function agentForm(d: AgentDetail): AgentForm {
     notify: d.notify === false ? "false" : "",
     confirm_later: d.confirm_later ?? true,
     retro: d.retro ?? true,
+    tune_self: d.tune_self ?? true,
+    propose_setting: d.propose_setting ?? true,
+    draft_issue: d.draft_issue ?? true,
+    uran_skill: d.uran_skill ?? true,
     quota_resume: str(d.quota_resume),
     remote: d.remote ?? false,
     effort: str(d.effort),
@@ -160,6 +169,10 @@ export function agentBody(fresh: AgentDetail, f: AgentForm): Record<string, unkn
     ...(f.notify === agentForm(fresh).notify ? {} : { notify: f.notify === "false" ? false : null }),
     ...(f.confirm_later === (fresh.confirm_later ?? true) ? {} : { confirm_later: f.confirm_later }),
     ...(f.retro === (fresh.retro ?? true) ? {} : { retro: f.retro }),
+    ...(f.tune_self === (fresh.tune_self ?? true) ? {} : { tune_self: f.tune_self }),
+    ...(f.propose_setting === (fresh.propose_setting ?? true) ? {} : { propose_setting: f.propose_setting }),
+    ...(f.draft_issue === (fresh.draft_issue ?? true) ? {} : { draft_issue: f.draft_issue }),
+    ...(f.uran_skill === (fresh.uran_skill ?? true) ? {} : { uran_skill: f.uran_skill }),
     ...(f.color === str(fresh.color) ? {} : { color: f.color || null }),
     ...(f.icon_only === (fresh.icon_only ?? false) ? {} : { icon_only: f.icon_only }),
     ...(f.quota_resume === str(fresh.quota_resume) ? {} : { quota_resume: f.quota_resume || null }),
@@ -190,6 +203,10 @@ const FIELD_LABEL: Record<keyof AgentForm, string> = {
   notify: "瀏覽器通知",
   confirm_later: "記下待追認",
   retro: "自我檢討",
+  tune_self: "自己調設定",
+  propose_setting: "提議改設定",
+  draft_issue: "起草 uran 的 Issue",
+  uran_skill: "uran 使用說明",
   quota_resume: "配額用完後",
   remote: "遠端控制",
   effort: "思考深度",

@@ -898,6 +898,8 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
   const annotate = useAnnotate(id);
   const view: BrowserSlot = browser ?? { on: ownBrowser, set: setOwnBrowser, pane: <BrowserPane chat={id} onMark={chat != null && canType(chat.state) ? annotate.mark : undefined} onClose={() => setOwnBrowser(false)} /> };
   const openBrowser = useStable(() => view.set(true));
+  // 開關是這台的：其他主機的由那台的 core 決定
+  const browserOff = useFeatures().off("agent.browser_view") && useHost() === null;
   const [sent, setSent] = useState(0);
   /** 送出中的是停止或結束 (只在按下的那顆轉圈) */
   const [doing, setDoing] = useState<"stop" | "close" | "reopen" | null>(null);
@@ -1040,10 +1042,12 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
                   <Icon name={tools === "shown" ? "check" : "tool"} />
                   顯示所有 tool 呼叫
                 </button>
-                <button type="button" role="menuitemcheckbox" aria-checked={view.on} className="menu-item" onClick={() => (close(true), view.set(!view.on))}>
-                  <Icon name={view.on ? "check" : "globe"} />
-                  瀏覽器畫面
-                </button>
+                {(!browserOff || view.on) && (
+                  <button type="button" role="menuitemcheckbox" aria-checked={view.on} className="menu-item" onClick={() => (close(true), view.set(!view.on))}>
+                    <Icon name={view.on ? "check" : "globe"} />
+                    瀏覽器畫面
+                  </button>
+                )}
                 {!side && (
                   <>
                     <div className="menu-sep" role="separator" />

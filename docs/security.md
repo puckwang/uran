@@ -311,6 +311,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 放行資料庫、內部服務等於讓 agent 使用它們的全部功能，用權限最小的帳號
     - 名稱解析到區域網路的位址時照常放行；egress 每次連線各自解析，DNS 由他人控制的名稱可以改指向區域網路
 - **放寬：Chromium 的 DevTools 連線**：為了[瀏覽器畫面](web/chats.md#瀏覽器畫面)，Playwright 啟動的 Chromium 都多聽一個隨機 port，只在容器內的 `127.0.0.1`
+    - [`agent.browser_view`](configuration.md#agent-容器) 設為 `false` 時不開，也不能接手。它由 session 的環境變數傳入，Agent 自己可以改：用來省掉不需要的連線，不是隔離 Agent 的界線
     - 同一個容器的程序可以操作它，也讀得到其中的 cookie。它們本來就是同一個使用者
     - 網頁連不到：Chromium 拒絕帶 `Origin` 的 WebSocket 與不是 IP 或 localhost 的 Host
     - 不要核准轉送這個 port：主機上的程式就能操作那個瀏覽器

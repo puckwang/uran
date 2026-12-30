@@ -51,6 +51,12 @@
 - Agent 可以合併範圍內的 MR (`merge_mr`)，預設每次經你核准。核准卡片列出分支、commit、pipeline 結果、未解決的討論與核准數，之後有新的 push 就要重新核准。見 [docs/mcp-tools.md](docs/mcp-tools.md#留言與審查)
     - 「設定 → 權限 → 合併 MR」可以改成允許或拒絕。改成允許時不再問你，合併後收不回
     - 主對話預設不能代核准，要在 Agent 頁勾選「合併 MR」
+- 更多功能可以關掉，預設都維持開啟
+    - 「設定 → 一般」：自動備份 (`backup.enabled`)，關閉後舊的備份仍可還原
+    - 「設定 → Agent 共用設定」：瀏覽器畫面 (`agent.browser_view`)、專案地圖 (`agent.project_maps`)
+    - 「設定 → WebUI」：Agent 連續自己喚醒的次數可以設成 0
+    - 「設定 → 內建規則」：Agent 申請轉送 port 可以設成「拒絕」
+    - 每個 Agent 各自設定：自己調設定、提議改設定、起草 uran 的 Issue、uran 使用說明 (內建的 `uran` Skill)
 
 ### Changed
 - 主控的主機在畫面上叫 `manager`，和加入的主機以圖示區分。`uran host allow` 沒有帶 `--name` 時，替連進來的電腦取名 `manager`；設定跟著的電腦還沒有名稱時自動補上，已經取過的不變

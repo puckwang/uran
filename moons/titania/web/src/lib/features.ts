@@ -39,6 +39,8 @@ export interface FeatureState {
   /** 讀不到設定的原因 */
   error: string | null;
   on: (f: Feature) => boolean;
+  /** 預設開啟的開關 (設定的鍵) 被關掉了；還沒讀到、讀不到或舊版沒有這個鍵時為否 */
+  off: (key: string) => boolean;
   /** 開著，或可以開 (`canTurnOn`) */
   setUp: (f: Feature) => boolean;
   reload: () => void;
@@ -62,7 +64,7 @@ export function featureState(entries: readonly ConfigEntry[] | null, error: stri
   // 讀不到設定：不知道開著沒有，都列出來 (關著的由 core 拒絕)，不讓在用的功能默默消失
   const unknown = entries === null && error !== null;
   const on = (f: Feature) => unknown || value(FEATURE_KEYS[f]) === true;
-  return { ready: entries !== null, error, on, setUp: (f) => unknown || (entries !== null && canTurnOn(f, value)), reload };
+  return { ready: entries !== null, error, on, off: (key) => value(key) === false, setUp: (f) => unknown || (entries !== null && canTurnOn(f, value)), reload };
 }
 
 export const Features = createContext<FeatureState>(featureState(null));

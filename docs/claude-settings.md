@@ -83,7 +83,7 @@
 - **不附的文件**：安全設計、架構、開發、roadmap 與 WebUI 的 API；誘餌檔的位置也從附上的文件拿掉
 - **現況與改設定**：Skill 使用 MCP 的 [`uran_info`、`propose_setting`](mcp-tools.md#查詢與提出設定)，放寬一律由你核准
 - **更新**：隨 binary 升級，下次 `uran start` 重建 agent 容器
-- **關閉**：在 Agent 的 `disabled_tools` 關掉 `Skill`，會連其他 Skill 一起關掉
+- **關閉**：Agent 頁的「uran 使用說明」([`uran_skill`](configuration.md#agents名稱))，其他 Skill 不受影響
 - 編輯容器 (`uran agent --edit-claude`) 不掛載
 
 ## 讓 Agent 修改 Environment 的 Claude 設定

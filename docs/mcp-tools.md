@@ -120,6 +120,7 @@ Agent 回顧自己的用量並調整自己的設定，用法寫在 tool 的說�
     - 最近 7 天自己發生的[狀況](improve.md#重複的狀況)與次數 (`troubles_7d`，最多 20 種)
     - 只有 metadata；標題是不可信的文字
 - `tune_self`：調整自己的一個設定 (範圍見 [`agents.<名稱>`](configuration.md#agents名稱))，附原因，下一個 session 生效
+    - [`tune_self = false`](configuration.md#agents名稱) 的 Agent 不列出
     - 只有低風險的欄位；權限、網路、秘密、Environment、指揮關係不能調
     - 請求要來自自己的 Environment；每 24 小時 10 次，值沒有改變時不算也不寫稽核
     - 寫稽核 (`settings_changed`，`via: mcp`)；Agent 在回覆中告訴使用者改了什麼
@@ -129,6 +130,7 @@ Agent 回顧自己的用量並調整自己的設定，用法寫在 tool 的說�
     - 該區間用到 80% 以上、`quota_resume` 為 `auto`、這段對話還沒有等待時才接受
     - `note` (交接，最多 500 字元) 遮蔽秘密後附在續跑的訊息；使用者在 WebUI 看得到、可取消
 - `draft_issue`：問題出在 uran 時，起草 uran 的 GitHub Issue
+    - [`draft_issue = false`](configuration.md#agents名稱) 的 Agent 不列出
     - 只回預填的 `github.com` 網址，由使用者檢查後送出；uran 不連 GitHub
     - 含下列內容時拒絕，錯誤指出類別；設定中的名稱另指出是哪一個
         - 秘密、主機路徑、GitLab 主機名稱
@@ -465,6 +467,7 @@ GitLab 的 CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml
     - 可以用 `propose_setting` 提出、且與預設值不同的設定；含秘密的值與監督 Agent 的設定不列
     - 處理過不受信任任務的 session：不列設定
 - `propose_setting`：`{key, value, reason}` 提出一項設定變更，你核准後由 uran 寫入
+    - [`propose_setting = false`](configuration.md#agents名稱) 的 Agent 不列出
     - `key`：WebUI [可直接改的設定鍵](web/README.md#設定)，或 `network` (在自己的 Environment 允許一個網域)
     - `value`：取代整個值，清單也是；`null` 恢復預設
     - 核准：每次都由你決定，不能設成通知，主對話也不能代核准；摘要有舊值、新值與原因，放寬的標示 `LOOSENS`，變更後會停止處理 GitLab 任務的標示 `WARNING`
@@ -507,6 +510,7 @@ GitLab 的 CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml
     - 核准：每次；核准後在背景安裝，完成後同一個 session 可直接使用
     - 官方 image 建立未滿 3 天、沒有這個版本或下載失敗時，核准改為 `denied`，Environment 頁顯示原因
 - `request_forward`：把 Environment 容器內的 port 永久轉送到主機 `127.0.0.1:<port>`
+    - [`permissions.forward`](configuration.md#權限模式) 為 `deny` 時直接拒絕，不請你核准
     - `name` (選用)：改以 [`https://<name>.localhost:<web.dev_port>`](architecture.md#https-轉送) 開啟；名稱已被使用時拒絕，不建立核准
     - port 1024..=65535，WebUI 的 `web.port` 拒絕
     - 別的 Environment 已轉送、與 `db.forward` 相同、或 Environment 的永久轉送已滿時拒絕，不建立核准；已滿時列出佔用的 port

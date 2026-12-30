@@ -523,7 +523,13 @@ impl Store {
     // ------------------------------------------------------------ 稍後喚醒
 
     /// 設定稍後喚醒：每段對話最多 [`MAX_WAKES`] 個等待中；使用者下次開口前，整棵 Thread 樹合計最多設定 `limit` 次
+    /// `limit` 為 0：使用者關掉了
     pub fn wake_set(&self, chat: &str, agent: &str, text: &str, due_ms: i64, limit: u32) -> Result<i64> {
+        if limit == 0 {
+            return Err(Error::new(
+                "the user turned off waking a chat later (web.self_wakes is 0); stop and tell the user where things stand",
+            ));
+        }
         self.immediate(|| {
             if self.wakes_set(chat)?.len() >= MAX_WAKES {
                 return Err(Error::new(format!(
@@ -911,6 +917,11 @@ mod tests {
         }
         s.user_spoke(&t).unwrap();
         set(A).unwrap();
+        // 0：使用者關掉了；已經約好的留著
+        let n = s.wakes_set(A).unwrap().len();
+        let e = s.wake_set(A, "main", "check", 0, 0).unwrap_err();
+        assert!(e.0.contains("turned off"), "{}", e.0);
+        assert_eq!(s.wakes_set(A).unwrap().len(), n);
         // 每段對話等待中的上限
         for _ in 0..3 {
             s.wake_set(A, "main", "check", 0, 1000).unwrap();

@@ -107,6 +107,26 @@ pub const MANAGED_MCP: &str = "config/managed-mcp.json";
 const MANAGED_MCP_NAME: &str = "managed-mcp.json";
 /// 給 agent 的共用規則 (managed memory)，掛在 `/etc/claude-code/CLAUDE.md`
 pub const MANAGED_MEMORY: &str = "workspace/CLAUDE.md";
+/// `agent.project_maps` 開著時才有的句子，在共用規則中以這兩個記號包住
+const MAPS: [&str; 2] = ["<!-- maps -->", "<!-- /maps -->"];
+
+/// 依設定的共用規則 ([`MANAGED_MEMORY`])
+pub fn managed_memory(cfg: &Config) -> String {
+    let text = include_str!("../../runtime/workspace/CLAUDE.md");
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once(MAPS[0]) {
+        let (inside, after) = after.split_once(MAPS[1]).unwrap_or((after, ""));
+        out.push_str(before);
+        if cfg.agent.project_maps {
+            out.push_str(inside);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
 pub const MANAGED_TEMPLATE: &str = include_str!("../../runtime/config/managed-settings.json");
 
 /// 可設定的規則 (內嵌的 managed-settings 中預設為 deny)：force push 依 `gitlab.force_push`，
@@ -999,9 +1019,11 @@ pub fn sha256_hex(data: &[u8]) -> String {
 /// 把內嵌資源與合成的設定寫到 `build`；compose 自動讀的 `.env` 與 override 檔一律移除。
 pub fn write_build_dir(build: &Path, cfg: &Config, learn_until: Option<u64>) -> Result<()> {
     // managed-settings 是合成後的版本 (下面寫)：不先寫內嵌的範本 (內容不同，會白白換掉掛載中的檔案)
-    for (rel, data, exec) in ASSETS.iter().filter(|(rel, _, _)| *rel != MANAGED_SETTINGS) {
+    let rendered = [MANAGED_SETTINGS, MANAGED_MEMORY];
+    for (rel, data, exec) in ASSETS.iter().filter(|(rel, _, _)| !rendered.contains(rel)) {
         write_file(build, rel, data, *exec)?;
     }
+    write_file(build, MANAGED_MEMORY, managed_memory(cfg).as_bytes(), false)?;
     // 衛星原始碼：逐檔覆寫 (其他 uran 指令可能正在建置，不先整個刪除)，再移除不在內嵌清單中的殘留檔案
     for (rel, data, exec) in SATELLITE_FILES {
         write_file(build, rel, data, *exec)?;
@@ -2568,6 +2590,26 @@ mod tests {
         // 不認得的值 (設定檔被手動改壞、check 之前) 一律放回 deny
         let (deny, _, _) = render("Allow", "yes");
         assert!(has(&deny, &FORCE_PUSH_RULES) && has(&deny, &DISCARD_RULES));
+    }
+
+    /// 共用規則的專案地圖：關掉時整段不寫，其他文字不變；記號不留給 Agent
+    #[test]
+    fn project_maps_can_be_left_out_of_the_shared_rules() {
+        let mut cfg = Config::default();
+        let on = managed_memory(&cfg);
+        cfg.agent.project_maps = false;
+        let off = managed_memory(&cfg);
+        assert!(on.contains("先定位再讀：專案地圖 → LSP") && on.contains("- 專案地圖在自己資料夾的 `maps/`"));
+        assert!(off.contains("先定位再讀：LSP"));
+        for gone in ["專案地圖", "maps", "uran-map"] {
+            assert!(!off.contains(gone), "{gone}");
+        }
+        assert!(!on.contains("<!--") && !off.contains("<!--"));
+        assert_eq!(on.lines().count(), off.lines().count() + 1);
+        assert_eq!(off.lines().filter(|l| !on.lines().any(|x| x == *l)).count(), 1);
+        let t = tempfile::tempdir().unwrap();
+        write_build_dir(t.path(), &cfg, None).unwrap();
+        assert_eq!(std::fs::read_to_string(t.path().join(MANAGED_MEMORY)).unwrap(), off);
     }
 
     /// 權限模式：預設高風險留在 deny、其他 deny 規則移除 (notify)、背景執行移出 ask、CLAUDE.md 留在 ask；

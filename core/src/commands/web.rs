@@ -1733,7 +1733,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ChatsJobStop(a) => super::chat_jobs::stop(ctx, mask, actor, a),
         Op::ChatsBrowser(a) => super::browser_view::read(ctx, a),
         Op::ChatsBrowserHold(a) => super::browser_view::hold(ctx, actor, a),
-        Op::ChatsBrowserInput(a) => super::browser_view::input(a),
+        Op::ChatsBrowserInput(a) => super::browser_view::input(ctx, a),
         Op::ChatsThreads(a) => super::web_chats::threads(ctx, a),
         Op::ChatsStart(a) => super::once::by_user(ctx, a.request.as_ref(), "chats.start", a, || {
             super::web_chats::start(ctx, mask, actor, a)
@@ -5524,6 +5524,19 @@ mod tests {
             assert_eq!(save(json!({"retro": bad})), false, "{bad}");
         }
         assert_eq!([on("confirm_later"), on("retro")], [true, true]);
+        // 其他預設開的開關：各自獨立，省略時保留
+        const KEYS: [&str; 4] = ["tune_self", "propose_setting", "draft_issue", "uran_skill"];
+        let all = || KEYS.map(|k| on(k) == json!(true));
+        assert_eq!(all(), [true; 4]);
+        for (i, key) in KEYS.iter().enumerate() {
+            assert_eq!(save(json!({*key: false})), true, "{key}");
+            assert_eq!(save(json!({"model": "opus"})), true);
+            assert_eq!(all(), std::array::from_fn(|j| i != j), "{key}");
+            assert_eq!(save(json!({*key: "true"})), false, "{key}");
+            assert_eq!(save(json!({*key: true})), true, "{key}");
+        }
+        assert_eq!(all(), [true; 4]);
+        assert!(!audit_lines(&c).contains(r#""loosening":true"#));
     }
 
     /// 頭像的顏色與樣式：省略保留，null 回到由名稱決定；清單外的拒絕且設定不變；都不是放寬
