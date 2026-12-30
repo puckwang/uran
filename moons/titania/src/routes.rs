@@ -180,9 +180,11 @@ pub enum Route {
     /// 追認 (`docs/web/confirmations.md`)：清單、同意等動作、修改
     Confirmations,
     ConfirmationsAct,
+    ConfirmationsContext,
     ConfirmationsChange,
     /// 送出前的審核 (`docs/web/reviews.md`)：清單、決定、送出
     Reviews,
+    ReviewsContext,
     ReviewsDecide,
     ReviewsSubmit,
     /// 私有套件 registry：清單 (GET)、新增 (同一路徑的 POST)、移除、順序
@@ -444,7 +446,11 @@ impl Route {
             Route::AuditRecords => Some(&["kind", "days", "q", "agent", "page", "size"]),
             Route::AuditHost => Some(&["days", "q", "category", "origin", "event", "page", "size"]),
             Route::Logs => Some(&["service", "lines"]),
-            Route::FlowsGet | Route::FlowsRun | Route::FlowsVersions => Some(&["id"]),
+            Route::FlowsGet
+            | Route::FlowsRun
+            | Route::FlowsVersions
+            | Route::ConfirmationsContext
+            | Route::ReviewsContext => Some(&["id"]),
             Route::AgentDetail => Some(&["name"]),
             Route::Dashboard => Some(&["range"]),
             Route::Usage => Some(&["range"]),
@@ -491,7 +497,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 167] = [
+pub const FIXED: [(&str, Route); 169] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -638,9 +644,11 @@ pub const FIXED: [(&str, Route); 167] = [
     ("/api/schedules/save", Route::SchedulesSave),
     ("/api/schedules/act", Route::SchedulesAct),
     ("/api/confirmations", Route::Confirmations),
+    ("/api/confirmations/context", Route::ConfirmationsContext),
     ("/api/confirmations/act", Route::ConfirmationsAct),
     ("/api/confirmations/change", Route::ConfirmationsChange),
     ("/api/reviews", Route::Reviews),
+    ("/api/reviews/context", Route::ReviewsContext),
     ("/api/reviews/decide", Route::ReviewsDecide),
     ("/api/reviews/submit", Route::ReviewsSubmit),
     ("/api/settings/upstreams", Route::Upstreams),

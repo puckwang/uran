@@ -29,6 +29,7 @@ import { HostBar, HostsDown } from "./HostBar";
 import { useFarFeature } from "./FeatureGate";
 import { useAlerts } from "./Alerts";
 import { ConfirmPanel } from "./ConfirmPanel";
+import { FileDialogs } from "./FilePanel";
 import { ReviewModal } from "./ReviewModal";
 import { openGroups, Reviews } from "../lib/reviews";
 import { askingChats, inboxCounts, inboxLabel, todo, type KindCounts } from "../lib/inbox";
@@ -451,11 +452,17 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
   useEffect(() => {
     if (cover) closeConfirmations();
   }, [at, cover]);
+  // 到同一段對話的某一段也算
+  const seek = route.page === "chats" ? (route.at ?? null) : null;
+  useEffect(() => {
+    if (cover && seek !== null) closeConfirmations();
+  }, [seek, cover]);
 
   return (
     <AgentLooks.Provider value={looks}>
     <Confirmations.Provider value={confirms}>
     <Reviews.Provider value={reviews}>
+    <FileDialogs>
     <div className="app">
       <a
         className="skip"
@@ -519,6 +526,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
       </div>
       <ReviewModal />
     </div>
+    </FileDialogs>
     </Reviews.Provider>
     </Confirmations.Provider>
     </AgentLooks.Provider>

@@ -3,6 +3,7 @@
 use rusqlite::params;
 
 use super::Store;
+use super::confirmations::{list, stored};
 use crate::error::{Error, Result};
 use crate::time;
 
@@ -16,7 +17,15 @@ const DONE_LISTED: i64 = 100;
 /// 處理完的保留多久 (毫秒；30 天)
 const KEEP_MS: i64 = 30 * time::DAY_MS;
 
-const COLUMNS: &str = "id, agent, chat, task_id, kind, project_id, path, iid, source, call, body, edited, choice, state, note, created_ms, updated_ms";
+const COLUMNS: &str = "id, agent, chat, task_id, kind, project_id, path, iid, source, call, body, edited, choice, state, note, created_ms, updated_ms, why, refs";
+
+/// agent 寫給使用者看的，不送到 GitLab
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reason {
+    pub why: Option<String>,
+    /// 相關的檔案、commit、MR、Issue
+    pub refs: Vec<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommentReview {
@@ -44,6 +53,7 @@ pub struct CommentReview {
     pub note: Option<String>,
     pub created_ms: i64,
     pub updated_ms: i64,
+    pub reason: Reason,
 }
 
 impl CommentReview {
@@ -70,6 +80,7 @@ pub struct NewReview<'a> {
     pub call: &'a str,
     pub body: &'a str,
     pub hash: &'a str,
+    pub reason: &'a Reason,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -106,6 +117,10 @@ impl Store {
                 note: r.get(14)?,
                 created_ms: r.get(15)?,
                 updated_ms: r.get(16)?,
+                reason: Reason {
+                    why: r.get(17)?,
+                    refs: list(r.get(18)?),
+                },
             })
         })
         .map_err(|e| self.db(e))?
@@ -142,8 +157,8 @@ impl Store {
                 )));
             }
             self.review_exec(
-                "INSERT INTO comment_reviews (agent, chat, task_id, kind, project_id, path, iid, source, call, body, hash, created_ms, updated_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
+                "INSERT INTO comment_reviews (agent, chat, task_id, kind, project_id, path, iid, source, call, body, hash, created_ms, updated_ms, why, refs)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13, ?14)",
                 params![
                     n.agent,
                     n.chat,
@@ -156,7 +171,9 @@ impl Store {
                     n.call,
                     n.body,
                     n.hash,
-                    now
+                    now,
+                    n.reason.why,
+                    stored(&n.reason.refs)?
                 ],
             )?;
             Ok(Saved::New(self.conn.last_insert_rowid()))

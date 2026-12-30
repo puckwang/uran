@@ -9035,24 +9035,14 @@ a.mode-chip:hover {
   line-height: 20px;
 }
 
-.cf-card dl {
+.cf-card .dc-facts {
   margin: 0;
   font-size: 13px;
-  line-height: 20px;
 }
-
-.cf-card dl > div {
-  display: grid;
-  grid-template-columns: 56px minmax(0, 1fr);
-  gap: 8px;
-}
-
-.cf-card dt {
-  color: var(--dim);
-}
-
-.cf-card dd {
-  margin: 0;
+/* 側欄窄：名稱放在內容上面 */
+.cf-card .dc-facts > div {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
 }
 
 .cf-ans {
@@ -10119,6 +10109,38 @@ a.fc-s:hover {
   flex-direction: column;
   gap: 12px;
 }
+.rv > * {
+  flex: none;
+}
+.rv-head {
+  display: grid;
+  gap: 2px;
+}
+.rv-head h3 {
+  margin: 0;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+.rv-h,
+.rv-thread h3 {
+  margin: 4px 0 0;
+  font-size: 14px;
+}
+.rv-thread {
+  display: grid;
+  gap: 6px;
+}
+.rv-thread h3 a {
+  margin-left: 8px;
+  font-size: 13px;
+  font-weight: 400;
+}
+/* 說明在最前面，不必分隔線 */
+.rv > .dc-fold:not(:last-child) {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
 .rv-meta {
   display: flex;
   flex-wrap: wrap;
@@ -10178,8 +10200,10 @@ a.fc-s:hover {
   background: var(--bad-bg);
 }
 .rv-replied {
-  flex: none;
-  max-height: 160px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  max-height: 280px;
   margin: 0;
   padding: 0 0 0 12px;
   border-left: 3px solid var(--line);
@@ -10354,6 +10378,154 @@ a.fc-s:hover {
   justify-content: flex-end;
   gap: 8px;
   margin-top: 4px;
+}
+
+/* 一個決定的內容 (components/Decision) */
+.dc-where {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  margin: 0;
+  color: var(--dim);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.dc-facts {
+  display: grid;
+  gap: 8px;
+  margin: 6px 0 2px;
+  line-height: 21px;
+}
+.dc-facts > div {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 12px;
+}
+.dc-facts dt {
+  color: var(--dim);
+  font-size: 13px;
+}
+.dc-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.dc-chose {
+  font-weight: 600;
+}
+.dc-others,
+.dc-refs {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.dc-others {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.dc-others li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 8px 8px 12px;
+}
+.dc-others li + li {
+  border-top: 1px solid var(--line);
+}
+.dc-others li > span {
+  flex: 1;
+  min-width: 0;
+  color: var(--dim);
+  font-size: 13px;
+}
+.dc-others strong {
+  color: var(--fg);
+  font-size: 14px;
+}
+.dc-others .btn {
+  flex: none;
+}
+.dc-refs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.dc-refs li {
+  max-width: 100%;
+}
+.dc-refs .fp-open {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.dc-ref {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-size: 13px;
+  line-height: 20px;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.dc-fold {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line2);
+}
+.dc-fold > button {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 6px;
+}
+.dc-fold p {
+  margin: 0;
+}
+.dc-talk {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding-left: 12px;
+  border-left: 3px solid var(--line);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.dc-talk .me p {
+  white-space: pre-wrap;
+}
+.dc-talk > a {
+  justify-self: start;
+}
+.dc-edit pre {
+  max-height: 320px;
+  overflow: auto;
+}
+@media (max-width: 760px) {
+  .dc-facts > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .dc-fold > button,
+  .dc-refs .fp-open,
+  .dc-ref {
+    min-height: 44px;
+  }
+}
+.fv-dialog {
+  height: min(70vh, 720px);
+  margin: 0 -20px -16px;
+}
+/* 由「到對話中的這一段」捲到的那一項 */
+.ch-i.ch-spot {
+  outline: 2px solid var(--pri);
+  outline-offset: 6px;
+  border-radius: var(--radius);
 }
 
 /* 待辦頁 */

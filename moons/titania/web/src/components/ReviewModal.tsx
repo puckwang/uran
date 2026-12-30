@@ -1,24 +1,27 @@
 // 送出前的審核 (docs/web/reviews.md)：留言一次看一則，label 與 reviewer 的變更一起看，採用或略過；最後一次送出。
 // 決定與修改存在伺服器，關閉後可以接著看。
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import type { GitLabChange, GitLabOverview } from "../api/types";
 import { errorText } from "../lib/coreText";
-import { itemPath } from "../lib/gitlab";
-import { apiOn, HostTag, hostPath } from "../lib/hosts";
-import { Markdown } from "../lib/markdown";
+import { query } from "../lib/format";
+import { itemPath, stateText } from "../lib/gitlab";
+import { HostTag, ItemScope, useHostApi, useHref } from "../lib/hosts";
+import { WORKING } from "../lib/inbox";
+import { Markdown, safeHref } from "../lib/markdown";
 import { replyDraft } from "../lib/reply";
 import { amount, changeRows, codeAround, discussionOf, doneText, groupKey, isChange, itemName, line, openGroups, openReview, place, rowKey, useOpened, useReviews, type ChangeRow, type Review, type ReviewGroup } from "../lib/reviews";
 import { cleanBlock } from "../lib/chat";
 import { clean } from "../lib/text";
 import { useAction, useApi, type ApiState } from "../lib/useApi";
+import { Fold, Refs, Talk } from "./Decision";
 import { useDirtyClose } from "./DirtyClose";
 import { Icon } from "./Icon";
-import { Btn, Dialog, Dot, InlineError, Txt } from "./ui";
+import { Btn, Dialog, Dot, InlineError, Txt, When } from "./ui";
 
 /** 留言的那幾行程式碼 */
 function Code({ c }: { c: Review }) {
-  const v = useApi<{ items: GitLabChange[] }>(hostPath(c.host ?? null, itemPath({ kind: c.kind, project: c.project_id, iid: c.iid }, "changes")));
+  const v = useApi<{ items: GitLabChange[] }>(itemPath({ kind: c.kind, project: c.project_id, iid: c.iid }, "changes"));
   const lines = v.data ? codeAround(v.data.items, c) : null;
   return (
     <figure className="rv-code">
@@ -42,18 +45,145 @@ function Code({ c }: { c: Review }) {
   );
 }
 
-/** 回覆的那一則；`v`：這個 MR、Issue */
+const External = ({ href, children }: { href: string; children: ReactNode }) => (
+  <a href={href} target="_blank" rel="noopener noreferrer">
+    {children}
+  </a>
+);
+
+/** 所回覆的整串討論；`v`：這個 MR、Issue */
 function Replied({ c, v }: { c: Review; v: ApiState<GitLabOverview> }) {
-  const notes = (v.data && discussionOf(v.data.discussions, c)?.notes) || [];
-  const last = notes.filter((n) => !n.system).slice(-1)[0];
-  if (!last) return v.initial ? null : <p className="dim">{v.error ? "讀不到原本的留言" : "原本的留言不在最近的討論裡"}</p>;
+  const notes = ((v.data && discussionOf(v.data.discussions, c)?.notes) || []).filter((n) => !n.system);
+  const url = safeHref(v.data?.web_url ?? "");
+  if (notes.length === 0) return v.initial ? null : <p className="dim">{v.error ? "讀不到原本的留言" : "原本的留言不在最近的討論裡"}</p>;
   return (
-    <blockquote className="rv-replied">
-      <strong>
-        <Txt value={last.author} />
-      </strong>
-      <Markdown source={last.body} />
-    </blockquote>
+    <section className="rv-thread" aria-label="討論串">
+      <h3>
+        討論串 <span className="dim">{notes.length} 則</span>
+        {url !== null && <External href={`${url}#note_${notes[0]!.note_id}`}>在 GitLab 開啟</External>}
+      </h3>
+      <div className="rv-replied" tabIndex={0} role="group" aria-label="討論串的留言">
+        {notes.map((n) => (
+          <div key={n.note_id}>
+            <strong>
+              <Txt value={n.author} />
+            </strong>
+            <Markdown source={n.body} />
+            {n.body_truncated && <p className="dim">內容太長，只列出前面的</p>}
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/** MR、Issue 的標題 (連到 GitLab)；`named`：前面加上 `group/app!128` */
+function Title({ c, v, named = false }: { c: Review; v: ApiState<GitLabOverview>; named?: boolean }) {
+  const name = named ? itemName(c) : "";
+  if (!v.data) return named ? <span>{name}</span> : v.initial ? <span className="skel skel-line" aria-hidden="true" /> : null;
+  const url = safeHref(v.data.web_url);
+  const text = (
+    <>
+      {name} <Txt value={v.data.title} />
+    </>
+  );
+  return url === null ? (
+    <span>{text}</span>
+  ) : (
+    <External href={url}>
+      {text} <Icon name="external" size={13} />
+    </External>
+  );
+}
+
+/** 寫它的對話、Agent 與時間 */
+function Where({ c, children }: { c: Review; children?: ReactNode }) {
+  const href = useHref();
+  return (
+    <p className="dc-where">
+      {c.chat !== null && c.title !== null && (
+        <a href={href({ page: "chats", id: c.chat })}>
+          <Txt value={c.title} />
+        </a>
+      )}
+      <span>
+        {c.chat !== null && c.title !== null && "· "}
+        <Txt value={c.agent} /> · <When ts={c.created_ms} />
+        {children}
+      </span>
+      <HostTag host={c.host} />
+    </p>
+  );
+}
+
+/** 這個 MR、Issue 與寫它的對話 */
+function Head({ c, v }: { c: Review; v: ApiState<GitLabOverview> }) {
+  const o = v.data;
+  return (
+    <div className="rv-head">
+      <h3>
+        <Title c={c} v={v} named />
+      </h3>
+      {o && (
+        <p className="dc-where">
+          <span>
+            <Txt value={o.author} /> 開的 · {stateText(o.state)}
+            {o.source_branch && o.target_branch && (
+              <>
+                {" · "}
+                <Txt value={o.source_branch} /> → <Txt value={o.target_branch} />
+              </>
+            )}
+            {c.kind === "issue" && o.labels.length > 0 && ` · ${o.labels.map(clean).join("、")}`}
+          </span>
+        </p>
+      )}
+      <Where c={c} />
+    </div>
+  );
+}
+
+/** MR、Issue 的說明 (展開才顯示) */
+function Description({ c, v }: { c: Review; v: ApiState<GitLabOverview> }) {
+  const [open, setOpen] = useState(false);
+  if (!v.data?.description) return null;
+  return (
+    <Fold label={`${c.kind === "mr" ? "MR" : "Issue"} 的說明`} open={open} onToggle={() => setOpen(!open)}>
+      <div className="rv-replied" tabIndex={0} role="group" aria-label="說明的內容">
+        <Markdown source={v.data.description} />
+        {v.data.description_truncated && <p className="dim">內容太長，只列出前面的</p>}
+      </div>
+    </Fold>
+  );
+}
+
+/** Agent 寫的理由、相關與當時的對話 */
+function Reasons({ c }: { c: Review }) {
+  const chat = c.title === null ? null : c.chat;
+  return (
+    <>
+      {(c.why !== null || c.refs.length > 0) && (
+        <dl className="dc-facts">
+          {c.why !== null && (
+            <div>
+              <dt>為什麼</dt>
+              <dd>
+                <Txt value={c.why} />
+              </dd>
+            </div>
+          )}
+          {c.refs.length > 0 && (
+            <div>
+              <dt>相關</dt>
+              <dd>
+                <Refs list={c.refs} chat={chat} />
+              </dd>
+            </div>
+          )}
+        </dl>
+      )}
+      {chat !== null && <Talk path={`/api/reviews/context${query({ id: c.id })}`} agent={c.agent} />}
+    </>
   );
 }
 
@@ -72,7 +202,7 @@ function One({ c, v }: { c: Review; v: ApiState<GitLabOverview> }) {
 const starts = (r: ChangeRow) => (r.what === "labels" ? "觸發 label：bot 會開始新任務" : "Bot 成為 reviewer 會開始新任務");
 
 /** label 與 reviewer 的變更：現在的，與每一項要不要採用 */
-function Changes({ rows, on, v, notes, busy, onToggle }: { rows: readonly ChangeRow[]; on: ReadonlySet<string>; v: ApiState<GitLabOverview>; notes: readonly string[]; busy: boolean; onToggle: (r: ChangeRow) => void }) {
+function Changes({ rows, changes, on, v, notes, busy, onToggle }: { rows: readonly ChangeRow[]; changes: readonly Review[]; on: ReadonlySet<string>; v: ApiState<GitLabOverview>; notes: readonly string[]; busy: boolean; onToggle: (r: ChangeRow) => void }) {
   return (
     <>
       {notes.map((n) => (
@@ -102,6 +232,7 @@ function Changes({ rows, on, v, notes, busy, onToggle }: { rows: readonly Change
                 </span>
               </label>
             ))}
+            {changes.map((c) => c.source === what && <Reasons key={c.id} c={c} />)}
           </section>
         );
       })}
@@ -136,6 +267,7 @@ type Pass = { id: number; updated_ms: number };
 
 function Body({ items, onClose }: { items: Review[]; onClose: () => void }) {
   const { reload } = useReviews();
+  const call = useHostApi();
   const act = useAction();
   // 剛決定的先照新的顯示，不等下一次更新
   const [mine, setMine] = useState<ReadonlyMap<number, Partial<Review>>>(new Map());
@@ -169,7 +301,7 @@ function Body({ items, onClose }: { items: Review[]; onClose: () => void }) {
     const kept = (l: readonly { keep: boolean }[]) => l.flatMap((x, k) => (x.keep ? [k] : []));
     await act.run(async () => {
       const body = { id: r.id, ...(d.choice ? { choice: d.choice } : {}), ...(d.body === undefined ? {} : { text: d.body }), ...(d.change ? { keep: { add: kept(d.change.add), remove: kept(d.change.remove) } } : {}) };
-      const v = await apiOn(r.host ?? null)<{ updated_ms: number }>("/api/reviews/decide", { method: "POST", body });
+      const v = await call<{ updated_ms: number }>("/api/reviews/decide", { method: "POST", body });
       at = { id: r.id, updated_ms: v.updated_ms };
       setMine((m) => new Map(m).set(r.id, { ...m.get(r.id), ...d, note: null, updated_ms: v.updated_ms, ...(d.body === undefined ? {} : { edited: true }) }));
     });
@@ -203,32 +335,37 @@ function Body({ items, onClose }: { items: Review[]; onClose: () => void }) {
   const sends = notes.filter((x) => x.choice === "send").length + rows.filter((r) => r.keep && changes.some((x) => x.id === r.id && x.choice === "send")).length;
   const decided = now.filter((x) => x.choice !== null);
   const submit = async (ready: readonly Pass[]) => {
-    const ok = await act.run(() => apiOn(first.host ?? null)("/api/reviews/submit", { method: "POST", body: { items: ready.map((x) => ({ id: x.id, updated_ms: x.updated_ms })) } }));
+    const ok = await act.run(() => call("/api/reviews/submit", { method: "POST", body: { items: ready.map((x) => ({ id: x.id, updated_ms: x.updated_ms })) } }));
     reload();
     if (ok) onClose();
   };
   const first = items[0]!;
-  const v = useApi<GitLabOverview>(hostPath(first.host ?? null, itemPath({ kind: first.kind, project: first.project_id, iid: first.iid }, "overview")));
+  const v = useApi<GitLabOverview>(itemPath({ kind: first.kind, project: first.project_id, iid: first.iid }, "overview"));
+  /** 點了到對話的連結：視窗讓開；有沒存的修改時先問 */
+  const follow = (e: MouseEvent) => {
+    const a = (e.target as Element).closest("a");
+    if (!a?.getAttribute("href")?.startsWith("#") || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    if (draft?.edited) e.preventDefault();
+    leave.close();
+  };
   return (
     <>
       <Dialog open title="審核" onClose={leave.close} wide focus=".dialog-f .pri">
-        <div className="dialog-b rv">
-          <div ref={top} className="rv-meta dim">
-            <span>
-              {itemName(first)} {v.data && <Txt value={v.data.title} />}
-            </span>
-            <HostTag host={first.host} />
-            {i >= 0 && steps.length > 1 && (
-              <span role="status">
-                第 {i + 1} 項，共 {steps.length} 項
-              </span>
-            )}
+        <div className="dialog-b rv" onClick={follow}>
+          <div ref={top}>
+            <Head c={c ?? items[items.length - 1]!} v={v} />
           </div>
+          {i >= 0 && steps.length > 1 && (
+            <p className="rv-meta dim" role="status">
+              第 {i + 1} 項，共 {steps.length} 項
+            </p>
+          )}
           <InlineError error={act.error} />
           {!c && !inChanges && <Summary items={now} onPick={(x) => setAt(isChange(x) ? CHANGES : x.id)} />}
           {inChanges && (
             <Changes
               rows={rows}
+              changes={changes}
               on={on}
               v={v}
               notes={changes.flatMap((x) => (x.note === null ? [] : [x.note]))}
@@ -242,7 +379,9 @@ function Body({ items, onClose }: { items: Review[]; onClose: () => void }) {
           )}
           {c && (
             <>
+              <Description key={`d${c.id}`} c={c} v={v} />
               <One key={c.id} c={c} v={v} />
+              <h3 className="rv-h">要送出的留言</h3>
               {text === null ? (
                 <Markdown className="rv-body" source={c.body} />
               ) : (
@@ -251,6 +390,7 @@ function Body({ items, onClose }: { items: Review[]; onClose: () => void }) {
                   <InlineError error={draft?.error ?? null} />
                 </>
               )}
+              <Reasons key={`r${c.id}`} c={c} />
             </>
           )}
         </div>
@@ -365,18 +505,28 @@ export function ReviewModal() {
     if (gone) close();
   }, [gone]);
   if (opened === null || items.length === 0) return null;
-  return opened.done ? <Done key={opened.key} items={items} onClose={close} /> : <Body key={opened.key} items={items} onClose={close} />;
+  return <ItemScope of={items[0]}>{opened.done ? <Done key={opened.key} items={items} onClose={close} /> : <Body key={opened.key} items={items} onClose={close} />}</ItemScope>;
 }
 
 /** 對話中列出的項數 (其餘以「還有 N 項」帶過) */
 const SHOWN = 3;
 
-/** 等你審核的留言與變更：一個 MR、Issue 一張；`from`：在待辦頁 (寫哪個 Agent，不列內容) */
-export function ReviewCard({ group, from }: { group: ReviewGroup; from?: ReactNode }) {
+/** 待辦頁的卡片：MR、Issue 的標題與寫它的對話 */
+function Listed({ c, work }: { c: Review; work: string | null }) {
+  const v = useApi<GitLabOverview>(itemPath({ kind: c.kind, project: c.project_id, iid: c.iid }, "overview"));
+  return (
+    <>
+      <Title c={c} v={v} />
+      <Where c={c}>{work === WORKING && ` · ${work}`}</Where>
+    </>
+  );
+}
+
+/** 等你審核的留言與變更：一個 MR、Issue 一張；`listed`：在待辦頁；`work`：對話還在不在做 */
+export function ReviewCard({ group, listed = false, work = null }: { group: ReviewGroup; listed?: boolean; work?: string | null }) {
   const { items } = group;
   const name = itemName(items[0]!);
-  const failed = items.filter((c) => c.note !== null);
-  const shown = from === undefined ? items.slice(0, items.length === SHOWN + 1 ? SHOWN + 1 : SHOWN) : [];
+  const shown = items.slice(0, items.length === SHOWN + 1 ? SHOWN + 1 : SHOWN);
   const rest = items.filter((c) => c.note !== null && !shown.includes(c));
   return (
     <section className="rv-card" aria-label={`審核 ${name}`}>
@@ -385,23 +535,21 @@ export function ReviewCard({ group, from }: { group: ReviewGroup; from?: ReactNo
           <strong>
             {name}：{amount(items)}
           </strong>
-          {from}
+          {listed && <Listed c={items[items.length - 1]!} work={work} />}
         </div>
         <Btn primary className="sm" onClick={() => openReview({ key: group.key })}>
           {items.some((c) => c.choice !== null) ? "繼續審核" : "審核"}
         </Btn>
       </div>
-      {(shown.length > 0 || failed.length > 0) && (
-        <ul>
+      <ul>
           {[...shown, ...rest].map((c) => (
             <li key={c.id}>
               {line(c)} <span className="dim">{place(c)}</span>
               {c.note !== null && <span className="c-bad">沒有送出：{errorText(c.note) ?? clean(c.note)}</span>}
             </li>
           ))}
-          {from === undefined && items.length > shown.length + rest.length && <li className="dim">還有 {items.length - shown.length - rest.length} 項</li>}
-        </ul>
-      )}
+          {items.length > shown.length + rest.length && <li className="dim">還有 {items.length - shown.length - rest.length} 項</li>}
+      </ul>
     </section>
   );
 }

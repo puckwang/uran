@@ -114,6 +114,8 @@ pub struct ReviewView {
     pub agent: String,
     /// 寫這則留言的對話
     pub chat: Option<String>,
+    /// 那段對話的標題；已刪除時沒有
+    pub title: Option<String>,
     /// `mr`、`issue`
     pub kind: String,
     pub project_id: u64,
@@ -139,6 +141,10 @@ pub struct ReviewView {
     pub state: String,
     /// 沒送出的原因
     pub note: Option<String>,
+    /// 為什麼提出，只給使用者看；之前存下的、Agent 沒寫的沒有
+    pub why: Option<String>,
+    /// 相關的檔案、commit、MR、Issue (Agent 寫的，前端只依格式做成連結)
+    pub refs: Vec<String>,
     pub created_ms: i64,
     pub updated_ms: i64,
 }

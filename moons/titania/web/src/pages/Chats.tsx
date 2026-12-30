@@ -187,10 +187,10 @@ function ChatGroupRows({ group, id, now, threads }: { group: ChatGroup<OnHost<Ch
 
 export const chatRoom = (wrap: HTMLElement) => sideRoom(wrap.clientWidth);
 
-export function Chats({ id, side = null, compose }: { id: string | null; side?: string | null; compose?: { agent: string | null } }) {
+export function Chats({ id, side = null, at = null, compose }: { id: string | null; side?: string | null; at?: number | null; compose?: { agent: string | null } }) {
   if (compose) return <NewChatPage agent={compose.agent} />;
   if (id === null) return <AllChats />;
-  return <ChatPage key={id} id={id} side={side} />;
+  return <ChatPage key={id} id={id} side={side} at={at} />;
 }
 
 /** 新增對話 (#/chats/new)：沒有其他東西，只有第一句 */
@@ -475,7 +475,7 @@ function HereMain({ id, link, other }: { id: string; link: (to: string) => React
 export const SPLIT_MIN = 2 * SIDE_WIDTH.min;
 
 /** 單一對話 (#/chats/<id>[?side=<Thread id>])：主對話開過 Thread 時，右邊為 Thread 面板或點選的 Thread (左右分割) */
-function ChatPage({ id, side }: { id: string; side: string | null }) {
+function ChatPage({ id, side, at }: { id: string; side: string | null; at: number | null }) {
   const href = useHref();
   const go = useGo();
   const [current, setCurrent] = useState<ChatView | null>(null);
@@ -571,6 +571,8 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
       if (to) return to.focus();
     }
   }, [side, narrow, id]);
+  // 捲到之後網址去掉 `at`：再點同一個連結時可以再捲一次
+  const landed = useCallback(() => go({ page: "chats", id }, true), [id]);
   const openSide = useCallback((t: string) => href({ page: "chats", id, side: t }), [id]);
   const sideOf = boardMain === id ? openSide : undefined;
   return (
@@ -582,6 +584,8 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
           <ChatPane
             id={id}
             onChat={setCurrent}
+            at={at}
+            onAt={landed}
             browser={{ on: browser, set: setBrowser, pane: browserRight ? null : browserPane }}
             beside={split && beside !== null && besideHost === scope ? threads.find((t) => t.id === beside.id) : undefined}
             sideOf={sideOf}
@@ -870,7 +874,7 @@ interface BrowserSlot {
   pane: ReactNode;
 }
 
-export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, beside, side = false }: { id: string; browser?: BrowserSlot; lead: ReactNode; tail?: ReactNode; title?: string; onChat?: (c: ChatView | null) => void; sideOf?: (thread: string) => string; beside?: ChatView; side?: boolean }) {
+export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, beside, side = false, at: seekTo = null, onAt }: { id: string; /** 捲到這個序號的事件，捲到後呼叫 onAt */ at?: number | null; onAt?: () => void; browser?: BrowserSlot; lead: ReactNode; tail?: ReactNode; title?: string; onChat?: (c: ChatView | null) => void; sideOf?: (thread: string) => string; beside?: ChatView; side?: boolean }) {
   const api = useHostApi();
   const href = useHref();
   const ev = useChatEvents(id);
@@ -1149,7 +1153,7 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
       <MentionsOf.Provider value={mentions}>
       <InLobby.Provider value={chat?.origin === "lobby"}>
       <CardChat.Provider value={side ? null : id}>
-        <Conversation key={id} ev={ev} sent={sent} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={permit} onPermitAll={permitAll} onAnswer={answer} tail={pendings} sending={waiting.some((x) => x.state !== "failed")} out={out} outDo={outDo} />
+        <Conversation key={id} ev={ev} at={seekTo} onAt={onAt} sent={sent} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={permit} onPermitAll={permitAll} onAnswer={answer} tail={pendings} sending={waiting.some((x) => x.state !== "failed")} out={out} outDo={outDo} />
       </CardChat.Provider>
       </InLobby.Provider>
       </MentionsOf.Provider>
@@ -1513,8 +1517,13 @@ const STICK_PX = 80;
 const NO_OUT: readonly Outgoing[] = [];
 const NO_DO: OutgoingDo = { onRetry: () => {}, onTake: () => {} };
 
+/** 為了捲到指定的位置，最多往前讀幾段 (再遠的由使用者自己往前讀) */
+const SEEK_READS = 40;
+/** 捲到的那一項標示多久 */
+const SPOT_MS = 4000;
+
 /** sent：在這裡送出過幾次 (增加時捲到最新) */
-export const Conversation = memo(function Conversation({ ev, sent, agent, busy, hideTools, sideOf, onPermit, onPermitAll, onAnswer, tail, sending = false, out = NO_OUT, outDo = NO_DO }: { ev: ReturnType<typeof useChatEvents>; tail?: ReactNode; /** 有你的訊息正在送 (含會排入的)：選擇題算已回答 */ sending?: boolean; /** 送出中與沒送出的，接在最後 */ out?: readonly Outgoing[]; outDo?: OutgoingDo; sent: number; agent: string; busy: boolean; hideTools: boolean; sideOf?: (thread: string) => string; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onPermitAll: (requestIds: string[]) => void; onAnswer: (text: string) => void }) {
+export const Conversation = memo(function Conversation({ ev, at = null, onAt, sent, agent, busy, hideTools, sideOf, onPermit, onPermitAll, onAnswer, tail, sending = false, out = NO_OUT, outDo = NO_DO }: { ev: ReturnType<typeof useChatEvents>; at?: number | null; onAt?: () => void; tail?: ReactNode; /** 有你的訊息正在送 (含會排入的)：選擇題算已回答 */ sending?: boolean; /** 送出中與沒送出的，接在最後 */ out?: readonly Outgoing[]; outDo?: OutgoingDo; sent: number; agent: string; busy: boolean; hideTools: boolean; sideOf?: (thread: string) => string; onPermit: (requestId: string, allow: boolean, grant?: PermitGrant) => void; onPermitAll: (requestIds: string[]) => void; onAnswer: (text: string) => void }) {
   // 完成未讀 (左側清單)：畫面上的對話 (含右分割的 Thread) 記為看過，含之後的更新
   const [, markSeen] = useSeen();
   const seenId = ev.chat?.id;
@@ -1593,6 +1602,48 @@ export const Conversation = memo(function Conversation({ ev, sent, agent, busy, 
     if (!added) setEarlier(false);
     keepFollowing();
   };
+  // 捲到 `at`：還沒讀到時一段一段往前讀，讀到後把那一項放進畫面再捲過去
+  const seek = useRef<{ at: number; reads: number } | null>(null);
+  const [spot, setSpot] = useState<number | null>(null);
+  // 剛捲到指定的位置：下面的卡片晚一點才讀到，這段時間靠近底部也不跟著捲
+  const held = useRef(false);
+  useEffect(() => {
+    if (at === null || ev.loading || reading || ev.events.length === 0) return;
+    // 先顯示的是記住的內容，要找的還沒讀到
+    if (!ev.synced && ev.events[ev.events.length - 1]!.seq < at) return;
+    if (seek.current?.at !== at) seek.current = { at, reads: 0 };
+    if (ev.events[0]!.seq > at && ev.older && seek.current.reads < SEEK_READS) {
+      seek.current.reads += 1;
+      void readOlder();
+      return;
+    }
+    seek.current = null;
+    let i = items.length - 1;
+    while (i >= 0 && items[i]!.seq > at) i--;
+    if (i >= 0) {
+      stick.current = false;
+      held.current = true;
+      const first = Math.max(0, Math.min(from, i - 2));
+      setAway((a) => ({ count: a?.count ?? items.length, from: first }));
+      setShown((n) => Math.max(n, items.length - first));
+      setSpot(items[i]!.seq);
+    }
+    onAt?.();
+  }, [at, ev.loading, ev.synced, reading, ev.events, ev.older]);
+  useEffect(() => {
+    if (spot === null) return;
+    const el = box.current?.querySelector<HTMLElement>(`[data-seqs~="${spot}"]`);
+    // 折疊的一組：先展開才看得到那一步
+    const fold = el?.querySelector("details");
+    if (fold) fold.open = true;
+    el?.scrollIntoView({ block: "center" });
+    el?.focus({ preventScroll: true });
+    const id = window.setTimeout(() => setSpot(null), SPOT_MS);
+    return () => {
+      held.current = false;
+      window.clearTimeout(id);
+    };
+  }, [spot]);
   // 往前讀到的加入之前：項目數，與是否全部都在畫面上
   const before = useRef<{ count: number; all: boolean } | null>(null);
   const firstSeq = ev.events[0]?.seq;
@@ -1629,7 +1680,7 @@ export const Conversation = memo(function Conversation({ ev, sent, agent, busy, 
     if (!el || !content.current) return;
     const ro = new ResizeObserver(() => {
       if (stick.current) follow();
-      else if (atBottom(el)) setStick(true);
+      else if (atBottom(el) && !held.current) setStick(true);
     });
     ro.observe(el);
     ro.observe(content.current);
@@ -1661,7 +1712,7 @@ export const Conversation = memo(function Conversation({ ev, sent, agent, busy, 
         // 只有往上捲才算離開底部 (內容剛變長時的 scroll 事件不算)
         const up = el.scrollTop < top.current;
         top.current = el.scrollTop;
-        if (atBottom(el)) setStick(true);
+        if (atBottom(el) && !held.current) setStick(true);
         else if (up) setStick(false);
       }}
       onClickCapture={(e) => {
@@ -1704,8 +1755,9 @@ export const Conversation = memo(function Conversation({ ev, sent, agent, busy, 
         {rows.map((row, n) => {
           const i = row.index;
           const first = row.kind === "item" ? row.item : row.items[0];
+          const seqs = row.kind === "item" ? [row.item.seq] : row.items.map((it) => it.seq);
           return (
-          <li key={keyed.keys[n]} className={row.kind === "item" ? `ch-i ch-i-${row.item.kind}` : "ch-i ch-i-fold"}>
+          <li key={keyed.keys[n]} className={`${row.kind === "item" ? `ch-i ch-i-${row.item.kind}` : "ch-i ch-i-fold"}${seqs.includes(spot ?? 0) ? " ch-spot" : ""}`} data-seqs={spot === null ? undefined : seqs.join(" ")} tabIndex={spot === null ? undefined : -1}>
             {/* 每段回覆的開頭標出是哪個 Agent (同 Claude 網頁版的回覆開頭) */}
             {first?.kind !== "user" && agent !== "" && (i === 0 || items[i - 1]?.kind === "user") && (
               <div className="ch-who">

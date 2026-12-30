@@ -410,8 +410,8 @@ stateDiagram-v2
 | 查看排程；新增、修改；啟用、暫停、立即執行、刪除 | `schedules.list`、`schedules.save`、`schedules.act` |
 | 查看流程與執行；新增、修改、刪除、執行；同意、退回、再試、跳步、停止、繼續、修改這次的流程；版本與還原 | `flows.list`、`flows.get`、`flows.run`、`flows.versions`、`flows.save`、`flows.restore`、`flows.remove`、`flows.start`、`flows.act` |
 | 查看大廳的話題；`@` Agent；再試一次、繼續接力 | `lobby.list`、`lobby.send`、`lobby.act` |
-| 查看 Agent 等你審核的留言與變更；採用、修改、略過；送出 | `reviews.list`、`reviews.decide`、`reviews.submit` |
-| 查看追認；同意、之後再說、移回；修改 | `confirmations.list`、`confirmations.act`、`confirmations.change` |
+| 查看 Agent 等你審核的留言與變更；採用、修改、略過；送出 | `reviews.list`、`reviews.context`、`reviews.decide`、`reviews.submit` |
+| 查看追認；同意、之後再說、移回；修改 | `confirmations.list`、`confirmations.context`、`confirmations.act`、`confirmations.change` |
 | 回答 Agent 的權限詢問 | `chats.permit` |
 | 查看範圍內的 MR、Issue、我的 GitLab、追蹤 | `gitlab.list`、`gitlab.item`、`gitlab.milestones`、`gitlab.mine`、`gitlab.watch_list` |
 | 以 bot 身分更新 MR、Issue 與留言，含 approve 與 merge | `gitlab.update` |

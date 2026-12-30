@@ -9,7 +9,7 @@ import { clearChatDrafts, setChatDraft } from "../src/lib/chatDrafts";
 import { ANSWER_MAX, canChange, CHANGE_MAX, checkAnswer, countOpen, drafted, draftOf, groupConfirmations, openByChat, tabOf, unansweredFor, unansweredOf, waitingFacts } from "../src/lib/confirmations";
 import { errorText } from "../src/lib/coreText";
 
-const view = (x: Partial<ConfirmationView>): ConfirmationView => ({ id: 1, state: "open", agent: "main", question: "q", chose: "c", undo: "u", answer: null, note: null, untrusted: false, times: 1, created_ms: 1, updated_ms: 1, chat: "a", title: "t", chat_state: "idle", path: ["a"], from: [], tasks: [], route: "send", reopens_task: null, ...x });
+const view = (x: Partial<ConfirmationView>): ConfirmationView => ({ id: 1, state: "open", agent: "main", question: "q", chose: "c", undo: "u", why: null, others: [], refs: [], files: "a", lead: null, answer: null, note: null, untrusted: false, times: 1, created_ms: 1, updated_ms: 1, chat: "a", title: "t", chat_state: "idle", path: ["a"], from: [], tasks: [], route: "send", reopens_task: null, ...x });
 const ids = (gs: { items: ConfirmationView[] }[]) => gs.map((g) => g.items.map((c) => c.id));
 
 const LIST = [

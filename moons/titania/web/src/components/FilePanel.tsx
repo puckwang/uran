@@ -13,10 +13,10 @@ import { APP_NAMES, openFile, type Opened } from "../lib/openFile";
 import { href } from "../lib/router";
 import { clean } from "../lib/text";
 import { isTouch } from "./Composer";
-import type { FileTarget } from "./FilePath";
+import { FileViewer, type FileTarget } from "./FilePath";
 import { Icon } from "./Icon";
 import { Menu } from "./Menu";
-import { CopyButton, FormSkeleton, InlineError } from "./ui";
+import { CopyButton, Dialog, FormSkeleton, InlineError } from "./ui";
 
 /** 頁面的檢視面板：`panel` 放在 `wrap` (`.ch-wrap`) 裡；`beside` 為放在右邊，否則蓋滿 */
 export function useFilePanel(wrap: RefObject<HTMLElement | null>, narrow: boolean) {
@@ -56,6 +56,24 @@ export function useFilePanel(wrap: RefObject<HTMLElement | null>, narrow: boolea
   return { viewer, panel, close, on: target !== null, beside: target !== null && !narrow };
 }
 
+/** 對話頁以外 (待辦、追認的側欄) 點的檔案：以對話框檢視 */
+export function FileDialogs({ children }: { children: ReactNode }) {
+  const [target, setTarget] = useState<FileTarget | null>(null);
+  const viewer = useMemo(() => ({ target, open: setTarget }), [target]);
+  return (
+    <FileViewer.Provider value={viewer}>
+      {children}
+      <Dialog open={target !== null} title="檔案" wide focus=".fv-p" onClose={() => setTarget(null)}>
+        {target && (
+          <HostScope host={target.host}>
+            <FilePanel key={`${target.chat} ${target.file.path}`} target={target} cover={false} dialog onClose={() => setTarget(null)} />
+          </HostScope>
+        )}
+      </Dialog>
+    </FileViewer.Provider>
+  );
+}
+
 const WHY: Partial<Record<FileView["state"], string>> = {
   missing: "找不到這個檔案，可能已移動或刪除",
   folder: "這是資料夾",
@@ -64,7 +82,7 @@ const WHY: Partial<Record<FileView["state"], string>> = {
   other: "這種檔案不能在這裡看",
 };
 
-function FilePanel({ target, cover, onFull, onClose }: { target: FileTarget; cover: boolean; onFull?: () => void; onClose: () => void }) {
+function FilePanel({ target, cover, dialog = false, onFull, onClose }: { target: FileTarget; cover: boolean; dialog?: boolean; onFull?: () => void; onClose: () => void }) {
   const { chat, file, host } = target;
   const api = useHostApi();
   const [path, setPath] = useState(file.path);
@@ -119,8 +137,8 @@ function FilePanel({ target, cover, onFull, onClose }: { target: FileTarget; cov
   const openLabel = app === "" ? (view?.app === "folder" ? "打開所在的資料夾" : "在 Finder 顯示") : `用 ${app} 開啟${copy ? "副本" : ""}`.replace(/用 (?=[^A-Za-z])/, "用");
   return (
     <section
-      id="ch-side"
-      className={cover ? "ch-main ch-side fv full" : "ch-main ch-side fv"}
+      id={dialog ? undefined : "ch-side"}
+      className={dialog ? "fv fv-dialog" : cover ? "ch-main ch-side fv full" : "ch-main ch-side fv"}
       aria-label="檔案"
       onKeyDown={(e) => {
         // 選單自己處理的 Escape 不算
@@ -128,7 +146,7 @@ function FilePanel({ target, cover, onFull, onClose }: { target: FileTarget; cov
       }}
     >
       <div className="fv-h">
-        {onFull === undefined && (
+        {onFull === undefined && !dialog && (
           <button type="button" className="icon-btn" aria-label="回到對話" title="回到對話" onClick={onClose}>
             <Icon name="prev" />
           </button>

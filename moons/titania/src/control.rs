@@ -17,6 +17,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWri
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio_rustls::rustls::ServerConfig;
 use uran_web_proto::agents::Name;
+use uran_web_proto::gitlab::Section;
 use uran_web_proto::wire::{
     FromHost, IDLE_MINUTES, Init, InitLine, MAX_HOSTS, MAX_HOURS, MAX_INFLIGHT, MAX_LINE, Op, Reply, Request,
 };
@@ -30,8 +31,8 @@ const FETCH_FACTOR: u32 = 40;
 /// 慢的 op (寫入、啟動容器或讀 GitLab 的讀取、從 GitHub 取得) 同時佔用 core 名額的上限：
 /// 其餘名額 ([`MAX_INFLIGHT`] − 這個數) 一定留給一般讀取 (總覽、任務、核准、即時更新)
 const MAX_SLOW: usize = 4;
-/// 同時查幾個套件的資料：核准頁一次可能要好幾筆，不佔用寫入 (核准) 的名額
-const MAX_PACKAGE_INFO: usize = 2;
+/// 同時查幾個套件的資料與 MR、Issue 的總覽：待辦頁每張卡片可能要一筆，GitLab 很慢時也不佔用寫入 (核准) 的名額
+const MAX_INFO: usize = 2;
 /// init 前的連線上限與等待時間
 const MAX_PENDING: usize = 4;
 const INIT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -105,7 +106,7 @@ struct Slots {
     all: Arc<Semaphore>,
     /// 慢的 op 另外要拿的名額 ([`MAX_SLOW`])：先拿這個再拿 `all`，慢的 op 再多也不會佔滿 `all`
     slow: Arc<Semaphore>,
-    /// `packages.info` 的名額 ([`MAX_PACKAGE_INFO`])，取代 `slow`
+    /// `packages.info` 與 `gitlab.item` 總覽的名額 ([`MAX_INFO`])，取代 `slow`
     info: Arc<Semaphore>,
 }
 
@@ -114,14 +115,14 @@ impl Slots {
         Self {
             all: Arc::new(Semaphore::new(MAX_INFLIGHT)),
             slow: Arc::new(Semaphore::new(MAX_SLOW)),
-            info: Arc::new(Semaphore::new(MAX_PACKAGE_INFO)),
+            info: Arc::new(Semaphore::new(MAX_INFO)),
         }
     }
 
     fn idle(&self) -> bool {
         self.all.available_permits() == MAX_INFLIGHT
             && self.slow.available_permits() == MAX_SLOW
-            && self.info.available_permits() == MAX_PACKAGE_INFO
+            && self.info.available_permits() == MAX_INFO
     }
 }
 
@@ -317,6 +318,7 @@ impl Core {
         let writes = op.writes();
         let slow_slots = match op {
             Op::PackagesInfo(_) => &slots.info,
+            Op::GitLabItem(ref a) if a.section == Section::Overview => &slots.info,
             _ => &slots.slow,
         }
         .clone();

@@ -217,7 +217,7 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
 ## 追認
 
 - `confirm_later`：把先做了、之後改得回來的決定記給你追認，不停下來等；門檻與設計見[追認](web/confirmations.md)。只在 WebUI 對話 (含 Thread) 的回合中可用；[`confirm_later = false`](configuration.md#agents名稱) 的 Agent 不列出
-    - `{action: "add", question, chose, undo}`：問題、已先採用的作法、怎麼改回來，各 1–500 字元、一行；回 `id` 與這段對話其他未回答的。你已經回答過相同的問題時直接回你的答案 (修改還沒送到這段對話時附上怎麼改回來)
+    - `{action: "add", question, chose, undo, why, others?, refs?}`：問題、已先採用的作法、怎麼改回來、為什麼，各 1–500 字元、一行；`others` 為最多 4 個沒採用的作法 (`{name, note}`)，`refs` 為最多 8 個相關的檔案 (`path:line`)、commit、`group/project!iid`、`#iid`；回 `id` 與這段對話其他未回答的。你已經回答過相同的問題時直接回你的答案 (修改還沒送到這段對話時附上怎麼改回來)
     - `{action: "list"}`：這段對話與它的 Thread 還沒回答的
     - `{action: "withdraw", id, reason}`：撤回自己或自己 Thread 記下的，附原因
     - 你的同意只接受作法，不能用來通過核准
@@ -350,6 +350,7 @@ GitLab 的 CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml
 
 ### 留言與審查
 
+- **給你看的理由**：`comment`、`comment_on`、`review`、`issue_update`、`mr_update`、`label_on` 可帶 `why` (為什麼，1–500 字元、一行) 與 `refs` (依據的檔案、commit、MR、Issue，規則同 [`confirm_later`](#追認))。只在[送出前的審核](web/reviews.md)顯示，不送到 GitLab，也不算在核准綁定的內容
 - `comment`：回在觸發的 thread、新的 thread 或程式碼行上
     - `discussion_id` (`read_threads`、`read_mr` 給的)：回在指定的 thread，不能和 `file`、`line`、`new_thread` 一起用；`comment_on` 也可以
         - 回覆和 thread 一樣公開：thread 是公開的而留言要 internal 時拒絕並說明，不改發新的留言。留言存成 draft 時不擋
