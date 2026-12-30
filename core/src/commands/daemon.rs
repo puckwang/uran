@@ -9194,7 +9194,7 @@ fn stamped_settings(cfg: &crate::config::Config) -> Result<Vec<u8>> {
     buf.push(u8::from(cfg.sca.enabled));
     buf.extend_from_slice(super::agent::workspace_path(cfg)?.as_os_str().as_encoded_bytes());
     buf.push(0);
-    // web.chat_minutes、web.background_minutes、web.chat_images、web.suggest_replies 在每個回合開始時讀取，web.self_wakes 在設定喚醒時讀取、web.watch_wakes_per_day 在喚醒前讀取、web.watch_pipelines 在查詢時讀取，不需要重啟 daemon：不列入
+    // web.chat_minutes、web.background_minutes、web.chat_images、web.suggest_replies、web.relay_words 在每個回合開始時讀取，web.self_wakes 在設定喚醒時讀取、web.watch_wakes_per_day 在喚醒前讀取、web.watch_pipelines 在查詢時讀取，不需要重啟 daemon：不列入
     let web = crate::config::WebConfig {
         chat_minutes: crate::config::DEFAULT_CHAT_MINUTES,
         background_minutes: crate::config::DEFAULT_BACKGROUND_MINUTES,
@@ -9203,6 +9203,7 @@ fn stamped_settings(cfg: &crate::config::Config) -> Result<Vec<u8>> {
         watch_pipelines: Default::default(),
         chat_images: true,
         suggest_replies: true,
+        relay_words: true,
         // 只有畫面讀取
         new_chat_agent: String::new(),
         // 開檔時讀取
@@ -21112,6 +21113,7 @@ mod tests {
         chat.web.watch_pipelines = Default::default();
         chat.web.chat_images = false;
         chat.web.suggest_replies = false;
+        chat.web.relay_words = false;
         chat.web.new_chat_agent = "nas:main".into();
         assert!(!start_needed(&ctx.home, &chat), "these are read when they are used");
         // agent 容器的 compose 變數 (daemon 的 Auto、WebUI 以啟動時的值重建容器) 與 db 的開關

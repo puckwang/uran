@@ -384,6 +384,8 @@ pub struct WebConfig {
     pub chat_images: bool,
     /// 請 Agent 在回覆最後附上幾個建議的回答
     pub suggest_replies: bool,
+    /// 請主對話盡量轉傳原文：使用者的話以 `quote` 給 Thread，沒有要補充時不重述 Thread 的回覆
+    pub relay_words: bool,
     /// WebUI 新增對話時先選的 Agent：`<agent>`，其他主機的為 `<主機>:<agent>`；空字串為清單的第一個。
     /// 只影響畫面，不檢查是否存在 (Agent 刪除、主機移除後回到第一個)
     pub new_chat_agent: String,
@@ -424,6 +426,7 @@ impl Default for WebConfig {
             watch_pipelines: crate::tasks::schedules::Pipelines::All,
             chat_images: true,
             suggest_replies: true,
+            relay_words: true,
             new_chat_agent: String::new(),
             text_app: "default".into(),
         }

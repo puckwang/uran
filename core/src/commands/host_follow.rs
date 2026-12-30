@@ -201,6 +201,7 @@ fn web_shared(own: &WebConfig, from: &WebConfig) -> WebConfig {
         watch_pipelines: from.watch_pipelines,
         chat_images: from.chat_images,
         suggest_replies: from.suggest_replies,
+        relay_words: from.relay_words,
         ..own.clone()
     }
 }
