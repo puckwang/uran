@@ -23,6 +23,16 @@ test("執行中的圖示：只動 transform 與 opacity，減少動態時停住�
   // 裝飾用：螢幕閱讀器只讀文字
   await expect(orbit).toHaveAttribute("aria-hidden", "true");
   expect((await run.boundingBox())!.height).toBeLessThanOrEqual(20);
+  // 行星右緣到文字的距離 (不是圖示外框)：外框含衛星的軌道，看起來會離太遠
+  const gap = await run.evaluate((e) => {
+    const text = document.createRange();
+    text.selectNodeContents(e);
+    text.setStartAfter(e.querySelector(".orbit")!);
+    const x = [...text.getClientRects()].filter((r) => r.width > 4).map((r) => r.left);
+    return Math.min(...x) - e.querySelector(".orbit-ball")!.getBoundingClientRect().right;
+  });
+  expect(gap).toBeGreaterThan(6);
+  expect(gap).toBeLessThan(12);
 
   const animated = () =>
     orbit.evaluate((e) => {
