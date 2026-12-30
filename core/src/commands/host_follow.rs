@@ -168,6 +168,7 @@ fn shared(cfg: &Config) -> Config {
     c.auto_restart = own.auto_restart;
     c.workspace = None;
     c.updates = own.updates;
+    c.backup = own.backup;
     c.ssh.clear();
     c.hosts.clear();
     c.host_access = own.host_access;
@@ -510,6 +511,7 @@ fn merge(cur: &Config, m: &Manifest, known: &[Config], name: Option<&str>, token
     c.auto_restart = cur.auto_restart;
     c.workspace = cur.workspace.clone();
     c.updates = cur.updates.clone();
+    c.backup = cur.backup.clone();
     c.ssh = cur.ssh.clone();
     c.hosts = cur.hosts.clone();
     c.host_access = cur.host_access.clone();

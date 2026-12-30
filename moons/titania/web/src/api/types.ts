@@ -754,6 +754,11 @@ export interface AgentDetail {
   confirm_later?: boolean;
   /** 不順的回合後提出檢討；舊版 core 沒有這個欄位 (視為開) */
   retro?: boolean;
+  /** 可以用 `tune_self`、`propose_setting`、`draft_issue`，載入內建的 `uran` Skill；舊版 core 沒有這四個欄位 (視為開) */
+  tune_self?: boolean;
+  propose_setting?: boolean;
+  draft_issue?: boolean;
+  uran_skill?: boolean;
   /** 配額用完而中斷的回合：`auto` 重置後續跑 (預設)、`notify` 只通知、`off` */
   quota_resume?: string | null;
   /** 遠端控制：用 Claude app 開對話；舊版 core 沒有這個欄位 (視為關) */

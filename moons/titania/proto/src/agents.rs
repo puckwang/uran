@@ -1020,6 +1020,18 @@ pub struct AgentSave {
     /// 回合不順時請它檢討 (`docs/improve.md`)；省略為保留原值 (新建時為開)
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub retro: Option<bool>,
+    /// 可以自己調整設定 (`tune_self`)；省略為保留原值 (新建時為開)，下面三個相同
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub tune_self: Option<bool>,
+    /// 可以提出改設定的請求 (`propose_setting`)
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub propose_setting: Option<bool>,
+    /// 可以起草 uran 的 Issue (`draft_issue`)
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub draft_issue: Option<bool>,
+    /// 載入內建的 `uran` Skill
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub uran_skill: Option<bool>,
     /// 配額用完而中斷的回合；省略為保留原值，`null` 為 `auto` ([`QUOTA_RESUME`])
     #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
     pub quota_resume: Option<Option<QuotaResume>>,
@@ -1650,6 +1662,18 @@ pub struct AgentDetail {
     /// 回合不順時請它檢討
     #[serde(default = "yes")]
     pub retro: bool,
+    /// 可以自己調整設定
+    #[serde(default = "yes")]
+    pub tune_self: bool,
+    /// 可以提出改設定的請求
+    #[serde(default = "yes")]
+    pub propose_setting: bool,
+    /// 可以起草 uran 的 Issue
+    #[serde(default = "yes")]
+    pub draft_issue: bool,
+    /// 載入內建的 `uran` Skill
+    #[serde(default = "yes")]
+    pub uran_skill: bool,
     /// 核准的檢討 (`lessons.md`)
     #[serde(default)]
     pub lessons: Vec<LessonView>,

@@ -658,15 +658,18 @@ pub fn set_group(cfg: &Config, key: &str, mode: Option<&str>) -> Option<Result<C
     Some(Ok(new))
 }
 
-/// 動作實際的模式 (預設 `ask`；不認得的值為 `ask`)
+/// 可以設成 `deny` 的動作：請求時直接拒絕，不建立核准
+pub const DENIABLE: [&str; 1] = ["forward"];
+
+/// 動作實際的模式 (預設 `ask`；不認得的值，與不能拒絕的動作設成 `deny` 時為 `ask`)
 pub fn action_mode(cfg: &Config, action: &str) -> Mode {
     match cfg.permissions.actions.get(action).and_then(|v| Mode::parse(v)) {
-        Some(m) if m != Mode::Deny => m,
+        Some(m) if m != Mode::Deny || DENIABLE.contains(&action) => m,
         _ => Mode::Ask,
     }
 }
 
-/// 設定的檢查：動作只認 [`ACTIONS`] 與 `ask`/`notify`/`silent`；規則要是內嵌 managed-settings 的 (不含 force push、丟棄變更)
+/// 設定的檢查：動作只認 [`ACTIONS`] 與 `ask`/`notify`/`silent` ([`DENIABLE`] 另可 `deny`)；規則要是內嵌 managed-settings 的 (不含 force push、丟棄變更)
 pub fn check(cfg: &Config) -> Result<()> {
     for (k, v) in &cfg.permissions.actions {
         if !ACTIONS.contains(&k.as_str()) {
@@ -675,8 +678,16 @@ pub fn check(cfg: &Config) -> Result<()> {
                 ACTIONS.join(", ")
             )));
         }
-        if !matches!(Mode::parse(v), Some(Mode::Ask | Mode::Notify | Mode::Silent)) {
-            return Err(Error::new(format!("permissions.{k} must be ask, notify or silent")));
+        let deniable = DENIABLE.contains(&k.as_str());
+        match Mode::parse(v) {
+            Some(Mode::Ask | Mode::Notify | Mode::Silent) => {}
+            Some(Mode::Deny) if deniable => {}
+            _ => {
+                let deny = if deniable { "deny, " } else { "" };
+                return Err(Error::new(format!(
+                    "permissions.{k} must be {deny}ask, notify or silent"
+                )));
+            }
         }
     }
     let known = embedded_rules()?;
@@ -724,7 +735,7 @@ pub fn all(cfg: &Config) -> Result<Vec<(String, &'static str, Mode, Mode)>> {
 }
 
 /// 把幾個動作或規則改成 `mode` (`None` 為恢復預設)。選了與預設相同的模式也存：之後預設變寬時不跟著變。
-/// 有不認得的名稱、動作設成 deny 時整批不改
+/// 有不認得的名稱、不能拒絕的動作設成 deny 時整批不改
 pub fn set_modes(cfg: &Config, names: &[&str], mode: Option<Mode>) -> Result<Config> {
     let known = all(cfg)?;
     let mut new = cfg.clone();
@@ -1446,9 +1457,18 @@ mod tests {
         c.permissions.rules.insert("Bash(tmux kill-*)".into(), "ask".into());
         assert!(check(&c).is_ok());
         assert_eq!(action_mode(&c, "forward"), Mode::Notify);
+        // 只有轉送可以拒絕；由拒絕改回詢問是放寬
+        let mut off = c.clone();
+        off.permissions.actions.insert("forward".into(), "deny".into());
+        assert!(check(&off).is_ok() && action_mode(&off, "forward") == Mode::Deny);
+        assert!(loosened(&off, &Config::default()) && !loosened(&Config::default(), &off));
+        off.permissions.actions.insert("package".into(), "deny".into());
+        assert_eq!(action_mode(&off, "package"), Mode::Ask);
         assert_eq!(rule_mode(&c, "Bash(tmux kill-*)", Mode::Deny), Mode::Ask);
         for (k, v) in [
-            ("forward", "deny"),
+            ("package", "deny"),
+            ("transfer", "deny"),
+            ("forward", "Deny"),
             ("forward", "allow"),
             ("push", "ask"),
             ("Forward", "ask"),

@@ -4452,6 +4452,7 @@ fn dispatch(store: &Store, env: &Env, mut req: Request) -> Result<Value> {
         ),
         "tune_self" => {
             let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
+            crate::agents::require_tool(&env.strict_config()?, agent, "tune_self")?;
             super::self_tune::tune_self(store, home, agent, req.source.as_deref(), args(req.args)?)
         }
         // 配額重置後續跑 (commands/quota_resume.rs)：只在 core 開的回合 (WebUI 對話、Thread、任務回合) 內
@@ -4477,6 +4478,7 @@ fn dispatch(store: &Store, env: &Env, mut req: Request) -> Result<Value> {
         "draft_issue" => {
             // 設定讀不到時不知道要擋哪些名稱：拒絕
             let cfg = env.strict_config()?;
+            crate::agents::require_tool(&cfg, agent, "draft_issue")?;
             super::self_tune::draft_issue(&cfg, &env.secrets()?, &env.host_paths, args(req.args)?)
         }
         // 內建 uran Skill 用的 tool (commands/uran_skill.rs)
@@ -4489,6 +4491,7 @@ fn dispatch(store: &Store, env: &Env, mut req: Request) -> Result<Value> {
             super::improve::propose(store, env, agent, &req.session, req.source.as_deref(), args(req.args)?)
         }
         "propose_setting" => {
+            crate::agents::require_tool(&env.strict_config()?, agent, "propose_setting")?;
             super::uran_skill::propose(store, env, agent, &req.session, req.source.as_deref(), args(req.args)?)
         }
         "approve_request" => {
@@ -5179,7 +5182,14 @@ fn request_forward(
         return Err(Error::new("only ports 1024..=65535 can be forwarded"));
     }
     let reason = crate::tasks::clean_line(&a.reason, MAX_REASON, "reason")?;
-    let cfg = env.config();
+    // 設定讀不到時不知道使用者是不是拒絕了：不建立核准
+    let cfg = env.config_or("no port can be requested")?;
+    if crate::permits::action_mode(&cfg, FORWARD_ACTION) == crate::permits::Mode::Deny {
+        return Err(Error::new(
+            "the user turned off port requests (permissions.forward is deny); tell the user which port to open with \
+             `uran forward <port>`",
+        ));
+    }
     let https = a.name.as_deref();
     if https.is_none() && a.port == cfg.web.port {
         return Err(Error::new(format!(
@@ -15535,6 +15545,34 @@ mod tests {
                 .starts_with("https://github.com/puckwang/uran/issues/new?"),
             "{r}"
         );
+        // 使用者關掉的 tool：只擋那個 Agent 的那一個，直接呼叫也拒絕；usage_report 不受影響
+        for (tool, args) in [
+            ("tune_self", json!({"setting": "effort", "value": "low", "reason": "x"})),
+            ("draft_issue", json!({"title": "t", "body": "b"})),
+            ("propose_setting", json!({})),
+        ] {
+            let on = saved();
+            let mut off = on.clone();
+            let a = off.agents.get_mut("dev").unwrap();
+            match tool {
+                "tune_self" => a.tune_self = false,
+                "draft_issue" => a.draft_issue = false,
+                _ => a.propose_setting = false,
+            }
+            off.save(&home).unwrap();
+            let why = format!("{tool} is turned off for dev (agents.dev.{tool})");
+            let refused = |agent: &str| {
+                let r = call(agent, Some(&ip), tool, args.clone());
+                r["error"].as_str().is_some_and(|e| e.contains("is turned off for"))
+            };
+            let r = call("dev", Some(&ip), tool, args.clone());
+            assert!(r["error"].as_str().unwrap().starts_with(&why), "{r}");
+            assert!(!refused("other"), "{tool}: only dev");
+            assert_eq!(saved().agents["dev"].effort, None);
+            assert!(call("dev", None, "usage_report", json!({"range": "24h"}))["result"].is_object());
+            on.save(&home).unwrap();
+            assert!(!refused("dev"), "{tool} is back on");
+        }
         // 設定讀不到：不知道要擋哪些名稱，拒絕
         std::fs::write(home.root.join("settings.toml"), "not toml [").unwrap();
         let r = call("dev", None, "draft_issue", json!({"title": "t", "body": "b"}));
@@ -16789,6 +16827,34 @@ mod tests {
             assert!(r["error"].is_string(), "{source:?} {r}");
         }
         assert_eq!(ran.lock().unwrap().len(), 2, "no exec for refused requests");
+    }
+
+    /// permissions.forward = deny：一般與 HTTPS 的請求都直接拒絕，不建立核准，也不通知；設定讀不到時相同
+    #[test]
+    fn forward_requests_can_be_turned_off() {
+        let (t, s) = store();
+        let home = crate::home::Home::open_at(&t.path().join("u")).unwrap();
+        let mut cfg = crate::config::Config::default();
+        cfg.agents.insert("a".into(), agent_cfg());
+        cfg.permissions.actions.insert(FORWARD_ACTION.into(), "deny".into());
+        cfg.save(&home).unwrap();
+        let env = Env {
+            home: Some(home.clone()),
+            ..Default::default()
+        };
+        for want in ["permissions.forward is deny", "settings.toml cannot be read"] {
+            for args in [
+                json!({"port": 5173, "reason": "dev"}),
+                json!({"port": 5173, "reason": "dev", "name": "web"}),
+            ] {
+                let line = json!({"id": 1, "op": "request_forward", "agent": "a", "args": args}).to_string();
+                let r: Value = serde_json::from_str(&handle_line(&s, &env, line.as_bytes()).unwrap()).unwrap();
+                assert!(r["error"].as_str().unwrap().contains(want), "{r}");
+            }
+            std::fs::write(home.path(crate::home::SETTINGS), "not toml [").unwrap();
+        }
+        assert_eq!(s.pending_total("a").unwrap(), 0);
+        assert!(s.notices(10).unwrap().is_empty());
     }
 
     /// request_forward：建立核准 (摘要寫明永久與在瀏覽器執行)；核准後寫進 Environment 的 forwards；已轉送的直接回覆；
@@ -21073,6 +21139,13 @@ mod tests {
             !start_needed(&ctx.home, &sleep),
             "agent.prevent_sleep is read every 10 s"
         );
+        let mut plain = cfg.clone();
+        plain.agent.browser_view = false;
+        plain.agent.project_maps = false;
+        plain.backup.enabled = false;
+        plain.web.self_wakes = 0;
+        plain.permissions.actions.insert(FORWARD_ACTION.into(), "deny".into());
+        assert!(!start_needed(&ctx.home, &plain), "these are read when they are used");
         let mut remote = cfg.clone();
         remote.agent.remote_control = !remote.agent.remote_control;
         assert!(

@@ -269,6 +269,10 @@ fn list(ctx: &Context) {
     for h in Backups::hosts(&ctx.home) {
         show(&host_dumps(&ctx.home, &h), &format!(" of {h}"));
     }
+    if !enabled(&ctx.home) {
+        println!("automatic backups are off (backup.enabled)");
+        return;
+    }
     let s = state(&ctx.home);
     for p in [&s.problem, &s.db_problem].into_iter().flatten() {
         println!("problem: {}", sanitize::terminal_safe(p));
@@ -725,24 +729,44 @@ fn state(home: &Home) -> State {
 
 /// daemon：每 15 分鐘備份一次，每天一份 PostgreSQL
 pub(super) fn watch(ctx: &Context) {
-    let mut cache = Cache::default();
-    let mut tried = 0;
-    let mut db_tried = 0;
+    let mut w = Watch::default();
     loop {
-        let now = time::now_ms();
+        w.tick(ctx, time::now_ms());
+        std::thread::sleep(TICK);
+    }
+}
+
+/// `backup.enabled`，每次重讀。設定讀不到時照樣備份
+fn enabled(home: &Home) -> bool {
+    Config::load_readonly(home).map_or(true, |c| c.backup.enabled)
+}
+
+#[derive(Default)]
+struct Watch {
+    cache: Cache,
+    tried: i64,
+    db_tried: i64,
+}
+
+impl Watch {
+    /// 關掉時略過；還原前、換主庫前的備份不經過這裡
+    fn tick(&mut self, ctx: &Context, now: i64) {
+        if !enabled(&ctx.home) {
+            return;
+        }
         let mut s = state(&ctx.home);
         // 時鐘往回調過時也要備份
-        if (now - s.done_ms).abs() >= EVERY_MS && (now - tried).abs() >= RETRY_MS {
-            tried = now;
-            let done = once(ctx, &mut cache, now);
+        if (now - s.done_ms).abs() >= EVERY_MS && (now - self.tried).abs() >= RETRY_MS {
+            self.tried = now;
+            let done = once(ctx, &mut self.cache, now);
             settle(ctx, &mut s, done, now);
         }
         // 啟動後等一輪，資料庫才起得來；失敗的每小時再試
-        if (now - s.db_ms).abs() >= time::DAY_MS && (now - db_tried).abs() >= TELL_MS {
+        if (now - s.db_ms).abs() >= time::DAY_MS && (now - self.db_tried).abs() >= TELL_MS {
             let running =
                 ctx.applied().db.enabled && services::running_services(ctx).is_ok_and(|l| l.iter().any(|x| x == "db"));
             if running {
-                db_tried = now;
+                self.db_tried = now;
                 let done = dump(ctx).map(drop);
                 let new = done.err().map(|e| e.0);
                 match &new {
@@ -754,7 +778,6 @@ pub(super) fn watch(ctx: &Context) {
                 save(ctx, &s);
             }
         }
-        std::thread::sleep(TICK);
     }
 }
 
@@ -1254,6 +1277,36 @@ mod tests {
         refuse(b"hello\n".to_vec(), "not uran");
         refuse(vec![b'x'; MAX_LINE * 2], "an endless line");
         assert!(liar(reply(&good, &honest), |p| pull(p, &kept)).unwrap());
+    }
+
+    /// 關掉：不產生新的，舊的留著也還能讀；再開啟就繼續。設定讀不到時照樣備份
+    #[test]
+    fn turning_backups_off_keeps_the_old_ones() {
+        let s = side();
+        let set = |on: bool| {
+            let mut c = Config::load(&s.home).unwrap();
+            c.backup.enabled = on;
+            c.save(&s.home).unwrap();
+        };
+        let ctx = Context::for_test(s.home.clone(), Config::load(&s.home).unwrap());
+        let b = Backups::local(&s.home);
+        let (mut w, t) = (Watch::default(), time::now_ms());
+        w.tick(&ctx, t);
+        assert_eq!(b.list().len(), 1, "on by default");
+        let old = b.list()[0];
+        std::fs::remove_file(s.home.path(STATE_FILE)).ok();
+        set(false);
+        // 上次的時間清掉、也過了重試的間隔：只剩開關擋著
+        let _ = home::write_state(&s.home, STATE_FILE, &State::default());
+        w.tick(&ctx, t + 2 * EVERY_MS);
+        assert_eq!(b.list(), [old]);
+        assert_eq!(state(&s.home).done_ms, 0);
+        assert!(b.load(old).is_ok());
+        set(true);
+        w.tick(&ctx, t + 3 * EVERY_MS);
+        assert_eq!(state(&s.home).done_ms, t + 3 * EVERY_MS);
+        std::fs::write(s.home.path(home::SETTINGS), "not toml [").unwrap();
+        assert!(enabled(&s.home));
     }
 
     #[test]

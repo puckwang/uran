@@ -221,6 +221,7 @@ const KEYS: &[&str] = &[
     "agent.decoys",
     "agent.decoy_locations",
     "updates.check",
+    "backup.enabled",
     "sca.enabled",
     "sca.lookup",
     "sca.min_age_days",
@@ -230,6 +231,8 @@ const KEYS: &[&str] = &[
     "sca.private",
     "agent.prevent_sleep",
     "agent.remote_control",
+    "agent.browser_view",
+    "agent.project_maps",
     "flows.enabled",
     "schedules.enabled",
     "gitlab.enabled",
@@ -388,6 +391,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("agent.decoy_locations", Level::Direct),
     // 只讀公開的版本資訊，端點固定
     ("updates.check", Level::Direct),
+    ("backup.enabled", Level::Direct),
     ("sca.enabled", Level::Direct),
     ("sca.lookup", Level::Direct),
     ("sca.min_age_days", Level::Direct),
@@ -398,6 +402,9 @@ const LEVELS: &[(&str, Level)] = &[
     ("agent.prevent_sleep", Level::Direct),
     // 重新開啟是放寬 (--yes，WebUI 稽核記 loosening)
     ("agent.remote_control", Level::Direct),
+    // 重新開啟是放寬：使用者可以接手 Agent 的瀏覽器，容器內多一個 DevTools 連線 (--yes，WebUI 稽核記 loosening)
+    ("agent.browser_view", Level::Direct),
+    ("agent.project_maps", Level::Direct),
     // 開啟是放寬：之後會自己開始 Agent 的回合 (--yes，WebUI 稽核記 loosening)
     ("flows.enabled", Level::Direct),
     ("schedules.enabled", Level::Direct),
@@ -634,6 +641,8 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 | "reviewed_note"
                 | "prevent_sleep"
                 | "remote_control"
+                | "browser_view"
+                | "project_maps"
                 | "chat_images"
                 | "suggest_replies"
                 | "auto_restart"
@@ -930,6 +939,11 @@ fn remote_enabled(old: &Config, new: &Config) -> bool {
             .any(|(name, a)| old.agents.get(name).map_or(a.remote, |o| o.remote_loosens(a)))
 }
 
+/// 重新開啟瀏覽器畫面：Chromium 多開 DevTools 連線，使用者可以接手
+fn browser_view_enabled(old: &Config, new: &Config) -> bool {
+    new.agent.browser_view && !old.agent.browser_view
+}
+
 /// Claude Code 的使用統計開啟 (使用資料送到 Anthropic)。
 fn telemetry_enabled(old: &Config, new: &Config) -> bool {
     new.agent.telemetry && !old.agent.telemetry
@@ -959,6 +973,7 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
             .any(|(name, a)| old.agents.get(name).is_some_and(|o| o.pending_loosens(a)))
         || quota_resume_loosened(old, new)
         || remote_enabled(old, new)
+        || browser_view_enabled(old, new)
         || crate::features::turned_on(old, new)
         || new.agents.keys().filter(|a| old.agents.contains_key(*a)).any(|a| {
             let before = crate::permits::approves(old, a);
@@ -1052,6 +1067,8 @@ pub(super) fn loosening_what(old: &Config, new: &Config) -> &'static str {
         "lets core start agent turns by itself after a subscription quota resets (quota_resume = auto)"
     } else if remote_enabled(old, new) {
         "lets the claude.ai account operate the agent from other devices (Remote Control)"
+    } else if browser_view_enabled(old, new) {
+        "opens a DevTools port inside the agent container so that you can watch and take over its browser"
     } else if crate::features::turned_on(old, new) {
         "turns on a feature that starts agent turns by itself (flows, schedules or the lobby)"
     } else if git_loosened(old, new) {
@@ -1317,7 +1334,9 @@ pub(super) fn set_effect(key: &str) -> &'static str {
         "agent.prevent_sleep" => "saved; the core daemon applies it within 10 s (macOS only)",
         "agent.remote_control" => "saved; the core daemon applies it within 5 s",
         "flows.enabled" | "schedules.enabled" => "saved; applies now",
-        "agent.telemetry" => "saved; applies to the next session",
+        "agent.telemetry" | "agent.project_maps" => "saved; applies to the next session",
+        "agent.browser_view" => "saved; the view opens or closes now, the browser follows from the next turn",
+        "backup.enabled" => "saved; the core daemon applies it within 20 s",
         "sca.enabled" => "saved; applies on the next `uran start`",
         k if k.starts_with("sca.") => "saved; applies to the next check",
         "auto_restart" => "saved; the core daemon checks it every 10 s",
@@ -1742,7 +1761,13 @@ mod tests {
             let n = apply_web(&cfg, key, Some(shorter)).unwrap();
             assert!(!loosening(&cfg, &n), "{key} shorter");
             assert!(apply_set(&cfg, key, Some(max)).is_ok(), "{key} = {max}");
-            for bad in ["0", "-1", "+2", " 2", "2m", "", "99999", "9999"] {
+            // 只有自己喚醒可以是 0 (關閉)，調回來是放寬
+            let zero = apply_set(&cfg, key, Some("0"));
+            assert_eq!(zero.is_ok(), key == "web.self_wakes", "{key} = 0");
+            if let Ok(n) = zero {
+                assert!(!loosening(&cfg, &n) && loosening(&n, &cfg));
+            }
+            for bad in ["-1", "+2", " 2", "2m", "", "99999", "9999"] {
                 assert!(apply_set(&cfg, key, Some(bad)).is_err(), "{key} = {bad:?}");
             }
         }
@@ -2389,6 +2414,26 @@ mod tests {
         for bad in ["1", "True", "on", ""] {
             assert!(apply_set(&cfg, "lobby.enabled", Some(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    /// 預設開啟的開關：只有重新開啟瀏覽器畫面是放寬；只接受 true、false
+    #[test]
+    fn optional_parts_are_on_until_you_turn_them_off() {
+        let cfg = Config::default();
+        for key in ["backup.enabled", "agent.browser_view", "agent.project_maps"] {
+            assert_eq!(current_value(&cfg, key), Some(toml::Value::Boolean(true)), "{key}");
+            let off = apply_web(&cfg, key, Some("false")).unwrap();
+            assert_eq!(current_value(&off, key), Some(toml::Value::Boolean(false)), "{key}");
+            assert!(!loosening(&cfg, &off), "{key}");
+            assert_eq!(loosening(&off, &cfg), key == "agent.browser_view", "{key}");
+            assert_eq!(apply_set(&off, key, None).unwrap(), cfg, "{key}");
+            for bad in ["no", "0", "True", " true", ""] {
+                assert!(apply_set(&cfg, key, Some(bad)).is_err(), "{key} {bad:?}");
+            }
+        }
+        let mut off = cfg.clone();
+        off.agent.browser_view = false;
+        assert!(loosening_what(&off, &cfg).contains("take over"));
     }
 
     /// agent.prevent_sleep：預設開啟；開關都不是放寬；只接受 true、false

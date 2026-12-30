@@ -24,7 +24,9 @@ use uran_web_proto::chats::{BrowserHold, BrowserInput, BrowserRead, BrowserTab, 
 
 use super::web::{OpResult, audit_first, internal, to_value};
 use super::{Context, agent, chat_images};
+use crate::config::Config;
 use crate::error::Result;
+use crate::home::Home;
 use crate::tasks::Store;
 
 /// image 內 root 擁有的程式 (絕對路徑：不經 agent 可寫的 PATH)
@@ -98,6 +100,18 @@ static PICKS: Mutex<BTreeMap<String, (String, String)>> = Mutex::new(BTreeMap::n
 const MAX_PICKS: usize = 64;
 /// 畫面的編號：不分對話遞增，換了程式也不會重複。從 2 開始：`after` 為 1 表示還沒有畫面
 static SEQ: AtomicU64 = AtomicU64::new(2);
+
+/// `agent.browser_view` 關著時拒絕；設定讀不到時也拒絕
+pub(super) fn require(home: &Home) -> std::result::Result<(), String> {
+    match Config::load_readonly(home) {
+        Ok(c) if c.agent.browser_view => Ok(()),
+        Ok(_) => Err(OFF.into()),
+        Err(_) => Err("settings.toml cannot be read".into()),
+    }
+}
+
+/// WebUI 以這段文字顯示中文 (`lib/coreText.ts`)
+const OFF: &str = "the browser view is turned off (agent.browser_view)";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -272,6 +286,8 @@ fn remembered(id: &str, session: &str) -> String {
 
 /// 最新的畫面；`after` 之後沒有新的時不帶內容
 pub(super) fn read(ctx: &Context, a: &BrowserRead) -> OpResult {
+    // 正在看的不再輪詢，容器內的程式隨後自己結束
+    require(&ctx.home)?;
     let store = Store::open(&ctx.home).map_err(internal)?;
     let id = a.id.as_str();
     let chat = store
@@ -355,6 +371,7 @@ pub(super) fn hold(ctx: &Context, actor: &Username, a: &BrowserHold) -> OpResult
     if !a.hold {
         return viewing(id, give_back).map(|()| json!({}));
     }
+    require(&ctx.home)?;
     let can = |v: &Viewer| {
         if lock(&v.latest).holdable {
             Ok(())
@@ -391,7 +408,8 @@ fn give_back(v: &Viewer) -> std::result::Result<(), String> {
 }
 
 /// 接手時的操作
-pub(super) fn input(a: &BrowserInput) -> OpResult {
+pub(super) fn input(ctx: &Context, a: &BrowserInput) -> OpResult {
+    require(&ctx.home)?;
     let line = serde_json::to_string(&json!({"tab": a.tab, "input": a.events})).map_err(|_| "invalid input")?;
     viewing(a.id.as_str(), |v| {
         if !lock(&v.latest).held {
@@ -585,19 +603,36 @@ mod tests {
     /// 沒有打開、不能接手或沒有接手時都不送
     #[test]
     fn input_needs_a_takeover() {
+        let t = tempfile::tempdir().unwrap();
+        let home = Home::open_at(&t.path().join("u")).unwrap();
+        let ctx = Context::for_test(home, Config::default());
         let id = "0f8fad5b-d9cb-469f-a165-70867728950f";
         let input: BrowserInput =
             serde_json::from_value(json!({"id": id, "tab": TAB, "events": [{"type": "text", "text": "hunter2"}]}))
                 .unwrap();
-        assert_eq!(super::input(&input).unwrap_err(), "the browser view is not open");
+        assert_eq!(super::input(&ctx, &input).unwrap_err(), "the browser view is not open");
         let (mut v, _) = echo();
         v.session = "00000000000000aa".into();
         lock(&VIEWERS).insert(id.into(), v);
-        assert_eq!(super::input(&input).unwrap_err(), "take over the browser first");
+        assert_eq!(super::input(&ctx, &input).unwrap_err(), "take over the browser first");
         assert!(!held("00000000000000aa"));
         lock(&lock(&VIEWERS)[id].latest).held = true;
-        assert!(super::input(&input).is_ok());
+        assert!(super::input(&ctx, &input).is_ok());
         assert!(held("00000000000000aa") && !held("00000000000000ab"));
+        // 關掉瀏覽器畫面：已經接手的也不能再操作、不能再接手，只能交還；設定讀不到時相同
+        let user = Username::try_from("uran".to_string()).unwrap();
+        let hold = |on: bool| -> BrowserHold { serde_json::from_value(json!({"id": id, "hold": on})).unwrap() };
+        let look: BrowserRead = serde_json::from_value(json!({"id": id, "after": 1})).unwrap();
+        let mut off = Config::default();
+        off.agent.browser_view = false;
+        off.save(&ctx.home).unwrap();
+        for why in [OFF, "settings.toml cannot be read"] {
+            assert_eq!(super::input(&ctx, &input).unwrap_err(), why);
+            assert_eq!(super::hold(&ctx, &user, &hold(true)).unwrap_err(), why);
+            assert_eq!(super::read(&ctx, &look).unwrap_err(), why);
+            std::fs::write(ctx.home.path(crate::home::SETTINGS), "not toml [").unwrap();
+        }
+        assert!(super::hold(&ctx, &user, &hold(false)).is_ok() && !held("00000000000000aa"));
         lock(&VIEWERS).remove(id);
     }
 

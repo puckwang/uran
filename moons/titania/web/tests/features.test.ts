@@ -25,6 +25,13 @@ describe("可開關的功能", () => {
     expect((["flows", "schedules", "db", "gitlab"] as Feature[]).map(s.on)).toEqual([true, false, false, false]);
   });
 
+  it("預設開啟的開關：只有明確關掉才算關", () => {
+    const key = "agent.browser_view";
+    expect([featureState(null), featureState(null, "請求失敗"), state({}), state({ [key]: true })].map((s) => s.off(key))).toEqual([false, false, false, false]);
+    expect(state({ [key]: false }).off(key)).toBe(true);
+    expect(errorText("the browser view is turned off (agent.browser_view)")).toContain("瀏覽器畫面已關閉");
+  });
+
   it("GitLab、GitHub 要先填好連線", () => {
     expect(state({ "gitlab.url": "https://g.example" }).setUp("gitlab")).toBe(false);
     expect(state({ "gitlab.url": "https://g.example", "gitlab.bot_username": "" }).setUp("gitlab")).toBe(false);

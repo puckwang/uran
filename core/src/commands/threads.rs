@@ -677,6 +677,7 @@ pub fn op(store: &Store, home: &Home, cfg: &Config, from: &Origin, name: &str, a
         // 對話頁看到這個呼叫成功就打開瀏覽器畫面 (`docs/web/chats.md`)；這裡只確認是執行中的對話回合
         "show_browser" => {
             let _: NoArgs = args(a)?;
+            super::browser_view::require(home).map_err(Error::new)?;
             audit_first(home, &c.agent, json!({"action": "browser", "chat": c.chat.id}))?;
             Ok(json!({"shown": true}))
         }

@@ -122,3 +122,47 @@ test("GitHub：連線填好才能開；設定頁由「功能」連過去，沒�
   await expect(page.locator('input[name="gitlab-bot-token"]')).toBeVisible();
   await expect(page.locator('input[name="github-app-key"]')).toHaveCount(0);
 });
+
+test("預設開啟的開關：關掉瀏覽器畫面後選單沒有它；備份、專案地圖存得起來", async ({ page }) => {
+  await login(page);
+  const item = page.getByRole("menuitemcheckbox", { name: "瀏覽器畫面" });
+  const open = async () => {
+    await page.goto(`/#/chats/${CHAT}`);
+    await page.getByRole("button", { name: "對話操作" }).click();
+    await expect(page.getByRole("menuitemcheckbox", { name: "自動顯示圖片" })).toBeVisible();
+  };
+  await open();
+  await expect(item).toBeVisible();
+  const flip = async (section: string, names: string[]) => {
+    await page.goto(`/#/settings/${section}`);
+    for (const n of names) await page.getByRole("switch", { name: n, exact: true }).click();
+    const sent = page.waitForRequest((r) => r.url().endsWith("/api/settings/config") && r.method() === "POST");
+    await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
+    return ((await sent).postDataJSON() as { changes: unknown[] }).changes;
+  };
+  expect(await flip("agent", ["瀏覽器畫面", "專案地圖"])).toEqual([
+    { key: "agent.browser_view", value: false },
+    { key: "agent.project_maps", value: false },
+  ]);
+  await expect(page.locator(".savebar-n")).toHaveText("");
+  expect(await flip("general", ["自動備份"])).toEqual([{ key: "backup.enabled", value: false }]);
+  await open();
+  await expect(item).toHaveCount(0);
+});
+
+test("Agent 頁：關掉自己調設定、提議改設定、起草 Issue、uran 使用說明，只送改過的", async ({ page }) => {
+  const sent: Record<string, unknown>[] = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/agents/save")) sent.push(r.postDataJSON() as Record<string, unknown>);
+  });
+  await login(page);
+  await page.goto("/#/agents/main?section=run");
+  const form = page.getByRole("form", { name: "Agent 設定" });
+  const all = ["自己調設定", "提議改設定", "起草 uran 的 Issue", "uran 使用說明"];
+  for (const n of all) await expect(form.getByRole("switch", { name: n, exact: true })).toBeChecked();
+  for (const n of all.slice(1)) await form.getByRole("switch", { name: n, exact: true }).click();
+  await form.getByRole("button", { name: "儲存 Agent 設定" }).click();
+  await expect(page.locator("#toasts")).toContainText("已儲存");
+  expect(sent[0]).toMatchObject({ propose_setting: false, draft_issue: false, uran_skill: false });
+  expect("tune_self" in sent[0]!).toBe(false);
+});

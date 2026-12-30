@@ -57,6 +57,12 @@
 - Agent 可以合併範圍內的 MR (`merge_mr`)，預設每次經你核准。核准卡片列出分支、commit、pipeline 結果、未解決的討論與核准數，之後有新的 push 就要重新核准。見 [docs/mcp-tools.md](docs/mcp-tools.md#留言與審查)
     - 「設定 → 權限 → 合併 MR」可以改成允許或拒絕。改成允許時不再問你，合併後收不回
     - 主對話預設不能代核准，要在 Agent 頁勾選「合併 MR」
+- 更多功能可以關掉，預設都維持開啟
+    - 「設定 → 一般」：自動備份 (`backup.enabled`)，關閉後舊的備份仍可還原
+    - 「設定 → Agent 共用設定」：瀏覽器畫面 (`agent.browser_view`)、專案地圖 (`agent.project_maps`)
+    - 「設定 → WebUI」：Agent 連續自己喚醒的次數可以設成 0
+    - 「設定 → 內建規則」：Agent 申請轉送 port 可以設成「拒絕」
+    - 每個 Agent 各自設定：自己調設定、提議改設定、起草 uran 的 Issue、uran 使用說明 (內建的 `uran` Skill)
 
 ### Changed
 - 追認不用回到對話就能判斷：每筆直接列出為什麼這樣做、其他作法、相關的檔案與 MR，以及來自哪段對話；可以展開當時的對話與改了什麼，也能跳到對話中的那一段。其他作法可以按「改用這個」直接送出。之前記下的沒有理由、其他作法與相關。見 [docs/web/confirmations.md](docs/web/confirmations.md#介面)

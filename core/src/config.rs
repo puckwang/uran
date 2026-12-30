@@ -61,6 +61,9 @@ pub struct Config {
     /// 新版本的檢查
     #[serde(default)]
     pub updates: UpdatesConfig,
+    /// 自動備份 (`docs/backup.md`)
+    #[serde(default)]
+    pub backup: BackupConfig,
     /// 套件檢查 (cressida)
     #[serde(default)]
     pub sca: ScaConfig,
@@ -161,6 +164,10 @@ pub struct AgentConfig {
     pub prevent_sleep: bool,
     /// 遠端控制的總開關：關閉時所有 Agent 都不能用，各自的 `agents.<名稱>.remote` 保留
     pub remote_control: bool,
+    /// 在 WebUI 看、標註與接手 Agent 的瀏覽器 (`commands/browser_view.rs`)。關閉時 Chromium 也不另開 DevTools 連線
+    pub browser_view: bool,
+    /// 請 Agent 為 repo 寫專案地圖 (`maps/`)，之後先讀它。關閉時共用規則不提 ([`crate::assets::managed_memory`])
+    pub project_maps: bool,
 }
 
 /// `agent.audit_source` 的值 (第一個為預設)
@@ -190,6 +197,8 @@ impl Default for AgentConfig {
             decoy_locations: DECOY_LOCATIONS.iter().map(|s| s.to_string()).collect(),
             prevent_sleep: true,
             remote_control: false,
+            browser_view: true,
+            project_maps: true,
         }
     }
 }
@@ -243,6 +252,20 @@ pub struct UpdatesConfig {
 impl Default for UpdatesConfig {
     fn default() -> Self {
         Self { check: true }
+    }
+}
+
+/// `[backup]`：定時備份對話、任務、記憶、設定與 PostgreSQL
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct BackupConfig {
+    /// 關閉時不再產生新的；舊的留著，還原前與換主庫前的那一份照做
+    pub enabled: bool,
+}
+
+impl Default for BackupConfig {
+    fn default() -> Self {
+        Self { enabled: true }
     }
 }
 
@@ -351,7 +374,7 @@ pub struct WebConfig {
     pub chat_minutes: u32,
     /// 回合結束後，還沒結束的背景工作閒置多久就停止 (分鐘；0 不停止)
     pub background_minutes: u32,
-    /// Agent 在使用者下次開口前，最多可以連續設定幾次稍後喚醒 (整棵 Thread 樹合計)
+    /// Agent 在使用者下次開口前，最多可以連續設定幾次稍後喚醒 (整棵 Thread 樹合計)；0 為不能設定
     pub self_wakes: u32,
     /// 每段對話 24 小時內最多因為盯的 MR 有變動而喚醒幾次
     pub watch_wakes_per_day: u32,
@@ -374,7 +397,7 @@ pub const DEFAULT_BACKGROUND_MINUTES: u32 = 10;
 pub const BACKGROUND_MINUTES: std::ops::RangeInclusive<u32> = 0..=1440;
 /// `web.self_wakes` 的預設與範圍 (次)
 pub const DEFAULT_SELF_WAKES: u32 = 20;
-pub const SELF_WAKES: std::ops::RangeInclusive<u32> = 1..=1000;
+pub const SELF_WAKES: std::ops::RangeInclusive<u32> = 0..=1000;
 /// `web.watch_wakes_per_day` 的預設與範圍 (次)
 pub const DEFAULT_WATCH_WAKES: u32 = 40;
 pub const WATCH_WAKES: std::ops::RangeInclusive<u32> = 1..=1000;

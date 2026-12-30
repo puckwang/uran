@@ -391,6 +391,7 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^(?:host )?ports below 1024 cannot be (?:forwarded to the host|used; give a host_port of 1024 or above)$/, () => "主機的 port 要 1024 以上"],
   [/^this browser cannot be taken over: the program driving it was not found$/, () => "不能接手：找不到操作這個瀏覽器的程式"],
   [/^the browser view (?:is not open|ended)$/, () => "瀏覽器畫面已結束，請重新打開"],
+  [/^the browser view is turned off \(agent\.browser_view\)$/, () => "瀏覽器畫面已關閉，可在「設定 → Agent 共用設定」開啟"],
   [/^take over the browser first$/, () => "已經交還，操作沒有送出"],
   [/^[0-9]+ browser views are already open; close one first$/, () => "同時看的瀏覽器畫面太多，請先關閉一個"],
   [/^too many requests(?:; try again in a minute)?$/, () => "請求太頻繁，請稍後再試"],

@@ -207,6 +207,11 @@
     - 手動改成不合法的值時用全部
 - `agent.prevent_sleep` (預設 `true`)：Agent 工作時阻止 Mac 閒置休眠，結束約 2 分鐘後恢復 (`uran agent` 的終端機開著時約 30 分鐘沒有動作後)，見[工作中不休眠](#工作中不休眠)
 - `agent.remote_control` (預設 `false`)：[遠端控制](cli/agents.md#remote-control)的總開關。關閉時所有 Agent 都不能用，進行中的 (含終端機的 `--remote`) 約 5 秒內停止；各 Agent 的設定保留，再打開就恢復 (要 `--yes`)
+- `agent.browser_view` (預設 `true`)：在對話中看、標註與接手 Agent 的[瀏覽器](web/chats.md#瀏覽器畫面)
+    - `false` 時 WebUI 看不到畫面、不能接手，`show_browser` 不列出；Agent 照常用瀏覽器
+    - 之後啟動的 Chromium 不多開 DevTools 連線，從下一個回合開始；已經開著的要重開才會關掉連線
+    - 重新開啟是放寬，要 `--yes`
+- `agent.project_maps` (預設 `true`)：請 Agent 為 repo 寫[專案地圖](code-analysis.md#專案地圖骨架-uran-map)，之後先讀它。`false` 時共用規則不提地圖，寫過的檔案留著；下一個 session 生效
 - `agent.lsp` (預設 空)：開 session 時載入的 LSP 語言，見[下方](#agentlsp)與 [code-analysis.md](code-analysis.md#lsp)
 - `agent.npm_min_age_days` (預設 `3`)：0..365
     - 建置 image 時 Claude Code 與其相依只用發佈超過這個天數的版本
@@ -295,6 +300,13 @@
     - 儲存後立即生效，不用重啟
     - `false` 時不連線也不通知，`uran update` 仍可手動查
 
+## backup
+
+- `backup.enabled` (預設 `true`)：定時[備份](backup.md)對話、任務、記憶、設定與 PostgreSQL
+    - `false` 時不再產生新的，舊的留著，仍可還原；daemon 20 秒內套用
+    - 還原前、換掉資料庫前自動存的那一份照做
+    - 各台主機各自設定
+
 ## GitLab connector (oberon)
 
 見 [gitlab/configuration.md](gitlab/configuration.md)。
@@ -372,6 +384,10 @@ flowchart LR
 
 - `confirm_later` (省略為 `true`)：可以把先做的決定記成[追認](web/confirmations.md)；`false` 時 tool 不列出，已記下的仍可處理。在 WebUI 的 Agent 頁改，下一個回合生效，兩個方向都不算放寬
 - `retro` (省略為 `true`)：不順的回合後請 Agent 提出[檢討](improve.md#檢討)；`false` 時不請、tool 不列出，已核准的仍會載入。在 WebUI 的 Agent 頁改，下一個回合生效，兩個方向都不算放寬
+- `tune_self`、`propose_setting`、`draft_issue` (省略為 `true`)：可以用同名的 MCP tool：[調整自己的設定](mcp-tools.md#用量與自我調整)、[提出設定變更](mcp-tools.md#查詢與提出設定)、起草 uran 的 Issue
+    - `false` 時不列出，直接呼叫也拒絕；`usage_report`、`uran_info` 不受影響
+    - 在 WebUI 的 Agent 頁改，下一個回合生效
+- `uran_skill` (省略為 `true`)：載入[內建的 `uran` Skill](claude-settings.md#內建的-uran-skill)；`false` 時不列出，也不能用 `/uran`。在 WebUI 的 Agent 頁改，下一個回合生效
 - `icon` (預設 無)：WebUI 頭像的圖示，`bot`、`term`、`branch`、`shield`、`doc`、`globe`、`wand`、`chart`、`server`、`key`、`star`、`bolt`、`bug`、`rocket`、`book`、`eye`、`chat`、`home`、`box`、`sun`、`moon`、`tool`、`flow`、`diamond`、`heart`、`flame`、`leaf`、`tree`、`mountain`、`cloud`、`umbrella`、`planet`、`cat`、`paw`、`fish`、`feather`、`ghost`、`smile`、`crown`、`gift`、`cup`、`music`、`headphones`、`gamepad`、`puzzle`、`palette`、`camera`、`bulb`、`flask`、`target`、`compass`、`map`、`anchor`、`flag`、`mail`、`plane` 之一，或 64 個表情符號之一 (清單見 WebUI 的 Agent 頁)；無為名稱的第一個字
 - `color` (預設 無)：WebUI 頭像的顏色，`blue`、`violet`、`fuchsia`、`rose`、`orange`、`amber`、`green`、`teal`、`indigo`、`sky`、`cyan`、`lime`、`pink`、`red`、`brown`、`gray` 之一；無為由名稱決定
 - `icon_only` (預設 `false`)：WebUI 頭像只有圖示上色；`false` 為圓框底色加白色圖示
@@ -507,13 +523,14 @@ flowchart LR
 
 | 模式 | 行為 |
 |---|---|
-| `deny` | 拒絕 (只用於規則) |
+| `deny` | 拒絕 (只用於規則與 `forward`) |
 | `ask` | 詢問：核准，或 WebUI 對話的權限詢問 |
 | `notify` | 直接執行，WebUI 的待辦顯示通知 |
 | `silent` | 直接執行，只留稽核 |
 
 - `permissions.<動作>` (預設 `ask`)：`package`、`component`、`forward`、`transfer`、`schedule`
     - `schedule`：Agent 建立[定期排程](web/schedules.md#狀態)與[盯 MR](web/schedules.md#盯-mr)。`ask` 時等你啟用，`notify`、`silent` 時立即生效；不經核准
+    - `forward` 可設 `deny`：Agent 申請轉送 port 時直接拒絕，不建立核准；你自己仍可轉送
     - 其他的 `notify`、`silent`：請求立即核准 (核准者 `auto`) 並套用，失敗時每 30 秒重試
 - `permissions.redefine` (預設 `notify`)、`permissions.package_source` (預設 `ask`)：一次設定下表同一分類的所有 `Bash(...)` 規則，以 `uran config set` 或 WebUI 的「設定 → 權限」修改
     - 不另外存，等於逐條設定 `permissions.rules`；各條模式不同時顯示 `mixed`
@@ -567,7 +584,7 @@ flowchart LR
 - `web.chat_minutes` (預設 `300`)：[對話](web/chats.md#回合)每個回合的時限 (分鐘)：1..=1440，延長要 `--yes`
     - 等使用者回答權限詢問的時間不計入，最多不計入同樣的長度；逾時沒回答的計入
 - `web.background_minutes` (預設 `10`)：回合已回答完、留下的背景指令閒置多久就[停止](web/chats.md#回合)並通知 (分鐘)：0..=1440，`0` 為不停止
-- `web.self_wakes` (預設 `20`)：你沒有回覆的期間，Agent 在一段對話 (含它的 Thread) 最多可以設幾次[稍後喚醒](web/schedules.md#稍後喚醒)：1..=1000，提高要 `--yes`
+- `web.self_wakes` (預設 `20`)：你沒有回覆的期間，Agent 在一段對話 (含它的 Thread) 最多可以設幾次[稍後喚醒](web/schedules.md#稍後喚醒)：0..=1000，提高要 `--yes`。`0` 為不能設定，已經約好的照常喚醒
 - `web.watch_wakes_per_day` (預設 `40`)：[盯的 MR](web/schedules.md#盯-mr) 有變動時，每段對話 24 小時內最多喚醒幾次：1..=1000，提高要 `--yes`
 - `web.chat_images` (預設 `true`)：保存 Agent 讀到的圖片，在[對話](web/chats.md#圖片)中顯示；圖片不能遮蔽秘密，不想存在主機時關閉。已保存的留到對話刪除
 - `web.text_app` (預設 `"default"`)：[文字檔用哪個 App 開](web/chats.md#用電腦上的-app-開啟)，`default` (系統預設的文字編輯器)、`zed`、`vscode`、`cursor`、`sublime`，限 macOS。App 要裝在「應用程式」資料夾

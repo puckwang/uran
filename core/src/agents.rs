@@ -500,6 +500,18 @@ pub struct AgentEntry {
     /// 回合不順時請它檢討，可以提出 `propose_lesson` (`docs/improve.md`)；`false` 時不列出這個 tool
     #[serde(skip_serializing_if = "is_true")]
     pub retro: bool,
+    /// 可以自己調整設定 (MCP tool `tune_self`)；`false` 時不列出這個 tool
+    #[serde(skip_serializing_if = "is_true")]
+    pub tune_self: bool,
+    /// 可以提出改設定的請求 (MCP tool `propose_setting`)；`false` 時不列出這個 tool
+    #[serde(skip_serializing_if = "is_true")]
+    pub propose_setting: bool,
+    /// 可以起草 uran 的 Issue (MCP tool `draft_issue`)；`false` 時不列出這個 tool
+    #[serde(skip_serializing_if = "is_true")]
+    pub draft_issue: bool,
+    /// 載入內建的 `uran` Skill；`false` 時不列出，也不能以 `/uran` 使用
+    #[serde(skip_serializing_if = "is_true")]
+    pub uran_skill: bool,
     /// 配額用完而中斷的回合 (`docs/tasks.md`「配額用完後續跑」)：`auto` 重置後自動續跑、`notify` 只通知、`off`；
     /// 省略為 `auto`。只有使用者能改 (不在 `tune_self` 的範圍)
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -514,6 +526,19 @@ pub struct AgentEntry {
 pub const QUOTA_RESUME: [&str; 3] = uran_web_proto::agents::QUOTA_RESUME;
 
 impl AgentEntry {
+    /// 關掉的 uran tool (`mcp__uran__<名稱>`)：session 不列出它們；core 也拒絕 ([`require_tool`])
+    pub fn tools_off(&self) -> impl Iterator<Item = &'static str> {
+        self.tool_switches().into_iter().filter(|(_, on)| !on).map(|(t, _)| t)
+    }
+
+    fn tool_switches(&self) -> [(&'static str, bool); 3] {
+        [
+            ("tune_self", self.tune_self),
+            ("propose_setting", self.propose_setting),
+            ("draft_issue", self.draft_issue),
+        ]
+    }
+
     /// 改成配額重置後自動續跑 (core 會自己開回合)：放寬
     pub fn quota_resume_loosens(&self, next: &AgentEntry) -> bool {
         self.quota_resume() != "auto" && next.quota_resume() == "auto"
@@ -532,6 +557,16 @@ impl AgentEntry {
             Some(_) => "notify",
         }
     }
+}
+
+/// 使用者替這個 Agent 關掉的 uran tool：拒絕。設定中沒有的 Agent 也拒絕
+pub fn require_tool(cfg: &crate::config::Config, agent: &str, tool: &str) -> Result<()> {
+    if cfg.agents.get(agent).is_some_and(|a| !a.tools_off().any(|t| t == tool)) {
+        return Ok(());
+    }
+    Err(Error::new(format!(
+        "{tool} is turned off for {agent} (agents.{agent}.{tool}); tell the user in your reply instead"
+    )))
 }
 
 /// 等待中的核准上限的範圍
@@ -737,6 +772,10 @@ impl Default for AgentEntry {
             notify: None,
             confirm_later: true,
             retro: true,
+            tune_self: true,
+            propose_setting: true,
+            draft_issue: true,
+            uran_skill: true,
             quota_resume: None,
             remote: false,
         }
