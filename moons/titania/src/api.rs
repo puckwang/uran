@@ -1433,6 +1433,16 @@ async fn authed_api(
             ));
             view!(chats::FileView, Op::ChatsFile(args))
         }
+        Route::ChatsFiles => {
+            let args: chats::ChatFiles = try_parse!(structure(body));
+            let asked = args.paths.len();
+            match core.call::<chats::FilesThere>(user, Op::ChatsFiles(args)).await {
+                // 每個路徑一個回答，對不上時不猜是哪一個
+                Ok(v) if v.there.len() != asked => core_error(CallError::BadReply),
+                Ok(v) => json_response(StatusCode::OK, &v),
+                Err(e) => core_error(e),
+            }
+        }
         Route::ChatsFileOpen => {
             let args: chats::ChatFileOpen = try_parse!(structure(body));
             view!(chats::FileOpened, Op::ChatsFileOpen(args))

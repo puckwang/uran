@@ -25,8 +25,8 @@ use crate::agents::{
     TaskMr, TaskTransfer,
 };
 use crate::chats::{
-    BrowserRead, ChatById, ChatDiff, ChatEvents, ChatFile, ChatFileOpen, ChatFileRead, ChatImageRead, ChatModel,
-    ChatPermit, ChatRename, ChatSend, ChatStart, ChatUnsend,
+    BrowserRead, ChatById, ChatDiff, ChatEvents, ChatFile, ChatFileOpen, ChatFileRead, ChatFiles, ChatImageRead,
+    ChatModel, ChatPermit, ChatRename, ChatSend, ChatStart, ChatUnsend,
 };
 use crate::domain::Ecosystem;
 use crate::settings::{ConfigCancel, ConfigSet, SecretSet};
@@ -615,6 +615,7 @@ pub enum Op {
     ChatsImage(ChatImageRead),
     /// 檢視對話提到的檔案 (遮蔽過的文字)
     ChatsFile(ChatFile),
+    ChatsFiles(ChatFiles),
     ChatsFileOpen(ChatFileOpen),
     /// 給另一台電腦抓副本 (WebUI 沒有這個 API)
     ChatsFileRead(ChatFileRead),
@@ -845,6 +846,7 @@ impl Op {
             Op::ChatsDiff(_) => "chats.diff",
             Op::ChatsImage(_) => "chats.image",
             Op::ChatsFile(_) => "chats.file",
+            Op::ChatsFiles(_) => "chats.files",
             Op::ChatsFileOpen(_) => "chats.file_open",
             Op::ChatsFileRead(_) => "chats.file_read",
             Op::ChatsJobs(_) => "chats.jobs",
@@ -1020,6 +1022,7 @@ impl Op {
             | Op::ChatsDiff(_)
             | Op::ChatsImage(_)
             | Op::ChatsFile(_)
+            | Op::ChatsFiles(_)
             | Op::ChatsFileRead(_)
             | Op::ChatsBrowser(_)
             | Op::ChatsBrowserHold(_)
@@ -1466,6 +1469,7 @@ impl Op {
             Op::ChatsDiff(a) => serde_json::to_value(a),
             Op::ChatsImage(a) => serde_json::to_value(a),
             Op::ChatsFile(a) => serde_json::to_value(a),
+            Op::ChatsFiles(a) => serde_json::to_value(a),
             Op::ChatsFileOpen(a) => serde_json::to_value(a),
             Op::ChatsFileRead(a) => serde_json::to_value(a),
             Op::ChatsJobLog(a) => serde_json::to_value(a),
@@ -1720,6 +1724,7 @@ impl Request {
             "chats.diff" => Op::ChatsDiff(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.image" => Op::ChatsImage(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.file" => Op::ChatsFile(args(raw.args).map_err(|e| (Some(id), e))?),
+            "chats.files" => Op::ChatsFiles(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.file_read" => Op::ChatsFileRead(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.file_open" => Op::ChatsFileOpen(args(raw.args).map_err(|e| (Some(id), e))?),
             "chats.jobs" => Op::ChatsJobs(args(raw.args).map_err(|e| (Some(id), e))?),

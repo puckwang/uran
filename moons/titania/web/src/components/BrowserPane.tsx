@@ -34,8 +34,9 @@ const topRoom = (pane: HTMLElement) => {
 };
 
 /** onMark：標註這張畫面 (page：哪一頁，沒有網址時為 null)；不能標註時沒有 (對話已封存) */
-/** side：在對話的右邊 (否則在上方)；onMove：換到另一邊，沒有時不能換 (窄螢幕、右分割的 Thread) */
-export function BrowserPane({ chat, side = false, onMark, onMove, onClose }: { chat: string; side?: boolean; onMark?: (image: string, page: string | null) => void; onMove?: () => void; onClose: () => void }) {
+/** hidden：側欄收著或在看別的分頁，不讀畫面 (接手中的照讀，停下來就會自動交還) */
+/** side：在對話的側欄 (否則在上方)；onMove：換到另一邊，沒有時不能換 (窄螢幕、右分割的 Thread) */
+export function BrowserPane({ chat, side = false, hidden = false, onMark, onMove, onClose }: { chat: string; side?: boolean; hidden?: boolean; onMark?: (image: string, page: string | null) => void; onMove?: () => void; onClose: () => void }) {
   const api = useHostApi();
   const [view, setView] = useState<BrowserView | null>(null);
   /** 最後一張畫面：瀏覽器關閉後還看得到 */
@@ -52,6 +53,8 @@ export function BrowserPane({ chat, side = false, onMark, onMove, onClose }: { c
   const held = view?.held ?? false;
   const holding = useRef(held);
   holding.current = held;
+  const away = useRef(hidden);
+  away.current = hidden;
   const hold = (on: boolean) =>
     run(async () => {
       setFailed(null);
@@ -71,7 +74,7 @@ export function BrowserPane({ chat, side = false, onMark, onMove, onClose }: { c
       timer = 0;
       let wait = POLL_IDLE_MS;
       // 接手時去別的分頁拿驗證碼也繼續讀：停下來就會自動交還
-      if (!document.hidden || holding.current) {
+      if (!(document.hidden || away.current) || holding.current) {
         try {
           const tab = want.current;
           const v = await api<BrowserView>(`/api/chats/browser${query({ id: chat, after, tab: tab ?? "" })}`, { poll: true });
@@ -108,6 +111,10 @@ export function BrowserPane({ chat, side = false, onMark, onMove, onClose }: { c
     };
   }, [chat]);
 
+  useEffect(() => {
+    if (!hidden) now.current();
+  }, [hidden]);
+
   // 換位置時整塊重新掛載：焦點留在換位置的按鈕
   const box = useRef<HTMLElement>(null);
   const narrow = useNarrow();
@@ -115,16 +122,15 @@ export function BrowserPane({ chat, side = false, onMark, onMove, onClose }: { c
     if (moved) box.current?.querySelector<HTMLElement>(".ch-browser-mv")?.focus();
     moved = false;
   }, []);
-  const move = side ? "移到對話上方" : "移到對話右邊";
+  const move = side ? "移到對話上方" : "移到側欄";
   const live = view?.open ?? false;
   const sending = useSending(chat);
   const tab = view?.tabs.find((t) => t.id === view.shown) ?? null;
   const label = live && tab ? pageLabel(tab) : null;
   const options = live && view ? tabOptions(view) : [];
   return (
-    <section ref={box} id={side ? "ch-side" : undefined} className={side ? "ch-browser ch-main ch-side" : "ch-browser"} aria-label="瀏覽器畫面">
+    <section ref={box} hidden={hidden} className={side ? "ch-browser cs-browser" : "ch-browser"} aria-label="瀏覽器畫面">
       <div className="ch-browser-h">
-        {/* 放在左邊：換到上方後，原本的位置會變成對話的「停止」，連點兩下才不會按到 */}
         {onMove ? (
           <button type="button" className="icon-btn sm ch-browser-mv" aria-label={move} title={move} onClick={() => ((moved = true), onMove())}>
             <Icon name={side ? "splitTop" : "splitRight"} size={14} />

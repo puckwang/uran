@@ -49,6 +49,9 @@ export function Menu({
     const w = wrap.current.getBoundingClientRect();
     const below = window.innerHeight - w.bottom;
     menu.current.classList.toggle("up", menu.current.offsetHeight + 8 > below && w.top > below);
+    // 靠右的按鈕往右展開時不超出畫面 (手機)
+    const over = menu.current.getBoundingClientRect().right + 8 - document.documentElement.clientWidth;
+    if (over > 0) menu.current.style.translate = `${-Math.ceil(over)}px`;
     if (panel) return menu.current.focus();
     const list = items();
     (list.find((el) => el.getAttribute("aria-checked") === "true") ?? list[0])?.focus();

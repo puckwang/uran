@@ -4699,11 +4699,11 @@ a.ov-plain:hover {
 }
 /* 左右分割：右邊為 Thread 面板或點選的 Thread */
 .ch-wrap.split {
-  /* 主對話至少留 480px，容器不夠寬時各一半 (同 lib/chat 的 sideRoom) */
-  grid-template-columns: minmax(0, 1fr) 0 min(var(--ch-side-w, 480px), max(50%, calc(100% - 480px)));
+  /* 對話至少留 360px，容器不夠寬時各一半 (同 lib/chat 的 sideRoom) */
+  grid-template-columns: minmax(0, 1fr) 0 min(var(--ch-side-w, 480px), max(50%, calc(100% - 360px)));
 }
 .ch-wrap.split > .ch-side,
-.ch-wrap.split > .co-board {
+.ch-wrap.split > .cs {
   border-left: 1px solid var(--line);
 }
 /* 對話內容的寬度 (⋯ → 內容寬度) */
@@ -5170,7 +5170,7 @@ a.ov-plain:hover {
   font-size: 12px;
   color: var(--dim);
 }
-.ch-notice p:not(.md p) {
+.ch-notice p:not(.md p, .rp p) {
   margin: 0;
   white-space: pre-wrap;
   text-align: center;
@@ -5220,46 +5220,79 @@ a.ov-plain:hover {
 .sc-min input {
   width: 56px;
 }
-/* Thread 通知：頭像、標題 (一行，過長截斷) 與狀態 */
-.ch-wake {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  padding: 2px 10px 2px 4px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  color: inherit;
-  text-decoration: none;
-}
-.ch-peer {
-  display: grid;
-  justify-items: start;
-  gap: 4px;
-}
-/* Thread 的回覆：和 Agent 說的一樣大 */
-.ch-replied {
+/* Thread 的回報與訊息：左邊的線是狀態的顏色；標題一行，過長截斷 */
+.rp {
   width: 100%;
   min-width: 0;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--mute);
+  border-radius: 8px;
+  background: var(--surface);
   color: var(--fg);
 }
-.ch-replied > * {
-  min-width: 0;
-  max-width: 100%;
+.rp-ok {
+  border-left-color: var(--ok);
 }
-.ch-replied > :not(.ch-wake, .ch-quiet),
-.ch-replied > .ch-quiet > div {
-  font-size: 14px;
+.rp-warn {
+  border-left-color: var(--warn-dot);
 }
-.ch-wake:hover {
-  background: var(--hover);
+.rp-bad {
+  border-left-color: var(--bad);
 }
-.ch-wake-t {
+.rp-h {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 4px 8px 4px 12px;
+  font-size: 13px;
+}
+.rp-h > * {
+  flex: none;
+}
+.rp-h > .sp {
+  flex: 1;
+}
+.rp-h > .rp-t {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
   color: var(--fg);
+  font-weight: 600;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+a.rp-t:hover {
+  text-decoration: underline;
+}
+.rp-h > .rp-m {
+  flex: 0 10 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dim);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rp-b {
+  min-width: 0;
+  padding: 4px 16px 10px 12px;
+  border-top: 1px solid var(--line2);
+  font-size: 14px;
+}
+.rp-first {
+  padding: 0 16px 10px 12px;
+  border-top: 0;
+  color: var(--dim);
+  font-size: 13px;
+}
+.rp-first p {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .ch-text {
   padding: 2px 0;
@@ -5633,24 +5666,26 @@ button.ch-opt:disabled {
 }
 
 /* 在對話右邊：標題列與對話的對齊，畫面用剩下的高度 */
-.ch-browser.ch-side {
+.ch-browser.cs-browser {
   display: flex;
+  flex-direction: column;
   padding: 12px 16px;
   gap: 12px;
   border-bottom: 0;
 }
 
-.ch-browser.ch-side .ch-browser-h {
+.ch-browser.cs-browser .ch-browser-h {
   min-height: 32px;
 }
 
-.ch-browser.ch-side .ch-browser-v {
+.ch-browser.cs-browser .ch-browser-v {
   align-self: center;
   min-height: 0;
 }
 
-.ch-browser.ch-side .ch-browser-v img {
-  max-height: calc(100vh - 160px);
+.ch-browser.cs-browser .ch-browser-v img {
+  /* 頂列、分頁、工具列、接手中的說明與留白 */
+  max-height: calc(100vh - 215px);
 }
 
 .ch-browser-h {
@@ -7851,32 +7886,6 @@ button.ch-opt:disabled {
   overflow: auto;
   background: var(--surface);
 }
-.co-board-h {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 12px 14px;
-  border-bottom: 1px solid var(--line);
-  background: var(--surface);
-}
-.co-board-h h2 {
-  margin: 0;
-  font-size: 15px;
-}
-.co-board-h .btn {
-  text-decoration: none;
-}
-.co-board-h .btn.on {
-  background: var(--sel);
-  border-color: var(--pri);
-}
-.co-count {
-  color: var(--dim);
-  font-size: 12px;
-}
 .co-group {
   border-bottom: 1px solid var(--line2);
 }
@@ -8034,9 +8043,14 @@ button.ch-opt:disabled {
 .ch-rows > li:has(> .ch-tfold) > .ch-row {
   padding-right: 40px;
 }
-/* Thread 面板收起時的按鈕：有 Thread 等你處理時加一個點 */
-.co-toggle {
+/* 側欄的按鈕：有 Thread 等你處理時加一個點 */
+.cs-toggle-i {
   position: relative;
+  display: inline-flex;
+}
+.cs-toggle-i > .co-dot {
+  top: -4px;
+  right: -5px;
 }
 .co-dot {
   position: absolute;
@@ -9016,7 +9030,7 @@ a.mode-chip:hover {
   }
 
   /* 面板自己捲動，不把整頁撐高 */
-  .ch-wrap.split > .co-board {
+  .ch-wrap.split > .cs {
     contain: size;
   }
 }
@@ -11363,3 +11377,175 @@ a.fc-s:hover {
 .tk-list summary { cursor: pointer; width: fit-content; font-size: 13px; }
 .tk-list .us-scroll { max-height: 420px; margin-top: 6px; }
 
+/* 對話頁的側欄：一塊，以分頁切換 (components/ChatSide) */
+.cs {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+}
+.cs[hidden] {
+  display: none;
+}
+.ch-wrap > .cs.cover {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  border: 0;
+}
+.cs-h {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 53px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line);
+}
+.cs-tabs {
+  flex: 1;
+  min-width: 0;
+  align-self: stretch;
+  display: flex;
+  gap: 2px;
+  container-type: inline-size;
+}
+.cs-tab {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--dim);
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.cs-tab:focus-visible {
+  outline-offset: -2px;
+}
+.cs-tab:hover {
+  color: var(--fg);
+}
+.cs-tab.on {
+  border-bottom-color: var(--pri);
+  color: var(--pri);
+  font-weight: 600;
+}
+.cs-tab > .num {
+  font-size: 12px;
+  font-weight: 400;
+}
+.cs-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--warn-dot);
+}
+/* 分頁多而側欄窄：沒選的只留圖示與數量 */
+@container (max-width: 430px) {
+  .cs-tabs.many > .cs-tab:not(.on) > .cs-tab-t {
+    display: none;
+  }
+}
+.cs-b {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.cs-b > :is(.ch-main, .co-board, .fv, .cs-jobs, .cs-browser, .page) {
+  flex: 1;
+  min-height: 0;
+}
+.cs-b > .cs-browser[hidden] {
+  display: none;
+}
+.cs-jobs {
+  overflow: auto;
+  padding: 12px 16px;
+}
+.cs-files {
+  flex: none;
+  display: flex;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line2);
+  list-style: none;
+  overflow-x: auto;
+}
+.cs-file {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--dim);
+  font-size: 12px;
+}
+.cs-file.on {
+  border-color: var(--pri);
+  background: var(--sel);
+  color: var(--fg);
+}
+.cs-file > button {
+  min-height: 26px;
+  padding: 0 4px 0 8px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.cs-file > .cs-file-x {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 7px 0 3px;
+}
+@media (pointer: coarse) {
+  .cs-file > button {
+    min-height: 40px;
+  }
+}
+
+/* 對話標題列：標題過長截斷，至少留 100px，還放不下才換行；「⋯」接在標題後，選單往右展開 */
+.ch-wrap .ch-main:not(.lb) > .ch-head {
+  gap: 6px;
+}
+.ch-wrap .ch-main:not(.lb) > .ch-head > :is(.menu-wrap, .ch-tags, .ch-tools) {
+  flex: none;
+}
+.ch-wrap .ch-main:not(.lb) > .ch-head > .ch-title {
+  flex: 1 1 100px;
+  max-width: max-content;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ch-head > .menu-wrap > .menu {
+  right: auto;
+  left: 0;
+}
+
+/* 執行中而沒有要送的內容：送出的位置是停止 */
+.cmp-send.cmp-stop {
+  background: var(--bad);
+  color: var(--bad-fg);
+}
+.cmp-stop .icon path {
+  fill: currentColor;
+}
+
+/* 展開的內容縮排，看得出到哪裡為止 */
+.ch-quiet > div {
+  padding-left: 14px;
+  border-left: 2px solid var(--line);
+}

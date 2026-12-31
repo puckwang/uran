@@ -310,7 +310,7 @@ fn wake_on(store: &Store, cfg: &Config, peer: &str, to: &str, w: &Wake) -> Resul
     Ok(())
 }
 
-/// `thread:<id>:<狀態>` 的 id 標上主機；之後各行是 Thread 的回覆，都標成引用
+/// `thread:<id>:<狀態>` 的 id 標上主機；第二行可以是 Agent 與標題 (`by:`，重新組成)，之後各行是 Thread 的回覆，都標成引用
 fn shown(host: &str, s: &str) -> Option<String> {
     let mut lines = s.lines();
     let (id, state) = lines.next()?.strip_prefix("thread:")?.split_once(':')?;
@@ -318,6 +318,12 @@ fn shown(host: &str, s: &str) -> Option<String> {
         return None;
     }
     let mut out = threads::shown(&far_name(host, id), state);
+    let mut lines = lines.peekable();
+    let by = lines.peek().and_then(|l| l.strip_prefix("by:")?.split_once(':'));
+    if let Some((agent, title)) = by.filter(|(a, _)| uran_web_proto::admin::agent_name_ok(a)) {
+        out.push_str(&format!("\n{}", threads::by_line(agent, title)));
+        lines.next();
+    }
     lines.for_each(|l| push_quoted(&mut out, l));
     Some(out)
 }
@@ -1611,6 +1617,18 @@ mod tests {
         assert_eq!(
             shown("vm", &format!("thread:{ID}:idle\n> ok\n>\nthread:{ID}:failed")),
             Some(format!("thread:vm:{ID}:idle\n> ok\n>\n> thread:{ID}:failed"))
+        );
+        // Agent 與標題：只有第二行、名稱合格的才算，標題的隱藏字元換掉、太長的截斷
+        let by = |l: &str| shown("vm", &format!("thread:{ID}:idle\n{l}\n> ok")).unwrap();
+        let head = format!("thread:vm:{ID}:idle");
+        assert_eq!(by("by:dev:fix: it"), format!("{head}\nby:dev:fix: it\n> ok"));
+        assert_eq!(by("by:dev:a\u{202e}b"), format!("{head}\nby:dev:a?b\n> ok"));
+        assert_eq!(by("by:dev:a\nby:ops:b"), format!("{head}\nby:dev:a\n> by:ops:b\n> ok"));
+        assert_eq!(by("by:de v:a"), format!("{head}\n> by:de v:a\n> ok"));
+        assert_eq!(by("by:dev"), format!("{head}\n> by:dev\n> ok"));
+        assert_eq!(
+            by(&format!("by:dev:{}", "x".repeat(500))).len(),
+            head.len() + 1 + 7 + 120 + 5
         );
         for bad in [
             format!("thread:{ID}:x y"),

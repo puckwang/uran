@@ -817,14 +817,14 @@ export function chatOfTask(chats: readonly ChatView[], taskId: number): ChatView
 
 // ---------------------------------------------------------------- 右分割的寬度
 
-/** 對話頁右分割 (Thread、核准) 的寬度 */
-export const SIDE_WIDTH = { min: 320, max: 960, initial: 480 } as const;
+/** 對話頁側欄 (Thread、待辦等) 的寬度；上限由 [`sideRoom`] 決定 */
+export const SIDE_WIDTH = { min: 320, max: 4000, initial: 480 } as const;
 /** 瀏覽器畫面在右邊時：頁面的字要看得清楚，預設比 Thread 寬 */
 export const BROWSER_WIDTH = { ...SIDE_WIDTH, initial: 640 } as const;
-/** 分割時主對話至少留的寬度 (同 .ch-wrap.split 的 CSS) */
-const MAIN_MIN = 480;
+/** 側欄打開時對話至少留的寬度 (同 .ch-wrap.split 的 CSS) */
+const MAIN_MIN = 360;
 
-/** 容器寬 total 時右分割最多多寬：主對話留 MAIN_MIN，不夠時各一半 */
+/** 容器寬 total 時側欄最多多寬：對話留 MAIN_MIN，不夠時各一半 */
 export function sideRoom(total: number): number {
   if (!Number.isFinite(total) || total <= 0) return SIDE_WIDTH.max;
   return Math.min(SIDE_WIDTH.max, Math.floor(Math.max(total / 2, total - MAIN_MIN)));
@@ -871,12 +871,18 @@ export const levelClass = (base: string, level: number): string => (level < 2 ? 
 /** Thread 通知的狀態：Thread 進入的狀態，或 `approval` (請求主對話代為核准) */
 export type WakeState = "waiting" | "review" | "idle" | "failed" | "approval";
 
+/** 通知存下的 Agent 與標題：讀不到那段 Thread 的清單時用 */
+export interface ThreadBy {
+  agent: string;
+  title: string;
+}
+
 /** 主對話的 Thread 通知 (`notice` 的每一行)：`thread:<id>:<狀態>` 顯示為 Thread 與狀態，其他 (舊版的原文、系統訊息) 照原文；
  * 排入後沒送出的一則為 `unsent` (整段原文，保留空行) */
 export type NoticeLine =
   | { kind: "unsent"; text: string }
-  | { kind: "thread"; id: string; host?: string; state: WakeState; text?: string }
-  | { kind: "peer"; id: string; host?: string; text: string }
+  | { kind: "thread"; id: string; host?: string; state: WakeState; by?: ThreadBy; text?: string }
+  | { kind: "peer"; id: string; host?: string; by?: ThreadBy; text: string }
   | { kind: "schedule"; title: string }
   | { kind: "wake"; title: string }
   | { kind: "watch"; title: string }
@@ -889,6 +895,9 @@ const WAKE_LINE = /^thread:(?:([a-z][a-z0-9-]{0,31})[:/])?([0-9a-f]{8}-[0-9a-f]{
 
 /** 其他 Thread 送來的訊息：這一行之後以 `> ` 開頭的各行是訊息 (core 加上的，訊息不能偽造其他通知)；Thread 通知之後的是它的回覆 */
 const PEER_LINE = /^peer:(?:([a-z][a-z0-9-]{0,31}):)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+
+/** Thread 通知與 `peer` 的下一行：Agent 與標題 (core 加上的；以前的沒有) */
+const BY_LINE = /^by:([a-z][a-z0-9-]{0,31}):(.*)$/;
 
 /** 排程與流程開始的回合、Agent 設的稍後喚醒到期、盯的 MR 有變動 (core/src/commands/schedules.rs 的 shown) */
 const TIMED_LINE = /^(schedule|wake|watch|flow):(.+)$/;
@@ -919,6 +928,11 @@ export function noticeLines(text: string): NoticeLine[] {
     }
     if ((open?.kind === "peer" || open?.kind === "thread") && line.startsWith("> ")) {
       open.text = open.text ? `${open.text}\n${line.slice(2)}` : line.slice(2);
+      continue;
+    }
+    const by = BY_LINE.exec(line);
+    if (by && (open?.kind === "peer" || open?.kind === "thread") && open.by === undefined && !open.text) {
+      open.by = { agent: by[1]!, title: by[2]! };
       continue;
     }
     const m = WAKE_LINE.exec(line);

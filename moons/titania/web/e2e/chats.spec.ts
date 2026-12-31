@@ -319,9 +319,9 @@ test("Thread 的右分割：拖拉與用鍵盤調整寬度、重新整理後保�
   const thread = "00000000-0000-4000-8000-000000000004";
   await page.goto(`/#/chats/${main}?side=${thread}`);
   const side = page.getByRole("region", { name: "Thread" });
-  const sep = page.getByRole("separator", { name: "右分割的寬度" });
+  const sep = page.getByRole("separator", { name: "側欄的寬度" });
   await expect(side).toBeVisible();
-  const width = async () => Math.round((await side.boundingBox())!.width);
+  const width = async () => Math.round((await page.locator("#ch-side").boundingBox())!.width);
   expect(await width()).toBe(480);
 
   // 鍵盤：← 兩次變寬 32、Home 最窄、End 最寬
@@ -332,11 +332,11 @@ test("Thread 的右分割：拖拉與用鍵盤調整寬度、重新整理後保�
   expect(await width()).toBe(512);
   await page.keyboard.press("Home");
   expect(await width()).toBe(320);
-  // 最寬：主對話至少留 480px
+  // 最寬：對話至少留 360px
   await page.keyboard.press("End");
   const wide = await width();
   expect(wide).toBeGreaterThan(600);
-  expect(Math.round((await page.locator(".ch-main").first().boundingBox())!.width)).toBe(480);
+  expect(Math.round((await page.locator(".ch-main").first().boundingBox())!.width)).toBe(360);
   await expect(sep).toHaveAttribute("aria-valuemax", String(wide));
   await expect(sep).toHaveAttribute("aria-valuenow", String(wide));
 
@@ -362,8 +362,8 @@ test("Thread 的右分割：拖拉與用鍵盤調整寬度、重新整理後保�
   await expect(sep).toHaveAttribute("aria-valuenow", "464");
   expect(await width()).toBe(464);
 
-  // 關閉右分割：回到 Thread 面板 (同一段主對話)
-  await side.getByRole("link", { name: "關閉右分割" }).click();
+  // 回到清單：回到 Thread 面板 (同一段主對話)
+  await side.getByRole("link", { name: "全部 Thread" }).click();
   await expect(page).toHaveURL(new RegExp(`${main}$`));
   await expect(page.getByRole("complementary", { name: "Thread" })).toBeVisible();
 
@@ -399,26 +399,30 @@ test("主對話：Thread 縮排在底下、右側面板依狀態分組、Thread 
   await expect(board).toBeVisible();
   // 待審查的 Thread 與回報
   await expect(board.getByText("審 MR !42，重點看權限檢查")).toBeVisible();
-  // 主對話的喚醒回合：Thread 的頭像、標題與狀態 (不顯示 id 與給 agent 的原文)；點開在右分割
-  const wakes = page.locator(".ch-notice .ch-wake");
-  await expect(wakes.locator(".ch-wake-t")).toHaveText(["審 MR !42，重點看權限檢查", "修登入 30 分鐘就逾時", "在報表頁加上匯出 CSV"]);
-  await expect(wakes).toHaveText([/待審查$/, /失敗$/, /等你回答$/]);
+  // 主對話的喚醒回合：Thread 的回報卡片，有頭像、標題與狀態 (不顯示 id 與給 agent 的原文)；點標題在側欄打開
+  const wakes = page.locator(".ch-notice .rp");
+  await expect(wakes.locator(".rp-t")).toHaveText(["審 MR !42，重點看權限檢查", "修登入 30 分鐘就逾時", "在報表頁加上匯出 CSV"]);
+  for (const [i, state] of ["待審查", "失敗", "等你回答"].entries()) await expect(wakes.nth(i).locator(".rp-h")).toContainText(state);
   expect(await page.locator(".ch-notice").allTextContents()).not.toContainEqual(expect.stringContaining("thread:"));
-  // Thread 的回覆接在它的狀態下面：短的直接顯示，長的先收合
-  const replies = page.locator(".ch-replied");
+  // Thread 的回覆在卡片裡：短的直接顯示，長的先收合，只列第一句
+  const replies = page.locator(".rp-b");
   await expect(replies).toHaveCount(2);
   await expect(replies.first()).toContainText("分頁參數沒有上限");
   await expect(replies.first().locator("strong")).toHaveText("2 個問題");
   expect(await replies.first().locator("p").first().evaluate((e) => getComputedStyle(e).textAlign)).not.toBe("center");
-  const long = replies.nth(1);
-  await expect(long.getByText("第 20 行：auth 測試的輸出")).not.toBeVisible();
+  const long = wakes.nth(1);
+  await expect(long.getByText("第 20 行：auth 測試的輸出")).toHaveCount(0);
+  expect(await long.locator(".rp-first p").evaluate((e) => getComputedStyle(e).textAlign)).not.toBe("center");
   // 收合的那一行再長也不超出對話
-  const [line, room] = await long.locator("details > summary").evaluate((e) => {
-    e.querySelector("span")!.textContent = "很長的一行".repeat(80);
-    return [e.getBoundingClientRect().width, e.parentElement!.getBoundingClientRect().width] as const;
+  const [line, room] = await long.locator(".rp-first p").evaluate((e) => {
+    e.textContent = "很長的一行".repeat(80);
+    return [e.getBoundingClientRect().width, e.closest(".ch-items")!.getBoundingClientRect().width] as const;
   });
   expect(line).toBeLessThanOrEqual(room);
-  await expect(wakes.first()).toHaveAttribute("href", `#/chats/${main}?side=00000000-0000-4000-8000-000000000004`);
+  await long.getByRole("button", { name: "展開回報" }).click();
+  await expect(long.getByText("第 20 行：auth 測試的輸出")).toBeVisible();
+  await long.getByRole("button", { name: "收合回報" }).click();
+  await expect(wakes.first().locator("a.rp-t")).toHaveAttribute("href", `#/chats/${main}?side=00000000-0000-4000-8000-000000000004`);
   // Thread 的計畫 (Task 工具)：卡片顯示完成數，開啟後頂端有進度與進行中的項目，點開列出所有項目 (文字只當純文字)
   const login30 = board.locator(".co-card", { hasText: "修登入 30 分鐘就逾時" });
   await expect(login30.locator(".av-prog-fg")).toHaveAttribute("stroke-dasharray", "50 100");
@@ -447,7 +451,7 @@ test("主對話：Thread 縮排在底下、右側面板依狀態分組、Thread 
   const side = page.getByRole("region", { name: "Thread" });
   await expect(side.locator(".ch-bubble.from-main").first()).toContainText("主對話");
   // 主對話傳來的以 Markdown 顯示，引用你的話維持原文；你自己打的不變
-  await page.getByRole("link", { name: "關閉右分割" }).click();
+  await page.getByRole("link", { name: "全部 Thread" }).click();
   await board.getByText("在報表頁加上匯出 CSV").first().click();
   const said = side.locator(".ch-bubble.from-main").first();
   await expect(said.locator(".md strong")).toHaveText("檔名含日期");
@@ -455,7 +459,7 @@ test("主對話：Thread 縮排在底下、右側面板依狀態分組、Thread 
   await expect(said.locator(".ch-quote")).toContainText("引用你說的話");
   await expect(said.locator(".ch-quote blockquote")).toHaveText("是同一台嗎？\n\n用 **A** 查");
   await expect(said).not.toContainText("copied by uran");
-  await page.getByRole("link", { name: "關閉右分割" }).click();
+  await page.getByRole("link", { name: "全部 Thread" }).click();
   await board.getByText("審 MR !42，重點看權限檢查").click();
   // 開成整頁：有回主對話的連結
   await side.getByRole("button", { name: "對話操作" }).click();
@@ -499,16 +503,16 @@ test("主對話：Thread 縮排在底下、右側面板依狀態分組、Thread 
   await running.getByRole("button", { name: /^Thread 操作/ }).click();
   await expect(page.getByRole("menuitem", { name: "封存", exact: true })).toHaveCount(0);
   await page.keyboard.press("Escape");
-  // 收起面板：按鈕上的點表示有 Thread 等你處理；重新整理後仍收起
-  await board.getByRole("button", { name: "收起 Thread 面板" }).click();
+  // 收起側欄：按鈕上的點表示有 Thread 等你處理；重新整理後仍收起
+  await page.getByRole("button", { name: "收起側欄" }).click();
   await expect(board).toHaveCount(0);
-  const toggle = page.getByRole("button", { name: "打開 Thread 面板，有 Thread 等你處理" });
+  const toggle = page.getByRole("button", { name: /^打開側欄：Thread \d+，有等你處理的$/ });
   await expect(toggle).toBeVisible();
-  // 按鈕在標題列右側 (「⋯」之前)
+  // 按鈕在標題列最右邊，「⋯」接在標題後面
   const head = page.locator(".ch-head").first();
   const tb = (await toggle.boundingBox())!;
   expect(tb.x).toBeGreaterThan((await head.locator(".ch-title").boundingBox())!.x + 200);
-  expect(tb.x).toBeLessThan((await head.locator(".ch-menu").boundingBox())!.x);
+  expect(tb.x).toBeGreaterThan((await head.locator(".ch-menu").boundingBox())!.x);
   await page.reload();
   await expect(toggle).toBeVisible();
   await toggle.click();
@@ -518,7 +522,7 @@ test("主對話：Thread 縮排在底下、右側面板依狀態分組、Thread 
   await check();
 });
 
-test("對話頁按頂列的待辦：開在右分割，再按一次關閉；不離開對話", async ({ page, request }) => {
+test("對話頁按頂列的待辦：開在側欄的分頁，再按一次關閉；不離開對話", async ({ page, request }) => {
   await page.setViewportSize({ width: 1400, height: 900 });
   const check = await guard(page);
   await request.get("/__e2e/coordinator");
@@ -536,9 +540,9 @@ test("對話頁按頂列的待辦：開在右分割，再按一次關閉；不�
   await expect(bar.getByRole("article", { name: "改 CI 的 push" }).getByRole("button", { name: "拒絕" })).toBeVisible();
   await btn.click();
   await expect(page).toHaveURL(new RegExp(`#/chats/${main}\\?side=approvals$`));
-  const side = page.getByRole("region", { name: "待辦" });
-  await expect(side).toBeVisible();
-  await expect(side.getByRole("heading", { name: "待辦" })).toBeVisible();
+  const side = page.locator("#ch-side").getByRole("tab", { name: "待辦" });
+  await expect(side).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tabpanel", { name: "待辦" })).toContainText("審核");
   await expect(page.getByRole("region", { name: "對話" })).toBeVisible();
   await page.screenshot({ path: "/tmp/side-approvals.png" });
   await expect(btn).toHaveAttribute("href", `#/chats/${main}`);

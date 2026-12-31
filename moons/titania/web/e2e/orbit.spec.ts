@@ -34,10 +34,11 @@ test("執行中的圖示：只動 transform 與 opacity，減少動態時停住�
   expect(gap).toBeGreaterThan(6);
   expect(gap).toBeLessThan(12);
 
+  // scrollbarColor：對話的捲軸淡出時繼承下來的，不是圖示自己的
   const animated = () =>
     orbit.evaluate((e) => {
       const props = e.getAnimations({ subtree: true }).flatMap((a) => (a.effect as KeyframeEffect).getKeyframes().flatMap((k) => Object.keys(k)));
-      return [...new Set(props)].filter((k) => !["offset", "computedOffset", "easing", "composite"].includes(k)).sort();
+      return [...new Set(props)].filter((k) => !["offset", "computedOffset", "easing", "composite", "scrollbarColor"].includes(k)).sort();
     });
   expect(await animated()).toEqual(["opacity", "transform"]);
   await page.emulateMedia({ reducedMotion: "reduce" });

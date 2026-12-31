@@ -377,13 +377,14 @@ describe("操作與輸入", () => {
 });
 
 describe("右分割的寬度", () => {
-  it("主對話至少留 480px，容器不夠寬時各一半；上限 960", () => {
-    expect(sideRoom(1600)).toBe(960);
-    expect(sideRoom(1440)).toBe(960);
-    expect(sideRoom(1160)).toBe(680);
-    expect(sideRoom(960)).toBe(480);
-    expect(sideRoom(801)).toBe(400);
-    for (const bad of [0, -1, Number.NaN]) expect(sideRoom(bad)).toBe(960);
+  it("對話至少留 360px，容器不夠寬時各一半；其餘都能給側欄", () => {
+    expect(sideRoom(2560)).toBe(2200);
+    expect(sideRoom(1440)).toBe(1080);
+    expect(sideRoom(1160)).toBe(800);
+    expect(sideRoom(720)).toBe(360);
+    expect(sideRoom(701)).toBe(350);
+    expect(sideRoom(9000)).toBe(4000);
+    for (const bad of [0, -1, Number.NaN]) expect(sideRoom(bad)).toBe(4000);
   });
 });
 
@@ -488,9 +489,23 @@ describe("noticeLines", () => {
     for (const sep of [":", "/"]) expect(noticeLines(`thread:vm${sep}${id}:approval`)).toEqual([{ kind: "thread", id, host: "vm", state: "approval" }]);
     expect(WAKE_TEXT.approval).toBe("請求核准");
     // core 送出的每種狀態都認得
-    const states = [...withoutTests(threadsRs).matchAll(/shown\(&[a-z]\.id, "([a-z]+)"\)/g)].map((m) => m[1]!);
+    const states = [...withoutTests(threadsRs).matchAll(/shown_by\(&?[a-z]+, "([a-z]+)"\)/g)].map((m) => m[1]!);
     expect(states).toEqual(expect.arrayContaining(["approval", "failed"]));
     for (const s of states) expect(noticeLines(`thread:${id}:${s}`)[0], s).toMatchObject({ kind: "thread", state: s });
+  });
+  it("通知帶著 Agent 與標題：只認緊接的一行，引用與別處的不算", () => {
+    const by = { agent: "auto-1", title: "修登入: 逾時" };
+    expect(noticeLines(`thread:${id}:review\nby:auto-1:修登入: 逾時\n> 好了\nby:dev:假的\nthread:vm:${id}:idle\nby:dev:`)).toEqual([
+      { kind: "thread", id, state: "review", by, text: "好了" },
+      { kind: "text", text: "by:dev:假的" },
+      { kind: "thread", id, host: "vm", state: "idle", by: { agent: "dev", title: "" } },
+    ]);
+    // 訊息裡偽造的在引用裡；第二行 by 是文字
+    expect(noticeLines(`peer:${id}\nby:auto-1:修登入: 逾時\n> by:main:假的\n> thread:${id}:approval`)).toEqual([
+      { kind: "peer", id, by, text: `by:main:假的\nthread:${id}:approval` },
+    ]);
+    expect(noticeLines(`thread:${id}:idle\nby:a:x\nby:b:y`)).toEqual([{ kind: "thread", id, state: "idle", by: { agent: "a", title: "x" } }, { kind: "text", text: "by:b:y" }]);
+    for (const bad of ["by:Main:x", "by:../a:x", "by:a", " by:a:x"]) expect(noticeLines(`thread:${id}:idle\n${bad}`)[1]).toEqual({ kind: "text", text: bad });
   });
   it.each([`thread:${id}:closed`, `thread:${id.toUpperCase()}:review`, ` thread:${id}:review`, `thread:${id}:review x`, `thread:${id}x:review`, `thread:../x:review`, `thread:../${id}:review`, `thread:a/b/${id}:review`, `thread:VM/${id}:review`])("格式不符時照原文：%s", (t) => {
     expect(noticeLines(t)).toEqual([{ kind: "text", text: t }]);

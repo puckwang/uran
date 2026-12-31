@@ -1498,6 +1498,12 @@ async function chatsApi(path, method, url, req, res) {
     const found = { ...none, path: at, host_path: at.startsWith("/workspace/") ? at.replace("/workspace", "/Users/me/uran-workspace") : null, bytes: text === "" ? 90000 : Buffer.byteLength(text), text };
     return send(res, 200, { ...found, state: text === "" ? "other" : "text" });
   }
+  if (path === "/api/chats/files" && method === "POST") {
+    const { id, paths } = await readBody(req);
+    if (!chatOf(id)) return send(res, 409, { error: "no such chat" });
+    // `lost` 開頭的不在；`.conf` 在看得到的位置之外
+    return send(res, 200, { there: paths.map((p) => (/(^|\/)lost[^/]*$/.test(p) ? state.lostBack === true : p.endsWith(".conf") ? null : true)) });
+  }
   if (path === "/api/chats/file-open" && method === "POST") {
     const { id, path: p, reveal } = await readBody(req);
     if (!chatOf(id)) return send(res, 409, { error: "no such chat" });
@@ -3449,8 +3455,13 @@ const server = createServer(async (req, res) => {
       return send(res, 200, {});
     }
     // 第一段對話多一則 Agent 的回覆 (使用者沒有動作)
+    // 不存在的檔案 (檔名以 lost 開頭) 又出現了
+    if (url.pathname === "/__e2e/lost") {
+      state.lostBack = url.searchParams.has("back");
+      return send(res, 200, {});
+    }
     if (url.pathname === "/__e2e/say") {
-      chatPush(state.chats[0], [{ kind: "text", text: url.searchParams.get("text") }]);
+      chatPush(state.chats[0], [{ kind: url.searchParams.get("kind") ?? "text", text: url.searchParams.get("text") }]);
       return send(res, 200, {});
     }
     if (url.pathname === "/__e2e/replies") {

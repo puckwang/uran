@@ -1406,8 +1406,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 198 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 198, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 199 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 199, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -4496,6 +4496,9 @@ async fn chats_are_strict() {
                 "truncated": false, "matches": [], "app": "zed"}),
             "chats.file_open" if req["args"]["path"] == "odd.md" => json!({"state": "opened", "copy": false, "matches": [], "text": "x"}),
             "chats.file_open" => json!({"state": "opened", "copy": false, "matches": []}),
+            // `short.md`：少回一個
+            "chats.files" if req["args"]["paths"][0] == "short.md" => json!({"there": []}),
+            "chats.files" => json!({"there": vec![Value::Bool(false); req["args"]["paths"].as_array()?.len()]}),
             "chats.jobs" => json!({"jobs": [{"pid": 7, "start": 9, "command": "npm test", "seconds": 3},
                 {"name": "web", "pid": 8, "start": 9, "command": "npm run dev", "seconds": 4}]}),
             "chats.job_log" if req["args"]["lines"] == 9 => json!({"text": "", "more": false, "path": "/x"}),
@@ -4670,6 +4673,43 @@ async fn chats_are_strict() {
         let r = send(h.addr, "GET", &view(bad), &l.get(), "").await;
         assert_eq!(r.status, 400, "{bad}: {}", r.body);
     }
+    assert_eq!(h.core.ops().len(), n);
+    let there = "/api/chats/files";
+    let paths = |p: &str| format!(r#"{{"id":"{ID}","paths":{p}}}"#);
+    let r = send(h.addr, "POST", there, &l.post(), &paths(r#"["docs/a.md","/tmp/b.md"]"#)).await;
+    assert_eq!(
+        (r.status, r.json()),
+        (200, json!({"there": [false, false]})),
+        "{}",
+        r.body
+    );
+    assert_eq!(
+        h.core.last()["args"],
+        json!({"id": ID, "paths": ["docs/a.md", "/tmp/b.md"]})
+    );
+    let r = send(h.addr, "POST", there, &l.post(), &paths(r#"["short.md"]"#)).await;
+    assert_eq!(r.status, 502, "one answer missing: {}", r.body);
+    let n = h.core.ops().len();
+    for bad in [
+        "[]".to_string(),
+        r#""a.md""#.into(),
+        r#"[""]"#.into(),
+        r#"["a.md",null]"#.into(),
+        r#"["a\nb"]"#.into(),
+        r#"["a\u0000"]"#.into(),
+        r#"["a\u202edm"]"#.into(),
+        r#"["a.md"],"paths":["b.md"]"#.into(),
+        r#"["a.md"],"host":"x""#.into(),
+        r#"["a.md"],"max":100"#.into(),
+        format!(r#"["{}"]"#, "a".repeat(1025)),
+        json!(vec!["a.md"; 51]).to_string(),
+    ] {
+        let r = send(h.addr, "POST", there, &l.post(), &paths(&bad)).await;
+        assert_eq!(r.status, 400, "{bad}: {}", r.body);
+    }
+    // 用連結打不開 (只有 cookie 的由 cookie_alone_is_useless_on_every_api 檢查)
+    let r = send(h.addr, "GET", &format!("{there}?id={ID}"), &l.get(), "").await;
+    assert!(r.status >= 400, "{}", r.body);
     assert_eq!(h.core.ops().len(), n);
     let file = |rest: &str| format!(r#"{{"id":"{ID}",{rest}}}"#);
     let open = "/api/chats/file-open";

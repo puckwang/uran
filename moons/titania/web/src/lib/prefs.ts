@@ -77,7 +77,7 @@ export const chatFileWidth = sizePref("uran.chats.file", BROWSER_WIDTH);
 /** 瀏覽器畫面在對話上方時的高度 */
 export const chatBrowserHeight = sizePref("uran.chats.browser-top", { min: 120, max: 1200, initial: 360 });
 /** 左側導覽、追認的側欄、流程右側的面板 */
-export const navWidth = sizePref("uran.nav.width", { min: 200, max: 480, initial: 248 });
+export const navWidth = sizePref("uran.nav.width", { min: 200, max: 800, initial: 248 });
 export const confirmWidth = sizePref("uran.confirm.width", { min: 320, max: 640, initial: 400 });
 export const flowPanelWidth = sizePref("uran.flows.panel", { min: 240, max: 640, initial: 300 });
 /** 瀏覽器畫面放在對話的右邊或上方 (docs/web/chats.md#瀏覽器畫面) */

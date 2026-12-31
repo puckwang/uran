@@ -1,9 +1,10 @@
 // 對話中的檔案路徑 (規則見 lib/filePath.ts、docs/web/chats.md「檔案」)：縮寫成檔名，滑過看完整的路徑與複製。
-// 文字檔在旁邊的面板檢視 (components/FilePanel)；圖片、PDF 等以電腦上的 App 開。
+// 確定不存在的照原文，不能點 (lib/filesThere)。文字檔在旁邊的面板檢視 (components/FilePanel)；圖片、PDF 等以電腦上的 App 開。
 
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FileView } from "../api/types";
 import { fileName, isBinary, lines, shortName, type FileRef } from "../lib/filePath";
+import { noteFile, recheckFiles, useFileGone } from "../lib/filesThere";
 import { openFile, type Opened } from "../lib/openFile";
 import { query } from "../lib/format";
 import { useHost, useHostApi, type HostName } from "../lib/hosts";
@@ -25,6 +26,8 @@ export interface FileTarget {
 /** 頁面的檢視面板 (components/FilePanel 的 useFilePanel) */
 export const FileViewer = createContext<{ target: FileTarget | null; open: (t: FileTarget) => void } | null>(null);
 
+const GONE: Opened = { ok: true, text: "找不到這個檔案" };
+
 /** 滑過多久才出現；離開多久才收起 (移到提示上按複製) */
 const SHOW_MS = 250;
 const HIDE_MS = 150;
@@ -40,6 +43,7 @@ export function FilePath({ file, all, children }: { file: FileRef; all: readonly
   const [busy, setBusy] = useState(false);
   const timer = useRef(0);
   useEffect(() => () => window.clearTimeout(timer.current), []);
+  const gone = useFileGone(viewer === null ? null : chat, file.path);
   if (chat === null || viewer === null) return <>{children ?? <code>{clean(file.path + lines(file))}</code>}</>;
 
   const later = (show: boolean) => {
@@ -63,7 +67,10 @@ export function FilePath({ file, all, children }: { file: FileRef; all: readonly
     const r = await openFile(api, chat, file.path, false);
     setBusy(false);
     if (r === "many") view();
-    else setSaid(r);
+    else {
+      setSaid(r);
+      if (!r.ok) recheckFiles();
+    }
   };
   const t = viewer.target;
   const on = t !== null && t.host === host && t.chat === chat && t.file.path === file.path && t.file.from === file.from;
@@ -81,11 +88,15 @@ export function FilePath({ file, all, children }: { file: FileRef; all: readonly
         setTip(false);
       }}
     >
-      <button type="button" className={on ? "fp-open on" : "fp-open"} aria-label={`開啟 ${clean(file.path)}`} aria-busy={busy} onClick={() => void click()}>
-        <Icon name="doc" size={13} />
-        {children ?? clean(label)}
-      </button>
-      {tip && <Tip chat={chat} file={file} said={said} busy={busy} />}
+      {gone ? (
+        <span className="fp-gone">{children ?? <code>{clean(file.path + lines(file))}</code>}</span>
+      ) : (
+        <button type="button" className={on ? "fp-open on" : "fp-open"} aria-label={`開啟 ${clean(file.path)}`} aria-busy={busy} onClick={() => void click()}>
+          <Icon name="doc" size={13} />
+          {children ?? clean(label)}
+        </button>
+      )}
+      {tip && <Tip chat={chat} file={file} said={gone ? GONE : said} busy={busy} />}
     </span>
   );
 }
@@ -93,12 +104,16 @@ export function FilePath({ file, all, children }: { file: FileRef; all: readonly
 /** 完整的路徑：查得到時是電腦上的位置 */
 function Tip({ chat, file, said, busy }: { chat: string; file: FileRef; said: Opened | null; busy: boolean }) {
   const api = useHostApi();
+  const host = useHost();
   const ref = useRef<HTMLSpanElement>(null);
   const [path, setPath] = useState(file.path);
   useEffect(() => {
     let live = true;
     api<FileView>(`/api/chats/file${query({ id: chat, path: file.path })}`).then(
-      (v) => live && setPath(v.host_path ?? (v.path || file.path)),
+      (v) => {
+        if (v.state === "missing") noteFile(host, chat, file.path, false);
+        if (live) setPath(v.host_path ?? (v.path || file.path));
+      },
       // 查不到時顯示 Agent 寫的
       () => {},
     );
@@ -108,7 +123,7 @@ function Tip({ chat, file, said, busy }: { chat: string; file: FileRef; said: Op
   }, [api, chat, file.path]);
   useLayoutEffect(() => {
     const el = ref.current;
-    const chip = el?.parentElement?.querySelector(".fp-open")?.getBoundingClientRect();
+    const chip = el?.parentElement?.querySelector(".fp-open, .fp-gone")?.getBoundingClientRect();
     if (!el || !chip) return;
     if (!el.matches(":popover-open")) el.showPopover();
     const { offsetWidth: w, offsetHeight: h } = el;

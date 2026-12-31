@@ -87,39 +87,44 @@ test("瀏覽器畫面：預設在右邊，可換到上方並記住，與 Thread 
   await main.getByRole("button", { name: "對話操作" }).click();
   await page.getByRole("menuitemcheckbox", { name: "瀏覽器畫面" }).click();
 
-  // 右邊：不在對話裡，可調整寬度；原本自動打開的 Thread 面板讓出位置
+  // 側欄的分頁：不在對話裡，可調整寬度
+  const box = page.locator("#ch-side");
+  const tab = (name: RegExp) => box.getByRole("tab", { name });
+  const board = page.getByRole("complementary", { name: "Thread" });
   await expect(pane.locator("img")).toBeVisible();
   await expect(inside).toHaveCount(0);
-  await expect(page.getByRole("complementary", { name: "Thread" })).toHaveCount(0);
-  const [m, p] = [(await main.boundingBox())!, (await pane.boundingBox())!];
+  await expect(board).toHaveCount(0);
+  await expect(tab(/^瀏覽器/)).toHaveAttribute("aria-selected", "true");
+  const [m, p] = [(await main.boundingBox())!, (await box.boundingBox())!];
   expect(p.x).toBeGreaterThanOrEqual(m.x + m.width - 1);
   expect(Math.round(p.width)).toBe(640);
-  await page.getByRole("separator", { name: "右分割的寬度" }).press("ArrowLeft");
-  await expect.poll(async () => Math.round((await pane.boundingBox())!.width)).toBe(656);
+  await page.getByRole("separator", { name: "側欄的寬度" }).press("ArrowLeft");
+  await expect.poll(async () => Math.round((await box.boundingBox())!.width)).toBe(656);
 
-  // 開 Thread：移到對話上方，兩個都看得到；關掉 Thread 後回到右邊
+  // 開 Thread：同一塊換分頁，瀏覽器畫面留著，切回去就看得到
   await page.goto(`/#/chats/${lead}?side=${first}`);
-  await expect(page.getByRole("region", { name: "Thread", exact: true })).toBeVisible();
-  await expect(inside).toBeVisible();
-  await page.getByRole("link", { name: "關閉右分割" }).click();
-  await expect(inside).toHaveCount(0);
-  await expect(pane).toBeVisible();
+  const thread = page.getByRole("region", { name: "Thread", exact: true });
+  await expect(thread).toBeVisible();
+  await expect(pane).toBeHidden();
+  await tab(/^瀏覽器/).click();
+  await expect(pane.locator("img")).toBeVisible();
+  await expect(thread).toHaveCount(0);
+  await tab(/^Thread/).click();
+  await expect(thread).toBeVisible();
+  await tab(/^瀏覽器/).click();
 
-  // 換到上方：焦點留在按鈕，重新載入後記得
+  // 換到上方：焦點留在按鈕，側欄回到 Thread；重新載入後記得
   await pane.getByRole("button", { name: "移到對話上方" }).click();
   await expect(inside).toBeVisible();
-  await expect(inside.getByRole("button", { name: "移到對話右邊" })).toBeFocused();
-  // 上方：Thread 面板回到右邊
-  await expect(page.getByRole("complementary", { name: "Thread" })).toBeVisible();
+  await expect(inside.getByRole("button", { name: "移到側欄" })).toBeFocused();
+  await expect(tab(/^瀏覽器/)).toHaveCount(0);
+  await expect(thread).toBeVisible();
+  await page.goto(`/#/chats/${lead}`);
   await page.reload();
   await main.getByRole("button", { name: "對話操作" }).click();
   await page.getByRole("menuitemcheckbox", { name: "瀏覽器畫面" }).click();
   await expect(inside).toBeVisible();
-
-  // Thread 開著時換到右邊：關閉 Thread
-  await page.goto(`/#/chats/${lead}?side=${first}`);
-  await inside.getByRole("button", { name: "移到對話右邊" }).click();
-  await expect(page).toHaveURL(new RegExp(`#/chats/${lead}$`));
+  await inside.getByRole("button", { name: "移到側欄" }).click();
   await expect(inside).toHaveCount(0);
   await expect(pane).toBeVisible();
 

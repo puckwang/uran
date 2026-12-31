@@ -517,6 +517,33 @@ pub struct ChatFile {
     pub path: FilePath,
 }
 
+/// 一次最多問幾個路徑在不在
+pub const MAX_CHECK: usize = 50;
+
+/// `chats.files`：這段對話提到的檔案還在不在，找法同 [`ChatFile`]，不讀內容
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatFiles {
+    pub id: ChatId,
+    #[serde(deserialize_with = "check_paths")]
+    pub paths: Vec<FilePath>,
+}
+
+fn check_paths<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<FilePath>, D::Error> {
+    let list = Vec::<FilePath>::deserialize(d)?;
+    if list.is_empty() || list.len() > MAX_CHECK {
+        return Err(serde::de::Error::custom(format!("paths: must have 1 to {MAX_CHECK}")));
+    }
+    Ok(list)
+}
+
+/// `chats.files` 的結果：依序對應 `paths`；`None` 為不知道 (容器沒有在執行、不在看得到的位置)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FilesThere {
+    pub there: Vec<Option<bool>>,
+}
+
 /// `chats.file_open`：在主機上以本機的 App 開啟；`reveal` 只標出位置
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

@@ -1,4 +1,4 @@
-// 對話標題列的遠端控制 (docs/web/chats.md)：開關、狀態、在 Claude 開啟、最近的遠端對話。
+// Agent 的遠端控制 (docs/web/chats.md)：在 Agent 頁的指令列，與左側清單依 Agent 分群時的標題旁：開關、狀態、在 Claude 開啟、最近的遠端對話。
 // 同 Agent 頁「模式」的遠端控制；「設定 → 功能」關著時不顯示。
 
 import { useHostApi, useHref } from "../lib/hosts";
@@ -19,7 +19,8 @@ import { CopyButton, Dot, MessageBar, Txt } from "./ui";
 /** 列出幾段最近的對話 (其餘在 Agent 頁) */
 const RECENT = 3;
 
-export function RemoteMenu({ agent }: { agent: string }) {
+/** word：寫出名稱與狀態 (Agent 頁的指令列)，否則只有圖示 (左側清單)；onChanged：開關之後 (Agent 頁的表單重讀) */
+export function RemoteMenu({ agent, word = false, onChanged }: { agent: string; word?: boolean; onChanged?: () => void }) {
   const api = useHostApi();
   const href = useHref();
   const list = useApi<AgentView[]>("/api/agents", { ...POLL, keep: true });
@@ -30,6 +31,7 @@ export function RemoteMenu({ agent }: { agent: string }) {
   const remote = view.remote ?? null;
   const step = remote && remoteStep(agent, remote.state);
   const text = `遠端控制：${step ? step.text : "關"}`;
+  const label = word ? text : `${clean(agent)} 的${text}`;
   // 存檔會寫入每個欄位：先重讀，別處剛改過的值不會被蓋回去
   const toggle = () =>
     void act
@@ -37,16 +39,21 @@ export function RemoteMenu({ agent }: { agent: string }) {
         const fresh = await api<AgentDetail>(`/api/agents/detail${query({ name: agent })}`);
         await api("/api/agents/save", { method: "POST", body: agentBody(fresh, { ...agentForm(fresh), remote: remote === null }) });
       }, remote ? "已關閉遠端控制" : "已開啟遠端控制")
-      .then(() => list.reload());
+      .then(() => (list.reload(), onChanged?.()));
   return (
     <>
       <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       <Menu
-        label={text}
+        label={label}
         title={text}
-        buttonClass={`icon-btn ch-remote${step ? ` on c-${step.tone}` : ""}`}
+        buttonClass={word ? "cmd ch-remote" : `icon-btn sm ch-remote${step ? ` on c-${step.tone}` : ""}`}
         disabled={act.busy}
-        button={<Icon name="phone" />}
+        button={
+          <>
+            <Icon name="phone" size={word ? 16 : 14} />
+            {word && text}
+          </>
+        }
       >
         {({ close }) => (
           <div className="ch-remote-menu">

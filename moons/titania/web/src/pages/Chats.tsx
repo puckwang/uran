@@ -3,7 +3,7 @@
 
 import { HostPick } from "../components/HostBar";
 import { useGo, useHostApi, useHref, type Href, useHost, HostScope, HostTag, ItemScope, joinChats, type OnHost, useJoined, hostKey, hostOf, rehost, useCanConfigure, useHosts, useThreads, useReach, type HostName } from "../lib/hosts";
-import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import type { FlowBrief, FlowList, ApprovalView,
   NoticeView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, QuotaWaitView, SlashCommand, SlashCommands, TaskDetail, ThreadList } from "../api/types";
@@ -19,9 +19,9 @@ import { RenameChatDialog } from "../components/ChatMenu";
 import { ModelMenu } from "../components/ModelMenu";
 import type { TurnChoice } from "../lib/agentModel";
 import { ChatWakes } from "../components/ChatWakes";
-import { JobsMenu } from "../components/JobsMenu";
+import { ChatSide, SideToggle, type SideKey, type SideTab } from "../components/ChatSide";
+import { JobsMenu, JobsPanel, useJobs } from "../components/JobsMenu";
 import { ChatUsageDialog } from "../components/SessionUsage";
-import { RemoteMenu } from "../components/RemoteMenu";
 import { Composer, isTouch, NOW_KEY, type ComposerFiles } from "../components/Composer";
 import { FlowCard } from "../components/FlowCard";
 import { useSlashMenu } from "../components/SlashMenu";
@@ -36,7 +36,7 @@ import { addAttachments, attachments, beginSend, removeAttachment, sendFailed, u
 import { cacheImage, imageOn, uploadedImage } from "../lib/chatImages";
 import { planFraction, planText } from "../lib/plan";
 import { Splitter } from "../components/Splitter";
-import { boardVisible, ChatAvatar, ThreadBoard, ThreadBoardToggle, ThreadPlanCard } from "../components/ThreadBoard";
+import { boardVisible, ChatAvatar, needsYou, ThreadBoard, ThreadPlanCard } from "../components/ThreadBoard";
 import { QuestionCard, type KeptAnswers } from "../components/QuestionCard";
 import { MentionText } from "../components/ThreadMention";
 import { POLL } from "../components/OverviewContext";
@@ -96,9 +96,13 @@ import {
   type ChatGroup,
   type Item,
   type PermitState,
+  type ThreadBy,
+  type WakeState,
 } from "../lib/chat";
 import { useFeatures } from "../lib/features";
 import { flowCommand } from "../lib/flows";
+import { recheckFiles } from "../lib/filesThere";
+import { coverSide } from "../lib/notify";
 import { askedBrowser, takeAsked } from "../lib/browserView";
 import { ReviewCard, ReviewDone } from "../components/ReviewModal";
 import { doneAt, openGroups, useReviews, type Review } from "../lib/reviews";
@@ -109,7 +113,7 @@ import { reasonText } from "../lib/coreText";
 import { useStartAgent } from "../lib/startAgent";
 import { chatLabel } from "../lib/labels";
 import { FilesOf, FileViewer } from "../components/FilePath";
-import { useFilePanel } from "../components/FilePanel";
+import { useFileTabs } from "../components/FilePanel";
 import { Markdown } from "../lib/markdown";
 import { mentionsOf, NO_MENTIONS, type Mentions } from "../lib/mentions";
 import { useUrlFilter } from "../lib/urlFilter";
@@ -344,7 +348,7 @@ const InLobby = createContext(false);
 /** 進度卡的步驟在哪段對話的右分割開啟；右分割裡的對話為 null (開整頁) */
 const CardChat = createContext<string | null>(null);
 
-/** Thread 通知：頭像、Thread 標題與狀態 (點開在右分割)；其他通知照原文 */
+/** Thread 的回報與訊息：一張卡片 (標題點開在側欄)；其他通知照原文 */
 function Notice({ text, reaction, sideOf }: { text: string; reaction?: string; sideOf?: (thread: string) => string }) {
   const href = useHref();
   const find = useThreadLink(sideOf);
@@ -391,73 +395,66 @@ function Notice({ text, reaction, sideOf }: { text: string; reaction?: string; s
         }
         if (l.kind !== "thread" && l.kind !== "peer") return <p key={i}>{l.text} {mark}</p>;
         const { t, to } = find(l.id, l.host);
-        const face = t && (
-          <ItemScope of={t}>
-            <AgentAvatar name={t.agent} size="sm" />
-          </ItemScope>
-        );
-        if (l.kind === "peer") {
-          return (
-            <div key={i} className="ch-peer">
-              <a className="ch-wake" href={to ?? undefined}>
-                {face}
-                <span className="ch-wake-t">{t ? <Txt value={t.title} /> : "Thread"}</span>
-                <HostTag host={t ? t.host : l.host} />
-                <Dot tone="off">傳來訊息</Dot>
-                {mark}
-              </a>
-              {/* 相對路徑由那段 Thread 的 Agent 找起，在它的主機上 */}
-              <ItemScope of={t}>
-                <FilesOf.Provider value={t ? t.id : null}>
-                  <ReplyMarkdown text={l.text} />
-                </FilesOf.Provider>
-              </ItemScope>
-            </div>
-          );
-        }
-        const label = WAKE_TEXT[l.state];
-        const chip = (
-          <a key={i} className="ch-wake" href={to ?? undefined}>
-            {face}
-            <span className="ch-wake-t">{t ? <Txt value={t.title} /> : "Thread"}</span>
-            <HostTag host={t ? t.host : l.host} />
-            <Dot tone={l.state === "failed" ? "bad" : l.state === "waiting" || l.state === "approval" ? "warn" : l.state === "review" ? "ok" : "off"}>{label}</Dot>
-            {mark}
-          </a>
-        );
-        if (l.text === undefined) return chip;
-        return (
-          <div key={i} className="ch-peer ch-replied">
-            {chip}
-            {/* 相對路徑由那段 Thread 的 Agent 找起，在它的主機上 */}
-            <ItemScope of={t}>
-              <FilesOf.Provider value={t ? t.id : null}>
-                <ThreadReply text={l.text} />
-              </FilesOf.Provider>
-            </ItemScope>
-          </div>
-        );
+        return <ReportCard key={i} t={t} by={l.by} host={l.host} to={to} state={l.kind === "peer" ? "peer" : l.state} text={l.text} mark={mark} />;
       })}
     </div>
   );
 }
 
-/** Thread 的最後一則回覆：短的直接顯示，長的收成一行 */
-function ThreadReply({ text }: { text: string }) {
-  const lines = text.split("\n");
-  if (text.length <= 600 && lines.length <= 12) return <ReplyMarkdown text={text} />;
+/** 顏色同狀態的標籤；`peer` 為其他 Thread 傳來的訊息 */
+const REPORT_TONE: Record<WakeState | "peer", Tone> = { failed: "bad", waiting: "warn", approval: "warn", review: "ok", idle: "off", peer: "off" };
+
+/** Thread 的回報、其他 Thread 傳來的訊息：誰、狀態、說了什麼。長的先收合，只列第一句 */
+function ReportCard({ t, by, host, to, state, text, mark }: { t: OnHost<ChatView> | undefined; by?: ThreadBy; host?: string; to: string | null; state: WakeState | "peer"; text?: string; mark: ReactNode }) {
+  const long = text !== undefined && (text.length > 600 || text.split("\n").length > 12);
+  const [open, setOpen] = useState(!long);
+  const box = useId();
+  // 清單上的標題是最新的；讀不到時用通知存下的，以前的通知沒有存
+  const agent = t?.agent ?? by?.agent;
+  const title = t?.title || by?.title || (agent === undefined ? "Thread" : `${agent} 的 Thread`);
+  const said = state === "peer" ? "傳來訊息" : WAKE_TEXT[state];
   return (
-    <details className="ch-quiet">
-      <summary>
-        <Icon name="next" size={12} />
-        <span className="ch-asked-t">{lines.find((x) => x.trim() !== "")}</span>
-      </summary>
-      <div>
-        <ReplyMarkdown text={text} />
+    <section className={`rp rp-${REPORT_TONE[state]}`} aria-label={`${clean(title)}，${said}`}>
+      <div className="rp-h">
+        {agent !== undefined && (
+          <ItemScope of={t}>
+            <AgentAvatar name={agent} size="sm" />
+          </ItemScope>
+        )}
+        {to === null ? (
+          <span className="rp-t" title={clean(title)}>
+            <Txt value={title} />
+          </span>
+        ) : (
+          <a className="rp-t" href={to} title={clean(title)}>
+            <Txt value={title} />
+          </a>
+        )}
+        {agent !== undefined && <span className="rp-m">{clean(agent)}</span>}
+        <HostTag host={t ? t.host : host} />
+        <span className="sp" />
+        <Dot tone={REPORT_TONE[state]}>{said}</Dot>
+        {mark}
+        {long && (
+          <button type="button" className="icon-btn sm" aria-expanded={open} aria-controls={box} aria-label={open ? "收合回報" : "展開回報"} title={open ? "收合" : "展開"} onClick={() => setOpen(!open)}>
+            <Icon name={open ? "up" : "down"} size={14} />
+          </button>
+        )}
       </div>
-    </details>
+      {text !== undefined && (
+        <div id={box} className={open ? "rp-b" : "rp-b rp-first"}>
+          {/* 相對路徑由那段 Thread 的 Agent 找起，在它的主機上 */}
+          <ItemScope of={t}>
+            <FilesOf.Provider value={t ? t.id : null}>{open ? <ReplyMarkdown text={text} /> : <p>{firstLine(text)}</p>}</FilesOf.Provider>
+          </ItemScope>
+        </div>
+      )}
+    </section>
   );
 }
+
+/** 第一句，去掉 markdown 的符號 */
+const firstLine = (text: string): string => (text.split("\n").find((x) => /[^\s#>*`|-]/.test(x)) ?? "").replace(/^[\s#>*-]+|[*`]/g, "");
 
 /** 開出的 Thread：在主對話的 Thread 清單裡時為卡片 (狀態與計畫的勾選清單)，否則 (還沒讀到、清單截斷) 為連結 */
 function SpawnedThread({ id, host, agent, sideOf }: { id: string; host?: string; agent: string; sideOf?: (thread: string) => string }) {
@@ -524,7 +521,7 @@ function HereMain({ id, link, other }: { id: string; link: (to: string) => React
 /** 左右分割需要的寬度 (主對話與右分割各至少 320px) */
 export const SPLIT_MIN = 2 * SIDE_WIDTH.min;
 
-/** 單一對話 (#/chats/<id>[?side=<Thread id>])：主對話開過 Thread 時，右邊為 Thread 面板或點選的 Thread (左右分割) */
+/** 單一對話 (#/chats/<id>[?side=<Thread id>])：右邊的側欄以分頁列出 Thread、背景工作、瀏覽器、檔案與待辦 */
 function ChatPage({ id, side, at }: { id: string; side: string | null; at: number | null }) {
   const href = useHref();
   const go = useGo();
@@ -565,44 +562,172 @@ function ChatPage({ id, side, at }: { id: string; side: string | null; at: numbe
     if (narrow && !isNarrow() && (wrap.current?.clientWidth ?? 0) >= SPLIT_MIN) return;
     if (narrow && !confirming && side !== null) go(side === SIDE_APPROVALS ? { page: "approvals", filter: APPROVAL_QUERY } : chatRoute(sideAt(side)!), true);
   }, [narrow, side, confirming]);
-  // 檢視檔案：在右邊時暫時取代右分割，關閉後回到原本的；開 Thread 或待追認時收起
-  const files = useFilePanel(wrap, narrow);
-  const closeFile = files.close;
-  useEffect(() => closeFile(), [side, closeFile]);
-  useEffect(() => {
-    if (confirming) closeFile();
-  }, [confirming, closeFile]);
-  useEffect(() => {
-    if (files.on) closeConfirmations();
-  }, [files.on]);
-  // 瀏覽器畫面：預設在右邊。右邊開著檔案、Thread、核准或待追認時移到上方，兩個都看得到；窄螢幕一律在上方
+  // ---------------- 側欄：一塊、以分頁切換 (components/ChatSide)
+  const [tab, setTab] = useState<Exclude<SideKey, "inbox">>("thread");
+  /** 你打開或收起過側欄；null 時依 Thread 的狀態 */
+  const [forced, setForced] = useState<boolean | null>(null);
+  /** 窄螢幕：側欄蓋滿對話 */
+  const [over, setOver] = useState(false);
+  /** 側欄是為了檔案、瀏覽器或待辦打開的：看完關閉後回到原本的樣子 */
+  const [back, setBack] = useState<{ forced: boolean | null } | null>(null);
+  /** 看過待辦後切到別的分頁：待辦留在分頁上 */
+  const [inbox, setInbox] = useState(false);
+  /** Agent 打開了瀏覽器畫面，你還沒切過去 */
+  const [fresh, setFresh] = useState(false);
+  const closed = current !== null && canReopen(current.state);
+  const jobs = useJobs(current === null || closed ? null : id);
+  const jobCount = jobs.data?.jobs.length ?? 0;
+  const auto = side !== null || (boardMain === id && boardVisible(boardPref, threads));
+  const wanted = !confirming && (narrow ? over : (forced ?? auto));
+  // 網址換成別的 Thread 或待辦：打開側欄並切過去
+  const [seenSide, setSeenSide] = useState(side);
+  if (seenSide !== side) {
+    setSeenSide(side);
+    if (beside !== null) {
+      setTab("thread");
+      setForced(true);
+      setBack(null);
+    } else if (side === SIDE_APPROVALS) {
+      if (!wanted) setBack({ forced });
+      setForced(true);
+      setInbox(false);
+    } else if (seenSide === SIDE_APPROVALS && !inbox && back !== null) {
+      setForced(back.forced);
+      setBack(null);
+    }
+  }
+  /** 為了內容打開側欄 */
+  const reveal = (key: Exclude<SideKey, "inbox">) => {
+    closeConfirmations();
+    if (side === SIDE_APPROVALS) {
+      setInbox(true);
+      go({ page: "chats", id }, true);
+    } else if (!wanted) setBack({ forced });
+    setTab(key);
+    setFresh(false);
+    setForced(true);
+    if (narrow) setOver(true);
+  };
+  const files = useFileTabs(() => reveal("file"));
+  // 瀏覽器畫面：預設是側欄的分頁，可以移到對話上方；窄螢幕與待追認開著時一律在上方
   const [browser, setBrowser] = useState(false);
   const [browserAt, setBrowserAt] = chatBrowserAt.use();
-  const browserRight = browser && browserAt === "right" && !narrow && !confirming && side === null && !files.beside;
-  const boardShown = !narrow && !confirming && boardMain === id && side === null && !browserRight && boardVisible(boardPref, threads);
-  const split = !narrow && (side !== null || boardShown || browserRight || files.beside);
-  const right = split && !files.beside;
-  const moveBrowser = () => {
-    if (browserRight) return setBrowserAt("top");
-    setBrowserAt("right");
-    closeFile();
-    if (confirming) closeConfirmations();
+  const browserSide = browser && browserAt === "right" && !narrow && !confirming;
+  /** 內容關閉後：側欄是為它打開的就收回去 */
+  const undo = () => {
+    if (back === null) return;
+    setForced(back.forced);
+    setBack(null);
+  };
+  const showBrowser = (on: boolean, byAgent = false) => {
+    setBrowser(on);
+    if (!on) {
+      setFresh(false);
+      if (tab !== "browser") return;
+      // 分頁沒有了：之後 Agent 再打開時不會自己切過去
+      setTab("thread");
+      undo();
+    } else if (browserAt === "right" && !narrow) {
+      // Agent 打開的：不搶走正在看的分頁，也不收起追認
+      if (byAgent && (confirming || (wanted && active !== "browser"))) setFresh(true);
+      else reveal("browser");
+    }
+  };
+  // 檔案都關閉了
+  const fileCount = files.count;
+  const hadFiles = useRef(0);
+  useEffect(() => {
+    const had = hadFiles.current;
+    hadFiles.current = fileCount;
+    if (had === 0 || fileCount > 0 || tab !== "file") return;
+    setOver(false);
+    undo();
+  }, [fileCount]);
+  const live = threads.filter((t) => t.state !== "closed").length;
+  const tabs: SideTab[] = [
+    ...(boardMain === id || beside !== null ? [{ key: "thread" as const, n: live > 0 ? String(live) : "", dot: needsYou(threads) }] : []),
+    ...(!closed && (jobCount > 0 || jobs.error !== null || (wanted && tab === "jobs")) ? [{ key: "jobs" as const, n: jobs.error !== null ? "?" : String(jobCount), dot: false }] : []),
+    ...(browserSide ? [{ key: "browser" as const, n: "", dot: fresh }] : []),
+    ...(fileCount > 0 ? [{ key: "file" as const, n: fileCount > 1 ? String(fileCount) : "", dot: false }] : []),
+    ...(side === SIDE_APPROVALS || inbox ? [{ key: "inbox" as const, n: "", dot: false }] : []),
+  ];
+  const active: SideKey | undefined = side === SIDE_APPROVALS ? "inbox" : (tabs.find((t) => t.key === tab) ?? tabs[0])?.key;
+  const open = wanted && active !== undefined;
+  const split = open && !narrow;
+  // 網址上的 Thread 被別的分頁換掉時，它的通知照發
+  const covered = beside !== null && !(open && active === "thread");
+  useEffect(() => {
+    coverSide(covered);
+    return () => coverSide(false);
+  }, [covered]);
+  const pick = (key: SideKey) => {
+    setBack(null);
+    if (key === "inbox") return go({ page: "chats", id, side: SIDE_APPROVALS }, true);
+    if (side === SIDE_APPROVALS) {
+      setInbox(true);
+      go({ page: "chats", id }, true);
+    }
+    if (key === "browser") setFresh(false);
+    setTab(key);
+  };
+  const show = () => {
+    closeConfirmations();
+    setBack(null);
+    toFocus.current = "#ch-side [role=tab][aria-selected=true]";
+    if (narrow) return setOver(true);
+    setForced(true);
+    if (boardMain === id) setBoardPref("shown");
+  };
+  const hide = () => {
+    toFocus.current = ".cs-toggle";
+    if (narrow) return setOver(false);
+    setForced(false);
+    setBack(null);
+    setInbox(false);
+    if (boardMain === id) setBoardPref("hidden");
     if (side !== null) go({ page: "chats", id });
   };
+  // 按鈕跟著側欄出現、消失：焦點移到另一邊
+  const toFocus = useRef<string | null>(null);
+  useEffect(() => {
+    if (toFocus.current !== null) document.querySelector<HTMLElement>(toFocus.current)?.focus({ preventScroll: true });
+    toFocus.current = null;
+  }, [open]);
+  const cover = open && (narrow || (files.full && active === "file"));
+  // 蓋住的內容不能用鍵盤走到
+  useEffect(() => {
+    if (!cover || !wrap.current) return;
+    const under = [...wrap.current.children].filter((el): el is HTMLElement => el instanceof HTMLElement && el.id !== "ch-side" && el.tagName !== "DIALOG");
+    under.forEach((el) => (el.inert = true));
+    return () => under.forEach((el) => (el.inert = false));
+  }, [cover]);
   const browserPane = (
     <BrowserPane
       chat={id}
-      side={browserRight}
+      side={browserSide}
+      hidden={browserSide && !(open && active === "browser")}
       onMark={current !== null && canType(current.state) ? annotate.mark : undefined}
-      onMove={narrow ? undefined : moveBrowser}
+      onMove={
+        narrow
+          ? undefined
+          : () => {
+              if (browserSide) {
+                setBrowserAt("top");
+                undo();
+              } else {
+                setBrowserAt("right");
+                reveal("browser");
+              }
+            }
+      }
       onClose={() => {
-        setBrowser(false);
+        showBrowser(false);
         // 關閉鈕跟著消失：焦點回到打開它的選單
         wrap.current?.querySelector<HTMLElement>(".ch-menu")?.focus();
       }}
     />
   );
-  // 右分割開關時，按下的連結跟著面板消失：開啟時焦點移到右分割的標題，關閉時回到對應的 Thread 卡片 (同 Blade)
+  // 按下的連結跟著換掉的內容消失：打開 Thread 時焦點移到它的標題 (待辦是分頁)，回到清單時移到它的卡片
   const lastSide = useRef(side);
   useEffect(() => {
     const from = lastSide.current;
@@ -611,12 +736,12 @@ function ChatPage({ id, side, at }: { id: string; side: string | null; at: numbe
     const lost = document.activeElement === null || document.activeElement === document.body;
     if (side !== null) {
       // 頂列的核准按鈕留著焦點 (再按一次關閉)
-      if (lost || !document.activeElement?.closest(".hdr")) document.querySelector<HTMLElement>("#ch-side h2")?.focus({ preventScroll: true });
+      if (lost || !document.activeElement?.closest(".hdr")) document.querySelector<HTMLElement>(side === SIDE_APPROVALS ? "#cs-tab-inbox" : "#ch-side h2")?.focus({ preventScroll: true });
       return;
     }
     if (!lost) return;
     const link = CSS.escape(href({ page: "chats", id, side: from }));
-    for (const el of [`a.co-card[href="${link}"]`, `.ch-wrap a[href="${link}"]`, ".co-toggle", ".ch-body"]) {
+    for (const el of [`a.co-card[href="${link}"]`, `.ch-wrap a[href="${link}"]`, ".cs-toggle", ".ch-body"]) {
       const to = document.querySelector<HTMLElement>(el);
       if (to) return to.focus();
     }
@@ -630,14 +755,22 @@ function ChatPage({ id, side, at }: { id: string; side: string | null; at: numbe
     <ThreadsOf.Provider value={threads}>
     <FileViewer.Provider value={files.viewer}>
       <div className="page ch-page">
-        <div ref={wrap} className={split ? "ch-wrap split" : "ch-wrap"}>
+        <div
+          ref={wrap}
+          className={split ? "ch-wrap split" : "ch-wrap"}
+          onClickCapture={(e) => {
+            // 這段 Thread 還開著，只是在看別的分頁：網址不變，直接切回去
+            const link = e.target instanceof Element ? e.target.closest("a") : null;
+            if (beside !== null && link?.getAttribute("href") === href({ page: "chats", id, side })) pick("thread");
+          }}
+        >
           <ChatPane
             id={id}
             onChat={setCurrent}
             at={at}
             onAt={landed}
-            browser={{ on: browser, set: setBrowser, pane: browserRight ? null : browserPane }}
-            beside={split && beside !== null && besideHost === scope ? threads.find((t) => t.id === beside.id) : undefined}
+            browser={{ on: browser, set: showBrowser, pane: browserSide ? null : browserPane }}
+            beside={split && active === "thread" && beside !== null && besideHost === scope ? threads.find((t) => t.id === beside.id) : undefined}
             sideOf={sideOf}
             lead={
               parent !== null && current?.main ? (
@@ -663,45 +796,43 @@ function ChatPage({ id, side, at }: { id: string; side: string | null; at: numbe
                 </a>
               ) : null
             }
-            tail={boardMain === id && !boardShown && side === null && !narrow ? <ThreadBoardToggle threads={threads} onShow={() => (closeConfirmations(), browserRight && setBrowserAt("top"), setBoardPref("shown"))} /> : null}
+            tail={!open && tabs.length > 0 ? <SideToggle tabs={tabs} onOpen={show} /> : null}
           />
-          {split && <Splitter key={files.beside ? "file" : browserRight ? "browser" : "side"} store={files.beside ? chatFileWidth : browserRight ? chatBrowserWidth : chatSideWidth} name="--ch-side-w" grow={-1} room={chatRoom} label="右分割的寬度" controls="ch-side" />}
-          {files.panel}
-          {right && browserRight && browserPane}
+          {split && <Splitter key={active} store={active === "file" ? chatFileWidth : active === "browser" ? chatBrowserWidth : chatSideWidth} name="--ch-side-w" grow={-1} room={chatRoom} label="側欄的寬度" controls="ch-side" />}
           {annotate.dialog}
-          {right && side === SIDE_APPROVALS && (
-            <section id="ch-side" className="ch-main ch-side" aria-label="待辦">
-              <div className="ch-head">
-                <a className="icon-btn" href={href({ page: "chats", id })} aria-label="關閉右分割" title="關閉">
-                  <Icon name="x" />
-                </a>
-                <h2 className="ch-title" tabIndex={-1}>
-                  待辦
-                </h2>
-              </div>
-              <HostScope host={null}>
-                <Approvals side />
-              </HostScope>
-            </section>
+          {active !== undefined && (open || browserSide) && (
+            <ChatSide tabs={tabs} active={active} cover={cover} narrow={narrow} hidden={!open} onPick={pick} onClose={hide}>
+              {browserSide && browserPane}
+              {active === "file" && files.panel(narrow)}
+              {active === "jobs" && <JobsPanel chat={id} list={jobs} />}
+              {active === "inbox" && (
+                <HostScope host={null}>
+                  <Approvals side />
+                </HostScope>
+              )}
+              {active === "thread" &&
+                (beside === null ? (
+                  <ThreadBoard threads={threads} unread={board.unread} open={null} main={narrow ? null : id} onChanged={board.reload} />
+                ) : (
+                  <ThreadsOf.Provider value={besideThreads}>
+                    <ItemScope of={beside}>
+                      <ChatPane
+                        key={beside.id}
+                        id={beside.id}
+                        side
+                        nested
+                        beside={besideHost === scope ? (current ?? undefined) : undefined}
+                        lead={
+                          <a className="icon-btn" href={href({ page: "chats", id, host: scope })} aria-label="全部 Thread" title="全部 Thread">
+                            <Icon name="prev" />
+                          </a>
+                        }
+                      />
+                    </ItemScope>
+                  </ThreadsOf.Provider>
+                ))}
+            </ChatSide>
           )}
-          {right && beside !== null && (
-            <ThreadsOf.Provider value={besideThreads}>
-              <ItemScope of={beside}>
-                <ChatPane
-                  key={beside.id}
-                  id={beside.id}
-                  side
-                  beside={besideHost === scope ? (current ?? undefined) : undefined}
-                  lead={
-                    <a className="icon-btn" href={href({ page: "chats", id, host: scope })} aria-label="關閉右分割" title="關閉">
-                      <Icon name="x" />
-                    </a>
-                  }
-                />
-              </ItemScope>
-            </ThreadsOf.Provider>
-          )}
-          {right && boardShown && <ThreadBoard threads={threads} unread={board.unread} open={null} main={id} onHide={() => setBoardPref("hidden")} onChanged={board.reload} />}
         </div>
       </div>
     </FileViewer.Provider>
@@ -916,17 +1047,18 @@ const REREAD_MS = 3000;
 
 // ---------------------------------------------------------------- 一段對話
 
-/** 一段對話。lead：標題列最前面的按鈕；tail：標題列右側 (「⋯」之前) 的按鈕；sideOf：Thread 在右分割開啟的網址 (主對話才有)；side：在右分割 (沒有內容寬度)；title：取代對話的標題 */
+/** 一段對話。lead：標題列最前面的按鈕；tail：標題列右側的按鈕；sideOf：Thread 在側欄開啟的網址 (主對話才有)；side：在右邊 (沒有內容寬度)；nested：在側欄的分頁裡；title：取代對話的標題 */
 /** beside：並排的另一段對話 */
 /** browser：瀏覽器畫面由 ChatPage 決定放哪裡；右分割的 Thread 沒有，自己放在上方 */
 interface BrowserSlot {
   on: boolean;
-  set: (on: boolean) => void;
-  /** 放在對話上方的畫面；放在右邊時為 null */
+  /** byAgent：你要求看畫面時 Agent 打開的 */
+  set: (on: boolean, byAgent?: boolean) => void;
+  /** 放在對話上方的畫面；在側欄時為 null */
   pane: ReactNode;
 }
 
-export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, beside, side = false, at: seekTo = null, onAt }: { id: string; /** 捲到這個序號的事件，捲到後呼叫 onAt */ at?: number | null; onAt?: () => void; browser?: BrowserSlot; lead: ReactNode; tail?: ReactNode; title?: string; onChat?: (c: ChatView | null) => void; sideOf?: (thread: string) => string; beside?: ChatView; side?: boolean }) {
+export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, beside, side = false, nested = false, at: seekTo = null, onAt }: { id: string; /** 捲到這個序號的事件，捲到後呼叫 onAt */ at?: number | null; onAt?: () => void; browser?: BrowserSlot; lead: ReactNode; tail?: ReactNode; title?: string; onChat?: (c: ChatView | null) => void; sideOf?: (thread: string) => string; beside?: ChatView; side?: boolean; nested?: boolean }) {
   const api = useHostApi();
   const href = useHref();
   const ev = useChatEvents(id);
@@ -946,7 +1078,7 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
   const [ownBrowser, setOwnBrowser] = useState(false);
   const annotate = useAnnotate(id);
   const view: BrowserSlot = browser ?? { on: ownBrowser, set: setOwnBrowser, pane: <BrowserPane chat={id} onMark={chat != null && canType(chat.state) ? annotate.mark : undefined} onClose={() => setOwnBrowser(false)} /> };
-  const openBrowser = useStable(() => view.set(true));
+  const openBrowser = useStable(() => view.set(true, true));
   // 開關是這台的：其他主機的由那台的 core 決定
   const browserOff = useFeatures().off("agent.browser_view") && useHost() === null;
   const [sent, setSent] = useState(0);
@@ -967,6 +1099,7 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
     setDoing("stop");
     void post("/api/chats/stop", { id }, "已停止這個回合");
   };
+  const askStop = () => (chat && confirmStop(chat) ? setStopping(true) : stop());
   const reopen = () => {
     setDoing("reopen");
     void post("/api/chats/reopen", { id }, "已取消封存");
@@ -1053,10 +1186,132 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
   // 那一台斷線中：看頂列的燈號，讀不到新內容不另外提示
   const cutOff = useHosts().some((h) => h.name === at && h.state !== "connected");
   return (
-    <section id={side ? "ch-side" : undefined} className={side ? "ch-main ch-side" : `ch-main cw-${width}`} aria-label={side ? (chat?.origin === "flow" ? "步驟" : chat?.origin === "lobby" ? "過程" : "Thread") : "對話"}>
+    <section id={side && !nested ? "ch-side" : undefined} className={side ? "ch-main ch-side" : `ch-main cw-${width}`} aria-label={side ? (chat?.origin === "flow" ? "步驟" : chat?.origin === "lobby" ? "過程" : "Thread") : "對話"}>
       <div className="ch-head">
         {lead}
         {side ? <h2 className="ch-title" tabIndex={-1}>{title ?? (chat ? <Txt value={chat.title} /> : missing ? "對話" : "…")}</h2> : <h1 className="ch-title">{chat ? <Txt value={chat.title} /> : missing ? "對話" : "…"}</h1>}
+        {/* 對話的操作與檢視設定；執行中而輸入框有字時，停止也從這裡 */}
+        <Menu label="對話操作" title="對話操作" buttonClass="icon-btn ch-menu" disabled={act.busy} button={act.busy && (doing === "close" || doing === "reopen") ? <Spinner size={16} /> : <Icon name="more" />}>
+          {({ close }) => (
+            <>
+              {canStop(state) && (
+                <>
+                  <button type="button" role="menuitem" className="menu-item danger" disabled={act.busy} onClick={() => (close(true), askStop())}>
+                    <Icon name="stop" />
+                    停止
+                  </button>
+                  <div className="menu-sep" role="separator" />
+                </>
+              )}
+              <button type="button" role="menuitemcheckbox" aria-checked={autoImages === "auto"} className="menu-item" onClick={() => setAutoImages(autoImages === "auto" ? "click" : "auto")}>
+                <Icon name={autoImages === "auto" ? "check" : "eye"} />
+                自動顯示圖片
+              </button>
+              <button type="button" role="menuitemcheckbox" aria-checked={tools === "shown"} className="menu-item" onClick={() => setTools(tools === "shown" ? "hidden" : "shown")}>
+                <Icon name={tools === "shown" ? "check" : "tool"} />
+                顯示所有 tool 呼叫
+              </button>
+              {(!browserOff || view.on) && (
+                <button type="button" role="menuitemcheckbox" aria-checked={view.on} className="menu-item" onClick={() => (close(true), view.set(!view.on))}>
+                  <Icon name={view.on ? "check" : "globe"} />
+                  瀏覽器畫面
+                </button>
+              )}
+              {!side && (
+                <>
+                  <div className="menu-sep" role="separator" />
+                  <div className="menu-label" id={`cw-${id}`}>
+                    內容寬度
+                  </div>
+                  <div role="group" aria-labelledby={`cw-${id}`}>
+                    {CHAT_WIDTHS.map((w) => (
+                      <button key={w} type="button" role="menuitemradio" aria-checked={w === width} className="menu-item" onClick={() => setWidth(w)}>
+                        <Icon name={w === width ? "check" : WIDTH_ICON[w]} />
+                        {WIDTH_LABEL[w]}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+              {chat && (
+                <>
+                  <div className="menu-sep" role="separator" />
+                  {side && (
+                    <a role="menuitem" className="menu-item" href={href({ page: "chats", id })} onClick={() => close()}>
+                      <Icon name="expand" />
+                      開成整頁
+                    </a>
+                  )}
+                  <NewWindowItem url={href({ page: "chats", id })} close={close} />
+                  <a role="menuitem" className="menu-item" href={href({ page: "agent", name: chat.agent })} onClick={() => close()}>
+                    <Icon name="bot" />
+                    Agent：{clean(chat.agent)}
+                  </a>
+                  <a role="menuitem" className="menu-item" href={href({ page: "environment", name: chat.environment })} onClick={() => close()}>
+                    <Icon name="box" />
+                    環境：{clean(chat.environment)}
+                  </a>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="menu-item"
+                    onClick={() => {
+                      close();
+                      setUsage(true);
+                    }}
+                  >
+                    <Icon name="chart" />
+                    對話用量
+                  </button>
+                </>
+              )}
+              {chat && (
+                <>
+                  <div className="menu-sep" role="separator" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="menu-item"
+                    onClick={() => {
+                      close();
+                      setRenaming(true);
+                    }}
+                  >
+                    <Icon name="edit" />
+                    改名
+                  </button>
+                </>
+              )}
+              {(canClose(state) || canReopen(state)) && <div className="menu-sep" role="separator" />}
+              {canClose(state) && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="menu-item"
+                  onClick={() => {
+                    close();
+                    setClosing(true);
+                  }}
+                >
+                  封存
+                </button>
+              )}
+              {canReopen(state) && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="menu-item"
+                  onClick={() => {
+                    close(true);
+                    reopen();
+                  }}
+                >
+                  取消封存
+                </button>
+              )}
+            </>
+          )}
+        </Menu>
         <HostTag host={at} always={!side} />
         {chat && (
           <span className="ch-tags">
@@ -1068,130 +1323,10 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
             )}
           </span>
         )}
-        {/* 換行時整組靠右：「⋯」的選單往左展開，靠左會被導覽蓋住 */}
         <span className="ch-tools">
           {chat && !canReopen(state) && <ChatWakes chat={id} />}
-          {chat && !canReopen(state) && <JobsMenu key={id} chat={id} />}
-          {chat && !side && !canReopen(state) && <RemoteMenu agent={chat.agent} />}
-          {canStop(state) && (
-            <Btn className="danger sm" busy={act.busy && doing === "stop"} disabled={act.busy} onClick={() => (chat && confirmStop(chat) ? setStopping(true) : stop())}>
-              停止
-            </Btn>
-          )}
+          {chat && side && !canReopen(state) && <JobsMenu key={id} chat={id} />}
           {tail}
-          {/* 不常用、不急的操作與檢視設定收在「⋯」選單 (停止要即時，留在外面) */}
-          <Menu label="對話操作" title="對話操作" buttonClass="icon-btn ch-menu" disabled={act.busy} button={act.busy && (doing === "close" || doing === "reopen") ? <Spinner size={16} /> : <Icon name="more" />}>
-            {({ close }) => (
-              <>
-                <button type="button" role="menuitemcheckbox" aria-checked={autoImages === "auto"} className="menu-item" onClick={() => setAutoImages(autoImages === "auto" ? "click" : "auto")}>
-                  <Icon name={autoImages === "auto" ? "check" : "eye"} />
-                  自動顯示圖片
-                </button>
-                <button type="button" role="menuitemcheckbox" aria-checked={tools === "shown"} className="menu-item" onClick={() => setTools(tools === "shown" ? "hidden" : "shown")}>
-                  <Icon name={tools === "shown" ? "check" : "tool"} />
-                  顯示所有 tool 呼叫
-                </button>
-                {(!browserOff || view.on) && (
-                  <button type="button" role="menuitemcheckbox" aria-checked={view.on} className="menu-item" onClick={() => (close(true), view.set(!view.on))}>
-                    <Icon name={view.on ? "check" : "globe"} />
-                    瀏覽器畫面
-                  </button>
-                )}
-                {!side && (
-                  <>
-                    <div className="menu-sep" role="separator" />
-                    <div className="menu-label" id={`cw-${id}`}>
-                      內容寬度
-                    </div>
-                    <div role="group" aria-labelledby={`cw-${id}`}>
-                      {CHAT_WIDTHS.map((w) => (
-                        <button key={w} type="button" role="menuitemradio" aria-checked={w === width} className="menu-item" onClick={() => setWidth(w)}>
-                          <Icon name={w === width ? "check" : WIDTH_ICON[w]} />
-                          {WIDTH_LABEL[w]}
-                        </button>
-                      ))}
-                    </div>
-                  </>
-                )}
-                {chat && (
-                  <>
-                    <div className="menu-sep" role="separator" />
-                    {side && (
-                      <a role="menuitem" className="menu-item" href={href({ page: "chats", id })} onClick={() => close()}>
-                        <Icon name="expand" />
-                        開成整頁
-                      </a>
-                    )}
-                    <NewWindowItem url={href({ page: "chats", id })} close={close} />
-                    <a role="menuitem" className="menu-item" href={href({ page: "agent", name: chat.agent })} onClick={() => close()}>
-                      <Icon name="bot" />
-                      Agent：{clean(chat.agent)}
-                    </a>
-                    <a role="menuitem" className="menu-item" href={href({ page: "environment", name: chat.environment })} onClick={() => close()}>
-                      <Icon name="box" />
-                      環境：{clean(chat.environment)}
-                    </a>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="menu-item"
-                      onClick={() => {
-                        close();
-                        setUsage(true);
-                      }}
-                    >
-                      <Icon name="chart" />
-                      對話用量
-                    </button>
-                  </>
-                )}
-                {chat && (
-                  <>
-                    <div className="menu-sep" role="separator" />
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="menu-item"
-                      onClick={() => {
-                        close();
-                        setRenaming(true);
-                      }}
-                    >
-                      <Icon name="edit" />
-                      改名
-                    </button>
-                  </>
-                )}
-                {(canClose(state) || canReopen(state)) && <div className="menu-sep" role="separator" />}
-                {canClose(state) && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="menu-item"
-                    onClick={() => {
-                      close();
-                      setClosing(true);
-                    }}
-                  >
-                    封存
-                  </button>
-                )}
-                {canReopen(state) && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="menu-item"
-                    onClick={() => {
-                      close(true);
-                      reopen();
-                    }}
-                  >
-                    取消封存
-                  </button>
-                )}
-              </>
-            )}
-          </Menu>
         </span>
       </div>
       {chat && <PlanBar plan={chat.plan} id={id} />}
@@ -1222,6 +1357,7 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
           key={id}
           chat={chat}
           replies={replies}
+          stop={canStop(state) ? { onStop: askStop, busy: act.busy && doing === "stop", disabled: act.busy } : undefined}
           busy={act.busy}
           turning={turnAct.busy}
           reopening={doing === "reopen"}
@@ -1387,7 +1523,7 @@ function QuotaWaitBar({ wait, busy, onNow, onCancel }: { wait: QuotaWaitView; bu
   );
 }
 
-function SendBox({ chat, replies, busy: acting, turning, reopening, sentAfter, setSentAfter, out, outDo, onSend, onSendNow, onFlow, onTurn, onUnqueue, onReopen, onResumeNow, onResumeCancel, onUnsend }: { chat: ChatView; /** 上次送出時是第幾回合 (null：還沒送、已取回) */ sentAfter: number | null; setSentAfter: (turn: number | null) => void; /** 送出中、會排入的 */ out: readonly Outgoing[]; outDo: OutgoingDo; replies: readonly string[]; busy: boolean; turning: boolean; reopening: boolean; onSend: (text: string, now: boolean) => void; onSendNow: (id: number) => void; onFlow: (flow: number, text: string) => Promise<boolean>; onTurn: (change: Partial<TurnChoice>) => void; onUnqueue: (id: number) => void; onReopen: () => void; onResumeNow: () => void; onResumeCancel: () => void; onUnsend: (work: number) => void }) {
+function SendBox({ chat, stop, replies, busy: acting, turning, reopening, sentAfter, setSentAfter, out, outDo, onSend, onSendNow, onFlow, onTurn, onUnqueue, onReopen, onResumeNow, onResumeCancel, onUnsend }: { chat: ChatView; stop?: { onStop: () => void; busy: boolean; disabled: boolean }; /** 上次送出時是第幾回合 (null：還沒送、已取回) */ sentAfter: number | null; setSentAfter: (turn: number | null) => void; /** 送出中、會排入的 */ out: readonly Outgoing[]; outDo: OutgoingDo; replies: readonly string[]; busy: boolean; turning: boolean; reopening: boolean; onSend: (text: string, now: boolean) => void; onSendNow: (id: number) => void; onFlow: (flow: number, text: string) => Promise<boolean>; onTurn: (change: Partial<TurnChoice>) => void; onUnqueue: (id: number) => void; onReopen: () => void; onResumeNow: () => void; onResumeCancel: () => void; onUnsend: (work: number) => void }) {
   const [text, setText] = useChatDraft(chat.id);
   const [err, setErr] = useState<string | null>(null);
   const [failed, setFailed] = useState(0);
@@ -1546,6 +1682,7 @@ function SendBox({ chat, replies, busy: acting, turning, reopening, sentAfter, s
         failed={failed}
         menu={menu}
         autoFocus={reopened}
+        stop={stop}
         tools={
           <>
             <AgentName name={chat.agent} />
@@ -1627,6 +1764,12 @@ export const Conversation = memo(function Conversation({ ev, at = null, onAt, se
   const { items, permits } = useMemo(() => splitPermits(asked.merged.size === 0 ? grouped : grouped.filter((it) => !asked.merged.has(it.seq)), ev.chat), [grouped, asked, ev.chat]);
   // 開過 Thread 的對話：Thread 操作的 tool 折疊，留下 Thread 的通知與回覆
   const coordinator = (ev.chat?.threads ?? 0) > 0;
+  // 回合結束：提到的檔案可能剛寫好或刪掉
+  const wasWorking = useRef(working);
+  useEffect(() => {
+    if (wasWorking.current && !working) recheckFiles();
+    wasWorking.current = working;
+  }, [working]);
   const ask = permits.map((p) => p.request_id).join();
   // 主對話正在決定的不提醒
   const asks = permits.some((p) => p.with_parent !== true);
@@ -1845,8 +1988,8 @@ export const Conversation = memo(function Conversation({ ev, at = null, onAt, se
           const seqs = row.kind === "item" ? [row.item.seq] : row.items.map((it) => it.seq);
           return (
           <li key={keyed.keys[n]} className={`${row.kind === "item" ? `ch-i ch-i-${row.item.kind}` : "ch-i ch-i-fold"}${seqs.includes(spot ?? 0) ? " ch-spot" : ""}`} data-seqs={spot === null ? undefined : seqs.join(" ")} tabIndex={spot === null ? undefined : -1}>
-            {/* 每段回覆的開頭標出是哪個 Agent (同 Claude 網頁版的回覆開頭) */}
-            {first?.kind !== "user" && agent !== "" && (i === 0 || items[i - 1]?.kind === "user") && (
+            {/* 每段回覆的開頭標出是哪個 Agent (同 Claude 網頁版的回覆開頭)；Thread 的回報自己寫了是誰，之後再標一次 */}
+            {first?.kind !== "user" && first?.kind !== "notice" && agent !== "" && (i === 0 || items[i - 1]?.kind === "user" || items[i - 1]?.kind === "notice") && (
               <div className="ch-who">
                 <AgentName name={agent} />
               </div>

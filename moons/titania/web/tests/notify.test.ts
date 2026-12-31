@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { NoticeView } from "../src/api/types";
-import { agentNotifyText,  claimNotice, freshNotices, noticeSwitch, noticeTo, settingsNotifyText, viewingChat, watching } from "../src/lib/notify";
+import { agentNotifyText, claimNotice, coverSide, freshNotices, noticeSwitch, noticeTo, settingsNotifyText, viewingChat, watching } from "../src/lib/notify";
 import { parseRoute } from "../src/lib/router";
 
 const CHAT = "0f8fad5b-d9cb-469f-a165-70867728950e";
@@ -36,6 +36,11 @@ describe("Agent 的瀏覽器通知", () => {
     expect(viewingChat(parseRoute(`#/chats/${CHAT}`), CHAT)).toBe(true);
     expect(viewingChat(parseRoute(`#/chats/${other}?side=${CHAT}`), CHAT)).toBe(true);
     expect(viewingChat(parseRoute(`#/chats/${other}`), CHAT)).toBe(false);
+    // 側欄正在看別的分頁：Thread 看不到，主對話還在
+    coverSide(true);
+    expect(viewingChat(parseRoute(`#/chats/${other}?side=${CHAT}`), CHAT)).toBe(false);
+    expect(viewingChat(parseRoute(`#/chats/${other}?side=${CHAT}`), other)).toBe(true);
+    coverSide(false);
     expect(viewingChat(parseRoute("#/chats"), undefined)).toBe(false);
   });
 
