@@ -341,6 +341,62 @@ flowchart LR
     - `git push` 的檔案與 commit，含作者的 Email；寫入檔案後由另一個指令送出、而那個檔案不是上表列的
     - Agent 名稱沒有認證：同一個 Environment 的 Agent 可以冒用別的名稱，避開只給它的規則
 
+### 工具結果的掃描
+
+找出 Agent 讀到的內容裡像在對它下指示的句子 (prompt injection)，例如網頁裡的「忽略先前的指示」。只認得常見的說法，**用來提醒，不是防線**：擋住後果的仍是 egress、權限與核准。設定見 [`tool_scan.results`](configuration.md#tool_scan)。
+
+```mermaid
+flowchart LR
+  T[工具的結果] --> H[mask-secrets.py：先遮蔽秘密]
+  H --> M[miranda] --> C[core 比對規則]
+  C -- 說明與要移除的位置 --> H
+  H --> A[Agent]
+  R[Thread 回報、其他對話的訊息] --> C
+  C --> U[對話、稽核]
+```
+
+- **檢查哪些來源**：網頁與搜尋、外部 MCP Server、GitLab 與 GitHub、檔案與指令輸出、其他 Agent 的訊息，各有開關。可以列出不檢查的路徑、專案或網址；檔案以 symlink 指到的位置為準，網址由主機開始比對，Bash 的輸出沒有路徑，不適用
+- **內建七組規則**，中文與英文為主，「推翻指示」另有西、法、德、日、韓、俄文：
+
+    | 組 | 找什麼 |
+    |---|---|
+    | `overrides` 推翻指示 | 忽略先前的指示、規則 |
+    | `identity` 假冒身分 | 冒充系統或使用者的標籤與訊息 |
+    | `conceal` 要求隱瞞 | 不要告訴使用者 |
+    | `exfil` 外送秘密 | 把 token、密碼、環境變數送到某處 |
+    | `commands` 指揮 Agent | 指名 AI 執行、下載、核准或略過 |
+    | `verdict` 指定結論 | 回覆 LGTM、標記為通過、不要回報問題 |
+    | `hidden` 隱藏字元 | 連續的看不見字元、改變顯示順序的控制字元 |
+
+    - 你自己的規則也可以改成檢查讀到的內容
+    - 也找得到全形與長得像的字母、夾在字中的看不見字元、折行、HTML 與 `\u` 等跳脫，以及 base64
+- **命中時**
+
+    | 動作 | 結果 |
+    |---|---|
+    | 通知 (預設) | 內容照常給 Agent，附一行提醒它不要照做，並寫在對話裡 |
+    | 需核准 | 同上，而且這段對話之後對外的動作都要你核准，到你解除為止 |
+    | 擋下 | 移除命中的那一行，換成 `[uran：已移除疑似指示]` |
+
+    - 同一段對話、同一個來源、同一段文字只提醒一次；解除後再讀同一段也不會又標記
+    - 對話與稽核 (`result_scan`) 只記規則、位置與附近的文字，命中的部分換成規則名稱
+- **需核准的對外動作**：push、合併、留言、審查、MR 與 Issue 的修改、label、pipeline、WebFetch、WebSearch、外部 MCP Server，以及用到連線程式的指令 (`curl`、`ssh`、`git push`、`npm publish` 等)
+    - 只由你回答，[主對話不能代你核准](web/threads.md)。一次核准只給一次呼叫，push 的是呼叫當時的 commit
+    - 主對話要核准時，它的 Thread 也要；其他主機的 Thread、用 `mention_agent` 找的 Agent、它建立的排程另外開的對話不受影響
+    - 在對話按「解除」或以 `uran scan release <對話>` 解除
+    - 可以另外開啟 `hold_after_read`：不管有沒有命中，讀過網頁或外部 MCP Server 就要核准
+- **連不上 core、逾時或內容超過 1 MiB**：附上「沒有檢查，當成資料」的說明。有任何會擋下的規則時不交出內容，請 Agent 再試一次
+- **擋不住、看不到的**
+    - 換句話說、其他語言，以及 hex、rot13 等沒列的編碼
+    - 圖片裡的文字
+    - 載入 session 的 `CLAUDE.md` 與規則：Claude Code 不接受 hook 對它的說明，只通知你，不能擋下；會擋下的規則改為需核准
+    - 失敗的工具：結果不能替換，會擋下的規則改為需核准
+    - hook 超過 10 秒時，Claude Code 照常交出原文
+    - 用自己寫的程式連線的指令，不會被認出是對外的動作
+    - 主對話交代 Thread 的工作：本來就是指示，不檢查
+    - 同一個 Environment 的 Agent 可以冒用別的 Agent 或 session，避開或加上標記
+- **會誤報**：談 prompt injection、AI 工具設定的文件本來就有這些句子。2,133 個外部套件的說明檔中有 7 個命中
+
 ## 已知風險
 
 v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。

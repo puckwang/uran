@@ -215,6 +215,7 @@ pub enum Route {
     ToolScan,
     ToolScanSave,
     ToolScanRemove,
+    ToolScanRelease,
     ToolScanTry,
     /// 刪除 Agent 登記的 repo
     ReposRemove,
@@ -294,15 +295,15 @@ impl Route {
             | ChatsBrowserHold | ChatsBrowserInput | ChatsJobStop | ChatsStop | ChatsClose | ChatsReopen
             | ChatsRename | ChatsModel | ChatsUnqueue | ChatsSendNow | ChatsUpload | ChatsPermit | UpstreamsAdd
             | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | UpstreamsCredential | PermissionsSet
-            | ToolScanSave | ToolScanRemove | ToolScanTry | ReposRemove | MirrorsDelete | MigrationsApply
-            | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct | SshScan | FlowsSave
-            | FlowsRemove | FlowsRestore | FlowsStart | FlowsAct | LobbySend | LobbyAct | SshAdd | SshEdit
-            | SshRemove | SshPause | EnvSecretsSet | EnvSecretsUnset | EnvSecretFileSet | EnvSecretFileUnset
-            | EnvSecretsPause | EnvSecretFilesPause | EnvSecretFileInspect | McpAdd | McpRemove | SystemRestart
-            | EnvComponentsSave | EnvComponentVersions | PackagesInfo | EnvComponentsCheck | RestoredDecide
-            | ConfirmationsAct | ConfirmationsChange | ReviewsDecide | ReviewsSubmit | ChatsResumeNow
-            | ChatsResumeCancel | SystemUpdateClaude | HostServerStop | HostEgress | ChatsFiles | ChatsFileOpen
-            | ChatsUnsend | MemoriesDecide | DbPairAct => Method::POST,
+            | ToolScanSave | ToolScanRemove | ToolScanRelease | ToolScanTry | ReposRemove | MirrorsDelete
+            | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct | SshScan
+            | FlowsSave | FlowsRemove | FlowsRestore | FlowsStart | FlowsAct | LobbySend | LobbyAct | SshAdd
+            | SshEdit | SshRemove | SshPause | EnvSecretsSet | EnvSecretsUnset | EnvSecretFileSet
+            | EnvSecretFileUnset | EnvSecretsPause | EnvSecretFilesPause | EnvSecretFileInspect | McpAdd
+            | McpRemove | SystemRestart | EnvComponentsSave | EnvComponentVersions | PackagesInfo
+            | EnvComponentsCheck | RestoredDecide | ConfirmationsAct | ConfirmationsChange | ReviewsDecide
+            | ReviewsSubmit | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude | HostServerStop | HostEgress
+            | ChatsFiles | ChatsFileOpen | ChatsUnsend | MemoriesDecide | DbPairAct => Method::POST,
             _ => Method::GET,
         }
     }
@@ -533,7 +534,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 187] = [
+pub const FIXED: [(&str, Route); 188] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -709,6 +710,7 @@ pub const FIXED: [(&str, Route); 187] = [
     ("/api/settings/tool-scan", Route::ToolScan),
     ("/api/settings/tool-scan/save", Route::ToolScanSave),
     ("/api/settings/tool-scan/remove", Route::ToolScanRemove),
+    ("/api/settings/tool-scan/release", Route::ToolScanRelease),
     ("/api/settings/tool-scan/try", Route::ToolScanTry),
     ("/api/repos/remove", Route::ReposRemove),
     ("/api/mirrors/delete", Route::MirrorsDelete),
@@ -1016,6 +1018,7 @@ mod tests {
             Route::MarketAdd,
             Route::ToolScanSave,
             Route::ToolScanRemove,
+            Route::ToolScanRelease,
         ] {
             assert!(r.changes_data(), "{r:?}");
         }

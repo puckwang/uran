@@ -160,7 +160,7 @@
     - [說明](tasks.md#uran-confirmations)
 - `uran improve list [--days <天>]|export [--days <天>] [--lesson <編號>]`：[自我改善](../improve.md)的狀況、檢討與匯出
     - [說明](tasks.md#uran-improve)
-- `uran scan list|set|pause|resume|remove|try`：[呼叫工具前的掃描](policy.md#uran-scan)要找的內容
+- `uran scan list|set|pause|resume|remove|try|release`：[呼叫工具前的掃描](policy.md#uran-scan)要找的內容
 - `uran permission list|set <名稱> <模式> [--yes]|unset <名稱>`：權限模式 (詢問、通知、不通知、禁用)
     - [說明](policy.md#uran-permission)
 - `uran encrypt [status]|on [--host <名稱>] [--yes]|off [--host <名稱>]|unlock [--host <名稱>]|rotate [--yes]`：[加密](../encryption.md) Secret、機密檔案與私鑰

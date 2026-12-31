@@ -60,7 +60,7 @@ test("新增：缺的欄位先提示；試一段文字標出命中；執行並�
   await expect(page.getByText("已新增 主管")).toBeVisible();
   await expect(row(page, "主管")).toContainText("main；只查指令、指令用到的檔案、MCP Server、寫到 GitLab 與 GitHub；1 個例外");
   expect(saved).toEqual([
-    { old: null, rule: { name: "主管", pattern: "boss@example.com", regex: false, action: "notify", agents: ["main"], except: ["noreply@example.com"], tools: ["commands", "scripts", "mcp", "posts"], paused: false } },
+    { old: null, rule: { name: "主管", pattern: "boss@example.com", regex: false, action: "notify", agents: ["main"], except: ["noreply@example.com"], tools: ["commands", "scripts", "mcp", "posts"], results: false, paused: false } },
   ]);
 });
 
@@ -87,7 +87,47 @@ test("修改、暫停、恢復與移除", async ({ page }) => {
     await page.getByRole("button", { name: `移除 ${n}` }).click();
     await page.getByRole("dialog").getByRole("button", { name: "移除" }).click();
   }
-  await expect(page.getByText("沒有規則，現在什麼都不查")).toBeVisible();
+  await expect(page.getByText("沒有規則，不查 Agent 送出的內容")).toBeVisible();
+});
+
+test("讀到的內容：內建規則各自選動作；自己的規則可以改成檢查讀到的內容", async ({ page }) => {
+  const sent: unknown[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "POST" && /settings\/(config|tool-scan\/save)$/.test(r.url())) sent.push(r.postDataJSON());
+  });
+  await open(page);
+  await expect(page.getByRole("switch", { name: "找出疑似給 AI 的指示" })).toHaveAttribute("aria-checked", "true");
+  await choose(page, "推翻指示", "需核准");
+  await choose(page, "指定結論", "關閉");
+  await expect(page.getByText("這類內容不會提醒")).toHaveCount(1);
+  await page.getByRole("button", { name: /^儲存/ }).click();
+  await expect(page.getByText("已儲存", { exact: false }).first()).toBeVisible();
+  await page.getByRole("button", { name: "新增規則" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.locator('[name="scan_name"]').fill("內部代號");
+  await dialog.locator('[name="scan_pattern"]').fill("PROJECT-X");
+  await choose(page, "檢查", "Agent 讀到的內容");
+  await choose(page, "命中時", "通知");
+  await dialog.getByText("範圍與例外").click();
+  await expect(dialog.getByText("檢查哪些地方")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "新增", exact: true }).click();
+  await expect(row(page, "內部代號")).toContainText("讀到的內容");
+  expect(sent).toEqual([
+    { changes: [{ key: "tool_scan.results.overrides", value: "ask" }, { key: "tool_scan.results.verdict", value: "off" }] },
+    { old: null, rule: { name: "內部代號", pattern: "PROJECT-X", regex: false, action: "notify", agents: [], except: [], tools: null, results: true, paused: false } },
+  ]);
+});
+
+test("對話讀到疑似指示：寫出位置；解除後不再要求核准", async ({ page, request }) => {
+  await open(page);
+  await request.get("/__e2e/coordinator");
+  const { id } = (await (await request.get("/__e2e/scan-hold")).json()) as { id: string };
+  await page.goto(`/#/chats/${id}`);
+  await expect(page.getByText("main 在 WebFetch 的結果讀到疑似指示", { exact: false })).toContainText("「推翻指示」WebFetch 第 3 行");
+  const bar = page.getByRole("status").filter({ hasText: "push、留言等對外的動作都要你核准" });
+  await expect(bar).toContainText("讀到疑似指示");
+  await bar.getByRole("button", { name: "解除" }).click();
+  await expect(bar).toHaveCount(0);
 });
 
 test("檢查哪些地方：關掉時顯示後果；手機寬度不超出", async ({ page }) => {

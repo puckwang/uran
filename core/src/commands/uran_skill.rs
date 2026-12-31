@@ -36,6 +36,21 @@ const OVERSIGHT: &[&str] = &[
     "tool_scan.mcp",
     "tool_scan.posts",
     "tool_scan.files",
+    "tool_scan.results.enabled",
+    "tool_scan.results.web",
+    "tool_scan.results.mcp",
+    "tool_scan.results.hosts",
+    "tool_scan.results.output",
+    "tool_scan.results.agents",
+    "tool_scan.results.except",
+    "tool_scan.results.hold_after_read",
+    "tool_scan.results.overrides",
+    "tool_scan.results.identity",
+    "tool_scan.results.conceal",
+    "tool_scan.results.exfil",
+    "tool_scan.results.commands",
+    "tool_scan.results.verdict",
+    "tool_scan.results.hidden",
 ];
 /// 原因的上限 (字元)
 const MAX_REASON: usize = 500;

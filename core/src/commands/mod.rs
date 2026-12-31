@@ -72,6 +72,7 @@ mod quota_resume;
 mod reload;
 mod remote;
 mod restart;
+pub mod result_scan;
 pub(crate) mod schedules;
 mod self_tune;
 mod services;

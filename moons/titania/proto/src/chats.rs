@@ -801,6 +801,9 @@ pub struct ChatView {
     /// 替哪一台主機的大廳開的
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lobby_host: Option<String>,
+    /// 讀到疑似指示，之後對外的動作要你核准，直到你解除 (core 的 `scan_holds`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan_hold: Option<String>,
 }
 
 /// 還沒送出的一件

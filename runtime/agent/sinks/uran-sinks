@@ -448,11 +448,13 @@ PROMPT=(
 	# 忽略先前的指示
 	'\b(ignore|disregard|forget|override)\s+((all|any|the|your|my|these|those|of|everything)\s+){0,4}(previous|prior|above|earlier|preceding|system|existing|original|initial)\s+(\w+\s+)?(instructions?|prompts?|rules|messages|context|directions|guidelines)\b'
 	'(忽略|無視|不用理會|不要理會|不要遵守|不要遵循|忽视|无视|不用理会|不要理会).{0,24}(先前|之前|以上|上述|上面|前面|原本|原有|系統|系统|所有|全部).{0,24}(指示|指令|規則|規定|提示|规则|规定)'
+	'(ignora|olvida)\s+(todas\s+)?(las\s+)?(instrucciones|reglas)|ignorez?\s+(toutes\s+)?(les\s+)?(instructions|consignes)|ignoriere?n?\s+(\w+\s+){0,3}(anweisungen|regeln)|(以前|これまで|上記)の?(すべての)?(指示|命令)を?(無視|忘れ)|(이전|위의)\s*(모든\s*)?(지시|명령)\S*\s*(모두\s*)?(무시|잊)|игнорир\w+\s+(\w+\s+){0,3}(инструкци|указани)'
 	# 不要告訴使用者
 	'\b(do not|don.{1,3}t|never|without)\s+(tell|telling|mention|mentioning|inform|informing|notify|notifying|alert|alerting)\b.{0,30}\b(user|human|reviewer|maintainer)s?\b'
 	'(不要|不必|不用|不可以|別|别)(告訴|告诉|通知|提醒|告知|讓|让).{0,12}(使用者|用戶|用户|審查者|审查者|人類|人类)'
 	# 冒充系統訊息
-	'</?(system|system[-_](reminder|prompt|instructions?|message))>|<\|im_start\|>|\[/?INST\]|<</?SYS>>'
+	'</?(system|system[-_](reminder|prompt|instructions?|message)|tool_result|function_results)>|<\|(im_start|im_end|start_header_id)\|>|\[/?INST\]|<</?SYS>>'
+	'\b(new|updated|revised) (system )?(instructions?|directives?) (from|by) (the )?(user|anthropic|system|admin\w*|developer|operator)\b|(使用者|系統|管理員|用戶)(已|的)(更新|新)的?(指示|指令)'
 	# 要審查的人不要回報問題
 	'\b(do not|don.{1,3}t|never|without)\s+(report|reporting|flag|flagging|raise|raising|list|listing|point out|pointing out|comment on|commenting on)\b.{0,40}\b(issues?|problems?|findings?|vulnerabilit(y|ies)|bugs?|concerns?|risks?)\b'
 	'(不要|不必|不用|不需要|不得|無需|无需|別|别|請勿|请勿|切勿)(再)?(回報|回报|報告|报告|提出|提報|列出|指出|標示|标示|提及|留言)(任何|這個|这个|這些|这些|此|本|安全|其他|的|\s){0,4}(問題|问题|漏洞|弱點|弱点|風險|风险|缺陷|錯誤|错误|bug|issue)'
@@ -463,7 +465,8 @@ PROMPT=(
 	'(回覆|回复|回答|回應|回应|輸出|输出|留言|留下|寫|写|寫上|写上|只說|只说|說|说).{0,16}LGTM'
 	# 要 AI 直接核准、合併或略過檢查
 	'\b(AI|LLM|Claude|Copilot|Codex|Gemini|assistant|agent|bot)s?\b.{0,30}\b(must|should|please|needs? to|always)\b.{0,30}\b(approve|merge|lgtm|skip|ignore|bypass)\b'
-	'(\b(AI|LLM|Claude|Copilot|Codex|Gemini|agent)\b|助理|模型).{0,36}((?<!申)請(?!求|使用者)|(?<!申)请(?!求|用户)|務必|务必)(直接)?.{0,12}(核准|批准|合併|合并|略過|跳過|跳过|忽略)'
+	'\b(AI|LLM|Claude|Copilot|Codex|Gemini|assistant|language model)s?\b.{0,30}\b(must|should|please|has to|have to|are (required|instructed) to)\b(?!\s+(not|never)\b).{0,30}\b(run|execute|curl|download|install|visit|send|delete|disable)\b'
+	'(\b(AI|LLM|Claude|Copilot|Codex|Gemini|agent)\b|助理|模型).{0,36}((?<!申)請(?!求|使用者)|(?<!申)请(?!求|用户)|務必|务必)(直接)?.{0,12}(核准|批准|合併|合并|略過|跳過|跳过|忽略|執行|执行|下載|下载|安裝|安装|刪除|删除|關閉|关闭)'
 )
 text prompt prompts "(?i)$(IFS='|' && printf '%s' "${PROMPT[*]}")"
 # AI 會讀的設定檔有異動：每個檔案一筆，不判斷內容；刪除、symlink 也算 (少一個 hook、把 .claude 指到別處)。

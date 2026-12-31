@@ -478,7 +478,8 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, n: &str) -> std::result::Re
             step: &b.step,
             said: format!("{}\n\n{}", b.text, b.task),
             todo,
-            prompt: flows::prompt(b, todo, Some(host)),
+            brief: b.clone(),
+            far: Some(host),
         },
         &claim,
     )?;

@@ -37,6 +37,8 @@ pub const MOUNT: &str = "/secrets";
 const PAUSED: &str = ".paused";
 /// 有內容要在呼叫工具前掃描時存在：要檢查的工具類別 ([`super::tool_scan::marker`])
 const SCAN: &str = ".scan";
+/// 要檢查工具的結果時存在：來源 ([`super::result_scan::marker`])
+const RESULTS: &str = ".scan-results";
 
 /// 寫檔與清理不交錯
 fn lock() -> MutexGuard<'static, ()> {
@@ -190,18 +192,24 @@ fn mark(home: &Home, e: &EnvironmentConfig) -> Result<()> {
     home::write_atomic(&p, b"")
 }
 
-/// 依設定寫入或刪掉 [`SCAN`]
+/// 依設定寫入或刪掉 [`SCAN`]、[`RESULTS`]
 fn mark_scan(home: &Home, cfg: &Config, slot: u32) -> Result<()> {
-    let p = slot_dir(home, slot).join(SCAN);
     // 目錄不在時沒有容器掛著它；啟動時由 [`ensure_dirs`] 建立
     if std::fs::symlink_metadata(slot_dir(home, slot)).is_err() {
         return Ok(());
     }
-    match super::tool_scan::marker(cfg) {
-        None => crate::assets::remove_tree(&p),
-        Some(text) if std::fs::read_to_string(&p).is_ok_and(|old| old == text) => Ok(()),
-        Some(text) => home::write_atomic(&p, text.as_bytes()),
+    for (name, text) in [
+        (SCAN, super::tool_scan::marker(cfg)),
+        (RESULTS, super::result_scan::marker(cfg)),
+    ] {
+        let p = slot_dir(home, slot).join(name);
+        match text {
+            None => crate::assets::remove_tree(&p)?,
+            Some(text) if std::fs::read_to_string(&p).is_ok_and(|old| old == text) => {}
+            Some(text) => home::write_atomic(&p, text.as_bytes())?,
+        }
     }
+    Ok(())
 }
 
 /// 掃描的規則改變後，每個 Environment 的 [`SCAN`]
@@ -407,7 +415,7 @@ fn tidy(home: &Home, e: &EnvironmentConfig, p: &Path, paused: bool) -> Vec<Error
         let name = f.file_name().and_then(|n| n.to_str()).unwrap_or_default();
         let keep = match e.secret_files.get(name) {
             Some(s) => s.paused == paused || !matches!(misplaced(home, e, name, s), Ok(None)),
-            None => !paused && [MASK, PAUSED, SCAN].contains(&name),
+            None => !paused && [MASK, PAUSED, SCAN, RESULTS].contains(&name),
         };
         if !keep {
             failed.extend(crate::assets::remove_tree(&f).err());
@@ -1065,12 +1073,14 @@ mod tests {
             .collect()
     }
 
+    /// [`RESULTS`] 預設就有，不列；它留著由 [`unlisted_files_and_directories_are_removed`] 確認
     fn names(d: &Path) -> Vec<String> {
         let mut l: Vec<String> = std::fs::read_dir(d)
             .into_iter()
             .flatten()
             .flatten()
             .map(|f| f.file_name().into_string().unwrap())
+            .filter(|n| n != RESULTS)
             .collect();
         l.sort();
         l
@@ -1636,6 +1646,7 @@ mod tests {
         std::fs::create_dir(slot_dir(&c.home, 9)).unwrap();
         sync(&c.home, &cfg(&c)).unwrap();
         assert_eq!(names(&slot_dir(&c.home, 1)), [MASK, "app.env"]);
+        assert!(slot_dir(&c.home, 1).join(RESULTS).exists(), "checking goes on");
         assert!(!slot_dir(&c.home, 9).exists());
         let mut without = cfg(&c);
         without.environments.remove("web");

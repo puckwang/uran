@@ -2,6 +2,21 @@
   {
     "action": "tool scan",
     "agent": "main",
+    "summary": "main wants to use push after reading possible instructions (it read text that looks like instructions (rule \"uran:overrides\": WebFetch, line 3, columns 1-30)): branch:\nfeature/x"
+  },
+  {
+    "action": "tool scan",
+    "agent": "main",
+    "summary": "main wants to use push after reading possible instructions (in its main chat, it read content with WebFetch): branch:\nfeature/x"
+  },
+  {
+    "action": "tool scan",
+    "agent": "main",
+    "summary": "main wants to use comment after reading possible instructions (it read content with mcp__docs__search): body:\n第一行 (x): 二"
+  },
+  {
+    "action": "tool scan",
+    "agent": "main",
     "summary": "main wants to send text matching your scan rules with comment (rule \"我的 (公司) Email\": body, line 2, columns 5-18): body:\n第一行 (x): 二\n第二行"
   },
   {

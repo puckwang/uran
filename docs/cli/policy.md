@@ -198,6 +198,9 @@ $ uran scan set 手機 --pattern '09[0-9]{2}-?[0-9]{3}-?[0-9]{3}' --regex --acti
 saved; applies to the next tool call
 $ uran scan list
 scan: on; checks commands, scripts, web, mcp, posts
+results: on; checks web, mcp, hosts, output, agents
+uran:overrides	notify
+…
 我的 Email	block	string me@example.com
 手機	ask	regex 09[0-9]{2}-?[0-9]{3}-?[0-9]{3}	tools: web, mcp
 $ uran scan try "我的 Email" "寄給 ME@example.com"
@@ -211,6 +214,9 @@ match: characters 4-17
 - `try <名稱> <文字>`：看會不會命中，不送出也不記錄
 - 檢查得比原本少的修改要 `--yes`，包括換掉 `--pattern`、加例外、暫停與移除
 - 要檢查哪些工具以 `uran config set tool_scan.<類別> true|false` 設定
+- `set <名稱> --results`：檢查 Agent 讀到的內容，不是送出的 (`--results false` 改回)
+- 內建規則以 `uran config set tool_scan.results.<組> off|notify|ask|block` 設定，`list` 會列出目前的值，見[工具結果的掃描](../security.md#工具結果的掃描)
+- `release [<對話>]`：解除一段對話「對外的動作都要核准」；省略時列出這些對話與原因。稽核記為 `settings_changed`，`op` 為 `release`
 - WebUI 的「設定 → 內容掃描」可做同樣的修改
 - **生效**：下一次使用工具
 - **稽核**：`settings_changed`，`key` 為 `tool_scan.rules`，不含要找的內容

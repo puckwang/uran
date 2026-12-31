@@ -703,6 +703,7 @@ pub enum Op {
     ToolScanList(Empty),
     ToolScanSave(crate::tool_scan::ScanSave),
     ToolScanRemove(crate::tool_scan::ScanRemove),
+    ToolScanRelease(crate::tool_scan::ScanRelease),
     ToolScanTry(crate::tool_scan::ScanTry),
     /// 刪除 Agent 登記的 repo (不刪檔案)
     ReposRemove(crate::agents::RepoRemove),
@@ -919,6 +920,7 @@ impl Op {
             Op::ToolScanList(_) => "tool_scan.list",
             Op::ToolScanSave(_) => "tool_scan.save",
             Op::ToolScanRemove(_) => "tool_scan.remove",
+            Op::ToolScanRelease(_) => "tool_scan.release",
             Op::ToolScanTry(_) => "tool_scan.try",
             Op::ReposRemove(_) => "repos.remove",
             Op::MirrorsDelete(_) => "mirrors.delete",
@@ -1097,7 +1099,8 @@ impl Op {
             | Op::FlowsRestore(_)
             | Op::LobbyList(_)
             | Op::LobbySend(_)
-            | Op::LobbyAct(_) => FromHost::Allowed,
+            | Op::LobbyAct(_)
+            | Op::ToolScanRelease(_) => FromHost::Allowed,
             Op::EnvSecretsSet(_)
             | Op::EnvSecretsUnset(_)
             | Op::EnvSecretsPause(_)
@@ -1310,6 +1313,7 @@ impl Op {
                 | Op::PermissionsSet(_)
                 | Op::ToolScanSave(_)
                 | Op::ToolScanRemove(_)
+                | Op::ToolScanRelease(_)
                 | Op::ReposRemove(_)
                 | Op::MirrorsDelete(_)
                 | Op::MigrationsApply(_)
@@ -1543,6 +1547,7 @@ impl Op {
             Op::PermissionsSet(a) => serde_json::to_value(a),
             Op::ToolScanSave(a) => serde_json::to_value(a),
             Op::ToolScanRemove(a) => serde_json::to_value(a),
+            Op::ToolScanRelease(a) => serde_json::to_value(a),
             Op::ToolScanTry(a) => serde_json::to_value(a),
             Op::ReposRemove(a) => serde_json::to_value(a),
             Op::MirrorsDelete(a) => serde_json::to_value(a),
@@ -1815,6 +1820,7 @@ impl Request {
             "tool_scan.list" => Op::ToolScanList(args(raw.args).map_err(|e| (Some(id), e))?),
             "tool_scan.save" => Op::ToolScanSave(args(raw.args).map_err(|e| (Some(id), e))?),
             "tool_scan.remove" => Op::ToolScanRemove(args(raw.args).map_err(|e| (Some(id), e))?),
+            "tool_scan.release" => Op::ToolScanRelease(args(raw.args).map_err(|e| (Some(id), e))?),
             "tool_scan.try" => Op::ToolScanTry(args(raw.args).map_err(|e| (Some(id), e))?),
             "repos.remove" => Op::ReposRemove(args(raw.args).map_err(|e| (Some(id), e))?),
             "mirrors.delete" => Op::MirrorsDelete(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -2449,6 +2455,11 @@ mod tests {
             local_port: None,
         };
         assert_eq!(Op::HostsPort(port).from_host(), FromHost::WebOnly);
+        // 改的是對話，不是設定
+        let chat = crate::chats::ChatId::parse("00000000-0000-4000-8000-000000000001").unwrap();
+        let release = Op::ToolScanRelease(crate::tool_scan::ScanRelease { chat });
+        assert_eq!(release.from_host(), FromHost::Allowed);
+        assert!(release.writes());
     }
 
     fn ok(line: &str) -> Request {

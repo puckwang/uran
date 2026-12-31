@@ -2745,9 +2745,15 @@ fn dispatch(store: &Store, env: &Env, mut req: Request) -> Result<Value> {
     session_gate(store, env, &req, agent)?;
     github_supported(&req.op, &req.args)?;
     super::tool_scan::take_approval(store, agent, &req.op, &mut req.args)?;
-    if let Some(wait) = super::tool_scan::check_post(store, env, agent, &req.op, &req.args)? {
-        return Ok(wait);
+    match super::tool_scan::check_post(store, env, (agent, &req.session), &req.op, &req.args)? {
+        super::tool_scan::Gate::Wait(wait) => Ok(wait),
+        super::tool_scan::Gate::Go { held } => super::tool_scan::once(store, held, || act(store, env, req)),
     }
+}
+
+/// 過了 [`dispatch`] 的檢查：執行
+fn act(store: &Store, env: &Env, mut req: Request) -> Result<Value> {
+    let agent = agent::parse_name(&req.agent)?;
     let reason = comment_reviews::take_reason(&req.op, &mut req.args)?;
     match req.op.as_str() {
         // hook 回報的用量 (miranda 的 POST /hook)：用於統計與工作中不休眠的判斷，不作為權限或安全決定的依據；每分鐘的上限內記錄
@@ -4557,6 +4563,14 @@ fn dispatch(store: &Store, env: &Env, mut req: Request) -> Result<Value> {
         }
         // 呼叫工具前的內容 (`/opt/uran/hooks/scan-tools.py`)
         "tool_scan" => super::tool_scan::op(
+            store,
+            env,
+            (agent, &req.session),
+            req.source.as_deref(),
+            args(req.args)?,
+        ),
+        // 工具的結果 (`/opt/uran/hooks/mask-secrets.py`)
+        "scan_results" => super::result_scan::op(
             store,
             env,
             (agent, &req.session),

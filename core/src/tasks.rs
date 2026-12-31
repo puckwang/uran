@@ -66,6 +66,8 @@ pub mod lobby;
 pub mod quota_waits;
 #[path = "restored.rs"]
 pub mod restored;
+#[path = "scan_holds.rs"]
+pub mod scan_holds;
 #[path = "schedules.rs"]
 pub mod schedules;
 #[path = "server_shares.rs"]
@@ -1635,6 +1637,7 @@ impl Store {
             exec("UPDATE self_tunings SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE chat_runs SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE schedules SET agent = ?2 WHERE agent = ?1")?;
+            exec("UPDATE scan_holds SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE handoffs SET from_agent = ?2 WHERE from_agent = ?1")?;
             exec("UPDATE handoffs SET to_agent = ?2 WHERE to_agent = ?1")?;
             exec("UPDATE confirmations SET agent = ?2 WHERE agent = ?1")?;

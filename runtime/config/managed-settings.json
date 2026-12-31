@@ -361,6 +361,17 @@
         ]
       }
     ],
+    "InstructionsLoaded": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ ! -e /secrets/.scan-results ] || /usr/bin/python3 -I /opt/uran/hooks/mask-secrets.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "*",
@@ -392,8 +403,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -z \"$URAN_SECRETS$ANTHROPIC_API_KEY$CLAUDE_CODE_OAUTH_TOKEN$GITHUB_TOKEN\" ] && [ ! -s /secrets/.mask.json ] && [ ! -e /secrets/.paused ] || /usr/bin/python3 -I /opt/uran/hooks/mask-secrets.py",
-            "timeout": 5
+            "command": "[ -z \"$URAN_SECRETS$ANTHROPIC_API_KEY$CLAUDE_CODE_OAUTH_TOKEN$GITHUB_TOKEN\" ] && [ ! -s /secrets/.mask.json ] && [ ! -e /secrets/.paused ] && [ ! -e /secrets/.scan-results ] || /usr/bin/python3 -I /opt/uran/hooks/mask-secrets.py",
+            "timeout": 10
           }
         ]
       }
@@ -429,8 +440,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -z \"$URAN_SECRETS$ANTHROPIC_API_KEY$CLAUDE_CODE_OAUTH_TOKEN$GITHUB_TOKEN\" ] && [ ! -s /secrets/.mask.json ] && [ ! -e /secrets/.paused ] || /usr/bin/python3 -I /opt/uran/hooks/mask-secrets.py",
-            "timeout": 5
+            "command": "[ -z \"$URAN_SECRETS$ANTHROPIC_API_KEY$CLAUDE_CODE_OAUTH_TOKEN$GITHUB_TOKEN\" ] && [ ! -s /secrets/.mask.json ] && [ ! -e /secrets/.paused ] && [ ! -e /secrets/.scan-results ] || /usr/bin/python3 -I /opt/uran/hooks/mask-secrets.py",
+            "timeout": 10
           }
         ]
       }

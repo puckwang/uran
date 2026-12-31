@@ -7,16 +7,17 @@ import { useAgentList } from "../components/ChatDialogs";
 import { PauseBtn, PauseState, usePausing, type PauseText } from "../components/Pausing";
 import { Btn, Confirm, Dialog, Field, InfoTip, InlineError, LoadFailed, MessageBar, RiskNote, SelectField, Txt } from "../components/ui";
 import { useHostApi } from "../lib/hosts";
-import { ACTION_LABEL, actionRisk, checkScan, EMPTY_SCAN, exceptions, formOf, marks, NAME_MAX, PATTERN_MAX, ruleOf, SCAN_TOOLS, TOOL_LABEL, TRY_MAX, type ScanForm } from "../lib/scan";
+import { actionLabels, actionRisk, checkScan, EMPTY_SCAN, exceptions, formOf, marks, NAME_MAX, PATTERN_MAX, ruleOf, SCAN_TOOLS, TOOL_LABEL, TRY_MAX, type ScanForm } from "../lib/scan";
 import { clean } from "../lib/text";
 import { useVolatile } from "../lib/unsaved";
 import { useAction, useApi, useBusy, useLeft } from "../lib/useApi";
 
 const PATH = "/api/settings/tool-scan";
-const HELP = "Agent 使用工具前，先看要送出的內容有沒有這些文字，例如你的 Email 或電話。\n命中時照規則擋下、問你，或執行後通知你。\n儲存後，下一次使用工具就生效。";
+const HELP = "Agent 使用工具前，先看要送出的內容有沒有這些文字，例如你的 Email 或電話。\n命中時照規則擋下、問你，或執行後通知你。\n規則也可以改成檢查讀到的內容。\n儲存後，下一次使用工具就生效。";
 const NAME_HELP = "命中時 Agent 會看到名稱，例如「公司 Email」。不要寫要找的內容。";
 const TEXT_HELP = "不分大小寫，也會找 %40、\\u0040、hex、base64 等寫法。\n寫完整的 Email 或電話；只寫名字會命中一般文字。";
 const REGEX_HELP = "Rust regex 的語法，分大小寫，要不分時在開頭加 (?i)。\n不支援 lookahead 與 backreference。";
+const READ_HELP = "擋下：移除那一行，不給 Agent 看。\n需核准：Agent 照常看到，之後 push、留言等對外的動作都要你核准。\n通知：提醒 Agent 不要照做，並寫在對話裡。";
 const PAUSE: PauseText = { unit: "規則", resume: [["之後", "命中時照規則處理"]], pause: () => null };
 
 const toggle = <T,>(list: readonly T[], x: T): T[] => (list.includes(x) ? list.filter((y) => y !== x) : [...list, x]);
@@ -85,7 +86,7 @@ function RuleDialog({ old, rules, onClose, onSaved }: { old: ScanRule | null; ru
   };
   /** 已移除的 Agent 還在規則裡時也列出來，才能取消 */
   const names = [...new Set([...(agents.names ?? []), ...first.agents])];
-  const risk = actionRisk(form.action);
+  const risk = actionRisk(form.action, form.results);
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const bad = checkScan(form, old?.name ?? null, rules);
@@ -129,7 +130,16 @@ function RuleDialog({ old, rules, onClose, onSaved }: { old: ScanRule | null; ru
           <Field label="要找的內容" error={errors.pattern} help={form.regex ? REGEX_HELP : TEXT_HELP} htmlFor="scan-pattern">
             <input id="scan-pattern" name="scan_pattern" {...input} value={form.pattern} maxLength={PATTERN_MAX} placeholder={form.regex ? "09[0-9]{2}-?[0-9]{3}-?[0-9]{3}" : "me@example.com"} aria-invalid={errors.pattern ? true : undefined} onChange={(e) => set({ pattern: e.target.value })} />
           </Field>
-          <SelectField label="命中時" value={form.action} options={(["block", "ask", "notify"] as const).map((a) => ({ value: a, label: ACTION_LABEL[a] }))} onChange={(action) => set({ action })} />
+          <SelectField
+            label="檢查"
+            value={form.results ? "in" : "out"}
+            options={[
+              { value: "out", label: "Agent 送出的內容" },
+              { value: "in", label: "Agent 讀到的內容" },
+            ]}
+            onChange={(v) => set({ results: v === "in", tools: form.tools })}
+          />
+          <SelectField label="命中時" help={form.results ? READ_HELP : undefined} value={form.action} options={(["block", "ask", "notify"] as const).map((a) => ({ value: a, label: actionLabels(form.results)[a] }))} onChange={(action) => set({ action })} />
           {risk && <RiskNote headline={risk} />}
           <TryIt form={form} />
           <details className="scan-more" open={first.agents.length > 0 || first.tools !== null || first.except !== ""}>
@@ -146,7 +156,7 @@ function RuleDialog({ old, rules, onClose, onSaved }: { old: ScanRule | null; ru
                 </label>
               ))}
             </fieldset>
-            <fieldset className="scan-set">
+            {!form.results && <fieldset className="scan-set">
               <legend className="field-l">檢查哪些地方</legend>
               <label className="check">
                 <input type="checkbox" name="scan_tools" checked={form.tools === null} onChange={(e) => set({ tools: e.target.checked ? null : SCAN_TOOLS.filter((t) => t !== "files") })} />
@@ -164,7 +174,7 @@ function RuleDialog({ old, rules, onClose, onSaved }: { old: ScanRule | null; ru
                   {errors.tools}
                 </span>
               )}
-            </fieldset>
+            </fieldset>}
             <Field label="例外" error={errors.except} help={"這些寫法不算命中，一行一個。\n例如 noreply@example.com。"} htmlFor="scan-except">
               <textarea id="scan-except" name="scan_except" {...input} rows={2} value={form.except} aria-invalid={errors.except ? true : undefined} onChange={(e) => set({ except: e.target.value })} />
             </Field>
@@ -183,7 +193,7 @@ function RuleDialog({ old, rules, onClose, onSaved }: { old: ScanRule | null; ru
 }
 
 function Scope({ rule }: { rule: ScanRule }) {
-  const parts = [rule.agents.length === 0 ? "所有 Agent" : rule.agents.join("、"), ...(rule.tools === null ? [] : [`只查${rule.tools.map((t) => TOOL_LABEL[t]).join("、")}`]), ...(rule.except.length === 0 ? [] : [`${exceptions(rule.except.join("\n")).length} 個例外`])];
+  const parts = [rule.agents.length === 0 ? "所有 Agent" : rule.agents.join("、"), ...(rule.results ? ["讀到的內容"] : []), ...(rule.tools === null ? [] : [`只查${rule.tools.map((t) => TOOL_LABEL[t]).join("、")}`]), ...(rule.except.length === 0 ? [] : [`${exceptions(rule.except.join("\n")).length} 個例外`])];
   return <Txt value={parts.join("；")} />;
 }
 
@@ -220,7 +230,7 @@ export function ScanRules() {
       {data === null ? (
         <div className="scan-b">{error && !initial ? <LoadFailed error={error} onRetry={reload} /> : <span className="skel skel-line" aria-hidden="true" />}</div>
       ) : data.length === 0 ? (
-        <p className="scan-b dim">沒有規則，現在什麼都不查</p>
+        <p className="scan-b dim">沒有規則，不查 Agent 送出的內容</p>
       ) : (
         <div className="tablewrap">
           <table className="grid t-cards" aria-label="掃描規則">
@@ -246,7 +256,7 @@ export function ScanRules() {
                     {x.rule.regex && <span className="dim">Regex </span>}
                     <Txt className="mono" value={x.rule.pattern} />
                   </td>
-                  <td data-label="命中時">{ACTION_LABEL[x.rule.action]}</td>
+                  <td data-label="命中時">{actionLabels(x.rule.results)[x.rule.action]}</td>
                   <td className="ssh-fp t-full" data-label="範圍">
                     <Scope rule={x.rule} />
                   </td>

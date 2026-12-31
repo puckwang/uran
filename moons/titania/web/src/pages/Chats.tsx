@@ -104,6 +104,7 @@ import {
   type ThreadBy,
   type WakeState,
 } from "../lib/chat";
+import { heldText } from "../lib/scan";
 import { useFeatures } from "../lib/features";
 import { flowCommand } from "../lib/flows";
 import { recheckFiles } from "../lib/filesThere";
@@ -1394,6 +1395,7 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
           onUnqueue={(queue_id) => void post("/api/chats/unqueue", { id, queue_id }, "已取消排入的訊息")}
           onResumeNow={() => void post("/api/chats/resume_now", { id }, "已排定現在續跑")}
           onResumeCancel={() => void post("/api/chats/resume_cancel", { id }, "已取消續跑")}
+          onRelease={() => void post("/api/settings/tool-scan/release", { chat: id }, "已解除")}
           onUnsend={(work) => void post("/api/chats/unsend", { id, work }, "已取消")}
         />
       )}
@@ -1538,7 +1540,24 @@ function QuotaWaitBar({ wait, busy, onNow, onCancel }: { wait: QuotaWaitView; bu
   );
 }
 
-function SendBox({ chat, stop, canReply, replies, busy: acting, turning, reopening, sentAfter, setSentAfter, out, outDo, onSend, onSendNow, onFlow, onTurn, onUnqueue, onReopen, onResumeNow, onResumeCancel, onUnsend }: { chat: ChatView; stop?: { onStop: () => void; busy: boolean; disabled: boolean }; /** 上次送出時是第幾回合 (null：還沒送、已取回) */ sentAfter: number | null; setSentAfter: (turn: number | null) => void; /** 送出中、會排入的 */ out: readonly Outgoing[]; outDo: OutgoingDo; replies: readonly string[]; busy: boolean; turning: boolean; reopening: boolean; onSend: (text: string, now: boolean, reply: ReplyTo | null) => void; /** 可以回覆某一則 */ canReply: boolean; onSendNow: (id: number) => void; onFlow: (flow: number, text: string) => Promise<boolean>; onTurn: (change: Partial<TurnChoice>) => void; onUnqueue: (id: number) => void; onReopen: () => void; onResumeNow: () => void; onResumeCancel: () => void; onUnsend: (work: number) => void }) {
+function ScanHoldBar({ why, busy, onRelease }: { why: string; busy: boolean; onRelease: () => void }) {
+  return (
+    <div className="ch-quota" role="status">
+      <Icon name="shield" size={14} />
+      <span className="ch-quota-text">
+        push、留言等對外的動作都要你核准
+        <span className="ch-quota-note" title={clean(heldText(why))}>
+          {clean(heldText(why))}
+        </span>
+      </span>
+      <Btn disabled={busy} onClick={onRelease}>
+        解除
+      </Btn>
+    </div>
+  );
+}
+
+function SendBox({ chat, stop, canReply, replies, busy: acting, turning, reopening, sentAfter, setSentAfter, out, outDo, onSend, onSendNow, onFlow, onTurn, onUnqueue, onReopen, onResumeNow, onResumeCancel, onRelease, onUnsend }: { chat: ChatView; stop?: { onStop: () => void; busy: boolean; disabled: boolean }; /** 上次送出時是第幾回合 (null：還沒送、已取回) */ sentAfter: number | null; setSentAfter: (turn: number | null) => void; /** 送出中、會排入的 */ out: readonly Outgoing[]; outDo: OutgoingDo; replies: readonly string[]; busy: boolean; turning: boolean; reopening: boolean; onSend: (text: string, now: boolean, reply: ReplyTo | null) => void; /** 可以回覆某一則 */ canReply: boolean; onSendNow: (id: number) => void; onFlow: (flow: number, text: string) => Promise<boolean>; onTurn: (change: Partial<TurnChoice>) => void; onUnqueue: (id: number) => void; onReopen: () => void; onResumeNow: () => void; onResumeCancel: () => void; onRelease: () => void; onUnsend: (work: number) => void }) {
   const [text, setText] = useChatDraft(chat.id);
   const [err, setErr] = useState<string | null>(null);
   const [failed, setFailed] = useState(0);
@@ -1617,6 +1636,7 @@ function SendBox({ chat, stop, canReply, replies, busy: acting, turning, reopeni
         : "這個狀態不能送出";
   return (
     <div className="ch-send" data-composer={chat.id}>
+      {chat.scan_hold && <ScanHoldBar why={chat.scan_hold} busy={acting} onRelease={onRelease} />}
       {wait && <QuotaWaitBar wait={wait} busy={acting} onNow={onResumeNow} onCancel={onResumeCancel} />}
       {(chat.unsent ?? []).length > 0 && (
         <ul className="ch-queue" aria-label="等主機連上的工作">

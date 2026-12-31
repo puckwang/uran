@@ -69,6 +69,58 @@ impl ScanTool {
     }
 }
 
+/// 內建規則 (`tool_scan.results.<組>`) 命中時怎麼辦 (由寬到嚴)
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GroupAction {
+    Off,
+    #[default]
+    Notify,
+    Ask,
+    Block,
+}
+
+impl GroupAction {
+    pub fn action(self) -> Option<ScanAction> {
+        match self {
+            Self::Off => None,
+            Self::Notify => Some(ScanAction::Notify),
+            Self::Ask => Some(ScanAction::Ask),
+            Self::Block => Some(ScanAction::Block),
+        }
+    }
+}
+
+/// 工具的結果從哪裡來
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScanSource {
+    /// WebFetch、WebSearch
+    Web,
+    /// 外部 MCP Server 的 tool
+    Mcp,
+    /// GitLab 與 GitHub
+    Hosts,
+    /// 檔案與指令的輸出
+    Output,
+    /// 其他 Agent 的訊息與回報
+    Agents,
+}
+
+impl ScanSource {
+    pub const ALL: [Self; 5] = [Self::Web, Self::Mcp, Self::Hosts, Self::Output, Self::Agents];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Web => "web",
+            Self::Mcp => "mcp",
+            Self::Hosts => "hosts",
+            Self::Output => "output",
+            Self::Agents => "agents",
+        }
+    }
+}
+
 /// 一行看得見的文字，頭尾沒有空白
 pub fn valid_line(s: &str, max: usize) -> bool {
     !s.is_empty() && s.trim() == s && s.chars().count() <= max && !s.chars().any(is_hidden)
@@ -134,6 +186,8 @@ pub struct ScanRule {
     /// 檢查哪些工具；`null` 為跟著共用的設定
     #[serde(deserialize_with = "tools")]
     pub tools: Option<Vec<ScanTool>>,
+    /// 檢查工具的結果，不是送出的內容。`tools` 不適用
+    pub results: bool,
     pub paused: bool,
 }
 
@@ -192,13 +246,20 @@ pub struct ScanTried {
     pub hits: Vec<(usize, usize)>,
 }
 
+/// `tool_scan.release`：解除一段對話「之後對外的動作要你核准」
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScanRelease {
+    pub chat: crate::chats::ChatId,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn rule(k: &str, v: serde_json::Value) -> Result<ScanRule, serde_json::Error> {
         let mut r = serde_json::json!({"name": "我的 Email", "pattern": "me@example.com", "regex": false,
-            "action": "block", "agents": [], "except": [], "tools": null, "paused": false});
+            "action": "block", "agents": [], "except": [], "tools": null, "results": false, "paused": false});
         r[k] = v;
         serde_json::from_value(r)
     }
@@ -228,6 +289,7 @@ mod tests {
             ("tools", json!([])),
             ("tools", json!(["web", "web"])),
             ("tools", json!(["read"])),
+            ("results", json!(null)),
             ("extra", json!(1)),
         ] {
             assert!(rule(k, v.clone()).is_err(), "{k} {v}");

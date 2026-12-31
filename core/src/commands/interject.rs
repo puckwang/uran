@@ -65,6 +65,8 @@ pub(super) struct Offer {
     updates: String,
     notice: Option<String>,
     peers: Peers,
+    /// `peers` 給 claude 的文字
+    said: String,
     /// 有放不下的訊息：請 Agent 結束回合
     long: bool,
     /// 同上，放不下的是 Thread 請它決定的請求
@@ -100,10 +102,13 @@ impl Offer {
         let mut room = ROOM - FRAME;
         let mut long = false;
         let mut messages = Vec::new();
-        for m in store.inbox(&c.id).ok()?.into_iter().filter(|m| !skip.contains(&m.id)) {
+        for mut m in store.inbox(&c.id).ok()?.into_iter().filter(|m| !skip.contains(&m.id)) {
             // `/名稱` 只有自己成為一句時才會展開：它與之後的留到回合結束
             if m.sender.is_none() && slash::is_command(store, home, &c.agent, &m.text) {
                 break;
+            }
+            if m.sender.is_some() && lobby::is_lobby(c) {
+                m.text = super::result_scan::from_agents(store, home, cfg, c, m.text);
             }
             let size = block_of(&m, lobby::is_lobby(c)).len() + 2;
             if size > room {
@@ -125,6 +130,8 @@ impl Offer {
         if messages.is_empty() && peers.is_empty() && !wakes && !long && !long_request {
             return None;
         }
+        let heard = |text| super::result_scan::from_agents(store, home, cfg, c, text);
+        let (updates, said) = (heard(updates), heard(peers.prompt()));
         Some(Offer {
             chat: c.id.clone(),
             lobby: lobby::is_lobby(c),
@@ -133,6 +140,7 @@ impl Offer {
             updates,
             notice,
             peers,
+            said,
             long,
             long_request,
             retro: Vec::new(),
@@ -149,6 +157,7 @@ impl Offer {
             updates: String::new(),
             notice: None,
             peers: Peers::default(),
+            said: String::new(),
             long: false,
             long_request: false,
             retro: about,
@@ -171,7 +180,7 @@ impl Offer {
         }
         parts.extend(self.messages.iter().map(|m| block_of(m, self.lobby)));
         parts.extend(
-            [self.updates.trim(), self.peers.prompt().trim()]
+            [self.updates.trim(), self.said.trim()]
                 .into_iter()
                 .filter(|s| !s.is_empty())
                 .map(str::to_string),

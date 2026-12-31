@@ -156,6 +156,8 @@ mod m2026123012;
 mod m2026123020;
 #[path = "2026123030_reasons.rs"]
 mod m2026123030;
+#[path = "2026123120_scan_holds.rs"]
+mod m2026123120;
 
 pub struct Migration {
     pub id: i64,
@@ -236,6 +238,7 @@ pub const ALL: &[Migration] = &[
     m2026123012::MIGRATION,
     m2026123020::MIGRATION,
     m2026123030::MIGRATION,
+    m2026123120::MIGRATION,
 ];
 
 /// 舊版以序號 (1..) 記錄版本：換成對應遷移的 id。

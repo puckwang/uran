@@ -404,7 +404,8 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, row: &RunRow, at: At) -> st
             step: &name,
             said: format!("{own}\n\n{}", row.text),
             todo,
-            prompt: prompt(&brief(row, &run, at), todo, None),
+            brief: brief(row, &run, at),
+            far: None,
         },
         &claim,
     )?;
@@ -438,7 +439,9 @@ pub(super) struct Open<'a> {
     pub step: &'a str,
     pub said: String,
     pub todo: Todo,
-    pub prompt: String,
+    pub brief: Brief,
+    /// 流程在哪台電腦執行；這台為 None
+    pub far: Option<&'a str>,
 }
 
 /// 開始步驟的回合，回傳對話。`claim` 在開始之前記下對話：中途當機時重做這一步，不會漏掉
@@ -464,6 +467,9 @@ pub(super) fn open_turn(
             .chat_create(&id, o.agent, &cfg.agents[o.agent].environment, ORIGIN, None, &o.title)
             .map_err(text)?,
     };
+    // 其他步驟的結果是 Agent 寫的
+    let mut b = o.brief;
+    b.results = super::result_scan::from_agents(store, &ctx.home, cfg, &c, b.results);
     let started = chat::begin(
         ctx,
         cfg,
@@ -476,7 +482,7 @@ pub(super) fn open_turn(
             from: None,
             notice: Some(&shown("flow", o.step)),
             command: false,
-            prompt: o.prompt,
+            prompt: prompt(&b, o.todo, o.far),
             task: None,
             untrusted: false,
             light: false,

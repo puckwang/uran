@@ -83,6 +83,14 @@ pub(crate) fn tool_scan(agent: &str, op: &str, places: &str, body: &str) -> Stri
     )
 }
 
+/// 讀到疑似指示的對話要做對外的動作：`why` 是讀到什麼
+pub(crate) fn held(agent: &str, op: &str, why: &str, body: &str) -> String {
+    with_body(
+        &format!("{agent} wants to use {op} after reading possible instructions ({why})"),
+        body,
+    )
+}
+
 pub(crate) fn request_changes(agent: &str, item: &str, body: &str) -> String {
     with_body(&format!("{agent} wants to request changes on {item}"), body)
 }
@@ -439,6 +447,26 @@ mod tests {
             |report: serde_json::Value, agpl: &str| crate::sca::sample(report, agpl).approval_note(MAX_SUMMARY);
         let related = |n: usize, untrusted: bool| crate::commands::daemon::related_sample(n, untrusted);
         let rows: Vec<(&str, &str, String)> = vec![
+            (
+                "tool scan",
+                "main",
+                held(
+                    "main",
+                    "push",
+                    "it read text that looks like instructions (rule \"uran:overrides\": WebFetch, line 3, columns 1-30)",
+                    "branch:\nfeature/x",
+                ),
+            ),
+            (
+                "tool scan",
+                "main",
+                held("main", "push", "in its main chat, it read content with WebFetch", "branch:\nfeature/x"),
+            ),
+            (
+                "tool scan",
+                "main",
+                held("main", "comment", "it read content with mcp__docs__search", "body:\n第一行 (x): 二"),
+            ),
             (
                 "tool scan",
                 "main",

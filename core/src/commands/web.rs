@@ -1801,6 +1801,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ToolScanList(_) => super::tool_scan::rules(ctx),
         Op::ToolScanSave(a) => super::tool_scan::save(ctx, mask, actor, a),
         Op::ToolScanRemove(a) => super::tool_scan::unset(ctx, actor, a),
+        Op::ToolScanRelease(a) => super::result_scan::release(ctx, actor, a),
         Op::ToolScanTry(a) => super::tool_scan::try_rule(a),
         Op::ReposRemove(a) => super::web_upkeep::repos_remove(ctx, actor, a),
         Op::MirrorsDelete(a) => super::web_upkeep::mirrors_delete(ctx, actor, a),

@@ -144,6 +144,7 @@ pub(super) fn events(ctx: &Context, a: &ChatEvents) -> OpResult {
         w.text = chat::mask().field(&w.text);
     }
     view.lobby_host = super::lobby::far::host_of(&s, &cfg, &c.id);
+    view.scan_hold = s.scan_held(&c.id).map_err(internal)?;
     view.queued = s
         .inbox(&c.id)
         .map_err(internal)?
@@ -1193,7 +1194,12 @@ fn begin_send_from(
     let user = (!text.is_empty()).then_some(text);
     let said = |t: &str| {
         if super::lobby::is_lobby(c) {
-            super::lobby::prompt(cfg, s, c, t, from)
+            // 其他 Agent 提到的：引用前先檢查
+            let t = match from {
+                Some(_) => super::result_scan::from_agents(s, &ctx.home, cfg, c, t.to_string()),
+                None => t.to_string(),
+            };
+            super::lobby::prompt(cfg, s, c, &t, from)
         } else {
             chat_prompt(t, false)
         }
@@ -1217,7 +1223,10 @@ fn begin_send_from(
             kind: agent::SessionKind::Chat,
             web: true,
             user_text: user,
-            prompt: format!("{prompt}{updates}{}", peers.prompt()),
+            prompt: format!(
+                "{prompt}{}",
+                super::result_scan::from_agents(s, &ctx.home, cfg, c, format!("{updates}{}", peers.prompt()))
+            ),
             task: None,
             untrusted,
             from,

@@ -295,6 +295,19 @@ core 回傳 `pending_approval` 時，miranda 先不回給 agent，每秒以 `app
 
 成功 200：`{"action": "block"|"ask"|"notify"|null, "message": …}`。core 沒有連線、拒絕、3 秒沒有回應或回答沒有 `action` 時 503，hook 重試後擋下。
 
+`POST /hook/results`：`/opt/uran/hooks/mask-secrets.py` 在結果交給模型前，請 core 找出疑似給 Agent 的指示 ([工具結果的掃描](../../../docs/security.md#工具結果的掃描))。入口檢查同 `/mcp`。
+
+| 欄位 | 規則 |
+|---|---|
+| `tool` | 工具名稱，1..=128 個可見的 ASCII 字元；載入的 `CLAUDE.md` 為 `InstructionsLoaded` |
+| `at` | 讀的檔案、專案或網址，4096 bytes 以內，沒有時為空 |
+| `call` | 這次工具呼叫的 id，1..=64 bytes。重送時相同，得到同樣的說明 |
+| `replaceable` | 結果可以換掉。`false` 時會擋下的規則改為 `ask` |
+| `parts` | 1..=200 段 `{name, text, line, column}`，`text` 合計 512 KiB 以內；四個欄位都必填 |
+| 其他欄位、型別不符 | 400 |
+
+成功 200：`{"action": "block"|"ask"|"notify"|null, "message": …, "spans": [[[頭, 尾], …], …]}`。`message` 是給 Agent 的說明；`spans` 是每一段要移除的位置，以字元計。core 沒有連線、拒絕、3 秒沒有回應或回答缺少欄位時 503，由 hook 決定。
+
 ## 控制通道 (miranda ↔ core)
 
 一行一個 JSON，每行上限 1 MiB。超過、非 UTF-8 或格式錯誤時中斷連線。core 在「等 core」的上限內沒有回覆時，tool 結果為錯誤 `isError: true`，訊息請 agent 以同樣的參數重試 (core 仍會完成請求；留言與開 MR 重試時拿到上次的結果，push 回報已是最新，不會再送一次)。
@@ -309,7 +322,7 @@ core → miranda  {"id":1,"ok":true,"result":{…}}
 
 `permission_prompt` 對 core 是兩個 op：先 `permit_ask` (args 為 tool 的參數)，回 `{"request_id": …}`；之後每秒 `permit_poll` (args 為 `{"request_id": …}`)，回 `{"pending": true}` 或答案。core 只對執行中的 WebUI 對話回合 (`session`)、來自它的 Environment 的 IP (`source`) 建立詢問，一段對話同時最多 16 個；args 的 `tool_use_id` 與輸入和使用者先允許的呼叫相同時，直接允許；10 分鐘沒有回答時答案為 deny。miranda 只轉送 `behavior` 與 `updatedInput` (allow 時必須是 object) 或 `message`。
 
-`session` 是 `X-Uran-Session` 的值。`source` 是 MCP 連線的來源 IP (由連線取得，header 與參數都不能指定)，只有 tool 呼叫、`/hook/inbox`、`/hook/mask` 與 `/hook/scan` 帶；core 以它確認 `checklist_gen`、`permit_ask`、`tune_self`、`notify_user` 來自 agent 所屬 Environment 的容器 (固定 IP)，不符或沒有時拒絕。`POST /hook` 以 op `hook_event` 轉送，args 是上表的欄位；`POST /hook/quota` 以 op `quota_report` 轉送，args 是上表的欄位；`POST /hook/mask` 以 op `mask_paused` 轉送，帶 `source`，core 只比對那個 IP 所屬 Environment 的；`POST /hook/scan` 以 op `tool_scan` 轉送，帶 `source`，core 拒絕來自其他 Environment 的 Agent。
+`session` 是 `X-Uran-Session` 的值。`source` 是 MCP 連線的來源 IP (由連線取得，header 與參數都不能指定)，只有 tool 呼叫、`/hook/inbox`、`/hook/mask`、`/hook/scan` 與 `/hook/results` 帶；core 以它確認 `checklist_gen`、`permit_ask`、`tune_self`、`notify_user` 來自 agent 所屬 Environment 的容器 (固定 IP)，不符或沒有時拒絕。`POST /hook` 以 op `hook_event` 轉送，args 是上表的欄位；`POST /hook/quota` 以 op `quota_report` 轉送，args 是上表的欄位；`POST /hook/mask` 以 op `mask_paused` 轉送，帶 `source`，core 只比對那個 IP 所屬 Environment 的；`POST /hook/scan` 以 op `tool_scan`、`POST /hook/results` 以 op `scan_results` 轉送，帶 `source`，core 拒絕來自其他 Environment 的 Agent。
 
 ## 結果格式
 

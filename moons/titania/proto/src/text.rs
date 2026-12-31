@@ -54,6 +54,11 @@ pub fn is_hidden(c: char) -> bool {
     c.is_control() || is_bidi_control(c) || is_zero_width(c) || is_invisible(c)
 }
 
+/// 全形、上標、連字等相容寫法換成一般的字 (NFKC)
+pub fn compat(c: char) -> impl Iterator<Item = char> {
+    std::iter::once(c).nfkc()
+}
+
 /// 路徑在 macOS (APFS，不分大小寫與 Unicode 正規化) 上的比對鍵：兩個路徑的鍵相同時是同一個檔案。
 /// APFS 用 Unicode case folding：`to_lowercase` 不處理的 `ſ`、`ß`、連字等會變成 ASCII 字母 (`hookſ/` 就是 `hooks/`)，
 /// 判斷路徑是什麼檔案時也要用這個鍵，不能只轉 ASCII 小寫
