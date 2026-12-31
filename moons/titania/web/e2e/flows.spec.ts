@@ -57,9 +57,21 @@ test("從範本新增：改名稱、拖拉、拉線、改結果，儲存後送�
   await page.setViewportSize({ width: 1400, height: 900 });
   await login(page, "");
   await page.getByRole("navigation", { name: "主要" }).getByRole("link", { name: "流程", exact: true }).click();
-  await expect(page.getByRole("link", { name: /標準開發/ })).toContainText("4 步");
+  const card = page.getByRole("article").filter({ hasText: "標準開發" });
+  await expect(card).toContainText("4 步");
+  await expect(card.locator(".fl-thumb-n")).toHaveCount(4);
+  await expect(card.getByRole("img", { name: /^(main|reviewer)$/ })).toHaveCount(2);
   await page.getByRole("button", { name: "新增流程" }).click();
-  await page.getByRole("button", { name: /^標準開發/ }).click();
+  const dialog = page.getByRole("dialog");
+  // 名稱跟著範本，已有同名的加上編號；改過的不動
+  await expect(dialog.getByLabel("名稱")).toHaveValue("標準開發 2");
+  await dialog.getByRole("radio", { name: /^委員會/ }).check({ force: true });
+  await expect(dialog.getByLabel("名稱")).toHaveValue("委員會");
+  await dialog.getByLabel("名稱").fill("新的");
+  await dialog.getByRole("radio", { name: /^標準開發/ }).check({ force: true });
+  await expect(dialog.getByLabel("名稱")).toHaveValue("新的");
+  await dialog.getByRole("button", { name: "新增", exact: true }).click();
+  await expect(page).toHaveURL(/#\/flows\/11$/);
   await expect(page.locator(".fl-node")).toHaveCount(4);
   await panel(page).getByLabel("名稱").fill("我的流程");
   // 新增步驟：還不能存，說明是哪一步
@@ -95,15 +107,127 @@ test("從範本新增：改名稱、拖拉、拉線、改結果，儲存後送�
   await node(page, "計畫").focus();
   await page.keyboard.press("ArrowLeft");
   await page.getByRole("button", { name: "儲存" }).click();
-  await expect(page).toHaveURL(/#\/flows\/11$/);
-  const save = (await calls()).find((c) => c.op === "save")!;
-  expect(save.name).toBe("我的流程");
+  await expect(page.getByText("已儲存")).toBeVisible();
+  const saves = (await calls()).filter((c) => c.op === "save");
+  expect(saves.map((c) => [c.id, c.name])).toEqual([[undefined, "新的"], [11, "我的流程"]]);
+  const save = saves[1]!;
   expect(save.def.edges).toContainEqual({ from: "me", to: "s1", when: "yes" });
   expect(save.def.edges).toContainEqual({ from: "s1", to: "end", when: null });
   const plan = save.def.nodes.find((n) => n.id === "plan")!;
   expect(plan.x).toBe(-20);
   expect(plan.y).toBeGreaterThan(60);
-  await expect(page.getByRole("link", { name: /我的流程/ })).toBeVisible();
+  await page.getByRole("navigation", { name: "位置" }).getByRole("link", { name: "流程" }).click();
+  await expect(page.getByRole("article")).toHaveCount(2);
+  await expect(page.getByRole("link", { name: "我的流程 的詳細" })).toBeVisible();
+  await done();
+});
+
+test("新增流程可以取消：取消、✕、Esc 都回到清單，什麼都沒存；空白範本直接存得了", async ({ page, request }) => {
+  const done = await guard(page);
+  await login(page);
+  const dialog = page.getByRole("dialog");
+  const leave = [() => dialog.getByRole("button", { name: "取消" }).click(), () => dialog.getByRole("button", { name: "關閉" }).click(), () => page.keyboard.press("Escape")];
+  for (const go of leave) {
+    await page.getByRole("button", { name: "新增流程" }).click();
+    await dialog.getByLabel("名稱").fill("不要了");
+    await go();
+    await expect(dialog).toHaveCount(0);
+    await expect(page).toHaveURL(/#\/flows$/);
+    await expect(page.getByRole("article")).toHaveCount(1);
+  }
+  const calls = async () => (await (await request.get("/__e2e/flow-calls")).json()) as Call[];
+  expect(await calls()).toEqual([]);
+  await page.getByRole("button", { name: "新增流程" }).click();
+  // 上次填的不留下
+  await expect(dialog.getByLabel("名稱")).toHaveValue("標準開發 2");
+  await dialog.getByLabel("名稱").fill(" ");
+  await dialog.getByRole("button", { name: "新增", exact: true }).click();
+  await expect(dialog).toContainText("不可空白");
+  await dialog.getByRole("radio", { name: /^空白/ }).check({ force: true });
+  await dialog.getByLabel("名稱").fill("一步");
+  await dialog.getByRole("button", { name: "新增", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "一步" })).toBeVisible();
+  await expect(page.locator(".fl-problem")).toHaveCount(0);
+  expect((await calls()).map((c) => c.op)).toEqual(["save"]);
+  await done();
+});
+
+test("送出中關閉新增：不換頁，存好後說明並列在清單", async ({ page }) => {
+  await login(page);
+  let send = () => {};
+  const held = new Promise<void>((r) => (send = r));
+  await page.route("**/api/flows/save", async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.getByRole("button", { name: "新增流程" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "新增", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "取消" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  send();
+  await expect(page.getByText("已新增 標準開發 2")).toBeVisible();
+  await expect(page.getByRole("article")).toHaveCount(2);
+  await expect(page).toHaveURL(/#\/flows$/);
+});
+
+test("送出中按上一頁離開：存好後不把你帶回清單", async ({ page }) => {
+  await login(page, "#/flows/1");
+  let send = () => {};
+  const held = new Promise<void>((r) => (send = r));
+  await page.route("**/api/flows/save", async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.locator("#main").getByRole("link", { name: "流程", exact: true }).click();
+  await page.getByRole("button", { name: "新增流程" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "新增", exact: true }).click();
+  await page.goBack();
+  await page.goBack();
+  await expect(page).toHaveURL(/#\/flows\/1$/);
+  const saved = page.waitForResponse("**/api/flows/save");
+  send();
+  await (await saved).finished();
+  await page.waitForTimeout(300);
+  await expect(page).toHaveURL(/#\/flows\/1$/);
+});
+
+test("讀不到執行紀錄時說明並可以重試", async ({ page }) => {
+  await page.route("**/api/stream", (r) => r.abort());
+  await page.route("**/api/flows", (r) => r.fulfill({ status: 500, json: { error: "internal" } }));
+  await login(page, "#/flows/1?section=runs");
+  await expect(page.locator("#main").getByRole("button", { name: "重試" })).toBeVisible();
+  await page.unroute("**/api/flows");
+  await page.locator("#main").getByRole("button", { name: "重試" }).click();
+  await expect(page.getByText("還沒有執行過")).toBeVisible();
+});
+
+test("改到一半：換區塊不丟掉，取消回到上次儲存的內容", async ({ page, request }) => {
+  const done = await guard(page);
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await login(page, "#/flows/1");
+  await expect(page.getByRole("button", { name: "取消" })).toHaveCount(0);
+  await panel(page).getByLabel("名稱").fill("改名");
+  await page.getByRole("button", { name: "新增步驟" }).click();
+  const menu = page.getByRole("navigation", { name: "流程的區塊" });
+  await menu.getByRole("link", { name: "執行紀錄" }).click();
+  await expect(page).toHaveURL(/#\/flows\/1\?section=runs$/);
+  await expect(page.getByText("還沒有執行過")).toBeVisible();
+  await expect(page.getByText("有未儲存的變更")).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await menu.getByRole("link", { name: "流程圖" }).click();
+  await expect(page.locator(".fl-node")).toHaveCount(5);
+  await page.getByRole("button", { name: "取消" }).click();
+  await expect(page.locator(".fl-node")).toHaveCount(4);
+  await expect(page.getByRole("heading", { name: "標準開發" })).toBeVisible();
+  await expect(page.getByText("有未儲存的變更")).toHaveCount(0);
+  expect(await (await request.get("/__e2e/flow-calls")).json()).toEqual([]);
+  // 選著的步驟取消後不在了：面板回到流程的設定
+  await expect(page.getByRole("complementary", { name: "流程的設定" })).toBeVisible();
+  // 沒有改過時，重新整理讀到 Agent 改的
+  await request.get("/__e2e/flow-edited");
+  await page.getByRole("button", { name: "重新整理" }).click();
+  await node(page, "實作").click();
+  await expect(panel(page)).toContainText("由 main 寫");
   await done();
 });
 
@@ -147,6 +271,8 @@ test("執行到人審：看每一步的結果，退回、再給一次、停止�
   await dialog.getByRole("button", { name: "開始" }).click();
   await expect(page).toHaveURL(/#\/flows\/run-5$/);
   await expect(node(page, "你確認")).toContainText("等你確認");
+  const at = page.getByRole("navigation", { name: "位置" });
+  await expect(at.getByRole("link")).toHaveText(["流程", "標準開發"]);
   // 需要你的步驟自動開啟
   await expect(panel(page).getByRole("button", { name: "同意" })).toBeVisible();
   await node(page, "委員會").click();
@@ -270,16 +396,21 @@ test("Agent 改過的流程：版本列出誰改了什麼，還原後換回內�
   const done = await guard(page);
   await request.get("/__e2e/flow-edited");
   await login(page, "#/flows/1");
-  const versions = panel(page).getByRole("region", { name: /版本$/ });
+  const menu = page.getByRole("navigation", { name: "流程的區塊" });
+  const map = () => menu.getByRole("link", { name: "流程圖" }).click();
+  const history = () => menu.getByRole("link", { name: "版本" }).click();
+  await history();
+  const versions = page.getByRole("region", { name: /版本$/ });
   await expect(versions).toHaveCount(3);
   await expect(versions.first()).toContainText("「實作」要做的事改了");
   await versions.first().getByText("還有 2 項").click();
   await expect(versions.first()).toContainText("「Plan」改名為「計畫」");
+  await map();
   await node(page, "實作").click();
   await expect(panel(page)).toContainText("由 main 寫");
   await panel(page).getByLabel("可以改這個流程", { exact: true }).check();
   await expect(panel(page)).toContainText("其他步驟不用問你就能改");
-  await page.locator(".fl-scroll").click({ position: { x: 5, y: 5 } });
+  await history();
   await expect(versions.nth(1).getByRole("button", { name: "還原" })).toBeDisabled();
   await page.getByRole("button", { name: "儲存" }).click();
   await expect(page.getByText("已儲存")).toBeVisible();
@@ -288,6 +419,7 @@ test("Agent 改過的流程：版本列出誰改了什麼，還原後換回內�
   await versions.nth(1).getByRole("button", { name: "還原" }).click();
   await expect(page.getByText(/^已還原到/)).toBeVisible();
   expect((await calls()).at(-1)).toMatchObject({ op: "restore", id: 1, rev: 3, to: 1 });
+  await map();
   await node(page, "實作").click();
   await expect(panel(page)).not.toContainText("由 main 寫");
   await page.goto("/#/approvals");
@@ -304,8 +436,13 @@ test.describe("手機", () => {
   test("清單與畫布分開；點步驟用選單選下一步；頁面不左右捲", async ({ page }) => {
     const done = await guard(page);
     await login(page);
-    await page.getByRole("link", { name: /標準開發/ }).tap();
-    await expect(page.locator(".fl-list")).toHaveCount(0);
+    await page.getByRole("button", { name: "新增流程" }).tap();
+    expect(await page.getByRole("dialog").evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
+    await page.getByRole("dialog").getByRole("button", { name: "取消" }).tap();
+    await page.getByRole("link", { name: "標準開發 的詳細" }).tap();
+    await expect(page.getByRole("article")).toHaveCount(0);
+    await page.getByRole("link", { name: "回到上一層" }).tap();
+    await page.getByRole("link", { name: "標準開發 的詳細" }).tap();
     await node(page, "計畫").tap();
     await choose(page, "第 1 條的下一步", "委員會");
     await expect(page.locator(".fl-problem")).toHaveCount(0);

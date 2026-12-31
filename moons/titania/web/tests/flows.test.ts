@@ -6,13 +6,33 @@ import type { ChatView, FlowDef, FlowRunDetail } from "../src/api/types";
 import { flowsWaiting, withRuns } from "../src/components/NavChats";
 import type { ChatGroup } from "../src/lib/chat";
 import { noticeLines } from "../src/lib/chat";
-import { addNode, bounds, cardNodes, checkBody, checkFlow, checkLabel, commandOf, connect, cut, defBody, END, endAt, flowChoices, flowCommand, hit, lastResult, lines, MAX_DO, MAX_EDGES, MAX_LABEL, MAX_NODES, MAX_OUTCOMES, MAX_POS, MAX_RUNS, MAX_SEATS, MAX_TEXT, needsYou, NODE_H, NODE_W, patchNode, removeNode, snap, seatError, stepState, summary, template, TEMPLATES, waiting, walked } from "../src/lib/flows";
+import { addNode, bounds, cardNodes, cardRun, checkBody, checkFlow, checkLabel, commandOf, connect, cut, defBody, END, endAt, flowChoices, flowCommand, freeName, hit, lastResult, lines, MAX_DO, MAX_EDGES, MAX_LABEL, MAX_NODES, MAX_OUTCOMES, MAX_POS, MAX_RUNS, MAX_SEATS, MAX_TEXT, needsYou, NODE_H, NODE_W, patchNode, removeNode, snap, runLabel, seatError, shapeDef, stepState, summary, template, TEMPLATES, waiting, walked } from "../src/lib/flows";
 import { errorText, noticeText } from "../src/lib/coreText";
 
 const AGENTS = ["main", "dev", "qa", "ops"];
 const std = () => template("standard", AGENTS);
-/** 範本之外要自己寫「要做的事」 */
-const filled = (d: FlowDef): FlowDef => ({ ...d, nodes: d.nodes.map((n) => ({ ...n, text: n.text || "x" })) });
+
+describe("流程清單", () => {
+  it("縮圖畫出的線和範圍與原本的流程相同", () => {
+    const d = std();
+    const at = (id: string) => d.nodes.findIndex((n) => n.id === id);
+    const s = shapeDef({ nodes: d.nodes.map((n) => [n.x, n.y]), edges: d.edges.map((e) => [at(e.from), e.to === END ? null : at(e.to)]), agents: ["main"] });
+    expect(lines(s).map((l) => l.d)).toEqual(lines(d).map((l) => l.d));
+    expect(bounds(s, 8)).toEqual(bounds(d, 8));
+  });
+  it("卡片的狀態：等你的優先於執行中；只有做完、停止的不顯示", () => {
+    const run = (id: number, flow: number, status: string) => ({ id, flow, name: "x", text: "x", status, created_ms: 0, updated_ms: 0 });
+    const runs = [run(5, 1, "running"), run(4, 1, "waiting"), run(3, 2, "done"), run(2, 2, "stopped"), run(1, 3, "running")];
+    expect([1, 2, 3, 4].map((f) => cardRun(runs, f)?.id ?? null)).toEqual([4, null, 1, null]);
+    const asks = { ...run(6, 4, "running"), asks: "c" };
+    expect(cardRun([run(7, 4, "running"), asks], 4)?.id).toBe(6);
+    expect([runLabel(asks).label, runLabel(run(7, 4, "running")).label]).toEqual(["等你回答", "執行中"]);
+  });
+  it("同名時加上沒用過的編號", () => {
+    expect(freeName("委員會", [])).toBe("委員會");
+    expect(freeName("委員會", ["委員會", "委員會 2"])).toBe("委員會 3");
+  });
+});
 
 describe("其他主機的步驟", () => {
   it("失敗的原因帶主機的名稱；這台的 Agent 照原樣", () => {
@@ -45,8 +65,8 @@ describe("流程的檢查", () => {
 
   it("範本都能執行；只有一個 Agent 時委員會不投票", () => {
     for (const t of TEMPLATES) {
-      expect(checkFlow(filled(template(t.key, AGENTS))), t.key).toBeNull();
-      expect(checkFlow(filled(template(t.key, ["main"]))), t.key).toBeNull();
+      expect(checkFlow(template(t.key, AGENTS)), t.key).toBeNull();
+      expect(checkFlow(template(t.key, ["main"])), t.key).toBeNull();
     }
     expect(template("council", AGENTS).nodes[1]).toMatchObject({ agents: ["main", "dev", "qa"], need: 2 });
     expect(template("council", ["main"]).nodes[1]!.need).toBeNull();

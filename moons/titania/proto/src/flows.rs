@@ -214,6 +214,32 @@ impl FlowDef {
         self.nodes.iter().find(|n| n.id.as_str() == id)
     }
 
+    /// 清單的縮圖
+    pub fn shape(&self) -> FlowShape {
+        let at = |id: &str| self.nodes.iter().position(|n| n.id.as_str() == id).map(|i| i as u8);
+        let mut edges: Vec<(u8, Option<u8>)> = Vec::with_capacity(self.edges.len());
+        for e in &self.edges {
+            // 同樣兩端、結果不同的連線畫成一條
+            if let Some(from) = at(e.from.as_str()) {
+                let edge = (from, at(e.to.as_str()));
+                if !edges.contains(&edge) {
+                    edges.push(edge);
+                }
+            }
+        }
+        let mut agents: Vec<String> = Vec::new();
+        for a in self.nodes.iter().flat_map(|n| &n.agents) {
+            if !agents.iter().any(|x| x == a.as_str()) {
+                agents.push(a.as_str().to_string());
+            }
+        }
+        FlowShape {
+            nodes: self.nodes.iter().map(|n| (n.x, n.y)).collect(),
+            edges,
+            agents,
+        }
+    }
+
     pub fn out<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a FlowEdge> {
         self.edges.iter().filter(move |e| e.from.as_str() == id)
     }
@@ -431,6 +457,21 @@ pub struct FlowBrief {
     pub name: String,
     pub steps: u32,
     pub updated_ms: i64,
+    /// 縮圖；較舊的主機沒有
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<FlowShape>,
+}
+
+/// 流程的樣子，只夠畫縮圖：不含步驟的名稱與要做的事
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FlowShape {
+    /// 每個步驟的位置 (x, y)
+    pub nodes: Vec<(i32, i32)>,
+    /// 從第幾個步驟到第幾個；到「結束」為 None
+    pub edges: Vec<(u8, Option<u8>)>,
+    /// 做步驟的 Agent，依出現的順序，不重複
+    pub agents: Vec<String>,
 }
 
 /// `flows.get`
@@ -598,6 +639,27 @@ mod tests {
         (v["nodes"][0]["edits"], v["nodes"][0]["by"]) = (json!(true), json!("a"));
         let d: FlowDef = serde_json::from_value(v.clone()).unwrap();
         assert_eq!(serde_json::to_value(&d).unwrap(), v);
+    }
+
+    /// 縮圖：連線指到第幾個步驟、同樣兩端的只留一條、Agent 不重複，不帶文字
+    #[test]
+    fn the_shape_has_positions_and_agents_but_no_text() {
+        let mut v = looped();
+        v["nodes"][1]["x"] = json!(210);
+        v["nodes"][1]["y"] = json!(-20);
+        v["edges"].as_array_mut().unwrap().push(edge("me", "end", Some("no")));
+        let d: FlowDef = serde_json::from_value(v).unwrap();
+        let shape = serde_json::to_value(d.shape()).unwrap();
+        assert_eq!(shape["nodes"][1], json!([210, -20]));
+        assert_eq!(
+            shape["edges"],
+            json!([[0, 1], [1, 2], [2, 3], [2, 1], [3, null], [3, 1]])
+        );
+        assert_eq!(shape["agents"], json!(["a", "b", "c"]));
+        assert_eq!(shape.as_object().unwrap().len(), 3);
+        // 較舊的主機沒有這個欄位
+        let old = json!({"id": 1, "rev": 1, "name": "x", "steps": 4, "updated_ms": 0});
+        assert_eq!(serde_json::from_value::<FlowBrief>(old).unwrap().shape, None);
     }
 
     #[test]

@@ -977,12 +977,17 @@ pub(super) fn list(ctx: &Context, mask: &Masker) -> OpResult {
     to_value(FlowList {
         flows: flows
             .iter()
-            .map(|f| FlowBrief {
-                id: f.id.max(0) as u64,
-                rev: f.rev.max(0) as u64,
-                name: mask.field(&f.name),
-                steps: f.def.nodes.len() as u32,
-                updated_ms: f.updated_ms,
+            .map(|f| {
+                let mut shape = f.def.shape();
+                shape.agents.iter_mut().for_each(|a| *a = mask.field(a));
+                FlowBrief {
+                    id: f.id.max(0) as u64,
+                    rev: f.rev.max(0) as u64,
+                    name: mask.field(&f.name),
+                    steps: f.def.nodes.len() as u32,
+                    updated_ms: f.updated_ms,
+                    shape: Some(shape),
+                }
             })
             .collect(),
         runs: runs.iter().map(|r| run_view(&st, mask, r, short(mask, r))).collect(),
@@ -1705,6 +1710,12 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         let id = save_def(&f, None, d.clone()).unwrap()["id"].as_i64().unwrap();
         let seen = get(&f.ctx, &mask(), &serde_json::from_value(json!({"id": id})).unwrap()).unwrap();
         assert!(!seen.to_string().contains("topsecretvalue"));
+        let brief = list(&f.ctx, &mask()).unwrap()["flows"][0].clone();
+        assert_eq!(
+            brief["shape"]["nodes"].as_array().unwrap().len() as u64,
+            brief["steps"].as_u64().unwrap()
+        );
+        assert!(!brief.to_string().contains("use "), "清單不帶步驟的文字");
         assert!(
             save_def(&f, Some((id, 1)), seen["def"].clone())
                 .unwrap_err()
