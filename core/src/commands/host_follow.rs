@@ -100,6 +100,9 @@ pub struct Manifest {
     renames: Vec<Rename>,
     /// 那一台的主對話可以指揮的這台的 Agent，與這台轉送的其他主機的 (`uran host direct`)
     directs: Vec<String>,
+    /// 那一台的對外網路經這台，與另外只給它的 (`uran host egress`)；`None` 為它自己連
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    uplink: Option<Vec<String>>,
 }
 
 impl Manifest {
@@ -264,6 +267,7 @@ fn collect(home: &Home, cfg: &Config) -> Result<Manifest> {
             .collect(),
         renames: home::read_state::<Renames>(home, RENAMES).unwrap_or_default().list,
         directs: Vec::new(),
+        uplink: None,
     };
     for a in cfg.agents.keys() {
         claude::ensure_agent_settings(home, a)?;
@@ -352,6 +356,7 @@ impl Progress {
             }
             false => h.directs.clone(),
         };
+        m.uplink = h.egress.as_ref().map(|e| e.allow.clone());
         let body = serde_json::to_vec(&m).map_err(|e| e.to_string())?;
         let hash = sha256_hex(&body);
         let every = if self.done { VERIFY } else { RETRY };
@@ -519,6 +524,7 @@ fn merge(cur: &Config, m: &Manifest, known: &[Config], name: Option<&str>, token
     c.ssh = cur.ssh.clone();
     c.hosts = cur.hosts.clone();
     c.host_access = cur.host_access.clone();
+    c.host_access.uplink = m.uplink.is_some();
     c.agent.memory = cur.agent.memory.clone();
     c.agent.cpus = cur.agent.cpus.clone();
     c.agent.prevent_sleep = cur.agent.prevent_sleep;
@@ -1119,6 +1125,11 @@ fn apply(ctx: &Context, key: &str, hash: &str) -> Applying {
         missing: missing(home, &cfg, Some(&m)),
         extras: listed(extras_of(&cfg, &known)),
         kept: kept(&cfg, &m.config, &known),
+        outside: match &m.uplink {
+            Some(allow) => crate::uplink::outside(&cfg, &m.config, allow),
+            None => Vec::new(),
+        },
+        working: crate::uplink::on(&cfg) && super::keep_awake::working(ctx).unwrap_or(false),
         problem: files.err().map(|why| format!("secret files: {}", safe(why))),
     };
     for (env, want) in pending {
@@ -1644,6 +1655,7 @@ mod tests {
                 memory: Default::default(),
                 destination: "me@vm:22".into(),
                 host_key: crate::ssh::public_key(&crate::ssh::generate("vm").unwrap()).unwrap(),
+                egress: None,
             };
             c.hosts.insert("vm".into(), host);
             c.agents.insert("web".into(), agent("default"));
@@ -1761,6 +1773,32 @@ mod tests {
         w.sent.set(0);
         w.sync();
         assert_eq!(w.sent.get(), 1);
+    }
+
+    /// 對外網路經 manager：開關與只給它的由 manager 決定；它自己多出來的列為連不到；不跟著時不留
+    #[test]
+    fn the_way_out_is_decided_by_the_manager() {
+        let mut w = World::new();
+        w.there(|c| c.host_access.uplink = true);
+        assert!(w.sync().outside.is_empty());
+        assert!(!w.cfg().host_access.uplink, "it cannot turn it on by itself");
+        w.here(|c| {
+            c.network = Some(vec!["example.com".into()]);
+            c.hosts.get_mut("vm").unwrap().egress = Some(crate::uplink::HostEgress {
+                slot: 7,
+                allow: vec!["git.lan:22".into()],
+            });
+        });
+        w.sync();
+        assert!(w.cfg().host_access.uplink);
+        w.there(|c| {
+            let list = c.network.as_mut().unwrap();
+            list.extend(["git.lan:22".into(), "only.there".into()]);
+        });
+        assert_eq!(w.sync().outside, ["only.there"]);
+        w.here(|c| c.hosts.get_mut("vm").unwrap().egress = None);
+        assert!(w.sync().outside.is_empty());
+        assert!(!w.cfg().host_access.uplink);
     }
 
     fn walk(p: &Path) -> Vec<PathBuf> {

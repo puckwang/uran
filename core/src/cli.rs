@@ -932,6 +932,22 @@ pub enum HostCmd {
         #[arg(long, group = "where", conflicts_with = "env")]
         stop: bool,
     },
+    /// 由這台電腦提供對外網路給那台主機 (它的設定要跟著這台)：不帶參數時顯示現況
+    Egress {
+        name: String,
+        /// 開啟：它的 Agent、套件與 connector 都從這台連出去，只能連這台白名單有的
+        #[arg(long, conflicts_with = "off")]
+        on: bool,
+        /// 改回由它自己連
+        #[arg(long, conflicts_with_all = ["allow", "revoke"])]
+        off: bool,
+        /// 另外只給它的網域或 host:port (可重複)，例如它的 GitLab、SSH 的目的地
+        #[arg(long, value_name = "DOMAIN")]
+        allow: Vec<String>,
+        /// 移除 --allow 加過的 (可重複)
+        #[arg(long, value_name = "DOMAIN")]
+        revoke: Vec<String>,
+    },
     /// 其他主機的 Agent 改過的記憶：不帶參數時列出等你決定的
     Memory {
         name: Option<String>,
@@ -1288,6 +1304,9 @@ impl ValueEnum for LogSource {
             LogSource::Service(Service::EgressGithub),
             LogSource::Service(Service::Titania),
             LogSource::Service(Service::Umbriel),
+            LogSource::Service(Service::Uplink),
+            LogSource::Service(Service::Outlet),
+            LogSource::Service(Service::EgressHosts),
             LogSource::Service(Service::Agent),
         ]
     }
@@ -1336,6 +1355,12 @@ pub enum Service {
     Titania,
     /// HTTPS 轉送 (有 HTTPS 轉送時)
     Umbriel,
+    /// 對外網路經 manager 的 worker：交出去的那一端
+    Uplink,
+    /// manager：worker 的對外網路進來的那一端
+    Outlet,
+    /// worker 專用的 egress
+    EgressHosts,
 }
 
 impl Service {
@@ -1367,6 +1392,9 @@ impl Service {
             Service::Agent => "agent",
             Service::Titania => "titania",
             Service::Umbriel => "umbriel",
+            Service::Uplink => "uplink",
+            Service::Outlet => "outlet",
+            Service::EgressHosts => "egress-hosts",
         }
     }
 }

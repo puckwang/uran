@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
+use uran_web_proto::Username;
+use uran_web_proto::agents::HostEgressSet;
 use uran_web_proto::chats::PermitGrant;
 use uran_web_proto::wire::{AccessComputer, AccessHost, AccessView, FromHost, Op, Request};
 
@@ -20,15 +22,16 @@ use super::host_forward::{Reach, Target};
 use super::once::Once;
 use super::web::{self, Limiter, Masker, OpResult};
 use super::{
-    Context, daemon, encrypt, host_agents, host_follow, host_forward, host_link, https_forward, policy, web_agents,
+    Context, daemon, encrypt, host_agents, host_follow, host_forward, host_link, https_forward, policy, services,
+    web_agents,
 };
-use crate::cli::HostCmd;
+use crate::cli::{HostCmd, Service};
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::home::Home;
 use crate::hosts::{self, Destination, Hello, Host, HostRequest, MemoryMode};
 use crate::tasks::Store;
-use crate::{process, sanitize, secrets, ssh, vault};
+use crate::{assets, process, sanitize, secrets, ssh, vault};
 
 /// daemon 監聽的 socket (`state/` 為 0700)
 const SOCKET: &str = "state/host.sock";
@@ -58,6 +61,13 @@ pub fn run(ctx: &mut Context, cmd: HostCmd) -> Result<()> {
         HostCmd::List | HostCmd::Serve { .. } => None,
         // 只決定記憶：不改設定，uran 重啟中也可以
         HostCmd::Memory { mode: None, .. } => None,
+        HostCmd::Egress {
+            on: false,
+            off: false,
+            ref allow,
+            ref revoke,
+            ..
+        } if allow.is_empty() && revoke.is_empty() => None,
         _ => Some(policy::lock_and_reload(ctx)?),
     };
     match cmd {
@@ -84,6 +94,13 @@ pub fn run(ctx: &mut Context, cmd: HostCmd) -> Result<()> {
             direct(ctx, &name, agent)
         }
         HostCmd::ShareServer { name, env, .. } => share_server(ctx, &name, env),
+        HostCmd::Egress {
+            name,
+            on,
+            off,
+            allow,
+            revoke,
+        } => egress(ctx, &name, on, off, &allow, &revoke),
         HostCmd::Memory {
             name: Some(name),
             mode: Some(mode),
@@ -132,6 +149,9 @@ fn list(ctx: &Context) -> Result<()> {
                 h.servers.join(", ")
             );
         }
+        if h.egress.is_some() {
+            println!("\tits outbound traffic goes out from this computer (uran host egress {name})");
+        }
         if let Some(line) = secrets::get(&ctx.home, &hosts::secret(name))? {
             println!("\ton {name}: uran host allow '{}'", public_line(name, &line)?);
         }
@@ -167,6 +187,7 @@ pub fn access(ctx: &Context, mask: &Masker) -> Result<AccessView> {
                 fingerprint: ssh::host_key_fingerprint(&h.host_key).ok(),
                 public_key: line.and_then(|l| public_line(name, &l).ok()),
                 directs: h.directs.clone(),
+                egress: h.egress.is_some(),
             })
         })
         .collect::<Result<_>>()?;
@@ -229,6 +250,7 @@ fn add(ctx: &mut Context, name: &str, destination: &str, fingerprint: Option<&st
             directs: Vec::new(),
             servers: Vec::new(),
             memory: Default::default(),
+            egress: None,
         },
     );
     cfg.check_saving()?;
@@ -427,6 +449,133 @@ fn share_server(ctx: &mut Context, name: &str, mut envs: Vec<String>) -> Result<
     Ok(())
 }
 
+/// 那台主機的對外網路由這台提供 ([`super::uplink`])
+fn egress(ctx: &mut Context, name: &str, on: bool, off: bool, allow: &[String], revoke: &[String]) -> Result<()> {
+    let old = ctx
+        .cfg
+        .hosts
+        .get(name)
+        .ok_or_else(|| Error::new(format!("no host {name} (uran host list)")))?
+        .egress
+        .clone();
+    if !on && !off && allow.is_empty() && revoke.is_empty() {
+        let Some(e) = old else {
+            println!(
+                "{name} connects out by itself; to send its traffic through this computer: uran host egress {name} --on"
+            );
+            return Ok(());
+        };
+        println!(
+            "the outbound traffic of {name} goes out from this computer; it can reach what the allowlist here has"
+        );
+        if !e.allow.is_empty() {
+            println!("only for {name}: {}", e.allow.join(", "));
+        }
+        return Ok(());
+    }
+    if on && ctx.cfg.host_access.follows.is_some() {
+        return Err(Error::new(
+            "the settings here follow another computer, so nothing here can follow this one",
+        ));
+    }
+    let next = match off {
+        true => None,
+        false => {
+            let mut e = match (&old, on) {
+                (Some(e), _) => e.clone(),
+                (None, true) => crate::uplink::HostEgress {
+                    slot: crate::uplink::next_slot(&ctx.cfg)?,
+                    allow: Vec::new(),
+                },
+                (None, false) => {
+                    return Err(Error::new(format!(
+                        "{name} connects out by itself; add --on to send its traffic through this computer"
+                    )));
+                }
+            };
+            for d in allow {
+                let (d, _) = uran_web_proto::parse_domain(d).map_err(|why| Error::new(format!("{d}: {why}")))?;
+                if !e.allow.contains(&d) {
+                    e.allow.push(d);
+                }
+            }
+            for d in revoke {
+                let canon = uran_web_proto::parse_domain(d).map_or_else(|_| d.clone(), |(c, _)| c);
+                if !e.allow.contains(&canon) {
+                    return Err(Error::new(format!("{canon} was not added for {name}")));
+                }
+                e.allow.retain(|x| *x != canon);
+            }
+            Some(e)
+        }
+    };
+    save_egress(ctx, name, next)?;
+    match off {
+        true => println!("{name} connects out by itself again, once it is connected and has restarted its services"),
+        false if old.is_none() => {
+            println!("the agents, packages and connectors of {name} will go out from this computer:");
+            println!("- its settings have to follow this computer (uran host allow '<key>' --follow, there)");
+            println!("- it can only reach what the allowlist here has; 系統 → 其他主機 lists what it still needs");
+            println!("- hosts on your network and VPN are reachable from {name} when they are on that list");
+            println!(
+                "- {name} still downloads what it needs to build its images (and official images) by itself; without internet access it cannot build them"
+            );
+            println!("- while this computer is off or asleep, {name} has no network");
+        }
+        false => println!("updated what only {name} can reach"),
+    }
+    let on_now = ctx.cfg.hosts.get(name).is_some_and(|h| h.egress.is_some());
+    // 第一次開啟、最後一台關閉時要啟動或移除容器，其他的直接套用
+    let applied = on_now && ctx.engine().is_ok() && services::apply(ctx, Service::EgressHosts)?;
+    println!(
+        "{}",
+        if applied {
+            "applied"
+        } else {
+            "run uran start here to apply it"
+        }
+    );
+    Ok(())
+}
+
+/// WebUI：放行或收回只給那一台的一項。開關只在終端機
+pub(super) fn set_egress(ctx: &Context, actor: &Username, a: &HostEgressSet) -> OpResult {
+    let host = a.host.as_str().to_string();
+    let event = json!({"key": format!("hosts.{host}.egress"), "op": if a.allow { "allow" } else { "revoke" },
+        "value": a.value, "loosening": a.allow});
+    web::change_settings(ctx, actor, Service::EgressHosts, event, |cfg| {
+        let e = cfg
+            .hosts
+            .get_mut(&host)
+            .and_then(|h| h.egress.as_mut())
+            .ok_or_else(|| format!("{host} does not connect out through this computer"))?;
+        e.allow.retain(|d| *d != a.value);
+        if a.allow {
+            e.allow.push(a.value.clone());
+        }
+        Ok(())
+    })
+}
+
+fn save_egress(ctx: &mut Context, name: &str, next: Option<crate::uplink::HostEgress>) -> Result<()> {
+    let mut cfg = ctx.cfg.clone();
+    let h = cfg
+        .hosts
+        .get_mut(name)
+        .ok_or_else(|| Error::new(format!("no host {name} (uran host list)")))?;
+    let old = std::mem::replace(&mut h.egress, next.clone());
+    let loosening = next.as_ref().is_some_and(|n| n.loosens(old.as_ref()));
+    cfg.check_saving()?;
+    policy::audit(
+        ctx,
+        json!({"key": format!("hosts.{name}.egress"), "op": if next.is_some() { "on" } else { "off" },
+            "value": next.map(|e| e.allow), "loosening": loosening}),
+    );
+    cfg.save(&ctx.home)?;
+    ctx.cfg = cfg;
+    assets::write_build_dir(&ctx.home.build_dir(), &ctx.cfg, super::learn::portia_until(&ctx.home))
+}
+
 /// 那一台的記憶怎麼進這台
 fn memory_mode(ctx: &mut Context, name: &str, mode: MemoryMode) -> Result<()> {
     let mut cfg = ctx.cfg.clone();
@@ -485,6 +634,7 @@ fn allow(ctx: &mut Context, key: &str, name: Option<&str>, follow: bool) -> Resu
     }
     // 換成跟著另一台，或不再跟著：上一台送來的紀錄不留
     if cfg.host_access.follows.is_none() || (follow && !same) {
+        cfg.host_access.uplink = false;
         host_follow::forget(&ctx.home)?;
     }
     if cfg.host_access != ctx.cfg.host_access {
@@ -530,6 +680,7 @@ fn stop(ctx: &mut Context) -> Result<()> {
     cfg.host_access.enabled = false;
     // 重新允許時要再指定一次
     cfg.host_access.follows = None;
+    cfg.host_access.uplink = false;
     hosts::forget_unknown(&mut cfg);
     cfg.save(&ctx.home)?;
     host_follow::forget(&ctx.home)?;
@@ -899,6 +1050,87 @@ mod tests {
         }
     }
 
+    /// 對外網路由這台提供：預設關；放寬都有記；寫不進範圍外的值；跟著別台的這台不能再提供
+    #[test]
+    fn the_way_out_is_off_until_turned_on_here() {
+        let mut f = fixture();
+        let ctx = &mut f.ctx;
+        for n in ["vm", "nas"] {
+            ctx.cfg.hosts.insert(
+                n.into(),
+                Host {
+                    destination: format!("me@{n}:22"),
+                    host_key: ssh::public_key(&ssh::generate(n).unwrap()).unwrap(),
+                    directs: Vec::new(),
+                    servers: Vec::new(),
+                    memory: Default::default(),
+                    egress: None,
+                },
+            );
+        }
+        ctx.cfg.save(&ctx.home).unwrap();
+        let list = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let git = list(&["Git.Lan:22"]);
+        assert!(
+            egress(ctx, "vm", false, false, &git, &[])
+                .unwrap_err()
+                .0
+                .contains("--on")
+        );
+        assert!(egress(ctx, "gone", true, false, &[], &[]).is_err());
+        egress(ctx, "vm", true, false, &git, &[]).unwrap();
+        egress(ctx, "nas", true, false, &[], &[]).unwrap();
+        let saved = |ctx: &Context, n: &str| Config::load(&ctx.home).unwrap().hosts[n].egress.clone();
+        let vm = saved(ctx, "vm").unwrap();
+        assert_eq!((vm.slot, vm.allow), (0, list(&["git.lan:22"])));
+        assert_eq!(saved(ctx, "nas").unwrap().slot, 1);
+        for bad in [
+            "*",
+            "https://x.example",
+            "x.example\nacl",
+            "x.example/../y",
+            "",
+            "10.0.0.0/8",
+            "a b",
+        ] {
+            assert!(egress(ctx, "vm", false, false, &list(&[bad]), &[]).is_err(), "{bad:?}");
+        }
+        assert!(egress(ctx, "vm", false, false, &[], &list(&["other.example"])).is_err());
+
+        // WebUI：只能改開啟了的那台的清單，開不了
+        let actor = Username::try_from("dana".to_string()).unwrap();
+        let set = |host: &str, value: &str| {
+            serde_json::from_value::<HostEgressSet>(json!({"host": host, "value": value, "allow": true}))
+        };
+        egress(ctx, "nas", false, true, &[], &[]).unwrap();
+        for host in ["nas", "gone"] {
+            assert!(
+                set_egress(ctx, &actor, &set(host, "x.example").unwrap()).is_err(),
+                "{host}"
+            );
+        }
+        assert!(saved(ctx, "nas").is_none());
+        egress(ctx, "vm", false, false, &[], &git).unwrap();
+        assert!(saved(ctx, "vm").unwrap().allow.is_empty());
+
+        ctx.cfg.host_access.enabled = true;
+        ctx.cfg.host_access.follows = Some(KEY.into());
+        assert!(egress(ctx, "nas", true, false, &[], &[]).is_err());
+        let log: String = std::fs::read_dir(ctx.path("state/audit"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().is_file())
+            .map(|e| std::fs::read_to_string(e.path()).unwrap())
+            .collect();
+        let kinds: Vec<bool> = log
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|v| v.to_string().contains(".egress\""))
+            .map(|v| v.to_string().contains("\"loosening\":true"))
+            .collect();
+        assert_eq!(kinds, [true, true, false, false], "{log}");
+    }
+
     /// 在加入主機的那台自己執行 `uran host allow`：拒絕，什麼都不改 (註解與空白不同也認得)
     #[test]
     fn this_computers_own_key_is_refused() {
@@ -910,6 +1142,7 @@ mod tests {
             directs: Vec::new(),
             servers: Vec::new(),
             memory: Default::default(),
+            egress: None,
         };
         ctx.cfg.hosts.insert("vm".into(), host);
         let line = ssh::generate("vm").unwrap();

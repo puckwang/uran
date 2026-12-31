@@ -103,6 +103,45 @@ function Following({ host, f }: { host: string; f: FollowView }) {
   );
 }
 
+/** 對外網路經這台的主機：還連不到的與另外允許的 */
+function Outbound({ h, allowed }: { h: HostView; allowed: string[] }) {
+  const act = useAction();
+  const outside = h.follow?.outside ?? [];
+  const set = (value: string, allow: boolean) => void act.run(() => apiOn(null)("/api/hosts/egress", { method: "POST", body: { host: h.name, value, allow } }), `${allow ? "已允許" : "已移除"} ${clean(value)}`);
+  const row = (value: string, allow: boolean) => (
+    <li key={value} className="hosts-extra">
+      <Txt className="mono" value={value} />
+      <Btn className="sm" busy={act.busy} aria-label={`${allow ? "允許" : "移除"} ${h.name} 連 ${clean(value)}`} onClick={() => set(value, allow)}>
+        {allow ? "允許" : "移除"}
+      </Btn>
+    </li>
+  );
+  return (
+    <div className="hosts-follow">
+      <span className="dim">
+        對外網路經 {HERE}
+        <InfoTip id={`egress-${h.name}`} text={`${h.name} 只能連 ${HERE} 白名單有的網站，包括公司內網。${HERE} 關機或休眠時連不出去。\n關閉：uran host egress ${h.name} --off`} label="對外網路的說明" />
+      </span>
+      {outside.length > 0 && (
+        <>
+          <span className="c-warn">
+            {outside.length} 個網站還連不到
+            <InfoTip id={`outside-${h.name}`} text={`${h.name} 自己允許或設定用到，但 ${HERE} 的白名單沒有。\n允許後只有 ${h.name} 能連；要每台都能連，請加到 ${HERE} 的白名單。`} label="連不到的說明" />
+          </span>
+          <ul>{outside.map((v) => row(v, true))}</ul>
+        </>
+      )}
+      {allowed.length > 0 && (
+        <>
+          <span>只有 {h.name} 能連的</span>
+          <ul>{allowed.map((v) => row(v, false))}</ul>
+        </>
+      )}
+      <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
+    </div>
+  );
+}
+
 /** Agent 分享給其他主機連的 server */
 function Servers() {
   const { data, reload } = useApi<ServerView[]>("/api/hosts/servers", { poll: true, keep: true });
@@ -182,6 +221,7 @@ export function HostsPanel({ onClose }: { onClose: () => void }) {
               )}
               {h.memory && <Memory h={h} m={h.memory} />}
               {h.follow && <Following host={h.name} f={h.follow} />}
+              {h.egress && <Outbound h={h} allowed={h.egress} />}
             </li>
           ))}
         </ul>

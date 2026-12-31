@@ -17,7 +17,9 @@ describe("服務的說明", () => {
     for (const block of body.split(/\n(?= {2}[a-z-]+:\n)/).slice(1)) {
       const name = /^ {2}([a-z-]+):/.exec(block)![1]!;
       const net = serviceInfo(name)!.net;
-      if (/^ {4}networks:(?: \[|\n {6})outbound\b/m.test(block)) expect(net, name).toBe("可以連外");
+      // outbound 在它執行的主機上是沒有對外路由的網路 (compose.environments.yml)
+      if (name === "uplink") expect(net).toBe("只有內部網路，不能直接連外");
+      else if (/^ {4}networks:(?: \[|\n {6})outbound\b/m.test(block)) expect(net, name).toBe("可以連外");
       else if (/^ {4}network_mode: "?none/m.test(block)) expect(net, name).toMatch(/^沒有網路/);
       else expect(net, name).toBe("只有內部網路，不能直接連外");
     }

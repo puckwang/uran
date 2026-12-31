@@ -988,6 +988,7 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
         || web_session_longer(old, new)
         || git_loosened(old, new)
         || crate::permits::loosened(old, new)
+        || crate::uplink::guests(new).any(|(n, e)| e.loosens(old.hosts.get(n).and_then(|h| h.egress.as_ref())))
         || new
             .agents
             .iter()

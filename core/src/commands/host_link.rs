@@ -265,6 +265,7 @@ impl Link {
             memory: follows
                 .then(|| self.memory.lock().unwrap_or_else(|e| e.into_inner()).clone())
                 .filter(|m| !m.mode.is_empty()),
+            egress: None,
         }
     }
 
@@ -1191,12 +1192,24 @@ pub(super) fn connect(home: &Home, cfg: &Config, name: &str) -> Result<Link> {
 }
 
 /// WebUI 的主機清單：依名稱排序
-pub(super) fn views(store: &Store) -> Result<Vec<HostView>> {
+pub(super) fn views(store: &Store, cfg: &Config) -> Result<Vec<HostView>> {
     let links: Vec<Arc<Link>> = links().values().cloned().collect();
     links
         .iter()
-        .map(|l| Ok(l.view(store.mail_waiting(&format!("host:{}", l.name))?)))
+        .map(|l| {
+            let egress = cfg.hosts.get(&l.name).and_then(|h| h.egress.as_ref());
+            Ok(HostView {
+                egress: egress.map(|e| e.allow.clone()),
+                ..l.view(store.mail_waiting(&format!("host:{}", l.name))?)
+            })
+        })
         .collect()
+}
+
+/// 對外網路由這台提供的主機有 Agent 在工作：這台休眠它就斷網
+pub(super) fn guests_working(cfg: &Config) -> bool {
+    crate::uplink::guests(cfg)
+        .any(|(name, _)| find(name).is_some_and(|l| l.follows() == Some(true) && l.follow().working))
 }
 
 /// 請設定跟著這台的主機做資料庫的事；沒有連上或沒有跟著為 `None`
@@ -1313,6 +1326,7 @@ mod tests {
             directs: Vec::new(),
             servers: Vec::new(),
             memory: Default::default(),
+            egress: None,
         };
         let link = Link::new("vm", host, String::new());
         for status in [Status::Connecting, Status::Failed { why: "refused".into() }] {

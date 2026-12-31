@@ -43,6 +43,14 @@ describe("全部主機的拓樸", () => {
     // Agent 對外一定先經過 proxy
     for (const w of ways.filter((x) => ["claude", "sites", "ssh", "pkg"].includes(x.id))) expect(w.steps).toHaveLength(3);
   });
+  it("對外網路由 manager 提供的主機：由 SSH 回到 manager 才出去", () => {
+    const list = bandsOf([input(null, sys(...BASE, "outlet", "egress-hosts")), input("vm", sys("agent", "egress", "portia", "uplink"))]).bands;
+    expect(list[1]!.nodes.filter((n) => n.kind === "outside")).toEqual([]);
+    const ways = waysOf(list).filter((w) => w.steps[0]!.keys[0] === "vm/agent");
+    expect(ways.map((w) => w.id)).toEqual(["claude", "sites", "ssh", "pkg"]);
+    const edges = new Set([...list.flatMap((b) => b.edges), ...sshEdges(list)].flatMap((e) => (e.type === "ssh" ? [`${e.a}>${e.b}`, `${e.b}>${e.a}`] : [`${e.a}>${e.b}`])));
+    for (const k of hotEdges(ways)) expect(edges.has(k), k).toBe(true);
+  });
   it("同一台的多個 Agent 合成一步；沒有 GitLab 的那台不列它", () => {
     const ways = waysOf(bandsOf([input(null, sys(...BASE, "agent-env-web")), input("vm", sys("agent", "egress"))]).bands);
     expect(ways.find((w) => w.id === "claude")!.steps[0]!.keys).toEqual(["/agent", "/agent-env-web"]);

@@ -10,7 +10,7 @@ function levels(kind: "ReadOnly" | "Confirm"): string[] {
   return [...settingsRs.matchAll(/^ {4}\("([a-z0-9_.]+)", Level::(\w+)\),$/gm)].filter((m) => m[2] === kind).map((m) => m[1]!);
 }
 
-const host = (directs: string[]) => ({ name: "vm", destination: "me@vm:22", fingerprint: null, public_key: null, directs });
+const host = (directs: string[]) => ({ name: "vm", destination: "me@vm:22", fingerprint: null, public_key: null, directs, egress: false });
 
 describe("只能在終端機改的設定", () => {
   it("core 的級別表中唯讀的鍵都有指令，要確認的有確認的指令；ⓘ 不重複寫", () => {

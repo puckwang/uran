@@ -1,5 +1,6 @@
 // 全部主機的拓樸 (docs/web/screens.md「系統」)：每台一個框，框的右邊是那一台自己的對外出口。
-// 位置與連線沿用單一台的 ([`topology`])；主機之間只有 manager 的 core 經 SSH 連到其他台的 core。
+// 位置與連線沿用單一台的 ([`topology`])；主機之間只有 manager 的 core 經 SSH 連到其他台的 core，
+// 對外網路由 manager 提供的主機也走這條 SSH 回到 manager。
 
 import type { ContainerStat, SystemView } from "../api/types";
 import { HERE, type HostName } from "./hosts";
@@ -124,10 +125,14 @@ export function waysOf(bands: readonly Band[]): Way[] {
   for (const b of bands) {
     const egress = [at(b, "agent"), at(b, "egress", "proxy")];
     const git = (id: string, proxy: string, to: string, label: string, via: string) => add(id, label, [at(b, "agent"), at(b, "miranda", "MCP"), at(b, "core", "由 core 驗證"), at(b, id === "gitlab" ? "oberon" : "oberon-github", via), at(b, proxy, "proxy"), at(b, to, "HTTPS")]);
-    add("claude", "Agent 連 Claude", [...egress, at(b, "claude", "HTTPS")]);
-    add("sites", "Agent 連網站", [...egress, at(b, "sites", "只到白名單")]);
-    add("ssh", "Agent 連 SSH、IP", [...egress, at(b, "sshto", "只到你加入的")]);
-    add("pkg", "Agent 裝套件", [at(b, "agent"), at(b, "portia", "HTTPS"), at(b, "registry", "只到白名單內的套件")]);
+    // 對外網路由 manager 提供：由那一台的 core 回到 manager，再從它的 egress-hosts 出去
+    const lent = b !== me && known.has(nodeKey(b.host, "uplink"));
+    const back = lent ? [at(b, "uplink", "proxy"), at(b, "core", "由 core 轉送"), at(me, "core", "SSH"), at(me, "outlet", "標明是哪一台"), at(me, "egress-hosts", "proxy")] : [];
+    const end = lent ? me : b;
+    add("claude", "Agent 連 Claude", [...egress, ...back, at(end, "claude", "HTTPS")]);
+    add("sites", "Agent 連網站", [...egress, ...back, at(end, "sites", "只到白名單")]);
+    add("ssh", "Agent 連 SSH、IP", [...egress, ...back, at(end, "sshto", "只到你加入的")]);
+    add("pkg", "Agent 裝套件", [at(b, "agent"), at(b, "portia", "HTTPS"), ...back, at(end, lent ? "sites" : "registry", "只到白名單內的套件")]);
     git("gitlab", "egress-oberon", "gitlab", "Agent 用 GitLab", "token 只在這裡");
     git("github", "egress-github", "github", "Agent 用 GitHub", "短期 token");
   }

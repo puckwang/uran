@@ -6,7 +6,7 @@ import { Icon } from "../components/Icon";
 import { TerminalOnly } from "../components/TerminalOnly";
 import { FormSkeleton, InfoTip, LoadFailed, MessageBar, Txt } from "../components/ui";
 import { HERE, HostScope, useHereName, useHost, useHosts } from "../lib/hosts";
-import { allow, allowStop, followKey, hostAdd, hostDirect, hostFollow, hostName, hostRemove } from "../lib/terminal";
+import { allow, allowStop, followKey, hostAdd, hostDirect, hostEgress, hostFollow, hostName, hostRemove } from "../lib/terminal";
 import { useApi } from "../lib/useApi";
 
 function Row({ label, help, children }: { label: string; help?: string; children: ReactNode }) {
@@ -51,6 +51,12 @@ function To({ h }: { h: AccessView["hosts"][number] }) {
           ) : (
             <span className="frow-t">連上後才知道</span>
           )}
+        </Row>
+      )}
+      {here && (follow || h.egress) && (
+        <Row label="對外網路" help={`經 ${HERE}：用 ${HERE} 的 IP 與公司 VPN，${h.name} 不能直接上網也能用。預設由 ${h.name} 自己連。`}>
+          <span className="frow-t">{h.egress ? `經 ${HERE}` : `${h.name} 自己連`}</span>
+          <TerminalOnly guide={hostEgress(h.name, h.egress, HERE)} />
         </Row>
       )}
       <Row label={`可以指揮 ${me} 的 Agent`} help={`${h.name} 的主對話與流程，可以指揮 ${me} 的哪些 Agent。預設沒有。\n核准仍由你決定。`}>

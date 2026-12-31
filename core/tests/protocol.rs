@@ -2576,3 +2576,90 @@ fn https_forwards_reach_the_dev_server_through_umbriel() {
         assert!(TcpStream::connect(("127.0.0.1", host.port)).is_err());
     });
 }
+
+/// 對外網路經 manager：worker 的 `umbriel uplink` → 兩個 core 的分流 → manager 的 `umbriel outlet` → egress。
+/// 內容原樣往返，最前面是標明主機的一行；沒有接上時立刻關閉
+#[test]
+fn outbound_traffic_of_a_worker_goes_through_the_manager() {
+    use uran::commands::host_forward::{Dest, Mux, Reach, Target};
+    let Some(bin) = binary("URAN_TEST_UMBRIEL_BIN") else {
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let umbriel = |side: &str, args: &[&str]| {
+        let mut c = Command::new(&bin);
+        c.args(args).env("UMBRIEL_DIR", tmp.path().join(side));
+        c
+    };
+    // egress：收下標明主機的一行，其他的原樣送回
+    let egress = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let to = egress.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        for s in egress.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                assert_eq!(line, "PROXY TCP4 10.231.2.17 10.231.2.1 1 5140\r\n");
+                let _ = std::io::copy(&mut r, &mut &s);
+                let _ = s.shutdown(std::net::Shutdown::Write);
+            });
+        }
+    });
+    let at = format!("127.0.0.1:{}", free_port());
+    let _up = Proc(umbriel("up", &["uplink", &at]).spawn().unwrap());
+    let _out = Proc(umbriel("out", &["outlet", &to]).spawn().unwrap());
+    let ask = |data: &[u8]| {
+        let mut s = TcpStream::connect(&at).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let mut w = s.try_clone().unwrap();
+        std::thread::scope(|t| {
+            t.spawn(move || {
+                let _ = w.write_all(data);
+                let _ = w.shutdown(std::net::Shutdown::Write);
+            });
+            let mut back = Vec::new();
+            let _ = s.read_to_end(&mut back);
+            back
+        })
+    };
+    wait_for("umbriel", Duration::from_secs(10), || {
+        ["up", "out"]
+            .iter()
+            .all(|d| tmp.path().join(d).join("control.sock").exists())
+            && TcpStream::connect(&at).is_ok()
+    });
+    assert!(ask(b"nobody is connected").is_empty());
+
+    let link = |side: &str| {
+        let mut c = umbriel(side, &["control"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mux = Mux::new(Box::new(c.stdin.take().unwrap()), true);
+        assert!(mux.ping());
+        let out = c.stdout.take().unwrap();
+        (Proc(c), mux, out)
+    };
+    let (_manager, outlet, from_outlet) = link("out");
+    let (_worker, uplink, from_uplink) = link("up");
+    let reader = outlet.clone();
+    std::thread::spawn(move || reader.read(from_outlet, &|_| None));
+    std::thread::spawn(move || {
+        uplink.read(from_uplink, &|t| {
+            assert_eq!(t, Target::Dest(Dest::Egress));
+            let outlet = outlet.clone();
+            Some(Reach::Run(Box::new(move |s| {
+                outlet.open(s, Target::Dest(Dest::Guest(7)), None);
+            })))
+        });
+    });
+    wait_for("the link", Duration::from_secs(10), || ask(b"hi") == b"hi");
+    let big: Vec<u8> = (0..3_000_000u32).map(|n| (n % 251) as u8).collect();
+    std::thread::scope(|s| {
+        for _ in 0..8 {
+            s.spawn(|| assert!(ask(&big) == big));
+        }
+    });
+}

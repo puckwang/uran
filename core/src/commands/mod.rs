@@ -91,6 +91,7 @@ mod web_admin;
 mod web_agents;
 /// 整合測試以它開始轉送
 pub use web_agents::reconcile_forwards;
+pub mod uplink;
 mod web_chats;
 mod web_claude;
 mod web_dashboard;
@@ -133,6 +134,11 @@ pub const SCA_PROFILE: &str = "sca";
 pub const WEB_PROFILE: &str = "web";
 /// HTTPS 轉送的 umbriel：有 HTTPS 轉送時由 core daemon 建置與啟動 ([`https_forward`])
 pub const HTTPS_PROFILE: &str = "https";
+
+/// 對外網路經 manager ([`crate::uplink::on`]) 的 worker
+pub const UPLINK_PROFILE: &str = "uplink";
+/// 提供對外網路給其他主機 ([`crate::uplink::guests`])
+pub const HOSTS_PROFILE: &str = "hosts";
 
 pub struct Context {
     pub home: Home,
@@ -271,6 +277,12 @@ impl Context {
         if self.cfg.sca.enabled {
             cmd.args(["--profile", SCA_PROFILE]);
         }
+        if crate::uplink::on(&self.cfg) {
+            cmd.args(["--profile", UPLINK_PROFILE]);
+        }
+        if crate::uplink::guests(&self.cfg).next().is_some() {
+            cmd.args(["--profile", HOSTS_PROFILE]);
+        }
         Ok(cmd)
     }
 
@@ -296,6 +308,12 @@ pub fn services_for(home: &Home, cfg: &Config) -> Vec<Service> {
     }
     if cfg.sca.enabled {
         out.extend([Service::EgressCressida, Service::Cressida]);
+    }
+    if crate::uplink::on(cfg) {
+        out.push(Service::Uplink);
+    }
+    if crate::uplink::guests(cfg).next().is_some() {
+        out.extend([Service::EgressHosts, Service::Outlet]);
     }
     // WebUI：啟用且已設定密碼時 (未設定時 daemon 會記錄原因)
     if cfg.web.enabled && secrets::is_set(home, web::PASSWORD_SECRET).unwrap_or(false) {
@@ -328,6 +346,10 @@ pub fn compose_all_of(engine: &Engine) -> std::process::Command {
         HTTPS_PROFILE,
         "--profile",
         DB_RELAY_PROFILE,
+        "--profile",
+        UPLINK_PROFILE,
+        "--profile",
+        HOSTS_PROFILE,
     ]);
     cmd
 }
@@ -346,7 +368,7 @@ pub fn compose_env(home: &Home, cfg: &Config) -> Result<Vec<(String, String)>> {
     };
     let agent_home = agent::agent_home_path(home);
     // agent home 尚未建立時以資料目錄的擁有者為準 (兩者都由目前使用者建立)
-    let (uid, gid) = agent::owner_ids(&agent_home).or_else(|_| agent::owner_ids(&home.root))?;
+    let (uid, gid) = container_ids(home)?;
     let pairs: Vec<(&str, String)> = vec![
         ("URAN_HOME_ID", home_id(home)),
         ("URAN_WORKSPACE", agent::workspace_path(cfg)?.display().to_string()),
@@ -448,6 +470,11 @@ pub fn clamp_cpus(configured: &str, available: Option<u32>) -> (String, Option<S
         ),
         _ => (configured.to_string(), None),
     }
+}
+
+/// agent 容器的使用者：agent home 的擁有者，還沒建立時為資料目錄的
+fn container_ids(home: &Home) -> Result<(u32, u32)> {
+    agent::owner_ids(&agent::agent_home_path(home)).or_else(|_| agent::owner_ids(&home.root))
 }
 
 /// 上次啟動服務的容器引擎 (`podman`、`docker`)；`uran down` 時清除

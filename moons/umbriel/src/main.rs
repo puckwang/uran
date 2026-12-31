@@ -1,5 +1,6 @@
 //! `umbriel serve`：容器主程序
 //! `umbriel relay`：資料庫轉接容器的主程序 (`control`、`attach`、`health` 共用)
+//! `umbriel uplink [位址]`、`umbriel outlet [egress 的位址]`：其他主機的對外網路 (`control`、`health` 共用)；位址只在測試時給
 //! `umbriel control`：core 以 `exec -i` 執行，把 stdin/stdout 接到控制 socket
 //! `umbriel pipe`：core 為每條瀏覽器連線執行，把 stdin/stdout 接到 TLS 端
 //! `umbriel attach <id>`：core 為每條到 dev server 的連線執行，`id` 是 umbriel 在控制通道要求的那一條
@@ -7,16 +8,24 @@
 
 use std::fs::File;
 use std::io::{Read, Write};
-use std::net::Shutdown;
+use std::net::{Ipv4Addr, Shutdown, SocketAddr};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use umbriel::{CONTROL_SOCKET, DEFAULT_DIR, TLS_SOCKET, UPSTREAM_SOCKET};
+use umbriel::{CONTROL_SOCKET, DEFAULT_DIR, TLS_SOCKET, UPSTREAM_SOCKET, outbound};
 
 fn dir() -> PathBuf {
     std::env::var_os("UMBRIEL_DIR").map_or_else(|| DEFAULT_DIR.into(), PathBuf::from)
+}
+
+fn uplink(at: SocketAddr) -> Result<(), String> {
+    block_on(outbound::uplink(&dir(), at, shutdown()))
+}
+
+fn outlet(to: &str) -> Result<(), String> {
+    block_on(outbound::outlet(&dir(), to.into(), shutdown()))
 }
 
 fn main() -> ExitCode {
@@ -24,11 +33,15 @@ fn main() -> ExitCode {
     let res = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["serve"] | [] => serve(),
         ["relay"] => block_on(umbriel::relay::run(&dir(), Default::default(), shutdown())),
+        ["uplink"] => uplink((Ipv4Addr::UNSPECIFIED, 3128).into()),
+        ["uplink", at] => at.parse().map_err(|_| format!("{at}: not an address")).and_then(uplink),
+        ["outlet"] => outlet("egress-hosts:5140"),
+        ["outlet", to] => outlet(to),
         ["control"] => connect(CONTROL_SOCKET).and_then(splice),
         ["pipe"] => connect(TLS_SOCKET).and_then(splice),
         ["attach", id] => attach(id),
         ["health"] => connect(CONTROL_SOCKET).map(drop),
-        _ => Err("usage: umbriel serve | relay | control | pipe | attach <id> | health".to_string()),
+        _ => Err("usage: umbriel serve | relay | uplink | outlet | control | pipe | attach <id> | health".to_string()),
     };
     let code = match res {
         Ok(()) => 0,

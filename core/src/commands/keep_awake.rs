@@ -5,7 +5,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::agent::{LiveSession, SessionKind};
-use super::{Context, agent, chat, services};
+use super::{Context, agent, chat, host_link, services};
 use crate::config::Config;
 use crate::error::Result;
 use crate::tasks::Store;
@@ -116,18 +116,23 @@ pub fn watch_loop(ctx: &Context) {
     let mut holder = Holder::new(CAFFEINATE);
     let mut enabled = ctx.cfg.agent.prevent_sleep;
     let mut last_error = String::new();
+    let mut guests = false;
     loop {
         let mut error = String::new();
         // 讀不到 (例如手動改壞) 時沿用上一次的值：工作到一半不放開
         match Config::load_readonly(&ctx.home) {
-            Ok(c) => enabled = c.agent.prevent_sleep,
+            Ok(c) => {
+                enabled = c.agent.prevent_sleep;
+                guests = host_link::guests_working(&c);
+            }
             Err(e) => error = e.0,
         }
         let working = enabled
-            && working(ctx).unwrap_or_else(|e| {
-                error = e.0;
-                false
-            });
+            && (guests
+                || working(ctx).unwrap_or_else(|e| {
+                    error = e.0;
+                    false
+                }));
         // 同一個錯誤持續時只記一次，恢復後再發生時再記
         if error != last_error && !error.is_empty() {
             dlog!("sleep: {}", sanitize::terminal_safe(&error));
@@ -140,7 +145,7 @@ pub fn watch_loop(ctx: &Context) {
 
 /// 有 Agent 在工作：回合進行中 (等使用者回答權限詢問時也算，沒有回答時 [`chat::PERMIT_MS`] 後自己繼續)、
 /// 回合的容器正在啟動、遠端控制開著 (休眠後手機連不上)，或 [`any_session_working`]
-fn working(ctx: &Context) -> Result<bool> {
+pub(super) fn working(ctx: &Context) -> Result<bool> {
     Ok(chat::any_running() || services::preparing() || super::remote::any_on() || any_session_working(ctx)?)
 }
 

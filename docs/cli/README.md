@@ -145,6 +145,7 @@
     - `allow <公鑰> [--name <名稱>] [--follow]|allow --stop`：在遠端執行，讓其他電腦的 uran 連到這台；`--name` 為那台在這裡的名稱，預設 `manager`；`--follow` 讓這台的設定[跟著](../hosts.md#設定跟著)那台，不帶時停止跟著
     - `direct <名稱> --agent <Agent>|--all|--stop`：讓那台的主對話與流程使用這台的 Agent，預設不行；`<主機>:<Agent>` 為另一台主機的，由這台轉送
     - `share-server <名稱> --env <Environment>|--stop`：讓那台的 Agent 連這台的 Agent [分享的 server](../hosts.md#連-server)，預設不行；`<主機>:<Environment>` 為另一台主機的
+    - `egress <名稱> [--on|--off] [--allow <網域>]… [--revoke <網域>]…`：那台的[對外網路](../hosts.md#對外網路)由這台提供，預設關；不帶參數時顯示現況
     - `memory [<名稱> [<Agent> [--accept [--theirs <檔案>]…|--refuse] [--yes]]]|memory <名稱> --mode <ask|auto|off>`：那台的 Agent 改過的[記憶](../hosts.md#記憶)，看差異、收下或不收
 - `uran ssh list|add <名稱> --to <帳號@主機[:port]> --key <檔> --known-hosts <檔> [--env 名稱] --yes|set <名稱> [--name 新名稱] [--to …] [--known-hosts <檔>] [--key <檔>] [--yes]|pause <名稱>…|resume <名稱>… --yes|remove <名稱>`：讓 agent 以 SSH 登入指定的主機；`list` 也列出公鑰
     - [說明](ssh.md)
@@ -327,7 +328,7 @@ apply? [yes/no/skip]: yes
 
 | 指令 | 內容 |
 |---|---|
-| `uran logs [-f] <服務>` | `egress`、`portia`、`audit`、`telemetry`、`miranda`、`oberon`、`egress-oberon`、`titania`、`umbriel`、`agent`、`db`、`db-relay` |
+| `uran logs [-f] <服務>` | `egress`、`portia`、`audit`、`telemetry`、`miranda`、`oberon`、`egress-oberon`、`titania`、`umbriel`、`agent`、`db`、`db-relay`、`uplink`、`outlet`、`egress-hosts` |
 | `uran logs [-f] agent-env-<名稱>` | default 以外的 Environment 的 agent 容器 |
 | `uran logs [-f]` | 所有要啟動的服務 (含 titania) 與每個 Environment 的 agent 容器 |
 | `uran logs daemon` | core daemon 與 miranda、oberon、titania 的 log，不需要容器引擎 |

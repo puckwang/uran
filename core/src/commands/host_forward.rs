@@ -48,6 +48,8 @@ const OPEN_DEST: u8 = 7;
 const MAX_DEST: usize = 64;
 /// [`Dest::Server`] 的開頭，後面是 32 個十六進位數字
 const SERVER: &str = "server:";
+/// [`Dest::Guest`] 的開頭，後面是編號
+const GUEST: &str = "guest:";
 
 /// 不是轉送的目的地。對方只送種類，不送 port
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +58,10 @@ pub enum Dest {
     Db,
     /// Agent 分享的一個 server (`share_server`)，以編號指定
     Server(u128),
+    /// 對外網路：worker 的 egress 交給 manager 的 ([`super::uplink`])
+    Egress,
+    /// 上面那條在 manager 接到 `outlet` 容器時，是哪一台的 ([`crate::uplink::HostEgress::slot`])。不經 ssh
+    Guest(u8),
 }
 
 impl Dest {
@@ -63,22 +69,30 @@ impl Dest {
         match self {
             Dest::Db => "db".into(),
             Dest::Server(id) => format!("{SERVER}{id:032x}"),
+            Dest::Egress => "egress".into(),
+            Dest::Guest(n) => format!("{GUEST}{n}"),
         }
     }
 
     /// 只收 [`Self::encode`] 寫得出來的
     fn parse(b: &[u8]) -> Option<Self> {
-        if b == b"db" {
-            return Some(Dest::Db);
+        match b {
+            b"db" => return Some(Dest::Db),
+            b"egress" => return Some(Dest::Egress),
+            _ => {}
         }
         let id = std::str::from_utf8(b).ok()?.strip_prefix(SERVER)?;
         let d = Dest::Server(u128::from_str_radix(id, 16).ok()?);
         (d.encode().as_bytes() == b).then_some(d)
     }
 
-    /// 名額一起算的：分享的 server 不論幾個
-    fn kind(self) -> std::mem::Discriminant<Self> {
-        std::mem::discriminant(&self)
+    /// 名額一起算的：分享的 server 不論幾個；對外的連線每台各自一份，一台開滿不影響其他台
+    fn kind(self) -> (std::mem::Discriminant<Self>, u8) {
+        let guest = match self {
+            Dest::Guest(n) => n,
+            _ => 0,
+        };
+        (std::mem::discriminant(&self), guest)
     }
 
     /// 同時的連線數，和轉送分開算：網頁開很多連線時不影響資料庫
@@ -87,6 +101,8 @@ impl Dest {
             // PostgreSQL 預設最多 100 條，另留複製用的
             Dest::Db => 110,
             Dest::Server(_) => MAX_STREAMS,
+            // umbriel 的 MAX_UPLINK；所有主機合計另有 MAX_OUTLET
+            Dest::Egress | Dest::Guest(_) => 256,
         }
     }
 }
@@ -516,6 +532,9 @@ pub fn cut(dest: Dest) {
 pub fn accept_dest(ctx: &super::Context, peer: &str, d: Dest) -> Option<Reach> {
     match d {
         Dest::Server(id) => super::host_agents::servers::reach(ctx, peer, id),
+        Dest::Egress => super::uplink::reach(ctx, peer),
+        // 只由這台自己開
+        Dest::Guest(_) => None,
         Dest::Db => {
             if !crate::db_pair::serves(&ctx.home, peer) {
                 return None;
@@ -1046,6 +1065,33 @@ mod tests {
         assert_eq!(count(&m.streams(), Some(Dest::Db)), 1);
     }
 
+    /// 只有自己開得了 `guest:`：對方要求時一律不接，也讀不出來
+    #[test]
+    fn no_peer_speaks_for_a_guest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let ctx = crate::commands::Context::with(home, Config::default());
+        assert_eq!(Dest::parse(Dest::Egress.encode().as_bytes()), Some(Dest::Egress));
+        for n in [0, 9, 199] {
+            assert_eq!(Dest::parse(Dest::Guest(n).encode().as_bytes()), None);
+            assert!(accept_dest(&ctx, "host:vm", Dest::Guest(n)).is_none());
+        }
+    }
+
+    /// 一台開滿對外的連線時，其他台照常；切斷一台也不影響其他台
+    #[test]
+    fn each_guest_has_its_own_limit() {
+        let m = Mux::new(Box::new(std::io::sink()), true);
+        let max = Dest::Guest(0).max();
+        for i in 0..max as u32 {
+            m.add(i * 2 + 1, Some(Dest::Guest(0)), None, max).unwrap();
+        }
+        assert!(m.add(9001, Some(Dest::Guest(0)), None, max).is_none());
+        assert!(m.add(9003, Some(Dest::Guest(1)), None, max).is_some());
+        m.cut(Dest::Guest(0));
+        assert_eq!(count(&m.streams(), Some(Dest::Guest(1))), 1);
+    }
+
     /// 不答應的一方：連不到，也不會中斷其他連線；不認得的種類、與自己相同單雙數的編號
     #[test]
     fn a_refused_destination_reaches_nothing() {
@@ -1075,6 +1121,8 @@ mod tests {
                 frame(OPEN_DEST, 1, 44, format!("server:{:032x}:5432", 1).as_bytes()),
                 false,
             ),
+            ("an egress for someone", frame(OPEN_DEST, 1, 8, b"egress:1"), false),
+            ("speaking for another host", frame(OPEN_DEST, 1, 7, b"guest:0"), false),
             ("our own number", frame(OPEN_DEST, 2, 2, b"db"), true),
             ("too long", frame(OPEN_DEST, 1, 65, &[b'd'; 65]), true),
         ] {

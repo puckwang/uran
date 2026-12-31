@@ -11,6 +11,9 @@
     - uran 為每個 Environment 寫一個 `<名稱>.txt`，全域白名單為 `_global.txt`
     - uran 不掛載 `/etc/squid/allowlist.txt`，白名單都在這個目錄
     - `ports.conf`：`host:port` 與 IP 的放行規則，在 port 檢查之前以 `include` 載入；image 內建空檔
+- `/etc/squid/extra.conf` (必要：否)：附加的設定，最先載入；image 內建空檔。uran 用在[對外網路經 manager](../../../docs/architecture.md#對外網路經-manager)
+    - worker 的每個 egress (`runtime/config/uplink-peer.conf`)：全部交給上一層 proxy，不直接連線
+    - manager 的 `egress-hosts` (`runtime/config/egress-hosts.conf`)：另聽 5140，來源以 PROXY protocol 的第一行為準
 
 `config/squid.conf` 已建入 image，不開放覆寫。
 

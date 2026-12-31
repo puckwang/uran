@@ -40,6 +40,7 @@
 | port | CONNECT 非 443、GET 非 80／443 |
 | `host:port` | 只有列出的來源、主機、port 放行；只收 CONNECT 的項目不收 GET；其他 port、解析到 loopback、沒有 `ports.conf` 時拒絕 |
 | 一般 HTTP | 列出的 `host:port` 與 IP 可用 `http://`；其他 port、主機的別名、loopback 的變形寫法、偽造 Host、`ftp://`、`https://` 拒絕 |
+| 其他主機 | port 5140：依 PROXY protocol 的來源放行；另一台的、沒有開啟的編號、沒有這一行、第二行再冒充、`X-Forwarded-For`、解析到本機、metadata 都拒絕 |
 | 隔離 | internal network 沒有 default route |
 | fail closed | 未掛載 allowlist 時全部拒絕 |
 | | 沒有稽核端時 egress 不啟動 |

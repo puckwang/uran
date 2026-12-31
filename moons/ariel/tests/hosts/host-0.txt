@@ -1,0 +1,2 @@
+# 由 uran 依 settings.toml 產生；請勿手動修改
+only.test

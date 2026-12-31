@@ -6,6 +6,7 @@ set -eu
 PROXY_HOST="${PROXY_HOST:-egress}"
 PROXY_PORT="${PROXY_PORT:-3128}"
 NOPORTS_PROXY_HOST="${NOPORTS_PROXY_HOST:-}"
+HOSTS_PROXY_HOST="${HOSTS_PROXY_HOST:-}"
 EMPTY_PROXY_HOST="${EMPTY_PROXY_HOST:-}"
 NOAUDIT_PROXY_HOST="${NOAUDIT_PROXY_HOST:-}"
 AUDIT_LOG="${AUDIT_LOG:-}"
@@ -161,6 +162,37 @@ if [ -n "$NOPORTS_PROXY_HOST" ]; then
     check deny "沒有 ports.conf：白名單網域的 22" "$(connect allowed.test:22)"
     check deny "沒有 ports.conf：其他 egress 的 host:port" "$(connect ssh.test:22)"
     PROXY_HOST="$MAIN_PROXY_HOST"
+fi
+
+# 其他主機用的 egress：5140 由 PROXY protocol 的第一行得知是哪一台 (10.231.2.10 起)，規則依它判斷
+if [ -n "$HOSTS_PROXY_HOST" ]; then
+    wait_ready "$HOSTS_PROXY_HOST"
+    MAIN_PROXY_HOST="$PROXY_HOST"
+    PROXY_HOST="$HOSTS_PROXY_HOST"
+    check deny "其他主機：不經 5140 (來源是容器自己) 什麼都不放行" "$(connect allowed.test:443)"
+    PROXY_PORT=5140
+    from() { printf 'PROXY TCP4 %s 10.231.2.1 1 5140\r\n%s' "$1" "$2"; }
+    check allow "其他主機：白名單網域" "$(from 10.231.2.10 "$(connect allowed.test:443)")"
+    check allow "其他主機：host:port" "$(from 10.231.2.11 "$(get http://web.test:8080/ web.test:8080)")"
+    check allow "其他主機：只給它的網域" "$(from 10.231.2.10 "$(connect only.test:443)")"
+    check allow "其他主機：只給它的 host:port" "$(from 10.231.2.10 "$(connect ssh.test:22)")"
+    check deny "其他主機：別台的網域" "$(from 10.231.2.11 "$(connect only.test:443)")"
+    check deny "其他主機：別台的 host:port" "$(from 10.231.2.11 "$(connect ssh.test:22)")"
+    check deny "其他主機：沒有開啟的編號" "$(from 10.231.2.12 "$(connect allowed.test:443)")"
+    check deny "其他主機：這台的 Agent 的位址" "$(from 10.231.0.10 "$(connect allowed.test:443)")"
+    check deny "其他主機：白名單外" "$(from 10.231.2.10 "$(connect denied.test:443)")"
+    check deny "其他主機：網域解析到本機" "$(from 10.231.2.10 "$(connect loop.test:443)")"
+    check deny "其他主機：host:port 解析到本機" "$(from 10.231.2.10 "$(get http://loop.test:8080/ loop.test:8080)")"
+    check deny "其他主機：雲端 metadata" "$(from 10.231.2.10 "$(get http://169.254.169.254/ 169.254.169.254)")"
+    check deny "其他主機：X-Forwarded-For 冒充" \
+        "$(from 10.231.2.11 "$(printf 'CONNECT only.test:443 HTTP/1.1\r\nHost: only.test:443\r\nX-Forwarded-For: 10.231.2.10')")"
+    # 第一行之後由 worker 決定：再送一次 PROXY 不能換成別台
+    check reject "其他主機：第二行再冒充 PROXY" "$(from 10.231.2.11 "$(from 10.231.2.10 "$(connect only.test:443)")")"
+    check reject "其他主機：PROXY UNKNOWN" "$(printf 'PROXY UNKNOWN\r\n%s' "$(connect allowed.test:443)")"
+    # 沒有 PROXY 的一行：Squid 直接關閉連線
+    check no-response "其他主機：沒有標明來源" "$(connect allowed.test:443)"
+    PROXY_HOST="$MAIN_PROXY_HOST"
+    PROXY_PORT=3128
 fi
 
 # 未掛載 allowlist 時 fail closed

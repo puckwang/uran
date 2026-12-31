@@ -408,7 +408,7 @@ test("那一台沒有允許時，它的設定只能看", async ({ page, request 
   await expect(page.getByRole("button", { name: "新增 Agent" })).toBeEnabled();
 });
 
-const following = (f: object) => `/__e2e/hosts?set=build-box&follow=${encodeURIComponent(JSON.stringify({ done: true, restart: false, ...f }))}`;
+const following = (f: object, egress?: string[]) => `/__e2e/hosts?set=build-box&follow=${encodeURIComponent(JSON.stringify({ done: true, restart: false, ...f }))}${egress ? `&link=${encodeURIComponent(JSON.stringify({ "build-box": { egress } }))}` : ""}`;
 
 test("設定跟著這台電腦的主機：只能改每台不同的", async ({ page, request }) => {
   await request.get(following({}));
@@ -518,6 +518,21 @@ test("系統頁列出跟著的進度、還缺的 Secret 與另外允許的", asy
   await expect(panel).toContainText("只在 build-box：old-agent");
   await panel.getByRole("button", { name: "移除 example.org" }).click();
   await expect.poll(async () => (await (await request.get("/__e2e/host-calls")).json()) as unknown[]).toEqual([{ host: "build-box", path: "/api/follow/drop", body: { kind: "domain", value: "example.org" } }]);
+});
+
+test("對外網路經 manager：列出還連不到的，允許後只給那一台", async ({ page, request }) => {
+  await request.get(following({ outside: ["git.corp.example:22"] }, ["a.example.org"]));
+  await login(page);
+  await page.goto("/#/system");
+  await page.getByRole("button", { name: "其他主機" }).click();
+  const panel = page.locator(".blade");
+  await expect(panel).toContainText("對外網路經 manager");
+  await expect(panel).toContainText("1 個網站還連不到");
+  await panel.getByRole("button", { name: "允許 build-box 連 git.corp.example:22" }).click();
+  await expect(panel.getByRole("button", { name: "移除 build-box 連 git.corp.example:22" })).toBeVisible();
+  await expect(panel).not.toContainText("還連不到");
+  await panel.getByRole("button", { name: "移除 build-box 連 a.example.org" }).click();
+  await expect(panel.getByRole("button", { name: "移除 build-box 連 a.example.org" })).toHaveCount(0);
 });
 
 test("這台的設定跟著別台：設定頁只能看", async ({ page, request }) => {

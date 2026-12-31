@@ -1406,8 +1406,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 199 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 199, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 200 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 200, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -4903,6 +4903,11 @@ async fn chats_are_strict() {
         ("/api/chats/unsend", format!(r#"{{"id":"{ID}","work":"1"}}"#)),
         ("/api/hosts/servers/stop", r#"{"id":"../x"}"#.into()),
         ("/api/hosts/servers/stop", r#"{}"#.into()),
+        (
+            "/api/hosts/egress",
+            r#"{"host":"vm","value":"*.example.com","allow":true}"#.into(),
+        ),
+        ("/api/hosts/egress", r#"{"host":"vm","value":"a.example.com"}"#.into()),
         ("/api/chats/close", format!(r#"{{"id":["{ID}"]}}"#)),
         ("/api/chats/reopen", format!(r#"{{"id":"{}"}}"#, ID.to_uppercase())),
         ("/api/chats/reopen", format!(r#"{{"id":"{ID}","x":1}}"#)),
@@ -5257,6 +5262,11 @@ async fn chats_are_strict() {
             "/api/hosts/servers/stop",
             format!(r#"{{"id":"{}"}}"#, "0a".repeat(16)),
             "hosts.server_stop",
+        ),
+        (
+            "/api/hosts/egress",
+            r#"{"host":"vm","value":"a.example.com","allow":true}"#.into(),
+            "hosts.egress",
         ),
         ("/api/chats/close", format!(r#"{{"id":"{ID}"}}"#), "chats.close"),
         ("/api/chats/reopen", format!(r#"{{"id":"{ID}"}}"#), "chats.reopen"),

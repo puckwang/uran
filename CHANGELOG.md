@@ -43,6 +43,8 @@
 - 只能在終端機改的設定，WebUI 也顯示怎麼改：在哪台執行、可複製的指令、改了會怎樣。見 [docs/web/components.md](docs/web/components.md#顯示與操作)
 - 「設定 → 主機連線」：看得到每台主機的位址、指紋、可以指揮這台的 Agent、連進來的電腦與設定跟著哪一台
 - 只用在 MR 或 Issue 的觸發者、信任的使用者，在 WebUI 可以設成「沒有人」
+- worker 的對外連線可以都從 manager 出去：`uran host egress <名稱> --on`，預設關。用在要用 manager 的 IP、公司的 VPN 時。白名單用 manager 的那一份；建置 image 的下載仍由 worker 自己連；連不上 manager 時沒有網路，不會自己改成直連。見 [docs/hosts.md](docs/hosts.md#對外網路)
+    - **放寬**：開啟後，那台連得到 manager 內網與 VPN 上白名單有列的主機。只給一台的網域可以在「系統 → 其他主機」按「允許」
 - 主機之間的 Agent 可以做更多事，見 [docs/hosts.md](docs/hosts.md#指揮)
     - 斷線時交代的工作先留著，連上後自動送出，在對話中看得到也能取消
     - 主對話以 `fetch_files` 直接取它在其他主機開的 Thread 的檔案

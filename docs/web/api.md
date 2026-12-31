@@ -6,7 +6,7 @@
 
 同源、JSON。回應的結構見 [titania 協定](../../moons/titania/docs/protocol.md#前端-api-的回應)。
 
-加入的[主機](../hosts.md)：`GET /api/hosts` 列出 (狀態、連上或斷線的時間 `since_ms`、下次重試 `retry_ms`、延遲 `latency_ms`、設定最近一次確認跟上 `synced_ms`、等它連上才送的 Agent 訊息數 `unsent`)，`GET /api/hosts/servers` 列出分享中的 server，`POST /api/hosts/servers/stop` (`{id}`) 停止；其他 API 改用 `/api/h/<主機>/…` 就在那台執行。登入、session、即時更新與主機清單除外；檢查 (session、CSRF、大小) 與本機相同。
+加入的[主機](../hosts.md)：`GET /api/hosts` 列出 (狀態、連上或斷線的時間 `since_ms`、下次重試 `retry_ms`、延遲 `latency_ms`、設定最近一次確認跟上 `synced_ms`、等它連上才送的 Agent 訊息數 `unsent`)，`GET /api/hosts/servers` 列出分享中的 server，`POST /api/hosts/servers/stop` (`{id}`) 停止；`POST /api/hosts/egress` (`{host, value, allow}`) 放行或收回只給那一台的網域、`host:port`，回 `{applied}`，那台的[對外網路](../hosts.md#對外網路)要已由這台提供；其他 API 改用 `/api/h/<主機>/…` 就在那台執行。登入、session、即時更新與主機清單除外；檢查 (session、CSRF、大小) 與本機相同。
 
 | Method 與路徑 | 用途 |
 |---|---|

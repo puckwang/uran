@@ -217,6 +217,63 @@ services:
       timeout: 3s
       retries: 3
 
+  # 對外網路經 manager 的 worker (uran host egress)：這裡所有的 egress 與 Portia 都交給它。compose.environments.yml 把
+  # outbound 換成沒有對外路由的網路並給它固定 IP，所以沒有它就連不出去；它的連線由 core 以 `exec -i uran-uplink` 接到 manager。
+  uplink:
+    <<: *hardened
+    profiles: [uplink]
+    build: &umbriel-build
+      context: ./moons/umbriel
+      dockerfile: Containerfile
+      labels: { io.uran.image: "uran" }   # 重建後舊版 (沒有 tag) 由 uran 依此清除
+    image: localhost/uran-umbriel:latest
+    container_name: uran-uplink        # core daemon 以此名稱 exec
+    command: ["uplink"]
+    networks: [outbound]
+    read_only: true
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    pids_limit: 64
+    mem_limit: 512m                    # 每條連線最多暫存 1 MiB，最多 256 條；實際遠低於此
+    healthcheck: &umbriel-health
+      test: ["CMD", "/umbriel", "health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  # manager 上，提供對外網路給 worker：core 開的連線由 outlet 接到 egress-hosts，並標明是哪一台。outlet 沒有對外路由
+  outlet:
+    <<: *hardened
+    profiles: [hosts]
+    build: *umbriel-build
+    image: localhost/uran-umbriel:latest
+    container_name: uran-outlet        # core daemon 以此名稱 exec
+    command: ["outlet"]
+    networks: [hosts-net]
+    read_only: true
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    pids_limit: 64
+    mem_limit: 1g
+    healthcheck: *umbriel-health
+    depends_on:
+      egress-hosts:
+        condition: service_started
+
+  # worker 專用的 egress：依 outlet 標明的來源放行，白名單與這台的 agent 分開載入，稽核也記是哪一台
+  egress-hosts:
+    <<: *hardened
+    profiles: [hosts]
+    image: localhost/uran-ariel:latest
+    networks: [outbound, audit, hosts-net]
+    depends_on:
+      audit:
+        condition: service_healthy
+    read_only: true
+    tmpfs: [/tmp]
+    volumes:
+      - ./config/egress-hosts.conf:/etc/squid/extra.conf:ro
+      - ./config/access-hosts.conf:/etc/squid/access.conf:ro
+      - ./config/egress-hosts:/etc/squid/env:ro
+
   # Oberon：GitLab connector (選用，gitlab.enabled 且已設定 gitlab-bot-token 時啟動)。唯一持有 bot token 的元件：
   # token 由 core 在控制通道 (`exec -i uran-oberon /oberon control`) 交付，只在記憶體中，不在環境變數或檔案。
   # 不在 agents：agent 連不到它；對外只經 egress-oberon (只放行設定的 GitLab host)；沒有 port。
@@ -738,6 +795,9 @@ networks:
     internal: true
   # oberon-github 與它的 egress；agent、oberon 不在此網路
   oberon-github-net:
+    internal: true
+  # outlet 與 egress-hosts；其他服務不在此網路
+  hosts-net:
     internal: true
   # cressida 與它的 egress；其他服務不在此網路
   cressida-net:

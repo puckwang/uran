@@ -61,6 +61,8 @@ pub const ASSETS: &[Asset] = &[
     asset!("config/allowlist-github-fetch.txt"),
     asset!("config/allowlist-components.txt"),
     asset!("config/allowlist-cressida.txt"),
+    asset!("config/uplink-peer.conf"),
+    asset!("config/egress-hosts.conf"),
     asset!("config/hooks/report"),
     asset!("config/hooks/inbox"),
     asset!("config/hooks/lessons"),
@@ -324,7 +326,7 @@ pub const EGRESS_ENV_DIR: &str = "config/egress";
 /// `host:port` 與 IP 的放行規則 (掛到 `/etc/squid/env/ports.conf`，`squid.conf` 在 80、443 的限制之前引入)
 pub const EGRESS_PORTS: &str = "config/egress/ports.conf";
 /// 目的地解析到這些位址時拒絕 (只用於 `host:port` 與 IP)：本機、link-local 與雲端 metadata、multicast 以上、agents 網段
-const BLOCKED_DESTINATIONS: &str = "0.0.0.0/8 127.0.0.0/8 169.254.0.0/16 100.100.100.200/32 224.0.0.0/3 10.231.0.0/24 \
+pub const BLOCKED_DESTINATIONS: &str = "0.0.0.0/8 127.0.0.0/8 169.254.0.0/16 100.100.100.200/32 224.0.0.0/3 10.231.0.0/24 \
      ::/127 fe80::/10 ff00::/8 fd00:ec2::254/128";
 /// `access.conf` 中撤銷 `host:port` 的次數：改變時 egress 重建，切斷既有的連線 (熱載不會切斷)
 const REVISION: &str = "# ports-revision ";
@@ -413,22 +415,49 @@ pub fn render_egress_ports(cfg: &Config) -> String {
 
 /// 寫入 `access.conf`：比上次少了任何 `host:port` 或 IP 時 revision 加一 (先於 `ports.conf` 寫入，中斷時下次仍會加)
 fn write_egress_access(build: &Path, cfg: &Config) -> Result<()> {
+    let (access, ports) = (render_access_conf(cfg), render_egress_ports(cfg));
+    write_access(build, (EGRESS_ACCESS, access), (EGRESS_PORTS, &ports))
+}
+
+/// `access`、`ports`：(檔案, 內容)；只寫 `access`
+fn write_access(build: &Path, access: (&str, String), ports: (&str, &str)) -> Result<()> {
     let read = |rel: &str| std::fs::read_to_string(build.join(rel)).unwrap_or_default();
-    let mut revision: u64 = read(EGRESS_ACCESS)
+    let (path, mut text) = access;
+    let mut revision: u64 = read(path)
         .lines()
         .find_map(|l| l.strip_prefix(REVISION)?.parse().ok())
         .unwrap_or(0);
-    let new = render_egress_ports(cfg);
-    let kept: Vec<&str> = new.lines().filter(|l| l.starts_with("# grant ")).collect();
-    let old = read(EGRESS_PORTS);
+    let kept: Vec<&str> = ports.1.lines().filter(|l| l.starts_with("# grant ")).collect();
+    let old = read(ports.0);
     if old.lines().any(|l| l.starts_with("# grant ") && !kept.contains(&l)) {
         revision += 1;
     }
-    let mut text = render_access_conf(cfg);
     if revision > 0 {
         text.push_str(&format!("{REVISION}{revision}\n"));
     }
-    write_file(build, EGRESS_ACCESS, text.as_bytes(), false)
+    write_file(build, path, text.as_bytes(), false)
+}
+
+/// 其他主機的對外網路 (`egress-hosts`，[`crate::uplink`])：同 [`EGRESS_ACCESS`]、[`EGRESS_ENV_DIR`]
+pub const HOSTS_ACCESS: &str = "config/access-hosts.conf";
+pub const HOSTS_ENV_DIR: &str = "config/egress-hosts";
+
+fn write_egress_hosts(build: &Path, cfg: &Config) -> Result<()> {
+    let f = crate::uplink::render(cfg);
+    let dir = home::create_dirs_nofollow(build, Path::new(HOSTS_ENV_DIR))?;
+    let ports = format!("{HOSTS_ENV_DIR}/ports.conf");
+    write_access(build, (HOSTS_ACCESS, f.access), (&ports, &f.ports))?;
+    for (name, text) in &f.lists {
+        write_file(build, &format!("{HOSTS_ENV_DIR}/{name}"), text.as_bytes(), false)?;
+    }
+    write_file(build, &ports, f.ports.as_bytes(), false)?;
+    for entry in std::fs::read_dir(&dir).map_err(|e| Error::io(dir.display(), e))? {
+        let name = entry.map_err(|e| Error::io(dir.display(), e))?.file_name();
+        if name != "ports.conf" && !f.lists.iter().any(|(n, _)| name == n.as_str()) {
+            remove_config(build, &Path::new(HOSTS_ENV_DIR).join(name))?;
+        }
+    }
+    Ok(())
 }
 
 pub fn render_access_conf(cfg: &Config) -> String {
@@ -574,7 +603,8 @@ pub fn render_compose_environments_with(
 ) -> String {
     let mut out = String::from("# 由 uran 依 settings.toml 的 environments 產生；請勿手動修改\nservices:\n");
     let names = crate::agents::environment_names(&cfg.environments);
-    let mut any = false;
+    let uplink = (!podman).then(|| crate::uplink::compose(cfg)).flatten();
+    let mut any = uplink.is_some();
     let (mut signers, mut signer_volumes) = (String::new(), String::new());
     if podman {
         for name in names.iter().skip(1) {
@@ -682,6 +712,10 @@ pub fn render_compose_environments_with(
         out = out.replace("services:\n", "services: {}\n");
     }
     out.push_str(&signers);
+    if let Some((services, networks)) = uplink {
+        out.push_str(&services);
+        out.push_str(&networks);
+    }
     if !signer_volumes.is_empty() {
         out.push_str(&format!("volumes:\n{signer_volumes}"));
     }
@@ -1074,6 +1108,7 @@ pub fn write_build_dir(build: &Path, cfg: &Config, learn_until: Option<u64>) -> 
     write_file(build, ALLOWLIST, render_allowlist(cfg).as_bytes(), false)?;
     write_egress_access(build, cfg)?;
     write_egress_env_dir(build, cfg)?;
+    write_egress_hosts(build, cfg)?;
     write_ssh_dir(build, cfg)?;
     let editing = build.parent().map(crate::env_claude::editing_at).unwrap_or_default();
     write_file(
@@ -1141,6 +1176,8 @@ fn stamp_line(rel: &Path) -> Option<&'static str> {
     let under = |dirs: &[&str]| dirs.iter().any(|d| rel.starts_with(d));
     if under(&[EGRESS_ENV_DIR, EGRESS_ACCESS]) {
         Some("egress")
+    } else if under(&[HOSTS_ENV_DIR, HOSTS_ACCESS]) {
+        Some("egress-hosts")
     } else if under(&[PORTIA, REGISTRY_DIR, crate::tls::BUILD_DIR]) {
         Some("portia")
     } else if under(&[ALLOWLIST_OBERON]) {

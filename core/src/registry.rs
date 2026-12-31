@@ -26,7 +26,7 @@ pub const MAX_UPSTREAMS: usize = 8;
 
 /// Portia 所在網路上的其他服務與主機本身：不可當成上游 (Portia 會代 agent 對它發 GET)。
 /// 與 `runtime/compose.yml` 的服務一致 (測試比對)；其他 Environment 的服務與容器名稱見 [`internal_host`]
-const INTERNAL_HOSTS: [&str; 29] = [
+const INTERNAL_HOSTS: [&str; 32] = [
     "localhost",
     "portia",
     "egress",
@@ -42,6 +42,9 @@ const INTERNAL_HOSTS: [&str; 29] = [
     "env-rust",
     "db",
     "db-relay",
+    "uplink",
+    "outlet",
+    "egress-hosts",
     "audit",
     "audit-report",
     "telemetry",
@@ -479,6 +482,31 @@ pub fn hosts(ups: &Upstreams) -> Vec<RegistryHost> {
         }
     }
     out
+}
+
+/// 所有上游 (清單是空的為公有的) 的 `host:port`
+pub fn upstream_entries(ups: &Upstreams) -> Vec<String> {
+    let mut out = Vec::new();
+    for (eco, list) in [(Ecosystem::Npm, &ups.npm), (Ecosystem::Nuget, &ups.nuget)] {
+        let public = public_url(eco).ok();
+        if list.is_empty() {
+            out.extend(public.and_then(host_port));
+        }
+        out.extend(list.iter().filter_map(|u| host_port(u.url.as_deref().or(public)?)));
+    }
+    // PyPI 沒有私有上游
+    out.extend(["pypi.org:443".to_string(), "files.pythonhosted.org:443".to_string()]);
+    out
+}
+
+/// 已正規化的網址的 `host:port`
+fn host_port(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split('/').next()?;
+    Some(match authority.contains(':') {
+        true => authority.to_string(),
+        false => format!("{authority}:{}", if scheme == "https" { 443 } else { 80 }),
+    })
 }
 
 /// 網址的主機是 IPv4 位址時，那個位址

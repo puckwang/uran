@@ -344,6 +344,14 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 稽核只記誰、哪個 port、連線數與位元組數，不記內容
     - 認得的瀏覽器控制 port 拒絕分享，內建的 PostgreSQL 也不能直接分享；Agent 刻意另開 port 轉接時擋不住
     - server 在哪個 Environment 由那台自己說，被攻破時可以謊報，所以對 `<主機>:<Environment>` 的允許實際上是允許整台
+- **放寬：替其他主機連出去**：[`uran host egress`](hosts.md#對外網路) 開啟後，那台的 Agent、套件與 connector 從 manager 的網路連出去，預設關
+    - 用 manager 的 IP，也連得到 manager 內網與 VPN 上白名單有列的主機
+    - worker 被攻破時可以謊報 Environment，所以對它的範圍是所有 Environment 白名單的聯集，加上套件 registry 與啟用的 connector
+    - 由 manager 擋下的：白名單外、只給另一台的、loopback、link-local、uran 的網段、列出以外的 port。worker 送來的內容改不了「是哪一台」：那一行由 manager 的 `outlet` 寫在連線的最前面
+    - 套件名稱只由 worker 的 portia 檢查；manager 只檢查到 registry 的主機
+    - 稽核在 manager 記來源 `10.231.2.(10 + 編號)`，在 worker 記是哪個 Environment
+    - 「系統 → 其他主機」的「允許」在 WebUI 就能放行網域，只給那一台，寫入稽核
+    - `egress-hosts` 的 5140 決定來源是哪一台，所以用白名單本來就放行不了的 port：外部名稱解析到它的內部位址時，經 manager 的 egress 也連不到
 - **備份沒有加密**：`~/.uran/backups/` 有完整的對話與任務，權限 0600，不掛給任何容器；其他主機的[備份](backup.md#其他主機)也存在這裡。不含 Secret 與機密檔案，但對話中出現過的內容照樣在裡面
 - **SSH 金鑰由 Environment 共用**：同一個 Environment 的 agent 都能使用
     - 其他 Environment 的 agent 可經共用的 workspace 或 `agents` 網路請它代為執行，見下方的 Environment

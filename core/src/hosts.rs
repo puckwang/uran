@@ -35,6 +35,9 @@ pub struct Host {
     /// 和那一台同步 Agent 的記憶 (`uran host memory --mode`，`docs/hosts.md`「記憶」)
     #[serde(default, skip_serializing_if = "MemoryMode::is_default")]
     pub memory: MemoryMode,
+    /// 它的對外網路由這台提供 (`uran host egress`，[`crate::uplink`])；沒有時它自己連
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress: Option<crate::uplink::HostEgress>,
 }
 
 /// 那一台的記憶怎麼進這台。這台的一律自動送過去
@@ -75,6 +78,9 @@ pub struct HostAccess {
     /// 這台的設定跟著哪一台電腦 (key 的 fingerprint，`uran host allow --follow`)；秘密與金鑰不跟著
     #[serde(skip_serializing_if = "Option::is_none")]
     pub follows: Option<String>,
+    /// 對外網路經跟著的那台 (由它決定，[`crate::uplink::on`])
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub uplink: bool,
 }
 
 impl HostAccess {
@@ -232,6 +238,9 @@ impl Host {
         if !servers_ok(&self.servers) {
             return bad("servers must be environment names, each once, and <host>:<environment> for other hosts");
         }
+        if let Some(why) = self.egress.as_ref().and_then(|e| e.check().err()) {
+            return bad(why);
+        }
         ssh::host_key_fingerprint(&self.host_key)
             .map(|_| ())
             .or_else(|_| bad("invalid host key"))
@@ -253,6 +262,10 @@ pub fn check(cfg: &Config) -> Result<()> {
     }
     cfg.hosts.iter().try_for_each(|(name, h)| h.check(name))?;
     for (name, h) in &cfg.hosts {
+        let slot = |x: &Host| x.egress.as_ref().map(|e| e.slot);
+        if slot(h).is_some_and(|s| cfg.hosts.values().filter(|x| slot(x) == Some(s)).count() > 1) {
+            return Err(Error::new(format!("hosts.{name}.egress.slot: used by another host")));
+        }
         for (to, _) in h.directs.iter().filter_map(|d| crate::agents::host_agent(d)) {
             if to == name || !cfg.hosts.contains_key(to) {
                 return Err(Error::new(format!("hosts.{name}.directs: no other host {to}")));
@@ -498,6 +511,7 @@ mod tests {
             directs: vec![],
             servers: Vec::new(),
             memory: Default::default(),
+            egress: None,
         };
         assert!(ok.check("vm").is_ok());
         assert!(ok.check("../vm").is_err());
@@ -512,6 +526,7 @@ mod tests {
                 directs: vec![],
                 servers: Vec::new(),
                 memory: Default::default(),
+                egress: None,
             };
             assert!(h.check("vm").is_err(), "{d} {k}");
         }
@@ -550,6 +565,7 @@ mod tests {
                 directs: vec![],
                 servers: vec![],
                 memory: Default::default(),
+                egress: None,
             },
         );
         assert_eq!(name_key(&mut cfg, &a, None, true), (None, false));
@@ -564,6 +580,7 @@ mod tests {
             directs: directs.iter().map(|s| s.to_string()).collect(),
             servers: Vec::new(),
             memory: Default::default(),
+            egress: None,
         };
         let from = ssh::host_key_fingerprint(KEY).unwrap();
         let mut cfg = Config::default();

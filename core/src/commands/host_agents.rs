@@ -2083,6 +2083,7 @@ mod tests {
                     servers: Vec::new(),
                     directs: list.iter().map(|s| s.to_string()).collect(),
                     memory: Default::default(),
+                    egress: None,
                 },
             );
             cfg.save(&home).unwrap();
@@ -2226,6 +2227,7 @@ mod tests {
             memory: Default::default(),
             destination: "me@vm.local:22".into(),
             host_key: String::new(),
+            egress: None,
         };
         for (directs, dev, other) in [(&[][..], false, false), (&["dev"], true, false), (&["*"], true, true)] {
             cfg.hosts.insert("vm".into(), host(directs));
@@ -2445,6 +2447,7 @@ mod tests {
                         directs: vec![],
                         servers: Vec::new(),
                         memory: Default::default(),
+                        egress: None,
                     };
                     c.hosts.insert(n.into(), h);
                 }

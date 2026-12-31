@@ -66,7 +66,7 @@ flowchart LR
   EGF -- "access log" --> AUD
 ```
 
-各 network 的成員見[網路](#網路)。
+worker 的對外網路可以改由 manager 提供，見[對外網路經 manager](#對外網路經-manager)。各 network 的成員見[網路](#網路)。
 
 ### 控制通道
 
@@ -490,11 +490,12 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
         - 主機改變時，沒有開著的 session 才重建 agent 容器
     - 對外：無，internal
 - `outbound`
-    - 成員：egress、portia、egress-oberon、egress-github、egress-github-fetch、egress-cressida、egress-components
+    - 成員：egress、portia、egress-oberon、egress-github、egress-github-fetch、egress-cressida、egress-components；提供對外網路給其他主機時另有 egress-hosts
     - 對外：有
+        - [對外網路經 manager](#對外網路經-manager) 的 worker：換成沒有對外路由的 `uran_uplink` (`10.231.1.0/24`)，多一個 `uplink`
         - portia 另連到使用者以 `uran package upstream add` 設定的私有 registry，可在區域網路
 - `audit`
-    - 成員：egress、egress-oberon、egress-github、egress-github-fetch、egress-cressida、egress-components、audit
+    - 成員：egress、egress-oberon、egress-github、egress-github-fetch、egress-cressida、egress-components、egress-hosts、audit
     - 對外：無，internal
 - `oberon-net`
     - 成員：oberon、egress-oberon
@@ -511,6 +512,9 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
 - `components-net`
     - 成員：env-tags (查版本)、env-rust (補裝 Rust 元件)、egress-components，都是一次性的
     - 對外：無，internal；egress-components 的白名單固定為 `registry-1.docker.io`、`auth.docker.io`、`mcr.microsoft.com`、`static.rust-lang.org`
+- `hosts-net`
+    - 成員：outlet、egress-hosts，只在[提供對外網路](hosts.md#對外網路)給其他主機時
+    - 對外：無，internal
 - **無：`network_mode: none`**
     - 成員：titania、umbriel、`uran-ssh-<Environment>`、env-store、env-owner
     - 對外：無
@@ -566,6 +570,39 @@ flowchart LR
 - 複製到一半時，它不接受 Agent 的連線
 - 兩台各自在 `state/db-pair.toml` 記下自己的角色。加入主機的那台決定何時複製、交換，另一台只做它要求的事
 - 換成另一台的內容時，在同一個 volume 以 `pg_basebackup` 複製完整份，再換過去。中途失敗時原本的資料還在
+
+### 對外網路經 manager
+
+[開啟後](hosts.md#對外網路)，worker 的每個 egress 與 portia 都把連線交給 `uplink`，由兩台的 core 經 SSH 送到 manager，再從 `egress-hosts` 出去。
+
+```mermaid
+flowchart LR
+  subgraph W["worker"]
+    AG["agent 容器"]
+    EG["egress、portia<br/>先用同步來的白名單擋"]
+    UP["uplink"]
+    C1["core daemon"]
+  end
+  subgraph M["manager"]
+    C2["core daemon<br/>決定是哪一台"]
+    OU["outlet<br/>標明是哪一台"]
+    EH["egress-hosts<br/>依那一台的規則放行"]
+  end
+  WEB["外部、manager 的內網與 VPN"]
+  AG --> EG -- "HTTP proxy" --> UP
+  C1 -- "exec" --> UP
+  C1 -- "SSH" --> C2
+  C2 -- "exec" --> OU --> EH --> WEB
+```
+
+- worker 的對外網路換成沒有路由的，所以漏掉的服務只會連不出去，不會繞過 manager
+- egress 以 `never_direct` 交給 `uplink`。任一段沒接上時立刻關閉連線
+- `uplink`、`outlet` 與 umbriel 同一個 image，不解析 HTTP，也不解開 TLS
+- `outlet` 在每條連線最前面寫一行 [PROXY protocol](https://www.haproxy.org/download/1.8/doc/proxy-protocol.txt)，來源 `10.231.2.(10 + 編號)` 代表哪一台，不是真的位址。`egress-hosts` 的 port 5140 只收有這一行的
+- DNS 由 manager 查。`dst` 的檢查 (loopback、link-local、uran 的網段) 在 manager 做
+- 和這台自己的 egress 分開：各自的容器與規則，一邊重新載入不影響另一邊
+- 建置 image 與 pull 官方 image 不在內：由 worker 的容器引擎直接下載，所以兩台的 CPU 架構可以不同
+- 同時的連線：每台 worker 256 條，超過的排隊；manager 上合計 1024 條，超過的關閉
 
 ### 白名單的套用
 

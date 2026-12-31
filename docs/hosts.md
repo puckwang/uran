@@ -55,7 +55,7 @@
 | `settings.toml` 的其他設定、功能的開關、網域與套件清單、權限規則、工作模式 | 跟著 |
 | Agent、Environment、MCP Server、環境元件、`~/.uran/claude/` 與各層 `CLAUDE.md`、`settings.json` | 跟著。改名也照著改，對話與檔案不受影響 |
 | 每台不同的：`engine`、`workspace`、`auto_restart`、`updates.check`、`backup.enabled`、`agent.memory`、`agent.cpus`、`agent.prevent_sleep`、`db.forward`、`gitlab.enabled`、`gitlab.url`、`github.enabled`、`github.app_id`、`web.dev_port`、`web.text_app`、WebUI 的登入與位址、`web.new_chat_agent` | 留在各台 |
-| `hosts`、`host_access`、`ssh`、Secret、機密檔案的內容、金鑰、Claude 與 MCP Server 的登入 | 留在各台，不會送出 |
+| `hosts`、`host_access` ([對外網路](#對外網路)由 manager 決定，除外)、`ssh`、Secret、機密檔案的內容、金鑰、Claude 與 MCP Server 的登入 | 留在各台，不會送出 |
 | 對話、大廳的話題、任務、排程、流程 | 不是設定，留在各台 |
 | Agent 的記憶與核准過的檢討 | 不是設定，另外[同步](#記憶) |
 
@@ -86,6 +86,33 @@
     - 同步 manager 已存的 token 時，值由 manager 直接送到那台，不經過瀏覽器。Agent 的 Secret、機密檔案與 registry 的憑證仍要再填一次
 - **存放**：那台開了[加密](encryption.md#遠端的-uran)時加密存放，沒開時是明文，畫面標示「沒有加密存放」。那台鎖著時拒絕寫入，不會改存明文
 - **方向**：worker 讀不到、也改不了 manager 與其他 worker 的 Secret
+
+## 對外網路
+
+讓 worker 的對外連線都從 manager 出去。適合要用 manager 的 IP、公司的 VPN 連線，或 worker 只准連少數網站時。預設關閉，每台分開設定，而且只有設定[跟著 manager](#設定跟著) 的主機能用。
+
+```console
+$ uran host egress vm --on
+$ uran start                  # manager 第一次開啟時：啟動提供對外網路的容器
+```
+
+- **經過 manager 的**：Agent 的網頁與 SSH、套件、GitLab 與 GitHub connector、套件檢查
+- **白名單只有一份**：用 manager 的。worker 先用同步來的擋，manager 再判斷一次，兩邊都允許才通
+    - 只給一台的 (它的 GitLab、SSH 目的地)：「系統 → 其他主機」列出它還連不到的，按「允許」；或執行 `uran host egress vm --allow gitlab.example.com`，以 `--revoke` 收回
+    - 在 worker 核准 Agent 申請的網域後，還要在 manager 按一次「允許」：manager 分不出是你核准的，還是被入侵的 worker 謊報的
+    - Agent 申請的套件只加在那台。manager 看得到 registry 的主機，看不到套件名稱
+- **manager 的內網與 VPN**：白名單有列的，worker 就連得到。manager 的 loopback、link-local (含雲端 metadata) 與 uran 自己的網段一律擋下
+- **連不上 manager 時**：worker 的 Agent 沒有網路，不會改成自己連；連上後自動恢復。worker 有 Agent 在工作時，manager 不會閒置休眠 (`agent.prevent_sleep`)
+- **關閉**：`uran host egress vm --off`，worker 重啟服務後改回自己連
+
+仍由 worker 自己連的：
+
+- 建置 image 的下載 (base image、系統套件、npm、crates.io) 與官方 image (PostgreSQL、[環境元件](cli/agents.md))。完全不能上網的 worker 建不了 image，也就啟動不了
+    - 環境元件的版本查詢與 Rust 的額外 target 由容器下載，經過 manager
+- 每天檢查 uran 與 Claude Code 的新版 (`updates.check` 可關閉)
+- 在 worker 加入 SSH 主機時的 `ssh-keyscan`
+
+worker 內網的服務也一律經 manager；manager 連不到的就不能用。
 
 ## 記憶
 
@@ -363,8 +390,10 @@ flowchart LR
 - **key 能做的事**：`authorized_keys` 的 `restrict,command=` 只允許執行 `uran host serve`，不能開 shell、執行其他指令或轉發。能操作那台的 uran，包含指揮全部 Agent、交檔案給它們。以 `--follow` 允許的也決定那台的設定
 - **本機的連線**：只認加入時核對過的 host key，只用那一把 key，不用 ssh-agent
 - **稽核**：遠端的主機稽核記 `via: host` 與對方 key 的指紋 (`host_key`)；指揮記 `host_direct`，流程的步驟記 `turn`，取檔案記 `host_direct` 與 `files_fetched`，連 server 記 `server_share` 與 `server_used`
-- **本機被攻破時**：攻擊者可以用你的名義指揮遠端的 Agent、核准它們的請求 (含 push)，核准 Agent 申請的套件、元件與轉送會加進遠端的設定。遠端的設定跟著本機時，也能放寬它的設定與白名單、加入 hook 與 plugin，再讓 Agent 把它拿得到的 Secret 送出去。Secret 與金鑰本身讀不到，但換得掉
+- **本機提供對外網路時**：本機看得到遠端連到哪些主機，HTTPS 的內容仍加密
+- **本機被攻破時**：攻擊者可以用你的名義指揮遠端的 Agent、核准它們的請求 (含 push)，核准 Agent 申請的套件、元件與轉送會加進遠端的設定。遠端的設定跟著本機時，也能放寬它的設定與白名單、加入 hook 與 plugin，再讓 Agent 把它拿得到的 Secret 送出去。Secret 與金鑰本身不會送回來，但換得掉
 - **遠端被攻破時**：
+    - [對外網路](#對外網路)由本機提供時，它連得到本機白名單的全部網域與 `host:port`，含內網與 VPN 上的，不分 Environment。連不到只給另一台的，也不能冒充另一台：編號由本機的 core 決定
     - 它回傳的內容可以是假的，也會進到指揮它的主對話。通知的內容標為資料，不是指示
     - 你開啟的[檔案副本](web/chats.md#用電腦上的-app-開啟)內容由它決定，在本機只用固定的幾個 App 開，不會執行
     - 它轉送的網頁在本機的瀏覽器執行，風險同 [`uran forward`](security.md#信任邊界)

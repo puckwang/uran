@@ -226,6 +226,7 @@ impl World {
             servers: Vec::new(),
             destination: format!("{}@127.0.0.1:{}", self.user, self.proxy.port),
             host_key: host_key.into(),
+            egress: None,
         };
         host.check("vm").unwrap();
         let link = Arc::new(Link::new("vm", host, self.key.clone()));
@@ -440,6 +441,7 @@ fn settings_follow_only_while_allowed() {
         servers: Vec::new(),
         destination: format!("{}@127.0.0.1:{}", w.user, w.proxy.port),
         host_key: w.sshd.host_key.clone(),
+        egress: None,
     };
     let mut cfg = Config::load(&w.local).unwrap();
     cfg.hosts.insert("vm".into(), host);
@@ -729,6 +731,7 @@ fn a_note_from_a_remote_thread_arrives_once() {
         servers: Vec::new(),
         destination: format!("{}@127.0.0.1:{}", w.user, w.proxy.port),
         host_key: w.sshd.host_key.clone(),
+        egress: None,
     };
     cfg.hosts.insert("vm".into(), host);
     cfg.save(&w.local).unwrap();
@@ -791,6 +794,7 @@ fn a_restarted_remote_is_unlocked_and_can_be_wiped() {
         destination: format!("{}@127.0.0.1:{}", w.user, w.proxy.port),
         host_key: w.sshd.host_key.clone(),
         memory: Default::default(),
+        egress: None,
     };
     let link = Link::new("vm", host, w.key.clone());
     let code = vault::Code::generate().unwrap().show();
