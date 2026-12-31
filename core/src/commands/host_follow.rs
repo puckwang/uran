@@ -249,10 +249,9 @@ fn stamp(home: &Home) -> String {
 
 /// 目前的設定與檔案 (不含 `directs`)
 fn collect(home: &Home, cfg: &Config) -> Result<Manifest> {
-    let dir = claude::ensure(home)?;
     let mut m = Manifest {
         config: shared(cfg),
-        claude: claude::check(&dir)?
+        claude: claude::read(home)?
             .into_iter()
             .map(|(p, d)| (p, Blob::of(&d)))
             .collect(),
@@ -772,7 +771,7 @@ struct Files {
 fn files(home: &Home, m: &Manifest) -> Result<std::result::Result<Files, Vec<String>>> {
     let mut need = BTreeSet::new();
     let mut out = Files::default();
-    let now: BTreeMap<String, Vec<u8>> = claude::check(&claude::ensure(home)?)?.into_iter().collect();
+    let now: BTreeMap<String, Vec<u8>> = claude::read(home)?.into_iter().collect();
     let same = now.len() == m.claude.len()
         && m.claude
             .iter()
@@ -1200,23 +1199,8 @@ fn rename(
 
 fn write_files(home: &Home, f: &Files) -> Result<()> {
     if let Some(new) = &f.claude {
-        let dir = claude::ensure(home)?;
-        let old: BTreeMap<String, Vec<u8>> = claude::check(&dir)?.into_iter().collect();
-        // 只有單檔掛載的兩個不同時原地覆寫：執行中的容器看得到，不必重建
-        let tree = |n: &str| n != claude::SETTINGS && n != claude::MEMORY;
-        let same = old.keys().filter(|n| tree(n)).count() == new.iter().filter(|(n, _)| tree(n)).count()
-            && new.iter().filter(|(n, _)| tree(n)).all(|(n, d)| old.get(n) == Some(d));
-        if same {
-            for (n, d) in new.iter().filter(|(n, d)| !tree(n) && old.get(n) != Some(d)) {
-                if n == claude::SETTINGS {
-                    claude::check_settings(std::str::from_utf8(d).unwrap_or_default())?;
-                }
-                claude::check_content(n, d)?;
-                home::write_in_place(&dir.join(n), d)?;
-            }
-        } else {
-            claude::replace(home, new)?;
-        }
+        claude::ensure(home)?;
+        claude::replace(home, new)?;
     }
     for (n, t) in &f.agents {
         claude::ensure_agent_settings(home, n)?;

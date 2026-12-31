@@ -30,10 +30,13 @@
     - 有錯時原檔不變，編輯內容留在 `<檔名>.rejected`
     - 其他項目直接編輯 `~/.uran/claude/` 下的檔案
 - **在編輯容器內修改**：[`uran agent --edit-claude`](#uran-agent---edit-claude)
-- **生效**：WebUI 的修改：新的 session 立即生效
-    - `uran config edit`、`--edit-claude`：下次 `uran start`
-    - 其他項目：重建 agent 容器後，由 WebUI 系統頁的「套用」、`uran start` 或 `uran agent` 重建
-    - 重建時仍有 session：WebUI 等它們結束，CLI 只警告
+- **生效**：對話的下一個回合與新的 session，不重建 agent 容器
+    - 執行中的 session 不中斷，看到的仍是原有的項目加上這次的變更；plugin 只在 session 啟動時載入
+    - 遠端控制的 server 在閒下來時重新啟動，載入新的 plugin
+    - 例外：`uran config edit` 會換掉單檔掛載的檔案，下次 `uran start` 重建容器
+- **寫入**：`uran claude add`、更新、移除與 `--edit-claude` 只換掉有改變的項目
+    - `~/.uran/claude/` 與各種類的目錄留在原處：它們掛在容器裡，換掉目錄會讓容器看到空的內容
+    - 新的內容先完整寫到 `claude.new/` 並檢查，改名為 `claude.next/` 才開始換；中斷時下次使用接著換完
 - **載入順序**：CLAUDE.md 全部載入：managed → 全域 → Environment → Agent 的 → repo 內的
     - settings.json：managed > Agent 的 Tool 權限 > 全域與 Environment 合併的
     - 權限不分層級：deny > ask > allow
@@ -140,6 +143,6 @@ stateDiagram-v2
     - `.md` 以外的檔案一律要輸入 `yes` (可能被執行)
     - 編輯期間正本被改過時不套用
     - 沒有套用成功時保留修改後的複本並印出位置，下次編輯時才移除
-    - 套用時整個取代 `~/.uran/claude/`，並寫入主機稽核
+    - 套用時換掉 `~/.uran/claude/` 中有改變的項目，並寫入主機稽核
 - **限制**：需要終端機
     - 以 `/login` 登入的憑證共用，編輯容器可直接使用

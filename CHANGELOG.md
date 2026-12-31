@@ -80,6 +80,7 @@
 
 ### Changed
 - 對話清單看得出 Thread 在執行：主 Agent 閒置、Thread 收合時，主對話列尾標轉圈與執行中的段數
+- 加入、更新、移除 Skill 與 plugin 快很多：下一個回合就生效，不再重建 Agent 的容器，也不用等其他 session 結束。從 GitHub 取得時只下載需要的資料夾，預覽不再等連線關閉；從剛瀏覽的 marketplace 安裝時不重抓清單。見 [docs/claude-settings.md](docs/claude-settings.md)
 - GitLab 參照 (`group/project!12`、`group/project#3`) 除了對話，在待辦、審核、大廳、任務、流程、排程、稽核、總覽、檔案預覽與你自己的訊息裡也能點。見 [docs/web/components.md](docs/web/components.md#gitlab-參照)
 - 流程頁的版面改成和 Agent 頁一樣：清單是有縮圖的卡片，看得到有哪些 Agent、是不是在等你；一個流程以左側選單切換流程圖、執行紀錄與版本
     - 新增流程改用對話框，隨時可以取消；按「新增」就存好，再開啟讓你改
@@ -111,6 +112,7 @@
 - `scan_packages` 說明私有套件哪些資料沒有上網查、哪些仍檢查，取代只有數量的 `private_not_looked_up` 與 `maybe_private_not_looked_up`
 
 ### Fixed
+- 加入或移除 Skill、plugin 後，執行中的 session 看不到原有的 Skill、Rule、hook，新的 session 也開不起來，要等全部 session 結束
 - 對話中的 GitLab 參照有時是純文字，不能點：緊接中文或「」、：、；等標點、整段寫成行內程式碼，或剛好讀不到設定時，現在都是連結
 - `uran config set web.dev_port` 一律失敗
 - 對話中不存在的檔案仍可以點：現在照原文顯示，滑過時說明找不到

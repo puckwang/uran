@@ -95,12 +95,12 @@ function ClaudeItems({ items, request, setRequest, onChanged }: { items: ClaudeI
     void act.run(async () => {
       await api("/api/settings/claude/remove", { method: "POST", body: { item } });
       onChanged();
-    }, `已移除 ${item}；下次 uran start 生效`);
+    }, `已移除 ${item}；下一個回合生效`);
   return (
     <section className="fcard cl-card" aria-label="Skill、Rule 與 Plugin">
       <h3>
         Skill、Rule 與 Plugin{" "}
-        <InfoTip id="cl-help-items" text={"所有 Agent 共用，在容器內唯讀。可貼 GitHub、GitLab 的網址。\n新增與更新都先列出內容再確認。含 hook 或 MCP server 的，還要輸入來源的 repo 名稱。\n加入與移除，都在下次 uran start 生效。"} label="Skill、Rule 與 Plugin 的說明" />
+        <InfoTip id="cl-help-items" text={"所有 Agent 共用，在容器內唯讀。可貼 GitHub、GitLab 的網址。\n新增與更新都先列出內容再確認。含 hook 或 MCP server 的，還要輸入來源的 repo 名稱。\n加入與移除，下一個回合就生效；終端機開著的 session 要重開。"} label="Skill、Rule 與 Plugin 的說明" />
       </h3>
       <div className="cl-body">
         <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
@@ -165,7 +165,7 @@ function ClaudeItems({ items, request, setRequest, onChanged }: { items: ClaudeI
         open={adding}
         onClose={() => setAdding(false)}
         onAdded={(item) => {
-          act.setNotice(`已加入 ${item}；下次 uran start 生效`);
+          act.setNotice(`已加入 ${item}；下一個回合生效`);
           onChanged();
         }}
       />
@@ -175,7 +175,7 @@ function ClaudeItems({ items, request, setRequest, onChanged }: { items: ClaudeI
         update={updating}
         onClose={() => setUpdating(null)}
         onAdded={(item) => {
-          act.setNotice(`已更新 ${item}；下次 uran start 生效`);
+          act.setNotice(`已更新 ${item}；下一個回合生效`);
           onChanged();
         }}
       />
@@ -185,7 +185,7 @@ function ClaudeItems({ items, request, setRequest, onChanged }: { items: ClaudeI
         request={request}
         onClose={() => setRequest(null)}
         onAdded={(item) => {
-          act.setNotice(`已${request?.path.endsWith("/update") ? "更新" : "加入"} ${item}；下次 uran start 生效`);
+          act.setNotice(`已${request?.path.endsWith("/update") ? "更新" : "加入"} ${item}；下一個回合生效`);
           onChanged();
         }}
       />
@@ -194,7 +194,7 @@ function ClaudeItems({ items, request, setRequest, onChanged }: { items: ClaudeI
         title="移除"
         confirmLabel="移除"
         danger
-        facts={[["生效", "下次 uran start"]]}
+        facts={[["生效", "下一個回合"]]}
         onCancel={() => setRemoving(null)}
         onConfirm={() => {
           const item = removing;

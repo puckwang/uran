@@ -828,12 +828,12 @@ fn stamp_service(ctx: &Context, service: Service, hash: &str) -> Result<()> {
     assets::set_stamp_line(&ctx.home.root, service.name(), hash)
 }
 
-/// agent 容器的 hash：image 的輸入、compose、compose 變數 (值的 hash)、使用者層級的 Claude 設定的內容
-/// (`~/.uran/claude/`：編輯器以 rename 存檔時單檔的 bind mount 仍指向舊檔，要重建容器才會看到新的內容)。
+/// agent 容器的 hash：image 的輸入、compose、compose 變數 (值的 hash)。使用者層級的 Claude 設定 (`~/.uran/claude/`)
+/// 不算在內：容器看得到新內容，不必重建 ([`crate::claude::replace`])；格式不符時仍拒絕 (fail closed)。
 fn agent_hash(ctx: &Context) -> Result<String> {
     let mut buf = assets::image_inputs_hash().into_bytes();
     buf.extend_from_slice(ctx.engine()?.env_fingerprint().as_bytes());
-    buf.extend_from_slice(crate::claude::fingerprint(&crate::claude::dir(&ctx.home))?.as_bytes());
+    crate::claude::read(&ctx.home)?;
     // 掛進容器的 managed 設定：原地覆寫 (容器看得到新內容)，仍納入 hash，內容改變時一併重建
     hash_files(ctx, &mut buf, &["compose.yml", "compose.podman.yml"])?;
     hash_files(ctx, &mut buf, &assets::AGENT_MOUNTED_FILES)?;
@@ -1347,9 +1347,6 @@ fn prepare_agent_container(ctx: &Context, env: &str) -> Result<()> {
     }
     // 簽章容器隨 agent 容器啟動 (depends_on)
     ensure_signer(ctx, env, true);
-    // 這個容器掛載的 plugin (session 只帶這些 --plugin-dir：之後加入的要等容器重建才會掛進去)
-    let plugins = crate::claude::installed_plugins(&ctx.home);
-    write_stamp(ctx, &plugins_stamp(env), &plugins.join("\n"))?;
     write_stamp(ctx, &stamp, &want)
 }
 
@@ -1394,19 +1391,6 @@ pub fn signer_changed(ctx: &Context, env: &str, before: &str) -> Result<()> {
         write_stamp(ctx, &stamp, &super::ssh::stamp(ctx, env))?;
     }
     Ok(())
-}
-
-fn plugins_stamp(env: &str) -> String {
-    format!("state/plugins-{env}.list")
-}
-
-/// Environment 的 agent 容器建立時掛載的 plugin 名稱 (沒有紀錄時為空：不帶 --plugin-dir)
-pub fn container_plugins(ctx: &Context, env: &str) -> Vec<String> {
-    read_stamp(ctx, &plugins_stamp(env))
-        .lines()
-        .filter(|l| !l.is_empty())
-        .map(String::from)
-        .collect()
 }
 
 /// 稽核：agent 容器的掛載或 managed 設定不符 (重建、拒絕新 session 或移除容器之前)
@@ -3730,10 +3714,9 @@ pub(super) mod tests {
         ));
     }
 
-    /// ~/.uran/claude/ 的內容改變時 agent.stamp 改變 (重建 agent 容器，唯讀掛載指向新的檔案)，其他服務不重建；
-    /// 格式錯誤時拒絕 (不建立容器)
+    /// ~/.uran/claude/ 的內容改變時不重建任何容器 (掛載的目錄看得到新內容)；格式錯誤時拒絕 (不建立容器)
     #[test]
-    fn agent_stamp_changes_with_claude_settings() {
+    fn claude_settings_do_not_recreate_containers() {
         let tmp = tempfile::tempdir().unwrap();
         let home = home::Home::open_at(&tmp.path().join("u")).unwrap();
         let dir = crate::claude::ensure(&home).unwrap();
@@ -3745,15 +3728,14 @@ pub(super) mod tests {
             .engine
             .set(Engine::new(Kind::Docker, &ctx.home.build_dir()).with_env(env));
         let (a0, s0) = (agent_hash(&ctx).unwrap(), services_hash(&ctx).unwrap());
-        // CLAUDE.md、settings.json 原地更新 (容器看得到)：不重建
         std::fs::write(dir.join("CLAUDE.md"), "# Puck\n").unwrap();
         std::fs::write(dir.join("settings.json"), "{\"effortLevel\":\"high\"}").unwrap();
-        assert_eq!(agent_hash(&ctx).unwrap(), a0);
-        // 其他項目 (目錄掛載的內容) 改變：重建
         std::fs::write(dir.join("rules/x.md"), "x").unwrap();
-        let a3 = agent_hash(&ctx).unwrap();
-        assert_ne!(a0, a3);
-        assert_eq!(services_hash(&ctx).unwrap(), s0, "other services are not recreated");
+        assert_eq!(agent_hash(&ctx).unwrap(), a0);
+        assert_eq!(services_hash(&ctx).unwrap(), s0);
+        std::os::unix::fs::symlink("/etc/passwd", dir.join("rules/evil.md")).unwrap();
+        assert!(agent_hash(&ctx).is_err(), "symlink: refuse (fail closed)");
+        std::fs::remove_file(dir.join("rules/evil.md")).unwrap();
         std::fs::write(dir.join("settings.json"), "[]").unwrap();
         assert!(agent_hash(&ctx).is_err(), "invalid settings: refuse (fail closed)");
     }

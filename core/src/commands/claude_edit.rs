@@ -3,7 +3,7 @@
 //! 1. `~/.uran/claude/` 檢查後複製到 staging (`~/.uran/claude-edit/claude/`)
 //! 2. 啟動編輯容器 (staging 可寫，其餘與 agent 相同；空的 workspace；沒有 MCP server)，驗證掛載配置後開 session
 //! 3. 結束後移除容器，staging 再檢查一次 ([`claude::check`])，顯示差異；改到 hook、權限、會執行程式的內容 (plugin 的 hook 與 MCP server、frontmatter 的 hooks；同 `uran claude add`) 等 ([`claude::risky_changes`])
-//!    時需輸入 `yes`，其他變更 `y`；確認後以 [`claude::replace`] 整個取代，下次 `uran start` 重建 agent 容器
+//!    時需輸入 `yes`，其他變更 `y`；確認後以 [`claude::replace`] 取代，新的 session 生效
 //!
 //! 預設 (`ask`) 編輯容器的 managed-settings 讓 agent 改檔與執行指令前先詢問 ([`claude::edit_managed_settings`])。
 
@@ -83,7 +83,7 @@ pub fn run(ctx: &Context, ask: bool) -> Result<ExitCode> {
 
 /// staging、空的 workspace、編輯容器的 managed 設定。回傳目前的內容 (套用時比對是否被其他程序改過)。
 fn stage(ctx: &Context, ask: bool) -> Result<Vec<(String, Vec<u8>)>> {
-    let before = claude::check(&claude::ensure(&ctx.home)?)?;
+    let before = claude::read(&ctx.home)?;
     let root = ctx.home.path(EDIT_DIR);
     assets::remove_tree(&root)?;
     home::ensure_private_dir(&root)?;
@@ -161,7 +161,7 @@ fn review(ctx: &Context, before: &[(String, Vec<u8>)], confirm: impl FnOnce(&[St
         // 編輯期間有其他程序 (`uran config edit`、WebUI) 改過時不覆蓋：比對與取代在同一把鎖內
         let _lock = Lock::wait_at(&ctx.path(lock::START_FILE), "another uran is starting services", 900)?;
         let dir = claude::dir(&ctx.home);
-        if claude::check(&dir)? != before {
+        if claude::read(&ctx.home)? != before {
             return Err(Error::new(format!(
                 "{} changed during the edit session; nothing was applied",
                 dir.display()
@@ -174,10 +174,13 @@ fn review(ctx: &Context, before: &[(String, Vec<u8>)], confirm: impl FnOnce(&[St
                 json!({"key": "claude", "op": "edit-container", "files": changed(before, &after).len(), "risky": risky}),
             );
         }
-        println!(
-            "applied to {}; run `uran start` to apply it to the agent (the agent container is recreated when no session is open)",
-            dir.display()
-        );
+        // 各 Environment 合併後的 settings.json。已經套用了：失敗時只警告，下次 `uran start` 重寫
+        if let Err(e) = crate::config::Config::load_readonly(&ctx.home)
+            .and_then(|cfg| assets::write_claude_layers(&ctx.home.build_dir(), &cfg))
+        {
+            eprintln!("warning: settings.json was not updated in the containers: {e}; run `uran start`");
+        }
+        println!("applied to {}; new sessions use it", dir.display());
         Ok(())
     })();
     if let Err(e) = result {

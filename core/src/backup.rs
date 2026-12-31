@@ -601,7 +601,7 @@ impl Backups {
         optional(SETTINGS.into(), &mut skips, &mut files);
         let dir = claude::dir(home);
         if dir.exists() {
-            match claude::check(&dir) {
+            match claude::read(home) {
                 Ok(l) => files.extend(l.into_iter().map(|(p, d)| (format!("{}/{p}", claude::DIR), d))),
                 Err(e) => skips.push(e.0),
             }

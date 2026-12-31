@@ -470,7 +470,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 維護：每個 mirror 的專案、大小、最後 fetch 時間、使用的 repo 數。沒有 repo 使用的可刪除 (先確認)，登記已移除但資料夾還在的 repo 也算使用；10 分鐘內 fetch 過的不能刪。大小一次最多走訪 200,000 個項目、2 秒，超過時是下限；最後 fetch 時間沒變時沿用 10 分鐘內算過的值。
 - 版本：uran 與 agent 容器內的 Claude Code。Agent 的系統套件或 Playwright 元件安裝超過 `agent.image_max_age_days` 天時標「建議重建」，旁邊是重建指令 `uran start --rebuild` 與複製鈕。Claude Code 或 uran 有新版時標「新版 x.y.z」：Claude Code 旁是「更新」(確認後在背景更新，進行中顯示「更新中」，失敗時顯示原因)，uran 旁是更新指令與複製鈕；image 已更新、容器還沒換上時說明 session 結束後換上。最下方的「上次檢查新版」是最後一次檢查的時間。
 
-Claude 分頁：使用者層級 `CLAUDE.md`、`settings.json`、status line 腳本的預覽與編輯，以及 Skill、Rule、Plugin 與 Marketplace。下次 `uran start` 生效。
+Claude 分頁：使用者層級 `CLAUDE.md`、`settings.json`、status line 腳本的預覽與編輯，以及 Skill、Rule、Plugin 與 Marketplace。下一個回合與新的 session 生效。
 
 - **新增的來源**：GitHub、範圍內 GitLab 的 repo、`tree`、`blob` 網址
     - `github:`、`gitlab:` 加 `@<commit SHA>` 或 `:<分支或 tag>`
@@ -494,6 +494,7 @@ Claude 分頁：使用者層級 `CLAUDE.md`、`settings.json`、status line 腳�
 - **Marketplace**：登錄、瀏覽、移除，移除先確認
     - 移除後已加入的 plugin 保留
     - 瀏覽列出 plugin 的狀態，可加入或更新，流程同新增
+    - 瀏覽時一律取得最新的清單；10 分鐘內從它加入時沿用，加入的就是畫面上那個 commit 的 plugin
 
 ### 設定 → Claude 編輯頁
 

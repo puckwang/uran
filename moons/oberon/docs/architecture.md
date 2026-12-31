@@ -344,8 +344,9 @@ github.com ◀─ egress-github-fetch (只放行 github.com) ◀─ github-fetch
     - `@`：完整的 40 位小寫 hex commit
     - `:`：分支或 tag (與路徑同一串，空白或 `HEAD` 為預設分支)；`git ls-remote -- <url> HEAD refs/heads/* refs/tags/*` (最多 100,000 筆) 後由長到短比對，分支優先於 tag，annotated tag 取 `^{}`；第一段是 40 位小寫 hex 時直接使用，之後同 `@`
     - 路徑：每段非空、不是 `.`、`..`，不含 `\`、控制、bidi、零寬字元，最多 1024 bytes、32 層
-- **取得**：`git init` 後以 `https://github.com/<owner>/<repo>.git` `fetch --depth 1` 指定的 commit，沿用 [隔離的 git 設定](#checkout)
-    - `ls-tree -r -l -z` 列出全部項目，先全部檢查再寫出：任何一項不符就什麼都不寫
+- **取得**：由 `https://github.com/<owner>/<repo>.git` 取得，與加入 GitLab 的來源共用 (`src/files.rs`)，沿用 [隔離的 git 設定](#checkout)
+    - 先以 `fetch --depth 1 --filter=blob:none` 取得指定 commit 的清單，檢查後才一次下載路徑底下的內容；大 repo 也只下載需要的檔案
+    - 寫出前以實際的大小再檢查一次：任何一項不符就什麼都不寫
 - **拒絕**：symlink、submodule、其他非一般檔案
     - 非 UTF-8 或不安全的路徑、只差大小寫的路徑 (APFS 不分大小寫)、檔案與資料夾同名
     - 超過 4096 個檔案、單檔 8 MiB、總計 64 MiB、32 層；路徑底下沒有檔案

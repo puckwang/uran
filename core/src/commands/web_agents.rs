@@ -1715,7 +1715,7 @@ pub(super) fn claude_get(ctx: &Context, mask: &Masker) -> OpResult {
     let dir = crate::claude::ensure(&ctx.home).map_err(safe)?;
     let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
     // 檢查不過 (權限、編碼、數量) 時清單為空：CLAUDE.md 與 settings.json 仍可在網頁上檢視與修正
-    let files = crate::claude::check(&dir).unwrap_or_default();
+    let files = crate::claude::read(&ctx.home).unwrap_or_default();
     let infos = super::claude_cmd::infos(&ctx.home);
     let items = super::claude_cmd::items(&files)
         .into_iter()
@@ -1752,7 +1752,7 @@ pub(super) fn claude_get(ctx: &Context, mask: &Masker) -> OpResult {
 pub(super) fn claude_set(ctx: &Context, mask: &Masker, actor: &Username, a: &ClaudeSet) -> OpResult {
     let (_g, _lock, _cfg) = write_lock(ctx)?;
     let dir = crate::claude::ensure(&ctx.home).map_err(safe)?;
-    let old = crate::claude::check(&dir).map_err(safe)?;
+    let old = crate::claude::read(&ctx.home).map_err(safe)?;
     let file = claude_user_file(a.file);
     if a.file == ClaudeUserFile::Settings {
         crate::claude::check_settings(a.text.as_str()).map_err(safe)?;

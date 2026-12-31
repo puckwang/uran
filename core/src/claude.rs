@@ -8,6 +8,8 @@
 //! 掛載配置在建立容器後以 mountinfo 驗證 (`services::verify_mounts`)。全域與安全設定屬於 managed 層
 //! (`/etc/claude-code/`)，由 uran 決定，不在這裡。
 
+use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
@@ -61,17 +63,17 @@ pub fn dir(home: &Home) -> PathBuf {
 /// 建立 `~/.uran/claude/` 與缺少的檔案 (內建預設值)；已存在的檔案不覆蓋。回傳目錄並檢查內容 ([`check`])。
 ///
 /// 都在時只讀取，不取鎖也不清除 `claude.new/`、`claude.old/` (可能是其他人的 [`replace`] 正在寫)；
-/// 缺少任何一項時持有 [`swap_lock`] 才復原與建立 (否則會在兩次 rename 之間建立預設值，讓設定遺失)。
+/// 缺少任何一項，或有取代到一半的 `claude.next/` 時，持有 [`swap_lock`] 才復原與建立。
 pub fn ensure(home: &Home) -> Result<PathBuf> {
     let dir = dir(home);
     let complete = [SETTINGS, MEMORY]
         .iter()
         .chain(&TREES)
         .all(|n| std::fs::symlink_metadata(dir.join(n)).is_ok());
-    if complete && home::check_private(&dir, true).is_ok() && check(&dir).is_ok() {
+    if complete && !exists(&sibling(home, NEXT)) && home::check_private(&dir, true).is_ok() && check(&dir).is_ok() {
         return Ok(dir);
     }
-    // 缺少，或讀取途中被取代 (目錄暫時不在)：等進行中的取代完成後再看
+    // 缺少，或正在取代：等進行中的取代完成後再看
     let _lock = swap_lock(home)?;
     recover(home)?;
     home::ensure_private_dir(&dir)?;
@@ -90,19 +92,12 @@ pub fn ensure(home: &Home) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// 內容的雜湊 (agent 容器的 stamp 用：內容改變時重建，讓唯讀掛載指向新的檔案)。先檢查內容。
-/// `settings.json`、`CLAUDE.md` 不算在內：它們原地覆寫 (同一個 inode)，執行中的容器看得到新內容，不必重建
-/// (`uran agent --edit-claude` 以 rename 整個取代目錄時，掛載來源變成已刪除，由掛載檢查要求重建)
-pub fn fingerprint(dir: &Path) -> Result<String> {
-    let files = check(dir)?;
-    let mut buf = Vec::new();
-    for (rel, data) in files.into_iter().filter(|(rel, _)| rel != SETTINGS && rel != MEMORY) {
-        buf.extend_from_slice(rel.as_bytes());
-        buf.push(0);
-        buf.extend_from_slice(&data);
-        buf.push(0);
-    }
-    Ok(crate::assets::sha256_hex(&buf))
+/// 現在的內容 ([`ensure`] 後同 [`check`])。等進行中的 [`replace`] 完成，不會讀到換到一半的項目
+pub fn read(home: &Home) -> Result<Vec<(String, Vec<u8>)>> {
+    ensure(home)?;
+    let _lock = swap_lock(home)?;
+    recover(home)?;
+    check(&dir(home))
 }
 
 /// 檢查 `~/.uran/claude/`：目錄與每個檔案都不是 symlink、擁有者為目前使用者、group/other 不可寫；
@@ -385,35 +380,213 @@ fn swap_lock(home: &Home) -> Result<crate::lock::Lock> {
     )
 }
 
-/// [`replace`] 中斷時的復原：`claude/` 不在而 `claude.old/` 在時改回來；殘留的 `claude.new/` 移除。呼叫端持有 [`swap_lock`]
+fn exists(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+fn rename(from: &Path, to: &Path) -> Result<()> {
+    std::fs::rename(from, to).map_err(|e| Error::io(from.display(), e))
+}
+
+/// 目錄底下的名稱 (排序；不含 Finder 的中繼檔)；目錄不存在時為空
+fn names(dir: &Path) -> Result<BTreeSet<OsString>> {
+    let list = || -> std::io::Result<BTreeSet<OsString>> {
+        let mut out = BTreeSet::new();
+        for e in std::fs::read_dir(dir)? {
+            let e = e?;
+            // 同 [`walk`]：只略過一般檔案，同名的目錄照常處理
+            if !(is_os_metadata(&e.file_name()) && e.file_type()?.is_file()) {
+                out.insert(e.file_name());
+            }
+        }
+        Ok(out)
+    };
+    match list() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+        r => r.map_err(|e| Error::io(dir.display(), e)),
+    }
+}
+
+/// 要相同的權限：不沿用權限過寬或不能執行的檔案
+#[cfg(unix)]
+fn mode(m: &std::fs::Metadata) -> u32 {
+    std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o777
+}
+
+#[cfg(not(unix))]
+fn mode(_: &std::fs::Metadata) -> u32 {
+    0
+}
+
+/// 兩個檔案或目錄的內容與權限 ([`mode`]) 相同 (不跟隨 symlink，symlink 一律當作不同)
+fn same(a: &Path, b: &Path) -> Result<bool> {
+    let meta = |p: &Path| std::fs::symlink_metadata(p).map_err(|e| Error::io(p.display(), e));
+    let (ma, mb) = (meta(a)?, meta(b)?);
+    if mode(&ma) != mode(&mb) {
+        return Ok(false);
+    }
+    if ma.is_dir() && mb.is_dir() {
+        let list = names(a)?;
+        if list != names(b)? {
+            return Ok(false);
+        }
+        for n in list {
+            if !same(&a.join(&n), &b.join(&n))? {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+    let read = |p: &Path| std::fs::read(p).map_err(|e| Error::io(p.display(), e));
+    Ok(ma.is_file() && mb.is_file() && ma.len() == mb.len() && read(a)? == read(b)?)
+}
+
+/// 目錄 (含底下的；不跟隨 symlink) 都讓擁有者可寫：唯讀的目錄搬不走也刪不掉，取代會一直換不完
+fn make_writable(path: &Path) -> Result<()> {
+    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::symlink_metadata(path).map_or(0, |m| m.permissions().mode());
+        if mode & 0o700 != 0o700 {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode & 0o7777 | 0o700))
+                .map_err(|e| Error::io(path.display(), e))?;
+        }
+    }
+    let entries = std::fs::read_dir(path).map_err(|e| Error::io(path.display(), e))?;
+    entries.flatten().try_for_each(|e| make_writable(&e.path()))
+}
+
+/// 移除換下來的內容
+fn remove_old(path: &Path) -> Result<()> {
+    make_writable(path)?;
+    crate::assets::remove_tree(path)
+}
+
+/// 準備好、可以開始換的內容 (`claude.next/`)：只有要新增或換掉的項目，格式同 `claude/`；要移除的名稱在 [`GONE`]
+const NEXT: &str = "next";
+/// `claude.next/` 底下：每個要移除的項目一個空目錄 (`<種類>/<名稱>`)
+const GONE: &str = ".gone";
+
+/// [`replace`] 中斷時的復原：有 `claude.next/` (內容完整、檢查過) 時接著換完；殘留的 `claude.new/`、`claude.old/` 移除。
+/// 舊版換到一半時 `claude/` 不在而 `claude.old/` 在：改回來。呼叫端持有 [`swap_lock`]
 fn recover(home: &Home) -> Result<()> {
     let dir = dir(home);
     let old = sibling(home, "old");
-    if std::fs::symlink_metadata(&dir).is_err() && std::fs::symlink_metadata(&old).is_ok_and(|m| m.is_dir()) {
-        std::fs::rename(&old, &dir).map_err(|e| Error::io(dir.display(), e))?;
+    if exists(&sibling(home, NEXT)) {
+        finish(home, &mut || Ok(()))?;
+    } else if !exists(&dir) && std::fs::symlink_metadata(&old).is_ok_and(|m| m.is_dir()) {
+        rename(&old, &dir)?;
     }
     crate::assets::remove_tree(&sibling(home, "new"))?;
-    crate::assets::remove_tree(&old)
+    remove_old(&old)
 }
 
-/// 以檢查過的內容 ([`check`] 的回傳值) 整個取代 `~/.uran/claude/`：先寫到 `claude.new/` 並再檢查一次，
-/// 再以兩次 rename 交換 (中斷時由 [`ensure`] 復原)。檔案一律重新寫入，不沿用來源的 inode、權限或連結。
+/// 以檢查過的內容 ([`check`] 的回傳值) 整個取代 `~/.uran/claude/`。先完整寫到 `claude.new/` 並再檢查一次，
+/// 檔案不沿用來源的 inode、權限或連結；改名為 `claude.next/` 之後才逐項換掉不同的 (中斷時由 [`ensure`] 接著換完)。
+///
+/// `claude/` 與各種類的目錄留在原地：它們掛在執行中的容器，換掉目錄本身會讓容器裡的內容全部消失，直到重建容器。
+/// 沒有改變的項目不動，執行中的 session 不受影響
 pub fn replace(home: &Home, files: &[(String, Vec<u8>)]) -> Result<()> {
     let _lock = swap_lock(home)?;
     recover(home)?;
-    let dir = dir(home);
     let new = sibling(home, "new");
-    let old = sibling(home, "old");
-    if let Err(e) = write_tree(&new, files).and_then(|()| check(&new).map(|_| ())) {
+    let staged = write_tree(&new, files)
+        .and_then(|()| check(&new).map(drop))
+        .and_then(|()| keep_changes(&dir(home), &new));
+    if let Err(e) = staged {
         crate::assets::remove_tree(&new)?;
         return Err(e);
     }
-    std::fs::rename(&dir, &old).map_err(|e| Error::io(dir.display(), e))?;
-    if let Err(e) = std::fs::rename(&new, &dir) {
-        std::fs::rename(&old, &dir).map_err(|e| Error::io(dir.display(), e))?;
-        return Err(Error::io(dir.display(), e));
+    rename(&new, &sibling(home, NEXT))?;
+    finish(home, &mut || Ok(()))
+}
+
+/// 從 `new` 去掉與 `live` 相同的項目，並記下 `live` 多出來、要移除的 ([`GONE`])
+fn keep_changes(live: &Path, new: &Path) -> Result<()> {
+    for tree in TREES {
+        let (now, want) = (names(&live.join(tree))?, names(&new.join(tree))?);
+        // 名稱要完全相同才比對：macOS 上 `Foo` 與 `foo` 是同一個位置，不能當成沒有改變
+        for n in now.intersection(&want) {
+            if same(&live.join(tree).join(n), &new.join(tree).join(n))? {
+                crate::assets::remove_tree(&new.join(tree).join(n))?;
+            }
+        }
+        let gone = home::create_dirs_nofollow(new, &Path::new(GONE).join(tree))?;
+        for n in now.difference(&want) {
+            let mark = gone.join(n);
+            std::fs::create_dir(&mark).map_err(|e| Error::io(mark.display(), e))?;
+        }
     }
-    crate::assets::remove_tree(&old)
+    Ok(())
+}
+
+/// 把 `claude.next/` 換進 `claude/`：先移除，再逐項換上 (每一項是一次 rename)。做到哪裡中斷都可以重新執行。
+/// `step` 在每個動作之前呼叫 (測試用來模擬中斷)
+fn finish(home: &Home, step: &mut dyn FnMut() -> Result<()>) -> Result<()> {
+    let (dir, next, old) = (dir(home), sibling(home, NEXT), sibling(home, "old"));
+    home::ensure_private_dir(&dir)?;
+    remove_old(&old)?;
+    home::ensure_private_dir(&old)?;
+    let mut discarded = 0;
+    // 換下來的先移開再刪除：容器不會看到刪到一半的項目
+    let mut discard = |path: &Path| -> Result<()> {
+        if exists(path) {
+            make_writable(path)?;
+            rename(path, &old.join(discarded.to_string()))?;
+            discarded += 1;
+        }
+        Ok(())
+    };
+    for n in TREES {
+        make_writable(&dir.join(n))?;
+    }
+    // 不是目錄、不是一般檔案的 (例如 symlink) 先移開，否則會一直換不完
+    for n in TREES {
+        if std::fs::symlink_metadata(dir.join(n)).is_ok_and(|m| !m.is_dir()) {
+            discard(&dir.join(n))?;
+        }
+    }
+    for n in [SETTINGS, MEMORY] {
+        if std::fs::symlink_metadata(dir.join(n)).is_ok_and(|m| !m.is_file()) {
+            discard(&dir.join(n))?;
+        }
+    }
+    // 全部移除完才換上新的：只改大小寫時 (macOS) 不會刪到剛換上的
+    for tree in TREES {
+        let live = home::create_dirs_nofollow(&dir, Path::new(tree))?;
+        let gone = next.join(GONE).join(tree);
+        for n in names(&gone)? {
+            step()?;
+            discard(&live.join(&n))?;
+            step()?;
+            crate::assets::remove_tree(&gone.join(&n))?;
+        }
+    }
+    for tree in TREES {
+        let live = dir.join(tree);
+        for n in names(&next.join(tree))? {
+            step()?;
+            discard(&live.join(&n))?;
+            step()?;
+            rename(&next.join(tree).join(&n), &live.join(&n))?;
+        }
+    }
+    // 單檔掛載：原地覆寫，容器才看得到
+    for n in [SETTINGS, MEMORY] {
+        let data = read_file(&next.join(n))?;
+        if std::fs::read(dir.join(n)).ok().as_ref() != Some(&data) {
+            step()?;
+            // 不能原地覆寫 (例如 hard link) 時換成新的檔案
+            home::write_in_place(&dir.join(n), &data).or_else(|_| home::write_atomic(&dir.join(n), &data))?;
+        }
+    }
+    step()?;
+    // 一次移開：刪到一半的 `claude.next/` 不能留在原處，復原時會當成還沒換完
+    rename(&next, &old.join(NEXT))?;
+    remove_old(&old)
 }
 
 /// 把 (相對路徑, 內容) 寫成新的目錄 (0700，[`TREES`] 一律建立)。相對路徑只接受一般的路徑段。
@@ -446,6 +619,29 @@ pub fn write_tree(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<()> {
 
 /// 資料目錄裡已加入的 plugin 名稱 (session 啟動時讀取；讀不到時為空，plugin 不載入)
 pub fn installed_plugins(home: &Home) -> Vec<String> {
+    let now = plugin_names(home);
+    if !exists(&sibling(home, NEXT)) {
+        return now;
+    }
+    // 正在取代：等它換完，不會剛好漏掉換到一半的那一個
+    let _lock = swap_lock(home).ok();
+    plugin_names(home)
+}
+
+/// 每個 plugin 與它的版本 (取代、更新時一定不同)
+pub fn plugin_versions(home: &Home) -> Vec<(String, Option<std::time::SystemTime>, u64)> {
+    let version = |n: String| {
+        let m = std::fs::symlink_metadata(dir(home).join(PLUGINS).join(&n)).ok();
+        #[cfg(unix)]
+        let inode = m.as_ref().map_or(0, std::os::unix::fs::MetadataExt::ino);
+        #[cfg(not(unix))]
+        let inode = 0;
+        (n, m.and_then(|m| m.modified().ok()), inode)
+    };
+    installed_plugins(home).into_iter().map(version).collect()
+}
+
+fn plugin_names(home: &Home) -> Vec<String> {
     let base = dir(home).join(PLUGINS);
     let Ok(entries) = std::fs::read_dir(&base) else {
         return Vec::new();
@@ -1012,41 +1208,16 @@ mod tests {
         );
     }
 
-    #[test]
-    fn fingerprint_changes_with_any_file() {
-        let (_t, h) = home();
-        let d = ensure(&h).unwrap();
-        let a = fingerprint(&d).unwrap();
-        assert_eq!(fingerprint(&d).unwrap(), a, "stable");
-        std::fs::write(d.join("rules/style.md"), "x").unwrap();
-        let b = fingerprint(&d).unwrap();
-        assert_ne!(a, b);
-        std::fs::write(d.join("rules/style.md"), "y").unwrap();
-        assert_ne!(fingerprint(&d).unwrap(), b);
-        std::fs::remove_file(d.join("rules/style.md")).unwrap();
-        assert_eq!(fingerprint(&d).unwrap(), a);
-        // 檔名移到另一個子目錄也算改變
-        std::fs::write(d.join("output-styles/style.md"), "x").unwrap();
-        assert_ne!(fingerprint(&d).unwrap(), b);
-        // settings.json、CLAUDE.md 原地覆寫 (容器看得到)：不影響 (不必重建容器)；格式錯誤仍拒絕
-        let c = fingerprint(&d).unwrap();
-        std::fs::write(d.join("CLAUDE.md"), "changed").unwrap();
-        std::fs::write(d.join("settings.json"), "{\"model\": \"x\"}").unwrap();
-        assert_eq!(fingerprint(&d).unwrap(), c);
-        std::fs::write(d.join("settings.json"), "[]").unwrap();
-        assert!(fingerprint(&d).is_err());
-    }
-
-    /// Finder 的 `.DS_Store`、`._*` (非 UTF-8) 略過，不影響檢查與 stamp；同名的 symlink、目錄仍照規則處理
+    /// Finder 的 `.DS_Store`、`._*` (非 UTF-8) 略過，不影響檢查；同名的 symlink、目錄仍照規則處理
     #[test]
     fn check_skips_finder_metadata() {
         let (_t, h) = home();
         let d = ensure(&h).unwrap();
-        let a = fingerprint(&d).unwrap();
+        let a = check(&d).unwrap();
         std::fs::write(d.join("skills/.DS_Store"), [0u8, 0xff, 0xfe, 0x80]).unwrap();
         std::fs::create_dir_all(d.join("skills/x")).unwrap();
         std::fs::write(d.join("skills/x/._SKILL.md"), [0u8, 0xff]).unwrap();
-        assert_eq!(fingerprint(&d).unwrap(), a);
+        assert_eq!(check(&d).unwrap(), a);
         assert!(
             check(&d)
                 .unwrap()
@@ -1106,7 +1277,6 @@ mod tests {
         let bad = |what: &str, setup: &dyn Fn(&Path), undo: &dyn Fn(&Path)| {
             setup(&d);
             assert!(check(&d).is_err(), "{what}");
-            assert!(fingerprint(&d).is_err(), "{what}");
             undo(&d);
             assert!(check(&d).is_ok(), "{what}: restored");
         };
@@ -1365,7 +1535,7 @@ mod tests {
             assert!(!h.path("claude.new").exists(), "cleaned up");
         }
         assert_eq!(check(&d).unwrap(), files);
-        // 兩次 rename 之間中斷：claude/ 不在、claude.old/ 在 → ensure 改回來
+        // 舊版在兩次 rename 之間中斷：claude/ 不在、claude.old/ 在 → ensure 改回來
         std::fs::rename(&d, h.path("claude.old")).unwrap();
         std::fs::create_dir(h.path("claude.new")).unwrap();
         ensure(&h).unwrap();
@@ -1373,7 +1543,7 @@ mod tests {
         assert!(!h.path("claude.new").exists() && !h.path("claude.old").exists());
     }
 
-    /// 讀取端 ([`ensure`]) 不刪正在寫的 `claude.new/`；取代進行中 (含兩次 rename 之間) 時等它完成，不建立預設值
+    /// 讀取端 ([`ensure`]) 不刪正在寫的 `claude.new/`；取代進行中時等它完成，不建立預設值
     #[test]
     fn readers_do_not_disturb_a_replace_in_progress() {
         let (_t, h) = home();
@@ -1386,7 +1556,7 @@ mod tests {
         std::fs::write(writing.join("half"), "x").unwrap();
         ensure(&h).unwrap();
         assert!(writing.join("half").exists(), "a reader removed the tree being written");
-        // 兩次 rename 之間：讀取端等鎖，之後看到新的內容
+        // 目錄暫時不在 (舊版的取代)：讀取端等鎖，之後看到新的內容
         let lock = swap_lock(&h).unwrap();
         std::fs::rename(&d, h.path("claude.old")).unwrap();
         std::thread::scope(|s| {
@@ -1405,6 +1575,148 @@ mod tests {
             }
             s.spawn(|| (0..50).for_each(|_| drop(ensure(&h).unwrap())));
         });
+        assert_eq!(check(&d).unwrap(), files);
+    }
+
+    fn put(files: &mut Vec<(String, Vec<u8>)>, rel: &str, data: &str) {
+        files.retain(|(n, _)| n != rel);
+        files.push((rel.into(), data.into()));
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+    }
+
+    fn inode(p: &Path) -> u64 {
+        std::os::unix::fs::MetadataExt::ino(&std::fs::symlink_metadata(p).unwrap())
+    }
+
+    /// 執行中的容器掛著這些目錄與兩個單檔：取代後仍是同一個 inode，沒有改變的項目也不動
+    #[test]
+    fn replace_keeps_what_running_containers_have_mounted() {
+        let (_t, h) = home();
+        let d = ensure(&h).unwrap();
+        let mut files = check(&d).unwrap();
+        put(&mut files, "skills/keep/SKILL.md", "keep");
+        put(&mut files, "skills/change/SKILL.md", "old");
+        put(&mut files, "skills/drop/SKILL.md", "drop");
+        put(&mut files, "rules/was-file", "x");
+        replace(&h, &files).unwrap();
+        // Finder 的中繼檔不算，也不會被當成要移除的
+        std::fs::write(d.join("skills/.DS_Store"), [0xffu8]).unwrap();
+        let mounted: Vec<PathBuf> = [".", SETTINGS, MEMORY]
+            .iter()
+            .chain(&TREES)
+            .map(|n| d.join(n))
+            .collect();
+        let before: Vec<u64> = mounted.iter().map(|p| inode(p)).collect();
+        let (keep, change) = (inode(&d.join("skills/keep")), inode(&d.join("skills/change")));
+
+        files.retain(|(n, _)| !n.starts_with("skills/drop/") && n != "rules/was-file");
+        put(&mut files, "skills/change/SKILL.md", "new");
+        put(&mut files, "skills/added/SKILL.md", "added");
+        put(&mut files, "rules/was-file/now-dir.md", "y");
+        put(&mut files, MEMORY, "memory");
+        put(&mut files, SETTINGS, "{\"model\": \"x\"}");
+        replace(&h, &files).unwrap();
+        assert_eq!(check(&d).unwrap(), files);
+        assert_eq!(mounted.iter().map(|p| inode(p)).collect::<Vec<_>>(), before);
+        assert_eq!(inode(&d.join("skills/keep")), keep);
+        assert_ne!(inode(&d.join("skills/change")), change);
+        for n in ["claude.new", "claude.next", "claude.old"] {
+            assert!(!h.path(n).exists(), "{n}");
+        }
+    }
+
+    /// 換到一半中斷 (每一個動作之前)：[`ensure`]、[`read`] 接著換完，不會停在新舊混合的內容
+    #[test]
+    fn an_interrupted_replace_is_finished() {
+        let run = |stop: usize, resume: &dyn Fn(&Home)| -> bool {
+            let (_t, h) = home();
+            let d = ensure(&h).unwrap();
+            let mut files = check(&d).unwrap();
+            put(&mut files, "skills/a/SKILL.md", "a");
+            put(&mut files, "skills/b/SKILL.md", "b");
+            put(&mut files, "plugins/p/.claude-plugin/plugin.json", "{}");
+            replace(&h, &files).unwrap();
+            files.retain(|(n, _)| !n.starts_with("skills/a/"));
+            put(&mut files, "skills/A/SKILL.md", "case only");
+            put(&mut files, "skills/b/SKILL.md", "b2");
+            put(&mut files, MEMORY, "m2");
+            put(&mut files, SETTINGS, "{\"a\": 1}");
+            let new = h.path("claude.new");
+            write_tree(&new, &files).unwrap();
+            keep_changes(&d, &new).unwrap();
+            rename(&new, &h.path("claude.next")).unwrap();
+            let mut n = 0;
+            let done = finish(&h, &mut || {
+                n += 1;
+                if n > stop { Err(Error::new("crash")) } else { Ok(()) }
+            });
+            resume(&h);
+            assert_eq!(check(&d).unwrap(), files, "stopped at {stop}");
+            for n in ["claude.new", "claude.next", "claude.old"] {
+                assert!(!h.path(n).exists(), "{n}");
+            }
+            done.is_ok()
+        };
+        for resume in [&(|h: &Home| drop(ensure(h).unwrap())) as &dyn Fn(&Home), &|h| {
+            drop(read(h).unwrap())
+        }] {
+            let steps = (0..50).take_while(|n| !run(*n, resume)).count();
+            assert_eq!(steps, 9, "2 for the removal, 4 for two items, 2 files, 1 to close");
+        }
+    }
+
+    /// `claude/` 裡被放了 symlink、hard link 或錯的類型：不跟隨、不改到外面的檔案，換上的內容仍正確
+    #[test]
+    fn replace_does_not_follow_planted_links() {
+        let (t, h) = home();
+        let d = ensure(&h).unwrap();
+        let mut files = check(&d).unwrap();
+        put(&mut files, "skills/s/SKILL.md", "skill");
+        put(&mut files, MEMORY, "mine");
+        let outside = t.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("SKILL.md"), "skill").unwrap();
+        std::fs::write(outside.join("file"), "untouched").unwrap();
+        let link = |to: &Path, at: &str| std::os::unix::fs::symlink(to, d.join(at)).unwrap();
+        // 內容相同的 symlink 也要換掉
+        link(&outside, "skills/s");
+        link(&outside, "skills/extra");
+        std::fs::remove_dir(d.join("rules")).unwrap();
+        link(&outside, "rules");
+        std::fs::remove_file(d.join(SETTINGS)).unwrap();
+        link(&outside.join("file"), SETTINGS);
+        std::fs::remove_file(d.join(MEMORY)).unwrap();
+        std::fs::hard_link(outside.join("file"), d.join(MEMORY)).unwrap();
+        replace(&h, &files).unwrap();
+        assert_eq!(check(&d).unwrap(), files);
+        assert_eq!(std::fs::read_to_string(outside.join("file")).unwrap(), "untouched");
+        assert_eq!(std::fs::read_to_string(outside.join("SKILL.md")).unwrap(), "skill");
+        assert_eq!(names(&outside).unwrap().len(), 2);
+        // 唯讀的目錄 (例如從唯讀的位置複製來的) 也換得掉
+        let mode = |p: &str, m: u32| std::fs::set_permissions(d.join(p), std::fs::Permissions::from_mode(m)).unwrap();
+        put(&mut files, "skills/s/sub/x.md", "x");
+        put(&mut files, "skills/t/x.md", "x");
+        replace(&h, &files).unwrap();
+        for p in ["skills/s/sub", "skills/s", "skills/t", "skills"] {
+            mode(p, 0o555);
+        }
+        put(&mut files, "skills/s/sub/x.md", "y");
+        files.retain(|(n, _)| !n.starts_with("skills/t/"));
+        replace(&h, &files).unwrap();
+        assert_eq!(check(&d).unwrap(), files);
+        assert!(!h.path("claude.old").exists() && !h.path("claude.next").exists());
+        // `._` 開頭的資料夾不是 Finder 的中繼檔：照常更新與移除
+        put(&mut files, "skills/s/._lib/run.md", "1");
+        put(&mut files, "skills/._d/SKILL.md", "1");
+        replace(&h, &files).unwrap();
+        put(&mut files, "skills/s/._lib/run.md", "2");
+        files.retain(|(n, _)| !n.starts_with("skills/._d/"));
+        replace(&h, &files).unwrap();
+        assert_eq!(check(&d).unwrap(), files);
+        // 權限過寬的不沿用
+        std::fs::set_permissions(d.join("skills/s/SKILL.md"), std::fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(check(&d).is_err());
+        replace(&h, &files).unwrap();
         assert_eq!(check(&d).unwrap(), files);
     }
 

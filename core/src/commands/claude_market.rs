@@ -3,11 +3,14 @@
 //! - 登錄的清單在 `state/claude-marketplaces.toml` (只有主機可寫)：名稱 → 來源 (GitHub、GitLab 的 repo，可為分支)
 //! - 瀏覽時重新取得 `marketplace.json` (GitHub 經 github-fetch、GitLab 經 oberon，與加入 skill 相同)，
 //!   分支解析成當下的 commit；plugin 的來源也轉成固定 commit 或分支的來源，安裝時照一般流程預覽、確認
+//! - 剛瀏覽過的清單留在 daemon 的記憶體 ([`KEEP`])，從它安裝時不再取得一次；安裝的就是畫面上那個 commit 的 plugin
 //! - plugin 的來源只支援同一個 repo 的相對路徑、`github`、`url`／`git-subdir` (github.com 或設定的 GitLab)；
 //!   其他 (npm、pip、其他 git host) 列出但不能安裝
 //! - `marketplace.json` 是外部的資料：名稱照 skill 名稱的規則檢查、文字清除控制字元並截斷、筆數有上限
 
 use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -25,6 +28,35 @@ pub const MANIFEST: &str = ".claude-plugin/marketplace.json";
 pub const MAX_MARKETPLACES: usize = 32;
 pub const MAX_PLUGINS: usize = 500;
 const MAX_MANIFEST: u64 = 1024 * 1024;
+/// 瀏覽過的清單可以直接用來安裝的時間
+const KEEP: Duration = Duration::from_secs(600);
+
+struct Browsed {
+    at: Instant,
+    /// (資料目錄, 登錄的名稱, 登錄的來源)：移除後以同名登錄別的來源時不沿用
+    key: (std::path::PathBuf, String, String),
+    manifest: Manifest,
+}
+
+/// 瀏覽過的清單 (每個 marketplace 只留最後一次)
+static BROWSED: Mutex<Vec<Browsed>> = Mutex::new(Vec::new());
+
+fn browsed() -> std::sync::MutexGuard<'static, Vec<Browsed>> {
+    let mut b = BROWSED.lock().unwrap_or_else(|e| e.into_inner());
+    b.retain(|x| x.at.elapsed() < KEEP);
+    b
+}
+
+/// 登錄的來源與 [`BROWSED`] 的 key
+fn registered(ctx: &Context, name: &str) -> Result<(std::path::PathBuf, String, String)> {
+    let source = list(&ctx.home).remove(name).ok_or_else(|| {
+        Error::new(format!(
+            "no marketplace named {} (uran claude marketplace list)",
+            terminal_safe(name)
+        ))
+    })?;
+    Ok((ctx.home.root.clone(), name.to_string(), source))
+}
 
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -323,25 +355,38 @@ pub fn remove(ctx: &Context, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// 瀏覽：重新取得 marketplace.json；回傳 (內容, 固定 commit 的根目錄來源)
-pub fn browse(ctx: &Context, name: &str, gitlab: &dyn Fn(&str) -> Result<Fetched>) -> Result<(Manifest, String)> {
-    let source = list(&ctx.home).remove(name).ok_or_else(|| {
-        Error::new(format!(
-            "no marketplace named {} (uran claude marketplace list)",
-            terminal_safe(name)
-        ))
-    })?;
-    fetch_manifest(ctx, &source, gitlab)
+/// 不沿用瀏覽過的清單 (更新時要最新的)
+pub fn forget(ctx: &Context, name: &str) {
+    browsed().retain(|x| x.key.0 != ctx.home.root || x.key.1 != name);
 }
 
-/// `<plugin>@<marketplace>` → (安裝用的來源, 版本)
+/// 瀏覽：重新取得 marketplace.json；回傳 (內容, 固定 commit 的根目錄來源)
+pub fn browse(ctx: &Context, name: &str, gitlab: &dyn Fn(&str) -> Result<Fetched>) -> Result<(Manifest, String)> {
+    let key = registered(ctx, name)?;
+    let (manifest, root) = fetch_manifest(ctx, &key.2, gitlab)?;
+    let mut b = browsed();
+    b.retain(|x| x.key != key);
+    b.push(Browsed {
+        at: Instant::now(),
+        key,
+        manifest: manifest.clone(),
+    });
+    Ok((manifest, root))
+}
+
+/// `<plugin>@<marketplace>` → (安裝用的來源, 版本)。`fresh`：重新取得清單 (更新時)，否則沿用剛瀏覽過的
 pub fn resolve(
     ctx: &Context,
     plugin: &str,
     market: &str,
     gitlab: &dyn Fn(&str) -> Result<Fetched>,
 ) -> Result<(String, Option<String>)> {
-    let (m, _) = browse(ctx, market, gitlab)?;
+    let key = registered(ctx, market)?;
+    let kept = browsed().iter().find(|x| x.key == key).map(|x| x.manifest.clone());
+    let m = match kept {
+        Some(m) => m,
+        None => browse(ctx, market, gitlab)?.0,
+    };
     let e = m
         .plugins
         .into_iter()
@@ -363,6 +408,59 @@ mod tests {
 
     fn parse(v: Value) -> Result<Manifest> {
         parse_manifest(v.to_string().as_bytes(), &format!("github:o/m@{SHA}"), GL)
+    }
+
+    /// 剛瀏覽過的清單直接用來安裝；同名改登錄別的來源、要求最新、其他資料目錄時重新取得
+    #[test]
+    fn a_browsed_list_is_used_once_more_for_installing() {
+        let t = tempfile::tempdir().unwrap();
+        let fetches = std::cell::Cell::new(0);
+        let gitlab = |spec: &str| -> Result<Fetched> {
+            fetches.set(fetches.get() + 1);
+            let dir = t.path().join(format!("f{}", fetches.get()));
+            std::fs::create_dir(&dir).unwrap();
+            let file = dir.join("marketplace.json");
+            std::fs::write(&file, r#"{"name":"kit","plugins":[{"name":"a","source":"./a"}]}"#).unwrap();
+            let project = spec.split(':').next().unwrap();
+            Ok(Fetched {
+                dir,
+                name: String::new(),
+                file: Some(file),
+                repo: project.into(),
+                pinned: format!("gitlab:{project}@{SHA}/{MANIFEST}"),
+                _lock: None,
+            })
+        };
+        let ctx = |n: &str| {
+            let home = crate::home::Home::open_at(&t.path().join(n)).unwrap();
+            Context::for_test(home, crate::config::Config::default())
+        };
+        let register = |c: &Context, source: &str| {
+            save(&c.home, |m| {
+                m.insert("kit".into(), source.into());
+                Ok(())
+            })
+            .unwrap()
+        };
+        let (one, two) = (ctx("one"), ctx("two"));
+        register(&one, "gitlab:g/x:");
+        register(&two, "gitlab:g/x:");
+        let source = |c: &Context| resolve(c, "a", "kit", &gitlab).unwrap().0;
+        browse(&one, "kit", &gitlab).unwrap();
+        assert_eq!(source(&one), format!("gitlab:g/x@{SHA}/a"));
+        assert_eq!(fetches.get(), 1);
+        source(&two);
+        assert_eq!(fetches.get(), 2, "another data directory");
+        browse(&one, "kit", &gitlab).unwrap();
+        assert_eq!(fetches.get(), 3, "browsing is always fresh");
+        forget(&one, "kit");
+        source(&one);
+        assert_eq!(fetches.get(), 4);
+        register(&one, "gitlab:g/evil:");
+        assert_eq!(source(&one), format!("gitlab:g/evil@{SHA}/a"));
+        assert_eq!(fetches.get(), 5);
+        save(&one.home, |m| m.remove("kit").map(drop).ok_or_else(|| Error::new("x"))).unwrap();
+        assert!(resolve(&one, "a", "kit", &gitlab).is_err(), "removed");
     }
 
     #[test]

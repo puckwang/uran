@@ -8460,6 +8460,7 @@ pub fn run(ctx: &Context) -> Result<()> {
     if let Err(e) = super::task_run::recover(&store, &env) {
         dlog!("auto: {}", sanitize::terminal_safe(&e.0));
     }
+    super::github::close_leftover(ctx);
     let env_ref = &env;
     let mask = super::web::Masker::new(&env.secrets);
     let mask = &mask;

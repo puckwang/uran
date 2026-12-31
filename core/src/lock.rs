@@ -193,6 +193,14 @@ impl Lock {
     }
 }
 
+impl Lock {
+    /// 交給子程序當 stdin：它結束前鎖都還在，即使這個程序先結束
+    pub fn into_stdin(self) -> Result<std::process::Stdio> {
+        let file = self.file.try_clone().map_err(|e| Error::io("lock", e))?;
+        Ok(file.into())
+    }
+}
+
 impl Drop for Lock {
     /// 清空 pid 後關閉檔案 (釋放鎖)；不刪除檔案
     fn drop(&mut self) {

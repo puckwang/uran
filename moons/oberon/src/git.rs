@@ -1401,15 +1401,6 @@ impl Git {
     }
 
     /// 只取一個 commit (`--depth 1`；以 SHA fetch，不需要分支名稱)
-    pub async fn fetch_commit(&self, dir: &Path, url: &str, sha: &str) -> Result<(), String> {
-        if !valid_sha(sha) {
-            return Err("invalid commit".into());
-        }
-        let mut c = self.command(dir);
-        c.args(["fetch", "-q", "--no-tags", "--depth", "1", "--", url, sha]);
-        Self::run(c, FETCH_TIMEOUT, "fetch").await.map(drop)
-    }
-
     /// 從 `url` 取得部分物件的 bare repo ([`Git::fetch_tree`]、[`Git::fetch_blobs`])：promisor remote，
     /// 缺少內容時 git 不視為損壞
     pub async fn init_partial(&self, dir: &Path, url: &str) -> Result<(), String> {

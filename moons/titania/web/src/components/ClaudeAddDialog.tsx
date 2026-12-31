@@ -19,7 +19,7 @@ const SOURCE_HELP = [
   "GitHub 公開 repo，或 GitLab 範圍內專案的網址。可以是一個 Skill，也可以是放了多個 Skill 的資料夾。",
   "簡寫：github:<owner>/<repo>:<分支>[/<路徑>]，或用 @<commit SHA> 代替分支；GitLab 開頭用 gitlab:。",
   "已登錄的 marketplace：<plugin>@<marketplace>。",
-  "分支與 tag 會固定成當時的 commit，要換新版時按「更新」。加入後，下次 uran start 生效。",
+  "分支與 tag 會固定成當時的 commit，要換新版時按「更新」。加入後，下一個回合就生效。",
 ].join("\n");
 
 export function ClaudeAddDialog({
@@ -168,7 +168,7 @@ export function ClaudeAddDialog({
                 facts={[
                   ["項目", <Txt key="i" className="mono" value={update.item} />],
                   ["commit", "完整的 40 字元 SHA (分支與 tag 會移動)"],
-                  ["生效", "下次 uran start (沒有 session 時重建 agent)"],
+                  ["生效", "下一個回合"],
                 ]}
                 notes={["名稱與種類沿用原本的：換了路徑也是取代這個項目。"]}
               />

@@ -377,8 +377,10 @@ fn settings_of(ctx: &Context, agent: &str) -> Result<String> {
     // 能用的 MCP Server：server 啟動時連線
     let servers = crate::agents::environment(&ctx.cfg.environments, &a.environment).map(|e| &e.mcp);
     let mcp: Vec<_> = a.mcp.iter().map(|n| (n, servers.and_then(|s| s.get(n)))).collect();
+    // plugin 只在啟動時載入：更新後也要重新啟動
+    let plugins = crate::claude::plugin_versions(&ctx.home);
     Ok(format!(
-        "{:?} {} {:?} {secrets} {mcp:?}\n{text}",
+        "{:?} {} {:?} {secrets} {mcp:?} {plugins:?}\n{text}",
         a.model,
         ctx.cfg.agent.telemetry,
         ctx.cfg.agent.lsp_languages(true)
@@ -572,7 +574,7 @@ fn start(ctx: &Context, name: &str) -> Result<Server> {
             program: agent::Program::Remote,
             telemetry: ctx.cfg.agent.telemetry,
             lsp: &ctx.cfg.agent.lsp_languages(true),
-            plugins: &services::container_plugins(ctx, &env),
+            plugins: &crate::claude::installed_plugins(&ctx.home),
             model: a.model.as_deref(),
             secrets: &secrets,
         },
@@ -918,6 +920,27 @@ mod tests {
         run(&ctx, &mut slots, &start);
         assert_ne!(slots["tok"].server.as_ref().unwrap().id, id);
         finish(&ctx, "tok", slots.remove("tok").unwrap().server.unwrap());
+    }
+
+    /// 加入 plugin 後不重建容器：server 要重新啟動才會載入
+    #[test]
+    fn an_added_or_updated_plugin_changes_the_server_settings() {
+        let (_t, ctx) = setup("p");
+        crate::claude::ensure(&ctx.home).unwrap();
+        let before = settings_of(&ctx, "p").unwrap();
+        let manifest = crate::claude::dir(&ctx.home).join("plugins/kit/.claude-plugin/plugin.json");
+        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        std::fs::write(manifest, "{}").unwrap();
+        let added = settings_of(&ctx, "p").unwrap();
+        assert_ne!(added, before);
+        let mut files = crate::claude::read(&ctx.home).unwrap();
+        crate::claude::replace(&ctx.home, &files).unwrap();
+        let same = settings_of(&ctx, "p").unwrap();
+        crate::claude::replace(&ctx.home, &files).unwrap();
+        assert_eq!(settings_of(&ctx, "p").unwrap(), same, "nothing changed");
+        files.push(("plugins/kit/commands/x.md".into(), b"new".to_vec()));
+        crate::claude::replace(&ctx.home, &files).unwrap();
+        assert_ne!(settings_of(&ctx, "p").unwrap(), same, "updated");
     }
 
     /// 設定改變時重新啟動；遠端對話正在進行時先等它安靜。對話有動作時留著 session 紀錄

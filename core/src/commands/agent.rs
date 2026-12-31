@@ -551,7 +551,7 @@ pub fn run(ctx: &mut Context, name: Option<&str>, program: Program, args: &[OsSt
     }
     // 使用者自己開的 session：設定的語言全部載入 (含會執行 repo 程式的 C#)
     let lsp = ctx.cfg.agent.lsp_languages(true);
-    let plugins = services::container_plugins(ctx, &env);
+    let plugins = crate::claude::installed_plugins(&ctx.home);
     let model = ctx.cfg.agents.get(&name).and_then(|a| a.model.clone());
     let status = process::status(&mut exec_command(
         ctx.engine()?,
