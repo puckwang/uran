@@ -5,6 +5,7 @@ import { errorText, maybeApplied } from "../lib/coreText";
 import { filesOf, type Outgoing } from "../lib/outbox";
 import { clean } from "../lib/text";
 import { Icon } from "./Icon";
+import { ReplyQuote } from "./Reply";
 import { Btn, CopyButton, Tip, Txt } from "./ui";
 
 /**
@@ -80,6 +81,7 @@ export function OutgoingBubble({ x, className = "ch-bubble", ...act }: { x: Outg
   const failed = x.state === "failed";
   return (
     <div className="ch-out">
+      {x.reply && <ReplyQuote to={x.reply} />}
       <div className="ch-out-b">
         <SendMark state={markOf(x)} why={x.error === null ? undefined : whyText(x.error)} />
         <div className={className}>

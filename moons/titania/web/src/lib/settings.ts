@@ -436,6 +436,8 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "web.watch_pipelines", label: "pipeline 結束時喚醒", kind: PIPELINES },
         { key: "web.chat_images", label: "保存對話中的圖片", kind: BOOL },
         { key: "web.suggest_replies", label: "建議回答", kind: BOOL },
+        { key: "web.reply", label: "回覆訊息", kind: BOOL },
+        { key: "web.agent_reply", label: "Agent 標示回覆對象", kind: BOOL },
         { key: "web.relay_words", label: "轉傳原文", kind: BOOL },
         { key: "web.new_chat_agent", label: "新增對話先選的 Agent", kind: { t: "agent" } },
         { key: "web.text_app", label: "文字檔用哪個 App 開", kind: TEXT_APP },
@@ -582,6 +584,8 @@ export const HELP: Record<string, string> = {
   "web.background_minutes": "回合已回答完，但背景指令還沒結束時，再等多久就停止並通知，0 到 1440 分鐘。預設 10；0 為不停止。\n以 uran-bg 啟動的程式不受影響。下一個回合生效。",
   "web.chat_images": "保存 Agent 讀到的圖片 (例如截圖)，在對話中顯示。預設開啟。\n圖片裡的秘密不會遮蔽。圖片存在 ~/.uran/state/chats，對話刪除時一併刪除。下一個回合生效。",
   "web.suggest_replies": "Agent 在回覆後附上最多三個你可能的回答，點了直接送出。預設開啟。\n每次回覆會多用一點 token。Thread、流程與任務的對話沒有。下一個回合生效。",
+  "web.reply": "在對話中回覆某一則訊息，Agent 會知道你在回哪一則。預設開啟。\n關閉後，以前的引用仍會顯示。",
+  "web.agent_reply": "一次收到好幾則，或回的不是最新那則時，Agent 標出它在回哪一則。預設開啟。\n會多用一點 token。「回覆訊息」關閉時無效。Thread、流程與任務的對話沒有。下一個回合生效。",
   "web.relay_words": "主對話盡量把你的話原文交給 Thread；Thread 的回覆你看得到，沒有要補充就不重述。預設開啟。\n這是偏好，不是限制：需要拆解、說明或合併結果時，主對話仍會自己寫。只用在開了「指揮」的 Agent。下一個回合生效。",
   "web.text_app": "在對話中檢視檔案時，用這台 Mac 的哪個 App 開。預設是系統的文字編輯器。\n圖片與 PDF 一律用「預覽程式」。App 要裝在「應用程式」資料夾。在 Linux 只打開檔案所在的資料夾。",
 };

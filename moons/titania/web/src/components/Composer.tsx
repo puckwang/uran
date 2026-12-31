@@ -52,7 +52,10 @@ export function Composer({
   files,
   caret,
   stop,
+  above,
 }: {
+  /** 文字上方 (例：正在回覆的那一則) */
+  above?: ReactNode;
   value: string;
   onChange: (v: string) => void;
   /** `now`：按 ⌘Enter、Ctrl+Enter 送出 */
@@ -168,6 +171,7 @@ export function Composer({
     )}
     <form {...drop} className={`cmp${disabled ? " off" : ""}${over ? " over" : ""}`} onSubmit={(e: FormEvent) => (e.preventDefault(), submit())} noValidate onClick={(e) => e.target === e.currentTarget && area.current?.focus()}>
       {menu?.list}
+      {above}
       {files && files.list.length > 0 && (
         <ul className="cmp-files" aria-label="要附加的檔案">
           {files.list.map((f) => (

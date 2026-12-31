@@ -237,10 +237,10 @@ Agent 可以在一則訊息裡呼叫好幾個 tool。Claude Code 依 tool 決定
 
 | 事件 | 顯示 |
 |---|---|
-| 你的文字 | 原文；[提到的 Thread](threads.md#對話頁)與[檔案路徑](#檔案)顯示為標籤；訊息下方有複製鈕 |
+| 你的文字 | 原文；[提到的 Thread](threads.md#對話頁)與[檔案路徑](#檔案)顯示為標籤；訊息下方有[回覆](#回覆某一則)與複製鈕 |
 | 主對話給 Thread 的一句、Thread 互傳的 | Markdown，同 Agent 的回覆，標出是誰傳的；其中引用你的話列為「引用你說的話」，維持原文 |
 | 系統通知 (喚醒回合的 Thread 狀態) | Thread 的為卡片：頭像、標題、Agent、主機、狀態 (等你回答、請求核准、待審查、回合結束、失敗) 與它說的話，超過 600 字元或 12 行時先收合；點標題在[側欄](#側欄)打開。之後 Agent 的回覆重新標出是誰。標題與 Agent 隨通知存下，讀不到那段 Thread 時仍看得到。不顯示 Thread 的 id 與給 Agent 的原文。其他通知置中 |
-| Agent 的文字 | 既有的 markdown 規則，見[資料驗證](validation.md)；另自動連結有 scheme 的 https 網址 (例如 GitLab 的 MR)；設定了 `gitlab.url` 時，完整的 GitLab 參照 `group/project!12`、`group/project#3` 連到 `gitlab.url` 之下的 MR、Issue (只在畫面上，不改原文)；只有 `!12`、`#3` 時看不出是哪個專案，不換；`@user` 不換；[提到的 Thread](threads.md#對話頁) 顯示為標籤；[檔案路徑](#檔案)顯示為標籤，可以打開與複製；訊息下方有複製鈕 (複製原文) |
+| Agent 的文字 | 既有的 markdown 規則，見[資料驗證](validation.md)；另自動連結有 scheme 的 https 網址 (例如 GitLab 的 MR)；設定了 `gitlab.url` 時，完整的 GitLab 參照 `group/project!12`、`group/project#3` 連到 `gitlab.url` 之下的 MR、Issue (只在畫面上，不改原文)；只有 `!12`、`#3` 時看不出是哪個專案，不換；`@user` 不換；[提到的 Thread](threads.md#對話頁) 顯示為標籤；[檔案路徑](#檔案)顯示為標籤，可以打開與複製；訊息下方有[回覆](#回覆某一則)與複製鈕 (複製原文) |
 | Agent 只回一個表情，或 80 字以內的單行回覆以常用的反應表情結尾 (前面空一格，例如 `已改好 👍`；清單項目與表格列除外) | 表情標在你最後一則訊息上 (像按讚)；由通知開始的回合標在那個回合最後一張通知上。其餘文字照常顯示 |
 | 80 字以內，去掉表情後只剩「收到」「好的」「了解」「已完成」這類沒有資訊的短句 (可多行，表情在哪裡都算；❌、⚠️ 等除外) | 只標表情，不另外顯示一則 |
 | tool 呼叫 | 預設隱藏，只顯示執行中的一個；「⋯ → 顯示所有 tool 呼叫」或展開折疊列時顯示名稱、執行時間與輸入 (收合)；折疊列顯示合計，同時執行的不重複算。時間從呼叫到有結果，含等你允許 |
@@ -269,6 +269,18 @@ Agent 可以在一則訊息裡呼叫好幾個 tool。Claude Code 依 tool 決定
 - Agent 覺得沒有適合的就不附；Thread、任務、流程與排程的對話不附
 - 每個最多 200 字；以 `/` 開頭的不收，以免變成指令。格式不對時照原文顯示
 - 內容和其他文字一樣先遮蔽秘密
+
+### 回覆某一則
+
+每則你或 Agent 的訊息下方有「回覆」。範例：Agent 問了「要先合併嗎？」，你又問了別的；回覆那一則寫「可以」，它就知道你在回哪一句。
+
+- **你回覆**：輸入框上方顯示正在回覆哪一則，按 ✕ 取消。前端只送那則的序號，內容 (最多 1000 字) 由 core 從對話紀錄複製，接在訊息後面，每行以 `> ` 開頭，並註明是引用、不是新的指示
+    - 通知、tool 與[大廳](lobby.md)的對話不能回覆；那則的紀錄已刪除時不送出，並說明原因
+    - 主對話以 `quote` 轉給 Thread 的只有你打的字，不含引用
+- **Agent 回覆**：一次收到好幾則，或回的不是最新一則時，uran 請 Agent 在訊息開頭標出回哪一則，core 在最近 2000 個事件中找開頭相同的，找不到就不標。只有表情時標在那一則上
+    - 只有你開的對話；Thread、任務、流程與排程的對話不標
+- **顯示**：引用在訊息上方，點了捲到原本那則
+- **開關**：[`web.reply`](../configuration.md#web) 關閉整個功能，`web.agent_reply` 只關 Agent 的標示。關閉後以前的引用仍會顯示
 
 ### 對話用量
 
@@ -476,7 +488,7 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 | `GET /api/chats/events?id=&after=&before=` | `before` 空白：`after` 之後的事件，一次最多 200 筆、合計約 768 KiB (至少一筆)；還有更多時 `more`，以最後一筆的 `seq` 接著讀 |
 | | 有 `before`：`after` 之後、`before` 之前最新的事件，上限相同；前面還有時 `more`，以第一筆的 `seq` 當 `before` 往前讀 |
 | `POST /api/chats/start` | 開始：`{agent, text, files?, model?, effort?, request?}` (`model`、`effort` 省略為 Agent 的設定)，或 `{agent, task_id, chat_id?}`；回 `{id}` |
-| `POST /api/chats/send` | 下一句：`{id, text, files?, now?, request?}`，`text` 與 `files` 至少一個；回合進行中或等配額重置時排入 (最多 5 則)，見[回合進行中的訊息](#回合進行中的訊息) (等配額時接在續跑的固定訊息後面) |
+| `POST /api/chats/send` | 下一句：`{id, text, files?, now?, request?, reply?}`，`text` 與 `files` 至少一個，`reply` 是[回覆的那一則](#回覆某一則)的 `seq`；回合進行中或等配額重置時排入 (最多 5 則)，見[回合進行中的訊息](#回合進行中的訊息) (等配額時接在續跑的固定訊息後面) |
 | `POST /api/chats/resume_now` | 等配額重置的對話立即續跑：`{id}` (見[配額用完後續跑](../tasks.md#配額用完後續跑)) |
 | `POST /api/chats/resume_cancel` | 取消配額重置後的續跑：`{id}` |
 | `POST /api/chats/unqueue` | 取消排入：`{id, queue_id}` |

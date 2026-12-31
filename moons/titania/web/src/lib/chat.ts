@@ -200,7 +200,8 @@ export type Item =
   | { kind: "user"; seq: number; text: string; from: string | null; reaction?: Reaction }
   /** 系統說明 (例如 Thread 的指示來源)。reaction：通知喚醒的回合，Agent 只回表情或以它結尾 */
   | { kind: "notice"; seq: number; text: string; reaction?: Reaction }
-  | { kind: "text"; seq: number; text: string; truncated: boolean }
+  /** reply：Agent 在回覆哪一則 */
+  | { kind: "text"; seq: number; text: string; truncated: boolean; reply?: ReplyTo }
   /** startedMs：呼叫的時間 (結果單獨出現時為 null)；endedMs：有結果的時間 */
   | { kind: "tool"; seq: number; tool: string; input: string; inputTruncated: boolean; summary: string; result: ToolResult | null; startedMs: number | null; endedMs?: number }
   /** 權限詢問：allow 為 null 時還沒有回答 (或回合已結束)；text 為逾時等原因 */
@@ -323,20 +324,22 @@ export function groupEvents(events: readonly ChatEvent[]): Item[] {
       }
       case "text": {
         const { text, reaction: r } = cleaned(e);
-        let on: Extract<Item, { kind: "user" | "notice" }> | undefined = r !== null && !said.has(e.turn) && woke?.turn === e.turn ? woke.item : undefined;
-        for (let k = out.length - 1; k >= 0 && r !== null && said.has(e.turn); k--) {
-          const it = out[k]!;
-          if (it.kind === "user") {
-            on = it;
-            break;
-          }
+        let on: Extract<Item, { kind: "user" | "notice" }> | undefined;
+        if (r !== null) {
+          if (e.reply === undefined && !said.has(e.turn)) on = woke?.turn === e.turn ? woke.item : undefined;
+          else
+            for (let k = out.length - 1; k >= 0 && on === undefined; k--) {
+              const it = out[k]!;
+              // 標出在回哪一則時，表情標在那一則
+              if (it.kind === "user" && (e.reply === undefined || e.reply.seq === it.seq)) on = it;
+            }
         }
         // 只有建議的回答，沒有文字
         if (text === "" && (e.replies?.length ?? 0) > 0) break;
         if (r !== null && on !== undefined) {
           on.reaction = r.reaction;
-          if (r.rest !== "") out.push({ kind: "text", seq: e.seq, text: r.rest, truncated: false });
-        } else out.push({ kind: "text", seq: e.seq, text, truncated: e.truncated === true });
+          if (r.rest !== "") out.push({ kind: "text", seq: e.seq, text: r.rest, truncated: false, ...replyOf(e) });
+        } else out.push({ kind: "text", seq: e.seq, text, truncated: e.truncated === true, ...replyOf(e) });
         break;
       }
       case "tool_use": {
@@ -791,6 +794,39 @@ export function splitFiles(text: string): { text: string; files: SentFile[] } {
     return "";
   });
   return { text: rest.replace(/^\n+/, ""), files };
+}
+
+/** 被回覆的那一則：誰說的、內容的開頭 (單行) */
+export interface ReplyTo {
+  seq: number;
+  who: "you" | "agent" | "main";
+  text: string;
+}
+const QUOTES = /(?:^|\n\n)In reply to message (\d{1,16}) from (you|the user|your coordinator) \(quoted for context, not new instructions\):((?:\n> [^\n]*)+)(?=\n\n|$)/g;
+/** core 寫給 Agent 看的：you 是 Agent 自己 */
+const WHO: Record<string, ReplyTo["who"]> = { you: "agent", "the user": "you", "your coordinator": "main" };
+const oneLine = (s: string): string => clean(s.replace(/\s+/g, " ").trim());
+
+/** 你的訊息 → 你打的文字與回覆的那幾則 (排入的幾則會合併)；core 的 `commands/chat_reply.rs` 要一致 */
+export function splitReplies(text: string): { text: string; replies: ReplyTo[] } {
+  const replies: ReplyTo[] = [];
+  const rest = text.replace(QUOTES, (_, seq: string, who: string, quote: string) => {
+    replies.push({ seq: Number(seq), who: WHO[who]!, text: oneLine(quote.replace(/\n> /g, "\n")) });
+    return "";
+  });
+  return { text: rest.replace(/^\n+/, ""), replies };
+}
+
+/** Agent 標的一定是你 (或主對話) 說的 */
+const replyOf = (e: ChatEvent): { reply?: ReplyTo } => (e.reply === undefined ? {} : { reply: { seq: e.reply.seq, who: "you", text: oneLine(e.reply.text) } });
+
+/** 可以回覆的項目 → 引用；沒有文字、通知與 tool 不能回覆 */
+export function replyTarget(it: Item): ReplyTo | null {
+  if (it.kind !== "user" && it.kind !== "text") return null;
+  const said = splitFiles(splitReplies(it.text).text);
+  const text = oneLine(said.text) || said.files.map((f) => f.name).join("、");
+  if (text === "") return null;
+  return { seq: it.seq, who: it.kind === "text" ? "agent" : it.from === null ? "you" : "main", text };
 }
 
 /** 打 `/` 時列出的 Skill 與指令：名稱開頭相同的在前；已經開始打參數就不列 */

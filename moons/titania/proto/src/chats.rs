@@ -312,6 +312,9 @@ pub struct ChatSend {
     /// 這次送出的編號 (UUID)：重試時相同，core 只送一次
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request: Option<ChatId>,
+    /// 回覆這段對話中的哪一則 (事件的 `seq`)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply: Option<Id>,
 }
 
 #[derive(Deserialize)]
@@ -326,6 +329,8 @@ struct RawSend {
     now: bool,
     #[serde(default)]
     request: Option<ChatId>,
+    #[serde(default)]
+    reply: Option<Id>,
 }
 
 impl TryFrom<RawSend> for ChatSend {
@@ -341,6 +346,7 @@ impl TryFrom<RawSend> for ChatSend {
             files,
             now,
             request,
+            reply,
         } = r;
         Ok(Self {
             id,
@@ -348,6 +354,7 @@ impl TryFrom<RawSend> for ChatSend {
             files,
             now,
             request,
+            reply,
         })
     }
 }
@@ -970,6 +977,17 @@ pub struct ChatEvent {
     /// `text`：Agent 附在回覆最後、建議使用者的回答 (已從 `text` 移除)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replies: Vec<String>,
+    /// `text`：Agent 標出它在回覆的那一則 (使用者或主對話說的)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<ReplyTo>,
+}
+
+/// 被回覆的那一則：事件的 `seq` 與內容的開頭
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ReplyTo {
+    pub seq: u64,
+    pub text: String,
 }
 
 /// tool 結果裡的一張圖片 (agent 提供的，類型與寬高由檔頭判斷)

@@ -3,7 +3,8 @@
 
 import { useSyncExternalStore } from "react";
 import { clearAttachments, hasAttachments } from "./attachments";
-import { clearOutgoing, outgoingBoxes, outgoingOnLeave, unsentText } from "./outbox";
+import { clearReplying, isReplyTo, replying, setReplying } from "./replying";
+import { clearOutgoing, outgoingBoxes, outgoingOnLeave, unsentReply, unsentText } from "./outbox";
 
 /** 新對話的第一句 */
 export const NEW = "new";
@@ -77,8 +78,9 @@ export function stashDrafts(): boolean {
   const list = keptDrafts();
   // 附加的檔案放不進 sessionStorage，重新載入後要再選一次
   if (list.length === 0) return !hasAttachments();
+  const replies = list.map(([k]) => [k, replying(k) ?? unsentReply(k)]).filter(([, to]) => to !== null);
   try {
-    globalThis.sessionStorage.setItem(STASH_KEY, JSON.stringify({ owner, drafts: list }));
+    globalThis.sessionStorage.setItem(STASH_KEY, JSON.stringify({ owner, drafts: list, ...(replies.length === 0 ? {} : { replies }) }));
     return !hasAttachments();
   } catch {
     return false;
@@ -121,11 +123,13 @@ export function restoreDrafts(): void {
   } catch {
     return;
   }
-  const o = (v ?? {}) as { owner?: unknown; drafts?: unknown };
+  const o = (v ?? {}) as { owner?: unknown; drafts?: unknown; replies?: unknown };
   const pair = (x: unknown): x is [string, string] => Array.isArray(x) && x.length === 2 && x.every((s) => typeof s === "string");
   if (typeof o.owner !== "string" || !Array.isArray(o.drafts) || !o.drafts.every(pair)) return;
   owner = o.owner;
   for (const [k, text] of o.drafts) drafts.set(k, text);
+  // 正在回覆哪一則跟著文字回來
+  if (Array.isArray(o.replies)) for (const x of o.replies) if (Array.isArray(x) && drafts.has(x[0]) && isReplyTo(x[1])) setReplying(x[0], x[1]);
   notify();
 }
 
@@ -155,6 +159,7 @@ export function clearChatDrafts(): void {
   drafts.clear();
   aborted.clear();
   clearOutgoing();
+  clearReplying();
   clearAttachments();
   cleared += 1;
   notify();

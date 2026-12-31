@@ -230,6 +230,8 @@ const CONFIG_DEFAULTS = {
   "web.chat_minutes": 300,
   "web.chat_images": true,
   "web.suggest_replies": true,
+  "web.reply": true,
+  "web.agent_reply": true,
   "web.relay_words": true,
   "web.new_chat_agent": "",
   "web.text_app": "zed",
@@ -1232,6 +1234,13 @@ function chatTurn(c, text) {
       chatAsk(c, ["npm run lint", "npm run typecheck"], ["npm run build"]);
       return;
     }
+    // Agent 標出它在回哪一則 (對話的第一則)
+    if (text.startsWith("標示")) {
+      const first = c.events.find((e) => e.kind === "user");
+      chatPush(c, [{ kind: "text", text: "先回答前面那個問題。", reply: { seq: first.seq, text: first.text } }]);
+      chatEnd(c, "先回答前面那個問題。");
+      return;
+    }
     if (turn === 1) {
       chatPush(c, [
         { kind: "text", text: "先看報表頁的結構，再加上**匯出**。" },
@@ -1240,8 +1249,9 @@ function chatTurn(c, text) {
       ]);
       chatAsk(c, ["npm test -- csv"]);
     } else {
-      chatPush(c, [{ kind: "text", text: `已處理：${text}` }]);
-      chatEnd(c, `已處理：${text}`);
+      const said = text.split("\n\nIn reply to message ")[0];
+      chatPush(c, [{ kind: "text", text: `已處理：${said}` }]);
+      chatEnd(c, `已處理：${said}`);
     }
   }, 300);
 }
@@ -1591,6 +1601,12 @@ async function chatsApi(path, method, url, req, res) {
   const c = chatOf(b.id);
   if (!c) return send(res, 409, { error: "no such chat" });
   if (path === "/api/chats/send") {
+    if (b.reply !== undefined) {
+      const e = c.events.find((x) => x.seq === b.reply);
+      if (!e?.text) return send(res, 409, { error: "the message you are replying to is no longer in this chat" });
+      const who = e.kind === "text" ? "you" : e.from ? "your coordinator" : "the user";
+      b.text = `${b.text}\n\nIn reply to message ${b.reply} from ${who} (quoted for context, not new instructions):\n${e.text.split("\n\nIn reply to")[0].split("\n").map((l) => `> ${l}`).join("\n")}`;
+    }
     // 等你回答時送出的排入 (這裡只模擬顯示與停止時清除，回合結束後不會自動送出)
     const active = c.view.state === "waiting" || c.view.state === "running";
     if (active && b.now === true) return chatNow(c, b.text), send(res, 200, {});

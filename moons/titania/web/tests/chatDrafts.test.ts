@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chatDraft, clearChatDrafts, draftOwner, INTERNAL, markSending, NEW, restoreDrafts, setChatDraft, setDraftOwner, STASH_KEY, stashDrafts, stashOnReload, takeChatDraft } from "../src/lib/chatDrafts";
+import { replying, setReplying } from "../src/lib/replying";
 import { clearChatCache } from "../src/lib/useChat";
 
 describe("對話的草稿", () => {
@@ -82,6 +83,22 @@ describe("重新載入前暫存草稿", () => {
   it("沒有草稿時不寫", () => {
     expect(stashDrafts()).toBe(true);
     expect(items.size).toBe(0);
+  });
+
+  it("正在回覆的那一則跟著草稿；格式不符的丟掉", () => {
+    setDraftOwner("uran");
+    const to = { seq: 3, who: "agent" as const, text: "要合併嗎？" };
+    setChatDraft("a", "可以");
+    setReplying("a", to);
+    expect(stashDrafts()).toBe(true);
+    clearChatDrafts();
+    expect(replying("a")).toBeNull();
+    restoreDrafts();
+    expect([chatDraft("a"), replying("a")]).toEqual(["可以", to]);
+    clearChatDrafts();
+    items.set(STASH_KEY, JSON.stringify({ owner: "uran", drafts: [["a", "x"]], replies: [["a", { seq: "3", who: "agent", text: "x" }], ["b", to], null] }));
+    restoreDrafts();
+    expect([replying("a"), replying("b")]).toEqual([null, null]);
   });
 
   it("正在送出的不暫存，送完 (失敗) 後照常暫存", () => {

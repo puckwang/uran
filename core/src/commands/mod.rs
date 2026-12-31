@@ -20,6 +20,7 @@ mod chat;
 mod chat_files;
 mod chat_images;
 mod chat_jobs;
+mod chat_reply;
 pub(crate) mod claude_cmd;
 mod claude_edit;
 mod claude_market;

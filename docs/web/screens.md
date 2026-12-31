@@ -463,7 +463,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
     - 這台連到的每台[主機](../hosts.md)：位址、主機指紋、它的設定跟不跟著這台電腦、可以指揮哪些 Agent、怎麼移除；最後一張是怎麼加入
     - 連進來的電腦：是否允許、取了名稱的電腦與指紋、設定跟著哪一台
     - 不再跟著別台要用對方的公鑰：在被跟著的電腦上看時直接帶入，在那台自己的 WebUI 則寫先到對方執行 `uran host list`
-- WebUI：登出其他 session (完成後顯示登出幾個)，看最近 30 天的最新 20 筆登入紀錄。除了 `web.dev_port`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.suggest_replies`、`web.relay_words`、`web.new_chat_agent`、`web.self_wakes`、`web.watch_wakes_per_day`、`web.watch_pipelines` 都唯讀；密碼只顯示最後變更時間，憑證顯示由 uran 簽發或自備與到期日。
+- WebUI：登出其他 session (完成後顯示登出幾個)，看最近 30 天的最新 20 筆登入紀錄。除了 `web.dev_port`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.suggest_replies`、`web.reply`、`web.agent_reply`、`web.relay_words`、`web.new_chat_agent`、`web.self_wakes`、`web.watch_wakes_per_day`、`web.watch_pipelines` 都唯讀；密碼只顯示最後變更時間，憑證顯示由 uran 簽發或自備與到期日。
 - 權限：每個 GitLab、GitHub 操作一列 (接手未指派的任務在任務佇列)，選允許、詢問、拒絕，見 [GitLab 設定](../gitlab/configuration.md) 與 [GitHub 設定](../github/configuration.md#操作的權限)；「Bash 指令」有兩列規則的[權限模式](../configuration.md#權限模式) (定義 alias 等、臨時換套件來源)，逐條設成不同時顯示「各規則不同」。放寬時確認，稽核記 `loosening`。
 - 內建規則：要核准的動作與每條內建規則的模式，可依關鍵字、分類、模式 (含「改過的」) 篩選；逐條改；勾選後才出現整批改與恢復預設。放寬先確認，列出變化與風險，收緊直接存。動作立即生效，規則在重建 agent 容器後生效。
 - 維護：每個 mirror 的專案、大小、最後 fetch 時間、使用的 repo 數。沒有 repo 使用的可刪除 (先確認)，登記已移除但資料夾還在的 repo 也算使用；10 分鐘內 fetch 過的不能刪。大小一次最多走訪 200,000 個項目、2 秒，超過時是下限；最後 fetch 時間沒變時沿用 10 分鐘內算過的值。

@@ -342,17 +342,20 @@ test("手機的用量趨勢圖：文字不跟著圖縮小", async ({ page }) => 
 
 test.describe("觸控", () => {
   test.use({ hasTouch: true, isMobile: true });
-  test("Agent 回覆的複製鈕在訊息下方靠左，一直看得到，按得到", async ({ page }) => {
+  test("Agent 回覆的「回覆」與複製鈕在訊息下方靠左，一直看得到，按得到", async ({ page }) => {
     const { main } = (await (await page.request.get("/__e2e/coordinator")).json()) as { main: number };
     await login(page);
     await page.goto(`/#/chats/${main}`);
     const msg = page.locator(".ch-text").first();
     const copy = msg.locator(".ch-copy");
     await expect(copy).toBeVisible();
-    const [m, c, p] = [(await msg.boundingBox())!, (await copy.boundingBox())!, (await msg.locator("p").last().boundingBox())!];
+    const [m, c, p] = [(await msg.boundingBox())!, (await copy.locator("svg").first().boundingBox())!, (await msg.locator("p").last().boundingBox())!];
     expect(c.y).toBeGreaterThanOrEqual(p.y + p.height);
     expect(Math.abs(c.x - m.x)).toBeLessThan(16);
-    const b = (await copy.getByRole("button").boundingBox())!;
-    expect(Math.min(b.width, b.height)).toBeGreaterThanOrEqual(44);
+    await expect(copy.getByRole("button")).toHaveCount(2);
+    for (const one of await copy.getByRole("button").all()) {
+      const b = (await one.boundingBox())!;
+      expect(Math.min(b.width, b.height)).toBeGreaterThanOrEqual(44);
+    }
   });
 });

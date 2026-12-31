@@ -557,8 +557,11 @@ mod tests {
                 plugins,
                 model,
                 true,
-                true,
-                true,
+                super::super::chat::ChatPrompts {
+                    replies: true,
+                    reply_to: true,
+                    relay: true,
+                },
                 true,
                 false,
             )
@@ -602,8 +605,11 @@ mod tests {
                 &[],
                 None,
                 confirm,
-                true,
-                true,
+                super::super::chat::ChatPrompts {
+                    replies: true,
+                    reply_to: true,
+                    relay: true,
+                },
                 retro,
                 false,
             );

@@ -175,6 +175,8 @@ fn log_events(lines: &[serde_json::Value], mask: &dyn Fn(&str) -> String) -> (Ve
         for mut e in events.into_iter().rev().filter(|e| e.kind != "turn_end") {
             e.ts_ms = ts;
             e.turn = 1;
+            // 這份紀錄沒有對話的序號：不標回覆哪一則
+            e.reply = None;
             bytes += serde_json::to_string(&e).map_or(0, |s| s.len());
             if out.len() >= LOG_EVENTS || bytes > LOG_BYTES {
                 dropped = true;
