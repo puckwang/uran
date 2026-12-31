@@ -47,23 +47,34 @@ export function chatRing(state: string): AvatarRing {
   }
 }
 
-/** 有 Thread (含下層的) 等你回答的最上層主對話 */
-export function threadsWaiting(rows: readonly { id: string; parent?: string | null; state: string }[]): ReadonlySet<string> {
-  const by = new Map(rows.map((c) => [c.id, c]));
-  const out = new Set<string>();
-  for (const c of rows) {
-    if (c.state !== "waiting") continue;
-    let top = c;
-    // 層數最多 3，另防資料互相指向
-    for (let i = 0; i < 8; i++) {
-      const p = by.get(top.parent ?? "");
-      if (!p) break;
-      top = p;
-    }
-    if (top !== c) out.add(top.id);
-  }
+type Nested = { id: string; parent?: string | null; state: string };
+
+/** 往上的每一層 (由近到遠)；層數最多 3，另防資料互相指向 */
+function ancestors<T extends Nested>(c: T, by: ReadonlyMap<string, T>): T[] {
+  const out: T[] = [];
+  for (let p = by.get(c.parent ?? ""); p && p !== c && out.length < 8 && !out.includes(p); p = by.get(p.parent ?? "")) out.push(p);
   return out;
 }
+
+/** 有 Thread (含下層的) 等你回答的最上層主對話 */
+export function threadsWaiting(rows: readonly Nested[]): ReadonlySet<string> {
+  const by = new Map(rows.map((c) => [c.id, c]));
+  return new Set(rows.filter((c) => c.state === "waiting").flatMap((c) => ancestors(c, by).slice(-1)).map((c) => c.id));
+}
+
+/** 對話 → 底下 (含下層的) 執行中的 Thread 段數；沒有的不列。每一層都算：上一層被篩掉或封存時，中間那層自成一列 */
+export function threadsRunning(rows: readonly Nested[]): ReadonlyMap<string, number> {
+  const by = new Map(rows.map((c) => [c.id, c]));
+  const out = new Map<string, number>();
+  for (const c of rows) if (c.state === "running") for (const p of ancestors(c, by)) out.set(p.id, (out.get(p.id) ?? 0) + 1);
+  return out;
+}
+
+/** 主對話那列要標的執行中 Thread 段數：扣掉底下列出的 (它們自己的頭像會轉) */
+export const hiddenRuns = (id: string, listed: readonly { chat: { state: string } }[], runs: ReadonlyMap<string, number>): number => Math.max(0, (runs.get(id) ?? 0) - listed.filter((t) => t.chat.state === "running").length);
+
+/** `hiddenRuns` 的說明 (title 與螢幕閱讀器) */
+const runsText = (n: number): string => (n > 0 ? `${n} 段 Thread 執行中` : "");
 
 /** 等你處理的排在最前 (其餘維持原本的順序) */
 export const waitingFirst = <T,>(rows: readonly T[], first: (x: T) => boolean): T[] => [...rows.filter(first), ...rows.filter((x) => !first(x))];
@@ -175,12 +186,21 @@ export const navAgent = (agents: readonly string[], agent: string): string => (a
 /** 沒有頭像時的狀態：顏色同頭像外框，形狀也不同 (完成實心圓、等你三角形、失敗方形、執行中轉圈、其他空心圓) */
 const StateMark = ({ state }: { state: string }) => <span className={`navc-st navc-st-${chatRing(state)}`} aria-hidden="true" />;
 
+/** 列尾的「轉圈 + 段數」：底下沒列出的 Thread 在執行 (主對話自己的狀態在頭像外框) */
+export const RunsMark = ({ n }: { n: number }) => (
+  <span className="navc-runs num" title={runsText(n)}>
+    <StateMark state="running" />
+    <span aria-hidden="true">{n}</span>
+    <span className="sr-only">{runsText(n)}</span>
+  </span>
+);
+
 /** level：縮排在主對話底下的第幾層 Thread (0 為不縮排，沒有縮排的 Thread 以圖示表示)；toggle：蓋在頭像上的開關；under：在哪個 Agent 的群裡 (同一個 Agent 的不重複頭像，只留狀態) */
-function Row({ c, under, level = 0, toggle, current, unread = false, threadWaits = false, flowWaits = false, confirms = 0, top, onPick, onRename, onChanged }: { top?: string; c: OnHost<ChatView>; under?: string; level?: number; toggle?: ReactNode; current: string | null; unread?: boolean; threadWaits?: boolean; flowWaits?: boolean; confirms?: number; onPick: () => void; onRename: (c: ChatView) => void; onChanged: () => void }) {
+function Row({ c, under, level = 0, toggle, current, unread = false, threadWaits = false, threadRuns = 0, flowWaits = false, confirms = 0, top, onPick, onRename, onChanged }: { top?: string; c: OnHost<ChatView>; under?: string; level?: number; toggle?: ReactNode; current: string | null; unread?: boolean; threadWaits?: boolean; threadRuns?: number; flowWaits?: boolean; confirms?: number; onPick: () => void; onRename: (c: ChatView) => void; onChanged: () => void }) {
   const href = useHref();
   const on = c.id === current;
   const l = chatLabel(c.state);
-  const status = [unread ? `${l.text}，未讀` : l.text, threadWaits ? "有 Thread 等你回答" : "", flowWaits ? "流程等你" : "", confirms > 0 ? `${confirms} 筆待追認` : "", planText(c.plan)].filter(Boolean).join("，");
+  const status = [unread ? `${l.text}，未讀` : l.text, threadWaits ? "有 Thread 等你回答" : "", runsText(threadRuns), flowWaits ? "流程等你" : "", confirms > 0 ? `${confirms} 筆待追認` : "", planText(c.plan)].filter(Boolean).join("，");
   return (
     <li className={level > 0 ? levelClass("navc-li navc-nested", level) : "navc-li"}>
       {toggle}
@@ -192,6 +212,7 @@ function Row({ c, under, level = 0, toggle, current, unread = false, threadWaits
         </span>
         {level === 0 ? under === undefined && <HostTag host={c.host} /> : c.host !== top && <HostTag host={c.host} here />}
         {(c.state === "waiting" || threadWaits || flowWaits) && <span className="navc-wait">{c.state === "waiting" ? "等你" : threadWaits ? "Thread 等你" : "流程等你"}</span>}
+        {threadRuns > 0 && !threadWaits && <RunsMark n={threadRuns} />}
         {confirms > 0 && <span className="navc-cf num">{confirms}</span>}
         {unread && <span className={c.state === "failed" ? "navc-dot bad" : "navc-dot done"} aria-hidden="true" />}
       </a>
@@ -364,6 +385,7 @@ export function NavChats({ current, onPick }: { current: string | null; onPick: 
   const agents = [...new Set(all.map((c) => c.agent))].sort();
   const agent = navAgent(agents, picked);
   const waits = threadsWaiting(all);
+  const runningIn = threadsRunning(all);
   const chats = navChats(all, agent, new Set([...waits, ...flowWaits]), current);
   const open = withRuns(chats, agent === "" ? runs : []);
   const cf = useConfirmations().list;
@@ -377,7 +399,7 @@ export function NavChats({ current, onPick }: { current: string | null; onPick: 
   const [seen] = useSeen();
   const rowIn = (under?: string): RowOf => (c, level, listed, folded, toggle, top) => (
     <ItemScope key={c.id} of={c}>
-      <Row top={top} c={c} under={under} level={level} toggle={toggle} current={current} unread={isUnread(c, seen, current)} threadWaits={(folded || agent !== "") && waits.has(c.id)} flowWaits={flowWaits.has(c.id)} confirms={level > 0 ? confirms.own.get(c.id) : hiddenConfirms(c.id, listed, confirms)} onPick={onPick} onRename={setRenaming} onChanged={list.reload} />
+      <Row top={top} c={c} under={under} level={level} toggle={toggle} current={current} unread={isUnread(c, seen, current)} threadWaits={(folded || agent !== "") && waits.has(c.id)} threadRuns={level > 0 ? 0 : hiddenRuns(c.id, listed, runningIn)} flowWaits={flowWaits.has(c.id)} confirms={level > 0 ? confirms.own.get(c.id) : hiddenConfirms(c.id, listed, confirms)} onPick={onPick} onRename={setRenaming} onChanged={list.reload} />
     </ItemScope>
   );
   const row = rowIn();

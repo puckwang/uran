@@ -72,6 +72,7 @@
     - 每個 Agent 各自設定：自己調設定、提議改設定、起草 uran 的 Issue、uran 使用說明 (內建的 `uran` Skill)
 
 ### Changed
+- 對話清單看得出 Thread 在執行：主 Agent 閒置、Thread 收合時，主對話列尾標轉圈與執行中的段數
 - GitLab 參照 (`group/project!12`、`group/project#3`) 除了對話，在待辦、審核、大廳、任務、流程、排程、稽核、總覽、檔案預覽與你自己的訊息裡也能點。見 [docs/web/components.md](docs/web/components.md#gitlab-參照)
 - 流程頁的版面改成和 Agent 頁一樣：清單是有縮圖的卡片，看得到有哪些 Agent、是不是在等你；一個流程以左側選單切換流程圖、執行紀錄與版本
     - 新增流程改用對話框，隨時可以取消；按「新增」就存好，再開啟讓你改

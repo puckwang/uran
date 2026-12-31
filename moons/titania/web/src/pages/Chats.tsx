@@ -27,7 +27,7 @@ import { replying, setReplying, useReplying } from "../lib/replying";
 import { Composer, isTouch, NOW_KEY, type ComposerFiles } from "../components/Composer";
 import { FlowCard } from "../components/FlowCard";
 import { useSlashMenu } from "../components/SlashMenu";
-import { chatRing, threadsWaiting, waitingFirst } from "../components/NavChats";
+import { chatRing, hiddenRuns, RunsMark, threadsRunning, threadsWaiting, waitingFirst } from "../components/NavChats";
 import { Icon, type IconName } from "../components/Icon";
 import { NewWindowItem } from "../components/NewWindowItem";
 import { Menu } from "../components/Menu";
@@ -148,7 +148,7 @@ const WIDTH_LABEL: Record<ChatWidth, string> = { narrow: "窄", normal: "標準"
 const WIDTH_ICON: Record<ChatWidth, IconName> = { narrow: "shrink", normal: "doc", wide: "expand", full: "expand" };
 
 /** 清單的一列：標題、狀態 · Agent · 來源 · 最後活動。level：縮排在主對話底下的第幾層 Thread (0 為不縮排) */
-function ChatRow({ c, on, now, threads, fold, level = 0, top }: { top?: string; c: OnHost<ChatView>; on: boolean; now: number; threads: number; fold?: ReactNode; level?: number }) {
+function ChatRow({ c, on, now, threads, runs = 0, fold, level = 0, top }: { top?: string; c: OnHost<ChatView>; on: boolean; now: number; threads: number; runs?: number; fold?: ReactNode; level?: number }) {
   const href = useHref();
   const l = chatLabel(c.state);
   return (
@@ -169,6 +169,7 @@ function ChatRow({ c, on, now, threads, fold, level = 0, top }: { top?: string; 
           {c.origin === "flow" && <span>· 流程</span>}
           {c.origin === "lobby" && <span>· 大廳</span>}
           {threads > 0 && <span>· {threads} 段 Thread</span>}
+          {runs > 0 && <RunsMark n={runs} />}
           {(c.parent ?? null) !== null && (level > 0 ? <span className="sr-only">第 {level} 層 Thread</span> : <span>· Thread</span>)}
           {c.task_id !== null && <span>· #{c.task_id}</span>}
           <span>· <When ts={c.updated_ms} now={now} /></span>
@@ -180,7 +181,7 @@ function ChatRow({ c, on, now, threads, fold, level = 0, top }: { top?: string; 
 }
 
 /** 一組：對話與縮排在底下的 Thread。預設收合；開啟的是這組的對話，或有 Thread 等你回答時展開 */
-function ChatGroupRows({ group, id, now, threads }: { group: ChatGroup<OnHost<ChatView>>; id: string | null; now: number; threads: number }) {
+function ChatGroupRows({ group, id, now, threads, running }: { group: ChatGroup<OnHost<ChatView>>; id: string | null; now: number; threads: number; running: ReadonlyMap<string, number> }) {
   const { chat, threads: rows } = group;
   const auto = chat.id === id || rows.some((t) => t.chat.id === id || t.chat.state === "waiting");
   const [pref, setPref] = useState<boolean | null>(null);
@@ -193,7 +194,7 @@ function ChatGroupRows({ group, id, now, threads }: { group: ChatGroup<OnHost<Ch
     ) : undefined;
   return (
     <>
-      <ChatRow c={chat} on={chat.id === id} now={now} threads={threads} fold={fold} />
+      <ChatRow c={chat} on={chat.id === id} now={now} threads={threads} runs={hiddenRuns(chat.id, open ? rows : [], running)} fold={fold} />
       {open && rows.map((t) => <ChatRow key={t.chat.id} c={t.chat} on={t.chat.id === id} now={now} threads={0} level={t.level} top={chat.host} />)}
     </>
   );
@@ -229,6 +230,8 @@ function ChatGroups({ list, all, agent, q }: { list: Pick<ApiState<ChatList>, "d
   const rows = all.filter((c) => (agent === "" || c.agent === agent) && (needle === "" || clean(c.title).toLowerCase().includes(needle)));
   // 等你回答的 (含 Thread 在等的主對話) 排在最前：待辦的「回答」連到這裡
   const waits = threadsWaiting(rows);
+  // 被篩掉的 Thread 在執行時也標在主對話
+  const running = threadsRunning(listedChats(list.data));
   const groups = waitingFirst(nestThreads(rows), (g) => g.chat.state === "waiting" || waits.has(g.chat.id));
   const open = groups.filter(groupOpen);
   const archived = groups.filter((g) => !groupOpen(g));
@@ -250,7 +253,7 @@ function ChatGroups({ list, all, agent, q }: { list: Pick<ApiState<ChatList>, "d
       <ul className="ch-rows ch-all-rows" aria-label="對話">
         {open.map((g) => (
           <ItemScope key={g.chat.id} of={g.chat}>
-            <ChatGroupRows group={g} id={null} now={now} threads={g.chat.threads ?? 0} />
+            <ChatGroupRows group={g} id={null} now={now} threads={g.chat.threads ?? 0} running={running} />
           </ItemScope>
         ))}
       </ul>
@@ -264,7 +267,7 @@ function ChatGroups({ list, all, agent, q }: { list: Pick<ApiState<ChatList>, "d
             <ul className="ch-rows ch-all-rows" aria-label="已封存的對話">
               {archived.map((g) => (
                 <ItemScope key={g.chat.id} of={g.chat}>
-                  <ChatGroupRows group={g} id={null} now={now} threads={g.chat.threads ?? 0} />
+                  <ChatGroupRows group={g} id={null} now={now} threads={g.chat.threads ?? 0} running={running} />
                 </ItemScope>
               ))}
             </ul>
