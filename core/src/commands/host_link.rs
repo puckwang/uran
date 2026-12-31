@@ -938,6 +938,8 @@ impl Link {
                         self.ports.sync(&want, &asked, &reserved, Hosts::of(&cfg));
                     }
                 }
+                // 再看一次：問的途中斷線時不開，不然馬上又會關掉
+                let up = matches!(self.status(), Status::Connected { .. });
                 if up && Instant::now() >= retry && tunnel.as_ref().is_none_or(|t| t.is_finished()) {
                     retry = Instant::now() + PORTS_EVERY * 2;
                     tunnel = Some(scope.spawn(|| {
