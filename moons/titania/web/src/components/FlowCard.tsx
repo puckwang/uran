@@ -16,6 +16,7 @@ import { AgentAvatar, AgentName } from "./AgentAvatar";
 import { Decide, Jump, type RunAct, useSeatLink } from "./FlowPanel";
 import { Icon } from "./Icon";
 import { BadText, Btn, Dot, Txt } from "./ui";
+import { RefText } from "./RefText";
 
 const OVER = ["done", "stopped"];
 
@@ -78,7 +79,7 @@ export function FlowCard({ id, name, open }: { id: number; name: string; open: (
           </Btn>
         )}
       </div>
-      <Txt className="fc-task" value={data.run.text} />
+      <RefText className="fc-task" value={data.run.text} />
       <ol className="fc-steps">
         {cardNodes(data).map((n) => (
           <Row key={n.id} node={n} step={lastStep(data, n.id)} open={open} />
@@ -115,7 +116,7 @@ export function FlowCard({ id, name, open }: { id: number; name: string; open: (
           <Jump run={data} from={null} busy={act.busy} act={send} />
         </div>
       )}
-      {last !== null && <Txt className="fc-last" value={last} />}
+      {last !== null && <RefText className="fc-last" value={last} />}
     </section>
   );
 }

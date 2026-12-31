@@ -98,6 +98,7 @@ import { checkGitlabTitle, checkNoteBody, checkTaskBody, nfc } from "../lib/vali
 import { AgentAvatar } from "../components/AgentAvatar";
 import { NoQueueAgent } from "../components/ChatDialogs";
 import { queueNames } from "../lib/modes";
+import { Refd } from "../components/RefText";
 
 const KINDS: { value: GitLabKind; label: string }[] = [
   { value: "mr", label: "Merge requests" },
@@ -1255,7 +1256,7 @@ function Activity({ r, o, gl, isMr, bot, send, busy, on, askDelete }: { r: ItemR
                       </button>
                     )}
                   </p>
-                  {n.system ? <p className="dim">{clean(n.body)}</p> : <GitLabMarkdown source={n.body} gl={gl} />}
+                  {n.system ? <p className="dim"><Refd text={clean(n.body)} project={gl.path} /></p> : <GitLabMarkdown source={n.body} gl={gl} />}
                   {n.body_truncated && <Truncated url={o.web_url} />}
                 </div>
               ))}

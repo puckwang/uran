@@ -7,6 +7,7 @@ import { useVolatile } from "../lib/unsaved";
 import { useRowGuard } from "../lib/useRowGuard";
 import { sendsOnEnter } from "./Composer";
 import { Icon } from "./Icon";
+import { Refd } from "./RefText";
 import { Btn, PlainBtn } from "./ui";
 
 /** 移焦點並把整張卡片 (含下方的按鈕) 捲進畫面；已經看得到時不動 */
@@ -22,7 +23,7 @@ function Title({ q, id }: { q: Question; id?: string }) {
     <>
       {q.header !== "" && <span className="ch-q-h">{q.header}</span>}
       <span id={id} className="ch-q-t">
-        {q.question}
+        <Refd text={q.question} />
         {q.multiSelect && <span className="ch-q-multi">可複選</span>}
       </span>
     </>

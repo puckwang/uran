@@ -44,6 +44,7 @@ import { clean } from "../lib/text";
 import { useAction } from "../lib/useApi";
 import { useRowGuard } from "../lib/useRowGuard";
 import { decidingOf, type Verb } from "../lib/useDecide";
+import { RefText } from "../components/RefText";
 
 export type Scope = "pending" | "done";
 const ALL = "";
@@ -364,7 +365,7 @@ function Notices({ data, scheduled, action, onChange }: { data: OnHost<NoticeVie
       {rows.map((n) => (
         <article key={hostKey(n.host, n.id)} className="ap-line">
           <span className="tag">{NOTICE_KIND[n.kind] ?? n.kind}</span>
-          <span className="ap-line-a">{clean(n.kind === "agent" ? `${n.agent}：${n.text}` : noticeText(n.text, n.kind))}</span>
+          <RefText className="ap-line-a" value={n.kind === "agent" ? `${n.agent}：${n.text}` : noticeText(n.text, n.kind)} of={n} />
           {n.untrusted && <span className="tag warn">不受信任</span>}
           <HostTag host={n.host} />
           <span className="sp" />
@@ -716,7 +717,7 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
         message={approving ? `要核准下面 ${approving.length} 筆嗎？` : null}
         title="一次核准多筆"
         confirmLabel={`核准 ${approving?.length ?? 0} 筆`}
-        facts={approving?.map((a): Fact => [`#${hostKey(a.host, a.id)} ${clean(actionLabel(a.action))}`, <ApprovalLine a={a} />])}
+        facts={approving?.map((a): Fact => [`#${hostKey(a.host, a.id)} ${clean(actionLabel(a.action))}`, <ItemScope of={a}><ApprovalLine a={a} /></ItemScope>])}
         onCancel={() => setApproving(null)}
         onConfirm={() => {
           const list = approving;

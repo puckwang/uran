@@ -83,6 +83,7 @@ import { useRowGuard } from "../lib/useRowGuard";
 import { ALLOW_SCOPE, allowFor, ElsewhereLink, hostEventText, IDN_WARNING, type Allow } from "./Audit";
 import type { ItemRef } from "../lib/gitlab";
 import type { BoardState } from "./BoardWidgets";
+import { RefText } from "../components/RefText";
 
 /** 側邊欄的對象：widget 的完整內容、Agent、環境，或清單的一列 (欄位與值) */
 export type BladeTarget =
@@ -1348,7 +1349,7 @@ export function GitlabBody({ s, full }: { s: Shared; full: boolean }) {
                 </td>
                 <td className="mono nw" title={clean(ref)}>
                   <span className="ov-clip">
-                    <Txt value={ref} />
+                    <RefText value={ref} />
                   </span>
                 </td>
                 <td>
@@ -1362,7 +1363,7 @@ export function GitlabBody({ s, full }: { s: Shared; full: boolean }) {
                       <Tip tone="bad" text={e.reason ? clean(e.reason) : "被拒或失敗"} />{" "}
                     </>
                   )}
-                  <Txt value={result} />
+                  <RefText value={result} />
                 </td>
               </tr>
             ))}
@@ -1885,7 +1886,7 @@ export function AuditBody({ s, full }: { s: Shared; full: boolean }) {
                   <Txt value={hostEventText(e.event)} />
                 </td>
                 <td className={full ? "dim ov-wrap ov-grow" : "dim ellipsis ov-grow"}>
-                  <Txt value={e.summary} />
+                  <RefText value={e.summary} />
                 </td>
               </tr>
             ))}
@@ -1959,7 +1960,7 @@ export function AgentBlade({ s, name }: { s: Shared; name: string }) {
                 <li key={t.key}>
                   <span className={{ bad: "c-bad", ask: "c-warn", wait: "dim", run: "dim", ok: "dim" }[ticketState(t).tone]}>{ticketState(t).text}</span>{" "}
                   {t.taskId === null ? (
-                    <Txt value={t.title ?? ""} />
+                    <RefText value={t.title ?? ""} />
                   ) : (
                     <a href={href({ page: "overview", task: t.taskId })}>
                       #{t.taskId} {t.title ? <Txt value={t.title} /> : null}
@@ -2058,7 +2059,7 @@ export function RowBlade({ fields }: { fields: readonly (readonly [string, strin
       {fields.map(([k, v]) => [
         <dt key={`k-${k}`}>{k}</dt>,
         <dd key={`v-${k}`} className="ov-wrap">
-          <Txt value={v} />
+          <RefText value={v} />
         </dd>,
       ])}
     </dl>

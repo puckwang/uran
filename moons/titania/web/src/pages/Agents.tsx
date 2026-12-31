@@ -43,6 +43,7 @@ import { clean } from "../lib/text";
 import { COORDINATE_HELP, coordinateOptions, farOptions, isFar, MAX_COORDINATES, readTargets, writeTargets } from "../lib/coordinate";
 import { APPROVABLE, approveGroups, APPROVE_MODEL_LABEL, approveRisks, CONDUCT_RANGE, conductError, coordinatesOf, depthHint, EFFORTS, instantApproval, loosening, LOOSEN_FACTS, MAX_DEPTH, MODE_HELP, MODE_LABEL, modeState, toggleGroup, TREE_MEMORY_HINT, type CoordScope, type ModeState } from "../lib/modes";
 import { isCustomModel, MODEL_CUSTOM, modelOptions, parseModel, PERMISSION_MODE_HELP, PERMISSION_MODE_OPTIONS, toggle, usedModels } from "../lib/agentModel";
+import { RefText } from "../components/RefText";
 
 const CHIP: Record<string, string> = { run: "chip run", warn: "chip warn", ok: "chip ok" };
 /** 程序的指令：預設截斷；按下 (滑鼠或鍵盤) 展開完整內容 (伺服器已遮蔽、截到 200 字元) */
@@ -820,9 +821,9 @@ function AgentLessons({ name, lessons, onRemoved }: { name: string; lessons: rea
         {lessons.map((l) => (
           <li key={l.id}>
             <div>
-              <Txt value={l.lesson} />
+              <RefText value={l.lesson} />
               <span className="dim">
-                原因：<Txt value={l.reason} />
+                原因：<RefText value={l.reason} />
               </span>
             </div>
             <button type="button" className="icon-btn" aria-label={`移除 ${clean(l.lesson)}`} title="移除" disabled={act.busy} onClick={() => setAsking(l)}>

@@ -10,7 +10,8 @@ import { useAction } from "../lib/useApi";
 import { nfc } from "../lib/validate";
 import { Context, Facts, pickText, Where } from "./Decision";
 import { Icon } from "./Icon";
-import { Btn, InlineError, Txt } from "./ui";
+import { Btn, InlineError } from "./ui";
+import { RefText } from "./RefText";
 
 export function NotedConfirmation({ id, question, answered }: { id: number; question: string; answered: boolean }) {
   const host = useHost();
@@ -62,7 +63,7 @@ export function ConfirmCard({ c, reload, paused = false, listed = false }: { c: 
     <section className="cf-inline" aria-label={name} data-row={hostKey(host ?? undefined, c.id)}>
       <h4 tabIndex={-1} data-row-focus="">
         <Icon name="diamond" size={14} />
-        <Txt value={c.question} />
+        <RefText value={c.question} of={c} />
       </h4>
       {listed ? (
         <Where c={c}>

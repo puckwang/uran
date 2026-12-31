@@ -14,6 +14,7 @@ import type { Picked } from "./FlowCanvas";
 import { Icon } from "./Icon";
 import { Select } from "./Select";
 import { Btn, Dot, Field, InfoTip, SelectField, Txt } from "./ui";
+import { RefText } from "./RefText";
 
 const HELP = {
   runs: "同一個步驟做到這個次數後，再走到它時會停下來問你。避免一直退回、一直改。",
@@ -293,7 +294,7 @@ export function Decide({ hint, busy, onDecide, rows = 3 }: { rows?: number; hint
   const error = checkBody(note, MAX_DO, true);
   return (
     <div className="fl-decide">
-      {hint !== "" && <Txt className="fl-text" value={hint} />}
+      {hint !== "" && <RefText className="fl-text" value={hint} />}
       <Field label="說明" help="可以不填。會交給下一步的 Agent。" error={error}>
         <textarea rows={rows} value={note} onChange={(e) => setNote(e.target.value)} />
       </Field>
@@ -334,7 +335,7 @@ function StepCard({ step, def }: { step: FlowStep; def: FlowNode | undefined }) 
         第 {step.nth} 次 <Dot tone={state.tone}>{step.outcome === null ? state.label : clean(outcomeText(def, step.outcome))}</Dot>
         {step.state !== "limit" && <span className="dim">{shortTime(step.started_ms, now)}</span>}
       </h3>
-      {step.note !== "" && <Txt className="fl-text" value={step.note} />}
+      {step.note !== "" && <RefText className="fl-text" value={step.note} />}
       {step.seats.map((s) => (
         <div key={s.agent} className="fl-seat">
           <span className="fl-row">
@@ -353,7 +354,7 @@ function StepCard({ step, def }: { step: FlowStep; def: FlowNode | undefined }) 
               <Txt value={seatError(s)!} />
             </span>
           )}
-          {s.cut ? <span className="dim">較舊的結果請到對話看</span> : s.text !== "" && <Txt className="fl-text" value={s.text} />}
+          {s.cut ? <span className="dim">較舊的結果請到對話看</span> : s.text !== "" && <RefText className="fl-text" value={s.text} />}
         </div>
       ))}
     </section>

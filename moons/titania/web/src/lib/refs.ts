@@ -2,16 +2,16 @@
 
 import { lines, splitPaths, wholePath, type FileRef } from "./filePath";
 import { linkRefs } from "./gitlab";
-import { chatGitlabBase, safeHref } from "./markdown";
+import { safeHref } from "./markdown";
 
 export type Ref = { kind: "file"; text: string; file: FileRef } | { kind: "link"; text: string; href: string } | { kind: "text"; text: string };
 
-export function refOf(text: string, gitlabUrl: unknown): Ref {
+export function refOf(text: string, base: string | null): Ref {
   const t = text.trim();
   const url = safeHref(t);
   if (url !== null) return { kind: "link", text: t, href: url };
   // 只有完整的 `group/project!12`：`!12` 看不出是哪個專案
-  const [one, more] = linkRefs(t, chatGitlabBase(gitlabUrl), null, false);
+  const [one, more] = linkRefs(t, base, null, false);
   if (more === undefined && typeof one === "object") return { kind: "link", text: t, href: one.href };
   const whole = wholePath(t) ?? inline(t);
   return whole === null ? { kind: "text", text: t } : { kind: "file", text: t, file: whole };

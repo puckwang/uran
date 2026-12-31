@@ -9,6 +9,7 @@ import { restoredKind } from "../lib/restored";
 import { clean } from "../lib/text";
 import { useAction } from "../lib/useApi";
 import { Btn, Confirm, InfoTip, MessageBar, Txt } from "./ui";
+import { RefText } from "./RefText";
 
 const FIRST = 5;
 
@@ -73,7 +74,7 @@ export function RestoredCard({ host, items, reload }: { host: string | null; ite
                     </>
                   )}
                 </span>
-                <Txt className="rs-text" value={r.text} />
+                <RefText className="rs-text" value={r.text} of={{ host: host ?? undefined }} />
               </span>
               <Btn className="sm" disabled={act.busy} aria-label={`不做 ${name}`} onClick={() => void decide([r], false)}>
                 不做

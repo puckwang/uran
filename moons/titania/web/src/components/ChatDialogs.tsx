@@ -18,6 +18,7 @@ import { clean } from "../lib/text";
 import { useApi } from "../lib/useApi";
 import { POLL } from "./OverviewContext";
 import { Btn, Dialog, InlineError, RiskNote, SelectField, Txt } from "./ui";
+import { RefText } from "./RefText";
 
 /** 設定好的 Agent 名稱 (讀到之前為 `null`)、讀取的錯誤與重試 */
 export function useAgentList(): { names: string[] | null; error: string | null; reload: () => void } {
@@ -47,7 +48,7 @@ function UntrustedCheck({ task, checked, onChange }: { task: TaskView; checked: 
           [
             "來源",
             <>
-              <Txt value={sourceLabel(task, null)} />
+              <RefText value={sourceLabel(task, null)} />
               {links.map((l) => (
                 <span key={l.href}>
                   {" · "}
@@ -58,7 +59,7 @@ function UntrustedCheck({ task, checked, onChange }: { task: TaskView; checked: 
               ))}
             </>,
           ],
-          ["標題", <Txt value={task.title} />],
+          ["標題", <RefText value={task.title} />],
           ["開始後", "內容只當資料；遇到權限詢問一律拒絕"],
         ]}
       />

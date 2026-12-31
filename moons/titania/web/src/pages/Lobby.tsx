@@ -38,6 +38,7 @@ import { useAction, useApi } from "../lib/useApi";
 import { nfc } from "../lib/validate";
 import { useNarrow, useTight } from "../lib/viewport";
 import { ChatPane, chatRoom, GRANT_DONE, PermitGroup, SPLIT_MIN } from "./Chats";
+import { RefText } from "../components/RefText";
 
 /** 新話題的草稿；回覆為 `lobby <話題 id>`，其他主機的前面加上主機。選過的 Agent 記在同名加 ` to` */
 const NEW_TOPIC = "lobby";
@@ -323,7 +324,7 @@ function Leaving({ topic, topics }: { topic: number | null; topics: readonly Lob
   const list = shown.map((x) => (
     <div key={x.id} className={topic === null ? "lb-me" : "lb-me next"}>
       <span className="lb-me-x">
-        <Txt value={x.text} />
+        <RefText value={x.text} />
         {x.state === "failed" && (
           <span className="lb-err" role="alert">
             沒有送出：

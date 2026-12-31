@@ -32,6 +32,7 @@ import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
 import { useRowGuard } from "../lib/useRowGuard";
 import { decidingOf, highRiskFacts, highRiskMessage, useDecide, type Deciding, type Verb } from "../lib/useDecide";
+import { Refd, RefText } from "../components/RefText";
 
 /** 計時的更新間隔 */
 const TICK_MS = 15_000;
@@ -106,7 +107,7 @@ function Origin({ o }: { o: TaskOrigin | null }) {
             <Txt value={ref} />
           </a>
         ) : (
-          <Txt className="bd-ref" value={ref} />
+          <RefText className="bd-ref" value={ref} />
         ))}
     </span>
   );
@@ -200,7 +201,7 @@ function DoneChip({ d }: { d: OnHost<DoneItem> }) {
       <a href={href({ page: "overview", task: d.taskId })}>
         <b>#{d.taskId}</b>
       </a>
-      <Txt value={d.title ?? ""} />
+      <RefText value={d.title ?? ""} />
       <span className="dim">
         <Txt value={d.agent ?? "—"} /> · {SOURCE_TEXT[d.source] ?? d.source} · {ago(d.ago)}
       </span>
@@ -282,7 +283,7 @@ function TicketCard({ t, act, now, known, onAgent }: { t: OnHost<Ticket>; act: T
       <UsageLine u={t.usage} />
       {t.wait?.text && (
         <footer>
-          <Txt className={t.wait.attention ? "bd-tk-why warn" : "bd-tk-why"} value={t.wait.text} />
+          <RefText className={t.wait.attention ? "bd-tk-why warn" : "bd-tk-why"} value={t.wait.text} />
         </footer>
       )}
       {t.stuck && (
@@ -372,7 +373,7 @@ function DoneCard({ d, known, onAgent }: { d: OnHost<DoneItem>; known: boolean; 
       {d.text && (
         <span className={d.outcome === "failed" ? "bd-d-t bad" : "bd-d-t"} title={clean(d.raw)}>
           {d.outcome === "failed" && <Icon name="alert" size={14} />}
-          {clean(d.text)}
+          <Refd text={clean(d.text)} />
         </span>
       )}
       <UsageLine u={d.usage} />
@@ -414,12 +415,12 @@ function DoneRow({ d }: { d: OnHost<DoneItem> }) {
         <EndIcon d={d} size={12} />
       </td>
       <td className="ellipsis ov-grow">
-        <a href={href({ page: "overview", task: d.taskId })}>#{d.taskId}</a> <Txt value={d.title ?? ""} />
+        <a href={href({ page: "overview", task: d.taskId })}>#{d.taskId}</a> <RefText value={d.title ?? ""} />
       </td>
       <td>
         <Txt className="t-name" value={d.agent ?? "—"} /> <span className="dim t-opt-s">· {SOURCE_TEXT[d.source] ?? d.source}</span> <HostTag host={d.host} />
       </td>
-      <td className="dim t-opt-s">{d.origin ? <Txt value={originLabel(d.origin)} /> : "—"}</td>
+      <td className="dim t-opt-s">{d.origin ? <RefText value={originLabel(d.origin)} /> : "—"}</td>
       <td className="num dim">{d.seconds === null ? "—" : formatDuration(d.seconds)}</td>
       <td className="num dim">{ago(d.ago)}</td>
       <td className="num t-opt">{u ? compactCount(u.tools) : "—"}</td>

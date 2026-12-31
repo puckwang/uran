@@ -1,7 +1,8 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { chatGitlabBase, GitLabMarkdown, Markdown, renderMarkdown, safeHref } from "../src/lib/markdown";
+import { gitlabUrlBase, setGitlabUrl } from "../src/lib/gitlabUrl";
+import { GitLabMarkdown, Markdown, renderMarkdown, safeHref } from "../src/lib/markdown";
 
 const html = (source: string) => renderToStaticMarkup(createElement(Markdown, { source }));
 
@@ -231,7 +232,11 @@ describe("中日韓文字旁的粗體", () => {
 });
 
 describe("對話中的 GitLab 參照與程式碼區塊", () => {
-  const chat = (source: string, gitlabUrl: string | null) => renderToStaticMarkup(createElement(Markdown, { source, linkify: true, gitlabUrl }));
+  const chat = (source: string, gitlabUrl: string | null, project: string | null = null) => {
+    setGitlabUrl(null, gitlabUrl);
+    return renderToStaticMarkup(createElement(Markdown, { source, linkify: true, project }));
+  };
+  const MR = "https://gitlab.example.com/team/web/-/merge_requests/4";
   it("有專案路徑的參照換成 gitlab.url 之下的連結", () => {
     const out = chat("修好 team/web!4 與 team/api#3", "https://gitlab.example.com/");
     expect(out).toContain('<a href="https://gitlab.example.com/team/web/-/merge_requests/4" rel="noopener noreferrer" target="_blank">team/web!4</a>');
@@ -242,8 +247,24 @@ describe("對話中的 GitLab 參照與程式碼區塊", () => {
     expect(chat("見 !12、#3 與 @alice", "https://gitlab.example.com")).not.toContain("<a ");
     expect(chat("team/web!4", null)).not.toContain("<a ");
   });
-  it("程式碼與連結內不換", () => {
-    expect(chat("`team/web!4`", "https://gitlab.example.com")).not.toContain("<a ");
+  it("緊接中文、標點、粗體與表格時也換", () => {
+    for (const s of ["team/web!4的修改", "看team/web!4", "「team/web!4」", "team/web!4：完成", "**team/web!4**已合併", "修好**team/web!4**", "| MR |\n|---|\n|team/web!4|", "- team/web!4；"]) {
+      const out = chat(s, "https://gitlab.example.com");
+      expect(out, s).toContain(`<a href="${MR}" rel="noopener noreferrer" target="_blank">team/web!4</a>`);
+      assertInert(out);
+    }
+    expect(chat("看my_team/my_app!4", "https://gitlab.example.com")).toContain(">my_team/my_app!4</a>");
+  });
+  it("內容屬於某個專案時，只有編號的也換", () => {
+    expect(chat("同 !4，@alice", "https://gitlab.example.com", "team/web")).toContain(`<a href="${MR}" rel="noopener noreferrer" target="_blank">!4</a>，@alice`);
+  });
+  it("整段行內程式碼是一個參照時換；網址不能用的連結，裡面的參照也換", () => {
+    expect(chat("`team/web!4`", "https://gitlab.example.com")).toContain(`<a href="${MR}" rel="noopener noreferrer" target="_blank"><code>team/web!4</code></a>`);
+    expect(chat("[team/web!4](!4)", "https://gitlab.example.com")).toContain(`<a href="${MR}" rel="noopener noreferrer" target="_blank">team/web!4</a>`);
+  });
+  it("指令、程式碼區塊與連結內不換", () => {
+    for (const s of ["`glab mr view team/web!4`", "`!4`"]) expect(chat(s, "https://gitlab.example.com")).not.toContain("<a ");
+    expect(chat("[`team/web!4`](https://other.example/x)", "https://gitlab.example.com").match(/<a /g)?.length).toBe(1);
     expect(chat("```\nteam/web!4\n```", "https://gitlab.example.com")).not.toContain("<a ");
     const out = chat("[team/web!4](https://other.example/x)", "https://gitlab.example.com");
     expect(out.match(/<a /g)?.length).toBe(1);
@@ -254,9 +275,9 @@ describe("對話中的 GitLab 參照與程式碼區塊", () => {
     expect(out).not.toContain("<a ");
   });
   it("gitlab.url 的檢查", () => {
-    expect(chatGitlabBase("https://gitlab.example.com/")).toBe("https://gitlab.example.com");
-    expect(chatGitlabBase("http://10.0.0.5/gitlab")).toBe("http://10.0.0.5/gitlab");
-    for (const bad of [null, 1, "", "gitlab.example.com", "javascript:alert(1)", "https://u:p@gitlab.example.com", "https://gitlab.example.com/?a=1", "https://gitlab.example.com/#x", "ftp://gitlab.example.com", "https://gitlab.example.com/a b"]) expect(chatGitlabBase(bad)).toBeNull();
+    expect(gitlabUrlBase("https://gitlab.example.com/")).toBe("https://gitlab.example.com");
+    expect(gitlabUrlBase("http://10.0.0.5/gitlab")).toBe("http://10.0.0.5/gitlab");
+    for (const bad of [null, 1, "", "gitlab.example.com", "javascript:alert(1)", "https://u:p@gitlab.example.com", "https://gitlab.example.com/?a=1", "https://gitlab.example.com/#x", "ftp://gitlab.example.com", "https://gitlab.example.com/a b"]) expect(gitlabUrlBase(bad)).toBeNull();
   });
   it("程式碼區塊附複製按鈕 (GitLab 的內容也有)", () => {
     expect(chat("```sh\nls\n```", null).match(COPY)?.length).toBe(1);

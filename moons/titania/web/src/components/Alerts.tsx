@@ -10,6 +10,7 @@ import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
 import { POLL } from "./OverviewContext";
 import { Confirm, InlineError, MessageBar, Txt, PlainBtn } from "./ui";
+import { RefText } from "./RefText";
 
 function Row({ a, now, busy, onSkip, onAck, onApply }: { a: Alert; now: number; busy: boolean; onSkip: () => void; onAck: () => void; onApply: (() => void) | null }) {
   return (
@@ -18,7 +19,7 @@ function Row({ a, now, busy, onSkip, onAck, onApply }: { a: Alert; now: number; 
         !
       </span>
       <span className="al-t">
-        <Txt value={a.text} /> <HostTag host={a.host} />
+        <RefText value={a.text} of={a} /> <HostTag host={a.host} />
         {a.at && (
           <span className="dim num al-time" title={formatMs(a.at.getTime())}>
             {shortTime(a.at.getTime(), now)}
@@ -124,7 +125,7 @@ export function AlertList({ of, items, skipped = [] }: { of: Alerts; items: read
                   !
                 </span>
                 <span className="al-t dim">
-                  <Txt value={a.text} /> <HostTag host={a.host} />
+                  <RefText value={a.text} of={a} /> <HostTag host={a.host} />
                 </span>
                 <span className="al-acts">
                   <button type="button" className="apb" onClick={() => of.restore(a)}>

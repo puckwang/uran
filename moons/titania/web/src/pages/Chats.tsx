@@ -142,6 +142,7 @@ import { useAction, useApi, type ApiState } from "../lib/useApi";
 import { useChatEvents } from "../lib/useChat";
 import { formatDuration, formatTook } from "../lib/usage";
 import { isNarrow, useNarrow, useTight } from "../lib/viewport";
+import { Refd, RefText } from "../components/RefText";
 
 const WIDTH_LABEL: Record<ChatWidth, string> = { narrow: "窄", normal: "標準", wide: "寬", full: "全寬" };
 const WIDTH_ICON: Record<ChatWidth, IconName> = { narrow: "shrink", normal: "doc", wide: "expand", full: "expand" };
@@ -345,8 +346,6 @@ function useThreadLink(sideOf?: (thread: string) => string): (id: string, host?:
 }
 /** 對話文字中提到時標示的 Thread (標題與 id 沒變時為同一個物件，不重新解析文字) */
 const MentionsOf = createContext<Mentions>(NO_MENTIONS);
-/** 設定的 gitlab.url (對話中的 GitLab 參照換成連結；未設定時為 null) */
-const GitlabUrl = createContext<string | null>(null);
 
 /** 別的 Agent 傳來的話是誰的：大廳的對話是 @ 它的 Agent，其他的是主對話 */
 const InLobby = createContext(false);
@@ -367,7 +366,7 @@ function Notice({ text, reaction, sideOf }: { text: string; reaction?: string; s
     return (
       <div className="ch-bubble">
         <span className="ch-from">沒有送出</span>
-        {lines[0].text}
+        <Refd text={lines[0].text} />
         <MsgCopy text={lines[0].text} />
       </div>
     );
@@ -381,7 +380,7 @@ function Notice({ text, reaction, sideOf }: { text: string; reaction?: string; s
             <p key={i} className="ch-timed">
               <Icon name="flow" size={14} />
               <span>
-                {l.state === "done" ? "流程完成" : l.state === "stopped" ? "流程停止" : "流程開始"}：<Txt value={l.title} />
+                {l.state === "done" ? "流程完成" : l.state === "stopped" ? "流程停止" : "流程開始"}：<RefText value={l.title} />
               </span>
               {mark}
             </p>
@@ -392,13 +391,13 @@ function Notice({ text, reaction, sideOf }: { text: string; reaction?: string; s
             <p key={i} className="ch-timed">
               <Icon name={l.kind === "schedule" ? "clock" : l.kind === "flow" ? "flow" : "bell"} size={14} />
               <span>
-                {l.kind === "schedule" ? "排程" : l.kind === "flow" ? "流程的步驟" : l.kind === "watch" ? "盯的 MR 有變動" : "Agent 設定的喚醒"}：<Txt value={l.title} />
+                {l.kind === "schedule" ? "排程" : l.kind === "flow" ? "流程的步驟" : l.kind === "watch" ? "盯的 MR 有變動" : "Agent 設定的喚醒"}：<RefText value={l.title} />
               </span>
               {mark}
             </p>
           );
         }
-        if (l.kind !== "thread" && l.kind !== "peer") return <p key={i}>{l.text} {mark}</p>;
+        if (l.kind !== "thread" && l.kind !== "peer") return <p key={i}><Refd text={l.text} /> {mark}</p>;
         const { t, to } = find(l.id, l.host);
         return <ReportCard key={i} t={t} by={l.by} host={l.host} to={to} state={l.kind === "peer" ? "peer" : l.state} text={l.text} mark={mark} />;
       })}
@@ -450,7 +449,7 @@ function ReportCard({ t, by, host, to, state, text, mark }: { t: OnHost<ChatView
         <div id={box} className={open ? "rp-b" : "rp-b rp-first"}>
           {/* 相對路徑由那段 Thread 的 Agent 找起，在它的主機上 */}
           <ItemScope of={t}>
-            <FilesOf.Provider value={t ? t.id : null}>{open ? <ReplyMarkdown text={text} /> : <p>{firstLine(text)}</p>}</FilesOf.Provider>
+            <FilesOf.Provider value={t ? t.id : null}>{open ? <ReplyMarkdown text={text} /> : <p><Refd text={firstLine(text)} /></p>}</FilesOf.Provider>
           </ItemScope>
         </div>
       )}
@@ -1200,7 +1199,7 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
     <section id={side && !nested ? "ch-side" : undefined} className={side ? "ch-main ch-side" : `ch-main cw-${width}`} aria-label={side ? (chat?.origin === "flow" ? "步驟" : chat?.origin === "lobby" ? "過程" : "Thread") : "對話"}>
       <div className="ch-head">
         {lead}
-        {side ? <h2 className="ch-title" tabIndex={-1}>{title ?? (chat ? <Txt value={chat.title} /> : missing ? "對話" : "…")}</h2> : <h1 className="ch-title">{chat ? <Txt value={chat.title} /> : missing ? "對話" : "…"}</h1>}
+        {side ? <h2 className="ch-title" tabIndex={-1}>{title ?? (chat ? <RefText value={chat.title} /> : missing ? "對話" : "…")}</h2> : <h1 className="ch-title">{chat ? <RefText value={chat.title} /> : missing ? "對話" : "…"}</h1>}
         {/* 對話的操作與檢視設定；執行中而輸入框有字時，停止也從這裡 */}
         <Menu label="對話操作" title="對話操作" buttonClass="icon-btn ch-menu" disabled={act.busy} button={act.busy && (doing === "close" || doing === "reopen") ? <Spinner size={16} /> : <Icon name="more" />}>
           {({ close }) => (
@@ -1521,7 +1520,7 @@ function QuotaWaitBar({ wait, busy, onNow, onCancel }: { wait: QuotaWaitView; bu
         {why}，{formatMs(wait.resume_ms)} 自動續跑 ({wait.attempts}/3)
         {wait.note ? (
           <span className="ch-quota-note" title={clean(wait.note)}>
-            交接：<Txt value={wait.note} />
+            交接：<RefText value={wait.note} />
           </span>
         ) : null}
       </span>
@@ -1622,7 +1621,7 @@ function SendBox({ chat, stop, canReply, replies, busy: acting, turning, reopeni
               <span className="ch-queued-tag">等 {clean(w.host)} 連上</span>
               <span className="ch-queued-text" title={clean(w.text)}>
                 {w.agent !== undefined && <b>{clean(w.agent)} </b>}
-                <Txt value={w.text} />
+                <RefText value={w.text} />
               </span>
               <button type="button" className="icon-btn sm" aria-label={`取消給 ${clean(w.host)} 的工作 ${w.id}`} title="取消" disabled={acting} onClick={() => onUnsend(w.id)}>
                 <Icon name="x" size={14} />
@@ -1641,7 +1640,7 @@ function SendBox({ chat, stop, canReply, replies, busy: acting, turning, reopeni
                 <span className="ch-queued-tag">{q.from ? (chat.origin === "lobby" ? clean(q.from) : "主對話") : "還沒收到"}</span>
                 <span className="ch-queued-text" title={clean(said.text)}>
                   {asked.replies.length > 0 && <Icon name="quote" size={12} />}
-                  <Txt value={said.text} />
+                  <RefText value={said.text} />
                   {said.files.length > 0 && <span className="dim">{` ${said.files.length} 個檔案`}</span>}
                 </span>
                 {!q.from && canStop(chat.state) && (
@@ -1659,7 +1658,7 @@ function SendBox({ chat, stop, canReply, replies, busy: acting, turning, reopeni
             <li key={x.id} className="ch-queued">
               <SendMark state={x.state === "failed" ? "failed" : "sending"} why={x.error === null ? undefined : whyText(x.error)} />
               <span className="ch-queued-text" title={clean(x.text)}>
-                <Txt value={x.text} />
+                <RefText value={x.text} />
                 <OutgoingFiles id={x.id} />
               </span>
               <OutgoingActions x={x} {...outDo} />
@@ -1766,8 +1765,6 @@ export const Conversation = memo(function Conversation({ onReply, ev, at = null,
   useEffect(() => {
     if (seenId !== undefined && seenMs !== undefined) markSeen(seenId, seenMs);
   }, [seenId, seenMs]);
-  // gitlab.url：回覆中的 `group/project!12` 換成連結 (docs/web/chats.md)
-  const gitlabUrl = useApi<ConfigView>("/api/settings/config").data?.entries.find((x) => x.key === "gitlab.url")?.value;
   const grouped = useMemo(() => groupEvents(ev.events), [ev.events]);
   // 等回答的選擇題：Agent 還在做時也可以回答 (排入，Agent 做完目前這一步就收到)。分成好幾次呼叫的合併在最後一張一起回答。
   // 有你排入的訊息時視為已回答
@@ -2011,7 +2008,6 @@ export const Conversation = memo(function Conversation({ onReply, ev, at = null,
       <ReviewsDone.Provider value={reviewed}>
       <Decided.Provider value={decided}>
       <FilesOf.Provider value={ev.chat?.id ?? null}>
-      <GitlabUrl.Provider value={typeof gitlabUrl === "string" ? gitlabUrl : null}>
       <div role="log" aria-label="訊息" aria-live={ev.loading || earlier ? "off" : "polite"} aria-relevant="additions">
       <ol className="ch-items">
         {rows.map((row, n) => {
@@ -2052,7 +2048,6 @@ export const Conversation = memo(function Conversation({ onReply, ev, at = null,
         ))}
       </ol>
       </div>
-      </GitlabUrl.Provider>
       </FilesOf.Provider>
       </Decided.Provider>
       </ReviewsDone.Provider>
@@ -2129,7 +2124,7 @@ function LongPre({ text, className }: { text: string; className?: string }) {
 
 /** Agent 的回覆：https 網址、完整的 GitLab 參照 (`group/project!12`) 與提到的 Thread 成為連結 */
 function ReplyMarkdown({ text }: { text: string }) {
-  return <Markdown source={text} linkify gitlabUrl={useContext(GitlabUrl)} mentions={useContext(MentionsOf)} paths />;
+  return <Markdown source={text} linkify mentions={useContext(MentionsOf)} paths />;
 }
 
 /** 主對話 (或大廳的 Agent) 傳來的：同 Agent 的回覆；其中引用你的話維持原文 */

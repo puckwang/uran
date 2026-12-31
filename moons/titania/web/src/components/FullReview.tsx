@@ -12,6 +12,7 @@ import { ApprovalSummary, approvalFacts } from "./ApprovalSummary";
 import { DecideButtons } from "./DecideButtons";
 import { Waiting } from "./Orbit";
 import { Dialog, InlineError, RiskNote, Txt } from "./ui";
+import { Refd } from "./RefText";
 
 /** 要送出的全文 (純文字，不渲染 markdown)；沒有另外的全文，或拆不出欄位 (上方沒有列出) 時為完整的摘要 */
 function FullText({ a, full }: { a: ApprovalView; full: ApprovalFull }) {
@@ -21,7 +22,7 @@ function FullText({ a, full }: { a: ApprovalView; full: ApprovalFull }) {
       {(full.text === null || parseApproval(whole) === null) && <ApprovalSummary a={whole} full />}
       {full.text !== null && (
         <pre className="pre ap-full" aria-label="全文" tabIndex={0}>
-          {cleanBlock(full.text)}
+          <Refd text={cleanBlock(full.text)} />
         </pre>
       )}
     </>

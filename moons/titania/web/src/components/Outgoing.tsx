@@ -7,6 +7,7 @@ import { clean } from "../lib/text";
 import { Icon } from "./Icon";
 import { ReplyQuote } from "./Reply";
 import { Btn, CopyButton, Tip, Txt } from "./ui";
+import { RefText } from "./RefText";
 
 /**
  * 訊息旁的標示。`sending`：同步圖示，core 收下後不顯示；`held`：對方暫時收不到 (例如那台主機斷線)，連上後自動送；
@@ -86,7 +87,7 @@ export function OutgoingBubble({ x, className = "ch-bubble", ...act }: { x: Outg
         <SendMark state={markOf(x)} why={x.error === null ? undefined : whyText(x.error)} />
         <div className={className}>
           <OutgoingFiles id={x.id} />
-          {x.text !== "" && <Txt value={x.text} />}
+          {x.text !== "" && <RefText value={x.text} />}
         </div>
       </div>
       {failed && (

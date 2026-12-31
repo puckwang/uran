@@ -12,6 +12,7 @@ import { ThreadMention } from "../components/ThreadMention";
 import { CopyButton } from "../components/ui";
 import { linkedPath, splitPaths, wholePath, type FileRef } from "./filePath";
 import { gitlabHref, isUpload, linkRefs } from "./gitlab";
+import { useGitlabBase } from "./gitlabUrl";
 import { highlight, languageOf } from "./highlight";
 import { splitMentions, type Mentions } from "./mentions";
 
@@ -84,6 +85,9 @@ export interface GitLabContext {
 
 const link = (key: number, href: string, children: ReactNode[]) => createElement("a", { key, href, rel: "noopener noreferrer", target: "_blank" }, ...children);
 
+/** 連結的網址；不能用時為 null */
+const usable = (raw: string | null, gl: GitLabContext | null): string | null => (gl !== null && gl.chat !== true ? gitlabHref(raw, gl.base, gl.path) : safeHref(raw));
+
 function element(f: Frame, key: number, gl: GitLabContext | null, paths: FileRef[] | null): ReactNode {
   const t = f.token;
   const tag = t.tag;
@@ -92,7 +96,7 @@ function element(f: Frame, key: number, gl: GitLabContext | null, paths: FileRef
   if (tag === "a") {
     const raw = attr(t, "href");
     const gitlab = gl !== null && gl.chat !== true;
-    const href = gitlab ? gitlabHref(raw, gl.base, gl.path) : safeHref(raw);
+    const href = usable(raw, gl);
     if (href === null) {
       const file = paths === null ? null : linkedPath(raw);
       return file === null || paths === null ? createElement(Fragment, { key }, ...f.children) : createElement(FilePath, { key, file, all: also(paths, file) }, ...f.children);
@@ -138,6 +142,14 @@ function build(tokens: Token[], gl: GitLabContext | null = null, mentions: Menti
     if (gl === null) out().push(text);
     else for (const seg of linkRefs(text, gl.base, gl.path, gl.chat !== true)) out().push(typeof seg === "string" ? seg : link(key++, seg.href, [seg.text]));
   };
+  /** 整段行內程式碼就是一個參照 (Agent 常這樣寫)；GitLab 的內容照 GitLab 的規則，不換 */
+  const refCode = (text: string): ReactNode => {
+    if (gl === null || gl.chat !== true) return null;
+    const [one, more] = linkRefs(text, gl.base, gl.path, false);
+    return more === undefined && typeof one === "object" ? link(key++, one.href, [createElement("code", { key: 0 }, text)]) : null;
+  };
+  /** 在連結裡。網址不能用的 (相對路徑等) 只顯示文字，裡面的參照照樣換 */
+  const inLink = () => stack.some((f) => f.token.tag === "a" && (usable(attr(f.token, "href"), gl) !== null || (paths !== null && linkedPath(attr(f.token, "href")) !== null)));
   const files = (text: string) => {
     if (paths === null) refs(text);
     else for (const p of splitPaths(text)) typeof p === "string" ? refs(p) : out().push(createElement(FilePath, { key: key++, file: p.ref, all: also(paths, p.ref) }));
@@ -163,7 +175,7 @@ function build(tokens: Token[], gl: GitLabContext | null = null, mentions: Menti
       }
       case "text":
         // 連結內不再換參照、Thread 與檔案 (不產生巢狀的連結)
-        if (stack.some((f) => f.token.tag === "a")) out().push(t.content);
+        if (inLink()) out().push(t.content);
         else said(t.content);
         break;
       case "softbreak":
@@ -174,12 +186,13 @@ function build(tokens: Token[], gl: GitLabContext | null = null, mentions: Menti
         break;
       case "code_inline": {
         // 整段就是一個 Thread 的標題或 id 時才換；指令的一部分照原文
-        const linked = stack.some((f) => f.token.tag === "a");
+        const linked = inLink();
         const p = mentions === null || linked ? [] : splitMentions(t.content, mentions);
         const mention = p.length === 1 && typeof p[0] === "object" ? p[0] : null;
         const file = paths !== null && !linked && mention === null ? wholePath(t.content) : null;
         if (file !== null) out().push(createElement(FilePath, { key: key++, file, all: also(paths!, file) }));
-        else out().push(mention !== null ? createElement(ThreadMention, { key: key++, ...mention }) : createElement("code", { key: key++ }, t.content));
+        else if (mention !== null) out().push(createElement(ThreadMention, { key: key++, ...mention }));
+        else out().push((linked ? null : refCode(t.content)) ?? createElement("code", { key: key++ }, t.content));
         break;
       }
       case "code_block":
@@ -228,27 +241,14 @@ export function GitLabMarkdown({ source, gl }: { source: string; gl: GitLabConte
 
 /**
  * linkify：自動連結文字中的 https 網址 (對話的回覆，例如 GitLab 的 MR 網址)；
- * gitlabUrl：另把 `group/project!12`、`group/project#3` 換成 gitlab.url 之下的連結 (只有 `!12`、`#3` 時不換：看不出是哪個專案)。
+ * `group/project!12`、`group/project#3` 一律換成 gitlab.url 之下的連結；只有 `!12`、`#3` 時看不出是哪個專案，
+ * 內容屬於某個專案時 (`project`) 才換。
  * mentions：把提到的 Thread 換成標籤 (同一組 Thread 要傳同一個物件)。
  * paths：檔案路徑可以打開與複製 (外層要有 FilesOf)。
  * colors：程式碼區塊上色 (檔案檢視)。
  * 內容沒變時不重新解析 (長對話每次更新都會重畫)
  */
-export const Markdown = memo(function Markdown({ source, className, linkify = false, gitlabUrl = null, mentions = null, paths = false, colors = false }: { source: string; className?: string; linkify?: boolean; gitlabUrl?: string | null; mentions?: Mentions | null; paths?: boolean; colors?: boolean }) {
-  const base = chatGitlabBase(gitlabUrl);
-  return <div className={className ? `md ${className}` : "md"}>{renderMarkdown(source, base === null ? null : { base, path: null, chat: true }, linkify, mentions, paths, colors)}</div>;
+export const Markdown = memo(function Markdown({ source, className, linkify = false, project = null, mentions = null, paths = false, colors = false }: { source: string; className?: string; linkify?: boolean; project?: string | null; mentions?: Mentions | null; paths?: boolean; colors?: boolean }) {
+  const base = useGitlabBase();
+  return <div className={className ? `md ${className}` : "md"}>{renderMarkdown(source, base === null ? null : { base, path: project, chat: true }, linkify, mentions, paths, colors)}</div>;
 });
-
-/** 設定的 gitlab.url → 參照連結的開頭 (去掉結尾的 `/`)；不是 http(s)、帶帳密、query 或 fragment 時為 null */
-export function chatGitlabBase(url: unknown): string | null {
-  if (typeof url !== "string") return null;
-  const t = url.trim().replace(/\/+$/, "");
-  let u: URL;
-  try {
-    u = new URL(t);
-  } catch {
-    return null;
-  }
-  if ((u.protocol !== "https:" && u.protocol !== "http:") || u.username !== "" || u.password !== "" || u.search !== "" || u.hash !== "" || /[\s?#@]/.test(t)) return null;
-  return t;
-}

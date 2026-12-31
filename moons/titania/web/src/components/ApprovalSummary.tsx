@@ -1,5 +1,5 @@
 // 一筆核准的內容：警告、要做什麼、欄位、Agent 寫的內容 (lib/approvalText)；認不得的格式顯示原文。
-// 內容是 Agent 寫的，一律純文字 (不套用 markdown)，框起來並標明；原文隨時可展開。
+// 內容是 Agent 寫的，一律純文字 (不套用 markdown，只連結 GitLab 參照)，框起來並標明；原文隨時可展開。
 
 import { useId, useState } from "react";
 import type { ApprovalView } from "../api/types";
@@ -9,7 +9,8 @@ import { cleanBlock } from "../lib/chat";
 import { clean } from "../lib/text";
 import { Icon } from "./Icon";
 import { PackageName } from "./PackageName";
-import { Txt, type Fact } from "./ui";
+import type { Fact } from "./ui";
+import { Refd, RefText } from "./RefText";
 
 /** 原文 (認不得的格式) 預設顯示的行數 */
 const RAW_LINES = 5;
@@ -21,16 +22,16 @@ export function Warnings({ list }: { list: readonly string[] }) {
       {list.map((w) => (
         <li key={w}>
           <Icon name="alert" size={14} />
-          {clean(w)}
+          <Refd text={clean(w)} />
         </li>
       ))}
     </ul>
   );
 }
 
-/** 要做什麼；套件名稱連到官方網站的套件頁 */
+/** 要做什麼；套件名稱連到官方網站的套件頁，GitLab 參照連到 GitLab */
 export function ApprovalLead({ p }: { p: Pick<ApprovalText, "lead" | "pkg"> }) {
-  if (p.pkg === undefined) return <>{clean(p.lead)}</>;
+  if (p.pkg === undefined) return <Refd text={clean(p.lead)} />;
   return (
     <>
       {clean(p.lead.slice(0, -p.pkg.name.length))}
@@ -39,15 +40,15 @@ export function ApprovalLead({ p }: { p: Pick<ApprovalText, "lead" | "pkg"> }) {
   );
 }
 
-/** 一行的說明 (`approvalLine`)；套件名稱可點，所以不能放在按鈕或連結裡 */
+/** 一行的說明 (`approvalLine`)；套件名稱與 GitLab 參照可點，所以不能放在按鈕或連結裡 */
 export function ApprovalLine({ a }: { a: Pick<ApprovalView, "action" | "agent" | "summary"> }) {
   const line = approvalLine(a);
   const p = parseApproval(a);
-  if (p?.pkg === undefined || !line.startsWith(p.lead)) return <Txt value={line} />;
+  if (p?.pkg === undefined || !line.startsWith(p.lead)) return <RefText value={line} />;
   return (
     <span>
       <ApprovalLead p={p} />
-      {clean(line.slice(p.lead.length))}
+      <Refd text={clean(line.slice(p.lead.length))} />
     </span>
   );
 }
@@ -68,7 +69,7 @@ function TextBlock({ text, lines, full, untrusted, label }: { text: string; line
   return (
     <>
       <pre id={id} className={untrusted ? "pre ap-sum ap-sum-u" : "pre ap-sum"} aria-label={label}>
-        {open || full ? text : head}
+        <Refd text={open || full ? text : head} />
       </pre>
       {more && !full && (
         <button type="button" className="linkbtn ap-more" aria-expanded={open} aria-controls={id} onClick={() => setOpen((v) => !v)}>
@@ -104,7 +105,7 @@ export function ApprovalSummary({ a, full = false, card = false }: { a: Pick<App
           {p.fields.map((f) => (
             <div key={f.label} className={f.value.includes("\n") ? "ap-field-l" : undefined}>
               <dt className={card && f.bare ? "sr-only" : undefined}>{f.label}</dt>
-              <dd className={[f.code && "mono", card && f.written && "ap-field-a"].filter(Boolean).join(" ") || undefined}>{clean(f.value)}</dd>
+              <dd className={[f.code && "mono", card && f.written && "ap-field-a"].filter(Boolean).join(" ") || undefined}><Refd text={clean(f.value)} /></dd>
             </div>
           ))}
         </dl>
@@ -126,7 +127,7 @@ export function ApprovalSummary({ a, full = false, card = false }: { a: Pick<App
       )}
       {raw && (
         <pre className="pre ap-sum" id={id} aria-label="原文">
-          {summary}
+          <Refd text={summary} />
         </pre>
       )}
     </div>

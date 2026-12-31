@@ -303,8 +303,15 @@ export function isUpload(href: string): boolean {
 
 export type Segment = string | { text: string; href: string };
 
-/** GitLab 的參照：`group/project!12`、`group/project#3`、`!12`、`#3`、`@user` (前面是開頭、空白、括號或標點，含全形) */
-const REF_RE = /(^|[\s(（:：、，,。;；「『【])(?:((?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+)?([!#])([1-9][0-9]{0,9})|@([A-Za-z0-9_][A-Za-z0-9_.-]{0,254}))(?=$|[\s.,;:!?)）、，。])/g;
+/**
+ * GitLab 的參照：`group/project!12`、`group/project#3`、`!12`、`#3`、`@user`。
+ * 前後只看英數與網址、路徑會用到的符號，中文與標點都可以緊接：`看g/p!12的修改`、`「g/p!12」`。
+ * 後面的 `.`、`-`、`/` 接著英數時是別的東西 (`#3.5`、`#3-setup`、`@types/node`)；
+ * `:` 前面是主機時，路徑是網址或 SSH 的一部分 (`localhost:5173/a#3`、`git@host:g/p#3`)
+ */
+const REF_RE = /(?<![\w./~@&=?%$+\\!#-])(?:((?<![@./][\w.-]{0,253}:)(?!(?<=:)\d+\/)\w[\w.-]*(?:\/(?!\.{1,2}[/!#]|-)[\w.-]+)+)?([!#])([1-9][0-9]{0,9})(?![\w]|[./-]\w)|@(\w(?:[\w.-]{0,253}[\w-])?)(?![\w/@]|[.-]\w))/g;
+/** 文件的段落 (`docs/a.md#3-setup`)，不是 Issue */
+const DOC = /\.(?:md|mdx|html?)$/i;
 
 /** 文字中的參照換成連結 (沒有 gitlab.url 時不換；`mentions` 為 false 時不換 `@user`) */
 export function linkRefs(text: string, base: string | null, projectPath: string | null, mentions = true): Segment[] {
@@ -312,14 +319,15 @@ export function linkRefs(text: string, base: string | null, projectPath: string 
   const out: Segment[] = [];
   let last = 0;
   for (const m of text.matchAll(REF_RE)) {
-    const start = m.index + m[1]!.length;
-    const whole = m[0].slice(m[1]!.length);
+    const start = m.index;
+    const whole = m[0];
+    const [, own, mark, iid, user] = m;
     let href: string | null = null;
-    if (m[5] !== undefined) {
-      if (mentions) href = `${base}/${m[5]}`;
+    if (user !== undefined) {
+      if (mentions) href = `${base}/${user}`;
     } else {
-      const path = m[2] ?? projectPath;
-      if (path !== null && path !== undefined) href = `${base}/${path}/-/${m[3] === "!" ? "merge_requests" : "issues"}/${m[4]}`;
+      const path = own ?? projectPath;
+      if (path !== null && !(mark === "#" && DOC.test(path))) href = `${base}/${path}/-/${mark === "!" ? "merge_requests" : "issues"}/${iid}`;
     }
     if (href === null) continue;
     if (start > last) out.push(text.slice(last, start));

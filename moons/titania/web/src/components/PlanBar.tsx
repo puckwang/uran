@@ -4,6 +4,7 @@ import type { PlanStep, PlanView } from "../api/types";
 import { Icon } from "./Icon";
 import { Txt } from "./ui";
 import { planProgress, stepLabel, stepState } from "../lib/plan";
+import { RefText } from "./RefText";
 
 export function PlanMeter({ plan, label = true }: { plan: PlanView | null | undefined; label?: boolean }) {
   const p = planProgress(plan);
@@ -55,7 +56,7 @@ export function PlanSteps({ steps, id, className }: { steps: readonly PlanStep[]
             </span>
             <span className="sr-only">{stepLabel(st)}：</span>
             <span className="plan-x">
-              <Txt value={s.text} />
+              <RefText value={s.text} />
             </span>
           </li>
         );

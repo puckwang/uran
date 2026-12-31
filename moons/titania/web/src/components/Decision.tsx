@@ -2,7 +2,7 @@
 // 待辦頁、對話中的卡片與側欄共用；送出前的審核 (ReviewModal) 也用理由、相關與當時的對話。
 
 import { useMemo, useState, type ReactNode } from "react";
-import type { ConfigView, ConfirmationView, EditView, Moment, MomentView } from "../api/types";
+import type { ConfirmationView, EditView, Moment, MomentView } from "../api/types";
 import { cleanBlock } from "../lib/chat";
 import { unified } from "../lib/diff";
 import { query } from "../lib/format";
@@ -15,6 +15,8 @@ import { useApi, type ApiState } from "../lib/useApi";
 import { FilePath, FilesOf } from "./FilePath";
 import { Icon } from "./Icon";
 import { Btn, InlineError, Txt, When } from "./ui";
+import { useGitlabBase } from "../lib/gitlabUrl";
+import { Refd, RefText } from "./RefText";
 
 /** 對話的標題 (Thread 前面加上主對話的)、Agent、時間 */
 export function Where({ c, children }: { c: ConfirmationView; children?: ReactNode }) {
@@ -49,7 +51,7 @@ export function Where({ c, children }: { c: ConfirmationView; children?: ReactNo
 }
 
 export function Refs({ list, chat }: { list: readonly string[]; chat: string | null }) {
-  const gitlab = useApi<ConfigView>("/api/settings/config").data?.entries.find((x) => x.key === "gitlab.url")?.value;
+  const gitlab = useGitlabBase();
   const refs = useMemo(() => list.map((t) => refOf(t, gitlab)), [list, gitlab]);
   const files = refs.flatMap((r) => (r.kind === "file" ? [r.file] : []));
   return (
@@ -68,7 +70,7 @@ export function Refs({ list, chat }: { list: readonly string[]; chat: string | n
               </a>
             ) : (
               <span className="dc-ref mono">
-                <Txt value={r.text} />
+                <RefText value={r.text} />
               </span>
             )}
           </li>
@@ -85,14 +87,14 @@ export function Facts({ c, busy = false, onPick, children }: { c: ConfirmationVi
       <div>
         <dt>{ADOPTED}</dt>
         <dd className="dc-chose">
-          <Txt value={c.chose} />
+          <RefText value={c.chose} />
         </dd>
       </div>
       {c.why !== null && (
         <div>
           <dt>為什麼</dt>
           <dd>
-            <Txt value={c.why} />
+            <RefText value={c.why} />
           </dd>
         </div>
       )}
@@ -105,10 +107,10 @@ export function Facts({ c, busy = false, onPick, children }: { c: ConfirmationVi
                 <li key={i}>
                   <span>
                     <strong>
-                      <Txt value={o.name} />
+                      <RefText value={o.name} />
                     </strong>
                     <br />
-                    <Txt value={o.note} />
+                    <RefText value={o.note} />
                   </span>
                   {onPick && (
                     <Btn className="sm" disabled={busy} aria-label={`改用這個：${clean(o.name)}`} onClick={() => onPick(o.name)}>
@@ -124,7 +126,7 @@ export function Facts({ c, busy = false, onPick, children }: { c: ConfirmationVi
       <div>
         <dt>改回來</dt>
         <dd>
-          <Txt value={c.undo} />
+          <RefText value={c.undo} />
         </dd>
       </div>
       {c.refs.length > 0 && (
@@ -197,7 +199,7 @@ function Said({ m, agent }: { m: Moment; agent: string }) {
       {m.said.map((s, i) => (
         <div key={i} className={s.user ? "me" : undefined}>
           <b>{s.user ? "你" : clean(agent)}</b>
-          {s.user ? <p>{cleanBlock(s.text)}</p> : <Markdown source={s.text} linkify />}
+          {s.user ? <p><Refd text={cleanBlock(s.text)} /></p> : <Markdown source={s.text} linkify />}
           {s.truncated && <p className="dim">內容太長，只列出前面的</p>}
         </div>
       ))}

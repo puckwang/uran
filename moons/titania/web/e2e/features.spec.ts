@@ -722,12 +722,13 @@ test("稽核：GitLab 操作 (agent 的 tool 結果與原因、API 呼叫的狀�
   const ok = rows.nth(0);
   await expect(ok.locator("td").nth(2)).toHaveText("GitLab 操作");
   await expect(ok).toContainText("成功");
-  await expect(ok).toContainText("main · comment · 任務 #12 · group/app !34");
+  await expect(ok).toContainText("main · comment · 任務 #12 · group/app!34");
+  await expect(ok.getByRole("link", { name: "group/app!34" })).toHaveAttribute("href", "https://gitlab.example.com/group/app/-/merge_requests/34");
   await expect(ok).toContainText("1 comment");
   await expect(ok.locator(".c-bad")).toHaveCount(0);
   // 沒有值的欄位 (null) 不顯示；Issue 用 # 編號
   await expect(ok).not.toContainText("null");
-  await expect(rows.nth(2)).toContainText("main · comment · group/app #9");
+  await expect(rows.nth(2)).toContainText("main · comment · group/app#9");
   await expect(rows.nth(2)).not.toContainText("null");
   const err = rows.nth(1);
   await expect(err.locator(".c-bad .bad-t")).toHaveText("錯誤");

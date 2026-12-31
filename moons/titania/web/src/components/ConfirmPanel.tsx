@@ -18,6 +18,7 @@ import { Context, Facts, pickText } from "./Decision";
 import { Icon } from "./Icon";
 import { Waiting } from "./Orbit";
 import { Btn, Dialog, Dot, InlineError, LoadFailed, MessageBar, RiskNote, SelectField, TabList, tabId, Txt, When, type ToastLink } from "./ui";
+import { Refd, RefText } from "./RefText";
 
 const PANEL = "cf-body";
 type Act = "agree" | "later" | "reopen";
@@ -44,21 +45,21 @@ function Card({ c, busy, focused, onAct, onDraft, onPick }: { c: OnHost<Confirma
   return (
     <li className={focused ? "cf-card on" : "cf-card"} id={cardId(c)} tabIndex={-1} aria-label={name}>
       <h4>
-        <Txt value={c.question} />
+        <RefText value={c.question} of={c} />
       </h4>
       <ItemScope of={c}>
       <Facts c={c} busy={busy} onPick={canChange(c) && !open ? (o) => onPick(c, o) : undefined}>
         {c.answer !== null && !open && (
           <div>
             <dt>改成</dt>
-            <dd className="cf-ans">{c.answer}</dd>
+            <dd className="cf-ans"><Refd text={c.answer} /></dd>
           </div>
         )}
         {c.note !== null && (
           <div>
             <dt>{c.state === "withdrawn" ? "撤回原因" : "沒有送出"}</dt>
             <dd className={c.state === "withdrawn" ? undefined : "c-bad"}>
-              <Txt value={errorText(c.note) ?? c.note} />
+              <RefText value={errorText(c.note) ?? c.note} />
             </dd>
           </div>
         )}
@@ -382,7 +383,7 @@ export function ConfirmReminder({ items }: { items: readonly OnHost<Confirmation
       <ul>
         {items.slice(0, REMIND).map((c) => (
           <li key={c.id}>
-            <Txt value={c.question} /> <span className="dim">{ADOPTED}</span> <Txt value={c.chose} />
+            <RefText value={c.question} of={c} /> <span className="dim">{ADOPTED}</span> <RefText value={c.chose} of={c} />
             {c.state === "sending" && <span className="c-warn">，你要改成別的作法，還沒送到</span>}
           </li>
         ))}

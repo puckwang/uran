@@ -23,6 +23,7 @@ import { discardUnsaved, useUnsaved } from "../lib/unsaved";
 import { useUrlFilter } from "../lib/urlFilter";
 import { useAction, useApi } from "../lib/useApi";
 import { nfc } from "../lib/validate";
+import { RefText } from "../components/RefText";
 
 const panelRoom = (work: HTMLElement) => Math.floor(work.clientWidth / 2);
 /** 流程圖與右側面板之間 (窄時上下排列，不顯示) */
@@ -537,7 +538,7 @@ function Run({ id, status, flows, agents }: { id: number; status?: FlowStatus; /
             ) : (
               <>
                 <h3 className="fl-h">任務</h3>
-                <Txt className="fl-text" value={data.run.text} />
+                <RefText className="fl-text" value={data.run.text} />
                 {data.run.status === "stuck" && (
                   <>
                     <p>沒有步驟能開始：可能在等不會走到的步驟。</p>

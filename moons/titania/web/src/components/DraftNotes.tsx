@@ -9,6 +9,7 @@ import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
 import { Waiting } from "./Orbit";
 import { Btn, Confirm, InfoTip, InlineError, MessageBar, Tip, Txt } from "./ui";
+import { Refd, RefText } from "./RefText";
 
 const HELP =
   "Agent 在 MR 的留言先存成 draft，GitLab 上只有 bot 看得到，送出後才公開。\n只送出這裡列出的，之後新增的不會一起送。\n標示「其他任務」「已結束」「來源不明」的，可能是過時的審查意見。";
@@ -69,7 +70,7 @@ export function DraftNotes({ taskId }: { taskId: number }) {
                   <li key={d.id}>
                     <div className="tk-draft-h">
                       <span className="dim">
-                        <Txt value={where(d)} />
+                        <RefText value={where(d)} />
                       </span>
                       {originLabel(d, taskId) && (
                         <span className="tag warn tk-draft-origin">{originLabel(d, taskId)}</span>
@@ -80,7 +81,7 @@ export function DraftNotes({ taskId }: { taskId: number }) {
                       </Btn>
                     </div>
                     <pre className="pre">
-                      {clean(d.note)}
+                      <Refd text={clean(d.note)} />
                       {d.truncated ? "…" : ""}
                     </pre>
                   </li>
@@ -145,7 +146,7 @@ export function DraftNotes({ taskId }: { taskId: number }) {
               ]
             : confirming?.kind === "delete"
               ? [
-                  ["位置", <Txt value={where(confirming.d)} />],
+                  ["位置", <RefText value={where(confirming.d)} />],
                   ["內容", <Txt value={clean(confirming.d.note).slice(0, 200)} />],
                   ["結果", "從 GitLab 刪除，無法復原"],
                 ]

@@ -19,6 +19,7 @@ import { useDirtyClose } from "./DirtyClose";
 import { Icon } from "./Icon";
 import { Waiting } from "./Orbit";
 import { Btn, Dialog, Dot, InlineError, Txt, When } from "./ui";
+import { RefText } from "./RefText";
 
 /** 留言的那幾行程式碼 */
 function Code({ c }: { c: Review }) {
@@ -70,7 +71,7 @@ function Replied({ c, v }: { c: Review; v: ApiState<GitLabOverview> }) {
             <strong>
               <Txt value={n.author} />
             </strong>
-            <Markdown source={n.body} />
+            <Markdown source={n.body} project={c.path} />
             {n.body_truncated && <p className="dim">內容太長，只列出前面的</p>}
           </div>
         ))}
@@ -152,7 +153,7 @@ function Description({ c, v }: { c: Review; v: ApiState<GitLabOverview> }) {
   return (
     <Fold label={`${c.kind === "mr" ? "MR" : "Issue"} 的說明`} open={open} onToggle={() => setOpen(!open)}>
       <div className="rv-replied" tabIndex={0} role="group" aria-label="說明的內容">
-        <Markdown source={v.data.description} />
+        <Markdown source={v.data.description} project={c.path} />
         {v.data.description_truncated && <p className="dim">內容太長，只列出前面的</p>}
       </div>
     </Fold>
@@ -170,7 +171,7 @@ function Reasons({ c }: { c: Review }) {
             <div>
               <dt>為什麼</dt>
               <dd>
-                <Txt value={c.why} />
+                <RefText value={c.why} />
               </dd>
             </div>
           )}
@@ -385,7 +386,7 @@ function Body({ items, onClose }: { items: Review[]; onClose: () => void }) {
               <One key={c.id} c={c} v={v} />
               <h3 className="rv-h">要送出的留言</h3>
               {text === null ? (
-                <Markdown className="rv-body" source={c.body} />
+                <Markdown className="rv-body" source={c.body} project={c.path} />
               ) : (
                 <>
                   <textarea className="mono reply-edit" aria-label="留言內容" rows={12} value={text} spellCheck={false} autoFocus onChange={(e) => setText(e.target.value)} />
@@ -480,14 +481,14 @@ function Done({ items, onClose }: { items: Review[]; onClose: () => void }) {
   return (
     <Dialog open title={doneText(items)} onClose={onClose} wide>
       <div className="dialog-b rv">
-        <div className="rv-meta dim">{itemName(items[0]!)}</div>
+        <div className="rv-meta dim"><RefText value={itemName(items[0]!)} /></div>
         {items.map((c) => (
           <section key={c.id} className={c.state === "dropped" ? "rv-done off" : "rv-done"}>
             <p className="rv-meta">
               <Dot tone={c.state === "sent" ? "ok" : c.state === "dropped" ? "off" : "run"}>{c.state === "sent" ? "已送出" : c.state === "dropped" ? "略過" : "送出中"}</Dot>
               <span className="dim">{place(c)}</span>
             </p>
-            {isChange(c) ? <DoneChange c={c} /> : <Markdown className="rv-body" source={c.body} />}
+            {isChange(c) ? <DoneChange c={c} /> : <Markdown className="rv-body" source={c.body} project={c.path} />}
           </section>
         ))}
       </div>

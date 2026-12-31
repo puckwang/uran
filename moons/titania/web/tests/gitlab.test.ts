@@ -205,8 +205,28 @@ describe("links", () => {
       "、",
       { text: "@bob", href: `${base}/bob` },
     ]);
-    // 中文字之後不換 (與英數字相同)
-    expect(linkRefs("問題#3", base, "team/api")).toEqual(["問題#3"]);
+  });
+
+  it("links references next to CJK text and punctuation", () => {
+    const at = (s: string, path: string | null = null) => linkRefs(s, base, path).flatMap((x) => (typeof x === "string" ? [] : [x.text]));
+    for (const s of ["g/p!12的修改", "看g/p!12", "「g/p!12」", "g/p!12：好", "g/p!12；", "g/p!12…", '"g/p!12"', "g/p!12、好", "《g/p!12》", "→g/p!12", "g/p!12|", "g/p!12。", "見 g/p!12."]) expect(at(s), s).toEqual(["g/p!12"]);
+    expect(at("a/b/c.d!1和e_f/g-h#2")).toEqual(["a/b/c.d!1", "e_f/g-h#2"]);
+    expect(at("g/.github!3 MR:g/p!1")).toEqual(["g/.github!3", "g/p!1"]);
+    expect(at("問題#3請@bob看", "team/api")).toEqual(["#3", "@bob"]);
+  });
+
+  it("does not link things that only look like references", () => {
+    const at = (s: string, path: string | null = null) => linkRefs(s, base, path).flatMap((x) => (typeof x === "string" ? [] : [x.href]));
+    for (const s of ["g/p!12a", "g/p!0", "g/p!12345678901", "docs/a.md#3", "docs/a.md#3-標題", "docs/a#3-setup", "../../x!1", "g/../x!1", "/g/p!1", "~/g/p!1", "https://evil.example/g/p!1", "https://e.example/?x=g/p!1", "a%2Fg/p!1", "\\g/p!1", "g/./x!1", "g/.!1", "http://localhost:5173/docs/a#3", "localhost:5173/a#3", "git@host:g/p#3", "ssh.example.com:g/p#3"]) expect(at(s), s).toEqual([]);
+    for (const s of ["x@y.com", "@types/node", "@typescript-eslint/parser", "@angular-devkit/core", "@alice@example.com", "&#39;", "a#3", "color:#123abc", "//#3"]) expect(at(s, "team/api"), s).toEqual([]);
+    // 連結一律在 gitlab.url 之下
+    for (const h of at("javascript:g/p!1 data:x/y#2 host@g/p!3 evil.example/a!4")) expect(h.startsWith(`${base}/`)).toBe(true);
+  });
+
+  it("stays fast on long input", () => {
+    const t = performance.now();
+    for (const s of ["a/".repeat(50_000), "a.".repeat(50_000), "@a.".repeat(30_000), "a.b:".repeat(30_000), "a:b/".repeat(30_000), "a-".repeat(50_000) + ":a/b", "!1".repeat(50_000)]) linkRefs(s, base, "team/api");
+    expect(performance.now() - t).toBeLessThan(1000);
   });
 
   it("recognizes the bot by name, case-insensitively", () => {

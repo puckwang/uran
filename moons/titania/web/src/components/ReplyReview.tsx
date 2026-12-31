@@ -10,6 +10,7 @@ import { useDirtyClose } from "./DirtyClose";
 import { DecideButtons } from "./DecideButtons";
 import { Waiting } from "./Orbit";
 import { Dialog, InfoTip, InlineError, Txt } from "./ui";
+import { RefText } from "./RefText";
 
 const HELP =
   "核准後，bot 會把內容回在原本的討論串。\n發出前會檢查秘密、清掉不安全的語法，再加上你設定的前後綴。\n直接發出，不會存成 draft。預覽不顯示圖片與 HTML。";
@@ -52,7 +53,7 @@ export function ReplyReview({
         {data && (
           <>
             <div className="reply-meta">
-              <Txt value={data.agent} /> → <Txt value={replyTarget(data)} />
+              <Txt value={data.agent} /> → <RefText value={replyTarget(data)} />
               <InfoTip id={`reply-help-${data.id}`} text={HELP} />
             </div>
             <div className="reply-tabs" role="group" aria-label="檢視">
@@ -66,7 +67,7 @@ export function ReplyReview({
             {editing && (
               <textarea className="mono reply-edit" aria-label="回覆內容" rows={12} value={text} spellCheck={false} onChange={(e) => setEdit({ of: data, text: e.target.value })} />
             )}
-            <Markdown className="reply-preview" source={draft?.text ?? data.body} />
+            <Markdown className="reply-preview" source={draft?.text ?? data.body} project={data.project} />
             {draft?.error && <InlineError error={draft.error} />}
           </>
         )}

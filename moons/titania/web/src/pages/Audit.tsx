@@ -1,6 +1,6 @@
 import { HostLate } from "../components/HostLate";
 import { joinSummary, useAt, useEach, useMergedLog } from "../lib/auditLog";
-import { apiOn, HERE, HostTag, useHost, useHosts, useHref, useMerging, type Href, type HostApi, type HostName, type OnHost } from "../lib/hosts";
+import { apiOn, HERE, HostTag, ItemScope, useHost, useHosts, useHref, useMerging, type Href, type HostApi, type HostName, type OnHost } from "../lib/hosts";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { api as localApi } from "../api/client";
 import type { AgentView, AuditPage, AuditRecord, AuditSummary, DashboardView, EnvironmentView, HostCategory, HostOrigin, NetworkEntry, PackageEntry, RecordKind, RecordOutcome } from "../api/types";
@@ -18,6 +18,7 @@ import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
 import { PackageName } from "../components/PackageName";
 import { checkAuditQuery, checkDomain, checkPackage, exactPorts, isEcosystem } from "../lib/validate";
+import { RefText } from "../components/RefText";
 
 const TAB_LABEL: Record<AuditTab, string> = {
   summary: "摘要",
@@ -363,7 +364,7 @@ function Host({ route }: { route: AuditRoute }) {
                 <EventName event={e.event} />
               </td>
               <td className="wrap-cell au-host-c">
-                {isGitlabEvent(e.event) ? <GitlabSummary event={e.event} summary={e.summary} /> : <KvSummary summary={e.summary} />}
+                <ItemScope of={e}>{isGitlabEvent(e.event) ? <GitlabSummary event={e.event} summary={e.summary} /> : <KvSummary summary={e.summary} />}</ItemScope>
                 <button type="button" className="linkbtn au-raw-btn" aria-expanded={raw.has(`${p.page}-${i}`)} onClick={() => toggleRaw(`${p.page}-${i}`)}>
                   原文
                 </button>
@@ -372,7 +373,7 @@ function Host({ route }: { route: AuditRoute }) {
             {raw.has(`${p.page}-${i}`) && (
               <tr className="au-raw">
                 <td colSpan={merging ? 5 : 4} className="wrap-cell">
-                  <Txt value={e.summary} />
+                  <RefText value={e.summary} of={e} />
                 </td>
               </tr>
             )}
@@ -387,7 +388,7 @@ function Host({ route }: { route: AuditRoute }) {
 /** 主機稽核的內容：`key=value` 一個欄位一組 (認得的名稱以中文顯示，原名在 title；換行時不拆開)；不是這個格式時照原文 */
 function KvSummary({ summary }: { summary: string }) {
   const pairs = hostFields(summary);
-  if (pairs === null) return <Txt value={summary} />;
+  if (pairs === null) return <RefText value={summary} />;
   if (pairs.length === 0) return <span className="mute">—</span>;
   return (
     <span className="au-kv">
@@ -398,7 +399,7 @@ function KvSummary({ summary }: { summary: string }) {
             <span className="au-kv-k" title={k}>
               {kvLabel(k) ?? k}
             </span>{" "}
-            <Txt value={v} />
+            <RefText value={v} />
           </span>
         </Fragment>
       ))}
@@ -432,7 +433,7 @@ function GitlabSummary({ event, summary }: { event: string; summary: string }) {
     );
   }
   const r = gitlabResultLabel(v("result"));
-  const item = v("project") !== "" ? `${v("project")}${v("iid") !== "" ? ` ${v("kind") === "issue" ? "#" : "!"}${v("iid")}` : ""}` : "";
+  const item = v("project") !== "" ? `${v("project")}${v("iid") !== "" ? `${v("kind") === "issue" ? "#" : "!"}${v("iid")}` : ""}` : "";
   return (
     <span className="au-gl">
       {r.tone === "bad" ? (
@@ -448,13 +449,13 @@ function GitlabSummary({ event, summary }: { event: string; summary: string }) {
         {item !== "" && (
           <>
             {" "}
-            · <span className="mono">{clean(item)}</span>
+            · <RefText className="mono" value={item} />
           </>
         )}
       </span>
-      {v("detail") !== "" && <Txt className="dim" value={v("detail")} />}
+      {v("detail") !== "" && <RefText className="dim" value={v("detail")} />}
       {v("redacted") !== "" && <Txt className="dim au-gl-why" value={`已遮蔽憑證：${v("redacted")}`} />}
-      {v("reason") !== "" && <Txt className={r.tone === "bad" ? "c-bad au-gl-why" : "dim au-gl-why"} value={`原因：${v("reason")}`} />}
+      {v("reason") !== "" && <RefText className={r.tone === "bad" ? "c-bad au-gl-why" : "dim au-gl-why"} value={`原因：${v("reason")}`} />}
     </span>
   );
 }
@@ -487,7 +488,7 @@ function TaskEvents({ route }: { route: AuditRoute }) {
                 <Txt value={eventText(clean(e.event))} />
               </td>
               <td className="wrap-cell">
-                <Txt value={e.summary} />
+                <RefText value={e.summary} of={e} />
               </td>
             </tr>
           </Fragment>

@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
+import { setGitlabUrl } from "../src/lib/gitlabUrl";
 import { MentionText } from "../src/components/ThreadMention";
 import { Markdown } from "../src/lib/markdown";
 import { mentionsOf, NO_MENTIONS, splitMentions } from "../src/lib/mentions";
@@ -88,7 +89,8 @@ describe("對話中提到的 Thread", () => {
 });
 
 describe("提到的 Thread 的畫面", () => {
-  const md = (source: string, x = m) => renderToStaticMarkup(createElement(Markdown, { source, linkify: true, gitlabUrl: "https://gitlab.example.com", mentions: x }));
+  beforeAll(() => setGitlabUrl(null, "https://gitlab.example.com"));
+  const md = (source: string, x = m) => renderToStaticMarkup(createElement(Markdown, { source, linkify: true, mentions: x }));
 
   it("Agent 的回覆：文字、粗體、整段的行內程式碼換成標籤；id 顯示標題", () => {
     expect(md("**在報表頁加上匯出 CSV** 完成").match(/class="ch-mention"/g)).toHaveLength(1);

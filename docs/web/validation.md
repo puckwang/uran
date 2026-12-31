@@ -152,7 +152,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 - `category` 的 `main` 是變更與登入。
 - `category` 的 `gitlab` 是 agent 的 GitLab 操作與 oberon 的 GitLab API 呼叫。
 
-顯示 agent 或 GitLab 產生的文字時，core 遮蔽 8 bytes 以上的秘密。前端只以純文字顯示，看不見的字元換成 `�`。
+顯示 agent 或 GitLab 產生的文字時，core 遮蔽 8 bytes 以上的秘密。前端只以純文字顯示，看不見的字元換成 `�`；其中的 [GitLab 參照](components.md#gitlab-參照)成為連結，網址由前端組成，一律在 `gitlab.url` 之下。
 
 例外是 Agent 提出的回覆的預覽：以 markdown-it 解析成 token，再組成 React 元素，不產生 HTML 字串，CSP 不變。
 

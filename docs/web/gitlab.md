@@ -93,7 +93,7 @@ sequenceDiagram
 |---|---|
 | 圖片、影片、附件 (`/uploads/…`) | 不在 uran 載入，改成「在 GitLab 看 ↗」的連結 |
 | 相對路徑 | `/` 開頭補成 `gitlab.url` 之下；`uploads/` 補成專案之下；其他視為 repo 預設分支的檔案 (`<專案>/-/blob/HEAD/…`)；只有 `#`、`?` 的不成為連結 |
-| `!123`、`#45`、`group/project!12`、`@user` | 連到 GitLab 上對應的頁面 (前面是開頭、空白、括號或標點，含全形) |
+| `!123`、`#45`、`group/project!12`、`@user` | 連到 GitLab 上對應的頁面，前後可以緊接中文與標點 |
 | 待辦清單 (`- [ ]`、`- [x]`) | 顯示為不能勾選的核取方塊 |
 | 連結 | `https:` 網址，或在 `gitlab.url` 之下 (`gitlab.url` 是 `http:` 時也可)；另開分頁 |
 | GitLab 專有語法 (Mermaid、數學式、`[[_TOC_]]` 等) | 顯示原文 |

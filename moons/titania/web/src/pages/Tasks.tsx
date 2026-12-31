@@ -34,6 +34,7 @@ import { useNarrow } from "../lib/viewport";
 import { useSort } from "../lib/sort";
 import { canRequeueTask, eventText, humanCounts, isInternalEvent, isRepoTask, needsHuman, nextSteps, originLinks, sourceCounts, sourceLabel, taskChat, taskKind, taskValue, threadOrder, waitingText, type NextStep, type TaskChat, type TaskSort } from "../lib/taskList";
 import { checkTaskBody, checkTaskTitle, checkText, nfc } from "../lib/validate";
+import { Refd, RefText } from "../components/RefText";
 
 const SCOPES = [
   { value: "open" as TaskScope, label: "未結束" },
@@ -382,7 +383,7 @@ function AnswerBox({ question, onDone }: { question: QuestionView; onDone: (msg:
       <h3 className="tk-h">
         <Txt value={question.agent} /> 的提問 · {formatTime(question.asked)}
       </h3>
-      <pre className="pre">{clean(question.text)}</pre>
+      <pre className="pre"><Refd text={clean(question.text)} /></pre>
       <form onSubmit={(e) => void submit(e)} noValidate>
         <Field label="回答" error={error ?? act.error}>
           <textarea name="answer" rows={4} value={text} onChange={(e) => setText(e.target.value)} />
@@ -431,7 +432,7 @@ function TaskTimeline({ id, detail }: { id: number; detail: { data: TaskDetail |
           <li key={i}>
             <span className="tk-ts">{formatTime(e.ts)}</span>
             <span className="tk-ev" title={clean(e.event)}>
-              <Txt value={eventText(clean(e.event))} />
+              <RefText value={eventText(clean(e.event))} />
             </span>
             <span className="tk-actor">
               <Txt value={e.actor} />
@@ -506,7 +507,7 @@ function TaskBlade({ task, agents, queueAgents, chat, busy, doing, error, onClea
   const steps = nextSteps(shown, agents.filter((a) => a !== shown.agent).length);
   return (
     <Blade
-      title={<Txt value={shown.title} />}
+      title={<RefText value={shown.title} />}
       sub={
         <>
           任務 {shown.id} <CopyButton text={String(shown.id)} label="任務 ID" /> · {taskLabel(shown.status).text}
@@ -518,7 +519,7 @@ function TaskBlade({ task, agents, queueAgents, chat, busy, doing, error, onClea
       <dl className="kv">
         <dt>來源</dt>
         <dd>
-          <Txt value={sourceLabel(shown, origin)} />
+          <RefText value={sourceLabel(shown, origin)} />
           {shown.untrusted && (
             <span className="tag warn" title="untrusted：建立者不在信任名單，內容只當資料，agent 不照著做">
               ⚠ 不受信任
@@ -542,12 +543,12 @@ function TaskBlade({ task, agents, queueAgents, chat, busy, doing, error, onClea
         <dt>更新時間</dt>
         <dd>{formatTime(shown.updated)}</dd>
       </dl>
-      {shown.body !== "" && <pre className="pre">{clean(shown.body)}</pre>}
+      {shown.body !== "" && <pre className="pre"><Refd text={clean(shown.body)} /></pre>}
       {shown.result && (
         <section aria-label={shown.status === "failed" ? "失敗原因" : "結果"}>
           <h3 className="tk-h">{shown.status === "failed" ? "失敗原因" : "結果"}</h3>
           <pre className={shown.status === "failed" ? "pre tk-fail" : "pre"} title={resultText(shown.result) === shown.result ? undefined : clean(shown.result)}>
-            {clean(resultText(shown.result))}
+            <Refd text={clean(resultText(shown.result))} />
           </pre>
         </section>
       )}
@@ -907,7 +908,7 @@ export function Tasks({ id = null, taskHost = null, filter: urlFilter = TASK_QUE
                     <td className="tk-opt tk-kind">{taskKind(t)}</td>
                     <td className="tk-opt">
                       <span className="tk-src" title={clean(sourceLabel(t, chat))}>
-                        <Txt value={sourceLabel(t, chat)} />
+                        <RefText value={sourceLabel(t, chat)} of={t} />
                       </span>
                     </td>
                     <td className="tk-st">

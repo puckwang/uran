@@ -10,13 +10,14 @@ import { HostPick } from "../components/HostBar";
 import { Icon } from "../components/Icon";
 import { POLL } from "../components/OverviewContext";
 import { Select } from "../components/Select";
-import { Btn, Confirm, Dot, Empty, Field, GridCount, LoadBar, MessageBar, SelectField, Txt } from "../components/ui";
+import { Btn, Confirm, Dot, Empty, Field, GridCount, LoadBar, MessageBar, SelectField } from "../components/ui";
 import { scheduleNote } from "../lib/coreText";
 import { shortTime } from "../lib/format";
 import { apiOn, HERE, HostChoice, HostField, hostKey, hostOf, HostScope, HostTag, ItemScope, useHost, useHostApi, useHref, useMerged, useMerging, type HostName, type OnHost } from "../lib/hosts";
 import { checkSchedule, cronText, EMPTY_SCHEDULE, formOf, FREQS, lastChat, lastOf, scheduleBody, sortSchedules, stateOf, watchText, WEEKDAYS, type ScheduleForm } from "../lib/schedules";
 import { clean } from "../lib/text";
 import { useAction, useApi } from "../lib/useApi";
+import { Refd, RefText } from "../components/RefText";
 
 const HELP = {
   time: "主機的當地時間。主機睡眠或 uran 沒執行時不會跑。",
@@ -112,7 +113,7 @@ export function Schedules() {
                       )}
                       {s.note !== null && (
                         <div className="dim sc-note">
-                          <Txt value={scheduleNote(s.note)} />
+                          <RefText value={scheduleNote(s.note)} />
                         </div>
                       )}
                     </td>
@@ -166,7 +167,7 @@ export function Schedules() {
                 ...onHost(enabling),
                 ["時間", watchText(enabling) ?? cronText(enabling.cron ?? "")],
                 ["對話", enabling.kind === "watch" ? "喚醒提出的那段對話，每天最多次數依設定" : enabling.same_chat ? "接續上一次的對話" : "每次開新對話"],
-                ["內容", <pre className="pre ap-full" aria-label="內容" tabIndex={0}>{clean(enabling.text)}</pre>],
+                ["內容", <pre className="pre ap-full" aria-label="內容" tabIndex={0}><Refd text={clean(enabling.text)} of={enabling} /></pre>],
               ]
             : []
         }
