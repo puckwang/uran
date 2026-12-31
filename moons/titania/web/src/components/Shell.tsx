@@ -7,6 +7,7 @@ import { useHref, hostKey, HostScope, ONLY_HERE, useMerged, usePick, useRemotes,
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { activeRequests, subscribeActivity } from "../api/client";
 import type { AgentView, AutoStatusView, ChatList, Overview, PendingItem, QuotaView, ConfirmationView, CommentReviewView } from "../api/types";
+import { TaskPhases, taskPhases } from "../lib/taskPhase";
 import { autoCounts, sumCounts, type Counts } from "../lib/board";
 import { DEFAULT_OPTIONS, liveQuota, loadLayout, quotaLabel, toneAt, type Options } from "../lib/dashboard";
 import { shortTime } from "../lib/format";
@@ -450,6 +451,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
   const chooseDb = mustChoose(useDbPair().data);
   const alerts = useAlerts(false);
   const chats = useJoined<ChatList>("/api/chats?status=all", joinChats, { ...POLL, keep: true }).data;
+  const phases = useMemo(() => taskPhases([{ host: null, data: auto }, ...autos], chats?.chats ?? []), [auto, autos, chats]);
   const inbox = useMemo(
     () => inboxCounts({ approvals: pending, reviews: openGroups(rv.data).length, restored: byHost(restored).length, memories: openMemories(memories), databases: chooseDb ? 1 : 0, confirms: countOpen(cf.data), asking: askingChats(chats?.chats ?? []).length }, alerts.items),
     [pending, alerts.items, rv.data, restored, memories, chooseDb, cf.data, chats],
@@ -469,6 +471,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
     <AgentLooks.Provider value={looks}>
     <Confirmations.Provider value={confirms}>
     <Reviews.Provider value={reviews}>
+    <TaskPhases.Provider value={phases}>
     <FileDialogs>
     <div className="app">
       <a
@@ -533,6 +536,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
       <ReviewModal />
     </div>
     </FileDialogs>
+    </TaskPhases.Provider>
     </Reviews.Provider>
     </Confirmations.Provider>
     </AgentLooks.Provider>

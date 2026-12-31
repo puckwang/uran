@@ -200,6 +200,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("web.reply", Kind::Bool),
     ("web.agent_reply", Kind::Bool),
     ("web.relay_words", Kind::Bool),
+    ("web.step_reminder", Kind::Bool),
     ("web.new_chat_agent", Kind::Text),
     ("web.text_app", Kind::Choice(&TEXT_APPS)),
     ("lobby.enabled", Kind::Bool),

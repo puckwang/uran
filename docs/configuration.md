@@ -603,6 +603,7 @@ flowchart LR
 - `web.agent_reply` (預設 `true`)：請 Agent 標出它在回覆哪一則，每個回合多用一點 token。`web.reply` 關閉時無效
 - `web.suggest_replies` (預設 `true`)：請 Agent 在回覆最後附上[建議的回答](web/chats.md#建議的回答)，每個回合多用一點 token
 - `web.relay_words` (預設 `true`)：請主對話盡量[轉傳原文](web/threads.md#轉給-thread-的原文)，沒必要就不重寫你的話與 Thread 的回覆。只是偏好，不限制它自己寫。只用在開了[指揮](web/modes.md)的 Agent
+- `web.step_reminder` (預設 `true`)：上一回合有[步驟](web/chats.md#計畫)沒標完成時，在你或主對話的下一則訊息附一句，請 Agent 更新。約 100 token，步驟沒有變動時只附一次
 - `web.new_chat_agent` (預設空字串)：WebUI 新增對話時 Agent 選單先選哪個。空字串為清單的第一個，其他主機的寫成 `<主機>:<agent>`，例如 `vm:main`
     - Agent 不存在或那台連不上時，選這台的第一個。從某個 Agent 新增時仍用那個 Agent
     - 只影響這台的 WebUI，儲存後立即生效
@@ -610,7 +611,7 @@ flowchart LR
 <!-- -->
 
 - `web.enabled = true` 且已執行 `uran web passwd` 時，`uran start` 啟動 WebUI。
-- 改變後執行 `uran start` 套用，會重啟 core daemon；`web.idle_minutes`、`web.max_hours` 不重啟。`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.suggest_replies`、`web.reply`、`web.agent_reply`、`web.relay_words`、`web.text_app`、`web.self_wakes`、`web.watch_wakes_per_day`、`web.watch_pipelines` 不用套用，下一個回合、下一次設定喚醒、下一次檢查、下一次開檔時生效。
+- 改變後執行 `uran start` 套用，會重啟 core daemon；`web.idle_minutes`、`web.max_hours` 不重啟。`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.suggest_replies`、`web.reply`、`web.agent_reply`、`web.relay_words`、`web.step_reminder`、`web.text_app`、`web.self_wakes`、`web.watch_wakes_per_day`、`web.watch_pipelines` 不用套用，下一個回合、下一次設定喚醒、下一次檢查、下一次開檔時生效。
 - 手動改出錯誤值時所有 uran 指令都拒絕，`uran config` 也是，要手動修正 `settings.toml`。
 
 WebUI 上哪些設定能直接改、要確認或唯讀見 [WebUI](web/README.md#設定)。

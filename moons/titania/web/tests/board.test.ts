@@ -184,7 +184,7 @@ describe("處理中但沒有任務回合的任務 (Thread、在對話中接手�
       [7, "待審查", "ok", false],
       [8, "閒置", "wait", false],
     ]);
-    expect(x.counts).toMatchObject({ running: 8, waiting: 0 });
+    expect(x.counts).toMatchObject({ running: 4, waiting: 0 });
     expect(x.tickets.find((t) => t.taskId === 6)!.active).toEqual({ state: "running", chatId: "c6" });
   });
 
@@ -208,7 +208,7 @@ describe("處理中但沒有任務回合的任務 (Thread、在對話中接手�
   it("agents.list 的卡住任務不重複列；總數以 core 的為準；舊版 core 沒有 active", () => {
     const x = buildBoard(empty([act(2, "stuck")], { active_total: 130 }), [agentView("dev", 2, 2)], [], NOW);
     expect(x.tickets.map((t) => t.key)).toEqual(["t2"]);
-    expect(x.counts.running).toBe(130);
+    expect(x.counts.running).toBe(0);
     expect(x.activeMore).toBe(129);
     expect(buildBoard(empty([], { active: undefined, active_total: undefined }), [], [], NOW).counts.running).toBe(0);
   });

@@ -390,6 +390,8 @@ pub struct WebConfig {
     pub agent_reply: bool,
     /// 請主對話盡量轉傳原文：使用者的話以 `quote` 給 Thread，沒有要補充時不重述 Thread 的回覆
     pub relay_words: bool,
+    /// 上一回合有步驟沒標完成時，在下一則訊息附一句請 Agent 更新
+    pub step_reminder: bool,
     /// WebUI 新增對話時先選的 Agent：`<agent>`，其他主機的為 `<主機>:<agent>`；空字串為清單的第一個。
     /// 只影響畫面，不檢查是否存在 (Agent 刪除、主機移除後回到第一個)
     pub new_chat_agent: String,
@@ -440,6 +442,7 @@ impl Default for WebConfig {
             reply: true,
             agent_reply: true,
             relay_words: true,
+            step_reminder: true,
             new_chat_agent: String::new(),
             text_app: "default".into(),
         }

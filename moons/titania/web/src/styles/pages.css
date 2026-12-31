@@ -8534,6 +8534,17 @@ button.co-tc-n:hover {
   border-right-color: transparent;
 }
 
+/* 回合結束後仍沒標完成的 */
+.plan-s.unmarked .plan-i {
+  border-style: dashed;
+}
+
+.plan-u {
+  flex: none;
+  color: var(--dim);
+  font-size: 12px;
+}
+
 /* 進行中的轉圈 (減少動態時靜止) */
 @media (prefers-reduced-motion: no-preference) {
   .plan-s.in_progress .plan-i {

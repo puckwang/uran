@@ -128,7 +128,7 @@ test("任務面板：Thread 的任務重新開啟 (取消封存 Thread、回到�
   await steps.getByRole("button", { name: "重新開啟" }).click();
   await reopen;
   await expect(page.locator("#toasts").getByRole("status").filter({ hasText: "已重新開啟任務 #40" })).toBeVisible();
-  await expect(blade).toContainText("處理中");
+  await expect(blade).toContainText("閒置");
   await expect(blade.getByRole("group", { name: "下一步" })).toHaveCount(0);
   // Thread 取消封存，回到閒置
   await page.goto("/#/chats/00000000-0000-4000-8000-000000000007");
@@ -137,7 +137,7 @@ test("任務面板：Thread 的任務重新開啟 (取消封存 Thread、回到�
   // claim 中的 Thread 的任務 (#41)：跟著 Thread，沒有轉移
   await page.goto("/#/tasks?id=41");
   const blade41 = page.getByRole("complementary", { name: "詳細" });
-  await expect(blade41).toContainText("處理中");
+  await expect(blade41).toContainText("待審查");
   await expect(blade41.getByRole("combobox", { name: "轉移給", exact: true })).toHaveCount(0);
 
   // 一般的 done 任務 (#9)：重新開啟回到佇列
@@ -193,7 +193,7 @@ test("Thread 的任務在總覽的處理序列與頂列的處理中 (沒有任�
   await page.request.get("/__e2e/coordinator");
   await page.request.get("/__e2e/thread-tasks");
   await page.reload();
-  await expect(states.getByRole("link", { name: "處理中 2", exact: true })).toBeVisible();
+  await expect(states.getByRole("link", { name: "處理中 1", exact: true })).toBeVisible();
   const card = board.getByRole("article", { name: "reviewer 任務 #41" });
   await expect(card).toContainText("GitLab MR team/web!42: 權限檢查");
   await expect(card.locator("header .bd-tk-t")).toHaveText("待審查");
@@ -203,6 +203,30 @@ test("Thread 的任務在總覽的處理序列與頂列的處理中 (沒有任�
   await card.getByRole("link", { name: "看對話" }).click();
   await expect(page).toHaveURL(/#\/chats/);
   await expect(page.locator("#main")).toContainText("審 MR !42");
+  await done();
+});
+
+test("Agent 沒標完成：任務頁顯示實際的狀態、不算處理中；步驟停止轉圈並標「未標完成」", async ({ page }) => {
+  await page.request.get("/__e2e/coordinator");
+  await page.request.get("/__e2e/thread-tasks");
+  await page.request.get("/__e2e/plan-left");
+  const done = await guard(page);
+  await login(page);
+  await page.goto("/#/tasks");
+  const row = page.locator("main table.grid tbody tr", { hasText: "team/web!42" });
+  await expect(row.locator(".tk-st")).toContainText("待審查");
+  const flow = page.getByRole("list", { name: "流程" });
+  await expect(flow.getByRole("link", { name: "另有 1 個停下" })).toBeVisible();
+  await flow.getByRole("link", { name: /處理中/ }).click();
+  await expect(page).toHaveURL(/status=running/);
+  await expect(row).toHaveCount(0);
+  await page.goto("/#/chats/00000000-0000-4000-8000-000000000003");
+  const plan = page.getByRole("region", { name: "計畫" });
+  await expect(plan.locator(".plan-cur")).toContainText("未標完成：修正並補測試");
+  await plan.getByRole("button", { name: /計畫/ }).click();
+  await expect(plan.locator(".plan-s.in_progress")).toHaveCount(0);
+  await expect(plan.locator(".plan-s.unmarked .plan-i")).toHaveCSS("animation-name", "none");
+  await expect(plan.locator(".plan-s.unmarked .plan-u")).toBeVisible();
   await done();
 });
 

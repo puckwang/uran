@@ -74,6 +74,7 @@
     - 每個 Agent 各自設定：自己調設定、提議改設定、起草 uran 的 Issue、uran 使用說明 (內建的 `uran` Skill)
 
 ### Changed
+- Agent 有步驟沒標完成時，你或主對話的下一則訊息會附一句請它更新，約 100 token，步驟沒有變動時只附一次。以 `web.step_reminder` 關閉
 - 對話清單看得出 Thread 在執行：主 Agent 閒置、Thread 收合時，主對話列尾標轉圈與執行中的段數
 - 加入、更新、移除 Skill 與 plugin 快很多：下一個回合就生效，不再重建 Agent 的容器，也不用等其他 session 結束。從 GitHub 取得時只下載需要的資料夾，預覽不再等連線關閉；從剛瀏覽的 marketplace 安裝時不重抓清單。見 [docs/claude-settings.md](docs/claude-settings.md)
 - GitLab 參照 (`group/project!12`、`group/project#3`) 除了對話，在待辦、審核、大廳、任務、流程、排程、稽核、總覽、檔案預覽與你自己的訊息裡也能點。見 [docs/web/components.md](docs/web/components.md#gitlab-參照)
@@ -106,6 +107,7 @@
 
 ### Fixed
 - 加入或移除 Skill、plugin 後，執行中的 session 看不到原有的 Skill、Rule、hook，新的 session 也開不起來，要等全部 session 結束
+- Agent 沒把任務或步驟標成完成時，不再一直顯示處理中：任務頁、頂列與 GitLab 頁改看對話的實際狀態 (閒置、待審查、回合失敗等)，停下的不算在「處理中」；對話的步驟在回合結束後停止轉圈，標「未標完成」
 - 對話中的 GitLab 參照有時是純文字，不能點：緊接中文或「」、：、；等標點、整段寫成行內程式碼，或剛好讀不到設定時，現在都是連結
 - `uran config set web.dev_port` 一律失敗
 - 對話中不存在的檔案仍可以點：現在照原文顯示，滑過時說明找不到

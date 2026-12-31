@@ -569,7 +569,7 @@ export function useBoard(on: boolean = true, openAgent: (name: string, from?: Ev
         </div>
         {pick === "" && board.activeMore > 0 && (
           <p className="bd-empty">
-            <a href={href({ page: "tasks", id: null, filter: { ...TASK_QUERY, status: "running" } })}>另有 {board.activeMore} 筆處理中</a>
+            <a href={href({ page: "tasks", id: null, filter: TASK_QUERY })}>另有 {board.activeMore} 筆未結束</a>
           </p>
         )}
         {waiting.length > 0 && (

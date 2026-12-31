@@ -24,7 +24,8 @@ import { activeCount, Blade, Btn, CopyButton, Cmd, CmdBar, CmdSep, Confirm, Dial
 import { eachInOrder, partialError } from "../lib/batch";
 import { errorText, openTaskOf, reasonText, resultText } from "../lib/coreText";
 import { formatTime, query } from "../lib/format";
-import { isOpenTask, taskLabel } from "../lib/labels";
+import { isOpenTask } from "../lib/labels";
+import { isRested, phaseLabel, restedCount, useTaskPhase } from "../lib/taskPhase";
 import { matchText, serverKeyword, useDebounced, useFilteredPage } from "../lib/paging";
 import { clean } from "../lib/text";
 import { lastAssigned } from "../lib/prefs";
@@ -43,8 +44,10 @@ const SCOPES = [
   { value: "failed" as TaskScope, label: "失敗" },
   { value: "all" as TaskScope, label: "全部" },
 ];
-/** 任務是否在這個狀態的篩選內 */
-export function inScope(t: Pick<TaskView, "status" | "result" | "question">, scope: TaskScope): boolean {
+/** 清單的一列：`phase` 為處理中的任務實際的狀態 (lib/taskPhase) */
+type Row = OnHost<TaskView> & { phase?: string };
+/** 任務是否在這個狀態的篩選內；停下的 (閒置、待審查等) 不算處理中 */
+export function inScope(t: Pick<Row, "status" | "result" | "question" | "phase">, scope: TaskScope): boolean {
   switch (scope) {
     case "all":
       return true;
@@ -53,7 +56,7 @@ export function inScope(t: Pick<TaskView, "status" | "result" | "question">, sco
     case "human":
       return needsHuman(t) || (isOpenTask(t.status) && t.question != null);
     case "running":
-      return t.status === "claimed";
+      return t.status === "claimed" && !isRested(t.phase);
     case "failed":
       return t.status === "failed";
   }
@@ -61,7 +64,7 @@ export function inScope(t: Pick<TaskView, "status" | "result" | "question">, sco
 /** core 只分未結束與全部，其他在前端篩選 (最新 200 筆內) */
 const apiStatus = (s: TaskScope) => (s === "open" || s === "running" ? "open" : "all");
 /** 換篩選時先由已讀到的篩選，不必等伺服器 */
-const matches = (t: TaskView, f: { q: string; scope: TaskScope; agent: string }) => matchText(t.title, f.q) && inScope(t, f.scope) && (f.agent === "" || (t.agent ?? t.assignee) === f.agent);
+const matches = (t: Row, f: { q: string; scope: TaskScope; agent: string }) => matchText(t.title, f.q) && inScope(t, f.scope) && (f.agent === "" || (t.agent ?? t.assignee) === f.agent);
 /** 流程列的連結：只看這個狀態 */
 const scopeHref = (status: TaskScope) => localLink({ page: "tasks", id: null, filter: { ...TASK_QUERY, status } });
 /** 失敗或取消的任務可以送回佇列 */
@@ -498,6 +501,7 @@ type PanelAction = "requeue" | "reopen" | "cancel";
 /** 右側面板 (#/tasks?id=<id>)：內容、結果、重新排入、轉移、amend、事件 */
 function TaskBlade({ task, agents, queueAgents, chat, busy, doing, error, onClearError, onClose, onRequeue, onReopen, onCancel, onAmend, onTransferred, onStart, onHandoff, origin }: { task: TaskView; agents: string[]; queueAgents: string[]; chat: ChatView | null; origin: TaskChat | null; busy: boolean; doing: PanelAction | null; error: string | null; onClearError: () => void; onClose: () => void; onRequeue: () => void; onReopen: () => void; onCancel: () => void; onAmend: (d: MrDraft) => void; onTransferred: (msg: string) => void; onStart: () => void; onHandoff: () => void }) {
   const href = useHref();
+  const phase = useTaskPhase();
   const detail = useApi<TaskDetail>(`/api/tasks/${task.id}/events`);
   // 事件沒有即時更新：任務 (即時更新的清單) 有變動時重新讀取
   useReloadOn(task.updated, detail.reload);
@@ -510,7 +514,7 @@ function TaskBlade({ task, agents, queueAgents, chat, busy, doing, error, onClea
       title={<RefText value={shown.title} />}
       sub={
         <>
-          任務 {shown.id} <CopyButton text={String(shown.id)} label="任務 ID" /> · {taskLabel(shown.status).text}
+          任務 {shown.id} <CopyButton text={String(shown.id)} label="任務 ID" /> · {phaseLabel(shown.status, phase(shown)).text}
         </>
       }
       onClose={onClose}
@@ -671,6 +675,7 @@ function TaskOverview({ chats }: { chats: readonly OnHost<ChatView>[] }) {
   const all = useMerged<TaskView>(`/api/tasks${query({ status: "all", q: "", agent: "" })}`, POLL);
   const modes = useAgentModes("auto");
   const counts = auto.data ? sumCounts([auto.data, ...autos.flatMap((r) => r.data ?? [])].map((a) => autoCounts(a, 0)), 0) : null;
+  const rested = auto.data ? [auto.data, ...autos.flatMap((r) => r.data ?? [])].reduce((a, x) => a + restedCount(x), 0) : 0;
   const src = all.data ? sourceCounts(all.data, chats, Date.now()) : null;
   const queue = (modes.agents ?? []).filter((a) => a.configured && modes.modesOf(a.name)?.tasks);
   const running: OnHost<{ name: string; count: number }>[] = auto.data ? [...busyAgents(auto.data), ...autos.flatMap((r) => (r.data ? tagged(r.host, busyAgents(r.data)) : []))] : [];
@@ -724,6 +729,7 @@ function TaskOverview({ chats }: { chats: readonly OnHost<ChatView>[] }) {
             <span className="tk-flow-n c-run">{n(counts?.running)}</span>
             <span className="tk-flow-k">處理中</span>
           </a>
+          {rested > 0 && <a href={scopeHref("open")}>另有 {rested} 個停下</a>}
         </li>
         <li>
           <span className="tk-flow-n">
@@ -793,11 +799,12 @@ export function Tasks({ id = null, taskHost = null, filter: urlFilter = TASK_QUE
   const select = (tid: number | null) => go({ page: "tasks", id: tid, filter: current });
 
   // clone、push 自動建的 repo 任務不列 (只是持有 repo)
-  const listed = useMemo(() => (data ? data.filter((t) => !isRepoTask(t)) : null), [data]);
+  const phase = useTaskPhase();
+  const listed = useMemo(() => (data ? data.filter((t) => !isRepoTask(t)).map((t): Row => ({ ...t, phase: phase(t) })) : null), [data, phase]);
   const chatList = useJoined<ChatList>(`/api/chats${query({ status: "all" })}`, joinChats, POLL);
   const chats = chatList.data?.chats ?? [];
   // 欄位排序 (前端，最新 200 筆內)；預設照伺服器的順序 (新的在前)，Thread 的任務接在父任務下方
-  const { sort, sorted, onSort } = useSort<OnHost<TaskView>, TaskSort>(listed, null, taskValue);
+  const { sort, sorted, onSort } = useSort<Row, TaskSort>(listed, null, taskValue);
   const view = useFilteredPage(sorted, { q: filter, scope, agent }, matches);
   const rows = view.rows;
   const ordered = useMemo(() => (sort === null ? threadOrder(rows) : rows.map((task) => ({ task, depth: 0 }))), [rows, sort]);
@@ -885,7 +892,7 @@ export function Tasks({ id = null, taskHost = null, filter: urlFilter = TASK_QUE
                 </Empty>
               )}
               {ordered.map(({ task: t, depth }) => {
-                const l = taskLabel(t.status);
+                const l = phaseLabel(t.status, t.phase);
                 const chat = taskChat(t, chats);
                 const waiting = waitingText(t);
                 return (

@@ -503,7 +503,7 @@ describe("任務的批次操作", () => {
 });
 
 describe("任務的狀態篩選", () => {
-  it("要我處理：未結束的提問與需要人接手的；處理中只有 claimed", () => {
+  it("要我處理：未結束的提問與需要人接手的；處理中只有 claimed 而且沒有停下的", () => {
     const q = { id: 1, agent: "main", text: "?", asked: "" };
     const rows = [
       { status: "queued" }, { status: "queued", question: q }, { status: "claimed", question: q }, { status: "claimed" },
@@ -515,6 +515,9 @@ describe("任務的狀態篩選", () => {
     expect(hit("human")).toEqual([1, 2, 4]);
     expect(hit("running")).toEqual([2, 3]);
     expect(hit("failed")).toEqual([4, 5]);
+    const phases = [undefined, "running", "waiting", "queued", "quota", "session", "idle", "review", "failed", "stuck"];
+    expect(phases.filter((phase) => inScope({ status: "claimed", phase }, "running"))).toEqual([undefined, "running", "waiting", "queued", "quota", "session"]);
+    expect(phases.every((phase) => inScope({ status: "claimed", phase }, "open"))).toBe(true);
   });
 });
 

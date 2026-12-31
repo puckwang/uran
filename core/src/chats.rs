@@ -2303,6 +2303,9 @@ pub struct Plan {
     /// 還沒有結果的 `TaskCreate` (tool_use id → 項目的位置)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pending: Vec<(String, usize)>,
+    /// 已提醒過 Agent 更新 ([`Plan::remind`])；計畫有變動時清除
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    reminded: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -2470,7 +2473,33 @@ impl Plan {
                 _ => {}
             }
         }
-        *self != before
+        let changed = *self != before;
+        self.reminded &= !changed;
+        changed
+    }
+
+    /// 上一回合留下沒標完成的步驟時，請 agent 更新的一句 (接在下一則訊息後面)；計畫沒有再變動時只提醒一次。
+    /// 只帶編號與數量，不帶步驟的文字：那是 agent 寫的，不能變成 `[uran]` 說的話
+    pub fn remind(&mut self) -> Option<String> {
+        let open: Vec<&PlanItem> = self.steps.iter().filter(|s| s.status != "completed").collect();
+        if self.reminded || open.is_empty() {
+            return None;
+        }
+        let ids: Vec<String> = open
+            .iter()
+            .filter_map(|s| s.id.as_ref().map(|i| format!("#{i}")))
+            .collect();
+        let which = if ids.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", ids.join("、"))
+        };
+        let text = format!(
+            "\n\n[uran] 你列的步驟還有 {} 項沒標完成{which}。已做完或不做的，用建立它的 tool 更新；還沒做的不用改，也不用回覆這句。",
+            open.len()
+        );
+        self.reminded = true;
+        Some(text)
     }
 
     /// WebUI 的顯示 (沒有項目時為 `None`)
@@ -4424,6 +4453,30 @@ mod tests {
         // 清單只帶進度
         let brief = back.view(false).unwrap();
         assert_eq!((brief.done, brief.total, brief.steps.len()), (0, 2, 0));
+        // 提醒：沒標完成的編號；沒有變動時只提醒一次 (跨回合)，有變動後再提醒；全部完成後不提醒
+        let said = back.remind().unwrap();
+        assert!(
+            said.starts_with("\n\n[uran] ") && said.contains("2 項沒標完成 (#2、#3)"),
+            "{said}"
+        );
+        assert!(
+            !said.contains("build it") && !said.contains("ship"),
+            "the agent's own text is not repeated"
+        );
+        let mut told = Plan::parse(Some(&serde_json::to_string(&back).unwrap()));
+        assert_eq!(told.remind(), None);
+        assert!(!told.feed(
+            &use_line("TaskUpdate", "r1", r#"{"taskId":"9","status":"completed"}"#),
+            &no_mask
+        ));
+        assert_eq!(told.remind(), None, "nothing changed");
+        for (id, left) in [("2", Some("1 項沒標完成 (#3)")), ("3", None)] {
+            let line = format!(r#"{{"taskId":"{id}","status":"completed"}}"#);
+            assert!(told.feed(&use_line("TaskUpdate", "r2", &line), &no_mask));
+            let said = told.remind();
+            assert_eq!(said.is_some(), left.is_some());
+            assert!(left.is_none_or(|l| said.unwrap().contains(l)));
+        }
         // 壞掉的 JSON 當成沒有計畫
         assert_eq!(Plan::parse(Some("{")).view(true), None);
         // 使用者的訊息 (type user) 裡的 tool_use 不算
