@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cardOpen, moreText, panelStep, planFraction, planProgress, planText, stepLabel, stepState } from "../src/lib/plan";
+import { cardOpen, moreText, panelStep, planFraction, planLive, planProgress, planText, stepLabel, stepState } from "../src/lib/plan";
 
 describe("planProgress", () => {
   it("沒有計畫或沒有項目時為 null", () => {
@@ -44,7 +44,12 @@ describe("勾選清單 (Thread 卡片、Thread 面板)", () => {
   const step = (text: string, status: string) => ({ text, status });
   const plan = (steps: { text: string; status: string }[]) => ({ done: steps.filter((s) => s.status === "completed").length, total: steps.length, current: null, steps });
   it("一項的狀態：完成、進行中，其他 (含不認得的) 為未開始", () => {
-    expect(["completed", "in_progress", "pending", "deleted", ""].map(stepState)).toEqual(["completed", "in_progress", "pending", "pending", "pending"]);
+    expect(["completed", "in_progress", "pending", "deleted", ""].map((s) => stepState(s))).toEqual(["completed", "in_progress", "pending", "pending", "pending"]);
+  });
+  it("回合結束後仍是進行中的為未標完成，其他不變；等你回答時回合還在進行", () => {
+    expect(["completed", "in_progress", "pending"].map((s) => stepState(s, false))).toEqual(["completed", "unmarked", "pending"]);
+    expect(stepLabel("unmarked")).toBe("未標完成");
+    expect(["running", "waiting", "review", "idle", "failed", "closed", ""].map(planLive)).toEqual([true, true, false, false, false, false, false]);
   });
   it("主對話的卡片只有執行中的 Thread 預設展開", () => {
     expect(["running", "waiting", "review", "idle", "failed", "closed"].map(cardOpen)).toEqual([true, false, false, false, false, false]);

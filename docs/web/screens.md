@@ -32,7 +32,7 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
 
 - **頂列**：左側為導覽的開合、uran；右側為狀態、待辦、訂閱配額、主題、使用者選單
     - 主機連線：加入[主機](../hosts.md#連線狀態)後才有，燈號為全部主機的狀態，點開看每一台
-    - 狀態：等待中、處理中、今天完成、今天失敗的數量 (同總覽處理序列與完成序列的資料：完成、失敗為今天以 `done`、`failed` 結束的任務數，不論由誰完成；取消、重新排入不算失敗)，即時更新；每個是連結，名稱與數字在 aria-label
+    - 狀態：等待中、處理中、今天完成、今天失敗的數量 (同總覽處理序列與完成序列的資料：完成、失敗為今天以 `done`、`failed` 結束的任務數，不論由誰完成；取消、重新排入不算失敗；處理中不含停下的任務)，即時更新；每個是連結，名稱與數字在 aria-label
         - 點了到[任務](#任務)：等待中、處理中為「未結束」，完成、失敗為「全部」
         - 寬度不夠時只留圓點與數字；窄螢幕併成一顆按鈕 (處理中的數量)，點了展開四項的選單
     - [待辦](inbox.md)：開待辦頁；寬螢幕的單一對話開在側欄 (見[對話](#對話))。數字為審核與追認的筆數，有要審核的時以黃底醒目並脈動 (減少動態時只變色)
@@ -198,10 +198,12 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 ### 任務
 
 - 頂端不放說明列 (說明一律收在 ⓘ，見[共用元件](components.md)的 Callout)。
-- 流程列 (窄螢幕收成一行摘要：佇列中、處理中、今天完成／失敗，點了展開)：自動接單 (開著任務佇列的 Agent，沒有時為「關閉 (不輪詢 To-Do)」，連到「設定 → 任務佇列」；旁邊的 ⓘ 說明任務是什麼、對話中 clone、push 的 repo 不列在這裡) → 來源 (近 24 小時建立的任務依主對話、GitLab、手動計數) → 佇列中 (與等你回答的數量) → 處理中 → 今天完成／失敗 (同頂列；下方為最近 7 天失敗而交給你處理的數量) → 執行中的 Agent (連到 Agent 頁)。佇列中、等你回答、處理中、完成、失敗、要你處理各自連到對應的狀態篩選。
+- 流程列 (窄螢幕收成一行摘要：佇列中、處理中、今天完成／失敗，點了展開)：自動接單 (開著任務佇列的 Agent，沒有時為「關閉 (不輪詢 To-Do)」，連到「設定 → 任務佇列」；旁邊的 ⓘ 說明任務是什麼、對話中 clone、push 的 repo 不列在這裡) → 來源 (近 24 小時建立的任務依主對話、GitLab、手動計數) → 佇列中 (與等你回答的數量) → 處理中 (下方為停下的數量) → 今天完成／失敗 (同頂列；下方為最近 7 天失敗而交給你處理的數量) → 執行中的 Agent (連到 Agent 頁)。佇列中、等你回答、處理中、完成、失敗、要你處理各自連到對應的狀態篩選。
 - 狀態篩選：未結束 (預設)、要我處理 (等你回答，或 Agent 交給人處理)、處理中、失敗、全部；後四個的網址為 `status=human`、`running`、`failed`、`all`。除了未結束與全部，都在最新的 200 筆內篩選。
 - 清單的欄位：ID、標題、類型 (MR、Issue、自訂)、來源、狀態、Agent、對話、結果、建立時間；窄螢幕只留標題、狀態、Agent。
     - 來源：主對話 (Thread 的任務，帶主對話的標題)、`Thread #<父任務>`、GitLab (含由 MR、Issue 建立的)、手動、Agent。
+    - 狀態：處理中的任務看處理它的對話或 session：在執行的為「處理中」，其他為已排入、等你回答、等配額重置、閒置、待審查、回合失敗、卡住。後四種是停下的，不算在「處理中」的數量與篩選；GitLab 頁的任務同樣顯示
+        - Thread 的任務要到 Agent 標完成或 Thread 封存才結束，uran 不會自己標成完成
     - 對話：執行它的對話 (任務帶的對話優先，否則為 claim 它的對話)，Thread 標「Thread」；沒有對話、處理中的為「任務回合」。
     - Thread 的任務接在父任務下方並縮排 (最多 3 層)；依欄位排序時不縮排。
     - clone、push 自動建立的 repo 任務 (`repo`) 不列。
@@ -464,7 +466,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
     - 這台連到的每台[主機](../hosts.md)：位址、主機指紋、它的設定跟不跟著這台電腦、可以指揮哪些 Agent、怎麼移除；最後一張是怎麼加入
     - 連進來的電腦：是否允許、取了名稱的電腦與指紋、設定跟著哪一台
     - 不再跟著別台要用對方的公鑰：在被跟著的電腦上看時直接帶入，在那台自己的 WebUI 則寫先到對方執行 `uran host list`
-- WebUI：登出其他 session (完成後顯示登出幾個)，看最近 30 天的最新 20 筆登入紀錄。除了 `web.dev_port`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.suggest_replies`、`web.reply`、`web.agent_reply`、`web.relay_words`、`web.new_chat_agent`、`web.self_wakes`、`web.watch_wakes_per_day`、`web.watch_pipelines` 都唯讀；密碼只顯示最後變更時間，憑證顯示由 uran 簽發或自備與到期日。
+- WebUI：登出其他 session (完成後顯示登出幾個)，看最近 30 天的最新 20 筆登入紀錄。除了 `web.dev_port`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.suggest_replies`、`web.reply`、`web.agent_reply`、`web.relay_words`、`web.step_reminder`、`web.new_chat_agent`、`web.self_wakes`、`web.watch_wakes_per_day`、`web.watch_pipelines` 都唯讀；密碼只顯示最後變更時間，憑證顯示由 uran 簽發或自備與到期日。
 - 權限：每個 GitLab、GitHub 操作一列 (接手未指派的任務在任務佇列)，選允許、詢問、拒絕，見 [GitLab 設定](../gitlab/configuration.md) 與 [GitHub 設定](../github/configuration.md#操作的權限)；「Bash 指令」有兩列規則的[權限模式](../configuration.md#權限模式) (定義 alias 等、臨時換套件來源)，逐條設成不同時顯示「各規則不同」。放寬時確認，稽核記 `loosening`。
 - 內建規則：要核准的動作與每條內建規則的模式，可依關鍵字、分類、模式 (含「改過的」) 篩選；逐條改；勾選後才出現整批改與恢復預設。放寬先確認，列出變化與風險，收緊直接存。動作立即生效，規則在重建 agent 容器後生效。
 - 維護：每個 mirror 的專案、大小、最後 fetch 時間、使用的 repo 數。沒有 repo 使用的可刪除 (先確認)，登記已移除但資料夾還在的 repo 也算使用；10 分鐘內 fetch 過的不能刪。大小一次最多走訪 200,000 個項目、2 秒，超過時是下限；最後 fetch 時間沒變時沿用 10 分鐘內算過的值。

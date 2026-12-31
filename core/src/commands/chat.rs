@@ -1170,8 +1170,14 @@ pub fn begin(ctx: &Context, cfg: &Config, spec: Spec<'_>) -> Result<()> {
     if let Err(e) = store.confirm_told(&told).and_then(|()| store.reviews_told(&unsent)) {
         dlog!("chat {}: {}", chat.id, crate::sanitize::terminal_safe(&e.0));
     }
-    let agreed = agreed + &dropped;
-    let started = push(&ctx.home, &chat.id, chat.turn, first).and_then(|()| spawn(ctx, cfg, &chat, &spec, &agreed));
+    // 只在有人送訊息時提醒：喚醒與通知的回合不附
+    let steps = if cfg.web.step_reminder && spec.user_text.is_some() && !spec.command {
+        remind_steps(&store, &chat)
+    } else {
+        String::new()
+    };
+    let tail = agreed + &dropped + &steps;
+    let started = push(&ctx.home, &chat.id, chat.turn, first).and_then(|()| spawn(ctx, cfg, &chat, &spec, &tail));
     match started {
         Ok(()) => Ok(()),
         Err(e) => {
@@ -1191,6 +1197,24 @@ pub fn begin(ctx: &Context, cfg: &Config, spec: Spec<'_>) -> Result<()> {
                 },
             );
             Err(Error::new(why))
+        }
+    }
+}
+
+/// 請 agent 更新沒標完成的步驟 ([`chats::Plan::remind`])；記不下已提醒時不附，才不會每則訊息都提醒
+fn remind_steps(store: &Store, chat: &Chat) -> String {
+    let mut plan = chats::Plan::parse(chat.plan.as_deref());
+    let Some(text) = plan.remind() else {
+        return String::new();
+    };
+    let saved = serde_json::to_string(&plan)
+        .map_err(|e| Error::new(e.to_string()))
+        .and_then(|j| store.chat_set_plan(&chat.id, &j));
+    match saved {
+        Ok(()) => text,
+        Err(e) => {
+            dlog!("chat {}: {}", chat.id, crate::sanitize::terminal_safe(&e.0));
+            String::new()
         }
     }
 }
@@ -6970,6 +6994,51 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         let _ = std::fs::remove_file(f.args.with_extension("go"));
         stop(&main.id, None);
         settle(&f, &main.id);
+    }
+
+    /// 沒標完成的步驟：下一則訊息附一句提醒，只附一次；關閉、`/名稱` 與沒有人送訊息的回合不附，也不算提醒過
+    #[test]
+    fn unmarked_steps_are_reminded_once() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f = fake(OK);
+        let s = Store::open(&f.ctx.home).unwrap();
+        let c = new_chat(&f);
+        let plan =
+            r#"{"steps":[{"id":"1","text":"a","status":"completed"},{"id":"2","text":"b","status":"in_progress"}]}"#;
+        s.chat_set_plan(&c.id, plan).unwrap();
+        let mut go = |on: bool, user: Option<&str>, command: bool| -> bool {
+            f.cfg.web.step_reminder = on;
+            let _ = std::fs::remove_file(&f.args);
+            let c = s.chat(&c.id).unwrap().unwrap();
+            let spec = Spec {
+                chat: &c,
+                session: agent::new_session_id(),
+                kind: agent::SessionKind::Chat,
+                web: true,
+                user_text: user,
+                prompt: "next".into(),
+                task: None,
+                untrusted: false,
+                from: None,
+                notice: None,
+                command,
+                light: false,
+            };
+            begin(&f.ctx, &f.cfg, spec).unwrap();
+            settle(&f, &c.id);
+            std::fs::read_to_string(&f.args).unwrap().contains("1 項沒標完成 (#2)")
+        };
+        assert!(!go(false, Some("next"), false), "turned off");
+        assert!(!go(true, None, false), "nobody sent a message");
+        assert!(!go(true, Some("/next"), true), "a command stays as it is");
+        assert!(go(true, Some("next"), false));
+        assert!(!go(true, Some("next"), false), "only once");
+        let seen = events(&f, &c.id);
+        assert!(
+            seen.iter()
+                .all(|e| e.text.as_deref().is_none_or(|t| !t.contains("沒標完成"))),
+            "not shown as the user's words"
+        );
     }
 
     /// `report`、`complete_task` 省略的摘要與結果以最後一則回覆補上；沒有回報的回合，通知附上回覆，不再附之前的回報。

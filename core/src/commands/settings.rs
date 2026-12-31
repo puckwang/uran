@@ -353,6 +353,7 @@ const KEYS: &[&str] = &[
     "web.reply",
     "web.agent_reply",
     "web.relay_words",
+    "web.step_reminder",
     "web.new_chat_agent",
     "web.text_app",
     "lobby.enabled",
@@ -544,6 +545,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("web.reply", Level::Direct),
     ("web.agent_reply", Level::Direct),
     ("web.relay_words", Level::Direct),
+    ("web.step_reminder", Level::Direct),
     ("web.new_chat_agent", Level::Direct),
     // 固定的清單，都是文字編輯器
     ("web.text_app", Level::Direct),
@@ -659,6 +661,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 | "reply"
                 | "agent_reply"
                 | "relay_words"
+                | "step_reminder"
                 | "auto_restart"
                 | "create_databases"
         );
@@ -1375,7 +1378,8 @@ pub(super) fn set_effect(key: &str) -> &'static str {
         | "web.suggest_replies"
         | "web.reply"
         | "web.agent_reply"
-        | "web.relay_words" => "saved; applies to the next turn",
+        | "web.relay_words"
+        | "web.step_reminder" => "saved; applies to the next turn",
         "lobby.enabled" | "lobby.mentions" | "web.new_chat_agent" | "web.text_app" => "saved; applies now",
         k if k.starts_with("permissions.") => {
             "saved; applies when the agent container is recreated (the next `uran start` with no session open)"

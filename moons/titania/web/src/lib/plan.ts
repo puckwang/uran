@@ -15,7 +15,7 @@ export function planProgress(plan: PlanView | null | undefined): PlanProgress | 
 }
 
 /** 一項的狀態文字 (螢幕閱讀器與 title) */
-export const STEP_LABEL: Record<string, string> = { completed: "已完成", in_progress: "進行中", pending: "未開始" };
+export const STEP_LABEL: Record<string, string> = { completed: "已完成", in_progress: "進行中", unmarked: "未標完成", pending: "未開始" };
 export const stepLabel = (status: string): string => STEP_LABEL[status] ?? "未開始";
 
 /** 計畫的完成比例 (0–1，頭像的進度外框)；沒有計畫時為 null */
@@ -30,9 +30,12 @@ export function planText(plan: PlanView | null | undefined): string {
   return p ? `計畫 ${p.done}/${p.total}` : "";
 }
 
-/** 一項的狀態 (勾選清單的圖示)：不認得的為未開始 */
-export type StepState = "completed" | "in_progress" | "pending";
-export const stepState = (status: string): StepState => (status === "completed" || status === "in_progress" ? status : "pending");
+/** 回合還在進行 (含等你回答)：步驟的「進行中」只在這時成立 */
+export const planLive = (chat: string): boolean => chat === "running" || chat === "waiting";
+
+/** 一項的狀態 (勾選清單的圖示)：回合結束後仍是進行中的為 `unmarked` (Agent 沒標完成，不知道做完沒)；不認得的為未開始 */
+export type StepState = "completed" | "in_progress" | "unmarked" | "pending";
+export const stepState = (status: string, live = true): StepState => (status === "in_progress" ? (live ? status : "unmarked") : status === "completed" ? status : "pending");
 
 /** 主對話裡 Thread 的卡片預設展開計畫：只有執行中的 Thread；其他收起，只顯示完成數 */
 export const cardOpen = (state: string): boolean => state === "running";

@@ -80,7 +80,7 @@ import { actionLabel } from "../lib/approvals";
 import { approvalLine } from "../lib/approvalText";
 import { maybeApplied } from "../lib/coreText";
 import { GitLabMarkdown, type GitLabContext } from "../lib/markdown";
-import { taskLabel } from "../lib/labels";
+import { phaseLabel, useTaskPhase } from "../lib/taskPhase";
 import { APPROVAL_QUERY } from "../lib/router";
 import { TICK_MS, useTick } from "../lib/stamp";
 import { clean } from "../lib/text";
@@ -178,8 +178,9 @@ export function WatchButton({ r, watched, onDone }: { r: ItemRef; watched: boole
 /** 任務的連結；`text`：另寫出狀態 (總覽的 widget) */
 export function TaskChip({ task, text = false }: { task: { id: number; status: string } | null; text?: boolean }) {
   const href = useHref();
+  const phase = useTaskPhase();
   if (task === null) return null;
-  const l = taskLabel(task.status);
+  const l = phaseLabel(task.status, phase(task));
   return (
     <a className="gl-task" href={href({ page: "tasks", id: task.id })} title={`任務 #${task.id}：${l.text}`}>
       <Dot tone={l.tone}>
@@ -188,6 +189,11 @@ export function TaskChip({ task, text = false }: { task: { id: number; status: s
       </Dot>
     </a>
   );
+}
+
+function TaskText({ task }: { task: { id: number; status: string } }) {
+  const phase = useTaskPhase();
+  return <span className="dim">{phaseLabel(task.status, phase(task)).text}</span>;
 }
 
 // ---------------------------------------------------------------- 清單
@@ -718,7 +724,7 @@ function GitLabCards({ rows, loading, error, onRetry, current, picked, full, onP
               <footer className="gl-card-f">
                 <TaskChip task={r.task} />
                 {r.task.agent && <AgentAvatar name={r.task.agent} size="sm" />}
-                <span className="dim">{taskLabel(r.task.status).text}</span>
+                <TaskText task={r.task} />
               </footer>
             )}
           </article>
@@ -1518,6 +1524,7 @@ function Changes({ r, rev, url }: { r: ItemRef; rev: number; url: string }) {
 
 function UranSection({ r, rev }: { r: ItemRef; rev: number }) {
   const href = useHref();
+  const phase = useTaskPhase();
   const v = useApi<GitLabUranView>(itemPath(r, "uran"));
   useReloadOn(rev, v.reload);
   if (v.error) return <InlineError error={v.error} onRetry={v.reload} />;
@@ -1529,7 +1536,7 @@ function UranSection({ r, rev }: { r: ItemRef; rev: number }) {
       {d.tasks.length === 0 && <p className="mute">沒有任務</p>}
       <ul className="gl-rows">
         {d.tasks.map((t) => {
-          const l = taskLabel(t.status);
+          const l = phaseLabel(t.status, phase(t));
           const agent = t.agent ?? t.assignee;
           return (
             <li key={t.id}>

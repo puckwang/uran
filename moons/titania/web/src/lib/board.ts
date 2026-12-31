@@ -9,6 +9,7 @@ import { parseIso } from "./format";
 
 export { ago } from "./format";
 import { TASK_LEFT_WARN_S } from "./usage";
+import { isRested } from "./taskPhase";
 
 /** 核准的期限剩餘不到這麼多秒時轉為琥珀 (要留時間讀內容，比執行的時限早) */
 export const APPROVAL_WARN_S = 600;
@@ -23,7 +24,7 @@ export const DONE_LIMIT = 12;
 export interface Counts {
   /** Auto 等待中的任務 */
   waiting: number;
-  /** 處理中 (claimed) 的任務：任務回合，加上 Thread 的任務與在對話、session 中接手的 */
+  /** 處理中的任務：任務回合，加上 Thread 的任務與在對話、session 中接手的；停下的 (閒置、待審查、失敗、卡住) 不算 */
   running: number;
   /** 待核准 */
   approvals: number;
@@ -290,7 +291,7 @@ function byUrgency(x: Ticket, y: Ticket): number {
 export function autoCounts(auto: AutoStatusView, approvals: number): Counts {
   return {
     waiting: Math.max(auto.waiting.length, auto.waiting_total),
-    running: auto.agents.reduce((n, a) => n + a.running.length, 0) + Math.max(auto.active?.length ?? 0, auto.active_total ?? 0),
+    running: auto.agents.reduce((n, a) => n + a.running.length, 0) + (auto.active ?? []).filter((t) => !isRested(t.state)).length,
     approvals,
     done: auto.today_done,
     failed: auto.today_failed,

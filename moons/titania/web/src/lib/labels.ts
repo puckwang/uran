@@ -3,7 +3,7 @@
 import type { Tone } from "../components/ui";
 import { clean } from "./text";
 
-type Label = { text: string; tone: Tone };
+export type Label = { text: string; tone: Tone };
 
 const TASK: Record<string, Label> = {
   queued: { text: "佇列中", tone: "off" },

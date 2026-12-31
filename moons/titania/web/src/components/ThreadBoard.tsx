@@ -16,7 +16,7 @@ import { useAction } from "../lib/useApi";
 import { Menu } from "./Menu";
 import { Confirm, Dot, MessageBar, PanelNote, Txt, When, type Tone } from "./ui";
 import { chatLabel } from "../lib/labels";
-import { cardOpen, moreText, panelStep, planFraction, planProgress, planText } from "../lib/plan";
+import { cardOpen, moreText, panelStep, planFraction, planLive, planProgress, planText } from "../lib/plan";
 import { PlanSteps } from "./PlanBar";
 
 import { TICK_MS, useTick } from "../lib/stamp";
@@ -52,7 +52,7 @@ function CardPlan({ c }: { c: ChatView }) {
   const list = `co-plan-${c.id}`;
   return (
     <div className="co-plan">
-      {open ? <PlanSteps steps={c.plan.steps} id={list} className="co-steps" /> : p.current && <PlanSteps steps={[p.current]} className="co-steps" />}
+      {open ? <PlanSteps steps={c.plan.steps} id={list} className="co-steps" live={planLive(c.state)} /> : p.current && <PlanSteps steps={[p.current]} className="co-steps" live={planLive(c.state)} />}
       {p.expandable && (
         <button type="button" className="co-plan-more" aria-expanded={open} aria-controls={open ? list : undefined} aria-label={open ? `收起計畫：${clean(c.title)}` : `${moreText(p)}計畫：${clean(c.title)}`} onClick={() => setOpen(!open)}>
           {open ? "收起" : moreText(p)}
@@ -253,7 +253,7 @@ export function ThreadPlanCard({ c, link }: { c: OnHost<ChatView>; link: string 
             </span>
           ))}
       </div>
-      {open && <PlanSteps steps={steps} id={list} className="co-steps" />}
+      {open && <PlanSteps steps={steps} id={list} className="co-steps" live={planLive(c.state)} />}
     </div>
   );
 }

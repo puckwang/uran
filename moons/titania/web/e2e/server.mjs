@@ -234,6 +234,7 @@ const CONFIG_DEFAULTS = {
   "web.reply": true,
   "web.agent_reply": true,
   "web.relay_words": true,
+  "web.step_reminder": true,
   "web.new_chat_agent": "",
   "web.text_app": "zed",
   "web.max_hours": 12,
@@ -3719,6 +3720,11 @@ const server = createServer(async (req, res) => {
       );
       Object.assign(ci.view, { task_id: 40 });
       Object.assign(mr.view, { task_id: 41, model: "opus", turn_model: "opus", effort: "high" });
+      return send(res, 200, {});
+    }
+    // 測試用：有計畫的 Thread 回合結束，步驟留在進行中
+    if (url.pathname === "/__e2e/plan-left") {
+      state.chats.find((c) => c.view.title === "修登入 30 分鐘就逾時").view.state = "idle";
       return send(res, 200, {});
     }
     // 測試用：學習模式 seconds 秒後結束 (0：關閉)

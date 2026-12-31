@@ -36,7 +36,7 @@ import { PlanBar } from "../components/PlanBar";
 import { announce } from "../lib/announce";
 import { addAttachments, attachments, beginSend, removeAttachment, sendFailed, uploadAll, useAttachments, useSending } from "../lib/attachments";
 import { cacheImage, imageOn, uploadedImage } from "../lib/chatImages";
-import { planFraction, planText } from "../lib/plan";
+import { planFraction, planLive, planText } from "../lib/plan";
 import { Splitter } from "../components/Splitter";
 import { boardVisible, ChatAvatar, needsYou, ThreadBoard, ThreadPlanCard } from "../components/ThreadBoard";
 import { QuestionCard, type KeptAnswers } from "../components/QuestionCard";
@@ -1342,7 +1342,7 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
           {tail}
         </span>
       </div>
-      {chat && <PlanBar plan={chat.plan} id={id} />}
+      {chat && <PlanBar plan={chat.plan} id={id} live={planLive(state)} />}
       {chat && view.on && view.pane}
       <MessageBar error={act.error ?? turnAct.error ?? (missing || cutOff ? null : ev.error)} notice={act.notice} onClose={act.error || turnAct.error ? () => (act.setError(null), turnAct.setError(null)) : undefined} />
       {missing ? (

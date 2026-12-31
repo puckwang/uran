@@ -442,6 +442,7 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "web.reply", label: "回覆訊息", kind: BOOL },
         { key: "web.agent_reply", label: "Agent 標示回覆對象", kind: BOOL },
         { key: "web.relay_words", label: "轉傳原文", kind: BOOL },
+        { key: "web.step_reminder", label: "提醒更新步驟", kind: BOOL },
         { key: "web.new_chat_agent", label: "新增對話先選的 Agent", kind: { t: "agent" } },
         { key: "web.text_app", label: "文字檔用哪個 App 開", kind: TEXT_APP },
       ],
@@ -591,6 +592,7 @@ export const HELP: Record<string, string> = {
   "web.reply": "在對話中回覆某一則訊息，Agent 會知道你在回哪一則。預設開啟。\n關閉後，以前的引用仍會顯示。",
   "web.agent_reply": "一次收到好幾則，或回的不是最新那則時，Agent 標出它在回哪一則。預設開啟。\n會多用一點 token。「回覆訊息」關閉時無效。Thread、流程與任務的對話沒有。下一個回合生效。",
   "web.relay_words": "主對話盡量把你的話原文交給 Thread；Thread 的回覆你看得到，沒有要補充就不重述。預設開啟。\n這是偏好，不是限制：需要拆解、說明或合併結果時，主對話仍會自己寫。只用在開了「指揮」的 Agent。下一個回合生效。",
+  "web.step_reminder": "Agent 上一回合有步驟沒標完成時，你或主對話送下一則訊息會附一句提醒，請它更新。預設開啟。\n多用約 100 token。步驟沒有變動時只提醒一次。下一個回合生效。",
   "web.text_app": "在對話中檢視檔案時，用這台 Mac 的哪個 App 開。預設是系統的文字編輯器。\n圖片與 PDF 一律用「預覽程式」。App 要裝在「應用程式」資料夾。在 Linux 只打開檔案所在的資料夾。",
 };
 
