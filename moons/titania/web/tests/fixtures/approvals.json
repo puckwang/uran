@@ -252,7 +252,7 @@
   {
     "action": "push ci",
     "agent": "main",
-    "summary": "STATIC SCAN: supply 1, secret 2, eval 1, 3 in tests, 1 file(s) not scanned: \"package.json\":7 (supply), \"a\\\"; b (eval).ts\":12 (secret), ... and 2 more; push fix (0123456789abcdef0123456789abcdef01234567) to group/app: 3 commits"
+    "summary": "STATIC SCAN: exfil 1, supply 1, secret 2, eval 1, 3 in tests, 1 file(s) not scanned, 2 file(s) skipped: \"src/a.ts\":4 (exfil), \"package.json\":7 (supply), \"a\\\"; b (eval).ts\":12 (secret), ... and 2 more; push fix (0123456789abcdef0123456789abcdef01234567) to group/app: 3 commits"
   },
   {
     "action": "push ci",
@@ -267,7 +267,7 @@
   {
     "action": "push ci",
     "agent": "main",
-    "summary": "PACKAGES: NEEDS APPROVAL: 9 changed, 5 to check, 2 already vulnerable before, 1 not looked up, licenses \"unknown 2 / AGPL-3.0-only 1 / Weird [x] 1\", incomplete \"web/yarn.lock: too large\", incomplete \"vulnerability data is 4 days old\", incomplete \"could not look up 1 package\": \"npm axios@1.14.1\" (malware MAL-2026-1, 1 vulnerability known / worst critical, hash changed for the same version, not in the registry, unknown license), \"npm @a/b@1.0.0 from 0.9.0\" (license AGPL-3.0-only, license was MIT, published 1 day ago, runs a script when installed, needed by app, development only), \"a/ b.lock\" (does not match package.json: x y, downloads from https://evil.example/x), \"PyPI z@2\" (2 vulnerabilities known / worst low, downloads from https://evil.example/z, hash differs from the registry, unrecognized license Weird [x]), \"npm p@1\" (unknown license, not fully checked); push deps (0123456789abcdef0123456789abcdef01234567) to group/app: 2 commits"
+    "summary": "PACKAGES: NEEDS APPROVAL: 9 changed, 6 to check, 2 already vulnerable before, 1 not looked up, licenses \"unknown 2 / AGPL-3.0-only 1 / Weird [x] 1\", incomplete \"web/yarn.lock: too large\", incomplete \"vulnerability data is 4 days old\", incomplete \"could not look up 1 package\": \"npm axios@1.14.1\" (malware MAL-2026-1, 1 vulnerability known / worst critical, hash changed for the same version, not in the registry, unknown license), \"npm @a/b@1.0.0 from 0.9.0\" (license AGPL-3.0-only, license was MIT, published 1 day ago, runs a script when installed, needed by app, development only), \"a/ b.lock\" (does not match package.json: x y, downloads from https://evil.example/x), \"PyPI z@2\" (2 vulnerabilities known / worst low, downloads from https://evil.example/z, hash differs from the registry, unrecognized license Weird [x]), \"npm @corp/q@1\" (1 vulnerability known / worst high, not looked up online: is private), \"npm p@1\" (unknown license, not fully checked); push deps (0123456789abcdef0123456789abcdef01234567) to group/app: 2 commits"
   },
   {
     "action": "push ci",

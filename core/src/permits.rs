@@ -960,8 +960,7 @@ mod tests {
         let hits: Vec<_> = (0..20)
             .map(|i| serde_json::json!({"cat": "http", "file": format!("{i}{}", "長…".repeat(150)), "line": 1, "test": false}))
             .collect();
-        let mut out =
-            serde_json::json!({"static_scan": {"counts": {"http": 30}, "tests": {}, "hits": hits, "unscanned": 0}});
+        let mut out = serde_json::json!({"static_scan": {"counts": {"http": 30}, "tests": {}, "hits": hits, "unscanned": 0, "skipped": [], "skipped_total": 0}});
         let scan = crate::static_scan::StaticScan::take(&mut out, |_| None).unwrap();
         let note = scan.approval_note(1500);
         assert!(note.contains(" more; "), "{note}");

@@ -11478,7 +11478,7 @@ mod tests {
         let hit = |cat: &str, file: &str| json!({"cat": cat, "file": file, "line": 3, "test": false});
         let mut ok = json!({"branch": "feat", "head": "a".repeat(40), "commits": 1, "new_branch": true,
             "ci_files": [], "forced": false, "foreign": false,
-            "static_scan": {"counts": {"http": 1}, "tests": {}, "hits": [hit("http", "a.ts")], "omitted": 0, "unscanned": 0}});
+            "static_scan": {"counts": {"http": 1}, "tests": {}, "hits": [hit("http", "a.ts")], "omitted": 0, "unscanned": 0, "skipped": [], "skipped_total": 0}});
         // 只有一般的線索：agent 看得到，不打擾使用者
         let r = run(&env, &ok, None);
         assert_eq!(sent.lock().unwrap().last().unwrap()["static_scan"], true);

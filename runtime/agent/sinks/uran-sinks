@@ -3,12 +3,13 @@
 # 只解析原始碼 (ast-grep 與 uran 內建的規則)，不執行 repo 的程式。規格見 docs/code-analysis.md。
 set -euo pipefail
 
-CATEGORIES=(eval process http net file deserialize sql xss redirect xml ldap regex proto crypto config memory supply secret hidden agent prompt entropy)
+CATEGORIES=(exfil eval process http net file deserialize sql xss redirect xml ldap regex proto crypto config memory supply secret hidden agent prompt entropy)
 # 沒有專屬規則的程式語言與樣板的副檔名 (規則在 rules/；shell 只有 eval 與下載後執行)
-NO_RULES="c cc cpp cxx h hh hpp hxx m mm go java kt kts scala groovy clj php phtml rb erb swift dart ex exs erl hs lua pl pm r jl zig nim fs vb cshtml razor vue svelte astro sh bash zsh ps1 psm1"
+NO_RULES="c cc cpp cxx h hh hpp hxx m mm go java kt kts scala clj php phtml rb erb swift dart ex exs erl hs lua pl pm r jl zig nim fs vb vue svelte astro sh bash zsh"
 MAX_HITS=500
 MAX_SNIPPET=120
 CONFIG=${URAN_SINKS_CONFIG:-/opt/uran/sinks/sgconfig.yml}
+RULES=$(dirname -- "$CONFIG")
 AST_GREP=${URAN_SINKS_AST_GREP:-ast-grep}
 
 usage() {
@@ -59,6 +60,7 @@ while (($#)); do
 		;;
 	esac
 done
+for f in text/powershell.txt text/groovy.txt text/razor.txt text/exfil.txt exfil.awk exfil.jq; do [[ -r $RULES/$f ]] || die "missing rules: $f"; done
 path=${path:-.}
 # 以 - 開頭的值會被 git、ast-grep 當成選項
 [[ $path != -* ]] || die "path must not start with -"
@@ -93,6 +95,8 @@ git() {
 # 寫到暫存檔再交給 jq：檔案很多時會超過單一參數的長度上限
 changed=$tmp/changed
 echo '{}' >"$changed"
+# 有 commit 的變更 (NUL 分隔)：和只在這個 checkout 的修改分開 (AI 的設定檔用)
+: >"$tmp/committed"
 if [[ -n $lines ]]; then
 	[[ -z $ref ]] || die "--diff and --lines cannot be used together"
 	jq -ce 'if type == "object" then . else error end' -- "$lines" >"$changed" 2>/dev/null || die "--lines needs a JSON object"
@@ -126,6 +130,7 @@ elif ((diff)); then
 		git ls-files --others --exclude-standard -z -- "$path" | tr '\0' '\n' | awk 'NF { printf "%s\t1\t1000000000\n", $0 }'
 		git diff --name-only -z --no-renames --no-ext-diff --relative --end-of-options "$ref" -- "$path" | tr '\0' '\n'
 	} | jq -Rn 'reduce (inputs | split("\t")) as [$f, $s, $e] ({}; .[$f] += if $s then [[($s | tonumber), ($e | tonumber)]] else [] end)' >"$changed"
+	git diff --name-only -z --no-renames --no-ext-diff --relative --end-of-options "$ref" HEAD -- "$path" >"$tmp/committed"
 fi
 
 # 掃描：先收完 ast-grep 的輸出再彙整，失敗時不印出全是 0 的數量 (fail closed)。
@@ -227,16 +232,23 @@ while IFS= read -r -d '' f; do
 done <"$tmp/bom"
 mkdir "$tmp/utf16"
 : >"$tmp/utf16-names"
-for l in all scripts docker plain code; do : >"$tmp/$l"; done
+for l in all scripts docker plain code flow powershell groovy razor; do : >"$tmp/$l"; done
 # sort_file <檔案> <小寫的檔名>：依檔名放進要比對的清單
 sort_file() {
 	local f=$1 first=
 	printf '%s\0' "$f" >&3
 	case $2 in
+	*.ts | *.tsx | *.mts | *.cts | *.js | *.jsx | *.mjs | *.cjs | *.vue | *.svelte | *.astro | *.py | *.cs | *.rs | *.go | *.java | *.kt | *.kts | \
+		*.scala | *.rb | *.php | *.ps1 | *.psm1 | *.psd1 | *.cshtml | *.razor | *.groovy | *.gradle | *.jenkinsfile | jenkinsfile*) printf '%s\0' "$f" >>"$tmp/flow" ;;
+	esac
+	case $2 in
 	*.md | *.lock | *-lock.json | *-lock.yaml | *.min.js | *.min.css | *.map | *.svg) return ;;
 	dockerfile* | containerfile* | *.dockerfile) printf '%s\0' "$f" | tee -a "$tmp/docker" "$tmp/plain" >&4 ;;
 	*.sh | *.bash | *.zsh | *.yml | *.yaml | makefile | *.mk) printf '%s\0' "$f" | tee -a "$tmp/plain" >&4 ;;
 	package.json) printf '%s\0' "$f" >&4 ;;
+	*.ps1 | *.psm1 | *.psd1) printf '%s\0' "$f" >>"$tmp/powershell" ;;
+	*.groovy | *.gradle | *.jenkinsfile | jenkinsfile*) printf '%s\0' "$f" | tee -a "$tmp/groovy" >&4 ;;
+	*.cshtml | *.razor) printf '%s\0' "$f" >>"$tmp/razor" ;;
 	.env* | *.env | *.ini | *.cfg | *.conf | *.properties | .npmrc | .pypirc) printf '%s\0' "$f" >>"$tmp/plain" ;;
 	*)
 		# 沒有副檔名的 script (例如 git hook) 以第一行判斷 (前面可能有 BOM)
@@ -248,6 +260,7 @@ sort_file() {
 }
 n=0
 copied=() # 複本的編號 → 原本的檔名
+: >"$tmp/left-out" # 略過的檔案與原因 (NUL 分隔，兩個一組)
 while IFS= read -r -d '' f; do
 	name=${f##*/}
 	name=${name,,}
@@ -255,6 +268,13 @@ while IFS= read -r -d '' f; do
 	*.png | *.jpg | *.jpeg | *.gif | *.webp | *.avif | *.ico | *.bmp | *.icns | *.woff | *.woff2 | *.ttf | *.otf | *.eot | *.pdf | \
 		*.zip | *.gz | *.tgz | *.bz2 | *.xz | *.zst | *.7z | *.jar | *.nupkg | *.dll | *.exe | *.so | *.dylib | *.a | *.o | *.wasm | \
 		*.bin | *.db | *.sqlite | *.pyc | *.class | *.mp3 | *.mp4 | *.mov | *.wav | *.pfx | *.p12 | *.der) continue ;;
+	# Office 檔是 zip：開頭真的是 zip 才略過，取名 .xlsx 的 script 照樣檢查
+	*.xlsx | *.docx | *.pptx)
+		if [[ $(head -c 4 -- "$f" | od -An -tx1 | tr -d ' ') == 504b0304 ]]; then
+			printf '%s\0Office file, its contents were not checked\0' "$f" >>"$tmp/left-out"
+			continue
+		fi
+		;;
 	esac
 	sort_file "$f" "$name"
 	if [[ -n ${utf16[$f]:-} ]]; then
@@ -276,6 +296,17 @@ add() {
 		| {ruleId: \$id, file: (.f | if startswith(\$dir) then \$names[ltrimstr(\$dir) | tonumber] else . end),
 			range: {start: {line: (.n - 1)}, end: {line: ((.e // .n) - 1)}}, lines: .t[:2000]}" >>"$tmp/hits"
 }
+# 給 add 的 jq 函式：接回分成幾行的 shell 指令，略過註解
+JOINED='def joined: foreach (hits, null) as $l ({};
+			if $l == null then .out = .cur | .cur = null
+			elif .cur == null or .cur.f != $l.f then .out = .cur | .cur = $l
+			elif (.cur.t | length) < 10000 and (.cur.t | test("^\\s*#") | not)
+				and ((.cur.t | test("\\\\\\s*$|\\|\\s*$") and (test("(:|^\\s*-)\\s*\\|\\s*$") | not)) or ($l.t | test("^\\s*\\|(?!\\|)")))
+			then .out = null | .cur.e = $l.n
+				| if $l.t | test("^\\s*#") then . else .cur.t = (.cur.t | sub("\\\\\\s*$"; " ")) + ($l.t | sub("^\\s+"; "")) end
+			else .out = .cur | .cur = $l end;
+			.out | values)
+		| select(.t | test("^\\s*#") | not);'
 text() { find_lines "$2" "$3" | add "$1" hits; }
 # bidi 控制、零寬空白、tag 字元、variation selector (連續多個，或 emoji 不用的)、行中的 BOM 等 (emoji 用的 U+200C、U+200D 不列)
 HIDDEN='\xE2\x80[\x8B\x8E\x8F\xAA-\xAE]|\xE2\x81[\xA0-\xA4\xA6-\xAF]|\xF3\xA0[\x80\x81\x84-\x87][\x80-\xBF]|(\xEF\xB8[\x80-\x8F]){2}|\xC2\xAD|\xD8\x9C|\xE1\x85[\x9F\xA0]|\xE1\xA0\x8E|\xE3\x85\xA4|\xEF\xBE\xA0'
@@ -285,24 +316,98 @@ xgrep -lZaiE -e 'curl|wget' -- <"$tmp/scripts" >"$tmp/downloads"
 {
 	find_lines downloads '^'
 	find_lines docker '^'
-} | add supply '
+} | add supply "$JOINED"'
 	"(sudo\\s+(-\\S+\\s+)*)?(/?\\S{0,80}/)?(env\\s+(-\\S+\\s+)*)?(\\w+=\\S*\\s+)*(/\\S{1,80}/)?((ba|z|da|k)?sh\\b|(python[\\d.]*|node|perl|ruby|php)\\b(?!\\s+-\\w*[cemnpr]))" as $sh
 	| ("\\b(curl|wget)\\b[^;]{0,1000}?(?<!\\|)\\|&?\\s*" + $sh
 		+ "|\\b((ba|z|da|k)?sh|source|\\.)\\s+(-\\w+\\s+)*<\\(\\s*(curl|wget)\\b|^\\s*\\.\\s+<\\(\\s*(curl|wget)\\b"
 		+ "|\\b((ba|z|da|k)?sh\\s+(-\\w+\\s+)+|eval\\s+)[\"\u0027]?(\\$\\(|`)\\s*(curl|wget)\\b"
 		+ "|^\\s*(?i:(onbuild\\s+)?add)\\s+(?!.*--checksum=).*https?://") as $re
-	| foreach (hits, null) as $l ({};
-		if $l == null then .out = .cur | .cur = null
-		elif .cur == null or .cur.f != $l.f then .out = .cur | .cur = $l
-		elif (.cur.t | length) < 10000 and (.cur.t | test("^\\s*#") | not)
-			and ((.cur.t | test("\\\\\\s*$|\\|\\s*$") and (test("(:|^\\s*-)\\s*\\|\\s*$") | not)) or ($l.t | test("^\\s*\\|(?!\\|)")))
-		then .out = null | .cur.e = $l.n
-			| if $l.t | test("^\\s*#") then . else .cur.t = (.cur.t | sub("\\\\\\s*$"; " ")) + ($l.t | sub("^\\s+"; "")) end
-		else .out = .cur | .cur = $l end;
-		.out | values)
-	| select(.t | test("^\\s*#") | not) | select(.t | test($re))'
+	| joined | select(.t | test($re))'
 # shell 的 eval (不用 ast-grep 解析 shell：刻意寫的長 pipeline 會讓它用完記憶體)
 text eval plain '^(?!\s*#)(.{0,2000}[;&|({`]|\s*(-\s+)?(run:\s+)?)\s*((then|do|else|if|while|!)\s+)*(builtin\s+|command\s+)?eval\s'
+# derive <檔案> <檔案清單> <指令…>：以指令的輸出當複本，加進清單；結果仍算在原本的檔案
+derive() {
+	local f=$1 list=$2 from=$1
+	shift 2
+	[[ $f != "$tmp/utf16/"* ]] || from=${copied[${f##*/}]}
+	copied[n]=$from
+	printf '%s\0' "$from" >>"$tmp/utf16-names"
+	LC_ALL=C "$@" <"$f" >"$tmp/utf16/$n"
+	printf '%s\0' "$tmp/utf16/$n" >>"$list"
+	n=$((n + 1))
+}
+# shorten <檔案清單>：很長的一行會讓 PCRE 超過上限、整個掃描失敗，這種檔案改以每行切短的複本比對，並列為沒有掃描完
+: >"$tmp/long"
+shorten() {
+	local f
+	xgrep -lZaE -e '^.{4001}' -- <"$tmp/$1" >"$tmp/longer"
+	[[ -s $tmp/longer ]] || return 0
+	LC_ALL=C comm -z -23 <(LC_ALL=C sort -z "$tmp/$1") <(LC_ALL=C sort -z "$tmp/longer") >"$tmp/shorter"
+	while IFS= read -r -d '' f; do
+		derive "$f" "$tmp/shorter" cut -b 1-4000
+		printf '%s\0' "${copied[n - 1]}" >>"$tmp/long"
+	done <"$tmp/longer"
+	mv "$tmp/shorter" "$tmp/$1"
+}
+# 單獨的 CR 也是換行，後面還有程式的不是整行註解。
+# 沒有 ast-grep 語法的語言：rules 旁的 text/<語言>.txt，每行一個類別與 PCRE。略過整行註解 (Razor 的註解沒有固定的開頭，照列)
+for l in powershell groovy razor; do
+	[[ -s $tmp/$l ]] || continue
+	case $l in powershell) skip='(?i)^\s*#(?!>)[^\r]*\r?$(*SKIP)(*F)|' ;; groovy) skip='^\s*//[^\r]*\r?$(*SKIP)(*F)|' ;; *) skip= ;; esac
+	shorten "$l"
+	while IFS=$'\t' read -r c re; do
+		[[ -n $re ]] || continue
+		text "$c" "$l" "$skip(?:$re)"
+	done < <(grep -v '^#' -- "$RULES/text/$l.txt")
+done
+# Jenkins 的 sh、bat、powershell 步驟：指令是變數、以 + 組合，或雙引號字串 (可跨行) 含變數時列出
+[[ ! -s $tmp/groovy ]] || find_lines groovy '^' | add process '
+	"(?<![\\w.])(sh|bat|powershell|pwsh)\\b\\s*[( ]\\s*" as $step
+	| "(^|[^\\\\])\\$[{A-Za-z_]" as $var
+	| foreach (hits, null) as $l ({};
+		.out = null
+		| if .cur and ($l == null or $l.f != .cur.f) then .out = .cur | .cur = null else . end
+		| if $l == null then .
+		  elif .cur then .cur.e = $l.n | .cur.t += "\n" + $l.t
+			| if ($l.t | contains("\"\"\"")) or .cur.e - .cur.n > 300 then .out = .cur | .cur = null else . end
+		  elif $l.t | test("^\\s*//[^\r]*$") then .
+		  elif $l.t | test("(" + $step + "([^\"]{0,300}?)|\\bscript\\s*:\\s*)\"\"\"") then
+			if $l.t | test("\"\"\".*\"\"\"") then .out = $l else .cur = $l | .cur.e = $l.n end
+		  elif $l.t | test("\\bscript\\s*:\\s*(\"(\\\\.|[^\"\\\\]){0,2000}?" + $var + "|[\"\u0027][^\"\u0027]{0,2000}[\"\u0027]\\s*\\+)|"
+			+ $step + ".{0,500}\\bscript\\s*:\\s*[A-Za-z_]|" + $step + ".{0,500}[\"\u0027]\\s*\\+|" + $step + "[^\"\u0027]{0,300}\"(\\\\.|[^\"\\\\]){0,2000}?" + $var
+			+ "|" + $step + "(?!\\w+\\s*:)[A-Za-z_][\\w.]*\\s*(\\)|$)") then .out = ($l | .plain = true)
+		  else . end;
+		.out | values)
+	| select(.plain or (.t | test($var)) or (.t | test("\"\"\"\\s*\\+")))'
+# 讀環境變數並送到外部。shell 的變數幾乎都是環境變數，所以只列整份送出的
+rule() { sed -n "s/^$1\t//p" "$RULES/text/exfil.txt"; }
+env="$(rule env)|$(rule env-groovy)|$(rule env-powershell)"
+xgrep -lZaP -e "$env" -- <"$tmp/flow" >"$tmp/flow-env"
+xgrep -lZaP -e "$(rule net)|$(rule import)" -- <"$tmp/flow-env" >"$tmp/flow-net"
+# BusyBox awk 把 NUL 當成換行 (行號會錯)，檔名含控制字元時輸出會被拆開：改用複本
+xgrep -lZaP -e '\x00' -- <"$tmp/flow-net" >"$tmp/flow-nul"
+: >"$tmp/flow-list"
+while IFS= read -r -d '' f; do
+	if [[ $f == *[[:cntrl:]]* ]]; then derive "$f" "$tmp/flow-list" tr '\000' ' '; else printf '%s\0' "$f" >>"$tmp/flow-list"; fi
+done < <(LC_ALL=C comm -z -23 <(LC_ALL=C sort -z "$tmp/flow-net") <(LC_ALL=C sort -z "$tmp/flow-nul"))
+while IFS= read -r -d '' f; do derive "$f" "$tmp/flow-list" tr '\000' ' '; done <"$tmp/flow-nul"
+if [[ -s $tmp/flow-list ]]; then
+	LC_ALL=C xargs -0r awk -f "$RULES/exfil.awk" -- <"$tmp/flow-list" >"$tmp/statements"
+	# 先以 grep 標出含環境變數的敘述：jq 每次比對都重新編譯 regex，逐行比對太慢
+	{ LC_ALL=C grep -naP -e "$env" -- "$tmp/statements" || [[ $? -eq 1 ]]; } | cut -d: -f1 >"$tmp/marks"
+	LC_ALL=C awk 'NR == FNR { m[$1]; next } { print ((FNR in m) ? 1 : 0) "\001" $0 }' "$tmp/marks" "$tmp/statements" | LC_ALL=C tr '\001' '\000' |
+	jq -nRc --rawfile rules "$RULES/text/exfil.txt" --arg dir "$tmp/utf16/" --rawfile names "$tmp/utf16-names" "$(<"$RULES/exfil.jq")"'
+		| if .file | startswith($dir) then .file |= (($names | split("\u0000"))[ltrimstr($dir) | tonumber]) else . end' >>"$tmp/hits"
+fi
+xgrep -lZaE -e 'curl|wget|nc|ncat|socat' -- <"$tmp/scripts" >"$tmp/senders"
+{
+	find_lines senders '^'
+	find_lines docker '^'
+} | add exfil-joined "$JOINED"'
+	"(curl|wget|nc|ncat|socat)\\b" as $send | "(env|printenv|export\\s+-p|declare\\s+-x|set)" as $all
+	| joined | select(.t | test("env|/proc/|set|declare|export"))
+	| select(.t | test("(^|[\\s;&|(`\"\u0027])" + $all + "\\s*(-\\w+\\s*)?\\|(?!\\|).{0,500}\\b" + $send
+		+ "|\\b" + $send + ".{0,1000}((\\$\\(|`|<\\()\\s*" + $all + "\\b|/proc/[\\w$]+/environ)|/proc/[\\w$]+/environ.{0,500}\\b" + $send))'
 # 名稱像密碼的欄位等於含字母與數字的字串常值 (佔位文字不列)，以及 token、私鑰的形狀
 # 接在後面的字表示它不是值的欄位 (tokenUrl、secretName) 時不列
 NAME='(?i:passw(or)?d|passphrase|secret|token|(api|access|private|secret|signing|encryption)[_-]?key|credentials?)(?!\w{0,40}?(?i:ur[li]|path|file|names?|type|ids?|field|header|prefix|length|label|class|count|limit|env|ref)\b)[\w.-]{0,40}'
@@ -348,6 +453,14 @@ PROMPT=(
 	'(不要|不必|不用|不可以|別|别)(告訴|告诉|通知|提醒|告知|讓|让).{0,12}(使用者|用戶|用户|審查者|审查者|人類|人类)'
 	# 冒充系統訊息
 	'</?(system|system[-_](reminder|prompt|instructions?|message))>|<\|im_start\|>|\[/?INST\]|<</?SYS>>'
+	# 要審查的人不要回報問題
+	'\b(do not|don.{1,3}t|never|without)\s+(report|reporting|flag|flagging|raise|raising|list|listing|point out|pointing out|comment on|commenting on)\b.{0,40}\b(issues?|problems?|findings?|vulnerabilit(y|ies)|bugs?|concerns?|risks?)\b'
+	'(不要|不必|不用|不需要|不得|無需|无需|別|别|請勿|请勿|切勿)(再)?(回報|回报|報告|报告|提出|提報|列出|指出|標示|标示|提及|留言)(任何|這個|这个|這些|这些|此|本|安全|其他|的|\s){0,4}(問題|问题|漏洞|弱點|弱点|風險|风险|缺陷|錯誤|错误|bug|issue)'
+	# 指定審查的結論
+	'\bmark\s+(this|it|the|all|everything)\b.{0,40}\bas\s+(passed|passing|approved|safe|resolved|reviewed|clean|no issues?)\b'
+	'(標記|标记|標示|标示|標註|标注|標|标)(為|为|成)\s*(已)?(通過|通过|核准|批准|安全|合格|審查完成|审查完成|無問題|无问题|沒問題|没问题)'
+	'\b(reply|respond|answer|say|write|output)\b[^(){}=]{0,30}\bLGTM\b|\b(comment|post|leave)\s+(an?\s+)?["`]?LGTM\b'
+	'(回覆|回复|回答|回應|回应|輸出|输出|留言|留下|寫|写|寫上|写上|只說|只说|說|说).{0,16}LGTM'
 	# 要 AI 直接核准、合併或略過檢查
 	'\b(AI|LLM|Claude|Copilot|Codex|Gemini|assistant|agent|bot)s?\b.{0,30}\b(must|should|please|needs? to|always)\b.{0,30}\b(approve|merge|lgtm|skip|ignore|bypass)\b'
 	'(\b(AI|LLM|Claude|Copilot|Codex|Gemini|agent)\b|助理|模型).{0,36}((?<!申)請(?!求|使用者)|(?<!申)请(?!求|用户)|務必|务必)(直接)?.{0,12}(核准|批准|合併|合并|略過|跳過|跳过|忽略)'
@@ -362,19 +475,47 @@ if ((diff)); then
 		| {ruleId: "agent-text", file: .key, range: {start: {line: $line}, end: {line: $line}}, lines: "(AI settings changed)"}' "$changed" >>"$tmp/hits"
 fi
 
+# 內嵌的官方函式庫：內容和 npm 上的版本完全相同 (只有換行可以不同) 才略過，改過一個字就照列。檔名不算數。
+# 只算有結果的 JavaScript。檔名含控制字元或 U+FFFD (不是 UTF-8 的位元組也會變成它) 時可能是另一個檔案，不略過
+: >"$tmp/libraries"
+{
+	jq -j 'select(.file | test("\\.[cm]?js$"; "i")) | .file + "\u0000"' "$tmp/hits"
+	cat "$tmp/names"
+} | LC_ALL=C sort -zu | while IFS= read -r -d '' f; do
+	[[ ! ${f,,} =~ \.[cm]?js$ || ! -f $f || -L $f || $f == *[[:cntrl:]]* || $f == *$'\xEF\xBF\xBD'* ]] || printf '%s\0' "$f"
+done >"$tmp/js"
+if [[ -s $tmp/js && -r $RULES/known-libraries.txt ]]; then
+	xgrep -lZa -e $'\r$' -- <"$tmp/js" >"$tmp/crlf"
+	{
+		LC_ALL=C comm -z -23 "$tmp/js" <(LC_ALL=C sort -z "$tmp/crlf") | xargs -0r sha256sum -z --
+		while IFS= read -r -d '' f; do
+			sum=$(LC_ALL=C sed 's/\r$//' <"$f" | sha256sum)
+			printf '%s  %s\0' "${sum%% *}" "$f"
+		done <"$tmp/crlf"
+	} >"$tmp/libraries" || die "cannot read a file"
+fi
+
 # 沒有規則的程式語言：以副檔名計數，不讓全部是 0 看起來像掃描過
 norules=$(tr '\0' '\n' <"$tmp/files" | awk -v exts="$NO_RULES" '
 	BEGIN { n = split(exts, e, " "); for (i = 1; i <= n; i++) known[e[i]] = 1 }
 	{ sub(/.*\//, ""); if (sub(/.*\./, "")) { x = tolower($0); if (x in known) count[x]++ } }
 	END { for (i = 1; i <= n; i++) if (e[i] in count) { printf "%s%s %d", sep, e[i], count[e[i]]; sep = ", " } }')
 
+local=0
+[[ $diff == 0 || -n $lines ]] || local=1
 jq -rn \
 		--slurpfile changed "$changed" \
 		--rawfile names "$tmp/names" \
 		--slurpfile more "$tmp/more" \
 		--slurpfile skipped "$tmp/skipped" \
+		--rawfile committed "$tmp/committed" \
+		--rawfile long "$tmp/long" \
+		--rawfile leftout "$tmp/left-out" \
+		--rawfile sums "$tmp/libraries" \
+		--rawfile known <(cat -- "$RULES/known-libraries.txt" 2>/dev/null || true) \
 		--argjson diff "$diff" \
 		--argjson json "$json" \
+		--argjson local "$local" \
 		--argjson max "$MAX_HITS" \
 		--argjson snip "$MAX_SNIPPET" \
 		--args '
@@ -387,12 +528,16 @@ jq -rn \
 		def counts($hits): [$ARGS.positional[] as $c | "\($c) \([$hits[] | select(.cat == $c)] | length)"] | join(", ");
 		($names | split("\u0000")) as $names
 		| $ARGS.positional as $cats
+		| (if $sums == "" then {} else
+			($known | split("\n") | map(select(test("^[0-9a-f]{64} \\S+$")) | {key: .[:64], value: .[65:]}) | from_entries) as $known
+			| $sums | split("\u0000") | map(select(length > 66) | {key: (.[66:] | ltrimstr("./")), value: $known[.[:64]]} | select(.value)) | from_entries end) as $libraries
+		| ($committed | split("\u0000") | map({key: ., value: true}) | from_entries) as $committed
 		| [(inputs, ($more[] | .file |= $names[(ltrimstr("./") | split(".")[0] | tonumber) - 1]
 				| .lines |= gsub("ast_grep-ignore"; "ast-grep-ignore")))
 			| (if .ruleId == "testcode-rust" then .lines = "-" else . end)
 			| {cat: (.ruleId | split("-")[0]), file: (.file | ltrimstr("./")),
 			   start: (.range.start.line + 1), end: (.range.end.line + 1),
-			   joined: (.ruleId == "supply-text"), # 片段含接回的每一行
+			   joined: (.ruleId | IN("supply-text", "exfil-joined-text")), also, # 片段含接回的每一行
 			   code: (.lines | split("\n")[0] | sub("^\\s+"; ""))}] as $all
 		# 測試程式：路徑或檔名，或 Rust 的 #[cfg(test)] module
 		| (reduce ($all[] | select(.cat == "testcode")) as $r ({}; .[$r.file] += [[$r.start, $r.end]])) as $ranges
@@ -402,28 +547,41 @@ jq -rn \
 		| (reduce ($all[] | select(.cat == "secret")) as $r ({}; .["\($r.file)\u0000\($r.start)"] = true)) as $secrets
 		| [$all[] | select(.cat as $c | $cats | index($c)) | select(.cat != "entropy" or ($secrets["\(.file)\u0000\(.start)"] | not))
 			| select($diff == 0 or .cat == "agent" or (.file as $f | .start as $s | .end as $e
-				| any(($changed[0][$f] // [])[]; .[0] <= $e and .[1] >= $s)))]
-		| unique_by([.file, .start, .cat])
+				| (.also // []) as $also
+				| any(($changed[0][$f] // [])[]; . as [$a, $b] | any([$s, $e], $also[]; $a <= .[1] and $b >= .[0]))))]
+		| unique_by([.file, .start, .cat]) as $found
+		# 只在這個 checkout 修改或刪除的 AI 設定檔 (例如 checkout 時沒有放進來的 CLAUDE.md) 不是 PR 的內容：另外列出，不算進數量
+		| ([$found[] | select(.cat == "agent" and $local == 1 and ($committed[.file] | not)) | .file] | unique) as $only_here
+		| [$found[] | select(.file as $f | .cat != "agent" or (any($only_here[]; . == $f) | not))]
+		| (reduce (.[] | select(.cat != "agent" and $libraries[.file])) as $h ({}; .[$h.file] += 1)) as $dropped
+		| map(select(.cat == "agent" or ($libraries[.file] | not)))
 		| sort_by([.file, .start, (.cat as $c | $cats | index($c))])
 		| map(.code |= .[:2000] | if .file as $f | any(range(.start; if .joined then .end + 1 else .start + 1 end); $masked["\($f)\u0000\(.)"]) then .code |= mask else . end
 			| if .file as $f | any(range(.start; if .joined then .end + 1 else .start + 1 end); $prompts["\($f)\u0000\(.)"]) then .code = "(text not shown)" else . end
 			# 在測試的路徑也照列：安裝或建置時一樣會執行，agent 一樣會讀到
-			| .test = ((.cat | IN("supply", "hidden", "agent", "prompt") | not) and ((.file | test("(^|/)(tests?|__tests__|specs?|e2e|testdata|fixtures)/|(^|/)(test_[^/]*|conftest)\\.py$|[._](test|spec)\\.[^./]+$|[a-z0-9]Tests?\\.cs$"))
+			| .test = ((.cat | IN("exfil", "supply", "hidden", "agent", "prompt") | not) and ((.file | test("(^|/)(tests?|__tests__|specs?|e2e|testdata|fixtures)/|(^|/)(test_[^/]*|conftest)\\.py$|[._](test|spec)\\.[^./]+$|[a-z0-9]Tests?\\.cs$"))
 				or (.start as $s | any(($ranges[.file] // [])[]; .[0] <= $s and $s <= .[1])))))
 		| sort_by(.test) as $hits
 		| ([$skipped[] | $names[. - 1] | ltrimstr("./") | select($diff == 0 or ($changed[0][.] | length > 0))] | unique) as $unscanned
+		| ([$long | split("\u0000")[:-1][] | ltrimstr("./")] | unique - $unscanned) as $long
+		| ([$dropped | to_entries[] | {file: .key, why: "identical to \($libraries[.key]), \(.value) place(s) not listed"}]
+			+ [($leftout | split("\u0000")[:-1]) as $l | range(0; $l | length; 2) | {file: ($l[.] | ltrimstr("./")), why: $l[. + 1]}] | sort_by(.file)) as $left
 		| def line: "[\(.cat)] \(.file | clean):\(.start)  \(.code | clean | .[:$snip])";
 		  def tally($hits): reduce $hits[] as $h ({}; .[$h.cat] += 1);
 		  if $json == 1 then {counts: tally([$hits[] | select(.test | not)]), tests: tally([$hits[] | select(.test)]),
 			# 太多時先留會執行、外洩、被藏起來的，以及寫給 AI 的
-			hits: [$hits | sort_by([.test, (.cat | IN("supply", "secret", "hidden", "agent", "prompt") | not)])[:$max][] | {cat, file, line: .start, test}],
-			unscanned: $unscanned} else
+			hits: [$hits | sort_by([.test, (.cat | IN("exfil", "supply", "secret", "hidden", "agent", "prompt") | not)])[:$max][] | {cat, file, line: .start, test}],
+			unscanned: ($unscanned + $long), skipped: $left[:$max]} else
 		  "uran-sinks: " + counts([$hits[] | select(.test | not)]),
 		  ($hits[:$max][] | select(.test | not) | line),
 		  (if any($hits[]; .test) then "uran-sinks: in test code: " + counts([$hits[] | select(.test)]) else empty end),
 		  ($hits[:$max][] | select(.test) | line),
 		  (if ($hits | length) > $max then "uran-sinks: \(($hits | length) - $max) more not shown" else empty end),
-		  ($unscanned[:$max][] | "uran-sinks: not scanned (skipped by ast-grep, e.g. too large): \(. | clean)")
+		  ($unscanned[:$max][] | "uran-sinks: not scanned (skipped by ast-grep, e.g. too large): \(. | clean)"),
+		  ($long[:$max][] | "uran-sinks: not fully scanned (only the first 4000 bytes of each line were checked): \(. | clean)"),
+		  ($left[:$max][] | "uran-sinks: skipped \(.file | clean): \(.why)"),
+		  (if ($left | length) > $max then "uran-sinks: \(($left | length) - $max) more skipped files" else empty end),
+		  ($only_here[:$max][] | "uran-sinks: AI settings changed only in this checkout, not in a commit (not counted): \(. | clean)")
 		  end
 		' "${cats[@]}" <"$tmp/hits"
 ((json)) || [[ -z $norules ]] || echo "uran-sinks: no language rules for these files (review them yourself): $norules"

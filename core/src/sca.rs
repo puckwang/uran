@@ -322,6 +322,13 @@ impl Package {
         if self.unchecked.is_some() && !self.is_private() && !flags.is_empty() {
             flags.push("not fully checked".into());
         }
+        if self.is_private() && !flags.is_empty() {
+            let maybe = self.unchecked.as_deref() == Some("maybe_private");
+            flags.push(format!(
+                "not looked up online: {} private",
+                if maybe { "may be" } else { "is" }
+            ));
+        }
         (!flags.is_empty()).then(|| {
             if let Some(via) = &self.via {
                 flags.push(format!("needed by {}", value(via, 100)));
@@ -531,11 +538,20 @@ impl Sca {
         for (k, n) in [
             ("not_listed", more as u64),
             ("already_vulnerable_before", c.existing_vulnerable),
-            ("private_not_looked_up", c.private),
-            ("maybe_private_not_looked_up", c.maybe_private),
         ] {
             if n > 0 {
                 v[k] = json!(n);
+            }
+        }
+        if c.private + c.maybe_private > 0 {
+            v["not_looked_up_online"] = json!({
+                "private": c.private,
+                "maybe_private": c.maybe_private,
+                "skipped": NOT_LOOKED_UP,
+                "still_checked": STILL_CHECKED,
+            });
+            if c.maybe_private > 0 {
+                v["not_looked_up_online"]["maybe_private_why"] = json!(MAYBE_PRIVATE);
             }
         }
         if !c.gaps.is_empty() {
@@ -547,6 +563,14 @@ impl Sca {
         v
     }
 }
+
+/// 私有 (或分不出來) 的套件不送名稱出去，所以沒有的資料；漏洞在本機比對，仍然有
+const NOT_LOOKED_UP: &str = "their names were not sent to a registry or deps.dev, so uran does not know their license (beyond what the \
+                             lockfile says), publish date, install scripts (except where the lockfile marks them), whether the version exists there, or whether the hash matches";
+const STILL_CHECKED: &str = "known vulnerabilities and malware (compared offline: they can be in to_check too), and the source and hash \
+                             in the lockfile";
+const MAYBE_PRIVATE: &str = "a private registry is set, but not which packages are private (sca.private), so uran cannot tell. Once the \
+                             user fills that in, the others are looked up";
 
 impl Item {
     fn text(&self) -> String {

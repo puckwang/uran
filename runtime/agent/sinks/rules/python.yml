@@ -278,7 +278,7 @@ id: sql-python-text
 language: Python
 rule:
   any:
-    - { kind: string, has: { kind: interpolation, not: { regex: '^\{[A-Z][A-Z0-9_]*\}$' } }, regex: &sql '(?is)^\(?\s*\w{0,2}["'']+\s*(select\s.+\bfrom\s|insert\s+into\s|update\s.+\bset\s|delete\s+from\s)' }
+    - { kind: string, has: { kind: interpolation, not: { regex: '^\{[A-Z][A-Z0-9_]*\}$' } }, regex: &sql '(?is)^\(?\s*\w{0,2}["'']+\s*(select\s.+\bfrom\s|insert\s+into\s|update\s.+\bset\s|delete\s+from\s|order\s+by\s)' }
     # 相鄰的字串：關鍵字與變數可以在不同段
     - { kind: concatenated_string, regex: *sql, has: { kind: string, has: { kind: interpolation, not: { regex: '^\{[A-Z][A-Z0-9_]*\}$' } } } }
     - { kind: binary_operator, regex: *sql, has: { field: operator, regex: '^[+%]$' }, not: { inside: { kind: binary_operator } } }
@@ -346,3 +346,23 @@ rule:
       regex: '\bcsrf_exempt\b'
     - kind: call
       has: { field: function, regex: '(^|\.)csrf_exempt$' }
+---
+# 以變數決定排序的欄位 (Django、SQLAlchemy)：欄位物件 (User.name)、常值與全大寫常數不列
+id: sql-python-order
+language: Python
+rule:
+  kind: call
+  all:
+    - has: { field: function, kind: attribute, regex: '\.order_by$' }
+    - has:
+        field: arguments
+        has:
+          any:
+            - { kind: identifier, not: { regex: '^[A-Z][A-Z0-9_]*$' } }
+            - { kind: subscript }
+            - { kind: list_splat }
+            - { kind: string, has: { kind: interpolation } }
+            - { kind: binary_operator }
+            - { kind: attribute, regex: '^(\w+\.)?request\b' }
+            - { kind: call, has: { field: function, regex: '^(getattr|(\w+\.)?request\b.*)$' } }
+            - { kind: call, all: [{ has: { field: function, regex: '(^|\.)text$' } }, { has: { field: arguments, has: { nthChild: 1, not: { kind: string, not: { has: { kind: interpolation } } } } } }] }

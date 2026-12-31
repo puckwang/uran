@@ -38,6 +38,17 @@
 - `core/tests/cli.rs`：實際執行 binary：設定子指令、秘密不外洩、不合格名稱與 workspace 的拒絕
 - `core/tests/protocol.rs`：整合測試 A 層
 
+### 更新官方函式庫的清單
+
+`uran-sinks` 略過的官方函式庫在 `runtime/agent/sinks/known-libraries.txt`。有新版本時重新產生：
+
+```sh
+bash core/known-libraries.sh > /tmp/known-libraries.txt && mv /tmp/known-libraries.txt runtime/agent/sinks/known-libraries.txt
+```
+
+- 只連 `registry.npmjs.org`，下載的套件比對 npm 公布的 sha512
+- 列進去的檔案不會再列出任何位置：新增函式庫前，先確認它沒有發佈過惡意版本
+
 ### 整合測試
 
 | 層 | 位置 | 需要 |

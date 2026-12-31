@@ -1,0 +1,14 @@
+# Groovy (Jenkinsfile、.groovy、.gradle)。格式同 powershell.txt，分大小寫。
+# sh、bat、powershell 步驟的指令含變數 (可跨行) 由 uran-sinks 另外比對
+eval	(?<![\w.])evaluate\s*[( ]\s*\S|\b(GroovyShell|GroovyClassLoader|GroovyScriptEngine|ScriptEngineManager|URLClassLoader)\b|(?<![\w.])Eval\.(me|x|xy|xyz)\s*\(|\bClass\.forName\s*\(|\.(parseClass|loadClass|invokeMethod)\s*\(|(?<![\w.])load\s*\(?\s*([A-Za-z_]\w*\s*\)?\s*$|"[^"]*\$)|\."\$
+process	\.execute\s*\(|\bgetRuntime\s*\(\s*\)|\bRuntime\.runtime\b|\bProcessBuilder\b|\bcommandLine\b.{0,300}\$
+http	(?<![\w.])httpRequest\b|\bnew\s+(java\.net\.)?URL\s*\(|\.toURL\s*\(|\.openConnection\s*\(|\b(HttpURLConnection|HttpClients?|HttpClientBuilder|RESTClient|HTTPBuilder|HttpBuilder|OkHttpClient)\b|\b(curl|wget|Invoke-WebRequest|Invoke-RestMethod)\s
+net	\bnew\s+(java\.net\.)?(Socket|ServerSocket|DatagramSocket)\s*\(|\bInetAddress\.|(?<![\w.])(mail|emailext|slackSend|sshagent|sshPublisher)\s*[({ ]
+file	\bnew\s+File\s*\(\s*([A-Za-z_]|"[^"]*\$)|(?<![\w.])(readFile|writeFile|unzip|untar|zip|dir|copyArtifacts|unarchive)\b.{0,300}\$|\bFiles\.(read|write|delete|copy|move|new)\w*\s*\(|\.(deleteDir|deleteRecursive)\s*\(
+deserialize	\bObjectInputStream\b|\.readObject\s*\(|\bnew\s+(\w+\.)*Yaml\s*\(|\.fromXML\s*\(
+sql	\.(execute|executeUpdate|executeInsert|executeQuery|rows|firstRow|eachRow|call)\s*\(\s*(""?"?[^"]{0,1000}\$|["'][^"']{0,1000}["']\s*\+)|["']\s*(?i:select\s(?>.{0,1000}?\sfrom\s)|insert\s+into\s|update\s(?>.{0,1000}?\sset\s)|delete\s+from\s|order\s+by\s).{0,1000}(\$|["']\s*\+)
+xml	\b(XmlSlurper|XmlParser|DocumentBuilderFactory|SAXParserFactory|XMLInputFactory)\b
+regex	\bPattern\.compile\s*\(\s*[a-z]|[=!]~\s*[a-z]|\.(matches|replaceAll|split)\s*\(\s*[a-z]
+crypto	MessageDigest\.getInstance\s*\(\s*["'](?i:md5|sha-?1)["']|Cipher\.getInstance\s*\(\s*["'](?i:des|rc4|rc2|[^"']*ecb)|\bnew\s+Random\s*\(|\bMath\.random\s*\(|\.(encodeAs)?(md5|sha1)(Hex)?\s*\(
+config	\b(ignoreSslErrors|allowInsecureProtocol|allowEmptyArchive)\s*[:=]?\s*true|\b(TrustManager|HostnameVerifier|setDefaultHostnameVerifier|setHostnameVerifier|TrustAllStrategy|NoopHostnameVerifier)\b|\bhttp\.sslVerify["'\s=]+false|(?<![\w.])(Jenkins\.(instance|get|getInstance)|Hudson\.instance)\b|\b(ScriptApproval|approveSignature|SystemCredentialsProvider|CredentialsProvider)\b|--privileged\b|/var/run/docker\.sock
+supply	^\s*@Grab(Resolver)?\b|@Library\s*\(|(?<![\w.])library\s*[( ]\s*(identifier|["']\w)|\bdocker\.image\s*\(\s*([A-Za-z_]|"[^"]*\$)|\bapply\s+from\s*:\s*["']https?:|\burl\s*[=(]?\s*["']http://

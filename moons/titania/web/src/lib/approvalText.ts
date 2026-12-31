@@ -342,6 +342,7 @@ function ciBase(t: string): string | null {
 
 /** 自動靜態掃描的類別 (`uran-sinks`；core 的 static_scan.rs) */
 const SCAN_CATEGORIES: Record<string, string> = {
+  exfil: "把環境變數送到外部",
   supply: "安裝或建置時執行的外部內容",
   secret: "寫死的秘密",
   hidden: "看不見的字元",
@@ -366,20 +367,21 @@ const SCAN_CATEGORIES: Record<string, string> = {
   entropy: "疑似隨機金鑰的字串",
 };
 const CATEGORY = `(?:${Object.keys(SCAN_CATEGORIES).join("|")})`;
-const SCAN_COUNTS = `(nothing found|${CATEGORY} [0-9]+(?:, ${CATEGORY} [0-9]+)*)(?:, ([0-9]+) in tests)?(?:, ([0-9]+) file\\(s\\) not scanned)?`;
+const SCAN_COUNTS = `(nothing found|${CATEGORY} [0-9]+(?:, ${CATEGORY} [0-9]+)*)(?:, ([0-9]+) in tests)?(?:, ([0-9]+) file\\(s\\) not scanned)?(?:, ([0-9]+) file\\(s\\) skipped)?`;
 /** 截短的路徑在引號外接 `...`：`…` 留給「沒列完要核准的內容」 */
 const SCAN_PATH = '"(?:[^"\\\\]|\\\\.)*"(?:\\.\\.\\.)?';
 const SCAN_PLACE = `(${SCAN_PATH}):([0-9]+) \\((${CATEGORY})\\)`;
 const SCAN = new RegExp(`^STATIC SCAN: (?:not scanned \\((${QUOTED})\\)|${SCAN_COUNTS}(?:: ((?:${SCAN_PATH}:[0-9]+ \\(${CATEGORY}\\)(?:, |(?=; )))+)(?:\\.\\.\\. and ([0-9]+) more)?)?); `);
 
-/** 自動靜態掃描的結果：只是提醒，不列為警告 */
+/** 自動靜態掃描的結果：只是提醒；只有 `exfil` 另外列為警告 */
 function scanFields(m: RegExpExecArray): ApprovalField[] {
-  const [, error, counts, tests, unscanned, places, more] = m;
+  const [, error, counts, tests, unscanned, skipped, places, more] = m;
   const label = "自動掃描";
   if (error !== undefined) return [{ label, value: `沒有掃描 (${unquote(error)})` }];
   const found = counts === "nothing found" ? ["沒有要注意的地方"] : counts!.split(", ").map((c) => c.replace(/^([a-z]+) ([0-9]+)$/, (_, cat: string, n: string) => `${SCAN_CATEGORIES[cat]} ${n} 處`));
   if (tests !== undefined) found.push(`測試程式 ${tests} 處`);
   if (unscanned !== undefined) found.push(`${unscanned} 個檔案沒有掃描`);
+  if (skipped !== undefined) found.push(`略過 ${skipped} 個官方函式庫或 Office 檔`);
   const list = [...(places ?? "").matchAll(new RegExp(SCAN_PLACE, "g"))].map(([, path, line, cat]) => `${unquote(path!)}:${line} (${SCAN_CATEGORIES[cat!]})`);
   if (more !== undefined) list.push(`還有 ${more} 處`);
   return [{ label, value: found.join("、") }, ...(list.length > 0 ? [{ label: "掃描到的位置", value: list.join("\n"), code: true }] : [])];
@@ -401,6 +403,8 @@ const PACKAGE_FLAGS: readonly (readonly [RegExp, (...g: string[]) => string])[] 
   [/^published ([0-9]+) days? ago$/, (n) => (n === "0" ? "不到 1 天前發佈" : `${n} 天前發佈`)],
   [/^runs a script when installed$/, () => "安裝時會執行腳本"],
   [/^not fully checked$/, () => "沒有查完"],
+  [/^not looked up online: is private$/, () => "私有套件，沒有上網查授權等資料"],
+  [/^not looked up online: may be private$/, () => "可能是私有套件，沒有上網查授權等資料"],
   [/^needed by (.+)$/, (via) => `由 ${via} 帶入`],
   [/^development only$/, () => "只在開發時用"],
   [/^no fixed version: (.+?)(?: and ([0-9]+) more)?$/, (names, n) => `沒寫固定版本，沒有檢查：${names}${n === undefined ? "" : ` 等，還有 ${n} 個`}`],
@@ -445,7 +449,7 @@ function packageParts(m: RegExpExecArray): { warnings: string[]; fields: Approva
   else if (ask !== undefined) warnings.push("有套件的授權要你核准，或沒有查到授權");
   const total = [`改了 ${changed} 個`, count === "0" ? "沒有要注意的" : `${count} 個要注意`];
   if (before !== undefined) total.push(`${before} 個原本就有漏洞`);
-  if (skipped !== undefined) total.push(`${skipped} 個可能是私有套件，沒有查`);
+  if (skipped !== undefined) total.push(`${skipped} 個可能是私有套件，只比對漏洞，沒有上網查授權等資料`);
   const fields: ApprovalField[] = [{ label, value: total.join("、") }];
   const missing = [...(gaps ?? "").matchAll(/, incomplete "([^"\\]*)"/g)].map((g) => packageGap(g[1]!));
   if (missing.length > 0) fields.push({ label: "沒檢查到的", value: missing.join("\n") });
@@ -476,6 +480,7 @@ function push(summary: string): ApprovalText | null {
   const scan = SCAN.exec(rest);
   if (scan) rest = rest.slice(scan[0].length);
   const scanOnly = scan ? scanFields(scan) : [];
+  if (scan?.[2] && /(?:^|, )exfil [0-9]/.test(scan[2])) warnings.push("有程式讀環境變數並送到外部，可能外洩 token");
   const scanned = [...deps.fields, ...scanOnly];
   const help = scanOnly.length > 1 ? { help: "自動掃描只列出要多看一眼的地方，不一定有問題。" } : {};
   const m = new RegExp(`^push ${BRANCH} \\(${SHA}\\) to ((?:github:)?[^\\n:;]+): ([0-9]+|\\?) commits?(?:, changes ([0-9]+) CI files?(?: \\(compared with ([^()]+)\\))?)?`).exec(rest);
