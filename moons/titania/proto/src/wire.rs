@@ -2537,6 +2537,7 @@ mod tests {
             r#"{"id":285,"op":"chats.upload","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","offset":3,"data":"QUJD"}}"#,
             r#"{"id":286,"op":"chats.upload_read","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","part":0}}"#,
             r#"{"id":287,"op":"chats.send","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","files":["01234567-89ab-cdef-0123-456789abcdef"]}}"#,
+            r#"{"id":287,"op":"chats.send","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","text":"x","reply":12}}"#,
             r#"{"id":283,"op":"chats.send","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","text":"hi","now":true,"request":"11234567-89ab-cdef-0123-456789abcdef"}}"#,
             r#"{"id":20,"op":"audit.summary","actor":"uran","args":{"days":7}}"#,
             r#"{"id":21,"op":"audit.records","actor":"uran","args":{"kind":"hosts","days":7,"q":"","agent":"","outcome":"all","page":1,"size":20}}"#,

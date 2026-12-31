@@ -4959,6 +4959,88 @@ a.ov-plain:hover {
   /* 圖示對齊文字的左緣 */
   margin-left: -7px;
 }
+/* 回覆、複製靠在一起：按鈕不縮小，圖示往中間靠 */
+.ch-copy:has(.ch-reply-btn) {
+  display: flex;
+}
+.ch-bubble + .ch-copy:has(.ch-reply-btn) {
+  justify-content: flex-end;
+}
+.ch-copy .ch-reply-btn {
+  width: 28px;
+  height: 24px;
+  color: inherit;
+  vertical-align: top;
+}
+.ch-reply-btn:has(+ .copy-btn) svg {
+  transform: translateX(4px);
+}
+.ch-reply-btn + .copy-btn svg {
+  transform: translateX(-4px);
+}
+.ch-text > .ch-copy:has(.ch-reply-btn) {
+  margin-left: -11px;
+}
+.ch-bubble + .ch-copy:has(.ch-reply-btn + .copy-btn) {
+  margin-right: -11px;
+}
+/* 回覆的那一則：一行小字，在訊息上方 */
+.ch-re,
+.cmp-reply {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dim);
+}
+.ch-re {
+  max-width: 100%;
+  margin-bottom: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+button.ch-re {
+  cursor: pointer;
+}
+button.ch-re:hover {
+  color: var(--fg);
+}
+.ch-i-user > .ch-re,
+.ch-out > .ch-re {
+  max-width: 80%;
+  margin-left: auto;
+}
+.ch-re > svg,
+.ch-re > b,
+.cmp-reply > svg,
+.cmp-reply > b {
+  flex: none;
+}
+.ch-re-t {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cmp-reply {
+  margin-bottom: 6px;
+  padding: 4px 4px 4px 10px;
+  border-radius: 8px;
+  background: var(--surface2);
+}
+.cmp-reply > .icon-btn {
+  flex: none;
+  margin-left: auto;
+}
+@media (pointer: coarse) {
+  button.ch-re {
+    min-height: 32px;
+  }
+}
 .ch-bubble:has(.ch-reaction) + .ch-copy {
   margin-top: -10px;
 }
@@ -4972,6 +5054,29 @@ a.ov-plain:hover {
   }
   .ch-text > .ch-copy {
     margin-left: -15px;
+  }
+  .ch-copy .ch-reply-btn {
+    width: 44px;
+    height: 44px;
+  }
+  .ch-reply-btn:has(+ .copy-btn) svg {
+    transform: translateX(10px);
+  }
+  .ch-reply-btn + .copy-btn svg {
+    transform: translateX(-10px);
+  }
+  .ch-text > .ch-copy:has(.ch-reply-btn) {
+    margin-left: -25px;
+  }
+  /* 靠右的不超出畫面 */
+  .ch-bubble + .ch-copy:has(.ch-reply-btn + .copy-btn) {
+    margin-right: -20px;
+  }
+  .ch-bubble + .ch-copy .ch-reply-btn + .copy-btn {
+    width: 39px;
+  }
+  .ch-bubble + .ch-copy .ch-reply-btn + .copy-btn svg {
+    transform: translateX(-7.5px);
   }
 }
 /* 送出中、沒送出的訊息 (components/Outgoing) */

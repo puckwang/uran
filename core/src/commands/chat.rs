@@ -780,7 +780,17 @@ fn record_quota(home: &Home, agent: &str, line: &str, last: &mut Option<crate::q
     }
 }
 
-fn read_output(home: &Home, c: &Chat, session: &str, images: bool, child: &mut Child, input: &SharedInput) -> Output {
+/// `images`：保存 agent 讀到的圖片；`marks`：標出 Agent 在回覆哪一則
+#[allow(clippy::too_many_arguments)]
+fn read_output(
+    home: &Home,
+    c: &Chat,
+    session: &str,
+    images: bool,
+    marks: bool,
+    child: &mut Child,
+    input: &SharedInput,
+) -> Output {
     let turn = c.turn;
     let chosen = c.turn_model.clone();
     let ended = Arc::new(Mutex::new(None));
@@ -904,6 +914,7 @@ fn read_output(home: &Home, c: &Chat, session: &str, images: bool, child: &mut C
                         continue;
                     }
                 };
+                super::chat_reply::resolve(&home, &chat, marks, &mut events);
                 match chat_images::path(&home, &chat) {
                     Ok(p) => chat_images::attach(&p, &text, &mut events, images),
                     Err(e) => dlog!("chat {chat}: {}", sanitize::terminal_safe(&e.0)),
@@ -979,6 +990,34 @@ which part is the thread's job. The user can read each thread's last reply in th
 it when you have nothing to add. This is a preference, not a limit: write in your own words whenever that helps, for \
 example to split up or clarify a request, combine several results or say what the user must decide.";
 
+/// 請 Agent 在回覆附上給畫面用的內容 (都會多用一點 token)
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ChatPrompts {
+    /// `web.suggest_replies`
+    pub replies: bool,
+    /// `web.agent_reply`
+    pub reply_to: bool,
+    /// `web.relay_words` (只有開了指揮的 Agent)
+    pub relay: bool,
+}
+
+impl ChatPrompts {
+    fn of(cfg: &Config, a: &crate::agents::AgentEntry) -> Self {
+        Self {
+            replies: cfg.web.suggest_replies,
+            reply_to: cfg.web.marks_replies(),
+            relay: cfg.web.relay_words && a.coordinates_on(),
+        }
+    }
+}
+
+/// 請 Agent 標出它在回哪一則 (`web.agent_reply`)；由 `chats::split_reply_to` 取出，[`super::chat_reply`] 找是哪一則
+const REPLY_PROMPT: &str = "When several user messages are waiting for an answer, or you answer an earlier message rather \
+than the latest one, start that message with a line in this exact form:\n\
+<reply-to>first few words of the user message, copied exactly</reply-to>\n\
+The chat shows it as a quote above your message, so do not mention it. Answer separate messages in separate texts when \
+you can. Leave the line out when you simply answer the latest message.";
+
 /// `claude` 的參數 (`timeout` 包住；第一回合 `--session-id`，之後 `--resume`)。`moved` 見 [`crate::claude::session_settings_name`]
 #[allow(clippy::too_many_arguments)]
 pub fn turn_args(
@@ -990,8 +1029,7 @@ pub fn turn_args(
     plugins: &[String],
     model: Option<&str>,
     confirm_later: bool,
-    replies: bool,
-    relay: bool,
+    chat_prompts: ChatPrompts,
     retro: bool,
     moved: bool,
 ) -> Vec<OsString> {
@@ -1041,12 +1079,18 @@ pub fn turn_args(
     args.extend(["--disallowedTools".into(), off.join(",")]);
     // 每個回合的 system prompt 都要相同 (否則 prompt cache 失效)：只看對話本身，不看這個回合。
     // Thread、流程的步驟與任務的回覆是給 Agent 或 core 讀的，不附
-    // 合成一個 --append-system-prompt，不重複給同一個參數
     if chat.parent.is_none() && chat.task_id.is_none() && chat.origin == "web" {
-        let on = [(replies, REPLIES_PROMPT), (relay, RELAY_PROMPT)];
-        let extra: Vec<&str> = on.iter().filter(|(on, _)| *on).map(|(_, p)| *p).collect();
-        if !extra.is_empty() {
-            args.extend(["--append-system-prompt".into(), extra.join("\n\n")]);
+        let prompts: Vec<&str> = [
+            (chat_prompts.replies, REPLIES_PROMPT),
+            (chat_prompts.reply_to, REPLY_PROMPT),
+            (chat_prompts.relay, RELAY_PROMPT),
+        ]
+        .into_iter()
+        .filter_map(|(on, p)| on.then_some(p))
+        .collect();
+        // 重複的 flag 只有最後一個有效：合成一個
+        if !prompts.is_empty() {
+            args.extend(["--append-system-prompt".into(), prompts.join("\n\n")]);
         }
     }
     // claude 的 session 還沒建立 (之前的回合在 claude 輸出前就失敗) 時建立，之後接續
@@ -1210,8 +1254,7 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>, tail: &str) 
         &plugins,
         model.as_deref(),
         a.confirm_later,
-        cfg.web.suggest_replies,
-        cfg.web.relay_words && a.coordinates_on(),
+        ChatPrompts::of(cfg, a),
         a.retro,
         moved,
     );
@@ -1242,7 +1285,15 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>, tail: &str) 
         spec.command,
     );
     let input = Input::start(child.stdin.take(), &prompt);
-    let output = read_output(&ctx.home, chat, &session, cfg.web.chat_images, &mut child, &input);
+    let output = read_output(
+        &ctx.home,
+        chat,
+        &session,
+        cfg.web.chat_images,
+        cfg.web.marks_replies(),
+        &mut child,
+        &input,
+    );
     let mut rt = rt();
     // 登記前就按了停止：立即停止
     let stop = rt.starting.remove(&chat.id).flatten().map(|why| (why, Instant::now()));
@@ -2991,12 +3042,16 @@ pub(in crate::commands) mod tests {
                 &[],
                 None,
                 true,
-                on,
-                false,
+                ChatPrompts {
+                    replies: on,
+                    reply_to: on,
+                    relay: false,
+                },
                 true,
                 false,
             ));
-            a.windows(2).any(|w| w == ["--append-system-prompt", REPLIES_PROMPT])
+            let both = format!("{REPLIES_PROMPT}\n\n{REPLY_PROMPT}");
+            a.windows(2).any(|w| w == ["--append-system-prompt", both.as_str()])
         };
         for (turn, asks) in [(1, true), (2, true), (3, false)] {
             assert!(has(&chat(turn, None), asks, true));
@@ -3031,8 +3086,11 @@ pub(in crate::commands) mod tests {
                 &[],
                 None,
                 true,
-                replies,
-                relay,
+                ChatPrompts {
+                    replies,
+                    reply_to: false,
+                    relay,
+                },
                 true,
                 false,
             ));
@@ -3066,8 +3124,7 @@ pub(in crate::commands) mod tests {
             &[],
             None,
             true,
-            false,
-            false,
+            ChatPrompts::default(),
             true,
             false,
         ));
@@ -3108,8 +3165,7 @@ pub(in crate::commands) mod tests {
             &[],
             Some("opus"),
             true,
-            false,
-            false,
+            ChatPrompts::default(),
             true,
             false,
         ));
@@ -3142,8 +3198,7 @@ pub(in crate::commands) mod tests {
             &[],
             None,
             true,
-            false,
-            false,
+            ChatPrompts::default(),
             true,
             false,
         ));
@@ -3161,8 +3216,7 @@ pub(in crate::commands) mod tests {
             &[],
             None,
             true,
-            false,
-            false,
+            ChatPrompts::default(),
             true,
             false,
         ));
@@ -3318,6 +3372,40 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
 
     fn kinds(evs: &[ChatEvent]) -> Vec<&str> {
         evs.iter().map(|e| e.kind.as_str()).collect()
+    }
+
+    /// Agent 標出它在回哪一則：換成對話中的那一則，找不到或關閉時只拿掉標記
+    #[test]
+    fn the_agent_marks_which_message_it_answers() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f = fake(
+            r#"echo '{"type":"system","subtype":"init"}'
+printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"<reply-to>fix the</reply-to>\nfixed"}]}}'
+printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"<reply-to>nobody said</reply-to>\nok"}]}}'
+echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"result":"done"}'"#,
+        );
+        let c = new_chat(&f);
+        push(&f.ctx.home, &c.id, 1, vec![cleaned_event("user", "fix the login")]).unwrap();
+        let marks = |f: &Fake| {
+            turn(f, &c, "and the export").unwrap();
+            settle(f, &c.id);
+            let all = events(f, &c.id);
+            all.iter()
+                .rev()
+                .filter(|e| e.kind == "text")
+                .take(2)
+                .map(|e| {
+                    (
+                        e.text.clone().unwrap(),
+                        e.reply.as_ref().map(|r| (r.seq, r.text.clone())),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let fixed = Some((1, "fix the login".to_string()));
+        assert_eq!(marks(&f), [("ok".into(), None), ("fixed".into(), fixed)]);
+        f.cfg.web.agent_reply = false;
+        assert_eq!(marks(&f), [("ok".into(), None), ("fixed".into(), None)]);
     }
 
     /// headless 的回合不執行 statusLine：stream-json 的 rate_limit_event 更新配額 (記成這個 Agent)；
@@ -5132,8 +5220,7 @@ exit 1"#,
             &[],
             None,
             true,
-            false,
-            false,
+            ChatPrompts::default(),
             true,
             false,
         ));

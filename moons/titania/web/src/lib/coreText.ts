@@ -447,6 +447,10 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^the message has already been sent or canceled$/, () => "這則訊息已送出或已取消"],
   [/^the agent is already receiving the message$/, () => "Agent 正在收這則訊息，不能取消"],
   [/^no turn is running to interrupt; the message is sent as soon as the agent can start$/, () => "沒有進行中的回合：可以開始時就會送出"],
+  [/^replying to a message is turned off \(web\.reply\)$/, () => "「回覆訊息」已關閉"],
+  [/^messages of a lobby chat cannot be replied to$/, () => "大廳的對話不能回覆某一則"],
+  [/^the message you are replying to is no longer in this chat$/, () => "找不到要回覆的訊息，可能已刪除"],
+  [/^only messages can be replied to$/, () => "只能回覆訊息"],
   [/^only your own messages can be sent now$/, () => "只能立即送出你自己的訊息"],
   // 附加的檔案 (uploads.rs)
   [/^an attached file is no longer there or belongs to another chat; attach it again$/, () => "附加的檔案已過期：再送一次會重新上傳"],

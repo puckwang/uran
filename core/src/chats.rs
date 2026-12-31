@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
-use uran_web_proto::chats::ChatEvent;
+use uran_web_proto::chats::{ChatEvent, ReplyTo};
 
 use super::host_mail::FarPeer;
 use super::{Status, Store};
@@ -2166,6 +2166,28 @@ fn split_replies(text: &str) -> (String, Vec<String>) {
     (head.trim_end().to_string(), replies)
 }
 
+/// 回覆開頭的 `<reply-to>` 最多幾個字元 (Agent 只要寫開頭幾個字)
+const MAX_OPENING: usize = 300;
+
+/// 拿掉回覆開頭的 `<reply-to>…</reply-to>` (`core/src/commands/chat.rs` 的 `REPLY_PROMPT`)：Agent 在回哪一則，
+/// 內容是那則的開頭。標籤要在最前面、自成一行；格式不符時照原文
+fn split_reply_to(text: &str) -> (Option<&str>, &str) {
+    let split = || {
+        let (line, rest) = match text.trim_start().split_once('\n') {
+            Some(x) => x,
+            None => (text.trim(), ""),
+        };
+        let opening = line
+            .trim_end()
+            .strip_prefix("<reply-to>")?
+            .strip_suffix("</reply-to>")?
+            .trim();
+        let ok = !opening.is_empty() && !opening.contains("</reply-to>") && opening.chars().count() <= MAX_OPENING;
+        ok.then(|| (opening, rest.trim_start_matches('\n')))
+    };
+    split().map_or((None, text), |(opening, rest)| (Some(opening), rest))
+}
+
 /// 一行 stream-json → 0 個以上的事件 (`seq`、`ts_ms`、`turn` 由呼叫端填)。
 /// 只取 `assistant` 的文字與 tool 呼叫、`user` 的 tool 結果與 `result`；思考內容與其他型別丟棄。格式不符時為 `None`。
 /// subagent 的訊息 (帶 `parent_tool_use_id`) 只取 tool 呼叫與結果：它的文字不是 Agent 對使用者的回覆
@@ -2189,11 +2211,17 @@ pub fn parse_line(line: &str, mask: &dyn Fn(&str) -> String) -> Option<Vec<ChatE
                     Some("text") => {
                         let (text, cut) = clean(c.get("text").and_then(Value::as_str).unwrap_or(""), mask);
                         let (text, replies) = split_replies(&text);
+                        let (opening, text) = split_reply_to(&text);
                         if !text.trim().is_empty() || !replies.is_empty() {
                             out.push(ChatEvent {
-                                text: Some(text),
+                                text: Some(text.to_string()),
                                 truncated: cut,
                                 replies,
+                                // 還不知道是哪一則：由 `commands/chat_reply.rs` 找
+                                reply: opening.map(|o| ReplyTo {
+                                    seq: 0,
+                                    text: o.to_string(),
+                                }),
                                 ..ev("text")
                             });
                         }
@@ -2245,10 +2273,11 @@ pub fn parse_line(line: &str, mask: &dyn Fn(&str) -> String) -> Option<Vec<ChatE
         Some("result") => {
             let (text, cut) = clean(v.get("result").and_then(Value::as_str).unwrap_or(""), mask);
             let (text, _) = split_replies(&text);
+            let (_, text) = split_reply_to(&text);
             let failed = v.get("is_error").and_then(Value::as_bool).unwrap_or(false)
                 || v.get("subtype").and_then(Value::as_str).is_some_and(|s| s != "success");
             out.push(ChatEvent {
-                text: Some(text),
+                text: Some(text.to_string()),
                 error: failed,
                 duration_ms: v.get("duration_ms").and_then(Value::as_u64),
                 input_tokens: v.pointer("/usage/input_tokens").and_then(Value::as_u64),
@@ -2522,6 +2551,7 @@ pub fn event(kind: &str, text: Option<String>) -> ChatEvent {
         truncated: false,
         images: Vec::new(),
         replies: Vec::new(),
+        reply: None,
     }
 }
 
@@ -4415,6 +4445,45 @@ mod tests {
         );
         assert!(full.feed(&use_line("TaskCreate", "n1", r#"{"subject":"fresh"}"#), &no_mask));
         assert_eq!(steps(&full), [(None, "fresh", "pending")]);
+    }
+
+    #[test]
+    fn the_reply_target_is_taken_out_of_the_reply() {
+        let ok = split_reply_to;
+        assert_eq!(ok("<reply-to>修登入</reply-to>\n\n好了"), (Some("修登入"), "好了"));
+        assert_eq!(ok("\n<reply-to> a </reply-to> \nb\nc"), (Some("a"), "b\nc"));
+        assert_eq!(ok("<reply-to>a</reply-to>"), (Some("a"), ""));
+        let long = format!("<reply-to>{}</reply-to>\nx", "字".repeat(MAX_OPENING + 1));
+        for same in [
+            "plain",
+            "<reply-to></reply-to>\nx",
+            "<reply-to>a</reply-to> x",
+            "<reply-to>a\nb</reply-to>\nx",
+            "<reply-to>a</reply-to><reply-to>b</reply-to>\nx",
+            "x\n<reply-to>a</reply-to>",
+            "```\n<reply-to>a</reply-to>\n```",
+            long.as_str(),
+        ] {
+            assert_eq!(ok(same), (None, same), "{same:?}");
+        }
+        // 秘密先遮蔽；回合的結果也移除
+        let mask = |s: &str| s.replace("sekrit-token-123", "[secret]");
+        let said = "<reply-to>use sekrit-token-123</reply-to>\ndone\n<replies>\nok\n</replies>";
+        let line = serde_json::json!({"type": "assistant", "message": {"content": [{"type": "text", "text": said}]}});
+        let e = &parse_line(&line.to_string(), &mask).unwrap()[0];
+        assert_eq!(
+            (
+                e.text.as_deref(),
+                e.reply.as_ref().map(|r| r.text.as_str()),
+                e.replies.len()
+            ),
+            (Some("done"), Some("use [secret]"), 1)
+        );
+        let line = serde_json::json!({"type": "result", "subtype": "success", "result": said});
+        assert_eq!(
+            parse_line(&line.to_string(), &mask).unwrap()[0].text.as_deref(),
+            Some("done")
+        );
     }
 
     #[test]

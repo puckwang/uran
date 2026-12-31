@@ -5,7 +5,7 @@
 import { useSyncExternalStore } from "react";
 import type { ChatEvent, QueuedView } from "../api/types";
 import { clearAttachments, moveAttachments } from "./attachments";
-import { splitFiles } from "./chat";
+import { splitFiles, splitReplies, type ReplyTo } from "./chat";
 import { clean } from "./text";
 
 export interface Outgoing {
@@ -24,6 +24,8 @@ export interface Outgoing {
   skip: number;
   /** 送出時的其他選擇，取回時一起還原 (例：新對話的 Agent) */
   note: string;
+  /** 回覆的那一則 */
+  reply?: ReplyTo;
   /** 重新整理中斷了送出：伺服器可能已收到，不放回草稿 */
   cut?: boolean;
 }
@@ -79,7 +81,7 @@ function newId(): string {
 }
 
 /** 加入一則並開始送。`files`：輸入框的檔案 (key) 移到這一則 */
-export function send(box: string, item: Pick<Outgoing, "text"> & Partial<Pick<Outgoing, "queue" | "after" | "known" | "note">>, files: string | null, deliver: Deliver): void {
+export function send(box: string, item: Pick<Outgoing, "text"> & Partial<Pick<Outgoing, "queue" | "after" | "known" | "note" | "reply">>, files: string | null, deliver: Deliver): void {
   const id = newId();
   if (files !== null) moveAttachments(files, filesOf(id));
   jobs.set(id, { deliver, abort: new AbortController() });
@@ -129,7 +131,7 @@ export function takeBack(box: string, id: string, files: string): Outgoing | nul
   return item;
 }
 
-const said = (text: string): string => clean(splitFiles(text).text).trim();
+const said = (text: string): string => clean(splitFiles(splitReplies(text).text).text).trim();
 
 /** `file://` 網址換成解碼後的路徑 (同 core 的 chat_files::to_container) */
 const plainPaths = (text: string): string =>
@@ -192,7 +194,10 @@ export function settle(box: string, ids: ReadonlySet<string>): void {
 }
 
 /** 還沒交給伺服器的文字 (重新整理前併進草稿)：送出中的可能已經收到，不算 */
-export const unsentText = (box: string): string => outgoing(box).filter((x) => (x.state === "failed" && x.cut !== true) || x.state === "waiting").map((x) => x.text).filter((t) => t !== "").join("\n");
+const unsent = (box: string) => outgoing(box).filter((x) => (x.state === "failed" && x.cut !== true) || x.state === "waiting");
+/** 沒送出的訊息回覆的那一則 */
+export const unsentReply = (box: string): ReplyTo | null => unsent(box).find((x) => x.reply)?.reply ?? null;
+export const unsentText = (box: string): string => unsent(box).map((x) => x.text).filter((t) => t !== "").join("\n");
 export const outgoingBoxes = (): string[] => [...boxes.keys()];
 
 export function clearOutgoing(): void {

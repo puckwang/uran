@@ -1799,6 +1799,8 @@ export interface ChatEvent {
   images?: ChatImage[];
   /** `text`：Agent 建議你的回答 */
   replies?: string[];
+  /** `text`：Agent 在回覆哪一則 (事件的 seq 與內容的開頭) */
+  reply?: { seq: number; text: string };
 }
 
 /** tool 結果裡的一張圖片 (Agent 提供的，類型與寬高由 core 依檔頭判斷) */

@@ -350,6 +350,8 @@ const KEYS: &[&str] = &[
     "web.watch_pipelines",
     "web.chat_images",
     "web.suggest_replies",
+    "web.reply",
+    "web.agent_reply",
     "web.relay_words",
     "web.new_chat_agent",
     "web.text_app",
@@ -539,6 +541,8 @@ const LEVELS: &[(&str, Level)] = &[
     ("web.watch_pipelines", Level::Direct),
     ("web.chat_images", Level::Direct),
     ("web.suggest_replies", Level::Direct),
+    ("web.reply", Level::Direct),
+    ("web.agent_reply", Level::Direct),
     ("web.relay_words", Level::Direct),
     ("web.new_chat_agent", Level::Direct),
     // 固定的清單，都是文字編輯器
@@ -652,6 +656,8 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 | "project_maps"
                 | "chat_images"
                 | "suggest_replies"
+                | "reply"
+                | "agent_reply"
                 | "relay_words"
                 | "auto_restart"
                 | "create_databases"
@@ -1366,6 +1372,8 @@ pub(super) fn set_effect(key: &str) -> &'static str {
         | "web.background_minutes"
         | "web.chat_images"
         | "web.suggest_replies"
+        | "web.reply"
+        | "web.agent_reply"
         | "web.relay_words" => "saved; applies to the next turn",
         "lobby.enabled" | "lobby.mentions" | "web.new_chat_agent" | "web.text_app" => "saved; applies now",
         k if k.starts_with("permissions.") => {
@@ -2416,6 +2424,14 @@ mod tests {
         for bad in ["1", "True", " true", "on", ""] {
             assert!(apply_set(&cfg, "agent.remote_control", Some(bad)).is_err(), "{bad:?}");
         }
+        let quiet = apply_set(&cfg, "web.reply", Some("false")).unwrap();
+        assert!(!quiet.web.reply && quiet.web.agent_reply && !quiet.web.marks_replies());
+        assert!(
+            !apply_set(&cfg, "web.agent_reply", Some("false"))
+                .unwrap()
+                .web
+                .marks_replies()
+        );
         let quiet = apply_set(&cfg, "web.suggest_replies", Some("false")).unwrap();
         assert!(!quiet.web.suggest_replies && !loosening(&cfg, &quiet) && !loosening(&quiet, &cfg));
         let own = apply_set(&cfg, "web.relay_words", Some("false")).unwrap();

@@ -3,6 +3,7 @@ import chatRs from "../../../../core/src/commands/chat.rs?raw";
 import taskRunRs from "../../../../core/src/commands/task_run.rs?raw";
 import threadsRs from "../../../../core/src/commands/threads.rs?raw";
 import webChatsRs from "../../../../core/src/commands/web_chats.rs?raw";
+import chatReplyRs from "../../../../core/src/commands/chat_reply.rs?raw";
 import protoSchedulesRs from "../../proto/src/schedules.rs?raw";
 import mcpRs from "../../../miranda/src/mcp.rs?raw";
 import daemonRs from "../../../../core/src/commands/daemon.rs?raw";
@@ -247,6 +248,10 @@ describe("core 的代碼與訊息 → 中文", () => {
       [webChatsRs, '"chat {} runs in Environment {}, but {} now uses {now}; start a new chat"', "chat 1a-2b runs in Environment default, but dev now uses web; start a new chat", "這段對話在 Environment default，但 dev 已改用 web：請開一段新對話"],
       [chatRs, '"the permission prompt was already answered or expired"', "the permission prompt was already answered or expired", "這個權限詢問已回答過或已過期"],
       [webChatsRs, '"the message has already been sent or canceled"', "the message has already been sent or canceled", "這則訊息已送出或已取消"],
+      [chatReplyRs, '"replying to a message is turned off (web.reply)"', "replying to a message is turned off (web.reply)", "「回覆訊息」已關閉"],
+      [chatReplyRs, '"messages of a lobby chat cannot be replied to"', "messages of a lobby chat cannot be replied to", "大廳的對話不能回覆某一則"],
+      [chatReplyRs, '"the message you are replying to is no longer in this chat"', "the message you are replying to is no longer in this chat", "找不到要回覆的訊息，可能已刪除"],
+      [chatReplyRs, '"only messages can be replied to"', "only messages can be replied to", "只能回覆訊息"],
       [webRs, '"the core daemon is busy; try again"', "the core daemon is busy; try again", "core daemon 忙碌中，請再試一次"],
     ];
     for (const [src, literal, sent, text] of cases) {

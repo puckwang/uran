@@ -384,6 +384,10 @@ pub struct WebConfig {
     pub chat_images: bool,
     /// 請 Agent 在回覆最後附上幾個建議的回答
     pub suggest_replies: bool,
+    /// 使用者可以回覆對話中的某一則
+    pub reply: bool,
+    /// 請 Agent 標出它在回覆哪一則 (`reply` 關閉時無效)
+    pub agent_reply: bool,
     /// 請主對話盡量轉傳原文：使用者的話以 `quote` 給 Thread，沒有要補充時不重述 Thread 的回覆
     pub relay_words: bool,
     /// WebUI 新增對話時先選的 Agent：`<agent>`，其他主機的為 `<主機>:<agent>`；空字串為清單的第一個。
@@ -409,6 +413,13 @@ pub const WATCH_WAKES: std::ops::RangeInclusive<u32> = 1..=1000;
 /// `web.idle_minutes`、`web.max_hours` 的範圍 (與 titania 共用)
 use uran_web_proto::wire::{IDLE_MINUTES as WEB_IDLE_MINUTES, MAX_HOURS as WEB_MAX_HOURS};
 
+impl WebConfig {
+    /// Agent 要標出它在回覆哪一則
+    pub fn marks_replies(&self) -> bool {
+        self.reply && self.agent_reply
+    }
+}
+
 impl Default for WebConfig {
     fn default() -> Self {
         Self {
@@ -426,6 +437,8 @@ impl Default for WebConfig {
             watch_pipelines: crate::tasks::schedules::Pipelines::All,
             chat_images: true,
             suggest_replies: true,
+            reply: true,
+            agent_reply: true,
             relay_words: true,
             new_chat_agent: String::new(),
             text_app: "default".into(),
