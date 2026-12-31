@@ -133,6 +133,9 @@
 | `GET`、`POST /api/settings/upstreams` | 私有 registry：清單、新增 `{ecosystem, name, url, auth, credential?, ca?, allow_http?, public_redirect?}` |
 | `POST /api/settings/upstreams/remove`、`…/order` | 移除 `{ecosystem, name}`、順序 `{ecosystem, names}` |
 | `GET`、`POST /api/settings/permissions` | 內建規則與要核准的動作：清單為 `{name, kind, mode, default}`；修改為 `{names, mode}`，`mode` 為 `deny`、`ask`、`notify`、`silent` 或 `null` (恢復預設)。放寬時稽核記 `loosening` |
+| `GET /api/settings/tool-scan` | 內容掃描的規則：`{name, pattern, regex, action, agents, except, tools, paused}` |
+| `POST /api/settings/tool-scan/save` | 新增或修改 `{old, rule}`：`old` 是原本的名稱，新增時為 `null`；`rule` 的欄位同上，都必填 |
+| `POST /api/settings/tool-scan/remove`、`…/try` | 移除 `{name}`；試一段文字 `{pattern, regex, except, text}`，回 `{hits: [[頭, 尾], …]}`，位置以字元計，不存也不記錄 |
 | `POST /api/settings/upstreams/redirect` | redirect 到公有 registry 時的處理：`{ecosystem, name, public_redirect: deny\|next}`，改成 `next` 為放寬 (稽核記 `loosening`) |
 | `POST /api/settings/upstreams/credential` | 換一個私有 registry 的憑證：`{name, url, credential}`，`url` 與目前設定的不同時拒絕，不回傳值 |
 | `POST /api/repos/remove` | 刪除登記：`{agent, path}` |
@@ -259,6 +262,7 @@
     - 回傳的名稱、內容與結果遮蔽秘密
 - **大廳：`lobby.*`**：規則見[對話大廳](lobby.md#前端-api)；core 重新檢查大廳開著、Agent 存在、對話屬於這個話題
 - **內建規則：`permissions.*`**：規則同 `uran permission`；整批一起存，有一個不合格就全部不改
+- **內容掃描：`tool_scan.*`**：規則同 `uran scan`；不接受已存在的名稱與已設定的 Secret，稽核不含要找的內容
 - **送出前的審核：`reviews.*`**：規則見[審核](reviews.md#前端-api)；`decide` 只記下決定，`submit` 只接受你看過的版本；內容、範圍與設定都由 core 在送出時重新檢查
 - **追認：`confirmations.*`**：規則見[追認](confirmations.md#前端-api)；狀態、對話、能不能送回與不受信任都由 core 重新判斷，不採用 titania 的說法
 - **私有 registry：`upstreams.*`**：規則與套用同 `uran package upstream`，憑證存成秘密後不回傳

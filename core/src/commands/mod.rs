@@ -82,6 +82,7 @@ mod ssh;
 mod task;
 pub mod task_run;
 mod threads;
+pub mod tool_scan;
 mod update;
 mod uploads;
 mod uran_skill;
@@ -696,6 +697,7 @@ pub fn run(command: Command) -> Result<ExitCode> {
         Command::Host { cmd } => hosts::run(&mut ctx, cmd),
         Command::Ssh { cmd } => ssh::run(&mut ctx, cmd),
         Command::Permission { cmd } => policy::permission(&mut ctx, cmd),
+        Command::Scan { cmd } => tool_scan::cli(&mut ctx, cmd),
         Command::Secret { cmd } => settings::secret(&ctx, cmd),
         Command::Encrypt { cmd } => encrypt::run(&mut ctx, cmd),
         Command::Config { cmd } => settings::config(&mut ctx, cmd),

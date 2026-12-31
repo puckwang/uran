@@ -24,7 +24,7 @@
 
 ## 只能由使用者改的
 
-- 監督 Agent 的設定、權限 (`uran permission`)、秘密、`workspace`、`gitlab.url`、WebUI 的登入與位址、`agent.apt_packages`、SSH 金鑰。
+- 監督 Agent 的設定、權限 (`uran permission`)、內容掃描的規則 (`uran scan`)、秘密、`workspace`、`gitlab.url`、WebUI 的登入與位址、`agent.apt_packages`、SSH 金鑰。
 - 其他 Agent 與其他 Environment 的設定。
 - 含 port 的 `<主機>:<port>` 與 IP (只寫 IP 為 80、443)：`uran network allow <主機>:<port> --yes`。
 

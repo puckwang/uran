@@ -3,6 +3,7 @@
 
 import { actionLabel } from "./approvals";
 import { changeList, loosenText } from "./flowChange";
+import { scanNotice } from "./scan";
 import { HERE } from "./hostScope";
 
 const lookup = (table: Record<string, string>, v: string): string | null => (Object.hasOwn(table, v) ? table[v]! : null);
@@ -227,6 +228,7 @@ const TUNED_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
   [new RegExp(`^${AGENT} changed its own (\\w+): (.+) → (.+)$`, "s"), (m) => `Agent ${m[1]} 改了自己的${NOTICE_SETTING[m[2]!] ?? ` ${m[2]} `}：${settingValue(m[3]!)} → ${settingValue(m[4]!)}`],
 ];
 /** 種類 (core 的 `notices.kind`) → 它的規則：通知含 Agent 寫的標題與內容，不可套用到別種的規則而看起來像另一件事 */
+const SCAN_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [[new RegExp(`^${AGENT}: scan (blocked|noticed) (\\S+): (.*)$`, "s"), (m) => scanNotice(m[1]!, m[2]!, m[3]!, toolLabel(m[3]!) ?? m[3]!, m[4]!) ?? m[0]]];
 const LOBBY_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [[/^lobby topic [0-9]+: the agents used all of their mentions and wait for you to continue$/, () => "大廳的 Agent 接力次數用完了，等你按「繼續」"]];
 
 const PEERS_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [[/^threads on two hosts sent each other ([0-9]+) messages in chat "(.*)"$/s, (m) => `「${m[2]}」的 Thread 跨主機連續互傳了 ${m[1]} 則，仍在繼續`]];
@@ -241,6 +243,7 @@ const BACKUP_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
 
 const NOTICE = new Map([
   ["backup_failed", BACKUP_NOTICE],
+  ["tool_scan", SCAN_NOTICE],
   ["lobby", LOBBY_NOTICE],
   ["peers", PEERS_NOTICE],
   ["server", SERVER_NOTICE],
@@ -622,6 +625,14 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^(\S+) already exists in (\S+); remove it first to change it$/, (m) => `已有 ${m[1]}：要換網址請先移除它`],
   [/^the MCP server (\S+) of (\S+) signs in with (\S+); remove the server first$/, (m) => `MCP Server ${m[1]} 用 ${m[3]} 登入：先移除 ${m[1]}`],
   [/^the secret (\S+) of (\S+) is paused; resume it first$/, (m) => `${m[1]} 已暫停：先在「Agent 的 Secret」恢復`],
+  // 掃描的規則
+  [/^the scan rule "(.*)" already exists$/, (m) => `已有「${m[1]}」，請換一個名稱`],
+  [/^no scan rule "(.*)"$/, (m) => `「${m[1]}」已經移除，請重新整理`],
+  [/^at most ([0-9]+) scan rules$/, (m) => `最多 ${m[1]} 條規則`],
+  [/^the rule contains a configured secret; .*$/, () => "這裡面有已設定的 Secret。uran 已經會遮蔽 Secret，不用另外加規則"],
+  [/^(?:tool_scan\.rules\.".*?": )?invalid regex: (.+)$/s, (m) => `Regex 寫法不對：${m[1]}`],
+  [/^(?:tool_scan\.rules\.".*?": )?the regex matches empty text; .*$/, () => "這個 Regex 連空白都符合，會命中所有內容"],
+  [/^(?:tool_scan\.rules\.".*?": )?the (?:regex|pattern) is too (?:large|costly)$/, () => "Regex 太大，請寫短一點"],
   [/^no MCP server (\S+) in (\S+)$/, (m) => `${m[1]} 已經移除`],
   [/^no secret (\S+) in (\S+); add it first$/, (m) => `${m[2]} 沒有 ${m[1]}：先在「Agent 的 Secret」新增`],
   [/^at most ([0-9]+) MCP servers$/, (m) => `每個環境最多 ${m[1]} 個 MCP Server`],

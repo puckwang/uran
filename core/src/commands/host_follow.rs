@@ -1458,7 +1458,7 @@ pub fn guard(home: &Home, op: &Op) -> std::result::Result<(), String> {
 pub fn guard_cli(ctx: &Context, cmd: &crate::cli::Command) -> Result<()> {
     use crate::cli::{
         ClaudeCmd, Command, ConfigCmd, DbCmd, EnvClaudeCmd, EnvCmd, EnvComponentsCmd, EnvMcpCmd, EnvSecretCmd,
-        EnvSecretFileCmd, NetworkCmd, PackageCmd, PermissionCmd, UpstreamCmd,
+        EnvSecretFileCmd, NetworkCmd, PackageCmd, PermissionCmd, ScanCmd, UpstreamCmd,
     };
     let Some(why) = refusal(&ctx.cfg) else { return Ok(()) };
     let extra = |kind: ExtraKind, v: &str| {
@@ -1554,6 +1554,7 @@ pub fn guard_cli(ctx: &Context, cmd: &crate::cli::Command) -> Result<()> {
             _ => true,
         },
         Command::Permission { cmd } => !matches!(cmd, PermissionCmd::List),
+        Command::Scan { cmd } => !matches!(cmd, ScanCmd::List | ScanCmd::Try { .. }),
         Command::Config { cmd } => match cmd {
             ConfigCmd::Get { .. } | ConfigCmd::Migrate { .. } => false,
             ConfigCmd::Set { key, .. } | ConfigCmd::Unset { key, .. } => !may_set(&ctx.home, &ctx.cfg, key),

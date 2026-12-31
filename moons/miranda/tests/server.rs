@@ -32,6 +32,10 @@ async fn start(core: bool) -> u16 {
                 ));
                 // 回傳收到的內容，讓測試確認轉送的欄位
                 let mut result = json!({"op": req["op"], "agent": req["agent"], "args": req["args"]});
+                if req["op"] == "tool_scan" && req["args"]["tool"] != "Broken" {
+                    result["action"] = json!("block");
+                    result["message"] = json!("why");
+                }
                 // session 有值時一併回傳 (空字串為沒有 header)
                 if req["session"].as_str().is_some_and(|s| !s.is_empty()) {
                     result["session"] = req["session"].clone();
@@ -711,6 +715,54 @@ async fn mask_requests_are_strict_and_carry_the_real_source() {
     assert_eq!(http_to(port, "/hook/mask", "GET", &id, b"").await.0, 405);
     let port = start(false).await;
     assert_eq!(http_to(port, "/hook/mask", "POST", &id, ok).await.0, 503);
+}
+
+/// 呼叫工具前的掃描：入口檢查同 /hook，來源取自連線；欄位不對時不送到 core，沒有明確的回答不當成放行
+#[tokio::test]
+async fn scan_requests_are_strict_and_never_pass_by_default() {
+    let port = start(true).await;
+    let id = [JSON, ("X-Uran-Agent", "scanner"), ("X-Uran-Source", "10.231.0.11")];
+    let part = r#"{"tool":"commands","name":"Bash command","text":"x","line":1,"column":1,"derived":false}"#;
+    let ask = |tool: &str| format!(r#"{{"tool":"{tool}","tool_use_id":"t1","parts":[{part}]}}"#);
+    let post = |body: String| async move { http_to(port, "/hook/scan", "POST", &id, body.as_bytes()).await };
+    let (status, out) = post(ask("Bash")).await;
+    assert_eq!(status, 200, "{out}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v, json!({"action": "block", "message": "why"}), "only these fields");
+    // core 的回答沒有 action
+    assert_eq!(post(ask("Broken")).await.0, 503);
+    let ok = ask("Bash");
+    for (a, b) in [
+        (r#""derived":false"#, r#""derived":false,"agent":"other""#),
+        (r#","derived":false"#, ""),
+        (r#""line":1"#, r#""line":-1"#),
+        (r#""text":"x""#, r#""text":["x"]"#),
+        (r#"{"tool":"Bash","#, "{"),
+        (part, ""),
+        (r#""tool_use_id":"t1","#, ""),
+        ("}]}", r#"}],"why":"x"}"#),
+        (r#"{"tool":"Bash""#, r#"{"tool":"Bash","agent":"other""#),
+    ] {
+        assert!(ok.contains(a), "{a}");
+        assert_eq!(post(ok.replacen(a, b, 1)).await.0, 400, "{b}");
+    }
+    assert_eq!(post(String::new()).await.0, 400);
+    let own = r#"{"tool":"Bash","tool_use_id":"t1","parts":[],"why":"too long"}"#;
+    assert_eq!(post(own.into()).await.0, 200);
+    let seen = SEEN.lock().unwrap().clone();
+    let mine: Vec<_> = seen.iter().filter(|(a, _, _)| a == "scanner").collect();
+    assert_eq!(mine.len(), 3);
+    assert_eq!(
+        (mine[0].1.as_str(), mine[0].2.as_str()),
+        ("tool_scan", Some("127.0.0.1"))
+    );
+    let ok = ok.as_bytes();
+    assert_eq!(http_to(port, "/hook/scan", "POST", &[JSON], ok).await.0, 400);
+    let origin = [JSON, id[1], ("Origin", "http://x")];
+    assert_eq!(http_to(port, "/hook/scan", "POST", &origin, ok).await.0, 403);
+    assert_eq!(http_to(port, "/hook/scan", "GET", &id, b"").await.0, 405);
+    let port = start(false).await;
+    assert_eq!(http_to(port, "/hook/scan", "POST", &id, ok).await.0, 503);
 }
 
 /// 合併前的名稱 (core 的 op) 不能直接呼叫；合併的 tool 帶 core 的 op 名稱當選擇也不行

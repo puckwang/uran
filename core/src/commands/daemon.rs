@@ -753,7 +753,7 @@ impl Env {
 
     /// 同 [`Env::request_approval`]，另記下核准後要送出的全文 `body`
     #[allow(clippy::too_many_arguments)]
-    fn request_approval_of(
+    pub(super) fn request_approval_of(
         &self,
         store: &Store,
         task: i64,
@@ -1012,7 +1012,12 @@ impl Env {
     /// 或它執行中的 session 開始時的 Environment (把 Agent 移到別的 Environment 後，舊容器裡的 session 仍以原本的計算：
     /// 白名單、轉送的 port、`git diff` 的容器都對應實際送出請求的容器)。來自其他 Environment 時拒絕 (agent 名稱可偽造)。
     /// 來源不是任何 Environment 的固定 IP (hook、動態位址) 時為設定的 Environment。
-    fn request_environment(&self, cfg: &crate::config::Config, agent: &str, source: Option<&str>) -> Result<String> {
+    pub(super) fn request_environment(
+        &self,
+        cfg: &crate::config::Config,
+        agent: &str,
+        source: Option<&str>,
+    ) -> Result<String> {
         let configured = cfg
             .agents
             .get(agent)
@@ -2739,6 +2744,10 @@ fn dispatch(store: &Store, env: &Env, mut req: Request) -> Result<Value> {
     let agent = agent::parse_name(&req.agent)?;
     session_gate(store, env, &req, agent)?;
     github_supported(&req.op, &req.args)?;
+    super::tool_scan::take_approval(store, agent, &req.op, &mut req.args)?;
+    if let Some(wait) = super::tool_scan::check_post(store, env, agent, &req.op, &req.args)? {
+        return Ok(wait);
+    }
     let reason = comment_reviews::take_reason(&req.op, &mut req.args)?;
     match req.op.as_str() {
         // hook 回報的用量 (miranda 的 POST /hook)：用於統計與工作中不休眠的判斷，不作為權限或安全決定的依據；每分鐘的上限內記錄
@@ -4185,7 +4194,20 @@ fn dispatch(store: &Store, env: &Env, mut req: Request) -> Result<Value> {
             // 自動組成的描述與 Agent 寫的一樣清洗、列在核准摘要；核准後分支又有新的 commit 時內容不同，要重新核准
             let text = match a.description {
                 Some(d) => d,
-                None => mr_description(env, project_id, &path, &a.branch, a.target_branch.as_deref())?,
+                None => {
+                    let text = mr_description(env, project_id, &path, &a.branch, a.target_branch.as_deref())?;
+                    let part = crate::tool_scan::Part::new(
+                        uran_web_proto::tool_scan::ScanTool::Posts,
+                        "description from the commits",
+                        text.as_str(),
+                    );
+                    if let Some(wait) =
+                        super::tool_scan::check_text(store, env, agent, "create_mr", &Value::Null, vec![part])?
+                    {
+                        return Ok(wait);
+                    }
+                    text
+                }
             };
             let clean = clean_with(env, &policy, &text)?;
             let description = if github {
@@ -4533,6 +4555,14 @@ fn dispatch(store: &Store, env: &Env, mut req: Request) -> Result<Value> {
             let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
             super::env_secret_files::mask_paused(home, &env.config(), req.source.as_deref(), &a.texts)
         }
+        // 呼叫工具前的內容 (`/opt/uran/hooks/scan-tools.py`)
+        "tool_scan" => super::tool_scan::op(
+            store,
+            env,
+            (agent, &req.session),
+            req.source.as_deref(),
+            args(req.args)?,
+        ),
         "checklist_tag" => {
             let a: ChecklistTagArgs = args(req.args)?;
             let id = positive(a.checklist_id)?;

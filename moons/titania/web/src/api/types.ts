@@ -1563,6 +1563,8 @@ export interface PermitView {
   queued?: boolean;
   /** 主對話正在決定 (你仍可回答) */
   with_parent?: boolean;
+  /** 內容命中的掃描規則與位置，或掃描要詢問的原因：只由你回答 */
+  scan?: string;
 }
 
 /** 允許並延長：1 小時、這段對話、永久 (改為通知) */
@@ -2606,4 +2608,27 @@ export interface LessonView {
   id: number;
   lesson: string;
   reason: string;
+}
+
+/** 命中掃描規則時怎麼辦，由嚴到寬 */
+export type ScanAction = "block" | "ask" | "notify";
+export type ScanTool = "commands" | "scripts" | "web" | "mcp" | "posts" | "files";
+
+/** GET /api/settings/tool-scan：一條掃描規則 (設定 → 內容掃描) */
+export interface ScanRule {
+  name: string;
+  pattern: string;
+  regex: boolean;
+  action: ScanAction;
+  /** 空的：所有 Agent */
+  agents: string[];
+  except: string[];
+  /** null：跟著共用的設定 */
+  tools: ScanTool[] | null;
+  paused: boolean;
+}
+
+/** POST /api/settings/tool-scan/try：命中的字元位置 [開始, 結束) */
+export interface ScanTried {
+  hits: [number, number][];
 }

@@ -301,6 +301,46 @@ uran 在三個地方找已設定的秘密。都只防不小心印出或貼出，
     - 私鑰的每一行、沒有 key 的 token 一定比對；公開的憑證不比對
     - 不是文字的檔案不遮蔽，只在 push、留言與交接時比對其中最長的一行。整份內容幾乎沒有可見字元時不比對
 
+### 呼叫工具前的掃描
+
+找出 Agent 要送出的內容裡有沒有你指定的文字，例如你的 Email 或電話。只防不小心送出，擋不住刻意外流。規則見[設定](configuration.md#tool_scan)。
+
+```mermaid
+flowchart LR
+  T[Agent 使用工具] --> H[scan-tools.py]
+  H -- 要送出的內容 --> M[miranda] --> C[core 比對規則]
+  C -- 位置與怎麼辦 --> H
+  H --> R{擋下、詢問、通知}
+  P[寫到 GitLab、GitHub 的 tool] --> C
+```
+
+- **規則不進容器**：要找的內容在主機的 `settings.toml`，比對在 core。容器內只有 `/secrets/.scan`，內容是要檢查哪些工具，沒有規則時不存在，hook 也不執行
+    - Agent 看得到規則的名稱與命中的位置，看不到要找的內容。它可以一直試來猜出內容，每次都留在稽核
+    - 通知與稽核只記規則、位置與附近的文字，命中的部分換成規則名稱
+- **檢查什麼**
+
+    | 類別 | 內容 |
+    |---|---|
+    | `commands` | Bash、Monitor 的指令：原文，以及去掉引號、反斜線並換掉變數之後的 |
+    | `scripts` | 指令執行的 script，與 curl、wget、gh 要上傳的檔案 (每個 256 KiB 以內) |
+    | `web` | WebFetch、WebSearch、Monitor 的 WebSocket |
+    | `mcp` | 外部 MCP Server 的 tool，含欄位名稱 |
+    | `posts` | 寫到 GitLab、GitHub 的留言、審查、MR 與 Issue 草稿，由 core 直接檢查 |
+    | `files` | Write、Edit 寫入的內容，預設不查 |
+
+- **也找得到的寫法**：文字的規則不分大小寫，另外找 URL、JSON、HTML、shell 的跳脫 (最多 3 層)，與整串的 hex、base64。Regex 只比對原文與還原後的文字
+- **不查的指令**：整行都是只讀寫本機的指令 (`grep`、`cat`、`git commit` 等)。指令名稱含路徑或被改掉時照樣查
+- **讀 git 作者的指令** (`git config user.email`、`git log --format=%ae`) 和會連線的程式寫在同一個指令時，一律詢問。uran 不讀它的值
+- **不送出檢查的**：[給 Agent 的 secret](#憑證)與登入 token 的值，`/secrets/` 裡的檔案。它們由[秘密的比對](#秘密的比對)處理
+- **詢問只由你回答**：對話的權限詢問會寫出命中的規則與位置。先前給的暫時允許、[主對話代你核准](web/threads.md)都不適用
+- **失敗時擋下**：連不上 core 時等最多 6 秒，仍沒有回答、輸入看不懂或 hook 本身壞掉，都不執行。內容超過 256 KiB 時改為詢問
+- **擋不住**
+    - 執行時才組出來的：script 或 `$(…)` 的輸出、拆開再接起來的字
+    - 壓縮、加密或上面沒列的編碼
+    - 掃描前已經在執行的程式，與 Agent 在瀏覽器裡填的內容
+    - `git push` 的檔案與 commit，含作者的 Email；寫入檔案後由另一個指令送出、而那個檔案不是上表列的
+    - Agent 名稱沒有認證：同一個 Environment 的 Agent 可以冒用別的名稱，避開只給它的規則
+
 ## 已知風險
 
 v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。

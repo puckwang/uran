@@ -115,6 +115,7 @@ import { closeConfirmations, useConfirmPanel } from "../lib/confirmations";
 import { chatDraft, NEW, NEW_AGENT, setChatDraft, takeChatDraft, useChatDraft } from "../lib/chatDrafts";
 import { formatMs, query, shortTime } from "../lib/format";
 import { reasonText } from "../lib/coreText";
+import { scanWhy } from "../lib/scan";
 import { useStartAgent } from "../lib/startAgent";
 import { chatLabel } from "../lib/labels";
 import { FilesOf, FileViewer } from "../components/FilePath";
@@ -2466,6 +2467,7 @@ function PermitCard({ it, permit, busy, onPermit }: { it: Extract<Item, { kind: 
           </span>
         )}
       </div>
+      {permit?.scan !== undefined && <p className="ch-permit-sec">{clean(scanWhy(permit.scan))}</p>}
       {sections ? (
         <>
           {sections.map((sec, i) =>

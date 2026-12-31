@@ -77,6 +77,7 @@ pub const ASSETS: &[Asset] = &[
     asset!("config/hooks/bash-rules.py"),
     asset!("config/hooks/package-denied.py"),
     asset!("config/hooks/mask-secrets.py"),
+    asset!("config/hooks/scan-tools.py"),
     asset!("config/hooks/mask-shell"),
     asset!("config/hooks/read-gate"),
     asset!("config/hooks/statusline"),
@@ -2555,6 +2556,8 @@ mod tests {
                             assert_eq!(g["matcher"], "Read", "{g}");
                         } else if h["command"] == BASH_RULES_HOOK {
                             assert_eq!(g["matcher"], "Bash", "{g}");
+                        } else if h["command"].as_str().unwrap().contains("/scan-tools.py ") {
+                            // 只回 deny、ask (core/tests/sandbox.rs 比對完整的指令)
                         } else {
                             assert_eq!(h["command"], AUDIT_HOOK, "{g}");
                         }
@@ -2562,6 +2565,7 @@ mod tests {
                 }
             }
             assert!(!include_str!("../../runtime/config/hooks/read-gate").contains("updatedInput"));
+            assert!(!include_str!("../../runtime/config/hooks/scan-tools.py").contains("updatedInput"));
         }
         // 不認得的值不會改成 hook (設定的檢查另外拒絕)
         cfg.agent.audit_source = "Hook".into();

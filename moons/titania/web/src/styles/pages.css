@@ -11675,3 +11675,68 @@ a.fc-s:hover {
   padding-left: 14px;
   border-left: 2px solid var(--line);
 }
+
+/* 設定 → 內容掃描 */
+.scan-h {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line2);
+}
+
+.scan-h h3 {
+  flex: 1;
+  padding: 0;
+  border: 0;
+}
+
+.scan-b {
+  margin: 0;
+  padding: 12px 16px;
+}
+
+.scan-try {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+
+.scan-try > .field {
+  width: 100%;
+}
+
+.scan-try > :empty {
+  display: none;
+}
+
+.scan-hits {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.scan-more {
+  margin-top: 12px;
+}
+
+.scan-more > summary {
+  cursor: pointer;
+}
+
+.scan-more[open] > summary {
+  margin-bottom: 12px;
+}
+
+.scan-set {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin: 0 0 12px;
+  padding: 0;
+  border: 0;
+}
+
+.scan-set > legend {
+  margin-bottom: 6px;
+}

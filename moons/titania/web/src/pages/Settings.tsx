@@ -44,6 +44,7 @@ import { HostAccess } from "./HostAccess";
 import { ClaudeSettings, Mirrors } from "./ClaudeSettings";
 import { QueueAgents, WorkModes } from "./WorkModes";
 import { PermissionRules } from "./SettingsPermissions";
+import { ScanRules } from "./SettingsScan";
 import { Registries } from "./SettingsUpkeep";
 import { PauseBtn, PauseCmds, PauseState, usePausing, type PauseText } from "../components/Pausing";
 import { useSelection } from "../lib/useSelection";
@@ -64,6 +65,7 @@ const SECTIONS: { id: SettingsSection; label: string; sub?: boolean }[] = [
   { id: "github", label: "GitHub" },
   { id: "permissions", label: "權限" },
   { id: "rules", label: "內建規則", sub: true },
+  { id: "scan", label: "內容掃描", sub: true },
   { id: "db", label: "資料庫" },
   { id: "webui", label: "WebUI" },
   { id: "hosts", label: "主機連線" },
@@ -1757,7 +1759,7 @@ export function Settings({ section }: { section: SettingsSection }) {
         <RestartBanner saves={saves} />
         {isForm(section) && (
           <OwnScope>
-            <ConfigForm key={section} section={section} onSaved={saved} head={section === "queue" ? <QueueAgents /> : undefined} />
+            <ConfigForm key={section} section={section} onSaved={saved} head={section === "queue" ? <QueueAgents /> : section === "scan" ? <ScanRules /> : undefined} />
           </OwnScope>
         )}
         {section === "modes" && <WorkModes />}

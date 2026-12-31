@@ -186,3 +186,31 @@ Bash(git config *)	deny	default deny	high risk
 - WebUI 的「設定 → 內建規則」可做同樣的修改
 - **生效**：動作立即生效；規則重寫 managed-settings，agent 下次啟動時生效
 - **稽核**：寫入主機稽核 (`settings_changed`，`key` 為 `permissions`)
+
+## `uran scan`
+
+[呼叫工具前的掃描](../security.md#呼叫工具前的掃描)的規則：找什麼、命中時怎麼辦。
+
+```console
+$ uran scan set "我的 Email" --pattern me@example.com
+saved; applies to the next tool call
+$ uran scan set 手機 --pattern '09[0-9]{2}-?[0-9]{3}-?[0-9]{3}' --regex --action ask --tool web --tool mcp
+saved; applies to the next tool call
+$ uran scan list
+scan: on; checks commands, scripts, web, mcp, posts
+我的 Email	block	string me@example.com
+手機	ask	regex 09[0-9]{2}-?[0-9]{3}-?[0-9]{3}	tools: web, mcp
+$ uran scan try "我的 Email" "寄給 ME@example.com"
+match: characters 4-17
+```
+
+- `set <名稱>`：新增或修改，修改時沒寫的選項不變。欄位見[設定](../configuration.md#tool_scan)
+    - `--action block|ask|notify`、`--regex [true|false]`
+    - `--agent <名稱>` 可重複，`all` 為全部；`--tool <類別>` 可重複，`shared` 為跟著共用的設定；`--except <文字>` 可重複，`none` 清空
+- `pause`、`resume`、`remove <名稱>`
+- `try <名稱> <文字>`：看會不會命中，不送出也不記錄
+- 檢查得比原本少的修改要 `--yes`，包括換掉 `--pattern`、加例外、暫停與移除
+- 要檢查哪些工具以 `uran config set tool_scan.<類別> true|false` 設定
+- WebUI 的「設定 → 內容掃描」可做同樣的修改
+- **生效**：下一次使用工具
+- **稽核**：`settings_changed`，`key` 為 `tool_scan.rules`，不含要找的內容

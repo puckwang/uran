@@ -337,6 +337,16 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "matcher": "Bash|Monitor|WebFetch|WebSearch|Write|Edit|MultiEdit|NotebookEdit|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ ! -e /secrets/.scan ] || /usr/bin/python3 -I /opt/uran/hooks/scan-tools.py || { echo 'uran: the scan before tool calls could not run, so nothing was run; tell the user' >&2; exit 2; }",
+            "timeout": 15
+          }
+        ]
       }
     ],
     "SessionStart": [

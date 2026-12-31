@@ -29,6 +29,13 @@ const OVERSIGHT: &[&str] = &[
     "agent.audit_source",
     "agent.decoys",
     "agent.decoy_locations",
+    "tool_scan.enabled",
+    "tool_scan.commands",
+    "tool_scan.scripts",
+    "tool_scan.web",
+    "tool_scan.mcp",
+    "tool_scan.posts",
+    "tool_scan.files",
 ];
 /// 原因的上限 (字元)
 const MAX_REASON: usize = 500;

@@ -206,6 +206,13 @@ const CONFIG_DEFAULTS = {
   "gitlab.force_push_branches": [],
   "gitlab.push_secrets": "ask",
   "gitlab.static_scan": true,
+  "tool_scan.enabled": true,
+  "tool_scan.commands": true,
+  "tool_scan.scripts": true,
+  "tool_scan.web": true,
+  "tool_scan.mcp": true,
+  "tool_scan.posts": true,
+  "tool_scan.files": false,
   "sca.enabled": true,
   "sca.lookup": true,
   "sca.min_age_days": 7,
@@ -409,6 +416,14 @@ function initialRepos() {
   return [
     { agent: "main", path: "gitlab/group/app/1/repo", project: "group/app", created_ms: now - 3_600_000, state: "diverged", ahead: 1, dirty: false, bytes: 310 * 1024 ** 2 },
     { agent: "reviewer", path: "gitlab/group/app/2/repo", project: "group/app", created_ms: now - 7_200_000, state: "synced", ahead: 0, dirty: true, bytes: null },
+  ];
+}
+
+/** 掃描規則的初始值 (`/__e2e/reset` 也用) */
+function initialScanRules() {
+  return [
+    { name: "我的 Email", pattern: "me@example.com", regex: false, action: "block", agents: [], except: [], tools: null, paused: false },
+    { name: "手機號碼", pattern: "09[0-9]{2}-?[0-9]{3}-?[0-9]{3}", regex: true, action: "ask", agents: ["main"], except: ["0900-000-000"], tools: ["web", "posts"], paused: true },
   ];
 }
 
@@ -616,6 +631,7 @@ const state = {
   ],
   /** 私有 registry (UpstreamView 不含 position)：npm 有一個私有，nuget 為預設 */
   upstreams: initialUpstreams(),
+  scanRules: initialScanRules(),
   permissions: initialPermissions(),
   /** 新增 registry 收到的 body (不含憑證的值，只記有沒有) 與移除 repo 收到的 body */
   upkeep: { added: [], removedRepos: [], applied: [] },
@@ -3064,6 +3080,24 @@ async function handleApi(req, res, url) {
     else if (b.action === "resume") Object.assign(s, { state: "active", next_ms: Date.now() + 3_600_000, note: null });
     return send(res, 200, {});
   }
+  if (path === "/api/settings/tool-scan" && method === "GET") return send(res, 200, state.scanRules);
+  if (path === "/api/settings/tool-scan/save" && method === "POST") {
+    const { old, rule } = await readBody(req);
+    if (rule.name !== old && state.scanRules.some((r) => r.name === rule.name)) return send(res, 409, { error: `the scan rule "${rule.name}" already exists` });
+    if (rule.regex && rule.pattern.includes("(?=")) return send(res, 409, { error: `tool_scan.rules."${rule.name}": invalid regex: look-around, including look-ahead and look-behind, is not supported` });
+    state.scanRules = [...state.scanRules.filter((r) => r.name !== old), rule].sort((a, b) => (a.name < b.name ? -1 : 1));
+    return send(res, 200, {});
+  }
+  if (path === "/api/settings/tool-scan/remove" && method === "POST") {
+    const b = await readBody(req);
+    state.scanRules = state.scanRules.filter((r) => r.name !== b.name);
+    return send(res, 200, {});
+  }
+  if (path === "/api/settings/tool-scan/try" && method === "POST") {
+    const b = await readBody(req);
+    const at = b.text.toLowerCase().indexOf(b.pattern.toLowerCase());
+    return send(res, 200, { hits: at < 0 ? [] : [[at, at + b.pattern.length]] });
+  }
   if (path === "/api/settings/permissions" && method === "GET") return send(res, 200, state.permissions);
   if (path === "/api/settings/permissions" && method === "POST") {
     const b = await readBody(req);
@@ -3522,6 +3556,7 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/__e2e/reset") {
       state.streamStall = 0;
+      state.scanRules = initialScanRules();
       state.hosts = [];
       state.servers = [];
       state.hostCalls = [];
@@ -3660,6 +3695,8 @@ const server = createServer(async (req, res) => {
       state.chats = seedCoordinator();
       // 可延長的權限詢問 (編輯 CLAUDE.md、.claude/)
       if (url.searchParams.get("grantable")) for (const c of state.chats) for (const p of c.view.permits) p.grantable = "Edit(//workspace/**/CLAUDE.md)";
+      // 內容命中掃描規則
+      if (url.searchParams.get("scan")) for (const c of state.chats) for (const p of c.view.permits) p.scan = 'rule "我的 Email": Bash command, line 1, columns 10-23';
       // ?held=1：Thread 的權限詢問與核准由主對話決定中 (同 core：狀態為執行中)；?held=0：主對話沒有決定
       const held = url.searchParams.get("held");
       if (held !== null) {

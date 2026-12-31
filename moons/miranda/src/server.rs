@@ -1,4 +1,4 @@
-//! HTTP：`POST /mcp` (agent)、`POST /hook` (Claude Code 的 hook)、`POST /hook/quota` (statusLine)、`POST /hook/inbox` (等著的訊息)、`POST /hook/mask` (比對暫停中的 secret) 與 `GET /healthz` (compose healthcheck)。
+//! HTTP：`POST /mcp` (agent)、`POST /hook` (Claude Code 的 hook)、`POST /hook/quota` (statusLine)、`POST /hook/inbox` (等著的訊息)、`POST /hook/mask` (比對暫停中的 secret)、`POST /hook/scan` (呼叫工具前的掃描) 與 `GET /healthz` (compose healthcheck)。
 
 use std::sync::Arc;
 
@@ -27,6 +27,7 @@ pub fn router(relay: Arc<Relay>) -> Router {
         .route("/hook/quota", post(quota_post))
         .route("/hook/inbox", post(inbox_post))
         .route("/hook/mask", post(mask_post))
+        .route("/hook/scan", post(scan_post))
         .route("/healthz", get(|| async { "ok" }))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(relay)
@@ -199,6 +200,58 @@ async fn mask_post(
     match relay.call_from("mask_paused", agent, session, args, wait, source).await {
         Ok(v) => axum::Json(serde_json::json!({"spans": v.get("spans")})).into_response(),
         Err(_) => plain(StatusCode::SERVICE_UNAVAILABLE, "uran core is not reachable"),
+    }
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct ScanPart {
+    tool: String,
+    name: String,
+    text: String,
+    line: u64,
+    column: u64,
+    derived: bool,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct ScanRequest {
+    tool: String,
+    tool_use_id: String,
+    parts: Vec<ScanPart>,
+    /// hook 自己決定要詢問的原因 (沒有 `parts`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
+}
+
+/// 工具要送出的內容 (`/opt/uran/hooks/scan-tools.py`)：回 `{"action": …, "message": …}`。core 斷線或拒絕時 503，由 hook 擋下
+async fn scan_post(
+    State(relay): State<Arc<Relay>>,
+    peer: Option<Extension<ConnectInfo<Peer>>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let _busy = begin(peer.as_ref());
+    let (agent, session) = match identity(&headers) {
+        Ok(id) => id,
+        Err((status, msg)) => return plain(status, msg),
+    };
+    let args = serde_json::from_slice::<ScanRequest>(&body)
+        .ok()
+        .filter(|r| r.parts.is_empty() == r.why.is_some())
+        .and_then(|r| serde_json::to_value(r).ok());
+    let Some(args) = args else {
+        return plain(StatusCode::BAD_REQUEST, "invalid scan request");
+    };
+    let source = peer.map(|Extension(ConnectInfo(p))| p.addr.ip());
+    let wait = std::time::Duration::from_secs(3);
+    match relay.call_from("tool_scan", agent, session, args, wait, source).await {
+        // 沒有 `action` 的不當成放行
+        Ok(v) if v.get("action").is_some() => {
+            axum::Json(serde_json::json!({"action": v["action"], "message": v.get("message")})).into_response()
+        }
+        _ => plain(StatusCode::SERVICE_UNAVAILABLE, "uran core is not reachable"),
     }
 }
 

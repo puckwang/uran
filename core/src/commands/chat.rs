@@ -394,6 +394,8 @@ struct Ask {
     tool_use_id: Option<String>,
     /// claude 還沒問到的呼叫，先列出來讓使用者回答：輪到時 id 與內容都相同才套用 ([`permit_ask`])
     queued: bool,
+    /// 內容命中使用者的掃描規則 ([`scan_asked`])：規則與位置。只由使用者回答
+    scan: Option<String>,
 }
 
 impl Ask {
@@ -424,6 +426,8 @@ pub struct Prompt {
     pub exact: bool,
     pub bind: String,
     pub expires_ms: i64,
+    /// 掃描規則要使用者決定
+    pub scan: bool,
 }
 
 /// 還沒回答的權限詢問中符合 `f` 的 (對話 id、request_id)；先列出、claude 還沒問到的不算
@@ -449,7 +453,31 @@ pub fn waiting_prompt(f: &dyn Fn(&str, &str) -> bool) -> Option<Prompt> {
         exact: a.exact,
         bind: a.bind.clone(),
         expires_ms: a.expires_ms,
+        scan: a.scan.is_some(),
     })
+}
+
+/// 掃描要詢問的呼叫 (hook 在 claude 問權限之前送來)
+struct Scanned {
+    tool: String,
+    id: String,
+    why: String,
+}
+
+/// 內容命中 `ask` 的掃描規則：這次呼叫的權限詢問由使用者回答，並列出原因。不是 WebUI 的回合時由 claude 自己詢問
+pub fn scan_asked(agent: &str, session: &str, tool: &str, id: &str, why: &str) {
+    let mut rt = rt();
+    let live = rt.live.iter_mut();
+    let mut live = live.filter(|l| !session.is_empty() && l.session == session && l.agent == agent);
+    let Some(l) = live.next() else { return };
+    if l.scanned.len() >= MAX_CALLS {
+        l.scanned.remove(0);
+    }
+    l.scanned.push(Scanned {
+        tool: tool.into(),
+        id: id.into(),
+        why: why.into(),
+    });
 }
 
 struct Live {
@@ -482,6 +510,8 @@ struct Live {
     calls: Vec<Call>,
     /// 已經問過、還沒有結果的 tool 呼叫的 id：不再先列出 (回答後正在執行)
     asked: Vec<String>,
+    /// 掃描要詢問、claude 還沒問到的呼叫
+    scanned: Vec<Scanned>,
     /// 這段等待期間已通知上一層在等使用者 ([`tell_parent`])
     told_parent: bool,
 }
@@ -1345,6 +1375,7 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>, tail: &str) 
             .map(|m| Duration::from_secs(u64::from(m) * 60)),
         cleaned: None,
         asks_open: Vec::new(),
+        scanned: Vec::new(),
         calls: Vec::new(),
         asked: Vec::new(),
         told_parent: false,
@@ -2373,6 +2404,7 @@ fn new_ask(
         exact,
         tool_use_id,
         queued,
+        scan: None,
     }
 }
 
@@ -2524,10 +2556,18 @@ pub fn permit_ask(
                 exact: false,
                 tool_use_id: id,
                 queued: false,
+                scan: None,
             });
             return Ok(request_id);
         }
         let mut ask = new_ask(&l.chat, l.turn, new_uuid()?, id, tool, input, false);
+        // 少了 id 時以 tool 的名稱對：寧可多問使用者
+        let same =
+            |s: &Scanned| s.tool == tool && (s.id.is_empty() || ask.tool_use_id.as_ref().is_none_or(|id| *id == s.id));
+        if let Some(i) = l.scanned.iter().position(same) {
+            ask.scan = Some(l.scanned.remove(i).why);
+            ask.grantable = None;
+        }
         // 先列出的那一個：id 與內容都相同時沿用 (含已有的回答)；內容不同就丟掉，照新的詢問
         let listed = l
             .asks_open
@@ -2535,6 +2575,8 @@ pub fn permit_ask(
             .position(|a| a.queued && a.tool_use_id.is_some() && a.tool_use_id == ask.tool_use_id);
         if let Some(q) = listed.map(|i| l.asks_open.remove(i))
             && q.bind == ask.bind
+            // 先允許時還不知道內容命中規則：重新詢問
+            && (ask.scan.is_none() || q.answer != Some(true))
         {
             ask.request_id = q.request_id;
             (ask.answer, ask.note) = (q.answer, q.note);
@@ -2773,6 +2815,7 @@ fn permit_views(asks: &[Ask]) -> Vec<PermitView> {
             grantable: a.grantable.clone(),
             queued: a.queued,
             with_parent: with_parent::holds_prompt(&a.request_id),
+            scan: a.scan.clone(),
         });
     }
     out
@@ -7950,6 +7993,85 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
     fn prompt(f: &Fake, agent: &str, session: &str, tool: &str, input: Value) -> String {
         let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
         permit_ask(&f.ctx.home, &f.cfg, agent, session, Some(&ip), tool, input, None).unwrap()
+    }
+
+    /// 內容命中 `ask` 的掃描規則時只有使用者能允許。繞過：主對話代核准、先允許整批、暫時或永久允許的規則、省略呼叫的 id
+    #[test]
+    fn a_scanned_call_is_answered_only_by_the_user() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f = coordinator_fake();
+        approves(&mut f, "main", &["bash", "edit+claude_files"]);
+        let rule = "Edit(//workspace/**/CLAUDE.md)";
+        f.cfg.permissions.rules.insert(rule.into(), "notify".into());
+        let s = Store::open(&f.ctx.home).unwrap();
+        let main = new_chat(&f);
+        turn(&f, &main, "go").unwrap();
+        let ms = session_of(&main.id);
+        set_turn_model_for_test(&ms, "claude-opus-5-5");
+        let (tid, ts) = thread_turn(&f, &s, "main", &ms, "dev");
+        let ip = crate::agents::ip_of(&f.cfg.environments, "default").unwrap();
+        let ask = |tool: &str, input: Value, id: Option<&str>| {
+            permit_ask(&f.ctx.home, &f.cfg, "dev", &ts, Some(&ip), tool, input, id).unwrap()
+        };
+        let parent = |rid: &str, approve: bool| {
+            let a = json!({"request_id": rid, "approve": approve});
+            tool_as(&f, &s, "main", &ms, "approve_request", a)
+        };
+        let shown = |rid: &str| {
+            let v = view(&s.chat(&tid).unwrap().unwrap()).permits;
+            v.into_iter().find(|p| p.request_id == rid).unwrap()
+        };
+        let user = |rid: &str| permit_answer(&f.ctx.home, &tid, rid, true).unwrap();
+        let bash = |c: &str| json!({"command": c});
+        const WHY: &str = "rule \"my email\": Bash command, line 1, columns 1-9";
+
+        // 別的呼叫不受影響
+        scan_asked("dev", &ts, "Bash", "t1", WHY);
+        scan_asked("other", &ts, "Bash", "t2", WHY);
+        scan_asked("dev", "", "Bash", "t2", WHY);
+        let plain = ask("Bash", bash("make a"), Some("t2"));
+        assert_eq!(shown(&plain).scan, None);
+        parent(&plain, true).unwrap();
+        user(&plain);
+        // 命中的：看得到原因，主對話不能允許也不能拒絕
+        let hit = ask("Bash", bash("make b"), Some("t1"));
+        assert_eq!(shown(&hit).scan.as_deref(), Some(WHY));
+        for approve in [true, false] {
+            let e = parent(&hit, approve).unwrap_err().0;
+            assert!(e.contains("scan rules"), "{e}");
+        }
+        assert_eq!(permit_poll("dev", &ts, &hit), json!({"pending": true}));
+        user(&hit);
+        assert_eq!(permit_poll("dev", &ts, &hit)["behavior"], "allow");
+        // 沒有 id：以 tool 對
+        scan_asked("dev", &ts, "Bash", "t3", WHY);
+        let hit = ask("Bash", bash("make c"), None);
+        assert!(parent(&hit, true).is_err());
+        user(&hit);
+        // 永久允許的規則不適用；沒命中的照常
+        let edit = json!({"file_path": "/workspace/p/CLAUDE.md", "old_string": "a", "new_string": "b"});
+        let free = ask("Edit", edit.clone(), Some("t4"));
+        assert_eq!(permit_poll("dev", &ts, &free)["behavior"], "allow");
+        scan_asked("dev", &ts, "Edit", "t5", WHY);
+        let hit = ask("Edit", edit, Some("t5"));
+        assert_eq!(permit_poll("dev", &ts, &hit), json!({"pending": true}));
+        assert_eq!(shown(&hit).grantable, None);
+        user(&hit);
+        // 整批先允許的不算數
+        note_calls(
+            &tid,
+            1,
+            &called(None, &[("t6", "Bash", bash("six")), ("t7", "Bash", bash("seven"))]),
+        );
+        let first = ask("Bash", bash("six"), Some("t6"));
+        let v = view(&s.chat(&tid).unwrap().unwrap()).permits;
+        user(&v.iter().find(|p| p.queued).unwrap().request_id);
+        scan_asked("dev", &ts, "Bash", "t7", WHY);
+        let hit = ask("Bash", bash("seven"), Some("t7"));
+        assert_eq!(permit_poll("dev", &ts, &hit), json!({"pending": true}));
+        assert_eq!(shown(&hit).scan.as_deref(), Some(WHY));
+        user(&first);
+        end_all(&f, &[&tid, &main.id]);
     }
 
     /// 在對話中以 `claim_task` 接手不受信任的任務，與對話本身的任務不受信任相同：Thread 接手後主對話不能代核准

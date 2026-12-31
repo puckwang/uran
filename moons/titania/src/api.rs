@@ -1640,6 +1640,13 @@ async fn authed_api(
             Op::PermissionsList(Empty {})
         ),
         Route::PermissionsSet => write_op!(Op::PermissionsSet(try_parse!(structure(body)))),
+        Route::ToolScan => list!(uran_web_proto::tool_scan::ScanRule, Op::ToolScanList(Empty {})),
+        Route::ToolScanSave => write_op!(Op::ToolScanSave(try_parse!(structure(body)))),
+        Route::ToolScanRemove => write_op!(Op::ToolScanRemove(try_parse!(structure(body)))),
+        Route::ToolScanTry => view!(
+            uran_web_proto::tool_scan::ScanTried,
+            Op::ToolScanTry(try_parse!(structure(body)))
+        ),
         Route::ReposRemove => write_op!(Op::ReposRemove(try_parse!(structure(body)))),
         Route::MirrorsDelete => write_op!(Op::MirrorsDelete(try_parse!(structure(body)))),
         Route::Migrations => list!(MigrationView, Op::MigrationsList(Empty {})),

@@ -700,6 +700,10 @@ pub enum Op {
     UpstreamsCredential(crate::registry::UpstreamCredential),
     PermissionsList(Empty),
     PermissionsSet(crate::permissions::PermissionsSet),
+    ToolScanList(Empty),
+    ToolScanSave(crate::tool_scan::ScanSave),
+    ToolScanRemove(crate::tool_scan::ScanRemove),
+    ToolScanTry(crate::tool_scan::ScanTry),
     /// 刪除 Agent 登記的 repo (不刪檔案)
     ReposRemove(crate::agents::RepoRemove),
     /// 刪除沒有 repo 使用的 mirror
@@ -912,6 +916,10 @@ impl Op {
             Op::UpstreamsCredential(_) => "upstreams.credential",
             Op::PermissionsList(_) => "permissions.list",
             Op::PermissionsSet(_) => "permissions.set",
+            Op::ToolScanList(_) => "tool_scan.list",
+            Op::ToolScanSave(_) => "tool_scan.save",
+            Op::ToolScanRemove(_) => "tool_scan.remove",
+            Op::ToolScanTry(_) => "tool_scan.try",
             Op::ReposRemove(_) => "repos.remove",
             Op::MirrorsDelete(_) => "mirrors.delete",
             Op::MigrationsList(_) => "migrations.list",
@@ -1069,6 +1077,8 @@ impl Op {
             | Op::ReviewsSubmit(_)
             | Op::UpstreamsList(_)
             | Op::PermissionsList(_)
+            | Op::ToolScanList(_)
+            | Op::ToolScanTry(_)
             | Op::MigrationsList(_)
             | Op::GitLabList(_)
             | Op::GitLabItem(_)
@@ -1140,6 +1150,8 @@ impl Op {
             | Op::PackagesRemove(_)
             | Op::PackagesPause(_)
             | Op::PermissionsSet(_)
+            | Op::ToolScanSave(_)
+            | Op::ToolScanRemove(_)
             | Op::ReposRemove(_)
             | Op::FollowDrop(_)
             | Op::SystemApply(_)
@@ -1296,6 +1308,8 @@ impl Op {
                 | Op::UpstreamsRedirect(_)
                 | Op::UpstreamsCredential(_)
                 | Op::PermissionsSet(_)
+                | Op::ToolScanSave(_)
+                | Op::ToolScanRemove(_)
                 | Op::ReposRemove(_)
                 | Op::MirrorsDelete(_)
                 | Op::MigrationsApply(_)
@@ -1377,6 +1391,7 @@ impl Op {
             | Op::QuotaGet(a)
             | Op::UpstreamsList(a)
             | Op::PermissionsList(a)
+            | Op::ToolScanList(a)
             | Op::SchedulesList(a)
             | Op::FlowsList(a)
             | Op::RestoredList(a)
@@ -1526,6 +1541,9 @@ impl Op {
             Op::UpstreamsRedirect(a) => serde_json::to_value(a),
             Op::UpstreamsCredential(a) => serde_json::to_value(a),
             Op::PermissionsSet(a) => serde_json::to_value(a),
+            Op::ToolScanSave(a) => serde_json::to_value(a),
+            Op::ToolScanRemove(a) => serde_json::to_value(a),
+            Op::ToolScanTry(a) => serde_json::to_value(a),
             Op::ReposRemove(a) => serde_json::to_value(a),
             Op::MirrorsDelete(a) => serde_json::to_value(a),
             Op::MigrationsApply(a) => serde_json::to_value(a),
@@ -1794,6 +1812,10 @@ impl Request {
             "upstreams.credential" => Op::UpstreamsCredential(args(raw.args).map_err(|e| (Some(id), e))?),
             "permissions.list" => Op::PermissionsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "permissions.set" => Op::PermissionsSet(args(raw.args).map_err(|e| (Some(id), e))?),
+            "tool_scan.list" => Op::ToolScanList(args(raw.args).map_err(|e| (Some(id), e))?),
+            "tool_scan.save" => Op::ToolScanSave(args(raw.args).map_err(|e| (Some(id), e))?),
+            "tool_scan.remove" => Op::ToolScanRemove(args(raw.args).map_err(|e| (Some(id), e))?),
+            "tool_scan.try" => Op::ToolScanTry(args(raw.args).map_err(|e| (Some(id), e))?),
             "repos.remove" => Op::ReposRemove(args(raw.args).map_err(|e| (Some(id), e))?),
             "mirrors.delete" => Op::MirrorsDelete(args(raw.args).map_err(|e| (Some(id), e))?),
             "migrations.list" => Op::MigrationsList(args(raw.args).map_err(|e| (Some(id), e))?),
