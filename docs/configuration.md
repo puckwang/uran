@@ -381,10 +381,10 @@ flowchart LR
     | `max_threads` | 1..=100 | `20` | 一段對話未封存的 Thread |
     | `max_active` | 1..=16 | `4` | 一段對話同時進行的 Thread，不能超過 `max_tree` |
     | `max_tree` | 1..=32 | `8` | 整棵樹同時進行的 Thread |
-    | `wakes_per_hour` | 1..=120 | `12` | 一段對話每小時的喚醒 |
+    | `wakes_per_hour` | 1..=120 | `60` | 一段對話每小時的喚醒 |
     | `approve_model` | `opus`、`any` | `opus` | 可以代核准的模型：`opus` 為 Opus 與 Fable |
     | `approve_delay` | 0..=300 | `0` | 代核准後等幾秒生效，期間通知你並可以取消；`0` 立即生效，不通知、不能取消 |
-    | `approve_per_turn` | 1..=50 | `5` | 一個回合最多代核准幾筆 |
+    | `approve_per_turn` | 0..=50 | `0` | 一個回合最多代核准幾筆；`0` 為不限 |
     | `approve_nested` | 布林 | `false` | Thread 也能代核准它開的 Thread |
     | `peers` | 布林 | `false` | 同一棵樹的 Thread 可以[互傳訊息](web/threads.md#互傳訊息) |
 
@@ -631,7 +631,7 @@ mentions = 6
 
 升級後讀取 `settings.toml` 時自動套用新的遷移，先備份為 `settings.toml.bak-<毫秒>`，權限 0600，只留最新的 3 個。設定比 binary 新時拒絕啟動。
 
-會放寬權限的遷移停在那一步 (`2026122801_approve_at_once` 除外)：
+會放寬權限的遷移停在那一步 (`2026122801_approve_at_once`、`2026123101_looser_coordinator` 除外)：
 
 | 項目 | 行為 |
 |---|---|
@@ -660,6 +660,8 @@ mentions = 6
     - `Bash(*PARSE*)` → `Bash(*PARSECHECKOUT*)`、`Bash(*PARSE-CHECKOUT*)`、`Bash(*CORE.SPARSE*)`
 - `2026122801_approve_at_once`：各 Agent 的 `conduct.approve_delay` 是 `30` (原本的預設) 時改為 `0`，其他數值不動，自動套用
     - 這會放寬 (代核准不再等待)，但不停下來等你確認；分不出特意設的 `30`，要等待的在 Agent 頁再調回來
+- `2026123101_looser_coordinator`：各 Agent 的 `conduct.approve_per_turn` 是 `5` 時改為 `0` (不限)、`conduct.wakes_per_hour` 是 `12` 時改為 `60` (都是原本的預設)，其他數值不動，自動套用
+    - 這會放寬，但不停下來等你確認；分不出特意設的，要原本上限的在 Agent 頁再調回來
 
 `tasks.db` 的遷移自動套用，不需確認。既有的 `tasks.db` 改 schema 前先以 `VACUUM INTO` 備份為同目錄的 `tasks.db.bak-<原本的版本>` (0600，只留最新的 3 個)，備份失敗時不遷移。退回上一版時，`uran stop` 後以備份取代 `tasks.db`，並刪除同目錄的 `tasks.db-wal`、`tasks.db-shm` (留著時 SQLite 會把備份之後的內容寫回來)；之後新增的任務與核准不在備份內。
 

@@ -1351,7 +1351,7 @@ pub(super) fn authority(store: &Store, cfg: &Config, c: &Chat) -> Option<Authori
             names,
             any_model: k.approve_model == "any",
             delay_ms: i64::from(k.approve_delay) * 1000,
-            per_turn: k.approve_per_turn.into(),
+            per_turn: k.approvals_per_turn(),
         };
         out = Some(match out {
             None => next,
@@ -1971,11 +1971,15 @@ fn decide(store: &Store, home: &Home, what: &What, approve: bool, by: &str) -> R
 pub fn approve(store: &Store, home: &Home, cfg: &Config, from: &Origin, a: Value) -> Result<Value> {
     let c = caller(store, cfg, from)?;
     coordinator(store, cfg, &c)?;
-    let auth = authority(store, cfg, &c.chat).ok_or_else(|| {
+    let mut auth = authority(store, cfg, &c.chat).ok_or_else(|| {
         Error::new(
             "only the top coordinator chat may decide approvals (conduct.approve_nested is off); the user decides this one",
         )
     })?;
+    // 其他主機的主對話：筆數由那台計算
+    if from.host.is_some() {
+        auth.per_turn = usize::MAX;
+    }
     let a: DecideArgs = args(a)?;
     // 被拒絕的也記下原因：之後查得出主對話為什麼沒有核准
     let audit_refused = |why: &str| {

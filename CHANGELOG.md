@@ -10,6 +10,8 @@
 ### 升級注意
 - **放寬**：Agent 原本只讀得到接手的 MR 最新 pipeline 失敗的 job log，現在預設讀得到範圍內 MR 所有 job 的 log。要維持只讀失敗的：`uran config set gitlab.read.job_logs failed`
 - **放寬**：Agent 原本看不到 MR、Issue 裡的圖片，現在預設看得到信任的人貼的。圖片裡的秘密無法遮蔽。要關閉：`uran config set gitlab.read.images off`
+- **放寬**：主對話一個回合代核准的筆數原本最多 5 筆，現在預設不限；設定是 5 的會自動改成不限。要上限的在 Agent 頁「代核准的條件」選
+- **放寬**：每段對話每小時的喚醒預設由 12 次改為 60 次，Thread 停下來問時較少輪到你回答，但會多用 token；設定是 12 的會自動改成 60。在 Agent 頁「Thread 數量」調低
 - Agent 要觸發新的 pipeline 時，fine-grained token 需加上 Pipeline 建立權限
 - **放寬**：設定跟著的 manager 可以寫入、加密、清除這台的 Secret、機密檔案與金鑰 (讀不到內容)
 

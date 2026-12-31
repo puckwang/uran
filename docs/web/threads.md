@@ -166,7 +166,7 @@ Thread 進入下列狀態時，它的上一層 (開它的那段對話) 收到一
     - 種類在 `approves` 內；`push` 有多個原因、權限詢問同時符合幾類 (例如 Bash 改 Claude 設定) 時每個都要在內，看不懂的原因留給你
     - 內容完整：摘要被截短，或內容被遮蔽、含看不見的字元時留給你 (例如太長的 MR 描述、列不完的 CI 檔)；權限詢問的輸入 64 KiB 以內在給主對話的通知中完整列出；截短的摘要標 `[cut]` 或 `…`
     - 主對話這個回合實際的模型是 Opus 或 Fable，除非 `approve_model = "any"`
-    - 這個回合還沒核准滿 `approve_per_turn` 筆；滿了的在回合結束後再通知一次，由下一個回合決定
+    - 設了 `approve_per_turn` (預設不限) 時，這個回合還沒核准滿；滿了的在回合結束後再通知一次，由下一個回合決定
 - **不能核准時**：主對話收到原因；模型、範圍或期限不符時你也收到通知。稽核記 `refused` 與原因
 - **生效**：預設立即生效，不通知你；之後在待辦的「已處理」 (決定者為主對話)、Thread 的紀錄與稽核 (`approve_request`) 看得到。`approve_delay` 大於 0 時通知你，等那麼多秒才生效，期間可以取消
     - 核准在待辦取消；權限詢問在 Thread 直接拒絕
@@ -177,7 +177,7 @@ Thread 進入下列狀態時，它的上一層 (開它的那段對話) 收到一
     - daemon 重啟時排定的消失，留給你決定
 - **權限詢問**只允許那一次，不放寬規則；詢問在生效前就會逾時時拒絕核准
     - 主對話閒置時由喚醒得知，回合中以 `read_thread` 的 `prompt` 看到
-    - 10 分鐘內沒有人回答就視為拒絕：主對話每小時的喚醒 (`wakes_per_hour`，預設 12) 用完後，Thread 的詢問只能由你回答。Thread 常要詢問時調高它，或直接在 Agent 的 Tool 權限允許常用的指令
+    - 10 分鐘內沒有人回答就視為拒絕：主對話每小時的喚醒 (`wakes_per_hour`，預設 60) 用完後，Thread 的詢問只能由你回答。Thread 常要詢問時調高它，或直接在 Agent 的 Tool 權限允許常用的指令
     - Tool 權限與 managed-settings 的 `deny` 不會變成詢問，主對話無法放行
 - **中間層**：Thread 要最上層主對話的 Agent 開了 `approve_nested` 才能代核准它開的 Thread
     - `approves` 取整條上層都有的，模型、等待與筆數取最嚴的
@@ -254,7 +254,7 @@ Thread 進入下列狀態時，它的上一層 (開它的那段對話) 收到一
 | 主對話回合進行中 (`running`、`waiting`，含排入還沒開始的) 的 Thread (以直接的上一層計) | `max_active` (1–16，預設 4) | `spawn_thread`、`message_thread` 拒絕 |
 | 整棵樹 (最上層主對話之下所有層) 回合進行中的 Thread (同上) | `max_tree` (1–32，預設 8；不小於 `max_active`) | `spawn_thread`、`message_thread` 拒絕 |
 | 層數 | 最上層主對話 Agent 的 `thread_depth` (1..=3) | `spawn_thread` 與其他指揮的 tool 拒絕 |
-| 喚醒回合 (含[稍後喚醒](schedules.md#稍後喚醒)與[盯 MR](schedules.md#盯-mr)) | 每段主對話每小時 `wakes_per_hour` 個 (1–120，預設 12) | 通知累積 |
+| 喚醒回合 (含[稍後喚醒](schedules.md#稍後喚醒)與[盯 MR](schedules.md#盯-mr)) | 每段主對話每小時 `wakes_per_hour` 個 (1–120，預設 60) | 通知累積 |
 | 互傳的訊息 | 每段 Thread 每小時送出 30 則、累積 50 則未讀，每則 4000 字元 | `send_peer` 拒絕 |
 | 累積的通知 | 每段主對話 50 則 | 丟棄最舊的 |
 | `report` 的摘要 | 4000 字元 | 拒絕 |

@@ -10,7 +10,7 @@
 //!
 //! 放寬權限的設定遷移不會自動套用：回傳 [`Outcome::NeedsConfirm`]，停在那一步 (之後的不執行)，
 //! 由遷移自己的 `fail_closed` 把設定改成安全的狀態 (例如停用 GitLab) 供這次讀取使用，不寫回；
-//! 使用者以 `uran config migrate --yes` 確認後才套用。例外為 `2026122801_approve_at_once` (使用者核准自動套用)。版本比 binary 知道的還新時拒絕 (不猜格式)。
+//! 使用者以 `uran config migrate --yes` 確認後才套用。例外為 `2026122801_approve_at_once`、`2026123101_looser_coordinator` (使用者核准自動套用)。版本比 binary 知道的還新時拒絕 (不猜格式)。
 
 pub mod tasks;
 
@@ -48,6 +48,8 @@ mod m2026122801;
 mod m2026122901;
 #[path = "2026122902_manager.rs"]
 mod m2026122902;
+#[path = "2026123101_looser_coordinator.rs"]
+mod m2026123101;
 
 /// `settings.toml` 記錄版本的欄位
 pub const VERSION_KEY: &str = "config_version";
@@ -131,6 +133,7 @@ pub const SETTINGS: &[Migration] = &[
     m2026122801::MIGRATION,
     m2026122901::MIGRATION,
     m2026122902::MIGRATION,
+    m2026123101::MIGRATION,
 ];
 
 /// 目前的設定版本 (新的 `settings.toml` 直接寫這個值)
