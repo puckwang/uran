@@ -10,7 +10,7 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
 | 總覽 | `#/`、`#/?task=<id>` | 看系統狀態、各 Agent 在做什麼、哪裡要你處理 |
 | 新增對話 | `#/chats/new[?agent=]` | 選 Agent、輸入第一句 (左側導覽的「新增對話」) |
 | 大廳 | `#/lobby[/archived][?side=<對話 id>]` | 用 `@` 指揮所有 Agent，見[對話大廳](lobby.md)；[開啟](../configuration.md#功能)才出現 |
-| 流程 | `#/flows`、`#/flows/new`、`#/flows/<id>`、`#/flows/run-<id>` | [自訂流程與執行](flows.md#畫布) |
+| 流程 | `#/flows`、`#/flows/new`、`#/flows/<id>[?section=<區塊>]`、`#/flows/run-<id>` | [自訂流程與執行](flows.md#流程頁) |
 | 排程 | `#/schedules` | [定期排程](schedules.md#排程頁) |
 | 全部對話 | `#/chats` | 所有對話的清單 (搜尋、篩選) |
 | 對話 | `#/chats/<id>[?side=<Thread id>\|?at=<事件的序號>]` | 與 Agent 對話、回答權限詢問；`side` 為右分割的 Thread，`at` 為打開後捲到的那一段 |
@@ -266,7 +266,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 
 ### 流程
 
-見[畫布](flows.md#畫布)。
+見[流程頁](flows.md#流程頁)。
 
 ### 排程
 

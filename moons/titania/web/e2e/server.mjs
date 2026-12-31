@@ -436,6 +436,12 @@ function initialFlow() {
   };
 }
 
+/** 清單的縮圖 (proto 的 FlowShape) */
+const shapeOf = (def) => {
+  const at = (id) => def.nodes.findIndex((n) => n.id === id);
+  return { nodes: def.nodes.map((n) => [n.x, n.y]), edges: def.edges.map((e) => [at(e.from), e.to === "end" ? null : at(e.to)]), agents: [...new Set(def.nodes.flatMap((n) => n.agents))] };
+};
+
 const initialFlows = () => [{ id: 1, rev: 1, name: "標準開發", def: initialFlow(), updated_ms: Date.now() - 3_600_000 }];
 
 /** `/__e2e/flow-edited`：Agent 改過一次的流程與它的舊版 */
@@ -2933,7 +2939,7 @@ async function handleApi(req, res, url) {
     return send(res, 200, {});
   }
   if (path === "/api/flows" && method === "GET") {
-    const flows = state.flows.map((f) => ({ id: f.id, rev: f.rev, name: f.name, steps: f.def.nodes.length, updated_ms: f.updated_ms }));
+    const flows = state.flows.map((f) => ({ id: f.id, rev: f.rev, name: f.name, steps: f.def.nodes.length, updated_ms: f.updated_ms, shape: shapeOf(f.def) }));
     return send(res, 200, { flows, runs: state.flowRuns.map((r) => r.run) });
   }
   if (path === "/api/flows/flow" && method === "GET") {

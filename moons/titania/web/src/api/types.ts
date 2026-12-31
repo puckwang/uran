@@ -1945,6 +1945,16 @@ export interface FlowBrief {
   name: string;
   steps: number;
   updated_ms: number;
+  /** 較舊的主機沒有 */
+  shape?: FlowShape;
+}
+/** 流程的樣子，只夠畫縮圖 */
+export interface FlowShape {
+  /** 每個步驟的位置 */
+  nodes: [number, number][];
+  /** 從第幾個步驟到第幾個；null 為結束 */
+  edges: [number, number | null][];
+  agents: string[];
 }
 /** GET /api/flows/versions：新的在前，第一個是目前的 */
 export interface FlowVersion {

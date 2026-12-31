@@ -1,6 +1,6 @@
 // 設定的新增對話框 (網路白名單、套件白名單、私有 registry)：送出、伺服器錯誤對應到欄位、放寬時先確認。
 
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { ApiError } from "../api/client";
 import { errorText } from "../lib/coreText";
 import { useLeft } from "../lib/useApi";
@@ -52,6 +52,8 @@ export function AddDialog({
   // 送出中關閉對話框後才失敗：顯示在頁面的訊息列
   const [late, setLate] = useState<string | null>(null);
   const { leave, mark } = useLeft();
+  // 不是按關閉而離開 (上一頁、換頁)：結果到達時一樣不再關閉或換頁
+  useEffect(() => leave, [open]);
   const close = () => {
     leave();
     setAsk(null);

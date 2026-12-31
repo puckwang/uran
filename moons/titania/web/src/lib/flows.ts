@@ -2,7 +2,7 @@
 
 import { isFar } from "./coordinate";
 import { splitFar } from "./hostScope";
-import type { FlowBrief, FlowDef, FlowEdge, FlowNode, FlowRun, FlowRunDetail, FlowSeat, FlowStep } from "../api/types";
+import type { FlowBrief, FlowDef, FlowEdge, FlowNode, FlowRun, FlowRunDetail, FlowSeat, FlowShape, FlowStep } from "../api/types";
 import type { Tone } from "../components/ui";
 import { errorText } from "./coreText";
 import { checkText, nfc, utf8Bytes, type Check } from "./validate";
@@ -44,6 +44,8 @@ export const TEMPLATES: { key: Template; name: string; about: string }[] = [
 const PLAN = "讀程式與文件，寫出要改什麼、怎麼驗證。不要改程式。";
 const DEV = "依前面的計畫或退回的原因修改程式與測試，跑過相關測試。結果寫明改了什麼、測試結果，以及分支或 MR。";
 const REVIEW = "看實際的差異，跑測試，確認做到任務要求的。不要改程式。退回時逐項寫出要改什麼。";
+/** 先填好才存得了 */
+const BLANK = "完成任務，寫出做了什麼。";
 
 export function template(key: Template, agents: readonly string[]): FlowDef {
   const a = agents.slice(0, 1);
@@ -80,8 +82,21 @@ export function template(key: Template, agents: readonly string[]): FlowDef {
         edges: [e("plan", "one"), e("plan", "two"), e("one", "join"), e("two", "join"), e("join", END)],
       };
     case "blank":
-      return { start: "s1", max_runs: 3, nodes: [newNode("s1", "步驟 1", a, 0, 0)], edges: [e("s1", END)] };
+      return { start: "s1", max_runs: 3, nodes: [newNode("s1", "步驟 1", a, 0, 0, { text: BLANK })], edges: [e("s1", END)] };
   }
+}
+
+/** 清單的縮圖：只有位置與連線 */
+export function shapeDef({ nodes, edges }: FlowShape): FlowDef {
+  const id = (i: number) => `n${i}`;
+  return { start: id(0), max_runs: 1, nodes: nodes.map(([x, y], i) => newNode(id(i), "", [], x, y)), edges: edges.map(([from, to]) => ({ from: id(from), to: to === null ? END : id(to), when: null })) };
+}
+
+/** 新流程的名稱：已經有時加上編號 */
+export function freeName(want: string, taken: readonly string[]): string {
+  let name = want;
+  for (let n = 2; taken.includes(name); n += 1) name = `${want} ${n}`;
+  return name;
 }
 
 /** 新增步驟：放在 `after` 的右邊 (沒有時放最右邊)，不和別的重疊 */
@@ -421,6 +436,15 @@ export function lastResult(r: FlowRunDetail): string | null {
   if (!s) return null;
   const text = s.seats.length === 1 ? s.seats[0]!.text.trim() : s.seats.map((x) => `${x.agent}：${x.text.trim()}`).join("\n\n");
   return text.includes("\n") ? text : null;
+}
+
+/** 清單上的狀態：執行中但步驟在等你回答時，寫等你 */
+export const runLabel = (r: FlowRun): { tone: Tone; label: string } => (r.status === "running" && runNeedsYou(r) ? { tone: "warn", label: "等你回答" } : runState(r.status));
+
+/** 流程卡片的狀態：等你的優先，其次是執行中；都沒有時為 null */
+export function cardRun(runs: readonly FlowRun[], flow: number): FlowRun | null {
+  const mine = runs.filter((r) => r.flow === flow);
+  return mine.find(runNeedsYou) ?? mine.find((r) => r.status === "running") ?? null;
 }
 
 const COMMAND = /^\/(?:流程|flow)(?:\s+|$)/;

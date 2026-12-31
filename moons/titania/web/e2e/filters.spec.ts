@@ -144,7 +144,7 @@ test("流程：超過 5 筆執行才有狀態的篩選，開執行後還在", as
   });
   await login(page);
   await page.goto("/#/flows");
-  const nav = page.getByRole("navigation", { name: "流程與執行" });
+  const nav = page.getByRole("region", { name: "執行紀錄" });
   await expect(nav.getByRole("link")).toHaveCount(5);
   await expect(nav.getByRole("combobox", { name: "狀態" })).toHaveCount(0);
   n = 7;
@@ -155,6 +155,8 @@ test("流程：超過 5 筆執行才有狀態的篩選，開執行後還在", as
   await expect(page).toHaveURL(/#\/flows\?status=failed$/);
   await nav.getByRole("link").first().click();
   await expect(page).toHaveURL(/#\/flows\/run-2\?status=failed$/);
+  await page.getByRole("navigation", { name: "位置" }).getByRole("link", { name: "流程", exact: true }).click();
+  await expect(page).toHaveURL(/#\/flows\?status=failed$/);
   await expect(nav.getByRole("link")).toHaveCount(2);
 });
 

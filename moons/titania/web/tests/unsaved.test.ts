@@ -62,6 +62,8 @@ describe("未儲存的修改", () => {
     const same = (a: string, b: string) => samePage(parseRoute(a), parseRoute(b));
     expect(same("#/agents/main?section=run", "#/agents/main?section=claude")).toBe(true);
     expect(same("#/agents/main", "#/agents/dev")).toBe(false);
+    expect(same("#/flows/1", "#/flows/1?section=versions")).toBe(true);
+    for (const to of ["#/flows/2", "#/flows/run-1", "#/flows", "#/flows/new"]) expect(same("#/flows/1", to), to).toBe(false);
     expect(same("#/settings/general", "#/settings/agent")).toBe(false);
     expect(same("#/settings/claude/memory", "#/settings/claude")).toBe(false);
   });

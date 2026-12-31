@@ -186,13 +186,11 @@ export function NodeEditor({ def, node, agents, locked, onChange, onPick }: { de
   );
 }
 
-/** 存過的版本；只有一版時不顯示 */
+/** 存過的版本 */
 export function Versions({ list, busy, dirty, onRestore }: { list: readonly FlowVersion[]; busy: boolean; dirty: boolean; onRestore: (v: FlowVersion) => void }) {
   const now = Date.now();
-  if (list.length < 2) return null;
   return (
-    <section className="fl-vers">
-      <h3 className="field-l">版本</h3>
+    <div className="fl-vers">
       {list.map((v, i) => (
         <section key={v.rev} className="fl-ver" aria-label={i === 0 ? "目前的版本" : `${shortTime(v.saved_ms, now)} 的版本`}>
           <span className="fl-row">
@@ -210,7 +208,7 @@ export function Versions({ list, busy, dirty, onRestore }: { list: readonly Flow
           <Changes all={v.changes} />
         </section>
       ))}
-    </section>
+    </div>
   );
 }
 

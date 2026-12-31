@@ -1,4 +1,4 @@
-// hash 路由：#/lobby[/archived][?side=<對話 id> (右分割的過程)]、#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system[?view=map]、#/usage[?range=&agent=&model=&tool=&q=]、#/flows[/<id>|/new|/run-<id>][?status=]、#/agents[/<名稱>[?section=<區塊>[&<用量、對話的篩選>]|/remote/<遠端對話 id>]]、#/chats (全部對話)[?agent=&q=][/<對話 id>[?side=<Thread id>|approvals (右分割)|?at=<事件的序號>]|/new[?agent=<名稱>]]、#/tasks[?id=<id> (右側面板)&status=&agent=&q=]、#/schedules、#/approvals、#/environments[/<名稱>[?section=<區塊>]|/_new]、
+// hash 路由：#/lobby[/archived][?side=<對話 id> (右分割的過程)]、#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system[?view=map]、#/usage[?range=&agent=&model=&tool=&q=]、#/flows[/<id>[?section=<區塊>]|/new|/run-<id>][?status=]、#/agents[/<名稱>[?section=<區塊>[&<用量、對話的篩選>]|/remote/<遠端對話 id>]]、#/chats (全部對話)[?agent=&q=][/<對話 id>[?side=<Thread id>|approvals (右分割)|?at=<事件的序號>]|/new[?agent=<名稱>]]、#/tasks[?id=<id> (右側面板)&status=&agent=&q=]、#/schedules、#/approvals、#/environments[/<名稱>[?section=<區塊>]|/_new]、
 // #/approvals[?status=&show=&kind=&agent=&by=&q=]、#/gitlab[?kind=&state=&project=&q=&item=&tab=]、#/audit/<分頁>[?q=關鍵字&all=1&<這個分頁的篩選>]、#/settings/<分頁> (預設 general)、#/settings/claude/<memory|settings|statusline> (整頁編輯)
 //
 // 加入的主機 (docs/hosts.md)：#/h/<主機>/<上面的路徑>。合在一起顯示的清單 (總覽、全部對話、任務、核准) 沒有主機
@@ -40,8 +40,8 @@ type RouteBase =
   | { page: "system"; map?: boolean }
   /** 用量分析 (#/usage)；filter：篩選 (`?range=&agent=&model=&tool=&q=`，省略為預設) */
   | { page: "usage"; filter?: UsageQuery }
-  /** 流程 (#/flows[/<id>|/new|/run-<執行 id>])：open 為 null 時只有清單；status：只列這個狀態的執行 */
-  | { page: "flows"; open: FlowOpen | null; status?: FlowStatus }
+  /** 流程 (#/flows[/<id>|/new|/run-<執行 id>])：open 為 null 時只有清單；status：只列這個狀態的執行；section：流程的區塊，省略時為流程圖 */
+  | { page: "flows"; open: FlowOpen | null; status?: FlowStatus; section?: FlowSection }
   /** 對話大廳 (#/lobby[/archived])；side：右分割看哪段對話的過程 */
   | { page: "lobby"; closed?: boolean; side?: string | null }
   /** 排程 (#/schedules) */
@@ -206,6 +206,9 @@ export const CHATS_QUERY: ChatsQuery = { agent: "", q: "" };
 /** 流程執行的狀態 (core 的代碼；文字見 lib/flows 的 runState) */
 export const FLOW_STATUSES = ["running", "waiting", "limit", "failed", "stuck", "done", "stopped"] as const;
 export type FlowStatus = (typeof FLOW_STATUSES)[number];
+/** 流程頁的區塊；沒有寫時為流程圖 */
+export const FLOW_SECTIONS = ["runs", "versions"] as const;
+export type FlowSection = (typeof FLOW_SECTIONS)[number];
 
 /** 稽核各分頁的篩選；省略的為那個分頁的預設 */
 export interface AuditFilter {
@@ -331,13 +334,16 @@ function parseLocal(hash: string): RouteBase {
       return sideAt(side) === null ? route : { ...route, side };
     }
     case "flows": {
-      const status = strictQuery(search, { status: oneOf(FLOW_STATUSES) })?.get("status") as FlowStatus | undefined;
+      const query = strictQuery(search, { status: oneOf(FLOW_STATUSES), section: oneOf(FLOW_SECTIONS) });
+      const status = query?.get("status") as FlowStatus | undefined;
+      const section = query?.get("section") as FlowSection | undefined;
       const only = status === undefined ? {} : { status };
       if (sub === "") return { page, open: null, ...only };
       if (sub === "new") return { page, open: { kind: "new" }, ...only };
       const m = /^(run-)?(.+)$/.exec(sub);
       if (!m || !ID_RE.test(m[2]!)) return { page: "overview" };
-      return { page, open: { kind: m[1] ? "run" : "flow", id: Number(m[2]) }, ...only };
+      if (m[1]) return { page, open: { kind: "run", id: Number(m[2]) }, ...only };
+      return { page, open: { kind: "flow", id: Number(m[2]) }, ...only, ...(section === undefined ? {} : { section }) };
     }
     // 舊的 Auto 頁 (已移除)：任務頁
     case "auto":
@@ -440,7 +446,7 @@ function localHref(route: Route): string {
     case "lobby":
       return `#/lobby${route.closed ? "/archived" : ""}${route.side ? `?side=${route.side}` : ""}`;
     case "flows":
-      return `#/flows${route.open === null ? "" : `/${route.open.kind === "new" ? "new" : route.open.kind === "run" ? `run-${route.open.id}` : route.open.id}`}${toSearch([["status", route.status]])}`;
+      return `#/flows${route.open === null ? "" : `/${route.open.kind === "new" ? "new" : route.open.kind === "run" ? `run-${route.open.id}` : route.open.id}`}${toSearch([["status", route.status], ["section", route.section]])}`;
     case "usage": {
       const f = route.filter ?? USAGE_QUERY;
       return `#/usage${toSearch(usagePairs(f, USAGE_QUERY))}`;
@@ -485,11 +491,11 @@ export function go(route: Route, replace = false) {
   else window.location.hash = h;
 }
 
-/** 換了網址而頁面不變 (Agent 頁、環境頁的區塊)：修改中的內容不會不見 */
+/** 換了網址而頁面不變 (Agent 頁、環境頁、流程頁的區塊)：修改中的內容不會不見 */
 export function samePage(a: Route, b: Route): boolean {
   if (href(a) === href(b)) return true;
   if ((a.host ?? null) !== (b.host ?? null)) return false;
-  return (a.page === "lobby" && b.page === "lobby") || (a.page === "agent" && b.page === "agent" && a.name === b.name) || (a.page === "environment" && b.page === "environment" && a.name === b.name);
+  return (a.page === "lobby" && b.page === "lobby") || (a.page === "agent" && b.page === "agent" && a.name === b.name) || (a.page === "flows" && b.page === "flows" && a.open?.kind === "flow" && b.open?.kind === "flow" && a.open.id === b.open.id) || (a.page === "environment" && b.page === "environment" && a.name === b.name);
 }
 
 /** 瀏覽紀錄的位置 (Navigation API)；瀏覽器不支援時為 null */

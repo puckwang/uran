@@ -103,7 +103,7 @@ function PageIn({ route }: { route: Route }) {
     case "tasks":
       return <Tasks id={route.id} taskHost={route.host ?? null} filter={route.filter} />;
     case "flows":
-      return <Flows open={route.open} status={route.status} from={route} />;
+      return <Flows open={route.open} status={route.status} section={route.section} from={route} />;
     case "lobby":
       return <Lobby closed={route.closed ?? false} side={route.side ?? null} />;
     case "schedules":

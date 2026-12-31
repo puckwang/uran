@@ -9454,72 +9454,93 @@ a.mode-chip:hover {
 }
 
 /* 流程頁 (docs/web/flows.md)：清單、畫布、面板 */
-.fl-page {
-  display: flex;
-  flex-direction: column;
-  min-height: 100%;
+.acard > .fl-thumb {
+  height: 72px;
 }
-.fl-cols {
-  display: flex;
-  flex: 1;
-  gap: 16px;
-  min-height: 0;
-  padding: 8px 20px 20px;
+.acard:has(> .fl-thumb) .ah {
+  flex-wrap: nowrap;
+  margin-bottom: 6px;
 }
-.fl-list {
-  display: flex;
-  flex: 0 0 220px;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
+.acard:has(> .fl-thumb) .st {
+  flex: none;
 }
-.fl-list h2 {
-  margin: 16px 8px 4px;
-  font-size: 13px;
-  color: var(--dim);
-}
-.fl-list > a {
+.fl-who-l {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px 8px;
-  align-items: baseline;
-  justify-content: space-between;
-  padding: 7px 8px;
-  border-radius: var(--radius);
-  color: var(--fg);
-  text-decoration: none;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
 }
-.fl-list > a > :first-child {
+.fl-who-l > .dim {
+  margin-right: 4px;
+}
+.fl-runs {
+  margin-top: 24px;
+}
+.fl-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.fl-runs > .fl-bar {
+  min-height: 32px;
+  margin-bottom: 8px;
+}
+.fl-rows li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+}
+.fl-rows li + li {
+  border-top: 1px solid var(--line2);
+}
+.fl-rows a {
+  flex: 1;
+}
+.fl-rows a,
+.fl-of {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.fl-list > a:hover {
-  background: var(--hover);
+.fl-of {
+  flex: 0 0 140px;
 }
-.fl-list > a[aria-current] {
-  background: var(--pri-bg);
-  color: var(--pri);
-  font-weight: 600;
+.fl-st {
+  flex: 0 0 96px;
 }
-.fl-list > a[aria-current] .dim,
-.fl-sub {
-  font-weight: 400;
-}
-.fl-list > p {
-  padding: 0 8px;
-}
-.fl-list > .drop {
-  flex: none;
-  margin: 0 8px 4px;
-}
-.fl-sub {
-  display: flex;
-  flex: 1 0 100%;
-  flex-wrap: wrap;
-  gap: 2px 8px;
+.fl-at {
+  flex: 0 0 80px;
   font-size: 12px;
+  text-align: right;
+}
+.fl-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.fl-title > .ellipsis {
+  min-width: 0;
+}
+.btn.fl-back {
+  display: none;
+}
+.fl-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: 12px 20px;
+  overflow: auto;
+}
+.fl-body > .ag-meta {
+  margin: 0 0 10px;
 }
 .fl-main {
   display: flex;
@@ -9780,10 +9801,10 @@ a.mode-chip:hover {
   color: var(--warn);
 }
 .fl-vers {
-  margin-top: 20px;
+  max-width: 720px;
 }
-.fl-vers h3 {
-  margin: 0 0 4px;
+.fl-ver:first-child {
+  border-top: 0;
 }
 .fl-ver {
   padding: 8px 0;
@@ -9865,21 +9886,46 @@ a.mode-chip:hover {
   color: var(--bad);
 }
 
-.fl-main > .cmdbar {
-  padding-left: 0;
-  padding-right: 0;
+/* 寬螢幕：畫布與面板各自捲動，儲存列留在畫面上 */
+@media (min-width: 1101px) {
+  .fl-main,
+  .fl-work {
+    min-height: 0;
+  }
+}
+.fl-tpls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.fl-tpls legend {
+  margin-bottom: 6px;
 }
 .fl-tpl {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  color: var(--fg);
-  font: inherit;
-  text-align: left;
+  box-shadow: none;
   cursor: pointer;
 }
 .fl-tpl:hover {
   border-color: var(--input-hover);
+}
+.fl-tpl > input {
+  position: absolute;
+  opacity: 0;
+}
+.fl-tpl:has(:checked) {
+  border-color: var(--pri);
+  box-shadow: inset 0 0 0 1px var(--pri);
+}
+.fl-tpl:has(:focus-visible) {
+  outline: 2px solid var(--pri);
+  outline-offset: 2px;
 }
 .fl-thumb {
   width: 100%;
@@ -9915,11 +9961,30 @@ a.mode-chip:hover {
   }
 }
 @media (max-width: 720px) {
-  .fl-cols {
-    padding: 8px 12px 12px;
+  .btn.fl-back {
+    display: inline-flex;
   }
-  .fl-list {
-    flex: 1;
+  .fl-body {
+    padding: 12px 16px;
+  }
+  .fl-rows li {
+    flex-wrap: wrap;
+    gap: 4px 12px;
+  }
+  .fl-rows a {
+    flex: 1 0 100%;
+  }
+  .fl-of,
+  .fl-st,
+  .fl-at {
+    flex: none;
+    max-width: 50%;
+  }
+  .fl-at {
+    margin-left: auto;
+  }
+  .fl-tpl .fl-thumb {
+    height: 48px;
   }
 }
 
@@ -11297,3 +11362,4 @@ a.fc-s:hover {
 .tk-list { margin-top: 8px; }
 .tk-list summary { cursor: pointer; width: fit-content; font-size: 13px; }
 .tk-list .us-scroll { max-height: 420px; margin-top: 6px; }
+

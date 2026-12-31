@@ -144,6 +144,8 @@ describe("parseRoute", () => {
       [{ page: "chats", id: null, filter: { agent: "dev", q: "修正" } }, "#/chats?agent=dev&q=%E4%BF%AE%E6%AD%A3"],
       [{ page: "flows", open: null, status: "failed" }, "#/flows?status=failed"],
       [{ page: "flows", open: { kind: "run", id: 3 }, status: "done" }, "#/flows/run-3?status=done"],
+      [{ page: "flows", open: { kind: "flow", id: 3 }, section: "runs" }, "#/flows/3?section=runs"],
+      [{ page: "flows", open: { kind: "flow", id: 3 }, status: "done", section: "versions" }, "#/flows/3?status=done&section=versions"],
       [{ page: "audit", tab: "hosts", q: "", filter: { days: 1, outcome: "blocked" } }, "#/audit/hosts?days=1&outcome=blocked"],
       [{ page: "audit", tab: "tools", q: "git", all: true, filter: { agent: "dev" } }, "#/audit/tools?q=git&all=1&agent=dev"],
       [{ page: "audit", tab: "host", q: "", filter: { category: "all", origin: "cli", event: "web_login" } }, "#/audit/host?category=all&origin=cli&event=web_login"],
