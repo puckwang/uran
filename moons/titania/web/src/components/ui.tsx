@@ -1,5 +1,6 @@
 // 共用的小元件：純文字、狀態點、標題列、操作列、按鈕 (送出中)、訊息列、篩選列、下拉與開關、骨架、底部列 (分頁)
 
+import { HostPick } from "./HostBar";
 import { HostTag, useHost, useReadOnly } from "../lib/hosts";
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -13,7 +14,7 @@ import { clean } from "../lib/text";
 import { checkMinutes } from "../lib/validate";
 import { useNarrow } from "../lib/viewport";
 import { Icon, type IconName } from "./Icon";
-import { Select } from "./Select";
+import { Select, type SelectOption } from "./Select";
 
 /** 伺服器來的文字一律經這裡顯示 */
 export function Txt({ value, className }: { value: unknown; className?: string }) {
@@ -40,6 +41,7 @@ export function PageTitle({ title }: { title: string }) {
   return (
     <div className="title">
       <h1>{title}</h1>
+      <HostPick at="title" />
     </div>
   );
 }
@@ -59,6 +61,7 @@ export function DetailTitle({ parent, parentHref, more = [], title }: { parent: 
         ))}
       </nav>
       <h1>{title}</h1>
+      <HostPick at="title" />
     </div>
   );
 }
@@ -287,7 +290,7 @@ export function InlineError({ error, onRetry }: { error: string | null; onRetry?
 }
 
 /** 篩選列：寬螢幕直接顯示 (放不下時換行)；窄螢幕收進「篩選 (N)」按鈕，按了才展開。`active`：已套用的篩選數 */
-export function Filters({ children, active = 0 }: { children: ReactNode; active?: number }) {
+export function Filters({ children, active = 0, pinned }: { children: ReactNode; active?: number; pinned?: ReactNode }) {
   const narrow = useNarrow();
   const [open, setOpen] = useState(false);
   const id = useId();
@@ -296,15 +299,19 @@ export function Filters({ children, active = 0 }: { children: ReactNode; active?
     return (
       <div className="filters" role="search" aria-label="篩選">
         {children}
+        {pinned}
       </div>
     );
   return (
     <div className="filters filters-narrow" role="search" aria-label="篩選">
+      <div className="filt-row">
       <button type="button" className="btn filt-tog" aria-expanded={open} aria-controls={id} onClick={() => setOpen((o) => !o)}>
         <Icon name="filter" />
         {active > 0 ? `篩選 (${active})` : "篩選"}
         <Icon name={open ? "up" : "down"} size={14} />
       </button>
+      {pinned}
+      </div>
       <div id={id} className="filters-body" hidden={!open}>
         {children}
       </div>
@@ -326,7 +333,7 @@ export function Dropdown<V extends string | number>({
 }: {
   label: string;
   value: V;
-  options: readonly { value: V; label: string }[];
+  options: readonly SelectOption<V>[];
   onChange: (v: V) => void;
 }) {
   return <Select className="drop" prefix={label} value={value} options={options} onChange={onChange} />;
@@ -739,17 +746,28 @@ export function FormSkeleton({ rows }: { rows: number }) {
   );
 }
 
+/** 面板或清單中的一行提示：有一部分讀不到、不是最新或還在讀，其他照常顯示。整塊沒有內容時用 `.empty` 或 [`LoadFailed`] */
+export function PanelNote({ busy = false, tip, children }: { busy?: boolean; /** 原因 */ tip?: string; children: ReactNode }) {
+  return (
+    <p className="pnote" role="status">
+      {busy && <Spinner />}
+      <span>{children}</span>
+      {tip !== undefined && <Tip tone="bad" text={tip} />}
+    </p>
+  );
+}
+
 /** 清單讀不到 (還沒有資料)：與「沒有資料」分得出來；原因在 `!` (頁面的錯誤訊息關掉後仍看得到) */
 export function LoadFailed({ error, onRetry }: { error: string; onRetry: () => void }) {
   return (
-    <>
-      <BadText>讀取失敗</BadText> <Tip tone="bad" text={errorText(error) ?? error} />
-      <span className="empty-act">
-        <Btn className="sm" onClick={onRetry}>
-          重試
-        </Btn>
+    <div className="loadf">
+      <span className="loadf-t">
+        讀取失敗 <Tip tone="bad" text={errorText(error) ?? error} />
       </span>
-    </>
+      <Btn className="sm" onClick={onRetry}>
+        重試
+      </Btn>
+    </div>
   );
 }
 

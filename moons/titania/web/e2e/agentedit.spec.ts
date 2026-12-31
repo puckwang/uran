@@ -244,10 +244,10 @@ test("交接檔案：勾選對象要先確認放寬，收回不用", async ({ pa
   await login(page);
   await page.goto("/#/agents/main?section=tools");
   const form = page.getByRole("form", { name: "Agent 設定" });
-  const scope = form.getByRole("group", { name: "可以交接檔案給" });
+  const scope = form.getByRole("group", { name: "另外可以交接檔案給" });
   await expect(scope.getByRole("button", { name: "不行" })).toHaveAttribute("aria-pressed", "true");
   await scope.getByRole("button", { name: "勾選的" }).click();
-  await form.getByRole("group", { name: "可以交接檔案給的 Agent" }).getByRole("checkbox", { name: "reviewer" }).check();
+  await form.getByRole("group", { name: "另外可以交接檔案給的 Agent" }).getByRole("checkbox", { name: "reviewer" }).check();
   const save = form.getByRole("button", { name: "儲存 Agent 設定" });
   await save.click();
   const dialog = page.getByRole("dialog");

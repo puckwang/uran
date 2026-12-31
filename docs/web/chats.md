@@ -238,7 +238,7 @@ Agent 可以在一則訊息裡呼叫好幾個 tool。Claude Code 依 tool 決定
 | 事件 | 顯示 |
 |---|---|
 | 你的文字 | 原文；[提到的 Thread](threads.md#對話頁)與[檔案路徑](#檔案)顯示為標籤；訊息下方有複製鈕 |
-| 主對話給 Thread 的一句 | 原文，標出主對話的 Agent |
+| 主對話給 Thread 的一句、Thread 互傳的 | Markdown，同 Agent 的回覆，標出是誰傳的；其中引用你的話列為「引用你說的話」，維持原文 |
 | 系統通知 (喚醒回合的 Thread 狀態) | 置中：每段 Thread 一列頭像、標題與狀態 (等你回答、請求核准、待審查、回合結束、失敗)，點了在右分割開啟；不顯示 Thread 的 id 與給 Agent 的原文 |
 | Agent 的文字 | 既有的 markdown 規則，見[資料驗證](validation.md)；另自動連結有 scheme 的 https 網址 (例如 GitLab 的 MR)；設定了 `gitlab.url` 時，完整的 GitLab 參照 `group/project!12`、`group/project#3` 連到 `gitlab.url` 之下的 MR、Issue (只在畫面上，不改原文)；只有 `!12`、`#3` 時看不出是哪個專案，不換；`@user` 不換；[提到的 Thread](threads.md#對話頁) 顯示為標籤；[檔案路徑](#檔案)顯示為標籤，可以打開與複製；訊息下方有複製鈕 (複製原文) |
 | Agent 只回一個表情，或 80 字以內的單行回覆以常用的反應表情結尾 (前面空一格，例如 `已改好 👍`；清單項目與表格列除外) | 表情標在你最後一則訊息上 (像按讚)；由通知開始的回合標在那個回合最後一張通知上。其餘文字照常顯示 |
@@ -453,6 +453,7 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 | `POST /api/chats/resume_now` | 等配額重置的對話立即續跑：`{id}` (見[配額用完後續跑](../tasks.md#配額用完後續跑)) |
 | `POST /api/chats/resume_cancel` | 取消配額重置後的續跑：`{id}` |
 | `POST /api/chats/unqueue` | 取消排入：`{id, queue_id}` |
+| `POST /api/chats/unsend` | 取消[等其他主機連上](../hosts.md#指揮)才送的工作：`{id, work}`，已送出時回 409 |
 | `POST /api/chats/send-now` | 立即送出排入的一則：`{id, queue_id}`；沒有進行中的回合、訊息已送出或不是你的時 409 |
 | `GET /api/chats/commands?agent=` | 可用的 [`/名稱`](#-指令)：`{commands: [{name, description?, hint?}]}` |
 | `POST /api/chats/upload` | 附加檔案，一段最多 512 KiB (base64)：第一段 `{agent, name, bytes, offset: 0, data}`，之後 `{id, offset, data}`，`offset` 要等於已收到的長度；回 `{id, …}` |

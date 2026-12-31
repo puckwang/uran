@@ -13,7 +13,7 @@ serde = { version = "1", features = ["derive"] }
 toml = "1"
 serde_json = "1"
 sha2 = "0.10"
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled", "backup"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 # GitHub App 的 JWT (RS256)；rcgen 已使用同一個版本
 ring = { version = "0.17", default-features = false, features = ["alloc"] }

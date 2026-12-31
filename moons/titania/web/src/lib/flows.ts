@@ -1,6 +1,7 @@
 // 流程頁的資料 (docs/web/flows.md)：範本、檢查 (同 proto 的 flows.rs，以伺服器為準)、修改、畫布的位置與連線。
 
 import { isFar } from "./coordinate";
+import { splitFar } from "./hostScope";
 import type { FlowBrief, FlowDef, FlowEdge, FlowNode, FlowRun, FlowRunDetail, FlowSeat, FlowStep } from "../api/types";
 import type { Tone } from "../components/ui";
 import { errorText } from "./coreText";
@@ -399,7 +400,7 @@ export function cardNodes(r: FlowRunDetail): FlowNode[] {
 /** 失敗的原因；其他主機的前面有主機的名稱 */
 export function seatError(x: Pick<FlowSeat, "agent" | "error">): string | null {
   if (x.error === null) return null;
-  const host = isFar(x.agent) ? `${x.agent.split("/", 1)[0]}: ` : "";
+  const host = isFar(x.agent) ? `${splitFar(x.agent)[0]}: ` : "";
   if (host === "" || !x.error.startsWith(host)) return errorText(x.error) ?? x.error;
   const why = x.error.slice(host.length);
   return `${host.slice(0, -2)}：${errorText(why) ?? why}`;

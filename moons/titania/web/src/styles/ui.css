@@ -298,6 +298,11 @@
   background: var(--hover);
 }
 
+.sel-pop li.no {
+  color: var(--mute);
+  cursor: not-allowed;
+}
+
 .sel-pop li.on {
   background: var(--pri-bg);
   color: var(--pri);
@@ -678,11 +683,58 @@ td.ellipsis.wide {
 }
 
 td.empty,
-div.empty {
+:is(div, p).empty {
   color: var(--mute);
   text-align: center;
-  height: 64px;
   padding: 20px;
+}
+
+/* 表格的列以 height 當最小高度；div 用 height 時，較高的內容 (讀取失敗與重試) 會蓋到下方 */
+td.empty {
+  height: 64px;
+}
+
+/* 不論放在頁面、側邊面板或清單，留白都相同 */
+:is(div, p).empty {
+  min-height: 64px;
+  margin: 0;
+}
+
+.pnote {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 16px;
+  color: var(--dim);
+  font-size: 13px;
+}
+
+/* 讀取失敗與重試：不論放在哪裡都置中並留白 */
+.loadf {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  grid-column: 1 / -1;
+  width: 100%;
+  padding: 32px 16px;
+  color: var(--mute);
+  font-weight: 400;
+}
+
+.loadf-t {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+td > .loadf {
+  padding: 12px 0;
+}
+
+:is(.empty, .tp-none) > .loadf {
+  padding: 0;
 }
 
 /* 空狀態的動作 (例如新增)：在「沒有資料」下方 */

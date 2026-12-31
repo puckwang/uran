@@ -3,6 +3,7 @@
 
 import { actionLabel } from "./approvals";
 import { changeList, loosenText } from "./flowChange";
+import { HERE } from "./hostScope";
 
 const lookup = (table: Record<string, string>, v: string): string | null => (Object.hasOwn(table, v) ? table[v]! : null);
 
@@ -88,6 +89,8 @@ const TOOL: Record<string, string> = {
   send_peer: "傳訊息給其他 Thread",
   read_peers: "讀取其他 Thread 的訊息",
   scan_packages: "檢查套件",
+  fetch_files: "取其他主機的檔案",
+  share_server: "分享 server",
   share_files: "交接檔案",
   list_handoffs: "收到的檔案",
   read_topic: "讀取話題",
@@ -222,8 +225,20 @@ const TUNED_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
 /** 種類 (core 的 `notices.kind`) → 它的規則：通知含 Agent 寫的標題與內容，不可套用到別種的規則而看起來像另一件事 */
 const LOBBY_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [[/^lobby topic [0-9]+: the agents used all of their mentions and wait for you to continue$/, () => "大廳的 Agent 接力次數用完了，等你按「繼續」"]];
 
+const PEERS_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [[/^threads on two hosts sent each other ([0-9]+) messages in chat "(.*)"$/s, (m) => `「${m[2]}」的 Thread 跨主機連續互傳了 ${m[1]} 則，仍在繼續`]];
+const SERVER_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [[/^(\S+) shares port ([0-9]+) with (\S+)$/, (m) => `${m[1]} 分享 port ${m[2]} 給 ${m[3]}`]];
+
+const BACKUP_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
+  [/^no backup for an hour: (.+)$/s, (m) => `已經一小時沒有備份成功：${m[1]}`],
+  [/^the PostgreSQL backup failed: the database is (.+) \(over 2 GiB\).*$/s, (m) => `PostgreSQL 有 ${m[1]}，超過 2 GiB，不會自動備份。請以 uran db forward 連上後自行 pg_dump`],
+  [/^the PostgreSQL backup failed: (.+)$/s, (m) => `PostgreSQL 備份失敗：${m[1]}`],
+];
+
 const NOTICE = new Map([
+  ["backup_failed", BACKUP_NOTICE],
   ["lobby", LOBBY_NOTICE],
+  ["peers", PEERS_NOTICE],
+  ["server", SERVER_NOTICE],
   ["schedule", SCHEDULE_NOTICE],
   ["flow", FLOW_NOTICE],
   ["flow_edit", FLOW_EDIT_NOTICE],
@@ -288,30 +303,33 @@ const CONFIRM_STATE: Record<string, string> = { open: "未回答", sending: "送
 
 /** 加入的主機的錯誤 (host_link.rs、titania 的 control.rs)：開頭是主機名稱，以整句比對 */
 const HOST_ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
-  [/^this changes the secrets or keys of (\S+); do it on \1$/, (m) => `${m[1]} 的 Secret 與金鑰只能在那台改`],
-  [/^\S+ changes the secrets or keys of (\S+); do it there \(its own WebUI, or uran in its terminal\)$/, (m) => `${m[1]} 的 Secret 與金鑰只能在那台改`],
-  [/^the settings of ([a-z][a-z0-9-]*) cannot be changed from here; .*$/, (m) => `${m[1]} 的設定不能從這裡改。跟著這台電腦的，改這台的就會跟著改`],
-  [/^the settings here follow another computer; change them there$/, () => "這台的設定跟著另一台電腦，請到那台改"],
-  [/^the settings here follow ([a-z][a-z0-9-]*); change them there$/, (m) => `這台的設定跟著 ${m[1]}，請到那台改`],
+  [/^the secrets and keys of ([a-z][a-z0-9-]*) cannot be changed from here unless .*$/, (m) => `${m[1]} 的 Secret 與金鑰不能從這裡改。它的設定跟著 ${HERE} 時才可以換值；新增與移除改 ${HERE} 的`],
+  [/^\S+ changes the secrets or keys of this computer; do it there \(its own WebUI, or uran in its terminal\)$/, () => "Secret 與金鑰只能在它所在的主機改"],
+  [/^(\S+) has another address on this computer; its settings are not up to date yet$/, (m) => `${m[1]} 的網址和 manager 的不同，設定還沒跟上，沒有寫入憑證`],
+  [/^the secrets of this uran are locked: the login keychain .*$/, () => "Secret 鎖著，沒有寫入。解開登入鑰匙圈，或在終端機執行 uran encrypt unlock"],
+  [/^the secrets of this uran are locked.*$/, () => "Secret 鎖著，沒有寫入。manager 連上後會自動解鎖；沒有解開時，在鎖著的主機執行 uran encrypt unlock 並輸入復原碼"],
+  [/^the settings of ([a-z][a-z0-9-]*) cannot be changed from here; .*$/, (m) => `${m[1]} 的設定不能從這裡改。跟著 ${HERE} 的，改 ${HERE} 的就會跟著改`],
+  [/^the settings here follow another computer; change them there$/, () => "設定跟著另一台電腦，請到被跟著的電腦改"],
+  [/^the settings here follow ([a-z][a-z0-9-]*); change them there$/, (m) => `設定跟著 ${m[1]}，請到 ${m[1]} 改`],
   [/^this is no longer allowed only here$/, () => "這一項已經不是另外允許的，請重新整理"],
   // 設定跟著時的進度 (host_follow.rs)
-  [/^the settings here need a confirmed migration first \(uran config migrate --yes\)$/, () => "這台的設定要先確認遷移：在終端機執行 uran config migrate --yes"],
-  [/^the settings here follow another computer, so they are not passed on$/, () => "這台的設定也跟著別台，所以不再往下傳"],
+  [/^the settings here need a confirmed migration first \(uran config migrate --yes\)$/, () => "設定要先確認遷移：在終端機執行 uran config migrate --yes"],
+  [/^the settings here follow another computer, so they are not passed on$/, () => "manager 的設定也跟著別的電腦，所以不再往下傳"],
   [/^the settings changed while they were sent; trying again$|^the settings did not arrive whole; trying again$/, () => "設定沒有完整送到，會自動再送"],
-  [/^saved, but restarting egress or portia failed \(details in `uran logs daemon` there\)$/, () => "設定已存檔，但白名單的服務沒有重啟成功：在那台執行 uran logs daemon 看原因"],
+  [/^saved, but restarting egress or portia failed \(details in `uran logs daemon` there\)$/, () => "設定已存檔，但白名單的服務沒有重啟成功：在同一台主機執行 uran logs daemon 看原因"],
   [/^cannot rename (\S+) to (\S+) yet: (.+)$/s, (m) => `還不能把 ${m[1]} 改名成 ${m[2]}：${errorText(m[3]!) ?? m[3]}`],
   [/^installing the components of (\S+)$/, (m) => `正在安裝 ${m[1]} 的環境元件`],
   [/^components of ([a-z][a-z0-9-]*): (.+)$/s, (m) => `${m[1]} 的環境元件沒有裝好：${errorText(m[2]!) ?? m[2]}`],
   [/^([a-z][a-z0-9-]*) is not one of the hosts$/, (m) => `沒有加入 ${m[1]}，可能已經移除`],
   [/^([a-z][a-z0-9-]*): the connection was lost; try again$/, (m) => `${m[1]} 斷線了，請再試一次`],
   [/^([a-z][a-z0-9-]*): connecting$/, (m) => `還在連 ${m[1]}，請稍候`],
-  [/^([a-z][a-z0-9-]*): different version: uran (\S+) there, (\S+) here; .*$/, (m) => `${m[1]} 的 uran 是 ${m[2]}，這台是 ${m[3]}：更新到同一版才能連`],
-  [/^the connection to ([a-z][a-z0-9-]*) was lost before it answered, so the result is unknown; .*$/, (m) => `${m[1]} 斷線了，操作可能已完成：到那台確認後再試`],
-  [/^([a-z][a-z0-9-]*) did not answer in time, so the result is unknown; .*$/, (m) => `${m[1]} 沒有及時回應，操作可能已完成：到那台確認後再試`],
+  [/^([a-z][a-z0-9-]*): different version: uran (\S+) there, (\S+) here; .*$/, (m) => `${m[1]} 的 uran 是 ${m[2]}，manager 是 ${m[3]}：更新到同一版才能連`],
+  [/^the connection to ([a-z][a-z0-9-]*) was lost before it answered, so the result is unknown; .*$/, (m) => `${m[1]} 斷線了，操作可能已完成：到 ${m[1]} 確認後再試`],
+  [/^([a-z][a-z0-9-]*) did not answer in time, so the result is unknown; .*$/, (m) => `${m[1]} 沒有及時回應，操作可能已完成：到 ${m[1]} 確認後再試`],
   [/^uran restarted there during this operation, so its result is unknown; .*$/, () => "uran 剛好重啟，不知道有沒有完成：先確認再試"],
   [/^this operation is still running there; .*$/, () => "還在處理，請稍後再試"],
   [/^([a-z][a-z0-9-]*): cannot connect: (.+)$/s, (m) => `連不上 ${m[1]}：${errorText(m[2]!) ?? m[2]}`],
-  [/^that computer has this key in ~\/\.ssh\/authorized_keys without command=; .*$/, () => "那台的 ~/.ssh/authorized_keys 裡，uran 的 key 少了 command=。到那台刪掉那一行，再執行 uran host allow，並照它印出的步驟做"],
+  [/^that computer has this key in ~\/\.ssh\/authorized_keys without command=; .*$/, () => "對方的 ~/.ssh/authorized_keys 裡，uran 的 key 少了 command=。到對方的終端機刪掉那一行，再執行 uran host allow，並照它印出的步驟做"],
   [/^(?!oberon )([a-z][a-z0-9-]*) did not answer in time$/, (m) => `${m[1]} 沒有及時回應，請再試一次`],
   [/^([a-z][a-z0-9-]*) is busy; try again$/, (m) => `${m[1]} 忙碌中，請再試一次`],
   [/^too many requests to ([a-z][a-z0-9-]*); try again in a minute$/, () => "請求太頻繁，請稍後再試"],
@@ -356,14 +374,14 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
     (m) => `主機的 port ${m[1]} 由資料庫的永久轉送使用${m[2] ? "：先到「設定 → 資料庫」停止，再核准一次" : ""}`,
   ],
   [/^port ([0-9]+) is uran's WebUI port and cannot be forwarded$/, (m) => `主機的 port ${m[1]} 由 uran 的 WebUI 使用，不能轉送`],
-  [/^port ([0-9]+) is in use on this computer$/, (m) => `這台電腦的 port ${m[1]} 已被占用`],
-  [/^port ([0-9]+) and the next ([0-9]+) are in use on this computer$/, (m) => `這台電腦的 port ${m[1]} 和之後的 ${m[2]} 個都被占用，請自己選一個`],
-  [/^port ([0-9]+) is used by the uran on this computer$/, (m) => `port ${m[1]} 是這台電腦的 uran 要用的，請換一個`],
+  [/^port ([0-9]+) is in use on this computer$/, (m) => `${HERE} 的 port ${m[1]} 已被占用`],
+  [/^port ([0-9]+) and the next ([0-9]+) are in use on this computer$/, (m) => `${HERE} 的 port ${m[1]} 和之後的 ${m[2]} 個都被占用，請自己選一個`],
+  [/^port ([0-9]+) is used by the uran on this computer$/, (m) => `port ${m[1]} 是 ${HERE} 的 uran 要用的，請換一個`],
   [/^(\S+\.localhost) is already used by port ([0-9]+) of environment (\S+); pick another name( \(not approved: approval [0-9]+ is still pending\))?$/, (m) => `${m[1]} 已由 ${m[3]} 的 port ${m[2]} 使用，${m[4] ? "先停止那個轉送，再核准一次" : "請換一個名稱"}`],
   [/^(\S+\.localhost) is used by the WebUI \(web\.hostname\); pick another name$/, (m) => `${m[1]} 由 WebUI 使用，請換一個名稱`],
   [/^at most ([0-9]+) HTTPS names$/, (m) => `最多 ${m[1]} 個 HTTPS 名稱，先停止一個`],
-  [/^port ([0-9]+) (is the WebUI's \(web\.port\)|is already forwarded), but HTTPS forwards need it; change web\.dev_port$/, (m) => `HTTPS 要用的 port ${m[1]} 已由${m[2]!.includes("WebUI") ? " WebUI " : "其他轉送"}使用：在終端機執行 uran config set web.dev_port 換一個`],
-  [/^cannot listen on 127\.0\.0\.1 and \[::1\] port ([0-9]+) \(.*\); free the port or change web\.dev_port$/, (m) => `主機的 port ${m[1]} 被其他程式占用：關掉它，或在終端機執行 uran config set web.dev_port 換一個`],
+  [/^port ([0-9]+) (is the WebUI's \(web\.port\)|is already forwarded), but HTTPS forwards need it; change web\.dev_port$/, (m) => `HTTPS 要用的 port ${m[1]} 已由${m[2]!.includes("WebUI") ? " WebUI " : "其他轉送"}使用：到「設定 → WebUI」換 HTTPS 轉送的 port`],
+  [/^cannot listen on 127\.0\.0\.1 and \[::1\] port ([0-9]+) \(.*\); free the port or change web\.dev_port$/, (m) => `主機的 port ${m[1]} 被其他程式占用：關掉它，或到「設定 → WebUI」換 HTTPS 轉送的 port`],
   [/^port ([0-9]+) is used by the HTTPS forwards \(web\.dev_port\)$/, (m) => `主機的 port ${m[1]} 由 HTTPS 轉送使用，請換一個`],
   [/^(\S+\.localhost) is not (?:forwarded|a permanent forward of \S+)$/, (m) => `${m[1]} 已經沒有轉送`],
   [/^port ([0-9]+) is already forwarded$/, (m) => `主機的 port ${m[1]} 已在轉送`],
@@ -431,6 +449,8 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^the file is larger than ([0-9]+) MiB$/, (m) => `檔案超過 ${m[1]} MB`],
   [/^(.+) is not accepted: agents may not read files with this name \(credentials or environment\)$/, (m) => `不收 ${m[1]}：Agent 不能讀這種檔名 (憑證或環境變數)`],
   [/^the upload area is full \(([0-9]+) of ([0-9]+) MiB, ([0-9]+) files\); .*$/, (m) => `上傳的檔案已滿 (${m[1]} / ${m[2]} MB，${m[3]} 個)：封存不需要的對話後再試`],
+  [/^([a-z][a-z0-9-]*) is not set on this computer$/, (m) => `manager 沒有設定 ${m[1]}，先填入新值`],
+  [/^the container engine did not list the containers in time$/, () => "容器引擎沒有及時回應"],
   [/^the core daemon is busy; try again$/, () => "core daemon 忙碌中，請再試一次"],
   // 送出前的審核 (comment_reviews.rs)
   [/^review ([0-9]+) is not waiting$/, () => "這一項已經處理過了"],
@@ -468,7 +488,7 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [new RegExp(`^step "(.*)": agent ${AGENT} does not exist$`, "s"), (m) => `步驟「${m[1]}」的 Agent ${m[2]} 不存在：換一個`],
   [/^step "(.*)": host ([a-z][a-z0-9-]{0,31}) does not exist$/s, (m) => `步驟「${m[1]}」的主機 ${m[2]} 已經移除：換一個 Agent`],
   [/^host ([a-z][a-z0-9-]{0,31}) was removed or replaced$/, (m) => `主機 ${m[1]} 移除或換過了`],
-  [new RegExp(`^that computer has no agent ${AGENT}, or does not let your flows use it; .*$`, "s"), (m) => `那台沒有 Agent ${m[1]}，或沒有允許你的流程使用`],
+  [new RegExp(`^that computer has no agent ${AGENT}, or does not let your flows use it; .*$`, "s"), (m) => `對方沒有 Agent ${m[1]}，或沒有允許你的流程使用`],
   [/^step "(.*)" is still going, so it cannot be removed or change hands between you and an agent$/s, (m) => `步驟「${m[1]}」還沒做完：不能刪除，也不能改由你或 Agent 來做`],
   [/^step "(.*)" already has a result, so its outcomes cannot change until it is over$/s, (m) => `步驟「${m[1]}」已經交出結果：做完之後才能改它的結果選項`],
   [/^this step is not waiting for you$/, () => "這一步已經不在等你確認"],
@@ -558,6 +578,36 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/at most ([0-9]+) secret files$/, (m) => `每個環境最多 ${m[1]} 個檔案`],
   [/^the dependency check is off \(sca\.enabled\)$/, () => "設定關閉了套件檢查"],
   [/^the dependency check service \(cressida\) is not running or timed out$/, () => "套件檢查的服務沒有執行，或查太久"],
+  // 主機之間的記憶 (memories.rs)
+  [/^it changed since you opened it; look at it again$/, () => "你看過之後又改了，請重看一次"],
+  [/^memory is being synced; try again in a moment/, () => "正在同步記憶，請稍後再試"],
+  [/^the memory of (\S+) is larger than 4 MiB$/, (m) => `${m[1]} 的記憶超過 4 MiB`],
+  [/^(\S+) has more than ([0-9]+) memory files; remove some$/, (m) => `${m[1]} 的記憶檔超過 ${m[2]} 個，請刪除一些`],
+  // 資料庫的一主一備 (db_choice.rs、db_pair.rs)
+  [/^uran has not checked the other database yet/, () => "還沒看到另一台的資料庫。確認兩台的 uran 都在執行，一分鐘後再試"],
+  [/^decide this on the computer that added the other one/, () => "請在 manager 操作"],
+  [/^the database already has a standby/, () => "已經有備庫了，要換一台先停止複製"],
+  [/^the database has no standby/, () => "沒有備庫，請重新整理"],
+  [/^the database is paired with another computer/, () => "備庫已經換成別台，請重新整理"],
+  [/^the database here is already the primary$|^that database is already the primary$/, () => "已經是主庫了"],
+  [/^the copy is not complete/, () => "還沒複製完，不能切換"],
+  [/^the primary is connected/, () => "主庫已經連上，不必升級。要換主庫，在 manager 操作"],
+  [/^the other computer is not connected$/, () => "另一台沒有連上"],
+  [/^there is nothing to choose/, () => "已經恢復成一主一備，不用選了"],
+  [/^both databases have changes of their own/, () => "兩台都寫過，先選一台的資料留下"],
+  [/^the standby is not copying right now/, () => "備庫沒有接上主庫，現在切換會遺失資料"],
+  [/^the standby did not receive everything/, () => "備庫沒有收完，主庫沒有換"],
+  [/^the last change of the database is still running$/, () => "上一個動作還在做，請稍候"],
+  [/^the database is shared with another computer/, () => "資料庫有備庫，要先停止複製才能停用"],
+  [/^the database here is not running/, () => "資料庫沒有在執行"],
+  [/^the database of (\S+) is not running(?:: (.+))?$/, (m) => `${m[1]} 的資料庫沒有在執行${m[2] ? `：${m[2]}` : ""}`],
+  [/^this computer is (\S+) and (\S+) is (\S+); both computers need the same CPU architecture$/, (m) => `CPU 架構不同，不能複製：manager 是 ${m[1]}，${m[2]} 是 ${m[3]}`],
+  [/^this computer has PostgreSQL ([0-9]+) and (\S+) has ([0-9]+)/, (m) => `PostgreSQL 的版本不同：manager 是 ${m[1]}，${m[2]} 是 ${m[3]}。兩台都更新 uran 後再試`],
+  [/^the other computer no longer keeps a copy/, () => "另一台已停止複製，要再設一次備庫"],
+  [/^the standby stopped copying again/, () => "備庫重新複製後又停了。看兩台的 uran logs db"],
+  [/^neither database is the primary/, () => "兩台都是備庫，選一台當主庫"],
+  [/^the connection was lost$/, () => "連線中斷，連上後會再試"],
+  [/^the database here is already paired with another computer/, () => "它已經和別的主機配對，先在它那裡停止複製"],
   // MCP Server (env_mcp.rs)
   [/^(\S+) already exists in (\S+); remove it first to change it$/, (m) => `已有 ${m[1]}：要換網址請先移除它`],
   [/^the MCP server (\S+) of (\S+) signs in with (\S+); remove the server first$/, (m) => `MCP Server ${m[1]} 用 ${m[3]} 登入：先移除 ${m[1]}`],

@@ -17,14 +17,14 @@ const filled = (d: FlowDef): FlowDef => ({ ...d, nodes: d.nodes.map((n) => ({ ..
 describe("其他主機的步驟", () => {
   it("失敗的原因帶主機的名稱；這台的 Agent 照原樣", () => {
     const e = (agent: string, error: string | null) => seatError({ agent, error });
-    expect(e("vm/dev", "vm: it ended without a result")).toBe("vm：沒有交出結果就結束了");
-    expect(e("vm/dev", "vm: something new")).toBe("vm：something new");
-    expect(e("vm/dev", "it ended without a result")).toBe("沒有交出結果就結束了");
+    expect(e("vm:dev", "vm: it ended without a result")).toBe("vm：沒有交出結果就結束了");
+    expect(e("vm:dev", "vm: something new")).toBe("vm：something new");
+    expect(e("vm:dev", "it ended without a result")).toBe("沒有交出結果就結束了");
     expect(e("dev", "vm: x")).toBe("vm: x");
     expect(e("dev", null)).toBeNull();
   });
   it("連不上時不顯示成進行中；等你回答的優先", () => {
-    const seat = { agent: "vm/dev", chat: null, chat_state: "running", done: false, outcome: null, text: "", cut: false, error: null, host: "vm" };
+    const seat = { agent: "vm:dev", chat: null, chat_state: "running", done: false, outcome: null, text: "", cut: false, error: null, host: "vm" };
     const step = (seats: object[]) => stepState({ node: "a", name: "a", nth: 1, state: "run", outcome: null, note: "", from: [], seats: seats as never, started_ms: 0, ended_ms: null }).label;
     expect(step([seat])).toBe("進行中");
     expect(step([seat, { ...seat, off: true }])).toBe("等主機連上");

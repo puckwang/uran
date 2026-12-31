@@ -25,6 +25,9 @@ export type OnHost<T> = T & { host?: string };
 /** 這台電腦：從其他主機的畫面指回來時的寫法 */
 export const HERE_REF = ".";
 
+/** 這台電腦在畫面上的名稱 (有加入主機時) */
+export const HERE = "manager";
+
 /** `host` 欄位 (相對於 `scope`：沒有為同一台，`.` 為這台電腦) 指的是哪一台 */
 export const hostOf = (scope: HostName, of: { host?: string } | null | undefined): HostName => (of?.host === undefined ? scope : of.host === HERE_REF ? null : of.host);
 
@@ -35,5 +38,14 @@ export function rehost<T extends { host?: string }>(x: T, from: HostName, to: Ho
   return (abs === to ? rest : { ...rest, host: abs ?? HERE_REF }) as T;
 }
 
-/** 分辨各台的項目 (兩台的編號與 Agent 名稱會相同)；這台電腦的不變 */
+/** 其他主機的 Agent、Thread 的寫法 (core 的 `far_name`)：`<主機>:<名稱或 id>` */
+export const farName = (host: string, name: string): string => `${host}:${name}`;
+
+/** [`farName`] 的主機與其餘；這台的主機為 null。以前的對話中寫成 `<主機>/…`，照樣認得 */
+export function splitFar(name: string): [host: HostName, name: string] {
+  const i = name.search(/[:/]/);
+  return i < 0 ? [null, name] : [name.slice(0, i), name.slice(i + 1)];
+}
+
+/** 分辨各台的項目 (兩台的編號與 Agent 名稱會相同)；這台電腦的不變。只用在畫面與網址，顯示與送給 core 的用 [`farName`] */
 export const hostKey = (host: string | null | undefined, key: string | number): string => (host ? `${host}/${key}` : String(key));

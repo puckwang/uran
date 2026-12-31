@@ -23,6 +23,7 @@ use sha2::Digest;
 
 use crate::error::{Error, Result};
 use crate::home::{self, Home};
+use crate::vault;
 
 /// 資料目錄下的位置
 pub const DIR: &str = "tls";
@@ -69,7 +70,21 @@ fn regular(p: &Path) -> bool {
 }
 
 fn read(dir: &Path, f: &str) -> Result<Vec<u8>> {
-    std::fs::read(dir.join(f)).map_err(|e| Error::io(dir.join(f).display(), e))
+    let data = std::fs::read(dir.join(f)).map_err(|e| Error::io(dir.join(f).display(), e))?;
+    opened(dir, f, data)
+}
+
+/// 私鑰可能加密過 ([`vault`])。`dir`：`~/.uran/tls`
+fn opened(dir: &Path, f: &str, data: Vec<u8>) -> Result<Vec<u8>> {
+    if !vault::is_sealed(&data) {
+        return Ok(data);
+    }
+    vault::open(&home_of(dir), &format!("{DIR}/{f}"), data)
+}
+
+fn home_of(dir: &Path) -> Home {
+    let root = dir.parent().unwrap_or(dir).to_path_buf();
+    Home { root }
 }
 
 fn sha256(data: &[u8]) -> String {
@@ -175,10 +190,17 @@ fn ca_params_for(profile: &Profile, extra: &[String], now_ms: i64) -> Certificat
 
 /// 私鑰：新檔 0600 (不跟隨 symlink；既有的先移除)。
 fn write_key(path: &Path, pem: &str) -> Result<()> {
+    let (dir, file) = (path.parent().unwrap_or(path), path.file_name().unwrap_or_default());
+    // 鎖住時在這裡失敗，原本的留著
+    let data = vault::seal(
+        &home_of(dir),
+        &format!("{DIR}/{}", file.to_string_lossy()),
+        pem.as_bytes(),
+    )?;
     if std::fs::symlink_metadata(path).is_ok() {
         std::fs::remove_file(path).map_err(|e| Error::io(path.display(), e))?;
     }
-    home::write_new_private(path, pem.as_bytes())
+    home::write_new_private(path, &data)
 }
 
 fn write_cert(path: &Path, pem: &str) -> Result<()> {
@@ -254,6 +276,20 @@ pub fn issue_dev(home: &Home, names: &[String]) -> Result<(String, String)> {
         "uran HTTPS forwards",
         &names,
     )
+}
+
+/// 為連到的遠端 uran 簽它的 HTTPS 轉送的憑證：這台的瀏覽器只要信任這台的 CA。
+/// 不簽這台 WebUI 的名稱：那一台會拿到私鑰
+pub fn issue_for_host(home: &Home, names: &[String], web: &str) -> Result<(String, String)> {
+    if let Some(n) = names
+        .iter()
+        .find(|n| web.eq_ignore_ascii_case(&format!("{n}.localhost")))
+    {
+        return Err(Error::new(format!(
+            "{n}.localhost is the WebUI of this computer; rename that HTTPS forward"
+        )));
+    }
+    issue_dev(home, names)
 }
 
 /// WebUI 的本機 CA 與 `web.hostname` 的憑證：缺少、快到期、被換掉或名稱不同時重新產生。
@@ -379,7 +415,7 @@ fn ensure_profile(dir: &Path, now_ms: i64, profile: &Profile, leaf_dns: &str, ex
 /// build 目錄：portia 的憑證與私鑰 (0644：portia 容器以其他 uid 讀；build 目錄本身 0700)、
 /// agent 的 CA 目錄 (`portia-ca.crt` 與 OpenSSL 查找用的 `<subject hash>.0`)。CA 私鑰不寫出。
 fn publish(dir: &Path, build: &Path) -> Result<()> {
-    let read = |f: &str| std::fs::read(dir.join(f)).map_err(|e| Error::io(dir.join(f).display(), e));
+    let read = |f: &str| read(dir, f);
     crate::assets::write_file(build, &format!("{BUILD_DIR}/portia.crt"), &read("portia.crt")?, false)?;
     crate::assets::write_file(build, &format!("{BUILD_DIR}/portia.key"), &read("portia.key")?, false)?;
     let ca = read("ca.crt")?;
@@ -635,10 +671,10 @@ pub fn custom_web(home: &Home) -> Result<Option<(String, String)>> {
         use std::io::Read;
         let f = home::open_nofollow(p)?;
         let mut buf = Vec::new();
-        f.take(CUSTOM_MAX + 1)
+        f.take(CUSTOM_MAX + 1 + vault::OVERHEAD as u64)
             .read_to_end(&mut buf)
             .map_err(|e| Error::io(p.display(), e))?;
-        Ok(buf)
+        opened(&dir, &p.file_name().unwrap_or_default().to_string_lossy(), buf)
     };
     check_custom_pem(&read(&cp)?, &read(&kp)?).map(Some)
 }

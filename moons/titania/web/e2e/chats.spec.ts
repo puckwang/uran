@@ -224,20 +224,15 @@ test("對話：新對話 → 即時輸出 → 允許權限詢問 → 回合結�
   await expect(box).toHaveCount(0);
   await expect(main.getByText("對話已封存")).toBeVisible();
   await expect(main.getByRole("button", { name: "取消封存" })).toBeVisible();
-  // 封存的對話在「已封存」群組 (預設收起)：導覽與全部對話頁都一樣
-  await expect(nav.locator(".navc-row")).toHaveCount(0);
-  const navArch = nav.getByRole("button", { name: /已封存/ });
-  await expect(navArch).toHaveAttribute("aria-expanded", "false");
-  await expect(navArch).toContainText("1");
+  // 開著時左側仍列出；離開後只在全部對話頁的「已封存」(預設收起)
+  await expect(nav.locator(".navc-row")).toHaveCount(1);
   const url = page.url();
   await nav.getByRole("link", { name: "全部對話" }).click();
   await expect(page.locator(".ch-row")).toHaveCount(0);
+  await expect(nav.locator(".navc-row")).toHaveCount(0);
   await page.locator("main").getByRole("button", { name: /已封存/ }).click();
   await expect(page.locator(".ch-row")).toHaveCount(1);
   await expect(page.locator(".ch-row .av-ring")).toHaveClass(/off/);
-  // 展開的狀態存在這個瀏覽器 (導覽與全部對話共用)
-  await expect(navArch).toHaveAttribute("aria-expanded", "true");
-  await expect(nav.locator(".navc-row")).toHaveCount(1);
   await page.goto(url);
   await main.getByRole("button", { name: "對話操作" }).click();
   await expect(page.getByRole("menuitem", { name: "封存", exact: true })).toHaveCount(0);
@@ -417,6 +412,12 @@ test("主對話：Thread 縮排在底下、右側面板依狀態分組、Thread 
   expect(await replies.first().locator("p").first().evaluate((e) => getComputedStyle(e).textAlign)).not.toBe("center");
   const long = replies.nth(1);
   await expect(long.getByText("第 20 行：auth 測試的輸出")).not.toBeVisible();
+  // 收合的那一行再長也不超出對話
+  const [line, room] = await long.locator("details > summary").evaluate((e) => {
+    e.querySelector("span")!.textContent = "很長的一行".repeat(80);
+    return [e.getBoundingClientRect().width, e.parentElement!.getBoundingClientRect().width] as const;
+  });
+  expect(line).toBeLessThanOrEqual(room);
   await expect(wakes.first()).toHaveAttribute("href", `#/chats/${main}?side=00000000-0000-4000-8000-000000000004`);
   // Thread 的計畫 (Task 工具)：卡片顯示完成數，開啟後頂端有進度與進行中的項目，點開列出所有項目 (文字只當純文字)
   const login30 = board.locator(".co-card", { hasText: "修登入 30 分鐘就逾時" });
@@ -445,6 +446,17 @@ test("主對話：Thread 縮排在底下、右側面板依狀態分組、Thread 
   await expect(page).toHaveURL(new RegExp(`${main}\\?side=00000000-0000-4000-8000-000000000004$`));
   const side = page.getByRole("region", { name: "Thread" });
   await expect(side.locator(".ch-bubble.from-main").first()).toContainText("主對話");
+  // 主對話傳來的以 Markdown 顯示，引用你的話維持原文；你自己打的不變
+  await page.getByRole("link", { name: "關閉右分割" }).click();
+  await board.getByText("在報表頁加上匯出 CSV").first().click();
+  const said = side.locator(".ch-bubble.from-main").first();
+  await expect(said.locator(".md strong")).toHaveText("檔名含日期");
+  await expect(said.locator(".md code")).toHaveText("npm test");
+  await expect(said.locator(".ch-quote")).toContainText("引用你說的話");
+  await expect(said.locator(".ch-quote blockquote")).toHaveText("是同一台嗎？\n\n用 **A** 查");
+  await expect(said).not.toContainText("copied by uran");
+  await page.getByRole("link", { name: "關閉右分割" }).click();
+  await board.getByText("審 MR !42，重點看權限檢查").click();
   // 開成整頁：有回主對話的連結
   await side.getByRole("button", { name: "對話操作" }).click();
   await page.getByRole("menuitem", { name: "開成整頁" }).click();

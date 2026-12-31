@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import { hostPath, useHost } from "./hostScope";
+import { onHostUp } from "./hostUp";
 import { onSignedBackIn } from "./session";
 import { olderThan, subscribe } from "./stream";
 
@@ -50,6 +51,8 @@ export function useApi<T>(apiPath: string | null, opts: ApiOptions = {}): ApiSta
   const getAtRef = useRef(-Infinity);
   /** 上一次讀取因為 session 到期而失敗：重新登入後重讀 */
   const expired = useRef(false);
+  /** 上一次讀取失敗：那一台重新連上後重讀 */
+  const failed = useRef(false);
 
   useEffect(() => {
     if (pathRef.current !== path) {
@@ -75,12 +78,14 @@ export function useApi<T>(apiPath: string | null, opts: ApiOptions = {}): ApiSta
         shownRef.current = path;
         getAtRef.current = at;
         expired.current = false;
+        failed.current = false;
         setError(null);
       })
       .catch((e: unknown) => {
         if (ctl.signal.aborted) return;
         // 保留的是別的路徑 (前一頁) 的資料：失敗時不和錯誤一起留在畫面上
         if (shownRef.current !== path) setData(null);
+        failed.current = true;
         expired.current = e instanceof ApiError && (e.status === 401 || e.status === 403);
         setError(e instanceof ApiError ? e.message : "請求失敗");
       })
@@ -105,6 +110,13 @@ export function useApi<T>(apiPath: string | null, opts: ApiOptions = {}): ApiSta
   );
 
   useEffect(() => {
+    if (host === null || path === null) return;
+    return onHostUp((name) => {
+      if (name === host && failed.current) reload();
+    });
+  }, [host, path, reload]);
+
+  useEffect(() => {
     if (!live || path === null) return;
     return subscribe(path, (e) => {
       if (pathRef.current !== path) return;
@@ -113,6 +125,7 @@ export function useApi<T>(apiPath: string | null, opts: ApiOptions = {}): ApiSta
         setData(e.body as T);
         setDataAt(performance.now());
         shownRef.current = path;
+        failed.current = false;
         setError(null);
         return;
       }

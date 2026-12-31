@@ -24,7 +24,7 @@ use crate::error::{Error, Result};
 use crate::home::{self, Home};
 use crate::sanitize::{self, terminal_safe};
 use crate::tasks::Store;
-use crate::{claude, env_claude, registry, secrets};
+use crate::{claude, env_claude, registry, secrets, vault};
 
 /// 一段內容的上限 (base64 後仍小於 op 協定一行的上限)
 const PART: usize = 512 * 1024;
@@ -94,8 +94,11 @@ pub struct Manifest {
     settings: BTreeMap<String, Blob>,
     /// SSH 金鑰的名稱 (只用來列出那一台缺少的)
     ssh: Vec<String>,
+    /// 各金鑰所屬的 Environment (列出缺少的時候，連到那個 Environment 加入)
+    #[serde(default)]
+    ssh_env: BTreeMap<String, String>,
     renames: Vec<Rename>,
-    /// 那一台的主對話可以指揮的這台的 Agent (`uran host direct`)
+    /// 那一台的主對話可以指揮的這台的 Agent，與這台轉送的其他主機的 (`uran host direct`)
     directs: Vec<String>,
 }
 
@@ -249,6 +252,11 @@ fn collect(home: &Home, cfg: &Config) -> Result<Manifest> {
         memory: BTreeMap::new(),
         settings: BTreeMap::new(),
         ssh: cfg.ssh.keys().cloned().collect(),
+        ssh_env: cfg
+            .ssh
+            .iter()
+            .map(|(n, k)| (n.clone(), k.environment.clone()))
+            .collect(),
         renames: home::read_state::<Renames>(home, RENAMES).unwrap_or_default().list,
         directs: Vec::new(),
     };
@@ -333,7 +341,10 @@ impl Progress {
         let Some(h) = cfg.hosts.get(host) else { return Ok(None) };
         let mut m = (*current(home, &cfg).map_err(|e| e.0)?).clone();
         m.directs = match h.directs.iter().any(|d| d == COORDINATE_ALL) {
-            true => cfg.agents.keys().cloned().collect(),
+            true => {
+                let far = h.directs.iter().filter(|d| agents::host_agent(d).is_some());
+                cfg.agents.keys().chain(far).cloned().collect()
+            }
             false => h.directs.clone(),
         };
         let body = serde_json::to_vec(&m).map_err(|e| e.to_string())?;
@@ -549,13 +560,17 @@ fn merge(cur: &Config, m: &Manifest, known: &[Config], name: Option<&str>, token
         c.environments.get_mut(&n).expect("listed above").slot = slot;
     }
     for (agent, a) in &mut c.agents {
-        if let Some(name) = name {
+        {
             let all = |l: &[String], x: &String| l.iter().any(|n| n == COORDINATE_ALL || n == x);
             let far = |on: bool, l: &[String]| -> Vec<String> {
                 m.directs
                     .iter()
                     .filter(|x| on && (all(l, x) || *x == agent))
-                    .map(|x| format!("{name}/{x}"))
+                    .filter_map(|x| match agents::host_agent(x) {
+                        Some(_) => Some(x.clone()),
+                        // 沒有為那一台取名時指不到它的 Agent
+                        None => name.map(|n| agents::far_name(n, x)),
+                    })
                     .collect()
             };
             let coordinates = far(a.has_mode(agents::MODE_COORDINATE), &a.coordinates);
@@ -877,6 +892,10 @@ pub fn receive(ctx: &Context, key: &str, args: Value) -> OpResult {
         }
         Err(why) => FollowView {
             problem: Some(why),
+            encrypted: Some(vault::encrypting(&ctx.home)),
+            missing: Config::load_readonly(&ctx.home)
+                .map(|c| missing(&ctx.home, &c, None))
+                .unwrap_or_default(),
             ..Default::default()
         },
     };
@@ -1089,8 +1108,9 @@ fn apply(ctx: &Context, key: &str, hash: &str) -> Applying {
     let mut view = FollowView {
         done,
         restart: daemon::restart_needed(home, &cfg),
+        encrypted: Some(vault::encrypting(home)),
         waiting,
-        missing: missing(home, &cfg, &m),
+        missing: missing(home, &cfg, Some(&m)),
         extras: listed(extras_of(&cfg, &known)),
         kept: kept(&cfg, &m.config, &known),
         problem: files.err().map(|why| format!("secret files: {}", safe(why))),
@@ -1280,7 +1300,7 @@ fn install(ctx: &Context, env: &str, want: Vec<String>) -> Option<String> {
     None
 }
 
-fn missing(home: &Home, cfg: &Config, m: &Manifest) -> Vec<FollowMissing> {
+fn missing(home: &Home, cfg: &Config, m: Option<&Manifest>) -> Vec<FollowMissing> {
     let unset = |file: &str| !secrets::is_set(home, file).unwrap_or(false);
     let mut out = Vec::new();
     for (env, e) in &cfg.environments {
@@ -1313,12 +1333,18 @@ fn missing(home: &Home, cfg: &Config, m: &Manifest) -> Vec<FollowMissing> {
             .filter(|s| unset(s))
             .map(|s| item(MissingKind::Registry, s)),
     );
-    out.extend(
-        m.ssh
-            .iter()
-            .filter(|n| !cfg.ssh.contains_key(*n))
-            .map(|n| item(MissingKind::Ssh, n.clone())),
-    );
+    if let Some(m) = m {
+        out.extend(
+            m.ssh
+                .iter()
+                .filter(|n| !cfg.ssh.contains_key(*n))
+                .map(|n| FollowMissing {
+                    kind: MissingKind::Ssh,
+                    environment: m.ssh_env.get(n).cloned(),
+                    name: n.clone(),
+                }),
+        );
+    }
     out
 }
 
@@ -1608,6 +1634,8 @@ mod tests {
             let mut c = Config::default();
             let host = Host {
                 directs: Vec::new(),
+                servers: Vec::new(),
+                memory: Default::default(),
                 destination: "me@vm:22".into(),
                 host_key: crate::ssh::public_key(&crate::ssh::generate("vm").unwrap()).unwrap(),
             };
@@ -2181,7 +2209,7 @@ mod tests {
         assert_eq!(w.cfg().agents["web"].coordinates, ["ops"]);
         w.here(|c| c.hosts.get_mut("vm").unwrap().directs = vec!["ops".into()]);
         w.sync();
-        assert_eq!(w.cfg().agents["web"].coordinates, ["ops", "mac/ops"]);
+        assert_eq!(w.cfg().agents["web"].coordinates, ["ops", "mac:ops"]);
         w.here(|c| c.hosts.get_mut("vm").unwrap().directs.clear());
         w.sync();
         assert_eq!(w.cfg().agents["web"].coordinates, ["ops"]);

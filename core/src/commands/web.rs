@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 use uran_web_proto::settings::{
-    ConfigCancel, ConfigCheck, ConfigEntry, ConfigSaved, ConfigSet, ConfigView, SETTINGS as WEB_SETTINGS, SecretSet,
-    SettingValue,
+    ConfigCancel, ConfigCheck, ConfigEntry, ConfigSaved, ConfigSet, ConfigView, SETTINGS as WEB_SETTINGS, SecretCopy,
+    SecretSet, SettingValue,
 };
 use uran_web_proto::text::visible;
 
@@ -782,7 +782,7 @@ pub fn handle(ctx: &Context, mask: &Masker, limiter: &Limiter, line: &[u8]) -> S
     }
 }
 
-/// 在加入的主機執行：改金鑰的，與那一台不允許的設定變更不送出 (那一台也會拒絕)；寫入在這一台也記一筆稽核
+/// 在加入的主機執行：那一台不允許的設定、秘密與金鑰的變更不送出 (那一台也會拒絕)；寫入在這一台也記一筆稽核
 fn forward(ctx: &Context, mask: &Masker, limiter: &Limiter, host: &str, req: &Request) -> OpResult {
     // 內容沒有遮蔽，只在開啟副本時由 core 自己讀，不給 WebUI
     if matches!(req.op, Op::ChatsFileRead(_)) {
@@ -804,13 +804,12 @@ fn forward(ctx: &Context, mask: &Masker, limiter: &Limiter, host: &str, req: &Re
                 "the settings of {host} cannot be changed from here; if they follow this computer, change them here instead",
             ));
         }
-        wire::FromHost::Settings => {}
-        wire::FromHost::Keys => {
+        wire::FromHost::Keys if req.op.followed() || link.follows() == Some(false) => {
             return Err(format!(
-                "{} changes the secrets or keys of {host}; do it there (its own WebUI, or uran in its terminal)",
-                req.op.name()
+                "the secrets and keys of {host} cannot be changed from here unless its settings follow this computer; which ones exist is changed here",
             ));
         }
+        wire::FromHost::Settings | wire::FromHost::Keys => {}
         wire::FromHost::WebOnly => return Err(format!("{} is not available for another host", req.op.name())),
     }
     let class = OpClass::of(&req.op);
@@ -826,6 +825,11 @@ fn forward(ctx: &Context, mask: &Masker, limiter: &Limiter, host: &str, req: &Re
             Some(&req.actor),
             json!({"host": host, "op": req.op.name()}),
         )?;
+    }
+    if link.lost()
+        && let Some(old) = super::backup::offline(ctx, host, &req.op)
+    {
+        return old;
     }
     let mut result = link.call(&req.op)?;
     Ok(match req.op {
@@ -913,9 +917,11 @@ impl OpClass {
         match op {
             Op::LoginFailed(_) => OpClass::Login,
             Op::CspReport(_) => OpClass::Report,
-            Op::SecretsSet(_) | Op::UpstreamsAdd(_) | Op::EnvSecretsSet(_) | Op::EnvSecretFilesSet(_) => {
-                OpClass::Secret
-            }
+            Op::SecretsSet(_)
+            | Op::UpstreamsAdd(_)
+            | Op::UpstreamsCredential(_)
+            | Op::EnvSecretsSet(_)
+            | Op::EnvSecretFilesSet(_) => OpClass::Secret,
             Op::SshEdit(a) if matches!(a.new_key, Some(uran_web_proto::ssh::SshNewKey::Paste(_))) => OpClass::Secret,
             Op::SshScan(_) => OpClass::Scan,
             Op::ChatsUpload(_) => OpClass::Upload,
@@ -1136,6 +1142,10 @@ pub(super) fn to_value<T: Serialize>(v: T) -> OpResult {
 
 /// 細節寫 daemon.log，回給 titania 的只有固定訊息 (不洩漏主機路徑)。
 pub(super) fn internal(e: Error) -> String {
+    // 使用者要解鎖才能繼續 (內容是固定的說明)
+    if e.0.starts_with(crate::vault::LOCKED) {
+        return e.0;
+    }
     dlog!("titania op failed: {}", crate::sanitize::terminal_safe(&e.0));
     INTERNAL.to_string()
 }
@@ -1169,6 +1179,16 @@ pub(super) fn for_host<T>(key: &str, f: impl FnOnce() -> T) -> T {
     FROM_HOST.with(|h| *h.borrow_mut() = Some(key.to_string()));
     let _reset = Reset;
     f()
+}
+
+/// 正在執行的請求由哪一台送來：它在這裡的名稱
+pub(super) fn asker(ctx: &Context) -> Option<String> {
+    let key = FROM_HOST.with(|h| h.borrow().clone())?;
+    // 名稱在連線後才存進設定：讀現在的
+    let cfg = &crate::config::Config::load_readonly(&ctx.home).ok()?;
+    let peer = format!("key:{key}");
+    let name = crate::hosts::name_of(cfg, &peer).unwrap_or(super::host_agents::UNNAMED);
+    Some(name.to_string())
 }
 
 /// 稽核的 `via`：`web`，或另一台主機送來的 `host`
@@ -1216,7 +1236,14 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             let q = a.q.as_str().trim().to_lowercase();
             let keep = |title: &str| mask.field(title).to_lowercase().contains(&q);
             let filter: Option<&dyn Fn(&str) -> bool> = if q.is_empty() { None } else { Some(&keep) };
-            let tasks = s.recent(a.all, LIST_MAX, filter).map_err(internal)?;
+            let tasks = s
+                .recent(
+                    a.all,
+                    LIST_MAX,
+                    filter,
+                    Some(a.agent.as_str()).filter(|a| !a.is_empty()),
+                )
+                .map_err(internal)?;
             let open = s.open_questions().map_err(internal)?;
             to_value(fit(tasks.iter().map(|t| {
                 let q = open.iter().rev().find(|q| q.task_id == t.id);
@@ -1544,6 +1571,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             )
         }
         Op::SecretsStatus(_) => to_value(secret_views(ctx)),
+        Op::AccessGet(_) => to_value(super::hosts::access(ctx, mask).map_err(internal)?),
         Op::Version(_) => version(ctx, mask),
         Op::FollowDrop(a) => super::host_follow::drop_extra(ctx, actor, a),
         Op::HostsPort(a) => {
@@ -1557,13 +1585,27 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             )?;
             link.choose_port(&ctx.home, a.port, a.local_port)
         }
-        Op::HostsList(_) => to_value(super::host_link::views()),
+        Op::HostsList(_) => to_value(super::host_link::views(&store()?).map_err(internal)?),
+        Op::HostsServers(_) => to_value(super::host_agents::servers::list(&ctx.home).map_err(internal)?),
+        Op::HostsServerStop(a) => {
+            audit_first(
+                ctx,
+                "host_forward",
+                Some(actor),
+                json!({"op": "hosts.server_stop", "id": a.id}),
+            )?;
+            match super::host_agents::servers::stop(&ctx.home, &a.id).map_err(internal)? {
+                true => Ok(json!({})),
+                false => Err("no such shared server".into()),
+            }
+        }
         Op::ConfigGet(_) => config_get(ctx, mask),
         Op::ConfigSet(a) => config_set(ctx, actor, a),
         Op::ConfigCheck(a) => config_check(ctx, a),
         Op::TermsGet(_) => terms_get(ctx),
         Op::ConfigCancel(a) => config_cancel(ctx, actor, a),
         Op::SecretsSet(a) => secret_set(ctx, mask, actor, a),
+        Op::SecretsCopy(a) => secret_copy(ctx, actor, a),
         Op::LoginFailed(f) => {
             // 輸入的帳號另記為 user；不記 actor (還沒有登入的人)
             audit_first(
@@ -1583,7 +1625,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             audit_first(ctx, "web_csp_violation", None, json!({"directive": r.directive}))?;
             Ok(json!({}))
         }
-        Op::SystemStats(_) => to_value(super::monitor::system(ctx, mask)),
+        Op::SystemStats(_) => to_value(super::monitor::system(ctx, mask)?),
         Op::AgentsUsage(_) => to_value(super::monitor::agents_usage(ctx, mask)),
         Op::LogsGet(q) => to_value(super::monitor::logs(ctx, mask, q.service, q.lines)?),
         Op::TasksDetail(a) => super::web_admin::task_detail(ctx, &store()?, mask, a.id),
@@ -1675,7 +1717,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::WebSuppressed(s) => super::web_admin::web_suppressed(ctx, actor, s),
         Op::QuotaGet(_) => super::web_dashboard::quota_get(ctx, mask),
         Op::DashboardGet(a) => super::web_dashboard::dashboard_get(ctx, &store()?, mask, a.range),
-        Op::UsageGet(a) => super::web_usage::usage_get(&store()?, mask, a.range),
+        Op::UsageGet(a) => super::web_usage::usage_get(ctx, &store()?, mask, a),
         Op::UsageSession(a) => super::web_usage::usage_session(ctx, &store()?, mask, a),
         Op::DecoyAck(a) => super::web_dashboard::decoy_ack(ctx, actor, a),
         Op::ChatsList(a) => super::web_chats::list(ctx, a.all),
@@ -1703,6 +1745,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ChatsStop(a) => super::web_chats::stop(ctx, actor, a),
         Op::ChatsResumeNow(a) => super::web_chats::resume_now(ctx, actor, a),
         Op::ChatsResumeCancel(a) => super::web_chats::resume_cancel(ctx, actor, a),
+        Op::ChatsUnsend(a) => super::web_chats::unsend(ctx, actor, a),
         Op::ChatsClose(a) => super::web_chats::close(ctx, actor, a),
         Op::ChatsReopen(a) => super::web_chats::reopen(ctx, actor, a),
         Op::ChatsRename(a) => super::web_chats::rename(ctx, actor, a),
@@ -1728,6 +1771,12 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::FlowsRestore(a) => super::flows::restore(ctx, actor, a),
         Op::FlowsStart(a) => super::flows::begin(ctx, actor, a),
         Op::FlowsAct(a) => super::flows::act(ctx, mask, actor, a),
+        Op::MemoriesList(_) => super::memories::views(ctx, mask),
+        Op::MemoriesDecide(a) => super::memories::decide(ctx, actor, a),
+        Op::DbPair(_) => super::db_choice::pair_view(ctx),
+        Op::DbPairAct(a) => super::db_choice::pair_act(ctx, actor, a),
+        Op::RestoredList(_) => super::backup::restored_views(ctx, mask),
+        Op::RestoredDecide(a) => super::backup::restored_decide(ctx, actor, a),
         Op::ConfirmationsList(_) => super::confirmations::list(ctx, mask),
         Op::ConfirmationsAct(a) => super::confirmations::act(ctx, mask, actor, a),
         Op::ConfirmationsChange(a) => super::confirmations::change(ctx, mask, actor, a),
@@ -1739,6 +1788,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::UpstreamsRemove(a) => super::web_upkeep::upstreams_remove(ctx, actor, a),
         Op::UpstreamsOrder(a) => super::web_upkeep::upstreams_order(ctx, actor, a),
         Op::UpstreamsRedirect(a) => super::web_upkeep::upstreams_redirect(ctx, actor, a),
+        Op::UpstreamsCredential(a) => super::web_upkeep::upstreams_credential(ctx, mask, actor, a),
         Op::PermissionsList(_) => super::web_upkeep::permissions_list(ctx),
         Op::PermissionsSet(a) => super::web_upkeep::permissions_set(ctx, actor, a),
         Op::ReposRemove(a) => super::web_upkeep::repos_remove(ctx, actor, a),
@@ -1842,6 +1892,11 @@ pub(super) fn apply_settings(
     cfg.check().map_err(|e| crate::sanitize::terminal_safe(&e.0))?;
     audit_first(ctx, "settings_changed", Some(actor), event)?;
     cfg.save(&ctx.home).map_err(internal)?;
+    apply_saved(ctx, cfg, service)
+}
+
+/// 已存檔的設定或秘密套用到服務
+pub(super) fn apply_saved(ctx: &Context, cfg: Config, service: Service) -> OpResult {
     assets::write_build_dir(&ctx.home.build_dir(), &cfg, super::learn::portia_until(&ctx.home)).map_err(internal)?;
     let fresh = fresh(ctx, cfg);
     let applied = match fresh.engine.get() {
@@ -1955,6 +2010,9 @@ fn config_set(ctx: &Context, actor: &Username, set: &ConfigSet) -> OpResult {
             changes.push(json!({"key": key, "old": toml_json(old_v), "new": toml_json(new_v), "loosening": l}));
         }
         new = next;
+    }
+    if cfg.db.enabled && !new.db.enabled {
+        super::db_choice::may_disable(&ctx.home).map_err(safe)?;
     }
     let now = time::now_ms();
     if !propose.is_empty() {
@@ -2077,6 +2135,19 @@ fn secret_set(ctx: &Context, mask: &Masker, actor: &Username, a: &SecretSet) -> 
     super::chat::add_secret(&value);
     secrets::set(&ctx.home, name, &value).map_err(internal)?;
     Ok(json!({}))
+}
+
+/// 把這台已存的 Secret 送到加入的主機 ([`super::host_link::Link::copy_secret`])；值不出現在錯誤、稽核與回覆中
+fn secret_copy(ctx: &Context, actor: &Username, a: &SecretCopy) -> OpResult {
+    let host = a.host.as_str();
+    let link = super::host_link::find(host).ok_or_else(|| format!("{host} is not one of the hosts"))?;
+    audit_first(
+        ctx,
+        "host_forward",
+        Some(actor),
+        json!({"host": host, "op": "secrets.copy", "name": a.name.as_str()}),
+    )?;
+    link.copy_secret(&ctx.home, a.name).map(|()| json!({}))
 }
 
 fn network_list(cfg: &Config) -> Vec<NetworkEntry> {
@@ -2955,7 +3026,7 @@ mod tests {
             .unwrap()
             .add("see xnewly-set-valuex", "", "user")
             .unwrap();
-        let r = connect(r#"{"id":2,"op":"tasks.list","actor":"uran","args":{"all":true,"q":""}}"#);
+        let r = connect(r#"{"id":2,"op":"tasks.list","actor":"uran","args":{"all":true,"q":"","agent":""}}"#);
         assert!(r.contains("x[secret]x") && !r.contains("newly-set-value"), "{r}");
     }
 
@@ -3194,7 +3265,7 @@ mod tests {
         s.claim(taken, "b").unwrap();
         let r = call(
             &c,
-            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"q":""}}"#,
+            r#"{"id":1,"op":"tasks.list","actor":"uran","args":{"all":true,"q":"","agent":""}}"#,
         );
         assert_eq!(r["ok"], true, "{r}");
         for (id, assignee, waiting) in [
@@ -3222,7 +3293,9 @@ mod tests {
             s.add(&format!("task {i}"), "", "user").unwrap();
         }
         let list = |q: &str| {
-            let line = json!({"id": 1, "op": "tasks.list", "actor": "uran", "args": {"all": true, "q": q}}).to_string();
+            let line =
+                json!({"id": 1, "op": "tasks.list", "actor": "uran", "args": {"all": true, "q": q, "agent": ""}})
+                    .to_string();
             let r = call(&c, &line);
             assert_eq!(r["ok"], true, "{r}");
             r["result"]
@@ -3262,7 +3335,7 @@ mod tests {
         assert_eq!(r, json!({"id":5,"ok":true,"result":{"id":1}}));
         let r = call(
             &c,
-            r#"{"id":6,"op":"tasks.list","actor":"uran","args":{"all":false,"q":""}}"#,
+            r#"{"id":6,"op":"tasks.list","actor":"uran","args":{"all":false,"q":"","agent":""}}"#,
         );
         assert_eq!(r["result"][0]["title"], "修正登入");
         assert_eq!(r["result"][0]["source"], "user");
@@ -3830,6 +3903,64 @@ mod tests {
         assert!(status["updated"].as_str().unwrap().ends_with('Z'));
     }
 
+    /// 主機連線與憑證：看得到公鑰與指紋，私鑰不在結果中
+    #[test]
+    fn access_shows_connections_without_private_keys() {
+        const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f";
+        let (_t, c) = ctx();
+        let get = || {
+            let r = call(&c, r#"{"id":1,"op":"access.get","actor":"uran","args":{}}"#);
+            assert_eq!(r["ok"], true, "{r}");
+            r["result"].clone()
+        };
+        let v = get();
+        assert_eq!(
+            v["home"],
+            json!(c.home.root.to_string_lossy()),
+            "not the default directory"
+        );
+        assert_eq!((&v["incoming"], &v["hosts"]), (&json!(false), &json!([])));
+        assert_eq!((&v["web_cert_custom"], &v["follows"]), (&json!(false), &Value::Null));
+
+        let from = crate::ssh::host_key_fingerprint(KEY).unwrap();
+        let mut cfg = Config::load(&c.home).unwrap();
+        for name in ["vm", "gpu"] {
+            cfg.hosts.insert(
+                name.into(),
+                crate::hosts::Host {
+                    destination: format!("me@{name}.lan:22"),
+                    host_key: KEY.into(),
+                    directs: vec!["main".into()],
+                    servers: Vec::new(),
+                    memory: Default::default(),
+                },
+            );
+        }
+        cfg.host_access.enabled = true;
+        cfg.host_access.names.insert(from.clone(), "laptop".into());
+        cfg.host_access.follows = Some(from.clone());
+        cfg.save(&c.home).unwrap();
+        let line = crate::ssh::generate("vm").unwrap();
+        secrets::set(&c.home, "host-vm", &line).unwrap();
+
+        let v = get();
+        let public = format!("{} uran-host-vm", crate::ssh::public_key(&line).unwrap());
+        assert_eq!(
+            v["hosts"][1],
+            json!({"name": "vm", "destination": "me@vm.lan:22", "fingerprint": from, "public_key": public, "directs": ["main"]})
+        );
+        assert_eq!(v["hosts"][0]["public_key"], Value::Null, "no key for gpu");
+        assert_eq!(v["computers"], json!([{"name": "laptop", "fingerprint": from}]));
+        assert_eq!((&v["incoming"], &v["follows"]), (&json!(true), &json!(from)));
+        assert!(!v.to_string().contains(&line));
+        // 任何參數都拒絕
+        let r = call(
+            &c,
+            r#"{"id":2,"op":"access.get","actor":"uran","args":{"private":true}}"#,
+        );
+        assert_ne!(r["ok"], true, "{r}");
+    }
+
     #[test]
     fn audit_query_masks_secrets_and_pages() {
         let (_t, c) = ctx();
@@ -4165,7 +4296,7 @@ mod tests {
                 OpClass::HeavyRead,
             ),
             (
-                r#"{"id":1,"op":"audit.records","actor":"uran","args":{"kind":"tools","days":1,"q":"","agent":"","page":1,"size":20}}"#,
+                r#"{"id":1,"op":"audit.records","actor":"uran","args":{"kind":"tools","days":1,"q":"","agent":"","outcome":"all","page":1,"size":20}}"#,
                 OpClass::HeavyRead,
             ),
             (
@@ -6512,10 +6643,39 @@ mod tests {
             ..Default::default()
         };
         store.usage_add("main", id, &turn).unwrap();
-        let r = call(&c, r#"{"id":1,"op":"usage.get","actor":"uran","args":{"range":"5h"}}"#);
+        let r = call(
+            &c,
+            r#"{"id":1,"op":"usage.get","actor":"uran","args":{"range":"5h","agent":"","tool":""}}"#,
+        );
         assert_eq!(r["result"]["sessions"][0]["session"], id, "{r}");
         assert_eq!(r["result"]["sessions"][0]["cost_micro_usd"], 20_000_000, "{r}");
         assert_eq!(r["result"]["trend"].as_array().unwrap().len(), 60);
+        // 關係圖由主機的稽核讀出；只含選的 Agent
+        assert_eq!(r["result"]["talks"], json!({"threads": [], "list": []}));
+        audit_first(&c, "chat", None, json!({"action": "send", "chat": id, "agent": "main"})).unwrap();
+        for (agent, n) in [("", 1), ("main", 1), ("dev", 0)] {
+            let r = call(
+                &c,
+                &format!(
+                    r#"{{"id":1,"op":"usage.get","actor":"uran","args":{{"range":"1h","agent":"{agent}","tool":""}}}}"#
+                ),
+            );
+            let list = r["result"]["talks"]["list"].as_array().unwrap();
+            assert_eq!(list.len(), n, "{agent}: {r}");
+            if n == 1 {
+                assert_eq!(list[0]["from"], "you");
+                assert_eq!(list[0]["to"], "agent:main");
+                assert_eq!(list[0]["kinds"], json!({"say": 1}));
+            }
+        }
+        // 由另一台來看時，附上那一台在這裡的名稱
+        let key = format!("SHA256:{}", "A".repeat(43));
+        let mut cfg = Config::load(&c.home).unwrap();
+        cfg.host_access.names.insert(key.clone(), "mac".into());
+        cfg.save(&c.home).unwrap();
+        let ask = r#"{"id":1,"op":"usage.get","actor":"uran","args":{"range":"1h","agent":"","tool":""}}"#;
+        assert_eq!(for_host(&key, || call(&c, ask))["result"]["talks"]["asker"], "mac");
+        assert_eq!(call(&c, ask)["result"]["talks"].get("asker"), None);
         let dir = super::super::agent::agent_claude_path(&c.home).join("projects/p");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
@@ -6796,13 +6956,13 @@ mod tests {
         // 報表需要容器引擎：拒絕 (不重新偵測)
         let r = call(
             &c,
-            r#"{"id":3,"op":"audit.records","actor":"uran","args":{"kind":"tools","days":1,"q":"","agent":"","page":1,"size":20}}"#,
+            r#"{"id":3,"op":"audit.records","actor":"uran","args":{"kind":"tools","days":1,"q":"","agent":"","outcome":"all","page":1,"size":20}}"#,
         );
         assert_eq!(r["ok"], false, "{r}");
         // 網站不能依 agent 篩選
         let r = call(
             &c,
-            r#"{"id":4,"op":"audit.records","actor":"uran","args":{"kind":"hosts","days":1,"q":"","agent":"main","page":1,"size":20}}"#,
+            r#"{"id":4,"op":"audit.records","actor":"uran","args":{"kind":"hosts","days":1,"q":"","agent":"main","outcome":"all","page":1,"size":20}}"#,
         );
         assert_eq!(r["ok"], false, "{r}");
     }

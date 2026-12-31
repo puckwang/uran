@@ -225,6 +225,11 @@ pub enum Command {
         #[command(subcommand)]
         cmd: SecretCmd,
     },
+    /// 加密 Secret、機密檔案與私鑰；省略子命令時顯示狀態
+    Encrypt {
+        #[command(subcommand)]
+        cmd: Option<EncryptCmd>,
+    },
     /// 其他設定
     Config {
         #[command(subcommand)]
@@ -241,6 +246,11 @@ pub enum Command {
     Db {
         #[command(subcommand)]
         cmd: DbCmd,
+    },
+    /// 備份：對話、任務、記憶與設定。uran 執行時每 15 分鐘一份
+    Backup {
+        #[command(subcommand)]
+        cmd: BackupCmd,
     },
     /// WebUI (https://<web.hostname>:<web.port>)：密碼、憑證、開啟瀏覽器
     Web {
@@ -873,13 +883,21 @@ pub enum HostCmd {
         fingerprint: Option<String>,
     },
     /// 移除並刪除它的私鑰
-    Remove { name: String },
+    Remove {
+        name: String,
+        /// 先清除那一台的 Secret、機密檔案、金鑰與 Claude 登入，並移除容器 (不能復原)；連不上時不移除
+        #[arg(long)]
+        wipe: bool,
+        /// 不詢問
+        #[arg(long, requires = "wipe")]
+        yes: bool,
+    },
     /// 在遠端執行：接受連線，並印出要加進 ~/.ssh/authorized_keys 的一行
     Allow {
         /// `uran host add` 印出的公鑰
         #[arg(required_unless_present = "stop")]
         key: Option<String>,
-        /// 那台電腦在這裡的名稱：這裡的 Agent 要指揮它的 Agent 時才需要 (<名稱>/<Agent>)
+        /// 那台電腦在這裡的名稱：這裡的 Agent 以 <名稱>:<Agent> 指揮它的 Agent。不帶時沿用原本的，沒有時為 manager
         #[arg(long, requires = "key")]
         name: Option<String>,
         /// 這台的設定、白名單、Agent 與 Environment 跟著那台電腦 (取代這台的；秘密與金鑰除外)；不帶時各自設定
@@ -890,18 +908,50 @@ pub enum HostCmd {
         stop: bool,
     },
     /// 讓那台主機的主對話指揮這台電腦的 Agent (預設不行)
-    #[command(group(clap::ArgGroup::new("who").required(true)))]
+    #[command(group(clap::ArgGroup::new("who").required(true).multiple(true)))]
     Direct {
         name: String,
-        /// 可以指揮的 Agent (可重複)；取代之前的
+        /// 可以指揮的 Agent (可重複)；取代之前的。<主機>:<Agent> 為另一台主機的，由這台電腦轉送
         #[arg(long, group = "who")]
         agent: Vec<String>,
-        /// 全部的 Agent
+        /// 這台電腦全部的 Agent
         #[arg(long, group = "who")]
         all: bool,
         /// 不再讓它指揮
-        #[arg(long, group = "who")]
+        #[arg(long, group = "who", conflicts_with_all = ["agent", "all"])]
         stop: bool,
+    },
+    /// 讓那台主機的 Agent 連這台電腦的 Agent 分享的 server (預設不行)
+    #[command(group(clap::ArgGroup::new("where").required(true).multiple(true)))]
+    ShareServer {
+        name: String,
+        /// 可以連哪個 Environment 分享的 (可重複)；取代之前的。<主機>:<Environment> 為另一台主機的，由這台電腦轉送
+        #[arg(long, group = "where")]
+        env: Vec<String>,
+        /// 不再讓它連，連著的也切斷
+        #[arg(long, group = "where", conflicts_with = "env")]
+        stop: bool,
+    },
+    /// 其他主機的 Agent 改過的記憶：不帶參數時列出等你決定的
+    Memory {
+        name: Option<String>,
+        /// 顯示這個 Agent 的完整差異
+        agent: Option<String>,
+        /// 收進這台，再送到其他主機
+        #[arg(long, requires = "agent")]
+        accept: bool,
+        /// 兩台都改過的檔案用那一台的 (可重複)；沒列出的留這台的
+        #[arg(long, value_name = "FILE", requires = "accept")]
+        theirs: Vec<String>,
+        /// 不收；那一台留著自己的，再改過才會再問
+        #[arg(long, requires = "agent", conflicts_with = "accept")]
+        refuse: bool,
+        /// 不再詢問
+        #[arg(long, requires = "agent")]
+        yes: bool,
+        /// 那一台的記憶怎麼進這台：ask 等你決定、auto 直接收下、off 不同步
+        #[arg(long, value_enum, requires = "name", conflicts_with = "agent")]
+        mode: Option<crate::hosts::MemoryMode>,
     },
     /// 由 sshd 執行 (authorized_keys 的 command=)
     #[command(hide = true)]
@@ -973,6 +1023,39 @@ pub enum SecretCmd {
     Set { name: String },
     /// 刪除
     Unset { name: String },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum EncryptCmd {
+    /// 有沒有加密、金鑰在哪裡，以及這台的硬碟有沒有加密
+    Status,
+    /// 開始加密，並印出復原碼
+    On {
+        /// 加密這台遠端的 uran，由這台電腦解鎖
+        #[arg(long)]
+        host: Option<String>,
+        /// 已抄下復原碼，不詢問
+        #[arg(long)]
+        yes: bool,
+    },
+    /// 改回不加密
+    Off {
+        /// 遠端的 uran
+        #[arg(long)]
+        host: Option<String>,
+    },
+    /// 以復原碼解鎖 (從 stdin 讀)
+    Unlock {
+        /// 以這台電腦存的金鑰解鎖遠端的 uran (平常會自動解鎖)
+        #[arg(long)]
+        host: Option<String>,
+    },
+    /// 換金鑰與復原碼，全部重新加密
+    Rotate {
+        /// 已抄下復原碼，不詢問
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
@@ -1081,11 +1164,60 @@ pub enum EditTarget {
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum BackupCmd {
+    /// 這台、其他主機與 PostgreSQL 的備份
+    List,
+    /// 還原 (先執行 uran stop)。會先另存目前的資料
+    Restore {
+        /// uran backup list 印出的時間
+        time: String,
+        /// 還原到這台主機，用存在這裡的備份 (那一台先執行 uran stop)
+        #[arg(long)]
+        host: Option<String>,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
 pub enum DbCmd {
     /// 啟用 (下次 uran start 生效)
     Enable,
     /// 停用
     Disable,
+    /// 還原 PostgreSQL 的備份 (uran backup list)。會先另存目前的資料
+    Restore { time: String },
+    /// 讓另一台主機的 PostgreSQL 跟著這台複製；不加參數時列出兩台的狀況
+    Standby {
+        /// uran host list 的名稱。它現在的資料會被換掉 (先備份)
+        host: Option<String>,
+        /// 不再複製，兩台各用各的
+        #[arg(long, conflicts_with = "host")]
+        stop: bool,
+        /// 不詢問
+        #[arg(long)]
+        yes: bool,
+    },
+    /// 連不上主庫時，把這台的備庫升為主庫
+    Promote {
+        /// 不詢問
+        #[arg(long)]
+        yes: bool,
+    },
+    /// 斷線時兩台都寫過：留下哪一台的資料，另一台先備份再換掉
+    Keep {
+        /// 主機的名稱；manager 是這台電腦
+        host: String,
+        /// 不詢問
+        #[arg(long)]
+        yes: bool,
+    },
+    /// 兩台都連著時換一台當主庫
+    Switch {
+        /// 主機的名稱；manager 是這台電腦
+        host: String,
+        /// 不詢問
+        #[arg(long)]
+        yes: bool,
+    },
     /// 把 db 轉送到主機的 127.0.0.1 (給 TablePlus、DBeaver、psql 等工具)；Ctrl-C 結束
     Forward {
         /// 主機上的 port (1024 以上)
@@ -1141,6 +1273,7 @@ impl ValueEnum for LogSource {
             LogSource::Service(Service::Egress),
             LogSource::Service(Service::Portia),
             LogSource::Service(Service::Db),
+            LogSource::Service(Service::DbRelay),
             LogSource::Service(Service::Audit),
             LogSource::Service(Service::Telemetry),
             LogSource::Service(Service::Miranda),
@@ -1172,6 +1305,8 @@ pub enum Service {
     Egress,
     Portia,
     Db,
+    /// 資料庫的轉接 (這台是備庫時)
+    DbRelay,
     /// Squid access log 接收端 (Prospero)
     Audit,
     /// Claude Code OTel 接收端 (Prospero)
@@ -1214,6 +1349,7 @@ impl Service {
             Service::Egress => "egress",
             Service::Portia => "portia",
             Service::Db => "db",
+            Service::DbRelay => "db-relay",
             Service::Audit => "audit",
             Service::Telemetry => "telemetry",
             Service::Miranda => "miranda",
@@ -1518,6 +1654,18 @@ mod tests {
             }
         );
         assert_eq!(parse(&["db", "enable"]).unwrap(), Command::Db { cmd: DbCmd::Enable });
+        assert!(parse(&["db", "standby", "vm", "--stop"]).is_err());
+        assert!(parse(&["db", "keep"]).is_err() && parse(&["db", "switch"]).is_err());
+        assert_eq!(
+            parse(&["db", "standby", "vm", "--yes"]).unwrap(),
+            Command::Db {
+                cmd: DbCmd::Standby {
+                    host: Some("vm".into()),
+                    stop: false,
+                    yes: true
+                }
+            }
+        );
         assert_eq!(
             parse(&["db", "forward"]).unwrap(),
             Command::Db {

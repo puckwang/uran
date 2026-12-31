@@ -88,11 +88,11 @@ function PageIn({ route }: { route: Route }) {
     case "agents":
       return <Agents />;
     case "agent":
-      return <AgentPage key={route.name} name={route.name} section={route.section} />;
+      return <AgentPage key={route.name} name={route.name} section={route.section} usage={route.usage} q={route.q} from={route} />;
     case "remoteChat":
       return <RemoteChatPage key={route.id} name={route.name} id={route.id} />;
     case "chats":
-      return <Chats id={route.id} side={route.side ?? null} />;
+      return <Chats id={route.id} side={route.side ?? null} filter={route.filter} from={route} />;
     case "newChat":
       return <Chats id={null} compose={{ agent: route.agent }} />;
     case "environments":
@@ -102,7 +102,7 @@ function PageIn({ route }: { route: Route }) {
     case "tasks":
       return <Tasks id={route.id} taskHost={route.host ?? null} filter={route.filter} />;
     case "flows":
-      return <Flows open={route.open} />;
+      return <Flows open={route.open} status={route.status} from={route} />;
     case "lobby":
       return <Lobby closed={route.closed ?? false} side={route.side ?? null} />;
     case "schedules":
@@ -112,9 +112,9 @@ function PageIn({ route }: { route: Route }) {
     case "system":
       return <System map={route.map} />;
     case "usage":
-      return <Usage />;
+      return <Usage filter={route.filter} from={route} />;
     case "audit":
-      return <Audit tab={route.tab} q={route.q} />;
+      return <Audit route={route} />;
     case "settings":
       return <Settings section={route.section} />;
     case "claudeFile":

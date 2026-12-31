@@ -41,9 +41,21 @@ sequenceDiagram
 
 - 只認從選單選的 Agent。你貼上或自己打的 `@dev` 不算
 - 一個都沒選時不能送出；話題裡只有一個 Agent 時，回覆就送給它
-- 選「所有 Agent」時先顯示會啟動幾個，確認後才送
+- 選「所有 Agent」時先顯示會啟動幾個，確認後才送；每台主機各有一個
 - 所有大廳的對話最多同時執行 8 個，其他排隊
 - Agent 正在同一個話題執行時，做完目前這一步就收到；正在別的話題執行時，兩邊同時進行，共用同一個工作目錄
+
+### 其他主機的 Agent
+
+`@vm:dev` 是[加入的主機](../hosts.md) `vm` 的 `dev`。選單依主機分組，輸入 `@vm:` 只列那一台的，冒號打成全形也可以。
+
+- 大廳列出每一台的話題，依時間排在一起；在其他主機開的標上主機名稱，回覆與核准都送到那一台
+- 話題、接力次數都在你發話的這台；那台只有它的 Agent 的對話，標示「來自 manager 的大廳」
+- `@` 它的那一則與先前的訊息 (最多 96 KiB) 一起送過去
+- 權限詢問直接在話題回答，「看過程」開那台的對話
+- 那台沒連上時顯示「等主機連上」，連上後才開始
+- 你可以 `@` 任何一台的 Agent。Agent 之間 `@` 其他主機時，依[指揮](../hosts.md#指揮)的允許
+- 直接在那台的對話裡打的字，不會出現在話題裡
 
 ### Agent 看得到什麼
 
@@ -79,7 +91,7 @@ sequenceDiagram
 | API | 內容 |
 |---|---|
 | `GET /api/lobby?status=open\|closed` | 話題：最近有動靜的 50 個，還有更舊的時 `truncated`。每個話題帶訊息、每個 Agent 的狀態與還沒回答的權限詢問，訊息最多 100 則、96 KiB，其餘的數量在 `skipped` |
-| `POST /api/lobby/send` | `{topic?, agents, text, request?}`：省略 `topic` 時開新話題；`agents` 為 1–50 個不重複的 Agent，`text` 同對話 (≤ 64 KiB)。回 `{topic}`。全部送出或全部不送。`request` 同[對話](chats.md#送出) |
+| `POST /api/lobby/send` | `{topic?, agents, text, request?}`：省略 `topic` 時開新話題；`agents` 為 1–50 個不重複的 Agent，其他主機的為 `<主機>:<Agent>`，`text` 同對話 (≤ 64 KiB)。回 `{topic}`。全部送出或全部不送。`request` 同[對話](chats.md#送出) |
 | `POST /api/lobby/act` | `{topic, do}`：`{action: "retry", chat}` 再試一次，`{action: "continue", message}` 再給一份接力次數 |
 
 - 收件人只看 `agents`，不解析 `text`

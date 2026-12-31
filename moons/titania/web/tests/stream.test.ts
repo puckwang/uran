@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, openStream, parseStreamBlock, setCsrf, setUnauthorizedHandler, type StreamEvent } from "../src/api/client";
-import { asShareMsg, BACKOFF, backoffMs, BEAT_MS, chunk, MAX_TOPICS, isOffline, olderThan, SETTLE_MS, type Share, type ShareMsg, StreamHub, topicSet, WANT_TTL_MS } from "../src/lib/stream";
+import { asShareMsg, BACKOFF, backoffMs, BEAT_MS, chunk, MAX_TOPICS, isOffline, LEADER_TTL_MS, olderThan, SETTLE_MS, type Share, type ShareMsg, StreamHub, topicSet, STALL_MS, WANT_TTL_MS, WATCH_MS } from "../src/lib/stream";
 
 describe("SSE 事件的解析", () => {
   it("只取 event: data 的一行 JSON", () => {
@@ -64,19 +64,25 @@ function clock() {
   let now = 0;
   let next = 1;
   const advance = async (ms: number) => {
-    now += ms;
+    const end = now + ms;
     for (;;) {
-      const due = [...timers.entries()].filter(([, t]) => t.at <= now).sort((a, b) => a[1].at - b[1].at)[0];
+      const due = [...timers.entries()].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
       if (!due) break;
+      now = Math.max(now, due[1].at);
       timers.delete(due[0]);
       due[1].fn();
       await Promise.resolve();
     }
+    now = end;
     // 讓 promise 的結束處理跑完
     for (let i = 0; i < 5; i++) await Promise.resolve();
   };
   return {
     advance,
+    /** 電腦休眠：時間過去，計時器都沒跑 */
+    sleep: (ms: number) => {
+      now += ms;
+    },
     setTimeout: (fn: () => void, ms: number) => {
       const id = next++;
       timers.set(id, { fn, at: now + ms });
@@ -94,8 +100,9 @@ function harness(c = clock(), share?: Share) {
   const opened: Opened[] = [];
   let hidden = false;
   let loggedIn = true;
+  let silent = false;
   const hub = new StreamHub({
-    open: (topics, onEvent, signal) =>
+    open: (topics, onEvent, signal, onAlive) =>
       new Promise<void>((resolve, reject) => {
         const o: Opened = { topics, emit: onEvent, end: () => {}, signal };
         o.end = (err?: unknown) => {
@@ -105,6 +112,13 @@ function harness(c = clock(), share?: Share) {
         };
         signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
         opened.push(o);
+        // 伺服器每秒的 `: ping`
+        const ping = () => {
+          if (o.done || signal.aborted) return;
+          if (!silent) onAlive?.();
+          c.setTimeout(ping, 1000);
+        };
+        c.setTimeout(ping, 1000);
       }),
     hidden: () => hidden,
     loggedIn: () => loggedIn,
@@ -120,6 +134,10 @@ function harness(c = clock(), share?: Share) {
     setHidden: (v: boolean) => {
       hidden = v;
     },
+    /** 連線還在，但不再收到任何資料 */
+    setSilent: (v: boolean) => {
+      silent = v;
+    },
     setLoggedIn: (v: boolean) => {
       loggedIn = v;
     },
@@ -129,7 +147,7 @@ function harness(c = clock(), share?: Share) {
 /** 假的 BroadcastChannel 與 Web Locks：訊息不送回自己；鎖依要求的順序給，分頁關閉時交給下一個 */
 function browser() {
   const c = clock();
-  const tabs: { id: string; listeners: ((m: ShareMsg) => void)[]; closed: boolean }[] = [];
+  const tabs: { id: string; listeners: ((m: ShareMsg) => void)[]; closed: boolean; frozen: boolean }[] = [];
   const queue: { id: string; fn: () => void }[] = [];
   let holder: string | null = null;
   const log: ShareMsg[] = [];
@@ -141,7 +159,7 @@ function browser() {
     w.fn();
   };
   const open = () => {
-    const tab = { id: `tab${tabs.length + 1}`, listeners: [] as ((m: ShareMsg) => void)[], closed: false };
+    const tab = { id: `tab${tabs.length + 1}`, listeners: [] as ((m: ShareMsg) => void)[], closed: false, frozen: false };
     tabs.push(tab);
     const share: Share = {
       id: tab.id,
@@ -150,7 +168,7 @@ function browser() {
         // structured clone 的效果：收到的是複本
         const copy = JSON.parse(JSON.stringify(m)) as ShareMsg;
         log.push(copy);
-        for (const t of tabs) if (t !== tab && !t.closed) for (const l of t.listeners) l(copy);
+        for (const t of tabs) if (t !== tab && !t.closed && !t.frozen) for (const l of t.listeners) l(copy);
       },
       listen: (fn) => tab.listeners.push(fn),
       lead: (fn) => {
@@ -162,6 +180,10 @@ function browser() {
     return {
       ...h,
       id: tab.id,
+      /** 被瀏覽器凍結：收不到訊息 */
+      setFrozen: (v: boolean) => {
+        tab.frozen = v;
+      },
       /** 關閉分頁；crash 為 true 時不送撤回 (當掉或被系統終止) */
       close: (crash = false) => {
         if (!crash) h.hub.closing();
@@ -437,6 +459,50 @@ describe("分頁與視窗共用一條串流", () => {
     expect(live(a.opened).at(-1)!.topics).toEqual(["/api/agents", "/api/tasks"]);
   });
 
+  it("後來才訂閱已連線的 topic：補上最後的內容，不等下一次改變", async () => {
+    const b = browser();
+    const a = b.open();
+    a.hub.subscribe("/api/system", () => {});
+    await b.advance(SETTLE_MS);
+    live(a.opened)[0]!.emit({ topic: "/api/system", status: 200, age: 5, body: 1 });
+    await b.advance(1000);
+    const c = b.open();
+    const got: StreamEvent[] = [];
+    c.hub.subscribe("/api/system", (e) => got.push(e));
+    // 同一個分頁的另一個元件
+    a.hub.subscribe("/api/system", (e) => got.push(e));
+    await b.advance(SETTLE_MS);
+    expect(a.opened).toHaveLength(1);
+    expect(got.map((e) => [e.body, e.age]).sort()).toEqual([[1, 1005], [1, 1055]]);
+    // 沒有人要之後不留著
+    a.setHidden(true);
+    a.hub.visibilityChanged();
+    c.setHidden(true);
+    c.hub.visibilityChanged();
+    a.hub.subscribe("/api/system", (e) => got.push(e));
+    await b.advance(SETTLE_MS);
+    expect(got).toHaveLength(2);
+  });
+
+  it("leader 沒有回覆 (被凍結)：自己連線；它回來後再共用", async () => {
+    const b = browser();
+    const a = b.open();
+    const c = b.open();
+    a.setFrozen(true);
+    const got: unknown[] = [];
+    c.hub.subscribe("/api/agents", (e) => got.push(e.body));
+    await b.advance(SETTLE_MS);
+    expect(c.opened).toHaveLength(0);
+    await b.advance(LEADER_TTL_MS);
+    expect(live(c.opened).map((o) => o.topics)).toEqual([["/api/agents"]]);
+    live(c.opened)[0]!.emit({ topic: "/api/agents", status: 200, age: 0, body: 1 });
+    expect(got).toEqual([1]);
+    a.setFrozen(false);
+    await b.advance(BEAT_MS);
+    expect(live(c.opened)).toHaveLength(0);
+    expect(live(a.opened).map((o) => o.topics)).toEqual([["/api/agents"]]);
+  });
+
   it("連線狀態由 leader 分給其他分頁", async () => {
     const b = browser();
     const a = b.open();
@@ -500,5 +566,72 @@ describe("分頁與視窗共用一條串流", () => {
     expect(asShareMsg({ t: "nope" })).toBeNull();
     expect(asShareMsg(null)).toBeNull();
     expect(asShareMsg("want")).toBeNull();
+  });
+});
+
+const ev = (topic: string): StreamEvent => ({ topic, status: 200, age: 0, body: [] });
+
+describe("連線停住", () => {
+  it("沒有資料時顯示斷線並重連，收到資料後恢復", async () => {
+    const h = harness();
+    h.hub.subscribe("/api/chats", () => {});
+    await h.advance(SETTLE_MS);
+    h.opened[0]!.emit(ev("/api/chats"));
+    await h.advance(60_000);
+    expect(h.opened).toHaveLength(1);
+    h.setSilent(true);
+    await h.advance(STALL_MS + 2 * WATCH_MS);
+    expect(h.opened[0]!.signal.aborted).toBe(true);
+    expect(h.opened).toHaveLength(2);
+    expect(h.hub.connection().offline).toBe(true);
+    h.setSilent(false);
+    h.opened[1]!.emit(ev("/api/chats"));
+    expect(h.hub.connection()).toEqual({ offline: false, retryAt: null });
+  });
+
+  it("電腦喚醒：立即重連並通知補抓；連線正常時回到分頁只通知", async () => {
+    const c = clock();
+    const h = harness(c);
+    const got = vi.fn();
+    h.hub.onResume(got);
+    h.hub.subscribe("/api/chats", () => {});
+    await h.advance(SETTLE_MS);
+    await h.advance(5000);
+    h.hub.resumed();
+    expect(got).toHaveBeenCalledTimes(1);
+    expect(h.opened).toHaveLength(1);
+    h.setSilent(true);
+    c.sleep(3600_000);
+    await h.advance(WATCH_MS);
+    expect(got.mock.calls.length).toBeGreaterThan(1);
+    expect(h.opened).toHaveLength(2);
+  });
+
+  it("等待重試時網路恢復：立即重連", async () => {
+    const h = harness();
+    h.hub.subscribe("/api/chats", () => {});
+    await h.advance(SETTLE_MS);
+    for (let i = 0; i < 6; i++) {
+      h.opened.at(-1)!.end(new ApiError(0, "無法連線"));
+      await h.advance(i < 5 ? 17_000 : 1000);
+    }
+    const n = h.opened.length;
+    h.hub.resumed();
+    expect(h.opened).toHaveLength(n + 1);
+  });
+
+  it("隱藏的 leader 停住：其他分頁送來訂閱時就重連，並告訴它們斷線", async () => {
+    const b = browser();
+    const a = b.open();
+    const t = b.open();
+    a.setHidden(true);
+    a.hub.visibilityChanged();
+    t.hub.subscribe("/api/chats", () => {});
+    await b.advance(SETTLE_MS + 10);
+    expect(a.opened).toHaveLength(1);
+    a.setSilent(true);
+    await b.advance(STALL_MS + BEAT_MS);
+    expect(a.opened.length).toBeGreaterThan(1);
+    expect(t.hub.connection().offline).toBe(true);
   });
 });

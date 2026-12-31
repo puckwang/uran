@@ -141,9 +141,11 @@
 - `uran network list|allow <網域>|remove <網域>|pause|resume <網域>…`：網站白名單
     - [說明](policy.md#uran-networkuran-package)
     - `<網域>` 可為 `<主機>:<port>`：[說明](policy.md#hostport)
-- `uran host list|add <名稱> <帳號@主機[:port]> [--fingerprint <指紋>]|remove <名稱>`：加入[遠端的 uran](../hosts.md)
-    - `allow <公鑰> [--name <名稱>] [--follow]|allow --stop`：在遠端執行，讓其他電腦的 uran 連到這台；`--follow` 讓這台的設定[跟著](../hosts.md#設定跟著)那台，不帶時停止跟著
-    - `direct <名稱> --agent <Agent>|--all|--stop`：讓那台的主對話與流程使用這台的 Agent，預設不行
+- `uran host list|add <名稱> <帳號@主機[:port]> [--fingerprint <指紋>]|remove <名稱> [--wipe [--yes]]`：加入[遠端的 uran](../hosts.md)；`--wipe` 先[清除那一台](../encryption.md#撤銷主機)的 Secret 與金鑰
+    - `allow <公鑰> [--name <名稱>] [--follow]|allow --stop`：在遠端執行，讓其他電腦的 uran 連到這台；`--name` 為那台在這裡的名稱，預設 `manager`；`--follow` 讓這台的設定[跟著](../hosts.md#設定跟著)那台，不帶時停止跟著
+    - `direct <名稱> --agent <Agent>|--all|--stop`：讓那台的主對話與流程使用這台的 Agent，預設不行；`<主機>:<Agent>` 為另一台主機的，由這台轉送
+    - `share-server <名稱> --env <Environment>|--stop`：讓那台的 Agent 連這台的 Agent [分享的 server](../hosts.md#連-server)，預設不行；`<主機>:<Environment>` 為另一台主機的
+    - `memory [<名稱> [<Agent> [--accept [--theirs <檔案>]…|--refuse] [--yes]]]|memory <名稱> --mode <ask|auto|off>`：那台的 Agent 改過的[記憶](../hosts.md#記憶)，看差異、收下或不收
 - `uran ssh list|add <名稱> --to <帳號@主機[:port]> --key <檔> --known-hosts <檔> [--env 名稱] --yes|set <名稱> [--name 新名稱] [--to …] [--known-hosts <檔>] [--key <檔>] [--yes]|pause <名稱>…|resume <名稱>… --yes|remove <名稱>`：讓 agent 以 SSH 登入指定的主機；`list` 也列出公鑰
     - [說明](ssh.md)
 - `uran package list|allow <npm|nuget|pypi> <名稱>|remove …|pause|resume <npm|nuget|pypi> <名稱>…`：套件白名單
@@ -159,6 +161,7 @@
     - [說明](tasks.md#uran-improve)
 - `uran permission list|set <名稱> <模式> [--yes]|unset <名稱>`：權限模式 (詢問、通知、不通知、禁用)
     - [說明](policy.md#uran-permission)
+- `uran encrypt [status]|on [--host <名稱>] [--yes]|off [--host <名稱>]|unlock [--host <名稱>]|rotate [--yes]`：[加密](../encryption.md) Secret、機密檔案與私鑰
 - `uran secret list|set <名稱>|unset <名稱>`：秘密
     - [說明](#uran-secret)
 - `uran config get [key]|set <key> <value> [--yes]|unset <key> [--yes]`：其他設定
@@ -173,7 +176,9 @@
     - [說明](claude.md#uran-claude)
 - `uran approval list [--all]|show <id>|approve <id>|deny <id>`：核准 agent 的高風險操作
     - [說明](tasks.md#核准)
-- `uran db enable|disable`、`forward [主機 port]`、`url [主機 port]`：內建 PostgreSQL
+- `uran backup list|restore <時間> [--host <名稱>]`：備份與還原對話、任務、記憶與設定
+    - [說明](../backup.md)
+- `uran db enable|disable`、`restore <時間>`、`standby [主機]`、`promote`、`keep <主機>`、`switch <主機>`、`forward [主機 port]`、`url [主機 port]`：內建 PostgreSQL
     - [說明](#uran-db)
 - `uran web passwd|trust|open|cert`：WebUI
     - [說明](#uran-web)
@@ -261,7 +266,7 @@ uran secret list
 - `github-app-key`：GitHub App 的私鑰：只留在主機，任何容器都拿不到
     - 從檔案讀入：`uran secret set github-app-key < <檔案>.pem`，不能在終端機貼上
 - `gitlab-bot-token`：GitLab bot 的 token：只交給 oberon，agent 拿不到
-- `db-password`、`db-agent-password`：自動產生，不需要自己設定
+- `db-password`、`db-agent-password`、`db-replica-password`：自動產生，不需要自己設定
     - 只在第一次建立資料庫的 volume 時寫進資料庫；之後 `set`、`unset` 會警告：資料庫內仍是舊密碼，要另外以 `ALTER ROLE` 改
 - `registry-<名稱>`：[私有套件 registry](policy.md#私有套件-registry) 的憑證：只交給 portia，agent 拿不到
     - 只接受已設定且需要憑證的上游
@@ -322,7 +327,7 @@ apply? [yes/no/skip]: yes
 
 | 指令 | 內容 |
 |---|---|
-| `uran logs [-f] <服務>` | `egress`、`portia`、`audit`、`telemetry`、`miranda`、`oberon`、`egress-oberon`、`titania`、`umbriel`、`agent`、`db` |
+| `uran logs [-f] <服務>` | `egress`、`portia`、`audit`、`telemetry`、`miranda`、`oberon`、`egress-oberon`、`titania`、`umbriel`、`agent`、`db`、`db-relay` |
 | `uran logs [-f] agent-env-<名稱>` | default 以外的 Environment 的 agent 容器 |
 | `uran logs [-f]` | 所有要啟動的服務 (含 titania) 與每個 Environment 的 agent 容器 |
 | `uran logs daemon` | core daemon 與 miranda、oberon、titania 的 log，不需要容器引擎 |
@@ -337,6 +342,14 @@ apply? [yes/no/skip]: yes
 
 - `enable`、`disable`：啟用、停用內建 PostgreSQL
     - 停用時一併移除 WebUI 設的永久轉送 [`db.forward`](../configuration.md#db)
+- `restore <時間>`：[還原 PostgreSQL 的備份](../backup.md#postgresql)
+- `standby <主機>`：讓那台主機的 PostgreSQL [跟著這台複製](../hosts.md#資料庫)，它現在的資料先備份再換掉
+    - 不加參數：列出兩台的狀況
+    - `--stop`：不再複製，兩台各用各的
+- `promote`：連不上主庫時，把這台的備庫升為主庫
+- `keep <主機>`：斷線時兩台都寫過，留下哪一台的資料。`manager` 是這台電腦
+- `switch <主機>`：兩台都連著時換一台當主庫，不遺失資料
+- 以上四個會先詢問，`--yes` 略過
 - `forward [主機 port]`：把 db 轉送到主機 `127.0.0.1:<port>`，預設 port 15432
     - 給 TablePlus、DBeaver、psql 等工具，Ctrl-C 結束
     - 帳號 `agent_db_user`、資料庫 `agent_db`

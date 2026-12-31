@@ -5,7 +5,7 @@ import { api, ApiError } from "../api/client";
 import type { ForwardView } from "../api/types";
 import { forwardAt, httpsUrl } from "../lib/forwards";
 import { errorText } from "../lib/coreText";
-import { ReadOnlyScope, useHost } from "../lib/hosts";
+import { HERE, ReadOnlyScope, useHost } from "../lib/hosts";
 import { checkHostPort } from "../lib/validate";
 import { Btn, Dialog, Field, Tip } from "./ui";
 
@@ -27,14 +27,14 @@ export function ForwardAt({ f, web = false, onChanged }: { f: ForwardView; web?:
         )
       ) : f.local_error ? (
         <>
-          <span className="chip warn">這台電腦開不了</span>
+          <span className="chip warn">{HERE} 開不了</span>
           <Tip text={`${errorText(f.local_error) ?? f.local_error}${f.https ? "。\nHTTPS 轉送在兩台要用同一個 port：把其中一台的 web.dev_port 改成別的。" : ""}`} />
         </>
       ) : (
         <span className="dim">{f.active ? "開啟中…" : "—"}</span>
       )}
       {host !== null && !f.https && onChanged && (at !== null || f.local_error) && (
-        <button type="button" className="linkish" aria-label={`更換 ${f.port} 在這台電腦的 port`} onClick={() => setAsking(true)}>
+        <button type="button" className="linkish" aria-label={`更換 ${f.port} 在 ${HERE} 的 port`} onClick={() => setAsking(true)}>
           更換
         </button>
       )}
@@ -75,10 +75,10 @@ function PortDialog({ host, f, onClose, onSaved }: { host: string; f: ForwardVie
     }
   };
   return (
-    <Dialog open title={`${host} 的 ${f.port} 在這台電腦用哪個 port`} onClose={onClose}>
+    <Dialog open title={`${host} 的 ${f.port} 在 ${HERE} 用哪個 port`} onClose={onClose}>
       <form onSubmit={(e) => void save(e)} noValidate>
         <div className="dialog-b">
-          <Field label="這台電腦的 port" error={err ?? undefined}>
+          <Field label={`${HERE} 的 port`} error={err ?? undefined}>
             <input name="local_port" className="mono" inputMode="numeric" value={port} placeholder="自動選" onChange={(e) => setPort(e.target.value)} autoFocus />
           </Field>
         </div>

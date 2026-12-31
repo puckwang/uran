@@ -120,7 +120,7 @@ impl<'de> Deserialize<'de> for To {
     }
 }
 
-/// 做步驟的 Agent：這台的 `<Agent>`，或其他主機的 `<主機>/<Agent>`
+/// 做步驟的 Agent：這台的 `<Agent>`，或其他主機的 `<主機>:<Agent>`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct Doer(String);
@@ -142,7 +142,7 @@ impl<'de> Deserialize<'de> for Doer {
         if agent_name_ok(&s) || host_agent(&s).is_some() {
             return Ok(Doer(s));
         }
-        Err(serde::de::Error::custom("must be <agent> or <host>/<agent>"))
+        Err(serde::de::Error::custom("must be <agent> or <host>:<agent>"))
     }
 }
 
@@ -662,7 +662,7 @@ mod tests {
             |v| v["nodes"][0]["agents"] = json!(["vm/"]),
             |v| v["nodes"][0]["agents"] = json!(["/main"]),
             |v| v["nodes"][0]["agents"] = json!(["Vm/main"]),
-            |v| v["nodes"][0]["agents"] = json!(["vm/*"]),
+            |v| v["nodes"][0]["agents"] = json!(["vm:*"]),
             |v| v["nodes"][0]["text"] = json!("x".repeat(4097)),
             |v| v["nodes"][0]["text"] = json!("a\u{200b}b"),
             |v| v["nodes"][0]["approve"] = json!(true),

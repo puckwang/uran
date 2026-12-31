@@ -27,7 +27,7 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
     - 大小寫、空白、多的 `.`、全形字元都拒絕
     - 一次 1 到 64 個，不可重複
 - **設定值**：開關：`true`、`false`
-    - 數字：0 到 10^9 的整數
+    - 數字：0 到 10^9 的整數；`web.dev_port` 為 1024 到 65535
     - 文字：0 到 255 個字元，規則同標題，可為空
     - 選項：只能是列出的值
     - 清單：0 到 100 項，每項 1 到 255 個字元
@@ -44,6 +44,9 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
     - `size`：每頁筆數，20、50、100
 - **任務清單**：`status`：`open`、`all`
     - `q`：同稽核查詢，可為空；core 去掉前後空白，不分大小寫比對遮蔽後的標題
+    - `agent`：空白或 agent 名稱規則
+- **用量**：`range`：`1h`、`5h`、`24h`、`7d`、`30d`
+    - `agent`：空白或 agent 名稱規則
 - **Agent 的 CLAUDE.md 與 Tool 權限的基準**：`base`：64 個小寫 hex (開頁時內容的 SHA-256)
     - core 以目前檔案遮蔽後的內容重算，不相符就拒絕 (不寫檔、不寫稽核)
 - **主機稽核篩選**：同稽核查詢，另加
@@ -53,8 +56,9 @@ titania 與 core 用 `moons/titania/proto` 的同一套規則各驗一次。不�
 - **Prospero 紀錄**：`kind`：`tools`、`rejected`、`hosts`、`packages`，沒有 prompt
     - `agent`：空白或 agent 名稱規則
     - `hosts`、`packages` 的 `agent` 只能空白
+    - `outcome`：`all`，或這種紀錄有的結果 (`tools` 為 `failed`、`hosts` 為 `blocked`、`packages` 為 `failed`、`denied`)，其他組合拒絕
     - 其他同稽核查詢
-- **log**：`service`：`egress`、`portia`、`db`、`audit`、`telemetry`、`miranda`、`oberon`、`egress-oberon`、`agent`、`titania`、`tasks`、`daemon`
+- **log**：`service`：`egress`、`portia`、`db`、`db-relay`、`audit`、`telemetry`、`miranda`、`oberon`、`egress-oberon`、`agent`、`titania`、`tasks`、`daemon`
     - `lines`：100、500、1000
 - **分鐘數，整數**：學習模式：1 到 60
     - 讓 Agent 修改：1 到 480

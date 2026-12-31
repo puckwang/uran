@@ -1,5 +1,6 @@
 // 待辦 (docs/web/inbox.md)：等你的事分四類 (提問、通知、審核、追認)，與已處理的核准。
 
+import { HostPick } from "../components/HostBar";
 import { useHref, apiOn, type HostName, type OnHost, hostKey, HostTag, ItemScope, joinByTime, useHost, useMerged, useJoined, joinChats } from "../lib/hosts";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { ApiError } from "../api/client";
@@ -10,6 +11,12 @@ import { openConfirmations, unansweredFor, useConfirmations } from "../lib/confi
 import { AlertList, useAlerts } from "../components/Alerts";
 import { askingChats, inboxCounts, kindOf, KINDS, picks, toggleShow, WAITS, WORKING, workOf, type Kind } from "../lib/inbox";
 import { ConfirmCard } from "../components/NotedConfirmation";
+import { DbChooseCard } from "../components/DbPair";
+import { MemoryCard } from "../components/MemoryCard";
+import { RestoredCard } from "../components/RestoredCard";
+import { mustChoose, useDbPair } from "../lib/dbPair";
+import { openMemories, useMemories } from "../lib/memories";
+import { byHost, useRestored } from "../lib/restored";
 import { ReviewCard } from "../components/ReviewModal";
 import { openGroups, useReviews } from "../lib/reviews";
 import { DecideButtons } from "../components/DecideButtons";
@@ -26,6 +33,7 @@ import { noticeTo } from "../lib/notify";
 import { addSeen, closedNotices, closeNotices, hasNotice, openNotices, seenNotices, topNotices, usePageVisible } from "../lib/notices";
 import { noticeText } from "../lib/coreText";
 import { APPROVAL_QUERY, type ApprovalQuery } from "../lib/router";
+import { useUrlFilter } from "../lib/urlFilter";
 import { APPROVAL_WARN_S, secondsUntil } from "../lib/board";
 import { formatRemaining, formatTime, parseIso, query } from "../lib/format";
 import { approvalLabel } from "../lib/labels";
@@ -43,6 +51,7 @@ interface ApprovalFilter {
   scope: Scope;
   action: string;
   agent: string;
+  by: ApprovalQuery["by"];
   q: string;
 }
 
@@ -51,6 +60,7 @@ const matches = (a: ApprovalView, f: ApprovalFilter) =>
   (f.scope === "pending" ? a.status === "pending" : a.status !== "pending") &&
   (f.action === ALL || a.action === f.action) &&
   (f.agent === ALL || a.agent === f.agent) &&
+  (f.by === "" || (f.by === "agent" ? a.decided_by?.startsWith("agent:") === true : a.decided_by === f.by)) &&
   (f.q.trim() === `#${a.id}` || matchText(a.action, f.q) || matchText(actionLabel(a.action), f.q) || matchText(a.summary, f.q) || matchText(approvalLine(a), f.q) || matchText(a.agent, f.q) || (approvalTask(a.task_id) !== null && matchText(String(a.task_id), f.q)));
 
 const expiresAt = (a: ApprovalView) => {
@@ -123,6 +133,13 @@ function scheduledByHost(notices: readonly OnHost<NoticeView>[], now: number): M
 }
 
 const effectText = (left: number) => (left > 0 ? `${left} 秒後生效` : "即將生效");
+
+const BY_OPTIONS: { value: ApprovalQuery["by"]; label: string }[] = [
+  { value: "", label: "全部" },
+  { value: "user", label: "你" },
+  { value: "auto", label: "權限模式" },
+  { value: "agent", label: "主對話" },
+];
 
 /** 決定者 (core 的 `decided_by`)；逾期等沒有人決定的為 null */
 export function decidedText(by: string | null | undefined): string | null {
@@ -288,6 +305,7 @@ const NOTICE_KIND: Record<string, string> = {
   agent: "Agent 通知",
   claude_review: "設定待檢視",
   tuned: "Agent 改設定",
+  backup_failed: "備份失敗",
   flow_edit: "Agent 改流程",
 };
 
@@ -446,35 +464,9 @@ function Asking({ c }: { c: OnHost<ChatView> }) {
 export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: ApprovalQuery; side?: boolean }) {
   const pageHost = useHost();
   const href = useHref();
-  const [scope, setScope] = useState<Scope>(filter.status);
-  const [show, setShow] = useState(filter.show);
-  const [type, setType] = useState(filter.kind);
-  const [agent, setAgent] = useState(filter.agent);
-  const [q, setQ] = useState(filter.q);
-  // 網址換了 (導覽、上一頁：每次 hashchange 都是新的 filter 物件) 時以網址的篩選為準
-  const [lastFilter, setLastFilter] = useState(filter);
-  if (filter !== lastFilter) {
-    setLastFilter(filter);
-    setScope(filter.status);
-    setShow(filter.show);
-    setType(filter.kind);
-    setAgent(filter.agent);
-    setQ(filter.q);
-  }
+  const [{ status: scope, show, kind: type, agent, by, q }, set] = useUrlFilter(filter, filter, (f) => (side ? null : href({ page: "approvals", filter: { ...f, q: f.q.trim() === "" ? "" : f.q } })));
   // 篩選只對核准有用：帶著篩選時只列核准
-  const filtered = type !== ALL || agent !== ALL || q.trim() !== "";
-  // 篩選寫進網址 (不加入上一頁的紀錄、不觸發換頁)：重新整理或分享連結後還在。
-  // 只在使用者改篩選時寫：effect 寫的話，可能蓋掉剛換掉、還沒觸發 hashchange 的網址
-  const set = (patch: Partial<ApprovalQuery>) => {
-    const f = { status: scope, show, kind: type, agent, q, ...patch };
-    setScope(f.status);
-    setShow(f.show);
-    if (patch.kind !== undefined) setType(patch.kind);
-    if (patch.agent !== undefined) setAgent(patch.agent);
-    if (patch.q !== undefined) setQ(patch.q);
-    const h = href({ page: "approvals", filter: { ...f, q: f.q.trim() === "" ? "" : f.q } });
-    if (!side && window.location.hash !== h) window.history.replaceState(window.history.state, "", h);
-  };
+  const filtered = type !== ALL || agent !== ALL || by !== "" || q.trim() !== "";
   // 即時更新：CLI、其他分頁處理或到期的核准自動從清單消失
   const { data: every, error, initial, refreshing, reload } = useMerged<ApprovalView>(`/api/approvals${query({ status: scope === "pending" ? "pending" : "all" })}`, { ...POLL, keep: true, keepKey: scope });
   const data = useMemo(() => every && listedApprovals(every, q), [every, q]);
@@ -492,7 +484,7 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
     const going = (a: OnHost<ApprovalView>) => Number(workOf(chats, a.host, a.chat) === WORKING);
     return sortKey === "expiry" ? list.sort((a, b) => going(a) - going(b)) : list;
   }, [data, sortKey, chats]);
-  const view = useFilteredPage(sorted, { scope, action: type, agent, q }, matches);
+  const view = useFilteredPage(sorted, { scope, action: type, agent, by, q }, matches);
   const typeOptions = useMemo(() => optionsOf((data ?? []).map((a) => a.action), type, actionLabel), [data, type]);
   const agentOptions = useMemo(() => optionsOf((data ?? []).map((a) => a.agent), agent), [data, agent]);
   const notices = useMerged<NoticeView>(scope === "pending" ? "/api/notices" : null, { ...POLL, keep: true }, joinByTime((n) => Date.parse(n.created)));
@@ -536,12 +528,17 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
   const of = (k: Kind) => alerts.items.filter((a) => kindOf(a) === k);
   const reviews = useReviews();
   const reviewing = useMemo(() => openGroups((reviews.list ?? []).filter((c) => pageHost === null || (c.host ?? null) === pageHost)), [reviews.list, pageHost]);
+  const restored = useRestored();
+  const heldByHost = byHost(restored.data);
+  const memories = useMemories();
+  const db = useDbPair();
+  const chooseDb = mustChoose(db.data);
   const confirms = useConfirmations();
   const noted = (confirms.list ?? []).filter((c) => c.state === "open").sort((a, b) => a.created_ms - b.created_ms || a.id - b.id);
   const notedGuard = useRowGuard(noted.map((c) => hostKey(c.host, c.id)));
   const asking = askingChats([...chats.values()]);
   const pendingCount = scope === "pending" ? yours(every ?? []).length : (overview.data?.status.approvals_pending ?? 0);
-  const counts = inboxCounts({ approvals: pendingCount, reviews: reviewing.length, confirms: noted.length, asking: asking.length }, alerts.items);
+  const counts = inboxCounts({ approvals: pendingCount, reviews: reviewing.length, restored: heldByHost.length, memories: openMemories(memories.data), databases: chooseDb ? 1 : 0, confirms: noted.length, asking: asking.length }, alerts.items);
   // 通知的清單在下面列出，提醒不再重複一列
   const noticeAlerts = of("notice").filter((a) => !/(^|\/)(agent_)?notices:/.test(a.key));
   const noticeList = notices.data ?? [];
@@ -566,7 +563,7 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
               <>
                 沒有符合的項目
                 <span className="empty-act">
-                  <Btn onClick={() => set({ kind: ALL, agent: ALL, q: "" })}>清除篩選</Btn>
+                  <Btn onClick={() => set({ kind: ALL, agent: ALL, by: "", q: "" })}>清除篩選</Btn>
                 </span>
               </>
             ) : (
@@ -636,7 +633,7 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
         {scope === "pending" && (
           <div className="in-chips" role="group" aria-label="顯示">
             {(Object.keys(KINDS) as Kind[]).map((k) => (
-              <button key={k} type="button" className={on.includes(k) ? "in-chip on" : "in-chip"} aria-pressed={on.includes(k)} onClick={() => set({ show: toggleShow(show, k), kind: ALL, agent: ALL, q: "" })}>
+              <button key={k} type="button" className={on.includes(k) ? "in-chip on" : "in-chip"} aria-pressed={on.includes(k)} onClick={() => set({ show: toggleShow(show, k), kind: ALL, agent: ALL, by: "", q: "" })}>
                 {on.includes(k) && <Icon name="check" size={14} />}
                 {KINDS[k].name}
                 {counts[k] > 0 && <span className={k === "ask" ? "num hot" : "num"}>{counts[k]}</span>}
@@ -644,15 +641,17 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
             ))}
           </div>
         )}
+        {!side && <HostPick at="filter" />}
         <span className="sp" />
-        <button type="button" className="linkbtn" onClick={() => set({ status: scope === "done" ? "pending" : "done", kind: ALL, agent: ALL, q: "" })}>
+        <button type="button" className="linkbtn" onClick={() => set({ status: scope === "done" ? "pending" : "done", kind: ALL, agent: ALL, by: "", q: "" })}>
           {scope === "done" ? "回到待辦" : "已處理"}
         </button>
       </div>
       {(scope === "done" || filtered || (shows("review") && pendingCount > FILTER_FROM)) && (
-        <Filters active={activeCount([[type, ALL], [agent, ALL], [q, ""]])}>
+        <Filters active={activeCount([[type, ALL], [agent, ALL], [by, ""], [q, ""]])}>
           <Dropdown label="類型" value={type} options={typeOptions} onChange={(v) => set({ kind: v })} />
           <Dropdown label="Agent" value={agent} options={agentOptions} onChange={(v) => set({ agent: v })} />
+          {scope === "done" && <Dropdown label="決定者" value={by} options={BY_OPTIONS} onChange={(v) => set({ by: v })} />}
           <SearchBox value={q} onChange={(v) => set({ q: v })} placeholder="關鍵字" />
           <Dropdown label="排序" value={sortKey} options={SORTS[scope]} onChange={setSort} />
         </Filters>
@@ -680,6 +679,9 @@ export function Approvals({ filter = APPROVAL_QUERY, side = false }: { filter?: 
           <Section kind="review" count={filtered ? view.total : counts.review}>
             {!filtered && <AlertList of={alerts} items={of("review")} />}
             {(filtered || pendingCount > 0 || unread) && approvals}
+            {!filtered && chooseDb && <DbChooseCard v={db.data!} reload={db.reload} />}
+            {!filtered && heldByHost.map((h) => <RestoredCard key={h.host ?? ""} host={h.host} items={h.items} reload={restored.reload} />)}
+            {!filtered && (memories.data ?? []).map((m) => <MemoryCard key={`${m.from} ${m.agent} ${m.digest}`} m={m} reload={memories.reload} />)}
             {!filtered &&
               reviewing.map((g) => {
                 const c = g.items[0]!;

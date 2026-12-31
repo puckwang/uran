@@ -637,28 +637,6 @@ a.menu-item {
 .navc-more {
   height: 1px;
 }
-.navc-arch {
-  border-top: 1px solid var(--line);
-  padding-top: 4px;
-}
-.navc-ah {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  padding: 6px 16px;
-  border: 0;
-  background: none;
-  color: var(--dim);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  text-align: left;
-}
-.navc-ah:hover {
-  color: var(--fg);
-}
 .nav .navc-row .navc-row-t {
   display: inline-flex;
   align-items: center;
@@ -1270,57 +1248,98 @@ body:has(.app-held) #toasts {
   }
 }
 
-/* 加入的主機：選看哪一台 (HostBar)、連不上的橫幅 (HostsDown，樣式同 .offline) 與清單中的主機名稱 (HostTag) */
-.host-bar {
-  flex: none;
-  display: flex;
-  flex-wrap: wrap;
+/* 加入的主機：選看哪一台 (HostPick) 與清單中的主機名稱 (HostTag) */
+.host-pick {
+  display: inline-flex;
   align-items: center;
-  gap: 6px 12px;
-  padding: 8px 16px;
-  border-bottom: 1px solid var(--line);
+  gap: 6px;
+  min-width: 0;
   font-size: 13px;
+}
+.host-pick .drop {
+  width: auto;
+  min-width: 150px;
+  max-width: 260px;
+}
+.host-pick-title {
+  margin-left: 4px;
+}
+.title:has(.host-note) {
+  flex-wrap: wrap;
 }
 .host-seg button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 6px;
   max-width: 240px;
 }
-.host-seg button.off:not(.on) {
-  color: var(--mute);
+.host-h {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
-.host-note,
-.host-down {
+.host-note {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
-}
-.host-note {
+  font-size: 13px;
   color: var(--dim);
 }
-.hosts-down {
+/* 窄螢幕的篩選按鈕與留在外面的主機選單 */
+.filt-row {
+  display: flex;
   flex-wrap: wrap;
-  gap: 2px 20px;
+  align-items: center;
+  gap: 8px;
+}
+.filt-row .filt-tog {
+  align-self: auto;
+}
+/* 選項文字前的圖示 */
+.sel-ic {
+  flex: none;
+  display: inline-flex;
+  color: var(--dim);
+}
+.sel-o {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.host-down .tipb {
+  flex: none;
+  cursor: inherit;
+}
+.sel-pop li .icon {
+  flex: none;
 }
 .host-tag {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   width: fit-content;
   flex: none;
   max-width: 120px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   vertical-align: middle;
   padding: 0 6px;
   border-radius: var(--radius);
   font-size: 11px;
   font-weight: 400;
   line-height: 18px;
+  white-space: nowrap;
   background: var(--pill);
   color: var(--dim);
+}
+.host-tag > .icon {
+  flex: none;
+}
+.host-tag-n {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 /* 連不上：資料可能是舊的 */
 .host-tag.off {
@@ -1328,6 +1347,149 @@ body:has(.app-held) #toasts {
   box-shadow: inset 0 0 0 1px var(--line);
   color: var(--mute);
 }
+/* 合計與紀錄少了哪一台 (HostLate) */
+.host-late {
+  margin: 0;
+  padding: 0 20px 6px;
+  font-size: 13px;
+  color: var(--dim);
+}
+.us-body .host-late {
+  padding: 0;
+}
+.au-hostc {
+  white-space: nowrap;
+}
+.au-next {
+  padding: 10px 20px;
+}
+
+/* 頂列的主機連線 (HostStatus)：燈號疊在主機圖示的角落，和旁邊任務狀態的圓點分開 */
+.hdr .hdr-hosts {
+  gap: 8px;
+}
+.hs-box {
+  position: relative;
+  display: inline-flex;
+}
+.hs-lamp {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #54b054;
+}
+.hs-lamp.try {
+  background: #e8b830;
+}
+.hs-lamp.off {
+  background: #f1707b;
+}
+.hs-box .hs-lamp {
+  position: absolute;
+  right: -5px;
+  bottom: -4px;
+  box-sizing: content-box;
+  border: 2px solid var(--bar);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .hs-lamp.try {
+    animation: hs-blink 1.2s ease-in-out infinite;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hs-lamp.try {
+    background: none;
+    box-shadow: inset 0 0 0 2px #e8b830;
+  }
+}
+@keyframes hs-blink {
+  50% {
+    opacity: 0.25;
+  }
+}
+.hs-n {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hdr .menu:has(.hs-panel) {
+  width: 320px;
+  max-width: calc(100vw - 16px);
+}
+.hs-panel {
+  padding: 4px 12px 8px;
+  font-size: 13px;
+  max-height: 60vh;
+  overflow: auto;
+}
+.hs-panel ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.hs-panel li {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.hs-h {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.hs-h strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hs-w {
+  flex: none;
+}
+.hs-w.try {
+  color: var(--warn);
+}
+.hs-w.off {
+  color: var(--bad);
+}
+.hs-panel dl {
+  margin: 6px 0 0 20px;
+}
+.hs-panel dl > div {
+  display: flex;
+  gap: 8px;
+}
+.hs-panel dt {
+  flex: 0 0 64px;
+  color: var(--mute);
+}
+.hs-panel dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.hs-more {
+  display: inline-block;
+  padding-top: 10px;
+}
+@media (max-width: 720px) {
+  .hdr .hdr-hosts {
+    justify-content: center;
+    min-width: 44px;
+  }
+  .hdr .menu:has(.hs-panel) {
+    position: fixed;
+    top: 52px;
+    left: 8px;
+    right: 8px;
+    width: auto;
+  }
+}
+@media (max-width: 400px) {
+  .hdr .hdr-hosts {
+    min-width: 36px;
+  }
+}
+
 /* 對話清單很窄：先讓標題 */
 .navc-row .host-tag,
 .navc-sb .host-tag {
@@ -1360,7 +1522,8 @@ body:has(.app-held) #toasts {
   padding: 0;
   list-style: none;
 }
-.hosts-follow .hosts-extra {
+.hosts-follow .hosts-extra,
+.hosts-servers .hosts-extra {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1371,15 +1534,7 @@ body:has(.app-held) #toasts {
   justify-content: space-between;
   gap: 8px;
 }
-.hosts-h {
-  margin: 20px 0 4px;
-  font-size: 14px;
-}
-.hosts-list + .hosts-h {
-  padding-top: 16px;
-  border-top: 1px solid var(--line);
-}
-.hosts-cmd {
+.hosts-list + .hosts-cmd {
   display: flex;
   align-items: center;
   gap: 8px;

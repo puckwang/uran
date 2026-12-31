@@ -163,6 +163,9 @@ fn default_answer() -> Answer {
             "network.list" => json!([{"domain": "pypi.org", "include_subdomains": false, "secret": "x"}]),
             "packages.list" => json!([{"ecosystem": "npm", "name": "react"}]),
             "secrets.status" => json!([{"name": "github", "set": true, "updated": null}]),
+            "access.get" => {
+                json!({"home": null, "web_cert_custom": false, "web_cert_until_ms": null, "hosts": [], "incoming": true, "computers": [], "follows": null})
+            }
             "version" => json!({
                 "uran": "0.1.0", "claude_code": "2.1.335",
                 "agent_image_built_ms": 1764633600000_i64, "agent_image_stale_days": 9,
@@ -612,8 +615,9 @@ async fn api_requires_login() {
         "/api/session",
         "/api/overview",
         "/api/agents",
-        "/api/tasks?status=open&q=",
+        "/api/tasks?status=open&q=&agent=",
         "/api/settings/secrets",
+        "/api/settings/access",
     ] {
         let r = send(h.addr, "GET", p, &base(), "").await;
         assert_eq!(r.status, 401, "{p}");
@@ -924,18 +928,22 @@ async fn json_is_strict() {
     // 查詢字串
     for p in [
         "/api/tasks",
-        "/api/tasks?status=done&q=",
-        "/api/tasks?status=open&status=all&q=",
-        "/api/tasks?status=open&q=&x=1",
+        "/api/tasks?status=done&q=&agent=",
+        "/api/tasks?status=open&status=all&q=&agent=",
+        "/api/tasks?status=open&q=&x=1&agent=",
         // 任務的關鍵字：必填、不重複、規則同稽核的關鍵字 (長度、看不見的字元、換行、編碼變形)
-        "/api/tasks?status=open",
-        "/api/tasks?status=open&q=a&q=b",
-        "/api/tasks?status=open&q=a&Q=b",
-        "/api/tasks?status=open&q=%E2%80%AE",
-        "/api/tasks?status=open&q=a%0Ab",
-        "/api/tasks?status=open&q=a%00b",
-        "/api/tasks?status=open&q=%zz",
-        "/api/tasks?status=open&q=%C0%AF",
+        "/api/tasks?status=open&agent=",
+        "/api/tasks?status=open&q=a&q=b&agent=",
+        "/api/tasks?status=open&q=a&Q=b&agent=",
+        "/api/tasks?status=open&q=%E2%80%AE&agent=",
+        "/api/tasks?status=open&q=a%0Ab&agent=",
+        "/api/tasks?status=open&q=a%00b&agent=",
+        "/api/tasks?status=open&q=%zz&agent=",
+        "/api/tasks?status=open&q=%C0%AF&agent=",
+        "/api/tasks?status=open&q=",
+        "/api/tasks?status=open&q=&agent=Main",
+        "/api/tasks?status=open&q=&agent=a%27%20OR%201",
+        "/api/tasks?status=open&q=&agent=a&agent=b",
         "/api/agents?x=1",
         "/api/audit?source=host&days=0&q=&page=1&size=50",
         "/api/audit?source=host&days=1&q=&page=1001&size=50",
@@ -982,14 +990,24 @@ async fn json_is_strict() {
 async fn api_results_have_a_fixed_structure() {
     let h = start().await;
     let l = login(h.addr).await;
-    let r = send(h.addr, "GET", "/api/tasks?status=open&q=", &l.get(), "").await;
+    let r = send(h.addr, "GET", "/api/tasks?status=open&q=&agent=", &l.get(), "").await;
     assert_eq!(r.status, 200);
     assert_eq!(r.json()[0]["title"], "修 bug");
-    assert_eq!(h.core.last()["args"], json!({"all": false, "q": ""}));
+    assert_eq!(h.core.last()["args"], json!({"all": false, "q": "", "agent": ""}));
     // 關鍵字原樣 (解碼後) 交給 core 篩選
-    let r = send(h.addr, "GET", "/api/tasks?status=all&q=MR%20!34", &l.get(), "").await;
+    let r = send(
+        h.addr,
+        "GET",
+        "/api/tasks?status=all&q=MR%20!34&agent=dev",
+        &l.get(),
+        "",
+    )
+    .await;
     assert_eq!(r.status, 200);
-    assert_eq!(h.core.last()["args"], json!({"all": true, "q": "MR !34"}));
+    assert_eq!(
+        h.core.last()["args"],
+        json!({"all": true, "q": "MR !34", "agent": "dev"})
+    );
     let r = send(h.addr, "GET", "/api/approvals?status=all", &l.get(), "").await;
     assert_eq!(r.json()[0]["id"], 4);
     assert_eq!(h.core.last()["args"], json!({"all": true}));
@@ -1352,17 +1370,17 @@ async fn cookie_alone_is_useless_on_every_api() {
             }
             // 合法的查詢字串 (確認被擋的是 token，不是查詢字串)
             let target = match path.as_str() {
-                "/api/tasks" if m == Method::GET => "/api/tasks?status=open&q=".to_string(),
+                "/api/tasks" if m == Method::GET => "/api/tasks?status=open&q=&agent=".to_string(),
                 "/api/approvals" => "/api/approvals?status=all".to_string(),
                 "/api/audit" => "/api/audit?source=host&days=1&q=&page=1&size=50".to_string(),
                 "/api/audit/summary" => "/api/audit/summary?days=1".to_string(),
-                "/api/audit/records" => "/api/audit/records?kind=tools&days=1&q=&agent=&page=1&size=20".to_string(),
+                "/api/audit/records" => "/api/audit/records?kind=tools&days=1&q=&agent=&outcome=all&page=1&size=20".to_string(),
                 "/api/audit/host" => {
                     "/api/audit/host?days=1&q=&category=main&origin=all&event=&page=1&size=20".to_string()
                 }
                 "/api/logs" => "/api/logs?service=tasks&lines=100".to_string(),
                 "/api/dashboard" => "/api/dashboard?range=1h".to_string(),
-                "/api/usage" => "/api/usage?range=5h".to_string(),
+                "/api/usage" => "/api/usage?range=5h&agent=&tool=".to_string(),
                 "/api/usage/session" => "/api/usage/session?agent=main&session=2926dd8c-1234".to_string(),
                 "/api/gitlab/list" => "/api/gitlab/list?kind=mr&state=&project=&q=&labels=&author=&assignee=&reviewer=&milestone=&draft=&target=&updated=&sort=&page=".to_string(),
                 "/api/gitlab/item" => "/api/gitlab/item?kind=mr&project=1&iid=2&section=overview&page=&q=".to_string(),
@@ -1388,8 +1406,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 184 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 184, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 196 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 196, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -1407,6 +1425,7 @@ async fn cookie_alone_is_useless_on_every_api() {
         "POST /api/settings/config",
         "POST /api/settings/config/cancel",
         "POST /api/settings/secrets",
+        "GET /api/settings/access",
         "GET /api/settings/version",
         "POST /api/system/update-claude",
         "GET /api/quota",
@@ -1675,7 +1694,7 @@ async fn token_appears_only_in_the_login_response() {
         ("GET", "/api/session", l.cookie_only(), ""),
         ("GET", "/api/overview", l.get(), ""),
         ("GET", "/api/nope", l.get(), ""),
-        ("GET", "/api/tasks?status=x&q=", l.get(), ""),
+        ("GET", "/api/tasks?status=x&q=&agent=", l.get(), ""),
         ("PUT", "/api/tasks", l.get(), ""),
         ("GET", "/api/login", l.get(), ""),
         ("POST", "/api/tasks", l.post(), "{"),
@@ -2278,7 +2297,9 @@ fn admin_answer() -> Answer {
             "quota.get" => json!({"agent": "main", "updated": 1, "five_hour": {"used": 42, "resets_at": 2},
                 "seven_day": null}),
             "usage.get" => json!({"from_ms": 1, "bucket_ms": 60000, "trend": [{"input": 1, "output": 2,
-                "cache_read": 3, "cache_creation": 4, "cache_creation_1h": 1}], "sessions": [], "session_count": 0, "models": [], "tools": [], "skills": []}),
+                "cache_read": 3, "cache_creation": 4, "cache_creation_1h": 1}], "sessions": [], "agents": ["main"], "tool_names": ["Bash"], "session_count": 0, "models": [], "tools": [], "skills": [],
+                "talks": {"threads": [{"id": "t1", "agent": "dev", "title": null, "root": "main"}],
+                          "list": [{"from": "agent:main", "to": "thread:t1", "count": 2, "last_ms": 1, "kinds": {"spawn": 1, "message": 1}}]}}),
             "usage.session" => json!({"found": false, "main": null, "subagents": []}),
             "dashboard.get" => json!({"from_ms": 1, "bucket_ms": 300000, "trend": [{"done": 1, "failed": 0,
                 "approvals": 2}], "approvals": {"requested": 2, "decided": 1, "avg_response_s": 60, "expired": 0},
@@ -2363,7 +2384,7 @@ async fn admin_views_have_a_fixed_structure() {
         ("/api/auto", "auto.status"),
         ("/api/audit/summary?days=7", "audit.summary"),
         (
-            "/api/audit/records?kind=tools&days=7&q=git&agent=main&page=1&size=20",
+            "/api/audit/records?kind=tools&days=7&q=git&agent=main&outcome=all&page=1&size=20",
             "audit.records",
         ),
         (
@@ -2392,7 +2413,7 @@ async fn admin_views_have_a_fixed_structure() {
     let r = send(
         h.addr,
         "GET",
-        "/api/audit/records?kind=hosts&days=1&q=&agent=&page=2&size=100",
+        "/api/audit/records?kind=hosts&days=1&q=&agent=&outcome=all&page=2&size=100",
         &l.get(),
         "",
     )
@@ -2400,7 +2421,7 @@ async fn admin_views_have_a_fixed_structure() {
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(
         h.core.last()["args"],
-        json!({"kind": "hosts", "days": 1, "q": "", "agent": "", "page": 2, "size": 100})
+        json!({"kind": "hosts", "days": 1, "q": "", "agent": "", "outcome": "all", "page": 2, "size": 100})
     );
     // core 的結果有多的欄位 (例如 environ)：502
     let r = send(h.addr, "GET", "/api/agents/usage", &l.get(), "").await;
@@ -2492,26 +2513,64 @@ async fn auto_run_session_is_strict() {
 async fn admin_queries_reject_bypass_attempts() {
     let h = start_with(admin_answer()).await;
     let l = login(h.addr).await;
-    let ok = "kind=tools&days=7&q=&agent=&page=1&size=20";
+    let ok = "kind=tools&days=7&q=&agent=&outcome=all&page=1&size=20";
     for (query, field) in [
         // prompt 不在白名單
-        ("kind=prompts&days=7&q=&agent=&page=1&size=20", Some("kind")),
-        ("kind=Tools&days=7&q=&agent=&page=1&size=20", Some("kind")),
-        ("kind=tools&days=0&q=&agent=&page=1&size=20", Some("days")),
-        ("kind=tools&days=91&q=&agent=&page=1&size=20", Some("days")),
-        ("kind=tools&days=07&q=&agent=&page=1&size=20", Some("days")),
-        ("kind=tools&days=%2B7&q=&agent=&page=1&size=20", Some("days")),
-        ("kind=tools&days=7&q=a%E2%80%AEb&agent=&page=1&size=20", Some("q")),
-        ("kind=tools&days=7&q=a%0Ab&agent=&page=1&size=20", Some("q")),
-        ("kind=tools&days=7&q=&agent=Main&page=1&size=20", Some("agent")),
-        ("kind=tools&days=7&q=&agent=..%2Fx&page=1&size=20", Some("agent")),
-        ("kind=tools&days=7&q=&agent=--json&page=1&size=20", Some("agent")),
-        ("kind=tools&days=7&q=&agent=&page=1001&size=20", Some("page")),
-        ("kind=tools&days=7&q=&agent=&page=1&size=21", Some("size")),
+        ("kind=prompts&days=7&q=&agent=&outcome=all&page=1&size=20", Some("kind")),
+        ("kind=Tools&days=7&q=&agent=&outcome=all&page=1&size=20", Some("kind")),
+        ("kind=tools&days=0&q=&agent=&outcome=all&page=1&size=20", Some("days")),
+        ("kind=tools&days=91&q=&agent=&outcome=all&page=1&size=20", Some("days")),
+        ("kind=tools&days=07&q=&agent=&outcome=all&page=1&size=20", Some("days")),
+        (
+            "kind=tools&days=%2B7&q=&agent=&outcome=all&page=1&size=20",
+            Some("days"),
+        ),
+        (
+            "kind=tools&days=7&q=a%E2%80%AEb&agent=&outcome=all&page=1&size=20",
+            Some("q"),
+        ),
+        ("kind=tools&days=7&q=a%0Ab&agent=&outcome=all&page=1&size=20", Some("q")),
+        (
+            "kind=tools&days=7&q=&agent=Main&outcome=all&page=1&size=20",
+            Some("agent"),
+        ),
+        (
+            "kind=tools&days=7&q=&agent=..%2Fx&outcome=all&page=1&size=20",
+            Some("agent"),
+        ),
+        (
+            "kind=tools&days=7&q=&agent=--json&outcome=all&page=1&size=20",
+            Some("agent"),
+        ),
+        (
+            "kind=tools&days=7&q=&agent=&outcome=all&page=1001&size=20",
+            Some("page"),
+        ),
+        ("kind=tools&days=7&q=&agent=&outcome=all&page=1&size=21", Some("size")),
+        (
+            "kind=tools&days=7&q=&agent=&outcome=Failed&page=1&size=20",
+            Some("outcome"),
+        ),
+        ("kind=tools&days=7&q=&agent=&outcome=&page=1&size=20", Some("outcome")),
+        (
+            "kind=tools&days=7&q=&agent=&outcome=--json&page=1&size=20",
+            Some("outcome"),
+        ),
         // 重複、未知、缺少
-        ("kind=tools&kind=hosts&days=7&q=&agent=&page=1&size=20", None),
-        ("kind=tools&days=7&q=&agent=&page=1&size=20&limit=10000", None),
-        ("kind=tools&days=7&q=&agent=&page=1", None),
+        ("kind=tools&days=7&q=&agent=&page=1&size=20", None),
+        (
+            "kind=tools&days=7&q=&agent=&outcome=all&outcome=failed&page=1&size=20",
+            None,
+        ),
+        (
+            "kind=tools&kind=hosts&days=7&q=&agent=&outcome=all&page=1&size=20",
+            None,
+        ),
+        (
+            "kind=tools&days=7&q=&agent=&outcome=all&page=1&size=20&limit=10000",
+            None,
+        ),
+        ("kind=tools&days=7&q=&agent=&outcome=all&page=1", None),
         ("KIND=tools&days=7&q=&agent=&page=1&size=20", None),
     ] {
         let r = send(h.addr, "GET", &format!("/api/audit/records?{query}"), &l.get(), "").await;
@@ -2548,10 +2607,20 @@ async fn usage_is_strict() {
     let h = start_with(admin_answer()).await;
     let l = login(h.addr).await;
     for range in ["1h", "5h", "24h", "7d", "30d"] {
-        let r = send(h.addr, "GET", &format!("/api/usage?range={range}"), &l.get(), "").await;
+        let r = send(
+            h.addr,
+            "GET",
+            &format!("/api/usage?range={range}&agent=main&tool=Bash"),
+            &l.get(),
+            "",
+        )
+        .await;
         assert_eq!(r.status, 200, "{range}: {}", r.body);
         assert_eq!(h.core.last()["op"], "usage.get");
-        assert_eq!(h.core.last()["args"], json!({"range": range}));
+        assert_eq!(
+            h.core.last()["args"],
+            json!({"range": range, "agent": "main", "tool": "Bash"})
+        );
     }
     let r = send(
         h.addr,
@@ -2569,10 +2638,20 @@ async fn usage_is_strict() {
     let n = h.core.ops().len();
     for path in [
         "/api/usage",
-        "/api/usage?range=1H",
-        "/api/usage?range=90d",
-        "/api/usage?range=1h&range=7d",
-        "/api/usage?range=1h&agent=main",
+        "/api/usage?range=1H&agent=&tool=",
+        "/api/usage?range=90d&agent=&tool=",
+        "/api/usage?range=1h",
+        "/api/usage?range=1h&agent=Main&tool=",
+        "/api/usage?range=1h&agent=..%2Fx&tool=",
+        "/api/usage?range=1h&agent=&range=7d&tool=",
+        "/api/usage?range=1h&agent=&agent=main&tool=",
+        // 每個參數必填、各一次
+        "/api/usage?range=1h&agent=",
+        "/api/usage?range=1h&agent=&tool=Bash&tool=Read",
+        "/api/usage?range=1h&agent=&tool=a%00",
+        "/api/usage?range=1h&agent=&tool=a%0Ab",
+        "/api/usage?range=1h&agent=&tool=%E2%80%AE",
+        "/api/usage?range=1h&agent=&tool=%FF",
         "/api/usage/session?agent=main",
         "/api/usage/session?agent=main&session=..%2F..%2Fetc%2Fpasswd",
         "/api/usage/session?agent=main&session=../x",
@@ -3253,13 +3332,13 @@ async fn web_events_are_sent_to_core() {
     let mut poll = l.get();
     poll.push("X-Uran-Poll: 1".into());
     for _ in 0..3 {
-        send(h.addr, "GET", "/api/tasks?status=open&q=", &l.get(), "").await;
+        send(h.addr, "GET", "/api/tasks?status=open&q=&agent=", &l.get(), "").await;
     }
-    send(h.addr, "GET", "/api/tasks?status=all&q=", &l.get(), "").await;
+    send(h.addr, "GET", "/api/tasks?status=all&q=&agent=", &l.get(), "").await;
     // 編碼變形、型別不合格：同一筆 (合併) 或不記
-    send(h.addr, "GET", "/api/tasks?%73tatus=%6Fpen&%71=", &l.get(), "").await;
+    send(h.addr, "GET", "/api/tasks?%73tatus=%6Fpen&%71=&%61gent=", &l.get(), "").await;
     assert_eq!(
-        send(h.addr, "GET", "/api/tasks?status=OPEN&q=", &l.get(), "")
+        send(h.addr, "GET", "/api/tasks?status=OPEN&q=&agent=", &l.get(), "")
             .await
             .status,
         400
@@ -3277,8 +3356,14 @@ async fn web_events_are_sent_to_core() {
         ["session.login", "web.view", "web.view", "session.logout"],
         "{ev:?}"
     );
-    assert_eq!(ev[1]["args"], json!({"path": "/api/tasks", "query": "status=open&q="}));
-    assert_eq!(ev[2]["args"], json!({"path": "/api/tasks", "query": "status=all&q="}));
+    assert_eq!(
+        ev[1]["args"],
+        json!({"path": "/api/tasks", "query": "status=open&q=&agent="})
+    );
+    assert_eq!(
+        ev[2]["args"],
+        json!({"path": "/api/tasks", "query": "status=all&q=&agent="})
+    );
     assert_eq!(ev[3]["args"], json!({"reason": "user", "count": 1}));
     assert!(ev.iter().all(|v| v["actor"] == "uran"));
 }
@@ -3339,12 +3424,12 @@ async fn sessions_can_be_listed_and_others_revoked() {
 async fn views_are_merged_canonically_and_capped() {
     let h = start_with(admin_answer()).await;
     let l = login(h.addr).await;
-    let base = "kind=tools&days=1&q=ab&agent=&page=1&size=20";
+    let base = "kind=tools&days=1&q=ab&agent=&outcome=all&page=1&size=20";
     for q in [
         base,
-        "days=1&kind=tools&q=ab&agent=&page=1&size=20",
-        "kind=%74ools&days=1&q=%61%62&agent=&page=1&size=20",
-        "size=20&page=1&agent=&q=a%62&days=1&kind=tools",
+        "days=1&kind=tools&q=ab&agent=&outcome=all&page=1&size=20",
+        "kind=%74ools&days=1&q=%61%62&agent=&outcome=all&page=1&size=20",
+        "size=20&page=1&agent=&outcome=all&q=a%62&days=1&kind=tools",
     ] {
         let r = send(h.addr, "GET", &format!("/api/audit/records?{q}"), &l.get(), "").await;
         assert_eq!(r.status, 200, "{q} {}", r.body);
@@ -3353,7 +3438,7 @@ async fn views_are_merged_canonically_and_capped() {
     let r = send(
         h.addr,
         "GET",
-        "/api/audit/records?kind=prompts&days=1&q=&agent=&page=1&size=20",
+        "/api/audit/records?kind=prompts&days=1&q=&agent=&outcome=all&page=1&size=20",
         &l.get(),
         "",
     )
@@ -3403,7 +3488,7 @@ async fn dropped_logins_are_recorded_later() {
     .await;
     let l = login(h.addr).await;
     assert_eq!(send(h.addr, "GET", "/api/session", &l.get(), "").await.status, 200);
-    send(h.addr, "GET", "/api/tasks?status=open&q=", &l.get(), "").await;
+    send(h.addr, "GET", "/api/tasks?status=open&q=&agent=", &l.get(), "").await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let ev = h.core.events().await;
     let ops: Vec<&str> = ev.iter().map(|v| v["op"].as_str().unwrap()).collect();
@@ -4308,7 +4393,7 @@ async fn stream_requests_are_checked_like_other_writes() {
         topics(&["/api/../api/agents"]),
         topics(&["https://localhost:1781/api/agents"]),
         topics(&["/api/tasks"]),
-        topics(&["/api/tasks?status=open&status=all"]),
+        topics(&["/api/tasks?status=open&status=all&agent="]),
         topics(&["/api/agents", "/api/agents"]),
     ] {
         let r = send(h.addr, "POST", "/api/stream", &l.post(), &bad).await;
@@ -4729,6 +4814,10 @@ async fn chats_are_strict() {
         ("/api/chats/resume_now", format!(r#"{{"id":"../{ID}"}}"#)),
         ("/api/chats/resume_now", format!(r#"{{"id":"{ID}","at":0}}"#)),
         ("/api/chats/resume_cancel", format!(r#"{{"id":"{upper}"}}"#)),
+        ("/api/chats/unsend", format!(r#"{{"id":"{ID}"}}"#)),
+        ("/api/chats/unsend", format!(r#"{{"id":"{ID}","work":"1"}}"#)),
+        ("/api/hosts/servers/stop", r#"{"id":"../x"}"#.into()),
+        ("/api/hosts/servers/stop", r#"{}"#.into()),
         ("/api/chats/close", format!(r#"{{"id":["{ID}"]}}"#)),
         ("/api/chats/reopen", format!(r#"{{"id":"{}"}}"#, ID.to_uppercase())),
         ("/api/chats/reopen", format!(r#"{{"id":"{ID}","x":1}}"#)),
@@ -5073,6 +5162,16 @@ async fn chats_are_strict() {
             "/api/chats/resume_cancel",
             format!(r#"{{"id":"{ID}"}}"#),
             "chats.resume_cancel",
+        ),
+        (
+            "/api/chats/unsend",
+            format!(r#"{{"id":"{ID}","work":7}}"#),
+            "chats.unsend",
+        ),
+        (
+            "/api/hosts/servers/stop",
+            format!(r#"{{"id":"{}"}}"#, "0a".repeat(16)),
+            "hosts.server_stop",
         ),
         ("/api/chats/close", format!(r#"{{"id":"{ID}"}}"#), "chats.close"),
         ("/api/chats/reopen", format!(r#"{{"id":"{ID}"}}"#), "chats.reopen"),
@@ -5457,7 +5556,12 @@ async fn settings_upkeep_is_strict() {
         let r = match req["op"].as_str()? {
             "upstreams.list" => json!([row]),
             "migrations.list" => json!([{"id": 2026120101, "name": "gitlab_single_scope", "reason": "r"}]),
-            "upstreams.add" | "upstreams.remove" | "upstreams.order" | "upstreams.redirect" | "repos.remove"
+            "upstreams.add"
+            | "upstreams.remove"
+            | "upstreams.order"
+            | "upstreams.redirect"
+            | "upstreams.credential"
+            | "repos.remove"
             | "mirrors.delete" => json!({}),
             "migrations.apply" => json!({"restart": true}),
             _ => return default_answer()(req),
@@ -5574,6 +5678,19 @@ async fn settings_upkeep_is_strict() {
             "/api/settings/upstreams/redirect",
             r#"{"ecosystem":"npm","name":"corp","public_redirect":"next","loosening":false}"#.into(),
         ),
+        ("/api/settings/upstreams/credential", r#"{"name":"corp"}"#.into()),
+        (
+            "/api/settings/upstreams/credential",
+            format!(r#"{{"name":"../corp","url":"https://x/","credential":"{CRED}"}}"#),
+        ),
+        (
+            "/api/settings/upstreams/credential",
+            format!(r#"{{"name":"corp","url":"https://x/","credential":"{CRED}\nx"}}"#),
+        ),
+        (
+            "/api/settings/upstreams/credential",
+            format!(r#"{{"name":"corp","url":"https://x/","credential":"{CRED}","secret":"gitlab-bot-token"}}"#),
+        ),
         ("/api/mirrors/delete", r#"{"project_id":0}"#.into()),
         ("/api/mirrors/delete", r#"{"project_id":"7"}"#.into()),
         ("/api/mirrors/delete", r#"{"project_id":-7}"#.into()),
@@ -5634,6 +5751,15 @@ async fn settings_upkeep_is_strict() {
             "/api/settings/upstreams/redirect",
             r#"{"ecosystem":"npm","name":"corp","public_redirect":"next"}"#.into(),
             "upstreams.redirect",
+        ),
+        (
+            "/api/settings/upstreams/credential",
+            // 最長的憑證也放得下
+            format!(
+                r#"{{"name":"corp","url":"https://x/","credential":"{CRED}{}"}}"#,
+                "a".repeat(4095 - CRED.len())
+            ),
+            "upstreams.credential",
         ),
         (
             "/api/repos/remove",
@@ -6110,14 +6236,14 @@ async fn the_lobby_is_strict() {
 async fn host_requests_name_the_host_and_nothing_else_reaches_it() {
     let h = start().await;
     let l = login(h.addr).await;
-    let r = send(h.addr, "GET", "/api/h/gpu/tasks?status=all&q=", &l.get(), "").await;
+    let r = send(h.addr, "GET", "/api/h/gpu/tasks?status=all&q=&agent=", &l.get(), "").await;
     assert_eq!((r.status, r.json()[0]["id"].as_u64()), (200, Some(7)), "{}", r.body);
     assert_eq!(
         (h.core.last()["host"].clone(), h.core.last()["op"].clone()),
         (json!("gpu"), json!("tasks.list"))
     );
     // 這一台的請求不帶 host
-    send(h.addr, "GET", "/api/tasks?status=all&q=", &l.get(), "").await;
+    send(h.addr, "GET", "/api/tasks?status=all&q=&agent=", &l.get(), "").await;
     assert_eq!(h.core.last().get("host"), None);
     let r = send(
         h.addr,
@@ -6167,7 +6293,7 @@ async fn host_requests_name_the_host_and_nothing_else_reaches_it() {
     )
     .await;
     assert_eq!(r.status, 400);
-    // 改金鑰：不送到 core；改設定的由那一台決定
+    // 改設定、秘密與金鑰：由 core 與那一台決定；值不出現在回覆
     for (path, body) in [
         (
             "/api/h/gpu/settings/secrets",
@@ -6180,10 +6306,11 @@ async fn host_requests_name_the_host_and_nothing_else_reaches_it() {
         ),
     ] {
         let r = send(h.addr, "POST", path, &l.post(), body).await;
-        assert_eq!(r.status, 409, "{path}: {}", r.body);
-        assert!(r.body.contains("do it on gpu"), "{}", r.body);
+        assert_eq!(r.status, 200, "{path}: {}", r.body);
+        assert!(!r.body.contains("xxxxxxxx"), "{}", r.body);
+        assert_eq!(h.core.last()["host"], "gpu");
     }
-    assert_eq!(h.core.ops().len(), n, "{:?}", h.core.ops());
+    assert_eq!(h.core.ops().len(), n + 3, "{:?}", h.core.ops());
     let body = r#"{"domain":"example.com","include_subdomains":false}"#;
     let r = send(h.addr, "POST", "/api/h/gpu/settings/network", &l.post(), body).await;
     assert_eq!(r.status, 200, "{}", r.body);
@@ -6209,7 +6336,7 @@ async fn a_stuck_host_does_not_hold_back_the_others() {
     for i in 0..20 {
         let (l, addr) = (l.clone(), h.addr);
         let path = [
-            "/api/h/stuck/tasks?status=all&q=",
+            "/api/h/stuck/tasks?status=all&q=&agent=",
             "/api/h/stuck/overview",
             "/api/h/stuck/agents",
         ][i % 3];
@@ -6232,7 +6359,7 @@ async fn a_stuck_host_does_not_hold_back_the_others() {
             "/api/overview",
             "/api/agents",
             "/api/h/gpu/overview",
-            "/api/h/gpu/tasks?status=all&q=",
+            "/api/h/gpu/tasks?status=all&q=&agent=",
         ] {
             assert_eq!(send(h.addr, "GET", path, &l.get(), "").await.status, 200, "{path}");
         }

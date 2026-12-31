@@ -16,9 +16,9 @@ use axum::http::{HeaderValue, Method, Request, Response, StatusCode, header};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uran_web_proto::admin::{
-    AuditSummary, DashboardArgs, Days, HostQuery, LearnApply, LearnStart, LearnView, LogQuery, LogView, LogoutReason,
-    PendingItem, RecordPage, RecordQuery, SUPPRESSED_MAX, SessionLogout, SystemView, TaskDetail, TermsView, UsageView,
-    WebSuppressed, WebView,
+    AgentFilter, AuditSummary, DashboardArgs, Days, HostQuery, LearnApply, LearnStart, LearnView, LogQuery, LogView,
+    LogoutReason, PendingItem, RecordPage, RecordQuery, SUPPRESSED_MAX, SessionLogout, SystemView, TaskDetail,
+    TermsView, UsageView, WebSuppressed, WebView,
 };
 use uran_web_proto::dashboard::{DashboardView, QuotaView};
 use uran_web_proto::env_secret_files::{self, FileKeys, SecretFileSet};
@@ -35,10 +35,10 @@ use uran_web_proto::settings::{
 };
 use uran_web_proto::usage::{UsageArgs, UsageSessionArgs, UsageSessionView, UsageView as UsageStatsView};
 use uran_web_proto::wire::{
-    AUDIT_PAGE_SIZES, AddTask, AgentView, ApprovalView, AuditEntry, AuditPage, AuditQuery, AuditSource, ById, Created,
-    Decide, Empty, HostView, Id, LearnReview, ListArgs, MAX_HOSTS, NetworkAllow, NetworkEntry, NetworkPause,
-    NetworkPaused, NetworkRemove, NetworkRemoved, Op, Package, PackageEntry, PackageInfo, PackagesPause,
-    PackagesRemove, Query, SecretView, StatusView, TaskListArgs, TaskView, VersionView,
+    AUDIT_PAGE_SIZES, AccessView, AddTask, AgentView, ApprovalView, AuditEntry, AuditPage, AuditQuery, AuditSource,
+    ById, Created, Decide, Empty, HostView, Id, LearnReview, ListArgs, MAX_HOSTS, NetworkAllow, NetworkEntry,
+    NetworkPause, NetworkPaused, NetworkRemove, NetworkRemoved, Op, Package, PackageEntry, PackageInfo, PackagesPause,
+    PackagesRemove, Query, SecretView, ServerView, StatusView, TaskListArgs, TaskView, VersionView,
 };
 use uran_web_proto::{Ecosystem, Invalid, Password, TaskBody, TaskTitle, Username, domain, json as pjson, text};
 
@@ -826,10 +826,12 @@ async fn authed_api(
         Route::Overview => overview(app, host, user).await,
         Route::Agents => list!(AgentView, Op::AgentsList(Empty {})),
         Route::Hosts => list!(HostView, Op::HostsList(Empty {})),
+        Route::HostServers => list!(ServerView, Op::HostsServers(Empty {})),
         Route::Tasks => {
             let all = try_parse!(status_all(param(q, "status"), "open"));
+            let agent = try_parse!(AgentFilter::parse(param(q, "agent")));
             let q = try_parse!(Query::parse(param(q, "q")));
-            list!(TaskView, Op::TasksList(TaskListArgs { all, q }))
+            list!(TaskView, Op::TasksList(TaskListArgs { all, q, agent }))
         }
         Route::Approvals => {
             let all = try_parse!(status_all(param(q, "status"), "pending"));
@@ -984,6 +986,11 @@ async fn authed_api(
             let value = try_parse!(SecretValue::parse(&raw.value));
             write_op!(Op::SecretsSet(SecretSet { name, value }))
         }
+        Route::SecretsCopy => write_op!(Op::SecretsCopy(try_parse!(structure(body)))),
+        Route::Access => match core.call::<AccessView>(user, Op::AccessGet(Empty {})).await {
+            Ok(v) => json_response(StatusCode::OK, &v),
+            Err(e) => core_error(e),
+        },
         Route::Version => match core.call::<VersionView>(user, Op::Version(Empty {})).await {
             Ok(v) => json_response(StatusCode::OK, &v),
             Err(e) => core_error(e),
@@ -1237,6 +1244,7 @@ async fn authed_api(
         Route::ForwardDb => write_op!(Op::ForwardDb(try_parse!(structure(body)))),
         Route::FollowDrop => write_op!(Op::FollowDrop(try_parse!(structure(body)))),
         Route::HostPort => write_op!(Op::HostsPort(try_parse!(structure(body)))),
+        Route::HostServerStop => write_op!(Op::HostsServerStop(try_parse!(structure(body)))),
         Route::ForwardStop => write_op!(Op::ForwardStop(try_parse!(structure(body)))),
         Route::AuditSummary => {
             let args: Days = try_parse!(query_args(json!({"days": 1}), &[("days", num(q, "days"))]));
@@ -1244,12 +1252,13 @@ async fn authed_api(
         }
         Route::AuditRecords => {
             let args: RecordQuery = try_parse!(query_args(
-                json!({"kind": "tools", "days": 1, "q": "", "agent": "", "page": 1, "size": 20}),
+                json!({"kind": "tools", "days": 1, "q": "", "agent": "", "outcome": "all", "page": 1, "size": 20}),
                 &[
                     ("kind", json!(param(q, "kind"))),
                     ("days", num(q, "days")),
                     ("q", json!(param(q, "q"))),
                     ("agent", json!(param(q, "agent"))),
+                    ("outcome", json!(param(q, "outcome"))),
                     ("page", num(q, "page")),
                     ("size", num(q, "size")),
                 ]
@@ -1487,6 +1496,7 @@ async fn authed_api(
         Route::ChatsStop => write_op!(Op::ChatsStop(try_parse!(structure(body)))),
         Route::ChatsResumeNow => write_op!(Op::ChatsResumeNow(try_parse!(structure(body)))),
         Route::ChatsResumeCancel => write_op!(Op::ChatsResumeCancel(try_parse!(structure(body)))),
+        Route::ChatsUnsend => write_op!(Op::ChatsUnsend(try_parse!(structure(body)))),
         Route::ChatsClose => write_op!(Op::ChatsClose(try_parse!(structure(body)))),
         Route::ChatsReopen => write_op!(Op::ChatsReopen(try_parse!(structure(body)))),
         Route::ChatsRename => write_op!(Op::ChatsRename(try_parse!(structure(body)))),
@@ -1570,6 +1580,12 @@ async fn authed_api(
             uran_web_proto::confirmations::ConfirmationView,
             Op::ConfirmationsList(Empty {})
         ),
+        Route::Memories => list!(uran_web_proto::backup::MemoryView, Op::MemoriesList(Empty {})),
+        Route::MemoriesDecide => write_op!(Op::MemoriesDecide(try_parse!(structure(body)))),
+        Route::Restored => list!(uran_web_proto::backup::RestoredView, Op::RestoredList(Empty {})),
+        Route::RestoredDecide => write_op!(Op::RestoredDecide(try_parse!(structure(body)))),
+        Route::DbPair => view!(uran_web_proto::db::DbPairView, Op::DbPair(Empty {})),
+        Route::DbPairAct => write_op!(Op::DbPairAct(try_parse!(structure(body)))),
         Route::ConfirmationsAct => write_op!(Op::ConfirmationsAct(try_parse!(structure(body)))),
         Route::ConfirmationsChange => {
             let op = Op::ConfirmationsChange(try_parse!(structure(body)));
@@ -1599,6 +1615,7 @@ async fn authed_api(
         Route::UpstreamsRemove => write_op!(Op::UpstreamsRemove(try_parse!(structure(body)))),
         Route::UpstreamsOrder => write_op!(Op::UpstreamsOrder(try_parse!(structure(body)))),
         Route::UpstreamsRedirect => write_op!(Op::UpstreamsRedirect(try_parse!(structure(body)))),
+        Route::UpstreamsCredential => write_op!(Op::UpstreamsCredential(try_parse!(structure(body)))),
         Route::Permissions => list!(
             uran_web_proto::permissions::PermissionView,
             Op::PermissionsList(Empty {})
@@ -1614,7 +1631,14 @@ async fn authed_api(
             view!(DashboardView, Op::DashboardGet(args))
         }
         Route::Usage => {
-            let args: UsageArgs = try_parse!(typed(json!({"range": param(q, "range")}), "range"));
+            let args: UsageArgs = try_parse!(query_args(
+                json!({"range": "5h", "agent": "", "tool": ""}),
+                &[
+                    ("range", json!(param(q, "range"))),
+                    ("agent", json!(param(q, "agent"))),
+                    ("tool", json!(param(q, "tool")))
+                ]
+            ));
             view!(UsageStatsView, Op::UsageGet(args))
         }
         Route::UsageSession => {

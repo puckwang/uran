@@ -70,7 +70,7 @@
     - 儲存期間接著打的字留著
     - session 到期後重新登入仍在，見[登入與 session](README.md#登入與-session)
 - **斷線**：即時更新連不上 titania 時，頂端顯示「與 uran 失去連線，N 秒後重試」
-    - 看的[其他主機](../hosts.md)連不上時，同一個位置顯示「連不上 vm，資料停在 17:21」，ⓘ 說明原因
+    - [其他主機](../hosts.md#連線狀態)連不上時不顯示橫幅，看頂列的燈號
 - **跳到主要內容**：每頁第一個 Tab 停在「跳到主要內容」
 - **窄螢幕 (≤ 720px)**：左側導覽收成抽屜：頂列左側的鈕開啟，換頁、Esc、點背景關閉
     - 設定、Agent 頁與稽核紀錄的左側選單 (分頁) 改為下拉；設定區窄於 760px (例如平板) 時，設定的左側選單也改為下拉
@@ -97,12 +97,18 @@
     - 待檢視時並排前後差異，另外標示高風險欄位
     - 可捨棄或套用，有高風險欄位時先確認
     - 階段見 [configuration.md](../claude-settings.md#讓-agent-修改-environment-的-claude-設定)
+- **關係圖** (`components/TalkMap.tsx`、`lib/talks.ts`)：用量分析的[關係圖](screens.md#用量分析)。位置自己計算，不用圖表套件；CSP 不允許 style 屬性，位置與粗細用 SVG 的屬性。圖之外一定附同樣資料的表格
 - **送出中的訊息** (`components/Outgoing.tsx`、`lib/outbox.ts`)：先顯示再送的地方共用，行為見[送出](chats.md#送出)
     - `SendMark` 放在訊息旁：`sending` 送出中、`held` 對方暫時收不到 (連上後自動送)、`failed` 沒送出；`why` 為原因
     - `OutgoingBubble` 為對話裡的一則，`OutgoingActions` 為「重試」「取回」
 
 ## 顯示與操作
 
+- **只能在終端機改的設定** (`TerminalOnly`，範本在 `lib/terminal.ts`)：值旁邊的「編輯指引」，展開後依序是在哪台執行、可複製的指令、改了會怎樣
+    - WebUI 只顯示，不執行。指令來自固定的範本，帶入的值加上 shell 引號
+    - 指令帶目前的值，直接貼上執行時設定不變；那台的資料目錄不是 `~/.uran` 時前面加上 `URAN_HOME=…`
+    - 看其他主機時，每台不同的設定寫那一台；跟著別台的寫被跟著的那台
+    - 級別表中唯讀或要在終端機確認的鍵都要有範本，由測試檢查
 - **待辦的提醒：`pending.list`**：agent image 的系統套件或 Playwright 元件過舊
     - Claude Code (`claude_code_update`)、uran (`uran_update`) 有新版：「查看」開版本頁；略過後，更新的版本會再列出
     - uran 已換成新版而執行中的還是舊版 (`uran_restart`)：「套用」開系統頁的[套用並重啟](README.md#重啟)；這時不列 `uran_update` 與 `start_needed`
@@ -114,6 +120,7 @@
     - 學習模式待勾選
     - 有設定還沒套用 (`start_needed`)：執行中的 core daemon 讀入的設定與現在的不同；「套用」開系統頁的[套用](README.md#套用設定)
     - 自備的 WebUI 憑證 30 天內到期 (`web_cert_expiring`，剩下的天數) 或已過期 (`web_cert_expired`)
+    - 有 token，還沒開啟[加密](../encryption.md) (`not_encrypted`)
     - 誘餌檔被碰到而停止的 Environment 數
     - Agent 等待回答的提問數 (`questions`)，「回答」開最早的提問所屬的任務面板
     - 等待回答的權限詢問數，「回答」開全部對話 (等你回答的排在最前)

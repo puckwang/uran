@@ -254,7 +254,7 @@ pub fn stats_args<'a>(names: &[&'a str]) -> Vec<&'a str> {
     a
 }
 
-static SYSTEM: Mutex<Option<(Instant, SystemView)>> = Mutex::new(None);
+static SYSTEM: Mutex<Option<(Instant, Result<SystemView, String>)>> = Mutex::new(None);
 static CPUS: OnceLock<u32> = OnceLock::new();
 
 /// 只記住查到的 CPU 數：查詢失敗 (引擎忙碌) 時下次再查
@@ -277,17 +277,19 @@ pub fn host_container<'a>(running_agents: &[&'a str]) -> Option<&'a str> {
         .or_else(|| running_agents.iter().copied().min())
 }
 
-pub fn system(ctx: &Context, mask: &Masker) -> SystemView {
+/// 引擎沒有回應時為錯誤：和「沒有容器」分得出來
+pub fn system(ctx: &Context, mask: &Masker) -> Result<SystemView, String> {
     cached(&SYSTEM, || collect_system(ctx, mask))
 }
 
 /// 系統趨勢的取樣 (daemon 每分鐘一次)：不經快取 (不把沒遮蔽的結果留給 WebUI 的回覆)，只取數字
 pub fn sample(ctx: &Context) -> crate::trend::Sample {
-    crate::trend::Sample::from_system(&collect_system(ctx, &Masker::new(&[])), crate::time::now_ms())
+    let v = collect_system(ctx, &Masker::new(&[])).unwrap_or_else(|_| no_containers());
+    crate::trend::Sample::from_system(&v, crate::time::now_ms())
 }
 
-fn collect_system(ctx: &Context, mask: &Masker) -> SystemView {
-    let empty = SystemView {
+fn no_containers() -> SystemView {
+    SystemView {
         containers: Vec::new(),
         cpus: None,
         mem_total: None,
@@ -300,9 +302,12 @@ fn collect_system(ctx: &Context, mask: &Masker) -> SystemView {
         mem_available: None,
         host_cpu_x10: None,
         outdated: Vec::new(),
-    };
+    }
+}
+
+fn collect_system(ctx: &Context, mask: &Masker) -> Result<SystemView, String> {
     let Some(engine) = ctx.engine.get() else {
-        return empty;
+        return Ok(no_containers());
     };
     let home = format!("label=io.uran.home={}", super::home_id(&ctx.home));
     let ps = process::output_bytes_within(
@@ -317,8 +322,9 @@ fn collect_system(ctx: &Context, mask: &Masker) -> SystemView {
             "{{.Names}}\t{{.State}}\t{{.Label \"com.docker.compose.service\"}}\t{{.Ports}}",
         ]),
         PS_STEP,
-    );
-    let rows = parse_ps(&String::from_utf8_lossy(&ps.unwrap_or_default()));
+    )
+    .ok_or("the container engine did not list the containers in time")?;
+    let rows = parse_ps(&String::from_utf8_lossy(&ps));
     let running = running_names(&rows);
     // stats、agent 容器的 /proc、各 Environment 容器的 cgroup swap、主機的 df 同時執行
     // (最慢為 ps 加上一個 STEP，在 titania 的等待之內)
@@ -413,7 +419,7 @@ fn collect_system(ctx: &Context, mask: &Masker) -> SystemView {
         })
         .collect();
     containers.sort_by(|a, b| a.name.cmp(&b.name));
-    SystemView {
+    Ok(SystemView {
         containers,
         cpus,
         mem_total,
@@ -426,7 +432,7 @@ fn collect_system(ctx: &Context, mask: &Masker) -> SystemView {
         mem_available,
         host_cpu_x10: stat.zip(cpus).and_then(|((a, b), n)| host_cpu_x10(&a, &b, n)),
         outdated: super::services::outdated_environments(ctx).unwrap_or_default(),
-    }
+    })
 }
 
 /// workspace 與資料目錄在不同磁碟 (裝置不同) 時回傳 workspace 的路徑
@@ -867,6 +873,8 @@ pub fn logs(ctx: &Context, mask: &Masker, source: LogSource, lines: u16) -> std:
                 super::WEB_PROFILE,
                 "--profile",
                 super::HTTPS_PROFILE,
+                "--profile",
+                super::DB_RELAY_PROFILE,
             ]);
             cmd.args([
                 "logs",

@@ -1,17 +1,17 @@
 // 左側導覽下方的對話清單 (像 Claude 網頁版的「最近」)：最近有活動的在前，捲到底時再多顯示 STEP 段 (無限捲動)。
-// 只分未封存與已封存 (預設收起) 兩群；狀態以 Agent 頭像的外框顏色表示 (文字在 title 與 aria-label)。
+// 已封存的不列 (在全部對話頁看)；狀態以 Agent 頭像的外框顏色表示 (文字在 title 與 aria-label)。
 // 篩選 (Agent) 與「依 Agent 分群」收在漏斗按鈕的選單。
 // Thread 依層級縮排在開它的對話底下，預設收合；滑鼠移到主對話的頭像時，頭像變成展開、收合的開關。
 
 import { useHref, hostKey, HostTag, ItemScope, joinChats, type OnHost, useJoined } from "../lib/hosts";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { ChatList, ChatView, FlowRun } from "../api/types";
-import { groupOpen, levelClass, nestThreads, type ChatGroup } from "../lib/chat";
+import { levelClass, nestThreads, type ChatGroup } from "../lib/chat";
 import { openByChat, useConfirmations } from "../lib/confirmations";
 import { runNeedsYou, runState } from "../lib/flows";
 import { chatLabel } from "../lib/labels";
 import { planFraction, planText } from "../lib/plan";
-import { archivedOpen, navAgentFilter, navFolded, navGrouped } from "../lib/prefs";
+import { navAgentFilter, navFolded, navGrouped } from "../lib/prefs";
 import { useFeatures } from "../lib/features";
 import { clean } from "../lib/text";
 import { isUnread, useSeen } from "../lib/unread";
@@ -70,14 +70,27 @@ export const waitingFirst = <T,>(rows: readonly T[], first: (x: T) => boolean): 
 /** 一組裡有等你回答的 (對話本身或顯示的 Thread) */
 const groupWaits = (g: ChatGroup<{ state: string }>): boolean => g.chat.state === "waiting" || g.threads.some((t) => t.chat.state === "waiting");
 
-/** 篩選後分成未封存與已封存 (同全部對話頁：整組都封存才算)，Thread 收在開它的對話底下；agent 不為空時只列它的。`waiting`：另外要排最前的對話 */
-export function navChats<T extends { id: string; parent?: string | null; state: string; agent?: string }>(rows: readonly T[], agent = "", waiting: ReadonlySet<string> = new Set()): { open: ChatGroup<T>[]; archived: ChatGroup<T>[] } {
+/** 上面列出的對話：已封存的不列 (在全部對話頁看)，開著的 `current` 例外；Thread 收在開它的對話底下，中間那段已封存時收到再上一層。
+ * agent 不為空時只列它的。`waiting`：另外要排最前的對話 */
+export function navChats<T extends { id: string; parent?: string | null; state: string; agent?: string }>(rows: readonly T[], agent = "", waiting: ReadonlySet<string> = new Set(), current: string | null = null): ChatGroup<T>[] {
   // 清單最近有活動的在前：一組排在其中最近有活動的那段的位置 (剛有動靜的 Thread 不會跟著閒置的主對話沉下去)
   const at = new Map(rows.map((c, i) => [c.id, i]));
   const place = (g: ChatGroup<T>) => Math.min(...[g.chat, ...g.threads.map((t) => t.chat)].map((c) => at.get(c.id)!));
   const first = (g: ChatGroup<T>) => groupWaits(g) || waiting.has(g.chat.id);
-  const groups = nestThreads(rows.filter((c) => agent === "" || c.agent === agent)).sort((a, b) => place(a) - place(b));
-  return { open: waitingFirst(groups.filter(groupOpen), first), archived: groups.filter((g) => !groupOpen(g)) };
+  const picked = rows.filter((c) => agent === "" || c.agent === agent);
+  const by = new Map(picked.map((c) => [c.id, c]));
+  const listed = (c: T) => c.state !== "closed" || c.id === current;
+  const parentOf = (c: T) => {
+    let up = c.parent;
+    // 層數最多 3，另防資料互相指向
+    for (let i = 0; i < 8; i++) {
+      const p = by.get(up ?? "");
+      if (!p || listed(p)) break;
+      up = p.parent;
+    }
+    return up;
+  };
+  return waitingFirst(nestThreads(picked.filter(listed), parentOf).sort((a, b) => place(a) - place(b)), first);
 }
 
 /** 依 Agent 分群的一群；key：`<主機>/<Agent>`，這台電腦的只有 Agent */
@@ -162,7 +175,7 @@ export const navAgent = (agents: readonly string[], agent: string): string => (a
 const StateMark = ({ state }: { state: string }) => <span className={`navc-st navc-st-${chatRing(state)}`} aria-hidden="true" />;
 
 /** level：縮排在主對話底下的第幾層 Thread (0 為不縮排，沒有縮排的 Thread 以圖示表示)；toggle：蓋在頭像上的開關；under：在哪個 Agent 的群裡 (同一個 Agent 的不重複頭像，只留狀態) */
-function Row({ c, under, level = 0, toggle, current, unread = false, threadWaits = false, flowWaits = false, confirms = 0, onPick, onRename, onChanged }: { c: OnHost<ChatView>; under?: string; level?: number; toggle?: ReactNode; current: string | null; unread?: boolean; threadWaits?: boolean; flowWaits?: boolean; confirms?: number; onPick: () => void; onRename: (c: ChatView) => void; onChanged: () => void }) {
+function Row({ c, under, level = 0, toggle, current, unread = false, threadWaits = false, flowWaits = false, confirms = 0, top, onPick, onRename, onChanged }: { top?: string; c: OnHost<ChatView>; under?: string; level?: number; toggle?: ReactNode; current: string | null; unread?: boolean; threadWaits?: boolean; flowWaits?: boolean; confirms?: number; onPick: () => void; onRename: (c: ChatView) => void; onChanged: () => void }) {
   const href = useHref();
   const on = c.id === current;
   const l = chatLabel(c.state);
@@ -176,7 +189,7 @@ function Row({ c, under, level = 0, toggle, current, unread = false, threadWaits
           {(c.parent ?? null) !== null && level === 0 && <Icon name="branch" size={12} />}
           <Txt value={c.title} />
         </span>
-        {level === 0 && under === undefined && <HostTag host={c.host} />}
+        {level === 0 ? under === undefined && <HostTag host={c.host} /> : c.host !== top && <HostTag host={c.host} here />}
         {(c.state === "waiting" || threadWaits || flowWaits) && <span className="navc-wait">{c.state === "waiting" ? "等你" : threadWaits ? "Thread 等你" : "流程等你"}</span>}
         {confirms > 0 && <span className="navc-cf num">{confirms}</span>}
         {unread && <span className={c.state === "failed" ? "navc-dot bad" : "navc-dot done"} aria-hidden="true" />}
@@ -186,7 +199,7 @@ function Row({ c, under, level = 0, toggle, current, unread = false, threadWaits
   );
 }
 
-type RowOf = (c: OnHost<ChatView>, level: number, listed: ChatGroup<OnHost<ChatView>>["threads"], folded: boolean, toggle?: ReactNode) => ReactNode;
+type RowOf = (c: OnHost<ChatView>, level: number, listed: ChatGroup<OnHost<ChatView>>["threads"], folded: boolean, toggle?: ReactNode, top?: string) => ReactNode;
 
 /** 一組：對話與縮排在底下的 Thread。預設收合；開啟的是其中的 Thread，或有 Thread 等你回答時展開，你按過後依你的選擇 */
 function Group({ g, current, row }: { g: ChatGroup<OnHost<ChatView>>; current: string | null; row: RowOf }) {
@@ -204,7 +217,7 @@ function Group({ g, current, row }: { g: ChatGroup<OnHost<ChatView>>; current: s
   return (
     <>
       {row(g.chat, 0, open ? g.threads : [], !open, toggle)}
-      {open && g.threads.map((t) => row(t.chat, t.level, [], false))}
+      {open && g.threads.map((t) => row(t.chat, t.level, [], false, undefined, g.chat.host))}
     </>
   );
 }
@@ -340,7 +353,6 @@ function useMore(total: number) {
 export function NavChats({ current, onPick }: { current: string | null; onPick: () => void }) {
   const list = useJoined<ChatList>("/api/chats?status=all", joinChats, { ...POLL, keep: true });
   const [picked] = navAgentFilter.use();
-  const [arch, setArch] = archivedOpen.use();
   // 流程的步驟在流程看，大廳的在大廳看
   const all = (list.data?.chats ?? []).filter((c) => c.origin !== "flow" && c.origin !== "lobby");
   const runs = useFeatures().on("flows") ? (list.data?.runs ?? []) : [];
@@ -348,7 +360,7 @@ export function NavChats({ current, onPick }: { current: string | null; onPick: 
   const agents = [...new Set(all.map((c) => c.agent))].sort();
   const agent = navAgent(agents, picked);
   const waits = threadsWaiting(all);
-  const { open: chats, archived } = navChats(all, agent, new Set([...waits, ...flowWaits]));
+  const chats = navChats(all, agent, new Set([...waits, ...flowWaits]), current);
   const open = withRuns(chats, agent === "" ? runs : []);
   const cf = useConfirmations().list;
   // 主對話的待追認含沒列出的 Thread (收合、被篩掉、超過清單上限)；`listed`：底下列出的 Thread，各標各的
@@ -356,13 +368,12 @@ export function NavChats({ current, onPick }: { current: string | null; onPick: 
   const [grouped] = navGrouped.use();
   // 分群時沒有捲到底再載入 (關掉分群後重新開始觀察)
   const openMore = useMore(grouped === "on" ? 0 : open.length);
-  const archMore = useMore(arch === "open" ? archived.length : 0);
   const [renaming, setRenaming] = useState<OnHost<ChatView> | null>(null);
   // 完成未讀：開著的對話由對話頁記為看過 (左側收起時也記)
   const [seen] = useSeen();
-  const rowIn = (under?: string): RowOf => (c, level, listed, folded, toggle) => (
+  const rowIn = (under?: string): RowOf => (c, level, listed, folded, toggle, top) => (
     <ItemScope key={c.id} of={c}>
-      <Row c={c} under={under} level={level} toggle={toggle} current={current} unread={isUnread(c, seen, current)} threadWaits={(folded || agent !== "") && waits.has(c.id)} flowWaits={flowWaits.has(c.id)} confirms={level > 0 ? confirms.own.get(c.id) : hiddenConfirms(c.id, listed, confirms)} onPick={onPick} onRename={setRenaming} onChanged={list.reload} />
+      <Row top={top} c={c} under={under} level={level} toggle={toggle} current={current} unread={isUnread(c, seen, current)} threadWaits={(folded || agent !== "") && waits.has(c.id)} flowWaits={flowWaits.has(c.id)} confirms={level > 0 ? confirms.own.get(c.id) : hiddenConfirms(c.id, listed, confirms)} onPick={onPick} onRename={setRenaming} onChanged={list.reload} />
     </ItemScope>
   );
   const row = rowIn();
@@ -401,22 +412,6 @@ export function NavChats({ current, onPick }: { current: string | null; onPick: 
           </>
         )}
       </ul>
-      {archived.length > 0 && (
-        <div className="navc-arch">
-          <button type="button" className="navc-ah" aria-expanded={arch === "open"} onClick={() => setArch(arch === "open" ? "closed" : "open")}>
-            <Icon name={arch === "open" ? "down" : "next"} size={12} />
-            已封存 <span className="num">{archived.length}</span>
-          </button>
-          {arch === "open" && (
-            <ul className="navc-rows">
-              {archived.slice(0, archMore.count).map((g) => (
-                <Group key={g.chat.id} g={g} current={current} row={row} />
-              ))}
-              {archMore.end}
-            </ul>
-          )}
-        </div>
-      )}
       <ItemScope of={renaming}>
         <RenameChatDialog chat={renaming} onClose={() => setRenaming(null)} onDone={list.reload} />
       </ItemScope>

@@ -1,7 +1,7 @@
 // 對話文字中提到的 Thread (docs/web/threads.md「對話頁」)：以已知的 Thread 比對標題與 id，不猜沒有把握的。純函式。
 
 import type { ChatView } from "../api/types";
-import { hostKey, type OnHost } from "./hostScope";
+import { farName, HOST_RE, hostKey, type OnHost } from "./hostScope";
 import { chatRoute, href as localLink, type Route } from "./router";
 import { clean } from "./text";
 
@@ -26,8 +26,8 @@ export const NO_MENTIONS: Mentions = { re: null, byTitle: new Map(), ids: [] };
 /** 沒有加引號也認得的標題至少這麼寬 (全形字算 2、其他算 1)：短的標題 (「登入」「測試」) 容易和一般文字相同 */
 const MIN_WIDTH = 10;
 const PAIRS: Readonly<Record<string, string>> = { "「": "」", "『": "』", "“": "”", '"': '"' };
-/** 完整的 id，或開頭 8 碼 (像 git 的短 SHA)；前後不接英數、`-`、`/` (網址、路徑、較長的 SHA) */
-const ID = "(?<![\\w/-])(?:[a-z][a-z0-9-]{0,31}/)?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![\\w/-])|(?<![\\w/-])[0-9a-f]{8}(?![\\w/-])";
+/** 完整的 id，或開頭 8 碼 (像 git 的短 SHA)；前後不接英數、`-`、`/` (網址、路徑、較長的 SHA)。`hosts`：可以寫在 id 前面的主機 */
+const idRe = (hosts: readonly string[]) => `(?<![\\w/-])${hosts.length > 0 ? `(?:(?:${hosts.join("|")})[:/])?` : ""}[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![\\w/-])|(?<![\\w/-])[0-9a-f]{8}(?![\\w/-])`;
 
 const width = (s: string) => [...s].reduce((n, c) => n + (c.codePointAt(0)! >= 0x1100 ? 2 : 1), 0);
 /** 夠明確，不必加引號：夠長，而且不是單一個英文字 (`refactoring`、`feature-x`) */
@@ -38,6 +38,7 @@ const escape = (s: string) => s.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
 export function mentionsOf(threads: readonly OnHost<Pick<ChatView, "id" | "title">>[], main: string | null, self: string, href: (route: Route) => string = localLink): Mentions {
   const ids: { id: string; target: MentionTarget }[] = [];
   const byTitle = new Map<string, MentionTarget | null>();
+  const hosts = new Set<string>();
   for (const t of threads) {
     const title = clean(t.title).trim();
     if (t.id === self) {
@@ -46,15 +47,18 @@ export function mentionsOf(threads: readonly OnHost<Pick<ChatView, "id" | "title
     }
     const target = { title, href: href(main === null ? chatRoute(t) : { page: "chats", id: main, side: hostKey(t.host, t.id) }) };
     ids.push({ id: t.id.toLowerCase(), target });
-    // 其他主機的也寫成 `<主機>/<id>`
-    if (t.host !== undefined) ids.push({ id: hostKey(t.host, t.id).toLowerCase(), target });
+    // 其他主機的也寫成 `<主機>:<id>` (以前為 `/`)
+    if (t.host !== undefined) {
+      if (HOST_RE.test(t.host)) hosts.add(t.host);
+      ids.push({ id: farName(t.host, t.id).toLowerCase(), target }, { id: hostKey(t.host, t.id).toLowerCase(), target });
+    }
     // 標題相同的看不出是哪一段：只認 id
     if (title !== "") byTitle.set(title, byTitle.has(title) ? null : target);
   }
   if (ids.length === 0) return NO_MENTIONS;
   // 長的在前：標題包含另一個標題時取完整的那個。頭尾是英數時，前後不能再接英數
   const titles = [...byTitle.keys()].sort((a, b) => b.length - a.length).map((t) => `${/^\w/.test(t) ? "(?<!\\w)" : ""}${escape(t)}${/\w$/.test(t) ? "(?!\\w)" : ""}`);
-  return { re: new RegExp([...titles, ID].join("|"), "gu"), byTitle, ids };
+  return { re: new RegExp([...titles, idRe([...hosts].sort((a, b) => b.length - a.length))].join("|"), "gu"), byTitle, ids };
 }
 
 function byId(m: Mentions, text: string): MentionTarget | null {

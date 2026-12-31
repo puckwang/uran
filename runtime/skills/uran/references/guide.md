@@ -21,7 +21,7 @@
 | WebUI 的登入與設定 | `docs/web/README.md` |
 | WebUI 各頁 | `docs/web/screens.md` (很長，先 Grep) |
 | 對話、大廳、Thread、流程、排程、工作模式、GitLab 頁 | `docs/web/` 的 `chats.md`、`lobby.md`、`threads.md`、`flows.md`、`schedules.md`、`modes.md`、`gitlab.md` |
-| 連到其他電腦上的 uran，指揮或交接檔案給那台的 Agent | `docs/hosts.md` |
+| 連到其他電腦上的 uran，指揮那台的 Agent、交接或取檔案、連那台的 server | `docs/hosts.md` |
 
 - 同一件事 CLI 與 WebUI 都能做時，兩個都說。
 - 文件沒寫的功能就說目前沒有；使用者想要時，可以照 [report.md](report.md) 起草功能建議。

@@ -34,6 +34,14 @@ pub struct Home {
 }
 
 impl Home {
+    /// 資料目錄就是 `$HOME/.uran`：指令不必帶 `URAN_HOME`
+    pub fn is_default(&self) -> bool {
+        user_home()
+            .ok()
+            .and_then(|h| h.join(".uran").canonicalize().ok())
+            .is_some_and(|d| d == self.root)
+    }
+
     /// `URAN_HOME` 或 `$HOME/.uran`；建立並檢查信任的目錄。
     pub fn open() -> Result<Self> {
         let root = match std::env::var_os("URAN_HOME") {
@@ -376,6 +384,51 @@ pub fn remove_state(home: &Home, file: &str) -> Result<()> {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::io(path.display(), e)),
         _ => Ok(()),
     }
+}
+
+/// 讀取 agent 可寫的 `base` 之下的一般檔案。任何一層是 symlink、不是一般檔案、hard link 或超過 `max` 時拒絕，不存在為 `None`。
+/// 檢查與開啟之間 agent 可把某一層換成 symlink (TOCTOU)：開啟後確認路徑的實際位置沒有改變，而且仍是開啟的那個檔案
+pub fn read_under(base: &Path, rel: &Path, max: u64) -> Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+    let path = base.join(rel);
+    let mut cur = base.to_path_buf();
+    let count = rel.components().count();
+    for (i, comp) in rel.components().enumerate() {
+        let Component::Normal(name) = comp else {
+            return Err(Error::new(format!("invalid path component in {}", rel.display())));
+        };
+        cur.push(name);
+        match std::fs::symlink_metadata(&cur) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(Error::io(cur.display(), e)),
+            Ok(m) if i + 1 < count && !m.is_dir() => {
+                return Err(Error::new(format!(
+                    "{}: must be a directory (not a symlink)",
+                    cur.display()
+                )));
+            }
+            Ok(_) => {}
+        }
+    }
+    let f = open_nofollow(&path)?;
+    let io = |e| Error::io(path.display(), e);
+    let opened = f.metadata().map_err(io)?;
+    let real_base = base.canonicalize().map_err(|e| Error::io(base.display(), e))?;
+    let now = std::fs::symlink_metadata(&path).map_err(io)?;
+    if path.canonicalize().map_err(io)? != real_base.join(rel) || (now.dev(), now.ino()) != (opened.dev(), opened.ino())
+    {
+        return Err(Error::new(format!("{}: changed while opening", path.display())));
+    }
+    if opened.nlink() > 1 {
+        return Err(Error::new(format!("{}: is a hard link", path.display())));
+    }
+    let mut out = Vec::new();
+    f.take(max + 1).read_to_end(&mut out).map_err(io)?;
+    if out.len() as u64 > max {
+        return Err(Error::new(format!("{}: larger than {max} bytes", path.display())));
+    }
+    Ok(Some(out))
 }
 
 /// 在 agent 可寫的 `base` 之下建立 `rel` 的每一層：任何一層是 symlink 就拒絕 (不跟隨)。

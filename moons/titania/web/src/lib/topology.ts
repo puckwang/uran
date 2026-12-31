@@ -69,6 +69,7 @@ const EXITS: Record<string, { to: string; what: string }> = {
 /** 容器之間固定的連線 (兩端都在才畫) */
 const LINKS: readonly TopoEdge[] = [
   { from: "core", to: "titania", what: "轉送瀏覽器的連線，回應資料與操作" },
+  { from: "core", to: "db-relay", what: "主庫在另一台時，資料庫的連線" },
   { from: "core", to: "umbriel", what: "轉送 HTTPS 的連線，再接到 Agent 容器的 port" },
   { from: "miranda", to: "core", what: "Agent 的 tool 請求，由 core 驗證" },
   { from: "core", to: "oberon", what: "GitLab 的工作與結果" },
@@ -87,7 +88,7 @@ const LINKS: readonly TopoEdge[] = [
 
 const ORDER: readonly (readonly string[])[] = [
   ["browser", "core"],
-  ["titania", "miranda", "umbriel", "env-store", "env-owner", "audit-report"],
+  ["titania", "miranda", "umbriel", "db-relay", "env-store", "env-owner", "audit-report"],
   ["agent-edit", "oberon", "oberon-github", "github-fetch", "cressida", "env-tags", "env-rust"],
   ["egress", "portia", "db", "egress-oberon", "egress-github", "egress-github-fetch", "egress-cressida", "egress-components", "telemetry", "audit"],
   ["web", "registry", "gitlab", "github", "packages", "official"],

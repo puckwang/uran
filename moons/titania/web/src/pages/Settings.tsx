@@ -1,8 +1,12 @@
-import { KeysScope, KeysThere, OwnScope, ReadOnlyScope, useWhere, useCanConfigure, useHost, useReadOnly, useHostApi, useHref, useMerged, hostKey, hostOf } from "../lib/hosts";
+import { DbPairCard } from "../components/DbPair";
+import { PlainNote, useDownTip } from "../components/ApplyTo";
+import { copySecret, sendTo, sentText, useTargets, type Sent, type Target } from "../lib/applyTo";
+import { apiOn, KeysScope, KeysThere, OwnScope, ReadOnlyScope, useWhere, useCanConfigure, useHost, useReadOnly, useHostApi, useHref, useMerged, hostOf, HostTag } from "../lib/hosts";
+import { farName } from "../lib/hostScope";
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError } from "../api/client";
 import { AddDialog, type Errors } from "../components/AddDialog";
-import { type AgentView, ECOSYSTEMS, type AuditPage, type ForwardView, type LearnView, type SessionItem, type ConfigChange, type ConfigEntry, type ConfigCheck, type ConfigSaved, type TermsView, type ConfigView, type Ecosystem, type EnvironmentView, type LearnReviewView, type NetworkEntry, type NetworkPaused, type NetworkRemoved, type PackageEntry, type SecretView, type VersionView } from "../api/types";
+import { type AgentView, ECOSYSTEMS, type AuditPage, type ForwardView, type LearnView, type SessionItem, type ConfigChange, type ConfigEntry, type ConfigCheck, type ConfigSaved, type TermsView, type ConfigView, type Ecosystem, type EnvironmentView, type AccessView, type LearnReviewView, type NetworkEntry, type NetworkPaused, type NetworkRemoved, type PackageEntry, type SecretView, type VersionView } from "../api/types";
 import { ForwardAt } from "../components/ForwardAt";
 import { Icon } from "../components/Icon";
 import { Callout } from "../components/Callout";
@@ -27,12 +31,15 @@ import { FORWARD_MAX, forwardable, forwardPeriod, stopBody } from "../lib/forwar
 import { matchText, useFilteredPage } from "../lib/paging";
 import { type SettingsSection } from "../lib/router";
 import { GITHUB_APP_URL, GITLAB_FINE_GRAINED, gitlabTokenUrl } from "../lib/tokens";
-import { buildChanges, secretValue, changedRows, checkSecret, configClash, draftOf, draftText, FIRST_AGENT, FORMS, HELP, MAX_TEXT, pendingTip, permOptions, riskOf, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
+import { buildChanges, secretValue, changedRows, checkSecret, configClash, draftOf, draftText, FIRST_AGENT, FORMS, HELP, MAX_TEXT, NOBODY, pendingTip, permOptions, riskOf, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
 import { rebase, type ServerDraft } from "../lib/serverDraft";
 import { useTick } from "../lib/stamp";
 import { useTight } from "../lib/viewport";
 import { useSecret, useUnsavedDraft, useVolatile } from "../lib/unsaved";
 import { useAction, useApi } from "../lib/useApi";
+import { TerminalOnly } from "../components/TerminalOnly";
+import { CERT, configGuide, confirmGuide, DB_URL, PASSWORD, secretUnset } from "../lib/terminal";
+import { HostAccess } from "./HostAccess";
 import { ClaudeSettings, Mirrors } from "./ClaudeSettings";
 import { QueueAgents, WorkModes } from "./WorkModes";
 import { PermissionRules } from "./SettingsPermissions";
@@ -58,6 +65,7 @@ const SECTIONS: { id: SettingsSection; label: string; sub?: boolean }[] = [
   { id: "rules", label: "內建規則", sub: true },
   { id: "db", label: "資料庫" },
   { id: "webui", label: "WebUI" },
+  { id: "hosts", label: "主機連線" },
   { id: "network", label: "網路白名單" },
   { id: "packages", label: "套件白名單" },
   { id: "registries", label: "私有 registry" },
@@ -214,7 +222,7 @@ function Network() {
   return (
     <>
       <ListCommands onAdd={() => setAdding(true)} onRemove={() => setRemoving([...sel.selected])} canRemove={sel.selected.size > 0 && !action.busy} onRefresh={reload} refreshing={refreshing} pause={<PauseCmds pausing={pausing} picked={rows.filter((r) => sel.selected.has(r.domain)).map(netPause)} />} />
-      <MessageBar error={action.error ?? error} notice={action.notice} onClose={action.error ? () => action.setError(null) : undefined} />
+      <MessageBar error={action.error ?? (data && error)} notice={action.notice} onClose={action.error ? () => action.setError(null) : undefined} />
       <Filters>
         <SearchBox value={q} onChange={setQ} placeholder={NAME_FILTER} />
       </Filters>
@@ -358,7 +366,7 @@ function Packages() {
   return (
     <>
       <ListCommands onAdd={() => setAdding(true)} onRemove={() => setRemoving(rows.filter((p) => sel.selected.has(keyOf(p))))} canRemove={sel.selected.size > 0 && !action.busy} onRefresh={() => (reload(), learn.refresh())} refreshing={refreshing} pause={<PauseCmds pausing={pausing} picked={rows.filter((p) => sel.selected.has(keyOf(p))).map(pkgPause)} />} extra={<LearnCommands learn={learn} />} />
-      <MessageBar error={action.error ?? error} notice={action.notice ?? learn.act.notice} onClose={action.error ? () => action.setError(null) : undefined} />
+      <MessageBar error={action.error ?? (data && error)} notice={action.notice ?? learn.act.notice} onClose={action.error ? () => action.setError(null) : undefined} />
       <LearnPanel learn={learn} />
       <Filters>
         <SearchBox value={q} onChange={setQ} placeholder={NAME_FILTER} />
@@ -537,7 +545,10 @@ function AgentControl({ label, value, disabled, onChange }: { label: string; val
   const host = useHost();
   const agents = useMerged<AgentView>("/api/agents", POLL).data ?? [];
   // 以設定所屬的那台來看：它自己的 Agent 前面不加主機
-  const ref = (a: { host?: string; name: string }) => (hostOf(host, a) === host ? a.name : hostKey(hostOf(host, a), a.name));
+  const ref = (a: { host?: string; name: string }) => {
+    const at = hostOf(host, a);
+    return at === host || at === null ? a.name : farName(at, a.name);
+  };
   const refs = agents.filter((a) => a.configured).map(ref);
   const options = ["", ...refs, ...(value === "" || refs.includes(value) ? [] : [value])].map((v) => ({ value: v, label: v === "" ? FIRST_AGENT : v }));
   return <Select label={label} value={value} options={options} disabled={disabled} onChange={onChange} />;
@@ -578,26 +589,35 @@ function Control({ row, entry, value, onChange }: { row: Row; entry: ConfigEntry
   }
   // 唯讀的文字、數字、清單：純文字 (不用停用的輸入框)；說明在名稱旁的 ⓘ
   if (disabled && entry !== undefined && (k.t === "text" || k.t === "int" || k.t === "list")) {
-    const text = k.t === "list" ? splitList(String(value)).join("、") : String(value);
+    const text = k.t === "list" ? draftText(k, value) : String(value);
     return <span className={k.t === "int" ? "frow-t" : "frow-t mono"}>{text === "" ? "—" : text}</span>;
   }
   if (k.t === "list") {
     // 清單：多行輸入框 (一行一項，也接受逗號或空白分隔)；行數隨項目增加
     const lines = String(value).split("\n").length;
+    const nobody = value === NOBODY;
     return (
+      <>
       <textarea
         className="inp area mono"
         aria-labelledby={labelId}
         name={row.key}
-        value={String(value)}
-        disabled={disabled}
+        value={nobody ? "" : String(value)}
+        disabled={disabled || nobody}
         rows={Math.min(10, Math.max(3, lines + 1))}
-        placeholder={k.inherit && value === "" ? (Array.isArray(entry?.value) ? "沒有人" : row.key.endsWith(".trigger_users") ? "同 GitLab 的觸發者" : "同 GitLab 信任的使用者") : "一行一項"}
+        placeholder={nobody ? "沒有人" : k.inherit && value === "" ? (row.key.endsWith(".trigger_users") ? "同 GitLab 的觸發者" : "同 GitLab 信任的使用者") : "一行一項"}
         spellCheck={false}
         autoCapitalize="none"
         autoComplete="off"
         onChange={(e) => onChange(e.target.value)}
       />
+      {k.inherit && (
+        <label className="check">
+          <input type="checkbox" name={`${row.key}.nobody`} checked={nobody} disabled={disabled} onChange={(e) => onChange(e.target.checked ? NOBODY : "")} />
+          沒有人
+        </label>
+      )}
+      </>
     );
   }
   return (
@@ -976,6 +996,19 @@ function WebPassword() {
   return (
     <FormRow label="密碼" labelId="set-web-password">
       <span className="frow-t">{st?.set ? `最後變更 ${formatTime(st.updated, false)}` : "—"}</span>
+      <TerminalOnly guide={PASSWORD} />
+    </FormRow>
+  );
+}
+
+/** WebUI 的憑證：來源與自備的到期日 */
+function WebCert() {
+  const { data } = useApi<AccessView>("/api/settings/access");
+  const until = data?.web_cert_until_ms ?? null;
+  return (
+    <FormRow label="憑證" labelId="set-web-cert">
+      <span className="frow-t">{data === null ? "—" : !data.web_cert_custom ? "uran 自己簽發" : until === null ? "自備" : `自備，${dateOf(new Date(until).toISOString())} 到期`}</span>
+      <TerminalOnly guide={CERT} />
     </FormRow>
   );
 }
@@ -994,15 +1027,6 @@ const GITLAB_FORMS: readonly FormSection[] = ["gitlab", "gitlab-mr", "gitlab-pus
 
 /** GitLab、GitHub 的列名 (startNeeded 加的前綴)：收緊由執行中的 daemon 立即採用，其他在 uran start 後生效 */
 const gitlabKey = (item: string) => item.startsWith("GitLab ") || item.startsWith("GitHub ");
-
-/** 設定讀取失敗：原因與重試，取代整個表單 */
-function FormFailed({ error, onRetry }: { error: string; onRetry: () => void }) {
-  return (
-    <div className="empty">
-      <LoadFailed error={error} onRetry={onRetry} />
-    </div>
-  );
-}
 
 /** 功能關著時，它的設定頁頂部：到哪裡開啟 */
 function FeatureOff({ setup }: { setup: boolean }) {
@@ -1135,7 +1159,7 @@ function ConfigForm({ section, head, onSaved }: { section: FormSection; head?: R
       <div className="form" aria-busy={loading && !data ? true : undefined}>
         {head}
         {features.ready && off !== undefined && !features.on(off) && !groups.some((g) => g.rows.some((r) => r.key === FEATURE_KEYS[off])) && <FeatureOff setup={SETUP[off] !== undefined} />}
-        {failed !== null && <FormFailed error={failed} onRetry={reload} />}
+        {failed !== null && <LoadFailed error={failed} onRetry={reload} />}
         {failed === null && groups.map((g, i) => (
           <section key={i} id={groupId(section, i)} tabIndex={-1} className="fcard" aria-label={g.title}>
             <h3>{g.title}</h3>
@@ -1144,10 +1168,12 @@ function ConfigForm({ section, head, onSaved }: { section: FormSection; head?: R
             {(data || !loading) && g.rows.map((r) => {
               const e = entryOf(r, entries);
               const setup = section === "features" ? setupOf(r.key, entries) : null;
+              const guide = e === undefined || e.writable ? null : configGuide(r.key, draft[r.key] ?? "");
               const risk = e === undefined ? null : riskOf(r.key, draft[r.key] ?? "");
               const row = (
                 <FormRow key={r.key} label={r.label} labelId={rowId(r.key)} error={errors[r.key] ?? live[r.key]} help={HELP[r.key]}>
                   <Control row={r} entry={setup !== null && !setup.ready ? { ...e!, writable: false } : e} value={draft[r.key] ?? ""} onChange={(v) => setForm((f) => ({ ...f, draft: { ...f.draft, [r.key]: v } }))} />
+                  {guide !== null && <TerminalOnly guide={guide} own={guide.own} />}
                   {setup !== null && (
                     <span className="frow-t">
                       <a href={href({ page: "settings", section: setup.section })}>{setup.ready ? "連線設定" : "先完成連線設定"}</a>
@@ -1172,12 +1198,13 @@ function ConfigForm({ section, head, onSaved }: { section: FormSection; head?: R
                     <>
                       <span className="pend">
                         <Icon name="refresh" />
-                        要在終端機確認
+                        要確認
                         <Tip tone="info" text={pendingTip(e.proposed)} />
                       </span>
                       <PlainBtn className="linkbtn" busy={cancel.busy} onClick={() => void onCancel(r)}>
                         取消
                       </PlainBtn>
+                      <TerminalOnly label="怎麼確認" guide={confirmGuide(r.key)} />
                     </>
                   )}
                 </FormRow>
@@ -1192,10 +1219,12 @@ function ConfigForm({ section, head, onSaved }: { section: FormSection; head?: R
               );
             })}
             {webui && <WebPassword />}
+            {webui && <WebCert />}
           </section>
         ))}
         {section === "general" && <BrowserNotify />}
         {webui && <SessionCards />}
+        {section === "db" && features.on("db") && <DbPairCard />}
         {section === "db" && features.on("db") && <DbForward />}
       </div>
       <ClashConfirm
@@ -1252,7 +1281,7 @@ const TRIGGER_KEYS = ["gitlab.trigger_users", "gitlab.mr.trigger_users", "gitlab
 export const DB_FORWARD_PORT = 15432;
 
 const DB_FORWARD_HELP =
-  "把內建的 PostgreSQL 轉到主機的 127.0.0.1，用 TablePlus、DBeaver 或 psql 開啟。\n帳號 agent_db_user，資料庫 agent_db；密碼用終端機的 uran db url 取得。\n暫時轉送到期後停止；永久轉送在重啟後仍會轉送。停用資料庫時一併移除。";
+  "把內建的 PostgreSQL 轉到主機的 127.0.0.1，用 TablePlus、DBeaver 或 psql 開啟。\n帳號 agent_db_user，資料庫 agent_db。\n暫時轉送到期後停止；永久轉送在重啟後仍會轉送。停用資料庫時一併移除。";
 
 /** 資料庫分頁：轉送到主機 (暫時或永久；預設關閉) */
 function DbForward() {
@@ -1297,6 +1326,9 @@ function DbForward() {
         <InfoTip id="db-forward-help" text={DB_FORWARD_HELP} />
       </h3>
       <MessageBar error={act.error ?? fwd.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
+      <FormRow label="密碼" labelId="db-password">
+        <TerminalOnly label="怎麼取得" guide={DB_URL} />
+      </FormRow>
       {current.map((f) => (
         <FormRow key={f.port} label="轉送中" labelId={`db-fwd-${f.port}`}>
           <ForwardAt f={f} onChanged={fwd.reload} />
@@ -1368,14 +1400,14 @@ function DbForward() {
 
 /** 每個 Secret 的用途 (說明 icon) */
 const SECRET_HELP: Record<string, string> = {
-  "anthropic-api-key": "設定後，Agent 改用 API key，不用 Claude 訂閱。\n只能更換；刪除用終端機的 uran secret unset。",
-  "claude-oauth-token": "Claude 訂閱的 OAuth token，也可以在容器內 /login。\n只能更換；刪除用終端機的 uran secret unset。",
-  "gitlab-bot-token": "GitLab bot 的 token，Agent 拿不到。\n只能更換；刪除用終端機的 uran secret unset。",
-  "github-app-key": "GitHub App 的私鑰，貼上下載的 .pem 檔全文。只留在主機，Agent 拿不到。\n只能更換；刪除用終端機的 uran secret unset。",
+  "anthropic-api-key": "設定後，Agent 改用 API key，不用 Claude 訂閱。",
+  "claude-oauth-token": "Claude 訂閱的 OAuth token，也可以在容器內 /login。",
+  "gitlab-bot-token": "GitLab bot 的 token，Agent 拿不到。",
+  "github-app-key": "GitHub App 的私鑰，貼上下載的 .pem 檔全文。只留在主機，Agent 拿不到。",
 };
 
 /** 舊版直接交給 Agent 的 GitHub PAT：只在還存著時顯示 */
-const OLD_PAT_HELP = "舊的 GitHub token，Agent 已經拿不到。\n用終端機的 uran secret unset github 刪除，並到 GitHub 撤銷。";
+const OLD_PAT_HELP = "舊的 GitHub token，Agent 已經拿不到。刪除後也要到 GitHub 撤銷。";
 
 const APP_TIP = "在 GitHub 建立 App，需要的權限已經選好；名稱要改成沒人用過的。\n建立後：\n1. 把 General 的 App ID 填到這裡。\n2. 在 Credentials 或 General 頁產生 private key，貼到「Secret」頁的 github-app-key。\n3. 把 App 安裝到要用的 repo。";
 
@@ -1401,6 +1433,38 @@ function GitLabTokenLink({ base }: { base: string | null }) {
 /** 日期 (`YYYY-MM-DD`) */
 const dateOf = (s: string | null) => formatTime(s, false).slice(0, 10);
 
+const SYNC_HELP = "勾選主機再儲存，就把值送過去：填了新值送新值，沒填送 manager 現有的值。\n只送這一次，之後改值要再勾選。\n值以 SSH 送到那台，存在它的硬碟，這裡讀不回來。manager 連不上時，那台照樣能用。";
+
+/** 一個 Secret 在各台的狀態：manager 一行，其他主機各一行並可勾選同步 */
+function SecretHosts({ name, own, there, targets, picked, can, busy, onToggle, remove }: { name: string; own: SecretView | undefined; there: Readonly<Record<string, SecretView[]>>; targets: readonly Target[]; picked: readonly string[]; /** manager 有值，或填了新值 */ can: boolean; busy: boolean; onToggle: (host: string) => void; remove: ReactNode }) {
+  const why = useDownTip();
+  const state = (s: SecretView | undefined) => (s?.set ? `設定於 ${dateOf(s.updated)}` : "未設定");
+  return (
+    <div className="sec-hosts" role="group" aria-label={`${name} 在各台主機`}>
+      <div>
+        <HostTag host={null} here />
+        <span>{state(own)}</span>
+        <span className="sec-more">{remove}</span>
+      </div>
+      {targets.map((t) => {
+        const s = there[t.host]?.find((x) => x.name === name);
+        return (
+          <div key={t.host}>
+            <label className="check">
+              <input type="checkbox" aria-label={`${name} 同步至 ${t.host}`} checked={picked.includes(t.host)} disabled={busy || t.down || !can} onChange={() => onToggle(t.host)} />
+              同步至 {t.host}
+            </label>
+            <span>{t.down ? "—" : there[t.host] === undefined ? "" : state(s)}</span>
+            <span className="sec-more">
+              {t.down ? <Tip tone="bad" text={why(t.host)} /> : !can ? "manager 還沒有值，先填入新值才能同步" : t.plain && picked.includes(t.host) ? <PlainNote host={t.host} id={`${name}-${t.host}`} /> : null}
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 /** Secret：只寫；已設定的顯示設定日期，不回填、不顯示輸入的值 */
 function Secrets({ onSaved }: { onSaved: () => void }) {
   const api = useHostApi();
@@ -1413,12 +1477,33 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
   const [draft, setDraft] = useState<Record<string, string>>(empty);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const save = useAction();
+  const targets = useTargets({ name: "" });
+  // 每個 Secret 各自勾選要同步的主機；預設不勾
+  const [picks, setPicks] = useState<Record<string, readonly string[]>>({});
+  // 其他主機有沒有設定 (不一定需要，只列出)
+  const [there, setThere] = useState<Record<string, SecretView[]>>({});
+  const up = targets.filter((t) => !t.down).map((t) => t.host);
+  useEffect(() => {
+    let gone = false;
+    for (const h of up)
+      apiOn(h)<SecretView[]>("/api/settings/secrets").then(
+        (list) => !gone && setThere((s) => ({ ...s, [h]: list })),
+        () => {},
+      );
+    return () => {
+      gone = true;
+    };
+  }, [up.join(), data]);
   // 沒開的功能專用的不列；已設定的照列，才能更換
   const names = SECRET_NAMES.filter((n) => SECRET_FEATURE[n] === undefined || features.setUp(SECRET_FEATURE[n]) || data?.some((s) => s.name === n && s.set));
-  const count = SECRET_NAMES.filter((n) => draft[n] !== "").length;
+  const has = (n: string) => data?.some((s) => s.name === n && s.set) ?? false;
+  // 之後連不上、或沒有值可送的不算
+  const toOf = (n: string) => (draft[n] !== "" || has(n) ? targets.filter((t) => !t.down && picks[n]?.includes(t.host)).map((t) => t.host) : []);
+  const typed = SECRET_NAMES.filter((n) => draft[n] !== "").length;
+  const count = SECRET_NAMES.filter((n) => draft[n] !== "" || toOf(n).length > 0).length;
   const dirty = count > 0;
   // session 到期時立即清掉輸入的值 (不留在隱藏的頁面)
-  useSecret(count, () => setDraft(empty));
+  useSecret(typed, () => setDraft(empty));
 
   const onSave = async () => {
     const local: Record<string, string> = {};
@@ -1430,33 +1515,55 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
     setErrors(local);
     if (Object.keys(local).length > 0) return;
     await save.run(async () => {
+      const sent: Sent = { ok: [], failed: [] };
+      let saved = false;
       try {
         for (const n of SECRET_NAMES) {
           const value = secretValue(n, draft[n]!);
-          if (value === "") continue;
-          await api("/api/settings/secrets", { method: "POST", body: { name: n, value } });
+          const hosts = toOf(n);
+          if (value === "" && hosts.length === 0) continue;
+          const body = { name: n, value };
+          if (value !== "") {
+            await api("/api/settings/secrets", { method: "POST", body });
+            saved = true;
+          }
+          const s = await sendTo(hosts, (at, host) => (value === "" ? copySecret(api, n, host) : at("/api/settings/secrets", { method: "POST", body })));
+          sent.failed.push(...s.failed.map((f) => ({ host: `${f.host} 的 ${n}`, why: f.why })));
+          sent.ok = [...new Set([...sent.ok, ...s.ok])];
           // 寫入成功的立即清掉 (記憶體中也不留)
           setDraft((d) => ({ ...d, [n]: "" }));
+          // 沒送到的留著勾選，再儲存就再送一次
+          setPicks((p) => ({ ...p, [n]: (p[n] ?? []).filter((h) => !s.ok.includes(h)) }));
         }
+      } catch (e) {
+        // 前面的已經存好，沒寫進的主機也要說
+        if (sent.failed.length === 0) throw e;
+        const why = e instanceof ApiError ? e.message : "請求失敗";
+        save.setError(`${errorText(why) ?? why}。${sentText("前面的已儲存", sent).error}`);
+        return;
       } finally {
         reload();
         onSaved();
       }
-    }, "已儲存；套用後才會生效");
+      const { notice, error } = sentText(saved ? "已儲存；套用後才會生效" : null, sent);
+      save.setNotice(notice);
+      save.setError(error);
+    });
   };
 
   return (
     <>
       <MessageBar error={save.error ?? (data && error)} notice={save.notice} onClose={save.error ? () => save.setError(null) : undefined} />
       <div className="form">
-        {!data && error !== null && <FormFailed error={error} onRetry={reload} />}
+        {!data && error !== null && <LoadFailed error={error} onRetry={reload} />}
         <section className="fcard" aria-label="Secret" hidden={!data && error !== null}>
           <h3>
-            Secret <KeysThere />
+            Secret {targets.length > 0 && <InfoTip id="secret-sync" text={SYNC_HELP} label="同步至其他主機的說明" />} <KeysThere />
           </h3>
           {!data && !error && <FormSkeleton rows={names.length} />}
           {data && names.map((n) => {
             const st = data.find((s) => s.name === n);
+            const remove = st?.set ? <TerminalOnly label="怎麼刪除" guide={secretUnset(n)} /> : null;
             return (
               <FormRow key={n} label={n} labelId={rowId(n)} error={errors[n]} help={SECRET_HELP[n]}>
                 <input
@@ -1474,9 +1581,14 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
                   onChange={(e) => setDraft((d) => ({ ...d, [n]: e.target.value }))}
                 />
                 <span className="frow-t dim sec-at">
-                  {st?.set ? `設定於 ${dateOf(st.updated)}` : "未設定"}
+                  {targets.length === 0 && (st?.set ? `設定於 ${dateOf(st.updated)}` : "未設定")}
                   {n === "gitlab-bot-token" && config.data && <GitLabTokenLink base={typeof gitlabUrl === "string" ? gitlabUrl : null} />}
                 </span>
+                {targets.length === 0 ? (
+                  remove
+                ) : (
+                  <SecretHosts name={n} own={st} there={there} targets={targets} picked={toOf(n)} can={st?.set === true || draft[n] !== ""} busy={save.busy} onToggle={(h) => setPicks((p) => ({ ...p, [n]: p[n]?.includes(h) ? p[n].filter((x) => x !== h) : [...(p[n] ?? []), h] }))} remove={remove} />
+                )}
               </FormRow>
             );
           })}
@@ -1485,6 +1597,7 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
               <span className="frow-t">
                 不再使用，請改用 <a href="#/settings/github">GitHub App</a>
               </span>
+              <TerminalOnly label="怎麼刪除" guide={secretUnset("github")} />
             </FormRow>
           )}
         </section>
@@ -1496,6 +1609,7 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
         onSave={() => void onSave()}
         onReset={() => {
           setDraft(empty);
+          setPicks({});
           setErrors({});
         }}
       />
@@ -1530,7 +1644,7 @@ function Version() {
     <>
       <MessageBar error={act.error ?? (data && error)} onClose={act.error ? () => act.setError(null) : undefined} />
       <div className="form" aria-busy={loading && !data ? true : undefined}>
-        {!data && error !== null && <FormFailed error={error} onRetry={reload} />}
+        {!data && error !== null && <LoadFailed error={error} onRetry={reload} />}
         <section className="fcard" aria-label="版本" hidden={!data && error !== null}>
           <h3>版本</h3>
           {loading && !data && <FormSkeleton rows={4} />}
@@ -1646,6 +1760,7 @@ export function Settings({ section }: { section: SettingsSection }) {
           </OwnScope>
         )}
         {section === "modes" && <WorkModes />}
+        {section === "hosts" && <HostAccess />}
         {section === "rules" && <PermissionRules />}
         {section === "network" && <Network />}
         {section === "packages" && <Packages />}

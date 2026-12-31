@@ -5,10 +5,12 @@
 
 pub mod admin;
 pub mod agents;
+pub mod backup;
 pub mod chats;
 pub mod components;
 pub mod confirmations;
 pub mod dashboard;
+pub mod db;
 pub mod domain;
 pub mod env_secret_files;
 pub mod env_secrets;

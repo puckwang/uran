@@ -86,17 +86,21 @@ test("設定：瀏覽器封鎖通知時，開啟「核准通知」會說明要�
   await expect(card.getByRole("alert")).toContainText("瀏覽器的網站設定");
 });
 
-test("左側的已封存：捲到底再載入，全部看得到", async ({ page, request }) => {
+test("左側不列已封存的對話，全部對話頁找得到", async ({ page, request }) => {
   await request.get("/__e2e/archived?n=73");
   await login(page);
   const nav = page.getByRole("navigation", { name: "主要" });
-  await nav.getByRole("button", { name: /^已封存/ }).click();
-  const rows = nav.locator(".navc-arch .navc-row");
-  await expect(rows).toHaveCount(40);
-  await rows.last().scrollIntoViewIfNeeded();
-  await page.mouse.move(100, 500);
-  await page.mouse.wheel(0, 5000);
+  await expect(nav.locator(".navc-row")).toHaveCount(1);
+  await expect(nav.getByText("已封存")).toHaveCount(0);
+  await nav.getByRole("link", { name: "全部對話" }).click();
+  const main = page.locator("main");
+  await main.getByRole("button", { name: /^已封存/ }).click();
+  const rows = main.getByRole("list", { name: "已封存的對話" }).getByRole("link");
   await expect(rows).toHaveCount(73);
+  // 開著的那段例外：看得出自己在哪裡
+  await rows.first().click();
+  await expect(nav.locator(".navc-row")).toHaveCount(2);
+  await expect(nav.locator(".navc-row[aria-current]")).toHaveCount(1);
 });
 
 test("新增任務後顯示編號與連結", async ({ page }) => {

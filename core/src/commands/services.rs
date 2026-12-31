@@ -1895,6 +1895,7 @@ fn in_use(ctx: &Context, env: &str, e: &crate::agents::EnvironmentConfig) -> boo
         || super::remote::uses(env)
         || super::web_agents::forwarded_environments().iter().any(|f| f == env)
         || super::forward::running(&state, env)
+        || super::host_agents::servers::uses(&ctx.home, env)
 }
 
 /// 是否要 `compose up`，以及是否強制重建 (`Some(force)`)：
@@ -2340,6 +2341,23 @@ pub fn recreate(ctx: &Context, service: Service) -> Result<bool> {
     Ok(true)
 }
 
+/// 開啟加密時，刪掉只有執行中的容器與 ssh 需要的明文 (下次 `uran start` 再寫)
+pub(super) fn remove_plain(ctx: &Context) -> Result<()> {
+    if !crate::vault::on(&ctx.home) {
+        return Ok(());
+    }
+    super::env_secret_files::remove_plain(&ctx.home)?;
+    let build = ctx.home.build_dir();
+    let mut gone = vec![
+        build.join(crate::tls::BUILD_DIR).join("portia.key"),
+        ctx.path(super::host_link::FILES_DIR),
+    ];
+    for u in ctx.cfg.package.upstreams.private() {
+        gone.push(build.join(assets::REGISTRY_DIR).join(&u.name));
+    }
+    gone.iter().try_for_each(|p| assets::remove_tree(p))
+}
+
 /// `uran stop`：停止 core daemon 與所有容器，容器保留 (下次 `uran start` 沿用；設定改變時重建)。
 /// 有 agent session (含編輯容器) 時拒絕。
 pub fn stop(ctx: &Context) -> Result<()> {
@@ -2347,6 +2365,7 @@ pub fn stop(ctx: &Context) -> Result<()> {
     require_no_sessions(&ctx.path(home::STATE), "")?;
     daemon::stop(ctx)?;
     process::run(ctx.compose_all()?.arg("stop"))?;
+    remove_plain(ctx)?;
     println!("uran stopped (containers kept; `uran start` resumes them, `uran down` removes them)");
     Ok(())
 }
@@ -2358,6 +2377,7 @@ pub fn down(ctx: &Context) -> Result<()> {
     daemon::stop(ctx)?;
     // --remove-orphans：舊版留下的 job 與 egress-job 容器 (agent 現在也是 compose 管理的服務)
     process::run(ctx.compose_all()?.args(["down", "--remove-orphans"]))?;
+    remove_plain(ctx)?;
     let _ = std::fs::remove_file(ctx.path(SERVICES_STAMP));
     let _ = std::fs::remove_file(ctx.path(AGENT_STAMP));
     // 下次重新偵測引擎；上次啟動在另一個引擎時保留紀錄 (它的容器還在)

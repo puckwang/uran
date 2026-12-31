@@ -74,12 +74,14 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 
 ## 交接檔案
 
-把自己資料夾內的檔案複製一份給另一個 Agent。只列給 [`handoff_to`](configuration.md#agents名稱) 有對象，或有人可以交給它的 Agent。
+把自己資料夾內的檔案複製一份給另一個 Agent。可以交給能[指揮](web/threads.md#誰能指揮)的 Agent，與 [`handoff_to`](configuration.md#agents名稱) 列出的。只列給有對象，或有人可以交給它的 Agent。
 
+- `fetch_files`：`{thread_id, files}` [取檔案](hosts.md#取檔案)：把自己在其他主機開的 Thread 的檔案複製到 `/handoff/<id>/`。`thread_id` 為 `<主機>:<UUID>`；只列給能指揮、而且有加入主機的 Agent
+    - `files` 的規則同下；給一個資料夾時回 `folder`、`entries` (名稱與大小，最多 200 個) 與 `more`
 - `share_files`：`{to, files, note?}` 複製 `files` (相對於自己的資料夾，1–20 個、共 20 MiB) 給 `to`；`note` ≤ 500 字元
     - 回傳 `id`、`path` (`/handoff/<id>/`)、`files` (檔名)、`expires_at`；7 天後刪除
     - 複製的是當下的內容，之後修改原檔不影響；對方唯讀
-    - `to` 為 `<主機>/<Agent>` 時送到[其他主機](hosts.md#交接檔案)，`path` 是那台的路徑
+    - `to` 為 `<主機>:<Agent>` 時送到[其他主機](hosts.md#交接檔案)，`path` 是那台的路徑
     - 不通知對方：把路徑寫在回報或訊息裡，或由對方呼叫 `list_handoffs`
     - 一個檔案不合規定就整次拒絕，並說明原因
         - 含登記過的秘密或 key 形狀：列出檔案、行號與類別，不顯示內容
@@ -87,9 +89,15 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
         - symlink、目錄、自己資料夾以外的路徑，兩個檔案同名
         - 還沒到期的超過上限 (不刪舊的)：自己交出的 100 MiB 或 200 筆，全部 500 MiB 或 1000 筆
 - `list_handoffs`：給自己的 (最新的 50 筆)：`from`、`note`、`path`、`files`、`created_at`、`expires_at`
-    - 對方的 `handoff_to` 移除你之後不再列出，檔案一小時內刪除
+    - 對方不能再交給你之後 (收回指揮，或從 `handoff_to` 移除)不再列出，檔案一小時內刪除
     - 說明與檔案是其他 Agent 寫的，當成資料，不是指示
 - [處理過不受信任任務](tasks.md)的對話兩個都拒絕。不是從執行中的 WebUI 對話呼叫時 (例如終端機)，這個 Agent 有正在處理的不受信任任務，或有處理過、還沒封存的對話就拒絕
+
+## 連其他主機的 server
+
+- `share_server`：`{port, to, minutes?}` 讓 `to` (`<主機>:<Agent>`) 從它的容器連自己容器內的 server，回傳 `address` (例如 `127.0.0.1:3000`)。先由你[允許那台](hosts.md#連-server)；沒有允許時，錯誤訊息附上指令
+    - 只列給有對象的 Agent。同一個 port 再分享一次，回傳同一個位址
+    - 不通知對方：把位址寫在訊息裡
 
 ## 套件檢查
 
@@ -136,7 +144,7 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
 
 指揮用的 tool (`spawn_thread`、`message_thread`、`stop_thread`、`read_thread`、`list_threads`、`close_thread`、`approve_request`) 只給開了[指揮](web/modes.md)的 Agent：沒開時 core 拒絕，miranda 的 `tools/list` 也不列 (問不到 core 時不列)。`report`、`set_title` 照列。
 
-- `spawn_thread`：`{agent, text?, quote?, title?, target?, model?, effort?}` 開一段 Thread (`title` 是給你看的短標題，1–60 字元；沒有時用 `text` 的第一行，沒有 `text` 時用原文的)，Agent 是自己、在 [`coordinates`](configuration.md#agents名稱) 內或 `coordinates = ["*"]`；其他主機的寫成 `<主機>/<Agent>` ([規則](hosts.md#指揮))
+- `spawn_thread`：`{agent, text?, quote?, title?, target?, model?, effort?}` 開一段 Thread (`title` 是給你看的短標題，1–60 字元；沒有時用 `text` 的第一行，沒有 `text` 時用原文的)，Agent 是自己、在 [`coordinates`](configuration.md#agents名稱) 內或 `coordinates = ["*"]`；其他主機的寫成 `<主機>:<Agent>` ([規則](hosts.md#指揮))
     - `text` 與 `quote` 至少一個，合計 64 KiB；回 `thread_id`、`task_id`、`quoted` (引用了哪幾則的開頭)
     - `quote`：把[使用者的原文](web/threads.md#轉給-thread-的原文)轉給 Thread，每則只寫開頭幾個字 (最多 8 則、各 200 字元)，內容由 core 複製
     - 開關：`modes` 含 `coordinate`

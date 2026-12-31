@@ -81,7 +81,7 @@ uran 的套件學習模式以 `packages.downloaded` 彙整每個學到的套件 
 ### 逐筆紀錄 (WebUI)
 
 ```sh
-prospero records --kind summary|tools|rejected|hosts|packages --days N [--q TEXT] [--agent NAME] [--page N] [--size 20|50|100] --secrets-stdin
+prospero records --kind summary|tools|rejected|hosts|packages --days N [--q TEXT] [--agent NAME] [--outcome failed|blocked|denied] [--page N] [--size 20|50|100] --secrets-stdin
 ```
 
 - `--secrets-stdin`：必填

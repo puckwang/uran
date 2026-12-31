@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { LobbyMessage, LobbySeat, LobbyTopic } from "../src/api/types";
 import { errorText, noticeText, toolLabel } from "../src/lib/coreText";
-import { ALL, insertMention, isLong, onlyAgent, quote, QUOTE_MAX, recipients, saidParts, seatLabel, seatShown, topicOrder, topicWaits, typingMention } from "../src/lib/lobby";
+import { ALL, allOf, insertMention, isLong, onlyAgent, quote, QUOTE_MAX, recipients, saidParts, seatLabel, seatShown, topicOrder, topicWaits, toEveryone, typingMention } from "../src/lib/lobby";
 import { noticeTo } from "../src/lib/notify";
 import { href, parseRoute, samePage } from "../src/lib/router";
 import { riskOf } from "../src/lib/settings";
@@ -34,6 +34,24 @@ describe("要給誰", () => {
     expect(recipients("@gone 看", ["gone"], agents)).toEqual([]);
   });
 
+  it("其他主機的 Agent：`@vm` 與 `@vm:dev` 分得開，接著的文字不是 Agent 時照舊", () => {
+    const all = ["dev", "vm", "vm:dev", "vm:main"];
+    expect(recipients("@vm:dev 看", ["vm", "vm:dev"], all)).toEqual(["vm:dev"]);
+    expect(recipients("@dev:看一下", ["dev"], all)).toEqual(["dev"]);
+    expect(recipients("@vm:foo", ["vm"], all)).toEqual(["vm"]);
+    expect(recipients(`@${allOf("vm")} 各提一個`, [allOf("vm")], all)).toEqual(["vm:dev", "vm:main"]);
+    expect(recipients(`@${ALL} 各提一個`, [ALL], all)).toEqual(["dev", "vm"]);
+    // 只寫了那一台的，不會變成這台電腦的
+    expect(recipients(`@${allOf("vm")}`, [ALL], all)).toEqual([]);
+    expect(toEveryone(`@${allOf("vm")}`, [allOf("vm")], all)).toBe(true);
+    expect(toEveryone("@vm:dev", ["vm:dev"], all)).toBe(false);
+    expect(typingMention("@vm：De", 6)).toEqual({ from: 0, query: "vm:de" });
+    expect(insertMention("@vm：De", 0, 6, "vm:dev").text).toBe("@vm:dev ");
+    expect(saidParts("給 @vm:dev 與 @dev:x", ["dev", "vm:dev"])).toEqual(["給 ", { agent: "vm:dev" }, " 與 ", { agent: "dev" }, ":x"]);
+    expect(saidParts(`@${allOf("vm")} 好`, ["vm:dev", "vm:main"])).toEqual([{ agent: allOf("vm") }, " 好"]);
+    expect(seatLabel(seat({ offline: true, state: "gone" })).text).toBe("等主機連上");
+  });
+
   it("話題裡只有一個 Agent 時可以省略", () => {
     expect(recipients("再改一下", [], agents, "dev")).toEqual(["dev"]);
     expect(recipients("@reviewer 看", ["reviewer"], agents, "dev")).toEqual(["reviewer"]);
@@ -41,6 +59,16 @@ describe("要給誰", () => {
     expect(onlyAgent({ seats: [seat(), seat({ chat: "d" })] })).toBe("dev");
     expect(onlyAgent({ seats: [seat(), seat({ agent: "reviewer" })] })).toBeNull();
     expect(onlyAgent({ seats: [] })).toBeNull();
+  });
+});
+
+describe("網址", () => {
+  it("過程在其他主機", () => {
+    const id = "50000000-0000-4000-8000-000000000001";
+    const r = { page: "lobby" as const, side: `vm/${id}` };
+    expect(href(r)).toBe(`#/lobby?side=vm/${id}`);
+    expect(parseRoute(href(r))).toEqual(r);
+    expect(parseRoute(`#/lobby?side=../${id}`)).toEqual({ page: "lobby" });
   });
 });
 

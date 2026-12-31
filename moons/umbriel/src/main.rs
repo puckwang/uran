@@ -1,4 +1,5 @@
 //! `umbriel serve`：容器主程序
+//! `umbriel relay`：資料庫轉接容器的主程序 (`control`、`attach`、`health` 共用)
 //! `umbriel control`：core 以 `exec -i` 執行，把 stdin/stdout 接到控制 socket
 //! `umbriel pipe`：core 為每條瀏覽器連線執行，把 stdin/stdout 接到 TLS 端
 //! `umbriel attach <id>`：core 為每條到 dev server 的連線執行，`id` 是 umbriel 在控制通道要求的那一條
@@ -22,11 +23,12 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let res = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["serve"] | [] => serve(),
+        ["relay"] => block_on(umbriel::relay::run(&dir(), Default::default(), shutdown())),
         ["control"] => connect(CONTROL_SOCKET).and_then(splice),
         ["pipe"] => connect(TLS_SOCKET).and_then(splice),
         ["attach", id] => attach(id),
         ["health"] => connect(CONTROL_SOCKET).map(drop),
-        _ => Err("usage: umbriel serve | control | pipe | attach <id> | health".to_string()),
+        _ => Err("usage: umbriel serve | relay | control | pipe | attach <id> | health".to_string()),
     };
     let code = match res {
         Ok(()) => 0,
@@ -40,11 +42,15 @@ fn main() -> ExitCode {
 }
 
 fn serve() -> Result<(), String> {
+    block_on(umbriel::server::run(&dir(), shutdown()))
+}
+
+fn block_on(work: impl Future<Output = Result<(), String>>) -> Result<(), String> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?
-        .block_on(umbriel::server::run(&dir(), shutdown()))
+        .block_on(work)
 }
 
 /// SIGTERM (容器停止) 或 SIGINT：PID 1 沒有處理 SIGTERM 時會被忽略

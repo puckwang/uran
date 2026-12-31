@@ -99,7 +99,7 @@ export const navFolded = prefStore<string>("uran.nav.folded", parseFolded);
 /** 指派 MR、Issue 與批次分派上次選的 Agent (空字串為沒有) */
 export const lastAssigned = prefStore<string>("uran.gitlab.agent", (raw) => (raw && /^[a-z][a-z0-9-]{0,31}$/.test(raw) ? raw : ""));
 
-/** 對話清單的已封存群組：預設收起 */
+/** 全部對話頁的已封存群組：預設收起 */
 export const archivedOpen = prefStore<string>("uran.chats.archived", (raw) => (raw === "open" ? "open" : "closed"));
 
 /** GitLab 頁的檢視：列表或卡片 */

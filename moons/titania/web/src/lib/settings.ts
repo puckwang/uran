@@ -9,7 +9,7 @@ import { checkText, type Check } from "./validate";
 
 export type FormSection = "general" | "features" | "agent" | "queue" | "gitlab" | "gitlab-mr" | "gitlab-push" | "github" | "permissions" | "db" | "webui";
 
-export type Kind = { t: "bool" } | { t: "agent" } | { t: "int" } | { t: "text"; mono?: boolean; check?: (s: string) => Check } | { t: "choice"; options: readonly { value: string; label: string }[] } | { t: "list"; inherit?: boolean }
+export type Kind = { t: "bool" } | { t: "agent" } | { t: "int"; check?: (s: string) => Check } | { t: "text"; mono?: boolean; check?: (s: string) => Check } | { t: "choice"; options: readonly { value: string; label: string }[] } | { t: "list"; inherit?: boolean }
   /** 選項的子集合 (勾選框)；warn 的選項勾選時顯示警告 */
   | { t: "subset"; options: readonly { value: string; label: string; warn?: string }[] }
   /**
@@ -33,6 +33,8 @@ export interface Group {
 
 const BOOL: Kind = { t: "bool" };
 const INT: Kind = { t: "int" };
+/** 主機的 port：1024 以上 (同 core) */
+const PORT: Kind = { t: "int", check: (s) => (Number(s) >= 1024 && Number(s) <= 65535 ? null : "1024 到 65535") };
 const TEXT: Kind = { t: "text" };
 const MONO: Kind = { t: "text", mono: true };
 const LIST: Kind = { t: "list" };
@@ -53,6 +55,8 @@ export function checkCpus(s: string): Check {
   const n = Number(s);
   return /^[0-9.]+$/.test(s) && /[0-9]/.test(s) && Number.isFinite(n) && n > 0 && n <= 1024 ? null : "大於 0、最多 1024 的數字，例如 4 或 1.5";
 }
+/** 沿用全域的清單設成空的 (草稿的值；輸入框打不出來) */
+export const NOBODY = "\u0000";
 /** 未設定時沿用全域 (`gitlab.trigger_users`、`gitlab.trusted_users`) 的清單：清空 = 恢復未設定 (送 null) */
 const INHERIT_LIST: Kind = { t: "list", inherit: true };
 const choice = (...o: [string, string][]): Kind => ({ t: "choice", options: o.map(([value, label]) => ({ value, label })) });
@@ -398,7 +402,7 @@ export const FORMS: Record<FormSection, Group[]> = {
       rows: [
         { key: "web.enabled", label: "啟用", kind: BOOL },
         { key: "web.port", label: "Port", kind: INT },
-        { key: "web.dev_port", label: "HTTPS 轉送的 port", kind: INT },
+        { key: "web.dev_port", label: "HTTPS 轉送的 port", kind: PORT },
         { key: "web.hostname", label: "網域", kind: MONO },
         { key: "web.user", label: "帳號", kind: MONO },
         { key: "web.idle_minutes", label: "閒置登出 (分鐘)", kind: INT },
@@ -430,7 +434,7 @@ export const HELP: Record<string, string> = {
   "agent.image_max_age_days": "Agent 的系統套件或 Chromium 安裝超過這麼多天時，提醒你重建 image。預設 7；0 為不提醒。",
   "updates.check": "每天查一次 Claude Code 與 uran 有沒有新版，只通知，不自動更新。\nClaude Code 經 Portia 查 npm registry；uran 由主機連 github.com 查。",
   "agent.npm_min_age_days": "建置 image 時，Claude Code 與相依套件只用發佈超過這麼多天的版本。預設 3。\n0 為不等。",
-  "agent.apt_packages": "image 額外安裝的 Ubuntu 套件，安裝時以 root 執行套件的腳本。只能在終端機改。",
+  "agent.apt_packages": "image 額外安裝的 Ubuntu 套件，安裝時以 root 執行套件的腳本。",
   "agent.lsp": "讓 Agent 查定義、引用與型別。預設不載入。\nC# 會執行 repo 的程式。",
   "agent.decoys": "在執行中的環境放假的憑證檔。有程式碰到就停止整個環境並通知你，解除後才能再啟動。",
   "agent.decoy_locations": "預設全部。\n系統目錄：/opt/backup、/srv/deploy、/var/backups。\nagent home：~/.ssh 的私鑰與 ~/.kube/config。所有環境共用，碰到時執行中的環境全部停止。\n/root：提權後才讀得到。",
@@ -487,11 +491,11 @@ export const HELP: Record<string, string> = {
   "gitlab.issue.comments": "Agent 在 Issue 留言時怎麼辦。預設審核：先存下，由你逐則採用、略過或編輯，Agent 不會停下來等。\n允許時照「留言」的權限直接送出；拒絕時不能在 Issue 留言。",
   "gitlab.mr.comment_draft": "Agent 在 MR 的留言先存成 bot 的 draft note，由你在任務面板送出或刪除。「MR 留言」為審核時不適用，Issue 不受影響。預設關閉，直接送出。",
   "gitlab.mr.reviewed_note": "Agent 審查完但沒有總結時，留言「審查完成，詳見其他留言」。預設開啟。\n關閉時只設定 reviewer 狀態。",
-  "gitlab.mr.trigger_users": "只用在 MR，取代上面的觸發者。空白為沿用；要設成沒有人，在終端機設為空字串。",
+  "gitlab.mr.trigger_users": "只用在 MR，取代上面的觸發者。空白為沿用。\n沒有人：MR 都不能由 GitLab 觸發。",
   "gitlab.mr.trusted_users": "只用在 MR，取代 GitLab 頁的「信任的使用者」。空白為沿用。",
   "gitlab.issue.label": "有這個 label 的 Issue 會建立任務，不用 @bot。預設 ai-task；空白為關閉。",
   "gitlab.issue.allow_untrusted_creators": "建立者不在觸發者或信任的使用者名單時也處理，任務標為不受信任。預設關閉。",
-  "gitlab.issue.trigger_users": "只用在 Issue，取代上面的觸發者。空白為沿用；要設成沒有人，在終端機設為空字串。",
+  "gitlab.issue.trigger_users": "只用在 Issue，取代上面的觸發者。空白為沿用。\n沒有人：Issue 都不能由 GitLab 觸發。",
   "gitlab.issue.trusted_users": "只用在 Issue，取代 GitLab 頁的「信任的使用者」。空白為沿用。",
   "gitlab.force_push": "Agent 要覆蓋遠端的 commit 時怎麼辦，含容器內的 git push --force。預設詢問。\n詢問時，每次核准只放行那一次的新舊 commit。",
   "gitlab.force_push_branches": "* 為萬用字元，不限於分支前綴。\n空白時，只有符合「分支前綴」與「其他分支前綴」的分支可以。",
@@ -531,15 +535,15 @@ export const HELP: Record<string, string> = {
   "sca.private": "名稱符合的套件不上網查，也不會送出名稱。\n一項一個，例如 @acme/*；* 為萬用字元。",
   "github.static_scan": "push 時掃描新增與修改的行，列出要多看一眼的地方，例如寫死的秘密、會執行的外部內容。預設開啟。\n只提醒，不會擋。",
   "db.enabled": "啟動 PostgreSQL 給 Agent 用。預設關閉。",
-  "web.enabled": "只能在終端機改。",
-  "web.port": "預設 1781。只能在終端機改。",
-  "web.dev_port": "用 HTTPS 轉送時，網址用這個 port，例如 https://app.localhost:1782。預設 1782。只能在終端機改。",
-  "web.hostname": "預設 localhost；一律只監聽本機。\n改成其他名稱時，要用 uran web cert 設定憑證，並讓名稱指到 127.0.0.1。只能在終端機改。",
-  "web.user": "預設 uran。只能在終端機改。",
+  "web.enabled": "在瀏覽器操作 uran，就是這個網頁。",
+  "web.port": "預設 1781。",
+  "web.dev_port": "用 HTTPS 轉送時，網址用這個 port，例如 https://app.localhost:1782。預設 1782，要在 1024 以上。\n改變後幾秒內換 port，原本的網址失效。",
+  "web.hostname": "預設 uran.localhost；一律只監聽本機。\n改成其他名稱時，要用 uran web cert 設定憑證，並讓名稱指到 127.0.0.1。",
+  "web.user": "預設 uran。",
   "web.idle_minutes": "多久沒操作就登出，5 到 480 分鐘。預設 30。",
   "web.max_hours": "登入後最多多久要重新登入，1 到 72 小時。預設 12。",
   "web.watch_wakes_per_day": "盯的 MR 有變動時，每段對話 24 小時內最多喚醒幾次，1 到 1000。預設 40。\n超過的併到下一次；另外也受每小時的喚醒上限限制。",
-  "web.new_chat_agent": "新增對話時 Agent 選單先選哪個，也可以選其他主機的。預設是清單的第一個。\nAgent 不在了或那台連不上時，選這台的第一個。從某個 Agent 新增時仍用那個 Agent。",
+  "web.new_chat_agent": "新增對話時 Agent 選單先選哪個，也可以選其他主機的。預設是清單的第一個。\nAgent 不在了或它的主機連不上時，也選第一個。從某個 Agent 新增時仍用那個 Agent。",
   "web.self_wakes": "你沒回覆時，Agent 在一段對話與它的 Thread 最多能排幾次稍後喚醒，1 到 1000。預設 20。\n你送出訊息後重新計算。",
   "web.chat_minutes": "一個回合最多跑多久，1 到 1440 分鐘。預設 300。\n時間到就停止，你送下一句會接著做。等你回答的時間不算，最多扣同樣的長度；逾時沒回答的照算。下一個回合生效。",
   "web.background_minutes": "回合已回答完，但背景指令還沒結束時，再等多久就停止並通知，0 到 1440 分鐘。預設 10；0 為不停止。\n以 uran-bg 啟動的程式不受影響。下一個回合生效。",
@@ -648,6 +652,7 @@ export function toDraft(kind: Kind, v: SettingValue | null | undefined): string 
   if (kind.t === "bool") return v === true;
   if (v === null || v === undefined) return "";
   // 清單一行一項 (多行輸入框)
+  if (kind.t === "list" && kind.inherit && Array.isArray(v) && v.length === 0) return NOBODY;
   if (Array.isArray(v)) return v.join("\n");
   return String(v);
 }
@@ -713,7 +718,8 @@ export function toValue(kind: Kind, d: string | boolean): { value: SettingValue 
       return { error: "不在選項中" };
     case "int": {
       if (!/^[0-9]{1,10}$/.test(s) || Number(s) > MAX_INT) return { error: "需為 0 以上的整數" };
-      return { value: Number(s) };
+      const e = kind.check?.(s) ?? null;
+      return e ? { error: e } : { value: Number(s) };
     }
     case "agent":
       return { value: s === "" ? null : s };
@@ -728,6 +734,7 @@ export function toValue(kind: Kind, d: string | boolean): { value: SettingValue 
     case "list": {
       const items = splitList(s);
       if (kind.inherit && items.length === 0) return { value: null };
+      if (kind.inherit && s === NOBODY) return { value: [] };
       if (items.length > MAX_ITEMS) return { error: `最多 ${MAX_ITEMS} 項` };
       for (const x of items) {
         const e = checkLength(x) ?? checkText(x, false);
@@ -769,7 +776,7 @@ export function draftText(kind: Kind, v: string | boolean): string {
   const s = String(v);
   const options: readonly { value: string; label: string }[] = kind.t === "perm" ? permOptions({ ...kind, allow: "" }) : kind.t === "choice" || kind.t === "subset" ? kind.options : [];
   if (kind.t === "agent") return s === "" ? FIRST_AGENT : s;
-  const name = (x: string) => options.find((o) => o.value === x)?.label ?? (x === "mixed" ? MIXED_LABEL : x);
+  const name = (x: string) => options.find((o) => o.value === x)?.label ?? (x === "mixed" ? MIXED_LABEL : x === NOBODY ? "沒有人" : x);
   return kind.t === "list" || kind.t === "subset" ? splitList(s).map(name).join("、") : name(s);
 }
 
@@ -819,5 +826,5 @@ export function checkSecret(s: string): Check {
 /** 要在終端機確認的提案的說明 (ⓘ)：提議的值 (恢復預設時為「恢復預設」) 與套用方式；輸入框仍是目前的值 */
 export function pendingTip(proposed: string | null | undefined): string {
   const v = proposed == null ? "恢復預設" : proposed === "" ? "(空白)" : proposed;
-  return `提議的值：${v}。在終端機執行 uran confirm 才套用 (輸入框是目前的值)`;
+  return `提議的值：${v}。確認後才套用 (輸入框是目前的值)`;
 }

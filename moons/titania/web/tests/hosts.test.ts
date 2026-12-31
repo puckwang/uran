@@ -4,10 +4,12 @@ import { describe, expect, it } from "vitest";
 import { onHostAlerts, type Alert } from "../src/lib/alerts";
 import { errorText, maybeApplied } from "../src/lib/coreText";
 import { hostKey, hostOf, hostPath, rehost } from "../src/lib/hostScope";
-import { joinByTime, joinChats, pageScope, tagged } from "../src/lib/hosts";
-import { hashOn, href, parseRoute, sideAt } from "../src/lib/router";
+import { joinByTime, joinChats, pageScope, tagged, unreadOf } from "../src/lib/hosts";
+import { cameUp } from "../src/lib/hostUp";
+import { spreadHosts } from "../src/components/HostBar";
+import { hashOn, href, mergedPage, parseRoute, sideAt } from "../src/lib/router";
 import { groupByTask } from "../src/lib/approvals";
-import type { ChatView } from "../src/api/types";
+import type { ChatView, HostView } from "../src/api/types";
 
 const BAD = ["", ".", "..", "Build", "a/b", "a%2Fb", "../x", "-a", "1a", "a".repeat(33), "ａ", "a\n", "a?x"];
 
@@ -101,6 +103,8 @@ describe("其他主機的待辦", () => {
     expect(s!.go).toEqual({ label: "查看", to: "#/h/a/settings/secrets" });
     expect(m).toEqual({ key: "a/k", tone: "warn", at: null, text: "x", host: "a", go: { label: "查看", to: "#/h/a/settings/general" } });
     expect(d!.ack).toBe("default");
+    // 由 manager 加密才能自動解鎖：指令要帶那台的名稱
+    expect(onHostAlerts("a", [a({ text: "Secret 還沒加密：在終端機執行 uran encrypt on" })])[0]!.text).toBe("Secret 還沒加密：在 manager 的終端機執行 uran encrypt on --host a");
   });
 });
 
@@ -111,13 +115,51 @@ describe("主機的錯誤", () => {
     const key = "that computer has this key in ~/.ssh/authorized_keys without command=; delete that line there, then run the `uran host allow` command there and the lines it prints";
     expect(errorText(key)).toContain("再執行 uran host allow");
     expect(errorText(`old-mac: cannot connect: ${key}`)).toBe(`連不上 old-mac：${errorText(key)}`);
-    expect(errorText("this changes the secrets or keys of a; do it on a")).toBe("a 的 Secret 與金鑰只能在那台改");
+    expect(errorText("the secrets and keys of a cannot be changed from here unless its settings follow this computer; which ones exist is changed here")).toContain("a 的 Secret 與金鑰不能從這裡改");
+    expect(errorText("the secrets of this uran are locked after a restart: enter the recovery code (uran encrypt unlock)")).toContain("鎖著，沒有寫入");
     expect(errorText("the settings of a cannot be changed from here; if they follow this computer, change them here instead")).toContain("a 的設定不能從這裡改");
-    expect(errorText("the settings here follow mac; change them there")).toBe("這台的設定跟著 mac，請到那台改");
-    expect(errorText("the settings here follow another computer; change them there")).toBe("這台的設定跟著另一台電腦，請到那台改");
+    expect(errorText("the settings here follow mac; change them there")).toBe("設定跟著 mac，請到 mac 改");
+    expect(errorText("the settings here follow another computer; change them there")).toBe("設定跟著另一台電腦，請到被跟著的電腦改");
     const unknown = "a did not answer in time, so the result is unknown; check there before trying again";
     expect(maybeApplied(unknown)).toBe(true);
     expect(errorText(unknown)).toContain("可能已");
     expect(maybeApplied("a: the connection was lost; try again")).toBe(false);
   });
+});
+
+describe("看全部或看一台", () => {
+  it("合在一起的頁不帶主機；log 與由項目連到的稽核只看那一台", () => {
+    for (const h of ["#/", "#/tasks", "#/approvals", "#/system", "#/system?view=map", "#/usage", "#/schedules", "#/audit", "#/audit/tools", "#/usage?agent=dev", "#/chats?q=x", "#/audit/hosts?outcome=blocked", "#/audit/tools?q=x&all=1"]) {
+      expect(mergedPage(parseRoute(h)), h).toBe(true);
+      expect(hashOn("vm", h), h).toBe(href(parseRoute(h)));
+    }
+    for (const h of ["#/audit/daemon", "#/audit/runs", "#/audit/tasks?q=task%3D5", "#/settings/network", "#/agents"]) {
+      expect(mergedPage(parseRoute(h)), h).toBe(false);
+      expect(hashOn("vm", h), h).toBe(h.replace("#/", "#/h/vm/"));
+    }
+    expect(pageScope(parseRoute("#/audit/tasks?q=task%3D5"), "vm")).toEqual({ host: null, solo: true });
+  });
+
+  it("只加入一台、名稱 16 字以內、視窗夠寬才展開；輸入框一律下拉", () => {
+    expect(spreadHosts(["puck-debian"], true, "filter")).toBe(true);
+    expect(spreadHosts(["a".repeat(16)], true, "title")).toBe(true);
+    expect(spreadHosts(["a".repeat(17)], true, "title")).toBe(false);
+    expect(spreadHosts(["vm"], false, "title")).toBe(false);
+    expect(spreadHosts(["vm", "nas"], true, "title")).toBe(false);
+    expect(spreadHosts(["vm"], true, "composer")).toBe(false);
+  });
+});
+
+it("重新連上的主機：第一次看到的與一直連著的不算", () => {
+  const was = new Map([["a", "retrying"], ["b", "connected"], ["c", "connected"]]);
+  const now = [{ name: "a", state: "connected" }, { name: "b", state: "connected" }, { name: "c", state: "retrying" }, { name: "d", state: "connected" }];
+  expect(cameUp(was, now)).toEqual(["a"]);
+});
+
+it("讀不到的主機：斷線、讀取失敗、讀取中；讀到過的標為不是最新的", () => {
+  const h = (state: string) => ({ name: "vm", destination: "p@vm", state, unsent: 0 }) as unknown as HostView;
+  expect(unreadOf({ data: 1, error: null }, h("connected"), 0)).toBeNull();
+  expect(unreadOf(undefined, h("connected"), 0)).toMatchObject({ why: "loading", stale: false });
+  expect(unreadOf({ data: 1, error: "x" }, h("connected"), 0)).toMatchObject({ why: "failed", stale: true });
+  expect(unreadOf({ data: null, error: "x" }, h("retrying"), 0)).toMatchObject({ why: "down", stale: false });
 });

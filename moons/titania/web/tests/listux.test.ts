@@ -119,7 +119,7 @@ describe("轉送的等待原因", () => {
     expect(forwardWait(true, "building the HTTPS proxy (first use or after an update; this can take a few minutes)").why).toContain("可能要幾分鐘");
     expect(forwardWait(true, "cannot listen on 127.0.0.1 and [::1] port 1782 (Address already in use (os error 48)); free the port or change web.dev_port")).toEqual({
       label: "port 被占用",
-      why: "主機的 port 1782 被其他程式占用：關掉它，或在終端機執行 uran config set web.dev_port 換一個；每 30 秒重試",
+      why: "主機的 port 1782 被其他程式占用：關掉它，或到「設定 → WebUI」換 HTTPS 轉送的 port；每 30 秒重試",
     });
     expect(forwardWait(true, "bad\u202e").label).toBe("開始失敗");
     expect(forwardWait(true, "bad\u202e").why).toContain("bad�");

@@ -181,7 +181,6 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
         - session cookie 不分 port，會被送給同一個名稱的其他伺服器
         - 預設的 `uran.localhost` 與 `localhost`、`127.0.0.1` 不同 site，`uran forward` 印出的 `127.0.0.1` 頁面收不到
         - http 轉送只接受 `127.0.0.1`、`localhost`、`[::1]` 的 Host，`web.hostname` 是 `localhost` 時不接受 `localhost`：頁面自己轉到 WebUI 的名稱時由主機回 403，帶 cookie 的請求不會進容器
-        - 例外：這台的 `web.hostname` 是 `localhost`，而轉送的是其他主機的 port。檢查在那一台做，它不知道這台的名稱，所以那台的頁面收得到 cookie
         - cookie 單獨外洩無法使用
         - 每個 API 都要另帶只存在 WebUI origin 的 CSRF token，見 [WebUI](web/README.md#請求檢查)
 - **核准**
@@ -245,6 +244,7 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
     - 自備憑證在 `init` 交給 titania
     - titania 確認 SAN 涵蓋 `web.hostname`、私鑰與憑證配對
 - **github-fetch**：不持有 token，只取公開 repo
+- **存在硬碟的**：`uran encrypt on` 後 Secret、機密檔案與私鑰以加密的內容存放，金鑰在 macOS 鑰匙圈或 Linux 的記憶體，見[加密](encryption.md)
 - **遠端的 uran**：私鑰 `host-<名稱>` 由 core 產生，只交給主機上的 `ssh`，見[遠端的 uran](hosts.md#安全)
 - **SSH**：私鑰 `ssh-<名稱>` 只交給那個 Environment 的簽章容器，見 [`uran ssh`](cli/ssh.md#運作)
     - 經 `exec` 的 stdin 交付，不在環境變數、image、compose、log
@@ -324,10 +324,26 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **SSH 主機可成為跳板**：主機允許轉發時，agent 可經它連到白名單以外的地方，且不在稽核內
     - 在 `authorized_keys` 加 `restrict,pty` 關閉；agent 在主機上能執行的程式仍可對外連線
     - agent 在那台主機上做的事不受 uran 限制，也沒有稽核
+- **硬碟上的明文**：沒有開啟[加密](encryption.md)時，Secret、機密檔案與私鑰是明文，只靠檔案權限
+    - 開啟後，交給容器的內容仍是明文：環境變數 (Claude 的 token、API key、資料庫密碼) 由容器引擎寫進硬碟 (Docker 為容器的 `config.v2.json`)，到移除容器為止；`/secrets` 的機密檔案、registry 的憑證與 Portia 的私鑰在執行時放在 `~/.uran`
+    - 對話、`tasks.db`、稽核、workspace、PostgreSQL 與備份不加密，要靠 FileVault 或 LUKS
+    - 由 manager 解鎖的遠端主機：整台被拿走時，在 manager 移除它之前仍會自動解鎖
 - **放寬：遠端的 uran**：能操作本機 WebUI 的人，也能操作加入的每一台，含核准它們的 push；見[遠端的 uran](hosts.md#安全)
-    - 遠端以 `uran host allow --follow` 允許時，它的設定與白名單跟著本機，本機放寬時一起放寬，也自動重啟套用。Secret 與金鑰不送出
+    - 遠端以 `uran host allow --follow` 允許時，它的設定與白名單跟著本機，本機放寬時一起放寬，也自動重啟套用。Secret 與金鑰不會自動送出，但能操作本機 WebUI 的人可以[換掉它的](hosts.md#secret-與金鑰)，讀不回來
     - 遠端轉送的網頁在本機的瀏覽器執行，可以對本機的 localhost 服務發請求
     - `uran host direct` 允許的 Agent，會收到那台主對話與流程寫的指示；核准與權限詢問仍等你決定
+    - `uran host direct vm1 --agent vm2:main` 讓兩台 worker 經本機互相指揮與交接檔案：`vm1` 被攻破時，可以指使 `vm2` 的 `main`
+    - 主對話可以取它在其他主機開的 Thread 的檔案，不另外問你。那台登記過的秘密與 key 形狀會擋下，其他機密內容擋不住
+- **放寬：同步已存的 Secret**：在 WebUI 按一次，manager 就把已存的 token (GitLab、Claude 等) 送到你勾選的主機
+    - 只送到設定跟著 manager 的主機，值不經過瀏覽器，也讀不出來；稽核記名稱與主機
+    - 登入 WebUI 的人不必知道值，就能讓那台也有這個 token。只有加入主機的一方能送，worker 不能要求 manager 送
+- **放寬：連其他主機的 server**：[`uran host share-server`](hosts.md#連-server) 允許後，Agent 分享 port 只通知你，不逐次核准
+    - 通道是內容不受檢查的 TCP。對方的 Agent 可以經這台的 server 連到自己白名單以外的地方，例如 Agent 自己開的 proxy
+    - 被攻破的那台可以攻擊分享給它的 server；多數 dev server 沒有登入
+    - 稽核只記誰、哪個 port、連線數與位元組數，不記內容
+    - 認得的瀏覽器控制 port 拒絕分享，內建的 PostgreSQL 也不能直接分享；Agent 刻意另開 port 轉接時擋不住
+    - server 在哪個 Environment 由那台自己說，被攻破時可以謊報，所以對 `<主機>:<Environment>` 的允許實際上是允許整台
+- **備份沒有加密**：`~/.uran/backups/` 有完整的對話與任務，權限 0600，不掛給任何容器；其他主機的[備份](backup.md#其他主機)也存在這裡。不含 Secret 與機密檔案，但對話中出現過的內容照樣在裡面
 - **SSH 金鑰由 Environment 共用**：同一個 Environment 的 agent 都能使用
     - 其他 Environment 的 agent 可經共用的 workspace 或 `agents` 網路請它代為執行，見下方的 Environment
     - `ssh` 指令的權限規則對所有 Environment 生效，沒有金鑰的 Environment 連不到也簽不了
@@ -451,8 +467,8 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **附加的檔案** (`/uploads`)：使用者自己選的檔案，內容不掃描秘密，也可能帶提示注入
     - 同一個 Environment 的 Agent 都讀得到，與是否為同一段對話無關
     - 檔名是憑證檔時拒絕，類型只看檔頭，uran 不解析內容；WebUI 只預覽圖片，不能下載其他檔案
-- **交接檔案** (`handoff_to`，預設關)：檔案是另一個 Agent 寫的，可能帶提示注入
-    - 權限較小的 Agent 可以用檔案內容說服權限較大的 Agent 代做；只能交給你指定的對象
+- **交接檔案** (能指揮的 Agent 一定可以，另外以 `handoff_to` 加入其他的)：檔案是另一個 Agent 寫的，可能帶提示注入
+    - 權限較小的 Agent 可以用檔案內容說服權限較大的 Agent 代做；只能交給你允許指揮或另外指定的對象
     - 指定的對象只限制 tool 與清單：`/handoff` 整個唯讀掛給所有 agent 容器，其他 Agent 刻意去讀仍讀得到 (原檔在 workspace，本來就讀得到)
     - 來源名稱可以由同一個 Environment 的程序偽造 (agent 名稱沒有認證，同下)
     - 對方的 Environment 白名單較寬時，資料可以從那邊送出
@@ -820,4 +836,11 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - db 仍只在 internal 的 agents
     - 用 agent 帳號：非 superuser，只能用 `agent_db`
     - 資料由 agent 寫入，GUI 工具中不要執行不明的 SQL
+- **資料庫的[一主一備](hosts.md#資料庫)**：使用者設定才有
+    - **放寬**：Agent 帳號與複製帳號的密碼送到備庫那台，經加入主機的那條 SSH，存在兩台的 `secrets/`
+        - 複製的密碼另外存在備庫 volume 的 `postgresql.auto.conf`，PostgreSQL 重連時要用
+    - 主庫那台只接受設定跟著它的主機，以及它加入的主機，而且只有配對的那一台；對方不能指定位址或 port
+    - 有備庫時 `pg_hba.conf` 換成固定的內容：經網路的連線都要密碼，`postgres` 不能從網路登入，複製帳號只能複製
+    - `db-relay` 沒有自己的網路、掛載與秘密。被攻破時可以讀取、竄改經過的資料庫連線，但 PostgreSQL 的密碼以 SCRAM 驗證，不會經過明文
+    - 移除主機時停用複製帳號，並換掉 Agent 帳號的密碼。那台已經複製走的資料收不回來
 - **共用 kernel**：容器隔離的固有限制

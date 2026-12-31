@@ -438,6 +438,14 @@ pub struct SecretSet {
     pub value: SecretValue,
 }
 
+/// `secrets.copy`：把這台已存的值送到設定跟著這台的主機。沒有值的欄位，也不回傳值
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretCopy {
+    pub name: SecretName,
+    pub host: crate::agents::Name,
+}
+
 /// `migrations.apply`：等待確認的遷移的名稱 (core 只套用名稱相符的那一個)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -670,6 +678,7 @@ mod tests {
         for name in [
             "db-password",
             "db-agent-password",
+            "db-replica-password",
             "web-password",
             "github",
             "GitLab-Bot-Token",

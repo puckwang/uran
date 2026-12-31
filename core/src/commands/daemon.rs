@@ -4229,10 +4229,18 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             if let Some(r) = super::host_agents::tool(store, home, &cfg, &from, &req.op, &req.args) {
                 return r;
             }
+            if req.op == "send_peer"
+                && let Some(r) = super::host_agents::peers::send(store, home, &cfg, &from, &req.args)
+            {
+                return r;
+            }
             let args = req.args.clone();
             let mut out = super::threads::op(store, home, &cfg, &from, &req.op, req.args)?;
             if req.op == "list_threads" {
                 super::host_agents::add_threads(store, home, &cfg, &from, &args, &mut out)?;
+            }
+            if req.op == "list_peers" {
+                super::host_agents::peers::add(store, home, &cfg, &from, &mut out)?;
             }
             Ok(out)
         }
@@ -4252,6 +4260,33 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
                 container: &container,
             };
             super::handoff::share(store, home, &|| env.config(), &from, &**exec, &env.secrets()?, req.args)
+        }
+        // 取其他主機的 Thread 的檔案 (docs/mcp-tools.md)
+        super::host_agents::fetch::TOOL => {
+            let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
+            let from = super::threads::Origin {
+                agent,
+                session: &req.session,
+                source: req.source.as_deref(),
+                host: None,
+            };
+            super::host_agents::fetch::fetch(store, home, &env.config(), &from, &env.secrets()?, req.args)
+        }
+        // 分享容器內的 server 給其他主機的 Agent (docs/mcp-tools.md)
+        super::host_agents::servers::TOOL => {
+            let cfg = env.config();
+            calling_container(env, &cfg, agent, req.source.as_deref(), "share_server")?;
+            let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
+            let exec = env
+                .exec
+                .as_ref()
+                .ok_or_else(|| Error::new("container engine is not available"))?;
+            let environment = env.request_environment(&cfg, agent, req.source.as_deref())?;
+            let from = super::host_agents::servers::From {
+                agent,
+                environment: &environment,
+            };
+            super::host_agents::servers::share(store, home, &cfg, &from, &**exec, req.args)
         }
         "list_handoffs" => {
             let _: NoArgs = args(req.args)?;
@@ -4517,12 +4552,15 @@ fn dispatch(store: &Store, env: &Env, req: Request) -> Result<Value> {
             let notify = env
                 .config_or("")
                 .is_ok_and(|c| c.agents.get(agent).is_some_and(crate::agents::AgentEntry::notifies));
+            // 有其他主機才列 share_server；取檔案只有加入主機的一方可以
+            let servers = !cfg.hosts.is_empty() || cfg.host_access.enabled;
+            let fetch = !cfg.hosts.is_empty() && modes.iter().any(|m| m == crate::agents::MODE_COORDINATE);
             let flow = super::flows::available(store, agent, &req.session);
             let flows = super::flows::startable(store, &cfg, agent, &req.session);
             let edit = super::flow_edit::available(store, &cfg, agent, &req.session);
             let (topic, mention) = super::lobby::available(store, &cfg, agent, &req.session);
             Ok(
-                json!({"modes": modes, "peers": peers, "handoff": handoff, "notify": notify, "flow": flow, "flows": flows,
+                json!({"modes": modes, "peers": peers, "handoff": handoff, "servers": servers, "fetch": fetch, "notify": notify, "flow": flow, "flows": flows,
                        "flow_edit": edit, "topic": topic, "mention": mention}),
             )
         }
@@ -7531,7 +7569,7 @@ fn slow_request(line: &[u8]) -> Option<(bool, String)> {
         // 對象在其他主機 (`<主機>/…`)：等那台回答
         || ["agent", "thread_id", "request_id", "approval_id"]
             .iter()
-            .any(|k| v["args"][*k].as_str().is_some_and(|s| s.contains('/')))
+            .any(|k| v["args"][*k].as_str().is_some_and(|s| s.contains(':')))
         || matches!(
             op,
             // 讀整份 transcript；查容器引擎
@@ -7569,6 +7607,10 @@ fn slow_request(line: &[u8]) -> Option<(bool, String)> {
             | "scan_packages"
             // 在 agent 容器內讀取要交接的檔案
             | "share_files"
+            // 等另一台讀檔、送來
+            | "fetch_files"
+            // 等另一台開好 port
+            | "share_server"
             // 等 Thread 的回合結束
             | "stop_thread"
             // 可能在容器內確認載入了 API key (Env::key_ok)
@@ -7916,9 +7958,11 @@ pub fn known_secrets(home: &crate::home::Home, cfg: &crate::config::Config) -> (
     (found.into_iter().map(|(_, v)| v).collect(), unreadable)
 }
 
-/// 連到遠端 uran 的私鑰的檔名
+/// 連到遠端 uran 的私鑰與它的解鎖碼的檔名
 fn host_secret_files(cfg: &crate::config::Config) -> impl Iterator<Item = String> + '_ {
-    cfg.hosts.keys().map(|n| crate::hosts::secret(n))
+    cfg.hosts
+        .keys()
+        .flat_map(|n| [crate::hosts::secret(n), crate::hosts::vault_secret(n)])
 }
 
 /// 給 agent 的 secret 的檔名
@@ -8156,7 +8200,10 @@ pub fn run(ctx: &Context) -> Result<()> {
         // 其他電腦的 uran 連到這台 (`uran host allow`)，與連到加入的主機 (`uran host add`)
         scope.spawn(move || super::hosts::serve(ctx, mask));
         scope.spawn(move || super::host_link::serve(ctx));
+        // 每 15 分鐘備份一次，每天一份 PostgreSQL
+        scope.spawn(move || super::backup::watch(ctx));
         scope.spawn(move || super::host_agents::serve(ctx, env_ref));
+        scope.spawn(move || super::host_agents::servers::serve(ctx));
         // 永久轉送 (Environment 的 forwards)：啟動時與每 30 秒對齊設定 (port 被占用時之後再試)
         scope.spawn(move || {
             loop {
@@ -8173,6 +8220,8 @@ pub fn run(ctx: &Context) -> Result<()> {
         });
         // HTTPS 轉送
         scope.spawn(move || super::https_forward::serve(ctx));
+        // 和另一台一主一備的資料庫
+        scope.spawn(move || super::db_pair::serve(ctx));
         if let Some(link) = &link {
             scope.spawn(move || reconnect_forever("oberon", || oberon_session(ctx, env_ref, link)));
             // To-Do 與觸發 label 的輪詢：有 Agent 開了任務佇列才進行 (設定改變後最晚 POLL_SYNC 生效)
@@ -8790,7 +8839,12 @@ pub fn config_stamp_of(home: &crate::home::Home, cfg: &crate::config::Config) ->
     let mut buf = stamped_settings(cfg)?;
     let (found, unreadable) = named_secrets(home, cfg);
     // 給 agent 的 secret、機密檔案與連到遠端 uran 的私鑰不必套用：用到時才讀，由 daemon 自己加入比對清單
-    let live = |n: &str| secrets::env_secret(n).is_some() || secrets::host_key(n).is_some() || is_file_value(n);
+    let live = |n: &str| {
+        secrets::env_secret(n).is_some()
+            || secrets::host_key(n).is_some()
+            || secrets::host_vault(n).is_some()
+            || is_file_value(n)
+    };
     for (_, s) in found.iter().filter(|(n, _)| !live(n)) {
         buf.push(0);
         buf.extend_from_slice(crate::assets::sha256_hex(s.as_bytes()).as_bytes());
@@ -9040,9 +9094,9 @@ mod bounds {
             json!({"agent": "dev", "text": "x", "target": "g/p!1"})
         ));
         for args in [
-            json!({"agent": "vm/dev", "text": "x"}),
-            json!({"thread_id": "vm/0f8fad5b-d9cb-469f-a165-70867728950e"}),
-            json!({"approval_id": "vm/3", "approve": true}),
+            json!({"agent": "vm:dev", "text": "x"}),
+            json!({"thread_id": "vm:0f8fad5b-d9cb-469f-a165-70867728950e"}),
+            json!({"approval_id": "vm:3", "approve": true}),
         ] {
             assert!(slow("message_thread", args.clone()), "{args}");
         }
@@ -20262,7 +20316,7 @@ mod tests {
         chat.web.watch_wakes_per_day = 50;
         chat.web.chat_images = false;
         chat.web.suggest_replies = false;
-        chat.web.new_chat_agent = "nas/main".into();
+        chat.web.new_chat_agent = "nas:main".into();
         assert!(!start_needed(&ctx.home, &chat), "these are read when they are used");
         // agent 容器的 compose 變數 (daemon 的 Auto、WebUI 以啟動時的值重建容器) 與 db 的開關
         for (what, f) in [

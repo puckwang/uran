@@ -770,6 +770,15 @@ fn fields(s: &Schedule, act: ScheduleDo) -> Value {
            "loosening": matches!(act, ScheduleDo::Resume | ScheduleDo::Run)})
 }
 
+/// 還原後暫停的排程與 MR 監看：使用者選擇繼續。已經從排程頁啟用或移除的不用再做
+pub(super) fn resume(ctx: &Context, st: &Store, id: i64) -> Result<()> {
+    let Some(s) = st.schedule(id)?.filter(|s| !s.active()) else {
+        return Ok(());
+    };
+    check(ctx, st, &s, ScheduleDo::Resume)?;
+    apply(st, &s, ScheduleDo::Resume)
+}
+
 /// 能不能做 (寫稽核之前)
 fn check(ctx: &Context, st: &Store, s: &Schedule, act: ScheduleDo) -> Result<()> {
     let refused = |why: &str| Err(Error::new(format!("schedule {}: {why}", s.id)));

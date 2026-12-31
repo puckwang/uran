@@ -153,6 +153,7 @@ uran forward 5173 --https app      # https://app.localhost:1782 → 容器內的
     - 這樣頁面收不到 WebUI 的 session cookie，其他網站也不能以 DNS rebinding 連進來
     - dev server 要用名稱區分時，用 `--https <名稱>`
     - 資料庫等不是 HTTP 的連線不受影響
+    - WebUI 的轉送與其他主機的轉送相同
 - **上限**：同時 64 個連線
 - **`--https <名稱>`**：以 `https://<名稱>.localhost:<web.dev_port>` 開啟，用於 secure cookie、OAuth callback，或多個服務都用同一個 port
     - 經 core daemon 與 [umbriel](../architecture.md#https-轉送)，要先 `uran start`

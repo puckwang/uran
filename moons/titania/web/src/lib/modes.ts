@@ -190,11 +190,11 @@ function conductLoosening(a: Conduct, b: Conduct): string[] {
   return [
     ...more("max_threads", `一段對話最多 ${b.max_threads} 個 Thread`),
     ...more("max_active", `同時進行 ${b.max_active} 個`),
-    ...more("max_tree", `整棵樹同時進行 ${b.max_tree} 個`),
-    ...more("wakes_per_hour", `每小時喚醒 ${b.wakes_per_hour} 次`),
+    ...more("max_tree", `所有層合計同時進行 ${b.max_tree} 個`),
+    ...more("wakes_per_hour", `每小時喚醒主對話 ${b.wakes_per_hour} 次`),
     ...(b.approve_model !== a.approve_model && a.approve_model === "opus" ? ["任何模型都能代核准"] : []),
     ...(b.approve_delay < a.approve_delay ? [b.approve_delay === 0 ? "代核准立即生效" : `代核准 ${b.approve_delay} 秒後生效`] : []),
-    ...more("approve_per_turn", `每回合代核准 ${b.approve_per_turn} 筆`),
+    ...more("approve_per_turn", `主對話每回合代核准 ${b.approve_per_turn} 筆`),
     ...(b.approve_nested && !a.approve_nested ? ["Thread 也能代核准"] : []),
     ...(b.peers && !a.peers ? ["Thread 互傳訊息"] : []),
   ];
@@ -207,7 +207,7 @@ export const instantApproval = (before: ModeState, after: ModeState): boolean =>
 export const approveRisks = (before: ModeState, after: ModeState): [string, string][] => after.approves.filter((v) => after.coordinate && !(before.coordinate && before.approves.includes(v)) && v in APPROVE_RISK).map((v) => [approveLabel(v), APPROVE_RISK[v]!]);
 
 /** 數量的規則：同時進行的不能超過整棵樹的；合規時為 null */
-export const conductError = (c: Conduct): string | null => (c.max_active > c.max_tree ? `「同時進行」(${c.max_active}) 不能超過「整棵樹」(${c.max_tree})` : null);
+export const conductError = (c: Conduct): string | null => (c.max_active > c.max_tree ? `「每段對話同時進行」(${c.max_active}) 不能超過「所有層合計」(${c.max_tree})` : null);
 
 /** 整組勾選或清除；依 core 的順序 */
 export const toggleGroup = (approves: readonly string[], items: typeof APPROVABLE, on: boolean): string[] => APPROVABLE.filter((a) => (items.includes(a) ? on : approves.includes(a.value))).map((a) => a.value);
@@ -216,7 +216,7 @@ export const approveLabel = (v: string) => APPROVABLE.find((a) => a.value === v)
 
 /** 放寬時確認對話框列出的後果 */
 export const LOOSEN_FACTS = [
-  ["指揮", "主對話可以開與結束 Thread，Thread 用自己 Agent 的權限"],
+  ["指揮", "主對話可以開與結束 Thread，Thread 用自己 Agent 的權限；也可以把檔案交給這些 Agent，不再問你"],
   ["代你核准", "主對話可以代你核准 Thread 的請求，預設立即生效；沒設定過時，含 Bash、Edit 等權限詢問"],
   ["任務佇列", "GitLab 上 @bot、加 label 或指定 reviewer 時自動建立任務"],
   ["用量", "Thread 與任務回合都耗用訂閱用量"],

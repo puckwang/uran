@@ -16,7 +16,7 @@ import { isTouch } from "./Composer";
 import type { FileTarget } from "./FilePath";
 import { Icon } from "./Icon";
 import { Menu } from "./Menu";
-import { CopyButton, FormSkeleton, InlineError } from "./ui";
+import { CopyButton, FormSkeleton, LoadFailed } from "./ui";
 
 /** 頁面的檢視面板：`panel` 放在 `wrap` (`.ch-wrap`) 裡；`beside` 為放在右邊，否則蓋滿 */
 export function useFilePanel(wrap: RefObject<HTMLElement | null>, narrow: boolean) {
@@ -100,8 +100,10 @@ function FilePanel({ target, cover, onFull, onClose }: { target: FileTarget; cov
   const crumbs = clean(real).replace(/^\/workspace\//, "").split("/").filter(Boolean);
   const text = view?.state === "text" ? view.text : null;
   const md = text !== null && isMarkdown(real);
+  // 不在 workspace 的 (例如 /tmp)：只在容器裡，重建就沒有了
+  const inContainer = real.startsWith("/") && !real.startsWith("/workspace/");
   // 不在這台 workspace 的：開的是副本
-  const copy = host !== null || (real.startsWith("/") && !real.startsWith("/workspace/"));
+  const copy = host !== null || inContainer;
   const openable = view !== null && !isTouch() && (view.state === "text" || view.state === "other" || (view.state === "folder" && !copy) || (view.state === "stopped" && !copy));
   const run = async (reveal: boolean) => {
     const r = await openFile(api, chat, view?.path || path, reveal);
@@ -220,7 +222,7 @@ function FilePanel({ target, cover, onFull, onClose }: { target: FileTarget; cov
       )}
       <div className="fv-b" tabIndex={0} role="region" aria-label="檔案內容">
         {error !== null ? (
-          <InlineError error={error} onRetry={() => setTries((n) => n + 1)} />
+          <LoadFailed error={error} onRetry={() => setTries((n) => n + 1)} />
         ) : view === null ? (
           <div className="fv-md">
             <FormSkeleton rows={6} />
@@ -239,7 +241,7 @@ function FilePanel({ target, cover, onFull, onClose }: { target: FileTarget; cov
             </ul>
           </div>
         ) : text === null ? (
-          <p className="empty">{WHY[view.state]}</p>
+          <p className="empty">{view.state === "missing" && inContainer ? "找不到這個檔案。它在容器裡，可能已刪除，或容器重建時清空了" : WHY[view.state]}</p>
         ) : text === "" ? (
           <p className="empty">檔案是空的</p>
         ) : md && !raw ? (

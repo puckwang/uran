@@ -56,9 +56,9 @@ impl Directs {
     }
 }
 
-/// 不會再送一次、少了就永遠等不到的：流程的回報與對話結束
+/// 不會再送一次、少了就永遠等不到的：流程與大廳的回報、對話結束
 fn must_arrive(kind: &str) -> bool {
-    kind.starts_with("flow_") || kind == "closed"
+    kind.starts_with("flow_") || kind == "closed" || kind == "lobby_end"
 }
 
 /// 編成一行後佔多少
@@ -88,14 +88,34 @@ pub struct Bag {
     pub more: bool,
 }
 
+/// 其他主機的 Thread：互傳訊息的來源
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FarPeer {
+    pub host: String,
+    pub id: String,
+    pub agent: String,
+    pub title: String,
+}
+
 /// 其他主機的主對話 ([`Store::host_chat_set`])
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostChat {
     pub chat: String,
     pub peer: String,
-    /// `<主機>/<Agent>`
+    /// 主對話在 `peer` 轉送的哪一台；空的為 `peer` 自己
+    pub via: String,
+    /// `<主機>:<Agent>`
     pub agent: String,
     pub directs: String,
+}
+
+/// 另一台主機：直接相連的 `peer`，或經它轉送的 `via` ([`crate::hosts::route`])
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Route {
+    pub peer: String,
+    /// 空的為 `peer` 自己
+    pub via: String,
 }
 
 impl Store {
@@ -126,31 +146,65 @@ impl Store {
                     "too much is waiting to be sent to that host; try again after it connects",
                 ));
             }
-            self.conn
-                .execute(
-                    "INSERT INTO host_mail (peer, kind, body, created_ms) VALUES (?1, ?2, ?3, ?4)",
-                    params![peer, kind, body, time::now_ms()],
-                )
-                .map_err(|e| self.db(e))?;
-            Ok(self.conn.last_insert_rowid())
+            self.mail_must(peer, kind, body)
         })
     }
 
-    pub fn mail_full(&self, peer: &str) -> Result<bool> {
+    /// 滿了也放
+    pub fn mail_must(&self, peer: &str, kind: &str, body: &str) -> Result<i64> {
         self.conn
-            .query_row("SELECT count(*) FROM host_mail WHERE peer = ?1", [peer], |r| {
-                r.get::<_, i64>(0)
-            })
-            .map(|n| n >= MAX_MAIL)
+            .execute(
+                "INSERT INTO host_mail (peer, kind, body, created_ms) VALUES (?1, ?2, ?3, ?4)",
+                params![peer, kind, body, time::now_ms()],
+            )
+            .map_err(|e| self.db(e))?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn mail_full(&self, peer: &str) -> Result<bool> {
+        Ok(i64::from(self.mail_waiting(peer)?) >= MAX_MAIL)
+    }
+
+    /// 還沒送到 `peer` 的有幾則
+    pub fn mail_waiting(&self, peer: &str) -> Result<u32> {
+        self.conn
+            .query_row("SELECT count(*) FROM host_mail WHERE peer = ?1", [peer], |r| r.get(0))
             .map_err(|e| self.db(e))
     }
 
-    /// 不送了 (等不到對方)。回傳還在不在
-    pub fn mail_drop(&self, id: i64) -> Result<bool> {
+    /// 不送了 (等不到對方)。回傳有沒有送出過 (對方可能已收到)；已收到回條的為 `None`
+    pub fn mail_drop(&self, id: i64) -> Result<Option<bool>> {
         self.conn
-            .execute("DELETE FROM host_mail WHERE id = ?1", [id])
-            .map(|n| n > 0)
+            .query_row("DELETE FROM host_mail WHERE id = ?1 RETURNING sent", [id], |r| r.get(0))
+            .optional()
             .map_err(|e| self.db(e))
+    }
+
+    /// `kind` 的信中還沒送出過的：(編號, 對方, 內容)，先放的在前
+    pub fn mail_unsent(&self, kind: &str) -> Result<Vec<(i64, String, String)>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT id, peer, body FROM host_mail WHERE kind = ?1 AND sent = 0 ORDER BY id")
+            .map_err(|e| self.db(e))?;
+        st.query_map([kind], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .and_then(Iterator::collect)
+            .map_err(|e| self.db(e))
+    }
+
+    /// 取出要送給 `peer` 的一包，記下它們送出過
+    pub fn mail_send(&self, peer: &str) -> Result<Bag> {
+        self.immediate(|| {
+            let bag = self.mail_bag(peer)?;
+            if let Some(last) = bag.items.last() {
+                self.conn
+                    .execute(
+                        "UPDATE host_mail SET sent = 1 WHERE peer = ?1 AND id <= ?2 AND sent = 0",
+                        params![peer, last.id],
+                    )
+                    .map_err(|e| self.db(e))?;
+            }
+            Ok(bag)
+        })
     }
 
     /// 要送給 `peer` 的，先放的在前，最多 [`BAG_BYTES`]
@@ -248,6 +302,93 @@ impl Store {
         Ok(())
     }
 
+    // ------------------------------------------------------------ 收到、還沒執行的工作
+
+    pub fn work_add(&self, peer: &str, body: &str) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO host_work (peer, body, created_ms) VALUES (?1, ?2, ?3)",
+                params![peer, body, time::now_ms()],
+            )
+            .map(drop)
+            .map_err(|e| self.db(e))
+    }
+
+    /// 每一台最早的一件：(編號, 對方, 內容)。同一台的依序執行
+    pub fn work_next(&self) -> Result<Vec<(i64, String, String)>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT min(id), peer, body FROM host_work GROUP BY peer ORDER BY 1")
+            .map_err(|e| self.db(e))?;
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .and_then(Iterator::collect)
+            .map_err(|e| self.db(e))
+    }
+
+    pub fn work_done(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM host_work WHERE id = ?1", [id])
+            .map(drop)
+            .map_err(|e| self.db(e))
+    }
+
+    // ------------------------------------------------------------ 轉送
+
+    /// 這台把 `source` 的主對話 `chat` 的 Thread 開在 `target`
+    pub fn relay_add(&self, chat: &str, source: &str, target: &str) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO host_relays (chat, source, target) VALUES (?1, ?2, ?3)",
+                [chat, source, target],
+            )
+            .map(drop)
+            .map_err(|e| self.db(e))
+    }
+
+    pub fn relayed(&self, chat: &str, source: &str, target: &str) -> Result<bool> {
+        self.conn
+            .query_row(
+                "SELECT count(*) FROM host_relays WHERE chat = ?1 AND source = ?2 AND target = ?3",
+                [chat, source, target],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n > 0)
+            .map_err(|e| self.db(e))
+    }
+
+    pub fn relay_remove(&self, chat: &str, source: &str, target: &str) -> Result<()> {
+        self.conn
+            .execute(
+                "DELETE FROM host_relays WHERE chat = ?1 AND source = ?2 AND target = ?3",
+                [chat, source, target],
+            )
+            .map(drop)
+            .map_err(|e| self.db(e))
+    }
+
+    /// 兩段跨主機的 Thread 又傳了一則；回傳連續第幾則 (超過 `max` 之後停在 `max + 1`)
+    pub fn talk_add(&self, chat: &str, ends: &[String; 2], max: usize) -> Result<usize> {
+        let mut ends = ends.clone();
+        ends.sort();
+        self.conn
+            .query_row(
+                "INSERT INTO peer_talks (chat, ends, said) VALUES (?1, ?2, 1)
+                 ON CONFLICT (chat, ends) DO UPDATE SET said = min(said + 1, ?3) RETURNING said",
+                params![chat, ends.join(" "), max as i64 + 1],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n.max(0) as usize)
+            .map_err(|e| self.db(e))
+    }
+
+    /// 使用者或主對話開口了
+    pub fn talk_reset(&self, chat: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM peer_talks WHERE chat = ?1", [chat])
+            .map(drop)
+            .map_err(|e| self.db(e))
+    }
+
     // ------------------------------------------------------------ 其他主機的主對話
 
     /// 其他主機的主對話：在這台有一列 `chats` (`origin` 為 `host`，不會有回合)，Thread 照常掛在它下面。
@@ -265,7 +406,11 @@ impl Store {
                         )
                         .map_err(|e| self.db(e))?;
                 }
-                Some(_) if self.host_chat(&c.chat)?.is_none_or(|h| h.peer != c.peer) => {
+                Some(_)
+                    if self
+                        .host_chat(&c.chat)?
+                        .is_none_or(|h| (h.peer, h.via) != (c.peer.clone(), c.via.clone())) =>
+                {
                     return Err(Error::new("this chat ID belongs to something else here"));
                 }
                 Some(_) => {
@@ -279,9 +424,9 @@ impl Store {
             }
             self.conn
                 .execute(
-                    "INSERT INTO host_chats (chat, peer, directs) VALUES (?1, ?2, ?3)
-                     ON CONFLICT (chat) DO UPDATE SET peer = ?2, directs = ?3",
-                    params![c.chat, c.peer, c.directs],
+                    "INSERT INTO host_chats (chat, peer, directs, via) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT (chat) DO UPDATE SET directs = ?3",
+                    params![c.chat, c.peer, c.directs, c.via],
                 )
                 .map(drop)
                 .map_err(|e| self.db(e))
@@ -292,7 +437,7 @@ impl Store {
         let mut st = self
             .conn
             .prepare(&format!(
-                "SELECT h.chat, h.peer, c.agent, h.directs FROM host_chats h JOIN chats c ON c.id = h.chat
+                "SELECT h.chat, h.peer, c.agent, h.directs, h.via FROM host_chats h JOIN chats c ON c.id = h.chat
                  WHERE c.origin = 'host' AND {cond}"
             ))
             .map_err(|e| self.db(e))?;
@@ -302,6 +447,7 @@ impl Store {
                 peer: r.get(1)?,
                 agent: r.get(2)?,
                 directs: r.get(3)?,
+                via: r.get(4)?,
             })
         })
         .and_then(Iterator::collect)
@@ -351,40 +497,53 @@ impl Store {
         })
     }
 
-    /// 這台的主對話在 `peer` 開了 Thread
-    pub fn host_direct_add(&self, chat: &str, peer: &str) -> Result<()> {
+    /// 這台的主對話在 `to` 開了 Thread
+    pub fn host_direct_add(&self, chat: &str, to: &Route) -> Result<()> {
         self.conn
             .execute(
-                "INSERT OR IGNORE INTO host_directs (chat, peer) VALUES (?1, ?2)",
-                [chat, peer],
+                "INSERT OR IGNORE INTO host_directs (chat, peer, via) VALUES (?1, ?2, ?3)",
+                [chat, &to.peer, &to.via],
             )
             .map(drop)
             .map_err(|e| self.db(e))
     }
 
     /// 這段主對話在哪些主機有 Thread
-    pub fn host_directs(&self, chat: &str) -> Result<Vec<String>> {
+    pub fn host_directs(&self, chat: &str) -> Result<Vec<Route>> {
         let mut st = self
             .conn
-            .prepare("SELECT peer FROM host_directs WHERE chat = ?1 ORDER BY peer")
+            .prepare("SELECT peer, via FROM host_directs WHERE chat = ?1 ORDER BY peer, via")
             .map_err(|e| self.db(e))?;
-        st.query_map([chat], |r| r.get(0))
-            .and_then(Iterator::collect)
-            .map_err(|e| self.db(e))
+        st.query_map([chat], |r| {
+            Ok(Route {
+                peer: r.get(0)?,
+                via: r.get(1)?,
+            })
+        })
+        .and_then(Iterator::collect)
+        .map_err(|e| self.db(e))
     }
 
     /// 已結束或刪除、但在其他主機開過 Thread 的主對話：(對話, 主機)。取出後就不再列
-    pub fn host_directs_over(&self) -> Result<Vec<(String, String)>> {
+    pub fn host_directs_over(&self) -> Result<Vec<(String, Route)>> {
         let mut st = self
             .conn
             .prepare(
                 "DELETE FROM host_directs WHERE chat NOT IN (SELECT id FROM chats WHERE state != 'closed')
-                 RETURNING chat, peer",
+                 RETURNING chat, peer, via",
             )
             .map_err(|e| self.db(e))?;
-        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-            .and_then(Iterator::collect)
-            .map_err(|e| self.db(e))
+        st.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                Route {
+                    peer: r.get(1)?,
+                    via: r.get(2)?,
+                },
+            ))
+        })
+        .and_then(Iterator::collect)
+        .map_err(|e| self.db(e))
     }
 }
 
@@ -445,7 +604,11 @@ mod tests {
         s.mail_put("b", "x", "small").unwrap();
         let bag = s.mail_bag("b").unwrap();
         assert_eq!((bag.items.len(), bag.more), (1, true));
-        assert!(s.mail_drop(bag.items[0].id).unwrap() && !s.mail_drop(bag.items[0].id).unwrap());
+        // 送出過的，對方可能已收到
+        assert_eq!(s.mail_send("b").unwrap(), bag);
+        assert_eq!(s.mail_unsent("x").unwrap().len(), 1);
+        assert_eq!(s.mail_drop(bag.items[0].id).unwrap(), Some(true));
+        assert_eq!(s.mail_drop(bag.items[0].id).unwrap(), None);
         let bag = s.mail_bag("b").unwrap();
         assert_eq!((bodies(&bag.items), bag.more), (vec!["small"], false));
         s.mail_forget(&|p| p == "c").unwrap();
@@ -453,7 +616,7 @@ mod tests {
     }
 
     /// 對方給的對話編號不能是這台的對話，也不能是另一台的
-    /// 滿了就拒絕新的，舊的不丟；流程的回報與對話結束照收
+    /// 滿了就拒絕新的，舊的不丟；流程與大廳的回報、對話結束照收
     #[test]
     fn a_full_box_refuses_new_mail_and_keeps_the_old() {
         let (_t, s) = store();
@@ -474,6 +637,8 @@ mod tests {
             s.mail_put("b", k, "x").unwrap();
         }
         s.mail_put("other", "call", "x").unwrap();
+        assert_eq!(s.mail_waiting("b").unwrap() as i64, MAX_MAIL + 2);
+        assert_eq!(s.mail_waiting("none").unwrap(), 0);
         assert_eq!(s.mail_bag("b").unwrap().items[0].body, "1");
     }
 
@@ -485,6 +650,7 @@ mod tests {
         let h = |n: u32, peer: &str| HostChat {
             chat: id(n),
             peer: peer.into(),
+            via: String::new(),
             agent: format!("{peer}/main"),
             directs: "{}".into(),
         };
@@ -492,6 +658,12 @@ mod tests {
         s.host_chat_set(&h(2, "a"), "t").unwrap();
         s.host_chat_set(&h(2, "a"), "new title").unwrap();
         assert!(s.host_chat_set(&h(2, "b"), "t").is_err());
+        // 同一台轉送的另一台也不行
+        let other = HostChat {
+            via: "vm2".into(),
+            ..h(2, "a")
+        };
+        assert!(s.host_chat_set(&other, "t").is_err());
         assert_eq!(s.chat(&id(2)).unwrap().unwrap().title, "new title");
         assert_eq!(s.host_chats().unwrap(), [h(2, "a")]);
         assert!(s.host_chat(&id(1)).unwrap().is_none());

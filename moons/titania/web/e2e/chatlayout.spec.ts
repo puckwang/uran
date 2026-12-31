@@ -228,12 +228,13 @@ test("開啟已刪除的對話：說明原因並可回到全部對話", async ({
 });
 
 test("新增對話：Agent 清單讀取失敗時可重試；沒有 Agent 時連到新增", async ({ page }) => {
+  // 即時更新會送來 Agent 清單：登入前就攔下
+  await page.route("**/api/stream", (r) => r.abort());
   // 登入後的畫面也讀 Agent 清單：等它讀完再攔截，新對話才不會共用那一次的結果
   const loaded = page.waitForResponse("**/api/agents");
   await login(page);
   await (await loaded).finished();
   let mode: "fail" | "none" | "ok" = "fail";
-  await page.route("**/api/stream", (r) => r.abort());
   await page.route("**/api/agents", (r) => (mode === "fail" ? r.fulfill({ status: 503, json: { error: "busy" } }) : mode === "none" ? r.fulfill({ json: [] }) : r.continue()));
   await page.goto("/#/chats/new");
   const pane = page.getByRole("region", { name: "新對話" });
@@ -269,4 +270,44 @@ test("多個視窗：在一個視窗看過的對話，另一個視窗也不再�
   await expect(row(page, "一般對話")).toBeVisible();
   await expect(row(page, "整理 API 文件")).not.toHaveClass(/unread/);
   await expect(row(page, "一般對話")).not.toHaveClass(/unread/);
+});
+
+test("捲軸平時淡出：滑鼠移到對話或捲動時才顯示，跟著新內容時不顯示", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/chats/new");
+  await page.getByRole("textbox", { name: "第一句" }).fill("很多內容");
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("第 40 則", { exact: true })).toBeVisible();
+  const body = page.locator(".ch-body");
+  const hidden = /^rgba\(0, 0, 0, 0\) /;
+  // 滑鼠在對話外；剛才自動捲到底不算
+  await page.mouse.move(5, 5);
+  await expect(body).toHaveCSS("scrollbar-color", hidden);
+  await expect(body).not.toHaveAttribute("data-scrolling");
+  await body.hover();
+  await expect(body).not.toHaveCSS("scrollbar-color", hidden);
+  await page.mouse.move(5, 5);
+  await expect(body).toHaveCSS("scrollbar-color", hidden);
+  // 鍵盤捲動
+  await body.focus();
+  await page.keyboard.press("PageUp");
+  await expect(body).toHaveAttribute("data-scrolling");
+  await expect(body).not.toHaveCSS("scrollbar-color", hidden);
+  await expect(body).toHaveCSS("scrollbar-color", hidden);
+});
+
+test("有計畫進度的頭像：圖示的大小與沒有進度的相同", async ({ page, request }) => {
+  const { main } = (await (await request.get("/__e2e/coordinator")).json()) as { main: string };
+  await login(page);
+  await page.goto(`/#/chats/${main}`);
+  const nav = page.getByRole("navigation", { name: "主要" });
+  await expect(nav.locator(".av-prog .av").first()).toBeVisible();
+  const [plain, prog] = await nav.evaluate((el) => {
+    const icon = [...el.querySelectorAll(".av.av-sm")].find((a) => !a.closest(".av-prog") && a.querySelector("svg"))!.querySelector("svg")!;
+    const at = el.querySelector(".av-prog .av")!;
+    at.replaceChildren(icon.cloneNode(true));
+    return [icon, at.querySelector("svg")!].map((s) => s.getBoundingClientRect().width);
+  });
+  expect(plain).toBeGreaterThan(0);
+  expect(prog).toBe(plain);
 });

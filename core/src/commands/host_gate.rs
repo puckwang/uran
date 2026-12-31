@@ -7,9 +7,11 @@
 //! 只看連線的第一個請求：瀏覽器的連線不會換 Host 重用。其他協定 (資料庫、SSH、HTTP/2) 原樣通過。
 
 use std::io::{Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::Shutdown;
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
+
+use super::sock::Sock;
 
 /// request line 加 header 的上限 (Node 預設 16 KiB)。超過仍看不完時拒絕
 const MAX_HEAD: usize = 64 * 1024;
@@ -27,7 +29,7 @@ uran：這個轉送只能用 http://127.0.0.1:<port> 開。要用其他名稱時
 
 /// 收哪些 Host：`127.0.0.1`、`[::1]`，以及 `localhost`。WebUI 自己用 `localhost` 時不收它：頁面會收到 WebUI 的 cookie
 #[derive(Clone, Copy)]
-pub(super) struct Hosts {
+pub struct Hosts {
     localhost: bool,
 }
 
@@ -155,7 +157,7 @@ impl Gate {
     }
 
     /// 讀到能判斷為止。可以通過時回傳已讀的內容；拒絕時已回覆 client，回傳 `None`
-    pub(super) fn admit(&self, client: &mut TcpStream) -> std::io::Result<Option<Vec<u8>>> {
+    pub(super) fn admit(&self, client: &Sock) -> std::io::Result<Option<Vec<u8>>> {
         let r = self.read_head(client);
         let _ = client.set_read_timeout(None);
         match r {
@@ -173,7 +175,7 @@ impl Gate {
         }
     }
 
-    fn read_head(&self, client: &mut TcpStream) -> std::io::Result<Option<Vec<u8>>> {
+    fn read_head(&self, mut client: &Sock) -> std::io::Result<Option<Vec<u8>>> {
         let mut head = Vec::new();
         let mut buf = [0u8; 16 * 1024];
         loop {
@@ -220,7 +222,7 @@ impl Gate {
 }
 
 /// 回覆固定的內容 (不含收到的 Host)，再收掉還在路上的資料：直接關閉會讓瀏覽器收不到回覆
-fn refuse(client: &mut TcpStream) {
+fn refuse(mut client: &Sock) {
     let _ = client.write_all(REFUSAL.as_bytes());
     let _ = client.shutdown(Shutdown::Write);
     let _ = client.set_read_timeout(Some(LINGER));

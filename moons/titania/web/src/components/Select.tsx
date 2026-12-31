@@ -7,7 +7,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { setRootVar } from "../lib/rootVars";
 import { selectKey } from "../lib/select";
-import { Icon } from "./Icon";
+import { Icon, type IconName } from "./Icon";
 
 /** 選項高 32px、卡片上下 padding 與邊框 10px、與按鈕的距離 4px、與視窗邊緣 8px */
 const ROW = 32;
@@ -40,7 +40,23 @@ export function popPlace(
 export interface SelectOption<V> {
   value: V;
   label: string;
+  /** 文字前的圖示與它的說明 */
+  icon?: IconName;
+  note?: string;
+  /** 有問題的選項：文字後加 `!`，滑鼠移上去看原因 */
+  bad?: string;
+  disabled?: boolean;
 }
+
+/** 文字後的 `!`；原因由外層的 data-tip 顯示 */
+export const BadMark = ({ text }: { text: string }) => (
+  <>
+    <span className="tipb bad" aria-hidden="true">
+      !
+    </span>
+    <span className="sr-only">，{text}</span>
+  </>
+);
 
 export function Select<V extends string | number>({
   value,
@@ -124,6 +140,7 @@ export function Select<V extends string | number>({
 
   const pick = (i: number) => {
     const o = options[i];
+    if (o?.disabled) return;
     setOpen(false);
     if (o && o.value !== value) onChange(o.value);
   };
@@ -177,6 +194,7 @@ export function Select<V extends string | number>({
         }}
       >
         {prefix && <span className="sel-pre">{prefix}</span>}
+        {current?.icon && <span className="sel-ic" title={current.note}><Icon name={current.icon} size={14} /></span>}
         <span className="sel-v">{current?.label ?? ""}</span>
         <Icon name="down" />
       </button>
@@ -188,7 +206,9 @@ export function Select<V extends string | number>({
             data-i={i}
             role="option"
             aria-selected={i === selected}
-            className={[i === selected ? "on" : "", i === active ? "act" : ""].filter(Boolean).join(" ") || undefined}
+            aria-disabled={o.disabled || undefined}
+            data-tip={o.bad}
+            className={[i === selected ? "on" : "", i === active ? "act" : "", o.disabled ? "no" : "", o.bad ? "host-down" : ""].filter(Boolean).join(" ") || undefined}
             onPointerEnter={() => setActive(i)}
             // 按下時不讓按鈕失焦 (失焦會先關閉)
             onPointerDown={(e) => e.preventDefault()}
@@ -197,7 +217,12 @@ export function Select<V extends string | number>({
               button.current?.focus();
             }}
           >
-            <span>{o.label}</span>
+            <span className="sel-o" title={o.bad ? undefined : o.note}>
+              {o.icon && <Icon name={o.icon} size={14} />}
+              {o.label}
+              {o.note && <span className="sr-only">，{o.note}</span>}
+              {o.bad && <BadMark text={o.bad} />}
+            </span>
             {i === selected && <Icon name="check" />}
           </li>
         ))}

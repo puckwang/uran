@@ -386,6 +386,14 @@ pub struct ChatById {
     pub id: ChatId,
 }
 
+/// `chats.unsend`：等其他主機連上才送的工作 ([`FarWork`]) 不送了
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatUnsend {
+    pub id: ChatId,
+    pub work: Id,
+}
+
 /// `chats.rename`：改對話的標題 (之後 agent 的 `set_title` 不再覆蓋)
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -743,21 +751,40 @@ pub struct ChatView {
     /// 流程的步驟：哪次執行 (只有事件頁帶上)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<ChatFlow>,
-    /// 這段主對話在哪些主機開過 Thread：加入的主機的名稱，`.` 為連進來的電腦 (只有事件頁帶上)
+    /// 這段主對話在哪些主機開過 Thread：加入的主機的名稱，`.` 為連進來的電腦，經它轉送的為它對那台的稱呼
+    /// (只有事件頁帶上)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thread_hosts: Vec<String>,
     /// 主對話在另一台主機的 Thread (只有事件頁帶上)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub main: Option<ChatMain>,
+    /// 等其他主機連上才送的工作 (只有事件頁帶上，以下同)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsent: Vec<FarWork>,
+    /// 替哪一台主機的大廳開的
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lobby_host: Option<String>,
+}
+
+/// 還沒送出的一件
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FarWork {
+    pub id: u64,
+    pub host: String,
+    /// 要開的 Thread 的 Agent；傳給已有的 Thread 時為 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    pub text: String,
 }
 
 /// Thread 的主對話所在的主機
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ChatMain {
-    /// 主對話的 Agent (`<主機>/<Agent>`)
+    /// 主對話的 Agent (`<主機>:<Agent>`)
     pub agent: String,
-    /// 加入的主機的名稱；連進來的電腦為 None (從這台連不過去)
+    /// 加入的主機的名稱，或轉送的電腦對那台的稱呼；連進來的電腦為 None (從這台連不過去)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
 }

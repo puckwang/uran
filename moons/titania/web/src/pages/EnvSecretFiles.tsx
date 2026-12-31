@@ -3,8 +3,10 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ApiError } from "../api/client";
 import type { EnvironmentView, FileKeys, SecretFileView } from "../api/types";
+import { ApplyTo, LackedBy } from "../components/ApplyTo";
 import { PauseBtn, PauseCmds, PauseState, usePausing, type PauseText } from "../components/Pausing";
 import { Btn, Confirm, Dialog, Field, InfoTip, InlineError, MessageBar, RiskNote, Txt } from "../components/ui";
+import { sendTo, sentText, usePicked, useTargets, type Sent } from "../lib/applyTo";
 import { base64 } from "../lib/base64";
 import { checkFile, choices, isMasked, sizeError, suggestName, type Choice } from "../lib/envSecretFiles";
 import { ABOUT_MAX } from "../lib/envSecrets";
@@ -30,7 +32,7 @@ interface Picked {
 }
 
 /** `file` 為 null：新增。`contentOnly`：設定跟著別台，這裡只能放內容 */
-function FileDialog({ env, file, contentOnly, onClose, onSaved }: { env: EnvironmentView; file: SecretFileView | null; contentOnly: boolean; onClose: () => void; onSaved: (name: string) => void }) {
+function FileDialog({ env, file, contentOnly, onClose, onSaved }: { env: EnvironmentView; file: SecretFileView | null; contentOnly: boolean; onClose: () => void; onSaved: (name: string, sent: Sent, gone: boolean) => void }) {
   const api = useHostApi();
   const [picked, setPicked] = useState<Picked | null>(null);
   /** 既有檔案目前的內容有哪些 key；讀到之前不能儲存，否則會清掉之前的勾選 */
@@ -44,6 +46,8 @@ function FileDialog({ env, file, contentOnly, onClose, onSaved }: { env: Environ
   const picker = useRef<HTMLInputElement>(null);
   /** 使用者改過檔名後，換檔案不再改它 */
   const named = useRef(false);
+  const targets = useTargets({ kind: "env_secret_file", environment: env.name, name: file?.name ?? "" });
+  const to = usePicked(targets);
   const { busy, run } = useBusy();
   const left = useLeft();
   useEffect(() => left.leave, []);
@@ -92,6 +96,7 @@ function FileDialog({ env, file, contentOnly, onClose, onSaved }: { env: Environ
     const form = { name: name.trim(), about: about.trim(), picked: picked !== null };
     const bad = checkFile(form, env.secret_files, file);
     if (contentOnly && !picked) bad.file = "選一個檔案";
+    else if (file && !picked && to.hosts.length > 0) bad.file = "要寫進其他主機，請選一個檔案";
     setErrors(bad);
     const first = (["file", "name", "about"] as const).find((k) => bad[k]);
     if (first) {
@@ -103,11 +108,14 @@ function FileDialog({ env, file, contentOnly, onClose, onSaved }: { env: Environ
       setError(null);
       const target = file?.name ?? form.name;
       try {
-        await api("/api/environments/secret-files/set", {
-          method: "POST",
-          body: { environment: env.name, name: target, about: form.about, data: picked?.data ?? null, ...choices(shown?.keys ?? [], choice), create: file === null },
-        });
-        onSaved(target);
+        const body = { environment: env.name, name: target, about: form.about, data: picked?.data ?? null, ...choices(shown?.keys ?? [], choice), create: file === null };
+        await api("/api/environments/secret-files/set", { method: "POST", body });
+        const sent = await sendTo(
+          to.hosts,
+          (there) => there("/api/environments/secret-files/set", { method: "POST", body: { ...body, create: false } }),
+          async (there) => (await there<EnvironmentView[]>("/api/environments")).some((e) => e.name === env.name && e.secret_files.some((f) => f.name === target)),
+        );
+        onSaved(target, sent, gone());
       } catch (e) {
         if (!gone()) setError(e instanceof ApiError ? e.message : "請求失敗");
       }
@@ -162,6 +170,7 @@ function FileDialog({ env, file, contentOnly, onClose, onSaved }: { env: Environ
               <input id="file-about" name="file_about" value={about} maxLength={ABOUT_MAX * 2} placeholder="後端的設定，放在 api/.env" aria-invalid={errors.about ? true : undefined} onChange={(e) => setAbout(e.target.value)} autoComplete="off" />
             </Field>
           )}
+          <ApplyTo targets={targets} picked={to.hosts} toggle={to.toggle} disabled={busy} />
           {keys.length > 0 && (
             <fieldset className="sf-keys">
               <legend className="field-l">
@@ -271,6 +280,7 @@ export function EnvSecretFiles({ env, onReload }: { env: EnvironmentView; onRelo
                   </td>
                   <td data-label="狀態">
                     <PauseState paused={f.paused === true} on="使用中" />
+                    <LackedBy item={{ kind: "env_secret_file", environment: env.name, name: f.name }} to={`#/environments/${env.name}?section=secrets`} />
                   </td>
                   <td className="ssh-act t-full">
                     <PauseBtn pausing={pausing} item={item(f)} />
@@ -295,9 +305,12 @@ export function EnvSecretFiles({ env, onReload }: { env: EnvironmentView; onRelo
           file={editing === "new" ? null : editing}
           contentOnly={own}
           onClose={() => setEditing(null)}
-          onSaved={(name) => {
-            setEditing(null);
-            act.setNotice(`已儲存 ${clean(name)}，Agent 現在就讀得到`);
+          onSaved={(name, sent, gone) => {
+            // 等其他主機時已關掉：現在開著的是另一個
+            if (!gone) setEditing(null);
+            const { notice, error } = sentText(`已儲存 ${clean(name)}，Agent 現在就讀得到`, sent);
+            act.setNotice(notice);
+            act.setError(error);
             onReload();
           }}
         />

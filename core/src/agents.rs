@@ -606,11 +606,11 @@ pub const MAX_THREAD_DEPTH: u8 = uran_web_proto::agents::MAX_THREAD_DEPTH;
 pub const EFFORTS: &[&str] = uran_web_proto::agents::EFFORTS;
 /// `coordinates` 的「全部 Agent」
 pub const COORDINATE_ALL: &str = uran_web_proto::agents::COORDINATE_ALL;
-pub use uran_web_proto::agents::host_agent;
+pub use uran_web_proto::agents::{far_name, host_agent, split_far};
 
-/// `hosts.<名稱>.directs`：`["*"]`，或不重複的 Agent 名稱
+/// `hosts.<名稱>.directs`：同 `coordinates`。其他主機的 Agent 由這台轉送，`*` 不含它們
 pub fn directs_ok(v: &[String]) -> bool {
-    v.iter().all(|n| host_agent(n).is_none()) && uran_web_proto::agents::coordinates_ok(v)
+    uran_web_proto::agents::coordinates_ok(v)
 }
 
 impl AgentEntry {
@@ -638,10 +638,17 @@ impl AgentEntry {
                 || (names_all(&self.coordinates) && host_agent(to).is_none()))
     }
 
-    /// 名為 `me` 的這個 Agent 可以把檔案交給 `to` (`to` 是否存在由呼叫端確認)
+    /// 名為 `me` 的這個 Agent 可以把檔案交給 `to`：可以指揮的，或在 `handoff_to` 內 (`to` 是否存在由呼叫端確認)
     pub fn may_hand_to(&self, me: &str, to: &str) -> bool {
         to != me
-            && (self.handoff_to.iter().any(|n| n == to) || (names_all(&self.handoff_to) && host_agent(to).is_none()))
+            && (self.may_coordinate(me, to)
+                || self.handoff_to.iter().any(|n| n == to)
+                || (names_all(&self.handoff_to) && host_agent(to).is_none()))
+    }
+
+    /// 有可以交接檔案的對象
+    pub fn hands_files(&self) -> bool {
+        !self.handoff_to.is_empty() || (self.coordinates_on() && !self.coordinates.is_empty())
     }
 
     /// 改成 `next` 是否多了可以交接的對象 (放寬)
@@ -961,7 +968,7 @@ fn names_added(old: &[String], next: &[String]) -> bool {
 }
 
 /// `coordinates`、`handoff_to`：最多 [`MAX_COORDINATES`] 個，不重複。這台電腦的是 `*` 或設定內的其他 Agent；
-/// 其他主機的是 `<主機>/<Agent>` (主機在不在設定內由 [`crate::hosts::check`] 檢查)
+/// 其他主機的是 `<主機>:<Agent>` (主機在不在設定內由 [`crate::hosts::check`] 檢查)
 fn check_names(agents: &BTreeMap<String, AgentEntry>, name: &str, field: &str, list: &[String]) -> Result<()> {
     let bad = |why: String| Err(Error::new(format!("agents.{name}.{field}: {why}")));
     if list.len() > MAX_COORDINATES {

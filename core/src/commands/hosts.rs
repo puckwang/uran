@@ -4,7 +4,8 @@
 //! 對方只有 `authorized_keys` 裡的那把 key，能做的事由這裡決定：[`Op::from_host`] 放行的 op、固定的帳號、
 //! 寫入類同一個編號只執行一次。
 
-use std::io::{BufReader, Read, Write};
+use std::collections::HashSet;
+use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::ExitCode;
 use std::sync::Mutex;
@@ -13,18 +14,21 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use uran_web_proto::chats::PermitGrant;
-use uran_web_proto::wire::{FromHost, Op, Request};
+use uran_web_proto::wire::{AccessComputer, AccessHost, AccessView, FromHost, Op, Request};
 
+use super::host_forward::{Reach, Target};
 use super::once::Once;
 use super::web::{self, Limiter, Masker, OpResult};
-use super::{Context, daemon, host_agents, host_follow, host_forward, host_link, policy, web_agents};
+use super::{
+    Context, daemon, encrypt, host_agents, host_follow, host_forward, host_link, https_forward, policy, web_agents,
+};
 use crate::cli::HostCmd;
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::home::Home;
-use crate::hosts::{self, Destination, Hello, Host, HostRequest};
+use crate::hosts::{self, Destination, Hello, Host, HostRequest, MemoryMode};
 use crate::tasks::Store;
-use crate::{process, sanitize, secrets, ssh};
+use crate::{process, sanitize, secrets, ssh, vault};
 
 /// daemon 監聽的 socket (`state/` 為 0700)
 const SOCKET: &str = "state/host.sock";
@@ -40,6 +44,10 @@ pub const MODE_OPS: &str = "ops";
 pub const MAIL: &str = "mail";
 /// 送來跟著的設定 ([`super::host_follow`])；不是 WebUI 的 op
 pub const FOLLOW: &str = "follow";
+/// 送來它簽的 HTTPS 轉送憑證 ([`super::https_forward::borrow`])；不是 WebUI 的 op
+pub const CERTIFICATE: &str = "certificate";
+/// 資料庫的一主一備 ([`super::db_pair::Call`])：同 [`FOLLOW`]，只收設定跟著的那台的
+pub const DB: &str = "db";
 /// 轉送 ([`super::host_forward`])
 pub const MODE_FORWARD: &str = "forward";
 
@@ -48,6 +56,8 @@ pub const MODE_FORWARD: &str = "forward";
 pub fn run(ctx: &mut Context, cmd: HostCmd) -> Result<()> {
     let _lock = match cmd {
         HostCmd::List | HostCmd::Serve { .. } => None,
+        // 只決定記憶：不改設定，uran 重啟中也可以
+        HostCmd::Memory { mode: None, .. } => None,
         _ => Some(policy::lock_and_reload(ctx)?),
     };
     match cmd {
@@ -57,7 +67,7 @@ pub fn run(ctx: &mut Context, cmd: HostCmd) -> Result<()> {
             destination,
             fingerprint,
         } => add(ctx, &name, &destination, fingerprint.as_deref()),
-        HostCmd::Remove { name } => remove(ctx, &name),
+        HostCmd::Remove { name, wipe, yes } => remove(ctx, &name, wipe, yes),
         HostCmd::Allow {
             key: Some(key),
             name,
@@ -65,7 +75,39 @@ pub fn run(ctx: &mut Context, cmd: HostCmd) -> Result<()> {
             ..
         } => allow(ctx, &key, name.as_deref(), follow),
         HostCmd::Allow { key: None, .. } => stop(ctx),
-        HostCmd::Direct { name, agent, all, .. } => direct(ctx, &name, if all { vec!["*".into()] } else { agent }),
+        HostCmd::Direct {
+            name, mut agent, all, ..
+        } => {
+            if all {
+                agent.insert(0, "*".into());
+            }
+            direct(ctx, &name, agent)
+        }
+        HostCmd::ShareServer { name, env, .. } => share_server(ctx, &name, env),
+        HostCmd::Memory {
+            name: Some(name),
+            mode: Some(mode),
+            ..
+        } => memory_mode(ctx, &name, mode),
+        HostCmd::Memory {
+            name,
+            agent,
+            accept,
+            theirs,
+            refuse,
+            yes,
+            ..
+        } => super::memories::run(
+            ctx,
+            &super::memories::Cli {
+                name,
+                agent,
+                accept,
+                theirs,
+                refuse,
+                yes,
+            },
+        ),
         // `commands::run` 已先處理
         HostCmd::Serve { key } => serve_stdio(&key).map(|_| ()),
     }
@@ -84,11 +126,14 @@ fn list(ctx: &Context) -> Result<()> {
         if !h.directs.is_empty() {
             println!("\tits coordinators may direct here: {}", h.directs.join(", "));
         }
-        if let Some(line) = secrets::get(&ctx.home, &hosts::secret(name))? {
+        if !h.servers.is_empty() {
             println!(
-                "\ton {name}: uran host allow '{} uran-host-{name}'",
-                ssh::public_key(&line)?
+                "\tmay connect to servers that agents share from: {}",
+                h.servers.join(", ")
             );
+        }
+        if let Some(line) = secrets::get(&ctx.home, &hosts::secret(name))? {
+            println!("\ton {name}: uran host allow '{}'", public_line(name, &line)?);
         }
     }
     if ctx.cfg.host_access.enabled {
@@ -103,9 +148,50 @@ fn list(ctx: &Context) -> Result<()> {
     Ok(())
 }
 
+/// 在那台以 `uran host allow` 允許的公鑰，含註解
+fn public_line(name: &str, secret: &str) -> Result<String> {
+    Ok(format!("{} uran-host-{name}", ssh::public_key(secret)?))
+}
+
+/// WebUI 顯示只能在終端機改的設定 (`access.get`)。私鑰只用來算出公鑰，不放進結果
+pub fn access(ctx: &Context, mask: &Masker) -> Result<AccessView> {
+    let cfg = Config::load_readonly(&ctx.home)?;
+    let hosts = cfg
+        .hosts
+        .iter()
+        .map(|(name, h)| {
+            let line = secrets::get(&ctx.home, &hosts::secret(name))?;
+            Ok(AccessHost {
+                name: name.clone(),
+                destination: h.destination.clone(),
+                fingerprint: ssh::host_key_fingerprint(&h.host_key).ok(),
+                public_key: line.and_then(|l| public_line(name, &l).ok()),
+                directs: h.directs.clone(),
+            })
+        })
+        .collect::<Result<_>>()?;
+    let access = cfg.host_access;
+    Ok(AccessView {
+        home: (!ctx.home.is_default()).then(|| mask.field(&ctx.home.root.to_string_lossy())),
+        web_cert_custom: crate::tls::has_custom_web_files(&ctx.home),
+        web_cert_until_ms: crate::tls::custom_web_not_after(&ctx.home),
+        hosts,
+        incoming: access.enabled,
+        computers: access
+            .names
+            .into_iter()
+            .map(|(fingerprint, name)| AccessComputer { name, fingerprint })
+            .collect(),
+        follows: access.follows,
+    })
+}
+
 fn add(ctx: &mut Context, name: &str, destination: &str, fingerprint: Option<&str>) -> Result<()> {
     if !ssh::valid_name(name) {
         return Err(Error::new("names are [a-z][a-z0-9-]{0,31}"));
+    }
+    if name == hosts::MANAGER {
+        return Err(Error::new(format!("{name} is this computer; choose another name")));
     }
     if ctx.cfg.hosts.contains_key(name) {
         return Err(Error::new(format!(
@@ -141,6 +227,8 @@ fn add(ctx: &mut Context, name: &str, destination: &str, fingerprint: Option<&st
             destination: dest.to_string(),
             host_key,
             directs: Vec::new(),
+            servers: Vec::new(),
+            memory: Default::default(),
         },
     );
     cfg.check_saving()?;
@@ -157,10 +245,7 @@ fn add(ctx: &mut Context, name: &str, destination: &str, fingerprint: Option<&st
         json!({"key": format!("hosts.{name}"), "op": "add", "value": dest.to_string(), "host_key": found, "loosening": true}),
     );
     println!("added {name}; now run this on {name}, not here, and follow what it prints:");
-    println!(
-        "uran host allow '{} uran-host-{name}' --follow",
-        ssh::public_key(&line)?
-    );
+    println!("uran host allow '{}' --follow", public_line(name, &line)?);
     println!(
         "--follow makes the settings there follow this computer (they replace what is there; secrets and keys are not copied); leave it out to keep them separate"
     );
@@ -191,7 +276,13 @@ fn scan(dest: &Destination) -> Result<String> {
         })
 }
 
-fn remove(ctx: &mut Context, name: &str) -> Result<()> {
+fn remove(ctx: &mut Context, name: &str, wipe: bool, yes: bool) -> Result<()> {
+    if wipe {
+        if !yes && !confirm_wipe(name)? {
+            return Err(Error::new("nothing was changed"));
+        }
+        encrypt::wipe_there(ctx, name)?;
+    }
     let mut cfg = ctx.cfg.clone();
     let known = cfg.hosts.remove(name).is_some();
     // `add` 在寫入私鑰後中斷時留下的也刪除
@@ -204,15 +295,50 @@ fn remove(ctx: &mut Context, name: &str) -> Result<()> {
         ctx.cfg = cfg;
     }
     secrets::unset(&ctx.home, &hosts::secret(name))?;
+    let vault = hosts::vault_secret(name);
+    let unlocks = secrets::is_set(&ctx.home, &vault)?;
+    secrets::unset(&ctx.home, &vault)?;
     policy::audit(ctx, json!({"key": format!("hosts.{name}"), "op": "remove"}));
+    super::memories::forget(&ctx.home, Some(name))?;
+    // 已經從清單移除，它連不到這裡的資料庫：換密碼失敗時不當成沒有移除
+    match super::db_pair::revoke(ctx, name) {
+        Ok(next) => next.iter().for_each(|n| println!("{n}")),
+        Err(e) => eprintln!("[uran] warning: the database password that {name} knows was not changed: {e}"),
+    }
+    if unlocks && !wipe {
+        println!(
+            "this computer no longer unlocks {name}: after a restart it needs its recovery code (uran encrypt unlock)"
+        );
+    }
     println!("removed {name}; also delete its line (ending in uran-host) from ~/.ssh/authorized_keys on that computer");
     Ok(())
+}
+
+fn confirm_wipe(name: &str) -> Result<bool> {
+    if !std::io::stdin().is_terminal() {
+        return Err(Error::new("not a terminal; add --yes to confirm"));
+    }
+    println!(
+        "this stops uran on {name} and deletes the secrets, secret files, keys and Claude login there, and its database if it is a standby. it cannot be undone."
+    );
+    eprint!("type {name} to continue: ");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .map_err(|e| Error::io("stdin", e))?;
+    Ok(line.trim() == name)
 }
 
 /// 那台主機的主對話可以指揮的這台電腦的 Agent
 fn direct(ctx: &mut Context, name: &str, agents: Vec<String>) -> Result<()> {
     let mut cfg = ctx.cfg.clone();
-    if let Some(a) = agents.iter().find(|a| *a != "*" && !cfg.agents.contains_key(*a)) {
+    let far = |a: &str| crate::agents::host_agent(a).is_some();
+    if let Some(a) = agents
+        .iter()
+        .find(|a| *a != "*" && !far(a) && !cfg.agents.contains_key(*a))
+    {
         return Err(Error::new(format!("no agent {a:?} here")));
     }
     let h = cfg
@@ -231,12 +357,16 @@ fn direct(ctx: &mut Context, name: &str, agents: Vec<String>) -> Result<()> {
         println!("{name} can no longer direct agents here");
     } else {
         println!(
-            "coordinator chats on {name} may now open and direct threads here: {}",
+            "coordinator chats on {name} may now open and direct threads of: {}",
             agents.join(", ")
         );
-        println!("they cannot approve anything here; you still decide every approval and permission prompt");
+        println!("they cannot approve anything there; you still decide every approval and permission prompt");
+        if agents.iter().any(|a| far(a)) {
+            println!("for agents on other hosts, this computer checks and passes on what {name} sends");
+        }
         println!(
-            "on {name}, name this computer once: uran host allow '<key>' --name <name>, then add <name>/<agent> to that agent's coordinates"
+            "on {name}, add {}:<agent> to that agent's coordinates (or the name you gave with uran host allow --name); not needed when its settings follow this computer",
+            hosts::MANAGER
         );
     }
     Ok(())
@@ -258,6 +388,74 @@ fn own_key(ctx: &Context, key: &str) -> Result<Option<String>> {
     Ok(None)
 }
 
+/// 那台主機可以連哪些 Environment 的 Agent 分享的 server。收回後由 daemon 切斷 ([`host_agents::servers`])
+fn share_server(ctx: &mut Context, name: &str, mut envs: Vec<String>) -> Result<()> {
+    let mut cfg = ctx.cfg.clone();
+    let mut seen = HashSet::new();
+    envs.retain(|e| seen.insert(e.clone()));
+    let here = |e: &&String| crate::agents::host_agent(e).is_none();
+    if let Some(e) = envs
+        .iter()
+        .filter(here)
+        .find(|e| crate::agents::environment(&cfg.environments, e).is_none())
+    {
+        return Err(Error::new(format!("no environment {e:?} here")));
+    }
+    let h = cfg
+        .hosts
+        .get_mut(name)
+        .ok_or_else(|| Error::new(format!("no host {name} (uran host list)")))?;
+    let loosening = envs.iter().any(|e| !h.servers.contains(e));
+    h.servers = envs.clone();
+    cfg.save(&ctx.home)?;
+    ctx.cfg = cfg;
+    policy::audit(
+        ctx,
+        json!({"key": format!("hosts.{name}.servers"), "value": envs, "loosening": loosening}),
+    );
+    if envs.is_empty() {
+        println!("{name} can no longer connect to servers here");
+    } else {
+        println!(
+            "{name} may now connect to servers that agents share from: {}",
+            envs.join(", ")
+        );
+        println!(
+            "agents share a port with share_server; you are told each time, and can close it in the WebUI (系統 → 其他主機)"
+        );
+    }
+    Ok(())
+}
+
+/// 那一台的記憶怎麼進這台
+fn memory_mode(ctx: &mut Context, name: &str, mode: MemoryMode) -> Result<()> {
+    let mut cfg = ctx.cfg.clone();
+    let h = cfg
+        .hosts
+        .get_mut(name)
+        .ok_or_else(|| Error::new(format!("no host {name} (uran host list)")))?;
+    // 自動收下、重新開始送過去都是放寬
+    let loosening = mode != h.memory && (mode == MemoryMode::Auto || h.memory == MemoryMode::Off);
+    h.memory = mode;
+    cfg.save(&ctx.home)?;
+    ctx.cfg = cfg;
+    policy::audit(
+        ctx,
+        json!({"key": format!("hosts.{name}.memory"), "value": mode.as_str(), "loosening": loosening}),
+    );
+    println!(
+        "{}",
+        match mode {
+            MemoryMode::Ask => format!("memory from {name} waits for you before it is taken here"),
+            MemoryMode::Auto => format!(
+                "memory from {name} is taken here without asking; lessons and places changed on both computers still wait for you"
+            ),
+            MemoryMode::Off => format!("memory is no longer synced with {name}; both keep what they have"),
+        }
+    );
+    Ok(())
+}
+
 fn allow(ctx: &mut Context, key: &str, name: Option<&str>, follow: bool) -> Result<()> {
     let key = hosts::parse_public_key(key)?;
     let from = ssh::host_key_fingerprint(&key)?;
@@ -269,32 +467,17 @@ fn allow(ctx: &mut Context, key: &str, name: Option<&str>, follow: bool) -> Resu
     }
     let exe = program()?;
     let root = ctx.home.root.to_string_lossy().into_owned();
-    let default = crate::home::user_home()
-        .ok()
-        .and_then(|h| h.join(".uran").canonicalize().ok())
-        .is_some_and(|d| d == ctx.home.root);
+    let default = ctx.home.is_default();
     let line = hosts::authorized_line(&exe, (!default).then_some(root.as_str()), &key)?;
     let mut cfg = ctx.cfg.clone();
     cfg.host_access.enabled = true;
     // 重新加入的電腦換了 key：名稱改給新的 key，設定不再跟著舊的
-    let mut same = cfg.host_access.follows.as_ref() == Some(&from);
-    if let Some(n) = name {
-        let access = &mut cfg.host_access;
-        access.names.retain(|k, old| {
-            let keep = old != n;
-            if !keep && access.follows.as_ref() == Some(k) {
-                access.follows = None;
-                same = true;
-            }
-            keep
-        });
-    }
-    if let Some(n) = name
-        && let Some(old) = cfg.host_access.names.insert(from.clone(), n.into())
-        && old != n
-    {
-        hosts::forget(&mut cfg, &old);
-    }
+    let same = cfg.host_access.follows.as_ref() == Some(&from);
+    // 只是取名：設定照樣跟著
+    let renamed = same && !follow && name.is_some();
+    let follow = follow || renamed;
+    let (name, replaces) = hosts::name_key(&mut cfg, &from, name, follow);
+    let same = same || replaces;
     if follow {
         cfg.host_access.follows = Some(from.clone());
     } else if cfg.host_access.follows.as_ref() == Some(&from) {
@@ -313,6 +496,13 @@ fn allow(ctx: &mut Context, key: &str, name: Option<&str>, follow: bool) -> Resu
         json!({"key": "host_access", "op": "allow", "host_key": from, "name": name, "follow": follow, "loosening": true}),
     );
     println!("the uran with this key can use the agents here: chats, tasks, approvals and records.");
+    match &name {
+        Some(n) => println!("it is called {n} here (change it with --name)."),
+        None => println!(
+            "it has no name here, because another one is called {}; give it one with --name to let agents here direct it.",
+            hosts::MANAGER
+        ),
+    }
     println!(
         "it can approve packages, components and forwards that agents ask for, which adds them to the settings here."
     );
@@ -340,6 +530,7 @@ fn stop(ctx: &mut Context) -> Result<()> {
     cfg.host_access.enabled = false;
     // 重新允許時要再指定一次
     cfg.host_access.follows = None;
+    hosts::forget_unknown(&mut cfg);
     cfg.save(&ctx.home)?;
     host_follow::forget(&ctx.home)?;
     ctx.cfg = cfg;
@@ -372,6 +563,9 @@ pub fn serve_stdio(key: &str) -> Result<ExitCode> {
     let mode = match std::env::var("SSH_ORIGINAL_COMMAND").as_deref() {
         Ok(MODE_OPS) => MODE_OPS,
         Ok(MODE_FORWARD) => MODE_FORWARD,
+        // 不經 daemon：uran 停著時也還原得回去
+        Ok(encrypt::MODE) => return encrypt::serve(key).map(|()| ExitCode::SUCCESS),
+        Ok(super::backup::MODE) => return super::backup::serve(key).map(|()| ExitCode::SUCCESS),
         _ => {
             return Err(Error::new(
                 "this key only connects another uran to this one; it cannot open a shell or run commands",
@@ -380,6 +574,10 @@ pub fn serve_stdio(key: &str) -> Result<ExitCode> {
     };
     let home = Home::open()?;
     let mut to = UnixStream::connect(home.path(SOCKET)).map_err(|_| {
+        if vault::locked(&home) {
+            // 對方看到這個開頭就送解鎖碼
+            return Error::new(format!("{} after a restart", vault::LOCKED));
+        }
         Error::new("uran is not running there, or does not accept connections (uran start, uran host allow)")
     })?;
     let io = |e| Error::io("host connection", e);
@@ -534,7 +732,14 @@ fn connection(ctx: &Context, mask: &Masker, access: &Access, stream: &UnixStream
     if mode == MODE_FORWARD {
         let mut out = stream.try_clone().map_err(io)?;
         writeln!(out, "{hello}").map_err(io)?;
-        host_forward::Mux::new(Box::new(out)).read(reader, Some(&|port| web_agents::forwarded_ports().contains(&port)));
+        let mux = host_forward::Mux::new(Box::new(out), false);
+        let peer = format!("key:{key}");
+        host_forward::during(&peer, &mux, || {
+            mux.read(reader, &|t| match t {
+                Target::Port(p) => web_agents::forwarded_ports().contains(&p).then_some(Reach::Port(p)),
+                Target::Dest(d) => host_forward::accept_dest(ctx, &peer, d),
+            });
+        });
     } else {
         let _ = web::serve_lines(reader, stream, &hello, 1, &|line| access.handle(ctx, mask, key, line));
     }
@@ -567,11 +772,22 @@ impl Access {
             let out = host_agents::exchange(&ctx.home, &format!("key:{key}"), bag).map_err(web::internal)?;
             return serde_json::to_value(out).map_err(|e| web::internal(Error::new(e.to_string())));
         }
+        if raw.op == CERTIFICATE {
+            let lent = serde_json::from_value(raw.args)
+                .map_err(|_| "certificate: fields or types do not match".to_string())?;
+            return https_forward::borrow(key, lent).map(|()| json!(null));
+        }
         if raw.op == FOLLOW {
             if !follows(ctx, key) {
                 return Err("the settings here do not follow this computer".into());
             }
             return host_follow::receive(ctx, key, raw.args);
+        }
+        if raw.op == DB {
+            if !follows(ctx, key) {
+                return Err("the settings here do not follow this computer".into());
+            }
+            return super::db_pair::receive(ctx, key, raw.args);
         }
         // 帳號由這一方填：對方不能指定
         let line = json!({"id": raw.id, "op": raw.op, "actor": ctx.cfg.web.user, "args": raw.args}).to_string();
@@ -579,7 +795,8 @@ impl Access {
         match req.op.from_host() {
             FromHost::Allowed => refused(ctx, key, &req.op)?,
             // 跟著的設定由 [`web::execute`] 擋下；其他的 (重啟、清除 mirror 等) 可以
-            FromHost::Settings if follows(ctx, key) => {}
+            // 秘密與金鑰只能寫入：沒有讀出值的 op
+            FromHost::Settings | FromHost::Keys if follows(ctx, key) => {}
             FromHost::Settings => {
                 return Err(format!(
                     "{} changes the settings of this computer; {THERE}",
@@ -606,8 +823,12 @@ impl Access {
     }
 }
 
-/// op 與參數的 SHA-256 (解析後的，與欄位順序、空白無關)
+/// op 與參數的 SHA-256 (解析後的，與欄位順序、空白無關)。會存進 `tasks.db` (不加密，也會備份到另一台)：
+/// 秘密與金鑰的只算 op，否則短的值可以由雜湊猜出來
 fn line_hash(req: &Request) -> String {
+    if req.op.from_host() == FromHost::Keys {
+        return crate::assets::sha256_hex(req.op.name().as_bytes());
+    }
     crate::assets::sha256_hex(format!("{}\0{}", req.op.name(), req.op.args_json()).as_bytes())
 }
 
@@ -687,6 +908,8 @@ mod tests {
             destination: "user@10.0.0.2".into(),
             host_key: String::new(),
             directs: Vec::new(),
+            servers: Vec::new(),
+            memory: Default::default(),
         };
         ctx.cfg.hosts.insert("vm".into(), host);
         let line = ssh::generate("vm").unwrap();
@@ -729,7 +952,7 @@ mod tests {
 
         fn titles(&self) -> Vec<String> {
             let s = Store::open(&self.ctx.home).unwrap();
-            s.recent(true, 100, None)
+            s.recent(true, 100, None, None)
                 .unwrap()
                 .into_iter()
                 .map(|t| t.title)
@@ -851,7 +1074,7 @@ mod tests {
 
     /// 設定跟著這把 key 時，它可以改依機器而定的設定；秘密與金鑰、WebUI 自己的事件不行，別把 key 也不行。收回後立刻失效
     #[test]
-    fn the_followed_computer_changes_machine_settings_but_not_keys() {
+    fn the_followed_computer_changes_machine_settings() {
         let mut f = fixture();
         let allow_domain = |d: &str| json!({"domain": d, "include_subdomains": false});
         let set = |f: &mut Fixture, enabled: bool, keys: &[&str]| {
@@ -876,14 +1099,6 @@ mod tests {
         f.call("config.set", one("agent.prevent_sleep", json!(false)), Some(&rid(2)))
             .unwrap();
         assert!(!Config::load(&f.ctx.home).unwrap().agent.prevent_sleep);
-        for (op, args) in [
-            ("secrets.set", json!({"name": "gitlab-bot-token", "value": "x"})),
-            ("ssh.remove", json!({"name": "x"})),
-            ("env_secrets.unset", json!({"environment": "default", "name": "X"})),
-        ] {
-            let e = f.call(op, args, Some(&rid(3))).unwrap_err();
-            assert!(e.contains("secrets or keys"), "{op}: {e}");
-        }
         assert!(
             f.call("session.login", json!({}), Some(&rid(4)))
                 .unwrap_err()
@@ -906,7 +1121,154 @@ mod tests {
         assert!(e.unwrap_err().contains("do not follow"));
     }
 
-    /// `--follow` 只給那把 key；不帶時收回，換 key 後舊的也不留
+    /// 秘密與金鑰：只有這台跟著的電腦能寫入，而且只能換值；讀不回來，也不留在請求的紀錄與稽核
+    #[test]
+    fn only_the_followed_computer_writes_secrets_and_never_reads_them() {
+        const VALUE: &str = "glpat-3kQ9xV7mT2wR5nB8";
+        let f = fixture();
+        let set = |enabled: bool, follows: Option<&str>, home: &Home| {
+            let mut c = Config::load(home).unwrap();
+            c.host_access.enabled = enabled;
+            c.host_access.follows = follows.map(String::from);
+            let mut env = crate::agents::EnvironmentConfig {
+                slot: 1,
+                ..Default::default()
+            };
+            env.secrets.insert("API_TOKEN".into(), Default::default());
+            c.environments.insert("web".into(), env);
+            c.save(home).unwrap();
+        };
+        let secret = |v: &str| json!({"name": "gitlab-bot-token", "value": v});
+        let env = |name: &str, create: bool| json!({"environment": "web", "name": name, "about": "", "value": VALUE, "create": create});
+        let writes = [
+            ("secrets.set", secret(VALUE)),
+            ("env_secrets.set", env("API_TOKEN", false)),
+            (
+                "env_secret_files.set",
+                json!({"environment": "web", "name": "a", "about": "", "data": "eA==", "mask": [], "plain": [], "create": false}),
+            ),
+            ("ssh.remove", json!({"name": "x"})),
+            (
+                "upstreams.credential",
+                json!({"name": "corp", "url": "https://npm.example.com/", "credential": VALUE}),
+            ),
+        ];
+        // 沒跟著誰、跟著別把 key (worker 對 manager 也是這樣)、允許連線已關閉
+        let other = KEY.replace("AAA", "BBB");
+        for (enabled, follows) in [(true, None), (true, Some(other.as_str())), (false, Some(KEY))] {
+            set(enabled, follows, &f.ctx.home);
+            for (i, (op, args)) in writes.iter().enumerate() {
+                let e = f.call(op, args.clone(), Some(&rid(20 + i as u8))).unwrap_err();
+                assert!(e.contains("secrets or keys"), "{op}: {e}");
+            }
+            let e = f.call(
+                "env_secret_files.inspect",
+                json!({"environment": "web", "name": "a", "data": null}),
+                None,
+            );
+            assert!(e.unwrap_err().contains("secrets or keys"));
+        }
+        assert!(!crate::secrets::is_set(&f.ctx.home, "gitlab-bot-token").unwrap());
+
+        set(true, Some(KEY), &f.ctx.home);
+        let mut replies = vec![
+            f.call("secrets.set", secret(VALUE), Some(&rid(1))).unwrap(),
+            f.call("env_secrets.set", env("API_TOKEN", false), Some(&rid(2)))
+                .unwrap(),
+        ];
+        let get = |f: &Fixture, n: &str| crate::secrets::get(&f.ctx.home, n).unwrap();
+        assert_eq!(get(&f, "gitlab-bot-token").as_deref(), Some(VALUE));
+        assert_eq!(
+            get(&f, &crate::secrets::env_file("web", "API_TOKEN")).as_deref(),
+            Some(VALUE)
+        );
+        // 有哪些名稱是設定：在被跟著的電腦改，這裡不收
+        for (i, (op, args)) in [
+            ("env_secrets.set", env("OTHER", true)),
+            // 不說是新增也一樣
+            ("env_secrets.set", env("OTHER", false)),
+            ("env_secrets.unset", json!({"environment": "web", "name": "API_TOKEN"})),
+            (
+                "env_secrets.pause",
+                json!({"environment": "web", "names": ["API_TOKEN"], "paused": true}),
+            ),
+            (
+                "upstreams.add",
+                json!({"ecosystem": "npm", "name": "corp", "url": "https://npm.example.com/", "auth": "bearer", "credential": VALUE}),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let e = f.call(op, args, Some(&rid(30 + i as u8))).unwrap_err();
+            assert!(e.contains("follow") || e.contains("no secret OTHER"), "{op}: {e}");
+        }
+        // 讀得到有沒有設定，讀不到值
+        for (op, args) in [
+            ("secrets.status", json!({})),
+            ("environments.list", json!({})),
+            ("config.get", json!({})),
+        ] {
+            replies.push(f.call(op, args, None).unwrap());
+        }
+        assert!(replies.iter().all(|r| !r.to_string().contains(VALUE)), "{replies:?}");
+        // 同一個請求只做一次；雜湊與值無關 (短的值可以由雜湊猜出來)，稽核也沒有值
+        let parse = |v: &str| {
+            let line =
+                json!({"id": 1, "op": "secrets.set", "actor": f.ctx.cfg.web.user, "args": secret(v)}).to_string();
+            line_hash(&Request::parse(line.as_bytes()).unwrap())
+        };
+        assert_eq!(parse("1234"), parse("5678"));
+        fn collect(dir: &std::path::Path, out: &mut Vec<u8>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                if e.path().is_dir() {
+                    collect(&e.path(), out);
+                } else {
+                    out.extend(std::fs::read(e.path()).unwrap_or_default());
+                }
+            }
+        }
+        let mut kept = Vec::new();
+        collect(&f.ctx.home.path("state"), &mut kept);
+        let kept = String::from_utf8_lossy(&kept);
+        assert!(
+            kept.contains("secrets.set") || kept.contains("gitlab-bot-token"),
+            "nothing was recorded"
+        );
+        assert!(!kept.contains(VALUE));
+    }
+
+    /// 開啟加密時，別台寫入的也加密存放；鎖定時說明要解鎖，不以明文寫入
+    #[test]
+    fn secrets_written_by_the_followed_computer_are_sealed_or_refused() {
+        const VALUE: &str = "glpat-3kQ9xV7mT2wR5nB8";
+        let f = fixture();
+        let mut c = Config::load(&f.ctx.home).unwrap();
+        c.host_access.enabled = true;
+        c.host_access.follows = Some(KEY.into());
+        c.save(&f.ctx.home).unwrap();
+        assert!(!vault::encrypting(&f.ctx.home));
+        vault::enable(&f.ctx.home, &vault::Code::generate().unwrap(), None).unwrap();
+        assert!(vault::encrypting(&f.ctx.home));
+        let secret = |v: &str| json!({"name": "gitlab-bot-token", "value": v});
+        f.call("secrets.set", secret(VALUE), Some(&rid(1))).unwrap();
+        let file = f.ctx.home.path(crate::home::SECRETS).join("gitlab-bot-token");
+        let sealed = std::fs::read(&file).unwrap();
+        assert!(!sealed.windows(VALUE.len()).any(|w| w == VALUE.as_bytes()));
+        assert_eq!(
+            crate::secrets::get(&f.ctx.home, "gitlab-bot-token").unwrap().as_deref(),
+            Some(VALUE)
+        );
+
+        vault::forget_until_unlocked(&f.ctx.home);
+        let e = f
+            .call("secrets.set", secret("glpat-other-value-0000"), Some(&rid(2)))
+            .unwrap_err();
+        assert!(e.contains(vault::LOCKED) && !e.contains("glpat"), "{e}");
+        assert_eq!(std::fs::read(&file).unwrap(), sealed);
+    }
+
+    /// `--follow` 只給那把 key；不帶時收回 (只改名稱時除外)，換 key 後舊的也不留
     #[test]
     fn only_one_computer_is_followed() {
         let mut f = fixture();
@@ -921,6 +1283,9 @@ mod tests {
         assert_eq!(leader(&f), Some(print(&keys[1])));
         // 再允許一台不影響
         allow(&mut f.ctx, &keys[0], Some("other"), false).unwrap();
+        assert_eq!(leader(&f), Some(print(&keys[1])));
+        // 只改名稱：照樣跟著
+        allow(&mut f.ctx, &keys[1], Some("laptop"), false).unwrap();
         assert_eq!(leader(&f), Some(print(&keys[1])));
         allow(&mut f.ctx, &keys[1], None, false).unwrap();
         assert!(leader(&f).is_none());

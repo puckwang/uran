@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { APPROVAL_QUERY, href, navPage, parseRoute, TASK_QUERY, type Route } from "../src/lib/router";
+import { APPROVAL_QUERY, href, navPage, parseRoute, TASK_QUERY, AGENT_USAGE_QUERY, USAGE_QUERY, type Route } from "../src/lib/router";
 
 describe("parseRoute", () => {
   it("各頁", () => {
@@ -45,11 +45,17 @@ describe("parseRoute", () => {
     expect(parseRoute("#/settings/repos")).toEqual({ page: "overview" });
   });
 
-  it("Agent 頁的區塊 (?section=)：只認一個 section 參數與已知的區塊", () => {
+  it("Agent 頁的區塊 (?section=)：只認已知的區塊，篩選只有「用量」與「對話」有", () => {
     expect(parseRoute("#/agents/main")).toEqual({ page: "agent", name: "main" });
     expect(parseRoute("#/agents/main?section=modes")).toEqual({ page: "agent", name: "main", section: "modes" });
     expect(parseRoute("#/agents/main?section=procs")).toEqual({ page: "agent", name: "main", section: "procs" });
     for (const q of ["section=Modes", "section=modes&section=run", "section=modes&x=1", "section=%6Dodes", "section=", "view=modes", "section=__proto__"]) expect(parseRoute(`#/agents/main?${q}`), q).toEqual({ page: "overview" });
+    // 篩選接在區塊後面；Agent 由路徑決定，不能另外指定
+    for (const q of ["section=usage&", "section=usage&agent=dev", "section=usage&range=2h", "section=usage&range=7d&range=1h", "range=1h&section=usage", "section=chats&range=1h", "section=chats&q=", "section=run&q=x", "section=usage&section=run", "section=usage&__proto__=1"]) expect(parseRoute(`#/agents/main?${q}`), q).toEqual({ page: "overview" });
+    // 預設 (7 天) 與空白的關鍵字不寫；其他區塊不帶
+    expect(href({ page: "agent", name: "main", section: "usage", usage: { ...AGENT_USAGE_QUERY, agent: "dev", q: " " } })).toBe("#/agents/main?section=usage");
+    expect(href({ page: "agent", name: "main", section: "chats", q: " " })).toBe("#/agents/main?section=chats");
+    expect(href({ page: "agent", name: "main", section: "run", usage: { ...AGENT_USAGE_QUERY, range: "1h" }, q: "x" })).toBe("#/agents/main?section=run");
     expect(parseRoute("#/agents?section=modes")).toEqual({ page: "overview" });
     expect(href({ page: "agent", name: "main", section: "context" })).toBe("#/agents/main?section=context");
     expect(href({ page: "agent", name: "main" })).toBe("#/agents/main");
@@ -72,7 +78,7 @@ describe("parseRoute", () => {
     for (const bad of [id.toUpperCase(), `{${id}}`, `urn:uuid:${id}`, id.replace(/-/g, ""), `${id}0`, `${id}/x`, "..", encodeURIComponent(id).replace("-", "%2D")]) {
       expect(parseRoute(`#/chats/${bad}`)).toEqual({ page: "overview" });
     }
-    expect(parseRoute("#/chats?id=1")).toEqual({ page: "overview" });
+    expect(parseRoute("#/chats?id=1")).toEqual({ page: "chats", id: null });
     // 右分割的 Thread：只認 side=<小寫 UUID>；不合格或與開啟的對話相同時只開對話
     const t = "1e2f3a4b-0000-4000-8000-00000000000a";
     expect(parseRoute(`#/chats/${id}?side=${t}`)).toEqual({ page: "chats", id, side: t });
@@ -104,7 +110,7 @@ describe("parseRoute", () => {
     expect(parseRoute("#/agents/main")).toEqual({ page: "agent", name: "main" });
     expect(parseRoute("#/agents/auto-1/")).toEqual({ page: "agent", name: "auto-1" });
     for (const status of ["human", "running", "failed", "all"] as const) {
-      const r: Route = { page: "tasks", id: null, filter: { status, q: "" } };
+      const r: Route = { page: "tasks", id: null, filter: { ...TASK_QUERY, status } };
       expect(href(r)).toBe(`#/tasks?status=${status}`);
       expect(parseRoute(href(r))).toEqual(r);
     }
@@ -128,6 +134,44 @@ describe("parseRoute", () => {
       expect(parseRoute(h)).toEqual({ page: "audit", tab: "host", q: "" });
     }
     expect(parseRoute(`#/audit/host?q=${"字".repeat(100)}`)).toEqual({ page: "audit", tab: "host", q: "字".repeat(100) });
+  });
+
+  it("用量、全部對話、流程、稽核的篩選寫進網址，來回一致", () => {
+    const cases: [Route, string][] = [
+      [{ page: "usage", filter: { range: "7d", agent: "dev", model: "claude-opus[1m]", tool: "mcp__uran__push", q: "a&b" } }, "#/usage?range=7d&agent=dev&model=claude-opus%5B1m%5D&tool=mcp__uran__push&q=a%26b"],
+      [{ page: "agent", name: "dev", section: "usage", usage: { ...AGENT_USAGE_QUERY, range: "1h", tool: "Bash" } }, "#/agents/dev?section=usage&range=1h&tool=Bash"],
+      [{ page: "agent", name: "dev", section: "chats", q: "修 & 正" }, "#/agents/dev?section=chats&q=%E4%BF%AE%20%26%20%E6%AD%A3"],
+      [{ page: "chats", id: null, filter: { agent: "dev", q: "修正" } }, "#/chats?agent=dev&q=%E4%BF%AE%E6%AD%A3"],
+      [{ page: "flows", open: null, status: "failed" }, "#/flows?status=failed"],
+      [{ page: "flows", open: { kind: "run", id: 3 }, status: "done" }, "#/flows/run-3?status=done"],
+      [{ page: "audit", tab: "hosts", q: "", filter: { days: 1, outcome: "blocked" } }, "#/audit/hosts?days=1&outcome=blocked"],
+      [{ page: "audit", tab: "tools", q: "git", all: true, filter: { agent: "dev" } }, "#/audit/tools?q=git&all=1&agent=dev"],
+      [{ page: "audit", tab: "host", q: "", filter: { category: "all", origin: "cli", event: "web_login" } }, "#/audit/host?category=all&origin=cli&event=web_login"],
+      [{ page: "audit", tab: "daemon", q: "x", filter: { level: "error" } }, "#/audit/daemon?q=x&level=error"],
+    ];
+    for (const [r, h] of cases) {
+      expect(href(r)).toBe(h);
+      expect(parseRoute(h)).toEqual(r);
+    }
+    // 預設值與只有空白的關鍵字不寫
+    expect(href({ page: "usage", filter: { ...USAGE_QUERY, q: " " } })).toBe("#/usage");
+    expect(href({ page: "chats", id: null, filter: { agent: "", q: " " } })).toBe("#/chats");
+  });
+
+  it("不合格的篩選整個忽略，不會只套用一部分", () => {
+    for (const bad of ["range=2h", "range=7d&range=1h", "agent=Dev", "agent=..%2Fx", "agent=dev&x=1", "range=7d&agent=", "q=%E4", `model=${"a".repeat(101)}`, "__proto__=1", "Range=7d"]) expect(parseRoute(`#/usage?${bad}`), bad).toEqual({ page: "usage" });
+    for (const bad of ["agent=dev&agent=main", "agent=Dev", "status=done"]) expect(parseRoute(`#/chats?${bad}`), bad).toEqual({ page: "chats", id: null });
+    for (const bad of ["status=nope", "status=done&status=failed", "status=Done", "x=1"]) expect(parseRoute(`#/flows?${bad}`), bad).toEqual({ page: "flows", open: null });
+    // 結果依分頁：與伺服器收的相同
+    for (const bad of ["outcome=blocked", "outcome=all", "outcome=Failed", "days=2", "days=07", "days=7&outcome=failed&x=1", "all=1", "category=all"]) expect(parseRoute(`#/audit/tools?${bad}`), bad).toEqual({ page: "audit", tab: "tools", q: "" });
+    for (const [tab, bad] of [["hosts", "outcome=failed"], ["hosts", "agent=dev"], ["rejected", "outcome=failed"], ["summary", "q=x"], ["daemon", "level=debug"], ["daemon", "q=x&all=1"], ["host", "event=Web"]] as const) expect(parseRoute(`#/audit/${tab}?${bad}`), bad).toEqual({ page: "audit", tab, q: "" });
+  });
+
+  it("已處理的決定者：只和已處理一起用", () => {
+    const f = { ...APPROVAL_QUERY, status: "done" as const, by: "agent" as const };
+    expect(href({ page: "approvals", filter: f })).toBe("#/approvals?status=done&by=agent");
+    expect(parseRoute("#/approvals?status=done&by=agent")).toEqual({ page: "approvals", filter: f });
+    for (const bad of ["by=user", "status=pending&by=user", "status=done&by=agent%3Amain", "status=done&by="]) expect(parseRoute(`#/approvals?${bad}`), bad).toEqual({ page: "approvals", filter: APPROVAL_QUERY });
   });
 
   it("href 與 parseRoute 互逆", () => {

@@ -289,7 +289,7 @@ test("任務：不在清單 (最新 200 筆) 內的舊任務，以網址開啟�
   await page.goto("/#/tasks");
   await page.getByRole("combobox", { name: "狀態" }).click();
   await page.getByRole("option", { name: "全部" }).click();
-  const req = page.waitForRequest((r) => /\/api\/tasks\?status=all&q=%E5%BE%88%E4%B9%85$/.test(r.url()));
+  const req = page.waitForRequest((r) => /\/api\/tasks\?status=all&q=%E5%BE%88%E4%B9%85&agent=$/.test(r.url()));
   await page.getByPlaceholder("依標題篩選").fill(" 很久 ");
   await req;
   await expect(page.locator("tbody tr")).toHaveCount(1);

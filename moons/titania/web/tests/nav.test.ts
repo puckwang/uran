@@ -16,14 +16,23 @@ describe("左側導覽的對話清單", () => {
   ];
   type Group = ChatGroup<{ id: string }>;
   const flat = (gs: Group[]) => gs.flatMap((g) => [g.chat.id, ...g.threads.map((t) => `${g.chat.id}>${t.level}:${t.chat.id}`)]);
-  const ids = (x: { open: Group[]; archived: Group[] }) => [flat(x.open), flat(x.archived)];
-  it("Thread 收在開它的對話底下；整組都封存才算已封存", () => {
-    expect(ids(navChats(rows))).toEqual([["a", "a>1:b", "a>1:e", "c"], ["d"]]);
+  it("Thread 收在開它的對話底下；已封存的不列，開著的例外", () => {
+    expect(flat(navChats(rows))).toEqual(["a", "a>1:b", "c"]);
+    expect(flat(navChats(rows, "", new Set(), "e"))).toEqual(["a", "a>1:b", "a>1:e", "c"]);
+    expect(flat(navChats(rows, "", new Set(), "d"))).toEqual(["a", "a>1:b", "c", "d"]);
     const closed = [{ id: "m", state: "closed" }, { id: "t", parent: "m", state: "closed" }, { id: "gone", parent: "zz", state: "closed" }];
-    expect(ids(navChats(closed))).toEqual([[], ["m", "m>1:t", "gone"]]);
-    // 主對話已封存，回合中的 Thread 在等你：留在上面
+    expect(flat(navChats(closed))).toEqual([]);
+    expect(flat(navChats(closed, "", new Set(), "t"))).toEqual(["t"]);
+  });
+  it("上一層已封存的 Thread 仍列出：收到再上一層沒封存的底下，都封存了就自成一列", () => {
     const late = [{ id: "x", state: "idle" }, { id: "m", state: "closed" }, { id: "t", parent: "m", state: "waiting" }];
-    expect(ids(navChats(late))).toEqual([["m", "m>1:t", "x"], []]);
+    expect(flat(navChats(late))).toEqual(["t", "x"]);
+    expect(flat(navChats(late, "", new Set(), "m"))).toEqual(["m", "m>1:t", "x"]);
+    const mid = [{ id: "m", state: "idle" }, { id: "t1", parent: "m", state: "closed" }, { id: "t2", parent: "t1", state: "running" }];
+    expect(flat(navChats(mid))).toEqual(["m", "m>1:t2"]);
+    expect(flat(navChats(mid, "", new Set(), "t1"))).toEqual(["m", "m>1:t1", "m>2:t2"]);
+    // 資料互相指向也不會停不下來
+    expect(flat(navChats([{ id: "p", parent: "q", state: "closed" }, { id: "q", parent: "p", state: "closed" }, { id: "r", parent: "p", state: "idle" }]))).toEqual(["r"]);
   });
   it("主對話的待追認含沒列出的 Thread，列出的各標各的", () => {
     const n = { own: new Map([["m", 1], ["t", 2], ["u", 4]]), all: new Map([["m", 7], ["t", 2], ["u", 4]]) };
@@ -33,23 +42,23 @@ describe("左側導覽的對話清單", () => {
   });
   it("有 Thread 等你的那組排最上面，其他依整組最近的活動", () => {
     const deep = [{ id: "x", state: "idle" }, { id: "t2", parent: "t1", state: "waiting" }, { id: "m", state: "idle" }, { id: "t1", parent: "m", state: "idle" }];
-    expect(flat(navChats(deep).open)).toEqual(["m", "m>1:t1", "m>2:t2", "x"]);
+    expect(flat(navChats(deep))).toEqual(["m", "m>1:t1", "m>2:t2", "x"]);
     // 剛有動靜的 Thread 不會跟著閒置的主對話沉下去
     const busy = [{ id: "t", parent: "m", state: "running" }, { id: "x", state: "idle" }, { id: "m", state: "idle" }];
-    expect(flat(navChats(busy).open)).toEqual(["m", "m>1:t", "x"]);
+    expect(flat(navChats(busy))).toEqual(["m", "m>1:t", "x"]);
   });
   it("Thread (含下層) 等你時標在最上層的主對話；另外要排最前的對話 (流程等你)", () => {
     const deep = [{ id: "x", state: "idle" }, ...rows, { id: "t1", parent: "c", state: "idle" }, { id: "t2", parent: "t1", state: "waiting" }, { id: "loop", parent: "loop", state: "waiting" }, { id: "gone", parent: "zz", state: "waiting" }];
     expect([...threadsWaiting(deep)].sort()).toEqual(["a", "c"]);
-    expect(navChats(rows, "", new Set(["c"])).open.map((g) => g.chat.id)).toEqual(["a", "c"]);
-    expect(navChats([{ id: "p", state: "idle" }, { id: "q", state: "idle" }], "", new Set(["q"])).open.map((g) => g.chat.id)).toEqual(["q", "p"]);
+    expect(navChats(rows, "", new Set(["c"])).map((g) => g.chat.id)).toEqual(["a", "c"]);
+    expect(navChats([{ id: "p", state: "idle" }, { id: "q", state: "idle" }], "", new Set(["q"])).map((g) => g.chat.id)).toEqual(["q", "p"]);
   });
   it("依 Agent 篩選：主對話被篩掉的 Thread 自成一列", () => {
-    expect(ids(navChats(rows, "dev"))).toEqual([["b", "c"], ["e"]]);
+    expect(flat(navChats(rows, "dev"))).toEqual(["b", "c"]);
     // 篩選的 Agent 已經沒有對話 (刪除、改名)：當成全部
     expect(navAgent(["dev", "main"], "dev")).toBe("dev");
     expect(navAgent(["main"], "dev")).toBe("");
-    expect(ids(navChats(rows, "nobody"))).toEqual([[], []]);
+    expect(flat(navChats(rows, "nobody"))).toEqual([]);
   });
   it("頭像外框：完成綠、執行中藍 (轉圈)、等你琥珀、閒置黑、封存灰、失敗紅；未知狀態當閒置", () => {
     expect(["review", "running", "waiting", "idle", "closed", "failed", "x"].map(chatRing)).toEqual(["done", "live", "wait", "idle", "off", "bad", "idle"]);

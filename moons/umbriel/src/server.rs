@@ -23,7 +23,8 @@ const HEADER_TIMEOUT: Duration = Duration::from_secs(60);
 /// header 的緩衝上限 (到了才停，最多再多讀一次)：cookie 不分 port，瀏覽器會一起送來
 const MAX_HEADER_BUF: usize = 64 * 1024;
 
-pub async fn run(dir: &Path, shutdown: impl Future<Output = ()>) -> Result<(), String> {
+/// 建立只有自己可以進入的目錄；回傳在裡面監聽的方法
+pub(crate) fn socket_dir(dir: &Path) -> Result<impl Fn(&str) -> Result<UnixListener, String>, String> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     match std::fs::DirBuilder::new().mode(0o700).create(dir) {
         Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(format!("{}: {e}", dir.display())),
@@ -31,11 +32,15 @@ pub async fn run(dir: &Path, shutdown: impl Future<Output = ()>) -> Result<(), S
     }
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
         .map_err(|e| format!("{}: {e}", dir.display()))?;
-    let bind = |name: &str| {
+    Ok(|name: &str| {
         let p = dir.join(name);
         let _ = std::fs::remove_file(&p);
         UnixListener::bind(&p).map_err(|e| format!("{}: {e}", p.display()))
-    };
+    })
+}
+
+pub async fn run(dir: &Path, shutdown: impl Future<Output = ()>) -> Result<(), String> {
+    let bind = socket_dir(dir)?;
     let core = Arc::new(Core::default());
     let proxy = Proxy::new(core.clone());
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
@@ -65,7 +70,7 @@ pub async fn run(dir: &Path, shutdown: impl Future<Output = ()>) -> Result<(), S
     Ok(())
 }
 
-async fn accept(listener: UnixListener, mut each: impl FnMut(UnixStream)) {
+pub(crate) async fn accept(listener: UnixListener, mut each: impl FnMut(UnixStream)) {
     loop {
         match listener.accept().await {
             Ok((s, _)) => each(s),

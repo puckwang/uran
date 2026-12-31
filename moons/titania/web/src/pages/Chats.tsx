@@ -1,6 +1,7 @@
 // 對話頁 (#/chats[/<id>|/new]，docs/web/chats.md)：全部對話 (未封存、已封存兩群) 與單一對話：對話 (即時更新、權限詢問、下一句)；
 // 新對話與 Claude 網頁版相同：在右側直接輸入第一句 (選 Agent)，送出後開始。Agent 以頭像的顏色與名稱區分
 
+import { HostPick } from "../components/HostBar";
 import { useGo, useHostApi, useHref, type Href, useHost, HostScope, HostTag, ItemScope, joinChats, type OnHost, useJoined, hostKey, hostOf, rehost, useCanConfigure, useHosts, useThreads, useReach, type HostName } from "../lib/hosts";
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
@@ -45,6 +46,7 @@ import { archivedOpen, CHAT_WIDTHS, chatBrowserAt, chatBrowserWidth, chatFileWid
 import {
   lastSeq,
   noticeLines,
+  splitQuote,
   WAKE_TEXT,
   runningTool,
   sameItem,
@@ -109,7 +111,8 @@ import { FilesOf, FileViewer } from "../components/FilePath";
 import { useFilePanel } from "../components/FilePanel";
 import { Markdown } from "../lib/markdown";
 import { mentionsOf, NO_MENTIONS, type Mentions } from "../lib/mentions";
-import { APPROVAL_QUERY, chatRoute, href as localLink, parseRoute, SIDE_APPROVALS, sideAt } from "../lib/router";
+import { useUrlFilter } from "../lib/urlFilter";
+import { APPROVAL_QUERY, CHATS_QUERY, type ChatsQuery, chatRoute, href as localLink, parseRoute, SIDE_APPROVALS, sideAt } from "../lib/router";
 import { useApprovalFlow } from "../components/ApprovalFlow";
 import { NotedConfirmation } from "../components/NotedConfirmation";
 import { useOverview } from "../components/OverviewContext";
@@ -125,7 +128,7 @@ import { useRowGuard } from "../lib/useRowGuard";
 import { useSeen } from "../lib/unread";
 import { modeTags } from "../lib/modes";
 import { useAgentModes } from "../lib/useAgentModes";
-import { useAction, useApi } from "../lib/useApi";
+import { useAction, useApi, type ApiState } from "../lib/useApi";
 import { useChatEvents } from "../lib/useChat";
 import { formatDuration, formatTook } from "../lib/usage";
 import { isNarrow, useNarrow, useTight } from "../lib/viewport";
@@ -134,7 +137,7 @@ const WIDTH_LABEL: Record<ChatWidth, string> = { narrow: "窄", normal: "標準"
 const WIDTH_ICON: Record<ChatWidth, IconName> = { narrow: "shrink", normal: "doc", wide: "expand", full: "expand" };
 
 /** 清單的一列：標題、狀態 · Agent · 來源 · 最後活動。level：縮排在主對話底下的第幾層 Thread (0 為不縮排) */
-function ChatRow({ c, on, now, threads, fold, level = 0 }: { c: OnHost<ChatView>; on: boolean; now: number; threads: number; fold?: ReactNode; level?: number }) {
+function ChatRow({ c, on, now, threads, fold, level = 0, top }: { top?: string; c: OnHost<ChatView>; on: boolean; now: number; threads: number; fold?: ReactNode; level?: number }) {
   const href = useHref();
   const l = chatLabel(c.state);
   return (
@@ -147,7 +150,7 @@ function ChatRow({ c, on, now, threads, fold, level = 0 }: { c: OnHost<ChatView>
           <Txt value={c.title} />
         </span>
         <span className="ch-row-m">
-          {level === 0 && <HostTag host={c.host} />}
+          {level === 0 ? <HostTag host={c.host} /> : c.host !== top && <HostTag host={c.host} here />}
           <Dot tone={l.tone}>{l.text}</Dot>
           {planText(c.plan) !== "" && <span className="sr-only">{planText(c.plan)}</span>}
           <span>· {clean(c.agent)}</span>
@@ -180,16 +183,17 @@ function ChatGroupRows({ group, id, now, threads }: { group: ChatGroup<OnHost<Ch
   return (
     <>
       <ChatRow c={chat} on={chat.id === id} now={now} threads={threads} fold={fold} />
-      {open && rows.map((t) => <ChatRow key={t.chat.id} c={t.chat} on={t.chat.id === id} now={now} threads={0} level={t.level} />)}
+      {open && rows.map((t) => <ChatRow key={t.chat.id} c={t.chat} on={t.chat.id === id} now={now} threads={0} level={t.level} top={chat.host} />)}
     </>
   );
 }
 
 export const chatRoom = (wrap: HTMLElement) => sideRoom(wrap.clientWidth);
 
-export function Chats({ id, side = null, compose }: { id: string | null; side?: string | null; compose?: { agent: string | null } }) {
+/** `from`：這次的網址 (lib/urlFilter) */
+export function Chats({ id, side = null, compose, filter, from }: { id: string | null; side?: string | null; compose?: { agent: string | null }; filter?: ChatsQuery; from?: object }) {
   if (compose) return <NewChatPage agent={compose.agent} />;
-  if (id === null) return <AllChats />;
+  if (id === null) return <AllChats filter={filter} from={from} />;
   return <ChatPage key={id} id={id} side={side} />;
 }
 
@@ -205,19 +209,14 @@ function NewChatPage({ agent }: { agent: string | null }) {
   );
 }
 
-/** 全部對話 (#/chats)：放大顯示的對話清單。未封存與已封存 (預設收合) 兩群；依 Agent 篩選、搜尋標題；Thread 依層級縮排在開它的對話底下 */
-function AllChats() {
-  const go = useGo();
-  const list = useJoined<ChatList>("/api/chats?status=all", joinChats, { ...POLL, keep: true });
-  const [agent, setAgent] = useState("");
-  const [q, setQ] = useState("");
+/** 流程的步驟從進度卡或流程頁開啟；等你回答的照樣列出 (待辦的「回答」連到這裡) */
+const listedChats = (list: ChatList | null): OnHost<ChatView>[] => (list?.chats ?? []).filter((c) => c.origin !== "flow" || c.state === "waiting");
+
+/** 符合的對話：未封存與已封存 (預設收合) 兩群，Thread 依層級縮排在開它的對話底下。`agent` 為空字串時是全部的 */
+function ChatGroups({ list, all, agent, q }: { list: Pick<ApiState<ChatList>, "data" | "error" | "initial">; all: readonly OnHost<ChatView>[]; agent: string; q: string }) {
   const [arch, setArch] = archivedOpen.use();
-  // 流程的步驟從進度卡或流程頁開啟；等你回答的照樣列出 (待辦的「回答」連到這裡)
-  const all = (list.data?.chats ?? []).filter((c) => c.origin !== "flow" || c.state === "waiting");
-  const agents = [...new Set(all.map((c) => c.agent))].sort();
-  const pick = agents.includes(agent) ? agent : "";
   const needle = q.trim().toLowerCase();
-  const rows = all.filter((c) => (pick === "" || c.agent === pick) && (needle === "" || clean(c.title).toLowerCase().includes(needle)));
+  const rows = all.filter((c) => (agent === "" || c.agent === agent) && (needle === "" || clean(c.title).toLowerCase().includes(needle)));
   // 等你回答的 (含 Thread 在等的主對話) 排在最前：待辦的「回答」連到這裡
   const waits = threadsWaiting(rows);
   const groups = waitingFirst(nestThreads(rows), (g) => g.chat.state === "waiting" || waits.has(g.chat.id));
@@ -227,22 +226,7 @@ function AllChats() {
   useTick(TICK_MS);
   const now = Date.now();
   return (
-    <div className="page ch-all">
-      <div className="title">
-        <h1>全部對話</h1>
-        <span className="sp" />
-        <Btn primary onClick={() => go({ page: "newChat", agent: null })}>
-          <Icon name="add" />
-          新增對話
-        </Btn>
-      </div>
-      <div className="ch-all-f">
-        <SearchBox className="ch-all-q" value={q} onChange={setQ} placeholder="搜尋標題" />
-        {(agents.length > 1 || pick !== "") && (
-          <Dropdown label="Agent" value={pick} options={[{ value: "", label: "全部" }, ...agents.map((a) => ({ value: a, label: clean(a) }))]} onChange={setAgent} />
-        )}
-        {list.data?.truncated && <Tip text={`只列出最近有活動的 ${all.length} 段，較舊的對話以網址開啟`} />}
-      </div>
+    <>
       {list.error && (
         <p>
           <BadText>
@@ -278,6 +262,56 @@ function AllChats() {
         </section>
       )}
       </div>
+    </>
+  );
+}
+
+/** Agent 頁的「對話」：這個 Agent 的，篩選寫進網址 */
+export function AgentChats({ agent, init, from, count }: { agent: string; init: string; from?: object; count: ReactNode }) {
+  const href = useHref();
+  const list = useApi<ChatList>("/api/chats?status=all", { ...POLL, keep: true });
+  const [{ q }, set] = useUrlFilter(from, { q: init }, (f) => href({ page: "agent", name: agent, section: "chats", q: f.q }));
+  const all = listedChats(list.data).filter((c) => c.agent === agent);
+  return (
+    <section id="ag-sec-chats" tabIndex={-1} className="dsec ag-chats" aria-label="對話">
+      <h2 className="ag-h">
+        對話 {count}
+      </h2>
+      <SearchBox className="ch-all-q" value={q} onChange={(v) => set({ q: v })} placeholder="搜尋標題" />
+      {list.data?.truncated && <Tip text="只列出最近有活動的對話，較舊的以網址開啟" />}
+      <ChatGroups list={list} all={all} agent="" q={q} />
+    </section>
+  );
+}
+
+/** 全部對話 (#/chats)：放大顯示的對話清單。未封存與已封存 (預設收合) 兩群；依 Agent 篩選、搜尋標題；Thread 依層級縮排在開它的對話底下 */
+function AllChats({ filter = CHATS_QUERY, from }: { filter?: ChatsQuery; from?: object }) {
+  const go = useGo();
+  const href = useHref();
+  const list = useJoined<ChatList>("/api/chats?status=all", joinChats, { ...POLL, keep: true });
+  const [{ agent, q }, set] = useUrlFilter(from, filter, (f) => href({ page: "chats", id: null, filter: f }));
+  const all = listedChats(list.data);
+  const agents = [...new Set(all.map((c) => c.agent))].sort();
+  const pick = agents.includes(agent) ? agent : "";
+  return (
+    <div className="page ch-all">
+      <div className="title">
+        <h1>全部對話</h1>
+        <span className="sp" />
+        <Btn primary onClick={() => go({ page: "newChat", agent: null })}>
+          <Icon name="add" />
+          新增對話
+        </Btn>
+      </div>
+      <div className="ch-all-f">
+        <SearchBox className="ch-all-q" value={q} onChange={(v) => set({ q: v })} placeholder="搜尋標題" />
+        {(agents.length > 1 || pick !== "") && (
+          <Dropdown label="Agent" value={pick} options={[{ value: "", label: "全部" }, ...agents.map((a) => ({ value: a, label: clean(a) }))]} onChange={(v) => set({ agent: v })} />
+        )}
+        <HostPick at="filter" />
+        {list.data?.truncated && <Tip text={`只列出最近有活動的 ${all.length} 段，較舊的對話以網址開啟`} />}
+      </div>
+      <ChatGroups list={list} all={all} agent={pick} q={q} />
     </div>
   );
 }
@@ -291,12 +325,11 @@ const ThreadsOf = createContext<readonly OnHost<ChatView>[]>([]);
 function useThreadLink(sideOf?: (thread: string) => string): (id: string, host?: string) => { t: OnHost<ChatView> | undefined; to: string | null } {
   const href = useHref();
   const scope = useHost();
-  const hosts = useHosts();
   const threads = useContext(ThreadsOf);
   return (id, host) => {
     const t = threads.find((c) => c.id === id);
-    // 主機的名稱是主對話那一台取的：清單沒有這段時，只有這台電腦的畫面認得
-    const known = host === undefined || (scope === null && hosts.some((h) => h.name === host));
+    // 主機的名稱是主對話那一台取的：清單沒有這段時，只有這台電腦的畫面認得。那台連不上或已移除時照樣能點，由打開的對話說明原因
+    const known = host === undefined || scope === null;
     const at = t ?? (known ? { id, ...(host === undefined ? {} : { host }) } : null);
     return { t, to: at === null ? null : sideOf ? sideOf(hostKey(at.host, at.id)) : href(chatRoute(at)) };
   };
@@ -357,7 +390,7 @@ function Notice({ text, reaction, sideOf }: { text: string; reaction?: string; s
           );
         }
         if (l.kind !== "thread" && l.kind !== "peer") return <p key={i}>{l.text} {mark}</p>;
-        const { t, to } = find(l.id, l.kind === "thread" ? l.host : undefined);
+        const { t, to } = find(l.id, l.host);
         const face = t && (
           <ItemScope of={t}>
             <AgentAvatar name={t.agent} size="sm" />
@@ -369,10 +402,16 @@ function Notice({ text, reaction, sideOf }: { text: string; reaction?: string; s
               <a className="ch-wake" href={to ?? undefined}>
                 {face}
                 <span className="ch-wake-t">{t ? <Txt value={t.title} /> : "Thread"}</span>
+                <HostTag host={t ? t.host : l.host} />
                 <Dot tone="off">傳來訊息</Dot>
                 {mark}
               </a>
-              <p className="ch-peer-t">{l.text}</p>
+              {/* 相對路徑由那段 Thread 的 Agent 找起，在它的主機上 */}
+              <ItemScope of={t}>
+                <FilesOf.Provider value={t ? t.id : null}>
+                  <ReplyMarkdown text={l.text} />
+                </FilesOf.Provider>
+              </ItemScope>
             </div>
           );
         }
@@ -424,10 +463,21 @@ function ThreadReply({ text }: { text: string }) {
 function SpawnedThread({ id, host, agent, sideOf }: { id: string; host?: string; agent: string; sideOf?: (thread: string) => string }) {
   const { t, to } = useThreadLink(sideOf)(id, host);
   if (t && to !== null) return <ThreadPlanCard c={t} link={to} />;
-  return (
-    <a className="co-chip" href={to ?? undefined}>
+  const what = (
+    <>
       <Icon name="org" size={14} />
       開了 Thread{agent !== "" && <> · <AgentName name={agent} /></>}
+    </>
+  );
+  if (to === null)
+    return (
+      <span className="co-chip off" title={`在 ${host} 上，從這裡打不開`}>
+        {what}
+      </span>
+    );
+  return (
+    <a className="co-chip" href={to}>
+      {what}
       <Icon name="next" size={12} />
     </a>
   );
@@ -441,7 +491,7 @@ function FarMain({ id, main }: { id: string; main: NonNullable<ChatView["main"]>
   const scope = useHost();
   const hosts = useHosts();
   const href = useHref();
-  const joined = scope === null && main.host != null && hosts.some((h) => h.name === main.host) ? main.host : null;
+  const joined = main.host != null && hosts.some((h) => h.name === main.host) ? main.host : null;
   const back = (to: string) => (
     <a className="btn sm co-back" href={to} title={`回到主對話 (${clean(main.agent)})`}>
       <Icon name="prev" />
@@ -600,6 +650,8 @@ function ChatPage({ id, side }: { id: string; side: string | null }) {
                   <Icon name="prev" />
                   {(flow.chat ?? null) !== null ? "對話" : "流程"}
                 </a>
+              ) : current?.lobby_host ? (
+                <span className="tag">來自 {clean(current.lobby_host)} 的大廳</span>
               ) : current?.origin === "lobby" ? (
                 <a className="btn sm co-back" href={href({ page: "lobby" })} title="回到大廳">
                   <Icon name="prev" />
@@ -751,7 +803,6 @@ function NewChatPane({ want: asked, start, entry }: { want: string | null; /** �
     <section className="ch-main ch-new" aria-label="新對話">
       <div className="ch-head">
         <h1 className="ch-title">新增對話</h1>
-        <HostTag host={host} always />
       </div>
       <div className="ch-new-b">
         <div className="ch-hello">
@@ -796,6 +847,7 @@ function NewChatPane({ want: asked, start, entry }: { want: string | null; /** �
           files={attach}
           tools={
             <>
+              <HostPick at="composer" />
               {names.length > 0 && (
                 <Select name="agent" label="Agent" className="cmp-agent" value={agent} options={[...(agent === "" ? [{ value: "", label: "選擇 Agent" }] : []), ...names.map((n) => ({ value: n, label: n }))]} onChange={(v) => v !== "" && first === null && pick(v)} />
               )}
@@ -992,6 +1044,8 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
   // 清單定期更新：只在標題或 id 變了才重算
   const knownKey = JSON.stringify(known.map((t) => [hostKey(t.host, t.id), t.title]));
   const mentions = useMemo(() => mentionsOf(known, sideOf ? id : null, id, href), [knownKey, sideOf === undefined, id, href]);
+  // 那一台斷線中：看頂列的燈號，讀不到新內容不另外提示
+  const cutOff = useHosts().some((h) => h.name === at && h.state !== "connected");
   return (
     <section id={side ? "ch-side" : undefined} className={side ? "ch-main ch-side" : `ch-main cw-${width}`} aria-label={side ? (chat?.origin === "flow" ? "步驟" : chat?.origin === "lobby" ? "過程" : "Thread") : "對話"}>
       <div className="ch-head">
@@ -1134,7 +1188,7 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
       </div>
       {chat && <PlanBar plan={chat.plan} id={id} />}
       {chat && view.on && view.pane}
-      <MessageBar error={act.error ?? turnAct.error ?? (missing ? null : ev.error)} notice={act.notice} onClose={act.error || turnAct.error ? () => (act.setError(null), turnAct.setError(null)) : undefined} />
+      <MessageBar error={act.error ?? turnAct.error ?? (missing || cutOff ? null : ev.error)} notice={act.notice} onClose={act.error || turnAct.error ? () => (act.setError(null), turnAct.setError(null)) : undefined} />
       {missing ? (
         <div className="ch-body">
           <InlineError error={ev.error} onRetry={ev.refresh} />
@@ -1181,6 +1235,7 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
           onUnqueue={(queue_id) => void post("/api/chats/unqueue", { id, queue_id }, "已取消排入的訊息")}
           onResumeNow={() => void post("/api/chats/resume_now", { id }, "已排定現在續跑")}
           onResumeCancel={() => void post("/api/chats/resume_cancel", { id }, "已取消續跑")}
+          onUnsend={(work) => void post("/api/chats/unsend", { id, work }, "已取消")}
         />
       )}
       <ChatUsageDialog open={usage && chat !== null && chat !== undefined} agent={chat?.agent ?? ""} id={id} threads={hasThreads(chat)} onClose={() => setUsage(false)} />
@@ -1324,7 +1379,7 @@ function QuotaWaitBar({ wait, busy, onNow, onCancel }: { wait: QuotaWaitView; bu
   );
 }
 
-function SendBox({ chat, replies, busy: acting, turning, reopening, sentAfter, setSentAfter, out, outDo, onSend, onSendNow, onFlow, onTurn, onUnqueue, onReopen, onResumeNow, onResumeCancel }: { chat: ChatView; /** 上次送出時是第幾回合 (null：還沒送、已取回) */ sentAfter: number | null; setSentAfter: (turn: number | null) => void; /** 送出中、會排入的 */ out: readonly Outgoing[]; outDo: OutgoingDo; replies: readonly string[]; busy: boolean; turning: boolean; reopening: boolean; onSend: (text: string, now: boolean) => void; onSendNow: (id: number) => void; onFlow: (flow: number, text: string) => Promise<boolean>; onTurn: (change: Partial<TurnChoice>) => void; onUnqueue: (id: number) => void; onReopen: () => void; onResumeNow: () => void; onResumeCancel: () => void }) {
+function SendBox({ chat, replies, busy: acting, turning, reopening, sentAfter, setSentAfter, out, outDo, onSend, onSendNow, onFlow, onTurn, onUnqueue, onReopen, onResumeNow, onResumeCancel, onUnsend }: { chat: ChatView; /** 上次送出時是第幾回合 (null：還沒送、已取回) */ sentAfter: number | null; setSentAfter: (turn: number | null) => void; /** 送出中、會排入的 */ out: readonly Outgoing[]; outDo: OutgoingDo; replies: readonly string[]; busy: boolean; turning: boolean; reopening: boolean; onSend: (text: string, now: boolean) => void; onSendNow: (id: number) => void; onFlow: (flow: number, text: string) => Promise<boolean>; onTurn: (change: Partial<TurnChoice>) => void; onUnqueue: (id: number) => void; onReopen: () => void; onResumeNow: () => void; onResumeCancel: () => void; onUnsend: (work: number) => void }) {
   const [text, setText] = useChatDraft(chat.id);
   const [err, setErr] = useState<string | null>(null);
   const [failed, setFailed] = useState(0);
@@ -1399,6 +1454,22 @@ function SendBox({ chat, replies, busy: acting, turning, reopening, sentAfter, s
   return (
     <div className="ch-send" data-composer={chat.id}>
       {wait && <QuotaWaitBar wait={wait} busy={acting} onNow={onResumeNow} onCancel={onResumeCancel} />}
+      {(chat.unsent ?? []).length > 0 && (
+        <ul className="ch-queue" aria-label="等主機連上的工作">
+          {chat.unsent!.map((w) => (
+            <li key={w.id} className="ch-queued">
+              <span className="ch-queued-tag">等 {clean(w.host)} 連上</span>
+              <span className="ch-queued-text" title={clean(w.text)}>
+                {w.agent !== undefined && <b>{clean(w.agent)} </b>}
+                <Txt value={w.text} />
+              </span>
+              <button type="button" className="icon-btn sm" aria-label={`取消給 ${clean(w.host)} 的工作 ${w.id}`} title="取消" disabled={acting} onClick={() => onUnsend(w.id)}>
+                <Icon name="x" size={14} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       {queued.length + out.length > 0 && (
         <ul className="ch-queue" aria-label="排入的訊息">
           {queued.map((q) => {
@@ -1509,6 +1580,8 @@ function useStableDo(box: string, draft: string, onTaken: () => void): OutgoingD
 
 /** 接近底部時才自動捲到最新 (往上看舊的內容時不打擾) */
 const STICK_PX = 80;
+/** 停止捲動後多久淡出捲軸 */
+const SCROLLBAR_MS = 1000;
 
 const NO_OUT: readonly Outgoing[] = [];
 const NO_DO: OutgoingDo = { onRetry: () => {}, onTake: () => {} };
@@ -1560,6 +1633,14 @@ export const Conversation = memo(function Conversation({ ev, sent, agent, busy, 
     stick.current = on;
     setAway((a) => (on ? null : (a ?? now.current)));
   };
+  // 捲動時顯示捲軸 (樣式見 .ch-body)，停下來後淡出
+  const idle = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const showBar = (el: HTMLElement) => {
+    clearTimeout(idle.current);
+    el.dataset.scrolling = "";
+    idle.current = setTimeout(() => delete el.dataset.scrolling, SCROLLBAR_MS);
+  };
+  useEffect(() => () => clearTimeout(idle.current), []);
   const atBottom = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight < STICK_PX;
   const follow = () => {
     const el = box.current;
@@ -1661,6 +1742,8 @@ export const Conversation = memo(function Conversation({ ev, sent, agent, busy, 
         // 只有往上捲才算離開底部 (內容剛變長時的 scroll 事件不算)
         const up = el.scrollTop < top.current;
         top.current = el.scrollTop;
+        // 在底部跟著新內容時不顯示
+        if (up || !atBottom(el)) showBar(el);
         if (atBottom(el)) setStick(true);
         else if (up) setStick(false);
       }}
@@ -1817,7 +1900,25 @@ function ReplyMarkdown({ text }: { text: string }) {
   return <Markdown source={text} linkify gitlabUrl={useContext(GitlabUrl)} mentions={useContext(MentionsOf)} paths />;
 }
 
-/** 你或主對話說的：原文，提到的 Thread 成為標籤 */
+/** 主對話 (或大廳的 Agent) 傳來的：同 Agent 的回覆；其中引用你的話維持原文 */
+function MainText({ text }: { text: string }) {
+  const said = useMemo(() => splitQuote(text), [text]);
+  return (
+    <>
+      {said.quote !== null && (
+        <figure className="ch-quote">
+          <figcaption>引用你說的話</figcaption>
+          <blockquote>
+            <SaidText text={said.quote} />
+          </blockquote>
+        </figure>
+      )}
+      {said.text !== "" && <ReplyMarkdown text={said.text} />}
+    </>
+  );
+}
+
+/** 你說的：原文，提到的 Thread 成為標籤 */
 function SaidText({ text }: { text: string }) {
   return <MentionText text={text} mentions={useContext(MentionsOf)} />;
 }
@@ -1873,7 +1974,7 @@ const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = fal
               <Txt value={it.from} />
               {inLobby && " 在大廳 @ 它"}
             </span>
-            <SaidText text={it.text} />
+            <MainText text={it.text} />
             {it.reaction !== undefined && <Reacted r={it.reaction} />}
           </div>
           <MsgCopy text={it.text} />
@@ -1975,7 +2076,7 @@ export const permitHelp = (grantable: boolean, queued = false, far = false) =>
   queued
     ? "Agent 還在做前一個。先允許後，輪到時內容完全相同才套用，不同就重新問你。\n要拒絕時，等輪到再回答，或停止回合。"
     : grantable
-    ? `允許、拒絕：只有這一次。\n允許 1 小時：這個 Agent 的所有對話。\n這段對話都允許：最多 24 小時。\n${far ? "要永久允許時，到那台主機改規則。" : "永久允許：所有 Agent，之後改為通知。"}\n10 分鐘沒有回答視為拒絕。`
+    ? `允許、拒絕：只有這一次。\n允許 1 小時：這個 Agent 的所有對話。\n這段對話都允許：最多 24 小時。\n${far ? "要永久允許時，到對話所在的主機改規則。" : "永久允許：所有 Agent，之後改為通知。"}\n10 分鐘沒有回答視為拒絕。`
     : "只有這一次。要一律允許時，改 Agent 的「Tool 權限」。\n10 分鐘沒有回答視為拒絕。";
 export const GRANT_DONE: Record<PermitGrant, string> = { hour: "已允許 1 小時", chat: "這段對話都允許", always: "已永久允許，之後改為通知" };
 

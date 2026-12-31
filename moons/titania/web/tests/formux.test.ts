@@ -29,14 +29,14 @@ describe("任務的網址篩選 (#/tasks?id=&status=&q=)", () => {
   it("解析與產生：預設值不寫，id 在前", () => {
     expect(parseRoute("#/tasks")).toEqual({ page: "tasks", id: null, filter: TASK_QUERY });
     expect(parseRoute("#/tasks?id=12")).toEqual({ page: "tasks", id: 12, filter: TASK_QUERY });
-    expect(parseRoute("#/tasks?status=all")).toEqual({ page: "tasks", id: null, filter: { status: "all", q: "" } });
-    expect(parseRoute("#/tasks?q=%E4%BF%AE%E6%AD%A3%20bug&id=7")).toEqual({ page: "tasks", id: 7, filter: { status: "open", q: "修正 bug" } });
+    expect(parseRoute("#/tasks?status=all")).toEqual({ page: "tasks", id: null, filter: { agent: "", status: "all", q: "" } });
+    expect(parseRoute("#/tasks?q=%E4%BF%AE%E6%AD%A3%20bug&id=7")).toEqual({ page: "tasks", id: 7, filter: { agent: "", status: "open", q: "修正 bug" } });
     expect(href({ page: "tasks", id: null, filter: TASK_QUERY })).toBe("#/tasks");
-    expect(href({ page: "tasks", id: 3, filter: { status: "all", q: "a&b=c" } })).toBe("#/tasks?id=3&status=all&q=a%26b%3Dc");
+    expect(href({ page: "tasks", id: 3, filter: { agent: "", status: "all", q: "a&b=c" } })).toBe("#/tasks?id=3&status=all&q=a%26b%3Dc");
     // 只有空白的關鍵字不寫
-    expect(href({ page: "tasks", id: null, filter: { status: "open", q: "  " } })).toBe("#/tasks");
+    expect(href({ page: "tasks", id: null, filter: { agent: "", status: "open", q: "  " } })).toBe("#/tasks");
     // 來回一致
-    const f = { status: "all" as const, q: "x/#?y" };
+    const f = { status: "all" as const, agent: "dev", q: "x/#?y" };
     expect(parseRoute(href({ page: "tasks", id: 9, filter: f }))).toEqual({ page: "tasks", id: 9, filter: f });
   });
 

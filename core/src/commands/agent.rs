@@ -1069,6 +1069,10 @@ pub fn rename_agent(
     }
     // Task List 失敗時復原設定與目錄 (不留下設定是新名稱、任務還是舊名稱的狀態)。
     // WebUI 的對話接續的是舊名的 workspace 與 claude 的 session：最後才全部結束 (不能復原，改名失敗時不可先封存)
+    // 還沒讀入的稽核是舊名：先讀，關係圖才跟著改名
+    if let Err(e) = store.talks_read(&home.root.join(crate::audit::HOST_DIR)) {
+        eprintln!("relationship map: {}", crate::sanitize::terminal_safe(&e.0));
+    }
     let renamed = store.rename_agent(old, new, actor).and_then(|()| {
         store.chats_close_agent(old).map(drop).inspect_err(|_| {
             let _ = store.rename_agent(new, old, actor);
@@ -1941,6 +1945,8 @@ mod tests {
                 destination: "me@vm.local:22".into(),
                 host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl".into(),
                 directs: vec!["x".into()],
+                servers: Vec::new(),
+                memory: Default::default(),
             },
         );
         let store = crate::tasks::Store::open(&home).unwrap();

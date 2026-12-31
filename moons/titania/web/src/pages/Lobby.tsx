@@ -1,7 +1,8 @@
 // 對話大廳 (#/lobby，docs/web/lobby.md)：以 @ 指定 Agent 發話。你的一則訊息是一個話題，回覆排在它下面；
 // 只顯示結論、進度與要你回答的事，完整的過程在右分割打開。
 
-import { hostKey, useHost, useHostApi, useHref, useGo, type HostName } from "../lib/hosts";
+import { apiOn, hostKey, HostTag, ItemScope, useHost, useHostApi, useHref, useGo, useHosts, useRemotes, tagged, type HostName, type OnHost } from "../lib/hosts";
+import { farName, splitFar } from "../lib/hostScope";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentView, LobbyMessage, LobbySeat, LobbyTopic, LobbyTopics, PermitGrant } from "../api/types";
 import { AgentAvatar } from "../components/AgentAvatar";
@@ -12,9 +13,9 @@ import { chatRing } from "../components/NavChats";
 import { POLL } from "../components/OverviewContext";
 import { useTextMenu } from "../components/SlashMenu";
 import { Splitter } from "../components/Splitter";
-import { Btn, Confirm, CopyButton, Dot, InlineError, MessageBar, SearchBox, Txt, When } from "../components/ui";
+import { Btn, Confirm, CopyButton, Dot, InlineError, LoadFailed, MessageBar, SearchBox, Txt, When } from "../components/ui";
 import { announce } from "../lib/announce";
-import { APPROVAL_QUERY } from "../lib/router";
+import { APPROVAL_QUERY, sideAt } from "../lib/router";
 import { chatDraft, setChatDraft, useChatDraft } from "../lib/chatDrafts";
 import { OutgoingActions, SendMark, whyText } from "../components/Outgoing";
 import { checkChatText } from "../lib/chat";
@@ -23,7 +24,7 @@ import { closeConfirmations, useConfirmPanel } from "../lib/confirmations";
 import { reasonText } from "../lib/coreText";
 import { formatMs } from "../lib/format";
 import { agentLabel } from "../lib/labels";
-import { ALL, insertMention, isLong, mentions, onlyAgent, quote, recipients, RECENT, replies, saidParts, seatLabel, seatPlan, seatShown, topicBusy, topicOrder, topicTitle, topicWaits, typingMention } from "../lib/lobby";
+import { allOf, insertMention, isLong, mentions, onlyAgent, quote, recipients, RECENT, replies, saidParts, seatLabel, seatPlan, seatShown, topicBusy, topicOrder, topicTitle, topicWaits, toEveryone, typingMention } from "../lib/lobby";
 import { FilesOf, FileViewer } from "../components/FilePath";
 import { useFilePanel } from "../components/FilePanel";
 import { MentionText } from "../components/ThreadMention";
@@ -50,19 +51,27 @@ const SHOW_MS = 5000;
 const picksOf = (raw: string): string[] => (raw === "" ? [] : raw.split("\n"));
 
 export function Lobby({ closed, side }: { closed: boolean; side: string | null }) {
-  const api = useHostApi();
   const go = useGo();
   const href = useHref();
-  const list = useApi<LobbyTopics>(`/api/lobby?status=${closed ? "closed" : "open"}`, { ...POLL, keep: true, keepKey: String(closed) });
+  const path = `/api/lobby?status=${closed ? "closed" : "open"}`;
+  const list = useApi<LobbyTopics>(path, { ...POLL, keep: true, keepKey: String(closed) });
+  // 其他主機自己開的話題列在同一個清單 (新話題一律在這台)；那台的大廳關著時沒有
+  const far = useRemotes<LobbyTopics>(path);
   const agents = useApi<AgentView[]>("/api/agents", POLL).data;
   const act = useAction();
   const newKey = draftKey(useHost(), null);
-  const latest = useRef<readonly LobbyTopic[]>([]);
-  latest.current = list.data?.topics ?? [];
+  const parts = [{ host: null as HostName, data: list.data }, ...far].flatMap((p) => (p.data === null ? [] : [{ host: p.host, data: p.data }]));
+  const byHost = useRef<ReadonlyMap<HostName, LobbyTopics>>(new Map());
+  byHost.current = new Map(parts.map((p) => [p.host, p.data]));
+  const latestOn = (host: HostName): Latest => ({
+    get current() {
+      return byHost.current.get(host)?.topics ?? [];
+    },
+  });
   const [q, setQ] = useState("");
   useTick(TICK_MS);
   const now = Date.now();
-  const all = topicOrder(list.data?.topics ?? []);
+  const all = topicOrder(parts.flatMap((p) => tagged(p.host, p.data.topics)));
   const needle = q.trim().toLowerCase();
   const topics = needle === "" ? all : all.filter((t) => t.messages.some((m) => clean(m.text).toLowerCase().includes(needle)));
   const waiting = all.filter(topicWaits);
@@ -70,7 +79,8 @@ export function Lobby({ closed, side }: { closed: boolean; side: string | null }
   const wrap = useRef<HTMLDivElement>(null);
   const tight = useTight(wrap, SPLIT_MIN);
   const narrow = useNarrow() || tight;
-  const seat = side === null ? null : (all.flatMap((t) => t.seats).find((s) => s.chat === side) ?? null);
+  const beside = side === null ? null : sideAt(side);
+  const seat = beside === null ? null : (all.flatMap((t) => t.seats).find((s) => s.chat === beside.id) ?? null);
   // 待追認的側欄與右分割一次只開一個：後開的為準 (同對話頁)
   const confirming = useConfirmPanel().open;
   const shown = useRef({ side: null as string | null, confirming: false });
@@ -91,14 +101,22 @@ export function Lobby({ closed, side }: { closed: boolean; side: string | null }
     if (files.on) closeConfirmations();
   }, [files.on]);
   const split = !narrow && (side !== null || files.beside);
-  const openSide = (chat: string): string => (narrow ? href({ page: "chats", id: chat }) : href({ page: "lobby", closed, side: chat }));
+  const scope = useHost();
+  const joined = useHosts();
+  /** 「看過程」：其他主機的 Agent 的對話在那一台；從這裡連不到時為 null */
+  const openSide = (on: HostName): OpenSide => (agent, chat) => {
+    const [host] = splitFar(agent);
+    if (host !== null && (on !== null || scope !== null || !joined.some((h) => h.name === host))) return null;
+    const at = host ?? on;
+    return narrow ? href({ page: "chats", id: chat, ...(at === null ? {} : { host: at }) }) : href({ page: "lobby", closed, side: hostKey(at, chat) });
+  };
   // 焦點：開啟時移到右分割的標題，關閉時回到原本的「看過程」
   const last = useRef(side);
   useEffect(() => {
     const from = last.current;
     last.current = side;
     if (from === side || narrow) return;
-    const to = side !== null ? "#ch-side h2" : `.lb a[href="${CSS.escape(openSide(from!))}"]`;
+    const to = side !== null ? "#ch-side h2" : `.lb a[href="${CSS.escape(href({ page: "lobby", closed, side: from }))}"]`;
     document.querySelector<HTMLElement>(to)?.focus({ preventScroll: true });
   }, [side, narrow]);
 
@@ -111,15 +129,18 @@ export function Lobby({ closed, side }: { closed: boolean; side: string | null }
   }, [loaded, closed, toEnd]);
 
   // 展開過的不自己收起來 (做完、變成舊話題時正在看)；進行中與等你的一律展開
-  const [folds, setFolds] = useState<Record<number, boolean>>({});
-  const open = new Set(topics.filter((t, i) => topicBusy(t) || (folds[t.id] ?? (needle !== "" || i >= topics.length - RECENT))).map((t) => t.id));
+  const [folds, setFolds] = useState<Record<string, boolean>>({});
+  const open = new Set(topics.filter((t, i) => topicBusy(t) || (folds[keyOf(t)] ?? (needle !== "" || i >= topics.length - RECENT))).map(keyOf));
   const openKey = [...open].join();
-  useEffect(() => setFolds((f) => (openKey === "" || openKey.split(",").every((id) => f[Number(id)]) ? f : { ...f, ...Object.fromEntries(openKey.split(",").map((id) => [id, true])) })), [openKey]);
+  useEffect(() => setFolds((f) => (openKey === "" || openKey.split(",").every((id) => f[id]) ? f : { ...f, ...Object.fromEntries(openKey.split(",").map((id) => [id, true])) })), [openKey]);
 
-  const names = agents === null ? null : agents.filter((a) => a.configured);
-  const post = (path: string, body: unknown, done?: string) => act.run(() => api(path, { method: "POST", body }), done).then((ok) => (list.reload(), ok));
+  const remotes = useRemotes<AgentView[]>("/api/agents");
+  const seats: Seats | null = agents === null ? null : [{ host: null, data: agents }, ...remotes].flatMap(({ host, data }) => (data ?? []).filter((a) => a.configured).map((agent) => ({ name: host === null ? agent.name : farName(host, agent.name), host, agent })));
+  // 其他主機的話題只能找那台自己的 Agent，名稱與它的大廳相同
+  const seatsOn = (host: HostName): Seats | null => (host === null || seats === null ? seats : seats.filter((s) => s.host === host).map((s) => ({ ...s, name: s.agent.name, host: null })));
+  const postOn = (on: HostName): Post => (path, body, done, host = on) => act.run(() => apiOn(host)(path, { method: "POST", body }), done).then((ok) => (list.reload(), ok));
   const jump = () => {
-    const el = document.getElementById(`lb-${waiting[0]!.id}`);
+    const el = document.getElementById(`lb-${keyOf(waiting[0]!)}`);
     el?.scrollIntoView({ block: "start" });
     el?.focus({ preventScroll: true });
   };
@@ -136,6 +157,7 @@ export function Lobby({ closed, side }: { closed: boolean; side: string | null }
               </a>
             )}
             <h1 className="ch-title">{closed ? "已封存的話題" : "大廳"}</h1>
+            <HostTag host={scope} always />
             <span className="ch-tools">
               {waiting.length > 0 && (
                 <button type="button" className="btn sm lb-wait" onClick={jump}>
@@ -153,31 +175,33 @@ export function Lobby({ closed, side }: { closed: boolean; side: string | null }
           <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
           <div ref={body} className="lb-b" tabIndex={-1}>
             <div className="lb-c">
-              {list.error !== null && <InlineError error={list.error} onRetry={list.reload} />}
+              {list.error !== null && (list.data === null ? <LoadFailed error={list.error} onRetry={list.reload} /> : <InlineError error={list.error} onRetry={list.reload} />)}
               {list.initial && <span className="skel skel-line" aria-hidden="true" />}
-              {list.data?.truncated && <p className="dim lb-more">只列出最近的 {list.data.topics.length} 個話題</p>}
+              {parts.some((p) => p.data.truncated) && <p className="dim lb-more">只列出最近的 {all.length} 個話題</p>}
               {list.data && topics.length === 0 && <div className="empty">{needle !== "" ? "沒有符合的話題" : closed ? "沒有已封存的話題" : "還沒有話題"}</div>}
               {topics.map((t) => (
+                <ItemScope key={keyOf(t)} of={t}>
                 <Topic
-                  key={t.id}
                   t={t}
-                  open={open.has(t.id)}
-                  onFold={(v) => setFolds((f) => ({ ...f, [t.id]: v }))}
+                  open={open.has(keyOf(t))}
+                  onFold={(v) => setFolds((f) => ({ ...f, [keyOf(t)]: v }))}
                   now={now}
-                  agents={names}
+                  agents={seatsOn(t.host ?? null)}
                   side={side}
                   busy={act.busy}
-                  relay={list.data?.mentions ?? 0}
-                  openSide={openSide}
-                  post={post}
-                  latest={latest}
+                  relay={byHost.current.get(t.host ?? null)?.mentions ?? 0}
+                  openSide={openSide(t.host ?? null)}
+                  post={postOn(t.host ?? scope)}
+                  latest={latestOn(t.host ?? null)}
                   onSent={list.reload}
                   onQuote={(m) => {
-                    setChatDraft(newKey, quote(m, chatDraft(newKey)));
+                    const who = (m.agent ?? null) === null || t.host === undefined || splitFar(m.agent!)[0] !== null ? m : { ...m, agent: farName(t.host, m.agent!) };
+                    setChatDraft(newKey, quote(who, chatDraft(newKey)));
                     if (closed) go({ page: "lobby" });
                     else document.querySelector<HTMLElement>(".lb-s textarea")?.focus();
                   }}
                 />
+                </ItemScope>
               ))}
               {!closed && <Leaving topic={null} topics={list.data?.topics ?? []} />}
             </div>
@@ -185,25 +209,27 @@ export function Lobby({ closed, side }: { closed: boolean; side: string | null }
           {!closed && (
             <div className="lb-s">
               <div className="lb-c">
-                <Say topic={null} fallback={null} agents={names} label="新話題" placeholder="開始新話題，輸入 @ 指定 Agent" latest={latest} onSend={() => setToEnd((n) => n + 1)} onSent={() => (list.reload(), setToEnd((n) => n + 1))} />
+                <Say topic={null} fallback={null} agents={seats} label="新話題" placeholder="開始新話題，輸入 @ 指定 Agent" latest={latestOn(null)} onSend={() => setToEnd((n) => n + 1)} onSent={() => (list.reload(), setToEnd((n) => n + 1))} />
               </div>
             </div>
           )}
         </section>
         {split && <Splitter key={files.beside ? "file" : "side"} store={files.beside ? chatFileWidth : chatSideWidth} name="--ch-side-w" grow={-1} room={chatRoom} label="右分割的寬度" controls="ch-side" />}
         {files.panel}
-        {split && !files.beside && side !== null && (
+        {split && !files.beside && beside !== null && (
+          <ItemScope of={beside}>
           <ChatPane
             key={side}
-            id={side}
+            id={beside.id}
             side
             title={seat ? `${clean(seat.agent)} 的過程` : undefined}
             lead={
-              <a className="icon-btn" href={href({ page: "lobby", closed })} aria-label="關閉右分割" title="關閉">
+              <a className="icon-btn" href={href({ page: "lobby", closed, host: scope })} aria-label="關閉右分割" title="關閉">
                 <Icon name="x" />
               </a>
             }
           />
+          </ItemScope>
         )}
       </div>
     </div>
@@ -213,19 +239,29 @@ export function Lobby({ closed, side }: { closed: boolean; side: string | null }
 
 // ---------------------------------------------------------------- 話題
 
+/** 分辨各台的話題 (編號會相同) */
+const keyOf = (t: OnHost<LobbyTopic>): string => hostKey(t.host, t.id);
+
+/** `host` 省略時在話題那一台執行 */
+type Post = (path: string, body: unknown, done?: string, host?: HostName) => Promise<boolean>;
+type OpenSide = (agent: string, chat: string) => string | null;
+/** 可以 @ 的 Agent；其他主機的 `name` 為 `<主機>:<Agent>` */
+type Seats = readonly { name: string; host: HostName; agent: AgentView }[];
+
 const At = ({ name }: { name: string }) => <span className="lb-at">@{clean(name)}</span>;
 
-function Topic({ t, open, onFold, now, agents, side, busy, relay, openSide, post, latest, onSent, onQuote }: { latest: Latest; t: LobbyTopic; open: boolean; onFold: (open: boolean) => void; now: number; agents: AgentView[] | null; side: string | null; busy: boolean; relay: number; openSide: (chat: string) => string; post: (path: string, body: unknown, done?: string) => Promise<boolean>; onSent: () => void; onQuote: (m: LobbyMessage) => void }) {
+function Topic({ t, open, onFold, now, agents, side, busy, relay, openSide, post, latest, onSent, onQuote }: { latest: Latest; t: OnHost<LobbyTopic>; open: boolean; onFold: (open: boolean) => void; now: number; agents: Seats | null; side: string | null; busy: boolean; relay: number; openSide: OpenSide; post: Post; onSent: () => void; onQuote: (m: LobbyMessage) => void }) {
   const title = topicTitle(t);
   const n = replies(t);
   if (!open)
     return (
-      <article id={`lb-${t.id}`} className="lbtp">
+      <article id={`lb-${keyOf(t)}`} className="lbtp">
         <button type="button" className="lb-mini" aria-expanded={false} onClick={() => onFold(true)}>
           <Icon name="next" size={14} />
           <b>
             <Txt value={title} />
           </b>
+          <HostTag host={t.host} />
           <span className="dim">{n > 0 ? `${n} 則回覆` : "沒有回覆"}</span>
           <When ts={t.updated_ms} now={now} className="lb-t" />
         </button>
@@ -233,22 +269,22 @@ function Topic({ t, open, onFold, now, agents, side, busy, relay, openSide, post
     );
   const held = t.held ?? [];
   const waits = topicWaits(t);
-  const on = side !== null && t.seats.some((s) => s.chat === side);
+  const on = side !== null && t.seats.some((s) => s.chat === sideAt(side)?.id);
   const doAct = (act: unknown, done?: string) => void post("/api/lobby/act", { topic: t.id, do: act }, done);
   return (
-    <article id={`lb-${t.id}`} className={`lbtp${waits ? " ask" : on ? " on" : ""}`} tabIndex={-1} aria-label={`話題：${title}`}>
+    <article id={`lb-${keyOf(t)}`} className={`lbtp${waits ? " ask" : on ? " on" : ""}`} tabIndex={-1} aria-label={`話題：${title}`}>
       {t.messages.map((m, i) => (
         <div key={m.id} className="lb-m">
           {(m.agent ?? null) === null ? (
-            <Said m={m} chat={t.seats[0]?.chat ?? null} now={now} first={i === 0} onFold={i === 0 && !topicBusy(t) ? () => onFold(false) : undefined} />
+            <Said m={m} host={i === 0 ? t.host : undefined} chat={t.seats.find((s) => splitFar(s.agent)[0] === null)?.chat ?? null} now={now} first={i === 0} onFold={i === 0 && !topicBusy(t) ? () => onFold(false) : undefined} />
           ) : (
-            <Reply m={m} now={now} process={m.chat !== undefined && t.seats.some((s) => s.chat === m.chat) ? openSide(m.chat) : null} onQuote={() => onQuote(m)} />
+            <Reply m={m} now={now} process={m.chat !== undefined && t.seats.some((s) => s.chat === m.chat) ? openSide(m.agent!, m.chat) : null} onQuote={() => onQuote(m)} />
           )}
           {i === 0 && t.skipped > 0 && <p className="dim lb-more">中間還有 {t.skipped} 則，在「看過程」裡看</p>}
         </div>
       ))}
       {t.seats.filter(seatShown).map((s) => (
-        <Seat key={s.chat} s={s} busy={busy} process={openSide(s.chat)} post={post} onRetry={() => doAct({ action: "retry", chat: s.chat }, `已請 ${clean(s.agent)} 再試一次`)} />
+        <Seat key={s.chat} s={s} busy={busy} process={openSide(s.agent, s.chat)} post={post} onRetry={() => doAct({ action: "retry", chat: s.chat }, `已請 ${clean(s.agent)} 再試一次`)} />
       ))}
       {held.map((h) => (
         <div key={h.message} className="lb-held" role="status">
@@ -303,12 +339,13 @@ function Leaving({ topic, topics }: { topic: number | null; topics: readonly Lob
 
 /** 你說的 */
 /** chat：這個話題的一段對話 (檔案由它的 Agent 讀；所有 Agent 共用 workspace) */
-function Said({ m, chat, now, first, onFold }: { m: LobbyMessage; chat: string | null; now: number; first: boolean; onFold?: () => void }) {
+function Said({ m, host, chat, now, first, onFold }: { m: LobbyMessage; /** 話題在哪一台 */ host?: string; chat: string | null; now: number; first: boolean; onFold?: () => void }) {
   return (
     <div className={first ? "lb-me" : "lb-me next"}>
       <FilesOf.Provider value={chat}>
         <span className="lb-me-x">{saidParts(clean(m.text), m.to).map((p, i) => (typeof p === "string" ? <MentionText key={i} text={p} mentions={NO_MENTIONS} /> : <At key={i} name={p.agent} />))}</span>
       </FilesOf.Provider>
+      <HostTag host={host} />
       <When ts={m.created_ms} now={now} className="lb-t" />
       {onFold && (
         <button type="button" className="icon-btn sm" aria-label="收合話題" title="收合" aria-expanded onClick={onFold}>
@@ -320,11 +357,15 @@ function Said({ m, chat, now, first, onFold }: { m: LobbyMessage; chat: string |
 }
 
 function Row({ agent, state, children, head }: { agent: string; state?: LobbySeat; head: ReactNode; children?: ReactNode }) {
+  const [host, name] = splitFar(agent);
   return (
     <div className="lb-r">
-      <AgentAvatar name={agent} size="sm" ring={state ? chatRing(state.state === "queued" ? "idle" : state.state) : undefined} />
+      <ItemScope of={host === null ? null : { host }}>
+        <AgentAvatar name={name} size="sm" ring={state ? chatRing(state.state === "queued" || state.offline ? "idle" : state.state) : undefined} />
+      </ItemScope>
       <div className="lb-n">
-        <b>{clean(agent)}</b>
+        <b>{clean(name)}</b>
+        <HostTag host={host} />
         {head}
       </div>
       <div className="lb-x">{children}</div>
@@ -338,6 +379,8 @@ function Reply({ m, now, process, onQuote }: { m: LobbyMessage; now: number; pro
   const handed = m.to.length > 0;
   const long = isLong(m.text);
   const held = new Set(m.held ?? []);
+  const [far] = splitFar(m.agent!);
+  const files = far !== null && process === null ? null : (m.chat ?? null);
   return (
     <Row
       agent={m.agent!}
@@ -364,9 +407,12 @@ function Reply({ m, now, process, onQuote }: { m: LobbyMessage; now: number; pro
       }
     >
       <div className={`${handed ? "lb-via" : "ch-text"}${long && !all ? " lb-cut" : ""}`}>
-        <FilesOf.Provider value={m.chat ?? null}>
-          <Markdown source={m.text} linkify paths={m.chat !== undefined} />
-        </FilesOf.Provider>
+        {/* 路徑是它那一台的 */}
+        <ItemScope of={far === null ? null : { host: far }}>
+          <FilesOf.Provider value={files}>
+            <Markdown source={m.text} linkify paths={files !== null} />
+          </FilesOf.Provider>
+        </ItemScope>
       </div>
       <div className="lb-go">
         {long && (
@@ -387,15 +433,17 @@ function Reply({ m, now, process, onQuote }: { m: LobbyMessage; now: number; pro
 }
 
 /** 還沒做完的：狀態、進度、等你回答的詢問、失敗的原因 */
-function Seat({ s, busy, process, post, onRetry }: { s: LobbySeat; busy: boolean; process: string; post: (path: string, body: unknown, done?: string) => Promise<boolean>; onRetry: () => void }) {
+function Seat({ s, busy, process, post, onRetry }: { s: LobbySeat; busy: boolean; process: string | null; post: Post; onRetry: () => void }) {
   const href = useHref();
   const l = seatLabel(s);
   const plan = seatPlan(s);
-  const permits = s.permits ?? [];
-  const permit = (request_id: string, allow: boolean, grant?: PermitGrant) => void post("/api/chats/permit", { id: s.chat, request_id, allow, ...(grant ? { grant } : {}) }, allow ? (grant ? GRANT_DONE[grant] : "已允許") : "已拒絕");
+  const [host, name] = splitFar(s.agent);
+  // 連不過去的主機的詢問在那一台回答
+  const permits = process === null ? [] : (s.permits ?? []);
+  const permit = (request_id: string, allow: boolean, grant?: PermitGrant) => void post("/api/chats/permit", { id: s.chat, request_id, allow, ...(grant ? { grant } : {}) }, allow ? (grant ? GRANT_DONE[grant] : "已允許") : "已拒絕", host ?? undefined);
   // 逐個送出：各自綁定內容、各記一筆稽核；有一個失敗就停下來顯示原因
   const permitAll = async (ids: string[]) => {
-    for (const id of ids) if (!(await post("/api/chats/permit", { id: s.chat, request_id: id, allow: true }, `已允許 ${ids.length} 個`))) return;
+    for (const id of ids) if (!(await post("/api/chats/permit", { id: s.chat, request_id: id, allow: true }, `已允許 ${ids.length} 個`, host ?? undefined))) return;
   };
   const failed = s.error ?? null;
   return (
@@ -422,15 +470,15 @@ function Seat({ s, busy, process, post, onRetry }: { s: LobbySeat; busy: boolean
             再試一次
           </button>
         )}
-        {s.approval && <a href={href({ page: "approvals", filter: { ...APPROVAL_QUERY, agent: s.agent } })}>檢視並核准</a>}
-        <a href={process}>看過程</a>
+        {s.approval && process !== null && <a href={href({ page: "approvals", filter: { ...APPROVAL_QUERY, agent: name } })}>檢視並核准</a>}
+        {process !== null && <a href={process}>看過程</a>}
       </div>
     </Row>
   );
 }
 
 /** 話題下的回覆：平時只是一行，點了才打開輸入框 */
-function ReplyBox({ t, agents, latest, onSent }: { latest: Latest; t: LobbyTopic; agents: AgentView[] | null; onSent: () => void }) {
+function ReplyBox({ t, agents, latest, onSent }: { latest: Latest; t: LobbyTopic; agents: Seats | null; onSent: () => void }) {
   const [text] = useChatDraft(draftKey(useHost(), t.id));
   const [open, setOpen] = useState(false);
   const only = onlyAgent(t);
@@ -449,9 +497,10 @@ function ReplyBox({ t, agents, latest, onSent }: { latest: Latest; t: LobbyTopic
 
 // ---------------------------------------------------------------- 輸入框
 
-type Target = { key: string; agent: AgentView | null };
+/** agent 為 null：那一台的所有 Agent (count 個) */
+type Target = { key: string; host: HostName; agent: AgentView | null; count: number };
 
-function Say({ topic, fallback, agents, label, placeholder, autoFocus = false, latest, onSend, onSent }: { latest: Latest; /** 按下送出 */ onSend: () => void; topic: number | null; fallback: string | null; agents: AgentView[] | null; label: string; placeholder: string; autoFocus?: boolean; onSent: () => void }) {
+function Say({ topic, fallback, agents, label, placeholder, autoFocus = false, latest, onSend, onSent }: { latest: Latest; /** 按下送出 */ onSend: () => void; topic: number | null; fallback: string | null; agents: Seats | null; label: string; placeholder: string; autoFocus?: boolean; onSent: () => void }) {
   const api = useHostApi();
   const key = draftKey(useHost(), topic);
   const [text, setText] = useChatDraft(key);
@@ -461,13 +510,24 @@ function Say({ topic, fallback, agents, label, placeholder, autoFocus = false, l
   const [err, setErr] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const mounted = useMounted();
-  const names = (agents ?? []).map((a) => a.name);
+  // 那台還沒讀到清單時，話題裡的照樣可以回覆
+  const names = [...new Set([...(agents ?? []).map((a) => a.name), ...(fallback === null ? [] : [fallback])])];
   const picks = picksOf(raw);
   const to = recipients(text, picks, names, fallback);
 
+  // 依主機分組，這台電腦的在前；`@vm:` 之後只剩那一台的
   const typing = typingMention(text, caret);
-  const found = typing === null ? [] : (agents ?? []).filter((a) => a.name.includes(typing.query)).sort((a, b) => Number(b.name.startsWith(typing.query)) - Number(a.name.startsWith(typing.query)));
-  const choices: Target[] = [...found.map((a) => ({ key: a.name, agent: a })), ...(typing?.query === "" && names.length > 1 ? [{ key: ALL, agent: null }] : [])];
+  const query = typing?.query ?? "";
+  const groups = [...new Set((agents ?? []).map((a) => a.host))].map((host) => (agents ?? []).filter((a) => a.host === host));
+  const choices: Target[] =
+    typing === null
+      ? []
+      : groups.flatMap((group) => {
+          const host = group[0]!.host;
+          const found = group.filter((a) => a.name.includes(query)).sort((a, b) => Number(b.agent.name.startsWith(query)) - Number(a.agent.name.startsWith(query)));
+          const whole = group.length > 1 && (query === "" || (host !== null && query === farName(host, "")));
+          return [...found.map((a) => ({ key: a.name, host, agent: a.agent, count: 1 })), ...(whole ? [{ key: allOf(host), host, agent: null, count: group.length }] : [])];
+        });
   const menu = useTextMenu(`${text}\n${typing?.from ?? -1}`, choices, {
     label: "Agent",
     pick: (c) => {
@@ -481,13 +541,17 @@ function Say({ topic, fallback, agents, label, placeholder, autoFocus = false, l
     row: (c) =>
       c.agent === null ? (
         <>
-          <span>{ALL}</span>
-          <span className="dim fm-hint">{names.length} 個</span>
+          <span>所有 Agent</span>
+          <HostTag host={c.host} />
+          <span className="dim fm-hint">{c.count} 個</span>
         </>
       ) : (
         <>
-          <AgentAvatar name={c.agent.name} size="sm" />
+          <ItemScope of={c.host === null ? null : { host: c.host }}>
+            <AgentAvatar name={c.agent.name} size="sm" />
+          </ItemScope>
           <span>{clean(c.agent.name)}</span>
+          <HostTag host={c.host} />
           <span className="dim fm-hint">{agentLabel(c.agent.state).text}</span>
         </>
       ),
@@ -512,10 +576,10 @@ function Say({ topic, fallback, agents, label, placeholder, autoFocus = false, l
     onSend();
   };
   const submit = () => {
-    const local = to.length === 0 ? (names.some((n) => mentions(text, n)) ? "從 @ 的選單選 Agent，自己打的不算" : "輸入 @，選一個 Agent") : checkChatText(nfc(text));
+    const local = to.length === 0 ? (mentions(text, names) ? "從 @ 的選單選 Agent，自己打的不算" : "輸入 @，選一個 Agent") : checkChatText(nfc(text));
     setErr(local);
     if (local !== null) return;
-    if (picks.includes(ALL) && mentions(text, ALL)) setConfirming(true);
+    if (toEveryone(text, picks, names)) setConfirming(true);
     else post();
   };
   return (

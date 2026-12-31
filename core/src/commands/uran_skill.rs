@@ -143,6 +143,12 @@ fn check_key(key: &str) -> Result<()> {
                 "{section} cannot be proposed here: use tune_self for your own low-risk settings, request_package for a package, key \"{DOMAIN_KEY}\" for a domain; the user changes the rest in the WebUI or the terminal"
             )));
         }
+        // 主機的 port 由使用者決定
+        "web" if key == "web.dev_port" => {
+            return Err(Error::new(
+                "web.dev_port cannot be proposed by an agent; the user changes it in the WebUI's settings or with `uran config set web.dev_port <port>`",
+            ));
+        }
         _ => {}
     }
     match settings::level(key) {
@@ -737,12 +743,12 @@ mod tests {
             }
         }
         assert!(w.store.approvals(false).unwrap().is_empty());
-        // 可以提出的恰好是 WebUI 直接改的鍵扣掉監督用的與權限規則：新增的鍵要在這裡表態
+        // 可以提出的恰好是 WebUI 直接改的鍵扣掉監督用的、權限規則與 `web.dev_port`：新增的鍵要在這裡表態
         let open = settings::keys().filter(|k| check_key(k).is_ok()).count();
         let direct = settings::keys()
             .filter(|k| settings::level(k) == Some(Level::Direct))
             .count();
-        assert_eq!(open, direct - OVERSIGHT.len() - 2);
+        assert_eq!(open, direct - OVERSIGHT.len() - 3);
     }
 
     /// 繞過：清單項目夾帶 `,` 或空白、控制與看不見的字元、型別混淆、太長看不完的值、省略 value、多餘的參數

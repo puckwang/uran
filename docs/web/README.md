@@ -130,13 +130,17 @@ uran start
     - titania 只用 HTTP/1.1，瀏覽器對同一個 origin 最多 6 條連線；共用後開再多視窗也只佔一條
     - 以 Web Locks 選出一個分頁 (leader) 連線，訂閱為所有分頁的聯集；事件與斷線狀態以 BroadcastChannel 分給其他分頁，各分頁只處理自己訂閱的 topic
     - 聯集超過 32 個 topic 時拆成多條；共用的連線被拒絕 (400，例如更新後仍開著舊版的分頁) 後，這個 leader 改為每個分頁各一條，有問題的分頁單獨重試
+    - titania 只要有一個 topic 不收就拒絕整條連線，所以新增自動更新的 API 時要加進 `Route::streamable` (`web/tests/streamable.test.ts` 會檢查)
     - 分頁每 10 秒重送自己的訂閱，關閉時撤回；leader 超過 30 秒沒收到某分頁的訂閱就移除
     - leader 關閉時鎖釋放，下一個分頁接手並立即重新連線
     - 瀏覽器沒有 Web Locks 或 BroadcastChannel 時，每個分頁自己連線
     - 隱藏的分頁不訂閱，回到前景時重新加入；leader 隱藏時仍替其他分頁連線
     - 例外：開啟核准通知 (設定 → 一般) 時，隱藏的分頁每 60 秒以 `GET /api/overview` (帶 `X-Uran-Poll: 1`，不延長閒置時間) 讀待核准數，更新分頁標題，增加時發通知；開啟核准通知或 Agent 通知時同樣每 60 秒讀 `GET /api/notices`
     - 登入到期後收不到通知：隱藏的分頁發最後一則「已登出，重新登入前收不到通知」
+    - leader 5 秒沒有回覆 (例如被瀏覽器凍結) 時，看得到的分頁先自己連線，它回覆後再共用
     - 連不上 (網路錯誤或 5xx) 時頂端顯示斷線與重試的秒數
+    - 伺服器每秒至少送一次 (`: ping`)。10 秒沒收到時當作斷線：顯示在頂端並重新連線
+    - 回到分頁、網路恢復、電腦喚醒時，3 秒沒收到資料的立即重連，等待重試的不再等；開著的對話從最後一筆之後補讀一次
     - 瀏覽器 15 秒不讀取時結束
 - **第一次載入、重新整理按鈕**：用一般的 `GET`，算使用者操作
 - **topic**：下表 `GET` API 的路徑加查詢字串，例如 `/api/logs?service=egress&lines=100`；[其他主機](../hosts.md)的為 `/api/h/<主機>/…`
@@ -203,9 +207,9 @@ uran start
 
 cookie 不分 port，會送給同一個名稱的其他伺服器：
 
-- `web.hostname = localhost` 時，`localhost:<其他 port>` 的頁面收得到；`uran forward` 與這台的轉送因此不接受 `localhost`，其他主機的轉送仍收得到。
+- `web.hostname = localhost` 時，`localhost:<其他 port>` 的頁面收得到；`uran forward` 與轉送因此不接受 `localhost`。
 - 預設的 `uran.localhost` 與 `localhost`、`127.0.0.1` 是不同 site，收不到 session cookie，也寫不進同名的 `__Host-` cookie。
-- `uran.localhost:<其他 port>` 的頁面收得到也寫得進。`uran forward` 與 WebUI 的 http 轉送不接受這個名稱，見 [`uran forward`](../cli/agents.md#uran-forward)。
+- `uran.localhost:<其他 port>` 的頁面收得到也寫得進。`uran forward` 與 WebUI 的 http 轉送不接受這個名稱，見 [`uran forward`](../cli/agents.md#uran-forward)。不經 uran 開的伺服器不在此限。
 - 只有 cookie 沒有 token 一律拒絕。
 
 ### 安全 header
@@ -243,10 +247,10 @@ cookie 不分 port，會送給同一個名稱的其他伺服器：
 |---|---|---|
 | 直接改 | `engine`、`agent.memory`、`agent.cpus`、`agent.git_user_name`、`agent.git_user_email`、`agent.image_max_age_days`、`agent.npm_min_age_days`、`agent.telemetry`、`agent.audit_source`、`agent.git_discard`、`agent.lsp`、`agent.decoys`、`agent.decoy_locations`、`agent.prevent_sleep`、`agent.remote_control`、`flows.enabled`、`schedules.enabled`、`updates.check` | 直接寫入，放寬的也不另外確認 |
 | | `gitlab.*`，`gitlab.url` 除外 | |
-| | `db.enabled`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.suggest_replies`、`web.new_chat_agent`、`web.self_wakes`、`web.watch_wakes_per_day`、`permissions.redefine`、`permissions.package_source`、`auto_restart` | |
+| | `db.enabled`、`web.dev_port`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.suggest_replies`、`web.new_chat_agent`、`web.self_wakes`、`web.watch_wakes_per_day`、`permissions.redefine`、`permissions.package_source`、`auto_restart` | |
 | 要在終端機確認 | `workspace`、`gitlab.url` | 存成提案，在終端機執行 [`uran confirm`](../cli/README.md#uran-confirm) 才套用；`config.get` 回傳提議的值 (遮蔽秘密) |
 | | | 與目前值相同時不建提案，包括未設定時恢復預設 |
-| 唯讀 | `web.enabled`、`web.port`、`web.dev_port`、`web.hostname`、`web.user`、`agent.apt_packages` | 只顯示目前值 |
+| 唯讀 | `web.enabled`、`web.port`、`web.hostname`、`web.user`、`agent.apt_packages` | 顯示目前值與[在終端機怎麼改](components.md#顯示與操作) |
 
 - `gitlab.*` 包括 `gitlab.mr.max_related`、`gitlab.force_push*`、`gitlab.exclude.*`、`gitlab.read_mr_out_of_scope`、`gitlab.comment_prefix`、`gitlab.comment_suffix`、`gitlab.mr.triggers`、`gitlab.issue.triggers`、`gitlab.mr.comments`、`gitlab.issue.comments`、`gitlab.comment_any`、`gitlab.label_any`。
 - 直接改的放寬變更，稽核記 `loosening: true`。放寬的條件同 CLI 的 `--yes`。
@@ -379,6 +383,7 @@ stateDiagram-v2
 | 操作 | op |
 |---|---|
 | 查看狀態、Agent、任務、核准、稽核、設定、白名單、秘密是否已設定、版本 | `status`、`agents.list`、`tasks.list`、`approvals.list`、`audit.query`、`config.get`、`network.list`、`packages.list`、`secrets.status`、`version`、`terms.get`、`config.check` (只模擬，不寫入) |
+| 查看主機連線 (位址、指紋、公鑰、可指揮的 Agent、連進來的電腦)、自備憑證的到期日、資料目錄；不含私鑰與密碼 | `access.get` |
 | 新增、取消任務、送回佇列、重新開啟、指定 MR、批次分派、轉移 | `tasks.add`、`tasks.cancel`、`tasks.requeue`、`tasks.reopen`、`tasks.mr`、`tasks.dispatch`、`tasks.transfer` |
 | 回答 Agent 的提問 (`ask_human`) | `tasks.answer` |
 | 核准、拒絕，核准回覆時送出編輯後的內容 | `approvals.decide` |
@@ -411,13 +416,16 @@ stateDiagram-v2
 | 查看流程與執行；新增、修改、刪除、執行；同意、退回、再試、跳步、停止、繼續、修改這次的流程；版本與還原 | `flows.list`、`flows.get`、`flows.run`、`flows.versions`、`flows.save`、`flows.restore`、`flows.remove`、`flows.start`、`flows.act` |
 | 查看大廳的話題；`@` Agent；再試一次、繼續接力 | `lobby.list`、`lobby.send`、`lobby.act` |
 | 查看 Agent 等你審核的留言與變更；採用、修改、略過；送出 | `reviews.list`、`reviews.decide`、`reviews.submit` |
+| 還原後暫停的事：查看、繼續或不做 | `restored.list`、`restored.decide` |
+| 其他主機改過的記憶：查看、收下或不收 | `memories.list`、`memories.decide` |
+| 資料庫的一主一備：查看；設備庫、升級、換主庫、選一台留下、停止 | `db.pair`、`db.pair_act` |
 | 查看追認；同意、之後再說、移回；修改 | `confirmations.list`、`confirmations.act`、`confirmations.change` |
 | 回答 Agent 的權限詢問 | `chats.permit` |
 | 查看範圍內的 MR、Issue、我的 GitLab、追蹤 | `gitlab.list`、`gitlab.item`、`gitlab.milestones`、`gitlab.mine`、`gitlab.watch_list` |
 | 以 bot 身分更新 MR、Issue 與留言，含 approve 與 merge | `gitlab.update` |
 | 追蹤、記下已開啟 | `gitlab.watch`、`gitlab.seen` |
 | 查看、修改內建規則與動作的權限模式 | `permissions.list`、`permissions.set` |
-| 查看、新增、移除私有套件 registry，調整順序與轉向公有 registry 時的處理 | `upstreams.list`、`upstreams.add`、`upstreams.remove`、`upstreams.order`、`upstreams.redirect` |
+| 查看、新增、移除私有套件 registry，換憑證，調整順序與轉向公有 registry 時的處理 | `upstreams.list`、`upstreams.add`、`upstreams.remove`、`upstreams.order`、`upstreams.redirect`、`upstreams.credential` |
 | 刪除 agent 登記的 repo | `repos.remove` |
 | 查看、套用等待確認的設定遷移 | `migrations.list`、`migrations.apply` |
 | 新增、修改、改名、刪除 Agent | `agents.save`、`agents.rename`、`agents.delete` |

@@ -19,17 +19,19 @@
 - `core/`：uran crate (CLI 與 core daemon，只在主機執行)
     - `src/`
         - `main.rs`：進入點；`lib.rs`：模組 (供整合測試呼叫)；`cli.rs`：clap 定義
-        - `commands/`：子指令 (`services` (start、down、status、logs，自動建置)、`agent` (agent 容器的 session、workspace、agent home 與掛載點)、`auto` (`uran auto`：daemon 自動啟動 headless agent)、`env_components` (`uran env components`：由官方 image 安裝環境元件)、`claude_edit` (編輯容器 `uran agent --edit-claude`)、`claude_cmd` (`uran claude add|list|remove`)、`env_secrets` (`uran env secret`：以環境變數給 agent 的 secret)、`env_secret_files` (`uran env secret-file`：給 agent 的機密檔案，掛在 `/secrets`)、`env_mcp` (`uran env mcp`：agent 可接的 MCP Server)、`github` (`uran claude add github:` 以 github-fetch 取得)、`policy` (network、package、package upstream)、`learn` (套件學習模式)、`settings` (secret、config、db)、`ssh` (`uran ssh`：SSH 金鑰與簽章容器)、`task` (Task List、approval)、`reload` (執行中的 daemon 不重啟就換上設定)、`restart` (從 WebUI 套用設定，必要時重啟、`auto_restart`)、`schedules` (排程的執行、MCP tool、WebUI 與 CLI)、`https_forward` (HTTPS 轉送：啟動 umbriel、監聽 `web.dev_port`、接到 dev server)、`flows` (流程的執行、`flow_result`、WebUI)、`flow_edit` (`edit_flow`：Agent 改流程)、`flow_cli` (`uran flow`)、`lobby` (對話大廳：`read_topic`、`mention_agent`、WebUI)、`handoff` (Agent 之間交接檔案的檢查與複製)、`interject` (回合進行中送達訊息)、`with_parent` (主對話決定中的請求先不列給使用者)、`slash` (對話的 `/名稱`)、`uploads` (使用者附加的檔案)、`chat_jobs` (對話的背景工作)、`chat_files` (對話中提到的檔案：檢視、以主機的 App 開啟、抓副本，與你貼上的路徑的轉換)、`uran_skill` (`uran_info`、`propose_setting`)、`confirmations` (追認的 MCP tool、送回對話、WebUI 與 CLI)、`comment_reviews` (送出前的審核：存下 Agent 的留言、label 與 reviewer，WebUI 與送出)、`improve` (自我改善：狀況的歸類、請 Agent 檢討、核准與匯出)、`daemon` (core daemon：與 miranda 的控制通道、GitLab tools、核准關卡)、`oberon` (與 oberon 的控制通道、GitLab 任務的驗證)、`hosts` (`uran host`，與執行其他電腦的 uran 送來的 op)、`host_link` (連到加入的遠端 uran：ssh、重連、重送)、`host_follow` (設定跟著另一台的 uran)、`host_forward` (其他主機的轉送在這台開啟)、`host_agents` (指揮其他主機的 Agent 與交接檔案)、`flow_far` (其他主機做的流程步驟)、`remote` (Agent 頁的遠端控制：由 daemon 常駐 Remote Control 的 server)、`keep_awake` (工作中阻止 macOS 休眠)、`build`、`clock` (建置前比對容器引擎的時鐘)、`update` (`uran update`；每天檢查 Claude Code 與 uran 的新版)、`audit`、`web` (`uran web`；daemon 的 WebUI 轉送、titania 控制通道與 op 分派))
+        - `commands/`：子指令 (`services` (start、down、status、logs，自動建置)、`agent` (agent 容器的 session、workspace、agent home 與掛載點)、`auto` (`uran auto`：daemon 自動啟動 headless agent)、`env_components` (`uran env components`：由官方 image 安裝環境元件)、`claude_edit` (編輯容器 `uran agent --edit-claude`)、`claude_cmd` (`uran claude add|list|remove`)、`env_secrets` (`uran env secret`：以環境變數給 agent 的 secret)、`env_secret_files` (`uran env secret-file`：給 agent 的機密檔案，掛在 `/secrets`)、`env_mcp` (`uran env mcp`：agent 可接的 MCP Server)、`github` (`uran claude add github:` 以 github-fetch 取得)、`policy` (network、package、package upstream)、`learn` (套件學習模式)、`settings` (secret、config、db)、`ssh` (`uran ssh`：SSH 金鑰與簽章容器)、`task` (Task List、approval)、`reload` (執行中的 daemon 不重啟就換上設定)、`restart` (從 WebUI 套用設定，必要時重啟、`auto_restart`)、`schedules` (排程的執行、MCP tool、WebUI 與 CLI)、`db_pair` (資料庫的一主一備：複製、升級、交換與轉接容器)、`db_choice` (使用者對它的決定：`uran db standby` 等與 WebUI)、`https_forward` (HTTPS 轉送：啟動 umbriel、監聽 `web.dev_port`、接到 dev server)、`flows` (流程的執行、`flow_result`、WebUI)、`flow_edit` (`edit_flow`：Agent 改流程)、`flow_cli` (`uran flow`)、`lobby` (對話大廳：`read_topic`、`mention_agent`、WebUI)、`handoff` (Agent 之間交接檔案的檢查與複製)、`interject` (回合進行中送達訊息)、`with_parent` (主對話決定中的請求先不列給使用者)、`slash` (對話的 `/名稱`)、`uploads` (使用者附加的檔案)、`chat_jobs` (對話的背景工作)、`chat_files` (對話中提到的檔案：檢視、以主機的 App 開啟、抓副本，與你貼上的路徑的轉換)、`uran_skill` (`uran_info`、`propose_setting`)、`confirmations` (追認的 MCP tool、送回對話、WebUI 與 CLI)、`comment_reviews` (送出前的審核：存下 Agent 的留言、label 與 reviewer，WebUI 與送出)、`improve` (自我改善：狀況的歸類、請 Agent 檢討、核准與匯出)、`daemon` (core daemon：與 miranda 的控制通道、GitLab tools、核准關卡)、`oberon` (與 oberon 的控制通道、GitLab 任務的驗證)、`backup` (`uran backup`、`uran db restore`、定時備份、其他主機的備份)、`memories` (和其他主機同步 Agent 的記憶、`uran host memory`)、`hosts` (`uran host`，與執行其他電腦的 uran 送來的 op)、`host_link` (連到加入的遠端 uran：ssh、重連、重送)、`host_follow` (設定跟著另一台的 uran)、`host_forward` (其他主機的轉送在這台開啟；主機之間到資料庫與 Agent 分享的 server 的連線)、`host_gate` (轉送的 HTTP 請求只收本機的 Host)、`encrypt` (`uran encrypt`、解鎖與撤銷遠端的主機)、`host_agents` (指揮其他主機的 Agent、交接與取檔案、分享 server)、`flow_far` (其他主機做的流程步驟)、`remote` (Agent 頁的遠端控制：由 daemon 常駐 Remote Control 的 server)、`keep_awake` (工作中阻止 macOS 休眠)、`build`、`clock` (建置前比對容器引擎的時鐘)、`update` (`uran update`；每天檢查 Claude Code 與 uran 的新版)、`audit`、`web` (`uran web`；daemon 的 WebUI 轉送、titania 控制通道與 op 分派))
         - `home.rs`：資料目錄 `~/.uran` 與安全寫入；`config.rs`：`settings.toml`；`secrets.rs`：秘密；`assets.rs`：內嵌資源；`registry.rs`：私有套件 registry (上游清單、網址與名稱的檢查)
         - `skill.rs`：內建 `uran` Skill 附上的文件 (`docs/` 的白名單；新增或改名使用文件時同步)
         - `claude.rs`：使用者層級的 Claude 設定 (`~/.uran/claude/`：檢查、取代、編輯容器的 managed 設定)
         - `github.rs`：GitHub connector 的設定、App 私鑰與 JWT
         - `hosts.rs`：遠端 uran 的設定、位址與 `authorized_keys` 的檢查、握手；`host_requests.rs`：別台送來的寫入只執行一次的資料表；`host_mail.rs`：與其他主機交換的信箱
+        - `vault.rs`：Secret、機密檔案與私鑰的加密與金鑰的位置
+        - `backup.rs`：備份的儲存與還原；`restored.rs`：還原後暫停的事；`memory.rs`：讀寫 Agent 的記憶檔；`memory_merge.rs`：兩台記憶的三方合併；`db_pair.rs`：兩台 PostgreSQL 的主庫與備庫 (角色與判斷)
         - `ssh.rs`：SSH 金鑰的設定與檢查 (目的地、host key、私鑰格式)
         - `sca.rs`：套件檢查 (呼叫 cressida、依 `[sca]` 判斷要提醒或核准，核准摘要與通知的文字)
         - `static_scan.rs`：自動靜態掃描的結果 (驗證 oberon 的回報，核准摘要與通知的文字)
         - `features.rs`：可關閉的功能 (流程、排程、大廳) 的開關與檢查
-        - `tasks.rs`：Task List 與核准 (SQLite)；`schedules.rs`：排程的資料表與規則；`flows.rs`：流程的規則與資料表；`flow_edit.rs`：Agent 改流程的規則 (套用修改、哪些算放寬、改了什麼；說明由 WebUI 的 `lib/flowChange.ts` 翻譯，樣本共用 `tests/fixtures/flow_changes.json`)；`lobby.rs`：大廳的話題、接力次數與資料表；`handoffs.rs`：交接檔案的資料表；`uploads.rs`：附加檔案的資料表；`confirmations.rs`：追認的資料表與規則；`comment_reviews.rs`：送出前審核的資料表；`improve.rs`：自我改善的資料表；`engine.rs`：容器引擎偵測與 compose 指令；`lock.rs`：全域鎖；`audit.rs`：主機端稽核；`time.rs`
+        - `tasks.rs`：Task List 與核准 (SQLite)；`schedules.rs`：排程的資料表與規則；`flows.rs`：流程的規則與資料表；`flow_edit.rs`：Agent 改流程的規則 (套用修改、哪些算放寬、改了什麼；說明由 WebUI 的 `lib/flowChange.ts` 翻譯，樣本共用 `tests/fixtures/flow_changes.json`)；`lobby.rs`：大廳的話題、接力次數與資料表；`handoffs.rs`：交接檔案的資料表；`uploads.rs`：附加檔案的資料表；`confirmations.rs`：追認的資料表與規則；`comment_reviews.rs`：送出前審核的資料表；`talks.rs`：關係圖 (由主機的稽核讀出誰找誰)；`improve.rs`：自我改善的資料表；`engine.rs`：容器引擎偵測與 compose 指令；`lock.rs`：全域鎖；`audit.rs`：主機端稽核；`time.rs`
         - `mask.rs`：找出文字中已設定的秘密 (WebUI 與存檔的遮蔽、留言比對、push 的指紋)；哪些值比對片段與 `runtime/config/hooks/mask-secrets.py` 相同，改時兩邊一起改
         - `secret_files.rs`：機密檔案的內容有哪些 key 與值、哪些要遮蔽
         - `sanitize.rs`：代 agent 發出 GitLab 留言前的清洗 (秘密比對、quick actions、圖片與 HTML、mention 白名單)
@@ -42,9 +44,9 @@
     - `check-linux.sh`：確認 Release 的 Linux binary 相容於 glibc 2.35 的發行版
     - `about.toml`、`about.hbs`、`about.sh`：以 cargo-about 產生 Release 附帶的 `THIRD-PARTY-LICENSES` (`accepted` 需與 `deny.toml` 相同)
 - `moons/`：衛星 (各自有 `CLAUDE.md`，規則只對該目錄生效)；image 需要的檔案由 `core/build.rs` 以白名單內嵌在 binary
-    - `ariel/`：egress (Squid)；`portia/`：套件 proxy；`prospero/`：稽核；`cressida/`：套件檢查 (漏洞、授權、來源；選用，不持有 token)；`miranda/`：agent 與 core 之間的 MCP relay；`oberon/`：GitLab connector (選用，唯一持有 bot token；同一個 image 另有 oberon-github 的 `serve-github` (GitHub connector，選用) 與一次性的 `github-fetch`，不持有 token)；`titania/`：WebUI (選用；`src/` 伺服器、`web/` 前端、`proto/` 與 core 共用的驗證規則與控制通道訊息)；`umbriel/`：HTTPS 轉送的 reverse proxy (有 HTTPS 轉送時才執行，沒有網路) (Rust 衛星各自有 `Cargo.toml`、`Cargo.lock`)
+    - `ariel/`：egress (Squid)；`portia/`：套件 proxy；`prospero/`：稽核；`cressida/`：套件檢查 (漏洞、授權、來源；選用，不持有 token)；`miranda/`：agent 與 core 之間的 MCP relay；`oberon/`：GitLab connector (選用，唯一持有 bot token；同一個 image 另有 oberon-github 的 `serve-github` (GitHub connector，選用) 與一次性的 `github-fetch`，不持有 token)；`titania/`：WebUI (選用；`src/` 伺服器、`web/` 前端、`proto/` 與 core 共用的驗證規則與控制通道訊息)；`umbriel/`：HTTPS 轉送的 reverse proxy (有 HTTPS 轉送時才執行，沒有網路)；同一個 image 的 `relay` 是資料庫備庫那台的轉接容器 `db-relay` (Rust 衛星各自有 `Cargo.toml`、`Cargo.lock`)
 - `runtime/`：內嵌在 binary、寫到 `~/.uran/build` 的部署內容 (`core/src/assets.rs`)
-    - `compose.yml`：所有服務 (含 agent 容器，`db` 為選用 profile；`github` profile 為 GitHub connector 的 oberon-github 與 egress-github，`github-fetch` profile 為一次性的 github-fetch 與 egress-github-fetch，`sca` profile 為 cressida 與 egress-cressida，`https` profile 為 umbriel，`components` profile 為一次性的 env-store、env-owner、env-tags、env-rust 與 egress-components)；`compose.podman.yml` 為 Podman 覆寫
+    - `compose.yml`：所有服務 (含 agent 容器，`db` 為選用 profile；`github` profile 為 GitHub connector 的 oberon-github 與 egress-github，`github-fetch` profile 為一次性的 github-fetch 與 egress-github-fetch，`sca` profile 為 cressida 與 egress-cressida，`https` profile 為 umbriel，`db-relay` profile 為 db-relay，`components` profile 為一次性的 env-store、env-owner、env-tags、env-rust 與 egress-components)；`compose.podman.yml` 為 Podman 覆寫
     - `agent/`：agent image (`Containerfile`、entrypoint、`uran-connect` (經 egress 的 TCP 連線)、`env/` (環境元件的寫入、查詢與版本選擇腳本))
     - `config/`：掛進容器的設定 (allowlist、portia.toml、managed-settings.json、managed-mcp.json 等)
     - `skills/uran/`：給沙箱內 agent 的 `uran` Skill (唯讀掛為 managed Skill)；tool 或行為有變更時同步更新
@@ -64,7 +66,9 @@
     - `improve.md`：自我改善 (Agent 的檢討、重複的狀況、匯出)
     - `mcp-servers.md`：agent 可接的外部 MCP Server
     - `mcp-tools.md`：agent 可用的 MCP tool 與要核准的操作 (tool 有變更時同步更新)
+    - `backup.md`：備份與還原
     - `hosts.md`：連到遠端的 uran (設定、權限、斷線、協定)
+    - `encryption.md`：加密 Secret、機密檔案與私鑰，解鎖遠端的主機與撤銷
     - `web/`：WebUI (`README.md` 行為與權限、`validation.md` 資料驗證、`screens.md` 畫面、`components.md` 共用元件與顯示、`design.md` 設計規範與檢查流程、`api.md` 前端 API 與控制通道、`modes.md` 工作模式、`schedules.md` 排程、`flows.md` 流程、`lobby.md` 對話大廳、`inbox.md` 待辦、`reviews.md` 送出前的審核、`confirmations.md` 追認)
     - `gitlab/`：GitLab connector (`README.md` 使用、`architecture.md`、`configuration.md`)
     - `github/`：GitHub connector (`README.md` 使用、`configuration.md`)
@@ -90,6 +94,12 @@ CI 的 `cargo test` 另設 `URAN_REQUIRE_TOOL_TESTS=1`、`URAN_REQUIRE_HELPER_TE
 
 ```sh
 CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo env URAN_REQUIRE_ROOT_TESTS=1" cargo test --locked --test decoy_watch
+```
+
+資料庫的一主一備 (`core/tests/db_pair.rs`，CI 在 `protocol` job；需要 root、`ip`、PostgreSQL 與建置好的 umbriel，在 `core/`)：
+
+```sh
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo env URAN_REQUIRE_PG_TESTS=1 URAN_TEST_UMBRIEL_BIN=$PWD/../moons/umbriel/target/debug/umbriel" cargo test --locked --test db_pair
 ```
 
 WebUI 前端 (在 `moons/titania/web`，於 node 容器內執行；不執行套件的 install script)：

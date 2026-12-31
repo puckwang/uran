@@ -87,7 +87,7 @@ describe("Agent 與任務", () => {
   });
 
   it("路由：舊的 Auto 頁導到任務、新的設定分頁", () => {
-    expect(parseRoute("#/auto")).toEqual({ page: "tasks", id: null, filter: { status: "open", q: "" } });
+    expect(parseRoute("#/auto")).toEqual({ page: "tasks", id: null, filter: { status: "open", agent: "", q: "" } });
     expect(parseRoute("#/auto/x")).toEqual({ page: "overview" });
     expect(parseRoute("#/audit/auto")).toEqual({ page: "audit", tab: "runs", q: "" });
     for (const s of ["claude", "mirror"] as const) expect(parseRoute(`#/settings/${s}`)).toEqual({ page: "settings", section: s });

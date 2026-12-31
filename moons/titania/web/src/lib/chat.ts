@@ -581,14 +581,14 @@ function resultFields(text: string): Record<string, unknown> | null {
   }
 }
 
-/** 主對話以 `spawn_thread` 開的 Thread：結果的 `thread_id` (小寫 UUID，在其他主機的為 `<主機>/<UUID>`) 與 Agent；不是或結果不合格式時為 null */
+/** 主對話以 `spawn_thread` 開的 Thread：結果的 `thread_id` (小寫 UUID，在其他主機的為 `<主機>:<UUID>`) 與 Agent；不是或結果不合格式時為 null */
 export function spawnedThread(it: Item): { id: string; host?: string; agent: string } | null {
   if (it.kind !== "tool" || it.tool !== "mcp__uran__spawn_thread" || it.result === null || it.result.error) return null;
   try {
     const v = resultFields(it.result.text);
     if (v === null) return null;
     const { thread_id: id, agent } = v as { thread_id?: unknown; agent?: unknown };
-    const at = typeof id === "string" ? /^(?:([a-z][a-z0-9-]{0,31})\/)?([0-9a-f-]+)$/.exec(id) : null;
+    const at = typeof id === "string" ? /^(?:([a-z][a-z0-9-]{0,31})[:/])?([0-9a-f-]+)$/.exec(id) : null;
     if (at === null || !CHAT_ID_RE.test(at[2]!)) return null;
     return { id: at[2]!, ...(at[1] === undefined ? {} : { host: at[1] }), agent: typeof agent === "string" ? clean(agent) : "" };
   } catch {
@@ -838,15 +838,15 @@ export interface ChatGroup<T> {
 
 /**
  * 把 Thread 收到開它的對話底下：上一層在清單上時移到它底下，下層的再往下一層；
- * 上一層不在清單上 (已封存、被篩掉) 的 Thread 留在原位
+ * 上一層不在清單上 (被篩掉) 的 Thread 留在原位。`parentOf`：改收到別段底下 (上一層沒有列出時)
  */
-export function nestThreads<T extends { id: string; parent?: string | null }>(rows: T[]): ChatGroup<T>[] {
+export function nestThreads<T extends { id: string; parent?: string | null }>(rows: T[], parentOf: (r: T) => string | null | undefined = (r) => r.parent): ChatGroup<T>[] {
   const by = new Map(rows.map((r) => [r.id, r]));
   const topOf = (r: T): T => {
     let top = r;
     // 層數最多 3，另防資料互相指向
     for (let i = 0; i < 8; i++) {
-      const p = by.get(top.parent ?? "");
+      const p = by.get(parentOf(top) ?? "");
       if (!p || p === top) return top;
       top = p;
     }
@@ -856,7 +856,7 @@ export function nestThreads<T extends { id: string; parent?: string | null }>(ro
   const under = new Map<string, T[]>();
   for (const r of rows) {
     if (topOf(r) === r) tops.push(r);
-    else under.set(r.parent!, [...(under.get(r.parent!) ?? []), r]);
+    else under.set(parentOf(r)!, [...(under.get(parentOf(r)!) ?? []), r]);
   }
   const below = (id: string, level: number): ChatGroup<T>["threads"] => (under.get(id) ?? []).flatMap((chat) => [{ chat, level }, ...below(chat.id, level + 1)]);
   return tops.map((chat) => ({ chat, threads: below(chat.id, 1) }));
@@ -876,7 +876,7 @@ export type WakeState = "waiting" | "review" | "idle" | "failed" | "approval";
 export type NoticeLine =
   | { kind: "unsent"; text: string }
   | { kind: "thread"; id: string; host?: string; state: WakeState; text?: string }
-  | { kind: "peer"; id: string; text: string }
+  | { kind: "peer"; id: string; host?: string; text: string }
   | { kind: "schedule"; title: string }
   | { kind: "wake"; title: string }
   | { kind: "watch"; title: string }
@@ -884,11 +884,11 @@ export type NoticeLine =
   | { kind: "run"; id: number; state: "start" | "done" | "stopped"; title: string }
   | { kind: "text"; text: string };
 
-/** 在其他主機的 Thread 前面有主機的名稱 */
-const WAKE_LINE = /^thread:(?:([a-z][a-z0-9-]{0,31})\/)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(waiting|review|idle|failed|approval)$/;
+/** 在其他主機的 Thread 前面有主機的名稱；以前存下的以 `/` 隔開 */
+const WAKE_LINE = /^thread:(?:([a-z][a-z0-9-]{0,31})[:/])?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(waiting|review|idle|failed|approval)$/;
 
 /** 其他 Thread 送來的訊息：這一行之後以 `> ` 開頭的各行是訊息 (core 加上的，訊息不能偽造其他通知)；Thread 通知之後的是它的回覆 */
-const PEER_LINE = /^peer:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+const PEER_LINE = /^peer:(?:([a-z][a-z0-9-]{0,31}):)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 
 /** 排程與流程開始的回合、Agent 設的稍後喚醒到期、盯的 MR 有變動 (core/src/commands/schedules.rs 的 shown) */
 const TIMED_LINE = /^(schedule|wake|watch|flow):(.+)$/;
@@ -914,7 +914,7 @@ export function noticeLines(text: string): NoticeLine[] {
     const peer = PEER_LINE.exec(line);
     const open = out[out.length - 1];
     if (peer) {
-      out.push({ kind: "peer", id: peer[1]!, text: "" });
+      out.push({ kind: "peer", id: peer[2]!, ...(peer[1] === undefined ? {} : { host: peer[1] }), text: "" });
       continue;
     }
     if ((open?.kind === "peer" || open?.kind === "thread") && line.startsWith("> ")) {
@@ -980,4 +980,17 @@ export function permitSections(tool: string, input: string): { label: string; te
     out.push({ label: clean(k), text: cleanBlock(JSON.stringify(val)), code: true });
   }
   return out.length > 0 ? out : null;
+}
+
+/** 主對話傳給其他主機的 Thread 時，uran 複製的使用者原文 (同 core `threads::quote_far`)：給 Agent 看的，畫面上改成引用 */
+const QUOTED = "The user said (copied by uran):\n";
+
+/** 主對話的訊息拆成引用的使用者原文與它自己寫的；沒有引用時 `quote` 為 null */
+export function splitQuote(text: string): { quote: string | null; text: string } {
+  if (!text.startsWith(QUOTED)) return { quote: null, text };
+  const lines = text.slice(QUOTED.length).split("\n");
+  const own = lines.findIndex((l) => !l.startsWith(">"));
+  const said = own < 0 ? lines : lines.slice(0, own);
+  if (said.length === 0) return { quote: null, text };
+  return { quote: said.map((l) => l.replace(/^> ?/, "")).join("\n"), text: own < 0 ? "" : lines.slice(own).join("\n").trimStart() };
 }

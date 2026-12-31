@@ -115,8 +115,9 @@ test("待辦的提醒：分到審核、通知；嚴重度、時間與動作，�
   await expect(main.getByRole("region", { name: "通知", exact: true }).locator(".al-list .al-t")).toHaveText([/^2 個環境容器的設定已變更/, /^訂閱配額每週已用 87%/, /^系統套件或 Chromium 已安裝 9 天/]);
   // 嚴重度用 ! 圖示 (紅為嚴重、黃為注意)，有時間的顯示時間
   await expect(main.locator(".sev.bad")).toHaveCount(1);
+  // 假資料是 25 分鐘前：剛過午夜時會多顯示日期
   const first = review.locator(".al-list li").first();
-  await expect(first.locator(".al-time")).toHaveText(/^\d{2}:\d{2}$/);
+  await expect(first.locator(".al-time")).toHaveText(/^(\d{2}\/\d{2} )?\d{2}:\d{2}$/);
   await expect(first.getByRole("button", { name: /^略過/ })).toHaveCount(0);
 });
 
@@ -602,19 +603,19 @@ test("Agent：指揮的細項 (數量的範圍與互相限制、互傳訊息、�
   await login(page);
   await page.goto("/#/agents/main?section=modes");
   const co = page.getByRole("region", { name: "模式" }).getByRole("region", { name: "指揮" });
-  const active = co.getByLabel("同時進行", { exact: true });
+  const active = co.getByLabel("每段對話同時進行最多");
   // 超出範圍：離開欄位時還原並說明
   await active.fill("99");
   await active.press("Tab");
   await expect(active).toHaveValue("4");
   await expect(active).toHaveAttribute("aria-invalid", "true");
   // 別的欄位改了、這一欄打錯就按儲存：不送出，焦點回到還原的欄位
-  await co.getByLabel("每小時喚醒").fill("13");
+  await co.getByLabel("每小時最多喚醒主對話").fill("13");
   await active.fill("99");
   await page.getByRole("button", { name: "儲存 Agent 設定" }).click();
   await expect(active).toBeFocused();
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  await expect(page.getByText("沒有儲存：「同時進行」要 1–16 的整數，已還原為 4")).toBeVisible();
+  await expect(page.getByText("沒有儲存：「每段對話同時進行最多」要 1–16 的整數，已還原為 4")).toBeVisible();
   // 換到別的區塊才儲存：切回模式、移到那個欄位並說明
   await active.fill("99");
   await page.locator('a[href="#/agents/main?section=run"]').click();
@@ -622,9 +623,9 @@ test("Agent：指揮的細項 (數量的範圍與互相限制、互傳訊息、�
   await expect(active).toBeHidden();
   await page.getByRole("button", { name: "儲存 Agent 設定" }).click();
   await expect(active).toBeFocused();
-  await expect(page.getByText("沒有儲存：「同時進行」要 1–16 的整數，已還原為 4")).toBeVisible();
+  await expect(page.getByText("沒有儲存：「每段對話同時進行最多」要 1–16 的整數，已還原為 4")).toBeVisible();
   // 關掉指揮後欄位停用：不再擋住儲存
-  await co.getByLabel("每小時喚醒").fill("12");
+  await co.getByLabel("每小時最多喚醒主對話").fill("12");
   await active.fill("99");
   await active.press("Tab");
   await co.getByRole("switch", { name: "指揮", exact: true }).click();
@@ -632,15 +633,15 @@ test("Agent：指揮的細項 (數量的範圍與互相限制、互傳訊息、�
   await expect(page.getByText("已儲存 Agent 設定")).toBeVisible();
   await page.request.get("/__e2e/reset");
   await page.reload();
-  await co.getByLabel("每小時喚醒").fill("12");
+  await co.getByLabel("每小時最多喚醒主對話").fill("12");
   // 超過整棵樹：不送出
   await active.fill("12");
   await active.press("Enter");
   await page.getByRole("button", { name: "儲存 Agent 設定" }).click();
-  await expect(co.getByRole("alert")).toContainText("不能超過「整棵樹」(8)");
+  await expect(co.getByRole("alert")).toContainText("不能超過「所有層合計」(8)");
   await expect(active).toBeFocused();
-  await co.getByLabel("整棵樹同時進行").fill("12");
-  await co.getByLabel("等幾秒生效").fill("0");
+  await co.getByLabel("所有層合計同時進行最多").fill("12");
+  await co.getByLabel("代核准後等").fill("0");
   // 逐項勾選，也能整組全選、清除
   const all = co.getByLabel("權限詢問：全選");
   await all.click();
@@ -655,7 +656,7 @@ test("Agent：指揮的細項 (數量的範圍與互相限制、互傳訊息、�
   await co.getByRole("switch", { name: "Thread 互傳訊息" }).click();
   await page.getByRole("button", { name: "儲存 Agent 設定" }).click();
   const loosen = page.getByRole("dialog", { name: "放寬工作模式" });
-  await expect(loosen).toContainText("代你核准 Bash、同時進行 12 個、整棵樹同時進行 12 個、代核准立即生效、Thread 互傳訊息");
+  await expect(loosen).toContainText("代你核准 Bash、同時進行 12 個、所有層合計同時進行 12 個、代核准立即生效、Thread 互傳訊息");
   await expect(loosen).toContainText("Thread 的指令不再等你看過");
   await loosen.getByRole("button", { name: "儲存" }).click();
   const instant = page.getByRole("dialog", { name: "代核准立即生效" });
@@ -704,7 +705,7 @@ test("Agent：刪除 (確認說明保留 workspace；有 session、被指定任�
   const mr = page.getByRole("dialog", { name: "由 MR 或 Issue 建立任務" });
   await mr.getByLabel("專案").fill("group/app");
   await mr.getByLabel("MR (iid)").fill("5");
-  await page.getByRole("combobox", { name: "Agent", exact: true }).click();
+  await mr.getByRole("combobox", { name: "Agent", exact: true }).click();
   await page.getByRole("option", { name: "reviewer", exact: true }).click();
   await mr.getByRole("button", { name: "建立任務" }).click();
   await expect(mr).toBeHidden();
@@ -808,11 +809,11 @@ test("稽核：內層選單、摘要、主機的篩選、Tool 的 agent 篩選�
   await page.goto("/#/audit");
   const sub = page.getByRole("navigation", { name: "稽核" });
   await expect(page.locator("main h1")).toHaveText("稽核紀錄");
-  await expect(sub.getByRole("link")).toHaveText(["摘要", "主機", "任務事件", "Tool", "拒絕的操作", "網站", "套件", "任務執行 log", "Daemon log"]);
+  await expect(sub.getByRole("link")).toHaveText(["摘要", "管理操作", "任務事件", "Tool", "拒絕的操作", "網站", "套件", "任務執行 log", "Daemon log"]);
   await expect(page.locator(".au-card").first()).toContainText("412");
   await expect(page.locator("main")).not.toContainText("Prompt");
 
-  await sub.getByRole("link", { name: "主機" }).click();
+  await sub.getByRole("link", { name: "管理操作" }).click();
   const range = page.locator(".foot-range");
   await expect(range).toHaveText("1 - 50 / 250");
   const req = page.waitForRequest((r) => /\/api\/audit\/host\?days=7&q=&category=logins&origin=all&event=&page=1&size=50$/.test(r.url()));

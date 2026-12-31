@@ -388,7 +388,7 @@ test("稽核：來源、關鍵字、分頁", async ({ page }) => {
   await page.getByRole("navigation", { name: "稽核" }).getByRole("link", { name: "任務事件" }).click();
   await expect(pager.locator("[aria-current=page]")).toHaveText("1");
   await expect(page.locator("table.grid tbody tr:not(.au-day)").first()).toContainText("task_claimed");
-  await page.getByRole("navigation", { name: "稽核" }).getByRole("link", { name: "主機" }).click();
+  await page.getByRole("navigation", { name: "稽核" }).getByRole("link", { name: "管理操作" }).click();
   await expect(page).toHaveURL(/#\/audit\/host$/);
   await expect(page.locator("table.grid tbody tr:not(.au-day)").first()).not.toContainText("task_claimed");
   await page.getByLabel("關鍵字").fill("settings_changed");
@@ -913,7 +913,7 @@ test("cookie 被 localhost 其他 port 的伺服器拿到：只有 cookie 無法
   const calls: [string, string][] = [
     ["GET", "/api/session"],
     ["GET", "/api/overview"],
-    ["GET", "/api/tasks?status=all&q="],
+    ["GET", "/api/tasks?status=all&q=&agent="],
     ["GET", "/api/settings/network"],
     ["GET", "/api/settings/secrets"],
     ["POST", "/api/tasks"],
@@ -1345,7 +1345,7 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   // 預設為一般
   await expect(page).toHaveURL(/#\/settings\/general$/);
   const sub = page.getByRole("navigation", { name: "設定" });
-  await expect(sub.getByRole("link")).toHaveText(["一般", "功能", "工作模式", "任務佇列", "Agent 共用設定", "GitLab", "MR、Issue", "Push 與留言", "權限", "內建規則", "WebUI", "網路白名單", "套件白名單", "私有 registry", "管理 Agent", "管理環境", "Secret", "Claude", "維護", "版本"]);
+  await expect(sub.getByRole("link")).toHaveText(["一般", "功能", "工作模式", "任務佇列", "Agent 共用設定", "GitLab", "MR、Issue", "Push 與留言", "權限", "內建規則", "WebUI", "主機連線", "網路白名單", "套件白名單", "私有 registry", "管理 Agent", "管理環境", "Secret", "Claude", "維護", "版本"]);
   await expect(sub.getByRole("link", { name: "一般" })).toHaveAttribute("aria-current", "page");
   // 不提 CLI 指令、設定鍵與級別
   await expect(page.locator("main")).not.toContainText(/uran (?=[a-z])/);
@@ -1444,7 +1444,21 @@ test("設定表單：分頁、唯讀、修改才可儲存、送出中轉圈、�
   await expect(page.locator(".frow", { has: page.getByText("Port", { exact: true }) }).locator(".frow-t")).toHaveText("1781");
   await expect(page.locator(".frow", { hasText: "帳號" }).first().locator("input")).toHaveCount(0);
   await expect(page.getByRole("switch", { name: "啟用" })).toBeDisabled();
-  await expect(page.locator(".frow", { hasText: "密碼" }).locator(".frow-t")).toHaveText(/^最後變更 \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+  await expect(page.locator(".frow", { hasText: "密碼" }).first().locator(".frow-t")).toHaveText(/^最後變更 \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+  // HTTPS 轉送的 port 可以改；太小的在輸入時就說明
+  const dev = page.getByLabel("HTTPS 轉送的 port");
+  await expect(dev).toHaveValue("1782");
+  await dev.fill("80");
+  await expect(page.locator(".frow", { has: dev }).getByRole("alert")).toHaveText("1024 到 65535");
+  await dev.fill("1790");
+  await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
+  await expect(page.getByRole("status")).toHaveText("已儲存");
+  await expect(dev).toHaveValue("1790");
+  // 其他的寫出指令與後果
+  const user = page.locator(".frow", { has: page.getByText("帳號", { exact: true }) }).first();
+  await user.getByRole("button", { name: "編輯指引" }).click();
+  await expect(user.locator("code")).toHaveText(["uran config set web.user uran", "uran start"]);
+  await expect(page.locator(".frow", { has: page.getByText("憑證", { exact: true }) })).toContainText("自備，2027-06-01 到期");
   const idle = page.getByLabel("閒置登出 (分鐘)");
   await expect(idle).toBeEnabled();
   await expect(idle).toHaveValue("30");
@@ -1463,8 +1477,8 @@ test("設定：待追認的鍵存成提案，可取消", async ({ page }) => {
   await page.goto("/#/settings/general");
   const ws = page.locator(".frow", { hasText: "Workspace" });
   // 既有的提案：ⓘ 顯示提議的值與套用方式 (uran confirm)
-  await expect(ws.locator(".pend")).toHaveText("要在終端機確認");
-  await expect(ws.locator(".pend").getByRole("img")).toHaveAttribute("aria-label", "提議的值：/Volumes/Data/uran-workspace。在終端機執行 uran confirm 才套用 (輸入框是目前的值)");
+  await expect(ws.locator(".pend")).toHaveText("要確認");
+  await expect(ws.locator(".pend").getByRole("img")).toHaveAttribute("aria-label", "提議的值：/Volumes/Data/uran-workspace。確認後才套用 (輸入框是目前的值)");
   await expect(ws.getByRole("textbox")).toHaveValue("/home/uran/uran-workspace");
   await ws.getByRole("button", { name: "取消" }).click();
   await expect(ws.locator(".pend")).toHaveCount(0);
@@ -1645,7 +1659,7 @@ test("Secret：只寫、不回填、不顯示輸入的值；只有 4 個名稱 (
   await expectClean(page, w);
 });
 
-test("Agent：面板的用量 (token、tool 與失敗、skill)；沒有回報的 Auto 執行顯示 hook 警示", async ({ page }) => {
+test("Agent：面板的用量與用量分析同一個畫面；沒有回報的 Auto 執行顯示 hook 警示", async ({ page }) => {
   const w = await watch(page);
   await login(page);
   await page.goto("/#/agents");
@@ -1653,13 +1667,11 @@ test("Agent：面板的用量 (token、tool 與失敗、skill)；沒有回報的
   await card("reviewer").getByRole("link", { name: "reviewer 的詳細" }).click();
   const blade = page.locator("main");
   await page.getByRole("navigation", { name: "Agent 的區塊" }).getByRole("link", { name: "用量" }).click();
+  // 與用量分析同一個畫面，只看這個 Agent
   const usage = blade.getByRole("region", { name: "用量" });
-  await expect(usage.getByRole("heading")).toContainText("近 7 天");
-  await expect(usage.getByRole("table", { name: "Token" }).locator("tbody td")).toHaveText(["claude-x", "12,000", "3,400", "50,000", "800", "9", "—"]);
-  const tools = usage.getByRole("table", { name: "Tool" });
-  await expect(tools.locator("tbody tr").first().locator("td")).toHaveText(["Bash", "12", "2"]);
-  await expect(tools.locator("tbody tr").first().locator("td").nth(2)).toHaveClass(/ag-fail/);
-  await expect(usage.getByRole("table", { name: "Skill" }).locator("tbody td")).toHaveText(["pdf", "1"]);
+  await expect(usage.getByRole("heading", { name: /^用量/ })).toContainText("最後回報");
+  await expect(usage.getByRole("button", { name: "7 天", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(usage.getByRole("combobox", { name: "Agent" })).toHaveCount(0);
   await expect(usage.getByRole("alert")).toHaveCount(0);
   await page.getByRole("navigation", { name: "位置" }).getByRole("link", { name: "Agent" }).click();
   await card("main").getByRole("link", { name: "main 的詳細" }).click();
@@ -1752,8 +1764,8 @@ test("設定 → 資料庫：轉送到主機 (預設關閉；開關在這頁最�
   await expect(card.getByLabel("主機 port")).toHaveValue("15432");
   await expect(card).not.toContainText("轉送中");
   // 說明在 ⓘ，不顯示密碼
-  await card.getByRole("button", { name: "說明" }).hover();
-  await expect(page.locator(".tip-layer")).toContainText("uran db url");
+  await card.getByRole("button", { name: "怎麼取得" }).click();
+  await expect(card.locator("code")).toHaveText("uran db url");
   await expect(card).not.toContainText("password");
   // port 檢查
   await card.getByLabel("主機 port").fill("22");

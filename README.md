@@ -59,7 +59,9 @@ Except for the Quick start, the documents below are in Traditional Chinese.
 | Task List, approvals, usage, decoys | [Task List](docs/tasks.md) |
 | Trust boundaries, credentials, known risks | [Security](docs/security.md) |
 | The commands | [CLI](docs/cli/README.md): [Agents and Environments](docs/cli/agents.md), [Tasks and approvals](docs/cli/tasks.md), [Network and packages](docs/cli/policy.md), [SSH](docs/cli/ssh.md), [Claude settings](docs/cli/claude.md) |
+| Backups and restoring them | [Backup](docs/backup.md) |
 | Using uran on other computers | [Remote uran](docs/hosts.md) |
+| Encrypting secrets and keys, removing a computer | [Encryption](docs/encryption.md) |
 | Data directory, settings, secrets | [Configuration](docs/configuration.md) |
 | Layers of Claude settings | [Claude settings](docs/claude-settings.md) |
 | The web admin UI | [WebUI](docs/web/README.md), [Data validation](docs/web/validation.md), [Shared components](docs/web/components.md), [GitLab page](docs/web/gitlab.md) |

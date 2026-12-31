@@ -7,13 +7,13 @@ use uran_web_proto::Username;
 use uran_web_proto::agents::{MirrorDelete, RepoRemove};
 use uran_web_proto::permissions::{PermissionMode, PermissionView, PermissionsSet};
 use uran_web_proto::registry::{
-    PublicRedirect as WebRedirect, UpstreamAdd, UpstreamAuth, UpstreamEcosystem, UpstreamOrder, UpstreamRedirect,
-    UpstreamRemove, UpstreamView,
+    PublicRedirect as WebRedirect, UpstreamAdd, UpstreamAuth, UpstreamCredential, UpstreamEcosystem, UpstreamOrder,
+    UpstreamRedirect, UpstreamRemove, UpstreamView,
 };
 use uran_web_proto::settings::{MigrationApply, MigrationView};
 
 use super::web::{
-    Masker, OpResult, apply_settings, audit_first, internal, load_cfg, settings_lock, to_value, write_lock,
+    Masker, OpResult, apply_saved, apply_settings, audit_first, internal, load_cfg, settings_lock, to_value, write_lock,
 };
 use super::{Context, policy};
 use crate::cli::{Ecosystem, Service};
@@ -182,6 +182,41 @@ pub(super) fn upstreams_add(ctx: &Context, mask: &Masker, actor: &Username, a: &
         b.restore(&ctx.home);
     }
     saved
+}
+
+/// `upstreams.credential`：同 `uran secret set registry-<名稱>`，換一個私有上游的憑證並重建 portia
+pub(super) fn upstreams_credential(ctx: &Context, mask: &Masker, actor: &Username, a: &UpstreamCredential) -> OpResult {
+    let (_g, _lock, cfg) = write_lock(ctx)?;
+    let name = a.name.as_str();
+    let up =
+        policy::upstream_with_auth(&cfg, name).ok_or_else(|| format!("no upstream named {name} needs a credential"))?;
+    if up.url.as_deref() != Some(a.url.as_str()) {
+        return Err(format!(
+            "{name} has another address on this computer; its settings are not up to date yet"
+        ));
+    }
+    let value = a.credential.expose();
+    policy::check_credential(up.auth, value).map_err(err)?;
+    let secret = up
+        .secret()
+        .ok_or_else(|| format!("no upstream named {name} needs a credential"))?;
+    audit_first(
+        ctx,
+        "settings_changed",
+        Some(actor),
+        json!({"key": "secret", "op": "set", "name": secret}),
+    )?;
+    mask.add(value);
+    super::chat::add_secret(value);
+    secrets::set(&ctx.home, &secret, value).map_err(internal)?;
+    // 還缺別的憑證時不重建：Portia 讀不到會拒絕啟動，全部套件都不能裝
+    if !crate::assets::write_registry_credentials(&ctx.home, &cfg)
+        .map_err(internal)?
+        .is_empty()
+    {
+        return Ok(json!({"applied": false}));
+    }
+    apply_saved(ctx, cfg, Service::Portia)
 }
 
 /// 覆寫前的秘密值 (`None`：原本沒有，或是讀不到的殘留)。
@@ -986,6 +1021,28 @@ mod tests {
                 .unwrap();
             assert_eq!(corp["public_redirect"], value);
         }
+
+        // 換憑證：只有需要憑證的上游，值不出現在回覆與稽核
+        let next = "npm_9sT4kW7bQ2xM6vR1";
+        let swap_at = |name: &str, url: &str| {
+            call(
+                &c,
+                "upstreams.credential",
+                json!({"name": name, "url": url, "credential": next}),
+            )
+        };
+        let swap = |name: &str| swap_at(name, "https://npm.corp.example/");
+        // 網址不同 (設定還沒跟上)：憑證不交給另一個網址
+        assert!(err(&swap_at("corp", "https://other.example/")).contains("another address"));
+        assert_ne!(secrets::get(&c.home, "registry-corp").unwrap().as_deref(), Some(next));
+        for name in ["public", "other"] {
+            assert!(err(&swap(name)).contains("needs a credential"), "{name}");
+        }
+        let r = swap("corp");
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(secrets::get(&c.home, "registry-corp").unwrap().as_deref(), Some(next));
+        assert!(!r.to_string().contains(next) && !audits(&c).contains(next));
+        assert!(audits(&c).lines().last().unwrap().contains(r#""name":"registry-corp""#));
 
         // 移除：不存在的拒絕；移除後刪除憑證，稽核記放寬
         assert!(
