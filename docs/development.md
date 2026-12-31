@@ -87,7 +87,7 @@ cd core && URAN_REQUIRE_PROTOCOL_TESTS=1 \
   cargo test --locked --test protocol
 ```
 
-資料庫的一主一備 (`core/tests/db_pair.rs`) 以兩個真的 PostgreSQL、兩個 network namespace 與真的 umbriel 走完複製、斷線、升級、切換與選一台，並確認錯誤的登入都被拒絕。需要 root、`ip` 與 `/usr/lib/postgresql`，缺少時略過；CI 設定 `URAN_REQUIRE_PG_TESTS=1`。
+資料庫的一主一備 (`core/tests/db_pair.rs`) 以兩個真的 PostgreSQL、兩個 network namespace 與真的 umbriel 走完複製、斷線、升級、切換與選一台，並確認錯誤的登入都被拒絕。同一個檔案另以一個 PostgreSQL 測試 Agent 建立的 database：權限、奇怪的名稱、備份與還原。需要 root、`ip` 與 `/usr/lib/postgresql`，缺少時略過；CI 設定 `URAN_REQUIRE_PG_TESTS=1`。
 
 ```sh
 (cd moons/umbriel && cargo build --locked)

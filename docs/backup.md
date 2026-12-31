@@ -20,11 +20,15 @@ next: uran start
 | 內容 | 多久一次 | 保留 |
 |---|---|---|
 | 對話、任務、排程、流程、核准<br/>Agent 的記憶與 `CLAUDE.md`<br/>設定、`~/.uran/claude/` | 有變更時每 15 分鐘 | 最近 7 天每天一份<br/>最近 4 週每週一份 |
-| 內建 PostgreSQL 的 `agent_db` | 每天 | 7 份 |
+| 內建 PostgreSQL 的 `agent_db` 與 Agent [建立的 database](configuration.md#db) | 每天 | 7 份 |
 
 - **不含**：Secret、機密檔案、金鑰、登入、workspace 的檔案、附加與交接的檔案、GitLab 與 GitHub 的 mirror。Agent home 只有記憶與 `CLAUDE.md`
 - 沒有改變的內容各份共用，多一份只多出改變的部分
-- PostgreSQL 超過 2 GiB 時不備份，並發通知
+- PostgreSQL 一份最多 2 GiB
+    - 合計超過時先備份 `agent_db`，再由小到大，放不下的略過。`agent_db` 自己就超過時只略過它
+    - `agent_db` 以外最多 100 個。讀不到的也略過，例如不接受連線的
+    - 只是這次失敗的 (例如資料表被鎖住) 每小時重做，最多三次；同一天只留一份
+    - 略過的列在通知與 `uran backup list`
 - 一小時都沒有備份成功時，在[待辦](web/inbox.md)發通知；原因也列在 `uran backup list`
 - 不需要時以 [`backup.enabled`](configuration.md#backup) 關閉：不再產生新的，舊的留著，還原前另存的那一份照做
 - 一份最多 8 GiB。太大或讀不到的檔案略過，`uran backup list` 寫出幾個
@@ -54,6 +58,13 @@ next: uran start
 有[備庫](hosts.md#資料庫)時在主庫那台還原，備庫跟著改變。
 
 `uran db restore <時間>`，uran 要在執行中。先還原到新的資料庫，成功才換過去；目前的資料先另存一份。Agent 的資料庫連線會中斷一次。
+
+- 預設還原那份備份的每個 database，`uran backup list` 列出名稱。只還原一個：`uran db restore <時間> --database <名稱>`
+- 備份之後才建立的 database 不動
+- 會被換掉、但目前的內容備份不了的 database：不還原，先處理它。其他備份不了的不影響
+- `uran_restore_`、`uran_replaced_` 加 16 位十六進位的名稱是還原暫用的：不備份，下次還原時刪除
+- 某個 database 換不過去時，它保持原樣，並列出已經換好的
+- 以 `ALTER DATABASE … SET` 設的參數不在備份裡
 
 ## 其他主機
 

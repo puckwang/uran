@@ -343,6 +343,7 @@ apply? [yes/no/skip]: yes
 - `enable`、`disable`：啟用、停用內建 PostgreSQL
     - 停用時一併移除 WebUI 設的永久轉送 [`db.forward`](../configuration.md#db)
 - `restore <時間>`：[還原 PostgreSQL 的備份](../backup.md#postgresql)
+    - `--database <名稱>`：只還原這一個 database
 - `standby <主機>`：讓那台主機的 PostgreSQL [跟著這台複製](../hosts.md#資料庫)，它現在的資料先備份再換掉
     - 不加參數：列出兩台的狀況
     - `--stop`：不再複製，兩台各用各的

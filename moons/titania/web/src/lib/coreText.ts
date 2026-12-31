@@ -235,6 +235,7 @@ const SERVER_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [[/^(\S+) shar
 const BACKUP_NOTICE: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^no backup for an hour: (.+)$/s, (m) => `已經一小時沒有備份成功：${m[1]}`],
   [/^the PostgreSQL backup failed: the database is (.+) \(over 2 GiB\).*$/s, (m) => `PostgreSQL 有 ${m[1]}，超過 2 GiB，不會自動備份。請以 uran db forward 連上後自行 pg_dump`],
+  [/^some databases are not backed up: (.+)$/s, (m) => `有 database 沒有備份到：${m[1]}`],
   [/^the PostgreSQL backup failed: (.+)$/s, (m) => `PostgreSQL 備份失敗：${m[1]}`],
 ];
 

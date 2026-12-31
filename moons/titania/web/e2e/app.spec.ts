@@ -1763,6 +1763,16 @@ test("設定 → 資料庫：轉送到主機 (預設關閉；開關在這頁最�
   await toggle("db");
   await expect(card.getByLabel("主機 port")).toHaveValue("15432");
   await expect(card).not.toContainText("轉送中");
+  // 讓 Agent 建立 database：預設關閉，選到時寫出後果
+  const own = page.getByRole("switch", { name: "建立與刪除 database" });
+  await expect(own).not.toBeChecked();
+  await own.click();
+  await expect(page.getByText("任何 Agent 都能刪除其他 Agent 建立的 database")).toBeVisible();
+  await save.click();
+  await expect(save).toBeDisabled();
+  await expect(page.locator(".savebar-n")).toHaveText("");
+  await page.reload();
+  await expect(own).toBeChecked();
   // 說明在 ⓘ，不顯示密碼
   await card.getByRole("button", { name: "怎麼取得" }).click();
   await expect(card.locator("code")).toHaveText("uran db url");

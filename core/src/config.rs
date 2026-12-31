@@ -666,6 +666,9 @@ pub struct DbConfig {
     /// 永久轉送到主機 `127.0.0.1` 的 port (WebUI 設定；預設無 = 不轉送)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forward: Option<u16>,
+    /// Agent 可以建立自己的 database。所有 Agent 共用一個帳號，所以也能刪除彼此的
+    #[serde(default)]
+    pub create_databases: bool,
 }
 
 /// GitLab connector 的設定 (`uran config set gitlab.*`)。啟用時才檢查是否完整。

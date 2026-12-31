@@ -222,6 +222,7 @@ const KEYS: &[&str] = &[
     "agent.decoy_locations",
     "updates.check",
     "backup.enabled",
+    "db.create_databases",
     "sca.enabled",
     "sca.lookup",
     "sca.min_age_days",
@@ -514,6 +515,8 @@ const LEVELS: &[(&str, Level)] = &[
     ("github.approval.create_pr", Level::Direct),
     ("github.repo_claude.keep", Level::Direct),
     ("db.enabled", Level::Direct),
+    // 開啟是放寬 (--yes，WebUI 稽核記 loosening)
+    ("db.create_databases", Level::Direct),
     // WebUI 不能改自己的存取設定
     ("web.enabled", Level::ReadOnly),
     ("web.port", Level::ReadOnly),
@@ -651,6 +654,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 | "suggest_replies"
                 | "relay_words"
                 | "auto_restart"
+                | "create_databases"
         );
     // 同名的欄位：`gitlab.comment_filters.mentions` 是文字，`lobby.mentions` 是數字
     let field = if key == "lobby.mentions" { key } else { field };
@@ -950,6 +954,11 @@ fn browser_view_enabled(old: &Config, new: &Config) -> bool {
     new.agent.browser_view && !old.agent.browser_view
 }
 
+/// Agent 可以建立 database：也能刪除其他 Agent 建立的
+fn databases_opened(old: &Config, new: &Config) -> bool {
+    new.db.create_databases && !old.db.create_databases
+}
+
 /// Claude Code 的使用統計開啟 (使用資料送到 Anthropic)。
 fn telemetry_enabled(old: &Config, new: &Config) -> bool {
     new.agent.telemetry && !old.agent.telemetry
@@ -980,6 +989,7 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
         || quota_resume_loosened(old, new)
         || remote_enabled(old, new)
         || browser_view_enabled(old, new)
+        || databases_opened(old, new)
         || crate::features::turned_on(old, new)
         || new.agents.keys().filter(|a| old.agents.contains_key(*a)).any(|a| {
             let before = crate::permits::approves(old, a);
@@ -1075,6 +1085,8 @@ pub(super) fn loosening_what(old: &Config, new: &Config) -> &'static str {
         "lets the claude.ai account operate the agent from other devices (Remote Control)"
     } else if browser_view_enabled(old, new) {
         "opens a DevTools port inside the agent container so that you can watch and take over its browser"
+    } else if databases_opened(old, new) {
+        "lets agents create databases, and drop the ones that other agents created (they share one account)"
     } else if crate::features::turned_on(old, new) {
         "turns on a feature that starts agent turns by itself (flows, schedules or the lobby)"
     } else if git_loosened(old, new) {
@@ -1343,6 +1355,9 @@ pub(super) fn set_effect(key: &str) -> &'static str {
         "agent.telemetry" | "agent.project_maps" => "saved; applies to the next session",
         "agent.browser_view" => "saved; the view opens or closes now, the browser follows from the next turn",
         "backup.enabled" => "saved; the core daemon applies it within 20 s",
+        "db.create_databases" => {
+            "saved; the core daemon applies it within a few seconds while the database runs (databases that exist stay)"
+        }
         "sca.enabled" => "saved; applies on the next `uran start`",
         k if k.starts_with("sca.") => "saved; applies to the next check",
         "auto_restart" => "saved; the core daemon checks it every 10 s",
@@ -1440,7 +1455,7 @@ pub fn db(ctx: &mut Context, cmd: DbCmd) -> Result<()> {
             return Ok(());
         }
         DbCmd::Forward { host_port } => return super::forward::run_db(ctx, host_port),
-        DbCmd::Restore { time } => return super::backup::restore_db(ctx, &time),
+        DbCmd::Restore { time, database } => return super::backup::restore_db(ctx, &time, database.as_deref()),
         DbCmd::Standby { stop: true, yes, .. } => return db_choice::run(ctx, db_choice::Cli::Stop, yes),
         DbCmd::Standby { host: Some(h), yes, .. } => return db_choice::run(ctx, db_choice::Cli::Standby(h), yes),
         DbCmd::Standby { .. } => return db_choice::run(ctx, db_choice::Cli::Show, true),
@@ -2454,6 +2469,14 @@ mod tests {
     #[test]
     fn optional_parts_are_on_until_you_turn_them_off() {
         let cfg = Config::default();
+        // 預設關閉，開啟才是放寬
+        let on = apply_web(&cfg, "db.create_databases", Some("true")).unwrap();
+        assert!(on.db.create_databases && loosening(&cfg, &on) && !loosening(&on, &cfg));
+        assert!(loosening_what(&cfg, &on).contains("drop the ones that other agents created"));
+        assert_eq!(
+            current_value(&cfg, "db.create_databases"),
+            Some(toml::Value::Boolean(false))
+        );
         for key in ["backup.enabled", "agent.browser_view", "agent.project_maps"] {
             assert_eq!(current_value(&cfg, key), Some(toml::Value::Boolean(true)), "{key}");
             let off = apply_web(&cfg, key, Some("false")).unwrap();

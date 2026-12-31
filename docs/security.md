@@ -862,4 +862,11 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 有備庫時 `pg_hba.conf` 換成固定的內容：經網路的連線都要密碼，`postgres` 不能從網路登入，複製帳號只能複製
     - `db-relay` 沒有自己的網路、掛載與秘密。被攻破時可以讀取、竄改經過的資料庫連線，但 PostgreSQL 的密碼以 SCRAM 驗證，不會經過明文
     - 移除主機時停用複製帳號，並換掉 Agent 帳號的密碼。那台已經複製走的資料收不回來
+- **放寬：Agent 建立 database**：[`db.create_databases`](configuration.md#db) 開啟時，預設關閉
+    - 所有 Agent 共用 `agent_db_user`：任何 Agent 都能讀寫、刪除其他 Agent 建立的 database
+    - 可以建立很多個，佔用磁碟。PostgreSQL 的磁碟用量原本就沒有上限
+    - `agent_db` 的 owner 改為 `postgres`，Agent 不能刪除或改名；關閉設定後維持這樣
+    - 不能建立或修改帳號，連不到 `postgres`；`template1` 也連不到，較早建立的 volume 除外
+    - database 的名稱與內容由 Agent 決定：uran 的備份與還原以 Agent 的帳號連線，不以 superuser 連進 Agent 建立的 database；名稱都經跳脫，不當檔名
+    - Agent 可以讓自己的 database 備份不了，例如不接受連線；uran 會通知，不影響其他 database
 - **共用 kernel**：容器隔離的固有限制
