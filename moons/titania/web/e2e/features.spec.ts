@@ -935,7 +935,7 @@ test("Claude 設定：Skill 與 Plugin 從 GitHub 或 GitLab 新增 (先預覽�
   await expect(dialog.getByLabel("檔案")).toContainText("skills/review/SKILL.md");
   await dialog.getByRole("button", { name: "加入", exact: true }).click();
   await expect(dialog).toBeHidden();
-  await expect(page.getByRole("status").filter({ hasText: "已加入 skills/review" })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "已加入 skills/review；下一個回合生效" })).toBeVisible();
   await expect(rows).toHaveCount(3);
 
   // 放了多個 Skill 的資料夾：一次全部加入；有二進位檔時要輸入來源的 repo

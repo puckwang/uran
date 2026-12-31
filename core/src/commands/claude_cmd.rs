@@ -2,7 +2,7 @@
 //! 所有 agent 共用的使用者層級設定 (`~/.uran/claude/`，容器內唯讀掛載為 `~/.claude/`；plugin 掛在
 //! `/etc/uran/plugins`，以 `--plugin-dir` 載入)。來源是本機路徑、GitHub 或 GitLab 的網址 ([`super::claude_url`])、
 //! `github:` (經 github-fetch 取得，見 [`super::github`])、`gitlab:` 或 `<plugin>@<marketplace>` ([`super::claude_market`])；
-//! 檢查後列出內容，確認才整個取代 (中斷時復原)，下次 `uran start` 重建 agent 容器。
+//! 檢查後列出內容，確認才寫入 (中斷時復原)，不重建 agent 容器，新的 session 或下一個回合生效。
 //! 含 hook 或 MCP server (會在 agent 容器內執行程式) 時要輸入 `yes` 才寫入。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -660,8 +660,7 @@ fn audit(ctx: &Context, event: &str, fields: serde_json::Value) {
 /// 呼叫端持有全域鎖。一次寫入全部項目 (目前的內容加上或取代每個 `base` 底下的檔案) 並記錄來源；任何一項不行就都不寫入。
 /// 預覽之後有人加入或移除了同名的項目時拒絕 (「新增」與「取代」不同，要重新預覽)
 pub fn apply(ctx: &Context, p: Prepared) -> Result<()> {
-    let dir = claude::ensure(&ctx.home)?;
-    let mut files = claude::check(&dir)?;
+    let mut files = claude::read(&ctx.home)?;
     for i in &p.items {
         if (count_under(&files, &i.base) > 0) != i.replacing || case_variant(&files, &i.base).is_some() {
             return Err(Error::new(format!(
@@ -692,8 +691,7 @@ fn record_source(home: &crate::home::Home, base: &str, p: Option<&Record>) {
 /// 移除 `<種類>/<名稱>` (呼叫端持有全域鎖)；回傳移除的檔案數 (不存在時錯誤)
 pub fn remove(ctx: &Context, item: &str) -> Result<usize> {
     let base = check_item(item)?;
-    let dir = claude::ensure(&ctx.home)?;
-    let current = claude::check(&dir)?;
+    let current = claude::read(&ctx.home)?;
     let n = count_under(&current, &base);
     if n == 0 {
         return Err(Error::new(format!("{} is not installed", terminal_safe(&base))));
@@ -718,6 +716,9 @@ pub fn prepare_update(
         ))
     })?;
     let (tree, name) = base.split_once('/').unwrap_or_default();
+    if let Some((_, market)) = super::claude_market::parse_ref(&track) {
+        super::claude_market::forget(ctx, market);
+    }
     // 追蹤的來源一定是遠端：不讀主機上同名的路徑
     let p = prepare(
         ctx,
@@ -879,10 +880,7 @@ fn confirm_and_apply(ctx: &Context, dir: &Path, p: Prepared, yes: bool) -> Resul
     for e in events {
         audit(ctx, "claude_added", e);
     }
-    println!(
-        "saved to {}; applies on the next `uran start` (the agent is recreated when no session is open)",
-        saved.display()
-    );
+    println!("saved to {}; new sessions and the next turn use it", saved.display());
     Ok(())
 }
 
@@ -904,7 +902,9 @@ fn marketplace(ctx: &Context, cmd: MarketplaceCmd) -> Result<()> {
             if let Some(n) = name.as_deref().filter(|n| !valid_name(n)) {
                 return Err(Error::new(format!("invalid name {}", terminal_safe(n))));
             }
-            let (name, man) = m::add(ctx, &url, name.as_deref(), &gitlab)?;
+            let added = m::add(ctx, &url, name.as_deref(), &gitlab);
+            super::github::close(ctx);
+            let (name, man) = added?;
             println!(
                 "added marketplace {} ({} plugins); see `uran claude marketplace browse {}`",
                 terminal_safe(&name),
@@ -919,7 +919,9 @@ fn marketplace(ctx: &Context, cmd: MarketplaceCmd) -> Result<()> {
             Ok(())
         }
         MarketplaceCmd::Browse { name } => {
-            let (man, root) = m::browse(ctx, &name, &gitlab)?;
+            let found = m::browse(ctx, &name, &gitlab);
+            super::github::close(ctx);
+            let (man, root) = found?;
             println!("{} ({})", terminal_safe(&man.name), terminal_safe(&root));
             let info = infos(&ctx.home);
             for e in &man.plugins {
@@ -945,7 +947,7 @@ fn marketplace(ctx: &Context, cmd: MarketplaceCmd) -> Result<()> {
 
 pub fn run(ctx: &Context, cmd: ClaudeCmd) -> Result<()> {
     let dir = claude::ensure(&ctx.home)?;
-    let current = claude::check(&dir)?;
+    let current = claude::read(&ctx.home)?;
     match cmd {
         ClaudeCmd::List => {
             let list = items(&current);
@@ -974,11 +976,14 @@ pub fn run(ctx: &Context, cmd: ClaudeCmd) -> Result<()> {
         ClaudeCmd::Add { path, kind, name, yes } => {
             let p = prepare(ctx, &current, &path, kind, name, true, &|spec| {
                 super::gitlab_src::request(ctx, spec)
-            })?;
-            confirm_and_apply(ctx, &dir, p, yes)
+            });
+            super::github::close(ctx);
+            confirm_and_apply(ctx, &dir, p?, yes)
         }
         ClaudeCmd::Update { item, yes } => {
-            let p = prepare_update(ctx, &current, &item, &|spec| super::gitlab_src::request(ctx, spec))?;
+            let p = prepare_update(ctx, &current, &item, &|spec| super::gitlab_src::request(ctx, spec));
+            super::github::close(ctx);
+            let p = p?;
             if let [i] = p.items.as_slice()
                 && unchanged(&current, i)
             {
@@ -1004,7 +1009,10 @@ pub fn run(ctx: &Context, cmd: ClaudeCmd) -> Result<()> {
                 remove(ctx, &base)?;
             }
             audit(ctx, "claude_removed", json!({"item": base}));
-            println!("removed {}; applies on the next `uran start`", terminal_safe(&base));
+            println!(
+                "removed {}; new sessions and the next turn no longer use it",
+                terminal_safe(&base)
+            );
             Ok(())
         }
     }

@@ -94,8 +94,7 @@ pub(super) fn claude_add(ctx: &Context, mask: &Masker, actor: &Username, a: &Cla
     let source = a.source.as_str();
     // 取得會啟動容器 (github) 或讀 GitLab：先寫稽核
     audit_first(ctx, "claude_add_preview", Some(actor), json!({"source": source}))?;
-    let dir = crate::claude::ensure(&ctx.home).map_err(safe)?;
-    let current = crate::claude::check(&dir).map_err(safe)?;
+    let current = crate::claude::read(&ctx.home).map_err(safe)?;
     let prep = claude_cmd::prepare(
         ctx,
         &current,
@@ -104,8 +103,9 @@ pub(super) fn claude_add(ctx: &Context, mask: &Masker, actor: &Username, a: &Cla
         a.name.as_ref().map(|n| n.as_str().to_string()),
         false,
         &|spec| gitlab_src::web_fetch(ctx, spec),
-    )
-    .map_err(safe)?;
+    );
+    super::github::close_when_idle(ctx);
+    let prep = prep.map_err(safe)?;
     // WebUI 不能讀主機上的路徑：proto 只放行網址、github:、gitlab:、marketplace，這裡再確認取得的是遠端的內容
     if !(prep.source.starts_with(super::github::PREFIX) || prep.source.starts_with(gitlab_src::PREFIX)) {
         return Err("only GitHub and GitLab sources can be added from the WebUI".into());
@@ -117,10 +117,10 @@ pub(super) fn claude_add(ctx: &Context, mask: &Masker, actor: &Username, a: &Cla
 pub(super) fn claude_update(ctx: &Context, mask: &Masker, actor: &Username, a: &ClaudeRemove) -> OpResult {
     let item = claude_cmd::check_item(a.item.as_str()).map_err(safe)?;
     audit_first(ctx, "claude_update_preview", Some(actor), json!({"item": item}))?;
-    let dir = crate::claude::ensure(&ctx.home).map_err(safe)?;
-    let current = crate::claude::check(&dir).map_err(safe)?;
-    let prep =
-        claude_cmd::prepare_update(ctx, &current, &item, &|spec| gitlab_src::web_fetch(ctx, spec)).map_err(safe)?;
+    let current = crate::claude::read(&ctx.home).map_err(safe)?;
+    let prep = claude_cmd::prepare_update(ctx, &current, &item, &|spec| gitlab_src::web_fetch(ctx, spec));
+    super::github::close_when_idle(ctx);
+    let prep = prep.map_err(safe)?;
     if !(prep.source.starts_with(super::github::PREFIX) || prep.source.starts_with(gitlab_src::PREFIX)) {
         return Err("only GitHub and GitLab sources can be updated from the WebUI".into());
     }
@@ -268,10 +268,11 @@ pub(super) fn market_add(ctx: &Context, actor: &Username, a: &MarketAdd) -> OpRe
         Some(actor),
         json!({"source": a.source.as_str()}),
     )?;
-    let (name, _) = super::claude_market::add(ctx, a.source.as_str(), a.name.as_ref().map(|n| n.as_str()), &|spec| {
+    let added = super::claude_market::add(ctx, a.source.as_str(), a.name.as_ref().map(|n| n.as_str()), &|spec| {
         gitlab_src::web_fetch(ctx, spec)
-    })
-    .map_err(safe)?;
+    });
+    super::github::close_when_idle(ctx);
+    let (name, _) = added.map_err(safe)?;
     to_value(ClaudeChanged { item: name })
 }
 
@@ -294,7 +295,9 @@ pub(super) fn market_browse(ctx: &Context, mask: &Masker, actor: &Username, a: &
     let name = a.name.as_str();
     // 取得會啟動容器 (github) 或讀 GitLab：先寫稽核
     audit_first(ctx, "claude_market_browse", Some(actor), json!({"name": name}))?;
-    let (m, root) = super::claude_market::browse(ctx, name, &|spec| gitlab_src::web_fetch(ctx, spec)).map_err(safe)?;
+    let found = super::claude_market::browse(ctx, name, &|spec| gitlab_src::web_fetch(ctx, spec));
+    super::github::close_when_idle(ctx);
+    let (m, root) = found.map_err(safe)?;
     let infos = claude_cmd::infos(&ctx.home);
     to_value(MarketView {
         name: mask.text(&m.name, 64),
@@ -327,8 +330,7 @@ pub(super) fn market_browse(ctx: &Context, mask: &Masker, actor: &Username, a: &
 pub(super) fn claude_remove(ctx: &Context, actor: &Username, a: &ClaudeRemove) -> OpResult {
     let item = claude_cmd::check_item(a.item.as_str()).map_err(safe)?;
     let (_g, _lock, _cfg) = write_lock(ctx)?;
-    let dir = crate::claude::ensure(&ctx.home).map_err(safe)?;
-    let current = crate::claude::check(&dir).map_err(safe)?;
+    let current = crate::claude::read(&ctx.home).map_err(safe)?;
     if !claude_cmd::items(&current).iter().any(|(k, _, _)| *k == item) {
         return Err(format!("{item} is not installed"));
     }

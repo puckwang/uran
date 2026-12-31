@@ -270,7 +270,7 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
     - 主機上改了 managed 設定，執行中的容器立即看得到
     - 「讓 Agent 修改」生效中的 Environment，改用允許編輯 `~/.claude/CLAUDE.md` 的版本
 - **重建**：image、內嵌設定、managed-settings、token、路徑、其他 compose 變數改變時重建
-    - 使用者層級的 Claude 設定改變時也重建
+    - 使用者層級的 Claude 設定改變時不重建：容器[看得到新的內容](claude-settings.md)
     - 掛載配置不符，或容器內的 managed 設定與主機不同時也重建
     - 每個 Environment 的容器各自判斷
     - 仍有該 Environment 的 session 時只警告
@@ -406,7 +406,7 @@ core ◀─ 讀取、列出內容、使用者確認 ── ~/.uran/github/<隨�
 ```
 
 - **容器**：與 oberon 同一個 image，一次性執行，結束即移除
-    - egress-github-fetch 用完由 core 移除
+    - egress-github-fetch 由 core 移除，不讓使用者等它：CLI 在顯示預覽前交給另一個程序移除，WebUI 閒置 60 秒後移除，接著的取得沿用同一個；取得失敗時立即移除，取得途中被中斷時由下一次取得或 daemon 啟動後移除
     - 不放任何 token，不掛 workspace、mirror、Claude 設定
     - 只把 0700 的空輸出目錄 `~/.uran/github/<隨機>/` 掛為 `/out`
     - 根檔案系統唯讀、`/tmp` 為 tmpfs、cap_drop ALL、非 root
@@ -417,7 +417,7 @@ core ◀─ 讀取、列出內容、使用者確認 ── ~/.uran/github/<隨�
     - `@<commit SHA>`：只接受完整的 40 位小寫 SHA
     - `:<分支或 tag>`：先解析成 commit SHA，之後同 `@`，core 確認與記錄解析出的 SHA
     - 同名時分支優先於 tag
-- **取得**：只取指定 commit，先檢查全部項目再寫出
+- **取得**：只取指定 commit 的清單與路徑底下的內容，先檢查全部項目再寫出
     - 有 symlink、submodule、非 UTF-8 或不安全的路徑、大小寫衝突時整個拒絕
     - 超過 4096 個檔案、單檔 8 MiB、總計 64 MiB、32 層時也整個拒絕
 - **寫入 Claude 設定**：之後同本機路徑：core 檢查、列出內容，使用者確認才寫入 `~/.uran/claude/`
@@ -504,7 +504,7 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
     - 成員：oberon-github、egress-github，只在 GitHub connector 啟用時
     - 對外：無，internal
 - `github-fetch-net`
-    - 成員：github-fetch、egress-github-fetch，只在 `uran claude add github:…` 時
+    - 成員：github-fetch、egress-github-fetch，只在 `uran claude add github:…` 時 (egress-github-fetch 最多多留 60 秒)
     - 對外：無，internal
 - `cressida-net`
     - 成員：cressida、egress-cressida，`sca.enabled` 關閉時沒有

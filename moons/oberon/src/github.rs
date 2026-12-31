@@ -273,28 +273,20 @@ fn check_out(out: &Path) -> Result<(), String> {
 }
 
 /// 把 `spec` 從 `url` 取到 `work` (git 的暫存區)，再把一般檔案寫到 `out`。
-/// 先檢查所有項目 (路徑、mode、宣稱的大小) 再寫出；寫出途中失敗 (例如讀到的 blob 超過上限) 時可能已寫出部分檔案，
-/// 由呼叫端 (core) 整個刪除輸出目錄。
+/// 只下載 `spec.path` 底下的內容，先檢查所有項目 (路徑、mode、大小) 才寫出 ([`crate::files::read`])；
+/// 寫出途中失敗時可能已寫出部分檔案，由呼叫端 (core) 整個刪除輸出目錄。
 pub async fn fetch(git: &Git, url: &str, spec: &Spec, work: &Path, out: &Path) -> Result<Summary, String> {
     check_out(out)?;
     let _ = std::fs::remove_dir_all(work);
     std::fs::create_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
-    git.init(work).await?;
-    git.fetch_commit(work, url, &spec.sha).await?;
-    let items = git.ls_tree(work, &spec.sha, &spec.path, MAX_FILES, true).await?;
-    let single_file = items.len() == 1 && !spec.path.is_empty() && items[0].path == spec.path;
-    let plan = plan(&spec.path, items, true)?;
+    let (single_file, files) = crate::files::read(git, url, None, &spec.sha, &spec.path, work).await?;
     let mut bytes = 0;
-    for (rel, id, exec) in &plan {
-        let data = git.blob(work, id, MAX_FILE_BYTES).await?;
+    for (rel, exec, data) in &files {
         bytes += data.len() as u64;
-        if bytes > MAX_TOTAL_BYTES {
-            return Err(format!("larger than {MAX_TOTAL_BYTES} bytes in total"));
-        }
-        write_file(out, rel, &data, *exec)?;
+        write_file(out, rel, data, *exec)?;
     }
     Ok(Summary {
-        files: plan.len(),
+        files: files.len(),
         bytes,
         single_file,
     })

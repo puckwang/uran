@@ -75,7 +75,7 @@ uran claude marketplace remove acme
     - 只差大小寫或 Unicode 正規化的路徑拒絕：macOS 上會互相覆蓋
     - Git LFS 的檔案只會加入 pointer，沒有內容；預覽會提示
     - `#!` 開頭的檔案寫入後可直接執行 (0700)，其他為 0600；不沿用來源的權限
-- **套用**：列出內容，確認後整個取代，同名的取代
+- **套用**：列出內容，確認後才寫入，同名的取代
     - 和既有項目只差大小寫時拒絕：macOS 上是同一個位置，會混在一起
     - 會在 agent 容器內執行程式的內容，或有二進位檔 (不是 UTF-8 或含 NUL) 時，要完整輸入來源的 repo：uran 無法顯示、也不檢查二進位檔的內容，清單標示 `binary`
     - `github:` 為 `owner/repo`
@@ -88,7 +88,7 @@ uran claude marketplace remove acme
     - skill、command 內文的 `` !`指令` `` 與 ```` ```! ```` 區塊 (叫用時先執行)
     - 解析不了的也算，檔名不分大小寫
     - `--yes` 略過確認，非終端機時沒有 `--yes` 拒絕
-    - 下次 `uran start` 重建 agent 容器
+    - 下一個回合與新的 session [生效](../claude-settings.md)，不重建 agent 容器
     - 稽核 `claude_added`，每個項目一筆，含來源、是否取代、二進位檔數與會執行程式的內容
 - **來源紀錄**：只有主機可寫，不掛進容器
     - `list` 在項目後顯示 `from <來源>` 與 `(uran claude update follows <追蹤的來源>)`

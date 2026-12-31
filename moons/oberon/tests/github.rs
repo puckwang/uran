@@ -40,6 +40,9 @@ fn write(dir: &Path, rel: &str, data: &str) {
 fn upstream(dir: &Path) -> String {
     std::fs::create_dir_all(dir).unwrap();
     sh(dir, &["init", "-q", "-b", "main"]);
+    // 同 github.com：支援 partial clone、可以用物件 id 取得
+    sh(dir, &["config", "uploadpack.allowFilter", "true"]);
+    sh(dir, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
     write(dir, "skills/pdf/SKILL.md", "---\nname: pdf\n---\n");
     write(dir, "skills/pdf/scripts/run.sh", "#!/bin/sh\n");
     write(dir, "secrets.txt", "outside");
@@ -98,6 +101,13 @@ async fn fetches_only_the_subdirectory_as_regular_files() {
     assert_eq!(sum.files, 2);
     assert!(!sum.single_file);
     assert_eq!(files(&out), ["SKILL.md", "scripts/run.sh"]);
+    // 其他資料夾的內容沒有下載到暫存區
+    let id = |path: &str| sh(&up, &["rev-parse", &format!("{head}:{path}")]);
+    let have = sh(
+        &work,
+        &["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"],
+    );
+    assert!(have.contains(&id("skills/pdf/SKILL.md")) && !have.contains(&id("secrets.txt")));
     use std::os::unix::fs::PermissionsExt;
     let mode = std::fs::metadata(out.join("scripts/run.sh"))
         .unwrap()
@@ -200,6 +210,37 @@ async fn submodules_are_refused() {
     .unwrap_err();
     assert!(e.contains("submodules"), "{e}");
     assert!(files(&out).is_empty());
+}
+
+/// 過大、只差大小寫的內容一樣整個拒絕，不寫出任何檔案；伺服器不支援 filter 時仍取得到
+#[tokio::test]
+async fn limits_hold_and_servers_without_filters_work() {
+    let tmp = tempfile::tempdir().unwrap();
+    let up = tmp.path().join("up");
+    upstream(&up);
+    write(&up, "big/ok.md", "ok");
+    write(&up, "big/x.bin", &"x".repeat(8 * 1024 * 1024 + 1));
+    write(&up, "case/A.md", "a");
+    write(&up, "case/a.md", "b");
+    sh(&up, &["add", "-A"]);
+    sh(&up, &["commit", "-q", "-m", "more"]);
+    let head = sh(&up, &["rev-parse", "HEAD"]);
+    let url = format!("file://{}", up.display());
+    let work = tmp.path().join("work");
+    for filter in ["true", "false"] {
+        sh(&up, &["config", "uploadpack.allowFilter", filter]);
+        for (path, why) in [("big", "larger than"), ("case", "only in case"), ("skills/pdf", "")] {
+            let out = tmp.path().join(format!("{filter}-{}", path.replace('/', "-")));
+            std::fs::create_dir(&out).unwrap();
+            match fetch(&Git::FILE_FOR_TESTS, &url, &spec(&head, path), &work, &out).await {
+                Ok(s) => assert!(why.is_empty() && s.files == 2, "{path}"),
+                Err(e) => {
+                    assert!(!why.is_empty() && e.contains(why), "{path}: {e}");
+                    assert!(files(&out).is_empty(), "{path}");
+                }
+            }
+        }
+    }
 }
 
 /// 分支與 tag：`ls-remote` 列出 HEAD、分支、tag (annotated tag 另有 `^{}`)，解析成 commit；其他協定拒絕

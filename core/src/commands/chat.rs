@@ -1240,7 +1240,7 @@ fn spawn(ctx: &Context, cfg: &Config, chat: &Chat, spec: &Spec<'_>, tail: &str) 
     if let Some((env, old)) = left {
         kill_in_container(ctx, &env, Some(&old));
     }
-    let plugins = super::services::container_plugins(ctx, &chat.environment);
+    let plugins = crate::claude::installed_plugins(&ctx.home);
     let model = model_for(&ctx.home, chat, a.model.as_deref());
     if let Some(m) = &model {
         Store::open(&ctx.home)?.chat_set_passed_model(&chat.id, m)?;

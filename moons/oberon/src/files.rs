@@ -14,11 +14,11 @@ use crate::github::{MAX_FILES, MAX_TOTAL_BYTES, plan};
 /// 整個取得的期限 (小於 core 的 `CHECKOUT_TIMEOUT`，600 秒)
 const BUDGET: Duration = Duration::from_secs(570);
 
-/// 第一次 fetch 可用的磁碟 (GitLab 不支援 filter 時是整個 commit)：暫存區與 checkout、push 共用，不能寫滿
+/// 第一次 fetch 可用的磁碟 (伺服器不支援 filter 時是整個 commit)：暫存區與 checkout、push 共用，不能寫滿
 const MAX_TREE_DISK: u64 = 768 * 1024 * 1024;
 /// 下載內容可用的磁碟：合計上限，加上壓縮不了的內容與 pack 的額外大小
 const MAX_BLOB_DISK: u64 = MAX_TOTAL_BYTES + MAX_TOTAL_BYTES / 8;
-/// 暫時的錯誤 (限流、GitLab 重啟) 後再試之前等待的秒數
+/// 暫時的錯誤 (限流、伺服器重啟) 後再試之前等待的秒數
 const RETRY_WAITS: [u64; 4] = [2, 10, 30, 60];
 
 /// 路徑底下的檔案；`single`：路徑本身就是檔案 (只有一筆，路徑為檔名)
@@ -49,14 +49,7 @@ pub async fn fetch(
     if !crate::git::valid_sha(sha) {
         return Err("the commit must be a full 40-character lowercase SHA".into());
     }
-    tokio::time::timeout(BUDGET, fetch_all(git, url, auth, sha, path, stage))
-        .await
-        .map_err(|_| {
-            format!(
-                "fetching the files took longer than {} seconds; add a subfolder or try again",
-                BUDGET.as_secs()
-            )
-        })?
+    fetch_all(git, url, auth, sha, path, stage).await
 }
 
 async fn fetch_all(
@@ -69,7 +62,41 @@ async fn fetch_all(
 ) -> Result<Files, String> {
     let work = Work(stage.join(format!("files-{}", crate::checkout::nonce())));
     std::fs::create_dir_all(&work.0).map_err(|e| format!("stage: {e}"))?;
-    let dir = &work.0;
+    let (single, files) = read(git, url, auth, sha, path, &work.0).await?;
+    Ok(Files {
+        single,
+        files: files.into_iter().map(|(rel, _, data)| (rel, data)).collect(),
+    })
+}
+
+/// 把 commit `sha` 底下 `path` 的檔案取到 `dir` (空目錄) 並讀出：(路徑本身就是檔案, (相對路徑, 可執行, 內容))。
+/// 只下載清單與需要的內容；GitHub 來源 ([`crate::github::fetch`]) 共用
+pub(crate) async fn read(
+    git: &Git,
+    url: &str,
+    auth: Option<&str>,
+    sha: &str,
+    path: &str,
+    dir: &Path,
+) -> Result<(bool, Vec<(String, bool, Vec<u8>)>), String> {
+    tokio::time::timeout(BUDGET, read_all(git, url, auth, sha, path, dir))
+        .await
+        .map_err(|_| {
+            format!(
+                "fetching the files took longer than {} seconds; add a subfolder or try again",
+                BUDGET.as_secs()
+            )
+        })?
+}
+
+async fn read_all(
+    git: &Git,
+    url: &str,
+    auth: Option<&str>,
+    sha: &str,
+    path: &str,
+    dir: &Path,
+) -> Result<(bool, Vec<(String, bool, Vec<u8>)>), String> {
     git.init_partial(dir, url).await?;
     retried(&RETRY_WAITS, || {
         within_disk(dir, MAX_TREE_DISK, "this commit", git.fetch_tree(dir, auth, sha))
@@ -86,13 +113,11 @@ async fn fetch_all(
     let items = git.ls_tree(dir, sha, path, MAX_FILES, true).await?;
     let (names, ids): (Vec<_>, Vec<_>) = plan(path, items, true)?
         .into_iter()
-        .map(|(rel, id, _)| (rel, id))
+        .map(|(rel, id, exec)| ((rel, exec), id))
         .unzip();
-    let files = names
-        .into_iter()
-        .zip(git.blobs(dir, &ids, MAX_TOTAL_BYTES).await?)
-        .collect();
-    Ok(Files { single, files })
+    let data = git.blobs(dir, &ids, MAX_TOTAL_BYTES).await?;
+    let files = names.into_iter().zip(data).map(|((rel, exec), d)| (rel, exec, d));
+    Ok((single, files.collect()))
 }
 
 /// 執行 `run`；錯誤是暫時的時，依 `waits` 等待後再試
@@ -109,7 +134,7 @@ async fn retried<F: Future<Output = Result<(), String>>>(
     run().await
 }
 
-/// git 的錯誤是 GitLab 限流 (429) 或暫時不能用 (502、503、504)
+/// git 的錯誤是限流 (429) 或暫時不能用 (502、503、504)
 fn temporary(e: &str) -> bool {
     ["429", "502", "503", "504"]
         .iter()
