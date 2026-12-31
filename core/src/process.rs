@@ -98,14 +98,31 @@ pub fn output_timeout(cmd: &mut Command, timeout: Duration) -> Result<String> {
     String::from_utf8(out).map_err(|_| Error::new(format!("{}: non UTF-8 output", describe(cmd))))
 }
 
-/// 有時間上限的執行，stdin、stdout 接到指定的檔案 (stderr 照常輸出)；逾時即終止並回報錯誤
+/// 有時間上限的執行，stdin、stdout 接到指定的檔案；逾時即終止並回報錯誤。
+/// stderr 不直接輸出 (可能含 agent 寫的文字)：失敗時清理過放進錯誤
 pub fn run_files(cmd: &mut Command, stdin: Stdio, stdout: Stdio, timeout: Duration) -> Result<()> {
+    use std::io::Read;
+    const KEEP: u64 = 16 * 1024;
     let mut child = cmd
         .stdin(stdin)
         .stdout(stdout)
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| Error::io(format!("failed to run {}", describe(cmd)), e))?;
-    wait_timeout(&mut child, cmd, Instant::now(), timeout)
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Some(mut err) = child.stderr.take() {
+        std::thread::spawn(move || {
+            let mut said = Vec::new();
+            let _ = err.by_ref().take(KEEP).read_to_end(&mut said);
+            let _ = tx.send(said);
+            // 其餘的讀掉，子程序才不會卡住
+            let _ = std::io::copy(&mut err, &mut std::io::sink());
+        });
+    }
+    wait_timeout(&mut child, cmd, Instant::now(), timeout).map_err(|e| {
+        let said = rx.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
+        reason_of(&said).map_or(Error::new(e.0.clone()), |why| Error::new(format!("{}: {why}", e.0)))
+    })
 }
 
 /// 等子程序結束 (從 `start` 起算)；非 0 結束即為錯誤，逾時即終止並回報錯誤。
@@ -386,6 +403,33 @@ pub fn succeeds_within(cmd: &mut Command, timeout: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_files_puts_stderr_in_the_error_without_control_characters() {
+        let run = |script: &str| {
+            let mut c = Command::new("sh");
+            run_files(
+                c.args(["-c", script]),
+                Stdio::null(),
+                Stdio::null(),
+                Duration::from_secs(20),
+            )
+        };
+        assert!(run("echo noise >&2").is_ok());
+        let e = run("printf 'bad \\033[2Jname\\nmore' >&2; exit 3").unwrap_err().0;
+        assert!(
+            e.contains("bad") && e.contains("more") && !e.contains(['\u{1b}', '\n']),
+            "{e}"
+        );
+        // 很長的 stderr 不會卡住
+        assert!(
+            run("head -c 1000000 /dev/zero | tr '\\0' x >&2; exit 1")
+                .unwrap_err()
+                .0
+                .len()
+                < 1000
+        );
+    }
 
     #[test]
     fn output_timeout_returns_the_output_or_an_error() {

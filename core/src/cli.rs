@@ -1184,7 +1184,12 @@ pub enum DbCmd {
     /// 停用
     Disable,
     /// 還原 PostgreSQL 的備份 (uran backup list)。會先另存目前的資料
-    Restore { time: String },
+    Restore {
+        time: String,
+        /// 只還原這一個 database；省略時還原那份備份的全部
+        #[arg(long, value_name = "NAME")]
+        database: Option<String>,
+    },
     /// 讓另一台主機的 PostgreSQL 跟著這台複製；不加參數時列出兩台的狀況
     Standby {
         /// uran host list 的名稱。它現在的資料會被換掉 (先備份)

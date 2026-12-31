@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use uran::commands::agent_dbs::{self, Exec};
 use uran::commands::db_pair::{self, Call, Place, Server, Steer};
 use uran::commands::forward;
 use uran::commands::host_forward::{Mux, Reach, Target};
@@ -159,6 +160,19 @@ impl Machine {
         .map(|o| String::from_utf8(o).unwrap().trim().to_string())
     }
 
+    fn dumps(&self) -> PathBuf {
+        self.dir.join("dumps")
+    }
+
+    /// 備份的內容：第 `n` 個 agent 建立的 database，`None` 為 `agent_db`
+    fn dumped(&self, at: i64, n: Option<usize>) -> String {
+        let name = n.map_or(format!("{at}.dump"), |n| format!("{at}-{n}.dump"));
+        let file = std::fs::File::open(self.dumps().join(name)).unwrap();
+        let o = self.inside(&["pg_restore", "-f", "-"]).stdin(file).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8(o.stdout).unwrap()
+    }
+
     fn role(&self) -> Option<Role> {
         uran::db_pair::load(&self.home).map(|p| p.role)
     }
@@ -301,14 +315,7 @@ impl Place for Machine {
     }
 
     fn dump(&self) -> Result<i64> {
-        let ms = uran::time::now_ms();
-        let to = self.dir.join(format!("vol/{ms}.dump")).display().to_string();
-        process::output_bytes_or_reason(
-            &mut self.inside(&["pg_dump", "-U", "agent_db_user", "-d", "agent_db", "-f", &to]),
-            LONG,
-        )
-        .map_err(Error::new)?;
-        Ok(ms)
+        agent_dbs::dump(&|args| self.exec(args), &self.dumps())?.all()
     }
 
     fn password_changed(&self) {
@@ -416,6 +423,27 @@ fn story(mac: &Arc<Machine>, vm: &Arc<Machine>) {
         .unwrap();
     vm.agent("CREATE TABLE old (v text); INSERT INTO old VALUES ('vm only')")
         .unwrap();
+    // Agent 建立的 database 一起備份、一起複製
+    let there = |m: &Machine, db: &str| {
+        let has = format!("SELECT count(*) FROM pg_database WHERE datname = '{db}'");
+        m.agent(&has).as_deref() == Ok("1")
+    };
+    let permit = |m: &Machine, on| agent_dbs::permit(&|args| m.exec(args), on);
+    assert_eq!(permit(vm, true).unwrap(), Some(true));
+    vm.agent("CREATE DATABASE vm_own").unwrap();
+    let small = db_pair::status(&**vm).size;
+    let password = secrets::get(&vm.home, "db-agent-password").unwrap().unwrap();
+    vm.login(
+        "agent_db_user",
+        &password,
+        "vm_own",
+        "CREATE TABLE o AS SELECT 'vm made this' || n FROM generate_series(1, 50000) n",
+    )
+    .unwrap();
+    assert!(
+        db_pair::status(&**vm).size > small + 1_000_000,
+        "all databases are counted"
+    );
     let before = secrets::get(&vm.home, "db-agent-password").unwrap();
     let wire = Wire::new(mac, vm);
 
@@ -433,8 +461,9 @@ fn story(mac: &Arc<Machine>, vm: &Arc<Machine>) {
     });
     // 換掉的內容有備份
     let at = uran::db_pair::load(&vm.home).unwrap().dumped.unwrap();
-    let dump = std::fs::read_to_string(vm.dir.join(format!("vol/{at}.dump"))).unwrap();
-    assert!(dump.contains("vm only"));
+    assert!(vm.dumped(at, None).contains("vm only"));
+    assert!(vm.dumped(at, Some(0)).contains("vm made this"));
+    assert!(!there(vm, "vm_own"), "the whole server was replaced");
 
     // vm 的寫入到主庫，新的表兩台都看得到
     add(vm, "b").unwrap();
@@ -443,6 +472,13 @@ fn story(mac: &Arc<Machine>, vm: &Arc<Machine>) {
         .unwrap();
     assert_eq!(mac.agent("SELECT count(*) FROM more").as_deref(), Ok("1"));
     until("streaming", || db_pair::status(&**mac).streaming);
+
+    // 以主庫那台的設定為準：在備庫那台不改，也不出錯
+    assert_eq!((permit(vm, false).unwrap(), permit(vm, true).unwrap()), (None, None));
+    assert!(vm.agent("CREATE DATABASE shared").is_err());
+    assert_eq!(permit(mac, true).unwrap(), Some(true));
+    vm.agent("CREATE DATABASE shared").unwrap();
+    assert!(there(mac, "shared"));
 
     // 繞過：另一台與它的 agent 拿不到 superuser、複製的帳號不能讀資料、沒有密碼進不來
     let replica = secrets::get(&vm.home, "db-replica-password").unwrap().unwrap();
@@ -468,6 +504,7 @@ fn story(mac: &Arc<Machine>, vm: &Arc<Machine>) {
     // 斷線：mac 照常，vm 只能讀自己的
     drop(wire);
     until("vm to read its own copy", || rows(vm).as_deref() == Ok("a,b"));
+    assert!(there(vm, "shared"));
     let e = add(vm, "x").unwrap_err();
     assert!(e.contains("read-only"), "{e}");
     // 這台的備庫也一樣要密碼
@@ -571,9 +608,8 @@ fn story(mac: &Arc<Machine>, vm: &Arc<Machine>) {
             && rows(mac).as_deref() == Ok("a,b,c,d,e,f,g,h,i,vm")
     });
     let at = uran::db_pair::load(&mac.home).unwrap().dumped.unwrap();
-    let dump = std::fs::read_to_string(mac.dir.join(format!("vol/{at}.dump"))).unwrap();
     assert!(
-        dump.contains("\nmac\n"),
+        mac.dumped(at, None).contains("\nmac\n"),
         "the writes that were not kept are in the backup"
     );
     assert!(!db_pair::seen(&mac.home).choose);
@@ -590,4 +626,350 @@ fn story(mac: &Arc<Machine>, vm: &Arc<Machine>) {
     assert_eq!(rows(vm).as_deref(), Ok("a,b,c,d,e,f,g,h,i,vm"));
     drop(wire);
     println!("{} and {} are done", mac.name, vm.name);
+}
+
+#[test]
+fn agents_have_their_own_databases() {
+    let Some(bins) = needs() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let m = Machine::new(tmp.path(), "own", 3, "", &bins);
+    own_databases(&|args| m.exec(args), &m.dumps());
+}
+
+/// 設定開啟、關閉、備份與還原，以及 agent 能用的繞過方法。`exec`：在 PostgreSQL 的容器內執行
+fn own_databases(exec: Exec, dir: &Path) {
+    let psql = |user: &str, db: &str, sql: &str| {
+        let db = format!("dbname='{}'", db.replace('\\', "\\\\").replace('\'', "\\'"));
+        process::output_bytes_or_reason(
+            &mut exec(&[
+                "psql",
+                "-XAtq",
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-U",
+                user,
+                "-d",
+                &db,
+                "-c",
+                sql,
+            ])
+            .unwrap(),
+            LONG,
+        )
+        .map(|o| String::from_utf8_lossy(&o).trim().to_string())
+    };
+    let agent = |db: &str, sql: &str| psql("agent_db_user", db, sql);
+    let admin = |sql: &str| psql("postgres", "postgres", sql).unwrap();
+    let refused = |db: &str, sql: &str| {
+        let e = agent(db, sql).expect_err(sql);
+        assert!(
+            [
+                "permission denied",
+                "must be owner",
+                "must be able to SET ROLE",
+                "does not have CONNECT"
+            ]
+            .iter()
+            .any(|w| e.contains(w)),
+            "{sql}: {e}"
+        );
+    };
+    let names = || {
+        admin(
+            "SELECT string_agg(datname, ',' ORDER BY datname COLLATE \"C\") FROM pg_database WHERE datdba = 'agent_db_user'::regrole",
+        )
+    };
+    let xid = || admin("SELECT pg_snapshot_xmax(pg_current_snapshot())");
+
+    // 預設關閉；已經正確時不寫入
+    refused("agent_db", "CREATE DATABASE a");
+    let at = xid();
+    assert_eq!(agent_dbs::permit(exec, false).unwrap(), Some(false));
+    assert_eq!(xid(), at, "nothing is written");
+    agent("agent_db", "CREATE TABLE keep AS SELECT 'kept' AS v").unwrap();
+
+    // 開啟：能建立、刪除自己的；agent_db、其他 database 與帳號都動不了
+    assert_eq!(agent_dbs::permit(exec, true).unwrap(), Some(true));
+    let at = xid();
+    assert_eq!(agent_dbs::permit(exec, true).unwrap(), Some(false));
+    assert_eq!(xid(), at, "nothing is written");
+    agent("agent_db", "CREATE DATABASE a").unwrap();
+    for sql in [
+        "DROP DATABASE agent_db WITH (FORCE)",
+        "ALTER DATABASE agent_db RENAME TO gone",
+        "ALTER DATABASE agent_db CONNECTION LIMIT 0",
+        "ALTER DATABASE agent_db OWNER TO agent_db_user",
+        "ALTER DATABASE agent_db IS_TEMPLATE true",
+        "DROP DATABASE postgres",
+        "DROP DATABASE template1",
+        "CREATE DATABASE b TEMPLATE postgres",
+        "CREATE DATABASE b OWNER postgres",
+        "CREATE ROLE r",
+        "CREATE ROLE r SUPERUSER",
+        "ALTER ROLE agent_db_user SUPERUSER",
+        "ALTER ROLE agent_db_user CREATEROLE",
+        "ALTER ROLE agent_db_user REPLICATION",
+        "ALTER ROLE agent_db_user BYPASSRLS",
+        "ALTER ROLE postgres PASSWORD 'x'",
+        "SET ROLE postgres",
+        "COPY (SELECT 1) TO PROGRAM 'id'",
+        "SELECT pg_read_file('/etc/passwd')",
+    ] {
+        refused("a", sql);
+    }
+    refused("postgres", "SELECT 1");
+    refused("template1", "SELECT 1");
+    // agent_db 照常使用
+    agent(
+        "agent_db",
+        "CREATE SCHEMA main; CREATE TABLE main.t (n int); CREATE TABLE public.p (n int); DROP TABLE public.p; ALTER TABLE keep ADD n int",
+    )
+    .unwrap();
+
+    // 名稱與屬性都由 agent 決定：連線字串、引號、換行、選項、不是 UTF-8、不接受連線、鎖住、標成 template
+    let odd = [
+        "host=evil.example dbname=agent_db",
+        "it's \"quoted\" \\ $(id)",
+        "../../etc/x\n.dump",
+        "--file=x",
+        "\u{1b}[31mred",
+    ];
+    for name in odd {
+        let q = name.replace('"', "\"\"");
+        agent("a", &format!("CREATE DATABASE \"{q}\"")).unwrap();
+        agent(name, "CREATE TABLE mine AS SELECT current_database() AS v").unwrap();
+    }
+    agent("a", "CREATE TABLE t AS SELECT 1 AS n").unwrap();
+    agent(
+        "a",
+        "CREATE DATABASE latin ENCODING 'LATIN1' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0",
+    )
+    .unwrap();
+    agent("a", "ALTER DATABASE a IS_TEMPLATE true").unwrap();
+    let good = agent_dbs::dump(exec, dir).unwrap();
+    assert_eq!(good.problem(), None);
+    assert_eq!(agent_dbs::describe(dir, good.ms).1.len(), odd.len() + 3);
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    assert!(
+        files.iter().all(|f| f == "lock"
+            || f == "restore.lock"
+            || f.trim_end_matches(".dump")
+                .trim_end_matches(".json")
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b == b'-')),
+        "names of databases are not file names: {files:?}"
+    );
+
+    agent("a", "CREATE DATABASE closed").unwrap();
+    agent("a", "ALTER DATABASE closed ALLOW_CONNECTIONS false").unwrap();
+    agent(
+        "a",
+        "CREATE DATABASE ascii ENCODING 'SQL_ASCII' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0",
+    )
+    .unwrap();
+    agent("ascii", "SET client_encoding = SQL_ASCII; DO $$ BEGIN NULL; END $$").unwrap();
+    let bytes = "printf 'CREATE DATABASE \"\\377x\"' | PGCLIENTENCODING=SQL_ASCII psql -Xq -v ON_ERROR_STOP=1 -U agent_db_user -d ascii";
+    process::output_bytes_or_reason(&mut exec(&["bash", "-c", bytes]).unwrap(), LONG).unwrap();
+    let d = agent_dbs::dump(exec, dir).unwrap();
+    let why = d.problem().unwrap();
+    assert_eq!(d.skipped.len(), 2, "{why}");
+    assert!(
+        why.contains("closed (it does not accept connections)") && why.contains("not UTF-8"),
+        "{why}"
+    );
+    // 要換掉整份資料時，少一個都不行
+    let e = d.all().unwrap_err().0;
+    assert!(e.contains("nothing was replaced") && e.contains("closed"), "{e}");
+    // 還原也不換掉沒備份到的
+    agent("a", "DROP DATABASE latin").unwrap();
+    agent("a", "ALTER DATABASE closed RENAME TO latin").unwrap();
+    let e = agent_dbs::restore(exec, dir, good.ms, Some("latin"), dir)
+        .unwrap_err()
+        .0;
+    assert!(e.contains("nothing was replaced") && e.contains("latin"), "{e}");
+    agent("a", "DROP DATABASE latin").unwrap();
+
+    // 還原全部：改掉、刪掉的都回來，之後才建立的不動
+    agent("agent_db", "DROP TABLE keep").unwrap();
+    agent("a", "DROP TABLE t").unwrap();
+    agent("a", "CREATE DATABASE later").unwrap();
+    for name in odd {
+        agent("a", &format!("DROP DATABASE \"{}\"", name.replace('"', "\"\""))).unwrap();
+    }
+    let r = agent_dbs::restore(exec, dir, good.ms, None, dir).unwrap();
+    assert_eq!(r.names.len(), odd.len() + 3);
+    assert_eq!(agent("agent_db", "SELECT v FROM keep").as_deref(), Ok("kept"));
+    assert_eq!(agent("a", "SELECT n FROM t").as_deref(), Ok("1"));
+    for name in odd {
+        assert_eq!(agent(name, "SELECT v FROM mine").as_deref(), Ok(name));
+    }
+    assert_eq!(
+        admin("SELECT pg_encoding_to_char(encoding) || datcollate FROM pg_database WHERE datname = 'latin'"),
+        "LATIN1C"
+    );
+    assert!(names().contains("later"));
+    assert_eq!(
+        admin("SELECT count(*) FROM pg_database WHERE datname LIKE 'uran_restore%'"),
+        "0"
+    );
+    refused("a", "DROP DATABASE agent_db WITH (FORCE)");
+    agent("agent_db", "CREATE TABLE public.again (n int); CREATE SCHEMA dev").unwrap();
+
+    // 只還原一個；備份裡沒有的、名稱被別的帳號用掉的都拒絕
+    agent("agent_db", "INSERT INTO keep VALUES ('new')").unwrap();
+    agent("a", "DROP TABLE t").unwrap();
+    let r = agent_dbs::restore(exec, dir, good.ms, Some("a"), dir).unwrap();
+    assert_eq!(r.names, ["a"]);
+    assert_eq!(agent("a", "SELECT n FROM t").as_deref(), Ok("1"));
+    assert_eq!(agent("agent_db", "SELECT count(*) FROM keep").as_deref(), Ok("2"));
+    for name in ["postgres", "later", "A", ""] {
+        let e = agent_dbs::restore(exec, dir, good.ms, Some(name), dir).unwrap_err().0;
+        assert!(e.contains("has no database"), "{name}: {e}");
+    }
+    let index = dir.join(format!("{}.json", good.ms));
+    let text = std::fs::read_to_string(&index).unwrap();
+    std::fs::write(&index, text.replace("\"name\":\"a\"", "\"name\":\"template1\"")).unwrap();
+    let e = agent_dbs::restore(exec, dir, good.ms, Some("template1"), dir)
+        .unwrap_err()
+        .0;
+    assert!(e.contains("damaged"), "{e}");
+    admin("CREATE DATABASE theirs");
+    std::fs::write(&index, text.replace("\"name\":\"a\"", "\"name\":\"theirs\"")).unwrap();
+    let e = agent_dbs::restore(exec, dir, good.ms, Some("theirs"), dir)
+        .unwrap_err()
+        .0;
+    assert!(e.contains("does not belong to the agents"), "{e}");
+    std::fs::write(&index, &text).unwrap();
+
+    // 壞掉的備份：什麼都沒換
+    let last = agent_dbs::dump(exec, dir).unwrap().ms;
+    std::fs::write(dir.join(format!("{last}-0.dump")), b"broken").unwrap();
+    let e = agent_dbs::restore(exec, dir, last, None, dir).unwrap_err().0;
+    assert!(e.contains("was not changed"), "{e}");
+    assert_eq!(agent("agent_db", "SELECT count(*) FROM keep").as_deref(), Ok("2"));
+    assert_eq!(
+        admin("SELECT count(*) FROM pg_database WHERE datname LIKE 'uran_restore%'"),
+        "0"
+    );
+
+    // 上次還原中斷時留下的不備份，下次還原時清掉；刪到一半的也是
+    let good = agent_dbs::dump(exec, dir).unwrap();
+    let left = "uran_restore_0123456789abcdef";
+    agent("a", &format!("CREATE DATABASE {left}")).unwrap();
+    agent("a", "CREATE DATABASE uran_replaced_0123456789abcdef").unwrap();
+    admin(&format!(
+        "UPDATE pg_database SET datconnlimit = -2 WHERE datname IN ('{left}', 'later')"
+    ));
+    let d = agent_dbs::dump(exec, dir).unwrap();
+    let listed = agent_dbs::describe(dir, d.ms).1;
+    assert!(
+        listed.iter().all(|n| !n.starts_with("uran_re") && n != "later"),
+        "{listed:?}"
+    );
+    agent_dbs::restore(exec, dir, good.ms, Some("a"), dir).unwrap();
+    assert_eq!(
+        admin("SELECT count(*) FROM pg_database WHERE datname LIKE 'uran_re%'"),
+        "0"
+    );
+    agent("a", "DROP DATABASE later").unwrap();
+    agent("a", "CREATE DATABASE later").unwrap();
+
+    // 連著的 session 不擋還原；鎖住的資料表等一下再試，仍不行就略過
+    agent("later", "CREATE TABLE held (n int)").unwrap();
+    let busy = [
+        ("a", "SELECT pg_sleep(60)"),
+        ("later", "BEGIN; LOCK TABLE held; SELECT pg_sleep(15); COMMIT"),
+    ];
+    let mut busy = busy.map(|(db, sql)| {
+        let args = ["psql", "-U", "agent_db_user", "-d", db, "-c", sql];
+        let quiet = std::process::Stdio::null;
+        let mut c = exec(&args).unwrap();
+        c.stdin(quiet()).stdout(quiet()).stderr(quiet()).spawn().unwrap()
+    });
+    let sleeping = "SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'PgSleep' AND datname IN ('a', 'later')";
+    while admin(sleeping) != "2" {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let d = agent_dbs::dump(exec, dir).unwrap();
+    assert!(
+        !d.again && !d.problem().unwrap_or_default().contains("later"),
+        "{:?}",
+        d.problem()
+    );
+    agent_dbs::restore(exec, dir, good.ms, Some("a"), dir).unwrap();
+    for c in &mut busy {
+        c.wait().unwrap();
+    }
+
+    // 重做的一份比較完整才換掉原本的
+    let (few, full) = (
+        agent_dbs::dump(exec, dir).unwrap().ms,
+        agent_dbs::dump(exec, dir).unwrap().ms,
+    );
+    agent("a", "CREATE DATABASE extra").unwrap();
+    let more = agent_dbs::dump(exec, dir).unwrap().ms;
+    assert_eq!(agent_dbs::better(dir, full, more).unwrap(), more);
+    assert_eq!(agent_dbs::better(dir, more, few).unwrap(), more);
+    let kept = agent_dbs::times(dir);
+    assert!(kept.contains(&more) && !kept.contains(&few) && !kept.contains(&full));
+    agent("a", "DROP DATABASE extra").unwrap();
+
+    let good = agent_dbs::dump(exec, dir).unwrap();
+    // 換不過去：原本的還在，也不留下暫存的
+    let stuck = |args: &[&str]| {
+        let bad = args.iter().any(|a| a.starts_with("ALTER DATABASE \"uran_restore_"));
+        if bad { Err(Error::new("stuck")) } else { exec(args) }
+    };
+    agent("a", "CREATE TABLE since (n int)").unwrap();
+    let e = agent_dbs::restore(&stuck, dir, good.ms, Some("a"), dir).unwrap_err().0;
+    assert!(e.contains("a could not be replaced: stuck"), "{e}");
+    agent("a", "DROP TABLE since").unwrap();
+    assert_eq!(
+        admin("SELECT count(*) FROM pg_database WHERE datname LIKE 'uran_re%'"),
+        "0"
+    );
+
+    // agent_db 不見了：其他的照樣備份，也還原得回來
+    admin("ALTER DATABASE agent_db RENAME TO aside");
+    let d = agent_dbs::dump(exec, dir).unwrap();
+    assert!(d.problem().unwrap().contains("agent_db (it does not exist)"));
+    assert!(agent_dbs::times(dir).contains(&d.ms));
+    assert!(!agent_dbs::describe(dir, d.ms).1.contains(&"agent_db".to_string()));
+    let e = agent_dbs::restore(exec, dir, d.ms, Some("agent_db"), dir)
+        .unwrap_err()
+        .0;
+    assert!(e.contains("has no database"), "{e}");
+    agent_dbs::restore(exec, dir, good.ms, Some("agent_db"), dir).unwrap();
+    assert_eq!(agent("agent_db", "SELECT v FROM keep").as_deref(), Ok("kept\nnew"));
+    admin("DROP DATABASE agent_db");
+    admin("ALTER DATABASE aside RENAME TO agent_db");
+
+    // 只留最近幾份，舊的連同每個 database 的檔案一起刪除
+    for _ in 0..agent_dbs::KEEP {
+        agent_dbs::dump(exec, dir).unwrap();
+    }
+    let kept = agent_dbs::times(dir);
+    assert_eq!(kept.len(), agent_dbs::KEEP);
+    for f in std::fs::read_dir(dir).unwrap() {
+        let f = f.unwrap().file_name().into_string().unwrap();
+        assert!(
+            f == "lock" || f == "restore.lock" || kept.iter().any(|k| f.starts_with(&k.to_string())),
+            "{f}"
+        );
+    }
+
+    // 關閉：不能再建立；已建立的照常使用，也刪得掉
+    let before = names();
+    assert_eq!(agent_dbs::permit(exec, false).unwrap(), Some(true));
+    assert_eq!(names(), before);
+    refused("a", "CREATE DATABASE z");
+    refused("a", "ALTER DATABASE later RENAME TO z");
+    refused("a", "DROP DATABASE agent_db WITH (FORCE)");
+    agent("later", "CREATE TABLE t (n int)").unwrap();
+    agent("a", "DROP DATABASE later").unwrap();
 }

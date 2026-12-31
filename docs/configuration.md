@@ -100,6 +100,12 @@
     - 啟用後下次 `uran start` 啟動
     - 停用時移除 db 容器，保留 volume `uran_db-data`
     - agent 的帳號是一般 role，只能連自己的 DB (不含 `postgres`、`template1`)。初始化只在 volume 建立時執行，較早建立的 volume 可能仍可連 `template1`
+- `db.create_databases` (預設 `false`)：Agent 可以建立與刪除自己的 database
+    - core daemon 幾秒內套用，不必重啟。開啟要 `--yes`
+    - 關閉後不能再建立或改名；已建立的都保留，照常使用與[備份](backup.md#postgresql)，Agent 也仍可刪除
+    - 所有 Agent 共用一個帳號，任何 Agent 都能刪除其他 Agent 建立的。`agent_db` 不能刪除或改名
+    - 帳號管理與 superuser 維持不開放
+    - 和另一台一主一備時，以主庫那台的設定為準
 - 和另一台主機[一主一備](hosts.md#資料庫)：不在 `settings.toml`，以 `uran db standby` 或 WebUI 設定；有備庫時不能停用資料庫
 - `db.forward` (預設 未設定)：永久把 db 轉送到主機 `127.0.0.1:<port>`，只能由 WebUI「設定 → 資料庫」設定與停止 (`uran config` 不可改)
     - 1024 以上，不可等於 `web.port` 或 Environment 的 `forwards`；停用 db 時移除

@@ -252,7 +252,7 @@ impl Place for Real<'_> {
     }
 
     fn dump(&self) -> Result<i64> {
-        backup::dump(self.0)
+        backup::dump(self.0)?.all()
     }
 
     fn password_changed(&self) {
@@ -343,7 +343,9 @@ fn query(p: &dyn Place, sql: &str) -> Result<String> {
 const STATUS: &str = "SELECT json_build_object(
  'recovery', pg_is_in_recovery(),
  'major', current_setting('server_version_num')::int / 10000,
- 'size', coalesce((SELECT pg_database_size(oid) FROM pg_database WHERE datname = 'agent_db'), 0),
+ 'size', coalesce((SELECT sum(pg_database_size(oid)) FROM pg_database WHERE datconnlimit <> -2
+   AND datname !~ '^uran_(restore|replaced)_[0-9a-f]{16}$'
+   AND (datname = 'agent_db' OR pg_get_userbyid(datdba) = 'agent_db_user')), 0),
  'next_xid', pg_snapshot_xmax(pg_current_snapshot())::text::numeric,
  'last_write_ms', CASE WHEN current_setting('track_commit_timestamp') = 'on'
    THEN floor(extract(epoch FROM coalesce((SELECT timestamp FROM pg_last_committed_xact()), pg_xact_commit_timestamp(

@@ -177,6 +177,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("github.approval.create_pr", Kind::Choice(ASK_AUTO)),
     ("github.repo_claude.keep", Kind::List),
     ("db.enabled", Kind::Bool),
+    ("db.create_databases", Kind::Bool),
     ("web.enabled", Kind::Bool),
     ("web.port", Kind::Int),
     ("web.dev_port", Kind::Int),

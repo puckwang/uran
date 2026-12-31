@@ -8540,6 +8540,8 @@ pub fn run(ctx: &Context) -> Result<()> {
         });
         // HTTPS 轉送
         scope.spawn(move || super::https_forward::serve(ctx));
+        // `db.create_databases`
+        scope.spawn(move || super::agent_dbs::watch(ctx));
         // 和另一台一主一備的資料庫
         scope.spawn(move || super::db_pair::serve(ctx));
         if let Some(link) = &link {
@@ -21147,6 +21149,7 @@ mod tests {
         plain.agent.browser_view = false;
         plain.agent.project_maps = false;
         plain.backup.enabled = false;
+        plain.db.create_databases = true;
         plain.web.self_wakes = 0;
         plain.permissions.actions.insert(FORWARD_ACTION.into(), "deny".into());
         assert!(!start_needed(&ctx.home, &plain), "these are read when they are used");

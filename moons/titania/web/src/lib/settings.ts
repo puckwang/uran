@@ -417,7 +417,10 @@ export const FORMS: Record<FormSection, Group[]> = {
     },
   ],
   // 和「功能」的是同一個開關；開著時下方另有轉送 (DbForward)
-  db: [{ title: "資料庫", rows: [{ key: "db.enabled", label: "啟用", kind: BOOL }] }],
+  db: [
+    { title: "資料庫", rows: [{ key: "db.enabled", label: "啟用", kind: BOOL }] },
+    { title: "Agent 的權限", feature: "db", rows: [{ key: "db.create_databases", label: "建立與刪除 database", kind: BOOL }] },
+  ],
   webui: [
     {
       title: "WebUI",
@@ -567,6 +570,7 @@ export const HELP: Record<string, string> = {
   "sca.private": "名稱符合的套件不上網查，也不會送出名稱。\n一項一個，例如 @acme/*；* 為萬用字元。",
   "github.static_scan": "push 時掃描新增與修改的行，列出要多看一眼的地方，例如寫死的秘密、會執行的外部內容。預設開啟。\n只提醒，不會擋。",
   "db.enabled": "啟動 PostgreSQL 給 Agent 用。預設關閉。",
+  "db.create_databases": "除了共用的 agent_db，Agent 可以另外建立自己的 database，每日備份也包含它們。預設關閉。\n儲存後幾秒內生效。關閉後不能再建立，已建立的都保留。",
   "web.enabled": "在瀏覽器操作 uran，就是這個網頁。",
   "web.port": "預設 1781。",
   "web.dev_port": "用 HTTPS 轉送時，網址用這個 port，例如 https://app.localhost:1782。預設 1782，要在 1024 以上。\n改變後幾秒內換 port，原本的網址失效。",
@@ -595,6 +599,7 @@ const has = (...items: string[]) => (v: string | boolean) => splitList(String(v)
 const RISKS: Record<string, readonly Risk[]> = {
   "lobby.enabled": [[is(true), "Agent 可以互相 @：被惡意內容誘導的 Agent，可能指使權限較大的 Agent"]],
   "lobby.mentions": [[(v) => /^[0-9]+$/.test(String(v)) && Number(v) > 6, "次數越多，被誘導的 Agent 能指使別人的機會越多，也更耗用量"]],
+  "db.create_databases": [[is(true), "所有 Agent 共用一個帳號：任何 Agent 都能刪除其他 Agent 建立的 database"]],
   "agent.npm_min_age_days": [[(v) => /^[0-9]+$/.test(String(v)) && Number(v) < 3, "比較可能裝到剛發佈的惡意版本"]],
   "agent.git_discard": [[is("allow"), "沒提交的變更會直接丟掉，救不回來"]],
   "agent.decoys": [[is(false), "憑證檔被讀取時不會發現"]],

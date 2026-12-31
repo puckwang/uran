@@ -221,6 +221,7 @@ const CONFIG_DEFAULTS = {
   "github.enabled": false,
   "github.app_id": 0,
   "db.enabled": false,
+  "db.create_databases": false,
   "web.enabled": true,
   "web.port": 1781,
   "web.dev_port": 1782,

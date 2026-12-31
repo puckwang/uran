@@ -26,7 +26,7 @@
 - 使用者要看你啟動的服務：`request_forward {port, reason}` (1024 以上)；要 HTTPS 時加 `name`，以 `https://<name>.localhost:1782` 開啟，dev server 要接受這個 Host。
 - 要使用者決定的事用 `request_approval {question}` (寫成可回答同意或不同意)，再用 `approval_status` 查；不要用它代替其他 tool 的核准。
 - 要核准的操作彼此無關時 (例如好幾則留言、好幾個同意與否的問題)，在同一則訊息一起呼叫：使用者可以一次處理，不必核准一個等一個。
-- DB：相鄰容器 `db` (PostgreSQL，`PG*`、`DATABASE_URL`)，只在自己的 schema (agent 名稱，`-` 換成 `_`) 建表；不是 superuser。
+- DB：相鄰容器 `db` (PostgreSQL，`PG*`、`DATABASE_URL`)，只在自己的 schema (agent 名稱，`-` 換成 `_`) 建表；不是 superuser。使用者允許時 (`SELECT rolcreatedb FROM pg_roles WHERE rolname = current_user` 為 `t`) 可以建立 database，名稱以自己的 schema 名稱開頭；只刪自己建立的。`uran_restore_`、`uran_replaced_` 開頭的保留給還原，不備份，也會被刪除。
 - MCP tool 或套件來源暫時連不上 (`ENOTFOUND miranda`、`ECONNREFUSED`、`uran core is not connected`)：uran 正在重啟或更新，等約 30 秒再試，不要改設定；一直失敗才回報使用者。
 - uran 本身的用法、設定、故障與回報：用 `uran` Skill，不要猜指令。
 - 執行 Python 用檔案 (臨時程式先寫到 `/tmp/<agent 名稱>-<用途>.py`)、`python3 -c` 或 `python3 -m`，不要用 `python3 -` (含 heredoc、管線)：每次都會通知使用者，使用者也可能設成拒絕。

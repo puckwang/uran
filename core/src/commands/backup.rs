@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -16,6 +16,7 @@ use serde_json::json;
 use uran_web_proto::backup::{RestoredDecide, RestoredView};
 use uran_web_proto::wire::Op;
 
+use super::agent_dbs::{self, Dumped};
 use super::web::{self, Masker, OpResult};
 use super::{Context, agent, daemon, flows, host_link, policy, schedules, services, web_chats};
 use crate::audit::Audit;
@@ -24,9 +25,8 @@ use crate::cli::BackupCmd;
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::home::{self, Home};
-use crate::lock::Lock;
 use crate::tasks::Store;
-use crate::{process, sanitize, time};
+use crate::{sanitize, time};
 
 /// ssh 送來的指令：備份的連線
 pub const MODE: &str = "backup";
@@ -50,61 +50,12 @@ const MAX_LINE: usize = 1024 * 1024;
 
 /// `~/.uran/backups/postgres/<ms>.dump`
 const PG_DIR: &str = "backups/postgres";
-const PG_KEEP: usize = 7;
-const PG_MAX: u64 = 2 * 1024 * 1024 * 1024;
-const PG_TIMEOUT: Duration = Duration::from_secs(30 * 60);
-const DB: &str = "agent_db";
-const DB_USER: &str = "agent_db_user";
-/// 還原時先放在這裡，全部成功才換過去
-const DB_NEW: &str = "agent_db_restore";
 
 /// 在 db 容器執行固定的程式
-fn db_exec(ctx: &Context, args: &[&str]) -> Result<Command> {
+pub(super) fn db_exec(ctx: &Context, args: &[&str]) -> Result<Command> {
     let mut c = ctx.compose_all()?;
     c.args(["exec", "-T", "db"]).args(args);
     Ok(c)
-}
-
-/// 以 postgres 執行一段 SQL (內容固定，不含外部輸入)
-pub(super) fn db_sql(ctx: &Context, db: &str, sql: &str) -> Result<String> {
-    process::output_bytes_or_reason(
-        &mut db_exec(
-            ctx,
-            &[
-                "psql",
-                "-X",
-                "-A",
-                "-t",
-                "-v",
-                "ON_ERROR_STOP=1",
-                "-U",
-                "postgres",
-                "-d",
-                db,
-                "-c",
-                sql,
-            ],
-        )?,
-        Duration::from_secs(120),
-    )
-    .map_err(|why| Error::new(format!("the database {why}")))
-    .and_then(|o| String::from_utf8(o).map_err(|_| Error::new("the database: non UTF-8 output")))
-    .map(|s| s.trim().to_string())
-}
-
-fn dumps(dir: &Path) -> Vec<i64> {
-    let mut out: Vec<i64> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| e.file_name().to_str()?.strip_suffix(".dump")?.parse().ok())
-        .collect();
-    out.sort_unstable_by(|a, b| b.cmp(a));
-    out
-}
-
-fn dump_path(dir: &Path, ms: i64) -> PathBuf {
-    dir.join(format!("{ms}.dump"))
 }
 
 /// 主機 `name` 的資料庫換成這台的內容之前的備份
@@ -112,55 +63,14 @@ fn host_dumps(home: &Home, name: &str) -> PathBuf {
     Backups::host(home, name).path("postgres")
 }
 
-/// `dir` 正在寫入一份 (`dump.tmp`)；其他人在寫時等它
-fn dumping(dir: &Path) -> Result<Lock> {
-    Lock::wait_at(
-        &dir.join("lock"),
-        "another backup of the database is running",
-        PG_TIMEOUT.as_secs(),
-    )
-}
-
-/// 備份一份。以 agent 的帳號 (不是 superuser) 執行：資料庫的內容由 agent 決定
-pub(super) fn dump(ctx: &Context) -> Result<i64> {
-    let size: u64 = db_sql(ctx, "postgres", &format!("SELECT pg_database_size('{DB}')"))?
-        .parse()
-        .map_err(|_| Error::new("the database did not report its size"))?;
-    if size > PG_MAX {
-        return Err(Error::new(format!(
-            "the database is {} (over 2 GiB), so it is not backed up; back it up yourself with pg_dump (uran db forward)",
-            bytes(size)
-        )));
-    }
-    let dir = ctx.path(PG_DIR);
+/// 備份一份：`agent_db` 與 agent 建立的
+pub(super) fn dump(ctx: &Context) -> Result<Dumped> {
     home::ensure_private_dir(&ctx.path(backup::DIR))?;
-    home::ensure_private_dir(&dir)?;
-    // 定時備份、還原前與換主庫前都會備份：一次一份
-    let _lock = dumping(&dir)?;
-    let tmp = dir.join("dump.tmp");
-    let _ = std::fs::remove_file(&tmp);
-    home::write_new_private(&tmp, b"")?;
-    let out = home::open_append_nofollow(&tmp)?;
-    let done = process::run_files(
-        &mut db_exec(ctx, &["pg_dump", "-U", DB_USER, "-d", DB, "-Fc"])?,
-        Stdio::null(),
-        out.into(),
-        PG_TIMEOUT,
-    );
-    if let Err(e) = done {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    let ms = dumps(&dir).first().map_or(0, |l| l + 1).max(time::now_ms());
-    std::fs::rename(&tmp, dump_path(&dir, ms)).map_err(|e| Error::io(tmp.display(), e))?;
-    for old in dumps(&dir).into_iter().skip(PG_KEEP) {
-        let _ = std::fs::remove_file(dump_path(&dir, old));
-    }
-    Ok(ms)
+    agent_dbs::dump(&|args| db_exec(ctx, args), &ctx.path(PG_DIR))
 }
 
 /// `uran db restore`：先還原到新的資料庫，全部成功才換過去；換之前另存一份目前的
-pub fn restore_db(ctx: &Context, at: &str) -> Result<()> {
+pub fn restore_db(ctx: &Context, at: &str, only: Option<&str>) -> Result<()> {
     if !ctx.cfg.db.enabled || !services::running_services(ctx)?.iter().any(|s| s == "db") {
         return Err(Error::new("the database is not running (uran db enable, uran start)"));
     }
@@ -172,40 +82,18 @@ pub fn restore_db(ctx: &Context, at: &str) -> Result<()> {
     let hosts = Backups::hosts(&ctx.home).into_iter().map(|h| host_dumps(&ctx.home, &h));
     let (dir, ms) = std::iter::once(ctx.path(PG_DIR))
         .chain(hosts)
-        .find_map(|d| backup::find(&dumps(&d), at).map(|ms| (d, ms)))
+        .find_map(|d| backup::find(&agent_dbs::times(&d), at).map(|ms| (d, ms)))
         .ok_or_else(|| none_at(at))?;
-    let file = home::open_nofollow(&dump_path(&dir, ms))?;
-    // 先另存：保留的份數滿了時，要還原的那一份已經開著，刪掉也讀得到
-    let before = dump(ctx)?;
-    let sql = |s: &str| db_sql(ctx, "postgres", s).map(drop);
-    sql(&format!("DROP DATABASE IF EXISTS {DB_NEW} WITH (FORCE)"))?;
-    sql(&format!("CREATE DATABASE {DB_NEW} OWNER {DB_USER}"))?;
-    sql(&format!("REVOKE ALL ON DATABASE {DB_NEW} FROM PUBLIC"))?;
-    let filled = process::run_files(
-        &mut db_exec(
-            ctx,
-            &[
-                "pg_restore",
-                "-U",
-                DB_USER,
-                "-d",
-                DB_NEW,
-                "--single-transaction",
-                "--exit-on-error",
-            ],
-        )?,
-        file.into(),
-        Stdio::null(),
-        PG_TIMEOUT,
+    home::ensure_private_dir(&ctx.path(backup::DIR))?;
+    let done = agent_dbs::restore(&|args| db_exec(ctx, args), &dir, ms, only, &ctx.path(PG_DIR))?;
+    println!(
+        "restored from {}: {}",
+        backup::stamp(ms),
+        sanitize::terminal_safe(&done.names.join(", "))
     );
-    if let Err(e) = filled {
-        let _ = sql(&format!("DROP DATABASE IF EXISTS {DB_NEW} WITH (FORCE)"));
-        return Err(Error::new(format!("the database was not changed: {}", e.0)));
+    if let Some(before) = done.before {
+        println!("the data before it: uran db restore {}", backup::stamp(before));
     }
-    sql(&format!("DROP DATABASE IF EXISTS {DB} WITH (FORCE)"))?;
-    sql(&format!("ALTER DATABASE {DB_NEW} RENAME TO {DB}"))?;
-    println!("restored the database from {}", backup::stamp(ms));
-    println!("the data before it: uran db restore {}", backup::stamp(before));
     Ok(())
 }
 
@@ -260,9 +148,14 @@ fn list(ctx: &Context) {
         show(&Backups::host(&ctx.home, &h), &h);
     }
     let show = |dir: &Path, name: &str| {
-        for ms in dumps(dir) {
-            let n = std::fs::metadata(dump_path(dir, ms)).map_or(0, |m| m.len());
-            println!("{}\tPostgreSQL{name}\t{}", backup::stamp(ms), bytes(n));
+        for ms in agent_dbs::times(dir) {
+            let (n, names) = agent_dbs::describe(dir, ms);
+            println!(
+                "{}\tPostgreSQL{name}\t{}\t{}",
+                backup::stamp(ms),
+                bytes(n),
+                sanitize::terminal_safe(&names.join(", "))
+            );
         }
     };
     show(&ctx.path(PG_DIR), "");
@@ -394,6 +287,9 @@ pub(super) enum Tell {
     /// 接在後面的 `len` bytes
     Dump {
         len: u64,
+        /// agent 建立的 database，內容依序接在後面
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        more: Vec<agent_dbs::More>,
     },
     /// 沒有更新的
     None,
@@ -507,41 +403,26 @@ impl<R: Read, W: Write> Pipe<R, W> {
 /// 另一台換成主庫的內容之前的備份 (`at`)，在這台也存一份：可以用 `uran db restore` 還原
 pub fn pull_dump<R: Read, W: Write>(p: &mut Pipe<R, W>, home: &Home, name: &str, at: i64) -> Result<()> {
     let dir = host_dumps(home, name);
-    if dumps(&dir).contains(&at) {
+    if agent_dbs::times(&dir).contains(&at) {
         return Ok(());
     }
     p.send(&Ask::Dump { at })?;
-    let len = match p.told()? {
-        Tell::Dump { len } => len,
+    let (len, more) = match p.told()? {
+        Tell::Dump { len, more } => (len, more),
         Tell::None => return Err(Error::new("the backup of the old database is no longer there")),
         _ => return Err(Error::new("the other side did not answer like uran")),
     };
-    if len > PG_MAX {
-        return Err(Error::new("the other side sent too much"));
-    }
+    let all = agent_dbs::total(len, &more).ok_or_else(|| Error::new("the other side sent too much"))?;
     let kept = Backups::host(home, name);
-    if kept.room(len).is_err() {
+    if kept.room(all).is_err() {
         let _lock = kept.lock()?;
         kept.prune(time::now_ms(), time::display_offset())?;
-        kept.room(len)?;
+        kept.room(all)?;
     }
-    home::ensure_private_dir(&dir)?;
-    let _lock = dumping(&dir)?;
-    let tmp = dir.join("dump.tmp");
-    let _ = std::fs::remove_file(&tmp);
-    home::write_new_private(&tmp, b"")?;
-    let mut out = home::open_append_nofollow(&tmp)?;
-    let got = std::io::copy(&mut p.from.by_ref().take(len), &mut out).map_err(Pipe::<R, W>::io);
-    if got.as_ref().ok() != Some(&len) {
-        let _ = std::fs::remove_file(&tmp);
-        got?;
-        return Err(Error::new(LOST));
-    }
-    std::fs::rename(&tmp, dump_path(&dir, at)).map_err(|e| Error::io(tmp.display(), e))?;
-    for old in dumps(&dir).into_iter().skip(PG_KEEP) {
-        let _ = std::fs::remove_file(dump_path(&dir, old));
-    }
-    Ok(())
+    agent_dbs::receive(&dir, at, len, more, &mut |out, len| {
+        let got = std::io::copy(&mut p.from.by_ref().take(len), out).map_err(Pipe::<R, W>::io)?;
+        if got == len { Ok(()) } else { Err(Error::new(LOST)) }
+    })
 }
 
 /// `m` 還缺的塊
@@ -688,16 +569,17 @@ fn answer<R: Read, W: Write>(
                 let dir = home.path(PG_DIR);
                 // 只送換成對方的內容之前的那一份
                 let asked = crate::db_pair::load(home).is_some_and(|p| p.dumped == Some(at));
-                if !asked || !dumps(&dir).contains(&at) {
+                if !asked || !agent_dbs::times(&dir).contains(&at) {
                     p.send(&Tell::None)?;
                     continue;
                 }
-                let file = home::open_nofollow(&dump_path(&dir, at))?;
-                let len = file.metadata().map_err(Pipe::<R, W>::io)?.len();
-                p.send(&Tell::Dump { len })?;
-                let sent = std::io::copy(&mut file.take(len), &mut p.to).map_err(Pipe::<R, W>::io)?;
-                if sent != len {
-                    return Err(Error::new(LOST));
+                let agent_dbs::Sending { len, more, files } = agent_dbs::open_set(&dir, at)?;
+                p.send(&Tell::Dump { len, more })?;
+                for (file, len) in files {
+                    let sent = std::io::copy(&mut file.take(len), &mut p.to).map_err(Pipe::<R, W>::io)?;
+                    if sent != len {
+                        return Err(Error::new(LOST));
+                    }
                 }
                 p.to.flush().map_err(Pipe::<R, W>::io)?;
             }
@@ -741,11 +623,16 @@ fn enabled(home: &Home) -> bool {
     Config::load_readonly(home).map_or(true, |c| c.backup.enabled)
 }
 
+/// 沒備份到的每小時重做，最多幾次
+const DB_REDO: u32 = 3;
+
 #[derive(Default)]
 struct Watch {
     cache: Cache,
     tried: i64,
     db_tried: i64,
+    /// 今天留下的那一份有 database 只是這次沒備份到，要重做：它的時間、已重做幾次
+    db_redo: Option<(i64, u32)>,
 }
 
 impl Watch {
@@ -762,17 +649,33 @@ impl Watch {
             settle(ctx, &mut s, done, now);
         }
         // 啟動後等一輪，資料庫才起得來；失敗的每小時再試
-        if (now - s.db_ms).abs() >= time::DAY_MS && (now - self.db_tried).abs() >= TELL_MS {
+        let due = (now - s.db_ms).abs() >= time::DAY_MS;
+        let redo = self.db_redo.filter(|(_, n)| !due && *n < DB_REDO);
+        if (due || redo.is_some()) && (now - self.db_tried).abs() >= TELL_MS {
             let running =
                 ctx.applied().db.enabled && services::running_services(ctx).is_ok_and(|l| l.iter().any(|x| x == "db"));
             if running {
                 self.db_tried = now;
-                let done = dump(ctx).map(drop);
-                let new = done.err().map(|e| e.0);
-                match &new {
-                    None => s.db_ms = now,
-                    Some(why) if s.db_problem != new => tell(ctx, &format!("the PostgreSQL backup failed: {why}")),
-                    _ => {}
+                let (new, said) = match dump(ctx) {
+                    Ok(d) => {
+                        let mut kept = (d.ms, 0);
+                        match redo {
+                            Some((old, n)) => {
+                                let one = agent_dbs::better(&ctx.path(PG_DIR), old, d.ms);
+                                kept = (one.unwrap_or(d.ms), n + 1);
+                            }
+                            None => s.db_ms = now,
+                        }
+                        self.db_redo = d.again.then_some(kept);
+                        (d.problem(), "some databases are")
+                    }
+                    Err(e) => {
+                        self.db_redo = redo.map(|(ms, n)| (ms, n + 1));
+                        (Some(e.0), "the PostgreSQL backup failed:")
+                    }
+                };
+                if let Some(why) = new.as_ref().filter(|_| s.db_problem != new) {
+                    tell(ctx, &format!("{said} {why}"));
                 }
                 s.db_problem = new;
                 save(ctx, &s);
@@ -1088,8 +991,8 @@ mod tests {
         let (here, there) = (side(), side());
         let dir = there.home.path(PG_DIR);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dump_path(&dir, 5), b"old data").unwrap();
-        std::fs::write(dump_path(&dir, 6), b"another").unwrap();
+        std::fs::write(agent_dbs::main_file(&dir, 5), b"old data").unwrap();
+        std::fs::write(agent_dbs::main_file(&dir, 6), b"another").unwrap();
         let get = |at| talk(&there.home, &|| true, |p| pull_dump(p, &here.home, "vm1", at));
         assert!(get(5).is_err(), "nothing was replaced");
         crate::db_pair::update(&there.home, |x| {
@@ -1103,25 +1006,69 @@ mod tests {
         assert!(get(6).is_err(), "not the one before the copy");
         get(5).unwrap();
         let kept = host_dumps(&here.home, "vm1");
-        assert_eq!(std::fs::read(dump_path(&kept, 5)).unwrap(), b"old data");
-        std::fs::remove_file(dump_path(&dir, 5)).unwrap();
+        assert_eq!(std::fs::read(agent_dbs::main_file(&kept, 5)).unwrap(), b"old data");
+        std::fs::remove_file(agent_dbs::main_file(&dir, 5)).unwrap();
         get(5).unwrap();
+        // agent 建立的 database 一起送來
+        let list =
+            |name: &str| format!(r#"{{"name":"{name}","encoding":"UTF8","provider":"c","collate":"C","ctype":"C"}}"#);
+        let index = format!(
+            r#"{{"format":1,"databases":[{},{}],"skipped":[]}}"#,
+            list("one"),
+            list("host=evil dbname=x")
+        );
+        for (name, text) in [
+            ("5.dump", "old data"),
+            ("5-0.dump", "first"),
+            ("5-1.dump", "second one"),
+            ("5.json", &index),
+        ] {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        let vm3 = host_dumps(&here.home, "vm3");
+        talk(&there.home, &|| true, |p| pull_dump(p, &here.home, "vm3", 5)).unwrap();
+        for name in ["5.dump", "5-0.dump", "5-1.dump", "5.json"] {
+            assert_eq!(
+                std::fs::read(vm3.join(name)).unwrap(),
+                std::fs::read(dir.join(name)).unwrap(),
+                "{name}"
+            );
+        }
         assert!(talk(&there.home, &|| false, |p| pull_dump(p, &here.home, "vm2", 5)).is_err());
 
         let tell = |len: u64, body: &[u8]| {
-            let mut out = serde_json::to_vec(&Tell::Dump { len }).unwrap();
+            let mut out = serde_json::to_vec(&Tell::Dump { len, more: Vec::new() }).unwrap();
             out.push(b'\n');
+            out.extend(body);
+            out
+        };
+        let tell_more = |len: u64, more: &[(&str, u64)], body: &[u8]| {
+            let more: Vec<String> = more
+                .iter()
+                .map(|(n, len)| format!(r#"{{"entry":{},"len":{len}}}"#, list(n)))
+                .collect();
+            let mut out = format!("{{\"dump\":{{\"len\":{len},\"more\":[{}]}}}}\n", more.join(",")).into_bytes();
             out.extend(body);
             out
         };
         for (what, bytes) in [
             ("cut off", tell(9, b"short")),
-            ("too large", tell(PG_MAX + 1, b"")),
+            ("too large", tell(agent_dbs::MAX + 1, b"")),
             ("another answer", b"{\"none\":null}\n".to_vec()),
+            ("cut off later", tell_more(3, &[("a", 9)], b"abcshort")),
+            ("too large together", tell_more(3, &[("a", agent_dbs::MAX)], b"abc")),
+            ("sizes overflow", tell_more(3, &[("a", u64::MAX)], b"abc")),
+            ("not a database of agents", tell_more(3, &[("template1", 1)], b"abcd")),
+            ("agent_db twice", tell_more(3, &[("agent_db", 1)], b"abcd")),
+            ("too many", tell_more(3, &[("a", 0); 101], b"abc")),
         ] {
             assert!(liar(bytes, |p| pull_dump(p, &here.home, "vm1", 7)).is_err(), "{what}");
-            assert_eq!(dumps(&kept), [5], "{what}");
+            assert_eq!(agent_dbs::times(&kept), [5], "{what}");
             assert!(!kept.join("dump.tmp").exists(), "{what}");
+            assert!(
+                !kept.join("7-0.dump").exists() && !kept.join("7.json").exists(),
+                "{what}"
+            );
         }
     }
 
