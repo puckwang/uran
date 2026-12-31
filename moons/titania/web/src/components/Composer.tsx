@@ -6,6 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type Form
 import type { Attachment } from "../lib/attachments";
 import { imageSize } from "../lib/chatImages";
 import { macPath } from "../lib/filePath";
+import type { SlashPart } from "../lib/slash";
 import { useHost } from "../lib/hosts";
 import { clean } from "../lib/text";
 import { Icon } from "./Icon";
@@ -51,6 +52,7 @@ export function Composer({
   menu,
   files,
   caret,
+  marks,
   stop,
   above,
 }: {
@@ -76,6 +78,8 @@ export function Composer({
   files?: ComposerFiles;
   /** 游標：移動時回報；`want` 換成新的物件時移到那裡 (從選單插入文字之後) */
   caret?: { onMove: (at: number) => void; want: { at: number } | null };
+  /** `value` 切成的幾段：會用到的 Skill 在輸入框裡標出來 */
+  marks?: readonly SlashPart[];
   /** 執行中：沒有要送的內容時，送出的位置是停止 */
   stop?: { onStop: () => void; busy: boolean; /** 其他動作還在送出：這時按了不會送 */ disabled: boolean };
 }) {
@@ -126,6 +130,21 @@ export function Composer({
     area.current?.focus();
     area.current?.setSelectionRange(want.at, want.at);
   }, [want]);
+  // 標示畫在輸入框後面：寬度 (扣掉捲軸) 與捲動位置跟著輸入框
+  const behind = useRef<HTMLDivElement>(null);
+  const align = () => {
+    if (!behind.current || !area.current) return;
+    behind.current.style.width = `${area.current.clientWidth}px`;
+    behind.current.scrollTop = area.current.scrollTop;
+  };
+  useLayoutEffect(align);
+  const marked = marks !== undefined;
+  useEffect(() => {
+    if (!marked || !area.current) return;
+    const seen = new ResizeObserver(align);
+    seen.observe(area.current);
+    return () => seen.disconnect();
+  }, [marked]);
   const picker = useRef<HTMLInputElement>(null);
   // 其他主機的對話：Mac 上的路徑那台讀不到
   const host = useHost();
@@ -190,8 +209,17 @@ export function Composer({
           ))}
         </ul>
       )}
+      <div className="cmp-text">
+      {marks !== undefined && (
+        <div ref={behind} className="cmp-marks" aria-hidden="true">
+          {marks.map((p, i) => (typeof p === "string" ? p : <mark key={i}>{p.skill}</mark>))}
+          {/* 結尾的換行也要佔一行 */}
+          {"\u200b"}
+        </div>
+      )}
       <textarea
         ref={area}
+        onScroll={align}
         {...menu?.aria}
         name="text"
         rows={composerRows(value)}
@@ -219,6 +247,7 @@ export function Composer({
           }
         }}
       />
+      </div>
       <div className="cmp-bar">
         {files && (
           <>

@@ -6,7 +6,7 @@ import { useGo, useHostApi, useHref, type Href, useHost, HostScope, HostTag, Ite
 import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import type { FlowBrief, FlowList, ApprovalView,
-  NoticeView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, QuotaWaitView, SlashCommand, SlashCommands, TaskDetail, ThreadList } from "../api/types";
+  NoticeView, ChatList, ChatStarted, ChatView, ConfigView, PermitGrant, PermitView, QuotaWaitView, SlashCommand, TaskDetail, ThreadList } from "../api/types";
 import { ApprovalLine } from "../components/ApprovalSummary";
 import { AgentAvatar, AgentName } from "../components/AgentAvatar";
 import { errText, useAgentList, useMounted, useOpenStarted } from "../components/ChatDialogs";
@@ -26,7 +26,7 @@ import { RepliesOf, Replying, ReplyButton, ReplyQuote } from "../components/Repl
 import { replying, setReplying, useReplying } from "../lib/replying";
 import { Composer, isTouch, NOW_KEY, type ComposerFiles } from "../components/Composer";
 import { FlowCard } from "../components/FlowCard";
-import { useSlashMenu } from "../components/SlashMenu";
+import { useCommands, useSlashMenu } from "../components/SlashMenu";
 import { chatRing, hiddenRuns, RunsMark, threadsRunning, threadsWaiting, waitingFirst } from "../components/NavChats";
 import { Icon, type IconName } from "../components/Icon";
 import { NewWindowItem } from "../components/NewWindowItem";
@@ -125,6 +125,7 @@ import { Markdown } from "../lib/markdown";
 import { mentionsOf, NO_MENTIONS, type Mentions } from "../lib/mentions";
 import { useUrlFilter } from "../lib/urlFilter";
 import { APPROVAL_QUERY, CHATS_QUERY, type ChatsQuery, chatRoute, href as localLink, parseRoute, SIDE_APPROVALS, sideAt } from "../lib/router";
+import { mayName } from "../lib/slash";
 import { useApprovalFlow } from "../components/ApprovalFlow";
 import { NotedConfirmation } from "../components/NotedConfirmation";
 import { useOverview } from "../components/OverviewContext";
@@ -354,6 +355,8 @@ const MentionsOf = createContext<Mentions>(NO_MENTIONS);
 
 /** 別的 Agent 傳來的話是誰的：大廳的對話是 @ 它的 Agent，其他的是主對話 */
 const InLobby = createContext(false);
+/** 這段對話可以用的 Skill：你的訊息中提到的成為標籤 */
+const SkillsOf = createContext<readonly SlashCommand[]>([]);
 /** 進度卡的步驟在哪段對話的右分割開啟；右分割裡的對話為 null (開整頁) */
 const CardChat = createContext<string | null>(null);
 
@@ -914,8 +917,7 @@ function NewChatPane({ want: asked, start, entry }: { want: string | null; /** �
   const [err, setErr] = useState<string | null>(null);
   const mounted = useMounted();
   const attach = useComposerFiles(newKey, setErr);
-  const commands = useCommands(agent, text);
-  const menu = useSlashMenu(text, NO_FLOWS, commands, (t) => write(t));
+  const slash = useSlashMenu(agent, text, NO_FLOWS, (t) => write(t));
   // 一次開一段：送出中或還沒處理失敗的那則時不能再送
   const first = useOutgoing(newKey)[0] ?? null;
   const submit = () => {
@@ -987,7 +989,7 @@ function NewChatPane({ want: asked, start, entry }: { want: string | null; /** �
           disabled={agent === "" || first !== null}
           error={err}
           autoFocus={entry}
-          menu={menu}
+          {...slash}
           files={attach}
           tools={
             <>
@@ -1010,12 +1012,6 @@ const isAbort = (x: unknown): boolean => x instanceof DOMException && x.name ===
 
 /** 送出前的檢查：有附檔案時可以沒有文字 */
 const checkMessage = (text: string, files: number) => (files > 0 && text.trim() === "" ? null : checkChatText(text));
-
-/** `/` 選單的 Skill 與指令：開始打 `/` 才讀 */
-function useCommands(agent: string, text: string): SlashCommand[] {
-  const typing = agent !== "" && /^\/\S*$/.test(text);
-  return useApi<SlashCommands>(typing ? `/api/chats/commands${query({ agent })}` : null).data?.commands ?? [];
-}
 
 /** 輸入框附加的檔案。`key`：對話 id (新對話為 NEW) */
 function useComposerFiles(key: string, onError: (e: string | null) => void): ComposerFiles {
@@ -1197,6 +1193,7 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
   const known = own.threads.length > 0 ? own.threads : outer;
   // 清單定期更新：只在標題或 id 變了才重算
   const knownKey = JSON.stringify(known.map((t) => [hostKey(t.host, t.id), t.title]));
+  const skills = useCommands(chat?.agent ?? "", useMemo(() => ev.events.some((e) => e.kind === "user" && mayName(e.text ?? "")), [ev.events]));
   const mentions = useMemo(() => mentionsOf(known, sideOf ? id : null, id, href), [knownKey, sideOf === undefined, id, href]);
   // 那一台斷線中：看頂列的燈號，讀不到新內容不另外提示
   const cutOff = useHosts().some((h) => h.name === at && h.state !== "connected");
@@ -1359,11 +1356,13 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
       ) : (
       <ThreadsOf.Provider value={known}>
       <MentionsOf.Provider value={mentions}>
+      <SkillsOf.Provider value={skills}>
       <InLobby.Provider value={chat?.origin === "lobby"}>
       <CardChat.Provider value={side ? null : id}>
         <Conversation key={id} onReply={canReply ? startReply : undefined} ev={ev} at={seekTo} onAt={onAt} sent={sent} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={permit} onPermitAll={permitAll} onAnswer={answer} tail={pendings} sending={waiting.some((x) => x.state !== "failed")} out={out} outDo={outDo} />
       </CardChat.Provider>
       </InLobby.Provider>
+      </SkillsOf.Provider>
       </MentionsOf.Provider>
       </ThreadsOf.Provider>
       )}
@@ -1573,8 +1572,7 @@ function SendBox({ chat, stop, canReply, replies, busy: acting, turning, reopeni
   const typing = canFlow && text.trimStart().startsWith("/");
   const flows = useApi<FlowList>(typing ? "/api/flows" : null);
   const attach = useComposerFiles(chat.id, setErr);
-  const commands = useCommands(chat.agent, text);
-  const menu = useSlashMenu(text.trimStart(), typing ? (flows.data?.flows ?? NO_FLOWS) : NO_FLOWS, commands, setText);
+  const slash = useSlashMenu(chat.agent, text, typing ? (flows.data?.flows ?? NO_FLOWS) : NO_FLOWS, setText);
   /** `reply`：點了建議的回答，直接送出它；輸入框的草稿不動 */
   const submit = async (now = false, reply?: string) => {
     if (!ok || busy || (reply !== undefined && outgoing(chat.id).some((x) => x.state !== "failed"))) return;
@@ -1722,7 +1720,7 @@ function SendBox({ chat, stop, canReply, replies, busy: acting, turning, reopeni
         busy={busy}
         error={err}
         failed={failed}
-        menu={menu}
+        {...slash}
         autoFocus={reopened}
         stop={stop}
         above={to !== null && <Replying to={to} agent={chat.agent} onCancel={() => (setReplying(chat.id, null), document.querySelector<HTMLElement>(`[data-composer="${CSS.escape(chat.id)}"] textarea`)?.focus())} />}
@@ -2169,9 +2167,9 @@ function MainText({ text }: { text: string }) {
   );
 }
 
-/** 你說的：原文，提到的 Thread 成為標籤 */
+/** 你說的：原文，提到的 Thread 與 Skill 成為標籤 */
 function SaidText({ text }: { text: string }) {
-  return <MentionText text={text} mentions={useContext(MentionsOf)} />;
+  return <MentionText text={text} mentions={useContext(MentionsOf)} skills={useContext(SkillsOf)} />;
 }
 
 /** 你送出的訊息：附加的檔案另外列出 */

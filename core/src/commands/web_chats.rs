@@ -1101,7 +1101,8 @@ fn interrupt(ctx: &Context, s: &Store, actor: &Username, c: &Chat, id: i64, text
         json!({"action": "send_now", "chat": c.id, "agent": c.agent, "queue_id": id, "sha256": sha(text)}),
     )?;
     let command = slash::is_command(s, &ctx.home, &c.agent, text);
-    chat::send_now(&c.id, id, text, command).map_err(internal)
+    let asked = slash::ask(s, &ctx.home, &c.agent, text, command);
+    chat::send_now(&c.id, id, &format!("{text}{asked}"), command).map_err(internal)
 }
 
 /// `chats.send_now`：排入的訊息不等 Agent 做完這一步

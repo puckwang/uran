@@ -1206,7 +1206,13 @@ pub fn begin(ctx: &Context, cfg: &Config, spec: Spec<'_>) -> Result<()> {
     } else {
         String::new()
     };
-    let tail = agreed + &dropped + &steps;
+    // 句子中的 `/名稱` claude 不展開：請 Agent 使用。大廳中別的 Agent 寫的不加
+    let skills = spec
+        .user_text
+        .filter(|_| spec.from.is_none() || !super::lobby::is_lobby(spec.chat))
+        .map(|t| super::slash::ask(&store, &ctx.home, &chat.agent, t, spec.command))
+        .unwrap_or_default();
+    let tail = skills + &agreed + &dropped + &steps;
     let started = push(&ctx.home, &chat.id, chat.turn, first).and_then(|()| spawn(ctx, cfg, &chat, &spec, &tail));
     match started {
         Ok(()) => Ok(()),
@@ -7038,6 +7044,29 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         let _ = std::fs::remove_file(f.args.with_extension("go"));
         stop(&main.id, None);
         settle(&f, &main.id);
+    }
+
+    /// 句子中的 Skill：接在提示後面請 Agent 用，對話中仍是原文
+    #[test]
+    fn skills_named_inside_a_message_are_asked_for() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let f = fake(OK);
+        let s = Store::open(&f.ctx.home).unwrap();
+        let c = new_chat(&f);
+        s.set_agent_skills("main", &["review".into()]).unwrap();
+        turn(&f, &c, "改好後用/review看").unwrap();
+        settle(&f, &c.id);
+        let sent = std::fs::read_to_string(&f.args).unwrap();
+        assert!(
+            sent.contains("改好後用/review看") && sent.contains("these skills: /review."),
+            "{sent}"
+        );
+        let said = events(&f, &c.id).into_iter().find(|e| e.kind == "user").unwrap();
+        assert_eq!(said.text.as_deref(), Some("改好後用/review看"));
+        std::fs::remove_file(&f.args).unwrap();
+        turn(&f, &c, "看 src/review").unwrap();
+        settle(&f, &c.id);
+        assert!(!std::fs::read_to_string(&f.args).unwrap().contains("these skills"));
     }
 
     /// 沒標完成的步驟：下一則訊息附一句提醒，只附一次；關閉、`/名稱` 與沒有人送訊息的回合不附，也不算提醒過

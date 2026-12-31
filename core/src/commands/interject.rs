@@ -56,10 +56,10 @@ const LONG_REQUEST: &str = "[uran] One of your threads stopped at a request that
 /// 要交給 claude 的一批訊息
 pub(super) struct Offer {
     chat: String,
-    /// 大廳的對話：排入的 Agent 訊息是 @，不是主對話的
-    lobby: bool,
     /// 使用者或主對話的訊息 (先到的在前)
     messages: Vec<Queued>,
+    /// `messages` 給 claude 的文字
+    blocks: Vec<String>,
     /// Thread 的通知
     notes: Vec<i64>,
     updates: String,
@@ -75,7 +75,7 @@ pub(super) struct Offer {
     retro: Vec<String>,
 }
 
-/// 一則訊息：誰寫的與內容
+/// 一則訊息：誰寫的與內容。`lobby`：大廳的對話，排入的 Agent 訊息是 @，不是主對話的
 fn block_of(m: &Queued, lobby: bool) -> String {
     match &m.sender {
         None => format!("{FROM_USER}\n\n{}", m.text),
@@ -102,6 +102,7 @@ impl Offer {
         let mut room = ROOM - FRAME;
         let mut long = false;
         let mut messages = Vec::new();
+        let mut blocks = Vec::new();
         for mut m in store.inbox(&c.id).ok()?.into_iter().filter(|m| !skip.contains(&m.id)) {
             // `/名稱` 只有自己成為一句時才會展開：它與之後的留到回合結束
             if m.sender.is_none() && slash::is_command(store, home, &c.agent, &m.text) {
@@ -110,7 +111,11 @@ impl Offer {
             if m.sender.is_some() && lobby::is_lobby(c) {
                 m.text = super::result_scan::from_agents(store, home, cfg, c, m.text);
             }
-            let size = block_of(&m, lobby::is_lobby(c)).len() + 2;
+            let mut block = block_of(&m, lobby::is_lobby(c));
+            if m.sender.is_none() || !lobby::is_lobby(c) {
+                block += &slash::ask(store, home, &c.agent, &m.relay().shown(), false);
+            }
+            let size = block.len() + 2;
             if size > room {
                 // 只是這次放不下的，下一個 tool 做完時再交；單獨也放不下的才請 Agent 結束回合
                 long = size > ROOM - FRAME && told.insert(m.id);
@@ -118,6 +123,7 @@ impl Offer {
             }
             room -= size;
             messages.push(m);
+            blocks.push(block);
         }
         let ((notes, updates, notice), requests) = threads::pending_now(store, &c.id, room, ROOM - FRAME);
         // 喚醒到上限時，結束回合也收不到：不打斷
@@ -134,8 +140,8 @@ impl Offer {
         let (updates, said) = (heard(updates), heard(peers.prompt()));
         Some(Offer {
             chat: c.id.clone(),
-            lobby: lobby::is_lobby(c),
             messages,
+            blocks,
             notes,
             updates,
             notice,
@@ -151,8 +157,8 @@ impl Offer {
     pub fn retro(chat: &str, about: Vec<String>) -> Offer {
         Offer {
             chat: chat.to_string(),
-            lobby: false,
             messages: Vec::new(),
+            blocks: Vec::new(),
             notes: Vec::new(),
             updates: String::new(),
             notice: None,
@@ -178,7 +184,7 @@ impl Offer {
         if !self.messages.is_empty() || !self.updates.is_empty() || !self.peers.is_empty() {
             parts.push(HEAD.to_string());
         }
-        parts.extend(self.messages.iter().map(|m| block_of(m, self.lobby)));
+        parts.extend(self.blocks.iter().cloned());
         parts.extend(
             [self.updates.trim(), self.said.trim()]
                 .into_iter()
@@ -431,6 +437,14 @@ cat >/dev/null"#;
         let mut told = BTreeSet::new();
         let mut get = || Offer::collect(&s, &cfg, &c, &home, &BTreeSet::new(), &mut told);
         assert!(get().is_none());
+        // 句子中的 Skill 不必等：交給 Agent 時請它用；主對話寫的也是
+        s.inbox_add(&id, "然後用 /review", None).unwrap();
+        s.inbox_add(&id, "用 /review 看 !3", Some("lead")).unwrap();
+        let text = get().unwrap().text("t");
+        assert_eq!(text.matches("these skills: /review.").count(), 2, "{text}");
+        for m in s.inbox(&id).unwrap() {
+            s.inbox_remove(&id, m.id).unwrap();
+        }
         s.inbox_add(&id, "/review !3", None).unwrap();
         s.inbox_add(&id, "after it", None).unwrap();
         assert!(get().is_none(), "a command and what follows it");
