@@ -213,12 +213,31 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         uran_skill: a.uran_skill,
         lessons: super::improve::views(ctx, mask, name).map_err(internal)?,
         quota_resume: a.quota_resume.clone(),
+        files: files_view(ctx, mask, name, &a),
         remote: a.remote,
         memory_sha256: crate::assets::sha256_hex(memory.as_bytes()),
         settings_sha256: crate::assets::sha256_hex(settings.as_bytes()),
         memory,
         settings,
         usage: usage_view(ctx, mask, name).unwrap_or_default(),
+    })
+}
+
+/// 只有容器引擎在虛擬機裡執行的 macOS 需要選；別處仍在 volume 時也顯示，才看得到與搬回
+fn files_view(
+    ctx: &Context,
+    mask: &Masker,
+    name: &str,
+    a: &agents::AgentEntry,
+) -> Option<uran_web_proto::agents::FilesView> {
+    let (now, problem) = super::vm_files::now(&ctx.home, name);
+    let (want, now) = (a.files.into(), uran_web_proto::agents::FilesAt::from(now));
+    let none = uran_web_proto::agents::FilesAt::Mac;
+    (cfg!(target_os = "macos") || want != none || now != none).then(|| uran_web_proto::agents::FilesView {
+        want,
+        now,
+        // 使用者改回原來的位置後，上次的原因不再有用
+        problem: problem.filter(|_| want != now).map(|p| mask.field(&p)),
     })
 }
 
@@ -355,6 +374,9 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         }
         if let Some(q) = a.quota_resume {
             entry.quota_resume = q.map(|q| q.as_str().to_string());
+        }
+        if let Some(at) = a.files {
+            entry.files = at.into();
         }
         if let Some(on) = a.remote {
             entry.remote = on;

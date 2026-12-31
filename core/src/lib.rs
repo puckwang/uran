@@ -48,3 +48,4 @@ pub mod tls;
 pub mod transcript;
 pub mod trend;
 pub mod vault;
+pub mod vm_files;

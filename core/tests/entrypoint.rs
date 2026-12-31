@@ -389,3 +389,46 @@ fn a_gitconfig_that_blocks_git_is_moved_away() {
         assert_eq!(git_config(t.path(), "status.short"), ["true"]);
     }
 }
+
+/// `agent.vm_cache`：關閉時拿掉自己建立的 Cargo registry symlink；使用者的資料夾、指到別處的 symlink 與沒有掛載 `/cache` 時都不動
+#[test]
+fn only_its_own_cargo_registry_link_is_removed() {
+    use std::os::unix::fs::symlink;
+    let run = |cache: Option<&str>, setup: &dyn Fn(&Path)| {
+        let t = home();
+        let cargo = t.path().join(".cargo");
+        std::fs::create_dir(&cargo).unwrap();
+        setup(&cargo.join("registry"));
+        let mut c = Command::new("bash");
+        c.args([SCRIPT, "true"])
+            .env_clear()
+            .env("HOME", t.path())
+            .env("PATH", std::env::var("PATH").unwrap_or_default());
+        if let Some(v) = cache {
+            c.env("URAN_VM_CACHE", v);
+        }
+        let o = output(c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        (t, cargo.join("registry"))
+    };
+    let own = |r: &Path| symlink("/cache/cargo/registry", r).unwrap();
+    assert!(run(None, &own).1.symlink_metadata().is_err());
+    let (_t, r) = run(None, &|r| symlink("/elsewhere", r).unwrap());
+    assert_eq!(std::fs::read_link(r).unwrap(), Path::new("/elsewhere"));
+    for cache in [None, Some("1")] {
+        let (_t, r) = run(cache, &|r| {
+            std::fs::create_dir(r).unwrap();
+            std::fs::write(r.join("crate"), "x").unwrap();
+        });
+        assert!(r.join("crate").exists() && !r.is_symlink());
+    }
+    // 這裡沒有掛載 /cache：不建立指到不存在的地方的 symlink
+    if !Command::new("mountpoint")
+        .args(["-q", "/cache"])
+        .status()
+        .unwrap()
+        .success()
+    {
+        assert!(run(Some("1"), &|_| {}).1.symlink_metadata().is_err());
+    }
+}

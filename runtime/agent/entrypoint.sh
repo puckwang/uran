@@ -151,6 +151,17 @@ if [[ ! -f "$nuget_dir/NuGet.Config" ]]; then
     echo "[entrypoint] warn: cannot write ~/.nuget/NuGet/NuGet.Config; NuGet restores will not use portia" >&2
 fi
 
+# 套件快取在 /cache (agent.vm_cache) 時，Cargo 下載的 crate 也放過去：CARGO_HOME 不變 (config.toml、credentials、bin 仍在原處)。
+# 已有 ~/.cargo/registry 時不動 (裡面的 crate 可能要連得到 crates.io 才能再下載)；關閉後拿掉 symlink
+registry="$HOME/.cargo/registry"
+if [[ -z "${URAN_VM_CACHE:-}" ]]; then
+  [[ "$(readlink -- "$registry" 2>/dev/null)" != /cache/cargo/registry ]] || rm -f -- "$registry" 2>/dev/null || true
+elif mountpoint -q /cache; then
+  { mkdir -p /cache/cargo/registry "$HOME/.cargo" &&
+    { [[ -e "$registry" || -L "$registry" ]] || ln -s /cache/cargo/registry "$registry"; }; } 2>/dev/null ||
+    echo "[entrypoint] warn: cannot keep the Cargo downloads in /cache" >&2
+fi
+
 # 放開鎖 (不讓 CMD 繼承)
 exec 9>&-
 exec "$@"

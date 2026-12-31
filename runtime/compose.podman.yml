@@ -23,3 +23,9 @@ services:
   env-owner:
     userns_mode: "keep-id:uid=1000,gid=1000"
     user: "0:0"
+  vm-owner:
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    user: "0:0"
+  vm-files:
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    user: "1000:1000"

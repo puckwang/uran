@@ -85,6 +85,7 @@ mod threads;
 mod update;
 mod uploads;
 mod uran_skill;
+mod vm_files;
 mod watches;
 pub mod web;
 mod web_admin;
@@ -384,6 +385,9 @@ pub fn compose_env(home: &Home, cfg: &Config) -> Result<Vec<(String, String)>> {
         ("URAN_GITHUB_OUT", "/nonexistent".to_string()),
         // 環境元件的 Rust：安裝時才指定官方 image 的 digest
         ("URAN_ENV_RUST_IMAGE", "localhost/uran-none".to_string()),
+        // 搬移 Agent 的檔案時才指定 (`vm_files`)
+        ("URAN_VM_VOLUME", "uran-files-none".to_string()),
+        ("URAN_VM_OWNER", "1000:1000".to_string()),
         ("URAN_UID", uid.to_string()),
         ("URAN_GID", gid.to_string()),
         // 有 SSH 金鑰時 agent image 才裝 openssh-client；ssh 要求執行的 uid 在 /etc/passwd
@@ -418,6 +422,7 @@ pub fn settings_env(cfg: &Config) -> Result<Vec<(&'static str, String)>> {
         ("URAN_AGENT_CPUS", cfg.agent.cpus.clone()),
         ("URAN_APT_PACKAGES", cfg.agent.apt_packages_arg()?),
         ("URAN_LSP", cfg.agent.lsp_arg()?),
+        ("URAN_VM_CACHE", if cfg.agent.vm_cache { "1" } else { "" }.to_string()),
         ("URAN_NPM_MIN_AGE_DAYS", cfg.agent.npm_min_age_days.to_string()),
     ])
 }
@@ -558,6 +563,12 @@ pub fn run(command: Command) -> Result<ExitCode> {
             rename: Some(new),
             ..
         } => agent::rename_cli(&mut ctx, &name, &new),
+        Command::Agent {
+            name: Some(name),
+            files: Some(to),
+            yes,
+            ..
+        } => return vm_files::cli(&mut ctx, &name, &to, yes).map(|()| ExitCode::SUCCESS),
         Command::Agent {
             name: Some(name),
             model,

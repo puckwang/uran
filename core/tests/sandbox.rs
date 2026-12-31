@@ -137,16 +137,12 @@ fn agent_has_no_outbound_route_and_no_escalation() {
         }
     }
     // 舊的每專案網路與 job 環境已移除
-    for gone in [
-        "uran-net-",
-        "external: true",
-        "agent-job",
-        "egress-job",
-        "URAN_PROJECT",
-        "URAN_JOB",
-    ] {
+    for gone in ["uran-net-", "agent-job", "egress-job", "URAN_PROJECT", "URAN_JOB"] {
         assert!(!compose.contains(gone), "{gone}");
     }
+    // 不接別處建立的網路；唯一的 external 是搬移 Agent 檔案的 volume
+    assert_eq!(compose.matches("external: true").count(), 1);
+    assert!(compose.contains("\n    external: true\n    name: ${URAN_VM_VOLUME:-uran-files-none}\n"));
 }
 
 /// oberon (持有 GitLab token)：agent 連不到它、它只經專用的 egress 對外、沒有 port、token 不在環境變數。
@@ -204,6 +200,72 @@ fn oberon_is_isolated_from_agents() {
     assert_eq!(on, ["egress-oberon", "oberon"]);
 }
 
+/// 搬移 Agent 檔案的一次性容器：沒有網路、只掛要搬的 volume (與 workspace)，唯一的 capability 是 vm-owner 的 CHOWN。
+/// 整個區塊固定；volume 由 uran 建立，compose 不會自己建立一個空的
+#[test]
+fn vm_files_containers_are_isolated() {
+    let compose = read("compose.yml");
+    let svc = services(&compose);
+    assert_eq!(
+        svc["vm-owner"],
+        [
+            "<<: *hardened",
+            "profiles: [vm-files]",
+            "restart: \"no\"",
+            "image: localhost/uran-agent:latest",
+            "pull_policy: never",
+            "network_mode: none",
+            "user: \"0:0\"",
+            "read_only: true",
+            "cap_add: [CHOWN]",
+            "pids_limit: 16",
+            "mem_limit: 64m",
+            "entrypoint: [\"/usr/bin/chown\"]",
+            "command: [\"--no-dereference\", \"${URAN_VM_OWNER:-1000:1000}\", \"/vm\"]",
+            "volumes:",
+            "- vm-files:/vm",
+        ]
+    );
+    let files = &svc["vm-files"];
+    for want in [
+        "<<: *hardened",
+        "profiles: [vm-files]",
+        "restart: \"no\"",
+        "image: localhost/uran-agent:latest",
+        "pull_policy: never",
+        "network_mode: none",
+        "user: \"${URAN_UID:-1000}:${URAN_GID:-1000}\"",
+        "read_only: true",
+        "entrypoint: [\"/opt/uran/vm-files\"]",
+    ] {
+        assert!(has(files, want), "{want}");
+    }
+    assert_eq!(
+        volumes(files),
+        ["${URAN_WORKSPACE:-/nonexistent}:/workspace", "vm-files:/vm"]
+    );
+    for word in [
+        "ports:",
+        "cap_add",
+        "environment:",
+        "TOKEN",
+        "secrets:",
+        "URAN_AGENT_HOME",
+        "URAN_CLAUDE_DIR",
+    ] {
+        assert!(!files.iter().any(|l| l.contains(word)), "{word}");
+    }
+    assert!(compose.contains("    external: true\n    name: ${URAN_VM_VOLUME:-uran-files-none}\n"));
+    // 其他服務都不掛這個 volume (每個 Agent 的由 compose.environments.yml 掛載)
+    let mut on: Vec<&str> = svc
+        .iter()
+        .filter(|(_, b)| volumes(b).iter().any(|v| v.starts_with("vm-files:")))
+        .map(|(n, _)| n.as_str())
+        .collect();
+    on.sort();
+    assert_eq!(on, ["vm-files", "vm-owner"]);
+}
+
 /// 環境元件的一次性容器：寫入的沒有網路，連網的沒有掛載；volume 只有 env-store 可寫，agent 唯讀，
 /// 其他服務都不掛載。components-net 上只有連網的兩個與專用的 egress (白名單固定)
 #[test]
@@ -245,12 +307,13 @@ fn env_components_containers_are_isolated() {
             "- env-components:/opt/env",
         ]
     );
-    let caps: Vec<&str> = svc
+    let mut caps: Vec<&str> = svc
         .iter()
         .filter(|(_, b)| b.iter().any(|l| l.contains("cap_add")))
         .map(|(n, _)| n.as_str())
         .collect();
-    assert_eq!(caps, ["env-owner"]);
+    caps.sort();
+    assert_eq!(caps, ["env-owner", "vm-owner"]);
     for name in ["env-tags", "env-rust"] {
         let b = &svc[name];
         for want in [
@@ -1863,7 +1926,7 @@ fn podman_override_only_sets_userns() {
     let text = read("compose.podman.yml");
     let svc = services(&text);
     // env-store：同 agent 的 uid 對應，以容器內的 root 寫入 (擁有者不是 agent)
-    for name in ["env-store", "env-owner"] {
+    for name in ["env-store", "env-owner", "vm-owner"] {
         assert_eq!(
             svc[name],
             ["userns_mode: \"keep-id:uid=1000,gid=1000\"", "user: \"0:0\""],
@@ -1871,8 +1934,15 @@ fn podman_override_only_sets_userns() {
         );
     }
     // agent、編輯容器、oberon 與 oberon-github (寫入 workspace)、github-fetch (寫入輸出目錄)：容器內 uid 對應主機使用者
-    assert_eq!(svc.len(), 7);
-    for name in ["agent", "agent-edit", "oberon", "oberon-github", "github-fetch"] {
+    assert_eq!(svc.len(), 9);
+    for name in [
+        "agent",
+        "agent-edit",
+        "oberon",
+        "oberon-github",
+        "github-fetch",
+        "vm-files",
+    ] {
         assert_eq!(
             svc[name],
             ["userns_mode: \"keep-id:uid=1000,gid=1000\"", "user: \"1000:1000\""],

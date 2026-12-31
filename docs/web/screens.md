@@ -135,6 +135,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 基本資料：
     - 名稱：「改名」規則同 [`uran agent --rename`](../cli/agents.md#uran-agent)，哪些跟著改、什麼時候不能改在「新名稱」的 ⓘ。有未儲存的修改時，對話框說明改名會捨棄它們 (環境相同)
     - 頭像：樣式 (圓框、只有圖示)、顏色 (自動依名稱，或 16 色之一)、圖示 (名稱的第一個字，或 56 個之一)、表情符號 (64 個之一，與圖示擇一)，見 [`icon`、`color`、`icon_only`](../configuration.md#agents名稱)。選了立即預覽，儲存後各頁的頭像都跟著換
+    - 檔案放在：Mac 或虛擬機 ([`files`](../configuration.md#agents名稱))，選虛擬機時在下方寫出後果。只在 macOS，或檔案已在虛擬機時顯示；還沒搬、上次沒搬成時寫出原因
 - 模式：四張卡片 (垂直排列)，各有開關，說明在標題旁的 ⓘ。
     - 對話：固定開，不能關；未封存的對話數。
     - 指揮：Thread 的 Agent 為自己 (一律可以) 與其他 Agent (不行、勾選的、全部，勾選的以 chip 勾選；不能勾自己)；最多幾層 (1、2、3)；代你核准 ([`approves`](../configuration.md#agents名稱)，以 chip 分組逐項勾選，每組可全選；顯示 core 回傳的實際清單)；代核准的條件、Thread 數量、Thread 互傳訊息 ([`conduct`](../configuration.md#agents名稱))。數字超出範圍時還原並說明，按儲存時不送出並移到那個欄位；「每段對話同時進行最多」超過「所有層合計同時進行最多」時不能儲存；合計超過 8 時提醒記憶體。見 [Thread](threads.md#誰能指揮)。

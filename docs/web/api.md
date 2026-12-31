@@ -141,6 +141,7 @@
 | `GET /api/mirrors` | mirror 清單 |
 | `POST /api/mirrors/delete` | 刪除沒有使用的 mirror：`{project_id}` |
 | | 有 repo 登記、workspace 的資料夾仍借用它，或 workspace 掃描不完時拒絕 |
+| `POST /api/cache/clear` | 清除[套件快取](../architecture.md#檔案放在虛擬機)：`{}`。有 session 時拒絕；超過 10 秒時在背景刪完 |
 | `GET /api/settings/claude` | 使用者層級的 `CLAUDE.md`、`settings.json` |
 | | `statusline`：status line 腳本 |
 | | `items`：加入的 Skill、Rule、Plugin 等 |

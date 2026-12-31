@@ -8522,6 +8522,7 @@ pub fn run(ctx: &Context) -> Result<()> {
         scope.spawn(move || super::host_link::serve(ctx));
         // 每 15 分鐘備份一次，每天一份 PostgreSQL
         scope.spawn(move || super::backup::watch(ctx));
+        scope.spawn(move || super::vm_files::watch(ctx));
         scope.spawn(move || super::host_agents::serve(ctx, env_ref));
         scope.spawn(move || super::host_agents::servers::serve(ctx));
         // 永久轉送 (Environment 的 forwards)：啟動時與每 30 秒對齊設定 (port 被占用時之後再試)
@@ -9141,6 +9142,7 @@ pub fn cold_stamp_of(home: &crate::home::Home, cfg: &crate::config::Config) -> R
     c.agent.apt_packages = agent.apt_packages;
     c.agent.lsp = agent.lsp;
     c.agent.npm_min_age_days = agent.npm_min_age_days;
+    c.agent.vm_cache = agent.vm_cache;
     c.db.enabled = false;
     let mut buf = stamped_settings(&c)?;
     // 這兩個秘密的有無決定要不要建立連線；值可以執行中換
@@ -9177,6 +9179,29 @@ pub fn config_stamp_of(home: &crate::home::Home, cfg: &crate::config::Config) ->
         buf.extend_from_slice(name.as_bytes());
     }
     Ok(crate::assets::sha256_hex(&buf))
+}
+
+/// 還沒搬移的 Agent (`agents.<名稱>.files`)：要 `uran start` 停下 daemon 與容器才能搬。不記在 [`Stamp`]，
+/// 所以 `uran agent` 不會為了它重啟 daemon，沒搬成時也一直提示。沒有時為空
+fn pending_moves(home: &crate::home::Home, cfg: &crate::config::Config) -> String {
+    crate::vm_files::placement(home).map_or_else(
+        |_| "vm-files unreadable".into(),
+        |p| {
+            crate::vm_files::pending(cfg, &p)
+                .iter()
+                .map(|(n, f)| format!("\0{n}={}", f.as_str()))
+                .collect()
+        },
+    )
+}
+
+/// `uran start` 會套用的內容：[`config_stamp_of`] 加上還沒搬移的 Agent。同一份不自動重試 ([`super::restart`])
+pub fn wanted_stamp(home: &crate::home::Home, cfg: &crate::config::Config) -> Result<String> {
+    let config = config_stamp_of(home, cfg)?;
+    Ok(match pending_moves(home, cfg) {
+        p if p.is_empty() => config,
+        p => crate::assets::sha256_hex(format!("{config}{p}").as_bytes()),
+    })
 }
 
 /// [`config_stamp_of`] 中秘密以外的部分
@@ -9233,7 +9258,9 @@ fn stamped_settings(cfg: &crate::config::Config) -> Result<Vec<u8>> {
 /// stamp 讀不到或格式不同時不判斷 (`false`)：由 `uran start` 自己處理。
 pub fn start_needed(home: &crate::home::Home, cfg: &crate::config::Config) -> bool {
     let recorded = std::fs::read_to_string(home.path(STAMP_FILE)).unwrap_or_default();
-    Stamp::parse(&recorded).is_some_and(|old| config_stamp_of(home, cfg).map_or(true, |now| now != old.config))
+    Stamp::parse(&recorded).is_some_and(|old| {
+        !pending_moves(home, cfg).is_empty() || config_stamp_of(home, cfg).map_or(true, |now| now != old.config)
+    })
 }
 
 /// 執行檔換過，或 [`start_needed`]：WebUI 可以「套用並重啟」
@@ -9245,7 +9272,10 @@ pub fn restart_needed(home: &crate::home::Home, cfg: &crate::config::Config) -> 
 pub fn reloads(home: &crate::home::Home, cfg: &crate::config::Config) -> bool {
     let recorded = std::fs::read_to_string(home.path(STAMP_FILE)).unwrap_or_default();
     Stamp::parse(&recorded).and_then(|s| s.cold).is_some_and(|cold| {
-        start_needed(home, cfg) && cold_stamp_of(home, cfg).is_ok_and(|now| now == cold) && !binary_replaced()
+        start_needed(home, cfg)
+            && pending_moves(home, cfg).is_empty()
+            && cold_stamp_of(home, cfg).is_ok_and(|now| now == cold)
+            && !binary_replaced()
     })
 }
 
@@ -9259,7 +9289,9 @@ pub fn will_reload(ctx: &Context) -> bool {
 /// 執行中的 daemon 要重啟才會用到現在的 binary、設定或引擎時的原因 (`uran status`)；算不出來時為 `None`
 pub fn outdated(ctx: &Context) -> Option<&'static str> {
     let recorded = std::fs::read_to_string(ctx.path(STAMP_FILE)).ok()?;
-    Stamp::current(ctx).ok()?.restart_reason(&recorded)
+    Stamp::current(ctx).ok()?.restart_reason(&recorded).or_else(|| {
+        (!pending_moves(&ctx.home, &ctx.cfg).is_empty()).then_some("where an agent's files are kept was changed")
+    })
 }
 
 /// 執行中的 daemon 用的設定與現在不同 (或不明) 時停止它，由呼叫端重新啟動；只改了不必重啟的設定時請它換上。
@@ -21171,6 +21203,42 @@ mod tests {
             !start_needed(&ctx.home, &changed),
             "old-format stamp: uran start decides"
         );
+    }
+
+    /// 等著搬移的 Agent：一直提示要 `uran start`，但不算 daemon 的設定改變 (`uran agent` 不為它重啟)；改回去就沒事
+    #[test]
+    fn a_waiting_move_needs_a_start_but_does_not_restart_the_daemon() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&tmp.path().join("u")).unwrap();
+        let mut cfg = crate::config::Config::with_workspace(Some("/w"));
+        cfg.agents.entry("dev".into()).or_default();
+        let ctx = super::super::Context::for_test(home, cfg.clone());
+        std::fs::create_dir_all(ctx.path("state")).unwrap();
+        let mut vm = cfg.clone();
+        vm.agents.get_mut("dev").unwrap().files = crate::agents::Files::Vm;
+        // 等待中時才啟動的 daemon 也一樣
+        for running in [&cfg, &vm] {
+            let now = super::super::Context::for_test(ctx.home.clone(), running.clone());
+            let stamp = Stamp::current(&now).unwrap();
+            crate::home::write_atomic(&ctx.path(STAMP_FILE), stamp.render().as_bytes()).unwrap();
+            assert!(start_needed(&ctx.home, &vm) && !reloads(&ctx.home, &vm));
+            assert!(!start_needed(&ctx.home, &cfg));
+            let next = super::super::Context::for_test(ctx.home.clone(), vm.clone());
+            assert_eq!(Stamp::current(&next).unwrap().restart_reason(&stamp.render()), None);
+        }
+        assert_ne!(
+            wanted_stamp(&ctx.home, &vm).unwrap(),
+            wanted_stamp(&ctx.home, &cfg).unwrap()
+        );
+        let s = crate::vm_files::State {
+            agents: crate::vm_files::placed(&["dev"]),
+            ..Default::default()
+        };
+        crate::vm_files::save(&ctx.home, &s).unwrap();
+        assert!(!start_needed(&ctx.home, &vm) && start_needed(&ctx.home, &cfg));
+        // 讀不到實際的位置：交給 `uran start` 說明
+        std::fs::write(ctx.path("state/vm-files.toml"), "x").unwrap();
+        assert!(start_needed(&ctx.home, &vm));
     }
 
     #[test]

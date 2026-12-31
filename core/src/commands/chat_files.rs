@@ -359,6 +359,10 @@ pub(super) fn open(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatFileO
     }
     let s = store(ctx)?;
     let c = get(&s, a.id.as_str())?;
+    // 檔案在虛擬機：主機上沒有，開啟唯讀的副本
+    if in_vm(ctx, &c.agent, path)? {
+        return copy(ctx, mask, actor, None, a, |r| read_part(ctx, mask, r));
+    }
     let root = agent::workspace_path(&load_cfg(ctx)?)
         .map_err(internal)?
         .canonicalize()
@@ -381,6 +385,16 @@ pub(super) fn open(ctx: &Context, mask: &Masker, actor: &Username, a: &ChatFileO
             only(launch(ctx, &path, a.reveal)?)
         }
     })
+}
+
+/// `path` (容器內的絕對路徑，或相對於 `agent` 的資料夾) 在放進虛擬機的 Agent 的資料夾裡
+fn in_vm(ctx: &Context, agent: &str, path: &str) -> Result<bool, String> {
+    let placed = crate::vm_files::placement(&ctx.home).map_err(internal)?;
+    let owner = match path.strip_prefix(WORKSPACE).and_then(|r| r.strip_prefix('/')) {
+        Some(rest) => rest.split('/').next().unwrap_or_default(),
+        None => agent,
+    };
+    Ok(placed.contains_key(owner))
 }
 
 /// `chats.file_open`：其他主機的對話，在這台開啟副本
@@ -832,7 +846,9 @@ pub(super) fn view(ctx: &Context, mask: &Masker, a: &ChatFile) -> OpResult {
         viewed(r, mask)
     })?;
     // 掛載的 workspace 在主機上的位置：複製後在 Finder、終端機用
-    if let Some(rel) = v.path.strip_prefix(WORKSPACE) {
+    if let Some(rel) = v.path.strip_prefix(WORKSPACE)
+        && !in_vm(ctx, "", &v.path)?
+    {
         v.host_path = agent::workspace_path(&load_cfg(ctx)?)
             .ok()
             .map(|w| format!("{}{rel}", w.display()));

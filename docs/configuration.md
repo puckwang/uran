@@ -145,6 +145,8 @@
 | `uran_db-data` | db |
 | `uran_portia-audit` | portia、audit-report (唯讀) |
 | `uran_env-components`：[環境元件](architecture.md#環境元件) | env-store、env-owner、agent 的 `/opt/env` (唯讀) |
+| `uran-agent-cache`：[套件快取](architecture.md#檔案放在虛擬機)，刪除後重新下載 | agent |
+| `uran-files-<Agent>-…`：[放在虛擬機的 Agent 的檔案](architecture.md#檔案放在虛擬機) | agent、oberon、oberon-github、vm-owner、vm-files |
 | `uran_cressida-data`：漏洞資料，刪除後重新下載 | cressida |
 | `uran_audit-egress` | audit、audit-report (唯讀) |
 | `uran_audit-claude` | telemetry、audit-report (唯讀) |
@@ -212,6 +214,10 @@
     - 移除位置是放寬，要 `--yes`，daemon 20 秒內套用
     - 手動改成不合法的值時用全部
 - `agent.prevent_sleep` (預設 `true`)：Agent 工作時阻止 Mac 閒置休眠，結束約 2 分鐘後恢復 (`uran agent` 的終端機開著時約 30 分鐘沒有動作後)，見[工作中不休眠](#工作中不休眠)
+- `agent.vm_cache` (macOS 預設 `true`，Linux 預設 `false`)：套件快取與 Cargo 的編譯中間檔[放在虛擬機](architecture.md#檔案放在虛擬機)，安裝與編譯較快
+    - `uran start` 後生效，第一次安裝重新下載
+    - 所有 Agent 共用。清空：「設定 → 維護」的「清除套件快取」，有 session 時拒絕
+    - 各台主機各自設定
 - `agent.remote_control` (預設 `false`)：[遠端控制](cli/agents.md#remote-control)的總開關。關閉時所有 Agent 都不能用，進行中的 (含終端機的 `--remote`) 約 5 秒內停止；各 Agent 的設定保留，再打開就恢復 (要 `--yes`)
 - `agent.browser_view` (預設 `true`)：在對話中看、標註與接手 Agent 的[瀏覽器](web/chats.md#瀏覽器畫面)
     - `false` 時 WebUI 看不到畫面、不能接手，`show_browser` 不列出；Agent 照常用瀏覽器
@@ -311,6 +317,7 @@
 - `backup.enabled` (預設 `true`)：定時[備份](backup.md)對話、任務、記憶、設定與 PostgreSQL
     - `false` 時不再產生新的，舊的留著，仍可還原；daemon 20 秒內套用
     - 還原前、換掉資料庫前自動存的那一份照做
+- `backup.agent_files` (預設 `true`)：每天備份[放在虛擬機的檔案](backup.md#虛擬機裡的檔案)中 push 救不回來的部分；`backup.enabled` 關閉時也不做
     - 各台主機各自設定
 
 ## GitLab connector (oberon)
@@ -390,6 +397,11 @@ flowchart LR
 
 - `confirm_later` (省略為 `true`)：可以把先做的決定記成[追認](web/confirmations.md)；`false` 時 tool 不列出，已記下的仍可處理。在 WebUI 的 Agent 頁改，下一個回合生效，兩個方向都不算放寬
 - `retro` (省略為 `true`)：不順的回合後請 Agent 提出[檢討](improve.md#檢討)；`false` 時不請、tool 不列出，已核准的仍會載入。在 WebUI 的 Agent 頁改，下一個回合生效，兩個方向都不算放寬
+- `files` (省略為 `mac`)：檔案放在哪裡
+    - `mac`：workspace 的資料夾
+    - `vm`：[容器引擎的 volume](architecture.md#檔案放在虛擬機)。macOS 上讀寫大量小檔案較快，但 Finder 看不到，刪除或重建虛擬機時會一起刪除
+    - 下次 `uran start` 才搬移；[`uran agent <名稱> --files`](cli/agents.md#檔案放在哪裡) 立即搬
+    - 只能由你改，不跟著其他主機
 - `tune_self`、`propose_setting`、`draft_issue` (省略為 `true`)：可以用同名的 MCP tool：[調整自己的設定](mcp-tools.md#用量與自我調整)、[提出設定變更](mcp-tools.md#查詢與提出設定)、起草 uran 的 Issue
     - `false` 時不列出，直接呼叫也拒絕；`usage_report`、`uran_info` 不受影響
     - 在 WebUI 的 Agent 頁改，下一個回合生效

@@ -120,6 +120,10 @@ COPY --chmod=755 chromium-view.sh /opt/uran/chromium-view.sh
 COPY --chmod=644 browser-view.cjs /opt/uran/browser-view.cjs
 COPY --chmod=755 uran-map.sh /usr/local/bin/uran-map
 COPY --chmod=755 uran-connect.py /usr/local/bin/uran-connect
+# Agent 的檔案放在虛擬機：/vm 是一次性容器 (vm-owner、vm-files) 的掛載點；/cache 是套件快取的 volume 的掛載點，
+# 1777 讓任何 uid 都能寫入 (空的 volume 第一次掛載時沿用 image 的權限)
+COPY --chmod=755 vm-files.py /opt/uran/vm-files
+RUN mkdir -m 755 /vm && mkdir -m 1777 /cache
 COPY --chmod=755 bin/claude /opt/uran/bin/claude
 # 環境元件 (`uran env components`)：版本選擇腳本，與一次性容器用的寫入、查詢腳本；/opt/env 是元件 volume 的掛載點
 COPY --chmod=755 env/shim /opt/uran/env/shim

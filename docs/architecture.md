@@ -163,6 +163,7 @@ flowchart LR
 | egress | [`moons/ariel`](../moons/ariel) | 網域白名單 (Squid)，access log 送稽核 |
 | `uran-ssh-<Environment>` | agent image 的 `ssh-agent` | 持有 SSH 私鑰，只替指定的帳號與主機簽章，見 [`uran ssh`](cli/ssh.md#運作) |
 | | | 只有設定了 SSH 金鑰的 Environment 才有 |
+| vm-owner、vm-files | agent image | 一次性容器：準備 volume、在 workspace 與 volume 之間[搬移 Agent 的檔案](#檔案放在虛擬機)。都沒有網路 |
 | env-store、env-owner、env-tags | agent image | 一次性容器：寫入[環境元件](#環境元件)、修正 volume 的擁有者、查詢官方 image 的版本 |
 | portia | [`moons/portia`](../moons/portia) | npm、NuGet、PyPI 套件白名單與稽核 |
 | cressida | [`moons/cressida`](../moons/cressida) | [套件檢查](packages.md)：漏洞、授權、來源；`sca.enabled` 關閉時沒有 |
@@ -310,6 +311,48 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
     - 安全修補也延後同樣天數
     - 縮短要加 `--yes`
     - Portia 不做冷卻期：agent 執行期安裝的套件只受名稱白名單限制
+
+### 檔案放在虛擬機
+
+macOS 的容器引擎在虛擬機裡執行，主機的資料夾經 virtiofs 掛進去：每開一個檔案多約 1 ms，`npm ci`、`git status`、build 這類讀寫大量小檔案的工作因此變慢。虛擬機自己的硬碟 (volume) 沒有這段路。uran 分兩層使用它：
+
+| | 放在虛擬機的內容 | 設定 | 預設 |
+|---|---|---|---|
+| 套件快取 | npm、NuGet、pip、uv、Cargo 下載的套件，與 Cargo 的編譯中間檔 | [`agent.vm_cache`](configuration.md#agent-容器) | macOS 開啟，Linux 關閉 |
+| Agent 的檔案 | 一個 Agent 的整個資料夾 | [`agents.<名稱>.files`](configuration.md#agents名稱) | `mac`，在 workspace |
+
+**套件快取**
+
+- volume `uran-agent-cache` 掛在每個 agent 容器的 `/cache`，以環境變數告訴各工具。關閉後各工具回到 agent home，volume 留著
+- Cargo 的 registry 以 `~/.cargo/registry` 的 symlink 指過去。已有這個資料夾時不動，要改用快取就自己刪除它
+- `node_modules` 仍在 repo 裡：npm 會把 symlink 換成一般資料夾，掛載點又不能刪除，所以沒辦法單獨搬
+- Cargo 的 `target` 只剩最後的成品 (Cargo 1.91 起)
+
+**Agent 的檔案**
+
+- 每個 Agent 一個 volume `uran-files-<名稱>-<8 位 hex>`，掛在每個 agent 容器的 `/workspace/<名稱>`，蓋住 workspace 裡同名的資料夾。oberon 與 oberon-github 也掛，checkout 與 push 照常
+- 設定的是「想放在哪裡」，實際的位置記在 `~/.uran/state/vm-files.toml`。這個檔案讀不到或內容不對時拒絕啟動，不當成在 workspace
+- 兩者不同時，下次 `uran start` (含 WebUI 的重啟) 搬移：
+    1. 終端機的 `uran agent` 或使用中的遠端控制還開著時不搬，照原來的位置啟動。原因印在終端機，也顯示在 WebUI 的 Agent 頁；之後會一直提示要重啟
+    2. 停止 daemon 與掛著 workspace 的容器，執行中的回合會中斷
+    3. 一次性容器 vm-files 複製，再讀回來比對內容、執行權限與 symlink
+    4. 都相同才換過去；任何一步失敗都維持原來的位置，原因列在 Agent 頁
+- 搬進去後，原來的資料夾留在 `<workspace>/.moved/<名稱>-<時間>/`，uran 不刪除；原處只留一個 `README.txt`
+- 搬回來時，只差大小寫或 Unicode 組合方式的檔名在 Mac 分不出來，會列出並拒絕。核對完才刪除 volume
+- volume 由 uran 建立，compose 只引用 (`external`)：不見時拒絕啟動，`down -v` 也不會刪除它
+- 容器建立後以 mountinfo 核對來源是那個 volume，不符就拒絕開 session
+
+主機看不到 volume 的內容，需要時在容器內以 agent 的身分執行 `vm-files`：
+
+| 功能 | 檔案在虛擬機時 |
+|---|---|
+| repo 的 push 狀態與大小 | 每分鐘在背景問一次容器 |
+| 刪除沒有使用的 mirror | 先問容器哪些還在用；問不到就不刪 |
+| 開啟對話中的檔案 | 讀出內容，以 App 開啟的是唯讀的副本 |
+| 刪除 Agent | 檔案留在 volume，之後仍可搬回 |
+| 改名 | 拒絕，要先搬回 workspace |
+| 備份 | 每天一份 push 救不回來的部分，見 [backup.md](backup.md#虛擬機裡的檔案) |
+| 和其他主機同步記憶 | `CLAUDE.md`、`CLAUDE.local.md` 不同步；其他記憶照常 |
 
 ### 環境元件
 
@@ -512,7 +555,7 @@ core ◀─ 檢查、列出內容、使用者確認 ── 暫存目錄 (讀完�
     - 成員：env-tags (查版本)、env-rust (補裝 Rust 元件)、egress-components，都是一次性的
     - 對外：無，internal；egress-components 的白名單固定為 `registry-1.docker.io`、`auth.docker.io`、`mcr.microsoft.com`、`static.rust-lang.org`
 - **無：`network_mode: none`**
-    - 成員：titania、umbriel、`uran-ssh-<Environment>`、env-store、env-owner
+    - 成員：titania、umbriel、`uran-ssh-<Environment>`、env-store、env-owner、vm-owner、vm-files
     - 對外：無
         - 瀏覽器的連線由 core 經 `exec` 轉送
 

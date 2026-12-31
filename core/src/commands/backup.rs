@@ -162,12 +162,24 @@ fn list(ctx: &Context) {
     for h in Backups::hosts(&ctx.home) {
         show(&host_dumps(&ctx.home, &h), &format!(" of {h}"));
     }
+    for (ms, agent, file) in super::vm_files::backups(&ctx.home) {
+        let n = std::fs::metadata(&file).map_or(0, |m| m.len());
+        println!(
+            "{}\tfiles of {agent}\t{}\t{}",
+            backup::stamp(ms),
+            bytes(n),
+            file.display()
+        );
+    }
     if !enabled(&ctx.home) {
         println!("automatic backups are off (backup.enabled)");
         return;
     }
     let s = state(&ctx.home);
-    for p in [&s.problem, &s.db_problem].into_iter().flatten() {
+    for p in [&s.problem, &s.db_problem, &super::vm_files::problem(&ctx.home)]
+        .into_iter()
+        .flatten()
+    {
         println!("problem: {}", sanitize::terminal_safe(p));
     }
     if Backups::local(&ctx.home).list().is_empty() {
@@ -725,7 +737,7 @@ fn save(ctx: &Context, s: &State) {
     }
 }
 
-fn tell(ctx: &Context, text: &str) {
+pub(super) fn tell(ctx: &Context, text: &str) {
     dlog!("backup: {}", sanitize::terminal_safe(text));
     if let Err(e) = Store::open(&ctx.home).and_then(|s| s.notice_add("uran", NOTICE, text, None)) {
         dlog!("backup: {}", sanitize::terminal_safe(&e.0));

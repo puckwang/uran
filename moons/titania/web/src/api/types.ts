@@ -701,6 +701,13 @@ export interface Conduct {
 }
 
 /** GET /api/agents/detail?name= */
+/** Agent 的檔案放在 workspace (`mac`) 或容器引擎的虛擬機 (`vm`)：設定的、實際的，與上一次沒搬成的原因 */
+export interface FilesView {
+  want: "mac" | "vm";
+  now: "mac" | "vm";
+  problem?: string;
+}
+
 export interface AgentDetail {
   name: string;
   /** 核准過的檢討；舊版 core 省略 */
@@ -762,6 +769,8 @@ export interface AgentDetail {
   uran_skill?: boolean;
   /** 配額用完而中斷的回合：`auto` 重置後續跑 (預設)、`notify` 只通知、`off` */
   quota_resume?: string | null;
+  /** 檔案的位置；沒有時不能選 (容器引擎沒有虛擬機的 Linux、舊版 core) */
+  files?: FilesView;
   /** 遠端控制：用 Claude app 開對話；舊版 core 沒有這個欄位 (視為關) */
   remote?: boolean;
   /** `/workspace/<name>/CLAUDE.md` (沒有時為空字串) */

@@ -1,6 +1,6 @@
 // Agent 設定表單的值 (Agent 頁)：每個欄位都是字串、數字或布林，可以逐欄與伺服器比對 (lib/serverDraft)；清單排序後以逗號相接。
 
-import type { AgentDetail, Conduct } from "../api/types";
+import type { AgentDetail, Conduct, FilesView } from "../api/types";
 import { AGENT_COLOR_LABEL, AGENT_ICON_LABEL } from "./agentColor";
 import { parsePermissionMode } from "./agentModel";
 import { BUILTIN_TOOLS } from "./builtinTools";
@@ -43,6 +43,8 @@ export interface AgentForm extends Conduct {
   uran_skill: boolean;
   /** 配額用完後：空字串為預設 (auto) */
   quota_resume: string;
+  /** 檔案放在 `mac` 或 `vm`；空字串為不能選 */
+  files: string;
   /** 遠端控制 */
   remote: boolean;
   effort: string;
@@ -98,6 +100,7 @@ export function agentForm(d: AgentDetail): AgentForm {
     draft_issue: d.draft_issue ?? true,
     uran_skill: d.uran_skill ?? true,
     quota_resume: str(d.quota_resume),
+    files: str(d.files?.want),
     remote: d.remote ?? false,
     effort: str(d.effort),
     disabled_tools: joinList(d.disabled_tools ?? []),
@@ -176,6 +179,7 @@ export function agentBody(fresh: AgentDetail, f: AgentForm): Record<string, unkn
     ...(f.color === str(fresh.color) ? {} : { color: f.color || null }),
     ...(f.icon_only === (fresh.icon_only ?? false) ? {} : { icon_only: f.icon_only }),
     ...(f.quota_resume === str(fresh.quota_resume) ? {} : { quota_resume: f.quota_resume || null }),
+    ...(f.files === str(fresh.files?.want) ? {} : { files: f.files }),
     ...(f.remote === (fresh.remote ?? false) ? {} : { remote: f.remote }),
   };
 }
@@ -208,6 +212,7 @@ const FIELD_LABEL: Record<keyof AgentForm, string> = {
   draft_issue: "起草 uran 的 Issue",
   uran_skill: "uran 使用說明",
   quota_resume: "配額用完後",
+  files: "檔案放在",
   remote: "遠端控制",
   effort: "思考深度",
   disabled_tools: "可用的內建 tool",
@@ -234,6 +239,16 @@ export const agentFieldLabel = (k: keyof AgentForm): string => FIELD_LABEL[k];
 /** 配額用完後的選項 (空字串為預設 auto) */
 export const QUOTA_RESUME_LABEL: Record<string, string> = { "": "預設 (重置後自動續跑)", auto: "重置後自動續跑", notify: "只通知", off: "不處理" };
 
+/** 檔案放在哪裡 */
+export const FILES_LABEL = { mac: "Mac", vm: "虛擬機" } as const;
+
+/** 存檔後還沒搬，或沒搬成 */
+export function filesNote(v: FilesView | undefined): { text: string; warn: boolean } | null {
+  if (v === undefined || v.want === v.now) return null;
+  const here = `檔案還在${v.now === "vm" ? "虛擬機" : " Mac"}`;
+  return v.problem ? { text: `${here}，上次沒搬成：${v.problem}`, warn: true } : { text: `${here}，下次重新啟動 uran 時搬移`, warn: false };
+}
+
 /** 沒選圖示、沒選顏色 */
 export const INITIAL_LABEL = "名稱的第一個字";
 export const AUTO_COLOR_LABEL = "自動 (依名稱)";
@@ -253,6 +268,7 @@ export function agentFieldText(k: keyof AgentForm, f: AgentForm): string {
   if (k === "disabled_tools") return v === "" ? "全部" : `除了 ${splitNames(String(v)).join("、")} 都可用`;
   if (k === "compact") return v === "0" ? "關閉" : v === "" ? "開啟" : String(v);
   if ((k === "context_1m" || k === "notify") && v === "false") return "關閉";
+  if (k === "files") return FILES_LABEL[v as keyof typeof FILES_LABEL] ?? "預設";
   if (k === "quota_resume") return QUOTA_RESUME_LABEL[String(v)] ?? String(v);
   return v === "" ? "預設" : String(v);
 }

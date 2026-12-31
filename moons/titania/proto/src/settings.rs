@@ -62,6 +62,8 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("agent.decoy_locations", Kind::Subset(DECOY_LOCATIONS)),
     ("updates.check", Kind::Bool),
     ("backup.enabled", Kind::Bool),
+    ("backup.agent_files", Kind::Bool),
+    ("agent.vm_cache", Kind::Bool),
     ("sca.enabled", Kind::Bool),
     ("sca.lookup", Kind::Bool),
     ("sca.min_age_days", Kind::Int),

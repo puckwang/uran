@@ -14,6 +14,10 @@
 - **放寬**：設定跟著的 manager 可以寫入、加密、清除這台的 Secret、機密檔案與金鑰 (讀不到內容)
 
 ### Added
+- macOS 上，Agent 讀寫檔案更快。見 [docs/architecture.md](docs/architecture.md#檔案放在虛擬機)
+    - npm、NuGet、pip、uv、Cargo 的套件快取改放虛擬機，macOS 預設開啟，第一次安裝會重新下載。以 `agent.vm_cache` 關閉，在「設定 → 維護」清空
+    - 可以把一個 Agent 的整個資料夾搬進虛擬機：Agent 頁的「檔案放在」，或 `uran agent <名稱> --files vm`，用 `--files mac` 搬回。Finder 看不到裡面的檔案，刪除或重建虛擬機時會一起刪除
+    - 虛擬機裡 push 救不回來的部分每天備份一次，留 7 份；`.gitignore` 排除的檔案 (例如 `.env`) 不備份。以 `backup.agent_files` 關閉
 - 回覆對話中的某一則：訊息下方按「回覆」，Agent 會知道你在回哪一則；它一次回好幾則時也會標出來。以 `web.reply`、`web.agent_reply` 關閉，後者會多用一點 token。見 [docs/web/chats.md](docs/web/chats.md#回覆某一則)
 - Agent 讀得到 MR pipeline 任何 job 的完整 log：成功的、執行中的、較舊的與 child pipeline 都可以，不必先接手任務。「設定 → MR、Issue」可以改成只給讀失敗的、不給讀，或排除某些 job。見 [docs/mcp-tools.md](docs/mcp-tools.md#gitlab)
 - Agent 看得到 MR、Issue 描述與留言裡的圖片：文字中留下標記，需要時才讀。「設定 → MR、Issue」可選所有人貼的、信任的人貼的 (預設) 或不給讀，不給讀的會告訴 Agent 原因。需要 GitLab 17.4 以上。見 [docs/mcp-tools.md](docs/mcp-tools.md#gitlab)

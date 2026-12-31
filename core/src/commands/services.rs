@@ -106,6 +106,11 @@ fn start_inner(ctx: &mut Context, rebuild: bool) -> Result<()> {
         // 動任何服務之前先確認：不能等到重啟 daemon 時才發現
         super::reload::refuse_restart()?;
     }
+    // 搬移要用到新的 image，也要在容器啟動之前
+    if !crate::vm_files::pending(&ctx.cfg, &crate::vm_files::placement(&ctx.home)?).is_empty() {
+        ensure_images(ctx)?;
+        super::vm_files::apply(ctx)?;
+    }
     let failed = start_locked(ctx)?;
     // core daemon：接上 miranda (與啟用時的 oberon) 的控制通道；失敗時 `uran start` 失敗。
     // daemon 啟動時讀入 GitLab 設定與秘密：改變時重啟 daemon
@@ -642,7 +647,7 @@ fn hash_files(ctx: &Context, buf: &mut Vec<u8>, files: &[&str]) -> Result<()> {
 }
 
 /// agent 以外的服務設定的 hash，每行一個 (`<名稱> <hash>`)：`release` 為 image 的輸入與 compose (只隨 uran 的版本改變)；
-/// `base` 為 workspace 的位置 (oberon 掛載它；agent 的部分在 compose 變數裡)；`db`、`titania`、`oberon`、`github` 為選用的服務有沒有啟用
+/// `base` 為 workspace 的位置與放在虛擬機的 Agent (oberon 掛載它們；agent 的部分在 compose 變數裡)；`db`、`titania`、`oberon`、`github` 為選用的服務有沒有啟用
 /// (`oberon` 另含它的白名單)；`egress`、`portia` 為可單獨套用的服務 ([`apply`]、[`recreate`]) 自己的設定檔。
 /// 分開記錄：只重建有變的，只套用其中一個時，其他還沒套用的變更仍由 `uran start` 套用
 fn services_hash(ctx: &Context) -> Result<String> {
@@ -650,10 +655,9 @@ fn services_hash(ctx: &Context) -> Result<String> {
     hash_files(ctx, &mut buf, &["compose.yml", "compose.podman.yml"])?;
     let mut lines = vec![format!("{RELEASE_LINE} {}", assets::sha256_hex(&buf))];
     let workspace = agent::workspace_path(&ctx.cfg)?;
-    lines.push(format!(
-        "base {}",
-        assets::sha256_hex(workspace.as_os_str().as_encoded_bytes())
-    ));
+    let mut base = workspace.as_os_str().as_encoded_bytes().to_vec();
+    base.extend_from_slice(crate::vm_files::fingerprint(&crate::vm_files::placement(&ctx.home)?).as_bytes());
+    lines.push(format!("base {}", assets::sha256_hex(&base)));
     let enabled = ctx.services();
     for s in [
         Service::Db,
@@ -799,6 +803,7 @@ fn agent_hash(ctx: &Context) -> Result<String> {
     hash_files(ctx, &mut buf, &["compose.yml", "compose.podman.yml"])?;
     hash_files(ctx, &mut buf, &assets::AGENT_MOUNTED_FILES)?;
     buf.extend_from_slice(assets::skill_hash().as_bytes());
+    buf.extend_from_slice(crate::vm_files::fingerprint(&crate::vm_files::placement(&ctx.home)?).as_bytes());
     Ok(assets::sha256_hex(&buf))
 }
 
@@ -886,7 +891,14 @@ fn expected_mounts(layout: Layout) -> Vec<(String, Want)> {
 ///
 /// 主機上的掛載點被換成 symlink 時，掛載會落在 symlink 指向的位置 (例如蓋住 managed-settings)：
 /// 預期的掛載點就會缺少、重複或多出上層的掛載，一律拒絕。
-pub fn check_mounts(mountinfo: &str, layout: Layout) -> std::result::Result<(), String> {
+/// - 檔案放在虛擬機的 Agent (`placed`)：`/workspace/<Agent>` 可寫，來源是它自己的 volume。少了它 agent 會寫進主機上的
+///   空資料夾；主機上的資料夾被換成 symlink 時掛載會落在別處。別處不能掛著 Agent 的 volume
+/// - `/cache` 可以沒有 (設定改變而容器還沒重建)；有的話必須是快取的 volume，底下沒有其他掛載點
+pub fn check_mounts(
+    mountinfo: &str,
+    layout: Layout,
+    placed: &crate::vm_files::Placement,
+) -> std::result::Result<(), String> {
     let mut points: std::collections::HashMap<&str, Vec<(&str, &str)>> = std::collections::HashMap::new();
     for line in mountinfo.lines() {
         let f: Vec<&str> = line.split(' ').collect();
@@ -894,7 +906,19 @@ pub fn check_mounts(mountinfo: &str, layout: Layout) -> std::result::Result<(), 
             points.entry(f[4]).or_default().push((f[3], f[5]));
         }
     }
-    let expected = expected_mounts(layout);
+    let mut expected = expected_mounts(layout);
+    let mut volumes: Vec<(String, &str)> = Vec::new();
+    if layout != Layout::Edit {
+        for (agent, p) in placed {
+            let point = format!("/workspace/{agent}");
+            expected.push((point.clone(), Want::Rw));
+            volumes.push((point, &p.volume));
+        }
+        if points.contains_key(crate::vm_files::CACHE) {
+            expected.push((crate::vm_files::CACHE.into(), Want::Rw));
+            volumes.push((crate::vm_files::CACHE.into(), crate::vm_files::CACHE_VOLUME));
+        }
+    }
     let is_expected = |p: &str| expected.iter().any(|(e, _)| e == p);
     for (point, want) in &expected {
         let entries = points.get(point.as_str()).map(Vec::as_slice).unwrap_or_default();
@@ -910,12 +934,23 @@ pub fn check_mounts(mountinfo: &str, layout: Layout) -> std::result::Result<(), 
             Want::Rw if ro => return Err(format!("{point}: must be writable")),
             _ => {}
         }
+        if let Some((_, volume)) = volumes.iter().find(|(p, _)| p == point)
+            && !crate::vm_files::is_volume_root(root, volume)
+        {
+            return Err(format!("{point}: not mounted from {volume}"));
+        }
         let mut up = std::path::Path::new(point.as_str()).parent();
         while let Some(dir) = up.and_then(std::path::Path::to_str) {
             if dir != "/" && !is_expected(dir) && points.contains_key(dir) {
                 return Err(format!("{dir}: unexpected mount above {point}"));
             }
             up = std::path::Path::new(dir).parent();
+        }
+    }
+    // 已經搬走的 volume 還掛著 (容器沒有重建)：agent 會改到舊的那一份
+    for (point, entries) in &points {
+        if !is_expected(point) && entries.iter().any(|(root, _)| crate::vm_files::is_agent_volume(root)) {
+            return Err(format!("{point}: unexpected mount of an agent's files"));
         }
     }
     for point in points.keys() {
@@ -933,6 +968,7 @@ pub fn check_mounts(mountinfo: &str, layout: Layout) -> std::result::Result<(), 
             UPLOADS,
             SECRET_FILES,
             ENV_COMPONENTS,
+            crate::vm_files::CACHE,
         ]
         .iter()
         .any(|b| under(b))
@@ -1054,7 +1090,8 @@ pub fn verify_mounts(ctx: &Context, container: &str, layout: Layout) -> Result<(
     )
     .and_then(|out| String::from_utf8(out).map_err(|_| "non UTF-8 output".into()))
     .map_err(|why| Error::new(format!("{container}: the mount table {}", unreadable(&why))))?;
-    check_mounts(&mountinfo, layout).map_err(|e| Error::new(format!("{container}: {e}")))
+    let placed = crate::vm_files::placement(&ctx.home)?;
+    check_mounts(&mountinfo, layout, &placed).map_err(|e| Error::new(format!("{container}: {e}")))
 }
 
 /// agent 以外要執行的服務。
@@ -1116,6 +1153,7 @@ fn up_stamped(ctx: &Context, services: &[Service], force: bool, want: &str) -> R
 fn ensure_services(ctx: &Context) -> Result<Vec<String>> {
     check_single_instance(ctx)?;
     check_previous_engine(ctx)?;
+    super::vm_files::check_volumes(ctx)?;
     let services = non_agent(ctx);
     let want = services_hash(ctx)?;
     let up_now = running_services(ctx)?;
@@ -1271,6 +1309,7 @@ fn prepare_agent_container(ctx: &Context, env: &str) -> Result<()> {
     super::env_components::sync(ctx);
     // 掛載點在 agent 可寫的位置：建立容器前再確認一次，建立後以 mountinfo 驗證
     agent::prepare_claude_mountpoints(&ctx.home)?;
+    super::vm_files::prepare_mountpoints(&ctx.home, &agent::workspace_path(&ctx.cfg)?)?;
     crate::claude::ensure_environment_memory(&ctx.home, env)?;
     // 單檔掛載的來源要先存在 (不存在時引擎會建立目錄)：合併後的 settings.json 與 MCP Server。
     // 以現在的設定寫：呼叫端的 `cfg` 可能是較早讀的，不可蓋回舊的 MCP Server
@@ -3371,7 +3410,7 @@ pub(super) mod tests {
     }
 
     fn ok(lines: &[String], layout: Layout) -> bool {
-        check_mounts(&lines.join("\n"), layout).is_ok()
+        check_mounts(&lines.join("\n"), layout, &Default::default()).is_ok()
     }
 
     fn without(lines: &[String], point: &str) -> Vec<String> {
@@ -3386,6 +3425,114 @@ pub(super) mod tests {
         let mut v = lines.to_vec();
         v.push(extra.to_string());
         v
+    }
+
+    /// 檔案放在虛擬機的 Agent：掛載點一定是它自己的 volume、可寫，落在別處 (symlink)、換成別的來源都拒絕；
+    /// 快取可以沒有，有的話來源也要對，底下不能再有掛載
+    #[test]
+    fn placed_agents_and_the_cache_must_be_their_own_volumes() {
+        let placed = crate::vm_files::placed(&["dev", "main"]);
+        let vol = |at: &str, name: &str, opts: &str| {
+            format!("80 1 0:9 /v/volumes/{name}/_data {at} {opts} - ext4 /dev/vda4 rw")
+        };
+        let dev = vol("/workspace/dev", "uran-files-dev-0123abcd", "rw,relatime");
+        let main = vol("/workspace/main", "uran-files-main-0123abcd", "rw,relatime");
+        let cache = vol("/cache", "uran-agent-cache", "rw,relatime");
+        for layout in [Layout::Agent, Layout::AgentEditing] {
+            let base = mountinfo(layout);
+            let check = |extra: &[&str]| {
+                let lines: Vec<String> = base
+                    .iter()
+                    .cloned()
+                    .chain(extra.iter().map(|s| s.to_string()))
+                    .collect();
+                check_mounts(&lines.join("\n"), layout, &placed)
+            };
+            check(&[&dev, &main]).unwrap();
+            check(&[&dev, &main, &cache]).unwrap();
+            let bad: Vec<(&str, Vec<String>)> = vec![
+                ("missing", vec![dev.clone()]),
+                ("twice", vec![dev.clone(), dev.clone(), main.clone()]),
+                (
+                    "read-only",
+                    vec![dev.replace("rw,relatime", "ro,relatime"), main.clone()],
+                ),
+                (
+                    "another agent's",
+                    vec![vol("/workspace/dev", "uran-files-main-0123abcd", "rw"), main.clone()],
+                ),
+                (
+                    "an older volume",
+                    vec![vol("/workspace/dev", "uran-files-dev-ffffffff", "rw"), main.clone()],
+                ),
+                (
+                    "the host folder",
+                    vec![
+                        dev.replace("/v/volumes/uran-files-dev-0123abcd/_data", "/Users/x/ws/dev"),
+                        main.clone(),
+                    ],
+                ),
+                (
+                    "case",
+                    vec![vol("/workspace/DEV", "uran-files-dev-0123abcd", "rw"), main.clone()],
+                ),
+                (
+                    "landed elsewhere",
+                    vec![
+                        dev.clone(),
+                        main.clone(),
+                        vol("/etc/ssh", "uran-files-old-0123abcd", "rw"),
+                    ],
+                ),
+                (
+                    "over the workspace",
+                    vec![
+                        dev.clone(),
+                        main.clone(),
+                        vol("/workspace/old", "uran-files-old-0123abcd", "rw"),
+                    ],
+                ),
+                (
+                    "inside ~/.claude",
+                    vec![dev.clone(), main.clone(), vol("/home/agent/.claude/x", "y", "rw")],
+                ),
+                (
+                    "another cache",
+                    vec![dev.clone(), main.clone(), vol("/cache", "uran_db-data", "rw")],
+                ),
+                (
+                    "the host as the cache",
+                    vec![
+                        dev.clone(),
+                        main.clone(),
+                        "81 1 0:9 /Users/x /cache rw - virtiofs a rw".into(),
+                    ],
+                ),
+                (
+                    "under the cache",
+                    vec![dev.clone(), main.clone(), cache.clone(), vol("/cache/npm", "y", "rw")],
+                ),
+                (
+                    "under a missing cache",
+                    vec![dev.clone(), main.clone(), vol("/cache/npm", "y", "rw")],
+                ),
+                (
+                    "cache twice",
+                    vec![dev.clone(), main.clone(), cache.clone(), cache.clone()],
+                ),
+            ];
+            for (what, lines) in bad {
+                assert!(
+                    check(&lines.iter().map(String::as_str).collect::<Vec<_>>()).is_err(),
+                    "{what}"
+                );
+            }
+        }
+        // 沒有 Agent 在虛擬機時，留著舊的 volume 也拒絕
+        assert!(!ok(&with(&mountinfo(Layout::Agent), &dev), Layout::Agent));
+        // 編輯容器都不掛
+        assert!(check_mounts(&mountinfo(Layout::Edit).join("\n"), Layout::Edit, &placed).is_ok());
+        assert!(!ok(&with(&mountinfo(Layout::Edit), &cache), Layout::Edit));
     }
 
     /// GitLab 輪詢的狀態行：沒有回報、成功、失敗、停滯 (超過 3 個間隔)；錯誤訊息清除控制字元

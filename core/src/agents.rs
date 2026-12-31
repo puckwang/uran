@@ -412,11 +412,56 @@ pub(crate) fn covers(entry: &str, host: &str) -> bool {
     entry == host || (entry.starts_with('.') && (host.ends_with(entry) || host == &entry[1..]))
 }
 
+/// Agent 的資料夾放在哪裡 (`agents.<名稱>.files`)。這是使用者要的位置，實際的位置見 [`crate::vm_files`]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Files {
+    /// workspace 的資料夾
+    #[default]
+    Mac,
+    /// 容器引擎的 volume
+    Vm,
+}
+
+impl Files {
+    fn is_mac(&self) -> bool {
+        *self == Files::Mac
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Files::Mac => "mac",
+            Files::Vm => "vm",
+        }
+    }
+}
+
+impl From<Files> for uran_web_proto::agents::FilesAt {
+    fn from(f: Files) -> Self {
+        match f {
+            Files::Mac => Self::Mac,
+            Files::Vm => Self::Vm,
+        }
+    }
+}
+
+impl From<uran_web_proto::agents::FilesAt> for Files {
+    fn from(f: uran_web_proto::agents::FilesAt) -> Self {
+        match f {
+            uran_web_proto::agents::FilesAt::Mac => Self::Mac,
+            uran_web_proto::agents::FilesAt::Vm => Self::Vm,
+        }
+    }
+}
+
 /// `[agents.<名稱>]`
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct AgentEntry {
     pub environment: String,
+    /// 資料夾放在哪裡；省略為 workspace。每台電腦各自設定
+    #[serde(skip_serializing_if = "Files::is_mac")]
+    pub files: Files,
     /// claude 的 `--model` (session 與 Auto)；省略時用 Claude Code 的預設
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -747,6 +792,7 @@ impl Default for AgentEntry {
     fn default() -> Self {
         Self {
             environment: DEFAULT_ENV.into(),
+            files: Files::Mac,
             model: None,
             permission_mode: None,
             modes: Vec::new(),
