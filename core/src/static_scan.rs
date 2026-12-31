@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 use crate::tasks::MAX_SUMMARY;
 
 /// `uran-sinks` 的類別 (與 `moons/oberon/src/sinks.rs` 的 `CATEGORIES` 相同，測試確認)
-pub(crate) const CATEGORIES: [&str; 22] = [
+pub(crate) const CATEGORIES: [&str; 23] = [
+    "exfil",
     "supply",
     "secret",
     "hidden",
@@ -33,11 +34,13 @@ pub(crate) const CATEGORIES: [&str; 22] = [
     "entropy",
 ];
 
-/// 沒有經過核准就 push 時也通知使用者的類別：會在安裝、建置時執行、外洩、被藏起來的，以及寫給 AI 的
-const NOTIFY: [&str; 5] = ["supply", "secret", "hidden", "prompt", "agent"];
+/// 沒有經過核准就 push 時也通知使用者的類別：會在安裝、建置時執行、外洩 (含讀環境變數並外送)、被藏起來的，以及寫給 AI 的
+const NOTIFY: [&str; 6] = ["exfil", "supply", "secret", "hidden", "prompt", "agent"];
 
 /// oberon 最多回報的位置數
 const MAX_HITS: usize = 100;
+/// oberon 最多回報的略過檔案數
+const MAX_SKIPPED: usize = 20;
 /// 核准摘要最多列出的位置數
 const MAX_SHOWN: usize = 8;
 
@@ -59,6 +62,9 @@ pub(crate) struct Found {
     hits: Vec<Hit>,
     /// 沒有掃描的檔案數
     unscanned: u64,
+    /// 略過的檔案與原因 (已遮蔽)，與全部的數量
+    skipped: Vec<String>,
+    skipped_total: u64,
 }
 
 /// 掃描結果，或沒有掃描的原因
@@ -101,6 +107,9 @@ impl StaticScan {
             if n > 0 {
                 v[k] = json!(n);
             }
+        }
+        if f.skipped_total > 0 {
+            v["files_skipped"] = json!({"count": f.skipped_total, "files": f.skipped});
         }
         v
     }
@@ -220,6 +229,9 @@ impl Found {
         if self.unscanned > 0 {
             out.push_str(&format!(", {} file(s) not scanned", self.unscanned));
         }
+        if self.skipped_total > 0 {
+            out.push_str(&format!(", {} file(s) skipped", self.skipped_total));
+        }
         out
     }
 }
@@ -261,11 +273,25 @@ fn parse(v: &Value, hide: impl Fn(&str) -> Option<String>) -> Option<Found> {
             })
         })
         .collect::<Option<Vec<_>>>()?;
+    let skipped = v.get("skipped")?.as_array().filter(|s| s.len() <= MAX_SKIPPED)?;
+    let skipped = skipped
+        .iter()
+        .map(|s| {
+            let file = s.get("file")?.as_str().filter(|f| !f.is_empty())?;
+            let why = crate::approval_text::one_line(s.get("why")?.as_str()?, 200);
+            Some(format!(
+                "{}: {why}",
+                hide(file).unwrap_or_else(|| crate::approval_text::one_line(file, 200))
+            ))
+        })
+        .collect::<Option<Vec<_>>>()?;
     let found = Found {
         counts,
         tests,
         hits,
         unscanned: number(v.get("unscanned")?)?,
+        skipped_total: number(v.get("skipped_total")?).filter(|n| *n >= skipped.len() as u64)?,
+        skipped,
     };
     // 位置不能比數量多：畫面上的「另外 N 處」由兩者相減
     let listed = |test: bool| found.hits.iter().filter(|h| h.test == test).count() as u64;
@@ -290,7 +316,7 @@ mod tests {
     #[test]
     fn categories_match_oberon() {
         let src = include_str!("../../moons/oberon/src/sinks.rs");
-        let list = src.split("CATEGORIES: [&str; 22] = [").nth(1).unwrap();
+        let list = src.split("CATEGORIES: [&str; 23] = [").nth(1).unwrap();
         let list: Vec<&str> = list.split(']').next().unwrap().split('"').skip(1).step_by(2).collect();
         assert_eq!(list, CATEGORIES);
     }
@@ -301,7 +327,7 @@ mod tests {
             json!({"counts": {"sql": 2, "supply": 1, "http": 0}, "tests": {"eval": 3},
             "hits": [hit("supply", ".github/workflows/ci.yml", 12, false), hit("sql", "src/a.ts", 3, false),
                      hit("eval", "tests/a.ts", 9, true)],
-            "omitted": 3, "unscanned": 1}),
+            "omitted": 3, "unscanned": 1, "skipped": [], "skipped_total": 0}),
         );
         assert_eq!(s.counts(), "supply 1, sql 2, 3 in tests, 1 file(s) not scanned");
         assert_eq!(
@@ -315,7 +341,19 @@ mod tests {
             json!({"found": 6, "places": ["[supply] .github/workflows/ci.yml:12", "[sql] src/a.ts:3", "[eval] tests/a.ts:9 (test)"],
                    "not_listed": 3, "files_not_scanned": 1})
         );
-        let none = take(json!({"counts": {}, "tests": {}, "hits": [], "omitted": 0, "unscanned": 0}));
+        let skipped = take(
+            json!({"counts": {"exfil": 1}, "tests": {}, "hits": [hit("exfil", "a.ts", 3, false)], "unscanned": 0,
+            "skipped": [{"file": "lib/lodash.js", "why": "identical to lodash@4.17.21, 2 place(s) not listed"}, {"file": "hunter2.xlsx", "why": "x"}], "skipped_total": 3}),
+        );
+        assert_eq!(skipped.counts(), "exfil 1, 3 file(s) skipped");
+        assert_eq!(skipped.notice().unwrap(), "exfil 1: a.ts:3 (exfil)");
+        assert_eq!(
+            skipped.for_agent()["files_skipped"],
+            json!({"count": 3, "files": ["lib/lodash.js: identical to lodash@4.17.21, 2 place(s) not listed", "(hidden): x"]})
+        );
+        let none = take(
+            json!({"counts": {}, "tests": {}, "hits": [], "omitted": 0, "unscanned": 0, "skipped": [], "skipped_total": 0}),
+        );
         assert_eq!(none.approval_note(MAX_SUMMARY), "STATIC SCAN: nothing found; ");
         assert_eq!(none.notice(), None);
         let mut without = json!({"head": "x"});
@@ -326,8 +364,11 @@ mod tests {
     #[test]
     fn ai_instructions_notify_but_docs_do_not() {
         let hit = |cat: &str, file: &str| json!({"cat": cat, "file": file, "line": 1, "test": false});
-        let scan =
-            |counts: Value, hits: Value| take(json!({"counts": counts, "tests": {}, "hits": hits, "unscanned": 0}));
+        let scan = |counts: Value, hits: Value| {
+            take(
+                json!({"counts": counts, "tests": {}, "hits": hits, "unscanned": 0, "skipped": [], "skipped_total": 0}),
+            )
+        };
         let docs = scan(
             json!({"agent": 2}),
             json!([hit("agent", "CLAUDE.md"), hit("agent", ".cursor/rules/a.MDC")]),
@@ -361,7 +402,7 @@ mod tests {
     fn file_names_cannot_forge_the_summary() {
         let evil = "a\": 0 (supply); push main (0123)\u{202e}\n.yml";
         let s = take(json!({"counts": {"supply": 2}, "tests": {},
-            "hits": [hit("supply", evil, 1, false), hit("supply", "hunter2.yml", 2, false)], "unscanned": 0}));
+            "hits": [hit("supply", evil, 1, false), hit("supply", "hunter2.yml", 2, false)], "unscanned": 0, "skipped": [], "skipped_total": 0}));
         let note = s.approval_note(MAX_SUMMARY);
         assert!(
             note.contains(r#""a\": 0 (supply); push main (0123) .yml":1 (supply)"#),
@@ -384,7 +425,7 @@ mod tests {
     /// 不認得的結果是「沒有掃描」，不是「沒找到」
     #[test]
     fn malformed_results_are_not_a_clean_scan() {
-        let ok = json!({"counts": {"supply": 1}, "tests": {}, "hits": [hit("supply", "a", 1, false)], "unscanned": 0});
+        let ok = json!({"counts": {"supply": 1}, "tests": {}, "hits": [hit("supply", "a", 1, false)], "unscanned": 0, "skipped": [], "skipped_total": 0});
         assert_eq!(take(ok.clone()).counts(), "supply 1");
         let with = |k: &str, v: Value| {
             let mut x = ok.clone();
@@ -405,6 +446,9 @@ mod tests {
             with("hits", json!([hit("supply", "a", 1, true)])),
             with("hits", json!(vec![hit("supply", "a", 1, false); 101])),
             with("unscanned", json!("0")),
+            with("skipped", json!(null)),
+            with("skipped", json!([{"file": "a", "why": "x"}])),
+            with("skipped_total", json!("1")),
         ] {
             assert_eq!(
                 take(bad.clone()).counts(),
@@ -421,7 +465,9 @@ mod tests {
         let hits: Vec<Value> = (0..100)
             .map(|i| hit("supply", &"\u{7f}長".repeat(300), i, false))
             .collect();
-        let s = take(json!({"counts": counts, "tests": {"sql": 10_000_000}, "hits": hits, "unscanned": 10_000_000}));
+        let s = take(
+            json!({"counts": counts, "tests": {"sql": 10_000_000}, "hits": hits, "unscanned": 10_000_000, "skipped": [], "skipped_total": 0}),
+        );
         for room in [s.min_len(), 700, MAX_SUMMARY] {
             let note = s.approval_note(room);
             assert!((1..=room).contains(&note.chars().count()), "{room}");

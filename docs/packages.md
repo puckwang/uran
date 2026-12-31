@@ -71,7 +71,8 @@ NuGet 的專案檔只有寫明版本的直接相依，間接相依不檢查。�
 - **漏洞**：每天下載 OSV 的資料 (約 270 MB)，在本機比對，不送出套件名稱
 - **授權、發佈時間、下載數、star**：把套件名稱與版本送到 `registry.npmjs.org`、`pypi.org`、`api.nuget.org` 與 `api.deps.dev`
 - **私有套件**：名稱符合 `sca.private`、來源是你設定的私有 registry 時不送出
-    - 設了 [私有 registry](configuration.md#私有套件-registry) 而沒填 `sca.private` 時，從 lockfile 分不出是不是私有的套件也不送出，列為沒有查
+    - 設了 [私有 registry](configuration.md#私有套件-registry) 而沒填 `sca.private` 時，從 lockfile 分不出是不是私有的套件也不送出；填了之後，其他的才會查
+    - 沒查的是授權、發佈時間、安裝腳本、版本是否存在、hash 與 registry 是否相同。漏洞與惡意套件在本機比對，仍會列出，並標明沒有上網查其他資料
 
 `sca.lookup` 關閉時不連 `api.deps.dev`，仍向 registry 查剛發佈的版本與 hash。
 

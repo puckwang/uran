@@ -767,8 +767,10 @@ mod tests {
                 "push ci",
                 "main",
                 scan_note(serde_json::json!({
-                    "counts": {"supply": 1, "secret": 2, "eval": 1}, "tests": {"sql": 3}, "unscanned": 1,
-                    "hits": [{"cat": "supply", "file": "package.json", "line": 7, "test": false},
+                    "counts": {"exfil": 1, "supply": 1, "secret": 2, "eval": 1}, "tests": {"sql": 3}, "unscanned": 1,
+                    "skipped": [{"file": "lib/lodash.js", "why": "x"}], "skipped_total": 2,
+                    "hits": [{"cat": "exfil", "file": "src/a.ts", "line": 4, "test": false},
+                             {"cat": "supply", "file": "package.json", "line": 7, "test": false},
                              {"cat": "secret", "file": "a\"; b (eval).ts", "line": 12, "test": false},
                              {"cat": "sql", "file": "tests/a.ts", "line": 3, "test": true}],
                 })) + &push("fix", sha, "group/app", Some(3)),
@@ -777,7 +779,7 @@ mod tests {
                 "push ci",
                 "main",
                 push_notes(&[PushNote::Force { old: sha }])
-                    + &scan_note(serde_json::json!({"counts": {}, "tests": {}, "unscanned": 0, "hits": []}))
+                    + &scan_note(serde_json::json!({"counts": {}, "tests": {}, "unscanned": 0, "skipped": [], "skipped_total": 0, "hits": []}))
                     + &push("clean", sha, "group/app", Some(3)),
             ),
             (
@@ -801,7 +803,8 @@ mod tests {
                             {"ecosystem": "PyPI", "name": "z", "version": "2", "license": "Weird (x)", "license_class": "unknown", "integrity": "registry",
                                 "source": "https://evil.example/z", "vulns": [{"id": "PYSEC-1", "malware": false, "severity": "low"}, {"id": "PYSEC-2", "malware": false, "severity": "?"}]},
                             {"ecosystem": "npm", "name": "p", "version": "1", "license_class": "unknown", "unchecked": "failed"},
-                            {"ecosystem": "npm", "name": "@corp/q", "version": "1", "license_class": "unknown", "unchecked": "private"}
+                            {"ecosystem": "npm", "name": "@corp/q", "version": "1", "license_class": "unknown", "unchecked": "private",
+                                "vulns": [{"id": "GHSA-2", "malware": false, "severity": "high"}]}
                         ]}),
                     "ask",
                 ) + &push("deps", sha, "group/app", Some(2)),
@@ -810,7 +813,7 @@ mod tests {
                 "push ci",
                 "main",
                 packages(serde_json::json!({"error": "the service (cressida) timed out"}), "warn")
-                    + &scan_note(serde_json::json!({"counts": {}, "tests": {}, "unscanned": 0, "hits": []}))
+                    + &scan_note(serde_json::json!({"counts": {}, "tests": {}, "unscanned": 0, "skipped": [], "skipped_total": 0, "hits": []}))
                     + &push("deps", sha, "group/app", Some(1)),
             ),
             (

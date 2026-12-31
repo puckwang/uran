@@ -72,6 +72,11 @@
     - 「設定 → WebUI」：Agent 連續自己喚醒的次數可以設成 0
     - 「設定 → 內建規則」：Agent 申請轉送 port 可以設成「拒絕」
     - 每個 Agent 各自設定：自己調設定、提議改設定、起草 uran 的 Issue、uran 使用說明 (內建的 `uran` Skill)
+- `uran-sinks` 與自動掃描涵蓋更多寫法，見 [docs/code-analysis.md](docs/code-analysis.md#類別)
+    - PowerShell、Groovy (Jenkinsfile)、Razor 的規則
+    - 動態排序，例如 `OrderBy(變數)`
+    - 新類別 `exfil`：讀環境變數並送到外部，列為高風險，排在最前面；核准頁顯示警告，不需要核准的 push 會通知你
+    - 要 AI「不要回報問題」「標記為通過」「回覆 LGTM」的文字
 
 ### Changed
 - 對話清單看得出 Thread 在執行：主 Agent 閒置、Thread 收合時，主對話列尾標轉圈與執行中的段數
@@ -102,6 +107,8 @@
 - **放寬**：HTTPS 轉送的 port (`web.dev_port`) 可以在 WebUI 改
 - 其他主機的 HTTPS 轉送改用這台電腦的 CA 簽發，不必再信任每一台的 CA；以前信任過的可以從鑰匙圈刪掉。見 [docs/hosts.md](docs/hosts.md#轉送)
 - 處理中的天王星動畫更清晰、更流暢，圖示也放大；開啟 uran 與各頁讀取資料時也改用它，並寫出在等什麼
+- `uran-sinks` 減少誤報，略過的檔案都列出原因：內容和 npm 版本完全相同的官方函式庫 (例如 lodash)、`.xlsx`、`.docx`、`.pptx`。只在本機 checkout 改過的 `CLAUDE.md` 等檔案分開列，MR 本身的異動照列
+- `scan_packages` 說明私有套件哪些資料沒有上網查、哪些仍檢查，取代只有數量的 `private_not_looked_up` 與 `maybe_private_not_looked_up`
 
 ### Fixed
 - 對話中的 GitLab 參照有時是純文字，不能點：緊接中文或「」、：、；等標點、整段寫成行內程式碼，或剛好讀不到設定時，現在都是連結

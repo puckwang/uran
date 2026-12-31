@@ -1,0 +1,12 @@
+# exfil (讀環境變數並送到外部) 用的寫法。每行：名稱、tab、regex (grep -P 與 jq 共用)，由 exfil.jq 使用
+# 讀環境變數；env.X 只在 Groovy、env: 只在 PowerShell 是環境變數
+env	process(\??\.|\??\.?\[\s*["'`])env\b|\b(Bun|Deno)\.env\b|\benvironb?\b|\bgetenvb?\b|\bGetEnvironmentVariables?\b|\benv::vars?(_os)?\b|\bos\.(Getenv|Environ|LookupEnv)\b|\$\{?(?i:env):|\bENV(\[|\.(to_h|fetch|each|map|inspect))|\$_ENV\b|\$_SERVER\b(?!\s*\[)
+env-groovy	(?<![\w.])env\.\w
+env-powershell	(?<![\w:])(?i:env):
+# 對外連線的呼叫
+net	\bfetch\s*\(|\b(axios|got|ky|needle|superagent|undici|request|requests|httpx|aiohttp|urllib\d?)(\??\.(get|post|put|patch|delete|head|request|stream|create|extend|session|client|fetch|agent|(\w*(Client|Session|Manager)))\w*)*\s*[(<]|\b(reqwest|ureq)::|\burlopen\s*\(|\bRequest\s*\(|\bhttps?\??\.(request|get|Get|Post|PostForm|NewRequest\w*)\s*\(|\bsendBeacon\s*\(|\bnew\s+(\w+\.)*(WebSocket|XMLHttpRequest|HttpRequestMessage|WebClient|HttpClient|TcpClient)\b|\bnew\s+URL\s*\([^,]{0,500}?\)\s*\.(text|getText|openConnection|openStream|withInputStream)\b|\.(\w*(Post|Put|Patch|Send|Get)\w*Async|Upload(String|Data|Values|File)\w*|Download(String|Data|File)\w*|sendMail)(<[^>]{0,80}>)?\s*\(|\bcurl_(init|setopt|setopt_array|exec)\s*\(|\b(file_get_contents|fopen|fsockopen|stream_socket_client|stream_context_create)\s*\(|\bNet::HTTP\b(::\w+)?(\.\w+)?|\b(HTTParty|Faraday|RestClient|Excon|Typhoeus)\.\w+|\bHttpRequest\.newBuilder\s*\(|\bdns\??\.(promises\.)?(lookup|resolve\w*)\s*\(|\b(gethostbyname|create_connection|GetHostAddresses|GetHostEntry)(Async)?\s*\(|(?<![\w-])(?i:(Invoke-WebRequest|iwr|Invoke-RestMethod|irm|curl|wget|Send-MailMessage|Resolve-DnsName|httpRequest))(?![\w-])
+import	\b(from|import|require|use|using|include)\b.{0,80}\b(https?|net|tls|dgram|axios|got|undici|requests|httpx|socket|smtplib|aiohttp|urllib|okhttp3?|retrofit2?|GuzzleHttp|System\.Net|reqwest|ureq)\b
+# 檔案有對外連線時，也可能是送出資料的方法 (回應、檔案與標準輸出的不算)
+method	(?<!stdout)(?<!stderr)(?<!Response)(?<!\bres)(?<!\bresponse)(?<!\breply)(?<!\bf)(?<!\bfs)(?<!\bfile)(?<!\bout)(\??\.|->)(post|put|patch|send|sendall|sendto|sendmail|write|end|header|setRequestHeader|body)\s*\(|\bDefaultRequestHeaders\b|\bHeader\.(Set|Add)\s*\(|\bheaders\.(set|append|update|Add)\s*\(
+# 不含秘密的環境變數，連同讀它的寫法
+harmless	(\b[\w$]+\s*(\??\.|::)\s*)?(\$_ENV|\$\{?env|\b(env|environb?|ENV|getenvb?|Getenv|LookupEnv|GetEnvironmentVariable|vars?(_os)?))\s*(\??\.\s*(get|fetch)\s*\(\s*["'`]|\??\.\s*|:|\??\.?[\[(]\s*["'`])(NODE_ENV|CI|DEBUG|TZ|LANG|PORT|LOG_LEVEL|ASPNETCORE_ENVIRONMENT|DOTNET_ENVIRONMENT)\b(["'`]\s*[\])])?

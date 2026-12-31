@@ -327,7 +327,7 @@ id: sql-tsx-text
 language: Tsx
 rule:
   any:
-    - { kind: template_string, has: { kind: template_substitution, not: { regex: '^\$\{[A-Z][A-Z0-9_]*\}$' } }, regex: &sql '(?is)^["''`]\s*(select\s.+\sfrom\s|insert\s+into\s|update\s.+\sset\s|delete\s+from\s)' }
+    - { kind: template_string, has: { kind: template_substitution, not: { regex: '^\$\{[A-Z][A-Z0-9_]*\}$' } }, regex: &sql '(?is)^["''`]\s*(select\s.+\sfrom\s|insert\s+into\s|update\s.+\sset\s|delete\s+from\s|order\s+by\s)' }
     - { kind: binary_expression, regex: *sql, has: { field: operator, regex: '^\+$' }, not: { inside: { kind: binary_expression } } }
 ---
 # 以變數設定會載入網址或執行程式的屬性
@@ -360,3 +360,22 @@ rule:
   all:
     - has: { field: function, regex: '^(jwt|jsonwebtoken)(\??\.|(\?\.)?\[\s*["''`])verify(["''`]\s*\])?$' }
     - has: { field: arguments, has: { nthChild: 2, regex: '^(null|undefined|""|''''|``)$' } }
+---
+# 以變數決定排序的欄位：欄位物件 (users.name)、常值與全大寫常數不列；lodash 的 orderBy 不是查詢
+id: sql-tsx-order
+language: Tsx
+rule:
+  kind: call_expression
+  all:
+    - has: { field: function, regex: '(\??\.|(\?\.)?\[\s*["''`])(orderBy|addOrderBy|thenBy|orderByRaw)(["''`]\s*\])?$', not: { regex: '^(_|lodash)\??\.' } }
+    - has:
+        field: arguments
+        has:
+          any:
+            - { kind: identifier, not: { regex: '^[A-Z][A-Z0-9_]*$' } }
+            - { kind: subscript_expression }
+            - { kind: spread_element }
+            - { kind: template_string, has: { kind: template_substitution } }
+            - { kind: binary_expression, regex: '\+' }
+            - { kind: member_expression, regex: '^(req|request|ctx|context|event|query|params|searchParams)\b' }
+            - { kind: object, has: { kind: pair, has: { field: key, kind: computed_property_name } } }

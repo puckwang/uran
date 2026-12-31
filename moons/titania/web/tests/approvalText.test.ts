@@ -239,7 +239,7 @@ describe("核准摘要 → 欄位", () => {
     expect(p.lead).toBe("Push 到 group/app");
     expect(p.warnings).toEqual(["有已知的惡意套件", "有 AGPL 或 GPL 授權的套件，用在產品裡可能要公開原始碼"]);
     expect(p.fields.slice(2)).toEqual([
-      { label: "套件檢查", value: "改了 9 個、5 個要注意、2 個原本就有漏洞、1 個可能是私有套件，沒有查" },
+      { label: "套件檢查", value: "改了 9 個、6 個要注意、2 個原本就有漏洞、1 個可能是私有套件，只比對漏洞，沒有上網查授權等資料" },
       { label: "沒檢查到的", value: "web/yarn.lock: too large\n漏洞資料是 4 天前的\n1 個套件沒有查完" },
       {
         label: "要注意的套件",
@@ -248,6 +248,7 @@ describe("核准摘要 → 欄位", () => {
           "npm @a/b@1.0.0 (原本是 0.9.0)：授權 AGPL-3.0-only、原本的授權是 MIT、1 天前發佈、安裝時會執行腳本、由 app 帶入、只在開發時用",
           "a/ b.lock：與 package.json 不一致：x y、從 https://evil.example/x 下載",
           "PyPI z@2：2 個已知漏洞 (最高：低)、從 https://evil.example/z 下載、hash 與 registry 上的不同、不認得的授權 Weird [x]",
+          "npm @corp/q@1：1 個已知漏洞 (最高：高)、私有套件，沒有上網查授權等資料",
           "npm p@1：查不到授權、沒有查完",
         ].join("\n"),
       },
@@ -266,14 +267,14 @@ describe("核准摘要 → 欄位", () => {
     expect(parseApproval({ ...s, summary: s.summary.replace(" to check", " to look at") })).toBeNull();
   });
 
-  it("push：自動掃描的結果是欄位，不是警告；檔名裡的假分隔不影響", () => {
-    const p = parseApproval(find("STATIC SCAN: supply"))!;
-    expect(p.warnings).toEqual([]);
+  it("push：自動掃描的結果是欄位，只有外送環境變數是警告；檔名裡的假分隔不影響", () => {
+    const p = parseApproval(find("STATIC SCAN: exfil"))!;
+    expect(p.warnings).toEqual(["有程式讀環境變數並送到外部，可能外洩 token"]);
     expect(p.lead).toBe("Push 到 group/app");
     expect(p.help).toContain("不一定有問題");
     expect(p.fields.slice(2)).toEqual([
-      { label: "自動掃描", value: "安裝或建置時執行的外部內容 1 處、寫死的秘密 2 處、動態執行程式碼 1 處、測試程式 3 處、1 個檔案沒有掃描" },
-      { label: "掃描到的位置", value: 'package.json:7 (安裝或建置時執行的外部內容)\n"a\\"; b (eval).ts":12 (寫死的秘密)\n還有 2 處', code: true },
+      { label: "自動掃描", value: "把環境變數送到外部 1 處、安裝或建置時執行的外部內容 1 處、寫死的秘密 2 處、動態執行程式碼 1 處、測試程式 3 處、1 個檔案沒有掃描、略過 2 個官方函式庫或 Office 檔" },
+      { label: "掃描到的位置", value: 'src/a.ts:4 (把環境變數送到外部)\npackage.json:7 (安裝或建置時執行的外部內容)\n"a\\"; b (eval).ts":12 (寫死的秘密)\n還有 2 處', code: true },
     ]);
     const clean = parseApproval(find("STATIC SCAN: nothing found"))!;
     expect(clean.lead).toMatch(/^Force push 到 /);
@@ -281,8 +282,9 @@ describe("核准摘要 → 欄位", () => {
     expect(clean.help).toBeUndefined();
     expect(clean.fields.at(-1)).toEqual({ label: "自動掃描", value: "沒有要注意的地方" });
     expect(parseApproval(find("STATIC SCAN: not scanned"))!.fields.at(-1)).toEqual({ label: "自動掃描", value: "沒有掃描 (timed out after 30 s)" });
-    const s = find("STATIC SCAN: supply");
+    const s = find("STATIC SCAN: exfil");
     const ai = parseApproval({ ...s, summary: s.summary.replace("supply 1", "prompt 1").replace("secret 2", "agent 2") })!;
+    expect(parseApproval({ ...s, summary: s.summary.replace("exfil 1, ", "") })!.warnings).toEqual([]);
     expect(ai.fields[2]!.value).toContain("寫給 AI 的指示 1 處、AI 的設定檔有異動 2 處");
     // 不認得的類別、多出來的文字：顯示原文，不當成沒找到
     for (const [a, b] of [["supply 1", "other 1"], ["; push fix", "; ok; push fix"]] as const) {

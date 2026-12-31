@@ -4116,7 +4116,7 @@ async fn repos_are_delivered_from_the_mirror() {
 fn fake_sinks(tmp: &std::path::Path) -> oberon::sinks::Tools {
     let script = tmp.join("fake-sinks");
     let body = r#"f=$(grep -o '"[^"]*":' "$3" | head -n 1 | cut -d'"' -f2)
-echo "{\"counts\":{\"supply\":1},\"tests\":{},\"hits\":[{\"cat\":\"supply\",\"file\":\"$f\",\"line\":1,\"test\":false}],\"unscanned\":[]}"
+echo "{\"counts\":{\"supply\":1},\"tests\":{},\"hits\":[{\"cat\":\"supply\",\"file\":\"$f\",\"line\":1,\"test\":false}],\"unscanned\":[],\"skipped\":[]}"
 "#;
     std::fs::write(&script, body).unwrap();
     oberon::sinks::Tools {

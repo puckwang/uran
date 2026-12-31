@@ -106,7 +106,9 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - `repo`：自己資料夾內的目錄；略過 `node_modules`、`target`、`.venv`，最多 100 個檔案、每個 16 MB，超過的與 symlink 列在 `incomplete`
     - 只接受從 agent 所屬 Environment 的容器呼叫，在那個容器內讀 lockfile
     - 結果：`packages` (套件數)、`to_check` (要注意的，最多 50 個；其餘的數量在 `not_listed`)、`advisories` (漏洞在哪個版本修好)、`licenses`、`incomplete` (沒檢查到的部分)
-    - `private_not_looked_up`、`maybe_private_not_looked_up`：私有、分不出是不是私有而沒有上網查的數量
+    - `not_looked_up_online`：私有 (`private`)、分不出是不是私有 (`maybe_private`) 的套件數，名稱沒有送出去
+        - 沒查的 (`skipped`)：授權、發佈時間、安裝腳本、版本是否存在、hash 與 registry 是否相同
+        - 仍檢查的 (`still_checked`)：已知漏洞與惡意套件 (在本機比對)，所以同一個套件也可能在 `to_check`，並標明沒有上網查
     - 沒有檢查成功時為 `error`；`sca.enabled` 關閉時拒絕
 
 ## 用量與自我調整
@@ -350,7 +352,7 @@ agent 不持有 GitLab token，由 oberon 以 bot 身分執行，只限[範圍](
     - 遠端分支已是同一個 commit 時不推送，回報 `up_to_date`
     - 任何一個 commit 把 Git LFS 管理的檔案 (`.gitattributes` 的 `filter=lfs`) 改成不是 LFS pointer 的內容時拒絕 (之後改回 pointer 也一樣)：uran 不上傳 LFS 物件
     - 成功後更新 mirror 與 repo 的 `origin/<分支>`：`git fetch origin` 拿得到剛推的分支
-    - 結果與等核准時的 `static_scan`：[自動掃描](code-analysis.md#自動掃描)列出的位置 (`places`)，或沒有掃描的原因 (`error`)。只是提醒，不影響推送
+    - 結果與等核准時的 `static_scan`：[自動掃描](code-analysis.md#自動掃描)列出的位置 (`places`)、略過的檔案 (`files_skipped`)，或沒有掃描的原因 (`error`)。只是提醒，不影響推送
     - 改到 lockfile 時另有 `packages`：[套件檢查](packages.md)的結果，欄位同 [`scan_packages`](#套件檢查)；授權設成 `ask` 時可能要核准
     - 權限：`push`
     - 核准：改到 CI 設定，`push_ci` 為允許時免；比對的基準依 [`gitlab.push_ci_merge_base`](gitlab/configuration.md)，摘要會寫出

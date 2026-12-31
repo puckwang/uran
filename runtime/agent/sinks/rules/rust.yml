@@ -62,7 +62,7 @@ rule:
   kind: macro_invocation
   all:
     - has: { field: macro, regex: '^(std::)?(format|write|writeln|format_args)$' }
-    - has: { kind: token_tree, has: { any: [{ kind: string_literal }, { kind: raw_string_literal }], regex: '(?s)^(r#*)?"\s*(?i:select\s|insert\s+into\s|update\s|delete\s+from\s).*\{([a-z0-9_:][^}]*)?\}' } }
+    - has: { kind: token_tree, has: { any: [{ kind: string_literal }, { kind: raw_string_literal }], regex: '(?s)^(r#*)?"\s*(?i:select\s|insert\s+into\s|update\s|delete\s+from\s|order\s+by\s).*\{([a-z0-9_:][^}]*)?\}' } }
 ---
 # 關掉的 TLS 驗證
 id: config-rust

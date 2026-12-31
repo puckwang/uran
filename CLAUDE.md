@@ -42,6 +42,7 @@
     - `tests/`：整合測試 (實際執行 binary；`protocol.rs` 跨程序協定；`e2e/` 端到端腳本與 CI 專用的假 GitLab image)
     - `build.rs`：產生衛星原始碼的內嵌清單
     - `compose.yml`：開發用 `dev` service (不內嵌在 binary)
+    - `known-libraries.sh`：產生 `uran-sinks` 略過的官方函式庫清單 (`runtime/agent/sinks/known-libraries.txt`)
     - `check-linux.sh`：確認 Release 的 Linux binary 相容於 glibc 2.35 的發行版
     - `about.toml`、`about.hbs`、`about.sh`：以 cargo-about 產生 Release 附帶的 `THIRD-PARTY-LICENSES` (`accepted` 需與 `deny.toml` 相同)
 - `moons/`：衛星 (各自有 `CLAUDE.md`，規則只對該目錄生效)；image 需要的檔案由 `core/build.rs` 以白名單內嵌在 binary

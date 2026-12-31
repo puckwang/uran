@@ -1,0 +1,15 @@
+# Razor (.cshtml、.razor)：HTML 與 C# 混在一起，ast-grep 解析不了。格式同 powershell.txt，分大小寫；C# 的寫法只列單行看得出來的
+xss	\bHtml\s*\??\.\s*Raw\s*\(|\b(MarkupString|HtmlString)\b|\bResponse\s*\.\s*Write(Async)?\s*\(|\bWriteLiteral\s*\(|\b(href|src|srcdoc|action|formaction)\s*=\s*["']?@\(?\s*(Model|ViewBag|ViewData|TempData|Context|Request)\b|(?<!@)\bon[a-z]+\s*=\s*("[^"]*|'[^']*)@(?!@)|\b(var|let|const)\s+[\w$]+\s*=\s*["'`]?\s*@(?!@|Json\b|Html\.Raw)|["'`]@\(?\s*(Model|ViewBag|ViewData|TempData|Request)\b[^"'`<>]{0,200}["'`]\s*[;,)+]
+eval	\bInvoke(Void)?(Async)?(<[^>]*>)?\s*\(\s*["']eval["']|\b(Assembly\s*\.\s*(Load|LoadFrom|LoadFile)|Activator\s*\.\s*CreateInstance|CSharpScript\s*\.\s*\w+)\s*[(<]|\bType\s*\.\s*GetType\s*\(\s*[^")\s]|\bDynamicComponent\b
+process	\bProcess\s*\.\s*Start\s*\(|\bProcessStartInfo\b
+http	\b(HttpClient|WebClient|HttpWebRequest)\b|\.(Get|Post|Put|Patch|Delete|Send)\w*Async(<[^>]*>)?\s*\(|\.CreateClient\s*\(|\bfetch\s*\(|\$\.(ajax|get|post|getJSON)\s*\(|\bXMLHttpRequest\b
+net	\b(TcpClient|UdpClient|ClientWebSocket|SmtpClient)\b|\bnew\s+(WebSocket|Socket)\s*\(
+file	\bFile\s*\.\s*(Read|Open|Write|Append|Create|Delete|Copy|Move|Replace)\w*\s*\(|\bDirectory\s*\.\s*(Delete|Move)\s*\(|\bnew\s+(FileStream|StreamReader|StreamWriter)\s*\(|\.OpenReadStream\s*\(
+deserialize	\b(BinaryFormatter|SoapFormatter|NetDataContractSerializer|LosFormatter|ObjectStateFormatter|SimpleTypeResolver)\b|\bTypeNameHandling\.(All|Auto|Objects|Arrays)\b
+sql	\.(FromSqlRaw|ExecuteSqlRaw|ExecuteSqlRawAsync|SqlQueryRaw)\s*[(<]|\.(OrderBy|OrderByDescending|ThenBy|ThenByDescending)(<[^>]*>)?\s*\(\s*(\$"|(?!nameof\b|static\b|async\b)[A-Za-z_][\w.]*\s*[)+,(\[])|"\s*(?i:select\s(?>.{0,1000}?\sfrom\s)|insert\s+into\s|update\s(?>.{0,1000}?\sset\s)|delete\s+from\s|order\s+by\s)[^"]{0,1000}(\{|"\s*\+)
+redirect	\bNavigateTo\s*\(\s*(\$"\{|[A-Za-z_])|\bResponse\s*\.\s*Redirect\w*\s*\(|\bwindow\.location(\.href)?\s*=|\blocation\.(href\s*=|assign\s*\(|replace\s*\()
+xml	\bDtdProcessing\.Parse\b|\bXmlUrlResolver\b
+regex	\bnew\s+Regex\s*\(\s*[A-Za-z_]|\bRegex\s*\.\s*\w+\s*\([^,]{1,200},\s*[A-Za-z_]
+crypto	\b(MD5|SHA1|DES|TripleDES|RC2)\s*\.\s*Create\s*\(|\bCipherMode\.ECB\b|\bnew\s+Random\s*\(|\bMath\.random\s*\(
+config	\b(AllowAnonymous|IgnoreAntiforgeryToken)\b|\basp-antiforgery\s*=\s*["']false|\bantiforgery\s*:\s*false|\bServerCertificateCustomValidationCallback\b|\bDangerousAcceptAnyServerCertificateValidator\b|\bpostMessage\s*\(.{0,500}["']\*["']
+supply	<script\b(?![^>]*\bintegrity\s*=)[^>]*\bsrc\s*=\s*["'](https?:)?//

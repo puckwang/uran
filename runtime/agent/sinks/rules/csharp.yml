@@ -267,9 +267,22 @@ id: sql-csharp-text
 language: CSharp
 rule:
   any:
-    - { kind: interpolated_string_expression, has: { kind: interpolation }, regex: &sql '(?is)^[$@]*"+\s*(select\s.+\sfrom\s|insert\s+into\s|update\s.+\sset\s|delete\s+from\s)' }
+    - { kind: interpolated_string_expression, has: { kind: interpolation }, regex: &sql '(?is)^[$@]*"+\s*(select\s.+\sfrom\s|insert\s+into\s|update\s.+\sset\s|delete\s+from\s|order\s+by\s)' }
     - { kind: binary_expression, regex: *sql, not: { inside: { kind: binary_expression } } }
     - kind: invocation_expression
       all:
         - has: { field: function, regex: '^(System\.)?[sS]tring\.(Format|Concat|Join)$' }
-        - has: { field: arguments, regex: '(?is)[(,]\s*[$@]*"+\s*(select\s.+\sfrom\s|insert\s+into\s|update\s.+\sset\s|delete\s+from\s)' }
+        - has: { field: arguments, regex: '(?is)[(,]\s*[$@]*"+\s*(select\s.+\sfrom\s|insert\s+into\s|update\s.+\sset\s|delete\s+from\s|order\s+by\s)' }
+---
+# 以變數決定排序的欄位 (System.Linq.Dynamic 等會解析字串)：lambda、常值與 nameof 不列
+id: sql-csharp-order
+language: CSharp
+rule:
+  kind: invocation_expression
+  all:
+    - has: { field: function, regex: '(^|\??\.)(OrderBy|OrderByDescending|ThenBy|ThenByDescending)(<.*>)?$' }
+    - has:
+        field: arguments
+        all:
+          - has: { kind: argument, nthChild: 1, not: { has: { any: [{ kind: string_literal }, { kind: verbatim_string_literal }, { kind: raw_string_literal }, { kind: invocation_expression, regex: '^nameof\s*\(' }] } } }
+          - not: { has: { kind: argument, has: { any: [{ kind: lambda_expression }, { kind: anonymous_method_expression }] } } }
