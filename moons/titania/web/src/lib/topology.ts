@@ -64,13 +64,20 @@ const EXITS: Record<string, { to: string; what: string }> = {
   "egress-github-fetch": { to: "github", what: "只到 github.com" },
   "egress-cressida": { to: "packages", what: "只到漏洞與套件資料的來源" },
   "egress-components": { to: "official", what: "只到官方的來源" },
+  "egress-hosts": { to: "web", what: "替其他主機連到這台白名單內的網域" },
 };
+
+/** 有它時，這台的對外 proxy 都交給它，不自己連外 */
+const UPLINK = "uplink";
 
 /** 容器之間固定的連線 (兩端都在才畫) */
 const LINKS: readonly TopoEdge[] = [
   { from: "core", to: "titania", what: "轉送瀏覽器的連線，回應資料與操作" },
   { from: "core", to: "db-relay", what: "主庫在另一台時，資料庫的連線" },
   { from: "core", to: "umbriel", what: "轉送 HTTPS 的連線，再接到 Agent 容器的 port" },
+  { from: UPLINK, to: "core", what: "由 core 經 SSH 交給提供對外網路的主機" },
+  { from: "core", to: "outlet", what: "其他主機要連出去的連線" },
+  { from: "outlet", to: "egress-hosts", what: "標明是哪一台後交給它" },
   { from: "miranda", to: "core", what: "Agent 的 tool 請求，由 core 驗證" },
   { from: "core", to: "oberon", what: "GitLab 的工作與結果" },
   { from: "core", to: "oberon-github", what: "GitHub 的工作與短期 token" },
@@ -88,9 +95,9 @@ const LINKS: readonly TopoEdge[] = [
 
 const ORDER: readonly (readonly string[])[] = [
   ["browser", "core"],
-  ["titania", "miranda", "umbriel", "db-relay", "env-store", "env-owner", "audit-report"],
+  ["titania", "miranda", "umbriel", "db-relay", "outlet", "env-store", "env-owner", "audit-report"],
   ["agent-edit", "oberon", "oberon-github", "github-fetch", "cressida", "env-tags", "env-rust"],
-  ["egress", "portia", "db", "egress-oberon", "egress-github", "egress-github-fetch", "egress-cressida", "egress-components", "telemetry", "audit"],
+  ["egress", "portia", "db", "egress-oberon", "egress-github", "egress-github-fetch", "egress-cressida", "egress-components", "egress-hosts", "uplink", "telemetry", "audit"],
   ["web", "registry", "gitlab", "github", "packages", "official"],
 ];
 
@@ -121,11 +128,11 @@ export function topology(containers: readonly ContainerStat[]): Topology {
   }
   for (const { name } of envs.filter((e) => e.kind === "ssh")) edges.push({ from: "core", to: name, what: "載入私鑰", quiet: true });
   for (const [gate, x] of Object.entries(EXITS)) {
-    edges.push({ from: gate, to: x.to, what: x.what });
+    edges.push(has.has(UPLINK) ? { from: gate, to: UPLINK, what: "交給提供對外網路的主機" } : { from: gate, to: x.to, what: x.what });
     if (gate !== "portia") edges.push({ from: gate, to: "audit", what: "連線紀錄", quiet: true });
   }
 
-  const outside = new Set(Object.entries(EXITS).flatMap(([gate, x]) => (has.has(gate) ? [x.to] : [])));
+  const outside = new Set(Object.entries(EXITS).flatMap(([gate, x]) => (has.has(gate) && !has.has(UPLINK) ? [x.to] : [])));
   const shown = (id: string) => has.has(id) || (Object.hasOwn(FIXED, id) && (FIXED[id]!.kind === "host" || outside.has(id)));
   const cols = ORDER.map((c) => c.filter(shown));
   cols[2] = [...envs.map((e) => e.name), ...cols[2]!];

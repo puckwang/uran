@@ -8544,6 +8544,8 @@ pub fn run(ctx: &Context) -> Result<()> {
         scope.spawn(move || super::agent_dbs::watch(ctx));
         // 和另一台一主一備的資料庫
         scope.spawn(move || super::db_pair::serve(ctx));
+        // 對外網路經 manager，與提供給 worker 的
+        scope.spawn(move || super::uplink::serve(ctx));
         if let Some(link) = &link {
             scope.spawn(move || reconnect_forever("oberon", || oberon_session(ctx, env_ref, link)));
             // To-Do 與觸發 label 的輪詢：有 Agent 開了任務佇列才進行 (設定改變後最晚 POLL_SYNC 生效)
@@ -9142,6 +9144,9 @@ pub fn cold_stamp_of(home: &crate::home::Home, cfg: &crate::config::Config) -> R
     c.agent.lsp = agent.lsp;
     c.agent.npm_min_age_days = agent.npm_min_age_days;
     c.db.enabled = false;
+    // 只有服務要重建：連線的 thread 自己重讀 ([`super::uplink`])
+    c.host_access.uplink = false;
+    c.hosts.clear();
     let mut buf = stamped_settings(&c)?;
     // 這兩個秘密的有無決定要不要建立連線；值可以執行中換
     for name in ["gitlab-bot-token", super::web::PASSWORD_SECRET] {
@@ -9194,6 +9199,15 @@ fn stamped_settings(cfg: &crate::config::Config) -> Result<Vec<u8>> {
         );
     }
     buf.push(u8::from(cfg.sca.enabled));
+    // 沒有使用時不算 (同上)
+    for (on, name) in [
+        (crate::uplink::on(cfg), "uplink"),
+        (crate::uplink::guests(cfg).next().is_some(), "outlet"),
+    ] {
+        if on {
+            buf.extend_from_slice(name.as_bytes());
+        }
+    }
     buf.extend_from_slice(super::agent::workspace_path(cfg)?.as_os_str().as_encoded_bytes());
     buf.push(0);
     // web.chat_minutes、web.background_minutes、web.chat_images、web.suggest_replies、web.reply、web.agent_reply、web.relay_words 在每個回合開始或送出時讀取，web.self_wakes 在設定喚醒時讀取、web.watch_wakes_per_day 在喚醒前讀取、web.watch_pipelines 在查詢時讀取，不需要重啟 daemon：不列入

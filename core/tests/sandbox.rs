@@ -129,7 +129,10 @@ fn agent_has_no_outbound_route_and_no_escalation() {
                     "egress-github",
                     "egress-github-fetch",
                     "egress-components",
-                    "egress-cressida"
+                    "egress-cressida",
+                    "egress-hosts",
+                    // 只在對外網路經 manager 的 worker 上：那時 outbound 沒有對外路由
+                    "uplink"
                 ]
                 .contains(&name.as_str()),
                 "{name} has outbound"
@@ -1684,8 +1687,8 @@ fn umbriel_has_no_network_mounts_or_secrets() {
     }
     // 其他服務不可加入 umbriel 的 namespace 或掛載它的 /tmp (控制 socket)
     for (name, block) in &svc {
-        // 例外只有 db-relay (`the_database_relay_only_joins_the_database`)
-        if name != "umbriel" && name != "db-relay" {
+        // 例外只有 db-relay (`the_database_relay_only_joins_the_database`)、uplink 與 outlet (`the_way_out_for_other_hosts_is_isolated`)
+        if !["umbriel", "db-relay", "uplink", "outlet"].contains(&name.as_str()) {
             for l in block {
                 // 只能完全斷網 (例如 audit-report)；不可共用其他容器的 network namespace
                 assert!(
@@ -1708,6 +1711,85 @@ fn umbriel_has_no_network_mounts_or_secrets() {
     {
         assert!(line.contains("@sha256:") || line.trim() == "FROM scratch", "{line}");
     }
+}
+
+/// 其他主機的對外網路：worker 的 `uplink`、manager 的 `outlet` 與 `egress-hosts` 都沒有 port、秘密與主機目錄；
+/// `outlet` 只到得了 `egress-hosts`，這台的其他容器連不到它們
+#[test]
+fn the_way_out_for_other_hosts_is_isolated() {
+    let compose = read("compose.yml");
+    let svc = services(&compose);
+    for (name, net, command) in [("uplink", "outbound", "uplink"), ("outlet", "hosts-net", "outlet")] {
+        let t = &svc[name];
+        assert!(has(t, "<<: *hardened") && has(t, "read_only: true"), "{name}");
+        assert!(has(t, "image: localhost/uran-umbriel:latest"), "{name}");
+        assert!(has(t, &format!("container_name: uran-{name}")), "{name}");
+        assert!(has(t, &format!("command: [\"{command}\"]")), "{name}");
+        assert!(has(t, &format!("networks: [{net}]")), "{name}");
+        for word in [
+            "volumes:",
+            "environment:",
+            "env_file",
+            "network_mode",
+            "secrets",
+            "user:",
+        ] {
+            assert!(!t.iter().any(|l| l.contains(word)), "{name} must not use {word}");
+        }
+    }
+    let egress = &svc["egress-hosts"];
+    // 決定來源是哪一台的 port：白名單放行得了時，Agent 能以解析到它的外部名稱經別的 egress 連來冒充
+    let conf = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../runtime/config/egress-hosts.conf"
+    ))
+    .unwrap();
+    let port = conf
+        .lines()
+        .find_map(|l| l.strip_prefix("http_port "))
+        .unwrap()
+        .split(' ')
+        .next()
+        .unwrap();
+    for host in ["git.example.com", "10.0.0.5", "GIT.example.com"] {
+        assert!(
+            uran_web_proto::parse_domain(&format!("{host}:{port}")).is_err(),
+            "{host}:{port}"
+        );
+    }
+    assert!(has(egress, "<<: *hardened") && has(egress, "read_only: true"));
+    assert!(has(egress, "networks: [outbound, audit, hosts-net]"));
+    // 沒有掛 allowlist.txt：image 內的是空的，只看各台自己的規則
+    assert_eq!(
+        volumes(egress),
+        [
+            "./config/egress-hosts.conf:/etc/squid/extra.conf:ro",
+            "./config/access-hosts.conf:/etc/squid/access.conf:ro",
+            "./config/egress-hosts:/etc/squid/env:ro",
+        ]
+    );
+    for (name, profile) in [("uplink", "uplink"), ("outlet", "hosts"), ("egress-hosts", "hosts")] {
+        assert!(has(&svc[name], &format!("profiles: [{profile}]")), "{name}");
+        for word in FORBIDDEN.iter().chain(&["ports:", "expose:", "extra_hosts"]) {
+            assert!(
+                !svc[name].iter().any(|l| l.contains(word)),
+                "{name} must not use {word}"
+            );
+        }
+    }
+    assert_eq!(on_network(&svc, "hosts-net"), ["egress-hosts", "outlet"]);
+    assert!(compose.contains("  hosts-net:\n    internal: true\n"));
+}
+
+/// umbriel 與 core 各有一份的上限要相同 (沒有共用的 crate)
+#[test]
+fn the_limits_for_other_hosts_match_umbriel() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+    let text = |p: &str| std::fs::read_to_string(format!("{root}/{p}")).unwrap();
+    let theirs = text("moons/umbriel/src/outbound.rs");
+    assert!(theirs.contains(&format!("pub const MAX_GUEST: u8 = {};", uran::uplink::MAX_SLOT)));
+    assert!(theirs.contains("pub const MAX_UPLINK: usize = 256;"));
+    assert!(text("core/src/commands/host_forward.rs").contains("Dest::Egress | Dest::Guest(_) => 256,"));
 }
 
 /// 資料庫的轉接：只共用 db 的 network namespace，沒有自己的網路、port、掛載與秘密

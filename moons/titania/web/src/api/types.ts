@@ -340,8 +340,8 @@ export interface AccessView {
   web_cert_custom: boolean;
   /** 自備憑證的到期時間 */
   web_cert_until_ms: number | null;
-  /** 這台連到的主機；`public_key` 為這台連過去用的公鑰，`directs` 為那台可以指揮的這台的 Agent (`*` 為全部) */
-  hosts: { name: string; destination: string; fingerprint: string | null; public_key: string | null; directs: string[] }[];
+  /** 這台連到的主機；`public_key` 為這台連過去用的公鑰，`directs` 為那台可以指揮的這台的 Agent (`*` 為全部)，`egress`：它的對外網路由這台提供 */
+  hosts: { name: string; destination: string; fingerprint: string | null; public_key: string | null; directs: string[]; egress: boolean }[];
   /** 其他電腦可以連進來 */
   incoming: boolean;
   /** 連進來而且取了名稱的電腦 */
@@ -483,6 +483,7 @@ export interface Responses {
   "POST /api/forwards/stop": Record<string, never>;
   "POST /api/hosts/port": null;
   "POST /api/hosts/servers/stop": Record<string, never>;
+  "POST /api/hosts/egress": { applied: boolean };
   "GET /api/audit/summary": AuditSummary;
   "GET /api/audit/records": RecordPage;
   "GET /api/audit/host": AuditPage;
@@ -601,6 +602,8 @@ export interface HostView {
   unsent: number;
   /** 和這台電腦同步 Agent 的記憶：怎麼收、上次成功的時間 (epoch ms)、原因、沒有同步的檔案 */
   memory?: { mode: "ask" | "auto" | "off"; at?: number; problem?: string; held?: string[] };
+  /** 它的對外網路由這台提供：另外只給它的網域或 `host:port` */
+  egress?: string[];
 }
 
 /** 設定跟著這台電腦的主機目前的狀況 */
@@ -621,6 +624,10 @@ export interface FollowView {
   extras?: FollowExtra[];
   /** 只在那一台的 Agent、Environment */
   kept?: string[];
+  /** 對外網路經這台時，那一台允許、但這台不會放行的 */
+  outside?: string[];
+  /** 對外網路經這台時：有 Agent 在工作 */
+  working?: boolean;
 }
 
 /** POST /api/follow/drop (在那一台執行)；沒有 environment 為全域的清單 */

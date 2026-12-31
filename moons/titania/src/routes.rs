@@ -20,6 +20,7 @@ pub enum Route {
     HostPort,
     HostServers,
     HostServerStop,
+    HostEgress,
     FollowDrop,
     Tasks,
     AddTask,
@@ -296,7 +297,9 @@ impl Route {
             | EnvSecretFileInspect | McpAdd | McpRemove | SystemRestart | EnvComponentsSave | EnvComponentVersions
             | PackagesInfo | EnvComponentsCheck | RestoredDecide | ConfirmationsAct | ConfirmationsChange
             | ReviewsDecide | ReviewsSubmit | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude
-            | HostServerStop | ChatsFiles | ChatsFileOpen | ChatsUnsend | MemoriesDecide | DbPairAct => Method::POST,
+            | HostServerStop | HostEgress | ChatsFiles | ChatsFileOpen | ChatsUnsend | MemoriesDecide | DbPairAct => {
+                Method::POST
+            }
             _ => Method::GET,
         }
     }
@@ -404,6 +407,7 @@ impl Route {
                 | HostPort
                 | HostServers
                 | HostServerStop
+                | HostEgress
                 | Asset
                 | Index
         )
@@ -523,7 +527,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 182] = [
+pub const FIXED: [(&str, Route); 183] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -533,6 +537,7 @@ pub const FIXED: [(&str, Route); 182] = [
     ("/api/hosts/port", Route::HostPort),
     ("/api/hosts/servers", Route::HostServers),
     ("/api/hosts/servers/stop", Route::HostServerStop),
+    ("/api/hosts/egress", Route::HostEgress),
     ("/api/follow/drop", Route::FollowDrop),
     ("/api/tasks", Route::Tasks),
     ("/api/approvals", Route::Approvals),

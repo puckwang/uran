@@ -61,6 +61,27 @@ services:
         aliases: [audit.invalid]
     command: ["sh", "-c", "exec nc -lk -p 5140 > /dev/null"]
 
+  # 其他主機的對外網路 (uran 的 egress-hosts)：來源由 PROXY protocol 標明，只有這個 port 收。
+  # tests/hosts 由 core 產生的規則 (core/src/uplink.rs 的測試比對內容相同)
+  egress-hosts:
+    <<: *egress
+    profiles: [smoke]
+    networks: [internal, audit-hosts]
+    depends_on: [audit-hosts]
+    extra_hosts: ["loop.test:127.0.0.1"]
+    volumes:
+      - ../../runtime/config/egress-hosts.conf:/etc/squid/extra.conf:ro
+      - ./tests/hosts/access.conf:/etc/squid/access.conf:ro
+      - ./tests/hosts:/etc/squid/env:ro
+
+  audit-hosts:
+    image: docker.io/library/busybox:1.36
+    profiles: [smoke]
+    networks:
+      audit-hosts:
+        aliases: [audit.invalid]
+    command: ["sh", "-c", "exec nc -lk -p 5140 > /dev/null"]
+
   # 未掛載 allowlist：使用 image 內建的空白名單，應全部拒絕
   egress-empty:
     <<: *egress
@@ -90,7 +111,7 @@ services:
     command: ["sh", "-c", "for p in 22 80 2222 8080; do httpd -p $$p -h /tmp; done; exec httpd -f -p 443 -h /tmp"]
     networks:
       internal:
-        aliases: [allowed.test, sub.allowed.test, xallowed.test, wild.test, x.wild.test, denied.test, ssh.test, sub.ssh.test, web.test, sub.web.test]
+        aliases: [allowed.test, sub.allowed.test, xallowed.test, wild.test, x.wild.test, denied.test, ssh.test, sub.ssh.test, web.test, sub.web.test, only.test]
 
   # 以 IP 放行的目標：固定 IP (tests/ports.conf)；名稱 byname.test 不在任何規則
   target-ip:
@@ -105,10 +126,11 @@ services:
   smoke:
     profiles: [smoke]
     image: docker.io/library/busybox:1.36
-    depends_on: [egress-test, egress-noports, egress-empty, egress-noaudit, target, target-ip]
+    depends_on: [egress-test, egress-noports, egress-hosts, egress-empty, egress-noaudit, target, target-ip]
     environment:
       PROXY_HOST: egress-test
       NOPORTS_PROXY_HOST: egress-noports
+      HOSTS_PROXY_HOST: egress-hosts
       EMPTY_PROXY_HOST: egress-empty
       NOAUDIT_PROXY_HOST: egress-noaudit
       AUDIT_LOG: /var/log/audit/access.log
@@ -132,6 +154,8 @@ networks:
   audit:
     internal: true
   audit-noports:
+    internal: true
+  audit-hosts:
     internal: true
   outbound:
 

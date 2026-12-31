@@ -24,6 +24,23 @@
 | umbriel → core | `{"open": {id}}` | 要一條到主庫的連線；core 以 `umbriel attach <id>` 接進來 |
 | core → umbriel | `{"failed": id}` | 接不上 |
 
+## 對外網路的分流
+
+`uplink`、`outlet` 的控制通道 (`umbriel control`) 是一串 frame，格式與 [core 之間的轉送](../../../docs/hosts.md#轉送)相同：種類 1 byte、連線編號 4、長度 4 (big endian)、內容。
+
+| 種類 | 內容 | 說明 |
+|---|---|---|
+| 2 | bytes，最多 16 KiB | 資料 |
+| 3 | 無 | 這一方不再送 |
+| 4 | 無 | 結束這條連線 |
+| 5 | 4 bytes | 對方可以再送多少。每條一開始是 1 MiB |
+| 6 | 無 | 確認還連著。接上後 10 秒內要先收到一個 frame |
+| 7 | 目的地，最多 64 bytes | 開一條連線。core 用單數編號，umbriel 用雙數 |
+
+- `uplink` 只開 `egress`；core 要在它上面開連線時拒絕
+- core 在 `outlet` 只開 `guest:<編號>`，0 到 199，不收前導的 0 與正負號。`outlet` 先寫 `PROXY TCP4 10.231.2.<編號 + 10> 10.231.2.1 1 5140`，再接上內容
+- 已有一條控制通道時，新的直接關閉。格式錯誤、超出額度時整條中斷，所有連線一起關閉
+
 ## 請求
 
 | 條件 | 不符時 |

@@ -97,6 +97,15 @@ export function hostDirect(h: Host): Guide {
   return { steps, effect: [`${h.name} 被入侵時，也能指揮開放的 Agent`] };
 }
 
+/** 那台的對外網路由這台提供 (`me`) */
+export const hostEgress = (name: string, on: boolean, me: string): Guide =>
+  on
+    ? { steps: [{ run: `uran host egress ${arg(name)} --off` }, { run: "uran start" }], effect: [`${name} 改回自己連出去`] }
+    : {
+        steps: [{ run: `uran host egress ${arg(name)} --on` }, { run: "uran start" }],
+        effect: [`${name} 的 Agent、套件與 connector 都從 ${me} 連出去，只能連 ${me} 白名單有的，包括公司內網`, `${me} 關機或休眠時，${name} 連不出去`, `${name} 建置 image 仍自己下載，所以它不能完全沒有網路`],
+      };
+
 /** 在 `there` 執行：它的設定跟不跟著這台 (`key` 為這台連過去用的公鑰) */
 export const hostFollow = (key: string, there: string, on: boolean, me: string): Guide => ({
   steps: [{ run: `uran host allow ${lit(key)}${on ? " --follow" : ""}` }],

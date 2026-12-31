@@ -1042,6 +1042,9 @@ pub fn set_components(
             crate::assets::write_build_dir(&ctx.home.build_dir(), &cfg, super::learn::portia_until(&ctx.home))?;
             if domains {
                 super::envs::apply(&super::web::fresh(ctx, cfg.clone()))?;
+            } else if crate::uplink::guests(&cfg).next().is_some() {
+                // 有元件時，跟著這台的主機也要連得到安裝元件的網站
+                services::apply(&super::web::fresh(ctx, cfg.clone()), crate::cli::Service::EgressHosts)?;
             }
         }
         cfg

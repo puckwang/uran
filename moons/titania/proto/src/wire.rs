@@ -21,8 +21,8 @@ use crate::admin::{
 use crate::agents::{
     AgentFile, AgentSave, ByName, ClaudeAdd, ClaudeAddConfirm, ClaudeRemove, ClaudeSet, ComponentVersions,
     DbForwardStart, EnvClaudeEdit, EnvClaudeReview, EnvClaudeSet, EnvComponentsSet, EnvironmentSave, ForwardStart,
-    ForwardStop, HostPort, MarketAdd, MarketName, Name, RemoteChatRead, Rename, ServerStop, TaskAnswer, TaskDispatch,
-    TaskMr, TaskTransfer,
+    ForwardStop, HostEgressSet, HostPort, MarketAdd, MarketName, Name, RemoteChatRead, Rename, ServerStop, TaskAnswer,
+    TaskDispatch, TaskMr, TaskTransfer,
 };
 use crate::chats::{
     BrowserRead, ChatById, ChatDiff, ChatEvents, ChatFile, ChatFileOpen, ChatFileRead, ChatFiles, ChatImageRead,
@@ -446,6 +446,8 @@ pub enum Op {
     /// Agent 分享給其他主機的 server (`docs/hosts.md`「連 server」)
     HostsServers(Empty),
     HostsServerStop(ServerStop),
+    /// 對外網路經這台的主機另外能連的 (`docs/hosts.md`「對外網路」)
+    HostsEgress(HostEgressSet),
     /// 移除這台在跟著的設定之外另外允許的一項 (`docs/hosts.md`「設定跟著」)
     FollowDrop(FollowExtra),
     TasksList(TaskListArgs),
@@ -727,6 +729,7 @@ impl Op {
             Op::HostsPort(_) => "hosts.port",
             Op::HostsServers(_) => "hosts.servers",
             Op::HostsServerStop(_) => "hosts.server_stop",
+            Op::HostsEgress(_) => "hosts.egress",
             Op::FollowDrop(_) => "follow.drop",
             Op::TasksList(_) => "tasks.list",
             Op::TasksAdd(_) => "tasks.add",
@@ -1155,6 +1158,7 @@ impl Op {
             | Op::HostsPort(_)
             | Op::HostsServers(_)
             | Op::HostsServerStop(_)
+            | Op::HostsEgress(_)
             // 只由使用者在這台決定送出，別台不能要
             | Op::SecretsCopy(_)
             | Op::LoginFailed(_)
@@ -1233,6 +1237,7 @@ impl Op {
                 | Op::ForwardStop(_)
                 | Op::HostsPort(_)
                 | Op::HostsServerStop(_)
+                | Op::HostsEgress(_)
                 | Op::FollowDrop(_)
                 | Op::LearnStart(_)
                 | Op::LearnStop(_)
@@ -1434,6 +1439,7 @@ impl Op {
             Op::ForwardStop(a) => serde_json::to_value(a),
             Op::HostsPort(a) => serde_json::to_value(a),
             Op::HostsServerStop(a) => serde_json::to_value(a),
+            Op::HostsEgress(a) => serde_json::to_value(a),
             Op::ChatsUnsend(a) => serde_json::to_value(a),
             Op::FollowDrop(a) => serde_json::to_value(a),
             Op::AuditSummary(a) => serde_json::to_value(a),
@@ -1603,6 +1609,7 @@ impl Request {
             "hosts.port" => Op::HostsPort(args(raw.args).map_err(|e| (Some(id), e))?),
             "hosts.servers" => Op::HostsServers(args(raw.args).map_err(|e| (Some(id), e))?),
             "hosts.server_stop" => Op::HostsServerStop(args(raw.args).map_err(|e| (Some(id), e))?),
+            "hosts.egress" => Op::HostsEgress(args(raw.args).map_err(|e| (Some(id), e))?),
             "follow.drop" => Op::FollowDrop(args(raw.args).map_err(|e| (Some(id), e))?),
             "hosts.list" => Op::HostsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.list" => Op::AgentsList(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -1951,6 +1958,9 @@ pub struct HostView {
     /// 和這一台同步記憶的情況 (設定跟著這一台的)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<crate::backup::MemorySync>,
+    /// 它的對外網路由這台提供 (`uran host egress`)：另外只給它的
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress: Option<Vec<String>>,
 }
 
 /// `hosts.servers`：Agent 分享給其他主機的一個 server
@@ -1995,6 +2005,12 @@ pub struct FollowView {
     /// 只在那一台的 Agent、Environment (開始跟著之前就有的)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept: Vec<String>,
+    /// 對外網路經這台時，那一台允許、但這裡不會放行的 (網域或 `host:port`)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outside: Vec<String>,
+    /// 對外網路經這台時：有 Agent 在工作 (這台休眠它就斷網)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub working: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2323,6 +2339,8 @@ pub struct AccessHost {
     pub public_key: Option<String>,
     /// 那台的主對話可以指揮的這台的 Agent；`*` 為全部
     pub directs: Vec<String>,
+    /// 它的對外網路由這台提供
+    pub egress: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2373,6 +2391,13 @@ mod tests {
         assert_eq!(Op::HostsServers(Empty {}).from_host(), FromHost::WebOnly);
         let stop = ServerStop { id: "0".repeat(32) };
         assert_eq!(Op::HostsServerStop(stop).from_host(), FromHost::WebOnly);
+        // worker 不能替自己放行
+        let line =
+            r#"{"id":1,"op":"hosts.egress","actor":"uran","args":{"host":"vm","value":"a.example.com","allow":true}}"#;
+        assert_eq!(
+            Request::parse(line.as_bytes()).unwrap().op.from_host(),
+            FromHost::WebOnly
+        );
         // 已存的 Secret：只有這台的 WebUI 能送出，名稱與主機照各自的規則
         let copy = |args: &str| {
             let line = format!(r#"{{"id":1,"op":"secrets.copy","actor":"uran","args":{args}}}"#);
@@ -2520,6 +2545,7 @@ mod tests {
             r#"{"id":30,"op":"chats.unsend","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","work":7}}"#,
             r#"{"id":30,"op":"hosts.servers","actor":"uran","args":{}}"#,
             r#"{"id":30,"op":"hosts.server_stop","actor":"uran","args":{"id":"0123456789abcdef0123456789abcdef"}}"#,
+            r#"{"id":30,"op":"hosts.egress","actor":"uran","args":{"host":"vm","value":"git.corp.example:22","allow":true}}"#,
             r#"{"id":24,"op":"tasks.transfer","actor":"uran","args":{"id":3,"to":"main"}}"#,
             r#"{"id":24,"op":"tasks.answer","actor":"uran","args":{"question_id":3,"text":"use postgres"}}"#,
             r#"{"id":25,"op":"mirrors.list","actor":"uran","args":{}}"#,
@@ -2656,6 +2682,11 @@ mod tests {
             r#"{"id":1,"op":"hosts.server_stop","actor":"uran","args":{"id":"0123456789ABCDEF0123456789abcdef"}}"#,
             r#"{"id":1,"op":"hosts.server_stop","actor":"uran","args":{"id":"0123456789abcdef0123456789abcde%"}}"#,
             r#"{"id":1,"op":"hosts.server_stop","actor":"uran","args":{"id":""}}"#,
+            r#"{"id":1,"op":"hosts.egress","actor":"uran","args":{"host":"vm","value":"a.example.com"}}"#,
+            r#"{"id":1,"op":"hosts.egress","actor":"uran","args":{"host":"vm","value":"A.example.com","allow":true}}"#,
+            r#"{"id":1,"op":"hosts.egress","actor":"uran","args":{"host":"vm","value":"a.example.com\nhttp_access allow all","allow":true}}"#,
+            r#"{"id":1,"op":"hosts.egress","actor":"uran","args":{"host":"vm","value":".com","allow":true}}"#,
+            r#"{"id":1,"op":"hosts.egress","actor":"uran","args":{"host":"../vm","value":"a.example.com","allow":true}}"#,
             r#"{"id":1,"op":"tasks.transfer","actor":"uran","args":{"id":0,"to":"main"}}"#,
             r#"{"id":1,"op":"tasks.answer","actor":"uran","args":{"question_id":0,"text":"x"}}"#,
             r#"{"id":1,"op":"tasks.answer","actor":"uran","args":{"question_id":3,"text":""}}"#,

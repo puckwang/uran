@@ -34,6 +34,7 @@ const IMAGES: [&str; 6] = [
 /// WebUI (web.enabled 時才建置)
 const TITANIA_IMAGE: &str = "localhost/uran-titania:latest";
 const CRESSIDA_IMAGE: &str = "localhost/uran-cressida:latest";
+const UMBRIEL_IMAGE: &str = "localhost/uran-umbriel:latest";
 
 /// daemon 也會執行的 compose 與引擎指令的時間上限：引擎卡住 (VM 休眠、Docker Desktop 更新) 時不會一直持有全域鎖
 const UP_TIMEOUT: Duration = Duration::from_secs(600);
@@ -575,40 +576,64 @@ fn clear_stamp(ctx: &Context, rel: &str) -> Result<()> {
 /// `agent.npm_min_age_days`、`agent.lsp`、有沒有 SSH 金鑰)。
 /// 清單不合法時失敗 (不建置)。
 fn build_hash(ctx: &Context) -> Result<String> {
+    let cfg = &ctx.cfg;
     let mut buf = assets::image_inputs_hash().into_bytes();
     buf.push(0);
-    buf.extend_from_slice(ctx.cfg.agent.apt_packages_arg()?.as_bytes());
+    buf.extend_from_slice(cfg.agent.apt_packages_arg()?.as_bytes());
     buf.push(0);
-    buf.extend_from_slice(ctx.cfg.agent.npm_min_age_days.to_string().as_bytes());
+    buf.extend_from_slice(cfg.agent.npm_min_age_days.to_string().as_bytes());
     buf.push(0);
-    buf.extend_from_slice(ctx.cfg.agent.lsp_arg()?.as_bytes());
+    buf.extend_from_slice(cfg.agent.lsp_arg()?.as_bytes());
     // WebUI 啟用時才建置 titania：啟用後第一次 `uran start` 要重新建置
     buf.push(0);
-    buf.push(u8::from(ctx.cfg.web.enabled));
+    buf.push(u8::from(cfg.web.enabled));
     // 有第一把 SSH 金鑰時才安裝 openssh-client
-    buf.push(u8::from(!ctx.cfg.ssh.is_empty()));
+    buf.push(u8::from(!cfg.ssh.is_empty()));
     // 套件檢查啟用時才建置 cressida
-    buf.push(u8::from(ctx.cfg.sca.enabled));
+    buf.push(u8::from(cfg.sca.enabled));
+    if umbriel(ctx) {
+        buf.push(1);
+    }
     Ok(assets::sha256_hex(&buf))
+}
+
+/// 這台用到的 image：[`BUILD_STAMP`] 涵蓋的
+fn own_images(ctx: &Context) -> impl Iterator<Item = &'static str> {
+    IMAGES
+        .into_iter()
+        .chain(ctx.cfg.web.enabled.then_some(TITANIA_IMAGE))
+        .chain(ctx.cfg.sca.enabled.then_some(CRESSIDA_IMAGE))
+        .chain(umbriel(ctx).then_some(UMBRIEL_IMAGE))
+}
+
+/// `uplink`、`outlet` 使用 umbriel 的 image。HTTPS 轉送用到時才另外建置
+fn umbriel(ctx: &Context) -> bool {
+    crate::uplink::on(&ctx.cfg) || serves_hosts(ctx)
+}
+
+/// 提供對外網路給其他主機
+fn serves_hosts(ctx: &Context) -> bool {
+    crate::uplink::guests(&ctx.cfg).next().is_some()
 }
 
 fn ensure_images(ctx: &Context) -> Result<()> {
     let want = build_hash(ctx)?;
     let engine = ctx.engine()?;
-    let web = ctx.cfg.web.enabled.then_some(TITANIA_IMAGE);
-    let present = IMAGES
-        .iter()
-        .copied()
-        .chain(web)
-        .chain(ctx.cfg.sca.enabled.then_some(CRESSIDA_IMAGE))
-        .all(|i| process::succeeds(engine.cli().args(["image", "inspect", i])));
+    let present = own_images(ctx).all(|i| process::succeeds(engine.cli().args(["image", "inspect", i])));
     if present && read_stamp(ctx, BUILD_STAMP) == want {
         return Ok(());
     }
     eprintln!("[uran] building images (first run or after an update; this can take several minutes)");
     // 建置中斷時下次一定重建
     clear_stamp(ctx, BUILD_STAMP)?;
-    clock::checked(ctx, || build_images(ctx))?;
+    clock::checked(ctx, || build_images(ctx)).map_err(|e| match crate::uplink::on(&ctx.cfg) {
+        // `uran host egress` 不包含建置
+        true => Error::new(format!(
+            "{}\nimages are downloaded by this computer itself, not through the computer it follows; building them needs internet access here",
+            e.0
+        )),
+        false => e,
+    })?;
     write_stamp(ctx, BUILD_STAMP, &want)
 }
 
@@ -644,6 +669,7 @@ fn hash_files(ctx: &Context, buf: &mut Vec<u8>, files: &[&str]) -> Result<()> {
 /// agent 以外的服務設定的 hash，每行一個 (`<名稱> <hash>`)：`release` 為 image 的輸入與 compose (只隨 uran 的版本改變)；
 /// `base` 為 workspace 的位置 (oberon 掛載它；agent 的部分在 compose 變數裡)；`db`、`titania`、`oberon`、`github` 為選用的服務有沒有啟用
 /// (`oberon` 另含它的白名單)；`egress`、`portia` 為可單獨套用的服務 ([`apply`]、[`recreate`]) 自己的設定檔。
+/// `uplink` 為對外網路經 manager 時的 compose 覆寫；`egress-hosts` 為提供給其他主機的那一組。
 /// 分開記錄：只重建有變的，只套用其中一個時，其他還沒套用的變更仍由 `uran start` 套用
 fn services_hash(ctx: &Context) -> Result<String> {
     let mut buf = assets::image_inputs_hash().into_bytes();
@@ -668,13 +694,19 @@ fn services_hash(ctx: &Context) -> Result<String> {
         }
         lines.push(format!("{} {}", optional_line(s), assets::sha256_hex(&buf)));
     }
-    for s in [Service::Egress, Service::Portia] {
+    let uplink = crate::uplink::compose(&ctx.cfg)
+        .map(|(s, n)| s + &n)
+        .unwrap_or_default();
+    lines.push(format!("{UPLINK_LINE} {}", assets::sha256_hex(uplink.as_bytes())));
+    for s in [Service::Egress, Service::Portia, Service::EgressHosts] {
         lines.push(format!("{} {}", s.name(), service_hash(ctx, s)?));
     }
     Ok(lines.join("\n"))
 }
 
 const RELEASE_LINE: &str = "release";
+/// 對外的網路換了：連外的服務都要重建
+const UPLINK_LINE: &str = "uplink";
 
 /// 服務自己的設定在 [`services_hash`] 的哪一行 (connector 與它的 egress 同一行)
 fn optional_line(s: Service) -> &'static str {
@@ -682,6 +714,7 @@ fn optional_line(s: Service) -> &'static str {
         Service::EgressOberon => Service::Oberon.name(),
         Service::OberonGithub | Service::EgressGithub => "github",
         Service::EgressCressida => Service::Cressida.name(),
+        Service::Outlet => Service::EgressHosts.name(),
         s => s.name(),
     }
 }
@@ -706,7 +739,7 @@ fn to_recreate(changed: Option<&[&str]>, services: &[Service]) -> Vec<Service> {
     let Some(changed) = changed.filter(|c| !c.is_empty() && !c.contains(&RELEASE_LINE)) else {
         return services.to_vec();
     };
-    let all = changed.contains(&"base");
+    let all = changed.contains(&"base") || changed.contains(&UPLINK_LINE);
     services
         .iter()
         .copied()
@@ -733,7 +766,10 @@ pub(super) fn services_changed(ctx: &Context) -> Result<bool> {
 pub(super) fn shared_services_changed(ctx: &Context) -> Result<bool> {
     let want = services_hash(ctx)?;
     let changed = changed_lines(&read_stamp(ctx, SERVICES_STAMP), &want);
-    Ok(changed.is_none_or(|c| c.iter().any(|l| [RELEASE_LINE, "base", "egress", "portia"].contains(l))))
+    Ok(changed.is_none_or(|c| {
+        c.iter()
+            .any(|l| [RELEASE_LINE, "base", UPLINK_LINE, "egress", "portia"].contains(l))
+    }))
 }
 
 /// image 的輸入與上次建置時不同：下次 [`ensure_images`] 會重建
@@ -748,13 +784,16 @@ pub(super) fn stamp_for_test(ctx: &Context) {
     write_stamp(ctx, BUILD_STAMP, &build_hash(ctx).unwrap()).unwrap();
 }
 
-/// 可單獨套用的服務 (egress、portia) 自己的設定檔的 hash
+/// 可單獨套用的服務 (egress、portia、egress-hosts) 自己的設定檔的 hash
 fn service_hash(ctx: &Context, service: Service) -> Result<String> {
     let build = ctx.home.build_dir();
     let mut buf = Vec::new();
-    if service == Service::Egress {
-        hash_files(ctx, &mut buf, &[assets::ALLOWLIST])?;
-        for (host, inside) in egress_files(ctx)? {
+    if let Some(files) = egress_files(ctx, service)? {
+        match service {
+            Service::Egress => hash_files(ctx, &mut buf, &[assets::ALLOWLIST])?,
+            _ => buf.push(u8::from(serves_hosts(ctx))),
+        }
+        for (host, inside) in files {
             buf.extend_from_slice(inside.as_bytes());
             buf.push(0);
             buf.extend_from_slice(&std::fs::read(&host).map_err(|e| Error::io(host.display(), e))?);
@@ -1280,10 +1319,11 @@ fn prepare_agent_container(ctx: &Context, env: &str) -> Result<()> {
     // 依賴的服務都在執行時不帶它們：compose 會重建它認為改變了的依賴 (miranda、egress)，中斷其他 Environment 的 session
     let deps_running = non_agent(ctx).iter().all(|s| running.iter().any(|r| r == s.name()))
         && (!crate::ssh::enabled(&ctx.cfg, env) || running.contains(&crate::ssh::service(env)));
+    let switched = uplink_applied(ctx)?;
     let up = |force: bool| {
         let mut cmd = ctx.compose_all()?;
         cmd.args(up_args(force));
-        if deps_running {
+        if deps_running || !switched {
             cmd.arg("--no-deps");
         }
         process::run_timeout(cmd.arg(&service), UP_TIMEOUT)?;
@@ -2013,8 +2053,10 @@ fn up(ctx: &Context, services: &[Service], recreate: bool) -> Result<()> {
         run(true)?;
     }
     remove_disabled(ctx)?;
-    if services.contains(&Service::Egress) {
-        verify_egress(ctx)?;
+    for s in [Service::Egress, Service::EgressHosts] {
+        if services.contains(&s) {
+            verify_egress(ctx, s)?;
+        }
     }
     Ok(())
 }
@@ -2031,6 +2073,9 @@ fn remove_disabled(ctx: &Context) -> Result<()> {
         Service::EgressGithub,
         Service::Cressida,
         Service::EgressCressida,
+        Service::Uplink,
+        Service::Outlet,
+        Service::EgressHosts,
     ]
     .into_iter()
     .filter(|s| !enabled.contains(s))
@@ -2052,11 +2097,17 @@ fn up_args(force: bool) -> &'static [&'static str] {
 
 /// egress 讀取的設定檔 (主機上 `build/` 的路徑, 容器內的路徑)：`access.conf` 與 `config/egress/` 的每個白名單
 /// (Environment 的、全域的 `_global.txt` 與 `host:port` 的 `ports.conf`)。`access.conf` 是單檔 bind mount：以 rename 換掉後容器仍看到舊檔，
-/// 比對不符時只能重建；`config/egress/` 是目錄掛載，rename 換掉的新檔容器看得到 (可以熱載)
-fn egress_files(ctx: &Context) -> Result<Vec<(std::path::PathBuf, String)>> {
+/// 比對不符時只能重建；`config/egress/` 是目錄掛載，rename 換掉的新檔容器看得到 (可以熱載)。
+/// `egress-hosts` 有自己的一組；其他服務為 `None`
+fn egress_files(ctx: &Context, service: Service) -> Result<Option<Vec<(std::path::PathBuf, String)>>> {
+    let (access, dir) = match service {
+        Service::Egress => (assets::EGRESS_ACCESS, assets::EGRESS_ENV_DIR),
+        Service::EgressHosts => (assets::HOSTS_ACCESS, assets::HOSTS_ENV_DIR),
+        _ => return Ok(None),
+    };
     let build = ctx.home.build_dir();
-    let mut out = vec![(build.join(assets::EGRESS_ACCESS), "/etc/squid/access.conf".to_string())];
-    let dir = build.join(assets::EGRESS_ENV_DIR);
+    let mut out = vec![(build.join(access), "/etc/squid/access.conf".to_string())];
+    let dir = build.join(dir);
     let mut names: Vec<String> = std::fs::read_dir(&dir)
         .map_err(|e| Error::io(dir.display(), e))?
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
@@ -2066,7 +2117,7 @@ fn egress_files(ctx: &Context) -> Result<Vec<(std::path::PathBuf, String)>> {
     for n in names {
         out.push((dir.join(&n), format!("/etc/squid/env/{n}")));
     }
-    Ok(out)
+    Ok(Some(out))
 }
 
 /// `sha256sum` 的輸出與預期 (容器內路徑, hash) 完全相同 (缺一個、多一個或不同都是不符)
@@ -2084,18 +2135,18 @@ fn sha256sum_matches(out: &str, want: &[(String, String)]) -> bool {
     !want.is_empty() && got == want
 }
 
-fn egress_container(ctx: &Context) -> Result<String> {
-    let id = query(ctx.engine()?.compose().args(["ps", "-q", Service::Egress.name()]))?;
+fn container_id(ctx: &Context, service: Service) -> Result<String> {
+    let id = query(ctx.compose_all()?.args(["ps", "-q", service.name()]))?;
     let id = id.lines().next().unwrap_or_default().trim().to_string();
     if id.is_empty() {
-        return Err(Error::new("egress is not running"));
+        return Err(Error::new(format!("{} is not running", service.name())));
     }
     Ok(id)
 }
 
 /// 容器內看到的設定檔與 `build/` 的相同
-fn egress_sees_files(ctx: &Context, id: &str) -> Result<bool> {
-    egress_sees(ctx, id, &egress_files(ctx)?)
+fn egress_sees_files(ctx: &Context, service: Service, id: &str) -> Result<bool> {
+    egress_sees(ctx, id, &egress_files(ctx, service)?.unwrap_or_default())
 }
 
 /// 容器內的這些檔案 (主機路徑, 容器內路徑) 與主機的相同
@@ -2113,13 +2164,14 @@ fn egress_sees(ctx: &Context, id: &str, files: &[(std::path::PathBuf, String)]) 
 }
 
 /// 容器內的白名單與放行規則必須與 `build/` 的相同 (單檔 bind mount 在 rename 後可能還看到舊檔)。
-pub fn verify_egress(ctx: &Context) -> Result<()> {
-    if egress_sees_files(ctx, &egress_container(ctx)?)? {
+fn verify_egress(ctx: &Context, service: Service) -> Result<()> {
+    if egress_sees_files(ctx, service, &container_id(ctx, service)?)? {
         Ok(())
     } else {
-        Err(Error::new(
-            "egress did not pick up the allowlist; run `uran down` and `uran start`",
-        ))
+        Err(Error::new(format!(
+            "{} did not pick up the allowlist; run `uran down` and `uran start`",
+            service.name()
+        )))
     }
 }
 
@@ -2220,6 +2272,7 @@ fn hot_reload(r: &dyn EgressReload) -> Result<()> {
 /// 實際的容器引擎
 struct Engine<'a> {
     ctx: &'a Context,
+    service: Service,
     id: String,
     /// 讀 log 的起點 (epoch 秒)：送出 SIGHUP 前 60 秒 (容許主機與 VM 的時鐘差)；前後以次數比較
     since: String,
@@ -2227,12 +2280,12 @@ struct Engine<'a> {
 
 impl EgressReload for Engine<'_> {
     fn access_matches(&self) -> Result<bool> {
-        let access = egress_files(self.ctx)?;
-        egress_sees(self.ctx, &self.id, &access[..1])
+        let files = egress_files(self.ctx, self.service)?.unwrap_or_default();
+        egress_sees(self.ctx, &self.id, files.get(..1).unwrap_or_default())
     }
 
     fn sees_files(&self) -> Result<bool> {
-        egress_sees_files(self.ctx, &self.id)
+        egress_sees_files(self.ctx, self.service, &self.id)
     }
 
     fn marks(&self) -> Result<(usize, usize)> {
@@ -2253,7 +2306,7 @@ impl EgressReload for Engine<'_> {
     }
 
     fn recreate(&self) -> Result<bool> {
-        recreate(self.ctx, Service::Egress)
+        recreate(self.ctx, self.service)
     }
 
     fn wait(&self) {
@@ -2285,30 +2338,54 @@ fn portia_matches_release(ctx: &Context) -> Result<()> {
 
 /// 白名單改變後套用到執行中的服務；未執行時不動作，回傳是否已套用。
 /// egress：熱載 (Squid 重新讀取白名單，既有連線不中斷)，失敗時重建；portia：自己的設定檔改變時才重建
-/// (Portia 只在啟動時讀設定；重建會中斷所有 Environment 的下載)
+/// (Portia 只在啟動時讀設定；重建會中斷所有 Environment 的下載)。
+/// 其他主機用的 egress-hosts 以同一份白名單放行：有變時一起套用
 pub fn apply(ctx: &Context, service: Service) -> Result<bool> {
+    let applied = apply_one(ctx, service);
+    // 前一個失敗時照樣套用：其他主機的也要收回
+    if service != Service::EgressHosts && serves_hosts(ctx) && !stamped(ctx, Service::EgressHosts)? {
+        apply_one(ctx, Service::EgressHosts)?;
+    }
+    applied
+}
+
+/// 執行中的服務的對外網路與現在的設定相同 (沒有紀錄時不判斷)。不同時要等 `uran start` 一起重建：
+/// 只重建其中一個會接到還沒有出口的網路，所以在那之前只原地重啟 ([`recreate`])
+fn uplink_applied(ctx: &Context) -> Result<bool> {
+    let line = |s: &str| {
+        s.lines()
+            .find(|l| l.split(' ').next() == Some(UPLINK_LINE))
+            .map(str::to_string)
+    };
+    let old = line(&read_stamp(ctx, SERVICES_STAMP));
+    Ok(old.is_none() || old == line(&services_hash(ctx)?))
+}
+
+fn apply_one(ctx: &Context, service: Service) -> Result<bool> {
+    let squid = [Service::Egress, Service::EgressHosts].contains(&service);
     if service == Service::Portia {
         portia_matches_release(ctx)?;
         prepare_portia(ctx)?;
     }
-    if service != Service::Egress && !stamped(ctx, service)? {
+    if !squid && !stamped(ctx, service)? {
         return recreate(ctx, service);
     }
-    if service == Service::Egress {
+    if squid {
         // 熱載中斷時 Squid 可能已用新的白名單 (同 `recreate`)
         stamp_service(ctx, service, "pending")?;
     }
     if !running_services(ctx)?.iter().any(|s| s == service.name()) {
         return Ok(false);
     }
-    if service != Service::Egress {
+    if !squid {
         return Ok(true);
     }
     let hash = service_hash(ctx, service)?;
     let since = (time::now_ms() / 1000 - 60).to_string();
     let engine = Engine {
         ctx,
-        id: egress_container(ctx)?,
+        service,
+        id: container_id(ctx, service)?,
         since,
     };
     let applied = reload_or_recreate(&engine)?;
@@ -2328,14 +2405,20 @@ pub fn recreate(ctx: &Context, service: Service) -> Result<bool> {
         return Ok(false);
     }
     let hash = service_hash(ctx, service)?;
-    process::run_timeout(
-        ctx.compose_all()?
-            .args(["up", "-d", "--no-build", "--no-deps", "--force-recreate"])
-            .arg(service.name()),
-        UP_TIMEOUT,
-    )?;
-    if service == Service::Egress {
-        verify_egress(ctx)?;
+    if uplink_applied(ctx)? {
+        process::run_timeout(
+            ctx.compose_all()?
+                .args(["up", "-d", "--no-build", "--no-deps", "--force-recreate"])
+                .arg(service.name()),
+            UP_TIMEOUT,
+        )?;
+    } else {
+        // 重新啟動也會重新掛載設定檔：收回的白名單立即生效，網路不變
+        let id = container_id(ctx, service)?;
+        process::run_timeout(ctx.engine()?.cli().args(["restart", &id]), UP_TIMEOUT)?;
+    }
+    if service != Service::Portia {
+        verify_egress(ctx, service)?;
     }
     stamp_service(ctx, service, &hash)?;
     Ok(true)
@@ -3265,6 +3348,25 @@ pub(super) mod tests {
         assert!(build_hash(&ctx).is_err());
     }
 
+    /// 對外網路改由 manager 提供：網路換了，服務要重啟 (只換 Agent 不夠)
+    #[test]
+    fn a_new_way_out_restarts_services() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = home::Home::open_at(&tmp.path().join("u")).unwrap();
+        crate::claude::ensure(&home).unwrap();
+        let ctx = |uplink| {
+            let mut cfg = Config::default();
+            cfg.host_access.enabled = true;
+            cfg.host_access.follows = Some("SHA256:x".into());
+            cfg.host_access.uplink = uplink;
+            Context::for_test(home.clone(), cfg)
+        };
+        let (own, lent) = (ctx(false), ctx(true));
+        stamp_for_test(&own);
+        assert!(uplink_applied(&own).unwrap() && !uplink_applied(&lent).unwrap());
+        assert!(images_changed(&lent).unwrap(), "the image of umbriel");
+    }
+
     /// agent.lsp 改變時 build.stamp 改變 (重建 image)，順序不影響；不合法的清單不產生 hash (不建置)
     #[test]
     fn build_stamp_changes_with_lsp() {
@@ -3750,6 +3852,28 @@ pub(super) mod tests {
             assert!(recreate(&ctx, Service::Portia).unwrap());
             assert!(!current(), "{old:?}");
         }
+    }
+
+    /// 對外的網路換了、還沒 `uran start`：不重建 (會接到還沒有出口的網路)，但收回的白名單仍要立即生效
+    #[test]
+    fn a_pending_way_out_does_not_delay_revoking() {
+        let (t, ctx) = fake_docker("echo portia", "echo \"$*\" >> $DIR/did");
+        let did = || std::fs::read_to_string(t.path().join("did")).unwrap_or_default();
+        let old = services_hash(&ctx).unwrap().replace("uplink ", "uplink 0");
+        write_stamp(&ctx, SERVICES_STAMP, &old).unwrap();
+        assert!(!uplink_applied(&ctx).unwrap());
+        assert!(
+            apply(&ctx, Service::Portia).unwrap() && did().is_empty(),
+            "nothing changed"
+        );
+        let p = ctx.home.build_dir().join(assets::PORTIA);
+        std::fs::write(&p, std::fs::read_to_string(&p).unwrap() + "# x\n").unwrap();
+        assert!(apply(&ctx, Service::Portia).unwrap());
+        assert_eq!(did(), "restart portia\n");
+        assert!(
+            !uplink_applied(&ctx).unwrap(),
+            "`uran start` still replaces the network"
+        );
     }
 
     /// 繞過：重建失敗或中斷 (portia 可能已用新的白名單) 後改回原設定：仍要重建，不能只看上次成功的紀錄就說已套用

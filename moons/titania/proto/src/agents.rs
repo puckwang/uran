@@ -1511,6 +1511,26 @@ pub struct ForwardStop {
     pub https: Option<HttpsName>,
 }
 
+/// `hosts.egress`：對外網路經這台的主機，另外只給它的一個網域或 `host:port`
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct HostEgressSet {
+    pub host: Name,
+    #[serde(deserialize_with = "entry")]
+    pub value: String,
+    /// `false` 為收回
+    pub allow: bool,
+}
+
+/// 只收正規的寫法
+fn entry<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let s = String::deserialize(d)?;
+    match crate::parse_domain(&s) {
+        Ok((canon, _)) if canon == s => Ok(s),
+        _ => Err(serde::de::Error::custom("not a domain")),
+    }
+}
+
 /// `hosts.port`：其他主機的轉送在這台電腦用哪個 port
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

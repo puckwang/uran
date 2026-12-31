@@ -47,4 +47,5 @@ pub mod time;
 pub mod tls;
 pub mod transcript;
 pub mod trend;
+pub mod uplink;
 pub mod vault;

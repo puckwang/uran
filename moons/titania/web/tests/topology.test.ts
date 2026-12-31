@@ -20,8 +20,19 @@ describe("系統頁的拓樸", () => {
     expect(has(t, "core", "cressida") && has(t, "cressida", "egress-cressida") && has(t, "egress-cressida", "packages")).toBe(true);
     expect(t.edges.filter((e) => e.from === "cressida")).toHaveLength(1);
   });
+  it("對外網路由別台提供時，proxy 都交給 uplink，不自己連外", () => {
+    const t = topology(rows(...base, "oberon", "egress-oberon", "uplink"));
+    for (const gate of ["egress", "portia", "egress-oberon"]) expect(t.edges.filter((e) => e.from === gate && !e.quiet).map((e) => e.to), gate).toEqual(["uplink"]);
+    expect(has(t, "uplink", "core")).toBe(true);
+    expect(t.nodes.filter((n) => n.kind === "outside")).toEqual([]);
+  });
+  it("替其他主機連出去的走自己的入口與 proxy", () => {
+    const t = topology(rows(...base, "outlet", "egress-hosts"));
+    expect(has(t, "core", "outlet") && has(t, "outlet", "egress-hosts") && has(t, "egress-hosts", "web") && has(t, "egress-hosts", "audit")).toBe(true);
+    expect(t.edges.filter((e) => e.from === "outlet")).toHaveLength(1);
+  });
   it("每條連線的兩端都在圖上；方塊不重疊、不超出範圍", () => {
-    const t = topology(rows(...base, "agent-env-web", "ssh-web", "ssh-default", "db", "oberon", "egress-oberon", "oberon-github", "egress-github", "github-fetch", "egress-github-fetch", "cressida", "egress-cressida", "env-store", "env-owner", "env-tags", "env-rust", "egress-components", "agent-edit", "audit-report", "mystery"));
+    const t = topology(rows(...base, "agent-env-web", "ssh-web", "ssh-default", "db", "oberon", "egress-oberon", "oberon-github", "egress-github", "github-fetch", "egress-github-fetch", "cressida", "egress-cressida", "env-store", "env-owner", "env-tags", "env-rust", "egress-components", "outlet", "egress-hosts", "agent-edit", "audit-report", "mystery"));
     const known = new Set(ids(t));
     for (const e of t.edges) expect(known.has(e.from) && known.has(e.to), `${e.from}>${e.to}`).toBe(true);
     expect(known.size).toBe(t.nodes.length);

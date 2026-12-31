@@ -57,6 +57,7 @@ A 層 core 以正式的控制通道接上真實的 `miranda control`、`oberon c
 | | 別人 MR 的分支、改 CI、新登記的 repo 要核准，核准只用一次 |
 | WebUI | 登入、CSRF、設定與白名單的拒絕、Secret 不回傳值、稽核 |
 | HTTPS 轉送 | 經真實的 umbriel 連到 dev server、WebSocket、名稱的更換 |
+| 對外網路經 manager | 真實的 `umbriel uplink`、`outlet` 與兩個 core 的分流：內容原樣往返、標明是哪一台、沒接上時關閉 |
 
 B 層以 `uran start` 啟動所有容器，假 GitLab 以 TLS 放在 outbound 網路，驗證：
 

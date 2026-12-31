@@ -964,6 +964,7 @@ mod tests {
                         directs: vec![],
                         memory: MemoryMode::Ask,
                         servers: Vec::new(),
+                        egress: None,
                     };
                     c.hosts.insert(HOST.into(), host);
                 }),

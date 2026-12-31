@@ -1244,6 +1244,7 @@ async fn authed_api(
         Route::ForwardDb => write_op!(Op::ForwardDb(try_parse!(structure(body)))),
         Route::FollowDrop => write_op!(Op::FollowDrop(try_parse!(structure(body)))),
         Route::HostPort => write_op!(Op::HostsPort(try_parse!(structure(body)))),
+        Route::HostEgress => write_op!(Op::HostsEgress(try_parse!(structure(body)))),
         Route::HostServerStop => write_op!(Op::HostsServerStop(try_parse!(structure(body)))),
         Route::ForwardStop => write_op!(Op::ForwardStop(try_parse!(structure(body)))),
         Route::AuditSummary => {

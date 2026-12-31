@@ -1947,6 +1947,7 @@ mod tests {
                 directs: vec!["x".into()],
                 servers: Vec::new(),
                 memory: Default::default(),
+                egress: None,
             },
         );
         let store = crate::tasks::Store::open(&home).unwrap();

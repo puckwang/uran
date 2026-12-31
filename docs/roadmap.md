@@ -57,6 +57,8 @@
     - 比對前正規化路徑，不符時拒絕
     - 只攔截有路徑規則的網域，agent 容器要信任 uran 的 CA
     - 限制：certificate pinning 的工具在攔截的網域會失效
+- **對外網路經 manager 的其他項目**
+    - 個別的服務標成「由 worker 直接連」，用在只有 worker 連得到的內網
 - **API gateway**：Envoy 依 method 與路徑放行，token 不交給 agent
 - **review 的逐筆判定**：`checkout` MR 時的 `SINKS.md` 有位置沒判定時，拒絕 `review`
 - **套件檢查**：checkout GitHub 的 PR 時檢查；Go、Maven 等其他生態系

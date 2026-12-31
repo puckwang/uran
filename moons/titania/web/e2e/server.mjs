@@ -2525,6 +2525,14 @@ async function handleApi(req, res, url) {
   }
   // Agent 分享給其他主機的 server (`/__e2e/servers?set=<JSON>`)
   if (path === "/api/hosts/servers" && method === "GET") return send(res, 200, state.servers);
+  if (path === "/api/hosts/egress" && method === "POST") {
+    const b = await readBody(req);
+    const h = state.hosts.find((x) => x.name === b.host);
+    if (!h?.egress) return send(res, 409, { error: `${b.host} does not connect out through this computer` });
+    h.egress = h.egress.filter((v) => v !== b.value).concat(b.allow ? [b.value] : []);
+    if (h.follow) h.follow.outside = (h.follow.outside ?? []).filter((v) => v !== b.value);
+    return send(res, 200, { applied: true });
+  }
   if (path === "/api/hosts/servers/stop" && method === "POST") {
     const b = await readBody(req);
     if (!state.servers.some((s) => s.id === b.id)) return send(res, 409, { error: "no such shared server" });
@@ -3186,7 +3194,7 @@ async function handleApi(req, res, url) {
     const print = (n) => `SHA256:${n.padEnd(43, "x")}`;
     const at = state.hosts.find((h) => h.name === res.uranHost);
     if (at) return send(res, 200, { home: "/srv/my uran", web_cert_custom: false, web_cert_until_ms: null, hosts: [], incoming: true, computers: [{ name: "mac", fingerprint: print("mac") }], follows: at.follow ? print("mac") : null });
-    const hosts = state.hosts.map((h) => ({ name: h.name, destination: h.destination, fingerprint: print(h.name), public_key: key(h.name), directs: ["main"] }));
+    const hosts = state.hosts.map((h) => ({ name: h.name, destination: h.destination, fingerprint: print(h.name), public_key: key(h.name), directs: ["main"], egress: h.egress !== undefined }));
     return send(res, 200, { home: null, web_cert_custom: true, web_cert_until_ms: Date.UTC(2027, 5, 1), hosts, incoming: false, computers: [], follows: null });
   }
   if (path === "/api/settings/secrets" && method === "GET") return send(res, 200, state.secrets);

@@ -505,12 +505,16 @@ flowchart LR
 - `host_key`：`類型 base64`，不同時不連線
 - `directs` (預設 空)：那台可以[指揮](hosts.md#指揮)、交接檔案與用在流程的本機 Agent，`["*"]` 為全部；以 `uran host direct` 修改，新增屬於放寬。`<主機>:<Agent>` 為另一台主機的，由這台[轉送](hosts.md#兩台-worker-之間)，不含在 `*` 內
 - `servers` (預設 空)：那台可以連哪些 Environment [分享的 server](hosts.md#連-server)；另一台主機的寫成 `<主機>:<Environment>`。以 `uran host share-server` 修改，新增屬於放寬
+- `egress` (預設 沒有)：那台的[對外網路](hosts.md#對外網路)由這台提供；以 `uran host egress` 修改，開啟屬於放寬
+    - `slot`：0 到 199，uran 分配，稽核以它分辨是哪一台
+    - `allow` (預設 空)：另外只給那一台的網域、`host:port`，最多 200 個，新增屬於放寬
 - `memory` (預設 `ask`)：那台的 Agent 改的[記憶](hosts.md#記憶)怎麼進這台。`ask` 等你決定，`auto` 直接收下 (放寬)，`off` 不同步；以 `uran host memory <名稱> --mode` 修改
 
 ## `[host_access]`
 
 - `enabled`：讓其他電腦的 uran 連到這台，預設 `false`；`uran host allow` 開啟 (放寬)，`uran host allow --stop` 關閉並切斷現有的連線
 - `follows`：這台的設定[跟著](hosts.md#設定跟著)哪一台電腦 (key 的指紋)，預設沒有；`uran host allow --follow` 設定 (放寬)，不帶時停止
+- `uplink`：這台的對外網路由 `follows` 那台提供，由它決定，不能自己改
 - `names`：連進來的電腦 (key 的指紋) 在這台的名稱，以 `uran host allow --name` 設定，沒有指定時為 `manager` (已有別台用這個名稱時沒有)；這台的 Agent 以 `<名稱>:<Agent>` 指揮它的 Agent
 
 ## `[ssh.<名稱>]`

@@ -202,7 +202,7 @@ export function useTopologyAll(on: boolean, here: SystemView | null, onLog: (hos
             ))}
             {bands.filter((b) => b.open).flatMap((b) => b.edges.filter((e) => !e.quiet || hot.has(e.key)).map((e) => <path key={e.key} d={edgePath(at.get(e.a)!, at.get(e.b)!)} className={`tp-line ta-${e.type}${hot.has(e.key) ? " on" : ""}`} markerEnd={`url(#${arrow})`} aria-hidden="true" />))}
             {sshEdges(bands).map((e, i) => (
-              <Ssh key={e.key} e={e} lane={i} from={bands[0]!} to={bands[i + 1]!} on={hot.has(e.key)} />
+              <Ssh key={e.key} e={e} lane={i} from={bands[0]!} to={bands[i + 1]!} on={hot.has(e.key) || hot.has(`${e.b}>${e.a}`)} />
             ))}
             {bands.filter((b) => b.open).flatMap((b) => b.nodes.map((n) => <Box key={n.key} n={n} state={state.get(n.key)} rate={rates.get(n.key)} on={picked?.key === n.key} near={near.has(n.key)} dim={picking && !near.has(n.key)} down={b.down} onPick={() => pickNode(n.key)} />))}
           </svg>

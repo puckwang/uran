@@ -1585,8 +1585,12 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
             )?;
             link.choose_port(&ctx.home, a.port, a.local_port)
         }
-        Op::HostsList(_) => to_value(super::host_link::views(&store()?).map_err(internal)?),
+        Op::HostsList(_) => {
+            let cfg = Config::load_readonly(&ctx.home).map_err(internal)?;
+            to_value(super::host_link::views(&store()?, &cfg).map_err(internal)?)
+        }
         Op::HostsServers(_) => to_value(super::host_agents::servers::list(&ctx.home).map_err(internal)?),
+        Op::HostsEgress(a) => super::hosts::set_egress(ctx, actor, a),
         Op::HostsServerStop(a) => {
             audit_first(
                 ctx,
@@ -3936,6 +3940,7 @@ mod tests {
                     directs: vec!["main".into()],
                     servers: Vec::new(),
                     memory: Default::default(),
+                    egress: None,
                 },
             );
         }
@@ -3950,7 +3955,7 @@ mod tests {
         let public = format!("{} uran-host-vm", crate::ssh::public_key(&line).unwrap());
         assert_eq!(
             v["hosts"][1],
-            json!({"name": "vm", "destination": "me@vm.lan:22", "fingerprint": from, "public_key": public, "directs": ["main"]})
+            json!({"name": "vm", "destination": "me@vm.lan:22", "fingerprint": from, "public_key": public, "directs": ["main"], "egress": false})
         );
         assert_eq!(v["hosts"][0]["public_key"], Value::Null, "no key for gpu");
         assert_eq!(v["computers"], json!([{"name": "laptop", "fingerprint": from}]));
