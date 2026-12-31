@@ -61,7 +61,7 @@ test("開過 Thread 的 Thread：有自己的 Thread 面板，喚醒通知顯示
   await page.getByRole("button", { name: /^收合 Thread：v0\.3/ }).click();
   await expect(first.locator(".navc-wait")).toHaveText("Thread 等你");
   await page.goto(`/#/chats/${middle}`);
-  const wakes = page.locator(".ch-wake");
+  const wakes = page.locator(".rp");
   await expect(wakes).toHaveCount(2);
   await expect(wakes.nth(0)).toContainText("查 limit 的用法");
   await expect(wakes.nth(0)).toContainText("等你回答");
@@ -73,13 +73,13 @@ test("開過 Thread 的 Thread：有自己的 Thread 面板，喚醒通知顯示
   await expect(board.locator(".co-card")).toHaveCount(1);
   await board.locator(".co-card").click();
   await expect(page).toHaveURL(new RegExp(`#/chats/${middle}\\?side=${leaf}$`));
-  // 在主對話的右分割看這段 Thread：通知一樣有標題
+  // 在主對話的側欄看這段 Thread：通知一樣有標題
   await page.goto(`/#/chats/${LEAD}?side=${middle}`);
-  await expect(page.locator("#ch-side .ch-wake").first()).toContainText("查 limit 的用法");
+  await expect(page.locator("#ch-side .rp").first()).toContainText("查 limit 的用法");
   // 沒開過 Thread 的 Thread：沒有面板
   await page.goto(`/#/chats/${leaf}`);
   await expect(page.getByRole("link", { name: "主對話", exact: true })).toHaveAttribute("href", `#/chats/${middle}`);
-  await expect(page.locator(".co-toggle")).toHaveCount(0);
+  await expect(page.locator(".cs-toggle")).toHaveCount(0);
   await done();
 });
 

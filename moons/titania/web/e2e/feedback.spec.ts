@@ -35,6 +35,8 @@ test.afterEach(async ({ request }) => {
 test("清單讀取失敗：顯示「讀取失敗」與重試，不是「沒有資料」(核准、任務、系統、稽核)", async ({ page }) => {
   await login(page);
   const ok = await failing(page, /\/api\/(approvals|tasks|system|audit\/host)(\?|$)/);
+  // 登入後的總覽可能已經讀到核准：重新載入，從沒有資料開始
+  await page.reload();
   const main = page.locator("main");
   for (const h of ["#/approvals", "#/tasks", "#/system", "#/audit/host"]) {
     await page.goto(`/${h}`);

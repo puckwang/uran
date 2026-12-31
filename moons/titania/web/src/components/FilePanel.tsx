@@ -4,7 +4,8 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSPr
 import { ApiError } from "../api/client";
 import type { FileView } from "../api/types";
 import { imageSize } from "../lib/chatImages";
-import { fileName, isMarkdown } from "../lib/filePath";
+import { fileName, isMarkdown, shortName } from "../lib/filePath";
+import { noteFile } from "../lib/filesThere";
 import { query } from "../lib/format";
 import { languageOf } from "../lib/highlight";
 import { HostScope, useHostApi } from "../lib/hosts";
@@ -19,7 +20,7 @@ import { Menu } from "./Menu";
 import { Waiting } from "./Orbit";
 import { CopyButton, Dialog, LoadFailed } from "./ui";
 
-/** 頁面的檢視面板：`panel` 放在 `wrap` (`.ch-wrap`) 裡；`beside` 為放在右邊，否則蓋滿 */
+/** 大廳的檢視面板：`panel` 放在 `wrap` (`.ch-wrap`) 裡；`beside` 為放在右邊，否則蓋滿 */
 export function useFilePanel(wrap: RefObject<HTMLElement | null>, narrow: boolean) {
   const [target, setTarget] = useState<FileTarget | null>(null);
   const [full, setFull] = useState(false);
@@ -57,6 +58,75 @@ export function useFilePanel(wrap: RefObject<HTMLElement | null>, narrow: boolea
   return { viewer, panel, close, on: target !== null, beside: target !== null && !narrow };
 }
 
+const same = (a: FileTarget, b: FileTarget): boolean => a.host === b.host && a.chat === b.chat && a.file.path === b.file.path;
+
+/** 對話頁側欄的「檔案」分頁：可以開好幾個，在上面切換 */
+export function useFileTabs(onOpen: () => void) {
+  const [state, setState] = useState<{ list: readonly FileTarget[]; at: number }>({ list: [], at: 0 });
+  const [full, setFull] = useState(false);
+  const from = useRef<HTMLElement | null>(null);
+  /** 剛點開的：焦點移到檔案的標題；換分頁回來的不移 */
+  const fresh = useRef(false);
+  const opened = useRef(onOpen);
+  opened.current = onOpen;
+  const open = useCallback((t: FileTarget) => {
+    if (document.activeElement instanceof HTMLElement && document.activeElement.closest("#ch-side .fv") === null) from.current = document.activeElement;
+    fresh.current = true;
+    setState(({ list }) => {
+      const i = list.findIndex((x) => same(x, t));
+      return i < 0 ? { list: [...list, t], at: list.length } : { list: list.map((x, n) => (n === i ? t : x)), at: i };
+    });
+    opened.current();
+  }, []);
+  const close = (i: number) => {
+    const list = state.list.filter((_, n) => n !== i);
+    if (list.length === 0) setFull(false);
+    fresh.current = true;
+    setState({ list, at: Math.min(i < state.at ? state.at - 1 : state.at, Math.max(0, list.length - 1)) });
+  };
+  const target = state.list[state.at] ?? null;
+  // 都關閉後焦點回到點的路徑
+  const was = useRef(false);
+  useEffect(() => {
+    const had = was.current;
+    was.current = target !== null;
+    if (had && target === null && (document.activeElement === null || document.activeElement === document.body)) from.current?.focus({ preventScroll: true });
+  }, [target]);
+  const viewer = useMemo(() => ({ target, open }), [target, open]);
+  const panel = (narrow: boolean) =>
+    target === null ? null : (
+      <>
+        {state.list.length > 1 && (
+          <ul className="cs-files" aria-label="開著的檔案">
+            {state.list.map((t, i) => (
+              <li key={`${t.host ?? ""} ${t.chat} ${t.file.path}`} className={i === state.at ? "cs-file on" : "cs-file"}>
+                <button type="button" aria-current={i === state.at} title={clean(t.file.path)} onClick={() => setState((s) => ({ ...s, at: i }))}>
+                  {shortName({ ...t.file, from: null, to: null }, state.list.map((x) => x.file))}
+                </button>
+                <button type="button" className="cs-file-x" aria-label={`關閉 ${clean(fileName(t.file.path))}`} title="關閉" onClick={() => close(i)}>
+                  <Icon name="x" size={12} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <HostScope host={target.host}>
+          <FilePanel
+            key={`${target.host ?? ""} ${target.chat} ${target.file.path} ${target.file.from ?? ""}`}
+            target={target}
+            at="tab"
+            cover={full}
+            fresh={fresh}
+            onFull={narrow ? undefined : () => setFull((f) => !f)}
+            onClose={() => close(state.at)}
+            closable={state.list.length === 1}
+          />
+        </HostScope>
+      </>
+    );
+  return { viewer, panel, full, count: state.list.length };
+}
+
 /** 對話頁以外 (待辦、追認的側欄) 點的檔案：以對話框檢視 */
 export function FileDialogs({ children }: { children: ReactNode }) {
   const [target, setTarget] = useState<FileTarget | null>(null);
@@ -67,7 +137,7 @@ export function FileDialogs({ children }: { children: ReactNode }) {
       <Dialog open={target !== null} title="檔案" wide focus=".fv-p" onClose={() => setTarget(null)}>
         {target && (
           <HostScope host={target.host}>
-            <FilePanel key={`${target.chat} ${target.file.path}`} target={target} cover={false} dialog onClose={() => setTarget(null)} />
+            <FilePanel key={`${target.chat} ${target.file.path}`} target={target} cover={false} at="dialog" onClose={() => setTarget(null)} />
           </HostScope>
         )}
       </Dialog>
@@ -83,7 +153,9 @@ const WHY: Partial<Record<FileView["state"], string>> = {
   other: "這種檔案不能在這裡看",
 };
 
-function FilePanel({ target, cover, dialog = false, onFull, onClose }: { target: FileTarget; cover: boolean; dialog?: boolean; onFull?: () => void; onClose: () => void }) {
+/** at：自己是右邊的面板、在對話框裡，或在側欄的分頁裡 (`closable`：只有一個檔案時自己有關閉鈕)；fresh：分頁裡剛點開的才移焦點 */
+function FilePanel({ target, cover, at = "side", fresh, closable = true, onFull, onClose }: { target: FileTarget; cover: boolean; at?: "side" | "dialog" | "tab"; fresh?: RefObject<boolean>; closable?: boolean; onFull?: () => void; onClose: () => void }) {
+  const dialog = at === "dialog";
   const { chat, file, host } = target;
   const api = useHostApi();
   const [path, setPath] = useState(file.path);
@@ -93,14 +165,20 @@ function FilePanel({ target, cover, dialog = false, onFull, onClose }: { target:
   const [raw, setRaw] = useState(file.from !== null);
   const [said, setSaid] = useState<Opened | null>(null);
   const head = useRef<HTMLHeadingElement>(null);
-  useEffect(() => head.current?.focus({ preventScroll: true }), []);
+  useEffect(() => {
+    if (fresh === undefined || fresh.current) head.current?.focus({ preventScroll: true });
+    if (fresh) fresh.current = false;
+  }, []);
   useEffect(() => {
     let live = true;
     setView(null);
     setError(null);
     setSaid(null);
     api<FileView>(`/api/chats/file${query({ id: chat, path })}`).then(
-      (v) => live && setView(v),
+      (v) => {
+        if (live) setView(v);
+        if (v.state === "missing" || v.state === "text" || v.state === "other") noteFile(host, chat, path, v.state !== "missing");
+      },
       (e: unknown) => live && setError(e instanceof ApiError ? e.message : "檔案讀取失敗"),
     );
     return () => {
@@ -140,16 +218,17 @@ function FilePanel({ target, cover, dialog = false, onFull, onClose }: { target:
   const openLabel = app === "" ? (view?.app === "folder" ? "打開所在的資料夾" : "在 Finder 顯示") : `用 ${app} 開啟${copy ? "副本" : ""}`.replace(/用 (?=[^A-Za-z])/, "用");
   return (
     <section
-      id={dialog ? undefined : "ch-side"}
-      className={dialog ? "fv fv-dialog" : cover ? "ch-main ch-side fv full" : "ch-main ch-side fv"}
+      id={at === "side" ? "ch-side" : undefined}
+      className={at === "tab" ? "fv" : dialog ? "fv fv-dialog" : cover ? "ch-main ch-side fv full" : "ch-main ch-side fv"}
       aria-label="檔案"
       onKeyDown={(e) => {
         // 選單自己處理的 Escape 不算
-        if (e.key === "Escape" && !e.defaultPrevented) onClose();
+        // 窄螢幕的 Escape 是回到對話 (ChatSide)，檔案留著
+        if (e.key === "Escape" && !e.defaultPrevented && !(at === "tab" && onFull === undefined)) onClose();
       }}
     >
       <div className="fv-h">
-        {onFull === undefined && !dialog && (
+        {onFull === undefined && at === "side" && (
           <button type="button" className="icon-btn" aria-label="回到對話" title="回到對話" onClick={onClose}>
             <Icon name="prev" />
           </button>
@@ -205,14 +284,14 @@ function FilePanel({ target, cover, dialog = false, onFull, onClose }: { target:
           </div>
         )}
         {onFull !== undefined && (
-          <>
-            <button type="button" className="icon-btn" aria-label={cover ? "縮小" : "放大"} title={cover ? "縮小" : "放大"} aria-pressed={cover} onClick={onFull}>
-              <Icon name={cover ? "shrink" : "expand"} />
-            </button>
-            <button type="button" className="icon-btn" aria-label="關閉檔案" title="關閉" onClick={onClose}>
-              <Icon name="x" />
-            </button>
-          </>
+          <button type="button" className="icon-btn" aria-label={cover ? "縮小" : "放大"} title={cover ? "縮小" : "放大"} aria-pressed={cover} onClick={onFull}>
+            <Icon name={cover ? "shrink" : "expand"} />
+          </button>
+        )}
+        {(onFull !== undefined || at === "tab") && closable && (
+          <button type="button" className="icon-btn" aria-label="關閉檔案" title="關閉" onClick={onClose}>
+            <Icon name="x" />
+          </button>
         )}
       </div>
       <div role="status" className={said !== null && !said.ok ? "fv-note bad" : "fv-note"}>

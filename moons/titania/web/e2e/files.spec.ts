@@ -80,13 +80,13 @@ test("檔案：在右側檢視，標示指定的行，Markdown 有預覽", async
   expect(line).toBeLessThan(box.y + box.height);
   // 對話還看得到，寬度可以調整
   await expect(page.getByLabel("下一句")).toBeVisible();
-  const split = page.getByRole("separator", { name: "右分割的寬度" });
+  const split = page.getByRole("separator", { name: "側欄的寬度" });
   const before = (await v.boundingBox())!.width;
   await split.press("ArrowRight");
   await expect.poll(async () => (await v.boundingBox())!.width).toBeLessThan(before);
   await v.getByRole("button", { name: "放大" }).click();
   await expect(v.getByRole("button", { name: "縮小" })).toBeVisible();
-  await expect(v).toHaveClass(/full/);
+  await expect(page.locator("#ch-side")).toHaveClass(/cover/);
   await v.getByRole("button", { name: "縮小" }).click();
 
   // 換一個檔案：Markdown 先顯示預覽，HTML 不執行
@@ -98,8 +98,17 @@ test("檔案：在右側檢視，標示指定的行，Markdown 有預覽", async
   await expect(v.locator(".fv-src")).toContainText("# 登入流程檢查報告");
   await v.getByRole("button", { name: "複製內容" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-copied", /^# 登入流程檢查報告/);
-  await page.keyboard.press("Escape");
+  // 開著的檔案可以切換；Esc 關閉正在看的，都關閉後側欄收起
+  const list = page.getByRole("list", { name: "開著的檔案" });
+  await expect(list.getByRole("listitem")).toHaveText(["login.ts", "login.md"]);
+  await list.getByRole("button", { name: "login.ts", exact: true }).click();
+  await expect(v).toContainText("54 行");
+  await list.getByRole("button", { name: "login.md", exact: true }).click();
+  await list.getByRole("button", { name: "關閉 login.ts" }).click();
+  await expect(list).toHaveCount(0);
+  await v.getByRole("heading", { name: /login\.md$/ }).press("Escape");
   await expect(v).toHaveCount(0);
+  await expect(page.locator("#ch-side")).toHaveCount(0);
   await expect(chip(page, "/workspace/main/reports/login.md")).toBeFocused();
   expect(errors).toEqual([]);
 });
@@ -142,7 +151,7 @@ test("檔案：以設定的 App 開；圖片與 PDF 直接開，不能看的說�
   await expect(page.getByText("文字檔用哪個 App 開")).toBeVisible();
 });
 
-test("檔案：同一個檔案的另一行；容器停著時開的是原檔；瀏覽器畫面移到上方", async ({ page }) => {
+test("檔案：同一個檔案的另一行；容器停著時開的是原檔；瀏覽器畫面留在自己的分頁", async ({ page }) => {
   await open(page, "", "`docs/a.md`、`docs/a.md:3` 與 `src/stopped.ts`");
   const v = viewer(page);
   await chip(page, "docs/a.md").first().click();
@@ -157,10 +166,12 @@ test("檔案：同一個檔案的另一行；容器停著時開的是原檔；�
   await expect(browser).toBeVisible();
   await chip(page, "src/stopped.ts").click();
   await expect(v).toContainText("Agent 的容器沒有在執行");
-  await expect(browser).toBeVisible();
+  await expect(browser).toBeHidden();
   await expect(v).not.toContainText("副本");
   await v.getByRole("button", { name: "用電腦上的 App 開啟" }).click();
   await expect(v.getByRole("status")).toHaveText("已開啟");
+  await page.getByRole("tab", { name: /^瀏覽器/ }).click();
+  await expect(browser).toBeVisible();
 });
 
 test("檔案：送出的 Mac 路徑換成 Agent 看得到的，訊息只有一則", async ({ page }) => {
@@ -177,7 +188,8 @@ test("檔案：其他主機的開唯讀副本；貼上這台 Mac 的路徑會提
   await open(page, "h/vm/");
   await chip(page, "src/auth/login.ts").click();
   const v = viewer(page);
-  await expect(v.getByRole("status")).toContainText("這個檔案在主機 vm 上");
+  // 讀取中也是 status：指明是說明的那一個
+  await expect(v.locator(".fv-note")).toContainText("這個檔案在主機 vm 上");
   await v.getByRole("button", { name: "用 Zed 開啟副本" }).click();
   await expect(v.getByRole("status")).toContainText("已開啟唯讀副本");
   const box = page.getByLabel("下一句");
@@ -201,7 +213,12 @@ test.describe("手機", () => {
     await expect(v.locator(".fv-mark")).toBeInViewport();
     expect((await v.boundingBox())!.width).toBe(390);
     await expect(v.getByRole("button", { name: /Zed/ })).toHaveCount(0);
-    await v.getByRole("button", { name: "回到對話" }).tap();
+    // Esc 與「回到對話」相同：檔案留在側欄
+    await v.getByRole("heading", { level: 2 }).press("Escape");
+    await expect(v).toHaveCount(0);
+    await page.getByRole("button", { name: /^打開側欄.*檔案/ }).tap();
+    await expect(v).toContainText("54 行");
+    await page.getByRole("button", { name: "回到對話" }).tap();
     await expect(v).toHaveCount(0);
     await chip(page, "docs/spec.pdf").tap();
     await expect(v).toContainText("這種檔案不能在這裡看");

@@ -18,7 +18,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::json;
 use uran_web_proto::Username;
 use uran_web_proto::chats::{
-    ChatFile, ChatFileOpen, ChatFileRead, FileChunk, FileOpen, FileOpened, FileState, FileView,
+    ChatFile, ChatFileOpen, ChatFileRead, ChatFiles, FileChunk, FileOpen, FileOpened, FileState, FileView, FilesThere,
 };
 use uran_web_proto::text::is_hidden;
 use uran_web_proto::wire::Op;
@@ -85,6 +85,44 @@ echo file
 readlink -z /proc/self/fd/3
 stat -L -c '%s %i-%Y' /proc/self/fd/3
 tail -c "+$from" <&3 | head -c "$max""#;
+
+/// 還在不在 (`chats.files`)，找法同 [`READ`]。參數：可以看的位置、Agent 的資料夾、repo 的個數與各 repo，之後是要問的路徑。
+/// 只看檔案系統的資訊，不開檔 (打開誘餌檔會停止容器)。每個路徑輸出一行：`y`、`n`，實際的位置在外面時為 `?` (經過連結指到外面的，不在時也是)
+const THERE: &str = r#"roots=$1 own=$2 n=$3; shift 3
+nl='
+'
+repos=
+while [ "$n" -gt 0 ]; do repos="$repos$1$nl" n=$((n - 1)); shift; done
+inside() {
+  IFS=:
+  for x in $roots; do case "$1" in "$x"|"$x"/*) unset IFS; return 0 ;; esac; done
+  unset IFS; return 1
+}
+at() {
+  if [ -e "$1" ]; then
+    r=$(realpath -e -- "$1") || return 1
+    if inside "$r"; then s=y; return 0; fi
+    s='?'; return 1
+  fi
+  d=$1
+  while [ -n "$d" ]; do
+    if [ -L "$d" ]; then r=$(realpath -m -- "$1") && inside "$r" || s='?'; return 1; fi
+    case "$d" in */*) d=${d%/*} ;; *) d= ;; esac
+  done
+  return 1
+}
+look() {
+  case "$1" in /*) at "$1"; return ;; esac
+  at "$own/$1" && return
+  set -f; IFS=$nl
+  for x in $repos; do unset IFS; at "$own/$x/$1" && { set +f; return; }; done
+  set +f; unset IFS
+  for sub in "$own"/*/; do
+    if [ -L "${sub%/}" ]; then r=$(realpath -e -- "$sub") && inside "$r" || continue; fi
+    at "$sub$1" && return
+  done
+}
+for p; do s=n; look "$p"; echo "$s"; done"#;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Found {
@@ -656,6 +694,103 @@ fn viewed(r: Read, mask: &Masker) -> FileView {
     v
 }
 
+/// 可以問在不在：照字面走完 `..` 之後仍在 `roots` 之內 (否則能由回答看出 `/secrets`、agent home 有哪些檔案)
+fn askable(path: &str, own: &str, roots: &[&str]) -> bool {
+    let full = if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("{own}/{path}")
+    };
+    let mut at: Vec<&str> = Vec::new();
+    for p in full.split('/') {
+        match p {
+            "" | "." => {}
+            ".." => drop(at.pop()),
+            p => at.push(p),
+        }
+    }
+    let at = format!("/{}", at.join("/"));
+    roots.iter().any(|r| Path::new(&at).starts_with(r))
+}
+
+/// `paths` 還在不在；`run` 執行指令並回傳輸出。不能問的、輸出不對的為 `None`
+fn there(
+    (roots, own, repos): (&[&str], &str, &[String]),
+    paths: &[&str],
+    run: impl FnOnce(Vec<String>) -> Option<Vec<u8>>,
+) -> Vec<Option<bool>> {
+    let mut out = vec![None; paths.len()];
+    let asked: Vec<usize> = (0..paths.len()).filter(|&i| askable(paths[i], own, roots)).collect();
+    if asked.is_empty() {
+        return out;
+    }
+    let argv = [
+        "/bin/sh",
+        "-c",
+        THERE,
+        "sh",
+        &roots.join(":"),
+        own,
+        &repos.len().to_string(),
+    ]
+    .into_iter()
+    .chain(repos.iter().map(String::as_str))
+    .chain(asked.iter().map(|&i| paths[i]))
+    .map(String::from)
+    .collect();
+    let got = run(argv).unwrap_or_default();
+    let lines: Vec<&[u8]> = got.split_inclusive(|b| *b == b'\n').collect();
+    // 少了一行就對不上是哪一個
+    if lines.len() == asked.len() {
+        for (i, l) in asked.into_iter().zip(lines) {
+            out[i] = match l {
+                b"y\n" => Some(true),
+                b"n\n" => Some(false),
+                _ => None,
+            };
+        }
+    }
+    out
+}
+
+/// Agent 容器內的指令；容器沒有在執行時為 `None`
+fn in_container(ctx: &Context, environment: &str) -> Result<Option<Command>, String> {
+    let running = services::running_services(ctx).map_err(internal)?;
+    if !running.contains(&crate::agents::service(environment)) {
+        return Ok(None);
+    }
+    let mut cmd = ctx.engine().map_err(internal)?.cli();
+    cmd.args([
+        "exec",
+        "-e",
+        super::monitor::SAFE_PATH,
+        &crate::agents::container(environment),
+    ]);
+    Ok(Some(cmd))
+}
+
+/// 容器內可以看的位置
+fn roots() -> Vec<&'static str> {
+    std::iter::once(WORKSPACE).chain(OTHERS).collect()
+}
+
+/// `chats.files`
+pub(super) fn check(ctx: &Context, a: &ChatFiles) -> OpResult {
+    let s = store(ctx)?;
+    let c = get(&s, a.id.as_str())?;
+    let paths: Vec<&str> = a.paths.iter().map(|p| p.as_str()).collect();
+    let there = match in_container(ctx, &c.environment)? {
+        None => vec![None; paths.len()],
+        Some(mut cmd) => {
+            let own = format!("{WORKSPACE}/{}", c.agent);
+            there((&roots(), &own, &repos(&s, &c.agent)?), &paths, |argv| {
+                process::capture_head(cmd.args(argv), TIMEOUT, 2 * paths.len() + 1).map(|(out, _)| out)
+            })
+        }
+    };
+    to_value(FilesThere { there })
+}
+
 /// 在 Agent 的容器內讀一段，交給 `then`
 fn read_with<T>(
     ctx: &Context,
@@ -666,22 +801,12 @@ fn read_with<T>(
 ) -> Result<T, String> {
     let s = store(ctx)?;
     let c = get(&s, id)?;
-    if !services::running_services(ctx)
-        .map_err(internal)?
-        .contains(&crate::agents::service(&c.environment))
-    {
+    let Some(mut cmd) = in_container(ctx, &c.environment)? else {
         return Ok(then(Read::No(FileOpen::Stopped, Vec::new())));
-    }
-    let roots: Vec<&str> = std::iter::once(WORKSPACE).chain(OTHERS).collect();
+    };
+    let roots = roots();
     let own = format!("{WORKSPACE}/{}", c.agent);
-    let mut cmd = ctx.engine().map_err(internal)?.cli();
-    cmd.args([
-        "exec",
-        "-e",
-        super::monitor::SAFE_PATH,
-        &crate::agents::container(&c.environment),
-    ])
-    .args(args(&roots, &own, &repos(&s, &c.agent)?, path, from, max));
+    cmd.args(args(&roots, &own, &repos(&s, &c.agent)?, path, from, max));
     // 內容之前的一段 (狀態、路徑、大小) 最多 64 KiB
     process::capture_head(&mut cmd, TIMEOUT, 64 * 1024 + max)
         .and_then(|(out, _)| parse(&out, mask, &roots).map(then))
@@ -1251,6 +1376,112 @@ mod tests {
         let large = run(vec![part(MAX_COPY + 1, "1", &full)]).unwrap();
         assert!(matches!(large, Got::State(s) if s.state == FileOpen::Large));
         assert!(matches!(run(vec![part(1, "1", b"a")]).unwrap(), Got::File { body, .. } if body == b"a"));
+    }
+
+    /// 還在不在：找法同檢視；外面的一律說不知道，不能用來探查 `/secrets` 等處有哪些檔案。不開檔
+    #[test]
+    fn existence_is_told_without_opening_and_only_inside() {
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path().canonicalize().unwrap();
+        let (ws, secret) = (base.join("ws"), base.join("secrets"));
+        for d in ["main/work/a b/src", "main/other", "dev", "ops"] {
+            std::fs::create_dir_all(ws.join(d)).unwrap();
+        }
+        std::fs::create_dir_all(&secret).unwrap();
+        for f in [
+            "main/a.md",
+            "main/work/a b/src/x.rs",
+            "main/other/only.md",
+            "main/*.md",
+            "main/$(id).md",
+            "main/-n",
+            "dev/b.md",
+            "ops/z.md",
+        ] {
+            std::fs::write(ws.join(f), "x").unwrap();
+        }
+        std::fs::write(secret.join("key"), "x").unwrap();
+        std::os::unix::fs::symlink(secret.join("key"), ws.join("main/link")).unwrap();
+        std::os::unix::fs::symlink(&secret, ws.join("main/out")).unwrap();
+        std::os::unix::fs::symlink(ws.join("ops"), ws.join("main/in")).unwrap();
+        std::os::unix::fs::symlink("/nowhere", ws.join("main/broken")).unwrap();
+        std::os::unix::fs::symlink("gone.md", ws.join("main/stale")).unwrap();
+        // 沒有讀取權限也答得出來：沒有開檔 (root 不受權限限制，另以 FIFO 確認不會卡住)
+        assert!(
+            Command::new("mkfifo")
+                .arg(ws.join("main/pipe"))
+                .status()
+                .unwrap()
+                .success()
+        );
+        let root = ws.to_str().unwrap();
+        let own = format!("{root}/main");
+        let repos = ["work/a b".to_string(), "gone".into()];
+        let ask = |paths: &[&str]| {
+            there((&[root, "/none"], &own, &repos), paths, |argv| {
+                let mut c = Command::new(&argv[0]);
+                process::capture_head(c.args(&argv[1..]), TIMEOUT, 4096).map(|(o, _)| o)
+            })
+        };
+        let (yes, no) = (Some(true), Some(false));
+        let abs = format!("{root}/dev/b.md");
+        let gone = format!("{root}/dev/c.md");
+        assert_eq!(
+            ask(&[
+                "a.md",
+                "b.md",
+                "src/x.rs",
+                "only.md",
+                "other",
+                "../dev/b.md",
+                &abs,
+                &gone,
+                "pipe"
+            ]),
+            [yes, no, yes, yes, yes, yes, yes, no, yes]
+        );
+        // 路徑只是文字：萬用字元、指令、選項都不解讀
+        assert_eq!(
+            ask(&[
+                "*.md", "$(id).md", "-n", "[a].md", "?.md", "`id`", "stale", "in/z.md", "in/c.md", "z.md", "key"
+            ]),
+            [yes, yes, yes, no, no, no, no, yes, no, yes, no]
+        );
+        // 外面的：有沒有都是不知道
+        let key = secret.join("key").display().to_string();
+        let none = secret.join("none").display().to_string();
+        let climb = format!("{root}/../secrets/none");
+        let near = format!("{root}-x/a");
+        let outside = [
+            "/secrets/a",
+            "/etc/passwd",
+            "../../secrets/key",
+            "../../secrets/none",
+            "a/../../../secrets/none",
+            "./..//../secrets/none",
+            "link",
+            "out/key",
+            "out/none",
+            "out/none/x",
+            "broken",
+            &key,
+            &none,
+            &climb,
+            &near,
+            "/",
+        ];
+        assert_eq!(ask(&outside), [None; 16]);
+        // 沒有可以問的時不執行；輸出不對時都是不知道
+        there((&[root], &own, &repos), &["/etc/passwd"], |_| panic!("nothing to ask"));
+        for out in [
+            None,
+            Some(b"y\n".to_vec()),
+            Some(b"y\nn".to_vec()),
+            Some(b"y\ny\ny\n".to_vec()),
+        ] {
+            let r = there((&[root], &own, &repos), &["a.md", "b.md"], |_| out.clone());
+            assert!(r[1].is_none(), "{out:?} {r:?}");
+        }
     }
 
     #[test]

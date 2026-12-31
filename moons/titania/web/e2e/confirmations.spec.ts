@@ -225,6 +225,16 @@ test("側欄沒關過就送出再取消：看得到寫過的內容，不是空�
   await expect(card.locator(".cf-ans")).toHaveText("60 分鐘");
 });
 
+test("Agent 打開瀏覽器時追認留著，畫面在對話上方", async ({ page, request }) => {
+  const { main } = await seed(request);
+  await login(page);
+  await page.goto(`/#/chats/${main}`);
+  await openPanel(page, main);
+  await request.get("/__e2e/show-browser");
+  await expect(page.getByRole("region", { name: "對話", exact: true }).getByRole("region", { name: "瀏覽器畫面" })).toBeVisible();
+  await expect(panel(page)).toBeVisible();
+});
+
 test("和 Thread 面板、右分割一次只開一個", async ({ page, request }) => {
   const { main, thread } = await seed(request);
   await login(page);

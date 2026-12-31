@@ -20,6 +20,7 @@ import { Icon } from "./Icon";
 import { ChatRowMenu, RenameChatDialog } from "./ChatMenu";
 import { Menu } from "./Menu";
 import { POLL } from "./OverviewContext";
+import { RemoteMenu } from "./RemoteMenu";
 import { Txt } from "./ui";
 
 /** 一次多顯示的段數 */
@@ -267,6 +268,9 @@ function Section({ s, current, waiting, seen, confirms: byChat, onPick, row }: {
           {!open && unread.length > 0 && waits === 0 && <span className={unread.some((c) => c.state === "failed") ? "navc-dot bad" : "navc-dot done"} />}
         </button>
         <ItemScope of={s}>
+          <span className="navc-remote">
+            <RemoteMenu agent={s.agent} />
+          </span>
           <NewIn agent={s.agent} label={`新增對話：${name}`} onPick={onPick} />
         </ItemScope>
       </div>

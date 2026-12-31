@@ -500,6 +500,32 @@ a.menu-item {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Agent 的遠端控制：疊在標題的按鈕上；選單以整列為準，不超出導覽 */
+.navc-remote {
+  flex: none;
+  display: inline-flex;
+  margin: 0 34px 0 -60px;
+}
+.navc-remote:empty {
+  display: none;
+}
+.navc-remote > .menu-wrap {
+  position: static;
+}
+.navc-remote > .menu-wrap > .menu {
+  right: 8px;
+  left: 8px;
+}
+.navc-remote .ch-remote-menu {
+  width: auto;
+}
+.navc-remote .icon-btn {
+  width: 26px;
+  height: 26px;
+}
+.navc-sh:has(> .navc-remote:not(:empty)) > .navc-sb {
+  padding-right: 64px;
+}
 .nav a.navc-new {
   position: absolute;
   right: 6px;
@@ -540,6 +566,16 @@ a.menu-item {
 .wrap.drawer .navc-sb {
   height: 44px;
   padding-right: 50px;
+}
+.wrap.drawer .navc-remote {
+  margin: 0 44px 0 -88px;
+}
+.wrap.drawer .navc-remote .icon-btn {
+  width: 44px;
+  height: 44px;
+}
+.wrap.drawer .navc-sh:has(> .navc-remote:not(:empty)) > .navc-sb {
+  padding-right: 92px;
 }
 .wrap.drawer .nav a.navc-new {
   right: 0;

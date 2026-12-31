@@ -349,7 +349,7 @@ test("Agent：新增、編輯設定 (Environment、Permission mode)、CLAUDE.md 
   const form = blade.getByRole("form", { name: "Agent 設定" });
   // 儲存按鈕在表單底部右側，名稱標明範圍；操作列只有整頁的動作
   const saveAgent = form.getByRole("button", { name: "儲存 Agent 設定" });
-  await expect(toolbar.getByRole("button")).toHaveText(["新對話", "刪除 Agent", "重新整理"]);
+  await expect(toolbar.getByRole("button")).toHaveText(["新對話", "遠端控制：關", "刪除 Agent", "重新整理"]);
   await expect(form.getByRole("button").last()).toHaveText("儲存 Agent 設定");
   const formBox = (await form.boundingBox())!;
   const saveBox = (await saveAgent.boundingBox())!;

@@ -32,14 +32,14 @@ test("全部對話：展開很多已封存時，未封存的仍看得到，已�
   await expect(last).toBeInViewport();
 });
 
-test("右分割：存下的寬度放不下時主對話至少留 480px", async ({ page, request }) => {
+test("側欄：存下的寬度放不下時對話至少留 360px", async ({ page, request }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await request.get("/__e2e/coordinator");
   await page.addInitScript(() => localStorage.setItem("uran.chats.side", "960"));
   await login(page);
   await page.goto(`/#/chats/${MAIN}?side=${WAITING}`);
   await expect(page.getByRole("region", { name: "Thread" })).toBeVisible();
-  expect((await page.getByRole("region", { name: "對話", exact: true }).boundingBox())!.width).toBeGreaterThanOrEqual(480);
+  expect((await page.getByRole("region", { name: "對話", exact: true }).boundingBox())!.width).toBeGreaterThanOrEqual(360);
 });
 
 for (const [name, width, path] of [
@@ -78,7 +78,7 @@ for (const [name, width, path] of [
   });
 }
 
-test("展開長內容的「顯示全部」不折行；「⋯」與其他按鈕同一排", async ({ page }) => {
+test("展開長內容的「顯示全部」不折行；「⋯」接在標題後面，停止在送出的位置", async ({ page }) => {
   await login(page);
   await page.goto("/#/chats/new");
   await page.getByRole("textbox", { name: "第一句" }).fill("長輸出");
@@ -87,9 +87,11 @@ test("展開長內容的「顯示全部」不折行；「⋯」與其他按鈕�
   await expect(all).toBeVisible();
   expect((await all.boundingBox())!.width).toBeGreaterThan(48);
   const head = page.locator(".ch-head");
-  const stop = (await head.getByRole("button", { name: "停止" }).boundingBox())!;
+  const title = (await head.locator(".ch-title").boundingBox())!;
   const more = (await head.getByRole("button", { name: "對話操作" }).boundingBox())!;
-  expect(Math.abs(stop.y + stop.height / 2 - more.y - more.height / 2)).toBeLessThanOrEqual(1);
+  expect(Math.abs(title.y + title.height / 2 - more.y - more.height / 2)).toBeLessThanOrEqual(1);
+  expect(more.x - title.x - title.width).toBeLessThanOrEqual(12);
+  await expect(head.getByRole("button", { name: "停止" })).toHaveCount(0);
 });
 
 test("手機：Agent 的 CLAUDE.md 編輯區不超出螢幕", async ({ page }) => {

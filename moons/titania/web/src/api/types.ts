@@ -506,6 +506,7 @@ export interface Responses {
   "GET /api/reviews/context": MomentView;
   "GET /api/chats/image": ImagePart;
   "GET /api/chats/file": FileView;
+  "POST /api/chats/files": FilesThere;
   "POST /api/chats/file-open": FileOpened;
   "GET /api/chats/upload-part": ImagePart;
   "POST /api/chats/upload": ChatUploaded;
@@ -1832,6 +1833,11 @@ export interface FileView {
   matches: string[];
   /** 執行 WebUI 的這台用哪個 App 開文字檔；`folder` 為只能打開所在的資料夾 */
   app: string;
+}
+
+/** `POST /api/chats/files`：依序對應要問的路徑；null 為不知道 (容器沒有在執行、不在看得到的位置) */
+export interface FilesThere {
+  there: (boolean | null)[];
 }
 
 /** `POST /api/chats/file-open`：在電腦上開啟對話提到的檔案 */

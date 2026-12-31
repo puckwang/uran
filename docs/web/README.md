@@ -407,7 +407,7 @@ stateDiagram-v2
 | 查看總覽的 widget 資料、訂閱配額 | `dashboard.get`、`quota.get` |
 | 查看用量分析與 session 的時間軸 | `usage.get`、`usage.session` |
 | 解除誘餌檔的鎖 | `decoy.ack` |
-| 查看對話、事件、Thread 與 repo 的變更 | `chats.list`、`chats.events`、`chats.threads`、`chats.diff`、`chats.image`、`chats.file`、`chats.browser`、`chats.upload_read`、`chats.commands` |
+| 查看對話、事件、Thread 與 repo 的變更 | `chats.list`、`chats.events`、`chats.threads`、`chats.diff`、`chats.image`、`chats.file`、`chats.files`、`chats.browser`、`chats.upload_read`、`chats.commands` |
 | 查看背景工作與輸出；停止 | `chats.jobs`、`chats.job_log`；`chats.job_stop` |
 | 在電腦上開啟對話提到的檔案；給加入這台的另一台電腦抓副本 (WebUI 不能用) | `chats.file_open`；`chats.file_read` |
 | 接手瀏覽器與交還；接手時的滑鼠與鍵盤 | `chats.browser_hold`；`chats.browser_input` |

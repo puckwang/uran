@@ -142,6 +142,7 @@ pub enum Route {
     AgentRemoteChat,
     ChatsImage,
     ChatsFile,
+    ChatsFiles,
     ChatsFileOpen,
     ChatsBrowser,
     ChatsJobs,
@@ -295,7 +296,7 @@ impl Route {
             | EnvSecretFileInspect | McpAdd | McpRemove | SystemRestart | EnvComponentsSave | EnvComponentVersions
             | PackagesInfo | EnvComponentsCheck | RestoredDecide | ConfirmationsAct | ConfirmationsChange
             | ReviewsDecide | ReviewsSubmit | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude
-            | HostServerStop | ChatsFileOpen | ChatsUnsend | MemoriesDecide | DbPairAct => Method::POST,
+            | HostServerStop | ChatsFiles | ChatsFileOpen | ChatsUnsend | MemoriesDecide | DbPairAct => Method::POST,
             _ => Method::GET,
         }
     }
@@ -316,7 +317,7 @@ impl Route {
             Route::EnvSecretFileSet | Route::EnvSecretFileInspect => ENV_SECRET_FILE_BODY,
             // 貼上的私鑰 5 KiB (換行跳脫後)
             Route::SshEdit => SECRET_BODY,
-            Route::ConfigSave | Route::ConfigCheck => CONFIG_BODY,
+            Route::ConfigSave | Route::ConfigCheck | Route::ChatsFiles => CONFIG_BODY,
             // 批次移除套件：同學習模式的勾選，最多 500 筆
             Route::LearnApply
             | Route::PackagesRemove
@@ -380,6 +381,7 @@ impl Route {
                     | EnvComponentsCheck
                     | EnvSecretFileInspect
                     | ConfigCheck
+                    | ChatsFiles
             )
     }
 
@@ -521,7 +523,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 181] = [
+pub const FIXED: [(&str, Route); 182] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -633,6 +635,7 @@ pub const FIXED: [(&str, Route); 181] = [
     ("/api/chats/diff", Route::ChatsDiff),
     ("/api/chats/image", Route::ChatsImage),
     ("/api/chats/file", Route::ChatsFile),
+    ("/api/chats/files", Route::ChatsFiles),
     ("/api/chats/file-open", Route::ChatsFileOpen),
     ("/api/chats/browser", Route::ChatsBrowser),
     ("/api/chats/jobs", Route::ChatsJobs),

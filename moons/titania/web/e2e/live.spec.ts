@@ -77,14 +77,14 @@ test("負責連線的分頁卡住時重新開啟主對話：其他主機的 Thre
   const far = board.getByRole("listitem").filter({ hasText: title });
   await expect(far).toHaveCount(1, { timeout: 25_000 });
   await expect(board.getByText("連不上")).toHaveCount(0);
-  // 面板收起再打開
-  await board.getByRole("button", { name: "收起 Thread 面板" }).click();
+  // 側欄收起再打開
+  await other.getByRole("button", { name: "收起側欄" }).click();
   await other.locator("#main").getByRole("button", { name: /Thread/ }).first().click();
   await expect(far).toHaveCount(1);
   // 右側面板
   await far.getByRole("link").first().click();
-  await expect(other.getByRole("link", { name: "關閉右分割" })).toBeVisible();
-  await other.getByRole("link", { name: "關閉右分割" }).click();
+  await expect(other.getByRole("link", { name: "全部 Thread" })).toBeVisible();
+  await other.getByRole("link", { name: "全部 Thread" }).click();
   await expect(far).toHaveCount(1);
   // 左側清單
   await other.getByRole("navigation").getByRole("link", { name: /build-box.*第 1 層 Thread/ }).first().click();

@@ -31,6 +31,7 @@ import { formatMs, query } from "../lib/format";
 import { agentLabel } from "../lib/labels";
 import { agentMemLimit, cpuShare, formatBytes, formatCpu, formatDuration, percentOf } from "../lib/usage";
 import { agentBody, agentFieldLabel, agentFieldText, agentForm, AUTO_COLOR_LABEL, disabledFrom, formModes, handoffLoosening, mcpLoosening, INITIAL_LABEL, joinList, mergeAgent, modesForm, PENDING_DEFAULTS, pendingLoosening, QUOTA_RESUME_LABEL, quotaResumeLoosens, splitNames, usable, type AgentForm } from "../lib/agentForm";
+import { RemoteMenu } from "../components/RemoteMenu";
 import { REMOTE_HELP, REMOTE_RISK, remoteHref, remoteStep } from "../lib/remote";
 import { useServerDraft } from "../lib/serverDraft";
 import { discardUnsaved, useUnsaved } from "../lib/unsaved";
@@ -1022,6 +1023,7 @@ export function AgentPage({ name, section: asked, usage: usageInit, q = "", from
       <DetailTitle parent="設定" parentHref={href({ page: "settings", section: "general" })} more={[{ label: "管理 Agent", href: href({ page: "agents" }) }]} title={<Txt value={name} />} />
       <CmdBar>
         <Cmd icon="chat" label="新對話" onClick={() => go({ page: "newChat", agent: name })} disabled={!view?.configured} />
+        <RemoteMenu agent={name} word onChanged={detail.reload} />
         <Cmd icon="x" label="刪除 Agent" danger onClick={() => setAsking(true)} disabled={!d || act.busy} />
         <CmdSep />
         <Cmd icon="refresh" label="重新整理" onClick={refresh} busy={refreshing} />

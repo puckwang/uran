@@ -70,7 +70,7 @@ uran agent main --remote -- --capacity 8 --permission-mode plan
 
 #### 在 WebUI 開啟
 
-Agent 頁「模式」或對話標題列的「遠端控制」打開後，由 core daemon 執行 server，不必留著終端機。設定、Tool 權限與帳號的規則同 `--remote`，參數固定為預設 (4 個 session)。
+Agent 頁上方或「模式」的「遠端控制」打開後，由 core daemon 執行 server，不必留著終端機。設定、Tool 權限與帳號的規則同 `--remote`，參數固定為預設 (4 個 session)。
 
 第一次要在終端機完成兩件事，畫面會顯示要執行的指令：
 

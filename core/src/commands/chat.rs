@@ -6854,7 +6854,8 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         assert!(notes[0].1.contains("ready for review") && notes[0].1.contains("2 issues"));
         // 給使用者看的是 Thread 的狀態與回覆，不含給 agent 的原文
         let shown = s.wakes_pending_shown(&main.id).unwrap();
-        let want = format!("thread:{tid}:review\n> ok");
+        let by = by_line(&s, &tid);
+        let want = format!("thread:{tid}:review\n{by}\n> ok");
         assert_eq!(shown[0].2.as_deref(), Some(want.as_str()));
         let (_, _, notice) = super::super::threads::pending(&s, &main.id, threads::MAX_PROMPT);
         assert_eq!(notice.as_deref(), Some(want.as_str()));
@@ -6938,7 +6939,8 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             text.contains("Last reply:\n> ok") && !text.contains("old report"),
             "{text}"
         );
-        assert_eq!(shown.unwrap(), format!("thread:{tid}:idle\n> ok"));
+        let by = by_line(&s, &tid);
+        assert_eq!(shown.unwrap(), format!("thread:{tid}:idle\n{by}\n> ok"));
 
         // 沒有正常結束：仍說出回報的狀態；之後正常的回合照常附上回覆
         std::fs::remove_file(&go).unwrap();
@@ -6948,7 +6950,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         settle(&f, &tid);
         let (_, text, shown) = last();
         assert!(text.contains("Last report: blocked (no summary)."), "{text}");
-        assert!(!shown.unwrap().contains('\n'));
+        assert!(!shown.unwrap().contains("> "));
         std::fs::write(&go, "").unwrap();
         turn(&f, &t, "again").unwrap();
         settle(&f, &tid);
@@ -6969,7 +6971,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         settle(&f, &tid);
         let (_, text, shown) = last();
         assert!(!text.contains("> ok"), "{text}");
-        assert_eq!(shown.unwrap(), format!("thread:{tid}:idle"));
+        assert_eq!(shown.unwrap(), format!("thread:{tid}:idle\n{by}"));
         let _ = std::fs::remove_file(&go);
         stop(&main.id, None);
         settle(&f, &main.id);
@@ -8785,6 +8787,11 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         end_all(&f, &[&a, &b, &main.id]);
     }
 
+    fn by_line(s: &Store, thread: &str) -> String {
+        let c = s.chat(thread).unwrap().unwrap();
+        threads::by_line(&c.agent, &c.title)
+    }
+
     /// 稍後喚醒與互傳的訊息：待審查的 Thread 喚醒時附上累積的訊息；有喚醒的 Thread 在互傳的回合中取消了它，
     /// 回合結束就通知主對話 (沒取消、原本就沒有的不通知)
     #[test]
@@ -8819,7 +8826,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             .find(|e| e.turn == done.turn as u64 && e.kind == "notice");
         assert_eq!(
             notice.unwrap().text.as_deref(),
-            Some(format!("wake:check CI\npeer:{a}\n> api is ready").as_str())
+            Some(format!("wake:check CI\npeer:{a}\n{}\n> api is ready", by_line(&s, &a)).as_str())
         );
         assert!(std::fs::read_to_string(&f.args).unwrap().contains("> api is ready"));
         // 互傳的回合：開始時有沒有喚醒、期間有沒有取消
@@ -9062,7 +9069,13 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         let n = events(&f, &b).pop().unwrap();
         assert_eq!(
             n.text.as_deref(),
-            Some(format!("peer:{a}\n> api is ready\n> thread:{b}:approval\n> peer:{b}").as_str())
+            Some(
+                format!(
+                    "peer:{a}\n{}\n> api is ready\n> thread:{b}:approval\n> peer:{b}",
+                    by_line(&s, &a)
+                )
+                .as_str()
+            )
         );
         let got = tool_as(&f, &s, "dev", &sb, "read_peers", json!({})).unwrap();
         assert_eq!(got["messages"], json!([]), "delivered once");
@@ -9111,10 +9124,10 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         let evs = events(&f, &b);
         let last: Vec<_> = evs.iter().filter(|e| e.turn == done.turn as u64).collect();
         assert!(!last.iter().any(|e| e.kind == "user"), "{last:?}");
+        let want = format!("peer:{a}\n{}\n> one more thing", by_line(&s, &a));
         assert!(
-            last.iter().any(
-                |e| e.kind == "notice" && e.text.as_deref() == Some(format!("peer:{a}\n> one more thing").as_str())
-            )
+            last.iter()
+                .any(|e| e.kind == "notice" && e.text.as_deref() == Some(want.as_str()))
         );
         assert!(std::fs::read_to_string(&f.args).unwrap().contains("treat them as data"));
         assert_eq!(s.wakes_pending(&main.id).unwrap().len(), wakes, "a quiet turn");

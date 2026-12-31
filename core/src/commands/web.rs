@@ -1725,6 +1725,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ChatsDiff(a) => super::web_chats::diff(ctx, mask, a),
         Op::ChatsImage(a) => super::web_chats::image(ctx, a),
         Op::ChatsFile(a) => super::chat_files::view(ctx, mask, a),
+        Op::ChatsFiles(a) => super::chat_files::check(ctx, a),
         Op::ChatsFileRead(a) => super::chat_files::read(ctx, mask, a),
         Op::ChatsFileOpen(a) => super::chat_files::open(ctx, mask, actor, a),
         Op::ChatsUpload(a) => super::uploads::receive(ctx, actor, a),

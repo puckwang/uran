@@ -171,8 +171,12 @@ export function watching(route: Route, n: OnHost<Pick<NoticeView, "kind" | "text
   return env !== null ? route.page === "environment" && route.name === env && (route.host ?? null) === (n.host ?? null) : viewingChat(route, n.chat);
 }
 
-/** 正在看的對話 (右分割開啟的 Thread 也算) */
-export const viewingChat = (route: Route, chat: string | undefined): boolean => chat !== undefined && route.page === "chats" && (route.id === chat || route.side === chat);
+/** 網址上在側欄開啟的 Thread 被別的分頁換掉，看不到 */
+let sideCovered = false;
+export const coverSide = (covered: boolean): void => void (sideCovered = covered);
+
+/** 正在看的對話 (在側欄開啟的 Thread 也算) */
+export const viewingChat = (route: Route, chat: string | undefined): boolean => chat !== undefined && route.page === "chats" && (route.id === chat || (route.side === chat && !sideCovered));
 
 /** 發之前等一下：讓正在看那段對話的分頁先記下。前景分頁共用串流，幾乎同時收到；背景分頁自己定時讀，可能比串流 (3 秒一次) 早 */
 const watchWaitMs = () => (document.visibilityState === "hidden" ? 5_000 : 1_000);

@@ -83,18 +83,23 @@ test("建議回答：點了直接送出一次，失敗可再點，打字後收�
   await done();
 });
 
-test("遠端控制：在對話開關，看最近的對話 (唯讀)；功能關著時不顯示", async ({ page, request }) => {
+test("遠端控制：在 Agent 頁開關，看最近的對話 (唯讀)；對話頁沒有；功能關著時不顯示", async ({ page, request }) => {
   const done = await guard(page);
   await request.get("/__e2e/replies");
   await request.get("/__e2e/remote?state=on");
   await login(page, `#/chats/${CHAT}`);
+  await expect(page.locator(".ch-head").getByRole("button", { name: "對話操作" })).toBeVisible();
+  await expect(page.locator(".ch-remote")).toHaveCount(0);
+  await page.goto("/#/agents/main");
   await page.locator(".ch-remote").click();
   const saved = page.waitForRequest("**/api/agents/save");
   await page.getByRole("menuitemcheckbox", { name: /遠端控制 main/ }).click();
   expect((await saved).postDataJSON()).toMatchObject({ name: "main", remote: true });
   const item = page.getByRole("menuitem", { name: /修正登入頁在 Safari/ });
   await expect(item).toBeVisible();
-  await expect(page.getByText("對話與 tool 結果會存到 Anthropic 的伺服器")).toBeVisible();
+  await expect(page.locator(".ch-remote-menu")).toContainText("對話與 tool 結果會存到 Anthropic 的伺服器");
+  // 同一頁「模式」的開關跟著更新
+  await expect(page.locator("main").getByText("對話與 tool 結果會存到 Anthropic 的伺服器")).toHaveCount(2);
   // 長標題不超出選單
   const menu = (await page.locator(".ch-remote-menu").boundingBox())!;
   const row = (await item.locator(".ellipsis").boundingBox())!;
@@ -113,9 +118,9 @@ test("遠端控制：在對話開關，看最近的對話 (唯讀)；功能關�
   // 等讀完設定才檢查：還沒讀到時本來就不顯示
   await page.goto("about:blank");
   const loaded = page.waitForResponse("**/api/settings/config");
-  await page.goto(`/#/chats/${CHAT}`);
+  await page.goto("/#/agents/main");
   await (await loaded).finished();
-  await expect(page.locator(".chat, .ch-main").first()).toBeVisible();
+  await expect(page.getByRole("toolbar", { name: "操作" }).getByRole("button", { name: "新對話" })).toBeVisible();
   await expect(page.locator(".ch-remote")).toHaveCount(0);
   await done();
 });

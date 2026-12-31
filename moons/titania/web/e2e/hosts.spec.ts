@@ -632,7 +632,7 @@ test("對話中的「開了 Thread」點得開其他主機的那一段；清單�
     await link.click();
     await expect(page).toHaveURL(/\?side=build-box\/30000000-0000-4000-8000-000000000001$/);
     await expect(page.locator("#ch-side").getByRole("heading", { name: "在 build-box 跑整合測試" })).toBeVisible();
-    await page.getByRole("link", { name: "關閉右分割" }).click();
+    await page.getByRole("link", { name: "全部 Thread" }).click();
     if (broken !== "") await expect(page.locator(".co-board .pnote")).toContainText("讀不到 build-box，看不到它的 Thread");
   }
   // 那台已經不在清單：照樣點得開，並說明原因

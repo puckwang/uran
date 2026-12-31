@@ -41,8 +41,9 @@ test("導覽、待追認、流程面板可以調整寬度", async ({ page, reque
   await page.reload();
   await expect(nav).toHaveAttribute("aria-valuenow", "308");
   expect((await box(page, "#nav")).width).toBe(308);
+  // 最寬 800，內容至少留 640
   await nav.press("End");
-  expect((await box(page, "#nav")).width).toBe(480);
+  expect((await box(page, "#nav")).width).toBe(640);
   await nav.press("Home");
   expect((await box(page, "#nav")).width).toBe(200);
   await nav.dblclick();

@@ -1,4 +1,4 @@
-// 對話標題列的背景工作 (docs/web/chats.md「背景工作」)：在跑什麼、`uran-bg` 的輸出、停止。沒有時不顯示。
+// 對話的背景工作 (docs/web/chats.md「背景工作」)：在跑什麼、`uran-bg` 的輸出、停止。沒有時不顯示。
 
 import { useHostApi } from "../lib/hosts";
 import { useLayoutEffect, useRef, useState } from "react";
@@ -17,12 +17,50 @@ import { Btn, InlineError, MessageBar, Txt } from "./ui";
 /** 先顯示幾行輸出，與按「更多輸出」之後 */
 const LINES = [10, 500] as const;
 
+/** 這段對話的背景工作；null 時不讀 */
+export const useJobs = (chat: string | null) => useApi<ChatJobs>(chat === null ? null : `/api/chats/jobs${query({ id: chat })}`, { ...POLL, keep: true });
+
+function JobList({ chat, list, onStopped }: { chat: string; list: ReturnType<typeof useJobs>; onStopped: (name: string) => void }) {
+  const jobs = list.data?.jobs ?? [];
+  const shared = jobs.filter((j) => j.name !== undefined).length;
+  return (
+    <>
+      {/* 更新失敗時留著上次的清單：正在看的輸出不收起來 */}
+      <InlineError error={list.error} onRetry={list.reload} />
+      {jobs.map((j) => (
+        <Job
+          key={`${j.pid}.${j.start}`}
+          chat={chat}
+          job={j}
+          open={shared === 1}
+          onStopped={() => {
+            onStopped(clean(j.name ?? j.command));
+            list.reload();
+          }}
+        />
+      ))}
+    </>
+  );
+}
+
+/** 對話頁側欄的「背景」分頁 */
+export function JobsPanel({ chat, list }: { chat: string; list: ReturnType<typeof useJobs> }) {
+  const { notice, setNotice } = useAction();
+  return (
+    <div className="cs-jobs">
+      <MessageBar error={null} notice={notice} />
+      <JobList chat={chat} list={list} onStopped={(name) => setNotice(`已停止 ${name}`)} />
+      {list.data?.jobs.length === 0 && list.error === null && <p className="empty">沒有在執行的指令</p>}
+    </div>
+  );
+}
+
+/** 右分割的對話 (Thread、流程的步驟、大廳的過程)：標題列的按鈕 */
 export function JobsMenu({ chat }: { chat: string }) {
-  const list = useApi<ChatJobs>(`/api/chats/jobs${query({ id: chat })}`, { ...POLL, keep: true });
+  const list = useJobs(chat);
   const { notice, setNotice } = useAction();
   const jobs = list.data?.jobs ?? [];
   const failed = list.error !== null;
-  const shared = jobs.filter((j) => j.name !== undefined).length;
   const text = failed ? "背景 ?" : `背景 ${jobs.length}`;
   return (
     <>
@@ -40,24 +78,7 @@ export function JobsMenu({ chat }: { chat: string }) {
             </>
           }
         >
-          {() => (
-            <>
-              {/* 更新失敗時留著上次的清單：正在看的輸出不收起來 */}
-              <InlineError error={list.error} onRetry={list.reload} />
-              {jobs.map((j) => (
-                <Job
-                  key={`${j.pid}.${j.start}`}
-                  chat={chat}
-                  job={j}
-                  open={shared === 1}
-                  onStopped={() => {
-                    setNotice(`已停止 ${clean(j.name ?? j.command)}`);
-                    list.reload();
-                  }}
-                />
-              ))}
-            </>
-          )}
+          {() => <JobList chat={chat} list={list} onStopped={(name) => setNotice(`已停止 ${name}`)} />}
         </Menu>
       )}
     </>

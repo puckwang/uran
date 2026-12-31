@@ -117,7 +117,7 @@ test("對話：右分割開關時焦點跟著移動；選單開的對話框關�
   await card.focus();
   await page.keyboard.press("Enter");
   await expect(page.locator("#ch-side h2")).toBeFocused();
-  await page.getByRole("link", { name: "關閉右分割" }).focus();
+  await page.getByRole("link", { name: "全部 Thread" }).focus();
   await page.keyboard.press("Enter");
   await expect(page.locator(`.co-board a.co-card[href="${to}"]`)).toBeFocused();
 

@@ -1,6 +1,6 @@
-// 對話頁右分割的 Thread 面板 (docs/web/threads.md#對話頁)：主對話開啟時，列出主對話的所有 Thread (點選後在右分割開啟)，
+// 對話頁側欄的 Thread 分頁 (docs/web/threads.md#對話頁)：主對話開啟時，列出主對話的所有 Thread (點選後在同一個分頁開啟)，
 // 只分處理中與已封存 (收合)，細部狀態以頭像外框顏色表示；卡片顯示計畫的完成數與進行中的那一項 (可展開全部)。預設收起，有 Thread 等你處理時自動展開；
-// 你打開或收起後依你的選擇。收起時由標題列的按鈕打開
+// 你打開或收起側欄後依你的選擇
 
 import { apiOn, hostKey, hostOf, HostTag, ItemScope, useHost, useHref, type OnHost, type Unread } from "../lib/hosts";
 import { chatRoute } from "../lib/router";
@@ -28,12 +28,12 @@ export const THREAD_GROUPS: { key: string; states: readonly string[]; title: str
   { key: "closed", states: ["closed"], title: "已封存", tone: "off", folded: true },
 ];
 
-/** 有 Thread 等你處理 (等你回答、失敗)：面板收起時在按鈕上以點標示 */
+/** 有 Thread 等你處理 (等你回答、失敗)：在分頁與側欄的按鈕上以點標示 */
 export function needsYou(threads: readonly ChatView[]): boolean {
   return threads.some((t) => t.state === "waiting" || t.state === "failed");
 }
 
-/** 面板是否打開：你選過的依你的選擇；沒選過 (`auto`) 時有 Thread 等你處理才打開 */
+/** 側欄是否打開：你選過的依你的選擇；沒選過 (`auto`) 時有 Thread 等你處理才打開 */
 export const boardVisible = (pref: string, threads: readonly ChatView[]): boolean => pref === "shown" || (pref === "auto" && needsYou(threads));
 
 /** 等你回答的排最前，其他依更新時間 (新的在前) */
@@ -133,8 +133,8 @@ function ThreadCard({ c, on, now, main, busy = false, onArchive }: { c: OnHost<C
   );
 }
 
-/** main：主對話的 id (卡片在主對話的右分割開啟 Thread)；null 時開成整頁 */
-export function ThreadBoard({ threads, unread = [], open, main = null, onHide, onChanged }: { threads: readonly OnHost<ChatView>[]; unread?: readonly Unread[]; open: string | null; main?: string | null; onHide: () => void; onChanged?: () => void }) {
+/** main：主對話的 id (卡片在主對話的側欄開啟 Thread)；null 時開成整頁 */
+export function ThreadBoard({ threads, unread = [], open, main = null, onChanged }: { threads: readonly OnHost<ChatView>[]; unread?: readonly Unread[]; open: string | null; main?: string | null; onChanged?: () => void }) {
   const scope = useHost();
   // 資料沒有變化時相對時間也要前進
   useTick(TICK_MS);
@@ -142,17 +142,8 @@ export function ThreadBoard({ threads, unread = [], open, main = null, onHide, o
   const [showClosed, setShowClosed] = useState(false);
   const [archiving, setArchiving] = useState<OnHost<ChatView> | null>(null);
   const act = useAction();
-  const active = threads.filter((t) => t.state !== "closed").length;
   return (
     <aside className="co-board" aria-label="Thread">
-      <div className="co-board-h">
-        <h2>Thread</h2>
-        <span className="co-count">{active} 段未封存</span>
-        <span className="sp" />
-        <button type="button" className="btn sm" onClick={onHide} title="收起 Thread 面板" aria-label="收起 Thread 面板">
-          <Icon name="x" />
-        </button>
-      </div>
       <MessageBar error={act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
       {unread.map((u) => (
         <PanelNote key={u.host} busy={u.why === "loading"} tip={u.tip}>
@@ -198,18 +189,6 @@ export function ThreadBoard({ threads, unread = [], open, main = null, onHide, o
         }}
       />
     </aside>
-  );
-}
-
-/** 收起的 Thread 面板：標題列的按鈕，有 Thread 等你處理時加一個點 */
-export function ThreadBoardToggle({ threads, onShow }: { threads: readonly ChatView[]; onShow: () => void }) {
-  const dot = needsYou(threads);
-  return (
-    <button type="button" className="btn sm co-toggle" onClick={onShow} title={dot ? "Thread 面板 (有 Thread 等你處理)" : "Thread 面板"} aria-label={dot ? "打開 Thread 面板，有 Thread 等你處理" : "打開 Thread 面板"}>
-      <Icon name="org" />
-      Thread
-      {dot && <span className="co-dot" aria-hidden="true" />}
-    </button>
   );
 }
 

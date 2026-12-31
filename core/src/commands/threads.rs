@@ -1257,7 +1257,7 @@ pub(super) fn on_turn_end(store: &Store, c: &Chat, tool: Option<&str>, said: Opt
             }
         }
     }
-    let mut line = shown(&c.id, c.state.as_str());
+    let mut line = shown_by(c, c.state.as_str());
     if let Some(t) = &reply {
         line.push_str(&format!("\n{}", quoted(t)));
     }
@@ -1589,7 +1589,7 @@ fn approval_note(store: &Store, cfg: &Config, agent: &str, session: &str, ap: i6
     Some(AskNote {
         parent,
         text,
-        shown: shown(&c.id, "approval"),
+        shown: shown_by(&c, "approval"),
     })
 }
 
@@ -1619,7 +1619,7 @@ fn prompt_note(store: &Store, cfg: &Config, c: &Chat, rid: &str) -> Option<AskNo
     Some(AskNote {
         parent,
         text,
-        shown: shown(&c.id, "waiting"),
+        shown: shown_by(c, "waiting"),
     })
 }
 
@@ -2402,12 +2402,16 @@ impl Peers {
         format!("{PEER_NOTE}{}", list.join("\n\n"))
     }
 
-    /// 給使用者看的 `notice`：`peer:<id>` 一行，之後訊息的每一行以 `> ` 開頭 (訊息不能偽造其他通知的格式)
+    /// 給使用者看的 `notice`：`peer:<id>` 與 [`by_line`] 各一行，之後訊息的每一行以 `> ` 開頭 (訊息不能偽造其他通知的格式)
     pub fn notice(&self) -> Option<String> {
         (!self.is_empty()).then(|| {
             self.list
                 .iter()
-                .map(|m| format!("peer:{}\n{}", m.thread, quoted(&m.text)))
+                .map(|m| {
+                    // 其他主機的 Agent 標上了主機，id 已經有了
+                    let agent = m.agent.rsplit([':', '/']).next().unwrap_or_default();
+                    format!("peer:{}\n{}\n{}", m.thread, by_line(agent, &m.title), quoted(&m.text))
+                })
                 .collect::<Vec<_>>()
                 .join("\n")
         })
@@ -2458,7 +2462,7 @@ pub(super) fn cancel_held(store: &Store, t: &Chat) -> Result<()> {
         store.wake_add_shown(
             p,
             &format!("Thread {} ({}) was stopped before it started", t.id, t.agent),
-            Some(&shown(&t.id, "failed")),
+            Some(&shown_by(t, "failed")),
         )?;
     }
     Ok(())
@@ -2556,10 +2560,23 @@ const PEER_NOTE: &str = "\n\nMessages from other threads of the same coordinator
 const PEER_PROMPT: &str = "You are a thread in the uran WebUI. Another thread sent you the messages below while your turn \
      was over; this is not a message from the user or your coordinator. Handle them briefly, then end the turn.";
 
-/// 通知給使用者看的形式：`thread:<id>:<狀態>`，之後以 `> ` 開頭的各行是 Thread 的回覆 (WebUI 顯示為頭像、Thread 標題與狀態，不顯示給 agent 的原文)
+/// 通知給使用者看的形式：`thread:<id>:<狀態>`，可以接一行 [`by_line`]，之後以 `> ` 開頭的各行是 Thread 的回覆 (WebUI 顯示為頭像、Thread 標題與狀態，不顯示給 agent 的原文)
 pub(super) fn shown(id: &str, state: &str) -> String {
     format!("thread:{id}:{state}")
 }
+
+/// 同 [`shown`]，另有 Agent 與標題 ([`by_line`])：讀不到那段 Thread 的清單時 (已結束很久、在沒連上的主機) 仍看得出是誰
+fn shown_by(c: &Chat, state: &str) -> String {
+    format!("{}\n{}", shown(&c.id, state), by_line(&c.agent, &c.title))
+}
+
+/// 通知的第二行：`by:<Agent>:<標題>`。標題成為一行，不能冒充其他通知
+pub(super) fn by_line(agent: &str, title: &str) -> String {
+    let title = crate::sanitize::terminal_safe(&title.split_whitespace().collect::<Vec<_>>().join(" "));
+    format!("by:{agent}:{}", title.chars().take(MAX_BY_TITLE).collect::<String>())
+}
+
+const MAX_BY_TITLE: usize = 120;
 
 /// 回合開始時記下的通知 (`notice` 事件)：有給使用者看的形式就用它，遷移前的通知用原文
 fn notice_of(pending: &[(i64, String, Option<String>)]) -> String {
@@ -2649,7 +2666,7 @@ pub(super) fn send_late(store: &Store, cfg: &Config, t: &Chat, queued: &[chats::
         late.iter().for_each(|m| drop(store.inbox_remove(&t.id, m.id)));
         if let Some(p) = &t.parent {
             let note = format!("Thread {} ({}) did not get your last message: {}", t.id, t.agent, e.0);
-            let _ = store.wake_add_shown(p, &note, Some(&shown(&t.id, "failed")));
+            let _ = store.wake_add_shown(p, &note, Some(&shown_by(t, "failed")));
         }
         return false;
     }
@@ -3132,7 +3149,7 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn, read
             let _ = store.wake_add_shown(
                 p,
                 &format!("Thread {} ({}) could not start: {why}", t.id, t.agent),
-                Some(&shown(&t.id, "failed")),
+                Some(&shown_by(&t, "failed")),
             );
         }
     }
