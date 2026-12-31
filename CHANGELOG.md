@@ -16,6 +16,7 @@
 - **放寬**：設定跟著的 manager 可以寫入、加密、清除這台的 Secret、機密檔案與金鑰 (讀不到內容)
 
 ### Added
+- 內容掃描：Agent 使用工具前，先找要送出的內容裡有沒有你指定的文字，例如你的 Email 或電話。每條規則可選擋下、詢問，或執行並通知，也可以只給某些 Agent 或工具；支援 regex。在「設定 → 內容掃描」或以 `uran scan` 加規則，沒有規則時不檢查。執行時才組出來的內容找不到。見 [docs/security.md](docs/security.md#呼叫工具前的掃描)
 - 回覆對話中的某一則：訊息下方按「回覆」，Agent 會知道你在回哪一則；它一次回好幾則時也會標出來。以 `web.reply`、`web.agent_reply` 關閉，後者會多用一點 token。見 [docs/web/chats.md](docs/web/chats.md#回覆某一則)
 - Agent 讀得到 MR pipeline 任何 job 的完整 log：成功的、執行中的、較舊的與 child pipeline 都可以，不必先接手任務。「設定 → MR、Issue」可以改成只給讀失敗的、不給讀，或排除某些 job。見 [docs/mcp-tools.md](docs/mcp-tools.md#gitlab)
 - Agent 看得到 MR、Issue 描述與留言裡的圖片：文字中留下標記，需要時才讀。「設定 → MR、Issue」可選所有人貼的、信任的人貼的 (預設) 或不給讀，不給讀的會告訴 Agent 原因。需要 GitLab 17.4 以上。見 [docs/mcp-tools.md](docs/mcp-tools.md#gitlab)

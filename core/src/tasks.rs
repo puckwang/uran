@@ -302,7 +302,8 @@ pub const FLOW_EDIT_NOTICE: &str = "flow_edit";
 
 /// 要管理者注意、列入待辦的通知：push 的秘密與 key 形狀、批次分派暫停與放棄、
 /// 排程等你啟用與被暫停、流程等你或停下來、開始不了的喚醒、Agent 改了自己的設定或流程、等容器的回合、清理的背景工作
-pub const ALERT_NOTICES: [&str; 15] = [
+pub const ALERT_NOTICES: [&str; 16] = [
+    "tool_scan",
     "secret",
     "secret_pushed",
     "secret_allowed",

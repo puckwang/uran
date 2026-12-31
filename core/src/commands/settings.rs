@@ -230,6 +230,13 @@ const KEYS: &[&str] = &[
     "sca.license_gpl",
     "sca.license_unknown",
     "sca.private",
+    "tool_scan.enabled",
+    "tool_scan.commands",
+    "tool_scan.scripts",
+    "tool_scan.web",
+    "tool_scan.mcp",
+    "tool_scan.posts",
+    "tool_scan.files",
     "agent.prevent_sleep",
     "agent.remote_control",
     "agent.browser_view",
@@ -404,6 +411,14 @@ const LEVELS: &[(&str, Level)] = &[
     ("sca.license_gpl", Level::Direct),
     ("sca.license_unknown", Level::Direct),
     ("sca.private", Level::Direct),
+    // 關閉有規則在用的是放寬 (--yes，WebUI 稽核記 loosening)
+    ("tool_scan.enabled", Level::Direct),
+    ("tool_scan.commands", Level::Direct),
+    ("tool_scan.scripts", Level::Direct),
+    ("tool_scan.web", Level::Direct),
+    ("tool_scan.mcp", Level::Direct),
+    ("tool_scan.posts", Level::Direct),
+    ("tool_scan.files", Level::Direct),
     ("agent.prevent_sleep", Level::Direct),
     // 重新開啟是放寬 (--yes，WebUI 稽核記 loosening)
     ("agent.remote_control", Level::Direct),
@@ -984,6 +999,7 @@ pub fn loosening(old: &Config, new: &Config) -> bool {
         || decoys_reduced(old, new)
         || environments_widened(old, new)
         || sca_loosened(old, new)
+        || new.tool_scan.loosens(&old.tool_scan)
         || web_opened(old, new)
         || web_session_longer(old, new)
         || git_loosened(old, new)
@@ -1084,6 +1100,8 @@ pub(super) fn loosening_what(old: &Config, new: &Config) -> &'static str {
         "audits tools and prompts from a hook instead of OpenTelemetry (denials are recorded only with the next prompt)"
     } else if sca_loosened(old, new) {
         "reports less about dependencies, or sends more package names to registries and deps.dev"
+    } else if new.tool_scan.loosens(&old.tool_scan) {
+        "checks less of what agents send out against your scan rules (uran scan)"
     } else if web_session_longer(old, new) {
         "keeps WebUI logins valid or unattended chat turns running for longer"
     } else if quota_resume_loosened(old, new) {
@@ -1367,6 +1385,7 @@ pub(super) fn set_effect(key: &str) -> &'static str {
         }
         "sca.enabled" => "saved; applies on the next `uran start`",
         k if k.starts_with("sca.") => "saved; applies to the next check",
+        k if k.starts_with("tool_scan.") => "saved; applies to the next tool call within a few seconds",
         "auto_restart" => "saved; the core daemon checks it every 10 s",
         "agent.image_max_age_days" | "updates.check" => "saved; applies to the next check",
         "web.chat_minutes"

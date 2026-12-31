@@ -7,7 +7,7 @@ import type { Feature } from "./features";
 import { conflicts, type ServerDraft } from "./serverDraft";
 import { checkText, type Check } from "./validate";
 
-export type FormSection = "general" | "features" | "agent" | "queue" | "gitlab" | "gitlab-mr" | "gitlab-push" | "github" | "permissions" | "db" | "webui";
+export type FormSection = "general" | "features" | "agent" | "queue" | "gitlab" | "gitlab-mr" | "gitlab-push" | "github" | "permissions" | "scan" | "db" | "webui";
 
 export type Kind = { t: "bool" } | { t: "agent" } | { t: "int"; check?: (s: string) => Check } | { t: "text"; mono?: boolean; check?: (s: string) => Check } | { t: "choice"; options: readonly { value: string; label: string }[] } | { t: "list"; inherit?: boolean }
   /** 選項的子集合 (勾選框)；warn 的選項勾選時顯示警告 */
@@ -417,6 +417,20 @@ export const FORMS: Record<FormSection, Group[]> = {
     },
   ],
   // 和「功能」的是同一個開關；開著時下方另有轉送 (DbForward)
+  scan: [
+    {
+      title: "檢查哪些地方",
+      rows: [
+        { key: "tool_scan.enabled", label: "掃描 Agent 送出的內容", kind: BOOL },
+        { key: "tool_scan.commands", label: "指令", kind: BOOL },
+        { key: "tool_scan.scripts", label: "指令用到的檔案", kind: BOOL },
+        { key: "tool_scan.web", label: "開網頁與搜尋", kind: BOOL },
+        { key: "tool_scan.mcp", label: "MCP Server", kind: BOOL },
+        { key: "tool_scan.posts", label: "寫到 GitLab 與 GitHub", kind: BOOL },
+        { key: "tool_scan.files", label: "寫入檔案", kind: BOOL },
+      ],
+    },
+  ],
   db: [
     { title: "資料庫", rows: [{ key: "db.enabled", label: "啟用", kind: BOOL }] },
     { title: "Agent 的權限", feature: "db", rows: [{ key: "db.create_databases", label: "建立與刪除 database", kind: BOOL }] },
@@ -563,6 +577,13 @@ export const HELP: Record<string, string> = {
   "github.force_push": "Agent 要覆蓋遠端的 commit 時怎麼辦，含容器內的 git push --force。預設詢問。\n詢問時，每次核准只放行那一次的新舊 commit。",
   "github.push_key_shapes": "內容有像金鑰的字串 (例如 ghp_、PRIVATE KEY) 時怎麼辦。\n擋下 (預設)。\n通知：照常 push，通知你並寫稽核。",
   "github.push_secrets": "內容和「Secret」頁的秘密相同時怎麼辦。\n詢問 (預設)：列出檔案與行號，核准只放行這一次。\n執行並通知：照常 push，通知你並寫稽核。\n分支名稱含秘密或掃描不完整時一律擋下。",
+  "tool_scan.enabled": "Agent 使用工具前，先找你在規則裡寫的內容。預設開啟，沒有規則時什麼都不查。\n只防不小心送出：執行時才組出來的、壓縮或加密過的內容找不到。",
+  "tool_scan.commands": "Agent 執行的指令，例如 curl。預設開啟。\n只讀寫本機的指令 (例如 grep、git commit) 不查。",
+  "tool_scan.scripts": "指令要執行的 script，以及 curl、wget、gh 要上傳的檔案。預設開啟。",
+  "tool_scan.web": "WebFetch 的網址與 WebSearch 的關鍵字。預設開啟。",
+  "tool_scan.mcp": "Agent 傳給 MCP Server 的內容。預設開啟。",
+  "tool_scan.posts": "留言、審查、MR 的標題與描述、Issue 草稿。預設開啟。\n不含 push 的檔案與 commit。",
+  "tool_scan.files": "Agent 用 Write、Edit 寫進檔案的內容。預設關閉。\n寫檔不會送出去；開啟後，在設定檔或文件寫你的 Email 也會命中。",
   "sca.enabled": "checkout MR 與 push 改到 lockfile 時，檢查漏洞、惡意套件、授權與可疑的來源。預設開啟。\n變更後要重新啟動。",
   "sca.license_agpl": "這類授權會要求公開網路服務的原始碼。預設提醒。",
   "sca.license_gpl": "散布程式時要一起公開原始碼的授權。預設提醒；LGPL、MPL 不算。",
@@ -622,6 +643,12 @@ const RISKS: Record<string, readonly Risk[]> = {
   "gitlab.push_key_shapes": [[is("notify"), "如果是真的金鑰，會留在 GitLab 上"]],
   "gitlab.push_secrets": [[is("notify"), "秘密會留在 GitLab 上"]],
   "gitlab.static_scan": [[is(false), "待辦頁不再顯示掃描結果，要靠 Agent 自己檢查"]],
+  "tool_scan.enabled": [[is(false), "規則都不會檢查"]],
+  "tool_scan.commands": [[is(false), "用 curl 等指令送出時不會發現"]],
+  "tool_scan.scripts": [[is(false), "內容寫在 script 或上傳的檔案裡時不會發現"]],
+  "tool_scan.web": [[is(false), "寫在網址或搜尋關鍵字裡時不會發現"]],
+  "tool_scan.mcp": [[is(false), "傳給 MCP Server 時不會發現"]],
+  "tool_scan.posts": [[is(false), "寫到 GitLab 與 GitHub 時不會發現"]],
   "sca.enabled": [[is(false), "有漏洞、惡意或 AGPL 的套件不會提醒你"]],
   "sca.license_agpl": [[is("off"), "用到 AGPL 套件時不會提醒你"]],
   "sca.license_gpl": [[is("off"), "用到 GPL 套件時不會提醒你"]],

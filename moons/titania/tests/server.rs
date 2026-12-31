@@ -1406,8 +1406,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 200 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 200, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 204 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 204, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -5922,6 +5922,67 @@ async fn permission_rules_are_strict() {
     let r = send(h.addr, "POST", PATH, &l.post(), good).await;
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(h.core.last()["op"], "permissions.set");
+}
+
+/// 掃描規則：沒有登入、只讀的 header、未知欄位、漏填、看不見的字元、不認得的處置都不到 core；清單與試一段文字以固定結構轉送
+#[tokio::test]
+async fn scan_rules_are_strict() {
+    const RULE: &str = r#"{"name":"my email","pattern":"me@example.com","regex":false,"action":"block","agents":[],"except":[],"tools":null,"paused":false}"#;
+    let h = start_with(Arc::new(move |req: &Value| match req["op"].as_str()? {
+        "tool_scan.list" => reply_ok(req, json!([serde_json::from_str::<Value>(RULE).unwrap()])),
+        "tool_scan.save" | "tool_scan.remove" => reply_ok(req, json!({})),
+        "tool_scan.try" => reply_ok(req, json!({"hits": [[0, 3]]})),
+        _ => default_answer()(req),
+    }))
+    .await;
+    const PATH: &str = "/api/settings/tool-scan";
+    let at = |p: &str| format!("{PATH}/{p}");
+    let l = login(h.addr).await;
+    let r = send(h.addr, "GET", PATH, &l.get(), "").await;
+    assert_eq!((r.status, &r.json()[0]["action"]), (200, &json!("block")), "{}", r.body);
+    let save = format!(r#"{{"old":null,"rule":{RULE}}}"#);
+    let try_it = r#"{"pattern":"abcd","regex":false,"except":[],"text":"abcd"}"#;
+    let good = [
+        ("save", save.as_str()),
+        ("remove", r#"{"name":"my email"}"#),
+        ("try", try_it),
+    ];
+    let n = h.core.ops().len();
+    assert!(matches!(
+        send(h.addr, "GET", PATH, &write_headers(), "").await.status,
+        401 | 403
+    ));
+    for (p, body) in good {
+        let r = send(h.addr, "POST", &at(p), &write_headers(), body).await;
+        assert!(matches!(r.status, 401 | 403), "{p}: {}", r.status);
+        assert!(send(h.addr, "POST", &at(p), &l.get(), body).await.status >= 400, "{p}");
+        assert!(send(h.addr, "GET", &at(p), &l.get(), "").await.status >= 400, "{p}");
+    }
+    let rule = |a: &str, b: &str| {
+        assert!(save.contains(a), "{a}");
+        save.replace(a, b)
+    };
+    for bad in [
+        rule(r#""action":"block""#, r#""action":"allow""#),
+        rule(r#""action":"block""#, r#""action":"block","action":"notify""#),
+        rule(r#""paused":false"#, r#""paused":false,"loosening":false"#),
+        rule(r#""regex":false,"#, ""),
+        rule(r#""tools":null"#, r#""tools":["all"]"#),
+        rule("my email", r"my\u0000email"),
+        rule("my email", r"my\u200bemail"),
+        rule("my email", ""),
+        rule(r#""agents":[]"#, r#""agents":["a","a"]"#),
+        rule("me@example.com", &"x".repeat(501)),
+    ] {
+        let r = send(h.addr, "POST", &at("save"), &l.post(), &bad).await;
+        assert_eq!(r.status, 400, "{bad}: {}", r.body);
+    }
+    assert_eq!(h.core.ops().len(), n, "nothing reaches the core");
+    for (p, body) in good {
+        let r = send(h.addr, "POST", &at(p), &l.post(), body).await;
+        assert_eq!(r.status, 200, "{p}: {}", r.body);
+        assert_eq!(h.core.last()["op"], format!("tool_scan.{p}"));
+    }
 }
 
 /// GitLab 頁：選填的查詢參數空著時不送、不合格的在 titania 拒絕 (不送到 core)；更新的 body 以 proto 嚴格解析

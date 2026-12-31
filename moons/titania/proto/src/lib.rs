@@ -28,6 +28,7 @@ pub mod schedules;
 pub mod settings;
 pub mod ssh;
 pub mod text;
+pub mod tool_scan;
 pub mod usage;
 pub mod wire;
 

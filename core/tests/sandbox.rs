@@ -9,6 +9,9 @@ use std::process::Command;
 
 mod common;
 
+/// 沒有規則時不執行；hook 自己壞掉時擋下 (結束碼 2)
+const SCAN_HOOK: &str = "[ ! -e /secrets/.scan ] || /usr/bin/python3 -I /opt/uran/hooks/scan-tools.py || { echo 'uran: the scan before tool calls could not run, so nothing was run; tell the user' >&2; exit 2; }";
+
 /// 缺少任一個工具時略過 (`URAN_REQUIRE_TOOL_TESTS=1` 時失敗)
 fn lacks(tools: &[&str]) -> bool {
     let missing = tools.iter().find(|t| {
@@ -710,15 +713,16 @@ fn images_and_tool_versions_are_pinned() {
         );
     }
     let json: serde_json::Value = serde_json::from_str(&settings).unwrap();
-    // PreToolUse 只有只會拒絕的 read-gate (matcher Read) 與只回 deny、ask 的 Bash 規則檢查 (matcher Bash)，都不改寫
+    // PreToolUse 只有只會拒絕的 read-gate (matcher Read)、只回 deny、ask 的 Bash 規則檢查 (matcher Bash) 與掃描，都不改寫
     // tool 的輸入；core 另外只加 audit hook (assets.rs 的測試)
     assert_eq!(
         json["hooks"]["PreToolUse"],
         serde_json::json!([
             {"matcher": "Read", "hooks": [{"type": "command", "command": "sh /opt/uran/hooks/read-gate", "timeout": 5}]},
-            {"matcher": "Bash", "hooks": [{"type": "command", "command": "/usr/bin/python3 -I /opt/uran/hooks/bash-rules.py", "timeout": 5}]}
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": "/usr/bin/python3 -I /opt/uran/hooks/bash-rules.py", "timeout": 5}]},
+            {"matcher": "Bash|Monitor|WebFetch|WebSearch|Write|Edit|MultiEdit|NotebookEdit|mcp__.*", "hooks": [{"type": "command", "command": SCAN_HOOK, "timeout": 15}]}
         ]),
-        "the template's PreToolUse hooks are read-gate and bash-rules"
+        "the template's PreToolUse hooks are read-gate, bash-rules and scan-tools"
     );
     assert!(!containerfile.contains(".env"), "uran never reads .env");
 }
@@ -2689,7 +2693,9 @@ fn managed_status_line_and_hooks_are_fixed_scripts() {
             .flat_map(|m| m["hooks"].as_array().unwrap().iter())
             .map(|h| {
                 assert_eq!(h["type"], "command", "{h}");
-                assert!(h["timeout"].as_u64().is_some_and(|t| t <= 5), "{h}");
+                // 掃描會等 core 重啟，其他的很快
+                let most = if h["command"] == SCAN_HOOK { 15 } else { 5 };
+                assert!(h["timeout"].as_u64().is_some_and(|t| t <= most), "{h}");
                 h["command"].as_str().unwrap().to_string()
             })
             .collect()
@@ -2716,7 +2722,8 @@ fn managed_status_line_and_hooks_are_fixed_scripts() {
         commands("PreToolUse"),
         [
             "sh /opt/uran/hooks/read-gate",
-            "/usr/bin/python3 -I /opt/uran/hooks/bash-rules.py"
+            "/usr/bin/python3 -I /opt/uran/hooks/bash-rules.py",
+            SCAN_HOOK
         ]
     );
     assert_eq!(v["hooks"]["PreToolUse"][0]["matcher"], "Read");
@@ -2732,6 +2739,7 @@ fn managed_status_line_and_hooks_are_fixed_scripts() {
         "package-denied.py",
         "mask-secrets.py",
         "mask-shell",
+        "scan-tools.py",
     ] {
         assert!(Path::new(&format!("{}/../runtime/config/hooks/{c}", env!("CARGO_MANIFEST_DIR"))).exists());
     }

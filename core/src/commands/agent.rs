@@ -1059,6 +1059,7 @@ pub fn rename_agent(
         .values_mut()
         .flat_map(|a| a.coordinates.iter_mut().chain(a.handoff_to.iter_mut()))
         .chain(next.hosts.values_mut().flat_map(|h| h.directs.iter_mut()))
+        .chain(next.tool_scan.rules.values_mut().flat_map(|r| r.agents.iter_mut()))
         .filter(|n| *n == old)
     {
         *n = new.to_string();

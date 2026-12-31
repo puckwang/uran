@@ -206,6 +206,14 @@ test("展開內容時停在原處，不捲到底", async ({ page }) => {
   await expect(page.locator(".ch-latest .btn")).toHaveText("等你回答");
 });
 
+test("權限詢問寫出命中的掃描規則", async ({ page, request }) => {
+  await request.get("/__e2e/coordinator?scan=1");
+  await login(page);
+  await page.goto(`/#/chats/${WAITING}`);
+  const ask = page.getByRole("region", { name: "權限詢問" }).last();
+  await expect(ask).toContainText("命中掃描規則：「我的 Email」指令 第 1 行，第 10–23 字");
+});
+
 test("權限詢問的延長選項：送出中只有按下的那顆轉圈，說明列出各選項的範圍", async ({ page, request }) => {
   await request.get("/__e2e/coordinator?grantable=1");
   await login(page);

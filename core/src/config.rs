@@ -67,6 +67,9 @@ pub struct Config {
     /// 套件檢查 (cressida)
     #[serde(default)]
     pub sca: ScaConfig,
+    /// 呼叫工具前掃描指定的內容 ([`crate::tool_scan`])
+    #[serde(default)]
+    pub tool_scan: crate::tool_scan::ToolScanConfig,
     /// Environment (agent 容器、網域與套件白名單)：`default` 沒有設定時為預設值
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub environments: std::collections::BTreeMap<String, crate::agents::EnvironmentConfig>,
@@ -2184,6 +2187,7 @@ impl Config {
             return Err(Error::new("agent.git_discard must be deny, ask or allow"));
         }
         self.sca.check()?;
+        self.tool_scan.check()?;
         crate::permits::check(self)?;
         if !AUDIT_SOURCES.contains(&self.agent.audit_source.as_str()) {
             return Err(Error::new("agent.audit_source must be otel or hook"));

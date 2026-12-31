@@ -215,6 +215,11 @@ pub enum Command {
         #[command(subcommand)]
         cmd: PermissionCmd,
     },
+    /// 呼叫工具前的掃描：Agent 要送到外部的內容含有指定的字串或 Pattern 時擋下、詢問或通知
+    Scan {
+        #[command(subcommand)]
+        cmd: ScanCmd,
+    },
     /// 套件白名單 (Portia)
     Package {
         #[command(subcommand)]
@@ -701,6 +706,56 @@ pub enum NetworkCmd {
         #[arg(long)]
         yes: bool,
     },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+pub enum ScanCmd {
+    /// 列出規則與檢查的工具
+    List,
+    /// 新增或修改規則；修改時省略的選項不變。放寬需 --yes
+    Set {
+        /// 規則的名稱，Agent 會看到：不要寫要擋的內容
+        name: String,
+        /// 要找的字串 (至少 4 個字，不分大小寫，含 %40、hex、base64 等寫法) 或 regex
+        #[arg(long)]
+        pattern: Option<String>,
+        /// `--pattern` 是 regex (`--regex false` 改回字串)
+        #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+        regex: Option<bool>,
+        /// block (預設)、ask (核准後才執行)、notify (執行並通知)
+        #[arg(long)]
+        action: Option<String>,
+        /// 只給這個 Agent (可重複；`all` 為全部)
+        #[arg(long = "agent")]
+        agents: Option<Vec<String>>,
+        /// 不算命中的寫法，例如 noreply@example.com (可重複；`none` 清空)
+        #[arg(long)]
+        except: Option<Vec<String>>,
+        /// 只檢查這類工具：commands、scripts、web、mcp、posts、files (可重複；`shared` 跟著共用的設定)
+        #[arg(long = "tool")]
+        tools: Option<Vec<String>>,
+        /// 確認放寬
+        #[arg(long)]
+        yes: bool,
+    },
+    /// 移除規則
+    Remove {
+        name: String,
+        /// 確認放寬
+        #[arg(long)]
+        yes: bool,
+    },
+    /// 暫停規則，內容留著
+    Pause {
+        name: String,
+        /// 確認放寬
+        #[arg(long)]
+        yes: bool,
+    },
+    /// 恢復規則
+    Resume { name: String },
+    /// 試一段文字會不會命中這條規則
+    Try { name: String, text: String },
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]

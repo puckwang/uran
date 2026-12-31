@@ -292,6 +292,7 @@ const NOTICE_KIND: Record<string, string> = {
   parent: "主對話核准",
   grant: "已允許",
   secret: "擋下秘密",
+  tool_scan: "內容掃描",
   key_shape: "Push 含 key 形狀",
   static_scan: "自動掃描",
   packages: "套件檢查",

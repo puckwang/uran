@@ -731,6 +731,9 @@ pub struct PermitView {
     /// 主對話正在決定 (你仍可回答)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub with_parent: bool,
+    /// 內容命中的掃描規則與位置，或掃描要詢問的原因：只由你回答
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan: Option<String>,
 }
 
 /// 一段對話

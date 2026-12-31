@@ -1598,7 +1598,7 @@ fn answerable(store: &Store, cfg: &Config, c: &Chat, rid: Option<&str>) -> Optio
     let parent = c.parent.clone()?;
     let auth = authority(store, cfg, &store.chat(&parent).ok()??)?;
     let p = chat::waiting_prompt(&|chat, r| chat == c.id && rid.is_none_or(|x| x == r))?;
-    let ok = p.exact && auth.has(p.class) && !untrusted(store, c).unwrap_or(true);
+    let ok = p.exact && !p.scan && auth.has(p.class) && !untrusted(store, c).unwrap_or(true);
     ok.then_some((parent, auth, p))
 }
 
@@ -1929,7 +1929,11 @@ fn request(store: &Store, c: &Caller, session: &str, auth: &Authority, a: &Decid
             let thread = own(store.chat(&p.chat)?, &refused)?;
             let by = chat::turn_session(&p.chat).ok_or_else(|| refused("the thread's turn is not running"))?;
             // 沒有開放的詢問連拒絕也不行：你沒有把這類交給主對話
-            let outside = (!p.exact || !auth.has(p.class)).then(|| not_listed(p.class));
+            let outside = if p.scan {
+                Some("it matches the user's scan rules (uran scan)".to_string())
+            } else {
+                (!p.exact || !auth.has(p.class)).then(|| not_listed(p.class))
+            };
             if let Some(why) = outside.as_ref().filter(|_| !a.approve) {
                 return Err(refused(why));
             }
@@ -2193,7 +2197,7 @@ pub fn approve_due(store: &Store, home: &Home, cfg: &Config, now: i64) {
                 let Some(p) = chat::waiting_prompt(&|c, r| c == chat && r == request_id) else {
                     continue;
                 };
-                let listed = auth.as_ref().is_some_and(|auth| p.exact && auth.has(p.class));
+                let listed = !p.scan && auth.as_ref().is_some_and(|auth| p.exact && auth.has(p.class));
                 (format!("the permission prompt for {}", p.tool), x.by.0.clone(), listed)
             }
         };

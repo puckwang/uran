@@ -35,6 +35,8 @@ use crate::vault;
 pub const MOUNT: &str = "/secrets";
 /// 這個 Environment 有暫停中的 secret 或機密檔案時存在，沒有內容
 const PAUSED: &str = ".paused";
+/// 有內容要在呼叫工具前掃描時存在：要檢查的工具類別 ([`super::tool_scan::marker`])
+const SCAN: &str = ".scan";
 
 /// 寫檔與清理不交錯
 fn lock() -> MutexGuard<'static, ()> {
@@ -131,6 +133,7 @@ fn write_plain(home: &Home, cfg: &Config) -> Result<()> {
         if let Some(e) = agents::environment(&cfg.environments, &env) {
             mark(home, e)?;
         }
+        mark_scan(home, cfg, slot)?;
     }
     if !vault::on(home) {
         return Ok(());
@@ -185,6 +188,30 @@ fn mark(home: &Home, e: &EnvironmentConfig) -> Result<()> {
     home::ensure_private_dir(&dir(home))?;
     home::ensure_private_dir(&slot_dir(home, e.slot))?;
     home::write_atomic(&p, b"")
+}
+
+/// 依設定寫入或刪掉 [`SCAN`]
+fn mark_scan(home: &Home, cfg: &Config, slot: u32) -> Result<()> {
+    let p = slot_dir(home, slot).join(SCAN);
+    // 目錄不在時沒有容器掛著它；啟動時由 [`ensure_dirs`] 建立
+    if std::fs::symlink_metadata(slot_dir(home, slot)).is_err() {
+        return Ok(());
+    }
+    match super::tool_scan::marker(cfg) {
+        None => crate::assets::remove_tree(&p),
+        Some(text) if std::fs::read_to_string(&p).is_ok_and(|old| old == text) => Ok(()),
+        Some(text) => home::write_atomic(&p, text.as_bytes()),
+    }
+}
+
+/// 掃描的規則改變後，每個 Environment 的 [`SCAN`]
+pub(super) fn mark_all(home: &Home, cfg: &Config) -> Result<()> {
+    let _g = lock();
+    for env in agents::environment_names(&cfg.environments) {
+        let slot = agents::environment(&cfg.environments, &env).map_or(0, |e| e.slot);
+        mark_scan(home, cfg, slot)?;
+    }
+    Ok(())
 }
 
 /// secret 暫停、恢復或移除後
@@ -380,7 +407,7 @@ fn tidy(home: &Home, e: &EnvironmentConfig, p: &Path, paused: bool) -> Vec<Error
         let name = f.file_name().and_then(|n| n.to_str()).unwrap_or_default();
         let keep = match e.secret_files.get(name) {
             Some(s) => s.paused == paused || !matches!(misplaced(home, e, name, s), Ok(None)),
-            None => !paused && [MASK, PAUSED].contains(&name),
+            None => !paused && [MASK, PAUSED, SCAN].contains(&name),
         };
         if !keep {
             failed.extend(crate::assets::remove_tree(&f).err());

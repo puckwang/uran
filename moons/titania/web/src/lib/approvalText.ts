@@ -3,6 +3,8 @@
 // 樣本 tests/fixtures/approvals.json 由 core 的測試產生，格式改變時兩邊的測試都會失敗。
 
 import { approvalRisk, firstLines } from "./approvals";
+import { PLACE_END, scanPlaces } from "./scan";
+import { toolLabel } from "./coreText";
 import { kindLabel } from "./envComponents";
 import { pipelineText } from "./gitlab";
 import { changeLines, items, loosenText } from "./flowChange";
@@ -122,6 +124,12 @@ const BY_AGENT: readonly Rule[] = [
       ],
       body: body("留言", t!),
     })),
+  rule(`wants to send text matching your scan rules with ([a-z_]+) \\((rule .*?${PLACE_END})\\)${PART}: (.*)`, (op, places, part, total, t) => {
+    const at = scanPlaces(places!);
+    return at === null
+      ? null
+      : text(`${toolLabel(op!) ?? op}，內容符合掃描規則`, { warnings: partial("內容", part, total), fields: at.map((p) => ({ label: p.rule, value: p.at })), body: body("內容", t!) });
+  }),
   rule(`wants to request changes on ${REF}${PART}: (.*)`, (ref, part, total, t) => text(`要求修改 ${ref}`, { warnings: partial("留言", part, total), body: body("留言", t!) })),
   rule(`wants to mark ${REF} as reviewed${PART}: (.*)`, (ref, part, total, t) => text(`把 ${ref} 標為已審查`, { warnings: partial("留言", part, total), body: body("留言", t!) })),
   rule(`wants to (resolve|reopen) the thread ([0-9a-f]+) on ${REF}`, (verb, id, ref) =>

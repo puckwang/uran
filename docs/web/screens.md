@@ -424,7 +424,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 
 ### 設定
 
-從使用者選單進入。所有區塊都以左側選單切換 (沒有頁內的分頁或區段導覽)：一般、功能 (`features`)、工作模式 (`modes`)、任務佇列 (`queue`)、Agent 共用設定 (`agent`)、GitLab (子項目：MR、Issue (`gitlab-mr`)；Push 與留言 (`gitlab-push`))、GitHub、權限 (子項目：內建規則 (`rules`))、資料庫、WebUI、網路白名單、套件白名單、私有 registry、管理 Agent、管理環境 (各自的頁面，進去後左側選單仍在)、Secret、Claude、維護、版本。
+從使用者選單進入。所有區塊都以左側選單切換 (沒有頁內的分頁或區段導覽)：一般、功能 (`features`)、工作模式 (`modes`)、任務佇列 (`queue`)、Agent 共用設定 (`agent`)、GitLab (子項目：MR、Issue (`gitlab-mr`)；Push 與留言 (`gitlab-push`))、GitHub、權限 (子項目：內建規則 (`rules`)；內容掃描 (`scan`))、資料庫、WebUI、網路白名單、套件白名單、私有 registry、管理 Agent、管理環境 (各自的頁面，進去後左側選單仍在)、Secret、Claude、維護、版本。
 
 - 功能：每個可關閉的[功能](../configuration.md#功能)一個開關。GitLab、GitHub 連到各自的設定頁，連線沒填好時不能開。關閉的功能不列在選單，正在看它的頁時除外，頁面頂部寫明沒有開啟；權限、Secret、總覽與 Agent 頁也不列它的項目
 - 工作模式：Agent × 模式的表，三種模式的說明在標題的 ⓘ (對話一律勾選；指揮 (其他 Agent／層數)；任務佇列 (同時執行))。每列連到該 Agent 頁的模式 (`?section=modes`)。表上的勾選直接儲存那個 Agent (其他欄位維持原值)；開啟指揮或任務佇列時先確認「放寬工作模式」，稽核記 `loosening`。層數、其他 Agent、同時執行數在 Agent 頁修改。讀不到的 Agent 顯示「—」與「重試」，不影響其他列。
@@ -467,6 +467,10 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - WebUI：登出其他 session (完成後顯示登出幾個)，看最近 30 天的最新 20 筆登入紀錄。除了 `web.dev_port`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.suggest_replies`、`web.reply`、`web.agent_reply`、`web.relay_words`、`web.new_chat_agent`、`web.self_wakes`、`web.watch_wakes_per_day`、`web.watch_pipelines` 都唯讀；密碼只顯示最後變更時間，憑證顯示由 uran 簽發或自備與到期日。
 - 權限：每個 GitLab、GitHub 操作一列 (接手未指派的任務在任務佇列)，選允許、詢問、拒絕，見 [GitLab 設定](../gitlab/configuration.md) 與 [GitHub 設定](../github/configuration.md#操作的權限)；「Bash 指令」有兩列規則的[權限模式](../configuration.md#權限模式) (定義 alias 等、臨時換套件來源)，逐條設成不同時顯示「各規則不同」。放寬時確認，稽核記 `loosening`。
 - 內建規則：要核准的動作與每條內建規則的模式，可依關鍵字、分類、模式 (含「改過的」) 篩選；逐條改；勾選後才出現整批改與恢復預設。放寬先確認，列出變化與風險，收緊直接存。動作立即生效，規則在重建 agent 容器後生效。
+- 內容掃描：[呼叫工具前的掃描](../security.md#呼叫工具前的掃描)。
+    - 上方是規則：名稱、內容、命中時怎麼辦、範圍與狀態，可新增、修改、暫停、移除 (先確認)。沒有規則時寫「現在什麼都不查」
+    - 對話框可以貼一段文字試試看，標出命中的部分；Agent、檢查的地方與例外收在「範圍與例外」
+    - 下方是檢查哪些地方的開關，關掉時顯示哪裡不會發現
 - 維護：每個 mirror 的專案、大小、最後 fetch 時間、使用的 repo 數。沒有 repo 使用的可刪除 (先確認)，登記已移除但資料夾還在的 repo 也算使用；10 分鐘內 fetch 過的不能刪。大小一次最多走訪 200,000 個項目、2 秒，超過時是下限；最後 fetch 時間沒變時沿用 10 分鐘內算過的值。
 - 版本：uran 與 agent 容器內的 Claude Code。Agent 的系統套件或 Playwright 元件安裝超過 `agent.image_max_age_days` 天時標「建議重建」，旁邊是重建指令 `uran start --rebuild` 與複製鈕。Claude Code 或 uran 有新版時標「新版 x.y.z」：Claude Code 旁是「更新」(確認後在背景更新，進行中顯示「更新中」，失敗時顯示原因)，uran 旁是更新指令與複製鈕；image 已更新、容器還沒換上時說明 session 結束後換上。最下方的「上次檢查新版」是最後一次檢查的時間。
 

@@ -45,6 +45,7 @@ pub mod tasks;
 pub mod terms;
 pub mod time;
 pub mod tls;
+pub mod tool_scan;
 pub mod transcript;
 pub mod trend;
 pub mod uplink;

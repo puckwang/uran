@@ -1,0 +1,119 @@
+// 設定 → 內容掃描：規則的表單、檢查 (同 proto 的 tool_scan.rs；以 core 為準)、位置與通知的文字
+
+import type { ScanAction, ScanRule, ScanTool } from "../api/types";
+
+export const ACTION_LABEL: Record<ScanAction, string> = { block: "擋下", ask: "詢問", notify: "執行並通知" };
+export const TOOL_LABEL: Record<ScanTool, string> = { commands: "指令", scripts: "指令用到的檔案", web: "開網頁與搜尋", mcp: "MCP Server", posts: "寫到 GitLab 與 GitHub", files: "寫入檔案" };
+export const SCAN_TOOLS = Object.keys(TOOL_LABEL) as ScanTool[];
+
+export const NAME_MAX = 40;
+export const PATTERN_MAX = 500;
+export const LITERAL_MIN = 4;
+export const EXCEPT_MAX = 20;
+/** 「試一段文字」的 bytes */
+export const TRY_MAX = 4096;
+
+export interface ScanForm {
+  name: string;
+  pattern: string;
+  regex: boolean;
+  action: ScanAction;
+  /** 空的：所有 Agent */
+  agents: string[];
+  /** 一行一個 */
+  except: string;
+  /** null：跟著上方的開關 */
+  tools: ScanTool[] | null;
+  paused: boolean;
+}
+
+export const EMPTY_SCAN: ScanForm = { name: "", pattern: "", regex: false, action: "block", agents: [], except: "", tools: null, paused: false };
+
+export const formOf = (r: ScanRule): ScanForm => ({ ...r, agents: [...r.agents], except: r.except.join("\n"), tools: r.tools === null ? null : [...r.tools] });
+
+export const exceptions = (text: string): string[] => [...new Set(text.split("\n").map((x) => x.trim()).filter((x) => x !== ""))];
+
+export const ruleOf = (f: ScanForm): ScanRule => ({ ...f, name: f.name.trim(), pattern: f.pattern.trim(), except: exceptions(f.except) });
+
+const chars = (s: string) => [...s].length;
+
+/** 有問題的欄位 */
+export function checkScan(f: ScanForm, old: string | null, rules: readonly ScanRule[]): Partial<Record<"name" | "pattern" | "except" | "tools", string>> {
+  const out: Partial<Record<"name" | "pattern" | "except" | "tools", string>> = {};
+  const r = ruleOf(f);
+  if (r.name === "") out.name = "請輸入名稱";
+  else if (r.name !== old && rules.some((x) => x.name === r.name)) out.name = `已有「${r.name}」，請換一個名稱`;
+  else if (r.pattern !== "" && !f.regex && r.name.toLowerCase().includes(r.pattern.toLowerCase())) out.name = "Agent 看得到名稱，不要把要找的內容寫在這裡";
+  if (r.pattern === "") out.pattern = f.regex ? "請輸入 Regex" : "請輸入要找的文字";
+  else if (!f.regex && chars(r.pattern) < LITERAL_MIN) out.pattern = `至少 ${LITERAL_MIN} 個字元，太短會命中一般文字`;
+  else if (chars(r.pattern) > PATTERN_MAX) out.pattern = `最多 ${PATTERN_MAX} 個字元`;
+  if (r.except.length > EXCEPT_MAX) out.except = `最多 ${EXCEPT_MAX} 個`;
+  else if (r.except.some((x) => chars(x) > PATTERN_MAX)) out.except = `每個最多 ${PATTERN_MAX} 個字元`;
+  if (f.tools !== null && f.tools.length === 0) out.tools = "至少選一項";
+  return out;
+}
+
+/** 選到降低防護的值時的後果 */
+export const actionRisk = (a: ScanAction): string | null => (a === "notify" ? "內容會照常送出，之後才通知你" : null);
+
+/** 以字元的位置把文字分成命中與沒命中的段 */
+export function marks(text: string, hits: readonly (readonly [number, number])[]): { text: string; hit: boolean }[] {
+  const all = [...text];
+  const out: { text: string; hit: boolean }[] = [];
+  let at = 0;
+  for (const [from, to] of hits) {
+    if (from > at) out.push({ text: all.slice(at, from).join(""), hit: false });
+    out.push({ text: all.slice(Math.max(from, at), to).join(""), hit: true });
+    at = Math.max(at, to);
+  }
+  if (at < all.length) out.push({ text: all.slice(at).join(""), hit: false });
+  return out.filter((x) => x.text !== "");
+}
+
+/** 位置的結尾 */
+export const PLACE_END = "(?:columns [0-9]+-[0-9]+|lines [0-9]+-[0-9]+|and [0-9]+ more)";
+const PLACE = /^rule ("(?:[^"\\]|\\.)*"): (.+?), (?:line ([0-9]+), columns ([0-9]+)-([0-9]+)|lines ([0-9]+)-([0-9]+))(?:; |$)/s;
+const NOTICE = new RegExp(`^(rule .*?${PLACE_END}): (.*)$`, "s");
+
+/** 規則與位置 (core 的 `Report::places`)；格式不認得時為 null */
+export function scanPlaces(text: string): { rule: string; at: string }[] | null {
+  const out: { rule: string; at: string }[] = [];
+  let rest = text;
+  while (rest !== "") {
+    const more = /^and ([0-9]+) more$/.exec(rest);
+    if (more && out.length > 0) return [...out, { rule: "其他", at: `還有 ${more[1]} 條規則` }];
+    const m = PLACE.exec(rest);
+    if (!m) return null;
+    const where = m[2] === "Bash command" ? "指令" : m[2]!;
+    const line = m[3] === undefined ? `第 ${m[6]}–${m[7]} 行` : `第 ${m[3]} 行，第 ${m[4] === m[5] ? m[4] : `${m[4]}–${m[5]}`} 字`;
+    out.push({ rule: m[1]!.slice(1, -1).replace(/\\(["\\'])/g, "$1"), at: `${where} ${line}` });
+    rest = rest.slice(m[0].length);
+  }
+  return out.length === 0 ? null : out;
+}
+
+/** 掃描自己要詢問的原因 (`scan-tools.py`) */
+const ASKED: [RegExp, string][] = [
+  [/^the command sends the author recorded in git/, "指令會讀 git 記錄的作者並連到網路，uran 不知道內容"],
+  [/^the command uses more than/, "指令用到的檔案太多，沒有全部檢查"],
+  [/^the input is too long/, "內容太長，沒有檢查"],
+];
+
+/** 權限詢問上的原因 */
+export function scanWhy(text: string): string {
+  const at = scanPlaces(text);
+  if (at) return `命中掃描規則：${placesText(at)}`;
+  return `內容掃描：${ASKED.find(([re]) => re.test(text))?.[1] ?? text}`;
+}
+
+const placesText = (at: { rule: string; at: string }[]) => at.map((p) => (p.rule === "其他" ? p.at : `「${p.rule}」${p.at}`)).join("；");
+
+/** 通知：`rest` 是位置與遮住命中處的片段 */
+export function scanNotice(agent: string, verb: string, tool: string, label: string, rest: string): string | null {
+  // 位置以 `columns N-M` 或 `and N more` 結尾，之後才是片段
+  const m = NOTICE.exec(rest);
+  const at = m && scanPlaces(m[1]!);
+  if (!m || !at) return null;
+  const list = placesText(at);
+  return `${agent} 用 ${tool.startsWith("mcp__") ? tool : label} 時命中掃描規則，${verb === "blocked" ? "已擋下" : "已執行"}：${list}。${m[2]}`;
+}

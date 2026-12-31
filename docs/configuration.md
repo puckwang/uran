@@ -181,6 +181,46 @@
 
 [套件檢查](packages.md)的設定見 [packages.md](packages.md#設定)。`sca.enabled` 變更後要重新啟動，其他的下一次檢查就生效。
 
+## tool_scan
+
+[呼叫工具前的掃描](security.md#呼叫工具前的掃描)：Agent 使用工具前，找出要送出的內容裡你指定的文字。以 [`uran scan`](cli/policy.md#uran-scan)、WebUI 的「設定 → 內容掃描」或直接改檔案設定，下一次使用工具就生效。
+
+```toml
+[tool_scan]
+files = false
+
+[tool_scan.rules."我的 Email"]
+pattern = "me@example.com"
+action = "block"
+except = ["noreply@example.com"]
+
+[tool_scan.rules."手機"]
+pattern = "09[0-9]{2}-?[0-9]{3}-?[0-9]{3}"
+regex = true
+action = "ask"
+agents = ["main"]
+tools = ["web", "mcp"]
+```
+
+| 鍵 | 預設 | 說明 |
+|---|---|---|
+| `enabled` | `true` | 總開關。沒有規則時什麼都不查 |
+| `commands`、`scripts`、`web`、`mcp`、`posts` | `true` | 檢查[哪些工具](security.md#呼叫工具前的掃描) |
+| `files` | `false` | 檢查 Write、Edit 寫入的內容 |
+
+每條規則 (最多 50 條，名稱 40 個字元以內，Agent 看得到名稱)：
+
+- `pattern` (必填)：要找的文字，4 到 500 個字元，不分大小寫。`regex = true` 時是 [Rust regex](https://docs.rs/regex/latest/regex/#syntax)，分大小寫，`(?i)` 開頭時不分
+- `action`：`block` 擋下 (預設)、`ask` 你核准才執行、`notify` 照常執行並通知你。同時命中好幾條時用最嚴的
+    - 寫到 GitLab、GitHub 的 `ask` 建立[核准](cli/tasks.md#核准) (`tool scan`)，只對那份內容有效
+    - `propose_reply`、`draft_issue` 本來就會先給你看，`ask` 只另外通知
+- `except`：不算命中的寫法，最多 20 個
+- `agents`：只查這些 Agent，省略時全部
+- `tools`：只查這些工具，省略時跟著上表。這裡列的不受上表影響，`enabled` 除外
+- `paused`：暫停
+
+不要放已設定的 Secret：uran 已經會[遮蔽與擋下](security.md#秘密的比對)，WebUI 會拒絕。內容以明文存在 `settings.toml`，也會進[備份](backup.md)與跟著這台設定的主機。
+
 ## agent 容器
 
 - `agent.memory`、`agent.cpus` (預設 `8g`、`4`)：`agent.memory` 需單位 (`k`、`m`、`g`)，至少 `512m`；`agent.cpus` 超過可用的 CPU 數時自動調降並警告

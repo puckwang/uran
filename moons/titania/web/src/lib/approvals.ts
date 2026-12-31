@@ -41,6 +41,7 @@ export function approvalRisk(action: string, summary = ""): RiskInfo {
   if (a === "transfer") return info("medium", "核准後由另一個 Agent 處理這個任務。");
   if (a.includes("large mr")) return info("medium", "變更的檔案很多，審查會多花時間與用量。");
   if (a === "reply" || a === "comment" || a === "gitlab comment") return info("medium", "會以 bot 的身分發到 GitLab，誰看得到依你的留言設定。");
+  if (a === "tool scan") return info("medium", "內容符合你的掃描規則，核准後會照原樣送出。");
   if (a === "github create_mr") return summary.includes(" wants to open a PUBLIC ") ? info("high", "這個 repo 是公開的，PR 的標題與描述所有人都看得到。") : info("medium", "會以你的 GitHub App 身分開 PR，看得到這個 repo 的人都看得到。");
   if (a === "gitlab create_mr" || a === "gitlab mr_update" || a === "gitlab issue_update" || a === "label") return info("medium", "Bot 會修改 GitLab，看得到這個專案的人都看得到。");
   if (a === "gitlab pipeline") return info("medium", "會以 bot 的身分執行這個 MR 的 CI，用掉 CI 額度；CI 有自動部署時也會跟著執行。手動 job 不會執行。");
@@ -64,6 +65,7 @@ const ACTIONS: Record<string, { label: string; icon: IconName; hint?: string }> 
   "gitlab issue_update": { label: "修改 Issue", icon: "edit" },
   label: { label: "改 label", icon: "edit" },
   "gitlab comment": { label: "GitLab 留言", icon: "chat" },
+  "tool scan": { label: "內容掃描", icon: "search", hint: "核准只對這份內容有效，改過要重新核准。規則在「設定 → 內容掃描」。" },
   "related mrs": { label: "相關 MR", icon: "mr" },
   claim: { label: "接手任務", icon: "hand" },
   transfer: { label: "轉移任務", icon: "next" },

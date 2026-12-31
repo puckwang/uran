@@ -232,6 +232,11 @@ fn learn_env_secrets(home: &Home, env: &Env, mask: &Masker, learned: &mut Option
         super::chat::add_secret(s);
     }
     env.learn(&found, None);
+    // 手動改了設定檔的也算
+    if let Err(e) = super::env_secret_files::mark_all(home, &cfg) {
+        dlog!("tool scan: {}", sanitize::terminal_safe(&e.0));
+        return;
+    }
     env.forget_files(&found, &super::env_secret_files::unreadable(home, &cfg));
     *learned = Some(now);
 }

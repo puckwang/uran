@@ -75,6 +75,14 @@ pub(crate) fn comment(agent: &str, item: &str, at: &str, body: &str) -> String {
     with_body(&format!("{agent} wants to comment on {item}{at}"), body)
 }
 
+/// 內容含有掃描規則的內容：`op` 是要用的 tool，`places` 是規則與位置
+pub(crate) fn tool_scan(agent: &str, op: &str, places: &str, body: &str) -> String {
+    with_body(
+        &format!("{agent} wants to send text matching your scan rules with {op} ({places})"),
+        body,
+    )
+}
+
 pub(crate) fn request_changes(agent: &str, item: &str, body: &str) -> String {
     with_body(&format!("{agent} wants to request changes on {item}"), body)
 }
@@ -431,6 +439,21 @@ mod tests {
             |report: serde_json::Value, agpl: &str| crate::sca::sample(report, agpl).approval_note(MAX_SUMMARY);
         let related = |n: usize, untrusted: bool| crate::commands::daemon::related_sample(n, untrusted);
         let rows: Vec<(&str, &str, String)> = vec![
+            (
+                "tool scan",
+                "main",
+                tool_scan("main", "comment", "rule \"我的 (公司) Email\": body, line 2, columns 5-18", "body:\n第一行 (x): 二\n第二行"),
+            ),
+            (
+                "tool scan",
+                "main",
+                tool_scan(
+                    "main",
+                    "review",
+                    "rule \"a\": comments.0.body, line 1, columns 1-4; rule \"b\\\"c\": body, line 1, columns 2-3; and 2 more",
+                    &"字".repeat(4000),
+                ),
+            ),
             (
                 "claim",
                 "main",
