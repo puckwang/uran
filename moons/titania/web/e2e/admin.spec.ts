@@ -642,6 +642,11 @@ test("Agent：指揮的細項 (數量的範圍與互相限制、互傳訊息、�
   await expect(active).toBeFocused();
   await co.getByLabel("所有層合計同時進行最多").fill("12");
   await co.getByLabel("代核准後等").fill("0");
+  const perTurn = co.getByRole("combobox", { name: "主對話每回合最多代核准" });
+  await expect(perTurn).toHaveText("5 筆");
+  await perTurn.click();
+  await co.getByRole("option", { name: "不限" }).click();
+  await expect(perTurn).toHaveText("不限");
   // 逐項勾選，也能整組全選、清除
   const all = co.getByLabel("權限詢問：全選");
   await all.click();
@@ -656,14 +661,14 @@ test("Agent：指揮的細項 (數量的範圍與互相限制、互傳訊息、�
   await co.getByRole("switch", { name: "Thread 互傳訊息" }).click();
   await page.getByRole("button", { name: "儲存 Agent 設定" }).click();
   const loosen = page.getByRole("dialog", { name: "放寬工作模式" });
-  await expect(loosen).toContainText("代你核准 Bash、同時進行 12 個、所有層合計同時進行 12 個、代核准立即生效、Thread 互傳訊息");
+  await expect(loosen).toContainText("代你核准 Bash、同時進行 12 個、所有層合計同時進行 12 個、代核准立即生效、主對話每回合代核准不限筆數、Thread 互傳訊息");
   await expect(loosen).toContainText("Thread 的指令不再等你看過");
   await loosen.getByRole("button", { name: "儲存" }).click();
   const instant = page.getByRole("dialog", { name: "代核准立即生效" });
   await expect(instant).toContainText("你沒有時間取消");
   const save = page.waitForRequest((r) => r.url().endsWith("/api/agents/save"));
   await instant.getByRole("button", { name: "儲存" }).click();
-  expect((await save).postDataJSON()).toMatchObject({ approves: ["comment", "push", "create_mr", "bash"], conduct: { max_threads: 20, max_active: 12, max_tree: 12, wakes_per_hour: 12, approve_model: "opus", approve_delay: 0, approve_per_turn: 5, approve_nested: false, peers: true } });
+  expect((await save).postDataJSON()).toMatchObject({ approves: ["comment", "push", "create_mr", "bash"], conduct: { max_threads: 20, max_active: 12, max_tree: 12, wakes_per_hour: 12, approve_model: "opus", approve_delay: 0, approve_per_turn: 0, approve_nested: false, peers: true } });
   await page.request.get("/__e2e/reset");
   await done();
 });

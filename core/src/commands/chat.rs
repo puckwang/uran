@@ -6403,7 +6403,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
     }
 
     /// 主對話代核准 (approve_request)：只限自己開的 Thread 的核准，在 approves 內，主對話是 Opus 或 Fable；
-    /// 核准 30 秒後才生效 (期間你可以拒絕)，每回合最多 5 筆；拒絕立即生效。
+    /// 核准 30 秒後才生效 (期間你可以拒絕)，每回合的筆數可以設上限 (預設不限)；拒絕立即生效。
     /// 繞過：別的 session、別的 IP、Thread 自己、不在 approves (套件、別人的分支、force push)、其他模型、
     /// 不是 Thread 請求的、已用掉或拒絕的、未知欄位
     #[test]
@@ -6584,13 +6584,13 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             s.approval(c3).unwrap().unwrap().decided_by.as_deref(),
             Some("agent:main")
         );
-        // 每回合最多 5 筆 (已到期的也算：前面代核准了 ap、ci、c2 三筆)
-        for i in 0..2 {
+        // 預設不限筆數
+        for i in 0..60 {
             let x = ask("gitlab comment", "", &format!("l{i}"), &ts);
             from(&session, Some(&ip), yes(x)).unwrap();
+            super::super::threads::approve_due(&s, &f.ctx.home, &f.cfg, now + 100_000);
+            assert_eq!(s.approval(x).unwrap().unwrap().status, "approved");
         }
-        let x = ask("gitlab comment", "", "l5", &ts);
-        assert!(from(&session, Some(&ip), yes(x)).unwrap_err().0.contains("per turn"));
         super::super::threads::approve_due(&s, &f.ctx.home, &f.cfg, now + 100_000);
         let _ = std::fs::write(f.args.with_extension("go"), "");
         settle(&f, &tid);
@@ -7380,7 +7380,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         );
     }
 
-    /// 喚醒回合的條件：回合已結束、沒有排入的回合；這個小時已喚醒 12 次時等下一個小時 (使用者送出時一併附上的不算)
+    /// 喚醒回合的條件：回合已結束、沒有排入的回合；這個小時已喚醒 60 次 (預設) 時等下一個小時 (使用者送出時一併附上的不算)
     #[test]
     fn wakes_wait_for_rest_and_the_hourly_limit() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -7398,7 +7398,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
         settle(&f, &main.id);
         assert!(due(&s));
         // 使用者送出時附上的 (負的 ms) 不算入上限
-        for i in 0..20 {
+        for i in 0..70 {
             s.wake_add(&main.id, &format!("attached {i}")).unwrap();
             let ids: Vec<i64> = s
                 .wakes_pending(&main.id)
@@ -7410,7 +7410,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             std::thread::sleep(Duration::from_millis(2));
         }
         assert!(due(&s));
-        for i in 0..12 {
+        for i in 0..60 {
             s.wake_add(&main.id, &format!("note {i}")).unwrap();
             assert!(due(&s), "wake {i}");
             let ids: Vec<i64> = s
@@ -7422,7 +7422,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"res
             s.wakes_delivered(&main.id, &ids, true).unwrap();
             std::thread::sleep(Duration::from_millis(2));
         }
-        assert!(!due(&s), "12 wakes this hour");
+        assert!(!due(&s), "60 wakes this hour");
         // 一小時後的時間點：之前的喚醒不再計入
         let c = s.chat(&main.id).unwrap().unwrap();
         assert!(super::super::threads::due(

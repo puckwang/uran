@@ -8860,6 +8860,16 @@ button.co-tc-n:hover {
   font-size: 12px;
 }
 
+.mode-pick {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+.mode-pick .sel {
+  width: 112px;
+}
 .mode-int .ov-opt {
   gap: 6px;
 }

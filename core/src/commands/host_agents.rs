@@ -624,9 +624,6 @@ pub(super) fn lobby_call(
 
 /// 帶給 `host` 的設定
 fn directs(me: &AgentEntry, host: &str) -> Directs {
-    let mut conduct = me.conduct.clone();
-    // 一個回合的筆數由這台計算
-    conduct.approve_per_turn = 50;
     Directs {
         agents: me
             .coordinates
@@ -635,7 +632,7 @@ fn directs(me: &AgentEntry, host: &str) -> Directs {
             .map(|(_, a)| a.to_string())
             .collect(),
         approves: crate::permits::listed_approves(me),
-        conduct,
+        conduct: me.conduct.clone(),
         thread_depth: me.thread_depth,
     }
 }
@@ -2025,6 +2022,12 @@ mod tests {
         assert_eq!(decide(b, false).unwrap()["status"], "denied");
         assert_eq!(status(b), "denied");
         assert_eq!(status(push), "pending");
+        // 下一個回合：那台不再計算主對話的筆數，但設定照原樣帶過去 (那台的 Thread 代核准下層時適用)
+        threads::release_approval("s1");
+        let c = ask("gitlab comment", "next");
+        assert_eq!(decide(c, true).unwrap()["status"], "scheduled");
+        let main = &Config::load_readonly(&t.mac).unwrap().agents["main"];
+        assert_eq!(directs(main, VM).conduct, main.conduct);
 
         // 同時送出的不超過上限；確定沒有核准的還回去 (同一個測試：名額的清單是共用的)
         let (session, free) = ("count-before-send", std::sync::atomic::AtomicUsize::new(0));

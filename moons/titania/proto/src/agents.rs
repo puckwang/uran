@@ -527,7 +527,7 @@ pub struct Conduct {
     pub approve_model: String,
     /// 代核准後等幾秒才生效 (期間可以取消)；0 為立即生效
     pub approve_delay: u16,
-    /// 一個回合最多代核准幾筆
+    /// 一個回合最多代核准幾筆；0 為不限 ([`Conduct::approvals_per_turn`])
     pub approve_per_turn: u16,
     /// Thread 也能代核准它直接開的 Thread
     pub approve_nested: bool,
@@ -544,10 +544,10 @@ impl Default for Conduct {
             max_threads: 20,
             max_active: 4,
             max_tree: 8,
-            wakes_per_hour: 12,
+            wakes_per_hour: 60,
             approve_model: "opus".into(),
             approve_delay: 0,
-            approve_per_turn: 5,
+            approve_per_turn: 0,
             approve_nested: false,
             peers: false,
         }
@@ -581,11 +581,19 @@ impl Conduct {
                 "approve_delay must be between 0 and 300 seconds",
             ),
             (
-                (1..=50).contains(&self.approve_per_turn),
-                "approve_per_turn must be between 1 and 50",
+                self.approve_per_turn <= 50,
+                "approve_per_turn must be between 0 and 50 (0: no limit)",
             ),
         ];
         rules.iter().find(|(ok, _)| !ok).map_or(Ok(()), |(_, why)| Err(why))
+    }
+
+    /// 一個回合最多代核准幾筆，不限時為 `usize::MAX`
+    pub fn approvals_per_turn(&self) -> usize {
+        match self.approve_per_turn {
+            0 => usize::MAX,
+            n => n.into(),
+        }
     }
 
     /// 改成 `next` 是否放寬：上限變大、任何模型都能代核准、等待變短、開了中間層核准或互傳訊息
@@ -596,7 +604,7 @@ impl Conduct {
             || next.wakes_per_hour > self.wakes_per_hour
             || (next.approve_model != "opus" && self.approve_model == "opus")
             || next.approve_delay < self.approve_delay
-            || next.approve_per_turn > self.approve_per_turn
+            || next.approvals_per_turn() > self.approvals_per_turn()
             || (next.approve_nested && !self.approve_nested)
             || (next.peers && !self.peers)
     }
@@ -2590,8 +2598,8 @@ mod tests {
         let d = Conduct::default();
         assert_eq!(
             serde_json::to_value(&d).unwrap(),
-            serde_json::json!({"max_threads": 20, "max_active": 4, "max_tree": 8, "wakes_per_hour": 12,
-                "approve_model": "opus", "approve_delay": 0, "approve_per_turn": 5, "approve_nested": false, "peers": false})
+            serde_json::json!({"max_threads": 20, "max_active": 4, "max_tree": 8, "wakes_per_hour": 60,
+                "approve_model": "opus", "approve_delay": 0, "approve_per_turn": 0, "approve_nested": false, "peers": false})
         );
         assert!(!d.loosens(&d));
         let with = |v: serde_json::Value| serde_json::from_value::<Conduct>(v).unwrap();
@@ -2602,7 +2610,6 @@ mod tests {
             serde_json::json!({"max_tree": 32}),
             serde_json::json!({"wakes_per_hour": 120}),
             serde_json::json!({"approve_model": "any"}),
-            serde_json::json!({"approve_per_turn": 50}),
             serde_json::json!({"approve_nested": true}),
             serde_json::json!({"peers": true}),
         ] {
@@ -2613,6 +2620,13 @@ mod tests {
         // 等待變短是放寬
         let waits = with(serde_json::json!({"approve_delay": 30}));
         assert!(waits.loosens(&d) && !d.loosens(&waits));
+        // 0 為不限：由筆數改成 0 是放寬，反過來不是
+        let few = with(serde_json::json!({"approve_per_turn": 5}));
+        let more = with(serde_json::json!({"approve_per_turn": 50}));
+        assert_eq!((few.approvals_per_turn(), d.approvals_per_turn()), (5, usize::MAX));
+        for (a, b) in [(&few, &more), (&few, &d), (&more, &d)] {
+            assert!(a.loosens(b) && !b.loosens(a) && b.check().is_ok());
+        }
         assert_eq!(
             with(
                 serde_json::json!({"max_threads": 1, "max_active": 1, "max_tree": 1, "wakes_per_hour": 1,
@@ -2817,7 +2831,7 @@ mod tests {
             "\"conduct\":{\"approve_delay\":65537}",
             "\"conduct\":{\"approve_delay\":0.5}",
             "\"conduct\":{\"approve_delay\":\"0\"}",
-            "\"conduct\":{\"approve_per_turn\":0}",
+            "\"conduct\":{\"approve_per_turn\":-1}",
             "\"conduct\":{\"approve_per_turn\":51}",
             "\"conduct\":{\"approve_model\":\"Any\"}",
             "\"conduct\":{\"approve_model\":\"any \"}",

@@ -41,7 +41,7 @@ import { nfc } from "../lib/validate";
 import { moveWidens } from "../lib/environments";
 import { clean } from "../lib/text";
 import { COORDINATE_HELP, coordinateOptions, farOptions, isFar, MAX_COORDINATES, readTargets, writeTargets } from "../lib/coordinate";
-import { APPROVABLE, approveGroups, APPROVE_MODEL_LABEL, approveRisks, CONDUCT_RANGE, conductError, coordinatesOf, depthHint, EFFORTS, instantApproval, loosening, LOOSEN_FACTS, MAX_DEPTH, MODE_HELP, MODE_LABEL, modeState, toggleGroup, TREE_MEMORY_HINT, type CoordScope, type ModeState } from "../lib/modes";
+import { APPROVABLE, approveGroups, APPROVE_MODEL_LABEL, approveRisks, CONDUCT_RANGE, conductError, coordinatesOf, depthHint, EFFORTS, instantApproval, loosening, LOOSEN_FACTS, MAX_DEPTH, MODE_HELP, MODE_LABEL, modeState, PER_TURN_OPTIONS, perTurnLabel, toggleGroup, TREE_MEMORY_HINT, type CoordScope, type ModeState } from "../lib/modes";
 import { isCustomModel, MODEL_CUSTOM, modelOptions, parseModel, PERMISSION_MODE_HELP, PERMISSION_MODE_OPTIONS, toggle, usedModels } from "../lib/agentModel";
 import { RefText } from "../components/RefText";
 
@@ -167,8 +167,8 @@ const READ_GATE_OPTIONS = [
 const SUBAGENT_MODELS = ["haiku", "sonnet", "opus"];
 
 /** 目前的值不在清單時補上 (settings.toml 手動設定的值) */
-function withCurrent(options: { value: string; label: string }[], current: string) {
-  return options.some((o) => o.value === current) ? options : [...options, { value: current, label: current }];
+function withCurrent(options: { value: string; label: string }[], current: string, label = current) {
+  return options.some((o) => o.value === current) ? options : [...options, { value: current, label }];
 }
 /** 同時執行的任務回合：1 到 8 */
 const PARALLEL_OPTIONS = Array.from({ length: 8 }, (_, i) => ({ value: String(i + 1), label: `${i + 1} 個` }));
@@ -336,6 +336,7 @@ function ModeCards({ name, modes, onChange, agents, chats, errors, children }: {
       <IntField label={label} unit={unit} value={modes.conduct[k]} min={CONDUCT_RANGE[k][0]} max={CONDUCT_RANGE[k][1]} onChange={(v) => conduct({ [k]: v })} disabled={!modes.coordinate} live />
     </span>
   );
+  const perTurn = String(modes.conduct.approve_per_turn);
   const features = useFeatures();
   const options = coordinateOptions(agents, name);
   // 「全部」只包含這台的 Agent：其他主機的另外勾選
@@ -409,7 +410,10 @@ function ModeCards({ name, modes, onChange, agents, chats, errors, children }: {
         >
           <Select name="approve_model" label="可代核准的模型" value={modes.conduct.approve_model} options={Object.entries(APPROVE_MODEL_LABEL).map(([value, label]) => ({ value, label }))} onChange={(v) => conduct({ approve_model: v })} disabled={!modes.coordinate} />
           {int("approve_delay", "代核准後等", "秒才生效")}
-          {int("approve_per_turn", "主對話每回合最多代核准", "筆")}
+          <div className="mode-int mode-pick" data-field="approve_per_turn">
+            <span aria-hidden="true">主對話每回合最多代核准</span>
+            <Select name="approve_per_turn" label="主對話每回合最多代核准" value={perTurn} options={withCurrent(PER_TURN_OPTIONS.map((n) => ({ value: String(n), label: perTurnLabel(n) })), perTurn, perTurnLabel(Number(perTurn)))} onChange={(v) => conduct({ approve_per_turn: Number(v) })} disabled={!modes.coordinate} />
+          </div>
           <label className={modes.conduct.approve_nested ? "mode-chip on" : "mode-chip"}>
             <input type="checkbox" checked={modes.conduct.approve_nested} disabled={!modes.coordinate} onChange={(e) => conduct({ approve_nested: e.target.checked })} />
             Thread 也能代核准
@@ -481,7 +485,7 @@ function GroupCheck({ label, on, of, disabled, onChange }: { label: string; on: 
 }
 
 const APPROVES_HELP = "勾選的請求由主對話代你決定，沒勾的由你決定。\n一個 push 有好幾個原因時，每個都要勾。內容不完整，或 Thread 處理過不受信任的任務時，一律由你決定。\n權限詢問每次只允許那一次；勾 Bash 也能改到 Claude 設定。\nThread 常停下來問時，把「每小時最多喚醒主對話」調高。";
-const CONDITION_HELP = "一個回合：從你送出訊息 (或 Thread 有通知) 到主對話回覆完。代核准的筆數用完後，其他的由你決定。\n0 秒為立即生效，不能取消；其他在生效前可以到待辦頁取消。\n主對話決定中的請求先不列給你，2 分鐘內沒有決定才列出。\nThread 也能代核准：Thread 可以決定它自己開的 Thread，範圍與條件取每一層最嚴的。\n以最上層主對話的 Agent 的設定為準。";
+const CONDITION_HELP = "一個回合：從你送出訊息 (或 Thread 有通知) 到主對話回覆完。設了筆數時，用完後其他的由你決定，或等主對話的下一個回合。\n0 秒為立即生效，不能取消；其他在生效前可以到待辦頁取消。\n主對話決定中的請求先不列給你，2 分鐘內沒有決定才列出。\nThread 也能代核准：Thread 可以決定它自己開的 Thread，範圍與條件取每一層最嚴的。\n以最上層主對話的 Agent 的設定為準。";
 const LIMITS_HELP = "所有層合計：主對話開的 Thread，加上 Thread 再開的。\n喚醒：Thread 做完或停下來問時，叫主對話接著處理。每段對話各自計算。\n調低只擋新的 Thread，不影響進行中的。以最上層主對話的 Agent 的設定為準。";
 const HANDOFF_HELP = "能指揮的 Agent 一定可以交，這裡只加不能指揮的。這個 Agent 會把自己資料夾的檔案複製給對方，不再問你；對方只能讀，7 天後刪除。\n檔案可能夾帶誘導 Agent 的文字，只勾需要的對象。\n含秘密或 Claude 設定的檔案不能交接；處理過不受信任任務的對話也不能。下一個 session 生效。";
 const MCP_HELP = "勾選的 Agent 才能用這個 Server 的 tool，下一個回合生效。詢問與否依 Permission mode。\n勾選不是隔離：沒勾的 Agent 仍連得到它的網域。";

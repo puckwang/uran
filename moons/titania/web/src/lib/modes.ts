@@ -87,9 +87,11 @@ export const CONDUCT_RANGE = {
   max_tree: [1, 32],
   wakes_per_hour: [1, 120],
   approve_delay: [0, 300],
-  approve_per_turn: [1, 50],
 } as const;
-export const DEFAULT_CONDUCT: Conduct = { max_threads: 20, max_active: 4, max_tree: 8, wakes_per_hour: 12, approve_model: "opus", approve_delay: 0, approve_per_turn: 5, approve_nested: false, peers: false };
+export const DEFAULT_CONDUCT: Conduct = { max_threads: 20, max_active: 4, max_tree: 8, wakes_per_hour: 60, approve_model: "opus", approve_delay: 0, approve_per_turn: 0, approve_nested: false, peers: false };
+/** 一個回合最多代核准幾筆 (`approve_per_turn`)；0 為不限 */
+export const perTurnLabel = (n: number): string => (n === 0 ? "不限" : `${n} 筆`);
+export const PER_TURN_OPTIONS = [0, 1, 5, 10, 20, 50] as const;
 /** 整棵樹超過這個數量時提醒記憶體 */
 export const TREE_MEMORY_HINT = 8;
 export const APPROVE_MODEL_LABEL: Record<string, string> = { opus: "Opus 與 Fable", any: "任何模型" };
@@ -188,7 +190,7 @@ export function loosening(before: ModeState, after: ModeState): string[] {
 
 /** 指揮的細項放寬的項目 (同 core 的 `Conduct::loosens`) */
 function conductLoosening(a: Conduct, b: Conduct): string[] {
-  const more = (k: "max_threads" | "max_active" | "max_tree" | "wakes_per_hour" | "approve_per_turn", text: string) => (b[k] > a[k] ? [text] : []);
+  const more = (k: "max_threads" | "max_active" | "max_tree" | "wakes_per_hour", text: string) => (b[k] > a[k] ? [text] : []);
   return [
     ...more("max_threads", `一段對話最多 ${b.max_threads} 個 Thread`),
     ...more("max_active", `同時進行 ${b.max_active} 個`),
@@ -196,7 +198,7 @@ function conductLoosening(a: Conduct, b: Conduct): string[] {
     ...more("wakes_per_hour", `每小時喚醒主對話 ${b.wakes_per_hour} 次`),
     ...(b.approve_model !== a.approve_model && a.approve_model === "opus" ? ["任何模型都能代核准"] : []),
     ...(b.approve_delay < a.approve_delay ? [b.approve_delay === 0 ? "代核准立即生效" : `代核准 ${b.approve_delay} 秒後生效`] : []),
-    ...more("approve_per_turn", `主對話每回合代核准 ${b.approve_per_turn} 筆`),
+    ...((b.approve_per_turn || Infinity) > (a.approve_per_turn || Infinity) ? [b.approve_per_turn === 0 ? "主對話每回合代核准不限筆數" : `主對話每回合代核准 ${b.approve_per_turn} 筆`] : []),
     ...(b.approve_nested && !a.approve_nested ? ["Thread 也能代核准"] : []),
     ...(b.peers && !a.peers ? ["Thread 互傳訊息"] : []),
   ];

@@ -5,7 +5,7 @@ import { AGENT_COLOR_LABEL, AGENT_ICON_LABEL } from "./agentColor";
 import { parsePermissionMode } from "./agentModel";
 import { BUILTIN_TOOLS } from "./builtinTools";
 import { addedTargets, readTargets } from "./coordinate";
-import { ALL_AGENTS, APPROVE_MODEL_LABEL, approveLabel, CONDUCT_KEYS, coordinatesOf, modeFields, modeState, type ModeState } from "./modes";
+import { ALL_AGENTS, APPROVE_MODEL_LABEL, approveLabel, CONDUCT_KEYS, coordinatesOf, modeFields, modeState, perTurnLabel, type ModeState } from "./modes";
 import { conflicts, rebase, type ServerDraft } from "./serverDraft";
 
 /** 空字串一律為預設 */
@@ -250,6 +250,7 @@ export function agentFieldText(k: keyof AgentForm, f: AgentForm): string {
   if (k === "approves") return v === "" ? "沒有" : splitNames(String(v)).map(approveLabel).join("、");
   if (k === "approve_model") return APPROVE_MODEL_LABEL[String(v)] ?? String(v);
   if (k === "approve_delay") return `${v} 秒`;
+  if (k === "approve_per_turn") return perTurnLabel(Number(v));
   if (k === "disabled_tools") return v === "" ? "全部" : `除了 ${splitNames(String(v)).join("、")} 都可用`;
   if (k === "compact") return v === "0" ? "關閉" : v === "" ? "開啟" : String(v);
   if ((k === "context_1m" || k === "notify") && v === "false") return "關閉";
