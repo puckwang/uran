@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { QuotaView } from "../src/api/types";
 import { approvalLink } from "../src/pages/Chats";
-import { agentSections, chatRing, hiddenConfirms, navAgent, navChats, SECTION, sectionShown, sectionWaits, threadsWaiting } from "../src/components/NavChats";
+import { agentSections, chatRing, hiddenConfirms, hiddenRuns, navAgent, navChats, SECTION, sectionShown, sectionWaits, threadsRunning, threadsWaiting } from "../src/components/NavChats";
 import type { ChatGroup } from "../src/lib/chat";
 import { quotaText } from "../src/components/Shell";
 import { parseFolded } from "../src/lib/prefs";
@@ -52,6 +52,16 @@ describe("左側導覽的對話清單", () => {
     expect([...threadsWaiting(deep)].sort()).toEqual(["a", "c"]);
     expect(navChats(rows, "", new Set(["c"])).map((g) => g.chat.id)).toEqual(["a", "c"]);
     expect(navChats([{ id: "p", state: "idle" }, { id: "q", state: "idle" }], "", new Set(["q"])).map((g) => g.chat.id)).toEqual(["q", "p"]);
+  });
+  it("執行中的 Thread (含下層) 算在上面每一層，不含自己；底下列出的扣掉", () => {
+    const run = (id: string, parent: string | null, state = "running") => ({ id, parent, state });
+    const all = [run("a", null, "idle"), run("a1", "a"), run("a2", "a1"), run("a3", "a", "idle"), run("b", null), run("c", null, "idle"), run("c1", "c", "waiting"), run("loop", "loop"), run("gone", "zz")];
+    const n = threadsRunning(all);
+    expect([...n]).toEqual([["a", 2], ["a1", 1]]);
+    const listed = (...ids: string[]) => ids.map((id) => ({ chat: all.find((c) => c.id === id)! }));
+    expect([hiddenRuns("a", [], n), hiddenRuns("a", listed("a1", "a3"), n), hiddenRuns("a", listed("a1", "a2", "a3"), n), hiddenRuns("b", [], n)]).toEqual([2, 1, 0, 0]);
+    // 主對話被篩掉：中間那層自成一列，標它底下的
+    expect(hiddenRuns("a1", [], n)).toBe(1);
   });
   it("依 Agent 篩選：主對話被篩掉的 Thread 自成一列", () => {
     expect(flat(navChats(rows, "dev"))).toEqual(["b", "c"]);

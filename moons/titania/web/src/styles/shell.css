@@ -658,6 +658,19 @@ a.menu-item {
   background: var(--st-wait);
   color: #1b2130;
 }
+/* 底下沒列出的 Thread 在執行：轉圈與段數 */
+.navc-runs {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--st-run);
+  font-size: 11px;
+  font-weight: 700;
+}
+.navc-runs > .navc-st {
+  margin: 0;
+}
 .navc-row.unread .navc-row-t {
   font-weight: 600;
   color: var(--fg);

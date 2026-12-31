@@ -49,6 +49,41 @@ async function nested(page: Page): Promise<{ middle: string; leaf: string; same:
   return (await (await page.request.get("/__e2e/nested")).json()) as { middle: string; leaf: string; same: string };
 }
 
+test("主對話閒置、Thread 在執行：收合時標轉圈與段數，展開後由 Thread 自己標；分群、手機與全部對話相同", async ({ page }) => {
+  const done = await guard(page);
+  // held=1：兩段 Thread 都在執行，沒有等你的
+  await page.request.get("/__e2e/coordinator?held=1");
+  await login(page);
+  const lead = page.locator(`.navc-row[href="#/chats/${LEAD}"]`);
+  const runs = lead.locator(".navc-runs");
+  await expect(lead.locator(".av-ring-idle")).toHaveCount(1);
+  await expect(runs.locator("[aria-hidden]").last()).toHaveText("2");
+  await expect(lead).toHaveAttribute("aria-label", /閒置，2 段 Thread 執行中/);
+  // 沒有 Thread 在執行的主對話不標
+  await expect(page.locator(".navc-runs")).toHaveCount(1);
+  await page.getByRole("button", { name: /^展開 Thread：v0\.3/ }).click();
+  await expect(runs).toHaveCount(0);
+  await page.getByRole("button", { name: /^收合 Thread：v0\.3/ }).click();
+  await expect(runs).toHaveCount(1);
+  // 篩選後只列出其中一段：標沒列出的那段
+  await page.getByRole("button", { name: "篩選對話" }).click();
+  await page.getByRole("menuitemradio", { name: "main" }).click();
+  await page.getByRole("button", { name: /^展開 Thread：v0\.3/ }).click();
+  await expect(runs.locator("[aria-hidden]").last()).toHaveText("1");
+  await page.getByRole("button", { name: "篩選對話" }).click();
+  await page.getByRole("menuitemradio", { name: "所有 Agent" }).click();
+  await page.getByRole("button", { name: "篩選對話" }).click();
+  await page.getByRole("menuitemcheckbox", { name: "依 Agent 分群" }).click();
+  await expect(page.locator(".navc-sec").first().locator(".navc-runs")).toHaveCount(1);
+  await page.goto("/#/chats");
+  await expect(page.locator(".ch-row", { hasText: "v0.3 衝刺" }).locator(".navc-runs")).toContainText("2 段 Thread 執行中");
+  await expect(page.locator(".ch-row .navc-runs")).toHaveCount(1);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "開啟導覽" }).click();
+  await expect(runs).toBeVisible();
+  await done();
+});
+
 test("開過 Thread 的 Thread：有自己的 Thread 面板，喚醒通知顯示標題與「請求核准」；左側的主對話標「Thread 等你」", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const done = await guard(page);
