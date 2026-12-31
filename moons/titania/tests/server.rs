@@ -1406,8 +1406,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 204 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 204, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 205 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 205, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -5927,10 +5927,10 @@ async fn permission_rules_are_strict() {
 /// 掃描規則：沒有登入、只讀的 header、未知欄位、漏填、看不見的字元、不認得的處置都不到 core；清單與試一段文字以固定結構轉送
 #[tokio::test]
 async fn scan_rules_are_strict() {
-    const RULE: &str = r#"{"name":"my email","pattern":"me@example.com","regex":false,"action":"block","agents":[],"except":[],"tools":null,"paused":false}"#;
+    const RULE: &str = r#"{"name":"my email","pattern":"me@example.com","regex":false,"action":"block","agents":[],"except":[],"tools":null,"results":false,"paused":false}"#;
     let h = start_with(Arc::new(move |req: &Value| match req["op"].as_str()? {
         "tool_scan.list" => reply_ok(req, json!([serde_json::from_str::<Value>(RULE).unwrap()])),
-        "tool_scan.save" | "tool_scan.remove" => reply_ok(req, json!({})),
+        "tool_scan.save" | "tool_scan.remove" | "tool_scan.release" => reply_ok(req, json!({})),
         "tool_scan.try" => reply_ok(req, json!({"hits": [[0, 3]]})),
         _ => default_answer()(req),
     }))
@@ -5945,6 +5945,7 @@ async fn scan_rules_are_strict() {
     let good = [
         ("save", save.as_str()),
         ("remove", r#"{"name":"my email"}"#),
+        ("release", r#"{"chat":"00000000-0000-4000-8000-000000000001"}"#),
         ("try", try_it),
     ];
     let n = h.core.ops().len();
@@ -5967,6 +5968,8 @@ async fn scan_rules_are_strict() {
         rule(r#""action":"block""#, r#""action":"block","action":"notify""#),
         rule(r#""paused":false"#, r#""paused":false,"loosening":false"#),
         rule(r#""regex":false,"#, ""),
+        rule(r#""results":false,"#, ""),
+        rule(r#""results":false"#, r#""results":null"#),
         rule(r#""tools":null"#, r#""tools":["all"]"#),
         rule("my email", r"my\u0000email"),
         rule("my email", r"my\u200bemail"),

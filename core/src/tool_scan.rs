@@ -4,6 +4,8 @@
 //! 每條規則比對兩份文字：原文，與還原 `%40`、`\u0040`、`&#64;` 後的。字串不分大小寫，另比對整串的 hex 與 base64。
 //! 只防不小心：壓縮、加密或拆開的內容比對不到。
 
+pub mod results;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -36,6 +38,8 @@ pub struct ToolScanConfig {
     pub posts: bool,
     /// 寫檔不會送到外部：預設不查
     pub files: bool,
+    /// 檢查工具的結果 (`[tool_scan.results]`)：與 `enabled` 無關，各自開關
+    pub results: results::ResultScan,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub rules: BTreeMap<String, Rule>,
 }
@@ -50,6 +54,7 @@ impl Default for ToolScanConfig {
             mcp: true,
             posts: true,
             files: false,
+            results: Default::default(),
             rules: BTreeMap::new(),
         }
     }
@@ -74,6 +79,9 @@ pub struct Rule {
     /// 檢查哪些工具；沒有時跟著 `[tool_scan]`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<ScanTool>>,
+    /// 檢查工具的結果 ([`results`])，不是送出的內容
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub results: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paused: bool,
 }
@@ -88,6 +96,7 @@ impl Rule {
             agents: self.agents.clone(),
             except: self.except.clone(),
             tools: self.tools.clone(),
+            results: self.results,
             paused: self.paused,
         }
     }
@@ -100,6 +109,7 @@ impl Rule {
             agents: v.agents.clone(),
             except: v.except.clone(),
             tools: v.tools.clone(),
+            results: v.results,
             paused: v.paused,
         }
     }
@@ -114,6 +124,9 @@ impl Rule {
         }
         if self.tools.as_ref().is_some_and(Vec::is_empty) {
             return bad("list at least one tool, or remove `tools` to use the shared settings".into());
+        }
+        if self.results && self.tools.is_some() {
+            return bad("a rule for tool results does not use `tools`".into());
         }
         // WebUI 的型別不收重複的
         let repeated = |l: &[String]| l.iter().collect::<std::collections::HashSet<_>>().len() < l.len();
@@ -136,6 +149,7 @@ impl ToolScanConfig {
         if self.rules.len() > MAX_RULES {
             return Err(Error::new(format!("tool_scan.rules: at most {MAX_RULES} rules")));
         }
+        self.results.check()?;
         self.rules.iter().try_for_each(|(n, r)| r.check(n))
     }
 
@@ -153,6 +167,7 @@ impl ToolScanConfig {
     fn covers(&self, r: &Rule, tool: ScanTool) -> bool {
         self.enabled
             && !r.paused
+            && !r.results
             && r.tools
                 .as_ref()
                 .map_or_else(|| self.shared(tool), |l| l.contains(&tool))
@@ -171,6 +186,10 @@ impl ToolScanConfig {
 
     /// 比 `old` 少檢查，或處理得比較寬。換掉比對的內容也算：原本的不再檢查
     pub fn loosens(&self, old: &Self) -> bool {
+        results::loosens(self, old) || self.sends_more(old)
+    }
+
+    fn sends_more(&self, old: &Self) -> bool {
         old.rules.iter().any(|(name, o)| {
             let now = self.rules.get(name);
             ScanTool::ALL.into_iter().filter(|t| old.covers(o, *t)).any(|t| {
@@ -454,17 +473,28 @@ impl Part {
             derived: false,
         }
     }
+}
 
-    /// `at` 之前有幾行、那一行的第幾個字
-    fn place(&self, at: usize) -> (usize, usize) {
-        // `(?-u:…)` 的 regex 可以停在一個字的中間
-        let before = &self.text[..floor(&self.text, at)];
-        let line = before.matches('\n').count();
-        let chars = before.rsplit('\n').next().unwrap_or_default().chars().count();
-        (
-            self.line + line,
-            if line == 0 { self.column + chars } else { chars + 1 },
+/// `at` 之前有幾行、那一行的第幾個字；`from`：`text` 的第一個字的位置
+fn place(text: &str, from: (usize, usize), at: usize) -> (usize, usize) {
+    // `(?-u:…)` 的 regex 可以停在一個字的中間
+    let before = &text[..floor(text, at)];
+    let line = before.matches('\n').count();
+    let chars = before.rsplit('\n').next().unwrap_or_default().chars().count();
+    (from.0 + line, if line == 0 { from.1 + chars } else { chars + 1 })
+}
+
+/// `Bash command, line 1, columns 18-31`
+fn place_of(name: &str, text: &str, from: (usize, usize), (a, b): (usize, usize)) -> String {
+    let (line, first) = place(text, from, a);
+    let (last, to) = place(text, from, b);
+    if line == last {
+        format!(
+            "{name}, line {line}, columns {first}-{}",
+            to.saturating_sub(1).max(first)
         )
+    } else {
+        format!("{name}, lines {line}-{last}")
     }
 }
 
@@ -556,21 +586,10 @@ pub fn scan(cfg: &ToolScanConfig, agent: &str, known: bool, parts: &[Part]) -> R
         for (name, r, m) in applies {
             for (a, b) in m.spans(&texts) {
                 spans.push((a, b, name.as_str()));
-                let (line, from) = p.place(a);
-                let (last, to) = p.place(b);
-                let at = if line == last {
-                    format!(
-                        "{}, line {line}, columns {from}-{}",
-                        p.name,
-                        to.saturating_sub(1).max(from)
-                    )
-                } else {
-                    format!("{}, lines {line}-{last}", p.name)
-                };
                 report.found.push(Found {
                     rule: name.clone(),
                     action: r.action,
-                    at,
+                    at: place_of(&p.name, &p.text, (p.line, p.column), (a, b)),
                 });
             }
         }

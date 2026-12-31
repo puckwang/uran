@@ -1614,6 +1614,8 @@ export interface ChatView {
   asked?: boolean;
   /** 等配額重置後續跑；沒有等待時省略 */
   quota_wait?: QuotaWaitView | null;
+  /** 讀到疑似指示，對外的動作要你核准，直到解除：原因 (`lib/scan.ts` 的 heldText) */
+  scan_hold?: string | null;
   /** 等其他主機連上才送的工作 (只有事件頁帶上，以下同) */
   unsent?: FarWork[];
   /** 替哪一台主機的大廳開的 */
@@ -2625,6 +2627,8 @@ export interface ScanRule {
   except: string[];
   /** null：跟著共用的設定 */
   tools: ScanTool[] | null;
+  /** 檢查工具的結果，不是送出的內容 (`tools` 不適用) */
+  results: boolean;
   paused: boolean;
 }
 

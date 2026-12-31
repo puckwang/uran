@@ -734,10 +734,15 @@ pub enum ScanCmd {
         /// 只檢查這類工具：commands、scripts、web、mcp、posts、files (可重複；`shared` 跟著共用的設定)
         #[arg(long = "tool")]
         tools: Option<Vec<String>>,
+        /// 檢查工具的結果，不是送出的內容 (`--results false` 改回)
+        #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+        results: Option<bool>,
         /// 確認放寬
         #[arg(long)]
         yes: bool,
     },
+    /// 解除一段對話「讀到疑似指示後，對外的動作要核准」；省略時列出這些對話
+    Release { chat: Option<String> },
     /// 移除規則
     Remove {
         name: String,

@@ -204,7 +204,7 @@ tools = ["web", "mcp"]
 
 | 鍵 | 預設 | 說明 |
 |---|---|---|
-| `enabled` | `true` | 總開關。沒有規則時什麼都不查 |
+| `enabled` | `true` | 檢查送出內容的總開關。沒有規則時什麼都不查 |
 | `commands`、`scripts`、`web`、`mcp`、`posts` | `true` | 檢查[哪些工具](security.md#呼叫工具前的掃描) |
 | `files` | `false` | 檢查 Write、Edit 寫入的內容 |
 
@@ -217,9 +217,22 @@ tools = ["web", "mcp"]
 - `except`：不算命中的寫法，最多 20 個
 - `agents`：只查這些 Agent，省略時全部
 - `tools`：只查這些工具，省略時跟著上表。這裡列的不受上表影響，`enabled` 除外
+- `results`：`true` 時檢查 Agent 讀到的內容，不是送出的 (預設 `false`)。`tools` 不適用，看下方的 `tool_scan.results`；`action` 的意思見[命中時](security.md#工具結果的掃描)
 - `paused`：暫停
 
 不要放已設定的 Secret：uran 已經會[遮蔽與擋下](security.md#秘密的比對)，WebUI 會拒絕。內容以明文存在 `settings.toml`，也會進[備份](backup.md)與跟著這台設定的主機。
+
+`[tool_scan.results]`：[工具結果的掃描](security.md#工具結果的掃描)，找出 Agent 讀到的內容裡疑似給它的指示。不受上面的 `enabled` 影響。
+
+| 鍵 | 預設 | 說明 |
+|---|---|---|
+| `enabled` | `true` | 總開關 |
+| `web`、`mcp`、`hosts`、`output`、`agents` | `true` | 檢查網頁與搜尋、外部 MCP Server、GitLab 與 GitHub、檔案與指令輸出、其他 Agent 的訊息 |
+| `except` | `[]` | 不檢查的檔案、資料夾、專案或網址，最多 50 個。連續的幾段相同就算，例如 `docs/security.md`、`group/project`；網址由主機開始比，例如 `docs.example.com/api` |
+| `overrides`、`identity`、`conceal`、`exfil`、`commands`、`verdict`、`hidden` | `"notify"` | 每組內建規則命中時：`off` 不查、`notify` 通知、`ask` 之後對外的動作要你核准、`block` 移除那一行 |
+| `hold_after_read` | `false` | 讀過網頁或外部 MCP Server 之後，對外的動作都要你核准 |
+
+之後的版本新增內建規則時預設為 `notify`；`enabled = false` 時不會開啟。
 
 ## agent 容器
 

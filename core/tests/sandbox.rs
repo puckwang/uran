@@ -2694,7 +2694,11 @@ fn managed_status_line_and_hooks_are_fixed_scripts() {
             .map(|h| {
                 assert_eq!(h["type"], "command", "{h}");
                 // 掃描會等 core 重啟，其他的很快
-                let most = if h["command"] == SCAN_HOOK { 15 } else { 5 };
+                let most = match h["command"].as_str().unwrap() {
+                    SCAN_HOOK => 15,
+                    c if c.ends_with("/mask-secrets.py") => 10,
+                    _ => 5,
+                };
                 assert!(h["timeout"].as_u64().is_some_and(|t| t <= most), "{h}");
                 h["command"].as_str().unwrap().to_string()
             })
@@ -2707,7 +2711,7 @@ fn managed_status_line_and_hooks_are_fixed_scripts() {
                 "sh /opt/uran/hooks/report",
                 "sh /opt/uran/hooks/inbox",
                 "python3 -I /opt/uran/hooks/package-denied.py",
-                "[ -z \"$URAN_SECRETS$ANTHROPIC_API_KEY$CLAUDE_CODE_OAUTH_TOKEN$GITHUB_TOKEN\" ] && [ ! -s /secrets/.mask.json ] && [ ! -e /secrets/.paused ] || /usr/bin/python3 -I /opt/uran/hooks/mask-secrets.py"
+                "[ -z \"$URAN_SECRETS$ANTHROPIC_API_KEY$CLAUDE_CODE_OAUTH_TOKEN$GITHUB_TOKEN\" ] && [ ! -s /secrets/.mask.json ] && [ ! -e /secrets/.paused ] && [ ! -e /secrets/.scan-results ] || /usr/bin/python3 -I /opt/uran/hooks/mask-secrets.py"
             ]
         );
         assert_eq!(v["hooks"][event][1]["matcher"], "Bash");
@@ -2715,6 +2719,10 @@ fn managed_status_line_and_hooks_are_fixed_scripts() {
     }
     assert!(v["hooks"].get("UserPromptSubmit").is_none());
     assert_eq!(commands("SessionStart"), ["sh /opt/uran/hooks/lessons"]);
+    assert_eq!(
+        commands("InstructionsLoaded"),
+        ["[ ! -e /secrets/.scan-results ] || /usr/bin/python3 -I /opt/uran/hooks/mask-secrets.py"]
+    );
     // resume 時 context 裡已經有
     assert_eq!(v["hooks"]["SessionStart"][0]["matcher"], "startup|clear|compact");
     assert_eq!(commands("UserPromptExpansion"), ["sh /opt/uran/hooks/report"]);

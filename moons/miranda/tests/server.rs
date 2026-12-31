@@ -36,6 +36,11 @@ async fn start(core: bool) -> u16 {
                     result["action"] = json!("block");
                     result["message"] = json!("why");
                 }
+                if req["op"] == "scan_results" && req["args"]["tool"] != "Broken" {
+                    result["action"] = json!("block");
+                    result["message"] = json!("why");
+                    result["spans"] = json!([[[0, 1]]]);
+                }
                 // session 有值時一併回傳 (空字串為沒有 header)
                 if req["session"].as_str().is_some_and(|s| !s.is_empty()) {
                     result["session"] = req["session"].clone();
@@ -763,6 +768,49 @@ async fn scan_requests_are_strict_and_never_pass_by_default() {
     assert_eq!(http_to(port, "/hook/scan", "GET", &id, b"").await.0, 405);
     let port = start(false).await;
     assert_eq!(http_to(port, "/hook/scan", "POST", &id, ok).await.0, 503);
+}
+
+/// 工具結果的掃描：入口檢查同 /hook/scan；core 沒有明確的回答時 503，由 hook 決定
+#[tokio::test]
+async fn result_scans_are_strict_and_need_a_clear_answer() {
+    let port = start(true).await;
+    let id = [JSON, ("X-Uran-Agent", "reader"), ("X-Uran-Source", "10.231.0.11")];
+    let ask = |tool: &str| {
+        format!(
+            r#"{{"tool":"{tool}","at":"/a","call":"c","replaceable":true,"parts":[{{"name":"Read","text":"x","line":1,"column":1}}]}}"#
+        )
+    };
+    let post = |body: String| async move { http_to(port, "/hook/results", "POST", &id, body.as_bytes()).await };
+    let (status, out) = post(ask("Read")).await;
+    assert_eq!(status, 200, "{out}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v, json!({"action": "block", "message": "why", "spans": [[[0, 1]]]}));
+    assert_eq!(post(ask("Broken")).await.0, 503);
+    let ok = ask("Read");
+    for (a, b) in [
+        (r#""at":"/a","#, ""),
+        (r#""call":"c","#, ""),
+        (r#""replaceable":true"#, r#""replaceable":1"#),
+        (r#""line":1"#, r#""line":-1"#),
+        (r#""column":1"#, r#""column":1,"agent":"other""#),
+        (r#"{"tool":"Read""#, r#"{"tool":"Read","session":"other""#),
+    ] {
+        assert!(ok.contains(a), "{a}");
+        assert_eq!(post(ok.replacen(a, b, 1)).await.0, 400, "{b}");
+    }
+    let seen = SEEN.lock().unwrap().clone();
+    let mine: Vec<_> = seen.iter().filter(|(a, _, _)| a == "reader").collect();
+    assert_eq!(mine.len(), 2);
+    assert_eq!(
+        (mine[0].1.as_str(), mine[0].2.as_str()),
+        ("scan_results", Some("127.0.0.1"))
+    );
+    let ok = ok.as_bytes();
+    assert_eq!(http_to(port, "/hook/results", "POST", &[JSON], ok).await.0, 400);
+    let origin = [JSON, id[1], ("Origin", "http://x")];
+    assert_eq!(http_to(port, "/hook/results", "POST", &origin, ok).await.0, 403);
+    let port = start(false).await;
+    assert_eq!(http_to(port, "/hook/results", "POST", &id, ok).await.0, 503);
 }
 
 /// 合併前的名稱 (core 的 op) 不能直接呼叫；合併的 tool 帶 core 的 op 名稱當選擇也不行

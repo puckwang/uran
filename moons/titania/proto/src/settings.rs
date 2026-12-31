@@ -39,6 +39,7 @@ const LICENSE_MODES: &[&str] = &["off", "warn", "ask"];
 const POLICY: &[&str] = &["deny", "ask", "allow"];
 /// 權限規則的模式 (`mixed`：一組規則各自不同，只由 core 顯示，不能設定)
 const RULE_MODES: &[&str] = &["deny", "ask", "notify", "silent"];
+const SCAN_GROUP: &[&str] = &["off", "notify", "ask", "block"];
 const LSP: &[&str] = &["typescript", "python", "csharp"];
 const DECOY_LOCATIONS: &[&str] = &["system", "home", "root"];
 
@@ -76,6 +77,21 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("tool_scan.mcp", Kind::Bool),
     ("tool_scan.posts", Kind::Bool),
     ("tool_scan.files", Kind::Bool),
+    ("tool_scan.results.enabled", Kind::Bool),
+    ("tool_scan.results.web", Kind::Bool),
+    ("tool_scan.results.mcp", Kind::Bool),
+    ("tool_scan.results.hosts", Kind::Bool),
+    ("tool_scan.results.output", Kind::Bool),
+    ("tool_scan.results.agents", Kind::Bool),
+    ("tool_scan.results.except", Kind::List),
+    ("tool_scan.results.hold_after_read", Kind::Bool),
+    ("tool_scan.results.overrides", Kind::Choice(SCAN_GROUP)),
+    ("tool_scan.results.identity", Kind::Choice(SCAN_GROUP)),
+    ("tool_scan.results.conceal", Kind::Choice(SCAN_GROUP)),
+    ("tool_scan.results.exfil", Kind::Choice(SCAN_GROUP)),
+    ("tool_scan.results.commands", Kind::Choice(SCAN_GROUP)),
+    ("tool_scan.results.verdict", Kind::Choice(SCAN_GROUP)),
+    ("tool_scan.results.hidden", Kind::Choice(SCAN_GROUP)),
     ("agent.prevent_sleep", Kind::Bool),
     ("agent.remote_control", Kind::Bool),
     ("agent.browser_view", Kind::Bool),

@@ -133,9 +133,10 @@
 | `GET`、`POST /api/settings/upstreams` | 私有 registry：清單、新增 `{ecosystem, name, url, auth, credential?, ca?, allow_http?, public_redirect?}` |
 | `POST /api/settings/upstreams/remove`、`…/order` | 移除 `{ecosystem, name}`、順序 `{ecosystem, names}` |
 | `GET`、`POST /api/settings/permissions` | 內建規則與要核准的動作：清單為 `{name, kind, mode, default}`；修改為 `{names, mode}`，`mode` 為 `deny`、`ask`、`notify`、`silent` 或 `null` (恢復預設)。放寬時稽核記 `loosening` |
-| `GET /api/settings/tool-scan` | 內容掃描的規則：`{name, pattern, regex, action, agents, except, tools, paused}` |
+| `GET /api/settings/tool-scan` | 內容掃描的規則：`{name, pattern, regex, action, agents, except, tools, results, paused}` |
 | `POST /api/settings/tool-scan/save` | 新增或修改 `{old, rule}`：`old` 是原本的名稱，新增時為 `null`；`rule` 的欄位同上，都必填 |
 | `POST /api/settings/tool-scan/remove`、`…/try` | 移除 `{name}`；試一段文字 `{pattern, regex, except, text}`，回 `{hits: [[頭, 尾], …]}`，位置以字元計，不存也不記錄 |
+| `POST /api/settings/tool-scan/release` | 解除對話「對外的動作都要核准」`{chat}`。對話的 `scan_hold` 是原因，沒有標記時省略 |
 | `POST /api/settings/upstreams/redirect` | redirect 到公有 registry 時的處理：`{ecosystem, name, public_redirect: deny\|next}`，改成 `next` 為放寬 (稽核記 `loosening`) |
 | `POST /api/settings/upstreams/credential` | 換一個私有 registry 的憑證：`{name, url, credential}`，`url` 與目前設定的不同時拒絕，不回傳值 |
 | `POST /api/repos/remove` | 刪除登記：`{agent, path}` |

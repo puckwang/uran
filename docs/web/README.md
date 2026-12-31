@@ -428,6 +428,7 @@ stateDiagram-v2
 | 追蹤、記下已開啟 | `gitlab.watch`、`gitlab.seen` |
 | 查看、修改內建規則與動作的權限模式 | `permissions.list`、`permissions.set` |
 | 查看、修改內容掃描的規則，試一段文字 | `tool_scan.list`、`tool_scan.save`、`tool_scan.remove`、`tool_scan.try` |
+| 解除對話「對外的動作都要核准」 | `tool_scan.release` |
 | 查看、新增、移除私有套件 registry，換憑證，調整順序與轉向公有 registry 時的處理 | `upstreams.list`、`upstreams.add`、`upstreams.remove`、`upstreams.order`、`upstreams.redirect`、`upstreams.credential` |
 | 刪除 agent 登記的 repo | `repos.remove` |
 | 查看、套用等待確認的設定遷移 | `migrations.list`、`migrations.apply` |

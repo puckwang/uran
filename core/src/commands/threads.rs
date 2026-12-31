@@ -114,6 +114,11 @@ fn untrusted(store: &Store, c: &Chat) -> Result<bool> {
     store.chat_tainted(&c.id)
 }
 
+/// 讀到疑似指示、使用者還沒解除 ([`super::result_scan`])：主對話不能代核准
+fn held(store: &Store, c: &Chat) -> bool {
+    store.scan_held_from(&c.id).map_or(true, |w| w.is_some())
+}
+
 /// 主對話：Agent 開了指揮 (`modes` 含 `coordinate`)、WebUI 開始、不受信任時拒絕。Thread 也可以當主對話，
 /// 層數 (`depth`) 要小於最上層主對話 Agent 的 `thread_depth` (`docs/web/threads.md`「層數」)
 pub(super) fn coordinator(store: &Store, cfg: &Config, c: &Caller) -> Result<()> {
@@ -1343,7 +1348,8 @@ pub(super) fn authority(store: &Store, cfg: &Config, c: &Chat) -> Option<Authori
     // 層數最多 3：更長是資料損壞
     for _ in 0..8 {
         let a = store.agent_of(&cfg.agents, &at).ok()??;
-        if !a.coordinates_on() || at.state == State::Closed || untrusted(store, &at).unwrap_or(true) {
+        if !a.coordinates_on() || at.state == State::Closed || untrusted(store, &at).unwrap_or(true) || held(store, &at)
+        {
             return None;
         }
         let (names, k) = (crate::permits::entry_approves(&a), &a.conduct);
@@ -3058,6 +3064,7 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn, read
         }
         return true;
     }
+    let heard = |text| super::result_scan::from_agents(store, &ctx.home, cfg, &t, text);
     let result = ready.and_then(|untrusted| {
         if for_peers {
             crate::audit::Audit::open_host(&ctx.home.root)
@@ -3085,9 +3092,13 @@ fn start(ctx: &Context, cfg: &Config, store: &Store, j: &chats::QueuedTurn, read
                 user_text: (!for_peers).then_some(shown_text.as_str()),
                 prompt: {
                     let body = if for_peers {
-                        format!("{PEER_PROMPT}{}", peers.prompt())
+                        format!("{PEER_PROMPT}{}", heard(peers.prompt()))
                     } else {
-                        format!("{}{}", thread_prompt(&j.from, j.relay(), task.as_ref()), peers.prompt())
+                        format!(
+                            "{}{}",
+                            thread_prompt(&j.from, j.relay(), task.as_ref()),
+                            heard(peers.prompt())
+                        )
                     };
                     match &lead {
                         Some((l, _)) => format!("{l}\n\n{body}"),
@@ -3335,10 +3346,11 @@ fn deliver(ctx: &Context, cfg: &Config, store: &Store, here: &dyn Fn(&str) -> bo
         let shown = (!shown.is_empty()).then(|| shown.join("\n"));
         let shown = join_notices(shown, (!pending.is_empty()).then(|| notice_of(&pending)));
         let notes = pending;
+        let heard = |text| super::result_scan::from_agents(store, &ctx.home, cfg, &c, text);
         let prompt = match (head.is_empty(), notes.is_empty()) {
-            (true, _) => wake_prompt(&notes),
+            (true, _) => heard(wake_prompt(&notes)),
             (false, true) => head,
-            (false, false) => format!("{head}\n\n{}", updates(&notes)),
+            (false, false) => format!("{head}\n\n{}", heard(updates(&notes))),
         };
         // 其他 Thread 累積的訊息一併附上
         let peers = Peers::pending(store, cfg, &c, MAX_PROMPT.saturating_sub(prompt.len()));
@@ -3368,7 +3380,7 @@ fn deliver(ctx: &Context, cfg: &Config, store: &Store, here: &dyn Fn(&str) -> bo
                 kind: super::agent::SessionKind::Chat,
                 web: true,
                 user_text: None,
-                prompt: format!("{prompt}{}", peers.prompt()),
+                prompt: format!("{prompt}{}", heard(peers.prompt())),
                 task: None,
                 untrusted,
                 from: None,

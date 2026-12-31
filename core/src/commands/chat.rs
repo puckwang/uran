@@ -2870,6 +2870,7 @@ pub fn view(c: &Chat) -> ChatView {
         thread_hosts: Vec::new(),
         unsent: Vec::new(),
         lobby_host: None,
+        scan_hold: None,
         main: None,
         report: c.report.as_ref().map(|r| uran_web_proto::chats::ReportView {
             status: r.status.clone(),

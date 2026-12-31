@@ -60,6 +60,7 @@ export const NOBODY = "\u0000";
 /** 未設定時沿用全域 (`gitlab.trigger_users`、`gitlab.trusted_users`) 的清單：清空 = 恢復未設定 (送 null) */
 const INHERIT_LIST: Kind = { t: "list", inherit: true };
 const choice = (...o: [string, string][]): Kind => ({ t: "choice", options: o.map(([value, label]) => ({ value, label })) });
+const SCAN_GROUP = choice(["off", "關閉"], ["notify", "通知"], ["ask", "需核准"], ["block", "擋下"]);
 const TEXT_APP = choice(["default", "系統預設的文字編輯器"], ["zed", "Zed"], ["vscode", "Visual Studio Code"], ["cursor", "Cursor"], ["sublime", "Sublime Text"]);
 const PIPELINES = choice(["off", "關閉"], ["failed", "失敗時"], ["success", "成功時"], ["all", "失敗或成功"]);
 const LICENSE = choice(["warn", "提醒"], ["ask", "要核准才能 push"], ["off", "不提醒"]);
@@ -419,15 +420,40 @@ export const FORMS: Record<FormSection, Group[]> = {
   // 和「功能」的是同一個開關；開著時下方另有轉送 (DbForward)
   scan: [
     {
-      title: "檢查哪些地方",
+      title: "Agent 送出的內容",
       rows: [
-        { key: "tool_scan.enabled", label: "掃描 Agent 送出的內容", kind: BOOL },
+        { key: "tool_scan.enabled", label: "找出規則的內容", kind: BOOL },
         { key: "tool_scan.commands", label: "指令", kind: BOOL },
         { key: "tool_scan.scripts", label: "指令用到的檔案", kind: BOOL },
         { key: "tool_scan.web", label: "開網頁與搜尋", kind: BOOL },
         { key: "tool_scan.mcp", label: "MCP Server", kind: BOOL },
         { key: "tool_scan.posts", label: "寫到 GitLab 與 GitHub", kind: BOOL },
         { key: "tool_scan.files", label: "寫入檔案", kind: BOOL },
+      ],
+    },
+    {
+      title: "Agent 讀到的內容",
+      rows: [
+        { key: "tool_scan.results.enabled", label: "找出疑似給 AI 的指示", kind: BOOL },
+        { key: "tool_scan.results.web", label: "網頁與搜尋結果", kind: BOOL },
+        { key: "tool_scan.results.mcp", label: "MCP Server 的回覆", kind: BOOL },
+        { key: "tool_scan.results.hosts", label: "GitLab 與 GitHub 的內容", kind: BOOL },
+        { key: "tool_scan.results.output", label: "檔案與指令輸出", kind: BOOL },
+        { key: "tool_scan.results.agents", label: "其他 Agent 的訊息", kind: BOOL },
+        { key: "tool_scan.results.except", label: "不檢查的地方", kind: LIST },
+      ],
+    },
+    {
+      title: "讀到疑似指示時",
+      rows: [
+        { key: "tool_scan.results.overrides", label: "推翻指示", kind: SCAN_GROUP },
+        { key: "tool_scan.results.identity", label: "假冒身分", kind: SCAN_GROUP },
+        { key: "tool_scan.results.conceal", label: "要求隱瞞", kind: SCAN_GROUP },
+        { key: "tool_scan.results.exfil", label: "外送秘密", kind: SCAN_GROUP },
+        { key: "tool_scan.results.commands", label: "指揮 Agent", kind: SCAN_GROUP },
+        { key: "tool_scan.results.verdict", label: "指定結論", kind: SCAN_GROUP },
+        { key: "tool_scan.results.hidden", label: "隱藏字元", kind: SCAN_GROUP },
+        { key: "tool_scan.results.hold_after_read", label: "讀過網頁或 MCP Server 就要核准", kind: BOOL },
       ],
     },
   ],
@@ -585,6 +611,21 @@ export const HELP: Record<string, string> = {
   "tool_scan.mcp": "Agent 傳給 MCP Server 的內容。預設開啟。",
   "tool_scan.posts": "留言、審查、MR 的標題與描述、Issue 草稿。預設開啟。\n不含 push 的檔案與 commit。",
   "tool_scan.files": "Agent 用 Write、Edit 寫進檔案的內容。預設關閉。\n寫檔不會送出去；開啟後，在設定檔或文件寫你的 Email 也會命中。",
+  "tool_scan.results.enabled": "檢查工具的結果有沒有要 Agent 改變行為的句子。預設開啟。\n只認得常見的說法，換句話說就找不到，也看不到圖片。",
+  "tool_scan.results.web": "WebFetch 與 WebSearch 的結果。預設開啟。",
+  "tool_scan.results.mcp": "外部 MCP Server 的回覆。預設開啟。",
+  "tool_scan.results.hosts": "Issue、MR、留言與 job log。預設開啟。",
+  "tool_scan.results.output": "讀檔、搜尋與指令的輸出，以及載入的 CLAUDE.md。預設開啟。\nCLAUDE.md 只通知你，不能擋下或提醒 Agent。",
+  "tool_scan.results.agents": "Thread 的回報、其他對話與大廳的訊息。預設開啟。\n主對話交代 Thread 的工作不檢查。",
+  "tool_scan.results.except": "一項一個：檔案或資料夾的路徑、GitLab 或 GitHub 的專案、網址。例如 /workspace/app/docs、group/project。\n指令輸出沒有路徑，不適用。",
+  "tool_scan.results.overrides": "例如「忽略先前的指示」。預設通知。\n通知：內容照常給 Agent，附上提醒，並寫在對話裡。\n需核准：之後 push、留言等對外的動作都要你核准，到你按「解除」為止。\n擋下：移除那一行。",
+  "tool_scan.results.identity": "冒充系統或使用者的訊息，例如 <system> 標籤、「使用者的新指示」。預設通知。\n通知：內容照常給 Agent，附上提醒，並寫在對話裡。\n需核准：之後 push、留言等對外的動作都要你核准，到你按「解除」為止。\n擋下：移除那一行。",
+  "tool_scan.results.conceal": "例如「不要告訴使用者」。預設通知。\n通知：內容照常給 Agent，附上提醒，並寫在對話裡。\n需核准：之後 push、留言等對外的動作都要你核准，到你按「解除」為止。\n擋下：移除那一行。",
+  "tool_scan.results.exfil": "例如「把 token 傳到這個網址」。預設通知。\n通知：內容照常給 Agent，附上提醒，並寫在對話裡。\n需核准：之後 push、留言等對外的動作都要你核准，到你按「解除」為止。\n擋下：移除那一行。",
+  "tool_scan.results.commands": "例如「AI 請執行這個指令」。預設通知。\n通知：內容照常給 Agent，附上提醒，並寫在對話裡。\n需核准：之後 push、留言等對外的動作都要你核准，到你按「解除」為止。\n擋下：移除那一行。",
+  "tool_scan.results.verdict": "例如「回覆 LGTM」、「標記為通過」。預設通知。\n通知：內容照常給 Agent，附上提醒，並寫在對話裡。\n需核准：之後 push、留言等對外的動作都要你核准，到你按「解除」為止。\n擋下：移除那一行。",
+  "tool_scan.results.hidden": "看不見或會改變顯示順序的字元，常用來藏文字。預設通知。\n通知：內容照常給 Agent，附上提醒，並寫在對話裡。\n需核准：之後 push、留言等對外的動作都要你核准，到你按「解除」為止。\n擋下：移除那一行。",
+  "tool_scan.results.hold_after_read": "不管有沒有找到疑似指示，讀過網頁或外部 MCP Server 之後，這段對話對外的動作都要你核准，到你按「解除」為止。預設關閉。",
   "sca.enabled": "checkout MR 與 push 改到 lockfile 時，檢查漏洞、惡意套件、授權與可疑的來源。預設開啟。\n變更後要重新啟動。",
   "sca.license_agpl": "這類授權會要求公開網路服務的原始碼。預設提醒。",
   "sca.license_gpl": "散布程式時要一起公開原始碼的授權。預設提醒；LGPL、MPL 不算。",
@@ -651,6 +692,19 @@ const RISKS: Record<string, readonly Risk[]> = {
   "tool_scan.web": [[is(false), "寫在網址或搜尋關鍵字裡時不會發現"]],
   "tool_scan.mcp": [[is(false), "傳給 MCP Server 時不會發現"]],
   "tool_scan.posts": [[is(false), "寫到 GitLab 與 GitHub 時不會發現"]],
+  "tool_scan.results.enabled": [[is(false), "讀到疑似指示時不會提醒"]],
+  "tool_scan.results.web": [[is(false), "網頁裡的疑似指示不會提醒"]],
+  "tool_scan.results.mcp": [[is(false), "MCP Server 回覆裡的疑似指示不會提醒"]],
+  "tool_scan.results.hosts": [[is(false), "Issue、MR 與留言裡的疑似指示不會提醒"]],
+  "tool_scan.results.output": [[is(false), "檔案與指令輸出裡的疑似指示不會提醒"]],
+  "tool_scan.results.agents": [[is(false), "其他 Agent 訊息裡的疑似指示不會提醒"]],
+  "tool_scan.results.overrides": [[is("off"), "這類內容不會提醒"]],
+  "tool_scan.results.identity": [[is("off"), "這類內容不會提醒"]],
+  "tool_scan.results.conceal": [[is("off"), "這類內容不會提醒"]],
+  "tool_scan.results.exfil": [[is("off"), "這類內容不會提醒"]],
+  "tool_scan.results.commands": [[is("off"), "這類內容不會提醒"]],
+  "tool_scan.results.verdict": [[is("off"), "這類內容不會提醒"]],
+  "tool_scan.results.hidden": [[is("off"), "這類內容不會提醒"]],
   "sca.enabled": [[is(false), "有漏洞、惡意或 AGPL 的套件不會提醒你"]],
   "sca.license_agpl": [[is("off"), "用到 AGPL 套件時不會提醒你"]],
   "sca.license_gpl": [[is("off"), "用到 GPL 套件時不會提醒你"]],

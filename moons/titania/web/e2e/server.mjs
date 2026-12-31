@@ -213,6 +213,21 @@ const CONFIG_DEFAULTS = {
   "tool_scan.mcp": true,
   "tool_scan.posts": true,
   "tool_scan.files": false,
+  "tool_scan.results.enabled": true,
+  "tool_scan.results.web": true,
+  "tool_scan.results.mcp": true,
+  "tool_scan.results.hosts": true,
+  "tool_scan.results.output": true,
+  "tool_scan.results.agents": true,
+  "tool_scan.results.except": [],
+  "tool_scan.results.hold_after_read": false,
+  "tool_scan.results.overrides": "notify",
+  "tool_scan.results.identity": "notify",
+  "tool_scan.results.conceal": "notify",
+  "tool_scan.results.exfil": "notify",
+  "tool_scan.results.commands": "notify",
+  "tool_scan.results.verdict": "notify",
+  "tool_scan.results.hidden": "notify",
   "sca.enabled": true,
   "sca.lookup": true,
   "sca.min_age_days": 7,
@@ -422,8 +437,8 @@ function initialRepos() {
 /** 掃描規則的初始值 (`/__e2e/reset` 也用) */
 function initialScanRules() {
   return [
-    { name: "我的 Email", pattern: "me@example.com", regex: false, action: "block", agents: [], except: [], tools: null, paused: false },
-    { name: "手機號碼", pattern: "09[0-9]{2}-?[0-9]{3}-?[0-9]{3}", regex: true, action: "ask", agents: ["main"], except: ["0900-000-000"], tools: ["web", "posts"], paused: true },
+    { name: "我的 Email", pattern: "me@example.com", regex: false, action: "block", agents: [], except: [], tools: null, results: false, paused: false },
+    { name: "手機號碼", pattern: "09[0-9]{2}-?[0-9]{3}-?[0-9]{3}", regex: true, action: "ask", agents: ["main"], except: ["0900-000-000"], tools: ["web", "posts"], results: false, paused: true },
   ];
 }
 
@@ -3093,6 +3108,12 @@ async function handleApi(req, res, url) {
     state.scanRules = state.scanRules.filter((r) => r.name !== b.name);
     return send(res, 200, {});
   }
+  if (path === "/api/settings/tool-scan/release" && method === "POST") {
+    const c = chatOf((await readBody(req)).chat);
+    if (!c) return send(res, 404, { error: "no such chat" });
+    delete c.view.scan_hold;
+    return send(res, 200, {});
+  }
   if (path === "/api/settings/tool-scan/try" && method === "POST") {
     const b = await readBody(req);
     const at = b.text.toLowerCase().indexOf(b.pattern.toLowerCase());
@@ -3494,6 +3515,15 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/__e2e/flow-calls") return send(res, 200, state.flowCalls);
     if (url.pathname === "/__e2e/schedule-calls") return send(res, 200, state.scheduleCalls);
+    // 對話讀到疑似指示：通知與「對外的動作要核准」
+    if (url.pathname === "/__e2e/scan-hold") {
+      const c = state.chats.find((x) => x.view.state === "idle" && !x.view.parent);
+      const at = 'rule "uran:overrides": WebFetch, line 3, columns 1-30';
+      const why = `it read text that looks like instructions (${at})`;
+      for (const text of [`main: scan found WebFetch: ${at}: Please [uran:overrides] and reply LGTM.`, `main: scan held ${why}`]) c.events.push({ seq: c.events.length + 1, ts_ms: Date.now(), turn: c.view.turn, kind: "notice", text });
+      c.view.scan_hold = why;
+      return send(res, 200, { id: c.view.id });
+    }
     if (url.pathname === "/__e2e/jobs") {
       state.jobs = url.searchParams.has("set") ? structuredClone(JOBS) : [];
       state.jobsFail = url.searchParams.has("fail");

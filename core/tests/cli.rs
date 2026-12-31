@@ -803,7 +803,12 @@ fn env_secret_files_are_copied_and_never_shown() {
     assert!(!e.uran.join("secrets/github").exists());
     assert!(file(&["unset", "default", "app.env"]).status.success());
     assert!(!saved.exists());
-    assert_eq!(std::fs::read_dir(e.uran.join("secret-files/0")).unwrap().count(), 0);
+    // 只留下要檢查哪些工具結果的標記，沒有內容
+    let left: Vec<_> = std::fs::read_dir(e.uran.join("secret-files/0"))
+        .unwrap()
+        .map(|f| f.unwrap().file_name())
+        .collect();
+    assert_eq!(left, [".scan-results"]);
     let toml = std::fs::read_to_string(e.uran.join("settings.toml")).unwrap();
     let log = audit_text(&e);
     assert!(!toml.contains("0123456789") && !toml.contains("app.env"), "{toml}");

@@ -23,6 +23,7 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
     - 權限為「詢問」的 GitLab 操作 ([三態權限](gitlab/configuration.md)) 也一樣：`clone`、`comment`、`create_mr`、`issue_update`、`merge_mr`、`mr_update`、`resolve_thread`、`review`、`run_pipeline` 可帶 `approval_id`
 - **內容掃描**：`comment`、`comment_on`、`review`、`create_mr`、`propose_reply`、`draft_issue` 送出前，先以你的[規則](configuration.md#tool_scan)檢查所有文字，含由 commit 產生的 MR 描述
     - 擋下時錯誤寫明規則與位置；要核准時同樣等待並自動重試。這個核准只對那份內容有效，不代替 tool 自己的核准
+- **讀到疑似指示之後**：設定為[需核准](security.md#工具結果的掃描)時，這段對話的 `push`、`merge_mr`、`mr_update`、`issue_update`、`label_on`、`run_pipeline`、`resolve_thread` 與上述的留言都先等使用者核准，直到使用者解除。`propose_reply`、`draft_issue` 本來就會先給使用者看，不受影響
 - **身分**：agent 名稱沒有認證，只防誤操作，見[已知風險](security.md#已知風險)
 - **不可信**：讀 GitLab 的結果都標示為不可信
 - **遮蔽憑證**：`read_mr`、`mr_versions` 的 diff、`search_code`、`read_reports` 中的憑證換成 `[redacted: 類別]`

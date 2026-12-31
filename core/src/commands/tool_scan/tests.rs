@@ -6,14 +6,14 @@ use crate::agents::{AgentEntry, EnvironmentConfig, ip_of};
 
 const MAIL: &str = "me@example.com";
 
-struct Fixture {
-    ctx: Context,
-    store: Store,
-    env: Env,
+pub struct Fixture {
+    pub ctx: Context,
+    pub store: Store,
+    pub env: Env,
     _tmp: tempfile::TempDir,
 }
 
-fn fixture(action: ScanAction) -> Fixture {
+pub fn fixture(action: ScanAction) -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
     let home = Home::open_at(&tmp.path().join("uran")).unwrap();
     let mut cfg = Config::default();
@@ -52,7 +52,7 @@ fn fixture(action: ScanAction) -> Fixture {
 }
 
 impl Fixture {
-    fn call(&self, op: &str, agent: &str, source: Value, args: Value) -> Value {
+    pub fn call(&self, op: &str, agent: &str, source: Value, args: Value) -> Value {
         let line = json!({"id": 1, "op": op, "agent": agent, "source": source, "args": args}).to_string();
         serde_json::from_str(&handle_line(&self.store, &self.env, line.as_bytes()).unwrap()).unwrap()
     }
@@ -61,16 +61,16 @@ impl Fixture {
         self.call("tool_scan", agent, source, asked(text))
     }
 
-    fn set(&mut self, f: impl FnOnce(&mut ToolScanConfig)) {
+    pub fn set(&mut self, f: impl FnOnce(&mut ToolScanConfig)) {
         f(&mut self.ctx.cfg.tool_scan);
         self.ctx.cfg.save(&self.ctx.home).unwrap();
     }
 
-    fn saved(&self) -> Config {
+    pub fn saved(&self) -> Config {
         Config::load_readonly(&self.ctx.home).unwrap()
     }
 
-    fn audits(&self) -> String {
+    pub fn audits(&self) -> String {
         std::fs::read_dir(self.ctx.home.path(crate::audit::HOST_DIR))
             .into_iter()
             .flatten()
@@ -79,11 +79,11 @@ impl Fixture {
             .collect()
     }
 
-    fn notices(&self) -> Vec<String> {
+    pub fn notices(&self) -> Vec<String> {
         self.store.notices(100).unwrap().into_iter().map(|n| n.text).collect()
     }
 
-    fn mark(&self) -> Option<String> {
+    pub fn mark(&self) -> Option<String> {
         let dir = super::super::env_secret_files::dir(&self.ctx.home).join("1");
         std::fs::read_to_string(dir.join(".scan")).ok()
     }
@@ -194,24 +194,24 @@ fn posts_are_checked_before_the_op_runs() {
         assert!(e.contains("rule \"my email\": x.0.body, line 1"), "{op}: {e}");
         assert!(!e.contains(MAIL));
     }
-    assert!(
-        check_post(&f.store, &f.env, "main", "checklist_add", &json!({"t": MAIL}))
-            .unwrap()
-            .is_none()
-    );
+    assert!(checked(&f, "main", "checklist_add", &json!({"t": MAIL})).is_none());
     f.set(|c| c.posts = false);
-    assert!(
-        check_post(&f.store, &f.env, "main", "comment", &json!({"body": MAIL}))
-            .unwrap()
-            .is_none()
-    );
+    assert!(checked(&f, "main", "comment", &json!({"body": MAIL})).is_none());
+}
+
+/// 要先回給 Agent 的
+fn checked(f: &Fixture, agent: &str, op: &str, args: &Value) -> Option<Value> {
+    match check_post(&f.store, &f.env, (agent, ""), op, args).unwrap() {
+        Gate::Wait(v) => Some(v),
+        Gate::Go { .. } => None,
+    }
 }
 
 /// 核准的是同一個 Agent、同一個 op 的同一份內容；到期前重送都可以，改過內容要重新核准
 #[test]
 fn an_approved_post_can_be_sent_again_unchanged() {
     let f = fixture(ScanAction::Ask);
-    let post = |agent: &str, op: &str, args: Value| check_post(&f.store, &f.env, agent, op, &args).unwrap();
+    let post = |agent: &str, op: &str, args: Value| checked(&f, agent, op, &args);
     let args = json!({"iid": 3, "body": format!("hi\n{MAIL}")});
     let pending = |r: Option<Value>| r.and_then(|r| r["pending_approval"].as_i64());
     let id = pending(post("main", "comment", args.clone())).expect("asks first");
@@ -257,7 +257,7 @@ fn an_approved_post_can_be_sent_again_unchanged() {
 fn a_scan_approval_is_not_an_approval_of_the_post_itself() {
     let f = fixture(ScanAction::Ask);
     let body = json!({"body": MAIL});
-    let r = check_post(&f.store, &f.env, "main", "comment", &body).unwrap().unwrap();
+    let r = checked(&f, "main", "comment", &body).unwrap();
     let scan = r["pending_approval"].as_i64().unwrap();
     let own = f
         .env
@@ -273,7 +273,7 @@ fn a_scan_approval_is_not_an_approval_of_the_post_itself() {
     assert!(take("other", scan).is_err());
     // 使用者本來就會看過全文的：通知，不另外詢問
     for op in REVIEWED {
-        assert!(check_post(&f.store, &f.env, "main", op, &body).unwrap().is_none());
+        assert!(checked(&f, "main", op, &body).is_none());
     }
     assert_eq!(f.notices().len(), REVIEWED.len());
 }
@@ -287,6 +287,7 @@ fn set(name: &str, pattern: Option<&str>, yes: bool) -> ScanCmd {
         agents: None,
         except: None,
         tools: None,
+        results: None,
         yes,
     }
 }

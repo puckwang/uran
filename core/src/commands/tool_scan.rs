@@ -3,28 +3,31 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uran_web_proto::text::Username;
-use uran_web_proto::tool_scan::{MAX_RULES, ScanAction, ScanRemove, ScanSave, ScanTool, ScanTried, ScanTry};
+use uran_web_proto::tool_scan::{
+    MAX_RULES, ScanAction, ScanRemove, ScanSave, ScanSource, ScanTool, ScanTried, ScanTry,
+};
 
 use super::daemon::{Env, payload_hash};
 use super::web::{self, Masker, OpResult, audit_first, load_cfg, to_value, write_lock};
-use super::{Context, policy};
+use super::{Context, policy, result_scan};
 use crate::cli::ScanCmd;
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::home::Home;
 use crate::sanitize::terminal_safe;
 use crate::tasks::Store;
+use crate::tool_scan::results::{Group, ResultScan};
 use crate::tool_scan::{Part, Report, Rule, ToolScanConfig, scan, try_text};
 
 /// 一次最多幾段、合計幾個 bytes (hook 的內容分段送；miranda 的 body 上限 256 KiB)
-const MAX_PARTS: usize = 200;
-const MAX_BYTES: usize = 512 * 1024;
-const MAX_NAME: usize = 200;
+pub(super) const MAX_PARTS: usize = 200;
+pub(super) const MAX_BYTES: usize = 512 * 1024;
+pub(super) const MAX_NAME: usize = 200;
 /// 通知的 `kind`，也是使用者核准的動作
 pub const ACTION: &str = "tool scan";
-const NOTICE: &str = "tool_scan";
+pub(super) const NOTICE: &str = "tool_scan";
 /// 每個 Agent 每分鐘最多幾則：反覆重試不會擠掉其他通知
-const NOTICES_PER_MINUTE: i64 = 30;
+pub(super) const NOTICES_PER_MINUTE: i64 = 30;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -71,6 +74,16 @@ pub fn op(store: &Store, env: &Env, (agent, session): (&str, &str), source: Opti
         })
         .collect();
     let r = scan(&cfg.tool_scan, agent, cfg.agents.contains_key(agent), &parts)?;
+    // 讀到疑似指示的對話：連到外部的要使用者核准，除非規則已經擋下或詢問
+    if r.action().is_none_or(|a| a == ScanAction::Notify)
+        && result_scan::goes_out(&parts)
+        && let Some(why) = result_scan::held(store, agent, session)
+    {
+        let why = held_message(&why);
+        audit(env, agent, &a.tool, ScanAction::Ask, json!([{"at": why}]), "");
+        super::chat::scan_asked(agent, session, &a.tool, &a.tool_use_id, &why);
+        return Ok(json!({"action": "ask", "message": why}));
+    }
     let Some(action) = r.action() else {
         return Ok(json!({"action": null}));
     };
@@ -81,12 +94,12 @@ pub fn op(store: &Store, env: &Env, (agent, session): (&str, &str), source: Opti
     Ok(json!({"action": action, "message": message(action, &r)}))
 }
 
-fn valid_tool(t: &str) -> bool {
+pub(super) fn valid_tool(t: &str) -> bool {
     (1..=128).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_graphic())
 }
 
 /// 位置的名稱是檔案路徑或參數名稱，由容器送來
-fn shown_name(s: &str) -> String {
+pub(super) fn shown_name(s: &str) -> String {
     crate::approval_text::one_line(s, 120)
 }
 
@@ -100,6 +113,10 @@ fn message(action: ScanAction, r: &Report) -> String {
         ScanAction::Ask => format!("uran: needs the user's approval because of {}", r.places()),
         ScanAction::Notify => format!("uran: the user is notified because of {}", r.places()),
     }
+}
+
+fn held_message(why: &str) -> String {
+    format!("uran: needs the user's approval because {why}")
 }
 
 /// 通知與稽核。擋下的結果不因為記錄失敗而改變；要核准的由核准的卡片告訴使用者
@@ -155,7 +172,7 @@ const REVIEWED: &[&str] = &["propose_reply", "draft_issue"];
 /// 掃描的核准以內容比對 ([`check_text`])，重送時帶的編號不能再交給 op 自己的關卡 (會當成那一關已經核准)
 pub fn take_approval(store: &Store, agent: &str, op: &str, args: &mut Value) -> Result<()> {
     let id = args.get("approval_id").and_then(Value::as_i64);
-    if POSTS.contains(&op)
+    if (POSTS.contains(&op) || result_scan::is_outward(op))
         && let Some(id) = id
         && let Some(a) = store.approval(id)?
         && a.action == ACTION
@@ -170,10 +187,33 @@ pub fn take_approval(store: &Store, agent: &str, op: &str, args: &mut Value) -> 
     Ok(())
 }
 
-/// 寫到 GitLab、GitHub 前：`Some` 是要先回給 Agent 的 (等使用者核准)
-pub fn check_post(store: &Store, env: &Env, agent: &str, op: &str, args: &Value) -> Result<Option<Value>> {
-    if !POSTS.contains(&op) {
-        return Ok(None);
+/// 寫到 GitLab、GitHub 前的檢查
+pub enum Gate {
+    /// 可以做。`held`：讀到疑似指示的對話，使用者核准的這一次 ([`once`])
+    Go { held: Option<i64> },
+    /// 等使用者核准：先回給 Agent 的
+    Wait(Value),
+}
+
+/// 核准只給一次：呼叫的參數沒有要 push 的 commit，再 push 就是別的內容。沒做成的放回去
+pub fn once(store: &Store, held: Option<i64>, act: impl FnOnce() -> Result<Value>) -> Result<Value> {
+    let Some(id) = held else { return act() };
+    if !store.take_approval(id)? {
+        return Err(Error::new("the approval was used or has expired; call this tool again"));
+    }
+    let done = act();
+    if done.as_ref().map_or(true, |v| v.get("pending_approval").is_some()) {
+        store.untake_approval(id)?;
+    }
+    done
+}
+
+/// 寫到 GitLab、GitHub 前
+pub fn check_post(store: &Store, env: &Env, (agent, session): (&str, &str), op: &str, args: &Value) -> Result<Gate> {
+    let go = Ok(Gate::Go { held: None });
+    let posts = POSTS.contains(&op);
+    if !posts && !result_scan::is_outward(op) {
+        return go;
     }
     let mut args = args.clone();
     // 同一份內容帶著別的關卡的核准重送時，沿用這裡已核准的
@@ -183,7 +223,48 @@ pub fn check_post(store: &Store, env: &Env, agent: &str, op: &str, args: &Value)
     }
     let mut parts = Vec::new();
     strings(&args, "", &mut parts);
-    check_text(store, env, agent, op, &args, parts)
+    if posts && let Some(wait) = check_text(store, env, agent, op, &args, parts.clone())? {
+        return Ok(Gate::Wait(wait));
+    }
+    if REVIEWED.contains(&op) {
+        return go;
+    }
+    let Some(why) = result_scan::held(store, agent, session) else {
+        return go;
+    };
+    let summary = |full: &str| crate::approval_text::held(agent, op, &why, full);
+    let (id, approved) = approval(store, env, agent, (op, "held"), &args, &parts, summary)?;
+    if approved {
+        return Ok(Gate::Go { held: Some(id) });
+    }
+    Ok(Gate::Wait(json!({"pending_approval": id, "message": format!(
+        "{}; nothing was done. When approval_status {id} is approved, call this tool again with exactly the same arguments",
+        held_message(&why)
+    )})))
+}
+
+/// 請使用者核准這份內容：編號，與是不是已經核准
+fn approval(
+    store: &Store,
+    env: &Env,
+    agent: &str,
+    (op, why): (&str, &str),
+    bound: &Value,
+    parts: &[Part],
+    summary: impl Fn(&str) -> String,
+) -> Result<(i64, bool)> {
+    let hash = payload_hash(
+        &json!({"op": ACTION, "of": op, "why": why, "agent": agent, "args": bound,
+        "text": parts.iter().map(|p| &p.text).collect::<Vec<_>>()}),
+    );
+    let full = parts
+        .iter()
+        .map(|p| format!("{}:\n{}", p.name, p.text))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let id = env.request_approval_of(store, 0, agent, ACTION, &hash, &summary(&full), "", &full)?;
+    let done = store.approval(id)?.is_some_and(|a| a.status == "approved");
+    Ok((id, done))
 }
 
 /// uran 自己組成的文字 (由 commit 產生的 MR 描述)
@@ -215,17 +296,10 @@ pub fn check_text(
             Err(Error::new(message(action, &r)))
         }
         ScanAction::Ask => {
-            let hash = payload_hash(&json!({"op": ACTION, "of": op, "agent": agent, "args": bound,
-                "text": parts.iter().map(|p| &p.text).collect::<Vec<_>>()}));
-            let full = parts
-                .iter()
-                .map(|p| format!("{}:\n{}", p.name, p.text))
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            let summary = crate::approval_text::tool_scan(agent, op, &r.places(), &full);
-            let ap = env.request_approval_of(store, 0, agent, ACTION, &hash, &summary, "", &full)?;
-            // 核准的是這份內容：到期前重送都可以
-            if store.approval(ap)?.is_some_and(|a| a.status == "approved") {
+            let summary = |full: &str| crate::approval_text::tool_scan(agent, op, &r.places(), full);
+            // 規則核准的是這份內容：到期前重送都可以
+            let (ap, approved) = approval(store, env, agent, (op, "rule"), bound, &parts, summary)?;
+            if approved {
                 return Ok(None);
             }
             record(store, env, agent, op, action, &r);
@@ -261,7 +335,15 @@ fn strings(v: &Value, at: &str, out: &mut Vec<Part>) {
 
 /// 容器內的標記檔內容：要檢查的工具類別 (沒有規則的名稱與值)；不用檢查時為 `None`
 pub fn marker(cfg: &Config) -> Option<String> {
-    let on = cfg.tool_scan.tools_on();
+    let mut on = cfg.tool_scan.tools_on();
+    // 讀到疑似指示後要詢問的 ([`result_scan::goes_out`])
+    if result_scan::holds(cfg) {
+        for t in [ScanTool::Commands, ScanTool::Web, ScanTool::Mcp] {
+            if !on.contains(&t) {
+                on.push(t);
+            }
+        }
+    }
     (!on.is_empty()).then(|| on.iter().map(|t| t.as_str()).collect::<Vec<_>>().join(" "))
 }
 
@@ -319,6 +401,9 @@ fn event(op: &str, name: &str, old: &ToolScanConfig, new: &ToolScanConfig) -> Va
 }
 
 pub fn cli(ctx: &mut Context, cmd: ScanCmd) -> Result<()> {
+    if let ScanCmd::Release { chat } = &cmd {
+        return result_scan::cli(ctx, chat.as_deref());
+    }
     if cmd == ScanCmd::List {
         return list(&ctx.cfg);
     }
@@ -345,7 +430,7 @@ pub fn cli(ctx: &mut Context, cmd: ScanCmd) -> Result<()> {
     };
     let paused = |n: &str, paused: bool| put(&old, Some(n), n, Rule { paused, ..current(n)? });
     let (op, name, new, yes) = match cmd {
-        ScanCmd::List | ScanCmd::Try { .. } => unreachable!("handled above"),
+        ScanCmd::List | ScanCmd::Try { .. } | ScanCmd::Release { .. } => unreachable!("handled above"),
         ScanCmd::Set {
             name,
             pattern,
@@ -354,6 +439,7 @@ pub fn cli(ctx: &mut Context, cmd: ScanCmd) -> Result<()> {
             agents,
             except,
             tools,
+            results,
             yes,
         } => {
             let was = old.tool_scan.rules.get(&name);
@@ -375,6 +461,7 @@ pub fn cli(ctx: &mut Context, cmd: ScanCmd) -> Result<()> {
                 agents: agents.map_or(kept.agents, |l| cleared(l, "all")),
                 except: except.map_or(kept.except, |l| cleared(l, "none")),
                 tools,
+                results: results.unwrap_or(kept.results),
                 paused: kept.paused,
             };
             let new = put(&old, was.map(|_| name.as_str()), &name, rule)?;
@@ -406,6 +493,24 @@ fn tool(s: &str) -> Result<ScanTool> {
     serde_json::from_value(json!(s)).map_err(|_| Error::new(format!("--tool is one of {all}, or shared")))
 }
 
+/// 結果的檢查與內建規則；修改用 `uran config set tool_scan.results.<鍵>`
+fn print_results(r: &ResultScan) {
+    let on: Vec<_> = ScanSource::ALL
+        .into_iter()
+        .filter(|s| r.source(*s))
+        .map(ScanSource::as_str)
+        .collect();
+    let on = if on.is_empty() { "nothing".into() } else { on.join(", ") };
+    println!("results: {}; checks {on}", if r.enabled { "on" } else { "off" });
+    for g in Group::ALL {
+        println!(
+            "uran:{}\t{}",
+            g.as_str(),
+            json!(r.group(g)).as_str().unwrap_or_default()
+        );
+    }
+}
+
 fn list(cfg: &Config) -> Result<()> {
     let on = cfg
         .tool_scan
@@ -418,6 +523,7 @@ fn list(cfg: &Config) -> Result<()> {
         "scan: {state}; checks {}",
         if on.is_empty() { "nothing".into() } else { on.join(", ") }
     );
+    print_results(&cfg.tool_scan.results);
     for (name, r) in &cfg.tool_scan.rules {
         let kind = if r.regex { "regex" } else { "string" };
         let mut line = format!(
@@ -436,6 +542,9 @@ fn list(cfg: &Config) -> Result<()> {
         }
         if !r.except.is_empty() {
             line += &format!("\texcept: {}", r.except.join(", "));
+        }
+        if r.results {
+            line += "\tchecks results";
         }
         if r.paused {
             line += "\tpaused";
@@ -499,4 +608,4 @@ pub fn try_rule(a: &ScanTry) -> OpResult {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

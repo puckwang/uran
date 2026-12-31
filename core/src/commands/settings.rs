@@ -237,6 +237,21 @@ const KEYS: &[&str] = &[
     "tool_scan.mcp",
     "tool_scan.posts",
     "tool_scan.files",
+    "tool_scan.results.enabled",
+    "tool_scan.results.web",
+    "tool_scan.results.mcp",
+    "tool_scan.results.hosts",
+    "tool_scan.results.output",
+    "tool_scan.results.agents",
+    "tool_scan.results.except",
+    "tool_scan.results.hold_after_read",
+    "tool_scan.results.overrides",
+    "tool_scan.results.identity",
+    "tool_scan.results.conceal",
+    "tool_scan.results.exfil",
+    "tool_scan.results.commands",
+    "tool_scan.results.verdict",
+    "tool_scan.results.hidden",
     "agent.prevent_sleep",
     "agent.remote_control",
     "agent.browser_view",
@@ -420,6 +435,21 @@ const LEVELS: &[(&str, Level)] = &[
     ("tool_scan.mcp", Level::Direct),
     ("tool_scan.posts", Level::Direct),
     ("tool_scan.files", Level::Direct),
+    ("tool_scan.results.enabled", Level::Direct),
+    ("tool_scan.results.web", Level::Direct),
+    ("tool_scan.results.mcp", Level::Direct),
+    ("tool_scan.results.hosts", Level::Direct),
+    ("tool_scan.results.output", Level::Direct),
+    ("tool_scan.results.agents", Level::Direct),
+    ("tool_scan.results.except", Level::Direct),
+    ("tool_scan.results.hold_after_read", Level::Direct),
+    ("tool_scan.results.overrides", Level::Direct),
+    ("tool_scan.results.identity", Level::Direct),
+    ("tool_scan.results.conceal", Level::Direct),
+    ("tool_scan.results.exfil", Level::Direct),
+    ("tool_scan.results.commands", Level::Direct),
+    ("tool_scan.results.verdict", Level::Direct),
+    ("tool_scan.results.hidden", Level::Direct),
     ("agent.prevent_sleep", Level::Direct),
     // 重新開啟是放寬 (--yes，WebUI 稽核記 loosening)
     ("agent.remote_control", Level::Direct),
@@ -1104,7 +1134,7 @@ pub(super) fn loosening_what(old: &Config, new: &Config) -> &'static str {
     } else if sca_loosened(old, new) {
         "reports less about dependencies, or sends more package names to registries and deps.dev"
     } else if new.tool_scan.loosens(&old.tool_scan) {
-        "checks less of what agents send out against your scan rules (uran scan)"
+        "checks less of what agents send out or read (uran scan)"
     } else if web_session_longer(old, new) {
         "keeps WebUI logins valid or unattended chat turns running for longer"
     } else if quota_resume_loosened(old, new) {

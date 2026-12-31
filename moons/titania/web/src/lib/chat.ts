@@ -945,8 +945,12 @@ const RUN_LINE = /^flowrun:([1-9][0-9]{0,14}):(start|done|stopped):(.+)$/;
 const QUEUE_NOT_SENT = "queued messages were not sent: ";
 const NOT_SENT = "not sent: ";
 
-/** 顯示成流程的進度卡、沒送出的訊息：不是喚醒 Agent 的通知，不標表情 */
+/** 讀到疑似指示 (core 的 `result_scan.rs`) */
+const SCAN_LINE = /^[a-z][a-z0-9-]*: scan (?:found|removed|held) /;
+
+/** 顯示成流程的進度卡、沒送出的訊息、讀到疑似指示：不是喚醒 Agent 的通知，不標表情 */
 function marksReaction(text: string): boolean {
+  if (SCAN_LINE.test(text)) return false;
   const first = noticeLines(text)[0];
   return first !== undefined && first.kind !== "unsent" && !(first.kind === "run" && first.state === "start");
 }

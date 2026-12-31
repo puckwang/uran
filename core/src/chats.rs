@@ -817,6 +817,7 @@ impl Store {
                 self.conn
                     .execute("UPDATE auto_runs SET chat_id = NULL WHERE chat_id = ?1", [id])
                     .map_err(|e| self.db(e))?;
+                self.scan_release(id)?;
                 self.conn
                     .execute("DELETE FROM chat_wakes WHERE chat = ?1", [id])
                     .map_err(|e| self.db(e))?;
