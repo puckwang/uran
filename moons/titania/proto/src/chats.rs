@@ -384,6 +384,9 @@ pub struct SlashCommand {
     /// 參數的說明 (`argument-hint`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
+    /// 只有寫在訊息開頭才有效 (`/compact`，與 Agent 不能自己用的 Skill)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub start_only: bool,
 }
 
 /// `chats.stop`、`chats.close`

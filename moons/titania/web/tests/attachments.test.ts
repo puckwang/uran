@@ -1,9 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
-import type { SlashCommand } from "../src/api/types";
 import { addAttachments, attachments, beginSend, clearAttachments, fileName, MAX_FILE_BYTES, PART, removeAttachment, sendFailed, uploadAll } from "../src/lib/attachments";
 import { base64 } from "../src/lib/base64";
 import { chatDraft, clearChatDrafts, stashDrafts } from "../src/lib/chatDrafts";
-import { commandChoices, permitState, splitFiles } from "../src/lib/chat";
+import { permitState, splitFiles } from "../src/lib/chat";
 
 const file = (name: string, size: number, type = "") => new File([new Uint8Array(size).map((_, i) => i % 251)], name, { type });
 const calls: { agent?: string; name?: string; bytes?: number; id?: string; offset: number; data: string }[] = [];
@@ -132,13 +131,6 @@ it("訊息後面的檔案：拆出來，不顯示路徑；排入後合併的也�
   expect(splitFiles(`${block(png)}\n\n二`)).toEqual({ text: "二", files: [f] });
   // 不是這個格式：原文照樣顯示
   for (const t of ["hi", block("- /uploads/../x (file, 1 bytes)"), block(`- /etc/${ID}/a (file, 1 bytes)`), `x ${block(png)}`]) expect(splitFiles(t)).toEqual({ text: t, files: [] });
-});
-
-it("/ 選單：開頭相同的在前；開始打參數後不列", () => {
-  const all: SlashCommand[] = [{ name: "code-review" }, { name: "review" }, { name: "simplify" }];
-  expect(commandChoices("/", all)).toHaveLength(3);
-  expect(commandChoices("/Rev", all).map((c) => c.name)).toEqual(["review", "code-review"]);
-  for (const t of ["", "review", "/review ", "/review x", "a /review"]) expect(commandChoices(t, all)).toEqual([]);
 });
 
 it("立即送出而中斷的詢問：不算拒絕或逾時", () => {

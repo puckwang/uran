@@ -155,7 +155,7 @@ test("/ 選單：列出 Skill，鍵盤選取，打完名稱按 Enter 直接送�
   const box = page.getByRole("textbox", { name: "第一句" });
   const menu = page.getByRole("listbox", { name: "流程與 Skill" });
   await box.fill("/");
-  await expect(menu.getByRole("option")).toHaveCount(3);
+  await expect(menu.getByRole("option")).toHaveCount(4);
   await expect(menu).toContainText("檢查目前的變更有沒有錯");
   await box.press("ArrowDown");
   await box.press("Enter");
@@ -167,6 +167,77 @@ test("/ 選單：列出 Skill，鍵盤選取，打完名稱按 Enter 直接送�
   await expect(menu).toBeVisible();
   await box.press("Enter");
   await expect(page.locator(".ch-bubble").first()).toContainText("/simplify");
+});
+
+test("句子中間也能選 Skill：標出會用到的，送出後在對話裡是標籤；路徑與「和/或」不列", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/chats/new");
+  const box = page.getByRole("textbox", { name: "第一句" });
+  const menu = page.getByRole("listbox", { name: "流程與 Skill" });
+  const marks = page.locator(".cmp-marks mark");
+  await box.pressSequentially("和/或、src/co");
+  await expect(menu).toHaveCount(0);
+  await box.fill("");
+  await box.pressSequentially("改好這段後用/con");
+  await expect(menu.getByRole("option")).toHaveText([/concise:concise/]);
+  await box.press("Enter");
+  await expect(box).toHaveValue("改好這段後用/concise:concise ");
+  await expect(marks).toHaveText(["/concise:concise"]);
+  // 換行後，只能寫在開頭的 /compact 不列
+  await box.press("Shift+Enter");
+  await box.pressSequentially("再 /");
+  await expect(menu.getByRole("option")).toHaveCount(3);
+  await box.pressSequentially("simplify");
+  await expect(marks).toHaveCount(2);
+  // 名稱已經打完：Enter 直接送出
+  await box.press("Enter");
+  const said = page.locator(".ch-bubble").first();
+  await expect(said).toContainText("改好這段後用/concise:concise");
+  await expect(said.locator(".ch-skill")).toHaveText(["/concise:concise", "/simplify"]);
+  // 回到前面插入：後面的文字與游標不變
+  const next = page.getByRole("textbox", { name: "下一句" });
+  await next.fill("先，再送出");
+  await next.press("Home");
+  await next.press("ArrowRight");
+  await next.pressSequentially("/simp");
+  await next.press("Tab");
+  await next.pressSequentially("一下");
+  await expect(next).toHaveValue("先/simplify 一下，再送出");
+});
+
+test("句子中的選單不搶走 Enter 與上下鍵", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/chats/new");
+  const box = page.getByRole("textbox", { name: "第一句" });
+  const menu = page.getByRole("listbox", { name: "流程與 Skill" });
+  const caret = () => box.evaluate((e: HTMLTextAreaElement) => e.selectionStart);
+  await box.fill("第一行有很多字\n/simplify\n最後");
+  await box.evaluate((e: HTMLTextAreaElement) => e.setSelectionRange(7, 7));
+  await box.press("ArrowDown");
+  await box.press("ArrowDown");
+  await box.press("ArrowDown");
+  await expect.poll(caret).toBeGreaterThan(17);
+  await expect(menu).toHaveCount(0);
+  // 不是 Skill 的 `/字` 不換掉；只打了 `/` 也直接送出
+  await box.fill("測 /review /");
+  await expect(menu).toBeVisible();
+  await box.press("Enter");
+  await expect(page.locator(".ch-bubble").first()).toContainText("測 /review /");
+});
+
+test("標示與輸入框的文字對齊：折行、超過 10 行捲動時也一樣", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/chats/new");
+  const box = page.getByRole("textbox", { name: "第一句" });
+  await box.fill(`${"很長的一句話 with words ".repeat(30)}\n${"行\n".repeat(12)}最後用 /simplify\n`);
+  await expect(page.locator(".cmp-marks mark")).toHaveCount(1);
+  const same = () =>
+    page.locator(".cmp-text").evaluate((e) => {
+      const [m, t] = [e.querySelector(".cmp-marks")!, e.querySelector("textarea")!];
+      return { h: m.scrollHeight - t.scrollHeight, w: m.clientWidth - t.clientWidth, top: m.scrollTop - t.scrollTop, long: t.scrollHeight > t.clientHeight };
+    });
+  await box.evaluate((e) => e.scrollTo(0, 9999));
+  await expect.poll(same).toEqual({ h: 0, w: 0, top: 0, long: true });
 });
 
 /** 擋下送出：`release` 讓它繼續，`fail` 為 true 時回 503 */

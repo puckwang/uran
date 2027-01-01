@@ -158,11 +158,16 @@ titania 只轉送請求與顯示結果，不啟動程序，也不保存對話。
 
 ### `/` 指令
 
-輸入 `/` 時列出[流程](flows.md#在對話中)與這個 Agent 可用的 Skill、指令，以 ↑↓、Enter 或 Tab 選。例如 `/code-review src/`。
+在訊息的任何位置輸入 `/`，列出這個 Agent 可用的 Skill；在開頭另外列出[流程](flows.md#在對話中)與指令。以 ↑↓、Enter 或 Tab 選，一則可以用好幾個。例如 `/code-review src/`、`改好後用 /simplify 整理`。
 
 - **清單**：使用者層級與 plugin 的 Skill、指令 (`~/.uran/claude/`)，Agent 上一個回合回報的 Skill (含 repo 與 Claude Code 內建的)，以及 `/compact`
     - 不列 `user-invocable: false` 的，以及改設定、只適用終端機或自己排程的內建 Skill
-- **展開**：第一個字是清單上的 `/名稱` 時由 claude 展開。這一句自己成為一個回合，不與其他排入的訊息合併，也不在回合進行中交給 Agent
+- **在開頭**：第一個字是清單上的 `/名稱`，後面沒有提到其他 Skill 時由 claude 展開。這一句自己成為一個回合，不與其他排入的訊息合併，也不在回合進行中交給 Agent
+- **在其他位置，或一則用好幾個**：claude 不展開，uran 在訊息後面加一句，請 Agent 以 Skill tool 使用 (最多 10 個)；你的原文不變，畫面上不顯示這一句。主對話轉給 Thread 的訊息也一樣
+    - `/` 前面要是空白、中文、標點或括號：路徑、網址、日期與程式碼裡的不算。直接接在中文後面時，打了名稱的第一個字才列出，所以「和/或」不會跳出選單
+    - 認得的名稱在輸入框裡有底色，送出後在對話中是標籤
+    - `/compact` 與 `disable-model-invocation: true` 的 Skill 只在開頭有效：Agent 不能自己用；寫在它們後面的都是參數。只有名稱的 Skill (專案的) 不知道有沒有這個設定，照樣請 Agent 用，被拒絕時它會告訴你
+    - [大廳](lobby.md)沒有選單與標示，但打了名稱同樣有效
 - **不在清單上的** (例如 `/clear`)：當成一般文字送出，不執行
 
 ### 附加檔案
@@ -497,7 +502,7 @@ Agent 以 Claude Code 的 Task 工具列出的步驟與狀態，WebUI 顯示為�
 | `POST /api/chats/unqueue` | 取消排入：`{id, queue_id}` |
 | `POST /api/chats/unsend` | 取消[等其他主機連上](../hosts.md#指揮)才送的工作：`{id, work}`，已送出時回 409 |
 | `POST /api/chats/send-now` | 立即送出排入的一則：`{id, queue_id}`；沒有進行中的回合、訊息已送出或不是你的時 409 |
-| `GET /api/chats/commands?agent=` | 可用的 [`/名稱`](#-指令)：`{commands: [{name, description?, hint?}]}` |
+| `GET /api/chats/commands?agent=` | 可用的 [`/名稱`](#-指令)：`{commands: [{name, description?, hint?, start_only?}]}` |
 | `POST /api/chats/upload` | 附加檔案，一段最多 512 KiB (base64)：第一段 `{agent, name, bytes, offset: 0, data}`，之後 `{id, offset, data}`，`offset` 要等於已收到的長度；回 `{id, …}` |
 | `GET /api/chats/upload-part?id=&part=` | 附加的圖片的第 `part` 段，格式同下面的 `image`；不是圖片時拒絕 |
 | `POST /api/chats/stop` | 停止回合：`{id}` |

@@ -1775,6 +1775,8 @@ export interface SlashCommand {
   description?: string;
   /** 參數的說明 */
   hint?: string;
+  /** 只有寫在訊息開頭才有效 */
+  start_only?: boolean;
 }
 
 /** `/api/chats/threads` */

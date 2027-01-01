@@ -1463,6 +1463,7 @@ const SLASH = [
   { name: "code-review", description: "檢查目前的變更有沒有錯", hint: "[low|medium|high]" },
   { name: "concise:concise", description: "把文字寫得簡單扼要" },
   { name: "simplify" },
+  { name: "compact", start_only: true },
 ];
 
 /** core 在訊息後面附上的檔案 */

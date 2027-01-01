@@ -1791,6 +1791,19 @@ mod tests {
             // 頂層的 volumes 只有一個 (重複的 key 是無效的 YAML)
             assert_eq!(y.matches("\nvolumes:\n").count(), 1, "{y}");
         }
+        // 對外網路同時經 manager：服務都在 networks、volumes 之前，每個服務與頂層的 key 只出現一次
+        cfg.host_access.enabled = true;
+        cfg.host_access.uplink = true;
+        cfg.host_access.follows = Some("SHA256:x".into());
+        let y = render_compose_environments_with(&cfg, false, &Default::default(), &placed);
+        let at = |key: &str| {
+            assert_eq!(y.matches(key).count(), 1, "{key}\n{y}");
+            y.find(key).unwrap()
+        };
+        let services = ["oberon", "oberon-github", "uplink", "egress-oberon"].map(|s| at(&format!("\n  {s}:\n")));
+        assert!(services.iter().all(|s| *s < at("\nnetworks:\n")), "{y}");
+        assert!(at("\nnetworks:\n") < at("\nvolumes:\n"), "{y}");
+        cfg.host_access = Default::default();
         let podman = render_compose_environments_with(&cfg, true, &Default::default(), &placed);
         assert!(
             !podman.contains("files-dev") && !podman.contains("\nvolumes:"),
