@@ -50,3 +50,4 @@ pub mod transcript;
 pub mod trend;
 pub mod uplink;
 pub mod vault;
+pub mod vm_files;

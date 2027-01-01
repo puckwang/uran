@@ -11,6 +11,7 @@ import { StaleNote } from "../components/Conflict";
 import { ClaudeLayers } from "../components/ClaudeLayers";
 import { Icon } from "../components/Icon";
 import { Waiting } from "../components/Orbit";
+import { useFeatures } from "../lib/features";
 import { Btn, Cmd, Confirm, Field, InfoTip, LIVE_HELP, CmdBar, DetailTitle, Empty, GridCount, LoadBar, LoadFailed, MessageBar, SortTh, Txt, When } from "../components/ui";
 import { useSort } from "../lib/sort";
 import { firstLines } from "../lib/approvals";
@@ -461,11 +462,14 @@ export function Mirrors() {
   const rows = sorted ?? [];
   const act = useAction();
   const [ask, setAsk] = useState<MirrorView | null>(null);
+  const [clearing, setClearing] = useState(false);
+  const features = useFeatures();
   const name = (m: MirrorView) => (m.project ? clean(m.project) : `#${m.project_id}`);
   return (
     <>
       <CmdBar>
         <Cmd icon="refresh" label="重新整理" onClick={reload} busy={refreshing} />
+        {features.ready && !features.off("agent.vm_cache") && <Cmd icon="x" label="清除套件快取" danger disabled={act.busy} onClick={() => setClearing(true)} />}
         <InfoTip id="mirror-help" text={MIRROR_HELP} label="Mirror 的說明" />
       </CmdBar>
       <MessageBar error={(data && error) ?? act.error} notice={act.notice} onClose={act.error ? () => act.setError(null) : undefined} />
@@ -514,6 +518,21 @@ export function Mirrors() {
         </table>
       </div>
       <GridCount n={rows.length} />
+      <Confirm
+        message={clearing ? "清除全部 Agent 的套件快取？" : null}
+        facts={[
+          ["清除", "npm、NuGet、pip、uv、Cargo 下載的套件與 Cargo 的編譯中間檔"],
+          ["之後", "下次安裝重新下載，下次編譯從頭開始"],
+        ]}
+        title="清除套件快取"
+        confirmLabel="清除"
+        danger
+        onCancel={() => setClearing(false)}
+        onConfirm={() => {
+          setClearing(false);
+          void act.run(() => api("/api/cache/clear", { method: "POST", body: {} }), "已清除套件快取");
+        }}
+      />
       <Confirm
         message={ask ? `刪除 ${name(ask)} 的 mirror？` : null}
         facts={[

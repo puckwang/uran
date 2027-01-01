@@ -125,6 +125,26 @@ pub fn run_files(cmd: &mut Command, stdin: Stdio, stdout: Stdio, timeout: Durati
     })
 }
 
+/// 同 [`run_files`]，stdin 為空；stdout 由這裡寫進 `out`，超過 `max` 位元組即為錯誤 (輸出來自容器，不能讓它寫滿硬碟)
+pub fn run_capped(cmd: &mut Command, out: std::fs::File, max: u64, timeout: Duration) -> Result<()> {
+    use std::io::Read;
+    let (from, to) = std::io::pipe().map_err(|e| Error::io("pipe", e))?;
+    let copier = std::thread::spawn(move || {
+        let mut out = out;
+        // 離開時關閉讀的一端：還在寫的子程序會失敗並結束
+        std::io::copy(&mut from.take(max.saturating_add(1)), &mut out)
+    });
+    let ran = run_files(cmd, Stdio::null(), Stdio::from(to), timeout);
+    // `cmd` 留著寫的一端，不關閉時 copier 等不到結束
+    cmd.stdout(Stdio::null());
+    let copied = copier.join().unwrap_or_else(|_| Err(std::io::ErrorKind::Other.into()));
+    match copied {
+        Ok(n) if n > max => Err(Error::new(format!("the output is larger than {max} bytes"))),
+        Err(e) => Err(Error::io("write the output", e)),
+        Ok(_) => ran,
+    }
+}
+
 /// 等子程序結束 (從 `start` 起算)；非 0 結束即為錯誤，逾時即終止並回報錯誤。
 fn wait_timeout(child: &mut std::process::Child, cmd: &Command, start: Instant, timeout: Duration) -> Result<()> {
     loop {
@@ -403,6 +423,23 @@ pub fn succeeds_within(cmd: &mut Command, timeout: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 輸出剛好到上限可以；多一個位元組就停下子程序並失敗，檔案不會繼續變大。子程序失敗時說明原因
+    #[test]
+    fn captured_files_are_limited() {
+        let t = tempfile::tempdir().unwrap();
+        let at = t.path().join("out");
+        let run = |script: &str| {
+            let f = std::fs::File::create(&at).unwrap();
+            run_capped(Command::new("sh").args(["-c", script]), f, 5, Duration::from_secs(20))
+        };
+        run("printf 12345").unwrap();
+        assert_eq!(std::fs::read(&at).unwrap(), b"12345");
+        assert!(run("printf 123456").unwrap_err().0.contains("larger than 5 bytes"));
+        assert!(run("exec cat /dev/zero").unwrap_err().0.contains("larger than 5 bytes"));
+        assert_eq!(std::fs::metadata(&at).unwrap().len(), 6);
+        assert!(run("echo why >&2; exit 3").unwrap_err().0.contains("why"));
+    }
 
     #[test]
     fn run_files_puts_stderr_in_the_error_without_control_characters() {

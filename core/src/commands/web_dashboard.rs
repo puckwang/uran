@@ -276,9 +276,40 @@ pub(super) fn dashboard_get(ctx: &Context, store: &Store, mask: &Masker, range: 
     let workspace = super::agent::workspace_path(&cfg).ok();
     let until = std::time::Instant::now() + REPO_BUDGET;
     let left = || until.saturating_duration_since(std::time::Instant::now());
+    // 檔案在虛擬機的 Agent：主機讀不到，由容器回報 (第一次為不明，之後用上一次的結果)
+    let placed = crate::vm_files::placement(&ctx.home).unwrap_or_default();
+    let in_vm: std::collections::BTreeMap<&str, _> = placed
+        .keys()
+        .filter_map(|a| {
+            let paths: Vec<String> = registered
+                .iter()
+                .filter(|r| &r.agent == a)
+                .map(|r| r.path.clone())
+                .collect();
+            (!paths.is_empty()).then(|| (a.as_str(), super::vm_files::repo_states(ctx, a, paths)))
+        })
+        .collect();
     let repos = registered
         .iter()
         .map(|r| {
+            if let Some(there) = in_vm.get(r.agent.as_str()) {
+                let s = there.get(&r.path).cloned().unwrap_or_default();
+                return AgentRepoView {
+                    agent: name(&r.agent),
+                    path: mask.text(&r.path, 300),
+                    project: name(&r.project_path),
+                    created_ms: time::parse_rfc3339(&r.created).map_or(0, u64_of),
+                    state: match s.push.as_str() {
+                        p @ ("synced" | "diverged" | "no_remote" | "detached") => p.to_string(),
+                        _ => "unknown".into(),
+                    },
+                    ahead: s.ahead,
+                    dirty: s.dirty,
+                    index_only: false,
+                    updated_ms: s.updated_ms,
+                    bytes: s.bytes,
+                };
+            }
             let st = workspace
                 .as_deref()
                 .map(|w| crate::repo_state::status(w, &r.agent, &r.path, left()));

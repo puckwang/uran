@@ -146,6 +146,8 @@ test("預設開啟的開關：關掉瀏覽器畫面後選單沒有它；備份�
   ]);
   await expect(page.locator(".savebar-n")).toHaveText("");
   expect(await flip("general", ["自動備份"])).toEqual([{ key: "backup.enabled", value: false }]);
+  await expect(page.locator(".savebar-n")).toHaveText("");
+  expect(await flip("agent", ["套件快取放在虛擬機 (macOS)"])).toEqual([{ key: "agent.vm_cache", value: false }]);
   await open();
   await expect(item).toHaveCount(0);
 });
@@ -165,4 +167,49 @@ test("Agent 頁：關掉自己調設定、提議改設定、起草 Issue、uran 
   await expect(page.locator("#toasts")).toContainText("已儲存");
   expect(sent[0]).toMatchObject({ propose_setting: false, draft_issue: false, uran_skill: false });
   expect("tune_self" in sent[0]!).toBe(false);
+});
+
+test("Agent 頁：檔案改放虛擬機只送 files；沒有這個選擇的主機不顯示", async ({ page }) => {
+  const sent: Record<string, unknown>[] = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/agents/save")) sent.push(r.postDataJSON() as Record<string, unknown>);
+  });
+  await login(page);
+  await page.goto("/#/agents/main");
+  const form = page.getByRole("form", { name: "Agent 設定" });
+  const seg = form.getByRole("group", { name: "檔案放在" });
+  await expect(form).not.toContainText("刪除或重建虛擬機");
+  await seg.getByRole("button", { name: "虛擬機" }).click();
+  await expect(form).toContainText("刪除或重建虛擬機時，檔案會一起刪除");
+  await form.getByRole("button", { name: "儲存 Agent 設定" }).click();
+  await expect(page.locator("#toasts")).toContainText("已儲存");
+  expect(sent[0]).toMatchObject({ files: "vm" });
+  await expect(form).toContainText("檔案還在 Mac，下次重新啟動 uran 時搬移");
+  await page.route("**/api/agents/detail**", async (route) => {
+    const res = await route.fetch({ headers: { ...(await route.request().allHeaders()), "sec-fetch-site": "same-origin" } });
+    const { files: _, ...rest } = (await res.json()) as Record<string, unknown>;
+    await route.fulfill({ json: rest });
+  });
+  await page.goto("/#/agents/reviewer");
+  await expect(form.getByRole("heading", { name: "頭像" })).toBeVisible();
+  await expect(seg).toHaveCount(0);
+});
+
+test("設定 → 維護：清除套件快取要確認；快取沒放在虛擬機時沒有這個按鈕", async ({ page }) => {
+  await login(page);
+  await page.goto("/#/settings/mirror");
+  const btn = page.getByRole("button", { name: "清除套件快取" });
+  await btn.click();
+  const dlg = page.getByRole("dialog", { name: "清除套件快取" });
+  const sent = page.waitForRequest((r) => r.url().endsWith("/api/cache/clear"));
+  await dlg.getByRole("button", { name: "清除", exact: true }).click();
+  expect((await sent).postDataJSON()).toEqual({});
+  await expect(page.locator("#toasts")).toContainText("已清除套件快取");
+  await page.goto("/#/settings/agent");
+  await page.getByRole("switch", { name: "套件快取放在虛擬機 (macOS)", exact: true }).click();
+  await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
+  await expect(page.locator(".savebar-n")).toHaveText("");
+  await page.goto("/#/settings/mirror");
+  await expect(page.getByRole("heading", { name: "維護" }).first()).toBeVisible();
+  await expect(btn).toHaveCount(0);
 });

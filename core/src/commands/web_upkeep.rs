@@ -408,7 +408,7 @@ pub(super) fn mirrors_delete(ctx: &Context, actor: &Username, a: &MirrorDelete) 
     // 登記移除後資料夾可能還在：仍以 alternates 借用這個 mirror 的 repo，刪除後會讀不到物件 (看不完時不刪)
     let cfg = load_cfg(ctx)?;
     let workspace = super::agent::workspace_path(&cfg).map_err(internal)?;
-    match alternates_in_use(&workspace) {
+    match borrowed(ctx, &workspace) {
         None => {
             return Err(format!(
                 "mirror {id} was not deleted: the workspace could not be scanned completely, so a repository that still uses it may exist"
@@ -441,6 +441,14 @@ pub(super) fn mirrors_delete(ctx: &Context, actor: &Username, a: &MirrorDelete) 
     }
 }
 
+/// `cache.clear`：刪除套件快取的內容 (「設定 → 維護」)。有 session 或回合時拒絕；稽核先寫
+pub(super) fn cache_clear(ctx: &Context, actor: &Username) -> OpResult {
+    audit_first(ctx, "package_cache", Some(actor), json!({"op": "clear"}))?;
+    super::vm_files::clear_cache(ctx)
+        .map_err(|e| super::restart::without_paths(&ctx.home, &crate::sanitize::terminal_safe(&e)))?;
+    Ok(json!({}))
+}
+
 /// 自動刪除的 mirror：沒有登記的 repo 使用、最後一次 fetch 早於 `days` 天前 (`gitlab.mirror_retention_days`；
 /// 0 為不刪)。讀不到 fetch 時間的不刪
 pub fn stale_mirrors(
@@ -458,6 +466,14 @@ pub fn stale_mirrors(
         .filter(|(id, fetched)| !used.contains(id) && fetched.is_some_and(|t| t < cutoff))
         .map(|(id, _)| *id)
         .collect()
+}
+
+/// workspace 與虛擬機裡的 repo 借用的 mirror ([`alternates_in_use`])；有一邊看不完就是 `None`
+fn borrowed(ctx: &Context, workspace: &std::path::Path) -> Option<std::collections::BTreeSet<u64>> {
+    let mut used = alternates_in_use(workspace)?;
+    let there = super::vm_files::alternates(ctx)?;
+    used.extend(there.iter().filter_map(|l| alternate_mirror(l)));
+    Some(used)
 }
 
 /// alternates 一行指到的 mirror：`/mirrors/<id>.git/objects`、GitHub 的 `/mirrors-github/<id>.git/objects`
@@ -552,7 +568,7 @@ pub fn prune_mirrors<'a>(
     if stale.is_empty() {
         return Vec::new();
     }
-    let Some(borrowed) = alternates_in_use(workspace) else {
+    let Some(borrowed) = borrowed(ctx, workspace) else {
         dlog!("mirror cleanup skipped: the workspace could not be scanned completely");
         return Vec::new();
     };

@@ -52,7 +52,7 @@ pub enum Command {
         shell: bool,
         /// 啟動 Remote Control 的 server (`claude remote-control`)：以手機的 Claude app 或 claude.ai/code 開 session。
         /// 需要終端機與容器內的 claude.ai `/login`；`--` 之後的參數交給 remote-control，見 docs/cli/agents.md
-        #[arg(long, conflicts_with_all = ["shell", "edit_claude", "remove", "rename", "model", "permission_mode", "coordinate", "mcp", "modes", "thread_depth", "effort", "parallel", "subagent_model", "compact", "pending_approvals", "pending_per_action", "yes"])]
+        #[arg(long, conflicts_with_all = ["shell", "edit_claude", "remove", "rename", "model", "permission_mode", "coordinate", "mcp", "modes", "thread_depth", "effort", "parallel", "subagent_model", "compact", "pending_approvals", "pending_per_action", "files", "yes"])]
         remote: bool,
         /// 在專用的編輯容器內修改使用者層級的 Claude 設定 (~/.uran/claude)：結束後檢查、顯示差異，確認才套用
         #[arg(long, conflicts_with_all = ["name", "shell", "args"])]
@@ -103,7 +103,11 @@ pub enum Command {
         /// 設定其中同一種操作的上限 (1 到 20，預設 3)；提高時要加 `--yes`
         #[arg(long, value_name = "N", requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
         pending_per_action: Option<u8>,
-        /// 確認提高 `--pending-approvals` 或 `--pending-per-action`
+        /// 資料夾放在哪裡：`vm` (容器引擎的 volume，macOS 上讀寫較快，Finder 看不到) 或 `mac` (workspace，預設)。
+        /// 立即搬移並重新啟動 uran；要先結束所有 session，見 docs/cli/agents.md
+        #[arg(long, value_name = "vm|mac", value_parser = ["vm", "mac"], requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename", "model", "permission_mode", "coordinate", "mcp", "modes", "thread_depth", "effort", "parallel", "subagent_model", "compact", "pending_approvals", "pending_per_action"])]
+        files: Option<String>,
+        /// 確認提高 `--pending-approvals` 或 `--pending-per-action`，或不詢問就以 `--files` 搬移
         #[arg(long, requires = "name", conflicts_with_all = ["shell", "args", "edit_claude", "remove", "rename"])]
         yes: bool,
         /// `--` 之後的參數原樣交給 claude (或 `--shell` 時的指令)
@@ -1874,6 +1878,30 @@ mod tests {
     }
 
     #[test]
+    fn agent_files_are_moved_alone() {
+        for (at, ok) in [
+            ("vm", true),
+            ("mac", true),
+            ("VM", false),
+            ("linux", false),
+            ("", false),
+        ] {
+            assert_eq!(parse(&["agent", "dev", "--files", at]).is_ok(), ok, "{at}");
+        }
+        assert!(parse(&["agent", "dev", "--files", "vm", "--yes"]).is_ok());
+        // 要指定 Agent，也不和其他設定或 session 一起
+        for bad in [
+            &["agent", "--files", "vm"][..],
+            &["agent", "dev", "--files", "vm", "--model", "opus"],
+            &["agent", "dev", "--files", "vm", "--remote"],
+            &["agent", "dev", "--files", "vm", "--remove"],
+            &["agent", "dev", "--files", "vm", "--", "-p", "x"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn agent_name_and_passthrough_args() {
         assert_eq!(
             parse(&["agent"]).unwrap(),
@@ -1897,6 +1925,7 @@ mod tests {
                 compact: None,
                 pending_approvals: None,
                 pending_per_action: None,
+                files: None,
                 yes: false,
                 args: vec![]
             }
@@ -1923,6 +1952,7 @@ mod tests {
                 compact: None,
                 pending_approvals: None,
                 pending_per_action: None,
+                files: None,
                 yes: false,
                 args: ["-p", "fix the bug", "--model", "x"].map(OsString::from).to_vec()
             }
@@ -1949,6 +1979,7 @@ mod tests {
                 compact: None,
                 pending_approvals: None,
                 pending_per_action: None,
+                files: None,
                 yes: false,
                 args: ["npm", "test"].map(OsString::from).to_vec()
             }

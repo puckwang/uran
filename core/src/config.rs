@@ -171,6 +171,9 @@ pub struct AgentConfig {
     pub browser_view: bool,
     /// 請 Agent 為 repo 寫專案地圖 (`maps/`)，之後先讀它。關閉時共用規則不提 ([`crate::assets::managed_memory`])
     pub project_maps: bool,
+    /// 套件快取與 Rust 的中間檔放在 volume (`/cache`)，不經過 macOS 的檔案分享。macOS 預設開啟；
+    /// 其他系統的 agent home 本來就在本機磁碟，預設關閉
+    pub vm_cache: bool,
 }
 
 /// `agent.audit_source` 的值 (第一個為預設)
@@ -202,6 +205,7 @@ impl Default for AgentConfig {
             remote_control: false,
             browser_view: true,
             project_maps: true,
+            vm_cache: cfg!(target_os = "macos"),
         }
     }
 }
@@ -264,11 +268,16 @@ impl Default for UpdatesConfig {
 pub struct BackupConfig {
     /// 關閉時不再產生新的；舊的留著，還原前與換主庫前的那一份照做
     pub enabled: bool,
+    /// 檔案放在虛擬機的 Agent：每天備份 push 救不回來的部分 (`commands/vm_files.rs`)
+    pub agent_files: bool,
 }
 
 impl Default for BackupConfig {
     fn default() -> Self {
-        Self { enabled: true }
+        Self {
+            enabled: true,
+            agent_files: true,
+        }
     }
 }
 

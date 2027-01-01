@@ -104,6 +104,7 @@ uran agent reviewer --rename review    # 只有閒置時
 - **搬移**：`<workspace>/<舊名>/`，含 CLAUDE.md、repo
     - Tool 權限 `~/.uran/agents/<舊名>/`
     - 來源是 symlink、目的地已存在時拒絕
+    - 檔案[放在虛擬機](#檔案放在哪裡)時拒絕，要先搬回
     - 任一步失敗時還原
 - **跟著改**：`[agents.<名稱>]`
     - 登記的 repo
@@ -113,6 +114,23 @@ uran agent reviewer --rename review    # 只有閒置時
 - **稽核**：`settings_changed`：`key: agents`、`op: rename`
 
 WebUI 的 Agent 頁「改名」相同。
+
+### 檔案放在哪裡
+
+```
+uran agent dev --files vm     # 搬進虛擬機
+uran agent dev --files mac    # 搬回 workspace
+```
+
+macOS 上，[放在虛擬機](../architecture.md#檔案放在虛擬機)的檔案讀寫較快。指令會先說明並詢問，再立即搬移並重新啟動 uran；`--yes` 不詢問，沒有終端機時一定要加。
+
+- 要先結束所有 session
+- 沒搬成時維持原來的位置，設定也改回來
+- 搬進去後，原來的資料夾留在 `<workspace>/.moved/`，確認沒問題再自己刪除
+- 已刪除的 Agent 也能用 `--files mac` 搬回留下的檔案
+- 不能和其他設定的選項一起用
+
+WebUI 的 Agent 頁「基本資料 → 檔案放在」只存設定，下次重新啟動 uran 時搬移。
 
 ## `uran repo`
 

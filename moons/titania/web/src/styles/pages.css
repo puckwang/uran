@@ -8726,6 +8726,10 @@ button.co-tc-n:hover {
   color: var(--dim);
 }
 
+.ag-files-n {
+  margin: 8px 0 0;
+}
+
 /* 模式卡片垂直排列 (三欄並排太擠) */
 .mode-cards {
   display: flex;

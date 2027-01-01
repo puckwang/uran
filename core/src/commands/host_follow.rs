@@ -17,7 +17,7 @@ use uran_web_proto::wire::{ExtraKind, FollowExtra, FollowMissing, FollowView, Mi
 
 use super::web::{self, OpResult};
 use super::{Context, daemon, env_components, envs, policy, services};
-use crate::agents::{self, COORDINATE_ALL, PermanentForward};
+use crate::agents::{self, COORDINATE_ALL, Files as Place, PermanentForward};
 use crate::assets::{self, sha256_hex};
 use crate::config::{Config, WebConfig};
 use crate::error::{Error, Result};
@@ -179,6 +179,7 @@ fn shared(cfg: &Config) -> Config {
     c.agent.memory = own.agent.memory;
     c.agent.cpus = own.agent.cpus;
     c.agent.prevent_sleep = own.agent.prevent_sleep;
+    c.agent.vm_cache = own.agent.vm_cache;
     c.db.forward = None;
     c.gitlab.enabled = false;
     c.github.enabled = false;
@@ -187,6 +188,7 @@ fn shared(cfg: &Config) -> Config {
         e.slot = 0;
     }
     for a in c.agents.values_mut() {
+        a.files = Default::default();
         for l in [&mut a.coordinates, &mut a.handoff_to] {
             l.retain(|n| agents::host_agent(n).is_none());
         }
@@ -528,6 +530,10 @@ fn merge(cur: &Config, m: &Manifest, known: &[Config], name: Option<&str>, token
     c.agent.memory = cur.agent.memory.clone();
     c.agent.cpus = cur.agent.cpus.clone();
     c.agent.prevent_sleep = cur.agent.prevent_sleep;
+    c.agent.vm_cache = cur.agent.vm_cache;
+    for (n, a) in &mut c.agents {
+        a.files = cur.agents.get(n).map_or_else(Default::default, |x| x.files);
+    }
     c.db.forward = cur.db.forward;
     c.web = web_shared(&cur.web, &theirs.web);
     // token 只給它原本的 GitLab：網址不同時整段都是這台自己的
@@ -927,10 +933,12 @@ fn apply(ctx: &Context, key: &str, hash: &str) -> Applying {
         .then(|| read_json::<Manifest>(home, BASE))
         .flatten()
         .filter(|m| serde_json::to_vec(m).is_ok_and(|b| sha256_hex(&b) == hash));
-    let Some(m) = base.or_else(|| incoming(home, hash)) else {
+    let Some(mut m) = base.or_else(|| incoming(home, hash)) else {
         return Ok(Err(vec![hash.into()]));
     };
     check_manifest(&m).map_err(safe)?;
+    let later = Later::find(home, &m, applied.renames).map_err(safe)?;
+    later.keep_names(&mut m);
     let changed_files = match applied.hash == hash && applied.files == stamp(home) {
         true => Files::default(),
         false => match files(home, &m).map_err(safe)? {
@@ -986,9 +994,15 @@ fn apply(ctx: &Context, key: &str, hash: &str) -> Applying {
     };
     if !first {
         for r in m.renames.iter().filter(|r| r.seq > applied.renames) {
+            if later.seqs.contains(&r.seq) {
+                continue;
+            }
             rename(ctx, &mut cfg, &store, &mut known, r, &actor, &audit)?;
             write_json(home, KNOWN, &known).map_err(web::internal)?;
-            state.renames = r.seq;
+            // 有還沒改的時，下次從它開始再看一次 (改過的不會再改)
+            if later.seqs.is_empty() {
+                state.renames = r.seq;
+            }
             state.services |= r.kind == Renamed::Environment;
             home::write_state(home, APPLIED, &state).map_err(web::internal)?;
         }
@@ -1052,7 +1066,13 @@ fn apply(ctx: &Context, key: &str, hash: &str) -> Applying {
     let files = super::env_secret_files::sync(home, &cfg);
 
     // 送來過、現在沒有的：刪掉；還在用的下次再試
-    let mut waiting = Vec::new();
+    let mut waiting: Vec<String> = later
+        .names
+        .iter()
+        .map(|(from, to)| {
+            format!("{from}: its files are in the VM, so it cannot be renamed to {to}; move them back first (uran agent {from} --files mac)")
+        })
+        .collect();
     let mut removed_any = false;
     let gone = |n: &String| known.iter().any(|k| k.agents.contains_key(n)) && !m.config.agents.contains_key(n);
     for n in cfg.agents.keys().filter(|n| gone(n)).cloned().collect::<Vec<_>>() {
@@ -1139,6 +1159,57 @@ fn apply(ctx: &Context, key: &str, hash: &str) -> Applying {
         }
     }
     Ok(Ok(view))
+}
+
+/// 還不能照著做的改名：Agent 的檔案在這台的虛擬機。其他設定照常跟著
+#[derive(Debug, Default)]
+struct Later {
+    /// [`Rename::seq`]
+    seqs: BTreeSet<u64>,
+    /// (這台的名稱, 新的名稱)
+    names: Vec<(String, String)>,
+}
+
+impl Later {
+    fn find(home: &Home, m: &Manifest, done: u64) -> Result<Self> {
+        let (known, cfg) = (known(home), Config::load_readonly(home)?);
+        let mut out = Self::default();
+        for r in m.renames.iter().filter(|r| r.seq > done && r.kind == Renamed::Agent) {
+            if let Some(l) = out.names.iter_mut().find(|l| l.1 == r.from) {
+                l.1.clone_from(&r.to);
+                out.seqs.insert(r.seq);
+                continue;
+            }
+            let Some(a) = cfg.agents.get(&r.from) else { continue };
+            let ours = known.iter().any(|k| k.agents.contains_key(&r.from)) && !cfg.agents.contains_key(&r.to);
+            if ours && (a.files == Place::Vm || super::vm_files::is_placed(home, &r.from)?) {
+                out.names.push((r.from.clone(), r.to.clone()));
+                out.seqs.insert(r.seq);
+            }
+        }
+        Ok(out)
+    }
+
+    /// 送來的設定與檔案先用這台的名稱
+    fn keep_names(&self, m: &mut Manifest) {
+        for (from, to) in &self.names {
+            if let Some(b) = m.agents.remove(to) {
+                m.agents.insert(from.clone(), b);
+            }
+            let Some(a) = m.config.agents.remove(to) else {
+                continue;
+            };
+            m.config.agents.insert(from.clone(), a);
+            let names = m
+                .config
+                .agents
+                .values_mut()
+                .flat_map(|a| a.coordinates.iter_mut().chain(a.handoff_to.iter_mut()));
+            for n in names.filter(|n| *n == to) {
+                n.clone_from(from);
+            }
+        }
+    }
 }
 
 /// 一次改名。改不了時停在這裡：先套用後面的會變成刪掉再新增
@@ -1987,6 +2058,56 @@ mod tests {
         let c = w.cfg();
         assert!(!c.agents.contains_key("ops2") && c.environments.contains_key("lab"));
         assert!(c.agents.contains_key("web"));
+    }
+
+    /// 檔案在這台的虛擬機的 Agent 還不能改名：先沿用舊名稱並說明，其他設定照常跟著；搬回來之後補上改名
+    #[test]
+    fn renames_of_agents_in_the_vm_wait_without_stopping_the_rest() {
+        let mut w = World::new();
+        w.here(|c| {
+            c.agents.insert("ops".into(), agent("default"));
+            let mut lead = agent("default");
+            lead.handoff_to = vec!["ops".into()];
+            c.agents.insert("lead".into(), lead);
+        });
+        assert!(w.sync().done);
+        let mut s = crate::vm_files::State {
+            agents: crate::vm_files::placed(&["ops"]),
+            ..Default::default()
+        };
+        crate::vm_files::save(&w.there, &s).unwrap();
+        w.there(|c| c.agents.get_mut("ops").unwrap().files = Place::Vm);
+        let rename = |w: &World, from: &str, to: &str| {
+            let mut c = Config::load(&w.here).unwrap();
+            let s = Store::open(&w.here).unwrap();
+            super::super::agent::rename_agent(&w.here, &mut c, &s, from, to, "user").unwrap();
+        };
+        rename(&w, "ops", "ops2");
+        rename(&w, "ops2", "ops3");
+        rename(&w, "lead", "boss");
+        w.here(|c| {
+            c.agents.insert("web".into(), agent("default"));
+        });
+        for _ in 0..2 {
+            let v = w.sync();
+            assert!(!v.done && v.waiting.len() == 1, "{v:?}");
+            assert!(
+                v.waiting[0].starts_with("ops: ") && v.waiting[0].contains("ops3"),
+                "{v:?}"
+            );
+            let c = w.cfg();
+            assert_eq!(c.agents.keys().collect::<Vec<_>>(), ["boss", "ops", "web"]);
+            assert_eq!(c.agents["boss"].handoff_to, ["ops"]);
+            assert_eq!(c.agents["ops"].files, Place::Vm);
+        }
+        s.agents.clear();
+        crate::vm_files::save(&w.there, &s).unwrap();
+        w.there(|c| c.agents.get_mut("ops").unwrap().files = Place::Mac);
+        let v = w.sync();
+        assert!(v.done, "{v:?}");
+        let c = w.cfg();
+        assert_eq!(c.agents.keys().collect::<Vec<_>>(), ["boss", "ops3", "web"]);
+        assert_eq!(c.agents["boss"].handoff_to, ["ops3"]);
     }
 
     /// 自己也跟著別台時不往下送；不跟著的 key 送來的不收

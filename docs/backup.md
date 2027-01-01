@@ -21,6 +21,7 @@ next: uran start
 |---|---|---|
 | 對話、任務、排程、流程、核准<br/>Agent 的記憶與 `CLAUDE.md`<br/>設定、`~/.uran/claude/` | 有變更時每 15 分鐘 | 最近 7 天每天一份<br/>最近 4 週每週一份 |
 | 內建 PostgreSQL 的 `agent_db` 與 Agent [建立的 database](configuration.md#db) | 每天 | 7 份 |
+| [放在虛擬機](architecture.md#檔案放在虛擬機)的 Agent 的檔案，push 救不回來的部分 | 每天 | 7 份 |
 
 - **不含**：Secret、機密檔案、金鑰、登入、workspace 的檔案、附加與交接的檔案、GitLab 與 GitHub 的 mirror。Agent home 只有記憶與 `CLAUDE.md`
 - 沒有改變的內容各份共用，多一份只多出改變的部分
@@ -32,6 +33,25 @@ next: uran start
 - 一小時都沒有備份成功時，在[待辦](web/inbox.md)發通知；原因也列在 `uran backup list`
 - 不需要時以 [`backup.enabled`](configuration.md#backup) 關閉：不再產生新的，舊的留著，還原前另存的那一份照做
 - 一份最多 8 GiB。太大或讀不到的檔案略過，`uran backup list` 寫出幾個
+
+### 虛擬機裡的檔案
+
+刪除或重建虛擬機 (例如 `podman machine rm`) 時，放在裡面的檔案會一起消失。已經 push 的可以重新 clone，uran 每天備份其他的，存在 `~/.uran/backups/files/<Agent>/<時間>.tar.gz`：
+
+- 每個 repo 沒 push 的 commit 與最新的 stash (`.uran-unpushed.bundle`)，較舊的 stash (`.uran-stash-<N>.patch`，最多 20 個)
+- 每個 repo 改過、還沒 commit 與未追蹤的檔案
+- 不在 repo 裡的檔案，`node_modules`、`.venv`、`__pycache__`、`target` 除外
+
+**不備份 `.gitignore` 排除的檔案**，例如 `.env`：多半可以重建，也可能含有秘密。單一檔案超過 1 GiB、合計超過 8 GiB 的也不備份。沒備份到的列在備份裡的 `.uran-not-backed-up.txt`。失敗的 Agent 每小時再試，不影響其他 Agent。以 [`backup.agent_files`](configuration.md#backup) 關閉。
+
+沒有還原指令，解開後自己挑：
+
+```sh
+mkdir ~/uran-workspace/dev-restored
+tar -xzf ~/.uran/backups/files/dev/<時間>.tar.gz -C ~/uran-workspace/dev-restored
+```
+
+Agent 在 `/workspace/dev-restored` 看得到，可以請它重新 clone，再以 `git fetch <路徑>/.uran-unpushed.bundle '+refs/*:refs/saved/*'` 取回 commit 與 stash。
 
 ## 還原
 

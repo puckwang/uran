@@ -9,7 +9,7 @@ import { eachInOrder } from "../src/lib/batch";
 import { amendDraft, batchError, checkAnswer, checkIid, checkProject, inScope, mrRequest } from "../src/pages/Tasks";
 import { needsHuman } from "../src/lib/taskList";
 import { buildEnvironment } from "../src/pages/Environments";
-import { agentBody, agentFieldText, agentForm, disabledFrom, joinList, mergeAgent, modesForm, handoffLoosening, mcpLoosening, pendingLoosening, quotaResumeLoosens, usable, type AgentForm } from "../src/lib/agentForm";
+import { agentBody, agentFieldText, agentForm, filesNote, disabledFrom, joinList, mergeAgent, modesForm, handoffLoosening, mcpLoosening, pendingLoosening, quotaResumeLoosens, usable, type AgentForm } from "../src/lib/agentForm";
 import { parsePermissionMode } from "../src/lib/agentModel";
 import { BUILTIN_TOOLS } from "../src/lib/builtinTools";
 import { modeState } from "../src/lib/modes";
@@ -141,7 +141,7 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     coordinates: ["x", "y"],
   } as unknown as AgentDetail;
   const modes = modeState(detail);
-  const same = { environment: "web", model: "opus", permission_mode: "plan", modes: { ...modes, picked: ["y", "x"] }, icon: "", compact: "", compact_tokens: "", context_1m: "", subagent_model: "", read_gate: "", pending_approvals: "", pending_per_action: "", notify: "", confirm_later: true, retro: true, tune_self: true, propose_setting: true, draft_issue: true, uran_skill: true, color: "", icon_only: false, quota_resume: "", remote: false, effort: "", handoff_to: "", mcp: "", disabled_tools: [] as string[] };
+  const same = { environment: "web", model: "opus", permission_mode: "plan", modes: { ...modes, picked: ["y", "x"] }, icon: "", compact: "", compact_tokens: "", context_1m: "", subagent_model: "", read_gate: "", pending_approvals: "", pending_per_action: "", notify: "", confirm_later: true, retro: true, tune_self: true, propose_setting: true, draft_issue: true, uran_skill: true, color: "", icon_only: false, quota_resume: "", files: "", remote: false, effort: "", handoff_to: "", mcp: "", disabled_tools: [] as string[] };
   /** 表單的值 (同 Agent 頁的欄位) 與伺服器的不同 */
   const agentDirty = (d: AgentDetail, { modes, disabled_tools, ...x }: typeof same) => {
     const form: AgentForm = { ...x, model: x.model.trim(), permission_mode: parsePermissionMode(x.permission_mode) ?? "", disabled_tools: joinList(disabled_tools), ...modesForm(modes) };
@@ -156,7 +156,7 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     const body = agentBody(fresh, mine.form);
     expect(body).toMatchObject({ name: "main", model: "sonnet", permission_mode: "auto", coordinates: ["*"], icon: "rocket" });
     // 沒改過的不送 (舊版 core 不認得)
-    for (const k of ["effort", "modes", "thread_depth", "approves", "pending_approvals", "pending_per_action", "notify", "confirm_later", "retro", "tune_self", "propose_setting", "draft_issue", "uran_skill", "quota_resume", "remote"]) expect(k in body, k).toBe(false);
+    for (const k of ["effort", "modes", "thread_depth", "approves", "pending_approvals", "pending_per_action", "notify", "confirm_later", "retro", "tune_self", "propose_setting", "draft_issue", "uran_skill", "quota_resume", "files", "remote"]) expect(k in body, k).toBe(false);
     const both = mergeAgent({ base, draft: { ...base, model: "haiku" } }, fresh);
     expect(both.clash).toEqual(["model"]);
     expect(agentBody(fresh, both.form)).toMatchObject({ model: "haiku", permission_mode: "auto" });
@@ -178,6 +178,18 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     const on = { ...detail, remote: true };
     expect("remote" in agentBody(on, agentForm(on))).toBe(false);
     expect(agentBody(on, { ...agentForm(on), remote: false })).toMatchObject({ remote: false });
+  });
+  it("檔案放在：改過才送；不能選的主機沒有值；還沒搬與沒搬成時說明", () => {
+    expect(agentForm(detail).files).toBe("");
+    expect("files" in agentBody(detail, agentForm(detail))).toBe(false);
+    const mac = { ...detail, files: { want: "mac", now: "mac" } as const };
+    expect("files" in agentBody(mac, agentForm(mac))).toBe(false);
+    expect(agentBody(mac, { ...agentForm(mac), files: "vm" })).toMatchObject({ files: "vm" });
+    expect(agentFieldText("files", { ...agentForm(mac), files: "vm" })).toBe("虛擬機");
+    expect(filesNote(undefined)).toBeNull();
+    expect(filesNote(mac.files)).toBeNull();
+    expect(filesNote({ want: "vm", now: "mac" })).toEqual({ text: "檔案還在 Mac，下次重新啟動 uran 時搬移", warn: false });
+    expect(filesNote({ want: "mac", now: "vm", problem: "A and a" })).toEqual({ text: "檔案還在虛擬機，上次沒搬成：A and a", warn: true });
   });
   it("配額用完後：改過才送，清空送 null", () => {
     const base = agentForm(detail);

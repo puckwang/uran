@@ -816,7 +816,7 @@ fn confirm_level(strict: bool, word: &str) -> Result<bool> {
     Ok(line.trim_end_matches(['\n', '\r']) == word)
 }
 
-fn confirm(question: &str) -> Result<bool> {
+pub(super) fn confirm(question: &str) -> Result<bool> {
     if !std::io::stdin().is_terminal() {
         return Err(Error::new("not a terminal; add --yes to confirm"));
     }

@@ -39,6 +39,7 @@ pub const ASSETS: &[Asset] = &[
     asset!("agent/browser-view.cjs"),
     asset!("agent/uran-map.sh", exec),
     asset!("agent/uran-connect.py", exec),
+    asset!("agent/vm-files.py", exec),
     asset!("agent/ssh_config"),
     asset!("agent/nuget.config"),
     asset!("agent/check-lsp.sh", exec),
@@ -598,16 +599,17 @@ pub const COMPOSE_ENVIRONMENTS: &str = "compose.environments.yml";
 pub const COMPOSE_ENVIRONMENTS_PODMAN: &str = "compose.environments.podman.yml";
 
 pub fn render_compose_environments(cfg: &Config, podman: bool) -> String {
-    render_compose_environments_with(cfg, podman, &Default::default())
+    render_compose_environments_with(cfg, podman, &Default::default(), &Default::default())
 }
 
 /// `editing`：「讓 Agent 修改 Claude 設定」生效中的 Environment (`~/.claude/CLAUDE.md`、`settings.json` 改掛
 /// 可寫的複本，managed-settings 改用允許編輯這兩個檔案的版本)。`default` 生效中時覆寫 `agent` 服務的這三個掛載
-/// (compose 依容器內的路徑合併 volumes)
+/// (compose 依容器內的路徑合併 volumes)。`placed`：檔案放在虛擬機的 Agent
 pub fn render_compose_environments_with(
     cfg: &Config,
     podman: bool,
     editing: &std::collections::BTreeSet<String>,
+    placed: &crate::vm_files::Placement,
 ) -> String {
     let mut out = String::from("# 由 uran 依 settings.toml 的 environments 產生；請勿手動修改\nservices:\n");
     let names = crate::agents::environment_names(&cfg.environments);
@@ -671,7 +673,15 @@ pub fn render_compose_environments_with(
                     mcp = environment_mcp(name),
                 ));
             }
+            // 每個 Environment 都要寫：`extends` 只看 compose.yml
+            volumes.push_str(&crate::vm_files::compose_mounts(placed));
             let mut extra = format!("    environment:\n      NO_PROXY: {no_proxy}\n      no_proxy: {no_proxy}\n");
+            if cfg.agent.vm_cache {
+                volumes.push_str(&format!("      - agent-cache:{}\n", crate::vm_files::CACHE));
+                for (k, v) in crate::vm_files::CACHE_ENV {
+                    extra.push_str(&format!("      {k}: \"{v}\"\n"));
+                }
+            }
             if !default {
                 extra.push_str(&format!(
                     "      PATH: {}\n      PLAYWRIGHT_BROWSERS_PATH: {}\n",
@@ -720,12 +730,32 @@ pub fn render_compose_environments_with(
         out = out.replace("services:\n", "services: {}\n");
     }
     out.push_str(&signers);
-    if let Some((services, networks)) = uplink {
+    let networks = uplink.map(|(services, networks)| {
         out.push_str(&services);
+        networks
+    });
+    let mut volumes = signer_volumes;
+    if !podman {
+        // connector 直接在 Agent 的資料夾裡 checkout、讀 commit：看到的要和 agent 一樣
+        if !placed.is_empty() {
+            let mounts = crate::vm_files::compose_mounts(placed);
+            for svc in ["oberon", "oberon-github"] {
+                out.push_str(&format!("  {svc}:\n    volumes:\n{mounts}"));
+            }
+            volumes.push_str(&crate::vm_files::compose_volumes(placed));
+        }
+        if cfg.agent.vm_cache {
+            volumes.push_str(&format!(
+                "  agent-cache:\n    name: {}\n",
+                crate::vm_files::CACHE_VOLUME
+            ));
+        }
+    }
+    if let Some(networks) = networks {
         out.push_str(&networks);
     }
-    if !signer_volumes.is_empty() {
-        out.push_str(&format!("volumes:\n{signer_volumes}"));
+    if !volumes.is_empty() {
+        out.push_str(&format!("volumes:\n{volumes}"));
     }
     out
 }
@@ -1119,16 +1149,21 @@ pub fn write_build_dir(build: &Path, cfg: &Config, learn_until: Option<u64>) -> 
     write_egress_hosts(build, cfg)?;
     write_ssh_dir(build, cfg)?;
     let editing = build.parent().map(crate::env_claude::editing_at).unwrap_or_default();
+    let placed = build
+        .parent()
+        .map(crate::vm_files::placement_at)
+        .transpose()?
+        .unwrap_or_default();
     write_file(
         build,
         COMPOSE_ENVIRONMENTS,
-        render_compose_environments_with(cfg, false, &editing).as_bytes(),
+        render_compose_environments_with(cfg, false, &editing, &placed).as_bytes(),
         false,
     )?;
     write_file(
         build,
         COMPOSE_ENVIRONMENTS_PODMAN,
-        render_compose_environments_with(cfg, true, &editing).as_bytes(),
+        render_compose_environments_with(cfg, true, &editing, &placed).as_bytes(),
         false,
     )?;
     write_file(build, ALLOWLIST_OBERON, render_allowlist_oberon(cfg).as_bytes(), false)?;
@@ -1701,13 +1736,66 @@ mod tests {
     fn each_environment_mounts_its_own_mcp_servers() {
         let cfg = with_mcp();
         for editing in [vec![], vec!["web".to_string(), "default".to_string()]] {
-            let y = render_compose_environments_with(&cfg, false, &editing.into_iter().collect());
+            let y = render_compose_environments_with(&cfg, false, &editing.into_iter().collect(), &Default::default());
             for env in ["web", "api"] {
                 let mount = format!("      - ./claude/{env}/managed-mcp.json:/etc/claude-code/managed-mcp.json:ro\n");
                 assert_eq!(y.matches(&mount).count(), 1, "{env}\n{y}");
             }
             assert_eq!(y.matches("managed-mcp.json:/etc").count(), 2, "{y}");
         }
+    }
+
+    /// 放在虛擬機的 Agent：每個 Environment (含 `default`) 與兩個 connector 都掛同一個 volume，由 uran 建立 (`external`)；
+    /// 編輯容器不掛。快取只給 agent。都沒有時輸出不變 (升級時不必重建)
+    #[test]
+    fn agents_in_the_vm_are_mounted_in_every_environment() {
+        let mut cfg = with_mcp();
+        cfg.agent.vm_cache = false;
+        let none = render_compose_environments(&cfg, false);
+        assert!(!none.contains("/cache") && !none.contains("uran-files"), "{none}");
+        let placed = crate::vm_files::placed(&["dev", "main"]);
+        let block = |y: &str, svc: &str| -> String {
+            let from = y.find(&format!("\n  {svc}:\n")).unwrap_or_else(|| panic!("{svc}\n{y}")) + 1;
+            let rest = &y[from..];
+            let end = rest
+                .match_indices("\n")
+                .map(|(i, _)| i + 1)
+                .find(|i| !rest[*i..].starts_with("   ") && *i > svc.len() + 4)
+                .unwrap_or(rest.len());
+            rest[..end].to_string()
+        };
+        for editing in [vec![], vec!["web".to_string(), "default".to_string()]] {
+            cfg.agent.vm_cache = true;
+            let y = render_compose_environments_with(&cfg, false, &editing.into_iter().collect(), &placed);
+            for svc in ["agent", "agent-env-web", "agent-env-api"] {
+                let b = block(&y, svc);
+                for want in [
+                    "      - files-dev:/workspace/dev\n",
+                    "      - files-main:/workspace/main\n",
+                    "      - agent-cache:/cache\n",
+                    "      NPM_CONFIG_CACHE: \"/cache/npm\"\n",
+                ] {
+                    assert_eq!(b.matches(want).count(), 1, "{svc}: {want}\n{b}");
+                }
+            }
+            for svc in ["oberon", "oberon-github"] {
+                let b = block(&y, svc);
+                assert!(b.contains("files-dev:/workspace/dev") && !b.contains("cache"), "{b}");
+            }
+            assert!(
+                y.contains("  files-dev:\n    external: true\n    name: uran-files-dev-0123abcd\n"),
+                "{y}"
+            );
+            assert!(y.contains("  agent-cache:\n    name: uran-agent-cache\n"), "{y}");
+            assert!(!y.contains("agent-edit"), "{y}");
+            // 頂層的 volumes 只有一個 (重複的 key 是無效的 YAML)
+            assert_eq!(y.matches("\nvolumes:\n").count(), 1, "{y}");
+        }
+        let podman = render_compose_environments_with(&cfg, true, &Default::default(), &placed);
+        assert!(
+            !podman.contains("files-dev") && !podman.contains("\nvolumes:"),
+            "{podman}"
+        );
     }
 
     /// MCP 設定只含自己的 Server，token 只寫名稱；uran 的 server 不變。加入、移除都原地覆寫 (容器看得到)，網域跟著開放、收回
@@ -1818,7 +1906,7 @@ mod tests {
                 .filter(|(i, _)| bits & (1 << i) != 0)
                 .map(|(_, n)| n.to_string())
                 .collect();
-            let y = render_compose_environments_with(&cfg, false, &editing);
+            let y = render_compose_environments_with(&cfg, false, &editing, &Default::default());
             for name in &all[1..] {
                 let slot = crate::agents::environment(&cfg.environments, name).unwrap().slot;
                 assert_ne!(slot, 0);
@@ -1949,7 +2037,7 @@ mod tests {
         assert!(y.contains("      - ${URAN_ENVIRONMENTS_DIR:-/nonexistent}/web/CLAUDE.md:/home/agent/.claude/CLAUDE.md:ro\n      - ./claude/web/settings.json:/home/agent/.claude/settings.json:ro\n"), "{y}");
         assert!(!y.contains("/default/"), "{y}");
         let editing: std::collections::BTreeSet<String> = ["web".to_string(), "default".to_string()].into();
-        let y = render_compose_environments_with(&cfg, false, &editing);
+        let y = render_compose_environments_with(&cfg, false, &editing, &Default::default());
         assert!(
             y.contains("    volumes:\n      - ./claude/default/edit/CLAUDE.md:/home/agent/.claude/CLAUDE.md\n"),
             "{y}"

@@ -1805,6 +1805,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::ToolScanTry(a) => super::tool_scan::try_rule(a),
         Op::ReposRemove(a) => super::web_upkeep::repos_remove(ctx, actor, a),
         Op::MirrorsDelete(a) => super::web_upkeep::mirrors_delete(ctx, actor, a),
+        Op::CacheClear(_) => super::web_upkeep::cache_clear(ctx, actor),
         Op::MigrationsList(_) => super::web_upkeep::migrations_list(ctx, mask),
         Op::MigrationsApply(a) => super::web_upkeep::migrations_apply(ctx, actor, a),
     }
@@ -5375,6 +5376,60 @@ mod tests {
         assert_eq!(s.get(other).unwrap().unwrap().claimed_by.as_deref(), Some("dev"));
         assert_eq!(transfer(other, "web")["ok"], true);
         assert_eq!(s.get(other).unwrap().unwrap().assignee.as_deref(), Some("web"));
+    }
+
+    /// 檔案放在哪裡：省略保留原值，只收 `mac`、`vm`；存檔後要重新啟動 (要套用的內容改變)，搬完後與之前相同；
+    /// 詳細資料列出設定的與實際的位置、沒搬成的原因
+    #[test]
+    fn agents_save_and_show_where_the_files_are() {
+        use super::super::daemon::wanted_stamp;
+        let (_t, c) = ctx();
+        let save = |extra: Value| {
+            let mut args = json!({"name": "dev2", "environment": "default", "model": "opus", "permission_mode": null,
+                                  "coordinates": []});
+            for (k, v) in extra.as_object().unwrap() {
+                args[k] = v.clone();
+            }
+            call(
+                &c,
+                &json!({"id": 1, "op": "agents.save", "actor": "uran", "args": args}).to_string(),
+            )
+        };
+        let load = || Config::load(&c.home).unwrap();
+        assert_eq!(save(json!({}))["ok"], true);
+        let before = wanted_stamp(&c.home, &load()).unwrap();
+        for bad in [json!("VM"), json!("linux"), json!(""), json!(null), json!(true)] {
+            assert!(save(json!({"files": bad}))["error"].is_string(), "{bad}");
+        }
+        assert_eq!(save(json!({"files": "vm"}))["ok"], true);
+        assert_eq!(save(json!({}))["ok"], true);
+        assert_eq!(load().agents["dev2"].files, crate::agents::Files::Vm);
+        assert_ne!(wanted_stamp(&c.home, &load()).unwrap(), before);
+        let detail = || {
+            call(
+                &c,
+                r#"{"id":1,"op":"agents.get","actor":"uran","args":{"name":"dev2"}}"#,
+            )["result"]["files"]
+                .clone()
+        };
+        let mut s = crate::vm_files::State::default();
+        s.problems.insert("dev2".into(), "A.md and a.md".into());
+        crate::vm_files::save(&c.home, &s).unwrap();
+        assert_eq!(
+            detail(),
+            json!({"want": "vm", "now": "mac", "problem": "A.md and a.md"})
+        );
+        let s = crate::vm_files::State {
+            agents: crate::vm_files::placed(&["dev2"]),
+            ..Default::default()
+        };
+        crate::vm_files::save(&c.home, &s).unwrap();
+        assert_eq!(wanted_stamp(&c.home, &load()).unwrap(), before);
+        assert_eq!(detail(), json!({"want": "vm", "now": "vm"}));
+        assert_eq!(save(json!({"files": "mac"}))["ok"], true);
+        assert_eq!(detail(), json!({"want": "mac", "now": "vm"}));
+        crate::vm_files::save(&c.home, &Default::default()).unwrap();
+        assert_eq!(detail().is_null(), !cfg!(target_os = "macos"));
     }
 
     /// 只改模型 (WebUI 只在改過時送 modes、thread_depth、effort)：省略的三者保留原值，不關掉指揮與任務佇列；

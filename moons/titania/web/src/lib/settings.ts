@@ -114,7 +114,10 @@ export const FORMS: Record<FormSection, Group[]> = {
     },
     {
       title: "備份",
-      rows: [{ key: "backup.enabled", label: "自動備份", kind: BOOL }],
+      rows: [
+        { key: "backup.enabled", label: "自動備份", kind: BOOL },
+        { key: "backup.agent_files", label: "備份虛擬機裡的檔案", kind: BOOL },
+      ],
     },
     {
       title: "套用設定",
@@ -185,6 +188,10 @@ export const FORMS: Record<FormSection, Group[]> = {
     {
       title: "電源",
       rows: [{ key: "agent.prevent_sleep", label: "工作中不休眠 (macOS)", kind: BOOL }],
+    },
+    {
+      title: "讀寫速度",
+      rows: [{ key: "agent.vm_cache", label: "套件快取放在虛擬機 (macOS)", kind: BOOL }],
     },
     {
       title: "工作方式",
@@ -511,6 +518,8 @@ export const HELP: Record<string, string> = {
   "agent.lsp": "讓 Agent 查定義、引用與型別。預設不載入。\nC# 會執行 repo 的程式。",
   "agent.decoys": "在執行中的環境放假的憑證檔。有程式碰到就停止整個環境並通知你，解除後才能再啟動。",
   "agent.decoy_locations": "預設全部。\n系統目錄：/opt/backup、/srv/deploy、/var/backups。\nagent home：~/.ssh 的私鑰與 ~/.kube/config。所有環境共用，碰到時執行中的環境全部停止。\n/root：提權後才讀得到。",
+  "backup.agent_files": "檔案放在虛擬機的 Agent，每天備份 push 救不回來的部分：還沒 push 的 commit、stash、改過與未追蹤的檔案，留 7 份。預設開啟。\n.gitignore 排除的不備份，例如 .env。要先開啟「自動備份」。",
+  "agent.vm_cache": "npm、NuGet、pip、uv、Cargo 下載的套件與 Cargo 的編譯中間檔放在虛擬機，安裝與編譯較快。macOS 預設開啟，Linux 預設關閉。\n開啟後第一次安裝會重新下載。要清空時到「設定 → 維護」。",
   "agent.prevent_sleep": "Agent 執行時 Mac 不會閒置休眠，用電池時也一樣；結束約 2 分鐘後恢復。預設開啟。\n終端機開著 session 時，約 30 分鐘沒有動作才恢復。\n螢幕照常關閉；闔上筆電仍會休眠。",
   "flows.enabled": "把工作分成幾步，交給不同的 Agent 接著做。預設關閉。\n開啟後，Agent 也能提出流程，你核准後才開始。\n關閉後，進行中的執行停在目前的步驟，重新開啟後接著做；存好的流程保留。",
   "schedules.enabled": "定時開始對話，或盯著 MR 等變動。預設關閉。\n關閉後，已建立的排程保留但不執行；Agent 在對話中設的稍後喚醒不受影響。\n重新開啟時，錯過的排程補跑一次。",
@@ -669,6 +678,7 @@ const RISKS: Record<string, readonly Risk[]> = {
   "lobby.mentions": [[(v) => /^[0-9]+$/.test(String(v)) && Number(v) > 6, "次數越多，被誘導的 Agent 能指使別人的機會越多，也更耗用量"]],
   "db.create_databases": [[is(true), "所有 Agent 共用一個帳號：任何 Agent 都能刪除其他 Agent 建立的 database"]],
   "agent.npm_min_age_days": [[(v) => /^[0-9]+$/.test(String(v)) && Number(v) < 3, "比較可能裝到剛發佈的惡意版本"]],
+  "backup.agent_files": [[is(false), "刪除或重建虛擬機後，還沒 push 的內容救不回來"]],
   "agent.git_discard": [[is("allow"), "沒提交的變更會直接丟掉，救不回來"]],
   "agent.decoys": [[is(false), "憑證檔被讀取時不會發現"]],
   "agent.decoy_locations": [[(v) => DECOY_LOCATIONS.t === "subset" && splitList(String(v)).length < DECOY_LOCATIONS.options.length, "沒選的位置被讀取時不會發現"]],
@@ -753,6 +763,7 @@ export const START_KEYS: ReadonlySet<string> = new Set([
   "engine",
   "agent.memory",
   "agent.cpus",
+  "agent.vm_cache",
   "agent.git_user_name",
   "agent.git_user_email",
   "agent.npm_min_age_days",

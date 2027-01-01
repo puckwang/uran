@@ -65,6 +65,11 @@ fn notes(agent: &str) -> PathBuf {
         .join("memory")
 }
 
+/// Agent 的資料夾在虛擬機：`CLAUDE.md`、`CLAUDE.local.md` 主機讀不到，由每天的備份處理 (`commands/vm_files.rs`)
+fn in_vm(home: &Home, agent: &str) -> Result<bool> {
+    crate::vm_files::placement(home).map(|p| p.contains_key(agent))
+}
+
 /// 讀取一個 Agent 的全部記憶檔。單一檔案不能收時略過並說明，不影響其他檔案
 pub fn read(home: &Home, workspace: &Path, agent: &str) -> Result<Read> {
     let mut out = Read::default();
@@ -91,7 +96,13 @@ pub fn read(home: &Home, workspace: &Path, agent: &str) -> Result<Read> {
         names.truncate(MAX_FILES);
         out.full = true;
     }
+    let in_vm = in_vm(home, agent)?;
     for n in names {
+        if in_vm && !n.starts_with(NOTES) {
+            // workspace 的資料夾只有說明：不能當成使用者刪除了這兩個檔案
+            out.held.push(n);
+            continue;
+        }
         let (base, rel) = place(home, workspace, agent, &n)?;
         match home::read_under(&base, &rel, MAX_FILE) {
             Ok(Some(d)) if std::str::from_utf8(&d).is_ok() => {
@@ -123,6 +134,11 @@ fn real_dirs(base: &Path, rel: &Path) -> bool {
 /// 寫入 (`None` 為刪除)。呼叫前要確認這個 Agent 沒有回合在執行
 pub fn write(home: &Home, workspace: &Path, agent: &str, name: &str, data: Option<&[u8]>) -> Result<()> {
     let (base, rel) = place(home, workspace, agent, name)?;
+    if !name.starts_with(NOTES) && in_vm(home, agent)? {
+        return Err(Error::new(format!(
+            "{agent}/{name}: the files of {agent} are in the VM"
+        )));
+    }
     let path = base.join(&rel);
     let Some(data) = data else {
         if !real_dirs(&base, rel.parent().unwrap_or(Path::new(""))) {
@@ -169,6 +185,32 @@ mod tests {
         write(&home, &ws, "main", "memory/a.md", None).unwrap();
         write(&home, &ws, "main", "memory/none.md", None).unwrap();
         assert_eq!(read(&home, &ws, "main").unwrap().files.len(), 2);
+    }
+
+    /// 檔案在虛擬機：主機上的 CLAUDE.md 不是 Agent 的，不收也不寫，也不當成刪除；其他記憶照常
+    #[test]
+    fn files_in_the_vm_are_held_not_deleted() {
+        let (_t, home, ws) = fixture();
+        write(&home, &ws, "main", "memory/a.md", Some(b"a")).unwrap();
+        std::fs::write(ws.join("main/CLAUDE.md"), "leftover").unwrap();
+        crate::vm_files::save(
+            &home,
+            &crate::vm_files::State {
+                agents: crate::vm_files::placed(&["main"]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let r = read(&home, &ws, "main").unwrap();
+        assert_eq!(r.files.keys().collect::<Vec<_>>(), ["memory/a.md"]);
+        assert_eq!(r.held, ["CLAUDE.local.md", "CLAUDE.md"]);
+        assert!(write(&home, &ws, "main", "CLAUDE.md", Some(b"x")).is_err());
+        assert!(write(&home, &ws, "main", "CLAUDE.md", None).is_err());
+        write(&home, &ws, "main", "memory/a.md", Some(b"b")).unwrap();
+        assert_eq!(std::fs::read(ws.join("main/CLAUDE.md")).unwrap(), b"leftover");
+        // 不知道在哪裡時不當成在 workspace
+        std::fs::write(home.path("state/vm-files.toml"), "x").unwrap();
+        assert!(read(&home, &ws, "main").is_err());
     }
 
     #[test]

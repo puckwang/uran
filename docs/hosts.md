@@ -53,8 +53,8 @@
 | 內容 | 跟不跟著 |
 |---|---|
 | `settings.toml` 的其他設定、功能的開關、網域與套件清單、權限規則、工作模式 | 跟著 |
-| Agent、Environment、MCP Server、環境元件、`~/.uran/claude/` 與各層 `CLAUDE.md`、`settings.json` | 跟著。改名也照著改，對話與檔案不受影響 |
-| 每台不同的：`engine`、`workspace`、`auto_restart`、`updates.check`、`backup.enabled`、`agent.memory`、`agent.cpus`、`agent.prevent_sleep`、`db.forward`、`gitlab.enabled`、`gitlab.url`、`github.enabled`、`github.app_id`、`web.dev_port`、`web.text_app`、WebUI 的登入與位址、`web.new_chat_agent` | 留在各台 |
+| Agent、Environment、MCP Server、環境元件、`~/.uran/claude/` 與各層 `CLAUDE.md`、`settings.json` | 跟著。改名也照著改，對話與檔案不受影響<br>檔案[放在虛擬機](architecture.md#檔案放在虛擬機)的 Agent 先沿用舊名稱，搬回來之後才改 |
+| 每台不同的：`engine`、`workspace`、`auto_restart`、`updates.check`、`backup.enabled`、`backup.agent_files`、`agent.memory`、`agent.cpus`、`agent.prevent_sleep`、`agent.vm_cache`、`agents.<名稱>.files`、`db.forward`、`gitlab.enabled`、`gitlab.url`、`github.enabled`、`github.app_id`、`web.dev_port`、`web.text_app`、WebUI 的登入與位址、`web.new_chat_agent` | 留在各台 |
 | `hosts`、`host_access` ([對外網路](#對外網路)由 manager 決定，除外)、`ssh`、Secret、機密檔案的內容、金鑰、Claude 與 MCP Server 的登入 | 留在各台，不會送出 |
 | 對話、大廳的話題、任務、排程、流程 | 不是設定，留在各台 |
 | Agent 的記憶與核准過的檢討 | 不是設定，另外[同步](#記憶) |

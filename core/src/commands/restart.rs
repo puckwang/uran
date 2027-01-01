@@ -333,7 +333,7 @@ enum Outcome {
 struct Record {
     state: Outcome,
     auto: bool,
-    /// 要套用的設定 ([`daemon::config_stamp_of`])：同一份設定不自動重試
+    /// 要套用的設定 ([`daemon::wanted_stamp`])：同一份設定不自動重試
     config: String,
     /// 開始的時間：之後沒有新的 daemon 就是沒有套用
     #[serde(default)]
@@ -406,6 +406,7 @@ fn settle(home: &Home, error: Option<&str>) {
 fn rebuilds_services(ctx: &Context, cfg: &Config) -> bool {
     cfg.engine != ctx.cfg.engine
         || cfg.workspace != ctx.cfg.workspace
+        || crate::vm_files::placement(&ctx.home).map_or(true, |p| !crate::vm_files::pending(cfg, &p).is_empty())
         || services::shared_services_changed(&fresh(ctx, cfg.clone())).unwrap_or(true)
 }
 
@@ -473,7 +474,7 @@ fn launch(ctx: &Context, auto: bool, cmd: Result<Command>) {
         auto,
         config: load_cfg(ctx)
             .ok()
-            .and_then(|c| daemon::config_stamp_of(&ctx.home, &c).ok())
+            .and_then(|c| daemon::wanted_stamp(&ctx.home, &c).ok())
             .unwrap_or_default(),
         started_ms: time::now_ms(),
         at_ms: time::now_ms(),
@@ -655,7 +656,7 @@ impl Auto {
 /// 會重建 image 或所有服務、改變 WebUI 的登入方式、執行檔換過 (新版由使用者自己啟動)
 fn wanted(ctx: &Context) -> Option<String> {
     let cfg = waiting(&ctx.home)?;
-    let config = daemon::config_stamp_of(&ctx.home, &cfg).ok()?;
+    let config = daemon::wanted_stamp(&ctx.home, &cfg).ok()?;
     let tried = load(&ctx.home).is_some_and(|r| r.config == config && already_tried(&ctx.home, &r));
     if tried || daemon::binary_replaced() {
         return None;
@@ -816,7 +817,7 @@ pub fn act(ctx: &Context, actor: &Username, a: &RestartAct) -> OpResult {
             return Ok(json!({}));
         };
         // 取消的這一份設定不再自動重啟
-        let config = daemon::config_stamp_of(&ctx.home, &cfg).map_err(internal)?;
+        let config = daemon::wanted_stamp(&ctx.home, &cfg).map_err(internal)?;
         store(
             &ctx.home,
             &Record {

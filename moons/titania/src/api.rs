@@ -1650,6 +1650,7 @@ async fn authed_api(
         ),
         Route::ReposRemove => write_op!(Op::ReposRemove(try_parse!(structure(body)))),
         Route::MirrorsDelete => write_op!(Op::MirrorsDelete(try_parse!(structure(body)))),
+        Route::CacheClear => write_op!(Op::CacheClear(try_parse!(structure(body)))),
         Route::Migrations => list!(MigrationView, Op::MigrationsList(Empty {})),
         Route::MigrationsApply => write_op!(Op::MigrationsApply(try_parse!(structure(body)))),
         Route::Quota => view!(QuotaView, Op::QuotaGet(Empty {})),

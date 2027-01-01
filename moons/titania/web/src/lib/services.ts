@@ -43,6 +43,8 @@ const SERVICES: Record<string, Service> = {
   "agent-edit": { role: "編輯 Claude 設定", about: "編輯 Claude 設定的暫時容器 (uran agent --edit-claude)", why: "平常 Agent 只能讀 Claude 設定，只有這裡可以改", net: INTERNAL },
   "env-store": { role: "寫入環境元件", about: "把你選的 Node.js、Python 等版本存成環境元件，做完就移除", why: "元件給 Agent 時是唯讀的，寫入要另外的容器", net: NONE },
   "env-owner": { role: "修正元件的擁有者", about: "環境元件的存放處擁有者不對時改回來，做完就移除", why: "修改擁有者要多一項權限，只給這個容器", net: NONE },
+  "vm-owner": { role: "準備 Agent 檔案的存放處", about: "把虛擬機裡新的存放處交給 Agent 的帳號，做完就移除", why: "修改擁有者要多一項權限，只給這個容器", net: NONE },
+  "vm-files": { role: "搬移 Agent 的檔案", about: "在 Mac 與虛擬機之間複製一個 Agent 的檔案並核對，做完就移除", why: "要同時讀寫兩邊，只在 Agent 都停止時執行", net: NONE },
   "env-tags": { role: "查詢版本", about: "查詢官方 image 有哪些版本，做完就移除", why: "查版本要連外，不用 Agent 的容器去連", net: INTERNAL },
   "env-rust": { role: "安裝 Rust 元件", about: "補裝你選的 Rust 元件，做完就移除", why: "安裝要連外，不用 Agent 的容器去連", net: INTERNAL },
   "egress-components": { role: "環境元件連線", about: "查版本與安裝 Rust 元件專用的對外 proxy，只能連到官方的來源", why: "安裝元件時連不到其他地方", net: OUT },

@@ -95,7 +95,7 @@ const LINKS: readonly TopoEdge[] = [
 
 const ORDER: readonly (readonly string[])[] = [
   ["browser", "core"],
-  ["titania", "miranda", "umbriel", "db-relay", "outlet", "env-store", "env-owner", "audit-report"],
+  ["titania", "miranda", "umbriel", "db-relay", "outlet", "env-store", "env-owner", "vm-owner", "vm-files", "audit-report"],
   ["agent-edit", "oberon", "oberon-github", "github-fetch", "cressida", "env-tags", "env-rust"],
   ["egress", "portia", "db", "egress-oberon", "egress-github", "egress-github-fetch", "egress-cressida", "egress-components", "egress-hosts", "uplink", "telemetry", "audit"],
   ["web", "registry", "gitlab", "github", "packages", "official"],

@@ -30,7 +30,7 @@ import { checkName, checkSettingsJson, liveName, NAME_MAX, NAME_RULE, runSeconds
 import { formatMs, query } from "../lib/format";
 import { agentLabel } from "../lib/labels";
 import { agentMemLimit, cpuShare, formatBytes, formatCpu, formatDuration, percentOf } from "../lib/usage";
-import { agentBody, agentFieldLabel, agentFieldText, agentForm, AUTO_COLOR_LABEL, disabledFrom, formModes, handoffLoosening, mcpLoosening, INITIAL_LABEL, joinList, mergeAgent, modesForm, PENDING_DEFAULTS, pendingLoosening, QUOTA_RESUME_LABEL, quotaResumeLoosens, splitNames, usable, type AgentForm } from "../lib/agentForm";
+import { agentBody, agentFieldLabel, agentFieldText, agentForm, AUTO_COLOR_LABEL, disabledFrom, FILES_LABEL, filesNote, formModes, handoffLoosening, mcpLoosening, INITIAL_LABEL, joinList, mergeAgent, modesForm, PENDING_DEFAULTS, pendingLoosening, QUOTA_RESUME_LABEL, quotaResumeLoosens, splitNames, usable, type AgentForm } from "../lib/agentForm";
 import { RemoteMenu } from "../components/RemoteMenu";
 import { REMOTE_HELP, REMOTE_RISK, remoteHref, remoteStep } from "../lib/remote";
 import { useServerDraft } from "../lib/serverDraft";
@@ -499,6 +499,8 @@ const SWITCHES = [
   ["draft_issue", "發現 uran 的問題時，Agent 可以寫好 Issue 的草稿，由你送出。預設開啟。下一個回合生效。"],
   ["uran_skill", "內建的 uran Skill：你問 uran 怎麼用或怎麼設定時，Agent 照這個版本的文件回答。預設開啟。\n關閉後不佔 context，/uran 也不能用。下一個回合生效。"],
 ] as const;
+const FILES_OPTIONS = (["mac", "vm"] as const).map((value) => ({ value: value as string, label: FILES_LABEL[value] }));
+const FILES_HELP = "Agent 的整個資料夾。放在虛擬機時，安裝套件、build、git 等讀寫大量小檔案的工作較快。\nFinder 看不到虛擬機的檔案，要從對話開啟；Agent 要先搬回 Mac 才能改名。\n儲存後，在下次重新啟動 uran 時搬移。";
 const CONFIRM_LATER_HELP = "Agent 遇到之後改得回來的決定，先做並記一筆，你再到頂列的「待追認」回答。";
 
 /** Agent 的設定：基本資料、模式、執行、Context、Tool 五個區塊共用一張表單，由底部的「儲存 Agent 設定」送出 (換區塊不會丟掉修改)。
@@ -608,6 +610,7 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved, onRe
       else await send(x);
     });
   };
+  const note = filesNote(detail.files);
   const show = (s: AgentSection) => (section === s ? undefined : true);
   return (
     <form ref={form} className="ag-form" aria-label="Agent 設定" onSubmit={(e) => void save(e)} noValidate>
@@ -620,6 +623,24 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved, onRe
             改名
           </Btn>
         </div>
+        {detail.files !== undefined && (
+          <>
+            <h3 className="ag-h3">
+              檔案放在 <InfoTip id="ag-files-help" text={FILES_HELP} label="檔案放在的說明" />
+            </h3>
+            <Seg label="檔案放在" value={f.files} options={FILES_OPTIONS} onChange={set("files")} />
+            {f.files === "vm" && (
+              <p className="frow-w ag-files-n" role="status">
+                刪除或重建虛擬機時，檔案會一起刪除
+              </p>
+            )}
+            {note !== null && (
+              <p className={note.warn ? "frow-w ag-files-n" : "env-note ag-files-n"} role="status">
+                <Txt value={note.text} />
+              </p>
+            )}
+          </>
+        )}
         <h3 className="ag-h3">頭像</h3>
         <LookPicker
           name={detail.name}
@@ -1110,7 +1131,7 @@ export function AgentPage({ name, section: asked, usage: usageInit, q = "", from
         message={asking ? `刪除 Agent ${name}？` : null}
         facts={[
           ["刪除", "設定與 Tool 權限"],
-          ["保留", "workspace 的資料夾與其中的 CLAUDE.md"],
+          ["保留", d?.files?.now === "vm" ? "虛擬機裡的檔案；搬回 Mac：uran agent " + name + " --files mac" : "workspace 的資料夾與其中的 CLAUDE.md"],
           ["無法刪除", "有 session、持有或被指定任務時"],
         ]}
         title="刪除 Agent"

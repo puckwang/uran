@@ -19,6 +19,10 @@
 - 內容掃描：Agent 使用工具前，先找要送出的內容裡有沒有你指定的文字，例如你的 Email 或電話。每條規則可選擋下、詢問，或執行並通知，也可以只給某些 Agent 或工具；支援 regex。在「設定 → 內容掃描」或以 `uran scan` 加規則，沒有規則時不檢查。執行時才組出來的內容找不到。見 [docs/security.md](docs/security.md#呼叫工具前的掃描)
 - 找出 Agent 讀到的內容裡疑似給它的指示 (prompt injection)，例如網頁、Issue、檔案或 MCP Server 回覆中的「忽略先前的指示」。預設開啟並只通知：提醒 Agent 不要照做，寫在對話裡，不擋工作。七組規則可各自改成關閉、需核准或擋下，也能選檢查哪些來源，在「設定 → 內容掃描」。只認得常見的說法，換句話說就找不到。見 [docs/security.md](docs/security.md#工具結果的掃描)
     - 選「需核准」時，讀到疑似指示的對話之後 push、留言等對外的動作都要你核准，到你在對話按「解除」為止
+- macOS 上，Agent 讀寫檔案更快。見 [docs/architecture.md](docs/architecture.md#檔案放在虛擬機)
+    - npm、NuGet、pip、uv、Cargo 的套件快取改放虛擬機，macOS 預設開啟，第一次安裝會重新下載。以 `agent.vm_cache` 關閉，在「設定 → 維護」清空
+    - 可以把一個 Agent 的整個資料夾搬進虛擬機：Agent 頁的「檔案放在」，或 `uran agent <名稱> --files vm`，用 `--files mac` 搬回。Finder 看不到裡面的檔案，刪除或重建虛擬機時會一起刪除
+    - 虛擬機裡 push 救不回來的部分每天備份一次，留 7 份；`.gitignore` 排除的檔案 (例如 `.env`) 不備份。以 `backup.agent_files` 關閉
 - 回覆對話中的某一則：訊息下方按「回覆」，Agent 會知道你在回哪一則；它一次回好幾則時也會標出來。以 `web.reply`、`web.agent_reply` 關閉，後者會多用一點 token。見 [docs/web/chats.md](docs/web/chats.md#回覆某一則)
 - Agent 讀得到 MR pipeline 任何 job 的完整 log：成功的、執行中的、較舊的與 child pipeline 都可以，不必先接手任務。「設定 → MR、Issue」可以改成只給讀失敗的、不給讀，或排除某些 job。見 [docs/mcp-tools.md](docs/mcp-tools.md#gitlab)
 - Agent 看得到 MR、Issue 描述與留言裡的圖片：文字中留下標記，需要時才讀。「設定 → MR、Issue」可選所有人貼的、信任的人貼的 (預設) 或不給讀，不給讀的會告訴 Agent 原因。需要 GitLab 17.4 以上。見 [docs/mcp-tools.md](docs/mcp-tools.md#gitlab)

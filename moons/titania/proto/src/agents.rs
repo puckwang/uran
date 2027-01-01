@@ -1043,6 +1043,9 @@ pub struct AgentSave {
     /// 配額用完而中斷的回合；省略為保留原值，`null` 為 `auto` ([`QUOTA_RESUME`])
     #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
     pub quota_resume: Option<Option<QuotaResume>>,
+    /// 檔案放在哪裡；省略為保留原值 (新建時為 `mac`)。下次 `uran start` 才搬移
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub files: Option<FilesAt>,
     /// 遠端控制：daemon 常駐 Remote Control 的 server；省略為保留原值 (新建時為關)
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub remote: Option<bool>,
@@ -1127,6 +1130,28 @@ fn remote_url<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Erro
         Some(s) if !remote_url_ok(&s) => Err(serde::de::Error::custom("invalid remote url")),
         v => Ok(v),
     }
+}
+
+/// Agent 的檔案放在這台電腦的 workspace (`mac`)，或容器引擎的虛擬機 (`vm`)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FilesAt {
+    #[default]
+    Mac,
+    Vm,
+}
+
+/// Agent 的檔案的位置
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FilesView {
+    /// 設定的位置
+    pub want: FilesAt,
+    /// 實際的位置；與 `want` 不同時，下次 `uran start` 搬移
+    pub now: FilesAt,
+    /// 上一次沒搬成的原因
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }
 
 /// [`QUOTA_RESUME`] 之一 (只收小寫的這三個字)
@@ -1708,6 +1733,9 @@ pub struct AgentDetail {
     /// 配額用完而中斷的回合 ([`QUOTA_RESUME`])；`None` 為 `auto`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_resume: Option<String>,
+    /// 檔案的位置；`None` 為不能選 (容器引擎沒有虛擬機的 Linux，且檔案都在 workspace)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<FilesView>,
     /// 遠端控制
     #[serde(default)]
     pub remote: bool,

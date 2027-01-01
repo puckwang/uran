@@ -222,6 +222,7 @@ const KEYS: &[&str] = &[
     "agent.decoy_locations",
     "updates.check",
     "backup.enabled",
+    "backup.agent_files",
     "db.create_databases",
     "sca.enabled",
     "sca.lookup",
@@ -256,6 +257,7 @@ const KEYS: &[&str] = &[
     "agent.remote_control",
     "agent.browser_view",
     "agent.project_maps",
+    "agent.vm_cache",
     "flows.enabled",
     "schedules.enabled",
     "gitlab.enabled",
@@ -420,6 +422,8 @@ const LEVELS: &[(&str, Level)] = &[
     // 只讀公開的版本資訊，端點固定
     ("updates.check", Level::Direct),
     ("backup.enabled", Level::Direct),
+    ("backup.agent_files", Level::Direct),
+    ("agent.vm_cache", Level::Direct),
     ("sca.enabled", Level::Direct),
     ("sca.lookup", Level::Direct),
     ("sca.min_age_days", Level::Direct),
@@ -701,6 +705,8 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 | "remote_control"
                 | "browser_view"
                 | "project_maps"
+                | "vm_cache"
+                | "agent_files"
                 | "chat_images"
                 | "suggest_replies"
                 | "reply"
@@ -1413,6 +1419,7 @@ pub(super) fn set_effect(key: &str) -> &'static str {
         "agent.telemetry" | "agent.project_maps" => "saved; applies to the next session",
         "agent.browser_view" => "saved; the view opens or closes now, the browser follows from the next turn",
         "backup.enabled" => "saved; the core daemon applies it within 20 s",
+        "backup.agent_files" => "saved; the core daemon applies it within a minute",
         "db.create_databases" => {
             "saved; the core daemon applies it within a few seconds while the database runs (databases that exist stay)"
         }
@@ -2547,7 +2554,12 @@ mod tests {
             current_value(&cfg, "db.create_databases"),
             Some(toml::Value::Boolean(false))
         );
-        for key in ["backup.enabled", "agent.browser_view", "agent.project_maps"] {
+        for key in [
+            "backup.enabled",
+            "backup.agent_files",
+            "agent.browser_view",
+            "agent.project_maps",
+        ] {
             assert_eq!(current_value(&cfg, key), Some(toml::Value::Boolean(true)), "{key}");
             let off = apply_web(&cfg, key, Some("false")).unwrap();
             assert_eq!(current_value(&off, key), Some(toml::Value::Boolean(false)), "{key}");

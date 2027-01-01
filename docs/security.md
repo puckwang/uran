@@ -47,6 +47,8 @@ uran 假設 agent 不可信：容器內的程式可能被 prompt injection 操�
     - 外側：主機上的工具
     - 隔開的方式：只有設定的 workspace，不碰使用者的其他專案
         - 根目錄的 `CLAUDE.md`、`CLAUDE.local.md`、`.claude` 以唯讀空檔佔住
+        - 檔案[放在虛擬機](architecture.md#檔案放在虛擬機)的 Agent：volume 的名稱與來源由 uran 決定，容器建立後以 mountinfo 核對，掛載落在別處或換成別的來源時拒絕
+        - 搬移在 vm-files 進行：沒有網路與 capability、rootfs 唯讀，不跟隨 symlink；vm-owner 只有 `CAP_CHOWN`，參數固定，只有這一個掛載
         - 其中的 repo 與 `.git` 設定只在容器內操作
 - `uran forward`
     - 內側：agent 的服務
@@ -421,6 +423,11 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
 - **SSH 主機可成為跳板**：主機允許轉發時，agent 可經它連到白名單以外的地方，且不在稽核內
     - 在 `authorized_keys` 加 `restrict,pty` 關閉；agent 在主機上能執行的程式仍可對外連線
     - agent 在那台主機上做的事不受 uran 限制，也沒有稽核
+- **放在虛擬機的檔案由 Agent 回報**：repo 的狀態、mirror 的使用情形與每天的備份，都在容器內以 agent 的身分取得
+    - Agent 可以讓自己的狀態與備份不正確；謊報沒有使用 mirror 時，只會讓它自己的 repo 讀不到物件
+    - 備份沒有加密，內容當成不可信：解開後不要在主機上執行其中的程式或 `git`
+    - 所有 Agent 的 volume 都掛在每個 agent 容器，與 workspace 相同：Agent 之間沒有隔開檔案
+- **套件快取由所有 Agent 共用** ([`agent.vm_cache`](configuration.md#agent-容器))：一個 Agent 可以改掉另一個 Agent 之後會安裝的內容。原本共用的 agent home 也是如此
 - **硬碟上的明文**：沒有開啟[加密](encryption.md)時，Secret、機密檔案與私鑰是明文，只靠檔案權限
     - 開啟後，交給容器的內容仍是明文：環境變數 (Claude 的 token、API key、資料庫密碼) 由容器引擎寫進硬碟 (Docker 為容器的 `config.v2.json`)，到移除容器為止；`/secrets` 的機密檔案、registry 的憑證與 Portia 的私鑰在執行時放在 `~/.uran`
     - 對話、`tasks.db`、稽核、workspace、PostgreSQL 與備份不加密，要靠 FileVault 或 LUKS

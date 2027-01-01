@@ -439,6 +439,7 @@ pub fn prepare(ctx: &Context) -> Result<PathBuf> {
             Some(_) => configured(&path, e),
             None => e,
         })?;
+    super::vm_files::prepare_mountpoints(&ctx.home, &workspace)?;
     owner(&prepare_agent_home(&ctx.home)?)?;
     // oberon 的 mirror (agent 唯讀掛載)：0700、非 symlink、擁有者為目前使用者
     home::ensure_private_dir(&mirrors_path(&ctx.home))?;
@@ -932,7 +933,11 @@ pub fn remove_cli(ctx: &mut Context, name: &str) -> Result<()> {
     remove_agent(&ctx.home, &mut cfg, &store, &name, "cli")?;
     ctx.cfg = cfg;
     super::policy::audit(ctx, serde_json::json!({"key": "agents", "op": "remove", "agent": name}));
-    println!("removed agent {name}; its folder in the workspace is kept");
+    if super::vm_files::is_placed(&ctx.home, &name)? {
+        println!("removed agent {name}; its files stay in the VM (uran agent {name} --files mac brings them back)");
+    } else {
+        println!("removed agent {name}; its folder in the workspace is kept");
+    }
     Ok(())
 }
 
@@ -955,6 +960,17 @@ pub fn check_renamable(
         return Err(Error::new(format!("agent {new} already exists")));
     }
     check_idle(home, old)?;
+    // 沒有搬的資料夾：mirror 的 worktree、對話都記著 `/workspace/<名稱>`，volume 裡的也要跟著改
+    if cfg.agents[old].files == crate::agents::Files::Vm || super::vm_files::is_placed(home, old)? {
+        return Err(Error::new(format!(
+            "the files of {old} are in the VM; move them back first (uran agent {old} --files mac), then rename it"
+        )));
+    }
+    if super::vm_files::is_placed(home, new)? {
+        return Err(Error::new(format!(
+            "the files of a removed agent named {new} are still in the VM; bring them back first (uran agent {new} --files mac)"
+        )));
+    }
     if let Some(id) = store.claimed_by(old)?.first() {
         return Err(Error::new(format!(
             "{old} holds task {id}; finish or transfer it first"
@@ -2334,6 +2350,33 @@ mod tests {
         std::fs::write(empty.path().join(REMOTE_DIR), "x").unwrap();
         assert!(remote_servers(empty.path()).is_err());
         assert!(path.exists() && tmp.exists() && bad.iter().all(|f| !f.exists()));
+    }
+
+    /// 檔案在虛擬機 (或等著搬) 時不能改名；也不能改成檔案還留在虛擬機的舊 Agent 的名稱
+    #[test]
+    fn agents_in_the_vm_cannot_be_renamed() {
+        let t = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open_at(&t.path().join("u")).unwrap();
+        let store = crate::tasks::Store::open(&home).unwrap();
+        let mut cfg = Config::default();
+        cfg.agents.entry("dev".into()).or_default();
+        cfg.agents.entry("vm".into()).or_default().files = crate::agents::Files::Vm;
+        let check = |old, new| check_renamable(&home, &cfg, &store, old, new).map_err(|e| e.0);
+        check("dev", "gone").unwrap();
+        assert!(check("vm", "other").unwrap_err().contains("--files mac"));
+        let s = crate::vm_files::State {
+            agents: crate::vm_files::placed(&["dev", "gone"]),
+            ..Default::default()
+        };
+        crate::vm_files::save(&home, &s).unwrap();
+        assert!(check("dev", "other").unwrap_err().contains("in the VM"));
+        let s = crate::vm_files::State {
+            agents: crate::vm_files::placed(&["gone"]),
+            ..Default::default()
+        };
+        crate::vm_files::save(&home, &s).unwrap();
+        assert!(check("dev", "gone").unwrap_err().contains("removed agent named gone"));
+        check("dev", "other").unwrap();
     }
 
     /// 改名、刪除：session 紀錄已不在、server 還沒停止時也拒絕；別的 Agent 的不影響，讀不到紀錄時拒絕
