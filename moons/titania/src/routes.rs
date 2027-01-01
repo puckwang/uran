@@ -220,7 +220,8 @@ pub enum Route {
     /// 刪除 Agent 登記的 repo
     ReposRemove,
     MirrorsDelete,
-    CacheClear,
+    Cleanup,
+    CleanupRun,
     /// 等待確認的設定遷移、套用
     Migrations,
     MigrationsApply,
@@ -297,7 +298,7 @@ impl Route {
             | ChatsRename | ChatsModel | ChatsUnqueue | ChatsSendNow | ChatsUpload | ChatsPermit | UpstreamsAdd
             | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | UpstreamsCredential | PermissionsSet
             | ToolScanSave | ToolScanRemove | ToolScanRelease | ToolScanTry | ReposRemove | MirrorsDelete
-            | CacheClear | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct
+            | CleanupRun | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct
             | SshScan | FlowsSave | FlowsRemove | FlowsRestore | FlowsStart | FlowsAct | LobbySend | LobbyAct
             | SshAdd | SshEdit | SshRemove | SshPause | EnvSecretsSet | EnvSecretsUnset | EnvSecretFileSet
             | EnvSecretFileUnset | EnvSecretsPause | EnvSecretFilesPause | EnvSecretFileInspect | McpAdd
@@ -441,6 +442,7 @@ impl Route {
                 | Forwards
                 | ForwardPorts
                 | Mirrors
+                | Cleanup
                 | Pending
                 | Terms
                 | Quota
@@ -535,7 +537,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 189] = [
+pub const FIXED: [(&str, Route); 190] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -715,7 +717,8 @@ pub const FIXED: [(&str, Route); 189] = [
     ("/api/settings/tool-scan/try", Route::ToolScanTry),
     ("/api/repos/remove", Route::ReposRemove),
     ("/api/mirrors/delete", Route::MirrorsDelete),
-    ("/api/cache/clear", Route::CacheClear),
+    ("/api/cleanup", Route::Cleanup),
+    ("/api/cleanup/run", Route::CleanupRun),
     ("/api/settings/migrations", Route::Migrations),
     ("/api/settings/migrations/apply", Route::MigrationsApply),
     ("/api/gitlab/list", Route::GitLabList),

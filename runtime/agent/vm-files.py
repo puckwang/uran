@@ -8,7 +8,9 @@
   alternates <agent>    借用 mirror 的 repo 的 alternates 內容
   status <agent>        由 stdin 的 JSON 陣列讀 repo 的路徑，輸出每個 repo 的狀態
   backup <agent>        push 救不回來的部分，以 tar.gz 輸出
-  clear-cache           刪除 /cache 的內容
+  cache-busy            有沒有程式正在使用 /cache
+  clear-cache [bytes]   刪除 /cache 的內容；給了大小時，沒有超過就不刪
+  clean-tmp <days>      刪除 /tmp 中超過幾天沒有使用的
 
 結果為一行 JSON (backup 為 tar.gz)；失敗時結束碼不是 0，原因在 stderr。
 """
@@ -23,11 +25,13 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unicodedata
 
 WORKSPACE = "/workspace"
 VM = "/vm"
 CACHE = "/cache"
+TMP = "/tmp"
 CHUNK = 1 << 20
 # 備份的上限：單一檔案、一份的合計 (壓縮前)；超過的列在 .uran-not-backed-up.txt
 MAX_FILE = 1 << 30
@@ -448,9 +452,52 @@ def backup(agent, out):
             add_bytes(".uran-not-backed-up.txt", "".join(p + "\n" for p in problems).encode())
 
 
-def clear_cache():
+def delete_tree(top):
+    """刪除一個資料夾或檔案，不跟隨 symlink；回傳釋放的大小。刪不掉的留著"""
+    # os.walk 會走進 top 本身指到的資料夾
+    if os.path.islink(top) or not os.path.isdir(top):
+        return delete_file(top)
+    freed = 0
+    folders = []
+    for here, dirs, files in os.walk(top):
+        try:
+            os.chmod(here, 0o700)  # 唯讀的資料夾 (例如 Go 的 module cache) 裡的檔案也刪得掉
+        except OSError:
+            pass
+        folders += [os.path.join(here, d) for d in dirs]
+        for name in files:
+            freed += delete_file(os.path.join(here, name))
+    for path in reversed(folders):
+        remove_folder(path)
+    remove_folder(top)
+    return freed
+
+
+def delete_file(path):
+    try:
+        st = os.lstat(path)
+        os.unlink(path)
+    except OSError:
+        return 0
+    # 還有別的 hard link 時空間沒有釋放
+    return st.st_blocks * 512 if st.st_nlink == 1 else 0
+
+
+def remove_folder(path):
+    try:
+        os.unlink(path) if os.path.islink(path) else os.rmdir(path)
+    except OSError:
+        pass
+
+
+def clear_cache(limit=0):
     if not os.path.ismount(CACHE):
         raise Failed("the cache is not in the VM")
+    if limit:
+        # 同一個檔案的多個 hard link (Cargo 的編譯結果) 只算一次
+        size = sum({(st.st_dev, st.st_ino): st.st_blocks * 512 for st in stats(CACHE)}.values())
+        if size < limit:
+            return {"bytes": 0, "left": size}
     # 先整個移開再刪：刪到一半時開始的安裝不會用到殘缺的快取。之前沒刪完的 (.deleting-*) 一起刪
     away = tempfile.mkdtemp(prefix=".deleting-", dir=CACHE)
     for name in os.listdir(CACHE):
@@ -458,28 +505,107 @@ def clear_cache():
             os.rename(os.path.join(CACHE, name), os.path.join(away, name))
     # ~/.cargo/registry 是指到這裡的 symlink：資料夾不在時 cargo 會失敗
     os.makedirs(os.path.join(CACHE, "cargo/registry"), exist_ok=True)
-    freed = 0
-    trash = [os.path.join(CACHE, n) for n in os.listdir(CACHE) if n.startswith(".deleting-")]
-    for here, dirs, files in (step for t in trash for step in os.walk(t, topdown=False)):
-        for name in files:
-            path = os.path.join(here, name)
+    return {"bytes": sum(delete_tree(os.path.join(CACHE, n)) for n in os.listdir(CACHE) if n.startswith(".deleting-"))}
+
+
+def stats(top):
+    """top 與底下每一項的 lstat，不跟隨 symlink；中途消失的略過"""
+    for here, dirs, files in os.walk(top):
+        for path in [here] + [os.path.join(here, n) for n in files] + [p for d in dirs if os.path.islink(p := os.path.join(here, d))]:
             try:
-                freed += os.lstat(path).st_blocks * 512
-                os.unlink(path)
+                yield os.lstat(path)
             except OSError:
                 pass
-        for name in dirs:
-            path = os.path.join(here, name)
-            try:
-                os.unlink(path) if os.path.islink(path) else os.rmdir(path)
-            except OSError:
-                pass
-    for t in trash:
+
+
+def last_used(path):
+    """整個資料夾最後一次使用的時間。資料夾的 atime 不算：這裡的走訪就會改變它"""
+    newest = 0.0
+    seen = False
+    for st in stats(path) if os.path.isdir(path) and not os.path.islink(path) else [os.lstat(path)]:
+        seen = True
+        newest = max(newest, st.st_mtime, st.st_ctime, 0 if stat.S_ISDIR(st.st_mode) else st.st_atime)
+    return newest if seen else time.time()
+
+
+def paths_in_use():
+    """執行中的程式正在使用的路徑：開著的檔案、工作目錄、執行檔、載入的函式庫、unix socket，與命令列提到的。看不到的程序 (root 的) 略過"""
+    used = set()
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        proc = f"/proc/{pid}"
+        links = [f"{proc}/cwd", f"{proc}/root", f"{proc}/exe"]
         try:
-            os.rmdir(t)
+            links += [f"{proc}/fd/{n}" for n in os.listdir(f"{proc}/fd")]
         except OSError:
             pass
+        for link in links:
+            try:
+                used.add(os.readlink(link))
+            except OSError:
+                pass
+        for table in (f"{proc}/maps", f"{proc}/net/unix"):
+            try:
+                with open(table, errors="surrogateescape") as f:
+                    used |= {line[line.index("/") :].rstrip("\n") for line in f if "/" in line}
+            except OSError:
+                pass
+        # Python、Node 載入腳本後就關檔，只有命令列看得出來
+        try:
+            with open(f"{proc}/cmdline", errors="surrogateescape") as f:
+                words = f.read().split("\0")
+            cwd = os.readlink(f"{proc}/cwd")
+        except OSError:
+            continue
+        for word in words:
+            used |= {os.path.normpath(p) for p in re.findall(r"/[^\s'\"=:;|&<>()]+", word)}
+            used.add(os.path.normpath(os.path.join(cwd, word)))
+    return used
+
+
+def in_use(path, used):
+    return any(u == path or u.startswith(path + "/") for u in used)
+
+
+def listed(folder):
+    try:
+        with os.scandir(folder) as found:
+            return list(found)
+    except OSError:
+        return []
+
+
+def tmp_units():
+    """一起刪或一起留的單位：/tmp 的每一項；Claude Code 的 /tmp/claude-<uid>/<資料夾>/<session> 各自算"""
+    for e in listed(TMP):
+        if re.fullmatch(r"claude-[0-9]+", e.name) and e.is_dir(follow_symlinks=False):
+            for project in listed(e.path):
+                if project.is_dir(follow_symlinks=False):
+                    yield from (s.path for s in listed(project.path))
+        else:
+            yield e.path
+
+
+def clean_tmp(days):
+    # relatime 的 atime 最多晚一天才更新，所以多等一天
+    before = time.time() - (days + 1) * 86400
+    device = os.lstat(TMP).st_dev
+    used = paths_in_use()
+    freed = 0
+    for path in tmp_units():
+        try:
+            st = os.lstat(path)
+            if in_use(path, used) or st.st_uid != os.getuid() or st.st_dev != device or last_used(path) >= before:
+                continue
+        except OSError:
+            continue
+        freed += delete_tree(path)
     return {"bytes": freed}
+
+
+def number(text, most):
+    if not re.fullmatch(r"[0-9]{1,15}", text) or not 1 <= int(text) <= most:
+        raise Failed("invalid number")
+    return int(text)
 
 
 def main(args):
@@ -494,10 +620,16 @@ def main(args):
             print(json.dumps(status(agent)))
         case ["backup", agent]:
             backup(agent, sys.stdout.buffer)
+        case ["cache-busy"]:
+            print(json.dumps({"busy": in_use(CACHE, paths_in_use())}))
         case ["clear-cache"]:
             print(json.dumps(clear_cache()))
+        case ["clear-cache", size]:
+            print(json.dumps(clear_cache(number(size, 10**15))))
+        case ["clean-tmp", days]:
+            print(json.dumps(clean_tmp(number(days, 3650))))
         case _:
-            raise Failed("usage: vm-files in|out|alternates|status|backup|clear-cache")
+            raise Failed("usage: vm-files in|out|alternates|status|backup|cache-busy|clear-cache|clean-tmp")
 
 
 if __name__ == "__main__":

@@ -40,7 +40,7 @@ fn warning(engine: &Engine) -> Option<String> {
 
 /// uran 使用的 Podman machine；不是連到 machine 時為 `None`：Linux 上直接執行的 Podman 與主機共用時鐘，
 /// 連到其他主機時，執行中的 machine 與建置無關
-fn current_machine(engine: &Engine) -> Option<String> {
+pub(super) fn current_machine(engine: &Engine) -> Option<String> {
     let ask = |args: &[&str]| process::output_within(engine.cli().args(args), TIMEOUT);
     // 環境變數蓋過預設的連線
     if ["CONTAINER_HOST", "CONTAINER_CONNECTION"]

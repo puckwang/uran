@@ -64,6 +64,9 @@ pub struct Config {
     /// 自動備份 (`docs/backup.md`)
     #[serde(default)]
     pub backup: BackupConfig,
+    /// 定期清理
+    #[serde(default)]
+    pub cleanup: CleanupConfig,
     /// 套件檢查 (cressida)
     #[serde(default)]
     pub sca: ScaConfig,
@@ -278,6 +281,62 @@ impl Default for BackupConfig {
             enabled: true,
             agent_files: true,
         }
+    }
+}
+
+/// `[cleanup]`：定期清理快取與暫存檔 (`commands/cleanup.rs`)。`*_days` 為多久一次，0 為不清
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct CleanupConfig {
+    /// 虛擬機裡的套件快取 (`agent.vm_cache`)
+    pub package_cache_days: u32,
+    /// 套件快取沒有超過這個大小 (GB) 時不清；0 為一律清
+    pub package_cache_min_gb: u32,
+    /// 建置 uran 的 image 留下的快取
+    pub build_cache_days: u32,
+    /// agent 容器的 `/tmp` 中，同樣天數沒有使用的
+    pub tmp_days: u32,
+    /// 把 Podman machine 清出的空間還給主機 (`fstrim`)
+    pub trim_days: u32,
+}
+
+/// `cleanup.*_days` 與 `cleanup.package_cache_min_gb` 的上限
+pub const MAX_CLEANUP_DAYS: u32 = 365;
+pub const MAX_CLEANUP_GB: u32 = 10_000;
+
+impl Default for CleanupConfig {
+    fn default() -> Self {
+        Self {
+            package_cache_days: 30,
+            package_cache_min_gb: 10,
+            build_cache_days: 30,
+            tmp_days: 7,
+            trim_days: 7,
+        }
+    }
+}
+
+impl CleanupConfig {
+    fn check(&self) -> Result<()> {
+        for (key, v) in [
+            ("package_cache_days", self.package_cache_days),
+            ("build_cache_days", self.build_cache_days),
+            ("tmp_days", self.tmp_days),
+            ("trim_days", self.trim_days),
+        ] {
+            if v > MAX_CLEANUP_DAYS {
+                return Err(Error::new(format!(
+                    "cleanup.{key}: expected 0..={MAX_CLEANUP_DAYS} days (0 disables): {v}"
+                )));
+            }
+        }
+        if self.package_cache_min_gb > MAX_CLEANUP_GB {
+            return Err(Error::new(format!(
+                "cleanup.package_cache_min_gb: expected 0..={MAX_CLEANUP_GB} GB (0 always cleans): {}",
+                self.package_cache_min_gb
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -2199,6 +2258,7 @@ impl Config {
             return Err(Error::new("agent.git_discard must be deny, ask or allow"));
         }
         self.sca.check()?;
+        self.cleanup.check()?;
         self.tool_scan.check()?;
         crate::permits::check(self)?;
         if !AUDIT_SOURCES.contains(&self.agent.audit_source.as_str()) {

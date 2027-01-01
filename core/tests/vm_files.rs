@@ -20,7 +20,7 @@ impl Vm {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let v = Vm { dir };
-        for d in ["workspace/dev", "workspace/.moved", "vm", "cache", "outside"] {
+        for d in ["workspace/dev", "workspace/.moved", "vm", "cache", "tmp", "outside"] {
             fs::create_dir_all(v.at(d)).unwrap();
         }
         fs::write(v.at("outside/secret"), "keep").unwrap();
@@ -33,6 +33,12 @@ impl Vm {
             ),
             ("VM = \"/vm\"", format!("VM = {:?}", v.at("vm"))),
             ("CACHE = \"/cache\"", format!("CACHE = {:?}", v.at("cache"))),
+            ("TMP = \"/tmp\"", format!("TMP = {:?}", v.at("tmp"))),
+            // ctime 不能指定，改成往後推時鐘
+            (
+                "before = time.time() -",
+                "before = time.time() + 20 * 86400 -".to_string(),
+            ),
             ("os.path.ismount(CACHE)", "os.path.isdir(CACHE)".to_string()),
         ] {
             assert_eq!(src.matches(from).count(), 1, "{from}");
@@ -221,7 +227,21 @@ fn paths_outside_are_refused() {
         }
         v.refused(&["out", "dev", bad]);
     }
-    for args in [&["help"][..], &[], &["in"], &["in", "dev", "x"], &["clear-cache", "/"]] {
+    for args in [
+        &["help"][..],
+        &[],
+        &["in"],
+        &["in", "dev", "x"],
+        &["clear-cache", "/"],
+        &["clear-cache", "0"],
+        &["clear-cache", "-1"],
+        &["clear-cache", "1", "2"],
+        &["clean-tmp"],
+        &["clean-tmp", "0"],
+        &["clean-tmp", "1e3"],
+        &["clean-tmp", "٣"],
+        &["clean-tmp", "7", "/workspace"],
+    ] {
         v.refused(args);
     }
     symlink(v.at("outside"), v.at("workspace/link")).unwrap();
@@ -525,5 +545,106 @@ fn clearing_the_cache_stays_inside_it() {
     let left: Vec<_> = fs::read_dir(&c).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(left, ["cargo"]);
     assert!(c.join("cargo/registry").is_dir());
+    assert_eq!(files(&v.at("outside")), ["secret".to_string()].into());
+}
+
+/// 沒有超過設定的大小時不刪，只回報大小
+#[test]
+fn a_small_cache_is_kept() {
+    let v = Vm::new();
+    fs::create_dir(v.at("cache/npm")).unwrap();
+    fs::write(v.at("cache/npm/a"), vec![1; 100_000]).unwrap();
+    symlink(v.at("outside"), v.at("cache/npm/link")).unwrap();
+    fs::hard_link(v.at("cache/npm/a"), v.at("cache/npm/same")).unwrap();
+    assert_eq!(v.ok(&["cache-busy"])["busy"], false);
+    let mut busy = Command::new("sleep")
+        .arg("60")
+        .current_dir(v.at("cache/npm"))
+        .spawn()
+        .unwrap();
+    assert_eq!(v.ok(&["cache-busy"])["busy"], true);
+    busy.kill().unwrap();
+    busy.wait().unwrap();
+    let said = v.ok(&["clear-cache", "10000000"]);
+    assert_eq!(said["bytes"], 0);
+    assert!((100_000..200_000).contains(&said["left"].as_u64().unwrap()), "{said}");
+    assert!(v.at("cache/npm/a").exists());
+    assert!(v.ok(&["clear-cache", "50000"])["bytes"].as_u64().unwrap() >= 100_000);
+    assert!(!v.at("cache/npm").exists() && v.at("outside/secret").exists());
+}
+
+/// 只刪整個都很久沒用的；使用中的、剛用過的留著，symlink 指到的外面不動 (測試的時鐘往後推了 20 天)
+#[test]
+fn only_unused_temporary_files_are_removed() {
+    let v = Vm::new();
+    let soon = std::time::SystemTime::now() + std::time::Duration::from_secs(19 * 86400);
+    let put = |p: &str, recent: bool| {
+        let at = v.at("tmp").join(p);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        fs::write(&at, vec![1; 5000]).unwrap();
+        if recent {
+            fs::File::options()
+                .write(true)
+                .open(&at)
+                .unwrap()
+                .set_modified(soon)
+                .unwrap();
+        }
+    };
+    for p in [
+        "old.log",
+        "old/deep/a",
+        "ro/a",
+        "used/a",
+        "mixed/old",
+        "srv/dev.py",
+        "claude-1000/-w/s1/out",
+        "claude-1000x/a",
+    ] {
+        put(p, false);
+    }
+    for p in ["new.log", "mixed/new", "claude-1000/-w/s2/out"] {
+        put(p, true);
+    }
+    fs::set_permissions(v.at("tmp/ro"), fs::Permissions::from_mode(0o500)).unwrap();
+    symlink(v.at("outside"), v.at("tmp/link")).unwrap();
+    symlink(v.at("outside"), v.at("tmp/old/link")).unwrap();
+    symlink(v.at("outside"), v.at("tmp/claude-1")).unwrap();
+    symlink(v.at("outside"), v.at("tmp/claude-1000/link")).unwrap();
+    // 程式的工作目錄在裡面
+    let mut busy = Command::new("sleep")
+        .arg("60")
+        .current_dir(v.at("tmp/used"))
+        .spawn()
+        .unwrap();
+    // Python 載入後就關檔，只剩命令列提到它
+    fs::write(v.at("tmp/srv/dev.py"), "import time\ntime.sleep(60)\n").unwrap();
+    let mut server = Command::new("python3")
+        .arg("srv/dev.py")
+        .current_dir(v.at("tmp"))
+        .spawn()
+        .unwrap();
+    assert_eq!(v.ok(&["clean-tmp", "20"])["bytes"], 0);
+    assert!(v.at("tmp/old.log").exists());
+    let freed = v.ok(&["clean-tmp", "7"])["bytes"].as_u64().unwrap();
+    for p in [&mut busy, &mut server] {
+        p.kill().unwrap();
+        p.wait().unwrap();
+    }
+    assert!(freed >= 5 * 5000, "{freed}");
+    assert_eq!(
+        files(&v.at("tmp")),
+        [
+            "claude-1000/-w/s2/out",
+            "claude-1000/link",
+            "mixed/new",
+            "mixed/old",
+            "new.log",
+            "srv/dev.py",
+            "used/a"
+        ]
+        .map(String::from)
+        .into()
+    );
     assert_eq!(files(&v.at("outside")), ["secret".to_string()].into());
 }

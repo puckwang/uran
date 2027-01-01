@@ -144,6 +144,11 @@ const CONFIG_DEFAULTS = {
   "agent.project_maps": true,
   "backup.enabled": true,
   "backup.agent_files": true,
+  "cleanup.package_cache_days": 30,
+  "cleanup.package_cache_min_gb": 10,
+  "cleanup.build_cache_days": 30,
+  "cleanup.tmp_days": 7,
+  "cleanup.trim_days": 7,
   "flows.enabled": true,
   "schedules.enabled": true,
   "gitlab.enabled": true,
@@ -594,6 +599,8 @@ const state = {
   confirmCalls: [],
   /** 已刪除的 mirror (專案 id) */
   mirrorsGone: [],
+  /** 按過「立即清理」的項目 */
+  cleaned: {},
   dispatched: [],
   started: [],
   // GitLab 設定或秘密改了、daemon 還沒重啟 (`uran start`)
@@ -2439,9 +2446,21 @@ async function handleApi(req, res, url) {
     state.mirrorsGone.push(b.project_id);
     return send(res, 200, {});
   }
-  if (path === "/api/cache/clear" && method === "POST") {
+  if (path === "/api/cleanup" && method === "GET") {
+    const [now, day] = [Date.now(), 86_400_000];
+    const one = (item, days, last) => ({ item, usable: true, running: false, last_ms: null, freed: null, left: null, next_ms: days > 0 ? now + days * day : null, waiting: null, problem: null, ...last, ...state.cleaned[item] });
+    const c = Object.fromEntries(state.config);
+    return send(res, 200, [
+      { ...one("package_cache", c["cleanup.package_cache_days"], { last_ms: now - 3 * day, left: 4_200_000_000, freed: 0 }), usable: c["agent.vm_cache"] },
+      one("build_cache", c["cleanup.build_cache_days"], { last_ms: now - 7_200_000, freed: 3_400_000_000 }),
+      one("tmp", c["cleanup.tmp_days"], { next_ms: now - 1000, waiting: "no agent container is running" }),
+      one("trim", c["cleanup.trim_days"], {}),
+    ]);
+  }
+  if (path === "/api/cleanup/run" && method === "POST") {
     const b = await readBody(req);
-    if (Object.keys(b).length > 0) return send(res, 400, { error: "invalid value" });
+    if (Object.keys(b).join(",") !== "item" || !["package_cache", "build_cache", "tmp", "trim"].includes(b.item)) return send(res, 400, { error: "invalid value", field: "item" });
+    state.cleaned[b.item] = { last_ms: Date.now(), freed: 1_500_000_000, left: null, next_ms: Date.now() + 7 * 86_400_000, waiting: null };
     return send(res, 200, {});
   }
   if (path === "/api/settings/claude" && method === "GET") return send(res, 200, state.claude);
@@ -3644,6 +3663,7 @@ const server = createServer(async (req, res) => {
       state.agents = initialAgents();
       state.started = [];
       state.mirrorsGone = [];
+      state.cleaned = {};
       state.chats = [];
       state.notices = [];
       state.startNeeded = false;

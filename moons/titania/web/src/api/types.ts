@@ -467,6 +467,7 @@ export interface Responses {
   "POST /api/tasks/transfer": Record<string, never>;
   "POST /api/tasks/answer": { task: number };
   "GET /api/mirrors": MirrorView[];
+  "GET /api/cleanup": CleanupView[];
   "GET /api/settings/claude": ClaudeView;
   "POST /api/settings/claude/save": ClaudeSaved;
   "POST /api/settings/claude/add": ClaudeAddPreview;
@@ -1093,6 +1094,26 @@ export interface FinishedView {
   origin?: TaskOrigin | null;
   /** Auto 執行的時間與用量 (只有 `auto`) */
   run?: AutoRunView | null;
+}
+
+export type CleanupItem = "package_cache" | "build_cache" | "tmp" | "trim";
+
+/** GET /api/cleanup 的一項 */
+export interface CleanupView {
+  item: CleanupItem;
+  /** 這台電腦有沒有這一項 */
+  usable: boolean;
+  running: boolean;
+  last_ms: number | null;
+  /** 上次釋放多少；引擎沒有回報時為 null */
+  freed: number | null;
+  /** 上次沒有超過設定的大小而沒清時，當時的大小 */
+  left: number | null;
+  /** 不自動清時為 null */
+  next_ms: number | null;
+  /** 到時間了但現在不能清的原因 */
+  waiting: string | null;
+  problem: string | null;
 }
 
 export interface MirrorView {

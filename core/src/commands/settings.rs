@@ -223,6 +223,11 @@ const KEYS: &[&str] = &[
     "updates.check",
     "backup.enabled",
     "backup.agent_files",
+    "cleanup.package_cache_days",
+    "cleanup.package_cache_min_gb",
+    "cleanup.build_cache_days",
+    "cleanup.tmp_days",
+    "cleanup.trim_days",
     "db.create_databases",
     "sca.enabled",
     "sca.lookup",
@@ -423,6 +428,12 @@ const LEVELS: &[(&str, Level)] = &[
     ("updates.check", Level::Direct),
     ("backup.enabled", Level::Direct),
     ("backup.agent_files", Level::Direct),
+    // 清的都能重新下載或建置；暫存檔只刪很久沒用的
+    ("cleanup.package_cache_days", Level::Direct),
+    ("cleanup.package_cache_min_gb", Level::Direct),
+    ("cleanup.build_cache_days", Level::Direct),
+    ("cleanup.tmp_days", Level::Direct),
+    ("cleanup.trim_days", Level::Direct),
     ("agent.vm_cache", Level::Direct),
     ("sca.enabled", Level::Direct),
     ("sca.lookup", Level::Direct),
@@ -770,7 +781,14 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 .ok_or_else(|| Error::new(format!("{key} must be a port number (1024..=65535)")))?
                 .into(),
         ),
-        "image_max_age_days" | "npm_min_age_days" | "min_age_days" | "mirror_retention_days" => toml::Value::Integer(
+        "image_max_age_days"
+        | "npm_min_age_days"
+        | "min_age_days"
+        | "mirror_retention_days"
+        | "package_cache_days"
+        | "build_cache_days"
+        | "tmp_days"
+        | "trim_days" => toml::Value::Integer(
             Some(raw)
                 .filter(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()))
                 .and_then(|r| r.parse::<u32>().ok())
@@ -783,9 +801,10 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
         | "background_minutes"
         | "self_wakes"
         | "watch_wakes_per_day"
+        | "package_cache_min_gb"
         | "lobby.mentions" => toml::Value::Integer(
             Some(raw)
-                .filter(|r| !r.is_empty() && r.len() <= 4 && r.bytes().all(|b| b.is_ascii_digit()))
+                .filter(|r| !r.is_empty() && r.len() <= 5 && r.bytes().all(|b| b.is_ascii_digit()))
                 .and_then(|r| r.parse::<i64>().ok())
                 .ok_or_else(|| Error::new(format!("{key} must be a number")))?,
         ),
@@ -1420,6 +1439,7 @@ pub(super) fn set_effect(key: &str) -> &'static str {
         "agent.browser_view" => "saved; the view opens or closes now, the browser follows from the next turn",
         "backup.enabled" => "saved; the core daemon applies it within 20 s",
         "backup.agent_files" => "saved; the core daemon applies it within a minute",
+        k if k.starts_with("cleanup.") => "saved; the core daemon applies it within a minute",
         "db.create_databases" => {
             "saved; the core daemon applies it within a few seconds while the database runs (databases that exist stay)"
         }

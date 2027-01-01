@@ -12,7 +12,7 @@ import { DEFAULT_SHOW, parseShow } from "./inbox";
 import { holdLeave, takeDiscarded } from "./unsaved";
 import { gitlabQuery, gitlabSearch, type GitLabQuery } from "./gitlab";
 
-export type SettingsSection = "general" | "features" | "modes" | "queue" | "agent" | "gitlab" | "gitlab-mr" | "gitlab-push" | "github" | "permissions" | "rules" | "scan" | "db" | "webui" | "hosts" | "network" | "packages" | "registries" | "secrets" | "claude" | "mirror" | "version";
+export type SettingsSection = "general" | "features" | "modes" | "queue" | "agent" | "gitlab" | "gitlab-mr" | "gitlab-push" | "github" | "permissions" | "rules" | "scan" | "db" | "webui" | "hosts" | "network" | "packages" | "registries" | "secrets" | "claude" | "mirror" | "cleanup" | "version";
 
 export type AuditTab = "summary" | "host" | "tasks" | "tools" | "rejected" | "hosts" | "packages" | "runs" | "daemon";
 
@@ -259,7 +259,7 @@ function auditQuery(tab: AuditTab, search: string): Pick<Extract<Route, { page: 
 
 export type Page = Route["page"];
 
-export const SECTIONS: readonly SettingsSection[] = ["general", "features", "modes", "queue", "agent", "gitlab", "gitlab-mr", "gitlab-push", "github", "permissions", "rules", "scan", "db", "webui", "hosts", "network", "packages", "registries", "secrets", "claude", "mirror", "version"];
+export const SECTIONS: readonly SettingsSection[] = ["general", "features", "modes", "queue", "agent", "gitlab", "gitlab-mr", "gitlab-push", "github", "permissions", "rules", "scan", "db", "webui", "hosts", "network", "packages", "registries", "secrets", "claude", "mirror", "cleanup", "version"];
 export const AUDIT_TABS: readonly AuditTab[] = ["summary", "host", "tasks", "tools", "rejected", "hosts", "packages", "runs", "daemon"];
 /** 帶入的關鍵字上限 (與稽核查詢相同) */
 const MAX_Q = 100;

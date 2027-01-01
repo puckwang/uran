@@ -40,6 +40,7 @@ import { useAction, useApi } from "../lib/useApi";
 import { TerminalOnly } from "../components/TerminalOnly";
 import { GitHubAppGuide, GitLabTokenGuide } from "../components/TokenGuide";
 import { CERT, configGuide, confirmGuide, DB_URL, PASSWORD, secretUnset } from "../lib/terminal";
+import { CleanupStatus } from "./Cleanup";
 import { HostAccess } from "./HostAccess";
 import { ClaudeSettings, Mirrors } from "./ClaudeSettings";
 import { QueueAgents, WorkModes } from "./WorkModes";
@@ -75,6 +76,7 @@ const SECTIONS: { id: SettingsSection; label: string; sub?: boolean }[] = [
   { id: "secrets", label: "Secret" },
   { id: "claude", label: "Claude" },
   { id: "mirror", label: "維護" },
+  { id: "cleanup", label: "定期清理", sub: true },
   { id: "version", label: "版本" },
 ];
 
@@ -1730,7 +1732,7 @@ export function Settings({ section }: { section: SettingsSection }) {
         <RestartBanner saves={saves} />
         {isForm(section) && (
           <OwnScope>
-            <ConfigForm key={section} section={section} onSaved={saved} head={section === "queue" ? <QueueAgents /> : section === "scan" ? <ScanRules /> : undefined} />
+            <ConfigForm key={section} section={section} onSaved={saved} head={section === "queue" ? <QueueAgents /> : section === "scan" ? <ScanRules /> : section === "cleanup" ? <CleanupStatus /> : undefined} />
           </OwnScope>
         )}
         {section === "modes" && <WorkModes />}
