@@ -133,11 +133,9 @@ describe("憑證欄位的說明", () => {
     }
   });
 
-  it("npm 的 Bearer 說明怎麼以 npm login 取得 token；NuGet 的 Bearer 不提 npm", () => {
+  it("Bearer：npm 與 NuGet 的說明不同", () => {
     const npm = credentialHint("npm", "bearer");
-    expect(npm.help).toContain("npm Bearer Token Realm");
-    expect(npm.help).toContain("npm login --registry=<網址> --auth-type=legacy");
-    expect(npm.help).toContain("_authToken=");
+    expect(npm.help).toContain("npm token");
     expect(npm.placeholder).toBe("NpmToken.…");
     expect(credentialHint("nuget", "bearer").help).not.toContain("npm");
   });

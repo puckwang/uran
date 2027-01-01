@@ -144,21 +144,45 @@ test("導覽的對話：篩選收在圖示按鈕的選單 (Agent)，套用時按
   await done();
 });
 
-test("建立 token 的連結：GitLab 依網址帶入名稱 (fine-grained)", async ({ page }) => {
+test("怎麼建立：展開後留著，列出步驟、連結與要勾的權限", async ({ page }) => {
   const check = await guard(page);
   await login(page);
   await page.goto("/#/settings/secrets");
-  const links = page.getByRole("link", { name: "建立 token" });
-  await expect(links).toHaveCount(1);
-  await expect(links).toHaveAttribute("href", "https://gitlab.example.com/-/user_settings/personal_access_tokens?name=uran-bot&description=uran+GitLab+connector+%28oberon%29");
-  await expect(links).toHaveAttribute("rel", "noopener noreferrer");
+  await page.getByRole("button", { name: "怎麼建立" }).click();
+  const steps = page.locator(".steps");
+  const link = steps.getByRole("link", { name: "Personal access tokens" });
+  await expect(link).toHaveAttribute("href", "https://gitlab.example.com/-/user_settings/personal_access_tokens?name=uran-bot&description=uran+GitLab+connector+%28oberon%29");
+  await expect(link).toHaveAttribute("rel", "noopener noreferrer");
+  await expect(steps.getByRole("table")).toHaveCount(3);
+  await expect(steps.getByRole("table", { name: "Group and project" }).getByRole("row", { name: /^Markdown Upload/ })).toContainText("Read");
+  // 滑鼠移開、點其他欄位都不會消失
+  await page.getByLabel("anthropic-api-key").click();
+  await expect(steps).toBeVisible();
+  await page.getByRole("button", { name: "收合", exact: true }).click();
+  await expect(steps).toHaveCount(0);
 
-  // GitLab 設定：依輸入中的網址；不是 https 時不給連結
+  // GitLab 設定：依輸入中的網址；不是 https 時不給
   await page.goto("/#/settings/gitlab");
-  const link = page.getByRole("link", { name: "建立 token" });
+  await page.getByRole("button", { name: "怎麼建立" }).click();
   await expect(link).toHaveAttribute("href", /^https:\/\/gitlab\.example\.com\/-\/user_settings\/personal_access_tokens\?/);
+  await expect(steps.getByRole("link", { name: "Secret" })).toHaveAttribute("href", "#/settings/secrets");
   await page.getByLabel("網址", { exact: true }).fill("http://gitlab.example.com");
-  await expect(link).toHaveCount(0);
+  await expect(steps).toHaveCount(0);
   await expect(page.locator("main")).toContainText("設定 GitLab 網址後可建立 token");
+  await check();
+});
+
+test("私有 registry：npm 的 Bearer 才有「Nexus 怎麼取得」", async ({ page }) => {
+  const check = await guard(page);
+  await login(page);
+  await page.goto("/#/settings/registries");
+  await page.locator("main").getByRole("button", { name: "新增", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  const how = dialog.getByRole("button", { name: "Nexus 怎麼取得" });
+  await expect(how).toHaveCount(0);
+  await dialog.getByRole("combobox", { name: "認證" }).click();
+  await page.getByRole("option", { name: "Bearer" }).click();
+  await how.click();
+  await expect(dialog.locator(".steps")).toContainText("npm login --registry=<網址> --auth-type=legacy");
   await check();
 });

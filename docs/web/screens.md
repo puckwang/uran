@@ -454,12 +454,12 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 - 網路與套件白名單可以[暫停、恢復](components.md#共用元件)，「狀態」欄為允許或已暫停。`api.anthropic.com`、`platform.claude.com` 不能暫停。暫停 `host:port` 與 IP 前先確認。
 - 套件白名單：[學習模式](components.md#顯示與操作)的開始、結束、勾選學到的套件。與常見套件或白名單只差一點的名稱標示疑似 typosquat；下載過它、但只用自己清單的 Environment 標示「仍會擋」。一次最多套用 500 個，已選數旁顯示上限，超過時標紅且不能套用。下載紀錄達到上限 (可能遺漏) 或有名稱不合法而略過的套件時，上方顯示提醒。
 - Secret：已設定的只顯示「設定於 YYYY-MM-DD」，未設定的為「未設定」；不回填、不顯示輸入的值。每個 Secret 的 ⓘ 說明用途。WebUI 不能刪除，「怎麼刪除」展開 `uran secret unset`。舊版的 `github` 還存著時多一列，說明不再使用並連到「設定 → GitHub」。
-- 建立 token 的連結 (新分頁)：
-    - 「設定 → GitHub」的「建立 App」：GitHub App 的建立頁，帶入[需要的權限](../github/README.md#建立-github-app)；名稱、App ID 與安裝的 repo 由使用者處理。
-    - `gitlab-bot-token` 與「設定 → GitLab」的 Bot 帳號列：`<gitlab.url>/-/user_settings/personal_access_tokens`，帶入名稱與說明。GitLab 設定頁依輸入中的網址產生。
-    - `gitlab.url` 未設定或不是單純的 https 網址 (帳密、query、fragment、其他 scheme) 時不產生連結。GitLab 的連結只帶入名稱與說明，預設用 fine-grained token：沒有預填權限的網址，要勾的權限顯示在提示裡；太舊的 GitLab 改用 legacy token 的 `api` scope。
+- 「怎麼建立」在欄位下方展開步驟，留到收合為止；步驟中的連結開新分頁：
+    - 「設定 → GitHub」的 App ID：GitHub App 的建立頁，帶入[需要的權限](../github/README.md#建立-github-app)；名稱、App ID 與安裝的 repo 由使用者處理。
+    - `gitlab-bot-token` 與「設定 → GitLab」的 Bot 帳號：`<gitlab.url>/-/user_settings/personal_access_tokens`，並列出 fine-grained token [要勾的權限](../gitlab/README.md#建立-bot-token)。GitLab 設定頁依輸入中的網址產生。網址只有 legacy token 會帶入名稱與說明，fine-grained token 由使用者填。
+    - `gitlab.url` 未設定或不是單純的 https 網址 (帳密、query、fragment、其他 scheme) 時不顯示。
 - 設定的表單第一次載入時顯示骨架列，不顯示空白的值。
-- 私有 registry：依生態系分組的清單 (放不下時一筆兩行)、新增、移除、調整順序，規則同 [`uran package upstream`](../cli/policy.md#私有套件-registry)。新增與 CLI 要 `--yes` 的移除、順序先確認。私有 registry 的選項「轉向公有時查下一個」(`public_redirect`) 預設關閉，ⓘ 說明 dependency confusion，開啟先確認。憑證只能寫入，以「換憑證」更換；憑證的 ⓘ 依生態系與認證方式說明格式與取得方式 (以 Nexus 為例：Basic 為 `帳號:密碼`，npm 的 Bearer 以 `npm login` 取得 token)。
+- 私有 registry：依生態系分組的清單 (放不下時一筆兩行)、新增、移除、調整順序，規則同 [`uran package upstream`](../cli/policy.md#私有套件-registry)。新增與 CLI 要 `--yes` 的移除、順序先確認。私有 registry 的選項「轉向公有時查下一個」(`public_redirect`) 預設關閉，ⓘ 說明 dependency confusion，開啟先確認。憑證只能寫入，以「換憑證」更換；憑證的 ⓘ 依生態系與認證方式說明格式 (Basic 為 `帳號:密碼`)；npm 的 Bearer 另有「Nexus 怎麼取得」，展開以 `npm login` 取得 token 的步驟。
 - 有設定還沒套用時，設定頁與系統頁上方顯示橫幅：不必重啟的按「套用」就開始，會登出或中斷連線時才先確認；要重啟的按「套用並重啟」，先開確認對話框，列出執行中的回合數與會中斷什麼；等待中可「立即重啟」或「取消重啟」；失敗時顯示原因。規則見[套用設定](README.md#套用設定)。
 - 等待確認的設定遷移在待辦套用。確認對話框列出放寬的項目。
 - 觸發者、信任的使用者中只用在 MR 或 Issue 的清單：空白為沿用全域的，勾選「沒有人」為空的清單。
