@@ -1,12 +1,12 @@
 // 只能在終端機改的設定：值旁邊的「編輯指引」，展開後依序是在哪台執行、指令、改了會怎樣。範本在 lib/terminal
 
-import { useState } from "react";
 import type { AccessView } from "../api/types";
 import { HERE, HostScope, useHereName, useHost, useHosts, useLeader, type HostName } from "../lib/hosts";
 import { withHome, type Guide } from "../lib/terminal";
 import { clean } from "../lib/text";
 import { useApi } from "../lib/useApi";
-import { CopyButton, PlainBtn, Spinner } from "./ui";
+import { Expand } from "./Expand";
+import { CopyButton, Spinner } from "./ui";
 
 /** 要執行的那台的指令；讀到它的資料目錄才顯示，免得指令改到另一份設定 */
 function Steps({ steps, name }: { steps: Guide["steps"]; name: string }) {
@@ -46,7 +46,6 @@ interface Props {
 }
 
 export function TerminalOnly({ guide, own = true, on, label = "編輯指引" }: Props) {
-  const [open, setOpen] = useState(false);
   const [scope, hosts, leader] = [useHost(), useHosts(), useLeader()];
   const follows = !own && (scope === null ? leader !== null : hosts.some((h) => h.name === scope && h.follow));
   // 這台跟著別台：那台不在這裡的主機清單
@@ -56,29 +55,22 @@ export function TerminalOnly({ guide, own = true, on, label = "編輯指引" }: 
   // null 為這台電腦：在其他主機的畫面指回來時是 manager
   const name = clean(far ? target.named : (target ?? (scope === null ? here : HERE)));
   return (
-    <>
-      <PlainBtn className="linkbtn" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {open ? "收合" : label}
-      </PlainBtn>
-      {open && (
-        <div className="term">
-          <p>
-            在 <strong>{name}</strong> 的終端機執行{follows && `，${here} 會跟著改`}：
-          </p>
-          {far ? (
-            <StepList steps={guide.steps} name={name} home={undefined} />
-          ) : (
-            <HostScope host={target}>
-              <Steps steps={guide.steps} name={name} />
-            </HostScope>
-          )}
-          <ul>
-            {guide.effect.map((e) => (
-              <li key={e}>{clean(e)}</li>
-            ))}
-          </ul>
-        </div>
+    <Expand label={label}>
+      <p>
+        在 <strong>{name}</strong> 的終端機執行{follows && `，${here} 會跟著改`}：
+      </p>
+      {far ? (
+        <StepList steps={guide.steps} name={name} home={undefined} />
+      ) : (
+        <HostScope host={target}>
+          <Steps steps={guide.steps} name={name} />
+        </HostScope>
       )}
-    </>
+      <ul>
+        {guide.effect.map((e) => (
+          <li key={e}>{clean(e)}</li>
+        ))}
+      </ul>
+    </Expand>
   );
 }

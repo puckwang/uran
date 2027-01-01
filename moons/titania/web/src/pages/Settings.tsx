@@ -31,7 +31,6 @@ import { formatDuration, secondsLeft } from "../lib/usage";
 import { FORWARD_MAX, forwardable, forwardPeriod, stopBody } from "../lib/forwards";
 import { matchText, useFilteredPage } from "../lib/paging";
 import { type SettingsSection } from "../lib/router";
-import { GITHUB_APP_URL, GITLAB_FINE_GRAINED, gitlabTokenUrl } from "../lib/tokens";
 import { buildChanges, secretValue, changedRows, checkSecret, configClash, draftOf, draftText, FIRST_AGENT, FORMS, HELP, MAX_TEXT, NOBODY, pendingTip, permOptions, riskOf, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
 import { rebase, type ServerDraft } from "../lib/serverDraft";
 import { useTick } from "../lib/stamp";
@@ -39,6 +38,7 @@ import { useTight } from "../lib/viewport";
 import { useSecret, useUnsavedDraft, useVolatile } from "../lib/unsaved";
 import { useAction, useApi } from "../lib/useApi";
 import { TerminalOnly } from "../components/TerminalOnly";
+import { GitHubAppGuide, GitLabTokenGuide } from "../components/TokenGuide";
 import { CERT, configGuide, confirmGuide, DB_URL, PASSWORD, secretUnset } from "../lib/terminal";
 import { HostAccess } from "./HostAccess";
 import { ClaudeSettings, Mirrors } from "./ClaudeSettings";
@@ -1182,16 +1182,8 @@ function ConfigForm({ section, head, onSaved }: { section: FormSection; head?: R
                       <a href={href({ page: "settings", section: setup.section })}>{setup.ready ? "連線設定" : "先完成連線設定"}</a>
                     </span>
                   )}
-                  {r.key === "gitlab.bot_username" && (
-                    <span className="frow-t">
-                      <GitLabTokenLink base={typeof draft["gitlab.url"] === "string" ? draft["gitlab.url"] : null} />
-                    </span>
-                  )}
-                  {r.key === "github.app_id" && (
-                    <span className="frow-t">
-                      <TokenLink href={GITHUB_APP_URL} label="建立 App" tip={APP_TIP} />
-                    </span>
-                  )}
+                  {r.key === "gitlab.bot_username" && <GitLabTokenGuide base={typeof draft["gitlab.url"] === "string" ? draft["gitlab.url"] : null} />}
+                  {r.key === "github.app_id" && <GitHubAppGuide />}
                   {risk !== null && (
                     <span className="frow-w" role="status">
                       {risk}
@@ -1412,27 +1404,6 @@ const SECRET_HELP: Record<string, string> = {
 /** 舊版直接交給 Agent 的 GitHub PAT：只在還存著時顯示 */
 const OLD_PAT_HELP = "舊的 GitHub token，Agent 已經拿不到。刪除後也要到 GitHub 撤銷。";
 
-const APP_TIP = "在 GitHub 建立 App，需要的權限已經選好；名稱要改成沒人用過的。\n建立後：\n1. 把 General 的 App ID 填到這裡。\n2. 在 Credentials 或 General 頁產生 private key，貼到「Secret」頁的 github-app-key。\n3. 把 App 安裝到要用的 repo。";
-
-/** 建立 token 的外部連結 (新分頁) */
-function TokenLink({ href, tip, label = "建立 token" }: { href: string; tip: string; label?: string }) {
-  return (
-    <span className="tok-link">
-      <a href={href} target="_blank" rel="noopener noreferrer">
-        {label}
-      </a>
-      <Tip tone="info" text={tip} />
-    </span>
-  );
-}
-
-/** GitLab bot token：依 `gitlab.url` 產生；網址未設定或不是 https 時不給連結 */
-function GitLabTokenLink({ base }: { base: string | null }) {
-  const href = gitlabTokenUrl(base);
-  if (!href) return <span className="tok-link dim">設定 GitLab 網址後可建立 token</span>;
-  return <TokenLink href={href} tip={`先用 bot 帳號登入 GitLab 再開啟，名稱已帶入。\nGenerate token 選 Fine-grained token，權限勾 ${GITLAB_FINE_GRAINED}。\n沒有 Fine-grained token 時，用 legacy token 的 api scope。`} />;
-}
-
 /** 日期 (`YYYY-MM-DD`) */
 const dateOf = (s: string | null) => formatTime(s, false).slice(0, 10);
 
@@ -1585,8 +1556,8 @@ function Secrets({ onSaved }: { onSaved: () => void }) {
                 />
                 <span className="frow-t dim sec-at">
                   {targets.length === 0 && (st?.set ? `設定於 ${dateOf(st.updated)}` : "未設定")}
-                  {n === "gitlab-bot-token" && config.data && <GitLabTokenLink base={typeof gitlabUrl === "string" ? gitlabUrl : null} />}
                 </span>
+                {n === "gitlab-bot-token" && config.data && <GitLabTokenGuide here base={typeof gitlabUrl === "string" ? gitlabUrl : null} />}
                 {targets.length === 0 ? (
                   remove
                 ) : (

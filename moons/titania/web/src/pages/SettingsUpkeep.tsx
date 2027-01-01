@@ -8,6 +8,7 @@ import { AddDialog, type AddAsk, type Errors } from "../components/AddDialog";
 import { ApplyTo, LackedBy } from "../components/ApplyTo";
 import { Icon } from "../components/Icon";
 import { Select } from "../components/Select";
+import { NpmTokenGuide } from "../components/TokenGuide";
 import { Btn, Cmd, CmdBar, CmdSep, Confirm, Dot, Empty, Field, GridCount, InfoTip, LoadBar, MessageBar, Txt, type Fact } from "../components/ui";
 import { sendTo, sentText, usePicked, useTargets, type Sent } from "../lib/applyTo";
 import { clean } from "../lib/text";
@@ -107,6 +108,7 @@ function CredentialDialog({ u, onClose, onSaved }: { u: UpstreamView; onClose: (
       <Field label="新的憑證" error={errors.credential} help={`${hint.help}\n${AUTH_HELP}`} htmlFor="up-new-credential">
         <input id="up-new-credential" name="credential" type="password" className="mono" value={value} placeholder={hint.placeholder} onChange={(e) => setValue(e.target.value)} autoComplete="new-password" spellCheck={false} autoCapitalize="none" />
       </Field>
+      {u.ecosystem === "npm" && u.auth === "bearer" && <NpmTokenGuide />}
       <ApplyTo targets={targets} picked={to.hosts} toggle={to.toggle} />
     </AddDialog>
   );
@@ -374,6 +376,7 @@ export function Registries() {
             <input id="up-credential" name="credential" type="password" className="mono" value={form.credential} placeholder={hint.placeholder} onChange={(e) => set("credential", e.target.value)} autoComplete="new-password" spellCheck={false} autoCapitalize="none" />
           </Field>
         )}
+        {form.ecosystem === "npm" && form.auth === "bearer" && <NpmTokenGuide />}
         {form.auth !== "none" && <ApplyTo targets={targets} picked={to.hosts} toggle={to.toggle} />}
         <Field label="CA" error={errors.ca} help={HELP.ca} htmlFor="up-ca">
           <textarea id="up-ca" name="ca" className="mono" rows={4} value={form.ca} onChange={(e) => set("ca", e.target.value)} placeholder="-----BEGIN CERTIFICATE-----" spellCheck={false} autoCapitalize="none" autoComplete="off" />

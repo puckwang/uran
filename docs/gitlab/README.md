@@ -78,19 +78,49 @@ uran start
 
 1. 建立獨立的使用者帳號，例如 `uran-bot`，以 Developer 加入範圍內的群組或專案。
 2. 以 bot 帳號登入，建立 personal access token：
-    - WebUI「設定 → Secret」或「設定 → GitLab」的「建立 token」連結會開啟建立頁並帶入名稱；預設選 Fine-grained token (權限要在頁面上勾，沒有預填的網址)。
+    - WebUI「設定 → Secret」或「設定 → GitLab」的「怎麼建立」列出步驟、連結與要勾的權限。
     - 頭像 → **Edit profile** → **Access** → **Personal access tokens** → **Generate token**。
     - 較舊的版本 (17.x)：**Access tokens** → **Add new token**。
 3. 選類型與權限：
+    - **Fine-grained token** (建議)：
+        - **Name** 和 **Description** 都要填，例如 `uran-bot`
+        - **Group and project access** 選 **All groups and projects I have access to**
+        - 依下表在三個分頁勾選資源與權限
+    - **Legacy token**：沒有 Fine-grained token 時使用，只勾 `api` scope，含 git over HTTPS 的 clone 與 push
 
-    | 類型 | 權限 |
-    |---|---|
-    | Legacy token | `api` scope，含 git over HTTPS 的 clone 與 push |
-    | Fine-grained token | To-Do 讀寫、Code、Merge Request、Work Item、Pipeline 讀、建立與更新、Job 讀、Project 讀、Repository 讀、Branch 讀與建立、Commit 讀、Label 讀、Global Search、Member 讀、User 讀 |
+    | 分頁 | 資源 | 權限 |
+    |---|---|---|
+    | Group and project | Branch | Read、Create |
+    | Group and project | Code | Download、Push |
+    | Group and project | Commit | Read |
+    | Group and project | Global Search | Use |
+    | Group and project | Job | Read |
+    | Group and project | Label | Read |
+    | Group and project | Markdown Upload | Read |
+    | Group and project | Member | Read |
+    | Group and project | Merge Request | Read、Create、Update、Approve、Merge |
+    | Group and project | Pipeline | Read、Update |
+    | Group and project | Project | Read |
+    | Group and project | Repository | Read |
+    | Group and project | Work Item | Read、Create、Update |
+    | User | Merge Request | Read |
+    | User | Project | Read |
+    | User | Todo | Read、Update |
+    | User | User | Read |
+    | User | Work Item | Read |
+    | Global | User | Read |
 
-    - Fine-grained token 在 GitLab 19.2 正式提供，之前的版本是 beta；權限名稱依版本可能不同，以 [GitLab 的權限表](https://docs.gitlab.com/auth/tokens/fine_grained_access_tokens_rest/)為準。
-    - 少了 Pipeline 讀：看不到 job 與測試報告。少了 Pipeline 更新：不能重新執行 pipeline。少了 Pipeline 建立：Agent 不能觸發新的 pipeline。少了 Job 讀：Agent 看不到 job 的 log。
-4. 設定到期日：預設與上限都是 365 天，管理員可調整。到期前重建 token，再做第 5 步。
+    Fine-grained token 在 GitLab 19.2 正式提供，之前的版本是 beta；名稱依版本可能不同，以 [GitLab 的權限表](https://docs.gitlab.com/auth/tokens/fine_grained_access_tokens_rest/)為準。少了這些權限時：
+
+    - Pipeline 的 Read：看不到 job 與測試報告
+    - Pipeline 的 Update：不能重新執行 pipeline
+    - Merge Request 的 Update：不能更新 MR，也不能觸發新的 pipeline
+    - Merge Request 的 Merge：不能合併
+    - Job 的 Read：Agent 看不到 job 的 log
+    - Markdown Upload 的 Read：Agent 看不到 MR、Issue 裡的圖片
+    - User 分頁的 Project、Merge Request、Work Item：列不出跨專案的清單
+    - Global 分頁的 User：不能設定 reviewer
+4. 設定到期日：建立頁預設 30 天後，上限 365 天，管理員可調整。到期前重建 token，再做第 5 步。
 5. token 只顯示一次。複製後在主機執行，依提示貼上 (值不接受放在參數)：
 
     ```sh

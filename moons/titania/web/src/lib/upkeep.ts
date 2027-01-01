@@ -89,7 +89,7 @@ export function credentialHint(eco: UpstreamEcosystem, auth: UpstreamAuth): { he
     case "bearer":
       return eco === "npm"
         ? {
-            help: "npm token。Nexus 的取得方式：\n1. 管理員在 Security → Realms 啟用 npm Bearer Token Realm。\n2. 在連得到 Nexus 的電腦執行 npm login --registry=<網址> --auth-type=legacy。\n3. 複製 ~/.npmrc 裡 _authToken= 後面的整串值 (NpmToken.…)。\n撤銷：npm logout --registry=<網址>。",
+            help: "registry 發給的 npm token。",
             placeholder: "NpmToken.…",
           }
         : { help: "registry 發給的 token，以 Authorization: Bearer 送出。", placeholder: "token" };

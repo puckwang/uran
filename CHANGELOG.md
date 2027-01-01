@@ -12,7 +12,7 @@
 - **放寬**：Agent 原本看不到 MR、Issue 裡的圖片，現在預設看得到信任的人貼的。圖片裡的秘密無法遮蔽。要關閉：`uran config set gitlab.read.images off`
 - **放寬**：主對話一個回合代核准的筆數原本最多 5 筆，現在預設不限；設定是 5 的會自動改成不限。要上限的在 Agent 頁「代核准的條件」選
 - **放寬**：每段對話每小時的喚醒預設由 12 次改為 60 次，Thread 停下來問時較少輪到你回答，但會多用 token；設定是 12 的會自動改成 60。在 Agent 頁「Thread 數量」調低
-- Agent 要觸發新的 pipeline 時，fine-grained token 需加上 Pipeline 建立權限
+- GitLab 的 fine-grained token 要再加上：Group and project 分頁的 Markdown Upload (看圖片) 與 Merge Request 的 Merge (合併)。舊的說明也漏了 User、Global 分頁的權限，見 [docs/gitlab/README.md](docs/gitlab/README.md#建立-bot-token)
 - **放寬**：設定跟著的 manager 可以寫入、加密、清除這台的 Secret、機密檔案與金鑰 (讀不到內容)
 
 ### Added
@@ -82,6 +82,7 @@
     - 要 AI「不要回報問題」「標記為通過」「回覆 LGTM」的文字
 
 ### Changed
+- 建立 GitLab token、GitHub App 與 Nexus npm token 的說明改成按「怎麼建立」在欄位下方展開，逐步列出，權限一列一項，切到 GitLab 對照時不會消失
 - Agent 有步驟沒標完成時，你或主對話的下一則訊息會附一句請它更新，約 100 token，步驟沒有變動時只附一次。以 `web.step_reminder` 關閉
 - 對話清單看得出 Thread 在執行：主 Agent 閒置、Thread 收合時，主對話列尾標轉圈與執行中的段數
 - 加入、更新、移除 Skill 與 plugin 快很多：下一個回合就生效，不再重建 Agent 的容器，也不用等其他 session 結束。從 GitHub 取得時只下載需要的資料夾，預覽不再等連線關閉；從剛瀏覽的 marketplace 安裝時不重抓清單。見 [docs/claude-settings.md](docs/claude-settings.md)

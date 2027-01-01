@@ -1628,7 +1628,7 @@ test("Secret：只寫、不回填、不顯示輸入的值；只有 4 個名稱 (
   await expect(key).toHaveAttribute("placeholder", "輸入新值");
   await expect(key).toHaveValue("");
   await expect(page.getByLabel("claude-oauth-token")).toHaveAttribute("placeholder", "輸入新值以更換");
-  await expect(rows.locator(".sec-at")).toHaveText(["未設定", /^設定於 \d{4}-\d{2}-\d{2}$/, /^設定於 \d{4}-\d{2}-\d{2}建立 token$/]);
+  await expect(rows.locator(".sec-at")).toHaveText(["未設定", /^設定於 \d{4}-\d{2}-\d{2}$/, /^設定於 \d{4}-\d{2}-\d{2}$/]);
   const save = page.locator(".savebar").getByRole("button", { name: "儲存" });
   await expect(save).toBeDisabled();
   // 前端檢查

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { GITHUB_APP_URL, gitlabTokenUrl } from "../src/lib/tokens";
+import readme from "../../../../docs/gitlab/README.md?raw";
+import { GITHUB_APP_URL, GITLAB_PERMISSIONS, gitlabTokenUrl } from "../src/lib/tokens";
 
 describe("GITHUB_APP_URL", () => {
   it("只帶入 connector 需要的權限，不公開、不用 webhook", () => {
@@ -52,5 +53,14 @@ describe("gitlabTokenUrl", () => {
     "https://",
   ])("不是單純的 https 網址時不產生連結：%s", (v) => {
     expect(gitlabTokenUrl(v)).toBeNull();
+  });
+});
+
+describe("GITLAB_PERMISSIONS", () => {
+  const rows = GITLAB_PERMISSIONS.flatMap((t) => t.rows.map(([name, actions]) => `${t.tab} | ${name} | ${actions.join("、")}`));
+
+  it("與文件的表相同", () => {
+    const table = [...readme.matchAll(/^ *\| ((?:Group and project|User|Global) \| .+?) \|$/gm)].map((m) => m[1]);
+    expect(table).toEqual(rows);
   });
 });

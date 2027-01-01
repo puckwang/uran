@@ -27,7 +27,7 @@ uran start
 
 ## 建立 GitHub App
 
-1. WebUI「設定 → GitHub」的「建立 App」會開啟 GitHub 的建立頁，並帶入需要的權限。App 的名稱要改成沒有人用過的。
+1. WebUI「設定 → GitHub」的 App ID 旁「怎麼建立」有連結開啟 GitHub 的建立頁，並帶入需要的權限。App 的名稱要改成沒有人用過的。
 2. 自己建立時，關閉 Webhook，只選這些 Repository permissions：
 
     | 權限 | 等級 | 用途 |
