@@ -54,6 +54,29 @@ for (const [name, path, hash, field] of [
     await expect(retry).toHaveCount(0);
   });
 
+test("設定：版本載入中的骨架與資料列同樣的內距與高度", async ({ page }) => {
+  await login(page);
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  await page.route("**/api/settings/version", async (r) => {
+    await held;
+    await r.fallback();
+  });
+  await page.goto("/#/settings/version");
+  const box = (sel: string) =>
+    page.locator(sel).evaluateAll((els) =>
+      els.map((e) => {
+        const s = getComputedStyle(e);
+        return [s.paddingLeft, s.paddingRight, e.getBoundingClientRect().height];
+      }),
+    );
+  await expect(page.locator(".frow-skel")).toHaveCount(4);
+  const skel = await box(".frow-skel");
+  release();
+  await expect(page.locator(".fcard > .frow")).toHaveCount(4);
+  expect(skel).toEqual(await box(".fcard > .frow"));
+});
+
 test("網域：必要的不能勾選；批次移除中途失敗時說明已移除幾個、哪個失敗", async ({ page }) => {
   await login(page);
   await page.route("**/api/settings/network", (r) =>

@@ -7701,6 +7701,21 @@ button.ch-opt:disabled {
   width: 60%;
 }
 
+/* 卡片裡的骨架列：內距與高度同 .frow，載入完版面不跳動 */
+.fcard > .frow-skel {
+  display: flex;
+  align-items: center;
+  /* 一行文字 32 + 內距 20 + 框線 1 */
+  min-height: 53px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line2);
+}
+
+.fcard > .frow-skel:last-child {
+  min-height: 52px;
+  border-bottom: 0;
+}
+
 /* 核准：同一個任務的多個核准 */
 .ap-batch {
   display: flex;
