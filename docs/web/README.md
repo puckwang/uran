@@ -403,7 +403,7 @@ stateDiagram-v2
 | 查看待辦的提醒、log、學習模式狀態與學到的套件 | `pending.list`、`logs.get`、`learn.status`、`learn.review` |
 | 查看 Agent 的設定與用量、Environment、mirror | `agents.get`、`environments.list`、`mirrors.list` |
 | 刪除沒有使用的 mirror | `mirrors.delete` |
-| 查看定期清理的狀態、立即清理 | `cleanup.status`、`cleanup.run` |
+| 查看自動清理的狀態、立即清理 | `cleanup.status`、`cleanup.run` |
 | 查看使用者層級的 Claude 設定、轉送與 listen 的 port | `claude.get`、`forward.list`、`forward.ports` |
 | 查看總覽的 widget 資料、訂閱配額 | `dashboard.get`、`quota.get` |
 | 查看用量分析與 session 的時間軸 | `usage.get`、`usage.session` |

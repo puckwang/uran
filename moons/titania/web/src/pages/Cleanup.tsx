@@ -1,4 +1,4 @@
-// 設定 → 定期清理的狀態：上次何時清、釋放多少、下次何時，以及「立即清理」
+// 設定 → 自動清理的狀態：上次何時清、釋放多少、下次何時，以及「立即清理」
 
 import { useState } from "react";
 import type { CleanupItem, CleanupView } from "../api/types";

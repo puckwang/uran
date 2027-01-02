@@ -495,7 +495,7 @@ pub struct SecretCopy {
     pub host: crate::agents::Name,
 }
 
-/// 定期清理的一項
+/// 自動清理的一項
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CleanupItem {

@@ -709,7 +709,7 @@ pub enum Op {
     ReposRemove(crate::agents::RepoRemove),
     /// 刪除沒有 repo 使用的 mirror
     MirrorsDelete(crate::agents::MirrorDelete),
-    /// 定期清理的狀態、立即清理一項 (`docs/configuration.md`「cleanup」)
+    /// 自動清理的狀態、立即清理一項 (`docs/configuration.md`「cleanup」)
     CleanupStatus(Empty),
     CleanupRun(crate::settings::CleanupRun),
     /// 等待確認的設定遷移、套用 (放寬)

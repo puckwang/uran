@@ -428,7 +428,7 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 備份沒有加密，內容當成不可信：解開後不要在主機上執行其中的程式或 `git`
     - 所有 Agent 的 volume 都掛在每個 agent 容器，與 workspace 相同：Agent 之間沒有隔開檔案
 - **套件快取由所有 Agent 共用** ([`agent.vm_cache`](configuration.md#agent-容器))：一個 Agent 可以改掉另一個 Agent 之後會安裝的內容。原本共用的 agent home 也是如此
-- **[定期清理](configuration.md#cleanup)只刪 uran 自己的**
+- **[自動清理](configuration.md#cleanup)只刪 uran 自己的**
     - 建置快取：每個會執行指令的階段都有記號 (`io.uran.build`)，只刪有記號的與它之後的步驟。你的其他專案寫了一樣的記號時，也會被當成 uran 的
     - `/tmp` 在容器內以 agent 的身分刪除，不跟隨 symlink，碰不到主機的檔案
     - 大小由容器回報，只用來決定要不要清與顯示

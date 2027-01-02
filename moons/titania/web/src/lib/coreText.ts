@@ -16,7 +16,7 @@ const HOST_EVENT: Record<string, string> = {
   task: "任務",
   task_added: "新增任務",
   decoy: "誘餌檔",
-  cleanup: "定期清理",
+  cleanup: "清理快取與暫存檔",
   chat: "對話",
   notify: "Agent 發的通知",
   confirmation: "待追認",

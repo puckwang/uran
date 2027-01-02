@@ -76,7 +76,7 @@ const SECTIONS: { id: SettingsSection; label: string; sub?: boolean }[] = [
   { id: "secrets", label: "Secret" },
   { id: "claude", label: "Claude" },
   { id: "mirror", label: "維護" },
-  { id: "cleanup", label: "定期清理", sub: true },
+  { id: "cleanup", label: "自動清理", sub: true },
   { id: "version", label: "版本" },
 ];
 
@@ -1167,7 +1167,10 @@ function ConfigForm({ section, head, onSaved }: { section: FormSection; head?: R
         {failed !== null && <LoadFailed error={failed} onRetry={reload} />}
         {failed === null && groups.map((g, i) => (
           <section key={i} id={groupId(section, i)} tabIndex={-1} className="fcard" aria-label={g.title}>
-            <h3>{g.title}</h3>
+            <h3>
+              {g.title}{" "}
+              {g.help !== undefined && <InfoTip id={`${groupId(section, i)}-help`} text={g.help} label={`${g.title}的說明`} />}
+            </h3>
             {/* 第一次載入：骨架 (不顯示空白的值) */}
             {!data && loading && <FormSkeleton rows={g.rows.length} />}
             {(data || !loading) && g.rows.map((r) => {

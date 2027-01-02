@@ -8568,7 +8568,7 @@ pub fn run(ctx: &Context) -> Result<()> {
         // 每 15 分鐘備份一次，每天一份 PostgreSQL
         scope.spawn(move || super::backup::watch(ctx));
         scope.spawn(move || super::vm_files::watch(ctx));
-        // 定期清理快取與暫存檔
+        // 自動清理快取與暫存檔
         scope.spawn(move || super::cleanup::watch(ctx));
         scope.spawn(move || super::host_agents::serve(ctx, env_ref));
         scope.spawn(move || super::host_agents::servers::serve(ctx));

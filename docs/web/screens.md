@@ -427,7 +427,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
 
 ### 設定
 
-從使用者選單進入。所有區塊都以左側選單切換 (沒有頁內的分頁或區段導覽)：一般、功能 (`features`)、工作模式 (`modes`)、任務佇列 (`queue`)、Agent 共用設定 (`agent`)、GitLab (子項目：MR、Issue (`gitlab-mr`)；Push 與留言 (`gitlab-push`))、GitHub、權限 (子項目：內建規則 (`rules`)；內容掃描 (`scan`))、資料庫、WebUI、網路白名單、套件白名單、私有 registry、管理 Agent、管理環境 (各自的頁面，進去後左側選單仍在)、Secret、Claude、維護 (子項目：定期清理 (`cleanup`))、版本。
+從使用者選單進入。所有區塊都以左側選單切換 (沒有頁內的分頁或區段導覽)：一般、功能 (`features`)、工作模式 (`modes`)、任務佇列 (`queue`)、Agent 共用設定 (`agent`)、GitLab (子項目：MR、Issue (`gitlab-mr`)；Push 與留言 (`gitlab-push`))、GitHub、權限 (子項目：內建規則 (`rules`)；內容掃描 (`scan`))、資料庫、WebUI、網路白名單、套件白名單、私有 registry、管理 Agent、管理環境 (各自的頁面，進去後左側選單仍在)、Secret、Claude、維護 (子項目：自動清理 (`cleanup`))、版本。
 
 - 功能：每個可關閉的[功能](../configuration.md#功能)一個開關。GitLab、GitHub 連到各自的設定頁，連線沒填好時不能開。關閉的功能不列在選單，正在看它的頁時除外，頁面頂部寫明沒有開啟；權限、Secret、總覽與 Agent 頁也不列它的項目
 - 工作模式：Agent × 模式的表，三種模式的說明在標題的 ⓘ (對話一律勾選；指揮 (其他 Agent／層數)；任務佇列 (同時執行))。每列連到該 Agent 頁的模式 (`?section=modes`)。表上的勾選直接儲存那個 Agent (其他欄位維持原值)；開啟指揮或任務佇列時先確認「放寬工作模式」，稽核記 `loosening`。層數、其他 Agent、同時執行數在 Agent 頁修改。讀不到的 Agent 顯示「—」與「重試」，不影響其他列。
@@ -477,7 +477,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
     - 再往下是 [Agent 讀到的內容](../security.md#工具結果的掃描)：檢查哪些來源、不檢查的地方，與七組內建規則各自命中時怎麼辦。新增規則時也可以選檢查讀到的內容
     - 命中時對話裡寫出規則、位置與附近的文字。對話要核准對外的動作時，輸入框上方寫出原因，並有「解除」按鈕
 - 維護：每個 mirror 的專案、大小、最後 fetch 時間、使用的 repo 數。沒有 repo 使用的可刪除 (先確認)，登記已移除但資料夾還在的 repo 也算使用；10 分鐘內 fetch 過的不能刪。大小一次最多走訪 200,000 個項目、2 秒，超過時是下限；最後 fetch 時間沒變時沿用 10 分鐘內算過的值。
-- 定期清理：上方列出每一項[清理](../configuration.md#cleanup)上次的時間、釋放多少、下次的時間與沒清的原因，可立即清理 (套件快取先確認)；下方設定間隔。這台電腦沒有的項目不列。
+- 自動清理：上方列出每一項[清理](../configuration.md#cleanup)上次的時間、釋放多少、下次的時間與沒清的原因，可立即清理 (套件快取先確認)；下方設定間隔。這台電腦沒有的項目不列。
 - 版本：uran 與 agent 容器內的 Claude Code。Agent 的系統套件或 Playwright 元件安裝超過 `agent.image_max_age_days` 天時標「建議重建」，旁邊是重建指令 `uran start --rebuild` 與複製鈕。Claude Code 或 uran 有新版時標「新版 x.y.z」：Claude Code 旁是「更新」(確認後在背景更新，進行中顯示「更新中」，失敗時顯示原因)，uran 旁是更新指令與複製鈕；image 已更新、容器還沒換上時說明 session 結束後換上。最下方的「上次檢查新版」是最後一次檢查的時間。
 
 Claude 分頁：使用者層級 `CLAUDE.md`、`settings.json`、status line 腳本的預覽與編輯，以及 Skill、Rule、Plugin 與 Marketplace。下一個回合與新的 session 生效。

@@ -1,7 +1,7 @@
 # prospero：OpenTelemetry Collector (官方 image) 加上報表程式 /prospero
 # base image 以 digest 鎖定；升級時同時更新 tag 與 digest
 FROM docker.io/library/rust:1-alpine@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915 AS build
-# 建置快取的記號：定期清理只刪有它的 (core/src/commands/cleanup.rs)
+# 建置快取的記號：自動清理只刪有它的 (core/src/commands/cleanup.rs)
 LABEL io.uran.build=uran
 RUN : uran-build
 WORKDIR /src

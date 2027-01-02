@@ -26,6 +26,8 @@ export interface Row {
 
 export interface Group {
   title: string;
+  /** 標題旁的 ⓘ */
+  help?: string;
   /** 屬於這個功能：關著時不顯示 */
   feature?: Feature;
   rows: Row[];
@@ -241,13 +243,14 @@ export const FORMS: Record<FormSection, Group[]> = {
   ],
   cleanup: [
     {
-      title: "每幾天清一次 (0 為不自動清)",
+      title: "自動清理",
+      help: "填每幾天清一次，0 為不自動清。到時間還不能清時，會等到可以清才清。",
       rows: [
-        { key: "cleanup.package_cache_days", label: "套件快取", kind: DAYS },
-        { key: "cleanup.package_cache_min_gb", label: "套件快取滿幾 GB 才清", kind: upTo(10_000) },
-        { key: "cleanup.build_cache_days", label: "建置快取", kind: DAYS },
-        { key: "cleanup.tmp_days", label: "Agent 的暫存檔", kind: DAYS },
-        { key: "cleanup.trim_days", label: "把空間還給 Mac", kind: DAYS },
+        { key: "cleanup.package_cache_days", label: "套件快取 (天)", kind: DAYS },
+        { key: "cleanup.package_cache_min_gb", label: "套件快取滿多少才清 (GB)", kind: upTo(10_000) },
+        { key: "cleanup.build_cache_days", label: "建置快取 (天)", kind: DAYS },
+        { key: "cleanup.tmp_days", label: "Agent 的暫存檔 (天)", kind: DAYS },
+        { key: "cleanup.trim_days", label: "把空間還給 Mac (天)", kind: DAYS },
       ],
     },
   ],
@@ -533,7 +536,7 @@ export const HELP: Record<string, string> = {
   "agent.decoys": "在執行中的環境放假的憑證檔。有程式碰到就停止整個環境並通知你，解除後才能再啟動。",
   "agent.decoy_locations": "預設全部。\n系統目錄：/opt/backup、/srv/deploy、/var/backups。\nagent home：~/.ssh 的私鑰與 ~/.kube/config。所有環境共用，碰到時執行中的環境全部停止。\n/root：提權後才讀得到。",
   "backup.agent_files": "檔案放在虛擬機的 Agent，每天備份 push 救不回來的部分：還沒 push 的 commit、stash、改過與未追蹤的檔案，留 7 份。預設開啟。\n.gitignore 排除的不備份，例如 .env。要先開啟「自動備份」。",
-  "agent.vm_cache": "npm、NuGet、pip、uv、Cargo 下載的套件與 Cargo 的編譯中間檔放在虛擬機，安裝與編譯較快。macOS 預設開啟，Linux 預設關閉。\n開啟後第一次安裝會重新下載。要清空時到「設定 → 定期清理」。",
+  "agent.vm_cache": "npm、NuGet、pip、uv、Cargo 下載的套件與 Cargo 的編譯中間檔放在虛擬機，安裝與編譯較快。macOS 預設開啟，Linux 預設關閉。\n開啟後第一次安裝會重新下載。要清空時到「設定 → 自動清理」。",
   "cleanup.package_cache_days": "預設 30。清掉後，下次安裝會重新下載。只用在「套件快取放在虛擬機」開啟時。",
   "cleanup.package_cache_min_gb": "到了清理的日子，快取還沒有這麼大就不清。預設 10；0 為一律清。\n按「立即清理」時不看大小。",
   "cleanup.build_cache_days": "預設 30。清掉後，下次建置 image 會久一點。更新 uran 前留下的舊快取不會清。",

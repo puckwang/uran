@@ -2,7 +2,7 @@
 # build stage 以 digest 鎖定 (與 portia、prospero、miranda 相同)；runtime 為 Alpine (需要 git 與 CA 憑證，同樣以 digest 鎖定)。
 # 不鎖 apk 的確切版本：Alpine 每個分支只保留最新 build；安裝的版本記錄在 /etc/oberon/VERSION。
 FROM docker.io/library/rust:1-alpine@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915 AS build
-# 建置快取的記號：定期清理只刪有它的 (core/src/commands/cleanup.rs)
+# 建置快取的記號：自動清理只刪有它的 (core/src/commands/cleanup.rs)
 LABEL io.uran.build=uran
 RUN : uran-build
 RUN apk add --no-cache musl-dev
