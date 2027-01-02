@@ -63,6 +63,7 @@ mod improve;
 mod interject;
 mod keep_awake;
 mod learn;
+mod learn_flows;
 pub(crate) mod lobby;
 pub mod memories;
 mod monitor;

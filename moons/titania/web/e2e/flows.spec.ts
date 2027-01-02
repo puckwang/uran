@@ -431,6 +431,30 @@ test("Agent 改過的流程：版本列出誰改了什麼，還原後換回內�
   await done();
 });
 
+test("回顧提出的流程：核准卡片列出步驟，連到根據的對話；Agent 頁可以關掉", async ({ page, request }) => {
+  const done = await guard(page);
+  await login(page);
+  const ids = (await (await request.get("/__e2e/flow-learned")).json()) as string[];
+  await page.goto("/#/approvals");
+  const card = page.getByRole("article").or(page.getByRole("listitem")).filter({ hasText: "新增流程「計畫、實作、審查」" }).first();
+  const steps = card.getByRole("list", { name: "步驟" }).getByRole("listitem");
+  await expect(steps).toHaveText(["寫計畫main", "你看計畫你", "實作auto-1", "審查main"]);
+  await expect(card.locator(".ap-chats a")).toHaveText(["修正登入逾時", "匯出報表成 CSV", "通知可以關閉"]);
+  await expect(card.locator(".ap-chats a").first()).toHaveAttribute("href", `#/chats/${ids[0]}`);
+  await settle(page);
+
+  await page.goto("/#/agents/main?section=run");
+  const on = page.getByRole("switch", { name: "從對話學流程" });
+  await expect(on).toBeChecked();
+  await on.click();
+  await page.getByRole("button", { name: "儲存" }).click();
+  await expect(page.getByText("已儲存").first()).toBeVisible();
+  await page.reload();
+  await expect(on).not.toBeChecked();
+  await settle(page);
+  await done();
+});
+
 test.describe("手機", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   test("清單與畫布分開；點步驟用選單選下一步；頁面不左右捲", async ({ page }) => {

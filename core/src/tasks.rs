@@ -48,6 +48,8 @@ pub mod comment_reviews;
 pub mod confirmations;
 #[path = "dashboard.rs"]
 pub mod dashboard;
+#[path = "flow_reviews.rs"]
+pub mod flow_reviews;
 #[path = "flows.rs"]
 pub mod flows;
 #[path = "gitlab_watch.rs"]
@@ -1638,6 +1640,7 @@ impl Store {
             exec("UPDATE chat_runs SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE schedules SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE scan_holds SET agent = ?2 WHERE agent = ?1")?;
+            exec("UPDATE flow_reviews SET agent = ?2 WHERE agent = ?1")?;
             exec("UPDATE handoffs SET from_agent = ?2 WHERE from_agent = ?1")?;
             exec("UPDATE handoffs SET to_agent = ?2 WHERE to_agent = ?1")?;
             exec("UPDATE confirmations SET agent = ?2 WHERE agent = ?1")?;
@@ -2578,13 +2581,13 @@ impl Store {
     }
 
     /// 這個 session 請求的核准：(id, action, status, decided_ms)，依 id。
-    /// 檢討 (`lesson`) 不列：Agent 不等它，決定後也不接續對話
+    /// 檢討 (`lesson`) 與回顧時提出的流程不列：Agent 不等它，決定後也不接續對話
     pub fn approvals_of_session(&self, agent: &str, session: &str) -> Result<Vec<SessionApproval>> {
         let mut stmt = self
             .conn
             .prepare(
                 "SELECT id, action, status, decided_ms FROM approvals WHERE agent = ?1 AND session = ?2 AND action != ?3
-                 ORDER BY id",
+                 AND id NOT IN (SELECT approval FROM flow_reviews WHERE approval IS NOT NULL) ORDER BY id",
             )
             .map_err(|e| self.db(e))?;
         let rows = stmt

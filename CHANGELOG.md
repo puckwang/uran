@@ -27,6 +27,9 @@
 - 把自我檢討整理到 `CLAUDE.md`：在 Agent 頁按「整理到 CLAUDE.md」，Agent 合併重複的內容，你看過差異、核准後才寫入，整理過的檢討同時移除。見 [docs/improve.md](docs/improve.md#整理到-claudemd)
     - 寫進 `CLAUDE.md` 後 Agent 自己就能改；一定要保留的留在檢討
     - 沿用「自我檢討」的開關 (`agents.<名稱>.retro`)
+- Agent 從對話學流程：你常用同樣的步驟交代工作時，它會提議存成流程，你核准才會存。核准卡片列出步驟與根據的對話。見 [docs/web/flows.md](docs/web/flows.md#從對話學流程)
+    - 每週最多回顧一次你最近 30 天說的話，累積 10 段新對話才做，會多用 token；你拒絕過的不再提
+    - 只在流程開啟、Agent 開著指揮時有作用，預設開啟。在 Agent 頁的「從對話學流程」關閉 (`agents.<名稱>.learn_flows`)
 - 自動清理快取與暫存檔，在「設定 → 自動清理」各自設定每幾天一次，0 為不清；也看得到上次釋放多少，並可立即清理。見 [docs/configuration.md](docs/configuration.md#cleanup)
     - 套件快取 (預設 30 天，滿 10 GB 才清)、建置 uran image 的快取 (30 天)、Agent 容器的暫存檔 (7 天沒用的)
     - macOS 的 Podman 另外每 7 天把虛擬機清出的空間還給 Mac (`fstrim`)

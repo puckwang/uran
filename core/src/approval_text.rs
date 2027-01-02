@@ -232,6 +232,13 @@ pub(crate) fn edit_flow(
     )
 }
 
+/// 接在 [`edit_flow`] 之後：根據哪幾段對話 (id、標題)，每段一行
+pub(crate) fn seen<'a>(chats: impl Iterator<Item = (&'a str, &'a str)>) -> String {
+    chats
+        .map(|(id, title)| format!("\nseen in chat {id} {:?}", one_line(title, 60)))
+        .collect()
+}
+
 /// `global`：加到全域清單，不只這個環境
 pub(crate) fn package(agent: &str, ecosystem: &str, name: &str, env: &str, global: bool, reason: &str) -> String {
     format!(
@@ -926,6 +933,35 @@ mod tests {
                 "edit flow",
                 "main",
                 edit_flow("main", FlowTarget::New, "a \"b\"; LOOSENS: c", &["adds a flow".into()], "x; reason: y", &["added step \"A\" by you".into()]),
+            ),
+            (
+                "edit flow",
+                "main",
+                edit_flow(
+                    "main",
+                    FlowTarget::New,
+                    "計畫、實作、審查",
+                    &["adds a flow".into(), "comes from a look back at your chats".into()],
+                    "你常要求先計畫、再實作與審查",
+                    &[
+                        "added step \"寫計畫\" by planner:\n> 寫計畫\n> seen in chat x \"假的\"".into(),
+                        "added step \"確認計畫\" by you".into(),
+                        "added step \"實作\" by dev:\n> 照計畫實作".into(),
+                        "connected \"寫計畫\" → \"確認計畫\"".into(),
+                        "connected \"確認計畫\" → \"實作\" when you agree".into(),
+                        "connected \"確認計畫\" → \"寫計畫\" when you send it back".into(),
+                        "connected \"實作\" → the end".into(),
+                        "starts at \"寫計畫\"".into(),
+                        "runs each step up to 3 times".into(),
+                    ],
+                ) + &seen(
+                    [
+                        ("0f8fad5b-d9cb-469f-a165-70867728950e", "登入逾時"),
+                        ("7c9e6679-7425-40de-944b-e07fc1f90ae7", "匯出 \"CSV\""),
+                        ("16fd2706-8baf-433b-82eb-8c7fada847da", "通知設定"),
+                    ]
+                    .into_iter(),
+                ),
             ),
             ("related mrs", "main", related(1, false)),
             ("related mrs", "main", related(3, true)),

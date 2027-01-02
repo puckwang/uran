@@ -10,7 +10,7 @@ use super::daemon::{Env, FLOW_EDIT_ACTION, payload_hash};
 use super::envs::{refuse_approved, still_approved};
 use super::flows;
 use super::threads::{self, Origin};
-use super::{Context, chat};
+use super::{Context, chat, learn_flows};
 use crate::approval_text::FlowTarget;
 use crate::config::Config;
 use crate::error::{Error, Result};
@@ -49,11 +49,16 @@ enum Args {
         #[serde(default)]
         change: Value,
         reason: String,
+        /// 回顧：看到同樣做法的對話 ([`super::learn_flows`])
+        #[serde(default)]
+        seen: Vec<String>,
     },
     Add {
         name: String,
         change: Value,
         reason: String,
+        #[serde(default)]
+        seen: Vec<String>,
     },
 }
 
@@ -245,6 +250,41 @@ struct Ask {
     /// 你看到的放寬
     loosens: Vec<String>,
     chat: String,
+    /// 回顧時提出的：根據哪幾段對話
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    seen: Vec<String>,
+}
+
+/// 不看名稱與文字的樣子：誰做、有幾種結果、怎麼連
+fn shape(d: &FlowDef) -> Value {
+    let at = |id: &str| d.nodes.iter().position(|n| n.id.as_str() == id);
+    let nodes: Vec<Value> = d.nodes.iter().map(|n| json!([n.agents, n.outcomes.len()])).collect();
+    let mut edges: Vec<String> = d
+        .edges
+        .iter()
+        .map(|e| {
+            let from = d.node(e.from.as_str());
+            let when = e
+                .when
+                .as_ref()
+                .and_then(|w| from?.results().iter().position(|r| *r == w.as_str()));
+            format!("{:?} {:?} {when:?}", at(e.from.as_str()), at(e.to.as_str()))
+        })
+        .collect();
+    edges.sort();
+    json!([at(d.start.as_str()), nodes, edges])
+}
+
+/// 你最近拒絕新增、修改的流程，新的在前
+pub(super) fn turned_down(store: &Store, agent: &str, limit: usize) -> Result<Vec<(String, FlowDef)>> {
+    Ok(store
+        .approvals_denied(agent, FLOW_EDIT_ACTION, 100)?
+        .iter()
+        .filter_map(|d| serde_json::from_str::<Ask>(d).ok())
+        .filter(|a| a.run.is_none())
+        .map(|a| (a.name.as_str().to_string(), a.def))
+        .take(limit)
+        .collect())
 }
 
 /// `edit_flow`
@@ -264,7 +304,7 @@ pub(super) fn tool(store: &Store, env: &Env, from: &Origin, a: Value) -> Result<
     };
     let label = |s: &str| Label::parse(&mask.editable(s)).map_err(|e| bad(e.to_string()));
     let by = Name::parse(&c.agent).map_err(|e| bad(e.to_string()))?;
-    let (old, name, def, reason) = match a {
+    let (old, name, def, reason, seen) = match a {
         Args::Read { flow, run } => {
             let run = match (&scope, flow, run) {
                 (Scope::Main, None, None) => return list(store, &c),
@@ -280,6 +320,7 @@ pub(super) fn tool(store: &Store, env: &Env, from: &Origin, a: Value) -> Result<
             name,
             change,
             reason,
+            seen,
         } => {
             let old = target(store, &scope, &c, flow, run)?;
             if rev != old.rev() {
@@ -295,9 +336,14 @@ pub(super) fn tool(store: &Store, env: &Env, from: &Origin, a: Value) -> Result<
                 || Label::parse(&old.name).map_err(|e| bad(e.to_string())),
                 |n| label(&n),
             )?;
-            (old, name, def, reason)
+            (old, name, def, reason, seen)
         }
-        Args::Add { name, change, reason } => {
+        Args::Add {
+            name,
+            change,
+            reason,
+            seen,
+        } => {
             if !matches!(scope, Scope::Main) {
                 return Err(Error::new("a step of a flow cannot add flows"));
             }
@@ -314,7 +360,7 @@ pub(super) fn tool(store: &Store, env: &Env, from: &Origin, a: Value) -> Result<
                 def: none,
                 live: Live::default(),
             };
-            (old, name, def, reason)
+            (old, name, def, reason, seen)
         }
     };
     // 讀到的是遮蔽過的內容：照抄回來會把記號寫進流程
@@ -355,9 +401,36 @@ pub(super) fn tool(store: &Store, env: &Env, from: &Origin, a: Value) -> Result<
         scope: &scope,
         agent: &c.agent,
     };
-    let loosens = judge.loosens(old.at, &old.def, &def, &old.live);
+    let mut loosens = judge.loosens(old.at, &old.def, &def, &old.live);
+    let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
+    let review = learn_flows::review_of(home, store, &c)?;
+    let seen = match &review {
+        Some(r) => {
+            if !learn_flows::on(&cfg, &cfg.agents[&c.agent]) {
+                return Err(Error::new(format!(
+                    "learning flows was turned off (agents.{}.learn_flows)",
+                    c.agent
+                )));
+            }
+            if r.approval.is_some() {
+                return Err(Error::new(
+                    "one proposal per look back; the user decides on the first one",
+                ));
+            }
+            let same = shape(&def);
+            if turned_down(store, &c.agent, usize::MAX)?
+                .iter()
+                .any(|(_, d)| shape(d) == same)
+            {
+                return Err(Error::new("the user turned this flow down; do not propose it again"));
+            }
+            loosens.push(crate::flow_edit::LOOK_BACK.into());
+            learn_flows::evidence(home, store, r, &seen)?
+        }
+        None if !seen.is_empty() => return Err(bad("seen is only for a look back started by uran".into())),
+        None => Vec::new(),
+    };
     if loosens.is_empty() {
-        let home = env.home.as_ref().ok_or_else(|| Error::new("no uran home"))?;
         note(home, &c, &old, &def, None)?;
         put(store, &c, &old, &name, &def, |live| judge.check(&old, &def, live, &[]))?;
         let list = changed(false);
@@ -365,7 +438,8 @@ pub(super) fn tool(store: &Store, env: &Env, from: &Origin, a: Value) -> Result<
         return Ok(json!({"ok": true, "rev": rev_of(name.as_str(), &def), "changes": list,
                          "note": "Applied; the user is told and can undo it."}));
     }
-    let summary = crate::approval_text::edit_flow(from.agent, old.at, &old.name, &loosens, &reason, &changed(true));
+    let summary = crate::approval_text::edit_flow(from.agent, old.at, &old.name, &loosens, &reason, &changed(true))
+        + &crate::approval_text::seen(seen.iter().map(|s| (s.id.as_str(), s.title.as_str())));
     // 摘要會被截短：放不下時使用者看不到全部，拒絕
     if summary.chars().count() > crate::tasks::MAX_SUMMARY || crate::permits::hides(&summary) {
         return Err(Error::new(format!(
@@ -394,11 +468,21 @@ pub(super) fn tool(store: &Store, env: &Env, from: &Origin, a: Value) -> Result<
         def,
         loosens: loosens.clone(),
         chat: c.id.clone(),
+        seen: seen.into_iter().map(|s| s.id).collect(),
     };
     let detail = serde_json::to_string(&ask).map_err(|e| Error::new(e.to_string()))?;
     let hash = payload_hash(&json!({"op": "edit_flow", "agent": from.agent, "detail": detail}));
     env.check_per_action(store, from.agent, FLOW_EDIT_ACTION, &hash, "flow changes")?;
     let ap = env.request_approval(store, 0, from.agent, FLOW_EDIT_ACTION, &hash, &summary, &detail)?;
+    // 回顧的對話不等你決定，決定後也不接續 (同 `propose_lesson`)
+    if let Some(r) = review {
+        store.flow_review_proposed(r.id, ap)?;
+        store.approval_set_session(ap, from.agent, from.session)?;
+        return Ok(json!({
+            "approval": ap,
+            "note": "The user decides; uran makes the change after approval. Do not wait for it: end your turn now.",
+        }));
+    }
     Ok(json!({
         "pending_approval": ap,
         "needs_approval_for": loosens,

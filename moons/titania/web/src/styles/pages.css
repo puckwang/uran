@@ -1703,6 +1703,50 @@
   white-space: pre-wrap;
 }
 
+/* 新增流程的步驟 */
+.ap-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+}
+
+.ap-step {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-right: 8px;
+  overflow-wrap: anywhere;
+}
+
+.ap-step-name {
+  font-weight: 600;
+}
+
+.ap-step-who {
+  color: var(--dim);
+}
+
+.ap-step-you .ap-step-who {
+  color: var(--ask-fg);
+  font-weight: 600;
+}
+
+.ap-step-next::after {
+  content: "→" / "";
+  color: var(--dim);
+}
+
+.ap-chats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+}
+
 .pk-info {
   display: grid;
   gap: 8px;

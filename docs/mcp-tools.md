@@ -226,6 +226,7 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
     - `{action: "change", flow | run, rev, name?, reason, change}`：`rev` 與目前不同時拒絕，要重新讀取；`name` 只限存起來的流程
         - `change`：只帶要改的 `start`、`max_runs`、`steps`、`remove`、`edges`。`steps` 裡沒見過的 id 是新步驟，要帶 `name` 與 `agents` (`[]` 為由你做)；`edges` 取代全部連線
     - `{action: "add", name, reason, change}`：提出新的流程，只限主對話
+    - `seen` (`change`、`add`)：3 到 5 段對話的編號 (前 8 碼)，只在 uran 開始的[回顧](web/flows.md#從對話學流程)中必填，其他對話不可帶。回顧時回 `approval`，不等你決定
     - 不必核准時回 `rev` 與改了什麼；要核准時回 `pending_approval`，核准後由 uran 套用，不必重試
 - `flow_result`：`{text, outcome?}` 交出這一步的結果，設計見[流程](web/flows.md)。只在流程的步驟中列出與可用
     - `text`：交給下一步的內容，1 byte 到 8 KiB；`outcome`：這一步設定的結果之一，沒有設定時不可帶

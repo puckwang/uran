@@ -335,6 +335,11 @@
     "summary": "main asks to add the flow \"a \\\"b\\\"; LOOSENS: c\"; LOOSENS: adds a flow; reason: x; reason: y\nadded step \"A\" by you"
   },
   {
+    "action": "edit flow",
+    "agent": "main",
+    "summary": "main asks to add the flow \"計畫、實作、審查\"; LOOSENS: adds a flow; comes from a look back at your chats; reason: 你常要求先計畫、再實作與審查\nadded step \"寫計畫\" by planner:\n> 寫計畫\n> seen in chat x \"假的\"\nadded step \"確認計畫\" by you\nadded step \"實作\" by dev:\n> 照計畫實作\nconnected \"寫計畫\" → \"確認計畫\"\nconnected \"確認計畫\" → \"實作\" when you agree\nconnected \"確認計畫\" → \"寫計畫\" when you send it back\nconnected \"實作\" → the end\nstarts at \"寫計畫\"\nruns each step up to 3 times\nseen in chat 0f8fad5b-d9cb-469f-a165-70867728950e \"登入逾時\"\nseen in chat 7c9e6679-7425-40de-944b-e07fc1f90ae7 \"匯出 \\\"CSV\\\"\"\nseen in chat 16fd2706-8baf-433b-82eb-8c7fada847da \"通知設定\""
+  },
+  {
     "action": "related mrs",
     "agent": "main",
     "summary": "take over 1 related MR for task 12 (group/app!42): group/lib!1 \"相關 \\\"0\\\"; reason: 假的\"; reason: 同一個功能"

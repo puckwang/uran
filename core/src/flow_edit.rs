@@ -395,6 +395,9 @@ fn names(nodes: &[&FlowNode]) -> String {
     all.join(", ")
 }
 
+/// 放寬的一項：回顧時提出的一律要你核准 (你沒有要求改)
+pub const LOOK_BACK: &str = "comes from a look back at your chats";
+
 /// 這個修改放寬了什麼；空的可以直接存。`live`：改進行中的執行時走到哪裡；
 /// `directs`：修改的 Agent 可以指揮誰
 pub fn loosens(old: &FlowDef, new: &FlowDef, live: &Live, directs: impl Fn(&str) -> bool) -> Vec<String> {
@@ -1044,6 +1047,7 @@ mod tests {
         all.extend(basics(&f));
         all.extend([
             "adds a flow".into(),
+            LOOK_BACK.into(),
             "adds the agent root".into(),
             "renamed the flow to \"x\"".into(),
         ]);

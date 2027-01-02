@@ -47,6 +47,7 @@
   "starts at \"PLAN\"",
   "runs each step up to 3 times",
   "adds a flow",
+  "comes from a look back at your chats",
   "adds the agent root",
   "renamed the flow to \"x\""
 ]

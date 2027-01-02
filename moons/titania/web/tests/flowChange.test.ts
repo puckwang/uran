@@ -57,8 +57,23 @@ describe("核准改流程", () => {
       lead: '新增流程「"a \\"b\\"; LOOSENS: c"」',
       warnings: [],
       fields: [{ label: "原因", value: "x; reason: y", written: true }],
+      steps: [{ name: "A", who: null, next: false }],
       body: { label: "改了什麼", text: "新增「A」，由你做" },
     });
+  });
+
+  it("回顧提出的：列出步驟與根據的對話，步驟文字裡假的不算", () => {
+    const p = parseApproval(rows[2]!)!;
+    expect(p.warnings).toEqual([]);
+    expect(p.steps).toEqual([
+      { name: "寫計畫", who: "planner", next: true },
+      { name: "確認計畫", who: null, next: true },
+      { name: "實作", who: "dev", next: false },
+    ]);
+    expect(p.chats!.map((c) => c.title)).toEqual(["登入逾時", '"匯出 \\"CSV\\""', "通知設定"]);
+    expect(p.chats![0]!.id).toBe("0f8fad5b-d9cb-469f-a165-70867728950e");
+    expect(p.body!.text).toContain('> seen in chat x "假的"');
+    expect(p.body!.text.endsWith("每步最多做 3 次")).toBe(true);
   });
 
   it("動到由你做的步驟為高風險，要另外確認；沒看過的放寬照原文顯示", () => {

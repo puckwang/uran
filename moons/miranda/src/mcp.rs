@@ -1135,6 +1135,8 @@ const MAX_START_TEXT: usize = 1200;
 const MAX_START_REASON: usize = 300;
 /// 讀取與修改流程：只在可以改流程的對話列出
 pub const EDIT_FLOW_TOOL: &str = "edit_flow";
+/// `edit_flow` 的 `seen` 最多幾段對話 (同 core)
+const MAX_FLOW_SEEN: usize = 5;
 /// `edit_flow` 修改內容的上限 (bytes)：30 個步驟、每步 4 KiB，加上名稱與連線
 const MAX_FLOW_CHANGE: usize = 160 * 1024;
 /// 結果名稱的上限 (字元，同 core)
@@ -1803,6 +1805,7 @@ pub fn tools() -> Value {
                     "rev": {"type": "string", "minLength": 1, "maxLength": 64, "description": "change: from read"},
                     "name": {"type": "string", "minLength": 1, "maxLength": MAX_FLOW_OUTCOME, "description": "add, or change of a saved flow"},
                     "reason": {"type": "string", "minLength": 1, "maxLength": MAX_START_REASON, "description": "change, add: one line"},
+                    "seen": {"type": "array", "maxItems": MAX_FLOW_SEEN, "items": {"type": "string", "pattern": "^[0-9a-f]{8}$"}, "description": "change, add in a look back started by uran only: the chats that show it"},
                     "change": {
                         "type": "object",
                         "description": "change, add",
@@ -2588,11 +2591,15 @@ enum EditFlowArgs {
         reason: String,
         #[serde(default)]
         change: serde_json::Map<String, Value>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        seen: Vec<String>,
     },
     Add {
         name: String,
         reason: String,
         change: serde_json::Map<String, Value>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        seen: Vec<String>,
     },
 }
 
@@ -2614,10 +2621,28 @@ fn edit_flow_ok(a: &EditFlowArgs) -> Result<(), String> {
             (one, "give either flow or run"),
         ],
     )?;
-    let (EditFlowArgs::Change { reason, change, .. } | EditFlowArgs::Add { reason, change, .. }) = a else {
+    let (EditFlowArgs::Change {
+        reason, change, seen, ..
+    }
+    | EditFlowArgs::Add {
+        reason, change, seen, ..
+    }) = a
+    else {
         return Ok(());
     };
-    rules(tool, &[text_rule("reason", reason.as_str(), MAX_START_REASON)])?;
+    rules(
+        tool,
+        &[
+            text_rule("reason", reason.as_str(), MAX_START_REASON),
+            (
+                seen.len() <= MAX_FLOW_SEEN
+                    && seen
+                        .iter()
+                        .all(|s| s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit())),
+                "seen must be up to 5 chat ids of 8 hex digits".to_string(),
+            ),
+        ],
+    )?;
     rules(
         tool,
         &[(
@@ -5195,6 +5220,7 @@ mod tests {
             json!({"action": "read", "run": 2}),
             json!({"action": "change", "flow": 1, "rev": "0a", "reason": "x", "name": "y", "change": {"max_runs": 2}}),
             json!({"action": "add", "name": "y", "reason": "x", "change": {"start": "a"}}),
+            json!({"action": "add", "name": "y", "reason": "x", "change": {}, "seen": ["0f8fad5b", "7c9e6679", "16fd2706"]}),
         ] {
             assert_eq!(v("edit_flow", a.clone()).unwrap().1, a);
         }
@@ -6312,6 +6338,9 @@ mod tests {
             r#"{"name":"edit_flow","arguments":{"action":"change","flow":1,"rev":"a","reason":"x","change":[]}}"#,
             r#"{"name":"edit_flow","arguments":{"action":"change","flow":1,"rev":"a","reason":"x","change":{},"approval_id":1}}"#,
             r#"{"name":"edit_flow","arguments":{"action":"add","flow":1,"name":"y","reason":"x","change":{}}}"#,
+            r#"{"name":"edit_flow","arguments":{"action":"read","seen":["0f8fad5b"]}}"#,
+            r#"{"name":"edit_flow","arguments":{"action":"add","name":"y","reason":"x","change":{},"seen":["../../ab"]}}"#,
+            r#"{"name":"edit_flow","arguments":{"action":"add","name":"y","reason":"x","change":{},"seen":["0","0","0","0","0","0"]}}"#,
             r#"{"name":"read_topic","arguments":{"before":0}}"#,
             r#"{"name":"read_topic","arguments":{"before":"1"}}"#,
             r#"{"name":"read_topic","arguments":{"topic":2}}"#,

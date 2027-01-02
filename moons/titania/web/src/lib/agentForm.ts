@@ -41,6 +41,7 @@ export interface AgentForm extends Conduct {
   propose_setting: boolean;
   draft_issue: boolean;
   uran_skill: boolean;
+  learn_flows: boolean;
   /** 配額用完後：空字串為預設 (auto) */
   quota_resume: string;
   /** 檔案放在 `mac` 或 `vm`；空字串為不能選 */
@@ -99,6 +100,7 @@ export function agentForm(d: AgentDetail): AgentForm {
     propose_setting: d.propose_setting ?? true,
     draft_issue: d.draft_issue ?? true,
     uran_skill: d.uran_skill ?? true,
+    learn_flows: d.learn_flows ?? true,
     quota_resume: str(d.quota_resume),
     files: str(d.files?.want),
     remote: d.remote ?? false,
@@ -176,6 +178,7 @@ export function agentBody(fresh: AgentDetail, f: AgentForm): Record<string, unkn
     ...(f.propose_setting === (fresh.propose_setting ?? true) ? {} : { propose_setting: f.propose_setting }),
     ...(f.draft_issue === (fresh.draft_issue ?? true) ? {} : { draft_issue: f.draft_issue }),
     ...(f.uran_skill === (fresh.uran_skill ?? true) ? {} : { uran_skill: f.uran_skill }),
+    ...(f.learn_flows === (fresh.learn_flows ?? true) ? {} : { learn_flows: f.learn_flows }),
     ...(f.color === str(fresh.color) ? {} : { color: f.color || null }),
     ...(f.icon_only === (fresh.icon_only ?? false) ? {} : { icon_only: f.icon_only }),
     ...(f.quota_resume === str(fresh.quota_resume) ? {} : { quota_resume: f.quota_resume || null }),
@@ -211,6 +214,7 @@ const FIELD_LABEL: Record<keyof AgentForm, string> = {
   propose_setting: "提議改設定",
   draft_issue: "起草 uran 的 Issue",
   uran_skill: "uran 使用說明",
+  learn_flows: "從對話學流程",
   quota_resume: "配額用完後",
   files: "檔案放在",
   remote: "遠端控制",

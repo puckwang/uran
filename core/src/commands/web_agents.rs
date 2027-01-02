@@ -207,6 +207,7 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         notify: a.notify,
         confirm_later: a.confirm_later,
         retro: a.retro,
+        learn_flows: a.learn_flows,
         tune_self: a.tune_self,
         propose_setting: a.propose_setting,
         draft_issue: a.draft_issue,
@@ -365,6 +366,7 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
         }
         for (new, to) in [
             (a.retro, &mut entry.retro),
+            (a.learn_flows, &mut entry.learn_flows),
             (a.tune_self, &mut entry.tune_self),
             (a.propose_setting, &mut entry.propose_setting),
             (a.draft_issue, &mut entry.draft_issue),

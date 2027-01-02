@@ -1920,6 +1920,49 @@ fn files_after(path: &Path, after: u64) -> Result<Vec<std::fs::File>> {
     Ok(out)
 }
 
+/// 使用者在這段對話打的字，由舊到新；每則最多 `each` 字、合計約 `total` 字。不含主對話與其他 Agent 寫的 (`from`)。
+/// 最多讀 `max_bytes`
+pub fn said_by_user(path: &Path, each: usize, total: usize, max_bytes: u64) -> Result<Vec<String>> {
+    let (mut out, mut chars, mut left) = (Vec::new(), 0, max_bytes);
+    for mut f in files_after(path, 0)? {
+        // `files_after` 讀過開頭
+        f.rewind().map_err(|e| Error::io(path.display(), e))?;
+        let mut r = std::io::BufReader::new(f.take(left));
+        let mut line = Vec::new();
+        while chars < total {
+            line.clear();
+            let n = r
+                .read_until(b'\n', &mut line)
+                .map_err(|e| Error::io(path.display(), e))?;
+            if n == 0 {
+                break;
+            }
+            left = left.saturating_sub(n as u64);
+            // 先以字串篩選：大多是 tool 的結果
+            if !line.windows(KIND_USER.len()).take(200).any(|w| w == KIND_USER) {
+                continue;
+            }
+            let Ok(ev) = serde_json::from_slice::<ChatEvent>(&line) else {
+                continue;
+            };
+            let text = ev.text.as_deref().unwrap_or_default().trim();
+            if ev.kind != "user" || ev.from.is_some() || text.is_empty() {
+                continue;
+            }
+            let mut t: String = text.chars().take(each).collect();
+            if t.len() < text.len() {
+                t.push('…');
+            }
+            chars += t.chars().count();
+            out.push(t);
+        }
+    }
+    Ok(out)
+}
+
+/// 事件開頭附近的 `kind` (`seq`、`ts_ms`、`turn` 之後)
+const KIND_USER: &[u8] = br#""kind":"user""#;
+
 /// 保留著的第一個事件的序號 (較舊的檔案可能已刪除)
 pub fn first_seq(path: &Path) -> Result<Option<u64>> {
     let Some(f) = files_after(path, 0)?.into_iter().next() else {

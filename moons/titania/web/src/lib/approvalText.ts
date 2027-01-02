@@ -30,8 +30,19 @@ export interface ApprovalText {
   /** 補充說明 (卡片的 ⓘ)；會影響決定的放在 warnings */
   help?: string;
   fields: ApprovalField[];
+  /** 新增流程的步驟 (`next`：直接接到下一個) */
+  steps?: FlowStep[];
+  /** 看到同樣做法的對話 */
+  chats?: { id: string; title: string }[];
   /** Agent 寫的內容：留言、描述、原因、提問 */
   body: { label: string; text: string } | null;
+}
+
+export interface FlowStep {
+  name: string;
+  /** 誰做；由你做時為 null */
+  who: string | null;
+  next: boolean;
 }
 
 type Source = { action: string; agent: string; summary: string };
@@ -86,6 +97,28 @@ const partial = (label: string, part?: string, total?: string) => (part === unde
 
 /** 流程放寬的一項：引號外沒有 `;` */
 const LOOSE_ITEM = '(?!reason: )(?:[^";\\n]|"(?:[^"\\\\]|\\\\.)*")+';
+
+/** 摘要結尾根據的對話 (core 的 `approval_text::seen`)；步驟的文字以 `> ` 開頭，不會混進來 */
+const SEEN = new RegExp(`\\nseen in chat ([0-9a-f-]{36}) (${QUOTED})$`, "u");
+function splitSeen(s: string): { changes: string; chats: { id: string; title: string }[] } {
+  const chats: { id: string; title: string }[] = [];
+  for (let m = SEEN.exec(s); m !== null; m = SEEN.exec(s)) {
+    chats.unshift({ id: m[1]!, title: unquote(m[2]!) });
+    s = s.slice(0, m.index);
+  }
+  return { changes: s, chats };
+}
+
+/** 新增流程的步驟，依 core 列出的順序 */
+function flowSteps(changes: string): FlowStep[] {
+  const lines = changes.split("\n");
+  const added = lines.map((l) => new RegExp(`^added step (${QUOTED}) by (.*?):?$`, "u").exec(l)).filter((m) => m !== null);
+  return added.map((m, i) => ({
+    name: unquote(m[1]!),
+    who: m[2] === "you" ? null : m[2]!.split(", ").join("、"),
+    next: lines.some((l) => l.startsWith(`connected ${m[1]} → ${added[i + 1]?.[1]}`)),
+  }));
+}
 
 /** 符合 `re` (從頭到尾) 時以各組的值產生 */
 type Rule = readonly [re: RegExp, make: (...g: string[]) => ApprovalText | null];
@@ -227,15 +260,18 @@ const BY_AGENT: readonly Rule[] = [
       ],
       body: body("任務", task!),
     })),
-  rule(`asks to (change the flow|change run ([0-9]+) of the flow|add the flow) (${QUOTED}); LOOSENS: (${LOOSE_ITEM}(?:; ${LOOSE_ITEM})*); reason: ([^\\n]*)\\n(.*)`, (verb, run, name, loosens, why, changes) => {
+  rule(`asks to (change the flow|change run ([0-9]+) of the flow|add the flow) (${QUOTED}); LOOSENS: (${LOOSE_ITEM}(?:; ${LOOSE_ITEM})*); reason: ([^\\n]*)\\n(.*)`, (verb, run, name, loosens, why, rest) => {
+    const { changes, chats } = splitSeen(rest!);
     const title = `流程「${unquote(name!)}」`;
     return text(run !== undefined ? `改這一次執行的${title}` : verb === "add the flow" ? `新增${title}` : `改${title}`, {
-      // 新增的標題已經寫了
+      // 新增的標題已經寫了；回顧提出的由「根據」表示
       warnings: items(loosens!)
-        .filter((l) => l !== "adds a flow")
+        .filter((l) => l !== "adds a flow" && l !== "comes from a look back at your chats")
         .map(loosenText),
       fields: [{ label: "原因", value: why!, written: true }],
-      body: body("改了什麼", changeLines(changes!)),
+      ...(verb === "add the flow" ? { steps: flowSteps(changes) } : {}),
+      ...(chats.length > 0 ? { chats } : {}),
+      body: body("改了什麼", changeLines(changes)),
     });
   }),
   rule(`wants to merge ${REF} from (\\S+) into (\\S+) \\(${SHA}\\); pipeline: ([a-z_]+); unresolved threads: ([0-9]+\\+?); approvals: ([0-9]+) \\(([0-9]+) more required\\); squash: (yes|no); delete source branch: (yes|no); title: (.*)`, (ref, from, into, sha, pipeline, open, approved, left, squash, remove, title) =>

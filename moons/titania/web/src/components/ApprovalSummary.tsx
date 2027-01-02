@@ -4,8 +4,9 @@
 import { useId, useState } from "react";
 import type { ApprovalView } from "../api/types";
 import { approvalRisk, firstLines } from "../lib/approvals";
-import { approvalLine, BODY_LINES, parseApproval, shortenedNote, type ApprovalText } from "../lib/approvalText";
+import { approvalLine, BODY_LINES, parseApproval, shortenedNote, type ApprovalText, type FlowStep } from "../lib/approvalText";
 import { cleanBlock } from "../lib/chat";
+import { href } from "../lib/router";
 import { clean } from "../lib/text";
 import { Icon } from "./Icon";
 import { PackageName } from "./PackageName";
@@ -80,6 +81,20 @@ function TextBlock({ text, lines, full, untrusted, label }: { text: string; line
   );
 }
 
+/** 新增流程的步驟；由你做的標出來 */
+function Steps({ steps }: { steps: readonly FlowStep[] }) {
+  return (
+    <ol className="ap-steps" aria-label="步驟">
+      {steps.map((s, i) => (
+        <li key={i} className={["ap-step", s.who === null && "ap-step-you", s.next && "ap-step-next"].filter(Boolean).join(" ")}>
+          <span className="ap-step-name">{clean(s.name)}</span>
+          <span className="ap-step-who">{s.who === null ? "你" : clean(s.who)}</span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 /** `full`：內容不收合 (已處理的展開後)；`card`：待核准的卡片，只有欄位與 Agent 寫的內容 (標題、警告、署名由卡片顯示) */
 export function ApprovalSummary({ a, full = false, card = false }: { a: Pick<ApprovalView, "action" | "agent" | "summary">; full?: boolean; card?: boolean }) {
   const [raw, setRaw] = useState(false);
@@ -108,6 +123,21 @@ export function ApprovalSummary({ a, full = false, card = false }: { a: Pick<App
               <dd className={[f.code && "mono", card && f.written && "ap-field-a"].filter(Boolean).join(" ") || undefined}><Refd text={clean(f.value)} /></dd>
             </div>
           ))}
+        </dl>
+      )}
+      {p.steps !== undefined && p.steps.length > 1 && <Steps steps={p.steps} />}
+      {p.chats !== undefined && (
+        <dl className="ap-fields">
+          <div className="ap-field-l">
+            <dt>根據</dt>
+            <dd className="ap-chats">
+              {p.chats.map((c) => (
+                <a key={c.id} href={href({ page: "chats", id: c.id })}>
+                  {clean(c.title)}
+                </a>
+              ))}
+            </dd>
+          </div>
         </dl>
       )}
       {p.body && (

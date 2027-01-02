@@ -779,6 +779,8 @@ export interface AgentDetail {
   propose_setting?: boolean;
   draft_issue?: boolean;
   uran_skill?: boolean;
+  /** 從你的對話找出可以建成流程的做法；舊版 core 沒有這個欄位 (視為開) */
+  learn_flows?: boolean;
   /** 配額用完而中斷的回合：`auto` 重置後續跑 (預設)、`notify` 只通知、`off` */
   quota_resume?: string | null;
   /** 檔案的位置；沒有時不能選 (容器引擎沒有虛擬機的 Linux、舊版 core) */

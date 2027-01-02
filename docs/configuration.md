@@ -480,6 +480,7 @@ flowchart LR
     - `false` 時不列出，直接呼叫也拒絕；`usage_report`、`uran_info` 不受影響
     - 在 WebUI 的 Agent 頁改，下一個回合生效
 - `uran_skill` (省略為 `true`)：載入[內建的 `uran` Skill](claude-settings.md#內建的-uran-skill)；`false` 時不列出，也不能用 `/uran`。在 WebUI 的 Agent 頁改，下一個回合生效
+- `learn_flows` (省略為 `true`)：[從你的對話學流程](web/flows.md#從對話學流程)，包含每週最多一次的回顧。只在流程開啟、Agent 開著指揮時有作用；在 WebUI 的 Agent 頁改，下一個回合生效，兩個方向都不算放寬
 - `icon` (預設 無)：WebUI 頭像的圖示，`bot`、`term`、`branch`、`shield`、`doc`、`globe`、`wand`、`chart`、`server`、`key`、`star`、`bolt`、`bug`、`rocket`、`book`、`eye`、`chat`、`home`、`box`、`sun`、`moon`、`tool`、`flow`、`diamond`、`heart`、`flame`、`leaf`、`tree`、`mountain`、`cloud`、`umbrella`、`planet`、`cat`、`paw`、`fish`、`feather`、`ghost`、`smile`、`crown`、`gift`、`cup`、`music`、`headphones`、`gamepad`、`puzzle`、`palette`、`camera`、`bulb`、`flask`、`target`、`compass`、`map`、`anchor`、`flag`、`mail`、`plane` 之一，或 64 個表情符號之一 (清單見 WebUI 的 Agent 頁)；無為名稱的第一個字
 - `color` (預設 無)：WebUI 頭像的顏色，`blue`、`violet`、`fuchsia`、`rose`、`orange`、`amber`、`green`、`teal`、`indigo`、`sky`、`cyan`、`lime`、`pink`、`red`、`brown`、`gray` 之一；無為由名稱決定
 - `icon_only` (預設 `false`)：WebUI 頭像只有圖示上色；`false` 為圓框底色加白色圖示

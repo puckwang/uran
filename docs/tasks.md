@@ -49,6 +49,8 @@ core daemon (WebUI 的對話、任務回合) ─exec─▶ Environment 的容器
         - Agent、文字、cron 或到期時間、狀態、上一次的結果與對話、連續失敗次數
     - 規則：定期排程的下一次以主機當地時間 (分鐘) 儲存，算出再下一次並寫入後才開始執行，中途當機不會重複執行
         - 喚醒開始後刪除；對話封存或刪除時一併刪除
+- `flow_reviews`
+    - 內容：[從對話學流程](web/flows.md#從對話學流程)的回顧：Agent、時間、對話與提出的核准
 - `flows`、`flow_runs`、`flow_chats`
     - 內容：[流程](web/flows.md)：存起來的流程與舊的版本；每次執行的流程副本、每一步的狀態、對話與結果
 - `confirmations`

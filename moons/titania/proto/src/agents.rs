@@ -1028,6 +1028,9 @@ pub struct AgentSave {
     /// 回合不順時請它檢討 (`docs/improve.md`)；省略為保留原值 (新建時為開)
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub retro: Option<bool>,
+    /// 從使用者重複的指示提出流程 (`docs/web/flows.md`)；省略為保留原值 (新建時為開)
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub learn_flows: Option<bool>,
     /// 可以自己調整設定 (`tune_self`)；省略為保留原值 (新建時為開)，下面三個相同
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub tune_self: Option<bool>,
@@ -1715,6 +1718,9 @@ pub struct AgentDetail {
     /// 回合不順時請它檢討
     #[serde(default = "yes")]
     pub retro: bool,
+    /// 從使用者重複的指示提出流程
+    #[serde(default = "yes")]
+    pub learn_flows: bool,
     /// 可以自己調整設定
     #[serde(default = "yes")]
     pub tune_self: bool,

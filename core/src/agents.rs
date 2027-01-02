@@ -545,6 +545,9 @@ pub struct AgentEntry {
     /// 回合不順時請它檢討，可以提出 `propose_lesson` (`docs/improve.md`)；`false` 時不列出這個 tool
     #[serde(skip_serializing_if = "is_true")]
     pub retro: bool,
+    /// 從使用者重複的指示提出流程 (`docs/web/flows.md`「從對話學流程」)；只在流程開啟、而且它開了指揮時有作用
+    #[serde(skip_serializing_if = "is_true")]
+    pub learn_flows: bool,
     /// 可以自己調整設定 (MCP tool `tune_self`)；`false` 時不列出這個 tool
     #[serde(skip_serializing_if = "is_true")]
     pub tune_self: bool,
@@ -818,6 +821,7 @@ impl Default for AgentEntry {
             notify: None,
             confirm_later: true,
             retro: true,
+            learn_flows: true,
             tune_self: true,
             propose_setting: true,
             draft_issue: true,

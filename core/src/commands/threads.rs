@@ -2963,6 +2963,7 @@ fn due_environments(ctx: &Context) -> BTreeSet<String> {
     envs.extend(watch_chats(&store, &cfg).iter().filter_map(|c| env_of(c)));
     envs.extend(super::schedules::due_environments(&store, &cfg));
     envs.extend(super::flows::due_environments(&ctx.home, &store, &cfg));
+    envs.extend(super::learn_flows::due_environments(&ctx.home, &store, &cfg));
     if let Ok(list) = store.wakes_due_chats(time::now_ms()) {
         envs.extend(list.iter().filter_map(|c| env_of(c)));
     }
@@ -3010,6 +3011,7 @@ fn start_turns(ctx: &Context, env: &str) {
     deliver(ctx, &cfg, &store, &here);
     super::schedules::run_due(ctx, &cfg, &store, env);
     super::flows::start_due(ctx, &cfg, &store, env);
+    super::learn_flows::start_due(ctx, &cfg, &store, env);
 }
 
 /// 回合能不能開始 ([`super::web_chats::ready`])

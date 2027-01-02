@@ -495,6 +495,7 @@ const MCP_HELP = "勾選的 Agent 才能用這個 Server 的 tool，下一個回
 const PEERS_HELP = "同一段主對話下的 Thread 可以直接傳訊息，閒置的會被叫醒。\n處理過不受信任任務的 Thread 不能傳也不能收。";
 
 const RETRO_HELP = "回合中失敗多次、被拒絕或用了很多 token 時，請 Agent 寫下之後怎麼避免，在對話中請你核准。預設開啟。\n每回合最多問一次，會多用一點 token。關閉後，已核准的仍會讀到。";
+const LEARN_FLOWS_HELP = "你常用同樣的步驟交代工作時，Agent 會提議存成流程，你核准才會存。預設開啟。\n它每週最多回顧一次你最近 30 天對它說的話，累積 10 段新對話才會做，會多用一點 token。你拒絕過的不再提。";
 /** 預設開啟的 tool 與 Skill：關閉後 Agent 看不到，從下一個 session 開始 */
 const SWITCHES = [
   ["tune_self", "Agent 看過自己的用量後，可以改自己的模型、思考深度與壓縮，改了會通知你。預設開啟。\n關閉後仍看得到用量，只是不能改。下一個回合生效。"],
@@ -697,6 +698,11 @@ function AgentSettings({ detail, at, envs, agents, chats, section, onSaved, onRe
               <Switch label={agentFieldLabel(k)} checked={f[k]} onChange={set(k)} />
             </Field>
           ))}
+          {features.on("flows") && f.coordinate && (
+            <Field label={agentFieldLabel("learn_flows")} help={LEARN_FLOWS_HELP} htmlFor="ag-learn_flows">
+              <Switch label={agentFieldLabel("learn_flows")} checked={f.learn_flows} onChange={set("learn_flows")} />
+            </Field>
+          )}
           <SelectField name="quota_resume" label={agentFieldLabel("quota_resume")} value={f.quota_resume} options={withCurrent(Object.entries(QUOTA_RESUME_LABEL).map(([value, label]) => ({ value, label })), f.quota_resume)} onChange={set("quota_resume")} help={"訂閱配額用完而中斷時，在重置後 1 分鐘接著做，同一段對話最多 3 次；或只在對話中通知。\nAgent 也可以在快用完時自己預約。在終端機開的 session 不受影響。"} />
         </div>
       </section>

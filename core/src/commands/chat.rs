@@ -1020,6 +1020,13 @@ which part is the thread's job. The user can read each thread's last reply in th
 it when you have nothing to add. This is a preference, not a limit: write in your own words whenever that helps, for \
 example to split up or clarify a request, combine several results or say what the user must decide.";
 
+/// 使用者重複同一套做法時提出流程 (`agents.<名稱>.learn_flows`)；跨對話的由 [`super::learn_flows`] 回顧
+const FLOWS_PROMPT: &str = "When the user says to always work in a certain order, or gives the same sequence of steps \
+again in this chat, and it takes several agents, their approval in between or rounds of review, offer to keep it as a \
+flow: finish the task first, then use edit_flow to change a saved flow that is already close, or else to add one. The \
+steps where they want to be asked are theirs (agents: []). Offer it once; if they turn it down, leave it. A single \
+habit is not a flow.";
+
 /// 請 Agent 在回覆附上給畫面用的內容 (都會多用一點 token)
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ChatPrompts {
@@ -1029,6 +1036,8 @@ pub struct ChatPrompts {
     pub reply_to: bool,
     /// `web.relay_words` (只有開了指揮的 Agent)
     pub relay: bool,
+    /// [`super::learn_flows::on`]
+    pub flows: bool,
 }
 
 impl ChatPrompts {
@@ -1037,6 +1046,7 @@ impl ChatPrompts {
             replies: cfg.web.suggest_replies,
             reply_to: cfg.web.marks_replies(),
             relay: cfg.web.relay_words && a.coordinates_on(),
+            flows: super::learn_flows::on(cfg, a),
         }
     }
 }
@@ -1114,6 +1124,7 @@ pub fn turn_args(
             (chat_prompts.replies, REPLIES_PROMPT),
             (chat_prompts.reply_to, REPLY_PROMPT),
             (chat_prompts.relay, RELAY_PROMPT),
+            (chat_prompts.flows, FLOWS_PROMPT),
         ]
         .into_iter()
         .filter_map(|(on, p)| on.then_some(p))
@@ -3120,6 +3131,7 @@ pub(in crate::commands) mod tests {
                     replies: on,
                     reply_to: on,
                     relay: false,
+                    flows: false,
                 },
                 true,
                 false,
@@ -3164,6 +3176,7 @@ pub(in crate::commands) mod tests {
                     replies,
                     reply_to: false,
                     relay,
+                    flows: false,
                 },
                 true,
                 false,

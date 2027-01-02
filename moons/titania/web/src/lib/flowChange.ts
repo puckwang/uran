@@ -43,6 +43,7 @@ const CHANGES: readonly Rule[] = [
 
 const LOOSENS: readonly Rule[] = [
   rule("adds a flow", () => "會新增一個流程"),
+  rule("comes from a look back at your chats", () => "看過你最近的對話後提出的"),
   rule(`adds the agent ${AGENT}`, (a) => `會多一個 Agent：${a}`),
   rule(TIMES[0].source.slice(1, -1), (now, was) => `每步會從最多 ${was} 次變成 ${now} 次`),
   rule(`lets ${AGENT} change the flow`, (a) => `${a} 之後也能改這個流程`),
