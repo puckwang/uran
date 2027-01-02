@@ -624,6 +624,14 @@ a.menu-item {
     animation: av-spin 0.9s linear infinite;
   }
 }
+/* 群裡的遠端對話：手機圖示放在狀態符號的位置 (同寬) */
+.navc-phone {
+  flex: none;
+  display: inline-flex;
+  justify-content: center;
+  width: 22px;
+  color: var(--dim);
+}
 .navc-row-t {
   flex: 1;
   min-width: 0;

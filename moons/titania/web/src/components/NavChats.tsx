@@ -1,11 +1,12 @@
 // 左側導覽下方的對話清單 (像 Claude 網頁版的「最近」)：最近有活動的在前，捲到底時再多顯示 STEP 段 (無限捲動)。
 // 已封存的不列 (在全部對話頁看)；狀態以 Agent 頭像的外框顏色表示 (文字在 title 與 aria-label)。
 // 篩選 (Agent) 與「依 Agent 分群」收在漏斗按鈕的選單。
+// 遠端控制開的對話 (唯讀) 依時間排在其中，標題前有手機圖示。
 // Thread 依層級縮排在開它的對話底下，預設收合；滑鼠移到主對話的頭像時，頭像變成展開、收合的開關。
 
-import { useHref, hostKey, HostTag, ItemScope, joinChats, type OnHost, useJoined } from "../lib/hosts";
+import { useHref, hostKey, HostTag, ItemScope, joinChats, type OnHost, useJoined, useMerged } from "../lib/hosts";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import type { ChatList, ChatView, FlowRun } from "../api/types";
+import type { AgentView, ChatList, ChatView, FlowRun } from "../api/types";
 import { levelClass, nestThreads, type ChatGroup } from "../lib/chat";
 import { openByChat, useConfirmations } from "../lib/confirmations";
 import { runNeedsYou, runState } from "../lib/flows";
@@ -111,18 +112,49 @@ export interface AgentSection<T> {
   agent: string;
   host?: string;
   groups: ChatGroup<T>[];
+  remotes: RemoteItem[];
 }
 
-/** 依主對話的 Agent 分群 (Thread 跟著主對話)；順序固定不隨活動跳動：這台電腦的在前，再依主機與名稱。群內維持原本的順序 */
-export function agentSections<T extends { agent: string; host?: string }>(groups: readonly ChatGroup<T>[]): AgentSection<T>[] {
-  const out = new Map<string, AgentSection<T>>();
-  for (const g of groups) {
-    const { agent, host } = g.chat;
-    const key = hostKey(host, agent);
-    const sec = out.get(key);
-    if (sec) sec.groups.push(g);
-    else out.set(key, { key, agent, host, groups: [g] });
+/** 一段遠端控制的對話 (看得到內容的)；沒有執行中、等你的狀態 */
+export interface RemoteItem {
+  remote: string;
+  agent: string;
+  host?: string;
+  title: string;
+  last_ms: number;
+}
+
+/** 各 Agent 的遠端對話，新的在前 */
+export const remoteItems = (agents: readonly OnHost<AgentView>[]): RemoteItem[] =>
+  agents
+    .flatMap((a) => (a.remote?.chats ?? []).flatMap((c) => (c.id ? [{ remote: c.id, agent: a.name, host: a.host, title: c.title, last_ms: c.last_ms }] : [])))
+    .sort((a, b) => b.last_ms - a.last_ms);
+
+/** 把新的在前的 `extra` 依時間插進 `base`，`base` 維持原本的順序；不插在 `pinned` (排最前的) 之前 */
+export function weave<A, B>(base: readonly A[], extra: readonly B[], at: (a: A) => number, extraAt: (b: B) => number, pinned: (a: A) => boolean): (A | B)[] {
+  const rest = [...extra];
+  const out: (A | B)[] = [];
+  for (const x of base) {
+    while (rest.length > 0 && !pinned(x) && extraAt(rest[0]!) > at(x)) out.push(rest.shift()!);
+    out.push(x);
   }
+  return [...out, ...rest];
+}
+
+/** 一組最後的活動 */
+const groupAt = (g: ChatGroup<{ updated_ms: number }>): number => Math.max(g.chat.updated_ms, ...g.threads.map((t) => t.chat.updated_ms));
+
+/** 依主對話的 Agent 分群 (Thread 跟著主對話)；順序固定不隨活動跳動：這台電腦的在前，再依主機與名稱。群內維持原本的順序 */
+export function agentSections<T extends { agent: string; host?: string }>(groups: readonly ChatGroup<T>[], remotes: readonly RemoteItem[] = []): AgentSection<T>[] {
+  const out = new Map<string, AgentSection<T>>();
+  const of = ({ agent, host }: { agent: string; host?: string }) => {
+    const key = hostKey(host, agent);
+    const sec = out.get(key) ?? { key, agent, host, groups: [], remotes: [] };
+    out.set(key, sec);
+    return sec;
+  };
+  for (const g of groups) of(g.chat).groups.push(g);
+  for (const r of remotes) of(r).remotes.push(r);
   const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
   return [...out.values()].sort((a, b) => cmp(a.host ?? "", b.host ?? "") || cmp(a.agent, b.agent));
 }
@@ -131,28 +163,33 @@ export function agentSections<T extends { agent: string; host?: string }>(groups
 export const SECTION = 5;
 
 /** 沒按「再顯示」時列出的：前 SECTION 段，加上後面等你的、開著的與 `marked` 的 (標題收合時標出的，展開後要找得到) */
-export const sectionShown = <T extends { id: string; state: string }>(groups: readonly ChatGroup<T>[], current: string | null, waiting: ReadonlySet<string>, marked: (c: T) => boolean = () => false): ChatGroup<T>[] =>
-  groups.filter((g, i) => i < SECTION || groupWaits(g) || waiting.has(g.chat.id) || [g.chat, ...g.threads.map((t) => t.chat)].some((c) => c.id === current || marked(c)));
+export const sectionShown = <T extends { id: string; state: string }, X extends ChatGroup<T> | RemoteItem = ChatGroup<T>>(rows: readonly X[], current: string | null, waiting: ReadonlySet<string>, marked: (c: T) => boolean = () => false): X[] =>
+  rows.filter((g: ChatGroup<T> | RemoteItem, i) => i < SECTION || ("remote" in g ? g.remote === current : groupWaits(g) || waiting.has(g.chat.id) || [g.chat, ...g.threads.map((t) => t.chat)].some((c) => c.id === current || marked(c))));
 
 /** 一群裡等你的段數：等你回答的對話與 Thread，加上流程或沒列出的 Thread 在等你的主對話 (`waiting`) */
 export const sectionWaits = (groups: readonly ChatGroup<{ id: string; state: string }>[], waiting: ReadonlySet<string>): number =>
   groups.reduce((n, g) => n + ([g.chat, ...g.threads.map((t) => t.chat)].filter((c) => c.state === "waiting").length || (waiting.has(g.chat.id) ? 1 : 0)), 0);
 
-/** 清單上的執行與對話：流程的步驟不逐一列出，從對話開始的執行收在那段對話，其他的各一列，依最後活動排在各組對話之間 */
-export function withRuns(open: readonly ChatGroup<OnHost<ChatView>>[], runs: readonly OnHost<FlowRun>[]): (ChatGroup<OnHost<ChatView>> | OnHost<FlowRun>)[] {
+type Listed = ChatGroup<OnHost<ChatView>> | OnHost<FlowRun>;
+
+/** 清單上的執行與對話：流程的步驟不逐一列出，從對話開始的執行收在那段對話，其他的各一列，依最後活動排在各組對話之間。`waiting`：另外排最前的對話 (navChats) */
+export function withRuns(open: readonly ChatGroup<OnHost<ChatView>>[], runs: readonly OnHost<FlowRun>[], waiting: ReadonlySet<string> = new Set()): Listed[] {
   const listed = new Set(open.flatMap((g) => [g.chat.id, ...g.threads.map((t) => t.chat.id)]));
   const own = runs.filter((r) => !listed.has(r.chat ?? ""));
-  const first = own.filter(runNeedsYou);
-  const rest = own.filter((r) => !runNeedsYou(r));
-  const out: (ChatGroup<OnHost<ChatView>> | OnHost<FlowRun>)[] = [...first];
-  for (const g of open) {
-    while (rest.length > 0 && !groupWaits(g) && rest[0]!.updated_ms > Math.max(g.chat.updated_ms, ...g.threads.map((t) => t.chat.updated_ms))) out.push(rest.shift()!);
-    out.push(g);
-  }
-  return [...out, ...rest];
+  return [...own.filter(runNeedsYou), ...weave(open, own.filter((r) => !runNeedsYou(r)), groupAt, (r) => r.updated_ms, (g) => groupWaits(g) || waiting.has(g.chat.id))];
 }
 
-const isRun = (x: ChatGroup<OnHost<ChatView>> | OnHost<FlowRun>): x is OnHost<FlowRun> => !("threads" in x);
+const isRun = (x: Listed | RemoteItem): x is OnHost<FlowRun> => !("threads" in x) && !("remote" in x);
+
+/** 再加上遠端對話 */
+export const withRemotes = <X extends Listed>(rows: readonly X[], remotes: readonly RemoteItem[], waiting: ReadonlySet<string>): (X | RemoteItem)[] =>
+  weave(
+    rows,
+    remotes,
+    (x) => (isRun(x) ? x.updated_ms : groupAt(x as ChatGroup<OnHost<ChatView>>)),
+    (r) => r.last_ms,
+    (x) => (isRun(x) ? runNeedsYou(x) : groupWaits(x as ChatGroup<OnHost<ChatView>>) || waiting.has((x as ChatGroup<OnHost<ChatView>>).chat.id)),
+  );
 
 /** 有流程在等你的對話 */
 export const flowsWaiting = (runs: readonly OnHost<FlowRun>[]): ReadonlySet<string> => new Set(runs.filter((r) => (r.chat ?? null) !== null && runNeedsYou(r)).map((r) => r.chat!));
@@ -172,6 +209,30 @@ function RunRow({ r, onPick }: { r: OnHost<FlowRun>; onPick: () => void }) {
         </span>
         <HostTag host={r.host} />
         {needs && <span className="navc-wait">等你</span>}
+      </a>
+    </li>
+  );
+}
+
+/** 遠端對話：沒有狀態，頭像不加外框。own：在它的 Agent 的群裡，手機圖示放在狀態的位置 */
+function RemoteRow({ r, own, on, onPick }: { r: RemoteItem; own: boolean; on: boolean; onPick: () => void }) {
+  const href = useHref();
+  const title = clean(r.title) || "(沒有標題)";
+  return (
+    <li className="navc-li">
+      <a href={href({ page: "remoteChat", name: r.agent, id: r.remote })} className={`navc-row${on ? " on" : ""}`} aria-current={on ? "page" : undefined} aria-label={`${title}，${clean(r.agent)}，遠端對話，唯讀`} title={`${title} (遠端對話，唯讀)`} onClick={onPick}>
+        {own ? (
+          <span className="navc-phone">
+            <Icon name="phone" size={14} />
+          </span>
+        ) : (
+          <AgentAvatar name={r.agent} size="sm" />
+        )}
+        <span className="navc-row-t">
+          {!own && <Icon name="phone" size={12} />}
+          <Txt value={title} />
+        </span>
+        {!own && <HostTag host={r.host} />}
       </a>
     </li>
   );
@@ -256,7 +317,7 @@ function NewIn({ agent, label, onPick }: { agent: string; label: string; onPick:
 
 /** 一個 Agent 的群：點標題收合 (存在這個瀏覽器)；收合時標題標出裡面等你的、執行中的、未讀與待追認。
  * 只有標題屬於那台主機：底下可能有在這台電腦執行的 Thread，各依自己的 `host` */
-function Section({ s, current, waiting, seen, confirms: byChat, onPick, row }: { s: AgentSection<OnHost<ChatView>>; current: string | null; waiting: ReadonlySet<string>; seen: Parameters<typeof isUnread>[1]; confirms: ReadonlyMap<string, number>; onPick: () => void; row: RowOf }) {
+function Section({ s, current, waiting, seen, confirms: byChat, onPick, row, remoteRow }: { s: AgentSection<OnHost<ChatView>>; current: string | null; waiting: ReadonlySet<string>; seen: Parameters<typeof isUnread>[1]; confirms: ReadonlyMap<string, number>; onPick: () => void; row: RowOf; remoteRow: (r: RemoteItem, own: boolean) => ReactNode }) {
   const [folded, setFolded] = navFolded.use();
   const [all, setAll] = useState(false);
   const keys = folded === "" ? [] : folded.split(",");
@@ -265,10 +326,11 @@ function Section({ s, current, waiting, seen, confirms: byChat, onPick, row }: {
   const waits = sectionWaits(s.groups, waiting);
   const live = chats.some((c) => c.state === "running");
   const unread = chats.filter((c) => isUnread(c, seen, current));
-  const holds = !open && chats.some((c) => c.id === current);
+  const holds = !open && (chats.some((c) => c.id === current) || s.remotes.some((r) => r.remote === current));
   // 主對話的數字含它所有 Thread 的 (也含沒列出的)
   const confirms = s.groups.reduce((n, g) => n + (byChat.get(g.chat.id) ?? 0), 0);
-  const first = sectionShown(s.groups, current, waiting, (c) => isUnread(c, seen, current) || (byChat.get(c.id) ?? 0) > 0);
+  const rows = withRemotes(s.groups, s.remotes, waiting);
+  const first = sectionShown<OnHost<ChatView>, (typeof rows)[number]>(rows, current, waiting, (c) => isUnread(c, seen, current) || (byChat.get(c.id) ?? 0) > 0);
   // 寬度有限：有等你的時只標它與待追認，其他的在 title
   const status = open ? "" : [waits > 0 ? `${waits} 段等你` : "", live ? "執行中" : "", unread.length > 0 ? `${unread.length} 段未讀` : "", confirms > 0 ? `${confirms} 筆待追認` : ""].filter(Boolean).join("，");
   const name = [clean(s.agent), s.host ? `在 ${s.host}` : ""].filter(Boolean).join("，");
@@ -297,13 +359,11 @@ function Section({ s, current, waiting, seen, confirms: byChat, onPick, row }: {
       </div>
       {open && (
         <ul className="navc-rows">
-          {(all ? s.groups : first).map((g) => (
-            <Group key={g.chat.id} g={g} current={current} row={row} />
-          ))}
-          {first.length < s.groups.length && (
+          {(all ? rows : first).map((g) => ("remote" in g ? remoteRow(g, true) : <Group key={g.chat.id} g={g} current={current} row={row} />))}
+          {first.length < rows.length && (
             <li>
               <button type="button" className="navc-sm" aria-expanded={all} onClick={() => setAll(!all)}>
-                {all ? "顯示較少" : `再顯示 ${s.groups.length - first.length} 段`}
+                {all ? "顯示較少" : `再顯示 ${rows.length - first.length} 段`}
               </button>
             </li>
           )}
@@ -375,19 +435,27 @@ function useMore(total: number) {
   return { count, end: more && <li ref={end} className="navc-more" aria-hidden="true" /> };
 }
 
+/** current：開著的對話或遠端對話 */
 export function NavChats({ current, onPick }: { current: string | null; onPick: () => void }) {
   const list = useJoined<ChatList>("/api/chats?status=all", joinChats, { ...POLL, keep: true });
   const [picked] = navAgentFilter.use();
   // 流程的步驟在流程看，大廳的在大廳看
   const all = (list.data?.chats ?? []).filter((c) => c.origin !== "flow" && c.origin !== "lobby");
-  const runs = useFeatures().on("flows") ? (list.data?.runs ?? []) : [];
+  const features = useFeatures();
+  const remoteOn = features.on("remote");
+  // 關閉時不讀，也不顯示上次讀到的
+  const agentList = useMerged<AgentView>(remoteOn ? "/api/agents" : null, { ...POLL, keep: true }).data;
+  const allRemotes = remoteOn ? remoteItems(agentList ?? []) : [];
+  const runs = features.on("flows") ? (list.data?.runs ?? []) : [];
   const flowWaits = flowsWaiting(runs);
-  const agents = [...new Set(all.map((c) => c.agent))].sort();
+  const agents = [...new Set([...all, ...allRemotes].map((c) => c.agent))].sort();
   const agent = navAgent(agents, picked);
   const waits = threadsWaiting(all);
   const runningIn = threadsRunning(all);
-  const chats = navChats(all, agent, new Set([...waits, ...flowWaits]), current);
-  const open = withRuns(chats, agent === "" ? runs : []);
+  const waiting = new Set([...waits, ...flowWaits]);
+  const chats = navChats(all, agent, waiting, current);
+  const remotes = allRemotes.filter((r) => agent === "" || r.agent === agent);
+  const open = withRemotes(withRuns(chats, agent === "" ? runs : [], waiting), remotes, waiting);
   const cf = useConfirmations().list;
   // 主對話的待追認含沒列出的 Thread (收合、被篩掉、超過清單上限)；`listed`：底下列出的 Thread，各標各的
   const confirms = useMemo(() => ({ own: openByChat(cf, true), all: openByChat(cf, false) }), [cf]);
@@ -404,10 +472,16 @@ export function NavChats({ current, onPick }: { current: string | null; onPick: 
   );
   const row = rowIn();
   // 分群時流程的執行不屬於任何 Agent：等你的在最上面，其他的在最下面
-  const sections = grouped === "on" ? agentSections(chats) : null;
-  const waiting = new Set([...waits, ...flowWaits]);
-  const single = (x: ChatGroup<OnHost<ChatView>> | OnHost<FlowRun>) =>
-    isRun(x) ? (
+  const sections = grouped === "on" ? agentSections(chats, remotes) : null;
+  const remoteRow = (r: RemoteItem, own: boolean) => (
+    <ItemScope key={`remote-${hostKey(r.host, r.remote)}`} of={r}>
+      <RemoteRow r={r} own={own} on={r.remote === current} onPick={onPick} />
+    </ItemScope>
+  );
+  const single = (x: Listed | RemoteItem) =>
+    "remote" in x ? (
+      remoteRow(x, false)
+    ) : isRun(x) ? (
       <ItemScope key={`run-${hostKey(x.host, x.id)}`} of={x}>
         <RunRow r={x} onPick={onPick} />
       </ItemScope>
@@ -432,7 +506,7 @@ export function NavChats({ current, onPick }: { current: string | null; onPick: 
           <>
             {open.filter((x) => isRun(x) && runNeedsYou(x)).map(single)}
             {sections.map((x) => (
-              <Section key={x.key} s={x} current={current} waiting={waiting} seen={seen} confirms={confirms.all} onPick={onPick} row={rowIn(x.key)} />
+              <Section key={x.key} s={x} current={current} waiting={waiting} seen={seen} confirms={confirms.all} onPick={onPick} row={rowIn(x.key)} remoteRow={remoteRow} />
             ))}
             {open.filter((x) => isRun(x) && !runNeedsYou(x)).map(single)}
           </>

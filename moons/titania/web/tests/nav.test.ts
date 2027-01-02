@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { QuotaView } from "../src/api/types";
 import { approvalLink } from "../src/pages/Chats";
-import { agentSections, chatRing, hiddenConfirms, hiddenRuns, navAgent, navChats, SECTION, sectionShown, sectionWaits, threadsRunning, threadsWaiting } from "../src/components/NavChats";
+import { agentSections, chatRing, hiddenConfirms, hiddenRuns, navAgent, navChats, type RemoteItem, remoteItems, SECTION, sectionShown, sectionWaits, threadsRunning, threadsWaiting, withRemotes, withRuns } from "../src/components/NavChats";
+import type { AgentView, ChatView, FlowRun } from "../src/api/types";
 import type { ChatGroup } from "../src/lib/chat";
+import type { OnHost } from "../src/lib/hosts";
 import { quotaText } from "../src/components/Shell";
 import { parseFolded } from "../src/lib/prefs";
 
@@ -96,6 +98,27 @@ describe("左側導覽依 Agent 分群", () => {
     expect(ids("c9")).toEqual([...first, "c6", "c9"]);
     // 收合時標題標出的 (未讀、待追認) 展開後也列出，含 Thread 的
     expect(sectionShown(groups, null, new Set(), (c) => c.id === "t8" || c.id === "c5").map((g) => g.chat.id)).toEqual([...first, "c5", "c6", "c8"]);
+  });
+  const far = (remote: string, last_ms: number, agent = "main", host?: string): RemoteItem => ({ remote, agent, host, title: remote, last_ms });
+  it("遠端對話：各 Agent 的合在一起，新的在前；看不到內容的不列", () => {
+    const agent = (name: string, chats: { id?: string; title: string; last_ms: number }[] | null, host?: string) => ({ name, host, ...(chats ? { remote: { state: "on", chats } } : {}) }) as OnHost<AgentView>;
+    const got = remoteItems([agent("main", [{ id: "a", title: "A", last_ms: 30 }, { title: "x", last_ms: 99 }, { id: "b", title: "", last_ms: 10 }]), agent("dev", null), agent("main", [{ id: "c", title: "C", last_ms: 20 }], "vm")]);
+    expect(got).toEqual([far("a", 30), far("c", 20, "main", "vm"), far("b", 10)].map((r, i) => ({ ...r, title: ["A", "C", ""][i] })));
+  });
+  it("遠端對話依時間排在對話與流程之間，不排在等你的之前；對話原本的順序不變", () => {
+    const c = (id: string, updated_ms: number, state = "idle") => ({ chat: { id, state, updated_ms }, threads: [] }) as unknown as ChatGroup<OnHost<ChatView>>;
+    const run = { id: 1, chat: null, status: "running", updated_ms: 45 } as unknown as OnHost<FlowRun>;
+    const waiting = new Set(["f"]);
+    const open = withRuns([c("w", 5, "waiting"), c("f", 6), c("x", 50), c("y", 40)], [run], waiting);
+    const ids = withRemotes(open, [far("r1", 90), far("r2", 44), far("r3", 1)], waiting).map((x) => ("remote" in x ? x.remote : "threads" in x ? x.chat.id : "run"));
+    expect(ids).toEqual(["w", "f", "r1", "x", "run", "r2", "y", "r3"]);
+  });
+  it("分群：遠端對話在它的 Agent 那群，沒有其他對話的 Agent 也成一群；超過 5 段時只留開著的", () => {
+    const groups = [group(chat("m1", "main"))];
+    const got = agentSections(groups, [far("r1", 3), far("r2", 2, "dev"), far("r3", 1, "main", "vm")]);
+    expect(got.map((s) => [s.key, s.groups.length, s.remotes.map((r) => r.remote)])).toEqual([["dev", 0, ["r2"]], ["main", 1, ["r1"]], ["vm/main", 0, ["r3"]]]);
+    const rows = Array.from({ length: 8 }, (_, i) => far(`r${i}`, 9 - i));
+    expect(sectionShown(rows, "r7", new Set()).map((r) => r.remote)).toEqual(["r0", "r1", "r2", "r3", "r4", "r7"]);
   });
   it("等你的段數：對話與 Thread 各算一段；主對話因流程或沒列出的 Thread 在等時算一段，不重複算", () => {
     const groups = [group(chat("a", "main", "waiting"), chat("a1", "dev", "waiting"), chat("a2", "dev")), group(chat("b", "main")), group(chat("c", "main"))];

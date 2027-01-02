@@ -130,3 +130,37 @@ test("關掉分群後，捲到底仍會再載入", async ({ page }) => {
   await nav.evaluate((e) => e.scrollTo(0, e.scrollHeight));
   await expect(rows).toHaveCount(60);
 });
+
+test("遠端對話：依時間排在清單中，標題前有手機圖示，點了看內容；分群時在它的 Agent 那群；關閉後不列", async ({ page }) => {
+  const { nav, group, done } = await open(page);
+  const rows = nav.locator(".navc-row");
+  const remote = nav.locator('.navc-row[href*="/remote/"]');
+  await expect(rows.first()).toBeVisible();
+  await expect(remote).toHaveCount(0);
+  await page.request.get("/__e2e/remote?state=on");
+  await page.goto("/#/agents/main");
+  await page.locator("main .ch-remote").click();
+  await page.getByRole("menuitemcheckbox", { name: /遠端控制 main/ }).click();
+  // 只列看得到內容的那段
+  await expect(remote).toHaveCount(1);
+  await expect(remote).toHaveAttribute("aria-label", /^修正登入頁在 Safari.*，main，遠端對話，唯讀$/);
+  await expect(remote.locator(".navc-row-t > svg")).toHaveCount(1);
+  await expect(remote.locator(".av-ring")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await remote.click();
+  await expect(page.getByText("改好了：Safari 不送出")).toBeVisible();
+  await expect(remote).toHaveAttribute("aria-current", "page");
+  await toggle(page);
+  const own = group.filter({ has: page.locator(".navc-sn", { hasText: /^main$/ }) }).locator('.navc-row[href*="/remote/"]');
+  await expect(own.locator(".navc-phone")).toHaveCount(1);
+  await expect(own.locator(".navc-row-t > svg")).toHaveCount(0);
+  // 收合時，開著的遠端對話在裡面也標示
+  const head = group.locator(".navc-sb", { hasText: "main" }).first();
+  await head.click();
+  await expect(head).toHaveClass(/\bon\b/);
+  await head.click();
+  await group.locator(".navc-remote button").first().click();
+  await page.getByRole("menuitemcheckbox", { name: /遠端控制 main/ }).click();
+  await expect(remote).toHaveCount(0);
+  await done();
+});

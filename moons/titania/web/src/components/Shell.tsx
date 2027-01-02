@@ -523,7 +523,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
       <div className={["wrap", folded ? "col" : "", narrow ? "drawer" : "", drawer ? "open" : "", cfOpen ? (cover ? "cf-over" : "cf-on") : ""].filter(Boolean).join(" ")}>
         <nav id="nav" className="nav" aria-label="主要" hidden={narrow && !drawer} inert={cover && !narrow && cfOpen}>
           {NAV.filter(({ page: p }) => shownOn(p) !== undefined).map(link)}
-          {!folded && <NavChats current={chatId} onPick={() => setDrawer(false)} />}
+          {!folded && <NavChats current={route.page === "remoteChat" ? route.id : chatId} onPick={() => setDrawer(false)} />}
         </nav>
         {!narrow && !folded && <Splitter store={navWidth} name="--nav-w" grow={1} room={navRoom} label="導覽的寬度" controls="nav" className="nav-sep" />}
         {narrow && drawer && <button type="button" className="nav-back" aria-label="關閉導覽" tabIndex={-1} onClick={() => setDrawer(false)} />}
