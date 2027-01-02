@@ -1406,8 +1406,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 206 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 206, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 207 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 207, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -5658,7 +5658,7 @@ async fn settings_upkeep_is_strict() {
             | "upstreams.credential"
             | "repos.remove"
             | "mirrors.delete"
-            | "cache.clear" => json!({}),
+            | "cleanup.run" => json!({}),
             "migrations.apply" => json!({"restart": true}),
             _ => return default_answer()(req),
         };
@@ -5787,7 +5787,9 @@ async fn settings_upkeep_is_strict() {
             "/api/settings/upstreams/credential",
             format!(r#"{{"name":"corp","url":"https://x/","credential":"{CRED}","secret":"gitlab-bot-token"}}"#),
         ),
-        ("/api/cache/clear", r#"{"force":true}"#.into()),
+        ("/api/cleanup/run", "{}".into()),
+        ("/api/cleanup/run", r#"{"item":"/"}"#.into()),
+        ("/api/cleanup/run", r#"{"item":"tmp","days":0}"#.into()),
         ("/api/mirrors/delete", r#"{"project_id":0}"#.into()),
         ("/api/mirrors/delete", r#"{"project_id":"7"}"#.into()),
         ("/api/mirrors/delete", r#"{"project_id":-7}"#.into()),

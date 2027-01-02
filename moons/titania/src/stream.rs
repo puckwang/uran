@@ -699,6 +699,7 @@ mod tests {
             Route::Forwards,
             Route::ForwardPorts,
             Route::Mirrors,
+            Route::Cleanup,
             Route::Quota,
             Route::Learn,
             Route::Dashboard,

@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::json;
 
+use super::cleanup::{Cleared, Stopped};
 use super::{Context, agent, daemon, services};
 use crate::agents::{self, Files};
 use crate::config::Config;
@@ -489,21 +490,21 @@ fn inside(engine: &Engine, cfg: &Config, agent: &str, args: &[&str]) -> Vec<Comm
     if envs[0] != agents::DEFAULT_ENV {
         envs.push(agents::DEFAULT_ENV);
     }
-    envs.iter()
-        .map(|env| {
-            let mut cmd = engine.cli();
-            cmd.args([
-                "exec",
-                "-i",
-                "-e",
-                super::monitor::SAFE_PATH,
-                &agents::container(env),
-                SCRIPT,
-            ])
-            .args(args);
-            cmd
-        })
-        .collect()
+    envs.iter().map(|env| exec(engine, env, args)).collect()
+}
+
+fn exec(engine: &Engine, env: &str, args: &[&str]) -> Command {
+    let mut cmd = engine.cli();
+    cmd.args([
+        "exec",
+        "-i",
+        "-e",
+        super::monitor::SAFE_PATH,
+        &agents::container(env),
+        SCRIPT,
+    ])
+    .args(args);
+    cmd
 }
 
 fn ask(cmds: Vec<Command>, input: &[u8], timeout: Duration) -> std::result::Result<Vec<u8>, String> {
@@ -578,28 +579,62 @@ pub(super) fn repo_states(ctx: &Context, agent: &str, paths: Vec<String>) -> Rep
     c.repos.clone()
 }
 
-/// 清除快取時最多等多久 (WebUI 的請求 15 秒逾時)
-const CLEAR_WAIT: Duration = Duration::from_secs(10);
+const CLEAN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
-/// `agent.vm_cache` 的內容全部刪除。有回合或 session 時不刪：可能正在安裝套件。
-/// 腳本先把內容整個移開再刪，所以沒刪完就回傳也不影響之後的安裝
-pub(super) fn clear_cache(ctx: &Context) -> std::result::Result<(), String> {
+/// 容器內清理的回報
+#[derive(Deserialize)]
+struct Cleaned {
+    bytes: u64,
+    left: Option<u64>,
+}
+
+fn cleaned(said: std::result::Result<Vec<u8>, String>) -> std::result::Result<Cleaned, String> {
+    let c: Cleaned = serde_json::from_slice(&said?).map_err(|e| format!("vm-files: {e}"))?;
+    // 由容器回報，不可信：太大的存不進狀態檔 (TOML 的整數是 i64)，記不下來就會每分鐘重做
+    let most = 1 << 53;
+    Ok(Cleaned {
+        bytes: c.bytes.min(most),
+        left: c.left.map(|n| n.min(most)),
+    })
+}
+
+/// 刪除 `agent.vm_cache` 的內容；沒有超過 `min` bytes 時不刪 (0 為一律刪)。有回合或 session 時不刪：可能正在安裝套件。
+/// 腳本先把內容整個移開再刪，所以刪除途中開始的安裝不受影響
+pub(super) fn clear_cache(ctx: &Context, min: u64) -> std::result::Result<Cleared, Stopped> {
     let n = agent::live_sessions(&ctx.path(home::STATE));
     if n > 0 {
-        return Err(format!(
+        return Err(Stopped::Busy(format!(
             "{n} session(s) are running and may be using the cache; try again when they finish"
-        ));
+        )));
     }
     let engine = ctx.engine().map_err(|e| e.0)?;
-    let cmds = inside(engine, &ctx.applied(), "", &["clear-cache"]);
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let r = ask(cmds, b"", Duration::from_secs(600)).map(|_| ());
-        if let Err(std::sync::mpsc::SendError(Err(e))) = tx.send(r) {
-            dlog!("clear the package cache: {}", sanitize::terminal_safe(&e));
+    let min = min.to_string();
+    let args = ["clear-cache", &min];
+    let args = if min == "0" { &args[..1] } else { &args[..] };
+    let envs = super::cleanup::running(ctx)?;
+    // 沒有 session 時，以 uran-bg 啟動的編譯或安裝可能還在用。每個容器只看得到自己的程式
+    for env in &envs {
+        #[derive(Deserialize)]
+        struct Use {
+            busy: bool,
         }
-    });
-    rx.recv_timeout(CLEAR_WAIT).unwrap_or(Ok(()))
+        let said = ask(vec![exec(engine, env, &["cache-busy"])], b"", Duration::from_secs(60))?;
+        let said: Use = serde_json::from_slice(&said).map_err(|e| format!("vm-files: {e}"))?;
+        if said.busy {
+            return Err(Stopped::Busy("a program is using the package cache".into()));
+        }
+    }
+    let got = cleaned(ask(vec![exec(engine, &envs[0], args)], b"", CLEAN_TIMEOUT))?;
+    Ok(Cleared {
+        freed: Some(got.bytes),
+        left: got.left,
+    })
+}
+
+/// 刪除這個 Environment 的容器裡 `/tmp` 超過 `days` 天沒有使用的，回傳釋放多少
+pub(super) fn clean_tmp(engine: &Engine, env: &str, days: u32) -> std::result::Result<u64, String> {
+    let cmd = exec(engine, env, &["clean-tmp", &days.to_string()]);
+    cleaned(ask(vec![cmd], b"", CLEAN_TIMEOUT)).map(|c| c.bytes)
 }
 
 // ---------------------------------------------------------------- 備份
@@ -856,7 +891,7 @@ mod tests {
         cfg.agents.entry("dev".into()).or_default().files = Files::Vm;
         std::fs::write(dir.join(std::process::id().to_string()), "").unwrap();
         let ctx = Context::for_test(t.home, cfg);
-        assert!(clear_cache(&ctx).unwrap_err().contains("running"));
+        assert!(matches!(clear_cache(&ctx, 0), Err(Stopped::Busy(why)) if why.contains("running")));
         // 沒有引擎：碰到引擎就會失敗。原因留在 Agent 頁
         apply(&ctx).unwrap();
         assert!(t.ws.join("dev/a").exists());

@@ -8568,6 +8568,8 @@ pub fn run(ctx: &Context) -> Result<()> {
         // 每 15 分鐘備份一次，每天一份 PostgreSQL
         scope.spawn(move || super::backup::watch(ctx));
         scope.spawn(move || super::vm_files::watch(ctx));
+        // 定期清理快取與暫存檔
+        scope.spawn(move || super::cleanup::watch(ctx));
         scope.spawn(move || super::host_agents::serve(ctx, env_ref));
         scope.spawn(move || super::host_agents::servers::serve(ctx));
         // 永久轉送 (Environment 的 forwards)：啟動時與每 30 秒對齊設定 (port 被占用時之後再試)
@@ -21246,6 +21248,7 @@ mod tests {
         plain.agent.browser_view = false;
         plain.agent.project_maps = false;
         plain.backup.enabled = false;
+        plain.cleanup.tmp_days = 1;
         plain.db.create_databases = true;
         plain.web.self_wakes = 0;
         plain.permissions.actions.insert(FORWARD_ACTION.into(), "deny".into());

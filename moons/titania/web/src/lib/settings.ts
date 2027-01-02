@@ -7,7 +7,7 @@ import type { Feature } from "./features";
 import { conflicts, type ServerDraft } from "./serverDraft";
 import { checkText, type Check } from "./validate";
 
-export type FormSection = "general" | "features" | "agent" | "queue" | "gitlab" | "gitlab-mr" | "gitlab-push" | "github" | "permissions" | "scan" | "db" | "webui";
+export type FormSection = "general" | "features" | "agent" | "queue" | "gitlab" | "gitlab-mr" | "gitlab-push" | "github" | "permissions" | "scan" | "db" | "webui" | "cleanup";
 
 export type Kind = { t: "bool" } | { t: "agent" } | { t: "int"; check?: (s: string) => Check } | { t: "text"; mono?: boolean; check?: (s: string) => Check } | { t: "choice"; options: readonly { value: string; label: string }[] } | { t: "list"; inherit?: boolean }
   /** 選項的子集合 (勾選框)；warn 的選項勾選時顯示警告 */
@@ -35,6 +35,8 @@ const BOOL: Kind = { t: "bool" };
 const INT: Kind = { t: "int" };
 /** 主機的 port：1024 以上 (同 core) */
 const PORT: Kind = { t: "int", check: (s) => (Number(s) >= 1024 && Number(s) <= 65535 ? null : "1024 到 65535") };
+const upTo = (most: number): Kind => ({ t: "int", check: (s) => (Number(s) <= most ? null : `0 到 ${most}`) });
+const DAYS = upTo(365);
 const TEXT: Kind = { t: "text" };
 const MONO: Kind = { t: "text", mono: true };
 const LIST: Kind = { t: "list" };
@@ -234,6 +236,18 @@ export const FORMS: Record<FormSection, Group[]> = {
       rows: [
         { key: "gitlab.poll_interval", label: "輪詢間隔 (秒)", kind: INT },
         { key: "gitlab.perm.claim", label: "接手未指派的任務", kind: perm("claim") },
+      ],
+    },
+  ],
+  cleanup: [
+    {
+      title: "每幾天清一次 (0 為不自動清)",
+      rows: [
+        { key: "cleanup.package_cache_days", label: "套件快取", kind: DAYS },
+        { key: "cleanup.package_cache_min_gb", label: "套件快取滿幾 GB 才清", kind: upTo(10_000) },
+        { key: "cleanup.build_cache_days", label: "建置快取", kind: DAYS },
+        { key: "cleanup.tmp_days", label: "Agent 的暫存檔", kind: DAYS },
+        { key: "cleanup.trim_days", label: "把空間還給 Mac", kind: DAYS },
       ],
     },
   ],
@@ -519,7 +533,12 @@ export const HELP: Record<string, string> = {
   "agent.decoys": "在執行中的環境放假的憑證檔。有程式碰到就停止整個環境並通知你，解除後才能再啟動。",
   "agent.decoy_locations": "預設全部。\n系統目錄：/opt/backup、/srv/deploy、/var/backups。\nagent home：~/.ssh 的私鑰與 ~/.kube/config。所有環境共用，碰到時執行中的環境全部停止。\n/root：提權後才讀得到。",
   "backup.agent_files": "檔案放在虛擬機的 Agent，每天備份 push 救不回來的部分：還沒 push 的 commit、stash、改過與未追蹤的檔案，留 7 份。預設開啟。\n.gitignore 排除的不備份，例如 .env。要先開啟「自動備份」。",
-  "agent.vm_cache": "npm、NuGet、pip、uv、Cargo 下載的套件與 Cargo 的編譯中間檔放在虛擬機，安裝與編譯較快。macOS 預設開啟，Linux 預設關閉。\n開啟後第一次安裝會重新下載。要清空時到「設定 → 維護」。",
+  "agent.vm_cache": "npm、NuGet、pip、uv、Cargo 下載的套件與 Cargo 的編譯中間檔放在虛擬機，安裝與編譯較快。macOS 預設開啟，Linux 預設關閉。\n開啟後第一次安裝會重新下載。要清空時到「設定 → 定期清理」。",
+  "cleanup.package_cache_days": "預設 30。清掉後，下次安裝會重新下載。只用在「套件快取放在虛擬機」開啟時。",
+  "cleanup.package_cache_min_gb": "到了清理的日子，快取還沒有這麼大就不清。預設 10；0 為一律清。\n按「立即清理」時不看大小。",
+  "cleanup.build_cache_days": "預設 30。清掉後，下次建置 image 會久一點。更新 uran 前留下的舊快取不會清。",
+  "cleanup.tmp_days": "每隔這麼多天，刪除 /tmp 裡也超過這麼多天沒用的檔案。預設 7。",
+  "cleanup.trim_days": "只用在 macOS 的 Podman，Docker Desktop 與 OrbStack 會自己處理。預設 7。",
   "agent.prevent_sleep": "Agent 執行時 Mac 不會閒置休眠，用電池時也一樣；結束約 2 分鐘後恢復。預設開啟。\n終端機開著 session 時，約 30 分鐘沒有動作才恢復。\n螢幕照常關閉；闔上筆電仍會休眠。",
   "flows.enabled": "把工作分成幾步，交給不同的 Agent 接著做。預設關閉。\n開啟後，Agent 也能提出流程，你核准後才開始。\n關閉後，進行中的執行停在目前的步驟，重新開啟後接著做；存好的流程保留。",
   "schedules.enabled": "定時開始對話，或盯著 MR 等變動。預設關閉。\n關閉後，已建立的排程保留但不執行；Agent 在對話中設的稍後喚醒不受影響。\n重新開啟時，錯過的排程補跑一次。",

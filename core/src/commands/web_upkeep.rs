@@ -441,14 +441,6 @@ pub(super) fn mirrors_delete(ctx: &Context, actor: &Username, a: &MirrorDelete) 
     }
 }
 
-/// `cache.clear`：刪除套件快取的內容 (「設定 → 維護」)。有 session 或回合時拒絕；稽核先寫
-pub(super) fn cache_clear(ctx: &Context, actor: &Username) -> OpResult {
-    audit_first(ctx, "package_cache", Some(actor), json!({"op": "clear"}))?;
-    super::vm_files::clear_cache(ctx)
-        .map_err(|e| super::restart::without_paths(&ctx.home, &crate::sanitize::terminal_safe(&e)))?;
-    Ok(json!({}))
-}
-
 /// 自動刪除的 mirror：沒有登記的 repo 使用、最後一次 fetch 早於 `days` 天前 (`gitlab.mirror_retention_days`；
 /// 0 為不刪)。讀不到 fetch 時間的不刪
 pub fn stale_mirrors(

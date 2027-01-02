@@ -709,8 +709,9 @@ pub enum Op {
     ReposRemove(crate::agents::RepoRemove),
     /// 刪除沒有 repo 使用的 mirror
     MirrorsDelete(crate::agents::MirrorDelete),
-    /// 刪除套件快取 (`agent.vm_cache`) 的內容
-    CacheClear(Empty),
+    /// 定期清理的狀態、立即清理一項 (`docs/configuration.md`「cleanup」)
+    CleanupStatus(Empty),
+    CleanupRun(crate::settings::CleanupRun),
     /// 等待確認的設定遷移、套用 (放寬)
     MigrationsList(Empty),
     MigrationsApply(crate::settings::MigrationApply),
@@ -926,7 +927,8 @@ impl Op {
             Op::ToolScanTry(_) => "tool_scan.try",
             Op::ReposRemove(_) => "repos.remove",
             Op::MirrorsDelete(_) => "mirrors.delete",
-            Op::CacheClear(_) => "cache.clear",
+            Op::CleanupStatus(_) => "cleanup.status",
+            Op::CleanupRun(_) => "cleanup.run",
             Op::MigrationsList(_) => "migrations.list",
             Op::MigrationsApply(_) => "migrations.apply",
             Op::GitLabList(_) => "gitlab.list",
@@ -951,7 +953,7 @@ impl Op {
             | Op::FollowDrop(_)
             | Op::MarketBrowse(_)
             | Op::MigrationsApply(_)
-            | Op::CacheClear(_)
+            | Op::CleanupRun(_)
             | Op::MirrorsDelete(_)
             | Op::ReposRemove(_)
             | Op::SystemApply(_)
@@ -1009,6 +1011,7 @@ impl Op {
             | Op::TasksTransfer(_)
             | Op::TasksAnswer(_)
             | Op::MirrorsList(_)
+            | Op::CleanupStatus(_)
             | Op::ClaudeGet(_)
             | Op::EnvComponentVersions(_)
             | Op::SystemRestartStatus(_)
@@ -1149,7 +1152,7 @@ impl Op {
             | Op::LearnStart(_)
             | Op::LearnStop(_)
             | Op::MigrationsApply(_)
-            | Op::CacheClear(_)
+            | Op::CleanupRun(_)
             | Op::MirrorsDelete(_)
             | Op::NetworkAllow(_)
             | Op::NetworkPause(_)
@@ -1320,7 +1323,7 @@ impl Op {
                 | Op::ToolScanRemove(_)
                 | Op::ToolScanRelease(_)
                 | Op::ReposRemove(_)
-                | Op::CacheClear(_)
+                | Op::CleanupRun(_)
                 | Op::MirrorsDelete(_)
                 | Op::MigrationsApply(_)
                 | Op::GitLabUpdate(_)
@@ -1389,6 +1392,7 @@ impl Op {
             | Op::AutoStatus(a)
             | Op::EnvironmentsList(a)
             | Op::MirrorsList(a)
+            | Op::CleanupStatus(a)
             | Op::ClaudeGet(a)
             | Op::ForwardList(a)
             | Op::ForwardPorts(a)
@@ -1557,7 +1561,7 @@ impl Op {
             Op::ToolScanTry(a) => serde_json::to_value(a),
             Op::ReposRemove(a) => serde_json::to_value(a),
             Op::MirrorsDelete(a) => serde_json::to_value(a),
-            Op::CacheClear(a) => serde_json::to_value(a),
+            Op::CleanupRun(a) => serde_json::to_value(a),
             Op::MigrationsApply(a) => serde_json::to_value(a),
             Op::GitLabList(a) => serde_json::to_value(a),
             Op::GitLabItem(a) => serde_json::to_value(a),
@@ -1831,7 +1835,8 @@ impl Request {
             "tool_scan.try" => Op::ToolScanTry(args(raw.args).map_err(|e| (Some(id), e))?),
             "repos.remove" => Op::ReposRemove(args(raw.args).map_err(|e| (Some(id), e))?),
             "mirrors.delete" => Op::MirrorsDelete(args(raw.args).map_err(|e| (Some(id), e))?),
-            "cache.clear" => Op::CacheClear(args(raw.args).map_err(|e| (Some(id), e))?),
+            "cleanup.status" => Op::CleanupStatus(args(raw.args).map_err(|e| (Some(id), e))?),
+            "cleanup.run" => Op::CleanupRun(args(raw.args).map_err(|e| (Some(id), e))?),
             "migrations.list" => Op::MigrationsList(args(raw.args).map_err(|e| (Some(id), e))?),
             "migrations.apply" => Op::MigrationsApply(args(raw.args).map_err(|e| (Some(id), e))?),
             "gitlab.list" => {
@@ -1926,13 +1931,18 @@ pub struct TaskCounts {
 }
 
 /// 各台自己的設定，不跟著別台：依機器而定的，與連到外部服務的身分
-pub const OWN_KEYS: [&str; 24] = [
+pub const OWN_KEYS: [&str; 29] = [
     "engine",
     "auto_restart",
     "workspace",
     "updates.check",
     "backup.enabled",
     "backup.agent_files",
+    "cleanup.package_cache_days",
+    "cleanup.package_cache_min_gb",
+    "cleanup.build_cache_days",
+    "cleanup.tmp_days",
+    "cleanup.trim_days",
     "agent.memory",
     "agent.cpus",
     "agent.prevent_sleep",
@@ -2592,10 +2602,11 @@ mod tests {
             r#"{"id":24,"op":"tasks.transfer","actor":"uran","args":{"id":3,"to":"main"}}"#,
             r#"{"id":24,"op":"tasks.answer","actor":"uran","args":{"question_id":3,"text":"use postgres"}}"#,
             r#"{"id":25,"op":"mirrors.list","actor":"uran","args":{}}"#,
+            r#"{"id":25,"op":"cleanup.status","actor":"uran","args":{}}"#,
             r#"{"id":26,"op":"claude.get","actor":"uran","args":{}}"#,
             r#"{"id":27,"op":"forward.stop","actor":"uran","args":{"port":3000}}"#,
             r#"{"id":27,"op":"mirrors.delete","actor":"uran","args":{"project_id":7}}"#,
-            r#"{"id":27,"op":"cache.clear","actor":"uran","args":{}}"#,
+            r#"{"id":27,"op":"cleanup.run","actor":"uran","args":{"item":"package_cache"}}"#,
             r#"{"id":28,"op":"chats.unqueue","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","queue_id":3}}"#,
             r#"{"id":281,"op":"chats.send_now","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef","queue_id":3}}"#,
             r#"{"id":288,"op":"chats.jobs","actor":"uran","args":{"id":"01234567-89ab-cdef-0123-456789abcdef"}}"#,
@@ -2764,7 +2775,9 @@ mod tests {
             r#"{"id":1,"op":"mirrors.delete","actor":"uran","args":{"project_id":"7"}}"#,
             r#"{"id":1,"op":"mirrors.delete","actor":"uran","args":{"project_id":7.5}}"#,
             r#"{"id":1,"op":"mirrors.delete","actor":"uran","args":{"project_id":7,"force":true}}"#,
-            r#"{"id":1,"op":"cache.clear","actor":"uran","args":{"force":true}}"#,
+            r#"{"id":1,"op":"cleanup.run","actor":"uran","args":{}}"#,
+            r#"{"id":1,"op":"cleanup.run","actor":"uran","args":{"item":"/"}}"#,
+            r#"{"id":1,"op":"cleanup.run","actor":"uran","args":{"item":"tmp","days":1}}"#,
             r#"{"id":1,"op":"learn.start","actor":"uran","args":{"minutes":61}}"#,
             r#"{"id":1,"op":"audit.records","actor":"uran","args":{"kind":"prompts","days":7,"q":"","agent":"","outcome":"all","page":1,"size":20}}"#,
             r#"{"id":1,"op":"logs.get","actor":"uran","args":{"service":"agent-edit","lines":100}}"#,

@@ -269,7 +269,7 @@ tools = ["web", "mcp"]
 - `agent.prevent_sleep` (預設 `true`)：Agent 工作時阻止 Mac 閒置休眠，結束約 2 分鐘後恢復 (`uran agent` 的終端機開著時約 30 分鐘沒有動作後)，見[工作中不休眠](#工作中不休眠)
 - `agent.vm_cache` (macOS 預設 `true`，Linux 預設 `false`)：套件快取與 Cargo 的編譯中間檔[放在虛擬機](architecture.md#檔案放在虛擬機)，安裝與編譯較快
     - `uran start` 後生效，第一次安裝重新下載
-    - 所有 Agent 共用。清空：「設定 → 維護」的「清除套件快取」，有 session 時拒絕
+    - 所有 Agent 共用。[定期清理](#cleanup)，也可以在「設定 → 定期清理」立即清，有 session 時拒絕
     - 各台主機各自設定
 - `agent.remote_control` (預設 `false`)：[遠端控制](cli/agents.md#remote-control)的總開關。關閉時所有 Agent 都不能用，進行中的 (含終端機的 `--remote`) 約 5 秒內停止；各 Agent 的設定保留，再打開就恢復 (要 `--yes`)
 - `agent.browser_view` (預設 `true`)：在對話中看、標註與接手 Agent 的[瀏覽器](web/chats.md#瀏覽器畫面)
@@ -372,6 +372,27 @@ tools = ["web", "mcp"]
     - 還原前、換掉資料庫前自動存的那一份照做
 - `backup.agent_files` (預設 `true`)：每天備份[放在虛擬機的檔案](backup.md#虛擬機裡的檔案)中 push 救不回來的部分；`backup.enabled` 關閉時也不做
     - 各台主機各自設定
+
+## cleanup
+
+定期清理快取與暫存檔，由 core daemon 執行。設定的是每幾天清一次，0 到 365，`0` 為不自動清；儲存後一分鐘內套用，各台主機各自設定。
+
+| 設定 | 預設 | 清什麼 |
+|---|---|---|
+| `cleanup.package_cache_days` | 30 | 虛擬機裡的[套件快取](architecture.md#檔案放在虛擬機)，`agent.vm_cache` 開啟時才有 |
+| `cleanup.package_cache_min_gb` | 10 | 套件快取沒有這麼大時不清 (0 到 10000 GB)；`0` 為一律清 |
+| `cleanup.build_cache_days` | 30 | 建置 uran 的 image 留下的快取 |
+| `cleanup.tmp_days` | 7 | 執行中的 agent 容器的 `/tmp` 裡，也超過這麼多天沒用的檔案 |
+| `cleanup.trim_days` | 7 | 在 Podman 的虛擬機執行 `fstrim`，把刪掉的空間還給 Mac |
+
+- 從第一次啟動這個版本開始計時，不會一更新就清
+- 現在不能清的 (有 session、有程式正在用套件快取、正在建置、沒有執行中的容器) 每分鐘再看一次；失敗的一小時後再試，原因顯示在「設定 → 定期清理」
+- 套件快取：有 session 或程式 (例如 `uran-bg` 的編譯) 正在使用時不清。清掉後，下次安裝重新下載
+- 建置快取：只清有 uran 記號的，其他專案的不動
+    - 加上記號之前建置的舊快取不會清
+    - Podman 上改用 buildx 的容器 (`buildx_buildkit_default`) 建置時，那個容器裡的快取不會清
+- 暫存檔：`/tmp` 的每一項整個一起判斷，Claude Code 的 `/tmp/claude-<uid>` 則以 session 為單位。只要裡面有一個檔案最近用過，或有程式正在使用，就整個留著；別的使用者的檔案不刪
+- `fstrim`：只用在 macOS 的 Podman。Docker Desktop 與 OrbStack 自己處理
 
 ## GitLab connector (oberon)
 

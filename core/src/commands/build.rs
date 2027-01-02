@@ -179,6 +179,11 @@ fn satellite_build(engine: &Engine, service: &str) -> std::process::Command {
 /// uran 建置的 image 的標籤 (`runtime/compose.yml` 的 `build.labels`)
 pub const IMAGE_LABEL: &str = "io.uran.image=uran";
 
+/// 每個會執行指令的建置階段開頭的記號 (Containerfile)：定期清理只刪有它的 ([`super::cleanup`])。
+/// Podman 的快取是 image，看 label；BuildKit 的快取沒有 label，看第一個指令
+pub const STAGE_LABEL: &str = "io.uran.build=uran";
+pub const STAGE_MARK: &str = ": uran-build";
+
 /// 清除指令：只有 uran 的、被新版取代而沒有 tag 的 image (dangling)；不帶 `-a`，所以 base image、
 /// 使用者的其他 image、仍有 tag 或被容器使用的 image 都不動。
 pub fn prune_args() -> [String; 5] {
@@ -270,6 +275,27 @@ mod tests {
             .count();
         assert!(built > 0);
         assert_eq!(built, labeled, "every built image carries the label");
+    }
+
+    /// 漏了記號的階段，快取永遠不會清
+    #[test]
+    fn every_stage_that_runs_something_is_marked() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mark = [format!("LABEL {STAGE_LABEL}"), format!("RUN {STAGE_MARK}")];
+        let files = SATELLITES
+            .iter()
+            .map(|s| format!("moons/{s}/Containerfile"))
+            .chain(["runtime/agent/Containerfile".into()]);
+        for file in files {
+            let lines = logical_lines(&std::fs::read_to_string(root.join(&file)).unwrap()).unwrap();
+            let lines: Vec<_> = lines.iter().filter(|l| !l.trim().is_empty()).collect();
+            let stages = lines.split(|l| l.starts_with("FROM ")).skip(1);
+            let running: Vec<_> = stages.filter(|s| s.iter().any(|l| l.starts_with("RUN "))).collect();
+            assert!(!running.is_empty(), "{file}");
+            for s in running {
+                assert!(s.len() > 2 && *s[0] == mark[0] && *s[1] == mark[1], "{file}: {s:?}");
+            }
+        }
     }
 
     const D: &str = "469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2";

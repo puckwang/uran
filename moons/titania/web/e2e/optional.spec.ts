@@ -195,21 +195,34 @@ test("Agent 頁：檔案改放虛擬機只送 files；沒有這個選擇的主�
   await expect(seg).toHaveCount(0);
 });
 
-test("設定 → 維護：清除套件快取要確認；快取沒放在虛擬機時沒有這個按鈕", async ({ page }) => {
+test("設定 → 定期清理：看得到上次與下次、立即清理；快取沒放在虛擬機時沒有那一列", async ({ page }) => {
   await login(page);
-  await page.goto("/#/settings/mirror");
-  const btn = page.getByRole("button", { name: "清除套件快取" });
-  await btn.click();
-  const dlg = page.getByRole("dialog", { name: "清除套件快取" });
-  const sent = page.waitForRequest((r) => r.url().endsWith("/api/cache/clear"));
-  await dlg.getByRole("button", { name: "清除", exact: true }).click();
-  expect((await sent).postDataJSON()).toEqual({});
-  await expect(page.locator("#toasts")).toContainText("已清除套件快取");
+  await page.goto("/#/settings/cleanup");
+  const row = (name: string) => page.locator("tbody tr").filter({ has: page.getByRole("button", { name: `立即清理${name}`, exact: true }) });
+  await expect(row("套件快取")).toContainText("還不用清");
+  await expect(row("建置快取")).toContainText("3.2 GiB");
+  await expect(row("Agent 的暫存檔")).toContainText("等待中：沒有執行中的 Agent 容器");
+  // 套件快取要確認
+  await page.getByRole("button", { name: "立即清理套件快取" }).click();
+  const sent = page.waitForRequest((r) => r.url().endsWith("/api/cleanup/run"));
+  await page.getByRole("dialog", { name: "清除套件快取" }).getByRole("button", { name: "清除", exact: true }).click();
+  expect((await sent).postDataJSON()).toEqual({ item: "package_cache" });
+  await expect(page.locator("#toasts")).toContainText("已開始清理套件快取");
+  await expect(row("套件快取")).toContainText("1.4 GiB");
+  // 間隔：超過上限不能存，0 為不自動清
+  const days = page.getByRole("textbox", { name: "建置快取", exact: true });
+  await days.fill("366");
+  await expect(page.getByText("0 到 365")).toBeVisible();
+  await days.fill("0");
+  await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
+  await expect(page.locator(".savebar-n")).toHaveText("");
+  await page.reload();
+  await expect(row("建置快取")).toContainText("不自動清");
   await page.goto("/#/settings/agent");
   await page.getByRole("switch", { name: "套件快取放在虛擬機 (macOS)", exact: true }).click();
   await page.locator(".savebar").getByRole("button", { name: "儲存" }).click();
   await expect(page.locator(".savebar-n")).toHaveText("");
-  await page.goto("/#/settings/mirror");
-  await expect(page.getByRole("heading", { name: "維護" }).first()).toBeVisible();
-  await expect(btn).toHaveCount(0);
+  await page.goto("/#/settings/cleanup");
+  await expect(row("建置快取")).toBeVisible();
+  await expect(row("套件快取")).toHaveCount(0);
 });

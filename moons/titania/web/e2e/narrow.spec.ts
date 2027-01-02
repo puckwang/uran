@@ -14,7 +14,7 @@ test.afterEach(async ({ request }) => {
   await request.get("/__e2e/reset");
 });
 
-const PAGES = ["#/audit/hosts", "#/audit/packages", "#/audit/runs", "#/settings/network", "#/settings/mirror", "#/settings/modes", "#/tasks?status=all", "#/system", "#/gitlab"];
+const PAGES = ["#/audit/hosts", "#/audit/packages", "#/audit/runs", "#/settings/network", "#/settings/mirror", "#/settings/cleanup", "#/settings/modes", "#/tasks?status=all", "#/system", "#/gitlab"];
 
 for (const width of [360, 800, 1280]) {
   test(`${width}px：表格不超出容器`, async ({ page }) => {
@@ -22,7 +22,7 @@ for (const width of [360, 800, 1280]) {
     await login(page);
     for (const u of PAGES) {
       await page.goto(`/${u}`);
-      const wrap = page.locator(".tablewrap").first();
+      const wrap = page.locator(".tablewrap, [aria-label='清理狀態'] .tw").first();
       await expect(wrap.locator("tbody tr:not(.skel-row)").first()).toBeVisible();
       await expect(wrap.locator(".skel-row")).toHaveCount(0);
       expect(await wrap.evaluate((e) => e.scrollWidth - e.clientWidth), u).toBeLessThanOrEqual(1);

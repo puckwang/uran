@@ -2,6 +2,9 @@
 # build stage 以 digest 鎖定 (與 portia、prospero、miranda 相同)；runtime 為 Alpine (需要 git 與 CA 憑證，同樣以 digest 鎖定)。
 # 不鎖 apk 的確切版本：Alpine 每個分支只保留最新 build；安裝的版本記錄在 /etc/oberon/VERSION。
 FROM docker.io/library/rust:1-alpine@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915 AS build
+# 建置快取的記號：定期清理只刪有它的 (core/src/commands/cleanup.rs)
+LABEL io.uran.build=uran
+RUN : uran-build
 RUN apk add --no-cache musl-dev
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
@@ -11,6 +14,8 @@ RUN cargo build --release --locked
 # 自動靜態掃描 (src/sinks.rs) 用的 ast-grep：版本與 agent image 相同 (runtime/compose.yml 的 AST_GREP_VERSION)，這裡是 musl 版。
 # 比對固定的 SHA-256，只取出執行檔；規則由 compose 唯讀掛在 /opt/uran/sinks
 FROM docker.io/library/alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS ast-grep
+LABEL io.uran.build=uran
+RUN : uran-build
 ARG AST_GREP_VERSION=0.51.3
 ARG AST_GREP_MUSL_SHA256_X86_64=d59e726439f1933d5c6dbcdd3126fd0cc12343785a12766cc13655aebcd3900d
 ARG AST_GREP_MUSL_SHA256_AARCH64=cdbac628c4eec50b90c1198d4b24d14f8b1a09bb5e18ba708c6d0a13e35a17c9
@@ -28,6 +33,8 @@ RUN set -eu; \
     /ast-grep --version
 
 FROM docker.io/library/alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+LABEL io.uran.build=uran
+RUN : uran-build
 # libgcc：ast-grep 用；bash、jq 與 GNU 工具：uran-sinks 用
 RUN apk add --no-cache git ca-certificates bash jq grep sed coreutils findutils libgcc musl-utils \
  && mkdir -p /etc/oberon \

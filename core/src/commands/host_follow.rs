@@ -172,6 +172,7 @@ fn shared(cfg: &Config) -> Config {
     c.workspace = None;
     c.updates = own.updates;
     c.backup = own.backup;
+    c.cleanup = own.cleanup;
     c.ssh.clear();
     c.hosts.clear();
     c.host_access = own.host_access;
@@ -523,6 +524,7 @@ fn merge(cur: &Config, m: &Manifest, known: &[Config], name: Option<&str>, token
     c.workspace = cur.workspace.clone();
     c.updates = cur.updates.clone();
     c.backup = cur.backup.clone();
+    c.cleanup = cur.cleanup.clone();
     c.ssh = cur.ssh.clone();
     c.hosts = cur.hosts.clone();
     c.host_access = cur.host_access.clone();
@@ -1766,6 +1768,28 @@ mod tests {
             self.progress = Progress::default();
             self.try_sync().unwrap().unwrap()
         }
+    }
+
+    /// 各台自己的清理間隔：不送出，也不被換掉
+    #[test]
+    fn cleanup_stays_on_each_computer() {
+        let (mut mine, mut theirs) = (Config::default(), Config::default());
+        mine.cleanup.package_cache_days = 0;
+        theirs.cleanup.package_cache_days = 9;
+        assert_eq!(shared(&theirs).cleanup, Config::default().cleanup);
+        let m = Manifest {
+            config: theirs,
+            claude: BTreeMap::new(),
+            agents: BTreeMap::new(),
+            memory: BTreeMap::new(),
+            settings: BTreeMap::new(),
+            ssh: Vec::new(),
+            ssh_env: BTreeMap::new(),
+            renames: Vec::new(),
+            directs: Vec::new(),
+            uplink: None,
+        };
+        assert_eq!(merge(&mine, &m, &[], None, false).unwrap().cleanup, mine.cleanup);
     }
 
     #[test]

@@ -64,6 +64,11 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("updates.check", Kind::Bool),
     ("backup.enabled", Kind::Bool),
     ("backup.agent_files", Kind::Bool),
+    ("cleanup.package_cache_days", Kind::Int),
+    ("cleanup.package_cache_min_gb", Kind::Int),
+    ("cleanup.build_cache_days", Kind::Int),
+    ("cleanup.tmp_days", Kind::Int),
+    ("cleanup.trim_days", Kind::Int),
     ("agent.vm_cache", Kind::Bool),
     ("sca.enabled", Kind::Bool),
     ("sca.lookup", Kind::Bool),
@@ -488,6 +493,54 @@ pub struct SecretSet {
 pub struct SecretCopy {
     pub name: SecretName,
     pub host: crate::agents::Name,
+}
+
+/// 定期清理的一項
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanupItem {
+    PackageCache,
+    BuildCache,
+    Tmp,
+    Trim,
+}
+
+impl CleanupItem {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CleanupItem::PackageCache => "package_cache",
+            CleanupItem::BuildCache => "build_cache",
+            CleanupItem::Tmp => "tmp",
+            CleanupItem::Trim => "trim",
+        }
+    }
+}
+
+/// `cleanup.run`：立即清理一項
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CleanupRun {
+    pub item: CleanupItem,
+}
+
+/// `cleanup.status` 的一項
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CleanupView {
+    pub item: CleanupItem,
+    /// 這台電腦有沒有這一項 (套件快取不在虛擬機、不是 Podman machine 時沒有)
+    pub usable: bool,
+    pub running: bool,
+    pub last_ms: Option<i64>,
+    /// 上次釋放多少 bytes；引擎沒有回報時為 `None`
+    pub freed: Option<u64>,
+    /// 上次沒有超過設定的大小而沒清時，當時的大小
+    pub left: Option<u64>,
+    /// 沒有開啟時為 `None`
+    pub next_ms: Option<i64>,
+    /// 到時間了但現在不能清的原因
+    pub waiting: Option<String>,
+    pub problem: Option<String>,
 }
 
 /// `migrations.apply`：等待確認的遷移的名稱 (core 只套用名稱相符的那一個)

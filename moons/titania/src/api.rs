@@ -30,8 +30,8 @@ use uran_web_proto::review::{
     ApprovalFull, DraftDelete, DraftIds, DraftList, DraftPublish, KeyWarning, Published, ReplyText, ReplyView,
 };
 use uran_web_proto::settings::{
-    Change, ConfigCancel, ConfigCheck, ConfigSaved, ConfigSet, ConfigView, MigrationView, SecretName, SecretSet,
-    SecretValue, SettingKey, SettingValue,
+    Change, CleanupView, ConfigCancel, ConfigCheck, ConfigSaved, ConfigSet, ConfigView, MigrationView, SecretName,
+    SecretSet, SecretValue, SettingKey, SettingValue,
 };
 use uran_web_proto::usage::{UsageArgs, UsageSessionArgs, UsageSessionView, UsageView as UsageStatsView};
 use uran_web_proto::wire::{
@@ -1100,6 +1100,7 @@ async fn authed_api(
         }
         Route::TaskTransfer => write_op!(Op::TasksTransfer(try_parse!(structure(body)))),
         Route::TaskAnswer => write_op!(Op::TasksAnswer(try_parse!(structure(body)))),
+        Route::Cleanup => list!(CleanupView, Op::CleanupStatus(Empty {})),
         Route::Mirrors => list!(ag::MirrorView, Op::MirrorsList(Empty {})),
         Route::Claude => view!(ag::ClaudeView, Op::ClaudeGet(Empty {})),
         Route::ClaudeSave => {
@@ -1650,7 +1651,7 @@ async fn authed_api(
         ),
         Route::ReposRemove => write_op!(Op::ReposRemove(try_parse!(structure(body)))),
         Route::MirrorsDelete => write_op!(Op::MirrorsDelete(try_parse!(structure(body)))),
-        Route::CacheClear => write_op!(Op::CacheClear(try_parse!(structure(body)))),
+        Route::CleanupRun => write_op!(Op::CleanupRun(try_parse!(structure(body)))),
         Route::Migrations => list!(MigrationView, Op::MigrationsList(Empty {})),
         Route::MigrationsApply => write_op!(Op::MigrationsApply(try_parse!(structure(body)))),
         Route::Quota => view!(QuotaView, Op::QuotaGet(Empty {})),

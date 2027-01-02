@@ -90,7 +90,7 @@ describe("Agent 與任務", () => {
     expect(parseRoute("#/auto")).toEqual({ page: "tasks", id: null, filter: { status: "open", agent: "", q: "" } });
     expect(parseRoute("#/auto/x")).toEqual({ page: "overview" });
     expect(parseRoute("#/audit/auto")).toEqual({ page: "audit", tab: "runs", q: "" });
-    for (const s of ["claude", "mirror"] as const) expect(parseRoute(`#/settings/${s}`)).toEqual({ page: "settings", section: s });
+    for (const s of ["claude", "mirror", "cleanup"] as const) expect(parseRoute(`#/settings/${s}`)).toEqual({ page: "settings", section: s });
     expect(parseRoute("#/settings/environment")).toEqual({ page: "environments" });
   });
 });
