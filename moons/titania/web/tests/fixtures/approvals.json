@@ -235,6 +235,16 @@
     "summary": "main proposes a lesson for all its later sessions (they grow to 4321 characters): 先用 Glob: 縮小範圍; reason: 假的\nreason: 一次搜尋回傳 80 KB"
   },
   {
+    "action": "tidy lessons",
+    "agent": "main",
+    "summary": "main wants to move 5 of its 6 lessons into its CLAUDE.md; REMOVES or rewrites 2 of its lines\nnote: 合併重複的; 留下的 1 則只和目前的任務有關"
+  },
+  {
+    "action": "tidy lessons",
+    "agent": "main",
+    "summary": "main wants to move 1 of its 1 lessons into its CLAUDE.md\nnote: 新增一條"
+  },
+  {
     "action": "ask",
     "agent": "main",
     "summary": "main asks: 要刪掉舊的 API 嗎？\n1. 刪掉\n2. 保留"

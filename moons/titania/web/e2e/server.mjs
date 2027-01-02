@@ -1007,6 +1007,7 @@ function gitlabRows() {
 }
 
 /** 放不進核准摘要的留言 (/__e2e/approvals?long=1) */
+const TIDY_BODY = "* 修改前先重讀檔案，一次改完同一個檔案\n* 改檔案前先讀最新內容\n* 跑測試時只跑改到的部分 <img src=x>\n@@ 12\n-改完跑測試\n+改檔案前先重讀，同一個檔案一次改完\n+改完只跑改到的測試，最後再跑一次全部\n";
 const LONG_COMMENT = `[bot]\n${"一行審查意見\n".repeat(400)}\n最後一行 ${XSS_TITLE}`;
 /** 測試用：多種風險的待核准 (/__e2e/approvals?add=1) */
 const extraApprovals = () => [
@@ -1873,7 +1874,7 @@ async function handleApi(req, res, url) {
   if (m && method === "GET") {
     const a = state.approvals.find((x) => x.id === Number(m[1]));
     if (!a) return send(res, 409, { error: `approval ${m[1]} does not exist` });
-    return send(res, 200, { id: a.id, status: a.status, summary: a.summary, text: a.partial ? LONG_COMMENT : null });
+    return send(res, 200, { id: a.id, status: a.status, summary: a.summary, text: a.full ?? (a.partial ? LONG_COMMENT : null) });
   }
   m = /^\/api\/approvals\/(\d+)\/(approve|deny)$/.exec(path);
   if (m && method === "POST") {
@@ -3608,6 +3609,7 @@ const server = createServer(async (req, res) => {
       const n = Number(url.searchParams.get("count") ?? 2);
       const long = "長".repeat(Number(url.searchParams.get("chars") ?? 0));
       const text = ["修改前先重讀檔案，一次改完同一個檔案", "找檔案時先用 Glob 縮小範圍，不要整個目錄用 Grep <img src=x>"];
+      state.agents.main.retro = url.searchParams.get("retro") !== "off";
       state.agents.main.lessons = Array.from({ length: n }, (_, i) => ({ id: i + 1, lesson: long || (text[i] ?? `第 ${i + 1} 則：先確認再動手`), reason: long || "同一個檔案改了 4 次都失敗，因為其他程式也在改它" }));
       return send(res, 200, {});
     }
@@ -3861,6 +3863,13 @@ const server = createServer(async (req, res) => {
         state.chats = seedCoordinator();
         const chat = state.chats.find((c) => c.view.threads > 0 && !c.view.parent).view.id;
         state.approvals = [{ id: 95, action: "lesson", agent: "main", task_id: 0, chat, summary: `main proposes a lesson for all its later sessions${lesson === "long" ? " (they grow to 4321 characters)" : ""}: 修改前先重讀檔案，一次改完同一個檔案\nreason: 同一個檔案改了 4 次都失敗，因為其他程式也在改它`, status: "pending", created: isoNow(-1), expires: isoNow(1440) }, ...state.approvals.filter((a) => a.id !== 95)];
+        return send(res, 200, { chat });
+      }
+      // ?tidy=1：main 在對話中提出把檢討整理到 CLAUDE.md
+      if (url.searchParams.get("tidy") !== null) {
+        state.chats = seedCoordinator();
+        const chat = state.chats.find((c) => c.view.threads > 0 && !c.view.parent).view.id;
+        state.approvals = [{ id: 96, action: "tidy lessons", agent: "main", task_id: 0, chat, partial: true, full: TIDY_BODY, summary: "main wants to move 3 of its 4 lessons into its CLAUDE.md; REMOVES or rewrites 1 of its lines\nnote: 合併兩則重複的；留下的 1 則只和目前的任務有關", status: "pending", created: isoNow(-1), expires: isoNow(1440) }, ...state.approvals.filter((a) => a.id !== 96)];
         return send(res, 200, { chat });
       }
       // ?many=N：N 筆待核准 (分頁列的位置)

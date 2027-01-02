@@ -4878,7 +4878,7 @@ mod tests {
     fn ending_a_task_revokes_the_approvals_that_need_it() {
         use crate::commands::daemon::{
             ASK_ACTION, FLOW_ACTION, FLOW_EDIT_ACTION, FORWARD_ACTION, LESSON_ACTION, PACKAGE_ACTION, READ_MR_ACTION,
-            RELATED_ACTION, REPLY_ACTION, SETTING_ACTION, TRANSFER_ACTION,
+            RELATED_ACTION, REPLY_ACTION, SETTING_ACTION, TIDY_ACTION, TRANSFER_ACTION,
         };
         let (_t, s) = store();
         for end in [Status::Done, Status::Failed] {
@@ -4901,6 +4901,7 @@ mod tests {
                 SETTING_ACTION,
                 FLOW_ACTION,
                 LESSON_ACTION,
+                TIDY_ACTION,
                 FLOW_EDIT_ACTION,
                 ASK_ACTION,
             ]

@@ -256,7 +256,7 @@ Agent (名稱、資料夾 /workspace/<名稱>、Tool 權限)
     - [大廳](web/lobby.md) (預設關閉)：core daemon 把你 `@` 的訊息送到每個 Agent 在那個話題的對話，並收回每個回合的結論；Agent 之間以 `mention_agent` 接力
     - [流程](web/flows.md)：core daemon 依你畫的步驟與連線開始每一步的對話，收齊結果後選下一步；步驟之間沒有程序在執行
     - [追認](web/confirmations.md)：回合中以 `confirm_later` 記到 `tasks.db`；你的「修改」由 core daemon 送回原對話開新回合
-    - [自我改善](improve.md)：core daemon 由回合的輸出記下失敗與用量的狀況，不順時請 Agent 提出檢討；你核准後寫進 `~/.uran/agents/<名稱>/lessons.md`，由 `SessionStart` hook 載入新的 session
+    - [自我改善](improve.md)：core daemon 由回合的輸出記下失敗與用量的狀況，不順時請 Agent 提出檢討；你核准後寫進 `~/.uran/agents/<名稱>/lessons.md`，由 `SessionStart` hook 載入新的 session，也可以[整理到它的 `CLAUDE.md`](improve.md#整理到-claudemd)
     - 每段 Thread 都有一個任務 (MR、Issue 或自訂)：core 在開始 Thread 前建立 (MR、Issue 經 oberon 讀取並檢查範圍與信任)，由 Thread claim；Thread 封存時結束。Thread 在層數上限內可以再開 Thread
     - 每個 Agent 的[工作模式](web/modes.md) (對話、指揮、任務佇列) 決定它能不能開 Thread、從佇列接單；miranda 的 tool 清單向 core 問模式
     - 工作目錄是 `/workspace/<名稱>`

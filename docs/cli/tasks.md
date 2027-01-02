@@ -142,7 +142,7 @@ agent 以 MCP 協調，沒有對應的 CLI，見 [MCP tool](../mcp-tools.md#協�
 
 ## 核准
 
-`uran approval` 核准 agent 的高風險操作。核准 `package`、`component`、`transfer`、`forward`、`setting`、`flow`、`edit flow`、`lesson` 時直接套用，其他由 agent 帶 `approval_id` 重試時使用。
+`uran approval` 核准 agent 的高風險操作。核准 `package`、`component`、`transfer`、`forward`、`setting`、`flow`、`edit flow`、`lesson`、`tidy lessons` 時直接套用，其他由 agent 帶 `approval_id` 重試時使用。
 
 | 動作 | 來源 |
 |---|---|
@@ -160,6 +160,7 @@ agent 以 MCP 協調，沒有對應的 CLI，見 [MCP tool](../mcp-tools.md#協�
 | `forward` | `request_forward` |
 | `setting` | `propose_setting`：改一項設定，或在 Environment 允許一個網域；一律由你決定 |
 | `lesson` | `propose_lesson`：一則[檢討](../improve.md#檢討)；一律由你決定，移除在 WebUI 的 Agent 頁 |
+| `tidy lessons` | `tidy_lessons`：把檢討[整理到 `CLAUDE.md`](../improve.md#整理到-claudemd)；一律由你決定，`uran approval show` 看得到差異 |
 | `flow` | `start_flow`：執行一個流程；一律由你決定，核准後由 uran 開始 |
 | `edit flow` | `edit_flow`：[放寬流程](../web/flows.md#要你核准的修改)；一律由你決定，核准後由 uran 套用 |
 | `ask` | `request_approval`：核准只代表同意，不執行任何操作 |

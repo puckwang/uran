@@ -80,6 +80,7 @@ const TOOL: Record<string, string> = {
   request_forward: "申請轉送",
   propose_setting: "提出設定變更",
   propose_lesson: "提出檢討",
+  tidy_lessons: "整理檢討到 CLAUDE.md",
   uran_info: "查 uran 的狀態",
   wait_approval: "等待核准",
   fetch_repo: "更新 repo 的 mirror",
@@ -540,6 +541,7 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^the flow was changed after the request; ask again$/, () => "提出之後流程又改過：請 Agent 重新提出"],
   [/^the flow moved on, and now this change also needs the user's approval \((.*)\); read it again and ask again$/, (m) => `流程又往下走了，這時套用${loosenText(m[1]!)}：請 Agent 重新提出`],
   [/^version [0-9]+ of this flow does not exist$/, () => "這個版本已不在：重新整理"],
+  [new RegExp(`^(?:approval [0-9]+ cannot be applied: )?(?:CLAUDE\\.md|the lessons) of ${AGENT} changed after the request; ask the agent to do it again(?:; it is now denied)?$`), (m) => `沒有寫入：提出之後 ${m[1]} 的 CLAUDE.md 或檢討又改過，請它重新整理`],
   // 排程 (schedules.rs、proto 的 schedules.rs)
   [/^must be 5 fields: minute hour day month weekday \(.*\)$/, () => "格式或範圍不對：分 0–59、時 0–23、日 1–31、月 1–12、星期 0–7"],
   [/^(?:schedule [0-9]+: )?(?:cron )?never matches a date$/, () => "這個 cron 永遠不會執行 (例如 2 月 30 日)"],

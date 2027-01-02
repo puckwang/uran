@@ -182,6 +182,12 @@ const BY_AGENT: readonly Rule[] = [
       fields: [{ label: "檢討", value: lesson!, written: true }],
       body: body("原因", why!),
     })),
+  rule("wants to move ([0-9]+) of its ([0-9]+) lessons into its CLAUDE\\.md(?:; REMOVES or rewrites ([0-9]+) of its lines)?\\nnote: ([^\\n]*)", (n, total, gone, note) =>
+    text(`把 ${n} 則檢討整理到 CLAUDE.md`, {
+      warnings: gone === undefined ? [] : [`會刪掉或改寫 CLAUDE.md 原有的 ${gone} 行`],
+      fields: n === total ? [] : [{ label: "留下", value: `${Number(total) - Number(n)} 則檢討` }],
+      body: body("說明", note!),
+    })),
   rule(`asks to allow the (npm|nuget|pypi) package ([^ ]+) in (?:the GLOBAL list \\(every environment that inherits it, ${NAME} included\\)|the ${NAME} environment); reason: (.*)`, (eco, name, global, env, why) =>
     text(`允許 ${eco} 套件 ${name}`, {
       pkg: { eco: eco!, name: name! },

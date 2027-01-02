@@ -23,6 +23,9 @@
     - npm、NuGet、pip、uv、Cargo 的套件快取改放虛擬機，macOS 預設開啟，第一次安裝會重新下載。以 `agent.vm_cache` 關閉，在「設定 → 自動清理」清空
     - 可以把一個 Agent 的整個資料夾搬進虛擬機：Agent 頁的「檔案放在」，或 `uran agent <名稱> --files vm`，用 `--files mac` 搬回。Finder 看不到裡面的檔案，刪除或重建虛擬機時會一起刪除
     - 虛擬機裡 push 救不回來的部分每天備份一次，留 7 份；`.gitignore` 排除的檔案 (例如 `.env`) 不備份。以 `backup.agent_files` 關閉
+- 把自我檢討整理到 `CLAUDE.md`：在 Agent 頁按「整理到 CLAUDE.md」，Agent 合併重複的內容，你看過差異、核准後才寫入，整理過的檢討同時移除。見 [docs/improve.md](docs/improve.md#整理到-claudemd)
+    - 寫進 `CLAUDE.md` 後 Agent 自己就能改；一定要保留的留在檢討
+    - 沿用「自我檢討」的開關 (`agents.<名稱>.retro`)
 - 自動清理快取與暫存檔，在「設定 → 自動清理」各自設定每幾天一次，0 為不清；也看得到上次釋放多少，並可立即清理。見 [docs/configuration.md](docs/configuration.md#cleanup)
     - 套件快取 (預設 30 天，滿 10 GB 才清)、建置 uran image 的快取 (30 天)、Agent 容器的暫存檔 (7 天沒用的)
     - macOS 的 Podman 另外每 7 天把虛擬機清出的空間還給 Mac (`fstrim`)

@@ -577,7 +577,7 @@ fn memory_cmd(ctx: &Context, env: &str, name: &str, script: &str) -> crate::erro
     Ok(cmd)
 }
 
-fn read_agent_memory(ctx: &Context, env: &str, name: &str) -> crate::error::Result<String> {
+pub(super) fn read_agent_memory(ctx: &Context, env: &str, name: &str) -> crate::error::Result<String> {
     let mut cmd = memory_cmd(
         ctx,
         env,
@@ -592,7 +592,7 @@ fn read_agent_memory(ctx: &Context, env: &str, name: &str) -> crate::error::Resu
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
-fn write_agent_memory(ctx: &Context, env: &str, name: &str, text: &str) -> crate::error::Result<()> {
+pub(super) fn write_agent_memory(ctx: &Context, env: &str, name: &str, text: &str) -> crate::error::Result<()> {
     let mut cmd = memory_cmd(
         ctx,
         env,

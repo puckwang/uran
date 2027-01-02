@@ -8,8 +8,8 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 - **核准**：要核准時 miranda 先不回給 agent，等你以 `uran approval approve <id>` 或 WebUI 決定，最多 10 分鐘
     - 核准後 miranda 自動帶 `approval_id` 重試，agent 直接拿到最後的結果；拒絕時回錯誤
     - `push`、`request_related_mrs` 的上限較長，重試會超過 tool 的逾時：核准後回傳已核准，由 agent 帶 `approval_id` 再呼叫一次
-    - 不必重試的 (`request_package`、`request_component`、`request_forward`、`propose_setting`、`start_flow`、`edit_flow`、`transfer_task`、`request_approval`、`propose_reply`) 回傳決定後的 `approval_status`；它們不接受 `approval_id`
-    - `package`、`forward`、`transfer`、`setting`、`lesson` 剛核准、uran 還在套用時 (最多 60 秒) `approval_status` 仍是 `pending`，附說明；套用後為 `used`。`component` 在裝好 (`used`) 或失敗 (`denied`) 前都是 `pending`
+    - 不必重試的 (`request_package`、`request_component`、`request_forward`、`propose_setting`、`tidy_lessons`、`start_flow`、`edit_flow`、`transfer_task`、`request_approval`、`propose_reply`) 回傳決定後的 `approval_status`；它們不接受 `approval_id`
+    - `package`、`forward`、`transfer`、`setting`、`lesson`、`tidy lessons` 剛核准、uran 還在套用時 (最多 60 秒) `approval_status` 仍是 `pending`，附說明；套用後為 `used`。`component` 在裝好 (`used`) 或失敗 (`denied`) 前都是 `pending`
     - 不帶任務的請求 (`request_package`、`request_component`、`request_forward`、`propose_setting`、`request_approval`、`read_mr`) 綁定目前對話的任務，沒有時綁定 claim 中的任務，不含別段 Thread 的
     - 同一則訊息還有同一個 tool 的呼叫排在後面時不等，先回 `pending_approval`，讓後面的也送出請求，你可以一次處理；最後一個照常等。之後有別的 tool (可能依賴這一個的結果)，或等待中的核准已到[上限](#請求與核准)時照常等
     - 10 分鐘還沒決定時照舊回 `pending_approval: <id>`，agent 可以 `wait_approval` 再等，或之後自己帶 `approval_id` 重試；等待中 daemon 重新啟動時接著等
@@ -245,6 +245,10 @@ WebUI 的主對話把工作分給自己或其他 Agent，設計見 [Thread](web/
     - `lesson`、`reason`：各 1–500 字元、一行
     - 回傳核准的編號 (`approval`)，不等你決定
     - 只在 WebUI 對話 (含 Thread 與任務) 的回合中可用；[`retro = false`](configuration.md#agents名稱) 的 Agent 不列出；處理過不受信任任務的對話拒絕
+- `tidy_lessons`：把核准過的檢討整理到 Agent 自己的 `CLAUDE.md`，設計見[整理到 CLAUDE.md](improve.md#整理到-claudemd)
+    - `{action: "read"}`：回 `claude_md`、它的 `rev` 與檢討 (`id`、`lesson`、`reason`)；沒有檢討時拒絕
+    - `{action: "propose", rev, claude_md, lessons, note}`：`claude_md` 為新的全文 (最多 64 KB)，`lessons` 為整理進去的編號，`note` 為給你看的說明 (1–500 字元、一行)。`CLAUDE.md` 在讀取後改過、改的行有看不見的字元時拒絕
+    - 核准後由 uran 寫入，不必重試；使用的限制同 `propose_lesson`，在終端機開的 session 也可以用
 
 ## review checklist
 

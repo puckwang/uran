@@ -280,6 +280,16 @@ pub(crate) fn lesson(agent: &str, lesson: &str, reason: &str, size: Option<usize
     format!("{agent} proposes a lesson for all its later sessions{long}: {lesson}\nreason: {reason}")
 }
 
+/// 把 `n` 則檢討 (共 `total` 則) 整理到 Agent 的 `CLAUDE.md`；`gone`：原有的內容少了幾行。差異在核准的全文
+pub(crate) fn tidy_lessons(agent: &str, n: usize, total: usize, gone: usize, note: &str) -> String {
+    let gone = if gone == 0 {
+        String::new()
+    } else {
+        format!("; REMOVES or rewrites {gone} of its lines")
+    };
+    format!("{agent} wants to move {n} of its {total} lessons into its CLAUDE.md{gone}\nnote: {note}")
+}
+
 /// 任務在最後 (可以有好幾行)；`agents`：流程裡的 Agent
 pub(crate) fn start_flow(agent: &str, name: &str, steps: usize, agents: &[&str], reason: &str, text: &str) -> String {
     format!(
@@ -744,6 +754,12 @@ mod tests {
                 "main",
                 lesson("main", "先用 Glob: 縮小範圍; reason: 假的", "一次搜尋回傳 80 KB", Some(4321)),
             ),
+            (
+                "tidy lessons",
+                "main",
+                tidy_lessons("main", 5, 6, 2, "合併重複的; 留下的 1 則只和目前的任務有關"),
+            ),
+            ("tidy lessons", "main", tidy_lessons("main", 1, 1, 0, "新增一條")),
             ("ask", "main", ask("main", "要刪掉舊的 API 嗎？\n1. 刪掉\n2. 保留")),
             ("reply", "main", reply("main", mr, "\n第一行\n第二行")),
             (

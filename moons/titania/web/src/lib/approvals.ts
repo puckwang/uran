@@ -31,6 +31,7 @@ export function approvalRisk(action: string, summary = ""): RiskInfo {
   if (a.includes("forward")) return info("high", "這個 port 會一直開著，直到你在環境頁移除。");
   if (a === "setting") return /; (?:LOOSENS|WARNING): /.test(summary) ? info("high", "會放寬 uran 的限制，或影響 uran 運作。") : info("medium", "會改變 uran 的設定。");
   if (a === "lesson") return info("medium", "這個 Agent 之後的每個 session 都會照著做。");
+  if (a === "tidy lessons") return info("medium", "這個 Agent 之後的每個 session 都會讀到，而且 CLAUDE.md 它自己也能改。");
   if (a === "flow") return info("medium", "會同時用到好幾個 Agent，用量比一段對話多。");
   if (a === "edit flow") return /; LOOSENS: .*(?:changes your step|can go on without your step) "/.test(summary.split("\n")[0]!) ? info("high", "由你把關的步驟會變，之後可能不經過你就繼續。") : info("medium", "會改變流程由誰做、做幾次，或誰能改它。");
   if (a === "package") return info("medium", "套件會在 Agent 的環境裡執行程式碼。沒看過的套件，先查來源再核准。");
@@ -76,6 +77,7 @@ const ACTIONS: Record<string, { label: string; icon: IconName; hint?: string }> 
   forward: { label: "轉送申請", icon: "link" },
   setting: { label: "設定變更", icon: "edit", hint: "核准後由 uran 寫入設定。" },
   lesson: { label: "自我檢討", icon: "edit", hint: "核准後從下一個 session 開始讀到，可以在 Agent 頁的 CLAUDE.md 移除。" },
+  "tidy lessons": { label: "整理檢討", icon: "edit", hint: "核准後由 uran 寫入 CLAUDE.md，並移除整理過的檢討。下一個 session 生效。" },
   flow: { label: "執行流程", icon: "flow", hint: "核准後開始，進度會顯示在提出的那段對話。" },
   "edit flow": { label: "改流程", icon: "flow", hint: "核准後由 uran 改好。存起來的流程可以在流程頁還原。" },
   "auto untrusted": { label: "不受信任的任務交給 Auto", icon: "bot" },

@@ -47,7 +47,7 @@ const LARGE_RESULTS: u64 = 3;
 // ---------------------------------------------------------------- 歸類
 
 /// uran 給 agent 的 tool (同 `moons/miranda/src/mcp.rs`，測試比對)：agent 編出來的名稱不留
-const URAN_TOOLS: [&str; 73] = [
+const URAN_TOOLS: [&str; 74] = [
     "approval_status",
     "approve_request",
     "ask_human",
@@ -116,6 +116,7 @@ const URAN_TOOLS: [&str; 73] = [
     "spawn_thread",
     "start_flow",
     "stop_thread",
+    "tidy_lessons",
     "transfer_task",
     "tune_self",
     "uran_info",
@@ -452,7 +453,7 @@ fn lessons_text(agent: &str, list: &[Lesson]) -> Result<String> {
 }
 
 /// 以資料庫的重寫 `lessons.md`；沒有時刪除
-fn write_lessons(store: &Store, home: &Home, agent: &str) -> Result<()> {
+pub(super) fn write_lessons(store: &Store, home: &Home, agent: &str) -> Result<()> {
     let list = store.lessons(Some(agent))?;
     // 目錄由 uran 建立 (不跟隨 symlink)
     crate::claude::ensure_agent_settings(home, agent)?;

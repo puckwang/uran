@@ -78,3 +78,42 @@ test("對話：檢討以核准卡片提出，看得到全文與原因，核准�
   await card.getByRole("button", { name: /^核准/ }).click();
   await expect(bar).not.toContainText("自我檢討");
 });
+
+test("Agent 頁：整理到 CLAUDE.md 開一段新對話；自我檢討關閉時沒有按鈕", async ({ page }) => {
+  await page.request.get("/__e2e/lessons?count=3");
+  await open(page, "#/agents/main?section=claude");
+  const button = lessons(page).getByRole("button", { name: "整理到 CLAUDE.md", exact: true });
+  await page.route("**/api/chats/start", (r) => r.fulfill({ status: 409, json: { error: "agent main does not exist" } }));
+  await button.click();
+  await expect(lessons(page).getByRole("alert")).toBeVisible();
+  await page.unroute("**/api/chats/start");
+  const sent = page.waitForRequest("**/api/chats/start");
+  await button.click();
+  expect((await sent).postDataJSON()).toMatchObject({ agent: "main", text: expect.stringContaining("tidy_lessons") });
+  await expect(page).toHaveURL(/#\/chats\/[0-9a-f-]{36}/);
+
+  await page.request.get("/__e2e/lessons?count=3&retro=off");
+  await page.goto("/#/agents/main?section=claude");
+  await expect(lessons(page).getByRole("listitem")).toHaveCount(3);
+  await expect(button).toHaveCount(0);
+});
+
+test("對話：整理到 CLAUDE.md 要看過差異才能核准", async ({ page }) => {
+  const { chat } = (await (await page.request.get("/__e2e/approvals?tidy=1")).json()) as { chat: string };
+  await open(page, `#/chats/${chat}`);
+  const bar = page.locator(".ch-appr");
+  const card = bar.getByRole("article").filter({ hasText: "把 3 則檢討整理到 CLAUDE.md" }).last();
+  await expect(card).toContainText("會刪掉或改寫 CLAUDE.md 原有的 1 行");
+  await card.getByRole("button", { name: /^看全文後核准/ }).click();
+  const dialog = page.getByRole("dialog", { name: "看全文後核准" });
+  await expect(dialog.getByLabel("CLAUDE.md 的差異")).toContainText("- 改完跑測試");
+  await expect(dialog.locator(".d-add")).toHaveCount(2);
+  await expect(dialog.getByRole("listitem").filter({ hasText: "<img src=x>" })).toBeVisible();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await settle(page);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), `${width}`).toBeLessThanOrEqual(0);
+  }
+  await dialog.getByRole("button", { name: /^核准/ }).click();
+  await expect(bar).not.toContainText("整理到 CLAUDE.md");
+});

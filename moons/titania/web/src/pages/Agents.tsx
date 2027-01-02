@@ -10,7 +10,7 @@ import { AgentAvatar } from "../components/AgentAvatar";
 import { AGENT_COLOR_LABEL, AGENT_COLORS, AGENT_EMOJI, AGENT_EMOJI_LABEL, AGENT_ICON_LABEL, AGENT_ICONS, type AgentIconName, type AgentLook } from "../lib/agentColor";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ApiError } from "../api/client";
-import { type AgentDetail, type Conduct, type AgentFileSaved, type ChatList, type AgentFileKind, type AgentUsage, type AgentView, type LessonView, type AutoStatusView, type HookUsage, type EnvironmentView, type RemoteView, type SystemView, type UsageView } from "../api/types";
+import { type AgentDetail, type Conduct, type AgentFileSaved, type ChatList, type ChatStarted, type AgentFileKind, type AgentUsage, type AgentView, type LessonView, type AutoStatusView, type HookUsage, type EnvironmentView, type RemoteView, type SystemView, type UsageView } from "../api/types";
 import { BarCell, UsagePie } from "../components/Charts";
 import { ClaudeLayers } from "../components/ClaudeLayers";
 import { Icon } from "../components/Icon";
@@ -44,6 +44,8 @@ import { COORDINATE_HELP, coordinateOptions, farOptions, isFar, MAX_COORDINATES,
 import { APPROVABLE, approveGroups, APPROVE_MODEL_LABEL, approveRisks, CONDUCT_RANGE, conductError, coordinatesOf, depthHint, EFFORTS, instantApproval, loosening, LOOSEN_FACTS, MAX_DEPTH, MODE_HELP, MODE_LABEL, modeState, PER_TURN_OPTIONS, perTurnLabel, toggleGroup, TREE_MEMORY_HINT, type CoordScope, type ModeState } from "../lib/modes";
 import { isCustomModel, MODEL_CUSTOM, modelOptions, parseModel, PERMISSION_MODE_HELP, PERMISSION_MODE_OPTIONS, toggle, usedModels } from "../lib/agentModel";
 import { RefText } from "../components/RefText";
+import { useMounted, useOpenStarted } from "../components/ChatDialogs";
+import { TIDY_PROMPT } from "../lib/tidyLessons";
 
 const CHIP: Record<string, string> = { run: "chip run", warn: "chip warn", ok: "chip ok" };
 /** 程序的指令：預設截斷；按下 (滑鼠或鍵盤) 展開完整內容 (伺服器已遮蔽、截到 200 字元) */
@@ -824,21 +826,44 @@ export function notLoaded(text: string): string | null {
 const LONG_LESSONS = 4000;
 const LESSONS_HELP = "Agent 從不順的回合學到、你核准過的作法。這個 Agent 的每個新 session 都會讀到。";
 
-/** 核准過的檢討：檢視與移除；一則都沒有時不顯示 */
-function AgentLessons({ name, lessons, onRemoved }: { name: string; lessons: readonly LessonView[]; onRemoved: () => void }) {
+/** 接在說明的第二行 */
+const TIDY_HELP = "整理到 CLAUDE.md：開一段新對話，請 Agent 合併重複的檢討並寫進 CLAUDE.md。你看過差異、核准後才會改。";
+
+/** 核准過的檢討：檢視、移除與整理到 CLAUDE.md (`tidy`：自我檢討開著才可以)；一則都沒有時不顯示 */
+function AgentLessons({ name, lessons, tidy, onRemoved }: { name: string; lessons: readonly LessonView[]; tidy: boolean; onRemoved: () => void }) {
   const api = useHostApi();
   const act = useAction();
   const [asking, setAsking] = useState<LessonView | null>(null);
+  const openStarted = useOpenStarted();
+  const mounted = useMounted();
+  const [starting, setStarting] = useState(false);
   if (lessons.length === 0) return null;
+  const startTidy = () => {
+    setStarting(true);
+    void act
+      .run(async () => {
+        const r = await api<ChatStarted>("/api/chats/start", { method: "POST", body: { agent: name, text: TIDY_PROMPT } });
+        openStarted(r.id, mounted());
+      })
+      .then(() => setStarting(false));
+  };
   const size = lessons.reduce((n, l) => n + [...l.lesson].length, 0);
   return (
     <section className="dsec" aria-label="自我檢討">
       <h2 className="ag-h">
-        自我檢討 <span className="ag-h-n">{lessons.length}</span> <InfoTip id="ag-lessons-help" text={LESSONS_HELP} label="自我檢討的說明" />
+        自我檢討 <span className="ag-h-n">{lessons.length}</span> <InfoTip id="ag-lessons-help" text={tidy ? `${LESSONS_HELP}\n${TIDY_HELP}` : LESSONS_HELP} label="自我檢討的說明" />
+        {tidy && (
+          <>
+            <span className="sp" />
+            <Btn className="sm" busy={starting} disabled={act.busy} onClick={startTidy}>
+              整理到 CLAUDE.md
+            </Btn>
+          </>
+        )}
       </h2>
       {size > LONG_LESSONS && (
         <p className="ag-lessons-long" role="note">
-          共 {size.toLocaleString("en-US")} 個字，每個 session 都會讀：建議移除用不到的，或整理到 CLAUDE.md
+          共 {size.toLocaleString("en-US")} 個字，每個 session 都會讀：建議移除用不到的{tidy && "，或整理到 CLAUDE.md"}
         </p>
       )}
       {act.error && <InlineError error={act.error} />}
@@ -1103,7 +1128,7 @@ export function AgentPage({ name, section: asked, usage: usageInit, q = "", from
             {d && (
               <div id="ag-sec-claude" tabIndex={-1} className="ag-files" hidden={section !== "claude"}>
                 <AgentFile name={name} file="memory" text={d.memory} base={d.memory_sha256} loaded={d} loadedAt={detail.at} onSaved={detail.reload} />
-                <AgentLessons name={name} lessons={d.lessons ?? []} onRemoved={detail.reload} />
+                <AgentLessons name={name} lessons={d.lessons ?? []} tidy={d.retro ?? true} onRemoved={detail.reload} />
               </div>
             )}
             {d && section === "usage" && <AgentUsageSection agent={name} usage={d.usage} init={usageInit} from={from} refresh={refreshed} />}

@@ -95,7 +95,7 @@ pub fn environment_of(ap: &Approval) -> Option<String> {
 
 /// 發出請求的回合
 pub(super) struct Caller {
-    environment: String,
+    pub environment: String,
     /// 處理過不受信任的內容
     pub untrusted: bool,
 }

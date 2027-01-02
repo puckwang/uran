@@ -4518,6 +4518,9 @@ fn act(store: &Store, env: &Env, mut req: Request) -> Result<Value> {
         "propose_lesson" => {
             super::improve::propose(store, env, agent, &req.session, req.source.as_deref(), args(req.args)?)
         }
+        "tidy_lessons" => {
+            super::tidy_lessons::tool(store, env, agent, &req.session, req.source.as_deref(), args(req.args)?)
+        }
         "propose_setting" => {
             crate::agents::require_tool(&env.strict_config()?, agent, "propose_setting")?;
             super::uran_skill::propose(store, env, agent, &req.session, req.source.as_deref(), args(req.args)?)
@@ -4980,6 +4983,8 @@ pub const SETTING_ACTION: &str = "setting";
 pub const FLOW_ACTION: &str = "flow";
 /// `propose_lesson` 的核准 (detail：JSON，見 [`super::improve`])；一律由使用者決定
 pub const LESSON_ACTION: &str = "lesson";
+/// `tidy_lessons` 的核准 (detail：JSON，見 [`super::tidy_lessons`])；一律由使用者決定
+pub const TIDY_ACTION: &str = "tidy lessons";
 /// `edit_flow` 放寬時的核准 (detail：JSON，見 [`super::flow_edit`])；一律由使用者決定
 pub const FLOW_EDIT_ACTION: &str = "edit flow";
 /// `request_approval` 的核准：只代表使用者同意，不執行任何操作 (沒有任何 op 以它為憑據)

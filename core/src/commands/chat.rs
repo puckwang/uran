@@ -1104,7 +1104,7 @@ pub fn turn_args(
         off.push(super::confirmations::TOOL);
     }
     if !retro {
-        off.push(improve::TOOL);
+        off.extend([improve::TOOL, super::tidy_lessons::TOOL]);
     }
     args.extend(["--disallowedTools".into(), off.join(",")]);
     // 每個回合的 system prompt 都要相同 (否則 prompt cache 失效)：只看對話本身，不看這個回合。

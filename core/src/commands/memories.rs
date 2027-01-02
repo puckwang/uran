@@ -208,7 +208,16 @@ fn write(home: &Home, cfg: &Config, p: &Patch, from: &str, secrets: &[String]) -
 
 /// 留下要改的檔案原本的內容，最多 [`KEEP_OLD`] 份
 fn keep_old(home: &Home, agent: &str, now: &Texts, p: &Patch) -> Result<()> {
-    let old: Vec<_> = p.files.keys().filter_map(|n| now.get(n).map(|t| (n, t))).collect();
+    let old: Vec<_> = p
+        .files
+        .keys()
+        .filter_map(|n| now.get(n).map(|t| (n.as_str(), t.as_str())))
+        .collect();
+    keep(home, agent, &old)
+}
+
+/// 同 [`keep_old`]：檔案的名稱 (檢討為 [`LESSONS`]) 與內容
+pub(super) fn keep(home: &Home, agent: &str, old: &[(&str, &str)]) -> Result<()> {
     if old.is_empty() {
         return Ok(());
     }
@@ -219,7 +228,7 @@ fn keep_old(home: &Home, agent: &str, now: &Texts, p: &Patch) -> Result<()> {
         .map(|i| if i == 0 { at.clone() } else { format!("{at}-{i:02}") })
         .find(|n| std::fs::symlink_metadata(dir.join(n)).is_err())
         .ok_or_else(|| Error::new(format!("{}: too many versions", dir.display())))?;
-    for (n, t) in old {
+    for &(n, t) in old {
         let rel = if n == LESSONS { "lessons.md" } else { n };
         let rel = Path::new(&name).join(rel);
         let to = home::create_dirs_nofollow(&dir, rel.parent().unwrap_or(Path::new("")))?;
@@ -660,7 +669,7 @@ fn settle(
 }
 
 /// 標題列的行號與內容
-fn hunks(m: &Merged) -> Vec<(usize, &[String], &[String], bool)> {
+pub(super) fn hunks(m: &Merged) -> Vec<(usize, &[String], &[String], bool)> {
     let mut out = Vec::new();
     let mut line = 1;
     for p in &m.0 {

@@ -615,11 +615,16 @@ mod tests {
             );
             let i = a.iter().position(|a| a == "--disallowedTools").unwrap();
             let list = a[i + 1].to_str().unwrap().to_string();
-            ["mcp__uran__confirm_later", "mcp__uran__propose_lesson"].map(|t| list.split(',').any(|x| x == t))
+            [
+                "mcp__uran__confirm_later",
+                "mcp__uran__propose_lesson",
+                "mcp__uran__tidy_lessons",
+            ]
+            .map(|t| list.split(',').any(|x| x == t))
         };
-        assert_eq!(off(true, true), [false, false]);
-        assert_eq!(off(false, true), [true, false]);
-        assert_eq!(off(true, false), [false, true]);
+        assert_eq!(off(true, true), [false, false, false]);
+        assert_eq!(off(false, true), [true, false, false]);
+        assert_eq!(off(true, false), [false, true, true]);
         for bad in [
             vec!["CSharp".to_string()],
             vec!["csharp".into(), "csharp".into()],

@@ -15,6 +15,7 @@ describe("核准的動作名稱", () => {
       ["forward", "轉送申請"],
       ["setting", "設定變更"],
       ["lesson", "自我檢討"],
+      ["tidy lessons", "整理檢討"],
       ["auto untrusted", "不受信任的任務交給 Auto"],
       ["ask", "Agent 的提問"],
     ];

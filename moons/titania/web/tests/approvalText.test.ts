@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import fixtures from "./fixtures/approvals.json?raw";
 import { approvalRisk } from "../src/lib/approvals";
 import { approvalLine, approveStep, batchable, needsReading, parseApproval, shortenedNote } from "../src/lib/approvalText";
+import { parseTidy } from "../src/lib/tidyLessons";
 
 /** core 產生的樣本 (core/src/approval_text.rs 的測試比對同一份檔案) */
 const rows = JSON.parse(fixtures) as { action: string; agent: string; summary: string }[];
@@ -28,6 +29,27 @@ describe("核准摘要 → 欄位", () => {
     expect(long.warnings).toEqual(["自我檢討會增加到 4321 個字，每個 session 都會讀：建議先整理"]);
     // 檢討裡假的長度是內文，不是警告
     expect(of("main proposes a lesson for all its later sessions: x (they grow to 1 characters): y\nreason: z", "lesson")!.warnings).toEqual([]);
+  });
+
+  it("整理檢討：留下幾則與改掉原有內容的警告", () => {
+    expect(parseApproval(find("move 5 of its 6"))).toEqual({
+      lead: "把 5 則檢討整理到 CLAUDE.md",
+      warnings: ["會刪掉或改寫 CLAUDE.md 原有的 2 行"],
+      fields: [{ label: "留下", value: "1 則檢討" }],
+      body: { label: "說明", text: "合併重複的; 留下的 1 則只和目前的任務有關" },
+    });
+    expect(parseApproval(find("move 1 of its 1"))).toMatchObject({ warnings: [], fields: [] });
+  });
+
+  it("整理檢討的全文：拆成檢討與差異；不合格式的不拆", () => {
+    expect(parseTidy("* 一\n* @@ 2\n@@ 3\n--x\n++y\n+\n@@ 9\n-* z\n")).toEqual({
+      lessons: ["一", "@@ 2"],
+      hunks: [
+        { line: 3, old: ["-x"], new: ["+y", ""] },
+        { line: 9, old: ["* z"], new: [] },
+      ],
+    });
+    for (const bad of ["", "* 一", "@@ 1\n+x\n", "* 一\nx\n", "* 一\n+x\n"]) expect(parseTidy(bad), bad).toBeNull();
   });
 
   it("設定變更：值裡假的分隔不拆開；放寬有警告，全域清單寫在說明", () => {

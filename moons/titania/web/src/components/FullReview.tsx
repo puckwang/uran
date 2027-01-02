@@ -7,20 +7,65 @@ import { parseApproval } from "../lib/approvalText";
 import { cleanBlock } from "../lib/chat";
 import { unansweredFor, useConfirmations, waitingFacts } from "../lib/confirmations";
 import { clean } from "../lib/text";
+import { parseTidy, type TidyChange } from "../lib/tidyLessons";
 import { useApi } from "../lib/useApi";
 import { ApprovalSummary, approvalFacts } from "./ApprovalSummary";
 import { DecideButtons } from "./DecideButtons";
 import { Waiting } from "./Orbit";
 import { Dialog, InlineError, RiskNote, Txt } from "./ui";
-import { Refd } from "./RefText";
+import { Refd, RefText } from "./RefText";
+
+/** 整理到 CLAUDE.md：差異與核准後移除的檢討 */
+function TidyText({ change }: { change: TidyChange }) {
+  return (
+    <div className="ap-tidy">
+      <h3>CLAUDE.md 的差異</h3>
+      {change.hunks.length === 0 ? (
+        <p className="dim">沒有變動：內容已經在 CLAUDE.md</p>
+      ) : (
+        <pre className="pre gl-diff" aria-label="CLAUDE.md 的差異" tabIndex={0}>
+          {change.hunks.map((h) => (
+            <span key={h.line}>
+              <span className="d-hunk">
+                第 {h.line} 行{"\n"}
+              </span>
+              {h.old.map((l, i) => (
+                <span key={`o${i}`} className="d-del">
+                  - {clean(l)}
+                  {"\n"}
+                </span>
+              ))}
+              {h.new.map((l, i) => (
+                <span key={`n${i}`} className="d-add">
+                  + {clean(l)}
+                  {"\n"}
+                </span>
+              ))}
+            </span>
+          ))}
+        </pre>
+      )}
+      <h3>核准後移除這 {change.lessons.length} 則檢討</h3>
+      <ul>
+        {change.lessons.map((l) => (
+          <li key={l}>
+            <RefText value={l} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 /** 要送出的全文 (純文字，不渲染 markdown)；沒有另外的全文，或拆不出欄位 (上方沒有列出) 時為完整的摘要 */
 function FullText({ a, full }: { a: ApprovalView; full: ApprovalFull }) {
   const whole = { ...a, summary: full.summary };
+  const tidy = a.action === "tidy lessons" && full.text !== null ? parseTidy(full.text) : null;
   return (
     <>
       {(full.text === null || parseApproval(whole) === null) && <ApprovalSummary a={whole} full />}
-      {full.text !== null && (
+      {tidy !== null && <TidyText change={tidy} />}
+      {full.text !== null && tidy === null && (
         <pre className="pre ap-full" aria-label="全文" tabIndex={0}>
           <Refd text={cleanBlock(full.text)} />
         </pre>

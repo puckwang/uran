@@ -848,6 +848,7 @@ pub const APPLIED_ACTIONS: &[&str] = &[
     super::daemon::SETTING_ACTION,
     super::daemon::FLOW_ACTION,
     super::daemon::LESSON_ACTION,
+    super::daemon::TIDY_ACTION,
     super::daemon::FLOW_EDIT_ACTION,
 ];
 
@@ -904,7 +905,7 @@ pub(super) fn still_pending(id: i64, why: &Error) -> Error {
 
 /// 核准後的設定變更 (核准本身已寫入)：`package` 加入白名單、`forward` 加入轉送、`transfer` 轉移任務、
 /// `setting` 改設定或加網域 ([`super::uran_skill::apply`])、`flow` 開始流程 ([`super::flows::apply_approved`])、
-/// `lesson` 寫進 `lessons.md` ([`super::improve::apply`])、
+/// `lesson` 寫進 `lessons.md` ([`super::improve::apply`])、`tidy lessons` 整理到 `CLAUDE.md` ([`super::tidy_lessons::apply`])、
 /// `edit flow` 改流程 ([`super::flow_edit::apply_approved`])。
 /// 其他核准由 agent 重試時使用。
 ///
@@ -1054,6 +1055,7 @@ pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
         super::daemon::SETTING_ACTION => super::uran_skill::apply(ctx, store, &ap),
         super::daemon::FLOW_ACTION => super::flows::apply_approved(ctx, store, &ap),
         super::daemon::LESSON_ACTION => super::improve::apply(ctx, store, &ap),
+        super::daemon::TIDY_ACTION => super::tidy_lessons::apply(ctx, store, &ap),
         super::daemon::FLOW_EDIT_ACTION => super::flow_edit::apply_approved(ctx, store, &ap),
         _ => Ok(None),
     }

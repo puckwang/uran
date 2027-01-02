@@ -84,6 +84,7 @@ mod ssh;
 mod task;
 pub mod task_run;
 mod threads;
+mod tidy_lessons;
 pub mod tool_scan;
 mod update;
 mod uploads;

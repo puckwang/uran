@@ -439,6 +439,7 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
         "uran_info",
         "propose_setting",
         "propose_lesson",
+        "tidy_lessons",
         "request_component",
         "report",
         "set_title",
@@ -530,6 +531,7 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
             json!({"key": "gitlab.enabled", "value": true, "reason": "x"}),
         ),
         ("propose_lesson", json!({"lesson": "x", "reason": "x"})),
+        ("tidy_lessons", json!({"action": "read"})),
     ] {
         let refused = m.mcp.tool("main", tool, args).unwrap_err();
         assert!(refused.contains("environment"), "{tool}: {refused}");

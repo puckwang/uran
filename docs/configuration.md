@@ -470,7 +470,7 @@ flowchart LR
     | `peers` | 布林 | `false` | 同一棵樹的 Thread 可以[互傳訊息](web/threads.md#互傳訊息) |
 
 - `confirm_later` (省略為 `true`)：可以把先做的決定記成[追認](web/confirmations.md)；`false` 時 tool 不列出，已記下的仍可處理。在 WebUI 的 Agent 頁改，下一個回合生效，兩個方向都不算放寬
-- `retro` (省略為 `true`)：不順的回合後請 Agent 提出[檢討](improve.md#檢討)；`false` 時不請、tool 不列出，已核准的仍會載入。在 WebUI 的 Agent 頁改，下一個回合生效，兩個方向都不算放寬
+- `retro` (省略為 `true`)：不順的回合後請 Agent 提出[檢討](improve.md#檢討)；`false` 時不請、tool 不列出、不能[整理到 `CLAUDE.md`](improve.md#整理到-claudemd)，已核准的仍會載入。在 WebUI 的 Agent 頁改，下一個回合生效，兩個方向都不算放寬
 - `files` (省略為 `mac`)：檔案放在哪裡
     - `mac`：workspace 的資料夾
     - `vm`：[容器引擎的 volume](architecture.md#檔案放在虛擬機)。macOS 上讀寫大量小檔案較快，但 Finder 看不到，刪除或重建虛擬機時會一起刪除

@@ -9,6 +9,8 @@ flowchart LR
   T -->|不順時請 Agent 檢討| L["對話中的核准卡片"]
   L -->|你核准| F["lessons.md"]
   F -->|session 開始、清除或壓縮之後| T
+  F -->|你按「整理到 CLAUDE.md」並核准差異| C["Agent 的 CLAUDE.md"]
+  C -->|session 開始| T
 ```
 
 ## 檢討
@@ -56,6 +58,22 @@ Agent 以 [`propose_lesson`](mcp-tools.md#提出檢討) 提出，不等你回答
 - 最多 9,000 字元，超過時不能提出；已提出的核准不了，留在待辦，先移除幾則再核准。Claude Code 的 hook 輸出超過 10,000 字元時只給開頭一小段，所以先擋下
 - 每則的內容與原因各 500 字元，單行純文字；遮蔽已登記的秘密、移除看不見的字元
 
+## 整理到 CLAUDE.md
+
+檢討變多時，在 Agent 頁的 CLAUDE.md 區塊按「整理到 CLAUDE.md」。uran 開一段新對話，請 Agent 把檢討合併進它自己的 `CLAUDE.md` (`/workspace/<名稱>/CLAUDE.md`)。
+
+1. Agent 以 [`tidy_lessons`](mcp-tools.md#提出檢討) 讀 `CLAUDE.md` 與全部檢討，交出新的全文、整理了哪幾則與說明
+2. 核准卡片 (`tidy lessons`) 列出差異與要移除的檢討；會刪掉或改寫原有的內容時，寫出幾行。看過全文才能核准
+3. 你核准後，uran 寫入 `CLAUDE.md` 並移除整理過的檢討；新的對話才讀到
+
+- 只有你能決定，同[檢討的核准](#核准)。拒絕時什麼都不變
+- 等你核准時 `CLAUDE.md` 或那幾則檢討改過：不寫入，核准變成拒絕，請 Agent 重新整理
+- 寫不進去時兩邊都不變，uran 會再試
+- 寫入前的 `CLAUDE.md` 與檢討留在 `~/.uran/backups/memory/<名稱>/<時間>/`，和[同步記憶](hosts.md#寫入)共用最多 30 份，可以自己複製回去
+- `CLAUDE.md` 含已登記的秘密、不是 UTF-8 或超過 64 KB 時不能整理
+- [`retro`](configuration.md#agents名稱) 關閉時沒有按鈕，tool 也不能用；已核准的檢討照常載入
+- **寫進 `CLAUDE.md` 後 Agent 自己就能改**，不像 `lessons.md` 唯讀。一定要保留的，留在檢討
+
 ## 重複的狀況
 
 每個狀況有一個代號，只含種類，不含錯誤訊息、路徑或指令的內容。
@@ -90,6 +108,7 @@ Agent 以 [`propose_lesson`](mcp-tools.md#提出檢討) 提出，不等你回答
 |---|---|
 | `lesson_add` | Agent、核准的編號、內容的 SHA-256，`loosening: true` |
 | `lesson_remove` | Agent、檢討的編號 |
+| `lessons_tidy` | Agent、核准的編號、移除的檢討的編號、新的 `CLAUDE.md` 的 SHA-256，`loosening: true` |
 
 ## 限制
 

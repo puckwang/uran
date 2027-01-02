@@ -375,7 +375,7 @@ stateDiagram-v2
 | 等你的事：提問、通知、審核、追認 | [待辦](inbox.md) |
 | Agent 的留言、label 與 reviewer 在送出前給你審核 | [送出前的審核](reviews.md) |
 | Agent 先做、之後請你追認的決定 | [追認](confirmations.md) |
-| Agent 的檢討：提出、核准與移除 | [自我改善](../improve.md) |
+| Agent 的檢討：提出、核准、移除與整理到 `CLAUDE.md` | [自我改善](../improve.md) |
 | 前端 API、core 與 titania 的控制通道 | [API](api.md) |
 
 ## 權限
