@@ -70,10 +70,9 @@ fn in_vm(home: &Home, agent: &str) -> Result<bool> {
     crate::vm_files::placement(home).map(|p| p.contains_key(agent))
 }
 
-/// 讀取一個 Agent 的全部記憶檔。單一檔案不能收時略過並說明，不影響其他檔案
-pub fn read(home: &Home, workspace: &Path, agent: &str) -> Result<Read> {
-    let mut out = Read::default();
-    let mut names = vec![FOLDER.to_string(), LOCAL.to_string()];
+/// Claude Code 自己記的檔案 (`memory/<檔名>.md`)，與名稱不能收的
+fn note_names(home: &Home, agent: &str) -> Result<(Vec<String>, Vec<String>)> {
+    let (mut names, mut skipped) = (Vec::new(), Vec::new());
     let base = home.path(home::AGENT);
     if real_dirs(&base, &notes(agent)) {
         let dir = base.join(notes(agent));
@@ -83,13 +82,73 @@ pub fn read(home: &Home, workspace: &Path, agent: &str) -> Result<Read> {
                 Some(n) if valid(&n) => names.push(n),
                 // Claude Code 的其他檔案 (不是 .md) 本來就不收，不必說
                 Some(n) if !n.ends_with(".md") => {}
-                n => out.skipped.push(format!(
+                n => skipped.push(format!(
                     "{agent}/{}: invalid name",
                     n.unwrap_or_else(|| "(not UTF-8)".into())
                 )),
             }
         }
     }
+    Ok((names, skipped))
+}
+
+/// 一個記憶檔 ([`notes_of`])
+#[derive(Debug, PartialEq, Eq)]
+pub struct Note {
+    /// 檔名，不含 [`NOTES`]
+    pub file: String,
+    pub bytes: u64,
+    pub modified_ms: i64,
+    /// 太大、不是 UTF-8 或不能收時為 `None`
+    pub text: Option<String>,
+}
+
+/// Claude Code 自己記的檔案，最多 [`MAX_FILES`] 個；第二個值為還有沒列出的。不是一般檔案的不列
+pub fn notes_of(home: &Home, agent: &str) -> Result<(Vec<Note>, bool)> {
+    if !agents::valid_name(agent) {
+        return Err(Error::new(format!("{agent:?} is not an agent")));
+    }
+    let (mut names, _) = note_names(home, agent)?;
+    names.sort();
+    let more = names.len() > MAX_FILES;
+    names.truncate(MAX_FILES);
+    Ok((names.iter().filter_map(|n| note(home, agent, n)).collect(), more))
+}
+
+/// `name` 含 [`NOTES`]；沒有這個檔案或不是一般檔案時為 `None`
+pub fn note(home: &Home, agent: &str, name: &str) -> Option<Note> {
+    let file = name
+        .strip_prefix(NOTES)
+        .filter(|_| agents::valid_name(agent) && valid(name))?;
+    let (base, rel) = (home.path(home::AGENT), notes(agent).join(file));
+    if !real_dirs(&base, &notes(agent)) {
+        return None;
+    }
+    let m = std::fs::symlink_metadata(base.join(&rel))
+        .ok()
+        .filter(|m| m.is_file())?;
+    let text = home::read_under(&base, &rel, MAX_FILE).ok().flatten();
+    Some(Note {
+        file: file.into(),
+        bytes: m.len(),
+        modified_ms: m
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis() as i64),
+        text: text.and_then(|d| String::from_utf8(d).ok()),
+    })
+}
+
+/// 讀取一個 Agent 的全部記憶檔。單一檔案不能收時略過並說明，不影響其他檔案
+pub fn read(home: &Home, workspace: &Path, agent: &str) -> Result<Read> {
+    let (found, skipped) = note_names(home, agent)?;
+    let mut out = Read {
+        skipped,
+        ..Read::default()
+    };
+    let mut names = vec![FOLDER.to_string(), LOCAL.to_string()];
+    names.extend(found);
     names.sort();
     if names.len() > MAX_FILES {
         out.skipped.push(format!("{agent}: more than {MAX_FILES} memory files"));

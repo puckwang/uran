@@ -1406,8 +1406,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 207 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 207, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 211 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 211, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -2279,6 +2279,11 @@ fn admin_answer() -> Answer {
             "mirrors.list" => json!([{"project_id": 7, "project": "g/p", "bytes": 10, "fetched_ms": 1, "repos": 1}]),
             "claude.get" => json!({"memory": "# m", "settings": "{}"}),
             "claude.set" => json!({"saved": false, "needs_confirm": ["settings.json: hooks"]}),
+            "agents.memories" => {
+                json!({"files": [{"file": "MEMORY.md", "about": "", "bytes": 3, "lines": 1, "modified_ms": 1,
+                "sha256": "ab".repeat(32), "readable": true, "hits": [{"line": 1, "text": "x"}]}], "more": false})
+            }
+            "agents.memory" | "agents.memory_save" => json!({"text": "- x", "sha256": "ab".repeat(32)}),
             "agents.file" => json!({"text": "# review rules\n- be strict", "sha256": "ab".repeat(32)}),
             "forward.list" => json!([]),
             "forward.ports" => json!([{"environment": "default", "port": 3000, "process": ""}]),
@@ -2396,6 +2401,9 @@ async fn admin_views_have_a_fixed_structure() {
         ("/api/logs?service=egress-oberon&lines=500", "logs.get"),
         ("/api/learn", "learn.status"),
         ("/api/agents/detail?name=reviewer", "agents.get"),
+        ("/api/agents/memories?name=reviewer&q=", "agents.memories"),
+        ("/api/agents/memories?name=reviewer&q=pnpm", "agents.memories"),
+        ("/api/agents/memory?name=reviewer&file=MEMORY.md", "agents.memory"),
         ("/api/environments", "environments.list"),
         ("/api/mirrors", "mirrors.list"),
         ("/api/settings/claude", "claude.get"),
@@ -2896,6 +2904,59 @@ async fn auto_and_learn_writes_are_strict() {
             "/api/agents/file",
             r#"{"name":"a","file":"memory","text":"","base":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","base":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#,
         ),
+        (
+            "/api/agents/memory/delete",
+            r#"{"name":"a","file":"../a.md","base":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#,
+        ),
+        (
+            "/api/agents/memory/delete",
+            r#"{"name":"a","file":"a/b.md","base":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#,
+        ),
+        (
+            "/api/agents/memory/delete",
+            r#"{"name":"a","file":"a.txt","base":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#,
+        ),
+        (
+            "/api/agents/memory/delete",
+            r#"{"name":"a","file":".a.md","base":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#,
+        ),
+        (
+            "/api/agents/memory/delete",
+            r#"{"name":"a","file":"a\\b.md","base":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#,
+        ),
+        (
+            "/api/agents/memory/delete",
+            r#"{"name":"a","file":"a\u202e.md","base":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#,
+        ),
+        (
+            "/api/agents/memory/delete",
+            r#"{"name":"a","file":"a\u0000.md","base":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#,
+        ),
+        (
+            "/api/agents/memory/delete",
+            r#"{"name":"a","file":"A.MD","base":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#,
+        ),
+        (
+            "/api/agents/memory/save",
+            r#"{"name":"a","file":"a.md","text":"a\u202eb","base":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#,
+        ),
+        ("/api/agents/memory/save", r#"{"name":"a","file":"a.md","text":""}"#),
+        (
+            "/api/agents/memory/save",
+            r#"{"name":"a","file":"a.md","text":"","base":"0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF"}"#,
+        ),
+        (
+            "/api/agents/memory/save",
+            r#"{"name":"a","file":"a.md","text":"","base":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","file":"b.md"}"#,
+        ),
+        (
+            "/api/agents/memory/save",
+            r#"{"name":"../a","file":"a.md","text":"","base":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#,
+        ),
+        (
+            "/api/agents/memory/save",
+            r#"{"name":"a","file":"a.md","text":"","base":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","path":"/x"}"#,
+        ),
         ("/api/environments/delete", r#"{"name":"../x"}"#),
         ("/api/agents/rename", r#"{"name":"a","to":"../b"}"#),
         ("/api/agents/rename", r#"{"name":"a","to":"B"}"#),
@@ -3209,6 +3270,18 @@ async fn auto_and_learn_writes_are_strict() {
             r##"{"name":"rev","file":"memory","text":"# review rules\n- be strict","base":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"##,
             "agents.file",
             json!({"name": "rev", "file": "memory", "text": "# review rules\n- be strict", "base": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}),
+        ),
+        (
+            "/api/agents/memory/save",
+            r##"{"name":"rev","file":"a.md","text":"# a\n","base":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"##,
+            "agents.memory_save",
+            json!({"name": "rev", "file": "a.md", "text": "# a\n", "base": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}),
+        ),
+        (
+            "/api/agents/memory/delete",
+            r#"{"name":"rev","file":"a.md","base":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#,
+            "agents.memory_delete",
+            json!({"name": "rev", "file": "a.md", "base": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}),
         ),
         (
             "/api/settings/claude/save",
@@ -4589,6 +4662,30 @@ async fn chats_are_strict() {
         (r.json()["truncated"].clone(), r.json()["diff"].clone()),
         (json!(true), json!("a\n"))
     );
+    // Agent 的記憶：名稱、關鍵字與檔名在送出前檢查，檔名不能帶路徑；不能用 GET 寫入
+    let n = h.core.ops().len();
+    for q in [
+        "memories?name=main",
+        "memories?q=",
+        "memories?name=..%2Fx&q=",
+        "memories?name=main&q=a%E2%80%AEb",
+        "memories?name=main&q=&file=a.md",
+        "memory?name=main",
+        "memory?name=main&file=..%2Fa.md",
+        "memory?name=main&file=%2Fetc%2Fa.md",
+        "memory?name=main&file=a%5Cb.md",
+        "memory?name=main&file=.a.md",
+        "memory?name=main&file=a.json",
+        "memory?name=main&file=a%00.md",
+        "memory?name=main&file=%252e%252e%252fa",
+        "memory?name=main&file=a.md&file=b.md",
+        "memory/save",
+        "memory/delete",
+    ] {
+        let r = send(h.addr, "GET", &format!("/api/agents/{q}"), &l.get(), "").await;
+        assert!(matches!(r.status, 400 | 404 | 405), "{q}: {} {}", r.status, r.body);
+    }
+    assert_eq!(h.core.ops().len(), n, "nothing reaches the core");
     // 遠端控制的對話：唯讀，core 多給的欄位 502
     let remote = |q: &str| format!("/api/agents/remote-chat?{q}");
     let r = send(h.addr, "GET", &remote(&format!("name=main&id={ID}")), &l.get(), "").await;

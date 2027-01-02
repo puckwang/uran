@@ -25,6 +25,7 @@ use uran_web_proto::env_secret_files::{self, FileKeys, SecretFileSet};
 use uran_web_proto::env_secrets::{EnvSecretSet, check_name};
 use uran_web_proto::lobby;
 use uran_web_proto::mcp_servers::{self, McpAdd};
+use uran_web_proto::memory as mem;
 use uran_web_proto::registry::UpstreamView;
 use uran_web_proto::review::{
     ApprovalFull, DraftDelete, DraftIds, DraftList, DraftPublish, KeyWarning, Published, ReplyText, ReplyView,
@@ -1078,6 +1079,18 @@ async fn authed_api(
         Route::EnvironmentDelete => write_op!(Op::EnvironmentsDelete(try_parse!(structure(body)))),
         Route::AgentDelete => write_op!(Op::AgentsDelete(try_parse!(structure(body)))),
         Route::AgentLessonRemove => write_op!(Op::AgentsLessonRemove(try_parse!(structure(body)))),
+        Route::AgentMemories => {
+            let name = try_parse!(ag::Name::parse(param(q, "name")));
+            let q = try_parse!(Query::parse(param(q, "q")));
+            view!(mem::MemoryNotes, Op::AgentsMemories(mem::MemoryList { name, q }))
+        }
+        Route::AgentMemory => {
+            let name = try_parse!(ag::Name::parse(param(q, "name")));
+            let file = try_parse!(mem::NoteFile::parse(param(q, "file")));
+            view!(mem::MemoryText, Op::AgentsMemory(mem::MemoryGet { name, file }))
+        }
+        Route::AgentMemorySave => view!(mem::MemoryText, Op::AgentsMemorySave(try_parse!(structure(body)))),
+        Route::AgentMemoryDelete => write_op!(Op::AgentsMemoryDelete(try_parse!(structure(body)))),
         Route::EnvironmentRename => write_op!(Op::EnvironmentsRename(try_parse!(structure(body)))),
         Route::AgentRename => write_op!(Op::AgentsRename(try_parse!(structure(body)))),
         Route::TaskMr => {

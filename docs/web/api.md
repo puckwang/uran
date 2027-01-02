@@ -31,6 +31,10 @@
 | | 開模式、多了可指揮的 Agent (含改成 `*`)、層數變大、多了代你核准的請求、`conduct` 放寬為放寬 (稽核記 `loosening`) |
 | `POST /api/agents/file` | 寫入 `CLAUDE.md` 或 Tool 權限：`{name, file: memory\|settings, text, base}`，`base` 為開頁時 `memory_sha256` 或 `settings_sha256`；檔案之後被改過時 409。回傳 `{text, sha256}`：存好的內容在頁面上的樣子 (遮蔽秘密與隱藏字元) 與它的 SHA-256，作為接著儲存的 `base` |
 | `POST /api/agents/lesson-remove` | 移除一則檢討：`{name, id}` |
+| `GET /api/agents/memories?name=&q=` | Agent 的[記憶](screens.md#agent-頁)：`{files: [{file, about, bytes, lines, modified_ms, sha256, readable, hits: [{line, text}]}], more}`。`q` 最多 100 字，比對檔名與遮蔽後的內容，空的列出全部；`hits` 最多 2 行；最多 500 個檔案，還有時 `more` 為 `true` |
+| `GET /api/agents/memory?name=&file=` | 一個記憶檔 `{text, sha256}`；`file` 只能是檔名 |
+| `POST /api/agents/memory/save` | 修改已有的記憶檔：`{name, file, text, base}`，`base` 為讀到時的 `sha256`，之後被改過或 Agent 有回合在執行時 409。回傳 `{text, sha256}` |
+| `POST /api/agents/memory/delete` | 刪除記憶檔：`{name, file, base}`，409 同上 |
 | `POST /api/agents/delete` | 刪除 Agent：`{name}` |
 | | 有 session、持有或被指定任務時拒絕 |
 | `POST /api/agents/rename` | Agent 改名：`{name, to}`，條件同 `uran agent --rename` |

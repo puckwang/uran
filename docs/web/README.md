@@ -436,6 +436,7 @@ stateDiagram-v2
 | 新增、修改、改名、刪除 Agent | `agents.save`、`agents.rename`、`agents.delete` |
 | 寫入 Agent 的 `CLAUDE.md` 與 Tool 權限 | `agents.file` |
 | 移除 Agent 的檢討 | `agents.lesson_remove` |
+| 查看、搜尋、修改、刪除 Agent 的記憶 | `agents.memories`、`agents.memory`、`agents.memory_save`、`agents.memory_delete` |
 | 新增、修改、改名、刪除 Environment | `environments.save`、`environments.rename`、`environments.delete` |
 | 新增、換值、改說明、暫停、恢復、移除給 agent 的 secret | `env_secrets.set`、`env_secrets.pause`、`env_secrets.unset` |
 | 新增、更換、改說明與遮蔽、暫停、恢復、移除給 agent 的機密檔案 | `env_secret_files.set`、`env_secret_files.pause`、`env_secret_files.unset` |

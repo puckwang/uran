@@ -73,6 +73,10 @@ pub enum Route {
     AgentDelete,
     /// 移除一則核准的檢討
     AgentLessonRemove,
+    AgentMemories,
+    AgentMemory,
+    AgentMemorySave,
+    AgentMemoryDelete,
     EnvironmentRename,
     AgentRename,
     TaskMr,
@@ -288,24 +292,26 @@ impl Route {
             Login | Logout | AddTask | CancelTask(_) | RequeueTask(_) | ReopenTask(_) | Decide(..) | NetworkAllow
             | NetworkRemove | NetworkPause | PackagesAllow | PackagesRemove | PackagesPause | CspReport
             | SecretsSet | SecretsCopy | ConfigSave | ConfigCheck | ConfigCancel | AgentSave | AgentFile
-            | EnvironmentSave | EnvironmentDelete | AgentDelete | AgentLessonRemove | EnvironmentRename
-            | AgentRename | TaskMr | TaskDispatch | TaskTransfer | TaskAnswer | ClaudeSave | ClaudeAdd
-            | ClaudeAddConfirm | ClaudeRemove | ClaudeUpdate | MarketAdd | MarketRemove | MarketBrowse
-            | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview | SystemApply | ForwardStart
-            | ForwardDb | ForwardStop | HostPort | FollowDrop | LearnStart | LearnStop | LearnApply | DecoyAck
-            | SessionsRevoke | Stream | TaskDraftPublish(_) | TaskDraftDelete(_) | ChatsStart | ChatsSend
-            | ChatsBrowserHold | ChatsBrowserInput | ChatsJobStop | ChatsStop | ChatsClose | ChatsReopen
-            | ChatsRename | ChatsModel | ChatsUnqueue | ChatsSendNow | ChatsUpload | ChatsPermit | UpstreamsAdd
-            | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | UpstreamsCredential | PermissionsSet
-            | ToolScanSave | ToolScanRemove | ToolScanRelease | ToolScanTry | ReposRemove | MirrorsDelete
-            | CleanupRun | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen | SchedulesSave | SchedulesAct
-            | SshScan | FlowsSave | FlowsRemove | FlowsRestore | FlowsStart | FlowsAct | LobbySend | LobbyAct
-            | SshAdd | SshEdit | SshRemove | SshPause | EnvSecretsSet | EnvSecretsUnset | EnvSecretFileSet
-            | EnvSecretFileUnset | EnvSecretsPause | EnvSecretFilesPause | EnvSecretFileInspect | McpAdd
-            | McpRemove | SystemRestart | EnvComponentsSave | EnvComponentVersions | PackagesInfo
-            | EnvComponentsCheck | RestoredDecide | ConfirmationsAct | ConfirmationsChange | ReviewsDecide
-            | ReviewsSubmit | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude | HostServerStop | HostEgress
-            | ChatsFiles | ChatsFileOpen | ChatsUnsend | MemoriesDecide | DbPairAct => Method::POST,
+            | EnvironmentSave | EnvironmentDelete | AgentDelete | AgentLessonRemove | AgentMemorySave
+            | AgentMemoryDelete | EnvironmentRename | AgentRename | TaskMr | TaskDispatch | TaskTransfer
+            | TaskAnswer | ClaudeSave | ClaudeAdd | ClaudeAddConfirm | ClaudeRemove | ClaudeUpdate | MarketAdd
+            | MarketRemove | MarketBrowse | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview
+            | SystemApply | ForwardStart | ForwardDb | ForwardStop | HostPort | FollowDrop | LearnStart | LearnStop
+            | LearnApply | DecoyAck | SessionsRevoke | Stream | TaskDraftPublish(_) | TaskDraftDelete(_)
+            | ChatsStart | ChatsSend | ChatsBrowserHold | ChatsBrowserInput | ChatsJobStop | ChatsStop | ChatsClose
+            | ChatsReopen | ChatsRename | ChatsModel | ChatsUnqueue | ChatsSendNow | ChatsUpload | ChatsPermit
+            | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | UpstreamsCredential
+            | PermissionsSet | ToolScanSave | ToolScanRemove | ToolScanRelease | ToolScanTry | ReposRemove
+            | MirrorsDelete | CleanupRun | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen
+            | SchedulesSave | SchedulesAct | SshScan | FlowsSave | FlowsRemove | FlowsRestore | FlowsStart
+            | FlowsAct | LobbySend | LobbyAct | SshAdd | SshEdit | SshRemove | SshPause | EnvSecretsSet
+            | EnvSecretsUnset | EnvSecretFileSet | EnvSecretFileUnset | EnvSecretsPause | EnvSecretFilesPause
+            | EnvSecretFileInspect | McpAdd | McpRemove | SystemRestart | EnvComponentsSave | EnvComponentVersions
+            | PackagesInfo | EnvComponentsCheck | RestoredDecide | ConfirmationsAct | ConfirmationsChange
+            | ReviewsDecide | ReviewsSubmit | ChatsResumeNow | ChatsResumeCancel | SystemUpdateClaude
+            | HostServerStop | HostEgress | ChatsFiles | ChatsFileOpen | ChatsUnsend | MemoriesDecide | DbPairAct => {
+                Method::POST
+            }
             _ => Method::GET,
         }
     }
@@ -335,7 +341,7 @@ impl Route {
             | Route::PermissionsSet
             | Route::ToolScanSave
             | Route::ToolScanTry => LEARN_BODY,
-            Route::AgentFile | Route::TaskMr | Route::TaskAnswer => DOCUMENT_BODY,
+            Route::AgentFile | Route::AgentMemorySave | Route::TaskMr | Route::TaskAnswer => DOCUMENT_BODY,
             // 批次分派：50 項 (專案最長 255) 與 16 KiB 的內文
             Route::TaskDispatch => DISPATCH_BODY,
             // 對話的文字 64 KiB (跳脫後最多約兩倍)
@@ -492,6 +498,8 @@ impl Route {
             | Route::ConfirmationsContext
             | Route::ReviewsContext => Some(&["id"]),
             Route::AgentDetail => Some(&["name"]),
+            Route::AgentMemories => Some(&["name", "q"]),
+            Route::AgentMemory => Some(&["name", "file"]),
             Route::Dashboard => Some(&["range"]),
             Route::Usage => Some(&["range", "agent", "tool"]),
             Route::UsageSession => Some(&["agent", "session"]),
@@ -537,7 +545,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 190] = [
+pub const FIXED: [(&str, Route); 194] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -581,6 +589,10 @@ pub const FIXED: [(&str, Route); 190] = [
     ("/api/agents/remote-chat", Route::AgentRemoteChat),
     ("/api/agents/delete", Route::AgentDelete),
     ("/api/agents/lesson-remove", Route::AgentLessonRemove),
+    ("/api/agents/memories", Route::AgentMemories),
+    ("/api/agents/memory", Route::AgentMemory),
+    ("/api/agents/memory/save", Route::AgentMemorySave),
+    ("/api/agents/memory/delete", Route::AgentMemoryDelete),
     ("/api/environments/rename", Route::EnvironmentRename),
     ("/api/environments/ssh/scan", Route::SshScan),
     ("/api/environments/ssh/add", Route::SshAdd),

@@ -447,6 +447,10 @@ export interface Responses {
   "GET /api/agents/remote-chat": RemoteLog;
   "POST /api/agents/save": Record<string, never>;
   "POST /api/agents/file": AgentFileSaved;
+  "GET /api/agents/memories": MemoryNotes;
+  "GET /api/agents/memory": MemoryText;
+  "POST /api/agents/memory/save": MemoryText;
+  "POST /api/agents/memory/delete": Record<string, never>;
   "POST /api/agents/delete": Record<string, never>;
   "GET /api/environments": EnvironmentView[];
   "POST /api/environments/save": Record<string, never>;
@@ -2635,6 +2639,33 @@ export interface UsageSessionView {
   found: boolean;
   main: TraceView | null;
   subagents: TraceView[];
+}
+
+/** GET /api/agents/memories：Claude Code 自己記的檔案 */
+export interface MemoryNotes {
+  files: MemoryNote[];
+  /** 檔案太多，沒有全部列出 */
+  more: boolean;
+}
+
+export interface MemoryNote {
+  file: string;
+  /** 在記什麼 (front matter 的 description 或第一行) */
+  about: string;
+  bytes: number;
+  lines: number;
+  modified_ms: number;
+  sha256: string;
+  /** false：讀不到內容，只能刪除 */
+  readable: boolean;
+  /** 找到關鍵字的前幾行 */
+  hits: { line: number; text: string }[];
+}
+
+/** GET /api/agents/memory 與儲存的結果；`sha256` 是下一次儲存的 `base` */
+export interface MemoryText {
+  text: string;
+  sha256: string;
 }
 
 /** 你核准過的檢討：這個 Agent 之後的 session 都會讀到 (docs/improve.md) */

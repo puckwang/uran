@@ -511,6 +511,10 @@ pub enum Op {
     AgentsDelete(ByName),
     /// 移除一則核准的檢討
     AgentsLessonRemove(crate::agents::LessonRemove),
+    AgentsMemories(crate::memory::MemoryList),
+    AgentsMemory(crate::memory::MemoryGet),
+    AgentsMemorySave(crate::memory::MemorySave),
+    AgentsMemoryDelete(crate::memory::MemoryDelete),
     EnvironmentsRename(Rename),
     AgentsRename(Rename),
     /// 把 MR 指定給 Agent (amend 任務)、把 claim 中的任務轉給另一個 Agent
@@ -782,6 +786,10 @@ impl Op {
             Op::EnvironmentsDelete(_) => "environments.delete",
             Op::AgentsDelete(_) => "agents.delete",
             Op::AgentsLessonRemove(_) => "agents.lesson_remove",
+            Op::AgentsMemories(_) => "agents.memories",
+            Op::AgentsMemory(_) => "agents.memory",
+            Op::AgentsMemorySave(_) => "agents.memory_save",
+            Op::AgentsMemoryDelete(_) => "agents.memory_delete",
             Op::EnvironmentsRename(_) => "environments.rename",
             Op::AgentsRename(_) => "agents.rename",
             Op::TasksMr(_) => "tasks.mr",
@@ -1099,6 +1107,10 @@ impl Op {
             | Op::GitLabSeen(_)
             | Op::PackagesInfo(_)
             | Op::AgentsLessonRemove(_)
+            | Op::AgentsMemories(_)
+            | Op::AgentsMemory(_)
+            | Op::AgentsMemorySave(_)
+            | Op::AgentsMemoryDelete(_)
             | Op::ChatsJobs(_)
             | Op::ChatsJobLog(_)
             | Op::ChatsJobStop(_)
@@ -1234,6 +1246,8 @@ impl Op {
                 | Op::EnvironmentsDelete(_)
                 | Op::AgentsDelete(_)
                 | Op::AgentsLessonRemove(_)
+                | Op::AgentsMemorySave(_)
+                | Op::AgentsMemoryDelete(_)
                 | Op::EnvironmentsRename(_)
                 | Op::AgentsRename(_)
                 | Op::TasksMr(_)
@@ -1425,6 +1439,10 @@ impl Op {
             Op::TasksDraftDelete(a) => serde_json::to_value(a),
             Op::AgentsGet(a) | Op::EnvironmentsDelete(a) | Op::AgentsDelete(a) => serde_json::to_value(a),
             Op::AgentsLessonRemove(a) => serde_json::to_value(a),
+            Op::AgentsMemories(a) => serde_json::to_value(a),
+            Op::AgentsMemory(a) => serde_json::to_value(a),
+            Op::AgentsMemorySave(a) => serde_json::to_value(a),
+            Op::AgentsMemoryDelete(a) => serde_json::to_value(a),
             Op::EnvironmentsRename(a) | Op::AgentsRename(a) => serde_json::to_value(a),
             Op::AgentsSave(a) => serde_json::to_value(a),
             Op::AgentsFile(a) => serde_json::to_value(a),
@@ -1690,6 +1708,10 @@ impl Request {
             "environments.delete" => Op::EnvironmentsDelete(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.delete" => Op::AgentsDelete(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.lesson_remove" => Op::AgentsLessonRemove(args(raw.args).map_err(|e| (Some(id), e))?),
+            "agents.memories" => Op::AgentsMemories(args(raw.args).map_err(|e| (Some(id), e))?),
+            "agents.memory" => Op::AgentsMemory(args(raw.args).map_err(|e| (Some(id), e))?),
+            "agents.memory_save" => Op::AgentsMemorySave(args(raw.args).map_err(|e| (Some(id), e))?),
+            "agents.memory_delete" => Op::AgentsMemoryDelete(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.rename" => Op::EnvironmentsRename(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.rename" => Op::AgentsRename(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.mr" => Op::TasksMr(args(raw.args).map_err(|e| (Some(id), e))?),
@@ -2566,6 +2588,8 @@ mod tests {
             r#"{"id":21,"op":"agents.remote_chat","actor":"uran","args":{"name":"main","id":"01234567-89ab-cdef-0123-456789abcdef"}}"#,
             r#"{"id":22,"op":"environments.list","actor":"uran","args":{}}"#,
             r#"{"id":20,"op":"agents.lesson_remove","actor":"uran","args":{"name":"main","id":7}}"#,
+            r#"{"id":20,"op":"agents.memories","actor":"uran","args":{"name":"main","q":"pnpm"}}"#,
+            r#"{"id":20,"op":"agents.memory","actor":"uran","args":{"name":"main","file":"MEMORY.md"}}"#,
             r#"{"id":23,"op":"environments.delete","actor":"uran","args":{"name":"web"}}"#,
             r#"{"id":23,"op":"agents.delete","actor":"uran","args":{"name":"web"}}"#,
             r#"{"id":23,"op":"agents.rename","actor":"uran","args":{"name":"web","to":"dev"}}"#,

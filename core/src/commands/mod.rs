@@ -13,6 +13,7 @@ macro_rules! dlog {
 
 mod agent;
 pub mod agent_dbs;
+mod agent_memory;
 mod audit;
 pub mod backup;
 mod browser_view;

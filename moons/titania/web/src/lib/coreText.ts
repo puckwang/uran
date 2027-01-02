@@ -609,6 +609,11 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   [/^memory is being synced; try again in a moment/, () => "正在同步記憶，請稍後再試"],
   [/^the memory of (\S+) is larger than 4 MiB$/, (m) => `${m[1]} 的記憶超過 4 MiB`],
   [/^(\S+) has more than ([0-9]+) memory files; remove some$/, (m) => `${m[1]} 的記憶檔超過 ${m[2]} 個，請刪除一些`],
+  // Agent 頁的記憶 (agent_memory.rs)
+  [/^the memory changed after it was loaded/, () => "這份記憶剛才被改過 (可能是 Agent 自己改的)，所以沒有動到它。讀入最新內容後再試"],
+  [/^the agent is working; change its memory/, () => "Agent 正在工作，這時改會和它互相覆蓋。等它做完再試"],
+  [/^no memory file (.+)$/, (m) => `${m[1]} 已經不在了`],
+  [/^this memory file cannot be read as text/, () => "讀不到內容：超過 256 KiB，或不是一般的文字檔"],
   // 資料庫的一主一備 (db_choice.rs、db_pair.rs)
   [/^uran has not checked the other database yet/, () => "還沒看到另一台的資料庫。確認兩台的 uran 都在執行，一分鐘後再試"],
   [/^decide this on the computer that added the other one/, () => "請在 manager 操作"],

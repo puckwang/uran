@@ -2,6 +2,7 @@ import { splitFar } from "../lib/hostScope";
 import { HostTag, useGo, useHostApi, HostScope, useHost, useHref, type Href, useReadOnly, useRemotes } from "../lib/hosts";
 import { BUILTIN_TOOLS, TOOLS_HELP } from "../lib/builtinTools";
 import { editorKind, FileEditor } from "../components/FileEditor";
+import { AgentMemory } from "./AgentMemory";
 import { AgentRepos } from "./AgentRepos";
 import { AgentChats } from "./Chats";
 import { UsageView as UsageStats } from "./Usage";
@@ -1025,7 +1026,7 @@ function AgentUsageSection({ agent, usage, init = AGENT_USAGE_QUERY, from, refre
   );
 }
 
-/** Agent 的詳細頁 (#/agents/<名稱>[?section=<區塊>[&<篩選>]])：左側選單切換區塊 (模式、執行、Context、Tool、Tool 權限、CLAUDE.md、用量、對話、Repository、程序) */
+/** Agent 的詳細頁 (#/agents/<名稱>[?section=<區塊>[&<篩選>]])：左側選單切換區塊 (模式、執行、Context、Tool、Tool 權限、CLAUDE.md、記憶、用量、對話、Repository、程序) */
 export function AgentPage({ name, section: asked, usage: usageInit, q = "", from }: { name: string; section?: AgentSection; usage?: UsageQuery; q?: string; from?: object }) {
   const api = useHostApi();
   const href = useHref();
@@ -1119,7 +1120,7 @@ export function AgentPage({ name, section: asked, usage: usageInit, q = "", from
                 }}
               />
             )}
-            {/* 兩個編輯器一直掛著、只隱藏另一個：切換區塊不丟掉未儲存的草稿 */}
+            {/* 編輯器一直掛著、只隱藏沒在看的：切換區塊不丟掉未儲存的草稿 */}
             {d && (
               <div id="ag-sec-permissions" tabIndex={-1} className="ag-files" hidden={section !== "permissions"}>
                 <AgentFile name={name} file="settings" text={d.settings} base={d.settings_sha256} loaded={d} loadedAt={detail.at} onSaved={detail.reload} />
@@ -1129,6 +1130,11 @@ export function AgentPage({ name, section: asked, usage: usageInit, q = "", from
               <div id="ag-sec-claude" tabIndex={-1} className="ag-files" hidden={section !== "claude"}>
                 <AgentFile name={name} file="memory" text={d.memory} base={d.memory_sha256} loaded={d} loadedAt={detail.at} onSaved={detail.reload} />
                 <AgentLessons name={name} lessons={d.lessons ?? []} tidy={d.retro ?? true} onRemoved={detail.reload} />
+              </div>
+            )}
+            {d && (
+              <div id="ag-sec-memory" tabIndex={-1} className="ag-files" hidden={section !== "memory"}>
+                <AgentMemory agent={name} active={section === "memory"} refresh={refreshed} />
               </div>
             )}
             {d && section === "usage" && <AgentUsageSection agent={name} usage={d.usage} init={usageInit} from={from} refresh={refreshed} />}
@@ -1182,6 +1188,7 @@ export const AGENT_SECTION_LABEL: Record<AgentSection, string> = {
   tools: "Tool",
   permissions: "Tool 權限",
   claude: "CLAUDE.md",
+  memory: "記憶",
   usage: "用量",
   chats: "對話",
   repos: "Repository",

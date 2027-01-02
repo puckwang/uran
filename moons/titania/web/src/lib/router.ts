@@ -76,8 +76,8 @@ export type FlowOpen = { kind: "flow"; id: number } | { kind: "new" } | { kind: 
 export type ClaudeFile = ClaudeUserFile;
 
 /** Agent 頁左側選單的區塊 (`?section=`)：procs 只在有程序時出現 */
-export type AgentSection = "basic" | "modes" | "run" | "context" | "tools" | "permissions" | "claude" | "usage" | "chats" | "repos" | "procs";
-export const AGENT_SECTIONS: readonly AgentSection[] = ["basic", "modes", "run", "context", "tools", "permissions", "claude", "usage", "chats", "repos", "procs"];
+export type AgentSection = "basic" | "modes" | "run" | "context" | "tools" | "permissions" | "claude" | "memory" | "usage" | "chats" | "repos" | "procs";
+export const AGENT_SECTIONS: readonly AgentSection[] = ["basic", "modes", "run", "context", "tools", "permissions", "claude", "memory", "usage", "chats", "repos", "procs"];
 
 /** 環境頁左側選單的區塊 (`?section=`) */
 export type EnvSection = "domains" | "packages" | "container" | "secrets" | "mcp" | "ssh" | "components" | "claude";

@@ -6914,6 +6914,98 @@ button.ch-opt:disabled {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* Agent 頁的記憶 */
+.am-search {
+  margin-bottom: 8px;
+}
+.am-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.am-list > li {
+  border-top: 1px solid var(--line);
+}
+.am-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+}
+.am-row > .icon-btn {
+  flex: none;
+}
+.am-name {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 4px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.am-name:hover {
+  background: var(--hover);
+}
+.am-name > .icon {
+  flex: none;
+  margin-top: 3px;
+}
+.am-main {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+.am-hit {
+  color: var(--dim);
+  font-size: 12px;
+}
+.am-side {
+  flex: none;
+  display: grid;
+  justify-items: end;
+  color: var(--dim);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.am-side .warn,
+.am-size.warn,
+.am-cut {
+  color: var(--warn);
+}
+.am-size {
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+.am-edit {
+  margin: 0;
+  padding: 4px 0 12px 28px;
+}
+@media (max-width: 700px) {
+  .am-name {
+    flex-wrap: wrap;
+  }
+  .am-main {
+    flex-basis: calc(100% - 28px);
+  }
+  .am-side {
+    display: flex;
+    gap: 12px;
+    padding-left: 24px;
+  }
+  .am-edit {
+    padding-left: 0;
+  }
+}
+
 .ag-lessons {
   margin: 0;
   padding: 0;

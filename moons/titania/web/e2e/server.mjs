@@ -1986,6 +1986,33 @@ async function handleApi(req, res, url) {
     if (!a) return send(res, 409, { error: `agent ${name} does not exist` });
     return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, coordinates: a.coordinates ?? [], handoff_to: a.handoff_to ?? [], mcp: a.mcp ?? [], modes: a.modes ?? [], thread_depth: a.thread_depth ?? 1, approves: a.approves ?? ["comment", "push", "create_mr"], ...(a.conduct ? { conduct: a.conduct } : {}), effort: a.effort ?? null, icon: a.icon ?? null, ...lookOf(a), parallel: a.parallel ?? 1, compact: a.compact ?? null, compact_tokens: a.compact_tokens ?? null, context_1m: a.context_1m ?? null, subagent_model: a.subagent_model ?? null, read_gate: a.read_gate ?? null, pending_approvals: a.pending_approvals ?? null, pending_per_action: a.pending_per_action ?? null, ...(a.notify == null ? {} : { notify: a.notify }), confirm_later: a.confirm_later ?? true, retro: a.retro ?? true, tune_self: a.tune_self ?? true, propose_setting: a.propose_setting ?? true, draft_issue: a.draft_issue ?? true, uran_skill: a.uran_skill ?? true, ...(a.files_now === null ? {} : { files: { want: a.files ?? "mac", now: a.files_now ?? "mac", ...(a.files_problem ? { problem: a.files_problem } : {}) } }), remote: a.remote ?? false, disabled_tools: a.disabled_tools ?? [], lessons: a.lessons ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
   }
+  // Agent 的記憶 (core 的 agent_memory.rs)
+  if (path.startsWith("/api/agents/memor")) {
+    const b = method === "POST" ? await readBody(req) : Object.fromEntries(url.searchParams);
+    const notes = (state.agents[b.name].notes ??= {});
+    const at = (f) => notes[f]?.modified_ms ?? Date.now();
+    const sha = (f) => sha256(notes[f].text ?? `big${notes[f].bytes}`);
+    if (path === "/api/agents/memories") {
+      const q = b.q.toLowerCase();
+      const files = Object.entries(notes).map(([file, n]) => {
+        const text = n.text ?? "";
+        const lines = text === "" ? [] : text.replace(/\n$/, "").split("\n");
+        const hits = q === "" ? [] : lines.flatMap((l, i) => (l.toLowerCase().includes(q) ? [{ line: i + 1, text: l.slice(0, 100) }] : [])).slice(0, 2);
+        return { file, about: n.about ?? "", bytes: n.bytes ?? Buffer.byteLength(text), lines: lines.length, modified_ms: at(file), sha256: sha(file), readable: n.text !== undefined, hits };
+      });
+      return send(res, 200, { files: files.filter((f) => q === "" || f.hits.length > 0 || f.file.toLowerCase().includes(q)).sort((x, y) => (x.file < y.file ? -1 : 1)), more: false });
+    }
+    if (!notes[b.file]) return send(res, 409, { error: `no memory file ${b.file}` });
+    if (path === "/api/agents/memory") return send(res, 200, { text: notes[b.file].text, sha256: sha(b.file) });
+    if (b.base !== sha(b.file)) return send(res, 409, { error: "the memory changed after it was loaded (for example by the agent); load it again" });
+    if (path === "/api/agents/memory/save") {
+      notes[b.file] = { about: notes[b.file].about, text: b.text };
+      return send(res, 200, { text: b.text, sha256: sha(b.file) });
+    }
+    delete notes[b.file];
+    if (notes["MEMORY.md"]) notes["MEMORY.md"].text = notes["MEMORY.md"].text.split("\n").filter((l) => !l.includes(`](${b.file})`)).join("\n");
+    return send(res, 200, {});
+  }
   if (path === "/api/agents/lesson-remove" && method === "POST") {
     const b = await readBody(req);
     const a = state.agents[b.name];
@@ -3605,6 +3632,26 @@ const server = createServer(async (req, res) => {
       return send(res, 200, {});
     }
     // main 核准過的檢討 (docs/improve.md)：count 則，chars 是每則的字數
+    // main 的記憶：?index=行數 為目錄的長度，?set=檔名&text= 像 Agent 一樣改一個檔案 (沒有 text 為刪除)
+    if (url.pathname === "/__e2e/agent-memory") {
+      const p = url.searchParams;
+      if (p.has("set")) {
+        if (p.has("text")) state.agents.main.notes[p.get("set")] = { about: "Agent 改的", text: p.get("text") };
+        else delete state.agents.main.notes[p.get("set")];
+        return send(res, 200, {});
+      }
+      const day = 86400_000;
+      const index = ["# 記憶", "", "- [用 pnpm](package-manager.md) — 這個專案用 pnpm，不用 npm", "- [測試](testing.md) — 測試前先啟動 Redis", "- [API 慣例](api-conventions.md) — 路徑、錯誤格式與分頁"];
+      while (index.length < Number(p.get("index") ?? 0)) index.push(`- [第 ${index.length} 項](topic-${index.length}.md) — 說明`);
+      state.agents.main.notes = {
+        "MEMORY.md": { text: index.join("\n") + "\n", modified_ms: Date.now() - 3600_000 },
+        "package-manager.md": { about: "這個專案用 pnpm，不用 npm", text: "---\nname: package-manager\ndescription: 這個專案用 pnpm，不用 npm\ntype: project\n---\n\n安裝與執行 script 都用 `pnpm`。\nCI 也是。\n", modified_ms: Date.now() - 2 * day },
+        "testing.md": { about: "測試前先啟動 Redis", text: "# 測試前先啟動 Redis\n\n`docker compose up -d redis` 之後再 `pnpm test`。\n", modified_ms: Date.now() - 9 * day },
+        "api-conventions.md": { about: "路徑、錯誤格式與分頁的慣例", text: Array.from({ length: 412 }, (_, i) => `- 第 ${i + 1} 條：GET /v1/items/${i} 回傳 JSON，錯誤寫在 error`).join("\n") + "\n", modified_ms: Date.now() - 5 * day },
+        "old-dump.md": { bytes: 400 * 1024, modified_ms: Date.now() - 30 * day },
+      };
+      return send(res, 200, {});
+    }
     if (url.pathname === "/__e2e/lessons") {
       const n = Number(url.searchParams.get("count") ?? 2);
       const long = "長".repeat(Number(url.searchParams.get("chars") ?? 0));
@@ -3621,6 +3668,7 @@ const server = createServer(async (req, res) => {
       state.hostCalls = [];
       state.hostOn = [];
       delete state.agents.main.lessons;
+      delete state.agents.main.notes;
       state.remote = remoteView("starting");
       state.build = "0123456789abcdef";
       state.browserTab = null;

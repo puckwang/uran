@@ -356,9 +356,9 @@ test("Agent：新增、編輯設定 (Environment、Permission mode)、CLAUDE.md 
   expect(Math.abs(formBox.x + formBox.width - (saveBox.x + saveBox.width))).toBeLessThan(2);
   // 沒有修改時停用
   await expect(saveAgent).toBeDisabled();
-  // 左側選單：基本資料、模式、執行、Context、Tool、Tool 權限、CLAUDE.md、用量、對話、Repository (沒有程序時不列)；預設為基本資料
+  // 左側選單：基本資料、模式、執行、Context、Tool、Tool 權限、CLAUDE.md、記憶、用量、對話、Repository (沒有程序時不列)；預設為基本資料
   const menu = page.getByRole("navigation", { name: "Agent 的區塊" });
-  await expect(menu.getByRole("link")).toHaveText(["基本資料", "模式", "執行", "Context", "Tool", "Tool 權限", "CLAUDE.md", "用量", "對話", "Repository"]);
+  await expect(menu.getByRole("link")).toHaveText(["基本資料", "模式", "執行", "Context", "Tool", "Tool 權限", "CLAUDE.md", "記憶", "用量", "對話", "Repository"]);
   await expect(menu.getByRole("link", { name: "基本資料" })).toHaveAttribute("aria-current", "page");
   await expect(form.getByRole("region", { name: "基本資料" })).toBeVisible();
   await expect(form.getByRole("region", { name: "執行" })).toBeHidden();

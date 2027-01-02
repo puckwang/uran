@@ -8,6 +8,7 @@ use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uran_web_proto::Username;
@@ -37,7 +38,7 @@ const MAX_AGENT: usize = 4 * 1024 * 1024;
 const MAX_BODY: u64 = 64 * 1024 * 1024;
 /// 待辦一次最多列多少文字 (控制通道一行的上限為 1 MiB)
 const MAX_VIEW: usize = 300 * 1024;
-/// Claude Code 只載入記憶索引的前面這些
+/// Claude Code 只載入記憶索引的前面這些 (WebUI 的 `lib/agentMemory.ts` 相同)
 const INDEX_LINES: usize = 200;
 const INDEX_BYTES: usize = 25 * 1024;
 
@@ -56,6 +57,9 @@ pub fn decided() -> u64 {
 pub struct Sent {
     files: Option<Texts>,
     held: Vec<String>,
+    /// 那一台在 Agent 頁刪除、現在也沒有的 ([`dropped`])
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    dropped: BTreeSet<String>,
 }
 pub type Theirs = BTreeMap<String, std::result::Result<Sent, String>>;
 
@@ -246,6 +250,56 @@ pub(super) fn keep(home: &Home, agent: &str, old: &[(&str, &str)]) -> Result<()>
     Ok(())
 }
 
+/// [`dropped`] 的位置：和各台的狀況並列，主機的名稱不會有 `@`
+const PAGE: &str = "@page";
+
+/// 你在這台的 Agent 頁刪除、現在也沒有的檔案：全部刪光時也是刪除，不當成遺失 ([`lost`])
+fn dropped(home: &Home, agent: &str, here: &Texts) -> BTreeSet<String> {
+    let mut all: BTreeSet<String> = load(home, PAGE, agent);
+    all.retain(|n| !here.contains_key(n));
+    all
+}
+
+/// 你在 Agent 頁修改或刪除 (`None`)。`check` 看現在的檔案，決定要寫入什麼；寫入前留下原本的內容，之後立即同步。
+/// Agent 有回合在執行時拒絕：它寫得到那個資料夾，會互相覆蓋，也可能在寫入的途中換掉目錄
+pub(super) fn edit(
+    home: &Home,
+    cfg: &Config,
+    agent: &str,
+    check: impl FnOnce() -> std::result::Result<BTreeMap<String, Option<String>>, String>,
+) -> std::result::Result<(), String> {
+    let _lock = lock(home).map_err(|e| e.0)?;
+    let busy = Store::open(home).and_then(|s| s.agent_running(agent));
+    if busy.map_err(web::internal)? {
+        return Err("the agent is working; change its memory after the turn ends".into());
+    }
+    let files = check()?;
+    let old: Vec<(&str, String)> = files
+        .keys()
+        .filter_map(|n| Some((n.as_str(), memory::note(home, agent, n)?.text?)))
+        .collect();
+    let run = || -> Result<()> {
+        let old: Vec<_> = old.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        keep(home, agent, &old)?;
+        if files.values().any(Option::is_none) {
+            // 先記下再刪除：中斷時頂多多記，檔案還在的不算
+            clear_gone(home, PAGE, cfg);
+            let mut all: BTreeSet<String> = load(home, PAGE, agent);
+            all.retain(|n| memory::note(home, agent, n).is_none());
+            all.extend(files.iter().filter(|(_, t)| t.is_none()).map(|(n, _)| n.clone()));
+            save(home, PAGE, agent, &all)?;
+        }
+        let ws = workspace(cfg)?;
+        for (n, t) in &files {
+            memory::write(home, &ws, agent, n, t.as_deref().map(str::as_bytes))?;
+        }
+        Ok(())
+    };
+    run().map_err(web::internal)?;
+    DECIDED.fetch_add(1, Ordering::Relaxed);
+    Ok(())
+}
+
 // ---------------------------------------------------------------- 被連的一方
 
 /// 送出各 Agent 的記憶
@@ -260,6 +314,7 @@ pub(super) fn tell<R: Read, W: Write>(p: &mut Pipe<R, W>, home: &Home, have: &BT
             let same = have.get(a) == Some(&digest(&m.files));
             total += if same { 0 } else { size(&m.files) };
             Sent {
+                dropped: dropped(home, a, &m.files),
                 files: (!same).then_some(m.files),
                 held: m.held.into_iter().collect(),
             }
@@ -298,7 +353,7 @@ fn lock(home: &Home) -> Result<Lock> {
     )
 }
 
-fn load(home: &Home, host: &str, agent: &str) -> Synced {
+fn load<T: Default + DeserializeOwned>(home: &Home, host: &str, agent: &str) -> T {
     let rel = Path::new(DIR).join(host).join(format!("{agent}.json"));
     // 讀不出來時當成第一次同步：兩邊都留，不同的由使用者選
     home::read_under(&home.root, &rel, MAX_BODY)
@@ -308,7 +363,7 @@ fn load(home: &Home, host: &str, agent: &str) -> Synced {
         .unwrap_or_default()
 }
 
-fn save(home: &Home, host: &str, agent: &str, s: &Synced) -> Result<()> {
+fn save(home: &Home, host: &str, agent: &str, s: &impl Serialize) -> Result<()> {
     let dir = home::create_dirs_nofollow(&home.root, &Path::new(DIR).join(host))?;
     let data = serde_json::to_vec(s).map_err(|e| Error::new(e.to_string()))?;
     home::write_atomic(&dir.join(format!("{agent}.json")), &data)
@@ -520,7 +575,9 @@ fn one<R: Read, W: Write>(
     let here = mine.files;
     // 當成第一次同步：另一邊的留著
     if gone || lost(&s.base, &here) {
-        s.base.retain(|n, _| n == LESSONS);
+        let mut meant = dropped(w.home, w.agent, &here);
+        meant.extend(sent.dropped.into_iter().filter(|n| !s.theirs.contains_key(n)));
+        s.base.retain(|n, _| n == LESSONS || meant.contains(n));
     }
     let all = merged(s, &here, &s.held);
 
@@ -599,7 +656,7 @@ fn opened(home: &Home, cfg: &Config, secrets: &[String], host: &str, agent: &str
     if off || !cfg.agents.contains_key(agent) {
         return Ok(None);
     }
-    let state = load(home, host, agent);
+    let state: Synced = load(home, host, agent);
     if state == Synced::default() {
         return Ok(None);
     }
@@ -1102,6 +1159,46 @@ mod tests {
         }
     }
 
+    /// 在任一台的 Agent 頁全部刪除：不當成遺失，另一台的也刪除，不會再回來。不是你刪的 (重灌) 才補回
+    #[test]
+    fn what_i_delete_on_the_page_stays_deleted() {
+        const B: &str = "memory/b.md";
+        for (on_here, by_me) in [(true, true), (true, false), (false, true), (false, false)] {
+            let p = Pair::new();
+            p.here.put(A, "a");
+            p.here.put(B, "b");
+            p.sync().unwrap();
+            let side = if on_here { &p.here } else { &p.there };
+            // 沒有連上時一次刪光
+            for n in [A, B] {
+                if by_me {
+                    edit(&side.home, &side.cfg, "main", || Ok([(n.to_string(), None)].into())).unwrap();
+                } else {
+                    side.put(n, "-");
+                }
+            }
+            p.sync().unwrap();
+            if !on_here && by_me {
+                // 其他主機的刪除要在 manager 收下
+                assert_eq!(p.both(A), ("a".into(), "-".into()));
+                assert_eq!(p.decide(true, &[]), Outcome::Done);
+                p.sync().unwrap();
+            }
+            let want = match (on_here, by_me) {
+                (_, true) => ("-", "-"),
+                (true, false) => ("-", "a"),
+                (false, false) => ("a", "a"),
+            };
+            assert_eq!(p.both(A), (want.0.into(), want.1.into()), "{on_here} {by_me}");
+            assert_eq!(p.open().is_some(), on_here && !by_me);
+            p.sync().unwrap();
+            assert_eq!(p.both(B).0, if want.0 == "a" { "b" } else { "-" });
+            // 之後又寫了同名的：不再算是刪除的
+            p.here.put(A, "new");
+            assert!(!dropped(&p.here.home, "main", &[(A.into(), String::new())].into()).contains(A));
+        }
+    }
+
     #[test]
     fn nothing_is_written_during_a_turn() {
         let p = Pair::new();
@@ -1134,6 +1231,14 @@ mod tests {
         p.sync().unwrap();
         assert_eq!(p.here.has(A), "v2");
         assert!(!p.open().unwrap().waiting());
+        // 在 Agent 頁修改也一樣
+        for (state, ok) in [("running", false), ("waiting", false), ("idle", true)] {
+            p.here.chat(state);
+            let done = edit(&p.here.home, &p.here.cfg, "main", || {
+                Ok([(A.into(), Some("v5".into()))].into())
+            });
+            assert_eq!((done.is_ok(), p.here.has(A) == "v5"), (ok, ok), "{state}");
+        }
     }
 
     #[test]
