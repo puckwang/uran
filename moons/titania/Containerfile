@@ -4,7 +4,7 @@
 # 3. scratch：只有 /titania 與 /web；非 root
 # base image 一律以 digest 鎖定；更新時同步更新 digest
 FROM docker.io/library/node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS web
-# 建置快取的記號：定期清理只刪有它的 (core/src/commands/cleanup.rs)
+# 建置快取的記號：自動清理只刪有它的 (core/src/commands/cleanup.rs)
 LABEL io.uran.build=uran
 RUN : uran-build
 WORKDIR /web

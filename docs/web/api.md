@@ -145,7 +145,7 @@
 | `GET /api/mirrors` | mirror 清單 |
 | `POST /api/mirrors/delete` | 刪除沒有使用的 mirror：`{project_id}` |
 | | 有 repo 登記、workspace 的資料夾仍借用它，或 workspace 掃描不完時拒絕 |
-| `GET /api/cleanup` | [定期清理](../configuration.md#cleanup)的每一項：上次的時間、釋放多少、下次的時間，與沒清的原因 |
+| `GET /api/cleanup` | [自動清理](../configuration.md#cleanup)的每一項：上次的時間、釋放多少、下次的時間，與沒清的原因 |
 | `POST /api/cleanup/run` | 立即清理一項：`{item}` (`package_cache`、`build_cache`、`tmp`、`trim`)。不看間隔與大小；超過 10 秒時在背景清完 |
 | `GET /api/settings/claude` | 使用者層級的 `CLAUDE.md`、`settings.json` |
 | | `statusline`：status line 腳本 |

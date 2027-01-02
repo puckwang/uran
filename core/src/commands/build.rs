@@ -179,7 +179,7 @@ fn satellite_build(engine: &Engine, service: &str) -> std::process::Command {
 /// uran 建置的 image 的標籤 (`runtime/compose.yml` 的 `build.labels`)
 pub const IMAGE_LABEL: &str = "io.uran.image=uran";
 
-/// 每個會執行指令的建置階段開頭的記號 (Containerfile)：定期清理只刪有它的 ([`super::cleanup`])。
+/// 每個會執行指令的建置階段開頭的記號 (Containerfile)：自動清理只刪有它的 ([`super::cleanup`])。
 /// Podman 的快取是 image，看 label；BuildKit 的快取沒有 label，看第一個指令
 pub const STAGE_LABEL: &str = "io.uran.build=uran";
 pub const STAGE_MARK: &str = ": uran-build";

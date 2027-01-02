@@ -327,7 +327,7 @@ macOS 的容器引擎在虛擬機裡執行，主機的資料夾經 virtiofs 掛�
 - Cargo 的 registry 以 `~/.cargo/registry` 的 symlink 指過去。已有這個資料夾時不動，要改用快取就自己刪除它
 - `node_modules` 仍在 repo 裡：npm 會把 symlink 換成一般資料夾，掛載點又不能刪除，所以沒辦法單獨搬
 - Cargo 的 `target` 只剩最後的成品 (Cargo 1.91 起)
-- 由[定期清理](configuration.md#cleanup)清空
+- 由[自動清理](configuration.md#cleanup)清空
 
 **Agent 的檔案**
 

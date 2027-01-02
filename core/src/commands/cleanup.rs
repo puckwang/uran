@@ -1,4 +1,4 @@
-//! 定期清理 (`docs/configuration.md`「cleanup」)：套件快取、建置 image 的快取、agent 容器的暫存檔，與把清出的空間還給主機。
+//! 自動清理 (`docs/configuration.md`「cleanup」)：套件快取、建置 image 的快取、agent 容器的暫存檔，與把清出的空間還給主機。
 //!
 //! 各項的間隔在 `cleanup.*_days`，0 為不清。由 daemon 的一個 thread 依序執行，WebUI 的「立即清理」也交給它，
 //! 所以同時只做一項。第一次看到的項目從現在開始計時，更新 uran 後不會馬上刪東西。

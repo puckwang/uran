@@ -64,7 +64,7 @@ pub struct Config {
     /// 自動備份 (`docs/backup.md`)
     #[serde(default)]
     pub backup: BackupConfig,
-    /// 定期清理
+    /// 自動清理
     #[serde(default)]
     pub cleanup: CleanupConfig,
     /// 套件檢查 (cressida)
@@ -284,7 +284,7 @@ impl Default for BackupConfig {
     }
 }
 
-/// `[cleanup]`：定期清理快取與暫存檔 (`commands/cleanup.rs`)。`*_days` 為多久一次，0 為不清
+/// `[cleanup]`：自動清理快取與暫存檔 (`commands/cleanup.rs`)。`*_days` 為多久一次，0 為不清
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct CleanupConfig {

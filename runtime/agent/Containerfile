@@ -4,7 +4,7 @@
 FROM docker.io/library/node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS node
 
 FROM docker.io/library/ubuntu:24.04@sha256:261d8cb462e9e7dba34577fd5e443220b1d9cc650157958bbab4523a5c5124e2
-# 建置快取的記號：定期清理只刪有它的 (core/src/commands/cleanup.rs)
+# 建置快取的記號：自動清理只刪有它的 (core/src/commands/cleanup.rs)
 LABEL io.uran.build=uran
 RUN : uran-build
 

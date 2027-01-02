@@ -2,7 +2,7 @@
 # 不鎖 apk 的確切版本：Alpine 每個分支只保留最新 build，舊版會從套件庫消失、造成 build 失敗。
 # 安裝的版本記錄在 /etc/squid/VERSION (可用 `podman run --rm <image> cat /etc/squid/VERSION` 查詢)。
 FROM docker.io/library/alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
-# 建置快取的記號：定期清理只刪有它的 (core/src/commands/cleanup.rs)
+# 建置快取的記號：自動清理只刪有它的 (core/src/commands/cleanup.rs)
 LABEL io.uran.build=uran
 RUN : uran-build
 

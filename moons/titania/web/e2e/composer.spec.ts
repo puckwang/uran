@@ -200,6 +200,7 @@ test("句子中間也能選 Skill：標出會用到的，送出後在對話裡�
   await next.press("Home");
   await next.press("ArrowRight");
   await next.pressSequentially("/simp");
+  await expect(menu.getByRole("option")).toHaveText([/simplify/]);
   await next.press("Tab");
   await next.pressSequentially("一下");
   await expect(next).toHaveValue("先/simplify 一下，再送出");

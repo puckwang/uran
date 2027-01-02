@@ -269,7 +269,7 @@ tools = ["web", "mcp"]
 - `agent.prevent_sleep` (預設 `true`)：Agent 工作時阻止 Mac 閒置休眠，結束約 2 分鐘後恢復 (`uran agent` 的終端機開著時約 30 分鐘沒有動作後)，見[工作中不休眠](#工作中不休眠)
 - `agent.vm_cache` (macOS 預設 `true`，Linux 預設 `false`)：套件快取與 Cargo 的編譯中間檔[放在虛擬機](architecture.md#檔案放在虛擬機)，安裝與編譯較快
     - `uran start` 後生效，第一次安裝重新下載
-    - 所有 Agent 共用。[定期清理](#cleanup)，也可以在「設定 → 定期清理」立即清，有 session 時拒絕
+    - 所有 Agent 共用。[自動清理](#cleanup)，也可以在「設定 → 自動清理」立即清，有 session 時拒絕
     - 各台主機各自設定
 - `agent.remote_control` (預設 `false`)：[遠端控制](cli/agents.md#remote-control)的總開關。關閉時所有 Agent 都不能用，進行中的 (含終端機的 `--remote`) 約 5 秒內停止；各 Agent 的設定保留，再打開就恢復 (要 `--yes`)
 - `agent.browser_view` (預設 `true`)：在對話中看、標註與接手 Agent 的[瀏覽器](web/chats.md#瀏覽器畫面)
@@ -375,7 +375,7 @@ tools = ["web", "mcp"]
 
 ## cleanup
 
-定期清理快取與暫存檔，由 core daemon 執行。設定的是每幾天清一次，0 到 365，`0` 為不自動清；儲存後一分鐘內套用，各台主機各自設定。
+自動清理快取與暫存檔，由 core daemon 執行。設定的是每幾天清一次，0 到 365，`0` 為不自動清；儲存後一分鐘內套用，各台主機各自設定。
 
 | 設定 | 預設 | 清什麼 |
 |---|---|---|
@@ -386,7 +386,7 @@ tools = ["web", "mcp"]
 | `cleanup.trim_days` | 7 | 在 Podman 的虛擬機執行 `fstrim`，把刪掉的空間還給 Mac |
 
 - 從第一次啟動這個版本開始計時，不會一更新就清
-- 現在不能清的 (有 session、有程式正在用套件快取、正在建置、沒有執行中的容器) 每分鐘再看一次；失敗的一小時後再試，原因顯示在「設定 → 定期清理」
+- 現在不能清的 (有 session、有程式正在用套件快取、正在建置、沒有執行中的容器) 每分鐘再看一次；失敗的一小時後再試，原因顯示在「設定 → 自動清理」
 - 套件快取：有 session 或程式 (例如 `uran-bg` 的編譯) 正在使用時不清。清掉後，下次安裝重新下載
 - 建置快取：只清有 uran 記號的，其他專案的不動
     - 加上記號之前建置的舊快取不會清

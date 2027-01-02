@@ -195,7 +195,7 @@ test("Agent 頁：檔案改放虛擬機只送 files；沒有這個選擇的主�
   await expect(seg).toHaveCount(0);
 });
 
-test("設定 → 定期清理：看得到上次與下次、立即清理；快取沒放在虛擬機時沒有那一列", async ({ page }) => {
+test("設定 → 自動清理：看得到上次與下次、立即清理；快取沒放在虛擬機時沒有那一列", async ({ page }) => {
   await login(page);
   await page.goto("/#/settings/cleanup");
   const row = (name: string) => page.locator("tbody tr").filter({ has: page.getByRole("button", { name: `立即清理${name}`, exact: true }) });
@@ -209,8 +209,10 @@ test("設定 → 定期清理：看得到上次與下次、立即清理；快取
   expect((await sent).postDataJSON()).toEqual({ item: "package_cache" });
   await expect(page.locator("#toasts")).toContainText("已開始清理套件快取");
   await expect(row("套件快取")).toContainText("1.4 GiB");
+  await page.getByRole("region", { name: "自動清理", exact: true }).getByRole("button", { name: "自動清理的說明" }).hover();
+  await expect(page.locator(".tip-layer")).toContainText("填每幾天清一次，0 為不自動清");
   // 間隔：超過上限不能存，0 為不自動清
-  const days = page.getByRole("textbox", { name: "建置快取", exact: true });
+  const days = page.getByRole("textbox", { name: "建置快取 (天)", exact: true });
   await days.fill("366");
   await expect(page.getByText("0 到 365")).toBeVisible();
   await days.fill("0");

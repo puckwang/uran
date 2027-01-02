@@ -6,7 +6,7 @@ import { freedText, nextText } from "../src/pages/Cleanup";
 const NOW = new Date(2027, 0, 1, 12, 0).getTime();
 const v = (x: Partial<CleanupView>): CleanupView => ({ item: "tmp", usable: true, running: false, last_ms: null, freed: null, left: null, next_ms: null, waiting: null, problem: null, ...x });
 
-describe("定期清理", () => {
+describe("自動清理", () => {
   it("下次", () => {
     expect(nextText(v({}), NOW)).toBe("不自動清");
     expect(nextText(v({ running: true }), NOW)).toBe("清理中");
