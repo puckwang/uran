@@ -942,6 +942,9 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - GitHub 的 fork 共用物件，上游 repo 的網址也取得到只在 fork 裡的 commit
     - `uran claude add` 會提示，SHA 要來自信任的地方
 - **套件學習模式**：期間 agent 可下載任何套件
+    - Agent 可以申請 (`request_learn_mode`)，一律由你核准；處理過不受信任任務的 session 不能申請
+    - 同一個 Environment 的其他 Agent 可冒用名稱申請 (agent 身分可偽造)；原因是 Agent 寫的，核准前先想它是否需要
+    - 影響所有 Environment，不只申請的 Agent
     - 期間最長 60 分鐘，Portia 端上限 24 小時
     - 到期由 Portia 自行恢復阻擋
     - 結束後確認才加入白名單

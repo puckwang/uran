@@ -774,10 +774,11 @@ export interface AgentDetail {
   confirm_later?: boolean;
   /** 不順的回合後提出檢討；舊版 core 沒有這個欄位 (視為開) */
   retro?: boolean;
-  /** 可以用 `tune_self`、`propose_setting`、`draft_issue`，載入內建的 `uran` Skill；舊版 core 沒有這四個欄位 (視為開) */
+  /** 可以用 `tune_self`、`propose_setting`、`draft_issue`、`request_learn_mode`，載入內建的 `uran` Skill；舊版 core 沒有這些欄位 (視為開) */
   tune_self?: boolean;
   propose_setting?: boolean;
   draft_issue?: boolean;
+  request_learn_mode?: boolean;
   uran_skill?: boolean;
   /** 從你的對話找出可以建成流程的做法；舊版 core 沒有這個欄位 (視為開) */
   learn_flows?: boolean;

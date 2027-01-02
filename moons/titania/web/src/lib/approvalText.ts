@@ -227,6 +227,11 @@ const BY_AGENT: readonly Rule[] = [
       ...(global === undefined ? { fields: [{ label: "環境", value: env! }] } : { help: `會加到全域清單，沿用它的環境都能安裝，包含 ${global}。` }),
       body: body("原因", why!),
     })),
+  rule("asks to turn on package learn mode for ([0-9]+) minutes; LOOSENS: every agent in every environment can install ANY package, malicious ones included; reason: (.*)", (minutes, why) =>
+    text(`開啟套件學習模式 ${minutes} 分鐘`, {
+      warnings: ["核准後到結束前，所有 Agent 都能安裝任何套件，包含惡意的"],
+      body: body("原因", why!),
+    })),
   rule(`asks to change the setting ([a-z0-9_.]+) from ${VALUE} to ${VALUE}(?:; LOOSENS: ([^;\\n]*))?(; WARNING: uran stops processing GitLab tasks [^;\\n]*)?; reason: (.*)`, (key, old, next, loosens, warning, why) =>
     text(`修改設定 ${key}`, {
       warnings: [

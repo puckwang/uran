@@ -690,6 +690,16 @@ enum ComponentKind {
     Playwright,
 }
 
+/// 學習模式最長幾分鐘 (同 core 的 `learn::MAX_MINUTES`)
+const MAX_LEARN_MINUTES: u64 = 60;
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct LearnModeArgs {
+    minutes: u64,
+    reason: String,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ComponentRequestArgs {
@@ -2266,6 +2276,19 @@ pub fn tools() -> Value {
             }
         },
         {
+            "name": "request_learn_mode",
+            "description": "Ask the user to turn on package learn mode for 1 to 60 minutes, when installing needs too many packages outside the allowlist to ask for one by one (a large dependency tree). Until it ends no package is blocked, for any agent, so ask for the shortest time that is enough and say in the reason what you will install. Always needs the user's own approval. The time starts at approval: install right then. Afterwards the user picks which packages stay allowed. For a few packages use request_package.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "minutes": {"type": "integer", "minimum": 1, "maximum": MAX_LEARN_MINUTES},
+                    "reason": {"type": "string", "minLength": 1, "maxLength": MAX_REASON}
+                },
+                "required": ["minutes", "reason"],
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "request_component",
             "description": "Ask for a version of Node.js, Python, Rust, the .NET SDK or Playwright's Chromium in your environment (for example component node, version 26), with a short reason. The image has Node.js and Python but no .NET, Rust or browser. For playwright use the version of the project's playwright package (each release needs its own Chromium build). Creates an approval for the user; once approved, uran installs it from the official image within minutes and this session can use it. A version file in the repository (.nvmrc, .python-version, rust-toolchain.toml, global.json) selects among the installed versions.",
             "inputSchema": {
@@ -3809,6 +3832,20 @@ fn validate_args(name: &str, args: Value) -> Result<(&'static str, Value, Option
             )?;
             Ok(("request_forward", json!(a), None))
         }
+        "request_learn_mode" => {
+            let a: LearnModeArgs = serde_json::from_value(args).map_err(bad)?;
+            rules(
+                name,
+                &[
+                    (
+                        (1..=MAX_LEARN_MINUTES).contains(&a.minutes),
+                        format!("minutes must be 1 to {MAX_LEARN_MINUTES}"),
+                    ),
+                    text_rule("reason", a.reason.as_str(), MAX_REASON),
+                ],
+            )?;
+            Ok(("request_learn_mode", json!(a), None))
+        }
         "request_component" => {
             let a: ComponentRequestArgs = serde_json::from_value(args).map_err(bad)?;
             rules(
@@ -4697,6 +4734,7 @@ mod tests {
                 "ask_human",
                 "request_human_takeover",
                 "request_package",
+                "request_learn_mode",
                 "request_component",
                 "request_forward",
                 "request_approval",
@@ -6226,6 +6264,14 @@ mod tests {
             r#"{"name":"tidy_lessons","arguments":{"action":"propose","rev":"x","claude_md":"x","lessons":[1],"note":"x"}}"#,
             r#"{"name":"tidy_lessons","arguments":{"action":"propose","rev":"0000000000000000000000000000000000000000000000000000000000000000","claude_md":"x","lessons":[],"note":"x"}}"#,
             r#"{"name":"tidy_lessons","arguments":{"action":"propose","rev":"0000000000000000000000000000000000000000000000000000000000000000","claude_md":"x","lessons":[1],"note":"x","approval_id":1}}"#,
+            r#"{"name":"request_learn_mode","arguments":{"minutes":0,"reason":"x"}}"#,
+            r#"{"name":"request_learn_mode","arguments":{"minutes":61,"reason":"x"}}"#,
+            r#"{"name":"request_learn_mode","arguments":{"minutes":-1,"reason":"x"}}"#,
+            r#"{"name":"request_learn_mode","arguments":{"minutes":1.5,"reason":"x"}}"#,
+            r#"{"name":"request_learn_mode","arguments":{"minutes":"15","reason":"x"}}"#,
+            r#"{"name":"request_learn_mode","arguments":{"minutes":15}}"#,
+            r#"{"name":"request_learn_mode","arguments":{"minutes":15,"reason":" "}}"#,
+            r#"{"name":"request_learn_mode","arguments":{"minutes":15,"reason":"x","approval_id":1}}"#,
             r#"{"name":"propose_setting","arguments":{"key":"gitlab.enabled","reason":"x"}}"#,
             r#"{"name":"propose_setting","arguments":{"key":"gitlab.enabled","value":true}}"#,
             r#"{"name":"propose_setting","arguments":{"key":"gitlab.enabled","value":true,"reason":" "}}"#,

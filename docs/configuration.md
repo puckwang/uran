@@ -476,7 +476,7 @@ flowchart LR
     - `vm`：[容器引擎的 volume](architecture.md#檔案放在虛擬機)。macOS 上讀寫大量小檔案較快，但 Finder 看不到，刪除或重建虛擬機時會一起刪除
     - 下次 `uran start` 才搬移；[`uran agent <名稱> --files`](cli/agents.md#檔案放在哪裡) 立即搬
     - 只能由你改，不跟著其他主機
-- `tune_self`、`propose_setting`、`draft_issue` (省略為 `true`)：可以用同名的 MCP tool：[調整自己的設定](mcp-tools.md#用量與自我調整)、[提出設定變更](mcp-tools.md#查詢與提出設定)、起草 uran 的 Issue
+- `tune_self`、`propose_setting`、`draft_issue`、`request_learn_mode` (省略為 `true`)：可以用同名的 MCP tool：[調整自己的設定](mcp-tools.md#用量與自我調整)、[提出設定變更](mcp-tools.md#查詢與提出設定)、起草 uran 的 Issue、[申請學習模式](mcp-tools.md#請求)
     - `false` 時不列出，直接呼叫也拒絕；`usage_report`、`uran_info` 不受影響
     - 在 WebUI 的 Agent 頁改，下一個回合生效
 - `uran_skill` (省略為 `true`)：載入[內建的 `uran` Skill](claude-settings.md#內建的-uran-skill)；`false` 時不列出，也不能用 `/uran`。在 WebUI 的 Agent 頁改，下一個回合生效
@@ -534,7 +534,7 @@ flowchart LR
 - `package_requests` (預設 `approve`)：agent 以 `request_package` 申請白名單外的套件時
     - `approve`：建立核准 `package`，核准後加入白名單
     - `inherit` 的 Environment 加到全域，其他加到自己的清單
-    - `deny`：拒絕
+    - `deny`：拒絕，也不能申請[學習模式](mcp-tools.md#請求)
 - `components` (預設 `[]`)：[環境元件](architecture.md#環境元件)，例如 `["node@26", "node@24", "rust@1.100"]`，最多 12 個
     - 種類為 `node`、`python`、`rust`、`dotnet`、`playwright`，版本為一到三段數字；同種的第一個是預設版本
     - 以 `uran env components` 或 WebUI 修改：安裝成功才寫入設定，不要手動改

@@ -501,6 +501,7 @@ const SWITCHES = [
   ["tune_self", "Agent 看過自己的用量後，可以改自己的模型、思考深度與壓縮，改了會通知你。預設開啟。\n關閉後仍看得到用量，只是不能改。下一個回合生效。"],
   ["propose_setting", "Agent 做事缺權限時，可以提議改設定，你核准才會改。預設開啟。\n關閉後，它只能在回覆中告訴你。下一個回合生效。"],
   ["draft_issue", "發現 uran 的問題時，Agent 可以寫好 Issue 的草稿，由你送出。預設開啟。下一個回合生效。"],
+  ["request_learn_mode", "要裝的套件太多、不適合逐一申請時，Agent 可以申請暫時不擋套件，你核准才開始。預設開啟。\n關閉後，它只能逐一申請。下一個回合生效。"],
   ["uran_skill", "內建的 uran Skill：你問 uran 怎麼用或怎麼設定時，Agent 照這個版本的文件回答。預設開啟。\n關閉後不佔 context，/uran 也不能用。下一個回合生效。"],
 ] as const;
 const FILES_OPTIONS = (["mac", "vm"] as const).map((value) => ({ value: value as string, label: FILES_LABEL[value] }));

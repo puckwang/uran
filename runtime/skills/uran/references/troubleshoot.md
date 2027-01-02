@@ -6,7 +6,7 @@
 |---|---|---|
 | 連線 403、`CONNECT tunnel failed` | 網域不在白名單 | 對照 `uran_info` 的 `domains`；需要時依 [settings.md](settings.md) 提出 |
 | 網域已允許仍連不上 | port 不是 80、443，或程式不走 proxy | 要 `<主機>:<port>`，`http://` 就能直接連；不支援 HTTP proxy 的程式用 `uran-connect` |
-| 套件找不到、`from versions: none` | 套件不在白名單，或版本太新 | `request_package`；規則見 `docs/cli/policy.md` |
+| 套件找不到、`from versions: none` | 套件不在白名單，或版本太新 | `request_package`，很多個時用 `request_learn_mode`；規則見 `docs/cli/policy.md` |
 | 套件的 install script 沒有執行 | uran 停用 | 說明限制，不要繞過 |
 | Bash、Edit 被拒絕 | managed 規則或權限模式 | 看訊息指出的規則；使用者以 `uran permission list` 查看與調整 |
 | 訊息寫 `blocked by rule "…"` | 內容有使用者不想送出的文字 | 看訊息指出的位置，移除或改用一般的值；不要編碼、拆開或改用別的工具送。需要送出時請使用者改「設定 → 內容掃描」 |

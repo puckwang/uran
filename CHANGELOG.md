@@ -24,6 +24,7 @@
     - npm、NuGet、pip、uv、Cargo 的套件快取改放虛擬機，macOS 預設開啟，第一次安裝會重新下載。以 `agent.vm_cache` 關閉，在「設定 → 自動清理」清空
     - 可以把一個 Agent 的整個資料夾搬進虛擬機：Agent 頁的「檔案放在」，或 `uran agent <名稱> --files vm`，用 `--files mac` 搬回。Finder 看不到裡面的檔案，刪除或重建虛擬機時會一起刪除
     - 虛擬機裡 push 救不回來的部分每天備份一次，留 7 份；`.gitignore` 排除的檔案 (例如 `.env`) 不備份。以 `backup.agent_files` 關閉
+- Agent 可以申請套件學習模式：要裝的套件太多時，提出分鐘數與原因，你核准才開始計時，結束後由你勾選哪些加入白名單。期間所有 Agent 都能安裝任何套件，所以一律由你核准。在 Agent 頁的「申請學習模式」關閉。見 [docs/cli/policy.md](docs/cli/policy.md#學習模式)
 - 把自我檢討整理到 `CLAUDE.md`：在 Agent 頁按「整理到 CLAUDE.md」，Agent 合併重複的內容，你看過差異、核准後才寫入，整理過的檢討同時移除。見 [docs/improve.md](docs/improve.md#整理到-claudemd)
     - 寫進 `CLAUDE.md` 後 Agent 自己就能改；一定要保留的留在檢討
     - 沿用「自我檢討」的開關 (`agents.<名稱>.retro`)

@@ -84,6 +84,8 @@ uran package learn stop                    # 提早結束並審查；到期則�
     - Portia 對不在白名單的套件只記錄不阻擋，稽核 reason `learn-mode`
     - 待審查時不能再 start
     - 其他指令會提示學習中或待審查
+- **Agent 申請**：Agent 也能以 [`request_learn_mode`](../mcp-tools.md#請求) 提出分鐘數與原因，你核准才開始，結束與審查相同
+    - 以 [`agents.<名稱>.request_learn_mode`](../configuration.md#agents名稱) 關閉
 - **結束**：到期由 Portia 自行恢復阻擋，不依賴 uran
     - `stop` 提早結束
     - 容器時鐘落後時，主機時鐘到期後的下一個 uran 指令也會結束

@@ -35,6 +35,7 @@ export function approvalRisk(action: string, summary = ""): RiskInfo {
   if (a === "flow") return info("medium", "會同時用到好幾個 Agent，用量比一段對話多。");
   if (a === "edit flow") return /; LOOSENS: .*(?:changes your step|can go on without your step) "/.test(summary.split("\n")[0]!) ? info("high", "由你把關的步驟會變，之後可能不經過你就繼續。") : info("medium", "會改變流程由誰做、做幾次，或誰能改它。");
   if (a === "package") return info("medium", "套件會在 Agent 的環境裡執行程式碼。沒看過的套件，先查來源再核准。");
+  if (a === "learn") return info("high", "期間所有 Agent 都能安裝任何套件，包含惡意的。");
   if (a === "component") return info("medium", "會從官方 image 下載並安裝。");
   if (a === "related mrs") return info("medium", "Agent 除了原本的任務，還會接手這些 MR。");
   if (a === "read mr") return info("medium", "這個 MR 不在你設定的 GitLab 範圍內。");
@@ -73,6 +74,7 @@ const ACTIONS: Record<string, { label: string; icon: IconName; hint?: string }> 
   "read mr": { label: "讀取範圍外的 MR", icon: "mr" },
   "review large MR": { label: "審查大 MR", icon: "mr", hint: "核准後才開始審查。" },
   package: { label: "套件申請", icon: "box" },
+  learn: { label: "學習模式申請", icon: "box", hint: "核准後開始計時，時間到自動恢復阻擋，也可以在「設定 → 套件白名單」提早結束。\n結束後由你勾選哪些套件加入白名單。" },
   component: { label: "環境元件申請", icon: "box", hint: "在背景安裝，不用重建 image。" },
   forward: { label: "轉送申請", icon: "link" },
   setting: { label: "設定變更", icon: "edit", hint: "核准後由 uran 寫入設定。" },

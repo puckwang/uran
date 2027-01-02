@@ -141,7 +141,7 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     coordinates: ["x", "y"],
   } as unknown as AgentDetail;
   const modes = modeState(detail);
-  const same = { environment: "web", model: "opus", permission_mode: "plan", modes: { ...modes, picked: ["y", "x"] }, icon: "", compact: "", compact_tokens: "", context_1m: "", subagent_model: "", read_gate: "", pending_approvals: "", pending_per_action: "", notify: "", confirm_later: true, retro: true, tune_self: true, propose_setting: true, draft_issue: true, uran_skill: true, learn_flows: true, color: "", icon_only: false, quota_resume: "", files: "", remote: false, effort: "", handoff_to: "", mcp: "", disabled_tools: [] as string[] };
+  const same = { environment: "web", model: "opus", permission_mode: "plan", modes: { ...modes, picked: ["y", "x"] }, icon: "", compact: "", compact_tokens: "", context_1m: "", subagent_model: "", read_gate: "", pending_approvals: "", pending_per_action: "", notify: "", confirm_later: true, retro: true, tune_self: true, propose_setting: true, draft_issue: true, request_learn_mode: true, uran_skill: true, learn_flows: true, color: "", icon_only: false, quota_resume: "", files: "", remote: false, effort: "", handoff_to: "", mcp: "", disabled_tools: [] as string[] };
   /** 表單的值 (同 Agent 頁的欄位) 與伺服器的不同 */
   const agentDirty = (d: AgentDetail, { modes, disabled_tools, ...x }: typeof same) => {
     const form: AgentForm = { ...x, model: x.model.trim(), permission_mode: parsePermissionMode(x.permission_mode) ?? "", disabled_tools: joinList(disabled_tools), ...modesForm(modes) };
@@ -156,7 +156,7 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     const body = agentBody(fresh, mine.form);
     expect(body).toMatchObject({ name: "main", model: "sonnet", permission_mode: "auto", coordinates: ["*"], icon: "rocket" });
     // 沒改過的不送 (舊版 core 不認得)
-    for (const k of ["effort", "modes", "thread_depth", "approves", "pending_approvals", "pending_per_action", "notify", "confirm_later", "retro", "tune_self", "propose_setting", "draft_issue", "uran_skill", "learn_flows", "quota_resume", "files", "remote"]) expect(k in body, k).toBe(false);
+    for (const k of ["effort", "modes", "thread_depth", "approves", "pending_approvals", "pending_per_action", "notify", "confirm_later", "retro", "tune_self", "propose_setting", "draft_issue", "request_learn_mode", "uran_skill", "learn_flows", "quota_resume", "files", "remote"]) expect(k in body, k).toBe(false);
     const both = mergeAgent({ base, draft: { ...base, model: "haiku" } }, fresh);
     expect(both.clash).toEqual(["model"]);
     expect(agentBody(fresh, both.form)).toMatchObject({ model: "haiku", permission_mode: "auto" });
@@ -262,7 +262,7 @@ describe("詳細頁的儲存按鈕：沒有修改時停用", () => {
     expect("retro" in agentBody(off, agentForm(off))).toBe(false);
   });
   it("自己調設定、提議改設定、起草 Issue、uran 使用說明：預設開，改過才送，互不影響", () => {
-    for (const k of ["tune_self", "propose_setting", "draft_issue", "uran_skill", "learn_flows"] as const) {
+    for (const k of ["tune_self", "propose_setting", "draft_issue", "request_learn_mode", "uran_skill", "learn_flows"] as const) {
       const off = { ...detail, [k]: false };
       expect([agentForm(detail)[k], agentForm(off)[k]], k).toEqual([true, false]);
       expect(agentBody(detail, { ...agentForm(detail), [k]: false }), k).toEqual({ ...agentBody(detail, agentForm(detail)), [k]: false });

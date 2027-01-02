@@ -4885,6 +4885,10 @@ fn act(store: &Store, env: &Env, mut req: Request) -> Result<Value> {
             Ok(json!({"args": saved}))
         }
         "request_package" => request_package(store, env, agent, &req.session, req.source.as_deref(), args(req.args)?),
+        "request_learn_mode" => {
+            crate::agents::require_tool(&env.strict_config()?, agent, "request_learn_mode")?;
+            super::learn::propose(store, env, agent, &req.session, req.source.as_deref(), args(req.args)?)
+        }
         "request_component" => {
             request_component(store, env, agent, &req.session, req.source.as_deref(), args(req.args)?)
         }
@@ -4979,6 +4983,8 @@ pub const COMPONENT_ACTION: &str = "component";
 pub const FORWARD_ACTION: &str = "forward";
 /// `propose_setting` 的核准 (detail：JSON，見 [`super::uran_skill`])；一律由使用者決定
 pub const SETTING_ACTION: &str = "setting";
+/// `request_learn_mode` 的核准 (detail：分鐘數，見 [`super::learn`])；一律由使用者決定
+pub const LEARN_ACTION: &str = "learn";
 /// `start_flow` 的核准 (detail：JSON，見 [`super::flows`])；一律由使用者決定
 pub const FLOW_ACTION: &str = "flow";
 /// `propose_lesson` 的核准 (detail：JSON，見 [`super::improve`])；一律由使用者決定
@@ -15655,6 +15661,7 @@ mod tests {
             ("tune_self", json!({"setting": "effort", "value": "low", "reason": "x"})),
             ("draft_issue", json!({"title": "t", "body": "b"})),
             ("propose_setting", json!({})),
+            ("request_learn_mode", json!({})),
         ] {
             let on = saved();
             let mut off = on.clone();
@@ -15662,6 +15669,7 @@ mod tests {
             match tool {
                 "tune_self" => a.tune_self = false,
                 "draft_issue" => a.draft_issue = false,
+                "request_learn_mode" => a.request_learn_mode = false,
                 _ => a.propose_setting = false,
             }
             off.save(&home).unwrap();

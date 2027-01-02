@@ -76,6 +76,7 @@ const TOOL: Record<string, string> = {
   request_approval: "請求同意",
   approval_status: "查核准結果",
   request_package: "申請套件",
+  request_learn_mode: "申請學習模式",
   request_component: "申請環境元件",
   request_forward: "申請轉送",
   propose_setting: "提出設定變更",

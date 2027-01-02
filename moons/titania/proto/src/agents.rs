@@ -1031,7 +1031,7 @@ pub struct AgentSave {
     /// 從使用者重複的指示提出流程 (`docs/web/flows.md`)；省略為保留原值 (新建時為開)
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub learn_flows: Option<bool>,
-    /// 可以自己調整設定 (`tune_self`)；省略為保留原值 (新建時為開)，下面三個相同
+    /// 可以自己調整設定 (`tune_self`)；省略為保留原值 (新建時為開)，下面四個相同
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub tune_self: Option<bool>,
     /// 可以提出改設定的請求 (`propose_setting`)
@@ -1040,6 +1040,9 @@ pub struct AgentSave {
     /// 可以起草 uran 的 Issue (`draft_issue`)
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub draft_issue: Option<bool>,
+    /// 可以申請開始套件學習模式 (`request_learn_mode`)
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub request_learn_mode: Option<bool>,
     /// 載入內建的 `uran` Skill
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub uran_skill: Option<bool>,
@@ -1730,6 +1733,9 @@ pub struct AgentDetail {
     /// 可以起草 uran 的 Issue
     #[serde(default = "yes")]
     pub draft_issue: bool,
+    /// 可以申請開始套件學習模式
+    #[serde(default = "yes")]
+    pub request_learn_mode: bool,
     /// 載入內建的 `uran` Skill
     #[serde(default = "yes")]
     pub uran_skill: bool,

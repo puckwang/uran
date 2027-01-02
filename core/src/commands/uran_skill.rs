@@ -162,7 +162,7 @@ fn check_key(key: &str) -> Result<()> {
         }
         "agents" | "environments" | "package" | "network_paused" | "ssh" => {
             return Err(Error::new(format!(
-                "{section} cannot be proposed here: use tune_self for your own low-risk settings, request_package for a package, key \"{DOMAIN_KEY}\" for a domain; the user changes the rest in the WebUI or the terminal"
+                "{section} cannot be proposed here: use tune_self for your own low-risk settings, request_package for a package, request_learn_mode for many packages, key \"{DOMAIN_KEY}\" for a domain; the user changes the rest in the WebUI or the terminal"
             )));
         }
         // 主機的 port 由使用者決定

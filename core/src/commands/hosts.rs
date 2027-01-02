@@ -1007,7 +1007,8 @@ fn refused(ctx: &Context, key: &str, op: &Op) -> std::result::Result<(), String>
                 .and_then(|s| s.approval(web::id_i64(d.id)))
                 .map_err(web::internal)?;
             match ap {
-                Some(a) if a.action == daemon::SETTING_ACTION => Err(format!(
+                // 學習模式：同 `learn.start`，不從別台放行
+                Some(a) if [daemon::SETTING_ACTION, daemon::LEARN_ACTION].contains(&a.action.as_str()) => Err(format!(
                     "approval {} changes the settings of this computer; {THERE}",
                     a.id
                 )),
@@ -1587,7 +1588,7 @@ mod tests {
         assert!(f.titles().is_empty());
     }
 
-    /// Agent 提出的設定變更：從別台只能拒絕，不能核准
+    /// Agent 提出的設定變更與學習模式：從別台只能拒絕，不能核准
     #[test]
     fn setting_approvals_are_decided_on_their_own_computer() {
         let f = fixture();
@@ -1597,14 +1598,25 @@ mod tests {
             s.request_approval(task, "default", action, hash, "summary", "{}")
                 .unwrap()
         };
-        let id = ask(daemon::SETTING_ACTION, "h1");
-        let e = f
-            .call("approvals.decide", json!({"id": id, "approve": true}), Some(&rid(1)))
-            .unwrap_err();
-        assert!(e.contains("changes the settings"), "{e}");
-        assert_eq!(s.approval(id).unwrap().unwrap().status, "pending");
-        f.call("approvals.decide", json!({"id": id, "approve": false}), Some(&rid(2)))
+        for (i, action) in [daemon::SETTING_ACTION, daemon::LEARN_ACTION].into_iter().enumerate() {
+            let n = 2 * i as u8;
+            let id = ask(action, action);
+            let e = f
+                .call(
+                    "approvals.decide",
+                    json!({"id": id, "approve": true}),
+                    Some(&rid(n + 1)),
+                )
+                .unwrap_err();
+            assert!(e.contains("changes the settings"), "{action}: {e}");
+            assert_eq!(s.approval(id).unwrap().unwrap().status, "pending");
+            f.call(
+                "approvals.decide",
+                json!({"id": id, "approve": false}),
+                Some(&rid(n + 2)),
+            )
             .unwrap();
-        assert_eq!(s.approval(id).unwrap().unwrap().status, "denied");
+            assert_eq!(s.approval(id).unwrap().unwrap().status, "denied");
+        }
     }
 }

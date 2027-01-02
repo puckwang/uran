@@ -8,9 +8,9 @@ agent 從 MCP 取得 tool 的定義。這份給你了解 agent 能做什麼、�
 - **核准**：要核准時 miranda 先不回給 agent，等你以 `uran approval approve <id>` 或 WebUI 決定，最多 10 分鐘
     - 核准後 miranda 自動帶 `approval_id` 重試，agent 直接拿到最後的結果；拒絕時回錯誤
     - `push`、`request_related_mrs` 的上限較長，重試會超過 tool 的逾時：核准後回傳已核准，由 agent 帶 `approval_id` 再呼叫一次
-    - 不必重試的 (`request_package`、`request_component`、`request_forward`、`propose_setting`、`tidy_lessons`、`start_flow`、`edit_flow`、`transfer_task`、`request_approval`、`propose_reply`) 回傳決定後的 `approval_status`；它們不接受 `approval_id`
+    - 不必重試的 (`request_package`、`request_learn_mode`、`request_component`、`request_forward`、`propose_setting`、`tidy_lessons`、`start_flow`、`edit_flow`、`transfer_task`、`request_approval`、`propose_reply`) 回傳決定後的 `approval_status`；它們不接受 `approval_id`
     - `package`、`forward`、`transfer`、`setting`、`lesson`、`tidy lessons` 剛核准、uran 還在套用時 (最多 60 秒) `approval_status` 仍是 `pending`，附說明；套用後為 `used`。`component` 在裝好 (`used`) 或失敗 (`denied`) 前都是 `pending`
-    - 不帶任務的請求 (`request_package`、`request_component`、`request_forward`、`propose_setting`、`request_approval`、`read_mr`) 綁定目前對話的任務，沒有時綁定 claim 中的任務，不含別段 Thread 的
+    - 不帶任務的請求 (`request_package`、`request_learn_mode`、`request_component`、`request_forward`、`propose_setting`、`request_approval`、`read_mr`) 綁定目前對話的任務，沒有時綁定 claim 中的任務，不含別段 Thread 的
     - 同一則訊息還有同一個 tool 的呼叫排在後面時不等，先回 `pending_approval`，讓後面的也送出請求，你可以一次處理；最後一個照常等。之後有別的 tool (可能依賴這一個的結果)，或等待中的核准已到[上限](#請求與核准)時照常等
     - 10 分鐘還沒決定時照舊回 `pending_approval: <id>`，agent 可以 `wait_approval` 再等，或之後自己帶 `approval_id` 重試；等待中 daemon 重新啟動時接著等
     - 重試只帶 `approval_id`：core 記下建立核准時的參數 (上限 64 KiB)，miranda 以 `approval_args` 取回後照常檢查與送出；只限同一個 agent 與 tool，核准等待中或已核准未使用
@@ -525,6 +525,14 @@ GitLab 的 CI 設定指 `.gitlab-ci.yml`、`*.gitlab-ci.yml`、`*.gitlab-ci.yaml
     - 來自其他 Environment 的容器時拒絕；來源不是 Environment 的固定 IP 時用設定的
     - 核准：每次，核准就加入白名單
     - 核准後加進當時的範圍 (全域或 Environment 自己的清單)；等待期間改了 `packages_mode` 時不套用，改為 `denied`，要重新申請
+- `request_learn_mode`：`{minutes, reason}` 申請開始[套件學習模式](cli/policy.md#學習模式)，用在要裝的套件太多、不適合逐一申請時
+    - [`request_learn_mode = false`](configuration.md#agents名稱) 的 Agent 不列出
+    - `minutes`：1 到 60，核准時起算
+    - 期間所有 Environment 的 Agent 都能安裝任何套件；結束後由你勾選哪些加入白名單
+    - 核准：每次都由你決定，不能設成通知，主對話也不能代核准
+    - 已在學習中時不建立核准，直接回覆剩下幾分鐘
+    - 拒絕：Environment 的 `package_requests = deny`、處理過不受信任任務的 session、上一次學到的套件還沒審查
+    - 申請後才有一次學習待審查時，核准會放回等待中，你審查完再核准
 - `request_component`：申請[環境元件](architecture.md#環境元件)，一次一個：`component` 為 `node`、`python`、`rust`、`dotnet`、`playwright`，`version` 為一到三段數字
     - 已經有的直接回覆 `installed`；在設定裡但還沒裝好時回覆 `installing`，裝不了時回覆 `failed` 與原因
     - `package_requests = deny`、或已有 12 個時拒絕；Environment 的決定同 `request_package`

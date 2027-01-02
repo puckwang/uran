@@ -152,7 +152,7 @@ test("預設開啟的開關：關掉瀏覽器畫面後選單沒有它；備份�
   await expect(item).toHaveCount(0);
 });
 
-test("Agent 頁：關掉自己調設定、提議改設定、起草 Issue、uran 使用說明，只送改過的", async ({ page }) => {
+test("Agent 頁：關掉自己調設定、提議改設定、起草 Issue、申請學習模式、uran 使用說明，只送改過的", async ({ page }) => {
   const sent: Record<string, unknown>[] = [];
   page.on("request", (r) => {
     if (r.url().endsWith("/api/agents/save")) sent.push(r.postDataJSON() as Record<string, unknown>);
@@ -160,12 +160,12 @@ test("Agent 頁：關掉自己調設定、提議改設定、起草 Issue、uran 
   await login(page);
   await page.goto("/#/agents/main?section=run");
   const form = page.getByRole("form", { name: "Agent 設定" });
-  const all = ["自己調設定", "提議改設定", "起草 uran 的 Issue", "uran 使用說明"];
+  const all = ["自己調設定", "提議改設定", "起草 uran 的 Issue", "申請學習模式", "uran 使用說明"];
   for (const n of all) await expect(form.getByRole("switch", { name: n, exact: true })).toBeChecked();
   for (const n of all.slice(1)) await form.getByRole("switch", { name: n, exact: true }).click();
   await form.getByRole("button", { name: "儲存 Agent 設定" }).click();
   await expect(page.locator("#toasts")).toContainText("已儲存");
-  expect(sent[0]).toMatchObject({ propose_setting: false, draft_issue: false, uran_skill: false });
+  expect(sent[0]).toMatchObject({ propose_setting: false, draft_issue: false, request_learn_mode: false, uran_skill: false });
   expect("tune_self" in sent[0]!).toBe(false);
 });
 

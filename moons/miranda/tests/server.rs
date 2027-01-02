@@ -323,6 +323,11 @@ async fn new_tools_are_forwarded_with_the_session_agent_and_strict() {
             r#"{"ecosystem":"npm","name":"left-pad","reason":"tests"}"#,
             json!({"ecosystem": "npm", "name": "left-pad", "reason": "tests"}),
         ),
+        (
+            "request_learn_mode",
+            r#"{"minutes":15,"reason":"tests"}"#,
+            json!({"minutes": 15, "reason": "tests"}),
+        ),
         ("uran_info", "{}", json!({})),
         (
             "propose_setting",

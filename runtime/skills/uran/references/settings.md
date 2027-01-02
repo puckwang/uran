@@ -8,6 +8,7 @@
 |---|---|
 | 自己的模型、context、同時任務數 | `tune_self`，見 [improve.md](improve.md) |
 | 允許一個套件 | `request_package {ecosystem, name, reason}` |
+| 一次要裝很多白名單外的套件 | `request_learn_mode {minutes, reason}`；期間所有 Agent 都不擋套件，選夠用的最短時間 |
 | 允許一個網域 | `propose_setting {key: "network", value: "<網域>", reason}` |
 | 其他 `uran config` 的設定 | `propose_setting {key, value, reason}` |
 | 把容器的服務開給使用者看 | `request_forward {port, name?, reason}`；有 `name` 時以 `https://<name>.localhost` 開啟 |

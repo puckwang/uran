@@ -10,13 +10,15 @@ use std::io::{BufRead, IsTerminal, Write};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Context, audit, policy, services};
-use crate::assets;
+use super::daemon::{Env, LEARN_ACTION, payload_hash, session_task};
+use super::{Context, audit, envs, policy, services};
 use crate::cli::{Ecosystem, LearnCmd, Service};
+use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::home::{self, Home};
 use crate::lock::{self, Lock};
-use crate::time;
+use crate::tasks::{Approval, Store};
+use crate::{approval_text, assets, time};
 
 const FILE: &str = "learn.toml";
 pub const MAX_MINUTES: u64 = 60;
@@ -204,6 +206,141 @@ pub fn web_begin(ctx: &Context, minutes: u64) -> Result<()> {
         },
     )?;
     web_apply(ctx)
+}
+
+// ---- Agent 申請 (MCP tool `request_learn_mode`)，一律由使用者核准：`learn` 不在 `permits::ACTIONS` 與 `APPROVABLE`
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LearnArgs {
+    minutes: u64,
+    reason: String,
+}
+
+/// 原因的字元數上限 (同 `request_package`)
+const MAX_REASON: usize = 1000;
+const REVIEW_FIRST: &str =
+    "the packages of the last learn window wait for the user's review (WebUI settings or `uran package learn review`)";
+
+/// 建立核准 [`LEARN_ACTION`]；核准後由 [`apply_approved`] 開始。已在學習中時直接回覆
+pub fn propose(
+    store: &Store,
+    env: &Env,
+    agent: &str,
+    session: &str,
+    source: Option<&str>,
+    a: LearnArgs,
+) -> Result<Value> {
+    let cfg = env.strict_config()?;
+    let from = super::uran_skill::caller(store, env, &cfg, agent, session, source)?;
+    if from.untrusted {
+        return Err(Error::new(
+            "this session handled an untrusted task, so it cannot ask for learn mode; ask for the packages one by one with request_package",
+        ));
+    }
+    if !(1..=MAX_MINUTES).contains(&a.minutes) {
+        return Err(Error::new(format!("minutes must be 1 to {MAX_MINUTES}")));
+    }
+    let reason = crate::tasks::clean_line(&a.reason, MAX_REASON, "reason")?;
+    let environment = crate::agents::environment(&cfg.environments, &from.environment)
+        .cloned()
+        .unwrap_or_default();
+    if environment.package_requests != "approve" {
+        return Err(Error::new(format!(
+            "package requests are turned off for the {} environment; ask the user",
+            from.environment
+        )));
+    }
+    let home = env
+        .home
+        .as_ref()
+        .ok_or_else(|| Error::new("learn mode is not available"))?;
+    match web_state(home) {
+        ("active", Some(s)) => {
+            let left = s.until_unix.saturating_sub(now_unix()).div_ceil(60);
+            return Ok(json!({"status": "active", "minutes_left": left,
+                "message": "learn mode is already on: install the packages now"}));
+        }
+        ("review", _) => return Err(Error::new(format!("{REVIEW_FIRST}; ask the user to finish it first"))),
+        _ => {}
+    }
+    let hash = payload_hash(&json!({"op": "request_learn_mode", "agent": agent, "minutes": a.minutes}));
+    env.check_per_action(store, agent, LEARN_ACTION, &hash, "learn mode requests")?;
+    let task = session_task(store, agent, session)?.unwrap_or(0);
+    let summary = approval_text::learn(agent, a.minutes, &reason);
+    let ap = env.request_approval(
+        store,
+        task,
+        agent,
+        LEARN_ACTION,
+        &hash,
+        &summary,
+        &a.minutes.to_string(),
+    )?;
+    Ok(json!({
+        "pending_approval": ap,
+        "message": format!("asked the user to approve (uran approval approve {ap}); the {} minutes start at approval, so install everything right then. Afterwards the user picks which packages stay allowed", a.minutes),
+    }))
+}
+
+/// 套用使用者核准的學習模式 (由 [`super::envs::after_approval`] 呼叫)；時間從套用時起算
+pub fn apply_approved(ctx: &Context, store: &Store, ap: &Approval) -> Result<Option<String>> {
+    let minutes = match ap.detail.parse::<u64>() {
+        Ok(m) if (1..=MAX_MINUTES).contains(&m) && m.to_string() == ap.detail => m,
+        _ => return envs::refuse_approved(store, ap, "invalid learn mode approval"),
+    };
+    let _lock = Lock::wait_at(&ctx.path(lock::START_FILE), BUSY, 30)?;
+    if !envs::still_approved(store, ap.id)? {
+        return Ok(None);
+    }
+    match web_state(&ctx.home).0 {
+        "off" => {}
+        "active" => return envs::refuse_approved(store, ap, "learn mode is already on"),
+        // 申請後才結束的學習：放回等待中，使用者審查完再核准
+        _ => {
+            if store.reopen_approval(ap.id)? {
+                let _ = store.event(
+                    ap.task_id,
+                    "uran",
+                    &format!("approval_reopened {}: {REVIEW_FIRST}", ap.id),
+                );
+            }
+            return Err(envs::still_pending(ap.id, &Error::new(REVIEW_FIRST)));
+        }
+    }
+    let cfg = Config::load(&ctx.home)?;
+    if cfg.pending_migration.is_some() {
+        return Err(Error::new(
+            "settings.toml needs a confirmed migration first; run `uran config migrate`",
+        ));
+    }
+    envs::audit_required(
+        ctx,
+        json!({"key": "package.learn", "op": "start", "minutes": minutes, "agent": ap.agent, "approval": ap.id, "loosening": true}),
+    )?;
+    // 先取用：之後的步驟失敗也不會再開始一次
+    if !store.take_approval(ap.id)? {
+        return Ok(None);
+    }
+    let fresh = super::web::fresh(ctx, cfg);
+    // `web_apply` 只用已偵測的容器引擎
+    let _ = fresh.engine();
+    let mut msg = format!("package learn mode is on for {minutes} min");
+    if let Err(e) = web_begin(&fresh, minutes) {
+        // 狀態檔沒寫進去：沒有開始，改為 denied，agent 可重新申請
+        if web_state(&ctx.home).0 != "active" {
+            store.refuse_taken(ap.id)?;
+            return Err(Error::new(format!(
+                "learn mode did not start: {}; approval {} is now denied",
+                e.0, ap.id
+            )));
+        }
+        msg.push_str(&format!(
+            " (portia not reloaded: {}; run `uran start`)",
+            crate::sanitize::terminal_safe(&e.0)
+        ));
+    }
+    Ok(Some(msg))
 }
 
 /// 提早結束 (Portia 恢復阻擋)；之後進入待審查
@@ -1083,6 +1220,208 @@ mod tests {
         assert!(!glob("@company/*", "@other/ui"));
         assert!(glob("a*b*c", "axxbyyc"));
         assert!(!glob("a*b*c", "axxbyy"));
+    }
+
+    // ---- Agent 申請 (`request_learn_mode`)
+
+    const SESSION: &str = "0123456789abcdef";
+
+    struct World {
+        _tmp: tempfile::TempDir,
+        home: Home,
+        store: Store,
+    }
+
+    impl World {
+        fn new(edit: impl FnOnce(&mut Config)) -> Self {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = Home::open_at(&tmp.path().join("u")).unwrap();
+            let mut cfg = Config::default();
+            cfg.agents.insert("dev".into(), Default::default());
+            edit(&mut cfg);
+            cfg.save(&home).unwrap();
+            let store = Store::open(&home).unwrap();
+            Self { _tmp: tmp, home, store }
+        }
+
+        fn ask_from(&self, source: Option<&str>, args: Value) -> Result<Value> {
+            let env = Env {
+                home: Some(self.home.clone()),
+                sessions_override: Some(vec![crate::commands::agent::LiveSession {
+                    pid: 1,
+                    id: SESSION.into(),
+                    agent: "dev".into(),
+                    environment: crate::agents::DEFAULT_ENV.into(),
+                    kind: "agent",
+                    task: None,
+                }]),
+                ..Default::default()
+            };
+            let a = serde_json::from_value(args).map_err(|e| Error::new(e.to_string()))?;
+            propose(&self.store, &env, "dev", SESSION, source, a)
+        }
+
+        fn ask(&self, minutes: u64) -> Result<Value> {
+            let ip = crate::agents::ip_of(&Config::default().environments, crate::agents::DEFAULT_ENV);
+            self.ask_from(ip.as_deref(), json!({"minutes": minutes, "reason": "big tree"}))
+        }
+
+        fn pending(&self, minutes: u64) -> Approval {
+            let r = self.ask(minutes).unwrap();
+            let id = r["pending_approval"].as_i64().unwrap_or_else(|| panic!("{r}"));
+            self.store.approval(id).unwrap().unwrap()
+        }
+
+        fn approve(&self, id: i64) -> Result<Option<String>> {
+            self.store.decide(id, true)?;
+            let ctx = Context::for_test(self.home.clone(), Config::load(&self.home)?);
+            envs::apply_approval(&ctx, &self.store, id)
+        }
+
+        fn status(&self, id: i64) -> String {
+            self.store.approval(id).unwrap().unwrap().status
+        }
+
+        fn window(&self, started_unix: u64, until_unix: u64) {
+            save(
+                &self.home,
+                &State {
+                    started_unix,
+                    until_unix,
+                    ended: true,
+                },
+            )
+            .unwrap();
+        }
+    }
+
+    /// 核准前不開始；核准後由套用時起算、寫稽核、只開始一次；學習中再申請直接回覆
+    #[test]
+    fn an_approved_request_starts_the_window_once() {
+        let w = World::new(|_| {});
+        let ap = w.pending(15);
+        assert_eq!((ap.action.as_str(), ap.detail.as_str()), (LEARN_ACTION, "15"));
+        assert!(ap.summary.contains("for 15 minutes; LOOSENS: every agent") && ap.summary.ends_with("big tree"));
+        assert_eq!(web_state(&w.home).0, "off");
+        // 同樣的請求沿用同一筆
+        assert_eq!(w.pending(15).id, ap.id);
+        let before = now_unix();
+        let done = w.approve(ap.id).unwrap().unwrap();
+        assert!(done.starts_with("package learn mode is on for 15 min"), "{done}");
+        let (state, s) = web_state(&w.home);
+        let s = s.unwrap();
+        assert_eq!((state, s.until_unix - s.started_unix), ("active", 900));
+        assert!((before..=now_unix()).contains(&s.started_unix));
+        assert_eq!(portia_until(&w.home), Some(s.until_unix));
+        assert_eq!(w.status(ap.id), "used");
+        let ctx = Context::for_test(w.home.clone(), Config::load(&w.home).unwrap());
+        assert_eq!(envs::after_approval(&ctx, &w.store, ap.id).unwrap(), None);
+        let log: String = std::fs::read_dir(w.home.root.join(crate::audit::HOST_DIR))
+            .unwrap()
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap_or_default())
+            .collect();
+        assert_eq!(log.matches("package.learn").count(), 1, "{log}");
+        assert!(
+            log.contains("\"loosening\":true") && log.contains("\"agent\":\"dev\""),
+            "{log}"
+        );
+        let r = w.ask(5).unwrap();
+        assert_eq!(
+            (r["status"].as_str(), r["minutes_left"].as_u64()),
+            (Some("active"), Some(15))
+        );
+    }
+
+    /// 繞過：分鐘數超出範圍、多的欄位、別的來源 IP、關閉套件申請的 Environment、處理過不受信任任務的 session
+    #[test]
+    fn requests_are_refused_outside_the_rules() {
+        let w = World::new(|_| {});
+        let ip = crate::agents::ip_of(&Config::default().environments, crate::agents::DEFAULT_ENV);
+        for bad in [
+            json!({"minutes": 0, "reason": "x"}),
+            json!({"minutes": 61, "reason": "x"}),
+            json!({"minutes": u64::MAX, "reason": "x"}),
+            json!({"minutes": -1, "reason": "x"}),
+            json!({"minutes": "15", "reason": "x"}),
+            json!({"minutes": 15, "reason": " "}),
+            json!({"minutes": 15}),
+            json!({"minutes": 15, "reason": "x", "approve": true}),
+        ] {
+            assert!(w.ask_from(ip.as_deref(), bad.clone()).is_err(), "{bad}");
+        }
+        for source in [None, Some("10.0.0.1")] {
+            assert!(
+                w.ask_from(source, json!({"minutes": 15, "reason": "x"})).is_err(),
+                "{source:?}"
+            );
+        }
+        let off = World::new(|c| {
+            let e = c.environments.entry(crate::agents::DEFAULT_ENV.into()).or_default();
+            e.package_requests = "deny".into();
+        });
+        assert!(off.ask(15).unwrap_err().0.contains("turned off"));
+        let id = w.store.add("t", "", "user").unwrap();
+        w.store.claim(id, "dev").unwrap();
+        w.ask(15).unwrap();
+        w.store
+            .conn_for_tests()
+            .execute("UPDATE tasks SET untrusted = 1 WHERE id = ?1", [id])
+            .unwrap();
+        assert!(w.ask(20).unwrap_err().0.contains("untrusted"));
+    }
+
+    /// 上一次還沒審查：不能申請；申請後才有的放回等待中。已在學習中、被竄改的內容改為 denied，不延長
+    #[test]
+    fn a_window_is_never_replaced_or_extended() {
+        let w = World::new(|_| {});
+        let ap = w.pending(30);
+        w.window(now_unix() - 600, now_unix() - 60);
+        assert!(w.ask(30).unwrap_err().0.contains("review"));
+        let e = w.approve(ap.id).unwrap_err().0;
+        assert!(e.contains("review") && e.contains("still pending"), "{e}");
+        assert_eq!((w.status(ap.id).as_str(), web_state(&w.home).0), ("pending", "review"));
+        // 審查完再核准：開始
+        web_finish(&w.home).unwrap();
+        w.approve(ap.id).unwrap().unwrap();
+        let s = load(&w.home).unwrap();
+        for detail in ["60", "61", "0", "+5", "05", "x", ""] {
+            let id = w
+                .store
+                .request_approval(0, "dev", LEARN_ACTION, &format!("h{detail}"), "s", detail)
+                .unwrap();
+            assert!(w.approve(id).is_err(), "{detail}");
+            assert_eq!(w.status(id), "denied", "{detail}");
+        }
+        assert_eq!(load(&w.home), Some(s));
+    }
+
+    /// 狀態檔寫不進去：沒有開始，說明失敗，不能說成已開始
+    #[test]
+    fn a_window_that_cannot_be_saved_is_reported() {
+        let w = World::new(|_| {});
+        let ap = w.pending(5);
+        std::fs::create_dir(w.home.path("state").join(FILE)).unwrap();
+        let e = w.approve(ap.id).unwrap_err().0;
+        assert!(e.contains("did not start"), "{e}");
+        assert_eq!((w.status(ap.id).as_str(), web_state(&w.home).0), ("denied", "off"));
+    }
+
+    /// 一律由使用者決定：不能設定權限模式，主對話勾了全部也不能代核准
+    #[test]
+    fn only_the_user_can_approve_a_request() {
+        use crate::permits;
+        let w = World::new(|_| {});
+        for mode in ["notify", "silent", "ask"] {
+            let mut cfg = Config::load(&w.home).unwrap();
+            cfg.permissions.actions.insert(LEARN_ACTION.into(), mode.into());
+            assert!(cfg.check().is_err(), "{mode}");
+        }
+        let ap = w.pending(5);
+        assert_eq!((ap.status.as_str(), ap.decided_by.as_deref()), ("pending", None));
+        let mut all: Vec<String> = permits::APPROVABLE.iter().map(|s| s.to_string()).collect();
+        all.push(LEARN_ACTION.into());
+        assert!(!permits::parent_may_approve(&all, &ap));
+        assert!(!permits::ACTIONS.contains(&LEARN_ACTION) && !permits::APPROVABLE.contains(&LEARN_ACTION));
     }
 
     /// 別的 uran 持有鎖不是失敗；其他的錯誤才是警告

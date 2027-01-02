@@ -441,6 +441,7 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
         "propose_lesson",
         "tidy_lessons",
         "request_component",
+        "request_learn_mode",
         "report",
         "set_title",
         "show_browser",
@@ -532,6 +533,7 @@ fn miranda_mcp_requests_reach_core_and_change_the_task_list() {
         ),
         ("propose_lesson", json!({"lesson": "x", "reason": "x"})),
         ("tidy_lessons", json!({"action": "read"})),
+        ("request_learn_mode", json!({"minutes": 15, "reason": "x"})),
     ] {
         let refused = m.mcp.tool("main", tool, args).unwrap_err();
         assert!(refused.contains("environment"), "{tool}: {refused}");

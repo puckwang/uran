@@ -40,6 +40,7 @@ export interface AgentForm extends Conduct {
   tune_self: boolean;
   propose_setting: boolean;
   draft_issue: boolean;
+  request_learn_mode: boolean;
   uran_skill: boolean;
   learn_flows: boolean;
   /** 配額用完後：空字串為預設 (auto) */
@@ -99,6 +100,7 @@ export function agentForm(d: AgentDetail): AgentForm {
     tune_self: d.tune_self ?? true,
     propose_setting: d.propose_setting ?? true,
     draft_issue: d.draft_issue ?? true,
+    request_learn_mode: d.request_learn_mode ?? true,
     uran_skill: d.uran_skill ?? true,
     learn_flows: d.learn_flows ?? true,
     quota_resume: str(d.quota_resume),
@@ -177,6 +179,7 @@ export function agentBody(fresh: AgentDetail, f: AgentForm): Record<string, unkn
     ...(f.tune_self === (fresh.tune_self ?? true) ? {} : { tune_self: f.tune_self }),
     ...(f.propose_setting === (fresh.propose_setting ?? true) ? {} : { propose_setting: f.propose_setting }),
     ...(f.draft_issue === (fresh.draft_issue ?? true) ? {} : { draft_issue: f.draft_issue }),
+    ...(f.request_learn_mode === (fresh.request_learn_mode ?? true) ? {} : { request_learn_mode: f.request_learn_mode }),
     ...(f.uran_skill === (fresh.uran_skill ?? true) ? {} : { uran_skill: f.uran_skill }),
     ...(f.learn_flows === (fresh.learn_flows ?? true) ? {} : { learn_flows: f.learn_flows }),
     ...(f.color === str(fresh.color) ? {} : { color: f.color || null }),
@@ -213,6 +216,7 @@ const FIELD_LABEL: Record<keyof AgentForm, string> = {
   tune_self: "自己調設定",
   propose_setting: "提議改設定",
   draft_issue: "起草 uran 的 Issue",
+  request_learn_mode: "申請學習模式",
   uran_skill: "uran 使用說明",
   learn_flows: "從對話學流程",
   quota_resume: "配額用完後",

@@ -211,6 +211,7 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         tune_self: a.tune_self,
         propose_setting: a.propose_setting,
         draft_issue: a.draft_issue,
+        request_learn_mode: a.request_learn_mode,
         uran_skill: a.uran_skill,
         lessons: super::improve::views(ctx, mask, name).map_err(internal)?,
         quota_resume: a.quota_resume.clone(),
@@ -370,6 +371,7 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
             (a.tune_self, &mut entry.tune_self),
             (a.propose_setting, &mut entry.propose_setting),
             (a.draft_issue, &mut entry.draft_issue),
+            (a.request_learn_mode, &mut entry.request_learn_mode),
             (a.uran_skill, &mut entry.uran_skill),
         ] {
             *to = new.unwrap_or(*to);

@@ -322,6 +322,13 @@ fn scope(env: &str, global: bool) -> String {
     }
 }
 
+/// 學習模式不分 Agent 與 Environment：Portia 的白名單在期間內都不擋
+pub(crate) fn learn(agent: &str, minutes: u64, reason: &str) -> String {
+    format!(
+        "{agent} asks to turn on package learn mode for {minutes} minutes; LOOSENS: every agent in every environment can install ANY package, malicious ones included; reason: {reason}"
+    )
+}
+
 pub(crate) fn component(agent: &str, component: &str, env: &str, reason: &str) -> String {
     format!(
         "{agent} asks to install {component} from the official image in the {env} environment (every agent there can use it); reason: {reason}"
@@ -751,6 +758,7 @@ mod tests {
                 "main",
                 component("main", "node@26", "web", "專案需要 Node 26"),
             ),
+            ("learn", "main", learn("main", 15, "相依有 300 個套件; reason: 逐一申請太慢")),
             (
                 "lesson",
                 "main",

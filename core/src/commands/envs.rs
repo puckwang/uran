@@ -846,6 +846,7 @@ pub const APPLIED_ACTIONS: &[&str] = &[
     super::daemon::FORWARD_ACTION,
     super::daemon::TRANSFER_ACTION,
     super::daemon::SETTING_ACTION,
+    super::daemon::LEARN_ACTION,
     super::daemon::FLOW_ACTION,
     super::daemon::LESSON_ACTION,
     super::daemon::TIDY_ACTION,
@@ -904,7 +905,7 @@ pub(super) fn still_pending(id: i64, why: &Error) -> Error {
 }
 
 /// 核准後的設定變更 (核准本身已寫入)：`package` 加入白名單、`forward` 加入轉送、`transfer` 轉移任務、
-/// `setting` 改設定或加網域 ([`super::uran_skill::apply`])、`flow` 開始流程 ([`super::flows::apply_approved`])、
+/// `setting` 改設定或加網域 ([`super::uran_skill::apply`])、`learn` 開始學習模式 ([`super::learn::apply_approved`])、`flow` 開始流程 ([`super::flows::apply_approved`])、
 /// `lesson` 寫進 `lessons.md` ([`super::improve::apply`])、`tidy lessons` 整理到 `CLAUDE.md` ([`super::tidy_lessons::apply`])、
 /// `edit flow` 改流程 ([`super::flow_edit::apply_approved`])。
 /// 其他核准由 agent 重試時使用。
@@ -912,7 +913,7 @@ pub(super) fn still_pending(id: i64, why: &Error) -> Error {
 /// | 失敗 | 結果 |
 /// |---|---|
 /// | 暫時的 (等鎖逾時、讀不到設定、稽核或存檔失敗) | 保持 approved：daemon 每 30 秒重試 ([`retry_approvals`])，使用者也可再核准一次，過期後停止 |
-/// | 永久轉送已滿或 port 有衝突 | 放回 pending 並記 `approval_reopened`：使用者處理後再核准，或拒絕 |
+/// | 永久轉送已滿或 port 有衝突、上一次學習還沒審查 | 放回 pending 並記 `approval_reopened`：使用者處理後再核准，或拒絕 |
 /// | 不能套用 (內容不合、Environment 已刪除、任務已不是 agent 的) | 改為 denied 並記 `approval_failed`：agent 以 `approval_status` 得知，可重新申請 |
 ///
 /// 狀態在鎖內重查：同時套用 (daemon 重試與使用者核准) 時只有一個生效
@@ -1053,6 +1054,7 @@ pub fn after_approval(ctx: &Context, store: &Store, id: i64) -> Result<Option<St
             )))
         }
         super::daemon::SETTING_ACTION => super::uran_skill::apply(ctx, store, &ap),
+        super::daemon::LEARN_ACTION => super::learn::apply_approved(ctx, store, &ap),
         super::daemon::FLOW_ACTION => super::flows::apply_approved(ctx, store, &ap),
         super::daemon::LESSON_ACTION => super::improve::apply(ctx, store, &ap),
         super::daemon::TIDY_ACTION => super::tidy_lessons::apply(ctx, store, &ap),

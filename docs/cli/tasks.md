@@ -142,7 +142,7 @@ agent 以 MCP 協調，沒有對應的 CLI，見 [MCP tool](../mcp-tools.md#協�
 
 ## 核准
 
-`uran approval` 核准 agent 的高風險操作。核准 `package`、`component`、`transfer`、`forward`、`setting`、`flow`、`edit flow`、`lesson`、`tidy lessons` 時直接套用，其他由 agent 帶 `approval_id` 重試時使用。
+`uran approval` 核准 agent 的高風險操作。核准 `package`、`learn`、`component`、`transfer`、`forward`、`setting`、`flow`、`edit flow`、`lesson`、`tidy lessons` 時直接套用，其他由 agent 帶 `approval_id` 重試時使用。
 
 | 動作 | 來源 |
 |---|---|
@@ -156,6 +156,7 @@ agent 以 MCP 協調，沒有對應的 CLI，見 [MCP tool](../mcp-tools.md#協�
 | `transfer` | `transfer_task`：對方沒有執行中的 session 且不能直接接手 |
 | `read mr` | `read_mr`：範圍外的 MR |
 | `package` | `request_package` |
+| `learn` | `request_learn_mode`：開始[套件學習模式](policy.md#學習模式)；一律由你決定，核准時起算 |
 | `component` | `request_component`：由 core daemon 在背景安裝，失敗時改為 `denied` |
 | `forward` | `request_forward` |
 | `setting` | `propose_setting`：改一項設定，或在 Environment 允許一個網域；一律由你決定 |

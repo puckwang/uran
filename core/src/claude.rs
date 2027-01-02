@@ -2720,6 +2720,10 @@ mod agent_files {
             added(&v(&entry(&|e| e.draft_issue = false), true)),
             ["mcp__uran__draft_issue"]
         );
+        assert_eq!(
+            added(&v(&entry(&|e| e.request_learn_mode = false), true)),
+            ["mcp__uran__request_learn_mode"]
+        );
         let blind = v(&entry(&|_| {}), false);
         assert_eq!(added(&blind), ["mcp__uran__show_browser"]);
         assert_eq!(blind["env"]["URAN_BROWSER_VIEW"], "0");

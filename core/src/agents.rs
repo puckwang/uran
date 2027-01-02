@@ -557,6 +557,9 @@ pub struct AgentEntry {
     /// 可以起草 uran 的 Issue (MCP tool `draft_issue`)；`false` 時不列出這個 tool
     #[serde(skip_serializing_if = "is_true")]
     pub draft_issue: bool,
+    /// 可以申請開始套件學習模式 (MCP tool `request_learn_mode`)；`false` 時不列出這個 tool
+    #[serde(skip_serializing_if = "is_true")]
+    pub request_learn_mode: bool,
     /// 載入內建的 `uran` Skill；`false` 時不列出，也不能以 `/uran` 使用
     #[serde(skip_serializing_if = "is_true")]
     pub uran_skill: bool,
@@ -579,11 +582,12 @@ impl AgentEntry {
         self.tool_switches().into_iter().filter(|(_, on)| !on).map(|(t, _)| t)
     }
 
-    fn tool_switches(&self) -> [(&'static str, bool); 3] {
+    fn tool_switches(&self) -> [(&'static str, bool); 4] {
         [
             ("tune_self", self.tune_self),
             ("propose_setting", self.propose_setting),
             ("draft_issue", self.draft_issue),
+            ("request_learn_mode", self.request_learn_mode),
         ]
     }
 
@@ -825,6 +829,7 @@ impl Default for AgentEntry {
             tune_self: true,
             propose_setting: true,
             draft_issue: true,
+            request_learn_mode: true,
             uran_skill: true,
             quota_resume: None,
             remote: false,
