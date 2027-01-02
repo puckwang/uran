@@ -1406,8 +1406,8 @@ async fn cookie_alone_is_useless_on_every_api() {
             tested.push(format!("{m} {path}"));
         }
     }
-    // 例外只有 login 與 csp-report：其他 211 個 (method, path) 全部測到
-    assert_eq!(tested.len(), 211, "{tested:?}");
+    // 例外只有 login 與 csp-report：其他 212 個 (method, path) 全部測到
+    assert_eq!(tested.len(), 212, "{tested:?}");
     for t in [
         "GET /api/system",
         "GET /api/agents/usage",
@@ -2957,6 +2957,8 @@ async fn auto_and_learn_writes_are_strict() {
             "/api/agents/memory/save",
             r#"{"name":"a","file":"a.md","text":"","base":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","path":"/x"}"#,
         ),
+        ("/api/agents/memory/backup", r#"{"name":"../a"}"#),
+        ("/api/agents/memory/backup", r#"{"name":"a","file":"a.md"}"#),
         ("/api/environments/delete", r#"{"name":"../x"}"#),
         ("/api/agents/rename", r#"{"name":"a","to":"../b"}"#),
         ("/api/agents/rename", r#"{"name":"a","to":"B"}"#),
@@ -4681,6 +4683,7 @@ async fn chats_are_strict() {
         "memory?name=main&file=a.md&file=b.md",
         "memory/save",
         "memory/delete",
+        "memory/backup",
     ] {
         let r = send(h.addr, "GET", &format!("/api/agents/{q}"), &l.get(), "").await;
         assert!(matches!(r.status, 400 | 404 | 405), "{q}: {} {}", r.status, r.body);

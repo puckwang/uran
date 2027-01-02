@@ -23,6 +23,18 @@ export function memorySize(text: string): MemorySize {
 
 export const tooLarge = (s: MemorySize): boolean => s.lines > MEMORY_LINES || s.bytes > MEMORY_BYTES;
 
+/** 請 Agent 整理太大的檔案的第一句 (記憶已先備份) */
+export function tidyMemoryPrompt(files: readonly string[]): string {
+  return [
+    `整理你的記憶 (Claude Code 的 memory 資料夾)，這些檔案太大：${files.join("、")}`,
+    `1. 每個檔案縮到 ${MEMORY_LINES} 行、${MEMORY_BYTES / 1024} KiB 以內，留一點空間`,
+    "2. MEMORY.md 只當目錄，超過的部分不會載入：每個主題一行並連到檔案，細節搬到主題檔",
+    "3. 合併重複的，刪掉過時的；太大的主題檔拆開或縮短。不確定還有沒有用的留著",
+    "4. 每個檔案都要在 MEMORY.md 有一行，連結都要對得到",
+    "只改 memory 資料夾裡的檔案。做完告訴我刪了什麼、搬了什麼。",
+  ].join("\n");
+}
+
 /** 大小；索引另外寫上限。讀不到行數時只寫大小 */
 export function sizeText(file: string, s: MemorySize, readable = true): string {
   if (!readable) return formatBytes(s.bytes);

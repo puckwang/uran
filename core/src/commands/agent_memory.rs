@@ -23,6 +23,9 @@ const MAX_ABOUT: usize = 120;
 const MAX_HITS: usize = 2;
 const MAX_HIT: usize = 100;
 
+/// 整理前一次備份的上限
+const MAX_BACKUP: u64 = 16 * 1024 * 1024;
+
 const CHANGED: &str = "the memory changed after it was loaded (for example by the agent); load it again";
 
 type Res<T> = std::result::Result<T, String>;
@@ -194,6 +197,19 @@ pub(super) fn delete(ctx: &Context, mask: &Masker, actor: &Username, a: &MemoryD
         Ok(files)
     })
     .map_err(|e| sanitize::terminal_safe(&e))?;
+    Ok(json!({}))
+}
+
+/// 請 Agent 整理之前：留下全部記憶檔原本的內容。Agent 本來就能改自己的記憶，不另外核准；留不下來就不開始
+pub(super) fn backup(ctx: &Context, actor: &Username, agent: &str) -> OpResult {
+    config(ctx, agent)?;
+    let run = || {
+        let all = memory::raw_notes(&ctx.home, agent, MAX_BACKUP)?;
+        let all: Vec<_> = all.iter().map(|(n, d)| (n.as_str(), d)).collect();
+        memories::keep(&ctx.home, agent, &all)
+    };
+    web::audit_first(ctx, "memory_backup", Some(actor), json!({"agent": agent}))?;
+    run().map_err(|e| sanitize::terminal_safe(&e.0))?;
     Ok(json!({}))
 }
 
@@ -428,6 +444,29 @@ mod tests {
         assert!(t.list("").is_empty());
         assert!(t.get("outside.md").is_err());
         assert_eq!(std::fs::read(&out).unwrap(), b"outside");
+    }
+
+    #[test]
+    fn everything_is_kept_before_the_agent_tidies_up() {
+        let t = setup();
+        let who = Username::parse("uran").unwrap();
+        t.put("MEMORY.md", "- [A](a.md)\n");
+        t.put("a.md", "k topsecretvalue\n");
+        // 在頁面上讀不到的也要留
+        t.put("big.md", &"x".repeat(memory::MAX_FILE as usize + 1));
+        backup(&t.ctx, &who, "main").unwrap();
+        let mut kept: Vec<usize> = t.kept().iter().map(String::len).collect();
+        kept.sort();
+        assert_eq!(kept, [12, 17, memory::MAX_FILE as usize + 1]);
+        assert_eq!(t.names("").len(), 3, "nothing is removed");
+        // 有一個留不下來就拒絕，不讀 agent 換上的連結
+        std::os::unix::fs::symlink(t.ctx.home.path("settings.toml"), t.dir.join("l.md")).unwrap();
+        assert!(backup(&t.ctx, &who, "main").unwrap_err().contains("l.md"));
+        std::fs::remove_file(t.dir.join("l.md")).unwrap();
+        t.put("big.md", &"x".repeat(MAX_BACKUP as usize));
+        assert!(backup(&t.ctx, &who, "main").unwrap_err().contains("cannot back up"));
+        assert_eq!(t.kept().len(), 3);
+        assert!(backup(&t.ctx, &who, "gone").is_err());
     }
 
     #[test]

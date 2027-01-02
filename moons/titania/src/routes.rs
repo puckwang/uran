@@ -77,6 +77,7 @@ pub enum Route {
     AgentMemory,
     AgentMemorySave,
     AgentMemoryDelete,
+    AgentMemoryBackup,
     EnvironmentRename,
     AgentRename,
     TaskMr,
@@ -293,16 +294,16 @@ impl Route {
             | NetworkRemove | NetworkPause | PackagesAllow | PackagesRemove | PackagesPause | CspReport
             | SecretsSet | SecretsCopy | ConfigSave | ConfigCheck | ConfigCancel | AgentSave | AgentFile
             | EnvironmentSave | EnvironmentDelete | AgentDelete | AgentLessonRemove | AgentMemorySave
-            | AgentMemoryDelete | EnvironmentRename | AgentRename | TaskMr | TaskDispatch | TaskTransfer
-            | TaskAnswer | ClaudeSave | ClaudeAdd | ClaudeAddConfirm | ClaudeRemove | ClaudeUpdate | MarketAdd
-            | MarketRemove | MarketBrowse | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop | EnvClaudeReview
-            | SystemApply | ForwardStart | ForwardDb | ForwardStop | HostPort | FollowDrop | LearnStart | LearnStop
-            | LearnApply | DecoyAck | SessionsRevoke | Stream | TaskDraftPublish(_) | TaskDraftDelete(_)
-            | ChatsStart | ChatsSend | ChatsBrowserHold | ChatsBrowserInput | ChatsJobStop | ChatsStop | ChatsClose
-            | ChatsReopen | ChatsRename | ChatsModel | ChatsUnqueue | ChatsSendNow | ChatsUpload | ChatsPermit
-            | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect | UpstreamsCredential
-            | PermissionsSet | ToolScanSave | ToolScanRemove | ToolScanRelease | ToolScanTry | ReposRemove
-            | MirrorsDelete | CleanupRun | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen
+            | AgentMemoryDelete | AgentMemoryBackup | EnvironmentRename | AgentRename | TaskMr | TaskDispatch
+            | TaskTransfer | TaskAnswer | ClaudeSave | ClaudeAdd | ClaudeAddConfirm | ClaudeRemove | ClaudeUpdate
+            | MarketAdd | MarketRemove | MarketBrowse | EnvClaudeSave | EnvClaudeEdit | EnvClaudeEditStop
+            | EnvClaudeReview | SystemApply | ForwardStart | ForwardDb | ForwardStop | HostPort | FollowDrop
+            | LearnStart | LearnStop | LearnApply | DecoyAck | SessionsRevoke | Stream | TaskDraftPublish(_)
+            | TaskDraftDelete(_) | ChatsStart | ChatsSend | ChatsBrowserHold | ChatsBrowserInput | ChatsJobStop
+            | ChatsStop | ChatsClose | ChatsReopen | ChatsRename | ChatsModel | ChatsUnqueue | ChatsSendNow
+            | ChatsUpload | ChatsPermit | UpstreamsAdd | UpstreamsRemove | UpstreamsOrder | UpstreamsRedirect
+            | UpstreamsCredential | PermissionsSet | ToolScanSave | ToolScanRemove | ToolScanRelease | ToolScanTry
+            | ReposRemove | MirrorsDelete | CleanupRun | MigrationsApply | GitLabWatch | GitLabUpdate | GitLabSeen
             | SchedulesSave | SchedulesAct | SshScan | FlowsSave | FlowsRemove | FlowsRestore | FlowsStart
             | FlowsAct | LobbySend | LobbyAct | SshAdd | SshEdit | SshRemove | SshPause | EnvSecretsSet
             | EnvSecretsUnset | EnvSecretFileSet | EnvSecretFileUnset | EnvSecretsPause | EnvSecretFilesPause
@@ -545,7 +546,7 @@ fn id(s: &str) -> Option<Id> {
 }
 
 /// 固定路徑的 API (GET 與 POST 共用路徑時為 GET 的路由，見 [`for_method`])
-pub const FIXED: [(&str, Route); 194] = [
+pub const FIXED: [(&str, Route); 195] = [
     ("/api/login", Route::Login),
     ("/api/logout", Route::Logout),
     ("/api/session", Route::Session),
@@ -593,6 +594,7 @@ pub const FIXED: [(&str, Route); 194] = [
     ("/api/agents/memory", Route::AgentMemory),
     ("/api/agents/memory/save", Route::AgentMemorySave),
     ("/api/agents/memory/delete", Route::AgentMemoryDelete),
+    ("/api/agents/memory/backup", Route::AgentMemoryBackup),
     ("/api/environments/rename", Route::EnvironmentRename),
     ("/api/environments/ssh/scan", Route::SshScan),
     ("/api/environments/ssh/add", Route::SshAdd),

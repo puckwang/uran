@@ -515,6 +515,8 @@ pub enum Op {
     AgentsMemory(crate::memory::MemoryGet),
     AgentsMemorySave(crate::memory::MemorySave),
     AgentsMemoryDelete(crate::memory::MemoryDelete),
+    /// 請 Agent 整理記憶之前先備份
+    AgentsMemoryBackup(ByName),
     EnvironmentsRename(Rename),
     AgentsRename(Rename),
     /// 把 MR 指定給 Agent (amend 任務)、把 claim 中的任務轉給另一個 Agent
@@ -790,6 +792,7 @@ impl Op {
             Op::AgentsMemory(_) => "agents.memory",
             Op::AgentsMemorySave(_) => "agents.memory_save",
             Op::AgentsMemoryDelete(_) => "agents.memory_delete",
+            Op::AgentsMemoryBackup(_) => "agents.memory_backup",
             Op::EnvironmentsRename(_) => "environments.rename",
             Op::AgentsRename(_) => "agents.rename",
             Op::TasksMr(_) => "tasks.mr",
@@ -1111,6 +1114,7 @@ impl Op {
             | Op::AgentsMemory(_)
             | Op::AgentsMemorySave(_)
             | Op::AgentsMemoryDelete(_)
+            | Op::AgentsMemoryBackup(_)
             | Op::ChatsJobs(_)
             | Op::ChatsJobLog(_)
             | Op::ChatsJobStop(_)
@@ -1248,6 +1252,7 @@ impl Op {
                 | Op::AgentsLessonRemove(_)
                 | Op::AgentsMemorySave(_)
                 | Op::AgentsMemoryDelete(_)
+                | Op::AgentsMemoryBackup(_)
                 | Op::EnvironmentsRename(_)
                 | Op::AgentsRename(_)
                 | Op::TasksMr(_)
@@ -1437,7 +1442,9 @@ impl Op {
             }
             Op::TasksDraftPublish(a) => serde_json::to_value(a),
             Op::TasksDraftDelete(a) => serde_json::to_value(a),
-            Op::AgentsGet(a) | Op::EnvironmentsDelete(a) | Op::AgentsDelete(a) => serde_json::to_value(a),
+            Op::AgentsGet(a) | Op::EnvironmentsDelete(a) | Op::AgentsDelete(a) | Op::AgentsMemoryBackup(a) => {
+                serde_json::to_value(a)
+            }
             Op::AgentsLessonRemove(a) => serde_json::to_value(a),
             Op::AgentsMemories(a) => serde_json::to_value(a),
             Op::AgentsMemory(a) => serde_json::to_value(a),
@@ -1712,6 +1719,7 @@ impl Request {
             "agents.memory" => Op::AgentsMemory(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.memory_save" => Op::AgentsMemorySave(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.memory_delete" => Op::AgentsMemoryDelete(args(raw.args).map_err(|e| (Some(id), e))?),
+            "agents.memory_backup" => Op::AgentsMemoryBackup(args(raw.args).map_err(|e| (Some(id), e))?),
             "environments.rename" => Op::EnvironmentsRename(args(raw.args).map_err(|e| (Some(id), e))?),
             "agents.rename" => Op::AgentsRename(args(raw.args).map_err(|e| (Some(id), e))?),
             "tasks.mr" => Op::TasksMr(args(raw.args).map_err(|e| (Some(id), e))?),

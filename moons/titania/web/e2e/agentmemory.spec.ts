@@ -130,3 +130,30 @@ test("各寬度都不橫向捲動，刪除鈕在畫面內", async ({ page }) => 
     expect(box.x + box.width, `${width}`).toBeLessThanOrEqual(width);
   }
 });
+
+test("請 Agent 整理：先備份再開新對話，寫出太大的檔案；備份不了就不開始；沒有太大的就沒有按鈕", async ({ page }) => {
+  await open(page, "?index=230");
+  const button = part(page).getByRole("button", { name: "請 Agent 整理", exact: true });
+  const started: string[] = [];
+  page.on("request", (r) => r.url().endsWith("/api/chats/start") && started.push(r.postData() ?? ""));
+  await page.route("**/api/agents/memory/backup", (r) => r.fulfill({ status: 409, json: { error: "cannot back up memory/old-dump.md: larger than 1 bytes" } }));
+  await button.click();
+  await expect(part(page).getByRole("alert")).toContainText("無法備份 old-dump.md");
+  expect(started).toEqual([]);
+  await page.unroute("**/api/agents/memory/backup");
+  const backup = page.waitForRequest("**/api/agents/memory/backup");
+  await button.click();
+  expect((await backup).postDataJSON()).toEqual({ name: "main" });
+  await expect(page).toHaveURL(/#\/chats\/[0-9a-f-]{36}/);
+  expect(started).toHaveLength(1);
+  expect(JSON.parse(started[0]!)).toMatchObject({ agent: "main", text: expect.stringContaining("MEMORY.md、old-dump.md、api-conventions.md") });
+
+  await page.goto("/#/agents/main?section=memory");
+  for (const f of ["old-dump.md", "api-conventions.md", "MEMORY.md"]) {
+    await expect(button).toBeVisible();
+    await page.request.get(`/__e2e/agent-memory?set=${f}&text=ok`);
+    await page.getByRole("button", { name: "重新整理" }).click();
+    await expect(row(page, f)).not.toContainText("太大");
+  }
+  await expect(button).toHaveCount(0);
+});

@@ -221,7 +221,7 @@ fn keep_old(home: &Home, agent: &str, now: &Texts, p: &Patch) -> Result<()> {
 }
 
 /// 同 [`keep_old`]：檔案的名稱 (檢討為 [`LESSONS`]) 與內容
-pub(super) fn keep(home: &Home, agent: &str, old: &[(&str, &str)]) -> Result<()> {
+pub(super) fn keep<T: AsRef<[u8]>>(home: &Home, agent: &str, old: &[(&str, T)]) -> Result<()> {
     if old.is_empty() {
         return Ok(());
     }
@@ -232,11 +232,11 @@ pub(super) fn keep(home: &Home, agent: &str, old: &[(&str, &str)]) -> Result<()>
         .map(|i| if i == 0 { at.clone() } else { format!("{at}-{i:02}") })
         .find(|n| std::fs::symlink_metadata(dir.join(n)).is_err())
         .ok_or_else(|| Error::new(format!("{}: too many versions", dir.display())))?;
-    for &(n, t) in old {
-        let rel = if n == LESSONS { "lessons.md" } else { n };
+    for (n, t) in old {
+        let rel = if *n == LESSONS { "lessons.md" } else { n };
         let rel = Path::new(&name).join(rel);
         let to = home::create_dirs_nofollow(&dir, rel.parent().unwrap_or(Path::new("")))?;
-        home::write_atomic(&to.join(rel.file_name().unwrap_or_default()), t.as_bytes())?;
+        home::write_atomic(&to.join(rel.file_name().unwrap_or_default()), t.as_ref())?;
     }
     let mut all: Vec<_> = std::fs::read_dir(&dir)
         .map_err(|e| Error::io(dir.display(), e))?

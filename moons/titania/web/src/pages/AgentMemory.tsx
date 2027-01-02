@@ -2,12 +2,13 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import type { MemoryNote, MemoryNotes, MemoryText } from "../api/types";
+import type { ChatStarted, MemoryNote, MemoryNotes, MemoryText } from "../api/types";
+import { useMounted, useOpenStarted } from "../components/ChatDialogs";
 import { FileEditor } from "../components/FileEditor";
 import { Icon } from "../components/Icon";
 import { Waiting } from "../components/Orbit";
 import { Btn, Confirm, InfoTip, InlineError, LoadFailed, MessageBar, SearchBox, Txt, When } from "../components/ui";
-import { MEMORY_INDEX, MEMORY_SAVE_MAX, memorySize, sizeText, sortNotes, tooLarge } from "../lib/agentMemory";
+import { MEMORY_INDEX, MEMORY_SAVE_MAX, memorySize, sizeText, sortNotes, tidyMemoryPrompt, tooLarge } from "../lib/agentMemory";
 import { query } from "../lib/format";
 import { useHost, useHostApi, useHosts } from "../lib/hosts";
 import { clean } from "../lib/text";
@@ -15,7 +16,7 @@ import { useUnsaved } from "../lib/unsaved";
 import { useAction, useApi } from "../lib/useApi";
 import { nfc } from "../lib/validate";
 
-const HELP = "Agent 自己記下的事。\nMEMORY.md 是目錄，每個新 session 都會讀。其他檔案需要時才讀。\n超過 200 行或 25 KiB 標為「太大」：MEMORY.md 後面的部分不會載入，其他檔案每讀一次就多佔 context。";
+const HELP = "Agent 自己記下的事。\nMEMORY.md 是目錄，每個新 session 都會讀。其他檔案需要時才讀。\n超過 200 行或 25 KiB 標為「太大」：MEMORY.md 後面的部分不會載入，其他檔案每讀一次就多佔 context。\n請 Agent 整理：先備份全部的記憶，再開一段新對話，請 Agent 直接縮短太大的檔案。";
 const SEARCH_MS = 250;
 
 /** 打開編輯的檔案：`from`、`base` 是起點的內容與 SHA-256 */
@@ -120,11 +121,34 @@ export function AgentMemory({ agent, active, refresh }: { agent: string; active:
     if (close && !dirty(drafts[file])) setDraft(file, () => undefined);
   };
   const editor = (file: string) => <NoteEditor key={round} agent={agent} file={file} draft={drafts[file]} onDraft={(d) => setDraft(file, d)} onSaved={reload} />;
+  // 搜尋時清單不完整
+  const big = q === "" ? files.filter(tooLarge).map((n) => n.file) : [];
+  const openStarted = useOpenStarted();
+  const mounted = useMounted();
+  const [starting, setStarting] = useState(false);
+  const tidy = () => {
+    setStarting(true);
+    void act
+      .run(async () => {
+        await api("/api/agents/memory/backup", { method: "POST", body: { name: agent } });
+        const r = await api<ChatStarted>("/api/chats/start", { method: "POST", body: { agent, text: tidyMemoryPrompt(big) } });
+        openStarted(r.id, mounted());
+      })
+      .then(() => setStarting(false));
+  };
   const index = asking?.file === MEMORY_INDEX;
   return (
     <section className="dsec" aria-label="記憶">
       <h2 className="ag-h">
         記憶 {list.data && <span className="ag-h-n">{files.length}</span>} <InfoTip id="ag-memory-help" text={HELP} label="記憶的說明" />
+        {big.length > 0 && (
+          <>
+            <span className="sp" />
+            <Btn className="sm" busy={starting} disabled={act.busy} onClick={tidy}>
+              請 Agent 整理
+            </Btn>
+          </>
+        )}
       </h2>
       {(typed !== "" || files.length > 0) && <SearchBox className="am-search" value={typed} onChange={setTyped} onSubmit={() => setQ(typed.trim())} placeholder="搜尋檔名或內容" />}
       {act.error && <InlineError error={act.error} />}

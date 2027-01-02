@@ -46,7 +46,7 @@
     - 那台連不上時，可以從備份看它的對話
     - 備份沒有加密，也不會送到其他地方
 - 設定跟著這台的主機會同步 Agent 的記憶與核准過的檢討。其他主機改的先列在待辦，你看過差異再決定要不要收下；每台可以改成直接收下或不同步。見 [docs/hosts.md](docs/hosts.md#記憶)
-- Agent 頁新增「記憶」：搜尋、修改、刪除 Agent 自己記下的檔案，並標出太大的，例如目錄 `MEMORY.md` 超過 Claude Code 會載入的長度。見 [docs/web/screens.md](docs/web/screens.md#agent-頁)
+- Agent 頁新增「記憶」：搜尋、修改、刪除 Agent 自己記下的檔案，並標出太大的，例如目錄 `MEMORY.md` 超過 Claude Code 會載入的長度。「請 Agent 整理」一鍵備份後，請 Agent 縮短太大的檔案。見 [docs/web/screens.md](docs/web/screens.md#agent-頁)
 - 兩台主機可以共用內建的 PostgreSQL：一台主庫，一台即時複製的備庫，兩台的 Agent 看到同一份資料。以 `uran db standby` 或「設定 → 資料庫」設定。見 [docs/hosts.md](docs/hosts.md#資料庫)
     - 連不上主庫時備庫只能讀，可以用 `uran db promote` 升為主庫。兩台都寫過時，在待辦選一台的資料留下
     - 設為備庫會換掉那台原有的資料，換掉前先備份

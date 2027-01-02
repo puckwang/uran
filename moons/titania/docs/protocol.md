@@ -174,7 +174,7 @@
 - `POST /api/learn/start` `{minutes}`、`POST /api/learn/apply` `{packages: [{ecosystem, name}]}`：`{}`
 - `POST /api/settings/packages/remove` `{packages: [{ecosystem, name}]}`：`{}`：1 到 500 個、不重複 (`PackagesRemove`)，op `packages.remove` 一次移除，有一個不在白名單就整批不移除
 - `POST /api/agents/file` `{name, file, text, base}`：`{text, sha256}` (存好的內容，遮蔽後；`sha256` 為接著儲存的 `base`)；`base` 為 64 個小寫 hex，與目前檔案 (遮蔽後) 的 SHA-256 不符時 409 (op `agents.file`)
-- `GET /api/agents/memories?name=&q=`、`GET /api/agents/memory?name=&file=`、`POST /api/agents/memory/save` `{name, file, text, base}`、`POST /api/agents/memory/delete` `{name, file, base}`：Agent 的記憶；`file` 為檔名，不含路徑 (op `agents.memories`、`agents.memory`、`agents.memory_save`、`agents.memory_delete`)
+- `GET /api/agents/memories?name=&q=`、`GET /api/agents/memory?name=&file=`、`POST /api/agents/memory/save` `{name, file, text, base}`、`POST /api/agents/memory/delete` `{name, file, base}`、`POST /api/agents/memory/backup` `{name}`：Agent 的記憶；`file` 為檔名，不含路徑 (op `agents.memories`、`agents.memory`、`agents.memory_save`、`agents.memory_delete`、`agents.memory_backup`)
 - `POST /api/system/update-claude` `{}`：`{}`；在背景執行 `uran update claude` (op `system.update_claude`)
 - `POST /api/system/apply`：`{applied, waiting}`：立即重建的、等 session 結束後重建的 Environment
 - `GET /api/system/restart/status`：`{needed, updated, restart, phase, turns, services, web, last, follows?}`；`follows` 為這台的設定跟著哪一台 (沒有取名為空字串)；`phase` 為 `idle`、`waiting`、`running`，`last` 為 `{at_ms, auto, error}` 或 `null` (op `system.restart_status`)

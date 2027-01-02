@@ -1652,6 +1652,7 @@ fn dispatch(ctx: &Context, mask: &Masker, req: &Request) -> OpResult {
         Op::AgentsMemory(a) => super::agent_memory::get(ctx, mask, a),
         Op::AgentsMemorySave(a) => super::agent_memory::save(ctx, mask, actor, a),
         Op::AgentsMemoryDelete(a) => super::agent_memory::delete(ctx, mask, actor, a),
+        Op::AgentsMemoryBackup(a) => super::agent_memory::backup(ctx, actor, a.name.as_str()),
         Op::AgentsDelete(a) => super::web_agents::agent_delete(ctx, actor, a.name.as_str()),
         Op::EnvironmentsRename(a) => super::web_agents::environment_rename(ctx, actor, a),
         Op::AgentsRename(a) => super::web_agents::agent_rename(ctx, actor, a),

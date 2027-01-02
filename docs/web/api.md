@@ -35,6 +35,7 @@
 | `GET /api/agents/memory?name=&file=` | 一個記憶檔 `{text, sha256}`；`file` 只能是檔名 |
 | `POST /api/agents/memory/save` | 修改已有的記憶檔：`{name, file, text, base}`，`base` 為讀到時的 `sha256`，之後被改過或 Agent 有回合在執行時 409。回傳 `{text, sha256}` |
 | `POST /api/agents/memory/delete` | 刪除記憶檔：`{name, file, base}`，409 同上 |
+| `POST /api/agents/memory/backup` | 請 Agent 整理記憶之前先備份全部的記憶檔：`{name}`。有一個留不下來時 409 |
 | `POST /api/agents/delete` | 刪除 Agent：`{name}` |
 | | 有 session、持有或被指定任務時拒絕 |
 | `POST /api/agents/rename` | Agent 改名：`{name, to}`，條件同 `uran agent --rename` |

@@ -612,6 +612,7 @@ const ERROR: [RegExp, (m: RegExpExecArray) => string][] = [
   // Agent 頁的記憶 (agent_memory.rs)
   [/^the memory changed after it was loaded/, () => "這份記憶剛才被改過 (可能是 Agent 自己改的)，所以沒有動到它。讀入最新內容後再試"],
   [/^the agent is working; change its memory/, () => "Agent 正在工作，這時改會和它互相覆蓋。等它做完再試"],
+  [/^cannot back up (?:memory\/)?(.+?\.md): /, (m) => `無法備份 ${m[1]} (讀不到，或記憶合計超過 16 MiB)，所以沒有開始整理。先刪除它再試`],
   [/^no memory file (.+)$/, (m) => `${m[1]} 已經不在了`],
   [/^this memory file cannot be read as text/, () => "讀不到內容：超過 256 KiB，或不是一般的文字檔"],
   // 資料庫的一主一備 (db_choice.rs、db_pair.rs)

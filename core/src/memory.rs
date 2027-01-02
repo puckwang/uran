@@ -115,6 +115,28 @@ pub fn notes_of(home: &Home, agent: &str) -> Result<(Vec<Note>, bool)> {
     Ok((names.iter().filter_map(|n| note(home, agent, n)).collect(), more))
 }
 
+/// 全部的記憶檔原本的樣子 (備份用)，合計最多 `max` 位元組。有讀不到的就拒絕，不少留
+pub fn raw_notes(home: &Home, agent: &str, max: u64) -> Result<Vec<(String, Vec<u8>)>> {
+    if !agents::valid_name(agent) {
+        return Err(Error::new(format!("{agent:?} is not an agent")));
+    }
+    let (names, skipped) = note_names(home, agent)?;
+    if let Some(bad) = skipped.first() {
+        return Err(Error::new(format!("cannot back up {bad}")));
+    }
+    let (base, mut left, mut out) = (home.path(home::AGENT), max, Vec::new());
+    for n in names {
+        let rel = notes(agent).join(n.strip_prefix(NOTES).unwrap_or(&n));
+        let data =
+            home::read_under(&base, &rel, left).map_err(|e| Error::new(format!("cannot back up {n}: {}", e.0)))?;
+        if let Some(d) = data {
+            left = left.saturating_sub(d.len() as u64);
+            out.push((n, d));
+        }
+    }
+    Ok(out)
+}
+
 /// `name` 含 [`NOTES`]；沒有這個檔案或不是一般檔案時為 `None`
 pub fn note(home: &Home, agent: &str, name: &str) -> Option<Note> {
     let file = name

@@ -1091,6 +1091,7 @@ async fn authed_api(
         }
         Route::AgentMemorySave => view!(mem::MemoryText, Op::AgentsMemorySave(try_parse!(structure(body)))),
         Route::AgentMemoryDelete => write_op!(Op::AgentsMemoryDelete(try_parse!(structure(body)))),
+        Route::AgentMemoryBackup => write_op!(Op::AgentsMemoryBackup(try_parse!(structure(body)))),
         Route::EnvironmentRename => write_op!(Op::EnvironmentsRename(try_parse!(structure(body)))),
         Route::AgentRename => write_op!(Op::AgentsRename(try_parse!(structure(body)))),
         Route::TaskMr => {

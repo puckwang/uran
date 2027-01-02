@@ -2002,6 +2002,7 @@ async function handleApi(req, res, url) {
       });
       return send(res, 200, { files: files.filter((f) => q === "" || f.hits.length > 0 || f.file.toLowerCase().includes(q)).sort((x, y) => (x.file < y.file ? -1 : 1)), more: false });
     }
+    if (path === "/api/agents/memory/backup") return send(res, 200, {});
     if (!notes[b.file]) return send(res, 409, { error: `no memory file ${b.file}` });
     if (path === "/api/agents/memory") return send(res, 200, { text: notes[b.file].text, sha256: sha(b.file) });
     if (b.base !== sha(b.file)) return send(res, 409, { error: "the memory changed after it was loaded (for example by the agent); load it again" });
