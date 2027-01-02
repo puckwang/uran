@@ -5,7 +5,7 @@ import { useHostApi } from "../lib/hosts";
 import { useEffect, useRef, useState } from "react";
 import { ApiError } from "../api/client";
 import type { BrowserView } from "../api/types";
-import { frameUrl, LATEST, pageLabel, pageUrl, POLL_IDLE_MS, POLL_MS, tabOptions } from "../lib/browserView";
+import { addressOf, frameUrl, LATEST, pageLabel, pageUrl, POLL_IDLE_MS, POLL_MS, tabOptions } from "../lib/browserView";
 import { useSending } from "../lib/attachments";
 import { query } from "../lib/format";
 import { chatBrowserHeight } from "../lib/prefs";
@@ -13,11 +13,12 @@ import { clean } from "../lib/text";
 import { useNarrow } from "../lib/viewport";
 import { errorText } from "../lib/coreText";
 import { useBusy } from "../lib/useApi";
+import { Address, LiveTag } from "./BrowserLive";
 import { BrowserControl } from "./BrowserControl";
 import { Icon } from "./Icon";
 import { Select } from "./Select";
 import { Splitter } from "./Splitter";
-import { Btn, Confirm, Dialog, InlineError } from "./ui";
+import { Btn, Confirm, CopyButton, Dialog, InlineError } from "./ui";
 
 /** 剛按了換位置 */
 let moved = false;
@@ -138,23 +139,8 @@ export function BrowserPane({ chat, side = false, hidden = false, onMark, onMove
         ) : (
           <Icon name="globe" size={14} />
         )}
-        {options.length > 0 && view !== null ? (
-          <Select
-            label="要看的分頁"
-            className="ch-browser-tabs"
-            value={choice ?? (view.picked ? view.shown : LATEST)}
-            options={options}
-            onChange={(v) => {
-              want.current = v;
-              setChoice(v);
-              now.current();
-            }}
-          />
-        ) : (
-          <span className="ch-browser-url" title={label === null ? undefined : clean(tab?.title ?? "")}>
-            {label ?? (image === null ? "Agent 目前沒有開瀏覽器，開了就會顯示" : "瀏覽器已關閉，這是最後的畫面")}
-          </span>
-        )}
+        {live ? <LiveTag /> : <span className="ch-browser-none">{image === null ? "Agent 目前沒有開瀏覽器，開了就會顯示" : "瀏覽器已關閉，這是最後的畫面"}</span>}
+        <span className="sp" />
         {image !== null && onMark && (
           <Btn className="sm" title="在這張畫面上圈出位置，給 Agent 看" disabled={sending} onClick={() => onMark(image, live && tab ? pageUrl(tab) : null)}>
             標註
@@ -176,6 +162,28 @@ export function BrowserPane({ chat, side = false, hidden = false, onMark, onMove
           <Icon name="x" size={14} />
         </button>
       </div>
+      {live && view !== null && tab !== null && (
+        <div className="lv-bar">
+          <span className="lv-box">
+            <Icon name="globe" size={14} />
+            <Address tab={tab} />
+            {addressOf(tab.url) !== null && <CopyButton text={clean(tab.url)} label="網址" />}
+          </span>
+          {options.length > 0 && (
+            <Select
+              label="要看的分頁"
+              className="ch-browser-tabs"
+              value={choice ?? (view.picked ? view.shown : LATEST)}
+              options={options}
+              onChange={(v) => {
+                want.current = v;
+                setChoice(v);
+                now.current();
+              }}
+            />
+          )}
+        </div>
+      )}
       <InlineError error={error ?? (failed && (errorText(failed) ?? failed))} />
       {held && (
         <p className="ch-browser-held" role="status">

@@ -42,6 +42,7 @@ export interface AgentForm extends Conduct {
   draft_issue: boolean;
   request_learn_mode: boolean;
   uran_skill: boolean;
+  browse: boolean;
   learn_flows: boolean;
   /** 配額用完後：空字串為預設 (auto) */
   quota_resume: string;
@@ -102,6 +103,7 @@ export function agentForm(d: AgentDetail): AgentForm {
     draft_issue: d.draft_issue ?? true,
     request_learn_mode: d.request_learn_mode ?? true,
     uran_skill: d.uran_skill ?? true,
+    browse: d.browse ?? true,
     learn_flows: d.learn_flows ?? true,
     quota_resume: str(d.quota_resume),
     files: str(d.files?.want),
@@ -181,6 +183,7 @@ export function agentBody(fresh: AgentDetail, f: AgentForm): Record<string, unkn
     ...(f.draft_issue === (fresh.draft_issue ?? true) ? {} : { draft_issue: f.draft_issue }),
     ...(f.request_learn_mode === (fresh.request_learn_mode ?? true) ? {} : { request_learn_mode: f.request_learn_mode }),
     ...(f.uran_skill === (fresh.uran_skill ?? true) ? {} : { uran_skill: f.uran_skill }),
+    ...(f.browse === (fresh.browse ?? true) ? {} : { browse: f.browse }),
     ...(f.learn_flows === (fresh.learn_flows ?? true) ? {} : { learn_flows: f.learn_flows }),
     ...(f.color === str(fresh.color) ? {} : { color: f.color || null }),
     ...(f.icon_only === (fresh.icon_only ?? false) ? {} : { icon_only: f.icon_only }),
@@ -218,6 +221,7 @@ const FIELD_LABEL: Record<keyof AgentForm, string> = {
   draft_issue: "起草 uran 的 Issue",
   request_learn_mode: "申請學習模式",
   uran_skill: "uran 使用說明",
+  browse: "用瀏覽器查資料",
   learn_flows: "從對話學流程",
   quota_resume: "配額用完後",
   files: "檔案放在",

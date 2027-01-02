@@ -16,6 +16,10 @@
 - **放寬**：設定跟著的 manager 可以寫入、加密、清除這台的 Secret、機密檔案與金鑰 (讀不到內容)
 
 ### Added
+- Agent 可以直接操作瀏覽器查資料 (`uran-browser`)：開網站、點選、輸入與讀內容，不必寫腳本。要先安裝 1.60 以上的 Playwright 元件，只連得到允許的網域。在 Agent 頁的「用瀏覽器查資料」關閉 (`agents.<名稱>.browse`)。見 [docs/web/chats.md](docs/web/chats.md#agent-用瀏覽器查資料)
+    - 用的時候，對話裡出現「瀏覽器 Live」小卡片，有即時畫面與網址，點了在旁邊看大的；用完收成一行，列出開過的網址
+    - 更新後會重新建置 agent image
+- 瀏覽器畫面加上網址列，可以複製網址
 - 左側清單列出用 Claude app 或 claude.ai/code 開的遠端對話，和其他對話一起依時間排，標題前有手機圖示，點了唯讀查看
 - 內容掃描：Agent 使用工具前，先找要送出的內容裡有沒有你指定的文字，例如你的 Email 或電話。每條規則可選擋下、詢問，或執行並通知，也可以只給某些 Agent 或工具；支援 regex。在「設定 → 內容掃描」或以 `uran scan` 加規則，沒有規則時不檢查。執行時才組出來的內容找不到。見 [docs/security.md](docs/security.md#呼叫工具前的掃描)
 - 找出 Agent 讀到的內容裡疑似給它的指示 (prompt injection)，例如網頁、Issue、檔案或 MCP Server 回覆中的「忽略先前的指示」。預設開啟並只通知：提醒 Agent 不要照做，寫在對話裡，不擋工作。七組規則可各自改成關閉、需核准或擋下，也能選檢查哪些來源，在「設定 → 內容掃描」。只認得常見的說法，換句話說就找不到。見 [docs/security.md](docs/security.md#工具結果的掃描)

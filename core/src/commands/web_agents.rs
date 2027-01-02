@@ -213,6 +213,7 @@ pub(super) fn agent_get(ctx: &Context, mask: &Masker, name: &str) -> OpResult {
         draft_issue: a.draft_issue,
         request_learn_mode: a.request_learn_mode,
         uran_skill: a.uran_skill,
+        browse: a.browse,
         lessons: super::improve::views(ctx, mask, name).map_err(internal)?,
         quota_resume: a.quota_resume.clone(),
         files: files_view(ctx, mask, name, &a),
@@ -373,6 +374,7 @@ pub(super) fn agent_save(ctx: &Context, actor: &Username, a: &AgentSave) -> OpRe
             (a.draft_issue, &mut entry.draft_issue),
             (a.request_learn_mode, &mut entry.request_learn_mode),
             (a.uran_skill, &mut entry.uran_skill),
+            (a.browse, &mut entry.browse),
         ] {
             *to = new.unwrap_or(*to);
         }

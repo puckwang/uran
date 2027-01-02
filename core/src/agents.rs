@@ -563,6 +563,9 @@ pub struct AgentEntry {
     /// 載入內建的 `uran` Skill；`false` 時不列出，也不能以 `/uran` 使用
     #[serde(skip_serializing_if = "is_true")]
     pub uran_skill: bool,
+    /// 可以用 `uran-browser` 直接操作瀏覽器 (`docs/web/chats.md`「瀏覽器畫面」)；`false` 時 session 帶 `URAN_BROWSE=0`，指令拒絕執行
+    #[serde(skip_serializing_if = "is_true")]
+    pub browse: bool,
     /// 配額用完而中斷的回合 (`docs/tasks.md`「配額用完後續跑」)：`auto` 重置後自動續跑、`notify` 只通知、`off`；
     /// 省略為 `auto`。只有使用者能改 (不在 `tune_self` 的範圍)
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -660,6 +663,9 @@ impl AgentEntry {
         }
         if let Some(e) = self.effort.as_deref().filter(|e| EFFORTS.contains(e)) {
             set("CLAUDE_CODE_EFFORT_LEVEL", e.into());
+        }
+        if !self.browse {
+            set("URAN_BROWSE", "0".into());
         }
         // 省略或範圍外時不設 (hook 用預設的 READ_GATE_DEFAULT)
         if let Some(g) = self.read_gate.filter(|g| *g == 0 || READ_GATE.contains(g)) {
@@ -831,6 +837,7 @@ impl Default for AgentEntry {
             draft_issue: true,
             request_learn_mode: true,
             uran_skill: true,
+            browse: true,
             quota_resume: None,
             remote: false,
         }

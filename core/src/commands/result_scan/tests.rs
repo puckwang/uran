@@ -144,6 +144,7 @@ fn ask_holds_outward_actions_until_the_user_clears_it() {
         "'curl' x",
         "git -C a push origin b",
         "npm publish",
+        "uran-browser fill e5 x",
         "echo a > /dev/tcp/1.2.3.4/80",
     ] {
         assert_eq!(c.command(out)["action"], "ask", "{out}");

@@ -46,7 +46,8 @@ pub struct Args {
 /// 沒有列出的為檔案與指令的輸出
 fn source_of(tool: &str) -> ScanSource {
     match tool {
-        "WebFetch" | "WebSearch" => ScanSource::Web,
+        // `uran-browser` 由 hook 依 Bash 的指令標出
+        "WebFetch" | "WebSearch" | "uran-browser" => ScanSource::Web,
         // 內建工具，內容來自外部 MCP Server
         "ReadMcpResourceTool" | "ListMcpResourcesTool" => ScanSource::Mcp,
         // uran 的 tool 除了讀其他 Agent 寫的，都是 GitLab、GitHub 的內容
@@ -337,7 +338,7 @@ pub(super) fn held(store: &Store, agent: &str, session: &str) -> Option<String> 
 pub(super) fn goes_out(parts: &[Part]) -> bool {
     static NETWORK: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"(?:^|[\s;|&(/`'\x22\\])(?:curl|wget|https?|xhs?|curlie|gh|glab|nc|ncat|netcat|socat|telnet|ssh|scp|sftp|rsync|ftp|mail|sendmail|openssl)(?:[\s'\x22\\]|$)|/dev/(?:tcp|udp)|\bgit\b.*\bpush\b|\b(?:npm|yarn|pnpm|cargo|twine|docker|podman)\b.*\b(?:publish|upload|push)\b",
+            r"(?:^|[\s;|&(/`'\x22\\])(?:curl|wget|https?|xhs?|curlie|gh|glab|nc|ncat|netcat|socat|telnet|ssh|scp|sftp|rsync|ftp|mail|sendmail|openssl|uran-browser)(?:[\s'\x22\\]|$)|/dev/(?:tcp|udp)|\bgit\b.*\bpush\b|\b(?:npm|yarn|pnpm|cargo|twine|docker|podman)\b.*\b(?:publish|upload|push)\b",
         )
         .expect("a fixed pattern")
     });

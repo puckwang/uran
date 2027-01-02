@@ -479,6 +479,7 @@ flowchart LR
 - `tune_self`、`propose_setting`、`draft_issue`、`request_learn_mode` (省略為 `true`)：可以用同名的 MCP tool：[調整自己的設定](mcp-tools.md#用量與自我調整)、[提出設定變更](mcp-tools.md#查詢與提出設定)、起草 uran 的 Issue、[申請學習模式](mcp-tools.md#請求)
     - `false` 時不列出，直接呼叫也拒絕；`usage_report`、`uran_info` 不受影響
     - 在 WebUI 的 Agent 頁改，下一個回合生效
+- `browse` (省略為 `true`)：可以用 `uran-browser` [操作瀏覽器查資料](web/chats.md#agent-用瀏覽器查資料)；`false` 時這個指令拒絕執行。由環境變數傳入，Agent 自己可以改，也仍可寫 Playwright 腳本：要限制連線請用網路白名單。在 WebUI 的 Agent 頁改，下一個回合生效
 - `uran_skill` (省略為 `true`)：載入[內建的 `uran` Skill](claude-settings.md#內建的-uran-skill)；`false` 時不列出，也不能用 `/uran`。在 WebUI 的 Agent 頁改，下一個回合生效
 - `learn_flows` (省略為 `true`)：[從你的對話學流程](web/flows.md#從對話學流程)，包含每週最多一次的回顧。只在流程開啟、Agent 開著指揮時有作用；在 WebUI 的 Agent 頁改，下一個回合生效，兩個方向都不算放寬
 - `icon` (預設 無)：WebUI 頭像的圖示，`bot`、`term`、`branch`、`shield`、`doc`、`globe`、`wand`、`chart`、`server`、`key`、`star`、`bolt`、`bug`、`rocket`、`book`、`eye`、`chat`、`home`、`box`、`sun`、`moon`、`tool`、`flow`、`diamond`、`heart`、`flame`、`leaf`、`tree`、`mountain`、`cloud`、`umbrella`、`planet`、`cat`、`paw`、`fish`、`feather`、`ghost`、`smile`、`crown`、`gift`、`cup`、`music`、`headphones`、`gamepad`、`puzzle`、`palette`、`camera`、`bulb`、`flask`、`target`、`compass`、`map`、`anchor`、`flag`、`mail`、`plane` 之一，或 64 個表情符號之一 (清單見 WebUI 的 Agent 頁)；無為名稱的第一個字

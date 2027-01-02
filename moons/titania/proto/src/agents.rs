@@ -1046,6 +1046,9 @@ pub struct AgentSave {
     /// 載入內建的 `uran` Skill
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub uran_skill: Option<bool>,
+    /// 可以用 `uran-browser` 操作瀏覽器
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub browse: Option<bool>,
     /// 配額用完而中斷的回合；省略為保留原值，`null` 為 `auto` ([`QUOTA_RESUME`])
     #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
     pub quota_resume: Option<Option<QuotaResume>>,
@@ -1739,6 +1742,9 @@ pub struct AgentDetail {
     /// 載入內建的 `uran` Skill
     #[serde(default = "yes")]
     pub uran_skill: bool,
+    /// 可以用 `uran-browser` 操作瀏覽器
+    #[serde(default = "yes")]
+    pub browse: bool,
     /// 核准的檢討 (`lessons.md`)
     #[serde(default)]
     pub lessons: Vec<LessonView>,

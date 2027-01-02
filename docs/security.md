@@ -414,6 +414,10 @@ v0 接受以下風險。改善項目見 [roadmap.md](roadmap.md)。
     - 網頁連不到：Chromium 拒絕帶 `Origin` 的 WebSocket 與不是 IP 或 localhost 的 Host
     - 不要核准轉送這個 port：主機上的程式就能操作那個瀏覽器
     - 畫面由容器提供，agent 可以偽造；core 只收寬高有上限的 JPEG，前端只放進 `<img>`
+- **Agent 用瀏覽器開外部網頁**：[`uran-browser`](web/chats.md#agent-用瀏覽器查資料) 讓 Agent 更容易打開外部網站，能連到哪裡仍由 egress 白名單決定
+    - 容器內的 Chromium 沒有自己的 sandbox：惡意網頁若攻破它，就取得 Agent 在容器內的權限，邊界是容器與 egress
+    - 網頁可能夾帶給 Agent 的指示。掃描只認得常見的說法，只提醒
+    - 執行時不讀 repo 的 Playwright 設定與套件，檔案放在每個回合自己的暫存資料夾
 - **放寬：接手瀏覽器**：你在 [Agent 的瀏覽器](web/chats.md#接手瀏覽器)輸入的內容，Agent 讀得到
     - 交還後讀得到頁面、密碼欄的值與 cookie，也能用你的登入狀態操作。只用測試帳號
     - 暫停 Playwright 只防同時操作，不是安全邊界：agent 是同一個使用者，可以解除暫停，也能在你輸入時記錄

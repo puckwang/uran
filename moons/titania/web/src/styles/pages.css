@@ -5845,17 +5845,130 @@ button.ch-opt:disabled {
   font-size: 12px;
 }
 
-.ch-browser-url {
+.ch-browser-none {
+  min-width: 0;
+}
+
+.ch-browser-tabs {
+  flex: 0 1 200px;
+  min-width: 96px;
+}
+
+/* 網址列 */
+.lv-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.lv-box {
+  display: flex;
   flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 32px;
+  padding: 0 4px 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface2);
+}
+
+.lv-box > .lv-url {
+  flex: 1;
+}
+
+.lv-url {
+  display: block;
   min-width: 0;
   overflow: hidden;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.ch-browser-tabs {
-  flex: 1;
-  min-width: 0;
+.lv-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.lv-tag > i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+
+/* 對話中的小畫面：整塊按了放大 */
+.lv-card {
+  width: 320px;
+  max-width: 100%;
+}
+
+.lv-open {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: zoom-in;
+}
+
+.lv-open:hover {
+  border-color: var(--pri);
+}
+
+.lv-h {
+  display: flex;
+  align-items: center;
+}
+
+/* 先留好位置：畫面出現時對話不跳動 */
+.lv-img {
+  display: block;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--surface2);
+}
+
+.lv-img > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.lv-done {
+  font-size: 13px;
+}
+
+.lv-done > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.lv-done[open] > summary .icon:first-child {
+  transform: rotate(90deg);
+}
+
+.lv-done > ol {
+  margin: 6px 0 0;
+  padding-inline-start: 40px;
+  overflow-wrap: anywhere;
 }
 
 .ch-browser-v {

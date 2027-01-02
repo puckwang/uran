@@ -121,6 +121,7 @@ COPY --chmod=755 uran-bg.sh /usr/local/bin/uran-bg
 # 瀏覽器畫面 (docs/web/chats.md)：Playwright 元件的 Chromium 由 chromium-view.sh 啟動
 COPY --chmod=755 chromium-view.sh /opt/uran/chromium-view.sh
 COPY --chmod=644 browser-view.cjs /opt/uran/browser-view.cjs
+COPY --chmod=755 uran-browser.sh /usr/local/bin/uran-browser
 COPY --chmod=755 uran-map.sh /usr/local/bin/uran-map
 COPY --chmod=755 uran-connect.py /usr/local/bin/uran-connect
 # Agent 的檔案放在虛擬機：/vm 是一次性容器 (vm-owner、vm-files) 的掛載點；/cache 是套件快取的 volume 的掛載點，

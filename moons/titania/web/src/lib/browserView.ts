@@ -62,3 +62,67 @@ export function takeAsked(chat: string, seq: number): boolean {
 export function pageUrl(t: Pick<BrowserTab, "url">): string | null {
   return /^https?:\/\//.test(t.url) ? pageLabel({ url: t.url, title: "" }) : null;
 }
+
+/** Agent 在一個回合中用 `uran-browser` (或 `show_browser` 加自己的腳本) 操作瀏覽器 */
+export interface BrowserRun {
+  turn: number;
+  /** 去過的頁面，依先後，不含參數 */
+  pages: string[];
+  /** 最後一個指令是關閉 */
+  closed: boolean;
+  startedMs: number;
+  endedMs: number;
+}
+
+const MAX_PAGES = 50;
+/** 在指令的開頭才算，`grep uran-browser` 之類的不算 */
+const USES = /(?:^|[\n;&|(])\s*uran-browser[ \t]+(?!--help)([a-z-]+)/g;
+
+/** 指令用到的 `uran-browser` 子指令；不是 Bash 或沒有用到時為空 */
+function browserCommands(e: ChatEvent): string[] {
+  if (e.tool !== "Bash") return [];
+  let command = e.input ?? "";
+  try {
+    const v: unknown = JSON.parse(command);
+    if (typeof v === "object" && v !== null && "command" in v && typeof v.command === "string") command = v.command;
+  } catch {
+    // 太長被截斷：照原文找
+  }
+  return [...command.matchAll(USES)].map((m) => m[1]!);
+}
+
+/** 每個回合第一次操作瀏覽器的事件編號 → 這個回合的紀錄：對話在那裡放卡片 */
+export function browserRuns(events: readonly ChatEvent[]): Map<number, BrowserRun> {
+  const runs = new Map<number, BrowserRun>();
+  const calls = new Map<string, BrowserRun>();
+  let now: BrowserRun | undefined;
+  for (const e of events) {
+    if (e.kind === "tool_use") {
+      const commands = browserCommands(e);
+      if (commands.length === 0 && e.tool !== "mcp__uran__show_browser") continue;
+      if (now?.turn !== e.turn) runs.set(e.seq, (now = { turn: e.turn, pages: [], closed: false, startedMs: e.ts_ms, endedMs: e.ts_ms }));
+      if (commands.length > 0) now.closed = commands.at(-1) === "close";
+      if (e.tool_use_id) calls.set(`${e.turn}:${e.tool_use_id}`, now);
+    } else if (e.kind === "tool_result" && e.tool_use_id) {
+      const run = calls.get(`${e.turn}:${e.tool_use_id}`);
+      if (run === undefined) continue;
+      run.endedMs = e.ts_ms;
+      for (const [, url] of (e.text ?? "").matchAll(/^### Page\n- Page URL: (\S+)$/gm)) {
+        const page = pageUrl({ url: url! });
+        if (page !== null && run.pages.at(-1) !== page && run.pages.length < MAX_PAGES) run.pages.push(page);
+      }
+    }
+  }
+  return runs;
+}
+
+/** 這個回合還在用瀏覽器 */
+export const browserLive = (run: BrowserRun, chat: Pick<ChatView, "state" | "turn"> | null): boolean =>
+  chat !== null && run.turn === chat.turn && !run.closed && (chat.state === "running" || chat.state === "waiting");
+
+/** 網址列：協定、主機 (要看得清楚) 與路徑；不是網站時為 null */
+export function addressOf(url: string): { scheme: string; host: string; path: string } | null {
+  // 帳號不算主機：`https://good.test@evil.test/` 去的是 evil.test
+  const m = /^(https?:\/\/)(?:[^/?#]*@)?([^/?#]+)([^?#]*)/.exec(clean(url));
+  return m === null ? null : { scheme: m[1]!, host: m[2]!, path: m[3]! };
+}

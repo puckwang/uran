@@ -1984,7 +1984,7 @@ async function handleApi(req, res, url) {
     const name = url.searchParams.get("name") ?? "";
     const a = state.agents[name];
     if (!a) return send(res, 409, { error: `agent ${name} does not exist` });
-    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, coordinates: a.coordinates ?? [], handoff_to: a.handoff_to ?? [], mcp: a.mcp ?? [], modes: a.modes ?? [], thread_depth: a.thread_depth ?? 1, approves: a.approves ?? ["comment", "push", "create_mr"], ...(a.conduct ? { conduct: a.conduct } : {}), effort: a.effort ?? null, icon: a.icon ?? null, ...lookOf(a), parallel: a.parallel ?? 1, compact: a.compact ?? null, compact_tokens: a.compact_tokens ?? null, context_1m: a.context_1m ?? null, subagent_model: a.subagent_model ?? null, read_gate: a.read_gate ?? null, pending_approvals: a.pending_approvals ?? null, pending_per_action: a.pending_per_action ?? null, ...(a.notify == null ? {} : { notify: a.notify }), confirm_later: a.confirm_later ?? true, retro: a.retro ?? true, tune_self: a.tune_self ?? true, propose_setting: a.propose_setting ?? true, draft_issue: a.draft_issue ?? true, request_learn_mode: a.request_learn_mode ?? true, uran_skill: a.uran_skill ?? true, learn_flows: a.learn_flows ?? true, ...(a.files_now === null ? {} : { files: { want: a.files ?? "mac", now: a.files_now ?? "mac", ...(a.files_problem ? { problem: a.files_problem } : {}) } }), remote: a.remote ?? false, disabled_tools: a.disabled_tools ?? [], lessons: a.lessons ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
+    return send(res, 200, { name, environment: a.environment, concurrency: a.concurrency, task_minutes: a.task_minutes, rules: a.rules, model: a.model, permission_mode: a.permission_mode ?? null, coordinates: a.coordinates ?? [], handoff_to: a.handoff_to ?? [], mcp: a.mcp ?? [], modes: a.modes ?? [], thread_depth: a.thread_depth ?? 1, approves: a.approves ?? ["comment", "push", "create_mr"], ...(a.conduct ? { conduct: a.conduct } : {}), effort: a.effort ?? null, icon: a.icon ?? null, ...lookOf(a), parallel: a.parallel ?? 1, compact: a.compact ?? null, compact_tokens: a.compact_tokens ?? null, context_1m: a.context_1m ?? null, subagent_model: a.subagent_model ?? null, read_gate: a.read_gate ?? null, pending_approvals: a.pending_approvals ?? null, pending_per_action: a.pending_per_action ?? null, ...(a.notify == null ? {} : { notify: a.notify }), confirm_later: a.confirm_later ?? true, retro: a.retro ?? true, tune_self: a.tune_self ?? true, propose_setting: a.propose_setting ?? true, draft_issue: a.draft_issue ?? true, request_learn_mode: a.request_learn_mode ?? true, uran_skill: a.uran_skill ?? true, browse: a.browse ?? true, learn_flows: a.learn_flows ?? true, ...(a.files_now === null ? {} : { files: { want: a.files ?? "mac", now: a.files_now ?? "mac", ...(a.files_problem ? { problem: a.files_problem } : {}) } }), remote: a.remote ?? false, disabled_tools: a.disabled_tools ?? [], lessons: a.lessons ?? [], memory: a.memory, settings: a.settings, memory_sha256: sha256(a.memory), settings_sha256: sha256(a.settings), auto_until_ms: autoActive(a) ? a.until : null, usage: name === "reviewer" ? { tools: [{ name: "Bash", count: 12, failures: 2 }, { name: "mcp__uran__checkout", count: 3, failures: 0 }], skills: [{ name: "pdf", count: 1 }], tokens: [{ model: "claude-x", input: 12000, output: 3400, cache_read: 50000, cache_creation: 800, turns: 9 }], last_ms: Date.now() - 60000, hook_warning: false } : { tools: [], skills: [], tokens: [], last_ms: null, hook_warning: true } });
   }
   // Agent 的記憶 (core 的 agent_memory.rs)
   if (path.startsWith("/api/agents/memor")) {
@@ -2035,7 +2035,7 @@ async function handleApi(req, res, url) {
     b.read_gate ??= null;
     b.disabled_tools ??= [];
     // 工作模式的欄位 (modes、thread_depth、approves、effort) 可省略：省略時維持原值
-    const OPTIONAL = ["approves", "color", "conduct", "effort", "handoff_to", "icon_only", "mcp", "modes", "notify", "pending_approvals", "pending_per_action", "confirm_later", "retro", "tune_self", "propose_setting", "draft_issue", "request_learn_mode", "uran_skill", "learn_flows", "files", "remote", "thread_depth"];
+    const OPTIONAL = ["approves", "color", "conduct", "effort", "handoff_to", "icon_only", "mcp", "modes", "notify", "pending_approvals", "pending_per_action", "confirm_later", "retro", "tune_self", "propose_setting", "draft_issue", "request_learn_mode", "uran_skill", "browse", "learn_flows", "files", "remote", "thread_depth"];
     const keys = Object.keys(b).filter((k) => !OPTIONAL.includes(k)).sort().join(",");
     if (keys !== "compact,compact_tokens,context_1m,coordinates,disabled_tools,environment,icon,model,name,parallel,permission_mode,read_gate,subagent_model") return send(res, 400, { error: "invalid arguments" });
     if (b.modes !== undefined && !(Array.isArray(b.modes) && new Set(b.modes).size === b.modes.length && b.modes.every((m) => m === "coordinate" || m === "tasks"))) return send(res, 400, { error: "invalid value", field: "modes" });
@@ -3783,6 +3783,24 @@ const server = createServer(async (req, res) => {
       return send(res, 200, {});
     }
     // 測試用：tool 結果帶圖片 (一張可顯示、一張已清除、一張太大) 的對話
+    // 測試用：Agent 正在用 uran-browser；?done=1 用完了，回合也結束
+    if (url.pathname === "/__e2e/browsing") {
+      const done = url.searchParams.get("done") !== null;
+      const view = { id: "20000000-0000-4000-8000-000000000004", agent: "main", environment: "default", origin: "web", state: done ? "idle" : "running", task_id: null, title: "查訂單", turn: 1, created_ms: Date.now(), updated_ms: Date.now(), permits: [], parent: null, threads: 0 };
+      state.chats = [{ view, events: [] }];
+      const run = (id, command, page) => [
+        { kind: "tool_use", tool: "Bash", input: JSON.stringify({ command: `uran-browser ${command}` }), tool_use_id: id },
+        { kind: "tool_result", text: page ? `### Page\n- Page URL: ${page}\n- Page Title: 訂單` : "Browser 'default' closed", tool_use_id: id },
+      ];
+      chatPush(state.chats[0], [
+        { kind: "user", text: "昨天有幾筆訂單？" },
+        ...run("b1", "open http://localhost:3000/orders?token=x", "http://localhost:3000/orders?token=x"),
+        { kind: "text", text: "打開訂單頁了，接著看昨天的。" },
+        ...run("b2", "click e5", "http://localhost:3000/orders/yesterday"),
+        ...(done ? [...run("b3", "close", null), { kind: "text", text: "昨天有 12 筆。" }, { kind: "turn_end", text: "", duration_ms: 1000 }] : []),
+      ]);
+      return send(res, 200, { id: view.id });
+    }
     if (url.pathname === "/__e2e/files") {
       const view = { id: "20000000-0000-4000-8000-000000000003", agent: "main", environment: "default", origin: "web", state: "idle", task_id: null, title: "登入流程檢查", turn: 1, created_ms: Date.now(), updated_ms: Date.now(), permits: [], parent: null, threads: 0 };
       state.chats = [{ view, events: [] }];

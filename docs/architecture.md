@@ -387,6 +387,7 @@ flowchart LR
 - **Playwright**：只取 Chromium、headless shell、ffmpeg，與 Chromium 用到的函式庫和字型；Firefox、WebKit 不取。官方 image 下載約 1 GB，留下約 850 MB
     - `playwright@1`、`playwright@1.66` 選涵蓋的最新版；最新的建立未滿 3 天時用前一個
     - 瀏覽器在 `/opt/env/e/<slot>/browsers` (`PLAYWRIGHT_BROWSERS_PATH`)。每版 Playwright 只認自己的 Chromium，所以元件要與專案的 `playwright` 套件同版本；可以同時裝多版
+    - `uran-browser` 用第一個 1.60 以上的版本內建的 `playwright cli`
     - 函式庫與字型由 `chromium-view.sh` 在啟動時指定，只給瀏覽器用
     - 官方 image 沒有 npm 套件：`playwright` 指令以 `npx` 執行同版本的套件，經 Portia 安裝
 - **補裝**：設定裡有、還沒安裝的元件由 core daemon 在背景安裝，失敗時一小時後再試，實際的錯誤顯示在環境頁，完整的輸出在 `uran logs daemon`。官方目前的 image 建立未滿 3 天時，用它涵蓋的前一個完整版本

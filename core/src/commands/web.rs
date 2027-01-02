@@ -5613,16 +5613,17 @@ mod tests {
         }
         assert_eq!([on("confirm_later"), on("retro")], [true, true]);
         // 其他預設開的開關：各自獨立，省略時保留
-        const KEYS: [&str; 6] = [
+        const KEYS: [&str; 7] = [
             "tune_self",
             "propose_setting",
             "draft_issue",
             "request_learn_mode",
             "uran_skill",
+            "browse",
             "learn_flows",
         ];
         let all = || KEYS.map(|k| on(k) == json!(true));
-        assert_eq!(all(), [true; 6]);
+        assert_eq!(all(), [true; 7]);
         for (i, key) in KEYS.iter().enumerate() {
             assert_eq!(save(json!({*key: false})), true, "{key}");
             assert_eq!(save(json!({"model": "opus"})), true);
@@ -5630,7 +5631,7 @@ mod tests {
             assert_eq!(save(json!({*key: "true"})), false, "{key}");
             assert_eq!(save(json!({*key: true})), true, "{key}");
         }
-        assert_eq!(all(), [true; 6]);
+        assert_eq!(all(), [true; 7]);
         assert!(!audit_lines(&c).contains(r#""loosening":true"#));
     }
 

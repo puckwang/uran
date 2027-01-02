@@ -2730,6 +2730,8 @@ mod agent_files {
         let skill = v(&entry(&|e| e.uran_skill = false), true);
         assert_eq!(skill["skillOverrides"], serde_json::json!({"uran": "off"}));
         assert!(added(&skill).is_empty());
+        assert!(base["env"].get("URAN_BROWSE").is_none());
+        assert_eq!(v(&entry(&|e| e.browse = false), true)["env"]["URAN_BROWSE"], "0");
         assert!(none["permissions"].get("defaultMode").is_none());
         for bad in ["bypassPermissions", "BypassPermissions", "acceptedits", ""] {
             assert!(

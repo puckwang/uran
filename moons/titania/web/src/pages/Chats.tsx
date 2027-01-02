@@ -13,6 +13,7 @@ import { errText, useAgentList, useMounted, useOpenStarted } from "../components
 import { ChatImages, SentFiles } from "../components/ChatImages";
 import { OutgoingActions, OutgoingBubble, OutgoingFiles, SendMark, whyText, type OutgoingDo } from "../components/Outgoing";
 import { arrived, filesOf, outgoing, retry, send, settle, takeBack, useOutgoing, type Deliver, type Outgoing } from "../lib/outbox";
+import { BrowserLive, BrowserOpener } from "../components/BrowserLive";
 import { BrowserPane } from "../components/BrowserPane";
 import { useAnnotate } from "../components/useAnnotate";
 import { RenameChatDialog } from "../components/ChatMenu";
@@ -109,7 +110,7 @@ import { useFeatures } from "../lib/features";
 import { flowCommand } from "../lib/flows";
 import { recheckFiles } from "../lib/filesThere";
 import { coverSide } from "../lib/notify";
-import { askedBrowser, takeAsked } from "../lib/browserView";
+import { askedBrowser, browserLive, browserRuns, takeAsked } from "../lib/browserView";
 import { ReviewCard, ReviewDone } from "../components/ReviewModal";
 import { doneAt, openGroups, useReviews, type Review } from "../lib/reviews";
 import { closeConfirmations, useConfirmPanel } from "../lib/confirmations";
@@ -781,7 +782,7 @@ function ChatPage({ id, side, at }: { id: string; side: string | null; at: numbe
             onChat={setCurrent}
             at={at}
             onAt={landed}
-            browser={{ on: browser, set: showBrowser, pane: browserSide ? null : browserPane }}
+            browser={{ on: browser, seen: browser && (!browserSide || (open && active === "browser")), set: showBrowser, pane: browserSide ? null : browserPane }}
             beside={split && active === "thread" && beside !== null && besideHost === scope ? threads.find((t) => t.id === beside.id) : undefined}
             sideOf={sideOf}
             lead={
@@ -1057,6 +1058,8 @@ const REREAD_MS = 3000;
 /** browser：瀏覽器畫面由 ChatPage 決定放哪裡；右分割的 Thread 沒有，自己放在上方 */
 interface BrowserSlot {
   on: boolean;
+  /** 正看得到 (側欄沒有收起，也沒有在看別的分頁) */
+  seen: boolean;
   /** byAgent：你要求看畫面時 Agent 打開的 */
   set: (on: boolean, byAgent?: boolean) => void;
   /** 放在對話上方的畫面；在側欄時為 null */
@@ -1082,10 +1085,16 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
   const [stopping, setStopping] = useState(false);
   const [ownBrowser, setOwnBrowser] = useState(false);
   const annotate = useAnnotate(id);
-  const view: BrowserSlot = browser ?? { on: ownBrowser, set: setOwnBrowser, pane: <BrowserPane chat={id} onMark={chat != null && canType(chat.state) ? annotate.mark : undefined} onClose={() => setOwnBrowser(false)} /> };
+  const view: BrowserSlot = browser ?? { on: ownBrowser, seen: ownBrowser, set: setOwnBrowser, pane: <BrowserPane chat={id} onMark={chat != null && canType(chat.state) ? annotate.mark : undefined} onClose={() => setOwnBrowser(false)} /> };
   const openBrowser = useStable(() => view.set(true, true));
   // 開關是這台的：其他主機的由那台的 core 決定
   const browserOff = useFeatures().off("agent.browser_view") && useHost() === null;
+  const watch = useStable(() => {
+    view.set(true);
+    // 按下的卡片跟著消失：焦點移到打開的畫面
+    window.setTimeout(() => document.querySelector<HTMLElement>(".ch-browser button")?.focus({ preventScroll: true }));
+  });
+  const opener = useMemo(() => (browserOff ? null : { on: view.seen, open: watch }), [browserOff, view.seen, watch]);
   const [sent, setSent] = useState(0);
   /** 送出中的是停止或結束 (只在按下的那顆轉圈) */
   const [doing, setDoing] = useState<"stop" | "close" | "reopen" | null>(null);
@@ -1359,7 +1368,9 @@ export function ChatPane({ id, lead, tail, title, onChat, browser, sideOf, besid
       <SkillsOf.Provider value={skills}>
       <InLobby.Provider value={chat?.origin === "lobby"}>
       <CardChat.Provider value={side ? null : id}>
+      <BrowserOpener.Provider value={opener}>
         <Conversation key={id} onReply={canReply ? startReply : undefined} ev={ev} at={seekTo} onAt={onAt} sent={sent} agent={chat?.agent ?? ""} busy={act.busy} hideTools={tools !== "shown"} sideOf={sideOf} onPermit={permit} onPermitAll={permitAll} onAnswer={answer} tail={pendings} sending={waiting.some((x) => x.state !== "failed")} out={out} outDo={outDo} />
+      </BrowserOpener.Provider>
       </CardChat.Provider>
       </InLobby.Provider>
       </SkillsOf.Provider>
@@ -1934,7 +1945,9 @@ export const Conversation = memo(function Conversation({ onReply, ev, at = null,
   const requested = items.some((it) => askedApproval(it) !== null);
   const all = useApi<ApprovalView[]>(requested ? "/api/approvals?status=all" : null, { ...POLL, keep: true }).data;
   const decided = useMemo(() => decidedAt(items, all ?? []), [items, all]);
-  const rows = foldRows(items.slice(from), coordinator, from, hideTools, (it) => reviewed.has(savedReview(it) ?? 0) || decided.has(it.seq));
+  // 第一次操作瀏覽器的地方放小畫面
+  const browsing = useMemo(() => browserRuns(ev.events), [ev.events]);
+  const rows = foldRows(items.slice(from), coordinator, from, hideTools, (it) => reviewed.has(savedReview(it) ?? 0) || decided.has(it.seq) || browsing.has(it.seq));
   const known = useRef<ReadonlyMap<string, string>>(new Map());
   const keyed = rowKeys(rows, known.current);
   useLayoutEffect(() => {
@@ -2045,7 +2058,7 @@ export const Conversation = memo(function Conversation({ onReply, ev, at = null,
               </div>
             )}
             {row.kind === "item" ? (
-              <ItemView chat={ev.chat?.id ?? ""} it={row.item} busy={busy && row.item.seq === question} sideOf={sideOf} chipOnly={hideTools} questions={asked.cards.get(row.item.seq)} asking={row.item.seq === open} answerable={row.item.seq === question} working={working && row.item.seq === question} kept={kept} onAnswer={onAnswer} />
+              <ItemView chat={ev.chat?.id ?? ""} it={row.item} busy={busy && row.item.seq === question} sideOf={sideOf} chipOnly={hideTools} questions={asked.cards.get(row.item.seq)} asking={row.item.seq === open} answerable={row.item.seq === question} working={working && row.item.seq === question} kept={kept} onAnswer={onAnswer} bare={hideTools && browsing.has(row.item.seq)} />
             ) : (
               <details className="ch-quiet">
                 <summary>
@@ -2060,6 +2073,7 @@ export const Conversation = memo(function Conversation({ onReply, ev, at = null,
                 ))}
               </details>
             )}
+            {row.kind === "item" && browsing.has(row.item.seq) && <BrowserLive chat={chatId} run={browsing.get(row.item.seq)!} live={browserLive(browsing.get(row.item.seq)!, ev.chat)} />}
           </li>
           );
         })}
@@ -2217,7 +2231,7 @@ function Reacted({ r }: { r: string }) {
 const NO_KEPT: KeptAnswers = new Map();
 
 /** questions：這張選擇題的題目 (含合併進來的)；asking：還沒有下一句；answerable：可以回答；working：Agent 還在做 */
-const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = false, questions: merged, asking = false, answerable = false, working = false, kept = NO_KEPT, onAnswer }: { chat: string; it: Item; busy: boolean; sideOf?: (thread: string) => string; chipOnly?: boolean; questions?: Question[]; asking?: boolean; answerable?: boolean; working?: boolean; kept?: KeptAnswers; onAnswer?: (text: string) => void }) {
+const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = false, questions: merged, asking = false, answerable = false, working = false, kept = NO_KEPT, onAnswer, bare = false }: { chat: string; it: Item; busy: boolean; /** 隱藏 tool 呼叫，只放瀏覽器的小畫面 */ bare?: boolean; sideOf?: (thread: string) => string; chipOnly?: boolean; questions?: Question[]; asking?: boolean; answerable?: boolean; working?: boolean; kept?: KeptAnswers; onAnswer?: (text: string) => void }) {
   const inLobby = useContext(InLobby);
   switch (it.kind) {
     case "user":
@@ -2258,7 +2272,7 @@ const ItemView = memo(function ItemView({ chat, it, busy, sideOf, chipOnly = fal
       const saved = savedReview(it);
       return (
         <>
-        {!(chipOnly && (spawned || noted || saved !== null || askedApproval(it) !== null)) && (
+        {!bare && !(chipOnly && (spawned || noted || saved !== null || askedApproval(it) !== null)) && (
         <details className="ch-tool">
           <summary>
             <Icon name="next" size={12} />

@@ -338,9 +338,19 @@ def masked(value, finder, names):
     return value
 
 
+BROWSER = "uran-browser"
+
+
+def browsed(event, on):
+    """Bash 的指令用到 `uran-browser` 時，結果是網頁的內容：當成網頁檢查。只開了指令輸出時仍照指令輸出"""
+    given = event.get("tool_input")
+    command = given.get("command") if isinstance(given, dict) else None
+    return event.get("tool_name") == "Bash" and "web" in on and isinstance(command, str) and re.search(r"\buran-browser\b", command)
+
+
 def source_on(tool, on):
     """這個工具的結果要不要檢查；細分由 core 決定"""
-    if tool in ("WebFetch", "WebSearch"):
+    if tool in ("WebFetch", "WebSearch", BROWSER):
         return "web" in on
     if tool.startswith("mcp__uran__"):
         return bool(on & {"hosts", "agents"})
@@ -528,6 +538,8 @@ def hook():
     on = scanned_sources()
     if event["hook_event_name"] == "InstructionsLoaded":
         return loaded(event, on)
+    if browsed(event, on):
+        event["tool_name"] = BROWSER
     failed = event["hook_event_name"] == "PostToolUseFailure"
     found = {}
     response = event.get("error" if failed else "tool_response")

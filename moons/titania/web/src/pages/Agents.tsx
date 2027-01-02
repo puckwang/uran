@@ -503,6 +503,7 @@ const SWITCHES = [
   ["draft_issue", "發現 uran 的問題時，Agent 可以寫好 Issue 的草稿，由你送出。預設開啟。下一個回合生效。"],
   ["request_learn_mode", "要裝的套件太多、不適合逐一申請時，Agent 可以申請暫時不擋套件，你核准才開始。預設開啟。\n關閉後，它只能逐一申請。下一個回合生效。"],
   ["uran_skill", "內建的 uran Skill：你問 uran 怎麼用或怎麼設定時，Agent 照這個版本的文件回答。預設開啟。\n關閉後不佔 context，/uran 也不能用。下一個回合生效。"],
+  ["browse", "Agent 可以直接開網站、點選、輸入與讀內容，你在對話中看得到畫面。預設開啟。\n要先安裝 Playwright 元件；只連得到允許的網域。下一個回合生效。"],
 ] as const;
 const FILES_OPTIONS = (["mac", "vm"] as const).map((value) => ({ value: value as string, label: FILES_LABEL[value] }));
 const FILES_HELP = "Agent 的整個資料夾。放在虛擬機時，安裝套件、build、git 等讀寫大量小檔案的工作較快。\nFinder 看不到虛擬機的檔案，要從對話開啟；Agent 要先搬回 Mac 才能改名。\n儲存後，在下次重新啟動 uran 時搬移。";
