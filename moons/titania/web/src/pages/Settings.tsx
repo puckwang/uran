@@ -31,7 +31,7 @@ import { formatDuration, secondsLeft } from "../lib/usage";
 import { FORWARD_MAX, forwardable, forwardPeriod, stopBody } from "../lib/forwards";
 import { matchText, useFilteredPage } from "../lib/paging";
 import { type SettingsSection } from "../lib/router";
-import { buildChanges, secretValue, changedRows, checkSecret, configClash, draftOf, draftText, FIRST_AGENT, FORMS, HELP, MAX_TEXT, NOBODY, pendingTip, permOptions, riskOf, rowKeys, SECRET_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
+import { buildChanges, secretValue, changedRows, checkSecret, configClash, draftOf, draftText, FIRST_AGENT, FORMS, HELP, MAX_TEXT, NOBODY, pendingTip, permOptions, riskOf, rowKeys, SECRET_NAMES, SECTION_NAMES, splitList, startNeeded, toggleSubset, type Draft, type FormSection, type Row } from "../lib/settings";
 import { rebase, type ServerDraft } from "../lib/serverDraft";
 import { useTick } from "../lib/stamp";
 import { useTight } from "../lib/viewport";
@@ -53,32 +53,6 @@ import { useSort } from "../lib/sort";
 import { PackageInfo } from "../components/PackageInfo";
 import { PackageName } from "../components/PackageName";
 import { checkDomain, checkPackage, exactPorts, isEcosystem, splitPort } from "../lib/validate";
-
-const SECTIONS: { id: SettingsSection; label: string; sub?: boolean }[] = [
-  { id: "general", label: "一般" },
-  { id: "features", label: "功能" },
-  { id: "modes", label: "工作模式" },
-  { id: "queue", label: "任務佇列" },
-  { id: "agent", label: "Agent 共用設定" },
-  { id: "gitlab", label: "GitLab" },
-  { id: "gitlab-mr", label: "MR、Issue", sub: true },
-  { id: "gitlab-push", label: "Push 與留言", sub: true },
-  { id: "github", label: "GitHub" },
-  { id: "permissions", label: "權限" },
-  { id: "rules", label: "內建規則", sub: true },
-  { id: "scan", label: "內容掃描", sub: true },
-  { id: "db", label: "資料庫" },
-  { id: "webui", label: "WebUI" },
-  { id: "hosts", label: "主機連線" },
-  { id: "network", label: "網路白名單" },
-  { id: "packages", label: "套件白名單" },
-  { id: "registries", label: "私有 registry" },
-  { id: "secrets", label: "Secret" },
-  { id: "claude", label: "Claude" },
-  { id: "mirror", label: "維護" },
-  { id: "cleanup", label: "自動清理", sub: true },
-  { id: "version", label: "版本" },
-];
 
 type EcoFilter = Ecosystem | "all";
 const ECO_OPTIONS: readonly { value: EcoFilter; label: string }[] = [{ value: "all", label: "全部" }, ...ECOSYSTEMS.map((e) => ({ value: e, label: e }))];
@@ -541,6 +515,22 @@ function SaveBar({ dirty, count, busy, onSave, onReset }: { dirty: boolean; coun
 const isForm = (s: SettingsSection): s is FormSection => Object.prototype.hasOwnProperty.call(FORMS, s);
 
 const rowId = (key: string) => `set-${key.replace(/[^a-z0-9]/g, "-")}`;
+
+/** 讀到設定後，捲到 `key` 那一列並閃一下底色；儲存、重讀時不再捲動 */
+function useSeek(key: string | undefined, from: object | undefined, ready: boolean): void {
+  useEffect(() => {
+    if (key === undefined || !ready) return;
+    const row = document.getElementById(rowId(key))?.closest<HTMLElement>(".frow");
+    if (!row) return;
+    row.scrollIntoView({ block: "center" });
+    row.classList.remove("seek");
+    // 重新開始動畫
+    void row.offsetWidth;
+    row.classList.add("seek");
+    return () => row.classList.remove("seek");
+  }, [key, from, ready]);
+}
+
 /** 設定分組的 id (區段導覽) */
 /** 區段的 id：以順序編號 (同一分頁可能有同名的群組) */
 const groupId = (section: string, i: number) => `set-g-${section}-${i}`;
@@ -1054,7 +1044,7 @@ function setupOf(key: string, entries: ReadonlyMap<string, ConfigEntry>): { sect
   return { section: SETUP[f]!.section, ready: canTurnOn(f, (k) => entries.get(k)?.value) };
 }
 
-function ConfigForm({ section, head, onSaved }: { section: FormSection; head?: ReactNode; onSaved: () => void }) {
+function ConfigForm({ section, head, seek, from, onSaved }: { section: FormSection; head?: ReactNode; seek?: string; from?: object; onSaved: () => void }) {
   const href = useHref();
   const api = useHostApi();
   const features = useFeatures();
@@ -1084,6 +1074,8 @@ function ConfigForm({ section, head, onSaved }: { section: FormSection; head?: R
 
   const writable = (key: string) => entries.get(key)?.writable === true;
   const changed = changedRows(groups, writable, base, draft);
+  // 功能的開關另外讀取：讀到後才有那些群組
+  useSeek(seek, from, data !== null && (features.ready || features.error !== null));
   const dirty = changed.length > 0;
   const stored = useUnsavedDraft(changed.length, draft);
   // 輸入中就檢查 (修改過的欄位)：格式錯誤不必等到儲存
@@ -1706,7 +1698,7 @@ const SIDE_MIN = 760;
 export function SettingsSide({ current, children }: { current: SettingsSection | "agents" | "environments"; children: ReactNode }) {
   const href = useHref();
   const { on } = useFeatures();
-  const items = SECTIONS.filter((s) => sectionShown(s.id, current, on)).flatMap((s) => {
+  const items = SECTION_NAMES.filter((s) => sectionShown(s.id, current, on)).flatMap((s) => {
     const item = { key: s.id as SettingsSection | "agents" | "environments", label: s.label, href: href({ page: "settings", section: s.id }), sub: s.sub };
     if (s.id !== "registries") return [item];
     return [item, { key: "agents" as const, label: "管理 Agent", href: href({ page: "agents" }) }, { key: "environments" as const, label: "管理環境", href: href({ page: "environments" }) }];
@@ -1722,8 +1714,9 @@ export function SettingsSide({ current, children }: { current: SettingsSection |
   );
 }
 
-export function Settings({ section }: { section: SettingsSection }) {
-  const label = SECTIONS.find((s) => s.id === section)?.label ?? "";
+/** seek：捲到並標出這個設定；from：網址換了 (再連到同一個) 就再做一次 */
+export function Settings({ section, seek, from }: { section: SettingsSection; seek?: string; from?: object }) {
+  const label = SECTION_NAMES.find((s) => s.id === section)?.label ?? "";
   usePageDetail(label);
   const [saves, setSaves] = useState(0);
   const saved = () => setSaves((n) => n + 1);
@@ -1735,7 +1728,7 @@ export function Settings({ section }: { section: SettingsSection }) {
         <RestartBanner saves={saves} />
         {isForm(section) && (
           <OwnScope>
-            <ConfigForm key={section} section={section} onSaved={saved} head={section === "queue" ? <QueueAgents /> : section === "scan" ? <ScanRules /> : section === "cleanup" ? <CleanupStatus /> : undefined} />
+            <ConfigForm key={section} section={section} seek={seek} from={from} onSaved={saved} head={section === "queue" ? <QueueAgents /> : section === "scan" ? <ScanRules /> : section === "cleanup" ? <CleanupStatus /> : undefined} />
           </OwnScope>
         )}
         {section === "modes" && <WorkModes />}

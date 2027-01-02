@@ -270,6 +270,7 @@ const CONFIG_DEFAULTS = {
   "web.agent_reply": true,
   "web.relay_words": true,
   "web.step_reminder": true,
+  "web.search": true,
   "web.new_chat_agent": "",
   "web.text_app": "zed",
   "web.max_hours": 12,

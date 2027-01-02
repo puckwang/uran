@@ -798,7 +798,7 @@ export function Empty({ cols, rows, loading, error = null, onRetry, children }: 
  * (`.dialog-b` 與 `.dialog-f` 可以都在 <form> 裡：form 也是直向的 flex)。
  */
 /** `focus`：開啟時的焦點 (selector；省略為第一個輸入欄位)。`closeIcon`、`closeLabel`：右上角按鈕 (預設為 × 關閉；全畫面的編輯區為縮小) */
-export function Dialog({ open, title, onClose, children, wide = false, full = false, closeIcon = "x", closeLabel = "關閉", focus, bare = false }: { /** 標題列由內容自己畫 */ bare?: boolean; open: boolean; title: string; onClose: () => void; children: ReactNode; focus?: string; wide?: boolean; full?: boolean; closeIcon?: IconName; closeLabel?: string }) {
+export function Dialog({ open, title, onClose, children, wide = false, full = false, closeIcon = "x", closeLabel = "關閉", focus, bare = false, pop = false }: { /** 只有內容的小視窗 (頂列的搜尋)：沒有標題列，按外面關閉 */ pop?: boolean; /** 標題列由內容自己畫 */ bare?: boolean; open: boolean; title: string; onClose: () => void; children: ReactNode; focus?: string; wide?: boolean; full?: boolean; closeIcon?: IconName; closeLabel?: string }) {
   const ref = useRef<HTMLDialogElement>(null);
   // 開啟它的元素：關閉後焦點回到這裡 (還在畫面上、焦點沒有被移到別處時)
   const opener = useRef<HTMLElement | null>(null);
@@ -806,6 +806,7 @@ export function Dialog({ open, title, onClose, children, wide = false, full = fa
   const [closed, setClosed] = useState(0);
   // 由這裡關閉、還沒收到 close 事件的次數：事件是非同步的，到的時候可能已經要再開啟
   const own = useRef(0);
+  const outside = useRef(false);
   const restore = () => {
     const el = opener.current;
     opener.current = null;
@@ -839,8 +840,18 @@ export function Dialog({ open, title, onClose, children, wide = false, full = fa
   return (
     <dialog
       ref={ref}
-      className={["dialog", wide ? "wide" : "", full ? "full" : ""].filter(Boolean).join(" ")}
+      className={["dialog", wide ? "wide" : "", full ? "full" : "", pop ? "pop" : ""].filter(Boolean).join(" ")}
       aria-label={title}
+      // 按外面關閉；在裡面按下、拖到外面才放開 (選取文字) 的不算
+      onPointerDown={
+        pop
+          ? (e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              outside.current = e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+            }
+          : undefined
+      }
+      onClick={pop ? () => outside.current && onClose() : undefined}
       // Esc：只通知呼叫端，由 open 決定關不關 (檔案欄位的 cancel 不算)
       onCancel={(e) => {
         if (e.target !== e.currentTarget) return;
@@ -859,7 +870,7 @@ export function Dialog({ open, title, onClose, children, wide = false, full = fa
     >
       {open && (
         <>
-          {!bare && (
+          {!bare && !pop && (
             <div className="dialog-h">
               <h2>{title}</h2>
               <button type="button" className="icon-btn" aria-label={closeLabel} title={closeLabel} onClick={onClose}>

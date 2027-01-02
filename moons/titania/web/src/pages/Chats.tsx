@@ -101,6 +101,7 @@ import {
   levelClass,
   nestThreads,
   type ChatGroup,
+  listedChats,
   type Item,
   type PermitState,
   type ThreadBy,
@@ -227,9 +228,6 @@ function NewChatPage({ agent }: { agent: string | null }) {
     </div>
   );
 }
-
-/** 流程的步驟從進度卡或流程頁開啟；等你回答的照樣列出 (待辦的「回答」連到這裡) */
-const listedChats = (list: ChatList | null): OnHost<ChatView>[] => (list?.chats ?? []).filter((c) => c.origin !== "flow" || c.state === "waiting");
 
 /** 符合的對話：未封存與已封存 (預設收合) 兩群，Thread 依層級縮排在開它的對話底下。`agent` 為空字串時是全部的 */
 function ChatGroups({ list, all, agent, q }: { list: Pick<ApiState<ChatList>, "data" | "error" | "initial">; all: readonly OnHost<ChatView>[]; agent: string; q: string }) {

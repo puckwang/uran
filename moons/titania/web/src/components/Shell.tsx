@@ -17,6 +17,7 @@ import { compactLabel, inboxLink, sideApprovalsOpen, stateLabel, stateLink, TOP_
 import { useAgentNotices, usePendingAlerts } from "../lib/notify";
 import { pageTitle, useDetail } from "../lib/pageTitle";
 import { confirmWidth, loadNavCollapsed, navWidth, saveNavCollapsed } from "../lib/prefs";
+import type { Hit } from "../lib/search";
 import { clean } from "../lib/text";
 import { THEMES, useTheme, type Theme } from "../lib/theme";
 import { useConnection } from "../lib/stream";
@@ -44,6 +45,7 @@ import { closeConfirmations, Confirmations, countOpen, useConfirmPanel } from ".
 import { Icon, type IconName } from "./Icon";
 import { Menu } from "./Menu";
 import { NavChats } from "./NavChats";
+import { Search, SEARCH_KEY } from "./Search";
 import { POLL, useOverview } from "./OverviewContext";
 import { Splitter } from "./Splitter";
 import { StaleBar } from "./StaleBar";
@@ -78,6 +80,13 @@ const USER_PAGES: NavItem[] = [
   { page: "usage", to: { page: "usage" }, icon: "chart", label: "用量分析" },
   { page: "system", to: { page: "system" }, icon: "server", label: "系統" },
   { page: "settings", to: { page: "settings", section: "general" }, icon: "gear", label: "設定" },
+];
+
+/** 只在搜尋列出的頁面：頂列的待辦，設定選單裡的 Agent 與環境 */
+const INBOX: NavItem = { page: "approvals", to: { page: "approvals" }, icon: "bell", label: "待辦" };
+const MANAGE: NavItem[] = [
+  { page: "agents", to: { page: "agents" }, icon: "bot", label: "管理 Agent" },
+  { page: "environments", to: { page: "environments" }, icon: "box", label: "管理環境" },
 ];
 
 /** 頁面名稱 (分頁標題、待核准通知用) */
@@ -443,6 +452,7 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
       <span className="nav-label">{item.label}</span>
     </a>
   );
+  const searchPages = [...NAV.filter((p) => shownOn(p.page) !== undefined), INBOX, ...USER_PAGES, ...MANAGE].map((p): Hit => ({ kind: "page", key: `page ${p.page}`, title: p.label, sub: "", route: { ...p.to, host: shownOn(p.page) ?? null }, icon: p.icon }));
   const chatId = route.page === "chats" ? route.id : null;
   // 追認的側欄：各處 (對話清單、對話、核准) 共用這一份資料
   const cf = useMerged<ConfirmationView>("/api/confirmations", { ...POLL, keep: true });
@@ -513,6 +523,12 @@ export function Shell({ route, user, onLogout, children }: { route: Route; user:
           </span>
         )}
         <span className="hdr-sp" />
+        {(features.ready ? !features.off(SEARCH_KEY) : features.error !== null) && (
+          <>
+            <Search pages={searchPages} flows={shownOn("flows") !== undefined} host={pickHost} />
+            <span className="hdr-sp" />
+          </>
+        )}
         <HostStatus narrow={narrow} />
         {counts && <States counts={counts} narrow={narrow} />}
         <InboxLink counts={inbox} link={inboxLink(route, narrow)} on={current === "approvals" || sideApprovals} />

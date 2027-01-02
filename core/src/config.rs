@@ -467,6 +467,8 @@ pub struct WebConfig {
     pub relay_words: bool,
     /// 上一回合有步驟沒標完成時，在下一則訊息附一句請 Agent 更新
     pub step_reminder: bool,
+    /// WebUI 頂列的搜尋；只影響畫面
+    pub search: bool,
     /// WebUI 新增對話時先選的 Agent：`<agent>`，其他主機的為 `<主機>:<agent>`；空字串為清單的第一個。
     /// 只影響畫面，不檢查是否存在 (Agent 刪除、主機移除後回到第一個)
     pub new_chat_agent: String,
@@ -520,6 +522,7 @@ impl Default for WebConfig {
             artifact_comments: true,
             relay_words: true,
             step_reminder: true,
+            search: true,
             new_chat_agent: String::new(),
             text_app: "default".into(),
         }

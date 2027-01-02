@@ -385,6 +385,7 @@ const KEYS: &[&str] = &[
     "web.artifact_comments",
     "web.relay_words",
     "web.step_reminder",
+    "web.search",
     "web.new_chat_agent",
     "web.text_app",
     "lobby.enabled",
@@ -610,6 +611,7 @@ const LEVELS: &[(&str, Level)] = &[
     ("web.artifact_comments", Level::Direct),
     ("web.relay_words", Level::Direct),
     ("web.step_reminder", Level::Direct),
+    ("web.search", Level::Direct),
     ("web.new_chat_agent", Level::Direct),
     // 固定的清單，都是文字編輯器
     ("web.text_app", Level::Direct),
@@ -730,6 +732,7 @@ fn typed_value(key: &str, raw: &str) -> Result<toml::Value> {
                 | "artifact_comments"
                 | "relay_words"
                 | "step_reminder"
+                | "search"
                 | "auto_restart"
                 | "create_databases"
         );
@@ -1464,7 +1467,9 @@ pub(super) fn set_effect(key: &str) -> &'static str {
         | "web.artifact_comments"
         | "web.relay_words"
         | "web.step_reminder" => "saved; applies to the next turn",
-        "lobby.enabled" | "lobby.mentions" | "web.new_chat_agent" | "web.text_app" => "saved; applies now",
+        "lobby.enabled" | "lobby.mentions" | "web.search" | "web.new_chat_agent" | "web.text_app" => {
+            "saved; applies now"
+        }
         k if k.starts_with("permissions.") => {
             "saved; applies when the agent container is recreated (the next `uran start` with no session open)"
         }
@@ -2523,6 +2528,8 @@ mod tests {
         );
         let quiet = apply_set(&cfg, "web.suggest_replies", Some("false")).unwrap();
         assert!(!quiet.web.suggest_replies && !loosening(&cfg, &quiet) && !loosening(&quiet, &cfg));
+        let hidden = apply_set(&cfg, "web.search", Some("false")).unwrap();
+        assert!(cfg.web.search && !hidden.web.search && !loosening(&cfg, &hidden) && !loosening(&hidden, &cfg));
         let own = apply_set(&cfg, "web.relay_words", Some("false")).unwrap();
         assert!(cfg.web.relay_words && !own.web.relay_words && !loosening(&cfg, &own) && !loosening(&own, &cfg));
         assert_eq!(cfg.web.text_app, "default");

@@ -9334,6 +9334,7 @@ fn stamped_settings(cfg: &crate::config::Config) -> Result<Vec<u8>> {
         relay_words: true,
         step_reminder: true,
         // 只有畫面讀取
+        search: true,
         new_chat_agent: String::new(),
         // 開檔時讀取
         text_app: "default".into(),
@@ -21257,6 +21258,7 @@ mod tests {
         chat.web.artifact_comments = false;
         chat.web.relay_words = false;
         chat.web.step_reminder = false;
+        chat.web.search = false;
         chat.web.new_chat_agent = "nas:main".into();
         assert!(!start_needed(&ctx.home, &chat), "these are read when they are used");
         // agent 容器的 compose 變數 (daemon 的 Auto、WebUI 以啟動時的值重建容器) 與 db 的開關

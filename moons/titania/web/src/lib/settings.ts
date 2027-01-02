@@ -4,6 +4,7 @@
 import type { ConfigChange, ConfigEntry, SettingValue } from "../api/types";
 import type { Clash } from "../components/Conflict";
 import type { Feature } from "./features";
+import type { SettingsSection } from "./router";
 import { conflicts, type ServerDraft } from "./serverDraft";
 import { checkText, type Check } from "./validate";
 
@@ -509,12 +510,40 @@ export const FORMS: Record<FormSection, Group[]> = {
         { key: "web.artifact_comments", label: "在 Artifact 上留言", kind: BOOL },
         { key: "web.relay_words", label: "轉傳原文", kind: BOOL },
         { key: "web.step_reminder", label: "提醒更新步驟", kind: BOOL },
+        { key: "web.search", label: "頂列的搜尋", kind: BOOL },
         { key: "web.new_chat_agent", label: "新增對話先選的 Agent", kind: { t: "agent" } },
         { key: "web.text_app", label: "文字檔用哪個 App 開", kind: TEXT_APP },
       ],
     },
   ],
 };
+
+/** 設定的各頁 (左側選單的順序) */
+export const SECTION_NAMES: { id: SettingsSection; label: string; sub?: boolean }[] = [
+  { id: "general", label: "一般" },
+  { id: "features", label: "功能" },
+  { id: "modes", label: "工作模式" },
+  { id: "queue", label: "任務佇列" },
+  { id: "agent", label: "Agent 共用設定" },
+  { id: "gitlab", label: "GitLab" },
+  { id: "gitlab-mr", label: "MR、Issue", sub: true },
+  { id: "gitlab-push", label: "Push 與留言", sub: true },
+  { id: "github", label: "GitHub" },
+  { id: "permissions", label: "權限" },
+  { id: "rules", label: "內建規則", sub: true },
+  { id: "scan", label: "內容掃描", sub: true },
+  { id: "db", label: "資料庫" },
+  { id: "webui", label: "WebUI" },
+  { id: "hosts", label: "主機連線" },
+  { id: "network", label: "網路白名單" },
+  { id: "packages", label: "套件白名單" },
+  { id: "registries", label: "私有 registry" },
+  { id: "secrets", label: "Secret" },
+  { id: "claude", label: "Claude" },
+  { id: "mirror", label: "維護" },
+  { id: "cleanup", label: "自動清理", sub: true },
+  { id: "version", label: "版本" },
+];
 
 /** 每個設定的說明 (第一行寫做什麼與預設，之後才是例外與副作用；依 docs/configuration.md)。所有表單的鍵都要有 */
 export const HELP: Record<string, string> = {
@@ -690,6 +719,7 @@ export const HELP: Record<string, string> = {
   "web.artifact_comments": "看 Artifact 時點頁面上的位置留言，和訊息一起送給 Agent。預設開啟。\n「Artifact」關閉時無效。",
   "web.relay_words": "主對話盡量把你的話原文交給 Thread；Thread 的回覆你看得到，沒有要補充就不重述。預設開啟。\n這是偏好，不是限制：需要拆解、說明或合併結果時，主對話仍會自己寫。只用在開了「指揮」的 Agent。下一個回合生效。",
   "web.step_reminder": "Agent 上一回合有步驟沒標完成時，你或主對話送下一則訊息會附一句提醒，請它更新。預設開啟。\n多用約 100 token。步驟沒有變動時只提醒一次。下一個回合生效。",
+  "web.search": "在頂列找對話、任務、Agent、Artifacts、流程、環境、頁面與設定，也可以按 ⌘K (Mac) 或 Ctrl+K。預設開啟。\n關閉後頂列不顯示，快捷鍵也沒有作用。",
   "web.text_app": "在對話中檢視檔案時，用這台 Mac 的哪個 App 開。預設是系統的文字編輯器。\n圖片與 PDF 一律用「預覽程式」。App 要裝在「應用程式」資料夾。在 Linux 只打開檔案所在的資料夾。",
 };
 

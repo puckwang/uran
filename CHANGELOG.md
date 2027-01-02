@@ -26,6 +26,7 @@
     - 開關：`web.artifacts`、`web.artifact_comments` (都預設開啟)
 - 專案網站：Agent 可以把容器內開發中的網站給你看 (`show_site`)，在同一個 Modal 操作、改網址、切換手機寬度，不必開轉送。Agent 讀得到你輸入的內容，只用測試帳號
 - 瀏覽器畫面的標註可以直接點選頁面上的元素，每個標記可以各寫一句話，一起放進輸入框
+- 頂列可以搜尋對話、任務、Agent、Artifacts、流程、環境、頁面與設定，在任何一頁按 ⌘K (Mac) 或 Ctrl+K 開啟。找標題與名稱，不找對話內文。在「設定 → WebUI」關閉 (`web.search`)。見 [docs/web/screens.md](docs/web/screens.md#搜尋)
 - Agent 可以直接操作瀏覽器查資料 (`uran-browser`)：開網站、點選、輸入與讀內容，不必寫腳本。要先安裝 1.60 以上的 Playwright 元件，只連得到允許的網域。在 Agent 頁的「用瀏覽器查資料」關閉 (`agents.<名稱>.browse`)。見 [docs/web/chats.md](docs/web/chats.md#agent-用瀏覽器查資料)
     - 用的時候，對話裡出現「瀏覽器 Live」小卡片，有即時畫面與網址，點了在旁邊看大的；用完收成一行，列出開過的網址
     - 更新後會重新建置 agent image

@@ -695,6 +695,7 @@ flowchart LR
 - `web.suggest_replies` (預設 `true`)：請 Agent 在回覆最後附上[建議的回答](web/chats.md#建議的回答)，每個回合多用一點 token
 - `web.relay_words` (預設 `true`)：請主對話盡量[轉傳原文](web/threads.md#轉給-thread-的原文)，沒必要就不重寫你的話與 Thread 的回覆。只是偏好，不限制它自己寫。只用在開了[指揮](web/modes.md)的 Agent
 - `web.step_reminder` (預設 `true`)：上一回合有[步驟](web/chats.md#計畫)沒標完成時，在你或主對話的下一則訊息附一句，請 Agent 更新。約 100 token，步驟沒有變動時只附一次
+- `web.search` (預設 `true`)：頂列的[搜尋](web/screens.md#搜尋)與快捷鍵。只影響這台的 WebUI，儲存後立即生效
 - `web.new_chat_agent` (預設空字串)：WebUI 新增對話時 Agent 選單先選哪個。空字串為清單的第一個，其他主機的寫成 `<主機>:<agent>`，例如 `vm:main`
     - Agent 不存在或那台連不上時，選這台的第一個。從某個 Agent 新增時仍用那個 Agent
     - 只影響這台的 WebUI，儲存後立即生效

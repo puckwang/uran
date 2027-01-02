@@ -24,14 +24,14 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
 | 環境頁 | `#/environments/<名稱>` | 一個環境的網域、套件、容器、Agent 的 Secret 與機密檔案、MCP Server、SSH 登入、環境元件、Claude 設定 |
 | | `#/environments/_new` | 新增環境 |
 | 稽核紀錄 | `#/audit/<分頁>[?q=<關鍵字>]` | 主機稽核、Prospero 紀錄、log |
-| 設定 | `#/settings/<分頁>` | 設定鍵、權限、白名單、Secret、Claude 設定、維護 |
+| 設定 | `#/settings/<分頁>[?key=<設定的鍵>]` | 設定鍵、權限、白名單、Secret、Claude 設定、維護 |
 | 設定 → Claude 編輯頁 | `#/settings/claude/memory`、`/settings`、`/statusline` | 編輯使用者層級的 Claude 設定 |
 | 系統 | `#/system` | 容器的資源與 log |
 | 用量分析 | `#/usage` | 哪些 session、模型、tool 用掉最多 token，以及原因 |
 
 ## 版面
 
-- **頂列**：左側為導覽的開合、uran；右側為狀態、待辦、訂閱配額、主題、使用者選單
+- **頂列**：左側為導覽的開合、uran；中間為[搜尋](#搜尋)；右側為狀態、待辦、訂閱配額、主題、使用者選單
     - 主機連線：加入[主機](../hosts.md#連線狀態)後才有，燈號為全部主機的狀態，點開看每一台
     - 狀態：等待中、處理中、今天完成、今天失敗的數量 (同總覽處理序列與完成序列的資料：完成、失敗為今天以 `done`、`failed` 結束的任務數，不論由誰完成；取消、重新排入不算失敗；處理中不含停下的任務)，即時更新；每個是連結，名稱與數字在 aria-label
         - 點了到[任務](#任務)：等待中、處理中為「未結束」，完成、失敗為「全部」
@@ -61,6 +61,31 @@ WebUI 各頁的用途與操作。行為、權限與安全設計見 [WebUI](READM
     - 列尾的數字是這段對話 (收合時含它的 Thread) 的[追認](confirmations.md)
     - 收合時只留圖示
 - **未儲存的修改** (設定、Agent、Environment、Claude 的檔案)：換頁或按上一頁時先確認「放棄 N 項未儲存的變更？」，取消就留在原頁；關閉或重新整理時由瀏覽器提醒。Agent 頁換區塊不問 (修改留著)。
+
+## 搜尋
+
+按頂列的「搜尋」，或 ⌘K (Mac)、Ctrl+K (其他)，在任何一頁開啟；再按一次或 Esc 關閉。以 [`web.search`](../configuration.md#web) 關閉。其他對話框開著時，快捷鍵沒有作用。
+
+- **還沒打字**：最近 5 段未封存的對話，與所有頁面
+- **找什麼**：合併所有主機的結果，其他主機的標主機
+
+    | 種類 | 比對 | 範圍 |
+    |---|---|---|
+    | 對話 | 標題、Agent、狀態 | 全部對話頁列出的，含已封存。較舊而沒有列出的不找，畫面上會說明 |
+    | 任務 | 標題、狀態、Agent；`#12` 只找這個編號 | 標題符合的最新 200 筆；狀態、Agent 與編號只找最新 200 筆 |
+    | Agent、流程、環境 | 名稱、旁邊的小字 | 全部；流程開啟時才有 |
+    | Artifacts | 名稱、檔名、種類、Agent、做出它的對話 | [Artifacts 頁](artifacts.md)列出的；開啟時才有。較舊而沒有列出的不找，畫面上會說明 |
+    | 頁面 | 名稱 | 導覽、使用者選單、待辦、管理 Agent、管理環境 |
+    | 設定 | 名稱、所在的頁、鍵、說明 | 設定的各頁與表單中的項目。只找名稱，不找目前的值 |
+
+- **不找**：對話、任務與 Artifact 的內文、Secret、檔案
+- **比對**：不分大小寫；以空白分開的每個字都要有
+- **順序**：標題完全相同的種類在最前，其次是標題含有的，再來是小字與說明；同級時依上表。同一種裡標題開頭相符的在前，已封存、已結束的在後
+- 每種先列 5 筆，按「再顯示 n 筆」展開
+- 上下鍵移動，Enter 開啟；每一筆是連結，可以在新分頁開啟。Artifact 在原本的頁上以 Modal 打開，新分頁開啟時是 Artifacts 頁
+- 開啟一項設定時捲到那一列並閃一下底色 (`?key=`)
+- 有主機連不上或清單讀不到時，說明結果可能不完整
+- 720px 以下頂列只留圖示，對話框占滿畫面
 
 ## 頁面
 
@@ -482,7 +507,7 @@ claim 中卻沒有 session 的任務標為卡住；clone、push 建立的 repo �
     - 這台連到的每台[主機](../hosts.md)：位址、主機指紋、它的設定跟不跟著這台電腦、可以指揮哪些 Agent、怎麼移除；最後一張是怎麼加入
     - 連進來的電腦：是否允許、取了名稱的電腦與指紋、設定跟著哪一台
     - 不再跟著別台要用對方的公鑰：在被跟著的電腦上看時直接帶入，在那台自己的 WebUI 則寫先到對方執行 `uran host list`
-- WebUI：登出其他 session (完成後顯示登出幾個)，看最近 30 天的最新 20 筆登入紀錄。除了 `web.dev_port`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.suggest_replies`、`web.artifacts`、`web.artifact_comments`、`web.reply`、`web.agent_reply`、`web.relay_words`、`web.step_reminder`、`web.new_chat_agent`、`web.self_wakes`、`web.watch_wakes_per_day`、`web.watch_pipelines` 都唯讀；密碼只顯示最後變更時間，憑證顯示由 uran 簽發或自備與到期日。
+- WebUI：登出其他 session (完成後顯示登出幾個)，看最近 30 天的最新 20 筆登入紀錄。除了 `web.dev_port`、`web.idle_minutes`、`web.max_hours`、`web.chat_minutes`、`web.background_minutes`、`web.chat_images`、`web.suggest_replies`、`web.artifacts`、`web.artifact_comments`、`web.reply`、`web.agent_reply`、`web.relay_words`、`web.step_reminder`、`web.search`、`web.new_chat_agent`、`web.self_wakes`、`web.watch_wakes_per_day`、`web.watch_pipelines` 都唯讀；密碼只顯示最後變更時間，憑證顯示由 uran 簽發或自備與到期日。
 - 權限：每個 GitLab、GitHub 操作一列 (接手未指派的任務在任務佇列)，選允許、詢問、拒絕，見 [GitLab 設定](../gitlab/configuration.md) 與 [GitHub 設定](../github/configuration.md#操作的權限)；「Bash 指令」有兩列規則的[權限模式](../configuration.md#權限模式) (定義 alias 等、臨時換套件來源)，逐條設成不同時顯示「各規則不同」。放寬時確認，稽核記 `loosening`。
 - 內建規則：要核准的動作與每條內建規則的模式，可依關鍵字、分類、模式 (含「改過的」) 篩選；逐條改；勾選後才出現整批改與恢復預設。放寬先確認，列出變化與風險，收緊直接存。動作立即生效，規則在重建 agent 容器後生效。
 - 內容掃描：[呼叫工具前的掃描](../security.md#呼叫工具前的掃描)。

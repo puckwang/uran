@@ -8,6 +8,7 @@ import { imageSize } from "../lib/chatImages";
 import { macPath } from "../lib/filePath";
 import type { SlashPart } from "../lib/slash";
 import { useHost } from "../lib/hosts";
+import { MAC } from "../lib/platform";
 import { clean } from "../lib/text";
 import { Icon } from "./Icon";
 import { Spinner, Txt } from "./ui";
@@ -24,7 +25,7 @@ export const sendsOnEnter = (e: Pick<KeyboardEvent, "key" | "shiftKey" | "native
   e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229;
 
 /** 立即送出的快捷鍵：Mac 是 ⌘Enter，其他是 Ctrl+Enter (兩個都收) */
-export const NOW_KEY = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? "") ? "⌘Enter" : "Ctrl+Enter";
+export const NOW_KEY = MAC ? "⌘Enter" : "Ctrl+Enter";
 /** 沒有實體鍵盤：不提快捷鍵 */
 export const isTouch = (): boolean => globalThis.matchMedia?.("(pointer: coarse)").matches ?? false;
 

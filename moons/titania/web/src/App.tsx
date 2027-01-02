@@ -120,7 +120,7 @@ function PageIn({ route }: { route: Route }) {
     case "audit":
       return <Audit route={route} />;
     case "settings":
-      return <Settings section={route.section} />;
+      return <Settings section={route.section} seek={route.key} from={route} />;
     case "claudeFile":
       return <ClaudeFilePage key={route.file} file={route.file} />;
     case "gitlab":

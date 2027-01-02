@@ -2,7 +2,8 @@
 // 截斷標示、看不見的字元換成 �、權限詢問的狀態與剩餘時間、送出的文字檢查。全部是純函式。
 
 import { parseSite } from "./browserView";
-import type { ChatEvent, ChatImage, ChatView, PermitView } from "../api/types";
+import type { ChatEvent, ChatImage, ChatList, ChatView, PermitView } from "../api/types";
+import type { OnHost } from "./hostScope";
 import { visibleImages } from "./chatImages";
 import { noticeText } from "./coreText";
 import { clean } from "./text";
@@ -1054,3 +1055,6 @@ export function splitQuote(text: string): { quote: string | null; text: string }
   if (said.length === 0) return { quote: null, text };
   return { quote: said.map((l) => l.replace(/^> ?/, "")).join("\n"), text: own < 0 ? "" : lines.slice(own).join("\n").trimStart() };
 }
+
+/** 流程的步驟從進度卡或流程頁開啟；等你回答的照樣列出 (待辦的「回答」連到這裡) */
+export const listedChats = (list: ChatList | null): OnHost<ChatView>[] => (list?.chats ?? []).filter((c) => c.origin !== "flow" || c.state === "waiting");

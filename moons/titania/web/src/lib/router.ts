@@ -1,5 +1,5 @@
 // hash 路由：#/lobby[/archived][?side=<對話 id> (右分割的過程)]、#/[?task=<id> (右側的任務面板)] (總覽；舊的 #/board 也導到這裡)、#/system[?view=map]、#/usage[?range=&agent=&model=&tool=&q=]、#/flows[/<id>[?section=<區塊>]|/new|/run-<id>][?status=]、#/agents[/<名稱>[?section=<區塊>[&<用量、對話的篩選>]|/remote/<遠端對話 id>]]、#/chats (全部對話)[?agent=&q=][/<對話 id>[?side=<Thread id>|approvals (右分割)|?at=<事件的序號>]|/new[?agent=<名稱>]]、#/tasks[?id=<id> (右側面板)&status=&agent=&q=]、#/schedules、#/approvals、#/environments[/<名稱>[?section=<區塊>]|/_new]、
-// #/approvals[?status=&show=&kind=&agent=&by=&q=]、#/gitlab[?kind=&state=&project=&q=&item=&tab=]、#/audit/<分頁>[?q=關鍵字&all=1&<這個分頁的篩選>]、#/settings/<分頁> (預設 general)、#/settings/claude/<memory|settings|statusline> (整頁編輯)
+// #/approvals[?status=&show=&kind=&agent=&by=&q=]、#/gitlab[?kind=&state=&project=&q=&item=&tab=]、#/audit/<分頁>[?q=關鍵字&all=1&<這個分頁的篩選>]、#/settings/<分頁>[?key=<設定的鍵>] (預設 general)、#/settings/claude/<memory|settings|statusline> (整頁編輯)
 //
 // 加入的主機 (docs/hosts.md)：#/h/<主機>/<上面的路徑>。合在一起顯示的清單 (總覽、全部對話、任務、核准) 沒有主機
 
@@ -66,7 +66,8 @@ type RouteBase =
   | { page: "environment"; name: string | null; section?: EnvSection }
   /** q：關鍵字；all：帶著關鍵字也看全部主機 (在頁面上輸入的)，沒有時只看連過來的那一台；filter：其他篩選 (省略的為預設) */
   | { page: "audit"; tab: AuditTab; q: string; all?: true; filter?: AuditFilter }
-  | { page: "settings"; section: SettingsSection }
+  /** key：捲到這個設定 (`?key=`) */
+  | { page: "settings"; section: SettingsSection; key?: string }
   /** 設定 → Claude 的 CLAUDE.md 或 settings.json (整頁編輯) */
   | { page: "claudeFile"; file: ClaudeFile }
   /** GitLab 頁 (`?kind=&state=&project=&q=&item=`) */
@@ -269,6 +270,8 @@ const NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
 const NEW_ENV = "_new";
 /** 新對話的路徑 (不是 UUID，不會與對話 id 重複) */
 const NEW_CHAT = "new";
+/** 設定的鍵 (`web.search`) */
+const SETTING_RE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){0,3}$/;
 /** 任務 id：正整數 (不收前導 0) */
 const ID_RE = /^[1-9][0-9]{0,9}$/;
 
@@ -309,7 +312,7 @@ function parseLocal(hash: string): RouteBase {
     const agent = /^agent=([^&=]*)$/.exec(search)?.[1] ?? "";
     return NAME_RE.test(agent) ? { page: "newChat", agent } : { page: "overview" };
   }
-  if (search !== "" && page !== "audit" && page !== "tasks" && page !== "approvals" && page !== "board" && page !== "gitlab" && page !== "chats" && page !== "agents" && page !== "environments" && page !== "system" && page !== "usage" && page !== "flows" && page !== "lobby" && page !== "") return { page: "overview" };
+  if (search !== "" && page !== "audit" && page !== "tasks" && page !== "approvals" && page !== "board" && page !== "gitlab" && page !== "chats" && page !== "agents" && page !== "environments" && page !== "system" && page !== "usage" && page !== "flows" && page !== "lobby" && page !== "settings" && page !== "") return { page: "overview" };
   switch (page) {
     // 總覽 (看板已併入；舊的 #/board 也接受)：格式不對時只開總覽
     case "":
@@ -407,11 +410,13 @@ function parseLocal(hash: string): RouteBase {
       return tab ? { page: "audit", tab, ...auditQuery(tab, search) } : { page: "overview" };
     }
     case "settings": {
+      const key = search === "" ? undefined : strictQuery(search, { key: (v) => SETTING_RE.test(v) })?.get("key");
+      if (search !== "" && key === undefined) return { page: "overview" };
       if (sub === "") return { page: "settings", section: "general" };
       // 舊的連結：環境已移到自己的頁面
       if (sub === "environment") return { page: "environments" };
       const section = SECTIONS.find((s) => s === sub);
-      return section ? { page: "settings", section } : { page: "overview" };
+      return section ? { page: "settings", section, ...(key === undefined ? {} : { key }) } : { page: "overview" };
     }
     default:
       return { page: "overview" };
@@ -428,7 +433,7 @@ function localHref(route: Route): string {
     case "overview":
       return route.task === undefined || route.task === null ? "#/" : `#/?task=${route.task}`;
     case "settings":
-      return `#/settings/${route.section}`;
+      return `#/settings/${route.section}${toSearch([["key", route.key]])}`;
     case "claudeFile":
       return `#/settings/claude/${route.file}`;
     case "agents":
@@ -493,11 +498,11 @@ export function go(route: Route, replace = false) {
   else window.location.hash = h;
 }
 
-/** 換了網址而頁面不變 (Agent 頁、環境頁、流程頁的區塊)：修改中的內容不會不見 */
+/** 換了網址而頁面不變 (Agent 頁、環境頁、流程頁的區塊，同一頁的設定)：修改中的內容不會不見 */
 export function samePage(a: Route, b: Route): boolean {
   if (href(a) === href(b)) return true;
   if ((a.host ?? null) !== (b.host ?? null)) return false;
-  return (a.page === "lobby" && b.page === "lobby") || (a.page === "agent" && b.page === "agent" && a.name === b.name) || (a.page === "flows" && b.page === "flows" && a.open?.kind === "flow" && b.open?.kind === "flow" && a.open.id === b.open.id) || (a.page === "environment" && b.page === "environment" && a.name === b.name);
+  return (a.page === "lobby" && b.page === "lobby") || (a.page === "agent" && b.page === "agent" && a.name === b.name) || (a.page === "flows" && b.page === "flows" && a.open?.kind === "flow" && b.open?.kind === "flow" && a.open.id === b.open.id) || (a.page === "environment" && b.page === "environment" && a.name === b.name) || (a.page === "settings" && b.page === "settings" && a.section === b.section);
 }
 
 /** 瀏覽紀錄的位置 (Navigation API)；瀏覽器不支援時為 null */
